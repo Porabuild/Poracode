@@ -9,7 +9,12 @@ import {
   type ClosedDatabaseTemplate,
 } from "./migratedDatabase.testFixtures";
 import { nativeBindingEnv, sqliteAvailable } from "./runtimeItems.testFixtures";
-import { dbGetProject, dbGetProjects, dbGetThread, dbGetThreads } from "./projectsThreads.testFixtures";
+import {
+  dbGetProject,
+  dbGetProjects,
+  dbGetThread,
+  dbGetThreads,
+} from "./projectsThreads.testFixtures";
 import { dbUpsertThread } from "./threadWrites.testFixtures";
 import { dbUpdateProject, dbUpsertProject } from "./projectWrites.testFixtures";
 import { dbReadCatalogProjectPhase2, dbReadCatalogThreadPhase2 } from "./catalogReads.testFixtures";

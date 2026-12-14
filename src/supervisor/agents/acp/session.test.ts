@@ -1173,9 +1173,9 @@ describe("ACP client protocol helpers", () => {
       session,
     );
 
-    await expect(
-      read({ sessionId: "session-1", path, line: 2, limit: 2 }),
-    ).resolves.toEqual({ content: "two\nthree" });
+    await expect(read({ sessionId: "session-1", path, line: 2, limit: 2 })).resolves.toEqual({
+      content: "two\nthree",
+    });
   });
 
   it("rejects ACP fs requests outside the project root", async () => {
@@ -1210,7 +1210,9 @@ describe("ACP client protocol helpers", () => {
       notifyClientFileRead(path: string): void;
     };
     internal.projectLocation = { kind: HOST_KIND, path: projectRoot };
-    const reader = vi.fn(async () => ({ code: "EIO" }));
+    const reader = vi.fn<
+      (path: string, line: number | null, limit: number | null) => Promise<{ code: string }>
+    >(async () => ({ code: "EIO" }));
     const unbindFaultReader = bindNativeAcpTextReader(reader);
     const completion = vi.spyOn(internal, "notifyClientFileRead");
     try {

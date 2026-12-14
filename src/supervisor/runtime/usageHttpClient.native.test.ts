@@ -3,7 +3,7 @@ import { PassThrough } from "node:stream";
 import { afterEach, expect, it, vi } from "vitest";
 
 const mocks = vi.hoisted(() => ({
-  spawn: vi.fn(),
+  spawn: vi.fn<(binary: string, args: string[], options: unknown) => unknown>(),
   resolveHostd: vi.fn<() => string | undefined>(() => "/fixture/poracode-hostd"),
 }));
 vi.mock("node:child_process", async (importOriginal) => ({

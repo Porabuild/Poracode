@@ -73,38 +73,41 @@ export function pushRegistrationsFilePath(baseDir: string): string {
  * this owner after an atomic commit. Replacement listeners share this view. */
 export class PushRegistrationStore {
   private invoke?: ReturnType<typeof bindManagedHost>;
-  private rows = new Map<string,StoredPushRegistration>();
+  private rows = new Map<string, StoredPushRegistration>();
   private tail = Promise.resolve();
-  constructor(private readonly root:string) {}
+  constructor(private readonly root: string) {}
 
   initialize() {
     this.invoke ??= bindManagedHost(this.root);
-    return this.update("list",{});
+    return this.update("list", {});
   }
 
-  private update(op:"list"|"upsert"|"remove"|"removeToken",params:Record<string,unknown>) {
+  private update(
+    op: "list" | "upsert" | "remove" | "removeToken",
+    params: Record<string, unknown>,
+  ) {
     const invoke = this.invoke;
     if (!invoke) throw new Error("Push registration owner is not initialized.");
     const next = this.tail.then(async () => {
-      const raw=await invoke(`host.push.${op}`,params);
+      const raw = await invoke(`host.push.${op}`, params);
       invoke.assertActive();
-      const rows=storedPushRegistrationSchema.array().parse(raw);
-      this.rows=new Map(rows.map(row=>[pushRegistrationIdentity(row),row]));
+      const rows = storedPushRegistrationSchema.array().parse(raw);
+      this.rows = new Map(rows.map((row) => [pushRegistrationIdentity(row), row]));
     });
-    this.tail=next.catch(()=>{});
+    this.tail = next.catch(() => {});
     return next;
   }
 
-  upsert(registration:RemotePushRegistration) {
-    return this.update("upsert",{registration});
+  upsert(registration: RemotePushRegistration) {
+    return this.update("upsert", { registration });
   }
 
-  remove(deviceId:string,routing?:RemotePushRegistrationRouting) {
-    return this.update("remove",{deviceId,routing});
+  remove(deviceId: string, routing?: RemotePushRegistrationRouting) {
+    return this.update("remove", { deviceId, routing });
   }
 
-  removeToken(sent:StoredPushRegistration,ref:PushTokenRef) {
-    return this.update("removeToken",{sent,ref});
+  removeToken(sent: StoredPushRegistration, ref: PushTokenRef) {
+    return this.update("removeToken", { sent, ref });
   }
 
   list() {
@@ -112,9 +115,9 @@ export class PushRegistrationStore {
     return [...this.rows.values()];
   }
 
-  getExact(sent:StoredPushRegistration) {
+  getExact(sent: StoredPushRegistration) {
     this.invoke?.assertActive();
-    const row=this.rows.get(pushRegistrationIdentity(sent));
-    return row && samePushRegistrationIdentity(row,sent) ? row : undefined;
+    const row = this.rows.get(pushRegistrationIdentity(sent));
+    return row && samePushRegistrationIdentity(row, sent) ? row : undefined;
   }
 }

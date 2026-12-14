@@ -35,14 +35,18 @@ describe("defaultCommandRunner", () => {
 
   it("preserves command exit details and converts launch failures to the old result shape", async () => {
     vi.mocked(runNativeCommand).mockRejectedValueOnce(new NativeCommandError(7, "out", "err"));
-    await expect(defaultCommandRunner(INSTALLER, ["status"], { timeoutMs: 5_000 })).resolves.toEqual({
+    await expect(
+      defaultCommandRunner(INSTALLER, ["status"], { timeoutMs: 5_000 }),
+    ).resolves.toEqual({
       code: 7,
       stdout: "out",
       stderr: "err",
     });
 
     vi.mocked(runNativeCommand).mockRejectedValueOnce(new Error("launch failed"));
-    await expect(defaultCommandRunner(INSTALLER, ["status"], { timeoutMs: 5_000 })).resolves.toEqual({
+    await expect(
+      defaultCommandRunner(INSTALLER, ["status"], { timeoutMs: 5_000 }),
+    ).resolves.toEqual({
       code: null,
       stdout: "",
       stderr: "launch failed",

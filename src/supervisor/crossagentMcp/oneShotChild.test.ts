@@ -10,7 +10,9 @@ vi.mock("@/shared/native/providerTransportClient", async (importOriginal) => {
   const original = await importOriginal<typeof import("@/shared/native/providerTransportClient")>();
   return {
     ...original,
-    startOneShotTransport: vi.fn(original.startOneShotTransport),
+    startOneShotTransport: vi.fn<typeof original.startOneShotTransport>(
+      original.startOneShotTransport,
+    ),
   };
 });
 

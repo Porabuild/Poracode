@@ -42,10 +42,13 @@ vi.mock("@/host/db/projectsThreads.testFixtures", () => ({
   dbGetProjects: mockedFixtureReads.projects,
   dbGetProject: mockedFixtureReads.project,
   dbGetState: mockedState,
-  dbFindProjectByLocation: vi.fn(() => null),
+  dbFindProjectByLocation: vi.fn<() => null>(() => null),
   dbGetThread: mockedFixtureReads.thread,
   dbGetThreads: mockedFixtureReads.threads,
-  dbGetThreadsPage: vi.fn(() => ({ threads: [], nextCursor: null })),
+  dbGetThreadsPage: vi.fn<() => { threads: Thread[]; nextCursor: null }>(() => ({
+    threads: [],
+    nextCursor: null,
+  })),
 }));
 
 vi.mock("./hostWorktreeLifecycle", async (importOriginal) => {

@@ -1842,7 +1842,7 @@ export class SkillsService {
       const absolutePath = join(rootPath, directory.name);
       const resolvedWslLink = resolvedWslLinks.get(absolutePath);
       const nativeFileEligible = !directory.isSymbolicLink();
-        let linked = directory.isSymbolicLink();
+      let linked = directory.isSymbolicLink();
       let sourcePath = resolvedWslLink;
       if (linked && !sourcePath) {
         try {
@@ -1891,7 +1891,7 @@ export class SkillsService {
         fileInvalidReason = "read-error";
       } else if (!nativeScan || !nativeFileEligible) {
         try {
-            const buffer = await readFile(skillFsPath);
+          const buffer = await readFile(skillFsPath);
           if (buffer.length > MAX_SKILL_FILE_BYTES) fileInvalidReason = "too-large";
           else content = buffer.toString("utf8");
         } catch (error) {

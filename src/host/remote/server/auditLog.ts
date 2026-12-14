@@ -101,7 +101,7 @@ export class RemoteAuditLog implements RemoteAuditSink {
     }
     // Snapshot the record at admission, as the former JSONL queue did.
     this.queue.push(JSON.parse(JSON.stringify(event)) as RemoteAuditEvent);
-    this.scheduleDrain();
+    void this.scheduleDrain();
   }
 
   rotate(): void {

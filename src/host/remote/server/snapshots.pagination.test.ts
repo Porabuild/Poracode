@@ -4,7 +4,7 @@ import type { RemoteServerContext } from "./context";
 import { SessionConfigInventory } from "./sessionConfigInventory";
 import { ThreadLiveReadState } from "./threadLiveReadState";
 import { buildShellSnapshot, buildThreadListPage } from "./snapshots.testFixtures";
-import { encodeDbThreadPageCursor } from "@/host/db/projectsThreads.testFixtures";
+import { encodeDbThreadPageCursor } from "@/host/db/projectsThreads";
 
 /**
  * Gate 4 hazard #3 acceptance fixture: 1,000 realistic thread rows. Row sizes
@@ -83,21 +83,56 @@ function decodeCursor(cursor: string): { s: number; i: string } {
   };
 }
 
-vi.mock("@/host/db", () => ({
-  RuntimePersistenceDegradedError: class extends Error {},
-  dbGetProjects: vi.fn<() => never[]>(() => []),
-  dbGetThreads: vi.fn<() => Thread[]>(() => ALL_THREADS),
-  dbGetThreadsPage: vi.fn<
-    (query: { limit: number; cursor?: string }) => { threads: Thread[]; nextCursor: string | null }
-  >((query) => pageOver(ALL_THREADS, query)),
-  dbGetThreadRuntimeSummariesCommitted: vi.fn<
-    (ids: string[]) => Record<string, { itemCount: number; latestItemId: string }>
-  >((ids: string[]) =>
-    Object.fromEntries(ids.map((id) => [id, { itemCount: 3, latestItemId: `${id}-latest` }])),
-  ),
+const { mockedDb } = vi.hoisted(() => ({
+  mockedDb: {
+    dbGetProjects: vi.fn<() => never[]>(() => []),
+    dbGetThreads: vi.fn<() => Thread[]>(() => ALL_THREADS),
+    dbGetThreadsPage: vi.fn<
+      (query: { limit: number; cursor?: string }) => {
+        threads: Thread[];
+        nextCursor: string | null;
+      }
+    >((query) => pageOver(ALL_THREADS, query)),
+    dbGetThreadRuntimeSummariesCommitted: vi.fn<
+      (ids: string[]) => Record<string, { itemCount: number; latestItemId: string }>
+    >((ids: string[]) =>
+      Object.fromEntries(ids.map((id) => [id, { itemCount: 3, latestItemId: `${id}-latest` }])),
+    ),
+  },
 }));
 
-vi.mock("@/host/db/legacyCatalogReads.testFixtures", async () => import("./snapshotReads.testFixtures"));
+vi.mock("@/host/db", () => ({
+  RuntimePersistenceDegradedError: class extends Error {},
+  dbGetProjects: mockedDb.dbGetProjects,
+  dbGetThreads: mockedDb.dbGetThreads,
+  dbGetThreadsPage: mockedDb.dbGetThreadsPage,
+  dbGetThreadRuntimeSummariesCommitted: mockedDb.dbGetThreadRuntimeSummariesCommitted,
+}));
+
+vi.mock("@/host/db/projectsThreads.testFixtures", () => ({
+  dbGetProjects: mockedDb.dbGetProjects,
+  dbGetProject: vi.fn<() => null>(() => null),
+  dbGetState: vi.fn<() => null>(() => null),
+  dbFindProjectByLocation: vi.fn<() => null>(() => null),
+  dbGetThreads: mockedDb.dbGetThreads,
+  dbGetThread: vi.fn<() => null>(() => null),
+  dbGetThreadsPage: mockedDb.dbGetThreadsPage,
+}));
+
+vi.mock("@/host/db/runtimeReferenceReads.testFixtures", () => ({
+  dbGetThreadRuntimeItemCommitted: vi.fn<() => null>(() => null),
+  dbGetThreadRuntimeSummariesCommitted: mockedDb.dbGetThreadRuntimeSummariesCommitted,
+  dbReadThreadRuntimeItemsPage: vi.fn<() => null>(() => null),
+  dbReadThreadRuntimeItems: vi.fn<() => never[]>(() => []),
+  dbReadLatestThreadGoalItem: vi.fn<() => null>(() => null),
+  dbGetThreadCompletedTurns: vi.fn<() => never[]>(() => []),
+  dbGetThreadContextUsage: vi.fn<() => null>(() => null),
+}));
+
+vi.mock(
+  "@/host/db/legacyCatalogReads.testFixtures",
+  async () => import("./snapshotReads.testFixtures"),
+);
 
 function context(): RemoteServerContext {
   return {

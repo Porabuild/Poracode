@@ -25,7 +25,10 @@ import {
   type RuntimeTimelineItemRow,
   type RuntimeTimelineKind,
 } from "./runtimeTimelineReads";
-import { readThreadContextUsageInSqlite, readThreadTokenUsageInSqlite } from "./runtimeUsageReads.testFixtures";
+import {
+  readThreadContextUsageInSqlite,
+  readThreadTokenUsageInSqlite,
+} from "./runtimeUsageReads.testFixtures";
 import type {
   PersistedRuntimeItem,
   PersistedCompletedTurn,

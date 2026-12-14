@@ -2,10 +2,10 @@ import { readFile } from "node:fs/promises";
 import { randomUUID } from "node:crypto";
 import { describe, expect, it } from "vitest";
 import { SETTINGS_TRANSACTION_VERSION, settingsSubjectId } from "@/shared/settingsTransactions";
-import { useNativeRemoteProfile } from "@/host/remote/nativeRemoteProfile.testFixtures";
+import { useNativeRemoteProfile as createNativeRemoteProfile } from "@/host/remote/nativeRemoteProfile.testFixtures";
 import { SettingsAuthority } from "./SettingsAuthority";
 
-const root = useNativeRemoteProfile();
+const root = createNativeRemoteProfile();
 
 describe("SettingsAuthority managed-host persistence", () => {
   it("reads and atomically replaces settings through the live native profile owner", async () => {

@@ -5,22 +5,27 @@ import type { CommandSpec } from "../base";
 import type { OpenCodeClient, SessionInterruptResponse } from "./clientTypes";
 import type { OpenCodeServerChildObserver, OpenCodeServerHandle } from "./server";
 
-const mocks = vi.hoisted(() => ({
-  buildOpenCodeServerCommand:
-    vi.fn<
-      (
-        location: ProjectLocation,
-        resolvedExecPath?: string,
-        env?: Record<string, string>,
-      ) => CommandSpec
-    >(),
-  makeOpenCodeClient: vi.fn<() => unknown>(),
-  resolveAgentBinaryPath: vi.fn<() => string>(),
-  spawnOpenCodeServer: vi.fn<() => OpenCodeServerHandle>(),
-  disposeSpawnedOpenCodeServerHandles: vi.fn<() => void>(),
-  nativeUsageRequest: vi.fn(),
-  createNativeUsageHttpClient: vi.fn(() => ({ request: mocks.nativeUsageRequest })),
-}));
+const mocks = vi.hoisted(() => {
+  const nativeUsageRequest = vi.fn<(...args: unknown[]) => unknown>();
+  return {
+    buildOpenCodeServerCommand:
+      vi.fn<
+        (
+          location: ProjectLocation,
+          resolvedExecPath?: string,
+          env?: Record<string, string>,
+        ) => CommandSpec
+      >(),
+    makeOpenCodeClient: vi.fn<() => unknown>(),
+    resolveAgentBinaryPath: vi.fn<() => string>(),
+    spawnOpenCodeServer: vi.fn<() => OpenCodeServerHandle>(),
+    disposeSpawnedOpenCodeServerHandles: vi.fn<() => void>(),
+    nativeUsageRequest,
+    createNativeUsageHttpClient: vi.fn<() => { request: typeof nativeUsageRequest }>(() => ({
+      request: nativeUsageRequest,
+    })),
+  };
+});
 
 vi.mock("./binary", () => ({
   resolveOpenCodeBinary: mocks.resolveAgentBinaryPath,

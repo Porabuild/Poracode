@@ -1,9 +1,6 @@
 import { HostOwnerController } from "@/backend/ownership/HostOwnerController";
 import { AsyncDatabaseWrites } from "@/host/db/asyncWrites";
-import {
-  computeDatabaseRegistryDigest,
-  LATEST_SCHEMA_VERSION,
-} from "@/host/db/databaseRegistry";
+import { computeDatabaseRegistryDigest, LATEST_SCHEMA_VERSION } from "@/host/db/databaseRegistry";
 import { tryResolveHostdBinary } from "@/host/hostd/HostdClient";
 import type { PoracodePaths } from "@/shared/poracodePaths";
 import { mkdtempSync, rmSync } from "node:fs";

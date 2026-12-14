@@ -429,12 +429,16 @@ async function runGh(
   // Only a repository selected by Poracode may override the Git repository at cwd.
   if (projectEnv) delete projectEnv.GH_REPO;
   const direct = machineReadable || scopedPosix || projectEnv !== undefined;
-  const { stdout } = await runNativeCommand(direct ? "gh" : spec.command, direct ? args : spec.args, {
-    timeout: timeoutMs,
-    ...(cwd ? { cwd } : {}),
-    ...(options?.maxBufferBytes ? { maxBuffer: options.maxBufferBytes } : {}),
-    env: { ...env, ...options?.env },
-  });
+  const { stdout } = await runNativeCommand(
+    direct ? "gh" : spec.command,
+    direct ? args : spec.args,
+    {
+      timeout: timeoutMs,
+      ...(cwd ? { cwd } : {}),
+      ...(options?.maxBufferBytes ? { maxBuffer: options.maxBufferBytes } : {}),
+      env: { ...env, ...options?.env },
+    },
+  );
   return stdout;
 }
 

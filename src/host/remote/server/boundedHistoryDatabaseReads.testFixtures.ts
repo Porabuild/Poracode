@@ -1,10 +1,16 @@
 import { isThreadTurnActive } from "@/shared/contracts";
 import { getSqlite } from "@/host/db/connection";
 import { dbGetThreadTerminalScrollback } from "@/host/db/terminalScrollback.testFixtures";
-import { dbReadCompletedTurnPhase1, dbReadCompletedTurnPhase2 } from "@/host/db/completedTurnPages.testFixtures";
+import {
+  dbReadCompletedTurnPhase1,
+  dbReadCompletedTurnPhase2,
+} from "@/host/db/completedTurnPages.testFixtures";
 import { dbReadThreadHistoryPagePhase1 } from "@/host/db/historyReads.testFixtures";
 import { RUNTIME_PAGE_BOUNDARY_SCAN_SIZE } from "@/host/db/runtimeTimelineReads";
-import {dbGetThreadContextUsage,dbReadLatestThreadGoalItem} from "@/host/db/runtimeReferenceReads.testFixtures";
+import {
+  dbGetThreadContextUsage,
+  dbReadLatestThreadGoalItem,
+} from "@/host/db/runtimeReferenceReads.testFixtures";
 import type { RemoteRuntimeHistoryNotice } from "@/shared/remote";
 import {
   CATALOG_READS_CAPABILITY,

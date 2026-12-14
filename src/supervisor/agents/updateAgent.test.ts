@@ -8,7 +8,7 @@ const readAgentCommandOutputMock = vi.hoisted(() =>
 const resolveAgentBinaryPathMock = vi.hoisted(() =>
   vi.fn<typeof import("./binaryResolver").resolveAgentBinaryPath>(),
 );
-const publicRegistryRequestMock = vi.hoisted(() => vi.fn());
+const publicRegistryRequestMock = vi.hoisted(() => vi.fn<(...args: unknown[]) => unknown>());
 
 vi.mock("./base", async (importOriginal) => {
   const actual = await importOriginal<typeof import("./base")>();

@@ -254,9 +254,7 @@ describe("SkillsService", () => {
     });
 
     const result = await nativeService.scan({ projectLocation, agentKind: "claude" });
-    expect(
-      result.skills.some((skill) => skill.folderName === "native-unavailable"),
-    ).toBe(false);
+    expect(result.skills.some((skill) => skill.folderName === "native-unavailable")).toBe(false);
     expect(result.issues).toEqual(
       expect.arrayContaining([
         expect.objectContaining({
@@ -288,9 +286,10 @@ describe("SkillsService", () => {
     });
 
     const result = await nativeService.scan({ projectLocation, agentKind: "claude" });
-    expect(
-      result.skills.find((skill) => skill.folderName === "native-read-error"),
-    ).toMatchObject({ valid: false, invalidReason: "read-error" });
+    expect(result.skills.find((skill) => skill.folderName === "native-read-error")).toMatchObject({
+      valid: false,
+      invalidReason: "read-error",
+    });
     expect(result.issues).toEqual(
       expect.arrayContaining([
         expect.objectContaining({

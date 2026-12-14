@@ -1,8 +1,7 @@
 import { HostOwnerController } from "./ownership/HostOwnerController";
 import { getAsyncDatabaseWrites } from "@/host/db/asyncWrites";
 import { runtimeHistoryNoticeExactToken } from "@/shared/runtimeHistoryNotice";
-import { randomUUID } from "node:crypto";
-import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
+import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { once } from "node:events";
@@ -78,15 +77,16 @@ const composedDesktopServices: BackendDesktopServices[] = [];
 const sockets: WebSocket[] = [];
 const tempDirs: string[] = [];
 const owners: HostOwnerController[] = [];
-async function openProfile() {
+async function openProfile(kind: "headless" | "desktop" = "headless") {
   const root = mkdtempSync(join(tmpdir(), "poracode-ack-composition-"));
   tempDirs.push(root);
-  const owner = HostOwnerController.acquire(join(root, "test"), "headless");
+  const owner = HostOwnerController.acquire(join(root, "test"), kind);
   owners.push(owner);
   const { paths, lease } = await owner.initialize({ mode: "session-only" });
   return {
     dir: paths.baseDir,
     ownerGeneration: lease.generation,
+    dataFencePath: kind === "desktop" ? lease.paths.dataFencePath : undefined,
     assertOwnerActive: () => lease.assertActive(),
   };
 }
@@ -224,6 +224,7 @@ async function connect(
 async function composeDesktopBackend({
   dir,
   ownerGeneration,
+  dataFencePath,
   assertOwnerActive,
 }: Awaited<ReturnType<typeof openProfile>>): Promise<{
   host: BackendHostCore;
@@ -239,9 +240,11 @@ async function composeDesktopBackend({
     secretStorageKey: "secret",
   };
   const host = await BackendHostCore.open({
-    ownerGeneration: randomUUID(),
+    ownerGeneration,
     baseDir: dir,
     dbPath: join(dir, "state.sqlite"),
+    ...(dataFencePath ? { dataFencePath } : {}),
+    assertOwnerActive,
     supervisor,
     onEvent: (event) => {
       services?.observeSupervisorEvent(event);
@@ -257,6 +260,7 @@ async function composeDesktopBackend({
     initialize: {
       baseDir: dir,
       dbPath: join(dir, "state.sqlite"),
+      ...(dataFencePath ? { dataFencePath } : {}),
       supervisor,
       desktop: { channel: "stable", settingsPath: join(dir, "settings.json") },
     },
@@ -402,16 +406,14 @@ async function assertAcknowledgementRecovery(input: {
 describe.skipIf(!sqliteAvailable)("B1 acknowledgement composition path", () => {
   it("headless funnel: the real server publishes the acknowledgement recovery", async () => {
     if (nativeBindingEnv) process.env.PORACODE_BETTER_SQLITE3_NATIVE_BINDING = nativeBindingEnv;
-    const root = mkdtempSync(join(tmpdir(), "poracode-ack-composition-"));
-    tempDirs.push(root);
-    const dir = join(root, "test.host-v1");
-    mkdirSync(dir);
+    const { dir, ownerGeneration, assertOwnerActive } = await openProfile();
 
     let server: RemoteAccessServer | null = null;
     const host = await BackendHostCore.open({
-      ownerGeneration: randomUUID(),
+      ownerGeneration,
       baseDir: dir,
       dbPath: join(dir, "state.sqlite"),
+      assertOwnerActive,
       supervisor: {
         appVersion: "test",
         isDev: false,
@@ -460,16 +462,12 @@ describe.skipIf(!sqliteAvailable)("B1 acknowledgement composition path", () => {
 
   it("desktop funnel: the real BackendDesktopServices composition forwards the recovery", async () => {
     if (nativeBindingEnv) process.env.PORACODE_BETTER_SQLITE3_NATIVE_BINDING = nativeBindingEnv;
-    const root = mkdtempSync(join(tmpdir(), "poracode-ack-composition-"));
-    tempDirs.push(root);
-    const dir = join(root, "test.host-v1");
-    mkdirSync(dir);
 
     // The composed server binds an ephemeral loopback port instead of scanning
     // the production range; the composition wiring under test is unchanged.
     vi.stubEnv("PORACODE_REMOTE_ACCESS_PORT", "0");
 
-    const composed = await composeDesktopBackend(await openProfile());
+    const composed = await composeDesktopBackend(await openProfile("desktop"));
     // The production readiness surface returned a live loopback credential.
     expect(composed.endpoint.pairingUrl).toContain("#token=");
     await seedCommittedPrefix();

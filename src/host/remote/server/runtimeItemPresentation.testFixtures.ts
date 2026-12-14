@@ -12,7 +12,10 @@ import {
 import { dbUpsertThread } from "@/host/db/threadWrites.testFixtures";
 import { dbUpsertProject } from "@/host/db/projectWrites.testFixtures";
 import { nativeBindingEnv, testThread } from "@/host/db/runtimeItems.testFixtures";
-import { RemoteAccessServer, type RemoteAccessServerOptions } from "../RemoteAccessServer.testFixtures";
+import {
+  RemoteAccessServer,
+  type RemoteAccessServerOptions,
+} from "../RemoteAccessServer.testFixtures";
 
 let server: RemoteAccessServer | undefined;
 let directory: string | undefined;

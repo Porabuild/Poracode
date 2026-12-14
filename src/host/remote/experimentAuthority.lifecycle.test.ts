@@ -1,4 +1,4 @@
-import { dbGetProjects } from "@/host/db/projectsThreads.testFixtures";
+import { dbGetProjects, dbGetState, dbGetThreads } from "@/host/db/projectsThreads.testFixtures";
 import { applyIdleExperiment } from "@/host/db/experimentIntents.testFixtures";
 import { startNativeTestWriter } from "@/host/db/nativeWriter.testFixtures";
 import { closeAsyncDatabaseWrites } from "@/host/db/asyncWrites";
@@ -28,8 +28,6 @@ import {
   resetProjectLifecycleGuardForTests,
   type DbExperimentIntentCommand,
 } from "@/host/db";
-import { dbGetThreads } from "@/host/db/projectsThreads.testFixtures";
-import { dbGetState } from "@/host/db/projectsThreads.testFixtures";
 import { dbSetState } from "@/host/db/appState.testFixtures";
 import { dbDeleteProject, dbUpsertProject } from "@/host/db/projectWrites.testFixtures";
 import { initDatabase, getSqlite } from "@/host/db/connection";

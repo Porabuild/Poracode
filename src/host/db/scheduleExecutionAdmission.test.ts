@@ -12,9 +12,9 @@ import {
 } from "./migratedDatabase.testFixtures";
 import { dbAdmitScheduleExecution } from "./scheduleExecutionAdmission.testFixtures";
 import { ScheduleExecutionAdmissionError } from "./scheduleAdmissionError";
-import { dbGetSchedule } from "./schedules.testFixtures";
 import {
   dbDeleteSchedule,
+  dbGetSchedule,
   dbPatchScheduleRuntime,
   dbUpsertSchedule,
 } from "./schedules.testFixtures";

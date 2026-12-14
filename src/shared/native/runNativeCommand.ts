@@ -76,15 +76,15 @@ async function captureNativeCommand(
       if (timer !== undefined) clearTimeout(timer);
       options?.signal?.removeEventListener("abort", onAbort);
       const complete = () => {
-        const stdoutBytes = Buffer.concat(stdout);
-        const stderrBytes = Buffer.concat(stderr);
-        if (code === 0) resolve({ stdout: stdoutBytes, stderr: stderrBytes });
+        const stdoutBuffer = Buffer.concat(stdout);
+        const stderrBuffer = Buffer.concat(stderr);
+        if (code === 0) resolve({ stdout: stdoutBuffer, stderr: stderrBuffer });
         else
           reject(
             new NativeCommandError(
               code,
-              stdoutBytes.toString("utf8"),
-              stderrBytes.toString("utf8"),
+              stdoutBuffer.toString("utf8"),
+              stderrBuffer.toString("utf8"),
             ),
           );
       };

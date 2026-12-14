@@ -6,9 +6,8 @@ import { setWslStagingService } from "../../wsl/staging";
 import { stageLaunchFiles } from "./launchFiles";
 
 const { runNativeCommand } = vi.hoisted(() => ({
-  runNativeCommand: vi.fn<
-    (file: string, args: readonly string[]) => Promise<{ stdout: string; stderr: string }>
-  >(),
+  runNativeCommand:
+    vi.fn<(file: string, args: readonly string[]) => Promise<{ stdout: string; stderr: string }>>(),
 }));
 
 vi.mock("@/shared/native/runNativeCommand", () => ({ runNativeCommand }));

@@ -31,10 +31,14 @@ vi.mock("node:fs/promises", async (importOriginal) => {
   return { ...original, readFile: vi.fn<typeof original.readFile>(original.readFile) };
 });
 
-const identityRequest = vi.hoisted(() => vi.fn());
+const identityRequest = vi.hoisted(() =>
+  vi.fn<(request: unknown, signal: AbortSignal) => Promise<unknown>>(),
+);
 const usageHttpOptions = vi.hoisted(() => ({ maxResponseBytes: 0 }));
 vi.mock("../../runtime/usageHttpClient", () => ({
-  createNativeUsageHttpClient: vi.fn((options: { maxResponseBytes?: number }) => {
+  createNativeUsageHttpClient: vi.fn<
+    (options: { maxResponseBytes?: number }) => { requestWithSignal: typeof identityRequest }
+  >((options: { maxResponseBytes?: number }) => {
     usageHttpOptions.maxResponseBytes = options.maxResponseBytes ?? 0;
     return { requestWithSignal: identityRequest };
   }),

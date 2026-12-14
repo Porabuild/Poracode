@@ -3,12 +3,7 @@ import { mkdir } from "node:fs/promises";
 import { homedir } from "node:os";
 import { dirname } from "node:path";
 import { writeFileAtomicAsync } from "@/shared/atomicFileAsync";
-import type {
-  SshHostKeyObservation,
-  SshHostKeyProbe,
-  SshResolvedTarget,
-  SshSystemTrust,
-} from "./sshHostKeyTrust";
+import type { SshHostKeyObservation, SshHostKeyProbe, SshSystemTrust } from "./sshHostKeyTrust";
 import type { NativeSshTrustTransport } from "./nativeSshTrustTransport";
 
 /** Test-only command seam used to exercise the native transport contract. */

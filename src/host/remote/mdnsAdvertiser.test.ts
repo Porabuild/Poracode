@@ -45,8 +45,19 @@ describe("mDNS advertise decision", () => {
 describe("managed mDNS lifetime", () => {
   it("waits for start before stopping and never restarts a retired endpoint", async () => {
     const pending = Promise.withResolvers<void>();
-    const invoke = vi.fn().mockReturnValueOnce(pending.promise).mockResolvedValue({});
-    const advertiser = createMdnsAdvertiser(ADVERTISEMENT, { invoke, onError: vi.fn() });
+    const invoke = vi
+      .fn<
+        (
+          op: "host.mdns.start" | "host.mdns.stop",
+          params: Record<string, unknown>,
+        ) => Promise<unknown>
+      >()
+      .mockReturnValueOnce(pending.promise)
+      .mockResolvedValue({});
+    const advertiser = createMdnsAdvertiser(ADVERTISEMENT, {
+      invoke,
+      onError: vi.fn<(error: unknown) => void>(),
+    });
     advertiser.start();
     advertiser.start();
     const stopped = advertiser.stop();
@@ -63,8 +74,16 @@ describe("managed mDNS lifetime", () => {
 
   it("keeps failed discovery optional and retires a possibly started socket", async () => {
     const error = new Error("unavailable");
-    const invoke = vi.fn().mockRejectedValueOnce(error).mockResolvedValue({});
-    const onError = vi.fn();
+    const invoke = vi
+      .fn<
+        (
+          op: "host.mdns.start" | "host.mdns.stop",
+          params: Record<string, unknown>,
+        ) => Promise<unknown>
+      >()
+      .mockRejectedValueOnce(error)
+      .mockResolvedValue({});
+    const onError = vi.fn<(error: unknown) => void>();
     const advertiser = createMdnsAdvertiser(ADVERTISEMENT, { invoke, onError });
     advertiser.start();
     await advertiser.stop();
@@ -72,8 +91,17 @@ describe("managed mDNS lifetime", () => {
     expect(invoke).toHaveBeenLastCalledWith("host.mdns.stop", {});
   });
   it("does not acquire the socket after stop", async () => {
-    const invoke = vi.fn();
-    const advertiser = createMdnsAdvertiser(ADVERTISEMENT, { invoke, onError: vi.fn() });
+    const invoke =
+      vi.fn<
+        (
+          op: "host.mdns.start" | "host.mdns.stop",
+          params: Record<string, unknown>,
+        ) => Promise<unknown>
+      >();
+    const advertiser = createMdnsAdvertiser(ADVERTISEMENT, {
+      invoke,
+      onError: vi.fn<(error: unknown) => void>(),
+    });
     await advertiser.stop();
     advertiser.start();
     expect(invoke).not.toHaveBeenCalled();

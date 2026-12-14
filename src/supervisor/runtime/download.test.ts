@@ -6,7 +6,9 @@ import { dirname, join } from "node:path";
 import { afterEach, expect, it, vi } from "vitest";
 
 const hostdMock = vi.hoisted(() => vi.fn<() => string | undefined>(() => "/fixture/hostd"));
-const spawnMock = vi.hoisted(() => vi.fn());
+const spawnMock = vi.hoisted(() =>
+  vi.fn<(command: string, args: string[], options: unknown) => unknown>(),
+);
 vi.mock("@/shared/native/hostdBinary", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/shared/native/hostdBinary")>()),
   tryResolveHostdBinary: hostdMock,
@@ -109,7 +111,7 @@ it("streams Rust progress, passes a bounded atomic request, and forwards verific
     child.finish(0);
   });
   const progress: Array<{ bytesReceived: number; bytesTotal: number }> = [];
-  const verifyStart = vi.fn();
+  const verifyStart = vi.fn<() => void>();
 
   await downloadToFile("https://example.invalid/archive", path, {
     maxBytes: 1024,

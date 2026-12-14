@@ -32,11 +32,11 @@ describe("spawnAndAwaitExit native reap failure", () => {
         timeoutMs: 20,
         label: "wedged extraction",
       });
-      const outcome = expect(pending).rejects.toThrow(
+      pending.catch(() => undefined);
+      await vi.advanceTimersByTimeAsync(20);
+      await expect(pending).rejects.toThrow(
         /wedged extraction timed out after 20ms and could not be confirmed exited after SIGKILL/u,
       );
-      await vi.advanceTimersByTimeAsync(20);
-      await outcome;
       expect(mocks.stop).toHaveBeenCalledTimes(1);
     } finally {
       vi.useRealTimers();

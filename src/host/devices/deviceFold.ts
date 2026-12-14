@@ -1,10 +1,6 @@
 import { z } from "zod";
 import { devicePreviewIosConfigSchema } from "@/shared/devicePreview";
-import {
-  DeviceHubHingeError,
-  deviceHubHingeRequest,
-  deviceHubHttpRequest,
-} from "./deviceHubHttp";
+import { DeviceHubHingeError, deviceHubHingeRequest, deviceHubHttpRequest } from "./deviceHubHttp";
 import type { DeviceHubHandle, DeviceHubRuntime } from "./DeviceHubRuntime";
 import { DeviceWorkspaceError } from "./deviceProcess";
 
@@ -12,7 +8,6 @@ import { DeviceWorkspaceError } from "./deviceProcess";
 // request is binary tag 0x0f + JSON {"angle":0..180}; the ack is tag 0x8f +
 // JSON {"ok":boolean,"angle":number,"error"?:string}. Other helper packets
 // (config/media) may arrive on the same socket and are ignored here.
-const HINGE_REQUEST_TAG = 0x0f;
 const HINGE_ACK_TAG = 0x8f;
 const hingeAckSchema = z.object({
   ok: z.boolean(),
@@ -62,9 +57,7 @@ async function readHelperConfig(
     });
     if (!response.ok) throw foldFailed("The foldable preview helper is unavailable.");
     if (!response.body) throw foldFailed("The foldable preview helper returned no config.");
-    const value: unknown = JSON.parse(
-      new TextDecoder().decode(response.body),
-    );
+    const value: unknown = JSON.parse(new TextDecoder().decode(response.body));
     const config = foldHelperConfigSchema.safeParse(value);
     if (!config.success) throw foldFailed("The foldable preview helper returned no config.");
     // Mid-animation configs can carry fractional angles; fold consumers

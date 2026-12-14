@@ -1,4 +1,7 @@
-vi.mock("@/shared/ipc/transport/framedChild",async()=>import("@/shared/ipc/transport/framedChild.testFixtures"));
+vi.mock(
+  "@/shared/ipc/transport/framedChild",
+  async () => import("@/shared/ipc/transport/framedChild.testFixtures"),
+);
 vi.mock(
   "@/host/supervisor/nativeSupervisor",
   async () => import("@/host/supervisor/nativeSupervisor.testFixtures"),
@@ -76,7 +79,10 @@ const scheduleWriter = vi.hoisted(() => {
 
 const scheduleResultReader = vi.hoisted(() =>
   vi.fn<
-    (threadId: string, cursor: number) => Promise<{ summary: string | null; changedFiles: string[] }>
+    (
+      threadId: string,
+      cursor: number,
+    ) => Promise<{ summary: string | null; changedFiles: string[] }>
   >(async () => ({ summary: null, changedFiles: [] })),
 );
 

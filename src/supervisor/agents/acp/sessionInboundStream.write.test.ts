@@ -37,7 +37,11 @@ describe("ACP outbound native message boundary", () => {
     const stream = createAcpInboundStream(output, input, { onBeforeWrite });
     const writer = stream.writable.getWriter();
     const writing = writer.write(prompt);
-    const second: AnyMessage = { jsonrpc: "2.0", method: "session/cancel", params: { sessionId: "s" } };
+    const second: AnyMessage = {
+      jsonrpc: "2.0",
+      method: "session/cancel",
+      params: { sessionId: "s" },
+    };
     const writingSecond = writer.write(second);
     try {
       await Promise.resolve();
@@ -65,11 +69,9 @@ describe("ACP outbound native message boundary", () => {
     const output = new WritableStream<AnyMessage>();
     const held = output.getWriter();
     const onBeforeWrite = vi.fn<(message: AnyMessage) => void>();
-    const stream = createAcpInboundStream(
-      output,
-      new ReadableStream<NativeProviderMessage>(),
-      { onBeforeWrite },
-    );
+    const stream = createAcpInboundStream(output, new ReadableStream<NativeProviderMessage>(), {
+      onBeforeWrite,
+    });
     const writer = stream.writable.getWriter();
     try {
       await expect(writer.write(prompt)).rejects.toBeInstanceOf(TypeError);
@@ -89,11 +91,9 @@ describe("ACP outbound native message boundary", () => {
       },
     });
     const onBeforeWrite = vi.fn<(message: AnyMessage) => void>();
-    const stream = createAcpInboundStream(
-      output,
-      new ReadableStream<NativeProviderMessage>(),
-      { onBeforeWrite },
-    );
+    const stream = createAcpInboundStream(output, new ReadableStream<NativeProviderMessage>(), {
+      onBeforeWrite,
+    });
     const writer = stream.writable.getWriter();
     try {
       await expect(writer.write(prompt)).rejects.toBe(failure);

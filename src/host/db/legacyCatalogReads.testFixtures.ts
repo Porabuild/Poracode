@@ -1,5 +1,5 @@
 import { dbGetProjects, dbGetThreads, dbGetThreadsPage } from "./projectsThreads.testFixtures";
-import {dbGetThreadRuntimeSummariesCommitted} from "./runtimeReferenceReads.testFixtures";
+import { dbGetThreadRuntimeSummariesCommitted } from "./runtimeReferenceReads.testFixtures";
 
 function summariesFor(threads: ReturnType<typeof dbGetThreads>) {
   return dbGetThreadRuntimeSummariesCommitted(

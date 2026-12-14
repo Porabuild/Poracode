@@ -10,8 +10,8 @@ import type { SupervisorEvent } from "@/shared/ipc";
 import { closeDatabase, getSqlite, initDatabase } from "@/host/db/connection";
 import { dbUpsertThread } from "@/host/db/threadWrites.testFixtures";
 import { dbUpsertProject } from "@/host/db/projectWrites.testFixtures";
-import {dbApplyThreadRuntimeEvents} from "@/host/db/runtimeItems";
-import {dbReadThreadRuntimeItems} from "@/host/db/runtimeReferenceReads.testFixtures";
+import { dbApplyThreadRuntimeEvents } from "@/host/db/runtimeItems";
+import { dbReadThreadRuntimeItems } from "@/host/db/runtimeReferenceReads.testFixtures";
 import { applyThreadRuntimeEventsNow } from "@/host/db/runtimeItemsWriter.testFixtures";
 import { RuntimeDurableGapStore } from "@/host/db/runtimeDurableGap";
 import {

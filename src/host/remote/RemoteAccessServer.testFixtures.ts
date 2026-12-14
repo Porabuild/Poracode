@@ -266,7 +266,7 @@ function fixtureSecurity(policy: FixtureSecurityPolicy, method: unknown) {
     const parsed = new URL(`http://${policy.host.trim()}`);
     const hostname = parsed.hostname.toLowerCase().replace(/^\[|\]$/g, "");
     const port = parsed.port ? Number(parsed.port) : null;
-    if (!parsed.username && !parsed.password && !/[\/?#]/.test(policy.host)) {
+    if (!parsed.username && !parsed.password && !/[/?#]/.test(policy.host)) {
       if (hostname === "localhost" || isIP(hostname) !== 0) {
         hostAllowed = port === null || port === policy.localPort;
       } else {

@@ -9,7 +9,10 @@ import { createForwardOriginIdentity } from "../portForward/forwardOriginIdentit
 import { FORWARD_ORIGIN_EXCHANGE_PATH, PortProxy } from "../portForward/portProxy";
 import { rawRequestWithAuthority, type CleanupRegistry } from "../portForward/testFixtures";
 import { RemotePortForwardGateway } from "../RemotePortForwardGateway";
-import { RemoteAccessServer, type RemoteAccessServerOptions } from "../RemoteAccessServer.testFixtures";
+import {
+  RemoteAccessServer,
+  type RemoteAccessServerOptions,
+} from "../RemoteAccessServer.testFixtures";
 import {
   REMOTE_PROTOCOL_VERSION_HEADER,
   REMOTE_PROTOCOL_VERSION_HEADER_VALUE,
@@ -133,7 +136,7 @@ async function startConfiguredHost(
       : {}),
   });
   cleanup.push(async () => {
-    gateway.dispose();
+    await gateway.dispose();
     portProxy.dispose();
     await server.dispose();
   });
@@ -249,7 +252,7 @@ async function startUnconfiguredHost(forwardablePorts: readonly number[] = []) {
     portForward: gateway,
   });
   cleanup.push(async () => {
-    gateway.dispose();
+    await gateway.dispose();
     await server.dispose();
   });
   const info = await server.start();

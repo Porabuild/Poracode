@@ -136,7 +136,8 @@ vi.mock("@/host/db/completedTurnPages.testFixtures", () => ({
 }));
 
 vi.mock("@/host/db/runtimeReferenceReads.testFixtures", async (importOriginal) => {
-  const actual = await importOriginal<typeof import("@/host/db/runtimeReferenceReads.testFixtures")>();
+  const actual =
+    await importOriginal<typeof import("@/host/db/runtimeReferenceReads.testFixtures")>();
   return {
     ...actual,
     dbReadLatestThreadGoalItem: vi.fn<() => null>(() => null),

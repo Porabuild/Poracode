@@ -3,6 +3,7 @@ import { REMOTE_AUDIT_LOG_VERSION } from "./auditLog";
 import type { IncomingMessage } from "node:http";
 import {
   REMOTE_PROCEDURE_SPECS,
+  REMOTE_PROTOCOL_VERSION_HEADER,
   isRemoteProcedure,
   isThreadRuntimeLaunchProcedure,
   remoteGitCallPayloadSchema,
@@ -21,7 +22,6 @@ import { readJsonBody } from "./requestBody";
 import { runRemoteCommand } from "./remoteCommandIdempotency";
 import { authorizeProjectProcedurePayload } from "./projectProcedureAuthorization";
 import { isProjectWatchProcedure, runProjectWatchProcedure } from "./projectWatchProcedure";
-import { REMOTE_PROTOCOL_VERSION_HEADER } from "@/shared/remote";
 import {
   assertOwnedThreadReopenRuntime,
   requireThreadRuntimeSelectionRoute,

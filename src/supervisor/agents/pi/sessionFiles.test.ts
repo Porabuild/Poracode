@@ -4,6 +4,7 @@ import {
   discoverPiSessionRef,
   resolveNativePiSessionPath,
   snapshotPiPreSpawnSessions,
+  type NativePiSession,
 } from "./sessionFiles";
 
 const location = { kind: "posix", path: "/projects/demo" } as const;
@@ -21,7 +22,7 @@ describe("Pi native session discovery", () => {
     vi.stubEnv("PI_CODING_AGENT_SESSION_DIR", "/pi/sessions");
     const existing = { id: "existing", path: "/pi/sessions/group/old.jsonl", mtimeMs: 3 };
     const scanner = vi
-      .fn(async () => [
+      .fn<(sessionsDir: string, cwd: string) => Promise<NativePiSession[]>>(async () => [
         existing,
         { id: "new", path: "/pi/sessions/group/new.jsonl", mtimeMs: 2 },
         { id: "older", path: "/pi/sessions/group/older.jsonl", mtimeMs: 1 },
@@ -36,9 +37,9 @@ describe("Pi native session discovery", () => {
   });
 
   it("resolves a session path through native discovery", async () => {
-    const scanner = vi.fn(async () => [
-      { id: "session-id", path: "/pi/sessions/group/session.jsonl", mtimeMs: 42 },
-    ]);
+    const scanner = vi.fn<(sessionsDir: string, cwd: string) => Promise<NativePiSession[]>>(
+      async () => [{ id: "session-id", path: "/pi/sessions/group/session.jsonl", mtimeMs: 42 }],
+    );
     unbind = bindNativePiSessionScanner(scanner);
 
     await expect(resolveNativePiSessionPath("/projects/demo", "session-id")).resolves.toBe(

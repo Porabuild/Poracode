@@ -163,7 +163,7 @@ async function connectAndWaitForClose(port: number, payload: string): Promise<vo
 
 afterEach(async () => {
   for (const gateway of gateways.splice(0)) {
-    gateway.dispose();
+    await gateway.dispose();
   }
   await Promise.all(
     netServers
@@ -376,7 +376,7 @@ describe("RemotePortForwardGateway.startForward / stopForward", () => {
     });
     const closed = new Promise<void>((resolve) => socket.once("close", () => resolve()));
 
-    gateway.dispose();
+    await gateway.dispose();
 
     await closed;
     expect(gateway.listForwards()).toEqual([]);
@@ -394,7 +394,7 @@ describe("RemotePortForwardGateway.startForward / stopForward", () => {
   it("rejects startForward and scanPorts once disposed", async () => {
     const { port: targetPort } = await startEchoServer();
     const gateway = makeGateway({ bindHost: "127.0.0.1", candidatePorts: [targetPort] });
-    gateway.dispose();
+    await gateway.dispose();
 
     const disposedStart = gateway.startForward(targetPort);
     await expect(disposedStart).rejects.toThrow(RemoteHttpError);
@@ -415,10 +415,11 @@ describe("RemotePortForwardGateway.startForward / stopForward", () => {
     // `dispose()` runs synchronously right after. The gateway must not
     // register (or leave open) a listener that nothing will ever close.
     const startPromise = gateway.startForward(targetPort);
-    gateway.dispose();
+    const disposed = gateway.dispose();
 
     await expect(startPromise).rejects.toThrow(RemoteHttpError);
     await expect(startPromise).rejects.toMatchObject({ code: "gateway_disposed", status: 503 });
+    await disposed;
     expect(gateway.listForwards()).toEqual([]);
   });
 

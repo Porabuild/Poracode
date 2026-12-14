@@ -199,10 +199,7 @@ describe("native remote WebSocket adapter", () => {
     ws.pause();
     ws.on("message", (data) => seen.push(data.toString()));
     appSide.write(
-      Buffer.concat([
-        encodeRecord(0x1, Buffer.from("one")),
-        encodeRecord(0x1, Buffer.from("two")),
-      ]),
+      Buffer.concat([encodeRecord(0x1, Buffer.from("one")), encodeRecord(0x1, Buffer.from("two"))]),
     );
     const sent = new Promise<void>((resolve, reject) =>
       ws.send("while-paused", (error) => (error ? reject(error) : resolve())),
@@ -229,9 +226,7 @@ describe("native remote WebSocket adapter", () => {
     expect(ws.readyState).toBe(ws.CLOSED);
   });
 
-  it(
-    "fails each outstanding send callback exactly once when the private socket closes",
-    async () => {
+  it("fails each outstanding send callback exactly once when the private socket closes", async () => {
     const { ws, reader } = await createAdapter();
     let callbackCount = 0;
     const failed = Promise.withResolvers<Error | undefined>();
@@ -248,8 +243,7 @@ describe("native remote WebSocket adapter", () => {
     await expect(failed.promise).resolves.toBeInstanceOf(Error);
     expect(callbackCount).toBe(1);
     expect(ws.bufferedAmount).toBe(0);
-    },
-  );
+  });
 
   it("terminates a close handshake that does not receive its peer response", async () => {
     const { ws, reader } = await createAdapter({ closeTimeoutMs: 10 });

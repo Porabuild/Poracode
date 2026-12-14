@@ -52,7 +52,9 @@ function makeFakeChild(options: WslLineChildOpts) {
     child,
     requests,
     hello() {
-      options.onLine(JSON.stringify({ helper: "poracode-wslexec", protocolVersion: 1, mode: "commands" }));
+      options.onLine(
+        JSON.stringify({ helper: "poracode-wslexec", protocolVersion: 1, mode: "commands" }),
+      );
     },
     respond(message: Record<string, unknown>) {
       options.onLine(JSON.stringify(message));
@@ -71,7 +73,10 @@ let helpersRoot: string;
 let children: ReturnType<typeof makeFakeChild>[];
 
 beforeEach(() => {
-  helpersRoot = join(tmpdir(), `wsl-command-test-${process.pid}-${Math.random().toString(36).slice(2)}`);
+  helpersRoot = join(
+    tmpdir(),
+    `wsl-command-test-${process.pid}-${Math.random().toString(36).slice(2)}`,
+  );
   mkdirSync(join(helpersRoot, "wslexec", "linux-x64"), { recursive: true });
   writeFileSync(join(helpersRoot, "wslexec", "linux-x64", "poracode-wslexec"), "fixture");
   children = [];
@@ -84,15 +89,19 @@ afterEach(() => {
   rmSync(helpersRoot, { recursive: true, force: true });
 });
 
-function clientFor(options: {
-  helloTimeoutMs?: number;
-  disposeTimeoutMs?: number;
-  deploy?: () => Promise<{ home: string; linuxBaseDir: string } | null>;
-} = {}) {
+function clientFor(
+  options: {
+    helloTimeoutMs?: number;
+    disposeTimeoutMs?: number;
+    deploy?: () => Promise<{ home: string; linuxBaseDir: string } | null>;
+  } = {},
+) {
   return new WslCommandClient({
     helpersDir: helpersRoot,
     probeArch: async () => "x64",
-    deploy: options.deploy ?? (async () => ({ home: "/home/test", linuxBaseDir: "/home/test/.poracode" })),
+    deploy:
+      options.deploy ??
+      (async () => ({ home: "/home/test", linuxBaseDir: "/home/test/.poracode" })),
     spawn: (spawnOptions) => {
       const fake = makeFakeChild(spawnOptions);
       children.push(fake);
@@ -106,13 +115,18 @@ function clientFor(options: {
 describe("WslCommandClient", () => {
   it("allows the larger request frame only for the bounded forge helper invocation", async () => {
     const client = clientFor();
-    const pending = client.request("Ubuntu", "/v1/process/exec", {
-      command: "/home/test/.poracode/forge-http/poracode-forge-http",
-      args: ["--forge-http-stdio"],
-      maxInputBytes: 8 * 1024 * 1024,
-      maxOutputBytes: 68 * 1024 * 1024,
-      input: "x".repeat(3 * 1024 * 1024),
-    }, 1_000);
+    const pending = client.request(
+      "Ubuntu",
+      "/v1/process/exec",
+      {
+        command: "/home/test/.poracode/forge-http/poracode-forge-http",
+        args: ["--forge-http-stdio"],
+        maxInputBytes: 8 * 1024 * 1024,
+        maxOutputBytes: 68 * 1024 * 1024,
+        input: "x".repeat(3 * 1024 * 1024),
+      },
+      1_000,
+    );
     await vi.waitFor(() => expect(children).toHaveLength(1));
     children[0]!.hello();
     await vi.waitFor(() => expect(children[0]!.requests).toHaveLength(1));
@@ -128,13 +142,18 @@ describe("WslCommandClient", () => {
     children[0]!.respond({ id: request.id, ok: true, data: { ok: true } });
     await expect(pending).resolves.toEqual({ ok: true });
 
-    const oversizedInput = client.request("Ubuntu", "/v1/process/exec", {
-      command: "/home/test/.poracode/forge-http/poracode-forge-http",
-      args: ["--forge-http-stdio"],
-      maxInputBytes: 8 * 1024 * 1024,
-      maxOutputBytes: 68 * 1024 * 1024,
-      input: "x".repeat(8 * 1024 * 1024 + 1),
-    }, 1_000);
+    const oversizedInput = client.request(
+      "Ubuntu",
+      "/v1/process/exec",
+      {
+        command: "/home/test/.poracode/forge-http/poracode-forge-http",
+        args: ["--forge-http-stdio"],
+        maxInputBytes: 8 * 1024 * 1024,
+        maxOutputBytes: 68 * 1024 * 1024,
+        input: "x".repeat(8 * 1024 * 1024 + 1),
+      },
+      1_000,
+    );
     await expect(oversizedInput).rejects.toThrow("request exceeds the frame limit");
 
     for (const body of [
@@ -167,8 +186,18 @@ describe("WslCommandClient", () => {
 
   it("starts one helper per distro and correlates typed responses by string id", async () => {
     const client = clientFor();
-    const first = client.request<{ result: number }>("Ubuntu", "/v1/git/exec", { command: "status" }, 1_000);
-    const second = client.request<{ result: number }>("Ubuntu", "/v1/git/batch", { calls: [1, 2] }, 1_000);
+    const first = client.request<{ result: number }>(
+      "Ubuntu",
+      "/v1/git/exec",
+      { command: "status" },
+      1_000,
+    );
+    const second = client.request<{ result: number }>(
+      "Ubuntu",
+      "/v1/git/batch",
+      { calls: [1, 2] },
+      1_000,
+    );
     await vi.waitFor(() => expect(children).toHaveLength(1));
     children[0]!.hello();
     await vi.waitFor(() => expect(children[0]!.requests).toHaveLength(2));
@@ -186,11 +215,11 @@ describe("WslCommandClient", () => {
   it("does not retry an operation after timeout and reuses a helper only on a later call", async () => {
     const client = clientFor({ disposeTimeoutMs: 10 });
     const pending = client.request("Ubuntu", "/v1/process/exec", { command: "write" }, 15);
-    const rejection = expect(pending).rejects.toMatchObject({ code: "ETIMEOUT" });
+    pending.catch(() => undefined);
     await vi.waitFor(() => expect(children).toHaveLength(1));
     children[0]!.hello();
     await vi.waitFor(() => expect(children[0]!.requests).toHaveLength(1));
-    await rejection;
+    await expect(pending).rejects.toMatchObject({ code: "ETIMEOUT" });
     await vi.waitFor(() => expect(children[0]!.child.killed).toBe(true));
     expect(children[0]!.requests).toHaveLength(1);
 

@@ -312,7 +312,7 @@ describe("SSH connection manager lifecycle", () => {
       const fakeSsh = join(root, "fake-ssh.sh");
       writeFileSync(
         fakeSsh,
-        "#!/bin/sh\nwhile [ \"$#\" -gt 0 ]; do\n  if [ \"$1\" = sh ]; then exec /bin/sh -c \"$*\"; fi\n  shift\ndone\nexit 90\n",
+        '#!/bin/sh\nwhile [ "$#" -gt 0 ]; do\n  if [ "$1" = sh ]; then exec /bin/sh -c "$*"; fi\n  shift\ndone\nexit 90\n',
         "utf8",
       );
       chmodSync(fakeSsh, 0o755);
@@ -321,7 +321,7 @@ describe("SSH connection manager lifecycle", () => {
         .spyOn(sshBootstrap, "bootstrapRemoteRuntime")
         .mockImplementation(async (transport) => {
           const stdout = await transport.runScript(
-            "printf '%s|%s|%s\\n' \"$1\" \"$2\" \"$3\"",
+            'printf \'%s|%s|%s\\n\' "$1" "$2" "$3"',
             ["argument with spaces", "; not shell syntax", "single'quote"],
             5_000,
           );

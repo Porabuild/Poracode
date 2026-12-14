@@ -292,9 +292,7 @@ function runUsageScanner(
   });
 }
 
-let moduleMemo:
-  | { context: string; signature: string; result: ClaudeCostScan }
-  | undefined;
+let moduleMemo: { context: string; signature: string; result: ClaudeCostScan } | undefined;
 
 /** Drop the in-memory memo (tests that need to exercise an unchanged rescan). */
 export function clearClaudeCostScanMemo(): void {

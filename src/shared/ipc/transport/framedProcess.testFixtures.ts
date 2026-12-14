@@ -14,16 +14,30 @@ export const managedSupervisorPrelude = `const {supervisorChannel} = require(${J
 const channel = supervisorChannel();
 `;
 
-const channels = new WeakMap<ChildProcess,FramedIpcChannel>();
-export function launchFramedFixture(entry:string,env:NodeJS.ProcessEnv = process.env) {
- const child=launchFramedChild(resolve(entry),{...env,NODE_OPTIONS: [env.NODE_OPTIONS,"--disable-warning=ExperimentalWarning","--import",JSON.stringify(resolve("src/backend/backendChildProcessRegister.mjs"))].filter(Boolean).join(" ")});
- const channel=childChannel(child);
- channels.set(child,channel);
- channel.onMessage(message => child.emit("message",message));
- return child;
+const channels = new WeakMap<ChildProcess, FramedIpcChannel>();
+export function launchFramedFixture(entry: string, env: NodeJS.ProcessEnv = process.env) {
+  const child = launchFramedChild(resolve(entry), {
+    ...env,
+    NODE_OPTIONS: [
+      env.NODE_OPTIONS,
+      "--disable-warning=ExperimentalWarning",
+      "--import",
+      JSON.stringify(resolve("src/backend/backendChildProcessRegister.mjs")),
+    ]
+      .filter(Boolean)
+      .join(" "),
+  });
+  const channel = childChannel(child);
+  channels.set(child, channel);
+  channel.onMessage((message) => child.emit("message", message));
+  return child;
 }
-export function sendFramedFixture(child:ChildProcess,message: unknown, callback?:FramedIpcSendCallback) {
- const channel=channels.get(child);
- if(!channel)throw new Error("Unregistered fixture");
- return channel.send(message, callback);
+export function sendFramedFixture(
+  child: ChildProcess,
+  message: unknown,
+  callback?: FramedIpcSendCallback,
+) {
+  const channel = channels.get(child);
+  if (!channel) throw new Error("Unregistered fixture");
+  return channel.send(message, callback);
 }

@@ -17,8 +17,12 @@ import {
   type ClosedDatabaseTemplate,
 } from "./migratedDatabase.testFixtures";
 import { dbUpsertProject } from "./projectWrites.testFixtures";
-import { dbGetPrWatch, dbGetPrWatches } from "./prWatches.testFixtures";
-import { dbDeletePrWatch, dbUpsertPrWatch } from "./prWatches.testFixtures";
+import {
+  dbDeletePrWatch,
+  dbGetPrWatch,
+  dbGetPrWatches,
+  dbUpsertPrWatch,
+} from "./prWatches.testFixtures";
 
 const serverNativeBinding = join(process.cwd(), "dist", "server-native", "better_sqlite3.node");
 let nativeBindingEnv: string | undefined;
@@ -130,7 +134,9 @@ describe.each(["real sqlite", "memory"] as const)("prWatches (%s round-trip)", (
         expect(timer.get(...key)?.lastError).toBe("check failed");
         routed.upsert({ ...row, headBranch: "other" });
         await routed.pending?.(...key);
-        expect(() => routed.admitExecution(captured)).toThrow();
+        expect(() => routed.admitExecution(captured)).toThrow(
+          "The PR watch changed before its fix could launch.",
+        );
         await dbDeleteProject(row.projectId);
         expect(routed.list()).toEqual([]);
       } finally {

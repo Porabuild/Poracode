@@ -12,7 +12,7 @@ import {
   boundedThreadListPageSchema,
   catalogProjectListPageSchema,
 } from "@/shared/remote/catalogReadSchemas";
-import {dbGetThreadRuntimeSummariesCommitted} from "@/host/db/runtimeReferenceReads.testFixtures";
+import { dbGetThreadRuntimeSummariesCommitted } from "@/host/db/runtimeReferenceReads.testFixtures";
 import {
   dbReadCatalogProjectPhase1,
   dbReadCatalogProjectPhase2,

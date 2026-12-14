@@ -49,21 +49,21 @@ export class NativeShellListeners {
     this.closeGraceMs = options.closeGraceMs ?? CLOSE_GRACE_MS;
   }
 
-  readonly invoke = async <T>(op: string, params: Record<string, unknown>): Promise<T> => {
+  private assertReady(): void {
     if (this.closed) throw new Error("Native shell listeners are closed.");
     if (this.terminalError) throw this.terminalError;
+    if (this.pending.size >= this.maxPendingRequests) {
+      throw new Error("Native shell listener request limit reached.");
+    }
+  }
+
+  readonly invoke = async <T>(op: string, params: Record<string, unknown>): Promise<T> => {
+    this.assertReady();
     if (typeof op !== "string" || op.length === 0 || op.length > 128) {
       throw new Error("Invalid native shell listener operation.");
     }
-    if (this.pending.size >= this.maxPendingRequests) {
-      throw new Error("Native shell listener request limit reached.");
-    }
     const child = await this.start();
-    if (this.closed) throw new Error("Native shell listeners are closed.");
-    if (this.terminalError) throw this.terminalError;
-    if (this.pending.size >= this.maxPendingRequests) {
-      throw new Error("Native shell listener request limit reached.");
-    }
+    this.assertReady();
     const id = this.allocateId();
     const line = JSON.stringify({ id, op, params }) + "\n";
     if (Buffer.byteLength(line, "utf8") > this.maxFrameBytes) {
@@ -95,40 +95,55 @@ export class NativeShellListeners {
     if (this.startFlight) return this.startFlight;
     const binaryPath = this.options.binaryPath ?? tryResolveHostdBinary();
     if (!binaryPath) {
-      const error = new Error("Could not resolve the poracode-hostd executable for shell listeners.");
+      const error = new Error(
+        "Could not resolve the poracode-hostd executable for shell listeners.",
+      );
       this.terminalError = error;
       throw error;
     }
 
-    this.startFlight = Promise.resolve().then(() => {
-      const child = spawn(binaryPath, ["--shell-listeners-v1"], {
-        shell: false,
-        windowsHide: true,
-        detached: false,
-        stdio: ["pipe", "pipe", "pipe"],
-        env: process.env,
+    this.startFlight = Promise.resolve()
+      .then(() => {
+        const child = spawn(binaryPath, ["--shell-listeners-v1"], {
+          shell: false,
+          windowsHide: true,
+          detached: false,
+          stdio: ["pipe", "pipe", "pipe"],
+          env: process.env,
+        });
+        this.child = child;
+        child.stdout.setEncoding("utf8");
+        child.stderr.resume();
+        child.stdout.on("data", (chunk: string) => this.read(chunk));
+        child.stdout.on("error", (error) =>
+          this.fail(new Error(`Native shell listener output failed: ${error.message}`)),
+        );
+        child.stdin.on("error", (error) =>
+          this.fail(new Error(`Native shell listener input failed: ${error.message}`)),
+        );
+        child.on("error", (error) =>
+          this.fail(new Error(`Failed to launch native shell listeners: ${error.message}`)),
+        );
+        child.on("exit", (code, signal) => {
+          if (!this.closed && !this.terminalError) {
+            this.fail(
+              new Error(
+                `Native shell listeners exited unexpectedly (code ${String(code)}, signal ${String(signal)}).`,
+              ),
+            );
+          }
+        });
+        this.exitPromise = new Promise<void>((resolve) => child.once("close", () => resolve()));
+        return child;
+      })
+      .catch((cause: unknown) => {
+        const error = cause instanceof Error ? cause : new Error(String(cause));
+        this.fail(error);
+        throw error;
+      })
+      .finally(() => {
+        this.startFlight = null;
       });
-      this.child = child;
-      child.stdout.setEncoding("utf8");
-      child.stderr.resume();
-      child.stdout.on("data", (chunk: string) => this.read(chunk));
-      child.stdout.on("error", (error) => this.fail(new Error(`Native shell listener output failed: ${error.message}`)));
-      child.stdin.on("error", (error) => this.fail(new Error(`Native shell listener input failed: ${error.message}`)));
-      child.on("error", (error) => this.fail(new Error(`Failed to launch native shell listeners: ${error.message}`)));
-      child.on("exit", (code, signal) => {
-        if (!this.closed && !this.terminalError) {
-          this.fail(new Error(`Native shell listeners exited unexpectedly (code ${String(code)}, signal ${String(signal)}).`));
-        }
-      });
-      this.exitPromise = new Promise<void>((resolve) => child.once("close", () => resolve()));
-      return child;
-    }).catch((cause: unknown) => {
-      const error = cause instanceof Error ? cause : new Error(String(cause));
-      this.fail(error);
-      throw error;
-    }).finally(() => {
-      this.startFlight = null;
-    });
     return this.startFlight;
   }
 
@@ -160,7 +175,11 @@ export class NativeShellListeners {
         try {
           this.dispatch(JSON.parse(line) as unknown);
         } catch (cause) {
-          this.fail(new Error(`Invalid native shell listener response: ${cause instanceof Error ? cause.message : String(cause)}`));
+          this.fail(
+            new Error(
+              `Invalid native shell listener response: ${cause instanceof Error ? cause.message : String(cause)}`,
+            ),
+          );
           return;
         }
       }
@@ -256,4 +275,3 @@ export class NativeShellListeners {
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
-

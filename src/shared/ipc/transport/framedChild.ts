@@ -7,21 +7,21 @@ import { FramedIpcTransport } from "./framedIpcTransport";
 // token in the environment. Keep stdout and stderr available for diagnostics.
 const CONTROL_FD = 3;
 
-export function launchFramedChild(entry: string, env:NodeJS.ProcessEnv): ChildProcess {
+export function launchFramedChild(entry: string, env: NodeJS.ProcessEnv): ChildProcess {
   return spawn(process.execPath, [entry], {
-    stdio: ["ignore","pipe","pipe",process.platform === "win32" ? "overlapped" : "pipe"],
-    env: process.versions.electron ? {...env,ELECTRON_RUN_AS_NODE:"1"} : env,
-    windowsHide:true,
+    stdio: ["ignore", "pipe", "pipe", process.platform === "win32" ? "overlapped" : "pipe"],
+    env: process.versions.electron ? { ...env, ELECTRON_RUN_AS_NODE: "1" } : env,
+    windowsHide: true,
   });
 }
 
 export function childChannel(child: ChildProcess) {
   const pipe = child.stdio[CONTROL_FD];
   if (!(pipe instanceof Duplex)) throw new Error("Missing inherited host control pipe.");
-  return new FramedIpcTransport(pipe, {role:"host"});
+  return new FramedIpcTransport(pipe, { role: "host" });
 }
 
 export function parentChannel() {
-  const pipe = new Socket({ fd: CONTROL_FD, readable:true, writable:true });
-  return new FramedIpcTransport(pipe, {role:"supervisor"});
+  const pipe = new Socket({ fd: CONTROL_FD, readable: true, writable: true });
+  return new FramedIpcTransport(pipe, { role: "supervisor" });
 }

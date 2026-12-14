@@ -138,9 +138,7 @@ setInterval(() => {}, 1000);
           },
         },
       });
-      expect(initializeReply, initializeReply.ok ? undefined : initializeReply.error).toMatchObject(
-        { ok: true },
-      );
+      expect(initializeReply).toMatchObject({ ok: true });
 
       await send(child, {
         version: BACKEND_HOST_PROTOCOL_VERSION,

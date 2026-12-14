@@ -59,16 +59,20 @@ export async function stageLaunchFiles(
   try {
     mkdirSync(directory, { mode: PRIVATE_DIR_MODE });
     if (process.platform === "win32") {
-      const { stdout: identity } = await runNativeCommand(
-        getWindowsSystemCommand("whoami.exe"),
-        ["/user", "/fo", "csv", "/nh"],
-      );
+      const { stdout: identity } = await runNativeCommand(getWindowsSystemCommand("whoami.exe"), [
+        "/user",
+        "/fo",
+        "csv",
+        "/nh",
+      ]);
       const sid = identity.match(/S-1-[0-9-]+/u)?.[0];
       if (!sid) throw new Error("Could not resolve the current Windows security identity");
-      await runNativeCommand(
-        getWindowsSystemCommand("icacls.exe"),
-        [directory, "/inheritance:r", "/grant:r", `*${sid}:(OI)(CI)F`],
-      );
+      await runNativeCommand(getWindowsSystemCommand("icacls.exe"), [
+        directory,
+        "/inheritance:r",
+        "/grant:r",
+        `*${sid}:(OI)(CI)F`,
+      ]);
     }
     for (const [relative, content] of Object.entries(files)) {
       const path = join(directory, relative);

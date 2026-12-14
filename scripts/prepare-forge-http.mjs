@@ -58,14 +58,16 @@ function parseArgs(argv) {
 function run(command, args, cwd, env = process.env) {
   const result = spawnSync(command, args, { cwd, env, encoding: "utf8", stdio: "inherit" });
   if (result.error) throw new Error(`${command} failed to start: ${result.error.message}`);
-  if (result.status !== 0) throw new Error(`${command} ${args.join(" ")} failed (${result.status})`);
+  if (result.status !== 0)
+    throw new Error(`${command} ${args.join(" ")} failed (${result.status})`);
 }
 
 export function validateElf(path, arch) {
   const target = targets[arch];
   if (!target) throw new Error(`Unsupported forge HTTP architecture: ${arch}`);
   const stat = lstatSync(path);
-  if (!stat.isFile() || stat.size < 20) throw new Error(`Forge HTTP helper is missing or invalid: ${path}`);
+  if (!stat.isFile() || stat.size < 20)
+    throw new Error(`Forge HTTP helper is missing or invalid: ${path}`);
   const header = Buffer.alloc(20);
   const fd = openSync(path, "r");
   let read;
@@ -76,8 +78,13 @@ export function validateElf(path, arch) {
   }
   if (
     read !== 20 ||
-    header[0] !== 0x7f || header[1] !== 0x45 || header[2] !== 0x4c || header[3] !== 0x46 ||
-    header[4] !== 2 || header[5] !== 1 || header.readUInt16LE(18) !== target.machine
+    header[0] !== 0x7f ||
+    header[1] !== 0x45 ||
+    header[2] !== 0x4c ||
+    header[3] !== 0x46 ||
+    header[4] !== 2 ||
+    header[5] !== 1 ||
+    header.readUInt16LE(18) !== target.machine
   ) {
     throw new Error(`Forge HTTP helper has the wrong ELF architecture: ${path}`);
   }
@@ -125,13 +132,18 @@ function wslOutput(spawn, args, timeout = 15_000) {
   return result.stdout.trim();
 }
 
-export function buildInWsl({ required = false, spawn = spawnSync, platform = process.platform } = {}) {
+export function buildInWsl({
+  required = false,
+  spawn = spawnSync,
+  platform = process.platform,
+} = {}) {
   if (platform !== "win32") return false;
   try {
-    const guestArch = ({ x86_64: "x64", aarch64: "arm64", arm64: "arm64" })[
+    const guestArch = { x86_64: "x64", aarch64: "arm64", arm64: "arm64" }[
       wslOutput(spawn, ["uname", "-m"])
     ];
-    if (!guestArch || !targets[guestArch]) throw new Error("WSL reports an unsupported architecture");
+    if (!guestArch || !targets[guestArch])
+      throw new Error("WSL reports an unsupported architecture");
     const nativePath = wslOutput(spawn, ["wslpath", "-u", "-a", nativeRoot]);
     const destination = binaryPath(guestArch);
     mkdirSync(dirname(destination), { recursive: true });
@@ -169,7 +181,11 @@ export function buildInWsl({ required = false, spawn = spawnSync, platform = pro
     return true;
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);
-    if (required) throw new Error(`${message}; WSL forge HTTP development helper was required`);
+    if (required) {
+      throw new Error(`${message}; WSL forge HTTP development helper was required`, {
+        cause: error,
+      });
+    }
     console.warn(
       `[prepare-forge-http] ${message}; WSL forge HTTP requests will remain unavailable until the helper is staged`,
     );
@@ -179,7 +195,8 @@ export function buildInWsl({ required = false, spawn = spawnSync, platform = pro
 
 function buildLinux(arch, force, required, hostPlatform, hostArch) {
   if (!targets[arch]) throw new Error(`Unsupported forge HTTP architecture: ${arch}`);
-  if (arch !== hostArch) throw new Error(`Refusing to cross-build Linux forge HTTP ${arch} on ${hostArch}`);
+  if (arch !== hostArch)
+    throw new Error(`Refusing to cross-build Linux forge HTTP ${arch} on ${hostArch}`);
   const destination = binaryPath(arch);
   if (!force && existsSync(destination)) {
     try {
@@ -198,7 +215,15 @@ function buildLinux(arch, force, required, hostPlatform, hostArch) {
   run("rustup", ["target", "add", targets[arch].triple], nativeRoot);
   run(
     "cargo",
-    ["build", "--release", "--locked", "--package", "poracode-forge-http", "--target", targets[arch].triple],
+    [
+      "build",
+      "--release",
+      "--locked",
+      "--package",
+      "poracode-forge-http",
+      "--target",
+      targets[arch].triple,
+    ],
     nativeRoot,
     {
       ...process.env,
@@ -220,12 +245,15 @@ export function runPrepare(options, env = process) {
     console.log("[prepare-forge-http] skipped; WSL helper is Windows-only");
     return;
   }
-  const hostPlatform = env.platform === "win32" ? "win" : env.platform === "darwin" ? "mac" : env.platform;
+  const hostPlatform =
+    env.platform === "win32" ? "win" : env.platform === "darwin" ? "mac" : env.platform;
   const platform = options.platform ?? hostPlatform;
-  if (!new Set(["linux", "win", "mac"]).has(platform)) throw new Error(`Unsupported platform: ${platform}`);
+  if (!new Set(["linux", "win", "mac"]).has(platform))
+    throw new Error(`Unsupported platform: ${platform}`);
 
   if (platform === "mac" || (platform === "win" && env.platform !== "win32")) {
-    if (options.require) throw new Error("WSL forge HTTP helper staging is only supported on Linux/Windows");
+    if (options.require)
+      throw new Error("WSL forge HTTP helper staging is only supported on Linux/Windows");
     console.log("[prepare-forge-http] skipped; WSL helper is not needed on this platform");
     return;
   }
@@ -246,20 +274,23 @@ export function runPrepare(options, env = process) {
   if (platform === "win" && env.platform === "win32") {
     const arches = ["x64", "arm64"];
     const complete = arches.every((arch) => existsSync(binaryPath(arch)));
-    const valid = complete && arches.every((arch) => {
-      try {
-        validateElf(binaryPath(arch), arch);
-        return true;
-      } catch {
-        return false;
-      }
-    });
+    const valid =
+      complete &&
+      arches.every((arch) => {
+        try {
+          validateElf(binaryPath(arch), arch);
+          return true;
+        } catch {
+          return false;
+        }
+      });
     if ((!complete || !valid) && options.buildInWsl) {
       const built = buildInWsl({ required: options.require, platform: env.platform });
       if (built || !options.require) return;
     }
     if (!complete) {
-      if (options.require) throw new Error("Both Linux forge HTTP artifacts must be staged for Windows WSL");
+      if (options.require)
+        throw new Error("Both Linux forge HTTP artifacts must be staged for Windows WSL");
       console.log("[prepare-forge-http] skipped; Linux WSL artifacts are not staged");
       return;
     }

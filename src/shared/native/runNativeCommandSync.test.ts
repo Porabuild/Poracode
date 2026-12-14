@@ -3,7 +3,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 
 vi.mock("node:child_process", async () => {
   const actual = await vi.importActual<typeof import("node:child_process")>("node:child_process");
-  return { ...actual, spawnSync: vi.fn() };
+  return { ...actual, spawnSync: vi.fn<typeof actual.spawnSync>() };
 });
 vi.mock("./hostdBinary", () => ({ tryResolveHostdBinary: () => "/hostd" }));
 
@@ -21,7 +21,9 @@ function frame(value: unknown): Buffer<ArrayBuffer> {
 describe("runNativeCommandSync", () => {
   const spawnSyncMock = vi.mocked(spawnSync);
 
-  beforeEach(() => { spawnSyncMock.mockReset(); });
+  beforeEach(() => {
+    spawnSyncMock.mockReset();
+  });
 
   it("uses native one-shot framing, preserves command output, and requests graceful EOF", () => {
     spawnSyncMock.mockImplementation((_command, _args, options) => {
@@ -29,15 +31,28 @@ describe("runNativeCommandSync", () => {
       const frames: Record<string, unknown>[] = [];
       for (let offset = 0; offset < input.length;) {
         const size = input.readUInt32BE(offset);
-        frames.push(JSON.parse(input.toString("utf8", offset + 5, offset + 5 + size)) as Record<string, unknown>);
+        frames.push(
+          JSON.parse(input.toString("utf8", offset + 5, offset + 5 + size)) as Record<
+            string,
+            unknown
+          >,
+        );
         offset += 5 + size;
       }
       expect(frames.map(({ kind }) => kind)).toEqual(["hello", "start", "stdinEnd"]);
-      expect(frames[1]).toMatchObject({ provider: "one-shot", gracefulStdinEof: true, timeoutMs: 5000 });
+      expect(frames[1]).toMatchObject({
+        provider: "one-shot",
+        gracefulStdinEof: true,
+        timeoutMs: 5000,
+      });
       const stdout = Buffer.concat([
         frame({ kind: "hello", protocolVersion: 1, role: "supervisor" }),
         frame({ kind: "ready", pid: 99 }),
-        frame({ kind: "terminalOutput", stream: "stdout", data: Buffer.from("/bin/tool\n").toString("base64") }),
+        frame({
+          kind: "terminalOutput",
+          stream: "stdout",
+          data: Buffer.from("/bin/tool\n").toString("base64"),
+        }),
         frame({ kind: "exit", code: 0, signal: null }),
       ]);
       return { status: 0, stdout, stderr: Buffer.alloc(0), pid: 1, output: [], signal: null };

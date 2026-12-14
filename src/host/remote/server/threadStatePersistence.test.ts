@@ -12,8 +12,8 @@ import {
 import { dbGetThread } from "@/host/db/projectsThreads.testFixtures";
 import { dbUpsertThread } from "@/host/db/threadWrites.testFixtures";
 import { dbUpsertProject } from "@/host/db/projectWrites.testFixtures";
-import {dbApplyThreadRuntimeEvents,dbReplaceThreadRuntimeItems} from "@/host/db/runtimeItems";
-import {dbGetThreadCompletedTurns} from "@/host/db/runtimeReferenceReads.testFixtures";
+import { dbApplyThreadRuntimeEvents, dbReplaceThreadRuntimeItems } from "@/host/db/runtimeItems";
+import { dbGetThreadCompletedTurns } from "@/host/db/runtimeReferenceReads.testFixtures";
 import { nativeBindingEnv, sqliteAvailable } from "@/host/db/runtimeItems.testFixtures";
 import { persistThreadStateEvent } from "./threadStatePersistence.testFixtures";
 

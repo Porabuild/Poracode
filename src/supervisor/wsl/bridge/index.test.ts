@@ -4,7 +4,11 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { intentToState, type AgentEventDelivery, type AgentEventEnvelope } from "@/shared/contracts";
+import {
+  intentToState,
+  type AgentEventDelivery,
+  type AgentEventEnvelope,
+} from "@/shared/contracts";
 import { WslBridgeServer } from "./index";
 import { NATIVE_BRIDGE_VERSION } from "./nativeLaunch";
 import { WSLEXEC_BINARY_NAME } from "../wslexec/protocol";
@@ -89,7 +93,8 @@ function makeStubbedManager(opts: {
           spawnedChild.stdout.emit(
             "data",
             Buffer.from(
-              JSON.stringify({ type: "boot", port: bootPort, version: NATIVE_BRIDGE_VERSION }) + "\n",
+              JSON.stringify({ type: "boot", port: bootPort, version: NATIVE_BRIDGE_VERSION }) +
+                "\n",
             ),
           );
         });
@@ -195,7 +200,11 @@ describe("WslBridgeServer", () => {
     });
 
     const envelope = makeEnvelope({ intent: "session.needs_reply" });
-    const native = nativeEvent(envelope) as { type: string; payload: Record<string, unknown>; change: unknown };
+    const native = nativeEvent(envelope) as {
+      type: string;
+      payload: Record<string, unknown>;
+      change: unknown;
+    };
     native.payload.change = { status: "error", attention: "error" };
     native.change = { status: "needs_reply", attention: "needs_reply" };
     child.stdout.emit("data", Buffer.from(JSON.stringify(native) + "\n"));
@@ -322,10 +331,7 @@ describe("WslBridgeServer", () => {
         PORACODE_BROWSER_MCP_URL: "http://127.0.0.1:65093",
         PORACODE_BROWSER_MCP_TOKEN: "browser-token",
       });
-      expect(capturedArgv).toEqual([
-        "/home/me/.poracode/wslexec/poracode-wslexec",
-        "--bridge-v1",
-      ]);
+      expect(capturedArgv).toEqual(["/home/me/.poracode/wslexec/poracode-wslexec", "--bridge-v1"]);
     } finally {
       if (oldUrl === undefined) {
         delete process.env.PORACODE_BROWSER_MCP_URL;
@@ -533,5 +539,4 @@ describe("WslBridgeServer", () => {
 
     await manager.dispose();
   });
-
 });

@@ -301,9 +301,7 @@ export class RemotePortForwardGateway {
         const normalizedCredential = credential.trim().replace(/^Bearer\s+/i, "");
         const authorized = await this.authorizeInboundConnect(id, normalizedCredential);
         return (
-          authorized &&
-          !this.disposed &&
-          (this.forwards.has(id) || this.openingForwardIds.has(id))
+          authorized && !this.disposed && (this.forwards.has(id) || this.openingForwardIds.has(id))
         );
       },
       onLoss: (error) => {
@@ -315,10 +313,7 @@ export class RemotePortForwardGateway {
   }
 
   /** Helper loss synchronously invalidates every forward it owned. */
-  private onNativeTransportLoss(
-    transport: NativeForwardGatewayTransport,
-    _error: Error,
-  ): void {
+  private onNativeTransportLoss(transport: NativeForwardGatewayTransport, _error: Error): void {
     if (this.nativeTransport !== transport) return;
     this.nativeTransport = undefined;
     this.connectTickets.clear();
@@ -392,11 +387,7 @@ export class RemotePortForwardGateway {
       return closing;
     });
     this.disposePromise = (async () => {
-      await Promise.allSettled([
-        ...this.pendingStarts.values(),
-        ...closes,
-        ...this.pendingStops,
-      ]);
+      await Promise.allSettled([...this.pendingStarts.values(), ...closes, ...this.pendingStops]);
       await Promise.allSettled([...this.retiredTransportDisposals]);
       if (transport) await transport.dispose();
       if (this.nativeTransport === transport) this.nativeTransport = undefined;

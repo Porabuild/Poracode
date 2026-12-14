@@ -10,10 +10,8 @@ import {
   type ClosedDatabaseTemplate,
 } from "./migratedDatabase.testFixtures";
 import { dbUpsertProject } from "./projectWrites.testFixtures";
-import { dbGetSchedule, dbGetSchedules } from "./schedules.testFixtures";
-import { dbUpsertSchedule } from "./schedules.testFixtures";
-import { dbGetPrWatch, dbGetPrWatches } from "./prWatches.testFixtures";
-import { dbUpsertPrWatch } from "./prWatches.testFixtures";
+import { dbGetSchedule, dbGetSchedules, dbUpsertSchedule } from "./schedules.testFixtures";
+import { dbGetPrWatch, dbGetPrWatches, dbUpsertPrWatch } from "./prWatches.testFixtures";
 
 const controls = {
   model: "opaque-member",

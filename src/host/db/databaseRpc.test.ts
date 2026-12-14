@@ -321,7 +321,7 @@ describe("Cluster 1 write RPCs with a ready Rust writer", () => {
   });
 
   it("surfaces an active revert claimed during capture without publishing a delete", async () => {
-    const execute = mockRoutedWriter({ blockedIds: [thread.id], operationKeys: ["running"] });
+    mockRoutedWriter({ blockedIds: [thread.id], operationKeys: ["running"] });
     await expect(
       callDatabaseRpc({ name: "dbDeleteProject", payload: { projectId: project.id } }),
     ).rejects.toMatchObject({

@@ -18,12 +18,7 @@ import {
 import { remoteTrustedProxyAddresses } from "../config";
 import { hasRelayLoopbackHopMarker } from "./relayHopSecret";
 import { socketMatchesTrustedProxy } from "./trustedProxy";
-import {
-  parseBearerAuthorizationHeader,
-  RemoteHttpError,
-  type AuthenticatedRemoteSession,
-  type RemoteAuthAuthority,
-} from "../auth";
+import { parseBearerAuthorizationHeader, RemoteHttpError, type RemoteAuthAuthority } from "../auth";
 import type { RemoteAccessServerOptions } from "../RemoteAccessServer";
 
 // Webview origins trusted for CORS. The `capacitor://` and `ionic://` schemes

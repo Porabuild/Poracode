@@ -13,7 +13,7 @@ function elf(machine) {
   return header;
 }
 
-test("validates staged Linux helper architecture without executing it", () => {
+void test("validates staged Linux helper architecture without executing it", () => {
   const root = mkdtempSync(join(tmpdir(), "forge-http-elf-"));
   try {
     const x64 = join(root, "x64");
@@ -28,7 +28,7 @@ test("validates staged Linux helper architecture without executing it", () => {
   }
 });
 
-test("Windows-only preparation skips non-Windows hosts even when required", () => {
+void test("Windows-only preparation skips non-Windows hosts even when required", () => {
   for (const platform of ["linux", "darwin"]) {
     assert.doesNotThrow(() =>
       runPrepare({ windowsOnly: true, require: true }, { platform, arch: "x64" }),
@@ -36,14 +36,18 @@ test("Windows-only preparation skips non-Windows hosts even when required", () =
   }
 });
 
-test("refuses cross-architecture Linux builds", () => {
+void test("refuses cross-architecture Linux builds", () => {
   assert.throws(
-    () => runPrepare({ platform: "linux", arch: "arm64", require: true }, { platform: "linux", arch: "x64" }),
+    () =>
+      runPrepare(
+        { platform: "linux", arch: "arm64", require: true },
+        { platform: "linux", arch: "x64" },
+      ),
     /Refusing to cross-build/u,
   );
 });
 
-test("missing WSL is optional for development and fatal only when explicitly required", () => {
+void test("missing WSL is optional for development and fatal only when explicitly required", () => {
   const missingWsl = () => ({
     error: new Error("WSL is unavailable"),
     status: null,

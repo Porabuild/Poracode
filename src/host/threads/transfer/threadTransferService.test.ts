@@ -33,7 +33,7 @@ import { nativeBindingEnv, sqliteAvailable, testThread } from "@/host/db/runtime
 import { tryResolveHostDbWriterBinary } from "@/host/db/rustWriter";
 import { readThreadLaunch } from "@/host/db/threadForks";
 import { ThreadTransferService, type ThreadTransferServiceOptions } from "./threadTransferService";
-import { useNativeManagedHostFixture } from "@/host/managedHost.testFixtures";
+import { useNativeManagedHostFixture as createNativeManagedHostFixture } from "@/host/managedHost.testFixtures";
 
 const managedAttachmentFixture = vi.hoisted(() => ({
   byRequestedRoot: {} as Record<string, { root: string; attachmentsDir: string }>,
@@ -95,8 +95,8 @@ const SOURCE_CREW = {
 };
 const dirs: string[] = [];
 let databaseTemplate: ClosedDatabaseTemplate | undefined;
-const nativeSourceAttachments = useNativeManagedHostFixture();
-const nativeTargetAttachments = useNativeManagedHostFixture();
+const nativeSourceAttachments = createNativeManagedHostFixture();
+const nativeTargetAttachments = createNativeManagedHostFixture();
 
 afterAll(() => databaseTemplate?.cleanup());
 

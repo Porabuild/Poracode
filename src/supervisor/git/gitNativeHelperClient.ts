@@ -365,7 +365,7 @@ export async function queryNativeListTree(args: {
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);
     if (/containment refused/i.test(message) && /escap/i.test(message)) {
-      throw new Error("Directory path escapes the project root.");
+      throw new Error("Directory path escapes the project root.", { cause: error });
     }
     throw error;
   }

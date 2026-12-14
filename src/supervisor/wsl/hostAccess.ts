@@ -36,9 +36,7 @@ export interface WslHostAccessResolver {
   resolveHostAccess(distro: string): Promise<WslHostAccess | undefined>;
 }
 
-export type WslHostAccessProbe = (
-  distro: string,
-) => Promise<WslHostAccess | null | undefined>;
+export type WslHostAccessProbe = (distro: string) => Promise<WslHostAccess | null | undefined>;
 
 /** Short TTL so repeated launches don't repeat the host probe, but a mode/route
  *  change (e.g. editing `.wslconfig` + `wsl --shutdown`) is picked up quickly. */

@@ -5,7 +5,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { LspSessionStatus } from "@/shared/lsp";
 
 const hooks = vi.hoisted(() => ({
-  startNative: vi.fn<typeof import("@/shared/native/providerTransportClient").startOneShotTransport>(),
+  startNative:
+    vi.fn<typeof import("@/shared/native/providerTransportClient").startOneShotTransport>(),
   connection: vi.fn<typeof import("vscode-jsonrpc/node").createMessageConnection>(),
   prime: vi.fn<typeof import("../agents/base").primeProjectShellEnv>(),
   prepare: vi.fn<typeof import("../agents/base").prepareAgentLocationEnvironment>(),
@@ -40,15 +41,17 @@ function fakeProcess() {
     stderr: new PassThrough(),
     exitCode: null as number | null,
     signalCode: null as NodeJS.Signals | null,
-    kill: vi.fn((signal?: NodeJS.Signals | number) => {
-      const actualSignal = typeof signal === "string" ? signal : "SIGKILL";
-      queueMicrotask(() => {
-        events.emit("exit", null, actualSignal);
-        messages.end();
-        events.emit("close", null, actualSignal);
-      });
-      return true;
-    }),
+    kill: vi.fn<(signal?: NodeJS.Signals | number) => boolean>(
+      (signal?: NodeJS.Signals | number) => {
+        const actualSignal = typeof signal === "string" ? signal : "SIGKILL";
+        queueMicrotask(() => {
+          events.emit("exit", null, actualSignal);
+          messages.end();
+          events.emit("close", null, actualSignal);
+        });
+        return true;
+      },
+    ),
   });
   return { process, events, ready: Promise.resolve() };
 }

@@ -1,13 +1,6 @@
 import { execFile, execFileSync, spawn, type ChildProcess } from "node:child_process";
 import { createConnection, createServer } from "node:net";
-import {
-  chmodSync,
-  existsSync,
-  mkdtempSync,
-  readFileSync,
-  rmSync,
-  writeFileSync,
-} from "node:fs";
+import { chmodSync, existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir, userInfo } from "node:os";
 import { join } from "node:path";
 import { promisify } from "node:util";
@@ -170,11 +163,9 @@ describe.skipIf(!canRun)("SshHostKeyTrust against an isolated sshd", () => {
         { mode: 0o600 },
       );
 
-      sshd = spawn(
-        sshdBinary,
-        ["-f", configPath, "-D", "-E", join(scratch, "sshd.log")],
-        { stdio: "ignore" },
-      );
+      sshd = spawn(sshdBinary, ["-f", configPath, "-D", "-E", join(scratch, "sshd.log")], {
+        stdio: "ignore",
+      });
       await waitForPort(port, sshd);
       trust = new SshHostKeyTrust({
         nativeTransport: transport,
@@ -239,8 +230,6 @@ describe.skipIf(!canRun)("SshHostKeyTrust against an isolated sshd", () => {
     ]);
     await expect(
       execFileAsync("ssh", baseArgs, { timeout: 15_000, maxBuffer: 256 * 1024 }),
-    ).rejects.toThrow(
-      /host key verification|identification/i,
-    );
+    ).rejects.toThrow(/host key verification|identification/i);
   }, 20_000);
 });

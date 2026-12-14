@@ -141,11 +141,13 @@ describe("persisted image preview store", () => {
 
   it("does not persist or preload without a store directory", async () => {
     setImagePreviewGenerator(() => PREVIEW);
-    expect(scheduleImagePreview(imagePreviewKey("thread-1", "item-1", ["images", 0]), 3, source))
-      .toBe(true);
+    expect(
+      scheduleImagePreview(imagePreviewKey("thread-1", "item-1", ["images", 0]), 3, source),
+    ).toBe(true);
     await flush();
-    expect(getCachedImagePreview(imagePreviewKey("thread-1", "item-1", ["images", 0])))
-      .toBe(PREVIEW);
+    expect(getCachedImagePreview(imagePreviewKey("thread-1", "item-1", ["images", 0]))).toBe(
+      PREVIEW,
+    );
     expect(native.calls).toEqual([]);
   });
 });

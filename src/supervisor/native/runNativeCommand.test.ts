@@ -2,7 +2,9 @@ import { describe, it, expect, vi } from "vitest";
 import { runNativeCommand, runNativeCommandBytes } from "@/shared/native/runNativeCommand";
 import type { ProviderTransportProcess } from "@/shared/native/providerTransportClient";
 
-const stopTransport = vi.hoisted(() => vi.fn());
+const stopTransport = vi.hoisted(() =>
+  vi.fn<typeof import("@/shared/native/stopProviderTransport").stopProviderTransport>(),
+);
 vi.mock("@/shared/native/stopProviderTransport", async (importOriginal) => {
   const original = await importOriginal<typeof import("@/shared/native/stopProviderTransport")>();
   stopTransport.mockImplementation(original.stopProviderTransport);

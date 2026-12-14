@@ -311,11 +311,12 @@ export class WslCommandClient {
     this.pendingIds.delete(state);
     const retirement = kill
       ? this.terminateChild(state.child)
-      : this.waitForChildClose(state.child, this.options.disposeTimeoutMs ?? DISPOSE_TIMEOUT_MS).then(
-          (closed) => {
-            if (!closed) throw new Error("WSL command helper did not close after process exit.");
-          },
-        );
+      : this.waitForChildClose(
+          state.child,
+          this.options.disposeTimeoutMs ?? DISPOSE_TIMEOUT_MS,
+        ).then((closed) => {
+          if (!closed) throw new Error("WSL command helper did not close after process exit.");
+        });
     state.retirement = retirement;
     this.retiring.set(state.distro, retirement);
     void retirement.then(
@@ -343,14 +344,21 @@ export class WslCommandClient {
     const results = await Promise.allSettled([
       ...this.retiring.values(),
       ...starts,
-      ...states.map((state) => this.waitForChildClose(state.child, this.options.disposeTimeoutMs ?? DISPOSE_TIMEOUT_MS).then((closed) => {
-        if (!closed) throw new Error("WSL command helper did not confirm close during disposal.");
-      })),
+      ...states.map((state) =>
+        this.waitForChildClose(
+          state.child,
+          this.options.disposeTimeoutMs ?? DISPOSE_TIMEOUT_MS,
+        ).then((closed) => {
+          if (!closed) throw new Error("WSL command helper did not confirm close during disposal.");
+        }),
+      ),
     ]);
     this.states.clear();
     this.pending.clear();
     this.pendingIds.clear();
-    const failure = results.find((result): result is PromiseRejectedResult => result.status === "rejected");
+    const failure = results.find(
+      (result): result is PromiseRejectedResult => result.status === "rejected",
+    );
     if (failure) throw failure.reason;
   }
 

@@ -316,10 +316,16 @@ async function preloadPreviewStore(installed: PreviewStore): Promise<void> {
     // Native returns entries oldest first, preserving the cache's LRU order.
     for (const entry of result.entries) {
       if (store !== installed) return;
-      if (!isRecord(entry) || typeof entry.key !== "string" ||
-          entry.key.length === 0 || Buffer.byteLength(entry.key, "utf8") > MAX_KEY_BYTES ||
-          typeof entry.preview !== "string" || entry.preview.length > MAX_PREVIEW_BYTES ||
-          !/^data:image\//i.test(entry.preview)) continue;
+      if (
+        !isRecord(entry) ||
+        typeof entry.key !== "string" ||
+        entry.key.length === 0 ||
+        Buffer.byteLength(entry.key, "utf8") > MAX_KEY_BYTES ||
+        typeof entry.preview !== "string" ||
+        entry.preview.length > MAX_PREVIEW_BYTES ||
+        !/^data:image\//i.test(entry.preview)
+      )
+        continue;
       if (generation !== preloadGeneration) continue;
       insertPreview(entry.key, Buffer.byteLength(entry.key, "utf8"), entry.preview);
     }

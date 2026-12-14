@@ -174,7 +174,8 @@ export function getAsyncDatabaseWrites(): TestWriter | null {
 export function bindSettingsTestManagedHost(root: string) {
   if (root !== managedRoot)
     throw new Error("Settings test host does not own the requested profile.");
-  const boundOwner = activeOwner?.required && activeOwner.managedRoot === root ? activeOwner : fixtureOwner;
+  const boundOwner =
+    activeOwner?.required && activeOwner.managedRoot === root ? activeOwner : fixtureOwner;
   const assertActive = () => {
     if (managedRoot !== root || !boundOwner.isReady)
       throw new Error("Settings test host generation is no longer active.");

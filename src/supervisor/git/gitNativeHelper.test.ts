@@ -301,13 +301,15 @@ describe("poracode-git-helper parity & fallback", () => {
     for (const directoryPath of ["..", "dir2/../", "dir2\\..", "outside-link", "missing"]) {
       await expect(
         queryNativeListTree({ rootPath: root, directoryPath, timeoutMs: 10_000 }),
-      ).rejects.toThrow();
+      ).rejects.toThrow(/traversal|escapes|ENOENT|No such file|cannot find|containment refused/iu);
       await expect(service.listProjectTree({ projectLocation, directoryPath })).rejects.toThrow(
         /traversal|escapes|ENOENT|No such file|cannot find|containment refused/iu,
       );
     }
     setMissingGitHelperFixture();
-    await expect(service.listProjectTree({ projectLocation, directoryPath: "" })).rejects.toThrow();
+    await expect(service.listProjectTree({ projectLocation, directoryPath: "" })).rejects.toThrow(
+      "Native git helper is unavailable",
+    );
   });
 
   it("follows native roots when a junction or directory symlink is retargeted", async () => {
@@ -1119,7 +1121,7 @@ describe("poracode-git-helper parity & fallback", () => {
         projectLocation: localLocation(root),
         directoryPath: "",
       }),
-    ).rejects.toThrow();
+    ).rejects.toThrow("Native git helper is unavailable");
   });
 
   it.each(["system", "global", "local-include", "gitdir-include", "onbranch-include"])(

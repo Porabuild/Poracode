@@ -112,11 +112,16 @@ export async function scanPorts(
         const newline = raw.indexOf("\n");
         if (newline < 0 || raw.slice(newline + 1).trim() !== "") throw new Error();
         const reply = JSON.parse(raw.slice(0, newline)) as ScanReply;
-        if (typeof reply.error === "string") throw new Error("Native local development port scan failed.");
-        if (!Array.isArray(reply.ports) || reply.ports.length > candidatePorts.length) throw new Error();
+        if (typeof reply.error === "string")
+          throw new Error("Native local development port scan failed.");
+        if (!Array.isArray(reply.ports) || reply.ports.length > candidatePorts.length)
+          throw new Error();
         const ports = reply.ports.map(parseDetectedPort);
         if (ports.some((port) => !candidatePorts.includes(port.port))) throw new Error();
-        finish(undefined, ports.sort((left, right) => left.port - right.port));
+        finish(
+          undefined,
+          ports.sort((left, right) => left.port - right.port),
+        );
       } catch {
         finish(new Error("Native local development port scan returned an invalid result."));
       }
@@ -132,7 +137,8 @@ export async function scanPorts(
 }
 
 function parseDetectedPort(value: unknown): DetectedPort {
-  if (!value || typeof value !== "object" || Array.isArray(value)) throw new Error("Invalid result.");
+  if (!value || typeof value !== "object" || Array.isArray(value))
+    throw new Error("Invalid result.");
   const item = value as Record<string, unknown>;
   if (
     !Number.isSafeInteger(item.port) ||

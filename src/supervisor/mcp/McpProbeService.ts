@@ -121,10 +121,7 @@ async function runProbeProcess(
     if (signal.aborted) {
       return unavailableMcpProbeResult("timeout", environment, "Connection timed out.");
     }
-    if (
-      error instanceof NativeCommandError &&
-      error.code === "ERR_CHILD_PROCESS_STDIO_MAXBUFFER"
-    ) {
+    if (error instanceof NativeCommandError && error.code === "ERR_CHILD_PROCESS_STDIO_MAXBUFFER") {
       return unavailableMcpProbeResult("protocol-error", environment);
     }
     return unavailableMcpProbeResult("probe-unavailable", environment);

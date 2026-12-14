@@ -33,7 +33,8 @@ const probeAcpGenericInstanceMock = vi.hoisted(() =>
 );
 
 const execFileMock = vi.hoisted(() =>
-  vi.fn<(...args: unknown[]) => Promise<{ stdout: string; stderr: string }>>()
+  vi
+    .fn<(...args: unknown[]) => Promise<{ stdout: string; stderr: string }>>()
     .mockResolvedValue({ stdout: "", stderr: "" }),
 );
 const downloadToFileMock = vi.hoisted(() =>
@@ -48,9 +49,9 @@ vi.mock("../runtime/download", async (importOriginal) => ({
 
 vi.mock("./publicRegistryTransport", () => ({
   fetchPublicRegistry: async (): Promise<{ status: number; body: Buffer }> => {
-    const response = await fetch(
+    const response = (await fetch(
       "https://cdn.agentclientprotocol.com/registry/v1/latest/registry.json",
-    ) as Response & { json?: () => Promise<unknown> };
+    )) as Response & { json?: () => Promise<unknown> };
     const body =
       typeof response.arrayBuffer === "function"
         ? Buffer.from(await response.arrayBuffer())

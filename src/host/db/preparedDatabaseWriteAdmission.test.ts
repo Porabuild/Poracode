@@ -61,7 +61,7 @@ function prepared() {
   };
 }
 
-function captureError(call: () => void): unknown {
+function captureError(call: () => unknown): unknown {
   try {
     call();
   } catch (error) {
@@ -76,7 +76,7 @@ describe("live prepared database write admission", () => {
     const epoch = await NativeRuntimeEpoch.arm({
       required: true,
       isReady: true,
-      executeOp: vi.fn().mockResolvedValue(1),
+      executeOp: vi.fn<() => Promise<never>>(async () => 1 as never),
     });
     const pending = Promise.withResolvers<string>();
     const profile = attachManagedProfile(path, epoch, () => pending.promise);

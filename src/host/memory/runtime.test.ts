@@ -231,9 +231,7 @@ describe("memory store", () => {
     });
     let settingsReads = 0;
     setMemorySettingsReader(() =>
-      ++settingsReads === 1
-        ? { ...defaultMemorySettings, enabled: true }
-        : defaultMemorySettings,
+      ++settingsReads === 1 ? { ...defaultMemorySettings, enabled: true } : defaultMemorySettings,
     );
 
     await expect(prepareLaunchMemory(undefined, "project-1")).resolves.toBeUndefined();

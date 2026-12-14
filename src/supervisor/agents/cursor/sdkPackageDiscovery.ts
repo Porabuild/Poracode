@@ -601,8 +601,7 @@ async function probePackageManagerRoot(
   env: Readonly<Record<string, string | undefined>>,
 ): Promise<string | undefined> {
   const command = platform === "win32" ? env.ComSpec || env.COMSPEC || "cmd.exe" : manager;
-  const args =
-    platform === "win32" ? ["/d", "/s", "/c", `${manager}.cmd root -g`] : ["root", "-g"];
+  const args = platform === "win32" ? ["/d", "/s", "/c", `${manager}.cmd root -g`] : ["root", "-g"];
   const output = await runNativeCommand(command, args, {
     env: env as NodeJS.ProcessEnv,
     timeout: GLOBAL_ROOT_PROBE_TIMEOUT_MS,

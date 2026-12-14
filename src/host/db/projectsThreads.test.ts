@@ -32,11 +32,11 @@ import {
   dbGetThread,
   dbGetState,
   dbGetProject,
+  dbGetThreadSortOrder,
   dbGetThreads,
   dbGetThreadsPage,
   dbGetTraySnapshot,
 } from "./projectsThreads.testFixtures";
-import { dbGetThreadSortOrder } from "./projectsThreads.testFixtures";
 import { dbSetState } from "./appState.testFixtures";
 import { dbDeleteThread, dbUpsertThread } from "./threadWrites.testFixtures";
 import { dbUpdateProject, dbUpsertProject } from "./projectWrites.testFixtures";

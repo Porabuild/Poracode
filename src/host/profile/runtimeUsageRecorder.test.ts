@@ -5,10 +5,14 @@ import { dbUpsertProject } from "@/host/db/projectWrites.testFixtures";
 import { dbUpsertThread } from "@/host/db/threadWrites.testFixtures";
 import { nativeBindingEnv } from "@/host/db/runtimeItems.testFixtures";
 import { countsRuntimeUsage, rememberUsageTimes } from "@/host/db/runtimeUsageClock";
-import type { RuntimeEvent } from "@/shared/contracts";
+import type {
+  RuntimeEvent,
+  StartThreadPayload,
+  Thread,
+  UsageEventInputPayload,
+} from "@/shared/contracts";
 import type { SupervisorEvent } from "@/shared/ipc";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type { StartThreadPayload, Thread, UsageEventInputPayload } from "@/shared/contracts";
 import { RuntimeUsageRecorder } from "./runtimeUsageRecorder";
 
 beforeEach(async () => {

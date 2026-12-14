@@ -1,7 +1,11 @@
 import "fake-indexeddb/auto";
 import { IDBFactory, IDBObjectStore } from "fake-indexeddb";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { RefreshTokenReuseError, RemoteAuthStore, RemoteHttpError } from "@/host/remote/auth.testFixtures";
+import {
+  RefreshTokenReuseError,
+  RemoteAuthStore,
+  RemoteHttpError,
+} from "@/host/remote/auth.testFixtures";
 import type { RemoteFetch } from "@/shared/remote/client";
 import type { RemoteServerRecord } from "./types";
 

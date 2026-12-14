@@ -4,8 +4,7 @@ import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import type { ForgeReviewScope, PrWatch } from "@/shared/contracts";
 import { closeDatabase, getSqlite, initDatabase } from "./connection";
 import { dbUpsertProject } from "./projectWrites.testFixtures";
-import { dbGetPrWatch } from "./prWatches.testFixtures";
-import { dbPatchPrWatchRuntime, dbUpsertPrWatch } from "./prWatches.testFixtures";
+import { dbGetPrWatch, dbPatchPrWatchRuntime, dbUpsertPrWatch } from "./prWatches.testFixtures";
 import {
   dbAdmitPrWatchExecution,
   dbReadPrWatchExecutionSnapshot,

@@ -179,8 +179,7 @@ export class RuntimeEventBuffer {
       options.maxPendingBytesPerThread ?? DEFAULT_MAX_PENDING_BYTES_PER_THREAD;
     this.maxSpilledEventsGlobal =
       options.maxSpilledEventsGlobal ?? DEFAULT_MAX_SPILLED_EVENTS_GLOBAL;
-    this.maxSpilledBytesGlobal =
-      options.maxSpilledBytesGlobal ?? DEFAULT_MAX_SPILLED_BYTES_GLOBAL;
+    this.maxSpilledBytesGlobal = options.maxSpilledBytesGlobal ?? DEFAULT_MAX_SPILLED_BYTES_GLOBAL;
     this.maxSpilledEventsPerThread =
       options.maxSpilledEventsPerThread ?? DEFAULT_MAX_SPILLED_EVENTS_PER_THREAD;
     this.maxSpilledBytesPerThread =

@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import {dbReadThreadRuntimeSummaries} from "@/host/db/runtimeReferenceReads.testFixtures";
+import { dbReadThreadRuntimeSummaries } from "@/host/db/runtimeReferenceReads.testFixtures";
 
 describe("dbReadThreadRuntimeSummaries", () => {
   it("returns item counts, latest item metadata, and context usage without full item reads", () => {

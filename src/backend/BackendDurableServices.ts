@@ -211,14 +211,12 @@ export class BackendDurableServices {
   private housekeepingRun: Promise<void> | null = null;
   private memoryTimer: ReturnType<typeof setInterval> | null = null;
   private memoryPass: Promise<void> | null = null;
-  private memoryWasEnabled: boolean;
+  private memoryWasEnabled: boolean | undefined = undefined;
   private memoryAdmitted = false;
   private memoryAdmission: Promise<void> | undefined;
   private scheduledDreamBackoffUntilMs = 0;
 
   constructor(private readonly options: BackendDurableServicesOptions) {
-    const memory = options.getSharedSettings()?.memory;
-    this.memoryWasEnabled = Boolean(memory?.enabled && memory.learning);
     this.deviceWorkspace = new DeviceWorkspaceService(
       (id) => {
         const thread = dbGetThread(id, "activity");
@@ -737,7 +735,7 @@ export class BackendDurableServices {
 
   observeMemorySettings(settings: SharedSettings | undefined): void {
     const enabled = Boolean(settings?.memory?.enabled && settings.memory.learning);
-    const activating = enabled && !this.memoryWasEnabled;
+    const activating = this.memoryWasEnabled === false && enabled;
     this.memoryWasEnabled = enabled;
     if (!enabled || (!activating && (this.memoryAdmission || this.memoryAdmitted))) return;
     const admission = bindNativeStorage().write("start_memory_capture", {

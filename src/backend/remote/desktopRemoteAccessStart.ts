@@ -159,14 +159,11 @@ export async function performDesktopRemoteAccessStart(
     const port = await resolveRemoteAccessPort({
       host: remoteHost,
       isAvailable: async (candidate, host) => {
-        const invoke = invokeManagedHost ??= bindManagedHost(options.paths.baseDir);
-        const result = await invoke<{ available: boolean }>(
-          "host.listener.probePort",
-          {
-            host,
-            port: candidate,
-          },
-        );
+        const invoke = (invokeManagedHost ??= bindManagedHost(options.paths.baseDir));
+        const result = await invoke<{ available: boolean }>("host.listener.probePort", {
+          host,
+          port: candidate,
+        });
         return result.available;
       },
       ...(remembersPort
@@ -218,7 +215,8 @@ export async function performDesktopRemoteAccessStart(
           tlsFingerprint: fingerprint,
         },
         {
-          invoke: (op, params) => (invokeManagedHost ??= bindManagedHost(options.paths.baseDir))(op, params),
+          invoke: (op, params) =>
+            (invokeManagedHost ??= bindManagedHost(options.paths.baseDir))(op, params),
           onError: (error) =>
             options.reportError(error, { "poracode.feature_area": "remote-access" }),
         },
@@ -393,8 +391,7 @@ export async function performDesktopRemoteAccessStart(
       ...(options.projectWatchLeases ? { projectWatches: options.projectWatchLeases } : {}),
       settings: {
         read: () => pickRemoteSettings(options.settingsWrites.readSettings()),
-        readWorkspaces: () =>
-        remoteHostWorkspaces(options.settingsWrites.readSettings()),
+        readWorkspaces: () => remoteHostWorkspaces(options.settingsWrites.readSettings()),
         // Remote `POST /api/settings` as scoped CAS edits; a surviving
         // conflict rejects the route instead of last-writer-wins (mirrors
         // the headless composition).

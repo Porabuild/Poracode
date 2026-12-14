@@ -96,8 +96,8 @@ async function executorLaunch() {
 it("persists retirement identity and ignores stale exits and late starts", async () => {
   const operationId = randomUUID();
   const action = (
-    action: "completeLaunch" | "dispatchRetirement" | "markRetirementAmbiguous" | "markOwnerLost",
-  ) => journal.transition({ action, operationId });
+    kind: "completeLaunch" | "dispatchRetirement" | "markRetirementAmbiguous" | "markOwnerLost",
+  ) => journal.transition({ action: kind, operationId });
   await journal.admitControlledLaunch({ operationId, launch });
   await action("completeLaunch");
   await journal.transition({ action: "observeScopeExit", operationId, scopeKey });
@@ -131,27 +131,40 @@ it("persists retirement identity and ignores stale exits and late starts", async
   expect((await journal.readClaim(next))?.state).toBe("reconciling");
 });
 
+async function verifyRetiredProcessIdentity(
+  operationId: string,
+  identity: { executorInstanceId: string; leaseId: string },
+) {
+  const processIdentity = {
+    operationId,
+    executorInstanceId: identity.executorInstanceId,
+    leaseId: identity.leaseId,
+    pid: 123,
+    creationTicks: "999",
+    jobName: "pgid:123",
+    action: "recordExecutionIdentity",
+  } as const;
+  await journal.transition(processIdentity);
+  await expect(journal.transition({ ...processIdentity, creationTicks: "2" })).rejects.toThrow(
+    /identity conflict/,
+  );
+  expect((await journal.readClaim(operationId))?.creationTicks).toBe("999");
+  await journal.transition({ action: "completeLaunch", operationId });
+}
+
+async function verifyConfirmedExecutorAdoption(
+  operationId: string,
+  evidence: Parameters<ExecutionCustodyJournal["completeExecutorAdoption"]>[1],
+) {
+  await journal.completeExecutorAdoption(operationId, evidence);
+  expect(journal.isScopeRecoveryBlocked(scopeKey)).toBe(false);
+}
+
 it.each(["not-admitted", "not-attempted", "retired"] as const)(
   "records exact %s evidence with its sequence witness",
   async (outcome) => {
     const { operationId, identity } = await executorLaunch();
-    if (outcome === "retired") {
-      const processIdentity = {
-        operationId,
-        executorInstanceId: identity.executorInstanceId,
-        leaseId: identity.leaseId,
-        pid: 123,
-        creationTicks: "999",
-        jobName: "pgid:123",
-        action: "recordExecutionIdentity",
-      } as const;
-      await journal.transition(processIdentity);
-      await expect(journal.transition({ ...processIdentity, creationTicks: "2" })).rejects.toThrow(
-        /identity conflict/,
-      );
-      expect((await journal.readClaim(operationId))?.creationTicks).toBe("999");
-      await journal.transition({ action: "completeLaunch", operationId });
-    }
+    if (outcome === "retired") await verifyRetiredProcessIdentity(operationId, identity);
     await journal.transition({ action: "dispatchRetirement", operationId });
     await expect(
       journal.transition({
@@ -405,10 +418,8 @@ it.each(["confirmed", "ambiguous", "unchanged"] as const)(
       journal.completeExecutorAdoption(operationId, { ...evidence, pid: 999 }),
     ).rejects.toThrow(/does not match/);
     expect((await journal.readClaim(executionGenerationId))?.leaseId).toBe(item.leaseId);
-    if (mode === "confirmed") {
-      await journal.completeExecutorAdoption(operationId, evidence);
-      expect(journal.isScopeRecoveryBlocked(scopeKey)).toBe(false);
-    } else {
+    if (mode === "confirmed") await verifyConfirmedExecutorAdoption(operationId, evidence);
+    else {
       await journal.markExecutorAdoptionAmbiguous(operationId);
       const rotationApplied = mode === "ambiguous";
       await journal.reconcileExecutorInventory({

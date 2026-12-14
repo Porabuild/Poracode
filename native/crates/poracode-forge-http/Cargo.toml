@@ -20,7 +20,12 @@ percent-encoding = "2"
 rustls-native-certs = "0.8"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
-ureq = { version = "=3.6.0", default-features = false, features = ["rustls", "platform-verifier", "gzip", "brotli"] }
+ureq = { version = "=3.6.0", default-features = false, features = [
+  "rustls",
+  "platform-verifier",
+  "gzip",
+  "brotli",
+] }
 url = "2"
 
 [lints]

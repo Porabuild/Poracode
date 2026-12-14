@@ -1,4 +1,3 @@
-import "./settingsAuthority.testFixtures";
 import { mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -18,20 +17,18 @@ import { configureSettingsTestManagedHost } from "./settingsAuthority.testFixtur
 // before SettingsAuthority and HostOwnerController are evaluated.
 vi.mock("@/host/db/asyncWrites", async (importOriginal) => {
   const actual = await importOriginal<typeof import("@/host/db/asyncWrites")>();
-  const fixture = await import("./settingsTestManagedHost");
+  const testManagedHost = await import("./settingsTestManagedHost");
   return {
     ...actual,
     getAsyncDatabaseWrites: () =>
-      fixture.getSettingsTestAsyncDatabaseWrites(
-        actual.getAsyncDatabaseWrites() as never,
-      ),
+      testManagedHost.getSettingsTestAsyncDatabaseWrites(actual.getAsyncDatabaseWrites() as never),
   };
 });
 
 vi.mock("@/host/managedHost", async (importOriginal) => {
   const actual = await importOriginal<typeof import("@/host/managedHost")>();
-  const fixture = await import("./settingsTestManagedHost");
-  return { ...actual, bindManagedHost: fixture.bindSettingsTestManagedHost };
+  const testManagedHost = await import("./settingsTestManagedHost");
+  return { ...actual, bindManagedHost: testManagedHost.bindSettingsTestManagedHost };
 });
 
 const freeEnvironmentDriver = AGENT_PROFILE_DRIVERS.find(

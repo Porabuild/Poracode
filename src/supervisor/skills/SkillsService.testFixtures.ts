@@ -14,7 +14,10 @@ export function createSkillsServiceForTest(options: SkillsServiceOptions): Skill
   });
 }
 
-async function scanSkillRootPageFixture(root: string, offset: number): Promise<NativeSkillRootPage> {
+async function scanSkillRootPageFixture(
+  root: string,
+  offset: number,
+): Promise<NativeSkillRootPage> {
   const directories = (await readdir(root, { withFileTypes: true })).filter(
     (entry) => entry.isDirectory() || entry.isSymbolicLink(),
   );

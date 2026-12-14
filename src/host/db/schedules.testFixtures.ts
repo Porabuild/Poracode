@@ -40,7 +40,9 @@ function fromRow(row: ScheduledTaskRow): ScheduledTask {
     name: row.name,
     prompt: row.prompt,
     agentKind: row.agent_kind,
-    config: scheduledTaskConfigSchema.parse(projectPersistedSelectionBinding(JSON.parse(row.config))),
+    config: scheduledTaskConfigSchema.parse(
+      projectPersistedSelectionBinding(JSON.parse(row.config)),
+    ),
     recurrence:
       (recurrence.kind === "weekly" || recurrence.kind === "cron") && recurrence.timeZone
         ? { ...recurrence, timeZone: canonicalScheduleTimeZone(recurrence.timeZone) }
@@ -63,11 +65,17 @@ function fromRow(row: ScheduledTaskRow): ScheduledTask {
 }
 
 export function dbGetSchedules(): ScheduledTask[] {
-  return (getSqlite().prepare("SELECT * FROM scheduled_tasks ORDER BY created_at ASC").all() as ScheduledTaskRow[]).map(fromRow);
+  return (
+    getSqlite()
+      .prepare("SELECT * FROM scheduled_tasks ORDER BY created_at ASC")
+      .all() as ScheduledTaskRow[]
+  ).map(fromRow);
 }
 
 export function dbGetSchedule(id: string): ScheduledTask | null {
-  const row = getSqlite().prepare("SELECT * FROM scheduled_tasks WHERE id = ?").get(id) as ScheduledTaskRow | undefined;
+  const row = getSqlite().prepare("SELECT * FROM scheduled_tasks WHERE id = ?").get(id) as
+    | ScheduledTaskRow
+    | undefined;
   return row ? fromRow(row) : null;
 }
 

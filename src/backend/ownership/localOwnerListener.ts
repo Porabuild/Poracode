@@ -34,9 +34,15 @@ export class LocalOwnerListener {
     }
   }
   close(graceMs: number): Promise<void> {
-    return (this.closing ??= joinRuntimeShutdown([
-      () => this.channels.close(graceMs),
-      () => this.listener.close(),
-    ]).finally(() => this.owner.close()));
+    return (this.closing ??= (async () => {
+      try {
+        await joinRuntimeShutdown([
+          () => this.channels.close(graceMs),
+          () => this.listener.close(),
+        ]);
+      } finally {
+        await this.owner.close();
+      }
+    })());
   }
 }

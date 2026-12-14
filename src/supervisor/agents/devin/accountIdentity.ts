@@ -233,26 +233,29 @@ async function fetchDevinAccountUserId(
   url.pathname = IDENTITY_ENDPOINT_PATH;
   let response: Awaited<ReturnType<typeof identityHttpClient.requestWithSignal>>;
   try {
-    response = await identityHttpClient.requestWithSignal({
-      url: url.toString(),
-      method: "POST",
-      redirect: "error",
-      timeoutMs: IDENTITY_TIMEOUT_MS,
-      headers: {
-        "Content-Type": "application/json",
-        "Connect-Protocol-Version": "1",
-      },
-      body: JSON.stringify({
-        metadata: {
-          apiKey: credential.token,
-          ideName: "devin",
-          ideVersion: CONNECT_METADATA_VERSION,
-          extensionName: "devin",
-          extensionVersion: CONNECT_METADATA_VERSION,
-          locale: "en",
+    response = await identityHttpClient.requestWithSignal(
+      {
+        url: url.toString(),
+        method: "POST",
+        redirect: "error",
+        timeoutMs: IDENTITY_TIMEOUT_MS,
+        headers: {
+          "Content-Type": "application/json",
+          "Connect-Protocol-Version": "1",
         },
-      }),
-    }, signal);
+        body: JSON.stringify({
+          metadata: {
+            apiKey: credential.token,
+            ideName: "devin",
+            ideVersion: CONNECT_METADATA_VERSION,
+            extensionName: "devin",
+            extensionVersion: CONNECT_METADATA_VERSION,
+            locale: "en",
+          },
+        }),
+      },
+      signal,
+    );
   } catch (error) {
     if (signal?.aborted) throw error;
     if ((error as { code?: unknown } | null)?.code === "response-too-large") {

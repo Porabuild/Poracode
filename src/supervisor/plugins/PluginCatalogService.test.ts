@@ -34,7 +34,9 @@ const roots: string[] = [];
 let unbindArtwork: (() => void) | undefined;
 let unbindDigest: (() => void) | undefined;
 beforeEach(() => {
-  unbindDigest = bindNativePluginDigest(async (root) => ({ digest: pluginPackageDigestSync(root) }));
+  unbindDigest = bindNativePluginDigest(async (root) => ({
+    digest: pluginPackageDigestSync(root),
+  }));
   unbindArtwork = bindNativePluginArtwork(async (input) => {
     if ("url" in input) throw new Error("Unexpected network artwork request in catalog test.");
     if (isAbsolute(input.path)) throw new Error("Unsupported artwork path.");

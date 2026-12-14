@@ -1,4 +1,4 @@
-import {useNativeShellListeners} from "@/host/nativeShellListeners.testFixtures";
+import { useNativeShellListeners as createNativeShellListeners } from "@/host/nativeShellListeners.testFixtures";
 import { once } from "node:events";
 import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { createServer } from "node:http";
@@ -20,7 +20,7 @@ import {
   CHROME_SIDEBAR_PROTOCOL_VERSION,
 } from "@/shared/chromeSidebarProtocol";
 
-const listenerScope=useNativeShellListeners();
+const listenerScope = createNativeShellListeners();
 
 /**
  * The shipped service worker, the Rust native host (spawned directly with Chrome's framing) and the bridge, wired together. Everything
@@ -131,7 +131,8 @@ describe("extension ↔ native host ↔ bridge handshake", () => {
     async () => {
       const { home, hostDir, launcher } = await installNativeHost();
       const getChatBootstrap = vi.fn<() => Promise<typeof bootstrap>>(async () => bootstrap);
-      const bridge = new ChromeBridgeServer({listenerScope,
+      const bridge = new ChromeBridgeServer({
+        listenerScope,
         pairingFilePath: join(home, "bridge.json"),
         ports: [0],
         getChatBootstrap,
@@ -169,7 +170,8 @@ describe("extension ↔ native host ↔ bridge handshake", () => {
       const { home, hostDir, launcher } = await installNativeHost();
       // The real bridge publishes its entry, then an impostor answers on that
       // port (e.g. it outlived a crashed app and the pid was reused).
-      const bridge = new ChromeBridgeServer({listenerScope,
+      const bridge = new ChromeBridgeServer({
+        listenerScope,
         pairingFilePath: join(home, "bridge.json"),
         ports: [0],
         getChatBootstrap: async () => bootstrap,
@@ -238,7 +240,8 @@ describe("extension ↔ native host ↔ bridge handshake", () => {
       const olderPort = (http.address() as { port: number }).port;
 
       const getChatBootstrap = vi.fn<() => Promise<typeof bootstrap>>(async () => bootstrap);
-      const bridge = new ChromeBridgeServer({listenerScope,
+      const bridge = new ChromeBridgeServer({
+        listenerScope,
         pairingFilePath: join(home, "bridge.json"),
         ports: [0],
         getChatBootstrap,

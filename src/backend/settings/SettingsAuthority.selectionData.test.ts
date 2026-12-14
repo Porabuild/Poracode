@@ -221,7 +221,9 @@ describe("authoritative persisted settings selection refusal", () => {
       beforeReplace: async () => writeFile(path, external),
     });
 
-    await expect(authority.mutate(edit(authority), () => true)).rejects.toThrow("data is not ready");
+    await expect(authority.mutate(edit(authority), () => true)).rejects.toThrow(
+      "data is not ready",
+    );
     expect(await readFile(path, "utf8")).toBe(external);
     expect(await readdir(root)).toEqual(["settings.json"]);
     expect(authority.snapshot()).toEqual(snapshot);

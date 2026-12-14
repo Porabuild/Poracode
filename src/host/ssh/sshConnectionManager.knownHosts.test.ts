@@ -6,11 +6,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { SshConnectionConfig } from "@/shared/ssh";
 import * as sshBootstrap from "@/shared/sshBootstrap";
 import * as sshRuntimeInstall from "./sshRuntimeInstall";
-import {
-  buildSshBaseArgs,
-  SshConnectionManager,
-  sshTunnelConfigKey,
-} from "./SshConnectionManager";
+import { buildSshBaseArgs, SshConnectionManager, sshTunnelConfigKey } from "./SshConnectionManager";
 
 const roots: string[] = [];
 
@@ -42,14 +38,21 @@ const knownHosts = {
   userKnownHostsFile: "/data/environments/env.known_hosts",
   strict: true,
 } as const;
-const bundle = { archivePath: "/cache/runtime.tar.gz", hash: "a".repeat(64), version: "1.0.0" };
+const bundle = {
+  archivePath: "/cache/runtime.tar.gz",
+  archiveSha256: "b".repeat(64),
+  hash: "a".repeat(64),
+  version: "1.0.0",
+};
 
 function fakeTunnelChild() {
   const child = new EventEmitter() as EventEmitter & {
     exitCode: number | null;
+    signalCode: NodeJS.Signals | null;
     kill: ReturnType<typeof vi.fn>;
   };
   child.exitCode = null;
+  child.signalCode = null;
   child.kill = vi.fn<() => boolean>(() => {
     child.exitCode = 0;
     child.emit("exit", 0, null);

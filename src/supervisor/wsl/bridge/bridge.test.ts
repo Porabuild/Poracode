@@ -20,11 +20,6 @@ import { join } from "node:path";
 import { createInterface } from "node:readline";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 
-/**
- * Native bridge-v1 integration tests run against the Linux wslexec helper.
- */
-const describeOnLinux = process.platform === "linux" ? describe : describe.skip;
-
 const SECRET = "integration-test-secret";
 it.skipIf(process.platform === "win32")(
   "confines native file reads, writes and listings after symlink resolution",
@@ -739,7 +734,10 @@ describe.skipIf(process.platform !== "linux")("native bridge route boundaries", 
       "/v1/commands/batch",
       "/v1/gh/version",
     ]) {
-      expect((await post(bridge.baseUrl + path, {})).status, path).toBe(404);
+      expect({ path, status: (await post(bridge.baseUrl + path, {})).status }).toEqual({
+        path,
+        status: 404,
+      });
     }
   });
   it("rejects unauthorized requests", async () => {
@@ -752,7 +750,7 @@ describe.skipIf(process.platform !== "linux")("native bridge route boundaries", 
   });
 });
 
-describeOnLinux("native wslexec Linux commands", () => {
+describe.skipIf(process.platform !== "linux")("native wslexec Linux commands", () => {
   let projectRoot: string;
 
   beforeEach(async () => {
@@ -1115,7 +1113,7 @@ exec /usr/bin/git "$@"
   });
 });
 
-describeOnLinux("native wslexec git stdin", () => {
+describe.skipIf(process.platform !== "linux")("native wslexec git stdin", () => {
   const HELLO_BLOB = "ce013625030ba8dba906f756967f9e9ca394464a";
   let projectRoot: string;
 

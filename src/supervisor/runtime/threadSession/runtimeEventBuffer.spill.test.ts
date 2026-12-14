@@ -33,6 +33,72 @@ function createSpool(interceptRequest: RuntimeEventSpoolRequestInterceptor) {
   return () => new RuntimeEventSpool({ interceptRequest });
 }
 
+type SpoolPort = Pick<
+  RuntimeEventSpool,
+  | "records"
+  | "bytes"
+  | "append"
+  | "appendBatch"
+  | "nextBytes"
+  | "peek"
+  | "consume"
+  | "shift"
+  | "close"
+>;
+
+function createInMemorySpool(): RuntimeEventSpool {
+  const queue: Array<{ event: RuntimeEvent; bytes: number }> = [];
+  let head = 0;
+  let totalBytes = 0;
+  const spool: SpoolPort = {
+    get records() {
+      return queue.length - head;
+    },
+    get bytes() {
+      return totalBytes;
+    },
+    append(_threadId, event, bytes) {
+      queue.push({ event, bytes });
+      totalBytes += bytes;
+    },
+    appendBatch(records) {
+      for (const record of records) {
+        queue.push({ event: record.event, bytes: record.bytes });
+        totalBytes += record.bytes;
+      }
+    },
+    nextBytes() {
+      const next = queue[head];
+      if (!next) throw new Error("Runtime event spool is empty");
+      return next.bytes;
+    },
+    peek() {
+      const next = queue[head];
+      if (!next) throw new Error("Runtime event spool is empty");
+      return next;
+    },
+    consume() {
+      const next = queue[head];
+      if (!next) throw new Error("Runtime event spool is empty");
+      head++;
+      totalBytes -= next.bytes;
+      return undefined;
+    },
+    shift() {
+      const next = queue[head];
+      if (!next) throw new Error("Runtime event spool is empty");
+      head++;
+      totalBytes -= next.bytes;
+      return next;
+    },
+    close() {
+      head = queue.length;
+      totalBytes = 0;
+    },
+  };
+  return spool as unknown as RuntimeEventSpool;
+}
+
 it("retains a default-limit burst while canonical credit is exhausted", () => {
   const overflow = vi.fn<(info: RuntimeEventBufferOverflow) => void>();
   const sent: SupervisorEvent[] = [];
@@ -209,8 +275,8 @@ it("gives another thread a turn while a long spool consumes credit", () => {
 });
 
 it.each(["clear", "thread"])("removes spool resources on %s", async (action) => {
-  const { RuntimeEventSpool } = await import("./runtimeEventSpool");
-  const close = vi.spyOn(RuntimeEventSpool.prototype, "close");
+  const { RuntimeEventSpool: Spool } = await import("./runtimeEventSpool");
+  const close = vi.spyOn(Spool.prototype, "close");
   const buffer = new RuntimeEventBuffer(() => {}, {
     canonicalCapacity: () => 0,
     maxPendingEventsPerThread: 0,
@@ -348,8 +414,7 @@ it("stops a thread when its separate spill quota is exhausted and bounds the tai
   });
   try {
     for (let i = 0; i < 100; i++) buffer.append("a", item("a", String(i)));
-    expect(overflow).toHaveBeenCalledOnce();
-    expect(overflow).toHaveBeenCalledWith(expect.objectContaining({ reason: "disk" }));
+    expect(overflow).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ reason: "disk" }));
     // Two events occupy the spill quota; the existing bounded post-stop tail
     // can retain at most two more events.
     expect(buffer.pendingStats().events).toBeLessThanOrEqual(4);
@@ -635,8 +700,8 @@ it("retains refused markers and preserves successive marker boundaries", () => {
 });
 
 it("visits spool heads linearly across independent threads", async () => {
-  const { RuntimeEventSpool } = await import("./runtimeEventSpool");
-  const reads = vi.spyOn(RuntimeEventSpool.prototype, "nextBytes");
+  const { RuntimeEventSpool: Spool } = await import("./runtimeEventSpool");
+  const reads = vi.spyOn(Spool.prototype, "nextBytes");
   let credit = 0;
   const buffer = new RuntimeEventBuffer(() => {}, {
     canonicalCapacity: () => credit,
@@ -680,6 +745,7 @@ it("limits synchronous spool draining and schedules the remaining work", () => {
     {
       canonicalCapacity: () => credit,
       maxPendingEventsPerThread: 0,
+      createSpool: createInMemorySpool,
     },
   );
   for (let i = 0; i < 4_100; i++) buffer.append("a", item("a", String(i)));

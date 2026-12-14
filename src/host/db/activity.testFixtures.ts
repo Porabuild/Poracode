@@ -1,9 +1,8 @@
 import type Database from "better-sqlite3";
 import type { Project, Thread } from "@/shared/contracts";
-import { rowToProject, type ProjectRow } from "./rowMappers";
+import { rowToProject, rowToThread, type ProjectRow, type ThreadRow } from "./rowMappers";
 import { getSqlite } from "./connection";
 import { bindActivityFixture } from "./activity";
-import { rowToThread, type ThreadRow } from "./rowMappers";
 
 export function attachActivityFixture(sqlite: Database.Database) {
   bindActivityFixture(sqlite, {

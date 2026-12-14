@@ -2,7 +2,7 @@ import { spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
 import { createInterface } from "node:readline";
 import type Database from "better-sqlite3";
 import { chmodSync, lstatSync } from "node:fs";
-import { dirname, join } from "node:path";
+import { join } from "node:path";
 import { loadBetterSqlite, resolveBetterSqliteNativeBindingOptions } from "@/host/db/nativeBinding";
 import { tryResolveHostdBinary } from "@/shared/native/hostdBinary";
 import { readAndValidateSchema } from "../executionCustody/schema";

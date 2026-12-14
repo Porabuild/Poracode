@@ -3,7 +3,7 @@ import { createServer, request as httpRequest } from "node:http";
 import { gunzipSync } from "node:zlib";
 import { afterEach, describe, expect, it } from "vitest";
 import { ManagedListener } from "../managedListener";
-import { useNativeRemoteProfile } from "../nativeRemoteProfile.testFixtures";
+import { useNativeRemoteProfile as createNativeRemoteProfile } from "../nativeRemoteProfile.testFixtures";
 import {
   computeEtag,
   etagMatches,
@@ -13,7 +13,7 @@ import {
 import { writeHardenedImageResponse } from "./httpResponses";
 
 const listeners: ManagedListener[] = [];
-const root = useNativeRemoteProfile();
+const root = createNativeRemoteProfile();
 
 afterEach(async () => {
   await Promise.all(listeners.splice(0).map((listener) => listener.close()));

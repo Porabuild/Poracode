@@ -11,7 +11,7 @@ import { LATEST_SCHEMA_VERSION } from "./migrations";
 import { nativeBindingEnv, sqliteAvailable, testThread } from "./runtimeItems.testFixtures";
 import { dbDeleteThread, dbUpsertThread } from "./threadWrites.testFixtures";
 import { dbUpsertProject } from "./projectWrites.testFixtures";
-import {dbReadThreadRuntimeItems} from "./runtimeReferenceReads.testFixtures";
+import { dbReadThreadRuntimeItems } from "./runtimeReferenceReads.testFixtures";
 import { RuntimeWriteQueue } from "./runtimeWriteQueue";
 import {
   RuntimePersistenceController,
@@ -51,6 +51,14 @@ vi.mock("better-sqlite3", async (importOriginal) => {
         });
       }
     },
+  };
+});
+vi.mock("./nativeBinding", async (importOriginal) => {
+  const original = await importOriginal<typeof import("./nativeBinding")>();
+  const TracedDatabase = (await import("better-sqlite3")).default;
+  return {
+    ...original,
+    loadBetterSqlite: () => TracedDatabase,
   };
 });
 

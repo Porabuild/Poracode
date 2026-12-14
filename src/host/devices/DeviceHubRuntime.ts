@@ -3,7 +3,10 @@ import { tmpdir } from "node:os";
 import { delimiter, dirname, join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { DEVICE_HUB_BOOTSTRAP } from "@/shared/deviceHubArtifact";
-import { startOneShotTransport, type ProviderTransportProcess } from "@/shared/native/providerTransportClient";
+import {
+  startOneShotTransport,
+  type ProviderTransportProcess,
+} from "@/shared/native/providerTransportClient";
 import { stopProviderTransport } from "@/shared/native/stopProviderTransport";
 import type { DeviceTarget } from "@/shared/deviceWorkspace";
 import { deviceHubHttpRequest } from "./deviceHubHttp";
@@ -339,7 +342,7 @@ export class DeviceHubRuntime {
         "device_preview_unavailable",
         "The live-preview helper stopped. Retry the preview.",
         503,
-    );
+      );
     let stopping: Promise<void> | undefined;
     let transportClosed = false;
     let transportFailed = false;

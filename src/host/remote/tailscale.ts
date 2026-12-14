@@ -54,19 +54,19 @@ async function invokeNativeTailscale(
   });
 }
 
-function nativeFailure(result: NativeTailscaleResult): Record<string, unknown> | undefined {
+function nativeFailure(result: NativeTailscaleResult): Error | undefined {
   if (result.code === 0 && !result.timedOut && !result.outputExceeded) return undefined;
-  return {
-    message:
-      result.spawnError ??
-      (result.outputExceeded ? "Tailscale output exceeded its 1 MiB limit." : undefined) ??
-      (result.timedOut
-        ? "Tailscale command timed out."
-        : `Tailscale command exited with ${result.code ?? "unknown"}.`),
+  const message =
+    result.spawnError ??
+    (result.outputExceeded ? "Tailscale output exceeded its 1 MiB limit." : undefined) ??
+    (result.timedOut
+      ? "Tailscale command timed out."
+      : `Tailscale command exited with ${result.code ?? "unknown"}.`);
+  return Object.assign(new Error(message), {
     stdout: result.stdout,
     stderr: result.stderr,
     code: result.notFound ? "ENOENT" : result.code,
-  };
+  });
 }
 
 const defaultRunner: TailscaleRunner = async (args, _options) => {
@@ -138,13 +138,13 @@ function errorStdout(error: unknown): string {
 }
 
 function errorMessage(error: unknown): string {
-  if (error instanceof Error) return error.message;
   if (typeof error === "object" && error !== null) {
     const stderr = (error as { stderr?: unknown }).stderr;
     if (typeof stderr === "string" && stderr.trim()) return stderr.trim();
     const message = (error as { message?: unknown }).message;
     if (typeof message === "string" && message.trim()) return message.trim();
   }
+  if (error instanceof Error) return error.message;
   return String(error);
 }
 

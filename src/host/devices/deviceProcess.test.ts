@@ -33,8 +33,8 @@ function launchChildFixture() {
     stdin: new PassThrough(),
     stdout: new PassThrough(),
     stderr: new PassThrough(),
-    kill: vi.fn(() => true),
-    unref: vi.fn(),
+    kill: vi.fn<() => boolean>(() => true),
+    unref: vi.fn<() => void>(),
   });
   return child;
 }
@@ -44,7 +44,7 @@ describe("launchDeviceProcess", () => {
     vi.mocked(tryResolveHostdBinary).mockReturnValue("/native/poracode-hostd");
     const child = launchChildFixture();
     vi.mocked(spawn).mockReturnValue(child as unknown as ChildProcess);
-    const request = vi.fn();
+    const request = vi.fn<(_chunk: unknown) => void>();
     child.stdin.on("data", request);
 
     const pending = launchDeviceProcess("/android/emulator", ["-avd", "Pixel_API_35"]);
@@ -52,9 +52,7 @@ describe("launchDeviceProcess", () => {
       child.emit("spawn");
       // Both native frames can arrive in a single pipe chunk. Preserve the
       // emulator's actual status rather than hostd's transport exit code.
-      child.stdout.write(
-        '{"op":"started","pid":1234}\n{"op":"exit","code":7,"signal":null}\n',
-      );
+      child.stdout.write('{"op":"started","pid":1234}\n{"op":"exit","code":7,"signal":null}\n');
     });
     const observed = await pending;
     expect(observed.pid).toBe(1234);

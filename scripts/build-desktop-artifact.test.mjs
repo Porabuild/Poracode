@@ -345,7 +345,7 @@ void test("presigned macOS packaging preserves only the signed execd bytes", () 
   }
 });
 
-test("Windows desktop requires both WSL services on both distro architectures", (t) => {
+void test("Windows desktop requires both WSL services on both distro architectures", (t) => {
   const root = mkdtempSync(join(tmpdir(), "wsl-stage-"));
   t.after(() => rmSync(root, { recursive: true, force: true }));
   const targets = ["linux-x64", "linux-arm64"];

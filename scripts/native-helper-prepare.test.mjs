@@ -483,7 +483,8 @@ void describe("--hello handshake and manifest verify", () => {
     };
     assert.doesNotThrow(() => credstoreSpec.validateHello(hello, "poracode-credstore", version));
     assert.throws(
-      () => credstoreSpec.validateHello({ ...hello, capabilities: [] }, "poracode-credstore", version),
+      () =>
+        credstoreSpec.validateHello({ ...hello, capabilities: [] }, "poracode-credstore", version),
       /invalid or incompatible --hello payload/u,
     );
     const manifest = credstoreSpec.manifestFields(hello, version);
@@ -574,7 +575,31 @@ void describe("--hello handshake and manifest verify", () => {
     );
   });
 
-  for (const capability of ["ssh-transport-v1", "provider-registry-v1", "supervisor-requests-v1", "forge-http-v1", "pr-watch-v1", "push-gateway-v1", "device-hub-v1", "windows-setup-v1", "runtime-download-v1", "device-preview-v1", "usage-http-v1", "acp-rpc-v1", "dev-servers-v1", "image-preview-store-v1", "muse-rpc-v1", "mdns-v1", "pi-rpc-v1", "plugin-artwork-v1", "image-variant-store-v1", "child-media-v1", "local-image-v1", "plugin-digest-v1", "loopback-proxy-v1"]) {
+  for (const capability of [
+    "ssh-transport-v1",
+    "provider-registry-v1",
+    "supervisor-requests-v1",
+    "forge-http-v1",
+    "pr-watch-v1",
+    "push-gateway-v1",
+    "device-hub-v1",
+    "windows-setup-v1",
+    "runtime-download-v1",
+    "device-preview-v1",
+    "usage-http-v1",
+    "acp-rpc-v1",
+    "dev-servers-v1",
+    "image-preview-store-v1",
+    "muse-rpc-v1",
+    "mdns-v1",
+    "pi-rpc-v1",
+    "plugin-artwork-v1",
+    "image-variant-store-v1",
+    "child-media-v1",
+    "local-image-v1",
+    "plugin-digest-v1",
+    "loopback-proxy-v1",
+  ]) {
     void it("rejects hostd binaries without " + capability, () => {
       const version = hostdSpec.expectedVersion();
       const hello = {

@@ -1,6 +1,8 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
-const runNativeCommandMock = vi.hoisted(() => vi.fn());
+const runNativeCommandMock = vi.hoisted(() =>
+  vi.fn<(...args: unknown[]) => Promise<{ stdout: string; stderr: string }>>(),
+);
 vi.mock("@/shared/native/runNativeCommand", () => ({
   runNativeCommand: runNativeCommandMock,
 }));

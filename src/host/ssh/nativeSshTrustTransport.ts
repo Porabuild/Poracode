@@ -191,10 +191,7 @@ export class HostdSshTrustTransport implements NativeSshTrustTransport {
   }
 }
 
-function signalHostdProcessTree(
-  child: ReturnType<typeof spawn>,
-  signal: NodeJS.Signals,
-): void {
+function signalHostdProcessTree(child: ReturnType<typeof spawn>, signal: NodeJS.Signals): void {
   const pid = child.pid;
   if (pid === undefined) {
     child.kill(signal);

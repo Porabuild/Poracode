@@ -24,8 +24,7 @@ import {
 import { ThreadSessionAbsenceRefusalError } from "@/shared/threadSessionRefusal";
 import { isUnknownThreadSessionError } from "@/shared/threadRelaunch";
 import { closeDatabase } from "@/host/db";
-import { dbGetThread } from "@/host/db/projectsThreads.testFixtures";
-import { dbGetState } from "@/host/db/projectsThreads.testFixtures";
+import { dbGetState, dbGetThread } from "@/host/db/projectsThreads.testFixtures";
 import { dbSetState } from "@/host/db/appState.testFixtures";
 import { dbUpsertThread } from "@/host/db/threadWrites.testFixtures";
 import { dbUpsertProject } from "@/host/db/projectWrites.testFixtures";

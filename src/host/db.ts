@@ -133,7 +133,6 @@ export type {
 } from "./db/runtimePersistenceTypes";
 export type { RuntimePersistenceSample } from "@/shared/diagnostics/runtimePersistenceSample";
 
-
 export {
   dbAssertNoRunningCheckpointRevert,
   ThreadCheckpointRevertActiveError,

@@ -9,9 +9,13 @@ import {
 } from "./migratedDatabase.testFixtures";
 import { nativeBindingEnv, sqliteAvailable } from "./runtimeItems.testFixtures";
 import { dbUpsertProject } from "./projectWrites.testFixtures";
-import { dbGetPrWatch } from "./prWatches.testFixtures";
+import {
+  dbDeletePrWatch,
+  dbGetPrWatch,
+  dbPatchPrWatchRuntime,
+  dbUpsertPrWatch,
+} from "./prWatches.testFixtures";
 import type { PrWatchRuntimePatch } from "./watchProjection";
-import { dbDeletePrWatch, dbPatchPrWatchRuntime, dbUpsertPrWatch } from "./prWatches.testFixtures";
 import {
   dbAdmitPrWatchExecution,
   dbReadPrWatchExecutionSnapshot,

@@ -171,7 +171,11 @@ describe("connectAcpClient", () => {
     const handlers = {
       ...baseHandlers(),
       extMethod: vi.fn<
-        (method: string, params: Record<string, unknown>, signal?: AbortSignal) => Promise<Record<string, unknown>>
+        (
+          method: string,
+          params: Record<string, unknown>,
+          signal?: AbortSignal,
+        ) => Promise<Record<string, unknown>>
       >(async (_method, params, signal) => ({ echo: params, cancelled: signal?.aborted ?? false })),
       extNotification: vi.fn<(method: string, params: unknown) => Promise<void>>(async () => {}),
     };
@@ -226,7 +230,7 @@ describe("connectAcpClient", () => {
 
   it("does not start an extension handler when its request is already cancelled", async () => {
     const controller = new AbortController();
-    const extMethod = vi.fn(async () => ({ ok: true }));
+    const extMethod = vi.fn<() => Promise<Record<string, unknown>>>(async () => ({ ok: true }));
     const request = dispatchAcpClientRequest(
       "vendor/cancelled",
       {},

@@ -6,10 +6,10 @@ import { join } from "node:path";
 import { expect, it } from "vitest";
 import { HttpServerConnections } from "@/shared/httpServerConnections";
 import { ManagedListener } from "./managedListener";
-import { useNativeRemoteProfile } from "./nativeRemoteProfile.testFixtures";
+import { useNativeRemoteProfile as createNativeRemoteProfile } from "./nativeRemoteProfile.testFixtures";
 import { generateSelfSignedTlsMaterial } from "./server/tlsMaterial";
 
-const root = useNativeRemoteProfile();
+const root = createNativeRemoteProfile();
 function fixture() {
   const listener = new ManagedListener(root());
   const server = createServer((req, res) => {

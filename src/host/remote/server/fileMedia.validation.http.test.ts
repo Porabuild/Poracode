@@ -6,8 +6,11 @@ import type { ProjectLocation } from "@/shared/contracts";
 import { dbGetProjects, dbGetThreads } from "@/host/db/projectsThreads.testFixtures";
 import { RemoteDesktopClient } from "@/shared/remote/client";
 import { ManagedListener } from "../managedListener";
-import { useNativeRemoteProfile } from "../nativeRemoteProfile.testFixtures";
-import { RemoteAccessServer, type RemoteAccessServerOptions } from "../RemoteAccessServer.testFixtures";
+import { useNativeRemoteProfile as createNativeRemoteProfile } from "../nativeRemoteProfile.testFixtures";
+import {
+  RemoteAccessServer,
+  type RemoteAccessServerOptions,
+} from "../RemoteAccessServer.testFixtures";
 import { RemoteAuthStore, RemoteHttpError } from "../auth.testFixtures";
 import { baseOptions, exchangeToken } from "../environments/environmentProxyTestFixtures";
 
@@ -32,7 +35,7 @@ vi.mock("@/host/db/projectsThreads.testFixtures", async () => import("@/host/db"
 let root: string;
 let location: ProjectLocation;
 const cleanup: (() => Promise<void>)[] = [];
-const nativeProfile = useNativeRemoteProfile();
+const nativeProfile = createNativeRemoteProfile();
 beforeEach(() => {
   mkdirSync("tmp/issue-806", { recursive: true });
   root = mkdtempSync(join(process.cwd(), "tmp/issue-806/media-validation-"));

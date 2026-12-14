@@ -39,7 +39,8 @@ function usageEnvironment(url: string): Record<string, string> {
   } catch {
     return env;
   }
-  const proxyNames = protocol === "https:" ? ["HTTPS_PROXY", "https_proxy"] : ["HTTP_PROXY", "http_proxy"];
+  const proxyNames =
+    protocol === "https:" ? ["HTTPS_PROXY", "https_proxy"] : ["HTTP_PROXY", "http_proxy"];
   for (const name of proxyNames) {
     const value = process.env[name];
     if (value) {
@@ -56,9 +57,12 @@ function makeRequestFrame(req: HttpRequest, maxResponseBytes: number): string {
   if (req.body !== undefined && req.bodyBytes !== undefined) {
     throw new TypeError("Usage HTTP request cannot provide both body and bodyBytes.");
   }
-  const bodyBytes = req.bodyBytes === undefined
-    ? req.body === undefined ? undefined : Buffer.from(req.body, "utf8")
-    : Buffer.from(req.bodyBytes);
+  const bodyBytes =
+    req.bodyBytes === undefined
+      ? req.body === undefined
+        ? undefined
+        : Buffer.from(req.body, "utf8")
+      : Buffer.from(req.bodyBytes);
   if (bodyBytes && bodyBytes.byteLength > MAX_REQUEST_BODY_BYTES) {
     throw new RangeError("Usage HTTP request body exceeds its limit.");
   }
@@ -106,14 +110,17 @@ function safeResponse(value: unknown, maxResponseBytes: number): NativeUsageSucc
     !/^[A-Za-z0-9+/]*={0,2}$/u.test(record.bodyBase64) ||
     Object.keys(record.headers).length > 256 ||
     (record.setCookies !== undefined &&
-      (!Array.isArray(record.setCookies) || !record.setCookies.every((cookie) => typeof cookie === "string")))
+      (!Array.isArray(record.setCookies) ||
+        !record.setCookies.every((cookie) => typeof cookie === "string")))
   ) {
     throw new Error("Native usage HTTP returned an invalid response.");
   }
   const headers: Record<string, string> = Object.create(null) as Record<string, string>;
-  for (const [key, value] of Object.entries(record.headers)) {
-    if (typeof value !== "string") throw new Error("Native usage HTTP returned invalid headers.");
-    headers[key.toLowerCase()] = value;
+  for (const [key, headerValue] of Object.entries(record.headers)) {
+    if (typeof headerValue !== "string") {
+      throw new Error("Native usage HTTP returned invalid headers.");
+    }
+    headers[key.toLowerCase()] = headerValue;
   }
   return {
     status: record.status as number,
@@ -129,7 +136,8 @@ function nativeUsageRequest(
   maxResponseBytes: number,
   signal?: AbortSignal,
 ): Promise<HttpResponse> {
-  if (signal?.aborted) return Promise.reject(new DOMException("The operation was aborted.", "AbortError"));
+  if (signal?.aborted)
+    return Promise.reject(new DOMException("The operation was aborted.", "AbortError"));
   const frame = makeRequestFrame(req, maxResponseBytes);
   let child: ReturnType<typeof spawn>;
   try {
@@ -256,10 +264,17 @@ export function createNativeUsageHttpClient(options?: { maxResponseBytes?: numbe
   requestWithSignal(req: HttpRequest, signal?: AbortSignal): Promise<HttpResponse>;
 } {
   const maxResponseBytes = options?.maxResponseBytes ?? MAX_RESPONSE_BODY_BYTES;
-  if (!Number.isSafeInteger(maxResponseBytes) || maxResponseBytes < 1 || maxResponseBytes > MAX_RESPONSE_BODY_BYTES) {
+  if (
+    !Number.isSafeInteger(maxResponseBytes) ||
+    maxResponseBytes < 1 ||
+    maxResponseBytes > MAX_RESPONSE_BODY_BYTES
+  ) {
     throw new RangeError(`maxResponseBytes must be between 1 and ${MAX_RESPONSE_BODY_BYTES}`);
   }
-  const requestWithSignal = async (req: HttpRequest, signal?: AbortSignal): Promise<HttpResponse> => {
+  const requestWithSignal = async (
+    req: HttpRequest,
+    signal?: AbortSignal,
+  ): Promise<HttpResponse> => {
     const binary = tryResolveHostdBinary();
     if (!binary) throw new Error("poracode-hostd is required for usage HTTP requests.");
     return nativeUsageRequest(binary, req, maxResponseBytes, signal);

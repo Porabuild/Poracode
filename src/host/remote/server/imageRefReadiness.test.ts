@@ -11,8 +11,13 @@ import {
 } from "@/host/db/migratedDatabase.testFixtures";
 import { dbUpsertThread } from "@/host/db/threadWrites.testFixtures";
 import { dbUpsertProject } from "@/host/db/projectWrites.testFixtures";
-import {dbApplyThreadRuntimeEvents,dbGetThreadRuntimeItem,dbHasPendingThreadRuntimeWrites,dbReplaceThreadRuntimeItems} from "@/host/db/runtimeItems";
-import {dbGetThreadRuntimeItemCommitted} from "@/host/db/runtimeReferenceReads.testFixtures";
+import {
+  dbApplyThreadRuntimeEvents,
+  dbGetThreadRuntimeItem,
+  dbHasPendingThreadRuntimeWrites,
+  dbReplaceThreadRuntimeItems,
+} from "@/host/db/runtimeItems";
+import { dbGetThreadRuntimeItemCommitted } from "@/host/db/runtimeReferenceReads.testFixtures";
 import { nativeBindingEnv, sqliteAvailable, testThread } from "@/host/db/runtimeItems.testFixtures";
 import {
   beginRuntimeFence,

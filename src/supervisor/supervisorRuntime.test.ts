@@ -1,7 +1,6 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { WINDOWS_SHELL_AUTO } from "@/shared/settings";
 import type { SessionRuntime } from "./runtime/sessionTypes";
-import * as shellPreference from "./shellPreference";
 import {
   createWindowsPowerShellLaunchResolver,
   type WindowsShellPreference,
@@ -285,7 +284,7 @@ describe("SupervisorRuntime Windows launch shells", () => {
       { path: "C:\\older\\pwsh.exe", kind: "pwsh" as const, version: "7.4.6" },
       { path: "C:\\Windows\\System32\\cmd.exe", kind: "cmd" as const },
     ];
-    const listShells = vi.fn().mockResolvedValue(shells);
+    const listShells = vi.fn<() => Promise<typeof shells>>().mockResolvedValue(shells);
     const previousResolver = createWindowsPowerShellLaunchResolver(
       () => undefined,
       (path) => path === "C:\\older\\pwsh.exe",

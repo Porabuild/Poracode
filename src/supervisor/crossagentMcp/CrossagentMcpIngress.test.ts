@@ -207,7 +207,7 @@ describe("CrossagentMcpIngress", () => {
     await ingress.dispose();
     expect(ingress.getInfo()).toBeNull();
     expect(ingress.registerThread("thread-1")).toBeUndefined();
-    await expect(fetch(mcpUrl)).rejects.toThrow();
+    await expect(fetch(mcpUrl)).rejects.toThrow(/fetch failed|ECONNREFUSED|connect/i);
     await expect(ingress.dispose()).resolves.toBeUndefined();
   });
 
@@ -834,7 +834,7 @@ describe("CrossagentMcpIngress", () => {
 
   it("fails a workflow at native DAG validation before any stage is spawned", async () => {
     const rm = makeRunManager();
-    const validateWorkflowDag = vi.fn(async () => {
+    const validateWorkflowDag = vi.fn<() => Promise<never>>(async () => {
       throw new Error("Workflow dependencies must not contain cycles");
     });
     const nativeIngress = new CrossagentMcpIngress({

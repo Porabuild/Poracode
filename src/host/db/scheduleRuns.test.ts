@@ -24,8 +24,7 @@ import {
   dbUpdateScheduleRun,
   dbUpdateScheduleRunState,
 } from "./scheduleRuns.testFixtures";
-import { dbGetSchedule } from "./schedules.testFixtures";
-import { dbDeleteSchedule, dbUpsertSchedule } from "./schedules.testFixtures";
+import { dbDeleteSchedule, dbGetSchedule, dbUpsertSchedule } from "./schedules.testFixtures";
 
 const serverNativeBinding = join(process.cwd(), "dist", "server-native", "better_sqlite3.node");
 let nativeBindingEnv: string | undefined;

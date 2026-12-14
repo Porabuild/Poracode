@@ -12,8 +12,16 @@ const security = vi.hoisted(() =>
     (file: string, args: string[], options: { timeout: number }) => Promise<{ stdout: string }>
   >(),
 );
-const runNative = vi.hoisted(() => vi.fn());
-const resolveCredStoreBinary = vi.hoisted(() => vi.fn(() => "/fixture/credstore"));
+const runNative = vi.hoisted(() =>
+  vi.fn<
+    (
+      command: string,
+      args: string[],
+      options: { timeout: number; input?: string },
+    ) => Promise<{ stdout: string; stderr?: string }>
+  >(),
+);
+const resolveCredStoreBinary = vi.hoisted(() => vi.fn<() => string>(() => "/fixture/credstore"));
 vi.mock("@/shared/native/runNativeCommand", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/shared/native/runNativeCommand")>()),
   runNativeCommand: runNative,

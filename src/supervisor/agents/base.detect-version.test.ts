@@ -256,7 +256,9 @@ describe("detectAgentInstall baseSpawnEnv fan-out", () => {
     });
 
     // The `--version` spawn carries the same merged env.
-    const versionCall = runNativeCommandMock.mock.calls.find(([, args]) => args.includes("--version"));
+    const versionCall = runNativeCommandMock.mock.calls.find(([, args]) =>
+      args.includes("--version"),
+    );
     expect(versionCall).toBeDefined();
     expect(versionCall?.[2]).toEqual(
       expect.objectContaining({
@@ -309,7 +311,7 @@ describe("detectAgentInstall WSL interop guard", () => {
   // WSL `command -v` output the fake bridge returns for the binary probe; set
   // per test. The branch routes WSL detection through the in-distro bridge
   // (batchWslCommandsAsync -> processBatch), not a direct wsl.exe spawn, so the
-    // test wires a fake bridge client rather than mocking native command execution.
+  // test wires a fake bridge client rather than mocking native command execution.
   let commandVStdout = "";
   let binaryHomeStdout = "";
 

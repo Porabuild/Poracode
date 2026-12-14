@@ -120,7 +120,7 @@ async function startProbeHost(input: {
     ...(input.forwardablePorts ? { forwardablePorts: input.forwardablePorts } : {}),
   });
   cleanup.push(async () => {
-    portForwarding.gateway.dispose();
+    await portForwarding.gateway.dispose();
     portForwarding.proxy.dispose();
   });
   let relayOrigin: ForwardOriginIdentity | null = null;
@@ -191,7 +191,7 @@ async function startProbeHost(input: {
     },
     async dispose() {
       await server.dispose();
-      portForwarding.gateway.dispose();
+      await portForwarding.gateway.dispose();
       portForwarding.proxy.dispose();
     },
   };

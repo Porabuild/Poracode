@@ -60,7 +60,8 @@ vi.mock("node:fs", async (importOriginal) => {
 vi.mock("@/host/managedHost", async () => {
   const fixture = await import("@/host/managedHost.testFixtures");
   return {
-    bindManagedHost: (root: string) =>
+    bindManagedHost:
+      (root: string) =>
       <T>(op: string, params: Record<string, unknown>) =>
         fixture.executeNativeManagedHostTestOperation<T>(root, op, params),
   };

@@ -7,9 +7,9 @@ import { PlaybackGrants } from "./server/playbackGrants";
 import { expect, it, vi } from "vitest";
 import { getAsyncDatabaseWrites } from "@/host/db/asyncWrites";
 import { ManagedRemoteAuth } from "./managedAuth";
-import { useNativeRemoteProfile } from "./nativeRemoteProfile.testFixtures";
+import { useNativeRemoteProfile as createNativeRemoteProfile } from "./nativeRemoteProfile.testFixtures";
 
-const profile = useNativeRemoteProfile();
+const profile = createNativeRemoteProfile();
 
 it("publishes the native session index in each mutation receipt, including replay refusal", async () => {
   const auth = await ManagedRemoteAuth.open(profile());
@@ -29,7 +29,7 @@ it("publishes the native session index in each mutation receipt, including repla
     const latest = await auth.refreshAccessToken({ refreshToken: next.refreshToken });
     expect(auth.authenticateBearerToken(latest.accessToken).sessionId).toBe(sessionId);
     await expect(auth.refreshAccessToken({ refreshToken })).rejects.toMatchObject({ sessionId });
-    expect(() => auth.authenticateBearerToken(latest.accessToken)).toThrow();
+    expect(() => auth.authenticateBearerToken(latest.accessToken)).toThrow("Invalid access token.");
     expect(auth.listAccessSessions()).toEqual([]);
     expect(calls.mock.calls.map(([op]) => op)).toEqual([
       "host.auth.startupInvitation",

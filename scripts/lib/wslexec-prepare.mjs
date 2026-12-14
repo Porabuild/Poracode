@@ -29,8 +29,11 @@ export function wslexecStageIsCurrent(resourcesRoot, protocolVersion, sourceFing
       manifest.helper !== helperName ||
       manifest.protocolVersion !== protocolVersion ||
       manifest.sourceFingerprint !== sourceFingerprint ||
-      !WSLEXEC_REQUIRED_CAPABILITIES.every((capability) => manifest.capabilities?.includes(capability))
-    ) return false;
+      !WSLEXEC_REQUIRED_CAPABILITIES.every((capability) =>
+        manifest.capabilities?.includes(capability),
+      )
+    )
+      return false;
     for (const id of targetIds) {
       const path = binaryPath(resourcesRoot, id);
       if (!existsSync(path) || !statSync(path).isFile() || statSync(path).size === 0) return false;

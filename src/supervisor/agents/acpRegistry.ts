@@ -79,7 +79,6 @@ import { toWslUncPath } from "@/shared/wsl";
 import { runNativeCommand } from "@/shared/native/runNativeCommand";
 import { fetchPublicRegistry } from "./publicRegistryTransport";
 
-
 /**
  * Scratch names that are NOT pending-delete entries. The shared sweeper only
  * matches `PENDING_DELETE_PREFIX`, so it can never remove an in-flight staging
@@ -843,7 +842,9 @@ async function binaryInstance(
         await downloadToFile(target.archive, archivePath, digest ? { sha256: digest } : undefined);
       } catch (error) {
         if ((error as { code?: unknown }).code === "sha256-mismatch") {
-          throw new Error(`${agent.name} ${agent.version} archive SHA-256 mismatch`);
+          throw new Error(`${agent.name} ${agent.version} archive SHA-256 mismatch`, {
+            cause: error,
+          });
         }
         throw error;
       }

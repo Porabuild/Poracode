@@ -21,8 +21,8 @@ import {
 import { dbUpsertThread } from "./threadWrites.testFixtures";
 import { dbUpsertProject } from "./projectWrites.testFixtures";
 import { addRuntimeItemCommitListener } from "./runtimeItemCommitListeners";
-import {dbGetThreadRuntimeItem} from "./runtimeItems";
-import {dbReadThreadRuntimeItems} from "./runtimeReferenceReads.testFixtures";
+import { dbGetThreadRuntimeItem } from "./runtimeItems";
+import { dbReadThreadRuntimeItems } from "./runtimeReferenceReads.testFixtures";
 import { dbReadCommittedRuntimeItemImageBlob } from "./runtimeInlineImageReads.testFixtures";
 import { isPersistedInlineImageStub } from "./runtimeInlineImages";
 import { nativeBindingEnv, testThread } from "./runtimeItems.testFixtures";

@@ -16,7 +16,7 @@ import type {
   MuseMspTransportListener,
 } from "./stdioTransport";
 
-const terminate = vi.fn(() => true);
+const terminate = vi.fn<() => boolean>(() => true);
 
 /** In-memory `muse serve`: answers initialize + model/list like the real host. */
 class ScriptedServeHost implements MuseMspTransport {
@@ -344,7 +344,8 @@ describe("probeMuseModelCatalog", () => {
       "muse-spark-1.3-contributor",
     ]);
     expect(
-      host.written.filter((frame) => frame.msp === "request" && frame.method === "model/list").length,
+      host.written.filter((frame) => frame.msp === "request" && frame.method === "model/list")
+        .length,
     ).toBeGreaterThan(2);
   });
 

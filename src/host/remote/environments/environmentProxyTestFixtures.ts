@@ -3,7 +3,10 @@ import type { AddressInfo } from "node:net";
 import { vi } from "vitest";
 import { WebSocketServer, type WebSocket } from "ws";
 import { PrincipalAdmissionController } from "../server/principalAdmission";
-import { RemoteAccessServer, type RemoteAccessServerOptions } from "../RemoteAccessServer.testFixtures";
+import {
+  RemoteAccessServer,
+  type RemoteAccessServerOptions,
+} from "../RemoteAccessServer.testFixtures";
 import { RemoteAuthStore, type AuthenticatedRemoteSession } from "../auth.testFixtures";
 import { EnvironmentProxyGateway, type EnvironmentProxyGatewayOptions } from "./environmentProxy";
 import type { EnvironmentProxyTarget, EnvironmentProxyTargetRegistry } from "./types";

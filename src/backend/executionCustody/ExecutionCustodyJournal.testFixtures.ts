@@ -55,7 +55,6 @@ import {
   retirementOperationId,
   validProcessIdentity,
   jobNameMatchesExpected,
-  couldBeSameProcess,
   hasRetirementProof,
   uuid,
   epoch,

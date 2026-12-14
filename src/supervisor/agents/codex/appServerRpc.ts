@@ -492,7 +492,6 @@ export class CodexAppServerConnection {
 
   private handleClose(): void {
     const output = this.transport.formatOutput();
-    const error = new Error(`Codex app-server exited.${output}`);
     for (const channel of this.channels.values()) {
       channel.listener?.onDebug?.("transport", { event: "close", output });
       channel.listener?.onClose();
@@ -520,7 +519,6 @@ export class CodexAppServerConnection {
   ): void {
     this.channels.get(channelId)?.listener?.onDebug?.(direction, payload);
   }
-
 }
 
 /** Per-thread facade over a shared app-server connection. */

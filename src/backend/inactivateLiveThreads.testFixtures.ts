@@ -1,6 +1,9 @@
 import type { dbRecoverLiveThreads } from "@/host/db";
-import { dbGetThread, dbGetThreads } from "@/host/db/projectsThreads.testFixtures";
-import { EXECUTION_CUSTODY_ERROR } from "@/host/db/projectsThreads.testFixtures";
+import {
+  dbGetThread,
+  dbGetThreads,
+  EXECUTION_CUSTODY_ERROR,
+} from "@/host/db/projectsThreads.testFixtures";
 import { isThreadTurnActive, type Thread } from "@/shared/contracts";
 import type { SupervisorEvent } from "@/shared/ipc";
 import {
@@ -10,7 +13,6 @@ import {
   pendingInterruptedTurn,
   projectPendingThreadState,
 } from "@/host/remote/server/pendingInterruptedTurns";
-import { runtimePersistenceController } from "@/host/db/runtimePersistenceRuntime";
 import type { ExecutionCustodyChangedScopes } from "./executionCustody/ExecutionCustodyJournal";
 
 function admittedBlockedStates(threads: Thread[]) {

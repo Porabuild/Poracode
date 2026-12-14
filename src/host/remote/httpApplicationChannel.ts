@@ -55,6 +55,10 @@ class FrameReader {
     this.wake?.();
   };
 
+  private currentFailure(): Error | undefined {
+    return this.failure;
+  }
+
   private async waitForData() {
     if (this.failure) throw this.failure;
     if (this.buffered > 0) return;
@@ -67,7 +71,8 @@ class FrameReader {
       }
     });
     this.wake = undefined;
-    if (this.failure) throw this.failure;
+    const failure = this.currentFailure();
+    if (failure) throw failure;
     if (this.ended && this.buffered === 0)
       throw new Error("Private HTTP channel ended prematurely.");
   }

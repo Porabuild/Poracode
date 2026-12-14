@@ -112,9 +112,7 @@ describe("backend child data custody fence (forked entry)", () => {
           },
         },
       });
-      expect(initializeReply, initializeReply.ok ? undefined : initializeReply.error).toMatchObject(
-        { ok: true },
-      );
+      expect(initializeReply).toMatchObject({ ok: true });
       expect(existsSync(fencePath)).toBe(true);
 
       // The child holds the fence for its lifetime: a second acquirer is refused.

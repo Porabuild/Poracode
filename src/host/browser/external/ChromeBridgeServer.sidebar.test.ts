@@ -1,4 +1,4 @@
-import { useNativeShellListeners } from "@/host/nativeShellListeners.testFixtures";
+import { useNativeShellListeners as createNativeShellListeners } from "@/host/nativeShellListeners.testFixtures";
 import { createHmac, randomBytes } from "node:crypto";
 import { once } from "node:events";
 import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync } from "node:fs";
@@ -23,7 +23,7 @@ import {
   chromeSidebarHelloAckSchema,
 } from "@/shared/chromeSidebarProtocol";
 
-const listenerScope = useNativeShellListeners();
+const listenerScope = createNativeShellListeners();
 
 const origin = `chrome-extension://${CHROME_SIDEBAR_EXTENSION_IDS[0]}`;
 const otherExtension = `chrome-extension://${"a".repeat(32)}`;

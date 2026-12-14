@@ -92,13 +92,13 @@ function holdBackup() {
     assertOwner,
     onProgress,
   ) {
-    const backup = original.call(this, destination, assertOwner, onProgress);
+    const copy = original.call(this, destination, assertOwner, onProgress);
     // Observe the actual native backup request in flight, then hold the
     // operation so the controller barrier is exercised deterministically.
-    void backup.catch(() => undefined);
+    void copy.catch(() => undefined);
     entered.resolve();
     await release.promise;
-    return backup;
+    return copy;
   });
   return { entered: entered.promise, release: () => release.resolve() };
 }

@@ -10,18 +10,21 @@ import {
 
 describe("supervisor native host protocol", () => {
   it("separates remote artwork from size-bounded contained files", () => {
-    const parse = (payload:unknown) => parseSupervisorNativeHostRequest({
-      kind: "supervisor-native-host-request", version: 1,
-      id: "b8ebd443-2064-4d5e-9c77-d6507e5f7794",
-      operation: "plugins.artwork", payload,
-    });
+    const parse = (payload: unknown) =>
+      parseSupervisorNativeHostRequest({
+        kind: "supervisor-native-host-request",
+        version: 1,
+        id: "b8ebd443-2064-4d5e-9c77-d6507e5f7794",
+        operation: "plugins.artwork",
+        payload,
+      });
     const file = { root: "/package", path: "manifest.json", maxBytes: 10 * 1024 * 1024 };
     const remote = { url: "https://example.org/icon.png" };
     expect(parse(file)?.payload).toEqual(file);
     expect(parse(remote)?.payload).toEqual(remote);
-    expect(parse({...file, ...remote})).toBeNull();
-    expect(parse({...file, maxBytes: file.maxBytes + 1})).toBeNull();
-    expect(parse({...remote, maxBytes: 1})).toBeNull();
+    expect(parse({ ...file, ...remote })).toBeNull();
+    expect(parse({ ...file, maxBytes: file.maxBytes + 1 })).toBeNull();
+    expect(parse({ ...remote, maxBytes: 1 })).toBeNull();
   });
 
   it("accepts bounded private skill root pages and file reads", () => {
@@ -53,7 +56,7 @@ describe("supervisor native host protocol", () => {
         })),
         next_offset: null,
       }),
-    ).toThrow();
+    ).toThrow(/expected array to have <=64 items/);
     expect(nativeSkillFileSchema.parse({ state: "missing" })).toEqual({ state: "missing" });
   });
 
@@ -125,9 +128,9 @@ describe("supervisor native host protocol", () => {
         { path: "C:\\Windows\\System32\\cmd.exe", kind: "cmd" },
       ]),
     ).toHaveLength(2);
-    expect(() =>
-      availableWindowsShellsSchema.parse([{ path: "", kind: "pwsh" }]),
-    ).toThrow();
+    expect(() => availableWindowsShellsSchema.parse([{ path: "", kind: "pwsh" }])).toThrow(
+      /expected string to have >=1 characters/,
+    );
   });
 
   it("validates native WSL host-access results", () => {
@@ -136,6 +139,8 @@ describe("supervisor native host protocol", () => {
       kind: "gateway",
       ip: "172.20.144.1",
     });
-    expect(() => wslHostAccessSchema.parse({ kind: "gateway", ip: "999.1.1.1" })).toThrow();
+    expect(() => wslHostAccessSchema.parse({ kind: "gateway", ip: "999.1.1.1" })).toThrow(
+      /Invalid input/,
+    );
   });
 });

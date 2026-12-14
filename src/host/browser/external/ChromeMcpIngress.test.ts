@@ -1,10 +1,10 @@
-import {useNativeShellListeners} from "@/host/nativeShellListeners.testFixtures";
+import { useNativeShellListeners as createNativeShellListeners } from "@/host/nativeShellListeners.testFixtures";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { ChromeMcpIngress } from "./ChromeMcpIngress";
 import { AgentVisionService } from "@/host/AgentVisionService";
 import type { ExternalChromeConnection } from "./ExternalChromeConnection";
 
-const listenerScope=useNativeShellListeners();
+const listenerScope = createNativeShellListeners();
 
 let ingress: ChromeMcpIngress | null = null;
 

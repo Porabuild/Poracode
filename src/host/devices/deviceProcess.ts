@@ -1,4 +1,4 @@
-import { spawn, type ChildProcess } from "node:child_process";
+import { spawn } from "node:child_process";
 import { EventEmitter } from "node:events";
 import { constants as osConstants } from "node:os";
 import { stat } from "node:fs/promises";
@@ -117,11 +117,13 @@ export function launchDeviceProcess(file: string, args: string[]): Promise<Devic
       try {
         response = JSON.parse(line);
       } catch {
-        if (!observer) fail(new Error("Native device process launcher returned an invalid response."));
+        if (!observer)
+          fail(new Error("Native device process launcher returned an invalid response."));
         return;
       }
       if (!response || typeof response !== "object") {
-        if (!observer) fail(new Error("Native device process launcher returned an invalid response."));
+        if (!observer)
+          fail(new Error("Native device process launcher returned an invalid response."));
         return;
       }
       const value = response as { op?: unknown; pid?: unknown; code?: unknown; signal?: unknown };
@@ -158,16 +160,17 @@ export function launchDeviceProcess(file: string, args: string[]): Promise<Devic
       const code = typeof value.code === "number" ? value.code : null;
       const signal =
         typeof value.signal === "number"
-          ? (Object.entries(osConstants.signals).find(([, number]) => number === value.signal)?.[
-              0
-            ] as NodeJS.Signals | undefined) ?? null
+          ? ((Object.entries(osConstants.signals).find(
+              ([, number]) => number === value.signal,
+            )?.[0] as NodeJS.Signals | undefined) ?? null)
           : null;
       finish(code, signal);
     };
     const onData = (chunk: Buffer | string) => {
       output += chunk.toString();
       if (output.length > 16_384) {
-        if (!observer) fail(new Error("Native device process launcher returned an oversized response."));
+        if (!observer)
+          fail(new Error("Native device process launcher returned an oversized response."));
         output = output.slice(-4096);
         return;
       }

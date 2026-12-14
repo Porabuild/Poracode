@@ -12,11 +12,22 @@ import {
   createClosedDatabaseTemplate,
   type ClosedDatabaseTemplate,
 } from "./migratedDatabase.testFixtures";
+import { getAsyncDatabaseWrites } from "./asyncWrites";
+import * as projectsThreads from "./projectsThreads";
 import { dbGetThread } from "./projectsThreads.testFixtures";
 import { dbUpsertThread } from "./threadWrites.testFixtures";
 import { dbUpsertProject } from "./projectWrites.testFixtures";
-import {dbApplyThreadRuntimeEvents,dbFlushThreadRuntimeWrites,dbGetThreadRuntimeItems,dbHasPendingThreadRuntimeWrites,dbReplaceThreadRuntimeSnapshot} from "./runtimeItems";
-import {dbGetThreadRuntimeSummariesCommitted,dbReadThreadRuntimeItems} from "./runtimeReferenceReads.testFixtures";
+import {
+  dbApplyThreadRuntimeEvents,
+  dbFlushThreadRuntimeWrites,
+  dbGetThreadRuntimeItems,
+  dbHasPendingThreadRuntimeWrites,
+  dbReplaceThreadRuntimeSnapshot,
+} from "./runtimeItems";
+import {
+  dbGetThreadRuntimeSummariesCommitted,
+  dbReadThreadRuntimeItems,
+} from "./runtimeReferenceReads.testFixtures";
 import { RuntimePersistenceController } from "./runtimePersistenceController";
 import { DEFAULT_RUNTIME_QUEUE_BOUNDS } from "./runtimeWriteQueue";
 import {
@@ -81,6 +92,13 @@ describe.skipIf(!sqliteAvailable)("B1 persistence correction (real SQLite)", () 
     return () => template.cleanup();
   });
   beforeEach(() => {
+    const nativeDbGetThread = projectsThreads.dbGetThread;
+    vi.spyOn(projectsThreads, "dbGetThread").mockImplementation(
+      (threadId: string, view: "activity") =>
+        getAsyncDatabaseWrites()?.required
+          ? nativeDbGetThread(threadId, view)
+          : dbGetThread(threadId, view),
+    );
     if (nativeBindingEnv) {
       process.env.PORACODE_BETTER_SQLITE3_NATIVE_BINDING = nativeBindingEnv;
     }
@@ -102,6 +120,7 @@ describe.skipIf(!sqliteAvailable)("B1 persistence correction (real SQLite)", () 
   });
 
   afterEach(() => {
+    vi.restoreAllMocks();
     try {
       getSqlite().pragma("query_only = OFF");
     } catch {

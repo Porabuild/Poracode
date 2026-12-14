@@ -1,8 +1,5 @@
 import { tryResolveHostdBinary } from "@/shared/native/hostdBinary";
-import {
-  SyncFramedWorker,
-  SYNC_FRAMED_MAX_FRAME_BYTES,
-} from "@/shared/native/syncFramedWorker";
+import { SyncFramedWorker, SYNC_FRAMED_MAX_FRAME_BYTES } from "@/shared/native/syncFramedWorker";
 
 // Queue admission is synchronous. Shared native-helper transport runs on a
 // dedicated worker so pipe IO can continue while the caller waits.
@@ -42,11 +39,7 @@ export class RuntimeWriteQueueSpill {
   constructor() {
     const command = tryResolveHostdBinary();
     if (!command) throw new Error("Missing native runtime scratch helper.");
-    this.worker = new SyncFramedWorker(
-      command,
-      ["--queue-spill"],
-      SYNC_FRAMED_MAX_FRAME_BYTES,
-    );
+    this.worker = new SyncFramedWorker(command, ["--queue-spill"], SYNC_FRAMED_MAX_FRAME_BYTES);
   }
 
   private request(op: "get" | "put" | "delete" | "close", seq: number, text?: string): string {

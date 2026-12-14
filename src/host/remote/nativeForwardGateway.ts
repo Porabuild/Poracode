@@ -66,7 +66,9 @@ export class NativeForwardGateway implements NativeForwardGatewayTransport {
     });
     const binary = tryResolveHostdBinary();
     if (!binary) {
-      this.failure = new Error("Missing native port-forward gateway. Rebuild or reinstall Poracode.");
+      this.failure = new Error(
+        "Missing native port-forward gateway. Rebuild or reinstall Poracode.",
+      );
       return;
     }
     try {
@@ -127,8 +129,10 @@ export class NativeForwardGateway implements NativeForwardGatewayTransport {
     send: () => Promise<void>,
   ): Promise<NativeForwardOpenResult | void> {
     if (this.failure) throw this.failure;
-    if (this.disposed || !this.child) throw new Error("Native port-forward gateway is unavailable.");
-    if (this.pending.has(id)) throw new Error("A native forward request is already active for this id.");
+    if (this.disposed || !this.child)
+      throw new Error("Native port-forward gateway is unavailable.");
+    if (this.pending.has(id))
+      throw new Error("A native forward request is already active for this id.");
     return await new Promise<NativeForwardOpenResult | void>((resolve, reject) => {
       const timer = setTimeout(() => {
         this.rejectPending(id, new Error(`Native port-forward ${operation} timed out.`));
@@ -160,7 +164,10 @@ export class NativeForwardGateway implements NativeForwardGatewayTransport {
   private onStdout = (chunk: Buffer): void => {
     if (this.failure) return;
     this.input += this.decoder.write(chunk);
-    if (Buffer.byteLength(this.input, "utf8") > MAX_REPLY_LINE_BYTES && !this.input.includes("\n")) {
+    if (
+      Buffer.byteLength(this.input, "utf8") > MAX_REPLY_LINE_BYTES &&
+      !this.input.includes("\n")
+    ) {
       this.fail(new Error("Native port-forward gateway reply exceeds its limit."));
       return;
     }
@@ -246,7 +253,10 @@ export class NativeForwardGateway implements NativeForwardGatewayTransport {
     const pending = this.pending.get(parsed.id);
     if (!pending) return; // Late reply for an already-cancelled command.
     if (parsed.op === "error") {
-      const message = typeof parsed.message === "string" ? parsed.message.slice(0, 1024) : "Native forward operation failed.";
+      const message =
+        typeof parsed.message === "string"
+          ? parsed.message.slice(0, 1024)
+          : "Native forward operation failed.";
       this.rejectPending(parsed.id, new Error(message));
       return;
     }

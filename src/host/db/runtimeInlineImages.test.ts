@@ -8,7 +8,10 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { isRemoteImageRef } from "@/shared/remote";
 import { closeDatabase, getSqlite, initDatabase, reclaimDatabaseSpace } from "./connection";
 import { readConversationSearchBatch } from "./conversationSearchReads.testFixtures";
-import { dbReadThreadHistoryPagePhase1, dbReadThreadHistoryPhase2 } from "./historyReads.testFixtures";
+import {
+  dbReadThreadHistoryPagePhase1,
+  dbReadThreadHistoryPhase2,
+} from "./historyReads.testFixtures";
 import { dbMeasureLegacyHistoryCharge } from "./legacyReadCharge.testFixtures";
 import {
   assertRequiredDatabaseSchema,
@@ -23,8 +26,14 @@ import {
   measureExternalizedImageSizesByItem,
   reclaimOrphanInlineImageBlobs,
 } from "./runtimeInlineImages";
-import {dbApplyThreadRuntimeEvents,dbFlushThreadRuntimeWrites,dbGetThreadRuntimeItem,dbGetThreadRuntimeItems,dbReplaceThreadRuntimeItems} from "./runtimeItems";
-import {dbReadLatestThreadGoalItem} from "./runtimeReferenceReads.testFixtures";
+import {
+  dbApplyThreadRuntimeEvents,
+  dbFlushThreadRuntimeWrites,
+  dbGetThreadRuntimeItem,
+  dbGetThreadRuntimeItems,
+  dbReplaceThreadRuntimeItems,
+} from "./runtimeItems";
+import { dbReadLatestThreadGoalItem } from "./runtimeReferenceReads.testFixtures";
 import { nativeBindingEnv, sqliteAvailable, testThread } from "./runtimeItems.testFixtures";
 import { readRuntimePayloadOrigin } from "./runtimePayloadOrigins";
 import {

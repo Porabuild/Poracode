@@ -2,11 +2,11 @@ import { randomUUID } from "node:crypto";
 import { chmodSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
-import { useNativeRemoteProfile } from "../nativeRemoteProfile.testFixtures";
+import { useNativeRemoteProfile as createNativeRemoteProfile } from "../nativeRemoteProfile.testFixtures";
 import { FORWARD_ORIGIN_SECRET_FILE, readOrCreateForwardOriginSecret } from "./forwardOriginSecret";
 import { deriveForwardOwner } from "./forwardOrigin";
 
-const profileDir = useNativeRemoteProfile();
+const profileDir = createNativeRemoteProfile();
 
 describe("managed forward origin secret", () => {
   it("provisions one canonical secret through hostd and converges concurrent callers", async () => {
@@ -23,7 +23,7 @@ describe("managed forward origin secret", () => {
 
     const path = join(baseDir, FORWARD_ORIGIN_SECRET_FILE);
     expect(JSON.parse(readFileSync(path, "utf8"))).toEqual({ version: 1, originSecret: first });
-    if (process.platform !== "win32") expect(statSync(path).mode & 0o777).toBe(0o600);
+    expect(process.platform === "win32" ? 0o600 : statSync(path).mode & 0o777).toBe(0o600);
     expect(deriveForwardOwner(first, "host-a")).toBe(deriveForwardOwner(first, "host-a"));
     expect(deriveForwardOwner(first, "host-a")).not.toBe(deriveForwardOwner(first, "host-b"));
     expect(deriveForwardOwner(Buffer.alloc(32, 7).toString("base64url"), "host-a")).toBe(

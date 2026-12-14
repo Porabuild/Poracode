@@ -2,7 +2,12 @@ import { EventEmitter } from "node:events";
 import { PassThrough, Writable } from "node:stream";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-const mocks = vi.hoisted(() => ({ startTransport: vi.fn(), stopTransport: vi.fn() }));
+const mocks = vi.hoisted(() => ({
+  startTransport:
+    vi.fn<typeof import("@/shared/native/providerTransportClient").startAcpTerminalTransport>(),
+  stopTransport:
+    vi.fn<typeof import("@/shared/native/stopProviderTransport").stopProviderTransport>(),
+}));
 
 vi.mock("@/shared/native/providerTransportClient", () => ({
   startAcpTerminalTransport: mocks.startTransport,
@@ -11,6 +16,7 @@ vi.mock("@/shared/native/stopProviderTransport", () => ({
   stopProviderTransport: mocks.stopTransport,
 }));
 
+import type { ProviderTransportProcess } from "@/shared/native/providerTransportClient";
 import {
   disposeSpawnedOpenCodeServerHandles,
   OpenCodeReadinessTimeoutError,
@@ -21,6 +27,7 @@ import {
 interface FakeChild extends EventEmitter {
   pid: number;
   readonly messages: PassThrough;
+  readonly requestMessages: PassThrough;
   readonly stderr: PassThrough;
   readonly stdin: Writable;
   exitCode: number | null;
@@ -29,6 +36,8 @@ interface FakeChild extends EventEmitter {
   killCalls: NodeJS.Signals[];
   autoExitOnTerm: boolean;
   kill(signal?: NodeJS.Signals | number): boolean;
+  ref(): this;
+  unref(): this;
   close(code: number | null, signal?: NodeJS.Signals | null): void;
 }
 
@@ -37,6 +46,7 @@ function fakeChild(pid = 4242): FakeChild {
   child.pid = pid;
   Object.defineProperties(child, {
     messages: { value: new PassThrough({ objectMode: true }) },
+    requestMessages: { value: new PassThrough({ objectMode: true }) },
     stderr: { value: new PassThrough() },
     stdin: { value: new Writable({ write: (_chunk, _encoding, callback) => callback() }) },
   });
@@ -51,6 +61,8 @@ function fakeChild(pid = 4242): FakeChild {
     if (signal === "SIGTERM" && child.autoExitOnTerm) child.close(0);
     return true;
   };
+  child.ref = () => child;
+  child.unref = () => child;
   child.close = (code, signal = null) => {
     child.exitCode = code;
     child.signalCode = signal;
@@ -90,13 +102,16 @@ describe("spawnOpenCodeServer", () => {
       children.push(started);
       return { child: started, ready: Promise.resolve() };
     });
-    mocks.stopTransport.mockReset().mockImplementation(async (transportChild: FakeChild) => {
-      if (transportChild.exitCode !== null || transportChild.signalCode !== null) return;
-      transportChild.kill("SIGTERM");
-      if (transportChild.autoExitOnTerm) return;
-      transportChild.kill("SIGKILL");
-      transportChild.close(null, "SIGKILL");
-    });
+    mocks.stopTransport
+      .mockReset()
+      .mockImplementation(async (transportChild: ProviderTransportProcess) => {
+        const fake = transportChild as FakeChild;
+        if (fake.exitCode !== null || fake.signalCode !== null) return;
+        fake.kill("SIGTERM");
+        if (fake.autoExitOnTerm) return;
+        fake.kill("SIGKILL");
+        fake.close(null, "SIGKILL");
+      });
     handles = [];
   });
 

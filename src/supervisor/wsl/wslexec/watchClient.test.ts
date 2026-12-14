@@ -97,14 +97,18 @@ afterEach(() => {
   rmSync(helpersRoot, { recursive: true, force: true });
 });
 
-function clientFor(options: {
-  reconnectDelaysMs?: readonly number[];
-  deploy?: () => Promise<{ home: string; linuxBaseDir: string } | null>;
-} = {}) {
+function clientFor(
+  options: {
+    reconnectDelaysMs?: readonly number[];
+    deploy?: () => Promise<{ home: string; linuxBaseDir: string } | null>;
+  } = {},
+) {
   return new WslWatchClient({
     helpersDir: helpersRoot,
     probeArch: async () => "x64",
-    deploy: options.deploy ?? (async () => ({ home: "/home/test", linuxBaseDir: "/home/test/.poracode" })),
+    deploy:
+      options.deploy ??
+      (async () => ({ home: "/home/test", linuxBaseDir: "/home/test/.poracode" })),
     spawn: (spawnOptions) => {
       const fake = makeFakeChild(spawnOptions);
       children.push(fake);
@@ -137,7 +141,7 @@ describe("WslWatchClient", () => {
 
   it("subscribes with the existing body and dispatches asynchronous watch events", async () => {
     const client = clientFor();
-    const onEvent = vi.fn();
+    const onEvent = vi.fn<(event: unknown) => void>();
     const subscriptionId = "watch-1";
     const subscribe = client.subscribe(
       "Ubuntu",
@@ -200,7 +204,7 @@ describe("WslWatchClient", () => {
 
   it("restores active subscriptions after helper restart", async () => {
     const client = clientFor({ reconnectDelaysMs: [0] });
-    const onEvent = vi.fn();
+    const onEvent = vi.fn<(event: unknown) => void>();
     const subscriptionId = "persistent-watch";
     const body = { projectRoot: "/repo", paths: [{ path: "/repo", scope: "worktree" as const }] };
     const subscription = client.subscribe("Ubuntu", subscriptionId, body, onEvent);
@@ -243,7 +247,7 @@ describe("WslWatchClient", () => {
 
   it("retires a helper when restoring a subscription fails and retries the subscription", async () => {
     const client = clientFor({ reconnectDelaysMs: [0] });
-    const onEvent = vi.fn();
+    const onEvent = vi.fn<(event: unknown) => void>();
     const subscription = client.subscribe(
       "Ubuntu",
       "retry-watch",
@@ -296,7 +300,12 @@ describe("WslWatchClient", () => {
       finishDeploy = resolve;
     });
     const client = clientFor({ deploy: () => deployed });
-    const subscription = client.subscribe("Ubuntu", "staged-watch", { projectRoot: "/repo", paths: [] }, vi.fn());
+    const subscription = client.subscribe(
+      "Ubuntu",
+      "staged-watch",
+      { projectRoot: "/repo", paths: [] },
+      vi.fn(),
+    );
     await vi.waitFor(() => expect(finishDeploy).toBeTypeOf("function"));
     const disposal = client.dispose();
     finishDeploy({ home: "/home/test", linuxBaseDir: "/home/test/.poracode" });

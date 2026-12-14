@@ -4,7 +4,10 @@ import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 import { StringDecoder } from "node:string_decoder";
 import { z } from "zod";
-import { startOneShotTransport, type ProviderTransportProcess } from "@/shared/native/providerTransportClient";
+import {
+  startOneShotTransport,
+  type ProviderTransportProcess,
+} from "@/shared/native/providerTransportClient";
 import { stopProviderTransport } from "@/shared/native/stopProviderTransport";
 import type {
   DeviceInput,

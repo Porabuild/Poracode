@@ -7,8 +7,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Readable, Writable } from "node:stream";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
-import { tryServeBuiltClientApp } from "./staticClientApp.testFixtures";
-import { fixtureStaticResolver } from "./staticClientApp.testFixtures";
+import { fixtureStaticResolver, tryServeBuiltClientApp } from "./staticClientApp.testFixtures";
 
 /**
  * Real-HTTP coverage for the bundled web-client file server (plan D2): MIME,

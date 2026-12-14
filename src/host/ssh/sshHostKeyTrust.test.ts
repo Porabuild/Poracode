@@ -180,7 +180,7 @@ describe("parseHostKeyObservations", () => {
 
 describe("SshHostKeyTrust", () => {
   it("uses native hostd for resolution, probing, trusted-key reads, and atomic writes", async () => {
-    const observation = {
+    const sampleObservation = {
       keyType: "ssh-ed25519",
       keyBlob: blobA,
       fingerprint: fingerprintA,
@@ -197,10 +197,10 @@ describe("SshHostKeyTrust", () => {
           port: 22,
           lookupName: "host.example",
         },
-        "host.ssh.probe": { observations: [observation], preferred: observation },
+        "host.ssh.probe": { observations: [sampleObservation], preferred: sampleObservation },
         "host.ssh.readSystemTrust": {
           lookupName: "host.example",
-          observations: [observation],
+          observations: [sampleObservation],
         },
         "host.ssh.writeKnownHosts": { written: true },
       };
@@ -208,17 +208,17 @@ describe("SshHostKeyTrust", () => {
     };
     const nativeTransport: NativeSshTrustTransport = {
       invoke,
-      dispose: vi.fn(async () => undefined),
+      dispose: vi.fn<() => Promise<void>>(async () => undefined),
     };
     const trust = new SshHostKeyTrust({ nativeTransport });
     const target = await trust.resolveTarget({ target: "host.example" });
-    await expect(trust.probe(target)).resolves.toMatchObject({ preferred: observation });
+    await expect(trust.probe(target)).resolves.toMatchObject({ preferred: sampleObservation });
     await expect(trust.readSystemTrust(target)).resolves.toEqual({
       lookupName: "host.example",
-      observations: [observation],
+      observations: [sampleObservation],
     });
     await trust.writeKnownHostsFile("/tmp/known_hosts", [
-      trust.knownHostsLine(observation, target),
+      trust.knownHostsLine(sampleObservation, target),
     ]);
     expect(calls).toEqual([
       "host.ssh.resolveTarget",

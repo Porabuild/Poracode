@@ -1,7 +1,4 @@
-import {
-  type AgentEventEnvelope,
-  type AgentEventStateChange,
-} from "@/shared/contracts";
+import { type AgentEventEnvelope, type AgentEventStateChange } from "@/shared/contracts";
 import { hookDebugRouted } from "./hookDebug";
 import type { SessionRuntime } from "./sessionTypes";
 

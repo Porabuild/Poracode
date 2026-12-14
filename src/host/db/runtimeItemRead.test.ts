@@ -5,8 +5,11 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import Database from "better-sqlite3";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
-import {dbGetThreadRuntimeItem as facadeRead} from "@/host/db";
-import {dbGetThreadRuntimeItemCommitted as facadeCommittedRead} from "./runtimeReferenceReads.testFixtures";
+import { dbGetThreadRuntimeItem as facadeRead } from "@/host/db";
+import {
+  dbGetThreadRuntimeItemCommitted,
+  dbGetThreadRuntimeItemCommitted as facadeCommittedRead,
+} from "./runtimeReferenceReads.testFixtures";
 import { closeDatabase, getSqlite, initDatabase } from "./connection";
 import {
   createClosedDatabaseTemplate,
@@ -16,8 +19,13 @@ import { dbUpsertThread } from "./threadWrites.testFixtures";
 import { dbUpsertProject } from "./projectWrites.testFixtures";
 import { isPersistedInlineImageStub, readVerifiedInlineImageRefs } from "./runtimeInlineImages";
 import { dbGetThreadRuntimeItemCommitted as extractedCommittedRead } from "./runtimeItemRead.testFixtures";
-import {dbApplyThreadRuntimeEvents,dbFlushThreadRuntimeWrites,dbGetThreadRuntimeItem,dbHasPendingThreadRuntimeWrites,dbReplaceThreadRuntimeItems} from "./runtimeItems";
-import {dbGetThreadRuntimeItemCommitted} from "./runtimeReferenceReads.testFixtures";
+import {
+  dbApplyThreadRuntimeEvents,
+  dbFlushThreadRuntimeWrites,
+  dbGetThreadRuntimeItem,
+  dbHasPendingThreadRuntimeWrites,
+  dbReplaceThreadRuntimeItems,
+} from "./runtimeItems";
 import { nativeBindingEnv, sqliteAvailable, testThread } from "./runtimeItems.testFixtures";
 import {
   beginRuntimeFence,

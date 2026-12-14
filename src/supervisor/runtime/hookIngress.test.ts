@@ -7,11 +7,7 @@ import {
   type AgentEventEnvelope,
   intentToState,
 } from "@/shared/contracts";
-import {
-  bindNativeHookAccept,
-  HookIngress,
-  type HookIngressBootInfo,
-} from "./hookIngress";
+import { bindNativeHookAccept, HookIngress, type HookIngressBootInfo } from "./hookIngress";
 
 /**
  * Tests cover the production contract of `HookIngress`:
@@ -41,9 +37,10 @@ describe("HookIngress", () => {
       } catch {
         return { status: 400, body: { error: "invalid_json" } };
       }
-      const rawProtocol = json && typeof json === "object"
-        ? (json as { protocolVersion?: unknown }).protocolVersion
-        : undefined;
+      const rawProtocol =
+        json && typeof json === "object"
+          ? (json as { protocolVersion?: unknown }).protocolVersion
+          : undefined;
       if (typeof rawProtocol === "number" && rawProtocol < MIN_PROTOCOL_VERSION) {
         return {
           status: 426,
@@ -64,16 +61,16 @@ describe("HookIngress", () => {
           },
         };
       }
-      const envelope = parsed.data;
-      const change = intentToState(envelope.intent);
-      return envelope.protocolVersion > PROTOCOL_VERSION
+      const parsedEnvelope = parsed.data;
+      const change = intentToState(parsedEnvelope.intent);
+      return parsedEnvelope.protocolVersion > PROTOCOL_VERSION
         ? {
             status: 200,
             body: { ok: true, downgraded: true, supportedProtocol: PROTOCOL_VERSION },
-            envelope,
+            envelope: parsedEnvelope,
             change,
           }
-        : { status: 202, body: { ok: true }, envelope, change };
+        : { status: 202, body: { ok: true }, envelope: parsedEnvelope, change };
     });
     ingress = new HookIngress({
       onEvent: (event) => received.push(event),
@@ -269,7 +266,12 @@ describe("HookIngress", () => {
       completedBodies.push(body);
       const accepted = JSON.parse(body) as AgentEventEnvelope;
       if (accepted.threadId === "first") await firstGate;
-      return { status: 202, body: { ok: true }, envelope: accepted, change: intentToState(accepted.intent) };
+      return {
+        status: 202,
+        body: { ok: true },
+        envelope: accepted,
+        change: intentToState(accepted.intent),
+      };
     });
 
     const firstBody = JSON.stringify(envelope({ threadId: "first" }));
@@ -327,7 +329,12 @@ describe("HookIngress", () => {
     }).catch(() => undefined);
     await started;
     await ingress.dispose();
-    releaseAccept({ status: 202, body: { ok: true }, envelope: envelope(), change: { status: "working", attention: "working" } });
+    releaseAccept({
+      status: 202,
+      body: { ok: true },
+      envelope: envelope(),
+      change: { status: "working", attention: "working" },
+    });
     await request;
     expect(received).toHaveLength(0);
   });
@@ -343,11 +350,17 @@ describe("HookIngress", () => {
       acceptStarted = resolve;
     });
     unbindNativeAccept = bindNativeHookAccept(async (body) => {
-      if (JSON.parse(body).threadId === "first") {
+      const accepted = JSON.parse(body) as AgentEventEnvelope;
+      if (accepted.threadId === "first") {
         acceptStarted();
         await firstGate;
       }
-      return { status: 202, body: { ok: true } };
+      return {
+        status: 202,
+        body: { ok: true },
+        envelope: accepted,
+        change: intentToState(accepted.intent),
+      };
     });
 
     const firstRequest = fetch(url(), {

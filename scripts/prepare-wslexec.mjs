@@ -17,13 +17,7 @@
  * Pass `--require` (packaging) to turn any failure into a nonzero exit.
  */
 
-import {
-  existsSync,
-  mkdirSync,
-  copyFileSync,
-  readFileSync,
-  statSync,
-} from "node:fs";
+import { existsSync, mkdirSync, copyFileSync, readFileSync, statSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { spawnSync } from "node:child_process";

@@ -1,7 +1,7 @@
 import { WebSocket } from "ws";
 import { ManagedRemoteAuth } from "../managedAuth";
 import { ManagedListener } from "../managedListener";
-import { useNativeRemoteProfile } from "../nativeRemoteProfile.testFixtures";
+import { useNativeRemoteProfile as createNativeRemoteProfile } from "../nativeRemoteProfile.testFixtures";
 import { bindRemoteManagedRoutes } from "../managedRoutes";
 import { once } from "node:events";
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
@@ -26,7 +26,7 @@ import { LOCAL_CLIENT_HTML_HEAD_BYTES } from "../localClientHtml.testFixtures";
  */
 
 let bundledRoot = "";
-const root = useNativeRemoteProfile();
+const root = createNativeRemoteProfile();
 let dispatch: Awaited<ReturnType<typeof bindRemoteManagedRoutes>>;
 beforeEach(async () => {
   dispatch = await bindRemoteManagedRoutes(root());
@@ -228,12 +228,12 @@ describe("bundled web client route precedence", () => {
       url.searchParams.set("ticket", ticket);
       const socket = new WebSocket(url);
       sockets.push(socket);
-      return new Promise<number>((resolve, reject) => {
-        socket.once("open", () => resolve(101));
+      return new Promise<number>((resolveStatus, reject) => {
+        socket.once("open", () => resolveStatus(101));
         socket.on("error", reject);
         socket.once("unexpected-response", (_request, response) => {
           response.resume();
-          resolve(response.statusCode ?? 0);
+          resolveStatus(response.statusCode ?? 0);
           socket.terminate();
         });
       });

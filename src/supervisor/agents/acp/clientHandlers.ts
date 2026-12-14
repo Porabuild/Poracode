@@ -79,8 +79,7 @@ function invokeWithSignal<T>(
       signal.removeEventListener("abort", onAbort);
       complete();
     };
-    const onAbort = () =>
-      finish(() => reject(acp.RequestError.requestCancelled({})));
+    const onAbort = () => finish(() => reject(acp.RequestError.requestCancelled({})));
     signal.addEventListener("abort", onAbort, { once: true });
     if (signal.aborted) {
       onAbort();
@@ -112,50 +111,70 @@ export async function dispatchAcpClientRequest(
   switch (method) {
     case acp.methods.client.session.requestPermission:
       return invokeWithSignal(
-        (activeSignal) => handlers.requestPermission(parseKnown(zRequestPermissionRequest, params), activeSignal),
+        (activeSignal) =>
+          handlers.requestPermission(parseKnown(zRequestPermissionRequest, params), activeSignal),
         signal,
       );
     case acp.methods.client.fs.writeTextFile: {
       const request = parseKnown(zWriteTextFileRequest, params);
-      return (await invokeWithSignal(
-        (activeSignal) => handlers.writeTextFile?.(request, activeSignal),
-        signal,
-      )) ?? {};
+      return (
+        (await invokeWithSignal(
+          (activeSignal) => handlers.writeTextFile?.(request, activeSignal),
+          signal,
+        )) ?? {}
+      );
     }
     case acp.methods.client.fs.readTextFile: {
       const request = parseKnown(zReadTextFileRequest, params);
-      return invokeWithSignal((activeSignal) => handlers.readTextFile?.(request, activeSignal), signal);
+      return invokeWithSignal(
+        (activeSignal) => handlers.readTextFile?.(request, activeSignal),
+        signal,
+      );
     }
     case acp.methods.client.terminal.create: {
       const request = parseKnown(zCreateTerminalRequest, params);
-      return invokeWithSignal((activeSignal) => handlers.createTerminal?.(request, activeSignal), signal);
+      return invokeWithSignal(
+        (activeSignal) => handlers.createTerminal?.(request, activeSignal),
+        signal,
+      );
     }
     case acp.methods.client.terminal.output: {
       const request = parseKnown(zTerminalOutputRequest, params);
-      return invokeWithSignal((activeSignal) => handlers.terminalOutput?.(request, activeSignal), signal);
+      return invokeWithSignal(
+        (activeSignal) => handlers.terminalOutput?.(request, activeSignal),
+        signal,
+      );
     }
     case acp.methods.client.terminal.release: {
       const request = parseKnown(zReleaseTerminalRequest, params);
-      return (await invokeWithSignal(
-        (activeSignal) => handlers.releaseTerminal?.(request, activeSignal),
-        signal,
-      )) ?? {};
+      return (
+        (await invokeWithSignal(
+          (activeSignal) => handlers.releaseTerminal?.(request, activeSignal),
+          signal,
+        )) ?? {}
+      );
     }
     case acp.methods.client.terminal.waitForExit: {
       const request = parseKnown(zWaitForTerminalExitRequest, params);
-      return invokeWithSignal((activeSignal) => handlers.waitForTerminalExit?.(request, activeSignal), signal);
+      return invokeWithSignal(
+        (activeSignal) => handlers.waitForTerminalExit?.(request, activeSignal),
+        signal,
+      );
     }
     case acp.methods.client.terminal.kill: {
       const request = parseKnown(zKillTerminalRequest, params);
-      return (await invokeWithSignal(
-        (activeSignal) => handlers.killTerminal?.(request, activeSignal),
-        signal,
-      )) ?? {};
+      return (
+        (await invokeWithSignal(
+          (activeSignal) => handlers.killTerminal?.(request, activeSignal),
+          signal,
+        )) ?? {}
+      );
     }
     case acp.methods.client.elicitation.create:
       if (!handlers.createElicitation) throw acp.RequestError.methodNotFound(method);
       return invokeWithSignal(
-        (activeSignal) => handlers.createElicitation!(parseKnown(zCreateElicitationRequest, params), activeSignal),
+        (activeSignal) =>
+          handlers.createElicitation!(parseKnown(zCreateElicitationRequest, params), activeSignal),
         signal,
       );
     default:
@@ -163,7 +182,8 @@ export async function dispatchAcpClientRequest(
         throw acp.RequestError.methodNotFound(method);
       }
       return invokeWithSignal(
-        (activeSignal) => handlers.extMethod!(method, params as Record<string, unknown>, activeSignal),
+        (activeSignal) =>
+          handlers.extMethod!(method, params as Record<string, unknown>, activeSignal),
         signal,
       );
   }

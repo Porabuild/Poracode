@@ -134,7 +134,12 @@ describe.skipIf(process.platform !== "win32")("Windows executable path fallback"
   it("falls back to the registry-backed Windows Path when ambient lookup misses", () => {
     spawnSyncMock
       .mockReturnValueOnce({ error: undefined, status: 1, stdout: "", stderr: "" })
-      .mockReturnValueOnce({ error: undefined, status: 0, stdout: REGISTRY_PATH_RESPONSE, stderr: "" })
+      .mockReturnValueOnce({
+        error: undefined,
+        status: 0,
+        stdout: REGISTRY_PATH_RESPONSE,
+        stderr: "",
+      })
       .mockReturnValueOnce({
         error: undefined,
         status: 0,
@@ -185,12 +190,13 @@ describe.skipIf(process.platform !== "win32")("Windows executable path fallback"
 
   it("does not repeat a failed lookup when the registry adds no PATH entries", () => {
     process.env.Path = "C:\\Windows\\System32";
-    spawnSyncMock
-      .mockReturnValueOnce({ status: 1, stdout: "" })
-      .mockReturnValueOnce({
-        status: 0,
-        stdout: JSON.stringify({ userPath: "C:\\Windows\\System32", machinePath: "C:\\Windows\\System32" }),
-      });
+    spawnSyncMock.mockReturnValueOnce({ status: 1, stdout: "" }).mockReturnValueOnce({
+      status: 0,
+      stdout: JSON.stringify({
+        userPath: "C:\\Windows\\System32",
+        machinePath: "C:\\Windows\\System32",
+      }),
+    });
 
     expect(resolveExecutablePath("missing-agent")).toBeUndefined();
     expect(
@@ -567,7 +573,12 @@ describe.skipIf(process.platform !== "win32")("Windows executable path fallback"
       userPath: "C:\\Windows\\System32",
       machinePath: "C:\\Windows\\System32",
     });
-    spawnSyncMock.mockReturnValueOnce({ error: undefined, status: 0, stdout: onlySystem32, stderr: "" });
+    spawnSyncMock.mockReturnValueOnce({
+      error: undefined,
+      status: 0,
+      stdout: onlySystem32,
+      stderr: "",
+    });
 
     expect(getRefreshedWindowsPath()).toBeUndefined();
   });
@@ -580,7 +591,12 @@ describe.skipIf(process.platform !== "win32")("Windows executable path fallback"
       userPath: "C:\\Windows\\System32",
       machinePath: "C:\\Windows\\System32",
     });
-    spawnSyncMock.mockReturnValueOnce({ error: undefined, status: 0, stdout: beforeInstall, stderr: "" });
+    spawnSyncMock.mockReturnValueOnce({
+      error: undefined,
+      status: 0,
+      stdout: beforeInstall,
+      stderr: "",
+    });
     expect(getRefreshedWindowsPath()).toBeUndefined();
 
     // The installer added a new dir to the user registry PATH; the post-install

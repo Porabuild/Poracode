@@ -22,8 +22,11 @@ import type { HostAdministrationServer } from "@/server/hostAdministration";
 import type { HostSessionReads } from "@/server/hostSessionAdministration";
 import { initDatabase } from "@/host/db/connection";
 import { closeDatabase } from "@/host/db";
-import { dbGetThread, dbGetProjects } from "@/host/db/projectsThreads.testFixtures";
-import { dbGetThreadsPage } from "@/host/db/projectsThreads.testFixtures";
+import {
+  dbGetThread,
+  dbGetProjects,
+  dbGetThreadsPage,
+} from "@/host/db/projectsThreads.testFixtures";
 import { dbUpsertThread } from "@/host/db/threadWrites.testFixtures";
 import { dbUpsertProject } from "@/host/db/projectWrites.testFixtures";
 import { threadSchema } from "@/shared/contracts/thread";
@@ -41,13 +44,13 @@ vi.mock("@/host/db/projectsThreads", async () => import("@/host/db/projectsThrea
 const settingsOnly = vi.hoisted(() => ({ enabled: false }));
 vi.mock("@/host/db/asyncWrites", async (importOriginal) => {
   const actual = await importOriginal<typeof import("@/host/db/asyncWrites")>();
-  const fixture = await import("./settings/settingsTestManagedHost");
+  const testManagedHost = await import("./settings/settingsTestManagedHost");
   return {
     ...actual,
     getAsyncDatabaseWrites: () =>
       !settingsOnly.enabled
         ? actual.getAsyncDatabaseWrites()
-        : (fixture.getSettingsTestAsyncDatabaseWrites(
+        : (testManagedHost.getSettingsTestAsyncDatabaseWrites(
             actual.getAsyncDatabaseWrites() as never,
           ) as ReturnType<typeof actual.getAsyncDatabaseWrites>),
   };
@@ -55,12 +58,12 @@ vi.mock("@/host/db/asyncWrites", async (importOriginal) => {
 
 vi.mock("@/host/managedHost", async (importOriginal) => {
   const actual = await importOriginal<typeof import("@/host/managedHost")>();
-  const fixture = await import("./settings/settingsTestManagedHost");
+  const testManagedHost = await import("./settings/settingsTestManagedHost");
   return {
     ...actual,
     bindManagedHost: (...args: Parameters<typeof actual.bindManagedHost>) =>
       settingsOnly.enabled
-        ? fixture.bindSettingsTestManagedHost(...args)
+        ? testManagedHost.bindSettingsTestManagedHost(...args)
         : actual.bindManagedHost(...args),
   };
 });

@@ -153,7 +153,7 @@ describe("AgentStatusService", () => {
   it("uses the native host reader once and caches defensive copies", async () => {
     Object.defineProperty(process, "platform", { value: "win32", configurable: true });
     const deferred = Promise.withResolvers<unknown>();
-    const listWslDistros = vi.fn(() => deferred.promise);
+    const listWslDistros = vi.fn<() => Promise<unknown>>(() => deferred.promise);
     const { service } = makeMultiAdapterService([], undefined, listWslDistros);
     const first = service.listWslDistros();
     const concurrent = service.listWslDistros();

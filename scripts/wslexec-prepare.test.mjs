@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, it } from "node:test";
@@ -45,10 +45,7 @@ void describe("wslexec staged capability freshness", () => {
   void it("requires all new WSL execution and shared hook capabilities", () => {
     const capabilities = ["commands-v1", "watch-v1", "bridge-v1", "shared-hook-contract-v1"];
     assert.equal(
-      validateWslexecHello(
-        { helper: "poracode-wslexec", protocolVersion: 1, capabilities },
-        1,
-      ),
+      validateWslexecHello({ helper: "poracode-wslexec", protocolVersion: 1, capabilities }, 1),
       true,
     );
     assert.equal(

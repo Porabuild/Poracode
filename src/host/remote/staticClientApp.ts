@@ -11,7 +11,6 @@ export interface NativeStaticAssetDirective {
   readonly acceptEncoding?: string;
 }
 
-
 type NativeStaticResponse = ServerResponse & {
   [NATIVE_STATIC_ASSET]?: (asset: NativeStaticAssetDirective) => boolean;
 };

@@ -14,8 +14,12 @@ import { dbGetThread } from "./projectsThreads.testFixtures";
 import { dbUpsertThread } from "./threadWrites.testFixtures";
 import { dbUpsertProject } from "./projectWrites.testFixtures";
 import { dbTruncateThreadRuntimeAfter } from "@/host/db/runtimeTruncation.testFixtures";
-import {dbApplyThreadRuntimeEvents,dbFlushThreadRuntimeWrites,dbGetThreadRuntimeItems} from "./runtimeItems";
-import {dbGetThreadCompletedTurns} from "./runtimeReferenceReads.testFixtures";
+import {
+  dbApplyThreadRuntimeEvents,
+  dbFlushThreadRuntimeWrites,
+  dbGetThreadRuntimeItems,
+} from "./runtimeItems";
+import { dbGetThreadCompletedTurns } from "./runtimeReferenceReads.testFixtures";
 import { nativeBindingEnv, sqliteAvailable, testThread } from "./runtimeItems.testFixtures";
 
 describe.skipIf(!sqliteAvailable)("dbTruncateThreadRuntimeAfter mutation contract", () => {

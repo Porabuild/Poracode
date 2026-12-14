@@ -7,7 +7,7 @@ import { expect, it } from "vitest";
 import { applyThreadRuntimeEventsNow } from "../../src/host/db/runtimeItemsWriter.testFixtures.ts";
 import { executeDatabaseRead } from "../../src/host/db/databaseReadOperations.testFixtures";
 import { closeDatabase, initDatabase } from "../../src/host/db/connection.ts";
-import {dbGetThreadCompletedTurns} from "../../src/host/db/runtimeReferenceReads.testFixtures.ts";
+import { dbGetThreadCompletedTurns } from "../../src/host/db/runtimeReferenceReads.testFixtures.ts";
 import { dbGetProjects } from "../../src/host/db/projectsThreads.ts";
 import { dbUpsertThread } from "../../src/host/db/threadWrites.testFixtures.ts";
 import type { Thread } from "../../src/shared/contracts.ts";

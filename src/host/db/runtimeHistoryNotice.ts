@@ -1,5 +1,4 @@
-import { requireEvidence, type NoticeRow } from "./runtimeGapBinding";
-import { requireGapFixture } from "./runtimeGapBinding";
+import { requireEvidence, requireGapFixture, type NoticeRow } from "./runtimeGapBinding";
 import { z } from "zod";
 import type { ProfileConnection } from "./profileConnection";
 import {

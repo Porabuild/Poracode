@@ -43,7 +43,10 @@ it("sends only to a synthetic loopback gateway and keeps payload secrets out of 
   await expect(
     send({ platform: "android", token: secret, pushType: "alert", payload: { marker: secret } }),
   ).resolves.toMatchObject({ ok: false, status: 503, unregistered: false });
-  expect(JSON.parse(await received.promise)).toMatchObject({ token: secret, payload: { marker: secret } });
+  expect(JSON.parse(await received.promise)).toMatchObject({
+    token: secret,
+    payload: { marker: secret },
+  });
   expect(JSON.stringify(warning.mock.calls)).not.toContain(secret);
 });
 

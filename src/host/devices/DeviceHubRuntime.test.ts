@@ -60,8 +60,8 @@ function childFixture(ready = true) {
     messages: new PassThrough({ objectMode: true }),
     stdout: new PassThrough(),
     stderr: new PassThrough(),
-    ref: vi.fn(() => child),
-    unref: vi.fn(() => child),
+    ref: vi.fn<() => EventEmitter>(),
+    unref: vi.fn<() => EventEmitter>(),
     kill: vi.fn<(_signal?: NodeJS.Signals | number) => boolean>(() => {
       close();
       return true;
@@ -74,6 +74,8 @@ function childFixture(ready = true) {
       },
     ),
   });
+  child.ref.mockReturnValue(child);
+  child.unref.mockReturnValue(child);
   function close() {
     if (child.exitCode === null) {
       child.exitCode = 0;

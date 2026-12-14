@@ -75,9 +75,13 @@ function oneShotFixture(pid: number): {
     exitCode: null as number | null,
     signalCode: null as NodeJS.Signals | null,
     killed: false,
-    kill: vi.fn(() => true),
-    ref() { return this; },
-    unref() { return this; },
+    kill: vi.fn<() => boolean>(() => true),
+    ref() {
+      return this;
+    },
+    unref() {
+      return this;
+    },
   }) as unknown as ProviderTransportProcess;
   return {
     child,
@@ -239,7 +243,9 @@ describe("native emulator identity and input boundaries", () => {
       .mockReset()
       .mockImplementation(
         async () =>
-          children[vi.mocked(launchDeviceProcess).mock.calls.length - 1] as unknown as DeviceProcessHandle,
+          children[
+            vi.mocked(launchDeviceProcess).mock.calls.length - 1
+          ] as unknown as DeviceProcessHandle,
       );
     const driver = new NativeDeviceDriver();
     const signal = new AbortController().signal;
@@ -333,7 +339,9 @@ describe("native emulator identity and input boundaries", () => {
         fixture.emitMessage({
           kind: "terminalOutput",
           stream: "stdout",
-          data: Buffer.from(`${JSON.stringify({ grpc_path: spec.args.at(-1) })}\n`).toString("base64"),
+          data: Buffer.from(`${JSON.stringify({ grpc_path: spec.args.at(-1) })}\n`).toString(
+            "base64",
+          ),
         });
       });
       return fixture.started;
@@ -400,7 +408,12 @@ describe("native emulator identity and input boundaries", () => {
     const controller = new AbortController();
     try {
       await driver.discover(controller.signal);
-      const pending = driver.input(`ios:${udid}`, { kind: "key", key: "home" }, null, controller.signal);
+      const pending = driver.input(
+        `ios:${udid}`,
+        { kind: "key", key: "home" },
+        null,
+        controller.signal,
+      );
       await expect.poll(() => vi.mocked(startOneShotTransport).mock.calls.length).toBe(1);
       const socketPath = vi.mocked(startOneShotTransport).mock.calls[0]![0].args.at(-1)!;
       controller.abort();
@@ -438,7 +451,9 @@ describe("native emulator identity and input boundaries", () => {
         fixture.emitMessage({
           kind: "terminalOutput",
           stream: "stdout",
-          data: Buffer.from(`${JSON.stringify({ grpc_path: spec.args.at(-1) })}\n`).toString("base64"),
+          data: Buffer.from(`${JSON.stringify({ grpc_path: spec.args.at(-1) })}\n`).toString(
+            "base64",
+          ),
         });
       });
       return fixture.started;

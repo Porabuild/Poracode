@@ -242,9 +242,9 @@ describe("resolveCardVariant", () => {
     const variant = { mime: "image/webp", data: Buffer.alloc(1024) };
     setImageCardVariantGenerator(() => variant);
     await setImageCardVariantStoreDir(dir);
-    expect(
-      await resolveCardVariant({ mime: "image/png", data: Buffer.alloc(200 * 1024) }),
-    ).toEqual(variant);
+    expect(await resolveCardVariant({ mime: "image/png", data: Buffer.alloc(200 * 1024) })).toEqual(
+      variant,
+    );
     expect(native.calls).toContain("host.imageVariant.writeBegin");
   });
 

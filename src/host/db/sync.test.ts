@@ -10,7 +10,12 @@ import {
   createClosedDatabaseTemplate,
   type ClosedDatabaseTemplate,
 } from "./migratedDatabase.testFixtures";
-import { dbGetProjects, dbGetState, dbGetThread, dbGetThreads } from "./projectsThreads.testFixtures";
+import {
+  dbGetProjects,
+  dbGetState,
+  dbGetThread,
+  dbGetThreads,
+} from "./projectsThreads.testFixtures";
 import { dbSetState } from "./appState.testFixtures";
 import { dbRetargetThread, dbUpsertThread } from "./threadWrites.testFixtures";
 import { dbDeleteProject, dbUpsertProject } from "./projectWrites.testFixtures";
@@ -20,8 +25,7 @@ import { startManagedDatabase, closeAsyncDatabaseWrites } from "./asyncWrites";
 import { resolveHostDbWriterBinary } from "./rustWriter";
 import { callDatabaseRpc } from "./databaseRpc";
 import { dbGetProjectNotes, dbSetProjectNotes } from "./notes.testFixtures";
-import { dbGetPrWatch, dbGetPrWatches } from "./prWatches.testFixtures";
-import { dbUpsertPrWatch } from "./prWatches.testFixtures";
+import { dbGetPrWatch, dbGetPrWatches, dbUpsertPrWatch } from "./prWatches.testFixtures";
 
 const serverNativeBinding = join(process.cwd(), "dist", "server-native", "better_sqlite3.node");
 let nativeBindingEnv: string | undefined;

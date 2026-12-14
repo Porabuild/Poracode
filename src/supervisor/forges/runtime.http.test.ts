@@ -1,8 +1,8 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 const mocks = vi.hoisted(() => ({
-  resolveHostd: vi.fn(() => "/fixture/hostd"),
-  runNativeCommand: vi.fn(),
+  resolveHostd: vi.fn<() => string | undefined>(() => "/fixture/hostd"),
+  runNativeCommand: vi.fn<typeof import("@/shared/native/runNativeCommand").runNativeCommand>(),
 }));
 
 vi.mock("@/shared/native/hostdBinary", () => ({
@@ -12,12 +12,12 @@ vi.mock("@/shared/native/runNativeCommand", () => ({
   runNativeCommand: mocks.runNativeCommand,
 }));
 vi.mock("../wsl/runtime", () => ({
-  resolveDistroArch: vi.fn(),
-  markDistroBinaryExecutable: vi.fn(),
+  resolveDistroArch: vi.fn<() => Promise<"x64" | "arm64">>(),
+  markDistroBinaryExecutable: vi.fn<() => Promise<boolean>>(),
 }));
 vi.mock("../wsl/wslDeploy", () => ({
-  deployFilesToWslHome: vi.fn(),
-  resolveWslHelpersDir: vi.fn(),
+  deployFilesToWslHome: vi.fn<() => Promise<{ linuxBaseDir: string }>>(),
+  resolveWslHelpersDir: vi.fn<() => string | undefined>(),
 }));
 
 import { ForgeRuntime } from "./runtime";
@@ -86,12 +86,11 @@ describe("native forge HTTP transport", () => {
       stderr: "",
     });
 
-    await new ForgeRuntime(() => undefined)
-      .http({ kind: "posix", path: "/repo" })({
-        url: "https://forge.example/api",
-        method: "GET",
-        headers: {},
-      });
+    await new ForgeRuntime(() => undefined).http({ kind: "posix", path: "/repo" })({
+      url: "https://forge.example/api",
+      method: "GET",
+      headers: {},
+    });
 
     const options = mocks.runNativeCommand.mock.calls[0]![2] as { input: string };
     expect(JSON.parse(options.input)).toMatchObject({

@@ -1,11 +1,11 @@
-import {useNativeShellListeners} from "@/host/nativeShellListeners.testFixtures";
+import { useNativeShellListeners as createNativeShellListeners } from "@/host/nativeShellListeners.testFixtures";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { ComputerUseMcpIngress, type ComputerUseMcpIngressOptions } from "./ComputerUseMcpIngress";
 import { AgentVisionService } from "@/host/AgentVisionService";
 import { StreamableHttpMcpIngress } from "../mcp/StreamableHttpMcpIngress";
 import type { ComputerUseDriver, ComputerUseInteractiveResult } from "./mcp/types";
 
-const listenerScope=useNativeShellListeners();
+const listenerScope = createNativeShellListeners();
 
 let ingress: ComputerUseMcpIngress | null = null;
 
@@ -111,7 +111,7 @@ describe("ComputerUseMcpIngress", () => {
         .mockReturnValueOnce(observationGate.promise)
         .mockResolvedValue(state),
     });
-    ingress = new ComputerUseMcpIngress({listenerScope, driver, vision, observationSettleMs: 0 });
+    ingress = new ComputerUseMcpIngress({ listenerScope, driver, vision, observationSettleMs: 0 });
     const info = await ingress.start();
     const observing = callTool(info, "get_window_state", { window });
     await vi.waitFor(() => expect(driver.getWindowState).toHaveBeenCalledOnce());
@@ -140,7 +140,7 @@ describe("ComputerUseMcpIngress", () => {
   });
   it("prewarms the native driver after the MCP ingress starts", async () => {
     const driver = createDriver();
-    ingress = new ComputerUseMcpIngress({listenerScope, driver, observationSettleMs: 0 });
+    ingress = new ComputerUseMcpIngress({ listenerScope, driver, observationSettleMs: 0 });
 
     await ingress.start();
 
@@ -148,7 +148,11 @@ describe("ComputerUseMcpIngress", () => {
   });
 
   it("advertises computer_use instructions and tools on initialize", async () => {
-    ingress = new ComputerUseMcpIngress({listenerScope, driver: createDriver(), observationSettleMs: 0 });
+    ingress = new ComputerUseMcpIngress({
+      listenerScope,
+      driver: createDriver(),
+      observationSettleMs: 0,
+    });
     const info = await ingress.start();
 
     const response = await fetch(`${info.url}/mcp`, {
@@ -194,7 +198,11 @@ describe("ComputerUseMcpIngress", () => {
   });
 
   it("requires bearer auth before listing tools", async () => {
-    ingress = new ComputerUseMcpIngress({listenerScope, driver: createDriver(), observationSettleMs: 0 });
+    ingress = new ComputerUseMcpIngress({
+      listenerScope,
+      driver: createDriver(),
+      observationSettleMs: 0,
+    });
     const info = await ingress.start();
 
     const unauthorized = await fetch(`${info.url}/mcp`, {
@@ -222,7 +230,8 @@ describe("ComputerUseMcpIngress", () => {
       resolveClick = resolve;
     });
     const onActivity = vi.fn<NonNullable<ComputerUseMcpIngressOptions["onActivity"]>>();
-    ingress = new ComputerUseMcpIngress({listenerScope,
+    ingress = new ComputerUseMcpIngress({
+      listenerScope,
       observationSettleMs: 0,
       driver: createDriver({
         click: vi.fn<ComputerUseDriver["click"]>(() => clickResult),
@@ -275,7 +284,8 @@ describe("ComputerUseMcpIngress", () => {
 
   it("holds takeover activity between explicit enable and disable calls", async () => {
     const onActivity = vi.fn<NonNullable<ComputerUseMcpIngressOptions["onActivity"]>>();
-    ingress = new ComputerUseMcpIngress({listenerScope,
+    ingress = new ComputerUseMcpIngress({
+      listenerScope,
       observationSettleMs: 0,
       driver: createDriver(),
       onActivity,
@@ -291,7 +301,11 @@ describe("ComputerUseMcpIngress", () => {
   });
 
   it("enables computer use without claiming to keep the display awake", async () => {
-    ingress = new ComputerUseMcpIngress({listenerScope, driver: createDriver(), observationSettleMs: 0 });
+    ingress = new ComputerUseMcpIngress({
+      listenerScope,
+      driver: createDriver(),
+      observationSettleMs: 0,
+    });
     const info = await ingress.start();
 
     expect(await readToolJson(await callTool(info, "enable", {}))).toEqual({ enabled: true });
@@ -299,7 +313,8 @@ describe("ComputerUseMcpIngress", () => {
 
   it("does not attach a badge target to a refused background action", async () => {
     const onActivity = vi.fn<NonNullable<ComputerUseMcpIngressOptions["onActivity"]>>();
-    ingress = new ComputerUseMcpIngress({listenerScope,
+    ingress = new ComputerUseMcpIngress({
+      listenerScope,
       observationSettleMs: 0,
       driver: createDriver({
         click: vi.fn<ComputerUseDriver["click"]>().mockResolvedValue({
@@ -341,7 +356,8 @@ describe("ComputerUseMcpIngress", () => {
 
   it("attaches one badge target after a delivered batch", async () => {
     const onActivity = vi.fn<NonNullable<ComputerUseMcpIngressOptions["onActivity"]>>();
-    ingress = new ComputerUseMcpIngress({listenerScope,
+    ingress = new ComputerUseMcpIngress({
+      listenerScope,
       observationSettleMs: 0,
       driver: createDriver({
         pressKey: vi.fn<ComputerUseDriver["pressKey"]>().mockResolvedValue({
@@ -379,7 +395,8 @@ describe("ComputerUseMcpIngress", () => {
     });
     const onActivity = vi.fn<NonNullable<ComputerUseMcpIngressOptions["onActivity"]>>();
     let activeAtObservation: boolean[] = [];
-    ingress = new ComputerUseMcpIngress({listenerScope,
+    ingress = new ComputerUseMcpIngress({
+      listenerScope,
       observationSettleMs: 0,
       driver: createDriver({
         pressKey: vi.fn<ComputerUseDriver["pressKey"]>().mockResolvedValue({
@@ -423,7 +440,8 @@ describe("ComputerUseMcpIngress", () => {
   it("reports an unexpected foreground escalation in a batch before observing", async () => {
     const onActivity = vi.fn<NonNullable<ComputerUseMcpIngressOptions["onActivity"]>>();
     let deliveriesAtObservation: Array<string | null> = [];
-    ingress = new ComputerUseMcpIngress({listenerScope,
+    ingress = new ComputerUseMcpIngress({
+      listenerScope,
       observationSettleMs: 0,
       driver: createDriver({
         pressKey: vi.fn<ComputerUseDriver["pressKey"]>().mockResolvedValue({
@@ -466,7 +484,8 @@ describe("ComputerUseMcpIngress", () => {
 
   it("does not emit takeover activity for passive tools", async () => {
     const onActivity = vi.fn<NonNullable<ComputerUseMcpIngressOptions["onActivity"]>>();
-    ingress = new ComputerUseMcpIngress({listenerScope,
+    ingress = new ComputerUseMcpIngress({
+      listenerScope,
       observationSettleMs: 0,
       driver: createDriver(),
       onActivity,
@@ -479,7 +498,7 @@ describe("ComputerUseMcpIngress", () => {
 
   it("cancels active driver actions on emergency exit", () => {
     const driver = createDriver();
-    ingress = new ComputerUseMcpIngress({listenerScope, driver, observationSettleMs: 0 });
+    ingress = new ComputerUseMcpIngress({ listenerScope, driver, observationSettleMs: 0 });
 
     ingress.interruptActiveActions();
 
@@ -494,7 +513,7 @@ describe("ComputerUseMcpIngress", () => {
         pending.reject(new Error("Computer-use action was interrupted."));
       }),
     });
-    ingress = new ComputerUseMcpIngress({listenerScope, driver, observationSettleMs: 0 });
+    ingress = new ComputerUseMcpIngress({ listenerScope, driver, observationSettleMs: 0 });
     const info = await ingress.start();
     const response = callTool(info, "click", {
       window: { app: "calc", id: 1 },
@@ -521,7 +540,13 @@ describe("ComputerUseMcpIngress", () => {
       const vision = new AgentVisionService();
       const begin = vi.spyOn(vision, "begin");
       const onActivity = vi.fn<NonNullable<ComputerUseMcpIngressOptions["onActivity"]>>();
-      ingress = new ComputerUseMcpIngress({listenerScope, driver, vision, onActivity, observationSettleMs: 0 });
+      ingress = new ComputerUseMcpIngress({
+        listenerScope,
+        driver,
+        vision,
+        onActivity,
+        observationSettleMs: 0,
+      });
       const info = await ingress.start();
       ingress.interruptActiveActions(["thread-1"]);
 
@@ -555,7 +580,12 @@ describe("ComputerUseMcpIngress", () => {
       ),
       getWindowState: vi.fn<ComputerUseDriver["getWindowState"]>(),
     });
-    ingress = new ComputerUseMcpIngress({listenerScope, driver, observationSettleMs: 250, onActivity });
+    ingress = new ComputerUseMcpIngress({
+      listenerScope,
+      driver,
+      observationSettleMs: 250,
+      onActivity,
+    });
     const info = await ingress.start();
 
     const response = callTool(info, "press_key", {
@@ -606,7 +636,7 @@ describe("ComputerUseMcpIngress", () => {
         window: { app: "calc", id: 1 },
       }),
     });
-    ingress = new ComputerUseMcpIngress({listenerScope, driver, observationSettleMs: 0 });
+    ingress = new ComputerUseMcpIngress({ listenerScope, driver, observationSettleMs: 0 });
     const info = await ingress.start();
 
     ingress.interruptActiveActions(["thread-1"]);
@@ -644,7 +674,8 @@ describe("ComputerUseMcpIngress", () => {
 
   it("normalizes interactive tool aliases in activity events", async () => {
     const onActivity = vi.fn<NonNullable<ComputerUseMcpIngressOptions["onActivity"]>>();
-    ingress = new ComputerUseMcpIngress({listenerScope,
+    ingress = new ComputerUseMcpIngress({
+      listenerScope,
       observationSettleMs: 0,
       driver: createDriver(),
       onActivity,
@@ -665,7 +696,8 @@ describe("ComputerUseMcpIngress", () => {
       ok: true,
       delivery: { delivered: "background", route: "launch", verified: "confirmed" },
     });
-    ingress = new ComputerUseMcpIngress({listenerScope,
+    ingress = new ComputerUseMcpIngress({
+      listenerScope,
       observationSettleMs: 0,
       driver: createDriver({ launchApp }),
       onActivity,
@@ -708,7 +740,8 @@ describe("ComputerUseMcpIngress", () => {
 
   it("reports a launch that unexpectedly escalated to the foreground", async () => {
     const onActivity = vi.fn<NonNullable<ComputerUseMcpIngressOptions["onActivity"]>>();
-    ingress = new ComputerUseMcpIngress({listenerScope,
+    ingress = new ComputerUseMcpIngress({
+      listenerScope,
       observationSettleMs: 0,
       driver: createDriver({
         launchApp: vi.fn<ComputerUseDriver["launchApp"]>().mockResolvedValue({
@@ -732,7 +765,8 @@ describe("ComputerUseMcpIngress", () => {
       resolveClick = resolve;
     });
     const onActivity = vi.fn<NonNullable<ComputerUseMcpIngressOptions["onActivity"]>>();
-    ingress = new ComputerUseMcpIngress({listenerScope,
+    ingress = new ComputerUseMcpIngress({
+      listenerScope,
       observationSettleMs: 0,
       driver: createDriver({
         click: vi.fn<ComputerUseDriver["click"]>(() => clickResult),
@@ -783,7 +817,7 @@ it("joins a pending prewarm before permanent native ingress disposal completes",
   const status = await createDriver().describeStatus();
   const held = Promise.withResolvers<typeof status>();
   const driver = createDriver({ describeStatus: () => held.promise });
-  ingress = new ComputerUseMcpIngress({listenerScope, driver });
+  ingress = new ComputerUseMcpIngress({ listenerScope, driver });
   await ingress.start();
   let joined = false;
   const closing = Promise.resolve(ingress.dispose()).then(() => {
@@ -807,7 +841,7 @@ it("refuses prewarm after stop even when its listener-ready promise already reso
     .spyOn(StreamableHttpMcpIngress.prototype, "start")
     .mockResolvedValue({ url: "http://127.0.0.1:1", token: "synthetic", port: 1 });
   const driver = createDriver();
-  ingress = new ComputerUseMcpIngress({listenerScope, driver });
+  ingress = new ComputerUseMcpIngress({ listenerScope, driver });
   try {
     const starting = ingress.start().catch((error: unknown) => error);
     await ingress.dispose();
@@ -834,7 +868,7 @@ it("initiates native cancellation before awaiting an admitted tool that needs it
       return result;
     },
   });
-  ingress = new ComputerUseMcpIngress({listenerScope, driver, observationSettleMs: 0 });
+  ingress = new ComputerUseMcpIngress({ listenerScope, driver, observationSettleMs: 0 });
   const info = await ingress.start();
   const request = callTool(info, "list_windows", {}).catch(() => undefined);
   let closing: Promise<void> | undefined;
@@ -889,7 +923,8 @@ describe("ComputerUseMcpIngress locked use", () => {
   it("unlocks before the tool for a running, enabled thread and relocks on disable", async () => {
     const driver = lockedDriver({ outcome: "unlocked" });
     const audit: unknown[] = [];
-    ingress = new ComputerUseMcpIngress({listenerScope,
+    ingress = new ComputerUseMcpIngress({
+      listenerScope,
       driver,
       observationSettleMs: 0,
       lockedUse: lockedOptions(audit),
@@ -916,7 +951,8 @@ describe("ComputerUseMcpIngress locked use", () => {
 
   it("relocks when the thread's turn ends", async () => {
     const driver = lockedDriver({ outcome: "unlocked" });
-    ingress = new ComputerUseMcpIngress({listenerScope,
+    ingress = new ComputerUseMcpIngress({
+      listenerScope,
       driver,
       observationSettleMs: 0,
       lockedUse: lockedOptions(),
@@ -933,7 +969,8 @@ describe("ComputerUseMcpIngress locked use", () => {
 
   it("adds a locked_use note to a refused result when the Mac stays locked", async () => {
     const driver = lockedDriver({ outcome: "failed", stage: "no_password_field" });
-    ingress = new ComputerUseMcpIngress({listenerScope,
+    ingress = new ComputerUseMcpIngress({
+      listenerScope,
       driver,
       observationSettleMs: 0,
       lockedUse: lockedOptions(),
@@ -949,7 +986,8 @@ describe("ComputerUseMcpIngress locked use", () => {
 
   it("does not unlock for a thread whose turn is not running", async () => {
     const driver = lockedDriver({ outcome: "unlocked" });
-    ingress = new ComputerUseMcpIngress({listenerScope,
+    ingress = new ComputerUseMcpIngress({
+      listenerScope,
       driver,
       observationSettleMs: 0,
       lockedUse: lockedOptions(),

@@ -1,9 +1,15 @@
 import { expect, it, vi } from "vitest";
-import { persistSettingsDocument } from "./persistSettingsDocument";
+import {
+  persistSettingsDocument,
+  type SettingsPersistenceOptions,
+} from "./persistSettingsDocument";
 
 it("publishes a committed native replacement before reporting directory-sync failure", async () => {
   const failure = "directory fsync unavailable";
-  const managedReplace = vi.fn(async () => ({ ok: true as const, directorySyncError: failure }));
+  const managedReplace = vi.fn<SettingsPersistenceOptions["managedReplace"]>(async () => ({
+    ok: true as const,
+    directorySyncError: failure,
+  }));
   const committed = vi.fn<() => void>();
   const reportError = vi.fn<(error: unknown) => void>();
   await persistSettingsDocument("/managed/settings.json", '{"version":1}\n', {
@@ -21,7 +27,9 @@ it("publishes a committed native replacement before reporting directory-sync fai
 
 it("delegates managed atomic replacement with its exact baseline and publishes only after success", async () => {
   const assertActive = vi.fn<() => void | Promise<void>>();
-  const managedReplace = vi.fn(async () => ({ ok: true as const }));
+  const managedReplace = vi.fn<SettingsPersistenceOptions["managedReplace"]>(async () => ({
+    ok: true as const,
+  }));
   const committed = vi.fn<() => void>();
   await persistSettingsDocument("/managed/settings.json", '{"version":2}\n', {
     assertActive,
@@ -35,7 +43,7 @@ it("delegates managed atomic replacement with its exact baseline and publishes o
 });
 
 it("does not publish a managed baseline conflict or rewrite through a local fallback", async () => {
-  const managedReplace = vi.fn(async () => ({
+  const managedReplace = vi.fn<SettingsPersistenceOptions["managedReplace"]>(async () => ({
     ok: false as const,
     reason: "baseline_mismatch" as const,
   }));
@@ -54,7 +62,9 @@ it("does not publish a managed baseline conflict or rewrite through a local fall
 
 it("checks the lease before asking native hostd to replace the document", async () => {
   const failure = new Error("settings owner deactivated");
-  const managedReplace = vi.fn(async () => ({ ok: true as const }));
+  const managedReplace = vi.fn<SettingsPersistenceOptions["managedReplace"]>(async () => ({
+    ok: true as const,
+  }));
   const committed = vi.fn<() => void>();
   await expect(
     persistSettingsDocument("/managed/settings.json", '{"version":1}\n', {

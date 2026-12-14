@@ -27,7 +27,7 @@ describe("image tickets", () => {
     const revoked = await mint();
     await auth.revokeAccessSession(sessionId);
     await expect(auth.consumeImageTicket(revoked.ticket, path)).rejects.toMatchObject(fail);
-    await expect(mint()).rejects.toThrow();
+    await expect(mint()).rejects.toThrow("Invalid access token.");
   });
   it("requires a non-empty path at mint time", () => {
     expect(imageTicketRequestBodySchema.safeParse({ path: "" }).success).toBe(false);

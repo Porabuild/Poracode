@@ -160,7 +160,8 @@ describe.skipIf(!sqliteAvailable || process.platform === "win32")(
           request,
           (response) => response.replyTo === request.id,
         );
-        expect(reply, reply.ok ? undefined : reply.error).toMatchObject({ ok: true });
+        if (!reply.ok) throw new Error(reply.error ?? "Backend initialize failed.");
+        expect(reply).toMatchObject({ ok: true });
       } finally {
         lease.release();
       }

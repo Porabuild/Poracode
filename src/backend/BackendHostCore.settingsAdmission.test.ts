@@ -65,6 +65,15 @@ const supervisorState = vi.hoisted(() => ({
 }));
 const managedSettingsFixture = vi.hoisted(() => ({ enabled: false }));
 
+vi.mock("@/host/db", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/host/db")>();
+  const fixtures = await import("@/host/db/projectsThreads.testFixtures");
+  return {
+    ...actual,
+    dbGetThread: fixtures.dbGetThread,
+  };
+});
+
 vi.mock("@/host/db/asyncWrites", async (importOriginal) => {
   const actual = await importOriginal<typeof import("@/host/db/asyncWrites")>();
   const fixture = await import("./settings/settingsTestManagedHost");
@@ -350,7 +359,7 @@ describe.skipIf(!sqliteAvailable)("Core prepared database settings admission", (
     "rechecks schema %s on the live prepared connection before any settings effect",
     async (version) => {
       const service = open();
-      core!.assertPreparedDatabaseForWrite(root);
+      await core!.assertPreparedDatabaseForWrite(root);
       setSchema(version);
       await expectRefused(service);
       setSchema(String(LATEST_SCHEMA_VERSION));
@@ -1341,14 +1350,22 @@ describe.skipIf(!sqliteAvailable)("Core prepared database settings admission", (
         const writer = getAsyncDatabaseWrites();
         expect(writer?.isReady).toBe(true);
         expect(() => bindManagedHost(namespace)).toThrow("does not own");
-        if (previous)
-          await expect(previous("host.custody", {})).rejects.toThrow("no longer active");
+        const assertPreviousOwnerRefused = async (prev: typeof previous) => {
+          if (!prev) return;
+          await expect(prev("host.custody", {})).rejects.toThrow("no longer active");
+        };
+        const assertDesktopFenceHeld = (fencePath: string, hostCore: BackendHostCore) => {
+          expect(() => HostDataFence.acquire(fencePath)).toThrow(HostDataFenceInUseError);
+          hostCore.getDataCustody()!.assertActive();
+        };
+        await assertPreviousOwnerRefused(previous);
         const invoke = bindManagedHost(paths.baseDir);
         previous = invoke;
+        const anyWriterGeneration = expect.any(String) as string;
         await expect(invoke("host.custody", {})).resolves.toMatchObject({
           ownerGeneration: lease.generation,
           writerGeneration:
-            kind === "desktop" ? core.getDataCustody()!.generation : expect.any(String),
+            kind === "desktop" ? core.getDataCustody()!.generation : anyWriterGeneration,
           fencingEpoch: expect.any(Number),
         });
         await expect(invoke("host.invalid", {})).rejects.toMatchObject({ code: "host-refused" });
@@ -1409,12 +1426,7 @@ describe.skipIf(!sqliteAvailable)("Core prepared database settings admission", (
         await core.disposeSupervisor();
         expect(write).toHaveBeenCalledOnce();
         expect(getAsyncDatabaseWrites()).toBeNull();
-        if (kind === "desktop") {
-          expect(() => HostDataFence.acquire(lease.paths.dataFencePath)).toThrow(
-            HostDataFenceInUseError,
-          );
-          core.getDataCustody()!.assertActive();
-        }
+        if (kind === "desktop") assertDesktopFenceHeld(lease.paths.dataFencePath, core);
         expect(
           inspectFixtureDatabase((db) =>
             dbReadThreadRuntimeItems(thread.id, db).map((row) => row.streams.assistant_text),

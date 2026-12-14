@@ -56,7 +56,7 @@ export function createAcpInboundStream(
               controller.close();
               return;
             }
-            const { classification, raw } = next.value;
+            const { raw } = next.value;
             if (typeof raw !== "object" || raw === null) continue;
             controller.enqueue(raw as AnyMessage);
             return;

@@ -61,9 +61,7 @@ export class RuntimeEventSpool {
     this.appendBatch([{ threadId, event, bytes }]);
   }
 
-  appendBatch(
-    records: readonly { threadId: string; event: RuntimeEvent; bytes: number }[],
-  ): void {
+  appendBatch(records: readonly { threadId: string; event: RuntimeEvent; bytes: number }[]): void {
     if (records.length === 0) return;
     if (records.length > MAX_APPEND_BATCH_RECORDS)
       throw new Error("Runtime event spill batch exceeds its record limit.");
@@ -230,8 +228,7 @@ export class RuntimeEventSpool {
   }
 
   private firstStoredSequence(): number {
-    for (const seq of this.storedBySequence.keys())
-      if (seq > this.readAfter) return seq;
+    for (const seq of this.storedBySequence.keys()) if (seq > this.readAfter) return seq;
     throw new Error("Runtime event spool is empty");
   }
 
@@ -256,9 +253,7 @@ export class RuntimeEventSpool {
       // SQLite rejection is distinguishable from a lost/oversized reply.
       const maxResponseBytes = 5 + Math.max(maxReplyPayload, MAX_ERROR_REPLY_BYTES);
       const send = () => this.worker.request(frame, maxResponseBytes);
-      reply = this.interceptRequest
-        ? this.interceptRequest(frame, maxResponseBytes, send)
-        : send();
+      reply = this.interceptRequest ? this.interceptRequest(frame, maxResponseBytes, send) : send();
     } catch (error) {
       throw new RuntimeEventSpoolRequestError(
         "Native runtime event spool operation failed.",

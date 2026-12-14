@@ -10,9 +10,13 @@ import {
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { randomUUID } from "node:crypto";
-import { afterEach, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { PluginRegistry } from "@/supervisor/plugins/PluginRegistry";
 import { PluginCatalogService } from "@/supervisor/plugins/PluginCatalogService";
+import {
+  bindNativePluginDigest,
+  pluginPackageDigestSync,
+} from "@/supervisor/plugins/pluginPackageDigest";
 import {
   AGENT_PLUGINS_MANIFEST_SCHEMA_URL,
   AGENT_PLUGINS_MCP_SCHEMA_URL,
@@ -30,23 +34,31 @@ import { administerPluginCatalog } from "./hostPluginCatalog";
 
 vi.mock("@/host/db/asyncWrites", async (importOriginal) => {
   const actual = await importOriginal<typeof import("@/host/db/asyncWrites")>();
-  const fixture = await import("@/backend/settings/settingsTestManagedHost");
+  const testFixture = await import("@/backend/settings/settingsTestManagedHost");
   return {
     ...actual,
     getAsyncDatabaseWrites: () =>
-      fixture.getSettingsTestAsyncDatabaseWrites(
+      testFixture.getSettingsTestAsyncDatabaseWrites(
         actual.getAsyncDatabaseWrites() as never,
       ) as ReturnType<typeof actual.getAsyncDatabaseWrites>,
   };
 });
 vi.mock("@/host/managedHost", async (importOriginal) => {
   const actual = await importOriginal<typeof import("@/host/managedHost")>();
-  const fixture = await import("@/backend/settings/settingsTestManagedHost");
-  return { ...actual, bindManagedHost: fixture.bindSettingsTestManagedHost };
+  const testFixture = await import("@/backend/settings/settingsTestManagedHost");
+  return { ...actual, bindManagedHost: testFixture.bindSettingsTestManagedHost };
 });
 
 const cleanups: Array<() => Promise<void>> = [];
+let unbindDigest: (() => void) | undefined;
+beforeEach(() => {
+  unbindDigest = bindNativePluginDigest(async (root) => ({
+    digest: pluginPackageDigestSync(root),
+  }));
+});
 afterEach(async () => {
+  unbindDigest?.();
+  unbindDigest = undefined;
   for (const close of cleanups.splice(0).reverse()) await close();
   vi.restoreAllMocks();
 });

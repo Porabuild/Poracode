@@ -1,9 +1,6 @@
 import * as acp from "@agentclientprotocol/sdk/unstable";
 import type { AnyMessage, JsonRpcId, Stream } from "@agentclientprotocol/sdk/unstable";
-import {
-  dispatchAcpClientNotification,
-  dispatchAcpClientRequest,
-} from "./clientHandlers";
+import { dispatchAcpClientNotification, dispatchAcpClientRequest } from "./clientHandlers";
 
 export { DELIVERED_SESSION_UPDATE_KINDS } from "./clientHandlers";
 
@@ -18,9 +15,18 @@ export interface AcpClientHandlers {
     params: acp.WriteTextFileRequest,
     signal?: AbortSignal,
   ): acp.MaybePromise<acp.WriteTextFileResponse | void>;
-  readTextFile?(params: acp.ReadTextFileRequest, signal?: AbortSignal): acp.MaybePromise<acp.ReadTextFileResponse>;
-  createTerminal?(params: acp.CreateTerminalRequest, signal?: AbortSignal): acp.MaybePromise<acp.CreateTerminalResponse>;
-  terminalOutput?(params: acp.TerminalOutputRequest, signal?: AbortSignal): acp.MaybePromise<acp.TerminalOutputResponse>;
+  readTextFile?(
+    params: acp.ReadTextFileRequest,
+    signal?: AbortSignal,
+  ): acp.MaybePromise<acp.ReadTextFileResponse>;
+  createTerminal?(
+    params: acp.CreateTerminalRequest,
+    signal?: AbortSignal,
+  ): acp.MaybePromise<acp.CreateTerminalResponse>;
+  terminalOutput?(
+    params: acp.TerminalOutputRequest,
+    signal?: AbortSignal,
+  ): acp.MaybePromise<acp.TerminalOutputResponse>;
   releaseTerminal?(
     params: acp.ReleaseTerminalRequest,
     signal?: AbortSignal,
@@ -29,7 +35,10 @@ export interface AcpClientHandlers {
     params: acp.WaitForTerminalExitRequest,
     signal?: AbortSignal,
   ): acp.MaybePromise<acp.WaitForTerminalExitResponse>;
-  killTerminal?(params: acp.KillTerminalRequest, signal?: AbortSignal): acp.MaybePromise<acp.KillTerminalResponse | void>;
+  killTerminal?(
+    params: acp.KillTerminalRequest,
+    signal?: AbortSignal,
+  ): acp.MaybePromise<acp.KillTerminalResponse | void>;
   createElicitation?(
     params: acp.CreateElicitationRequest,
     signal?: AbortSignal,
@@ -129,7 +138,9 @@ function errorFromResponse(error: NonNullable<JsonRpcResponse["error"]>): acp.Re
   return new acp.RequestError(error.code, error.message, error.data);
 }
 
-function emptyObjectResponse<Response>(response: Response | void): Response | Record<string, never> {
+function emptyObjectResponse<Response>(
+  response: Response | void,
+): Response | Record<string, never> {
   return (response ?? {}) as Response | Record<string, never>;
 }
 
@@ -195,9 +206,13 @@ export function connectAcpClient(stream: Stream, handlers: AcpClientHandlers): A
   ): Promise<Response> => {
     if (abortController.signal.aborted) return observed(Promise.reject(closedReason()));
     if (pendingResponses.size >= MAX_PENDING_RESPONSES) {
-      return observed(Promise.reject(acp.RequestError.internalError({
-        message: "Too many pending ACP requests",
-      })));
+      return observed(
+        Promise.reject(
+          acp.RequestError.internalError({
+            message: "Too many pending ACP requests",
+          }),
+        ),
+      );
     }
     const id = nextRequestId++;
     const response = new Promise<Response>((resolve, reject) => {
@@ -213,12 +228,14 @@ export function connectAcpClient(stream: Stream, handlers: AcpClientHandlers): A
         reject,
       });
     });
-    void sendMessage({ jsonrpc: "2.0", id, method, params } as AnyMessage).catch((error: unknown) => {
-      const pending = pendingResponses.get(id);
-      if (!pending) return;
-      pendingResponses.delete(id);
-      pending.reject(error);
-    });
+    void sendMessage({ jsonrpc: "2.0", id, method, params } as AnyMessage).catch(
+      (error: unknown) => {
+        const pending = pendingResponses.get(id);
+        if (!pending) return;
+        pendingResponses.delete(id);
+        pending.reject(error);
+      },
+    );
     return observed(response);
   };
 
@@ -284,9 +301,11 @@ export function connectAcpClient(stream: Stream, handlers: AcpClientHandlers): A
       void sendMessage({
         jsonrpc: "2.0",
         id,
-        error: responseError(acp.RequestError.internalError({
-          message: "Too many active ACP requests",
-        })),
+        error: responseError(
+          acp.RequestError.internalError({
+            message: "Too many active ACP requests",
+          }),
+        ),
       } as AnyMessage).catch(() => undefined);
       return;
     }
@@ -298,9 +317,7 @@ export function connectAcpClient(stream: Stream, handlers: AcpClientHandlers): A
       handlers,
       requestController.signal,
     )
-      .then((result) =>
-        sendMessage({ jsonrpc: "2.0", id, result: result ?? null } as AnyMessage),
-      )
+      .then((result) => sendMessage({ jsonrpc: "2.0", id, result: result ?? null } as AnyMessage))
       .catch((error: unknown) =>
         sendMessage({
           jsonrpc: "2.0",
@@ -322,7 +339,9 @@ export function connectAcpClient(stream: Stream, handlers: AcpClientHandlers): A
     if (message.method === acp.methods.protocol.cancelRequest) {
       const params = message.params;
       if (isRecord(params) && isJsonRpcId(params.requestId)) {
-        incomingRequests.get(params.requestId)?.abort(acp.RequestError.requestCancelled({ requestId: params.requestId }));
+        incomingRequests
+          .get(params.requestId)
+          ?.abort(acp.RequestError.requestCancelled({ requestId: params.requestId }));
       }
       return;
     }
@@ -382,21 +401,47 @@ export function connectAcpClient(stream: Stream, handlers: AcpClientHandlers): A
   void receive();
 
   return {
-    initialize: (params) => sendRequest<acp.InitializeResponse>(acp.methods.agent.initialize, params),
-    authenticate: (params) => sendRequest<acp.AuthenticateResponse>(acp.methods.agent.authenticate, params, (value) => emptyObjectResponse(value as acp.AuthenticateResponse)),
-    logout: (params) => sendRequest<acp.LogoutResponse>(acp.methods.agent.logout, params, (value) => emptyObjectResponse(value as acp.LogoutResponse)),
-    newSession: (params) => sendRequest<acp.NewSessionResponse>(acp.methods.agent.session.new, params),
-    loadSession: (params) => sendRequest<acp.LoadSessionResponse>(acp.methods.agent.session.load, params, (value) => emptyObjectResponse(value as acp.LoadSessionResponse)),
-    resumeSession: (params) => sendRequest<acp.ResumeSessionResponse>(acp.methods.agent.session.resume, params),
-    closeSession: (params) => sendRequest<acp.CloseSessionResponse>(acp.methods.agent.session.close, params, (value) => emptyObjectResponse(value as acp.CloseSessionResponse)),
-    deleteSession: (params) => sendRequest<acp.DeleteSessionResponse>(acp.methods.agent.session.delete, params, (value) => emptyObjectResponse(value as acp.DeleteSessionResponse)),
-    setSessionMode: (params) => sendRequest<acp.SetSessionModeResponse>(acp.methods.agent.session.setMode, params, (value) => emptyObjectResponse(value as acp.SetSessionModeResponse)),
-    setSessionConfigOption: (params) => sendRequest<acp.SetSessionConfigOptionResponse>(acp.methods.agent.session.setConfigOption, params),
+    initialize: (params) =>
+      sendRequest<acp.InitializeResponse>(acp.methods.agent.initialize, params),
+    authenticate: (params) =>
+      sendRequest<acp.AuthenticateResponse>(acp.methods.agent.authenticate, params, (value) =>
+        emptyObjectResponse(value as acp.AuthenticateResponse),
+      ),
+    logout: (params) =>
+      sendRequest<acp.LogoutResponse>(acp.methods.agent.logout, params, (value) =>
+        emptyObjectResponse(value as acp.LogoutResponse),
+      ),
+    newSession: (params) =>
+      sendRequest<acp.NewSessionResponse>(acp.methods.agent.session.new, params),
+    loadSession: (params) =>
+      sendRequest<acp.LoadSessionResponse>(acp.methods.agent.session.load, params, (value) =>
+        emptyObjectResponse(value as acp.LoadSessionResponse),
+      ),
+    resumeSession: (params) =>
+      sendRequest<acp.ResumeSessionResponse>(acp.methods.agent.session.resume, params),
+    closeSession: (params) =>
+      sendRequest<acp.CloseSessionResponse>(acp.methods.agent.session.close, params, (value) =>
+        emptyObjectResponse(value as acp.CloseSessionResponse),
+      ),
+    deleteSession: (params) =>
+      sendRequest<acp.DeleteSessionResponse>(acp.methods.agent.session.delete, params, (value) =>
+        emptyObjectResponse(value as acp.DeleteSessionResponse),
+      ),
+    setSessionMode: (params) =>
+      sendRequest<acp.SetSessionModeResponse>(acp.methods.agent.session.setMode, params, (value) =>
+        emptyObjectResponse(value as acp.SetSessionModeResponse),
+      ),
+    setSessionConfigOption: (params) =>
+      sendRequest<acp.SetSessionConfigOptionResponse>(
+        acp.methods.agent.session.setConfigOption,
+        params,
+      ),
     prompt: (params) => sendRequest<acp.PromptResponse>(acp.methods.agent.session.prompt, params),
     cancel: (params) => sendNotification(acp.methods.agent.session.cancel, params),
     extMethod: (method, params) => sendRequest<Record<string, unknown>>(method, params),
     extNotification: (method, params) => sendNotification(method, params),
-    request: <Response, Params>(method: string, params?: Params) => sendRequest<Response, Params>(method, params),
+    request: <Response, Params>(method: string, params?: Params) =>
+      sendRequest<Response, Params>(method, params),
     get closed() {
       return closed;
     },

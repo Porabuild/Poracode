@@ -12,8 +12,7 @@ import {
   createClosedDatabaseTemplate,
   type ClosedDatabaseTemplate,
 } from "../db/migratedDatabase.testFixtures";
-import { dbQueryUsageEventsBounds } from "../db/usageEvents.testFixtures";
-import { dbAppendUsageEvents } from "../db/usageEvents.testFixtures";
+import { dbAppendUsageEvents, dbQueryUsageEventsBounds } from "../db/usageEvents.testFixtures";
 import { computeProfileCoreStats } from "./rollup.testFixtures";
 import { setProfileIdentity } from "./identity";
 import { getProfileCoreStats, getProfileTokenStats } from "./index";

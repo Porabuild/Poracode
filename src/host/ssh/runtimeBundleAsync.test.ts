@@ -341,7 +341,9 @@ describe("asynchronous SSH runtime bundle", () => {
     // Cached archives must still validate the required source directory.
     rmSync(fixture.wslHelpersDir, { recursive: true, force: true });
 
-    await expect(ensureSshRuntimeBundleAsync(fixture)).rejects.toThrow();
+    await expect(ensureSshRuntimeBundleAsync(fixture)).rejects.toThrow(
+      /no such file|cannot find|missing/i,
+    );
     expect(existsSync(first.archivePath)).toBe(true);
   });
 

@@ -42,7 +42,7 @@ function fakeChildProcess() {
     signalCode: null,
     killed: false,
     pid: 123,
-    kill: vi.fn(() => {
+    kill: vi.fn<() => boolean>(() => {
       child.killed = true;
       return true;
     }),

@@ -1,4 +1,4 @@
-import {useNativeShellListeners} from "@/host/nativeShellListeners.testFixtures";
+import { useNativeShellListeners as createNativeShellListeners } from "@/host/nativeShellListeners.testFixtures";
 import { dbReplaceThreadCompletedTurns } from "@/host/db/runtimeMutations.testFixtures";
 import { startNativeTestWriter } from "@/host/db/nativeWriter.testFixtures";
 import { closeAsyncDatabaseWrites } from "@/host/db/asyncWrites";
@@ -17,6 +17,10 @@ import {
 } from "@/shared/plugins/spec";
 import { PluginRegistry } from "@/supervisor/plugins/PluginRegistry";
 import { PluginCatalogService } from "@/supervisor/plugins/PluginCatalogService";
+import {
+  bindNativePluginDigest,
+  pluginPackageDigestSync,
+} from "@/supervisor/plugins/pluginPackageDigest";
 import { createSkillsServiceForTest } from "@/supervisor/skills/SkillsService.testFixtures";
 import { GitService } from "@/supervisor/git";
 import { disposeGitExecWorker, disposeNativeGitHelper } from "@/supervisor/git/exec";
@@ -78,7 +82,7 @@ import { buildSharedAppControlsIngressDeps } from "./ingressDeps";
 import { appControlAnnotations } from "./mcp/toolAnnotations";
 import { ALL_OPERATIONS, isKnownToolName, TOOLS } from "./mcp/toolRegistry";
 
-const listenerScope=useNativeShellListeners();
+const listenerScope = createNativeShellListeners();
 
 type SC = AppControlsMcpIngressDeps["supervisor"];
 
@@ -2924,6 +2928,9 @@ describe("AppControlsMcpIngress", () => {
 
   it("browses, reviews, installs, configures, updates and removes a plugin through HTTP", async () => {
     const root = mkdtempSync(join(tmpdir(), "poracode-app-controls-catalog-"));
+    const unbindDigest = bindNativePluginDigest(async (pkgRoot) => ({
+      digest: pluginPackageDigestSync(pkgRoot),
+    }));
     try {
       const source = join(root, "marketplace");
       const pkg = join(source, "notes");
@@ -3082,6 +3089,7 @@ describe("AppControlsMcpIngress", () => {
       expect(settings.installedPlugins.notes).toBeUndefined();
       expect(removeAccounts).toHaveBeenCalledExactlyOnceWith("notes");
     } finally {
+      unbindDigest();
       await ingress?.dispose();
       rmSync(root, { recursive: true, force: true });
     }
@@ -3233,6 +3241,7 @@ it.skipIf(!sqliteAvailable)("persists headless MCP done state across a later arc
     );
     dbUpsertThread(thread, 0);
     dbUpsertThread({ ...thread, id: targetId, status: "finished", starred: true }, 1);
+    await startNativeTestWriter(path);
 
     const shared = buildSharedAppControlsIngressDeps({
       call: async () => {
@@ -3305,12 +3314,16 @@ it.skipIf(!sqliteAvailable)("persists headless MCP done state across a later arc
     } finally {
       ingress = null;
       try {
-        closeDatabase();
+        await closeAsyncDatabaseWrites();
       } finally {
-        if (previousBinding === undefined)
-          delete process.env.PORACODE_BETTER_SQLITE3_NATIVE_BINDING;
-        else process.env.PORACODE_BETTER_SQLITE3_NATIVE_BINDING = previousBinding;
-        rmSync(fixture, { recursive: true, force: true });
+        try {
+          closeDatabase();
+        } finally {
+          if (previousBinding === undefined)
+            delete process.env.PORACODE_BETTER_SQLITE3_NATIVE_BINDING;
+          else process.env.PORACODE_BETTER_SQLITE3_NATIVE_BINDING = previousBinding;
+          rmSync(fixture, { recursive: true, force: true });
+        }
       }
     }
   }

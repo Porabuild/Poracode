@@ -20,8 +20,21 @@ import { LATEST_SCHEMA_VERSION } from "./migrations";
 import { dbDeleteThread, dbUpsertThread } from "./threadWrites.testFixtures";
 import { dbUpsertProject } from "./projectWrites.testFixtures";
 import { dbTruncateThreadRuntimeAfter } from "@/host/db/runtimeTruncation.testFixtures";
-import {dbApplyThreadRuntimeEvents,dbFlushThreadRuntimeWrites,dbGetLatestThreadGoalItem,dbGetThreadConversationItemsPage,dbGetThreadPromptIndex,dbGetThreadRuntimeItems,dbGetThreadRuntimeItemsPage,dbReplaceThreadRuntimeItems} from "./runtimeItems";
-import {dbGetThreadContextUsage,dbGetLatestThreadRuntimeAnchorItemId,dbReadThreadPromptIndex} from "./runtimeReferenceReads.testFixtures";
+import {
+  dbApplyThreadRuntimeEvents,
+  dbFlushThreadRuntimeWrites,
+  dbGetLatestThreadGoalItem,
+  dbGetThreadConversationItemsPage,
+  dbGetThreadPromptIndex,
+  dbGetThreadRuntimeItems,
+  dbGetThreadRuntimeItemsPage,
+  dbReplaceThreadRuntimeItems,
+} from "./runtimeItems";
+import {
+  dbGetThreadContextUsage,
+  dbGetLatestThreadRuntimeAnchorItemId,
+  dbReadThreadPromptIndex,
+} from "./runtimeReferenceReads.testFixtures";
 import { HEAD_CHARS, TAIL_CHARS } from "./runtimeStreamCap";
 import { inlineVisualSearchText, splitInlineVisuals } from "@/shared/inlineVisuals";
 import { readMcpAppResource, MCP_APP_MIME_TYPE } from "@/shared/mcpAppResources";

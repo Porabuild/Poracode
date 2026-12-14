@@ -8,7 +8,7 @@ import type {
 } from "@/host/remote/RemoteAccessServer";
 import type { SendPush } from "@/host/remote/push/pushGateway";
 import { DEFAULT_REMOTE_ACCESS_PORT } from "@/host/remote/config";
-import { useNativeRemoteProfile } from "@/host/remote/nativeRemoteProfile.testFixtures";
+import { useNativeRemoteProfile as createNativeRemoteProfile } from "@/host/remote/nativeRemoteProfile.testFixtures";
 import { preferredRemoteAccessPort } from "@/host/remote/remoteAccessPortMemory";
 import {
   PushRegistrationStore,
@@ -65,7 +65,7 @@ vi.mock("@/host/remote/identity", () => ({
 }));
 vi.mock("@/host/remote/server/auditLog", async (original) => ({
   ...(await original<typeof import("@/host/remote/server/auditLog")>()),
-  createRemoteAuditLog: () => ({ record: vi.fn(), rotate: vi.fn() }),
+  createRemoteAuditLog: () => ({ record: vi.fn<() => void>(), rotate: vi.fn<() => void>() }),
 }));
 vi.mock("@/host/remote/managedAuth", () => ({ ManagedRemoteAuth: { open: async () => ({}) } }));
 vi.mock("@/host/remote/managedRoutes", () => ({ bindRemoteManagedRoutes: async () => undefined }));
@@ -122,7 +122,7 @@ import {
 } from "./DesktopRemoteAccessController";
 
 const fixtures: Array<{ controller: DesktopRemoteAccessController }> = [];
-const profileDir = useNativeRemoteProfile();
+const profileDir = createNativeRemoteProfile();
 
 beforeEach(() => {
   h.settings = { ...defaultSharedSettings, remotePushEnabled: true };

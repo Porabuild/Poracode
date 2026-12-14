@@ -10,8 +10,7 @@ import {
   dbUpdateProject,
   dbUpsertProject,
 } from "@/host/db/projectWrites.testFixtures";
-import { dbGetSchedule } from "@/host/db/schedules.testFixtures";
-import { dbUpsertSchedule } from "@/host/db/schedules.testFixtures";
+import { dbGetSchedule, dbUpsertSchedule } from "@/host/db/schedules.testFixtures";
 import { dbAdmitScheduleExecution } from "@/host/db/scheduleExecutionAdmission.testFixtures";
 import { readWorkspaceLaunchSelection } from "@/host/threads/workspaceLaunchScope";
 import { ScheduleRunCoordinator, type ScheduleRunCoordinatorDeps } from "./ScheduleRunCoordinator";

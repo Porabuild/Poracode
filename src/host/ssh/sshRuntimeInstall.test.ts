@@ -29,11 +29,13 @@ function executable(path: string, content: string): void {
   chmodSync(path, 0o700);
 }
 
-function createFixture(options: {
-  probe?: "ready" | "install";
-  hangProbe?: boolean;
-  mutateArchiveDuringPrepare?: boolean;
-} = {}): Fixture {
+function createFixture(
+  options: {
+    probe?: "ready" | "install";
+    hangProbe?: boolean;
+    mutateArchiveDuringPrepare?: boolean;
+  } = {},
+): Fixture {
   const root = mkdtempSync(join(tmpdir(), "poracode-ssh-install-e2e-"));
   tempDirs.push(root);
   const hash = "b".repeat(64);
@@ -52,23 +54,24 @@ function createFixture(options: {
     [
       `root=${quote(root)}`,
       'count_file="$root/ssh.count"',
-      'count=0',
+      "count=0",
       '[ ! -f "$count_file" ] || count="$(cat "$count_file")"',
-      'count=$((count + 1))',
+      "count=$((count + 1))",
       'printf "%s" "$count" >"$count_file"',
       'printf "ssh-%s\\n" "$count" >>"$root/calls.log"',
       'args_file="$root/ssh-$count.args"',
       ': >"$args_file"',
       'for arg do printf "%s\\n" "$arg" >>"$args_file"; done',
+      "parent_pid=$PPID",
+      "trap 'printf done >\"$root/ssh-$count.done\"' EXIT",
+      "trap 'exit 0' INT TERM",
       'cat >"$root/ssh-$count.stdin"',
-      'parent_pid=$PPID',
-      'trap \'printf done >"$root/ssh-$count.done"\' EXIT',
       ...(options.hangProbe
         ? [
             'if [ "$count" -eq 1 ]; then',
             '  while kill -0 "$parent_pid" 2>/dev/null; do sleep 0.02; done',
-            '  exit 0',
-            'fi',
+            "  exit 0",
+            "fi",
           ]
         : []),
       'if [ "$count" -eq 1 ]; then',
@@ -78,9 +81,9 @@ function createFixture(options: {
         ? [`  printf "mutated archive\\n" >${quote(archivePath)}`]
         : []),
       '  printf "prepared\\n"',
-      'else',
+      "else",
       '  printf "ready\\n"',
-      'fi',
+      "fi",
     ].join("\n"),
   );
   executable(
@@ -93,7 +96,16 @@ function createFixture(options: {
       'cat "$last" >"$root/scp.archive"',
     ].join("\n"),
   );
-  return { root, hash, archivePath, archiveSha256, cacheDir, sshCommand, scpCommand, knownHostsFile };
+  return {
+    root,
+    hash,
+    archivePath,
+    archiveSha256,
+    cacheDir,
+    sshCommand,
+    scpCommand,
+    knownHostsFile,
+  };
 }
 
 function installOptions(fixture: Fixture, extra: Record<string, unknown> = {}) {
@@ -151,7 +163,9 @@ describe.skipIf(!hostdAvailable || process.platform === "win32")(
         "ssh-1",
       ]);
       expect(existsSync(join(fixture.root, "scp.args"))).toBe(false);
-      expect(recordedArgs(fixture.root, "ssh-1.stdin").join("\n")).toContain("ensure_poracode_node");
+      expect(recordedArgs(fixture.root, "ssh-1.stdin").join("\n")).toContain(
+        "ensure_poracode_node",
+      );
     });
 
     it("probes, prepares, uploads, then installs with strict trust flags", async () => {
@@ -202,9 +216,7 @@ describe.skipIf(!hostdAvailable || process.platform === "win32")(
     it("fails closed on a mismatched archive digest before prepare or upload", async () => {
       const fixture = createFixture({ probe: "install" });
       await expect(
-        ensureRemoteRuntimeInstalled(
-          installOptions(fixture, { archiveSha256: "0".repeat(64) }),
-        ),
+        ensureRemoteRuntimeInstalled(installOptions(fixture, { archiveSha256: "0".repeat(64) })),
       ).rejects.toThrow("content integrity check");
 
       expect(readFileSync(join(fixture.root, "calls.log"), "utf8").trim().split("\n")).toEqual([
@@ -217,7 +229,10 @@ describe.skipIf(!hostdAvailable || process.platform === "win32")(
     it("aborts a hanging probe and joins the disposable SSH fake", async () => {
       const fixture = createFixture({ hangProbe: true });
       const abort = new AbortController();
-      const pending = ensureRemoteRuntimeInstalled({ ...installOptions(fixture), signal: abort.signal });
+      const pending = ensureRemoteRuntimeInstalled({
+        ...installOptions(fixture),
+        signal: abort.signal,
+      });
       await waitForFile(join(fixture.root, "ssh-1.stdin"));
       abort.abort();
 

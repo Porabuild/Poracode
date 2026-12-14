@@ -396,15 +396,21 @@ export function composeHostServices(
     start: () => startSettled.then(() => undefined),
     dispose: () => {
       agentVision.dispose();
-      disposal ??= joinRuntimeShutdown(
-        [
-          () => browserMcpIngress?.dispose(),
-          () => computerUseMcpIngress?.dispose(),
-          () => chromeMcpIngress.dispose(),
-          () => chromeBridgeServer.dispose(),
-        ],
-        "Host service shutdown did not complete cleanly.",
-      ).finally(() => nativeShell?.listeners.close());
+      disposal ??= (async () => {
+        try {
+          await joinRuntimeShutdown(
+            [
+              () => browserMcpIngress?.dispose(),
+              () => computerUseMcpIngress?.dispose(),
+              () => chromeMcpIngress.dispose(),
+              () => chromeBridgeServer.dispose(),
+            ],
+            "Host service shutdown did not complete cleanly.",
+          );
+        } finally {
+          await nativeShell?.listeners.close();
+        }
+      })();
       return disposal;
     },
   };

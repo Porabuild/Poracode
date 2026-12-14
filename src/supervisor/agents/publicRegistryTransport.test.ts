@@ -1,7 +1,11 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 
-const runNativeCommandMock = vi.hoisted(() => vi.fn());
-const resolveHostdMock = vi.hoisted(() => vi.fn(() => "/native/poracode-hostd"));
+const runNativeCommandMock = vi.hoisted(() =>
+  vi.fn<typeof import("@/shared/native/runNativeCommand").runNativeCommand>(),
+);
+const resolveHostdMock = vi.hoisted(() =>
+  vi.fn<() => string | undefined>(() => "/native/poracode-hostd"),
+);
 
 vi.mock("@/shared/native/hostdBinary", () => ({ tryResolveHostdBinary: resolveHostdMock }));
 vi.mock("@/shared/native/runNativeCommand", () => ({ runNativeCommand: runNativeCommandMock }));

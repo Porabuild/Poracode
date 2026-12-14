@@ -162,10 +162,7 @@ export class NativeProfile {
         else resolve();
       };
       const onClose = () =>
-        finish(
-          this.failure ?? new Error("Native desktop owner exited during its request."),
-          true,
-        );
+        finish(this.failure ?? new Error("Native desktop owner exited during its request."), true);
       const onData = (chunk: string) => {
         pending += chunk;
         const newline = pending.indexOf("\n");

@@ -192,9 +192,7 @@ export class HookIngress {
       this.state.resolveReady(info);
     } catch (error) {
       if (!this.state.closed) {
-        this.state.rejectReady(
-          error instanceof Error ? error : new Error(String(error)),
-        );
+        this.state.rejectReady(error instanceof Error ? error : new Error(String(error)));
       }
     }
   }
@@ -280,16 +278,20 @@ export class HookIngress {
       try {
         const result = await accept(body);
         if (this.state.closed) return;
-        const delivery = result.envelope === undefined
-          ? undefined
-          : (() => {
-              const envelope = agentEventEnvelopeSchema.safeParse(result.envelope);
-              const change = agentEventStateChangeSchema.nullable().safeParse(result.change);
-              if (!envelope.success || !change.success) {
-                throw new Error("native host returned an invalid hook event");
-              }
-              return { envelope: envelope.data, change: change.data } satisfies AgentEventDelivery;
-            })();
+        const delivery =
+          result.envelope === undefined
+            ? undefined
+            : (() => {
+                const envelope = agentEventEnvelopeSchema.safeParse(result.envelope);
+                const change = agentEventStateChangeSchema.nullable().safeParse(result.change);
+                if (!envelope.success || !change.success) {
+                  throw new Error("native host returned an invalid hook event");
+                }
+                return {
+                  envelope: envelope.data,
+                  change: change.data,
+                } satisfies AgentEventDelivery;
+              })();
         if (
           !Number.isInteger(result.status) ||
           result.status < 100 ||

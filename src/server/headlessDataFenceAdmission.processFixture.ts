@@ -1,4 +1,4 @@
-import {parentChannel} from "@/shared/ipc/transport/framedChild";
+import { parentChannel } from "@/shared/ipc/transport/framedChild";
 import { HostOwnerController } from "@/backend/ownership/HostOwnerController";
 import { HostDataFence } from "@/backend/ownership/hostDataFence";
 import { resolveHostRootPaths } from "@/backend/ownership/hostRootPaths";
@@ -55,11 +55,19 @@ async function run({ operation, baseDir }: AdmissionRequest): Promise<AdmissionR
       // Cancel while admission is in flight, before profile initialization.
       if (operation === "cancel") cancellation.abort(new Error("fixture-startup-canceled"));
       host = await creation;
-      const { getSqlite } = await import("@/host/db/connection");
-      const row = getSqlite()
-        .prepare("SELECT value FROM app_state WHERE key = 'schema_version'")
-        .get() as { value: string };
-      return { ok: true, initializeCalls, schemaVersion: Number(row.value) };
+      const { getProfileConnection, isManagedProfileConnection } =
+        await import("@/host/db/connection");
+      const database = getProfileConnection();
+      const schemaVersion = isManagedProfileConnection(database)
+        ? Number(await database.readSchemaVersion())
+        : Number(
+            (
+              database
+                .prepare("SELECT value FROM app_state WHERE key = 'schema_version'")
+                .get() as { value: string }
+            ).value,
+          );
+      return { ok: true, initializeCalls, schemaVersion };
     }
     return { ok: true, initializeCalls };
   } catch (error) {
@@ -72,6 +80,6 @@ async function run({ operation, baseDir }: AdmissionRequest): Promise<AdmissionR
 }
 
 const parent = parentChannel();
-parent.onMessage( (request) => {
+parent.onMessage((request) => {
   void run(request as AdmissionRequest).then((reply) => parent.send(reply));
 });

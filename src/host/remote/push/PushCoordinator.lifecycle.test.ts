@@ -4,7 +4,10 @@ import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { ThreadStatus } from "@/shared/contracts";
 import { PushCoordinator, type PushScheduler } from "./PushCoordinator";
-import { PushRegistrationStore, pushRegistrationsFilePath } from "./PushRegistrationStore.testFixtures";
+import {
+  PushRegistrationStore,
+  pushRegistrationsFilePath,
+} from "./PushRegistrationStore.testFixtures";
 import type { SendPush, SendPushResult } from "./pushGateway";
 
 const cleanups: Array<() => Promise<void>> = [];

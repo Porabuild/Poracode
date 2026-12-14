@@ -9,8 +9,16 @@ import {
 import { retireMacKeychainCommands } from "./macKeychainProcess";
 import { NativeCommandError } from "@/shared/native/runNativeCommand";
 
-const runNative = vi.hoisted(() => vi.fn());
-const resolveCredStoreBinary = vi.hoisted(() => vi.fn(() => "/fixture/credstore"));
+const runNative = vi.hoisted(() =>
+  vi.fn<
+    (
+      command: string,
+      args: readonly string[],
+      options: { signal?: AbortSignal; input?: string; requireStopConfirmation?: boolean },
+    ) => Promise<{ stdout: string; stderr: string }>
+  >(),
+);
+const resolveCredStoreBinary = vi.hoisted(() => vi.fn<() => string>(() => "/fixture/credstore"));
 vi.mock("@/shared/native/runNativeCommand", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/shared/native/runNativeCommand")>()),
   runNativeCommand: runNative,

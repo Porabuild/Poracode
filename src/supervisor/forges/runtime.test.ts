@@ -6,9 +6,11 @@ import type { WslBridgeClient } from "../wsl/bridge/client";
 import { ForgeRuntime } from "./runtime";
 
 const wslMocks = vi.hoisted(() => ({
-  resolveDistroArch: vi.fn(async () => "x64" as const),
-  markDistroBinaryExecutable: vi.fn(async () => true),
-  deployFilesToWslHome: vi.fn(async () => ({ linuxBaseDir: "/home/fixture/.poracode" })),
+  resolveDistroArch: vi.fn<() => Promise<"x64">>(async () => "x64" as const),
+  markDistroBinaryExecutable: vi.fn<() => Promise<boolean>>(async () => true),
+  deployFilesToWslHome: vi.fn<() => Promise<{ linuxBaseDir: string }>>(async () => ({
+    linuxBaseDir: "/home/fixture/.poracode",
+  })),
   resolveWslHelpersDir: vi.fn<() => string | undefined>(),
 }));
 
@@ -94,7 +96,9 @@ describe("source review runtime", () => {
         : "{}",
       stderr: "",
     }));
-    const forgeEnvironment = vi.fn(async () => ({ HOME: "/home/fixture" }));
+    const forgeEnvironment = vi.fn<() => Promise<Record<string, string>>>(async () => ({
+      HOME: "/home/fixture",
+    }));
     helperRoot = mkdtempSync(join(tmpdir(), "poracode-forge-http-test-"));
     const helper = join(helperRoot, "forge-http", "linux-x64", "poracode-forge-http");
     mkdirSync(join(helperRoot, "forge-http", "linux-x64"), { recursive: true });
@@ -119,10 +123,9 @@ describe("source review runtime", () => {
       "host=fixture.example\n\n",
     );
     expect(wslMocks.resolveDistroArch).toHaveBeenCalledWith("Fixture");
-    expect(wslMocks.deployFilesToWslHome).toHaveBeenCalledWith(
-      "Fixture",
-      [{ src: helper, relDest: "forge-http/poracode-forge-http" }],
-    );
+    expect(wslMocks.deployFilesToWslHome).toHaveBeenCalledWith("Fixture", [
+      { src: helper, relDest: "forge-http/poracode-forge-http" },
+    ]);
     expect(wslMocks.markDistroBinaryExecutable).toHaveBeenCalledWith(
       "Fixture",
       "/home/fixture/.poracode/forge-http/poracode-forge-http",
@@ -157,14 +160,14 @@ describe("source review runtime", () => {
 
   it("scopes WSL scratch writes to the created directory and cleans up on failure", async () => {
     const dir = "/tmp/poracode-forge-Abcd12";
-    const location = {
+    const wslLocation = {
       kind: "wsl" as const,
       distro: "Fixture",
       linuxPath: "/repo",
       uncPath: "unused",
     };
-    const writeNewFile = vi.fn();
-    const rm = vi.fn();
+    const writeNewFile = vi.fn<(...args: unknown[]) => unknown>();
+    const rm = vi.fn<(...args: unknown[]) => unknown>();
     const runtime = new ForgeRuntime(
       () =>
         ({
@@ -174,7 +177,7 @@ describe("source review runtime", () => {
         }) as unknown as WslBridgeClient,
     );
     await expect(
-      runtime.temporary(location, { old: "data" }, async () => {
+      runtime.temporary(wslLocation, { old: "data" }, async () => {
         throw new Error("stop");
       }),
     ).rejects.toThrow("stop");

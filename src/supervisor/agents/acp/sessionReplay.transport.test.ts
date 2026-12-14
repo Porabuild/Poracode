@@ -18,7 +18,10 @@ import {
   REPLAY_SESSION_REF,
 } from "./sessionReplay.testFixtures";
 
-const { startTransport } = vi.hoisted(() => ({ startTransport: vi.fn() }));
+const { startTransport } = vi.hoisted(() => ({
+  startTransport:
+    vi.fn<typeof import("@/shared/native/providerTransportClient").startProviderTransportSync>(),
+}));
 vi.mock("@/shared/native/providerTransportClient", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/shared/native/providerTransportClient")>()),
   startProviderTransportSync: startTransport,
@@ -113,7 +116,7 @@ async function transportSession(method: "load" | "resume") {
     signalCode: null,
     killed: false,
     pid: undefined,
-    kill: vi.fn(() => true),
+    kill: vi.fn<() => boolean>(() => true),
     ref() {
       return this;
     },

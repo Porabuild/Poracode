@@ -692,8 +692,10 @@ export class SshConnectionManager implements SshEnvironmentController {
           await transport.invoke<{ readonly uploaded: true }>(
             "host.ssh.archive.upload",
             {
-              sshCommand: this.options.sshCommand ?? (process.platform === "win32" ? "ssh.exe" : "ssh"),
-              scpCommand: this.options.scpCommand ?? (process.platform === "win32" ? "scp.exe" : "scp"),
+              sshCommand:
+                this.options.sshCommand ?? (process.platform === "win32" ? "ssh.exe" : "ssh"),
+              scpCommand:
+                this.options.scpCommand ?? (process.platform === "win32" ? "scp.exe" : "scp"),
               target: connection.target,
               ...(connection.port === undefined ? {} : { port: connection.port }),
               ...(connection.identityFile === undefined

@@ -4,7 +4,16 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-const { usageRequestMock } = vi.hoisted(() => ({ usageRequestMock: vi.fn() }));
+const { usageRequestMock } = vi.hoisted(() => ({
+  usageRequestMock: vi.fn<
+    (...args: unknown[]) => Promise<{
+      status: number;
+      headers: Record<string, string>;
+      body: string;
+      bodyBytes: Buffer;
+    }>
+  >(),
+}));
 vi.mock("./usageHttpClient", () => ({
   createNativeUsageHttpClient: () => ({ request: usageRequestMock }),
 }));

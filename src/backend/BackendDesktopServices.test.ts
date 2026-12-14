@@ -133,7 +133,9 @@ vi.mock("./BackendSettingsService", () => ({
   createBackendSettingsAccess: (accessOptions: Record<string, unknown>) => {
     mocks.settingsAccessOptions.push(accessOptions);
     const access = {
-      call: vi.fn<() => Promise<SharedSettings>>(async () => mocks.settingsSnapshot as SharedSettings),
+      call: vi.fn<() => Promise<SharedSettings>>(
+        async () => mocks.settingsSnapshot as SharedSettings,
+      ),
       editSettingsField: vi.fn<() => Promise<null>>(async () => null),
       commitCompatPatch: vi.fn<() => Promise<null>>(async () => null),
       editPreferences: vi.fn<
@@ -324,7 +326,7 @@ describe("BackendDesktopServices settings custody wiring", () => {
     expect(standalone.requestNative).not.toHaveBeenCalled();
   });
 
-  it("forwards the real fence generation and invokes the live Core assertion", () => {
+  it("forwards the real fence generation and invokes the live Core assertion", async () => {
     const opts = options(true);
     const assertActive = vi.fn<(generation?: string) => void>();
     vi.spyOn(opts.host, "getDataCustody").mockReturnValue({
@@ -341,7 +343,7 @@ describe("BackendDesktopServices settings custody wiring", () => {
     expect(lease.generation).toBe("owned-fence");
     lease.assertActive("owned-fence");
     expect(assertActive).toHaveBeenLastCalledWith("owned-fence");
-    injected.assertPreparedDatabaseForWrite();
+    await injected.assertPreparedDatabaseForWrite();
     expect(opts.host.assertPreparedDatabaseForWrite).toHaveBeenCalledExactlyOnceWith(
       opts.initialize.baseDir,
     );
@@ -517,10 +519,12 @@ describe("BackendDesktopServices settings notifications", () => {
     // concurrent committed edit is therefore eligible to notify during seed.
     (mocks.settingsAccessOptions.at(-1)!.lease as () => unknown)();
     const committed = { ...defaultSharedSettings, themeMode: "dark" as const };
-    (mocks.settingsAccessOptions.at(-1)!.onChanged as (
-      settings: SharedSettings,
-      change: unknown,
-    ) => void)(committed, { status: "committed", changes: [] });
+    (
+      mocks.settingsAccessOptions.at(-1)!.onChanged as (
+        settings: SharedSettings,
+        change: unknown,
+      ) => void
+    )(committed, { status: "committed", changes: [] });
     initialSnapshot.resolve(defaultSharedSettings);
 
     await expect(opening).resolves.toBeUndefined();
@@ -538,9 +542,11 @@ describe("BackendDesktopServices settings notifications", () => {
       settingsWrites: { ready(): Promise<void> };
     };
     await controllerOptions.settingsWrites.ready();
-    const onChanged = (mocks.settingsAccessOptions.at(-1)! as {
-      onChanged(settings: SharedSettings, change: unknown): void;
-    }).onChanged;
+    const onChanged = (
+      mocks.settingsAccessOptions.at(-1)! as {
+        onChanged(settings: SharedSettings, change: unknown): void;
+      }
+    ).onChanged;
     const custody = serviceOptions.host.getDataCustody as ReturnType<typeof vi.fn>;
     custody.mockReturnValue({
       generation: "replacement-fence",

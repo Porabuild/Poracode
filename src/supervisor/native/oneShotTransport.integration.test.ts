@@ -6,13 +6,10 @@ const hostdAvailable = Boolean(tryResolveHostdBinary());
 
 describe("native one-shot command transport end-to-end", () => {
   it.skipIf(!hostdAvailable)("captures stdout, stderr, and the real nonzero exit status", () => {
-    const result = runNativeCommandSync(
-      process.execPath,
-      [
-        "-e",
-        "process.stdout.write('stdout-marker\\n'); process.stderr.write('stderr-marker\\n'); process.exitCode = 7;",
-      ],
-    );
+    const result = runNativeCommandSync(process.execPath, [
+      "-e",
+      "process.stdout.write('stdout-marker\\n'); process.stderr.write('stderr-marker\\n'); process.exitCode = 7;",
+    ]);
 
     expect(result.error).toBeUndefined();
     expect(result).toMatchObject({
@@ -30,11 +27,9 @@ describe("native one-shot command transport end-to-end", () => {
   });
 
   it.skipIf(!hostdAvailable)("enforces the native command deadline and reports timeout", () => {
-    const result = runNativeCommandSync(
-      process.execPath,
-      ["-e", "setInterval(() => {}, 1000);"],
-      { timeout: 150 },
-    );
+    const result = runNativeCommandSync(process.execPath, ["-e", "setInterval(() => {}, 1000);"], {
+      timeout: 150,
+    });
 
     expect(result.status).toBeNull();
     expect(result.error).toMatchObject({ code: "ETIMEDOUT" });

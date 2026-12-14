@@ -19,7 +19,10 @@ import { deriveForwardOwner, ForwardOriginPolicy } from "./portForward/forwardOr
 import { createForwardOriginIdentity } from "./portForward/forwardOriginIdentity";
 import { FORWARD_ORIGIN_EXCHANGE_PATH, PortProxy } from "./portForward/portProxy";
 import { rawRequestWithAuthority, type CleanupRegistry } from "./portForward/testFixtures";
-import { RemoteAccessServer, type RemoteAccessServerOptions } from "./RemoteAccessServer.testFixtures";
+import {
+  RemoteAccessServer,
+  type RemoteAccessServerOptions,
+} from "./RemoteAccessServer.testFixtures";
 import type { RemoteAccessServerHost } from "./remoteAccessServerTypes";
 import { RemotePortForwardGateway } from "./RemotePortForwardGateway";
 
@@ -273,7 +276,7 @@ async function startForwardHost(upstreamPort: number, graceMs?: number) {
     ...(graceMs === undefined ? {} : { shutdownConnectionGraceMs: graceMs }),
   });
   cleanup.push(async () => {
-    gateway.dispose();
+    await gateway.dispose();
     portProxy.dispose();
     await server.dispose();
   });

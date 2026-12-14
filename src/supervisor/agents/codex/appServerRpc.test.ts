@@ -61,7 +61,11 @@ function createRpcHarness(output = "") {
       return new Promise((resolve, reject) => {
         const timer = setTimeout(() => {
           pending.delete(id);
-          reject(new Error(`Timed out waiting for Codex app-server response to ${String(message.method)}.`));
+          reject(
+            new Error(
+              `Timed out waiting for Codex app-server response to ${String(message.method)}.`,
+            ),
+          );
         }, timeoutMs);
         pending.set(id, {
           channelId,

@@ -16,7 +16,7 @@ import type { EnvironmentProxyTarget } from "./types";
 
 /**
  * Focused unit coverage for the E2 Cut E owner (leg registry, admission
-   * leases, per-generation native pool). These are the invariants the HTTP-level
+ * leases, per-generation native pool). These are the invariants the HTTP-level
  * proxy suites cannot pin deterministically: the already-invalidated fast
  * path, pool identity across generations, abort filtering, and
  * partial-admission rollback.

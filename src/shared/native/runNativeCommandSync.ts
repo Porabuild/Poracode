@@ -30,7 +30,11 @@ function frame(value: unknown): Buffer {
   return result;
 }
 
-function request(command: string, args: readonly string[], options: NativeCommandSyncOptions): Buffer {
+function request(
+  command: string,
+  args: readonly string[],
+  options: NativeCommandSyncOptions,
+): Buffer {
   const timeoutMs = options.timeout ?? DEFAULT_TIMEOUT_MS;
   if (!Number.isInteger(timeoutMs) || timeoutMs < 1 || timeoutMs > MAX_TIMEOUT_MS)
     throw new Error("Native command timeout is outside the supported range.");
@@ -63,7 +67,8 @@ function decodeFrames(data: Buffer, allowIncompleteTail = false): Record<string,
       throw new Error("Truncated native command frame.");
     }
     const size = data.readUInt32BE(offset);
-    if (size > MAX_FRAME_BYTES || data[offset + 4] !== 1) throw new Error("Invalid native command frame.");
+    if (size > MAX_FRAME_BYTES || data[offset + 4] !== 1)
+      throw new Error("Invalid native command frame.");
     offset += FRAME_HEADER_BYTES;
     if (data.length - offset < size) {
       if (allowIncompleteTail) break;
@@ -84,12 +89,18 @@ export function runNativeCommandSync(
   options: NativeCommandSyncOptions = {},
 ): NativeCommandSyncResult {
   const hostd = tryResolveHostdBinary();
-  if (!hostd) return { status: null, stdout: "", stderr: "", error: new Error("Missing native hostd.") };
+  if (!hostd)
+    return { status: null, stdout: "", stderr: "", error: new Error("Missing native hostd.") };
   let input: Buffer;
   try {
     input = request(command, args, options);
   } catch (error) {
-    return { status: null, stdout: "", stderr: "", error: error instanceof Error ? error : new Error(String(error)) };
+    return {
+      status: null,
+      stdout: "",
+      stderr: "",
+      error: error instanceof Error ? error : new Error(String(error)),
+    };
   }
   const result = spawnSync(hostd, ["--one-shot-transport"], {
     input,
@@ -112,7 +123,10 @@ export function runNativeCommandSync(
     )) {
       switch (message.kind) {
         case "terminalOutput": {
-          const data = typeof message.data === "string" ? Buffer.from(message.data, "base64") : Buffer.alloc(0);
+          const data =
+            typeof message.data === "string"
+              ? Buffer.from(message.data, "base64")
+              : Buffer.alloc(0);
           if (message.stream === "stdout") stdout.push(data);
           else if (message.stream === "stderr") stderr.push(data);
           break;
@@ -125,7 +139,11 @@ export function runNativeCommandSync(
         case "error":
           nativeErrorCode = message.code;
           if (typeof message.message === "string") stderr.push(Buffer.from(message.message));
-          if (message.code === "ENOENT" || message.code === "EACCES" || message.code === "ETIMEDOUT")
+          if (
+            message.code === "ENOENT" ||
+            message.code === "EACCES" ||
+            message.code === "ETIMEDOUT"
+          )
             status = null;
           else if (status === null) status = 1;
           break;
@@ -153,7 +171,11 @@ export function runNativeCommandSync(
   }
   if (nativeErrorCode === "ENOENT" || nativeErrorCode === "EACCES") {
     const error = Object.assign(
-      new Error(nativeErrorCode === "ENOENT" ? "Command executable was not found." : "Command executable could not be started."),
+      new Error(
+        nativeErrorCode === "ENOENT"
+          ? "Command executable was not found."
+          : "Command executable could not be started.",
+      ),
       { code: nativeErrorCode },
     );
     return {

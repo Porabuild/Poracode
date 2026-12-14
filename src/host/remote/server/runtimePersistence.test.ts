@@ -24,6 +24,7 @@ import {
   createClosedDatabaseTemplate,
   type ClosedDatabaseTemplate,
 } from "@/host/db/migratedDatabase.testFixtures";
+import * as projectsThreads from "@/host/db/projectsThreads";
 import { dbGetThread } from "@/host/db/projectsThreads.testFixtures";
 import { dbUpsertThread } from "@/host/db/threadWrites.testFixtures";
 import { dbUpsertProject } from "@/host/db/projectWrites.testFixtures";
@@ -76,6 +77,13 @@ describe.skipIf(!sqliteAvailable)("persistSupervisorEvent failure contract", () 
   });
 
   beforeEach(() => {
+    const nativeDbGetThread = projectsThreads.dbGetThread;
+    vi.spyOn(projectsThreads, "dbGetThread").mockImplementation(
+      (threadId: string, view: "activity") =>
+        getAsyncDatabaseWrites()?.required
+          ? nativeDbGetThread(threadId, view)
+          : dbGetThread(threadId, view),
+    );
     if (nativeBindingEnv) {
       process.env.PORACODE_BETTER_SQLITE3_NATIVE_BINDING = nativeBindingEnv;
     }

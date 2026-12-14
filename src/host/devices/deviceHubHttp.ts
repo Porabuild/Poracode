@@ -131,7 +131,10 @@ export async function deviceHubHttpRequest(input: {
   if (input.method === "POST" && parsed.data.bodyBase64 !== undefined)
     throw new Error("Device hub helper returned an invalid response.");
   if (parsed.data.bodyBase64 === undefined)
-    return { ok: parsed.data.status >= 200 && parsed.data.status < 300, status: parsed.data.status };
+    return {
+      ok: parsed.data.status >= 200 && parsed.data.status < 300,
+      status: parsed.data.status,
+    };
 
   const bytes = Buffer.from(parsed.data.bodyBase64, "base64");
   if (

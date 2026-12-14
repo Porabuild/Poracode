@@ -83,15 +83,15 @@ vi.mock("@/host/db/projectsThreads.testFixtures", () => ({
   dbGetProjects: mockedCatalogReads.projects,
   dbGetProject: mockedCatalogReads.project,
   dbGetState: mockedCatalogReads.state,
-  dbFindProjectByLocation: vi.fn(() => null),
+  dbFindProjectByLocation: vi.fn<() => null>(() => null),
   dbGetThreads: mockedCatalogReads.threads,
   dbGetThread: mockedCatalogReads.thread,
   dbGetThreadsPage: mockedCatalogReads.page,
 }));
 vi.mock("@/host/db/runtimeReferenceReads.testFixtures", () => ({
-  dbGetThreadRuntimeItemCommitted: vi.fn(() => null),
+  dbGetThreadRuntimeItemCommitted: vi.fn<() => null>(() => null),
   dbGetThreadRuntimeSummariesCommitted: mockedRuntimeReads.summaries,
-  dbReadThreadRuntimeItemsPage: vi.fn(() => null),
+  dbReadThreadRuntimeItemsPage: vi.fn<() => null>(() => null),
   dbReadThreadRuntimeItems: mockedRuntimeReads.items,
   dbReadLatestThreadGoalItem: mockedRuntimeReads.latestGoal,
   dbGetThreadCompletedTurns: mockedRuntimeReads.completedTurns,
@@ -100,7 +100,10 @@ vi.mock("@/host/db/runtimeReferenceReads.testFixtures", () => ({
 
 // These tests own host projection behavior; the read layer supplies committed
 // data through its new aggregate seam instead of querying a real database.
-vi.mock("@/host/db/legacyCatalogReads.testFixtures", async () => import("./snapshotReads.testFixtures"));
+vi.mock(
+  "@/host/db/legacyCatalogReads.testFixtures",
+  async () => import("./snapshotReads.testFixtures"),
+);
 vi.mock(
   "@/host/db/runtimeSnapshotRead.testFixtures",
   async () => import("./snapshotReads.testFixtures"),

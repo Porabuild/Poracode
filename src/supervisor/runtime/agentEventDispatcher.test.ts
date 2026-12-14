@@ -73,7 +73,10 @@ describe("dispatchAgentEvent", () => {
       ts: Date.now(),
       intent: "session.needs_approval",
     };
-    dispatchAgentEvent(env, intentToState(env.intent), { lookupSession: lookup, applyCliHookPluginState });
+    dispatchAgentEvent(env, intentToState(env.intent), {
+      lookupSession: lookup,
+      applyCliHookPluginState,
+    });
 
     expect(lookup).toHaveBeenCalledWith({ sessionId: "sess-2" });
     expect(applyCliHookPluginState).toHaveBeenCalledWith(session, {
@@ -89,7 +92,11 @@ describe("dispatchAgentEvent", () => {
     const onUnroutable = vi.fn<(env: AgentEventEnvelope) => void>();
 
     const env = envelope({ threadId: "missing" });
-    dispatchAgentEvent(env, intentToState(env.intent), { lookupSession: lookup, applyCliHookPluginState, onUnroutable });
+    dispatchAgentEvent(env, intentToState(env.intent), {
+      lookupSession: lookup,
+      applyCliHookPluginState,
+      onUnroutable,
+    });
 
     expect(onUnroutable).toHaveBeenCalledWith(env);
     expect(applyCliHookPluginState).not.toHaveBeenCalled();
@@ -147,18 +154,26 @@ describe("dispatchAgentEvent", () => {
     const session = makeSession("thread-4");
 
     const fixedTs = 1_700_000_000_000;
-    dispatchAgentEvent(envelope({ threadId: "thread-4", ts: fixedTs }), { status: "working", attention: "working" }, {
-      lookupSession: () => session,
-      applyCliHookPluginState: () => undefined,
-    });
+    dispatchAgentEvent(
+      envelope({ threadId: "thread-4", ts: fixedTs }),
+      { status: "working", attention: "working" },
+      {
+        lookupSession: () => session,
+        applyCliHookPluginState: () => undefined,
+      },
+    );
     expect(session.lastCliHookPluginActivityAt).toBe(fixedTs);
 
     // ts=0 (envelope-provided) is treated as "no timestamp" so we stamp now.
     const before = Date.now();
-    dispatchAgentEvent(envelope({ threadId: "thread-4", ts: 0 }), { status: "working", attention: "working" }, {
-      lookupSession: () => session,
-      applyCliHookPluginState: () => undefined,
-    });
+    dispatchAgentEvent(
+      envelope({ threadId: "thread-4", ts: 0 }),
+      { status: "working", attention: "working" },
+      {
+        lookupSession: () => session,
+        applyCliHookPluginState: () => undefined,
+      },
+    );
     expect(session.lastCliHookPluginActivityAt).toBeGreaterThanOrEqual(before);
   });
 });

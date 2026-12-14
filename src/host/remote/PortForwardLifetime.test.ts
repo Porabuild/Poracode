@@ -142,7 +142,7 @@ describe("RemotePortForwardGateway forward lifetimes", () => {
     expect(secondLifetime.signal.aborted).toBe(true);
     expect(gateway.listForwards()).toEqual([]);
     expect(gateway.acquireForwardLifetime(second.id)).toBeNull();
-    expect(() => gateway.mintConnectTicket(first.id, "session")).toThrow();
+    expect(() => gateway.mintConnectTicket(first.id, "session")).toThrow("Port forward not found.");
 
     closeGate.resolve();
     await stopping;
@@ -211,7 +211,7 @@ describe("RemotePortForwardGateway forward lifetimes", () => {
     const lifetimeA = gateway.acquireForwardLifetime(forwardA.id)!;
     const lifetimeB = gateway.acquireForwardLifetime(forwardB.id)!;
 
-    gateway.dispose();
+    await gateway.dispose();
 
     expect(lifetimeA.signal.aborted).toBe(true);
     expect(lifetimeB.signal.aborted).toBe(true);
@@ -483,7 +483,7 @@ describe("forward-owned native keep-alive pool", () => {
       await vi.waitFor(() => expect(upstream.openConnectionCount()).toBe(1));
 
       if (action === "stop") await gateway.stopForward(forward.id);
-      else gateway.dispose();
+      else await gateway.dispose();
 
       // The completed request's upstream socket was parked idle in the
       // forward's pool — invisible to the per-operation stream teardown, so the

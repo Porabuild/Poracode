@@ -2,8 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { ScheduledTask, ScheduledTaskInput, ScheduledTaskRun } from "@/shared/contracts";
 import { closeDatabase, getSqlite, initDatabase } from "@/host/db/connection";
 import { nativeBindingEnv } from "@/host/db/runtimeItems.testFixtures";
-import { dbGetSchedule } from "@/host/db/schedules.testFixtures";
-import { dbUpsertSchedule } from "@/host/db/schedules.testFixtures";
+import { dbGetSchedule, dbUpsertSchedule } from "@/host/db/schedules.testFixtures";
 import { dbInsertScheduleRun } from "@/host/db/scheduleRuns.testFixtures";
 import { createDeviceScheduleService } from "./index";
 

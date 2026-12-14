@@ -1,4 +1,4 @@
-import { useNativeRemoteProfile } from "@/host/remote/nativeRemoteProfile.testFixtures";
+import { useNativeRemoteProfile as createNativeRemoteProfile } from "@/host/remote/nativeRemoteProfile.testFixtures";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -74,7 +74,7 @@ async function exchangeToken(info: RemoteAccessServerInfo): Promise<string> {
   return ((await response.json()) as { accessToken: string }).accessToken;
 }
 
-const profileDir = useNativeRemoteProfile();
+const profileDir = createNativeRemoteProfile();
 const fixtures: Array<{ root: string; controller: DesktopRemoteAccessController }> = [];
 const environmentRoots: string[] = [];
 

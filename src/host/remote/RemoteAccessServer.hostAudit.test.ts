@@ -46,13 +46,16 @@ vi.mock("@/host/db", () => {
   };
 });
 vi.mock("@/host/db/projectsThreads.testFixtures", () => ({
-  dbGetProjects: vi.fn(() => []),
-  dbGetProject: vi.fn(() => null),
-  dbGetState: vi.fn(() => null),
-  dbFindProjectByLocation: vi.fn(() => null),
+  dbGetProjects: vi.fn<() => unknown[]>(() => []),
+  dbGetProject: vi.fn<() => null>(() => null),
+  dbGetState: vi.fn<() => null>(() => null),
+  dbFindProjectByLocation: vi.fn<() => null>(() => null),
   dbGetThread: (...args: unknown[]) => dbGetThreadMock(...args),
-  dbGetThreads: vi.fn(() => []),
-  dbGetThreadsPage: vi.fn(() => ({ threads: [], nextCursor: null })),
+  dbGetThreads: vi.fn<() => unknown[]>(() => []),
+  dbGetThreadsPage: vi.fn<() => { threads: unknown[]; nextCursor: null }>(() => ({
+    threads: [],
+    nextCursor: null,
+  })),
 }));
 vi.mock("@/host/db/asyncWrites", async (importOriginal) => {
   const actual = await importOriginal<typeof import("@/host/db/asyncWrites")>();

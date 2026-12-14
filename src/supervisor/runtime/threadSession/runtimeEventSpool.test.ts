@@ -60,7 +60,10 @@ it("appends a bounded batch atomically and preserves FIFO metadata", () => {
 
 it("rejects over-budget batches before sending them to native storage", () => {
   const spool = new RuntimeEventSpool();
-  const request = vi.spyOn(spool as unknown as { request: (...args: unknown[]) => unknown }, "request");
+  const request = vi.spyOn(
+    spool as unknown as { request: (...args: unknown[]) => unknown },
+    "request",
+  );
   try {
     expect(() =>
       spool.appendBatch([{ threadId: "t", event: delta("oversize"), bytes: 16 * 1024 * 1024 + 1 }]),
@@ -143,7 +146,7 @@ it("leaves no named transcript after a process is killed with a large backlog", 
     await once(child, "exit");
     const deadline = Date.now() + 2_000;
     while (readdirSync(directory).length > 0 && Date.now() < deadline)
-      await new Promise((resolve) => setTimeout(resolve, 10));
+      await new Promise<void>((done) => setTimeout(done, 10));
     expect(readdirSync(directory)).toEqual([]);
   } finally {
     if (child.exitCode === null && child.signalCode === null) child.kill("SIGKILL");

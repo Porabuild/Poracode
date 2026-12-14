@@ -46,9 +46,7 @@ function environmentProxy(url: string): { proxyUrl?: string; noProxy?: string } 
     return {};
   }
   const keys =
-    protocol === "https:"
-      ? ["HTTPS_PROXY", "https_proxy"]
-      : ["HTTP_PROXY", "http_proxy"];
+    protocol === "https:" ? ["HTTPS_PROXY", "https_proxy"] : ["HTTP_PROXY", "http_proxy"];
   const proxyUrl = keys.map((key) => process.env[key]).find((value) => Boolean(value));
   const noProxy = process.env.NO_PROXY || process.env.no_proxy;
   return {
@@ -104,10 +102,9 @@ async function runWslForgeHttp(
   const arch = await resolveDistroArch(location.distro);
   const source = wslForgeHttpBinaryPath(resolveWslHelpersDir(), arch);
   if (!source) throw new Error("WSL forge HTTP helper is unavailable");
-  const deployed = await deployFilesToWslHome(
-    location.distro,
-    [{ src: source, relDest: "forge-http/poracode-forge-http" }],
-  );
+  const deployed = await deployFilesToWslHome(location.distro, [
+    { src: source, relDest: "forge-http/poracode-forge-http" },
+  ]);
   if (!deployed) throw new Error("WSL forge HTTP helper could not be staged");
   const binary = `${deployed.linuxBaseDir}/forge-http/poracode-forge-http`;
   if (!(await markDistroBinaryExecutable(location.distro, binary))) {

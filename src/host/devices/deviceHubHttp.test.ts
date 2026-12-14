@@ -30,7 +30,8 @@ async function loopbackServer(
 }
 
 it("uses only the authenticated loopback device hub and preserves config bytes/status", async () => {
-  const observed: Array<{ method: string; path: string; auth: string | undefined; body: string }> = [];
+  const observed: Array<{ method: string; path: string; auth: string | undefined; body: string }> =
+    [];
   const origin = await loopbackServer((request, response, body) => {
     observed.push({
       method: request.method ?? "",

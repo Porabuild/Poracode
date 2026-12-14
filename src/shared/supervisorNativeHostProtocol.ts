@@ -60,7 +60,9 @@ export type NativeSkillFile = z.infer<typeof nativeSkillFileSchema>;
 export const nativeWorkflowValidationResultSchema = z.strictObject({ valid: z.literal(true) });
 
 const boundedPath = z.string().min(1).max(32_768);
-export const nativePluginDigestSchema = z.strictObject({ digest: z.string().regex(/^[0-9a-f]{64}$/u) });
+export const nativePluginDigestSchema = z.strictObject({
+  digest: z.string().regex(/^[0-9a-f]{64}$/u),
+});
 export const nativePluginArtworkSchema = z.strictObject({
   bytesBase64: z.string().max(4 * Math.ceil((10 * 1024 * 1024) / 3)),
 });
@@ -112,7 +114,12 @@ const requestSchema = z.discriminatedUnion("operation", [
       z.strictObject({
         root: boundedPath,
         path: boundedPath,
-        maxBytes: z.number().int().min(1).max(10 * 1024 * 1024).optional(),
+        maxBytes: z
+          .number()
+          .int()
+          .min(1)
+          .max(10 * 1024 * 1024)
+          .optional(),
       }),
     ]),
   }),

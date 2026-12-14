@@ -1,4 +1,4 @@
-import {useNativeShellListeners} from "@/host/nativeShellListeners.testFixtures";
+import { useNativeShellListeners as createNativeShellListeners } from "@/host/nativeShellListeners.testFixtures";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { DeviceWorkspaceService } from "@/host/devices/DeviceWorkspaceService";
 import type { DeviceDriver } from "@/host/devices/NativeDeviceDriver";
@@ -11,7 +11,7 @@ import { deviceTools } from "./devices";
 import type { AppControlsToolContext } from "./types";
 import { normalizeSharedSettings } from "@/shared/settings";
 
-const listenerScope=useNativeShellListeners();
+const listenerScope = createNativeShellListeners();
 
 const stops: Array<() => Promise<void>> = [];
 afterEach(async () => {
@@ -64,7 +64,8 @@ describe("device tool plugin access and caller proof", () => {
     );
     const key = devices.supervisorExtraEnv()[DEVICE_WORKSPACE_AGENT_KEY_ENV]!;
     let settings = normalizeSharedSettings({});
-    const ingress = new StreamableHttpMcpIngress<AppControlsToolContext>({listenerScope,
+    const ingress = new StreamableHttpMcpIngress<AppControlsToolContext>({
+      listenerScope,
       bindHost: "127.0.0.1",
       serverInfo: { name: "device-test", version: "1" },
       instructions: "fixture",

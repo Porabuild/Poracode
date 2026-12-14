@@ -241,8 +241,8 @@ export class BackendHostCore {
   private fenceReleased: Promise<void> | undefined;
 
   private releaseFence() {
-    const join = this.dataFence?.release();
-    if (join) this.fenceReleased = join;
+    const releaseJoin = this.dataFence?.release();
+    if (releaseJoin) this.fenceReleased = releaseJoin;
     this.dataFence = null;
   }
   private executionCustody: ExecutionCustodyJournal | null = null;

@@ -405,11 +405,7 @@ class NativeWebSocketAdapter extends EventEmitter {
     }
   }
 
-  private writeControl(
-    opcode: number,
-    payload: Buffer,
-    callback?: (error?: Error) => void,
-  ): void {
+  private writeControl(opcode: number, payload: Buffer, callback?: (error?: Error) => void): void {
     if (payload.length > 125) throw new RangeError("WebSocket control payload exceeds 125 bytes.");
     this.writeRecord(opcode, payload, callback);
   }
@@ -475,8 +471,7 @@ function toBuffer(
 }
 
 function websocketFrameBytes(payloadBytes: number, control: boolean): number {
-  return payloadBytes +
-    (control || payloadBytes <= 125 ? 2 : payloadBytes <= 0xffff ? 4 : 10);
+  return payloadBytes + (control || payloadBytes <= 125 ? 2 : payloadBytes <= 0xffff ? 4 : 10);
 }
 
 function validCloseCode(code: number): boolean {

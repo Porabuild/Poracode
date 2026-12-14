@@ -15,19 +15,19 @@ import { HostCustomProviders } from "./hostCustomProviders";
 
 vi.mock("@/host/db/asyncWrites", async (importOriginal) => {
   const actual = await importOriginal<typeof import("@/host/db/asyncWrites")>();
-  const fixture = await import("@/backend/settings/settingsTestManagedHost");
+  const testFixture = await import("@/backend/settings/settingsTestManagedHost");
   return {
     ...actual,
     getAsyncDatabaseWrites: () =>
-      fixture.getSettingsTestAsyncDatabaseWrites(
+      testFixture.getSettingsTestAsyncDatabaseWrites(
         actual.getAsyncDatabaseWrites() as never,
       ) as ReturnType<typeof actual.getAsyncDatabaseWrites>,
   };
 });
 vi.mock("@/host/managedHost", async (importOriginal) => {
   const actual = await importOriginal<typeof import("@/host/managedHost")>();
-  const fixture = await import("@/backend/settings/settingsTestManagedHost");
-  return { ...actual, bindManagedHost: fixture.bindSettingsTestManagedHost };
+  const testFixture = await import("@/backend/settings/settingsTestManagedHost");
+  return { ...actual, bindManagedHost: testFixture.bindSettingsTestManagedHost };
 });
 
 const cleanup: Array<() => Promise<void>> = [];

@@ -319,13 +319,15 @@ export class NativeLoopbackPool {
     });
     await Promise.all(cancellations);
     await Promise.all(this.inFlightCancels);
-    this.closeOwnerFlight ??= (
-      this.openedNative
-        ? this.owner!.invoke("host.loopback.close", { id: this.id })
-            .then(() => undefined)
-            .catch(() => {})
-        : Promise.resolve()
-    ).finally(() => (this.owner ? releaseOwner(this.owner) : Promise.resolve()));
+    this.closeOwnerFlight ??= (async () => {
+      try {
+        if (this.openedNative) {
+          await this.owner!.invoke("host.loopback.close", { id: this.id }).catch(() => {});
+        }
+      } finally {
+        if (this.owner) await releaseOwner(this.owner);
+      }
+    })();
     await this.closeOwnerFlight;
     const directory = this.directory;
     const pipe = this.pipe;

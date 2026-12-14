@@ -171,8 +171,13 @@ describe.skipIf(!sqliteAvailable)("runRemoteCommand crash-aware receipts", () =>
         },
         { isRetainedPreparationFailure: async () => confirmed },
       );
-      if (confirmed) await expect(attempt).rejects.toBe(refusal);
-      else await expect(attempt).rejects.toMatchObject({ code: REMOTE_COMMAND_UNCERTAIN_CODE });
+      const [result] = await Promise.allSettled([attempt]);
+      expect(result).toMatchObject(
+        confirmed
+          ? { status: "rejected", reason: refusal }
+          : { status: "rejected", reason: { code: REMOTE_COMMAND_UNCERTAIN_CODE } },
+      );
+      expect(result?.status === "rejected" && (!confirmed || result.reason === refusal)).toBe(true);
       expect(receiptRow("cmd-1")?.state).toBe(confirmed ? "failed" : "uncertain");
     },
   );

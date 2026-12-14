@@ -1,16 +1,27 @@
 /** Offline parity and seeding only. */
 import { prWatchSchema, prWatchBlockedReasonSchema, type PrWatch } from "@/shared/contracts";
 import { getSqlite } from "./connection";
-import { fromRow, readReviewScope, type PrWatchRow, type PrWatchRuntimePatch } from "./watchProjection";
+import {
+  fromRow,
+  readReviewScope,
+  type PrWatchRow,
+  type PrWatchRuntimePatch,
+} from "./watchProjection";
 import { assertSelectionJsonReplaceable } from "./persistedSelectionData";
 import { msg } from "@/shared/messages";
 
 export function dbGetPrWatches(): PrWatch[] {
-  return (getSqlite().prepare("SELECT * FROM pr_watches ORDER BY project_id, pr_number").all() as PrWatchRow[]).map(fromRow);
+  return (
+    getSqlite()
+      .prepare("SELECT * FROM pr_watches ORDER BY project_id, pr_number")
+      .all() as PrWatchRow[]
+  ).map(fromRow);
 }
 
 export function dbGetPrWatch(projectId: string, prNumber: number): PrWatch | null {
-  const row = getSqlite().prepare("SELECT * FROM pr_watches WHERE project_id = ? AND pr_number = ?").get(projectId, prNumber) as PrWatchRow | undefined;
+  const row = getSqlite()
+    .prepare("SELECT * FROM pr_watches WHERE project_id = ? AND pr_number = ?")
+    .get(projectId, prNumber) as PrWatchRow | undefined;
   return row ? fromRow(row) : null;
 }
 

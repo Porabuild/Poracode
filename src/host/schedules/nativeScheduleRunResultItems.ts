@@ -13,9 +13,11 @@ export function nativeScheduleRunResultItems() {
   return async (threadId: string, cursor: number) => {
     if (!Number.isSafeInteger(cursor) || cursor < -1)
       throw new Error("Invalid scheduled run runtime cursor.");
-    const result = resultSchema.parse(await readThreadWithFence(threadId, () =>
-      request("read_schedule_run_result_items", { threadId, cursor }),
-    ));
+    const result = resultSchema.parse(
+      await readThreadWithFence(threadId, () =>
+        request("read_schedule_run_result_items", { threadId, cursor }),
+      ),
+    );
     if (new Set(result.changedFiles).size !== result.changedFiles.length)
       throw new Error("Native schedule run result contains duplicate changed files.");
     return result;

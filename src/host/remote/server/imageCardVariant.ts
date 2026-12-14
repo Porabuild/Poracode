@@ -182,7 +182,8 @@ async function indexVariantStore(installed: VariantStore): Promise<void> {
         !Number.isSafeInteger(entry.size) ||
         entry.size <= 0 ||
         entry.size > MAX_STORED_VARIANT_BYTES
-      ) continue;
+      )
+        continue;
       installed.files.set(entry.name, entry.size);
       installed.bytes += entry.size;
     }
@@ -296,7 +297,6 @@ async function persistStoredVariant(key: string, variant: ResolvedRefImage): Pro
   installed.writes = installed.writes.then(async () => {
     await installed.ready;
     if (store !== installed) return;
-    const fileName = variantStoreFileName(key);
     let writeId: string | null = null;
     let committed = false;
     try {

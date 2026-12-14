@@ -79,11 +79,11 @@ export async function dbForkThread(
     const copiedPaths = new Map<string, string>();
     let attachmentsRealRoot: string | undefined;
     for (const { itemId, index, block: entry } of attachments) {
-      const result = canonicalContentBlockSchema.safeParse(entry);
-      if (!result.success) {
+      const parsedBlock = canonicalContentBlockSchema.safeParse(entry);
+      if (!parsedBlock.success) {
         continue;
       }
-      const block = result.data;
+      const block = parsedBlock.data;
       if ((block.kind !== "image" && block.kind !== "file") || !block.path) {
         continue;
       }

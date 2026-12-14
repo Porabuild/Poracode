@@ -101,9 +101,10 @@ describe("parseMspInitializeResult", () => {
   });
 
   it("retains a valid optional compatibility epoch and marks malformed values unknown", () => {
-    expect(
-      parseMspInitializeResult({ schema: { version: 1, fingerprint: "fp" } }).schema,
-    ).toEqual({ version: 1, fingerprint: "fp" });
+    expect(parseMspInitializeResult({ schema: { version: 1, fingerprint: "fp" } }).schema).toEqual({
+      version: 1,
+      fingerprint: "fp",
+    });
     expect(
       parseMspInitializeResult({
         schema: { version: 1, fingerprint: "fp", compatibilityEpoch: 0 },

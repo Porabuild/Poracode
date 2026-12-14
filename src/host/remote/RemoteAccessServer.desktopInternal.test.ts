@@ -214,9 +214,9 @@ describe("RemoteAccessServer desktop-internal sessions (V5 plan 2.5)", () => {
     }
 
     await expect(rejectedStatus({ origin: "https://evil.example" })).resolves.toBe(403);
-    await expect(
-      rejectedStatus({ origin: info.httpBaseUrl, host: "evil.example" }),
-    ).resolves.toBe(403);
+    await expect(rejectedStatus({ origin: info.httpBaseUrl, host: "evil.example" })).resolves.toBe(
+      403,
+    );
 
     const accepted = new WebSocket(url, { headers: { origin: info.httpBaseUrl } });
     const next = createWsReader(accepted);

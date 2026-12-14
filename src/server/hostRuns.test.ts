@@ -67,12 +67,12 @@ import { saveUploadedAttachmentFile } from "@/host/attachments/attachmentStorage
 vi.mock("@/host/db/projectsThreads", async () => import("@/host/db/projectsThreads.testFixtures"));
 
 vi.mock("@/host/managedHost", async () => {
-  const fixture = await import("@/host/managedHost.testFixtures");
+  const hostFixture = await import("@/host/managedHost.testFixtures");
   return {
     bindManagedHost:
       (root: string) =>
       <T>(op: string, params: Record<string, unknown>) =>
-        fixture.executeNativeManagedHostTestOperation<T>(root, op, params),
+        hostFixture.executeNativeManagedHostTestOperation<T>(root, op, params),
   };
 });
 

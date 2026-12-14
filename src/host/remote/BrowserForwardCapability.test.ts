@@ -26,7 +26,7 @@ async function environment(withBrowserEntry: boolean) {
       availability: server.forwardOriginAvailability(),
     };
   } finally {
-    gateway.dispose();
+    await gateway.dispose();
     proxy?.dispose();
     await server.dispose();
   }

@@ -19,7 +19,7 @@ import { closeDatabase, getSqlite, initDatabase } from "@/host/db/connection";
 import { createClosedDatabaseTemplate } from "@/host/db/migratedDatabase.testFixtures";
 import { dbUpsertThread } from "@/host/db/threadWrites.testFixtures";
 import { dbUpsertProject } from "@/host/db/projectWrites.testFixtures";
-import {dbReadThreadRuntimeItems} from "@/host/db/runtimeReferenceReads.testFixtures";
+import { dbReadThreadRuntimeItems } from "@/host/db/runtimeReferenceReads.testFixtures";
 import { nativeBindingEnv, testThread } from "@/host/db/runtimeItems.testFixtures";
 import { AsyncDatabaseWrites } from "@/host/db/asyncWrites";
 import { tryResolveHostDbWriterBinary } from "@/host/db/rustWriter";

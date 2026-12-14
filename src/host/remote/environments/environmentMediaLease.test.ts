@@ -1,6 +1,6 @@
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { useNativeManagedHostFixture } from "@/host/managedHost.testFixtures";
+import { useNativeManagedHostFixture as createNativeManagedHostFixture } from "@/host/managedHost.testFixtures";
 import { readChildMediaLease } from "./environmentMediaLease";
 
 const state = vi.hoisted(() => ({ root: "" }));
@@ -18,7 +18,7 @@ vi.mock("@/host/db/asyncWrites", async (importOriginal) => {
   };
 });
 
-const managedHost = useNativeManagedHostFixture();
+const managedHost = createNativeManagedHostFixture();
 const cleanups: (() => Promise<void>)[] = [];
 afterEach(async () => {
   state.root = "";

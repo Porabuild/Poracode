@@ -87,6 +87,13 @@ vi.mock("@/host/db/preparedDatabaseWriteAdmission", async (importOriginal) => ({
 vi.mock("@/host/db/projectWrites.testFixtures", () => ({
   dbUpsertProject: mocks.dbUpsertProject,
 }));
+vi.mock("@/host/db/projectsThreads.testFixtures", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/host/db/projectsThreads.testFixtures")>()),
+  dbGetThreads: mocks.dbGetThreads,
+  dbGetProjects: mocks.dbGetProjects,
+  dbGetThread: mocks.dbGetThread,
+  dbGetProject: mocks.dbGetProject,
+}));
 vi.mock("@/host/db/connection", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/host/db/connection")>()),
   initDatabase: mocks.initDatabase,

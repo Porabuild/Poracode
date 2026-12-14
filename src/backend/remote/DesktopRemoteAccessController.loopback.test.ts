@@ -188,7 +188,7 @@ vi.mock("@/host/remote/identity", () => ({
 }));
 vi.mock("@/host/remote/server/auditLog", async (original) => ({
   ...(await original<typeof import("@/host/remote/server/auditLog")>()),
-  createRemoteAuditLog: () => ({ record: vi.fn(), rotate: vi.fn() }),
+  createRemoteAuditLog: () => ({ record: vi.fn<() => void>(), rotate: vi.fn<() => void>() }),
 }));
 vi.mock("@/host/remote/managedAuth", () => ({ ManagedRemoteAuth: { open: async () => ({}) } }));
 vi.mock("@/host/remote/managedRoutes", () => ({ bindRemoteManagedRoutes: async () => undefined }));
@@ -245,10 +245,10 @@ import {
   type DesktopRemoteAccessController,
 } from "./DesktopRemoteAccessController";
 import { ProjectWatchLeases } from "@/host/gitState";
-import { useNativeRemoteProfile } from "@/host/remote/nativeRemoteProfile.testFixtures";
+import { useNativeRemoteProfile as createNativeRemoteProfile } from "@/host/remote/nativeRemoteProfile.testFixtures";
 
 const fixtures: Array<{ controller: DesktopRemoteAccessController }> = [];
-const profileDir = useNativeRemoteProfile();
+const profileDir = createNativeRemoteProfile();
 
 beforeEach(() => {
   vi.stubEnv("PORACODE_REMOTE_ACCESS_HOST", undefined);

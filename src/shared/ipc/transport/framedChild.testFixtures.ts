@@ -1,14 +1,16 @@
 // In-memory EventEmitter process doubles used by the client state-machine suites.
-import {fork, type ChildProcess} from "node:child_process";
+import { fork, type ChildProcess } from "node:child_process";
 import { EventEmitter } from "node:events";
-import type { FramedIpcChannel,FramedIpcSendCallback } from "./framedIpcTransport";
+import type { FramedIpcChannel, FramedIpcSendCallback } from "./framedIpcTransport";
 
-export function launchFramedChild(entry:string,env:NodeJS.ProcessEnv){
-  return fork(entry,[],{env,stdio:["ignore","pipe","pipe","ipc"]});
+export function launchFramedChild(entry: string, env: NodeJS.ProcessEnv) {
+  return fork(entry, [], { env, stdio: ["ignore", "pipe", "pipe", "ipc"] });
 }
 export const childChannel = createNodeIpcTransport;
 export const parentChannel = createProcessIpcTransport;
-function asError(error:unknown) {return error instanceof Error ? error : new Error(String(error));}
+function asError(error: unknown) {
+  return error instanceof Error ? error : new Error(String(error));
+}
 type NodeIpcSerializable = string | object | number | boolean | bigint;
 
 /**

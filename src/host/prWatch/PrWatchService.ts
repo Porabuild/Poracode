@@ -32,11 +32,7 @@ import {
   type PrWatchExecutionSnapshot,
 } from "@/host/db/watchAdmission";
 import type { PrWatchRuntimePatch } from "@/host/db/watchProjection";
-import {
-  buildWatchPrompt,
-  type PrWatchSignalEvaluator,
-  type WatchSignals,
-} from "./prWatchSignals";
+import { buildWatchPrompt, type PrWatchSignalEvaluator, type WatchSignals } from "./prWatchSignals";
 
 const DEFAULT_POLL_INTERVAL_MS = 60_000;
 
@@ -534,7 +530,11 @@ export class PrWatchService {
       )
         throw new Error(msg("forge.watchChanged"));
       this.options.onPrObserved?.(current, pr, details);
-      const signalEvaluation = await this.options.signalEvaluator.evaluate(pr, details, reviewThreads);
+      const signalEvaluation = await this.options.signalEvaluator.evaluate(
+        pr,
+        details,
+        reviewThreads,
+      );
       if (this.disposed) return;
       assertCurrent();
       const { signals, autoMergeReady } = signalEvaluation;

@@ -1,5 +1,5 @@
-import { startNativeTestWriter } from "@/host/db/nativeWriter.testFixtures";
-import { closeAsyncDatabaseWrites } from "@/host/db/asyncWrites";
+import { startManagedTestWriter } from "@/host/db/nativeWriter.testFixtures";
+import { closeAsyncDatabaseWrites, getAsyncDatabaseWrites } from "@/host/db/asyncWrites";
 import { randomUUID } from "node:crypto";
 import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
@@ -57,10 +57,15 @@ import {
   type ClosedDatabaseTemplate,
 } from "@/host/db/migratedDatabase.testFixtures";
 import { nativeBindingEnv } from "@/host/db/runtimeItems.testFixtures";
-import { dbGetProject, dbGetProjects, dbGetThread } from "@/host/db/projectsThreads.testFixtures";
-import { dbGetThreadsPage } from "@/host/db/projectsThreads.testFixtures";
+import {
+  dbGetProject,
+  dbGetProjects,
+  dbGetThread,
+  dbGetThreadsPage,
+} from "@/host/db/projectsThreads.testFixtures";
 import { dbUpsertThread } from "@/host/db/threadWrites.testFixtures";
-import { dbUpdateProject, dbUpsertProject } from "@/host/db/projectWrites.testFixtures";
+import { dbUpdateProject } from "@/host/db/projectWrites";
+import { dbUpsertProject } from "@/host/db/projectWrites.testFixtures";
 import {
   PluginAccountService,
   pluginAccountCredentialKey,
@@ -68,19 +73,19 @@ import {
 
 vi.mock("@/host/db/asyncWrites", async (importOriginal) => {
   const actual = await importOriginal<typeof import("@/host/db/asyncWrites")>();
-  const fixture = await import("@/backend/settings/settingsTestManagedHost");
+  const testFixture = await import("@/backend/settings/settingsTestManagedHost");
   return {
     ...actual,
     getAsyncDatabaseWrites: () =>
-      fixture.getSettingsTestAsyncDatabaseWrites(
+      testFixture.getSettingsTestAsyncDatabaseWrites(
         actual.getAsyncDatabaseWrites() as never,
       ) as ReturnType<typeof actual.getAsyncDatabaseWrites>,
   };
 });
 vi.mock("@/host/managedHost", async (importOriginal) => {
   const actual = await importOriginal<typeof import("@/host/managedHost")>();
-  const fixture = await import("@/backend/settings/settingsTestManagedHost");
-  return { ...actual, bindManagedHost: fixture.bindSettingsTestManagedHost };
+  const testFixture = await import("@/backend/settings/settingsTestManagedHost");
+  return { ...actual, bindManagedHost: testFixture.bindSettingsTestManagedHost };
 });
 
 const cleanups: Array<() => Promise<void>> = [];
@@ -232,7 +237,7 @@ describe("CLI authenticated owner administration", () => {
     const f = await fixture();
     initMigratedDatabase(f.runtime.paths.dbPath);
     try {
-      await startNativeTestWriter(f.runtime.paths.dbPath);
+      await startManagedTestWriter(f.runtime.paths.dbPath);
       f.call.mockImplementation(
         async () =>
           ({
@@ -300,7 +305,7 @@ describe("CLI authenticated owner administration", () => {
       prompt: "Explain",
     };
     try {
-      await startNativeTestWriter(f.runtime.paths.dbPath);
+      await startManagedTestWriter(f.runtime.paths.dbPath);
       await expect(
         callHostControl(f.owner.lease.paths, "admin", {
           expectedGeneration: randomUUID(),
@@ -353,7 +358,7 @@ describe("CLI authenticated owner administration", () => {
     const f = await fixture(true, undefined, undefined, undefined, false);
     initMigratedDatabase(f.runtime.paths.dbPath);
     try {
-      await startNativeTestWriter(f.runtime.paths.dbPath);
+      await startManagedTestWriter(f.runtime.paths.dbPath);
       await expect(
         f.execute({
           action: "run-directory-files-prepare",
@@ -399,17 +404,27 @@ describe("CLI authenticated owner administration", () => {
             },
           }) as never,
       );
+      let pendingRelocation: Promise<unknown> | undefined;
       vi.spyOn(f.server, "publishCatalogChanged").mockImplementationOnce(() => {
         const registered = dbGetProjects().find(
           (project) => project.location.kind !== "wsl" && project.location.path === directory,
         )!;
-        dbUpdateProject({
+        const relocatedProject: typeof registered = {
           ...registered,
-          location: { kind: process.platform === "win32" ? "windows" : "posix", path: relocated },
+          location: {
+            kind: process.platform === "win32" ? ("windows" as const) : ("posix" as const),
+            path: relocated,
+          },
+        };
+        pendingRelocation = dbUpdateProject(relocatedProject, registered);
+        getAsyncDatabaseWrites()?.activity?.apply({
+          projects: dbGetProjects().map((project) =>
+            project.id === relocatedProject.id ? relocatedProject : project,
+          ),
         });
       });
       try {
-        await startNativeTestWriter(f.runtime.paths.dbPath);
+        await startManagedTestWriter(f.runtime.paths.dbPath);
         let failure: unknown;
         let preparation: ReturnType<typeof hostRunDirectoryPreparationSchema.parse> | undefined;
         try {
@@ -435,6 +450,7 @@ describe("CLI authenticated owner administration", () => {
         });
         expect(f.call).not.toHaveBeenCalled();
       } finally {
+        await pendingRelocation;
         await closeAsyncDatabaseWrites();
         closeDatabase();
       }
@@ -448,7 +464,7 @@ describe("CLI authenticated owner administration", () => {
     const command = { action: "run-directory-options" as const, directory, agentKind: "fixture" };
     const changed = vi.spyOn(f.server, "publishCatalogChanged");
     try {
-      await startNativeTestWriter(f.runtime.paths.dbPath);
+      await startManagedTestWriter(f.runtime.paths.dbPath);
       await expect(
         callHostControl(f.owner.lease.paths, "admin", {
           expectedGeneration: randomUUID(),
@@ -492,11 +508,15 @@ describe("CLI authenticated owner administration", () => {
         path: directory,
       });
       expect(choices.options.projectId).toBe(choices.project.id);
-      dbUpdateProject({
-        ...dbGetProject(choices.project.id)!,
-        name: "Keep directory settings",
-        scripts: { actions: [], setupScript: "never-run-fixture-script" },
-      });
+      const beforeUpdate = dbGetProject(choices.project.id)!;
+      await dbUpdateProject(
+        {
+          ...beforeUpdate,
+          name: "Keep directory settings",
+          scripts: { actions: [], setupScript: "never-run-fixture-script" },
+        },
+        beforeUpdate,
+      );
       const stored = dbGetProject(choices.project.id);
       const prepared = hostRunDirectoryPreparationSchema.parse(
         await f.execute({
@@ -512,7 +532,7 @@ describe("CLI authenticated owner administration", () => {
       expect(dbGetProject(choices.project.id)).toEqual(stored);
       expect(f.call.mock.calls.every(([name]) => name === "probeSelectedAgent")).toBe(true);
       await f.execute({ action: "run-cancel", runId: prepared.run.runId });
-      dbUpdateProject({ ...stored!, disabled: true });
+      await dbUpdateProject({ ...stored!, disabled: true }, stored!);
       f.call.mockClear();
       await expect(f.execute(command)).rejects.toThrow("disabled");
       expect(f.call).not.toHaveBeenCalled();
@@ -550,7 +570,7 @@ describe("CLI authenticated owner administration", () => {
     });
     initDatabase(f.runtime.paths.dbPath);
     try {
-      await startNativeTestWriter(f.runtime.paths.dbPath);
+      await startManagedTestWriter(f.runtime.paths.dbPath);
       await f.execute({
         action: "providers-configure",
         instanceId: "work",
@@ -643,7 +663,7 @@ describe("CLI authenticated owner administration", () => {
       });
       dbUpsertThread(saved, 0);
       const persisted = dbGetThread(saved.id);
-      await startNativeTestWriter(f.runtime.paths.dbPath);
+      await startManagedTestWriter(f.runtime.paths.dbPath);
       const command = {
         action: "run-resume-prepare" as const,
         threadId: saved.id,
@@ -695,7 +715,7 @@ describe("CLI authenticated owner administration", () => {
     });
     initMigratedDatabase(f.runtime.paths.dbPath);
     try {
-      await startNativeTestWriter(f.runtime.paths.dbPath);
+      await startManagedTestWriter(f.runtime.paths.dbPath);
       dbUpsertProject(
         {
           id: "project",
@@ -823,7 +843,7 @@ describe("CLI authenticated owner administration", () => {
     initMigratedDatabase(f.runtime.paths.dbPath);
     const changed = vi.spyOn(f.server, "publishCatalogChanged");
     try {
-      await startNativeTestWriter(f.runtime.paths.dbPath);
+      await startManagedTestWriter(f.runtime.paths.dbPath);
       const directory = join(f.runtime.paths.baseDir, "owned-project");
       mkdirSync(directory);
       const added = (await f.execute({ action: "projects-add", path: directory })) as {
@@ -832,11 +852,14 @@ describe("CLI authenticated owner administration", () => {
       };
       expect(added.created).toBe(true);
       const stored = dbGetProject(added.project.id)!;
-      dbUpdateProject({
-        ...stored,
-        scripts: { actions: [], setupScript: "synthetic-private-script" },
-        disabled: true,
-      });
+      await dbUpdateProject(
+        {
+          ...stored,
+          scripts: { actions: [], setupScript: "synthetic-private-script" },
+          disabled: true,
+        },
+        stored,
+      );
       const repeated = await f.execute({ action: "projects-add", path: directory });
       expect(repeated).toMatchObject({
         created: false,

@@ -1,6 +1,8 @@
 import { describe, expect, it, vi } from "vitest";
 
-const managedInvoke = vi.hoisted(() => vi.fn());
+const managedInvoke = vi.hoisted(() =>
+  vi.fn<(op: string, params: Record<string, unknown>) => Promise<unknown>>(),
+);
 vi.mock("@/host/db/asyncWrites", () => ({
   getAsyncDatabaseWrites: () => ({ managedRoot: "/profile" }),
 }));

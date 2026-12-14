@@ -1,11 +1,11 @@
 import { readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
-import { useNativeRemoteProfile } from "../nativeRemoteProfile.testFixtures";
+import { useNativeRemoteProfile as createNativeRemoteProfile } from "../nativeRemoteProfile.testFixtures";
 import { generateSelfSignedTlsMaterial } from "./tlsMaterial";
 import { loadManagedRemoteAccessTlsMaterial } from "./managedTlsMaterial";
 
-const baseDir = useNativeRemoteProfile();
+const baseDir = createNativeRemoteProfile();
 function tlsFiles(cert: string, key: string) {
   const certPath = join(baseDir(), "server.crt");
   const keyPath = join(baseDir(), "server.key");

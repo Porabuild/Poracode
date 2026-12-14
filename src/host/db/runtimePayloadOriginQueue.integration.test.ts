@@ -1,4 +1,7 @@
-vi.mock("@/shared/ipc/transport/framedChild",async()=>import("@/shared/ipc/transport/framedChild.testFixtures"));
+vi.mock(
+  "@/shared/ipc/transport/framedChild",
+  async () => import("@/shared/ipc/transport/framedChild.testFixtures"),
+);
 vi.mock(
   "@/host/supervisor/nativeSupervisor",
   async () => import("@/host/supervisor/nativeSupervisor.testFixtures"),

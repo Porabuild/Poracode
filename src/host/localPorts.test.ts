@@ -165,7 +165,9 @@ describe("local port inspection", () => {
   it("treats only an empty lsof no-match exit as an empty snapshot", async () => {
     Object.defineProperty(process, "platform", { value: "darwin" });
     run.mockImplementation(async (command) => {
-      if (command === "lsof") throw { code: 1, stdout: "", stderr: "" };
+      if (command === "lsof") {
+        throw Object.assign(new Error("lsof exited 1"), { code: 1, stdout: "", stderr: "" });
+      }
       return { stdout: "", stderr: "" };
     });
     await expect(listLocalPorts()).resolves.toEqual({ ports: [] });
@@ -173,7 +175,11 @@ describe("local port inspection", () => {
 
   it("preserves lsof failures that include diagnostics", async () => {
     Object.defineProperty(process, "platform", { value: "darwin" });
-    const failure = { code: 1, stdout: "partial", stderr: "permission denied" };
+    const failure = Object.assign(new Error("lsof failed"), {
+      code: 1,
+      stdout: "partial",
+      stderr: "permission denied",
+    });
     run.mockImplementation(async (command) => {
       if (command === "lsof") throw failure;
       return { stdout: "", stderr: "" };

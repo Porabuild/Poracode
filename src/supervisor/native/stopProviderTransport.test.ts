@@ -7,7 +7,7 @@ function makeChild() {
   const child = Object.assign(new EventEmitter(), {
     exitCode: null as number | null,
     signalCode: null as NodeJS.Signals | null,
-    kill: vi.fn((_signal?: NodeJS.Signals | number) => true),
+    kill: vi.fn<(_signal?: NodeJS.Signals | number) => boolean>(() => true),
   });
   return child as unknown as ProviderTransportProcess & typeof child;
 }
@@ -41,11 +41,14 @@ describe("stopProviderTransport", () => {
   it("rejects after both bounded deadlines without killing the helper process", async () => {
     vi.useFakeTimers();
     const child = makeChild();
-    const rejection = expect(stopProviderTransport(child)).rejects.toThrow(
-      "did not confirm exit after SIGKILL",
+    const settled = stopProviderTransport(child).then(
+      () => undefined,
+      (error: unknown) => error,
     );
     await vi.advanceTimersByTimeAsync(6_000);
-    await rejection;
+    await expect(settled).resolves.toMatchObject({
+      message: expect.stringContaining("did not confirm exit after SIGKILL"),
+    });
     expect(child.kill.mock.calls).toEqual([["SIGTERM"], ["SIGKILL"]]);
     expect(child.listenerCount("exit")).toBe(0);
     expect(child.listenerCount("close")).toBe(0);

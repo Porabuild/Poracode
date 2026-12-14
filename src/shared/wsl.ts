@@ -1,9 +1,6 @@
 import type { ProjectLocation } from "./contracts";
 
-const INTERNAL_WSL_DISTROS = new Set([
-  "docker-desktop",
-  "docker-desktop-data",
-]);
+const INTERNAL_WSL_DISTROS = new Set(["docker-desktop", "docker-desktop-data"]);
 
 /**
  * Docker Desktop registers internal WSL2 VMs (`docker-desktop`,

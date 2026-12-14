@@ -24,14 +24,8 @@ let processExitCleanupRegistered = false;
 
 export interface OpenCodeServerChildObserver {
   readonly exitCode: number | null;
-  once(
-    event: "exit",
-    listener: (code: number | null, signal: NodeJS.Signals | null) => void,
-  ): void;
-  off(
-    event: "exit",
-    listener: (code: number | null, signal: NodeJS.Signals | null) => void,
-  ): void;
+  once(event: "exit", listener: (code: number | null, signal: NodeJS.Signals | null) => void): void;
+  off(event: "exit", listener: (code: number | null, signal: NodeJS.Signals | null) => void): void;
 }
 
 export interface OpenCodeServerHandle {
@@ -102,8 +96,8 @@ export function spawnOpenCodeServer(commandSpec: CommandSpec): OpenCodeServerHan
 
   // The two readiness promises come off the same deferred; a caller that only
   // awaits one must not turn the other into an unhandled rejection.
-  const baseUrlPromise = readyPromise.then((ready) => ready.baseUrl);
-  const passwordPromise = readyPromise.then((ready) => ready.password);
+  const baseUrlPromise = readyPromise.then((info) => info.baseUrl);
+  const passwordPromise = readyPromise.then((info) => info.password);
   baseUrlPromise.catch(() => undefined);
   passwordPromise.catch(() => undefined);
 

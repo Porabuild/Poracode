@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { isInternalWslDistro, parseWslUncPath, toWslUncPath } from "./wsl";
+import { isInternalWslDistro } from "./wsl";
 
 describe("wsl helpers", () => {
   describe("isInternalWslDistro", () => {

@@ -505,8 +505,8 @@ export class SupervisorRuntime {
       hookDebugEnvelope(source, envelope);
       dispatchAgentEvent(envelope, change, {
         lookupSession: (input) => this.threadSessionManager.findSessionForCliHookPlugin(input),
-        applyCliHookPluginState: (session, change) =>
-          this.threadSessionManager.applyCliHookPluginState(session, change),
+        applyCliHookPluginState: (session, stateChange) =>
+          this.threadSessionManager.applyCliHookPluginState(session, stateChange),
         onRoutedEvent: (session, env) =>
           this.threadSessionManager.noteCliHookPluginActivity(session, env),
         onUnroutable: (env) => {
@@ -524,8 +524,9 @@ export class SupervisorRuntime {
         },
       });
     };
-    const dispatchEnvelope = (delivery: import("@/shared/contracts/agentEvent").AgentEventDelivery): void =>
-      runHookDispatch(delivery, "hook-ingress");
+    const dispatchEnvelope = (
+      delivery: import("@/shared/contracts/agentEvent").AgentEventDelivery,
+    ): void => runHookDispatch(delivery, "hook-ingress");
 
     this.nativeMcpSetupCoordinator = new NativeMcpSetupCoordinator(
       this.adapters,

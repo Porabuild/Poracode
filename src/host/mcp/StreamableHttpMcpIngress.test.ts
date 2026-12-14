@@ -1,15 +1,16 @@
-import {useNativeShellListeners} from "@/host/nativeShellListeners.testFixtures";
+import { useNativeShellListeners as createNativeShellListeners } from "@/host/nativeShellListeners.testFixtures";
 import { request } from "node:http";
 import { afterEach, describe, expect, it } from "vitest";
 import { StreamableHttpMcpIngress } from "./StreamableHttpMcpIngress";
 import { CrossHostThreadReadRelay } from "@/host/remote/server/crossHostThreadReadRelay";
 
-const listenerScope=useNativeShellListeners();
+const listenerScope = createNativeShellListeners();
 
 let ingress: { dispose(): Promise<void> } | null = null;
 
 function makeIngress(): StreamableHttpMcpIngress<{ ok: true }> {
-  return new StreamableHttpMcpIngress<{ ok: true }>({listenerScope,
+  return new StreamableHttpMcpIngress<{ ok: true }>({
+    listenerScope,
     // Match the computer-use consumer: loopback-only bind.
     bindHost: "127.0.0.1",
     serverInfo: { name: "test", version: "0.0.0" },
@@ -77,7 +78,8 @@ describe("StreamableHttpMcpIngress auth + host guards", () => {
       responder: "relay",
       ttlMs: 60_000,
     })!;
-    const server = new StreamableHttpMcpIngress({listenerScope,
+    const server = new StreamableHttpMcpIngress({
+      listenerScope,
       bindHost: "127.0.0.1",
       serverInfo: { name: "test", version: "0.0.0" },
       instructions: "test",
@@ -184,7 +186,8 @@ describe("StreamableHttpMcpIngress auth + host guards", () => {
 
   it("resolves pooled identity from _meta on tools/call and enforces per-thread gates", async () => {
     const calls: string[] = [];
-    const server = new StreamableHttpMcpIngress<{ threadId: string }>({listenerScope,
+    const server = new StreamableHttpMcpIngress<{ threadId: string }>({
+      listenerScope,
       bindHost: "127.0.0.1",
       serverId: "browser",
       resolvePooledIdentity: (meta, serverId) => {
@@ -260,7 +263,8 @@ describe("StreamableHttpMcpIngress auth + host guards", () => {
 
   it("uses only the host-resolved proof for pooled calls", async () => {
     const observed: Array<string | undefined> = [];
-    const server = new StreamableHttpMcpIngress<{ proof: string | undefined }>({listenerScope,
+    const server = new StreamableHttpMcpIngress<{ proof: string | undefined }>({
+      listenerScope,
       bindHost: "127.0.0.1",
       serverId: "app-controls",
       resolvePooledIdentity: (meta) =>

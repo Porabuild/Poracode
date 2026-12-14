@@ -1,7 +1,4 @@
-import {
-  fileChangePayloadSchema,
-  messageItemPayloadSchema,
-} from "@/shared/contracts";
+import { fileChangePayloadSchema, messageItemPayloadSchema } from "@/shared/contracts";
 import type { PersistedRuntimeItem } from "../db/runtimeItems";
 
 /** TypeScript oracle for the native schedule-run result projection. */
@@ -10,16 +7,21 @@ export function collectScheduleRunItems(items: readonly PersistedRuntimeItem[]):
   changedFiles: string[];
 } {
   const freshItems = items.filter((item) => item.parentItemId === undefined);
-  const summary = freshItems
-    .filter((item) => item.type === "assistant_message")
-    .map(readAssistantText)
-    .filter((text): text is string => text !== null)
-    .at(-1) ?? null;
-  const changedFiles = [...new Set(items.flatMap((item) => {
-    if (item.type !== "file_change") return [];
-    const parsed = fileChangePayloadSchema.safeParse(item.payload);
-    return parsed.success && parsed.data.status !== "error" ? [parsed.data.path] : [];
-  }))].slice(0, 100);
+  const summary =
+    freshItems
+      .filter((item) => item.type === "assistant_message")
+      .map(readAssistantText)
+      .filter((text): text is string => text !== null)
+      .at(-1) ?? null;
+  const changedFiles = [
+    ...new Set(
+      items.flatMap((item) => {
+        if (item.type !== "file_change") return [];
+        const parsed = fileChangePayloadSchema.safeParse(item.payload);
+        return parsed.success && parsed.data.status !== "error" ? [parsed.data.path] : [];
+      }),
+    ),
+  ].slice(0, 100);
   return { summary, changedFiles };
 }
 

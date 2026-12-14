@@ -4,7 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { ProjectLocation } from "@/shared/contracts";
 import { dbGetProjects, dbGetThreads } from "@/host/db/projectsThreads.testFixtures";
 import { ManagedListener } from "../managedListener";
-import { useNativeRemoteProfile } from "../nativeRemoteProfile.testFixtures";
+import { useNativeRemoteProfile as createNativeRemoteProfile } from "../nativeRemoteProfile.testFixtures";
 import { RemoteAccessServer as FixtureRemoteAccessServer } from "../RemoteAccessServer.testFixtures";
 import { RemoteAuthStore } from "../auth.testFixtures";
 import { RemoteDesktopClient } from "@/shared/remote/client";
@@ -36,15 +36,15 @@ vi.mock("@/host/db/projectsThreads.testFixtures", async () => import("@/host/db"
 const cleanup: CleanupRegistry = [];
 let root: string;
 let location: ProjectLocation;
-const nativeProfile = useNativeRemoteProfile();
+const nativeProfile = createNativeRemoteProfile();
 
-async function startChildHost(cleanup: CleanupRegistry): Promise<ChildHostHandle> {
+async function startChildHost(registrations: CleanupRegistry): Promise<ChildHostHandle> {
   const identity = { desktopId: "child-desktop", label: "Child" };
   const authStore = new RemoteAuthStore();
   const server = new FixtureRemoteAccessServer(
     baseOptions({ identity, authStore, listener: new ManagedListener(nativeProfile()), tls: null }),
   );
-  cleanup.push(async () => server.dispose());
+  registrations.push(async () => server.dispose());
   const info = await server.start();
   const accessToken = await exchangeToken(server);
   return {

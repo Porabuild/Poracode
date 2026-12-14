@@ -1,7 +1,10 @@
 import Database from "better-sqlite3";
 import type { RuntimeEvent, ThreadContextUsage } from "@/shared/contracts";
 import { readThreadContextUsageInSqlite } from "./runtimeUsageReads.testFixtures";
-export { readThreadContextUsageInSqlite, readThreadTokenUsageInSqlite } from "./runtimeUsageReads.testFixtures";
+export {
+  readThreadContextUsageInSqlite,
+  readThreadTokenUsageInSqlite,
+} from "./runtimeUsageReads.testFixtures";
 import { RUNTIME_REQUEST_ITEM_TYPE } from "@/shared/contracts";
 import { runtimeRequestItemId } from "./runtimeRequestItemId";
 import { recordUsageSpentFromRuntimeEvents } from "@/host/profile/usageLedger.testFixtures";

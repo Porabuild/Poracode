@@ -29,12 +29,12 @@ let nativeWslDistroReader: (() => Promise<unknown>) | undefined;
  */
 export function setWslCredentialProjectScope(
   predicate: (() => boolean) | undefined,
-  listWslDistros?: () => Promise<unknown>,
+  readWslDistros?: () => Promise<unknown>,
 ): () => void {
   hasActiveWslContext = predicate;
-  nativeWslDistroReader = listWslDistros;
+  nativeWslDistroReader = readWslDistros;
   return () => {
-    if (hasActiveWslContext === predicate && nativeWslDistroReader === listWslDistros) {
+    if (hasActiveWslContext === predicate && nativeWslDistroReader === readWslDistros) {
       hasActiveWslContext = undefined;
       nativeWslDistroReader = undefined;
     }

@@ -1,4 +1,4 @@
-import { dbGetProject } from "@/host/db/projectsThreads.testFixtures";
+import { dbGetProject, dbGetThread } from "@/host/db/projectsThreads.testFixtures";
 import { startNativeTestWriter } from "@/host/db/nativeWriter.testFixtures";
 import { closeAsyncDatabaseWrites } from "@/host/db/asyncWrites";
 import { mkdtempSync, rmSync } from "node:fs";
@@ -7,12 +7,7 @@ import { join } from "node:path";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { dbClaimCheckpointRevertOperation } from "@/host/db/checkpointRevert.testFixtures";
 import { initDatabase } from "@/host/db/connection";
-import {
-  closeDatabase,
-  dbBeginWorktreeObservation,
-  dbReconcileProjectWorktrees,
-} from "@/host/db";
-import { dbGetThread } from "@/host/db/projectsThreads.testFixtures";
+import { closeDatabase, dbBeginWorktreeObservation, dbReconcileProjectWorktrees } from "@/host/db";
 import { dbUpsertThread } from "@/host/db/threadWrites.testFixtures";
 import { dbUpsertProject } from "@/host/db/projectWrites.testFixtures";
 import {

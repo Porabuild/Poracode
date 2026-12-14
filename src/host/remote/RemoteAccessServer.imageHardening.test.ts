@@ -1,7 +1,7 @@
 import { writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { useNativeManagedHostFixture } from "@/host/managedHost.testFixtures";
+import { useNativeManagedHostFixture as createNativeManagedHostFixture } from "@/host/managedHost.testFixtures";
 import {
   RemoteAccessServer,
   type RemoteAccessServerOptions,
@@ -51,7 +51,7 @@ vi.mock("@/host/db/asyncWrites", async (importOriginal) => {
 });
 
 const servers: RemoteAccessServer[] = [];
-const managedHost = useNativeManagedHostFixture();
+const managedHost = createNativeManagedHostFixture();
 
 function managedImagePath(name: string): string {
   const { root } = managedHost();

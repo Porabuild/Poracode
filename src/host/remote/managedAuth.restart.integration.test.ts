@@ -9,10 +9,7 @@ import {
   getAsyncDatabaseWrites,
   startManagedDatabase,
 } from "@/host/db/asyncWrites";
-import {
-  computeDatabaseRegistryDigest,
-  LATEST_SCHEMA_VERSION,
-} from "@/host/db/databaseRegistry";
+import { computeDatabaseRegistryDigest, LATEST_SCHEMA_VERSION } from "@/host/db/databaseRegistry";
 import { ManagedRemoteAuth } from "./managedAuth";
 
 let fixtureDir: string | undefined;
@@ -109,18 +106,26 @@ it("persists auth across owner restart and fences prior generations", async () =
   const rotatedOnce = await restartedAuth.refreshAccessToken({ refreshToken: oldRefresh });
   if (!rotatedOnce.refreshToken) throw new Error("Expected first successor refresh token.");
   await restartedAuth.refreshAccessToken({ refreshToken: rotatedOnce.refreshToken });
-  await expect(restartedAuth.refreshAccessToken({ refreshToken: oldRefresh })).rejects.toMatchObject({
+  await expect(
+    restartedAuth.refreshAccessToken({ refreshToken: oldRefresh }),
+  ).rejects.toMatchObject({
     code: "refresh_token_reused",
     sessionId: limitedSession.sessionId,
   });
-  expect(() => restartedAuth.authenticateBearerToken(limited.accessToken)).toThrow();
+  expect(() => restartedAuth.authenticateBearerToken(limited.accessToken)).toThrow(
+    "Invalid access token.",
+  );
 
   const revokeGrant = await restartedAuth.startupInvitation();
   const revokeSession = await restartedAuth.exchangePairingCredential({
     credential: revokeGrant.credential,
   });
-  const revokeSessionId = restartedAuth.authenticateBearerToken(revokeSession.accessToken).sessionId;
+  const revokeSessionId = restartedAuth.authenticateBearerToken(
+    revokeSession.accessToken,
+  ).sessionId;
   await expect(restartedAuth.revokeAccessSession(revokeSessionId)).resolves.toBe(true);
-  expect(() => restartedAuth.authenticateBearerToken(revokeSession.accessToken)).toThrow();
+  expect(() => restartedAuth.authenticateBearerToken(revokeSession.accessToken)).toThrow(
+    "Invalid access token.",
+  );
   expect(restartedAuth.listAccessSessions()).toEqual([]);
 });

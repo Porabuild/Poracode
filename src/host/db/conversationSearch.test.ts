@@ -16,11 +16,19 @@ import {
 import { dbDeleteThread, dbUpsertThread } from "./threadWrites.testFixtures";
 import { dbUpsertProject } from "./projectWrites.testFixtures";
 import { dbTruncateThreadRuntimeAfter } from "@/host/db/runtimeTruncation.testFixtures";
-import {dbApplyThreadRuntimeEvents,dbFlushThreadRuntimeWrites,dbReplaceThreadRuntimeItems,type PersistedRuntimeItem} from "./runtimeItems";
-import {dbGetThreadRuntimeItemCommitted} from "./runtimeReferenceReads.testFixtures";
+import {
+  dbApplyThreadRuntimeEvents,
+  dbFlushThreadRuntimeWrites,
+  dbReplaceThreadRuntimeItems,
+  type PersistedRuntimeItem,
+} from "./runtimeItems";
+import { dbGetThreadRuntimeItemCommitted } from "./runtimeReferenceReads.testFixtures";
 import { dbSearchConversations } from "./conversationSearch";
 import { conversationSearchExpression } from "./conversationSearchReads";
-import { readConversationSearchBatch, SEARCH_INDEX_BATCH_ITEMS } from "./conversationSearchReads.testFixtures";
+import {
+  readConversationSearchBatch,
+  SEARCH_INDEX_BATCH_ITEMS,
+} from "./conversationSearchReads.testFixtures";
 import { nativeBindingEnv, sqliteAvailable, testThread } from "./runtimeItems.testFixtures";
 import {
   assertRequiredDatabaseSchema,

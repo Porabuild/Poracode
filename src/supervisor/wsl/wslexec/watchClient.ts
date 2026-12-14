@@ -574,9 +574,7 @@ export class WslWatchClient {
 
   private async terminateChild(child: ChildProcess): Promise<void> {
     if (child.exitCode !== null || child.signalCode !== null) {
-      if (
-        await this.waitForChildClose(child, this.options.disposeTimeoutMs ?? DISPOSE_TIMEOUT_MS)
-      )
+      if (await this.waitForChildClose(child, this.options.disposeTimeoutMs ?? DISPOSE_TIMEOUT_MS))
         return;
       throw new Error("WSL watch helper did not close after process exit.");
     }

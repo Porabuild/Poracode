@@ -123,16 +123,13 @@ return {ready,async close(){clearTimeout(timer);clearInterval(keepAlive);await r
   return { root, child, log: () => log };
 }
 
-await test(
-  "prepares the forge WSL helper through optional dev staging on Windows",
-  async () => {
-    const launcher = await readFile(resolve("scripts/dev-launch.mjs"), "utf8");
-    assert.match(
-      launcher,
-      /if \(process\.platform === "win32"\) \{[\s\S]*?prepare-forge-http\.mjs", \["--build-in-wsl"\]\)/u,
-    );
-  },
-);
+await test("prepares the forge WSL helper through optional dev staging on Windows", async () => {
+  const launcher = await readFile(resolve("scripts/dev-launch.mjs"), "utf8");
+  assert.match(
+    launcher,
+    /if \(process\.platform === "win32"\) \{[\s\S]*?prepare-forge-http\.mjs", \["--build-in-wsl"\]\)/u,
+  );
+});
 
 await test(
   "keeps exclusive output ownership until Electron finishes its graceful shutdown",

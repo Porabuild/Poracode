@@ -4,6 +4,15 @@ import { randomUUID } from "node:crypto";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+
+vi.mock("@/host/db", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/host/db")>();
+  const fixtures = await import("@/host/db/projectsThreads.testFixtures");
+  return {
+    ...actual,
+    dbGetThread: fixtures.dbGetThread,
+  };
+});
 import type { Thread } from "@/shared/contracts";
 import { closeDatabase, getSqlite, initDatabase } from "@/host/db/connection";
 import {

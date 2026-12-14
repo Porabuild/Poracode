@@ -25,7 +25,7 @@ describe("native WSL bridge launch", () => {
   it("stages the static wslexec binary and starts bridge-v1 with forwarded env and EOF stdin", async () => {
     const resources = helpersDir();
     const child = new EventEmitter() as unknown as ChildProcess;
-    const spawn = vi.fn((options: WslLineChildOpts) => {
+    const spawn = vi.fn<(options: WslLineChildOpts) => ChildProcess>((options) => {
       expect(options.distro).toBe("Ubuntu");
       expect(options.argv).toEqual([
         "/home/u/.poracode/wslexec/poracode-wslexec",
@@ -42,7 +42,12 @@ describe("native WSL bridge launch", () => {
       options.onLine("boot-line");
       return child;
     });
-    const deploy = vi.fn(async (_distro: string, files: { src: string; relDest: string }[]) => {
+    const deploy = vi.fn<
+      (
+        distro: string,
+        files: { src: string; relDest: string }[],
+      ) => Promise<{ linuxBaseDir: string }>
+    >(async (_distro, files) => {
       expect(files).toEqual([
         {
           src: join(resources, "wslexec", "linux-arm64", "poracode-wslexec"),
@@ -51,7 +56,7 @@ describe("native WSL bridge launch", () => {
       ]);
       return { linuxBaseDir: "/home/u/.poracode" };
     });
-    const onLine = vi.fn();
+    const onLine = vi.fn<(line: string) => void>();
     const result = await launchNativeBridge("Ubuntu", {
       secret: "fixture-secret",
       protocolVersion: 7,
@@ -72,7 +77,7 @@ describe("native WSL bridge launch", () => {
 
   it("declines startup when architecture, staged binary, or deployment is unavailable", async () => {
     const resources = helpersDir();
-    const spawn = vi.fn(() => {
+    const spawn = vi.fn<(options: WslLineChildOpts) => ChildProcess>(() => {
       throw new Error("must not spawn");
     });
     const base = {

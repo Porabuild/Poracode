@@ -15,8 +15,11 @@ import { closeDatabase, getSqlite, initDatabase } from "@/host/db/connection";
 import { dbGetThread } from "@/host/db/projectsThreads.testFixtures";
 import { dbUpsertThread } from "@/host/db/threadWrites.testFixtures";
 import { dbUpsertProject } from "@/host/db/projectWrites.testFixtures";
-import {dbApplyThreadRuntimeEvents,dbHasPendingThreadRuntimeWrites} from "@/host/db/runtimeItems";
-import {dbReadThreadRuntimeItems} from "@/host/db/runtimeReferenceReads.testFixtures";
+import {
+  dbApplyThreadRuntimeEvents,
+  dbHasPendingThreadRuntimeWrites,
+} from "@/host/db/runtimeItems";
+import { dbReadThreadRuntimeItems } from "@/host/db/runtimeReferenceReads.testFixtures";
 import { reclaimOrphanInlineImageBlobs } from "@/host/db/runtimeInlineImages";
 import { applyThreadRuntimeEventsNow } from "@/host/db/runtimeItemsWriter.testFixtures";
 import {

@@ -103,22 +103,30 @@ describe("native plugin package digest", () => {
       );
       expect(legacyDigest(root)).toBe(original);
       expect(await nativeDigest(root)).toBe(original);
-
-      if (process.platform !== "win32") {
-        await chmod(script, 0o755);
-        const executable = legacyDigest(root);
-        expect(executable).not.toBe(original);
-        expect(await nativeDigest(root)).toBe(executable);
-
-        await chmod(script, 0o640);
-        const nonExecutable = legacyDigest(root);
-        expect(nonExecutable).not.toBe(executable);
-        expect(await nativeDigest(root)).toBe(nonExecutable);
-      }
-
       expect((await readFile(join(nested, ".bin"))).equals(Buffer.from([0, 255, 128, 10]))).toBe(
         true,
       );
+    },
+  );
+
+  it.skipIf(!hostdBinary || process.platform === "win32")(
+    "reflects executable-bit changes on POSIX",
+    async () => {
+      const root = await packageRoot();
+      const script = join(root, "tools", "run-tool");
+      await mkdir(join(root, "tools"), { recursive: true });
+      await writeFile(script, "#!/bin/sh\nprintf 'synthetic fixture'\n");
+
+      const original = legacyDigest(root);
+      await chmod(script, 0o755);
+      const executable = legacyDigest(root);
+      expect(executable).not.toBe(original);
+      expect(await nativeDigest(root)).toBe(executable);
+
+      await chmod(script, 0o640);
+      const nonExecutable = legacyDigest(root);
+      expect(nonExecutable).not.toBe(executable);
+      expect(await nativeDigest(root)).toBe(nonExecutable);
     },
   );
 

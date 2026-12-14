@@ -113,7 +113,9 @@ export async function writeLocalImageFile(
     opened.size > MAX_LOCAL_IMAGE_BYTES
   ) {
     if (isRecord(opened) && typeof opened.readId === "string") {
-      await owner.request("host.localImage.close", { readId: opened.readId }).catch(() => undefined);
+      await owner
+        .request("host.localImage.close", { readId: opened.readId })
+        .catch(() => undefined);
     }
     throw new RemoteHttpError("image_read_failed", "The image file could not be read.", 500);
   }
