@@ -266,3 +266,41 @@ describe("composer draft checkpoints", () => {
     });
   });
 });
+
+describe("renderer test teardown cleanup", () => {
+  const registryKey = Symbol.for("poracode.test.composerDraftStorageCleanup");
+
+  afterEach(() => {
+    localStorage.clear();
+  });
+
+  it("cancels pending writes and disposes undisposed draft stores across vi.resetModules()", async () => {
+    localStorage.clear();
+    vi.resetModules();
+    const reloaded = await import("./composerDraftStorage");
+    const store = reloaded.composerDraftStorage();
+    expect(store).toBeDefined();
+    store!.save("thread", "teardown-reset-modules", {
+      segments: [{ kind: "text", content: "unflushed before teardown" }],
+      attachments: [],
+    });
+    const registry = (globalThis as Record<PropertyKey, unknown>)[registryKey] as
+      | Set<() => Promise<void>>
+      | undefined;
+    expect(registry?.size).toBe(1);
+    const [cleanup] = [...(registry ?? [])];
+    expect(cleanup).toBeDefined();
+
+    // Even if a test's own afterEach already cleared localStorage, teardown
+    // must not throw a cross-window conflict or leak the unflushed draft.
+    localStorage.clear();
+    await cleanup!();
+    expect(registry?.size).toBe(0);
+    const fresh = createComposerDraftStorage(localStorage, window);
+    try {
+      expect(fresh.load("thread")["teardown-reset-modules"]).toBeUndefined();
+    } finally {
+      fresh.dispose();
+    }
+  });
+});

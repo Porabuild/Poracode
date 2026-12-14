@@ -3,7 +3,7 @@
   "contract": "poracode.remote",
   "protocolVersion": 17,
   "bindingFormatVersion": 2,
-  "manifestHash": "sha256:4c441babc8438fe97065392f95fcd89ee07ed41b3987fb9dd9fd9079a9c603bd",
+  "manifestHash": "sha256:0c38ec057970e674da735821261b1a191d2a9e03b4ba90d78788115054bead0f",
   "keyCount": 392,
   "counts": {
     "route": 136,

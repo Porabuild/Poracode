@@ -5,10 +5,6 @@ import kotlinx.serialization.*
 import kotlinx.serialization.descriptors.*
 import kotlinx.serialization.encoding.*
 import kotlinx.serialization.json.*
-internal val schema_b1ddb87a9b03649a: RemoteSchema by lazy {
-    RemoteSchema(unionKind = "anyOf", options = listOf(schema_3cdb2ff0de916278, schema_b7c373d0981a5441), unknownPolicy = RemoteUnknownFieldPolicy.STRIP)
-}
-
 internal val schema_b202a6626ea9d1ee: RemoteSchema by lazy {
     RemoteSchema(type = "string", maxLength = 600, unknownPolicy = RemoteUnknownFieldPolicy.STRIP)
 }
@@ -199,6 +195,10 @@ internal val schema_b9dfb5a053707da9: RemoteSchema by lazy {
 
 internal val schema_ba2bde06c4c1c0ad: RemoteSchema by lazy {
     RemoteSchema(type = "array", items = schema_263fd4191f415e73, unknownPolicy = RemoteUnknownFieldPolicy.STRIP)
+}
+
+internal val schema_ba4eb6ba2e59e340: RemoteSchema by lazy {
+    RemoteSchema(type = "object", required = setOf("details"), properties = mapOf("details" to schema_fb0686e874c29254, "isInMergeQueue" to schema_feeb8bb50144d96d, "isMergeQueueEnabled" to schema_feeb8bb50144d96d, "pr" to schema_ea7fc856bb9aa12e), additionalAllowed = true, unknownPolicy = RemoteUnknownFieldPolicy.STRIP)
 }
 
 internal val schema_ba7dfbe6c754d186: RemoteSchema by lazy {

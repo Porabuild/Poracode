@@ -3,7 +3,7 @@ import { readFileSync } from "node:fs";
 import { test } from "node:test";
 import { parse } from "yaml";
 import { pullRequestScope } from "./ci-change-scope.mjs";
-import { matchingPrRun, previousPrRun } from "./ci-pr-evidence.mjs";
+import { matchingPrRun, previousPrRun, requiresMergeQueue } from "./ci-pr-evidence.mjs";
 
 const repository = "owner/repo";
 const repo = { full_name: repository };
@@ -119,6 +119,132 @@ void test("an unavailable GitHub API falls back to a fresh native run", async (t
   t.mock.method(globalThis, "fetch", async () => new Response("", { status: 403 }));
   t.mock.method(console, "warn", () => {});
   assert.equal(await previousPrRun(context, "fixture"), null);
+  assert.equal(await requiresMergeQueue(repository, "fixture"), false);
+});
+
+void test("only the active all-green queue with both required Actions gates can defer checks", async (t) => {
+  const queue = { type: "merge_queue", parameters: { grouping_strategy: "ALLGREEN" } };
+  const checks = ["Native required gate", "Test"].map((name) => ({
+    context: name,
+    integration_id: 15368,
+  }));
+  const statuses = {
+    type: "required_status_checks",
+    parameters: { required_status_checks: checks },
+  };
+  const rules = [statuses];
+  t.mock.method(globalThis, "fetch", async (url) => {
+    assert.equal(url, "https://api.github.com/repos/owner/repo/rules/branches/master");
+    return Response.json(rules);
+  });
+  assert.equal(await requiresMergeQueue(repository, "fixture"), false);
+  rules.push(queue);
+  assert.equal(await requiresMergeQueue(repository, "fixture"), true);
+  queue.parameters.grouping_strategy = "HEADGREEN";
+  assert.equal(await requiresMergeQueue(repository, "fixture"), false);
+  queue.parameters.grouping_strategy = "ALLGREEN";
+  checks[0].integration_id = 1;
+  assert.equal(await requiresMergeQueue(repository, "fixture"), false);
+  checks.shift();
+  assert.equal(await requiresMergeQueue(repository, "fixture"), false);
+});
+
+void test("a successful PR preflight requires exact, successful merge-group evidence for reuse", async () => {
+  const f = fixture();
+  f.step.name = "Require native build evidence preflight #1611";
+  const group = {
+    ...f.run,
+    event: "merge_group",
+    id: 43,
+    head_sha: "e".repeat(40),
+    head_branch: "gh-readonly-queue/master/pr-1611-abcdef",
+  };
+  const step = { ...success, name: `Require native build evidence queue ${before} ${tree}` };
+  const gate = { ...f.gate, head_sha: group.head_sha, steps: [step] };
+  const groups = [];
+  const request = (path) => {
+    if (path === "actions/workflows/native-ci.yml/runs?event=merge_group&per_page=100")
+      return { workflow_runs: groups };
+    if (path === "actions/runs/43/attempts/2/jobs?per_page=100")
+      return { total_count: 1, jobs: [gate] };
+    return f.request(path);
+  };
+  assert.equal(await matchingPrRun(context, request), null);
+  groups.push(group);
+  assert.equal(await matchingPrRun(context, request), 43);
+  for (const change of [
+    { event: "pull_request" },
+    { head_branch: "gh-readonly-queue/master/pr-16110-abc" },
+    { head_repository: null },
+    { run_number: null },
+    { path: ".github/workflows/ci.yml" },
+    { head_sha: head },
+    { conclusion: "failure" },
+    { status: "in_progress" },
+  ]) {
+    groups[0] = { ...group, ...change };
+    assert.equal(await matchingPrRun(context, request), null);
+  }
+  groups[0] = group;
+  groups.push({ ...group, run_number: group.run_number + 1, status: "in_progress" });
+  assert.equal(await matchingPrRun(context, request), null);
+  groups.pop();
+  assert.equal(await matchingPrRun({ ...context, before: head }, request), null);
+  assert.equal(await matchingPrRun({ ...context, tree: head }, request), null);
+  step.conclusion = "skipped";
+  assert.equal(await matchingPrRun(context, request), null);
+});
+
+void test("queued PRs scope fast feedback while integration checks cover the combined tree", () => {
+  for (const path of ["src/renderer/App.tsx", "src/host/prWatch/PrWatchService.ts"]) {
+    assert.partialDeepStrictEqual(pullRequestScope([path], true), {
+      core: true,
+      testProjects: path.startsWith("src/renderer/") ? "renderer" : "node",
+      tui: false,
+      testPerf: false,
+      nativeServerInstall: false,
+    });
+    assert.partialDeepStrictEqual(pullRequestScope([path]), {
+      core: true,
+      testProjects: "all",
+      tui: true,
+      testPerf: true,
+    });
+  }
+  assert.partialDeepStrictEqual(pullRequestScope(["website/src/page.tsx"], true), {
+    core: false,
+    website: true,
+    tui: false,
+  });
+  assert.partialDeepStrictEqual(pullRequestScope(["tui/src/app.tsx"], true), {
+    core: false,
+    website: false,
+    tui: true,
+  });
+  assert.partialDeepStrictEqual(pullRequestScope(["android/app/src/Main.kt"], true), {
+    core: false,
+    nativeAndroid: true,
+    nativeIos: false,
+  });
+  assert.partialDeepStrictEqual(pullRequestScope(["ios/App/App.swift"]), {
+    core: true,
+    nativeIos: true,
+    testPerf: true,
+  });
+  assert.equal(
+    pullRequestScope(["src/host/app.ts", "src/renderer/App.tsx"], true).testProjects,
+    "all",
+  );
+  assert.equal(pullRequestScope(["src/shared/settings.ts"], true).testProjects, "all");
+  assert.equal(pullRequestScope(["unknown/path"], true).preflight, false);
+  assert.equal(
+    pullRequestScope(["src/host/attachments/attachmentUploadSessions.test.ts"]).nativeServerInstall,
+    false,
+  );
+  assert.equal(
+    pullRequestScope(["src/server/serverUpgrade.integration.test.ts"]).nativeServerInstall,
+    true,
+  );
 });
 
 void test("packaging PRs exercise the release recipe without starting unrelated simulators", () => {

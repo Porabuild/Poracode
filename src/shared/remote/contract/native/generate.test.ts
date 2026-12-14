@@ -229,7 +229,8 @@ describe("remote v3 native binding generator", () => {
         // and Protocol 17 terminal generation boundaries combine in the merged contract.
         // Optional `maxParallelChunks` on `chunkedAttachmentUpload` moves only the source hash.
         // Optional `iconDataUrl` on `Project` (host-cached project icon) moves only the source hash.
-        sourceHash: "sha256:5a8ca404e3277d5221e67421bc24d8fab79120627c95982a2267bdfbe31aae9e",
+        // Optional PR queue metadata changes the source hash without adding roots or shards.
+        sourceHash: "sha256:053059ded7f299c4e671829810728efe742cdf30177a0b43c064bf6e5f908629",
         manifestHash: "sha256:fbc286337b0b7323ac572b5867698bd68f8e2d318e4bc82a596c0bdad38c0ecd",
         counts: {
           routes: 136,

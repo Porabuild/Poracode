@@ -193,6 +193,40 @@ beforeEach(() => {
 
 describe("GitHubReview metadata", () => {
   it.each([
+    [true, true, "main", prView.headRefOid, true],
+    [true, false, "main", prView.headRefOid, true],
+    [false, false, "main", prView.headRefOid, true],
+    [true, true, "other", prView.headRefOid, false],
+    [true, true, "main", "b".repeat(40), false],
+    [true, undefined, "main", prView.headRefOid, false],
+  ] as const)(
+    "checks merge queue membership against the exact base and head (%s, %s, %s, %s)",
+    async (enabled, queued, base, head, expected) => {
+      const pullRequest = {
+        ...metadata.data.repository.pullRequest,
+        isMergeQueueEnabled: enabled,
+        isInMergeQueue: queued,
+        baseRefName: base,
+        headRefOid: head,
+      };
+      const { adapter, calls } = setup((args) =>
+        args[0] === "pr"
+          ? { ...prView, state: "OPEN" }
+          : args[1] === "graphql"
+            ? { data: { repository: { pullRequest } } }
+            : "viewer\n",
+      );
+      const result = ghGetPrDetailsResultSchema.parse(await adapter.details(7));
+      expect(result.isMergeQueueEnabled).toBe(expected ? enabled : undefined);
+      expect(result.isInMergeQueue).toBe(expected ? queued : undefined);
+      expect(calls.filter(({ args }) => args[1] === "graphql")).toHaveLength(1);
+      expect(PR_METADATA_QUERY).toContain(
+        "baseRefName headRefOid isMergeQueueEnabled isInMergeQueue",
+      );
+    },
+  );
+
+  it.each([
     ["open", ["--state", "open", "--limit", "1000"]],
     ["closed", ["--state", "closed", "--search", "is:unmerged", "--limit", "100"]],
     ["merged", ["--state", "merged", "--limit", "100"]],

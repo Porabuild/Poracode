@@ -1,12 +1,14 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
-import { dirname, join } from "node:path";
+import { dirname, join, relative, resolve } from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 import { parse } from "yaml";
+import { workflowBash } from "./local-ci-runner.mjs";
 
 const classifier = fileURLToPath(new URL("./ci-change-scope.mjs", import.meta.url));
+const bash = workflowBash();
 
 function loadWorkflow(file) {
   return parse(readFileSync(new URL(`../.github/workflows/${file}.yml`, import.meta.url), "utf8"));
@@ -71,6 +73,7 @@ void test("CI classifies the entire pushed range, and reserves iOS UI testing fo
     after = renderer,
     qualification = "",
     workflow = "",
+    queue = false,
   ) => {
     writeFileSync(output, "");
     execFileSync(process.execPath, [workflow ? join(root, "classifier.mjs") : classifier], {
@@ -84,6 +87,7 @@ void test("CI classifies the entire pushed range, and reserves iOS UI testing fo
         GITHUB_STEP_SUMMARY: join(root, "summary"),
         GITHUB_SHA: after,
         GITHUB_TOKEN: workflow ? "fixture" : "",
+        GITHUB_REPOSITORY: queue ? "owner/repo" : "",
         CI_WORKFLOW: workflow,
         CI_BASE_SHA: before,
         CI_HEAD_SHA: after,
@@ -94,7 +98,34 @@ void test("CI classifies the entire pushed range, and reserves iOS UI testing fo
   };
 
   const master = "refs/heads/master";
+  const queueRef = "refs/heads/gh-readonly-queue/master/pr-42-abc";
+  assert.partialDeepStrictEqual(classify("merge_group", queueRef, base, renderer), {
+    core: "true",
+    web_build: "true",
+    tui: "true",
+    test_perf: "true",
+    test_projects: "all",
+    native_full: "true",
+    native_server_install: "false",
+    native_shared: "false",
+    rust_helper: "false",
+  });
+  assert.partialDeepStrictEqual(classify("merge_group", queueRef, renderer, glue), {
+    native_ios_compile: "true",
+    native_ios_app_tests: "false",
+    native_android_runtime: "false",
+    native_server_install: "true",
+    native_shared: "true",
+    mcp_relay: "true",
+  });
+  assert.partialDeepStrictEqual(classify("merge_group", queueRef, ""), {
+    native_full: "true",
+    native_server_install: "true",
+    native_ios_compile: "true",
+    native_android: "true",
+  });
   assert.partialDeepStrictEqual(classify("pull_request", "refs/pull/42/merge"), {
+    web_build: "true",
     test_projects: "all",
     native_ios: "false",
     native_ios_ui: "false",
@@ -122,6 +153,7 @@ void test("CI classifies the entire pushed range, and reserves iOS UI testing fo
     assert.partialDeepStrictEqual(classify(event, ref, renderer, head), {
       native_ios: "true",
       native_ios_app_tests: String(ref === master),
+      native_ios_compile: String(ref !== master),
       native_android: "false",
       native_full: full,
       native_ios_ui: "false",
@@ -222,6 +254,9 @@ void test("CI classifies the entire pushed range, and reserves iOS UI testing fo
   writeFileSync(
     join(root, "ci-pr-evidence.mjs"),
     `
+    export function requiresMergeQueue(repository, token) {
+      return repository === "owner/repo" && token === "fixture";
+    }
     export function previousPrRun(context) {
       return context.tree === "${tree}" && context.before === "${base}" &&
         context.after === "${hostWriterPrepare}" ? 42 : null;
@@ -230,6 +265,32 @@ void test("CI classifies the entire pushed range, and reserves iOS UI testing fo
   );
   const qualified = (workflow, event = "push", before = base) =>
     classify(event, master, before, hostWriterPrepare, "", workflow);
+  assert.partialDeepStrictEqual(
+    classify("pull_request", "refs/pull/42/merge", base, renderer, "", "ci", true),
+    { preflight: "true", web_build: "false", core: "true", test_projects: "renderer" },
+  );
+  assert.partialDeepStrictEqual(
+    classify("pull_request", "refs/pull/42/merge", renderer, head, "", "native-ci", true),
+    { preflight: "true", core: "false", native_ios: "true", native_ios_compile: "true" },
+  );
+  assert.partialDeepStrictEqual(
+    classify("pull_request", "refs/pull/42/merge", head, glue, "", "native-ci", true),
+    {
+      preflight: "true",
+      native_full: "false",
+      native_server_install: "false",
+      native_shared: "true",
+    },
+  );
+  assert.partialDeepStrictEqual(
+    classify("merge_group", queueRef, head, glue, "", "native-ci", true),
+    {
+      preflight: "false",
+      native_full: "true",
+      native_server_install: "true",
+      native_shared: "true",
+    },
+  );
   assert.partialDeepStrictEqual(qualified("native-ci"), {
     tree,
     native_android_runtime: "true",
@@ -250,6 +311,7 @@ void test("CI classifies the entire pushed range, and reserves iOS UI testing fo
   });
   const coreProof = qualified("ci");
   assert.equal(coreProof.core, "true");
+  assert.equal(coreProof.web_build, "true");
   assert.equal(coreProof.test_projects, "all");
   assert.equal(coreProof.rust_helper, "true");
   assert.deepEqual(JSON.parse(coreProof.rust_helper_runners), ["ubuntu-latest"]);
@@ -267,6 +329,7 @@ void test("CI classifies the entire pushed range, and reserves iOS UI testing fo
     assert.deepEqual(classify("pull_request", "refs/pull/42/merge", before, after), {
       ...push,
       native_android_runtime: "false",
+      native_ios_compile: push.native_ios,
       native_ios_app_tests: "false",
     });
   }
@@ -326,21 +389,27 @@ void test("CI classifies the entire pushed range, and reserves iOS UI testing fo
   }
 });
 
-void test("both classifiers receive PR and push bounds, and mobile release calls request full coverage", () => {
+void test("both classifiers receive PR, queue and push bounds, and mobile release calls request full coverage", () => {
   const native = loadWorkflow("native-ci");
   const core = loadWorkflow("ci");
   for (const workflow of [core, native]) {
+    assert.deepEqual(workflow.on.merge_group, {
+      types: ["checks_requested"],
+      branches: ["master"],
+    });
+    assert.equal(workflow.jobs.changes.outputs.preflight, "${{ steps.scope.outputs.preflight }}");
     const step = workflow.jobs.changes.steps.find((entry) => entry.id === "scope");
     assert.equal(step.run, "node scripts/ci-change-scope.mjs");
     assert.equal(
       step.env.CI_BASE_SHA,
-      "${{ github.event.pull_request.base.sha || github.event.before }}",
+      "${{ github.event.merge_group.base_sha || github.event.pull_request.base.sha || github.event.before }}",
     );
     assert.equal(step.env.CI_HEAD_SHA, "${{ github.sha }}");
     assert.match(workflow.concurrency.group, /github\.run_id/u);
   }
   for (const name of [
     "core",
+    "website",
     "tui",
     "test_perf",
     "test_projects",
@@ -359,6 +428,7 @@ void test("both classifiers receive PR and push bounds, and mobile release calls
     "android",
     "android_runtime",
     "ios",
+    "ios_compile",
     "ios_app_tests",
     "contract",
     "shared",
@@ -397,7 +467,7 @@ void test("release preflight uses exactly the validated mobile targets and suppl
       .replaceAll("${{ inputs.android }}", String(android))
       .replaceAll("${{ inputs.ios }}", String(ios));
     writeFileSync(output, "");
-    execFileSync("bash", ["-e", "-c", script], {
+    execFileSync(bash, ["-e", "-c", script], {
       cwd: fileURLToPath(new URL("../", import.meta.url)),
       stdio: "pipe",
       env: {
@@ -460,7 +530,7 @@ void test("SwiftPM restores only the pinned source cache and Rust caches use the
 });
 
 void test("only UI qualification builds and hands the simulator test products to its shards", (t) => {
-  const { ios, ios_ui: shards } = loadWorkflow("native-ci").jobs;
+  const { ios, ios_compile: compile, ios_ui: shards } = loadWorkflow("native-ci").jobs;
   const build = ios.steps.find((step) => step.name === "Build iOS tests for Simulator");
   const archive = ios.steps.find((step) => step.name === "Archive the simulator test products");
   const upload = ios.steps.find((step) => step.name === "Upload the simulator test products");
@@ -484,12 +554,24 @@ void test("only UI qualification builds and hands the simulator test products to
 
   const root = scratchDirectory(t, "ios test products ");
   const output = join(root, "workflow-env");
+  // GNU tar interprets the colon in an absolute drive path as a remote host.
+  const temp = relative(process.cwd(), root).replaceAll("\\", "/");
   const run = (script, env = {}) =>
-    execFileSync("bash", ["-eo", "pipefail", "-c", script], {
-      env: { ...process.env, RUNNER_TEMP: root, GITHUB_ENV: output, ...env },
+    execFileSync(bash, ["-eo", "pipefail", "-c", script], {
+      env: { ...process.env, RUNNER_TEMP: temp, GITHUB_ENV: output, ...env },
       encoding: "utf8",
       stdio: "pipe",
     });
+  assert.deepEqual(compile.steps.slice(0, -1), ios.steps.slice(0, 4));
+  const buildApp = compile.steps.at(-1);
+  const buildArgs = run('xcodebuild() { printf "%s\\n" "$@"; }\n' + buildApp.run)
+    .trim()
+    .split("\n");
+  assert.equal(buildArgs[0], "build");
+  assert.ok(buildArgs.includes("generic/platform=iOS Simulator"));
+  assert.ok(buildArgs.includes(`${temp}/poracode-swiftpm`));
+  assert.ok(buildArgs.includes("CODE_SIGNING_ALLOWED=NO"));
+  assert.throws(() => run("xcodebuild() { return 65; }\n" + buildApp.run), { status: 65 });
   for (const qualify of [false, true]) {
     const args = run('xcodebuild() { printf "%s\\n" "$@"; }\n' + build.run, {
       BUILD_UI_TESTS: String(qualify),
@@ -512,7 +594,7 @@ void test("only UI qualification builds and hands the simulator test products to
   writeFileSync(join(products, "App.xctestrun"), "original test plan");
   run(archive.run);
   run(extract.run);
-  const restored = readOutputs(output).NATIVE_E2E_IOS_XCTESTRUN;
+  const restored = resolve(readOutputs(output).NATIVE_E2E_IOS_XCTESTRUN);
   assert.notEqual(dirname(restored), products);
   assert.equal(readFileSync(restored, "utf8"), "original test plan");
   assert.equal(readFileSync(join(dirname(restored), app), "utf8"), "simulator binary");

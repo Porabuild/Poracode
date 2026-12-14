@@ -27,7 +27,7 @@ import {
   GIT_CLONE_TIMEOUT,
   type WorktreePathOptions,
 } from "./exec";
-import { isValidGitBranchName } from "./worktreeService";
+import { isValidGitBranchName, writeWorktreeConfig } from "./worktreeService";
 
 /**
  * Git steps of a thread transfer (see `src/shared/threadTransfer.ts`).
@@ -423,7 +423,11 @@ export async function importThreadTransferGit(
       );
       for (const candidate of candidates) {
         if ((await resolveCommit(location, candidate)) === undefined) continue;
-        await execGit(location, ["config", `branch.${choice.branch}.poracodeSource`, candidate]);
+        await writeWorktreeConfig(location, [
+          "config",
+          `branch.${choice.branch}.poracodeSource`,
+          candidate,
+        ]);
         break;
       }
     }

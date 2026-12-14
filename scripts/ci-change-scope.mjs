@@ -34,8 +34,7 @@ function isDocumentation(path) {
 }
 
 function classifyKnownChanges(changed) {
-  // Master publishes the web build from a complete Linux run. Exercise the
-  // same projects, TUI and performance suites on every non-documentation PR.
+  // The integration gate and unqueued PRs cover the complete Linux suite.
   const core = changed.some((path) => !isDocumentation(path));
   const rustWorkspace = changed.some((path) => RUST_SHARED_BUILD_PATH.test(path));
   const rustHelper = rustWorkspace || changed.some((path) => RUST_HELPER_PATH.test(path));
@@ -126,6 +125,9 @@ function writeOutputs(scope) {
     output,
     [
       `core=${scope.core}`,
+      `web_build=${scope.core && !scope.preflight}`,
+      `website=${scope.website}`,
+      `preflight=${scope.preflight}`,
       `tui=${scope.tui}`,
       `test_perf=${scope.testPerf}`,
       `test_projects=${scope.testProjects}`,
@@ -141,6 +143,7 @@ function writeOutputs(scope) {
       `native_android=${scope.nativeAndroid}`,
       `native_android_runtime=${scope.nativeAndroidRuntime}`,
       `native_ios=${scope.nativeIos}`,
+      `native_ios_compile=${scope.nativeIosCompile}`,
       `native_ios_app_tests=${scope.nativeIosAppTests}`,
       `native_shared=${scope.nativeShared}`,
       `native_full=${scope.nativeFull}`,
@@ -202,6 +205,15 @@ const ANDROID_PEER_PATH =
 const SERVER_INSTALL_PATH =
   /^(?:src\/(?:server|build|backend|host|supervisor|shared)\/|native\/(?!locked-computer-use\/)|packages\/|packaging\/|resources\/|build\/|scripts\/(?:.*(?:server|standalone|install|qualif|runtime|artifact)|prepare-|lib\/|setup-bun)|\.github\/workflows\/(?:native-ci|_server-artifact)\.yml$|tsdown\.config\.ts$)/u;
 
+function affectsServerInstall(path) {
+  // The artifact itself runs CLI installation/upgrade and real Windows
+  // executor tests. Ordinary unit tests never enter the shipped tarball.
+  if (/^src\/.*\.test\.tsx?$/u.test(path)) {
+    return path.startsWith("src/server/") || path === "src/supervisor/pty/execdWindowsPty.test.ts";
+  }
+  return SERVER_INSTALL_PATH.test(path) || JS_TOOLCHAIN_PATH.test(path);
+}
+
 function nativeJobs(changed, scope, full, qualification) {
   return {
     nativeShared: scope.nativeShared,
@@ -213,8 +225,7 @@ function nativeJobs(changed, scope, full, qualification) {
     nativeServerInstall:
       full &&
       (!qualification || qualification === "full") &&
-      (!changed ||
-        changed.some((path) => SERVER_INSTALL_PATH.test(path) || JS_TOOLCHAIN_PATH.test(path))),
+      (!changed || changed.some(affectsServerInstall)),
   };
 }
 
@@ -233,10 +244,33 @@ function runnerMatrices(changed) {
   };
 }
 
-export function pullRequestScope(paths) {
-  const changed = changedPaths(paths);
+function checkScope(changed, preflight) {
   const scope = changed ? classifyKnownChanges(changed) : fullScope();
-  return { ...scope, ...nativeJobs(changed, scope, true, ""), ...runnerMatrices(changed) };
+  const website = !changed || changed.some((path) => path.startsWith("website/"));
+  const quick = preflight && Boolean(changed);
+  if (quick && scope.core) {
+    const sources = changed.filter((path) => !isDocumentation(path));
+    const renderer = sources.every((path) => path.startsWith("src/renderer/"));
+    const host = sources.every((path) =>
+      /^src\/(?:main|host|backend|server|supervisor)\//u.test(path),
+    );
+    scope.core = !sources.every((path) => /^(?:android|ios|tui|website)\//u.test(path));
+    scope.tui =
+      sources.some((path) => path.startsWith("tui/")) || (scope.core && !renderer && !host);
+    scope.testPerf = false;
+    scope.testProjects = renderer ? "renderer" : host ? "node" : "all";
+  }
+  return { ...scope, website, preflight: quick };
+}
+
+export function pullRequestScope(paths, preflight = false) {
+  const changed = changedPaths(paths);
+  const scope = checkScope(changed, preflight);
+  return {
+    ...scope,
+    ...nativeJobs(changed, scope, !scope.preflight, ""),
+    ...runnerMatrices(changed),
+  };
 }
 
 async function main() {
@@ -249,15 +283,29 @@ async function main() {
     throw new Error(`Unknown native qualification target: ${qualification}`);
   }
   const branchPush = event === "push" && ref.startsWith("refs/heads/");
+  const mergeGroup = event === "merge_group";
   // Reusable workflows inherit the caller's event, including mobile release tag pushes.
   const explicitQualification =
     Boolean(qualification) || event === "workflow_dispatch" || event === "workflow_call";
   const changed =
-    !explicitQualification && (branchPush || event === "pull_request") ? readEventPaths() : null;
-  const scope = changed ? classifyKnownChanges(changed) : fullScope();
+    !explicitQualification && (branchPush || event === "pull_request" || mergeGroup)
+      ? readEventPaths()
+      : null;
+  let preflight = false;
+  if (
+    event === "pull_request" &&
+    changed &&
+    process.env.GITHUB_TOKEN &&
+    process.env.GITHUB_REPOSITORY
+  ) {
+    const { requiresMergeQueue } = await import("./ci-pr-evidence.mjs");
+    preflight = await requiresMergeQueue(process.env.GITHUB_REPOSITORY, process.env.GITHUB_TOKEN);
+  }
+  const scope = checkScope(changed, preflight);
   const nativeFull =
     explicitQualification ||
-    event === "pull_request" ||
+    mergeGroup ||
+    (event === "pull_request" && !preflight) ||
     (branchPush && ref === "refs/heads/master");
   const native = nativeJobs(changed, scope, nativeFull, qualification);
   // Compute device coverage before reusing PR build results. Neither the
@@ -265,6 +313,7 @@ async function main() {
   const runDevices = explicitQualification || (branchPush && ref === "refs/heads/master");
   const nativeAndroidRuntime = runDevices && native.nativeAndroid;
   const nativeIosAppTests = runDevices && native.nativeIos;
+  const nativeIosCompile = !runDevices && native.nativeIos;
   const workflow = process.env.CI_WORKFLOW;
   const runners = runnerMatrices(changed);
   if (workflow && !explicitQualification) {
@@ -293,7 +342,7 @@ async function main() {
         process.env.GITHUB_TOKEN,
       );
       if (run) {
-        const note = `${workflow} PR checks passed for this base and tree in https://github.com/${repository}/actions/runs/${run}`;
+        const note = `${workflow} integration checks passed for this base and tree in https://github.com/${repository}/actions/runs/${run}`;
         console.log(note);
         appendFileSync(process.env.GITHUB_STEP_SUMMARY, note + "\n");
         if (workflow === "native-ci") {
@@ -314,6 +363,7 @@ async function main() {
     ...native,
     nativeFull,
     nativeAndroidRuntime,
+    nativeIosCompile,
     nativeIosAppTests,
     nativeIosUi: nativeIosAppTests && explicitQualification,
   });

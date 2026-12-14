@@ -29,9 +29,10 @@ vi.mock("./oneShotChild", () => ({ runOneShotChild: vi.fn<typeof runOneShotChild
 
 const PARENT = "parent";
 const hostPlatform = Object.getOwnPropertyDescriptor(process, "platform")!;
-beforeEach(() =>
-  Object.defineProperty(process, "platform", { value: "linux", configurable: true }),
-);
+beforeEach(() => {
+  Object.defineProperty(process, "platform", { value: "linux", configurable: true });
+  vi.useFakeTimers();
+});
 const request = { agent: "codex", prompt: "Work" };
 const flush = async () => {
   for (let i = 0; i < 60; i++) await Promise.resolve();
@@ -171,7 +172,6 @@ describe("SubagentRunManager retirement notifications", () => {
   it.each(["dispose", "close", "one-shot"] as const)(
     "wakes a queued workflow exactly once on late %s proof",
     async (proof) => {
-      vi.useFakeTimers();
       const h = setup(proof === "one-shot");
       const runs = h.manager.spawnMany(
         PARENT,
@@ -220,7 +220,6 @@ describe("SubagentRunManager retirement notifications", () => {
   it.each(["dispose", "close", "one-shot"] as const)(
     "prunes newly eligible settled records once after late %s proof",
     async (proof) => {
-      vi.useFakeTimers();
       const h = setup(proof === "one-shot");
       const old = h.manager.spawn(PARENT, request);
       await flush();
@@ -266,7 +265,6 @@ describe("SubagentRunManager retirement notifications", () => {
   );
 
   it("releases an evicted parent's one-shot retirement without explicit retry", async () => {
-    vi.useFakeTimers();
     const h = setup(true);
     const run = h.manager.spawn(PARENT, request);
     await flush();
@@ -282,7 +280,6 @@ describe("SubagentRunManager retirement notifications", () => {
   });
 
   it("keeps evicted held creation enumerable and disposes the eventual handle", async () => {
-    vi.useFakeTimers();
     const h = setup();
     const creation = Promise.withResolvers<ReturnType<typeof makeHandle>>();
     h.create.mockReturnValueOnce(creation.promise);
@@ -304,7 +301,6 @@ describe("SubagentRunManager retirement notifications", () => {
   });
 
   it("preserves write locks after a failed join through capacity proof until explicit successful cancellation", async () => {
-    vi.useFakeTimers();
     const h = setup();
     const { workflowId } = h.workflows.start(PARENT, [task("held", ["src/owned.ts"])]);
     await flush();

@@ -1,6 +1,6 @@
 /// <reference types="@testing-library/jest-dom/vitest" />
 import { createRequire } from "node:module";
-import { expect } from "vitest";
+import { afterEach, expect, vi } from "vitest";
 import type * as JestDomMatchers from "@testing-library/jest-dom/matchers";
 // Side-effect import: loads + activates the source ("en") catalog so Lingui
 // macros resolve in tests. Components rendered under test still need to be
@@ -90,3 +90,35 @@ if (typeof window !== "undefined" && !window.matchMedia) {
     }),
   });
 }
+
+// Cancel pending writes, wait for any in-flight write, and dispose composer
+// draft storage instances created during a test before jsdom tears down
+// window/localStorage, without eagerly importing the draft storage module graph
+// into unrelated renderer suites.
+const COMPOSER_DRAFT_TEST_CLEANUP_KEY = Symbol.for("poracode.test.composerDraftStorageCleanup");
+type ComposerDraftTestCleanup = () => Promise<void>;
+const composerDraftTestCleanups = new Set<ComposerDraftTestCleanup>();
+(
+  globalThis as typeof globalThis & {
+    [COMPOSER_DRAFT_TEST_CLEANUP_KEY]?: Set<ComposerDraftTestCleanup>;
+  }
+)[COMPOSER_DRAFT_TEST_CLEANUP_KEY] = composerDraftTestCleanups;
+
+afterEach(async () => {
+  if (composerDraftTestCleanups.size === 0) return;
+  if (typeof indexedDB !== "undefined" && vi.isFakeTimers()) vi.useRealTimers();
+  const entries = [...composerDraftTestCleanups];
+  let firstError: unknown;
+  for (const cleanup of entries) {
+    try {
+      await cleanup();
+    } catch (error) {
+      firstError ??= error;
+    }
+  }
+  if (firstError !== undefined) {
+    throw firstError instanceof Error
+      ? firstError
+      : new Error("Composer draft test teardown failed.", { cause: firstError });
+  }
+});

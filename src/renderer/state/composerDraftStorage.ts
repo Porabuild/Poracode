@@ -41,8 +41,22 @@ export {
   type DraftCheckpoint,
 } from "./composerDrafts/checkpointSchema";
 
+const TEST_CLEANUP_REGISTRY_KEY = Symbol.for("poracode.test.composerDraftStorageCleanup");
+
+type TestCleanupEntry = () => Promise<void>;
+
+function testCleanupRegistry(): Set<TestCleanupEntry> | undefined {
+  return (
+    globalThis as typeof globalThis & {
+      [TEST_CLEANUP_REGISTRY_KEY]?: Set<TestCleanupEntry>;
+    }
+  )[TEST_CLEANUP_REGISTRY_KEY];
+}
+
 export function createComposerDraftStorage(storage: Storage, lifecycle: Window) {
   registerClientDraftWindow();
+  const cleanupRegistry = testCleanupRegistry();
+  let cleanupEntry: TestCleanupEntry | undefined;
   type StoredRecord = z.infer<typeof recordSchema>;
   const pending = new Map<string, StoredRecord | null>();
   const records = new Map<string, StoredRecord | null>();
@@ -557,6 +571,11 @@ export function createComposerDraftStorage(storage: Storage, lifecycle: Window) 
     dispose() {
       stopTimer();
       unregisterCloseFlusher();
+      if (cleanupEntry) {
+        cleanupRegistry?.delete(cleanupEntry);
+        cleanupEntry = undefined;
+      }
+      if (instance === api) instance = undefined;
     },
     async checkpoint(
       kind: DraftKind,
@@ -659,6 +678,18 @@ export function createComposerDraftStorage(storage: Storage, lifecycle: Window) 
       schedule();
     },
   };
+  if (cleanupRegistry) {
+    cleanupEntry = async () => {
+      stopTimer();
+      pending.clear();
+      try {
+        await running?.catch(() => undefined);
+      } finally {
+        api.dispose();
+      }
+    };
+    cleanupRegistry.add(cleanupEntry);
+  }
   return api;
 }
 
