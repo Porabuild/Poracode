@@ -86,6 +86,23 @@ describe("sharedSettingsStore", () => {
     writes.mockRestore();
   });
 
+  it("persists colorfulProjectBadges once and ignores an unchanged selection", () => {
+    useSharedSettings.setState({ colorfulProjectBadges: false });
+    const writes = vi.spyOn(Storage.prototype, "setItem");
+    try {
+      useSharedSettings.getState().setColorfulProjectBadges(true);
+      expect(JSON.parse(localStorage.getItem("poracode-shared-settings")!)).toMatchObject({
+        colorfulProjectBadges: true,
+      });
+      writes.mockClear();
+      useSharedSettings.getState().setColorfulProjectBadges(true);
+      expect(writes).not.toHaveBeenCalled();
+    } finally {
+      writes.mockRestore();
+      useSharedSettings.setState({ colorfulProjectBadges: false });
+    }
+  });
+
   it("defaults theme to dark", () => {
     expect(useSharedSettings.getState().themeMode).toBe("dark");
   });

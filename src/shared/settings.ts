@@ -700,6 +700,12 @@ export const sharedSettingsSchema = z.object({
    * and an in-app translucent fallback elsewhere. Default on.
    */
   sidebarTranslucency: z.boolean(),
+  /**
+   * Use deterministic tinted colors for default project monogram badges (`false`
+   * = neutral theme-matched tiles). Excluded from remote-v3 sync (device-local);
+   * additive with no SETTINGS_DOCUMENT_VERSION bump.
+   */
+  colorfulProjectBadges: z.boolean(),
   /** Show the rotating news line below the full-page new-thread composer. */
   newsLineEnabled: z.boolean(),
   /** Include personal activity highlights (streaks, prompts, usage limits) in the news line. */
@@ -1048,6 +1054,7 @@ export const defaultSharedSettings: SharedSettings = {
   sidebarHiddenShortcuts: ["githubActions"],
   sidebarShortcutOrder: [...SIDEBAR_SHORTCUT_IDS],
   sidebarTranslucency: true,
+  colorfulProjectBadges: false,
   newsLineEnabled: true,
   newsLineActivity: true,
   dismissedPromotions: [],
