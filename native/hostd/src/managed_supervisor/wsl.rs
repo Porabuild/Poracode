@@ -257,7 +257,9 @@ fn read_registry_names() -> Vec<String> {
     impl Drop for KeyGuard {
         fn drop(&mut self) {
             // SAFETY: this guard uniquely owns the successful registry handle.
-            unsafe { RegCloseKey(self.0) };
+            unsafe {
+                let _ = RegCloseKey(self.0);
+            }
         }
     }
     let _guard = KeyGuard(key);
@@ -305,7 +307,7 @@ fn read_registry_names() -> Vec<String> {
                 Some(&mut bytes),
             )
         };
-        if status != ERROR_SUCCESS || bytes < 2 || bytes > 4096 {
+        if status != ERROR_SUCCESS || !(2..=4096).contains(&bytes) {
             continue;
         }
         let mut value = vec![0u16; (bytes as usize).div_ceil(2)];

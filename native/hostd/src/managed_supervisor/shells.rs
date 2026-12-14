@@ -34,10 +34,10 @@ pub(super) fn list_available() -> serde_json::Value {
         }
         let version = infer_version(&display);
         let mut item = serde_json::json!({"path": display, "kind": kind});
-        if kind == "pwsh" {
-            if let Some(version) = version {
-                item["version"] = serde_json::Value::String(version);
-            }
+        if kind == "pwsh"
+            && let Some(version) = version
+        {
+            item["version"] = serde_json::Value::String(version);
         }
         out.push(item);
     }

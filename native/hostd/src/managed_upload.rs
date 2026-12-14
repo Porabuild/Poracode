@@ -694,7 +694,7 @@ impl Uploads {
         Ok(HostReply::Read(Box::new(move || {
             enum CancelAction {
                 Done(Value),
-                Remove(Session),
+                Remove(Box<Session>),
             }
             let action = {
                 let mut state = lock(&shared.state);
@@ -722,7 +722,7 @@ impl Uploads {
                 if session.in_flight_chunks.is_empty() {
                     drop(session.file.take());
                     shared.changed.notify_all();
-                    CancelAction::Remove(session)
+                    CancelAction::Remove(Box::new(session))
                 } else {
                     state.retiring.insert(
                         key,
@@ -1584,9 +1584,10 @@ mod tests {
             .map_err(io::Error::other)?;
         assert!(res_a.get("path").is_none());
         assert!(res_b.get("path").is_none());
-        assert_eq!(
-            res_a["received"].as_u64().unwrap_or(0) + res_b["received"].as_u64().unwrap_or(0),
-            2 + 6
+        let received = (res_a["received"].as_u64(), res_b["received"].as_u64());
+        assert!(
+            matches!(received, (Some(2), Some(6)) | (Some(6), Some(4))),
+            "unexpected concurrent received totals: {received:?}"
         );
 
         // Idempotent duplicate of already-stored chunk 0 returns running total without rewriting.

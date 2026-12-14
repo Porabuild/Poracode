@@ -187,8 +187,10 @@ mod tests {
             return (value_type.0, None);
         }
         let units = bytes[..byte_count as usize]
-            .chunks_exact(2)
-            .map(|pair| u16::from_le_bytes([pair[0], pair[1]]));
+            .as_chunks::<2>()
+            .0
+            .iter()
+            .map(|&pair| u16::from_le_bytes(pair));
         let units: Vec<u16> = units.collect();
         let end = units
             .iter()

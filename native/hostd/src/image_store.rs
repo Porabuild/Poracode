@@ -434,7 +434,7 @@ fn atomic_replace(dir: &Path, destination: &Path, body: &[u8]) -> Result<(), Str
         temporary
             .replace(destination)
             .map_err(|_| "image preview store write failed")?;
-        return Ok(());
+        Ok(())
     }
     #[cfg(not(windows))]
     {
