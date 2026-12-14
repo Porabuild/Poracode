@@ -44,7 +44,7 @@ import {
 } from "@/renderer/state/threadHistoryIndex";
 import { selectThreadGoalDockItem } from "./threadGoalState";
 import {
-  useVisibleThreadBackgroundTasks,
+  useHasVisibleBackgroundTasks,
   useVisibleThreadGoalDockState,
   useVisibleThreadTodoDockState,
 } from "./useThreadDocksSummary";
@@ -89,7 +89,7 @@ function ThreadDocksContent({
   const order = normalizeThreadDocksOrder(savedOrder);
   const setOrder = useSharedSettings((s) => s.setThreadDocksOrder);
   const agentKindCounts = useRightPanelAgentKindCounts(threadId);
-  const backgroundTaskCount = useVisibleThreadBackgroundTasks(threadId).length;
+  const hasBackgroundTasks = useHasVisibleBackgroundTasks(threadId);
   const docksShowing = usePanelStore((s) => s.threadDocksPanelOpen && s.rightPanelTab === "docks");
   const [visionCollapse, setVisionCollapse] = useState({ threadId, collapsed: false });
   const visionCollapsed = visionCollapse.threadId === threadId && visionCollapse.collapsed;
@@ -162,10 +162,9 @@ function ThreadDocksContent({
       agentKindCounts.workflow > 0 ? (
         <ActiveSubAgentTile {...agentTileProps} kinds={WORKFLOW_DOCK_KINDS} />
       ) : null,
-    backgroundTasks:
-      backgroundTaskCount > 0 ? (
-        <ThreadBackgroundTasksDock threadId={threadId} placement="right" />
-      ) : null,
+    backgroundTasks: hasBackgroundTasks ? (
+      <ThreadBackgroundTasksDock threadId={threadId} placement="right" />
+    ) : null,
     images:
       gallery.length > 0 || videos.length > 0 ? (
         <ThreadImagesDock

@@ -20,6 +20,10 @@ import {
   captureThreadFollowUpQueueSnapshot,
   useThreadFollowUpQueueStore,
 } from "@/renderer/state/threadFollowUpQueueStore";
+import {
+  resetThreadBackgroundTasksDockStore,
+  useThreadBackgroundTasksDockStore,
+} from "@/renderer/state/threadBackgroundTasksDockStore";
 import { projectRemoteThreadSnapshot } from "../remoteProjection";
 import { recordPendingThreadConfig } from "../pendingThreadConfig";
 import {
@@ -76,25 +80,36 @@ function snapshot(
 describe("remote thread background-task snapshots", () => {
   afterEach(() => {
     useAppStore.setState({ runtimeBackgroundTasksByThread: {} });
+    resetThreadBackgroundTasksDockStore();
   });
 
-  it("replaces live tasks and drops the key for a legacy empty snapshot", () => {
+  it("replaces live tasks, records removed tasks as finished, and drops the key for a legacy empty snapshot", () => {
     useAppStore.setState({
       threads: [thread],
       runtimeBackgroundTasksByThread: {
-        "thread-1": [{ taskId: "stale", kind: "other", description: "stale" }],
+        "thread-1": [{ taskId: "stale", kind: "other", description: "stale", startedAt: 10 }],
       },
     });
 
     applyThreadSnapshot(
-      snapshot([{ taskId: "task-1", kind: "command", description: "pnpm test" }]),
+      snapshot([{ taskId: "task-1", kind: "command", description: "pnpm test", startedAt: 20 }]),
     );
     expect(useAppStore.getState().runtimeBackgroundTasksByThread["thread-1"]).toEqual([
-      { taskId: "task-1", kind: "command", description: "pnpm test" },
+      { taskId: "task-1", kind: "command", description: "pnpm test", startedAt: 20 },
     ]);
+    expect(
+      useThreadBackgroundTasksDockStore
+        .getState()
+        .finishedByThread["thread-1"]?.map((entry) => entry.taskId),
+    ).toEqual(["stale"]);
 
     applyThreadSnapshot(snapshot());
     expect("thread-1" in useAppStore.getState().runtimeBackgroundTasksByThread).toBe(false);
+    expect(
+      useThreadBackgroundTasksDockStore
+        .getState()
+        .finishedByThread["thread-1"]?.map((entry) => entry.taskId),
+    ).toEqual(["task-1", "stale"]);
   });
 
   it("refuses a snapshot older than an already-applied live level", () => {

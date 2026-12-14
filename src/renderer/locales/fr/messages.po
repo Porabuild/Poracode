@@ -4678,6 +4678,7 @@ msgstr "Complétez les invites dans ce terminal. Se ferme une fois terminé."
 
 #: src/renderer/components/thread/ChatPane/parts/items/ActiveSubAgentTile.tsx
 #: src/renderer/components/thread/ChatPane/parts/items/PlanItem.tsx
+#: src/renderer/components/thread/ThreadBackgroundTaskRow.tsx
 #: src/renderer/components/thread/ThreadTodoDock.tsx
 msgid "completed"
 msgstr "terminé"
@@ -6762,6 +6763,10 @@ msgstr "Rejeter"
 #: src/renderer/components/thread/ThreadErrorDock.tsx
 msgid "Dismiss error"
 msgstr "Ignorer l'erreur"
+
+#: src/renderer/components/thread/ThreadBackgroundTasksDock.tsx
+msgid "Dismiss finished tasks"
+msgstr "Ignorer les tâches terminées"
 
 #: src/renderer/components/thread/ThreadErrorDock.tsx
 #: src/renderer/components/thread/ThreadHistoryNoticeDock.tsx
@@ -11842,6 +11847,14 @@ msgstr "Plus, {count, plural, one {# exécution} other {# exécutions}}"
 msgid "More, {count, plural, one {# run} other {# runs}}, {failedCount, plural, one {# failed} other {# failed}}"
 msgstr "Plus, {count, plural, one {# exécution} other {# exécutions}}, {failedCount, plural, one {# échoué} other {# échoué}}"
 
+#: src/renderer/components/thread/ThreadDockUI.tsx
+msgid "More, {count, plural, one {# task} other {# tasks}}"
+msgstr "Plus, {count, plural, one {# tâche} other {# tâches}}"
+
+#: src/renderer/components/thread/ThreadDockUI.tsx
+msgid "More, {count, plural, one {# task} other {# tasks}}, {failedCount, plural, one {# failed} other {# failed}}"
+msgstr "Plus, {count, plural, one {# tâche} other {# tâches}}, {failedCount, plural, one {# échoué} other {# échoué}}"
+
 #: src/renderer/views/ProfileOverlay/parts/ActivityInsights.tsx
 msgid "Most active hour"
 msgstr "Heure la plus active"
@@ -12715,6 +12728,10 @@ msgid "No other agents installed"
 msgstr "Aucun autre agent installé"
 
 #: src/renderer/components/thread/ThreadBackgroundTaskRow.tsx
+msgid "No output"
+msgstr "Aucune sortie"
+
+#: src/renderer/components/thread/ThreadBackgroundTaskRow.tsx
 msgid "No output yet"
 msgstr "Aucune sortie pour le moment"
 
@@ -13168,6 +13185,14 @@ msgstr "Plus anciens, {count, plural, one {# exécution} other {# exécutions}}"
 msgid "Older, {count, plural, one {# run} other {# runs}}, {failedCount, plural, one {# failed} other {# failed}}"
 msgstr "Plus anciens, {count, plural, one {# exécution} other {# exécutions}}, {failedCount, plural, one {# échoué} other {# échoué}}"
 
+#: src/renderer/components/thread/ThreadDockUI.tsx
+msgid "Older, {count, plural, one {# task} other {# tasks}}"
+msgstr "Plus anciens, {count, plural, one {# tâche} other {# tâches}}"
+
+#: src/renderer/components/thread/ThreadDockUI.tsx
+msgid "Older, {count, plural, one {# task} other {# tasks}}, {failedCount, plural, one {# failed} other {# failed}}"
+msgstr "Plus anciens, {count, plural, one {# tâche} other {# tâches}}, {failedCount, plural, one {# échoué} other {# échoué}}"
+
 #: src/renderer/views/PullRequestsOverlay/summary/ActivityFeed.tsx
 #: src/renderer/views/PullRequestsOverlay/timeline/TimelineTab.tsx
 msgid "Oldest first"
@@ -13286,7 +13311,7 @@ msgstr "Seulement à l'archivage ou à la fin"
 msgid "Only the conversation moves: this folder isn't a Git repository."
 msgstr "Seule la conversation est déplacée : ce dossier n’est pas un dépôt Git."
 
-#. placeholder {0}: i18n.number(state.totalBytes)
+#. placeholder {0}: i18n.number(totalBytes)
 #: src/renderer/components/thread/ThreadBackgroundTaskRow.tsx
 msgid "Only the end of the output is shown ({0} bytes)."
 msgstr "Seule la fin de la sortie est affichée ({0} octets)."
@@ -15352,6 +15377,10 @@ msgstr "Forfait de jetons Qwen"
 msgid "Ralph autonomous loop"
 msgstr "Boucle autonome Ralph"
 
+#: src/renderer/components/thread/ThreadBackgroundTaskRow.tsx
+msgid "Ran for {elapsed}"
+msgstr "Exécuté pendant {elapsed}"
+
 #: src/renderer/components/providers/usageFormat.ts
 msgid "Ran out"
 msgstr "Épuisé"
@@ -15809,6 +15838,10 @@ msgstr "Supprimer « {removingTarget} » d’OpenCode ? Vous pourrez le réinsta
 msgid "Remove {0}"
 msgstr "Supprimer {0}"
 
+#: src/renderer/components/thread/ThreadBackgroundTaskRow.tsx
+msgid "Remove {label} from panel"
+msgstr "Supprimer {label} du panneau"
+
 #: src/renderer/views/SettingsOverlay/parts/SearchExcludeBody.tsx
 msgid "Remove {pattern}"
 msgstr "Supprimer {pattern}"
@@ -15885,6 +15918,7 @@ msgid "Remove from group"
 msgstr "Supprimer du groupe"
 
 #: src/renderer/components/thread/ChatPane/parts/items/ActiveSubAgentTile.tsx
+#: src/renderer/components/thread/ThreadBackgroundTaskRow.tsx
 msgid "Remove from panel"
 msgstr "Supprimer du panneau"
 
@@ -19144,7 +19178,12 @@ msgstr "Arrêter la saisie vocale"
 msgid "Stop when"
 msgstr "Arrêter lorsque"
 
+#: src/renderer/components/thread/ThreadBackgroundTaskRow.tsx
+msgid "stopped"
+msgstr "arrêté"
+
 #: src/renderer/components/devices/DeviceListItem.tsx
+#: src/renderer/components/thread/ThreadBackgroundTaskRow.tsx
 msgid "Stopped"
 msgstr "Arrêté"
 

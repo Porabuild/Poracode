@@ -4678,6 +4678,7 @@ msgstr "이 터미널의 프롬프트를 완료하세요. 완료되면 닫힙니
 
 #: src/renderer/components/thread/ChatPane/parts/items/ActiveSubAgentTile.tsx
 #: src/renderer/components/thread/ChatPane/parts/items/PlanItem.tsx
+#: src/renderer/components/thread/ThreadBackgroundTaskRow.tsx
 #: src/renderer/components/thread/ThreadTodoDock.tsx
 msgid "completed"
 msgstr "완료"
@@ -6762,6 +6763,10 @@ msgstr "닫기"
 #: src/renderer/components/thread/ThreadErrorDock.tsx
 msgid "Dismiss error"
 msgstr "오류 무시"
+
+#: src/renderer/components/thread/ThreadBackgroundTasksDock.tsx
+msgid "Dismiss finished tasks"
+msgstr "완료된 작업 닫기"
 
 #: src/renderer/components/thread/ThreadErrorDock.tsx
 #: src/renderer/components/thread/ThreadHistoryNoticeDock.tsx
@@ -11843,6 +11848,14 @@ msgstr "더 보기, {count, plural, one {#회} other {#회}}"
 msgid "More, {count, plural, one {# run} other {# runs}}, {failedCount, plural, one {# failed} other {# failed}}"
 msgstr "더 보기, {count, plural, one {#회} other {#회}}, {failedCount, plural, one {# 실패} other {# 실패}}"
 
+#: src/renderer/components/thread/ThreadDockUI.tsx
+msgid "More, {count, plural, one {# task} other {# tasks}}"
+msgstr "더 보기, {count, plural, one {#개 작업} other {#개 작업}}"
+
+#: src/renderer/components/thread/ThreadDockUI.tsx
+msgid "More, {count, plural, one {# task} other {# tasks}}, {failedCount, plural, one {# failed} other {# failed}}"
+msgstr "더 보기, {count, plural, one {#개 작업} other {#개 작업}}, {failedCount, plural, one {# 실패} other {# 실패}}"
+
 #: src/renderer/views/ProfileOverlay/parts/ActivityInsights.tsx
 msgid "Most active hour"
 msgstr "가장 활발한 시간"
@@ -12716,6 +12729,10 @@ msgid "No other agents installed"
 msgstr "다른 에이전트가 설치되어 있지 않습니다."
 
 #: src/renderer/components/thread/ThreadBackgroundTaskRow.tsx
+msgid "No output"
+msgstr "출력 없음"
+
+#: src/renderer/components/thread/ThreadBackgroundTaskRow.tsx
 msgid "No output yet"
 msgstr "아직 출력이 없습니다"
 
@@ -13169,6 +13186,14 @@ msgstr "이전, {count, plural, one {#회} other {#회}}"
 msgid "Older, {count, plural, one {# run} other {# runs}}, {failedCount, plural, one {# failed} other {# failed}}"
 msgstr "이전, {count, plural, one {#회} other {#회}}, {failedCount, plural, one {# 실패} other {# 실패}}"
 
+#: src/renderer/components/thread/ThreadDockUI.tsx
+msgid "Older, {count, plural, one {# task} other {# tasks}}"
+msgstr "이전, {count, plural, one {#개 작업} other {#개 작업}}"
+
+#: src/renderer/components/thread/ThreadDockUI.tsx
+msgid "Older, {count, plural, one {# task} other {# tasks}}, {failedCount, plural, one {# failed} other {# failed}}"
+msgstr "이전, {count, plural, one {#개 작업} other {#개 작업}}, {failedCount, plural, one {# 실패} other {# 실패}}"
+
 #: src/renderer/views/PullRequestsOverlay/summary/ActivityFeed.tsx
 #: src/renderer/views/PullRequestsOverlay/timeline/TimelineTab.tsx
 msgid "Oldest first"
@@ -13287,7 +13312,7 @@ msgstr "보관 또는 완료 때만"
 msgid "Only the conversation moves: this folder isn't a Git repository."
 msgstr "대화만 이동합니다. 이 폴더는 Git 저장소가 아닙니다."
 
-#. placeholder {0}: i18n.number(state.totalBytes)
+#. placeholder {0}: i18n.number(totalBytes)
 #: src/renderer/components/thread/ThreadBackgroundTaskRow.tsx
 msgid "Only the end of the output is shown ({0} bytes)."
 msgstr "출력의 끝부분만 표시됩니다({0}바이트)."
@@ -15353,6 +15378,10 @@ msgstr "Qwen Token 요금제"
 msgid "Ralph autonomous loop"
 msgstr "Ralph 자율 루프"
 
+#: src/renderer/components/thread/ThreadBackgroundTaskRow.tsx
+msgid "Ran for {elapsed}"
+msgstr "{elapsed} 동안 실행됨"
+
 #: src/renderer/components/providers/usageFormat.ts
 msgid "Ran out"
 msgstr "소진됨"
@@ -15810,6 +15839,10 @@ msgstr "OpenCode에서 “{removingTarget}”을(를) 제거할까요? ‘탐색
 msgid "Remove {0}"
 msgstr "{0} 제거"
 
+#: src/renderer/components/thread/ThreadBackgroundTaskRow.tsx
+msgid "Remove {label} from panel"
+msgstr "패널에서 {label} 제거"
+
 #: src/renderer/views/SettingsOverlay/parts/SearchExcludeBody.tsx
 msgid "Remove {pattern}"
 msgstr "{pattern} 제거"
@@ -15886,6 +15919,7 @@ msgid "Remove from group"
 msgstr "그룹에서 제거"
 
 #: src/renderer/components/thread/ChatPane/parts/items/ActiveSubAgentTile.tsx
+#: src/renderer/components/thread/ThreadBackgroundTaskRow.tsx
 msgid "Remove from panel"
 msgstr "패널에서 제거"
 
@@ -19145,7 +19179,12 @@ msgstr "음성 입력 중지"
 msgid "Stop when"
 msgstr "중지 조건"
 
+#: src/renderer/components/thread/ThreadBackgroundTaskRow.tsx
+msgid "stopped"
+msgstr "중지됨"
+
 #: src/renderer/components/devices/DeviceListItem.tsx
+#: src/renderer/components/thread/ThreadBackgroundTaskRow.tsx
 msgid "Stopped"
 msgstr "중지됨"
 

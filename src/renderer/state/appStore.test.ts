@@ -17,6 +17,10 @@ import { usePanelStore } from "./panelStore";
 import { installBrowserClientRuntime, resetClientRuntimeForTest } from "@/renderer/clientRuntime";
 import type { PoracodeBridge } from "@/shared/ipc";
 import { useThreadFollowUpQueueStore } from "./threadFollowUpQueueStore";
+import {
+  resetThreadBackgroundTasksDockStore,
+  useThreadBackgroundTasksDockStore,
+} from "./threadBackgroundTasksDockStore";
 import { setOwnWindowThreadIds } from "./auxiliaryThreadWindows";
 
 const volatileInventory: SessionConfigOptions = [
@@ -1447,10 +1451,69 @@ describe("appStore runtime config sync", () => {
     const queue = { paused: true, items: [{ id: "queued", prompt: "Unsent", stagedAt: 1 }] };
     useThreadFollowUpQueueStore.getState().setQueue(t1.id, queue);
     useThreadFollowUpQueueStore.getState().setQueue(t2.id, queue);
+    useThreadBackgroundTasksDockStore
+      .getState()
+      .recordFinished(
+        t1.id,
+        [{ task: { taskId: "job-1", kind: "command", description: "done" }, endedBy: "completed" }],
+        100,
+      );
+    useThreadBackgroundTasksDockStore
+      .getState()
+      .recordFinished(
+        t2.id,
+        [{ task: { taskId: "job-2", kind: "command", description: "keep" }, endedBy: "completed" }],
+        100,
+      );
     useAppStore.getState().deleteThread(t1.id);
     expect(useAppStore.getState().view).toEqual({ kind: "thread", panes: [t2.id] });
     expect(useThreadFollowUpQueueStore.getState().byThread[t1.id]?.queue).toBeNull();
     expect(useThreadFollowUpQueueStore.getState().byThread[t2.id]?.queue).toEqual(queue);
+    expect(useThreadBackgroundTasksDockStore.getState().finishedByThread[t1.id]).toBeUndefined();
+    expect(useThreadBackgroundTasksDockStore.getState().finishedByThread[t2.id]).toHaveLength(1);
+    useThreadBackgroundTasksDockStore.getState().clearThread(t2.id);
+  });
+
+  it("deleteProject and purgeStaleArchivedThreads clear finished background tasks for removed threads", () => {
+    resetThreadBackgroundTasksDockStore();
+    const p1 = useAppStore.getState().addProject({ kind: "windows", path: "C:\\repo-a" });
+    const p2 = useAppStore.getState().addProject({ kind: "windows", path: "C:\\repo-b" });
+    const t1 = useAppStore.getState().createThread({
+      projectId: p1.id,
+      agentKind: "codex",
+      config: { model: "m" },
+      prompt: "a",
+    });
+    const t2 = useAppStore.getState().createThread({
+      projectId: p2.id,
+      agentKind: "codex",
+      config: { model: "m" },
+      prompt: "b",
+    });
+    const oldDate = new Date(Date.now() - 40 * 24 * 60 * 60 * 1000).toISOString();
+    useAppStore.setState((s) => ({
+      threads: s.threads.map((t) =>
+        t.id === t2.id ? { ...t, archived: true, archivedAt: oldDate } : t,
+      ),
+    }));
+    const dockStore = useThreadBackgroundTasksDockStore.getState();
+    dockStore.recordFinished(
+      t1.id,
+      [{ task: { taskId: "j1", kind: "command", description: "t1" }, endedBy: "completed" }],
+      100,
+    );
+    dockStore.recordFinished(
+      t2.id,
+      [{ task: { taskId: "j2", kind: "command", description: "t2" }, endedBy: "completed" }],
+      100,
+    );
+
+    useAppStore.getState().deleteProject(p1.id);
+    expect(useThreadBackgroundTasksDockStore.getState().finishedByThread[t1.id]).toBeUndefined();
+    expect(useThreadBackgroundTasksDockStore.getState().finishedByThread[t2.id]).toHaveLength(1);
+
+    useAppStore.getState().purgeStaleArchivedThreads(30);
+    expect(useThreadBackgroundTasksDockStore.getState().finishedByThread[t2.id]).toBeUndefined();
   });
 
   it("working→idle on non-visible thread sets finished", () => {
@@ -1893,9 +1956,10 @@ describe("appStore runtime config sync", () => {
     expect(useAppStore.getState().threads[0]?.lastTurnEndedAt).toBe("2026-05-01T12:00:30.000Z");
   });
 
-  it("markThreadExited drops the thread's background-task list", () => {
+  it("markThreadExited drops the thread's background-task list and records exited tasks as stopped", () => {
     vi.useFakeTimers();
     vi.setSystemTime(new Date("2026-05-01T12:00:00.000Z"));
+    resetThreadBackgroundTasksDockStore();
     const project = useAppStore.getState().addProject({
       kind: "windows",
       path: "C:\\repo",
@@ -1917,6 +1981,12 @@ describe("appStore runtime config sync", () => {
     // A session can exit without a draining `background_tasks.changed` (CLI
     // crash, close, unload); the dock must not outlive the process.
     expect(thread.id in useAppStore.getState().runtimeBackgroundTasksByThread).toBe(false);
+    expect(
+      useThreadBackgroundTasksDockStore
+        .getState()
+        .finishedByThread[thread.id]?.map((entry) => [entry.taskId, entry.status]),
+    ).toEqual([["b1", "stopped"]]);
+    useThreadBackgroundTasksDockStore.getState().clearThread(thread.id);
   });
 
   it("closes visible GUI idle updates even before assistant output", () => {
