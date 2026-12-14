@@ -4489,6 +4489,11 @@ msgstr "Yapılacaklar panelini daralt"
 msgid "Collapse warning"
 msgstr "Uyarıyı daralt"
 
+#: src/renderer/views/SettingsOverlay/parts/AppearanceSettings.tsx
+#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndex.ts
+msgid "Colorful project badges"
+msgstr "Renkli proje rozetleri"
+
 #: src/renderer/views/MainView/parts/Sidebar/parts/useProjectEnvironmentMenuItems.tsx
 msgid "Combine with {name} ({machines})"
 msgstr "{name} ile birleştir ({machines})"
@@ -4682,6 +4687,7 @@ msgstr "Bu terminaldeki istemleri tamamlayın. Bittiğinde kapanır."
 
 #: src/renderer/components/thread/ChatPane/parts/items/ActiveSubAgentTile.tsx
 #: src/renderer/components/thread/ChatPane/parts/items/PlanItem.tsx
+#: src/renderer/components/thread/ThreadBackgroundTaskRow.tsx
 #: src/renderer/components/thread/ThreadTodoDock.tsx
 msgid "completed"
 msgstr "tamamlandı"
@@ -6766,6 +6772,10 @@ msgstr "Kapat"
 #: src/renderer/components/thread/ThreadErrorDock.tsx
 msgid "Dismiss error"
 msgstr "Hatayı kapat"
+
+#: src/renderer/components/thread/ThreadBackgroundTasksDock.tsx
+msgid "Dismiss finished tasks"
+msgstr "Tamamlanan görevleri kapat"
 
 #: src/renderer/components/thread/ThreadErrorDock.tsx
 #: src/renderer/components/thread/ThreadHistoryNoticeDock.tsx
@@ -11847,6 +11857,14 @@ msgstr "Daha fazla, {count, plural, one {# çalıştırma} other {# çalıştır
 msgid "More, {count, plural, one {# run} other {# runs}}, {failedCount, plural, one {# failed} other {# failed}}"
 msgstr "Daha fazla, {count, plural, one {# çalıştırma} other {# çalıştırma}}, {failedCount, plural, one {# başarısız oldu} other {# başarısız oldu}}"
 
+#: src/renderer/components/thread/ThreadDockUI.tsx
+msgid "More, {count, plural, one {# task} other {# tasks}}"
+msgstr "Daha fazla, {count, plural, one {# görev} other {# görev}}"
+
+#: src/renderer/components/thread/ThreadDockUI.tsx
+msgid "More, {count, plural, one {# task} other {# tasks}}, {failedCount, plural, one {# failed} other {# failed}}"
+msgstr "Daha fazla, {count, plural, one {# görev} other {# görev}}, {failedCount, plural, one {# başarısız oldu} other {# başarısız oldu}}"
+
 #: src/renderer/views/ProfileOverlay/parts/ActivityInsights.tsx
 msgid "Most active hour"
 msgstr "En etkin saat"
@@ -12720,6 +12738,10 @@ msgid "No other agents installed"
 msgstr "Başka aracı yüklü değil"
 
 #: src/renderer/components/thread/ThreadBackgroundTaskRow.tsx
+msgid "No output"
+msgstr "Çıktı yok"
+
+#: src/renderer/components/thread/ThreadBackgroundTaskRow.tsx
 msgid "No output yet"
 msgstr "Henüz çıktı yok"
 
@@ -13173,6 +13195,14 @@ msgstr "Eski, {count, plural, one {# çalıştırma} other {# çalıştırma}}"
 msgid "Older, {count, plural, one {# run} other {# runs}}, {failedCount, plural, one {# failed} other {# failed}}"
 msgstr "Eski, {count, plural, one {# çalıştırma} other {# çalıştırma}}, {failedCount, plural, one {# başarısız oldu} other {# başarısız oldu}}"
 
+#: src/renderer/components/thread/ThreadDockUI.tsx
+msgid "Older, {count, plural, one {# task} other {# tasks}}"
+msgstr "Eski, {count, plural, one {# görev} other {# görev}}"
+
+#: src/renderer/components/thread/ThreadDockUI.tsx
+msgid "Older, {count, plural, one {# task} other {# tasks}}, {failedCount, plural, one {# failed} other {# failed}}"
+msgstr "Eski, {count, plural, one {# görev} other {# görev}}, {failedCount, plural, one {# başarısız oldu} other {# başarısız oldu}}"
+
 #: src/renderer/views/PullRequestsOverlay/summary/ActivityFeed.tsx
 #: src/renderer/views/PullRequestsOverlay/timeline/TimelineTab.tsx
 msgid "Oldest first"
@@ -13291,7 +13321,7 @@ msgstr "Yalnızca arşiv veya bittiğinde"
 msgid "Only the conversation moves: this folder isn't a Git repository."
 msgstr "Yalnızca konuşma taşınır: bu klasör bir Git deposu değil."
 
-#. placeholder {0}: i18n.number(state.totalBytes)
+#. placeholder {0}: i18n.number(totalBytes)
 #: src/renderer/components/thread/ThreadBackgroundTaskRow.tsx
 msgid "Only the end of the output is shown ({0} bytes)."
 msgstr "Çıktının yalnızca sonu gösteriliyor ({0} bayt)."
@@ -15357,6 +15387,10 @@ msgstr "Qwen Token Planı"
 msgid "Ralph autonomous loop"
 msgstr "Ralph otonom döngüsü"
 
+#: src/renderer/components/thread/ThreadBackgroundTaskRow.tsx
+msgid "Ran for {elapsed}"
+msgstr "{elapsed} sürdü"
+
 #: src/renderer/components/providers/usageFormat.ts
 msgid "Ran out"
 msgstr "bitti"
@@ -15814,6 +15848,10 @@ msgstr "“{removingTarget}” eklentisi OpenCode’den kaldırılsın mı? Daha
 msgid "Remove {0}"
 msgstr "{0} öğesini kaldır"
 
+#: src/renderer/components/thread/ThreadBackgroundTaskRow.tsx
+msgid "Remove {label} from panel"
+msgstr "{label} öğesini panelden kaldırın"
+
 #: src/renderer/views/SettingsOverlay/parts/SearchExcludeBody.tsx
 msgid "Remove {pattern}"
 msgstr "{pattern} öğesini kaldır"
@@ -15890,6 +15928,7 @@ msgid "Remove from group"
 msgstr "Gruptan kaldır"
 
 #: src/renderer/components/thread/ChatPane/parts/items/ActiveSubAgentTile.tsx
+#: src/renderer/components/thread/ThreadBackgroundTaskRow.tsx
 msgid "Remove from panel"
 msgstr "Panelden kaldır"
 
@@ -19149,7 +19188,12 @@ msgstr "Ses girişini durdur"
 msgid "Stop when"
 msgstr "Şu durumda durdur"
 
+#: src/renderer/components/thread/ThreadBackgroundTaskRow.tsx
+msgid "stopped"
+msgstr "durduruldu"
+
 #: src/renderer/components/devices/DeviceListItem.tsx
+#: src/renderer/components/thread/ThreadBackgroundTaskRow.tsx
 msgid "Stopped"
 msgstr "Durduruldu"
 
@@ -22542,6 +22586,11 @@ msgstr "Algılanan oturum kullanılsın mı?"
 #: src/renderer/components/providers/devin/profileSettings.tsx
 msgid "Use Devin's main account"
 msgstr "Devin’in ana hesabını kullan"
+
+#: src/renderer/views/SettingsOverlay/parts/AppearanceSettings.tsx
+#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndex.ts
+msgid "Use distinct colors for default project letter badges instead of neutral tiles."
+msgstr "Varsayılan proje harf rozetleri için nötr kutucuklar yerine belirgin renkler kullanın."
 
 #: src/renderer/views/ProjectSettingsOverlay/parts/PluginsSection.tsx
 msgid "Use global (off)"

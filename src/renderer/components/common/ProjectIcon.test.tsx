@@ -1,7 +1,13 @@
-import { fireEvent, render, screen, waitFor } from "@testing-library/react";
-import { describe, expect, it, vi } from "vitest";
+import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import type { Project } from "@/shared/contracts";
-import { ProjectIcon, useProjectIconNode } from "./ProjectIcon";
+import { useSharedSettings } from "@/renderer/state/sharedSettingsStore";
+import {
+  ProjectAvatar,
+  ProjectIcon,
+  ProjectMonogramBadge,
+  useProjectIconNode,
+} from "./ProjectIcon";
 
 const { detectProjectIcon, session } = vi.hoisted(() => ({
   detectProjectIcon: vi.fn<() => Promise<string | null>>(),
@@ -135,5 +141,93 @@ describe("auto project icons", () => {
     } finally {
       session.remote = false;
     }
+  });
+});
+
+describe("ProjectMonogramBadge and ProjectAvatar", () => {
+  afterEach(() => {
+    cleanup();
+    useSharedSettings.setState({ colorfulProjectBadges: false });
+  });
+
+  it("renders a neutral monogram tile by default and switches to deterministic color when enabled", () => {
+    useSharedSettings.setState({ colorfulProjectBadges: false });
+    const { container, rerender } = render(
+      <ProjectMonogramBadge seed="project-1" name="alpha-widgets" />,
+    );
+    const neutralBadge = container.querySelector("[data-project-monogram]");
+    expect(neutralBadge).toHaveAttribute("data-project-monogram", "neutral");
+    expect(neutralBadge).toHaveTextContent("A");
+    expect(neutralBadge?.className).toContain("text-foreground");
+    expect(neutralBadge?.className).not.toContain("text-foreground/75");
+    expect(neutralBadge?.getAttribute("style")).not.toContain("linear-gradient");
+
+    act(() => {
+      useSharedSettings.setState({ colorfulProjectBadges: true });
+    });
+    rerender(<ProjectMonogramBadge seed="project-1" name="alpha-widgets" />);
+    const colorfulBadge = container.querySelector("[data-project-monogram]");
+    const variant = colorfulBadge?.getAttribute("data-project-monogram");
+    expect(variant).toBeTruthy();
+    expect(variant).not.toBe("neutral");
+    expect(colorfulBadge?.className).toContain("text-white");
+    expect(colorfulBadge?.getAttribute("style")).toContain("linear-gradient");
+  });
+
+  it("applies size='xs' and custom roundedClassName without conflicting rounded-[4px]", () => {
+    const { container: badgeContainer } = render(
+      <ProjectAvatar project={projectWith("none")} size="xs" />,
+    );
+    const badge = badgeContainer.querySelector("[data-project-monogram]");
+    expect(badge?.className).toContain("size-2.5");
+    expect(badge?.className).toContain("rounded-[3px]");
+    expect(badge?.className).toContain("text-[7px]");
+    expect(badge?.className).not.toContain("rounded-[4px]");
+
+    const { container: fallbackContainer } = render(
+      <ProjectAvatar projectId="project-2" fallbackName="Beta" size="xs" />,
+    );
+    const fallbackBadge = fallbackContainer.querySelector("[data-project-monogram]");
+    expect(fallbackBadge).toHaveTextContent("B");
+    expect(fallbackBadge?.className).toContain("size-2.5");
+    expect(fallbackBadge?.className).toContain("rounded-[3px]");
+    expect(fallbackBadge?.className).toContain("text-[7px]");
+    expect(fallbackBadge?.className).not.toContain("rounded-[4px]");
+
+    const { container: imgContainer } = render(
+      <ProjectAvatar
+        project={{
+          ...projectWith(),
+          iconDataUrl: "data:image/png;base64,iVBORw0KGgo=",
+        }}
+        size="xs"
+      />,
+    );
+    const imgWrapper = imgContainer.querySelector("span");
+    expect(imgWrapper?.className).toContain("size-2.5");
+    expect(imgWrapper?.className).toContain("rounded-[3px]");
+    expect(imgWrapper?.className).not.toContain("rounded-[4px]");
+  });
+
+  it("keeps discovered images and explicit lucide icons unchanged when colorfulProjectBadges is false", () => {
+    useSharedSettings.setState({ colorfulProjectBadges: false });
+    const { container: imgContainer } = render(
+      <ProjectAvatar
+        project={{
+          ...projectWith(),
+          iconDataUrl: "data:image/png;base64,iVBORw0KGgo=",
+        }}
+      />,
+    );
+    expect(imgContainer.querySelector("img")).not.toBeNull();
+    expect(imgContainer.querySelector("[data-project-monogram]")).toBeNull();
+
+    const { container: lucideContainer } = render(
+      <ProjectAvatar project={projectWith("lucide:rocket:red")} />,
+    );
+    const svg = lucideContainer.querySelector("svg");
+    expect(svg).not.toBeNull();
+    expect(svg?.getAttribute("style")).toContain("var(--project-icon-red)");
+    expect(lucideContainer.querySelector("[data-project-monogram]")).toBeNull();
   });
 });

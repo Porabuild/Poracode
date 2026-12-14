@@ -4488,6 +4488,11 @@ msgstr "todo ドックを折りたたむ"
 msgid "Collapse warning"
 msgstr "警告を折りたたむ"
 
+#: src/renderer/views/SettingsOverlay/parts/AppearanceSettings.tsx
+#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndex.ts
+msgid "Colorful project badges"
+msgstr "カラフルなプロジェクトバッジ"
+
 #: src/renderer/views/MainView/parts/Sidebar/parts/useProjectEnvironmentMenuItems.tsx
 msgid "Combine with {name} ({machines})"
 msgstr "{name} と統合 ({machines})"
@@ -4681,6 +4686,7 @@ msgstr "このターミナルでプロンプトを完了します。終了した
 
 #: src/renderer/components/thread/ChatPane/parts/items/ActiveSubAgentTile.tsx
 #: src/renderer/components/thread/ChatPane/parts/items/PlanItem.tsx
+#: src/renderer/components/thread/ThreadBackgroundTaskRow.tsx
 #: src/renderer/components/thread/ThreadTodoDock.tsx
 msgid "completed"
 msgstr "完了しました"
@@ -6765,6 +6771,10 @@ msgstr "閉じる"
 #: src/renderer/components/thread/ThreadErrorDock.tsx
 msgid "Dismiss error"
 msgstr "エラーを閉じる"
+
+#: src/renderer/components/thread/ThreadBackgroundTasksDock.tsx
+msgid "Dismiss finished tasks"
+msgstr "完了したタスクを閉じる"
 
 #: src/renderer/components/thread/ThreadErrorDock.tsx
 #: src/renderer/components/thread/ThreadHistoryNoticeDock.tsx
@@ -11845,6 +11855,14 @@ msgstr "その他, {count, plural, one {# 回} other {# 回}}"
 msgid "More, {count, plural, one {# run} other {# runs}}, {failedCount, plural, one {# failed} other {# failed}}"
 msgstr "その他, {count, plural, one {# 回} other {# 回}}, {failedCount, plural, one {# 失敗しました} other {# 失敗しました}}"
 
+#: src/renderer/components/thread/ThreadDockUI.tsx
+msgid "More, {count, plural, one {# task} other {# tasks}}"
+msgstr "その他, {count, plural, one {# 件のタスク} other {# 件のタスク}}"
+
+#: src/renderer/components/thread/ThreadDockUI.tsx
+msgid "More, {count, plural, one {# task} other {# tasks}}, {failedCount, plural, one {# failed} other {# failed}}"
+msgstr "その他, {count, plural, one {# 件のタスク} other {# 件のタスク}}, {failedCount, plural, one {# 失敗しました} other {# 失敗しました}}"
+
 #: src/renderer/views/ProfileOverlay/parts/ActivityInsights.tsx
 msgid "Most active hour"
 msgstr "最も活発な時間帯"
@@ -12718,6 +12736,10 @@ msgid "No other agents installed"
 msgstr "他のエージェントはインストールされていません"
 
 #: src/renderer/components/thread/ThreadBackgroundTaskRow.tsx
+msgid "No output"
+msgstr "出力なし"
+
+#: src/renderer/components/thread/ThreadBackgroundTaskRow.tsx
 msgid "No output yet"
 msgstr "出力はまだありません"
 
@@ -13171,6 +13193,14 @@ msgstr "以前, {count, plural, one {# 回} other {# 回}}"
 msgid "Older, {count, plural, one {# run} other {# runs}}, {failedCount, plural, one {# failed} other {# failed}}"
 msgstr "以前, {count, plural, one {# 回} other {# 回}}, {failedCount, plural, one {# 失敗しました} other {# 失敗しました}}"
 
+#: src/renderer/components/thread/ThreadDockUI.tsx
+msgid "Older, {count, plural, one {# task} other {# tasks}}"
+msgstr "以前, {count, plural, one {# 件のタスク} other {# 件のタスク}}"
+
+#: src/renderer/components/thread/ThreadDockUI.tsx
+msgid "Older, {count, plural, one {# task} other {# tasks}}, {failedCount, plural, one {# failed} other {# failed}}"
+msgstr "以前, {count, plural, one {# 件のタスク} other {# 件のタスク}}, {failedCount, plural, one {# 失敗しました} other {# 失敗しました}}"
+
 #: src/renderer/views/PullRequestsOverlay/summary/ActivityFeed.tsx
 #: src/renderer/views/PullRequestsOverlay/timeline/TimelineTab.tsx
 msgid "Oldest first"
@@ -13289,7 +13319,7 @@ msgstr "アーカイブまたは完了のときだけ"
 msgid "Only the conversation moves: this folder isn't a Git repository."
 msgstr "会話だけが移動します。このフォルダーは Git リポジトリではありません。"
 
-#. placeholder {0}: i18n.number(state.totalBytes)
+#. placeholder {0}: i18n.number(totalBytes)
 #: src/renderer/components/thread/ThreadBackgroundTaskRow.tsx
 msgid "Only the end of the output is shown ({0} bytes)."
 msgstr "出力の最後のみを表示しています（{0} バイト）。"
@@ -15355,6 +15385,10 @@ msgstr "Qwen Tokenプラン"
 msgid "Ralph autonomous loop"
 msgstr "Ralph 自律ループ"
 
+#: src/renderer/components/thread/ThreadBackgroundTaskRow.tsx
+msgid "Ran for {elapsed}"
+msgstr "実行時間：{elapsed}"
+
 #: src/renderer/components/providers/usageFormat.ts
 msgid "Ran out"
 msgstr "使い切りました"
@@ -15812,6 +15846,10 @@ msgstr "「{removingTarget}」を OpenCode から削除しますか？「見つ�
 msgid "Remove {0}"
 msgstr "{0}を削除"
 
+#: src/renderer/components/thread/ThreadBackgroundTaskRow.tsx
+msgid "Remove {label} from panel"
+msgstr "{label}をパネルから削除"
+
 #: src/renderer/views/SettingsOverlay/parts/SearchExcludeBody.tsx
 msgid "Remove {pattern}"
 msgstr "{pattern}を削除"
@@ -15888,6 +15926,7 @@ msgid "Remove from group"
 msgstr "グループから削除"
 
 #: src/renderer/components/thread/ChatPane/parts/items/ActiveSubAgentTile.tsx
+#: src/renderer/components/thread/ThreadBackgroundTaskRow.tsx
 msgid "Remove from panel"
 msgstr "パネルから削除"
 
@@ -19147,7 +19186,12 @@ msgstr "音声入力を停止する"
 msgid "Stop when"
 msgstr "停止条件"
 
+#: src/renderer/components/thread/ThreadBackgroundTaskRow.tsx
+msgid "stopped"
+msgstr "停止済み"
+
 #: src/renderer/components/devices/DeviceListItem.tsx
+#: src/renderer/components/thread/ThreadBackgroundTaskRow.tsx
 msgid "Stopped"
 msgstr "停止中"
 
@@ -22540,6 +22584,11 @@ msgstr "検出されたセッションを使用しますか?"
 #: src/renderer/components/providers/devin/profileSettings.tsx
 msgid "Use Devin's main account"
 msgstr "Devinのメインアカウントを使用"
+
+#: src/renderer/views/SettingsOverlay/parts/AppearanceSettings.tsx
+#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndex.ts
+msgid "Use distinct colors for default project letter badges instead of neutral tiles."
+msgstr "デフォルトのプロジェクト文字バッジに、ニュートラルなタイルではなく個別の色を使用します。"
 
 #: src/renderer/views/ProjectSettingsOverlay/parts/PluginsSection.tsx
 msgid "Use global (off)"

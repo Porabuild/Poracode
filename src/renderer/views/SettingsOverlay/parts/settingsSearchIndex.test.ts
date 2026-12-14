@@ -197,6 +197,12 @@ describe("searchSettings", () => {
     expect(searchSettings("glass", t, remote).map((r) => r.anchor)).toContain(
       "appearance.translucentSidebar",
     );
+    expect(searchSettings("colorful project badges", t, remote).map((r) => r.anchor)).toContain(
+      "appearance.colorfulProjectBadges",
+    );
+    expect(searchSettings("monogram", t, remote).map((r) => r.anchor)).toContain(
+      "appearance.colorfulProjectBadges",
+    );
     expect(searchSettings("review mode", t, remote).map((r) => r.anchor)).toContain(
       "git.gitReviewMode",
     );

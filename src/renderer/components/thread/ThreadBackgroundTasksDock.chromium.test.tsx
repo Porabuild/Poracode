@@ -5,7 +5,11 @@ import type { BackgroundTask } from "@/shared/contracts";
 import { AppProvider } from "@/renderer/components/ui/provider";
 import { useAppStore } from "@/renderer/state/appStore";
 import { useSharedSettings } from "@/renderer/state/sharedSettingsStore";
-import { useThreadBackgroundTasksDockStore } from "@/renderer/state/threadBackgroundTasksDockStore";
+import {
+  resetThreadBackgroundTasksDockStore,
+  useThreadBackgroundTasksDockStore,
+  type FinishedBackgroundTask,
+} from "@/renderer/state/threadBackgroundTasksDockStore";
 import { ThreadBackgroundTasksDock } from "./ThreadBackgroundTasksDock";
 
 async function browserPage() {
@@ -33,13 +37,27 @@ function makeTask(taskId: string, command: string, description = command): Backg
   };
 }
 
+function makeFinishedTask(
+  index: number,
+  status: "completed" | "stopped" = "completed",
+): FinishedBackgroundTask {
+  return {
+    id: `fin-${index}:1000`,
+    taskId: `fin-${index}`,
+    kind: "command",
+    category: "command",
+    description: `node finished-worker-${index}.mjs --watch`,
+    command: `node finished-worker-${index}.mjs --watch`,
+    startedAt: 1_000,
+    finishedAt: 29_000 + index * 1_000,
+    status,
+  };
+}
+
 describe("ThreadBackgroundTasksDock Chromium layout", () => {
   beforeEach(() => {
     vi.restoreAllMocks();
-    useThreadBackgroundTasksDockStore.setState({
-      collapsed: false,
-      dismissedTasksKeyByThread: {},
-    });
+    resetThreadBackgroundTasksDockStore();
     useAppStore.setState({ runtimeBackgroundTasksByThread: {} });
   });
 
@@ -214,5 +232,54 @@ describe("ThreadBackgroundTasksDock Chromium layout", () => {
     expect(list.scrollHeight).toBeGreaterThan(list.clientHeight);
     list.scrollTop = 80;
     expect(list.scrollTop).toBeGreaterThan(0);
+  });
+
+  it("renders finished tasks with More/Older disclosures and bounded scroll in right placement", async () => {
+    const page = await browserPage();
+    await page.viewport(1280, 900);
+
+    const finished = Array.from({ length: 14 }, (_, idx) =>
+      makeFinishedTask(idx + 1, idx % 2 === 1 ? "stopped" : "completed"),
+    );
+    useThreadBackgroundTasksDockStore.setState({
+      finishedByThread: { "thread-finished-layout": finished },
+    });
+
+    const previousThemeMode = useSharedSettings.getState().themeMode;
+    useSharedSettings.setState({ themeMode: "dark" });
+
+    try {
+      render(
+        <AppProvider>
+          <div className="w-[340px] bg-[var(--background)] p-3 text-foreground">
+            <ThreadBackgroundTasksDock threadId="thread-finished-layout" placement="right" />
+          </div>
+        </AppProvider>,
+      );
+
+      const region = screen.getByRole("region", { name: "Background tasks" });
+      expect(region.textContent).toContain("14");
+      const moreButton = screen.getByRole("button", { name: "More, 10 tasks" });
+      fireEvent.click(moreButton);
+      expect(screen.getByText(/finished-worker-14\.mjs/)).toBeInTheDocument();
+
+      const list = region.querySelector<HTMLUListElement>("ul")!;
+      expect(list.getBoundingClientRect().height).toBeLessThanOrEqual(490);
+      expect(getComputedStyle(list).overflowY).toBe("auto");
+      expect(list.scrollHeight).toBeGreaterThan(list.clientHeight);
+
+      // When an active task runs, finished tasks move behind Older without breaking layout bounds.
+      useAppStore.setState({
+        runtimeBackgroundTasksByThread: {
+          "thread-finished-layout": [makeTask("active-1", "pnpm dev --port 3100")],
+        },
+      });
+      const olderButton = await screen.findByRole("button", { name: "Older, 14 tasks" });
+      expect(olderButton).toBeInTheDocument();
+      fireEvent.click(olderButton);
+      expect(screen.getByText(/finished-worker-1\.mjs/)).toBeInTheDocument();
+    } finally {
+      useSharedSettings.setState({ themeMode: previousThemeMode });
+    }
   });
 });

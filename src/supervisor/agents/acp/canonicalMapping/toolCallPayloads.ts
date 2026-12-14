@@ -23,7 +23,7 @@ import {
   normalizeToolText,
 } from "./contentExtraction";
 import { closeOpenContentItems, resetMapperForTurnEnd } from "./state";
-import type { AcpMapperState, AcpToolCallItemState } from "./state";
+import type { AcpMapperState, AcpToolCallItemState, ResetMapperTurnEndOptions } from "./state";
 import { flushTextStreamExtension } from "./textStreamExtension";
 import { readAcpCommandStatus } from "./commandStatus";
 
@@ -101,12 +101,15 @@ export function buildAcpToolCallPayload(
     kind,
     resolveTerminalOutput,
   });
+  const rawOutputResult = hasSubstantialAcpRawOutput(toolCall.rawOutput)
+    ? toolCall.rawOutput
+    : undefined;
   const resourceLinkResult =
     itemType === "tool_call" &&
     kind?.toLowerCase() === "search" &&
     contentResult === undefined &&
     resourceResult === undefined &&
-    !hasSubstantialAcpRawOutput(toolCall.rawOutput)
+    rawOutputResult === undefined
       ? extractToolCallResourceLinkResult(toolCall.content)
       : undefined;
   // Images may be inline base64, a `uri`-only reference, or — for a completed
@@ -137,11 +140,13 @@ export function buildAcpToolCallPayload(
     status,
     ...(resourceResult !== undefined
       ? { result: resourceResult }
-      : contentResult !== undefined
-        ? { result: contentResult }
-        : resourceLinkResult !== undefined
-          ? { result: resourceLinkResult }
-          : {}),
+      : rawOutputResult !== undefined
+        ? { result: rawOutputResult }
+        : contentResult !== undefined
+          ? { result: contentResult }
+          : resourceLinkResult !== undefined
+            ? { result: resourceLinkResult }
+            : {}),
     ...(images.length > 0 ? { images } : {}),
     ...(title ? { title } : {}),
     ...(kind ? { kind } : {}),
@@ -157,7 +162,7 @@ export function buildAcpToolCallPayload(
     const fallback = commandFromToolTitle(title, kind);
     const command = cmd ?? fallback ?? "";
     const commandResult =
-      contentResult === undefined && command.length > 0
+      contentResult === undefined && rawOutputResult === undefined && command.length > 0
         ? resolveTerminalOutputByCommand?.(command)
         : undefined;
     return {
@@ -468,8 +473,35 @@ export function applyTerminalToolCallName(
   return { merged: { ...merged, name }, emitted: { ...emitted, name } };
 }
 
-/** Close any open assistant/user/reasoning/tool-call/plan items as a turn boundary. */
-export function closeOpenTurnItems(state: AcpMapperState): RuntimeEvent[] {
+/** Seal any open plan item without leaving steps `in_progress`, idempotently. */
+export function sealOpenPlanItem(state: AcpMapperState): RuntimeEvent[] {
+  const itemId = state.openPlanItemId;
+  if (!itemId) return [];
+  const steps = (state.openPlanSteps ?? []).map((step) => ({
+    ...step,
+    status: step.status === "in_progress" ? ("pending" as const) : step.status,
+  }));
+  delete state.openPlanItemId;
+  delete state.openPlanSteps;
+  return [
+    {
+      type: "item.completed",
+      threadId: state.threadId,
+      itemId,
+      payload: { steps },
+    },
+  ];
+}
+
+/**
+ * Close open assistant/user/reasoning/tool-call items at a turn boundary,
+ * sealing any open plan unless `preservePlan` keeps it open across an
+ * intermediate background-work hold.
+ */
+export function closeOpenTurnItems(
+  state: AcpMapperState,
+  options?: ResetMapperTurnEndOptions,
+): RuntimeEvent[] {
   const events: RuntimeEvent[] = [];
   events.push(...flushTextStreamExtension(state));
   events.push(...closeOpenContentItems(state));
@@ -483,20 +515,10 @@ export function closeOpenTurnItems(state: AcpMapperState): RuntimeEvent[] {
       payload: finalizeToolCallPayload(state, item),
     });
   }
-  if (state.openPlanItemId) {
-    events.push({
-      type: "item.completed",
-      threadId: state.threadId,
-      itemId: state.openPlanItemId,
-      payload: {
-        steps: (state.openPlanSteps ?? []).map((step) => ({
-          ...step,
-          status: step.status === "in_progress" ? "pending" : step.status,
-        })),
-      },
-    });
+  if (!options?.preservePlan) {
+    events.push(...sealOpenPlanItem(state));
   }
-  resetMapperForTurnEnd(state);
+  resetMapperForTurnEnd(state, options);
   return events;
 }
 

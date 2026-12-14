@@ -4,7 +4,10 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { renderWithI18n as render } from "@/renderer/testUtils/i18n";
 import { useAppStore } from "@/renderer/state/appStore";
 import { useComposerBubbleSlotStore } from "@/renderer/state/composerBubbleSlotStore";
-import { useThreadBackgroundTasksDockStore } from "@/renderer/state/threadBackgroundTasksDockStore";
+import {
+  resetThreadBackgroundTasksDockStore,
+  useThreadBackgroundTasksDockStore,
+} from "@/renderer/state/threadBackgroundTasksDockStore";
 import { ComposerInfoChips } from "./ComposerInfoChips";
 
 vi.mock("@/renderer/components/thread/ChatPane/parts/items/ActiveSubAgentTile", () => ({
@@ -15,7 +18,78 @@ vi.mock("@/renderer/components/thread/ChatPane/parts/items/ActiveSubAgentTile", 
 describe("ComposerInfoChips", () => {
   afterEach(() => {
     useAppStore.setState({ runtimeBackgroundTasksByThread: {} });
-    useThreadBackgroundTasksDockStore.setState({ dismissedTasksKeyByThread: {} });
+    resetThreadBackgroundTasksDockStore();
+  });
+
+  it("ignores finished-only background tasks and counts only active tasks in the compact chip", () => {
+    useThreadBackgroundTasksDockStore.setState({
+      finishedByThread: {
+        "thread-1": [
+          {
+            id: "done-1:100",
+            taskId: "done-1",
+            kind: "command",
+            description: "Finished build",
+            startedAt: 100,
+            finishedAt: 200,
+            status: "completed",
+          },
+          {
+            id: "done-2:150",
+            taskId: "done-2",
+            kind: "command",
+            description: "Finished lint",
+            startedAt: 120,
+            finishedAt: 220,
+            status: "stopped",
+          },
+        ],
+      },
+    });
+    const { rerender } = render(
+      <ComposerInfoChips
+        threadId="thread-1"
+        agentStatus={undefined}
+        project={undefined}
+        projectLocation={{ kind: "posix", path: "/repo" }}
+        todoDockState={null}
+        goalDockState={null}
+        errorDockStates={[]}
+        onGoalDockDismiss={() => undefined}
+        onDismissError={() => undefined}
+        hidden={false}
+      />,
+    );
+
+    expect(screen.queryByRole("button", { name: "Background tasks" })).toBeNull();
+
+    // Mixed active + finished: chip shows active count (1), and sheet omits finished rows and Older.
+    useAppStore.setState({
+      runtimeBackgroundTasksByThread: {
+        "thread-1": [{ taskId: "live-1", kind: "command", description: "pnpm test" }],
+      },
+    });
+    rerender(
+      <ComposerInfoChips
+        threadId="thread-1"
+        agentStatus={undefined}
+        project={undefined}
+        projectLocation={{ kind: "posix", path: "/repo" }}
+        todoDockState={null}
+        goalDockState={null}
+        errorDockStates={[]}
+        onGoalDockDismiss={() => undefined}
+        onDismissError={() => undefined}
+        hidden={false}
+      />,
+    );
+
+    const chip = screen.getByRole("button", { name: "Background tasks" });
+    expect(chip).toHaveTextContent("1");
+    fireEvent.click(chip);
+    expect(screen.getByText("pnpm test")).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: /^Older/ })).toBeNull();
+    expect(screen.queryByText("Finished build")).toBeNull();
   });
 
   it("opens live background tasks from a compact info chip", () => {

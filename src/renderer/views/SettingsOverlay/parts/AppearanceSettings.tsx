@@ -31,6 +31,8 @@ export function AppearanceSettings() {
   const setGuiChatFontSize = useSharedSettings((state) => state.setGuiChatFontSize);
   const sidebarTranslucency = useSharedSettings((state) => state.sidebarTranslucency);
   const setSidebarTranslucency = useSharedSettings((state) => state.setSidebarTranslucency);
+  const colorfulProjectBadges = useSharedSettings((state) => state.colorfulProjectBadges);
+  const setColorfulProjectBadges = useSharedSettings((state) => state.setColorfulProjectBadges);
   const sidebarGlassTint = useSharedSettings((state) => state.sidebarGlassTint);
   const setSidebarGlassTint = useSharedSettings((state) => state.setSidebarGlassTint);
   const remote = isRemoteSession();
@@ -157,6 +159,26 @@ export function AppearanceSettings() {
           onChange={(value) => {
             startTransition(() => {
               setGuiChatFontSize(Number.parseInt(value, 10) || 13);
+            });
+          }}
+        />
+      </SettingRow>
+
+      <SettingRow
+        anchorId="appearance.colorfulProjectBadges"
+        title={t`Colorful project badges`}
+        description={
+          <Trans>
+            Use distinct colors for default project letter badges instead of neutral tiles.
+          </Trans>
+        }
+      >
+        <ToggleSwitch
+          aria-label={t`Colorful project badges`}
+          isSelected={colorfulProjectBadges}
+          onChange={(selected) => {
+            startTransition(() => {
+              setColorfulProjectBadges(selected);
             });
           }}
         />

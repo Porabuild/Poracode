@@ -171,6 +171,12 @@ describe("device-local terminal settings", () => {
       pickRemoteSettings({ ...defaultSharedSettings, usageDisplayMode: "remaining" }),
     ).not.toHaveProperty("usageDisplayMode");
   });
+  it("excludes colorfulProjectBadges from native/browser remote settings", () => {
+    expect(REMOTE_SETTINGS_KEYS).not.toContain("colorfulProjectBadges");
+    expect(
+      pickRemoteSettings({ ...defaultSharedSettings, colorfulProjectBadges: true }),
+    ).not.toHaveProperty("colorfulProjectBadges");
+  });
 });
 
 describe("pairing presence compatibility", () => {
