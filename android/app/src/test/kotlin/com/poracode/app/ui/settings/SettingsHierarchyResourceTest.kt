@@ -13,7 +13,7 @@ class SettingsHierarchyResourceTest {
         val settings = values(root.resolve("values/settings_hierarchy.xml"))
         assertEquals(58, settings.size)
         val crewsAgents = values(root.resolve("values/crews_agents.xml"))
-        assertEquals(25, crewsAgents.size)
+        assertEquals(27, crewsAgents.size)
         val diagnostics = values(root.resolve("values/diagnostics.xml"))
         assertEquals(7, diagnostics.size)
         val hosts = values(root.resolve("values/hosts.xml"))
