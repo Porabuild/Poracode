@@ -495,8 +495,10 @@ async function main() {
     platform,
   );
 
-  // 2. Create the stage in tmp (outside the workspace).
-  const stageRoot = mkdtempSync(join(releaseScratchRoot(), "poracode-stage-"));
+  // 2. Create the stage in tmp (outside the workspace). Canonicalize through
+  // realpathSync so symlinked tmpdirs (macOS /var -> /private/var) keep
+  // packaged resource custody checks free of symlink segments.
+  const stageRoot = realpathSync.native(mkdtempSync(join(releaseScratchRoot(), "poracode-stage-")));
   console.log(`[stage] root: ${stageRoot}`);
 
   try {
