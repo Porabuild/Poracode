@@ -282,7 +282,7 @@ describe("SSH runtime bundle", () => {
     expect(entries).toContain("cursorSdkWorker.mjs");
     expect(entries).toContain("supervisor.ssh-runtime-manifest.json");
     expect(entries).not.toContain("main.cjs");
-    const packageEntry = execFileSync(tar, ["-xOf", archiveName, "./package.json"], {
+    const packageEntry = execFileSync(tar, ["-xOf", archiveName, "package.json"], {
       cwd: archiveDir,
     }).toString("utf8");
     const packageJson = JSON.parse(packageEntry) as { dependencies: Record<string, string> };
@@ -346,7 +346,7 @@ describe("SSH runtime bundle", () => {
     expect(second.hash).not.toBe(first.hash);
     const code = execFileSync(
       process.platform === "win32" ? "tar.exe" : "tar",
-      ["-xOf", basename(second.archivePath), "./supervisor.cjs"],
+      ["-xOf", basename(second.archivePath), "supervisor.cjs"],
       { cwd: options.cacheDir, encoding: "utf8" },
     );
     expect(code).toBe("SUPERvisor");
@@ -394,7 +394,7 @@ describe("SSH runtime bundle", () => {
     const packaged = JSON.parse(
       execFileSync(
         tar,
-        ["-xOf", basename(rebuilt.archivePath), "./supervisor.ssh-runtime-manifest.json"],
+        ["-xOf", basename(rebuilt.archivePath), "supervisor.ssh-runtime-manifest.json"],
         { cwd: options.cacheDir, encoding: "utf8" },
       ),
     ) as { version: number; sourceHash: string };

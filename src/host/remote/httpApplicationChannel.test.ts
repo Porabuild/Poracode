@@ -162,3 +162,32 @@ it("rejects malformed header pairs and closes the private connection", async () 
   await once(socket, "close");
   expect(socket.destroyed).toBe(true);
 });
+
+it("destroys the private socket without throwing when ECONNRESET arrives after response finish", async () => {
+  let serverSocket: Socket | undefined;
+  const app = createServer((_req, res) => {
+    res.writeHead(200);
+    res.end("ok");
+  });
+  const bridge = createBridge((socket) => {
+    serverSocket = socket;
+    serveHttpApplication(socket, app);
+  });
+  servers.push(app, bridge);
+  await new Promise<void>((resolve) => bridge.listen(0, "127.0.0.1", resolve));
+  const address = bridge.address();
+  if (!address || typeof address === "string") throw new Error("Missing test listener address.");
+  const client = connect(address.port, "127.0.0.1");
+  sockets.push(client);
+  await once(client, "connect");
+  client.write(Buffer.concat([frame({ ...request, method: "GET" }), Buffer.alloc(4)]));
+  await readFrame(client);
+  await readFrame(client);
+  await readFrame(client);
+  expect(serverSocket).toBeDefined();
+  const closed = new Promise<void>((resolve) => serverSocket!.once("close", resolve));
+  const resetError = Object.assign(new Error("read ECONNRESET"), { code: "ECONNRESET" });
+  serverSocket!.emit("error", resetError);
+  await closed;
+  expect(serverSocket!.destroyed).toBe(true);
+});

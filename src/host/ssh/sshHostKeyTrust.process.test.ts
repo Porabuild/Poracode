@@ -147,6 +147,8 @@ describe.skipIf(!canRun)("SshHostKeyTrust against an isolated sshd", () => {
           "PasswordAuthentication no",
           "KbdInteractiveAuthentication no",
           "PermitRootLogin prohibit-password",
+          // Temp fixture root lives under os.tmpdir() (sticky 01777).
+          "StrictModes no",
           "UsePAM no",
           "AllowTcpForwarding no",
           "AllowAgentForwarding no",

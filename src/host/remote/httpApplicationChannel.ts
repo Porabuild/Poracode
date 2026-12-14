@@ -440,10 +440,10 @@ function validMetadata(value: unknown): value is RequestMetadata {
 
 /** Receives one Rust-parsed HTTP request on an authenticated private socket. */
 export function serveHttpApplication(socket: Socket, server: Server): void {
-  const reader = new FrameReader(socket);
   let finished = false;
   let activeRequest: PrivateIncomingMessage | undefined;
   let activeResponse: PrivateServerResponse | undefined;
+  const reader = new FrameReader(socket);
   const fail = (error: Error) => {
     if (finished) return;
     finished = true;
@@ -454,6 +454,16 @@ export function serveHttpApplication(socket: Socket, server: Server): void {
     if (activeRequest && !activeRequest.destroyed) activeRequest.destroy(error);
     if (activeResponse && !activeResponse.destroyed) activeResponse.destroy(error);
   };
+  // Keep a persistent socket error handler for the entire channel lifetime:
+  // FrameReader detaches its one-shot listener on close/unshift, and Linux
+  // Unix sockets can emit asynchronous ECONNRESET after half-close or upgrade.
+  socket.on("error", (error: Error) => {
+    if (!finished) {
+      fail(error);
+      return;
+    }
+    socket.destroy();
+  });
   socket.once("close", () => {
     const premature = !finished;
     finished = true;

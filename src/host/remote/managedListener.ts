@@ -347,10 +347,15 @@ export class ManagedListener implements RemoteListener {
       } catch {
         return reject();
       }
+      const postClearGuard = () => {
+        socket.destroy();
+      };
+      socket.on("error", postClearGuard);
       clear();
       socket.write(proof("bridge"));
       host.server.emit("applicationChannel", socket);
       if (!socket.destroyed) serveHttpApplication(socket, host.server);
+      socket.off("error", postClearGuard);
     };
     socket.once("error", reject);
     socket.once("close", clear);
