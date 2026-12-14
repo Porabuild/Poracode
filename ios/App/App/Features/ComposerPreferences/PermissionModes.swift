@@ -87,12 +87,11 @@ enum PermissionModes {
     _ capabilities: [String: JSONValue],
     approvalPolicy: String?, approvalsReviewer: String?, sandboxMode: String?
   ) -> PermissionModeKind {
-    let sandboxes = optionIDs(capabilities["sandboxModes"])
     let effectiveSandbox = sandboxMode.flatMap { $0.isEmpty ? nil : $0 }
       ?? capabilities["defaultSandboxMode"]?.stringValue
     if let trusted = trustedApprovalPolicy(capabilities), approvalPolicy == trusted {
       let sandbox = trustedSandboxMode(capabilities)
-      if sandbox == nil || sandboxes.isEmpty || effectiveSandbox == sandbox {
+      if sandbox == nil || effectiveSandbox == sandbox {
         return .trusted
       }
     }
@@ -100,7 +99,7 @@ enum PermissionModes {
       let reviewer = approvalsReviewer.flatMap { $0.isEmpty ? nil : $0 }
         ?? capabilities["defaultApprovalsReviewer"]?.stringValue
       let reviewerMatches = auto.approvalsReviewer == nil || reviewer == auto.approvalsReviewer
-      let sandboxMatches = auto.sandboxMode == nil || sandboxes.isEmpty || effectiveSandbox == auto.sandboxMode
+      let sandboxMatches = auto.sandboxMode == nil || effectiveSandbox == auto.sandboxMode
       if reviewerMatches, sandboxMatches { return .auto }
     }
     return .restricted

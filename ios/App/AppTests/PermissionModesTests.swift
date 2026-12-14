@@ -84,6 +84,19 @@ final class PermissionModesTests: XCTestCase {
     XCTAssertEqual(kind("on-request", sandbox: "read-only"), .restricted)
     XCTAssertEqual(kind("never", sandbox: "danger-full-access"), .trusted)
     XCTAssertEqual(kind("never", sandbox: "read-only"), .restricted)
+    // An omitted sandboxModes list accepts any declared sandbox, so declared
+    // Auto/Trusted sandboxes still have to match.
+    var withoutSandboxList = codexLike
+    withoutSandboxList.removeValue(forKey: "sandboxModes")
+    XCTAssertEqual(
+      PermissionModes.classify(withoutSandboxList, approvalPolicy: "never", approvalsReviewer: nil,
+        sandboxMode: "danger-full-access"), .trusted)
+    XCTAssertEqual(
+      PermissionModes.classify(withoutSandboxList, approvalPolicy: "never", approvalsReviewer: nil,
+        sandboxMode: "read-only"), .restricted)
+    XCTAssertEqual(
+      PermissionModes.classify(withoutSandboxList, approvalPolicy: "on-request", approvalsReviewer: "auto_review",
+        sandboxMode: "read-only"), .restricted)
   }
 
   // MARK: - Visible options

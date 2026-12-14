@@ -116,13 +116,12 @@ internal object PermissionModes {
         approvalsReviewer: String?,
         sandboxMode: String?,
     ): PermissionModeKind {
-        val sandboxes = optionIds(capabilities["sandboxModes"])
         val effectiveSandbox = sandboxMode?.takeIf(String::isNotEmpty)
             ?: capabilities.stringValue("defaultSandboxMode")
         val trusted = trustedApprovalPolicy(capabilities)
         if (trusted != null && approvalPolicy == trusted) {
             val sandbox = trustedSandboxMode(capabilities)
-            if (sandbox == null || sandboxes.isEmpty() || effectiveSandbox == sandbox) {
+            if (sandbox == null || effectiveSandbox == sandbox) {
                 return PermissionModeKind.TRUSTED
             }
         }
@@ -131,7 +130,7 @@ internal object PermissionModes {
             val reviewer = approvalsReviewer?.takeIf(String::isNotEmpty)
                 ?: capabilities.stringValue("defaultApprovalsReviewer")
             val reviewerMatches = auto.approvalsReviewer == null || reviewer == auto.approvalsReviewer
-            val sandboxMatches = auto.sandboxMode == null || sandboxes.isEmpty() || effectiveSandbox == auto.sandboxMode
+            val sandboxMatches = auto.sandboxMode == null || effectiveSandbox == auto.sandboxMode
             if (reviewerMatches && sandboxMatches) return PermissionModeKind.AUTO
         }
         return PermissionModeKind.RESTRICTED

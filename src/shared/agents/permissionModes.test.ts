@@ -111,6 +111,28 @@ describe("permission mode classification", () => {
     expect(
       classifyPermissionConfig(codexLike, { approvalPolicy: "never", sandboxMode: "read-only" }),
     ).toBe("restricted");
+    // An omitted sandboxModes list accepts any declared sandbox, so declared
+    // Auto/Trusted sandboxes still have to match.
+    const withoutSandboxList = caps({ ...codexLike, sandboxModes: [] });
+    expect(
+      classifyPermissionConfig(withoutSandboxList, {
+        approvalPolicy: "never",
+        sandboxMode: "danger-full-access",
+      }),
+    ).toBe("trusted");
+    expect(
+      classifyPermissionConfig(withoutSandboxList, {
+        approvalPolicy: "never",
+        sandboxMode: "read-only",
+      }),
+    ).toBe("restricted");
+    expect(
+      classifyPermissionConfig(withoutSandboxList, {
+        approvalPolicy: "on-request",
+        approvalsReviewer: "auto_review",
+        sandboxMode: "read-only",
+      }),
+    ).toBe("restricted");
   });
 });
 
