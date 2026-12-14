@@ -158,13 +158,17 @@ fn discovers_nested_recent_and_future_mtime_logs_once_and_ignores_old_and_cache_
         &[line("upper", "r3", "model-opus", 500)],
     );
     write_file(&cache_path, &["not a usage log".to_owned()]);
-    File::open(&old)
+    OpenOptions::new()
+        .write(true)
+        .open(&old)
         .expect("open old fixture")
         .set_times(FileTimes::new().set_modified(
             UNIX_EPOCH + Duration::from_millis((SINCE_MS - 24 * 60 * 60 * 1000) as u64),
         ))
         .expect("set old fixture mtime");
-    File::open(&future_mtime)
+    OpenOptions::new()
+        .write(true)
+        .open(&future_mtime)
         .expect("open future-mtime fixture")
         .set_times(
             FileTimes::new().set_modified(UNIX_EPOCH + Duration::from_millis(1_830_297_600_000)),
