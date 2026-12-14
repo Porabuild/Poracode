@@ -4037,6 +4037,10 @@ msgstr "行をクリックしてコメントします。行番号をドラッグ
 msgid "Click a shortcut to record a new key, or ＋ to add another."
 msgstr "ショートカットをクリックして新しいキーを記録するか、＋で別のキーを追加します。"
 
+#: src/renderer/components/thread/ThreadHeaderPromptTitle.tsx
+msgid "Click to scroll to prompt"
+msgstr "クリックしてプロンプトまでスクロール"
+
 #: src/renderer/views/MainView/parts/CreateProject/CloneProjectModal.tsx
 #: src/renderer/views/SettingsOverlay/parts/MobileRemoteProjectsSheet.tsx
 #: src/renderer/views/SettingsOverlay/parts/RemoteServersSettings.tsx
@@ -11905,7 +11909,7 @@ msgid "Move device to window"
 msgstr "デバイスを別ウィンドウに移動"
 
 #: src/renderer/components/thread/PaneDragAndDrop.tsx
-#: src/renderer/components/thread/ThreadView.tsx
+#: src/renderer/components/thread/ThreadHeaderPromptTitle.tsx
 msgid "Move pane"
 msgstr "ペインを移動"
 
@@ -17362,7 +17366,7 @@ msgid "Scroll to bottom"
 msgstr "一番下までスクロール"
 
 #: src/renderer/components/thread/ChatPane/ChatPromptRail.tsx
-#: src/renderer/components/thread/ChatPane/StickyPrompt.tsx
+#: src/renderer/components/thread/ThreadHeaderPromptTitle.tsx
 msgid "Scroll to prompt: {preview}"
 msgstr "プロンプトまでスクロール: {preview}"
 
