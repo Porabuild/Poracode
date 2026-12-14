@@ -12,7 +12,7 @@ export function columnNames(sqlite: SqliteDatabase, table: string): Set<string> 
 
 // Grant columns/journal/guards are deliberately NOT SAFE_COLUMN_REPAIRS:
 // losing custody at schema 55/56 must refuse, not recreate an empty grant or journal.
-import REQUIRED_COLUMNS from "../../../native/hostdb-writer/src/migrations/required_columns.json";
+import REQUIRED_COLUMNS from "../../../native/hostdb-writer/src/migrations/required_columns.json" with { type: "json" };
 
 export function assertRequiredDatabaseSchema(sqlite: SqliteDatabase): void {
   const missing: string[] = [];

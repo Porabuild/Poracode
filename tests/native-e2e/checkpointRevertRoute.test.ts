@@ -7,7 +7,7 @@ import type { Thread } from "../../src/shared/contracts";
 import { applyThreadRuntimeEventsNow } from "../../src/host/db/runtimeItemsWriter.testFixtures";
 import { executeDatabaseRead } from "../../src/host/db/databaseReadOperations.testFixtures";
 import { closeDatabase, initDatabase } from "../../src/host/db/connection";
-import { dbGetProjects } from "../../src/host/db/projectsThreads";
+import { dbGetProjects } from "../../src/host/db/projectsThreads.testFixtures";
 import { dbUpsertThread } from "../../src/host/db/threadWrites.testFixtures";
 import { ProcessCleanup } from "./harness/processCleanup";
 import { startRealHost, type RealHostHandle } from "./harness/realHost";

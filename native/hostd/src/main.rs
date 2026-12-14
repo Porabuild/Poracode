@@ -1719,6 +1719,9 @@ fn run() -> Result<(), String> {
                     .map_err(|e| e.to_string());
             }
             "--shell-listeners-v1" => {
+                // Keep listeners callable across a process-group SIGINT/SIGTERM
+                // until the owner finishes `host.listener.stop`/`close` and closes stdin.
+                install_signal_handlers()?;
                 return poracode_hostd::managed_listener::serve_shell().map_err(|e| e.to_string());
             }
             "--tls-probe-stdio" => {
