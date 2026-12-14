@@ -188,10 +188,6 @@ class PendingBridgeRequest {
     try {
       while (!this.settled && !this.uploadEnded) {
         const remaining = body.byteLength - this.uploadOffset;
-        if (remaining === 0) {
-          this.postUploadEnd();
-          return;
-        }
         if (this.uploadCredit <= 0) return;
         const size = Math.min(this.uploadCredit, remaining, REMOTE_HTTP_UPLOAD_CHUNK_BYTES);
         const start = this.uploadOffset;
@@ -207,6 +203,10 @@ class PendingBridgeRequest {
         });
         this.uploadOffset += size;
         this.uploadCredit -= size;
+        if (this.uploadOffset >= body.byteLength) {
+          this.postUploadEnd();
+          return;
+        }
         // Yield between quanta so a large grant is still delivered as small
         // bounded messages instead of one synchronous full-body loop, without
         // hitting Chromium's 4ms nested-setTimeout clamp.

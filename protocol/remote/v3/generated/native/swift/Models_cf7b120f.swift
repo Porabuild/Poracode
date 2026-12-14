@@ -162,7 +162,7 @@ public struct WebSocketClientMessageU2DOptionU2D9_5af10e67b4: Codable, Sendable,
   }
 }
 
-public enum WebSocketClientMessage_e9bd2683fc: Codable, Sendable {
+public enum WebSocketClientMessage_7185b81ec9: Codable, Sendable {
   case option1(WebSocketClientMessageU2DOptionU2D1_71365ae672)
   case option2(WebSocketClientMessageU2DOptionU2D2_9eaa25e68d)
   case option3(WebSocketClientMessageU2DOptionU2D3_107db71e16)
@@ -172,12 +172,13 @@ public enum WebSocketClientMessage_e9bd2683fc: Codable, Sendable {
   case option7(WebSocketClientMessageU2DOptionU2D7_d550ef9994)
   case option8(WebSocketClientMessageU2DOptionU2D8_838adcbcaf)
   case option9(WebSocketClientMessageU2DOptionU2D9_5af10e67b4)
-  case option10(WebSocketClientMessageU2DOptionU2D10_3f58316dbb)
-  case option11(WebSocketClientMessageU2DOptionU2D11_d2299af726)
-  case option12(WebSocketClientMessageU2DOptionU2D12_93bef3a552)
+  case option10(WebSocketClientMessageU2DOptionU2D10_c297491bae)
+  case option11(WebSocketClientMessageU2DOptionU2D11_3f58316dbb)
+  case option12(WebSocketClientMessageU2DOptionU2D12_d2299af726)
+  case option13(WebSocketClientMessageU2DOptionU2D13_93bef3a552)
   public init(from decoder: Decoder) throws {
     let container = try decoder.singleValueContainer()
-    var matches: [(Int, WebSocketClientMessage_e9bd2683fc)] = []
+    var matches: [(Int, WebSocketClientMessage_7185b81ec9)] = []
     if RemoteUnionProbe.matchesProperty(decoder, property: "type", literals: [.string("cross-host-read-result")]), let value = try? container.decode(WebSocketClientMessageU2DOptionU2D1_71365ae672.self) {
       matches.append((1, .option1(value)))
     }
@@ -205,18 +206,21 @@ public enum WebSocketClientMessage_e9bd2683fc: Codable, Sendable {
     if RemoteUnionProbe.matchesProperty(decoder, property: "type", literals: [.string("terminal-unwatch")]), let value = try? container.decode(WebSocketClientMessageU2DOptionU2D9_5af10e67b4.self) {
       matches.append((9, .option9(value)))
     }
-    if RemoteUnionProbe.matchesProperty(decoder, property: "type", literals: [.string("terminal-watch-baseline-ack")]), let value = try? container.decode(WebSocketClientMessageU2DOptionU2D10_3f58316dbb.self) {
+    if RemoteUnionProbe.matchesProperty(decoder, property: "type", literals: [.string("terminal-input")]), let value = try? container.decode(WebSocketClientMessageU2DOptionU2D10_c297491bae.self) {
       matches.append((10, .option10(value)))
     }
-    if RemoteUnionProbe.matchesProperty(decoder, property: "type", literals: [.string("git-state-interests")]), let value = try? container.decode(WebSocketClientMessageU2DOptionU2D11_d2299af726.self) {
+    if RemoteUnionProbe.matchesProperty(decoder, property: "type", literals: [.string("terminal-watch-baseline-ack")]), let value = try? container.decode(WebSocketClientMessageU2DOptionU2D11_3f58316dbb.self) {
       matches.append((11, .option11(value)))
     }
-    if RemoteUnionProbe.matchesProperty(decoder, property: "type", literals: [.string("thread-item-interests")]), let value = try? container.decode(WebSocketClientMessageU2DOptionU2D12_93bef3a552.self) {
+    if RemoteUnionProbe.matchesProperty(decoder, property: "type", literals: [.string("git-state-interests")]), let value = try? container.decode(WebSocketClientMessageU2DOptionU2D12_d2299af726.self) {
       matches.append((12, .option12(value)))
     }
+    if RemoteUnionProbe.matchesProperty(decoder, property: "type", literals: [.string("thread-item-interests")]), let value = try? container.decode(WebSocketClientMessageU2DOptionU2D13_93bef3a552.self) {
+      matches.append((13, .option13(value)))
+    }
     guard matches.count == 1 else {
-      let detail = matches.isEmpty ? "No union option matched WebSocketClientMessage_e9bd2683fc" : "Ambiguous union WebSocketClientMessage_e9bd2683fc matched options " + matches.map { String($0.0) }.joined(separator: ", ")
-      throw DecodingError.typeMismatch(WebSocketClientMessage_e9bd2683fc.self, .init(codingPath: decoder.codingPath, debugDescription: detail))
+      let detail = matches.isEmpty ? "No union option matched WebSocketClientMessage_7185b81ec9" : "Ambiguous union WebSocketClientMessage_7185b81ec9 matched options " + matches.map { String($0.0) }.joined(separator: ", ")
+      throw DecodingError.typeMismatch(WebSocketClientMessage_7185b81ec9.self, .init(codingPath: decoder.codingPath, debugDescription: detail))
     }
     self = matches[0].1
   }
@@ -235,6 +239,7 @@ public enum WebSocketClientMessage_e9bd2683fc: Codable, Sendable {
     case .option10(let value): try container.encode(value)
     case .option11(let value): try container.encode(value)
     case .option12(let value): try container.encode(value)
+    case .option13(let value): try container.encode(value)
     }
   }
 }
@@ -425,26 +430,4 @@ public enum WebSocketServerMessageU2DOptionU2D12U2DCursorSyncU2DResult_0b3f82484
     case .option2(let value): try container.encode(value)
     }
   }
-}
-
-public struct WebSocketServerMessageU2DOptionU2D12U2DCursorSync_c9c23b677f: Codable, Sendable, RemoteModelMetadata {
-  public var result: WebSocketServerMessageU2DOptionU2D12U2DCursorSyncU2DResult_0b3f824845
-  public var version: ProcedureconnectThreadVoiceRequestU2DConfigU2DSelectionBindingU2DVersion_7f9f5a0d72
-  public var watchId: String
-  public static let unknownFieldPolicy: RemoteUnknownFieldPolicy = .strip
-  public static let fields: [RemoteFieldDescriptor] = [
-    .init(wireName: "result", typeName: "WebSocketServerMessageU2DOptionU2D12U2DCursorSyncU2DResult_0b3f824845", required: true, nullable: false, minimum: nil, maximum: nil, minLength: nil, maxLength: nil, minItems: nil, maxItems: nil, pattern: nil, format: nil, semanticValidatorIds: []),
-    .init(wireName: "version", typeName: "ProcedureconnectThreadVoiceRequestU2DConfigU2DSelectionBindingU2DVersion_7f9f5a0d72", required: true, nullable: false, minimum: nil, maximum: nil, minLength: nil, maxLength: nil, minItems: nil, maxItems: nil, pattern: nil, format: nil, semanticValidatorIds: []),
-    .init(wireName: "watchId", typeName: "String", required: true, nullable: false, minimum: nil, maximum: nil, minLength: 1, maxLength: nil, minItems: nil, maxItems: nil, pattern: nil, format: nil, semanticValidatorIds: []),
-  ]
-  public static let semanticValidatorIds: [String] = []
-  private enum CodingKeys: String, CodingKey {
-    case result = "result"
-    case version = "version"
-    case watchId = "watchId"
-  }
-}
-
-public enum WebSocketServerMessageU2DOptionU2D12U2DType_0797160858: String, Codable, Sendable {
-  case `terminalU2DWatchU2DResult` = "terminal-watch-result"
 }
