@@ -526,15 +526,16 @@ jobs:
         working-directory: .
         run: bun install --frozen-lockfile --ignore-scripts && node node_modules/bun/install.js
 
-      - name: Build hostd for transport tests (native)
+      - name: Build hostd and hostdb-writer for parity tests (native)
         if: runner.os == 'Linux'
-        run: cargo build --locked -p poracode-hostd
+        run: cargo build --locked -p poracode-hostd -p poracode-hostdb-writer
 
       - name: Git helper parity tests (native)
         if: runner.os == 'Linux'
         working-directory: .
         env:
           PORACODE_HOSTD_BIN: ${{ github.workspace }}/native/target/debug/poracode-hostd
+          PORACODE_HOSTDB_WRITER_BIN: ${{ github.workspace }}/native/target/debug/poracode-hostdb-writer
           PORACODE_GIT_HELPER_BIN: ${{ github.workspace }}/native/target/debug/poracode-git-helper
         run: >-
           bun run vitest run
@@ -750,6 +751,8 @@ jobs:
           test -x native/target/debug/poracode-git-helper
           test -x native/target/debug/poracode-hostdb-writer-probe
           test -x native/target/debug/poracode-hostd
+          mkdir -p resources/wsl-helpers/git-helper/linux-x64
+          cp native/target/debug/poracode-git-helper resources/wsl-helpers/git-helper/linux-x64/poracode-git-helper
           touch native/target/debug/poracode-*
 
       - name: Test shard
@@ -760,7 +763,6 @@ jobs:
           PORACODE_TEST_LANE: core
           PORACODE_TEST_PROJECTS: ${{ needs.changes.outputs.test_projects }}
           PORACODE_CREDSTORE_BIN: ${{ github.workspace }}/native/target/debug/poracode-credstore
-          PORACODE_GIT_HELPER_BIN: ${{ github.workspace }}/native/target/debug/poracode-git-helper
           PORACODE_HOSTD_BIN: ${{ github.workspace }}/native/target/debug/poracode-hostd
           PORACODE_HOSTDB_WRITER_PROBE_BIN: ${{ github.workspace }}/native/target/debug/poracode-hostdb-writer-probe
         run: bun run test --shard=${{ matrix.shard }}/6

@@ -6,7 +6,7 @@ import Database from "better-sqlite3";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import type { Thread } from "../../src/shared/contracts";
 import { closeDatabase, initDatabase } from "../../src/host/db/connection";
-import { dbGetProjects } from "../../src/host/db/projectsThreads";
+import { dbGetProjects } from "../../src/host/db/projectsThreads.testFixtures";
 import { dbUpsertThread } from "../../src/host/db/threadWrites.testFixtures";
 import { ProcessCleanup } from "./harness/processCleanup";
 import { startRealHost, type RealHostHandle } from "./harness/realHost";

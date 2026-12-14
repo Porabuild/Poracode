@@ -12,7 +12,7 @@ import {
   dbApplyThreadRuntimeEvents,
   dbFlushThreadRuntimeWrites,
 } from "../../src/host/db/runtimeItems.ts";
-import { dbGetProjects } from "../../src/host/db/projectsThreads.ts";
+import { dbGetProjects } from "../../src/host/db/projectsThreads.testFixtures.ts";
 import { dbUpsertThread } from "../../src/host/db/threadWrites.testFixtures.ts";
 import { collectRuntimeEventsFromSupervisoryMessage } from "../../src/renderer/state/remote/runtimeRequests.ts";
 import { LOOPBACK_HOST } from "./harness/constants.ts";
