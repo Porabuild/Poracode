@@ -64,7 +64,7 @@ struct HomeNewsLineView: View {
                       }
                     }
                   }
-                  .frame(maxWidth: 160, height: 4)
+                  .frame(maxWidth: 160, minHeight: 4, maxHeight: 4)
                   .accessibilityHidden(true)
                 }
               }

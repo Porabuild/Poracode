@@ -950,6 +950,31 @@ describe("progressive image preview", () => {
     expect(screen.getByText("100%")).toBeInTheDocument();
   });
 
+  it("lays a live thread gallery out oldest to latest when a single-image preview upgrades", () => {
+    render(<ImageLightboxHost />);
+    act(() => openImageLightbox([{ src: "blob:current", alt: "current" }], 0));
+    // Thread galleries arrive newest first.
+    act(() =>
+      updateImageLightboxFromPreview(
+        "blob:current",
+        [
+          { src: "blob:newest", alt: "newest" },
+          { src: "blob:current", alt: "current" },
+          { src: "blob:oldest", alt: "oldest" },
+        ],
+        "thread",
+      ),
+    );
+    expect(screen.getByRole("dialog")).toHaveAccessibleName("current");
+    expect(screen.getByText("2 / 3")).toBeInTheDocument();
+    expect(
+      screen.getAllByRole("button", { name: /Open image \d of 3/ }).map((tile) => tile.title),
+    ).toEqual(["oldest", "current", "newest"]);
+    fireEvent.click(screen.getByRole("button", { name: "Previous image" }));
+    expect(screen.getByRole("dialog")).toHaveAccessibleName("oldest");
+    act(closeImageLightbox);
+  });
+
   it("keeps the thumbnail when original decoding fails", async () => {
     const decoded = deferredDecode();
     render(
@@ -1158,10 +1183,11 @@ describe("progressive image preview", () => {
       ),
     );
     fireEvent.click(screen.getByRole("button", { name: "Zoom in" }));
+    // Thread galleries arrive newest first; the lightbox shows them reversed, so B moves first.
     act(() =>
       updateImageLightboxFromThread("thread", [
-        { src: "blob:shared-original", resource: resourceB, alt: "B" },
         { src: "blob:shared-original", resource: resourceA, alt: "A" },
+        { src: "blob:shared-original", resource: resourceB, alt: "B" },
       ]),
     );
     expect(screen.getByRole("img", { hidden: true })).toHaveAttribute("src", "blob:thumbnail-b");

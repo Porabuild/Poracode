@@ -51,21 +51,35 @@ function getLightboxSnapshot(): LightboxState | null {
   return lightboxState;
 }
 
+/**
+ * Thread galleries are collected newest first (the dock and mosaic show them
+ * that way). The lightbox lays them out chronologically instead: the earliest
+ * image on the left of the strip, the latest on the right, so ArrowLeft steps
+ * back in time.
+ */
+function chronologicalGallery(newestFirst: readonly LightboxImage[]): LightboxImage[] {
+  return [...newestFirst].reverse();
+}
+
 export function openImageLightbox(
   images: readonly LightboxImage[],
   initialIndex: number,
   options?: {
     readonly liveThreadId?: string;
     readonly includeThreadVideos?: boolean;
+    /** `images` is a newest-first thread gallery; display it chronologically. */
+    readonly newestFirst?: boolean;
     readonly onClose?: () => void;
   },
 ): void {
   if (images.length === 0) return;
   attachmentOpenGeneration++;
   lightboxState?.dispose?.();
+  const clamped = Math.min(Math.max(0, initialIndex), images.length - 1);
+  const newestFirst = options?.newestFirst === true;
   lightboxState = {
-    images: [...images],
-    initialIndex: Math.min(Math.max(0, initialIndex), images.length - 1),
+    images: newestFirst ? chronologicalGallery(images) : [...images],
+    initialIndex: newestFirst ? images.length - 1 - clamped : clamped,
     nonce: ++lightboxNonce,
     liveThreadId: options?.liveThreadId ?? null,
     includeThreadVideos: options?.includeThreadVideos ?? false,
@@ -76,8 +90,9 @@ export function openImageLightbox(
 
 /**
  * Replaces the open lightbox's image set when (and only when) it was opened
- * from the same thread's gallery. The view relocates its current image by
- * source, so a pending image landing never changes what the user is looking at.
+ * from the same thread's gallery. `images` and `videos` are newest first, as
+ * the gallery collects them. The view relocates its current image by source,
+ * so a pending image landing never changes what the user is looking at.
  */
 export function updateImageLightboxFromThread(
   threadId: string | undefined,
@@ -89,9 +104,11 @@ export function updateImageLightboxFromThread(
   const previousImages = new Map(
     lightboxState.images.map((image) => [lightboxImageKey(image), image]),
   );
-  const media = lightboxState.includeThreadVideos
-    ? [...images, ...(videos ?? lightboxState.images.filter((image) => image.kind === "video"))]
-    : images;
+  const threadVideos =
+    videos ?? lightboxState.images.filter((image) => image.kind === "video").reverse();
+  const media = chronologicalGallery(
+    lightboxState.includeThreadVideos ? [...images, ...threadVideos] : images,
+  );
   lightboxState = {
     ...lightboxState,
     images: media.map((image) => {
@@ -109,13 +126,18 @@ export function updateImageLightboxFromThread(
   emitLightboxChange();
 }
 
+/** With `liveThreadId`, `images` is that thread's newest-first gallery. */
 export function updateImageLightboxFromPreview(
   previewSrc: string,
   images: readonly LightboxImage[],
   liveThreadId?: string,
 ): void {
   if (!lightboxState?.images.some((image) => image.src === previewSrc)) return;
-  lightboxState = { ...lightboxState, images, liveThreadId: liveThreadId ?? null };
+  lightboxState = {
+    ...lightboxState,
+    images: liveThreadId ? chronologicalGallery(images) : images,
+    liveThreadId: liveThreadId ?? null,
+  };
   emitLightboxChange();
 }
 
