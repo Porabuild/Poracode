@@ -29,6 +29,8 @@ import { captureThreadFollowUpQueueSnapshot } from "./threadFollowUpQueueStore";
 import { readWithHistoryRetries } from "./hostHistoryRead";
 import { mergeBoundedTailTurns } from "./remoteServers/catalog/boundedHistory";
 import {
+  type BoundedHistoryTail,
+  readBoundedHistoryTail,
   recordHistoryTail,
   forgetBoundedHistoryThreadByViewId,
   invokeRecordedRuntimeItemsPage,
@@ -42,7 +44,10 @@ import {
 import type { PersistedRuntimeItem } from "@/shared/ipc";
 import { readBridge } from "../bridge";
 import { setHostHistoryResumer } from "./remote/reducers/hostHistoryRecovery";
-import { pendingRemoteThreadOpen } from "./remoteServers/pendingRemoteThreadOpens";
+import {
+  pendingRemoteThreadOpen,
+  trackRemoteHistoryLookup,
+} from "./remoteServers/pendingRemoteThreadOpens";
 import { entityHost, type EntityHost } from "./entityHost";
 import { beginHostHistoryPreview } from "./hostHistoryPreview";
 import { withHostThreadRemovalGuard } from "./hostThreadRowRemoval";
@@ -52,7 +57,10 @@ import { getThreadMap } from "./useThread";
 
 // Paint the recent viewport first. Continuations keep their normal page size,
 // and the host still completes any tool group crossing this initial boundary.
-const INITIAL_HISTORY_TIMELINE_ENTRIES = 20;
+function initialHistoryTimelineEntries(host: EntityHost): number {
+  return host.runsOnThisMachine ? 20 : 10;
+}
+
 const RECENT_HISTORY_LOOKUP_BUDGET_MS = 25;
 
 /** A thread row, or the identity of one a host owns that is not in the store yet. */
@@ -95,23 +103,27 @@ async function readHistoryPage(
   host: EntityHost,
   signal: AbortSignal | undefined,
   client: RemoteDesktopClient | undefined,
+  viewThreadId?: string,
 ): Promise<Awaited<ReturnType<RemoteDesktopClient["boundedThreadHistory"]>>> {
   const cacheAuthority = host.recentHistoryKey;
   // This cache can save the body transfer, but it does not own the transcript.
   // Start the authoritative request promptly when local storage is busy.
   let cacheDeadline: ReturnType<typeof setTimeout> | undefined;
-  const cached = cacheAuthority
-    ? await Promise.race([
+  const lookup = cacheAuthority
+    ? Promise.race([
         readRecentHistory(cacheAuthority, host.hostId),
         new Promise<null>((resolve) => {
           cacheDeadline = setTimeout(() => resolve(null), RECENT_HISTORY_LOOKUP_BUDGET_MS);
         }),
       ]).finally(() => clearTimeout(cacheDeadline))
     : null;
+  if (lookup && viewThreadId && !host.runsOnThisMachine)
+    trackRemoteHistoryLookup(viewThreadId, lookup);
+  const cached = lookup && (await lookup);
   signal?.throwIfAborted();
   const options = {
     ...(cacheAuthority ? { historyCache: cached ?? (true as const) } : {}),
-    targetTimelineEntryCount: INITIAL_HISTORY_TIMELINE_ENTRIES,
+    targetTimelineEntryCount: initialHistoryTimelineEntries(host),
     compactDetails: true,
     ...(host.omitsHistoryScrollback ? { omitScrollback: true as const } : {}),
     // Declared only when this connection advertised the durable notice: an
@@ -140,7 +152,13 @@ function cacheHistoryPage(
   isCurrent: () => boolean,
 ): void {
   const authority = host.recentHistoryKey;
-  if (!authority || !page.historyCache || page.thread.id !== host.hostId) return;
+  if (
+    !authority ||
+    !page.historyCache ||
+    page.historyCache.unchanged ||
+    page.thread.id !== host.hostId
+  )
+    return;
   const history = cachedThreadHistorySchema.parse({
     ...page,
     revision: page.historyCache.revision,
@@ -156,6 +174,7 @@ function cacheHistoryPage(
 // Refresh only host snapshots, never renderer projections whose revision is
 // unknown. Debounce settle/release together and bound work to hydrated threads.
 const cacheRefreshes = new Map<string, ReturnType<typeof setTimeout>>();
+const requestedCacheSeq = new WeakMap<BoundedHistoryTail, number>();
 setHostHistoryCacheRefresher((threadId) => {
   clearTimeout(cacheRefreshes.get(threadId));
   cacheRefreshes.set(
@@ -165,6 +184,24 @@ setHostHistoryCacheRefresher((threadId) => {
       const row = getThreadMap(useAppStore.getState().threads).get(threadId);
       const host = row ? entityHost(row) : undefined;
       if (!host?.isConnected() || !host.recentHistoryKey || row?.presentationMode !== "gui") return;
+      const tail = readBoundedHistoryTail(threadId);
+      let seq: number | undefined;
+      if (!host.runsOnThisMachine) {
+        // The resume ledger tracks runtime frames without counting metadata
+        // changes. Older hosts only have the per-thread event watermark.
+        const resume = host.historyResumeAuthority
+          ? readHistoryResume(threadId, host.historyResumeAuthority)
+          : undefined;
+        seq = resume?.controlSeq ?? host.session.threadSequence(host.hostId);
+        if (
+          !tail ||
+          seq === undefined ||
+          historyBaselineCovers(host.session, threadId, seq) ||
+          seq <= (requestedCacheSeq.get(tail) ?? tail.snapshotSeq)
+        )
+          return;
+        requestedCacheSeq.set(tail, seq);
+      }
       const fence = host.session.resumeFence;
       void readHistoryPage(host, undefined, undefined)
         .then((result) => {
@@ -175,6 +212,8 @@ setHostHistoryCacheRefresher((threadId) => {
               () =>
                 host.isCurrent() &&
                 host.session.resumeFence === fence &&
+                readBoundedHistoryTail(threadId) === tail &&
+                (!tail || requestedCacheSeq.get(tail) === seq) &&
                 getThreadMap(useAppStore.getState().threads).get(threadId) !== undefined,
             );
         })
@@ -237,7 +276,7 @@ async function readHostThreadHistoryWhilePresent(
         boundedPage = page;
         page = undefined;
       } else {
-        const result = await readHistoryPage(host, signal, options.client);
+        const result = await readHistoryPage(host, signal, options.client, viewThreadId);
         snapshot = result.page;
         if (result.negotiation === "bounded") boundedPage = result.page;
       }
@@ -396,7 +435,7 @@ export function resumeHostThreadHistory(
   return (async (): Promise<HostThreadHistoryResume | null> => {
     const resumeOptions = {
       afterSeq: captured.appliedSeq,
-      targetTimelineEntryCount: INITIAL_HISTORY_TIMELINE_ENTRIES,
+      targetTimelineEntryCount: initialHistoryTimelineEntries(host),
       ...(host.omitsHistoryScrollback ? { omitScrollback: true as const } : {}),
     };
     const result = await (options.client
@@ -439,17 +478,25 @@ export function resumeHostThreadHistory(
  */
 setHostThreadHistoryReader((threadId, signal, request) => {
   const row = useAppStore.getState().threads.find((candidate) => candidate.id === threadId);
-  if (!row || !entityHost(row)) return undefined;
+  const host = row && entityHost(row);
+  if (!row || !host) return undefined;
   const read = (): Promise<HostThreadHistoryReadOutcome> =>
     readHostThreadHistory(row, {
       signal,
       ...(request.page ? { page: request.page } : {}),
       ...(request.beforeInstall ? { beforeInstall: request.beforeInstall } : {}),
     }).then((outcome) => (outcome.kind === "installed" ? { kind: "installed" } : outcome));
-  const inFlight =
-    request.beforeInstall || request.page ? undefined : pendingRemoteThreadOpen(threadId);
-  if (!inFlight) return read();
-  return inFlight.then((installed) => (installed ? { kind: "installed" } : read()));
+  if (request.beforeInstall || request.page) return read();
+  const inFlight = pendingRemoteThreadOpen(threadId);
+  if (inFlight) return inFlight.then((installed) => (installed ? { kind: "installed" } : read()));
+  // A restored pane can mount before pairing is live. Socket activation
+  // recovers its retained interest with a verified cache key and cursor.
+  if (host.awaitingConnection)
+    return Promise.resolve({
+      kind: "offline",
+      error: new Error(i18n._(msg`The thread's host is not connected.`)),
+    });
+  return read();
 });
 
 /**

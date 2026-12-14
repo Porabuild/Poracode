@@ -275,6 +275,12 @@ describe("rendererEventInterests", () => {
     await vi.advanceTimersByTimeAsync(250);
     await vi.waitFor(() => {
       expect(snapshotRendererEventInterests().runtimeThreadIds).toEqual([
+        "recent-11",
+        "recent-10",
+        "recent-9",
+        "recent-8",
+        "recent-7",
+        "recent-6",
         "recent-5",
         "recent-4",
         "recent-3",
@@ -285,7 +291,11 @@ describe("rendererEventInterests", () => {
     // Revisiting a recent thread well after the 250ms grace still reports continuous === true!
     const revisited = retainRendererEventInterest("runtime", "recent-3");
     expect(revisited.continuous).toBe(true);
+    rememberRecentRuntimeWireInterest("another");
+    await revisited.ready;
+    expect(snapshotRendererEventInterests().runtimeThreadIds).toContain("recent-2");
     revisited.release();
+    rememberRecentRuntimeWireInterest("recent-3");
 
     // Evicted oldest thread is no longer continuous.
     const evicted = retainRendererEventInterest("runtime", "recent-1");

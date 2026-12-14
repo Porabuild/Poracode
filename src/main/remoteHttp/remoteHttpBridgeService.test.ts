@@ -16,7 +16,10 @@ import {
   RemoteHttpBridgeService,
   type RemoteHttpBridgeWorkerPort,
 } from "./remoteHttpBridgeService";
-import type { IncomingMessage } from "node:http";
+import { once } from "node:events";
+import { createServer, type IncomingMessage } from "node:http";
+import { setTimeout as delay } from "node:timers/promises";
+import { Agent, getGlobalDispatcher, MockAgent, setGlobalDispatcher } from "undici";
 import {
   payloadOf,
   sha256Bytes,
@@ -118,7 +121,7 @@ function createService(
 }
 
 afterEach(async () => {
-  services.splice(0);
+  for (const service of services.splice(0)) service.abortAll();
   await Promise.all(servers.splice(0).map((server) => server.close()));
 });
 
@@ -131,6 +134,63 @@ describe("RemoteHttpBridgeService", () => {
     expect(REMOTE_HTTP_UPLOAD_CREDIT_BYTES).toBe(4 * 1024 * 1024);
     expect(REMOTE_HTTP_BRIDGE_VERSION).toBe(3);
   });
+
+  it("reuses a remote connection across a pause without a Keep-Alive timeout hint", async () => {
+    const sockets = new Set<IncomingMessage["socket"]>();
+    const server = createServer({ keepAliveTimeout: 65_000 }, (req, res) => {
+      sockets.add(req.socket);
+      res.setHeader("Connection", "keep-alive");
+      res.removeHeader("Keep-Alive");
+      res.end("history");
+    });
+    server.listen(0, "127.0.0.1");
+    await once(server, "listening");
+    const service = createService();
+    try {
+      const address = server.address();
+      if (!address || typeof address === "string") throw new Error("Missing test address");
+      const read = async () => {
+        const request = descriptor({
+          url: `http://127.0.0.1:${address.port}/api/threads/t/history`,
+        });
+        const port = new ScriptedWorkerPort();
+        service.open(request, port);
+        await finishWithCredit(port, request.requestId);
+        expect(port.chunkBytes()).toBe(7);
+      };
+      await read();
+      await delay(5_500);
+      await read();
+      expect(sockets.size).toBe(1);
+    } finally {
+      server.closeAllConnections();
+      await new Promise<void>((resolve) => server.close(() => resolve()));
+    }
+  }, 15_000);
+
+  it.each(["MockAgent", "Agent"])(
+    "leaves a runtime-configured %s in charge of remote requests",
+    async (kind) => {
+      const previous = getGlobalDispatcher();
+      const mock = new MockAgent();
+      mock.disableNetConnect();
+      const origin = "https://paired-host.invalid";
+      mock.get(origin).intercept({ path: "/history" }).reply(200, "proxied");
+      const dispatcher = kind === "Agent" ? new Agent({ factory: () => mock }) : mock;
+      setGlobalDispatcher(dispatcher);
+      try {
+        const request = descriptor({ url: `${origin}/history` });
+        const port = new ScriptedWorkerPort();
+        createService().open(request, port);
+        await finishWithCredit(port, request.requestId);
+        mock.assertNoPendingInterceptors();
+        expect(port.chunkBytes()).toBe(7);
+      } finally {
+        setGlobalDispatcher(previous);
+        await dispatcher.close();
+      }
+    },
+  );
 
   it("streams an 8 MiB binary response in order with byte identity", async () => {
     const payload = payloadOf(8 * 1024 * 1024);

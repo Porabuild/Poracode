@@ -453,16 +453,18 @@ export function ChatPane(props: ChatPaneProps) {
   }
   const showDelayedHydrationLoader =
     canShowDelayedHydrationLoader && delayedHydrationLoaderThreadId === threadId;
+  // Leave room for one ordinary remote round trip without flashing the loader.
+  const hydrationLoaderDelayMs = thread.remoteServerId ? 350 : 180;
   useEffect(() => {
     if (!canShowDelayedHydrationLoader) return;
     const startedAt = getRuntimeHydrationPendingStartedAtMs(threadId);
     const elapsed = startedAt !== undefined ? Math.max(0, Date.now() - startedAt) : 0;
-    const remainingMs = Math.max(0, 180 - elapsed);
+    const remainingMs = Math.max(0, hydrationLoaderDelayMs - elapsed);
     const timer = window.setTimeout(() => {
       setDelayedHydrationLoaderThreadId(threadId);
     }, remainingMs);
     return () => window.clearTimeout(timer);
-  }, [canShowDelayedHydrationLoader, threadId]);
+  }, [canShowDelayedHydrationLoader, hydrationLoaderDelayMs, threadId]);
   // The tail loader displays the most recent completed turn's frozen elapsed
   // time when the thread is idle and no newer timeline row exists. Once an
   // optimistic next prompt is appended, keep the completed indicator inline at
