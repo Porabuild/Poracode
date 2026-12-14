@@ -96,7 +96,7 @@ impl Endpoint {
                 Ok(stream)
             }
             #[cfg(windows)]
-            Listener::Windows(mut server) => {
+            Listener::Windows(server) => {
                 server.connect().await?;
                 Ok(server)
             }

@@ -1,6 +1,6 @@
 //! Settings document reads and atomic replacement owned by the managed host.
 use serde_json::{Value, json};
-use std::fs::{self, File, OpenOptions};
+use std::fs::{self, OpenOptions};
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::thread;
@@ -107,7 +107,7 @@ fn replace_settings(root: &Path, params: &Value) -> Result<Value, String> {
     cleanup.committed = true;
 
     #[cfg(unix)]
-    let directory_sync_error = File::open(root)
+    let directory_sync_error = fs::File::open(root)
         .and_then(|directory| directory.sync_all())
         .err()
         .map(|error| error.to_string());

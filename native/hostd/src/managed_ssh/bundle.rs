@@ -402,13 +402,13 @@ fn create_archive(
         cancellation.check()?;
         let header_path = entry.path.replace('\\', "/");
         let bytes = read_bounded(&entry.source, MAX_FILE_BYTES)?;
-        let metadata = fs::symlink_metadata(&entry.source).map_err(|e| e.to_string())?;
         let mut header = Header::new_gnu();
         header.set_entry_type(EntryType::Regular);
         header.set_size(bytes.len() as u64);
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;
+            let metadata = fs::symlink_metadata(&entry.source).map_err(|e| e.to_string())?;
             header.set_mode(metadata.permissions().mode() & 0o777);
         }
         #[cfg(not(unix))]

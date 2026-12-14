@@ -82,7 +82,7 @@ pub(super) fn list_available() -> serde_json::Value {
     let mut app_execution_alias = None;
     for dir in env::var_os("PATH")
         .into_iter()
-        .flat_map(|p| env::split_paths(&p))
+        .flat_map(|p| env::split_paths(&p).collect::<Vec<_>>())
     {
         for name in ["pwsh.exe", "pwsh"] {
             let candidate = dir.join(name);
@@ -265,10 +265,10 @@ fn parse_appx_install_locations(stdout: &str) -> Vec<String> {
 
 #[cfg(windows)]
 fn resolve_on_path(name: &str) -> Option<std::path::PathBuf> {
-    use std::{env, path::PathBuf};
+    use std::env;
     env::var_os("PATH")
         .into_iter()
-        .flat_map(|path| env::split_paths(&path))
+        .flat_map(|path| env::split_paths(&path).collect::<Vec<_>>())
         .map(|dir| dir.join(name))
         .find(|candidate| candidate.is_file())
 }

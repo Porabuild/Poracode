@@ -99,7 +99,7 @@ pub fn internal_read_resolv_conf(distro: &str) -> Result<(), String> {
     std::io::stdout()
         .lock()
         .write_all(&contents)
-        .map_err(|_| "could not return WSL resolv.conf")
+        .map_err(|_| "could not return WSL resolv.conf".to_string())
 }
 
 #[cfg(windows)]
