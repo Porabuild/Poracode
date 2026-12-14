@@ -36,6 +36,7 @@ const additiveRemoteSettingsKeys = new Set<keyof RemoteSettings>([
   "wslCrews",
   "autoArchiveDoneAfterDays",
   "autoMarkDoneOnPrMerge",
+  "showAllPermissionModes",
   "staleThreadUnloadMinutes",
   "hostResourceAdmission",
   "windowsShellPath",

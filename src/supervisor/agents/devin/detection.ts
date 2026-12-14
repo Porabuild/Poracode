@@ -41,7 +41,7 @@ export const devinDefaultCapabilities: AgentCapability = {
     { id: "normal", label: "Normal" },
     { id: "accept-edits", label: "Accept Edits" },
     { id: "smart", label: "Smart" },
-    { id: "bypass", label: "Bypass Approvals" },
+    { id: "bypass", label: "Trusted" },
   ],
   sandboxModes: [],
   supportsResume: true,
@@ -57,6 +57,8 @@ export const devinDefaultCapabilities: AgentCapability = {
   // Goal objectives title new Devin threads instead of the literal command.
   threadTitleCommands: [DEVIN_GOAL_THREAD_TITLE_COMMAND],
   bypassPermissions: { approvalPolicy: "bypass" },
+  // Devin Smart approves safe actions and asks only for risky ones.
+  autoApproval: { approvalPolicy: "smart" },
   settingDefs: [],
 };
 

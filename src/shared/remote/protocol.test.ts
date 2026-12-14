@@ -459,6 +459,7 @@ describe("remote settings", () => {
     const legacy = { ...defaultSharedSettings } as Record<string, unknown>;
     const additiveKeys = [
       "autoMarkDoneOnPrMerge",
+      "showAllPermissionModes",
       "staleThreadUnloadMinutes",
       "hostResourceAdmission",
       "windowsShellPath",
@@ -484,6 +485,11 @@ describe("remote settings", () => {
       staleThreadUnloadMinutes: 30,
       windowsShellPath: "pwsh.exe",
     });
+    expect(remoteSettingsPatchSchema.parse({ showAllPermissionModes: true })).toEqual({
+      showAllPermissionModes: true,
+    });
+    expect(REMOTE_SETTINGS_KEYS).toContain("showAllPermissionModes");
+    expect(sparsePatch).not.toHaveProperty("showAllPermissionModes");
     expect(sparsePatch).not.toHaveProperty("hostResourceAdmission");
     expect(sparsePatch).not.toHaveProperty("windowsInternalShellPath");
     expect(sparsePatch).not.toHaveProperty("windowsShellArguments");

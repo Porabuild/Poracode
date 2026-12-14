@@ -121,6 +121,10 @@ public extension RemoteSchemas {
 }
 
 public extension RemoteSchemas {
+  static let schema_3d5e22c596ca77ba = RemoteSchema(type: "object", required: Set(["approvalPolicy"]), properties: ["approvalPolicy": RemoteSchemas.schema_36fea325bf1aca70, "approvalsReviewer": RemoteSchemas.schema_36fea325bf1aca70, "sandboxMode": RemoteSchemas.schema_36fea325bf1aca70], additionalAllowed: true, unknownPolicy: .strip)
+}
+
+public extension RemoteSchemas {
   static let schema_3db9a8412db44de7 = RemoteSchema(type: "object", required: Set(["candidates", "installedNames", "modifiedNames", "supported"]), properties: ["candidates": RemoteSchemas.schema_0eddbabb02bde15f, "configPath": RemoteSchemas.schema_bf0b727f7b1c6d07, "installedNames": RemoteSchemas.schema_0f732b9fceb2c6ac, "issue": RemoteSchemas.schema_e3219bd3e5cadaaa, "modifiedNames": RemoteSchemas.schema_0f732b9fceb2c6ac, "revision": RemoteSchemas.schema_bf0b727f7b1c6d07, "supported": RemoteSchemas.schema_feeb8bb50144d96d], additionalAllowed: true, unknownPolicy: .strip)
 }
 

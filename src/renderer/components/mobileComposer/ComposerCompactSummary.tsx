@@ -6,6 +6,7 @@ import { PoracodeGlyph } from "@/renderer/components/common/PoracodeGlyph";
 import { ChevronDown, Lock, SlidersHorizontal } from "lucide-react";
 import { useLingui } from "@lingui/react/macro";
 import { threadCrewBinding } from "@/shared/crew";
+import { useSharedSettings } from "@/renderer/state/sharedSettingsStore";
 import { getComposerControls } from "@/renderer/components/providers/providerComposer";
 import {
   resolveComposerControlIcon,
@@ -31,6 +32,7 @@ export function ComposerCompactSummary(props: {
   readonly agentStatus: AgentStatus | undefined;
 }) {
   const { thread, agentStatus } = props;
+  const showAllPermissionModes = useSharedSettings((s) => s.showAllPermissionModes);
   const presentationMode =
     thread.presentationMode ?? agentStatus?.capabilities.presentationMode ?? "terminal";
   const effectiveAgentStatus = agentStatus
@@ -58,7 +60,17 @@ export function ComposerCompactSummary(props: {
   let controls: ComposerControl[] = [];
   if (effectiveAgentStatus) {
     if (presentationMode === "gui") {
-      controls = buildControls(thread, effectiveAgentStatus, undefined, () => undefined);
+      controls = buildControls(
+        thread,
+        effectiveAgentStatus,
+        undefined,
+        () => undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        showAllPermissionModes,
+      );
     } else {
       const buildProviderControls = getComposerControls(thread.agentKind);
       if (buildProviderControls) {
@@ -68,6 +80,7 @@ export function ComposerCompactSummary(props: {
           isDisabled: true,
           onConfigChange: () => undefined,
           presentationMode,
+          showAllPermissionModes,
         });
       }
     }

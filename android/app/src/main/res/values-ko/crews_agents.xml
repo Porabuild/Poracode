@@ -21,6 +21,8 @@
     <string name="crews_selected">선택됨</string>
     <string name="settings_agents_enabled_title">활성화된 에이전트</string>
     <string name="settings_agents_visible_models">표시 모델</string>
+    <string name="settings_agents_show_all_permission_modes">모든 권한 모드 표시</string>
+    <string name="settings_agents_show_all_permission_modes_description">권한 선택기에 자동과 완전 신뢰만이 아니라 에이전트의 모든 모드를 표시합니다.</string>
     <string name="settings_agents_visible_models_count">%2$d개 중 %1$d개 모델 표시</string>
     <string name="settings_agents_manage_models">관리</string>
     <string name="settings_agents_provider_order">공급자 순서</string>

@@ -101,8 +101,25 @@ parses did not appear in 39 real 1.5.2 sessions, so that parser and the
 also accepts a per-session built-in tool filter and system prompt under
 `_meta.antigravity` (`enabledTools`, `disabledTools`, `eagerMcpServers`,
 `systemPrompt`); Poracode sends none of them. The engine's `run_workflow`
-built-in is never referenced by the server, and no orchestrator or swarm mode
-exists in it.
+built-in is never referenced by the server, and no swarm mode exists in it.
+
+**Turbo.** `agy acp` has no Turbo session mode (`turbo`/`bypass` mode ids are
+rejected; 1.5.29 offers `default`, `accept-edits`, `auto`, `plan`). Its Turbo
+equivalent is the launch flag `--dangerously-skip-permissions`, which the
+terminal lane also uses. Chat's Bypass Permissions (`never`) therefore launches
+`agy acp` with that flag through `nativeFullBypassLaunchArgs`; Poracode stops
+auto-answering permission requests on such a session, and moving into or out of
+Bypass restarts and resumes the thread's process.
+
+**Orchestrator effort.** Orchestrator rows (`Orchestrator (Neon|Carbon|Argon)`)
+have no `--effort` and, over ACP, no `thought_level` (1.5.29 rejects every
+level). Their effort belongs to the planner role:
+`settings.orchestrator.planner = "<Model> (<Effort>)"`, where `<Model>` is the
+catalog model named after the row's family (`Gemini 4 Neon`). The terminal lane
+passes it per session with `agy --settings` (never saved) and offers the
+planner's efforts in the composer; a family with no catalog model (Argon) has
+none. `agy acp` does not accept `--settings`, so Chat keeps Orchestrator
+effort-less rather than writing the shared `antigravity-acp/settings.json`.
 
 ## Claude
 

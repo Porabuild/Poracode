@@ -38,6 +38,8 @@ export function ThreadSettings(props: ThreadSettingsProps = {}) {
   const setThreadRemoveAction = useSharedSettings((state) => state.setThreadRemoveAction);
   const autoMarkDoneOnPrMerge = useSharedSettings((state) => state.autoMarkDoneOnPrMerge);
   const setAutoMarkDoneOnPrMerge = useSharedSettings((state) => state.setAutoMarkDoneOnPrMerge);
+  const showAllPermissionModes = useSharedSettings((state) => state.showAllPermissionModes);
+  const setShowAllPermissionModes = useSharedSettings((state) => state.setShowAllPermissionModes);
   const followUpBehavior = useSharedSettings((state) => state.followUpBehavior);
   const setFollowUpBehavior = useSharedSettings((state) => state.setFollowUpBehavior);
   const hostResourceAdmission = useSharedSettings((state) => state.hostResourceAdmission);
@@ -56,7 +58,11 @@ export function ThreadSettings(props: ThreadSettingsProps = {}) {
   const resourceAdmission = host.remote
     ? host.settings?.hostResourceAdmission
     : hostResourceAdmission;
+  const allPermissionModes = host.remote
+    ? host.settings?.showAllPermissionModes
+    : showAllPermissionModes;
   const hasHostThreadSettings =
+    allPermissionModes !== undefined ||
     staleMinutes !== undefined ||
     archiveDays !== undefined ||
     markDoneOnMerge !== undefined ||
@@ -141,6 +147,29 @@ export function ThreadSettings(props: ThreadSettingsProps = {}) {
           </p>
         ) : (
           <>
+            {allPermissionModes !== undefined && (
+              <SettingRow
+                anchorId="threads.showAllPermissionModes"
+                title={t`Show all permission modes`}
+                description={
+                  <Trans>
+                    Permission pickers show every agent mode instead of only Auto and Trusted.
+                  </Trans>
+                }
+              >
+                <ToggleSwitch
+                  aria-label={t`Show all permission modes`}
+                  isSelected={allPermissionModes}
+                  onChange={(selected) => {
+                    startTransition(() => {
+                      if (host.remote) host.update({ showAllPermissionModes: selected });
+                      else setShowAllPermissionModes(selected);
+                    });
+                  }}
+                />
+              </SettingRow>
+            )}
+
             {staleMinutes !== undefined && (
               <SettingRow
                 anchorId="threads.unloadIdleThreadsAfter"

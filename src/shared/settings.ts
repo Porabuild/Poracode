@@ -594,6 +594,13 @@ export const sharedSettingsSchema = z.object({
   /** Default action for GUI messages sent while an agent is working. */
   followUpBehavior: followUpBehaviorSchema,
   /**
+   * Show every provider permission mode in composer pickers. Off limits the
+   * pickers to Auto and Trusted (plus a thread's current mode) and moves a
+   * hidden provider default to Auto or Trusted for new composers; see
+   * `src/shared/agents/permissionModes.ts`. Host-owned so paired clients follow it.
+   */
+  showAllPermissionModes: z.boolean(),
+  /**
    * Where a thread's informational docks (goal, plan, agents, background
    * tasks) live: stacked above the composer, or in the right panel's Docks tab
    * with compact bubbles over the composer standing in for them. Images always
@@ -1035,6 +1042,7 @@ export const defaultSharedSettings: SharedSettings = {
   remoteAccessAdvertisedUrl: "",
   threadRemoveAction: "archive",
   autoMarkDoneOnPrMerge: true,
+  showAllPermissionModes: false,
   newThreadMode: "page",
   homeScopeEnabled: true,
   sidebarHiddenShortcuts: ["githubActions"],

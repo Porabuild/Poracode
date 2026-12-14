@@ -36,7 +36,8 @@ extension HomeQuickComposeView {
       configuration: composerControlsBinding.wrappedValue,
       hiddenModels: draft.hiddenModels,
       agentInstanceID: composerAgentInstanceID,
-      modelPreferences: composerSelectionOwner.map { draft.preferences.modelPreferences(for: $0, runtimeVariant: composerControlsBinding.wrappedValue.runtimeVariant) } ?? [:]
+      modelPreferences: composerSelectionOwner.map { draft.preferences.modelPreferences(for: $0, runtimeVariant: composerControlsBinding.wrappedValue.runtimeVariant) } ?? [:],
+      showAllPermissionModes: draft.showAllPermissionModes
     )
   }
 

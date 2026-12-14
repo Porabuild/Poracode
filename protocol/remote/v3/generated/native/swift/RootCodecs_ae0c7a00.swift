@@ -185,7 +185,7 @@ public extension RemoteRootCodecs {
 }
 
 public extension RemoteRootCodecs {
-  static let procedureU2ERefreshAgentStatusesU2EResult: RemoteRootCodec<ProcedurerefreshAgentStatusesResult_8c4b8eeb10> = .init(id: "procedure.refreshAgentStatuses.result", schema: RemoteSchemas.schema_8c4b8eeb107b4505)
+  static let procedureU2ERefreshAgentStatusesU2EResult: RemoteRootCodec<ProcedurerefreshAgentStatusesResult_aba1398577> = .init(id: "procedure.refreshAgentStatuses.result", schema: RemoteSchemas.schema_aba13985770d147a)
 }
 
 public extension RemoteRootCodecs {
@@ -421,7 +421,7 @@ public extension RemoteRootCodecs {
 }
 
 public extension RemoteRootCodecs {
-  static let routeU2EAgentU2DStatusesU2EResponse: RemoteRootCodec<RouteagentU2DStatusesResponse_0170ad7cfc> = .init(id: "route.agent-statuses.response", schema: RemoteSchemas.schema_0170ad7cfc4d502b)
+  static let routeU2EAgentU2DStatusesU2EResponse: RemoteRootCodec<RouteagentU2DStatusesResponse_d48606440b> = .init(id: "route.agent-statuses.response", schema: RemoteSchemas.schema_d48606440b226631)
 }
 
 public extension RemoteRootCodecs {

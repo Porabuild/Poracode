@@ -580,7 +580,7 @@ describe("cursorSdkGuiCapabilities", () => {
       modes: ["agent", "plan"],
       approvalPolicies: [
         { id: "default", label: "Auto-review" },
-        { id: "never", label: "Allow All Tools" },
+        { id: "never", label: "Trusted" },
       ],
       sandboxModes: [
         { id: "workspace-write", label: "Workspace Sandbox" },
@@ -592,6 +592,7 @@ describe("cursorSdkGuiCapabilities", () => {
         approvalPolicy: "never",
         sandboxMode: "danger-full-access",
       },
+      autoApproval: { approvalPolicy: "default" },
       supportsResume: true,
       supportsDirectInput: false,
       liveInputMode: "server",

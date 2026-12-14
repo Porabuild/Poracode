@@ -17,7 +17,7 @@ enum NativeComposerConfigCommand: String, CaseIterable {
     case .effort:
       return ThreadCrewBinding(wire: configuration.crew) == nil && catalog.effortOptions(for: configuration.model).count > 1
     case .fast: return catalog.canEditFast(configuration)
-    case .permission: return catalog.permissionOptions.count > 1
+    case .permission: return catalog.offersPermissionChoice(configuration)
     }
   }
 
@@ -35,8 +35,13 @@ enum NativeComposerConfigCommand: String, CaseIterable {
       }
     case .fast: catalog.applyFastEdit(!catalog.displayedFast(configuration), to: &next)
     case .permission:
-      let current = catalog.permissionOptions.first { catalog.isPermissionOptionSelected($0, configuration: configuration) }?.id
-      if let value = Self.next(current, in: catalog.permissionOptions) { catalog.applyPermissionPolicy(value, to: &next) }
+      if case .trustedToggle = catalog.permissionControl {
+        catalog.applyTrustedPermission(!catalog.isTrustedPermissionSelected(configuration), to: &next)
+      } else {
+        let options = catalog.visiblePermissionOptions(configuration)
+        let current = options.first { catalog.isPermissionOptionSelected($0, configuration: configuration) }?.id
+        if let value = Self.next(current, in: options) { catalog.applyPermissionPolicy(value, to: &next) }
+      }
     }
     return next == configuration ? nil : next
   }

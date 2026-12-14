@@ -10,6 +10,8 @@ import type {
   ThreadConfig,
   ThreadPresentationMode,
 } from "@/shared/contracts";
+import { composerPermissionCapabilities } from "@/shared/agents/permissionModes";
+import { applyPermissionModeVisibility } from "./permissionModeControls";
 import { lookupProviderRegistration } from "./providerRegistry";
 
 export interface ComposerControlsInput {
@@ -26,6 +28,12 @@ export interface ComposerControlsInput {
   onConfigChange: (patch: Partial<ThreadConfig>, origin?: ComposerSelectionOrigin) => void;
   /** Active presentation mode for this thread, when the caller knows it. */
   presentationMode?: ThreadPresentationMode;
+  /**
+   * The global "Show all permission modes" setting. Off (the default) limits
+   * permission pickers to Auto and Trusted plus the thread's current policy;
+   * see `@/shared/agents/permissionModes`.
+   */
+  showAllPermissionModes?: boolean;
 }
 
 export type ComposerControlsFactory = (input: ComposerControlsInput) => ComposerControl[];
@@ -52,16 +60,30 @@ export function registerComposerControls(kind: string, registration: ComposerCon
 export function getComposerControls(kind: string): ComposerControlsFactory | undefined {
   const registration = lookupProviderRegistration(composerControlsRegistry, kind);
   if (!registration) return undefined;
-  if (typeof registration === "function") return registration;
+  const build: ComposerControlsFactory =
+    typeof registration === "function"
+      ? registration
+      : (input) => {
+          const out: ComposerControl[] = [];
+          if (registration.shared) out.push(...registration.shared(input));
+          if (input.presentationMode === "gui" && registration.gui) {
+            out.push(...registration.gui(input));
+          } else if (input.presentationMode === "terminal" && registration.terminal) {
+            out.push(...registration.terminal(input));
+          }
+          return out;
+        };
+  // Every provider's permission picker follows the shared Auto/Trusted rule:
+  // the composer default moves off a hidden mode, and approval-policy menus
+  // are relabeled and narrowed after the provider builds them.
   return (input) => {
-    const out: ComposerControl[] = [];
-    if (registration.shared) out.push(...registration.shared(input));
-    if (input.presentationMode === "gui" && registration.gui) {
-      out.push(...registration.gui(input));
-    } else if (input.presentationMode === "terminal" && registration.terminal) {
-      out.push(...registration.terminal(input));
-    }
-    return out;
+    const showAllPermissionModes = input.showAllPermissionModes ?? false;
+    const capabilities = composerPermissionCapabilities(input.capabilities, showAllPermissionModes);
+    return applyPermissionModeVisibility(
+      build({ ...input, capabilities, showAllPermissionModes }),
+      capabilities,
+      showAllPermissionModes,
+    );
   };
 }
 

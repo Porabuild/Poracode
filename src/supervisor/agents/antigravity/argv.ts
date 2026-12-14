@@ -1,5 +1,14 @@
 import type { ThreadConfig } from "@/shared/contracts";
-import { ANTIGRAVITY_KNOWN_MODEL_VARIANTS, splitModelEffort } from "./models";
+import {
+  ANTIGRAVITY_KNOWN_MODEL_VARIANTS,
+  splitModelEffort,
+  type AntigravityOrchestratorPlanner,
+} from "./models";
+
+/** Looks up the planner behind an Orchestrator model id, if it is one. */
+export type AntigravityOrchestratorPlannerResolver = (
+  modelId: string,
+) => AntigravityOrchestratorPlanner | undefined;
 
 function slugifyModelPart(value: string): string {
   return value
@@ -96,7 +105,27 @@ export function buildAntigravityModelArgs(
   effort?: string,
   separateModelEffort = true,
   defaultModel?: string,
+  resolveOrchestratorPlanner?: AntigravityOrchestratorPlannerResolver,
 ): string[] {
+  const modelId = model?.trim();
+  const requestedEffort = effort?.trim().toLowerCase();
+  const planner = modelId && requestedEffort ? resolveOrchestratorPlanner?.(modelId) : undefined;
+  if (planner) {
+    // An Orchestrator row takes its effort through the planner role; `--settings`
+    // applies to this session only and is never written to settings.json.
+    const plannerEffort = planner.efforts.find(
+      (candidate) => candidate.toLowerCase() === requestedEffort,
+    );
+    const modelArgs = buildAntigravityModelArgs(
+      model,
+      undefined,
+      separateModelEffort,
+      defaultModel,
+    );
+    if (!plannerEffort) return modelArgs;
+    const settings = { orchestrator: { planner: `${planner.label} (${plannerEffort})` } };
+    return [...modelArgs, "--settings", JSON.stringify(settings)];
+  }
   if (separateModelEffort) {
     return buildSeparateModelEffortArgs(model, effort, defaultModel);
   }
@@ -110,6 +139,7 @@ export function buildAntigravityArgs(
   resumeConversationId?: string,
   separateModelEffort = true,
   defaultModel?: string,
+  resolveOrchestratorPlanner?: AntigravityOrchestratorPlannerResolver,
 ): string[] {
   const args: string[] = [];
 
@@ -117,7 +147,13 @@ export function buildAntigravityArgs(
     args.push("--conversation", resumeConversationId);
   }
   args.push(
-    ...buildAntigravityModelArgs(config.model, config.effort, separateModelEffort, defaultModel),
+    ...buildAntigravityModelArgs(
+      config.model,
+      config.effort,
+      separateModelEffort,
+      defaultModel,
+      resolveOrchestratorPlanner,
+    ),
   );
   if (config.mode === "plan") {
     args.push("--mode", "plan");

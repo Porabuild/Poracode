@@ -6,6 +6,12 @@ import { i18n } from "@/renderer/i18n/i18n";
 import { CodexStatusIcon } from "./CodexStatusIcon";
 import providerManifest from "./manifest";
 import { planWorkToggle } from "../composerControlBuilders";
+import {
+  permissionModeLabel,
+  TRUSTED_PERMISSION_CONTROL_LABEL,
+  TRUSTED_PERMISSION_LABEL,
+} from "../permissionModeControls";
+import { classifyPermissionConfig, isPermissionModeVisible } from "@/shared/agents/permissionModes";
 import type { AgentCapability, ThreadConfig } from "@/shared/contracts";
 import { registerProviderIcon } from "../ProviderIcon";
 import { registerComposerControls, registerConfigNormalizer } from "../providerComposer";
@@ -103,7 +109,7 @@ const CODEX_PERMISSION_PRESETS = [
   },
   {
     id: "full-access",
-    label: msg`Full access`,
+    label: msg`Trusted`,
     hint: msg`No prompts`,
     approvalPolicies: ["never"],
     approvalsReviewer: "",
@@ -159,6 +165,7 @@ function buildCodexPermissionControl(
   capabilities: AgentCapability,
   config: ThreadConfig,
   isDisabled: boolean,
+  showAllPermissionModes: boolean,
   onConfigChange: (patch: Partial<ThreadConfig>) => void,
 ): ComposerControl | null {
   const approvalIds = new Set(capabilities.approvalPolicies.map((policy) => policy.id));
@@ -173,13 +180,58 @@ function buildCodexPermissionControl(
   const current = permissionPresets.find((preset) =>
     isCodexPermissionPresetSelected(preset, config),
   );
+  // Presets follow the shared Auto/Trusted rule: the auto-review preset is the
+  // declared Auto posture and full access is Trusted; the other presets show
+  // only with "Show all permission modes" or while they are the current one.
+  const classified = permissionPresets.map((preset) => ({
+    preset,
+    kind: classifyPermissionConfig(capabilities, preset),
+  }));
+  const applyPreset = (preset: ResolvedCodexPermissionPreset) =>
+    onConfigChange({
+      approvalPolicy: preset.approvalPolicy,
+      approvalsReviewer: preset.approvalsReviewer,
+      sandboxMode: preset.sandboxMode,
+    });
+  if (!showAllPermissionModes) {
+    const trusted = classified.find((entry) => entry.kind === "trusted");
+    const hasAuto = classified.some((entry) => entry.kind === "auto");
+    if (trusted && !hasAuto && current?.id === trusted.preset.id) {
+      const restricted = classified.filter((entry) => entry.kind === "restricted");
+      const fallback =
+        restricted.find((entry) => entry.preset.id === "default-permissions") ??
+        restricted.find((entry) => entry.preset.id === "review-on-request") ??
+        restricted[0];
+      if (fallback) {
+        return {
+          kind: "toggle",
+          label: TRUSTED_PERMISSION_CONTROL_LABEL,
+          displayLabel: TRUSTED_PERMISSION_LABEL,
+          iconKind: "permission",
+          isSelected: true,
+          isCurrentState: true,
+          hideLabelOnWrap: true,
+          isDisabled,
+          onChange: (isSelected: boolean) =>
+            applyPreset(isSelected ? trusted.preset : fallback.preset),
+        };
+      }
+    }
+  }
+  const hasAutoOrTrusted = classified.some((entry) => entry.kind !== "restricted");
+  const visiblePresets =
+    showAllPermissionModes || !hasAutoOrTrusted
+      ? classified
+      : classified.filter(({ preset, kind }) =>
+          isPermissionModeVisible(kind, preset === current, false),
+        );
   return {
     iconKind: "permission",
     options: [
       ...(!current ? [{ id: "custom-permissions", label: i18n._(msg`Custom`) }] : []),
-      ...permissionPresets.map((preset) => ({
+      ...visiblePresets.map(({ preset, kind }) => ({
         id: preset.id,
-        label: i18n._(preset.label),
+        label: permissionModeLabel(kind, i18n._(preset.label)),
         hint: i18n._(preset.hint),
       })),
     ],
@@ -189,18 +241,14 @@ function buildCodexPermissionControl(
     onChange: (value: string) => {
       const preset = permissionPresets.find((option) => option.id === value);
       if (!preset) return;
-      onConfigChange({
-        approvalPolicy: preset.approvalPolicy,
-        approvalsReviewer: preset.approvalsReviewer,
-        sandboxMode: preset.sandboxMode,
-      });
+      applyPreset(preset);
     },
   };
 }
 
 registerComposerControls(PROVIDER_KIND, {
   // ACP exposes plan mode in addition to the preset selector.
-  gui: ({ capabilities, config, isDisabled, onConfigChange }) => {
+  gui: ({ capabilities, config, isDisabled, showAllPermissionModes, onConfigChange }) => {
     const isPlanMode = (config.mode ?? "agent") !== "agent";
     const controls: ComposerControl[] = [
       planWorkToggle({
@@ -213,6 +261,7 @@ registerComposerControls(PROVIDER_KIND, {
       capabilities,
       config,
       isDisabled,
+      showAllPermissionModes ?? false,
       onConfigChange,
     );
     if (permission) controls.push(permission);
@@ -220,11 +269,12 @@ registerComposerControls(PROVIDER_KIND, {
   },
   // Terminal CLI ignores `mode: "plan"` but uses the same preset selector
   // as GUI for permissions so both surfaces stay in lockstep.
-  terminal: ({ capabilities, config, isDisabled, onConfigChange }) => {
+  terminal: ({ capabilities, config, isDisabled, showAllPermissionModes, onConfigChange }) => {
     const permission = buildCodexPermissionControl(
       capabilities,
       config,
       isDisabled,
+      showAllPermissionModes ?? false,
       onConfigChange,
     );
     return permission ? [permission] : [];

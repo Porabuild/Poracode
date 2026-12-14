@@ -21,6 +21,7 @@ import {
   supportsPresentation,
 } from "@/shared/continueProviderRanking";
 import { i18n } from "@/renderer/i18n/i18n";
+import { useSharedSettings } from "@/renderer/state/sharedSettingsStore";
 import { composerMcpConfig } from "../composer/carryOverMcpConfig";
 import {
   appendProviderComposerControls,
@@ -143,6 +144,7 @@ export function useProviderTargetSelection(
     setLastPresentationMode,
     isDisabled,
   } = options;
+  const showAllPermissionModes = useSharedSettings((s) => s.showAllPermissionModes);
 
   const deps: ProviderTargetSelectionDeps = {
     ...(lastDraftConfig !== undefined ? { lastDraftConfig } : {}),
@@ -361,6 +363,7 @@ export function useProviderTargetSelection(
           config,
           presentationMode,
           isDisabled: isDisabled ?? false,
+          showAllPermissionModes,
           onConfigChange: handleConfigPatch,
         },
       )

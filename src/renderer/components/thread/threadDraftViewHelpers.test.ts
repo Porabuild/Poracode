@@ -655,7 +655,21 @@ describe("resolveApprovalPolicyValue", () => {
 
   it("falls back to the first policy when the declared default is not advertised either", () => {
     const agent = agentWith({ approvalPolicies: guiPolicies, defaultApprovalPolicy: "yolo" });
-    expect(resolveApprovalPolicyValue(agent, "yolo")).toBe("default");
+    expect(resolveApprovalPolicyValue(agent, "yolo", true)).toBe("default");
+  });
+
+  it("falls back to Trusted when restricted modes are hidden and there is no Auto", () => {
+    const agent = agentWith({ approvalPolicies: guiPolicies, defaultApprovalPolicy: "yolo" });
+    expect(resolveApprovalPolicyValue(agent, "yolo", false)).toBe("never");
+  });
+
+  it("falls back to Auto when restricted modes are hidden and the provider declares one", () => {
+    const agent = agentWith({
+      approvalPolicies: guiPolicies,
+      defaultApprovalPolicy: "default",
+      autoApproval: { approvalPolicy: "auto_edit" },
+    });
+    expect(resolveApprovalPolicyValue(agent, undefined, false)).toBe("auto_edit");
   });
 
   it("does not preserve an undeclared policy when there is no catalog", () => {

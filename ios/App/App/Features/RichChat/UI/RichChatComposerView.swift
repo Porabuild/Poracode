@@ -26,6 +26,7 @@ struct RichChatComposerView: View {
   var hasStartedSession: Bool = false
   var launchConfiguration = ThreadConfig.empty
   var hiddenModels: [String: [String]] = [:]
+  var showAllPermissionModes = false
   let fileMentionController: RichChatFileMentionController
   let onSubmissionStarted: () -> Void
   let onSubmissionFinished: (_ succeeded: Bool) -> Void
@@ -210,11 +211,10 @@ struct RichChatComposerView: View {
       presentationMode: .gui,
       configuration: configuration,
       threadSlashCommands: threadSlashCommands,
-      sessionConfigOptions: sessionConfigOptions, hiddenModels: hiddenModels,
-      agentInstanceID: agentInstanceID,
+      sessionConfigOptions: sessionConfigOptions, hiddenModels: hiddenModels, agentInstanceID: agentInstanceID,
       modelPreferences: preferences?.modelPreferences(for: .init(agentKind: agentKind,
-        agentInstanceID: agentInstanceID, presentationMode: .gui), runtimeVariant: configuration.runtimeVariant) ?? [:]
-    )
+        agentInstanceID: agentInstanceID, presentationMode: .gui), runtimeVariant: configuration.runtimeVariant) ?? [:],
+      showAllPermissionModes: showAllPermissionModes)
   }
 
   private var slashSuggestions: [RichChatSlashCommandOption] {

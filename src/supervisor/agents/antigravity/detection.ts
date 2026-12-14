@@ -35,7 +35,7 @@ export const defaultAntigravityCapabilities: AgentCapability = {
     { id: "default", label: "Request Review" },
     { id: "accept-edits", label: "Accept Edits" },
     { id: "auto", label: "Auto" },
-    { id: "yolo", label: "Bypass Permissions" },
+    { id: "yolo", label: "Trusted" },
   ],
   sandboxModes: [],
   supportsResume: true,
@@ -47,6 +47,8 @@ export const defaultAntigravityCapabilities: AgentCapability = {
   presentationModes: ["terminal"],
   defaultApprovalPolicy: "yolo",
   bypassPermissions: { approvalPolicy: "yolo" },
+  // `auto` exists on both the CLI and `agy acp`, so Chat inherits it.
+  autoApproval: { approvalPolicy: "auto" },
   // No dedicated-server hosting path in any presentation.
   mcpScope: { terminal: "none", gui: "none" },
   threadTitleCommands: [ANTIGRAVITY_GOAL_THREAD_TITLE_COMMAND],

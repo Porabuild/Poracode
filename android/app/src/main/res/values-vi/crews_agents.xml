@@ -21,6 +21,8 @@
     <string name="crews_selected">Đã chọn</string>
     <string name="settings_agents_enabled_title">Tác tử đã bật</string>
     <string name="settings_agents_visible_models">Mô hình hiển thị</string>
+    <string name="settings_agents_show_all_permission_modes">Hiển thị tất cả chế độ quyền</string>
+    <string name="settings_agents_show_all_permission_modes_description">Bộ chọn quyền hiển thị mọi chế độ của tác nhân thay vì chỉ Tự động và Tin cậy hoàn toàn.</string>
     <string name="settings_agents_visible_models_count">Hiển thị %1$d trên %2$d mô hình</string>
     <string name="settings_agents_manage_models">Quản lý</string>
     <string name="settings_agents_provider_order">Thứ tự nhà cung cấp</string>

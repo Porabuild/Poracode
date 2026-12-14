@@ -25,7 +25,8 @@ extension HomeQuickComposeView {
         preferences: draft.preferences.modelPreferences(for: owner, runtimeVariant: baseline.runtimeVariant), capabilities: capabilities)
     }
     return ThreadLaunchConfiguration(ComposerPreferenceResolution.normalize(saved ?? fallback,
-      agent: agent, presentation: draft.presentationMode, instanceID: composerAgentInstanceID))
+      agent: agent, presentation: draft.presentationMode, instanceID: composerAgentInstanceID,
+      showAllPermissionModes: draft.showAllPermissionModes))
   }
 
   func rememberComposerSelection() {

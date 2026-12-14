@@ -322,8 +322,8 @@ final class HomeQuickComposeStateTests: XCTestCase {
     XCTAssertEqual(editor.effectiveConfiguration, before)
     XCTAssertNil(draft.configuredConfiguration)
     XCTAssertNil(draft.configuredConfiguration?.workflows)
-    XCTAssertEqual(before.approvalPolicy, "review")
-    XCTAssertNil(before.sandboxMode)
+    XCTAssertEqual(before.approvalPolicy, "never", "A hidden restricted default resolves to Trusted without Auto")
+    XCTAssertEqual(before.sandboxMode, "all-files")
   }
 
   func testSameProviderModelPicksRetainPermissionsContextAndSkills() async throws {
@@ -552,7 +552,8 @@ final class HomeQuickComposeStateTests: XCTestCase {
   }
 
   func testPreviousConversationPermissionsAreNotASavedDraftPreference() async throws {
-    let (session, _, editor) = try await configuredEditor()
+    let (session, draft, editor) = try await configuredEditor()
+    draft.showAllPermissionModes = true
     var snapshot = try XCTUnwrap(session.state.snapshot)
     var previous = makeThread(id: "previous")
     previous.agentKind = "fixture"

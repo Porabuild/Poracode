@@ -149,6 +149,9 @@ export const remoteSettingsSchema = sharedSettingsSchema
     // Additive host-owned lifecycle, admission, and Windows shell policies.
     // Older hosts omit them; remote edits keep the fields sparse.
     autoMarkDoneOnPrMerge: sharedSettingsSchema.shape.autoMarkDoneOnPrMerge.optional(),
+    // Host-owned composer preference: off (absent on older hosts) limits
+    // permission pickers to Auto and Trusted. Remote edits keep it sparse.
+    showAllPermissionModes: sharedSettingsSchema.shape.showAllPermissionModes.optional(),
     staleThreadUnloadMinutes: sharedSettingsSchema.shape.staleThreadUnloadMinutes.optional(),
     hostResourceAdmission: sharedSettingsSchema.shape.hostResourceAdmission.optional(),
     windowsShellPath: sharedSettingsSchema.shape.windowsShellPath.optional(),

@@ -16,6 +16,14 @@ struct RichChatComposerOption: Identifiable, Equatable {
   }
 }
 
+/// The composer permission control: a picker of the visible approval
+/// policies, or (with "Show all permission modes" off and no Auto mode) a
+/// single Trusted toggle that falls back to a restricted policy when off.
+enum RichChatPermissionControl: Equatable {
+  case picker
+  case trustedToggle(trustedPolicy: String, fallbackPolicy: String)
+}
+
 /// One rendered run of the model chooser: an optional heading followed by its
 /// options. Headings are provider content (advertised group labels), never app
 /// strings; `heading == nil` renders a plain unheaded run.
@@ -55,6 +63,9 @@ struct RichChatComposerControlCatalog {
   /// inventory) leaves every control on the exact static capability path.
   private let negotiated: RichChatNegotiatedControls?
   private let modelPreferences: [String: ComposerModelPreference]
+  /// The host's "Show all permission modes" setting; off limits the
+  /// permission picker to Auto and Trusted (see `PermissionModes`).
+  let showAllPermissionModes: Bool
 
   var contextSizeReloadStopsSubagents: Bool {
     capabilities["contextSizeReloadStopsSubagents"]?.boolValue == true
@@ -73,8 +84,10 @@ struct RichChatComposerControlCatalog {
     sessionConfigOptions: JSONValue? = nil,
     hiddenModels: [String: [String]]? = nil,
     agentInstanceID: String? = nil,
-    modelPreferences: [String: ComposerModelPreference] = [:]
+    modelPreferences: [String: ComposerModelPreference] = [:],
+    showAllPermissionModes: Bool = false
   ) {
+    self.showAllPermissionModes = showAllPermissionModes
     agentLabel = agentStatus?.label
     selectionOwner = agentStatus.map { ModelSelectionOwner(agentKind: $0.kind,
       agentInstanceID: agentInstanceID, presentationMode: presentationMode) }
@@ -411,63 +424,112 @@ struct RichChatComposerControlCatalog {
     return negotiated[keyPath: keyPath]
   }
 
+  /// Every advertised approval policy: the authority for edits.
   var permissionOptions: [RichChatComposerOption] {
     Self.options(capabilities["approvalPolicies"])
+  }
+
+  /// The picker's options: Auto and Trusted plus the current policy unless the
+  /// host shows all permission modes (`PermissionModes.visibleApprovalPolicies`).
+  func visiblePermissionOptions(_ configuration: ThreadConfig) -> [RichChatComposerOption] {
+    PermissionModes.visibleApprovalPolicies(capabilities, options: permissionOptions, id: \.id,
+      currentPolicy: effectivePermissionPolicy(configuration), showAll: showAllPermissionModes)
+  }
+
+  /// The permission control's shape. With the setting off, a provider with a
+  /// Trusted mode but no Auto mode collapses to a single Trusted toggle whose
+  /// off state is a restricted fallback policy.
+  var permissionControl: RichChatPermissionControl {
+    guard !showAllPermissionModes, PermissionModes.autoApproval(capabilities) == nil,
+      let trusted = PermissionModes.trustedApprovalPolicy(capabilities),
+      let fallback = PermissionModes.restrictedFallback(capabilities, options: permissionOptions.map(\.id))
+    else { return .picker }
+    return .trustedToggle(trustedPolicy: trusted, fallbackPolicy: fallback)
+  }
+
+  /// Whether the composer offers any permission choice at all.
+  func offersPermissionChoice(_ configuration: ThreadConfig) -> Bool {
+    if case .trustedToggle = permissionControl { return true }
+    return visiblePermissionOptions(configuration).count > 1
+  }
+
+  func isTrustedPermissionSelected(_ configuration: ThreadConfig) -> Bool {
+    guard case .trustedToggle(let trusted, _) = permissionControl,
+      let option = permissionOptions.first(where: { $0.id == trusted }) else { return false }
+    return isPermissionOptionSelected(option, configuration: configuration)
+  }
+
+  /// Switch the Trusted toggle: on applies the Trusted posture, off the
+  /// restricted fallback.
+  func applyTrustedPermission(_ isOn: Bool, to configuration: inout ThreadConfig) {
+    guard case .trustedToggle(let trusted, let fallback) = permissionControl else { return }
+    applyPermissionPolicy(isOn ? trusted : fallback, to: &configuration)
   }
 
   func effectivePermissionPolicy(_ configuration: ThreadConfig) -> String? {
     configuration.approvalPolicy?.trimmedNonEmpty ?? capabilities["defaultApprovalPolicy"]?.stringValue
   }
 
+  /// Auto and Trusted use the unified localized labels; restricted modes keep
+  /// the provider's label.
   func permissionOptionLabel(_ option: RichChatComposerOption) -> String {
-    if bypassPermissionPreset?["approvalPolicy"]?.stringValue == option.id {
-      return RichChatStrings.fullAccess
+    switch PermissionModes.classify(capabilities, policy: option.id) {
+    case .trusted: RichChatStrings.trustedPermission
+    case .auto: RichChatStrings.autoPermission
+    case .restricted: RichChatStrings.permissionOption(option.label)
     }
-    return RichChatStrings.permissionOption(option.label)
   }
 
+  /// An option is selected when the policy matches and its declared Auto or
+  /// Trusted companions (reviewer, sandbox) match too.
   func isPermissionOptionSelected(_ option: RichChatComposerOption, configuration: ThreadConfig) -> Bool {
     guard effectivePermissionPolicy(configuration) == option.id else { return false }
-    let bypass = bypassPermissionPreset
-    if bypass?["approvalPolicy"]?.stringValue == option.id,
-      let sandbox = bypass?["sandboxMode"]?.stringValue {
-      return (configuration.sandboxMode?.trimmedNonEmpty ?? capabilities["defaultSandboxMode"]?.stringValue) == sandbox
-    }
-    return true
+    let kind = PermissionModes.classify(capabilities, policy: option.id)
+    return kind == .restricted || permissionConfigurationKind(configuration) == kind
   }
 
   func permissionSelectionLabel(_ configuration: ThreadConfig) -> String {
     let policy = effectivePermissionPolicy(configuration)
     guard let option = permissionOptions.first(where: { $0.id == policy }) else { return policy ?? HomeStrings.permissions }
-    let selected = isPermissionOptionSelected(option, configuration: configuration)
-    let isBypass = selected && bypassPermissionPreset?["approvalPolicy"]?.stringValue == option.id
-    let label = selected
-      ? permissionOptionLabel(option) : RichChatStrings.permissionOption(option.label)
-    if !isBypass, let reviewer = configuration.approvalsReviewer?.trimmedNonEmpty {
+    if isPermissionOptionSelected(option, configuration: configuration),
+      PermissionModes.classify(capabilities, policy: option.id) != .restricted {
+      return permissionOptionLabel(option)
+    }
+    let label = RichChatStrings.permissionOption(option.label)
+    if let reviewer = configuration.approvalsReviewer?.trimmedNonEmpty {
       return "\(label) · \(Self.humanized(reviewer))"
     }
     return label
   }
 
-  /// The provider-declared bypass preset applies policy and sandbox together;
-  /// a policy-only change must never be presented as unrestricted file access.
+  /// Auto and Trusted apply their declared reviewer and sandbox together with
+  /// the policy; a policy-only change must never be presented as unrestricted
+  /// file access. Restricted modes restore the provider defaults.
   func applyPermissionPolicy(_ policy: String, to configuration: inout ThreadConfig) {
     guard permissionOptions.contains(where: { $0.id == policy }) else { return }
     configuration.approvalPolicy = policy
-    let bypass = bypassPermissionPreset
-    if bypass?["approvalPolicy"]?.stringValue == policy {
-      if let sandbox = bypass?["sandboxMode"]?.stringValue { configuration.sandboxMode = sandbox }
-      if capabilities["defaultApprovalsReviewer"] != nil { configuration.approvalsReviewer = "" }
-    } else {
-      if let sandbox = capabilities["defaultSandboxMode"]?.stringValue, supportsSandboxValue(sandbox) { configuration.sandboxMode = sandbox }
-      if let reviewer = capabilities["defaultApprovalsReviewer"]?.stringValue { configuration.approvalsReviewer = reviewer }
+    let defaultSandbox = capabilities["defaultSandboxMode"]?.stringValue
+    let defaultReviewer = capabilities["defaultApprovalsReviewer"]?.stringValue
+    switch PermissionModes.classify(capabilities, policy: policy) {
+    case .trusted:
+      if let sandbox = PermissionModes.trustedSandboxMode(capabilities), supportsSandboxValue(sandbox) {
+        configuration.sandboxMode = sandbox
+      }
+      if defaultReviewer != nil { configuration.approvalsReviewer = "" }
+    case .auto:
+      let auto = PermissionModes.autoApproval(capabilities)
+      if let sandbox = auto?.sandboxMode ?? defaultSandbox, supportsSandboxValue(sandbox) { configuration.sandboxMode = sandbox }
+      if let reviewer = auto?.approvalsReviewer ?? defaultReviewer { configuration.approvalsReviewer = reviewer }
+    case .restricted:
+      if let defaultSandbox, supportsSandboxValue(defaultSandbox) { configuration.sandboxMode = defaultSandbox }
+      if let defaultReviewer { configuration.approvalsReviewer = defaultReviewer }
     }
   }
 
-  private var bypassPermissionPreset: [String: JSONValue]? {
-    guard let preset = capabilities["bypassPermissions"]?.objectValue else { return nil }
-    if let sandbox = preset["sandboxMode"]?.stringValue, !supportsSandboxValue(sandbox) { return nil }
-    return preset
+  private func permissionConfigurationKind(_ configuration: ThreadConfig) -> PermissionModeKind {
+    PermissionModes.classify(capabilities, approvalPolicy: effectivePermissionPolicy(configuration),
+      approvalsReviewer: configuration.approvalsReviewer,
+      sandboxMode: configuration.sandboxMode?.trimmedNonEmpty ?? capabilities["defaultSandboxMode"]?.stringValue)
   }
 
   private func supportsSandboxValue(_ value: String) -> Bool {
@@ -757,6 +819,7 @@ struct RichChatComposerControlsSheet: View {
   private let sessionConfigOptions: JSONValue?
   /// User-saved visibility lists; nil leaves the provider defaults in charge.
   private let hiddenModels: [String: [String]]?
+  private let showAllPermissionModes: Bool
   @State private var draft: ThreadConfig
   @State private var showsContextReloadConfirmation = false
   private let hasStartedSession: Bool
@@ -769,10 +832,12 @@ struct RichChatComposerControlsSheet: View {
     presentationMode: ThreadPresentationMode,
     sessionConfigOptions: JSONValue? = nil,
     hiddenModels: [String: [String]]? = nil,
+    showAllPermissionModes: Bool = false,
     hasStartedSession: Bool = false,
     bindingsReadOnly: Bool = false,
     agentInstanceID: String? = nil
   ) {
+    self.showAllPermissionModes = showAllPermissionModes
     self.hasStartedSession = hasStartedSession
     self.bindingsReadOnly = bindingsReadOnly
     self.agentInstanceID = agentInstanceID
@@ -793,7 +858,8 @@ struct RichChatComposerControlsSheet: View {
       hiddenModels: hiddenModels,
       agentInstanceID: agentInstanceID,
       modelPreferences: agentStatus.map { preferences?.modelPreferences(for: .init(agentKind: $0.kind,
-        agentInstanceID: agentInstanceID, presentationMode: presentationMode), runtimeVariant: draft.runtimeVariant) ?? [:] } ?? [:]
+        agentInstanceID: agentInstanceID, presentationMode: presentationMode), runtimeVariant: draft.runtimeVariant) ?? [:] } ?? [:],
+      showAllPermissionModes: showAllPermissionModes
     )
   }
 

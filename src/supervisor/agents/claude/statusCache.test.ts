@@ -14,16 +14,16 @@ describe("decodeAgentStatusCache", () => {
         capabilities: agentCapabilitySchema.parse({}),
       };
       const unaffected = { ...cached, kind: "unaffected", label: "Unaffected" };
-      // v82 published no working window for a profile's `[1m]` picker model.
+      // v88 rows predate the declared Auto posture (`autoApproval`).
       expect(
         decodeAgentStatusCache({
-          version: 82,
+          version: 88,
           windows: [cached, unaffected],
           wsl: [],
         }),
       ).toEqual({
         state: "available",
-        version: 82,
+        version: 88,
         statuses: { windows: [unaffected], wsl: [], fromCache: false },
       });
     },
@@ -41,10 +41,10 @@ describe("decodeAgentStatusCache", () => {
       };
       const unaffected = { ...cached, kind: "unaffected", label: "Unaffected" };
       expect(
-        decodeAgentStatusCache({ version: 83, windows: [cached, unaffected], wsl: [] }),
+        decodeAgentStatusCache({ version: 89, windows: [cached, unaffected], wsl: [] }),
       ).toEqual({
         state: "available",
-        version: 83,
+        version: 89,
         statuses: { windows: [cached, unaffected], wsl: [], fromCache: true },
       });
     },

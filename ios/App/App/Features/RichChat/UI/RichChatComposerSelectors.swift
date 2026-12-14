@@ -285,11 +285,19 @@ struct RichChatComposerSelectors: View {
 
   private var permissionMenu: some View {
     Menu {
-      ForEach(catalog.permissionOptions) { option in
-        Button { catalog.applyPermissionPolicy(option.id, to: &configuration) } label: {
-          let label = catalog.permissionOptionLabel(option)
-          if catalog.isPermissionOptionSelected(option, configuration: configuration) { Label(label, systemImage: "checkmark") }
-          else { Text(label) }
+      switch catalog.permissionControl {
+      case .trustedToggle:
+        Toggle(RichChatStrings.trustedPermission, isOn: Binding(
+          get: { catalog.isTrustedPermissionSelected(configuration) },
+          set: { catalog.applyTrustedPermission($0, to: &configuration) }
+        ))
+      case .picker:
+        ForEach(catalog.visiblePermissionOptions(configuration)) { option in
+          Button { catalog.applyPermissionPolicy(option.id, to: &configuration) } label: {
+            let label = catalog.permissionOptionLabel(option)
+            if catalog.isPermissionOptionSelected(option, configuration: configuration) { Label(label, systemImage: "checkmark") }
+            else { Text(label) }
+          }
         }
       }
     } label: { controlLabel(permission, systemImage: "checkmark.shield") }

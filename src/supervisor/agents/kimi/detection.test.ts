@@ -229,15 +229,18 @@ describe("kimiDefaultCapabilities", () => {
     expect(terminal.approvalPolicies).toEqual([
       { id: "default", label: "Default" },
       { id: "yolo", label: "Ask When Needed" },
-      { id: "auto", label: "Never Ask" },
+      { id: "auto", label: "Trusted" },
     ]);
     expect(gui.approvalPolicies).toEqual([
       { id: "default", label: "Default" },
       { id: "never", label: "Ask When Needed" },
-      { id: "auto", label: "Never Ask" },
+      { id: "auto", label: "Trusted" },
     ]);
     expect(terminal.defaultApprovalPolicy).toBe("auto");
     expect(gui.defaultApprovalPolicy).toBe("auto");
+    // Ask When Needed is the Auto posture under each surface's own id.
+    expect(terminal.autoApproval).toEqual({ approvalPolicy: "yolo" });
+    expect(gui.autoApproval).toEqual({ approvalPolicy: "never" });
     expect(resolveUnrestrictedPermissionConfig(terminal)).toEqual({ approvalPolicy: "auto" });
     expect(resolveUnrestrictedPermissionConfig(gui)).toEqual({ approvalPolicy: "auto" });
     expect(

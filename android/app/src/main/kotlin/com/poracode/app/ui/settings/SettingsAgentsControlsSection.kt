@@ -35,6 +35,7 @@ import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonArray
+import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.put
@@ -43,6 +44,8 @@ internal data class AgentsSettingsConfig(
     val disabledAgents: Set<String> = emptySet(),
     val hiddenModels: Map<String, Set<String>> = emptyMap(),
     val providerOrder: List<String> = emptyList(),
+    /** Host-owned composer preference; null when an older host omits it. */
+    val showAllPermissionModes: Boolean? = null,
 ) {
     companion object {
         fun from(snapshot: HostSettingsSnapshot?): AgentsSettingsConfig {
@@ -56,7 +59,8 @@ internal data class AgentsSettingsConfig(
             val order = (raw["providerOrder"] as? JsonArray).orEmpty()
                 .mapNotNull { (it as? JsonPrimitive)?.contentOrNull }
                 .distinct()
-            return AgentsSettingsConfig(disabled, hidden, order)
+            val showAll = (raw["showAllPermissionModes"] as? JsonPrimitive)?.booleanOrNull
+            return AgentsSettingsConfig(disabled, hidden, order, showAll)
         }
     }
 }
@@ -145,6 +149,21 @@ internal fun SettingsAgentsControlsSection(
                         Text(stringResource(R.string.settings_agents_manage_models))
                     }
                 }
+            }
+        }
+
+        // Hidden on older hosts that omit the setting, as on desktop.
+        config.showAllPermissionModes?.let { showAll ->
+            SettingsSection(stringResource(R.string.rich_chat_permissions)) {
+                SettingsSwitchRow(
+                    label = stringResource(R.string.settings_agents_show_all_permission_modes),
+                    description = stringResource(R.string.settings_agents_show_all_permission_modes_description),
+                    checked = showAll,
+                    enabled = canWrite,
+                    onChange = { next ->
+                        onSaveSettings(HostSettingsPatch.from(buildJsonObject { put("showAllPermissionModes", next) }))
+                    },
+                )
             }
         }
 

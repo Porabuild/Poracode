@@ -44,7 +44,12 @@ import {
 // Provider-only changes advance the producer and provider policy together;
 // incompatible shared changes also advance the minimum compatible generation.
 // v88 refreshes provider and profile labels after the Grok Build rename.
-export const STATUS_CACHE_VERSION = 88;
+// v89 adds the optional `autoApproval` capability and the unified "Trusted"
+// bypass labels. Providers that declare an Auto posture re-probe through their
+// policies: a cached row without it would hide Auto and move an Auto default
+// to Trusted while pickers show only Auto/Trusted. Other providers keep their
+// rows; clients relabel the bypass option by classification, not cached text.
+export const STATUS_CACHE_VERSION = 89;
 const MINIMUM_COMPATIBLE_STATUS_CACHE_VERSION = 67;
 
 export interface AgentStatusCacheSnapshot {

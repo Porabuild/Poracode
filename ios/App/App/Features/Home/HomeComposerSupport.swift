@@ -94,6 +94,7 @@ extension HomeQuickComposeView {
     await loadComposerTools()
     guard ownsCurrentConnection else { return }
     draft.hiddenModels = draft.visibilityDocument.document?.hiddenModels ?? [:]
+    draft.showAllPermissionModes = draft.visibilityDocument.document?.showAllPermissionModes ?? false
     normalizeDisabledProviderSelection()
   }
 

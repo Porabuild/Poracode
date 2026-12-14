@@ -27,7 +27,8 @@ enum ComposerPreferenceResolution {
   }
 
   static func normalize(_ configuration: ThreadConfig, agent: AgentStatusRecord,
-    presentation: ThreadPresentationMode, instanceID: String? = nil) -> ThreadConfig {
+    presentation: ThreadPresentationMode, instanceID: String? = nil,
+    showAllPermissionModes: Bool = false) -> ThreadConfig {
     let catalog = RichChatComposerControlCatalog(agentStatus: agent, presentationMode: presentation,
       configuration: configuration, agentInstanceID: instanceID)
     var result = configuration
@@ -49,7 +50,7 @@ enum ComposerPreferenceResolution {
       result.thinking = catalog.supportsThinking(result.model) ? (result.thinking ?? true) : nil
     }
     let permissions = HomeQuickComposePermissionDefaults.resolve(ThreadLaunchConfiguration(result), saved: true,
-      capabilities: catalog.capabilities)
+      capabilities: catalog.capabilities, showAllPermissionModes: showAllPermissionModes)
     return ModelSelectionBindings.validated(ThreadConfig(permissions), owner: catalog.selectionOwner)
   }
 }

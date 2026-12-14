@@ -173,19 +173,33 @@ describe("DeepSeek Harness renderer plugin", () => {
       }),
     ).toEqual({ approvalPolicy: "auto-review" });
     const onConfigChange = vi.fn<(config: Partial<ThreadConfig>) => void>();
+    const hidden = getComposerControls(manifest.kind)!({
+      capabilities: deepSeekDefaultCapabilities,
+      config: { model: accountFlash },
+      isDisabled: false,
+      onConfigChange,
+    });
+    expect(hidden[0]).toMatchObject({
+      value: "auto-review",
+      options: [
+        { id: "auto-review", label: "Auto" },
+        { id: "bypassPermissions", label: "Trusted" },
+      ],
+    });
     const controls = getComposerControls(manifest.kind)!({
       capabilities: deepSeekDefaultCapabilities,
       config: { model: accountFlash },
       isDisabled: false,
       onConfigChange,
+      showAllPermissionModes: true,
     });
     const permissions = controls[0]!;
     expect(permissions).toMatchObject({
       value: "auto-review",
       options: [
         { id: "default", label: "Default" },
-        { id: "auto-review", label: "Auto Review" },
-        { id: "bypassPermissions", label: "Bypass Permissions" },
+        { id: "auto-review", label: "Auto" },
+        { id: "bypassPermissions", label: "Trusted" },
       ],
     });
     if ("options" in permissions) permissions.onChange?.("default");
