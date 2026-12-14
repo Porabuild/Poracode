@@ -9,6 +9,8 @@ import tailwindcss from "@tailwindcss/vite";
 import { formatter } from "@lingui/format-po";
 import { SUPPORTED_LOCALES } from "./src/shared/locale.ts";
 import { runtimePayloadProjectionVitePlugin } from "./src/build/runtimePayloadProjectionVitePlugin.ts";
+import { extensionCommonDiffGrammars } from "./src/build/extensionCommonDiffGrammars.ts";
+import { extensionOmittedSurfaces } from "./src/build/extensionOmittedSurfaces.ts";
 
 const linguiPreset = linguiTransformerBabelPreset();
 const CLIENT_SOURCE_RE = /[\\/]src[\\/]renderer[\\/].*\.[tj]sx?(?:$|\?)/;
@@ -519,7 +521,11 @@ export default defineConfig(({ command, mode }) => ({
     // so we never need a separate `lingui compile` step for the app build.
     lingui(),
     ...materialIconAssets(),
+    ...(extensionOnly ? [extensionOmittedSurfaces(), extensionCommonDiffGrammars()] : []),
   ],
+  worker: {
+    plugins: () => (extensionOnly ? [extensionCommonDiffGrammars()] : []),
+  },
   base: webOnly ? webBasePath : "./",
   define: {
     ...buildPostHogEnvDefines(mode),

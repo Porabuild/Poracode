@@ -3,11 +3,16 @@ import { test } from "node:test";
 import { execFileSync, spawnSync } from "node:child_process";
 import { runInNewContext } from "node:vm";
 import { parse } from "yaml";
-import { mkdtemp, mkdir, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdtemp, mkdir, readFile, readdir, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { pathToFileURL } from "node:url";
 import {
   externalizeBootstrapScripts,
+  keepWoff2FontSources,
+  pruneCatalogMessages,
+  pruneUnreferencedFiles,
+  stripPwaHeadLinks,
   manifestExtensionId,
   verifyStoreIdentity,
   verifyPackagedExtension,
@@ -247,4 +252,104 @@ void test("extension preparation rejects invalid overrides and incomplete config
       assert.match(result.stdout, key === "CHROME_EXTENSION_ID" ? /chrome=false/u : /edge=false/u);
     } else assert.equal(result.status, 1, key);
   }
+});
+
+void test("the side panel drops PWA head links but keeps its icon", () => {
+  const html = [
+    "<head>",
+    `    <link rel="manifest" href="./manifest.webmanifest" />`,
+    `    <link rel="icon" href="./app-icon.svg" />`,
+    `    <link rel="apple-touch-icon" href="./icons/apple-touch-icon.png" />`,
+    "</head>",
+  ].join("\n");
+  assert.equal(
+    stripPwaHeadLinks(html),
+    `<head>\n    <link rel="icon" href="./app-icon.svg" />\n</head>`,
+  );
+});
+
+void test("font faces keep only their woff2 sources, including inlined ones", () => {
+  const css =
+    '@font-face{font-family:A;src:url(./a.woff2)format("woff2"),url(./a.woff)format("woff"),url(./a.ttf)format("truetype")}' +
+    '@font-face{font-family:B;src:url(data:font/woff2;base64,AAAA)format("woff2"),url(./b.ttf)format("truetype")}' +
+    '@font-face{font-family:C;src:url(./c.ttf)format("truetype")}';
+  assert.equal(
+    keepWoff2FontSources(css),
+    '@font-face{font-family:A;src:url(./a.woff2)format("woff2")}' +
+      '@font-face{font-family:B;src:url(data:font/woff2;base64,AAAA)format("woff2")}' +
+      '@font-face{font-family:C;src:url(./c.ttf)format("truetype")}',
+  );
+});
+
+void test("packaging removes only files no shipped file references", async (t) => {
+  const output = await mkdtemp(join(tmpdir(), "extension-prune-"));
+  t.after(() => rm(output, { recursive: true, force: true }));
+  await mkdir(join(output, "client/assets"), { recursive: true });
+  await mkdir(join(output, "icons"), { recursive: true });
+  const files = {
+    "manifest.json": JSON.stringify({
+      background: { service_worker: "background.js" },
+      side_panel: { default_path: "client/index.html" },
+      icons: { 16: "icons/icon-16.png" },
+    }),
+    "background.js": "connect();",
+    "icons/icon-16.png": "png",
+    "client/index.html": `<script type="module" src="./assets/app-1.js"></script>`,
+    "client/assets/app-1.js": `import("./lazy-2.js"); new URL("./worker-3.js", import.meta.url);`,
+    "client/assets/lazy-2.js": `const css = "main-4.css"; fetch("./data-8.json");`,
+    "client/assets/worker-3.js": "self.onmessage = () => {};",
+    "client/assets/main-4.css": "@font-face{src:url(./font-5.woff2)}",
+    "client/assets/font-5.woff2": "font",
+    "client/assets/omitted-6.js": `import "./omitted-dep-7.js";`,
+    "client/assets/omitted-dep-7.js": "",
+    "client/assets/data-8.json": "{}",
+  };
+  for (const [path, content] of Object.entries(files)) await writeFile(join(output, path), content);
+
+  assert.equal(await pruneUnreferencedFiles(output), 2);
+  const remaining = (await readdir(join(output, "client/assets"))).sort();
+  assert.deepEqual(remaining, [
+    "app-1.js",
+    "data-8.json",
+    "font-5.woff2",
+    "lazy-2.js",
+    "main-4.css",
+    "worker-3.js",
+  ]);
+});
+
+void test("catalogs keep only the messages shipped scripts can look up", async (t) => {
+  const output = await mkdtemp(join(tmpdir(), "extension-catalogs-"));
+  t.after(() => rm(output, { recursive: true, force: true }));
+  const catalog = (local, exported, messages) =>
+    `var ${local}=JSON.parse(\`${JSON.stringify(messages).replaceAll("\\", "\\\\")}\`);export{${local} as ${exported}};`;
+  const files = {
+    "app.js": 'i18n._({id:`kept01`});const d={id:"kept02"};',
+    "worker.js": "t({id:'kept03'})",
+    "messages-en.js": catalog("e", "t", {
+      kept01: ["Open"],
+      kept02: ["Line\\none ", ["name"]],
+      kept03: ["Close"],
+      gone01: ["Settings"],
+    }),
+    "messages-ru.js": catalog("e", "messages", { kept01: ["Открыть"], gone01: ["Настройки"] }),
+    "messages-alias.js": `export{t as messages}from"./messages-en.js";`,
+    "data-9.js": catalog("d", "data", { row01: ["not a catalog"] }),
+  };
+  for (const [path, content] of Object.entries(files)) await writeFile(join(output, path), content);
+
+  assert.equal(await pruneCatalogMessages(output), 2);
+  const load = async (file) => await import(`${pathToFileURL(join(output, file)).href}?t`);
+  assert.deepEqual((await load("messages-en.js")).t, {
+    kept01: ["Open"],
+    kept02: ["Line\\none ", ["name"]],
+    kept03: ["Close"],
+  });
+  assert.deepEqual((await load("messages-ru.js")).messages, { kept01: ["Открыть"] });
+  for (const untouched of ["messages-alias.js", "data-9.js"]) {
+    assert.equal(await readFile(join(output, untouched), "utf8"), files[untouched]);
+  }
+  await rm(join(output, "messages-en.js"));
+  await rm(join(output, "messages-ru.js"));
+  await assert.rejects(pruneCatalogMessages(output), /No Lingui catalog chunk matched/u);
 });

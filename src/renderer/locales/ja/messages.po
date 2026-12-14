@@ -9127,6 +9127,10 @@ msgid "Hex color"
 msgstr "16進カラー"
 
 #: src/renderer/speech/hexVoice.ts
+msgid "Hex could not process this request. Check the Hex model in Poracode's Audio settings on the host."
+msgstr "Hex でリクエストを処理できませんでした。ホストの Poracode の Audio 設定で Hex モデルを確認してください。"
+
+#: src/renderer/speech/hexVoice.ts
 msgid "Hex could not process this request. Check the model and language in Audio settings."
 msgstr "Hex でリクエストを処理できませんでした。Audio 設定でモデルと言語を確認してください。"
 
@@ -9137,6 +9141,10 @@ msgstr "Hex は別の音声リクエストを処理中です。しばらくし�
 #: src/renderer/speech/hexVoice.ts
 msgid "Hex is unavailable on this host. Install a compatible Hex executable and restart Poracode, or choose the built-in backend."
 msgstr "このホストでは Hex を利用できません。互換性のある Hex 実行ファイルをインストールして Poracode を再起動するか、内蔵バックエンドを選択してください。"
+
+#: src/renderer/speech/hexVoice.ts
+msgid "Hex is unavailable on this host. Install a compatible Hex executable and restart Poracode."
+msgstr "このホストでは Hex を利用できません。互換性のある Hex 実行ファイルをインストールして Poracode を再起動してください。"
 
 #: src/renderer/views/SettingsOverlay/parts/HexSetupDialog.tsx
 #: src/renderer/views/SettingsOverlay/parts/HexVoiceSettings.tsx
@@ -14673,6 +14681,10 @@ msgstr "コミット前のフックが失敗しました"
 #: src/renderer/views/SettingsOverlay/parts/settingsSearchIndex.ts
 msgid "Prefer Poracode memory"
 msgstr "Poracode のメモリを優先"
+
+#: src/renderer/speech/hexVoice.ts
+msgid "Prepare the default Hex model in Poracode's Audio settings on the host, then try again."
+msgstr "ホストの Poracode の Audio 設定でデフォルトの Hex モデルを準備してから、もう一度お試しください。"
 
 #: src/renderer/speech/hexVoice.ts
 msgid "Prepare the selected Hex model in Audio settings before recording."

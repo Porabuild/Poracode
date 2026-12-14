@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { HexVoiceJob } from "@/shared/contracts/hexVoice";
 import { transcribeDictation, warmupDictation, type DictationOptions } from "./dictation";
 import type { HexVoiceSession } from "./hexVoice";
@@ -38,7 +38,7 @@ describe("dictation backend selection", () => {
     };
     const samples = new Float32Array([0.5]);
     warmupDictation(options);
-    expect(mocks.warmup).toHaveBeenCalledWith(options);
+    await vi.waitFor(() => expect(mocks.warmup).toHaveBeenCalledWith(options));
     await expect(transcribeDictation(samples, options, callbacks)).resolves.toBe("local text");
     expect(mocks.builtIn).toHaveBeenCalledWith(samples, options, {
       onPartial: callbacks.onPartial,
@@ -85,5 +85,45 @@ describe("dictation backend selection", () => {
       }),
     ).resolves.toBe("session text");
     expect(mocks.createHexSession).not.toHaveBeenCalled();
+  });
+});
+
+describe("Chrome extension build", () => {
+  afterEach(() => {
+    vi.unstubAllEnvs();
+    vi.resetModules();
+  });
+
+  async function loadExtensionDictation() {
+    vi.stubEnv("VITE_PORACODE_BUILD_TARGET", "extension");
+    vi.resetModules();
+    return import("./dictation");
+  }
+
+  it("transcribes on the host even when the built-in backend is selected", async () => {
+    const extension = await loadExtensionDictation();
+    expect(extension.effectiveDictationBackend("transformers")).toBe("hex");
+    mocks.hex.mockResolvedValue("host text");
+    const samples = new Float32Array([0.5]);
+    extension.warmupDictation(options);
+    await expect(
+      extension.transcribeDictation(samples, options, {
+        signal: new AbortController().signal,
+        onPartial: vi.fn<(text: string) => void>(),
+      }),
+    ).resolves.toBe("host text");
+    expect(mocks.hex).toHaveBeenCalledWith(samples, {
+      model: "parakeet_v3",
+      language: "en",
+      signal: expect.any(AbortSignal),
+    });
+    expect(mocks.builtIn).not.toHaveBeenCalled();
+    expect(mocks.warmup).not.toHaveBeenCalled();
+  });
+
+  it("keeps the selected backend in other builds", async () => {
+    const { effectiveDictationBackend } = await import("./dictation");
+    expect(effectiveDictationBackend("transformers")).toBe("transformers");
+    expect(effectiveDictationBackend("hex")).toBe("hex");
   });
 });

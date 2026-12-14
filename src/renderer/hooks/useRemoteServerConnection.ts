@@ -18,9 +18,7 @@ export type RemoteServerConnectionState = {
  * network, and a back/forward-cache restore replaces every transport.
  * Desktop starts `checked` because it never shows the browser connection gate.
  */
-export function useRemoteServerConnection({
-  autoConnect = true,
-}: { autoConnect?: boolean } = {}): RemoteServerConnectionState {
+export function useRemoteServerConnection(): RemoteServerConnectionState {
   const connectAll = useRemoteServersStore((state) => state.connectAll);
   const verifyConnections = useRemoteServersStore((state) => state.verifyConnections);
   const [checked, setChecked] = useState(() => !isBrowserClientRuntime());
@@ -35,8 +33,7 @@ export function useRemoteServerConnection({
       const finishConnection = () => {
         if (active) setInitialConnectSettled(true);
       };
-      if (autoConnect) void connectAll().then(finishConnection, finishConnection);
-      else finishConnection();
+      void connectAll().then(finishConnection, finishConnection);
     };
     if (useRemoteServersStore.persist.hasHydrated()) {
       finishHydration();
@@ -49,26 +46,21 @@ export function useRemoteServerConnection({
     return () => {
       active = false;
     };
-  }, [connectAll, autoConnect]);
+  }, [connectAll]);
 
   useEffect(
     () =>
-      autoConnect
-        ? installRemoteServerLifecycle(({ reason }) =>
-            reason === "bfcache"
-              ? connectAll({ forceTransportReconnect: true })
-              : verifyConnections({ forceNonLiveReconnect: reason === "online" }),
-          )
-        : undefined,
-    [connectAll, verifyConnections, autoConnect],
+      installRemoteServerLifecycle(({ reason }) =>
+        reason === "bfcache"
+          ? connectAll({ forceTransportReconnect: true })
+          : verifyConnections({ forceNonLiveReconnect: reason === "online" }),
+      ),
+    [connectAll, verifyConnections],
   );
 
   // The status invariant's safety net: no host stays "connecting" without an
   // attempt that can still settle it.
-  useEffect(
-    () => (autoConnect ? installRemoteConnectionWatchdog(useRemoteServersStore) : undefined),
-    [autoConnect],
-  );
+  useEffect(() => installRemoteConnectionWatchdog(useRemoteServersStore), []);
 
   return { checked, initialConnectSettled };
 }

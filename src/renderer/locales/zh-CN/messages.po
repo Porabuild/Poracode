@@ -9128,6 +9128,10 @@ msgid "Hex color"
 msgstr "十六进制颜色"
 
 #: src/renderer/speech/hexVoice.ts
+msgid "Hex could not process this request. Check the Hex model in Poracode's Audio settings on the host."
+msgstr "Hex 无法处理此请求。请在主机上的 Poracode 音频设置中检查 Hex 模型。"
+
+#: src/renderer/speech/hexVoice.ts
 msgid "Hex could not process this request. Check the model and language in Audio settings."
 msgstr "Hex 无法处理此请求。请在音频设置中检查模型和语言。"
 
@@ -9138,6 +9142,10 @@ msgstr "Hex 正在处理其他语音请求，请稍后重试。"
 #: src/renderer/speech/hexVoice.ts
 msgid "Hex is unavailable on this host. Install a compatible Hex executable and restart Poracode, or choose the built-in backend."
 msgstr "此主机上无法使用 Hex。请安装兼容的 Hex 可执行文件并重启 Poracode，或选择内置后端。"
+
+#: src/renderer/speech/hexVoice.ts
+msgid "Hex is unavailable on this host. Install a compatible Hex executable and restart Poracode."
+msgstr "此主机上无法使用 Hex。请安装兼容的 Hex 可执行文件并重启 Poracode。"
 
 #: src/renderer/views/SettingsOverlay/parts/HexSetupDialog.tsx
 #: src/renderer/views/SettingsOverlay/parts/HexVoiceSettings.tsx
@@ -14674,6 +14682,10 @@ msgstr "预提交挂钩失败"
 #: src/renderer/views/SettingsOverlay/parts/settingsSearchIndex.ts
 msgid "Prefer Poracode memory"
 msgstr "优先使用 Poracode 记忆"
+
+#: src/renderer/speech/hexVoice.ts
+msgid "Prepare the default Hex model in Poracode's Audio settings on the host, then try again."
+msgstr "请在主机上的 Poracode 音频设置中准备默认 Hex 模型，然后重试。"
 
 #: src/renderer/speech/hexVoice.ts
 msgid "Prepare the selected Hex model in Audio settings before recording."

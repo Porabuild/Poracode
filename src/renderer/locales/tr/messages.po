@@ -9128,6 +9128,10 @@ msgid "Hex color"
 msgstr "Hex renk"
 
 #: src/renderer/speech/hexVoice.ts
+msgid "Hex could not process this request. Check the Hex model in Poracode's Audio settings on the host."
+msgstr "Hex bu isteği işleyemedi. Ana makinedeki Poracode Ses ayarlarından Hex modelini kontrol edin."
+
+#: src/renderer/speech/hexVoice.ts
 msgid "Hex could not process this request. Check the model and language in Audio settings."
 msgstr "Hex bu isteği işleyemedi. Ses ayarlarından modeli ve dili kontrol edin."
 
@@ -9138,6 +9142,10 @@ msgstr "Hex başka bir ses isteğiyle meşgul. Kısa süre sonra tekrar deneyin.
 #: src/renderer/speech/hexVoice.ts
 msgid "Hex is unavailable on this host. Install a compatible Hex executable and restart Poracode, or choose the built-in backend."
 msgstr "Hex bu ana makinede kullanılamıyor. Uyumlu bir Hex çalıştırılabilir dosyası yükleyip Poracode'u yeniden başlatın veya yerleşik arka ucu seçin."
+
+#: src/renderer/speech/hexVoice.ts
+msgid "Hex is unavailable on this host. Install a compatible Hex executable and restart Poracode."
+msgstr "Hex bu ana makinede kullanılamıyor. Uyumlu bir Hex çalıştırılabilir dosyası yükleyip Poracode'u yeniden başlatın."
 
 #: src/renderer/views/SettingsOverlay/parts/HexSetupDialog.tsx
 #: src/renderer/views/SettingsOverlay/parts/HexVoiceSettings.tsx
@@ -14675,6 +14683,10 @@ msgstr "Pre-commit kancası başarısız oldu"
 #: src/renderer/views/SettingsOverlay/parts/settingsSearchIndex.ts
 msgid "Prefer Poracode memory"
 msgstr "Poracode belleğini tercih et"
+
+#: src/renderer/speech/hexVoice.ts
+msgid "Prepare the default Hex model in Poracode's Audio settings on the host, then try again."
+msgstr "Ana makinedeki Poracode Ses ayarlarından varsayılan Hex modelini hazırlayıp tekrar deneyin."
 
 #: src/renderer/speech/hexVoice.ts
 msgid "Prepare the selected Hex model in Audio settings before recording."

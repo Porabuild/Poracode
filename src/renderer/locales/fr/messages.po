@@ -9128,6 +9128,10 @@ msgid "Hex color"
 msgstr "Couleur hex"
 
 #: src/renderer/speech/hexVoice.ts
+msgid "Hex could not process this request. Check the Hex model in Poracode's Audio settings on the host."
+msgstr "Hex n’a pas pu traiter cette demande. Vérifiez le modèle Hex dans les paramètres Audio de Poracode sur l’hôte."
+
+#: src/renderer/speech/hexVoice.ts
 msgid "Hex could not process this request. Check the model and language in Audio settings."
 msgstr "Hex n’a pas pu traiter cette demande. Vérifiez le modèle et la langue dans les paramètres Audio."
 
@@ -9138,6 +9142,10 @@ msgstr "Hex traite déjà une autre demande vocale. Réessayez dans un instant."
 #: src/renderer/speech/hexVoice.ts
 msgid "Hex is unavailable on this host. Install a compatible Hex executable and restart Poracode, or choose the built-in backend."
 msgstr "Hex n’est pas disponible sur cet hôte. Installez un exécutable Hex compatible et redémarrez Poracode, ou choisissez le moteur intégré."
+
+#: src/renderer/speech/hexVoice.ts
+msgid "Hex is unavailable on this host. Install a compatible Hex executable and restart Poracode."
+msgstr "Hex n’est pas disponible sur cet hôte. Installez un exécutable Hex compatible et redémarrez Poracode."
 
 #: src/renderer/views/SettingsOverlay/parts/HexSetupDialog.tsx
 #: src/renderer/views/SettingsOverlay/parts/HexVoiceSettings.tsx
@@ -14674,6 +14682,10 @@ msgstr "Échec du hook de pré-validation"
 #: src/renderer/views/SettingsOverlay/parts/settingsSearchIndex.ts
 msgid "Prefer Poracode memory"
 msgstr "Préférer la mémoire Poracode"
+
+#: src/renderer/speech/hexVoice.ts
+msgid "Prepare the default Hex model in Poracode's Audio settings on the host, then try again."
+msgstr "Préparez le modèle Hex par défaut dans les paramètres Audio de Poracode sur l’hôte, puis réessayez."
 
 #: src/renderer/speech/hexVoice.ts
 msgid "Prepare the selected Hex model in Audio settings before recording."

@@ -23,5 +23,9 @@ const loadAppShell = () => import("./app");
  * this in.
  */
 export function loadWindowRoot(windowKind: PoracodeWindowKind): Promise<WindowRoot> {
-  return windowKind === "quickComposer" ? loadQuickComposerRoot() : loadAppShell();
+  // The Quick Composer is an Electron window; the Chrome extension never opens it.
+  return import.meta.env.VITE_PORACODE_BUILD_TARGET !== "extension" &&
+    windowKind === "quickComposer"
+    ? loadQuickComposerRoot()
+    : loadAppShell();
 }
