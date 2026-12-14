@@ -481,7 +481,7 @@ describe("Antigravity official ACP runtime", () => {
     }
   }, 30_000);
 
-  it("preserves synthetic never bypass across config updates, auto-approves permissions, maps update_steps, and completes /goal turns", async () => {
+  it("preserves never bypass on native Turbo across config updates, maps update_steps, and completes /goal turns", async () => {
     const root = await mkdtemp(join(tmpdir(), "poracode-antigravity-acp-e2e-"));
     roots.push(root);
     const promptMarker = join(root, "prompt.txt");
@@ -513,7 +513,6 @@ describe("Antigravity official ACP runtime", () => {
       const internal = session as unknown as {
         currentConfig: { approvalPolicy?: string };
         handleSessionUpdate: (notification: unknown) => void;
-        handlePermissionRequest: (request: unknown) => Promise<unknown>;
       };
       expect(internal.currentConfig.approvalPolicy).toBe("never");
 
@@ -541,23 +540,21 @@ describe("Antigravity official ACP runtime", () => {
       });
       expect(internal.currentConfig.approvalPolicy).toBe("never");
 
-      // Permission prompt arrives while synthetic "never" is active -> auto-approved without needs_approval.
-      const decision = await internal.handlePermissionRequest({
-        sessionId: "fake-session-1",
-        toolCall: {
-          toolCallId: "perm-cmd-1",
-          title: "Run echo ok",
-          kind: "execute",
-          status: "pending",
-        },
-        options: [
-          { optionId: "allow_once", kind: "allow_once", name: "Allow once" },
-          { optionId: "reject_once", kind: "reject_once", name: "Reject" },
-        ],
-      });
-      expect(decision).toMatchObject({
-        outcome: { outcome: "selected", optionId: "allow_once" },
-      });
+      // Bypass runs on `agy acp --dangerously-skip-permissions` (Antigravity's
+      // Turbo): the server approves tools itself, so leaving Bypass needs a
+      // relaunch while staying on it does not.
+      expect(
+        session!.requiresRestartForConfig?.(
+          { model: "gemini-pro", approvalPolicy: "never" },
+          undefined,
+        ),
+      ).toBe(false);
+      expect(
+        session!.requiresRestartForConfig?.(
+          { model: "gemini-pro", approvalPolicy: "default" },
+          undefined,
+        ),
+      ).toBe(true);
 
       const turn = session!.startTurn?.("/goal Ship ACP fixes", {
         model: "gemini-pro",
@@ -676,7 +673,6 @@ describe("Antigravity official ACP runtime", () => {
       const internal = session as unknown as {
         currentConfig: { mode?: string; approvalPolicy?: string };
         handleSessionUpdate: (notification: unknown) => void;
-        handlePermissionRequest: (request: unknown) => Promise<unknown>;
       };
 
       internal.handleSessionUpdate({
@@ -763,23 +759,6 @@ describe("Antigravity official ACP runtime", () => {
         const config = (update as { config?: { mode?: string } }).config;
         expect(config?.mode).not.toBe("plan");
       }
-
-      const decision = await internal.handlePermissionRequest({
-        sessionId: "fake-session-1",
-        toolCall: {
-          toolCallId: "perm-git-diff",
-          title: "git diff",
-          kind: "execute",
-          status: "pending",
-        },
-        options: [
-          { optionId: "allow_once", kind: "allow_once", name: "Allow once" },
-          { optionId: "reject_once", kind: "reject_once", name: "Reject" },
-        ],
-      });
-      expect(decision).toMatchObject({
-        outcome: { outcome: "selected", optionId: "allow_once" },
-      });
 
       await session!.interruptTurn?.();
       await turn;

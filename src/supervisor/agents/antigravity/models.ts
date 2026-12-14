@@ -373,6 +373,39 @@ function sortEfforts(efforts: string[]): string[] {
   });
 }
 
+const ORCHESTRATOR_LABEL_RE = /^Orchestrator\s*\(([^)]+)\)$/i;
+
+export interface AntigravityOrchestratorPlanner {
+  /** Catalog label of the planner model, e.g. `Gemini 4 Neon`. */
+  label: string;
+  /** Thinking efforts that planner model offers, in catalog spelling. */
+  efforts: readonly string[];
+}
+
+/**
+ * `agy` has no `--effort` for an Orchestrator row: its thinking effort belongs
+ * to the row's planner role, set as `settings.orchestrator.planner =
+ * "<Model> (<Effort>)"` (verified on agy 1.5.29). The planner is the catalog
+ * model named after the row's family (`Orchestrator (Neon)` -> `Gemini 4
+ * Neon`); a family with no such model (Argon) has no selectable effort.
+ */
+export function resolveAntigravityOrchestratorPlanner(
+  capabilities: Pick<AgentCapability, "models" | "modelEfforts">,
+  modelId: string,
+): AntigravityOrchestratorPlanner | undefined {
+  const row = capabilities.models.find((model) => model.id === modelId);
+  const family = row ? ORCHESTRATOR_LABEL_RE.exec(row.label.trim())?.[1]?.trim() : undefined;
+  if (!family) return undefined;
+  const suffix = ` ${family.toLowerCase()}`;
+  for (const model of capabilities.models) {
+    const label = model.label.trim();
+    if (ORCHESTRATOR_LABEL_RE.test(label) || !label.toLowerCase().endsWith(suffix)) continue;
+    const efforts = capabilities.modelEfforts?.[model.id];
+    if (efforts?.length) return { label, efforts };
+  }
+  return undefined;
+}
+
 export function buildAntigravityModelCapabilities(
   variants: AntigravityModelVariant[],
 ): Pick<AgentCapability, "models" | "efforts" | "modelEfforts" | "defaultEffort"> {
@@ -394,6 +427,11 @@ export function buildAntigravityModelCapabilities(
   }
   for (const [model, efforts] of Object.entries(modelEfforts)) {
     modelEfforts[model] = sortEfforts(efforts);
+  }
+  for (const model of models) {
+    if (modelEfforts[model.id]?.length) continue;
+    const planner = resolveAntigravityOrchestratorPlanner({ models, modelEfforts }, model.id);
+    if (planner) modelEfforts[model.id] = [...planner.efforts];
   }
   // Prefer "Medium" as the cross-model default when any model offers it; otherwise
   // fall back to the lowest-ranked effort actually present so the default is never

@@ -197,6 +197,11 @@ export function createAntigravityAcpRuntime(instance: AgentInstanceConfig): Agen
     // adapter omits bypass, whereas `normalizeProbeResult` appends synthetic
     // Bypass Permissions (`never`) whenever Google's server omits it.
     synthesizeApprovalPolicies: false,
+    // Bypass Permissions runs on Antigravity's own Turbo posture: the server
+    // auto-approves tool calls (still blocking its command denylist and
+    // honoring admin review) instead of Poracode answering each request.
+    // `agy acp` exposes it only as a launch flag, never as a session mode.
+    nativeFullBypassLaunchArgs: ["--dangerously-skip-permissions"],
     // `agy acp` omits MCP capabilities from initialize even though it
     // successfully connects to and invokes HTTP MCP servers.
     assumedMcpCapabilities: { http: true },

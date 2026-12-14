@@ -24,7 +24,9 @@ import {
   type AgentStatus,
   type AuthState,
   type ProjectLocation,
+  type ThreadConfig,
 } from "@/shared/contracts";
+import { isFullBypassApprovalPolicy } from "@/shared/agents/unrestrictedPermissions";
 import {
   authenticateAcpAgent,
   createAcpStructuredSession,
@@ -94,6 +96,15 @@ export interface AcpGenericAdapterOptions {
   /** Provider-owned normalization of discovered capabilities before merging defaults. */
   normalizeProbeResult?: (result: AcpProbeResult) => AcpProbeResult;
   synthesizeApprovalPolicies?: boolean;
+  /**
+   * Launch flags that make the agent itself approve every tool permission
+   * request (its native full-bypass mode). They are appended when the thread's
+   * approval policy is a full bypass; that session then leaves any permission
+   * request the agent still sends to the user instead of auto-answering it,
+   * and moving into or out of a full-bypass policy restarts the process. Only
+   * for providers with one agent process per thread (not pooled).
+   */
+  nativeFullBypassLaunchArgs?: readonly string[];
   sessionBehavior?: AcpSessionBehavior;
   /** Provider parser for agent-text quirks the shared canonical mapper must not own. */
   textStreamExtension?: AcpTextStreamExtension;
@@ -225,7 +236,19 @@ export function createAcpGenericAdapter(
     },
     async createStructuredSession(input: CreateStructuredSessionInput) {
       await prepareAgentLocationEnvironment(input.projectLocation);
-      const command = buildGenericCommand(input.projectLocation, cfg, instance);
+      const nativeBypassArgs = options.nativeFullBypassLaunchArgs ?? [];
+      const launchedWithNativeBypass =
+        nativeBypassArgs.length > 0 && isFullBypassApprovalPolicy(input.config.approvalPolicy);
+      const command = buildGenericCommand(
+        input.projectLocation,
+        cfg,
+        instance,
+        undefined,
+        launchedWithNativeBypass ? nativeBypassArgs : [],
+      );
+      const behavior: AcpSessionBehavior | undefined = launchedWithNativeBypass
+        ? { ...options.sessionBehavior, disableSyntheticPermissionAutoApproval: true }
+        : options.sessionBehavior;
       const session = createAcpStructuredSession(
         command,
         {
@@ -235,7 +258,13 @@ export function createAcpGenericAdapter(
             : {}),
         },
         {
-          ...(options.sessionBehavior ? { behavior: options.sessionBehavior } : {}),
+          ...(behavior ? { behavior } : {}),
+          ...(nativeBypassArgs.length > 0
+            ? {
+                requiresRestartForConfig: (config: ThreadConfig) =>
+                  isFullBypassApprovalPolicy(config.approvalPolicy) !== launchedWithNativeBypass,
+              }
+            : {}),
           ...(options.textStreamExtension
             ? { textStreamExtension: options.textStreamExtension }
             : {}),
@@ -439,6 +468,7 @@ function buildGenericCommand(
   cfg: AcpGenericInstanceConfig,
   instance: AgentInstanceConfig,
   extraEnv?: Record<string, string>,
+  extraArgs: readonly string[] = [],
 ): CommandSpec {
   const commandConfig = commandConfigForLocation(cfg, location);
   if (!commandConfig) {
@@ -447,10 +477,12 @@ function buildGenericCommand(
       `${instance.displayName ?? instance.id} is not installed for the ${environment}`,
     );
   }
-  const args =
-    commandConfig.binary === "npx"
+  const args = [
+    ...(commandConfig.binary === "npx"
       ? applyAcpRegistryNpxArgsOverride(instance.id, commandConfig.args ?? [])
-      : (commandConfig.args ?? []);
+      : (commandConfig.args ?? [])),
+    ...extraArgs,
+  ];
   const env: Record<string, string> = { ...(commandConfig.env ?? {}), ...(extraEnv ?? {}) };
   if (instance.environment) {
     for (const [name, value] of Object.entries(instance.environment)) {
