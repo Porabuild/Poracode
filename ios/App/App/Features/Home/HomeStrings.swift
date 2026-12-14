@@ -266,10 +266,6 @@ enum HomeStrings {
     homeText("home.compose.permission.auto", "Auto")
   }
 
-  static var bypass: String {
-    homeText("home.compose.permission.bypass", "Bypass")
-  }
-
   static var worktreeMode: String {
     homeText("home.compose.worktreeMode", "Worktree mode")
   }

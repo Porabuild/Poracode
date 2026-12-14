@@ -1,9 +1,12 @@
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
+import { execFileSync } from "node:child_process";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { resolve } from "node:path";
 import { test } from "node:test";
 import { parse } from "yaml";
 import { checkReports, plan } from "./local-ci.mjs";
-import { jobKey, verifySnapshot } from "./local-ci-runner.mjs";
+import { jobKey, runJobs, verifySnapshot } from "./local-ci-runner.mjs";
+import { release, tryAcquire } from "./heavy-run-gate.mjs";
 
 void test("PR plan carries workflow commands, all six shards, and platform conditions", () => {
   const hosted = [];
@@ -39,14 +42,162 @@ void test("PR plan carries workflow commands, all six shards, and platform condi
     const ios = plan(paths, [], "darwin").filter((job) => job.id.startsWith("ios"));
     assert.deepEqual(
       ios.map((job) => job.id),
-      ["ios_swift_contracts"],
+      ["ios_swift_contracts", "ios_compile"],
     );
     const iosCommands = ios[0].steps.map((step) => step.cmd).join("\n");
     assert.match(iosCommands, /swiftc -frontend -parse/u);
     assert.match(iosCommands, /swift test/u);
     assert.doesNotMatch(iosCommands, /xcodebuild|simctl/u);
+    const compile = ios[1].steps.at(-1);
+    assert.equal(compile.cwd, "ios/App");
+    assert.match(compile.cmd, /xcodebuild build -quiet/u);
+    assert.match(compile.cmd, /generic\/platform=iOS Simulator/u);
+    assert.match(compile.cmd, /-onlyUsePackageVersionsFromResolvedFile/u);
+    assert.doesNotMatch(compile.cmd, /simctl/u);
   }
   assert.ok(!plan(["README.md"]).some((job) => job.id === "native_e2e_foundation"));
+});
+
+void test("local CI respects documentation, browser and dependency-audit workflow paths", () => {
+  const ids = (path) => plan([path]).map((job) => job.id);
+  assert.deepEqual(ids(".agents/skills/verify/SKILL.md"), ["fmt"]);
+  assert.ok(ids("src/renderer/App.tsx").includes("browser_layout"));
+  assert.ok(!ids("src/renderer/App.tsx").includes("audit"));
+  assert.ok(ids("packages/agents-usage/package.json").includes("audit"));
+  assert.ok(ids("bun.lock").includes("audit"));
+  assert.ok(
+    plan(["website/package.json"])
+      .find((job) => job.id === "typecheck")
+      .steps.some((step) => step.cmd.includes("typecheck:website")),
+  );
+});
+
+void test("overlap advice includes pending work and excludes the caller and already merged content", (t) => {
+  mkdirSync("tmp", { recursive: true });
+  const root = mkdtempSync(resolve("tmp/ci-overlap-"));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const here = resolve(root, "first");
+  const peer = resolve(root, "parallel tree");
+  const git = (cwd, ...args) => execFileSync("git", args, { cwd, encoding: "utf8", stdio: "pipe" });
+  git(root, "init", "--quiet", here);
+  git(here, "config", "user.name", "CI fixture");
+  git(here, "config", "user.email", "ci@example.com");
+  git(here, "config", "core.hooksPath", resolve(root, "no-hooks"));
+  const commit = (cwd, msg) => {
+    git(cwd, "add", "-A");
+    git(cwd, "commit", "-q", "--no-gpg-sign", "-m", msg);
+  };
+  writeFileSync(resolve(here, "staged"), "a");
+  writeFileSync(resolve(here, "unstaged"), "a");
+  commit(here, "base");
+  git(here, "worktree", "add", "-q", "-b", "other", peer);
+  for (const dir of [here, peer]) writeFileSync(resolve(dir, "landed"), "same");
+  writeFileSync(resolve(peer, "in progress"), "b");
+  commit(peer, "branch");
+  commit(here, "squash");
+  git(here, "update-ref", "refs/remotes/origin/master", "HEAD");
+  writeFileSync(resolve(peer, "staged"), "b");
+  git(peer, "add", "staged");
+  writeFileSync(resolve(peer, "staged"), "a");
+  writeFileSync(resolve(peer, "unstaged"), "c");
+  writeFileSync(resolve(peer, "new"), "d");
+  writeFileSync(resolve(here, "own"), "e");
+  writeFileSync(resolve(here, "new"), "f");
+  const scan = (...paths) =>
+    JSON.parse(
+      execFileSync(process.execPath, [resolve("scripts/local-ci.mjs"), "overlaps", ...paths], {
+        cwd: here,
+        encoding: "utf8",
+      }),
+    );
+  assert.deepEqual(scan(), [{ worktree: "other", paths: ["new"] }]);
+  const shared = ["in progress", "staged", "unstaged", "new"];
+  assert.deepEqual(scan(...shared, "own", "landed"), [{ worktree: "other", paths: shared }]);
+  assert.equal(readFileSync(resolve(peer, "staged"), "utf8"), "a");
+  assert.equal(git(peer, "show", ":staged"), "b");
+});
+
+void test("local CI reuses only a verified identical commit tree with unchanged job definitions", (t) => {
+  mkdirSync("tmp", { recursive: true });
+  const root = mkdtempSync(resolve("tmp/ci-tree-"));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const git = (...args) => execFileSync("git", ["-C", root, ...args], { encoding: "utf8" }).trim();
+  git("init", "--quiet");
+  git("config", "user.name", "CI fixture");
+  git("config", "user.email", "ci@example.com");
+  git("config", "core.hooksPath", resolve(root, "no-hooks"));
+  const commit = (msg) => {
+    git("commit", "-q", "--allow-empty", "--no-gpg-sign", "-m", msg);
+    return git("rev-parse", "HEAD");
+  };
+  const first = commit("initial");
+  const same = commit("same files");
+  writeFileSync(resolve(root, "source"), "changed");
+  git("add", "source");
+  const different = commit("different files");
+  const job = { os: "Linux", id: "fmt", steps: [] };
+  const reports = [
+    { sha: first, os: job.os, results: [{ id: job.id, key: jobKey(job), failures: [] }] },
+  ];
+  const previous = process.cwd();
+  try {
+    process.chdir(root);
+    checkReports([job], same, reports);
+    assert.throws(() => checkReports([job], null, reports), /uncommitted run/u);
+    assert.throws(
+      () => checkReports([job], same, [{ ...reports[0], sha: null }]),
+      /uncommitted run/u,
+    );
+    assert.throws(() => checkReports([job], different, reports), /different commit tree/u);
+    assert.throws(
+      () => checkReports([{ ...job, steps: ["new"] }], same, reports),
+      /changed CI job/u,
+    );
+  } finally {
+    process.chdir(previous);
+  }
+});
+
+void test("local CI acquires a shared slot before emulating CI and releases it afterwards", async (t) => {
+  mkdirSync("tmp", { recursive: true });
+  const root = mkdtempSync(resolve("tmp/ci-slots-"));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const locks = resolve(root, "locks");
+  const held = tryAcquire(locks, 2, { pid: process.pid });
+  const os = { linux: "Linux", darwin: "macOS", win32: "Windows" }[process.platform];
+  const previous = process.cwd();
+  const env = process.env;
+  const code = process.exitCode;
+  try {
+    process.chdir(root);
+    process.env = { ...env, PORACODE_HEAVY_GATE_SLOTS: "2" };
+    delete process.env.CI;
+    delete process.env.PORACODE_HEAVY_GATE_DISABLE;
+    delete process.env.PORACODE_HEAVY_GATE_HELD;
+    delete process.env.PORACODE_HEAVY_GATE_PEERS;
+    writeFileSync(
+      "probe.mjs",
+      `import fs from 'node:fs'; fs.writeFileSync("out", [process.env.CI,process.env.PORACODE_HEAVY_GATE_PEERS].join("/"))`,
+    );
+    const jobs = [
+      { id: "probe", os, steps: [{ name: "probe", cmd: "node probe.mjs", cwd: ".", env: {} }] },
+    ];
+    await runJobs(jobs, [], null, locks);
+    assert.equal(readFileSync("out", "utf8"), "true/2");
+    const available = tryAcquire(locks, 2, { pid: process.pid });
+    assert.ok(available.dir);
+    release(available);
+    // A nested run must inherit its parent's budget without waiting for itself.
+    process.env.PORACODE_HEAVY_GATE_HELD = String(process.pid);
+    process.env.PORACODE_HEAVY_GATE_PEERS = "3";
+    await runJobs(jobs, [], null, locks);
+    assert.equal(readFileSync("out", "utf8"), "true/3");
+  } finally {
+    release(held);
+    process.chdir(previous);
+    process.exitCode = code;
+    process.env = env;
+  }
 });
 
 void test("test shards receive their prebuilt native helpers on a clean runner", () => {
@@ -97,6 +248,7 @@ void test("Windows defers only macOS jobs to hosted CI", () => {
   assert.ok(windows.some((job) => job.os === "Windows"));
   assert.ok(windows.some((job) => job.os === "Linux"));
   assert.ok(hosted.includes("macOS/ios_swift_contracts"));
+  assert.ok(hosted.includes("macOS/ios_compile"));
   assert.ok(hosted.includes("macOS/rust_helper"));
 });
 

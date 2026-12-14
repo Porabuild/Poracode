@@ -180,6 +180,12 @@ const codexStatus: AgentStatus = {
     defaultApprovalPolicy: "on-request",
     defaultApprovalsReviewer: "auto_review",
     defaultSandboxMode: "workspace-write",
+    bypassPermissions: { approvalPolicy: "never", sandboxMode: "danger-full-access" },
+    autoApproval: {
+      approvalPolicy: "on-request",
+      approvalsReviewer: "auto_review",
+      sandboxMode: "workspace-write",
+    },
     supportsResume: true,
     supportsDirectInput: true,
     liveInputMode: "server",
@@ -412,7 +418,7 @@ const acpGenericStatus: AgentStatus = {
     modes: ["agent"],
     approvalPolicies: [
       { id: "default", label: "Supervised" },
-      { id: "never", label: "Auto Approve" },
+      { id: "never", label: "Trusted" },
     ],
     defaultApprovalPolicy: "never",
     sandboxModes: [],
@@ -2400,13 +2406,17 @@ describe("ThreadDraftView", () => {
           kind?: string;
           currentAgentKind?: string;
           currentModel?: string;
-          value?: string;
+          label?: string;
+          isSelected?: boolean;
         }>;
       };
       const providerModel = props.controls.find((c) => c.kind === "provider-model");
       expect(providerModel?.currentAgentKind).toBe("gemini");
       expect(providerModel?.currentModel).toBe("auto");
-      expect(props.controls.some((control) => control.value === "never")).toBe(true);
+      expect(props.controls.find((control) => control.label === "Trusted")).toMatchObject({
+        kind: "toggle",
+        isSelected: true,
+      });
     });
     expect(container.querySelector("[data-draft-composer]")).not.toBeNull();
   });
@@ -3115,7 +3125,7 @@ describe("ThreadDraftView", () => {
       const effortContext = props.controls.find((c) => c.kind === "effort-context");
       expect(effortContext?.effortValue).toBe("high");
       const permission = props.controls.find((control) => control.value === "auto-review");
-      expect(permission?.options?.some((option) => option.label === "Auto-review")).toBe(true);
+      expect(permission?.options?.some((option) => option.label === "Auto")).toBe(true);
     });
 
     fireEvent.click(screen.getByText("set-prompt"));
@@ -3577,7 +3587,7 @@ describe("ThreadDraftView", () => {
     });
   });
 
-  it("defaults synthetic generic ACP permissions to auto approve", async () => {
+  it("defaults synthetic generic ACP permissions to trusted", async () => {
     const onStart = vi.fn<(input: unknown) => void>();
 
     render(
@@ -3592,7 +3602,7 @@ describe("ThreadDraftView", () => {
           isSelected?: boolean;
         }>;
       };
-      const permission = props.controls.find((control) => control.label === "Auto Approve");
+      const permission = props.controls.find((control) => control.label === "Trusted");
       expect(permission).toMatchObject({
         kind: "toggle",
         isSelected: true,
@@ -4273,13 +4283,19 @@ describe("ThreadDraftView", () => {
           kind?: string;
           currentAgentKind?: string;
           currentModel?: string;
-          value?: string;
+          label?: string;
+          isSelected?: boolean;
         }>;
       };
       const nextProviderModel = props.controls.find((c) => c.kind === "provider-model");
       expect(nextProviderModel?.currentAgentKind).toBe("claude");
       expect(nextProviderModel?.currentModel).toBe("claude-opus-4-7");
-      expect(props.controls.some((control) => control.value === "auto")).toBe(true);
+      // The fixture's declared bypass (`auto`) is the only visible mode, so the
+      // picker collapses to a selected Trusted toggle.
+      expect(props.controls.find((control) => control.label === "Trusted")).toMatchObject({
+        kind: "toggle",
+        isSelected: true,
+      });
     });
 
     const claudeRenderModels = (

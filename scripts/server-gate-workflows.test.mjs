@@ -584,7 +584,9 @@ void test("the reusable workflow builds once, qualifies the exact artifact, and 
 
   // The matrix must build and qualify macOS arm64+x64 and native Linux arm64,
   // not silently drop to one Linux tarball.
-  const matrixEntries = build.strategy.matrix.include;
+  const matrixEntries = [build, workflow.jobs.build_darwin, workflow.jobs.build_windows].flatMap(
+    (job) => job.strategy.matrix.include,
+  );
   const linuxLeg = matrixEntries.find((entry) => entry.name === "linux");
   const darwinLeg = matrixEntries.find((entry) => entry.name === "darwin");
   assert.ok(linuxLeg && linuxLeg.os === "ubuntu-latest");
@@ -607,7 +609,10 @@ void test("the reusable workflow builds once, qualifies the exact artifact, and 
   assert.equal(setupBun.uses, "./.github/actions/setup-bun");
   assert.equal(setupBun.if, undefined);
 
-  const nativeEntries = workflow.jobs.native_qualification.strategy.matrix.include;
+  const nativeEntries = [
+    workflow.jobs.native_qualification,
+    workflow.jobs.darwin_qualification,
+  ].flatMap((job) => job.strategy.matrix.include);
   assert.ok(
     nativeEntries.some(
       (entry) =>
@@ -1112,9 +1117,26 @@ void test("release promotes the qualified bytes and never rebuilds the tarball",
 
 void test("self-contained archives are built and qualified natively from the qualified bytes", async () => {
   const workflow = await readWorkflow("_server-artifact.yml");
-  const { build: primary, native_qualification: alternate, aggregate } = workflow.jobs;
+  const {
+    build: primary,
+    build_darwin: mac,
+    build_windows: windows,
+    native_qualification: alternate,
+    darwin_qualification: intel,
+    aggregate,
+  } = workflow.jobs;
+  assert.equal(primary.needs, "linux_arm64_helpers");
+  for (const job of [mac, windows]) {
+    assert.equal(job.needs, undefined);
+    assert.deepEqual(job.steps, primary.steps);
+    assert.deepEqual(job.defaults, primary.defaults);
+  }
   assert.equal(alternate.needs, "build");
-  const entries = [...primary.strategy.matrix.include, ...alternate.strategy.matrix.include];
+  assert.equal(intel.needs, "build_darwin");
+  assert.deepEqual(intel.steps, alternate.steps);
+  const entries = [primary, mac, windows, alternate, intel].flatMap(
+    (job) => job.strategy.matrix.include,
+  );
   const expected = {
     "linux-x64": ["ubuntu-latest", "linux"],
     "linux-arm64": ["ubuntu-24.04-arm", "linux"],
@@ -1154,7 +1176,13 @@ void test("self-contained archives are built and qualified natively from the qua
   assert.equal(upload.with.overwrite, true);
   assert.equal(upload.with.name, "${{ inputs.artifact_name }}-standalone-${{ matrix.target }}");
 
-  assert.deepEqual(aggregate.needs, ["build", "native_qualification"]);
+  assert.deepEqual(aggregate.needs, [
+    "build",
+    "build_darwin",
+    "build_windows",
+    "native_qualification",
+    "darwin_qualification",
+  ]);
   const merge = aggregate.steps.find(
     (step) => step.name === "Merge, verify, and emit the aggregate artifact",
   );

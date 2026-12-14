@@ -26,6 +26,8 @@ struct RichChatThreadComposerSurface: View {
   /// User-saved visibility lists for the model picker; empty keeps the
   /// provider's advertised defaults in charge.
   var hiddenModels: [String: [String]] = [:]
+  /// The host's "Show all permission modes" setting.
+  var showAllPermissionModes = false
   let fileMentionController: RichChatFileMentionController
   let skillPickerContext: RichChatSkillPickerContext?
   var sessionActions: RichChatSessionActionsController?
@@ -62,6 +64,7 @@ struct RichChatThreadComposerSurface: View {
       hasStartedSession: hasStartedSession,
       launchConfiguration: baseConfiguration,
       hiddenModels: hiddenModels,
+      showAllPermissionModes: showAllPermissionModes,
       fileMentionController: fileMentionController,
       onSubmissionStarted: state.beginSubmission,
       onSubmissionFinished: { state.finishSubmission(succeeded: $0) },

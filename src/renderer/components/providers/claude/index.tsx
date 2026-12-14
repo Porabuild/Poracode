@@ -49,6 +49,7 @@ registerComposerControls(PROVIDER_KIND, ({ capabilities, config, isDisabled, onC
 
   const currentPolicy =
     config.approvalPolicy ??
+    capabilities.defaultApprovalPolicy ??
     capabilities.bypassPermissions?.approvalPolicy ??
     capabilities.approvalPolicies[0]?.id ??
     "default";

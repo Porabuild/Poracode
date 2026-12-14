@@ -35,6 +35,7 @@ import com.poracode.app.model.threads.ThreadLifecycleCommand
 import com.poracode.app.model.threads.ThreadPresentationMode
 import com.poracode.app.session.threads.ThreadLifecycleController
 import com.poracode.app.session.threads.ThreadOperationResult
+import com.poracode.app.ui.components.LocalShowAllPermissionModes
 import com.poracode.app.ui.components.PoracodeListRow
 import com.poracode.app.ui.components.PoracodeSegmentedControl
 import com.poracode.app.ui.components.PoracodeSheet
@@ -80,6 +81,7 @@ internal fun RichChatHandoffSheet(
     onDismiss: () -> Unit,
     onOpenThread: (String) -> Unit,
 ) {
+    val showAllPermissionModes = LocalShowAllPermissionModes.current
     val colors = PoracodeTheme.colors
     val scope = rememberCoroutineScope()
     val candidates = agents.filter { isHandoffCandidate(thread, it) }
@@ -198,7 +200,8 @@ internal fun RichChatHandoffSheet(
                             )
                             val seed = ThreadConfig(runtimeVariant = runtime?.id)
                             val config = if (runtime != null && target != null) {
-                                HomeQuickComposeCatalog(target, mode, seed).normalize(seed)
+                                HomeQuickComposeCatalog(target, mode, seed, showAllPermissionModes = showAllPermissionModes)
+                                    .normalize(seed)
                             } else seed
                             val started = controller.execute(
                                 ThreadLifecycleCommand.Start(

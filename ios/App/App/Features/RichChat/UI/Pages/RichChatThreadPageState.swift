@@ -16,6 +16,8 @@ final class RichChatThreadPageState {
   /// the model picker's show/hide override. Empty until loaded; a failed load
   /// leaves the provider's advertised defaults in charge.
   private(set) var hiddenModels: [String: [String]] = [:]
+  /// The host's "Show all permission modes" setting (absent on older hosts).
+  private(set) var showAllPermissionModes = false
   private(set) var galleryImages: [RichImagePresentation] = []
   private(set) var galleryVideos: [RichVideoPresentation] = []
   private(set) var composerFocusRevision = 0
@@ -67,6 +69,7 @@ final class RichChatThreadPageState {
     await visibilityDocument.load()
     guard owningConnectionID == session.selectedConnectionId else { return }
     hiddenModels = visibilityDocument.document?.hiddenModels ?? [:]
+    showAllPermissionModes = visibilityDocument.document?.showAllPermissionModes ?? false
   }
 
   var settingsRefreshKey: ComposerSettingsRefreshKey {

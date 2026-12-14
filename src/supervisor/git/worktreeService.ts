@@ -23,6 +23,7 @@ import {
   ensureWorktreeParentExists,
   execGit,
   execGitWithCheckoutReservation,
+  getLocationIdentity,
   GIT_HOOK_TIMEOUT,
   GIT_NETWORK_TIMEOUT,
   GIT_STATUS_TIMEOUT,
@@ -39,6 +40,37 @@ import { parseStatusPorcelainV2 } from "./statusParsing";
 
 const WORKTREE_OWNER_REFLOG_PREFIX = "poracode experiment owner ";
 const EXPERIMENT_WORKTREE_CREATE_CONCURRENCY = 2;
+
+// Linked worktrees share config.lock. Serialize only metadata mutations and
+// wait outside the Git process pool, including when another service owns the write.
+const configDirectoryLookups = new Map<string, Promise<string>>();
+const configWrites = new Map<string, Promise<void>>();
+
+export async function writeWorktreeConfig(
+  location: ProjectLocation,
+  args: string[],
+  options?: { acceptedExitCodes: readonly number[] },
+): Promise<void> {
+  const cwd = getLocationIdentity(location);
+  let lookup = configDirectoryLookups.get(cwd);
+  if (!lookup) {
+    lookup = execGit(location, ["rev-parse", "--path-format=absolute", "--git-common-dir"]).finally(
+      () => configDirectoryLookups.delete(cwd),
+    );
+    configDirectoryLookups.set(cwd, lookup);
+  }
+  const key = getLocationIdentity(buildWorktreeLocation(location, (await lookup).trimEnd()));
+  const previous = configWrites.get(key);
+  const done = Promise.withResolvers<void>();
+  configWrites.set(key, done.promise);
+  try {
+    if (previous) await previous;
+    await execGit(location, args, options);
+  } finally {
+    done.resolve();
+    if (configWrites.get(key) === done.promise) configWrites.delete(key);
+  }
+}
 
 export function isValidGitBranchName(branch: string): boolean {
   if (!branch || branch === "@" || branch === "HEAD" || branch.startsWith("-")) return false;
@@ -718,7 +750,9 @@ export class GitWorktreeService {
         }
         // `--no-track` covers current git; unset in case an older git still
         // wired the remote-tracking start-point as upstream.
-        await execGit(location, ["branch", "--unset-upstream", branch]).catch(() => undefined);
+        await writeWorktreeConfig(location, ["branch", "--unset-upstream", branch]).catch(
+          () => undefined,
+        );
       }
 
       if (copyIgnoredPatterns?.length) {
@@ -1084,11 +1118,9 @@ export class GitWorktreeService {
     branch: string,
     sourceBranch: string,
   ): Promise<void> {
-    await execGit(location, ["config", `branch.${branch}.poracodeSource`, sourceBranch]).catch(
-      (error) => {
-        console.warn(`[git] failed to write poracodeSource config for branch ${branch}:`, error);
-      },
-    );
+    await this.writeWorktreeSourceBranchStrict(location, branch, sourceBranch).catch((error) => {
+      console.warn(`[git] failed to write poracodeSource config for branch ${branch}:`, error);
+    });
   }
 
   private async writeWorktreeSourceBranchStrict(
@@ -1096,7 +1128,11 @@ export class GitWorktreeService {
     branch: string,
     sourceBranch: string,
   ): Promise<void> {
-    await execGit(location, ["config", `branch.${branch}.poracodeSource`, sourceBranch]);
+    await writeWorktreeConfig(location, [
+      "config",
+      `branch.${branch}.poracodeSource`,
+      sourceBranch,
+    ]);
   }
 
   private async writeWorktreeOwnerStrict(
@@ -1104,7 +1140,7 @@ export class GitWorktreeService {
     branch: string,
     ownerToken: string,
   ): Promise<void> {
-    await execGit(location, ["config", `branch.${branch}.poracodeOwner`, ownerToken]);
+    await writeWorktreeConfig(location, ["config", `branch.${branch}.poracodeOwner`, ownerToken]);
   }
 
   private async prepareOwnedBranch(
@@ -1304,7 +1340,7 @@ export class GitWorktreeService {
     location: ProjectLocation,
     branch: string,
   ): Promise<void> {
-    await execGit(location, ["config", "--remove-section", `branch.${branch}`], {
+    await writeWorktreeConfig(location, ["config", "--remove-section", `branch.${branch}`], {
       acceptedExitCodes: [5],
     });
   }

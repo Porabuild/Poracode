@@ -10,10 +10,10 @@
     "routes": 136,
     "runtimeEventTypes": 16,
     "voidProcedureResults": 67,
-    "webSocketClientMessages": 12,
+    "webSocketClientMessages": 13,
     "webSocketServerMessages": 14
   },
-  "manifestHash": "sha256:fbc286337b0b7323ac572b5867698bd68f8e2d318e4bc82a596c0bdad38c0ecd",
+  "manifestHash": "sha256:537ffbdeb29da336ca301c5c4c92bf28b0972c93d2bc2eae11aa6026c21f2788",
   "protocolVersion": 17,
-  "sourceHash": "sha256:5a8ca404e3277d5221e67421bc24d8fab79120627c95982a2267bdfbe31aae9e"
+  "sourceHash": "sha256:998f3724d13bc795e170079d0a15cce047958adcb31d8f2ab13ec31f73a7d3ea"
 }

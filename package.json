@@ -213,6 +213,7 @@
     "streamdown": "^2.7.1",
     "streamdown-marked": "npm:marked@18.2.0",
     "tailwindcss": "4.3.5",
+    "undici": "7.30.1",
     "unified": "^11.0.5",
     "vscode-jsonrpc": "^10.0.0",
     "ws": "^8.23.0",

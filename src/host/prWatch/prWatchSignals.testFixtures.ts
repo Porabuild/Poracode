@@ -11,6 +11,7 @@ function collectSignals(
   pr: PrData,
   details: PrDetails,
   reviewThreads: PrReviewThread[],
+  queueEnabled: boolean,
 ): WatchSignals {
   const allUnresolvedThreads = reviewThreads.filter((thread) => !thread.isResolved);
   const failedChecks = details.checks.filter(isFailedCheck);
@@ -26,7 +27,7 @@ function collectSignals(
   const mergeIssue =
     pr.mergeable === "CONFLICTING" || pr.mergeStateStatus === "DIRTY"
       ? "DIRTY"
-      : pr.mergeStateStatus === "BEHIND"
+      : pr.mergeStateStatus === "BEHIND" && !queueEnabled
         ? "BEHIND"
         : reviewBlocked
           ? "REVIEW"
@@ -85,7 +86,7 @@ function getPassiveBlockerKey(pr: PrData): string | null {
   ]);
 }
 
-function isReadyForAutoMerge(pr: PrData, checks: PrCheck[]): boolean {
+function isReadyForAutoMerge(pr: PrData, checks: PrCheck[], queueEnabled: boolean): boolean {
   const reviewDecision = pr.reviewDecision?.toUpperCase();
   return (
     (!pr.source ||
@@ -95,7 +96,8 @@ function isReadyForAutoMerge(pr: PrData, checks: PrCheck[]): boolean {
     pr.state === "open" &&
     !pr.isDraft &&
     pr.mergeable === "MERGEABLE" &&
-    pr.mergeStateStatus === "CLEAN" &&
+    (pr.mergeStateStatus === "CLEAN" ||
+      (pr.mergeStateStatus === "BEHIND" && queueEnabled && pr.checksStatus === "SUCCESS")) &&
     reviewDecision !== "CHANGES_REQUESTED" &&
     reviewDecision !== "REVIEW_REQUIRED" &&
     pr.checksStatus !== "PENDING" &&
@@ -109,10 +111,10 @@ export const testPrWatchSignalEvaluator: PrWatchSignalEvaluator = {
   async evaluatePassiveBlockerKey(pr) {
     return getPassiveBlockerKey(pr);
   },
-  async evaluate(pr, details, reviewThreads) {
+  async evaluate(pr, details, reviewThreads, queueEnabled = false) {
     return {
-      signals: collectSignals(pr, details, reviewThreads),
-      autoMergeReady: isReadyForAutoMerge(pr, details.checks),
+      signals: collectSignals(pr, details, reviewThreads, queueEnabled),
+      autoMergeReady: isReadyForAutoMerge(pr, details.checks, queueEnabled),
     };
   },
 };

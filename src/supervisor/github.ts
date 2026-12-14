@@ -1512,10 +1512,7 @@ export class GitHubService {
               .catch(() => undefined),
       ]);
       const raw = JSON.parse(stdout) as Record<string, unknown>;
-      return {
-        details: withPrMetadata(mapPrDetails(raw), metadata),
-        pr: mapPrData(raw, viewerLogin),
-      };
+      return withPrMetadata(mapPrData(raw, viewerLogin), mapPrDetails(raw), metadata);
     } catch (err) {
       throw classifyError(err, "pr view --json (details)");
     }

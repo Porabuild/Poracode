@@ -68,6 +68,7 @@ const RUNTIME_DEPS = [
   "qrcode",
   "sharp",
   "smol-toml",
+  "undici",
   "vscode-jsonrpc",
   "ws",
   "yaml",

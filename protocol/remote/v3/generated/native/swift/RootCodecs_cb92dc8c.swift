@@ -121,15 +121,15 @@ public extension RemoteRootCodecs {
 }
 
 public extension RemoteRootCodecs {
-  static let routeU2ESettingsU2DReadU2EResponse: RemoteRootCodec<RoutesettingsU2DReadResponse_cbc218c6b2> = .init(id: "route.settings-read.response", schema: RemoteSchemas.schema_cbc218c6b222549a)
+  static let routeU2ESettingsU2DReadU2EResponse: RemoteRootCodec<RoutesettingsU2DReadResponse_612c3f3d0e> = .init(id: "route.settings-read.response", schema: RemoteSchemas.schema_612c3f3d0e85c0bb)
 }
 
 public extension RemoteRootCodecs {
-  static let routeU2ESettingsU2DWriteU2ERequest: RemoteRootCodec<RoutesettingsU2DWriteRequest_55cacfca16> = .init(id: "route.settings-write.request", schema: RemoteSchemas.schema_55cacfca161d043c)
+  static let routeU2ESettingsU2DWriteU2ERequest: RemoteRootCodec<RoutesettingsU2DWriteRequest_0c26efb185> = .init(id: "route.settings-write.request", schema: RemoteSchemas.schema_0c26efb1858a6234)
 }
 
 public extension RemoteRootCodecs {
-  static let routeU2ESettingsU2DWriteU2EResponse: RemoteRootCodec<RoutesettingsU2DReadResponse_cbc218c6b2> = .init(id: "route.settings-write.response", schema: RemoteSchemas.schema_cbc218c6b222549a)
+  static let routeU2ESettingsU2DWriteU2EResponse: RemoteRootCodec<RoutesettingsU2DReadResponse_612c3f3d0e> = .init(id: "route.settings-write.response", schema: RemoteSchemas.schema_612c3f3d0e85c0bb)
 }
 
 public extension RemoteRootCodecs {

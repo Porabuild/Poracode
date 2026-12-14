@@ -1,10 +1,9 @@
 import { createRemoteServerClientBindings } from "@/renderer/state/remoteServers/storeClient";
 import "fake-indexeddb/auto";
-import { act, renderHook } from "@testing-library/react";
+import { act } from "@testing-library/react";
 import { afterEach, expect, it, vi } from "vitest";
 import { createSidebarTransportPolicy } from "./transportPolicy";
 import { installSidebarAutoConnect } from "./autoConnect";
-import { useRemoteServerConnection } from "@/renderer/hooks/useRemoteServerConnection";
 import { installRemoteTransportFactories } from "@/renderer/state/remoteServers/transportFactories";
 import {
   selectBrowserBridgeServer,
@@ -40,11 +39,9 @@ vi.mock("@/renderer/clientRuntime", async (original) => ({
 }));
 const initial = useRemoteServersStore.getState();
 let stop = () => {};
-let unmount = () => {};
 let restoreFactories = () => {};
 afterEach(() => {
   stop();
-  unmount();
   fixture.policy?.retire();
   restoreFactories();
   __resetRemoteServersStoreForTest();
@@ -176,8 +173,6 @@ it("mount, resume, explicit retry, autonomous refresh and event reconnect never 
   vi.useFakeTimers({
     toFake: ["setTimeout", "clearTimeout", "setInterval", "clearInterval", "Date"],
   });
-  const mounted = renderHook(() => useRemoteServerConnection({ autoConnect: false }));
-  unmount = mounted.unmount;
   const status = vi.fn<() => void>();
   stop = installSidebarAutoConnect(status);
   await act(async () => {

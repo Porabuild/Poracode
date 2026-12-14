@@ -444,6 +444,8 @@ export const remoteSettingsWireSchema = remoteSettingsWireBaseSchema.extend({
   wslCrews: sharedSettingsSchema.shape.wslCrews.removeDefault().optional(),
   autoArchiveDoneAfterDays: sharedSettingsSchema.shape.autoArchiveDoneAfterDays.optional(),
   autoMarkDoneOnPrMerge: sharedSettingsSchema.shape.autoMarkDoneOnPrMerge.optional(),
+  // Additive: older hosts omit it and clients then show only Auto/Trusted.
+  showAllPermissionModes: sharedSettingsSchema.shape.showAllPermissionModes.optional(),
   staleThreadUnloadMinutes: sharedSettingsSchema.shape.staleThreadUnloadMinutes.optional(),
   hostResourceAdmission: sharedSettingsSchema.shape.hostResourceAdmission.optional(),
   windowsShellPath: sharedSettingsSchema.shape.windowsShellPath.optional(),

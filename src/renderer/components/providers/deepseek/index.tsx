@@ -20,15 +20,10 @@ registerComposerControls(
   providerManifest.kind,
   ({ capabilities, config, isDisabled, onConfigChange }) => [
     approvalPolicyDropdown({
-      policies: capabilities.approvalPolicies.map((policy) => ({
-        ...policy,
-        label:
-          policy.id === "bypassPermissions"
-            ? i18n._(msg`Bypass Permissions`)
-            : policy.id === "auto-review"
-              ? i18n._(msg`Auto Review`)
-              : i18n._(msg`Default`),
-      })),
+      // Auto Review and Bypass Permissions take the shared Auto/Trusted labels.
+      policies: capabilities.approvalPolicies.map((policy) =>
+        policy.id === "default" ? { ...policy, label: i18n._(msg`Default`) } : policy,
+      ),
       currentPolicy: resolveComposerApprovalPolicy(capabilities, config),
       isDisabled,
       onChange: (approvalPolicy) => onConfigChange({ approvalPolicy }),

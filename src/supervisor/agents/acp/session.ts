@@ -423,6 +423,13 @@ export interface AcpStructuredSessionOptions {
   /** Provider-specific lifecycle behavior layered over the shared ACP transport. */
   behavior?: AcpSessionBehavior;
   /**
+   * Whether a config needs a fresh agent process because this one was launched
+   * with a different process-fixed posture (see
+   * {@link StructuredSessionHandle.requiresRestartForConfig}). Absent keeps
+   * every config change on the live-update path.
+   */
+  requiresRestartForConfig?: (config: ThreadConfig) => boolean;
+  /**
    * Provider hook for agent-text quirks the shared canonical mapper must not
    * know about (e.g. Antigravity's background-task reports embedded in
    * assistant prose).
@@ -513,6 +520,8 @@ export class AcpStructuredSession implements StructuredSessionHandle {
     | ((line: string) => "background-wait" | undefined)
     | undefined;
   private readonly promptSteering: AcpPromptSteering | undefined;
+  /** Set only when the provider launches with a process-fixed posture. */
+  requiresRestartForConfig?: (config: ThreadConfig) => boolean;
   /** Non-interrupting steer of the in-flight turn; set only when the agent advertises it. */
   steerTurn?: (
     prompt: string,
@@ -973,6 +982,9 @@ export class AcpStructuredSession implements StructuredSessionHandle {
     this.initializeMeta = options?.initializeMeta;
     this.clientCapabilitiesMeta = options?.clientCapabilitiesMeta;
     this.behavior = options?.behavior ?? {};
+    if (options?.requiresRestartForConfig) {
+      this.requiresRestartForConfig = options.requiresRestartForConfig;
+    }
     this.textStreamExtension = options?.textStreamExtension;
     this.stderrTurnSignalParser = options?.stderrTurnSignalParser;
     this.promptSteering = options?.promptSteering;

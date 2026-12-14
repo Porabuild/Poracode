@@ -3,6 +3,7 @@ import type { RemoteSocketLike } from "./types";
 import {
   TERMINAL_CURSOR_SYNC_VERSION,
   TERMINAL_CURSOR_SYNC_V2_VERSION,
+  TERMINAL_WS_INPUT_VERSION,
 } from "@/shared/remote/protocol";
 import { environmentAdvertisesBoundedCatalogChanges } from "@/renderer/state/remote/boundedCatalogChangesCapability";
 import type { RemoteDesktopClient } from "@/shared/remote/client";
@@ -12,6 +13,8 @@ import { CROSS_HOST_READ_RELAY_VERSION } from "@/shared/contracts/appCrossHostTh
 /** Connection-local, never persisted: a reconnect must revalidate support. */
 export interface TerminalConnectionCapabilities {
   readonly cursorSyncVersion?: 1 | 2;
+  /** Low-latency live PTY input over the event WebSocket (`terminal-input`). */
+  readonly terminalInput?: boolean;
   /**
    * `capabilities.boundedCatalogChanges` v1 from the SAME descriptor this
    * connection negotiated. The WS upgrade may declare the signal form only
@@ -46,6 +49,9 @@ export function terminalCapabilitiesFromEnvironment(
   const newest = supported[supported.length - 1];
   return {
     ...(newest === undefined ? {} : { cursorSyncVersion: newest }),
+    ...(environment.capabilities?.terminalInput?.versions.includes(TERMINAL_WS_INPUT_VERSION)
+      ? { terminalInput: true }
+      : {}),
     ...(environmentAdvertisesBoundedCatalogChanges(environment)
       ? { boundedCatalogChanges: true }
       : {}),

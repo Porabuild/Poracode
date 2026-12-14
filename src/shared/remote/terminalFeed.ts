@@ -89,9 +89,10 @@ export type TerminalCursorSyncFeedVersion =
   | typeof TERMINAL_CURSOR_SYNC_VERSION
   | typeof TERMINAL_CURSOR_SYNC_V2_VERSION;
 
-/** Per-connection cursor-sync opt-in, sent with each `terminal-watch`. */
+/** Per-connection cursor-sync and WS input opt-in. */
 export interface TerminalFeedSenderOptions {
   readonly cursorSyncVersion?: TerminalCursorSyncFeedVersion;
+  readonly terminalInput?: boolean;
 }
 
 export interface TerminalFeedOptions {
@@ -123,6 +124,10 @@ export interface TerminalFeed {
   emitExited(id: string, exitCode: number | null): void;
   /** Drops all subscriptions (e.g. when switching desktops); keeps the sender. */
   reset(): void;
+  /** True when the active socket negotiated low-latency WS `terminal-input`. */
+  supportsInput(): boolean;
+  /** Sends raw terminal bytes over the active WS when negotiated. */
+  sendInput(id: string, data: string): boolean;
 }
 
 let fallbackWatchIdCounter = 0;
@@ -157,6 +162,7 @@ export function createTerminalFeed(options: TerminalFeedOptions = {}): TerminalF
   const resetEpochs = new Map<string, number>();
   let sender: TerminalSocketSender | null = null;
   let cursorSyncActive = false;
+  let terminalInputActive = false;
   let senderVersion: TerminalCursorSyncFeedVersion = TERMINAL_CURSOR_SYNC_VERSION;
 
   /** Deliver to the listener list as it was when the fanout began. A listener
@@ -240,14 +246,22 @@ export function createTerminalFeed(options: TerminalFeedOptions = {}): TerminalF
       // option = the legacy live-only feed (no cursorSync on the wire).
       const wantVersion = next === null ? senderVersion : senderOptions?.cursorSyncVersion;
       const wantCursorSync = next === null ? cursorSyncActive : wantVersion !== undefined;
+      const wantTerminalInput =
+        next === null ? terminalInputActive : senderOptions?.terminalInput === true;
       // Idempotent: re-activating the same socket with the same mode must not
       // resend watches (and must not retransmit history). A null -> callback
       // transition is a change and still rewatches.
-      if (next === sender && wantCursorSync === cursorSyncActive && wantVersion === senderVersion) {
+      if (
+        next === sender &&
+        wantCursorSync === cursorSyncActive &&
+        wantVersion === senderVersion &&
+        wantTerminalInput === terminalInputActive
+      ) {
         return;
       }
       sender = next;
       cursorSyncActive = wantCursorSync;
+      terminalInputActive = wantTerminalInput;
       senderVersion = wantVersion ?? TERMINAL_CURSOR_SYNC_VERSION;
       if (!next) {
         for (const id of listeners.keys()) fanout(id, (listener) => listener.onDisconnected?.());
@@ -429,6 +443,13 @@ export function createTerminalFeed(options: TerminalFeedOptions = {}): TerminalF
       sessions.clear();
       downgradedToV1.clear();
       resetEpochs.clear();
+    },
+    supportsInput() {
+      return terminalInputActive;
+    },
+    sendInput(id, data) {
+      if (sender === null || !terminalInputActive) return false;
+      return sender({ type: "terminal-input", id, data });
     },
   };
 }

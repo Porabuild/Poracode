@@ -1,9 +1,10 @@
 import { ContentSurface } from "@/renderer/components/common/ContentSurface";
+import { usePostDragClickGuard } from "@/renderer/components/common/usePostDragClickGuard";
 import type { ReactNode } from "react";
 import { useSharedSettings } from "@/renderer/state/sharedSettingsStore";
 import { useSortable } from "@dnd-kit/react/sortable";
 import { Tooltip } from "@heroui/react";
-import { ChevronDown, ChevronRight, GripVertical, RefreshCw, TriangleAlert } from "lucide-react";
+import { ChevronDown, ChevronRight, RefreshCw, TriangleAlert } from "lucide-react";
 import { Trans, useLingui } from "@lingui/react/macro";
 import type { UsageSnapshot } from "@poracode/agents-usage/types";
 import { Button } from "@/renderer/components/common";
@@ -159,6 +160,7 @@ export function UsageProviderCardView(props: {
     data: { id },
     disabled: !draggable,
   });
+  const dragClickGuard = usePostDragClickGuard(isDragging);
 
   const showEstimatedCost = useSharedSettings((s) => s.usage.showEstimatedCost);
   const { showCost, credits, hasWindows, hasUsage, refreshFailed } = summarizeUsageSnapshot(
@@ -176,28 +178,28 @@ export function UsageProviderCardView(props: {
       <div
         className={
           compact
-            ? `flex min-h-[3.25rem] items-center gap-0 ${draggable ? "px-1" : "pl-3 pr-1"}`
-            : `flex items-center gap-1.5 ${draggable ? "px-2.5" : "pl-3 pr-2.5"} py-1.5`
+            ? "flex min-h-[3.25rem] items-center gap-0 pl-3 pr-1"
+            : "flex items-center gap-1.5 py-1.5 pl-3 pr-2.5"
         }
       >
-        {draggable ? (
-          <button
-            ref={handleRef}
-            type="button"
-            aria-label={t`Reorder ${label}`}
-            className={`flex shrink-0 cursor-grab items-center justify-center rounded-sm text-muted/40 outline-none transition-colors hover:text-foreground focus-visible:focus-ring active:cursor-grabbing ${
-              compact ? "size-11 touch-none" : "size-4"
-            }`}
-          >
-            <GripVertical className={compact ? "size-4" : "size-3.5"} />
-          </button>
-        ) : null}
         <button
+          key={draggable ? "drag" : "static"}
+          {...(draggable
+            ? {
+                ref: handleRef,
+                onPointerDown: dragClickGuard.onPointerDown,
+              }
+            : {})}
           type="button"
           aria-expanded={!collapsed}
           aria-label={collapsed ? t`Expand ${label}` : t`Collapse ${label}`}
-          onClick={() => onToggleCollapse(id)}
-          className="flex min-w-0 flex-1 items-center gap-2 text-left outline-none focus-visible:focus-ring"
+          onClick={() => {
+            if (dragClickGuard.consumeWasDragging()) return;
+            onToggleCollapse(id);
+          }}
+          className={`flex min-w-0 flex-1 items-center gap-2 text-left outline-none focus-visible:focus-ring ${
+            compact ? "min-h-11" : ""
+          } ${draggable ? "cursor-grab select-none active:cursor-grabbing" : "cursor-pointer"}`}
         >
           <ProviderIcon kind={id} fallbackLabel={label} className="size-4 shrink-0" />
           <span className="flex min-w-0 flex-1 flex-col">

@@ -4,6 +4,7 @@ import com.poracode.app.chat.RichPromptSegment
 import com.poracode.app.model.AgentStatusEntry
 import com.poracode.app.model.RemoteSlashCommand
 import com.poracode.app.model.ThreadConfig
+import com.poracode.app.ui.components.ComposerPermissionModes
 import com.poracode.app.ui.components.EffortOrder
 import com.poracode.app.ui.components.FamilyPickerRow
 import com.poracode.app.ui.components.ModelFamilyMemberRef
@@ -35,9 +36,14 @@ internal class RichChatComposerControlCatalog(
     private val live: RichChatLiveSessionControls? = null,
     /** Shared settings override from the active host settings document. */
     private val userHiddenModels: JsonObject? = null,
+    /** The host's "Show all permission modes" setting. */
+    showAllPermissionModes: Boolean = false,
 ) {
     val agentLabel: String = agentStatus.label
     private val capabilities = resolvedGuiCapabilities(agentStatus, configuration.runtimeVariant)
+
+    /** The shared Auto/Trusted permission rule for this surface. */
+    val permissionModes = ComposerPermissionModes(capabilities, showAllPermissionModes)
 
     val contextSizeReloadStopsSubagents: Boolean
         get() = (capabilities["contextSizeReloadStopsSubagents"] as? JsonPrimitive)?.booleanOrNull == true

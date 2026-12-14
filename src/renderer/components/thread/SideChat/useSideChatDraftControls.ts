@@ -19,6 +19,7 @@ export function useSideChatDraftControls(
   const { agentStatuses } = useDraftEnvironment(project);
   const hiddenModels = useSharedSettings((s) => s.hiddenModels);
   const disabledAgents = useSharedSettings((s) => s.disabledAgents);
+  const showAllPermissionModes = useSharedSettings((s) => s.showAllPermissionModes);
   const providers = buildProviderModelMenuProviders(agentStatuses, {
     presentationMode: "gui",
     includeRuntimeVariants: true,
@@ -47,6 +48,8 @@ export function useSideChatDraftControls(
     undefined,
     undefined,
     project ? machineKeyForLocation(project.location) : undefined,
+    undefined,
+    showAllPermissionModes,
   );
   return controls.map((control): ComposerControl => {
     if (control.kind === "static") return control;

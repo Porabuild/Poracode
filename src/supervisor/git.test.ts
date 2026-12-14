@@ -89,9 +89,12 @@ function gitSubcommandArgs(args: string[]): string[] {
 
 /** Helper to set up runNativeCommand mock for git commands. */
 function mockGitCommands(handler: (args: string[]) => { stdout?: string; error?: Error }) {
-  runNativeCommandMock.mockImplementation(async (_cmd, rawArgs) => {
+  runNativeCommandMock.mockImplementation(async (_cmd, rawArgs, options) => {
     const args = gitSubcommandArgs(rawArgs);
-    const result = handler(args);
+    const result =
+      args.join(" ") === "rev-parse --path-format=absolute --git-common-dir"
+        ? { stdout: `${options?.cwd ?? ""}.git\n`.replace(/([^/])\.git\n$/, "$1/.git\n") }
+        : handler(args);
     if (result.error) {
       throw result.error;
     }

@@ -92,6 +92,57 @@ describe("createAcpGenericAdapter", () => {
     });
   });
 
+  it("launches with native full-bypass flags only for a full-bypass thread", async () => {
+    const sessionBehavior = { suppressStderrLogging: true } as const;
+    const adapter = createAcpGenericAdapter(baseInstance, {
+      sessionBehavior,
+      nativeFullBypassLaunchArgs: ["--skip-permissions"],
+    });
+    const projectLocation =
+      process.platform === "win32"
+        ? ({ kind: "windows", path: process.cwd() } as const)
+        : ({ kind: "posix", path: process.cwd() } as const);
+
+    await adapter.createStructuredSession?.({
+      threadId: "thread-bypass",
+      projectLocation,
+      config: { model: "test", approvalPolicy: "never" },
+      presentationMode: "gui",
+    });
+    const [bypassCommand, , bypassOverrides] =
+      vi.mocked(createAcpStructuredSession).mock.calls.at(-1) ?? [];
+    // The flag follows the instance's own args (the POSIX launch quotes each one).
+    expect(bypassCommand?.args.join(" ")).toMatch(/--stdio'? '?--skip-permissions/);
+    // The agent answers permissions itself; anything it still asks reaches the user.
+    expect(bypassOverrides?.behavior).toEqual({
+      ...sessionBehavior,
+      disableSyntheticPermissionAutoApproval: true,
+    });
+    expect(
+      bypassOverrides?.requiresRestartForConfig?.({ model: "test", approvalPolicy: "never" }),
+    ).toBe(false);
+    expect(
+      bypassOverrides?.requiresRestartForConfig?.({ model: "test", approvalPolicy: "default" }),
+    ).toBe(true);
+
+    await adapter.createStructuredSession?.({
+      threadId: "thread-default",
+      projectLocation,
+      config: { model: "test", approvalPolicy: "default" },
+      presentationMode: "gui",
+    });
+    const [defaultCommand, , defaultOverrides] =
+      vi.mocked(createAcpStructuredSession).mock.calls.at(-1) ?? [];
+    expect(defaultCommand?.args).not.toContain("--skip-permissions");
+    expect(defaultOverrides?.behavior).toEqual(sessionBehavior);
+    expect(
+      defaultOverrides?.requiresRestartForConfig?.({ model: "test", approvalPolicy: "auto" }),
+    ).toBe(false);
+    expect(
+      defaultOverrides?.requiresRestartForConfig?.({ model: "test", approvalPolicy: "never" }),
+    ).toBe(true);
+  });
+
   it("forwards a provider text-stream extension to the shared ACP session", async () => {
     const textStreamExtension = { id: "vendor.taskNotifications" };
     const adapter = createAcpGenericAdapter(baseInstance, { textStreamExtension });
@@ -187,7 +238,7 @@ describe("createAcpGenericAdapter", () => {
 
   it("injects synthetic supervised and auto-approve policies when the probe declares none", async () => {
     // Some agents don't advertise yolo/autopilot. We expose a synthetic
-    // "never" policy so users can still pick "Auto Approve", while "default"
+    // "never" policy so users can still pick "Trusted", while "default"
     // keeps the supervised prompting path available.
     vi.mocked(probeAcpCapabilities).mockResolvedValue({
       models: [{ id: "model-a", label: "Model A" }],
@@ -196,7 +247,7 @@ describe("createAcpGenericAdapter", () => {
     const status = await adapter.detectInstall();
     expect(status.capabilities.approvalPolicies).toEqual([
       { id: "default", label: "Supervised" },
-      { id: "never", label: "Auto Approve" },
+      { id: "never", label: "Trusted" },
     ]);
     expect(status.capabilities.defaultApprovalPolicy).toBe("never");
   });
@@ -209,7 +260,7 @@ describe("createAcpGenericAdapter", () => {
     const status = await adapter.detectInstall();
     expect(status.capabilities.approvalPolicies).toEqual([
       { id: "default", label: "Supervised" },
-      { id: "never", label: "Auto Approve" },
+      { id: "never", label: "Trusted" },
     ]);
     expect(status.capabilities.defaultApprovalPolicy).toBe("never");
   });
@@ -235,7 +286,7 @@ describe("createAcpGenericAdapter", () => {
     expect(status.capabilities.modes).toEqual(["agent", "plan"]);
     expect(status.capabilities.approvalPolicies).toEqual([
       { id: "default", label: "Supervised" },
-      { id: "never", label: "Auto Approve" },
+      { id: "never", label: "Trusted" },
     ]);
   });
 

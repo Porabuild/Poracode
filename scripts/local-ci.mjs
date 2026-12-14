@@ -2,6 +2,7 @@
 // never execute hosted-runner apt, sudo, cache or upload steps on a developer host.
 import { readFileSync, mkdirSync, writeFileSync } from "node:fs";
 import { execFileSync } from "node:child_process";
+import { matchesGlob } from "node:path";
 import { pathToFileURL } from "node:url";
 import { parse } from "yaml";
 import { collectChanges } from "./test-local.mjs";
@@ -26,6 +27,8 @@ export function plan(paths, hosted = [], platform = process.platform) {
   const scope = pullRequestScope(paths);
   const flags = {
     core: scope.core,
+    web_build: scope.core,
+    website: scope.website,
     tui: scope.tui,
     test_perf: scope.testPerf,
     rust_helper: scope.rustHelper,
@@ -36,6 +39,7 @@ export function plan(paths, hosted = [], platform = process.platform) {
     shared: scope.nativeShared,
     android: scope.nativeAndroid,
     ios: scope.nativeIos,
+    ios_compile: scope.nativeIos,
     ios_app_tests: false,
     full: true,
     ios_ui: false,
@@ -49,7 +53,15 @@ export function plan(paths, hosted = [], platform = process.platform) {
   };
   const jobs = [];
   for (const workflow of workflows) {
+    if (workflow === "browser-layout" && !scope.core) continue;
     const doc = parse(readFileSync(`.github/workflows/${workflow}.yml`, "utf8"));
+    const patterns = doc.on.pull_request?.paths;
+    if (
+      patterns &&
+      paths.length &&
+      !paths.some((path) => patterns.some((pattern) => matchesGlob(path, pattern)))
+    )
+      continue;
     for (const [id, job] of Object.entries(doc.jobs)) {
       // The called Chromium workflow is compiled directly below.
       if (infrastructure.has(id) || job.uses === "./.github/workflows/browser-layout.yml") continue;
@@ -130,10 +142,19 @@ export function plan(paths, hosted = [], platform = process.platform) {
 }
 
 export function checkReports(jobs, sha, reports) {
+  if (!sha) throw new Error("Cannot verify results against an uncommitted run");
   const passed = new Set();
   for (const report of reports) {
-    if (report.sha !== sha)
-      throw new Error("Evidence is from a different commit or an uncommitted run");
+    if (report.sha !== sha) {
+      // Commit messages and parent IDs can change without changing any input.
+      // Resolve both trees locally instead of trusting a submitted tree ID.
+      if (
+        !/^[0-9a-f]{40}$/u.test(report.sha) ||
+        git("rev-parse", "--verify", `${report.sha}^{tree}`) !==
+          git("rev-parse", "--verify", `${sha}^{tree}`)
+      )
+        throw new Error("Evidence is from a different commit tree or an uncommitted run");
+    }
     for (const result of report.results) {
       const job = jobs.find(
         (candidate) => candidate.os === report.os && candidate.id === result.id,
@@ -153,8 +174,52 @@ function git(...args) {
   return execFileSync("git", args, { encoding: "utf8" }).trim();
 }
 
-if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
+// Advisory only. Inspect file names on demand, without fetching or locking
+// another agent's index. A squash can leave a worktree behind after merge.
+export function worktreeOverlaps(paths) {
+  const targets = new Set(paths);
+  if (!targets.size) return [];
+  const current = git("rev-parse", "--show-toplevel");
+  const base = git("rev-parse", "origin/master");
+  const matches = [];
+  for (const record of git("worktree", "list", "--porcelain", "-z").split("\0\0")) {
+    const [directory, revision, ...fields] = record.split("\0");
+    const root = directory.slice("worktree ".length);
+    if (!root || root === current || !revision.startsWith("HEAD ")) continue;
+    const branch = fields.find((line) => line.startsWith("branch refs/heads/"));
+    const head = revision.slice("HEAD ".length);
+    try {
+      const files = new Set(collectChanges({ root }).map((change) => change.path));
+      const diff = (range) => git("diff", "--name-only", "--no-renames", "-z", range).split("\0");
+      const committed = diff(`${base}...${head}`).filter((path) => targets.has(path));
+      if (committed.length) {
+        const outstanding = new Set(diff(`${base}..${head}`));
+        for (const path of committed) if (outstanding.has(path)) files.add(path);
+      }
+      const overlap = [...targets].filter((path) => files.has(path));
+      if (overlap.length)
+        matches.push({
+          worktree: branch?.slice("branch refs/heads/".length) ?? root,
+          paths: overlap,
+        });
+    } catch {
+      console.warn("Could not inspect worktree", JSON.stringify(root));
+    }
+  }
+  return matches;
+}
+
+async function main() {
   const [mode = "list", ...filters] = process.argv.slice(2);
+  if (mode === "overlaps") {
+    process.env.GIT_OPTIONAL_LOCKS = "0";
+    process.env.GIT_NO_LAZY_FETCH = "1";
+    const targets = filters.length
+      ? filters
+      : collectChanges({ since: "origin/master" }).map(({ path }) => path);
+    console.log(JSON.stringify(worktreeOverlaps(targets), null, 2));
+    return;
+  }
   const paths = collectChanges({ since: "origin/master" }).map(({ path }) => path);
   const hosted = [];
   const jobs = plan(paths, hosted);
@@ -163,7 +228,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
   if (mode === "list") {
     for (const job of jobs) console.log(job.os, job.id, job.steps.length);
   } else if (mode === "run") {
-    runJobs(jobs, filters, sha);
+    await runJobs(jobs, filters, sha);
   } else if (mode === "check") {
     if (!sha) throw new Error("Commit the reviewed snapshot locally before checking evidence");
     checkReports(
@@ -192,5 +257,10 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
     writeFileSync(`${dir}/plan.json`, JSON.stringify({ sha, jobs, entries }));
     git("archive", "--format=tar.gz", "-o", `${dir}/source.tar.gz`, sha);
     console.log(dir);
-  } else throw new Error("Use list, run [job ...], export or check <results.json ...>");
+  } else
+    throw new Error(
+      "Use list, overlaps [path ...], run [job ...], export or check <results.json ...>",
+    );
 }
+
+if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) await main();

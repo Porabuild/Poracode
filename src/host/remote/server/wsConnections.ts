@@ -10,6 +10,7 @@ import {
   sendControlFrame,
   type OutboundFrameHost,
 } from "../remoteAccessServerWs";
+import { MAX_TERMINAL_WS_INPUT_CHARS } from "@/shared/remote";
 import { RemoteHttpError, type AuthenticatedRemoteSession } from "../auth";
 import { notifyPairingChanged } from "../remoteAccessServerPairing";
 import type { RemoteBrowserFrame } from "../RemoteBrowserGateway";
@@ -331,6 +332,7 @@ function handleConnection(
   // gateway's screencast stops once the last watcher unsubscribes.
   let browserWatch: (() => void) | null = null;
   const visionWatches = new Map<string, () => void>();
+  const terminalInputQueues = new Map<string, { pending: string; draining: boolean }>();
   let expiryTimer: ReturnType<typeof setTimeout> | null = null;
   /** The session's live access deadline: a refresh renews it, and the socket
    * must follow the renewed deadline instead of the expiry captured when its
@@ -350,6 +352,7 @@ function handleConnection(
     expiryTimer.unref?.();
   };
   ws.on("close", () => {
+    terminalInputQueues.clear();
     disconnectRelay?.();
     ctx.replayingClients.delete(ws);
     if (expiryTimer) {
@@ -558,6 +561,54 @@ function handleConnection(
             ctx.principalAdmission.releaseWatch(ws, message.id);
             ctx.terminalCursorSync.clearReliable(ws, message.id);
             reportEventInterestFailures(ctx.notifyEventInterestsChanged());
+          }
+          if (message.type === "terminal-input") {
+            if (!session.scopes.includes("terminal:operate")) return;
+            const terminalId = message.id;
+            let queue = terminalInputQueues.get(terminalId);
+            if (!queue) {
+              if (terminalInputQueues.size >= MAX_TERMINAL_WATCHES_PER_CLIENT) return;
+              queue = { pending: "", draining: false };
+              terminalInputQueues.set(terminalId, queue);
+            }
+            if (queue.pending.length + message.data.length > MAX_TERMINAL_WS_INPUT_CHARS) return;
+            queue.pending += message.data;
+            if (!queue.draining) {
+              queue.draining = true;
+              const activeQueue = queue;
+              const finishQueue = (clearPending: boolean) => {
+                if (clearPending) activeQueue.pending = "";
+                activeQueue.draining = false;
+                if (terminalInputQueues.get(terminalId) === activeQueue) {
+                  terminalInputQueues.delete(terminalId);
+                }
+              };
+              void ctx
+                .runIngressWork(async () => {
+                  while (activeQueue.pending.length > 0) {
+                    if (
+                      ctx.stopping ||
+                      ws.readyState !== WebSocket.OPEN ||
+                      ctx.clients.get(ws) !== session ||
+                      liveExpiresAtMs() <= Date.now()
+                    ) {
+                      activeQueue.pending = "";
+                      break;
+                    }
+                    const batch = activeQueue.pending;
+                    activeQueue.pending = "";
+                    await ctx.options.callSupervisor("writeTerminal", {
+                      threadId: terminalId,
+                      data: batch,
+                    });
+                  }
+                }, ws)
+                .then(
+                  () => finishQueue(false),
+                  () => finishQueue(true),
+                );
+            }
+            return;
           }
           if (message.type === "terminal-watch-baseline-ack") {
             // Credit release for a v2 chunked baseline. Stale watchIds are

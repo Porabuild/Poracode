@@ -2528,6 +2528,7 @@
       "cross-host-read-result",
       "git-state-interests",
       "ping",
+      "terminal-input",
       "terminal-unwatch",
       "terminal-watch",
       "terminal-watch-baseline-ack",

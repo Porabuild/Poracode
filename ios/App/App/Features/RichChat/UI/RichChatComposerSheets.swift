@@ -26,6 +26,7 @@ extension RichChatComposerView {
         RichChatComposerControlsSheet(
           configuration: $configuration, agentStatus: agentStatus, presentationMode: .gui,
           sessionConfigOptions: sessionConfigOptions, hiddenModels: hiddenModels,
+          showAllPermissionModes: showAllPermissionModes,
           hasStartedSession: hasStartedSession, bindingsReadOnly: true, agentInstanceID: agentInstanceID
         )
         .poracodeFormSheetSizing()

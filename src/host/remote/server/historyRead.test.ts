@@ -315,13 +315,24 @@ describe.skipIf(!sqliteAvailable)("B4 bounded history server composition", () =>
 
   it("returns fresh history in the same read when its revision or selection changed", async () => {
     dbUpsertThread({ ...testThread(), presentationMode: "gui" }, 0);
-    await dbReplaceThreadRuntimeItems("thread-1", [item(1)]);
+    await dbReplaceThreadRuntimeItems(
+      "thread-1",
+      Array.from({ length: 25 }, (_, i) => item(i)),
+    );
     const read = (revision?: string, targetTimelineEntryCount = 20) =>
       buildBoundedThreadSnapshot(context(), "thread-1", negotiation(), {
         targetTimelineEntryCount,
         historyCache: { ...(revision ? { revision } : {}) },
       }).then((body) => boundedThreadSnapshotSchema.parse(JSON.parse(body)));
     const first = await read();
+    // The previous renderer cached 20 entries. A paired open requests ten
+    // and must receive the matching continuation in the same response.
+    expect(first.runtimeItems).toHaveLength(20);
+    const paired = await read(first.historyCache!.revision, 10);
+    expect(paired.historyCache?.unchanged).toBe(false);
+    expect(paired.runtimeItems).toEqual(first.runtimeItems.slice(-10));
+    expect(paired.runtimeNextCursor).toBe(15);
+    expect((await read(paired.historyCache!.revision, 10)).historyCache?.unchanged).toBe(true);
     const differentWindow = await read(first.historyCache!.revision, 40);
     expect(differentWindow.historyCache?.unchanged).toBe(false);
     await dbReplaceThreadRuntimeItems("thread-1", [item(2)]);

@@ -67,7 +67,7 @@ const MUSE_APPROVAL_POLICIES = [
   { id: "untrusted", label: "Untrusted" },
   { id: "on-request", label: "On Request" },
   { id: "never", label: "Never Ask" },
-  { id: "yolo", label: "Bypass Approvals" },
+  { id: "yolo", label: "Trusted" },
 ] as const;
 
 const contextCaps = buildContextSizeCapabilities(

@@ -194,18 +194,6 @@ msgstr "{0} — Термінал"
 msgid "{0} · Installed"
 msgstr "{0} · Встановлено"
 
-#: src/renderer/views/SettingsOverlay/parts/SingleAgentSettings/parts/useAgentEnvironmentControllers.ts
-msgid "{agentLabel} ({envName}) is already up to date."
-msgstr "{agentLabel} ({envName}) вже оновлено."
-
-#: src/renderer/views/SettingsOverlay/parts/SingleAgentSettings/parts/useAgentEnvironmentControllers.ts
-msgid "{agentLabel} ({envName}) updated to v{newVersion}."
-msgstr "{agentLabel} ({envName}) оновлено до v{newVersion}."
-
-#: src/renderer/views/SettingsOverlay/parts/SingleAgentSettings/parts/useAgentEnvironmentControllers.ts
-msgid "{agentLabel} ({envName}) updated."
-msgstr "{agentLabel} ({envName}) оновлено."
-
 #. placeholder {0}: ""
 #. placeholder {0}: source.title
 #. placeholder {0}: sourceThread.title
@@ -230,18 +218,12 @@ msgstr "{0} додавань і {1} вилучень"
 msgid "{0} at {time}"
 msgstr "{0} о {time}"
 
-#. placeholder {0}: agent.label
 #. placeholder {0}: agentStatus.label
 #. placeholder {0}: status.label
 #: src/renderer/components/thread/AgentDiscoveryScreen.tsx
 #: src/renderer/components/thread/ThreadAuthRequiredDock.tsx
-#: src/renderer/views/SettingsOverlay/parts/SingleAgentSettings/SingleAgentSettings.tsx
 msgid "{0} authenticated."
 msgstr "{0} автентифіковано."
-
-#: src/renderer/views/SettingsOverlay/parts/SingleAgentSettings/parts/useAgentEnvironmentControllers.ts
-msgid "{agentLabel} authenticated."
-msgstr "{agentLabel} автентифіковано."
 
 #. placeholder {0}: selectedAgent?.capabilities.models.find((candidate) => candidate.id === model)?.label ?? model
 #: src/renderer/components/thread/ThreadDraftView.tsx
@@ -255,20 +237,14 @@ msgstr "{0} не може очолювати команду. Спочатку в
 msgid "{0} copy"
 msgstr "Копія {0}"
 
-#: src/renderer/views/SettingsOverlay/parts/SingleAgentSettings/parts/useAgentEnvironmentControllers.ts
-msgid "{agentLabel} credentials removed."
-msgstr "Облікові дані {agentLabel} видалено."
-
-#: src/renderer/views/SettingsOverlay/parts/SingleAgentSettings/parts/useAgentEnvironmentControllers.ts
-msgid "{agentLabel} credentials saved."
-msgstr "Облікові дані {agentLabel} збережено."
-
 #. placeholder {0}: devices.length
 #: src/renderer/views/ProfileOverlay/parts/ProfileHeader.tsx
 msgid "{0} devices"
 msgstr "Пристроїв: {0}"
 
+#. placeholder {0}: String(olderFailedCount)
 #. placeholder {0}: summary.failed
+#: src/renderer/components/thread/ChatPane/parts/items/ActiveSubAgentTile.tsx
 #: src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/parts/PrChecksIndicator.tsx
 msgid "{0} failed"
 msgstr "{0} не пройдено"
@@ -298,10 +274,6 @@ msgstr "{0} у цьому проєкті"
 msgid "{0} is already in the list."
 msgstr "{0} уже є в списку."
 
-#: src/renderer/views/SettingsOverlay/parts/SingleAgentSettings/parts/useAgentEnvironmentControllers.ts
-msgid "{agentLabel} is already up to date."
-msgstr "{agentLabel} вже оновлено."
-
 #. placeholder {0}: entry.judgeLabel
 #: src/renderer/views/ExperimentView/parts/ExperimentJudgeRunDialog.tsx
 msgid "{0} is comparing the anonymized chat responses…"
@@ -330,10 +302,6 @@ msgstr "{0} недоступний, тому лідером залишиться
 #: src/renderer/components/thread/ThreadContextDock.tsx
 msgid "{0} limit"
 msgstr "Ліміт {0}"
-
-#: src/renderer/views/SettingsOverlay/parts/SingleAgentSettings/parts/useAgentEnvironmentControllers.ts
-msgid "{agentLabel} logged out."
-msgstr "{agentLabel} вийшов із системи."
 
 #. placeholder {0}: Math.ceil(item.downloadBytes / 1_000_000)
 #: src/renderer/views/SettingsOverlay/parts/HexSetupDialog.tsx
@@ -461,16 +429,10 @@ msgstr "{0} оновлено до v{1}."
 msgid "{0} updated to v{latestRegistryVersion}."
 msgstr "{0} оновлено до v{latestRegistryVersion}."
 
-#. placeholder {0}: agent.label
 #. placeholder {0}: agentStatus.label
 #: src/renderer/components/thread/ThreadRuntimeInstallDock.tsx
-#: src/renderer/views/SettingsOverlay/parts/SingleAgentSettings/SingleAgentSettings.tsx
 msgid "{0} updated to v{newVersion}."
 msgstr "{0} оновлено до v{newVersion}."
-
-#: src/renderer/views/SettingsOverlay/parts/SingleAgentSettings/parts/useAgentEnvironmentControllers.ts
-msgid "{agentLabel} updated to v{newVersion}."
-msgstr "{agentLabel} оновлено до v{newVersion}."
 
 #. placeholder {0}: agent.label
 #. placeholder {0}: agentStatus.label
@@ -478,13 +440,8 @@ msgstr "{agentLabel} оновлено до v{newVersion}."
 #: src/renderer/components/providers/settings/useProviderUpdates.ts
 #: src/renderer/components/providers/useCombinedProviderRuntimeUpdates.ts
 #: src/renderer/components/thread/ThreadRuntimeInstallDock.tsx
-#: src/renderer/views/SettingsOverlay/parts/SingleAgentSettings/SingleAgentSettings.tsx
 msgid "{0} updated."
 msgstr "{0} оновлено."
-
-#: src/renderer/views/SettingsOverlay/parts/SingleAgentSettings/parts/useAgentEnvironmentControllers.ts
-msgid "{agentLabel} updated."
-msgstr "{agentLabel} оновлено."
 
 #. placeholder {0}: summary.usedLabel
 #: src/renderer/components/thread/ThreadContextDock.tsx
@@ -561,9 +518,49 @@ msgstr "{agent} повідомив про успішну автентифіка�
 msgid "{agentCount, plural, one {up to # agent} other {up to # agents}}"
 msgstr "{agentCount, plural, one {до # агента} other {до # агентів}}"
 
-#: src/renderer/views/SettingsOverlay/parts/AcpRegistrySettings.tsx
+#: src/renderer/views/SettingsOverlay/parts/SingleAgentSettings/parts/useAgentEnvironmentControllers.ts
+msgid "{agentLabel} ({envName}) is already up to date."
+msgstr "{agentLabel} ({envName}) вже оновлено."
+
+#: src/renderer/views/SettingsOverlay/parts/SingleAgentSettings/parts/useAgentEnvironmentControllers.ts
+msgid "{agentLabel} ({envName}) updated to v{newVersion}."
+msgstr "{agentLabel} ({envName}) оновлено до v{newVersion}."
+
+#: src/renderer/views/SettingsOverlay/parts/SingleAgentSettings/parts/useAgentEnvironmentControllers.ts
+msgid "{agentLabel} ({envName}) updated."
+msgstr "{agentLabel} ({envName}) оновлено."
+
+#: src/renderer/views/SettingsOverlay/parts/SingleAgentSettings/parts/useAgentEnvironmentControllers.ts
+msgid "{agentLabel} authenticated."
+msgstr "{agentLabel} автентифіковано."
+
+#: src/renderer/views/SettingsOverlay/parts/SingleAgentSettings/parts/useAgentEnvironmentControllers.ts
+msgid "{agentLabel} credentials removed."
+msgstr "Облікові дані {agentLabel} видалено."
+
+#: src/renderer/views/SettingsOverlay/parts/SingleAgentSettings/parts/useAgentEnvironmentControllers.ts
+msgid "{agentLabel} credentials saved."
+msgstr "Облікові дані {agentLabel} збережено."
+
+#: src/renderer/views/SettingsOverlay/parts/AcpNativeProviderCard.tsx
 msgid "{agentLabel} install targets"
 msgstr "{agentLabel} цілей встановлення"
+
+#: src/renderer/views/SettingsOverlay/parts/SingleAgentSettings/parts/useAgentEnvironmentControllers.ts
+msgid "{agentLabel} is already up to date."
+msgstr "{agentLabel} вже оновлено."
+
+#: src/renderer/views/SettingsOverlay/parts/SingleAgentSettings/parts/useAgentEnvironmentControllers.ts
+msgid "{agentLabel} logged out."
+msgstr "{agentLabel} вийшов із системи."
+
+#: src/renderer/views/SettingsOverlay/parts/SingleAgentSettings/parts/useAgentEnvironmentControllers.ts
+msgid "{agentLabel} updated to v{newVersion}."
+msgstr "{agentLabel} оновлено до v{newVersion}."
+
+#: src/renderer/views/SettingsOverlay/parts/SingleAgentSettings/parts/useAgentEnvironmentControllers.ts
+msgid "{agentLabel} updated."
+msgstr "{agentLabel} оновлено."
 
 #: src/renderer/components/thread/ThreadHeaderStatus.tsx
 msgid "{agentLabel}: {statusLabel}. Hover for status details."
@@ -712,7 +709,7 @@ msgstr "Інтервал автооновлення {label} у хвилинах"
 msgid "{label} can't lead a crew. Pick another model first."
 msgstr "{label} не може очолювати команду. Спочатку виберіть іншу модель."
 
-#: src/renderer/views/SettingsOverlay/parts/RemoteAccessSettings.tsx
+#: src/renderer/views/SettingsOverlay/parts/RemoteAccessPairingCard.tsx
 msgid "{label} copied."
 msgstr "Скопійовано: {label}."
 
@@ -734,7 +731,7 @@ msgstr "{label}. Не вдалося виконати fetch з {0}; лічиль
 msgid "{maxLabel} context"
 msgstr "Контекст {maxLabel}"
 
-#: src/renderer/views/SettingsOverlay/parts/RemoteAccessSettings.tsx
+#: src/renderer/views/SettingsOverlay/parts/RemoteAccessPairingCard.tsx
 msgid "{meta} · expires {expiresAt}"
 msgstr "{meta} · термін дії до {expiresAt}"
 
@@ -1138,8 +1135,8 @@ msgstr "7 дн"
 msgid "A candidate is no longer on its experiment branch."
 msgstr "Один із кандидатів більше не перебуває в гілці експерименту."
 
-#: src/renderer/views/SettingsOverlay/parts/MemorySettings.tsx
-#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndex.ts
+#: src/renderer/views/SettingsOverlay/parts/MemorySettingsFields.tsx
+#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndexAgentEntries.ts
 msgid "A delete never waits on a model. Text is saved first, then read later."
 msgstr "Видалення не чекає на модель. Текст спочатку зберігається, потім читається."
 
@@ -1350,7 +1347,7 @@ msgid "Accounts belong to this plugin and service. Account labels are yours; the
 msgstr "Облікові записи належать цьому плагіну та сервісу. Назви задаєте ви; сервіс може не повідомляти підтверджену особу. Вхід до облікових записів провайдерів виконується окремо."
 
 #: src/renderer/components/thread/ThreadHeaderStatus.tsx
-#: src/renderer/views/SettingsOverlay/parts/AcpRegistrySettings.tsx
+#: src/renderer/views/SettingsOverlay/parts/AcpRegistryAgentCard.tsx
 msgid "ACP"
 msgstr "ACP"
 
@@ -1771,11 +1768,11 @@ msgstr "Оголосіть власний базовий URL, наприклад
 msgid "After authorizing, copy the full URL from the browser address bar and paste it here, even if the page fails to load."
 msgstr "Після авторизації скопіюйте повну URL-адресу з адресного рядка браузера та вставте її сюди, навіть якщо сторінка не завантажилася."
 
-#: src/renderer/views/SettingsOverlay/parts/MemorySettings.tsx
+#: src/renderer/views/SettingsOverlay/parts/MemorySettingsFields.tsx
 msgid "After the turn settles (2 min)"
 msgstr "Після завершення ходу (2 хв)"
 
-#: src/renderer/views/SettingsOverlay/parts/MemorySettings.tsx
+#: src/renderer/views/SettingsOverlay/parts/MemorySettingsFields.tsx
 msgid "After the turn settles (90 sec)"
 msgstr "Після завершення ходу (90 с)"
 
@@ -1864,7 +1861,6 @@ msgid "Agent usage"
 msgstr "Використання агентів"
 
 #: src/renderer/components/thread/ThreadAgentVisionDock.tsx
-#: src/renderer/components/thread/ThreadDocksPanel.tsx
 msgid "Agent vision"
 msgstr "Зір агента"
 
@@ -1881,7 +1877,6 @@ msgid "Agent's view"
 msgstr "Екран агента"
 
 #: src/renderer/components/thread/ThreadDockBubbles.tsx
-#: src/renderer/components/thread/ThreadDocksPanel.tsx
 #: src/renderer/views/SettingsOverlay/parts/MobileSettingsIndex.tsx
 #: src/renderer/views/SettingsOverlay/parts/settingsNavigation.tsx
 #: src/renderer/views/SettingsOverlay/parts/SettingsSidebar.tsx
@@ -2060,7 +2055,7 @@ msgid "Allow"
 msgstr "Дозволити"
 
 #: src/renderer/views/SettingsOverlay/parts/BrowserSettings.tsx
-#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndex.ts
+#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndexAgentEntries.ts
 msgid "Allow agents to read/write cookies and storage"
 msgstr "Дозволити агентам читати/записувати файли cookie та сховище"
 
@@ -2069,7 +2064,7 @@ msgid "Allow camera access for this site in your browser settings and try again,
 msgstr "Дозвольте доступ до камери для цього сайту в налаштуваннях браузера й повторіть спробу, або вставте посилання для сполучення замість цього."
 
 #: src/renderer/views/SettingsOverlay/parts/BrowserSettings.tsx
-#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndex.ts
+#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndexAgentEntries.ts
 msgid "Allow eval"
 msgstr "Дозволити eval"
 
@@ -2376,7 +2371,6 @@ msgstr "Артефакт (необов'язково)"
 
 #: src/renderer/components/thread/ThreadArtifactsBubble.tsx
 #: src/renderer/components/thread/ThreadArtifactsDock.tsx
-#: src/renderer/components/thread/ThreadDocksPanel.tsx
 msgid "Artifacts"
 msgstr "Артефакти"
 
@@ -2431,14 +2425,14 @@ msgstr "Запитання недоступні: жоден агент не мо
 msgid "Ask Question"
 msgstr "Поставити запитання"
 
-#: src/renderer/views/SettingsOverlay/parts/MemorySettings.tsx
-#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndex.ts
+#: src/renderer/views/SettingsOverlay/parts/MemorySettingsFields.tsx
+#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndexAgentEntries.ts
 msgid "Ask sessions not to write a separate provider memory on top of this one."
 msgstr "Просити сеанси не писати окрему пам'ять провайдера поверх цієї."
 
 #: src/renderer/components/providers/kimi/index.tsx
-msgid "Ask When Needed"
-msgstr "Запитувати за потреби"
+#~ msgid "Ask When Needed"
+#~ msgstr "Запитувати за потреби"
 
 #: src/renderer/components/thread/ChatPane/ConversationSearchFocusView.tsx
 msgid "Assistant"
@@ -2552,13 +2546,14 @@ msgid "Authorization: Bearer token"
 msgstr "Authorization: Bearer token"
 
 #: src/renderer/components/common/effortLabel.ts
+#: src/renderer/components/providers/permissionModeControls.ts
 #: src/renderer/views/SettingsOverlay/parts/AISettings.tsx
 msgid "Auto"
 msgstr "Авто"
 
 #: src/renderer/components/providers/composerControlBuilders.tsx
-msgid "Auto Approve"
-msgstr "Автосхвалення"
+#~ msgid "Auto Approve"
+#~ msgstr "Автосхвалення"
 
 #: src/renderer/components/git/PrAutomationSlider.tsx
 msgid "Auto Fix"
@@ -2577,8 +2572,8 @@ msgid "Auto Merge"
 msgstr "Автозлиття"
 
 #: src/renderer/components/providers/deepseek/index.tsx
-msgid "Auto Review"
-msgstr "Автоматична перевірка"
+#~ msgid "Auto Review"
+#~ msgstr "Автоматична перевірка"
 
 #: src/renderer/views/SettingsOverlay/parts/settingsSearchIndex.ts
 #: src/renderer/views/SettingsOverlay/parts/ThreadSettings.tsx
@@ -2598,7 +2593,6 @@ msgid "Auto-refresh interval in minutes, 0 to turn off"
 msgstr "Інтервал автооновлення у хвилинах, 0 — вимкнути"
 
 #: src/renderer/components/providers/codex/index.tsx
-#: src/renderer/components/providers/cursor/sdkRenderer.tsx
 msgid "Auto-review"
 msgstr "Автоперевірка"
 
@@ -2660,7 +2654,7 @@ msgstr "Доступність"
 msgid "Availability depends on your Devin organization."
 msgstr "Доступність залежить від організації Devin."
 
-#: src/renderer/views/SettingsOverlay/parts/AcpRegistrySettings.tsx
+#: src/renderer/views/SettingsOverlay/parts/AcpNativeProviderCard.tsx
 msgid "available"
 msgstr "доступно"
 
@@ -2763,7 +2757,6 @@ msgstr "Не вдалося прочитати вивід фонового за�
 #: src/renderer/components/mobileComposer/ComposerInfoChips.tsx
 #: src/renderer/components/thread/ThreadBackgroundTasksDock.tsx
 #: src/renderer/components/thread/ThreadDockBubbles.tsx
-#: src/renderer/components/thread/ThreadDocksPanel.tsx
 msgid "Background tasks"
 msgstr "Фонові завдання"
 
@@ -2828,7 +2821,7 @@ msgid "Billed spend"
 msgstr "Виставлені витрати"
 
 #: src/renderer/views/PullRequestsOverlay/changes/FileKindIcon.tsx
-#: src/renderer/views/SettingsOverlay/parts/AcpRegistrySettings.tsx
+#: src/renderer/views/SettingsOverlay/parts/AcpRegistryAgentCard.tsx
 msgid "Binary"
 msgstr "Двійковий"
 
@@ -3150,8 +3143,8 @@ msgid "Bypass branch protection rules (admin merge)"
 msgstr "Обійти правила захисту гілки (злиття адміністратором)"
 
 #: src/renderer/components/providers/deepseek/index.tsx
-msgid "Bypass Permissions"
-msgstr "Обхід дозволів"
+#~ msgid "Bypass Permissions"
+#~ msgstr "Обхід дозволів"
 
 #: src/renderer/views/ProfileOverlay/parts/CostHistory.tsx
 msgid "cache"
@@ -3263,7 +3256,7 @@ msgstr "Цей вибір моделі не можна використовув�
 #: src/renderer/views/SettingsOverlay/parts/CustomThemeEditor.tsx
 #: src/renderer/views/SettingsOverlay/parts/EnvironmentSettingsSection.tsx
 #: src/renderer/views/SettingsOverlay/parts/HexSetupDialog.tsx
-#: src/renderer/views/SettingsOverlay/parts/MemoryCatalogDialog.tsx
+#: src/renderer/views/SettingsOverlay/parts/MemoryCatalogRow.tsx
 #: src/renderer/views/SettingsOverlay/parts/MemoryEditorDialog.tsx
 #: src/renderer/views/SettingsOverlay/parts/MobileRemoteServersSettings.tsx
 #: src/renderer/views/SettingsOverlay/parts/OllamaModelDownloadPanel.tsx
@@ -3367,13 +3360,13 @@ msgstr "Елементи керування захопленням та вигл
 msgid "Capture audio from this device."
 msgstr "Запис аудіо з цього пристрою."
 
-#: src/renderer/views/SettingsOverlay/parts/MemorySettings.tsx
-#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndex.ts
+#: src/renderer/views/SettingsOverlay/parts/MemorySettingsFields.tsx
+#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndexAgentEntries.ts
 msgid "Capture model"
 msgstr "Модель запису"
 
-#: src/renderer/views/SettingsOverlay/parts/MemorySettings.tsx
-#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndex.ts
+#: src/renderer/views/SettingsOverlay/parts/MemorySettingsFields.tsx
+#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndexAgentEntries.ts
 msgid "Capture new notes after turns finish."
 msgstr "Запам'ятовувати нові нотатки після ходу."
 
@@ -3861,11 +3854,11 @@ msgid "Choose whether chat messages sent while an agent is working steer the cur
 msgstr "Виберіть, чи повідомлення чату, надіслані під час роботи агента, спрямовують поточну відповідь чи додаються в чергу для наступної відповіді. {followUpShortcut} виконує протилежну дію."
 
 #: src/renderer/views/SettingsOverlay/parts/BrowserSettings.tsx
-#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndex.ts
+#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndexAgentEntries.ts
 msgid "Choose whether links from Poracode and browser popups stay in Poracode or open externally."
 msgstr "Виберіть, чи посилання з Poracode і спливні вікна браузера залишаються в Poracode, чи відкриваються зовні."
 
-#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndex.ts
+#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndexAgentEntries.ts
 #: src/renderer/views/SettingsOverlay/parts/UsageDisplaySettings.tsx
 msgid "Choose which providers show usage rings in the sidebar."
 msgstr "Виберіть, які постачальники показують кільця використання на бічній панелі."
@@ -4605,7 +4598,7 @@ msgstr "Повідомлення коміту (Ctrl+Enter)"
 
 #: src/renderer/views/SettingsOverlay/parts/AISettings.tsx
 #: src/renderer/views/SettingsOverlay/parts/RemoteHostSettingsSection.tsx
-#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndex.ts
+#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndexAgentEntries.ts
 msgid "Commit Message Generation"
 msgstr "Генерація повідомлення коміту"
 
@@ -4816,7 +4809,7 @@ msgstr "Підтвердити злиття"
 
 #: src/renderer/views/SettingsOverlay/parts/AISettings.tsx
 #: src/renderer/views/SettingsOverlay/parts/RemoteHostSettingsSection.tsx
-#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndex.ts
+#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndexAgentEntries.ts
 msgid "Conflict Resolver"
 msgstr "Вирішення конфліктів"
 
@@ -4882,7 +4875,7 @@ msgstr "Підключіться до хоста, щоб налаштувати 
 #: src/renderer/components/plugins/PluginDetail.tsx
 #: src/renderer/components/plugins/PluginServiceAccounts.tsx
 #: src/renderer/views/SettingsOverlay/parts/EnvironmentSettingsSection.tsx
-#: src/renderer/views/SettingsOverlay/parts/RemoteAccessSettings.tsx
+#: src/renderer/views/SettingsOverlay/parts/RemoteAccessPairingCard.tsx
 msgid "Connected"
 msgstr "Підключено"
 
@@ -5029,7 +5022,6 @@ msgid "Context usage"
 msgstr "Використання контексту"
 
 #: src/renderer/components/thread/ThreadContextWindowDock.tsx
-#: src/renderer/components/thread/ThreadDocksPanel.tsx
 msgid "Context window"
 msgstr "Контекстне вікно"
 
@@ -5145,7 +5137,7 @@ msgstr "Скопійовано до буфера обміну"
 #: src/renderer/components/common/EditContextMenuHost.tsx
 #: src/renderer/components/terminal/XTermSurface.tsx
 #: src/renderer/components/thread/CopyValueButton.tsx
-#: src/renderer/views/SettingsOverlay/parts/RemoteAccessSettings.tsx
+#: src/renderer/views/SettingsOverlay/parts/RemoteAccessPairingCard.tsx
 msgid "Copy"
 msgstr "Копіювати"
 
@@ -5175,7 +5167,7 @@ msgstr "Копіювати код"
 msgid "Copy Current URL"
 msgstr "Копіювати поточний URL"
 
-#: src/renderer/views/SettingsOverlay/parts/RemoteAccessSettings.tsx
+#: src/renderer/views/SettingsOverlay/parts/RemoteAccessPairingCard.tsx
 msgid "Copy desktop endpoint"
 msgstr "Скопіювати кінцеву точку робочого стола"
 
@@ -5220,11 +5212,11 @@ msgstr "Копіювати повідомлення"
 msgid "Copy number"
 msgstr "Копіювати номер"
 
-#: src/renderer/views/SettingsOverlay/parts/RemoteAccessSettings.tsx
+#: src/renderer/views/SettingsOverlay/parts/RemoteAccessPairingCard.tsx
 msgid "Copy pairing link"
 msgstr "Скопіювати посилання для спарення"
 
-#: src/renderer/views/SettingsOverlay/parts/RemoteAccessSettings.tsx
+#: src/renderer/views/SettingsOverlay/parts/RemoteAccessPairingCard.tsx
 msgid "Copy pairing token"
 msgstr "Скопіювати токен підключення"
 
@@ -5781,7 +5773,7 @@ msgstr "Crew: {subagent}"
 #: src/renderer/views/SettingsOverlay/parts/McpServersSettings.tsx
 #: src/renderer/views/SettingsOverlay/parts/MobileSettingsIndex.tsx
 #: src/renderer/views/SettingsOverlay/parts/settingsNavigation.tsx
-#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndex.ts
+#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndexAgentEntries.ts
 msgid "Crews"
 msgstr "Команди"
 
@@ -5912,7 +5904,7 @@ msgstr "Поточна серія"
 #: src/renderer/commands/shortcutCatalog.ts
 #: src/renderer/components/providers/codex/index.tsx
 #: src/renderer/views/SchedulesView/ScheduleEditor.tsx
-#: src/renderer/views/SettingsOverlay/parts/AcpRegistrySettings.tsx
+#: src/renderer/views/SettingsOverlay/parts/AcpRegistryAgentCard.tsx
 #: src/renderer/views/SettingsOverlay/parts/AISettings.tsx
 #: src/renderer/views/SettingsOverlay/parts/settingsOptions.ts
 msgid "Custom"
@@ -5938,12 +5930,12 @@ msgstr "Власне контекстне вікно"
 msgid "Custom endpoint"
 msgstr "Власна кінцева точка"
 
-#: src/renderer/views/SettingsOverlay/parts/MemorySettings.tsx
+#: src/renderer/views/SettingsOverlay/parts/MemorySettingsFields.tsx
 msgid "Custom idle delay"
 msgstr "Власна пауза"
 
-#: src/renderer/views/SettingsOverlay/parts/MemorySettings.tsx
-#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndex.ts
+#: src/renderer/views/SettingsOverlay/parts/MemorySettingsFields.tsx
+#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndexAgentEntries.ts
 msgid "Custom idle minutes"
 msgstr "Власні хвилини простою"
 
@@ -6082,13 +6074,13 @@ msgstr "Оплата DeepSeek Web API"
 #: src/renderer/components/providers/settings/CodexAdvancedSettings.tsx
 #: src/renderer/views/ProjectSettingsOverlay/parts/ProjectIconPicker.tsx
 #: src/renderer/views/ProjectSettingsOverlay/parts/ProjectIconSources.tsx
-#: src/renderer/views/SettingsOverlay/parts/MemorySettings.tsx
+#: src/renderer/views/SettingsOverlay/parts/MemorySettingsFields.tsx
 #: src/renderer/views/SettingsOverlay/parts/TerminalFontPicker.tsx
 #: src/renderer/views/SettingsOverlay/parts/TerminalFontSetting.tsx
 msgid "Default"
 msgstr "За замовчуванням"
 
-#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndex.ts
+#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndexAgentEntries.ts
 #: src/renderer/views/SettingsOverlay/parts/UsageSettings.tsx
 msgid "Default auto-refresh (minutes)"
 msgstr "Автооновлення за замовчуванням (хвилин)"
@@ -6155,12 +6147,12 @@ msgstr "Делегуйте роботу іншим ШІ-агентам."
 #: src/renderer/views/MainView/parts/Sidebar/parts/SidebarThreadRow.tsx
 #: src/renderer/views/PullRequestsOverlay/changes/inlineComments.tsx
 #: src/renderer/views/SchedulesView/SchedulesView.tsx
-#: src/renderer/views/SettingsOverlay/parts/AcpRegistrySettings.tsx
+#: src/renderer/views/SettingsOverlay/parts/AcpRegistryAgentCard.tsx
 #: src/renderer/views/SettingsOverlay/parts/ArchivedThreadsSettings.tsx
 #: src/renderer/views/SettingsOverlay/parts/CrewsSettings.tsx
 #: src/renderer/views/SettingsOverlay/parts/CustomThemes.tsx
 #: src/renderer/views/SettingsOverlay/parts/EnvironmentSettingsSection.tsx
-#: src/renderer/views/SettingsOverlay/parts/MemoryCatalogDialog.tsx
+#: src/renderer/views/SettingsOverlay/parts/MemoryCatalogRow.tsx
 #: src/renderer/views/SettingsOverlay/parts/settingsOptions.ts
 #: src/renderer/views/SettingsOverlay/parts/WorkspacesSettings.tsx
 msgid "Delete"
@@ -6230,7 +6222,7 @@ msgstr "Видалити середовище"
 msgid "Delete file"
 msgstr "Видалити файл"
 
-#: src/renderer/views/SettingsOverlay/parts/MemoryCatalogDialog.tsx
+#: src/renderer/views/SettingsOverlay/parts/MemoryCatalogRow.tsx
 msgid "Delete memory?"
 msgstr "Видалити спогад?"
 
@@ -6321,7 +6313,7 @@ msgstr "Видалено"
 msgid "Deleted schedule"
 msgstr "Видалений розклад"
 
-#: src/renderer/views/SettingsOverlay/parts/AcpRegistrySettings.tsx
+#: src/renderer/views/SettingsOverlay/parts/AcpRegistryAgentCard.tsx
 msgid "Deleting"
 msgstr "Видалення"
 
@@ -6371,7 +6363,7 @@ msgstr "Дизайнер"
 msgid "Designs and builds UI from the design system and platform guidelines, verifies it in the running app with screenshots, and reports the changes with evidence."
 msgstr "Проєктує та збирає інтерфейс за дизайн-системою і правилами платформи, перевіряє його скриншотами в запущеному застосунку та повідомляє про зміни з доказами."
 
-#: src/renderer/views/SettingsOverlay/parts/RemoteAccessSettings.tsx
+#: src/renderer/views/SettingsOverlay/parts/RemoteAccessPairingCard.tsx
 msgid "Desktop endpoint"
 msgstr "Кінцева точка робочого стола"
 
@@ -6423,7 +6415,8 @@ msgid "Detect agents on this machine"
 msgstr "Знайти агентів на цьому комп’ютері"
 
 #: src/renderer/views/MainView/parts/RightPanel/parts/PortsPanel/PortsPanel.tsx
-#: src/renderer/views/SettingsOverlay/parts/AcpRegistrySettings.tsx
+#: src/renderer/views/SettingsOverlay/parts/AcpNativeProviderCard.tsx
+#: src/renderer/views/SettingsOverlay/parts/AcpRegistryAgentCard.tsx
 msgid "Detected"
 msgstr "Виявлено"
 
@@ -6629,7 +6622,7 @@ msgid "Disable Chrome MCP"
 msgstr "Вимкнути Chrome MCP"
 
 #: src/renderer/views/SettingsOverlay/parts/DevSettings.tsx
-#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndex.ts
+#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndexAgentEntries.ts
 msgid "Disable CLI hook plugin (L1)"
 msgstr "Вимкнути плагін хука CLI (L1)"
 
@@ -6734,7 +6727,7 @@ msgstr "Від'єднати оплачувані витрати"
 
 #: src/renderer/components/plugins/PluginServiceAccounts.tsx
 #: src/renderer/views/SettingsOverlay/parts/EnvironmentSettingsSection.tsx
-#: src/renderer/views/SettingsOverlay/parts/RemoteAccessSettings.tsx
+#: src/renderer/views/SettingsOverlay/parts/RemoteAccessPairingCard.tsx
 msgid "Disconnected"
 msgstr "Відключено"
 
@@ -6816,7 +6809,7 @@ msgstr "Закріпити праворуч"
 msgid "Docks"
 msgstr "Доки"
 
-#: src/renderer/views/SettingsOverlay/parts/AcpRegistrySettings.tsx
+#: src/renderer/views/SettingsOverlay/parts/AcpNativeProviderCard.tsx
 msgid "Docs"
 msgstr "Документація"
 
@@ -6874,8 +6867,8 @@ msgstr "Завершено ({doneCount})"
 msgid "Done ({remainingSeconds}s)"
 msgstr "Завершено ({remainingSeconds}с)"
 
-#: src/renderer/views/SettingsOverlay/parts/MemorySettings.tsx
-#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndex.ts
+#: src/renderer/views/SettingsOverlay/parts/MemorySettingsFields.tsx
+#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndexAgentEntries.ts
 msgid "Done, archive, unload, and delete still capture immediately when allowed."
 msgstr "Завершення, архів, вивантаження й видалення й далі запам'ятовують одразу, якщо це дозволено."
 
@@ -6985,7 +6978,7 @@ msgid "Drag"
 msgstr "Перетягування"
 
 #: src/renderer/views/SettingsOverlay/parts/ModelOrderSection.tsx
-#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndex.ts
+#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndexAgentEntries.ts
 msgid "Drag to reorder how providers appear in the model picker."
 msgstr "Перетягніть, щоб змінити порядок відображення провайдерів у виборі моделі."
 
@@ -7015,8 +7008,8 @@ msgstr "Упорядкування завершено: {report}"
 msgid "Dream finished."
 msgstr "Упорядкування завершено."
 
-#: src/renderer/views/SettingsOverlay/parts/MemorySettings.tsx
-#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndex.ts
+#: src/renderer/views/SettingsOverlay/parts/MemorySettingsFields.tsx
+#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndexAgentEntries.ts
 msgid "Dream model"
 msgstr "Модель упорядкування"
 
@@ -7024,8 +7017,8 @@ msgstr "Модель упорядкування"
 msgid "Dream now"
 msgstr "Упорядкувати зараз"
 
-#: src/renderer/views/SettingsOverlay/parts/MemorySettings.tsx
-#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndex.ts
+#: src/renderer/views/SettingsOverlay/parts/MemorySettingsFields.tsx
+#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndexAgentEntries.ts
 msgid "Dream schedule"
 msgstr "Розклад упорядкування"
 
@@ -7051,7 +7044,7 @@ msgid "Drop here to attach"
 msgstr "Перетягніть сюди, щоб прикріпити"
 
 #: src/renderer/views/SettingsOverlay/parts/DevSettings.tsx
-#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndex.ts
+#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndexAgentEntries.ts
 msgid "Drops incoming hook envelopes on the supervisor so agents fall back to L2 (OSC 9;4 progress) without touching install or iTerm2 notifications. Takes effect on the next hook event — no restart needed."
 msgstr "Відкидає вхідні конверти хуків на супервайзері, щоб агенти переходили на L2 (прогрес OSC 9;4) без впливу на встановлення чи сповіщення iTerm2. Набуває чинності під час наступної події хука — перезапуск не потрібен."
 
@@ -7106,7 +7099,7 @@ msgstr "Рання пташка: {percent}% недавніх запитів бу
 #: src/renderer/views/PullRequestsOverlay/parts/PrCommentBody.tsx
 #: src/renderer/views/PullRequestsOverlay/summary/DescriptionCard.tsx
 #: src/renderer/views/SettingsOverlay/parts/EnvironmentSettingsSection.tsx
-#: src/renderer/views/SettingsOverlay/parts/MemoryCatalogDialog.tsx
+#: src/renderer/views/SettingsOverlay/parts/MemoryCatalogRow.tsx
 #: src/renderer/views/SettingsOverlay/parts/ProfileSettings.tsx
 msgid "Edit"
 msgstr "Редагувати"
@@ -7201,7 +7194,7 @@ msgstr "Редагувати тему"
 msgid "Edit title"
 msgstr "Змінити заголовок"
 
-#: src/renderer/views/SettingsOverlay/parts/MemoryCatalogDialog.tsx
+#: src/renderer/views/SettingsOverlay/parts/MemoryCatalogRow.tsx
 msgid "Edited by you"
 msgstr "Змінено вами"
 
@@ -7606,7 +7599,7 @@ msgstr "Кожні {every} год."
 msgid "Every {every} minutes"
 msgstr "Кожні {every} хв."
 
-#: src/renderer/views/SettingsOverlay/parts/MemorySettings.tsx
+#: src/renderer/views/SettingsOverlay/parts/MemorySettingsFields.tsx
 msgid "Every 3 days"
 msgstr "Кожні 3 дні"
 
@@ -7641,7 +7634,7 @@ msgid "Exclude from sync"
 msgstr "Виключити із синхронізації"
 
 #: src/renderer/views/SettingsOverlay/parts/SearchExcludeBody.tsx
-#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndex.ts
+#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndexAgentEntries.ts
 msgid "Exclude patterns"
 msgstr "Шаблони виключення"
 
@@ -7741,7 +7734,7 @@ msgstr "Розгорнути медіа"
 msgid "Expand thread info"
 msgstr "Розгорнути відомості про тред"
 
-#: src/renderer/views/SettingsOverlay/parts/RemoteAccessSettings.tsx
+#: src/renderer/views/SettingsOverlay/parts/RemoteAccessPairingCard.tsx
 msgid "Expand to review or revoke access."
 msgstr "Розгорніть, щоб переглянути або відкликати доступ."
 
@@ -8050,7 +8043,7 @@ msgstr "Обране"
 msgid "Favorites"
 msgstr "Вибране"
 
-#: src/renderer/views/SettingsOverlay/parts/MemoryCatalogDialog.tsx
+#: src/renderer/views/SettingsOverlay/parts/MemoryCatalogRow.tsx
 msgid "Feedback"
 msgstr "Зворотний зв'язок"
 
@@ -8138,7 +8131,6 @@ msgstr "Файл використовує непідтримуване коду�
 #: src/renderer/components/layout/PanelDock/panelTabMeta.ts
 #: src/renderer/components/thread/ThreadArtifactsBubble.tsx
 #: src/renderer/components/thread/ThreadArtifactsDock.tsx
-#: src/renderer/components/thread/ThreadDocksPanel.tsx
 #: src/renderer/components/thread/ThreadToolFilesPreview.tsx
 #: src/renderer/components/thread/ThreadToolRail.tsx
 #: src/renderer/views/MainView/parts/MobileWorkspacePage.tsx
@@ -8168,7 +8160,7 @@ msgid "Files for {projectName}"
 msgstr "Файли для {projectName}"
 
 #: src/renderer/views/SettingsOverlay/parts/SearchExcludeBody.tsx
-#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndex.ts
+#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndexAgentEntries.ts
 msgid "Files matching these globs are hidden from the @file mention search."
 msgstr "Файли, що відповідають цим glob-шаблонам, приховані з пошуку згадок @file."
 
@@ -8609,8 +8601,8 @@ msgstr "Заморожене джерело worktree не є локальною 
 
 #: src/renderer/components/providers/codex/index.tsx
 #: src/renderer/components/providers/composerControlBuilders.tsx
-msgid "Full access"
-msgstr "Повний доступ"
+#~ msgid "Full access"
+#~ msgstr "Повний доступ"
 
 #: src/renderer/components/mcp/McpServerEditor.tsx
 msgid "Full configuration"
@@ -8703,13 +8695,13 @@ msgstr "Згенероване зображення"
 
 #: src/renderer/views/SettingsOverlay/parts/AISettings.tsx
 #: src/renderer/views/SettingsOverlay/parts/RemoteHostSettingsSection.tsx
-#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndex.ts
+#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndexAgentEntries.ts
 msgid "Generates commit messages from staged changes."
 msgstr "Генерує повідомлення комітів із підготовлених змін."
 
 #: src/renderer/views/SettingsOverlay/parts/AISettings.tsx
 #: src/renderer/views/SettingsOverlay/parts/RemoteHostSettingsSection.tsx
-#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndex.ts
+#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndexAgentEntries.ts
 msgid "Generates short titles for new threads."
 msgstr "Генерує короткі заголовки для нових тредів."
 
@@ -8831,6 +8823,7 @@ msgstr "глобально"
 #: src/renderer/components/skills/SkillImportModal.tsx
 #: src/renderer/components/thread/ThreadCommandPanel.tsx
 #: src/renderer/views/SettingsOverlay/parts/MemoryCatalogDialog.tsx
+#: src/renderer/views/SettingsOverlay/parts/MemoryCatalogRow.tsx
 #: src/renderer/views/SettingsOverlay/parts/MemoryEditorDialog.tsx
 msgid "Global"
 msgstr "Глобальні"
@@ -8871,7 +8864,6 @@ msgstr "Вперед в історії навігації"
 
 #: src/renderer/components/mobileComposer/ComposerInfoChips.tsx
 #: src/renderer/components/thread/ThreadDockBubbles.tsx
-#: src/renderer/components/thread/ThreadDocksPanel.tsx
 #: src/renderer/components/thread/ThreadGoalDock.tsx
 msgid "Goal"
 msgstr "Мета"
@@ -9128,6 +9120,10 @@ msgid "Hex color"
 msgstr "HEX-колір"
 
 #: src/renderer/speech/hexVoice.ts
+msgid "Hex could not process this request. Check the Hex model in Poracode's Audio settings on the host."
+msgstr "Hex не вдалося обробити цей запит. Перевірте модель Hex у налаштуваннях аудіо Poracode на хості."
+
+#: src/renderer/speech/hexVoice.ts
 msgid "Hex could not process this request. Check the model and language in Audio settings."
 msgstr "Hex не вдалося обробити цей запит. Перевірте модель і мову в налаштуваннях аудіо."
 
@@ -9138,6 +9134,10 @@ msgstr "Hex обробляє інший голосовий запит. Спро�
 #: src/renderer/speech/hexVoice.ts
 msgid "Hex is unavailable on this host. Install a compatible Hex executable and restart Poracode, or choose the built-in backend."
 msgstr "Hex недоступний на цьому хості. Установіть сумісний виконуваний файл Hex і перезапустіть Poracode або виберіть вбудовану транскрипцію."
+
+#: src/renderer/speech/hexVoice.ts
+msgid "Hex is unavailable on this host. Install a compatible Hex executable and restart Poracode."
+msgstr "Hex недоступний на цьому хості. Установіть сумісний виконуваний файл Hex і перезапустіть Poracode."
 
 #: src/renderer/views/SettingsOverlay/parts/HexSetupDialog.tsx
 #: src/renderer/views/SettingsOverlay/parts/HexVoiceSettings.tsx
@@ -9433,7 +9433,8 @@ msgid "ID the server exposes after loading"
 msgstr "Ідентифікатор, який сервер надає після завантаження"
 
 #. placeholder {0}: agent.id
-#: src/renderer/views/SettingsOverlay/parts/AcpRegistrySettings.tsx
+#: src/renderer/views/SettingsOverlay/parts/AcpNativeProviderCard.tsx
+#: src/renderer/views/SettingsOverlay/parts/AcpRegistryAgentCard.tsx
 msgid "ID: {0}"
 msgstr "ID: {0}"
 
@@ -9657,8 +9658,8 @@ msgstr "Неактивно"
 msgid "Include in sync"
 msgstr "Додати до синхронізації"
 
-#: src/renderer/views/SettingsOverlay/parts/MemorySettings.tsx
-#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndex.ts
+#: src/renderer/views/SettingsOverlay/parts/MemorySettingsFields.tsx
+#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndexAgentEntries.ts
 msgid "Include memory when a thread starts."
 msgstr "Додавати пам'ять на старті треду."
 
@@ -9810,7 +9811,8 @@ msgstr "встановлення"
 #: src/renderer/components/providers/opencode/OpenCodePluginManager.tsx
 #: src/renderer/components/skills/SkillMarketplaceModal.tsx
 #: src/renderer/components/thread/DraftHookInstallProposal.tsx
-#: src/renderer/views/SettingsOverlay/parts/AcpRegistrySettings.tsx
+#: src/renderer/views/SettingsOverlay/parts/AcpNativeProviderCard.tsx
+#: src/renderer/views/SettingsOverlay/parts/AcpRegistryAgentCard.tsx
 #: src/renderer/views/SettingsOverlay/parts/CursorSdkRuntimeSetup.tsx
 #: src/renderer/views/SettingsOverlay/parts/GeneralSettings.tsx
 #: src/renderer/views/SettingsOverlay/parts/HexSetupDialog.tsx
@@ -9834,7 +9836,7 @@ msgstr "Встановити {0}, щоб створити тред."
 msgid "Install {0}."
 msgstr "Встановити {0}."
 
-#: src/renderer/views/SettingsOverlay/parts/SingleAgentSettings/SingleAgentSettings.tsx
+#: src/renderer/views/SettingsOverlay/parts/SingleAgentSettings/parts/AgentEnvironmentSection.tsx
 msgid "Install {badge}"
 msgstr "Встановити {badge}"
 
@@ -9867,7 +9869,7 @@ msgstr "Установити Antigravity у {environment}"
 msgid "Install app"
 msgstr "Встановити застосунок"
 
-#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndex.ts
+#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndexAgentEntries.ts
 msgid "Install bundles of skills and MCP servers built for the Agent Plugins specification."
 msgstr "Встановлюйте набори навичок і MCP-серверів, створені за специфікацією Agent Plugins."
 
@@ -10002,7 +10004,8 @@ msgstr "Вибір установлених шрифтів недоступни�
 msgid "Installed, turned off"
 msgstr "Встановлено, вимкнено"
 
-#: src/renderer/views/SettingsOverlay/parts/AcpRegistrySettings.tsx
+#: src/renderer/views/SettingsOverlay/parts/AcpNativeProviderCard.tsx
+#: src/renderer/views/SettingsOverlay/parts/AcpRegistryAgentCard.tsx
 #: src/renderer/views/SettingsOverlay/parts/SingleAgentSettings/parts/AgentEnvironmentRow.tsx
 msgid "Installing"
 msgstr "Встановлення"
@@ -10164,7 +10167,7 @@ msgid "Keep me on track"
 msgstr "Допомагай мені тримати курс"
 
 #: src/renderer/views/SettingsOverlay/parts/ModelOrderSection.tsx
-#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndex.ts
+#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndexAgentEntries.ts
 msgid "Keep one provider order everywhere. Turn off to arrange per machine."
 msgstr "Використовувати один порядок провайдерів скрізь. Вимкніть, щоб налаштовувати його для кожного комп’ютера."
 
@@ -10223,7 +10226,7 @@ msgstr "Мітки"
 msgid "Labels cannot be saved while the review is busy. Close this panel again to retry."
 msgstr "Мітки не можна зберегти, поки рев'ю зайняте. Закрийте цю панель ще раз, щоб повторити спробу."
 
-#: src/renderer/views/SettingsOverlay/parts/RemoteAccessSettings.tsx
+#: src/renderer/views/SettingsOverlay/parts/RemoteAccessPairingCard.tsx
 msgid "LAN"
 msgstr "LAN"
 
@@ -10292,11 +10295,11 @@ msgid "Last 7 days"
 msgstr "Останні 7 днів"
 
 #. placeholder {0}: formatSessionTime(session.lastConnectedAt)
-#: src/renderer/views/SettingsOverlay/parts/RemoteAccessSettings.tsx
+#: src/renderer/views/SettingsOverlay/parts/RemoteAccessPairingCard.tsx
 msgid "Last connected: {0}"
 msgstr "Останнє підключення: {0}"
 
-#: src/renderer/views/SettingsOverlay/parts/RemoteAccessSettings.tsx
+#: src/renderer/views/SettingsOverlay/parts/RemoteAccessPairingCard.tsx
 msgid "Last connected: unknown"
 msgstr "Останнє підключення: невідомо"
 
@@ -10364,8 +10367,8 @@ msgid "Lead + Sidekick"
 msgstr "Основна модель + Допоміжна модель"
 
 #: src/renderer/components/composer/MemoryAddMenu.tsx
-#: src/renderer/views/SettingsOverlay/parts/MemorySettings.tsx
-#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndex.ts
+#: src/renderer/views/SettingsOverlay/parts/MemorySettingsFields.tsx
+#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndexAgentEntries.ts
 msgid "Learn from chats"
 msgstr "Вчитися з чатів"
 
@@ -10761,7 +10764,7 @@ msgstr "Завантаження…"
 #: src/renderer/components/common/RemoteServerPicker.tsx
 #: src/renderer/utils/machineLabels.ts
 #: src/renderer/views/ProfileOverlay/parts/ProfileHeader.tsx
-#: src/renderer/views/SettingsOverlay/parts/RemoteAccessSettings.tsx
+#: src/renderer/views/SettingsOverlay/parts/RemoteAccessPairingCard.tsx
 #: src/renderer/views/SettingsOverlay/parts/UsageSettings.tsx
 msgid "Local"
 msgstr "Локальний"
@@ -10803,8 +10806,8 @@ msgid "Location and maps"
 msgstr "Геолокація та карти"
 
 #: src/renderer/views/ProjectSettingsOverlay/parts/ProjectIconPicker.tsx
-msgid "Location glyph"
-msgstr "Символ розташування"
+#~ msgid "Location glyph"
+#~ msgstr "Символ розташування"
 
 #: src/renderer/components/layout/UnifiedRightPanel.tsx
 msgid "Lock panel to the open thread"
@@ -10847,14 +10850,16 @@ msgid "Logging out"
 msgstr "Вихід із системи"
 
 #: src/renderer/views/LoginTerminalOverlay/LoginTerminalOverlay.tsx
-#: src/renderer/views/SettingsOverlay/parts/SingleAgentSettings/SingleAgentSettings.tsx
+#: src/renderer/views/SettingsOverlay/parts/SingleAgentSettings/parts/useAgentEnvironmentControllers.ts
 msgid "login"
 msgstr "вхід"
 
 #: src/renderer/components/providers/devin/profileSettings.tsx
 #: src/renderer/components/thread/ThreadAuthRequiredDock.tsx
-#: src/renderer/views/SettingsOverlay/parts/AcpRegistrySettings.tsx
+#: src/renderer/views/SettingsOverlay/parts/AcpNativeProviderCard.tsx
+#: src/renderer/views/SettingsOverlay/parts/AcpRegistryAgentCard.tsx
 #: src/renderer/views/SettingsOverlay/parts/SingleAgentSettings/parts/AgentEnvironmentRow.tsx
+#: src/renderer/views/SettingsOverlay/parts/SingleAgentSettings/parts/useAgentEnvironmentControllers.ts
 #: src/renderer/views/SettingsOverlay/parts/SingleAgentSettings/SingleAgentSettings.tsx
 msgid "Login"
 msgstr "Увійти"
@@ -10986,7 +10991,7 @@ msgstr "Керування проєктами"
 msgid "Manage providers"
 msgstr "Керування постачальниками"
 
-#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndex.ts
+#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndexAgentEntries.ts
 #: src/renderer/views/SettingsOverlay/parts/SkillsSettings.tsx
 msgid "Manage shared skills across global and project scopes."
 msgstr "Керуйте спільними навичками на глобальному рівні та в проєктах."
@@ -10996,7 +11001,7 @@ msgid "Manage the Devin account used by this profile."
 msgstr "Керуйте обліковим записом Devin, який використовується в цьому профілі."
 
 #: src/renderer/views/SettingsOverlay/parts/McpServersSettings.tsx
-#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndex.ts
+#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndexAgentEntries.ts
 msgid "Manage the MCP server configurations Poracode adds when starting supported agents. Workspace servers can be configured in each project's settings."
 msgstr "Керуйте конфігураціями серверів MCP, які Poracode додає під час запуску підтримуваних агентів. Сервери робочої області можна налаштувати в параметрах кожного проєкту."
 
@@ -11051,7 +11056,7 @@ msgstr "Керується на цьому хості"
 msgid "Manual connection"
 msgstr "Ручне підключення"
 
-#: src/renderer/views/SettingsOverlay/parts/MemorySettings.tsx
+#: src/renderer/views/SettingsOverlay/parts/MemorySettingsFields.tsx
 msgid "Manual only"
 msgstr "Лише вручну"
 
@@ -11331,7 +11336,7 @@ msgstr "Сервери MCP"
 #: src/renderer/views/SettingsOverlay/parts/McpServersSettings.tsx
 #: src/renderer/views/SettingsOverlay/parts/MobileSettingsIndex.tsx
 #: src/renderer/views/SettingsOverlay/parts/settingsNavigation.tsx
-#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndex.ts
+#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndexAgentEntries.ts
 msgid "MCP Servers"
 msgstr "Сервери MCP"
 
@@ -11355,7 +11360,6 @@ msgstr "Не вдалося прочитати mcp.json, тому сервери
 msgid "mcp.json targets an Agent Plugins version this build does not support."
 msgstr "mcp.json вказує версію Agent Plugins, яку ця збірка не підтримує."
 
-#: src/renderer/components/thread/ThreadDocksPanel.tsx
 #: src/renderer/components/thread/ThreadImagesBubble.tsx
 #: src/renderer/components/thread/ThreadImagesDock.tsx
 msgid "Media"
@@ -11381,7 +11385,7 @@ msgid "Memory"
 msgstr "Пам'ять"
 
 #: src/renderer/components/composer/MemoryAddMenu.tsx
-#: src/renderer/views/SettingsOverlay/parts/MemoryCatalogDialog.tsx
+#: src/renderer/views/SettingsOverlay/parts/MemoryCatalogRow.tsx
 msgid "Memory actions"
 msgstr "Дії з пам'яттю"
 
@@ -11407,8 +11411,8 @@ msgstr "Злити зміни {crownedLabel} у {mergeTarget}?"
 msgid "Merge & Remove"
 msgstr "Злити та видалити"
 
-#: src/renderer/views/SettingsOverlay/parts/MemorySettings.tsx
-#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndex.ts
+#: src/renderer/views/SettingsOverlay/parts/MemorySettingsFields.tsx
+#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndexAgentEntries.ts
 msgid "Merge and retire notes. Skipped when nothing new was captured."
 msgstr "Об'єднує й прибирає нотатки. Пропускається, якщо нового немає."
 
@@ -12034,7 +12038,7 @@ msgstr "Назва обов’язкова."
 msgid "Name your project and choose where to create it."
 msgstr "Назвіть проєкт і виберіть, де його створити."
 
-#: src/renderer/views/SettingsOverlay/parts/AcpRegistrySettings.tsx
+#: src/renderer/views/SettingsOverlay/parts/AcpNativeProviderCard.tsx
 msgid "Native"
 msgstr "Нативний"
 
@@ -12046,7 +12050,7 @@ msgstr "Конфігурацію MCP для CLI оновлено. Почніть
 msgid "Native Providers"
 msgstr "Нативні провайдери"
 
-#: src/renderer/views/SettingsOverlay/parts/AcpRegistrySettings.tsx
+#: src/renderer/views/SettingsOverlay/parts/AcpRegistryAgentCard.tsx
 msgid "Native support"
 msgstr "Нативна підтримка"
 
@@ -12112,10 +12116,10 @@ msgid "Never"
 msgstr "Ніколи"
 
 #: src/renderer/components/providers/kimi/index.tsx
-msgid "Never Ask"
-msgstr "Ніколи не запитувати"
+#~ msgid "Never Ask"
+#~ msgstr "Ніколи не запитувати"
 
-#: src/renderer/views/SettingsOverlay/parts/MemorySettings.tsx
+#: src/renderer/views/SettingsOverlay/parts/MemorySettingsFields.tsx
 msgid "Never capture deleted threads"
 msgstr "Не запам'ятовувати видалені треди"
 
@@ -12145,7 +12149,7 @@ msgstr "Новий чат"
 msgid "New Claude profile config directory"
 msgstr "Новий каталог конфігурації профілю Claude"
 
-#: src/renderer/views/SettingsOverlay/parts/RemoteAccessSettings.tsx
+#: src/renderer/views/SettingsOverlay/parts/RemoteAccessPairingCard.tsx
 msgid "New code"
 msgstr "Новий код"
 
@@ -12195,7 +12199,7 @@ msgstr "Новий сервер MCP"
 msgid "new model"
 msgstr "нова модель"
 
-#: src/renderer/views/SettingsOverlay/parts/RemoteAccessSettings.tsx
+#: src/renderer/views/SettingsOverlay/parts/RemoteAccessPairingCard.tsx
 msgid "New phones, tablets, and browsers appear here after pairing."
 msgstr "Нові телефони, планшети й браузери з’являться тут після сполучення."
 
@@ -12262,7 +12266,7 @@ msgid "New thread from this to-do"
 msgstr "Новий тред із цієї задачі"
 
 #. placeholder {0}: project.name
-#. placeholder {0}: props.projectName
+#. placeholder {0}: props.projectName ?? props.project?.name ?? ""
 #: src/renderer/components/thread/ThreadHeaderProject.tsx
 #: src/renderer/views/HomeView.tsx
 msgid "New thread in {0}"
@@ -12719,7 +12723,7 @@ msgstr "Виводу ще немає"
 msgid "No package plugins installed."
 msgstr "Пакети плагінів не встановлено."
 
-#: src/renderer/views/SettingsOverlay/parts/RemoteAccessSettings.tsx
+#: src/renderer/views/SettingsOverlay/parts/RemoteAccessPairingCard.tsx
 msgid "No paired devices yet."
 msgstr "Ще немає спарених пристроїв."
 
@@ -12987,7 +12991,7 @@ msgid "Not detected on this machine yet."
 msgstr "На цьому комп’ютері ще не виявлено."
 
 #: src/renderer/views/SettingsOverlay/parts/nativeAgentRuntimes.ts
-#: src/renderer/views/SettingsOverlay/parts/SingleAgentSettings/SingleAgentSettings.tsx
+#: src/renderer/views/SettingsOverlay/parts/SingleAgentSettings/parts/AgentEnvironmentSection.tsx
 msgid "not installed"
 msgstr "не встановлено"
 
@@ -13238,7 +13242,7 @@ msgstr "На сервері"
 msgid "Once on {0}"
 msgstr "Один раз: {0}"
 
-#: src/renderer/views/SettingsOverlay/parts/MemorySettings.tsx
+#: src/renderer/views/SettingsOverlay/parts/MemorySettingsFields.tsx
 msgid "Once per day"
 msgstr "Раз на день"
 
@@ -13275,7 +13279,7 @@ msgstr "Онлайн"
 msgid "Only chat threads can move to another machine."
 msgstr "На інший комп’ютер можна переносити лише чат-треди."
 
-#: src/renderer/views/SettingsOverlay/parts/MemorySettings.tsx
+#: src/renderer/views/SettingsOverlay/parts/MemorySettingsFields.tsx
 msgid "Only on archive or done"
 msgstr "Лише під час архівації або завершення"
 
@@ -13288,7 +13292,7 @@ msgstr "Переноситься лише розмова: ця папка не �
 msgid "Only the end of the output is shown ({0} bytes)."
 msgstr "Показано лише кінець виводу ({0} байт)."
 
-#: src/renderer/views/SettingsOverlay/parts/MemorySettings.tsx
+#: src/renderer/views/SettingsOverlay/parts/MemorySettingsFields.tsx
 msgid "Only when a thread is done or archived"
 msgstr "Лише коли тред завершено або архівовано"
 
@@ -13300,7 +13304,7 @@ msgstr "Лише коли немає фокусу"
 msgid "Only whitespace changes"
 msgstr "Лише зміни пробілів"
 
-#: src/renderer/views/SettingsOverlay/parts/RemoteAccessSettings.tsx
+#: src/renderer/views/SettingsOverlay/parts/RemoteAccessPairingCard.tsx
 msgid "Only works on this computer."
 msgstr "Працює лише на цьому комп’ютері."
 
@@ -13316,7 +13320,7 @@ msgstr "У цьому запиті на злиття можна редагува
 #: src/renderer/utils/prStatus.ts
 #: src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/parts/PrSection.tsx
 #: src/renderer/views/PullRequestsOverlay/list/PrListMenuSections.tsx
-#: src/renderer/views/SettingsOverlay/parts/RemoteAccessSettings.tsx
+#: src/renderer/views/SettingsOverlay/parts/RemoteAccessPairingCard.tsx
 msgid "Open"
 msgstr "Відкрити"
 
@@ -13550,7 +13554,7 @@ msgid "Open link"
 msgstr "Відкрити посилання"
 
 #: src/renderer/views/SettingsOverlay/parts/BrowserSettings.tsx
-#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndex.ts
+#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndexAgentEntries.ts
 msgid "Open links in"
 msgstr "Відкривати посилання в"
 
@@ -13766,7 +13770,7 @@ msgstr "Керуйте настільними застосунками чере�
 msgid "Operate sessions"
 msgstr "Керування сеансами"
 
-#: src/renderer/views/SettingsOverlay/parts/RemoteAccessSettings.tsx
+#: src/renderer/views/SettingsOverlay/parts/RemoteAccessPairingCard.tsx
 msgid "Operator"
 msgstr "Оператор"
 
@@ -13991,11 +13995,11 @@ msgstr "{0} з'єднано на цьому пристрої."
 msgid "Paired connection"
 msgstr "Спарене підключення"
 
-#: src/renderer/views/SettingsOverlay/parts/RemoteAccessSettings.tsx
+#: src/renderer/views/SettingsOverlay/parts/RemoteAccessPairingCard.tsx
 msgid "Paired devices"
 msgstr "Спарені пристрої"
 
-#: src/renderer/views/SettingsOverlay/parts/RemoteAccessSettings.tsx
+#: src/renderer/views/SettingsOverlay/parts/RemoteAccessPairingCard.tsx
 msgid "Pairing access"
 msgstr "Доступ спарювання"
 
@@ -14006,11 +14010,11 @@ msgstr "Підключення протерміновано — підключі
 
 #: src/renderer/views/MainView/parts/BrowserConnectionPage/parts/PairingChrome.tsx
 #: src/renderer/views/SettingsOverlay/parts/MobileRemoteServersSettings.tsx
-#: src/renderer/views/SettingsOverlay/parts/RemoteAccessSettings.tsx
+#: src/renderer/views/SettingsOverlay/parts/RemoteAccessPairingCard.tsx
 msgid "Pairing link"
 msgstr "Посилання для спарення"
 
-#: src/renderer/views/SettingsOverlay/parts/RemoteAccessSettings.tsx
+#: src/renderer/views/SettingsOverlay/parts/RemoteAccessPairingCard.tsx
 msgid "Pairing token"
 msgstr "Токен підключення"
 
@@ -14253,6 +14257,11 @@ msgstr "дозвіл"
 msgid "Permission"
 msgstr "Дозвіл"
 
+#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndex.ts
+#: src/renderer/views/SettingsOverlay/parts/ThreadSettings.tsx
+msgid "Permission pickers show every agent mode instead of only Auto and Trusted."
+msgstr "Вибір дозволів показує всі режими агента, а не лише «Авто» та «Повна довіра»."
+
 #: src/renderer/components/providers/devin/cloudProfileSettings.tsx
 msgid "Persona (optional)"
 msgstr "Персона (необов'язково)"
@@ -14313,7 +14322,7 @@ msgstr "Закріпіть сумісні з OpenAI endpoint і модель. Л
 #: src/renderer/components/common/BranchSelector/parts/BranchListBox.tsx
 #: src/renderer/components/thread/CompactThreadHeader.tsx
 #: src/renderer/views/MainView/parts/Sidebar/parts/useThreadActionMenu.tsx
-#: src/renderer/views/SettingsOverlay/parts/MemoryCatalogDialog.tsx
+#: src/renderer/views/SettingsOverlay/parts/MemoryCatalogRow.tsx
 #: src/renderer/views/SettingsOverlay/parts/MemoryEditorDialog.tsx
 msgid "Pin to top"
 msgstr "Закріпити вгорі"
@@ -14330,7 +14339,7 @@ msgstr "Рожевий"
 #: src/renderer/components/common/BranchSelector/parts/useBranchList.ts
 #: src/renderer/views/MainView/parts/Sidebar/parts/SortableThreadItem/parts/ThreadItemSuffix.tsx
 #: src/renderer/views/SettingsOverlay/parts/EnvironmentSettingsSection.tsx
-#: src/renderer/views/SettingsOverlay/parts/MemoryCatalogDialog.tsx
+#: src/renderer/views/SettingsOverlay/parts/MemoryCatalogRow.tsx
 msgid "Pinned"
 msgstr "Закріплено"
 
@@ -14347,7 +14356,6 @@ msgstr "Pixel 8"
 #: src/renderer/components/providers/composerControlBuilders.tsx
 #: src/renderer/components/providers/settings/CursorProviderSettings.tsx
 #: src/renderer/components/thread/ThreadDockBubbles.tsx
-#: src/renderer/components/thread/ThreadDocksPanel.tsx
 #: src/renderer/components/thread/ThreadTodoDock.tsx
 msgid "Plan"
 msgstr "План"
@@ -14435,7 +14443,7 @@ msgstr "plugin.json вказує версію Agent Plugins, яку ця збі�
 #: src/renderer/views/ProjectSettingsOverlay/ProjectSettingsOverlay.tsx
 #: src/renderer/views/SettingsOverlay/parts/MobileSettingsIndex.tsx
 #: src/renderer/views/SettingsOverlay/parts/settingsNavigation.tsx
-#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndex.ts
+#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndexAgentEntries.ts
 msgid "Plugins"
 msgstr "Плагіни"
 
@@ -14671,10 +14679,14 @@ msgstr "Заголовок PR (залиште порожнім для автоґ
 msgid "Pre-commit hook failed"
 msgstr "Збій хука pre-commit"
 
-#: src/renderer/views/SettingsOverlay/parts/MemorySettings.tsx
-#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndex.ts
+#: src/renderer/views/SettingsOverlay/parts/MemorySettingsFields.tsx
+#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndexAgentEntries.ts
 msgid "Prefer Poracode memory"
 msgstr "Надавати перевагу пам'яті Poracode"
+
+#: src/renderer/speech/hexVoice.ts
+msgid "Prepare the default Hex model in Poracode's Audio settings on the host, then try again."
+msgstr "Підготуйте модель Hex за замовчуванням у налаштуваннях аудіо Poracode на хості й повторіть спробу."
 
 #: src/renderer/speech/hexVoice.ts
 msgid "Prepare the selected Hex model in Audio settings before recording."
@@ -14915,6 +14927,7 @@ msgstr "Профілі"
 #: src/renderer/views/ProjectSettingsOverlay/ProjectSettingsOverlay.tsx
 #: src/renderer/views/SchedulesView/ScheduleEditor.tsx
 #: src/renderer/views/SettingsOverlay/parts/MemoryCatalogDialog.tsx
+#: src/renderer/views/SettingsOverlay/parts/MemoryCatalogRow.tsx
 #: src/renderer/views/SettingsOverlay/parts/MemoryEditorDialog.tsx
 msgid "Project"
 msgstr "Проєкт"
@@ -14946,7 +14959,7 @@ msgid "project managed"
 msgstr "керується проєктом"
 
 #: src/renderer/views/SettingsOverlay/parts/McpServersSettings.tsx
-#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndex.ts
+#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndexAgentEntries.ts
 msgid "Project MCP servers"
 msgstr "Сервери MCP проєкту"
 
@@ -15130,7 +15143,7 @@ msgstr "провайдери"
 #: src/renderer/views/SettingsOverlay/parts/ModelOrderSection.tsx
 #: src/renderer/views/SettingsOverlay/parts/ProfileSettings.tsx
 #: src/renderer/views/SettingsOverlay/parts/ProviderModelVisibilityPopover.tsx
-#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndex.ts
+#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndexAgentEntries.ts
 msgid "Providers"
 msgstr "Постачальники"
 
@@ -15138,6 +15151,7 @@ msgstr "Постачальники"
 msgid "Public registry with verified sources and GitHub metrics."
 msgstr "Публічний реєстр із перевіреними джерелами та метриками GitHub."
 
+#: src/renderer/views/SettingsOverlay/parts/RemoteAccessPairingCard.tsx
 #: src/renderer/views/SettingsOverlay/parts/RemoteAccessSettings.tsx
 msgid "Public URL"
 msgstr "Публічний URL"
@@ -15313,7 +15327,7 @@ msgstr "У черзі на оновлення до v{0}"
 msgid "Quit"
 msgstr "Вийти"
 
-#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndex.ts
+#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndexAgentEntries.ts
 #: src/renderer/views/SettingsOverlay/parts/UsageDisplaySettings.tsx
 msgid "Quota display"
 msgstr "Відображення квоти"
@@ -15458,7 +15472,7 @@ msgstr "Готово. Увімкніть, щоб оголошувати HTTPS-UR
 
 #: src/renderer/components/common/EffortContextMenu/EffortContextMenu.tsx
 #: src/renderer/components/common/ProviderModelMenu/ModelConfigurationPanel.tsx
-#: src/renderer/views/SettingsOverlay/parts/MemorySettings.tsx
+#: src/renderer/views/SettingsOverlay/parts/MemorySettingsFields.tsx
 msgid "Reasoning"
 msgstr "Міркування"
 
@@ -15533,7 +15547,7 @@ msgstr "Повторне підключення до пристрою…"
 msgid "Reconnecting to the server…"
 msgstr "Повторне підключення до сервера…"
 
-#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndex.ts
+#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndexAgentEntries.ts
 #: src/renderer/views/SettingsOverlay/parts/UsageDisplaySettings.tsx
 msgid "Reconstructed from local logs at public API rates — it does not reflect your real bill on subscription plans."
 msgstr "Відновлено з локальних журналів за публічними тарифами API — це не відображає ваш фактичний рахунок за підпискою."
@@ -15577,7 +15591,7 @@ msgstr "Зменшити рух"
 #: src/renderer/components/plugins/PluginCatalogBrowser.tsx
 #: src/renderer/components/plugins/PluginCatalogDetail.tsx
 #: src/renderer/components/plugins/PluginDetail.tsx
-#: src/renderer/views/SettingsOverlay/parts/MemoryCatalogDialog.tsx
+#: src/renderer/views/SettingsOverlay/parts/MemoryCatalogRow.tsx
 msgid "Reference"
 msgstr "Посилання на версію"
 
@@ -15658,12 +15672,12 @@ msgid "Refresh workflows"
 msgstr "Оновити робочі процеси"
 
 #. placeholder {0}: status.label
-#: src/renderer/views/SettingsOverlay/parts/SingleAgentSettings/SingleAgentSettings.tsx
+#: src/renderer/views/SettingsOverlay/parts/SingleAgentSettings/parts/useAgentEnvironmentControllers.ts
 msgid "Refreshing {0} authentication status."
 msgstr "Оновлення статусу автентифікації {0}."
 
 #. placeholder {0}: status.label
-#: src/renderer/views/SettingsOverlay/parts/SingleAgentSettings/SingleAgentSettings.tsx
+#: src/renderer/views/SettingsOverlay/parts/SingleAgentSettings/parts/useAgentEnvironmentControllers.ts
 msgid "Refreshing {env} {0} authentication status."
 msgstr "Оновлення статусу автентифікації {env} {0}."
 
@@ -15718,7 +15732,7 @@ msgstr "Віддалений доступ"
 msgid "Remote Access"
 msgstr "Віддалений доступ"
 
-#: src/renderer/views/SettingsOverlay/parts/RemoteAccessSettings.tsx
+#: src/renderer/views/SettingsOverlay/parts/RemoteAccessPairingCard.tsx
 msgid "Remote access pairing QR code"
 msgstr "QR-код спарення віддаленого доступу"
 
@@ -15757,7 +15771,7 @@ msgstr "Назва віддаленого репозиторію"
 msgid "Remote server not found."
 msgstr "Віддалений сервер не знайдено."
 
-#: src/renderer/views/SettingsOverlay/parts/RemoteAccessSettings.tsx
+#: src/renderer/views/SettingsOverlay/parts/RemoteAccessPairingCard.tsx
 msgid "Remote session"
 msgstr "Віддалена сесія"
 
@@ -15770,7 +15784,7 @@ msgid "Remote URL"
 msgstr "URL віддаленого репозиторію"
 
 #: src/renderer/components/common/BranchSelector/BranchSelector.tsx
-#: src/renderer/components/composer/MentionInput.tsx
+#: src/renderer/components/composer/mentionInputHelpers.ts
 #: src/renderer/components/providers/opencode/OpenCodePluginCards.tsx
 #: src/renderer/components/providers/opencode/OpenCodePluginManager.tsx
 #: src/renderer/components/providers/settings/ModelProviderManager.tsx
@@ -16089,8 +16103,8 @@ msgstr "Змінити порядок {0}"
 
 #: src/renderer/components/providers/UsageProviderCardView.tsx
 #: src/renderer/components/thread/ThreadDocksPanel.tsx
-msgid "Reorder {label}"
-msgstr "Змінити порядок {label}"
+#~ msgid "Reorder {label}"
+#~ msgstr "Змінити порядок {label}"
 
 #: src/renderer/components/thread/ThreadFollowUpQueueItem.tsx
 msgid "Reorder queued follow-up"
@@ -16116,8 +16130,8 @@ msgstr "Відновити"
 msgid "Repeat"
 msgstr "Повторювати"
 
-#: src/renderer/views/SettingsOverlay/parts/MemorySettings.tsx
-#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndex.ts
+#: src/renderer/views/SettingsOverlay/parts/MemorySettingsFields.tsx
+#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndexAgentEntries.ts
 msgid "Repeated workflows appear in Settings → Skills for you to edit and approve."
 msgstr "Повторювані сценарії з'являються в Налаштуваннях → Навички, щоб ви їх змінили й схвалили."
 
@@ -16143,7 +16157,7 @@ msgstr "репозиторій"
 
 #: src/renderer/components/plugins/PluginCatalogDetail.tsx
 #: src/renderer/components/plugins/PluginDetail.tsx
-#: src/renderer/views/SettingsOverlay/parts/AcpRegistrySettings.tsx
+#: src/renderer/views/SettingsOverlay/parts/AcpRegistryAgentCard.tsx
 #: src/renderer/views/SettingsOverlay/parts/AgentProfileAddModelDialog.tsx
 msgid "Repository"
 msgstr "Репозиторій"
@@ -16217,7 +16231,7 @@ msgstr "скидання"
 #: src/renderer/components/providers/deepseek/DeepSeekAdvancedSettings.tsx
 #: src/renderer/components/providers/settings/CodexAdvancedSettings.tsx
 #: src/renderer/components/providers/settings/ProviderContextWindowSettings.tsx
-#: src/renderer/views/SettingsOverlay/parts/MemorySettings.tsx
+#: src/renderer/views/SettingsOverlay/parts/MemorySettingsFields.tsx
 msgid "Reset"
 msgstr "Скинути"
 
@@ -16344,7 +16358,7 @@ msgstr "Вирішено"
 
 #: src/renderer/views/SettingsOverlay/parts/AISettings.tsx
 #: src/renderer/views/SettingsOverlay/parts/RemoteHostSettingsSection.tsx
-#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndex.ts
+#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndexAgentEntries.ts
 msgid "Resolves merge conflicts during rebase or merge."
 msgstr "Розв'язує конфлікти злиття під час rebase або злиття."
 
@@ -16781,7 +16795,7 @@ msgstr "Примітка до виправлення (необов'язково)
 msgid "Revoke"
 msgstr "Відкликати"
 
-#: src/renderer/views/SettingsOverlay/parts/RemoteAccessSettings.tsx
+#: src/renderer/views/SettingsOverlay/parts/RemoteAccessPairingCard.tsx
 msgid "Revoke {name}"
 msgstr "Відкликати {name}"
 
@@ -17049,7 +17063,7 @@ msgid "Same login as Devin"
 msgstr "Той самий вхід, що й у Devin"
 
 #: src/renderer/views/SettingsOverlay/parts/ModelOrderSection.tsx
-#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndex.ts
+#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndexAgentEntries.ts
 msgid "Same provider order on all machines"
 msgstr "Однаковий порядок провайдерів на всіх комп’ютерах"
 
@@ -17153,7 +17167,7 @@ msgstr "Зберегти API-ключ Grok Build SDK"
 msgid "Save image"
 msgstr "Зберегти зображення"
 
-#: src/renderer/views/SettingsOverlay/parts/MemorySettings.tsx
+#: src/renderer/views/SettingsOverlay/parts/MemorySettingsFields.tsx
 msgid "Save learnings before deleting"
 msgstr "Зберігати висновки перед видаленням"
 
@@ -17193,7 +17207,7 @@ msgid "Saved crews for the model picker"
 msgstr "Збережені команди для вибору моделі"
 
 #: src/renderer/views/SettingsOverlay/parts/CrewsSettings.tsx
-#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndex.ts
+#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndexAgentEntries.ts
 msgid "Saved crews: a lead and the helpers it hands work to. Pick one under Poracode in any model picker."
 msgstr "Збережені команди: лідер і помічники, яким він передає роботу. Виберіть команду в Poracode у будь-якому списку моделей."
 
@@ -17866,7 +17880,7 @@ msgid "Server offline — this conversation may be out of date."
 msgstr "Сервер офлайн — ця розмова може бути застарілою."
 
 #: src/renderer/views/SettingsOverlay/parts/McpServersSettings.tsx
-#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndex.ts
+#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndexAgentEntries.ts
 msgid "Servers in a project's settings apply only to that project and override global servers with the same name. To move a global server, edit it and change its scope."
 msgstr "Сервери з налаштувань проєкту діють лише в цьому проєкті та перевизначають глобальні сервери з такою самою назвою. Щоб перенести глобальний сервер, відредагуйте його та змініть область дії."
 
@@ -17953,7 +17967,7 @@ msgstr "Зафіксовано під час запуску цієї сесії 
 msgid "Settings"
 msgstr "Налаштування"
 
-#: src/renderer/state/sharedSettingsStore.ts
+#: src/renderer/state/sharedSettingsBridge.ts
 msgid "Settings aren't available yet, so your changes couldn't be saved. Please try again."
 msgstr "Налаштування ще недоступні, тому не вдалося зберегти ваші зміни. Спробуйте ще раз."
 
@@ -17990,8 +18004,8 @@ msgstr "Фігури та символи"
 msgid "Share"
 msgstr "Поділитися"
 
-#: src/renderer/views/SettingsOverlay/parts/MemorySettings.tsx
-#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndex.ts
+#: src/renderer/views/SettingsOverlay/parts/MemorySettingsFields.tsx
+#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndexAgentEntries.ts
 msgid "Share global and linked-project notes with paired computers and WSL. Unlinked folders stay separate."
 msgstr "Ділиться глобальними нотатками та нотатками пов'язаних проєктів із парними комп'ютерами й WSL. Непов'язані теки лишаються окремо."
 
@@ -18083,6 +18097,11 @@ msgstr "Показати пошук агентів"
 msgid "Show all"
 msgstr "Показати все"
 
+#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndex.ts
+#: src/renderer/views/SettingsOverlay/parts/ThreadSettings.tsx
+msgid "Show all permission modes"
+msgstr "Показувати всі режими дозволів"
+
 #: src/renderer/views/MainView/parts/RightPanel/parts/BrowserPanel/parts/BrowserMenu.tsx
 msgid "Show bookmark bar"
 msgstr "Показати панель закладок"
@@ -18099,12 +18118,12 @@ msgstr "Показати зміни коміту {sha}"
 msgid "Show chart"
 msgstr "Показати діаграму"
 
-#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndex.ts
+#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndexAgentEntries.ts
 #: src/renderer/views/SettingsOverlay/parts/UsageDisplaySettings.tsx
 msgid "Show circles in sidebar"
 msgstr "Показувати кола на бічній панелі"
 
-#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndex.ts
+#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndexAgentEntries.ts
 #: src/renderer/views/SettingsOverlay/parts/UsageDisplaySettings.tsx
 msgid "Show compact per-provider usage rings in the sidebar."
 msgstr "Показувати компактні кільця використання для кожного провайдера на бічній панелі."
@@ -18138,7 +18157,7 @@ msgstr "Показувати доки над полем введення"
 msgid "Show docks in the right panel"
 msgstr "Показувати доки на правій панелі"
 
-#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndex.ts
+#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndexAgentEntries.ts
 #: src/renderer/views/SettingsOverlay/parts/UsageDisplaySettings.tsx
 msgid "Show estimated cost"
 msgstr "Показувати орієнтовну вартість"
@@ -18212,7 +18231,7 @@ msgid "Show notifications when thread status changes."
 msgstr "Показувати сповіщення, коли змінюється статус треду."
 
 #: src/renderer/views/SettingsOverlay/parts/BrowserSettings.tsx
-#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndex.ts
+#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndexAgentEntries.ts
 msgid "Show opened links in"
 msgstr "Показувати відкриті посилання в"
 
@@ -18271,7 +18290,7 @@ msgstr "Показати інструменти треда"
 msgid "Show updates, tips, and community links below the new-thread composer."
 msgstr "Показувати оновлення, поради та посилання спільноти під полем нового треду."
 
-#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndex.ts
+#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndexAgentEntries.ts
 #: src/renderer/views/SettingsOverlay/parts/UsageDisplaySettings.tsx
 msgid "Show usage as amount used (0% to 100%) or remaining (100% to 0%)."
 msgstr "Показувати використання як витрачений обсяг (від 0% до 100%) або залишок (від 100% до 0%)."
@@ -18383,7 +18402,8 @@ msgstr "Увійдіть на спареному комп'ютері, потім
 
 #: src/renderer/components/mobileComposer/ComposerInfoChips.tsx
 #: src/renderer/components/thread/ThreadAuthRequiredDock.tsx
-#: src/renderer/views/SettingsOverlay/parts/AcpRegistrySettings.tsx
+#: src/renderer/views/SettingsOverlay/parts/AcpNativeProviderCard.tsx
+#: src/renderer/views/SettingsOverlay/parts/AcpRegistryAgentCard.tsx
 msgid "Sign in required"
 msgstr "Потрібен вхід"
 
@@ -18456,7 +18476,8 @@ msgstr "Виконано вхід до {serverName}."
 msgid "Signed out of {serverName}."
 msgstr "Виконано вихід із {serverName}."
 
-#: src/renderer/views/SettingsOverlay/parts/AcpRegistrySettings.tsx
+#: src/renderer/views/SettingsOverlay/parts/AcpNativeProviderCard.tsx
+#: src/renderer/views/SettingsOverlay/parts/AcpRegistryAgentCard.tsx
 msgid "Signing in"
 msgstr "Виконується вхід"
 
@@ -18465,11 +18486,11 @@ msgstr "Виконується вхід"
 msgid "Signing in…"
 msgstr "Виконується вхід…"
 
-#: src/renderer/views/SettingsOverlay/parts/SingleAgentSettings/SingleAgentSettings.tsx
+#: src/renderer/views/SettingsOverlay/parts/SingleAgentSettings/parts/useAgentEnvironmentControllers.ts
 msgid "Signing out {env}. Detected agents will refresh when it finishes."
 msgstr "Вихід із {env}. Виявлені агенти оновляться після завершення."
 
-#: src/renderer/views/SettingsOverlay/parts/SingleAgentSettings/SingleAgentSettings.tsx
+#: src/renderer/views/SettingsOverlay/parts/SingleAgentSettings/parts/useAgentEnvironmentControllers.ts
 msgid "Signing out. Detected agents will refresh when it finishes."
 msgstr "Вихід. Виявлені агенти оновляться після завершення."
 
@@ -18552,7 +18573,7 @@ msgstr "Файл SKILL.md завеликий."
 #: src/renderer/views/SettingsOverlay/parts/MobileSettingsIndex.tsx
 #: src/renderer/views/SettingsOverlay/parts/ProfileSettings.tsx
 #: src/renderer/views/SettingsOverlay/parts/settingsNavigation.tsx
-#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndex.ts
+#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndexAgentEntries.ts
 #: src/renderer/views/SettingsOverlay/parts/SkillsSettings.tsx
 msgid "Skills"
 msgstr "Навички"
@@ -19242,8 +19263,8 @@ msgstr "Рахунок за підписку"
 msgid "Succeeded"
 msgstr "Успішно"
 
-#: src/renderer/views/SettingsOverlay/parts/MemorySettings.tsx
-#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndex.ts
+#: src/renderer/views/SettingsOverlay/parts/MemorySettingsFields.tsx
+#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndexAgentEntries.ts
 msgid "Suggest skills"
 msgstr "Пропонувати навички"
 
@@ -19298,7 +19319,7 @@ msgstr "Підтримка:"
 
 #: src/renderer/components/common/ProviderModelMenu/parts/ModelMenuRow.tsx
 #: src/renderer/views/SettingsOverlay/parts/ModelVisibilityPopover.tsx
-#: src/renderer/views/SettingsOverlay/parts/ProviderModelVisibilityPopover.tsx
+#: src/renderer/views/SettingsOverlay/parts/ProviderModelVisibilityControls.tsx
 msgid "Supports Fast mode"
 msgstr "Підтримує швидкий режим"
 
@@ -19430,8 +19451,8 @@ msgstr "Синхронізувати (rebase)"
 msgid "Sync ↓{behind} ↑{ahead}"
 msgstr "Синхронізувати ↓{behind} ↑{ahead}"
 
-#: src/renderer/views/SettingsOverlay/parts/MemorySettings.tsx
-#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndex.ts
+#: src/renderer/views/SettingsOverlay/parts/MemorySettingsFields.tsx
+#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndexAgentEntries.ts
 msgid "Sync across environments"
 msgstr "Синхронізація між середовищами"
 
@@ -19485,7 +19506,7 @@ msgstr "Системний за замовчуванням"
 msgid "System notifications"
 msgstr "Системні сповіщення"
 
-#: src/renderer/views/SettingsOverlay/parts/RemoteAccessSettings.tsx
+#: src/renderer/views/SettingsOverlay/parts/RemoteAccessPairingCard.tsx
 msgid "Tailscale"
 msgstr "Tailscale"
 
@@ -19853,8 +19874,8 @@ msgstr "Кандидати ще не внесли жодних змін."
 msgid "The changes are too large to move ({size}). Commit or ignore large files first."
 msgstr "Зміни завеликі для перенесення ({size}). Спершу закомітьте або додайте до ігнорування великі файли."
 
-#: src/renderer/views/SettingsOverlay/parts/MemorySettings.tsx
-#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndex.ts
+#: src/renderer/views/SettingsOverlay/parts/MemorySettingsFields.tsx
+#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndexAgentEntries.ts
 msgid "The cheapest model from the highest-rated provider reads a finished turn. You can choose any model."
 msgstr "Найдешевша модель провайдера з найвищим рейтингом читає завершений хід. Можна вибрати будь-яку модель."
 
@@ -19890,7 +19911,7 @@ msgstr "У бесіді вже виконувалася робота."
 msgid "The custom theme limit has been reached. Delete a theme before adding another."
 msgstr "Досягнуто ліміту власних тем. Видаліть тему, перш ніж додати нову."
 
-#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndex.ts
+#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndexAgentEntries.ts
 #: src/renderer/views/SettingsOverlay/parts/UsageSettings.tsx
 msgid "The default background refresh cadence. Providers may use a slower default unless an interval is set below. Set to 0 to turn off (manual only). The minimum interval is 2 minutes."
 msgstr "Типовий інтервал оновлення у фоні. Провайдери можуть використовувати довший інтервал, якщо нижче не задано інший. Установіть 0, щоб вимкнути автоматичне оновлення (лише вручну). Мінімальний інтервал — 2 хвилини."
@@ -20395,8 +20416,8 @@ msgstr "Збережена конфігурація недійсна. Збере
 msgid "The stored configuration is invalid. The stored values are kept; saving below replaces them with what this form holds."
 msgstr "Збережена конфігурація недійсна. Збережені значення залишаються; збереження нижче замінить їх тим, що містить ця форма."
 
-#: src/renderer/views/SettingsOverlay/parts/MemorySettings.tsx
-#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndex.ts
+#: src/renderer/views/SettingsOverlay/parts/MemorySettingsFields.tsx
+#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndexAgentEntries.ts
 msgid "The strongest model from the highest-rated provider merges notes. You can choose any model."
 msgstr "Найсильніша модель провайдера з найвищим рейтингом об’єднує нотатки. Можна вибрати будь-яку модель."
 
@@ -20574,11 +20595,11 @@ msgstr "Відповідь цього кандидата завелика для
 msgid "This cannot be undone."
 msgstr "Цю дію не можна скасувати."
 
-#: src/renderer/views/SettingsOverlay/parts/RemoteAccessSettings.tsx
+#: src/renderer/views/SettingsOverlay/parts/RemoteAccessPairingCard.tsx
 msgid "This code expires in {countdown}"
 msgstr "Код спливає за {countdown}"
 
-#: src/renderer/views/SettingsOverlay/parts/RemoteAccessSettings.tsx
+#: src/renderer/views/SettingsOverlay/parts/RemoteAccessPairingCard.tsx
 msgid "This code has expired."
 msgstr "Термін дії коду сплив."
 
@@ -20733,7 +20754,7 @@ msgstr "Ця машина (локально)"
 msgid "This media preview is unavailable."
 msgstr "Попередній перегляд цього медіафайлу недоступний."
 
-#: src/renderer/views/SettingsOverlay/parts/MemoryCatalogDialog.tsx
+#: src/renderer/views/SettingsOverlay/parts/MemoryCatalogRow.tsx
 msgid "This memory will be permanently removed."
 msgstr "Цей спогад буде видалено назавжди."
 
@@ -20835,11 +20856,11 @@ msgstr "Не вдалося завантажити цей pull request."
 msgid "This pull request has no head branch to check out"
 msgstr "У цього pull request немає головної гілки для перемикання"
 
-#: src/renderer/views/SettingsOverlay/parts/RemoteAccessSettings.tsx
+#: src/renderer/views/SettingsOverlay/parts/RemoteAccessPairingCard.tsx
 msgid "This QR grants full operator access."
 msgstr "Цей QR-код надає повний доступ оператора."
 
-#: src/renderer/views/SettingsOverlay/parts/RemoteAccessSettings.tsx
+#: src/renderer/views/SettingsOverlay/parts/RemoteAccessPairingCard.tsx
 msgid "This QR grants read-only viewer access."
 msgstr "Цей QR-код надає доступ лише для перегляду."
 
@@ -21101,7 +21122,6 @@ msgid "Thread goal dock"
 msgstr "Панель мети треда"
 
 #: src/renderer/components/thread/ThreadDetailsDocks.tsx
-#: src/renderer/components/thread/ThreadDocksPanel.tsx
 #: src/renderer/components/thread/ThreadInfoButton.tsx
 #: src/renderer/components/thread/ThreadToolRail.tsx
 #: src/renderer/views/MainView/parts/ProjectAuxiliaryPanel.tsx
@@ -21218,7 +21238,7 @@ msgstr "Назва"
 
 #: src/renderer/views/SettingsOverlay/parts/AISettings.tsx
 #: src/renderer/views/SettingsOverlay/parts/RemoteHostSettingsSection.tsx
-#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndex.ts
+#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndexAgentEntries.ts
 msgid "Title Generation"
 msgstr "Генерація заголовків"
 
@@ -21441,6 +21461,11 @@ msgstr "Працюйте з PR, задачами, CI та публікацією
 msgid "Triggers:"
 msgstr "Тригери:"
 
+#: src/renderer/components/providers/codex/index.tsx
+#: src/renderer/components/providers/permissionModeControls.ts
+msgid "Trusted"
+msgstr "Повна довіра"
+
 #: src/renderer/components/newsLine/featureCatalog.ts
 msgid "Try a crew"
 msgstr "Спробувати команду"
@@ -21511,12 +21536,10 @@ msgstr "Введіть відповідь…"
 msgid "UI"
 msgstr "Інтерфейс"
 
-#. placeholder {0}: agent.label
 #. placeholder {0}: agentStatus.label
 #. placeholder {0}: status.label
 #: src/renderer/components/thread/AgentDiscoveryScreen.tsx
 #: src/renderer/components/thread/ThreadAuthRequiredDock.tsx
-#: src/renderer/views/SettingsOverlay/parts/SingleAgentSettings/SingleAgentSettings.tsx
 msgid "Unable to authenticate {0}."
 msgstr "Не вдалося автентифікувати {0}."
 
@@ -21533,7 +21556,7 @@ msgstr "Не вдалося порівняти кандидатів: {0}"
 msgid "Unable to connect. Retrying…"
 msgstr "Не вдалося підключитися. Повторна спроба…"
 
-#: src/renderer/views/SettingsOverlay/parts/RemoteAccessSettings.tsx
+#: src/renderer/views/SettingsOverlay/parts/RemoteAccessPairingCard.tsx
 msgid "Unable to copy desktop endpoint."
 msgstr "Не вдалося скопіювати кінцеву точку робочого стола."
 
@@ -21541,11 +21564,11 @@ msgstr "Не вдалося скопіювати кінцеву точку ро�
 msgid "Unable to copy image."
 msgstr "Не вдалося скопіювати зображення."
 
-#: src/renderer/views/SettingsOverlay/parts/RemoteAccessSettings.tsx
+#: src/renderer/views/SettingsOverlay/parts/RemoteAccessPairingCard.tsx
 msgid "Unable to copy pairing link."
 msgstr "Не вдалося скопіювати посилання для спарення."
 
-#: src/renderer/views/SettingsOverlay/parts/RemoteAccessSettings.tsx
+#: src/renderer/views/SettingsOverlay/parts/RemoteAccessPairingCard.tsx
 msgid "Unable to copy pairing token."
 msgstr "Не вдалося скопіювати токен підключення."
 
@@ -21599,12 +21622,10 @@ msgstr "Не вдалося імпортувати дані браузера."
 msgid "Unable to install {0} hooks."
 msgstr "Не вдалося встановити хуки {0}."
 
-#. placeholder {0}: agent.label
 #. placeholder {0}: agentStatus.label
 #. placeholder {0}: input.label
 #: src/renderer/actions/agentLoginActions.ts
 #: src/renderer/components/thread/ThreadRuntimeInstallDock.tsx
-#: src/renderer/views/SettingsOverlay/parts/SingleAgentSettings/SingleAgentSettings.tsx
 msgid "Unable to install {0}."
 msgstr "Не вдалося встановити {0}."
 
@@ -21705,7 +21726,7 @@ msgstr "Не вдалося прочитати невідстежуваний ф
 #. placeholder {0}: status.label
 #: src/renderer/components/providers/useCombinedProviderRuntimeUpdates.ts
 #: src/renderer/components/thread/ThreadAuthRequiredDock.tsx
-#: src/renderer/views/SettingsOverlay/parts/SingleAgentSettings/SingleAgentSettings.tsx
+#: src/renderer/views/SettingsOverlay/parts/SingleAgentSettings/parts/useAgentEnvironmentControllers.ts
 msgid "Unable to refresh {0} status."
 msgstr "Не вдалося оновити статус {0}."
 
@@ -21716,7 +21737,7 @@ msgstr "Не вдалося оновити статус {0}."
 msgid "Unable to refresh {0}."
 msgstr "Не вдалося оновити {0}."
 
-#: src/renderer/views/SettingsOverlay/parts/AcpRegistrySettings.tsx
+#: src/renderer/views/SettingsOverlay/parts/AcpNativeProviderCard.tsx
 msgid "Unable to refresh {agentLabel} status."
 msgstr "Не вдалося оновити статус {agentLabel}."
 
@@ -21792,14 +21813,6 @@ msgstr "Не вдалося запустити {label}."
 msgid "Unable to start Tailscale."
 msgstr "Не вдалося запустити Tailscale."
 
-#: src/renderer/views/SettingsOverlay/parts/SingleAgentSettings/parts/useAgentEnvironmentControllers.ts
-msgid "Unable to update {agentLabel} ({envName}): {detailText}"
-msgstr "Не вдалося оновити {agentLabel} ({envName}): {detailText}"
-
-#: src/renderer/views/SettingsOverlay/parts/SingleAgentSettings/parts/useAgentEnvironmentControllers.ts
-msgid "Unable to update {agentLabel} ({envName})."
-msgstr "Не вдалося оновити {agentLabel} ({envName})."
-
 #. placeholder {0}: props.agentLabel
 #: src/renderer/views/SettingsOverlay/parts/SingleAgentSettings/parts/HookPluginSettings.tsx
 msgid "Unable to update {0} hooks."
@@ -21814,10 +21827,6 @@ msgstr "Не вдалося оновити хуки {0}."
 msgid "Unable to update {0}: {1}"
 msgstr "Не вдалося оновити {0}: {1}"
 
-#: src/renderer/views/SettingsOverlay/parts/SingleAgentSettings/parts/useAgentEnvironmentControllers.ts
-msgid "Unable to update {agentLabel}: {detailText}"
-msgstr "Не вдалося оновити {agentLabel}: {detailText}"
-
 #. placeholder {0}: agent.label
 #. placeholder {0}: agentStatus.label
 #. placeholder {0}: status.label
@@ -21829,7 +21838,20 @@ msgstr "Не вдалося оновити {agentLabel}: {detailText}"
 msgid "Unable to update {0}."
 msgstr "Не вдалося оновити {0}."
 
-#: src/renderer/views/SettingsOverlay/parts/AcpRegistrySettings.tsx
+#: src/renderer/views/SettingsOverlay/parts/SingleAgentSettings/parts/useAgentEnvironmentControllers.ts
+msgid "Unable to update {agentLabel} ({envName}): {detailText}"
+msgstr "Не вдалося оновити {agentLabel} ({envName}): {detailText}"
+
+#: src/renderer/views/SettingsOverlay/parts/SingleAgentSettings/parts/useAgentEnvironmentControllers.ts
+msgid "Unable to update {agentLabel} ({envName})."
+msgstr "Не вдалося оновити {agentLabel} ({envName})."
+
+#: src/renderer/views/SettingsOverlay/parts/SingleAgentSettings/parts/useAgentEnvironmentControllers.ts
+msgid "Unable to update {agentLabel}: {detailText}"
+msgstr "Не вдалося оновити {agentLabel}: {detailText}"
+
+#: src/renderer/views/SettingsOverlay/parts/AcpNativeProviderCard.tsx
+#: src/renderer/views/SettingsOverlay/parts/SingleAgentSettings/parts/useAgentEnvironmentControllers.ts
 msgid "Unable to update {agentLabel}."
 msgstr "Не вдалося оновити {agentLabel}."
 
@@ -22019,7 +22041,7 @@ msgstr "Увімкнути мікрофон"
 msgid "Unmute voice replies"
 msgstr "Увімкнути звук відповідей"
 
-#: src/renderer/views/SettingsOverlay/parts/RemoteAccessSettings.tsx
+#: src/renderer/views/SettingsOverlay/parts/RemoteAccessPairingCard.tsx
 msgid "Unnamed device"
 msgstr "Пристрій без назви"
 
@@ -22030,7 +22052,7 @@ msgstr "Без фази:"
 #: src/renderer/components/common/BranchSelector/parts/BranchListBox.tsx
 #: src/renderer/components/thread/CompactThreadHeader.tsx
 #: src/renderer/views/MainView/parts/Sidebar/parts/useThreadActionMenu.tsx
-#: src/renderer/views/SettingsOverlay/parts/MemoryCatalogDialog.tsx
+#: src/renderer/views/SettingsOverlay/parts/MemoryCatalogRow.tsx
 msgid "Unpin"
 msgstr "Відкріпити"
 
@@ -22123,7 +22145,7 @@ msgstr "оновлення"
 #: src/renderer/components/providers/antigravity/index.tsx
 #: src/renderer/components/providers/opencode/OpenCodePluginCards.tsx
 #: src/renderer/components/thread/ThreadAgentUpdateDock.tsx
-#: src/renderer/views/SettingsOverlay/parts/AcpRegistrySettings.tsx
+#: src/renderer/views/SettingsOverlay/parts/AcpNativeProviderCard.tsx
 #: src/renderer/views/SettingsOverlay/parts/CursorSdkRuntimeSetup.tsx
 #: src/renderer/views/SettingsOverlay/parts/HexSetupDialog.tsx
 #: src/renderer/views/SettingsOverlay/parts/ModelOrderSection.tsx
@@ -22260,7 +22282,7 @@ msgstr "Оновити до {updateLabel} для {0}"
 #. placeholder {0}: agent.version
 #. placeholder {0}: props.latestRegistryVersion
 #. placeholder {0}: update.targetVersion
-#: src/renderer/views/SettingsOverlay/parts/AcpRegistrySettings.tsx
+#: src/renderer/views/SettingsOverlay/parts/AcpRegistryAgentCard.tsx
 #: src/renderer/views/SettingsOverlay/parts/ModelOrderSection.tsx
 #: src/renderer/views/SettingsOverlay/parts/SingleAgentSettings/parts/AgentHeader.tsx
 msgid "Update to v{0}"
@@ -22284,14 +22306,15 @@ msgstr "Оновлено"
 msgid "Updated {0}"
 msgstr "Оновлено {0}"
 
-#: src/renderer/views/SettingsOverlay/parts/MemoryCatalogDialog.tsx
+#: src/renderer/views/SettingsOverlay/parts/MemoryCatalogRow.tsx
 msgid "Updated {formattedUpdatedAt}"
 msgstr "Оновлено {formattedUpdatedAt}"
 
 #: src/renderer/components/providers/antigravity/index.tsx
 #: src/renderer/components/providers/opencode/OpenCodePluginCards.tsx
 #: src/renderer/components/thread/ThreadAgentUpdateDock.tsx
-#: src/renderer/views/SettingsOverlay/parts/AcpRegistrySettings.tsx
+#: src/renderer/views/SettingsOverlay/parts/AcpNativeProviderCard.tsx
+#: src/renderer/views/SettingsOverlay/parts/AcpRegistryAgentCard.tsx
 #: src/renderer/views/SettingsOverlay/parts/ModelOrderSection.tsx
 msgid "Updating"
 msgstr "Оновлення"
@@ -22387,7 +22410,6 @@ msgstr "URL або глибоке посилання"
 #: src/renderer/components/providers/ProviderUsageRail.tsx
 #: src/renderer/components/thread/ThreadContextDock.tsx
 #: src/renderer/components/thread/ThreadDetailsDocks.tsx
-#: src/renderer/components/thread/ThreadDocksPanel.tsx
 #: src/renderer/components/thread/ThreadUsageBubble.tsx
 #: src/renderer/views/MainView/parts/MainPageLayout.tsx
 #: src/renderer/views/MainView/parts/ProjectAuxiliaryPanel.tsx
@@ -22526,7 +22548,7 @@ msgid "Use global (on)"
 msgstr "Як глобально (увімк.)"
 
 #: src/renderer/views/SettingsOverlay/parts/SearchExcludeBody.tsx
-#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndex.ts
+#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndexAgentEntries.ts
 msgid "Use ignore files"
 msgstr "Використовувати файли ignore"
 
@@ -22547,8 +22569,8 @@ msgid "Use lowercase letters, numbers, and hyphens."
 msgstr "Використовуйте малі латинські літери, цифри та дефіси."
 
 #: src/renderer/components/composer/MemoryAddMenu.tsx
-#: src/renderer/views/SettingsOverlay/parts/MemorySettings.tsx
-#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndex.ts
+#: src/renderer/views/SettingsOverlay/parts/MemorySettingsFields.tsx
+#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndexAgentEntries.ts
 msgid "Use memory"
 msgstr "Використовувати пам'ять"
 
@@ -22603,7 +22625,7 @@ msgstr "Використовуйте цей обліковий запис для
 msgid "Use this folder"
 msgstr "Використати цю папку"
 
-#: src/renderer/views/SettingsOverlay/parts/RemoteAccessSettings.tsx
+#: src/renderer/views/SettingsOverlay/parts/RemoteAccessPairingCard.tsx
 msgid "Use this link on devices connected to the same network."
 msgstr "Використовуйте це посилання на пристроях, підключених до тієї самої мережі."
 
@@ -22779,7 +22801,7 @@ msgstr "Переглянуто в Poracode"
 msgid "Viewed on source host"
 msgstr "Переглянуто на вихідному хості"
 
-#: src/renderer/views/SettingsOverlay/parts/RemoteAccessSettings.tsx
+#: src/renderer/views/SettingsOverlay/parts/RemoteAccessPairingCard.tsx
 msgid "Viewer"
 msgstr "Переглядач"
 
@@ -22799,14 +22821,14 @@ msgstr "Ширина області перегляду"
 msgid "Violet"
 msgstr "Фіолетовий"
 
-#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndex.ts
+#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndexAgentEntries.ts
 #: src/renderer/views/SettingsOverlay/parts/SidebarUsageVisibilityPopover.tsx
 #: src/renderer/views/SettingsOverlay/parts/UsageDisplaySettings.tsx
 msgid "Visible in sidebar"
 msgstr "Видимі на бічній панелі"
 
 #: src/renderer/views/SettingsOverlay/parts/ModelVisibilitySection.tsx
-#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndex.ts
+#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndexAgentEntries.ts
 #: src/renderer/views/SettingsOverlay/parts/SingleAgentSettings/parts/ModelVisibilityDropdown.tsx
 msgid "Visible models"
 msgstr "Видимі моделі"
@@ -22885,8 +22907,8 @@ msgstr "Дочекайтеся завершення запуску треда, �
 msgid "Wait for the thread to finish starting."
 msgstr "Зачекайте, поки тред завершить запуск."
 
-#: src/renderer/views/SettingsOverlay/parts/MemorySettings.tsx
-#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndex.ts
+#: src/renderer/views/SettingsOverlay/parts/MemorySettingsFields.tsx
+#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndexAgentEntries.ts
 msgid "Wait this long after a turn finishes."
 msgstr "Чекати стільки після завершення ходу."
 
@@ -22894,19 +22916,19 @@ msgstr "Чекати стільки після завершення ходу."
 msgid "Waiting"
 msgstr "Очікування"
 
-#: src/renderer/views/SettingsOverlay/parts/SingleAgentSettings/SingleAgentSettings.tsx
+#: src/renderer/views/SettingsOverlay/parts/SingleAgentSettings/parts/useAgentEnvironmentControllers.ts
 msgid "Waiting for {authEnv} {authMethodName} authentication. Detected agents will refresh when it finishes."
 msgstr "Очікування автентифікації {authMethodName} у {authEnv}. Виявлені агенти оновляться після завершення."
 
-#: src/renderer/views/SettingsOverlay/parts/SingleAgentSettings/SingleAgentSettings.tsx
+#: src/renderer/views/SettingsOverlay/parts/SingleAgentSettings/parts/useAgentEnvironmentControllers.ts
 msgid "Waiting for {authMethodName} authentication. Detected agents will refresh when it finishes."
 msgstr "Очікування автентифікації {authMethodName}. Виявлені агенти оновляться після завершення."
 
-#: src/renderer/views/SettingsOverlay/parts/SingleAgentSettings/SingleAgentSettings.tsx
+#: src/renderer/views/SettingsOverlay/parts/SingleAgentSettings/parts/useAgentEnvironmentControllers.ts
 msgid "Waiting for {env} {methodName} authentication. Detected agents will refresh when it finishes."
 msgstr "Очікування автентифікації {methodName} у {env}. Виявлені агенти оновляться після завершення."
 
-#: src/renderer/views/SettingsOverlay/parts/SingleAgentSettings/SingleAgentSettings.tsx
+#: src/renderer/views/SettingsOverlay/parts/SingleAgentSettings/parts/useAgentEnvironmentControllers.ts
 msgid "Waiting for {methodName} authentication. Detected agents will refresh when it finishes."
 msgstr "Очікування автентифікації {methodName}. Виявлені агенти оновляться після завершення."
 
@@ -23011,7 +23033,7 @@ msgstr "Веб-сервер"
 #. External link to the product website
 #: src/renderer/views/MainView/parts/RightPanel/parts/BrowserPanel/parts/BrowserPasswordsPage.tsx
 #: src/renderer/views/SettingsOverlay/parts/AboutSettings.tsx
-#: src/renderer/views/SettingsOverlay/parts/AcpRegistrySettings.tsx
+#: src/renderer/views/SettingsOverlay/parts/AcpRegistryAgentCard.tsx
 msgid "Website"
 msgstr "Вебсайт"
 
@@ -23040,7 +23062,7 @@ msgid "Weekend builder: {percent}% of your recent prompts ran on weekends"
 msgstr "Вихідні в справі: {percent}% недавніх запитів були у вихідні"
 
 #: src/renderer/views/SchedulesView/ScheduleEditor.tsx
-#: src/renderer/views/SettingsOverlay/parts/MemorySettings.tsx
+#: src/renderer/views/SettingsOverlay/parts/MemorySettingsFields.tsx
 msgid "Weekly"
 msgstr "Щотижня"
 
@@ -23081,8 +23103,8 @@ msgstr "Що нового"
 msgid "What's new in Poracode, newest first."
 msgstr "Що нового в Poracode, спочатку найновіші."
 
-#: src/renderer/views/SettingsOverlay/parts/MemorySettings.tsx
-#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndex.ts
+#: src/renderer/views/SettingsOverlay/parts/MemorySettingsFields.tsx
+#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndexAgentEntries.ts
 msgid "When a thread is deleted"
 msgstr "Коли тред видаляють"
 
@@ -23091,7 +23113,7 @@ msgid "When enabled, search respects <0>.gitignore</0> entries."
 msgstr "Коли увімкнено, пошук враховує записи <0>.gitignore</0>."
 
 #: src/renderer/views/SettingsOverlay/parts/BrowserSettings.tsx
-#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndex.ts
+#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndexAgentEntries.ts
 msgid "When links open in a Poracode browser tab, choose where the browser is revealed."
 msgstr "Коли посилання відкриваються у вкладці браузера Poracode, виберіть, де показується браузер."
 
@@ -23099,8 +23121,8 @@ msgstr "Коли посилання відкриваються у вкладці
 msgid "When off, suppress notifications from terminal threads whose status comes from the OSC fallback (no CLI hook plugin)."
 msgstr "Коли вимкнено, придушувати сповіщення від термінальних тредів, статус яких надходить із резервного механізму OSC (без плагіна хуків CLI)."
 
-#: src/renderer/views/SettingsOverlay/parts/MemorySettings.tsx
-#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndex.ts
+#: src/renderer/views/SettingsOverlay/parts/MemorySettingsFields.tsx
+#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndexAgentEntries.ts
 msgid "When to capture"
 msgstr "Коли запам'ятовувати"
 

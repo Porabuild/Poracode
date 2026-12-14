@@ -205,6 +205,10 @@ internal val schema_60fc988aefaed4f5: RemoteSchema by lazy {
     RemoteSchema(type = "string", literals = listOf(JsonPrimitive("start")), unknownPolicy = RemoteUnknownFieldPolicy.STRIP)
 }
 
+internal val schema_612c3f3d0e85c0bb: RemoteSchema by lazy {
+    RemoteSchema(type = "object", required = setOf("settings"), properties = mapOf("settings" to schema_e4a94c7aa40d5444), additionalAllowed = true, unknownPolicy = RemoteUnknownFieldPolicy.STRIP)
+}
+
 internal val schema_61b9b3b3c244a2ad: RemoteSchema by lazy {
     RemoteSchema(type = "object", required = setOf("captureTiming", "enabled", "entryCount", "lastDreamAt", "lastDreamSummary", "learning", "pendingCandidates", "suggestionCount", "syncEnabled", "threadMode"), properties = mapOf("captureTiming" to schema_21aabfa8248a23b3, "enabled" to schema_feeb8bb50144d96d, "entryCount" to schema_56aa0e45cbdce0d0, "lastDreamAt" to schema_2d0b6ec9f2b2decf, "lastDreamCounts" to schema_4fbe9bf7e2323309, "lastDreamRunId" to schema_2d0b6ec9f2b2decf, "lastDreamSummary" to schema_2d0b6ec9f2b2decf, "learning" to schema_feeb8bb50144d96d, "pendingCandidates" to schema_56aa0e45cbdce0d0, "suggestionCount" to schema_56aa0e45cbdce0d0, "syncEnabled" to schema_feeb8bb50144d96d, "threadMode" to schema_7d35bc9ac5ba82b5), additionalAllowed = true, unknownPolicy = RemoteUnknownFieldPolicy.STRIP)
 }

@@ -480,9 +480,19 @@ export class PrWatchService {
         this.options.store.delete(summaryCurrent.projectId, summaryCurrent.prNumber);
         return;
       }
-      // A submitted merge remains pending even if host readiness fluctuates.
-      // The versioned marker survives restarts; only a new head permits resubmission.
-      if (pr.source && summaryCurrent.lastCheckKey === `forge-merge-v1:${pr.headSha ?? ""}`) {
+      // Keep the receipt across readiness fluctuations, but inspect a concrete
+      // conflict or failed check after a head leaves the queue.
+      const needsRepair =
+        summaryCurrent.watchEnabled &&
+        (pr.mergeable === "CONFLICTING" ||
+          pr.mergeStateStatus === "DIRTY" ||
+          pr.checksStatus === "FAILURE" ||
+          pr.reviewDecision === "CHANGES_REQUESTED");
+      if (
+        pr.source &&
+        summaryCurrent.lastCheckKey === `forge-merge-v1:${pr.headSha ?? ""}` &&
+        !needsRepair
+      ) {
         this.options.onPrObserved?.(summaryCurrent, pr);
         return;
       }
@@ -530,10 +540,24 @@ export class PrWatchService {
       )
         throw new Error(msg("forge.watchChanged"));
       this.options.onPrObserved?.(current, pr, details);
+      // Another client can enqueue this head before this watch submits it.
+      const mergeKey = `forge-merge-v1:${pr.headSha ?? ""}`;
+      if (detailsResult.value.isInMergeQueue) {
+        if (current.autoMerge && pr.headSha && current.lastCheckKey !== mergeKey) {
+          this.options.store.patchRuntime(current.projectId, current.prNumber, {
+            lastCheckKey: mergeKey,
+            lastError: null,
+            blockedReason: null,
+          });
+        }
+        return;
+      }
+      const queueEnabled = detailsResult.value.isMergeQueueEnabled === true;
       const signalEvaluation = await this.options.signalEvaluator.evaluate(
         pr,
         details,
         reviewThreads,
+        queueEnabled,
       );
       if (this.disposed) return;
       assertCurrent();
@@ -558,9 +582,9 @@ export class PrWatchService {
         return;
       }
 
+      if (current.lastCheckKey === mergeKey) return;
       if (current.autoMerge && autoMergeReady) {
         try {
-          const mergeKey = `forge-merge-v1:${pr.headSha ?? ""}`;
           const preferredMethod = this.options.getMergeMethod();
           const method =
             pr.source && !pr.source.capabilities.mergeMethods.includes(preferredMethod)

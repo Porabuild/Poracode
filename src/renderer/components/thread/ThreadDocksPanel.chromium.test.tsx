@@ -1,4 +1,4 @@
-import { cleanup, fireEvent, render, screen, within } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import "@/renderer/tailwind.css";
 import type { Thread, ToolCallPayload } from "@/shared/contracts";
@@ -11,13 +11,28 @@ import { useSharedSettings } from "@/renderer/state/sharedSettingsStore";
 import { useThreadGoalDockStore } from "@/renderer/state/threadGoalDockStore";
 import { ThreadDocksPanel } from "./ThreadDocksPanel";
 
-async function browserPage() {
-  const { page } = (await import("vitest/browser")) as unknown as {
+async function browserContext() {
+  return (await import("vitest/browser")) as unknown as {
     page: {
       viewport: (w: number, h: number) => Promise<void>;
     };
+    userEvent: {
+      pointer: (
+        actions: ReadonlyArray<{
+          coords?: { x: number; y: number };
+          keys?: string;
+        }>,
+      ) => Promise<void>;
+    };
   };
-  return page;
+}
+
+async function browserPage() {
+  return (await browserContext()).page;
+}
+
+function nextAnimationFrame(): Promise<void> {
+  return new Promise((resolve) => requestAnimationFrame(() => resolve()));
 }
 
 const sampleImageSvg = (label: string, accent: string, bg: string) =>
@@ -220,12 +235,12 @@ afterEach(() => {
   cleanup();
 });
 
-function assertDockHeaderAlignment(docks: Iterable<HTMLElement>) {
+async function assertDockHeaderAlignment(docks: Iterable<HTMLElement>) {
   const centerY = (rect: DOMRect) => (rect.top + rect.bottom) / 2;
   const iconLefts: number[] = [];
   const chevronRights: number[] = [];
   for (const dock of docks) {
-    const handle = dock.querySelector<HTMLButtonElement>('button[aria-label^="Reorder "]')!;
+    expect(dock.querySelector('button[aria-label^="Reorder "]')).toBeNull();
     const card = dock.querySelector<HTMLElement>('[data-placement="right"]')!;
     const headerRow = card.querySelector<HTMLElement>("div.h-9")!;
     const toggle = headerRow.querySelector<HTMLButtonElement>("button[aria-expanded]")!;
@@ -234,12 +249,11 @@ function assertDockHeaderAlignment(docks: Iterable<HTMLElement>) {
     const actions = headerRow.lastElementChild as HTMLElement;
     const chevron = actions.lastElementChild as HTMLElement;
 
-    const handleRect = handle.getBoundingClientRect();
     const cardRect = card.getBoundingClientRect();
     const headerMid = centerY(headerRow.getBoundingClientRect());
-    expect(handleRect.left).toBeGreaterThan(cardRect.left);
-    expect(handleRect.top).toBeGreaterThanOrEqual(cardRect.top);
-    expect(Math.abs(centerY(handleRect) - headerMid)).toBeLessThanOrEqual(1);
+    expect(toggle).toHaveClass("cursor-grab");
+    await waitFor(() => expect(toggle).toHaveAttribute("aria-roledescription", "draggable"));
+    expect(iconSlot.getBoundingClientRect().left - cardRect.left).toBeGreaterThanOrEqual(11);
     expect(Math.abs(centerY(iconSlot.getBoundingClientRect()) - headerMid)).toBeLessThanOrEqual(1);
     expect(Math.abs(centerY(titleEl.getBoundingClientRect()) - headerMid)).toBeLessThanOrEqual(1.5);
     expect(Math.abs(centerY(chevron.getBoundingClientRect()) - headerMid)).toBeLessThanOrEqual(1);
@@ -263,7 +277,7 @@ function assertDockHeaderAlignment(docks: Iterable<HTMLElement>) {
 
 describe("ThreadDocksPanel cards", () => {
   it.each(["dark", "light"] as const)(
-    "renders distinct Soft hairline cards with inner drag handles and circular meters in %s mode",
+    "renders distinct Soft hairline cards with draggable header titles and circular meters in %s mode",
     async (themeMode) => {
       const page = await browserPage();
       await page.viewport(360, 1080);
@@ -328,9 +342,10 @@ describe("ThreadDocksPanel cards", () => {
           expect(curRect.top - prevRect.bottom).toBeGreaterThanOrEqual(7);
         }
 
-        // Every drag handle sits inside its card header, and header icons, titles,
-        // drag handles, and chevrons share exact vertical centering and columns.
-        assertDockHeaderAlignment(container.querySelectorAll<HTMLElement>("[data-dock-kind]"));
+        // Header icons and chevrons share exact vertical centering and columns without grip handles.
+        await assertDockHeaderAlignment(
+          container.querySelectorAll<HTMLElement>("[data-dock-kind]"),
+        );
 
         // Both collapsed cards display rings with the same visible diameter.
         const contextCard = screen.getByRole("region", { name: "Context window" });
@@ -361,7 +376,7 @@ describe("ThreadDocksPanel cards", () => {
   );
 
   it.each(["dark", "light"] as const)(
-    "gives Crossagents its own drag handle and aligns header icons and chevrons with Subagents, Thread info, Context window, and Usage in %s mode",
+    "gives Crossagents its own draggable header and aligns header icons and chevrons with Subagents, Thread info, Context window, and Usage in %s mode",
     async (themeMode) => {
       const page = await browserPage();
       await page.viewport(360, 1080);
@@ -428,13 +443,122 @@ describe("ThreadDocksPanel cards", () => {
           "context",
           "usage",
         ]);
-        expect(screen.getByRole("button", { name: "Reorder Subagents" })).toBeVisible();
-        expect(screen.getByRole("button", { name: "Reorder Crossagents" })).toBeVisible();
+        expect(
+          within(container.querySelector<HTMLElement>('[data-dock-kind="agents"]')!).getByRole(
+            "button",
+            { name: "Subagents" },
+          ),
+        ).toHaveClass("cursor-grab");
+        expect(
+          within(container.querySelector<HTMLElement>('[data-dock-kind="crossagents"]')!).getByRole(
+            "button",
+            { name: "Crossagents" },
+          ),
+        ).toHaveClass("cursor-grab");
 
-        assertDockHeaderAlignment(docks);
+        await assertDockHeaderAlignment(docks);
       } finally {
         useSharedSettings.setState({ themeMode: previousThemeMode });
       }
     },
   );
+
+  it("reorders dock cards by dragging icon and title without toggling collapse, while clicks still toggle", async () => {
+    const { page, userEvent } = await browserContext();
+    await page.viewport(360, 760);
+    useSharedSettings.setState({
+      themeMode: "dark",
+      threadDocksPlacement: "right",
+      threadDocksOrder: ["info", "context", "usage"],
+    });
+
+    const { container } = render(
+      <AppProvider>
+        <div style={{ width: 340, height: 700 }}>
+          <ThreadDocksPanel threadId="thread-cards" />
+        </div>
+      </AppProvider>,
+    );
+
+    const dockKinds = () =>
+      [...container.querySelectorAll<HTMLElement>("[data-dock-kind]")].map((el) =>
+        el.getAttribute("data-dock-kind"),
+      );
+    expect(dockKinds()).toEqual([
+      "info",
+      "context",
+      "usage",
+      "goal",
+      "plan",
+      "images",
+      "files",
+      "artifacts",
+    ]);
+
+    const infoCard = container.querySelector<HTMLElement>('[data-dock-kind="info"]')!;
+    const contextHeader = screen.getByRole("button", { name: "Context window" });
+    await waitFor(() => expect(contextHeader).toHaveAttribute("aria-roledescription", "draggable"));
+
+    const fromRect = contextHeader.getBoundingClientRect();
+    const toRect = infoCard.getBoundingClientRect();
+    const startX = fromRect.left + 12;
+    const startY = fromRect.top + fromRect.height / 2;
+    const targetX = toRect.left + toRect.width / 2;
+    const targetY = toRect.top + 8;
+
+    await userEvent.pointer([
+      { coords: { x: startX, y: startY } },
+      { coords: { x: startX, y: startY }, keys: "[MouseLeft>]" },
+      { coords: { x: startX, y: startY - 8 } },
+    ]);
+    await nextAnimationFrame();
+    await nextAnimationFrame();
+
+    await userEvent.pointer([
+      { coords: { x: targetX, y: (startY + targetY) / 2 } },
+      { coords: { x: targetX, y: targetY } },
+    ]);
+    await nextAnimationFrame();
+    await nextAnimationFrame();
+
+    await userEvent.pointer([{ coords: { x: targetX, y: targetY }, keys: "[/MouseLeft]" }]);
+    await nextAnimationFrame();
+
+    await waitFor(() => {
+      expect(dockKinds()).toEqual([
+        "context",
+        "info",
+        "usage",
+        "goal",
+        "plan",
+        "images",
+        "files",
+        "artifacts",
+      ]);
+    });
+    // Dragging via icon/title must not expand the collapsed Context window card.
+    expect(screen.getByRole("button", { name: "Context window" })).toHaveAttribute(
+      "aria-expanded",
+      "false",
+    );
+
+    // Plain click on the title expands it.
+    const titleRect = screen.getByText("Context window").getBoundingClientRect();
+    await userEvent.pointer([
+      {
+        coords: {
+          x: titleRect.left + titleRect.width / 2,
+          y: titleRect.top + titleRect.height / 2,
+        },
+        keys: "[MouseLeft]",
+      },
+    ]);
+    await waitFor(() => {
+      expect(screen.getByRole("button", { name: "Context window" })).toHaveAttribute(
+        "aria-expanded",
+        "true",
+      );
+      expect(screen.getByText("267K used")).toBeVisible();
+    });
+  });
 });

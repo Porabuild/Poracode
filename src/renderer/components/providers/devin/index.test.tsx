@@ -40,16 +40,20 @@ describe("Devin presentation defaults", () => {
       onConfigChange: vi.fn<(patch: Partial<ThreadConfig>) => void>(),
     };
     for (const presentationMode of ["gui", "terminal"] as const) {
+      const permissionIds = (showAllPermissionModes: boolean) => {
+        const permission = getComposerControls("devin")?.({
+          ...baseInput,
+          presentationMode,
+          showAllPermissionModes,
+        })?.find((control) => "iconKind" in control && control.iconKind === "permission") as
+          | { options: ReadonlyArray<{ id: string }> }
+          | undefined;
+        return permission?.options.map((option) => option.id);
+      };
+      expect(permissionIds(true)).toEqual(["normal", "accept-edits", "smart", "bypass"]);
+      // Smart is Devin's Auto posture; bypass is Trusted.
+      expect(permissionIds(false)).toEqual(["smart", "bypass"]);
       const controls = getComposerControls("devin")?.({ ...baseInput, presentationMode }) ?? [];
-      const permission = controls.find(
-        (control) => "iconKind" in control && control.iconKind === "permission",
-      ) as { options: ReadonlyArray<{ id: string }> } | undefined;
-      expect(permission?.options.map((option) => option.id)).toEqual([
-        "normal",
-        "accept-edits",
-        "smart",
-        "bypass",
-      ]);
       const mode = controls.find((control) => "iconKind" in control && control.iconKind === "mode");
       expect(mode).toBeDefined();
     }

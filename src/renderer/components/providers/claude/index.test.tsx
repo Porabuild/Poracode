@@ -27,8 +27,10 @@ const capabilities = {
   approvalPolicies: [
     { id: "default", label: "Default" },
     { id: "auto", label: "Auto mode" },
-    { id: "bypassPermissions", label: "Bypass Permissions" },
+    { id: "bypassPermissions", label: "Trusted" },
   ],
+  bypassPermissions: { approvalPolicy: "bypassPermissions" },
+  autoApproval: { approvalPolicy: "auto" },
   sandboxModes: [],
   supportsResume: true,
   supportsDirectInput: true,
@@ -55,7 +57,7 @@ describe("Claude composer controls", () => {
     const permission = controls?.find(isPermissionControl);
     expect(permission && "options" in permission ? permission.options : []).toContainEqual({
       id: "auto",
-      label: "Auto mode",
+      label: "Auto",
     });
   });
 
@@ -71,7 +73,7 @@ describe("Claude composer controls", () => {
       const permission = controls?.find(isPermissionControl);
       expect(permission && "options" in permission ? permission.options : []).toContainEqual({
         id: "auto",
-        label: "Auto mode",
+        label: "Auto",
       });
     }
   });
@@ -87,7 +89,7 @@ describe("Claude composer controls", () => {
     const permission = controls?.find(isPermissionControl);
     expect(permission && "options" in permission ? permission.options : []).toContainEqual({
       id: "auto",
-      label: "Auto mode",
+      label: "Auto",
     });
   });
 
@@ -97,16 +99,52 @@ describe("Claude composer controls", () => {
       config: { model: "haiku", approvalPolicy: "auto" },
       isDisabled: false,
       onConfigChange: () => undefined,
+      showAllPermissionModes: true,
     });
 
     const permission = controls?.find(isPermissionControl);
     expect(permission && "options" in permission ? permission.options : []).not.toContainEqual({
       id: "auto",
-      label: "Auto mode",
+      label: "Auto",
     });
     expect(permission && "value" in permission ? permission.value : undefined).toBe(
       "bypassPermissions",
     );
+  });
+
+  it("shows a single Trusted toggle for Haiku when restricted modes are hidden", () => {
+    const controls = getComposerControls("claude")?.({
+      capabilities,
+      config: { model: "haiku", approvalPolicy: "bypassPermissions" },
+      isDisabled: false,
+      onConfigChange: () => undefined,
+    });
+
+    expect(controls?.find(isPermissionControl)).toMatchObject({
+      kind: "toggle",
+      label: "Trusted",
+      isSelected: true,
+    });
+  });
+
+  it("honors defaultApprovalPolicy when config.approvalPolicy is unset", () => {
+    const withDefault = { ...capabilities, defaultApprovalPolicy: "default" };
+    const hidden = getComposerControls("claude")?.({
+      capabilities: withDefault,
+      config: { model: "claude-opus-5" },
+      isDisabled: false,
+      onConfigChange: () => undefined,
+    });
+    expect(hidden?.find(isPermissionControl)).toMatchObject({ value: "auto" });
+
+    const shown = getComposerControls("claude")?.({
+      capabilities: withDefault,
+      config: { model: "claude-opus-5" },
+      isDisabled: false,
+      onConfigChange: () => undefined,
+      showAllPermissionModes: true,
+    });
+    expect(shown?.find(isPermissionControl)).toMatchObject({ value: "default" });
   });
 
   it("uses the Claude composer controls for profile-backed Claude providers", () => {

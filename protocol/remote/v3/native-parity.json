@@ -11734,6 +11734,19 @@
         }
       },
       {
+        "id": "terminal-input",
+        "batch": "terminal",
+        "note": "Capability-negotiated low-latency WebSocket PTY input; desktop/web clients use it when advertised while native iOS and Android keep using HTTP POST /api/threads/{threadId}/terminal/write until native WS input adoption lands.",
+        "ios": {
+          "wire": { "disposition": "planned", "evidence": [] },
+          "ui": { "disposition": "planned", "evidence": [] }
+        },
+        "android": {
+          "wire": { "disposition": "planned", "evidence": [] },
+          "ui": { "disposition": "planned", "evidence": [] }
+        }
+      },
+      {
         "id": "git-state-interests",
         "batch": "projects",
         "ios": {

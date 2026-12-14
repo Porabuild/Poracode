@@ -21,6 +21,8 @@
     <string name="crews_selected">已选择</string>
     <string name="settings_agents_enabled_title">已启用的代理</string>
     <string name="settings_agents_visible_models">可见模型</string>
+    <string name="settings_agents_show_all_permission_modes">显示所有权限模式</string>
+    <string name="settings_agents_show_all_permission_modes_description">权限选择器显示智能体的所有模式，而不仅是“自动”和“完全信任”。</string>
     <string name="settings_agents_visible_models_count">已显示 %1$d / %2$d 个模型</string>
     <string name="settings_agents_manage_models">管理</string>
     <string name="settings_agents_provider_order">提供商顺序</string>

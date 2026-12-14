@@ -3,12 +3,12 @@
   "contract": "poracode.remote",
   "protocolVersion": 17,
   "bindingFormatVersion": 2,
-  "manifestHash": "sha256:4c441babc8438fe97065392f95fcd89ee07ed41b3987fb9dd9fd9079a9c603bd",
-  "keyCount": 392,
+  "manifestHash": "sha256:37f5fb67ecabc72c1c1dcfde7b8df8741420bc936e515bad9be3f1b63c0abbc6",
+  "keyCount": 393,
   "counts": {
     "route": 136,
     "procedure": 195,
-    "ws-client": 12,
+    "ws-client": 13,
     "ws-server": 14,
     "replay": 19,
     "runtime": 16
@@ -1509,6 +1509,10 @@
     "ws-client:ping": {
       "kind": "ws-client",
       "id": "ping"
+    },
+    "ws-client:terminal-input": {
+      "kind": "ws-client",
+      "id": "terminal-input"
     },
     "ws-client:terminal-unwatch": {
       "kind": "ws-client",

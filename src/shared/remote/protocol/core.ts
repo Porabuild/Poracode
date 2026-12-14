@@ -70,6 +70,8 @@ import { gitStatePatchSchema } from "../../gitState";
 // 152->154 while the manifest hash and Swift shard count (182) stay unchanged.
 // v17 also requires generation boundaries in terminal snapshots and live events;
 // v16 readers cannot present a re-adopted stream without false continuity.
+// PR queue flags are optional read metadata. Older hosts omit them and older
+// clients ignore them without changing any merge command or watch record.
 export const PORACODE_REMOTE_PROTOCOL_VERSION = 17;
 // Optional provider-usage ringLayouts adds display metadata only: v14 readers
 // ignore unknown fields, and new readers accept previous responses without it.
@@ -242,6 +244,14 @@ export const TERMINAL_CURSOR_SYNC_VERSION = 1 as const;
  * contract, so version-1 watches never receive v2 frames.
  */
 export const TERMINAL_CURSOR_SYNC_V2_VERSION = 2 as const;
+
+/**
+ * Low-latency live PTY input over the already-open event WebSocket
+ * (`terminal-input`). Additive within protocol v17: older hosts omit this
+ * capability and keep receiving HTTP `POST /api/threads/{threadId}/terminal/write`.
+ */
+export const TERMINAL_WS_INPUT_VERSION = 1 as const;
+export const MAX_TERMINAL_WS_INPUT_CHARS = 65_536 as const;
 
 /** Positive capability version integers; unknown future versions are accepted. */
 export const remoteCapabilityVersionsSchema = z.array(z.number().int().positive()).min(1);
@@ -493,6 +503,8 @@ export const remoteEnvironmentCapabilitiesSchema = z.object({
     })
     .optional(),
   terminalCursorSync: remoteTerminalCursorSyncCapabilitySchema.optional(),
+  /** Low-latency live PTY input over the event WebSocket (`terminal-input`). */
+  terminalInput: z.object({ versions: remoteCapabilityVersionsSchema }).optional(),
   /**
    * Chunked attachment uploads. Optional and additive on protocol 16: an older
    * host omits it and clients keep the single-request 20 MiB route. `maxBytes`

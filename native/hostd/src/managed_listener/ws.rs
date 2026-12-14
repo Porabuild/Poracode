@@ -182,6 +182,7 @@ impl Sessions {
             "browser-unwatch" => {
                 session.browser_watching = false;
             }
+            "terminal-input" if !session.has_scope("terminal:operate") => return Ok(denied()),
             "browser-input" if !session.has_scope("session:operate") => return Ok(denied()),
             "cross-host-read-result" if !session.has_scope("session:operate") => {
                 return Ok(denied());
@@ -303,6 +304,8 @@ impl Session {
     }
 }
 
+const MAX_TERMINAL_WS_INPUT_CHARS: usize = 65_536;
+
 fn valid_message(kind: &str, message: &Value) -> bool {
     let string = |name: &str, max: usize| {
         message[name]
@@ -326,6 +329,7 @@ fn valid_message(kind: &str, message: &Value) -> bool {
             string("id", usize::MAX) && message.get("cursorSync").is_none_or(valid_cursor_sync)
         }
         "terminal-unwatch" => string("id", usize::MAX),
+        "terminal-input" => string("id", usize::MAX) && string("data", MAX_TERMINAL_WS_INPUT_CHARS),
         "terminal-watch-baseline-ack" => {
             string("id", usize::MAX) && valid_cursor_ack(&message["cursorSync"])
         }
@@ -661,5 +665,57 @@ mod tests {
             )
             .unwrap();
         assert!(sessions.sessions.is_empty());
+    }
+
+    #[test]
+    fn validates_terminal_input_scope_and_length() {
+        let (mut sessions, connection, _) = opened();
+        let denied = sessions
+            .dispatch(
+                "host.listener.ws.message",
+                &json!({
+                    "connectionId": connection.to_string(),
+                    "text": "{\"type\":\"terminal-input\",\"id\":\"t1\",\"data\":\"ls\\r\"}",
+                }),
+            )
+            .unwrap();
+        assert_eq!(denied["reason"], "scope_denied");
+
+        let oper_conn = Uuid::new_v4();
+        let oper_lease = Uuid::new_v4();
+        sessions
+            .dispatch(
+                "host.listener.ws.open",
+                &json!({
+                    "connectionId": oper_conn.to_string(),
+                    "leaseId": oper_lease.to_string(),
+                    "principalId": "session-oper",
+                    "scopes": ["session:read", "terminal:read", "terminal:operate"],
+                    "expiresAtMs": now_ms() + 60_000,
+                }),
+            )
+            .unwrap();
+        let accepted = sessions
+            .dispatch(
+                "host.listener.ws.message",
+                &json!({
+                    "connectionId": oper_conn.to_string(),
+                    "text": "{\"type\":\"terminal-input\",\"id\":\"t1\",\"data\":\"ls\\r\"}",
+                }),
+            )
+            .unwrap();
+        assert_eq!(accepted["accepted"], true);
+
+        let too_large = "x".repeat(MAX_TERMINAL_WS_INPUT_CHARS + 1);
+        let rejected = sessions
+            .dispatch(
+                "host.listener.ws.message",
+                &json!({
+                    "connectionId": oper_conn.to_string(),
+                    "text": json!({"type": "terminal-input", "id": "t1", "data": too_large}).to_string(),
+                }),
+            )
+            .unwrap();
+        assert_eq!(rejected["reason"], "invalid_message");
     }
 }

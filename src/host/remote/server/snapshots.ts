@@ -28,6 +28,7 @@ import {
   REMOTE_CROSS_HOST_THREAD_READS_VERSION,
   REMOTE_THREAD_CONVERSATION_READS_VERSION,
   REMOTE_STANDARD_SCOPES,
+  TERMINAL_WS_INPUT_VERSION,
   remoteAgentStatusesSchema,
   remoteEnvironmentDescriptorSchema,
   remoteRuntimeItemsPageSchema,
@@ -179,6 +180,9 @@ export function descriptor(ctx: RemoteServerContext): RemoteEnvironmentDescripto
         : {}),
       terminalCursorSync: {
         versions: [...TERMINAL_CURSOR_SYNC_SUPPORTED_VERSIONS],
+      },
+      terminalInput: {
+        versions: [TERMINAL_WS_INPUT_VERSION],
       },
       // Advertised only when this composition can stage chunked uploads.
       // Older clients ignore the unknown capability and stay on the 20 MiB route.

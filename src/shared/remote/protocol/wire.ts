@@ -7,6 +7,7 @@ import { gitStateInterestSchema } from "../../gitState";
 import { sharedSettingsSchema } from "../../settings";
 import { EVENT_SEQUENCE_SPACES } from "../../eventSequenceSpace";
 import {
+  MAX_TERMINAL_WS_INPUT_CHARS,
   TERMINAL_CURSOR_SYNC_VERSION,
   TERMINAL_CURSOR_SYNC_V2_VERSION,
   remoteTerminalCursorSchema,
@@ -149,6 +150,9 @@ export const remoteSettingsSchema = sharedSettingsSchema
     // Additive host-owned lifecycle, admission, and Windows shell policies.
     // Older hosts omit them; remote edits keep the fields sparse.
     autoMarkDoneOnPrMerge: sharedSettingsSchema.shape.autoMarkDoneOnPrMerge.optional(),
+    // Host-owned composer preference: off (absent on older hosts) limits
+    // permission pickers to Auto and Trusted. Remote edits keep it sparse.
+    showAllPermissionModes: sharedSettingsSchema.shape.showAllPermissionModes.optional(),
     staleThreadUnloadMinutes: sharedSettingsSchema.shape.staleThreadUnloadMinutes.optional(),
     hostResourceAdmission: sharedSettingsSchema.shape.hostResourceAdmission.optional(),
     windowsShellPath: sharedSettingsSchema.shape.windowsShellPath.optional(),
@@ -379,6 +383,14 @@ export const remoteWebSocketClientMessageSchema = z.discriminatedUnion("type", [
     cursorSync: remoteTerminalCursorSyncRequestSchema.optional(),
   }),
   z.object({ type: z.literal("terminal-unwatch"), id: z.string().min(1) }),
+  // Live PTY input over the already-open event WebSocket, avoiding per-keystroke
+  // HTTP POST roundtrips and bridge overhead. Negotiated via
+  // `capabilities.terminalInput` so older hosts keep receiving HTTP `terminal/write`.
+  z.object({
+    type: z.literal("terminal-input"),
+    id: z.string().min(1),
+    data: z.string().min(1).max(MAX_TERMINAL_WS_INPUT_CHARS),
+  }),
   // Cursor-sync v2 only: per-chunk client ACK releasing baseline credit.
   // Never sent for version-1 watches, so old servers never see it (and an
   // unknown client message type is already safely ignored server-side).

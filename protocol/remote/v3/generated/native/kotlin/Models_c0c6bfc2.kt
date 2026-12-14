@@ -52,7 +52,7 @@ data class RoutesettingsU2DReadResponseU2DSettingsU2DUsage_18dc352c9a(
 typealias RoutesettingsU2DReadResponseU2DSettingsU2DWslCrews_952c3730b7 = Map<String, List<RoutesettingsU2DReadResponseU2DSettingsU2DCrewsU2DItem_94666c7698>>
 
 @Serializable
-data class RoutesettingsU2DReadResponseU2DSettings_d3fe7e6d9d(
+data class RoutesettingsU2DReadResponseU2DSettings_e4a94c7aa4(
     @SerialName("agentSettings") val agentSettings: RoutesettingsU2DReadResponseU2DSettingsU2DAgentSettings_deb61378c1,
     @SerialName("autoArchiveDoneAfterDays") val autoArchiveDoneAfterDays: RemoteField<Long> = RemoteField.Missing,
     @SerialName("autoMarkDoneOnPrMerge") val autoMarkDoneOnPrMerge: RemoteField<Boolean> = RemoteField.Missing,
@@ -87,6 +87,7 @@ data class RoutesettingsU2DReadResponseU2DSettings_d3fe7e6d9d(
     @SerialName("providerOrder") val providerOrder: List<ProcedureapplyNativeMcpSetupResultU2DCandidatesU2DItemU2DId_bf0b727f7b>,
     @SerialName("searchExclude") val searchExclude: RemoteField<RouteagentU2DProfilesU2DCommandResponseU2DInstanceU2DAuthAcknowledgedU2DWsl_cda18ebe4a> = RemoteField.Missing,
     @SerialName("searchUseIgnoreFiles") val searchUseIgnoreFiles: RemoteField<Boolean> = RemoteField.Missing,
+    @SerialName("showAllPermissionModes") val showAllPermissionModes: RemoteField<Boolean> = RemoteField.Missing,
     @SerialName("staleThreadUnloadMinutes") val staleThreadUnloadMinutes: RemoteField<Long> = RemoteField.Missing,
     @SerialName("titleGenEffort") val titleGenEffort: ProcedureapplyNativeMcpSetupResultU2DCandidatesU2DItemU2DId_bf0b727f7b,
     @SerialName("titleGenFast") val titleGenFast: Boolean,
@@ -154,6 +155,7 @@ data class RoutesettingsU2DReadResponseU2DSettings_d3fe7e6d9d(
             RemoteFieldDescriptor("providerOrder", "List<ProcedureapplyNativeMcpSetupResultU2DCandidatesU2DItemU2DId_bf0b727f7b>", true, false, null, null, null, null, null, null, null, null, listOf()),
             RemoteFieldDescriptor("searchExclude", "RouteagentU2DProfilesU2DCommandResponseU2DInstanceU2DAuthAcknowledgedU2DWsl_cda18ebe4a", false, false, null, null, null, null, null, null, null, null, listOf()),
             RemoteFieldDescriptor("searchUseIgnoreFiles", "Boolean", false, false, null, null, null, null, null, null, null, null, listOf()),
+            RemoteFieldDescriptor("showAllPermissionModes", "Boolean", false, false, null, null, null, null, null, null, null, null, listOf()),
             RemoteFieldDescriptor("staleThreadUnloadMinutes", "Long", false, false, 0.0, 9007199254740991.0, null, null, null, null, null, null, listOf()),
             RemoteFieldDescriptor("titleGenEffort", "ProcedureapplyNativeMcpSetupResultU2DCandidatesU2DItemU2DId_bf0b727f7b", true, false, null, null, null, null, null, null, null, null, listOf()),
             RemoteFieldDescriptor("titleGenFast", "Boolean", true, false, null, null, null, null, null, null, null, null, listOf()),

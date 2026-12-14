@@ -32,11 +32,11 @@ const GROK_BUILD_LABEL = "Grok Build";
 // Approval policies surfaced to Poracode. Grok only honors `--always-approve`
 // (bypass) at launch — `--permission-mode <MODE>` is silently ignored by both
 // the TUI and `grok agent stdio` (re-verified live on 0.2.118; see argv.ts).
-// We therefore expose a single Default ↔ Bypass Approvals toggle in the
+// We therefore expose a single Default ↔ Trusted toggle in the
 // composer.
 const GROK_APPROVAL_POLICIES = [
   { id: "default", label: "Default" },
-  { id: "bypassPermissions", label: "Bypass Approvals" },
+  { id: "bypassPermissions", label: "Trusted" },
 ] as const;
 
 // Plan mode is intentionally omitted from the composer surface: it cannot be

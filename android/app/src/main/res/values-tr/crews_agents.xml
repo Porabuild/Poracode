@@ -21,6 +21,8 @@
     <string name="crews_selected">Seçili</string>
     <string name="settings_agents_enabled_title">Etkin ajanlar</string>
     <string name="settings_agents_visible_models">Görünür modeller</string>
+    <string name="settings_agents_show_all_permission_modes">Tüm izin modlarını göster</string>
+    <string name="settings_agents_show_all_permission_modes_description">İzin seçicileri yalnızca Otomatik ve Tam güven yerine temsilcinin tüm modlarını gösterir.</string>
     <string name="settings_agents_visible_models_count">%2$d modelden %1$d tanesi görünür</string>
     <string name="settings_agents_manage_models">Yönet</string>
     <string name="settings_agents_provider_order">Sağlayıcı sırası</string>

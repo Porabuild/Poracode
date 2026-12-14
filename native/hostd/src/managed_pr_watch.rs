@@ -73,11 +73,15 @@ pub fn evaluate(params: &Value) -> Result<Value, String> {
     } else {
         Vec::new()
     };
+    let queue_enabled = params
+        .get("queueEnabled")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
     let merge_issue = if optional_string(pr, "mergeable") == Some("CONFLICTING")
         || optional_string(pr, "mergeStateStatus") == Some("DIRTY")
     {
         Some("DIRTY")
-    } else if optional_string(pr, "mergeStateStatus") == Some("BEHIND") {
+    } else if optional_string(pr, "mergeStateStatus") == Some("BEHIND") && !queue_enabled {
         Some("BEHIND")
     } else if review_blocked {
         Some("REVIEW")
@@ -123,7 +127,7 @@ pub fn evaluate(params: &Value) -> Result<Value, String> {
         "unresolvedThreadIndices":unresolved_thread_indices,
         "blockingReviewIndices":blocking_review_indices,
         "mergeIssue":merge_issue,
-        "autoMergeReady":is_ready_for_auto_merge(pr, checks),
+        "autoMergeReady":is_ready_for_auto_merge(pr, checks, queue_enabled),
     });
     if let Some(issue_key) = issue_key {
         result["issueKey"] = if issue_key.is_empty() {
@@ -159,7 +163,7 @@ fn passive_blocker_key(pr: &Value) -> Result<Option<String>, String> {
     .map_err(|_| "Could not encode PR watch passive blocker key".into())
 }
 
-fn is_ready_for_auto_merge(pr: &Value, checks: &[Value]) -> bool {
+fn is_ready_for_auto_merge(pr: &Value, checks: &[Value], queue_enabled: bool) -> bool {
     let (Some(state), Some(is_draft), Some(mergeable), Some(merge_state)) = (
         optional_string(pr, "state"),
         pr.get("isDraft").and_then(Value::as_bool),
@@ -197,7 +201,8 @@ fn is_ready_for_auto_merge(pr: &Value, checks: &[Value]) -> bool {
         && state == "open"
         && !is_draft
         && mergeable == "MERGEABLE"
-        && merge_state == "CLEAN"
+        && (merge_state == "CLEAN"
+            || (merge_state == "BEHIND" && queue_enabled && checks_status == "SUCCESS"))
         && !review_decision.is_some_and(|status| {
             status.eq_ignore_ascii_case("CHANGES_REQUESTED")
                 || status.eq_ignore_ascii_case("REVIEW_REQUIRED")
@@ -463,6 +468,28 @@ mod tests {
         assert_eq!(parsed[2][1][0], "\u{e000}");
         assert_eq!(parsed[3][0], json!(["thread-1", true, ["c1", "c2"]]));
         assert_eq!(parsed[4], json!(["review-1"]));
+        Ok(())
+    }
+
+    #[test]
+    fn behind_with_queue_enabled_omits_blocker_and_allows_auto_merge() -> Result<(), String> {
+        let mut without_queue = params();
+        without_queue["pr"]["mergeStateStatus"] = json!("BEHIND");
+        let blocked = evaluate(&without_queue)?;
+        assert_eq!(blocked["mergeIssue"].as_str(), Some("BEHIND"));
+        assert_eq!(blocked["autoMergeReady"].as_bool(), Some(false));
+
+        let mut with_queue = without_queue.clone();
+        with_queue["queueEnabled"] = json!(true);
+        let ready = evaluate(&with_queue)?;
+        assert_eq!(ready["mergeIssue"], Value::Null);
+        assert_eq!(ready["issueKey"], Value::Null);
+        assert_eq!(ready["autoMergeReady"].as_bool(), Some(true));
+
+        with_queue["pr"]["checksStatus"] = json!("PENDING");
+        let pending = evaluate(&with_queue)?;
+        assert_eq!(pending["mergeIssue"], Value::Null);
+        assert_eq!(pending["autoMergeReady"].as_bool(), Some(false));
         Ok(())
     }
 }

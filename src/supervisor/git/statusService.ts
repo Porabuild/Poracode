@@ -30,6 +30,7 @@ import {
 } from "./gitProcessAdmission";
 import { isNativeGitHelperActive, queryNativeGitStatusBatch } from "./gitNativeHelperClient";
 import type { NativeGitStatusEntry } from "./gitNativeHelperProtocol";
+import { writeWorktreeConfig } from "./worktreeService";
 import { buildWorktreeLocation } from "@/shared/worktree";
 import {
   applyNumstatCounts,
@@ -327,7 +328,7 @@ export class GitStatusService {
       return;
     }
     try {
-      await execGit(location, ["branch", "--unset-upstream", status.branch]);
+      await writeWorktreeConfig(location, ["branch", "--unset-upstream", status.branch]);
     } catch (error) {
       if (isGitProcessAdmissionError(error)) throw error;
       console.warn("[git] failed to unset inherited worktree upstream:", error);

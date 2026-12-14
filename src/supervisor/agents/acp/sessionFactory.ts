@@ -39,6 +39,7 @@ export type AcpSessionOverrides = Pick<
   AcpStructuredSessionOptions,
   | "assumedMcpCapabilities"
   | "behavior"
+  | "requiresRestartForConfig"
   | "textStreamExtension"
   | "stderrTurnSignalParser"
   | "resolveMode"
@@ -151,6 +152,9 @@ function buildAcpSessionOptions(
       : {}),
     ...(overrides?.resolveModelConfig ? { resolveModelConfig: overrides.resolveModelConfig } : {}),
     ...(overrides?.behavior ? { behavior: overrides.behavior } : {}),
+    ...(overrides?.requiresRestartForConfig
+      ? { requiresRestartForConfig: overrides.requiresRestartForConfig }
+      : {}),
     ...(overrides?.textStreamExtension
       ? { textStreamExtension: overrides.textStreamExtension }
       : {}),

@@ -36,6 +36,7 @@ import com.poracode.app.ui.settingsintegrations.SettingsIntegrationsComposition
 import com.poracode.app.ui.theme.CustomThemeStore
 import com.poracode.app.ui.theme.PoracodeTheme
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.serialization.json.booleanOrNull
 
 @Composable
 fun PoracodeApp(
@@ -249,8 +250,14 @@ fun PoracodeApp(
                                         settingsInformation.entries[lease.key]?.settings,
                                     )
                                 }.orEmpty()
+                                val showAllPermissionModes = settingsHostLease?.let { lease ->
+                                    (settingsInformation.entries[lease.key]?.settings?.settings
+                                        ?.get("showAllPermissionModes") as? kotlinx.serialization.json.JsonPrimitive)
+                                        ?.booleanOrNull
+                                } ?: false
                                 androidx.compose.runtime.CompositionLocalProvider(
                                     com.poracode.app.ui.crews.LocalSavedCrews provides savedCrews,
+                                    com.poracode.app.ui.components.LocalShowAllPermissionModes provides showAllPermissionModes,
                                     com.poracode.app.ui.settings.LocalHostApiClientProvider provides {
                                         settings.createBoundApiClient()
                                     },

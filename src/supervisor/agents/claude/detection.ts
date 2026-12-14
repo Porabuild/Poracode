@@ -52,7 +52,7 @@ export const claudeCapabilities: AgentCapability = {
     { id: "auto", label: "Auto mode" },
     { id: "acceptEdits", label: "Accept Edits" },
     { id: "dontAsk", label: "Don't Ask" },
-    { id: "bypassPermissions", label: "Bypass Permissions" },
+    { id: "bypassPermissions", label: "Trusted" },
   ],
   sandboxModes: [],
   supportsResume: true,
@@ -68,6 +68,7 @@ export const claudeCapabilities: AgentCapability = {
   presentationModes: ["terminal", "gui"],
   defaultApprovalPolicy: CLAUDE_DEFAULT_APPROVAL_POLICY,
   bypassPermissions: { approvalPolicy: CLAUDE_DEFAULT_APPROVAL_POLICY },
+  autoApproval: { approvalPolicy: "auto" },
   // SDK GUI sessions rebuild the MCP server set on every turn, so both
   // toggles stay live mid-thread. Terminal MCPs are fixed at launch.
   mcpScope: { terminal: "launch", gui: "always" },

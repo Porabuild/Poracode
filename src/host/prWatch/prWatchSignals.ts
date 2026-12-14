@@ -28,6 +28,7 @@ export interface PrWatchSignalEvaluator {
     pr: PrData,
     details: PrDetails,
     reviewThreads: PrReviewThread[],
+    queueEnabled?: boolean,
   ): Promise<PrWatchSignalEvaluation>;
 }
 
@@ -52,7 +53,7 @@ export function buildWatchPrompt(
     ),
     ...(signals.mergeIssue === "BEHIND"
       ? [
-          `Merge blocker: the PR branch is behind base branch "${details.baseBranch}". Update the PR branch safely, resolve any resulting conflicts, run the required gates, and push the update.`,
+          `Merge blocker: the PR branch is behind base branch "${details.baseBranch}". Check the live branch rules first. If a merge queue handles integration, leave the branch alone. Otherwise update it only if required, resolve conflicts, verify affected changes, and push the update.`,
         ]
       : signals.mergeIssue === "DIRTY"
         ? [

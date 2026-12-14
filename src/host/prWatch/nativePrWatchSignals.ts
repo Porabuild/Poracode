@@ -29,12 +29,18 @@ export function createNativePrWatchSignalEvaluator(managedRoot: string): PrWatch
       );
       return result.passiveBlockerKey;
     },
-    async evaluate(pr, details, reviewThreads): Promise<PrWatchSignalEvaluation> {
+    async evaluate(
+      pr,
+      details,
+      reviewThreads,
+      queueEnabled = false,
+    ): Promise<PrWatchSignalEvaluation> {
       const result = fullReplySchema.parse(
         await invoke<unknown>("host.prWatch.evaluate", {
           pr: compactPr(pr),
           details: compactDetails(details),
           reviewThreads: compactThreads(reviewThreads),
+          queueEnabled,
         }),
       );
       validateIndices(result.failedCheckIndices, details.checks.length);
