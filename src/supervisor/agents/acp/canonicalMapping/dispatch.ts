@@ -823,7 +823,7 @@ export function mapAcpSessionUpdate(
         itemId: item.itemId,
         payload: emittedPayload,
       };
-      if (isTerminal) {
+      if (toolCall.status === "failed") {
         const resultText = readToolResultErrorText(emittedPayload.result ?? item.payload.result);
         const apiError = resultText ? parseAcpAgentMessageApiError(resultText) : undefined;
         if (apiError) events.push({ type: "error", threadId, message: apiError });
