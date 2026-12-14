@@ -1,6 +1,7 @@
 import { fixtureTerminalQueue } from "@/host/remote/server/terminalScrollbackPersistence.testFixtures";
 import { describe, expect, it, vi } from "vitest";
 import { resetRuntimePersistenceForTests } from "@/host/db/runtimePersistenceRuntime";
+import { MAX_PERSISTED_TERMINAL_SCROLLBACK_CHARS } from "@/host/db/terminalScrollbackStore";
 import {
   MAX_TERMINAL_COLUMN_CHANGES,
   type TerminalColumnChange,
@@ -870,5 +871,53 @@ describe("TerminalScrollbackPersistence async writer flush", () => {
       "clear_thread_terminal_scrollback_v2",
       "clear_thread_terminal_scrollback_v2",
     ]);
+  });
+
+  it("trims pending batches to the retention window under multi-thread backpressure", async () => {
+    const writer = new FakeAsyncWriter();
+    writer.hold = true;
+    const onOverflow = vi.fn<(threadIds: string[]) => void>();
+    const persistence = new TerminalScrollbackPersistence({
+      writer,
+      onOverflow,
+    });
+
+    const threadCount = 8;
+    const chunkSize = 64 * 1024;
+    const chunksPerThread = 38; // ~2.4 MiB per thread
+    let maxObservedPendingBytes = 0;
+
+    for (let chunkIndex = 0; chunkIndex < chunksPerThread; chunkIndex++) {
+      const marker = String(chunkIndex).padStart(4, "0");
+      const chunk = marker.repeat(chunkSize / marker.length);
+      const outputLength = (chunkIndex + 1) * chunk.length;
+      for (let t = 0; t < threadCount; t++) {
+        persistence.handle(output(`thread-${t}`, chunk, outputLength));
+        maxObservedPendingBytes = Math.max(maxObservedPendingBytes, persistence.getPendingBytes());
+      }
+    }
+
+    expect(onOverflow).not.toHaveBeenCalled();
+    expect(persistence.getDroppedBytes()).toBe(0);
+    expect(maxObservedPendingBytes).toBeLessThan(8 * 1024 * 1024);
+
+    writer.release();
+    await persistence.drain();
+
+    expect(persistence.getPendingBytes()).toBe(0);
+    const expectedFinalLength = chunksPerThread * chunkSize;
+    const lastMarker = String(chunksPerThread - 1).padStart(4, "0");
+    for (let t = 0; t < threadCount; t++) {
+      const threadAppends = writer.calls.filter(
+        (call) =>
+          call.op === "append_thread_terminal_output_v2" && call.params.threadId === `thread-${t}`,
+      );
+      const finalAppend = threadAppends.at(-1);
+      expect(finalAppend).toBeDefined();
+      expect(finalAppend?.params.outputLength).toBe(expectedFinalLength);
+      const data = finalAppend?.params.data as string;
+      expect(data.length).toBe(MAX_PERSISTED_TERMINAL_SCROLLBACK_CHARS);
+      expect(data.endsWith(lastMarker.repeat(16))).toBe(true);
+    }
   });
 });

@@ -5,7 +5,10 @@ import {
   type TerminalColumnChange,
 } from "@/shared/terminalColumnHistory";
 import type { TerminalGenerationBoundary } from "@/shared/contracts/thread";
-import type { StreamCommitRef } from "@/host/db/terminalScrollbackStore";
+import {
+  MAX_PERSISTED_TERMINAL_SCROLLBACK_CHARS,
+  type StreamCommitRef,
+} from "@/host/db/terminalScrollbackStore";
 
 const FLUSH_INTERVAL_MS = 250;
 const FLUSH_BATCH_CHARS = 64 * 1024;
@@ -323,6 +326,7 @@ export class TerminalScrollbackPersistence {
     }
     const pending = this.pending.get(threadId);
     if (!pending) return;
+    this.trimPendingToRetention(pending);
     // Posted bytes cannot be withdrawn. Check the caps before moving any
     // more output out of the pending map, even with a stalled native writer.
     const outstanding = this.inFlightAppends.get(threadId)?.output ?? this.retrying.get(threadId);
@@ -639,6 +643,20 @@ export class TerminalScrollbackPersistence {
       this.flushBoundaries(threadId);
       return;
     }
+  }
+
+  private trimPendingToRetention(pending: PendingOutput): void {
+    if (pending.data.length <= MAX_PERSISTED_TERMINAL_SCROLLBACK_CHARS) return;
+    let dropChars = pending.data.length - MAX_PERSISTED_TERMINAL_SCROLLBACK_CHARS;
+    if (dropChars < pending.data.length && isLowSurrogate(pending.data.charCodeAt(dropChars))) {
+      dropChars += 1;
+    }
+    const retained = pending.data.slice(dropChars);
+    const nextBytes = Buffer.byteLength(retained, "utf8");
+    this.pendingBytes += nextBytes - pending.bytes;
+    pending.data = retained;
+    pending.bytes = nextBytes;
+    pending.startCursor += dropChars;
   }
 
   private enforceGlobalCap(): void {
