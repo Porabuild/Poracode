@@ -45,6 +45,7 @@ import {
   PORACODE_ACP_DETACHED_SUBAGENT_ACTIVITY_META_KEY,
   PORACODE_ACP_DETACHED_SUBAGENT_META_KEY,
   PORACODE_ACP_NEW_ASSISTANT_ITEM_META_KEY,
+  PORACODE_ACP_PARENT_TOOL_CALL_ID_META_KEY,
   PORACODE_ACP_SYNTHESIZE_SUBAGENT_RESULT_META_KEY,
   readAcpSubAgentProgressMeta,
   readAcpSubAgentStatusMeta,
@@ -59,7 +60,13 @@ import {
   hasOpenContentItems,
   newItemId,
 } from "./state";
-import type { ActiveAcpSubAgent, AcpMapperState, AcpContentItemState } from "./state";
+import type {
+  ActiveAcpSubAgent,
+  AcpMapperState,
+  AcpContentItemState,
+  AcpPlanStep,
+  AcpToolCallItemState,
+} from "./state";
 import {
   mapAcpCanonicalGoalUpdate as mapAcpCommandGoalUpdate,
   readAcpCanonicalGoalUpdate,
@@ -477,7 +484,9 @@ export function mapAcpSessionUpdate(
       // Some ACP agents (Antigravity) resend `tool_call` snapshots for an
       // in-flight id instead of `tool_call_update`. Minting a second item
       // leaves the original row `started` forever after the turn ends.
-      const existingToolCall = state.toolCallItems.get(toolCall.toolCallId);
+      const existingToolCall =
+        state.toolCallItems.get(toolCall.toolCallId) ??
+        state.settledToolCallItems.get(toolCall.toolCallId);
       if (existingToolCall) {
         events.push(
           ...mapAcpSessionUpdate(
@@ -541,7 +550,14 @@ export function mapAcpSessionUpdate(
         state.suppressedTodoWriteIds.add(toolCall.toolCallId);
         const steps = extractAcpTodoWriteSteps(toolCall.rawInput);
         if (steps.length > 0) {
-          events.push(...emitAcpPlanSteps(state, steps, activeSubAgent?.toolCallId));
+          const previousSteps =
+            state.suppressedTodoWriteSteps.get(toolCall.toolCallId) ??
+            state.todoWritePlanSnapshots.get(toolCall.toolCallId);
+          rememberTodoWritePlanSnapshot(state, toolCall.toolCallId, steps);
+          if (!areAcpPlanStepsEqual(previousSteps, steps)) {
+            state.suppressedTodoWriteSteps.set(toolCall.toolCallId, steps);
+            events.push(...emitAcpPlanSteps(state, steps, activeSubAgent?.toolCallId));
+          }
         }
         break;
       }
@@ -552,7 +568,13 @@ export function mapAcpSessionUpdate(
           : toolCall.status === "failed"
             ? "error"
             : "running";
-      const itemType = classifyToolCallItemType(toolCall.kind, toolCall.title, toolCall.locations);
+      const canonicalToolName = readAcpToolName(toolCall._meta);
+      const itemType = classifyToolCallItemType(
+        toolCall.kind,
+        toolCall.title,
+        toolCall.locations,
+        canonicalToolName,
+      );
       const isSubAgent = isAcpSubAgentToolCall(toolCall);
       if (!isSubAgent) {
         activeSubAgent = selectActiveSubAgentForToolCall(state, toolCall);
@@ -567,11 +589,20 @@ export function mapAcpSessionUpdate(
         toolCall._meta && typeof toolCall._meta === "object" && !Array.isArray(toolCall._meta)
           ? (toolCall._meta as Record<string, unknown>)
           : undefined;
+      const parentToolCallId =
+        typeof meta?.[PORACODE_ACP_PARENT_TOOL_CALL_ID_META_KEY] === "string"
+          ? meta[PORACODE_ACP_PARENT_TOOL_CALL_ID_META_KEY]
+          : typeof meta?.[PORACODE_ACP_DETACHED_SUBAGENT_ACTIVITY_META_KEY] === "string"
+            ? meta[PORACODE_ACP_DETACHED_SUBAGENT_ACTIVITY_META_KEY]
+            : undefined;
+      const parentItem =
+        parentToolCallId !== undefined ? state.toolCallItems.get(parentToolCallId) : undefined;
       const detached =
-        isSubAgent &&
-        (rawInput?.background === true ||
-          rawInput?.run_in_background === true ||
-          meta?.[PORACODE_ACP_DETACHED_SUBAGENT_META_KEY] === true);
+        (isSubAgent &&
+          (rawInput?.background === true ||
+            rawInput?.run_in_background === true ||
+            meta?.[PORACODE_ACP_DETACHED_SUBAGENT_META_KEY] === true)) ||
+        parentItem?.detached === true;
       const payload = buildAcpToolCallPayload(
         itemType,
         toolCall,
@@ -581,17 +612,19 @@ export function mapAcpSessionUpdate(
         state.resolveTerminalOutputByCommand,
         state.resolveLocalImage,
       );
-      const hasCanonicalName = readAcpToolName(toolCall._meta) !== undefined;
+      const hasCanonicalName = canonicalToolName !== undefined;
       const terminalId = findTerminalIdInContent((toolCall as { content?: unknown }).content);
-      state.toolCallItems.set(toolCall.toolCallId, {
+      const trackedItem = {
         itemId,
         itemType,
         payload,
         isSubAgent,
         detached,
-        ...(hasCanonicalName ? { hasCanonicalName: true } : {}),
+        ...(parentToolCallId !== undefined ? { parentToolCallId } : {}),
+        ...(hasCanonicalName ? { hasCanonicalName: true as const } : {}),
         ...(terminalId ? { terminalId } : {}),
-      });
+      };
+      state.toolCallItems.set(toolCall.toolCallId, trackedItem);
       events.push({
         type: "item.started",
         threadId,
@@ -600,20 +633,20 @@ export function mapAcpSessionUpdate(
         payload,
       });
       if (toolCall.status === "completed" || toolCall.status === "failed") {
+        const finalized = finalizeToolCallPayload(state, trackedItem);
         events.push({
           type: "item.completed",
           threadId,
           itemId,
-          payload: finalizeToolCallPayload(state, {
-            itemId,
-            itemType,
-            payload,
-            isSubAgent,
-            detached,
-            ...(terminalId ? { terminalId } : {}),
-          }),
+          payload: finalized,
         });
         state.toolCallItems.delete(toolCall.toolCallId);
+        if (finalized.result === undefined) {
+          retainSettledToolCall(state, toolCall.toolCallId, {
+            ...trackedItem,
+            payload: finalized,
+          });
+        }
       }
       events.push(...trackToolCallExtension({ state, itemType, itemId, payload, toolCall }));
       if (isSubAgent && toolCall.status !== "completed" && toolCall.status !== "failed") {
@@ -639,21 +672,58 @@ export function mapAcpSessionUpdate(
       if (state.suppressedToolCallIds.has(toolCall.toolCallId)) {
         // `todo_write` tool calls may carry a more complete `rawInput` on the
         // update notification (e.g. after the tool finishes executing). Re-
-        // extract plan steps so the dock reflects the final state.
+        // extract plan steps so the dock reflects the final state, skipping
+        // identical follow-up snapshots so all-completed plans don't duplicate.
         if (state.suppressedTodoWriteIds.has(toolCall.toolCallId)) {
           const steps = extractAcpTodoWriteSteps(toolCall.rawInput);
           if (steps.length > 0) {
-            events.push(...emitAcpPlanSteps(state, steps, activeSubAgent?.toolCallId));
+            const previousSteps = state.suppressedTodoWriteSteps.get(toolCall.toolCallId);
+            if (!areAcpPlanStepsEqual(previousSteps, steps)) {
+              state.suppressedTodoWriteSteps.set(toolCall.toolCallId, steps);
+              events.push(...emitAcpPlanSteps(state, steps, activeSubAgent?.toolCallId));
+            }
+            rememberTodoWritePlanSnapshot(state, toolCall.toolCallId, steps);
           }
         }
         if (toolCall.status === "completed" || toolCall.status === "failed") {
           state.suppressedToolCallIds.delete(toolCall.toolCallId);
           state.suppressedTodoWriteIds.delete(toolCall.toolCallId);
+          state.suppressedTodoWriteSteps.delete(toolCall.toolCallId);
         }
         break;
       }
-      const item = state.toolCallItems.get(toolCall.toolCallId);
-      if (!item) break;
+      const activeItem = state.toolCallItems.get(toolCall.toolCallId);
+      const settledItem = activeItem
+        ? undefined
+        : state.settledToolCallItems.get(toolCall.toolCallId);
+      const item = activeItem ?? settledItem;
+      if (!item) {
+        if (isAcpTodoWriteTool(toolCall.title, toolCall.kind, toolCall.name)) {
+          const isTerminal = toolCall.status === "completed" || toolCall.status === "failed";
+          const steps = extractAcpTodoWriteSteps(toolCall.rawInput);
+          if (
+            steps.length > 0 &&
+            areAcpPlanStepsEqual(state.todoWritePlanSnapshots.get(toolCall.toolCallId), steps)
+          ) {
+            break;
+          }
+          if (!isTerminal) {
+            state.suppressedToolCallIds.add(toolCall.toolCallId);
+            state.suppressedTodoWriteIds.add(toolCall.toolCallId);
+          }
+          if (steps.length > 0) {
+            if (!isTerminal) {
+              state.suppressedTodoWriteSteps.set(toolCall.toolCallId, steps);
+            }
+            rememberTodoWritePlanSnapshot(state, toolCall.toolCallId, steps);
+            if (!state.openPlanItemId || !areAcpPlanStepsEqual(state.openPlanSteps, steps)) {
+              events.push(...emitAcpPlanSteps(state, steps, activeSubAgent?.toolCallId));
+            }
+          }
+        }
+        break;
+      }
+      const isSettledUpdate = settledItem !== undefined;
       const updateMeta =
         toolCall._meta && typeof toolCall._meta === "object" && !Array.isArray(toolCall._meta)
           ? (toolCall._meta as Record<string, unknown>)
@@ -671,7 +741,13 @@ export function mapAcpSessionUpdate(
       ) {
         item.detached = true;
       }
-      const isTerminal = toolCall.status === "completed" || toolCall.status === "failed";
+      const hasUpdateResult =
+        (toolCall.rawOutput !== undefined && toolCall.rawOutput !== null) ||
+        (Array.isArray(toolCall.content) && toolCall.content.length > 0);
+      const isTerminal =
+        toolCall.status === "completed" ||
+        toolCall.status === "failed" ||
+        (isSettledUpdate && hasUpdateResult);
       const hasTopLevelDetachedReply =
         updateMeta?.[PORACODE_ACP_DETACHED_SUBAGENT_ACTIVITY_META_KEY] === toolCall.toolCallId &&
         hasOpenContentItems(state);
@@ -680,7 +756,11 @@ export function mapAcpSessionUpdate(
           ? "success"
           : toolCall.status === "failed"
             ? "error"
-            : "running";
+            : isSettledUpdate
+              ? hasUpdateResult
+                ? "success"
+                : readSettledPayloadStatus(item.payload)
+              : "running";
       const updateTerminalId = findTerminalIdInContent((toolCall as { content?: unknown }).content);
       if (updateTerminalId) item.terminalId = updateTerminalId;
       if (readAcpToolName(toolCall._meta) !== undefined) item.hasCanonicalName = true;
@@ -735,9 +815,10 @@ export function mapAcpSessionUpdate(
       if (isTerminal && item.isSubAgent) {
         if (hasTopLevelDetachedReply) events.push(...closeOpenContentItems(state));
         events.push(...closeOpenContentItems(state, activeSubAgent?.toolCallId));
+        events.push(...closeChildToolCallItems(state, toolCall.toolCallId));
       }
       const parentEvent: RuntimeEvent = {
-        type: isTerminal ? "item.completed" : "item.updated",
+        type: isTerminal && !isSettledUpdate ? "item.completed" : "item.updated",
         threadId,
         itemId: item.itemId,
         payload: emittedPayload,
@@ -775,7 +856,18 @@ export function mapAcpSessionUpdate(
         }),
       );
       if (isTerminal) {
-        state.toolCallItems.delete(toolCall.toolCallId);
+        if (isSettledUpdate) {
+          if (item.payload.result === undefined) {
+            state.settledToolCallItems.set(toolCall.toolCallId, item);
+          } else {
+            state.settledToolCallItems.delete(toolCall.toolCallId);
+          }
+        } else {
+          state.toolCallItems.delete(toolCall.toolCallId);
+          if (item.payload.result === undefined) {
+            retainSettledToolCall(state, toolCall.toolCallId, item);
+          }
+        }
         if (item.isSubAgent) {
           removeActiveSubAgent(state, toolCall.toolCallId);
         }
@@ -898,6 +990,82 @@ export function mapAcpSessionUpdate(
   return events;
 }
 
+const MAX_SETTLED_TOOL_CALL_ITEMS = 256;
+const MAX_TODO_WRITE_PLAN_SNAPSHOTS = 64;
+
+function retainSettledToolCall(
+  state: AcpMapperState,
+  toolCallId: string,
+  item: AcpToolCallItemState,
+): void {
+  state.settledToolCallItems.delete(toolCallId);
+  state.settledToolCallItems.set(toolCallId, item);
+  while (state.settledToolCallItems.size > MAX_SETTLED_TOOL_CALL_ITEMS) {
+    const oldest = state.settledToolCallItems.keys().next().value;
+    if (oldest === undefined) break;
+    state.settledToolCallItems.delete(oldest);
+  }
+}
+
+function rememberTodoWritePlanSnapshot(
+  state: AcpMapperState,
+  toolCallId: string,
+  steps: AcpPlanStep[],
+): void {
+  state.todoWritePlanSnapshots.delete(toolCallId);
+  state.todoWritePlanSnapshots.set(toolCallId, steps);
+  while (state.todoWritePlanSnapshots.size > MAX_TODO_WRITE_PLAN_SNAPSHOTS) {
+    const oldest = state.todoWritePlanSnapshots.keys().next().value;
+    if (oldest === undefined) break;
+    state.todoWritePlanSnapshots.delete(oldest);
+  }
+}
+
+function readSettledPayloadStatus(
+  payload: Record<string, unknown>,
+): "success" | "error" | "running" {
+  if (payload.status === "success") return "success";
+  if (payload.status === "error") return "error";
+  return "running";
+}
+
+function closeChildToolCallItems(state: AcpMapperState, parentToolCallId: string): RuntimeEvent[] {
+  const events: RuntimeEvent[] = [];
+  const activeChildren = [...state.toolCallItems.entries()].filter(
+    ([, child]) => child.parentToolCallId === parentToolCallId,
+  );
+  for (const [toolCallId, child] of activeChildren) {
+    if (child.isSubAgent && child.detached) continue;
+    events.push(...closeChildToolCallItems(state, toolCallId));
+    events.push(...closeOpenContentItems(state, toolCallId));
+    events.push({
+      type: "item.completed",
+      threadId: state.threadId,
+      itemId: child.itemId,
+      payload: finalizeToolCallPayload(state, child),
+    });
+    state.toolCallItems.delete(toolCallId);
+    removeActiveSubAgent(state, toolCallId);
+  }
+  for (const [toolCallId, child] of state.settledToolCallItems) {
+    if (child.parentToolCallId === parentToolCallId && !(child.isSubAgent && child.detached)) {
+      state.settledToolCallItems.delete(toolCallId);
+    }
+  }
+  return events;
+}
+
+function areAcpPlanStepsEqual(
+  a: readonly AcpPlanStep[] | undefined,
+  b: readonly AcpPlanStep[],
+): boolean {
+  if (!a || a.length !== b.length) return false;
+  return a.every((step, index) => {
+    const other = b[index];
+    return other !== undefined && step.step === other.step && step.status === other.status;
+  });
+}
+
 /**
  * Create or update the open plan item from a set of steps. Shared between the
  * ACP `plan` session-update handler and the `todo_write` tool-call handler so
@@ -905,7 +1073,7 @@ export function mapAcpSessionUpdate(
  */
 function emitAcpPlanSteps(
   state: AcpMapperState,
-  steps: Array<{ step: string; status: "pending" | "in_progress" | "completed" }>,
+  steps: AcpPlanStep[],
   parentToolCallId?: string,
 ): RuntimeEvent[] {
   const events: RuntimeEvent[] = [];

@@ -1,5 +1,6 @@
 /**
- * Antigravity `localharness` transcript parsing (`transcript_full.jsonl`).
+ * Antigravity `localharness` transcript parsing (`transcript_full.jsonl` and
+ * the short `transcript.jsonl` fallback, whose tool args are JSON-stringified).
  *
  * The harness writes one JSON object per line; steps carry `step_index`,
  * `type` (`PLANNER_RESPONSE`, `INVOKE_SUBAGENT`, `GENERIC`, `SYSTEM_MESSAGE`,
@@ -32,6 +33,121 @@ export interface TranscriptStep {
   tool_calls?: TranscriptToolCall[];
 }
 
+export interface TranscriptToolCallResult {
+  failed: boolean;
+  content?: string;
+  exitCode?: number;
+  createdAt?: number;
+}
+
+export interface PairedTranscriptToolCallResult {
+  plannerStepIndex: number;
+  callIndex: number;
+  toolCall: TranscriptToolCall;
+  result: TranscriptToolCallResult;
+}
+
+export interface TranscriptToolCallResults {
+  byCallKey: Map<string, TranscriptToolCallResult>;
+  byResultStepIndex: Map<number, PairedTranscriptToolCallResult>;
+}
+
+export function transcriptToolCallKey(stepIndex: number, callIndex: number): string {
+  return `${stepIndex}:${callIndex}`;
+}
+
+export function parseTranscriptTimestamp(value: string | undefined): number | undefined {
+  if (!value) return undefined;
+  const parsed = Date.parse(value);
+  return Number.isFinite(parsed) ? parsed : undefined;
+}
+
+/**
+ * A transcript result step (`GENERIC` or `ERROR_MESSAGE`). `RUNNING` is the
+ * final launch receipt for a background command (`Tool is running as a
+ * background task...`), not a placeholder that is later rewritten.
+ */
+export function isTranscriptResultStep(step: TranscriptStep): boolean {
+  if (step.type !== "GENERIC" && step.type !== "ERROR_MESSAGE") return false;
+  const status = step.status?.toUpperCase();
+  return (
+    !status ||
+    status === "DONE" ||
+    status === "ERROR" ||
+    status === "FAILED" ||
+    status === "RUNNING"
+  );
+}
+
+export function isFailedTranscriptResultStep(step: TranscriptStep): boolean {
+  const status = step.status?.toUpperCase();
+  return step.type === "ERROR_MESSAGE" || status === "ERROR" || status === "FAILED";
+}
+
+/**
+ * Pair each planner tool call with its result step in the child/parent transcript.
+ * agy 1.5.x writes one `GENERIC` (or `ERROR_MESSAGE`) step per tool call in
+ * call order immediately after the planner step; older recordings used a
+ * single `RUN_COMMAND` step, handled separately by the command-plan matcher.
+ * A mid-write snapshot may contain only a prefix of the result steps; pair the
+ * contiguous prefix so each result is applied as soon as it appears.
+ */
+export function pairTranscriptToolCallResults(
+  steps: readonly TranscriptStep[],
+): TranscriptToolCallResults {
+  const byCallKey = new Map<string, TranscriptToolCallResult>();
+  const byResultStepIndex = new Map<number, PairedTranscriptToolCallResult>();
+  const sorted = [...steps].sort((left, right) => left.step_index - right.step_index);
+  for (let index = 0; index < sorted.length; index += 1) {
+    const planner = sorted[index]!;
+    if (planner.type !== "PLANNER_RESPONSE" || !planner.tool_calls?.length) continue;
+    const toolCalls = planner.tool_calls;
+    const resultSteps: TranscriptStep[] = [];
+    for (let offset = 1; offset <= toolCalls.length; offset += 1) {
+      const candidate = sorted[index + offset];
+      if (!candidate || !isTranscriptResultStep(candidate)) break;
+      resultSteps.push(candidate);
+    }
+    if (resultSteps.length === 0) continue;
+    for (const [callIndex, toolCall] of toolCalls.entries()) {
+      const resultStep = resultSteps[callIndex];
+      if (!resultStep) continue;
+      const createdAt = parseTranscriptTimestamp(resultStep.created_at);
+      const result: TranscriptToolCallResult = {
+        failed: isFailedTranscriptResultStep(resultStep),
+        ...(typeof resultStep.content === "string" ? { content: resultStep.content } : {}),
+        ...(typeof resultStep.exit_code === "number" ? { exitCode: resultStep.exit_code } : {}),
+        ...(createdAt !== undefined ? { createdAt } : {}),
+      };
+      byCallKey.set(transcriptToolCallKey(planner.step_index, callIndex), result);
+      byResultStepIndex.set(resultStep.step_index, {
+        plannerStepIndex: planner.step_index,
+        callIndex,
+        toolCall,
+        result,
+      });
+    }
+  }
+  return { byCallKey, byResultStepIndex };
+}
+
+/**
+ * Strip transcript timing headers and the synthetic harness error wrapper so a
+ * child tool result matches the wire output shown for a parent tool call.
+ */
+export function formatTranscriptToolResultContent(
+  content: string | undefined,
+  failed: boolean,
+): string | undefined {
+  if (content === undefined) return undefined;
+  let text = content.replace(/^Created At:[^\n]*\r?\n(?:Completed At:[^\n]*\r?\n)?/, "");
+  if (failed) {
+    text = text.replace(/^Encountered error in step execution:\s*/, "");
+  }
+  const trimmed = text.trim();
+  return trimmed.length > 0 ? trimmed : undefined;
+}
+
 export interface SubagentSpec {
   role?: string;
   typeName: string;
@@ -41,7 +157,20 @@ export interface SubagentSpec {
 
 const CREATED_SUBAGENT_BLOCK_RE = /\{[^{}]*"conversationId"\s*:\s*"[^"]+"[^{}]*\}/g;
 
-export function parseTranscriptSteps(raw: string): TranscriptStep[] {
+export interface ParseTranscriptStepsOptions {
+  /**
+   * `transcript.jsonl` stores every tool argument as a JSON-encoded string
+   * (`"5000"`, `"\\"quoted command\\""`, `"[{...}]"`). Decode those values;
+   * `transcript_full.jsonl` carries structured arguments and keeps its
+   * existing conservative handling.
+   */
+  decodeStringifiedArgs?: boolean;
+}
+
+export function parseTranscriptSteps(
+  raw: string,
+  options: ParseTranscriptStepsOptions = {},
+): TranscriptStep[] {
   const steps: TranscriptStep[] = [];
   for (const line of raw.split(/\r?\n/)) {
     const trimmed = line.trim();
@@ -60,7 +189,7 @@ export function parseTranscriptSteps(raw: string): TranscriptStep[] {
 
     const toolCalls = Array.isArray(rec.tool_calls)
       ? rec.tool_calls
-          .map((item) => parseTranscriptToolCall(item))
+          .map((item) => parseTranscriptToolCall(item, options.decodeStringifiedArgs === true))
           .filter((item): item is TranscriptToolCall => item !== undefined)
       : undefined;
 
@@ -83,7 +212,10 @@ export function parseTranscriptSteps(raw: string): TranscriptStep[] {
   return steps;
 }
 
-function parseTranscriptToolCall(raw: unknown): TranscriptToolCall | undefined {
+function parseTranscriptToolCall(
+  raw: unknown,
+  decodeStringifiedArgs = false,
+): TranscriptToolCall | undefined {
   const rec = asRecord(raw);
   if (!rec) return undefined;
   const name = readNonEmptyString(rec, "name");
@@ -100,9 +232,9 @@ function parseTranscriptToolCall(raw: unknown): TranscriptToolCall | undefined {
       ) {
         try {
           const parsed: unknown = JSON.parse(trimmed);
-          // Only structured payloads replace the raw string; a string result
-          // means the quotes were literal content (e.g. a quoted CommandLine).
-          if (typeof parsed !== "string") {
+          // The short transcript stores every string argument JSON-quoted;
+          // the full transcript keeps plain strings as-is unless structured.
+          if (typeof parsed !== "string" || decodeStringifiedArgs) {
             args[key] = parsed;
             continue;
           }
