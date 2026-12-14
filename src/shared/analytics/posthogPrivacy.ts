@@ -378,6 +378,9 @@ const COMPOSER_PERMISSION_VALUES = new Map<string, string>([
   ["full_access", "full_access"],
   ["review-on-request", "ask_for_approval"],
   ["supervised", "supervised"],
+  // The unified composer label for every provider's full-bypass option. The
+  // older provider labels above stay so older clients keep mapping.
+  ["trusted", "full_access"],
   ["yolo", "full_access"],
 ]);
 

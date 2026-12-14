@@ -223,7 +223,7 @@ describe("Antigravity runtime detection", () => {
     });
   });
 
-  it("appends synthetic Bypass Permissions and defaults to it when agy acp advertises only supervised/auto modes", () => {
+  it("appends synthetic Trusted and defaults to it when agy acp advertises only supervised/auto modes", () => {
     const chat = acpStatus(true);
     const status = applyAntigravityAcpStatus(cliStatus(true), {
       ...chat,
@@ -249,7 +249,7 @@ describe("Antigravity runtime detection", () => {
         { id: "default", label: "Default" },
         { id: "accept-edits", label: "Accept edits" },
         { id: "auto", label: "Auto" },
-        { id: "never", label: "Bypass Permissions" },
+        { id: "never", label: "Trusted" },
       ]);
       expect(guiCapabilities?.defaultApprovalPolicy).toBe("never");
       expect(guiCapabilities?.bypassPermissions).toEqual({ approvalPolicy: "never" });

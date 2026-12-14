@@ -1,11 +1,11 @@
 // GENERATED FILE. Do not edit by hand.
 import Foundation
 public extension RemoteSchemas {
-  static let schema_d4605651dbf9d167 = RemoteSchema(type: "object", required: Set(["episodeToken", "threadId"]), properties: ["episodeToken": RemoteSchemas.schema_36fea325bf1aca70, "threadId": RemoteSchemas.schema_36fea325bf1aca70], additionalAllowed: true, unknownPolicy: .strip)
+  static let schema_d4757acfcddc86a6 = RemoteSchema(type: "string", literals: [.string("network")], unknownPolicy: .strip)
 }
 
 public extension RemoteSchemas {
-  static let schema_d4757acfcddc86a6 = RemoteSchema(type: "string", literals: [.string("network")], unknownPolicy: .strip)
+  static let schema_d48606440b226631 = RemoteSchema(type: "object", required: Set(["updatedAt", "windows", "wsl"]), properties: ["detecting": RemoteSchemas.schema_feeb8bb50144d96d, "updatedAt": RemoteSchemas.schema_36fea325bf1aca70, "windows": RemoteSchemas.schema_dd14589cb6495f4c, "wsl": RemoteSchemas.schema_dd14589cb6495f4c], additionalAllowed: true, unknownPolicy: .strip)
 }
 
 public extension RemoteSchemas {

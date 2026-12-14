@@ -14,8 +14,10 @@ const capabilities: AgentCapability = {
   approvalPolicies: [
     { id: "default", label: "Default" },
     { id: "yolo", label: "Ask When Needed" },
-    { id: "auto", label: "Never Ask" },
+    { id: "auto", label: "Trusted" },
   ],
+  bypassPermissions: { approvalPolicy: "auto", preferDeclaredApprovalPolicy: true },
+  autoApproval: { approvalPolicy: "yolo" },
   sandboxModes: [],
   supportsResume: true,
   supportsDirectInput: true,
@@ -38,7 +40,7 @@ function isPermissionMenuControl(
 }
 
 describe("Kimi composer controls", () => {
-  it("exposes Default, Auto, and YOLO permission modes", () => {
+  it("labels Ask When Needed as Auto and Never Ask as Trusted", () => {
     const onConfigChange = vi.fn<(patch: Partial<ThreadConfig>) => void>();
     const controls = getComposerControls("kimi")?.({
       capabilities,
@@ -48,10 +50,15 @@ describe("Kimi composer controls", () => {
       presentationMode: "gui",
     });
 
+    // Default stays visible because it is the thread's current mode.
     const permission = controls?.find(isPermissionMenuControl);
     expect(permission).toMatchObject({
       value: "default",
-      options: capabilities.approvalPolicies,
+      options: [
+        { id: "default", label: "Default" },
+        { id: "yolo", label: "Auto" },
+        { id: "auto", label: "Trusted" },
+      ],
     });
 
     permission?.onChange?.("auto");

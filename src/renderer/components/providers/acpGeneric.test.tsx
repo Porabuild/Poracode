@@ -55,7 +55,7 @@ describe("generic ACP composer controls", () => {
       ...baseCapabilities,
       approvalPolicies: [
         { id: "default", label: "Supervised" },
-        { id: "never", label: "Auto Approve" },
+        { id: "never", label: "Trusted" },
       ],
     });
 
@@ -73,20 +73,20 @@ describe("generic ACP composer controls", () => {
     expect(onConfigChange).toHaveBeenCalledWith({ approvalPolicy: "never" });
   });
 
-  it("labels enabled synthetic bypass as auto approve", () => {
+  it("labels enabled synthetic bypass as Trusted", () => {
     const { controls } = buildControls(
       {
         ...baseCapabilities,
         approvalPolicies: [
           { id: "default", label: "Supervised" },
-          { id: "never", label: "Auto Approve" },
+          { id: "never", label: "Trusted" },
         ],
       },
       { model: "model-a", approvalPolicy: "never" },
     );
 
     expect(controls.find(isToggleControl)).toMatchObject({
-      label: "Auto Approve",
+      label: "Trusted",
       iconKind: "permission",
       isSelected: true,
     });

@@ -62,6 +62,7 @@ import com.poracode.app.model.RemoteThread
 import com.poracode.app.model.ThreadConfig
 import com.poracode.app.transport.richchat.AttachmentUploadBody
 import com.poracode.app.ui.components.PoracodeTextField
+import com.poracode.app.ui.components.LocalShowAllPermissionModes
 import com.poracode.app.ui.components.rememberCameraCapture
 import com.poracode.app.ui.theme.PoracodeIcons
 import kotlinx.serialization.json.JsonObject
@@ -141,10 +142,13 @@ fun RichChatComposer(
     val liveSessionControls = remember(currentThread?.sessionConfigOptions) {
         RichChatLiveSessionControls.from(currentThread?.sessionConfigOptions)
     }
-    val catalog = remember(agentStatus, configuration, threadSlashCommands, liveSessionControls, userHiddenModels) {
+    val showAllPermissionModes = LocalShowAllPermissionModes.current
+    val catalog = remember(
+        agentStatus, configuration, threadSlashCommands, liveSessionControls, userHiddenModels, showAllPermissionModes,
+    ) {
         agentStatus?.let {
             RichChatComposerControlCatalog(
-                it, configuration, threadSlashCommands, liveSessionControls, userHiddenModels,
+                it, configuration, threadSlashCommands, liveSessionControls, userHiddenModels, showAllPermissionModes,
             )
         }
     }

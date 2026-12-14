@@ -201,6 +201,10 @@ public extension RemoteSchemas {
 }
 
 public extension RemoteSchemas {
+  static let schema_612c3f3d0e85c0bb = RemoteSchema(type: "object", required: Set(["settings"]), properties: ["settings": RemoteSchemas.schema_e4a94c7aa40d5444], additionalAllowed: true, unknownPolicy: .strip)
+}
+
+public extension RemoteSchemas {
   static let schema_61b9b3b3c244a2ad = RemoteSchema(type: "object", required: Set(["captureTiming", "enabled", "entryCount", "lastDreamAt", "lastDreamSummary", "learning", "pendingCandidates", "suggestionCount", "syncEnabled", "threadMode"]), properties: ["captureTiming": RemoteSchemas.schema_21aabfa8248a23b3, "enabled": RemoteSchemas.schema_feeb8bb50144d96d, "entryCount": RemoteSchemas.schema_56aa0e45cbdce0d0, "lastDreamAt": RemoteSchemas.schema_2d0b6ec9f2b2decf, "lastDreamCounts": RemoteSchemas.schema_4fbe9bf7e2323309, "lastDreamRunId": RemoteSchemas.schema_2d0b6ec9f2b2decf, "lastDreamSummary": RemoteSchemas.schema_2d0b6ec9f2b2decf, "learning": RemoteSchemas.schema_feeb8bb50144d96d, "pendingCandidates": RemoteSchemas.schema_56aa0e45cbdce0d0, "suggestionCount": RemoteSchemas.schema_56aa0e45cbdce0d0, "syncEnabled": RemoteSchemas.schema_feeb8bb50144d96d, "threadMode": RemoteSchemas.schema_7d35bc9ac5ba82b5], additionalAllowed: true, unknownPolicy: .strip)
 }
 

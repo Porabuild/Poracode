@@ -155,6 +155,7 @@ interface SharedSettingsState extends SharedSettings {
   setCloseToTray: (value: boolean) => void;
   setThreadRemoveAction: (value: ThreadRemoveAction) => void;
   setAutoMarkDoneOnPrMerge: (value: boolean) => void;
+  setShowAllPermissionModes: (value: boolean) => void;
   setNewThreadMode: (value: NewThreadMode) => void;
   setHomeScopeEnabled: (value: boolean) => void;
   setSidebarShortcutVisible: (id: SidebarShortcutId, visible: boolean) => void;
@@ -666,6 +667,11 @@ export const useSharedSettings = create<SharedSettingsState>()((set, get) => ({
   setAutoMarkDoneOnPrMerge: (autoMarkDoneOnPrMerge) => {
     if (get().autoMarkDoneOnPrMerge === autoMarkDoneOnPrMerge) return;
     set({ autoMarkDoneOnPrMerge });
+    persistSettings(selectSharedSettings(get()));
+  },
+  setShowAllPermissionModes: (showAllPermissionModes) => {
+    if (get().showAllPermissionModes === showAllPermissionModes) return;
+    set({ showAllPermissionModes });
     persistSettings(selectSharedSettings(get()));
   },
   setNewThreadMode: (newThreadMode) => {

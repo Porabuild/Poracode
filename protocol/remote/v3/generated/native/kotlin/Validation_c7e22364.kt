@@ -125,6 +125,10 @@ internal val schema_3d1908a6bccf4864: RemoteSchema by lazy {
     RemoteSchema(type = "string", literals = listOf(JsonPrimitive("oauth-begin")), unknownPolicy = RemoteUnknownFieldPolicy.STRIP)
 }
 
+internal val schema_3d5e22c596ca77ba: RemoteSchema by lazy {
+    RemoteSchema(type = "object", required = setOf("approvalPolicy"), properties = mapOf("approvalPolicy" to schema_36fea325bf1aca70, "approvalsReviewer" to schema_36fea325bf1aca70, "sandboxMode" to schema_36fea325bf1aca70), additionalAllowed = true, unknownPolicy = RemoteUnknownFieldPolicy.STRIP)
+}
+
 internal val schema_3db9a8412db44de7: RemoteSchema by lazy {
     RemoteSchema(type = "object", required = setOf("candidates", "installedNames", "modifiedNames", "supported"), properties = mapOf("candidates" to schema_0eddbabb02bde15f, "configPath" to schema_bf0b727f7b1c6d07, "installedNames" to schema_0f732b9fceb2c6ac, "issue" to schema_e3219bd3e5cadaaa, "modifiedNames" to schema_0f732b9fceb2c6ac, "revision" to schema_bf0b727f7b1c6d07, "supported" to schema_feeb8bb50144d96d), additionalAllowed = true, unknownPolicy = RemoteUnknownFieldPolicy.STRIP)
 }

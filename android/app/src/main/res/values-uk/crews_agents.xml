@@ -21,6 +21,8 @@
     <string name="crews_selected">Вибрано</string>
     <string name="settings_agents_enabled_title">Увімкнені агенти</string>
     <string name="settings_agents_visible_models">Видимі моделі</string>
+    <string name="settings_agents_show_all_permission_modes">Показувати всі режими дозволів</string>
+    <string name="settings_agents_show_all_permission_modes_description">Вибір дозволів показує всі режими агента, а не лише «Авто» та «Повна довіра».</string>
     <string name="settings_agents_visible_models_count">Видно %1$d з %2$d моделей</string>
     <string name="settings_agents_manage_models">Керувати</string>
     <string name="settings_agents_provider_order">Порядок постачальників</string>

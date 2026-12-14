@@ -32,7 +32,7 @@ export const copilotDefaultCapabilities: AgentCapability = {
   modes: ["agent", "plan"],
   approvalPolicies: [
     { id: "default", label: "Default Approvals" },
-    { id: "never", label: "Bypass Approvals" },
+    { id: "never", label: "Trusted" },
   ],
   sandboxModes: [],
   supportsResume: true,

@@ -9,6 +9,10 @@ internal val schema_80ac3a097b3c79c7: RemoteSchema by lazy {
     RemoteSchema(type = "object", properties = mapOf("breakdown" to schema_3008927746cc013b, "maxTokens" to schema_23e05d248383ea40, "usedTokens" to schema_56aa0e45cbdce0d0), additionalAllowed = true, unknownPolicy = RemoteUnknownFieldPolicy.STRIP)
 }
 
+internal val schema_80bc7d3fbd3d0989: RemoteSchema by lazy {
+    RemoteSchema(type = "object", additionalSchema = schema_d3eae3dc4ae98e61, propertyNames = schema_36fea325bf1aca70, unknownPolicy = RemoteUnknownFieldPolicy.STRIP)
+}
+
 internal val schema_80c415b6e27c6ebd: RemoteSchema by lazy {
     RemoteSchema(type = "number", unknownPolicy = RemoteUnknownFieldPolicy.STRIP)
 }

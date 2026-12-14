@@ -170,6 +170,7 @@ export function selectSharedSettings(state: SharedSettings): SharedSettingsInput
     remoteAccessAdvertisedUrl: state.remoteAccessAdvertisedUrl,
     threadRemoveAction: state.threadRemoveAction,
     autoMarkDoneOnPrMerge: state.autoMarkDoneOnPrMerge,
+    showAllPermissionModes: state.showAllPermissionModes,
     newThreadMode: state.newThreadMode,
     homeScopeEnabled: state.homeScopeEnabled,
     sidebarHiddenShortcuts: state.sidebarHiddenShortcuts,

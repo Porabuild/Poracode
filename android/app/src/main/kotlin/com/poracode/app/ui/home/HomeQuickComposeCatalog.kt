@@ -8,6 +8,7 @@ import com.poracode.app.model.ThreadConfig
 import com.poracode.app.model.asObjectOrNull
 import com.poracode.app.model.stringOrNull
 import com.poracode.app.model.threads.ThreadPresentationMode
+import com.poracode.app.ui.components.ComposerPermissionModes
 import com.poracode.app.ui.components.EffortOrder
 import com.poracode.app.ui.components.FamilyPickerRow
 import com.poracode.app.ui.components.ModelFamilyMemberRef
@@ -56,8 +57,13 @@ internal class HomeQuickComposeCatalog(
     configuration: ThreadConfig,
     /** Shared settings override from the active host settings document. */
     private val userHiddenModels: JsonObject? = null,
+    /** The host's "Show all permission modes" setting. */
+    showAllPermissionModes: Boolean = false,
 ) {
     private val capabilities = resolveCapabilities(status, presentationMode, configuration.runtimeVariant)
+
+    /** The shared Auto/Trusted permission rule for this surface. */
+    val permissionModes = ComposerPermissionModes(capabilities, showAllPermissionModes)
 
     /**
      * Surface-scoped family relations intersected with the raw accepted
@@ -261,6 +267,7 @@ internal class HomeQuickComposeCatalog(
                 ?: configuration.model
         }
         val base = if (model == configuration.model) configuration else applyModel(configuration, model)
+        val composerDefault = if (base.approvalPolicy == null) permissionModes.composerDefault() else null
         // A model-bound relation owns Effort/Fast as encoded coordinates:
         // restore and save keep the exact UID and the stored seeds — inert or
         // meaningful — untouched, so legacy overrides stay with the supervisor.
@@ -297,8 +304,12 @@ internal class HomeQuickComposeCatalog(
             },
             workflows = launchWorkflows(base, base.model),
             mode = normalizeOptional(base.mode, modes),
+            // A provider default the picker would hide starts the draft on
+            // Auto (else Trusted) with its declared companions, unless the
+            // host shows all permission modes.
             approvalPolicy = normalizeOptional(
-                base.approvalPolicy ?: (capabilities["bypassPermissions"] as? JsonObject)
+                base.approvalPolicy ?: composerDefault?.approvalPolicy
+                    ?: (capabilities["bypassPermissions"] as? JsonObject)
                     ?.get("preferDeclaredApprovalPolicy")
                     ?.let { it as? JsonPrimitive }
                     ?.booleanOrNull
@@ -306,6 +317,8 @@ internal class HomeQuickComposeCatalog(
                     ?.let { capabilities["defaultApprovalPolicy"]?.stringOrNull() },
                 approvalPolicies,
             ),
+            approvalsReviewer = base.approvalsReviewer ?: composerDefault?.approvalsReviewer,
+            sandboxMode = base.sandboxMode ?: composerDefault?.sandboxMode,
         )
     }
 

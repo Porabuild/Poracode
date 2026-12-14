@@ -199,6 +199,7 @@ describe("renderer provider manifests", () => {
         isDisabled: false,
         onConfigChange: () => {},
         presentationMode: "gui",
+        showAllPermissionModes: true,
       }).find((control) => "options" in control && control.iconKind === "permission");
 
     expect(permissionControl("auto_edit")).toMatchObject({ value: "auto_edit" });

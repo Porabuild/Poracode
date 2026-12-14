@@ -175,6 +175,15 @@ enum SettingsUIStrings {
   static var visibleModels: String {
     text("settings.agents.visibleModels", "Visible models")
   }
+  static var showAllPermissionModes: String {
+    text("settings.agents.permissionModes.showAll", "Show all permission modes")
+  }
+  static var showAllPermissionModesDescription: String {
+    text(
+      "settings.agents.permissionModes.showAll.description",
+      "Permission pickers show every agent mode instead of only Auto and Trusted."
+    )
+  }
   static var modelOrder: String {
     text("settings.agents.modelOrder", "Model order")
   }

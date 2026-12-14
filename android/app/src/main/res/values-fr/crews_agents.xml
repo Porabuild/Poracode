@@ -21,6 +21,8 @@
     <string name="crews_selected">Sélectionné</string>
     <string name="settings_agents_enabled_title">Agents activés</string>
     <string name="settings_agents_visible_models">Modèles visibles</string>
+    <string name="settings_agents_show_all_permission_modes">Afficher tous les modes d’autorisation</string>
+    <string name="settings_agents_show_all_permission_modes_description">Les sélecteurs d’autorisations affichent tous les modes de l’agent au lieu de seulement Automatique et Confiance totale.</string>
     <string name="settings_agents_visible_models_count">%1$d modèles visibles sur %2$d</string>
     <string name="settings_agents_manage_models">Gérer</string>
     <string name="settings_agents_provider_order">Ordre des fournisseurs</string>

@@ -230,9 +230,11 @@ describe("remote v3 native binding generator", () => {
         // Optional `maxParallelChunks` on `chunkedAttachmentUpload` moves only the source hash.
         // Optional `iconDataUrl` on `Project` (host-cached project icon) moves only the source hash.
         // Optional PR queue metadata changes the source hash without adding roots or shards.
+        // The optional `autoApproval` capability (one structural type) and the optional
+        // `showAllPermissionModes` setting move the source hash.
         // Additive `capabilities.terminalInput` and WS `terminal-input` client frame add one
         // WS client variant, one root, two structural types, and one Kotlin shard.
-        sourceHash: "sha256:3d39f4fe1dbc2f6801c28ecc5ad1b801d76ee616aeead77fc10fd9980ec5758e",
+        sourceHash: "sha256:998f3724d13bc795e170079d0a15cce047958adcb31d8f2ab13ec31f73a7d3ea",
         manifestHash: "sha256:537ffbdeb29da336ca301c5c4c92bf28b0972c93d2bc2eae11aa6026c21f2788",
         counts: {
           routes: 136,
@@ -243,7 +245,7 @@ describe("remote v3 native binding generator", () => {
           // 11 shared + the desktop-internal `desktop-event` frame (V5 plan 2.5).
           webSocketServerVariants: 14,
           schemaRoots: 646,
-          structuralTypes: 1685,
+          structuralTypes: 1686,
           semanticValidators: 31,
           // Content-defined shards (emitterCommon.shardDeclarations) average
           // ~200 lines, so a contract change rewrites only nearby files.

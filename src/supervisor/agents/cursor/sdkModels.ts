@@ -388,7 +388,7 @@ export function cursorSdkGuiCapabilities(
     modes: ["agent", "plan"],
     approvalPolicies: [
       { id: "default", label: "Auto-review" },
-      { id: "never", label: "Allow All Tools" },
+      { id: "never", label: "Trusted" },
     ],
     sandboxModes: [
       { id: "workspace-write", label: "Workspace Sandbox" },
@@ -400,6 +400,8 @@ export function cursorSdkGuiCapabilities(
       approvalPolicy: "never",
       sandboxMode: "danger-full-access",
     },
+    // Cursor Auto-review: the reviewer approves safe tool calls.
+    autoApproval: { approvalPolicy: "default" },
     supportsResume: true,
     supportsDirectInput: false,
     liveInputMode: "server",

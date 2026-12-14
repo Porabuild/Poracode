@@ -341,5 +341,9 @@ describe("posthog product analytics privacy", () => {
     it("Auto Approve", () => {
       expect(normalizeComposerPermission("Auto Approve")).toBe("auto_approve");
     });
+
+    it("Trusted", () => {
+      expect(normalizeComposerPermission("Trusted")).toBe("full_access");
+    });
   });
 });

@@ -19,6 +19,7 @@ import {
   parseAntigravityModelVariantsOutput,
   parseAntigravityModelsOutput,
   probeAntigravityRuntime,
+  resolveAntigravityOrchestratorPlanner,
 } from "./models";
 import { detectAntigravityInvalidSessionRef } from "./session";
 import {
@@ -300,6 +301,77 @@ describe("buildAntigravityArgs", () => {
       "--mode",
       "accept-edits",
     ]);
+  });
+});
+
+describe("Antigravity Orchestrator effort", () => {
+  const raw = [
+    "gemini-4-neon-high\tGemini 4 Neon (High)",
+    "gemini-4-neon-xhigh\tGemini 4 Neon (XHigh)",
+    "gemini-4-neon-medium\tGemini 4 Neon (Medium)",
+    "gemini-4-neon-low\tGemini 4 Neon (Low)",
+    "gemini-4-carbon-medium\tGemini 4 Carbon (Medium)",
+    "gemini-4-carbon-low\tGemini 4 Carbon (Low)",
+    "gemini-pro-orchestrator-neon\tOrchestrator (Neon)",
+    "gemini-pro-orchestrator\tOrchestrator (Carbon)",
+    "gemini-pro-orchestrator-argon\tOrchestrator (Argon)",
+  ].join("\n");
+  const capabilities = buildAntigravityModelCapabilities(parseAntigravityModelVariantsOutput(raw));
+  const resolvePlanner = (modelId: string) =>
+    resolveAntigravityOrchestratorPlanner(capabilities, modelId);
+
+  it("offers each Orchestrator row its planner family's efforts", () => {
+    expect(capabilities.modelEfforts).toMatchObject({
+      "gemini-pro-orchestrator-neon": ["Low", "Medium", "High", "XHigh"],
+      "gemini-pro-orchestrator": ["Low", "Medium"],
+      // No `Gemini 4 Argon` in the catalog, so no planner effort to set.
+      "gemini-pro-orchestrator-argon": [],
+    });
+    expect(resolvePlanner("gemini-4-neon")).toBeUndefined();
+  });
+
+  it("sets Orchestrator effort through the session-only planner setting", () => {
+    expect(
+      buildAntigravityArgs(
+        { model: "gemini-pro-orchestrator-neon", effort: "medium" },
+        "",
+        undefined,
+        true,
+        undefined,
+        resolvePlanner,
+      ),
+    ).toEqual([
+      "--model",
+      "gemini-pro-orchestrator-neon",
+      "--settings",
+      JSON.stringify({ orchestrator: { planner: "Gemini 4 Neon (Medium)" } }),
+    ]);
+  });
+
+  it("drops an effort the Orchestrator planner does not offer instead of passing --effort", () => {
+    expect(
+      buildAntigravityArgs(
+        { model: "gemini-pro-orchestrator", effort: "XHigh" },
+        "",
+        undefined,
+        true,
+        undefined,
+        resolvePlanner,
+      ),
+    ).toEqual(["--model", "gemini-pro-orchestrator"]);
+  });
+
+  it("keeps --effort for ordinary models", () => {
+    expect(
+      buildAntigravityArgs(
+        { model: "gemini-4-neon", effort: "Low" },
+        "",
+        undefined,
+        true,
+        undefined,
+        resolvePlanner,
+      ),
+    ).toEqual(["--model", "gemini-4-neon", "--effort", "low"]);
   });
 });
 
@@ -803,7 +875,8 @@ describe("Agy launch feature detection", () => {
     ]);
     expect(probe.capabilities?.modelEfforts).toEqual({
       "gemini-4-neon": ["Low", "Medium", "High", "XHigh"],
-      "gemini-pro-orchestrator-neon": [],
+      // Orchestrator effort is its planner's: Gemini 4 Neon.
+      "gemini-pro-orchestrator-neon": ["Low", "Medium", "High", "XHigh"],
       "future-model": ["Max"],
     });
     expect(probe.capabilities?.defaultEffort).toBe("Medium");
@@ -945,8 +1018,8 @@ describe("Agy launch feature detection", () => {
       "gemini-4-neon": ["Low", "Medium", "High", "XHigh"],
       "gemini-4-carbon": ["Low", "Medium", "High"],
       "gemini-4-hydrogen": ["Low", "Medium", "High", "XHigh"],
-      "gemini-pro-orchestrator-neon": [],
-      "gemini-pro-orchestrator": [],
+      "gemini-pro-orchestrator-neon": ["Low", "Medium", "High", "XHigh"],
+      "gemini-pro-orchestrator": ["Low", "Medium", "High"],
       "gemini-pro-orchestrator-argon": [],
       "claude-opus-5-5": ["Low", "Medium", "High"],
       "claude-sonnet-5-5": ["Low", "Medium", "High"],

@@ -35768,6 +35768,28 @@
               "x-poracode-unknownFields": "strip"
             },
             "__schema17": {
+              "additionalProperties": true,
+              "properties": {
+                "approvalPolicy": {
+                  "minLength": 1,
+                  "type": "string"
+                },
+                "approvalsReviewer": {
+                  "minLength": 1,
+                  "type": "string"
+                },
+                "sandboxMode": {
+                  "minLength": 1,
+                  "type": "string"
+                }
+              },
+              "required": [
+                "approvalPolicy"
+              ],
+              "type": "object",
+              "x-poracode-unknownFields": "strip"
+            },
+            "__schema18": {
               "enum": [
                 "none",
                 "launch",
@@ -35775,7 +35797,7 @@
               ],
               "type": "string"
             },
-            "__schema18": {
+            "__schema19": {
               "oneOf": [
                 {
                   "additionalProperties": true,
@@ -35877,7 +35899,15 @@
                 }
               ]
             },
-            "__schema19": {
+            "__schema2": {
+              "enum": [
+                "authenticated",
+                "missing",
+                "unknown"
+              ],
+              "type": "string"
+            },
+            "__schema20": {
               "additionalProperties": true,
               "properties": {
                 "argumentHint": {
@@ -35939,15 +35969,7 @@
               "type": "object",
               "x-poracode-unknownFields": "strip"
             },
-            "__schema2": {
-              "enum": [
-                "authenticated",
-                "missing",
-                "unknown"
-              ],
-              "type": "string"
-            },
-            "__schema20": {
+            "__schema21": {
               "additionalProperties": true,
               "properties": {
                 "approvalPolicies": {
@@ -35955,6 +35977,9 @@
                     "$ref": "#/$defs/__schema9"
                   },
                   "type": "array"
+                },
+                "autoApproval": {
+                  "$ref": "#/$defs/__schema17"
                 },
                 "bypassPermissions": {
                   "$ref": "#/$defs/__schema16"
@@ -36106,7 +36131,7 @@
                 },
                 "settingDefs": {
                   "items": {
-                    "$ref": "#/$defs/__schema18"
+                    "$ref": "#/$defs/__schema19"
                   },
                   "type": "array"
                 },
@@ -36115,7 +36140,7 @@
                 },
                 "slashCommands": {
                   "items": {
-                    "$ref": "#/$defs/__schema19"
+                    "$ref": "#/$defs/__schema20"
                   },
                   "type": "array"
                 },
@@ -36382,6 +36407,9 @@
                   },
                   "type": "array"
                 },
+                "autoApproval": {
+                  "$ref": "#/$defs/__schema17"
+                },
                 "bypassPermissions": {
                   "$ref": "#/$defs/__schema16"
                 },
@@ -36485,10 +36513,10 @@
                   "additionalProperties": true,
                   "properties": {
                     "gui": {
-                      "$ref": "#/$defs/__schema17"
+                      "$ref": "#/$defs/__schema18"
                     },
                     "terminal": {
-                      "$ref": "#/$defs/__schema17"
+                      "$ref": "#/$defs/__schema18"
                     }
                   },
                   "type": "object",
@@ -36563,10 +36591,10 @@
                   "additionalProperties": true,
                   "properties": {
                     "gui": {
-                      "$ref": "#/$defs/__schema20"
+                      "$ref": "#/$defs/__schema21"
                     },
                     "terminal": {
-                      "$ref": "#/$defs/__schema20"
+                      "$ref": "#/$defs/__schema21"
                     }
                   },
                   "type": "object",
@@ -36611,7 +36639,7 @@
                 "settingDefs": {
                   "default": [],
                   "items": {
-                    "$ref": "#/$defs/__schema18"
+                    "$ref": "#/$defs/__schema19"
                   },
                   "type": "array"
                 },
@@ -36620,7 +36648,7 @@
                 },
                 "slashCommands": {
                   "items": {
-                    "$ref": "#/$defs/__schema19"
+                    "$ref": "#/$defs/__schema20"
                   },
                   "type": "array"
                 },
@@ -46592,6 +46620,28 @@
               "x-poracode-unknownFields": "strip"
             },
             "__schema17": {
+              "additionalProperties": true,
+              "properties": {
+                "approvalPolicy": {
+                  "minLength": 1,
+                  "type": "string"
+                },
+                "approvalsReviewer": {
+                  "minLength": 1,
+                  "type": "string"
+                },
+                "sandboxMode": {
+                  "minLength": 1,
+                  "type": "string"
+                }
+              },
+              "required": [
+                "approvalPolicy"
+              ],
+              "type": "object",
+              "x-poracode-unknownFields": "strip"
+            },
+            "__schema18": {
               "enum": [
                 "none",
                 "launch",
@@ -46599,7 +46649,7 @@
               ],
               "type": "string"
             },
-            "__schema18": {
+            "__schema19": {
               "oneOf": [
                 {
                   "additionalProperties": true,
@@ -46701,7 +46751,15 @@
                 }
               ]
             },
-            "__schema19": {
+            "__schema2": {
+              "enum": [
+                "authenticated",
+                "missing",
+                "unknown"
+              ],
+              "type": "string"
+            },
+            "__schema20": {
               "additionalProperties": true,
               "properties": {
                 "argumentHint": {
@@ -46763,15 +46821,7 @@
               "type": "object",
               "x-poracode-unknownFields": "strip"
             },
-            "__schema2": {
-              "enum": [
-                "authenticated",
-                "missing",
-                "unknown"
-              ],
-              "type": "string"
-            },
-            "__schema20": {
+            "__schema21": {
               "additionalProperties": true,
               "properties": {
                 "approvalPolicies": {
@@ -46779,6 +46829,9 @@
                     "$ref": "#/$defs/__schema9"
                   },
                   "type": "array"
+                },
+                "autoApproval": {
+                  "$ref": "#/$defs/__schema17"
                 },
                 "bypassPermissions": {
                   "$ref": "#/$defs/__schema16"
@@ -46930,7 +46983,7 @@
                 },
                 "settingDefs": {
                   "items": {
-                    "$ref": "#/$defs/__schema18"
+                    "$ref": "#/$defs/__schema19"
                   },
                   "type": "array"
                 },
@@ -46939,7 +46992,7 @@
                 },
                 "slashCommands": {
                   "items": {
-                    "$ref": "#/$defs/__schema19"
+                    "$ref": "#/$defs/__schema20"
                   },
                   "type": "array"
                 },
@@ -47206,6 +47259,9 @@
                   },
                   "type": "array"
                 },
+                "autoApproval": {
+                  "$ref": "#/$defs/__schema17"
+                },
                 "bypassPermissions": {
                   "$ref": "#/$defs/__schema16"
                 },
@@ -47309,10 +47365,10 @@
                   "additionalProperties": true,
                   "properties": {
                     "gui": {
-                      "$ref": "#/$defs/__schema17"
+                      "$ref": "#/$defs/__schema18"
                     },
                     "terminal": {
-                      "$ref": "#/$defs/__schema17"
+                      "$ref": "#/$defs/__schema18"
                     }
                   },
                   "type": "object",
@@ -47387,10 +47443,10 @@
                   "additionalProperties": true,
                   "properties": {
                     "gui": {
-                      "$ref": "#/$defs/__schema20"
+                      "$ref": "#/$defs/__schema21"
                     },
                     "terminal": {
-                      "$ref": "#/$defs/__schema20"
+                      "$ref": "#/$defs/__schema21"
                     }
                   },
                   "type": "object",
@@ -47435,7 +47491,7 @@
                 "settingDefs": {
                   "default": [],
                   "items": {
-                    "$ref": "#/$defs/__schema18"
+                    "$ref": "#/$defs/__schema19"
                   },
                   "type": "array"
                 },
@@ -47444,7 +47500,7 @@
                 },
                 "slashCommands": {
                   "items": {
-                    "$ref": "#/$defs/__schema19"
+                    "$ref": "#/$defs/__schema20"
                   },
                   "type": "array"
                 },
@@ -76291,6 +76347,9 @@
                 "searchUseIgnoreFiles": {
                   "type": "boolean"
                 },
+                "showAllPermissionModes": {
+                  "type": "boolean"
+                },
                 "staleThreadUnloadMinutes": {
                   "maximum": 9007199254740991,
                   "minimum": 0,
@@ -77284,6 +77343,9 @@
             "searchUseIgnoreFiles": {
               "type": "boolean"
             },
+            "showAllPermissionModes": {
+              "type": "boolean"
+            },
             "staleThreadUnloadMinutes": {
               "maximum": 9007199254740991,
               "minimum": 0,
@@ -78251,6 +78313,9 @@
                   "type": "object"
                 },
                 "searchUseIgnoreFiles": {
+                  "type": "boolean"
+                },
+                "showAllPermissionModes": {
                   "type": "boolean"
                 },
                 "staleThreadUnloadMinutes": {
@@ -100271,7 +100336,7 @@
     "void-envelope.omit-result",
     "void-result.omit-field"
   ],
-  "sourceHash": "sha256:3d39f4fe1dbc2f6801c28ecc5ad1b801d76ee616aeead77fc10fd9980ec5758e",
+  "sourceHash": "sha256:998f3724d13bc795e170079d0a15cce047958adcb31d8f2ab13ec31f73a7d3ea",
   "unknownObjectFields": "ignore",
   "webSocket": {
     "clientMessages": [
