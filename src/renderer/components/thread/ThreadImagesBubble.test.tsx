@@ -485,8 +485,16 @@ describe("ThreadImagesDock", () => {
     expect(tiles[0]!.querySelector("span[aria-hidden='true']")).toHaveClass(
       "group-hover:bg-foreground/10",
     );
+    // The dock lists newest first; the lightbox runs oldest to latest, left to right.
     fireEvent.click(tiles[2]!);
     expect(document.querySelector(".poracode-image-lightbox")).not.toBeNull();
+    expect(document.querySelector(".poracode-image-lightbox__counter")).toHaveTextContent("2 / 4");
+    act(closeImageLightbox);
+    // The latest image opens at the right end, with older images to its left.
+    fireEvent.click(tiles[0]!);
+    expect(document.querySelector(".poracode-image-lightbox__counter")).toHaveTextContent("4 / 4");
+    expect(screen.getByRole("button", { name: "Next image" })).toBeDisabled();
+    fireEvent.keyDown(window, { key: "ArrowLeft" });
     expect(document.querySelector(".poracode-image-lightbox__counter")).toHaveTextContent("3 / 4");
   });
 
@@ -536,7 +544,7 @@ describe("ThreadImagesDock", () => {
     expect(player).not.toBeNull();
     expect(player).toHaveAttribute("src", "https://example.com/walkthrough.mp4");
     expect(dialog.querySelector(".poracode-image-lightbox__zoom")).toBeNull();
-    expect(dialog.querySelector(".poracode-image-lightbox__counter")).toHaveTextContent("5 / 5");
+    expect(dialog.querySelector(".poracode-image-lightbox__counter")).toHaveTextContent("1 / 5");
 
     act(() => {
       const state = useAppStore.getState();
@@ -565,13 +573,13 @@ describe("ThreadImagesDock", () => {
       });
     });
     expect(screen.getByRole("dialog", { name: "Walkthrough" }).querySelector("video")).toBe(player);
-    expect(dialog.querySelector(".poracode-image-lightbox__counter")).toHaveTextContent("7 / 7");
-    fireEvent.click(screen.getByRole("button", { name: "Previous image" }));
+    expect(dialog.querySelector(".poracode-image-lightbox__counter")).toHaveTextContent("1 / 7");
+    fireEvent.click(screen.getByRole("button", { name: "Next image" }));
     expect(screen.getByRole("dialog", { name: "New clip" }).querySelector("video")).toHaveAttribute(
       "src",
       "https://example.com/new.mp4",
     );
-    fireEvent.click(screen.getByRole("button", { name: "Next image" }));
+    fireEvent.click(screen.getByRole("button", { name: "Previous image" }));
     expect(screen.getByRole("dialog", { name: "Walkthrough" })).toBeInTheDocument();
   });
 
@@ -632,7 +640,7 @@ describe("ThreadImagesDock", () => {
       ]);
     });
     expect(screen.getByRole("dialog").querySelector("video")).toBe(player);
-    expect(screen.getByText("2 / 2")).toBeInTheDocument();
+    expect(screen.getByText("1 / 2")).toBeInTheDocument();
     expect(createEditorMediaSource).toHaveBeenCalledTimes(1);
     expect(release).not.toHaveBeenCalled();
 

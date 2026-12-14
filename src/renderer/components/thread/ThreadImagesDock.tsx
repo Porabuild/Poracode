@@ -45,11 +45,10 @@ export function ThreadImagesDock({
   const label = t`Media`;
 
   function openMediaAt(index: number) {
-    openImageLightbox(
-      [...gallery, ...threadVideosForLightbox(videos, threadId)],
-      index,
-      threadId ? { liveThreadId: threadId, includeThreadVideos: true } : undefined,
-    );
+    openImageLightbox([...gallery, ...threadVideosForLightbox(videos, threadId)], index, {
+      newestFirst: true,
+      ...(threadId ? { liveThreadId: threadId, includeThreadVideos: true } : {}),
+    });
   }
 
   return (
