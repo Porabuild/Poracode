@@ -6,13 +6,17 @@ import kotlinx.serialization.descriptors.*
 import kotlinx.serialization.encoding.*
 import kotlinx.serialization.json.*
 @Serializable
-data class ProcedureforgeGetPrDetailsResult_a412a228f3(
+data class ProcedureforgeGetPrDetailsResult_ba4eb6ba2e(
     @SerialName("details") val details: ProcedureforgeGetPrDetailsResultU2DDetails_fb0686e874,
+    @SerialName("isInMergeQueue") val isInMergeQueue: RemoteField<Boolean> = RemoteField.Missing,
+    @SerialName("isMergeQueueEnabled") val isMergeQueueEnabled: RemoteField<Boolean> = RemoteField.Missing,
     @SerialName("pr") val pr: RemoteField<ProcedureforgeCreatePrResult_ea7fc856bb> = RemoteField.Missing,
 ) {
     companion object {
         val descriptor = RemoteModelDescriptor(RemoteUnknownFieldPolicy.STRIP, listOf(
             RemoteFieldDescriptor("details", "ProcedureforgeGetPrDetailsResultU2DDetails_fb0686e874", true, false, null, null, null, null, null, null, null, null, listOf()),
+            RemoteFieldDescriptor("isInMergeQueue", "Boolean", false, false, null, null, null, null, null, null, null, null, listOf()),
+            RemoteFieldDescriptor("isMergeQueueEnabled", "Boolean", false, false, null, null, null, null, null, null, null, null, listOf()),
             RemoteFieldDescriptor("pr", "ProcedureforgeCreatePrResult_ea7fc856bb", false, false, null, null, null, null, null, null, null, null, listOf()),
         ), listOf())
     }

@@ -5,7 +5,7 @@ description: Runs Poracode's canonical pre-push check gate and reports exact com
 
 # Verify
 
-The single gate to pass before pushing. Prove the change works with real checks, then report exactly what ran.
+Choose one local gate for the full diff, then add its conditional checks. Report exactly what ran.
 
 ## Rules
 
@@ -16,7 +16,16 @@ The single gate to pass before pushing. Prove the change works with real checks,
 
 ## Focused gate (default)
 
-Use for in-progress work and focused fixes.
+Use for ordinary changes, including ready PRs and Finalize. Fetch the target base at the start. Use
+`origin/master` below or substitute the actual target. Resolve real conflicts before testing. With a
+required merge queue, leave ordinary base advancement to GitHub. Otherwise, when strict rules require
+an update before merge, integrate the base ahead of the last local check.
+
+Run `bun run checks` and `bun run test --since origin/master`. The planner selects Vitest, Node and TUI tests
+for committed changes, staged and unstaged edits and untracked files. Inspect its selection, run applicable
+separate commands and cover direct callers it cannot see. If it reports `Running the full unit suite`,
+complete the full gate below. For documentation-only changes, check formatting and run the affected
+documentation or skill tests. Use the following commands for quick feedback while editing.
 
 1. Lint and format the touched files:
    ```sh
@@ -29,30 +38,39 @@ Use for in-progress work and focused fixes.
    ```sh
    bun run vitest run <test paths or dirs>
    ```
-   Use `bun run vitest run`; Jest-only flags such as `--runInBand` do not exist here. `bun run test` runs the same selection automatically for local changes (staged and unstaged diffs are unioned, and tests exercise worktree bytes; `--since <ref>` compares against a merge base); ordinary Vitest options are forwarded, while explicit paths, selection flags, help/last-failed/tags, shards, and CI run the full runner. For a whole branch, such as in `finalize`, run `bun run test --since origin/master`. Its first line says which selection it chose; `Running the full unit suite` means the planner could not narrow the diff.
-3. `bun run typecheck --force`.
+   Vitest does not support Jest's `--runInBand`. For automatic selection, `bun run test` combines staged,
+   unstaged and untracked changes and tests the worktree contents. Add `--since <ref>` to include changes
+   from the merge base. Explicit paths, selection flags, help, last-failed, tags, shards and CI invoke
+   Vitest directly. Other Vitest options pass through.
+3. Use `bun run typecheck` for cached feedback. Use `--force` when fresh execution is requested.
 
 ## Full gate
 
-Run it when asked to fix all checks, before marking a broad PR ready, when finalize escalates, or when the change crosses shared runtime, IPC, build or test config, or native/Rust code:
+Use this gate for all-checks requests and changes to shared runtime, IPC, persistence migrations, dependencies, build or test configuration, or native/Rust code.
 
 ```sh
 bun run verify
 ```
 
-`verify` runs fresh format, lint, and type checks, then the full unit suite via `bun run test:all` and `bun run verify:pr` (Chromium layout tests and the affected native foundation gate). When finalize escalates to the full gate, it also requires the local CI procedure below. A remote run cannot substitute for a local test.
+`verify` runs `bun run checks --force`, `bun run prepare:hostd`, `bun run test:all` and `bun run verify:pr`
+(Chromium layout tests and the affected native foundation gate). If the planner already ran the full,
+unfiltered unit suite with the current hostd build, count it as `test:all` and run the remaining steps.
+Reuse results only for identical inputs, commands, environment and toolchain. Check the final tree
+after commit hooks. Rerun invalidated checks, including tests affected by conflict resolution.
 
-## Local CI before push
+## Local CI reproduction
 
-Required when the full gate applies, including when finalize escalates; a focused diff relies on PR CI for the remaining OSes and shards.
+Use this for platform-specific diagnosis or requested CI reproduction. An ordinary push requires the
+applicable local gate above. Inspect `bun run ci:local list` and the workflow commands before running
+them. The planner mirrors integration jobs, including the selected Rust matrices, audit paths and shard
+numbers. Run only the relevant job IDs for diagnosis. On Windows, run `list`, `export` and `check`
+from Windows, use WSL for Linux jobs and leave macOS checks to hosted CI. Skip local macOS jobs
+without asking for a Mac runner or blocking a push. Report hosted-only checks in the PR and require
+success before merge.
 
-Run `bun run ci:local list` from the assigned checkout with a current `origin/master`. Review the workflow commands before running them. The planner reads the PR workflows and uses their actual commands, environments and shard numbers. It follows the selected Rust matrices and always includes the production audit. Release-only device journeys and load tests are separate.
-
-**Windows hosts** skip local macOS jobs, including Swift contracts and macOS matrix entries. Run `list`, `export` and `check` from Windows, even when using WSL for Linux jobs. Do not ask for a Mac runner or block a push on missing local macOS results. Report the skipped jobs in the PR and require their hosted checks to pass before merge.
-
-1. Run `bun run verify`, fix failures and commit the reviewed changes locally. Run `bun run ci:local export`. Copy the resulting source archive and plan together to a fresh disposable checkout directory inside each guest. Never run a plan supplied by another party. Reuse the guest's persistent toolchain (documented below) instead of reinstalling Node, Rust, JDK, Android SDK, Playwright Chromium, or system packages on every run; install or upgrade a tool in the persistent toolchain location only when it is missing or no longer matches the workflow pin. Inside the disposable checkout, run `bun install --frozen-lockfile --ignore-scripts && node node_modules/bun/install.js` (for JS jobs) and initialize Git with the extracted source as the baseline for Git-dependent tests. The Windows Rust jobs only need the `native` directory, Node, the runner, and Rust/MSVC. Hosted provisioning, caches, and artifact transfers are external prerequisites.
-2. Run `bun run ci:local run` on the host if it has planned jobs and `node scripts/local-ci-runner.mjs /path/to/plan.json` from each guest checkout. Optional trailing job IDs select individual jobs. Build `test_native_helpers` before running individual shards. Keep logs and collect each printed directory’s `results.json`. Delete only the disposable per-run checkout afterward—never the persistent toolchain or caches. A focused, dirty or partial run alone cannot certify a push.
-3. Run `bun run ci:local check <results.json ...>` in the clean checkout with successful reports covering every job in the local plan. Resolve every failure before pushing. Report runner architecture and toolchain differences. Collect fresh reports after any commit.
+1. For a reviewed, committed snapshot, run `bun run ci:local export`. Copy the archive and plan to a fresh disposable checkout inside each guest. Never run a plan supplied by another party. Reuse the guest's persistent toolchain below. Install or upgrade tools only when missing or mismatched. For JS jobs, run `bun install --frozen-lockfile --ignore-scripts && node node_modules/bun/install.js` and initialize Git with the extracted source as the baseline for Git-dependent tests. The Windows Rust jobs need the `native` directory, Node, the runner and heavy gate, and Rust/MSVC.
+2. Run `bun run ci:local run` on the host if it has planned jobs and `node scripts/local-ci-runner.mjs /path/to/plan.json` from each guest checkout. Optional trailing job IDs select individual jobs. Build `test_native_helpers` before running individual shards. Keep logs and collect each printed directory’s `results.json`. Delete only the disposable per-run checkout afterward. Keep the persistent toolchain and caches.
+3. To certify a complete local reproduction, run `bun run ci:local check <results.json ...>` in the clean checkout. It requires successful matching reports for every local job and accepts a different commit only when Git confirms an identical source tree. Report runner architecture and toolchain differences. Refresh evidence when tools or environment change.
 
 ### Persistent guest toolchains
 
@@ -102,7 +120,7 @@ Reuse the VM's persistent toolchain paths (upgrade in place only when a workflow
 - `$HOME\MinGit\cmd` — Git
 - `C:\Program Files\LLVM\bin` — LLVM/Clang
 
-Use `swiftvm cp --user PoracodeTest` to transfer the reviewed export to a fresh disposable guest directory (e.g., `C:\Temp\poracode-ci\<sha>`). Extract `native` and `scripts/local-ci-runner.mjs` from the source archive and place `plan.json` beside them. Run the following as one argument to `swiftvm exec "Poracode Windows QA" --user PoracodeTest --timeout 7200 -- powershell.exe -NoProfile -NonInteractive -Command`, substituting the actual directory, and remove only that disposable checkout directory after collecting `results.json`:
+Use `swiftvm cp --user PoracodeTest` to transfer the reviewed export to a fresh disposable guest directory (e.g., `C:\Temp\poracode-ci\<sha>`). Extract `native`, `scripts/local-ci-runner.mjs` and `scripts/heavy-run-gate.mjs` from the source archive and place `plan.json` beside them. Run the following as one argument to `swiftvm exec "Poracode Windows QA" --user PoracodeTest --timeout 7200 -- powershell.exe -NoProfile -NonInteractive -Command`, substituting the actual directory, and remove only that disposable checkout directory after collecting `results.json`:
 
 ```powershell
 $env:Path = "$HOME\.cargo\bin;$HOME\MinGit\cmd;C:\Program Files\LLVM\bin;C:\pqwb\tools\node;$env:Path"
@@ -111,7 +129,7 @@ cmd.exe /d /c "call C:\PoracodeQaBuildTools\VC\Auxiliary\Build\vcvarsarm64.bat &
 exit $LASTEXITCODE
 ```
 
-Other worktrees may be verifying on the same machine. The full suite (`bun run test:all`) and executed Turbo tasks queue behind `scripts/heavy-run-gate.mjs` (2 concurrent heavy runs per repository); a "waiting for a free slot" message is expected, not a hang. Do not bypass the gate or launch the full suite another way to jump the queue.
+Local CI, the full suite and executed Turbo tasks share the worktree slots in `scripts/heavy-run-gate.mjs`. Exported snapshots share a separate budget inside each guest. Let a waiting command acquire its slot.
 
 ## Conditional gates
 
@@ -121,7 +139,7 @@ Add these when the change touches the matching area:
 - **Native foundation** (included in `verify`; run it on its own when a focused diff touches native or shared contract code): `bun run verify:foundation --affected` uses CI’s native shared classification against `origin/master` including local edits. Omit `--affected` to force the PR job. It builds the production server and checks non-skipped smoke, observable effects and concurrency evidence. Report skipped and platform-only jobs separately.
 - **Renderer strings** (`src/renderer`): `bun run i18n:extract` reports 0 missing for every locale and every new `msgstr` is filled in all 12 non-English catalogs. See `.agents/docs/i18n.md`.
 - **Persisted state, caches, manifests, wire/IPC protocols, deployed helpers**: complete the audit in `.agents/docs/versioning.md` ("Required check for every change") and add the pre-upgrade regression test it calls for.
-- **Remote protocol contract** (`src/shared/remote/contract/`, `protocol/remote/v3/`): `bun run protocol:remote:v3:check`, then `bun run vitest run --config tests/native-e2e/vitest.config.ts operationMap.test.ts` (the operation-map hash lock).
+- For **remote protocol contract** changes in `src/shared/remote/contract/` or `protocol/remote/v3/`, resolve source conflicts first. Regenerate with `bun run protocol:remote:v3:generate` and `node --disable-warning=ExperimentalWarning tests/native-e2e/harness/refreshOperationMap.ts`. Review the generated hashes and counts against `src/shared/remote/contract/native/generate.test.ts`. Run `bun run protocol:remote:v3:check`, the generator test and `bun run vitest run --config tests/native-e2e/vitest.config.ts operationMap.test.ts`.
 - **Module boundaries or new cross-layer imports**: `bun run architecture:check`.
 - **Website** (`website/`): `bun run typecheck:website`.
 - **Perf-sensitive paths** (CLI hook chain, remote protocol): `bun run test:perf:cli-hook` or `bun run test:perf:remote`.
@@ -132,7 +150,10 @@ Add these when the change touches the matching area:
 
 ## CI map
 
-`.github/workflows/ci.yml` runs these on every PR; docs-only changes (`docs/`, `*.md`) skip everything except Format.
+The PR and queue workflows use `scripts/ci-change-scope.mjs`. With a required all-green queue, PRs
+run affected checks. The merge group tests the combined code against its event base. Without a verified
+queue, PRs retain integration coverage. Documentation-only diffs still run Format and both aggregate
+gates. Every master push runs the complete Linux suite for nightly publication.
 
 - Typecheck: `bun run typecheck` (Bun, all available cores; `bun run typecheck:tsc` is available for compiler comparison).
 - Lint: `bun run lint`, `bun run architecture:check`, smoke-harness and release/qualification script tests, and the native-e2e `managedAppSession` and `operationMap` locks.
@@ -144,7 +165,19 @@ Add these when the change touches the matching area:
 - Test shards: `bun run test` split 6 ways.
 - Perf suites: `bun run test:perf:cli-hook` and `bun run test:perf:remote`.
 
-`.github/workflows/native-ci.yml` runs `bun run protocol:remote:v3:check`, the remote-v3 contract tests, and the Android and iOS builds when shared or native code changes.
+`.github/workflows/native-ci.yml` selects contract tests, native foundation and the Android and iOS builds. Affected iOS changes compile the application before merge. Device runs remain separate. Integration runs include affected server package qualification.
+
+### Merge queue rollout
+
+Only change repository settings when explicitly authorized. Check the effective rules with
+`gh api repos/Porabuild/Poracode/rules/branches/master`. Before enabling the queue, confirm that
+`ci.yml` and `native-ci.yml` on `master` both handle `merge_group` and report the existing required checks.
+
+In the active default-branch ruleset, enable the all-green squash queue and turn off strict branch
+updates together. Start with two concurrent builds, one PR per merge and a 180-minute check timeout.
+Preserve all required checks, review settings and bypass actors. Verify the effective rules and the
+first real queue entry through merge. If rolling back, drain the queue, restore strict updates in
+the same edit that removes the queue, and require fresh full PR checks for outstanding preflights.
 
 ## Done when
 

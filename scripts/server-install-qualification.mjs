@@ -24,7 +24,7 @@ import {
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
-import { delimiter, dirname, join, resolve } from "node:path";
+import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { isDeepStrictEqual } from "node:util";
 import { jsonRequest as requestJson, readQualificationEnvironment } from "./qualification-http.mjs";
@@ -70,7 +70,7 @@ export function standaloneQualificationPath(
   }
   const directories = [runtimeDir, ...POSIX_SYSTEM_DIRECTORIES];
   if (gitDir && !directories.includes(gitDir)) directories.splice(1, 0, gitDir);
-  return directories.join(delimiter);
+  return directories.join(":");
 }
 
 /**

@@ -70,6 +70,8 @@ import { gitStatePatchSchema } from "../../gitState";
 // 152->154 while the manifest hash and Swift shard count (182) stay unchanged.
 // v17 also requires generation boundaries in terminal snapshots and live events;
 // v16 readers cannot present a re-adopted stream without false continuity.
+// PR queue flags are optional read metadata. Older hosts omit them and older
+// clients ignore them without changing any merge command or watch record.
 export const PORACODE_REMOTE_PROTOCOL_VERSION = 17;
 // Optional provider-usage ringLayouts adds display metadata only: v14 readers
 // ignore unknown fields, and new readers accept previous responses without it.

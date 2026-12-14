@@ -21,6 +21,7 @@ export function collectSignals(
   pr: PrData,
   details: PrDetails,
   reviewThreads: PrReviewThread[],
+  queueEnabled: boolean,
 ): WatchSignals {
   const allUnresolvedThreads = reviewThreads.filter((thread) => !thread.isResolved);
   const failedChecks = details.checks.filter(isFailedCheck);
@@ -37,7 +38,7 @@ export function collectSignals(
   const mergeIssue =
     pr.mergeable === "CONFLICTING" || pr.mergeStateStatus === "DIRTY"
       ? "DIRTY"
-      : pr.mergeStateStatus === "BEHIND"
+      : pr.mergeStateStatus === "BEHIND" && !queueEnabled
         ? "BEHIND"
         : reviewBlocked
           ? "REVIEW"
@@ -103,7 +104,7 @@ export function getPassiveBlockerKey(pr: PrData): string | null {
   ]);
 }
 
-export function isReadyForAutoMerge(pr: PrData, checks: PrCheck[]): boolean {
+export function isReadyForAutoMerge(pr: PrData, checks: PrCheck[], queueEnabled: boolean): boolean {
   const reviewDecision = pr.reviewDecision?.toUpperCase();
   return (
     (!pr.source ||
@@ -113,7 +114,8 @@ export function isReadyForAutoMerge(pr: PrData, checks: PrCheck[]): boolean {
     pr.state === "open" &&
     !pr.isDraft &&
     pr.mergeable === "MERGEABLE" &&
-    pr.mergeStateStatus === "CLEAN" &&
+    (pr.mergeStateStatus === "CLEAN" ||
+      (pr.mergeStateStatus === "BEHIND" && queueEnabled && pr.checksStatus === "SUCCESS")) &&
     reviewDecision !== "CHANGES_REQUESTED" &&
     reviewDecision !== "REVIEW_REQUIRED" &&
     pr.checksStatus !== "PENDING" &&
@@ -143,7 +145,7 @@ export function buildWatchPrompt(
     ),
     ...(signals.mergeIssue === "BEHIND"
       ? [
-          `Merge blocker: the PR branch is behind base branch "${details.baseBranch}". Update the PR branch safely, resolve any resulting conflicts, run the required gates, and push the update.`,
+          `Merge blocker: the PR branch is behind base branch "${details.baseBranch}". Check the live branch rules first. If a merge queue handles integration, leave the branch alone. Otherwise update it only if required, resolve conflicts, verify affected changes, and push the update.`,
         ]
       : signals.mergeIssue === "DIRTY"
         ? [

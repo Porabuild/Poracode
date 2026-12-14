@@ -501,6 +501,7 @@ void test("required gates remain present and validate intentionally skipped jobs
   for (const [name, output] of [
     ["android", "android"],
     ["ios", "ios_app_tests"],
+    ["ios_compile", "ios_compile"],
     ["ios_swift_contracts", "ios"],
     ["remote_v3_contract", "contract"],
     ["native_e2e_foundation", "shared"],
@@ -542,12 +543,11 @@ void test("CI prepares pinned Bun before typechecking, linting and formatting", 
   assert.equal(validation.name, "Typecheck");
   assert.equal(
     validation.if,
-    "${{ needs.changes.outputs.core == 'true' || needs.changes.outputs.tui == 'true' }}",
+    "${{ needs.changes.outputs.core == 'true' || needs.changes.outputs.tui == 'true' || needs.changes.outputs.website == 'true' }}",
   );
   for (const [scope, commands] of Object.entries({
-    core: [
-      "Generate Codex protocol types",
-      "Typecheck",
+    core: ["Generate Codex protocol types", "Typecheck"],
+    web_build: [
       "Install Linux helper build tools",
       "Setup Rust",
       "Cache Rust build",
@@ -556,6 +556,7 @@ void test("CI prepares pinned Bun before typechecking, linting and formatting", 
       "Validate packaged runtime dependencies",
     ],
     tui: ["Install TUI dependencies", "Typecheck TUI", "Test TUI"],
+    website: ["Check website"],
   })) {
     assert.deepEqual(
       validation.steps

@@ -1,5 +1,13 @@
 import { execFileSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  realpathSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
@@ -170,11 +178,15 @@ async function waitQuiet(meters: Meters, timeout: number): Promise<void> {
   }, timeout);
 }
 
-function posixProject(id: string, path: string): Project {
+function localLocation(path: string): Project["location"] {
+  return { kind: process.platform === "win32" ? "windows" : "posix", path };
+}
+
+function localProject(id: string, path: string): Project {
   return {
     id,
     name: id,
-    location: { kind: "posix", path },
+    location: localLocation(path),
     createdAt: "2026-01-01T00:00:00.000Z",
   };
 }
@@ -331,6 +343,12 @@ beforeAll(() => {
   writeFileSync(emptyConfig, "");
   vi.stubEnv("GIT_CONFIG_GLOBAL", emptyConfig);
   vi.stubEnv("GIT_CONFIG_NOSYSTEM", "1");
+  if (process.platform === "win32") {
+    // Use this Git installation directly. Its cmd launcher otherwise starts
+    // a second process for each of the hundreds of real Git calls per burst.
+    const bin = join(git(root, "--exec-path"), "../../bin");
+    if (existsSync(join(bin, "git.exe"))) vi.stubEnv("PATH", `${bin};${process.env.PATH}`);
+  }
 }, 30_000);
 
 afterEach(async () => {
@@ -363,6 +381,8 @@ describe("post-turn git refresh under load (real git)", () => {
       git(root, "init", "--bare", "-b", "main", bareRemote);
       mkdirSync(mainRepo);
       git(mainRepo, "init", "-b", "main");
+      // Exercise competing config writers even on Git versions that wait for a lock.
+      git(mainRepo, "config", "core.configLockTimeout", "0");
       git(mainRepo, "remote", "add", "origin", bareRemote);
       git(mainRepo, "commit", "--allow-empty", "-m", "initial");
       git(mainRepo, "push", "-u", "origin", "main");
@@ -383,15 +403,15 @@ describe("post-turn git refresh under load (real git)", () => {
       expect(git(mainRepo, "config", "--list", "--show-origin")).not.toContain(".gitconfig");
       expect(git(mainRepo, "config", "--global", "--list")).toBe("");
       const gitService = new GitService();
-      // A hook-capable command primes the login-shell environment that `execGit`
+      // On POSIX a hook-capable command primes the login-shell environment that `execGit`
       // spreads over `process.env`; it must not bring the user's config back.
-      await gitService.fetch({ kind: "posix", path: mainRepo }, "origin", true);
+      await gitService.fetch(localLocation(mainRepo), "origin", true);
       const shellEnv = getProjectShellEnv(mainRepo);
       expect(shellEnv?.GIT_CONFIG_GLOBAL ?? process.env.GIT_CONFIG_GLOBAL).toBe(
         process.env.GIT_CONFIG_GLOBAL,
       );
       for (const path of [worktreePaths[0]!, worktreePaths[WORKTREE_COUNT - 1]!]) {
-        const status = await gitService.getStatus({ kind: "posix", path });
+        const status = await gitService.getStatus(localLocation(path));
         expect(status.ahead).toBe(1);
         expect(status.behind).toBe(0);
         expect(status.tracking).toMatch(/^origin\/feature\/wt-/);
@@ -399,7 +419,7 @@ describe("post-turn git refresh under load (real git)", () => {
     });
 
     function worktreeFixture() {
-      const projects = [posixProject("p1", mainRepo)];
+      const projects = [localProject("p1", mainRepo)];
       const threads = new Map<string, ThreadFixture>(
         worktreePaths.map((worktreePath, i) => [`t${i}`, { projectId: "p1", worktreePath }]),
       );
@@ -435,6 +455,12 @@ describe("post-turn git refresh under load (real git)", () => {
         MAX_REFRESH_CONCURRENCY + MAX_STATUS_READ_CONCURRENCY,
       );
       expect(meters.max("gitGetWorktreeSourceBranch")).toBeLessThanOrEqual(MAX_REFRESH_CONCURRENCY);
+      const sources = git(mainRepo, "config", "--get-regexp", "^branch\\..*\\.poracodesource$");
+      expect(sources.split(/\r?\n/u).sort()).toEqual(
+        threadIds()
+          .map((_, i) => `branch.feature/wt-${i}.poracodesource main`)
+          .sort(),
+      );
       expect(meters.calls("gitReconcileTrackingRef")).toBe(0);
       // Every worktree once, plus one project-root read after the single shared fetch.
       expect(statusPaths).toHaveLength(WORKTREE_COUNT + 1);
@@ -466,7 +492,7 @@ describe("post-turn git refresh under load (real git)", () => {
     it("scenario 3: ten rapid turns on one worktree collapse into one refresh", async () => {
       const quietMs = 150;
       const harness = buildHarness({
-        projects: [posixProject("p1", mainRepo)],
+        projects: [localProject("p1", mainRepo)],
         threads: new Map([["t0", { projectId: "p1", worktreePath: worktreePaths[0]! }]]),
         quietMs,
       });
@@ -633,7 +659,7 @@ describe("post-turn git refresh under load (real git)", () => {
         expectAllStale();
         expect(git(bareRemote, "rev-parse", "feature/wt-0")).toBe(repair[0]!.sha);
         await expect(
-          new GitService().fetch({ kind: "posix", path: mainRepo }, "origin", true),
+          new GitService().fetch(localLocation(mainRepo), "origin", true),
         ).rejects.toThrow(/127\.0\.0\.1/);
       });
 
@@ -791,7 +817,7 @@ describe("post-turn git refresh under load (real git)", () => {
     }, 120_000);
 
     const projectsAndThreads = () => {
-      const projects = projectPaths.map((path, i) => posixProject(`p${i}`, path));
+      const projects = projectPaths.map((path, i) => localProject(`p${i}`, path));
       const threads = new Map<string, ThreadFixture>(
         projects.map((project, i) => [`t${i}`, { projectId: project.id }]),
       );

@@ -13,7 +13,7 @@ object RemoteContractMetadata {
     const val protocolVersion = 17
     const val bindingFormatVersion = 2
     const val generatorVersion = 9
-    const val sourceHash = "sha256:5a8ca404e3277d5221e67421bc24d8fab79120627c95982a2267bdfbe31aae9e"
+    const val sourceHash = "sha256:053059ded7f299c4e671829810728efe742cdf30177a0b43c064bf6e5f908629"
     const val manifestHash = "sha256:fbc286337b0b7323ac572b5867698bd68f8e2d318e4bc82a596c0bdad38c0ecd"
     val validationBoundary = RemoteValidationBoundary.ROOT_CODEC_ONLY
     val generatedModelSerializationSemantics = RemoteGeneratedSerializerSemantics.NON_VALIDATING_REPRESENTATION_ONLY
@@ -186,7 +186,7 @@ object RemoteContractMetadata {
         RemoteProcedureDescriptor("forgeEditPrComment", "session:operate", "projectLocation", "omitted", "ProcedureforgeEditPrCommentRequest_cc9733aab3", "RemoteUnit"),
         RemoteProcedureDescriptor("forgeGetPrChecks", "session:read", "projectLocation", "json", "ProcedureforgeGetPrChecksRequest_1f21330aa4", "ProcedureforgeGetPrChecksResult_437e2d5d20"),
         RemoteProcedureDescriptor("forgeGetPrCommitDiff", "session:read", "projectLocation", "json", "ProcedureforgeGetPrCommitDiffRequest_c70a9f8632", "ProcedureforgeGetPrCommitDiffResult_ecbd7591c9"),
-        RemoteProcedureDescriptor("forgeGetPrDetails", "session:read", "projectLocation", "json", "ProcedureforgeClosePrRequest_c5c17f76a2", "ProcedureforgeGetPrDetailsResult_a412a228f3"),
+        RemoteProcedureDescriptor("forgeGetPrDetails", "session:read", "projectLocation", "json", "ProcedureforgeClosePrRequest_c5c17f76a2", "ProcedureforgeGetPrDetailsResult_ba4eb6ba2e"),
         RemoteProcedureDescriptor("forgeGetPrDiff", "session:read", "projectLocation", "json", "ProcedureforgeClosePrRequest_c5c17f76a2", "ProcedureforgeGetPrCommitDiffResult_ecbd7591c9"),
         RemoteProcedureDescriptor("forgeGetPrFiles", "session:read", "projectLocation", "json", "ProcedureforgeClosePrRequest_c5c17f76a2", "ProcedureforgeGetPrFilesResult_24cb35c8f9"),
         RemoteProcedureDescriptor("forgeGetPrForBranch", "session:read", "projectLocation", "json", "ProcedureforgeGetPrChecksRequest_1f21330aa4", "ProcedureforgeGetPrForBranchResult_3958c7beb6"),
@@ -234,7 +234,7 @@ object RemoteContractMetadata {
         RemoteProcedureDescriptor("ghDeleteWorkflowRun", "session:operate", "projectLocation", "omitted", "ProcedureghCancelWorkflowRunRequest_eb12aad287", "RemoteUnit"),
         RemoteProcedureDescriptor("ghDispatchWorkflow", "session:operate", "projectLocation", "omitted", "ProcedureghDispatchWorkflowRequest_e56382aee3", "RemoteUnit"),
         RemoteProcedureDescriptor("ghGetPrChecks", "session:read", "projectLocation", "json", "ProcedureghGetPrChecksRequest_50e8e4265c", "ProcedureforgeGetPrChecksResult_437e2d5d20"),
-        RemoteProcedureDescriptor("ghGetPrDetails", "session:read", "projectLocation", "json", "ProcedureghClosePrRequest_868bf1042a", "ProcedureforgeGetPrDetailsResult_a412a228f3"),
+        RemoteProcedureDescriptor("ghGetPrDetails", "session:read", "projectLocation", "json", "ProcedureghClosePrRequest_868bf1042a", "ProcedureforgeGetPrDetailsResult_ba4eb6ba2e"),
         RemoteProcedureDescriptor("ghGetPrDiff", "session:read", "projectLocation", "json", "ProcedureghClosePrRequest_868bf1042a", "ProcedureforgeGetPrCommitDiffResult_ecbd7591c9"),
         RemoteProcedureDescriptor("ghGetPrFiles", "session:read", "projectLocation", "json", "ProcedureghClosePrRequest_868bf1042a", "ProcedureforgeGetPrFilesResult_24cb35c8f9"),
         RemoteProcedureDescriptor("ghGetPrForBranch", "session:read", "projectLocation", "json", "ProcedureghGetPrChecksRequest_50e8e4265c", "ProcedureforgeGetPrForBranchResult_3958c7beb6"),

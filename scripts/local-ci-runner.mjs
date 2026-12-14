@@ -1,9 +1,25 @@
 // No package dependencies, so a Windows Rust guest only needs Node.
 import { createHash } from "node:crypto";
-import { spawnSync } from "node:child_process";
+import { execFileSync, spawnSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, readlinkSync, readFileSync, writeFileSync } from "node:fs";
+import { homedir } from "node:os";
 import { resolve } from "node:path";
 import { pathToFileURL } from "node:url";
+import {
+  acquire,
+  gateBypassReason,
+  release,
+  resolveLockRoot,
+  resolveSlots,
+} from "./heavy-run-gate.mjs";
+
+// Windows' system bash.exe launches WSL, which loses the native job
+// environment. Run Bash workflow fixtures with Git for Windows instead.
+export function workflowBash() {
+  if (process.platform !== "win32") return "bash";
+  const gitExec = execFileSync("git", ["--exec-path"], { encoding: "utf8" }).trim();
+  return resolve(gitExec, "../../../bin/bash.exe");
+}
 
 export function jobKey(job) {
   return createHash("sha256").update(JSON.stringify(job)).digest("hex");
@@ -14,7 +30,13 @@ export function jobKey(job) {
 export function verifySnapshot(entries, windows = process.platform === "win32") {
   if (!entries?.length) throw new Error("Missing source manifest");
   for (const [path, mode, hash] of entries) {
-    if (windows && !path.startsWith("native/") && path !== "scripts/local-ci-runner.mjs") continue;
+    if (
+      windows &&
+      !path.startsWith("native/") &&
+      path !== "scripts/local-ci-runner.mjs" &&
+      path !== "scripts/heavy-run-gate.mjs"
+    )
+      continue;
     const bytes =
       mode === "120000" ? readlinkSync(path, { encoding: "buffer" }) : readFileSync(path);
     const digest = createHash("sha1").update(`blob ${bytes.length}\0`).update(bytes).digest("hex");
@@ -22,13 +44,33 @@ export function verifySnapshot(entries, windows = process.platform === "win32") 
   }
 }
 
-export function runJobs(jobs, filters = [], sha = null) {
+export async function runJobs(jobs, filters = [], sha = null, lockRoot = resolveLockRoot()) {
   const os = { darwin: "macOS", win32: "Windows", linux: "Linux" }[process.platform];
   const selected = jobs.filter(
     (job) => job.os === os && (!filters.length || filters.includes(job.id)),
   );
   if (!selected.length || filters.some((id) => !selected.some((job) => job.id === id)))
     throw new Error(`No matching ${os} job for ${filters.join(", ")}`);
+  if (gateBypassReason()) {
+    runSelectedJobs(selected, os, sha, process.env.PORACODE_HEAVY_GATE_PEERS ?? 1);
+    return;
+  }
+  // Acquire before setting CI for the child commands. CI on a developer's
+  // machine shares the worktree budget even when the jobs emulate Actions.
+  const slot = await acquire(lockRoot, resolveSlots(), {
+    pid: process.pid,
+    cwd: process.cwd(),
+    command: "ci:local",
+    startedAt: new Date().toISOString(),
+  });
+  try {
+    runSelectedJobs(selected, os, sha, slot.peers);
+  } finally {
+    release(slot);
+  }
+}
+
+function runSelectedJobs(selected, os, sha, peers) {
   mkdirSync("tmp/local-ci", { recursive: true });
   const root = mkdtempSync(resolve("tmp/local-ci/run-"));
   const results = [];
@@ -44,6 +86,8 @@ export function runJobs(jobs, filters = [], sha = null) {
       const env = {
         ...process.env,
         CI: "true",
+        PORACODE_HEAVY_GATE_HELD: String(process.pid),
+        PORACODE_HEAVY_GATE_PEERS: String(peers),
         RUNNER_TEMP: dir,
         GITHUB_ENV: envFile,
         GITHUB_RUN_ID: String(process.pid),
@@ -94,5 +138,11 @@ export function runJobs(jobs, filters = [], sha = null) {
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
   const { sha, jobs, entries } = JSON.parse(readFileSync(process.argv[2], "utf8"));
   verifySnapshot(entries);
-  runJobs(jobs, process.argv.slice(3), sha);
+  // Guest snapshots each have an independent .git directory.
+  await runJobs(
+    jobs,
+    process.argv.slice(3),
+    sha,
+    resolve(homedir(), ".cache", "poracode-local-ci-gate"),
+  );
 }

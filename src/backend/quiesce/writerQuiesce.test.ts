@@ -40,7 +40,7 @@ beforeAll(() => {
   writerBinaryPath = resolveHostDbWriterBinary();
 });
 
-beforeEach(() => {
+beforeEach(async () => {
   profileDir = mkdtempSync(resolvePath("tmp/quiesce-profile-"));
   databasePath = join(profileDir, "state.sqlite");
   initDatabase(databasePath);
@@ -56,6 +56,7 @@ beforeEach(() => {
   );
   dbUpsertThread(testThread(), 0);
   enableAsyncDatabaseWrites(databasePath, writerBinaryPath);
+  await waitForWriteWorker();
 });
 
 afterEach(async () => {
@@ -72,7 +73,6 @@ afterAll(() => {
 
 describe("WriterQuiesceController", () => {
   it("drains queues, closes writers/readers, checkpoints, and refuses writes during quiesce", async () => {
-    await waitForWriteWorker();
     let controller: WriterQuiesceController;
     const order: string[] = [];
     controller = new WriterQuiesceController(
