@@ -53,14 +53,14 @@ function nextAnimationFrame(): Promise<void> {
   return new Promise((resolve) => requestAnimationFrame(() => resolve()));
 }
 
-async function dragCardByHandle(
+async function dragCardByHeader(
   userEvent: Awaited<ReturnType<typeof browserContext>>["userEvent"],
-  handle: HTMLElement,
+  headerButton: HTMLElement,
   targetCard: HTMLElement,
 ) {
-  const fromRect = handle.getBoundingClientRect();
+  const fromRect = headerButton.getBoundingClientRect();
   const toRect = targetCard.getBoundingClientRect();
-  const startX = fromRect.left + fromRect.width / 2;
+  const startX = fromRect.left + 12;
   const startY = fromRect.top + fromRect.height / 2;
   const targetX = toRect.left + toRect.width / 2;
   const targetY = toRect.top > fromRect.top ? toRect.bottom - 12 : toRect.top + 12;
@@ -83,6 +83,13 @@ async function dragCardByHandle(
 
   await userEvent.pointer([{ coords: { x: targetX, y: targetY }, keys: "[/MouseLeft]" }]);
   await nextAnimationFrame();
+}
+
+function headerButtonForCard(container: HTMLElement, providerId: string): HTMLButtonElement {
+  const card = container.querySelector<HTMLElement>(`[data-usage-provider-id="${providerId}"]`)!;
+  const button = card.querySelector<HTMLButtonElement>("button[aria-expanded]");
+  if (!button) throw new Error(`Header button missing for ${providerId}`);
+  return button;
 }
 
 function renderedCardIds(container: HTMLElement): string[] {
@@ -203,7 +210,7 @@ describe("UsagePanel Grok Build cards and drag-and-drop", () => {
     applyAppTheme(document.documentElement, "dark", "default");
   });
 
-  it("renders flat deduplicated Grok Build cards with drag handles and keeps drag-and-drop working across hide/show", async () => {
+  it("renders flat deduplicated Grok Build cards without grip handles, drags via icon and title, and keeps drag-and-drop working across hide/show", async () => {
     const { page, userEvent } = await browserContext();
     await page.viewport(420, 760);
 
@@ -223,15 +230,18 @@ describe("UsagePanel Grok Build cards and drag-and-drop", () => {
     expect(screen.getByText("Codex Work")).toBeVisible();
     expect(screen.getAllByText("Grok Build Team")).toHaveLength(2);
     expect(screen.queryByText(/\b(SDK|CLI|ACP|Windows)\b/)).toBeNull();
+    expect(screen.queryByRole("button", { name: /^Reorder / })).toBeNull();
 
-    const handles = [
-      screen.getByRole("button", { name: "Reorder Grok Build" }),
-      screen.getByRole("button", { name: "Reorder Grok Build work" }),
-      screen.getByRole("button", { name: "Reorder Codex Work" }),
+    const headerButtons = [
+      headerButtonForCard(view.container, "grok"),
+      headerButtonForCard(view.container, "grok:work"),
+      headerButtonForCard(view.container, "codex:codex-work"),
     ];
-    for (const handle of handles) {
-      expect(handle).toBeVisible();
-      expect(handle).toBeEnabled();
+    for (const button of headerButtons) {
+      expect(button).toBeVisible();
+      expect(button).toBeEnabled();
+      expect(button).toHaveClass("cursor-grab");
+      expect(button).toHaveAttribute("aria-roledescription", "draggable");
     }
 
     for (const id of ["grok:work", "codex:codex-work"]) {
@@ -242,7 +252,7 @@ describe("UsagePanel Grok Build cards and drag-and-drop", () => {
     const codexCard = view.container.querySelector<HTMLElement>(
       '[data-usage-provider-id="codex:codex-work"]',
     )!;
-    await dragCardByHandle(userEvent, handles[0]!, codexCard);
+    await dragCardByHeader(userEvent, headerButtons[0]!, codexCard);
 
     await waitFor(() => {
       expect(useSharedSettings.getState().usage.providerOrder.slice(0, 3)).toEqual([
@@ -252,6 +262,35 @@ describe("UsagePanel Grok Build cards and drag-and-drop", () => {
       ]);
       expect(renderedCardIds(view.container)).toEqual(["grok:work", "codex:codex-work", "grok"]);
     });
+    // Dragging via the header must not toggle collapse.
+    expect(headerButtonForCard(view.container, "grok")).toHaveAttribute("aria-expanded", "true");
+
+    // Plain click on the title still collapses and expands the card.
+    const grokTitleRect = screen.getByText("Grok Build").getBoundingClientRect();
+    await userEvent.pointer([
+      {
+        coords: {
+          x: grokTitleRect.left + grokTitleRect.width / 2,
+          y: grokTitleRect.top + grokTitleRect.height / 2,
+        },
+        keys: "[MouseLeft]",
+      },
+    ]);
+    await waitFor(() => {
+      expect(headerButtonForCard(view.container, "grok")).toHaveAttribute("aria-expanded", "false");
+    });
+    await userEvent.pointer([
+      {
+        coords: {
+          x: grokTitleRect.left + grokTitleRect.width / 2,
+          y: grokTitleRect.top + grokTitleRect.height / 2,
+        },
+        keys: "[MouseLeft]",
+      },
+    ]);
+    await waitFor(() => {
+      expect(headerButtonForCard(view.container, "grok")).toHaveAttribute("aria-expanded", "true");
+    });
 
     // Hide past PanelActivity's 120ms exit timeout so <Activity mode="hidden"> runs, then reopen.
     view.rerender(
@@ -260,9 +299,7 @@ describe("UsagePanel Grok Build cards and drag-and-drop", () => {
       </div>,
     );
     await waitFor(() => {
-      expect(
-        screen.getByRole("button", { name: "Reorder Codex Work", hidden: true }),
-      ).not.toBeVisible();
+      expect(headerButtonForCard(view.container, "codex:codex-work")).not.toBeVisible();
     });
 
     view.rerender(
@@ -271,15 +308,15 @@ describe("UsagePanel Grok Build cards and drag-and-drop", () => {
       </div>,
     );
     await waitFor(() => {
-      expect(screen.getByRole("button", { name: "Reorder Codex Work" })).toBeVisible();
+      expect(headerButtonForCard(view.container, "codex:codex-work")).toBeVisible();
     });
     await nextAnimationFrame();
 
-    const secondHandle = screen.getByRole("button", { name: "Reorder Codex Work" });
+    const secondHeader = headerButtonForCard(view.container, "codex:codex-work");
     const topCard = view.container.querySelector<HTMLElement>(
       '[data-usage-provider-id="grok:work"]',
     )!;
-    await dragCardByHandle(userEvent, secondHandle, topCard);
+    await dragCardByHeader(userEvent, secondHeader, topCard);
 
     await waitFor(() => {
       expect(useSharedSettings.getState().usage.providerOrder.slice(0, 3)).toEqual([
