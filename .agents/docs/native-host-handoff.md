@@ -2,28 +2,83 @@
 
 ## Start here
 
-Branch `poracode/native-host-default`, base `b04cce2543ce8ba667e3fbc4ff25468151826ba1`. User requested an immediate handoff with limited usage remaining. This is a WIP checkpoint. No PR or merge yet. Preserve this commit before further work. Fetch origin/master and inspect divergence without resetting. Read AGENTS.md, .agents/docs/performance-plan.md and rust-migration-endgame.md. Older status tables predate this work. Verify behavior at live call sites.
+Branch `poracode/native-host-default`, base `b04cce2543ce8ba667e3fbc4ff25468151826ba1`,
+checkpoint commit `ff0ca4055b4`, and `origin/master` merge commit `500d6137d70`.
+Read `AGENTS.md`, [performance-plan.md](performance-plan.md),
+[architecture.md](architecture.md), [native-helpers.md](native-helpers.md),
+[versioning.md](versioning.md), and [rust-migration-endgame.md](rust-migration-endgame.md).
 
-The original linked worktree and local branch disappeared during integration. No known backup. A replacement branch was reconstructed on the original base from recorded source edits. Exact equivalence to lost uncommitted work is unverified. There were failed intermediate patch applications and some missing imports, mocks and duplicate edits were repaired. Check remaining integration carefully. Temporary logs in tmp/review-dec12 on the recovery Mac are ignored and optional. Never publish recovery data, logs, local profiles or credentials. No need to replay recovery. Earlier CLI-adjacent edits were preserved. Leave CLI and OpenCode fork untouched going forward.
+The original linked worktree disappeared during earlier integration; this branch
+was reconstructed from recorded source edits, hardened through `ff0ca4055b4`,
+merged cleanly with `origin/master` in `500d6137d70`, and synchronized in docs.
+Temporary logs in `tmp/review-dec12` are ignored and optional. Never publish
+recovery data, logs, local profiles, or credentials. Leave CLI (`packages/poracode-cli`)
+and the OpenCode fork untouched unless explicitly directed.
 
 ## Goal and constraints
 
-Finish production Rust migration with native paths as defaults, no old backend fallback. Preserve existing user profiles, schema, credentials and functionality. UI and documented vendor SDK exceptions stay JS. No destructive resets, blanket cleanup or real-user migrations. User explicitly requested parallel independent agents with one coordinator for tests. Cap Vitest/Jest at --maxWorkers=3, Playwright --workers=2 and Cargo jobs at 4 or fewer. Clean up launched processes. Run targeted checks while fixing, then full verification once and rerun only failed or affected checks.
+Finish production Rust migration with native paths as defaults and no old
+backend fallback. Preserve existing user profiles, schema (`84`), credentials,
+and functionality. UI and documented vendor SDK exceptions stay JS. No
+destructive resets or real-user profile migrations. Cap Vitest/Jest at
+`--maxWorkers=3`, Playwright `--workers=2`, and `CARGO_BUILD_JOBS<=4`. Clean up
+launched processes.
 
-## Progress and evidence
+## Progress and current ownership (`ff0ca4055b4` + `500d6137d70`)
 
-- Rust 1.100.1 and edition 2024 on base. Managed host profile, writer, native read operations, credential handling, HTTP/WS ingress, route and auth decisions, local listener broker, loopback forwarder, device preview HTTP, media playback, mDNS and plugin digest work are present. JS still orchestrates services. Audit actual remaining ownership before claiming completion.
-- User approved switching authenticated control and credential adoption after Rust limits passed. Before loss, checked 8/2 connection limits, 4096 byte headers and timeout, owner lifecycle and 91 tests. Preserve authentication, generation, replay and owner checks. New denied Host/Origin ticket consumption fix needs its targeted tests.
-- Managed supervisor relay, execution helpers, structured provider transport, ACP cancellation, Codex bounds, SSH/WSL helper wiring, usage and Git helpers are present. Native supervisor launch still has JS orchestration. The registry and custody work needs tracing through real production callers. No evidence yet of a fully retired Node supervisor.
-- Recovered hostd, hostdb-writer and git-helper debug builds succeeded. Seven native media/loopback tests passed. Scoped Rust Clippy passed before subsequent edits. Strict rust-closure-audit reported zero findings but does not prove full migration. Last tsc found one stale snapshots import, removed since. Recheck after latest edits. Eight native upload/image tests and 20 preview/Agent Vision/ACP tests passed. Codex and environment cancellation rerun removed the 23 unhandled errors. Latest SupervisorClient + shutdown run had 215 passed, 1 failed. No final full verification on recovered branch. Windows handle identity changes need Windows compilation.
+- **Rust `hostd` and storage cutover:** `poracode-hostd` (`--own-desktop-v2`,
+  `--own-headless-v1`, `--managed-stdio-v2`, `--tls-probe-stdio`,
+  `--shell-listeners-v1`, `--serve`) owns profile/data-fence custody, SQLite
+  migrations, all 31 async read routes (`src/host/db/asyncReads.ts`, including
+  `catalogReads.ts`), all 6 write clusters, `host.*` auth/route/listener/mDNS/TLS/push/audit/settings/supervisor/media
+  ops, `#1623` parallel chunked upload v2 (`native/hostd/src/managed_upload.rs`:
+  `MAX_PARALLEL_CHUNKS = 4`, single `Arc<File>` handle, positional I/O,
+  idempotent duplicates, `429 attachment_upload_busy`), and pre-ticket
+  Origin + Host policy enforcement before consuming one-use `/ws` tickets
+  (`native/hostd/src/managed_routes.rs`, `src/host/remote/server/wsConnections.ts`).
+- **Post-merge `#1635` & Chromium import:** `project-icon-cache:v1` uses
+  `poracode-hostdb-writer` `app_state` RPCs (`src/host/projectIcons/projectIconCache.ts`)
+  and native hydration (`native/hostdb-writer/src/reader.rs`), leaving zero
+  `getSqlite()` calls in production `BackendDesktopServices.ts`,
+  `headlessRemoteComposition.ts`, `catalogReads.ts`, and `projectsThreads.ts`.
+  `src/main/browser/ChromiumImportService.ts` uses `poracode-hostdb-writer --chromium-import-stdio`.
+- **Retired shims and flags:** `databaseReadWorker.cjs`, `databaseReadWorkerPath`,
+  `bridge.mjs`, `intentMap.ts`, `execdPipeCustody.ts`, `nativeProcessRunner.ts`,
+  `completedTurnPages.ts`, `historyReads.ts`, `legacyReadCharge.ts`,
+  `runtimeInlineImageReads.ts`, and all retired `PORACODE_*` rollout flags are
+  removed from production code. Only `PORACODE_EXECD_BINARY_FRAMING=1` remains
+  intentionally active (`src/supervisor/pty/execdExecutorService.ts:225`).
+- **Packaging & CI workflows:** `scripts/build-desktop-artifact.mjs` (`wslStagingWorker.cjs`
+  in `asarUnpack`, dual-arch Windows helper checks including `poracode-forge-http`
+  for `linux-{x64,arm64}`), `scripts/verify-server-tarball-contents.mjs` (enforcing
+  `mcp-relay` and `git-helper` across targets), `scripts/rust-closure-audit.mjs`,
+  and `.github/workflows/{_build,_server-artifact,ci}.yml` are updated.
+- **Remaining JS orchestration & deps:** `backendHost.cjs` (`BackendHostCore.ts`,
+  `RemoteAccessServer.ts`, `SettingsAuthority.ts`, `NativeSupervisor`) and
+  `supervisor.cjs` (`ThreadSessionManager`, `ExecdExecutorService`,
+  `McpAppsService`, `McpOAuthRelay`) still run in Node/Electron-as-Node.
+  Remaining runtime `better-sqlite3` production callers: `src/host/db/nativeBinding.ts`
+  (`connection.ts`, `ownership/{hostDataFence,hostImportDatabase,hostOwnerLease}.ts`,
+  shadow oracle/exporter) and `src/server/{serverBackup,serverDoctorIo,serverUpgradeSchema}.ts`.
+  Remaining runtime `proper-lockfile` production callers: `scripts/dev-runtime-watch.mjs`,
+  `src/host/diagnostics/sentryEventLedger.ts`, `src/supervisor/agents/acpRegistry.ts`,
+  `src/supervisor/agents/kimi/usageCredentials.ts`, and `src/supervisor/agents/opencode/credentialJournal.ts`.
 
-## First unresolved failure
+## Verification status
 
-`src/host/remote/server/portForwardProxy.shutdown.test.ts:65` expects upstreamSocket.closed true after cancellation and awaiting the proxy operation. Response closes but remote TCP peer close is still pending. See loopbackProxy.ts, nativeLoopbackPool.ts, native/hostd/src/managed_listener/loopback/{mod,http}.rs. Last change added pool.cancel and abort/join of stream task in broker. Connection::drop only aborts the separately spawned Hyper driver. Ensure cancellation really closes upstream transport and owner is retained until shutdown. Distinguish local driver completion from a separate peer event loop observing FIN. Preserve strong assertions, use explicit completion evidence, avoid arbitrary sleeps. Check HTTP, SSE, upload, transforms, WS and pooled reuse.
+- **Recorded through `ff0ca4055b4` + `500d6137d70`:** `ff0ca4055b4` landed
+  hardening and packaging fixes and `500d6137d70` merged `origin/master`.
+  Targeted packaging/workflow tests (`build-desktop-artifact.test.mjs`,
+  `verify-server-tarball-contents.test.mjs`, `server-gate-workflows.test.mjs`,
+  `workflow-hygiene.test.mjs`) passed on earlier workstream slices prior to
+  `500d6137d70` and this doc pass.
+- **Pending (Steps 6–7):** Full pre-push verification (`bun run verify`, native
+  `cargo test` / Clippy, `protocol:remote:v3:check`, `mcp-apps:native:check`),
+  release helper builds across platforms, desktop smoke / interactive testing,
+  standalone server qualification, and cross-platform manual/VM QA (`poracode-linux-arm64-qa`
+  and Windows QA) have NOT yet run on the merged doc-synced state.
 
 ## Reproduction from repository root
-
-Use pinned Bun and Node per package.json. Install dependencies and generate Codex protocol if absent. Recovery checkout used bun install --ignore-scripts, node scripts/ensure-native-deps.mjs --electron-native and bun run codex-protocol:gen. Husky generated hooks were absent in this worktree. Restore standard hooks for subsequent work. Use a short temporary directory for Unix sockets.
 
 ```sh
 export CARGO_BUILD_JOBS=3 CARGO_PROFILE_DEV_DEBUG=0 CARGO_INCREMENTAL=0
@@ -33,13 +88,17 @@ export PORACODE_HOSTDB_WRITER_BIN="$PWD/native/target/debug/poracode-hostdb-writ
 export PORACODE_GIT_HELPER_BIN="$PWD/native/target/debug/poracode-git-helper"
 bun run vitest run --maxWorkers=3 src/host/remote/server/portForwardProxy.shutdown.test.ts src/host/remote/RemoteAccessServer.desktopInternal.test.ts
 (cd native && cargo test --locked -p poracode-hostd --lib -- managed_listener::loopback rejected_primary_target_does_not_consume_websocket_ticket managed_supervisor::admission)
-GOMAXPROCS=3 node_modules/.bin/tsc --noEmit -p tsconfig.json --pretty false
 ```
 
 ## Remaining work in priority order
 
-1. Finish native host and backend ownership. Review recovery gaps, duplicate paths and test-only dependency leaks. Check certFingerprintProbe.ts (TLS migration interrupted) and catalogReads.ts consumers, excluding CLI. Audit media containment, revocation, control listener limits and WebSocket origin and bearer policy. Validate on isolated copies of pre-upgrade profiles and fresh profiles.
-2. Trace SupervisorClient.launch, nativeSupervisor, managed_supervisor relay, ThreadSessionManager, SpawnPipeline, ExecdExecutorService, admission/session registry, generation fencing, reattachment, drains and shutdown. Preserve stale launch cleanup and remove remaining forced termination warnings at their cause. Test async production launch as well as sync fixtures. Don't duplicate authoritative state.
-3. Close ACP and open provider lifecycle/protocol gaps, preserve intentional SDK exceptions, run fake agents plus authorized live validation. Check SSH and WSL remote package layout, Windows handle/ACL behavior, Unix cleanup and helper availability. Remove obsolete Node implementations, dependencies and flags only when production consumers are replaced. Update architecture and performance docs.
-4. Final integration using .agents/skills/verify and interactive-testing. Prepare release helpers including hostdb-writer, hostd, credstore, git, usage-scanner and wslexec per scripts. Unset debug overrides. Run format, lint, type checks, architecture, strict closure audit, native tests/Clippy, capped full unit/browser checks, packaging, desktop smoke, standalone and cross-platform local CI once. Manual QA should exercise upgrade, pairing, ticket replay/revocation, compressed fragmented WS, media, provider session restart, shutdown and reopen. Xcode 27.2 is preferred by user. User approved temporary source and plan copies to poracode-linux-arm64-qa and Poracode Windows QA with cleanup. Windows permission covers only Public profile NotifyOnListen=False, firewall stays on, no UAC or Defender changes. Fix Linux failures. Open a green PR against master only after verification. Do not merge without new instruction.
-
+1. Run Step 6 verification gate (`bun run verify`, strict `closure:audit`,
+   `architecture:check`, native tests/Clippy with `CARGO_BUILD_JOBS<=4`) on
+   the merged tree and resolve any regressions surfaced.
+2. Run Step 7 cross-platform packaging (`prepare:*` release helpers including
+   `hostdb-writer`, `hostd`, `credstore`, `git-helper`, `usage-scanner`, `wslexec`,
+   `wslfs`, `forge-http`, `execd`), desktop smoke, standalone server qualification,
+   and manual/VM QA (upgrade, pairing, ticket replay/revocation, compressed
+   fragmented WS, upload v2, media, provider session restart, shutdown/reopen).
+3. Update this checkpoint with final Step 6–7 evidence before opening/updating
+   the PR against `master` (do not merge without explicit instruction).
