@@ -227,11 +227,12 @@ it("requests a pending full-resolution gallery image only when selected in the l
   mountLightbox();
   expect(activation.client.fetchTicketedImageBytes).not.toHaveBeenCalled();
   act(() => openThreadGallery(collection.result.current.images, inline, 0, threadId));
-  expect(screen.getByText("1 / 2")).toBeInTheDocument();
+  // The lightbox is chronological: the latest image opens at the right end.
+  expect(screen.getByText("2 / 2")).toBeInTheDocument();
   // The pending neighbor slide prefetches its card only; the original waits until it is selected.
   await waitFor(() => expect(fetchedPaths(activation.client, "card")).toHaveLength(1));
   expect(fetchedPaths(activation.client, "original")).toEqual([]);
-  fireEvent.keyDown(window, { key: "ArrowRight" });
+  fireEvent.keyDown(window, { key: "ArrowLeft" });
   await waitFor(() => expect(collection.result.current.images).toHaveLength(2));
   await waitFor(() => expect(fetchedPaths(activation.client, "original")).toHaveLength(1));
   expect(fetchedPaths(activation.client, "card")).toHaveLength(1);
@@ -251,11 +252,11 @@ it("prefetches a tiny pending neighbor as its own card without fetching it again
   );
   mountLightbox();
   act(() => openThreadGallery(collection.result.current.images, inline, 0, threadId));
-  expect(screen.getByText("1 / 2")).toBeInTheDocument();
+  expect(screen.getByText("2 / 2")).toBeInTheDocument();
   // A ref this small has no separate card: its card is the one and only coordinate.
   await waitFor(() => expect(activation.client.fetchTicketedImageBytes).toHaveBeenCalledTimes(1));
   expect(fetchedPaths(activation.client, "card")).toEqual([]);
-  fireEvent.keyDown(window, { key: "ArrowRight" });
+  fireEvent.keyDown(window, { key: "ArrowLeft" });
   await waitFor(() => expect(collection.result.current.images).toHaveLength(2));
   expect(activation.client.fetchTicketedImageBytes).toHaveBeenCalledTimes(1);
   expect(screen.getByRole("img")).toHaveAttribute("src", "blob:managed-image-1");
@@ -319,34 +320,34 @@ it.each(["managed", "browser", "attached Electron"] as const)(
     expect(document.querySelector("[data-images-bubble]")).toHaveTextContent("66");
     mountLightbox();
     act(() => openThreadGallery(collection.result.current.images, inline, 0, threadId));
-    expect(screen.getByText("1 / 66")).toBeInTheDocument();
+    expect(screen.getByText("66 / 66")).toBeInTheDocument();
     // Opening prefetches the pending neighbor (ref-64). A ref this small has no separate card,
     // so its prefetch is its original; the seeded cards stay at 64.
     expect(fetchedPaths(activation.client, "card")).toHaveLength(64);
     expect(fetchedPaths(activation.client, "original")).toHaveLength(1);
     expect(activation.client.fetchTicketedImageBytes).toHaveBeenCalledTimes(65);
     for (let index = 0; index < 65; index++) {
-      fireEvent.keyDown(window, { key: "ArrowRight" });
-      expect(screen.getByText(`${index + 2} / 66`)).toBeInTheDocument();
+      fireEvent.keyDown(window, { key: "ArrowLeft" });
+      expect(screen.getByText(`${65 - index} / 66`)).toBeInTheDocument();
       await waitFor(() =>
         expect(screen.getByRole("img")).toHaveAttribute("src", `blob:managed-image-${65 + index}`),
       );
     }
-    // The last image has nothing after it: ArrowRight stops instead of wrapping to the first.
-    fireEvent.keyDown(window, { key: "ArrowRight" });
-    expect(screen.getByText("66 / 66")).toBeInTheDocument();
-    expect(screen.getByRole("button", { name: "Next image" })).toBeDisabled();
+    // The earliest image has nothing before it: ArrowLeft stops instead of wrapping to the last.
+    fireEvent.keyDown(window, { key: "ArrowLeft" });
+    expect(screen.getByText("1 / 66")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Previous image" })).toBeDisabled();
     // Each of the 65 pending originals was fetched once on the way (ref-64 already at open).
     expect(fetchedPaths(activation.client, "original")).toHaveLength(65);
-    fireEvent.click(screen.getByRole("button", { name: "Open image 1 of 66" }));
+    fireEvent.click(screen.getByRole("button", { name: "Open image 66 of 66" }));
     expect(screen.getByRole("img")).toHaveAttribute("src", inline);
     // The full cache evicted ref-64 meanwhile, so it reloads as the first image's neighbor.
     expect(fetchedPaths(activation.client, "original")).toHaveLength(66);
-    fireEvent.keyDown(window, { key: "ArrowRight" });
+    fireEvent.keyDown(window, { key: "ArrowLeft" });
     await waitFor(() =>
       expect(screen.getByRole("img")).toHaveAttribute("src", "blob:managed-image-130"),
     );
-    expect(screen.getByText("2 / 66")).toBeInTheDocument();
+    expect(screen.getByText("65 / 66")).toBeInTheDocument();
     // Selecting ref-64 reuses its reloaded original; its neighbor ref-63, also evicted, reloads
     // too. Totals: 64 seeded cards + 65 originals walked + ref-64 and ref-63 reloaded.
     expect(fetchedPaths(activation.client, "card")).toHaveLength(64);
@@ -463,7 +464,7 @@ it("updates a mounted gallery and lightbox with every image from one tool row", 
   // The expanded dock mosaic also renders thumbnails; scope to the lightbox.
   const lightbox = () => within(document.querySelector(".poracode-image-lightbox") as HTMLElement);
   expect(lightbox().getByRole("img")).toHaveAttribute("src", inline);
-  fireEvent.click(screen.getByRole("button", { name: "Previous image" }));
+  fireEvent.click(screen.getByRole("button", { name: "Next image" }));
   expect(lightbox().getByRole("img")).toHaveAttribute("src", "blob:managed-image-1");
   // Reveal the retained dock before interacting; hidden presentation can pause.
   dock.rerender(
@@ -474,8 +475,9 @@ it("updates a mounted gallery and lightbox with every image from one tool row", 
   );
   expect(document.querySelector("[data-images-dock]")).toHaveTextContent("3");
   const dockView = within(document.querySelector("[data-images-dock]") as HTMLElement);
+  // The dock's oldest tile is the lightbox's leftmost image.
   fireEvent.click(dockView.getByRole("button", { name: "Open image 3 of 3" }));
-  expect(screen.getByText("3 / 3")).toBeInTheDocument();
+  expect(screen.getByText("1 / 3")).toBeInTheDocument();
 });
 
 it("retains pending browser attachments and project-relative markdown in lightbox order", async () => {
@@ -496,7 +498,7 @@ it("retains pending browser attachments and project-relative markdown in lightbo
   expect(activation.client.fetchTicketedImageBytes).not.toHaveBeenCalled();
   mountLightbox();
   act(() => openThreadGallery(gallery, undefined, 1, threadId));
-  expect(screen.getByText("2 / 4")).toBeInTheDocument();
+  expect(screen.getByText("3 / 4")).toBeInTheDocument();
   expect(screen.getByRole("status")).toHaveTextContent("Loading…");
   // The selected image requests its card preview first, then the original. Its neighbors
   // prefetch their cards only; their originals are never requested.
@@ -513,7 +515,7 @@ it("retains pending browser attachments and project-relative markdown in lightbo
   expect(neighborPaths.every((path) => path.includes("variant=card"))).toBe(true);
   await act(async () => held.resolve(imageBytes));
   expect(screen.getByRole("img")).toHaveAttribute("src", "blob:managed-image-1");
-  expect(screen.getByText("2 / 4")).toBeInTheDocument();
+  expect(screen.getByText("3 / 4")).toBeInTheDocument();
 });
 
 it.each(["project", HOME_PROJECT_ID])(
@@ -530,13 +532,13 @@ it.each(["project", HOME_PROJECT_ID])(
     expect(getThreadGalleryImages(threadId)).toBe(result.current);
     mountLightbox();
     act(() => openThreadGallery(result.current, inline, 0, threadId));
-    expect(screen.getByText("1 / 2")).toBeInTheDocument();
+    expect(screen.getByText("2 / 2")).toBeInTheDocument();
     await act(async () => held.resolve(imageBytes));
     await waitFor(() =>
       expect(result.current.map((image) => image.src)).toEqual([inline, "blob:managed-image-1"]),
     );
     expect(getThreadGalleryImages(threadId)).toBe(result.current);
-    fireEvent.click(await screen.findByRole("button", { name: "Next image" }));
+    fireEvent.click(await screen.findByRole("button", { name: "Previous image" }));
     expect(screen.getByRole("img")).toHaveAttribute("src", "blob:managed-image-1");
     expect(activation.client.fetchTicketedImageBytes).toHaveBeenCalledOnce();
   },
@@ -566,7 +568,7 @@ it("invalidates fully-ready hook and click-time galleries on loss and same-port 
   expect(getThreadGalleryImages(threadId)).toBe(result.current);
   expect(successor.client.fetchTicketedImageBytes).toHaveBeenCalledOnce();
   expect(useAppStore.getState().runtimeItemsByIdByThread).toBe(slices);
-  fireEvent.click(screen.getByRole("button", { name: "Next image" }));
+  fireEvent.click(screen.getByRole("button", { name: "Previous image" }));
   expect(screen.getByRole("img")).toHaveAttribute("src", "blob:managed-image-2");
 });
 
@@ -596,7 +598,7 @@ it.each(["same-port replacement", "supervisor-only reset"])(
       operation === "supervisor-only reset" ? 2 : 1,
     );
     expect(getThreadGalleryImages(threadId)).toBe(result.current);
-    fireEvent.click(screen.getByRole("button", { name: "Next image" }));
+    fireEvent.click(screen.getByRole("button", { name: "Previous image" }));
     expect(screen.getByRole("img")).toHaveAttribute("src", "blob:managed-image-1");
   },
 );
@@ -616,9 +618,9 @@ it("rebuilds a fully-ready lightbox and click-time cache on reset with the same 
   expect(activation.client.fetchTicketedImageBytes).toHaveBeenCalledTimes(2);
   expect(getThreadGalleryImages(threadId)).toBe(result.current);
   expect(screen.getByRole("img")).toHaveAttribute("src", "blob:managed-image-2");
-  // The last image has nothing after it: navigation stops instead of wrapping to the first.
-  expect(screen.getByRole("button", { name: "Next image" })).toBeDisabled();
-  fireEvent.click(screen.getByRole("button", { name: "Previous image" }));
+  // The earliest image has nothing before it: navigation stops instead of wrapping to the last.
+  expect(screen.getByRole("button", { name: "Previous image" })).toBeDisabled();
+  fireEvent.click(screen.getByRole("button", { name: "Next image" }));
   expect(screen.getByRole("img")).toHaveAttribute("src", inline);
 });
 
@@ -892,7 +894,7 @@ it("refreshes a fully-ready gallery and open lightbox on ordinary cache eviction
       for (let index = 0; index < 64; index++)
         readiness.requestRef({ ...hostRef, itemId: `pressure-${index}` });
     });
-    expect(screen.getByText("2 / 2")).toBeInTheDocument();
+    expect(screen.getByText("1 / 2")).toBeInTheDocument();
     expect(screen.getByRole("status")).toHaveTextContent("Loading…");
     await act(async () => vi.advanceTimersByTimeAsync(15_000));
     expect(screen.getByRole("img")).toHaveAttribute("src", "blob:managed-image-2");

@@ -15,23 +15,30 @@ import { plural } from "@lingui/core/macro";
 import { ChevronDown, ChevronRight, CircleAlert } from "lucide-react";
 import { useLingui } from "@lingui/react/macro";
 import { Button } from "@/renderer/components/common";
+import { usePostDragClickGuard } from "@/renderer/components/common/usePostDragClickGuard";
 import {
   floatingBubbleActiveClass,
   floatingBubblePillClass,
 } from "@/renderer/components/layout/floatingGlass";
 
 const ThreadDockPlacementContext = createContext<"composer" | "right">("composer");
-const ThreadDockSortableContext = createContext(false);
+
+export type ThreadDockSortableHandle = {
+  handleRef: (element: Element | null) => void;
+  isDragging: boolean;
+};
+
+const ThreadDockSortableContext = createContext<ThreadDockSortableHandle | null>(null);
 
 export function ThreadDockSortableScope({
-  sortable = true,
+  value,
   children,
 }: {
-  sortable?: boolean;
+  value: ThreadDockSortableHandle | null;
   children: ReactNode;
 }) {
   return (
-    <ThreadDockSortableContext.Provider value={sortable}>
+    <ThreadDockSortableContext.Provider value={value}>
       {children}
     </ThreadDockSortableContext.Provider>
   );
@@ -39,10 +46,6 @@ export function ThreadDockSortableScope({
 
 export function useThreadDockPlacement(): "composer" | "right" {
   return useContext(ThreadDockPlacementContext);
-}
-
-export function useIsSortableThreadDock(): boolean {
-  return useContext(ThreadDockSortableContext);
 }
 
 export function ThreadDockSection({
@@ -101,10 +104,13 @@ export function ThreadDockHeader({
   children?: ReactNode;
 }) {
   const placement = useThreadDockPlacement();
-  const sortable = useIsSortableThreadDock();
+  const sortableHandle = useContext(ThreadDockSortableContext);
   const detailsId = useId();
   const hasDescribedDetails = Boolean(collapse && (countLabel || children));
   const isRightCard = placement === "right";
+  const dragHandleRef = isRightCard ? sortableHandle?.handleRef : undefined;
+  const isDragging = isRightCard ? (sortableHandle?.isDragging ?? false) : false;
+  const dragClickGuard = usePostDragClickGuard(isDragging);
   const content = (
     <>
       <span className="inline-flex size-4 shrink-0 items-center justify-center">
@@ -163,23 +169,43 @@ export function ThreadDockHeader({
     <div
       className={
         isRightCard
-          ? `flex h-9 items-center gap-2 ${sortable ? "pl-[30px] pr-1.5" : "pl-3 pr-1.5"}`
+          ? "flex h-9 items-center gap-2 pl-3 pr-1.5"
           : "flex h-8 items-center gap-2 px-2 leading-none"
       }
     >
       {collapse ? (
         <button
+          {...(dragHandleRef
+            ? {
+                ref: dragHandleRef,
+                onPointerDown: dragClickGuard.onPointerDown,
+              }
+            : {})}
           type="button"
-          className="flex h-full min-w-0 flex-1 cursor-pointer items-center gap-2 bg-transparent p-0 text-left text-xs font-normal outline-none focus-visible:focus-ring"
+          className={`flex h-full min-w-0 flex-1 items-center gap-2 bg-transparent p-0 text-left text-xs font-normal outline-none focus-visible:focus-ring ${
+            dragHandleRef ? "cursor-grab select-none active:cursor-grabbing" : "cursor-pointer"
+          }`}
           aria-label={title}
           aria-expanded={!collapse.collapsed}
           {...(hasDescribedDetails ? { "aria-describedby": detailsId } : {})}
-          onClick={collapse.onToggle}
+          onClick={() => {
+            if (dragClickGuard.consumeWasDragging()) return;
+            collapse.onToggle();
+          }}
         >
           {content}
         </button>
       ) : (
-        <div className="flex h-full min-w-0 flex-1 items-center gap-2">{content}</div>
+        <div
+          {...(dragHandleRef ? { ref: dragHandleRef, "aria-label": title } : {})}
+          className={`flex h-full min-w-0 flex-1 items-center gap-2 ${
+            dragHandleRef
+              ? "cursor-grab select-none rounded-sm outline-none focus-visible:focus-ring active:cursor-grabbing"
+              : ""
+          }`}
+        >
+          {content}
+        </div>
       )}
       {actions ? <div className="flex shrink-0 items-center gap-0.5">{actions}</div> : null}
     </div>

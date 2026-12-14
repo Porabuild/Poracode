@@ -5138,37 +5138,40 @@ final class NativeFamilyJourneyUITests: XCTestCase {
       utilityProof("transcript-gallery-missing-controls")
       return XCTFail("The image viewer must expose Next image.")
     }
-    XCTAssertEqual(position.label, "Image 2 of 2")
+    // Pages run chronologically: the earlier transcript image is the first page, the latest the last.
+    XCTAssertEqual(position.label, "Image 1 of 2")
     assertNativeDuoToolbarRail(next)
-    XCTAssertFalse(next.isEnabled, "Paging stops at the last image instead of wrapping.")
-    XCTAssertTrue(previous.isEnabled)
-    utilityProof("transcript-gallery-original")
-    previous.tap()
-    try await poll { position.label == "Image 1 of 2" && copy.isEnabled }
     XCTAssertFalse(previous.isEnabled, "Paging stops at the first image instead of wrapping.")
     XCTAssertTrue(next.isEnabled)
+    utilityProof("transcript-gallery-original")
+    next.tap()
+    try await poll { position.label == "Image 2 of 2" && copy.isEnabled }
+    XCTAssertFalse(next.isEnabled, "Paging stops at the last image instead of wrapping.")
+    XCTAssertTrue(previous.isEnabled)
     utilityProof("transcript-gallery-next")
     try await assertNativeDuoDisplayTransitions("transcript-gallery-selected", content: position, availableAction: nil) { pose in
-      XCTAssertEqual(position.label, "Image 1 of 2", pose)
+      XCTAssertEqual(position.label, "Image 2 of 2", pose)
       XCTAssertTrue(previous.isHittable && next.isHittable, pose)
     }
-    // The thumbnail strip selects pages too: image 1 of 2 is selected, so tapping tile 2 and then tile 1
-    // pages forward and back, and the selection follows the tapped tile.
+    // The thumbnail strip selects pages too: image 2 of 2 is selected, so tapping tile 1 and then tile 2
+    // pages back and forward, and the selection follows the tapped tile.
     let strip = app.scrollViews["native-e2e.transcript-image.strip"].firstMatch
     let firstThumb = app.buttons["native-e2e.transcript-image.thumb.0"].firstMatch
     let secondThumb = app.buttons["native-e2e.transcript-image.thumb.1"].firstMatch
     XCTAssertTrue(strip.waitForExistence(timeout: 5), "A gallery of two images shows the thumbnail strip.")
     XCTAssertTrue(firstThumb.waitForExistence(timeout: 5) && secondThumb.waitForExistence(timeout: 5))
-    XCTAssertTrue(firstThumb.isSelected && !secondThumb.isSelected)
+    XCTAssertTrue(secondThumb.isSelected && !firstThumb.isSelected)
     XCTAssertEqual(firstThumb.label, "Image 1 of 2")
     XCTAssertEqual(secondThumb.label, "Image 2 of 2")
     XCTAssertTrue(secondThumb.isHittable && firstThumb.isHittable)
-    secondThumb.tap()
-    try await poll { position.label == "Image 2 of 2" && copy.isEnabled }
-    XCTAssertTrue(secondThumb.isSelected && !firstThumb.isSelected)
     firstThumb.tap()
     try await poll { position.label == "Image 1 of 2" && copy.isEnabled }
     XCTAssertTrue(firstThumb.isSelected && !secondThumb.isSelected)
+    secondThumb.tap()
+    try await poll { position.label == "Image 2 of 2" && copy.isEnabled }
+    XCTAssertTrue(secondThumb.isSelected && !firstThumb.isSelected)
+    previous.tap()
+    try await poll { position.label == "Image 1 of 2" && copy.isEnabled }
     next.tap()
     try await poll { position.label == "Image 2 of 2" && copy.isEnabled }
 
