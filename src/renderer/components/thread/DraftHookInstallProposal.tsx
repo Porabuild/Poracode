@@ -192,6 +192,7 @@ export function DraftComposerAfterControls(
     isDisabled: boolean;
     mentionRef: RefObject<MentionInputHandle | null>;
     voiceInputRef: RefObject<VoiceInputHandle | null>;
+    onDictatingChange: (dictating: boolean) => void;
   },
 ) {
   return (
@@ -211,6 +212,7 @@ export function DraftComposerAfterControls(
         isDisabled={props.isDisabled}
         mentionRef={props.mentionRef}
         voiceInputRef={props.voiceInputRef}
+        onDictatingChange={props.onDictatingChange}
       />
     </>
   );

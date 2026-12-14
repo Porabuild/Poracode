@@ -4009,7 +4009,6 @@ msgid "CLI"
 msgstr "CLI"
 
 #: src/renderer/components/providers/grok/index.tsx
-#: src/renderer/components/providers/grok/usageProfileSupport.ts
 msgid "CLI / ACP"
 msgstr "CLI / ACP"
 
@@ -4273,7 +4272,6 @@ msgstr "サブエージェントを閉じる"
 msgid "Close tab"
 msgstr "タブを閉じる"
 
-#: src/renderer/views/MainView/parts/RightPanel/parts/DevTerminalPanel/parts/BottomTerminalLayout.tsx
 #: src/renderer/views/MainView/parts/RightPanel/parts/DevTerminalPanel/parts/RightTerminalLayout.tsx
 msgid "Close terminal"
 msgstr "ターミナルを閉じる"
@@ -4469,6 +4467,10 @@ msgstr "グループを折りたたむ"
 #: src/renderer/components/thread/ThreadImagesDock.tsx
 msgid "Collapse media"
 msgstr "メディアを折りたたむ"
+
+#: src/renderer/views/MainView/parts/RightPanel/parts/DevTerminalPanel/parts/BottomTerminalLayout.tsx
+msgid "Collapse terminal"
+msgstr "ターミナルを折りたたむ"
 
 #: src/renderer/views/SettingsOverlay/parts/settingsSearchIndex.ts
 #: src/renderer/views/SettingsOverlay/parts/TerminalSettings.tsx
@@ -8911,6 +8913,7 @@ msgid "Green"
 msgstr "グリーン"
 
 #: src/renderer/components/providers/grok/manifest.ts
+#: src/renderer/components/providers/grok/usageProfileSupport.ts
 msgid "Grok Build"
 msgstr "Grok Build"
 
@@ -8921,10 +8924,6 @@ msgstr "Grok Build {instanceId}"
 #: src/renderer/components/providers/grok/usageProfileSupport.ts
 msgid "Grok Build {profile}"
 msgstr "Grok Build {profile}"
-
-#: src/renderer/components/providers/grok/usageProfileSupport.ts
-msgid "Grok Build {profile} SDK"
-msgstr "Grok Build {profile} SDK"
 
 #: src/renderer/components/providers/cursor/sdkRenderer.tsx
 msgid "Grok Build SDK"
@@ -17361,7 +17360,6 @@ msgstr "プロンプトまでスクロール: {preview}"
 msgid "Scrollable code block"
 msgstr "スクロール可能なコードブロック"
 
-#: src/renderer/components/providers/grok/usageProfileSupport.ts
 #: src/renderer/components/providers/settings/CursorProviderSettings.tsx
 msgid "SDK"
 msgstr "SDK"

@@ -3878,3 +3878,74 @@ fn lower_epoch_offer_and_start_are_rejected_without_changing_custody() {
     assert_eq!(final_service.next()["type"], "shutdown-complete");
     assert!(final_service.wait().success());
 }
+
+/// Runs one `--pty` bridge session to its exit frame. The bridge must report
+/// the exit after the shell leaves, even while a descendant still holds the
+/// pseudoconsole, and then end on its own.
+fn pty_bridge_exit(script: &str) -> (String, Value) {
+    let mut child = ChildGuard(
+        Command::new(env!("CARGO_BIN_EXE_poracode-execd"))
+            .arg("--pty")
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .spawn()
+            .unwrap(),
+    );
+    let mut stdin = child.0.stdin.take().unwrap();
+    let mut stdout = BufReader::new(child.0.stdout.take().unwrap());
+    let pipe = HANDLE(stdout.get_ref().as_raw_handle());
+    let comspec = std::env::var("ComSpec").unwrap_or_else(|_| "cmd.exe".into());
+    writeln!(
+        stdin,
+        "{}",
+        json!({"command": comspec, "args": ["/d", "/c", script],
+            "cwd": std::env::temp_dir(), "env": environment(), "cols": 80, "rows": 24})
+    )
+    .unwrap();
+    stdin.flush().unwrap();
+    let deadline = Instant::now() + Duration::from_secs(20);
+    let started = read_before(&mut stdout, pipe, deadline, "no started frame");
+    assert_eq!(started["type"], "started", "{started}");
+    let mut output = Vec::new();
+    let exit = loop {
+        let frame = read_before(
+            &mut stdout,
+            pipe,
+            deadline,
+            &format!(
+                "no exit frame; output: {}",
+                String::from_utf8_lossy(&output)
+            ),
+        );
+        match frame["type"].as_str() {
+            Some("data") => {
+                output.extend(STANDARD.decode(frame["data"].as_str().unwrap()).unwrap())
+            }
+            Some("exit") => break frame,
+            _ => panic!("unexpected bridge frame {frame}"),
+        }
+    };
+    // Stdin stays open: the bridge must end after the exit frame without a
+    // close from the supervisor.
+    let status = wait_before(&mut child.0, deadline, "bridge after exit frame");
+    assert!(status.success(), "bridge exited {status}");
+    (String::from_utf8_lossy(&output).into_owned(), exit)
+}
+
+#[test]
+fn pty_bridge_reports_exit_when_the_shell_exits() {
+    let (output, exit) = pty_bridge_exit("echo bridge-out");
+    assert!(output.contains("bridge-out"), "bridge output: {output}");
+    assert_eq!(exit["exitCode"], 0, "{exit}");
+
+    let (_, exit) = pty_bridge_exit("exit 7");
+    assert_eq!(exit["exitCode"], 7, "{exit}");
+}
+
+#[test]
+fn pty_bridge_reports_exit_while_a_descendant_holds_the_console() {
+    let (output, exit) = pty_bridge_exit("start /b ping -n 60 127.0.0.1 >nul & echo bridge-out");
+    assert!(output.contains("bridge-out"), "bridge output: {output}");
+    assert_eq!(exit["exitCode"], 0, "{exit}");
+}

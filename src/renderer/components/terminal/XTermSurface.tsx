@@ -1469,10 +1469,11 @@ export const XTermSurface = forwardRef<
               inputFailed={inputFailed}
               error={watchError}
               loading={waitingForStart && (!watchError || watchError.code === "not-found")}
+              clearScrollButton={showScrollDown}
             />
           ) : null}
           {findOpen ? (
-            <div className="pointer-events-auto absolute right-2 top-2 z-20">
+            <div className="pointer-events-auto absolute right-2 top-2 z-20" data-terminal-find-bar>
               <FindBar
                 ref={findInputRef}
                 query={findQuery}

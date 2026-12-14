@@ -134,14 +134,44 @@ final class SettingsUICompositionTests: XCTestCase {
     )
   }
 
+  func testUsagePresentationOrdersGrokBuildAccountsIndependently() {
+    let snapshots = [
+      usageSnapshot("grok:work"),
+      usageSnapshot("codex"),
+      usageSnapshot("grok"),
+    ]
+
+    XCTAssertEqual(
+      SettingsUsagePresentation.ordered(
+        snapshots,
+        providerOrder: ["grok", "codex", "grok:work"]
+      ).map(\.providerId),
+      ["grok", "codex", "grok:work"]
+    )
+  }
+
+  func testOlderHostShowsOneSignedInUsageReadingPerGrokProfile() {
+    let snapshots = [
+      usageSnapshot("grok:work", status: .authMissing),
+      usageSnapshot("grok:work@native"),
+      usageSnapshot("cursor:work"),
+      usageSnapshot("cursor"),
+      usageSnapshot("grok"),
+    ]
+    let cards = SettingsUsagePresentation.ordered(snapshots, providerOrder: ["grok", "grok:work"])
+    XCTAssertEqual(cards.map(\.providerId), ["grok", "cursor:work"])
+  }
+
   func testUsagePresentationUsesProductProviderNames() {
     XCTAssertEqual(SettingsUsagePresentation.providerLabel("claude"), "Claude")
     XCTAssertEqual(SettingsUsagePresentation.providerLabel("codex"), "Codex")
     XCTAssertEqual(SettingsUsagePresentation.providerLabel("commandcode"), "Command Code")
     XCTAssertEqual(SettingsUsagePresentation.providerLabel("copilot"), "GitHub Copilot")
-    XCTAssertEqual(SettingsUsagePresentation.providerLabel("cursor"), "Grok Build SDK")
-    XCTAssertEqual(SettingsUsagePresentation.providerLabel("cursor:work"), "Grok Build SDK - work")
-    XCTAssertEqual(SettingsUsagePresentation.providerLabel("grok"), "Grok Build CLI")
+    XCTAssertEqual(SettingsUsagePresentation.providerLabel("cursor"), "Grok Build")
+    XCTAssertEqual(SettingsUsagePresentation.providerLabel("cursor:work"), "Grok Build - work")
+    XCTAssertEqual(SettingsUsagePresentation.providerLabel("grok"), "Grok Build")
+    XCTAssertEqual(SettingsUsagePresentation.providerLabel("grok:work"), "Grok Build - work")
+    XCTAssertEqual(SettingsUsagePresentation.providerLabel("grok:work@native"), "Grok Build - work (Windows)")
     XCTAssertEqual(SettingsUsagePresentation.providerLabel("factory"), "Droid")
     XCTAssertEqual(SettingsUsagePresentation.providerLabel("opencode"), "OpenCode")
     XCTAssertEqual(SettingsUsagePresentation.providerLabel("zai"), "z.ai")
@@ -151,19 +181,19 @@ final class SettingsUICompositionTests: XCTestCase {
   func testSidebarUsageUsesHostVisibilityAndDeviceOrder() {
     let usage = SettingsProviderUsage(
       snapshots: [usageSnapshot("claude"), usageSnapshot("codex"), usageSnapshot("gemini"),
-        usageSnapshot("cursor"), usageSnapshot("unavailable", status: .authMissing),
+        usageSnapshot("grok"), usageSnapshot("unavailable", status: .authMissing),
         usageSnapshot("unsupported", status: .unsupported)],
       fromCache: false
     )
     var preferences = SettingsUsagePreferences(
       autoRefresh: true, refreshIntervalMinutes: 10, providerRefreshIntervals: [:],
       showEstimatedCost: true, showInSidebar: true, sidebarHiddenProviders: ["claude"],
-      disabledProviders: ["gemini"], providerOrder: ["codex", "cursor"],
+      disabledProviders: ["gemini"], providerOrder: ["codex", "grok"],
       collapsedProviders: [], selectedRingGroups: [:]
     )
     XCTAssertEqual(SettingsUsagePresentation.sidebarSnapshots(
-      usage, preferences: preferences, providerOrder: ["cursor", "codex"]
-    ).map(\.providerId), ["cursor", "codex"])
+      usage, preferences: preferences, providerOrder: ["grok", "codex"]
+    ).map(\.providerId), ["grok", "codex"])
     preferences.showInSidebar = false
     XCTAssertTrue(SettingsUsagePresentation.sidebarSnapshots(usage, preferences: preferences, providerOrder: []).isEmpty)
   }
@@ -414,6 +444,28 @@ final class SettingsUICompositionTests: XCTestCase {
     XCTAssertFalse(updated.isCollapsed("claude"))
     XCTAssertTrue(updated.isCollapsed("codex"))
     XCTAssertNil(SettingsUsageDisplayPreferences.migrated(seeded, from: otherHost))
+
+    // Upgrading ios.settings.usageDisplay.v1 migrates retired cursor/@native/@wsl IDs while preserving canonical order.
+    let legacyDisplayJSON = Data(
+      #"{"estimatedCost":true,"providerOrder":["grok:work@native","cursor","codex","grok:work"],"collapsedOverrides":{"grok:work@native":true,"grok:work":false,"cursor":true,"grok:team@wsl:Ubuntu":true},"seededFromHost":true}"#
+        .utf8
+    )
+    let migratedDisplay = try XCTUnwrap(SettingsUsageDisplayPreferences.decoded(legacyDisplayJSON))
+    XCTAssertEqual(migratedDisplay.order, ["grok", "codex", "grok:work"])
+    XCTAssertTrue(migratedDisplay.isCollapsed("grok"))
+    XCTAssertTrue(migratedDisplay.isCollapsed("cursor"))
+    XCTAssertFalse(migratedDisplay.isCollapsed("grok:work"))
+    XCTAssertFalse(migratedDisplay.isCollapsed("grok:work@native"))
+    XCTAssertTrue(migratedDisplay.isCollapsed("grok:team"))
+    let reorderedForLegacyHost = SettingsUsagePresentation.ordered(
+      [
+        usageSnapshot("grok:work@native"),
+        usageSnapshot("codex"),
+        usageSnapshot("grok"),
+      ],
+      providerOrder: migratedDisplay.order
+    )
+    XCTAssertEqual(reorderedForLegacyHost.map(\.providerId), ["grok", "codex", "grok:work@native"])
   }
 
   func testEightRoutesRequireReadAndHostGateUsesVersionReadinessAndScope() {
