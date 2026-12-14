@@ -84,7 +84,7 @@ export function classifyPermissionConfig(
   if (
     trusted !== undefined &&
     config.approvalPolicy === trusted &&
-    (!trustedSandbox || capabilities.sandboxModes.length === 0 || sandbox === trustedSandbox)
+    (!trustedSandbox || sandbox === trustedSandbox)
   ) {
     return "trusted";
   }
@@ -92,8 +92,7 @@ export function classifyPermissionConfig(
   if (auto && config.approvalPolicy === auto.approvalPolicy) {
     const reviewer = config.approvalsReviewer || capabilities.defaultApprovalsReviewer;
     const reviewerMatches = !auto.approvalsReviewer || reviewer === auto.approvalsReviewer;
-    const sandboxMatches =
-      !auto.sandboxMode || capabilities.sandboxModes.length === 0 || sandbox === auto.sandboxMode;
+    const sandboxMatches = !auto.sandboxMode || sandbox === auto.sandboxMode;
     if (reviewerMatches && sandboxMatches) return "auto";
   }
   return "restricted";
