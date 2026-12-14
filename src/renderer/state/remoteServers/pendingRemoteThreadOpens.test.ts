@@ -3,8 +3,10 @@
 import { afterEach, describe, expect, it } from "vitest";
 import {
   __resetPendingRemoteThreadOpensForTest,
+  pendingRemoteHistoryLookup,
   pendingRemoteThreadOpen,
   trackPendingRemoteThreadOpen,
+  trackRemoteHistoryLookup,
 } from "./pendingRemoteThreadOpens";
 
 function deferred() {
@@ -19,6 +21,22 @@ function deferred() {
 
 describe("pending remote thread opens", () => {
   afterEach(() => __resetPendingRemoteThreadOpensForTest());
+
+  it("only waits for the current thread's local lookup and releases on failure", async () => {
+    const older = deferred();
+    const newer = deferred();
+    trackRemoteHistoryLookup("view-1", older.promise);
+    trackRemoteHistoryLookup("view-1", newer.promise);
+    const pending = pendingRemoteHistoryLookup("view-1");
+    expect(pending).toBeDefined();
+    expect(pendingRemoteHistoryLookup("view-2")).toBeUndefined();
+    older.resolve(true);
+    await older.promise;
+    expect(pendingRemoteHistoryLookup("view-1")).toBe(pending);
+    newer.reject(new Error("storage unavailable"));
+    await expect(pending).resolves.toBeUndefined();
+    expect(pendingRemoteHistoryLookup("view-1")).toBeUndefined();
+  });
 
   it("exposes an open until it settles", async () => {
     const open = deferred();

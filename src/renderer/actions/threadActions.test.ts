@@ -14,6 +14,7 @@ import { nativeVisualUiKey, useNativeVisualUiStore } from "@/renderer/state/nati
 import * as runtimeInterestHydration from "@/renderer/state/runtimeInterestHydration";
 import * as chatRuntimePersister from "@/renderer/state/chatRuntimePersister";
 import { readThreadPromptIndex } from "@/renderer/state/threadPromptIndex";
+import { trackRemoteHistoryLookup } from "@/renderer/state/remoteServers/pendingRemoteThreadOpens";
 import { holdRuntimeHistoryRead } from "@/renderer/state/runtimeHistoryReadBarrier";
 import type { RuntimeChatItem } from "@/renderer/state/slices/runtimeEventSlice";
 import {
@@ -419,6 +420,38 @@ describe("threadActions", () => {
       expect(useAppStore.getState().view).toEqual({ kind: "thread", panes: [thread.id] });
     } finally {
       outline.resolve(null);
+      useAppStore.getState().openHome();
+      vi.useRealTimers();
+    }
+  });
+
+  it("starts paired history without competing with an unmounted prompt rail", async () => {
+    vi.useFakeTimers();
+    const lookup = Promise.withResolvers<null>();
+    const history = Promise.withResolvers<void>();
+    hydrateThreadRuntimeItems.mockReturnValueOnce(history.promise);
+    const thread = makeThread({
+      presentationMode: "gui",
+      status: "idle",
+      remoteServerId: "host",
+      remoteId: "paired",
+    });
+    useAppStore.setState({ threads: [thread] });
+    const previous = useAppStore.getState().view;
+    try {
+      openThread(thread.id);
+      trackRemoteHistoryLookup(thread.id, lookup.promise);
+      await vi.advanceTimersByTimeAsync(20);
+      expect(hydrateThreadRuntimeItems).toHaveBeenCalledExactlyOnceWith(thread.id);
+      expect(useAppStore.getState().pendingActiveThreadId).toBe(thread.id);
+      expect(useAppStore.getState().view).toBe(previous);
+      expect(readThreadPromptIndex).not.toHaveBeenCalled();
+      lookup.resolve(null);
+      await vi.advanceTimersByTimeAsync(0);
+      expect(useAppStore.getState().view).toEqual({ kind: "thread", panes: [thread.id] });
+    } finally {
+      lookup.resolve(null);
+      history.resolve();
       useAppStore.getState().openHome();
       vi.useRealTimers();
     }

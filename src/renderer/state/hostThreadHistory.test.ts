@@ -19,9 +19,19 @@ import {
   __resetThreadHistoryNoticeStoreForTest,
   readThreadHistoryNotice,
 } from "./remote/historyNoticeStore";
-import { readHistoryResume } from "./historyResumeRegistry";
+import { noteHistoryRuntimeApplied, readHistoryResume } from "./historyResumeRegistry";
 import { historyBaselineCovers } from "./historyBaselines";
-import { forgetThreadRuntimeWindow } from "./chatRuntimePersister";
+import { pendingRemoteHistoryLookup } from "./remoteServers/pendingRemoteThreadOpens";
+import {
+  boundSettledThreadRuntimeWindows,
+  forgetThreadRuntimeWindow,
+  hasHydratedThreadRuntimeItems,
+  hydrateThreadRuntimeItems,
+  invalidateThreadRuntimeHydration,
+  rehydrateThreadRuntimeItemsAfterReset,
+  releaseThreadRuntimeItems,
+  retainThreadRuntimeItems,
+} from "./chatRuntimePersister";
 import {
   __resetBoundedHistoryRegistryForTest,
   readBoundedHistoryTail,
@@ -178,15 +188,19 @@ describe("readHostThreadHistory", () => {
       const pending = readHostThreadHistory({ id: VIEW });
       try {
         await vi.advanceTimersByTimeAsync(24);
+        const start = pendingRemoteHistoryLookup(VIEW);
+        expect(start).toBeDefined();
         expect(read).not.toHaveBeenCalled();
         expect(useAppStore.getState().runtimeItemIdsByThread[VIEW]).toBeUndefined();
         if (cacheState === "ready") lookup.resolve(cached);
         else await vi.advanceTimersByTimeAsync(1);
-        await pending;
-        expect(read).toHaveBeenCalledWith(
+        await start;
+        expect(pendingRemoteHistoryLookup(VIEW)).toBeUndefined();
+        expect(read).toHaveBeenCalledExactlyOnceWith(
           HOST_ID,
           expect.objectContaining({ historyCache: cacheState === "ready" ? cached : true }),
         );
+        expect((await pending).kind).toBe("installed");
       } finally {
         lookup.resolve(null);
         await pending;
@@ -195,14 +209,88 @@ describe("readHostThreadHistory", () => {
       }
     },
   );
+  it("skips unchanged paired cache writes and only refreshes a changed thread once", async () => {
+    vi.useFakeTimers();
+    const { host, read } = testHost();
+    Object.defineProperty(host, "recentHistoryKey", { value: "paired:test" });
+    const initial = {
+      ...page(),
+      thread: { ...hostThread, presentationMode: "gui" as const },
+      historyCache: { revision: "hc2.current", unchanged: true },
+    };
+    const cached = cachedThreadHistorySchema.parse({ ...initial, revision: "hc2.current" });
+    const lookup = vi.spyOn(recentHistoryCache, "readRecentHistory").mockResolvedValue(cached);
+    const write = vi.spyOn(recentHistoryCache, "cacheRecentHistory").mockResolvedValue();
+    const changed =
+      Promise.withResolvers<Awaited<ReturnType<RemoteDesktopClient["boundedThreadHistory"]>>>();
+    read
+      .mockResolvedValueOnce({ negotiation: "bounded", page: initial })
+      .mockReturnValue(changed.promise);
+    const leave = () => {
+      retainThreadRuntimeItems(VIEW);
+      releaseThreadRuntimeItems(VIEW);
+    };
+    try {
+      expect((await readHostThreadHistory({ id: VIEW })).kind).toBe("installed");
+      host.session.recordApplied(5, [HOST_ID]);
+      host.session.recordApplied(6, ["other-thread"]);
+      leave();
+      await vi.advanceTimersByTimeAsync(300);
+      expect(read).toHaveBeenCalledOnce();
+      expect(write).not.toHaveBeenCalled();
+
+      // Reopening the agent may update thread status without changing history.
+      host.session.recordApplied(7, [HOST_ID]);
+      boundSettledThreadRuntimeWindows([VIEW]);
+      await vi.advanceTimersByTimeAsync(300);
+      expect(read).toHaveBeenCalledOnce();
+
+      host.session.recordApplied(8, [HOST_ID]);
+      noteHistoryRuntimeApplied(VIEW, "test-host:1", 8, {
+        completeTranscript: true,
+        containsBulk: true,
+      });
+      boundSettledThreadRuntimeWindows([VIEW]);
+      await vi.advanceTimersByTimeAsync(300);
+      expect(read).toHaveBeenCalledTimes(2);
+      leave();
+      await vi.advanceTimersByTimeAsync(300);
+      expect(read).toHaveBeenCalledTimes(2);
+      changed.resolve({
+        negotiation: "bounded",
+        page: { ...page(8), historyCache: { revision: "hc2.new", unchanged: false } },
+      });
+      await vi.advanceTimersByTimeAsync(0);
+      expect(write).toHaveBeenCalledExactlyOnceWith(
+        "paired:test",
+        HOST_ID,
+        expect.objectContaining({ revision: "hc2.new" }),
+        expect.any(Function),
+      );
+      expect(write.mock.calls[0]![3]()).toBe(true);
+      leave();
+      await vi.advanceTimersByTimeAsync(300);
+      expect(read).toHaveBeenCalledTimes(2);
+      invalidateThreadRuntimeHydration(VIEW);
+      expect(write.mock.calls[0]![3]()).toBe(false);
+    } finally {
+      invalidateThreadRuntimeHydration(VIEW);
+      lookup.mockRestore();
+      write.mockRestore();
+      vi.useRealTimers();
+    }
+  });
+
   it("restores eligibility on paired reopen and resume without another history read", async () => {
-    const { read, resume } = testHost();
+    const { host, read, resume } = testHost();
+    Object.defineProperty(host, "recentHistoryKey", { value: "paired:test" });
+    const gui = { ...hostThread, presentationMode: "gui" as const };
     const row = { ...hostThread, id: VIEW, remoteServerId: "test-host", remoteId: HOST_ID };
     useAppStore.setState({ threads: [row] });
     mocks.requireOwner = true;
     read.mockResolvedValueOnce({
       negotiation: "bounded",
-      page: { ...page(), crossHostThreadReadsAvailable: true },
+      page: { ...page(), thread: gui, crossHostThreadReadsAvailable: true },
     });
     expect((await readHostThreadHistory(row)).kind).toBe("installed");
     expect(useAppStore.getState().crossHostThreadReadsAvailableByThreadId[VIEW]).toBe(true);
@@ -212,7 +300,7 @@ describe("readHostThreadHistory", () => {
       historyResumeResponseSchema.parse({
         kind: "events",
         snapshotSeq: 6,
-        thread: hostThread,
+        thread: gui,
         crossHostThreadReadsAvailable: true,
         completedTurns: [],
         contextUsage: null,
@@ -230,11 +318,22 @@ describe("readHostThreadHistory", () => {
     expect(outcome).toMatchObject({ kind: "applied", applied: true });
     expect(resume).toHaveBeenCalledExactlyOnceWith(HOST_ID, "hr1.cursor", {
       afterSeq: 5,
-      targetTimelineEntryCount: 20,
+      targetTimelineEntryCount: 10,
     });
     expect(read).toHaveBeenCalledOnce();
     expect(useAppStore.getState().runtimeItemsByIdByThread[VIEW]).toBe(items);
     expect(useAppStore.getState().crossHostThreadReadsAvailableByThreadId[VIEW]).toBe(true);
+    // An empty resume advances the host watermark without changing the tail.
+    vi.useFakeTimers();
+    try {
+      retainThreadRuntimeItems(VIEW);
+      releaseThreadRuntimeItems(VIEW);
+      await vi.advanceTimersByTimeAsync(300);
+      expect(read).toHaveBeenCalledOnce();
+    } finally {
+      invalidateThreadRuntimeHydration(VIEW);
+      vi.useRealTimers();
+    }
   });
 
   it("installs the fresh tail a refused resume serves without another history read", async () => {
@@ -270,7 +369,7 @@ describe("readHostThreadHistory", () => {
     expect(result.kind).toBe("installed");
     expect(read).toHaveBeenCalledWith(
       HOST_ID,
-      expect.objectContaining({ compactDetails: true, targetTimelineEntryCount: 20 }),
+      expect.objectContaining({ compactDetails: true, targetTimelineEntryCount: 10 }),
     );
     expect(useAppStore.getState().runtimeItemIdsByThread[VIEW]).toEqual(["row-1"]);
     expect(readBoundedHistoryTail(VIEW)?.threadId).toBe(HOST_ID);
@@ -329,6 +428,40 @@ describe("readHostThreadHistory", () => {
     read.mockRejectedValueOnce(new Error("history reader exploded"));
     expect((await readHostThreadHistory({ id: VIEW })).kind).toBe("failed");
     expect(readThreadHistoryNotice(VIEW)).toBeUndefined();
+  });
+
+  it("lets a reconnect hydrate a restored pane once instead of racing it before pairing is live", async () => {
+    const handle = testHost();
+    invalidateThreadRuntimeHydration(VIEW);
+    handle.connected = false;
+    Object.defineProperty(handle.host, "awaitingConnection", { get: () => !handle.connected });
+    handle.read.mockResolvedValue({ negotiation: "bounded", page: page() });
+    try {
+      expect(await hydrateThreadRuntimeItems(VIEW)).toBe(false);
+      expect(hasHydratedThreadRuntimeItems(VIEW)).toBe(false);
+      expect(handle.read).not.toHaveBeenCalled();
+      handle.connected = true;
+      expect(await rehydrateThreadRuntimeItemsAfterReset(VIEW, { beforeInstall: () => true })).toBe(
+        true,
+      );
+      expect(handle.read).toHaveBeenCalledOnce();
+      expect(useAppStore.getState().runtimeItemIdsByThread[VIEW]).toEqual(["row-1"]);
+    } finally {
+      invalidateThreadRuntimeHydration(VIEW);
+    }
+  });
+
+  it("still probes a previously offline host when opening a thread", async () => {
+    const handle = testHost();
+    invalidateThreadRuntimeHydration(VIEW);
+    handle.connected = false;
+    handle.read.mockResolvedValue({ negotiation: "bounded", page: page() });
+    try {
+      expect(await hydrateThreadRuntimeItems(VIEW)).toBe(true);
+      expect(handle.read).toHaveBeenCalledOnce();
+    } finally {
+      invalidateThreadRuntimeHydration(VIEW);
+    }
   });
 
   it("waits for a disconnected host, but fails an unanswered read on a connected one", async () => {

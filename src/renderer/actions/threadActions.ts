@@ -22,6 +22,7 @@ import { readNativeVisualHostId } from "@/renderer/state/nativeVisualOwner";
 import { useNativeVisualUiStore } from "@/renderer/state/nativeVisualUiStore";
 import { forgetRecentRuntimeWireInterest } from "@/renderer/state/rendererEventInterests";
 import { prepareRuntimeThreadReader } from "@/renderer/state/runtimeInterestHydration";
+import { pendingRemoteHistoryLookup } from "@/renderer/state/remoteServers/pendingRemoteThreadOpens";
 import { readThreadPromptIndex } from "@/renderer/state/threadPromptIndex";
 import { findExperimentByThreadId, useExperimentStore } from "@/renderer/state/experimentStore";
 import { useDevTerminalStore } from "@/renderer/state/devTerminalStore";
@@ -355,12 +356,11 @@ export function openThread(
     return true;
   };
 
-  // Prepare history while opening the destination pane, and warm its outline
-  // concurrently so the secondary read cannot delay opening the transcript.
-  // Retain its live stream too, so the mounted reader adopts this baseline
-  // across the interest grace period instead of starting a second recovery.
+  // Retain the live stream so the mounted reader adopts this baseline.
+  // On a paired host let the mounted rail request its outline if it has room.
+  // Otherwise it can take the only idle connection ahead of the transcript.
   if (thread?.presentationMode === "gui") {
-    void readThreadPromptIndex(threadId);
+    if (!thread.remoteServerId) void readThreadPromptIndex(threadId);
     let unsubscribe = () => {};
     let active = true;
     let opened = false;
@@ -398,11 +398,11 @@ export function openThread(
         return;
       }
     });
-    const finishOpen = (reopenRuntime: boolean) => {
+    const finishOpen = () => {
       if (!active || opened) return;
       clearTimeout(timeoutId);
       opened = true;
-      if (!applyOpen(reopenRuntime)) return cancel();
+      if (!applyOpen(ready && succeeded)) return cancel();
     };
     const finishRead = (result: boolean | void) => {
       ready = true;
@@ -425,8 +425,12 @@ export function openThread(
         reopenStoredThread(threadId);
       }
     };
-    frameId = requestAnimationFrame(() => finishOpen(ready && succeeded));
-    if (!opened) timeoutId = setTimeout(() => finishOpen(ready && succeeded), 50);
+    frameId = requestAnimationFrame(() => {
+      const lookup = pendingRemoteHistoryLookup(threadId);
+      if (lookup) void lookup.then(finishOpen);
+      else finishOpen();
+    });
+    if (!opened) timeoutId = setTimeout(finishOpen, 50);
     void reader.ready.then(finishRead, () => finishRead(false));
     return;
   }

@@ -1,4 +1,5 @@
 import { noteHistoryDeliveryGap } from "./historyResumeRegistry";
+import { MAX_CACHED_THREAD_TRANSCRIPTS } from "./inactiveRuntimeRetention";
 import { isProjectedRemoteEntityId } from "./remoteProjection";
 
 export type RendererEventInterestKind = "terminal" | "runtime";
@@ -47,12 +48,11 @@ export interface RendererEventInterestLease {
 const RELEASE_GRACE_MS = 250;
 /**
  * Bounded data-only wire-interest LRU for recently visited hydrated threads.
- * Keeping up to 4 inactive recent threads subscribed on the wire (Zustand data
- * only — zero mounted DOM/GPU panes) means switching back and forth between
- * active threads preserves `continuous === true` and avoids round-tripping
- * `/api/threads/:id/history` or blocking the live queue under backend load.
+ * Cover the inactive transcript cache so revisits need no history request.
+ * Byte-budget eviction drops the corresponding interest early, and actual
+ * socket coverage still decides whether the transcript is continuous.
  */
-export const MAX_RECENT_RUNTIME_WIRE_INTERESTS = 4;
+export const MAX_RECENT_RUNTIME_WIRE_INTERESTS = MAX_CACHED_THREAD_TRANSCRIPTS;
 const recentRuntimeWireLru = new Set<string>();
 const counts: Record<RendererEventInterestKind, Map<string, number>> = {
   terminal: new Map(),
@@ -309,10 +309,9 @@ export function retainRendererEventInterest(
     (entries.get(threadId) ?? 0) > 0 ||
     (kind === "runtime" && recentRuntimeWireLru.has(threadId));
   const alreadyMostRecent = lastRetainedId(kind) === threadId;
-  if (kind === "runtime" && recentRuntimeWireLru.has(threadId)) {
-    recentRuntimeWireLru.delete(threadId);
-    recentRuntimeWireLru.add(threadId);
-  }
+  // An active reader has its own interest. Its final release returns the
+  // hydrated transcript to the inactive budget.
+  if (kind === "runtime") recentRuntimeWireLru.delete(threadId);
   if (pendingRelease !== undefined) {
     clearTimeout(pendingRelease);
     releaseTimers.delete(threadId);

@@ -5,7 +5,7 @@ import { estimateCacheValueBytes } from "./browserMetadataCacheProjection";
 // Admission estimates of retained UTF-16 content/objects, not private heap or
 // native allocations. Active readers are exempt; canonical history stays on the host.
 // Pending authorization requests are not evicted and are outside this budget.
-const MAX_CACHED_THREAD_TRANSCRIPTS = 10;
+export const MAX_CACHED_THREAD_TRANSCRIPTS = 10;
 export const MAX_INACTIVE_THREAD_ESTIMATED_BYTES = 16 * 1024 * 1024;
 export const MAX_INACTIVE_RUNTIME_ESTIMATED_BYTES = 64 * 1024 * 1024;
 
