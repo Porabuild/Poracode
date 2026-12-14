@@ -1,5 +1,27 @@
 // GENERATED FILE. Do not edit by hand.
 import Foundation
+public struct WebSocketServerMessageU2DOptionU2D12U2DCursorSync_c9c23b677f: Codable, Sendable, RemoteModelMetadata {
+  public var result: WebSocketServerMessageU2DOptionU2D12U2DCursorSyncU2DResult_0b3f824845
+  public var version: ProcedureconnectThreadVoiceRequestU2DConfigU2DSelectionBindingU2DVersion_7f9f5a0d72
+  public var watchId: String
+  public static let unknownFieldPolicy: RemoteUnknownFieldPolicy = .strip
+  public static let fields: [RemoteFieldDescriptor] = [
+    .init(wireName: "result", typeName: "WebSocketServerMessageU2DOptionU2D12U2DCursorSyncU2DResult_0b3f824845", required: true, nullable: false, minimum: nil, maximum: nil, minLength: nil, maxLength: nil, minItems: nil, maxItems: nil, pattern: nil, format: nil, semanticValidatorIds: []),
+    .init(wireName: "version", typeName: "ProcedureconnectThreadVoiceRequestU2DConfigU2DSelectionBindingU2DVersion_7f9f5a0d72", required: true, nullable: false, minimum: nil, maximum: nil, minLength: nil, maxLength: nil, minItems: nil, maxItems: nil, pattern: nil, format: nil, semanticValidatorIds: []),
+    .init(wireName: "watchId", typeName: "String", required: true, nullable: false, minimum: nil, maximum: nil, minLength: 1, maxLength: nil, minItems: nil, maxItems: nil, pattern: nil, format: nil, semanticValidatorIds: []),
+  ]
+  public static let semanticValidatorIds: [String] = []
+  private enum CodingKeys: String, CodingKey {
+    case result = "result"
+    case version = "version"
+    case watchId = "watchId"
+  }
+}
+
+public enum WebSocketServerMessageU2DOptionU2D12U2DType_0797160858: String, Codable, Sendable {
+  case `terminalU2DWatchU2DResult` = "terminal-watch-result"
+}
+
 public struct WebSocketServerMessageU2DOptionU2D12_e061ed1263: Codable, Sendable, RemoteModelMetadata {
   public var cursorSync: WebSocketServerMessageU2DOptionU2D12U2DCursorSync_c9c23b677f
   public var id: String

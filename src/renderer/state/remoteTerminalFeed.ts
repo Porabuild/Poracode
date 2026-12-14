@@ -1,7 +1,7 @@
 import {
   createTerminalFeed,
-  type TerminalCursorSyncFeedVersion,
   type TerminalFeedListener,
+  type TerminalFeedSenderOptions,
   type TerminalSocketSender,
 } from "@/shared/remote/terminalFeed";
 import type { RemoteWebSocketServerMessage } from "@/shared/remote";
@@ -46,9 +46,28 @@ function feedFor(desktopId: string) {
 export function setRemoteTerminalSocketSender(
   desktopId: string,
   next: TerminalSocketSender | null,
-  options?: { readonly cursorSyncVersion?: TerminalCursorSyncFeedVersion },
+  options?: TerminalFeedSenderOptions,
 ): void {
   feedFor(desktopId).setSender(next, options);
+}
+
+/**
+ * Sends live keystrokes over the paired host's already-open event WebSocket
+ * when the host negotiated `capabilities.terminalInput`. Returns:
+ * - `"sent"` when the frame was written to the socket;
+ * - `"failed"` when WS input is active for this connection but the send failed;
+ * - `"unsupported"` when this terminal is local or the host does not advertise
+ *   WS terminal input (caller falls back to HTTP `writeTerminal`).
+ */
+export function trySendRemoteTerminalInput(
+  id: string,
+  data: string,
+): "sent" | "failed" | "unsupported" {
+  const owner = pairedTerminalOwner(id);
+  if (!owner) return "unsupported";
+  const feed = feeds.get(owner.desktopId);
+  if (!feed || !feed.supportsInput()) return "unsupported";
+  return feed.sendInput(owner.hostId, data) ? "sent" : "failed";
 }
 
 export function watchRemoteTerminal(

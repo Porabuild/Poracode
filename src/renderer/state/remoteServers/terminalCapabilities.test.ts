@@ -110,3 +110,24 @@ it("waits for socket open before activating the feed and rejects closing-socket 
   expect(sender({ type: "terminal-watch", id: "shell" })).toBe(false);
   expect(socket.send).toHaveBeenCalledOnce();
 });
+
+it("negotiates terminalInput capability when advertised by the host", () => {
+  expect(
+    terminalCapabilitiesFromEnvironment({
+      ...environment(),
+      capabilities: {
+        terminalCursorSync: { versions: [1, 2] },
+        terminalInput: { versions: [1] },
+      },
+    }),
+  ).toEqual({ cursorSyncVersion: 2, terminalInput: true });
+  expect(
+    terminalCapabilitiesFromEnvironment({
+      ...environment(),
+      capabilities: {
+        terminalInput: { versions: [2] },
+      },
+    }),
+  ).toEqual({});
+  expect(terminalCapabilitiesFromEnvironment(environment())).toEqual({});
+});

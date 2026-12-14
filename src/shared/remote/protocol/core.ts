@@ -245,6 +245,14 @@ export const TERMINAL_CURSOR_SYNC_VERSION = 1 as const;
  */
 export const TERMINAL_CURSOR_SYNC_V2_VERSION = 2 as const;
 
+/**
+ * Low-latency live PTY input over the already-open event WebSocket
+ * (`terminal-input`). Additive within protocol v17: older hosts omit this
+ * capability and keep receiving HTTP `POST /api/threads/{threadId}/terminal/write`.
+ */
+export const TERMINAL_WS_INPUT_VERSION = 1 as const;
+export const MAX_TERMINAL_WS_INPUT_CHARS = 65_536 as const;
+
 /** Positive capability version integers; unknown future versions are accepted. */
 export const remoteCapabilityVersionsSchema = z.array(z.number().int().positive()).min(1);
 
@@ -495,6 +503,8 @@ export const remoteEnvironmentCapabilitiesSchema = z.object({
     })
     .optional(),
   terminalCursorSync: remoteTerminalCursorSyncCapabilitySchema.optional(),
+  /** Low-latency live PTY input over the event WebSocket (`terminal-input`). */
+  terminalInput: z.object({ versions: remoteCapabilityVersionsSchema }).optional(),
   /**
    * Chunked attachment uploads. Optional and additive on protocol 16: an older
    * host omits it and clients keep the single-request 20 MiB route. `maxBytes`

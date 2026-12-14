@@ -44,7 +44,11 @@ import type {
 import { useSharedSettings } from "@/renderer/state/sharedSettingsStore";
 import { useThreadOutputStore } from "@/renderer/state/threadOutputStore";
 import { retainRendererEventInterest } from "@/renderer/state/rendererEventInterests";
-import { pairedTerminalOwner, watchRoutedTerminal } from "@/renderer/state/remoteTerminalFeed";
+import {
+  pairedTerminalOwner,
+  trySendRemoteTerminalInput,
+  watchRoutedTerminal,
+} from "@/renderer/state/remoteTerminalFeed";
 import { readClientRuntime } from "@/renderer/clientRuntime";
 import { isMac, readBridge } from "@/renderer/bridge";
 import { ContextMenu, type ContextMenuItem } from "@/renderer/components/common/ContextMenu";
@@ -321,8 +325,15 @@ export const XTermSurface = forwardRef<
     let inputManagedHost = readManagedLoopbackProcedureHost();
     let inputStarted = false;
     const inputQueue = new TerminalInputQueue(
-      (data) =>
-        writeInput ? writeInput(data) : inputBridge.writeTerminal({ threadId: terminalId, data }),
+      (data) => {
+        if (writeInput) return writeInput(data);
+        const wsResult = trySendRemoteTerminalInput(terminalId, data);
+        if (wsResult === "sent") return Promise.resolve();
+        if (wsResult === "failed") {
+          return Promise.reject(new Error("Terminal input socket is not connected."));
+        }
+        return inputBridge.writeTerminal({ threadId: terminalId, data });
+      },
       () => {
         // Deferred shells acquire their owner after the surface mounts.
         if (!inputStarted) {

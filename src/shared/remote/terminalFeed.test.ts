@@ -1500,4 +1500,33 @@ describe("terminal input disconnect notification", () => {
       expect(disconnected).toBe(2);
     },
   );
+
+  it("sends terminal-input over the active socket only when negotiated", () => {
+    const feed = createTerminalFeed();
+    const sent: RemoteWebSocketClientMessage[] = [];
+    const sender = (message: RemoteWebSocketClientMessage) => {
+      sent.push(message);
+      return true;
+    };
+    expect(feed.supportsInput()).toBe(false);
+    expect(feed.sendInput("t1", "a")).toBe(false);
+
+    feed.setSender(sender, { cursorSyncVersion: 2 });
+    expect(feed.supportsInput()).toBe(false);
+    expect(feed.sendInput("t1", "a")).toBe(false);
+
+    feed.setSender(sender, { cursorSyncVersion: 2, terminalInput: true });
+    expect(feed.supportsInput()).toBe(true);
+    expect(feed.sendInput("t1", "ls\r")).toBe(true);
+    expect(sent).toEqual([{ type: "terminal-input", id: "t1", data: "ls\r" }]);
+
+    feed.setSender(null);
+    expect(feed.supportsInput()).toBe(true);
+    expect(feed.sendInput("t1", "b")).toBe(false);
+
+    // Reconnecting to a host without terminalInput clears support cleanly.
+    feed.setSender(sender, { cursorSyncVersion: 2 });
+    expect(feed.supportsInput()).toBe(false);
+    expect(feed.sendInput("t1", "c")).toBe(false);
+  });
 });

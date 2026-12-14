@@ -1437,6 +1437,120 @@ describe("XTermSurface", () => {
     }
   });
 
+  it("sends paired remote thread typing directly over WebSocket when terminalInput is negotiated", async () => {
+    const sent: unknown[] = [];
+    setRemoteTerminalSocketSender(
+      "paired-host",
+      (message) => {
+        sent.push(message);
+        return true;
+      },
+      { cursorSyncVersion: 2, terminalInput: true },
+    );
+    vi.spyOn(terminalRouting, "readRegisteredRemoteProcedureHost").mockReturnValue({
+      resolveThreadOwner: (id) =>
+        id === "remote:paired-host:thread:t1"
+          ? { desktopId: "paired-host", remoteId: "t1" }
+          : undefined,
+      resolveProjectOwner: () => undefined,
+      resolveDesktopOwner: () => undefined,
+      withClient: () => Promise.reject(new Error("unused")),
+    });
+    try {
+      render(<XTermSurface terminalId="remote:paired-host:thread:t1" initialScrollback="" />);
+      const onData = terminal().onData.mock.calls.at(-1)![0] as unknown as (data: string) => void;
+      await act(async () => {
+        onData("h");
+        onData("i");
+        onData("\r");
+      });
+      expect(state.bridge.writeTerminal).not.toHaveBeenCalled();
+      expect(
+        sent.filter(
+          (message): message is { type: string; id: string; data: string } =>
+            typeof message === "object" &&
+            message !== null &&
+            (message as { type?: string }).type === "terminal-input",
+        ),
+      ).toEqual([
+        { type: "terminal-input", id: "t1", data: "h" },
+        { type: "terminal-input", id: "t1", data: "i\r" },
+      ]);
+      expect(screen.queryByRole("status")).not.toBeInTheDocument();
+    } finally {
+      resetRemoteTerminalFeed("paired-host");
+    }
+  });
+
+  it("reports terminal input failure when negotiated WebSocket input send fails", async () => {
+    setRemoteTerminalSocketSender("paired-host", () => false, {
+      cursorSyncVersion: 2,
+      terminalInput: true,
+    });
+    vi.spyOn(terminalRouting, "readRegisteredRemoteProcedureHost").mockReturnValue({
+      resolveThreadOwner: (id) =>
+        id === "remote:paired-host:thread:t1"
+          ? { desktopId: "paired-host", remoteId: "t1" }
+          : undefined,
+      resolveProjectOwner: () => undefined,
+      resolveDesktopOwner: () => undefined,
+      withClient: () => Promise.reject(new Error("unused")),
+    });
+    try {
+      render(<XTermSurface terminalId="remote:paired-host:thread:t1" initialScrollback="" />);
+      const onData = terminal().onData.mock.calls.at(-1)![0] as unknown as (data: string) => void;
+      await act(async () => {
+        onData("x");
+      });
+      expect(state.bridge.writeTerminal).not.toHaveBeenCalled();
+      expect(screen.getByRole("status")).toHaveTextContent("Terminal input failed");
+    } finally {
+      resetRemoteTerminalFeed("paired-host");
+    }
+  });
+
+  it("falls back to HTTP writeTerminal on pre-upgrade paired hosts without terminalInput", async () => {
+    const sent: unknown[] = [];
+    setRemoteTerminalSocketSender(
+      "paired-host",
+      (message) => {
+        sent.push(message);
+        return true;
+      },
+      { cursorSyncVersion: 2 },
+    );
+    vi.spyOn(terminalRouting, "readRegisteredRemoteProcedureHost").mockReturnValue({
+      resolveThreadOwner: (id) =>
+        id === "remote:paired-host:thread:t1"
+          ? { desktopId: "paired-host", remoteId: "t1" }
+          : undefined,
+      resolveProjectOwner: () => undefined,
+      resolveDesktopOwner: () => undefined,
+      withClient: () => Promise.reject(new Error("unused")),
+    });
+    try {
+      render(<XTermSurface terminalId="remote:paired-host:thread:t1" initialScrollback="" />);
+      const onData = terminal().onData.mock.calls.at(-1)![0] as unknown as (data: string) => void;
+      await act(async () => {
+        onData("ls\r");
+      });
+      expect(state.bridge.writeTerminal).toHaveBeenCalledExactlyOnceWith({
+        threadId: "remote:paired-host:thread:t1",
+        data: "ls\r",
+      });
+      expect(
+        sent.some(
+          (message) =>
+            typeof message === "object" &&
+            message !== null &&
+            (message as { type?: string }).type === "terminal-input",
+        ),
+      ).toBe(false);
+    } finally {
+      resetRemoteTerminalFeed("paired-host");
+    }
+  });
+
   it("serializes xterm and accessory input and shows active failures without retrying", async () => {
     const first = Promise.withResolvers<void>();
     state.bridge.writeTerminal.mockReturnValueOnce(first.promise);

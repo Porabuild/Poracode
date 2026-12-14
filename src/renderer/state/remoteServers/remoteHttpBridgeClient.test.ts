@@ -419,6 +419,37 @@ describe("RemoteHttpBridgeClient", () => {
     await expect(pending).resolves.toMatchObject({ status: 200 });
   });
 
+  it("posts upload-end immediately after the final chunk without an extra turn", async () => {
+    const harness = createHarness();
+    const body = new TextEncoder().encode('{"data":"a"}');
+    const pending = harness.client.fetch("https://host.test/terminal/write", {
+      method: "POST",
+      body,
+    });
+    const requestId = await firstRequestId(harness);
+    const pair = createInMemoryBridgePortPair();
+    harness.deliver(envelope(requestId), pair.client);
+
+    const received: unknown[] = [];
+    const originalPost = pair.client.postMessage.bind(pair.client);
+    pair.client.postMessage = (message: unknown) => {
+      received.push(message);
+      originalPost(message);
+    };
+    pair.worker.postMessage(uploadGrant(requestId, body.byteLength));
+    // As soon as the upload-grant arrives, both upload-chunk and upload-end are
+    // posted synchronously in the same turn without yielding through MessageChannel.
+    await vi.waitFor(() => expect(received.length).toBeGreaterThanOrEqual(1));
+    expect(received.map((m) => (m as { kind?: string }).kind)).toEqual([
+      "upload-chunk",
+      "upload-end",
+    ]);
+
+    pair.worker.postMessage(head(requestId));
+    pair.worker.postMessage(end(requestId));
+    await expect(pending).resolves.toMatchObject({ status: 200 });
+  });
+
   it("stops an in-flight upload when the request is aborted", async () => {
     const harness = createHarness();
     const controller = new AbortController();

@@ -110,7 +110,7 @@ version is 16. The inventory describes:
 
 - 136 HTTP routes;
 - 195 supervisor procedures;
-- 12 client-to-server WebSocket messages; and
+- 13 client-to-server WebSocket messages; and
 - 14 server-to-client WebSocket messages (including the admission-gated `desktop-event` stream).
 
 `bun run protocol:remote:v3:check` is side-effect free and rejects missing,

@@ -52475,6 +52475,19 @@
               "type": "object",
               "x-poracode-unknownFields": "strip"
             },
+            "terminalInput": {
+              "additionalProperties": true,
+              "properties": {
+                "versions": {
+                  "$ref": "#/$defs/__schema0"
+                }
+              },
+              "required": [
+                "versions"
+              ],
+              "type": "object",
+              "x-poracode-unknownFields": "strip"
+            },
             "threadConversationReads": {
               "additionalProperties": true,
               "properties": {
@@ -55097,6 +55110,19 @@
               "x-poracode-unknownFields": "strip"
             },
             "terminalCursorSync": {
+              "additionalProperties": true,
+              "properties": {
+                "versions": {
+                  "$ref": "#/$defs/__schema0"
+                }
+              },
+              "required": [
+                "versions"
+              ],
+              "type": "object",
+              "x-poracode-unknownFields": "strip"
+            },
+            "terminalInput": {
               "additionalProperties": true,
               "properties": {
                 "versions": {
@@ -95376,10 +95402,10 @@
     "routes": 136,
     "runtimeEventTypes": 16,
     "voidProcedureResults": 67,
-    "webSocketClientMessages": 12,
+    "webSocketClientMessages": 13,
     "webSocketServerMessages": 14
   },
-  "manifestHash": "sha256:fbc286337b0b7323ac572b5867698bd68f8e2d318e4bc82a596c0bdad38c0ecd",
+  "manifestHash": "sha256:537ffbdeb29da336ca301c5c4c92bf28b0972c93d2bc2eae11aa6026c21f2788",
   "protocolVersion": 17,
-  "sourceHash": "sha256:19ff5ae4f59a51265ae02dd8b3b80036a7a59b5e73e34cffc82b3f4d13858611"
+  "sourceHash": "sha256:998f3724d13bc795e170079d0a15cce047958adcb31d8f2ab13ec31f73a7d3ea"
 }
