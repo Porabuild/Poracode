@@ -7,8 +7,8 @@ import {
   deviceInventorySchema,
   deviceSessionSchema,
 } from "@/shared/deviceWorkspace";
-import { RemoteAccessServer } from "../RemoteAccessServer";
-import { RemoteAuthStore } from "../auth";
+import { RemoteAccessServer } from "../RemoteAccessServer.testFixtures";
+import { RemoteAuthStore } from "../auth.testFixtures";
 import { remoteHostDescribeSchema } from "@/shared/hostControlProtocol";
 import {
   remoteAccessTokenResultSchema,
@@ -252,7 +252,7 @@ describe("device workspace authenticated routes and compatibility", () => {
       key: "back",
     });
     expect(driver.input).toHaveBeenCalledTimes(2);
-    expect(server.revokeAccessSession(principal)).toBe(true);
+    expect(await server.revokeAccessSession(principal)).toBe(true);
     expect((await request(`${path}/frame`, "GET", undefined, rotated.accessToken)).status).toBe(
       401,
     );

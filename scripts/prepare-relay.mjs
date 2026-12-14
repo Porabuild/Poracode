@@ -43,11 +43,6 @@ export const spec = {
   repoRoot,
   resourcesRoot: () => join(repoRoot, "resources", "relay"),
   cargoProfile: () => "release",
-  missingToolMessage: () =>
-    "Rust cargo/rustup is unavailable; the Node relay server remains available",
-  // A host without a relay target (e.g. linux-riscv64) warns and exits 0 so
-  // the Node relay can still be run on that machine.
-  unsupportedHostArch: "warn",
   expectedVersion: () => expectedProtocolVersion,
   validateHello(parsed, path, expectedVersion) {
     if (

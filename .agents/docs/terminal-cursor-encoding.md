@@ -111,24 +111,28 @@ three bytes each when encoded separately, but four bytes as a joined pair.
 IPC batching's threshold is in JS units; persistence's is in UTF-8 bytes.
 Overflow, retry, and recovery are separate from cursor arithmetic.
 
-[`terminalScrollbackStore.ts`](../../src/host/db/terminalScrollbackStore.ts)
-stores agent-thread scrollback as ordered UTF-16LE BLOB chunks, each containing
-at most 8,192 **code units**, exactly two bytes per unit, with `chars` equal to
-the unit count. Chunks may split pairs, including between separate appends.
-Reads decode each chunk as UTF-16LE, concatenate in sequence, and return the
-last 200,000 units; physical storage may retain less than one extra leading
-chunk. The in-memory transcript is also bounded by units and may retain a lone
-half at its leading edge. Legacy unchunked rows are converted on a contiguous
-append. The public database append ignores empty data.
+The [Rust writer](../../native/hostdb-writer/src/writer.rs) stores terminal
+history in ordered UTF-16LE BLOB chunks of up to 8,192 code units. Each unit
+occupies two bytes. A pair can span two chunks. A contiguous append converts
+a legacy unchunked row. An append whose starting cursor differs from the stored
+end replaces the retained window. A reset deletes both the history and the
+thread’s byte offsets in one transaction. Replacement output waits for the
+reset receipt, even if the new cursor happens to match the old end.
 
-The store compares the previous `output_length` with
-`new outputLength - data.length`. A mismatch replaces the old retained chunks;
-a match appends. It does not persist or compare a generation identifier, so
-generation changes alone cannot disambiguate coincidentally contiguous numbers.
-For a persisted fallback, unsafe, negative, or fractional output lengths become
-an empty range at zero; a valid end shorter than the stored text takes only the
-last `toCursor` units, with zero explicitly yielding empty data. Otherwise the
-start is `toCursor - data.length`.
+[Terminal recovery](../../native/hostdb-writer/src/writer/terminal_recovery.rs)
+reads up to 200,000 units in one SQLite snapshot. It validates chunk lengths
+and order and passes UTF-16LE bytes to the host so the first retained unit
+can be a lone low surrogate. The supervisor receives the matching executor
+byte offset only when the retained history and execution scope are present.
+The host checks the executor identity before resuming. A missing offset
+requires replay with a new generation.
+
+A watch for an exited terminal uses the same reader after the host drains
+pending output for that thread. A missing thread returns a watch miss. A
+cleared thread or invalid end cursor gives an empty baseline at zero. A
+shorter valid end limits the data to its final units. The starting cursor is
+`toCursor - data.length`. Width changes and generation boundaries stay
+within the retained window. A damaged chunk fails the read.
 
 ## Remote baseline chunks
 

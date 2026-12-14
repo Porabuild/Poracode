@@ -1,3 +1,5 @@
+import { startNativeTestWriter } from "@/host/db/nativeWriter.testFixtures";
+import { closeAsyncDatabaseWrites } from "@/host/db/asyncWrites";
 import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import Database from "better-sqlite3";
@@ -9,17 +11,12 @@ import {
   createClosedDatabaseTemplate,
   type ClosedDatabaseTemplate,
 } from "./migratedDatabase.testFixtures";
-import {
-  dbGetProject,
-  dbGetThread,
-  dbSetThreadGroup,
-  dbUpdateProject,
-  dbUpsertProject,
-  dbUpsertThread,
-} from "./projectsThreads";
-import { dbSetProjectLastDraftConfig } from "./catalogIntents";
+import { dbGetProject, dbGetThread } from "./projectsThreads.testFixtures";
+import { dbUpsertThread } from "./threadWrites.testFixtures";
+import { dbUpdateProject, dbUpsertProject } from "./projectWrites.testFixtures";
+import { dbSetProjectLastDraftConfig, dbSetThreadGroup } from "./catalogIntents";
 import { onProjectThreadDataChanged } from "./projectThreadChanges";
-import { dbSyncAll, dbSyncChanges } from "./sync";
+import { dbSyncAll, dbSyncChanges } from "./sync.testFixtures";
 import { repairDuplicateProjects } from "./projectDeduplication";
 
 const controls = {
@@ -69,7 +66,8 @@ beforeEach(() => {
   dbUpsertProject(project, 0);
   dbUpsertThread(thread, 0);
 });
-afterEach(() => {
+afterEach(async () => {
+  await closeAsyncDatabaseWrites();
   stop?.();
   stop = undefined;
   closeDatabase();
@@ -189,15 +187,24 @@ describe("authoritative thread/project selection custody", () => {
       getSqlite().prepare("SELECT last_draft_config FROM projects WHERE id = ?").get(project.id),
     ).toEqual({ last_draft_config: raw });
   });
-  it("refuses explicit draft clearing and does not publish a commit signal", () => {
+  it("refuses explicit draft clearing and does not publish a commit signal", async () => {
+    await startNativeTestWriter(join(root, "state.sqlite"));
     protectDraft();
     const committed = vi.fn<() => void>();
-    expectRefused(() => dbSetProjectLastDraftConfig(project.id, null, committed));
+    const before = rows();
+    const changed = vi.fn<() => void>();
+    stop = onProjectThreadDataChanged(changed);
+    await expect(dbSetProjectLastDraftConfig(project.id, null, committed)).rejects.toThrow(
+      "unsupported selection data",
+    );
+    expect(rows()).toEqual(before);
+    expect(changed).not.toHaveBeenCalled();
     expect(committed).not.toHaveBeenCalled();
   });
-  it("allows independently stored group changes and healthy sibling rows without touching protected config", () => {
+  it("allows independently stored group changes and healthy sibling rows without touching protected config", async () => {
+    await startNativeTestWriter(join(root, "state.sqlite"));
     const raw = protectThread();
-    dbSetThreadGroup(thread.id, "group", "Group");
+    await dbSetThreadGroup(thread.id, "group", "Group");
     dbUpsertThread({ ...thread, id: "healthy", title: "Healthy" }, 1);
     expect(dbGetThread(thread.id)?.groupId).toBe("group");
     expect(dbGetThread("healthy")?.title).toBe("Healthy");

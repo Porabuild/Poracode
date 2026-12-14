@@ -18,6 +18,8 @@
 //! See `.agents/docs/workspace-plane-plan.md` and the shared containment
 //! section of `.agents/docs/rust-migration.md`.
 
+pub mod watch;
+
 use std::fmt;
 use std::io;
 use std::path::{Component, Path};
@@ -306,6 +308,14 @@ impl ContainedRoot {
         let from_components = validate_components(from)?;
         let to_components = validate_components(to)?;
         self.inner.rename(&from_components, &to_components)
+    }
+
+    /// Atomically move beneath the pinned root. The destination must not
+    /// exist, including an empty directory or a dangling symlink.
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    pub fn move_no_replace(&self, from: &Path, to: &Path) -> Result<(), ContainmentError> {
+        self.inner
+            .rename_checked(&validate_components(from)?, &validate_components(to)?, true)
     }
 }
 

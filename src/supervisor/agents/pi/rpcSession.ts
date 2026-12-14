@@ -201,14 +201,15 @@ export class PiRpcSession implements StructuredSessionHandle {
     }
     args.push(...mcp.args);
 
-    const client = PiRpcClient.spawn(
-      buildAgentCommand(input.projectLocation, "pi", args, binary, mcp.env),
-    );
+    let client: PiRpcClient | undefined;
     try {
+      client = await PiRpcClient.spawn(
+        buildAgentCommand(input.projectLocation, "pi", args, binary, mcp.env),
+      );
       await client.spawnReady;
       return new PiRpcSession(input, client, mcp.cleanup);
     } catch (error) {
-      await client.close();
+      if (client) await client.close();
       await mcp.cleanup?.();
       throw error;
     }

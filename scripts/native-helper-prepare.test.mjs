@@ -36,6 +36,8 @@ import {
 import { spec as helperSpec } from "./prepare-computer-use-helper.mjs";
 import { spec as relaySpec } from "./prepare-mcp-relay.mjs";
 import { spec as gitHelperSpec } from "./prepare-git-helper.mjs";
+import { spec as hostdSpec } from "./prepare-hostd.mjs";
+import { spec as credstoreSpec } from "./prepare-credstore.mjs";
 
 const temps = [];
 function tempDir() {
@@ -259,8 +261,8 @@ void describe("parseArgs", () => {
       force: false,
       hostOnly: true,
       platform: "linux",
-      require: true,
     });
+    assert.deepEqual(parseArgs(["--require"]), parseArgs([]));
     assert.equal(parseArgs(["--arch", "arm64"], {}).arch, "arm64");
     assert.throws(() => parseArgs(["--dev"], {}), /Unknown argument: --dev/u);
     assert.throws(() => parseArgs(["--platform"], {}), /requires a value/u);
@@ -340,23 +342,38 @@ void describe("requestedTargets", () => {
   });
 });
 
-void describe("unsupported host arch fallback", () => {
-  void it("warns and exits 0 for the relay on --host-only without --require", () => {
-    const warnings = [];
-    const original = console.warn;
-    console.warn = (message) => warnings.push(String(message));
-    try {
-      runNativeHelperPrepare(relaySpec, {
-        platform: "linux",
-        arch: "riscv64",
-        argv: ["--host-only"],
-      });
-    } finally {
-      console.warn = original;
-    }
-    assert.equal(warnings.length, 1);
-    assert.match(warnings[0], /Unsupported linux relay architecture: riscv64/u);
-    assert.match(warnings[0], /JavaScript relay/u);
+void describe("mandatory native tools", () => {
+  for (const flags of [[], ["--require"]]) {
+    void it("rejects a missing Rust toolchain with " + (flags[0] ?? "default options"), () => {
+      const result = spawnSync(
+        process.execPath,
+        [
+          fileURLToPath(new URL("./prepare-git-helper.mjs", import.meta.url)),
+          "--host-only",
+          ...flags,
+        ],
+        {
+          encoding: "utf8",
+          env: { ...process.env, PATH: tempDir(), PORACODE_ALLOW_MISSING_GIT_HELPER: "1" },
+        },
+      );
+      assert.equal(result.status, 1);
+      assert.match(result.stderr, /Rust cargo\/rustup is required to build poracode-git-helper/u);
+    });
+  }
+});
+
+void describe("unsupported native helper architecture", () => {
+  void it("requires a supported relay target even without --require", () => {
+    assert.throws(
+      () =>
+        runNativeHelperPrepare(relaySpec, {
+          platform: "linux",
+          arch: "riscv64",
+          argv: ["--host-only"],
+        }),
+      /Unsupported linux relay architecture: riscv64/u,
+    );
   });
 
   void it("still fails for the computer-use helper and with --require", () => {
@@ -381,8 +398,6 @@ void describe("unsupported host arch fallback", () => {
   });
 
   void it("still fails for the relay on --host-only when --arch is explicit", () => {
-    // The warn-and-exit-0 fallback is for hosts that simply have no target;
-    // an explicit --arch request must surface the error instead.
     assert.throws(
       () =>
         runNativeHelperPrepare(relaySpec, {
@@ -455,6 +470,48 @@ void describe("--hello handshake and manifest verify", () => {
     );
   });
 
+  void it("rejects macOS credential helpers without generic-password write support", () => {
+    const version = credstoreSpec.expectedVersion();
+    const hello = {
+      helper: "poracode-credstore",
+      helperVersion: "0.1.0",
+      protocolVersion: version,
+      platform: "darwin",
+      arch: "arm64",
+      backend: "macos-keychain",
+      capabilities: ["macos-keychain-write-v1"],
+    };
+    assert.doesNotThrow(() => credstoreSpec.validateHello(hello, "poracode-credstore", version));
+    assert.throws(
+      () => credstoreSpec.validateHello({ ...hello, capabilities: [] }, "poracode-credstore", version),
+      /invalid or incompatible --hello payload/u,
+    );
+    const manifest = credstoreSpec.manifestFields(hello, version);
+    assert.doesNotThrow(() => credstoreSpec.verifyManifest(manifest, version));
+    assert.throws(
+      () => credstoreSpec.verifyManifest({ ...manifest, capabilities: [] }, version),
+      /incompatible/u,
+    );
+    assert.equal(credstoreSpec.manifestMatchesHello(manifest, hello), true);
+  });
+
+  void it("does not require the macOS-only write capability from Linux credential helpers", () => {
+    const version = credstoreSpec.expectedVersion();
+    const hello = {
+      helper: "poracode-credstore",
+      helperVersion: "0.1.0",
+      protocolVersion: version,
+      platform: "linux",
+      arch: "x64",
+      backend: "linux-secret-service",
+    };
+    assert.doesNotThrow(() => credstoreSpec.validateHello(hello, "poracode-credstore", version));
+    const manifest = credstoreSpec.manifestFields(hello, version);
+    assert.deepEqual(manifest.capabilities, []);
+    assert.doesNotThrow(() => credstoreSpec.verifyManifest(manifest, version));
+    assert.equal(credstoreSpec.manifestMatchesHello(manifest, hello), true);
+  });
+
   void it("verifies the computer-use hello shape", () => {
     const dir = tempDir();
     const version = helperSpec.expectedVersion();
@@ -516,6 +573,80 @@ void describe("--hello handshake and manifest verify", () => {
       /invalid or incompatible --hello payload/u,
     );
   });
+
+  for (const capability of ["ssh-transport-v1", "provider-registry-v1", "supervisor-requests-v1", "forge-http-v1", "pr-watch-v1", "push-gateway-v1", "device-hub-v1", "windows-setup-v1", "runtime-download-v1", "device-preview-v1", "usage-http-v1", "acp-rpc-v1", "dev-servers-v1", "image-preview-store-v1", "muse-rpc-v1", "mdns-v1", "pi-rpc-v1", "plugin-artwork-v1", "image-variant-store-v1", "child-media-v1", "local-image-v1", "plugin-digest-v1", "loopback-proxy-v1"]) {
+    void it("rejects hostd binaries without " + capability, () => {
+      const version = hostdSpec.expectedVersion();
+      const hello = {
+        helper: "poracode-hostd",
+        helperVersion: "0.2.0",
+        protocolVersion: version,
+        platform: "darwin",
+        arch: "arm64",
+        capabilities: [
+          "owner-lease-v1",
+          "data-fence-v1",
+          "http-ops-v1",
+          "helper-supervisor-v1",
+          "embedded-hostdb-v1",
+          "remote-http-v1",
+          "remote-ws-v1",
+          "static-web-v1",
+          "remote-env-v1",
+          "managed-stdio-v2",
+          "remote-ws-replay-v1",
+          "ssh-transport-v1",
+          "provider-registry-v1",
+          "supervisor-requests-v1",
+          "forge-http-v1",
+          "pr-watch-v1",
+          "push-gateway-v1",
+          "device-hub-v1",
+          "windows-setup-v1",
+          "runtime-download-v1",
+          "device-preview-v1",
+          "usage-http-v1",
+          "acp-rpc-v1",
+          "dev-servers-v1",
+          "image-preview-store-v1",
+          "muse-rpc-v1",
+          "mdns-v1",
+          "pi-rpc-v1",
+          "plugin-artwork-v1",
+          "image-variant-store-v1",
+          "child-media-v1",
+          "local-image-v1",
+          "plugin-digest-v1",
+          "loopback-proxy-v1",
+        ],
+      };
+      assert.doesNotThrow(() => hostdSpec.validateHello(hello, "poracode-hostd", version));
+      assert.throws(
+        () =>
+          hostdSpec.validateHello(
+            {
+              ...hello,
+              capabilities: hello.capabilities.filter((item) => item !== capability),
+            },
+            "poracode-hostd",
+            version,
+          ),
+        /invalid or incompatible --hello payload/u,
+      );
+      const manifest = hostdSpec.manifestFields(hello, version);
+      assert.doesNotThrow(() => hostdSpec.verifyManifest(manifest, version));
+      const staleManifest = {
+        ...manifest,
+        capabilities: manifest.capabilities.filter((item) => item !== capability),
+      };
+      assert.throws(
+        () => hostdSpec.verifyManifest(staleManifest, version),
+        /missing required capabilities/u,
+      );
+      assert.equal(hostdSpec.manifestMatchesHello(manifest, hello), true);
+      assert.equal(hostdSpec.manifestMatchesHello(staleManifest, hello), false);
+    });
+  }
 
   void it("verifies manifest versions and staged targets", () => {
     const dir = tempDir();

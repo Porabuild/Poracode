@@ -31,20 +31,26 @@ export class ChromeMcpIngress {
   private readonly activeSessions = new Set<string>();
   private getConnection: (() => ExternalChromeConnection | null) | null = null;
   private closing: Promise<void> | undefined;
-  private readonly ingress = new StreamableHttpMcpIngress<ChromeToolContext>({
-    // Chrome MCP is intentionally unavailable to WSL agents, so exposing this
-    // control surface beyond loopback is unnecessary.
-    bindHost: "127.0.0.1",
-    serverId: "chrome",
-    serverInfo: { name: "chrome", version: "1.0.0" },
-    instructions: CHROME_MCP_INSTRUCTIONS,
-    tools: ADVERTISED_CHROME_TOOLS,
-    normalizeToolName: normalizeChromeToolName,
-    isKnownToolName: (name) => CHROME_TOOLS.some((tool) => tool.name === name),
-    buildContext: (identity) => this.buildContext(identity),
-    dispatchTool: (name, args, ctx) => this.dispatchWithVision(name, args, ctx),
-    formatToolResult: (_name, result) => formatChromeToolResult(result),
-  });
+  private readonly ingress: StreamableHttpMcpIngress<ChromeToolContext>;
+  constructor(
+    listenerScope: import("@/host/remote/managedListener").ShellListenerControl | string,
+  ) {
+    this.ingress = new StreamableHttpMcpIngress<ChromeToolContext>({
+      listenerScope,
+      // Chrome MCP is intentionally unavailable to WSL agents, so exposing this
+      // control surface beyond loopback is unnecessary.
+      bindHost: "127.0.0.1",
+      serverId: "chrome",
+      serverInfo: { name: "chrome", version: "1.0.0" },
+      instructions: CHROME_MCP_INSTRUCTIONS,
+      tools: ADVERTISED_CHROME_TOOLS,
+      normalizeToolName: normalizeChromeToolName,
+      isKnownToolName: (name) => CHROME_TOOLS.some((tool) => tool.name === name),
+      buildContext: (identity) => this.buildContext(identity),
+      dispatchTool: (name, args, ctx) => this.dispatchWithVision(name, args, ctx),
+      formatToolResult: (_name, result) => formatChromeToolResult(result),
+    });
+  }
 
   setConnectionAccessor(getter: () => ExternalChromeConnection | null): void {
     this.getConnection = getter;

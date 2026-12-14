@@ -1,6 +1,33 @@
-import { describe, expect, it, vi } from "vitest";
+import { openNativeTestDatabase } from "@/host/db/nativeWriter.testFixtures";
+import { getAsyncDatabaseWrites } from "@/host/db/asyncWrites";
+import { getSqlite } from "@/host/db/connection";
+import { dbUpsertProject } from "@/host/db/projectWrites.testFixtures";
+import { dbUpsertThread } from "@/host/db/threadWrites.testFixtures";
+import { nativeBindingEnv } from "@/host/db/runtimeItems.testFixtures";
+import { countsRuntimeUsage, rememberUsageTimes } from "@/host/db/runtimeUsageClock";
+import type { RuntimeEvent } from "@/shared/contracts";
+import type { SupervisorEvent } from "@/shared/ipc";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { StartThreadPayload, Thread, UsageEventInputPayload } from "@/shared/contracts";
 import { RuntimeUsageRecorder } from "./runtimeUsageRecorder";
+
+beforeEach(async () => {
+  if (nativeBindingEnv) process.env.PORACODE_BETTER_SQLITE3_NATIVE_BINDING = nativeBindingEnv;
+  const cleanup = await openNativeTestDatabase();
+  dbUpsertProject(
+    {
+      id: "p1",
+      name: "Project",
+      createdAt: "2026-01-01",
+      location: { kind: "posix", path: "/project" },
+    },
+    0,
+  );
+  return cleanup;
+});
+afterEach(() => {
+  delete process.env.PORACODE_BETTER_SQLITE3_NATIVE_BINDING;
+});
 
 function makeThread(id: string, agentKind: string, overrides: Partial<Thread> = {}): Thread {
   return {
@@ -32,14 +59,59 @@ function createHarness(
   const getThread = vi.fn<(id: string) => Thread | null>((id) => threads.get(id) ?? null);
   const appended: UsageEventInputPayload[] = [];
   const errors: unknown[] = [];
-  const recorder = new RuntimeUsageRecorder({
-    getThread,
+  const launches = new RuntimeUsageRecorder({
     appendUsageEvents: appendUsageEvents ?? ((events) => appended.push(...events)),
     now: () => now,
     onError: (error) => errors.push(error),
   });
+  for (const thread of threadsList) dbUpsertThread(thread, 0);
+  const batches: { threadId: string; events: readonly RuntimeEvent[] }[] = [];
+  function observeRuntimeEvents(threadId: string, events: readonly RuntimeEvent[]) {
+    if (events.some(countsRuntimeUsage))
+      rememberUsageTimes(
+        events,
+        events.map((e) => (countsRuntimeUsage(e) ? now : null)),
+      );
+    batches.push({ threadId, events });
+  }
+  async function flush() {
+    launches.flush();
+    if (!batches.length) return;
+    const outcome = await getAsyncDatabaseWrites()!.writeBatches(batches.splice(0));
+    if (outcome.kind !== "committed") throw outcome.error;
+    const rows = getSqlite()
+      .prepare(
+        "SELECT ts,kind,provider,model,mode,fast,effort,name,value FROM usage_events ORDER BY id",
+      )
+      .all() as UsageEventInputPayload[];
+    appended.splice(
+      0,
+      appended.length,
+      ...rows.map((row) => ({ ...row, fast: Boolean(row.fast) })),
+    );
+  }
   return {
-    recorder,
+    recorder: {
+      observeThreadLaunch: (payload: StartThreadPayload) =>
+        launches.observeThreadLaunch(
+          payload,
+          payload.threadId ? getThread(payload.threadId) : null,
+        ),
+      observeRuntimeEvents,
+      observeSupervisorEvent: (event: SupervisorEvent) => {
+        if (event.type === "thread-runtime-event")
+          observeRuntimeEvents(event.threadId, [event.event]);
+        if (event.type === "thread-runtime-events")
+          observeRuntimeEvents(event.threadId, event.events);
+        if (event.type === "thread-runtime-events-multi")
+          for (const batch of event.batches) observeRuntimeEvents(batch.threadId, batch.events);
+      },
+      flush,
+      async dispose() {
+        await flush();
+        launches.dispose();
+      },
+    },
     getThread,
     appended,
     errors,
@@ -52,7 +124,7 @@ function createHarness(
 }
 
 describe("RuntimeUsageRecorder", () => {
-  it("records a skill name from the completed payload when the start was generic", () => {
+  it("records a skill name from the completed payload when the start was generic", async () => {
     const h = createHarness([makeThread("skill-thread", "skill-provider")]);
     h.recorder.observeRuntimeEvents("skill-thread", [
       {
@@ -75,11 +147,11 @@ describe("RuntimeUsageRecorder", () => {
       },
     ]);
 
-    h.recorder.flush();
+    await h.recorder.flush();
     expect(h.emitted("skill")).toMatchObject([{ name: "heroui-react" }]);
   });
 
-  it("records the subagent type from a later payload instead of the generic label", () => {
+  it("records the subagent type from a later payload instead of the generic label", async () => {
     const h = createHarness([makeThread("subagent-thread", "subagent-provider")]);
     h.recorder.observeRuntimeEvents("subagent-thread", [
       {
@@ -113,11 +185,11 @@ describe("RuntimeUsageRecorder", () => {
       },
     ]);
 
-    h.recorder.flush();
+    await h.recorder.flush();
     expect(h.emitted("subagent")).toMatchObject([{ name: "general-purpose" }]);
   });
 
-  it("does not duplicate a skill that started with a specific name", () => {
+  it("does not duplicate a skill that started with a specific name", async () => {
     const h = createHarness([makeThread("specific-skill-thread", "skill-provider")]);
     h.recorder.observeRuntimeEvents("specific-skill-thread", [
       {
@@ -143,12 +215,12 @@ describe("RuntimeUsageRecorder", () => {
       },
     ]);
 
-    h.recorder.flush();
+    await h.recorder.flush();
     expect(h.emitted("skill")).toMatchObject([{ name: "interactive-testing" }]);
     expect(h.emitted("skill")).toHaveLength(1);
   });
 
-  it("captures skills, workflows, subagents, MCP servers, messages, goals, and turn durations", () => {
+  it("captures skills, workflows, subagents, MCP servers, messages, goals, and turn durations", async () => {
     const h = createHarness([
       makeThread("t-1", "provider-a", { config: { model: "m-1", fast: true, effort: "high" } }),
     ]);
@@ -218,7 +290,7 @@ describe("RuntimeUsageRecorder", () => {
       threadId: "t-1",
       events: [{ type: "turn.completed", threadId: "t-1", turnId: "turn-1", state: "completed" }],
     });
-    h.recorder.dispose();
+    await h.recorder.dispose();
 
     expect(h.emitted("message")).toHaveLength(1);
     expect(h.emitted("goal")).toHaveLength(1);
@@ -241,7 +313,7 @@ describe("RuntimeUsageRecorder", () => {
     ]);
   });
 
-  it("does zero thread lookups for streaming content.delta batches", () => {
+  it("does zero thread lookups for streaming content.delta batches", async () => {
     const h = createHarness([makeThread("t-1", "provider-a")]);
     h.recorder.observeRuntimeEvents("t-1", [
       {
@@ -260,11 +332,11 @@ describe("RuntimeUsageRecorder", () => {
       },
     ]);
     expect(h.getThread).not.toHaveBeenCalled();
-    h.recorder.flush();
+    await h.recorder.flush();
     expect(h.appended).toEqual([]);
   });
 
-  it("records thread_started once for fresh launches and skips resumes or already-sessioned threads", () => {
+  it("records thread_started once for fresh launches and skips resumes or already-sessioned threads", async () => {
     const h = createHarness([
       makeThread("fresh", "provider-a"),
       makeThread("imported", "provider-a", {
@@ -302,7 +374,7 @@ describe("RuntimeUsageRecorder", () => {
       threadId: "imported",
     });
 
-    h.recorder.flush();
+    await h.recorder.flush();
     expect(h.emitted("thread_started")).toEqual([
       {
         ts: 10_000,
@@ -317,7 +389,7 @@ describe("RuntimeUsageRecorder", () => {
     ]);
   });
 
-  it("counts a repeated turn completion once", () => {
+  it("counts a repeated turn completion once", async () => {
     const h = createHarness([makeThread("t-1", "provider-a")], 1_000);
     h.recorder.observeRuntimeEvents("t-1", [
       { type: "turn.started", threadId: "t-1", turnId: "turn-1" },
@@ -329,14 +401,14 @@ describe("RuntimeUsageRecorder", () => {
     h.recorder.observeRuntimeEvents("t-1", [
       { type: "turn.completed", threadId: "t-1", turnId: "turn-1", state: "completed" },
     ]);
-    h.recorder.flush();
+    await h.recorder.flush();
 
     expect(h.emitted("turn")).toEqual([
       expect.objectContaining({ provider: "provider-a", value: 3_500 }),
     ]);
   });
 
-  it("an append failure is reported and recording continues", () => {
+  it("an append failure is reported and recording continues", async () => {
     const persisted: UsageEventInputPayload[] = [];
     const failure = new Error("append failed");
     let failing = true;
@@ -345,38 +417,29 @@ describe("RuntimeUsageRecorder", () => {
       persisted.push(...events);
     });
 
-    h.recorder.observeRuntimeEvents("t-1", [
-      {
-        type: "item.started",
-        threadId: "t-1",
-        itemId: "msg-1",
-        itemType: "user_message",
-        payload: { text: "hello" },
-      },
-    ]);
-    h.recorder.flush();
+    const launch: StartThreadPayload = {
+      threadId: "a",
+      agentKind: "provider-a",
+      projectLocation: { kind: "posix", path: "/project" },
+      prompt: "",
+      config: { model: "test" },
+      initialSize: { cols: 80, rows: 24 },
+    };
+    h.recorder.observeThreadLaunch(launch);
+    await h.recorder.flush();
 
     expect(h.errors).toEqual([failure]);
     expect(persisted).toEqual([]);
 
     failing = false;
-    h.recorder.observeRuntimeEvents("t-1", [
-      {
-        type: "item.started",
-        threadId: "t-1",
-        itemId: "msg-2",
-        itemType: "user_message",
-        payload: { text: "again" },
-      },
-    ]);
-    h.recorder.flush();
-
-    expect(persisted).toEqual([expect.objectContaining({ kind: "message" })]);
+    h.recorder.observeThreadLaunch({ ...launch, threadId: "b" });
+    await h.recorder.flush();
+    expect(persisted).toEqual([expect.objectContaining({ kind: "thread_started" })]);
   });
 });
 
 describe("RuntimeUsageRecorder runtime envelopes", () => {
-  it("records a single-event envelope and keeps the turn duration", () => {
+  it("records a single-event envelope and keeps the turn duration", async () => {
     const h = createHarness([makeThread("t1", "codex")], 1_000);
     h.recorder.observeSupervisorEvent({
       type: "thread-runtime-event",
@@ -389,14 +452,14 @@ describe("RuntimeUsageRecorder runtime envelopes", () => {
       threadId: "t1",
       event: { type: "turn.completed", threadId: "t1", turnId: "turn-1", state: "completed" },
     });
-    h.recorder.flush();
+    await h.recorder.flush();
 
     expect(h.emitted("turn")).toEqual([
       expect.objectContaining({ provider: "codex", value: 3_500 }),
     ]);
   });
 
-  it("records every thread in a multi-thread tick envelope", () => {
+  it("records every thread in a multi-thread tick envelope", async () => {
     const h = createHarness([makeThread("a", "codex"), makeThread("b", "claude")]);
     h.recorder.observeSupervisorEvent({
       type: "thread-runtime-events-multi",
@@ -427,7 +490,7 @@ describe("RuntimeUsageRecorder runtime envelopes", () => {
         },
       ],
     });
-    h.recorder.flush();
+    await h.recorder.flush();
 
     expect(
       h

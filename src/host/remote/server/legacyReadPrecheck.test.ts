@@ -12,7 +12,7 @@ import {
   assertLegacyHistoryWithinReservation,
   assertLegacySnapshotWithinReservation,
   LegacyReadTooLargeError,
-} from "./legacyReadPrecheck";
+} from "./legacyReadPrecheck.testFixtures";
 
 function insertProject(): void {
   getSqlite()

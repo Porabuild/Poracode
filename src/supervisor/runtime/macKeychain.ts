@@ -1,7 +1,11 @@
 import { AsyncLocalStorage } from "node:async_hooks";
 import { createHash } from "node:crypto";
 import { coalesceByKey } from "@/shared/coalesce";
-import { runMacKeychainCommand, resetMacKeychainProcessStateForTests } from "./macKeychainProcess";
+import {
+  runMacKeychainCommand,
+  writeMacKeychainPasswordNative,
+  resetMacKeychainProcessStateForTests,
+} from "./macKeychainProcess";
 
 /**
  * Leave time to answer the authorization dialog. Killing the client after five
@@ -114,15 +118,12 @@ export async function writeMacKeychainPassword(
   if (retry) await retry;
   if (suppressedItems.has(key)) throw new Error("Keychain access is unavailable for this launch.");
   try {
-    await runMacKeychainCommand(
-      ["add-generic-password", "-U", "-a", item.account, "-s", item.service, "-w", content],
-      AUTHORIZATION_TIMEOUT_MS,
-    );
+    await writeMacKeychainPasswordNative(item.service, item.account, content);
   } catch (error) {
     suppressAuthorizationFailure(key, error);
-    // execFile errors embed argv, which contains the password. Never pass that
-    // error (or its cause) to a caller that might log it.
-    // eslint-disable-next-line preserve-caught-error -- The cause contains secret argv.
+    // Keep helper errors and their causes away from callers: input contains
+    // the password, even though it is sent only over helper stdin.
+    // eslint-disable-next-line preserve-caught-error -- The cause may contain helper input.
     throw new Error("Unable to update the Keychain password.");
   }
 }

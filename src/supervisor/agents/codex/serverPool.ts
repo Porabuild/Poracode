@@ -1,8 +1,10 @@
-import { spawn, type ChildProcess } from "node:child_process";
+import type {
+  ProviderTransportProcess,
+  StartedProviderTransport,
+} from "@/shared/native/providerTransportClient";
 import { createHash } from "node:crypto";
 import type { ProjectLocation, ResolvedMcpServer } from "@/shared/contracts";
 import { codexAgentSettingOverrideArgs } from "@/shared/agents/codexAgentSettings";
-import { terminateChildProcessTree } from "@/shared/processTree";
 import { resolveNodeForDistro } from "../../wsl/runtime";
 import type { CreateStructuredSessionInput } from "../base";
 import { buildCodexMcp } from "./mcpConfig";
@@ -12,9 +14,10 @@ import type { CodexLocalProfileRoute } from "@/shared/agents/codex/localProfile"
 import { CodexAppServerConnection } from "./appServerRpc";
 import { buildCodexMcpSkillConflictArgs } from "./mcpSkillConflicts";
 import { CodexStdioTransport } from "./stdioTransport";
+import { startProviderTransport } from "@/shared/native/providerTransportClient";
 
 interface ServerSnapshot {
-  appServer: ChildProcess;
+  appServer: ProviderTransportProcess;
   connection: CodexAppServerConnection;
   transport: CodexStdioTransport;
 }
@@ -37,7 +40,7 @@ export interface AcquiredCodexAppServer {
 
 const THREAD_SCOPED_MCP_SERVER_IDS = new Set(["app-controls", "browser", "chrome", "computer-use"]);
 const pool = new Map<string, PoolEntry>();
-const spawnedAppServers = new Set<ChildProcess>();
+const spawnedAppServers = new Set<ProviderTransportProcess>();
 const spawnedConnections = new Set<CodexAppServerConnection>();
 /**
  * Acquisitions that have not reserved a lease yet because their pool key is
@@ -124,24 +127,21 @@ export async function codexAppServerPoolKey(
     await poolFingerprint(location, mcpServers, nativeMcpNames),
     envFingerprint,
     // Sub-agent defaults are fixed at spawn, so a changed setting needs a fresh server.
-    codexAgentSettingOverrideArgs(agentSettings, isCodexAgentsConfigSupported(location)).join(" "),
+    codexAgentSettingOverrideArgs(agentSettings, await isCodexAgentsConfigSupported(location)).join(
+      " ",
+    ),
     localKey ?? "",
   ].join("|");
 }
 
-function spawnAppServer(
+async function spawnAppServer(
   command: Awaited<ReturnType<typeof buildCodexAppServerCommand>>,
-): ChildProcess {
-  return spawn(command.command, command.args, {
-    cwd: command.cwd ?? process.cwd(),
-    env: {
-      ...process.env,
-      ...command.env,
-      TERM: "xterm-256color",
-    },
-    stdio: ["pipe", "pipe", "pipe"],
-    shell: false,
-    windowsHide: true,
+): Promise<StartedProviderTransport> {
+  return startProviderTransport("codex", {
+    command: command.command,
+    args: command.args,
+    ...(command.cwd !== undefined ? { cwd: command.cwd } : {}),
+    env: { ...command.env, TERM: "xterm-256color" },
   });
 }
 
@@ -149,11 +149,11 @@ async function spawnAndWire(
   input: CreateStructuredSessionInput,
   wslExecPath: string | undefined,
   wslNodePath: string | undefined,
-  onExit: (appServer: ChildProcess, connection: CodexAppServerConnection) => void,
+  onExit: (appServer: ProviderTransportProcess, connection: CodexAppServerConnection) => void,
   nativeMcpNames: readonly string[],
   local?: CodexLocalProfileRoute,
 ): Promise<ServerSnapshot> {
-  const appServer = spawnAppServer(
+  const started = await spawnAppServer(
     await buildCodexAppServerCommand(input.projectLocation, {
       ...(wslExecPath !== undefined ? { wslExecPath } : {}),
       ...(wslNodePath !== undefined ? { wslNodePath } : {}),
@@ -165,24 +165,29 @@ async function spawnAndWire(
       nativeMcpNames,
     }),
   );
+  const appServer = started.child;
   spawnedAppServers.add(appServer);
   const transport = new CodexStdioTransport(appServer);
   const connection = new CodexAppServerConnection(transport);
   spawnedConnections.add(connection);
   appServer.prependOnceListener("exit", () => onExit(appServer, connection));
 
-  const spawnError = await new Promise<Error | undefined>((resolve) => {
-    appServer.once("error", (error) => resolve(error));
-    setImmediate(() => resolve(undefined));
-  });
-  if (spawnError) {
+  try {
+    await started.ready;
+  } catch (error) {
     spawnedAppServers.delete(appServer);
     spawnedConnections.delete(connection);
-    throw new Error(`Codex app-server failed to spawn: ${spawnError.message}`);
+    connection.dispose(new Error("Codex app-server failed during startup."));
+    if (!appServer.killed) appServer.kill();
+    const detail = error instanceof Error ? error.message : String(error);
+    throw new Error(`Codex app-server failed to spawn: ${detail}${transport.formatOutput()}`, {
+      cause: error,
+    });
   }
   if (appServer.exitCode !== null) {
     spawnedAppServers.delete(appServer);
     spawnedConnections.delete(connection);
+    connection.dispose(new Error("Codex app-server exited during startup."));
     throw new Error(`Codex app-server exited early.${transport.formatOutput()}`);
   }
 
@@ -194,9 +199,7 @@ function teardownEntry(key: string, entry: PoolEntry, snapshot: ServerSnapshot):
   spawnedConnections.delete(snapshot.connection);
   spawnedAppServers.delete(snapshot.appServer);
   snapshot.connection.dispose(new Error("Last Codex app-server pool lease released."));
-  if (!snapshot.appServer.killed) {
-    terminateChildProcessTree(snapshot.appServer);
-  }
+  if (!snapshot.appServer.killed) snapshot.appServer.kill();
 }
 
 /** Run deferred teardowns once no acquisition is still computing its pool key. */
@@ -294,9 +297,7 @@ export function shutdownSpawnedCodexAppServers(): void {
   }
   spawnedConnections.clear();
   for (const appServer of spawnedAppServers) {
-    if (!appServer.killed) {
-      terminateChildProcessTree(appServer);
-    }
+    if (!appServer.killed) appServer.kill();
   }
   spawnedAppServers.clear();
 }

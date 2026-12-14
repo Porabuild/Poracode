@@ -1,7 +1,7 @@
 {
   "version": 1,
   "agentKind": "commandcode",
-  "pluginVersion": "1.0.1",
+  "pluginVersion": "1.0.2",
   "eventSource": "hook_event_name",
   "sessionId": ["session_id"],
   "extra": [

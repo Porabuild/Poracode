@@ -1,17 +1,13 @@
-import { execFile } from "node:child_process";
 import { readFile } from "node:fs/promises";
 import { connect } from "node:net";
 import { basename } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
-import { promisify } from "node:util";
 import { z } from "zod";
 import type { CloseLocalPortPayload, LocalPortInfo } from "@/shared/ipc";
+import { runNativeCommand } from "@/shared/native/runNativeCommand";
 import { windowsSystemTool } from "@/shared/windowsSystemTool";
 
-const runFile = promisify(execFile);
 const commandOptions = {
-  encoding: "utf8",
-  windowsHide: true,
   timeout: 15_000,
   maxBuffer: 4 * 1024 * 1024,
 } as const;
@@ -168,7 +164,7 @@ function acceptsConnection(port: LocalPortInfo): Promise<boolean> {
 export async function listLocalPorts(): Promise<{ ports: LocalPortInfo[] }> {
   let ports: LocalPortInfo[];
   if (process.platform === "win32") {
-    const { stdout } = await runFile(
+    const { stdout } = await runNativeCommand(
       windowsSystemTool("powershell"),
       ["-NoProfile", "-NonInteractive", "-Command", windowsScan],
       commandOptions,
@@ -193,7 +189,7 @@ export async function listLocalPorts(): Promise<{ ports: LocalPortInfo[] }> {
     const options = { ...commandOptions, env: { ...process.env, LC_ALL: "C" } };
     const [listeners, processes] = await Promise.all([
       process.platform === "darwin"
-        ? runFile("lsof", ["-nP", "-iTCP", "-sTCP:LISTEN", "-Fpn"], options).catch(
+        ? runNativeCommand("lsof", ["-nP", "-iTCP", "-sTCP:LISTEN", "-Fpn"], options).catch(
             (error: unknown) => {
               // lsof's empty match is exit 1; other failures must remain visible.
               if (
@@ -210,8 +206,8 @@ export async function listLocalPorts(): Promise<{ ports: LocalPortInfo[] }> {
               throw error;
             },
           )
-        : runFile("ss", ["-H", "-ltnp"], options),
-      runFile("ps", ["-axo", "pid=,lstart=,comm="], options),
+        : runNativeCommand("ss", ["-H", "-ltnp"], options),
+      runNativeCommand("ps", ["-axo", "pid=,lstart=,comm="], options),
     ]);
     const owners = parseProcessOwners(processes.stdout);
     const sockets =

@@ -1,10 +1,11 @@
 import { once } from "node:events";
-import { Agent, createServer, request, type IncomingMessage, type Server } from "node:http";
-import type { AddressInfo } from "node:net";
+import { createServer, request, type IncomingMessage, type Server } from "node:http";
+import type { AddressInfo, Socket } from "node:net";
 import type { Duplex } from "node:stream";
 import { setImmediate as nextTurn } from "node:timers/promises";
 import { expect, it, vi } from "vitest";
 import { WebSocket, WebSocketServer } from "ws";
+import { NativeLoopbackPool } from "./nativeLoopbackPool";
 import { proxyForwardedHttpRequest, proxyForwardedWebSocketUpgrade } from "./portForwardProxy";
 
 async function listen(server: Server): Promise<number> {
@@ -18,9 +19,11 @@ function close(server: Server): Promise<void> {
 
 it("keeps a forwarded HTTP operation owned until both stream legs close", async () => {
   const cancellation = new AbortController();
-  const agent = new Agent({ keepAlive: false });
+  const pool = new NativeLoopbackPool({ keepAlive: false });
   const admitted = Promise.withResolvers<void>();
+  let upstreamSocket: Socket | undefined;
   const upstream = createServer((_req, res) => {
+    upstreamSocket = res.socket ?? undefined;
     res.writeHead(200);
     res.write("held response");
     admitted.resolve();
@@ -38,7 +41,7 @@ it("keeps a forwarded HTTP operation owned until both stream legs close", async 
         forwardId: "synthetic-forward",
         targetPort: upstreamPort,
         signal: cancellation.signal,
-        agent,
+        pool,
       }),
     ).then(() => {
       completed = true;
@@ -54,7 +57,6 @@ it("keeps a forwarded HTTP operation owned until both stream legs close", async 
     client.end();
     await admitted.promise;
     await nextTurn();
-    const upstreamSocket = Object.values(agent.sockets).flat()[0];
     expect(upstreamSocket).toBeDefined();
     expect(completed).toBe(false);
     cancellation.abort();
@@ -65,7 +67,7 @@ it("keeps a forwarded HTTP operation owned until both stream legs close", async 
   } finally {
     cancellation.abort();
     client.destroy();
-    agent.destroy();
+    pool.destroy();
     await operation;
     await Promise.all([close(proxy), close(upstream)]);
   }
@@ -78,7 +80,7 @@ function closed(socket: WebSocket): Promise<void> {
 }
 
 /** A proxy whose upgrade handler records each operation and its 101 signals. */
-async function startSignalingProxy(targetPort: number, signal: AbortSignal, agent: Agent) {
+async function startSignalingProxy(targetPort: number, signal: AbortSignal, pool: NativeLoopbackPool) {
   const operations: Promise<void>[] = [];
   let upgraded = 0;
   const proxy = createServer();
@@ -88,7 +90,7 @@ async function startSignalingProxy(targetPort: number, signal: AbortSignal, agen
         req,
         socket,
         head,
-        { forwardId: "synthetic-forward", targetPort, signal, agent },
+        { forwardId: "synthetic-forward", targetPort, signal, pool },
         () => {
           upgraded += 1;
         },
@@ -101,11 +103,11 @@ async function startSignalingProxy(targetPort: number, signal: AbortSignal, agen
 
 it("signals the relayed 101 once while the WebSocket operation stays owned until close", async () => {
   const cancellation = new AbortController();
-  const agent = new Agent();
+  const pool = new NativeLoopbackPool();
   const upstream = createServer();
   const upstreamWss = new WebSocketServer({ server: upstream });
   upstreamWss.on("connection", (peer) => peer.on("message", (data) => peer.send(data.toString())));
-  const proxy = await startSignalingProxy(await listen(upstream), cancellation.signal, agent);
+  const proxy = await startSignalingProxy(await listen(upstream), cancellation.signal, pool);
   let completed = false;
   const client = new WebSocket(`ws://127.0.0.1:${proxy.port}`);
   client.on("error", () => {});
@@ -126,7 +128,7 @@ it("signals the relayed 101 once while the WebSocket operation stays owned until
   } finally {
     cancellation.abort();
     client.terminate();
-    agent.destroy();
+    pool.destroy();
     await Promise.allSettled(proxy.operations);
     for (const peer of upstreamWss.clients) peer.terminate();
     await new Promise<void>((resolve) => upstreamWss.close(() => resolve()));
@@ -136,7 +138,7 @@ it("signals the relayed 101 once while the WebSocket operation stays owned until
 
 it("never signals a rejected, unreachable, or abandoned WebSocket handshake", async () => {
   const cancellation = new AbortController();
-  const agent = new Agent();
+  const pool = new NativeLoopbackPool();
   const handshakes: Duplex[] = [];
   const upstream = createServer();
   upstream.on("upgrade", (req, socket) => {
@@ -150,11 +152,11 @@ it("never signals a rejected, unreachable, or abandoned WebSocket handshake", as
   const closedTarget = createServer();
   const closedPort = await listen(closedTarget);
   await close(closedTarget);
-  const rejecting = await startSignalingProxy(upstreamPort, cancellation.signal, agent);
-  const unreachable = await startSignalingProxy(closedPort, cancellation.signal, agent);
+  const rejecting = await startSignalingProxy(upstreamPort, cancellation.signal, pool);
+  const unreachable = await startSignalingProxy(closedPort, cancellation.signal, pool);
   const stalledAbort = new AbortController();
-  const stalling = await startSignalingProxy(upstreamPort, stalledAbort.signal, agent);
-  const givenUp = await startSignalingProxy(upstreamPort, cancellation.signal, agent);
+  const stalling = await startSignalingProxy(upstreamPort, stalledAbort.signal, pool);
+  const givenUp = await startSignalingProxy(upstreamPort, cancellation.signal, pool);
   try {
     const refused = new WebSocket(`ws://127.0.0.1:${rejecting.port}`);
     refused.on("error", () => {});
@@ -197,7 +199,7 @@ it("never signals a rejected, unreachable, or abandoned WebSocket handshake", as
   } finally {
     cancellation.abort();
     stalledAbort.abort();
-    agent.destroy();
+    pool.destroy();
     for (const socket of handshakes) socket.destroy();
     for (const proxy of [rejecting, unreachable, stalling, givenUp]) {
       await Promise.allSettled(proxy.operations);
@@ -214,7 +216,7 @@ it("never signals a rejected, unreachable, or abandoned WebSocket handshake", as
 
 it("joins a forwarded WebSocket operation through revocation and socket close", async () => {
   const cancellation = new AbortController();
-  const agent = new Agent();
+  const pool = new NativeLoopbackPool();
   const upstream = createServer();
   const upstreamWss = new WebSocketServer({ server: upstream });
   const upstreamPort = await listen(upstream);
@@ -230,7 +232,7 @@ it("joins a forwarded WebSocket operation through revocation and socket close", 
         forwardId: "synthetic-forward",
         targetPort: upstreamPort,
         signal: cancellation.signal,
-        agent,
+        pool,
       }),
     ).then(() => {
       completed = true;
@@ -252,7 +254,7 @@ it("joins a forwarded WebSocket operation through revocation and socket close", 
   } finally {
     cancellation.abort();
     client.terminate();
-    agent.destroy();
+    pool.destroy();
     for (const peer of upstreamWss.clients) peer.terminate();
     await operation;
     await new Promise<void>((resolve) => upstreamWss.close(() => resolve()));

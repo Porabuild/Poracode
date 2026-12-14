@@ -1,4 +1,3 @@
-import type { ChildProcess } from "node:child_process";
 import { createHash, timingSafeEqual } from "node:crypto";
 import { EventEmitter } from "node:events";
 import type { Duplex } from "node:stream";
@@ -7,7 +6,10 @@ import type { Duplex } from "node:stream";
  * Versioned, length-prefixed JSON framing for the host <-> supervisor IPC
  * channel. The wire format mirrors the Rust `poracode-framing` crate exactly:
  *
- * `[u32 BE payload_len][u8 frame_kind=0x01][UTF-8 JSON payload]`
+ * Ordinary frames use
+ * `[u32 BE payload_len][u8 frame_kind=0x01][UTF-8 JSON payload]`. The one-way
+ * native request exception uses kind `0x53` only for authenticated supervisor
+ * sends; Node inbound decoding continues to reject every non-JSON kind.
  *
  * `payload_len` counts only the JSON payload, not the frame-kind byte, so one
  * frame occupies `5 + payload_len` bytes. The payload ceiling matches the
@@ -18,6 +20,7 @@ export const FRAMED_IPC_PROTOCOL_VERSION = 1;
 export const FRAMED_IPC_MAX_FRAME_BYTES = 16 * 1024 * 1024;
 export const FRAMED_IPC_FRAME_HEADER_BYTES = 5;
 export const FRAMED_IPC_FRAME_KIND_JSON = 0x01;
+export const FRAMED_IPC_FRAME_KIND_NATIVE_REQUEST = 0x53;
 
 const MAX_U32 = 0xffff_ffff;
 
@@ -38,9 +41,7 @@ export interface FramedIpcHello {
 export type FramedIpcSendCallback = (error: Error | null) => void;
 
 /**
- * The transport seam consumed by `SupervisorIpcSender`-driven callers. One
- * implementation wraps Node fork IPC; another carries the same frames over a
- * Unix socket / named pipe for the Rust hostd supervisor.
+ * Versioned channel shared by backend and supervisor processes.
  */
 export interface FramedIpcChannel<Outbound = unknown, Inbound = unknown> {
   readonly isConnected: boolean;
@@ -102,19 +103,51 @@ function peerRoleOf(role: FramedIpcRole): FramedIpcRole {
   return role === "host" ? "supervisor" : "host";
 }
 
-function encodeJsonFrame(message: unknown, maxFrameBytes: number): Buffer {
+function encodeJsonFrame(
+  message: unknown,
+  maxFrameBytes: number,
+  kind = FRAMED_IPC_FRAME_KIND_JSON,
+): Buffer {
   const json = JSON.stringify(message);
   if (json === undefined) throw new Error("Framed IPC message is not JSON-serializable.");
-  const payload = Buffer.from(json, "utf8");
-  if (payload.byteLength > maxFrameBytes)
+  const size = Buffer.byteLength(json, "utf8");
+  if (size > maxFrameBytes)
     throw new Error(
-      `Framed IPC frame payload of ${payload.byteLength} bytes exceeds the ${maxFrameBytes}-byte limit.`,
+      `Framed IPC frame payload of ${size} bytes exceeds the ${maxFrameBytes}-byte limit.`,
     );
-  const frame = Buffer.allocUnsafe(FRAMED_IPC_FRAME_HEADER_BYTES + payload.byteLength);
-  frame.writeUInt32BE(payload.byteLength, 0);
-  frame[FRAMED_IPC_FRAME_HEADER_BYTES - 1] = FRAMED_IPC_FRAME_KIND_JSON;
-  payload.copy(frame, FRAMED_IPC_FRAME_HEADER_BYTES);
+  const frame = Buffer.allocUnsafe(FRAMED_IPC_FRAME_HEADER_BYTES + size);
+  frame.writeUInt32BE(size, 0);
+  frame[FRAMED_IPC_FRAME_HEADER_BYTES - 1] = kind;
+  frame.write(json, FRAMED_IPC_FRAME_HEADER_BYTES, size, "utf8");
   return frame;
+}
+
+/** Opaque, pre-encoded ordinary JSON frame ready for `FramedIpcTransport.send`. */
+export interface PreparedJsonFrame {
+  /** Total wire bytes, including the framed IPC header. */
+  readonly byteLength: number;
+}
+
+const preparedJsonFrames = new WeakMap<
+  object,
+  { readonly frame: Buffer; readonly payloadBytes: number }
+>();
+
+/** Encode an ordinary JSON frame once while allowing callers to reserve its exact IPC bytes. */
+export function prepareJsonFrame(
+  message: unknown,
+  maxFrameBytes = FRAMED_IPC_MAX_FRAME_BYTES,
+): PreparedJsonFrame {
+  if (!Number.isInteger(maxFrameBytes) || maxFrameBytes < 1 || maxFrameBytes > MAX_U32) {
+    throw new Error(`Invalid framed IPC frame limit: ${maxFrameBytes}`);
+  }
+  const frame = encodeJsonFrame(message, maxFrameBytes);
+  const prepared = Object.freeze({ byteLength: frame.byteLength });
+  preparedJsonFrames.set(prepared, {
+    frame,
+    payloadBytes: frame.readUInt32BE(0),
+  });
+  return prepared;
 }
 
 /**
@@ -138,7 +171,11 @@ export class FramedIpcTransport extends EventEmitter implements FramedIpcChannel
   private readonly readyDeferred = Promise.withResolvers<FramedIpcHello>();
   private readonly messageListeners = new Set<(message: unknown) => void>();
   private readonly closeListeners = new Set<(error?: Error) => void>();
-  private buffer: Buffer<ArrayBufferLike> = Buffer.alloc(0);
+  private readonly header = Buffer.allocUnsafe(FRAMED_IPC_FRAME_HEADER_BYTES);
+  private headerBytes = 0;
+  private body: Buffer | undefined;
+  private bodyBytes = 0;
+  private readonly decoder = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true });
   private handshakeComplete = false;
   private closed = false;
   private closeEmitted = false;
@@ -193,6 +230,28 @@ export class FramedIpcTransport extends EventEmitter implements FramedIpcChannel
   }
 
   send(message: unknown, callback?: FramedIpcSendCallback): boolean {
+    return this.sendFrame(message, FRAMED_IPC_FRAME_KIND_JSON, callback);
+  }
+
+  /**
+   * Send a JSON request to the authenticated native relay. This frame kind is
+   * deliberately unavailable to host-role channels and unauthenticated
+   * supervisor channels; Node-side inbound decoders continue to accept only
+   * ordinary JSON frames.
+   */
+  sendNativeRequest(message: unknown, callback?: FramedIpcSendCallback): boolean {
+    if (this.role !== "supervisor" || this.token === undefined || !this.handshakeComplete) {
+      if (callback) {
+        queueMicrotask(() =>
+          callback(new Error("Native IPC requests require an authenticated supervisor channel.")),
+        );
+      }
+      return false;
+    }
+    return this.sendFrame(message, FRAMED_IPC_FRAME_KIND_NATIVE_REQUEST, callback);
+  }
+
+  private sendFrame(message: unknown, kind: number, callback?: FramedIpcSendCallback): boolean {
     if (this.closed || !this.isConnected) {
       const error = this.closeError ?? new Error("Framed IPC transport is closed.");
       if (callback) queueMicrotask(() => callback(error));
@@ -201,7 +260,23 @@ export class FramedIpcTransport extends EventEmitter implements FramedIpcChannel
 
     let frame: Buffer;
     try {
-      frame = encodeJsonFrame(message, this.maxFrameBytes);
+      const prepared =
+        message !== null && typeof message === "object"
+          ? preparedJsonFrames.get(message)
+          : undefined;
+      if (prepared) {
+        if (kind !== FRAMED_IPC_FRAME_KIND_JSON) {
+          throw new Error("Prepared frames can only be sent as ordinary JSON.");
+        }
+        if (prepared.payloadBytes > this.maxFrameBytes) {
+          throw new Error(
+            `Framed IPC frame payload of ${prepared.payloadBytes} bytes exceeds the ${this.maxFrameBytes}-byte limit.`,
+          );
+        }
+        frame = prepared.frame;
+      } else {
+        frame = encodeJsonFrame(message, this.maxFrameBytes, kind);
+      }
     } catch (error) {
       const failure = asError(error);
       if (callback) queueMicrotask(() => callback(failure));
@@ -243,7 +318,7 @@ export class FramedIpcTransport extends EventEmitter implements FramedIpcChannel
     if (this.closed) return;
     this.closed = true;
     this.detachSocket();
-    this.buffer = Buffer.alloc(0);
+    this.body = undefined;
     this.socket.destroy();
     this.readyDeferred.reject(new Error("Framed IPC transport closed before its handshake."));
     this.emitClose(undefined);
@@ -254,7 +329,7 @@ export class FramedIpcTransport extends EventEmitter implements FramedIpcChannel
     this.closed = true;
     this.closeError = error;
     this.detachSocket();
-    this.buffer = Buffer.alloc(0);
+    this.body = undefined;
     this.socket.destroy();
     this.readyDeferred.reject(error);
     this.emitClose(error);
@@ -278,8 +353,55 @@ export class FramedIpcTransport extends EventEmitter implements FramedIpcChannel
   private readonly handleData = (chunk: Buffer | string): void => {
     if (this.closed) return;
     const bytes = typeof chunk === "string" ? Buffer.from(chunk, "utf8") : chunk;
-    this.buffer = this.buffer.length === 0 ? bytes : Buffer.concat([this.buffer, bytes]);
-    this.decodeFrames();
+    let offset = 0;
+    while (!this.closed && offset < bytes.length) {
+      if (!this.body) {
+        const count = bytes.copy(
+          this.header,
+          this.headerBytes,
+          offset,
+          offset + FRAMED_IPC_FRAME_HEADER_BYTES - this.headerBytes,
+        );
+        this.headerBytes += count;
+        offset += count;
+        if (this.headerBytes < FRAMED_IPC_FRAME_HEADER_BYTES) return;
+        this.headerBytes = 0;
+        const length = this.header.readUInt32BE(0);
+        if (length > this.maxFrameBytes) {
+          this.fail(
+            new Error(
+              "Framed IPC frame payload of " +
+                length +
+                " bytes exceeds the " +
+                this.maxFrameBytes +
+                "-byte limit.",
+            ),
+          );
+          return;
+        }
+        const kind = this.header[FRAMED_IPC_FRAME_HEADER_BYTES - 1];
+        if (kind !== FRAMED_IPC_FRAME_KIND_JSON) {
+          this.fail(new Error("Framed IPC frame kind " + kind + " is not supported."));
+          return;
+        }
+        // Decode a complete frame in place. Allocate once for a split frame,
+        // without recopying its entire prefix for every incoming pipe chunk.
+        if (bytes.length - offset >= length) {
+          this.decodeMessage(bytes.subarray(offset, offset + length));
+          offset += length;
+          continue;
+        }
+        this.body = Buffer.allocUnsafe(length);
+        this.bodyBytes = 0;
+      }
+      const count = bytes.copy(this.body, this.bodyBytes, offset);
+      this.bodyBytes += count;
+      offset += count;
+      if (this.bodyBytes !== this.body.length) return;
+      const body = this.body;
+      this.body = undefined;
+      this.decodeMessage(body);
+    }
   };
 
   private readonly handleDrain = (): void => {
@@ -293,48 +415,26 @@ export class FramedIpcTransport extends EventEmitter implements FramedIpcChannel
 
   private readonly handleSocketClose = (): void => {
     if (this.closed) return;
+    if (this.headerBytes || this.body) {
+      this.fail(new Error("Truncated framed IPC message."));
+      return;
+    }
     this.closed = true;
     this.detachSocket();
-    this.buffer = Buffer.alloc(0);
+    this.body = undefined;
     this.readyDeferred.reject(new Error("Framed IPC transport closed before its handshake."));
     this.emitClose(undefined);
   };
 
-  private decodeFrames(): void {
-    while (!this.closed && this.buffer.length >= FRAMED_IPC_FRAME_HEADER_BYTES) {
-      const payloadLength = this.buffer.readUInt32BE(0);
-      if (payloadLength > this.maxFrameBytes) {
-        this.fail(
-          new Error(
-            `Framed IPC frame payload of ${payloadLength} bytes exceeds the ${this.maxFrameBytes}-byte limit.`,
-          ),
-        );
-        return;
-      }
-      const frameLength = FRAMED_IPC_FRAME_HEADER_BYTES + payloadLength;
-      if (this.buffer.length < frameLength) return;
-
-      const frameKind = this.buffer[FRAMED_IPC_FRAME_HEADER_BYTES - 1];
-      const payload = this.buffer.subarray(
-        FRAMED_IPC_FRAME_HEADER_BYTES,
-        FRAMED_IPC_FRAME_HEADER_BYTES + payloadLength,
-      );
-      this.buffer = this.buffer.subarray(frameLength);
-
-      if (frameKind !== FRAMED_IPC_FRAME_KIND_JSON) {
-        this.fail(new Error(`Framed IPC frame kind ${frameKind} is not supported.`));
-        return;
-      }
-
-      let message: unknown;
-      try {
-        message = JSON.parse(payload.toString("utf8"));
-      } catch {
-        this.fail(new Error("Framed IPC message is not valid UTF-8 JSON."));
-        return;
-      }
-      this.acceptMessage(message);
+  private decodeMessage(payload: Buffer): void {
+    let message: unknown;
+    try {
+      message = JSON.parse(this.decoder.decode(payload));
+    } catch {
+      this.fail(new Error("Framed IPC message is not valid UTF-8 JSON."));
+      return;
     }
+    this.acceptMessage(message);
   }
 
   private acceptMessage(message: unknown): void {
@@ -381,251 +481,4 @@ export class FramedIpcTransport extends EventEmitter implements FramedIpcChannel
     }
     for (const listener of this.messageListeners) listener(message);
   }
-}
-
-type NodeIpcSerializable = string | object | number | boolean | bigint;
-
-/**
- * Adapter over Node's fork IPC (`ChildProcess.send` / `"message"` events) so
- * the supervisor client can switch between fork IPC and a framed socket
- * without changing its call sites. `close()` only detaches this adapter; the
- * supervisor process lifecycle stays with the caller.
- */
-export class NodeIpcTransport extends EventEmitter implements FramedIpcChannel<unknown, unknown> {
-  private readonly child: ChildProcess;
-  private readonly messageListeners = new Set<(message: unknown) => void>();
-  private readonly closeListeners = new Set<(error?: Error) => void>();
-  private closed = false;
-  private watching = false;
-
-  constructor(child: ChildProcess) {
-    super();
-    this.child = child;
-  }
-
-  get isConnected(): boolean {
-    return !this.closed && this.child.connected;
-  }
-
-  send(message: unknown, callback?: FramedIpcSendCallback): boolean {
-    if (this.closed || !this.child.connected) {
-      const error = new Error("Node IPC transport is not connected.");
-      if (callback) queueMicrotask(() => callback(error));
-      return false;
-    }
-
-    let accepted = false;
-    let completed = false;
-    const finish = (error: Error | null): void => {
-      if (completed) return;
-      completed = true;
-      queueMicrotask(() => {
-        callback?.(error);
-        if (!accepted && error === null) this.emit("drain");
-      });
-    };
-
-    try {
-      accepted = this.child.send(message as NodeIpcSerializable, (error) => {
-        finish(error ?? null);
-      });
-    } catch (error) {
-      finish(asError(error));
-      return false;
-    }
-    return accepted;
-  }
-
-  onMessage(listener: (message: unknown) => void): () => void {
-    if (this.closed) return () => undefined;
-    this.messageListeners.add(listener);
-    this.watch();
-    return () => {
-      this.messageListeners.delete(listener);
-    };
-  }
-
-  onClose(listener: (error?: Error) => void): () => void {
-    if (this.closed) {
-      queueMicrotask(() => listener());
-      return () => undefined;
-    }
-    this.closeListeners.add(listener);
-    this.watch();
-    return () => {
-      this.closeListeners.delete(listener);
-    };
-  }
-
-  close(): void {
-    if (this.closed) return;
-    this.closed = true;
-    this.detach();
-  }
-
-  private watch(): void {
-    if (this.watching) return;
-    this.watching = true;
-    this.child.on("message", this.handleChildMessage);
-    this.child.on("disconnect", this.handleChildClose);
-    this.child.on("close", this.handleChildClose);
-  }
-
-  private detach(): void {
-    if (!this.watching) return;
-    this.watching = false;
-    this.child.off("message", this.handleChildMessage);
-    this.child.off("disconnect", this.handleChildClose);
-    this.child.off("close", this.handleChildClose);
-  }
-
-  private readonly handleChildMessage = (message: unknown): void => {
-    if (this.closed) return;
-    for (const listener of this.messageListeners) listener(message);
-  };
-
-  private readonly handleChildClose = (): void => {
-    if (this.closed) return;
-    this.closed = true;
-    this.detach();
-    for (const listener of this.closeListeners) listener();
-    this.closeListeners.clear();
-  };
-}
-
-/** Wrap a forked supervisor child's Node IPC channel in the transport interface. */
-export function createNodeIpcTransport(child: ChildProcess): FramedIpcChannel<unknown, unknown> {
-  return new NodeIpcTransport(child);
-}
-
-/**
- * The subset of the global `process` used by the fork-IPC adapter. Injectable
- * so tests can drive the adapter without a real parent channel.
- */
-export interface ProcessIpcSource {
-  readonly connected: boolean;
-  send?(message: NodeIpcSerializable, callback?: FramedIpcSendCallback): boolean;
-  on(event: string, listener: (...args: never[]) => void): unknown;
-  off(event: string, listener: (...args: never[]) => void): unknown;
-}
-
-/**
- * Adapter over the child side of Node's fork IPC (`process.send` /
- * `"message"` / `"disconnect"`). It lets the backend host use the same
- * `FramedIpcChannel` contract whether it was forked by Node or attached to a
- * framed socket. `close()` only detaches this adapter; the process lifecycle
- * stays with the caller.
- */
-export class ProcessIpcTransport
-  extends EventEmitter
-  implements FramedIpcChannel<unknown, unknown>
-{
-  private readonly source: ProcessIpcSource;
-  private readonly messageListeners = new Set<(message: unknown) => void>();
-  private readonly closeListeners = new Set<(error?: Error) => void>();
-  private closed = false;
-  private watching = false;
-
-  constructor(source: ProcessIpcSource) {
-    super();
-    this.source = source;
-  }
-
-  get isConnected(): boolean {
-    return !this.closed && this.source.connected;
-  }
-
-  send(message: unknown, callback?: FramedIpcSendCallback): boolean {
-    if (this.closed || !this.source.connected || !this.source.send) {
-      const error = new Error("Process IPC transport is not connected.");
-      if (callback) queueMicrotask(() => callback(error));
-      return false;
-    }
-
-    let accepted = false;
-    let completed = false;
-    const finish = (error: Error | null): void => {
-      if (completed) return;
-      completed = true;
-      queueMicrotask(() => {
-        callback?.(error);
-        if (!accepted && error === null) this.emit("drain");
-      });
-    };
-
-    try {
-      accepted = this.source.send(message as NodeIpcSerializable, (error) => {
-        finish(error ?? null);
-      });
-    } catch (error) {
-      finish(asError(error));
-      return false;
-    }
-    return accepted;
-  }
-
-  onMessage(listener: (message: unknown) => void): () => void {
-    if (this.closed) return () => undefined;
-    this.messageListeners.add(listener);
-    this.watch();
-    return () => {
-      this.messageListeners.delete(listener);
-    };
-  }
-
-  onClose(listener: (error?: Error) => void): () => void {
-    if (this.closed) {
-      queueMicrotask(() => listener());
-      return () => undefined;
-    }
-    this.closeListeners.add(listener);
-    this.watch();
-    return () => {
-      this.closeListeners.delete(listener);
-    };
-  }
-
-  close(): void {
-    if (this.closed) return;
-    this.closed = true;
-    this.detach();
-  }
-
-  private watch(): void {
-    if (this.watching) return;
-    this.watching = true;
-    this.source.on("message", this.handleSourceMessage);
-    this.source.on("disconnect", this.handleSourceClose);
-  }
-
-  private detach(): void {
-    if (!this.watching) return;
-    this.watching = false;
-    this.source.off("message", this.handleSourceMessage);
-    this.source.off("disconnect", this.handleSourceClose);
-  }
-
-  private readonly handleSourceMessage = (message: unknown): void => {
-    if (this.closed) return;
-    for (const listener of this.messageListeners) listener(message);
-  };
-
-  private readonly handleSourceClose = (): void => {
-    if (this.closed) return;
-    this.closed = true;
-    this.detach();
-    for (const listener of this.closeListeners) listener();
-    this.closeListeners.clear();
-  };
-}
-
-/**
- * Wrap this process's parent IPC channel (`process.send` / `"message"` /
- * `"disconnect"`) in the transport interface. Child processes such as the
- * backend host share the exact same channel contract as a framed socket.
- */
-export function createProcessIpcTransport(
-  source: ProcessIpcSource = process,
-): FramedIpcChannel<unknown, unknown> {
-  return new ProcessIpcTransport(source);
 }

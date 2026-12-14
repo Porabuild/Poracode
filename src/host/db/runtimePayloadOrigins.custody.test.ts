@@ -1,16 +1,14 @@
+import { attachRuntimeFixture } from "./runtimeMutations.testFixtures";
 import { constants, copyFileSync, mkdtempSync, mkdirSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import type Database from "better-sqlite3";
 import { afterEach, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { closeDatabase, getSqlite, initDatabase } from "./connection";
 import { sqliteAvailable, nativeBindingEnv } from "./runtimeItems.testFixtures";
-import {
-  dbClearThreadRuntimeItems,
-  dbReadThreadRuntimeItems,
-  dbReplaceThreadRuntimeSnapshot,
-  dbTruncateThreadRuntimeAfter,
-} from "./runtimeItems";
-import { applyThreadRuntimeEventsNow } from "./runtimeItemsWriter";
+import { dbTruncateThreadRuntimeAfter } from "@/host/db/runtimeTruncation.testFixtures";
+import {dbClearThreadRuntimeItems,dbReplaceThreadRuntimeSnapshot} from "./runtimeItems";
+import {dbReadThreadRuntimeItems} from "./runtimeReferenceReads.testFixtures";
+import { applyThreadRuntimeEventsNow } from "./runtimeItemsWriter.testFixtures";
 import { resetRuntimePersistenceForTests } from "./runtimePersistenceRuntime";
 import { readRuntimePayloadOrigin } from "./runtimePayloadOrigins";
 import {
@@ -64,6 +62,7 @@ describe.skipIf(!sqliteAvailable)("runtime payload origin SQL custody", () => {
     const path = join(directory, "state.sqlite");
     copyFileSync(templateDatabase, path, constants.COPYFILE_EXCL);
     sqlite = initDatabase(path);
+    attachRuntimeFixture(sqlite);
     installFixtureOrigin(sqlite);
     installFixtureOrigin(sqlite, "tail-item", ORIGIN_B);
   });
@@ -254,6 +253,7 @@ describe.skipIf(!sqliteAvailable)("runtime payload origin SQL custody", () => {
       const path = join(directory, "state.sqlite");
       createSchema53PayloadOriginDatabase(path).close();
       sqlite = initDatabase(path);
+      attachRuntimeFixture(sqlite);
       installFixtureOrigin(sqlite);
       installFixtureOrigin(sqlite, "tail-item", ORIGIN_B);
     });
@@ -284,6 +284,7 @@ describe.skipIf(!sqliteAvailable)("runtime payload origin SQL custody", () => {
       expect(dbReadThreadRuntimeItems("thread-1")).toEqual(snapshot);
       closeDatabase();
       sqlite = initDatabase(join(directory, "state.sqlite"), { schemaMode: "validate" });
+      attachRuntimeFixture(sqlite);
       expect(origin()).toBeUndefined();
     });
   });

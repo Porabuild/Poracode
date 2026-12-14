@@ -1,20 +1,18 @@
+import "@/host/db/nativeReads.testFixtures";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, expect, vi } from "vitest";
-import {
-  closeDatabase,
-  initDatabase,
-  attachRuntimePersistenceDurableGapFromCurrentConnection,
-} from "@/host/db";
-import { getSqlite } from "@/host/db/connection";
+import { closeDatabase, attachRuntimePersistenceDurableGapFromCurrentConnection } from "@/host/db";
+import { initDatabase, getSqlite } from "@/host/db/connection";
 import {
   createClosedDatabaseTemplate,
   type ClosedDatabaseTemplate,
 } from "@/host/db/migratedDatabase.testFixtures";
-import { dbUpsertProject, dbUpsertThread } from "@/host/db/projectsThreads";
+import { dbUpsertThread } from "@/host/db/threadWrites.testFixtures";
+import { dbUpsertProject } from "@/host/db/projectWrites.testFixtures";
 import { nativeBindingEnv, testThread } from "@/host/db/runtimeItems.testFixtures";
-import { RemoteAccessServer, type RemoteAccessServerOptions } from "../RemoteAccessServer";
+import { RemoteAccessServer, type RemoteAccessServerOptions } from "../RemoteAccessServer.testFixtures";
 
 let server: RemoteAccessServer | undefined;
 let directory: string | undefined;

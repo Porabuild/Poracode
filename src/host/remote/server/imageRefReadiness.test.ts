@@ -1,3 +1,4 @@
+import "@/host/db/nativeReads.testFixtures";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -8,14 +9,10 @@ import {
   createClosedDatabaseTemplate,
   type ClosedDatabaseTemplate,
 } from "@/host/db/migratedDatabase.testFixtures";
-import { dbUpsertProject, dbUpsertThread } from "@/host/db/projectsThreads";
-import {
-  dbApplyThreadRuntimeEvents,
-  dbGetThreadRuntimeItem,
-  dbGetThreadRuntimeItemCommitted,
-  dbHasPendingThreadRuntimeWrites,
-  dbReplaceThreadRuntimeItems,
-} from "@/host/db/runtimeItems";
+import { dbUpsertThread } from "@/host/db/threadWrites.testFixtures";
+import { dbUpsertProject } from "@/host/db/projectWrites.testFixtures";
+import {dbApplyThreadRuntimeEvents,dbGetThreadRuntimeItem,dbHasPendingThreadRuntimeWrites,dbReplaceThreadRuntimeItems} from "@/host/db/runtimeItems";
+import {dbGetThreadRuntimeItemCommitted} from "@/host/db/runtimeReferenceReads.testFixtures";
 import { nativeBindingEnv, sqliteAvailable, testThread } from "@/host/db/runtimeItems.testFixtures";
 import {
   beginRuntimeFence,
@@ -25,7 +22,7 @@ import {
 import { RemoteDesktopClient } from "@/shared/remote/client";
 import { runtimeRequestItemId } from "@/host/db/runtimeRequestItemId";
 import { remoteImageRefPath } from "@/shared/remote";
-import { RemoteAccessServer } from "../RemoteAccessServer";
+import { RemoteAccessServer } from "../RemoteAccessServer.testFixtures";
 import { baseOptions, exchangeToken } from "../environments/environmentProxyTestFixtures";
 import { resolveImageRefAfterFence } from "./imageRefProjection";
 import { clearImageBytesCache } from "./imageBytesCache";
@@ -82,16 +79,17 @@ describe.skipIf(!sqliteAvailable)("image reference readiness", () => {
   it("serves a committed image while the thread's history fence is held", async () => {
     const history = beginRuntimeFence("thread-1");
     expect((await flushRuntimeFence(history)).kind).toBe("committed");
-    let resolved = false;
-    const request = resolveImageRefAfterFence("thread-1", "image", ["images", 0]).then((result) => {
-      resolved = true;
-      return result;
-    });
+    // The IPC response may span multiple turns, but must not depend on
+    // releasing the unrelated history fence.
+    const request = resolveImageRefAfterFence("thread-1", "image", ["images", 0]);
+    let timeout: ReturnType<typeof setTimeout> | undefined;
     try {
-      await new Promise<void>((resolve) => setImmediate(resolve));
-      expect(resolved).toBe(true);
-      expect((await request)?.data).toEqual(bytes);
+      const deadline = new Promise<never>((_, reject) => {
+        timeout = setTimeout(() => reject(new Error("Image blocked behind history fence.")), 2000);
+      });
+      expect((await Promise.race([request, deadline]))?.data).toEqual(bytes);
     } finally {
+      clearTimeout(timeout);
       releaseRuntimeFence(history);
       await request;
     }

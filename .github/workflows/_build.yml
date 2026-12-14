@@ -217,7 +217,7 @@ jobs:
 
       - name: Prepare helper cache directory
         run: >-
-          node -e "const fs=require('node:fs');fs.mkdirSync('resources/computer-use-helper',{recursive:true});fs.mkdirSync('resources/wsl-helpers/mcp-relay',{recursive:true});fs.mkdirSync('resources/wsl-helpers/git-helper',{recursive:true})"
+          node -e "const fs=require('node:fs');fs.mkdirSync('resources/computer-use-helper',{recursive:true});fs.mkdirSync('resources/wsl-helpers/mcp-relay',{recursive:true});fs.mkdirSync('resources/wsl-helpers/forge-http',{recursive:true});fs.mkdirSync('resources/wsl-helpers/git-helper',{recursive:true})"
         shell: bash
 
       - name: Cache computer-use helper artifact
@@ -252,6 +252,35 @@ jobs:
           node scripts/prepare-mcp-relay.mjs --platform "${{ matrix.platform }}" "${ARCH_ARGS[@]}" --require
         shell: bash
 
+      - name: Build Linux forge HTTP helper for WSL
+        if: matrix.platform == 'linux'
+        run: node scripts/prepare-forge-http.mjs --platform linux --arch "${{ matrix.arch }}" --require
+        shell: bash
+
+      - name: Upload Linux x64 forge HTTP helper for Windows WSL
+        if: matrix.platform == 'linux' && matrix.arch == 'x64'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: forge-http-linux-x64
+          path: resources/wsl-helpers/forge-http/linux-x64/poracode-forge-http
+          if-no-files-found: error
+          overwrite: true
+          retention-days: 1
+
+      - name: Upload Linux arm64 forge HTTP helper for Windows WSL
+        if: matrix.platform == 'linux' && matrix.arch == 'arm64'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: forge-http-linux-arm64
+          path: resources/wsl-helpers/forge-http/linux-arm64/poracode-forge-http
+          if-no-files-found: error
+          overwrite: true
+          retention-days: 1
+
+      - name: Remove WSL-only forge helper from Linux package staging
+        if: matrix.platform == 'linux'
+        run: rm -rf resources/wsl-helpers/forge-http
+
       - name: Upload Linux MCP relay for Windows WSL
         if: matrix.platform == 'linux' && matrix.arch == 'x64'
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -272,6 +301,21 @@ jobs:
           overwrite: true
           retention-days: 1
 
+      - name: Prepare Linux hook for Windows WSL
+        if: matrix.platform == 'linux'
+        run: node scripts/prepare-hook.mjs --platform linux --arch "${{ matrix.arch }}" --require
+        shell: bash
+
+      - name: Upload Linux hook for Windows WSL
+        if: matrix.platform == 'linux'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: hook-linux-${{ matrix.arch }}
+          path: resources/wsl-helpers/hook/linux-${{ matrix.arch }}/poracode-hook
+          if-no-files-found: error
+          overwrite: true
+          retention-days: 1
+
       - name: Stage Linux MCP relay for WSL
         if: matrix.platform == 'win'
         run: |
@@ -279,6 +323,14 @@ jobs:
           node scripts/wait-for-run-artifact.mjs mcp-relay-linux-x64 resources/wsl-helpers/mcp-relay/linux-x64 "build / build (dist-linux)"
           node scripts/wait-for-run-artifact.mjs mcp-relay-linux-arm64 resources/wsl-helpers/mcp-relay/linux-arm64 "build / build (dist-linux-arm64)"
           node scripts/prepare-mcp-relay.mjs --platform win --require
+          rm -rf resources/wsl-helpers/forge-http/linux-x64 resources/wsl-helpers/forge-http/linux-arm64
+          node scripts/wait-for-run-artifact.mjs forge-http-linux-x64 resources/wsl-helpers/forge-http/linux-x64 "build / build (dist-linux)"
+          node scripts/wait-for-run-artifact.mjs forge-http-linux-arm64 resources/wsl-helpers/forge-http/linux-arm64 "build / build (dist-linux-arm64)"
+          node scripts/prepare-forge-http.mjs --platform win --windows-only --require
+          rm -rf resources/wsl-helpers/hook/linux-x64 resources/wsl-helpers/hook/linux-arm64
+          node scripts/wait-for-run-artifact.mjs hook-linux-x64 resources/wsl-helpers/hook/linux-x64 "build / build (dist-linux)"
+          node scripts/wait-for-run-artifact.mjs hook-linux-arm64 resources/wsl-helpers/hook/linux-arm64 "build / build (dist-linux-arm64)"
+          node scripts/prepare-hook.mjs --platform win --require
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
@@ -356,6 +408,13 @@ jobs:
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
+
+      - name: Prepare native WSL services
+        if: matrix.platform == 'win'
+        shell: bash
+        run: |
+          node scripts/prepare-wslfs.mjs --require
+          node scripts/prepare-wslexec.mjs --require
 
       - name: Package Windows/Linux
         if: matrix.platform != 'mac'

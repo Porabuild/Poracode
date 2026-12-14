@@ -1,6 +1,4 @@
-import { mkdtempSync, readdirSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { createHash } from "node:crypto";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   readCachedOrStoredCardVariant,
@@ -10,11 +8,91 @@ import {
   setImageCardVariantStoreDir,
 } from "./imageCardVariant";
 
+const native = vi.hoisted(() => ({
+  entries: [] as { key: string; name: string; bytes: Buffer; modifiedMs: number }[],
+  writes: new Map<string, { key: string; totalBytes: number; chunks: Buffer[] }>(),
+  calls: [] as string[],
+  nextWrite: 0,
+  writeGate: null as Promise<void> | null,
+  fail: false,
+}));
+
+vi.mock("@/host/db/nativeStorage", () => ({
+  bindNativeStorage: () => ({
+    request: async (op: string, params: Record<string, unknown>) => {
+      native.calls.push(op);
+      if (native.fail) throw new Error("native host unavailable");
+      if (op === "host.imageVariant.list")
+        return {
+          entries: [...native.entries]
+            .sort((a, b) => a.modifiedMs - b.modifiedMs)
+            .map(({ name, bytes, modifiedMs }) => ({ name, size: bytes.byteLength, modifiedMs })),
+        };
+      if (op === "host.imageVariant.readChunk") {
+        const key = params.key as string;
+        const entry = native.entries.find((candidate) => candidate.key === key);
+        if (!entry) return null;
+        const offset = params.offset as number;
+        return {
+          totalBytes: entry.bytes.byteLength,
+          dataBase64: entry.bytes.subarray(offset, offset + 2 * 1024 * 1024).toString("base64"),
+        };
+      }
+      if (op === "host.imageVariant.remove") {
+        native.entries = native.entries.filter((entry) => entry.key !== params.key);
+        return { ok: true };
+      }
+      if (op === "host.imageVariant.writeBegin") {
+        const writeId = String(++native.nextWrite);
+        native.writes.set(writeId, {
+          key: params.key as string,
+          totalBytes: params.totalBytes as number,
+          chunks: [],
+        });
+        return { writeId };
+      }
+      if (op === "host.imageVariant.writeChunk") {
+        const pending = native.writes.get(params.writeId as string);
+        if (!pending) throw new Error("unknown write");
+        if (native.writeGate) await native.writeGate;
+        const bytes = Buffer.from(params.dataBase64 as string, "base64");
+        pending.chunks.push(bytes);
+        return { received: pending.chunks.reduce((total, chunk) => total + chunk.length, 0) };
+      }
+      if (op === "host.imageVariant.writeCommit") {
+        const writeId = params.writeId as string;
+        const pending = native.writes.get(writeId);
+        if (!pending) throw new Error("unknown write");
+        const bytes = Buffer.concat(pending.chunks);
+        if (bytes.length !== pending.totalBytes) throw new Error("incomplete write");
+        const name = `${createHash("sha256").update(pending.key, "utf8").digest("hex")}.bin`;
+        native.entries = native.entries.filter((entry) => entry.key !== pending.key);
+        native.entries.push({ key: pending.key, name, bytes, modifiedMs: Date.now() });
+        native.writes.delete(writeId);
+        return { ok: true };
+      }
+      if (op === "host.imageVariant.writeCancel") {
+        native.writes.delete(params.writeId as string);
+        return { cancelled: true };
+      }
+      throw new Error(`unexpected operation: ${op}`);
+    },
+  }),
+}));
+
+const dir = "/managed/cache/image-card-variants-v1";
+
 const big = (fill = 1) => ({ mime: "image/png", data: Buffer.alloc(200 * 1024, fill) });
 
 afterEach(async () => {
   setImageCardVariantGenerator(null);
   await setImageCardVariantStoreDir(null);
+  native.entries = [];
+  native.writes.clear();
+  native.calls = [];
+  native.nextWrite = 0;
+  native.writeGate = null;
+  native.fail = false;
 });
 
 describe("resolveCardVariant", () => {
@@ -59,8 +137,7 @@ describe("resolveCardVariant", () => {
   });
 
   it("joins concurrent resolves that interleave with the disk-store read", async () => {
-    const dir = mkdtempSync(join(tmpdir(), "poracode-card-variants-join-"));
-    try {
+    {
       const held = Promise.withResolvers<{ mime: string; data: Buffer }>();
       const calls = vi.fn<() => typeof held.promise>(() => held.promise);
       setImageCardVariantGenerator(calls);
@@ -77,9 +154,7 @@ describe("resolveCardVariant", () => {
       expect(calls).toHaveBeenCalledTimes(1);
       expect(ra!.mime).toBe("image/webp");
       expect(rb).toBe(ra);
-    } finally {
       await setImageCardVariantStoreDir(null);
-      rmSync(dir, { recursive: true, force: true });
     }
   });
 
@@ -143,9 +218,38 @@ describe("resolveCardVariant", () => {
     expect(await resolveCardVariant(full)).toBe(variant);
   });
 
+  it("cancels an in-progress native write when the store is uninstalled", async () => {
+    const held = Promise.withResolvers<void>();
+    native.writeGate = held.promise;
+    setImageCardVariantGenerator(() => ({ mime: "image/webp", data: Buffer.alloc(1024 * 1024) }));
+    await setImageCardVariantStoreDir(dir);
+    await resolveCardVariant(
+      { mime: "image/png", data: Buffer.alloc(2 * 1024 * 1024, 1) },
+      "blob:cancel-write",
+    );
+    await vi.waitFor(() => expect(native.writes.size).toBe(1));
+
+    const uninstalling = setImageCardVariantStoreDir(null);
+    held.resolve();
+    await uninstalling;
+    expect(native.entries).toHaveLength(0);
+    expect(native.writes.size).toBe(0);
+    expect(native.calls).toContain("host.imageVariant.writeCancel");
+  });
+
+  it("keeps serving generated variants when managed persistence is unavailable", async () => {
+    native.fail = true;
+    const variant = { mime: "image/webp", data: Buffer.alloc(1024) };
+    setImageCardVariantGenerator(() => variant);
+    await setImageCardVariantStoreDir(dir);
+    expect(
+      await resolveCardVariant({ mime: "image/png", data: Buffer.alloc(200 * 1024) }),
+    ).toEqual(variant);
+    expect(native.calls).toContain("host.imageVariant.writeBegin");
+  });
+
   it("persists variants to disk and serves cold restarts without regenerating or reading source bytes", async () => {
-    const dir = mkdtempSync(join(tmpdir(), "poracode-card-variants-"));
-    try {
+    {
       const variant = { mime: "image/webp", data: Buffer.from("webp-card-bytes") };
       const firstGen = vi.fn<() => typeof variant>(() => variant);
       setImageCardVariantGenerator(firstGen);
@@ -154,9 +258,12 @@ describe("resolveCardVariant", () => {
       const full = big(11);
       expect(await resolveCardVariant(full, "blob:hash-11")).toEqual(variant);
       expect(firstGen).toHaveBeenCalledTimes(1);
-      // Tear down store to flush pending writes, then simulate a full process cold start.
+      await vi.waitFor(() =>
+        expect(native.entries.some(({ key }) => key === "blob:hash-11")).toBe(true),
+      );
+      // Simulate a full process cold start after the fire-and-forget cache write settles.
       await setImageCardVariantStoreDir(null);
-      expect(readdirSync(dir).filter((f) => f.endsWith(".bin"))).toHaveLength(1);
+      expect(native.entries).toHaveLength(1);
 
       const coldStartGen = vi.fn<() => typeof variant>(() => variant);
       setImageCardVariantGenerator(coldStartGen);
@@ -171,26 +278,25 @@ describe("resolveCardVariant", () => {
       await setImageCardVariantStoreDir(dir);
       expect(await resolveCardVariant(full, "blob:hash-11")).toEqual(variant);
       expect(coldStartGen).not.toHaveBeenCalled();
-    } finally {
       await setImageCardVariantStoreDir(null);
-      rmSync(dir, { recursive: true, force: true });
     }
   });
 
   it("discards corrupt or unknown-version stored envelopes and regenerates cleanly", async () => {
-    const dir = mkdtempSync(join(tmpdir(), "poracode-card-variants-corrupt-"));
-    try {
+    {
       const variant = { mime: "image/webp", data: Buffer.from("fresh-webp") };
       const gen = vi.fn<() => typeof variant>(() => variant);
       setImageCardVariantGenerator(gen);
       await setImageCardVariantStoreDir(dir);
       const full = big(21);
       await resolveCardVariant(full, "blob:corrupt-target");
+      await vi.waitFor(() =>
+        expect(native.entries.some(({ key }) => key === "blob:corrupt-target")).toBe(true),
+      );
       await setImageCardVariantStoreDir(null);
 
-      const storedFile = readdirSync(dir).find((f) => f.endsWith(".bin"))!;
       // Overwrite with an unknown future magic header ("PCV9").
-      writeFileSync(join(dir, storedFile), Buffer.from("PCV9\x0aimage/webpbad"));
+      native.entries[0]!.bytes = Buffer.from("PCV9\x0aimage/webpbad");
 
       gen.mockClear();
       setImageCardVariantGenerator(gen);
@@ -198,15 +304,12 @@ describe("resolveCardVariant", () => {
       expect(await readCachedOrStoredCardVariant("blob:corrupt-target")).toBeNull();
       expect(await resolveCardVariant(full, "blob:corrupt-target")).toEqual(variant);
       expect(gen).toHaveBeenCalledTimes(1);
-    } finally {
       await setImageCardVariantStoreDir(null);
-      rmSync(dir, { recursive: true, force: true });
     }
   });
 
   it("discards a stored variant that is not smaller than the source and regenerates", async () => {
-    const dir = mkdtempSync(join(tmpdir(), "poracode-card-variants-stale-"));
-    try {
+    {
       const variant = { mime: "image/webp", data: Buffer.alloc(120 * 1024, 6) };
       const gen = vi.fn<() => typeof variant>(() => variant);
       setImageCardVariantGenerator(gen);
@@ -214,8 +317,11 @@ describe("resolveCardVariant", () => {
 
       // Persist a 120 KiB variant generated from a 200 KiB source.
       await resolveCardVariant(big(61), "blob:stale-61");
+      await vi.waitFor(() =>
+        expect(native.entries.some(({ key }) => key === "blob:stale-61")).toBe(true),
+      );
       await setImageCardVariantStoreDir(null);
-      expect(readdirSync(dir).filter((f) => f.endsWith(".bin"))).toHaveLength(1);
+      expect(native.entries).toHaveLength(1);
 
       // Cold restart against the same dir, with in-memory state cleared.
       setImageCardVariantGenerator(gen);
@@ -228,17 +334,14 @@ describe("resolveCardVariant", () => {
       const small = { mime: "image/png", data: Buffer.alloc(110 * 1024, 7) };
       expect(await resolveCardVariant(small, "blob:stale-61")).toBe(small);
       expect(gen).toHaveBeenCalledTimes(1);
-      expect(readdirSync(dir).filter((f) => f.endsWith(".bin"))).toHaveLength(0);
+      expect(native.entries).toHaveLength(0);
       expect(await readCachedOrStoredCardVariant("blob:stale-61")).toBeNull();
-    } finally {
       await setImageCardVariantStoreDir(null);
-      rmSync(dir, { recursive: true, force: true });
     }
   });
 
   it("warms card variants in the background off the critical path once per key", async () => {
-    const dir = mkdtempSync(join(tmpdir(), "poracode-card-variants-bg-"));
-    try {
+    {
       const variant = { mime: "image/webp", data: Buffer.from("warmed-webp") };
       const gen = vi.fn<() => typeof variant>(() => variant);
       const decode = vi.fn<() => ReturnType<typeof big>>(() => big(31));
@@ -253,9 +356,7 @@ describe("resolveCardVariant", () => {
       expect(decode).toHaveBeenCalledTimes(1);
       expect(gen).toHaveBeenCalledTimes(1);
       expect(scheduleImageCardVariant("blob:bg-31", 200 * 1024, decode)).toBe(false);
-    } finally {
       await setImageCardVariantStoreDir(null);
-      rmSync(dir, { recursive: true, force: true });
     }
   });
 });

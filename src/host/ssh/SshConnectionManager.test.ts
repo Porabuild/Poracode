@@ -23,7 +23,6 @@ import { sshConnectionConfigSchema, type SshConnectionConfig } from "@/shared/ss
 import * as sshBootstrap from "@/shared/sshBootstrap";
 import { SshBootstrapRefusedError, waitForRemoteEndpoint } from "@/shared/sshBootstrap";
 import {
-  buildScpArgs,
   buildSshBaseArgs,
   parseSshConfigHosts,
   SshConnectionManager,
@@ -118,7 +117,7 @@ function createRuntimeFixture(): {
   writeRuntimeManifest(mainBundleDir, "claudeSdkProbeWorker", ["claudeSdkProbeWorker.mjs"]);
   writeRuntimeManifest(mainBundleDir, "cursorSdkWorker", ["cursorSdkWorker.mjs"]);
   writeFileSync(join(agentPluginsDir, "plugin.json"), "{}", "utf8");
-  writeFileSync(join(wslHelpersDir, "bridge.mjs"), "", "utf8");
+  writeFileSync(join(wslHelpersDir, "cursor-sdk-worker.mjs"), "", "utf8");
   return { mainBundleDir, agentPluginsDir, wslHelpersDir, cacheDir };
 }
 
@@ -187,7 +186,7 @@ function installTunnel(
   });
 }
 
-describe("SSH command construction", () => {
+describe("SSH tunnel command construction", () => {
   it("passes user input as OpenSSH arguments with non-interactive safety options", () => {
     expect(buildSshBaseArgs(connection(), "isolated.conf")).toEqual([
       "-T",
@@ -203,21 +202,6 @@ describe("SSH command construction", () => {
       "2222",
       "-i",
       "/keys/id_ed25519",
-    ]);
-    expect(buildScpArgs(connection(), "/tmp/runtime.tar.gz", ".poracode/upload.tar.gz")).toEqual([
-      "-q",
-      "-o",
-      "BatchMode=yes",
-      "-o",
-      "ConnectTimeout=10",
-      "-o",
-      "ForwardAgent=no",
-      "-P",
-      "2222",
-      "-i",
-      "/keys/id_ed25519",
-      "/tmp/runtime.tar.gz",
-      "dev@example.com:.poracode/upload.tar.gz",
     ]);
   });
 

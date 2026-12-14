@@ -173,7 +173,7 @@ impl Controller {
         });
         let stream_ids = HashSet::from([execution.stream_id.to_ascii_lowercase()]);
         Self {
-            terminal: super::LiveTerminal::new(rules),
+            terminal: Some(super::LiveTerminal::new(rules)),
             execution,
             tx,
             gate,

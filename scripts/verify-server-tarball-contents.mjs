@@ -43,6 +43,22 @@ export function requiredServerTarballMembers(overlayRoot, targets) {
     const helperExtension = target.startsWith("win32-") ? ".exe" : "";
     required.add("resources/credstore/manifest.json");
     required.add(`resources/credstore/${helperTarget}/poracode-credstore${helperExtension}`);
+    required.add("resources/hostd/manifest.json");
+    required.add(`resources/hostd/${helperTarget}/poracode-hostd${helperExtension}`);
+
+    required.add("resources/wsl-helpers/usage-scanner/manifest.json");
+    required.add(
+      `resources/wsl-helpers/usage-scanner/${helperTarget}/poracode-usage-scanner${helperExtension}`,
+    );
+
+    required.add("resources/wsl-helpers/hook/manifest.json");
+    required.add(`resources/wsl-helpers/hook/${helperTarget}/poracode-hook${helperExtension}`);
+
+    required.add("resources/chrome-native-host/manifest.json");
+    required.add(
+      `resources/chrome-native-host/${helperTarget}/poracode-chrome-native-host${helperExtension}`,
+    );
+
     required.add("resources/hostdb-writer/manifest.json");
     required.add(
       `resources/hostdb-writer/${helperTarget}/poracode-hostdb-writer${helperExtension}`,

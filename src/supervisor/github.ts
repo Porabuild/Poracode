@@ -1,8 +1,6 @@
-import { execFile } from "node:child_process";
 import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { promisify } from "node:util";
 import {
   type ProjectLocation,
   type PrCheck,
@@ -46,6 +44,7 @@ import { getGitHubViewedFiles, setGitHubFileViewed } from "./githubViewedFiles";
 import { loadProjectDirenv } from "./githubProjectEnvironment";
 import { msg as sharedMsg } from "@/shared/messages";
 import { parseGitRemoteFetchLine } from "@/shared/forgeRemote";
+import { runNativeCommand } from "@/shared/native/runNativeCommand";
 
 // Re-export the pure mappers previously defined inline here so the module's
 // public surface stays identical for github.test.ts and bridge consumers.
@@ -55,7 +54,6 @@ import type { RemoteBranchHead } from "./forges/types";
 import { getLocationIdentity, resolveClonedProjectPath } from "./git/exec";
 import type { WslBridgeClient, WslProcessExecResult } from "./wsl/bridge/client";
 
-const execFileAsync = promisify(execFile);
 const GH_TIMEOUT = 30_000;
 // Cloning can pull a lot of history; give it room before timing out.
 const GH_CLONE_TIMEOUT = 600_000;
@@ -431,8 +429,7 @@ async function runGh(
   // Only a repository selected by Poracode may override the Git repository at cwd.
   if (projectEnv) delete projectEnv.GH_REPO;
   const direct = machineReadable || scopedPosix || projectEnv !== undefined;
-  const { stdout } = await execFileAsync(direct ? "gh" : spec.command, direct ? args : spec.args, {
-    windowsHide: true,
+  const { stdout } = await runNativeCommand(direct ? "gh" : spec.command, direct ? args : spec.args, {
     timeout: timeoutMs,
     ...(cwd ? { cwd } : {}),
     ...(options?.maxBufferBytes ? { maxBuffer: options.maxBufferBytes } : {}),
@@ -785,8 +782,7 @@ export class GitHubService {
     }
     if (location.kind === "posix") await primeProjectShellEnv(location.path);
     const spec = buildAgentCommand(location, "git", ["remote", "-v"]);
-    const { stdout } = await execFileAsync(spec.command, spec.args, {
-      windowsHide: true,
+    const { stdout } = await runNativeCommand(spec.command, spec.args, {
       timeout: GH_TIMEOUT,
       cwd: spec.cwd ?? location.path,
       env: projectGhEnvironment(spec.env),

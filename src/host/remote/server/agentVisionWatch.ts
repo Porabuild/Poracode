@@ -1,5 +1,6 @@
 import { WebSocket } from "ws";
-import { dbGetThread } from "@/host/db";
+import { readDatabaseAsync } from "@/host/db/asyncReads";
+
 import { AGENT_VISION_FRAME_INTERVAL_MS, type AgentVision } from "@/shared/agentVision";
 import type { AuthenticatedRemoteSession } from "../auth";
 import type { RemoteServerContext } from "./context";
@@ -57,12 +58,16 @@ export function watchAgentVision(
     if (live())
       timer = setTimeout(() => void next(), Math.max(0, interval - (Date.now() - started)));
   }
-  if (
-    session.scopes.includes("session:read") &&
-    ctx.options.readAgentVision &&
-    dbGetThread(threadId)
-  )
-    void next();
+  if (session.scopes.includes("session:read") && ctx.options.readAgentVision) {
+    void readDatabaseAsync("thread", [threadId]).then(
+      (thread) => {
+        if (thread && live() && session.scopes.includes("session:read")) void next();
+      },
+      () => {
+        stopped = true;
+      },
+    );
+  }
   return () => {
     stopped = true;
     clearTimeout(timer);

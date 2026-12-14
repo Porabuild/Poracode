@@ -1,44 +1,27 @@
 /**
- * Stages every Node helper that we run *inside* a WSL distro into
+ * Stages the remaining JavaScript helpers run inside WSL into
  * `resources/wsl-helpers/` so electron-builder can bundle them as
- * extraResources. Five artefacts ride this pipeline:
+ * extraResources:
  *
- *   1. `watcher.node` — @parcel/watcher Linux x64 native binding,
- *      downloaded via `npm pack`. Loaded by `bridge.mjs` for watch
- *      subscriptions.
- *   2. `bridge.mjs` — the in-distro server (hook ingress + /v1/fs/*
- *      + /v1/watch/*). Copied from `src/supervisor/wsl/bridge/bridge.mjs`.
- *   3. `cursor-sdk-worker.mjs` — isolated transport shell that dynamically
+ *   1. `cursor-sdk-worker.mjs` — isolated transport shell that dynamically
  *      imports a Cursor SDK installed inside the target distro.
- *   4. `commandcode-mcp-mod.mjs` — session-local MCP tool integration.
- *   5. `pi-mcp-extension.mjs` — terminal and RPC MCP tool integration.
+ *   2. `commandcode-mcp-mod.mjs` — session-local MCP tool integration.
+ *   3. `pi-mcp-extension.mjs` — terminal and RPC MCP tool integration.
  *
  * The MCP proxy/relay/filter/stdio launch helpers and the MCP probe are
  * the native `poracode-mcp-relay` binary (`--probe` mode) staged separately
  * by `scripts/prepare-mcp-relay.mjs`; there are no JavaScript workers.
  *
- * Idempotency: presence + non-zero size on `watcher.node` skips the
- * `npm pack` download. Other helpers are compared byte-for-byte before copy,
- * avoiding redundant writes without the stale-resource risk of size/mtime
- * heuristics.
+ * The WSL bridge and filesystem watcher are native `poracode-wslexec`
+ * modes and are staged by `prepare-wslexec.mjs`. Remove old generated copies
+ * so packaging cannot accidentally ship retired Node helpers. Live JavaScript
+ * helpers are compared byte-for-byte before copy.
  */
 
-import { execSync } from "node:child_process";
-import {
-  copyFileSync,
-  existsSync,
-  mkdirSync,
-  readFileSync,
-  readdirSync,
-  rmSync,
-  statSync,
-} from "node:fs";
+import { copyFileSync, existsSync, mkdirSync, readFileSync, rmSync } from "node:fs";
 import { builtinModules } from "node:module";
 import { dirname, join } from "node:path";
-import { tmpdir } from "node:os";
 import { fileURLToPath } from "node:url";
-
-const PARCEL_WATCHER_PKG = "@parcel/watcher-linux-x64-glibc";
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const repoRoot = join(__dirname, "..");
@@ -46,55 +29,11 @@ const destDir = join(repoRoot, "resources", "wsl-helpers");
 
 mkdirSync(destDir, { recursive: true });
 
-stageWatcherBinary();
-stageHookBridge();
+rmSync(join(destDir, "bridge.mjs"), { force: true });
+rmSync(join(destDir, "watcher.node"), { force: true });
 stageCursorSdkWorker();
 stageCommandCodeMcpMod();
 stagePiMcpExtension();
-
-function stageWatcherBinary() {
-  const dest = join(destDir, "watcher.node");
-  if (existsSync(dest) && statSync(dest).size > 0) {
-    console.log("[prepare-wsl-helpers] watcher.node already present, skipping");
-    return;
-  }
-
-  const tmp = join(tmpdir(), `wsl-helpers-watcher-${Date.now()}`);
-  mkdirSync(tmp, { recursive: true });
-
-  try {
-    execSync(`npm pack ${PARCEL_WATCHER_PKG} --pack-destination .`, {
-      cwd: tmp,
-      stdio: "pipe",
-    });
-
-    const tgz = readdirSync(tmp).find((f) => f.endsWith(".tgz"));
-    if (!tgz) {
-      throw new Error(`Failed to download ${PARCEL_WATCHER_PKG}`);
-    }
-
-    execSync(`tar -xf "${tgz}"`, { cwd: tmp, stdio: "pipe" });
-
-    const src = join(tmp, "package", "watcher.node");
-    if (!existsSync(src)) {
-      throw new Error("watcher.node not found in extracted package");
-    }
-
-    copyFileSync(src, dest);
-    console.log(`[prepare-wsl-helpers] ${PARCEL_WATCHER_PKG} -> ${dest}`);
-  } finally {
-    rmSync(tmp, { recursive: true, force: true });
-  }
-}
-
-function stageHookBridge() {
-  const src = join(repoRoot, "src", "supervisor", "wsl", "bridge", "bridge.mjs");
-  if (!existsSync(src)) {
-    throw new Error(`hook bridge source missing: ${src}`);
-  }
-  const dest = join(destDir, "bridge.mjs");
-  copyIfChanged(src, dest, "bridge.mjs");
-}
 
 function stageCursorSdkWorker() {
   const src = join(repoRoot, "dist", "main", "cursorSdkWorker.mjs");

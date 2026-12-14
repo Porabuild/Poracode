@@ -1,3 +1,6 @@
+import { dbReplaceThreadCompletedTurns } from "@/host/db/runtimeMutations.testFixtures";
+import { readBoundedCompletedTurnPage as buildBoundedCompletedTurnPage } from "./boundedHistoryDatabaseReads.testFixtures";
+import { checkNativeAndSqlProjection } from "@/host/db/nativeReads.testFixtures";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -13,21 +16,17 @@ import {
   dbMeasureHistoryStreamHeadEscaped,
   dbReadThreadHistoryPagePhase1,
   dbReadThreadHistoryPhase2,
-} from "@/host/db/historyReads";
+} from "@/host/db/historyReads.testFixtures";
 import {
   createClosedDatabaseTemplate,
   type ClosedDatabaseTemplate,
 } from "@/host/db/migratedDatabase.testFixtures";
-import { dbUpsertProject, dbUpsertThread } from "@/host/db/projectsThreads";
-import {
-  dbReplaceThreadCompletedTurns,
-  dbReplaceThreadRuntimeItems,
-  type PersistedRuntimeItem,
-} from "@/host/db/runtimeItems";
+import { dbUpsertThread } from "@/host/db/threadWrites.testFixtures";
+import { dbUpsertProject } from "@/host/db/projectWrites.testFixtures";
+import { dbReplaceThreadRuntimeItems, type PersistedRuntimeItem } from "@/host/db/runtimeItems";
 import { nativeBindingEnv, sqliteAvailable, testThread } from "@/host/db/runtimeItems.testFixtures";
 import {
   HistoryItemTooLargeError,
-  buildBoundedCompletedTurnPage,
   buildBoundedThreadHistoryItems,
   parseHistoryReadNegotiation,
 } from "./historyRead";
@@ -87,7 +86,7 @@ async function captureSqlAsync(run: () => Promise<void>): Promise<string[]> {
     return original(statement);
   };
   try {
-    await run();
+    await checkNativeAndSqlProjection(run);
   } finally {
     (sqlite as unknown as { prepare: typeof original }).prepare = original;
   }

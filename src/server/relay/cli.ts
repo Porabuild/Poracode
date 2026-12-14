@@ -1,7 +1,6 @@
 import { installShutdown, reportFatalStartupError } from "../cliRuntime";
-import { RelayServer } from "./relayServer";
 import {
-  resolveRelayLaunchPlan,
+  requireRelayBinary,
   spawnRustRelayServer,
   type RustRelayLaunchOptions,
 } from "./rustRelayServer";
@@ -19,10 +18,6 @@ const performanceDiagnostics = startNodePerformanceDiagnostics("relay");
  *   PORACODE_RELAY_PUBLIC_BASE_URL public base advertised to hosts/devices
  *   PORACODE_RELAY_FORWARD_BASE_URL HTTPS origin with wildcard DNS/TLS for forwards
  *   PORACODE_RELAY_BIN             explicit poracode-relay binary
- *   PORACODE_RELAY_USE_NODE=1      force the Node relay (parity tests)
- *
- * The staged Rust `poracode-relay` binary serves when available; the Node
- * relay above remains the fallback for source trees without a cargo build.
  */
 
 function relayLaunchOptions(): RustRelayLaunchOptions {
@@ -63,31 +58,7 @@ async function runRustRelay(binaryPath: string, options: RustRelayLaunchOptions)
 }
 
 async function main(): Promise<void> {
-  const options = relayLaunchOptions();
-  const plan = resolveRelayLaunchPlan();
-  if (plan.kind === "rust") {
-    await runRustRelay(plan.binaryPath, options);
-    return;
-  }
-
-  const relay = new RelayServer({
-    ...options,
-    ...(process.env.PORACODE_RELAY_PUBLIC_BASE_URL?.trim()
-      ? { publicBaseUrl: process.env.PORACODE_RELAY_PUBLIC_BASE_URL.trim() }
-      : {}),
-  });
-  const info = await relay.start();
-  console.log("[poracode-relay] listening on port %d", info.port);
-  console.log("[poracode-relay] public base:   %s", info.url);
-  console.log("[poracode-relay] host control:  %s/host", info.url.replace(/^http/, "ws"));
-
-  installShutdown("[poracode-relay]", async () => {
-    try {
-      await relay.dispose();
-    } finally {
-      await performanceDiagnostics?.stop();
-    }
-  });
+  await runRustRelay(requireRelayBinary(), relayLaunchOptions());
 }
 
 main().catch(async (error) => {

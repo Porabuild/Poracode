@@ -3,7 +3,7 @@ import { isAbsolute } from "node:path";
 import {
   dbGetProjects,
   dbFindProjectByLocation,
-  dbUpsertProject,
+  dbRegisterProject,
   dbUpdateProject,
   dbReadCatalogProjectPhase1,
   dbReadCatalogProjectSummaries,
@@ -25,7 +25,7 @@ const hostPorts = {
   registration: {
     getProjects: dbGetProjects,
     findProjectByLocation: dbFindProjectByLocation,
-    upsertProject: dbUpsertProject,
+    upsertProject: dbRegisterProject,
     updateProject: dbUpdateProject,
     platform: process.platform,
     now: () => new Date().toISOString(),
@@ -81,7 +81,7 @@ export async function administerProject(
   if (!(await ports.stat(command.path)).isDirectory())
     throw new Error("Choose an existing directory on this host. No project was registered.");
   context.assertActive();
-  const result = registerExistingProjectDirectory(
+  const result = await registerExistingProjectDirectory(
     { kind: "add-existing", path: command.path, ...(command.name ? { name: command.name } : {}) },
     ports.registration,
     { resultMode: "bounded", onEffectBoundary: context.assertActive },

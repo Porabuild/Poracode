@@ -1,3 +1,4 @@
+import { stageTestHookBinary } from "@/supervisor/agents/plugin/testHookBinary";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -39,6 +40,8 @@ afterEach(async () => {
     );
   }
 });
+
+stageTestHookBinary();
 
 describe("grokIntentFor", () => {
   it("maps Grok's registered lifecycle events to Poracode intents", () => {

@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { RemoteEnvironmentDescriptor } from "@/shared/remote";
-import { RemoteAccessServer } from "./RemoteAccessServer";
+import { RemoteAccessServer } from "./RemoteAccessServer.testFixtures";
 import { RemotePortForwardGateway } from "./RemotePortForwardGateway";
 import { PortProxy } from "./portForward/portProxy";
 

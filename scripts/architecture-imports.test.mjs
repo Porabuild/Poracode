@@ -355,10 +355,24 @@ void test("expandGlob matches directories with a glob segment", () => {
 void test("real repository resolves the E1 tooling inputs structurally", () => {
   const repoRoot = resolve(import.meta.dirname, "..");
   const entries = collectBuildEntries(repoRoot);
-  assert.ok(
-    entries.entries.length >= 15,
-    `expected >=15 tsdown entries, got ${entries.entries.length}`,
-  );
+  // The managed host serves database reads. Catch both missing entry
+  // points and accidental reintroduction of the Node database worker.
+  assert.deepEqual(entries.entries.map(({ name }) => name).sort(), [
+    "backendHost",
+    "claudeSdkProbeWorker",
+    "commandCodeMcpMod",
+    "cursorSdkWorker",
+    "main",
+    "piMcpExtension",
+    "preload",
+    "relay",
+    "remoteHttpBridge",
+    "server",
+    "sshEnvironmentWorker",
+    "sshRuntimeBundle",
+    "supervisor",
+    "wslStagingWorker",
+  ]);
   assert.ok(entries.manifestNames.includes("supervisor"));
   assert.ok(entries.manifestNames.includes("server"));
   const resolver = createResolver({ rootDir: repoRoot });

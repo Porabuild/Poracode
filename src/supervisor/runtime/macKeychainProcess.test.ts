@@ -1,4 +1,3 @@
-import type { ChildProcess, PromiseWithChild } from "node:child_process";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   readMacKeychainPassword,
@@ -8,48 +7,51 @@ import {
   resetMacKeychainStateForTests,
 } from "./macKeychain";
 import { retireMacKeychainCommands } from "./macKeychainProcess";
-import { mockExecFileCommand } from "./macKeychain.testFixtures";
+import { NativeCommandError } from "@/shared/native/runNativeCommand";
 
-const security = vi.hoisted(() =>
-  vi.fn<
-    (
-      file: string,
-      args: string[],
-      options: { timeout: number },
-    ) => PromiseWithChild<{ stdout: string; stderr: string }>
-  >(),
-);
-vi.mock("node:child_process", async (importOriginal) => ({
-  ...(await importOriginal<typeof import("node:child_process")>()),
-  execFile: Object.assign(vi.fn(), { [Symbol.for("nodejs.util.promisify.custom")]: security }),
+const runNative = vi.hoisted(() => vi.fn());
+const resolveCredStoreBinary = vi.hoisted(() => vi.fn(() => "/fixture/credstore"));
+vi.mock("@/shared/native/runNativeCommand", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/shared/native/runNativeCommand")>()),
+  runNativeCommand: runNative,
+}));
+vi.mock("@/backend/ownership/rustCredStore", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/backend/ownership/rustCredStore")>()),
+  resolveCredStoreBinary,
 }));
 
-describe("Keychain command retirement", () => {
+type Request = {
+  args: readonly string[];
+  options: { signal?: AbortSignal; input?: string; requireStopConfirmation?: boolean };
+  resolve: (value: { stdout: string; stderr: string }) => void;
+  reject: (error: unknown) => void;
+};
+
+describe("Keychain native command retirement", () => {
   const platformDescriptor = Object.getOwnPropertyDescriptor(process, "platform")!;
-  let children: ChildProcess[];
+  let requests: Request[];
 
   beforeEach(() => {
     Object.defineProperty(process, "platform", { value: "darwin", configurable: true });
     resetMacKeychainStateForTests();
-    children = [];
-    security.mockImplementation(() => {
-      const request = mockExecFileCommand(
-        new Promise<{ stdout: string; stderr: string }>(() => {}),
-        false,
-      );
-      children.push(request.child);
-      return request;
-    });
+    requests = [];
+    runNative.mockReset().mockImplementation(
+      (_command: string, args: readonly string[], options: Request["options"]) =>
+        new Promise((resolve, reject) => {
+          requests.push({ args, options, resolve, reject });
+        }),
+    );
   });
 
   afterEach(async () => {
-    for (const child of children) child.emit("close");
+    for (const request of requests) {
+      request.reject(new NativeCommandError("ABORT_ERR", "", ""));
+    }
     await retireMacKeychainCommands();
-    vi.useRealTimers();
     Object.defineProperty(process, "platform", platformDescriptor);
   });
 
-  it("stops every command, joins pipe closure and prevents queued retries from spawning", async () => {
+  it("aborts every command, joins native reaping and prevents retries from launching", async () => {
     const item = { service: "fixture-login", account: "user" };
     const password = readMacKeychainPassword(item);
     const attributes = readMacKeychainFingerprint({ ...item, service: "fixture-attributes" });
@@ -58,43 +60,56 @@ describe("Keychain command retirement", () => {
       "synthetic-token",
     ).catch(() => undefined);
     const forced = withMacKeychainAuthorizationRetry(() => readMacKeychainPassword(item));
+    await Promise.resolve();
+    expect(requests).toHaveLength(3);
+
     let completed = false;
     const retirement = retireMacKeychainCommands().then(() => {
       completed = true;
     });
+    expect(requests.every((request) => request.options.signal?.aborted)).toBe(true);
+    expect(completed).toBe(false);
+    expect(runNative).toHaveBeenCalledTimes(3);
 
-    expect(children).toHaveLength(3);
-    for (const child of children) expect(child.kill).toHaveBeenCalledExactlyOnceWith("SIGTERM");
+    for (const request of requests) request.reject(new NativeCommandError("ABORT_ERR", "", ""));
+    await retirement;
     await expect(Promise.all([password, attributes, write, forced])).resolves.toEqual([
       undefined,
       undefined,
       undefined,
       undefined,
     ]);
-    expect(security).toHaveBeenCalledTimes(3);
-    expect(completed).toBe(false);
-
-    for (const child of children) child.emit("close");
-    await retirement;
     expect(completed).toBe(true);
     await expect(
       readMacKeychainPassword({ service: "fresh-login", account: "user" }),
     ).resolves.toBeUndefined();
-    expect(security).toHaveBeenCalledTimes(3);
+    expect(runNative).toHaveBeenCalledTimes(3);
   });
 
-  it("reports unconfirmed shutdown after bounded escalation instead of forgetting custody", async () => {
-    vi.useFakeTimers();
+  it("retains command custody until the native owner confirms termination", async () => {
     const password = readMacKeychainPassword({ service: "fixture-login", account: "user" });
-    const result = retireMacKeychainCommands().then(
-      () => ({ stopped: true }),
-      (error: unknown) => ({ error }),
-    );
-    await vi.advanceTimersByTimeAsync(1_250);
-    expect(await result).toMatchObject({ error: expect.any(AggregateError) });
-    expect(children[0]?.kill).toHaveBeenNthCalledWith(1, "SIGTERM");
-    expect(children[0]?.kill).toHaveBeenNthCalledWith(2, "SIGKILL");
+    await Promise.resolve();
+    const retirement = retireMacKeychainCommands();
+    expect(requests[0]?.options.signal?.aborted).toBe(true);
     expect(resetMacKeychainStateForTests).toThrow("still active");
+
+    requests[0]?.reject(new NativeCommandError("ABORT_ERR", "", ""));
     await expect(password).resolves.toBeUndefined();
+    await expect(retirement).resolves.toBeUndefined();
+    expect(resetMacKeychainStateForTests).not.toThrow();
+  });
+
+  it("reports native stop failures instead of treating an unconfirmed child as retired", async () => {
+    const password = readMacKeychainPassword({ service: "fixture-login", account: "user" });
+    await Promise.resolve();
+    expect(requests[0]?.options).toMatchObject({ requireStopConfirmation: true });
+
+    const retirement = retireMacKeychainCommands();
+    requests[0]?.reject(new NativeCommandError("STOP_UNCONFIRMED", "", ""));
+    await expect(password).resolves.toBeUndefined();
+    await expect(retirement).rejects.toMatchObject({
+      name: "AggregateError",
+      message: "Keychain command shutdown was not confirmed.",
+    });
   });
 });

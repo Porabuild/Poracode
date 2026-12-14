@@ -60,12 +60,15 @@ describe("tryResolveRelayBinary", () => {
     expect(tryResolveRelayBinary()).toBeUndefined();
   });
 
-  it("resolves the cargo debug build from the working directory", () => {
+  it("resolves the cargo debug build only from the source tree", () => {
     const root = temporaryDirectory();
     useWorkingDirectory(root);
     const binary = stageBinary(root, "native", "target", "debug");
+    expect(tryResolveRelayBinary(join(temporaryDirectory(), "lib"))).toBeUndefined();
+    mkdirSync(join(root, "native", "relay-server"));
+    writeFileSync(join(root, "native", "relay-server", "Cargo.toml"), "");
 
-    expect(tryResolveRelayBinary()).toBe(binary);
+    expect(tryResolveRelayBinary(join(root, "dist", "main"))).toBe(binary);
   });
 
   it("resolves a staged resources/relay artifact", () => {
@@ -73,7 +76,7 @@ describe("tryResolveRelayBinary", () => {
     useWorkingDirectory(root);
     const binary = stageBinary(root, "resources", "relay", stagedTargetId());
 
-    expect(tryResolveRelayBinary()).toBe(binary);
+    expect(tryResolveRelayBinary(join(root, "dist", "main"))).toBe(binary);
   });
 
   it("resolves a packaged relay under process.resourcesPath", () => {
@@ -88,7 +91,7 @@ describe("tryResolveRelayBinary", () => {
     });
     cleanups.push(() => Reflect.deleteProperty(process, "resourcesPath"));
 
-    expect(tryResolveRelayBinary()).toBe(binary);
+    expect(tryResolveRelayBinary(join(root, "dist", "main"))).toBe(binary);
   });
 
   it("returns undefined when no relay binary is available", () => {

@@ -1,10 +1,11 @@
+import { ManagedRemoteAuth } from "@/host/remote/managedAuth";
+import { bindManagedHost } from "@/host/managedHost";
+import { readNotificationInfo } from "@/host/remote/notificationInfo";
 import { randomBytes } from "node:crypto";
 import { join } from "node:path";
 import { AttachmentUploadSessions } from "@/host/attachments/attachmentUploadSessions";
-import { saveUploadedAttachmentFile } from "@/host/attachments/attachmentStorage";
-import { dbFindProjectByLocation, dbGetProject, dbGetProjects, dbGetThreads } from "@/host/db";
+import { dbFindProjectByLocation, dbGetProject } from "@/host/db";
 import { resolveWorktreePlacement } from "@/shared/worktree";
-import { readSharedSettingsFile } from "@/host/sharedSettingsFile";
 import { toErrorMessage } from "@/shared/errorMessage";
 import { resolvePoracodePaths } from "@/shared/poracodePaths";
 import {
@@ -15,7 +16,7 @@ import {
 } from "@/shared/remote";
 import type { SharedSettings } from "@/shared/settings";
 import { resolveMcpLaunchSnapshot } from "@/shared/contracts";
-import { createPersistentRemoteAuthStore } from "@/host/remote/auth";
+
 import {
   DEFAULT_REMOTE_ACCESS_HOST,
   classifyBindHostExposure,
@@ -34,6 +35,7 @@ import {
 } from "@/host/remote/remoteAccessPortMemory";
 import { createForwardOriginIdentity } from "@/host/remote/portForward/forwardOriginIdentity";
 import { readOrCreateForwardOriginSecret } from "@/host/remote/portForward/forwardOriginSecret";
+import { loadManagedRemoteAccessTlsMaterial } from "@/host/remote/server/managedTlsMaterial";
 import {
   setImagePreviewGenerator,
   setImagePreviewStoreDir,
@@ -57,6 +59,8 @@ import { RemoteBrowserGateway } from "@/host/remote/RemoteBrowserGateway";
 import type { RemoteAgentProfilesGateway } from "@/host/remote/RemoteAgentProfilesGateway";
 import type { RemoteMcpSettingsGateway } from "@/host/remote/RemoteMcpSettingsGateway";
 import { createRemoteAuditLog } from "@/host/remote/server/auditLog";
+import { ManagedListener } from "@/host/remote/managedListener";
+import { bindRemoteManagedRoutes } from "@/host/remote/managedRoutes";
 import {
   disposeAttemptServer,
   type RemoteAccessRetirements,
@@ -138,7 +142,7 @@ export async function performDesktopRemoteAccessStart(
     if (!isCurrentStartAttempt(attempt)) throw new RemoteAccessStartSupersededError();
 
     refs.remoteTailscaleServeActiveUrl = null;
-    const identity = readOrCreateRemoteAccessIdentity(options.paths.baseDir);
+    const identity = await readOrCreateRemoteAccessIdentity(options.paths.baseDir);
     // The always-on instance pins the LOOPBACK bind regardless of bind-mode
     // env: a disabled desktop must never expose a wide listener just because
     // it is running (V5 plan 2.5 completion). The user-enabled instance listens
@@ -151,10 +155,22 @@ export async function performDesktopRemoteAccessStart(
     // instance is rediscovered by the co-located renderer and keeps the plain
     // scan, with no wait.
     const remembersPort = !attempt.loopbackOnly && remoteAccessPort() === undefined;
+    let invokeManagedHost: ReturnType<typeof bindManagedHost> | undefined;
     const port = await resolveRemoteAccessPort({
       host: remoteHost,
+      isAvailable: async (candidate, host) => {
+        const invoke = invokeManagedHost ??= bindManagedHost(options.paths.baseDir);
+        const result = await invoke<{ available: boolean }>(
+          "host.listener.probePort",
+          {
+            host,
+            port: candidate,
+          },
+        );
+        return result.available;
+      },
       ...(remembersPort
-        ? { preferredPort: preferredRemoteAccessPort(options.paths.baseDir, remoteHost) }
+        ? { preferredPort: await preferredRemoteAccessPort(options.paths.baseDir, remoteHost) }
         : {}),
     });
     // Dedicated persistent origin secret + configured HTTPS base → the
@@ -163,7 +179,7 @@ export async function performDesktopRemoteAccessStart(
     // disables browser-origin forwarding (raw TCP keeps working).
     const forwardOrigin = createForwardOriginIdentity({
       baseUrl: remoteForwardBaseUrl(),
-      originSecret: readOrCreateForwardOriginSecret(options.paths.baseDir),
+      originSecret: await readOrCreateForwardOriginSecret(options.paths.baseDir),
       serverId: identity.desktopId,
     });
     const advertisedHost = remoteAccessAdvertisedHost({ bindHost: remoteHost });
@@ -182,6 +198,7 @@ export async function performDesktopRemoteAccessStart(
       const fingerprint = server.tlsFingerprint?.() ?? null;
       if (!fingerprint) return;
       const decision = shouldAdvertiseMdns({
+        env: process.env,
         mode: classifyBindHostExposure(remoteHost),
         tlsConfigured: true,
       });
@@ -201,6 +218,7 @@ export async function performDesktopRemoteAccessStart(
           tlsFingerprint: fingerprint,
         },
         {
+          invoke: (op, params) => (invokeManagedHost ??= bindManagedHost(options.paths.baseDir))(op, params),
           onError: (error) =>
             options.reportError(error, { "poracode.feature_area": "remote-access" }),
         },
@@ -227,14 +245,17 @@ export async function performDesktopRemoteAccessStart(
       devUrl.hostname = advertisedHost;
       devWebAppUrl = devUrl.toString();
     }
-    const authStore = createPersistentRemoteAuthStore(options.paths.baseDir);
+    const [authStore] = await Promise.all([
+      ManagedRemoteAuth.open(options.paths.baseDir),
+      pushStore.initialize(),
+    ]);
     // It owns live TCP listeners, so rebuild it only when the bind changes
     // (loopback <-> enabled) or after a full disable/failure.
     const portForwardingBind = `${remoteHost}:${port}`;
     if (refs.portForwarding && refs.portForwardingBind !== portForwardingBind) {
       const stale = refs.portForwarding;
       refs.portForwarding = null;
-      stale.dispose();
+      await stale.dispose();
     }
     refs.portForwarding ??= createPortForwarding({
       bindHost: remoteHost,
@@ -251,10 +272,9 @@ export async function performDesktopRemoteAccessStart(
     const coordinator = new PushCoordinator({
       store: pushStore,
       sendPush: createPushGateway(pushGatewayOptions),
-      getThreads: () => dbGetThreads(),
-      getProjects: () => dbGetProjects(),
+      getThreadInfo: readNotificationInfo,
       getSettings: () => {
-        const settings = readSharedSettingsFile(options.paths.settingsPath);
+        const settings = options.settingsWrites.readSettings();
         return {
           enabled: settings.remotePushEnabled,
           redactContent: settings.remotePushRedactContent,
@@ -288,6 +308,9 @@ export async function performDesktopRemoteAccessStart(
       attachmentsDir: resolvePoracodePaths(options.paths.baseDir).attachmentsDir,
     });
     const server: RemoteAccessServer = new RemoteAccessServer({
+      listener: new ManagedListener(options.paths.baseDir),
+      managedRouteDispatch: await bindRemoteManagedRoutes(options.paths.baseDir),
+      tls: await loadManagedRemoteAccessTlsMaterial(options.paths.baseDir),
       ...(options.deviceWorkspace ? { deviceWorkspace: options.deviceWorkspace } : {}),
       ...(options.readAgentVision ? { readAgentVision: options.readAgentVision } : {}),
       appVersion: options.appVersion,
@@ -322,6 +345,9 @@ export async function performDesktopRemoteAccessStart(
       ...(pairingAppUrl ? { pairingAppUrl } : {}),
       ...(trustedCorsOrigins ? { trustedCorsOrigins } : {}),
       ...(devWebAppUrl ? { devWebAppUrl } : {}),
+      ...(options.readTerminalBaseline
+        ? { readTerminalBaseline: options.readTerminalBaseline }
+        : {}),
       callSupervisor: options.callSupervisor,
       ...(options.peekResourceAdmissionStatus
         ? { peekResourceAdmissionStatus: options.peekResourceAdmissionStatus }
@@ -338,12 +364,12 @@ export async function performDesktopRemoteAccessStart(
       ...(options.experimentAuthority ? { experimentAuthority: options.experimentAuthority } : {}),
       dispatchThreadCommand: options.dispatchThreadCommand,
       resolveMcpLaunchSnapshot: (projectId, overrides) => {
-        const settings = readSharedSettingsFile(options.paths.settingsPath);
+        const settings = options.settingsWrites.readSettings();
         return resolveMcpLaunchSnapshot(settings, dbGetProject(projectId), overrides);
       },
       resolveWorktreePlacement: (location) =>
         resolveWorktreePlacement(
-          readSharedSettingsFile(options.paths.settingsPath),
+          options.settingsWrites.readSettings(),
           dbFindProjectByLocation(location)?.worktreeLocation,
           location,
         ),
@@ -366,9 +392,9 @@ export async function performDesktopRemoteAccessStart(
       gitState: options.gitStateService,
       ...(options.projectWatchLeases ? { projectWatches: options.projectWatchLeases } : {}),
       settings: {
-        read: () => pickRemoteSettings(readSharedSettingsFile(options.paths.settingsPath)),
+        read: () => pickRemoteSettings(options.settingsWrites.readSettings()),
         readWorkspaces: () =>
-          remoteHostWorkspaces(readSharedSettingsFile(options.paths.settingsPath)),
+        remoteHostWorkspaces(options.settingsWrites.readSettings()),
         // Remote `POST /api/settings` as scoped CAS edits; a surviving
         // conflict rejects the route instead of last-writer-wins (mirrors
         // the headless composition).
@@ -382,8 +408,7 @@ export async function performDesktopRemoteAccessStart(
       },
       updates: options.updates,
       attachments: {
-        save: (input) =>
-          saveUploadedAttachmentFile(resolvePoracodePaths(options.paths.baseDir), input),
+        save: (input) => attachmentUploads.save(input),
         uploads: attachmentUploads,
       },
       // `ScheduleService`'s public methods already match the gateway
@@ -427,8 +452,9 @@ export async function performDesktopRemoteAccessStart(
     }
     const listeningPort = remembersPort ? listeningPortOf(info.localHttpBaseUrl) : null;
     if (listeningPort !== null) {
-      rememberRemoteAccessPort(options.paths.baseDir, remoteHost, listeningPort);
+      await rememberRemoteAccessPort(options.paths.baseDir, remoteHost, listeningPort);
     }
+    if (!isCurrentStartAttempt(attempt)) throw new RemoteAccessStartSupersededError();
     maybeAdvertiseMdns(info);
     console.log("[poracode] remote access listener ready at %s", info.localHttpBaseUrl);
     try {
@@ -505,7 +531,7 @@ export async function performDesktopRemoteAccessStart(
     }
     if (refs.portForwarding === attempt.forwarding) {
       refs.portForwarding = null;
-      attempt.forwarding?.dispose();
+      await attempt.forwarding?.dispose();
     }
 
     if (shutdownFailure)

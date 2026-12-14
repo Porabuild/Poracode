@@ -1,3 +1,4 @@
+import { stageTestHookBinary } from "@/supervisor/agents/plugin/testHookBinary";
 import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -48,6 +49,8 @@ afterEach(() => {
     process.env.PORACODE_BROWSER_MCP_TOKEN = savedBrowserMcpEnv.token;
   }
 });
+
+stageTestHookBinary();
 
 describe("getGeminiPluginPaths", () => {
   it("places Gemini settings under Poracode's plugin dir", () => {
@@ -128,26 +131,21 @@ describe("installGeminiPlugin", () => {
     if (!result.ok) return;
 
     expect(existsSync(join(result.paths.pluginDir, "plugin.json"))).toBe(true);
-    expect(existsSync(join(result.paths.pluginDir, "forward.mjs"))).toBe(true);
+    expect(existsSync(join(result.paths.pluginDir, "hook-spec.json"))).toBe(true);
     expect(existsSync(result.paths.settingsPath)).toBe(true);
     expect(await isGeminiPluginInstalled({ envKind: "posix", baseDir })).toMatchObject({
       installed: true,
-      version: "1.2.3",
+      version: "1.2.4",
     });
 
     const settings = JSON.parse(readFileSync(result.paths.settingsPath, "utf8")) as {
       hooks: Record<string, Array<{ hooks: Array<{ command: string }> }>>;
     };
     const command = settings.hooks.Notification?.[0]?.hooks[0]?.command ?? "";
-    expect(command).toMatch(/agent-plugins[\\/]+gemini[\\/]+poracode-hook\.(?:sh|cmd|ps1)/);
-    expect(command).toMatch(
-      process.platform === "win32"
-        ? // The PowerShell head is the resolved executable path, quoted when it
-          // contains spaces (`"C:\Program Files\PowerShell\pwsh.exe"`), with
-          // `cmd.exe` as the fallback when no PowerShell is detected.
-          /^(?:"?(?:[A-Za-z]:[\\/][^"]*[\\/])?(?:pwsh|powershell)(?:\.exe)?"? -NoProfile -ExecutionPolicy Bypass -File |cmd\.exe \/d \/s \/c call ")/
-        : /^(?!cmd\.exe)/,
+    expect(command).toContain(
+      process.platform === "win32" ? "poracode-hook.exe" : "poracode-hook'",
     );
+    expect(command).not.toMatch(/forward\.mjs|\.cmd|\.ps1|\.sh['"]/);
   });
 });
 

@@ -93,69 +93,12 @@ const MAX_BODY_BYTES: usize = 1024 * 1024;
 /// socket timeouts alone let a slow-drip peer keep a handler forever.
 const REQUEST_READ_DEADLINE: Duration = Duration::from_secs(15);
 
-/// Read-or-create the persisted remote identity at
-/// `<base_dir>/remote-access-identity.json` (`{ "desktopId": "<uuid>" }`),
-/// mirroring `readOrCreateRemoteAccessIdentity` in
-/// `src/host/remote/identity.ts`: an existing parseable identity is reused
-/// verbatim; corrupt or missing data is rewritten atomically (0o600 on
-/// Unix). A failed write still yields the in-memory id for this process.
+/// Standalone control servers may run without writable profile storage.
 fn read_or_create_desktop_id(base_dir: &Path) -> String {
-    let path = base_dir.join("remote-access-identity.json");
-    if let Ok(text) = std::fs::read_to_string(&path)
-        && let Ok(parsed) = serde_json::from_str::<Value>(&text)
-        && let Some(id) = parsed
-            .get("desktopId")
-            .and_then(Value::as_str)
-            .filter(|id| !id.trim().is_empty())
-    {
-        return id.to_owned();
-    }
-    let id = uuid::Uuid::new_v4().to_string();
-    persist_desktop_id(&path, &id);
-    id
-}
-
-/// Atomically replace the identity file (same-directory temp + rename,
-/// `0o600` on Unix like the auth store). Best-effort: callers keep the id
-/// even when the write fails.
-fn persist_desktop_id(path: &Path, desktop_id: &str) {
-    let write = || -> Result<(), String> {
-        if let Some(parent) = path.parent()
-            && !parent.as_os_str().is_empty()
-        {
-            std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
-        }
-        let mut tmp_os = path.as_os_str().to_owned();
-        tmp_os.push(format!(".tmp-{}", uuid::Uuid::new_v4()));
-        let tmp_path = PathBuf::from(tmp_os);
-        let text = format!("{}\n", json!({ "desktopId": desktop_id }));
-        let result = (|| -> Result<(), String> {
-            let mut options = std::fs::OpenOptions::new();
-            options.write(true).create_new(true);
-            #[cfg(unix)]
-            {
-                use std::os::unix::fs::OpenOptionsExt;
-                options.mode(0o600);
-            }
-            let mut file = options.open(&tmp_path).map_err(|e| e.to_string())?;
-            file.write_all(text.as_bytes()).map_err(|e| e.to_string())?;
-            file.flush().map_err(|e| e.to_string())
-        })();
-        if let Err(error) = result {
-            let _ = std::fs::remove_file(&tmp_path);
-            return Err(error);
-        }
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            let _ = std::fs::set_permissions(&tmp_path, std::fs::Permissions::from_mode(0o600));
-        }
-        std::fs::rename(&tmp_path, path).map_err(|e| {
-            let _ = std::fs::remove_file(&tmp_path);
-            e.to_string()
-        })
-    };
-    let _ = write();
+    crate::remote_profile::identity(base_dir, "Poracode Desktop")
+        .ok()
+        .and_then(|v| v["desktopId"].as_str().map(str::to_owned))
+        .unwrap_or_else(|| uuid::Uuid::new_v4().to_string())
 }
 
 /// State advertised by `/metrics` and shared by the HTTP handlers.
@@ -2744,6 +2687,33 @@ mod tests {
             json!("Renamed"),
             "{frame}"
         );
+
+        // Reject a mixed invalid patch atomically, without publishing.
+        let invalid = api_dispatch(
+            &request_with_body(
+                "PATCH",
+                "/api/v1/threads/t1",
+                &access,
+                json!({"title":"Rejected","starred":"false"}),
+            ),
+            &state,
+        );
+        assert_eq!(invalid.status, 400);
+        let rename = api_dispatch(
+            &request_with_body(
+                "PATCH",
+                "/api/v1/threads/t1",
+                &access,
+                json!({"update":{"title":"Only the title"}}),
+            ),
+            &state,
+        );
+        assert_eq!(rename.status, 200);
+        let frame = next_event(&events);
+        let saved = &frame["event"]["thread"];
+        assert_eq!(saved["title"], "Only the title");
+        assert_eq!(saved["starred"], 1);
+        assert_eq!(saved["updatedAt"], "2026-01-02T00:00:00.000Z");
 
         let response = api_dispatch(
             &request_with_body("DELETE", "/api/v1/threads/t1", &access, json!({})),

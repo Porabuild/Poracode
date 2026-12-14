@@ -1,3 +1,14 @@
+import Database from "better-sqlite3";
+import { resolveBetterSqliteNativeBindingOptions } from "@/host/db/nativeBinding";
+import { createSchema as createV1Custody } from "@/backend/executionCustody/schema.v1.fixture";
+import {
+  readAndValidateSchema,
+  EXECUTION_CUSTODY_SCHEMA_VERSION,
+} from "@/backend/executionCustody/schema";
+import { probeTlsCertificateFingerprint } from "@/host/remote/certFingerprintProbe";
+import { generateSelfSignedTlsMaterial } from "@/host/remote/server/tlsMaterial";
+import { parsePairingCertFingerprint } from "@/shared/remote/pairingUrl";
+import "@/host/remote/server/commandReceiptStore.testFixtures";
 import { createServer } from "node:http";
 import { randomUUID } from "node:crypto";
 import type { AddressInfo } from "node:net";
@@ -9,6 +20,7 @@ import {
   mkdtempSync,
   readFileSync,
   realpathSync,
+  renameSync,
   rmSync,
   writeFileSync,
 } from "node:fs";
@@ -21,6 +33,7 @@ import {
   PORACODE_REMOTE_PROTOCOL_VERSION,
 } from "@/shared/remote";
 import { defaultSharedSettings, type SharedSettings } from "@/shared/settings";
+import { writeSharedSettingsFile } from "@/host/sharedSettingsFile";
 import type { SupervisorEvent } from "@/shared/ipc";
 import { createHeadlessRemoteHost, resolveLocalProxyBase } from "./createHeadlessRemoteHost";
 import { RemoteAccessServer } from "@/host/remote/RemoteAccessServer";
@@ -28,7 +41,10 @@ import { BackendDurableServices } from "@/backend/BackendDurableServices";
 import { HostOwnerController } from "@/backend/ownership/HostOwnerController";
 import { HostRootInUseError } from "@/backend/ownership/hostOwnerLease";
 import { requestPairingFromRunningServer } from "./pairingControl";
-import { PushRegistrationStore, pushRegistrationsFilePath } from "@/host/remote/push";
+import {
+  PushRegistrationStore,
+  pushRegistrationsFilePath,
+} from "@/host/remote/push/PushRegistrationStore.testFixtures";
 import type { SendPush } from "@/host/remote/push/pushGateway";
 import * as remoteConfig from "@/host/remote/config";
 import { requestHostAdministration } from "./cliAdmin";
@@ -42,7 +58,7 @@ const h = vi.hoisted(() => ({
   tmpBase: "",
   tmpRoot: "",
   capturedOnEvent: undefined as ((event: unknown) => void) | undefined,
-  capturedOnReset: undefined as (() => void) | undefined,
+  capturedOnReset: undefined as (() => void | Promise<void>) | undefined,
   capturedOnStarted: undefined as (() => void) | undefined,
   supervisorStart: vi.fn<() => void>(),
   supervisorDispose: vi.fn<() => Promise<void>>(),
@@ -72,7 +88,7 @@ vi.mock("@/host/db/crossHostThreadGrants", () => ({
   dbDiscardPendingCrossHostThreadReads: h.discardPendingCrossHostReads,
   dbGrantCrossHostThreadReads: vi.fn<() => void>(),
   dbHasCrossHostThreadReadGrant: vi.fn<() => boolean>(() => false),
-  dbHasPendingCrossHostThreadReadGrant: vi.fn<() => boolean>(() => false),
+  dbCrossHostGrantState: vi.fn<() => Promise<"missing">>(async () => "missing"),
   dbRevokeCrossHostThreadReads: vi.fn<() => void>(),
 }));
 
@@ -96,17 +112,33 @@ vi.mock("@/host/remote/push", async (importOriginal) => {
 // calls (`initDatabase`/`closeDatabase` stay observable spies and the thread /
 // project / schedule / remote-command return values stay synthetic). This is
 // their union: a superset that keeps the fixture's empty world and the
-// lifecycle call assertions. The B1 durable attach / pre-launch hooks are
-// named explicitly as no-op unit dependencies because this fixture never opens
-// the real application SQLite handle; the real `HostPersistenceProducerControl`
+// lifecycle call assertions. Each managed close shuts admission, so the
+// synthetic attach must re-arm the controller without opening SQLite.
+// The real `HostPersistenceProducerControl`
 // still runs against them. The ownership lease keeps its real temporary SQLite
-// file through the unmocked `@/host/db/connection`.
+// file through the separate ownership connection.
+vi.mock("@/host/db/profileConnection", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/host/db/profileConnection")>()),
+  attachManagedProfile: (dbPath: string) => h.initDatabase(dbPath),
+}));
+vi.mock("@/host/db/asyncReads", async (original) => ({
+  ...(await original<typeof import("@/host/db/asyncReads")>()),
+  async readDatabaseAsync(operation: string, args: unknown[]) {
+    if (operation === "locationRegistry") return { projects: h.projects, worktrees: h.threads };
+    if (operation === "project")
+      return h.projects.find((p) => (p as { id: string }).id === args[0]) ?? null;
+    const { readFixtureDatabaseAsync } =
+      await import("@/host/remote/server/snapshotReads.testFixtures");
+    return readFixtureDatabaseAsync(operation as never, args as never);
+  },
+}));
+
 vi.mock("@/host/db", async (importOriginal) => {
   const actual = await importOriginal<typeof import("@/host/db")>();
+  const { resetRuntimePersistenceForTests } = await import("@/host/db/runtimePersistenceRuntime");
   const overrides: Record<string, unknown> = {
-    initDatabase: (dbPath: string) => h.initDatabase(dbPath),
     closeDatabase: () => h.closeDatabase(),
-    attachRuntimePersistenceDurableGapFromCurrentConnection: vi.fn<() => void>(),
+    attachRuntimePersistenceDurableGapFromCurrentConnection: resetRuntimePersistenceForTests,
     armRuntimeThreadForLaunch: vi.fn<(threadId: string) => void>(),
     addRuntimePersistenceHealthListener: vi.fn<() => () => void>(() => () => undefined),
     setRuntimePersistenceInFlightWindowBytes: vi.fn<(bytes: number | null) => void>(),
@@ -127,7 +159,7 @@ vi.mock("@/host/db", async (importOriginal) => {
       ) ?? null,
     dbGetProjectNotes: () => "",
     dbUpdateProject: () => undefined,
-    dbUpsertProject: () => undefined,
+    dbRegisterProject: async () => null,
     dbDeleteProject: () => undefined,
     dbGetThreadRuntimeItems: () => [],
     dbGetThreadCompletedTurns: () => [],
@@ -135,19 +167,22 @@ vi.mock("@/host/db", async (importOriginal) => {
     dbGetLatestThreadRuntimeAnchorItemId: () => null,
     dbAppendThreadCompletedTurn: () => undefined,
     dbApplyThreadRuntimeEvents: () => undefined,
-    dbClaimRemoteCommand: () => ({ state: "claimed" }),
-    dbCompleteRemoteCommand: () => undefined,
-    dbFailRemoteCommand: () => undefined,
     dbReplaceThreadRuntimeSnapshot: () => undefined,
     dbUpsertThread: () => undefined,
     dbMarkLiveThreadsInactive: h.dbMarkLiveThreadsInactive,
+    dbRecoverLiveThreads: h.dbMarkLiveThreadsInactive,
+    dbProjectRecovery: async ({ blocked }: { blocked: string[] }) => {
+      h.dbMarkLiveThreadsInactive([], blocked, undefined, []);
+      const rows = h.threads as import("@/shared/contracts").Thread[];
+      return {
+        queue: rows.filter((row) => !blocked.includes(row.id)).map((row) => row.id),
+        updates: rows.filter((row) => row.status === "error" || row.status === "inactive"),
+      };
+    },
     dbAppendThreadTerminalOutput: () => undefined,
     dbClearThreadTerminalScrollback: () => undefined,
     dbGetThreadTerminalScrollback: () => null,
     dbDeleteThread: () => undefined,
-    dbArchiveDoneThreads: () => [],
-    dbSelectPurgeCandidateThreadIds: () => [],
-    dbIsThreadPurgeEligible: () => false,
     dbGetSchedules: () => [],
     dbGetSchedule: () => null,
     dbUpsertSchedule: () => undefined,
@@ -159,8 +194,6 @@ vi.mock("@/host/db", async (importOriginal) => {
     dbInterruptScheduleRuns: () => undefined,
     dbGetPrWatches: () => [],
     dbGetPrWatch: () => null,
-    dbUpsertPrWatch: () => undefined,
-    dbDeletePrWatch: () => undefined,
   };
   return new Proxy(actual, {
     get(target, property, receiver) {
@@ -186,7 +219,7 @@ vi.mock("@/host/supervisor/SupervisorClient", () => ({
     isSupervisorProvenAbsent = h.supervisorProvenAbsent;
     constructor(options: {
       onEvent: (event: unknown) => void;
-      onReset: () => void;
+      onReset: () => void | Promise<void>;
       onStarted?: () => void;
     }) {
       h.capturedOnEvent = options.onEvent;
@@ -263,14 +296,272 @@ describe("createHeadlessRemoteHost", () => {
     rmSync(h.tmpRoot, { recursive: true, force: true });
   });
 
-  it("opens the database before discarding pending cross-host grants", async () => {
+  it("leaves startup grant recovery to the native owner transaction", async () => {
     const host = await makeHost();
     try {
       expect(h.initDatabase).toHaveBeenCalledOnce();
-      expect(h.discardPendingCrossHostReads).toHaveBeenCalledOnce();
-      expect(h.initDatabase.mock.invocationCallOrder[0]).toBeLessThan(
-        h.discardPendingCrossHostReads.mock.invocationCallOrder[0]!,
-      );
+      expect(h.discardPendingCrossHostReads).not.toHaveBeenCalled();
+    } finally {
+      await host.dispose();
+    }
+  });
+
+  async function existingCustodyPath() {
+    const owner = await HostOwnerController.acquireHeadless(h.tmpBase);
+    try {
+      const { paths } = await owner.initialize({
+        mode: "headless",
+        environmentKey: Buffer.alloc(32, 7).toString("base64"),
+      });
+      return join(paths.baseDir, "execution-custody.sqlite");
+    } finally {
+      await owner.close();
+    }
+  }
+
+  it("upgrades v1 execution custody once and preserves prior launches across restarts", async () => {
+    const path = await existingCustodyPath();
+    const rootId = randomUUID();
+    const authority = [rootId, randomUUID(), randomUUID(), randomUUID()];
+    const previous = new Database(path, resolveBetterSqliteNativeBindingOptions());
+    try {
+      createV1Custody(previous);
+      previous.prepare("INSERT INTO execution_authority VALUES(1,?,1,?,?,?,1,1)").run(...authority);
+      previous.prepare("INSERT INTO execution_epochs VALUES(1,?,?,?,?,1)").run(...authority);
+      for (const state of ["prepared", "running"]) {
+        const id = randomUUID();
+        const digest = "f".repeat(64);
+        previous
+          .prepare(
+            "INSERT INTO execution_claims(execution_generation_id,root_id,scope_kind,scope_key,launch_digest,launch_schema_version,state,desired_state,created_at,updated_at) VALUES(?,?,'controlled-windows-terminal',?,?,1,?,'run',1,1)",
+          )
+          .run(id, rootId, state, digest, state);
+        previous
+          .prepare(
+            "INSERT INTO execution_operations(operation_id,execution_generation_id,scope_kind,scope_key,kind,request_digest,state,created_at,updated_at) VALUES(?,?,'controlled-windows-terminal',?,'launch',?,?,1,1)",
+          )
+          .run(id, id, state, digest, state === "prepared" ? "prepared" : "completed");
+      }
+    } finally {
+      previous.close();
+    }
+    for (const epoch of [2, 3]) {
+      const host = await makeHost();
+      try {
+        const db = new Database(path, {
+          ...resolveBetterSqliteNativeBindingOptions(),
+          readonly: true,
+        });
+        try {
+          expect(readAndValidateSchema(db)).toBe(EXECUTION_CUSTODY_SCHEMA_VERSION);
+          expect(db.prepare("SELECT root_id,root_epoch FROM execution_authority").get()).toEqual({
+            root_id: rootId,
+            root_epoch: epoch,
+          });
+          expect(db.prepare("SELECT COUNT(*) FROM execution_epochs").pluck().get()).toBe(epoch);
+          expect(
+            db.prepare("SELECT scope_key,state FROM execution_claims ORDER BY scope_key").all(),
+          ).toEqual([
+            { scope_key: "prepared", state: "retired" },
+            { scope_key: "running", state: "reconciling" },
+          ]);
+          expect(
+            db
+              .prepare("SELECT state FROM execution_operations WHERE scope_key='prepared'")
+              .pluck()
+              .get(),
+          ).toBe("rejected");
+        } finally {
+          db.close();
+        }
+      } finally {
+        await host.dispose();
+      }
+    }
+  });
+
+  it("refuses a future execution custody schema without rewriting the file", async () => {
+    const path = await existingCustodyPath();
+    const db = new Database(path, resolveBetterSqliteNativeBindingOptions());
+    try {
+      db.pragma("user_version = 999");
+    } finally {
+      db.close();
+    }
+    const bytes = readFileSync(path);
+    await expect(makeHost()).rejects.toThrow(/unsupported execution custody schema/i);
+    expect(readFileSync(path)).toEqual(bytes);
+  });
+
+  it("advertises the native TLS fingerprint served by the headless listener", async () => {
+    const { cert, key, fingerprint } = generateSelfSignedTlsMaterial();
+    const certPath = join(h.tmpRoot, "cert.pem");
+    const keyPath = join(h.tmpRoot, "key.pem");
+    writeFileSync(certPath, cert);
+    writeFileSync(keyPath, key, { mode: 0o600 });
+    vi.stubEnv("PORACODE_REMOTE_TLS_CERT", certPath);
+    vi.stubEnv("PORACODE_REMOTE_TLS_KEY", keyPath);
+    const host = await makeHost();
+    try {
+      const info = await host.start();
+      expect(new URL(info.httpBaseUrl).protocol).toBe("https:");
+      expect(parsePairingCertFingerprint(info.pairingUrl)).toBe(fingerprint);
+      expect(await probeTlsCertificateFingerprint(info.httpBaseUrl)).toBe(fingerprint);
+    } finally {
+      await host.dispose();
+    }
+  });
+
+  it("releases the owner when the configured TLS key is missing", async () => {
+    vi.stubEnv("PORACODE_REMOTE_TLS_CERT", join(h.tmpRoot, "configured.pem"));
+    vi.stubEnv("PORACODE_REMOTE_TLS_KEY", undefined);
+    await expect(makeHost()).rejects.toThrow(/PORACODE_REMOTE_TLS_KEY/);
+    const successor = HostOwnerController.acquire(h.tmpBase, "desktop");
+    await successor.close();
+  });
+
+  it("checks host and origin before spending the native pairing budget", async () => {
+    const host = await makeHost();
+    try {
+      const info = await host.start();
+      const url = new URL("/oauth/token", info.httpBaseUrl);
+      const credential = new URLSearchParams(new URL(info.pairingUrl).hash.slice(1)).get("token");
+      const exchange = async (origin: string) => {
+        const response = await fetch(url, {
+          method: "POST",
+          headers: { origin, "content-type": "application/json" },
+          body: JSON.stringify({ grantType: "pairing-token", credential }),
+        });
+        await response.arrayBuffer();
+        return response.status;
+      };
+      const blocked = await rawRequestWithAuthority({
+        port: Number(url.port),
+        authority: "untrusted.example",
+        path: "/healthz",
+      });
+      expect(blocked.status).toBe(403);
+      await blocked.text();
+      const preflight = await fetch(url, { method: "OPTIONS", headers: { origin: url.origin } });
+      expect(preflight.status).toBe(204);
+      expect(preflight.headers.get("access-control-allow-origin")).toBe(url.origin);
+      expect(await exchange("https://untrusted.example")).toBe(403);
+      expect(await exchange(url.origin)).toBe(200);
+      // Replay attempts are counted, even though the one-use token is spent.
+      for (let n = 1; n < 20; n++) expect(await exchange(url.origin)).toBe(401);
+      expect(await exchange(url.origin)).toBe(429);
+      await host.server.dispose();
+      const events = readFileSync(join(host.dataRoot, "remote-audit.jsonl"), "utf8");
+      expect(events).toContain('"kind":"pair"');
+      expect(events).not.toContain(credential!);
+    } finally {
+      await host.dispose();
+    }
+  });
+
+  it("blocks a failed durable revoke until retry without denying other clients", async () => {
+    const host = await makeHost();
+    try {
+      const info = await host.start();
+      const post = (path: string, payload: object, bearer?: string) =>
+        fetch(new URL(path, info.httpBaseUrl), {
+          method: "POST",
+          headers: {
+            "content-type": "application/json",
+            ...(bearer ? { authorization: "Bearer " + bearer } : {}),
+          },
+          body: JSON.stringify(payload),
+        });
+      const credential = new URLSearchParams(new URL(info.pairingUrl).hash.slice(1)).get("token");
+      const response = await post("/oauth/token", { grantType: "pairing-token", credential });
+      expect(response.status).toBe(200);
+      const paired = (await response.json()) as {
+        sessionId: string;
+        accessToken: string;
+        refreshToken: string;
+      };
+      const auth = join(host.dataRoot, "remote-access-auth.json");
+      renameSync(auth, auth + ".saved");
+      mkdirSync(auth);
+      try {
+        await expect(host.server.revokeAccessSession(paired.sessionId)).rejects.toThrow();
+        expect(host.server.listAccessSessions().map((s) => s.id)).toContain(paired.sessionId);
+        expect((await post("/api/auth/websocket-ticket", {}, paired.accessToken)).status).toBe(401);
+        expect(
+          (
+            await post("/oauth/token", {
+              grantType: "refresh_token",
+              refreshToken: paired.refreshToken,
+            })
+          ).status,
+        ).toBe(401);
+        const rendererUrl = (await host.server.mintLoopbackRendererCredential())!.pairingUrl;
+        const renderer = new URLSearchParams(new URL(rendererUrl).hash.slice(1)).get("token");
+        expect(
+          (await post("/oauth/token", { grantType: "pairing-token", credential: renderer })).status,
+        ).toBe(200);
+      } finally {
+        rmSync(auth, { recursive: true });
+        renameSync(auth + ".saved", auth);
+      }
+      expect(await host.server.revokeAccessSession(paired.sessionId)).toBe(true);
+      expect(readFileSync(auth, "utf8")).not.toContain(paired.sessionId);
+    } finally {
+      await host.dispose();
+    }
+  });
+
+  it("keeps paired credentials across native restarts and discards temporary renderer grants", async () => {
+    let host = await makeHost();
+    try {
+      let info = await host.start();
+      const post = (path: string, payload: object, bearer?: string) =>
+        fetch(new URL(path, info.httpBaseUrl), {
+          method: "POST",
+          headers: {
+            "content-type": "application/json",
+            ...(bearer ? { authorization: "Bearer " + bearer } : {}),
+          },
+          body: JSON.stringify(payload),
+        });
+      async function pair(url: string) {
+        const credential = new URLSearchParams(new URL(url).hash.slice(1)).get("token");
+        const response = await post("/oauth/token", { grantType: "pairing-token", credential });
+        expect(response.status).toBe(200);
+        const body = (await response.json()) as {
+          sessionId: string;
+          accessToken: string;
+          refreshToken: string;
+        };
+        expect(body.sessionId).toBeTruthy();
+        expect(
+          (await post("/oauth/token", { grantType: "pairing-token", credential })).status,
+        ).toBe(401);
+        return body;
+      }
+      const paired = await pair(info.pairingUrl);
+      const renderer = await pair((await host.server.mintLoopbackRendererCredential())!.pairingUrl);
+      const ticket = (token: string) => post("/api/auth/websocket-ticket", {}, token);
+      expect((await ticket(renderer.accessToken)).status).toBe(200);
+      await host.dispose();
+      const stored = readFileSync(join(host.dataRoot, "remote-access-auth.json"), "utf8");
+      expect(stored).toContain(paired.sessionId);
+      expect(stored).not.toContain(renderer.sessionId);
+      expect(stored).not.toContain(paired.accessToken);
+      expect(stored).not.toContain(paired.refreshToken);
+      host = await makeHost();
+      info = await host.start();
+      expect((await ticket(renderer.accessToken)).status).toBe(401);
+      expect((await ticket(paired.accessToken)).status).toBe(200);
+      const refresh = () =>
+        post("/oauth/token", { grantType: "refresh_token", refreshToken: paired.refreshToken });
+      const rotated = await refresh();
+      expect(rotated.status).toBe(200);
+      const next = (await rotated.json()) as { accessToken: string };
+      expect((await ticket(paired.accessToken)).status).toBe(401);
+      expect((await ticket(next.accessToken)).status).toBe(200);
+      expect((await refresh()).status).toBe(401);
+      expect((await ticket(next.accessToken)).status).toBe(401);
     } finally {
       await host.dispose();
     }
@@ -336,16 +627,36 @@ describe("createHeadlessRemoteHost", () => {
     const held = Promise.withResolvers<Awaited<ReturnType<SendPush>>>();
     h.sendPush.mockReturnValue(held.promise);
     h.sharedSettings = { ...h.sharedSettings, remotePushEnabled: true };
+    mkdirSync(h.tmpBase, { recursive: true });
+    writeSharedSettingsFile(join(h.tmpBase, "settings.json"), h.sharedSettings);
     const host = await makeHost();
     let closing: Promise<void> | undefined;
     let successor: HostOwnerController | undefined;
     try {
       const file = pushRegistrationsFilePath(host.dataRoot);
-      new PushRegistrationStore(host.dataRoot).upsert({
-        deviceId: "synthetic-first",
-        platform: "android",
-        deviceToken: "synthetic-first-token",
+      const info = await host.start();
+      const credential = new URLSearchParams(new URL(info.pairingUrl).hash.slice(1)).get("token");
+      const pairing = await fetch(new URL("/oauth/token", info.httpBaseUrl), {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ grantType: "pairing-token", credential }),
       });
+      expect(pairing.status).toBe(200);
+      const { accessToken } = (await pairing.json()) as { accessToken: string };
+      const registration = await fetch(new URL("/api/push/register", info.httpBaseUrl), {
+        method: "POST",
+        headers: {
+          "content-type": "application/json",
+          authorization: "Bearer " + accessToken,
+          [REMOTE_PROTOCOL_VERSION_HEADER]: REMOTE_PROTOCOL_VERSION_HEADER_VALUE,
+        },
+        body: JSON.stringify({
+          deviceId: "synthetic-first",
+          platform: "android",
+          deviceToken: "synthetic-first-token",
+        }),
+      });
+      expect(registration.status).toBe(200);
       h.capturedOnEvent?.({
         type: "thread-state",
         threadId: "synthetic-thread",
@@ -353,7 +664,7 @@ describe("createHeadlessRemoteHost", () => {
         attention: "none",
         canResumeWithConfig: false,
       });
-      expect(h.sendPush).toHaveBeenCalledOnce();
+      await vi.waitFor(() => expect(h.sendPush).toHaveBeenCalledOnce());
       closing = host.dispose();
       let closed = false;
       void closing.then(() => {
@@ -1168,7 +1479,7 @@ describe("createHeadlessRemoteHost", () => {
       h.threads = [{ id: "thread-1" }, { id: "thread-2" }];
       const publish = vi.spyOn(host.server, "publishSupervisorEvent");
 
-      h.capturedOnReset?.();
+      await h.capturedOnReset?.();
 
       expect(publish.mock.calls).toHaveLength(2);
       expect(publish.mock.calls).toEqual(
@@ -1183,16 +1494,15 @@ describe("createHeadlessRemoteHost", () => {
   });
 
   it("publishes unresolved custody on reset without inactivating that thread", async () => {
-    const open = vi.spyOn(ExecutionCustodyJournal, "open");
+    const open = vi.spyOn(ExecutionCustodyJournal, "openManaged");
     const observed = vi.fn<(event: SupervisorEvent) => void>();
     const host = await makeHost({ onSupervisorEvent: observed });
     try {
       await host.start();
-      const journal = open.mock.results.at(-1)!.value;
+      const journal = await open.mock.results.at(-1)!.value;
       const operationId = randomUUID();
-      journal.prepareControlledLaunch({ operationId, launch: { threadId: "blocked" } });
-      journal.markLaunchDispatching(operationId);
-      journal.markOwnerLost(operationId);
+      await journal.admitControlledLaunch({ operationId, launch: { threadId: "blocked" } });
+      await journal.transition({ action: "markOwnerLost", operationId: operationId });
       const base = {
         projectId: "project",
         title: "Fixture",
@@ -1225,7 +1535,7 @@ describe("createHeadlessRemoteHost", () => {
       });
       const publish = vi.spyOn(host.server, "publishSupervisorEvent");
 
-      h.capturedOnReset?.();
+      await h.capturedOnReset?.();
 
       expect(h.dbMarkLiveThreadsInactive).toHaveBeenLastCalledWith([], ["blocked"], undefined, []);
       expect(publish).toHaveBeenCalledWith(
@@ -1283,13 +1593,13 @@ describe("createHeadlessRemoteHost", () => {
       const supervisorNames = () =>
         (h.supervisorCall.mock.calls as unknown as Array<[string, unknown]>).map(([name]) => name);
       const first = await exchange(info.pairingUrl);
-      const second = await exchange(host.server.issueIndependentPairingUrl("Second client"));
+      const second = await exchange(await host.server.issueIndependentPairingUrl("Second client"));
 
       const watched = await call(first, "gitWatchProject", {
         projectId: "project-1",
         projectLocation: root,
       });
-      expect(watched.status).toBe(200);
+      expect(watched.status, await watched.text()).toBe(200);
       expect((await call(second, "gitUnwatchProject", { projectId: "project-1" })).status).toBe(
         200,
       );
@@ -1299,7 +1609,7 @@ describe("createHeadlessRemoteHost", () => {
       // A restarted supervisor gets the watches back from its start callback,
       // with no lease change and without starting a supervisor itself.
       h.supervisorCall.mockClear();
-      h.capturedOnReset?.();
+      await h.capturedOnReset?.();
       expect(h.capturedOnStarted).toBeTypeOf("function");
       h.capturedOnStarted?.();
       await vi.waitFor(() => expect(h.supervisorCall).toHaveBeenCalled());
@@ -1314,7 +1624,7 @@ describe("createHeadlessRemoteHost", () => {
       await host.dispose();
     }
     h.supervisorCall.mockClear();
-    h.capturedOnReset?.();
+    await h.capturedOnReset?.();
     h.capturedOnStarted?.();
     await new Promise<void>((resolve) => setImmediate(resolve));
     expect(h.supervisorCall).not.toHaveBeenCalled();
@@ -1350,6 +1660,8 @@ describe("createHeadlessRemoteHost", () => {
       mcpServers: [globalServer],
       disabledBuiltInMcpServers: { chrome: true },
     };
+    mkdirSync(h.tmpBase, { recursive: true });
+    writeSharedSettingsFile(join(h.tmpBase, "settings.json"), h.sharedSettings);
 
     const host = await makeHost();
     const resolver = (

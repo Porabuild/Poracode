@@ -1,106 +1,237 @@
-import { readCommittedRuntimeSnapshot } from "./runtimeSnapshotRead";
-import { getSqlite } from "./connection";
-import { readConversationSearchBatch, readConversationSearchPage } from "./conversationSearchReads";
-import { readRuntimeSnapshot } from "./runtimeReadSnapshot";
-import {
-  dbReadLatestThreadGoalItem,
-  dbReadThreadPromptIndex,
-  dbReadThreadConversationItemsPage,
-  dbReadThreadRuntimeItems,
-  dbReadThreadRuntimeItemsPage,
-  dbReadThreadRuntimeItemCursor,
-  dbReadThreadRuntimeItemsAfter,
-  dbGetThreadCompletedTurns,
-  dbGetThreadContextUsage,
-  dbGetThreadTokenUsage,
+import type { ConversationSearchPageReader } from "./conversationSearchReads";
+import type {
+  PersistedRuntimeItem,
+  PersistedCompletedTurn,
+  ThreadRuntimeSummary,
 } from "./runtimeItems";
-import { dbGetThreadRuntimeItemCommitted } from "./runtimeItemRead";
-import { dbGetProjects, dbGetState, dbGetThreads, dbGetThreadsPage } from "./projectsThreads";
-import { dbGetProjectNotes } from "./notes";
-import { dbListScheduleRuns } from "./scheduleRuns";
-import { readLegacyShellCatalog, readLegacyThreadCatalog } from "./legacyCatalogReads";
-import { assertLegacySnapshotWithinReservation } from "../remote/server/legacyReadPrecheck";
-import {
-  readBoundedHistorySnapshotData,
-  readBoundedHistoryItems,
-  readBoundedCompletedTurnPage,
-} from "../remote/server/boundedHistoryDatabaseReads";
-import {
-  buildCatalogThreadListPage,
-  buildCatalogProjectListPage,
-  readCatalogShellSnapshotPage,
-  restoreCatalogReadProjection,
-  type CatalogReadProjection,
-  type CatalogReadNegotiation,
-} from "../remote/server/catalogPageBuilders";
-import { buildCoreRollupSnapshot } from "../profile/coreStats";
-import { buildTokenRollupSnapshot } from "../profile/tokenStats";
+import type { PersistedRuntimePage, PersistedPromptIndex } from "@/shared/ipc/schemas";
+import type { Project, ProjectLocation, Thread, ThreadContextUsage } from "@/shared/contracts";
+import type { ThreadTokenUsage } from "@/shared/contracts/threadTokenUsage";
+import type { RuntimeItemRead } from "./runtimeItemRead";
+import type { RuntimePresentationSource } from "./runtimePresentationReads";
+import type {
+  DbThreadListPage,
+  DbThreadListPageQuery,
+  DbTraySnapshot,
+} from "./projectsThreads";
+import type {
+  CatalogReadProjection,
+  CatalogReadNegotiation,
+} from "../remote/server/catalogReadProjection";
+import type { CoreStatsProjection } from "../profile/coreStats";
+import type { TokenStatsProjection } from "../profile/tokenStats";
 
-/** Only committed, read-only operations belong here. The host owns fences and writes. */
-export const databaseReadOperations = {
-  conversationSearch: readConversationSearchPage,
-  conversationSearchBatch: readConversationSearchBatch,
-  legacyShellCatalog(options: Parameters<typeof readLegacyShellCatalog>[0]) {
-    assertLegacySnapshotWithinReservation(options);
-    return readLegacyShellCatalog(options);
-  },
-  legacyThreadCatalog: readLegacyThreadCatalog,
-  projects: dbGetProjects,
-  threads: dbGetThreads,
-  threadsPage: dbGetThreadsPage,
-  state: dbGetState,
-  notes: dbGetProjectNotes,
-  scheduleRuns: dbListScheduleRuns,
-  runtimeCursor: dbReadThreadRuntimeItemCursor,
-  runtimeItemsAfter: dbReadThreadRuntimeItemsAfter,
+import type { CatalogEffectiveCaps } from "../remote/server/catalogPageBudget";
+import type { RemoteRuntimeHistoryNotice } from "@/shared/remote";
+import type { HistoryRuntimeItem } from "@/shared/remote/historyPresentation";
+import type { HistoryPageRowMeta } from "./historyReadTypes";
+import type { MaterializedCompletedTurn } from "./completedTurnPageTypes";
+
+export interface BoundedHistoryItemsInput {
+  readonly threadId: string;
+  readonly beforePosition?: number;
+  readonly limit: number;
+  readonly targetTimelineEntryCount?: number;
+  readonly conversationOnly?: boolean;
+}
+
+export interface CompletedTurnPageInput {
+  readonly threadId: string;
+  readonly cursorIdx?: number;
+  readonly limit: number;
+  readonly caps: CatalogEffectiveCaps;
+}
+
+/** Type-only contract. Production has one dispatch table, RUST_READ_ROUTES. */
+export interface DatabaseReadOperations {
+  conversationSearch: ConversationSearchPageReader;
+  legacyShellCatalog(options: { threadListLimit?: number }): {
+    projects: Project[];
+    threads: Thread[];
+    summaries: Record<string, ThreadRuntimeSummary>;
+    nextCursor: string | null;
+  };
+  legacyThreadCatalog(query: DbThreadListPageQuery): DbThreadListPage & {
+    summaries: Record<string, ThreadRuntimeSummary>;
+  };
+  traySnapshot(): DbTraySnapshot;
+  threadContext(
+    id: string,
+    projectId?: string,
+  ): {
+    thread: import("@/shared/contracts").Thread | null;
+    project: import("@/shared/contracts").Project | null;
+  };
+  worktreeThreads(projectId?: string): {
+    id: string;
+    projectId: string;
+    worktreePath: string;
+    worktreeBranch?: string;
+    isWindows: boolean;
+  }[];
+  thread(id: string): import("@/shared/contracts").Thread | null;
+  project(id: string): import("@/shared/contracts").Project | null;
+  wslDistros(): string[];
+  historyRevision(threadId: string): string | null;
+  catalogMembership(
+    request: import("@/shared/remote/catalogReadContract").CatalogMembershipRequest,
+  ): import("@/shared/remote/catalogReadContract").CatalogMembershipResponse;
+  projects(limit?: number): Project[];
+  experimentAuthority(
+    checkouts: boolean,
+    threadId?: string,
+  ): {
+    revision: string;
+    raw: string | null;
+    groupId?: string;
+    projects: Pick<Project, "id" | "location">[];
+    threads: Pick<
+      import("@/shared/contracts").Thread,
+      "id" | "projectId" | "worktreePath" | "worktreeBranch"
+    >[];
+  };
+  notificationInfo(id: string): {
+    title: string;
+    project: string | null;
+    threadStatusSource?: import("@/shared/contracts").Thread["threadStatusSource"];
+  } | null;
+  projectThreadIds(projectId: string, workingOnly?: boolean): string[];
+  projectByLocation(location: ProjectLocation): Project | null;
+  locationRegistry(kind?: ProjectLocation["kind"]): {
+    projects: { id: string; location: ProjectLocation; remoteId?: Project["remoteId"] }[];
+    worktrees: { projectId: string; worktreePath: string }[];
+  };
+  threads(): Thread[];
+  threadsPage(query: DbThreadListPageQuery): DbThreadListPage;
+  state(key: string): string | null;
+  runtimeCursor(threadId: string): number;
+  runtimeItemsAfter(threadId: string, cursor: number): PersistedRuntimeItem[];
   catalogThreadPage(
     projection: CatalogReadProjection,
     negotiation: CatalogReadNegotiation,
     cursor: string | undefined,
-  ) {
-    return buildCatalogThreadListPage(
-      restoreCatalogReadProjection(projection),
-      negotiation,
-      cursor,
-    );
-  },
-  catalogProjectPage(negotiation: CatalogReadNegotiation, cursor: string | undefined) {
-    return buildCatalogProjectListPage({ seq: 0, options: {} }, negotiation, cursor);
-  },
-  catalogShell(projection: CatalogReadProjection, negotiation: CatalogReadNegotiation) {
-    return readCatalogShellSnapshotPage(projection, negotiation);
-  },
-  boundedSnapshot: readBoundedHistorySnapshotData,
-  boundedItems: readBoundedHistoryItems,
-  completedTurnPage: readBoundedCompletedTurnPage,
-  runtimeItems: dbReadThreadRuntimeItems,
-  runtimePage: dbReadThreadRuntimeItemsPage,
-  conversationPage: dbReadThreadConversationItemsPage,
-  runtimeItem: dbGetThreadRuntimeItemCommitted,
-  latestGoal: dbReadLatestThreadGoalItem,
-  promptIndex: dbReadThreadPromptIndex,
-  completedTurns: dbGetThreadCompletedTurns,
-  contextUsage: dbGetThreadContextUsage,
-  tokenUsage: dbGetThreadTokenUsage,
-  runtimeSnapshot: readCommittedRuntimeSnapshot,
-  profileCoreRollup: buildCoreRollupSnapshot,
-  profileTokenRollup: buildTokenRollupSnapshot,
-};
+  ): string;
+  catalogProjectPage(negotiation: CatalogReadNegotiation, cursor: string | undefined): string;
+  catalogShell(
+    projection: CatalogReadProjection,
+    negotiation: CatalogReadNegotiation,
+  ): import("../remote/server/catalogShellBody").CatalogShellPageBody;
+  completedTurnPage(input: CompletedTurnPageInput): string;
+  boundedItems(
+    input: BoundedHistoryItemsInput,
+    caps: CatalogEffectiveCaps,
+    runtimeNotice: RemoteRuntimeHistoryNotice | undefined,
+    compactDetails: boolean,
+    deferFileChangeBodies?: boolean,
+    threadTurnActive?: boolean,
+  ): string;
+  imageReference(
+    input: {
+      threadId: string;
+      itemId: string;
+      path: import("@/shared/inlineImagePayload").InlineImagePath;
+    } & ({ mode: "metadata" | "full" } | { mode: "preview"; hash: string; bytes: number }),
+  ):
+    | { kind: "metadata"; hash: string }
+    | { kind: "inline"; value: string }
+    | { kind: "blob"; hash: string; mime: string; data: string }
+    | null;
+  historyDetail(
+    threadId: string,
+    itemId: string,
+    caps: CatalogEffectiveCaps,
+  ): import("@/shared/remote/historyPresentation").HistoryItemDetail | null;
+  historyResume(
+    threadId: string,
+    limit: number,
+    caps: CatalogEffectiveCaps,
+  ): {
+    thread: import("@/shared/contracts").Thread;
+    turns: MaterializedCompletedTurn[];
+    more: boolean;
+    contextUsage: ThreadContextUsage | null;
+  };
+  presentationSources(
+    threadId: string,
+    itemIds: string[],
+    commands: boolean,
+  ): RuntimePresentationSource[];
+  boundedSnapshot(
+    threadId: string,
+    input: {
+      readonly compactDetails: boolean;
+      readonly deferFileChangeBodies?: boolean;
+      readonly deferUnsettledFileChanges?: boolean;
+      readonly includeTerminalScrollback: boolean;
+      readonly completedTurnsLimit: number;
+      readonly targetTimelineEntryCount: number;
+      readonly caps: CatalogEffectiveCaps;
+    },
+  ): {
+    keptMeta: readonly HistoryPageRowMeta[];
+    projectedDesc: readonly HistoryRuntimeItem[];
+    itemsOmitted: boolean;
+    newestCandidatePosition: number | undefined;
+    turnsMeta: MaterializedCompletedTurn[];
+    turnsOmitted: boolean;
+    goal: PersistedRuntimeItem | null;
+    contextUsage: ThreadContextUsage | null;
+    terminalScrollback: string;
+  };
+  openRequestItems(threadId: string): PersistedRuntimeItem[];
+  runtimeItems(threadId: string): PersistedRuntimeItem[];
+  runtimePage(
+    threadId: string,
+    beforePosition: number | undefined,
+    limit: number,
+    targetTimelineEntryCount?: number,
+  ): PersistedRuntimePage;
+  conversationPage(
+    threadId: string,
+    beforePosition: number | undefined,
+    limit: number,
+  ): PersistedRuntimePage;
+  runtimeItem: RuntimeItemRead;
+  latestGoal(threadId: string): PersistedRuntimeItem | null;
+  promptIndex(threadId: string, maxPrompts?: number): PersistedPromptIndex;
+  completedTurns(threadId: string): PersistedCompletedTurn[];
+  contextUsage(threadId: string): ThreadContextUsage | null;
+  tokenUsage(threadId: string): ThreadTokenUsage | null;
+  runtimeSnapshot(
+    threadId: string,
+    options: {
+      runtimePage?: boolean;
+      targetTimelineEntryCount?: number;
+      terminalScrollback?: boolean;
+      omitScrollback?: boolean;
+    },
+  ): {
+    runtimePage: PersistedRuntimePage | null;
+    runtimeItems: PersistedRuntimeItem[];
+    latestGoal: PersistedRuntimeItem | null | null;
+    completedTurns: PersistedCompletedTurn[];
+    contextUsage: ThreadContextUsage | null;
+    terminalScrollback: string;
+  };
+  profileCoreStats(
+    offset: number,
+    todayIndex: number,
+    windowDays?: number,
+    provider?: string,
+  ): CoreStatsProjection;
+  profileTokenStats(
+    offset: number,
+    todayIndex: number,
+    windowDays?: number,
+    provider?: string,
+    nowMs?: number,
+  ): TokenStatsProjection;
+}
 
-export type DatabaseReadOperation = keyof typeof databaseReadOperations;
+export type DatabaseReadOperation = keyof DatabaseReadOperations;
 export type DatabaseReadArguments<K extends DatabaseReadOperation> = Parameters<
-  (typeof databaseReadOperations)[K]
+  DatabaseReadOperations[K]
 >;
 export type DatabaseReadResult<K extends DatabaseReadOperation> = ReturnType<
-  (typeof databaseReadOperations)[K]
+  DatabaseReadOperations[K]
 >;
-
-export function executeDatabaseRead<K extends DatabaseReadOperation>(
-  operation: K,
-  args: DatabaseReadArguments<K>,
-): DatabaseReadResult<K> {
-  const read = databaseReadOperations[operation] as (
-    ...args: DatabaseReadArguments<K>
-  ) => DatabaseReadResult<K>;
-  return readRuntimeSnapshot(getSqlite(), () => read(...args));
-}

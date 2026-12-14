@@ -31,6 +31,7 @@ const mocks = vi.hoisted(() => ({
     handleSupervisorReset: ReturnType<typeof vi.fn<() => void>>;
   }>,
   settingsAccessOptions: [] as Array<Record<string, unknown>>,
+  settingsSnapshot: null as unknown,
   settingsAccesses: [] as Array<{
     call: ReturnType<typeof vi.fn>;
     editSettingsField: ReturnType<typeof vi.fn>;
@@ -62,16 +63,21 @@ const mocks = vi.hoisted(() => ({
     startIfEnabled: () => Promise.resolve(),
     dispose: () => Promise.resolve(),
   })),
-  readOrCreateRemoteAccessIdentity: vi.fn<(baseDir: string) => { desktopId: string }>(() => ({
-    desktopId: "desktop-1",
-  })),
 }));
 
 vi.mock("@/host/db", () => ({
   dbGetProjects: vi.fn<() => never[]>(() => []),
   dbGetThreads: () => mocks.threads,
   dbGetThread: (threadId: string) => mocks.threads.find((thread) => thread.id === threadId) ?? null,
-  dbMarkLiveThreadsInactive: mocks.dbMarkLiveThreadsInactive,
+  dbRecoverLiveThreads: mocks.dbMarkLiveThreadsInactive,
+  dbProjectRecovery: async ({ blocked }: { blocked: string[] }) => {
+    mocks.dbMarkLiveThreadsInactive([], blocked, undefined, []);
+    const rows = mocks.threads as import("@/shared/contracts").Thread[];
+    return {
+      queue: rows.filter((row) => !blocked.includes(row.id)).map((row) => row.id),
+      updates: rows.filter((row) => row.status === "error" || row.status === "inactive"),
+    };
+  },
   onProjectThreadDataChanged: mocks.onProjectThreadDataChanged,
 }));
 
@@ -94,10 +100,6 @@ vi.mock("@/host/profile", () => ({
 vi.mock("@/host/sharedSettingsFile", () => ({
   readSharedSettingsFile: vi.fn<() => Record<string, never>>(() => ({})),
   writeSharedSettingsFile: vi.fn<() => void>(() => {}),
-}));
-
-vi.mock("@/host/remote/identity", () => ({
-  readOrCreateRemoteAccessIdentity: mocks.readOrCreateRemoteAccessIdentity,
 }));
 
 vi.mock("./BackendDurableServices", () => ({
@@ -131,7 +133,7 @@ vi.mock("./BackendSettingsService", () => ({
   createBackendSettingsAccess: (accessOptions: Record<string, unknown>) => {
     mocks.settingsAccessOptions.push(accessOptions);
     const access = {
-      call: vi.fn<() => Promise<null>>(async () => null),
+      call: vi.fn<() => Promise<SharedSettings>>(async () => mocks.settingsSnapshot as SharedSettings),
       editSettingsField: vi.fn<() => Promise<null>>(async () => null),
       commitCompatPatch: vi.fn<() => Promise<null>>(async () => null),
       editPreferences: vi.fn<
@@ -171,7 +173,7 @@ import {
 import { writeSharedSettingsFile } from "@/host/sharedSettingsFile";
 import { defaultSharedSettings, type SharedSettings } from "@/shared/settings";
 import type { Project } from "@/shared/contracts";
-import { ExecutionCustodyJournal } from "./executionCustody/ExecutionCustodyJournal";
+import { ExecutionCustodyJournal } from "./executionCustody/ExecutionCustodyJournal.testFixtures";
 
 function initialize(
   desktop: boolean,
@@ -200,7 +202,9 @@ function initialize(
 }
 
 function options(desktop: boolean) {
+  mocks.settingsSnapshot = defaultSharedSettings;
   return {
+    hostId: "desktop-1",
     initialize: initialize(desktop),
     host: {
       getDataCustody: vi.fn<BackendHostCore["getDataCustody"]>(() => ({
@@ -383,9 +387,44 @@ describe("BackendDesktopServices projection invalidation", () => {
 });
 
 describe("BackendDesktopServices settings notifications", () => {
-  it("invalidates plugin inventory even when package changes keep the same manifest version", () => {
+  it("updates the cached snapshot on commit and refuses reads after its lease generation retires", async () => {
     const serviceOptions = options(true);
     void new BackendDesktopServices(serviceOptions);
+
+    const controllerOptions = mocks.createDesktopRemoteAccessController.mock.calls.at(-1)![0] as {
+      settingsWrites: { ready(): Promise<void>; readSettings(): SharedSettings };
+    };
+    await controllerOptions.settingsWrites.ready();
+    expect(controllerOptions.settingsWrites.readSettings()).toEqual(defaultSharedSettings);
+
+    const updated = { ...defaultSharedSettings, themeMode: "dark" as const };
+    const { onChanged } = mocks.settingsAccessOptions.at(-1)! as {
+      onChanged(settings: SharedSettings, change: unknown): void;
+    };
+    onChanged(updated, { status: "committed", changes: [] });
+    expect(controllerOptions.settingsWrites.readSettings()).toEqual(updated);
+
+    const custody = serviceOptions.host.getDataCustody as ReturnType<typeof vi.fn>;
+    custody.mockReturnValue(null);
+    expect(() => controllerOptions.settingsWrites.readSettings()).toThrow(
+      "Desktop settings require active data custody.",
+    );
+    custody.mockReturnValue({
+      generation: "replacement-fence",
+      assertActive: vi.fn<() => void>(),
+    });
+    expect(() => controllerOptions.settingsWrites.readSettings()).toThrow(
+      "Desktop settings custody generation changed.",
+    );
+  });
+
+  it("invalidates plugin inventory even when package changes keep the same manifest version", async () => {
+    const serviceOptions = options(true);
+    void new BackendDesktopServices(serviceOptions);
+    const controllerOptions = mocks.createDesktopRemoteAccessController.mock.calls.at(-1)![0] as {
+      settingsWrites: { ready(): Promise<void> };
+    };
+    await controllerOptions.settingsWrites.ready();
     const accessOptions = mocks.settingsAccessOptions.at(-1)!;
     const { onChanged } = accessOptions as {
       onChanged(settings: SharedSettings, change: unknown): void;
@@ -408,6 +447,10 @@ describe("BackendDesktopServices settings notifications", () => {
       throw error;
     });
     void new BackendDesktopServices(serviceOptions);
+    const controllerOptions = mocks.createDesktopRemoteAccessController.mock.calls.at(-1)![0] as {
+      settingsWrites: { ready(): Promise<void> };
+    };
+    await controllerOptions.settingsWrites.ready();
     const durable = mocks.durableOptions.at(-1) as unknown as {
       editPreferences(compute: (settings: SharedSettings) => SharedSettings): Promise<unknown>;
     };
@@ -438,6 +481,78 @@ describe("BackendDesktopServices settings notifications", () => {
       settings: defaultSharedSettings,
     });
     expect(serviceOptions.reportError).toHaveBeenCalledExactlyOnceWith(error);
+  });
+
+  it("retries a settings snapshot open that failed before loading committed state", async () => {
+    const serviceOptions = options(true);
+    void new BackendDesktopServices(serviceOptions);
+    const controllerOptions = mocks.createDesktopRemoteAccessController.mock.calls.at(-1)![0] as {
+      settingsWrites: { ready(): Promise<void>; readSettings(): SharedSettings };
+    };
+    const access = mocks.settingsAccesses.at(-1)!;
+    access.call
+      .mockRejectedValueOnce(new Error("Native settings reader unavailable."))
+      .mockResolvedValueOnce(defaultSharedSettings);
+
+    await expect(controllerOptions.settingsWrites.ready()).rejects.toThrow(
+      "Native settings reader unavailable.",
+    );
+    await expect(controllerOptions.settingsWrites.ready()).resolves.toBeUndefined();
+    expect(access.call).toHaveBeenCalledTimes(2);
+    expect(controllerOptions.settingsWrites.readSettings()).toEqual(defaultSharedSettings);
+  });
+
+  it("preserves a committed notification received while the initial snapshot is loading", async () => {
+    const serviceOptions = options(true);
+    void new BackendDesktopServices(serviceOptions);
+    const controllerOptions = mocks.createDesktopRemoteAccessController.mock.calls.at(-1)![0] as {
+      settingsWrites: { ready(): Promise<void>; readSettings(): SharedSettings };
+    };
+    const access = mocks.settingsAccesses.at(-1)!;
+    const initialSnapshot = Promise.withResolvers<SharedSettings>();
+    access.call.mockReturnValueOnce(initialSnapshot.promise);
+    const opening = controllerOptions.settingsWrites.ready();
+
+    // The real authority captures custody before its first native read. A
+    // concurrent committed edit is therefore eligible to notify during seed.
+    (mocks.settingsAccessOptions.at(-1)!.lease as () => unknown)();
+    const committed = { ...defaultSharedSettings, themeMode: "dark" as const };
+    (mocks.settingsAccessOptions.at(-1)!.onChanged as (
+      settings: SharedSettings,
+      change: unknown,
+    ) => void)(committed, { status: "committed", changes: [] });
+    initialSnapshot.resolve(defaultSharedSettings);
+
+    await expect(opening).resolves.toBeUndefined();
+    expect(controllerOptions.settingsWrites.readSettings()).toEqual(committed);
+    expect(serviceOptions.emitNativeEvent).toHaveBeenCalledWith({
+      type: "shared-settings-changed",
+      settings: committed,
+    });
+  });
+
+  it("drops a settings notification from a retired custody generation", async () => {
+    const serviceOptions = options(true);
+    void new BackendDesktopServices(serviceOptions);
+    const controllerOptions = mocks.createDesktopRemoteAccessController.mock.calls.at(-1)![0] as {
+      settingsWrites: { ready(): Promise<void> };
+    };
+    await controllerOptions.settingsWrites.ready();
+    const onChanged = (mocks.settingsAccessOptions.at(-1)! as {
+      onChanged(settings: SharedSettings, change: unknown): void;
+    }).onChanged;
+    const custody = serviceOptions.host.getDataCustody as ReturnType<typeof vi.fn>;
+    custody.mockReturnValue({
+      generation: "replacement-fence",
+      assertActive: vi.fn<() => void>(),
+    });
+
+    onChanged(defaultSharedSettings, {
+      status: "committed",
+      changes: [{ subject: { kind: "field", field: "installedPlugins" } }],
+    });
+
+    expect(serviceOptions.emitNativeEvent).not.toHaveBeenCalled();
   });
 });
 
@@ -483,7 +598,7 @@ describe("BackendDesktopServices supervisor reset", () => {
     ).toBeLessThan(handleSupervisorReset.mock.invocationCallOrder[0]!);
   });
 
-  it("publishes a recovery error rather than inactivity for blocked custody", () => {
+  it("publishes a recovery error rather than inactivity for blocked custody", async () => {
     const dir = mkdtempSync(join(tmpdir(), "poracode-desktop-custody-"));
     const journal = ExecutionCustodyJournal.open({
       path: join(dir, "custody.sqlite"),
@@ -526,9 +641,9 @@ describe("BackendDesktopServices supervisor reset", () => {
         );
       });
       const config = options(true);
-      config.host.isExecutionScopeBlocked = (threadId) => journal.isScopeBlocked(threadId);
+      config.host.recoveryBlockedThreadIds = () => journal.recoveryBlockedThreadIds();
       const services = new BackendDesktopServices(config);
-      const events = services.markLiveThreadsInactive();
+      const events = await services.markLiveThreadsInactive();
       expect(mocks.dbMarkLiveThreadsInactive).toHaveBeenCalledWith([], ["blocked"], undefined, []);
       expect(events).toContainEqual(
         expect.objectContaining({ threadId: "blocked", status: "error" }),

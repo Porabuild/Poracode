@@ -1,3 +1,4 @@
+import { useNativeRemoteProfile } from "@/host/remote/nativeRemoteProfile.testFixtures";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -46,9 +47,6 @@ vi.mock("@/host/remote/config", async (importOriginal) => ({
   remoteForwardBaseUrl: () => undefined,
   resolveRemoteAccessPort: async () => 0,
 }));
-vi.mock("@/host/remote/identity", () => ({
-  readOrCreateRemoteAccessIdentity: () => ({ desktopId: "fixture-host", label: "Fixture" }),
-}));
 vi.mock("@/host/remote/portForward/portForwarding", () => ({
   createPortForwarding: () => ({ gateway: {}, proxy: {}, dispose() {} }),
 }));
@@ -76,6 +74,7 @@ async function exchangeToken(info: RemoteAccessServerInfo): Promise<string> {
   return ((await response.json()) as { accessToken: string }).accessToken;
 }
 
+const profileDir = useNativeRemoteProfile();
 const fixtures: Array<{ root: string; controller: DesktopRemoteAccessController }> = [];
 const environmentRoots: string[] = [];
 
@@ -87,9 +86,8 @@ beforeEach(() => {
 });
 
 afterEach(async () => {
-  for (const { root, controller } of fixtures.splice(0)) {
+  for (const { controller } of fixtures.splice(0)) {
     await controller.dispose().catch(() => {});
-    rmSync(root, { recursive: true, force: true });
   }
   for (const root of environmentRoots.splice(0)) rmSync(root, { recursive: true, force: true });
   vi.restoreAllMocks();
@@ -98,7 +96,7 @@ afterEach(async () => {
 async function fixture(options: {
   readonly environments?: EnvironmentRuntimeService;
 }): Promise<DesktopRemoteAccessController> {
-  const root = mkdtempSync(join(tmpdir(), "poracode-desktop-environments-"));
+  const root = profileDir();
   const controller = createDesktopRemoteAccessController({
     appVersion: "fixture",
     channel: "stable",
@@ -108,6 +106,7 @@ async function fixture(options: {
     truncateThreadRuntime: vi.fn<NonNullable<RemoteAccessServerOptions["truncateThreadRuntime"]>>(),
     dispatchThreadCommand: () => false,
     settingsWrites: {
+      readSettings: () => h.settings,
       commitCompatPatch: async (patch) => {
         const merged = { ...h.settings } as Record<string, unknown>;
         for (const [key, value] of Object.entries(patch)) {

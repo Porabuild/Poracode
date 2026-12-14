@@ -1,3 +1,8 @@
+vi.mock("@/shared/ipc/transport/framedChild",async()=>import("@/shared/ipc/transport/framedChild.testFixtures"));
+vi.mock(
+  "@/host/supervisor/nativeSupervisor",
+  async () => import("@/host/supervisor/nativeSupervisor.testFixtures"),
+);
 import { createHash } from "node:crypto";
 import { writeFileSync } from "node:fs";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -17,7 +22,10 @@ import {
 import { estimateRuntimeEventBytes } from "@/shared/runtimeEventSize";
 import { getSqlite } from "./connection";
 import { runtimePersistenceController } from "./runtimePersistenceRuntime";
-import { applyRuntimeEventBatchesNow, applyThreadRuntimeEventsNow } from "./runtimeItemsWriter";
+import {
+  applyRuntimeEventBatchesNow,
+  applyThreadRuntimeEventsNow,
+} from "./runtimeItemsWriter.testFixtures";
 import { RuntimeWriteQueue } from "./runtimeWriteQueue";
 import {
   durableRuntimeRows,

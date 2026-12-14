@@ -1,3 +1,4 @@
+import { fixtureTerminalQueue } from "@/host/remote/server/terminalScrollbackPersistence.testFixtures";
 import { describe, expect, it, vi } from "vitest";
 import { resetRuntimePersistenceForTests } from "@/host/db/runtimePersistenceRuntime";
 import {
@@ -12,7 +13,7 @@ import {
 describe("TerminalScrollbackPersistence", () => {
   it("coalesces output and flushes it at terminal exit", () => {
     const append = vi.fn<(threadId: string, data: string, outputLength: number) => void>();
-    const persistence = new TerminalScrollbackPersistence({ append });
+    const persistence = fixtureTerminalQueue({ append });
 
     persistence.handle({
       type: "thread-output",
@@ -34,10 +35,10 @@ describe("TerminalScrollbackPersistence", () => {
     expect(append).toHaveBeenCalledWith("thread-1", "onetwo", 6);
   });
 
-  it("drops pending output and clears durable state on reset", () => {
+  it("drops pending output and clears durable state on reset", async () => {
     const append = vi.fn<(threadId: string, data: string, outputLength: number) => void>();
     const clear = vi.fn<(threadId: string) => void>();
-    const persistence = new TerminalScrollbackPersistence({ append, clear });
+    const persistence = fixtureTerminalQueue({ append, clear });
 
     persistence.handle({
       type: "thread-output",
@@ -47,15 +48,15 @@ describe("TerminalScrollbackPersistence", () => {
       terminalInstanceId: "gen-test",
     });
     persistence.handle({ type: "thread-reset", threadId: "thread-1" });
-    persistence.flush();
+    await persistence.drain();
 
     expect(append).not.toHaveBeenCalled();
     expect(clear).toHaveBeenCalledWith("thread-1");
   });
 
-  it("does not persist transient shell-action output", () => {
+  it("does not persist transient shell-action output", async () => {
     const append = vi.fn<(threadId: string, data: string, outputLength: number) => void>();
-    const persistence = new TerminalScrollbackPersistence({ append });
+    const persistence = fixtureTerminalQueue({ append });
     persistence.handle({
       type: "thread-output",
       threadId: "shell:git-status",
@@ -63,24 +64,24 @@ describe("TerminalScrollbackPersistence", () => {
       outputLength: 5,
       terminalInstanceId: "gen-test",
     });
-    persistence.flush();
+    await persistence.drain();
     expect(append).not.toHaveBeenCalled();
   });
 
-  it("ignores supervisor events that are not terminal output", () => {
+  it("ignores supervisor events that are not terminal output", async () => {
     const append = vi.fn<(threadId: string, data: string, outputLength: number) => void>();
-    const persistence = new TerminalScrollbackPersistence({ append });
+    const persistence = fixtureTerminalQueue({ append });
 
     persistence.handle({ type: "thread-scrollback-resync", threadId: "thread-1" });
-    persistence.flush();
+    await persistence.drain();
 
     expect(append).not.toHaveBeenCalled();
     expect(persistence.getPendingBytes()).toBe(0);
   });
 
-  it("flushes pending output before a generation change (mirrors SupervisorIpcSender)", () => {
+  it("flushes pending output before a generation change (mirrors SupervisorIpcSender)", async () => {
     const append = vi.fn<(threadId: string, data: string, outputLength: number) => void>();
-    const persistence = new TerminalScrollbackPersistence({ append });
+    const persistence = fixtureTerminalQueue({ append });
 
     persistence.handle({
       type: "thread-output",
@@ -101,7 +102,7 @@ describe("TerminalScrollbackPersistence", () => {
     expect(append).toHaveBeenCalledTimes(1);
     expect(append).toHaveBeenCalledWith("thread-1", "old", 3);
 
-    persistence.flush();
+    await persistence.drain();
     expect(append).toHaveBeenCalledTimes(2);
     expect(append).toHaveBeenLastCalledWith("thread-1", "new", 3);
   });
@@ -118,26 +119,26 @@ describe("TerminalScrollbackPersistence B1 bounds and failure contract", () => {
     } as const;
   }
 
-  it("retains a failed flush, never throws, and commits on retry", () => {
+  it("retains a failed flush, never throws, and commits on retry", async () => {
     vi.useFakeTimers();
     try {
       let fail = true;
       const append = vi.fn<(threadId: string, data: string, outputLength: number) => void>(() => {
         if (fail) throw Object.assign(new Error("full"), { code: "SQLITE_FULL" });
       });
-      const persistence = new TerminalScrollbackPersistence({
+      const persistence = fixtureTerminalQueue({
         append,
         maxPendingBytes: 1_000,
         maxPendingBytesPerThread: 1_000,
       });
 
       persistence.handle(output("thread-1", "one"));
-      vi.advanceTimersByTime(250);
+      await vi.advanceTimersByTimeAsync(250);
       expect(append).toHaveBeenCalledTimes(1);
       expect(persistence.getPendingBytes()).toBe(3);
 
       fail = false;
-      persistence.flush();
+      await persistence.drain();
       expect(append).toHaveBeenCalledTimes(2);
       expect(persistence.getPendingBytes()).toBe(0);
     } finally {
@@ -145,19 +146,20 @@ describe("TerminalScrollbackPersistence B1 bounds and failure contract", () => {
     }
   });
 
-  it("never lets a clear failure escape the supervisor handler", () => {
+  it("never lets a clear failure escape the supervisor handler", async () => {
     const clear = vi.fn<(threadId: string) => void>(() => {
       throw Object.assign(new Error("readonly"), { code: "SQLITE_READONLY" });
     });
-    const persistence = new TerminalScrollbackPersistence({
+    const persistence = fixtureTerminalQueue({
       append: vi.fn<(threadId: string, data: string, outputLength: number) => void>(),
       clear,
     });
     expect(() => persistence.handle({ type: "thread-reset", threadId: "thread-1" })).not.toThrow();
-    expect(clear).toHaveBeenCalledOnce();
+    await expect(persistence.drain()).rejects.toThrow("readonly");
+    expect(clear).toHaveBeenCalledTimes(2);
   });
 
-  it("commits the healthy thread and retries only the failed one", () => {
+  it("commits the healthy thread and retries only the failed one", async () => {
     vi.useFakeTimers();
     try {
       let failThread2 = true;
@@ -168,11 +170,11 @@ describe("TerminalScrollbackPersistence B1 bounds and failure contract", () => {
           }
         },
       );
-      const persistence = new TerminalScrollbackPersistence({ append });
+      const persistence = fixtureTerminalQueue({ append });
 
       persistence.handle(output("thread-1", "aaa"));
       persistence.handle(output("thread-2", "bbb"));
-      vi.advanceTimersByTime(250);
+      await vi.advanceTimersByTimeAsync(250);
 
       expect(append).toHaveBeenCalledWith("thread-1", "aaa", 3);
       expect(append).toHaveBeenCalledWith("thread-2", "bbb", 3);
@@ -180,43 +182,45 @@ describe("TerminalScrollbackPersistence B1 bounds and failure contract", () => {
       expect(persistence.getDroppedBytes()).toBe(0);
 
       const firstFlushAttempts = append.mock.calls.length;
-      vi.advanceTimersByTime(250);
+      await vi.advanceTimersByTimeAsync(250);
       expect(append.mock.calls.slice(firstFlushAttempts).map(([threadId]) => threadId)).toEqual([
         "thread-2",
       ]);
       expect(persistence.getPendingBytes()).toBe(3);
 
       failThread2 = false;
-      vi.advanceTimersByTime(250);
+      await vi.advanceTimersByTimeAsync(250);
       expect(append).toHaveBeenLastCalledWith("thread-2", "bbb", 3);
       expect(persistence.getPendingBytes()).toBe(0);
       const committedAttempts = append.mock.calls.length;
-      vi.advanceTimersByTime(1000);
+      await vi.advanceTimersByTimeAsync(1000);
       expect(append).toHaveBeenCalledTimes(committedAttempts);
     } finally {
       vi.useRealTimers();
     }
   });
 
-  it("folds new output into a retained failed batch and retries the combined data", () => {
+  it("retries the immutable failed batch before newer output", async () => {
     vi.useFakeTimers();
     try {
       let fail = true;
       const append = vi.fn<(threadId: string, data: string, outputLength: number) => void>(() => {
         if (fail) throw Object.assign(new Error("full"), { code: "SQLITE_FULL" });
       });
-      const persistence = new TerminalScrollbackPersistence({ append });
+      const persistence = fixtureTerminalQueue({ append });
 
       persistence.handle(output("thread-1", "old", 3));
-      vi.advanceTimersByTime(250);
+      await vi.advanceTimersByTimeAsync(250);
       expect(persistence.getPendingBytes()).toBe(3);
 
       persistence.handle(output("thread-1", "new", 6));
       expect(persistence.getPendingBytes()).toBe(6);
 
       fail = false;
-      vi.advanceTimersByTime(250);
-      expect(append).toHaveBeenLastCalledWith("thread-1", "oldnew", 6);
+      await vi.advanceTimersByTimeAsync(250);
+      expect(append).toHaveBeenLastCalledWith("thread-1", "old", 3);
+      await persistence.drain();
+      expect(append).toHaveBeenLastCalledWith("thread-1", "new", 6);
       expect(persistence.getPendingBytes()).toBe(0);
     } finally {
       vi.useRealTimers();
@@ -230,7 +234,7 @@ describe("TerminalScrollbackPersistence B1 bounds and failure contract", () => {
       const append = vi.fn<(threadId: string, data: string, outputLength: number) => void>(() => {
         throw Object.assign(new Error("full"), { code: "SQLITE_FULL" });
       });
-      const persistence = new TerminalScrollbackPersistence({
+      const persistence = fixtureTerminalQueue({
         append,
         onOverflow: () => {
           throw hookError;
@@ -253,7 +257,7 @@ describe("TerminalScrollbackPersistence B1 bounds and failure contract", () => {
 
   it("enforces the per-thread cap after failure even below the global cap", () => {
     const onOverflow = vi.fn<(threadIds: string[]) => void>();
-    const persistence = new TerminalScrollbackPersistence({
+    const persistence = fixtureTerminalQueue({
       append: () => {
         throw Object.assign(new Error("full"), { code: "SQLITE_FULL" });
       },
@@ -267,14 +271,14 @@ describe("TerminalScrollbackPersistence B1 bounds and failure contract", () => {
     expect(onOverflow).toHaveBeenCalledWith(["thread-1"]);
   });
 
-  it("bounds small batches across threads and retains that bound through failed retries", () => {
+  it("bounds small batches across threads and retains that bound through failed retries", async () => {
     vi.useFakeTimers();
     try {
       const onOverflow = vi.fn<(threadIds: string[]) => void>();
       const append = vi.fn<(threadId: string, data: string, outputLength: number) => void>(() => {
         throw Object.assign(new Error("full"), { code: "SQLITE_FULL" });
       });
-      const persistence = new TerminalScrollbackPersistence({
+      const persistence = fixtureTerminalQueue({
         append,
         onOverflow,
         maxPendingBytes: 10,
@@ -286,7 +290,7 @@ describe("TerminalScrollbackPersistence B1 bounds and failure contract", () => {
       expect(persistence.getDroppedBytes()).toBe(6);
       expect(onOverflow).toHaveBeenCalledWith(["thread-1"]);
       const attempts = append.mock.calls.length;
-      vi.advanceTimersByTime(1000);
+      await vi.advanceTimersByTimeAsync(1000);
       expect(persistence.getPendingBytes()).toBe(6);
       expect(append.mock.calls.slice(attempts).every(([threadId]) => threadId === "thread-2")).toBe(
         true,
@@ -294,14 +298,14 @@ describe("TerminalScrollbackPersistence B1 bounds and failure contract", () => {
       persistence.handle({ type: "thread-reset", threadId: "thread-2" });
       expect(persistence.getPendingBytes()).toBe(0);
       const finalAttempts = append.mock.calls.length;
-      vi.advanceTimersByTime(1000);
+      await vi.advanceTimersByTimeAsync(1000);
       expect(append).toHaveBeenCalledTimes(finalAttempts);
     } finally {
       vi.useRealTimers();
     }
   });
 
-  it("removes failed old-generation accounting before accepting its replacement", () => {
+  it("accounts for a failed generation separately until its receipt lands", async () => {
     resetRuntimePersistenceForTests();
     vi.useFakeTimers();
     try {
@@ -309,16 +313,17 @@ describe("TerminalScrollbackPersistence B1 bounds and failure contract", () => {
       const append = vi.fn<(threadId: string, data: string, outputLength: number) => void>(() => {
         if (fail) throw Object.assign(new Error("full"), { code: "SQLITE_FULL" });
       });
-      const persistence = new TerminalScrollbackPersistence({ append });
+      const persistence = fixtureTerminalQueue({ append });
       persistence.handle(output("thread-1", "old"));
       persistence.handle({ ...output("thread-1", "new"), terminalInstanceId: "new-generation" });
-      expect(persistence.getPendingBytes()).toBe(3);
+      await vi.advanceTimersByTimeAsync(0);
+      expect(persistence.getPendingBytes()).toBe(6);
       fail = false;
-      persistence.flush();
+      await persistence.drain();
       expect(append).toHaveBeenLastCalledWith("thread-1", "new", 3);
       expect(persistence.getPendingBytes()).toBe(0);
       const successfulFlushAttempts = append.mock.calls.length;
-      vi.advanceTimersByTime(250);
+      await vi.advanceTimersByTimeAsync(250);
       expect(append).toHaveBeenCalledTimes(successfulFlushAttempts);
     } finally {
       resetRuntimePersistenceForTests();
@@ -326,9 +331,9 @@ describe("TerminalScrollbackPersistence B1 bounds and failure contract", () => {
     }
   });
 
-  it("flushes immediately once a coalesced batch reaches the 64 KiB write bound", () => {
+  it("flushes immediately once a coalesced batch reaches the 64 KiB write bound", async () => {
     const append = vi.fn<(threadId: string, data: string, outputLength: number) => void>();
-    const persistence = new TerminalScrollbackPersistence({ append });
+    const persistence = fixtureTerminalQueue({ append });
     const chunk = "x".repeat(32 * 1024);
 
     persistence.handle(output("thread-1", chunk, chunk.length));
@@ -337,13 +342,14 @@ describe("TerminalScrollbackPersistence B1 bounds and failure contract", () => {
     persistence.handle(output("thread-1", chunk, chunk.length * 2));
     expect(append).toHaveBeenCalledTimes(1);
     expect(append).toHaveBeenCalledWith("thread-1", chunk + chunk, chunk.length * 2);
+    await persistence.drain();
     expect(persistence.getPendingBytes()).toBe(0);
   });
 
-  it("drops only the reset thread's pending output", () => {
+  it("drops only the reset thread's pending output", async () => {
     const append = vi.fn<(threadId: string, data: string, outputLength: number) => void>();
     const clear = vi.fn<(threadId: string) => void>();
-    const persistence = new TerminalScrollbackPersistence({ append, clear });
+    const persistence = fixtureTerminalQueue({ append, clear });
 
     persistence.handle(output("thread-1", "aaa"));
     persistence.handle(output("thread-2", "bbb"));
@@ -354,19 +360,19 @@ describe("TerminalScrollbackPersistence B1 bounds and failure contract", () => {
     expect(clear).not.toHaveBeenCalledWith("thread-2");
     expect(persistence.getPendingBytes()).toBe(3);
 
-    persistence.flush();
+    await persistence.drain();
     expect(append).toHaveBeenCalledTimes(1);
     expect(append).toHaveBeenCalledWith("thread-2", "bbb", 3);
   });
 
-  it("accounts for UTF-8 bytes when a surrogate pair crosses output chunks", () => {
+  it("accounts for UTF-8 bytes when a surrogate pair crosses output chunks", async () => {
     const append = vi.fn<(threadId: string, data: string, outputLength: number) => void>();
-    const persistence = new TerminalScrollbackPersistence({ append });
+    const persistence = fixtureTerminalQueue({ append });
     persistence.handle(output("thread-1", "\ud83d", 1));
     expect(persistence.getPendingBytes()).toBe(3);
     persistence.handle(output("thread-1", "\ude00", 2));
     expect(persistence.getPendingBytes()).toBe(4);
-    persistence.flush();
+    await persistence.drain();
     expect(append).toHaveBeenCalledWith("thread-1", "😀", 2);
     expect(persistence.getPendingBytes()).toBe(0);
   });
@@ -396,14 +402,14 @@ describe("TerminalScrollbackPersistence column geometry", () => {
     } as const;
   }
 
-  it("coalesces buffered width transitions into one absolute-cursor change list", () => {
+  it("coalesces buffered width transitions into one absolute-cursor change list", async () => {
     const append = vi.fn<AppendFn>();
-    const persistence = new TerminalScrollbackPersistence({ append });
+    const persistence = fixtureTerminalQueue({ append });
     persistence.handle(widthOutput("thread-1", "aaa", 3, 48));
     persistence.handle(widthOutput("thread-1", "bbb", 6));
     persistence.handle(widthOutput("thread-1", "ccc", 9, 100));
     persistence.handle(widthOutput("thread-1", "ddd", 12, 100));
-    persistence.flush();
+    await persistence.drain();
     expect(append).toHaveBeenCalledTimes(1);
     expect(append).toHaveBeenCalledWith("thread-1", "aaabbbcccddd", 12, [
       { fromCursor: 0, columns: 48 },
@@ -412,38 +418,38 @@ describe("TerminalScrollbackPersistence column geometry", () => {
     ]);
   });
 
-  it("keeps the legacy three-argument append when no event carried a width", () => {
+  it("keeps the legacy three-argument append when no event carried a width", async () => {
     const append = vi.fn<AppendFn>();
-    const persistence = new TerminalScrollbackPersistence({ append });
+    const persistence = fixtureTerminalQueue({ append });
     persistence.handle(widthOutput("thread-1", "abc", 3));
     persistence.handle(widthOutput("thread-1", "def", 6));
-    persistence.flush();
+    await persistence.drain();
     expect(append).toHaveBeenCalledTimes(1);
     expect(append.mock.calls[0]).toHaveLength(3);
     expect(append).toHaveBeenCalledWith("thread-1", "abcdef", 6);
   });
 
-  it("drops geometry for the whole batch on non-contiguous pending offsets", () => {
+  it("drops geometry for the whole batch on non-contiguous pending offsets", async () => {
     const append = vi.fn<AppendFn>();
-    const persistence = new TerminalScrollbackPersistence({ append });
+    const persistence = fixtureTerminalQueue({ append });
     persistence.handle(widthOutput("thread-1", "aaa", 3, 48));
     // outputLength 10 with 3 units leaves a gap: earlier widths must not be
     // applied to raw bytes whose cursor positions shifted.
     persistence.handle(widthOutput("thread-1", "bbb", 10, 100));
     persistence.handle(widthOutput("thread-1", "ccc", 13, 100));
-    persistence.flush();
+    await persistence.drain();
     expect(append).toHaveBeenCalledTimes(1);
     expect(append.mock.calls[0]).toHaveLength(3);
     expect(append).toHaveBeenCalledWith("thread-1", "aaabbbccc", 13);
   });
 
-  it("bounds coalesced width churn to the retained span cap", () => {
+  it("bounds coalesced width churn to the retained span cap", async () => {
     const append = vi.fn<AppendFn>();
-    const persistence = new TerminalScrollbackPersistence({ append });
+    const persistence = fixtureTerminalQueue({ append });
     for (let index = 0; index < 1100; index++) {
       persistence.handle(widthOutput("thread-1", "x", index + 1, index % 2 === 0 ? 48 : 100));
     }
-    persistence.flush();
+    await persistence.drain();
     const changes = append.mock.calls[0]?.[3];
     expect(changes?.length).toBeLessThanOrEqual(MAX_TERMINAL_COLUMN_CHANGES);
     // The oldest spans fall off the bounded history and read as unknown.
@@ -451,19 +457,19 @@ describe("TerminalScrollbackPersistence column geometry", () => {
     expect(changes?.at(-1)).toEqual({ fromCursor: 1099, columns: 100 });
   });
 
-  it("retries a failed flush with the identical column changes", () => {
+  it("retries a failed flush with the identical column changes", async () => {
     vi.useFakeTimers();
     try {
       let fail = true;
       const append = vi.fn<AppendFn>(() => {
         if (fail) throw Object.assign(new Error("full"), { code: "SQLITE_FULL" });
       });
-      const persistence = new TerminalScrollbackPersistence({ append });
+      const persistence = fixtureTerminalQueue({ append });
       persistence.handle(widthOutput("thread-1", "aa", 2, 48));
-      vi.advanceTimersByTime(250);
+      await vi.advanceTimersByTimeAsync(250);
       expect(append).toHaveBeenCalledTimes(1);
       fail = false;
-      persistence.flush();
+      await persistence.drain();
       expect(append).toHaveBeenCalledTimes(2);
       expect(append).toHaveBeenLastCalledWith("thread-1", "aa", 2, [
         { fromCursor: 0, columns: 48 },
@@ -473,28 +479,28 @@ describe("TerminalScrollbackPersistence column geometry", () => {
     }
   });
 
-  it("keeps the legacy three-argument append for malformed cursors with a valid width", () => {
+  it("keeps the legacy three-argument append for malformed cursors with a valid width", async () => {
     const append = vi.fn<AppendFn>();
-    const persistence = new TerminalScrollbackPersistence({ append });
+    const persistence = fixtureTerminalQueue({ append });
     // outputLength below the batch length yields a negative fromCursor.
     persistence.handle(widthOutput("thread-1", "abcde", 2, 48));
     // An unsafe cursor must not reach TerminalColumnHistory.record either.
     persistence.handle(widthOutput("thread-2", "ab", 2 ** 53, 100));
-    persistence.flush();
+    await persistence.drain();
     expect(append).toHaveBeenCalledTimes(2);
     for (const call of append.mock.calls) expect(call).toHaveLength(3);
     expect(append).toHaveBeenCalledWith("thread-1", "abcde", 2);
     expect(append).toHaveBeenCalledWith("thread-2", "ab", 2 ** 53);
   });
 
-  it("flushes each terminal generation with only its own widths", () => {
+  it("flushes each terminal generation with only its own widths", async () => {
     const append = vi.fn<AppendFn>();
-    const persistence = new TerminalScrollbackPersistence({ append });
+    const persistence = fixtureTerminalQueue({ append });
     persistence.handle(widthOutput("thread-1", "old", 3, 48, "gen-a"));
     persistence.handle(widthOutput("thread-1", "new", 3, 100, "gen-b"));
     expect(append).toHaveBeenCalledTimes(1);
     expect(append).toHaveBeenCalledWith("thread-1", "old", 3, [{ fromCursor: 0, columns: 48 }]);
-    persistence.flush();
+    await persistence.drain();
     expect(append).toHaveBeenLastCalledWith("thread-1", "new", 3, [
       { fromCursor: 0, columns: 100 },
     ]);
@@ -512,9 +518,9 @@ describe("TerminalScrollbackPersistence incremental byte accounting", () => {
     } as const;
   }
 
-  it("matches Buffer.byteLength without re-encoding the coalesced batch", () => {
+  it("matches Buffer.byteLength without re-encoding the coalesced batch", async () => {
     const append = vi.fn<(threadId: string, data: string, outputLength: number) => void>();
-    const persistence = new TerminalScrollbackPersistence({ append });
+    const persistence = fixtureTerminalQueue({ append });
     const chunks = ["a\ud83d", "\ude00b\ud83d", "\ude00c", "plain"];
     let outputLength = 0;
     for (const chunk of chunks) {
@@ -524,7 +530,7 @@ describe("TerminalScrollbackPersistence incremental byte accounting", () => {
     // Two surrogate pairs span chunk boundaries (3+3 bytes encoded separately
     // but 4 together) and the last chunk is plain ASCII.
     expect(persistence.getPendingBytes()).toBe(Buffer.byteLength(chunks.join(""), "utf8"));
-    persistence.flush();
+    await persistence.drain();
     expect(append).toHaveBeenCalledWith("thread-1", chunks.join(""), outputLength);
     expect(persistence.getPendingBytes()).toBe(0);
   });
@@ -536,6 +542,7 @@ describe("TerminalScrollbackPersistence async writer flush", () => {
   class FakeAsyncWriter implements TerminalScrollbackAsyncWriter {
     readonly calls: Op[] = [];
     failures = 0;
+    receipt: unknown = true;
     hold = false;
     private readonly gates: (() => void)[] = [];
 
@@ -545,9 +552,9 @@ describe("TerminalScrollbackPersistence async writer flush", () => {
         this.failures -= 1;
         return Promise.reject(new Error("writer failed"));
       }
-      if (!this.hold) return Promise.resolve(undefined as T);
+      if (!this.hold) return Promise.resolve(this.receipt as T);
       return new Promise<T>((resolve) => {
-        this.gates.push(() => resolve(undefined as T));
+        this.gates.push(() => resolve(this.receipt as T));
       });
     }
 
@@ -580,17 +587,8 @@ describe("TerminalScrollbackPersistence async writer flush", () => {
     const writer = new FakeAsyncWriter();
     const onStreamCommitted = vi.fn<(threadId: string, commit: unknown) => void>();
     const persistence = new TerminalScrollbackPersistence({
-      append: () => {
-        throw new Error("sync append must not run");
-      },
-      clear: () => {
-        throw new Error("sync clear must not run");
-      },
-      markBoundary: () => {
-        throw new Error("sync boundary must not run");
-      },
       onStreamCommitted,
-      resolveAsyncWriter: () => writer,
+      writer,
       flushIntervalMs: 60_000,
     });
 
@@ -605,7 +603,7 @@ describe("TerminalScrollbackPersistence async writer flush", () => {
     });
     persistence.flush();
     await vi.waitFor(() =>
-      expect(writer.calls.map((call) => call.op)).toEqual(["append_thread_terminal_output"]),
+      expect(writer.calls.map((call) => call.op)).toEqual(["append_thread_terminal_output_v2"]),
     );
     expect(writer.calls[0]!.params).toEqual({
       threadId: "thread-1",
@@ -634,31 +632,59 @@ describe("TerminalScrollbackPersistence async writer flush", () => {
     persistence.handle({ type: "thread-reset", threadId: "thread-1" });
     await vi.waitFor(() =>
       expect(writer.calls.at(-1)).toEqual({
-        op: "clear_thread_terminal_scrollback",
+        op: "clear_thread_terminal_scrollback_v2",
         params: { threadId: "thread-1" },
       }),
     );
   });
 
-  it("uses the store path when no async writer is active", () => {
-    const append = vi.fn<(threadId: string, data: string, outputLength: number) => void>();
-    const persistence = new TerminalScrollbackPersistence({
-      append,
-      resolveAsyncWriter: () => null,
-    });
-    persistence.handle(output("thread-1", "fallback", 8));
+  it("drains only the recovering thread while another receipt is pending", async () => {
+    const writer = new FakeAsyncWriter();
+    const persistence = new TerminalScrollbackPersistence({ writer });
+    writer.hold = true;
+    persistence.handle(output("blocked", "abc", 3));
     persistence.flush();
-    expect(append).toHaveBeenCalledWith("thread-1", "fallback", 8);
+    writer.hold = false;
+    try {
+      persistence.handle(output("recover", "xy", 2));
+      await persistence.drain("recover");
+      expect(writer.calls.map(({ params }) => params.threadId)).toEqual(["blocked", "recover"]);
+      expect(persistence.getPendingBytes()).toBe(3);
+    } finally {
+      writer.release();
+      await persistence.drain();
+    }
+    expect(persistence.getPendingBytes()).toBe(0);
+  });
+
+  it("bounds posted and queued bytes when the writer stalls", async () => {
+    const writer = new FakeAsyncWriter();
+    writer.hold = true;
+    const onOverflow = vi.fn<(threads: string[]) => void>();
+    const persistence = new TerminalScrollbackPersistence({
+      writer,
+      maxPendingBytes: 10,
+      maxPendingBytesPerThread: 8,
+      onOverflow,
+    });
+    persistence.handle(output("a", "123456", 6));
+    persistence.flush();
+    persistence.handle(output("a", "789", 9));
+    persistence.handle(output("b", "12345", 5));
+    expect(persistence.getPendingBytes()).toBe(6);
+    expect(persistence.getDroppedBytes()).toBe(8);
+    expect(onOverflow.mock.calls).toEqual([[["a"]], [["b"]]]);
+    expect(writer.calls).toHaveLength(1);
+    writer.release();
+    await persistence.drain();
     expect(persistence.getPendingBytes()).toBe(0);
   });
 
   it("retries a failed async append before newer output, never merged", async () => {
     const writer = new FakeAsyncWriter();
     writer.failures = 1;
-    const append = vi.fn<(threadId: string, data: string, outputLength: number) => void>();
     const persistence = new TerminalScrollbackPersistence({
-      append,
-      resolveAsyncWriter: () => writer,
+      writer,
       flushIntervalMs: 60_000,
     });
 
@@ -666,7 +692,6 @@ describe("TerminalScrollbackPersistence async writer flush", () => {
     persistence.flush();
     await vi.waitFor(() => expect(writer.calls).toHaveLength(1));
     await vi.waitFor(() => expect(persistence.getPendingBytes()).toBe(3));
-    expect(append).not.toHaveBeenCalled();
 
     persistence.handle(output("thread-1", "two", 6));
     expect(persistence.getPendingBytes()).toBe(6);
@@ -678,7 +703,32 @@ describe("TerminalScrollbackPersistence async writer flush", () => {
     await vi.waitFor(() => expect(writer.calls).toHaveLength(3));
     expect(writer.calls[2]!.params).toMatchObject({ data: "two", outputLength: 6 });
     await vi.waitFor(() => expect(persistence.getPendingBytes()).toBe(0));
-    expect(append).not.toHaveBeenCalled();
+  });
+
+  it("releases a deleted thread's queue reservation without acknowledging bytes", async () => {
+    const writer = new FakeAsyncWriter();
+    writer.receipt = false;
+    const onStreamCommitted = vi.fn<() => void>();
+    const persistence = new TerminalScrollbackPersistence({ writer, onStreamCommitted });
+    persistence.handle({ ...output("deleted", "hello", 5), streamCommit: commit });
+    await persistence.drain();
+    expect(writer.calls).toHaveLength(1);
+    expect(persistence.getPendingBytes()).toBe(0);
+    expect(onStreamCommitted).not.toHaveBeenCalled();
+  });
+
+  it("does not trust the previous null receipt as a stream commit", async () => {
+    const writer = new FakeAsyncWriter();
+    writer.receipt = null;
+    const onStreamCommitted = vi.fn<() => void>();
+    const persistence = new TerminalScrollbackPersistence({ writer, onStreamCommitted });
+    persistence.handle({ ...output("thread", "hello", 5), streamCommit: commit });
+    await expect(persistence.drain()).rejects.toThrow("uncommitted output");
+    expect(onStreamCommitted).not.toHaveBeenCalled();
+    expect(persistence.getPendingBytes()).toBe(5);
+    writer.receipt = true;
+    await persistence.drain();
+    expect(onStreamCommitted).toHaveBeenCalledExactlyOnceWith("thread", commit);
   });
 
   it("does not acknowledge an in-flight append after a thread reset", async () => {
@@ -686,7 +736,7 @@ describe("TerminalScrollbackPersistence async writer flush", () => {
     writer.hold = true;
     const onStreamCommitted = vi.fn<(threadId: string, commit: unknown) => void>();
     const persistence = new TerminalScrollbackPersistence({
-      resolveAsyncWriter: () => writer,
+      writer,
       onStreamCommitted,
     });
     persistence.handle({ ...output("thread-1", "hello", 5), streamCommit: commit });
@@ -702,9 +752,8 @@ describe("TerminalScrollbackPersistence async writer flush", () => {
     writer.hold = true;
     const onStreamCommitted = vi.fn<(threadId: string, commit: unknown) => void>();
     const persistence = new TerminalScrollbackPersistence({
-      append: vi.fn<(threadId: string, data: string, outputLength: number) => void>(),
       onStreamCommitted,
-      resolveAsyncWriter: () => writer,
+      writer,
       flushIntervalMs: 60_000,
     });
 
@@ -739,17 +788,87 @@ describe("TerminalScrollbackPersistence async writer flush", () => {
     });
   });
 
-  it("falls back to a store clear when the async clear fails", async () => {
+  it("joins output queued behind an outstanding receipt at shutdown", async () => {
     const writer = new FakeAsyncWriter();
-    const clear = vi.fn<(threadId: string) => void>();
+    writer.hold = true;
+    const persistence = new TerminalScrollbackPersistence({ writer });
+    persistence.handle(output("thread-1", "first", 5));
+    persistence.flush();
+    persistence.handle(output("thread-1", "last", 9));
+    const drained = persistence.drain();
+    expect(writer.calls).toHaveLength(1);
+    writer.release();
+    await drained;
+    expect(writer.calls.map((call) => call.params.data)).toEqual(["first", "last"]);
+    expect(persistence.getPendingBytes()).toBe(0);
+  });
+
+  it("retries a failed reset before dispatching replacement output", async () => {
+    const writer = new FakeAsyncWriter();
+    writer.failures = 1;
+    const persistence = new TerminalScrollbackPersistence({ writer });
+    persistence.handle({ type: "thread-reset", threadId: "thread-1" });
+    persistence.handle(output("thread-1", "new", 3));
+    await persistence.drain();
+    expect(writer.calls.map((call) => call.op)).toEqual([
+      "clear_thread_terminal_scrollback_v2",
+      "clear_thread_terminal_scrollback_v2",
+      "append_thread_terminal_output_v2",
+    ]);
+  });
+
+  it("remembers an unconfirmed clear after its receipt settles", async () => {
+    const writer = new FakeAsyncWriter();
+    const persistence = new TerminalScrollbackPersistence({ writer });
+    writer.receipt = null;
+    persistence.handle({ type: "thread-reset", threadId: "a" });
+    await new Promise<void>((resolve) => setImmediate(resolve));
+    persistence.handle(output("a", "new", 3));
+    await expect(persistence.drain("a")).rejects.toThrow("Invalid terminal reset receipt");
+    expect(writer.calls.every(({ op }) => op === "clear_thread_terminal_scrollback_v2")).toBe(true);
+    expect(persistence.getPendingBytes()).toBe(3);
+    writer.receipt = true;
+    persistence.handle(output("b", "other", 5));
+    await persistence.drain("b");
+    expect(writer.calls.at(-1)?.params.threadId).toBe("b");
+    await persistence.drain("a");
+    expect(writer.calls.slice(-2).map(({ op }) => op)).toEqual([
+      "clear_thread_terminal_scrollback_v2",
+      "append_thread_terminal_output_v2",
+    ]);
+    expect(persistence.getPendingBytes()).toBe(0);
+  });
+
+  it("holds a replacement behind the latest of two resets", async () => {
+    const writer = new FakeAsyncWriter();
+    const persistence = new TerminalScrollbackPersistence({ writer });
+    writer.hold = true;
+    persistence.handle({ type: "thread-reset", threadId: "a" });
+    persistence.handle(output("a", "old", 3));
+    persistence.handle({ type: "thread-reset", threadId: "a" });
+    persistence.handle(output("a", "new", 3));
+    persistence.flush();
+    expect(writer.calls.map(({ op }) => op)).toEqual([
+      "clear_thread_terminal_scrollback_v2",
+      "clear_thread_terminal_scrollback_v2",
+    ]);
+    writer.release();
+    await persistence.drain("a");
+    expect(writer.calls).toHaveLength(3);
+    expect(writer.calls.at(-1)?.params.data).toBe("new");
+  });
+
+  it("retries a failed clear on the native writer without a store write", async () => {
+    const writer = new FakeAsyncWriter();
     const persistence = new TerminalScrollbackPersistence({
-      append: vi.fn<(threadId: string, data: string, outputLength: number) => void>(),
-      clear,
-      resolveAsyncWriter: () => writer,
+      writer,
     });
     writer.failures = 1;
     persistence.handle({ type: "thread-reset", threadId: "thread-1" });
-    await vi.waitFor(() => expect(writer.calls).toHaveLength(1));
-    await vi.waitFor(() => expect(clear).toHaveBeenCalledWith("thread-1"));
+    await persistence.drain();
+    expect(writer.calls.map((call) => call.op)).toEqual([
+      "clear_thread_terminal_scrollback_v2",
+      "clear_thread_terminal_scrollback_v2",
+    ]);
   });
 });

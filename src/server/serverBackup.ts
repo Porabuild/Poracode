@@ -4,7 +4,7 @@ import Database from "better-sqlite3";
 import { writeFileAtomic } from "@/shared/atomicFile";
 import { restrictToOwner } from "@/shared/restrictToOwner";
 import { resolveBetterSqliteNativeBindingOptions } from "@/host/db/nativeBinding";
-import { LATEST_SCHEMA_VERSION } from "@/host/db/migrations";
+import { LATEST_SCHEMA_VERSION } from "@/host/db/databaseRegistry";
 import { resolvePoracodeBaseDir } from "@/shared/poracodePaths";
 import {
   copyImportFiles,

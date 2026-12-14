@@ -374,6 +374,22 @@ describe("spawnCursorSdkWorker", () => {
     },
   );
 
+  // This setup RPC runs in a real child. Start measuring the short parent
+  // deadline after its initial handshake, so process scheduling cannot
+  // trigger the wrong method's timeout. The separate initialize timeout
+  // case exercises that deadline with a deliberately delayed response.
+  async function initializeForTimeoutTest(
+    client: Awaited<ReturnType<typeof spawnCursorSdkWorker>>,
+    cwd: string,
+  ) {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    try {
+      await client.initialize({ createOptions: { model: { id: "fixture" }, local: { cwd } } });
+    } finally {
+      vi.useRealTimers();
+    }
+  }
+
   it("makes a start timeout fatal so a late send cannot orphan a run", async () => {
     const fixture = makeDelayedMethodFixture("start", 250);
     const client = await spawnCursorSdkWorker({
@@ -384,12 +400,7 @@ describe("spawnCursorSdkWorker", () => {
     });
     const transportErrors: Error[] = [];
     client.onTransportError((error) => transportErrors.push(error));
-    await client.initialize({
-      createOptions: {
-        model: { id: "fixture" },
-        local: { cwd: fixture.directory },
-      },
-    });
+    await initializeForTimeoutTest(client, fixture.directory);
 
     await expect(client.start({ message: "delayed" })).rejects.toThrow(
       "Grok Build SDK worker request start timed out after 40ms. The run may still start server-side",
@@ -524,12 +535,7 @@ describe("spawnCursorSdkWorker", () => {
     });
     const transportErrors: Error[] = [];
     client.onTransportError((error) => transportErrors.push(error));
-    await client.initialize({
-      createOptions: {
-        model: { id: "fixture" },
-        local: { cwd: fixture.directory },
-      },
-    });
+    await initializeForTimeoutTest(client, fixture.directory);
 
     await expect(client.reload()).rejects.toThrow(
       "Grok Build SDK worker request reload timed out after 40ms.",

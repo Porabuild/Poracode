@@ -1,29 +1,22 @@
-import { EventEmitter } from "node:events";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-const { execFileMock, spawnSyncMock, spawnMock } = vi.hoisted(() => ({
-  execFileMock:
-    vi.fn<
-      (
-        cmd: string,
-        args: string[],
-        opts: unknown,
-        callback: (error: Error | null, result: { stdout: string; stderr: string }) => void,
-      ) => void
-    >(),
+const { runNativeCommandMock, spawnSyncMock } = vi.hoisted(() => ({
+  runNativeCommandMock: vi.fn<typeof import("@/shared/native/runNativeCommand").runNativeCommand>(),
   spawnSyncMock: vi.fn<() => { error?: undefined; status: number; stdout: string }>(),
-  spawnMock: vi.fn<(command: string, args: string[], options?: unknown) => unknown>(),
 }));
 
 vi.mock("node:child_process", async () => {
   const actual = await vi.importActual<typeof import("node:child_process")>("node:child_process");
   return {
     ...actual,
-    execFile: execFileMock,
-    spawn: spawnMock,
     spawnSync: spawnSyncMock,
   };
 });
+
+vi.mock("@/shared/native/runNativeCommand", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/shared/native/runNativeCommand")>()),
+  runNativeCommand: runNativeCommandMock,
+}));
 
 import {
   buildWslLoginShellCommand,
@@ -47,45 +40,30 @@ function probeStdout(shellPath: string, home: string): string {
   return `${ENV_MARKER}\n${shellPath}\n${home}\n`;
 }
 
-interface FakeProbeChild extends EventEmitter {
-  stdout: EventEmitter & { setEncoding: (encoding: string) => void };
-  stderr: EventEmitter & { setEncoding: (encoding: string) => void };
-}
-
-function fakeProbeChild(stdout?: string): FakeProbeChild {
-  const child = new EventEmitter() as FakeProbeChild;
-  child.stdout = Object.assign(new EventEmitter(), { setEncoding: () => {} });
-  child.stderr = Object.assign(new EventEmitter(), { setEncoding: () => {} });
-  if (stdout !== undefined) {
-    setImmediate(() => {
-      child.stdout.emit("data", stdout);
-      child.emit("close", 0);
-    });
-  }
-  return child;
-}
-
 /**
  * A fake `wsl.exe` whose probe responds for every distro except the ones named
  * in `stallingDistros`, which never emit output or close — a stalled distro.
  */
 function installFakeWslProbe(stallingDistros: readonly string[] = []) {
-  const children = new Map<string, FakeProbeChild>();
   const calls: string[] = [];
-  spawnMock.mockImplementation((_command: string, args: readonly string[]) => {
+  const pending = new Map<string, (value: { stdout: string; stderr: string }) => void>();
+  runNativeCommandMock.mockImplementation(async (_command, args) => {
     const distroIndex = args.indexOf("-d");
     const distro = distroIndex >= 0 ? (args[distroIndex + 1] ?? "") : "";
     calls.push(distro);
-    const child = fakeProbeChild(
-      stallingDistros.includes(distro) ? undefined : probeStdout("/usr/bin/zsh", "/home/demo"),
-    );
-    children.set(distro, child);
-    return child;
+    if (stallingDistros.includes(distro))
+      return new Promise((resolve) => pending.set(distro, resolve));
+    return { stdout: probeStdout("/usr/bin/zsh", "/home/demo"), stderr: "" };
   });
-  return { children, calls };
+  return { calls, pending };
 }
 
 describe("WSL process bridge helpers", () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    runNativeCommandMock.mockReset();
+  });
+
   afterEach(() => {
     setWslProcessBridgeClient(undefined);
   });
@@ -104,7 +82,7 @@ describe("WSL process bridge helpers", () => {
     );
 
     expect(result).toEqual({ ok: true, stdout: "claude 1.0.0", stderr: "" });
-    expect(execFileMock).not.toHaveBeenCalled();
+    expect(runNativeCommandMock).not.toHaveBeenCalled();
     expect(processExec).toHaveBeenCalledWith(
       {
         kind: "wsl",
@@ -141,7 +119,7 @@ describe("WSL process bridge helpers", () => {
       { ok: true, stdout: "/usr/bin/codex" },
       { ok: false, stdout: "" },
     ]);
-    expect(execFileMock).not.toHaveBeenCalled();
+    expect(runNativeCommandMock).not.toHaveBeenCalled();
     expect(processBatch).toHaveBeenCalledWith(
       {
         kind: "wsl",
@@ -188,7 +166,7 @@ describe("WSL process bridge helpers", () => {
       NVM_DIR: "/home/demo/.nvm",
       EDITOR: "nvim",
     });
-    expect(execFileMock).not.toHaveBeenCalled();
+    expect(runNativeCommandMock).not.toHaveBeenCalled();
     expect(processExec).toHaveBeenCalledWith(
       {
         kind: "wsl",
@@ -210,6 +188,7 @@ describe("WSL process bridge helpers", () => {
 describe("WSL launch-environment preparation", () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    runNativeCommandMock.mockReset();
     clearExecutablePathCache();
     setWslProcessBridgeClient(undefined);
   });
@@ -249,7 +228,7 @@ describe("WSL launch-environment preparation", () => {
 
     await prepareWslDistroEnvironment("Ubuntu");
 
-    const args = spawnMock.mock.calls[0]?.[1] as string[] | undefined;
+    const args = runNativeCommandMock.mock.calls[0]?.[1] as string[] | undefined;
     expect(args?.slice(0, 5)).toEqual(["-d", "Ubuntu", "--exec", "sh", "-lc"]);
     expect(args?.[5]).toContain(`printf '%s\\n' "$shell" "$HOME"`);
   });
@@ -274,7 +253,7 @@ describe("WSL launch-environment preparation", () => {
       shellPath: "/usr/bin/fish",
       home: "/home/bridge",
     });
-    expect(spawnMock).not.toHaveBeenCalled();
+    expect(runNativeCommandMock).not.toHaveBeenCalled();
     expect(getCachedWslHomeDirectory("Ubuntu")).toBe("/home/bridge");
   });
 
@@ -282,7 +261,7 @@ describe("WSL launch-environment preparation", () => {
     expect(() => buildWslLoginShellCommand("ColdDistro", "/tmp", "echo hi")).toThrow(
       WslLaunchEnvironmentUnpreparedError,
     );
-    expect(spawnMock).not.toHaveBeenCalled();
+    expect(runNativeCommandMock).not.toHaveBeenCalled();
   });
 
   it("invalidates prepared values and re-probes after an explicit cache clear", async () => {
@@ -301,34 +280,32 @@ describe("WSL launch-environment preparation", () => {
   });
 
   it("starts a fresh probe after a cache clear instead of joining a stale flight", async () => {
-    const children: FakeProbeChild[] = [];
-    spawnMock.mockImplementation(() => {
-      const child = fakeProbeChild(undefined);
-      children.push(child);
-      return child;
+    const probes: Array<{ resolve: (value: { stdout: string; stderr: string }) => void }> = [];
+    runNativeCommandMock.mockImplementation(() => {
+      return new Promise((resolve) => {
+        probes.push({ resolve });
+      });
     });
 
     const stale = prepareWslDistroEnvironment("Stale");
-    await vi.waitFor(() => expect(children).toHaveLength(1));
+    await vi.waitFor(() => expect(probes).toHaveLength(1));
 
     clearExecutablePathCache();
     const fresh = prepareWslDistroEnvironment("Stale");
-    await vi.waitFor(() => expect(children).toHaveLength(2));
+    await vi.waitFor(() => expect(probes).toHaveLength(2));
 
-    children[1]!.stdout.emit("data", probeStdout("/usr/bin/zsh", "/home/demo"));
-    children[1]!.emit("close", 0);
+    probes[1]!.resolve({ stdout: probeStdout("/usr/bin/zsh", "/home/demo"), stderr: "" });
     await expect(fresh).resolves.toEqual({ shellPath: "/usr/bin/zsh", home: "/home/demo" });
 
     // The pre-clear flight finishes late and cannot repopulate the caches.
-    children[0]!.stdout.emit("data", probeStdout("/usr/bin/bash", "/home/stale"));
-    children[0]!.emit("close", 0);
+    probes[0]!.resolve({ stdout: probeStdout("/usr/bin/bash", "/home/stale"), stderr: "" });
     await expect(stale).resolves.toBeUndefined();
     expect(getCachedWslShellPath("Stale")).toBe("/usr/bin/zsh");
     expect(getCachedWslHomeDirectory("Stale")).toBe("/home/demo");
   });
 
   it("keeps local work and other distros moving while one distro stalls", async () => {
-    const { children, calls } = installFakeWslProbe(["Stalled"]);
+    const { calls, pending } = installFakeWslProbe(["Stalled"]);
 
     const stalled = prepareWslDistroEnvironment("Stalled");
     let localAdvanced = false;
@@ -357,9 +334,7 @@ describe("WSL launch-environment preparation", () => {
 
     // A late probe completion after invalidation must not repopulate the cache.
     clearExecutablePathCache();
-    const stalledChild = children.get("Stalled")!;
-    stalledChild.stdout.emit("data", probeStdout("/usr/bin/zsh", "/home/demo"));
-    stalledChild.emit("close", 0);
+    pending.get("Stalled")?.({ stdout: probeStdout("/usr/bin/zsh", "/home/demo"), stderr: "" });
     await expect(stalled).resolves.toBeUndefined();
     expect(getCachedWslShellPath("Stalled")).toBeUndefined();
     expect(getCachedWslHomeDirectory("Stalled")).toBeUndefined();
@@ -367,7 +342,7 @@ describe("WSL launch-environment preparation", () => {
 
   it("seeds a prepared environment without spawning", async () => {
     primeWslLaunchEnvironment("Ubuntu", { shellPath: "/bin/bash", home: undefined });
-    expect(spawnMock).not.toHaveBeenCalled();
+    expect(runNativeCommandMock).not.toHaveBeenCalled();
     expect(buildWslLoginShellCommand("Ubuntu", "/tmp", "echo hi").args[5]).toBe("/bin/bash");
     expect(await resolveWslHomeDirectory("Ubuntu")).toBeUndefined();
   });

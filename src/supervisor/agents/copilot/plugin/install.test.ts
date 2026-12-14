@@ -1,3 +1,4 @@
+import { stageTestHookBinary } from "@/supervisor/agents/plugin/testHookBinary";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -35,6 +36,8 @@ afterEach(async () => {
     );
   }
 });
+
+stageTestHookBinary();
 
 describe("copilotIntentFor", () => {
   const expected: Record<(typeof COPILOT_HOOK_EVENTS)[number], string> = {

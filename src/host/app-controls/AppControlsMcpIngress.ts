@@ -1,4 +1,6 @@
-import type { Project, ProjectNotes, RemoteThreadCommand, Thread } from "@/shared/contracts";
+import type { ActivityThread } from "@/host/db/activity";
+import type { ThreadEditBatch } from "@/host/remote/server/threadMetadataCommands";
+import type { Project, RemoteThreadCommand, Thread } from "@/shared/contracts";
 import type { SupervisorEvent } from "@/shared/ipc";
 import type { RemoteProjectCommand, RemoteProjectCommandResult } from "@/shared/remote";
 import {
@@ -32,16 +34,19 @@ export type AppControlsMcpIngressInfo = StreamableHttpMcpIngressInfo;
 
 /** Main-side seams the app-controls MCP server acts through. */
 export interface AppControlsMcpIngressDeps {
+  readonly listenerScope: import("@/host/remote/managedListener").ShellListenerControl | string;
   scheduleService: ScheduleService;
-  getThread(threadId: string): Thread | null;
-  getThreads(): Thread[];
+  getThread(threadId: string): ActivityThread | null;
+  getThreads(): ActivityThread[];
+  readThread(threadId: string): Promise<Thread | null>;
+  readThreads(): Promise<Thread[]>;
   getProjects(): Project[];
   getProject(projectId: string): Project | null;
-  getProjectNotes(projectId: string): ProjectNotes | null;
+  getProjectNotes: AppControlsToolContext["getProjectNotes"];
   compareAndSetProjectNotes?: NonNullable<AppControlsToolContext["compareAndSetProjectNotes"]>;
   directoryExists(path: string): boolean;
   applyProjectCommand(command: RemoteProjectCommand): Promise<RemoteProjectCommandResult>;
-  updateProject(project: Project): void;
+  updateProject(project: Project, previous: Project): Promise<void>;
   settings: AppControlsSettingsGateway;
   assertCanPersistSecrets(): void;
   getAppInfo(): AppControlsAppInfo;
@@ -75,8 +80,8 @@ export interface AppControlsMcpIngressDeps {
   ): Promise<CreateAppThreadResult>;
   emitRemoteThreadCommand(command: RemoteThreadCommand): boolean | Promise<boolean>;
   /** Fails closed when durable experiment ownership cannot be read. */
-  isExperimentGroup(groupId: string): boolean;
-  updateThreadRow(threadId: string, mutate: (thread: Thread) => Thread): void;
+  isExperimentGroup(groupId: string): boolean | Promise<boolean>;
+  commitThreadEdits(batch: ThreadEditBatch): Promise<void>;
   /** Bounded thread invalidation for host-local writes (optional for legacy embedders). */
   publishThreadsChanged?(threadIds: readonly string[]): void;
   /** Diagnostics sink for consumed background failures (optional). */
@@ -103,6 +108,7 @@ export class AppControlsMcpIngress {
   constructor(deps: AppControlsMcpIngressDeps) {
     this.ingress = new StreamableHttpMcpIngress<AppControlsToolContext>({
       serverId: "app-controls",
+      listenerScope: deps.listenerScope,
       ...(deps.resolvePooledIdentity ? { resolvePooledIdentity: deps.resolvePooledIdentity } : {}),
       serverInfo: { ...APP_CONTROLS_MCP_SERVER_INFO },
       instructions: APP_CONTROLS_MCP_INSTRUCTIONS,

@@ -1,8 +1,9 @@
 import { randomBytes } from "node:crypto";
-import { createServer, request as httpRequest, type Server } from "node:http";
-import type { AddressInfo } from "node:net";
+import { createServer, request as httpRequest } from "node:http";
 import { gunzipSync } from "node:zlib";
 import { afterEach, describe, expect, it } from "vitest";
+import { ManagedListener } from "../managedListener";
+import { useNativeRemoteProfile } from "../nativeRemoteProfile.testFixtures";
 import {
   computeEtag,
   etagMatches,
@@ -11,27 +12,39 @@ import {
 } from "./httpCompression";
 import { writeHardenedImageResponse } from "./httpResponses";
 
-const servers: Server[] = [];
+const listeners: ManagedListener[] = [];
+const root = useNativeRemoteProfile();
 
 afterEach(async () => {
-  await Promise.all(
-    servers.splice(0).map(
-      (server) =>
-        new Promise<void>((resolve) => {
-          server.close(() => resolve());
-        }),
-    ),
-  );
+  await Promise.all(listeners.splice(0).map((listener) => listener.close()));
 });
 
 async function serve(body: string): Promise<string> {
   const server = createServer((req, res) => {
     void writeNegotiatedJson(req, res, 200, body);
   });
-  servers.push(server);
-  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
-  const { port } = server.address() as AddressInfo;
+  return bindApplication(server);
+}
+async function bindApplication(server: ReturnType<typeof createServer>): Promise<string> {
+  const listener = new ManagedListener(root());
+  listeners.push(listener);
+  // The Node server is only the private application handler. ManagedListener
+  // gives the public socket to native hostd, which performs HTTP framing and
+  // the requested gzip/Brotli transform before bytes reach the client.
+  const port = await listener.bind({
+    server,
+    stopping: false,
+    tls: null,
+    options: { host: "127.0.0.1", port: 0, plaintextLanAcknowledged: false },
+  });
   return `http://127.0.0.1:${port}/`;
+}
+
+async function serveCompressedJson(body: string): Promise<string> {
+  const server = createServer((req, res) => {
+    void writeCompressedJson(req, res, 200, body);
+  });
+  return bindApplication(server);
 }
 
 /** A body large and redundant enough to compress well. */
@@ -94,6 +107,15 @@ describe("writeNegotiatedJson", () => {
     expect(await response.text()).toBe(bigBody);
   });
 
+  it.each([
+    ["br;q=0, gzip", "gzip"],
+    ["gzip;q=0.9, br;q=0.2", "gzip"],
+    ["br;q=0, gzip;q=0", null],
+  ])("honors encoding weights for %s", async (accept, expected) => {
+    const response = await fetch(await serve(bigBody), { headers: { "accept-encoding": accept! } });
+    expect(response.headers.get("content-encoding")).toBe(expected);
+    expect(await response.text()).toBe(bigBody);
+  });
   it("compresses substantially", async () => {
     const url = await serve(bigBody);
     // `fetch` hides the encoded length, so read the raw socket response.
@@ -159,24 +181,15 @@ describe("writeNegotiatedJson", () => {
   });
 
   it("produces a body the standard gzip reader can inflate", async () => {
-    const server = createServer((req, res) => {
-      void writeNegotiatedJson(req, res, 200, bigBody);
-    });
-    servers.push(server);
-    await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
-    const { port } = server.address() as AddressInfo;
+    const url = await serve(bigBody);
     // Bypass fetch's transparent decoding to assert real gzip framing.
     const raw = await new Promise<Buffer>((resolve, reject) => {
       const chunks: Buffer[] = [];
-      const request = httpRequest(
-        `http://127.0.0.1:${port}/`,
-        { headers: { "accept-encoding": "gzip" } },
-        (res) => {
-          expect(res.headers["content-encoding"]).toBe("gzip");
-          res.on("data", (chunk: Buffer) => chunks.push(chunk));
-          res.on("end", () => resolve(Buffer.concat(chunks)));
-        },
-      );
+      const request = httpRequest(url, { headers: { "accept-encoding": "gzip" } }, (res) => {
+        expect(res.headers["content-encoding"]).toBe("gzip");
+        res.on("data", (chunk: Buffer) => chunks.push(chunk));
+        res.on("end", () => resolve(Buffer.concat(chunks)));
+      });
       request.on("error", reject);
       request.end();
     });
@@ -193,10 +206,7 @@ describe("writeNegotiatedJson", () => {
         cacheControl: "private, max-age=300",
       });
     });
-    servers.push(server);
-    await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
-    const { port } = server.address() as AddressInfo;
-    const url = `http://127.0.0.1:${port}/`;
+    const url = await bindApplication(server);
 
     const first = await fetch(url);
     expect(first.status).toBe(200);
@@ -210,13 +220,8 @@ describe("writeNegotiatedJson", () => {
   });
 
   it("compresses large JSON RPC bodies with writeCompressedJson without ETag headers", async () => {
-    const server = createServer((req, res) => {
-      void writeCompressedJson(req, res, 200, bigBody);
-    });
-    servers.push(server);
-    await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
-    const { port } = server.address() as AddressInfo;
-    const response = await fetch(`http://127.0.0.1:${port}/`, {
+    const url = await serveCompressedJson(bigBody);
+    const response = await fetch(url, {
       method: "POST",
       headers: { "accept-encoding": "gzip" },
     });

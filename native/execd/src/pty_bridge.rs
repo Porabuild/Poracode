@@ -15,7 +15,10 @@ use crate::protocol::{Start, StartMode};
 enum BridgeEvent {
     Data(Vec<u8>),
     Eof,
+    #[cfg(windows)]
     Exited(u32, Option<i32>),
+    #[cfg(unix)]
+    LeaderExited(io::Result<()>),
     Input(Vec<u8>),
     Resize(u16, u16),
     #[cfg_attr(windows, allow(dead_code))]
@@ -147,6 +150,7 @@ fn stdin_thread(events: mpsc::Sender<BridgeEvent>) {
                     let rows = dimension(value.get("rows"), 24);
                     Some(BridgeEvent::Resize(cols, rows))
                 }
+                "kill" if value.get("signal").is_none() => Some(BridgeEvent::StdinDone),
                 "kill" => Some(BridgeEvent::Kill(parse_signal(value.get("signal")))),
                 _ => None,
             };
@@ -167,9 +171,37 @@ fn exit_frame(code: u32, signal: Option<i32>) -> Value {
     }
 }
 
+// Observe exit without reaping. The event loop owns both signalling and
+// reaping, so even a late retirement deadline cannot target a recycled PID.
+#[cfg(unix)]
+fn observe_exit(pid: u32) -> io::Result<()> {
+    let mut info = std::mem::MaybeUninit::<libc::siginfo_t>::uninit();
+    loop {
+        // SAFETY: waitid writes siginfo_t to the supplied storage. WNOWAIT
+        // leaves our child waitable until wait_for_pid in the owner loop.
+        if unsafe {
+            libc::waitid(
+                libc::P_PID,
+                pid,
+                info.as_mut_ptr(),
+                libc::WEXITED | libc::WNOWAIT,
+            )
+        } == 0
+        {
+            return Ok(());
+        }
+        let error = io::Error::last_os_error();
+        if error.kind() != io::ErrorKind::Interrupted {
+            return Err(error);
+        }
+    }
+}
+
 #[cfg(unix)]
 pub fn run() -> bool {
+    use crate::posix_runtime::{KILL_ESCALATION, kill_group, wait_for_pid};
     use std::io::Read;
+    use std::time::Instant;
 
     let Some(first) = read_line() else {
         return false;
@@ -217,23 +249,41 @@ pub fn run() -> bool {
     {
         let events = tx.clone();
         thread::spawn(move || {
-            let (code, signal) = crate::posix_runtime::wait_for_pid(pid as i32);
-            let _ = events.send(BridgeEvent::Exited(code, signal));
+            let _ = events.send(BridgeEvent::LeaderExited(observe_exit(pid)));
         });
     }
     stdin_thread(tx);
     let mut pending_exit: Option<(u32, Option<i32>)> = None;
     let mut eof = false;
-    let mut stdin_done = false;
+    let mut retiring = false;
+    let mut deadline: Option<Instant> = None;
     loop {
-        let event = match rx.recv() {
-            Ok(event) => event,
-            Err(_) => return pending_exit.is_some(),
+        // Check before polling even with a continuously readable output stream.
+        let event = if let Some(at) = deadline {
+            let remaining = at.saturating_duration_since(Instant::now());
+            if remaining.is_zero() {
+                kill_group(pid, libc::SIGKILL);
+                deadline = None;
+                continue;
+            }
+            match rx.recv_timeout(remaining) {
+                Ok(event) => event,
+                Err(mpsc::RecvTimeoutError::Timeout) => continue,
+                Err(mpsc::RecvTimeoutError::Disconnected) => return false,
+            }
+        } else {
+            match rx.recv() {
+                Ok(event) => event,
+                Err(_) => return pending_exit.is_some(),
+            }
         };
         match event {
             BridgeEvent::Data(data) => {
                 if !data.is_empty() && !emit(json!({"type":"data","data":STANDARD.encode(&data)})) {
-                    crate::posix_runtime::kill_group(pid, libc::SIGKILL);
+                    if pending_exit.is_none() {
+                        kill_group(pid, libc::SIGKILL);
+                        wait_for_pid(pid as i32);
+                    }
                     return false;
                 }
             }
@@ -246,12 +296,18 @@ pub fn run() -> bool {
                 crate::posix_runtime::set_winsize(master.as_raw_fd(), cols, rows);
             }
             BridgeEvent::Kill(signal) => {
-                crate::posix_runtime::kill_group(pid, signal);
+                // Explicit signals are forwarded exactly as requested.
+                if pending_exit.is_none() {
+                    kill_group(pid, signal);
+                }
             }
             BridgeEvent::StdinDone => {
-                if !stdin_done {
-                    stdin_done = true;
-                    crate::posix_runtime::kill_group(pid, libc::SIGTERM);
+                if !retiring && pending_exit.is_none() {
+                    // Interactive shells ignore TERM. Hang up the terminal so
+                    // the shell can save history and notify its own jobs.
+                    retiring = true;
+                    kill_group(pid, libc::SIGHUP);
+                    deadline = Some(Instant::now() + KILL_ESCALATION);
                 }
             }
             BridgeEvent::Eof => {
@@ -260,15 +316,19 @@ pub fn run() -> bool {
                     return emit(exit_frame(code, signal));
                 }
             }
-            BridgeEvent::Exited(code, signal) => {
+            BridgeEvent::LeaderExited(result) => {
+                if result.is_err() {
+                    return false;
+                }
+                deadline = None;
+                // The unreaped leader still reserves the process group id.
+                // Close any remaining group members holding the slave open.
+                kill_group(pid, libc::SIGKILL);
+                let (code, signal) = wait_for_pid(pid as i32);
                 pending_exit = Some((code, signal));
                 if eof {
                     return emit(exit_frame(code, signal));
                 }
-                // The slave side may stay open in a lingering descendant;
-                // give the reader a brief chance, then force EOF by
-                // killing the group so the exit frame is never stranded.
-                crate::posix_runtime::kill_group(pid, libc::SIGKILL);
             }
         }
     }

@@ -1,3 +1,5 @@
+import { closeAsyncDatabaseWrites, startManagedDatabase } from "@/host/db/asyncWrites";
+import { resolveHostDbWriterBinary } from "@/host/db/rustWriter";
 import "fake-indexeddb/auto";
 import { WebSocket as NodeWebSocket } from "ws";
 import { mkdtemp, rm } from "node:fs/promises";
@@ -6,10 +8,10 @@ import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { RemoteDesktopClient } from "@/shared/remote/client";
 import { exchangePairingCredential } from "@/renderer/state/remoteServers/desktopLoopbackAuth";
-import type { RemoteAccessServerOptions } from "@/host/remote/RemoteAccessServer";
-import { RemoteAccessServer } from "@/host/remote/RemoteAccessServer";
-import { closeDatabase, initDatabase } from "@/host/db";
-import { getSqlite } from "@/host/db/connection";
+import type { RemoteAccessServerOptions } from "@/host/remote/RemoteAccessServer.testFixtures";
+import { RemoteAccessServer } from "@/host/remote/RemoteAccessServer.testFixtures";
+import { closeDatabase } from "@/host/db";
+import { initDatabase, getSqlite } from "@/host/db/connection";
 import { useAppStore } from "@/renderer/state/appStore";
 import {
   __resetRemoteServersStoreForTest,
@@ -163,7 +165,7 @@ async function startFixtureServer(): Promise<RemoteAccessServer> {
 async function externalClientFor(server: RemoteAccessServer): Promise<RemoteDesktopClient> {
   const info = server.getInfo();
   if (!info) throw new Error("fixture server not started");
-  const pairingUrl = server.issuePairingUrl("paired-order-external");
+  const pairingUrl = await server.issuePairingUrl("paired-order-external");
   const pairingToken = new URLSearchParams(new URL(pairingUrl).hash.slice(1)).get("token");
   if (!pairingToken) throw new Error("fixture server issued no pairing credential");
   const tokens = await exchangePairingCredential(
@@ -219,8 +221,10 @@ describe("paired bounded catalog manual order over the real fixture", () => {
       .setClientFactory((endpoint, accessToken) => new RemoteDesktopClient(endpoint, accessToken));
     const dir = await mkdtemp(join(tmpdir(), "poracode-paired-order-"));
     dataRoots.push(dir);
-    initDatabase(join(dir, "poracode.db"));
+    const path = join(dir, "poracode.db");
+    initDatabase(path);
     seed();
+    await startManagedDatabase(path, resolveHostDbWriterBinary(), ["--serve", "--database", path]);
   });
 
   afterEach(async () => {
@@ -233,6 +237,7 @@ describe("paired bounded catalog manual order over the real fixture", () => {
       }
     }
     await Promise.all(servers.splice(0).map((server) => server.dispose()));
+    await closeAsyncDatabaseWrites();
     closeDatabase();
     await Promise.all(
       dataRoots.splice(0).map((root) => rm(root, { recursive: true, force: true })),
@@ -249,7 +254,7 @@ describe("paired bounded catalog manual order over the real fixture", () => {
 
     const record = await useRemoteServersStore.getState().pairServer({
       endpoint: info.localHttpBaseUrl,
-      token: server.issuePairingUrl("paired-order-regression"),
+      token: await server.issuePairingUrl("paired-order-regression"),
     });
     const key = record.connectionId ?? record.desktopId;
     const localThreadIds = (): string[] =>
@@ -500,7 +505,7 @@ describe("paired bounded catalog manual order over the real fixture", () => {
     if (!info) throw new Error("fixture server not started");
     const record = await useRemoteServersStore.getState().pairServer({
       endpoint: info.localHttpBaseUrl,
-      token: server.issuePairingUrl("paired-updated-order"),
+      token: await server.issuePairingUrl("paired-updated-order"),
     });
     const key = record.connectionId ?? record.desktopId;
 

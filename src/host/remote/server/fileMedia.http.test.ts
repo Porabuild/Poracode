@@ -2,17 +2,27 @@ import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { ProjectLocation } from "@/shared/contracts";
-import { dbGetProjects, dbGetThreads } from "@/host/db";
+import { dbGetProjects, dbGetThreads } from "@/host/db/projectsThreads.testFixtures";
+import { ManagedListener } from "../managedListener";
+import { useNativeRemoteProfile } from "../nativeRemoteProfile.testFixtures";
+import { RemoteAccessServer as FixtureRemoteAccessServer } from "../RemoteAccessServer.testFixtures";
+import { RemoteAuthStore } from "../auth.testFixtures";
 import { RemoteDesktopClient } from "@/shared/remote/client";
 import { RemoteEnvironmentClient } from "@/shared/remote/clientEnvironments";
 import {
-  startChildHost,
+  baseOptions,
+  exchangeToken,
   startParentHost,
   startUpstream,
   type ChildHostHandle,
 } from "../environments/environmentProxyTestFixtures";
 import type { CleanupRegistry } from "../portForward/testFixtures";
 import { testThread } from "@/host/db/runtimeItems.testFixtures";
+
+vi.mock("@/host/db/asyncReads", async (original) => ({
+  ...(await original<typeof import("@/host/db/asyncReads")>()),
+  readDatabaseAsync: (await import("./snapshotReads.testFixtures")).readFixtureDatabaseAsync,
+}));
 
 vi.mock("@/host/db", () => ({
   addRuntimePersistenceHealthListener: vi.fn<(...args: unknown[]) => () => void>(() => () => {}),
@@ -21,10 +31,32 @@ vi.mock("@/host/db", () => ({
   dbGetThread: vi.fn<(...args: unknown[]) => unknown>(() => null),
   dbGetProject: vi.fn<(...args: unknown[]) => unknown>(() => null),
 }));
+vi.mock("@/host/db/projectsThreads.testFixtures", async () => import("@/host/db"));
 
 const cleanup: CleanupRegistry = [];
 let root: string;
 let location: ProjectLocation;
+const nativeProfile = useNativeRemoteProfile();
+
+async function startChildHost(cleanup: CleanupRegistry): Promise<ChildHostHandle> {
+  const identity = { desktopId: "child-desktop", label: "Child" };
+  const authStore = new RemoteAuthStore();
+  const server = new FixtureRemoteAccessServer(
+    baseOptions({ identity, authStore, listener: new ManagedListener(nativeProfile()), tls: null }),
+  );
+  cleanup.push(async () => server.dispose());
+  const info = await server.start();
+  const accessToken = await exchangeToken(server);
+  return {
+    server,
+    info,
+    accessToken,
+    desktopId: identity.desktopId,
+    port: Number(new URL(info.httpBaseUrl).port),
+    authStore,
+  };
+}
+
 beforeEach(() => {
   mkdirSync("tmp/issue-806", { recursive: true });
   root = mkdtempSync("tmp/issue-806/media-");
@@ -193,7 +225,7 @@ describe("authorized editor media HTTP", () => {
     });
     const replacement = await client(host).createMediaSource(file());
     expect(await (await fetch(replacement.url)).text()).toBe("replaced-file");
-    host.server.revokeAccessSession(
+    await host.server.revokeAccessSession(
       host.authStore.authenticateBearerToken(host.accessToken).sessionId,
     );
     expect((await fetch(replacement.url)).status).toBe(401);
@@ -347,7 +379,7 @@ describe("authorized editor media HTTP", () => {
     expect((await fetch(next.url)).status).toBe(401);
     await expect(environment.renewMediaSource(next.ticket)).rejects.toMatchObject({ status: 401 });
     const third = await environment.createMediaSource(file());
-    parent.server.revokeAccessSession(
+    await parent.server.revokeAccessSession(
       parent.authStore.authenticateBearerToken(parent.parentAccessToken).sessionId,
     );
     expect((await fetch(third.url)).status).toBe(401);

@@ -11,12 +11,12 @@ import { EnvironmentStore, type EnvironmentStoreLease } from "./EnvironmentStore
 import { environmentsFilePath } from "./environmentStoreFile";
 import type { EnvironmentTrustAuthority } from "./environmentTrustAuthority";
 import { EnvironmentRuntimeService } from "./environmentRuntimeService";
-import {
-  sshKeyFingerprint,
-  type SshHostKeyObservation,
-  type SshHostKeyProbe,
-  type SshResolvedTarget,
+import type {
+  SshHostKeyObservation,
+  SshHostKeyProbe,
+  SshResolvedTarget,
 } from "@/host/ssh/sshHostKeyTrust";
+import { sshKeyFingerprint } from "@/host/ssh/sshHostKeyTrust.testFixtures";
 
 /**
  * Service lifecycle against the real SshConnectionManager. The remote side is

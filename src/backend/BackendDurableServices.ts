@@ -1,3 +1,6 @@
+import { readDatabaseAsync } from "@/host/db/asyncReads";
+import { bindNativeStorage } from "@/host/db/nativeStorage";
+import { nativeProjectNotes } from "@/host/db/nativeProjectNotes";
 import { homedir } from "node:os";
 import {
   assertRemoteGitMutationExperimentSafe,
@@ -9,25 +12,16 @@ import { formatGitErrorForLog } from "@/shared/gitErrorRedaction";
 import { DeviceWorkspaceService } from "@/host/devices/DeviceWorkspaceService";
 import { DeviceHubRuntime } from "@/host/devices/DeviceHubRuntime";
 import {
-  dbAdmitScheduleExecution,
   dbDeleteThread,
   dbGetProject,
-  dbGetProjectNotes,
-  dbCompareAndSetProjectNotes,
   dbGetProjects,
   dbGetThread,
   dbGetThreadRuntimeItemCursor,
-  dbGetThreadRuntimeItemsAfter,
-  dbPatchScheduleRuntime,
   dbGetThreads,
-  dbInsertScheduleRun,
   dbSetThreadsDone,
-  dbInterruptScheduleRuns,
   dbListThreadIds,
   dbBeginWorktreeObservation,
   dbReconcileProjectWorktrees,
-  dbUpdateScheduleRun,
-  dbGetScheduleRun,
   dbUpsertThread,
   onThreadsDeleted,
 } from "@/host/db";
@@ -60,10 +54,8 @@ import {
   ScheduleRunCoordinator,
   type ScheduleService,
 } from "@/host/schedules";
-import {
-  routeScheduleRunUpdateInBackground,
-  routeScheduleWriteInBackground,
-} from "@/host/schedules/writeRouting";
+import { nativeSchedules } from "@/host/db/scheduleRuns";
+import { nativeScheduleRunResultItems } from "@/host/schedules/nativeScheduleRunResultItems";
 import type { SupervisorClient } from "@/host/supervisor/SupervisorClient";
 import { SupervisorUnavailableError } from "@/host/supervisor/SupervisorClient";
 import type {
@@ -88,12 +80,11 @@ import {
   dbDiscardPendingCrossHostThreadReads,
   dbGrantCrossHostThreadReads,
   dbHasCrossHostThreadReadGrant,
-  dbHasPendingCrossHostThreadReadGrant,
+  dbCrossHostGrantState,
   dbRevokeCrossHostThreadReads,
 } from "@/host/db/crossHostThreadGrants";
 import { runThreadHousekeeping } from "./ThreadHousekeepingService";
 import {
-  installMemoryDeleteHook,
   runMemoryCapturePass,
   runScheduledMemoryDream,
   setMemoryModelCaller,
@@ -107,17 +98,13 @@ import {
   pickMemoryModel,
   type MemoryModelCandidate,
 } from "@/shared/memoryModelChoice";
-import {
-  dbCountPendingCandidates,
-  dbMemoryMeta,
-  dbStartMemoryCapture,
-} from "@/host/db/memoryStore";
 
 export interface BackendDurableServicesOptions {
+  readonly baseDir: string;
   appVersion: string;
   reopenThread?: NonNullable<AppControlsMcpIngressDeps["reopenThread"]>;
   revertCheckpoint?: NonNullable<AppControlsMcpIngressDeps["revertCheckpoint"]>;
-  beginQueueActivity?(threadId: string): (() => void) | undefined;
+  beginQueueActivity?(threadId: string): Promise<() => Promise<void>> | undefined;
   applyThreadLifecycle?: NonNullable<AppControlsMcpIngressDeps["applyThreadLifecycle"]>;
   importSession?: NonNullable<AppControlsMcpIngressDeps["importSession"]>;
   editCatalog?: NonNullable<AppControlsMcpIngressDeps["editCatalog"]>;
@@ -185,7 +172,11 @@ export interface BackendDurableServicesOptions {
 export class BackendDurableServices {
   private disposed = false;
   private readonly crossHostGrantWaiters = new Set<() => void>();
-  private readonly pendingCrossHostGrantAttempts = new Map<string, string>();
+  private readonly pendingCrossHostGrantAttempts = new Map<
+    string,
+    { threadId: string; staged: boolean }
+  >();
+  private readonly grantWrites = new Set<Promise<void>>();
   private disposal: Promise<void> | null = null;
   /** Owned attachment reclaimer (see `attachmentsDir`); null when unwired. */
   private readonly attachmentReclaim: AttachmentReclaimService | null;
@@ -221,16 +212,16 @@ export class BackendDurableServices {
   private memoryTimer: ReturnType<typeof setInterval> | null = null;
   private memoryPass: Promise<void> | null = null;
   private memoryWasEnabled: boolean;
+  private memoryAdmitted = false;
+  private memoryAdmission: Promise<void> | undefined;
   private scheduledDreamBackoffUntilMs = 0;
 
   constructor(private readonly options: BackendDurableServicesOptions) {
-    // A previous owner cannot confirm delivery after this host starts.
-    dbDiscardPendingCrossHostThreadReads();
     const memory = options.getSharedSettings()?.memory;
     this.memoryWasEnabled = Boolean(memory?.enabled && memory.learning);
     this.deviceWorkspace = new DeviceWorkspaceService(
       (id) => {
-        const thread = dbGetThread(id);
+        const thread = dbGetThread(id, "activity");
         return thread !== null && !thread.archived;
       },
       undefined,
@@ -238,25 +229,22 @@ export class BackendDurableServices {
       options.deviceHubRoot ? new DeviceHubRuntime(options.deviceHubRoot) : null,
     );
     const { supervisor } = options;
+    const ledger = nativeSchedules();
+    const getScheduleRunResultItems = nativeScheduleRunResultItems();
     this.scheduleCoordinator = new ScheduleRunCoordinator({
-      admitScheduleExecution: dbAdmitScheduleExecution,
+      admitScheduleExecution: (task) => this.scheduleService.admitExecution(task),
       startThread: (payload) => supervisor.call("startThread", payload),
       sendThreadInput: (payload) => supervisor.call("sendThreadInput", payload),
       interruptThread: (threadId) => supervisor.call("interruptThread", { threadId }),
       evaluateCompletion: (payload) => supervisor.call("evaluateScheduleCompletion", payload),
       cancelCompletionEvaluation: (id) =>
         supervisor.call("cancelScheduleCompletionEvaluation", { id }),
-      getThread: dbGetThread,
+      getTarget: (threadId, projectId) => readDatabaseAsync("threadContext", [threadId, projectId]),
       getThreadRuntimeItemCursor: dbGetThreadRuntimeItemCursor,
-      getThreadRuntimeItemsAfter: dbGetThreadRuntimeItemsAfter,
+      getScheduleRunResultItems,
       onRunStatus: (scheduleId, lastStatus, lastError) => {
         const patch = { lastStatus, lastError, updatedAt: new Date().toISOString() };
-        routeScheduleWriteInBackground(
-          "patch_schedule_runtime",
-          { id: scheduleId, patch },
-          () => dbPatchScheduleRuntime(scheduleId, patch),
-          (error) => options.reportError?.(error),
-        );
+        this.scheduleService.recordRunStatus(scheduleId, patch);
       },
       ...(options.reportError ? { onError: options.reportError } : {}),
       getAgentStatuses: (wslDistros) => supervisor.call("getAgentStatuses", { wslDistros }),
@@ -264,16 +252,16 @@ export class BackendDurableServices {
       // A scheduled run may create the Home project row; publish the project
       // change so remote membership sees host-local project creation.
       ensureHomeProject: () => ensureHomeProjectWithPublish(options.publishProjectsChanged),
-      getProject: dbGetProject,
+      getProject: (id) => readDatabaseAsync("project", [id]),
       getSharedSettings: options.getSharedSettings,
       upsertThread: dbUpsertThread,
       deleteThread: dbDeleteThread,
-      threadExists: (threadId) => dbGetThread(threadId) != null,
+      threadExists: async (id) => (await readDatabaseAsync("thread", [id])) !== null,
       ...(options.publishThreadsChanged
         ? { publishThreadsChanged: options.publishThreadsChanged }
         : {}),
-      insertRun: dbInsertScheduleRun,
-      updateRun: dbUpdateScheduleRun,
+      insertRun: ledger.insertRun,
+      updateRun: ledger.updateRun,
     });
     this.scheduleService = createDeviceScheduleService({
       runTask: (task, context) => this.scheduleCoordinator.runScheduleAsThread(task, context),
@@ -281,42 +269,9 @@ export class BackendDurableServices {
       recordSkipped: (task, context) => {
         this.scheduleCoordinator.recordSkippedRun(task, context);
       },
-      onRetryingRun: (id) => {
-        const result = dbGetScheduleRun(id)?.result;
-        if (!result) return;
-        const patch = {
-          result: { ...result, unread: false, archivedAt: null, stopReason: "retry-pending" },
-        };
-        routeScheduleRunUpdateInBackground(
-          id,
-          patch,
-          () => dbUpdateScheduleRun(id, patch),
-          (error) => options.reportError?.(error),
-        );
-      },
-      onRetryWaitFinished: (id, continuing) => {
-        const result = dbGetScheduleRun(id)?.result;
-        if (!result) return;
-        const patch = {
-          result: {
-            ...result,
-            unread: !continuing,
-            archivedAt: continuing ? new Date().toISOString() : null,
-            stopReason: continuing ? "retry-attempt" : "retry-cancelled",
-          },
-        };
-        routeScheduleRunUpdateInBackground(
-          id,
-          patch,
-          () => dbUpdateScheduleRun(id, patch),
-          (error) => options.reportError?.(error),
-        );
-      },
       ...(options.reportError
         ? { onError: (_scheduleId: string, error: unknown) => options.reportError?.(error) }
         : {}),
-      onStartupInterrupted: (scheduleId) =>
-        dbInterruptScheduleRuns(scheduleId, new Date().toISOString()),
     });
 
     const sharedAppControlsDeps = buildSharedAppControlsIngressDeps({
@@ -364,11 +319,11 @@ export class BackendDurableServices {
         }
         this.gitSummaries.notifyChanged();
       },
-      beginWorktreeObservation: (projectId) => {
-        const observation = dbBeginWorktreeObservation(projectId);
-        return (worktrees) => {
-          const changedIds = dbReconcileProjectWorktrees(projectId, worktrees, observation);
-          if (changedIds === null) return false;
+      beginWorktreeObservation: (projectId, location) => {
+        const observation = dbBeginWorktreeObservation(projectId, location);
+        return async (worktrees) => {
+          const changedIds = await dbReconcileProjectWorktrees(projectId, worktrees, observation);
+          if (this.disposed || changedIds === null) return false;
           if (changedIds.length > 0) options.publishThreadsChanged?.(changedIds);
           return true;
         };
@@ -377,7 +332,7 @@ export class BackendDurableServices {
     this.gitSummaries = new HostGitSummariesController({
       hostId: options.hostId,
       getSnapshot: () => this.gitStateService.getSnapshot(),
-      getThreads: dbGetThreads,
+      getThreads: () => dbGetThreads("activity"),
       onPublish: (summaries) => {
         options.onGitSummariesChanged?.(summaries);
       },
@@ -385,8 +340,8 @@ export class BackendDurableServices {
     this.prMergeLifecycle = new PrMergeLifecycleService({
       hostId: options.hostId,
       getProject: dbGetProject,
-      getThread: dbGetThread,
-      getThreads: dbGetThreads,
+      getThread: (id) => dbGetThread(id, "activity"),
+      getThreads: () => dbGetThreads("activity"),
       getGitSnapshot: () => this.gitStateService.getSnapshot(),
       getSharedSettings: options.getSharedSettings,
       getGitStatus: (payload) => supervisor.call("getGitStatus", payload),
@@ -395,7 +350,8 @@ export class BackendDurableServices {
         this.gitStateService.refreshProject(projectId, { afterMutation: true }),
       isExperimentThread: isExperimentCandidateThread,
       closeThreadConfirmed: (threadId) => this.closeThreadConfirmed(threadId),
-      markThreadDoneInDb: (threadId, doneAt) => dbSetThreadsDone([threadId], doneAt) > 0,
+      markThreadDoneInDb: async (threadId, doneAt) =>
+        (await dbSetThreadsDone([threadId], doneAt)) > 0,
       publishThreadsChanged: (threadIds) => {
         options.publishThreadsChanged?.(threadIds);
         this.gitSummaries.notifyChanged();
@@ -404,13 +360,13 @@ export class BackendDurableServices {
       ...(options.reportError ? { reportError: options.reportError } : {}),
     });
     this.forgeActivityService = new ForgeActivityService({
-      getThread: dbGetThread,
+      getThread: (id) => dbGetThread(id, "activity"),
       gitState: this.gitStateService,
       publish: (event) => options.onForgeActivity?.(event),
       ...(options.reportError ? { reportError: options.reportError } : {}),
     });
     this.threadTurnGitRefresh = new ThreadTurnGitRefreshService({
-      getThread: dbGetThread,
+      getThread: (id) => dbGetThread(id, "activity"),
       refreshAfterTurn: (target) => this.gitStateService.refreshAfterTurn(target),
       onError: ({ threadId, error }) => {
         console.warn(
@@ -424,6 +380,7 @@ export class BackendDurableServices {
       getProject: dbGetProject,
     });
     this.prWatchService = createDevicePrWatchService({
+      managedRoot: options.baseDir,
       getProject: dbGetProject,
       getPrForBranch: (project, branch, scope) =>
         scope
@@ -514,7 +471,7 @@ export class BackendDurableServices {
       retireObsoleteLaunchThread: (_watch, threadId) => this.closeThreadConfirmed(threadId),
       ...(options.reportError ? { reportError: options.reportError } : {}),
       isThreadActive: (threadId) => {
-        const status = dbGetThread(threadId)?.status;
+        const status = dbGetThread(threadId, "activity")?.status;
         return status !== undefined && isThreadTurnActive(status);
       },
       ...buildPrWatchExecutionDeps({
@@ -522,29 +479,32 @@ export class BackendDurableServices {
         getSharedSettings: options.getSharedSettings,
       }),
     });
-    const callAppControlsSupervisor: SupervisorCall = (name, payload) => {
-      assertRemoteGitMutationExperimentSafe(name, payload);
+    const callAppControlsSupervisor: SupervisorCall = async (name, payload) => {
+      await assertRemoteGitMutationExperimentSafe(name, payload);
       return supervisor.call(name, payload);
     };
     this.projectActions = new ProjectActionService(callAppControlsSupervisor, dbGetProject);
     this.appControls = new AppControlsMcpIngress({
+      listenerScope: options.baseDir,
       projectActions: this.projectActions,
       gitState: this.gitStateService,
       scheduleService: this.scheduleService,
       prWatches: this.prWatchService,
-      getThread: dbGetThread,
-      getThreads: dbGetThreads,
+      getThread: (id) => dbGetThread(id, "activity"),
+      getThreads: () => dbGetThreads("activity"),
+      readThread: (id) => readDatabaseAsync("thread", [id]),
+      readThreads: () => readDatabaseAsync("threads", []),
       getProjects: dbGetProjects,
       getProject: dbGetProject,
-      getProjectNotes: dbGetProjectNotes,
-      compareAndSetProjectNotes: dbCompareAndSetProjectNotes,
+      getProjectNotes: (projectId) => nativeProjectNotes().read(projectId),
+      compareAndSetProjectNotes: (input) => nativeProjectNotes().compareAndSet(input),
       resolvePooledIdentity: async (metadata, serverId) => {
         const resolved = await supervisor.call("resolveMcpSessionIdentity", {
           metadata,
           serverId,
         });
         if (!resolved) return null;
-        const thread = dbGetThread(resolved.threadId);
+        const thread = await readDatabaseAsync("thread", [resolved.threadId]);
         return {
           ...resolved,
           ...(thread?.title ? { title: thread.title } : {}),
@@ -574,12 +534,12 @@ export class BackendDurableServices {
             name === "queueThreadFollowUp" &&
             "threadId" in payload &&
             typeof payload.threadId === "string"
-              ? options.beginQueueActivity?.(payload.threadId)
+              ? await options.beginQueueActivity?.(payload.threadId)
               : undefined;
           const result = await callAppControlsSupervisor(name, payload);
           if (finishActivity) {
             try {
-              finishActivity();
+              await finishActivity();
             } catch (error) {
               options.reportError?.(error);
             }
@@ -637,7 +597,6 @@ export class BackendDurableServices {
         ]?.status?.remoteInfo,
       ),
     );
-    installMemoryDeleteHook();
     setMemoryModelCaller({
       complete: (input) => this.completeMemoryPrompt(input),
     });
@@ -655,8 +614,10 @@ export class BackendDurableServices {
     const model = input.purpose === "dream" ? settings.dreamModel : settings.captureModel;
     const effort = input.purpose === "dream" ? settings.dreamEffort : settings.captureEffort;
     const fast = input.purpose === "dream" ? settings.dreamFast : settings.captureFast;
-    const allProjects = dbGetProjects();
-    const project = (input.projectId ? dbGetProject(input.projectId) : null) ?? allProjects[0];
+    const project =
+      (input.projectId ? await readDatabaseAsync("project", [input.projectId]) : null) ??
+      (await readDatabaseAsync("projects", [1]))[0];
+    if (this.disposed) throw new Error("Backend durable services are shutting down.");
     if (!project) throw new Error("No project is available for a memory model call.");
     const wslDistro = project.location.kind === "wsl" ? project.location.distro : undefined;
     const statuses = await this.options.supervisor.call("getAgentStatuses", {
@@ -707,13 +668,16 @@ export class BackendDurableServices {
       const hostAttempts = buildAttempts(statuses.windows);
       if (hostAttempts.length > 0) {
         attempts = hostAttempts;
-        const hostProject = allProjects.find((item) => item.location.kind !== "wsl");
+        const hostProject = (await readDatabaseAsync("projects", [])).find(
+          (item) => item.location.kind !== "wsl",
+        );
         executionLocation = hostProject?.location ?? {
           kind: process.platform === "win32" ? "windows" : "posix",
           path: homedir(),
         };
       }
     } else if (attempts.length === 0 && !wslDistro) {
+      const allProjects = await readDatabaseAsync("projects", []);
       const allWslDistros = [
         ...new Set(
           allProjects
@@ -773,10 +737,28 @@ export class BackendDurableServices {
 
   observeMemorySettings(settings: SharedSettings | undefined): void {
     const enabled = Boolean(settings?.memory?.enabled && settings.memory.learning);
-    if (enabled && (!this.memoryWasEnabled || !dbMemoryMeta("captureCutoffAt"))) {
-      dbStartMemoryCapture(new Date().toISOString());
-    }
+    const activating = enabled && !this.memoryWasEnabled;
     this.memoryWasEnabled = enabled;
+    if (!enabled || (!activating && (this.memoryAdmission || this.memoryAdmitted))) return;
+    const admission = bindNativeStorage().write("start_memory_capture", {
+      onlyIfMissing: !activating,
+      now: new Date().toISOString(),
+    });
+    this.memoryAdmission = admission;
+    const clear = () => {
+      if (this.memoryAdmission === admission) this.memoryAdmission = undefined;
+    };
+    void admission.then(
+      () => {
+        if (this.memoryAdmission === admission) this.memoryAdmitted = true;
+        clear();
+      },
+      (error: unknown) => {
+        if (this.memoryAdmission === admission) this.memoryWasEnabled = false;
+        clear();
+        if (!this.disposed) this.options.reportError?.(error);
+      },
+    );
   }
 
   private startMemory(): void {
@@ -784,7 +766,8 @@ export class BackendDurableServices {
       if (this.disposed || this.memoryPass) return;
       this.memoryPass = (async () => {
         this.observeMemorySettings(this.options.getSharedSettings() ?? undefined);
-        if (!this.memoryWasEnabled) return;
+        if (this.memoryAdmission) await this.memoryAdmission;
+        if (this.disposed || !this.memoryWasEnabled) return;
         const result = await runMemoryCapturePass();
         if (this.disposed) return;
         if (result.captured > 0 || result.spooled > 0) {
@@ -808,9 +791,10 @@ export class BackendDurableServices {
     if (Date.now() < this.scheduledDreamBackoffUntilMs) return;
     const settings = this.options.getSharedSettings()?.memory ?? defaultMemorySettings;
     const interval = memoryDreamIntervalMs(settings);
-    if (!settings.enabled || !settings.learning || !interval || dbCountPendingCandidates() === 0)
-      return;
-    const last = dbMemoryMeta("lastDreamAt");
+    if (!settings.enabled || !settings.learning || !interval) return;
+    const last = await bindNativeStorage().request("read_memory_dream_schedule", {});
+    if (this.disposed || last === false) return;
+    if (typeof last !== "string" && last !== null) throw new Error("Invalid Dream schedule.");
     if (last && Date.now() - Date.parse(last) < interval) return;
     try {
       await runScheduledMemoryDream();
@@ -848,6 +832,8 @@ export class BackendDurableServices {
     if (this.disposed)
       return Promise.reject(new Error("Backend durable services are shutting down."));
     this.ingressStart ??= Promise.all([
+      this.scheduleService.prepare(),
+      this.prWatchService.prepare(),
       this.appControls.start(),
       this.deviceWorkspace.preparePreview(),
     ]).then(
@@ -898,7 +884,6 @@ export class BackendDurableServices {
       // confirmed retirement only when the lifecycle owner positively proves no
       // process or transition can still act.
       closeThreadConfirmed: (threadId) => this.closeThreadConfirmed(threadId),
-      deleteThread: dbDeleteThread,
       publishThreadsChanged: (threadIds) => this.options.publishThreadsChanged?.(threadIds),
       ...(this.options.reportError ? { reportError: this.options.reportError } : {}),
     });
@@ -912,13 +897,7 @@ export class BackendDurableServices {
 
   handleSupervisorReset(): void {
     this.pendingCrossHostGrantAttempts.clear();
-    try {
-      dbDiscardPendingCrossHostThreadReads();
-    } catch (error) {
-      this.options.reportError?.(error);
-    } finally {
-      this.wakeCrossHostGrantWaiters();
-    }
+    this.trackGrantWrite(() => dbDiscardPendingCrossHostThreadReads());
     this.projectActions.reset();
     this.scheduleCoordinator.handleSupervisorReset();
     this.projectWatchLeases.handleSupervisorReset();
@@ -928,26 +907,82 @@ export class BackendDurableServices {
     for (const wake of this.crossHostGrantWaiters) wake();
   }
 
-  /** Allow a just-admitted prompt's activation event to overtake its first MCP call. */
+  /** Send changes to the single native writer in supervisor order. Track
+   * completion separately so shutdown joins every submitted mutation. */
+  private trackGrantWrite(write: () => Promise<void>): void {
+    const finished = (async () => {
+      try {
+        await write();
+      } catch (error) {
+        try {
+          this.options.reportError?.(error);
+        } catch {
+          /* Reporting cannot affect grant custody. */
+        }
+      } finally {
+        this.wakeCrossHostGrantWaiters();
+      }
+    })();
+    this.grantWrites.add(finished);
+    void finished.then(() => this.grantWrites.delete(finished));
+  }
+
+  private async deliverGrant(
+    event: Extract<
+      SupervisorEvent,
+      { type: "cross-host-thread-grants-requested" | "cross-host-thread-grants-revoked" }
+    >,
+  ): Promise<void> {
+    const { grantId, threadId } = event;
+    const attempt = { threadId, staged: false };
+    let ok = false;
+    try {
+      if (event.type === "cross-host-thread-grants-requested") {
+        if (this.pendingCrossHostGrantAttempts.has(grantId))
+          throw new Error("Duplicate cross-host delivery");
+        this.pendingCrossHostGrantAttempts.set(grantId, attempt);
+        await dbGrantCrossHostThreadReads(threadId, event.references, event.sourceItemId, grantId);
+        // Reset, retirement and revocation cancel even an in-flight request.
+        if (this.disposed || this.pendingCrossHostGrantAttempts.get(grantId) !== attempt) return;
+        attempt.staged = true;
+      } else {
+        if (this.pendingCrossHostGrantAttempts.get(grantId)?.threadId === threadId)
+          this.pendingCrossHostGrantAttempts.delete(grantId);
+        await dbRevokeCrossHostThreadReads(threadId, grantId);
+      }
+      ok = true;
+    } finally {
+      if (!ok && this.pendingCrossHostGrantAttempts.get(grantId) === attempt)
+        this.pendingCrossHostGrantAttempts.delete(grantId);
+      if (!this.disposed)
+        await this.options.supervisor.confirmCrossHostThreadGrants(event.requestId, ok);
+    }
+  }
+
+  /** Register before the first database await so an activation cannot be lost.
+   * A stale pending/missing reply must never win over a newer check. */
   private waitForCrossHostThreadReadGrant(caller: string, reference: string): Promise<boolean> {
-    if (dbHasCrossHostThreadReadGrant(caller, reference)) return Promise.resolve(true);
-    if (!dbHasPendingCrossHostThreadReadGrant(caller, reference)) return Promise.resolve(false);
     return new Promise<boolean>((resolve) => {
+      let sequence = 0;
       const finish = (allowed: boolean) => {
         clearTimeout(timeout);
         this.crossHostGrantWaiters.delete(check);
         resolve(allowed);
       };
       const check = () => {
-        try {
-          if (this.disposed) return finish(false);
-          if (dbHasCrossHostThreadReadGrant(caller, reference)) return finish(true);
-          if (!dbHasPendingCrossHostThreadReadGrant(caller, reference)) return finish(false);
-        } catch {
-          finish(false);
-        }
+        const current = ++sequence;
+        if (this.disposed) return finish(false);
+        void dbCrossHostGrantState(caller, reference).then(
+          (state) => {
+            if (current === sequence && state !== "pending")
+              finish(!this.disposed && state === "active");
+          },
+          () => {
+            if (current === sequence) finish(false);
+          },
+        );
       };
-      const timeout = setTimeout(() => finish(false), 2_500);
+      const timeout = setTimeout(() => finish(false), 2500);
       this.crossHostGrantWaiters.add(check);
       check();
     });
@@ -979,28 +1014,17 @@ export class BackendDurableServices {
         event.forceCloseActiveTurn === true &&
         (event.status === "inactive" || event.status === "error"))
     ) {
-      for (const [grantId, threadId] of this.pendingCrossHostGrantAttempts) {
-        if (threadId === event.threadId) this.pendingCrossHostGrantAttempts.delete(grantId);
+      for (const [grantId, attempt] of this.pendingCrossHostGrantAttempts) {
+        if (attempt.threadId === event.threadId) this.pendingCrossHostGrantAttempts.delete(grantId);
       }
-      try {
-        dbDiscardPendingCrossHostThreadReads(event.threadId);
-      } catch (error) {
-        this.options.reportError?.(error);
-      } finally {
-        this.wakeCrossHostGrantWaiters();
-      }
+      this.trackGrantWrite(() => dbDiscardPendingCrossHostThreadReads(event.threadId));
       if (event.type === "cross-host-thread-grants-retired") return true;
     }
     if (event.type === "cross-host-thread-grants-activated") {
-      try {
-        if (this.pendingCrossHostGrantAttempts.get(event.grantId) === event.threadId) {
-          this.pendingCrossHostGrantAttempts.delete(event.grantId);
-          dbActivateCrossHostThreadReads(event.threadId, event.grantId);
-        }
-      } catch (error) {
-        this.options.reportError?.(error);
-      } finally {
-        this.wakeCrossHostGrantWaiters();
+      const attempt = this.pendingCrossHostGrantAttempts.get(event.grantId);
+      if (attempt?.staged && attempt.threadId === event.threadId) {
+        this.pendingCrossHostGrantAttempts.delete(event.grantId);
+        this.trackGrantWrite(() => dbActivateCrossHostThreadReads(event.threadId, event.grantId));
       }
       return true;
     }
@@ -1008,33 +1032,7 @@ export class BackendDurableServices {
       event.type === "cross-host-thread-grants-requested" ||
       event.type === "cross-host-thread-grants-revoked"
     ) {
-      let ok = false;
-      try {
-        if (event.type === "cross-host-thread-grants-requested") {
-          dbGrantCrossHostThreadReads(
-            event.threadId,
-            event.references,
-            event.sourceItemId,
-            event.grantId,
-          );
-          this.pendingCrossHostGrantAttempts.set(event.grantId, event.threadId);
-        } else {
-          if (this.pendingCrossHostGrantAttempts.get(event.grantId) === event.threadId)
-            this.pendingCrossHostGrantAttempts.delete(event.grantId);
-          dbRevokeCrossHostThreadReads(event.threadId, event.grantId);
-        }
-        ok = true;
-      } catch (error) {
-        try {
-          this.options.reportError?.(error);
-        } catch {
-          /* Always confirm refusal. */
-        }
-      }
-      this.wakeCrossHostGrantWaiters();
-      void this.options.supervisor
-        .confirmCrossHostThreadGrants(event.requestId, ok)
-        .catch((error: unknown) => this.options.reportError?.(error));
+      this.trackGrantWrite(() => this.deliverGrant(event));
       return true;
     }
     if (observeRoutingSettingsEvent(this.options, event)) return true;
@@ -1087,6 +1085,8 @@ export class BackendDurableServices {
     // The composition stops the supervisor concurrently while keeping SQLite open.
     void joinRuntimeShutdown(
       [
+        () => Promise.all(this.grantWrites).then(() => undefined),
+        () => this.memoryAdmission ?? Promise.resolve(),
         () => this.memoryPass ?? Promise.resolve(),
         () => this.housekeepingRun?.then(() => undefined),
         () => {

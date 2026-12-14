@@ -3,8 +3,8 @@ import type { Thread } from "@/shared/contracts";
 import type { RemoteServerContext } from "./context";
 import { SessionConfigInventory } from "./sessionConfigInventory";
 import { ThreadLiveReadState } from "./threadLiveReadState";
-import { buildShellSnapshot, buildThreadListPage } from "./snapshots";
-import { encodeDbThreadPageCursor } from "@/host/db/projectsThreads";
+import { buildShellSnapshot, buildThreadListPage } from "./snapshots.testFixtures";
+import { encodeDbThreadPageCursor } from "@/host/db/projectsThreads.testFixtures";
 
 /**
  * Gate 4 hazard #3 acceptance fixture: 1,000 realistic thread rows. Row sizes
@@ -97,7 +97,7 @@ vi.mock("@/host/db", () => ({
   ),
 }));
 
-vi.mock("@/host/db/legacyCatalogReads", async () => import("./snapshotReads.testFixtures"));
+vi.mock("@/host/db/legacyCatalogReads.testFixtures", async () => import("./snapshotReads.testFixtures"));
 
 function context(): RemoteServerContext {
   return {

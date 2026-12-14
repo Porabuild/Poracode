@@ -3,7 +3,7 @@ import { tmpdir } from "node:os";
 import { dirname, join, toNamespacedPath } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { afterEach, describe, expect, it } from "vitest";
-import { withReadonlyDb } from "./sqliteRead";
+import { readProviderStore } from "./sqliteRead";
 
 const tempDirs: string[] = [];
 
@@ -13,7 +13,7 @@ afterEach(() => {
   }
 });
 
-describe("withReadonlyDb", () => {
+describe("readProviderStore", () => {
   it("reads a SQLite database beyond MAX_PATH", async () => {
     const root = mkdtempSync(join(tmpdir(), "poracode-sqlite-read-"));
     tempDirs.push(root);
@@ -24,13 +24,12 @@ describe("withReadonlyDb", () => {
     mkdirSync(dirname(dbPath), { recursive: true });
 
     const writer = new DatabaseSync(toNamespacedPath(dbPath));
-    writer.exec("CREATE TABLE items (value TEXT); INSERT INTO items VALUES ('ok');");
+    writer.exec(
+      "CREATE TABLE sessions (id TEXT,working_directory TEXT); INSERT INTO sessions VALUES ('ok','project');",
+    );
     writer.close();
 
-    const value = await withReadonlyDb(dbPath, (db) => {
-      const row = db.prepare("SELECT value FROM items").get() as { value?: string } | undefined;
-      return row?.value;
-    });
-    expect(value).toBe("ok");
+    const value = await readProviderStore({ kind: "devinSessions", path: dbPath, cwd: "project" });
+    expect(value).toEqual(["ok"]);
   });
 });

@@ -1,3 +1,5 @@
+import { startNativeTestWriter } from "@/host/db/nativeWriter.testFixtures";
+import { closeAsyncDatabaseWrites } from "@/host/db/asyncWrites";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { resolvePoracodePaths } from "@/shared/poracodePaths";
@@ -18,15 +20,12 @@ import { requestHostAdministration } from "@/server/cliAdmin";
 import type { AdminSupervisorCall } from "@/server/hostProviderAuth";
 import type { HostAdministrationServer } from "@/server/hostAdministration";
 import type { HostSessionReads } from "@/server/hostSessionAdministration";
-import {
-  initDatabase,
-  closeDatabase,
-  dbGetThread,
-  dbGetProjects,
-  dbGetThreadsPage,
-  dbUpsertProject,
-  dbUpsertThread,
-} from "@/host/db";
+import { initDatabase } from "@/host/db/connection";
+import { closeDatabase } from "@/host/db";
+import { dbGetThread, dbGetProjects } from "@/host/db/projectsThreads.testFixtures";
+import { dbGetThreadsPage } from "@/host/db/projectsThreads.testFixtures";
+import { dbUpsertThread } from "@/host/db/threadWrites.testFixtures";
+import { dbUpsertProject } from "@/host/db/projectWrites.testFixtures";
 import { threadSchema } from "@/shared/contracts/thread";
 import { agentCapabilitySchema } from "@/shared/contracts/agent";
 import {
@@ -34,10 +33,42 @@ import {
   hostRunDirectoryPreparationSchema,
 } from "@/shared/contracts/hostRun";
 import { saveUploadedAttachmentFile } from "@/host/attachments/attachmentStorage";
+import { configureSettingsTestManagedHost } from "./settings/settingsAuthority.testFixtures";
+
+// The delegated service runs against this suite's offline SQLite profile.
+vi.mock("@/host/db/projectsThreads", async () => import("@/host/db/projectsThreads.testFixtures"));
+
+const settingsOnly = vi.hoisted(() => ({ enabled: false }));
+vi.mock("@/host/db/asyncWrites", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/host/db/asyncWrites")>();
+  const fixture = await import("./settings/settingsTestManagedHost");
+  return {
+    ...actual,
+    getAsyncDatabaseWrites: () =>
+      !settingsOnly.enabled
+        ? actual.getAsyncDatabaseWrites()
+        : (fixture.getSettingsTestAsyncDatabaseWrites(
+            actual.getAsyncDatabaseWrites() as never,
+          ) as ReturnType<typeof actual.getAsyncDatabaseWrites>),
+  };
+});
+
+vi.mock("@/host/managedHost", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/host/managedHost")>();
+  const fixture = await import("./settings/settingsTestManagedHost");
+  return {
+    ...actual,
+    bindManagedHost: (...args: Parameters<typeof actual.bindManagedHost>) =>
+      settingsOnly.enabled
+        ? fixture.bindSettingsTestManagedHost(...args)
+        : actual.bindManagedHost(...args),
+  };
+});
 
 const closing: Array<() => Promise<void>> = [];
 afterEach(async () => {
   for (const close of closing.splice(0).reverse()) await close();
+  settingsOnly.enabled = false;
 });
 async function fixture(
   call: AdminSupervisorCall = vi.fn<AdminSupervisorCall>(async () => undefined as never),
@@ -45,7 +76,7 @@ async function fixture(
     readThread: () => null,
     readPage: async () => ({ threads: [], nextCursor: null }),
   },
-  options: { ready?: boolean } = {},
+  options: { ready?: boolean; storage?: boolean } = {},
 ) {
   mkdirSync("tmp", { recursive: true });
   const root = mkdtempSync(join(process.cwd(), "tmp/desktop-admin-"));
@@ -53,6 +84,7 @@ async function fixture(
   const owner = HostOwnerLease.acquire(paths, "desktop");
   const fence = HostDataFence.acquire(paths.dataFencePath);
   mkdirSync(paths.dataRoot);
+  if (settingsOnly.enabled) configureSettingsTestManagedHost(paths.dataRoot);
   configureSecretStorageKey(Buffer.alloc(32, 71).toString("base64"));
   const authority = delegatedDesktopControl({
     grant: {
@@ -84,19 +116,29 @@ async function fixture(
   });
   function server(): HostAdministrationServer {
     return {
-      issueIndependentPairingGrant: vi.fn<HostAdministrationServer["issueIndependentPairingGrant"]>(
-        () => {
+      mintIndependentPairingGrant: vi.fn<HostAdministrationServer["mintIndependentPairingGrant"]>(
+        async () => {
           throw new Error("No pairing requested by this fixture");
         },
       ),
       listAccessSessions: vi.fn<HostAdministrationServer["listAccessSessions"]>(() => []),
       listPairingCredentials: vi.fn<HostAdministrationServer["listPairingCredentials"]>(() => []),
       publishCatalogChanged: vi.fn<HostAdministrationServer["publishCatalogChanged"]>(),
-      revokeAccessSession: vi.fn<HostAdministrationServer["revokeAccessSession"]>(() => true),
+      revokeAccessSession: vi.fn<HostAdministrationServer["revokeAccessSession"]>(async () => true),
       revokePairingCredentialById: vi.fn<HostAdministrationServer["revokePairingCredentialById"]>(
         () => true,
       ),
     };
+  }
+  // Storage adapters capture the writer generation when the service starts.
+  if (options.storage) {
+    const dbPath = resolvePoracodePaths(paths.dataRoot).dbPath;
+    initDatabase(dbPath);
+    closing.push(async () => {
+      await closeAsyncDatabaseWrites();
+      closeDatabase();
+    });
+    await startNativeTestWriter(dbPath);
   }
   let current = server();
   const admin = new DesktopHostAdministration({
@@ -152,34 +194,29 @@ it("registers directory selections through delegated desktop v20 without widenin
         },
       }) as never,
   );
-  const f = await fixture(call);
-  initDatabase(resolvePoracodePaths(f.paths.dataRoot).dbPath);
+  const f = await fixture(call, undefined, { storage: true });
   const directory = join(f.paths.dataRoot, "..", "directory repo");
   mkdirSync(directory);
-  try {
-    const before = await callHostControl(f.paths, "describe");
-    const command = { action: "run-directory-options" as const, directory, agentKind: "fixture" };
-    await expect(
-      callHostControl(f.paths, "admin", {
-        expectedGeneration: "foreign-generation",
-        payload: hostAdminRequest(command),
-      }),
-    ).rejects.toThrow("changed");
-    expect(dbGetProjects()).toEqual([]);
-    expect(call).not.toHaveBeenCalled();
-    const result = hostRunDirectoryOptionsSchema.parse(
-      await requestHostAdministration(f.paths.profileNamespace, command),
-    );
-    expect(result.created).toBe(true);
-    expect(result.options.projectId).toBe(result.project.id);
-    expect(dbGetProjects().map((project) => project.id)).toEqual([result.project.id]);
-    expect(f.current.publishCatalogChanged).toHaveBeenCalledOnce();
-    const after = await callHostControl(f.paths, "describe");
-    expect(after.result.operations).toEqual(before.result.operations);
-    expect(after.result.capabilities).toEqual(before.result.capabilities);
-  } finally {
-    closeDatabase();
-  }
+  const before = await callHostControl(f.paths, "describe");
+  const command = { action: "run-directory-options" as const, directory, agentKind: "fixture" };
+  await expect(
+    callHostControl(f.paths, "admin", {
+      expectedGeneration: "foreign-generation",
+      payload: hostAdminRequest(command),
+    }),
+  ).rejects.toThrow("changed");
+  expect(dbGetProjects()).toEqual([]);
+  expect(call).not.toHaveBeenCalled();
+  const result = hostRunDirectoryOptionsSchema.parse(
+    await requestHostAdministration(f.paths.profileNamespace, command),
+  );
+  expect(result.created).toBe(true);
+  expect(result.options.projectId).toBe(result.project.id);
+  expect(dbGetProjects().map((project) => project.id)).toEqual([result.project.id]);
+  expect(f.current.publishCatalogChanged).toHaveBeenCalledOnce();
+  const after = await callHostControl(f.paths, "describe");
+  expect(after.result.operations).toEqual(before.result.operations);
+  expect(after.result.capabilities).toEqual(before.result.capabilities);
 });
 
 it.each([false, true])(
@@ -204,8 +241,7 @@ it.each([false, true])(
           },
         }) as never,
     );
-    const f = await fixture(call);
-    initDatabase(resolvePoracodePaths(f.paths.dataRoot).dbPath);
+    const f = await fixture(call, undefined, { storage: true });
     const directory = join(f.paths.dataRoot, "file repo");
     mkdirSync(directory);
     const source = join(directory, "source.txt");
@@ -221,32 +257,28 @@ it.each([false, true])(
     const command = interactive
       ? { action: "run-interactive-prepare" as const, command: preparation }
       : preparation;
-    try {
-      const before = await callHostControl(f.paths, "describe");
-      await expect(
-        callHostControl(f.paths, "admin", {
-          expectedGeneration: "foreign-generation",
-          payload: hostAdminRequest(command),
-        }),
-      ).rejects.toThrow("changed");
-      expect(dbGetProjects()).toEqual([]);
-      expect(call).not.toHaveBeenCalled();
-      const result = hostRunDirectoryPreparationSchema.parse(
-        await requestHostAdministration(f.paths.profileNamespace, command),
-      );
-      expect(result.created).toBe(true);
-      expect(dbGetProjects()).toHaveLength(1);
-      expect(call.mock.calls.every(([name]) => name === "probeSelectedAgent")).toBe(true);
-      await requestHostAdministration(f.paths.profileNamespace, {
-        action: "run-cancel",
-        runId: result.run.runId,
-      });
-      const after = await callHostControl(f.paths, "describe");
-      expect(after.result.operations).toEqual(before.result.operations);
-      expect(after.result.capabilities).toEqual(before.result.capabilities);
-    } finally {
-      closeDatabase();
-    }
+    const before = await callHostControl(f.paths, "describe");
+    await expect(
+      callHostControl(f.paths, "admin", {
+        expectedGeneration: "foreign-generation",
+        payload: hostAdminRequest(command),
+      }),
+    ).rejects.toThrow("changed");
+    expect(dbGetProjects()).toEqual([]);
+    expect(call).not.toHaveBeenCalled();
+    const result = hostRunDirectoryPreparationSchema.parse(
+      await requestHostAdministration(f.paths.profileNamespace, command),
+    );
+    expect(result.created).toBe(true);
+    expect(dbGetProjects()).toHaveLength(1);
+    expect(call.mock.calls.every(([name]) => name === "probeSelectedAgent")).toBe(true);
+    await requestHostAdministration(f.paths.profileNamespace, {
+      action: "run-cancel",
+      runId: result.run.runId,
+    });
+    const after = await callHostControl(f.paths, "describe");
+    expect(after.result.operations).toEqual(before.result.operations);
+    expect(after.result.capabilities).toEqual(before.result.capabilities);
   },
 );
 
@@ -270,124 +302,119 @@ it("prepares an exact saved session through desktop administration without an ou
         },
       }) as never,
   );
-  const f = await fixture(call);
-  initDatabase(resolvePoracodePaths(f.paths.dataRoot).dbPath);
-  try {
-    dbUpsertProject(
-      {
-        id: "project",
-        name: "Fixture",
-        createdAt: "2026-10-21T00:00:00Z",
-        location: {
-          kind: process.platform === "win32" ? "windows" : "posix",
-          path: f.paths.dataRoot,
-        },
-      },
-      0,
-    );
-    const saved = threadSchema.parse({
-      id: "thread",
-      projectId: "project",
-      title: "Preserved",
-      agentKind: "fixture",
-      config: { model: "fixture" },
-      presentationMode: "gui",
-      status: "inactive",
-      attention: "none",
-      sessionRef: {
-        providerSessionId: "saved-provider-id",
-        discoveredAt: "2026-10-21T00:00:00Z",
-        executionIdentity: "provider-owned",
-      },
+  const f = await fixture(call, undefined, { storage: true });
+  dbUpsertProject(
+    {
+      id: "project",
+      name: "Fixture",
       createdAt: "2026-10-21T00:00:00Z",
-      updatedAt: "2026-10-21T00:00:00Z",
-    });
-    dbUpsertThread(saved, 0);
-    const persisted = dbGetThread(saved.id);
-    const before = await callHostControl(f.paths, "describe");
-    const prepared = (await requestHostAdministration(f.paths.profileNamespace, {
-      action: "run-resume-prepare",
-      threadId: saved.id,
-      prompt: "Continue exactly",
-    })) as { runId: string };
-    expect(prepared).toMatchObject({
-      formatVersion: 1,
-      scope: "controlled-run",
-      threadId: saved.id,
-    });
-    await requestHostAdministration(f.paths.profileNamespace, {
-      action: "run-cancel",
-      runId: prepared.runId,
-    });
-    expect(call).toHaveBeenCalledExactlyOnceWith("probeSelectedAgent", {
-      version: 1,
-      agentKind: "fixture",
-    });
-    expect(dbGetThread(saved.id)).toEqual(persisted);
-    expect(f.current.publishCatalogChanged).not.toHaveBeenCalled();
-    expect((await callHostControl(f.paths, "describe")).result).toEqual(before.result);
-  } finally {
-    closeDatabase();
-  }
+      location: {
+        kind: process.platform === "win32" ? "windows" : "posix",
+        path: f.paths.dataRoot,
+      },
+    },
+    0,
+  );
+  const saved = threadSchema.parse({
+    id: "thread",
+    projectId: "project",
+    title: "Preserved",
+    agentKind: "fixture",
+    config: { model: "fixture" },
+    presentationMode: "gui",
+    status: "inactive",
+    attention: "none",
+    sessionRef: {
+      providerSessionId: "saved-provider-id",
+      discoveredAt: "2026-10-21T00:00:00Z",
+      executionIdentity: "provider-owned",
+    },
+    createdAt: "2026-10-21T00:00:00Z",
+    updatedAt: "2026-10-21T00:00:00Z",
+  });
+  dbUpsertThread(saved, 0);
+  const persisted = dbGetThread(saved.id);
+  const before = await callHostControl(f.paths, "describe");
+  const prepared = (await requestHostAdministration(f.paths.profileNamespace, {
+    action: "run-resume-prepare",
+    threadId: saved.id,
+    prompt: "Continue exactly",
+  })) as { runId: string };
+  expect(prepared).toMatchObject({
+    formatVersion: 1,
+    scope: "controlled-run",
+    threadId: saved.id,
+  });
+  await requestHostAdministration(f.paths.profileNamespace, {
+    action: "run-cancel",
+    runId: prepared.runId,
+  });
+  expect(call).toHaveBeenCalledExactlyOnceWith("probeSelectedAgent", {
+    version: 1,
+    agentKind: "fixture",
+  });
+  expect(dbGetThread(saved.id)).toEqual(persisted);
+  expect(f.current.publishCatalogChanged).not.toHaveBeenCalled();
+  expect((await callHostControl(f.paths, "describe")).result).toEqual(before.result);
 });
 
 it("applies authenticated v18 session metadata through the desktop owner without changing outer operations", async () => {
   const call = vi.fn<AdminSupervisorCall>(async () => ({ confirmed: true }) as never);
-  const f = await fixture(call, {
-    readThread: dbGetThread,
-    readPage: async (query) => dbGetThreadsPage(query),
-  });
-  initDatabase(resolvePoracodePaths(f.paths.dataRoot).dbPath);
-  try {
-    dbUpsertProject(
-      {
-        id: "project",
-        name: "Fixture",
-        location: { kind: "windows", path: f.paths.dataRoot },
-        createdAt: "2026-10-21T00:00:00Z",
-      },
-      0,
-    );
-    dbUpsertThread(
-      threadSchema.parse({
-        id: "thread",
-        projectId: "project",
-        title: "Original",
-        agentKind: "fixture",
-        config: { model: "fixture" },
-        status: "idle",
-        attention: "none",
-        createdAt: "2026-10-21T00:00:00Z",
-        updatedAt: "2026-10-21T00:00:00Z",
-      }),
-      0,
-    );
-    const before = await callHostControl(f.paths, "describe");
-    expect(
-      await requestHostAdministration(f.paths.profileNamespace, {
-        action: "sessions-update",
-        threadId: "thread",
-        change: { kind: "rename", title: "From CLI" },
-      }),
-    ).toMatchObject({ runtime: "unchanged", session: { title: "From CLI" } });
-    expect(call).not.toHaveBeenCalled();
-    expect(
-      await requestHostAdministration(f.paths.profileNamespace, {
-        action: "sessions-update",
-        threadId: "thread",
-        change: { kind: "archive" },
-      }),
-    ).toMatchObject({ runtime: "retired", session: { archived: true } });
-    expect(call).toHaveBeenCalledExactlyOnceWith("closeThreadConfirmed", { threadId: "thread" });
-    expect(dbGetThread("thread")).toMatchObject({ title: "From CLI", archived: true });
-    expect((await callHostControl(f.paths, "describe")).result).toEqual(before.result);
-    expect(f.current.publishCatalogChanged).toHaveBeenCalledTimes(2);
-  } finally {
-    closeDatabase();
-  }
+  const f = await fixture(
+    call,
+    {
+      readThread: dbGetThread,
+      readPage: async (query) => dbGetThreadsPage(query),
+    },
+    { storage: true },
+  );
+  dbUpsertProject(
+    {
+      id: "project",
+      name: "Fixture",
+      location: { kind: "windows", path: f.paths.dataRoot },
+      createdAt: "2026-10-21T00:00:00Z",
+    },
+    0,
+  );
+  dbUpsertThread(
+    threadSchema.parse({
+      id: "thread",
+      projectId: "project",
+      title: "Original",
+      agentKind: "fixture",
+      config: { model: "fixture" },
+      status: "idle",
+      attention: "none",
+      createdAt: "2026-10-21T00:00:00Z",
+      updatedAt: "2026-10-21T00:00:00Z",
+    }),
+    0,
+  );
+  const before = await callHostControl(f.paths, "describe");
+  expect(
+    await requestHostAdministration(f.paths.profileNamespace, {
+      action: "sessions-update",
+      threadId: "thread",
+      change: { kind: "rename", title: "From CLI" },
+    }),
+  ).toMatchObject({ runtime: "unchanged", session: { title: "From CLI" } });
+  expect(call).not.toHaveBeenCalled();
+  expect(
+    await requestHostAdministration(f.paths.profileNamespace, {
+      action: "sessions-update",
+      threadId: "thread",
+      change: { kind: "archive" },
+    }),
+  ).toMatchObject({ runtime: "retired", session: { archived: true } });
+  expect(call).toHaveBeenCalledExactlyOnceWith("closeThreadConfirmed", { threadId: "thread" });
+  expect(dbGetThread("thread")).toMatchObject({ title: "From CLI", archived: true });
+  expect((await callHostControl(f.paths, "describe")).result).toEqual(before.result);
+  expect(f.current.publishCatalogChanged).toHaveBeenCalledTimes(2);
 });
 
 it("serves authenticated CLI administration through existing desktop settings without enabling attach/stop", async () => {
+  settingsOnly.enabled = true;
   const f = await fixture();
   const described = await callHostControl(f.paths, "describe");
   expect(described.result).toMatchObject({ mode: "desktop", state: "ready", endpoint: null });

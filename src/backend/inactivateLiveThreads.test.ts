@@ -1,3 +1,4 @@
+import "@/host/remote/server/threadControls.testFixtures";
 import { mkdtempSync, rmSync } from "node:fs";
 import { randomUUID } from "node:crypto";
 import { tmpdir } from "node:os";
@@ -9,10 +10,15 @@ import {
   createClosedDatabaseTemplate,
   type ClosedDatabaseTemplate,
 } from "@/host/db/migratedDatabase.testFixtures";
-import { dbGetThread, dbUpsertProject, dbUpsertThread } from "@/host/db/projectsThreads";
+import { dbGetThread } from "@/host/db/projectsThreads.testFixtures";
+import { dbUpsertThread } from "@/host/db/threadWrites.testFixtures";
+import { dbUpsertProject } from "@/host/db/projectWrites.testFixtures";
 import { nativeBindingEnv, sqliteAvailable } from "@/host/db/runtimeItems.testFixtures";
-import { inactivateLiveThreads, refreshExecutionCustody } from "./inactivateLiveThreads";
-import { ExecutionCustodyJournal } from "./executionCustody/ExecutionCustodyJournal";
+import {
+  inactivateLiveThreads,
+  refreshExecutionCustody,
+} from "./inactivateLiveThreads.testFixtures";
+import { ExecutionCustodyJournal } from "./executionCustody/ExecutionCustodyJournal.testFixtures";
 import { persistSupervisorEvent } from "@/host/remote/server/runtimePersistence";
 import {
   notePendingThreadActivity,

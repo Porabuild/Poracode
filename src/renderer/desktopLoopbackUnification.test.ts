@@ -1,3 +1,4 @@
+import "@/host/remote/server/commandReceiptStore.testFixtures";
 import { WebSocket as NodeWebSocket } from "ws";
 import "fake-indexeddb/auto";
 import { mkdtemp, rm } from "node:fs/promises";
@@ -20,11 +21,11 @@ import type {
   CatalogPageRowMeta,
   DbCatalogPhase1Page,
   DbCatalogPhase1Query,
-} from "@/host/db/catalogReads";
+} from "@/host/db/catalogReads.testFixtures";
 import type { SshConnectPayload, SshConnectResult } from "@/shared/ssh";
-import type { RemoteAccessServerOptions } from "@/host/remote/RemoteAccessServer";
-import { RemoteAccessServer } from "@/host/remote/RemoteAccessServer";
-import { RemoteAuthStore } from "@/host/remote/auth";
+import type { RemoteAccessServerOptions } from "@/host/remote/RemoteAccessServer.testFixtures";
+import { RemoteAccessServer } from "@/host/remote/RemoteAccessServer.testFixtures";
+import { RemoteAuthStore } from "@/host/remote/auth.testFixtures";
 import { composeHostEnvironments } from "@/host/environments/composeHostEnvironments";
 import type { EnvironmentTrustAuthority } from "@/host/environments/environmentTrustAuthority";
 import { environmentRemoteAccessOptions } from "@/host/remote/environments/environmentRemoteAccessOptions";
@@ -126,12 +127,20 @@ vi.mock("./state/remoteServers/remoteHttpBridgeClient", async (importOriginal) =
 
 type AnyFn = (...args: unknown[]) => unknown;
 
+vi.mock("@/host/db/asyncReads", async (original) => {
+  const actual = await original<typeof import("@/host/db/asyncReads")>();
+  return {
+    ...actual,
+    readDatabaseAsync: (op: string, args: unknown[]) => {
+      if (op === "locationRegistry")
+        return Promise.resolve({ projects: [structuredClone(fixtureProject)], worktrees: [] });
+      return Reflect.apply(actual.readDatabaseAsync, undefined, [op, args]);
+    },
+  };
+});
 vi.mock("@/host/db", () => ({
   dbAppendThreadCompletedTurn: vi.fn<AnyFn>(),
   dbApplyThreadRuntimeEvents: vi.fn<AnyFn>(),
-  dbClaimRemoteCommand: vi.fn<() => { state: "claimed" }>(() => ({ state: "claimed" })),
-  dbCompleteRemoteCommand: vi.fn<AnyFn>(),
-  dbFailRemoteCommand: vi.fn<AnyFn>(),
   dbDeleteThread: vi.fn<AnyFn>(),
   dbGetProject: vi.fn<() => null>(() => null),
   dbGetProjectNotes: vi.fn<() => null>(() => null),
@@ -385,7 +394,7 @@ async function startEnvironmentFixtureServer(
     createSshManager: () => ({
       connect: async (payload: SshConnectPayload): Promise<SshConnectResult> => {
         const pairingCredential = payload.issuePairingCredential
-          ? (parsePairingCredential(child.issuePairingUrl("managed-fixture")) ?? undefined)
+          ? (parsePairingCredential(await child.issuePairingUrl("managed-fixture")) ?? undefined)
           : undefined;
         return {
           // The runtime verifies that the transport result describes the
@@ -496,7 +505,10 @@ function bootstrapPayloadFor(server: RemoteAccessServer): {
 }
 
 function electronHost(
-  getBootstrap: () => { endpoint: string; pairingUrl: string } | null,
+  getBootstrap: () =>
+    | { endpoint: string; pairingUrl: string }
+    | null
+    | Promise<{ endpoint: string; pairingUrl: string } | null>,
 ): ElectronHostBridge {
   return {
     clientRuntimeVersion: PORACODE_CLIENT_RUNTIME_VERSION,
@@ -511,7 +523,7 @@ function electronHost(
     invokeProcedure: (async (invocation: { name: string; args: unknown[] }) => {
       const { name, args } = invocation;
       preloadCalls.push(name);
-      if (name === "getManagedLoopbackBootstrap") return getBootstrap();
+      if (name === "getManagedLoopbackBootstrap") return await getBootstrap();
       if (name === "setRendererEventInterests") return null;
       if (name === "readProjectFile") {
         if (!ipcReadProjectFileResult) {
@@ -817,7 +829,7 @@ describe("managed loopback health and recovery (A4)", () => {
   it("re-resolves the bootstrap when the pairing credential was already spent", async () => {
     const server = await startFixtureServer();
     const info = server.getInfo()!;
-    const spentUrl = server.issuePairingUrl("spent");
+    const spentUrl = await server.issuePairingUrl("spent");
     const spentToken = parsePairingCredential(spentUrl);
     expect(spentToken).toBeTruthy();
     // Spend the credential before the renderer ever exchanges it.
@@ -834,7 +846,7 @@ describe("managed loopback health and recovery (A4)", () => {
     expect(spend.status).toBe(200);
 
     let bootstrapAsks = 0;
-    const host = electronHost(() => {
+    const host = electronHost(async () => {
       bootstrapAsks += 1;
       if (bootstrapAsks === 1) {
         return { endpoint: info.localHttpBaseUrl, pairingUrl: spentUrl };
@@ -842,7 +854,7 @@ describe("managed loopback health and recovery (A4)", () => {
       // Main mints a fresh single-use credential per ask (always-on guarantee).
       return {
         endpoint: info.localHttpBaseUrl,
-        pairingUrl: server.issuePairingUrl("recovered"),
+        pairingUrl: await server.issuePairingUrl("recovered"),
       };
     });
     window.poracodeHost = host;
@@ -1155,7 +1167,7 @@ describe("quick composer live status on its own loopback session (V6 B.6)", () =
     composerTransport.subscribeEvents((event) => composerSeen.push(event));
     // Per-window bootstrap: main mints this window's own single-use
     // credential, exactly what getManagedLoopbackBootstrap does per ask.
-    const composerPairing = parsePairingCredential(server.issuePairingUrl("quick-composer"));
+    const composerPairing = parsePairingCredential(await server.issuePairingUrl("quick-composer"));
     expect(composerPairing).toBeTruthy();
     const composerIntake = new DesktopLoopbackIntake({
       endpoint: bootstrapAnswer!.endpoint,

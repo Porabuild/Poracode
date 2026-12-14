@@ -2,6 +2,7 @@ import { describe, expect, it, vi } from "vitest";
 import * as acp from "@agentclientprotocol/sdk/unstable";
 import type { AnyMessage } from "@agentclientprotocol/sdk/unstable";
 import { connectAcpClient, DELIVERED_SESSION_UPDATE_KINDS } from "./clientConnection";
+import { dispatchAcpClientRequest } from "./clientHandlers";
 
 /** Crossed `TransformStream`s: the agent app and our client talk over real JSON-RPC, in process. */
 function loopback(configure?: (app: acp.AgentApp) => void) {
@@ -170,16 +171,21 @@ describe("connectAcpClient", () => {
     const handlers = {
       ...baseHandlers(),
       extMethod: vi.fn<
-        (method: string, params: Record<string, unknown>) => Promise<Record<string, unknown>>
-      >(async (_method, params) => ({ echo: params })),
+        (method: string, params: Record<string, unknown>, signal?: AbortSignal) => Promise<Record<string, unknown>>
+      >(async (_method, params, signal) => ({ echo: params, cancelled: signal?.aborted ?? false })),
       extNotification: vi.fn<(method: string, params: unknown) => Promise<void>>(async () => {}),
     };
     connectAcpClient(clientStream, handlers);
 
     await expect(agent.request("vendor/ask", { q: "ping" })).resolves.toEqual({
       echo: { q: "ping" },
+      cancelled: false,
     });
-    expect(handlers.extMethod).toHaveBeenCalledWith("vendor/ask", { q: "ping" });
+    expect(handlers.extMethod).toHaveBeenCalledWith(
+      "vendor/ask",
+      { q: "ping" },
+      expect.any(AbortSignal),
+    );
 
     await agent.notify("vendor/progress", { n: 1 });
     await vi.waitFor(() =>
@@ -218,80 +224,76 @@ describe("connectAcpClient", () => {
     });
   });
 
-  it("relaxes the params 1.x tolerated", async () => {
-    const { clientStream, agent } = loopback();
-    const readTextFile = vi.fn<(params: acp.ReadTextFileRequest) => Promise<{ content: string }>>(
-      async () => ({ content: "x" }),
+  it("does not start an extension handler when its request is already cancelled", async () => {
+    const controller = new AbortController();
+    const extMethod = vi.fn(async () => ({ ok: true }));
+    const request = dispatchAcpClientRequest(
+      "vendor/cancelled",
+      {},
+      { ...baseHandlers(), extMethod },
+      controller.signal,
     );
-    const createTerminal = vi.fn<
-      (params: acp.CreateTerminalRequest) => Promise<{ terminalId: string }>
-    >(async () => ({ terminalId: "t1" }));
-    connectAcpClient(clientStream, { ...baseHandlers(), readTextFile, createTerminal });
-    const lastRead = () => readTextFile.mock.calls.at(-1)![0];
-    const lastCreate = () => createTerminal.mock.calls.at(-1)![0];
+    controller.abort();
 
-    await agent.request(acp.methods.client.fs.readTextFile, {
-      sessionId: "s-1",
-      path: "/x",
-      line: "x",
-    });
-    expect(lastRead()).toEqual({ sessionId: "s-1", path: "/x" });
+    await expect(request).rejects.toMatchObject({ code: -32800 });
+    expect(extMethod).not.toHaveBeenCalled();
+  });
 
-    await agent.request(acp.methods.client.fs.readTextFile, {
-      sessionId: "s-1",
-      path: "/x",
-      limit: -1,
+  it("aborts an in-flight client request when the agent cancels it", async () => {
+    const { clientStream, agent } = loopback();
+    let requestSignal: AbortSignal | undefined;
+    const client = connectAcpClient(clientStream, {
+      ...baseHandlers(),
+      requestPermission: (_params, signal) => {
+        requestSignal = signal;
+        return new Promise<acp.RequestPermissionResponse>(() => {});
+      },
     });
-    expect(lastRead()).toEqual({ sessionId: "s-1", path: "/x" });
 
-    await agent.request(acp.methods.client.terminal.create, {
+    const request = agent.request(acp.methods.client.session.requestPermission, {
       sessionId: "s-1",
-      command: "echo",
-      args: {},
+      toolCall: { toolCallId: "t-1", title: "run", kind: "execute", rawInput: {} },
+      options: [],
     });
-    expect(lastCreate()).toMatchObject({ args: [] });
+    await vi.waitFor(() => expect(requestSignal).toBeDefined());
+    await agent.notify(acp.methods.protocol.cancelRequest, { requestId: 0 });
 
-    await agent.request(acp.methods.client.terminal.create, {
-      sessionId: "s-1",
-      command: "echo",
-      args: ["a", 1, "b"],
-    });
-    expect(lastCreate()).toMatchObject({ args: ["a", "b"] });
+    await expect(request).rejects.toMatchObject({ code: -32800 });
+    expect(requestSignal?.aborted).toBe(true);
+    expect(client.signal.aborted).toBe(false);
+  });
 
-    await agent.request(acp.methods.client.terminal.create, {
-      sessionId: "s-1",
-      command: "echo",
-      env: {},
-    });
-    expect(lastCreate()).toMatchObject({ env: [] });
+  it("passes cancellation to extension methods and stops awaiting unresponsive handlers", async () => {
+    const { clientStream, agent } = loopback();
+    let requestSignal: AbortSignal | undefined;
+    const handlers = {
+      ...baseHandlers(),
+      extMethod: (_method: string, _params: Record<string, unknown>, signal?: AbortSignal) => {
+        requestSignal = signal;
+        return new Promise<Record<string, unknown>>(() => {});
+      },
+    };
+    const client = connectAcpClient(clientStream, handlers);
+    const request = agent.request("vendor/slow", { request: 1 });
+    await vi.waitFor(() => expect(requestSignal).toBeDefined());
+    await agent.notify(acp.methods.protocol.cancelRequest, { requestId: 0 });
 
-    await agent.request(acp.methods.client.terminal.create, {
-      sessionId: "s-1",
-      command: "echo",
-      env: [{ name: "A", value: "1" }, { bad: 1 }, { name: "MISSING" }],
-    });
-    expect(lastCreate()).toMatchObject({ env: [{ name: "A", value: "1" }] });
+    await expect(request).rejects.toMatchObject({ code: -32800 });
+    expect(requestSignal?.aborted).toBe(true);
+    expect(client.signal.aborted).toBe(false);
+  });
 
-    await agent.request(acp.methods.client.terminal.create, {
-      sessionId: "s-1",
-      command: "echo",
-      cwd: 1,
-    });
-    expect(lastCreate()).not.toHaveProperty("cwd");
+  it("closes its lifecycle signal when the peer stream ends", async () => {
+    const clientToAgent = new TransformStream<AnyMessage>();
+    const agentToClient = new TransformStream<AnyMessage>();
+    const client = connectAcpClient(
+      { writable: clientToAgent.writable, readable: agentToClient.readable },
+      baseHandlers(),
+    );
 
-    await agent.request(acp.methods.client.terminal.create, {
-      sessionId: "s-1",
-      command: "echo",
-      outputByteLimit: "x",
-    });
-    expect(lastCreate()).not.toHaveProperty("outputByteLimit");
-
-    await agent.request(acp.methods.client.terminal.create, {
-      sessionId: "s-1",
-      command: "echo",
-      outputByteLimit: -1,
-    });
-    expect(lastCreate()).not.toHaveProperty("outputByteLimit");
+    await agentToClient.writable.getWriter().close();
+    await client.closed;
+    expect(client.signal.aborted).toBe(true);
   });
 
   it("still rejects what 1.x rejected", async () => {

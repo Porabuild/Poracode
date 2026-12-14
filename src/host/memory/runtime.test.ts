@@ -1,3 +1,5 @@
+import { startNativeTestWriter } from "@/host/db/nativeWriter.testFixtures";
+import { closeAsyncDatabaseWrites, getAsyncDatabaseWrites } from "@/host/db/asyncWrites";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -7,49 +9,24 @@ import {
   createClosedDatabaseTemplate,
   type ClosedDatabaseTemplate,
 } from "@/host/db/migratedDatabase.testFixtures";
-import { dbUpsertProject, dbUpsertThread } from "@/host/db/projectsThreads";
+import { dbUpsertThread } from "@/host/db/threadWrites.testFixtures";
+import { dbUpsertProject } from "@/host/db/projectWrites.testFixtures";
 import { nativeBindingEnv } from "@/host/db/runtimeItems.testFixtures";
 import { setMemoryRepoKeyReader } from "./repoKeyReader";
 import { setMemorySettingsReader } from "./settingsReader";
 import {
   handleMemoryCommand,
-  installMemoryDeleteHook,
   prepareLaunchMemory,
   recordMemoryUsage,
   runMemoryCapturePass,
 } from "./runtime";
-import { defaultMemorySettings } from "@/shared/memory";
+import { defaultMemorySettings, memoryEntrySchema } from "@/shared/memory";
 import type { Thread } from "@/shared/contracts";
 
-const asyncWriter = vi.hoisted(() => {
-  const executeOp = vi.fn<(op: string, params: Record<string, unknown>) => Promise<unknown>>();
-  const state: {
-    current: {
-      readonly isReady: true;
-      readonly executeOp: typeof executeOp;
-    } | null;
-  } = { current: null };
-  return { executeOp, state };
-});
-
-vi.mock("@/host/db/asyncWrites", async (importOriginal) => {
-  const actual = await importOriginal<typeof import("@/host/db/asyncWrites")>();
-  return {
-    ...actual,
-    getAsyncDatabaseWrites: () => asyncWriter.state.current,
-    tryExecuteAsyncDatabaseOp: async (op: string, params: Record<string, unknown>) => {
-      const writer = asyncWriter.state.current;
-      if (!writer) return { routed: false } as const;
-      return {
-        routed: true,
-        result: await writer.executeOp(op, params),
-      } as const;
-    },
-  };
-});
-
-const launchMemoryInstructions = (threadId: string | undefined, projectId: string | undefined) =>
-  prepareLaunchMemory(threadId, projectId)?.instructions;
+const launchMemoryInstructions = async (
+  threadId: string | undefined,
+  projectId: string | undefined,
+) => (await prepareLaunchMemory(threadId, projectId))?.instructions;
 
 const thread = (id: string, patch: Partial<Thread> = {}): Thread =>
   ({
@@ -80,19 +57,17 @@ describe("memory store", () => {
     return () => template.cleanup();
   });
 
-  beforeEach(() => {
+  beforeEach(async () => {
     if (nativeBindingEnv) process.env.PORACODE_BETTER_SQLITE3_NATIVE_BINDING = nativeBindingEnv;
-    asyncWriter.executeOp.mockReset();
-    asyncWriter.executeOp.mockResolvedValue(null);
-    asyncWriter.state.current = null;
     dir = mkdtempSync(join(tmpdir(), "poracode-memory-"));
-    initDatabase(template.copyInto(dir));
+    const path = template.copyInto(dir);
+    initDatabase(path);
+    await startNativeTestWriter(path);
     setMemorySettingsReader(() => ({
       ...defaultMemorySettings,
       enabled: true,
     }));
     setMemoryRepoKeyReader(undefined);
-    installMemoryDeleteHook();
     dbUpsertProject(
       {
         id: "project-1",
@@ -104,11 +79,62 @@ describe("memory store", () => {
     );
   });
 
-  afterEach(() => {
-    asyncWriter.state.current = null;
+  afterEach(async () => {
+    vi.restoreAllMocks();
+    await closeAsyncDatabaseWrites();
     closeDatabase();
     rmSync(dir, { recursive: true, force: true });
     delete process.env.PORACODE_BETTER_SQLITE3_NATIVE_BINDING;
+  });
+
+  it("keeps suppressed streams out of both learning and the deletion spool", async () => {
+    const { setMemoryModelCaller } = await import("./runtime");
+    const prompts: string[] = [];
+    const threadId = "thread-display";
+    dbUpsertThread(thread(threadId), 0);
+    const insert = getSqlite().prepare(
+      "INSERT INTO thread_runtime_items(thread_id,item_id,position,type,state,payload,streams) VALUES(?,?,?,?,'completed',?,?)",
+    );
+    insert.run(
+      threadId,
+      "u",
+      0,
+      "user_message",
+      JSON.stringify({ text: "Can we try reviewing the changes together later?" }),
+      "{}",
+    );
+    for (const [i, text] of ["", "  ", "Approved response"].entries()) {
+      insert.run(
+        threadId,
+        "a" + i,
+        i + 1,
+        "assistant_message",
+        JSON.stringify({ displayAuthoritative: true, content: [{ kind: "text", text }] }),
+        JSON.stringify({ assistant_text: "suppressed private content" }),
+      );
+    }
+    setMemoryModelCaller({
+      complete: async ({ prompt }) => {
+        prompts.push(prompt);
+        return JSON.stringify({ observations: [] });
+      },
+    });
+    try {
+      expect((await runMemoryCapturePass()).captured).toBe(1);
+      expect(prompts).toHaveLength(1);
+      expect(prompts[0]).toContain("Approved response");
+      expect(prompts[0]).not.toContain("suppressed private content");
+      getSqlite().prepare("DELETE FROM memory_thread_state WHERE thread_id=?").run(threadId);
+      const { dbDeleteThread } = await import("@/host/db/threadWrites");
+      await dbDeleteThread(threadId);
+      const spool = getSqlite().prepare("SELECT text FROM memory_capture_spool").get() as {
+        text: string;
+      };
+      expect(spool.text).toContain("Approved response");
+      expect(spool.text).not.toContain("suppressed private content");
+    } finally {
+      setMemoryModelCaller(undefined);
+    }
   });
 
   it("waits for an idle turn to settle before capturing", async () => {
@@ -127,7 +153,7 @@ describe("memory store", () => {
 
   it("caps one capture pass at a bounded transcript slice", async () => {
     dbUpsertThread(thread("thread-cap"), 0);
-    const { dbGetMemoryThreadState } = await import("@/host/db/memoryStore");
+    const { dbGetMemoryThreadState } = await import("@/host/db/memoryReference.testFixtures");
     const insert = getSqlite().prepare(
       `INSERT INTO thread_runtime_items (thread_id, item_id, position, type, state, payload)
        VALUES ('thread-cap', ?, ?, 'user_message', 'completed', ?)`,
@@ -163,7 +189,127 @@ describe("memory store", () => {
         lockedByUser: false,
       }),
     ]);
-    expect(launchMemoryInstructions("thread-1", "project-1")).toContain("Always use bun");
+    expect(await launchMemoryInstructions("thread-1", "project-1")).toContain("Always use bun");
+  });
+
+  it("renders launch instructions natively using the current prompt settings", async () => {
+    setMemorySettingsReader(() => ({
+      ...defaultMemorySettings,
+      enabled: true,
+      sessionTokenBudget: 200,
+      suppressNative: true,
+    }));
+    await handleMemoryCommand({
+      action: "save",
+      entry: {
+        scope: "global",
+        category: "user",
+        summary: "Always use the shared memory",
+        body: "Always use the shared memory",
+        polarity: "positive",
+        pinned: true,
+      },
+    });
+
+    const prepared = await prepareLaunchMemory(undefined, "project-1");
+    expect(prepared?.instructions).toContain("Use this shared memory.");
+    expect(prepared?.instructions).toContain("Always use the shared memory");
+    expect(prepared?.entryIds).toHaveLength(1);
+  });
+
+  it("drops a native launch result if memory is disabled while it is being read", async () => {
+    await handleMemoryCommand({
+      action: "save",
+      entry: {
+        scope: "global",
+        category: "user",
+        summary: "Always use the shared memory",
+        body: "Always use the shared memory",
+        polarity: "positive",
+        pinned: true,
+      },
+    });
+    let settingsReads = 0;
+    setMemorySettingsReader(() =>
+      ++settingsReads === 1
+        ? { ...defaultMemorySettings, enabled: true }
+        : defaultMemorySettings,
+    );
+
+    await expect(prepareLaunchMemory(undefined, "project-1")).resolves.toBeUndefined();
+    expect(settingsReads).toBe(2);
+  });
+
+  it("rolls back pre-delete capture when thread deletion fails and queues it once on retry", async () => {
+    const db = getSqlite();
+    const threadId = "thread-delete-rollback";
+    dbUpsertThread(thread(threadId), 0);
+    db.prepare(
+      "INSERT INTO thread_runtime_items(thread_id,item_id,position,type,state,payload) VALUES (?, 'i',0,'user_message','completed',?)",
+    ).run(threadId, JSON.stringify({ text: "Always review migrations" }));
+    const { callDatabaseRpc } = await import("@/host/db/databaseRpc");
+    const remove = () => callDatabaseRpc({ name: "dbDeleteThread", payload: { threadId } });
+    db.exec(
+      "CREATE TRIGGER refuse_delete BEFORE DELETE ON threads BEGIN SELECT RAISE(ABORT,'delete refused'); END;",
+    );
+    await expect(remove()).rejects.toThrow("delete refused");
+    expect(db.prepare("SELECT id FROM memory_capture_spool").all()).toEqual([]);
+    expect(db.prepare("SELECT id FROM threads WHERE id=?").get(threadId)).toEqual({ id: threadId });
+    db.exec("DROP TRIGGER refuse_delete");
+    db.pragma("query_only=ON");
+    try {
+      await remove();
+      expect(db.prepare("SELECT thread_id FROM memory_capture_spool").all()).toEqual([
+        { thread_id: threadId },
+      ]);
+      expect(db.prepare("SELECT id FROM threads WHERE id=?").get(threadId)).toBeUndefined();
+      await expect(runMemoryCapturePass()).resolves.toMatchObject({ spooled: 1 });
+    } finally {
+      db.pragma("query_only=OFF");
+    }
+  });
+
+  it("returns the committed version of each concurrent edit and keeps usage metadata", async () => {
+    const save = async (summary: string) =>
+      memoryEntrySchema.parse(
+        await handleMemoryCommand({
+          action: "save",
+          entry: {
+            id: "edited",
+            category: "feedback",
+            scope: "global",
+            summary,
+            body: summary,
+            polarity: "positive",
+            pinned: false,
+          },
+        }),
+      );
+    const first = await save("before");
+    await recordMemoryUsage([first.id]);
+    const pair = await Promise.all([save("one"), save("two")]);
+    expect(pair.map((row) => row.summary)).toEqual(["one", "two"]);
+    for (const row of pair)
+      expect(row).toMatchObject({ usageCount: 1, createdAt: first.createdAt, lockedByUser: true });
+    await expect(handleMemoryCommand({ action: "list" })).resolves.toEqual([pair[1]]);
+  });
+
+  it("never spools pre-opt-in, incognito, or recall-only messages on deletion", async () => {
+    const { dbDeleteThread } = await import("@/host/db/threadWrites");
+    const db = getSqlite();
+    for (const mode of ["incognito", "recall", "learn"] as const) {
+      dbUpsertThread(thread(mode), 0);
+      if (mode === "learn")
+        db.prepare(
+          "INSERT OR REPLACE INTO memory_meta(key,value) VALUES ('captureCutoffAt','2026-12-01T00:00:00Z')",
+        ).run();
+      else await handleMemoryCommand({ action: "thread-mode", threadId: mode, mode });
+      db.prepare(
+        "INSERT INTO thread_runtime_items(thread_id,item_id,position,type,state,payload) VALUES (?,'u',0,'user_message','completed','private message')",
+      ).run(mode);
+      await dbDeleteThread(mode);
+    }
+    expect(db.prepare("SELECT * FROM memory_capture_spool").all()).toEqual([]);
   });
 
   it("spools a transcript before the thread row disappears", async () => {
@@ -174,8 +320,8 @@ describe("memory store", () => {
          VALUES ('thread-2', 'item-1', 0, 'user_message', 'completed', ?)`,
       )
       .run(JSON.stringify({ text: "Never mock sqlite" }));
-    const { dbDeleteThread } = await import("@/host/db/projectsThreads");
-    dbDeleteThread("thread-2");
+    const { callDatabaseRpc } = await import("@/host/db/databaseRpc");
+    await callDatabaseRpc({ name: "dbDeleteThread", payload: { threadId: "thread-2" } });
     expect(getSqlite().prepare("SELECT text FROM memory_capture_spool").all()).toEqual([
       expect.objectContaining({
         text: expect.stringContaining("Never mock sqlite"),
@@ -200,8 +346,8 @@ describe("memory store", () => {
         pinned: true,
       },
     });
-    const { dreamMemories } = await import("./apply");
-    const { dbInsertMemoryCandidate } = await import("@/host/db/memoryStore");
+    const { dreamMemories } = await import("./sync");
+    const { dbInsertMemoryCandidate } = await import("@/host/db/memoryStore.testFixtures");
     for (let index = 0; index < 3; index += 1) {
       dbInsertMemoryCandidate({
         id: `c-${index}`,
@@ -218,8 +364,11 @@ describe("memory store", () => {
         createdAt: "2026-11-16T00:00:00.000Z",
       });
     }
-    const outcome = dreamMemories(defaultMemorySettings, "2026-11-16T01:00:00.000Z");
+    const outcome = await dreamMemories(defaultMemorySettings, "2026-11-16T01:00:00.000Z");
     expect(outcome.suggested).toBe(1);
+    expect(getSqlite().prepare("SELECT name FROM memory_skill_suggestions").get()).toEqual({
+      name: "run-the-migration-check-before-committing",
+    });
     const suggestions = await handleMemoryCommand({ action: "suggestions" });
     expect(suggestions).toEqual([expect.objectContaining({ status: "suggested" })]);
     const saved = (await handleMemoryCommand({ action: "list" })) as Array<{
@@ -231,7 +380,7 @@ describe("memory store", () => {
 
   it("runs the dream model when available and cleanly undoes promotions and suggestions", async () => {
     const { setMemoryModelCaller } = await import("./runtime");
-    const { dbInsertMemoryCandidate } = await import("@/host/db/memoryStore");
+    const { dbInsertMemoryCandidate } = await import("@/host/db/memoryStore.testFixtures");
     const calls: string[] = [];
     setMemoryModelCaller({
       complete: async (input) => {
@@ -295,7 +444,8 @@ describe("memory store", () => {
   });
 
   it("shares one in-flight undo per dream run", async () => {
-    const { dbInsertMemoryDreamRun, dbUpsertMemoryEntry } = await import("@/host/db/memoryStore");
+    const { dbInsertMemoryDreamRun, dbUpsertMemoryEntry } =
+      await import("@/host/db/memoryStore.testFixtures");
     dbUpsertMemoryEntry({
       id: "created-race",
       scope: "global",
@@ -328,8 +478,7 @@ describe("memory store", () => {
       }),
       undone: false,
     });
-    asyncWriter.state.current = { isReady: true, executeOp: asyncWriter.executeOp };
-    asyncWriter.executeOp.mockImplementation(async () => null);
+    const execute = vi.spyOn(getAsyncDatabaseWrites()!, "executeOp");
 
     const [first, second] = await Promise.all([
       handleMemoryCommand({ action: "undo", runId: "run-race" }),
@@ -338,9 +487,20 @@ describe("memory store", () => {
 
     expect(first).toEqual({ ok: true });
     expect(second).toEqual({ ok: true });
-    const ops = asyncWriter.executeOp.mock.calls.map(([op]) => op);
-    expect(ops.filter((op) => op === "delete_memory_entry")).toHaveLength(1);
-    expect(ops.filter((op) => op === "mark_memory_dream_undone")).toHaveLength(1);
+    expect(execute).toHaveBeenCalledExactlyOnceWith("undo_memory_dream", {
+      id: "run-race",
+      now: expect.any(String),
+    });
+  });
+
+  it("propagates a refused native memory usage receipt", async () => {
+    const execute = vi.spyOn(getAsyncDatabaseWrites()!, "executeOp");
+    execute.mockRejectedValueOnce(new Error("native usage refused"));
+    await expect(recordMemoryUsage(["entry-1"])).rejects.toThrow("native usage refused");
+    expect(execute).toHaveBeenCalledWith("touch_memory_entries", {
+      ids: ["entry-1"],
+      at: expect.any(String),
+    });
   });
 
   it("isolates project memories from other projects and home threads", async () => {
@@ -370,9 +530,9 @@ describe("memory store", () => {
       },
     });
 
-    const p1Launch = launchMemoryInstructions(undefined, "project-1");
-    const p2Launch = launchMemoryInstructions(undefined, "project-2");
-    const homeLaunch = launchMemoryInstructions(undefined, undefined);
+    const p1Launch = await launchMemoryInstructions(undefined, "project-1");
+    const p2Launch = await launchMemoryInstructions(undefined, "project-2");
+    const homeLaunch = await launchMemoryInstructions(undefined, undefined);
 
     expect(p1Launch).toContain("Always use concise commit messages");
     expect(p1Launch).toContain("Project 1 uses an event-sourced ledger");
@@ -381,9 +541,9 @@ describe("memory store", () => {
     expect(homeLaunch).toContain("Always use concise commit messages");
     expect(homeLaunch).not.toContain("Project 1 uses an event-sourced ledger");
 
-    expect(memorySearch("ledger", "project-1")).toHaveLength(1);
-    expect(memorySearch("ledger", "project-2")).toHaveLength(0);
-    expect(memorySearch("ledger", undefined)).toHaveLength(0);
+    expect(await memorySearch("ledger", "project-1")).toHaveLength(1);
+    expect(await memorySearch("ledger", "project-2")).toHaveLength(0);
+    expect(await memorySearch("ledger", undefined)).toHaveLength(0);
 
     const caller = thread("search-caller", { projectId: "project-2" });
     const context = {
@@ -404,7 +564,7 @@ describe("memory store", () => {
   });
 
   it("rejects a Dream observation that pairs a project with another project's repository", async () => {
-    const { dreamMemories } = await import("./apply");
+    const { dreamMemories } = await import("./sync");
     const repoKey = "github.com/acme/project-1";
     setMemoryRepoKeyReader((id) => `github.com/acme/${id}`);
     for (const projectId of ["project-1", "project-2"]) {
@@ -421,7 +581,7 @@ describe("memory store", () => {
         },
       });
     }
-    const latest = dreamMemories(defaultMemorySettings, "2026-11-17T01:00:00.000Z", [
+    const latest = await dreamMemories(defaultMemorySettings, "2026-11-17T01:00:00.000Z", [
       {
         scope: "project",
         projectId: "project-2",
@@ -435,7 +595,7 @@ describe("memory store", () => {
     ]);
     expect(latest.promoted).toBe(0);
     for (const projectId of ["project-1", "project-2"]) {
-      expect(launchMemoryInstructions(undefined, projectId)).not.toContain(
+      expect(await launchMemoryInstructions(undefined, projectId)).not.toContain(
         "Wrong project architecture",
       );
     }
@@ -453,10 +613,10 @@ describe("memory store", () => {
       .run(JSON.stringify({ text: "Always use bun" }));
 
     expect(await runMemoryCapturePass()).toEqual({ captured: 0, spooled: 0 });
-    const { dbDeleteThread } = await import("@/host/db/projectsThreads");
-    dbDeleteThread("thread-off");
+    const { dbDeleteThread } = await import("@/host/db/threadWrites");
+    await dbDeleteThread("thread-off");
     expect(getSqlite().prepare("SELECT text FROM memory_capture_spool").all()).toEqual([]);
-    expect(launchMemoryInstructions("thread-off", "project-1")).toBeUndefined();
+    expect(await launchMemoryInstructions("thread-off", "project-1")).toBeUndefined();
   });
 
   it("shares project memories across environments with the same repoKey while syncing tombstones", async () => {
@@ -502,8 +662,10 @@ describe("memory store", () => {
     expect(saved.repoKey).toBe("github.com/acme/repo");
 
     // Local Windows + WSL environments sharing the same verified repoKey share project memories.
-    expect(launchMemoryInstructions(undefined, "project-wsl")).toContain("Uses bun test runner");
-    expect(launchMemoryInstructions(undefined, "project-unrelated")).toBeUndefined();
+    expect(await launchMemoryInstructions(undefined, "project-wsl")).toContain(
+      "Uses bun test runner",
+    );
+    expect(await launchMemoryInstructions(undefined, "project-unrelated")).toBeUndefined();
 
     // Unlinked local project memories never leave this host during sync-export.
     await handleMemoryCommand({
@@ -584,14 +746,14 @@ describe("memory store", () => {
 
     expect(merged.synced).toBe(true);
     expect(merged.changed).toBe(true);
-    const wslPrompt = launchMemoryInstructions(undefined, "project-wsl");
+    const wslPrompt = await launchMemoryInstructions(undefined, "project-wsl");
     expect(wslPrompt).toContain("Prefer short answers");
     expect(wslPrompt).toContain("Linux CI uses Ubuntu 24");
     expect(wslPrompt).not.toContain("Uses bun test runner");
   });
 
   it("skips pre-opt-in historical turns behind captureCutoffAt while capturing newer ones", async () => {
-    const { dbSetMemoryMeta } = await import("@/host/db/memoryStore");
+    const { dbSetMemoryMeta } = await import("@/host/db/memoryStore.testFixtures");
     dbSetMemoryMeta("captureCutoffAt", "2026-11-17T00:00:00.000Z");
     dbUpsertThread(
       thread("thread-old", {
@@ -629,7 +791,6 @@ describe("memory store", () => {
   });
 
   it("retains the opt-in boundary on restart when an old thread gets another turn", async () => {
-    const { dbStartMemoryCapture } = await import("@/host/db/memoryStore");
     const threadId = "thread-resumed";
     dbUpsertThread(thread(threadId), 0);
     const insertMessage = (position: number, text: string) =>
@@ -640,11 +801,19 @@ describe("memory store", () => {
         )
         .run(threadId, `u${position}`, position, JSON.stringify({ text }));
     insertMessage(0, "Always ignore legacy rules");
-    dbStartMemoryCapture("2026-11-17T00:00:00.000Z");
+    await getAsyncDatabaseWrites()!.executeOp("start_memory_capture", {
+      now: "2026-11-17T00:00:00.000Z",
+    });
+    await closeAsyncDatabaseWrites();
     closeDatabase();
     initDatabase(join(dir, "state.sqlite"));
+    await startNativeTestWriter(join(dir, "state.sqlite"));
     dbUpsertThread(thread(threadId, { lastTurnEndedAt: "2026-11-17T00:01:00.000Z" }), 0);
     insertMessage(1, "Always use fresh rules");
+    await getAsyncDatabaseWrites()!.executeOp("start_memory_capture", {
+      now: "2026-11-17T00:04:00.000Z",
+      onlyIfMissing: true,
+    });
     await runMemoryCapturePass(Date.parse("2026-11-17T00:05:00.000Z"));
     expect(await handleMemoryCommand({ action: "list" })).toEqual([
       expect.objectContaining({ summary: "Always use fresh rules" }),
@@ -703,15 +872,15 @@ describe("memory store", () => {
       expect(prompts).toHaveLength(1);
       expect(prompts[0]).toContain("Assistant: OK_CLEAN");
 
-      const prepared = prepareLaunchMemory(undefined, "project-1");
+      const prepared = await prepareLaunchMemory(undefined, "project-1");
       const p1 = prepared?.instructions;
-      const p2 = launchMemoryInstructions(undefined, "project-2");
+      const p2 = await launchMemoryInstructions(undefined, "project-2");
       expect(p1).toContain("Staging server listens on port 4180");
       expect(p1).toContain("Start PR feedback with the root cause");
       expect(p2).toContain("Start PR feedback with the root cause");
       expect(p2).not.toContain("Staging server listens on port 4180");
 
-      recordMemoryUsage(prepared?.entryIds ?? []);
+      await recordMemoryUsage(prepared?.entryIds ?? []);
       const entries = (await handleMemoryCommand({ action: "list" })) as Array<{
         usageCount: number;
       }>;
@@ -723,7 +892,7 @@ describe("memory store", () => {
 
   it("lets manual dream consolidate existing entries, retire bloated ones, and undo cleanly", async () => {
     const { setMemoryModelCaller } = await import("./runtime");
-    const { dbUpsertMemoryEntry } = await import("@/host/db/memoryStore");
+    const { dbUpsertMemoryEntry } = await import("@/host/db/memoryStore.testFixtures");
     dbUpsertMemoryEntry({
       id: "bloated-1",
       scope: "project",
@@ -808,7 +977,7 @@ describe("memory store", () => {
 
   it("clears rewritten and dropped pending candidates after Dream and restores them on undo", async () => {
     const { setMemoryModelCaller } = await import("./runtime");
-    const { dbInsertMemoryCandidate } = await import("@/host/db/memoryStore");
+    const { dbInsertMemoryCandidate } = await import("@/host/db/memoryStore.testFixtures");
     for (let i = 0; i < 4; i += 1) {
       dbInsertMemoryCandidate({
         id: `implicit-${i}`,
@@ -871,7 +1040,8 @@ describe("memory store", () => {
 
   it("surfaces Dream model failures and invalid JSON without recording a fake dream run", async () => {
     const { setMemoryModelCaller } = await import("./runtime");
-    const { dbInsertMemoryCandidate, dbMemoryMeta } = await import("@/host/db/memoryStore");
+    const { dbMemoryMeta } = await import("@/host/db/memoryStore.testFixtures");
+    const { dbInsertMemoryCandidate } = await import("@/host/db/memoryStore.testFixtures");
     dbInsertMemoryCandidate({
       id: "pending-fail-1",
       threadId: null,
@@ -914,7 +1084,7 @@ describe("memory store", () => {
 
   it("includes more than 30 existing memories in Dream consolidation within budget", async () => {
     const { setMemoryModelCaller } = await import("./runtime");
-    const { dbUpsertMemoryEntry } = await import("@/host/db/memoryStore");
+    const { dbUpsertMemoryEntry } = await import("@/host/db/memoryStore.testFixtures");
     for (let i = 0; i < 36; i += 1) {
       dbUpsertMemoryEntry({
         id: `entry-${i}`,
@@ -956,7 +1126,7 @@ describe("memory store", () => {
 
   it("backs off without advancing cursor when capture model fails, and falls back to rules on bad JSON", async () => {
     const { setMemoryModelCaller } = await import("./runtime");
-    const { dbGetMemoryThreadState } = await import("@/host/db/memoryStore");
+    const { dbGetMemoryThreadState } = await import("@/host/db/memoryReference.testFixtures");
     dbUpsertThread(thread("thread-retry"), 0);
     getSqlite()
       .prepare(
@@ -999,13 +1169,139 @@ describe("memory store", () => {
     }
   });
 
-  it("routes eligible Cluster 3 writes through the Rust writer when it is ready", async () => {
-    asyncWriter.state.current = {
-      isReady: true,
-      executeOp: asyncWriter.executeOp,
-    };
+  it("records a contradictory capture as a conflict without changing a strong note", async () => {
+    await handleMemoryCommand({
+      action: "save",
+      entry: {
+        scope: "global",
+        category: "feedback",
+        summary: "Always use bun",
+        body: "Always use bun",
+        polarity: "positive",
+        pinned: false,
+      },
+    });
+    const id = "contradiction";
+    dbUpsertThread(thread(id), 0);
+    getSqlite()
+      .prepare(
+        "INSERT INTO thread_runtime_items(thread_id,item_id,position,type,state,payload) VALUES (?, 'i',0,'user_message','completed',?)",
+      )
+      .run(id, JSON.stringify({ text: "Never use bun" }));
+    await runMemoryCapturePass();
+    expect(getSqlite().prepare("SELECT status FROM memory_candidates").all()).toEqual([
+      { status: "conflict" },
+    ]);
+    await expect(handleMemoryCommand({ action: "list" })).resolves.toMatchObject([
+      { summary: "Always use bun" },
+    ]);
+  });
+
+  it("rejects stale Dream output after a reviewed note is removed", async () => {
+    const { setMemoryModelCaller } = await import("./runtime");
+    const saved = [];
+    for (const text of ["Always use bun", "Never mock databases"]) {
+      saved.push(
+        memoryEntrySchema.parse(
+          await handleMemoryCommand({
+            action: "save",
+            entry: {
+              scope: "global",
+              category: "feedback",
+              summary: text,
+              body: text,
+              polarity: "positive",
+              pinned: false,
+            },
+          }),
+        ),
+      );
+    }
+    const id = saved[0]!.id;
+    setMemoryModelCaller({
+      complete: async () => {
+        await handleMemoryCommand({ action: "delete", id });
+        return JSON.stringify({
+          observations: [
+            {
+              scope: "global",
+              category: "user",
+              statement: "Always use bun",
+              polarity: "positive",
+              explicit: true,
+            },
+          ],
+          retireIds: [],
+        });
+      },
+    });
     try {
-      await handleMemoryCommand({
+      await expect(handleMemoryCommand({ action: "dream" })).rejects.toThrow(
+        "changed during consolidation",
+      );
+      await expect(handleMemoryCommand({ action: "list" })).resolves.toMatchObject([
+        { id: saved[1]!.id },
+      ]);
+      expect(getSqlite().prepare("SELECT id FROM memory_dream_runs").all()).toEqual([]);
+    } finally {
+      setMemoryModelCaller(undefined);
+    }
+  });
+
+  it("drops late model output after a thread becomes incognito", async () => {
+    const { setMemoryModelCaller } = await import("./runtime");
+    const id = "thread-private";
+    dbUpsertThread(thread(id), 0);
+    getSqlite()
+      .prepare(
+        "INSERT INTO thread_runtime_items(thread_id,item_id,position,type,state,payload) VALUES (?, 'i',0,'user_message','completed',?)",
+      )
+      .run(
+        id,
+        JSON.stringify({ text: "We could think more carefully about our testing workflow." }),
+      );
+    const entered = Promise.withResolvers<void>();
+    const reply = Promise.withResolvers<string>();
+    setMemoryModelCaller({
+      complete: () => {
+        entered.resolve();
+        return reply.promise;
+      },
+    });
+    try {
+      const pass = runMemoryCapturePass();
+      await entered.promise;
+      await handleMemoryCommand({ action: "thread-mode", threadId: id, mode: "incognito" });
+      reply.resolve(
+        JSON.stringify({
+          observations: [
+            {
+              scope: "global",
+              category: "user",
+              statement: "Always use bun",
+              polarity: "positive",
+              explicit: true,
+            },
+          ],
+        }),
+      );
+      await expect(pass).resolves.toMatchObject({ captured: 0 });
+      await expect(handleMemoryCommand({ action: "list" })).resolves.toEqual([]);
+      expect(
+        getSqlite()
+          .prepare("SELECT mode,last_item_position FROM memory_thread_state WHERE thread_id=?")
+          .get(id),
+      ).toEqual({ mode: "incognito", last_item_position: -1 });
+    } finally {
+      setMemoryModelCaller(undefined);
+    }
+  });
+
+  it("commits user mutations and Dream with Node writes disabled", async () => {
+    const execute = vi.spyOn(getAsyncDatabaseWrites()!, "executeOp");
+    getSqlite().pragma("query_only=ON");
+    try {
+      const saved = await handleMemoryCommand({
         action: "save",
         entry: {
           scope: "global",
@@ -1016,26 +1312,20 @@ describe("memory store", () => {
           pinned: false,
         },
       });
-      const saveCall = asyncWriter.executeOp.mock.calls.find(
-        ([op]) => op === "upsert_memory_entry",
+      expect(execute).toHaveBeenCalledWith(
+        "save_user_memory",
+        expect.objectContaining({ summary: "Route through writer" }),
       );
-      expect(saveCall?.[1]).toEqual({
-        entry: expect.objectContaining({
-          summary: "Route through writer",
-          lockedByUser: true,
-          source: "user",
-          archived: false,
-          usageCount: 0,
-          createdAt: expect.any(String),
-          updatedAt: expect.any(String),
-        }),
+      expect(saved).toMatchObject({
+        lockedByUser: true,
+        source: "user",
+        archived: false,
+        usageCount: 0,
+        createdAt: expect.any(String),
       });
-      const savedParams = saveCall?.[1] as { entry: { id: string } } | undefined;
-      if (!savedParams) throw new Error("expected an upsert_memory_entry writer call");
-      const savedId = savedParams.entry.id;
-
+      const savedId = memoryEntrySchema.parse(saved).id;
       await handleMemoryCommand({ action: "delete", id: savedId });
-      expect(asyncWriter.executeOp).toHaveBeenCalledWith("delete_memory_entry", {
+      expect(execute).toHaveBeenCalledWith("delete_memory_entry", {
         id: savedId,
         deletedAt: expect.any(String),
         recordTombstone: true,
@@ -1046,64 +1336,42 @@ describe("memory store", () => {
         threadId: "thread-writer",
         mode: "incognito",
       });
-      expect(asyncWriter.executeOp).toHaveBeenCalledWith("set_memory_thread_state", {
+      expect(execute).toHaveBeenCalledWith("set_memory_thread_state", {
         threadId: "thread-writer",
         mode: "incognito",
         updatedAt: expect.any(String),
       });
 
       await handleMemoryCommand({ action: "dream" });
-      expect(asyncWriter.executeOp).toHaveBeenCalledWith("insert_memory_dream_run", {
-        run: expect.objectContaining({
-          startedAt: expect.any(String),
-          undone: false,
-        }),
-      });
-      expect(asyncWriter.executeOp).toHaveBeenCalledWith("set_memory_meta", {
-        key: "lastDreamAt",
-        value: expect.any(String),
-      });
-      // The fake writer performs no SQL; the sync store must not have received
-      // these writes while the writer owns them.
-      expect(getSqlite().prepare("SELECT count(*) AS n FROM memory_entries").get()).toEqual({
-        n: 0,
+      expect(execute).toHaveBeenCalledWith(
+        "consolidate_memory",
+        expect.objectContaining({ runId: expect.any(String) }),
+      );
+      expect(getSqlite().prepare("SELECT count(*) AS n FROM memory_dream_runs").get()).toEqual({
+        n: 1,
       });
     } finally {
-      asyncWriter.state.current = null;
+      getSqlite().pragma("query_only=OFF");
     }
   });
-
-  it("routes capture spool cleanup through the writer", async () => {
-    asyncWriter.state.current = {
-      isReady: true,
-      executeOp: asyncWriter.executeOp,
-    };
-    try {
-      getSqlite()
-        .prepare(
-          `INSERT INTO memory_capture_spool (id, thread_id, project_id, text, created_at)
-           VALUES ('spool-1', 'thread-capture', NULL, 'user: Always use bun', '2026-11-16T00:00:00.000Z')`,
-        )
-        .run();
-      const report = await runMemoryCapturePass(Date.parse("2026-11-16T00:05:00.000Z"));
-      expect(report.spooled).toBe(1);
-      expect(asyncWriter.executeOp).toHaveBeenCalledWith("delete_memory_spool", {
-        id: "spool-1",
-      });
-    } finally {
-      asyncWriter.state.current = null;
-    }
+  it("rolls back observations when a native spool cannot be consumed", async () => {
+    const db = getSqlite();
+    db.exec(
+      "INSERT INTO memory_capture_spool (id, thread_id,project_id,text,created_at) VALUES ('q','t',NULL,'user: Always use bun','now');CREATE TRIGGER reject BEFORE DELETE ON memory_capture_spool BEGIN SELECT RAISE(ABORT,'refused');END;",
+    );
+    await expect(runMemoryCapturePass()).rejects.toThrow("refused");
+    await expect(handleMemoryCommand({ action: "list" })).resolves.toEqual([]);
+    db.exec("DROP TRIGGER reject");
+    await expect(runMemoryCapturePass()).resolves.toMatchObject({ spooled: 1 });
+    await expect(handleMemoryCommand({ action: "list" })).resolves.toHaveLength(1);
+    await expect(runMemoryCapturePass()).resolves.toMatchObject({ spooled: 0 });
   });
-
-  it("falls back to the synchronous memory store when no writer is active", async () => {
-    asyncWriter.state.current = null;
-    const { dbGetMemoryThreadState } = await import("@/host/db/memoryStore");
-    await handleMemoryCommand({
-      action: "thread-mode",
-      threadId: "thread-sync",
-      mode: "recall",
-    });
-    expect(asyncWriter.executeOp).not.toHaveBeenCalled();
-    expect(dbGetMemoryThreadState("thread-sync").mode).toBe("recall");
+  it("does not replay through SQLite after the native writer closes", async () => {
+    await closeAsyncDatabaseWrites();
+    await expect(
+      handleMemoryCommand({ action: "thread-mode", threadId: "offline", mode: "recall" }),
+    ).rejects.toThrow("Native host unavailable");
+    const { dbGetMemoryThreadState } = await import("@/host/db/memoryReference.testFixtures");
+    expect(dbGetMemoryThreadState("offline").mode).toBe("learn");
   });
 });

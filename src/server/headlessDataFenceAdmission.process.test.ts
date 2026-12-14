@@ -1,4 +1,11 @@
-import { fork, type ChildProcess } from "node:child_process";
+import {
+  launchFramedFixture,
+  sendFramedFixture,
+} from "@/shared/ipc/transport/framedProcess.testFixtures";
+import { hostServiceCapabilities } from "@/shared/hostControlProtocol";
+import { HostOwnerLease } from "@/backend/ownership/hostOwnerLease";
+import { DESKTOP_HOST_CONTROL_VERSION } from "@/shared/desktopHostControl";
+import type { ChildProcess } from "node:child_process";
 import { createHash } from "node:crypto";
 import { once } from "node:events";
 import { existsSync, mkdirSync, readFileSync, readdirSync } from "node:fs";
@@ -20,8 +27,7 @@ import type {
 } from "./headlessDataFenceAdmission.processFixture";
 
 // Real backend entry, kernel lease, data fence, headless composition and SQLite.
-// The backend is deliberately launched without a main owner to reproduce the
-// custody state of an orphan, not a complete previous-release artifact.
+// Retire the real parent lease after startup to reproduce an orphaned backend.
 describe.skipIf(!sqliteAvailable || process.platform === "win32")(
   "headless data-fence admission across owned processes",
   () => {
@@ -49,21 +55,13 @@ describe.skipIf(!sqliteAvailable || process.platform === "win32")(
     });
 
     function launch(entry = "src/server/headlessDataFenceAdmission.processFixture.ts") {
-      const child = fork(resolve(entry), [], {
-        execArgv: [
-          "--disable-warning=ExperimentalWarning",
-          "--import",
-          resolve("src/backend/backendChildProcessRegister.mjs"),
-        ],
-        env: {
-          ...process.env,
-          HOME: join(root, "home"),
-          USERPROFILE: join(root, "home"),
-          XDG_CONFIG_HOME: join(root, "home", ".config"),
-          PORACODE_BASE_DIR: baseDir,
-          ...(nativeBindingEnv ? { PORACODE_BETTER_SQLITE3_NATIVE_BINDING: nativeBindingEnv } : {}),
-        },
-        stdio: ["ignore", "ignore", "pipe", "ipc"],
+      const child = launchFramedFixture(entry, {
+        ...process.env,
+        HOME: join(root, "home"),
+        USERPROFILE: join(root, "home"),
+        XDG_CONFIG_HOME: join(root, "home", ".config"),
+        PORACODE_BASE_DIR: baseDir,
+        ...(nativeBindingEnv ? { PORACODE_BETTER_SQLITE3_NATIVE_BINDING: nativeBindingEnv } : {}),
       });
       children.push(child);
       child.stderr?.on("data", (chunk: Buffer) => process.stderr.write(chunk));
@@ -97,7 +95,7 @@ describe.skipIf(!sqliteAvailable || process.platform === "win32")(
         }, 30_000);
         child.on("message", onMessage);
         child.once("exit", onExit);
-        child.send(request, (error) => {
+        sendFramedFixture(child, request, (error) => {
           if (!error) return;
           cleanup();
           rejectReply(error);
@@ -125,6 +123,7 @@ describe.skipIf(!sqliteAvailable || process.platform === "win32")(
       const backend = launch("src/backend/index.ts");
       const paths = resolveHostRootPaths(baseDir);
       expect(await admission(candidate, "prepare")).toMatchObject({ ok: true });
+      const lease = HostOwnerLease.acquire(paths, "desktop");
       const request: BackendHostRequest = {
         version: BACKEND_HOST_PROTOCOL_VERSION,
         id: "headless-fence-init",
@@ -136,6 +135,12 @@ describe.skipIf(!sqliteAvailable || process.platform === "win32")(
             channel: "stable",
             settingsPath: join(paths.dataRoot, "settings.json"),
             dataFencePath: paths.dataFencePath,
+            hostCapabilities: hostServiceCapabilities(),
+            localControl: {
+              version: DESKTOP_HOST_CONTROL_VERSION,
+              profileNamespace: paths.profileNamespace,
+              ownerGeneration: lease.generation,
+            },
           },
           supervisor: {
             appVersion: "9.9.9-test",
@@ -149,9 +154,16 @@ describe.skipIf(!sqliteAvailable || process.platform === "win32")(
           },
         },
       };
-      expect(
-        await exchange<BackendHostReply>(backend, request, (reply) => reply.replyTo === request.id),
-      ).toMatchObject({ ok: true });
+      try {
+        const reply = await exchange<BackendHostReply>(
+          backend,
+          request,
+          (response) => response.replyTo === request.id,
+        );
+        expect(reply, reply.ok ? undefined : reply.error).toMatchObject({ ok: true });
+      } finally {
+        lease.release();
+      }
       // Preserve an independently stored settings document as well as every
       // root/key/SQLite byte; never read the backend's locked fence inode here.
       await writeFile(join(paths.dataRoot, "settings.json"), "{}\n");
@@ -181,9 +193,8 @@ describe.skipIf(!sqliteAvailable || process.platform === "win32")(
         initializeCalls: 1,
         schemaVersion: LATEST_SCHEMA_VERSION,
       });
-      // Probe was released; the in-process headless DB instead retains the
-      // kernel lease through composition and until positive disposal.
-      expect(await admission(observer, "fence")).toMatchObject({ ok: true });
+      // The headless Rust daemon owns both locks through shutdown.
+      expect(await admission(observer, "fence")).toMatchObject({ ok: false });
       expect(await admission(observer, "lease")).toMatchObject({ ok: false });
       expect(await admission(candidate, "dispose")).toMatchObject({ ok: true });
       expect(await admission(observer, "lease")).toMatchObject({ ok: true });

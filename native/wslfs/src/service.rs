@@ -121,7 +121,8 @@ impl WslfsService {
             "writeNew" => self.write_new(req),
             "mkdir" => self.mkdir(req),
             "rm" => self.rm(req),
-            "rename" => self.rename(req),
+            "rename" | "moveNoReplace" => self.rename(req),
+            "find" => find(req),
             "stat" => self.stat(req),
             "readdir" => self.readdir(req),
             "home" => self.home(),
@@ -148,7 +149,7 @@ impl WslfsService {
         if let Some(max) = req.max_bytes
             && size > max
         {
-            return Ok(json!({ "tooLarge": true, "size": size }));
+            return Ok(json!({ "tooLarge": true, "size": size,"mtimeMs":mtime_ms(&metadata) }));
         }
         let mut buf = Vec::new();
         if let Some(max) = req.max_bytes {
@@ -156,7 +157,9 @@ impl WslfsService {
                 .read_to_end(&mut buf)
                 .map_err(io_err)?;
             if buf.len() as u64 > max {
-                return Ok(json!({ "tooLarge": true, "size": buf.len() }));
+                return Ok(
+                    json!({ "tooLarge": true, "size": buf.len(),"mtimeMs":mtime_ms(&metadata) }),
+                );
             }
         } else {
             let mut file = file;
@@ -173,7 +176,12 @@ impl WslfsService {
     fn write(&self, req: &FsRequest) -> Result<Value, VerbError> {
         let root = open_root(req)?;
         let content = decode_content(req)?;
-        let mut file = root.open_file_write(rel(req)?).map_err(map_error)?;
+        let mut file = root.open_file_write(rel(req)?).map_err(|err| match err {
+            ContainmentError::Refused(Refusal::ReparsePoint) => {
+                VerbError::new(403, "ESCAPE", "write follows a symbolic link")
+            }
+            other => map_error(other),
+        })?;
         let before = file.metadata().map_err(io_err)?;
         if before.is_dir() {
             return Err(VerbError::new(400, "EISDIR", "target is a directory"));
@@ -263,6 +271,19 @@ impl WslfsService {
                 "rename endpoints cannot be the root",
             ));
         }
+        if req.kind == "moveNoReplace" {
+            #[cfg(any(target_os = "linux", target_os = "macos"))]
+            root.move_no_replace(Path::new(from), Path::new(to))
+                .map_err(map_error)?;
+            #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+            return Err(VerbError::new(
+                400,
+                "ENOTSUP",
+                "exclusive move requires Linux or macOS",
+            ));
+            #[cfg(any(target_os = "linux", target_os = "macos"))]
+            return Ok(json!({}));
+        }
         root.rename(Path::new(from), Path::new(to))
             .map_err(map_error)?;
         Ok(json!({}))
@@ -271,6 +292,14 @@ impl WslfsService {
     fn stat(&self, req: &FsRequest) -> Result<Value, VerbError> {
         let root = open_root(req)?;
         let path = rel(req)?;
+        if path.as_os_str().is_empty() {
+            let md = root
+                .root_dir()
+                .map_err(map_error)?
+                .metadata()
+                .map_err(io_err)?;
+            return Ok(stat_value(&md, false));
+        }
         if req.follow.unwrap_or(true) {
             // Follow contained links: file first, then directory.
             if let Ok(file) = root.open_file_follow_contained(path) {
@@ -284,7 +313,7 @@ impl WslfsService {
                 }
                 Err(err) => {
                     if errno_of(&err) == Some(2) {
-                        return Ok(json!({ "exists": false }));
+                        return Ok(json!({ "exists": false,"code":"ENOENT" }));
                     }
                     if matches!(err, ContainmentError::Refused(Refusal::EscapesRoot)) {
                         return Ok(json!({ "exists": false, "code": "ESCAPE" }));
@@ -297,7 +326,7 @@ impl WslfsService {
             Ok(md) => Ok(stat_value(&md, md.file_type().is_symlink())),
             Err(err) => {
                 if errno_of(&err) == Some(2) {
-                    return Ok(json!({ "exists": false }));
+                    return Ok(json!({ "exists": false,"code":"ENOENT" }));
                 }
                 Err(map_error(err))
             }
@@ -355,6 +384,96 @@ impl WslfsService {
     }
 }
 
+/// Stop ordinary walks at the entry limit. For newest-first scans only
+/// keep the best K matches; ignore symlink children in either mode.
+fn find(req: &FsRequest) -> Result<Value, VerbError> {
+    use poracode_paths::EntryKind;
+    use std::cmp::Reverse;
+    use std::collections::{BinaryHeap, HashSet};
+
+    const CAP: usize = 50_000;
+    let root = open_root(req)?;
+    let base = rel(req)?;
+    let limit = req.max_entries.filter(|k| *k > 0).unwrap_or(CAP).min(CAP);
+    let newest = req.newest_first.unwrap_or(false);
+    let ignore: HashSet<&str> = req.ignore.iter().map(String::as_str).collect();
+    let exact = req.file_name.as_deref().filter(|s| !s.is_empty());
+    let mut retained = BinaryHeap::new();
+    let mut entries = Vec::new();
+    let mut matched = 0;
+    let mut pending = vec![String::new()];
+    while let Some(prefix) = pending.pop() {
+        let path = base.join(&prefix);
+        let dir = if path.as_os_str().is_empty() {
+            root.root_dir()
+        } else {
+            root.open_dir(&path, LinkPolicy::FollowContained)
+        };
+        let dir = match dir {
+            Ok(dir) => dir,
+            Err(e @ ContainmentError::Refused(Refusal::EscapesRoot | Refusal::NotRelative))
+                if prefix.is_empty() =>
+            {
+                return Err(map_error(e));
+            }
+            Err(_) => continue,
+        };
+        let Ok(mut items) = dir.entries() else {
+            continue;
+        };
+        items.sort_unstable_by(|a, b| a.name.cmp(&b.name));
+        for item in items {
+            if ignore.contains(item.name.as_str()) {
+                continue;
+            }
+            let rel = if prefix.is_empty() {
+                item.name.clone()
+            } else {
+                format!("{prefix}/{}", item.name)
+            };
+            match item.kind {
+                EntryKind::Directory => {
+                    pending.push(rel.clone());
+                    if newest {
+                        continue;
+                    }
+                    entries.push(json!({"path":rel,"name":item.name,"type":"directory"}));
+                }
+                EntryKind::File if exact.is_none_or(|name| name == item.name) => {
+                    if newest {
+                        let Ok(file) = root.open_file_follow_contained(&base.join(&rel)) else {
+                            continue;
+                        };
+                        let Ok(time) = file.metadata().and_then(|m| m.modified()) else {
+                            continue;
+                        };
+                        matched += 1;
+                        retained.push(Reverse((time, rel, item.name)));
+                        if retained.len() > limit {
+                            retained.pop();
+                        }
+                    } else {
+                        entries.push(json!({"path":rel,"name":item.name,"type":"file"}));
+                    }
+                }
+                _ => continue,
+            }
+            if entries.len() == limit {
+                return Ok(json!({"entries":entries,"truncated":true}));
+            }
+        }
+    }
+    for Reverse((time, path, name)) in retained.into_sorted_vec() {
+        let mtime = time
+            .duration_since(UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_secs_f64()
+            * 1000.;
+        entries.push(json!({"path":path,"name":name,"type":"file","mtimeMs":mtime}));
+    }
+    Ok(json!({"entries":entries,"truncated":matched>limit}))
+}
+
 fn stat_value(md: &std::fs::Metadata, symlinked: bool) -> Value {
     let kind = if md.is_dir() {
         "directory"
@@ -410,6 +529,10 @@ mod tests {
             force: None,
             follow: None,
             include_child_count: None,
+            newest_first: None,
+            max_entries: None,
+            file_name: None,
+            ignore: Vec::new(),
         }
     }
 
@@ -422,6 +545,42 @@ mod tests {
         let eloop = map_error(ContainmentError::Io(std::io::Error::from_raw_os_error(40)));
         assert_eq!(eloop.status, 403);
         assert_eq!(eloop.code, "ELOOP");
+    }
+
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    #[test]
+    fn exclusive_directory_move_and_bounded_scan() -> Result<(), String> {
+        let root = temp_root("find");
+        let service = WslfsService::new();
+        let run = || -> Result<(), String> {
+            for name in ["old", "new", "ignored"] {
+                std::fs::create_dir(root.join(name)).map_err(|e| e.to_string())?;
+                std::fs::write(root.join(name).join("session"), "log")
+                    .map_err(|e| e.to_string())?;
+            }
+            let mut req = base_req("find", &root, "");
+            req.max_entries = Some(1);
+            req.newest_first = Some(true);
+            req.ignore = vec!["ignored".to_owned()];
+            req.file_name = Some("session".to_owned());
+            let found = service.handle(&req).map_err(|e| e.message)?;
+            assert_eq!(found["truncated"], true);
+            assert_eq!(found["entries"].as_array().map(Vec::len), Some(1));
+            let mut operation = base_req("moveNoReplace", &root, "");
+            operation.from = Some("old".to_owned());
+            operation.to = Some("new".to_owned());
+            assert_eq!(
+                service.handle(&operation).err().map(|e| e.code),
+                Some("EEXIST")
+            );
+            operation.to = Some("saved".to_owned());
+            service.handle(&operation).map_err(|e| e.message)?;
+            assert!(root.join("saved/session").is_file() && !root.join("old").exists());
+            Ok(())
+        };
+        let result = run();
+        let _ = std::fs::remove_dir_all(&root);
+        result
     }
 
     #[test]

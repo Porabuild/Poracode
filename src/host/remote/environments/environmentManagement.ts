@@ -112,7 +112,7 @@ export interface EnvironmentManagementTicketMinter {
   mintWebSocketTicket(input: {
     readonly parentAccessToken: string;
     readonly environmentId: string;
-  }): RemoteWebSocketTicketResult;
+  }): RemoteWebSocketTicketResult | Promise<RemoteWebSocketTicketResult>;
 }
 
 /** What a handler needs from an authenticated caller; never the full context. */
@@ -344,7 +344,7 @@ export function createEnvironmentManagementHandlers(
         if (call.bearerToken === null || call.bearerToken === "") {
           throw new RemoteHttpError("missing_access_token", "Missing access token.", 401);
         }
-        const ticket = tickets.mintWebSocketTicket({
+        const ticket = await tickets.mintWebSocketTicket({
           parentAccessToken: call.bearerToken,
           environmentId,
         });

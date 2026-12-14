@@ -1,3 +1,7 @@
+import { dbGetProjects } from "@/host/db/projectsThreads.testFixtures";
+import { applyIdleExperiment } from "@/host/db/experimentIntents.testFixtures";
+import { startNativeTestWriter } from "@/host/db/nativeWriter.testFixtures";
+import { closeAsyncDatabaseWrites } from "@/host/db/asyncWrites";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -12,26 +16,23 @@ import {
   type RemoveExperimentWorktreesPayload,
 } from "@/shared/contracts";
 import {
-  beginProjectExperimentWorktreePreparation,
+  beginProjectExperimentOperation,
   beginProjectRemoval,
-  dbApplyExperimentIntent,
-  dbDeleteProject,
   dbFindProjectByLocation,
-  dbGetProjects,
-  dbGetState,
-  dbGetThreads,
   dbPreflightExperimentIntent,
+  dbApplyExperimentIntent,
   dbReadExperimentState,
-  dbSetState,
-  dbUpsertProject,
-  initDatabase,
   closeDatabase,
   isProjectRemoving,
   ProjectRemovingError,
   resetProjectLifecycleGuardForTests,
   type DbExperimentIntentCommand,
 } from "@/host/db";
-import { getSqlite } from "@/host/db/connection";
+import { dbGetThreads } from "@/host/db/projectsThreads.testFixtures";
+import { dbGetState } from "@/host/db/projectsThreads.testFixtures";
+import { dbSetState } from "@/host/db/appState.testFixtures";
+import { dbDeleteProject, dbUpsertProject } from "@/host/db/projectWrites.testFixtures";
+import { initDatabase, getSqlite } from "@/host/db/connection";
 import {
   createClosedDatabaseTemplate,
   type ClosedDatabaseTemplate,
@@ -159,16 +160,18 @@ describe.skipIf(!sqliteAvailable)("experiment authority lifecycle (real sqlite)"
 
   afterAll(() => databaseTemplate?.cleanup());
 
-  beforeEach(() => {
+  beforeEach(async () => {
     if (nativeBindingEnv) process.env.PORACODE_BETTER_SQLITE3_NATIVE_BINDING = nativeBindingEnv;
     dir = mkdtempSync(join(tmpdir(), "poracode-experiment-lifecycle-"));
     databaseTemplate ??= createClosedDatabaseTemplate(nativeBindingEnv);
     initDatabase(databaseTemplate.copyInto(dir), { schemaMode: "validate" });
+    await startNativeTestWriter(join(dir, "state.sqlite"));
     dbUpsertProject(testProject("p1"), 0);
     dbUpsertProject(testProject("p2"), 1);
   });
 
-  afterEach(() => {
+  afterEach(async () => {
+    await closeAsyncDatabaseWrites();
     resetProjectLifecycleGuardForTests();
     closeDatabase();
     rmSync(dir, { recursive: true, force: true });
@@ -262,13 +265,13 @@ describe.skipIf(!sqliteAvailable)("experiment authority lifecycle (real sqlite)"
         dbGetThreads()
           .filter((thread) => thread.projectId === projectId)
           .map((thread) => thread.id),
-      upsertProject: () => undefined,
-      updateProject: () => undefined,
+      upsertProject: async () => null,
+      updateProject: async (project) => project,
       reorderProject: () => {
         throw new Error("not used");
       },
-      setProjectWorkspace: () => false,
-      setProjectLastDraftConfig: () => false,
+      setProjectWorkspace: () => Promise.resolve(false),
+      setProjectLastDraftConfig: () => Promise.resolve(false),
       closeThread: async (threadId) => {
         if (threadId === "c-held") {
           closeEntered = true;
@@ -277,7 +280,7 @@ describe.skipIf(!sqliteAvailable)("experiment authority lifecycle (real sqlite)"
         }
         return { confirmed: true };
       },
-      deleteProject: (projectId) => {
+      deleteProject: async (projectId) => {
         timeline.push("delete_project");
         dbDeleteProject(projectId);
       },
@@ -294,17 +297,17 @@ describe.skipIf(!sqliteAvailable)("experiment authority lifecycle (real sqlite)"
     // zero effect: no record, no candidate rows, no worktree preparation.
     expect(isProjectRemoving("p1")).toBe(true);
     const concurrent = experimentRecord("CONCURRENT");
-    expect(dbApplyExperimentIntent(createCommand(concurrent))).toEqual({
+    expect(await applyIdleExperiment(createCommand(concurrent))).toEqual({
       status: "project_removing",
     });
-    expect(dbPreflightExperimentIntent(createCommand(concurrent))).toEqual({
+    expect(await dbPreflightExperimentIntent(createCommand(concurrent))).toEqual({
       status: "project_removing",
     });
     expect(storedExperiments().CONCURRENT).toBeUndefined();
     expect(
       getSqlite().prepare("SELECT 1 FROM threads WHERE id = ?").get("CONCURRENT-c1"),
     ).toBeUndefined();
-    expect(() => beginProjectExperimentWorktreePreparation("p1")).toThrow(ProjectRemovingError);
+    expect(() => beginProjectExperimentOperation("p1")).toThrow(ProjectRemovingError);
 
     releaseClose();
     await removal;
@@ -317,15 +320,15 @@ describe.skipIf(!sqliteAvailable)("experiment authority lifecycle (real sqlite)"
 
   it("refuses a delayed worktree preparation whose ownership was removed", async () => {
     const record = experimentRecord("E1");
-    expect(dbApplyExperimentIntent(createCommand(record)).status).toBe("applied");
-    expect(claimExperimentWorktreePreparation(preparationPayload(record))).toEqual({
+    expect((await applyIdleExperiment(createCommand(record))).status).toBe("applied");
+    expect(await claimExperimentWorktreePreparation(preparationPayload(record))).toEqual({
       experimentId: "E1",
       projectId: "p1",
     });
 
-    const revision = dbReadExperimentState();
+    const revision = await dbReadExperimentState();
     if (revision.status !== "ok") throw new Error("state unavailable");
-    const removal = dbApplyExperimentIntent({
+    const removal = await applyIdleExperiment({
       kind: "remove",
       experimentId: "E1",
       revision: revision.revision,
@@ -333,7 +336,7 @@ describe.skipIf(!sqliteAvailable)("experiment authority lifecycle (real sqlite)"
     });
     expect(removal.status).toBe("applied");
 
-    expect(() => claimExperimentWorktreePreparation(preparationPayload(record))).toThrow(
+    await expect(claimExperimentWorktreePreparation(preparationPayload(record))).rejects.toThrow(
       /not owned by a current experiment/,
     );
     const preparation = vi.fn<() => Promise<string>>(async () => "prepared");
@@ -345,26 +348,26 @@ describe.skipIf(!sqliteAvailable)("experiment authority lifecycle (real sqlite)"
 
   it("refuses mismatched owner tokens, branches, and removed candidate states", async () => {
     const record = experimentRecord("E1");
-    expect(dbApplyExperimentIntent(createCommand(record)).status).toBe("applied");
+    expect((await applyIdleExperiment(createCommand(record))).status).toBe("applied");
     const payload = preparationPayload(record);
 
-    expect(() =>
+    await expect(
       claimExperimentWorktreePreparation({
         ...payload,
         candidates: payload.candidates.map((candidate, index) =>
           index === 0 ? { ...candidate, ownerToken: "foreign" } : candidate,
         ),
       }),
-    ).toThrow(/not owned/);
+    ).rejects.toThrow(/not owned/);
 
-    expect(() =>
+    await expect(
       claimExperimentWorktreePreparation({
         ...payload,
         candidates: payload.candidates.map((candidate, index) =>
           index === 0 ? { ...candidate, branch: "poracode/other" } : candidate,
         ),
       }),
-    ).toThrow(/not owned/);
+    ).rejects.toThrow(/not owned/);
 
     const removedState: Experiment = {
       ...record,
@@ -373,13 +376,34 @@ describe.skipIf(!sqliteAvailable)("experiment authority lifecycle (real sqlite)"
       ),
     };
     writeRawStore({ E1: removedState });
-    expect(() => claimExperimentWorktreePreparation(payload)).toThrow(/not owned/);
-    expect(readPersistedExperiments()[0]!.candidates[0]!.worktreeState).toBe("removed");
+    await expect(claimExperimentWorktreePreparation(payload)).rejects.toThrow(/not owned/);
+    expect(readPersistedExperiments(dbGetState)[0]!.candidates[0]!.worktreeState).toBe("removed");
+  });
+
+  it("includes an already dispatched commit in the teardown snapshot", async () => {
+    const command = createCommand(experimentRecord("E1"));
+    const plan = await dbPreflightExperimentIntent(command);
+    if (plan.status !== "plan") throw new Error(plan.status);
+    const create = dbApplyExperimentIntent(command, plan);
+    const release = beginProjectRemoval("p1");
+    try {
+      const removed: string[] = [];
+      const cleanup = discardPersistedProjectExperiments(testProject("p1"), async (payload) => {
+        removed.push(...payload.candidates.map((c) => c.threadId));
+        return { candidates: [] };
+      });
+      expect((await create).status).toBe("applied");
+      await cleanup;
+      expect(removed).toEqual(experimentRecord("E1").candidates.map((c) => c.threadId));
+      expect(storedExperiments().E1).toBeUndefined();
+    } finally {
+      release();
+    }
   });
 
   it("drains an in-flight preparation before the removal's worktree teardown", async () => {
     const record = experimentRecord("E1");
-    expect(dbApplyExperimentIntent(createCommand(record)).status).toBe("applied");
+    expect((await applyIdleExperiment(createCommand(record))).status).toBe("applied");
 
     const events: string[] = [];
     let release: () => void = () => undefined;

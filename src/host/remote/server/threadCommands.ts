@@ -1,3 +1,4 @@
+import { readDatabaseAsync } from "@/host/db/asyncReads";
 import { retainThreadToolOverrides } from "@/shared/contracts/config";
 import {
   normalizeProviderRuntimeSelection,
@@ -22,16 +23,12 @@ import {
   type Thread,
 } from "@/shared/contracts";
 import { msg } from "@/shared/messages";
-import { clearThreadGroupFields, dissolveGroupMembership } from "@/shared/threadGroups";
 import {
   beginProjectRemoval,
+  dbArchiveThreads,
+  dbEditThread,
   dbDeleteProject,
   dbDeleteThread,
-  dbFindProjectByLocation,
-  dbGetProject,
-  dbGetProjects,
-  dbGetThread,
-  dbGetThreads,
   dbAssertNoRunningCheckpointRevert,
   dbReorderProjectRelative,
   dbReorderThreadBlockRelative,
@@ -39,11 +36,11 @@ import {
   dbSetProjectWorkspace,
   dbSetThreadWorkspace,
   dbUpdateProject,
-  dbUpsertProject,
+  dbRegisterProject,
   dbUpsertThread,
   type CatalogIntentCommittedSignal,
 } from "@/host/db";
-import { dbAssignMainThreadWorktree } from "@/host/db/projectsThreads";
+import { dbAssignMainThreadWorktree } from "@/host/db/threadEdits";
 import { RemoteHttpError } from "../auth";
 import { buildWorktreeLocation, normalizeWorktreePathForComparison } from "@/shared/worktree";
 import { makeThreadTitle, titlePromptFromSegments } from "@/shared/threadTitle";
@@ -60,8 +57,7 @@ import {
   removeHostWorktree,
   requireHostWorktreeGroup,
 } from "./hostWorktreeLifecycle";
-import { sortOrderForThread } from "./snapshots";
-import { applyThreadMetadataCommand, threadMetadataClosesSession } from "./threadMetadataCommands";
+
 import { createRemoteThread } from "./threadCreation";
 import { importRemoteSession } from "./sessionImportCommand";
 import { dbForkThread } from "@/host/db/threadForks";
@@ -106,9 +102,9 @@ export function runProjectCommand(
   return applyRemoteProjectCommand(
     command,
     {
-      getProjects: () => dbGetProjects(),
-      getProject: (projectId) => dbGetProject(projectId),
-      findProjectByLocation: (location) => dbFindProjectByLocation(location),
+      getProjects: () => readDatabaseAsync("projects", []),
+      getProject: (projectId) => readDatabaseAsync("project", [projectId]),
+      findProjectByLocation: (location) => readDatabaseAsync("projectByLocation", [location]),
       beginProjectRemoval,
       reorderProject: (input) => dbReorderProjectRelative(input, onCatalogCommitted),
       setProjectWorkspace: (projectId, workspaceId) =>
@@ -122,16 +118,11 @@ export function runProjectCommand(
       relocateProjectRuntime: async (projectId, newLocation) => {
         await ctx.options.callSupervisor("relocateProject", { projectId, newLocation });
       },
-      hasRunningProjectThread: (projectId) =>
-        dbGetThreads().some(
-          (thread) => thread.projectId === projectId && thread.status === "working",
-        ),
-      listProjectThreadIds: (projectId) =>
-        dbGetThreads()
-          .filter((thread) => thread.projectId === projectId)
-          .map((thread) => thread.id),
-      upsertProject: (project, sortOrder) => dbUpsertProject(project, sortOrder),
-      updateProject: (project) => dbUpdateProject(project),
+      hasRunningProjectThread: async (projectId) =>
+        (await readDatabaseAsync("projectThreadIds", [projectId, true])).length !== 0,
+      listProjectThreadIds: (projectId) => readDatabaseAsync("projectThreadIds", [projectId]),
+      upsertProject: (project, sortOrder) => dbRegisterProject(project, sortOrder),
+      updateProject: (project, previous) => dbUpdateProject(project, previous),
       deleteProject: (projectId) => dbDeleteProject(projectId),
       closeThread: (threadId) =>
         ctx.options.callSupervisor(
@@ -184,7 +175,7 @@ export async function applyRemoteThreadCommand(
       await dbForkThread(command, onCatalogCommitted);
       return false;
     case "create":
-      createRemoteThread(command, onCatalogCommitted);
+      await createRemoteThread(command, onCatalogCommitted);
       return false;
     case "import-session":
       await importRemoteSession(ctx, command, onCatalogCommitted);
@@ -207,14 +198,18 @@ export async function applyRemoteThreadCommand(
       await ctx.options.runThreadMutation(command.threadId, () => {
         const current = ctx.options.captureThreadControlState?.(command.threadId, 0);
         const admit = () => {
-          assertRemoteThreadStartExperimentSafe(command.threadId);
           if (current && !current())
             throw new Error("A newer thread control cancelled the launch.");
         };
-        return startPersistedThread(ctx.options, command, admit, (payload) =>
+        const reviewLaunch = async () => {
+          await assertRemoteThreadStartExperimentSafe(command.threadId);
+          admit();
+        };
+        return startPersistedThread(ctx.options, command, reviewLaunch, (payload) =>
           ctx.options.callSupervisor("startThread", payload, {
             skipThreadMutation: true,
             assertLaunchCurrent: admit,
+            reviewLaunch,
             ...(trustedUserPrompt ? { trustedUserPrompt: true as const } : {}),
           }),
         );
@@ -222,37 +217,47 @@ export async function applyRemoteThreadCommand(
       return false;
     }
     case "rename":
-      updateRemoteThread(command.threadId, (thread) => applyThreadMetadataCommand(thread, command));
-      return false;
     case "acknowledge":
-      updateRemoteThread(command.threadId, (thread) => applyThreadMetadataCommand(thread, command));
-      return false;
     case "set-done":
-      if (threadMetadataClosesSession(command)) {
-        await closeThreadBestEffort(ctx, command.threadId);
-      }
-      updateRemoteThread(command.threadId, (thread) => applyThreadMetadataCommand(thread, command));
-      return false;
     case "set-starred":
-      updateRemoteThread(command.threadId, (thread) => applyThreadMetadataCommand(thread, command));
+    case "archive":
+    case "unarchive":
+      if (command.kind === "set-done" && command.done)
+        await closeThreadBestEffort(ctx, command.threadId);
+      if (!(await dbEditThread(command)))
+        throw new RemoteHttpError("thread_not_found", "Thread not found.", 404);
+      if (command.kind === "archive") closeRemovedThread(ctx, command.threadId);
       return false;
     case "set-worktree": {
       const assign = async () => {
-        assertRemoteThreadStartExperimentSafe(command.threadId);
-        const previous = dbGetThread(command.threadId);
+        await assertRemoteThreadStartExperimentSafe(command.threadId);
+        const { thread: previous, project } = await readDatabaseAsync("threadContext", [
+          command.threadId,
+        ]);
         if (!previous) throw new RemoteHttpError("thread_not_found", "Thread not found.", 404);
-        const project = dbGetProject(previous.projectId);
         if (previous.worktreePath) {
           const key = (path: string) =>
             normalizeWorktreePathForComparison(path, project?.location.kind === "windows");
           if (key(previous.worktreePath) === key(command.worktreePath)) {
             const branch = command.worktreeBranch;
             if (branch && branch !== previous.worktreeBranch) {
-              updateRemoteThread(command.threadId, (thread) => ({
-                ...thread,
-                worktreeBranch: branch,
-                updatedAt: new Date().toISOString(),
-              }));
+              if (
+                !(await dbAssignMainThreadWorktree(
+                  {
+                    threadId: command.threadId,
+                    projectId: previous.projectId,
+                    worktreePath: previous.worktreePath,
+                    worktreeBranch: branch,
+                  },
+                  "rename-branch",
+                ))
+              ) {
+                throw new RemoteHttpError(
+                  "thread_checkout_conflict",
+                  "The thread changed before its branch was updated.",
+                  409,
+                );
+              }
             }
             return;
           }
@@ -263,12 +268,12 @@ export async function applyRemoteThreadCommand(
           );
         }
         if (
-          !dbAssignMainThreadWorktree({
+          !(await dbAssignMainThreadWorktree({
             threadId: command.threadId,
             projectId: previous.projectId,
             worktreePath: command.worktreePath,
             ...(command.worktreeBranch ? { worktreeBranch: command.worktreeBranch } : {}),
-          })
+          }))
         ) {
           throw new RemoteHttpError(
             "thread_checkout_conflict",
@@ -288,46 +293,30 @@ export async function applyRemoteThreadCommand(
       else await assign();
       return false;
     }
-    case "set-group": {
-      const threads = dbGetThreads();
-      const current = threads.find((thread) => thread.id === command.threadId);
-      if (!current) throw new RemoteHttpError("thread_not_found", "Thread not found.", 404);
-      assertPersistedThreadGroupChangeSafe(current.groupId, command.groupId);
-      if (command.groupId) {
-        updateRemoteThread(command.threadId, (thread) =>
-          applyThreadMetadataCommand(thread, {
-            ...command,
-            groupName: command.groupName ?? command.groupId,
-          }),
-        );
-        return false;
-      }
-      for (const clearedId of dissolveGroupMembership(threads, command.threadId).clearedIds) {
-        updateRemoteThread(clearedId, clearThreadGroupFields);
-      }
-      return false;
-    }
+    case "set-group":
     case "clear-group": {
-      const groupId = dbGetThreads().find((thread) => thread.id === command.threadId)?.groupId;
-      updateRemoteThread(command.threadId, (thread) => applyThreadMetadataCommand(thread, command));
-      if (groupId) {
-        const remainder = dbGetThreads().filter((thread) => thread.groupId === groupId);
-        if (remainder.length === 1) {
-          const remainderId = remainder[0]!.id;
-          updateRemoteThread(remainderId, (thread) =>
-            applyThreadMetadataCommand(thread, { kind: "clear-group", threadId: remainderId }),
-          );
-        }
-      }
+      const current = await readDatabaseAsync("thread", [command.threadId]);
+      if (!current) throw new RemoteHttpError("thread_not_found", "Thread not found.", 404);
+      const groupId = command.kind === "set-group" ? command.groupId : undefined;
+      const revision = await assertPersistedThreadGroupChangeSafe(current.groupId, groupId);
+      const applied = await dbEditThread({
+        kind: "group",
+        threadId: command.threadId,
+        revision,
+        ...(current.groupId ? { expectedGroupId: current.groupId } : {}),
+        ...(groupId ? { groupId } : {}),
+        ...(command.kind === "set-group" && command.groupName
+          ? { groupName: command.groupName }
+          : {}),
+      });
+      if (!applied)
+        throw new RemoteHttpError(
+          "thread_group_conflict",
+          "The group changed before this edit was saved.",
+          409,
+        );
       return false;
     }
-    case "archive":
-      updateRemoteThread(command.threadId, (thread) => applyThreadMetadataCommand(thread, command));
-      closeRemovedThread(ctx, command.threadId);
-      return false;
-    case "unarchive":
-      updateRemoteThread(command.threadId, (thread) => applyThreadMetadataCommand(thread, command));
-      return false;
     case "delete":
       if (ctx.threadLiveReadState.pendingRemovalIds.has(command.threadId)) {
         throw new RemoteHttpError(
@@ -336,14 +325,14 @@ export async function applyRemoteThreadCommand(
           409,
         );
       }
-      dbDeleteThread(command.threadId);
+      await dbDeleteThread(command.threadId);
       closeRemovedThread(ctx, command.threadId);
       publishDeletedThreads(ctx, [command.threadId]);
       return false;
     // ── Narrow catalog mutations (mirror-free, bounded {ok:true}) ───────
     case "reorder":
     case "reorder-flat": {
-      const outcome = dbReorderThreadBlockRelative(
+      const outcome = await dbReorderThreadBlockRelative(
         {
           projectId: command.projectId,
           anchorThreadId: command.threadId,
@@ -384,24 +373,26 @@ export async function applyRemoteThreadCommand(
       }
     }
     case "set-workspace": {
-      if (!dbSetThreadWorkspace(command.threadId, command.workspaceId, onCatalogCommitted)) {
+      if (
+        !(await dbSetThreadWorkspace(command.threadId, command.workspaceId, onCatalogCommitted))
+      ) {
         throw new RemoteHttpError("thread_not_found", "Thread not found.", 404);
       }
       return false;
     }
     case "delete-worktree-group": {
       const remove = async () => {
-        const project = dbGetProject(command.projectId);
+        const project = await readDatabaseAsync("project", [command.projectId]);
         if (!project)
           throw new RemoteHttpError("project_not_found", msg("remote.project.notFound"), 404);
-        const groupThreads = requireHostWorktreeGroup(
+        const groupThreads = await requireHostWorktreeGroup(
           project,
           [command.worktreePath],
           command.threadIds,
         );
         // Preserve dbDeleteThread's refusal before any files are removed. The
         // owning host lock prevents a new revert starting while cleanup awaits.
-        dbAssertNoRunningCheckpointRevert(command.threadIds);
+        await dbAssertNoRunningCheckpointRevert(command.threadIds);
         const worktreeBranch = groupThreads.find((thread) => thread.worktreeBranch)?.worktreeBranch;
         await withPendingThreadRemoval(ctx, command.threadIds, async () => {
           await Promise.all(
@@ -413,7 +404,7 @@ export async function applyRemoteThreadCommand(
             ...(worktreeBranch ? { worktreeBranch } : {}),
             expectedThreadIds: command.threadIds,
           });
-          for (const threadId of command.threadIds) dbDeleteThread(threadId);
+          for (const threadId of command.threadIds) await dbDeleteThread(threadId);
           publishDeletedThreads(ctx, command.threadIds);
         });
       };
@@ -441,27 +432,14 @@ export async function applyRemoteThreadCommand(
       const targetIdSet = new Set(uniqueIds);
       const runBulkRemove = async () => {
         if (command.action === "archive") {
-          const currentThreads = dbGetThreads();
-          for (const thread of currentThreads) {
-            if (!targetIdSet.has(thread.id)) continue;
-            dbUpsertThread(
-              applyThreadMetadataCommand(thread, { kind: "archive", threadId: thread.id }),
-              sortOrderForThread(currentThreads, thread.id),
-            );
-            closeRemovedThread(ctx, thread.id);
-          }
+          for (const id of await dbArchiveThreads(uniqueIds)) closeRemovedThread(ctx, id);
           return;
         }
         const deletedIds = new Set<string>();
         const skippedIds = new Set<string>();
         let firstWorktreeError: Error | undefined;
         if (command.removeOwnedWorktrees) {
-          const currentThreads = dbGetThreads();
-          const projectCache = new Map<string, Project | null>();
-          const getProject = (projectId: string) => {
-            if (!projectCache.has(projectId)) projectCache.set(projectId, dbGetProject(projectId));
-            return projectCache.get(projectId) ?? null;
-          };
+          const currentThreads = await readDatabaseAsync("worktreeThreads", []);
           const worktreeGroups = new Map<
             string,
             {
@@ -473,9 +451,7 @@ export async function applyRemoteThreadCommand(
           >();
           for (const thread of currentThreads) {
             if (!targetIdSet.has(thread.id) || !thread.worktreePath) continue;
-            const project = getProject(thread.projectId);
-            if (!project) continue;
-            const isWindows = project.location.kind === "windows";
+            const { isWindows } = thread;
             const normalizedPath = normalizeWorktreePathForComparison(
               thread.worktreePath,
               isWindows,
@@ -496,7 +472,7 @@ export async function applyRemoteThreadCommand(
             normalizedPath,
             isWindows,
           } of worktreeGroups.values()) {
-            const siblings = dbGetThreads().filter(
+            const siblings = (await readDatabaseAsync("worktreeThreads", [projectId])).filter(
               (candidate) =>
                 candidate.projectId === projectId &&
                 candidate.worktreePath !== undefined &&
@@ -522,7 +498,7 @@ export async function applyRemoteThreadCommand(
                 expectedThreadIds: siblingIds,
               });
               for (const siblingId of siblingIds) {
-                dbDeleteThread(siblingId);
+                await dbDeleteThread(siblingId);
                 deletedIds.add(siblingId);
               }
             } catch (error) {
@@ -533,7 +509,7 @@ export async function applyRemoteThreadCommand(
         }
         for (const threadId of uniqueIds) {
           if (skippedIds.has(threadId) || deletedIds.has(threadId)) continue;
-          dbDeleteThread(threadId);
+          await dbDeleteThread(threadId);
           closeRemovedThread(ctx, threadId);
           deletedIds.add(threadId);
         }
@@ -542,7 +518,7 @@ export async function applyRemoteThreadCommand(
       };
       const remove = async () => {
         if (command.action === "delete") {
-          dbAssertNoRunningCheckpointRevert(uniqueIds);
+          await dbAssertNoRunningCheckpointRevert(uniqueIds);
           if (command.removeOwnedWorktrees) {
             await withPendingThreadRemoval(ctx, uniqueIds, runBulkRemove);
             return;
@@ -565,12 +541,11 @@ export async function ensureRemoteThreadRunning(
   initialSize: StartThreadPayload["initialSize"],
   callOptions?: import("@/host/supervisor/SupervisorClient").SupervisorCallOptions,
 ): Promise<StartThreadResult> {
-  const thread = dbGetThread(threadId);
+  const { thread, project } = await readDatabaseAsync("threadContext", [threadId]);
   if (!thread) throw new RemoteHttpError("thread_not_found", "Thread not found.", 404);
   const selection = normalizeProviderRuntimeSelection(thread);
   const refusal = providerRuntimeSelectionRefusal(selection);
   if (refusal) throw new RemoteHttpError("unsupported_runtime_selection", refusal, 400);
-  const project = dbGetProjects().find((entry) => entry.id === thread.projectId);
   if (!project) throw new RemoteHttpError("project_not_found", msg("remote.project.notFound"), 404);
   const mcpSnapshot =
     ctx.options.resolveMcpLaunchSnapshot?.(thread.projectId, thread.config.mcpServerOverrides) ??
@@ -597,7 +572,7 @@ export async function ensureRemoteThreadRunning(
 /** Qualified before the remote command records dispatch or prepares a checkout. */
 export function qualifyPersistedThreadRuntimeStart(
   command: Extract<RemoteThreadCommand, { kind: "start" }>,
-  saved = dbGetThread(command.threadId),
+  saved: Thread | null,
 ) {
   const normalized = normalizeProviderRuntimeSelection(command);
   const config =
@@ -621,19 +596,20 @@ export function qualifyPersistedThreadRuntimeStart(
 export async function startPersistedThread(
   host: Pick<RemoteServerContext["options"], "callSupervisor" | "resolveMcpLaunchSnapshot">,
   command: Extract<RemoteThreadCommand, { kind: "start" }>,
-  admitLaunch?: () => void,
+  admitLaunch?: () => void | Promise<void>,
   dispatchLaunch?: (payload: StartThreadPayload) => Promise<StartThreadResult>,
 ): Promise<void> {
   command = normalizeProviderRuntimeSelection(command);
-  admitLaunch?.();
-  const project = dbGetProjects().find((entry) => entry.id === command.projectId);
+  if (admitLaunch) await admitLaunch();
+  const { project, thread: saved } = await readDatabaseAsync("threadContext", [
+    command.threadId,
+    command.projectId,
+  ]);
   if (!project) {
     throw new RemoteHttpError("project_not_found", msg("remote.project.notFound"), 404);
   }
 
-  const threads = dbGetThreads();
   const now = new Date().toISOString();
-  const saved = dbGetThread(command.threadId);
   const selection = qualifyPersistedThreadRuntimeStart(command, saved);
   const { config, sessionRef } = selection;
   const presentationMode = selection.presentationMode ?? "terminal";
@@ -696,8 +672,9 @@ export async function startPersistedThread(
     updatedAt: now,
     activeTurnStartedAt: now,
   };
-  admitLaunch?.();
-  dbUpsertThread(thread, sortOrderForThread(threads, command.threadId));
+  if (admitLaunch) await admitLaunch();
+  // Rust preserves the exact existing slot, including fractional ordering.
+  await dbUpsertThread(thread, -Date.now(), undefined, saved);
 
   const projectLocation = worktreePath
     ? buildWorktreeLocation(project.location, worktreePath)
@@ -711,7 +688,7 @@ export async function startPersistedThread(
   // here. Absence must never be treated as proof of no effect; the route's
   // receipt already records `uncertain`, and a later resume reconciles the real
   // session state while the row keeps any client reconcile read truthful.
-  admitLaunch?.();
+  if (admitLaunch) await admitLaunch();
   const launch: StartThreadPayload = {
     threadId: command.threadId,
     projectLocation,
@@ -731,15 +708,6 @@ export async function startPersistedThread(
   };
   if (dispatchLaunch) await dispatchLaunch(launch);
   else await host.callSupervisor("startThread", launch);
-}
-
-function updateRemoteThread(threadId: string, update: (thread: Thread) => Thread): void {
-  const threads = dbGetThreads();
-  const thread = threads.find((entry) => entry.id === threadId);
-  if (!thread) {
-    throw new RemoteHttpError("thread_not_found", "Thread not found.", 404);
-  }
-  dbUpsertThread(update(thread), sortOrderForThread(threads, threadId));
 }
 
 async function closeThreadBestEffort(ctx: RemoteServerContext, threadId: string): Promise<void> {

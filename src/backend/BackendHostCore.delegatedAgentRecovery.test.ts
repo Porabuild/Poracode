@@ -1,3 +1,5 @@
+import { attachRuntimeFixture } from "@/host/db/runtimeMutations.testFixtures";
+import { OfflineBackendHostCore } from "./BackendHostCore.testFixtures";
 /** Real persistence/host lifecycle; only the supervisor process is inert. */
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -6,9 +8,11 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { RuntimeEvent } from "@/shared/contracts";
 import type { SupervisorEvent } from "@/shared/ipc";
 import { closeDatabase, getSqlite, initDatabase } from "@/host/db/connection";
-import { dbUpsertProject, dbUpsertThread } from "@/host/db/projectsThreads";
-import { dbApplyThreadRuntimeEvents, dbReadThreadRuntimeItems } from "@/host/db/runtimeItems";
-import { applyThreadRuntimeEventsNow } from "@/host/db/runtimeItemsWriter";
+import { dbUpsertThread } from "@/host/db/threadWrites.testFixtures";
+import { dbUpsertProject } from "@/host/db/projectWrites.testFixtures";
+import {dbApplyThreadRuntimeEvents} from "@/host/db/runtimeItems";
+import {dbReadThreadRuntimeItems} from "@/host/db/runtimeReferenceReads.testFixtures";
+import { applyThreadRuntimeEventsNow } from "@/host/db/runtimeItemsWriter.testFixtures";
 import { RuntimeDurableGapStore } from "@/host/db/runtimeDurableGap";
 import {
   beginRuntimeFence,
@@ -19,7 +23,7 @@ import {
   runtimePersistenceController,
 } from "@/host/db/runtimePersistenceRuntime";
 import { nativeBindingEnv, sqliteAvailable, testThread } from "@/host/db/runtimeItems.testFixtures";
-import { BackendHostCore } from "./BackendHostCore";
+import type { BackendHostCore } from "./BackendHostCore";
 
 const supervisor = vi.hoisted(() => ({
   options: null as null | { onReset(): void; onEvent(event: SupervisorEvent): void },
@@ -66,7 +70,7 @@ describe.skipIf(!sqliteAvailable)("BackendHostCore retired delegated-agent recov
   let published: SupervisorEvent[];
 
   function openHost() {
-    host = new BackendHostCore({
+    host = new OfflineBackendHostCore({
       baseDir: dir,
       dbPath: path,
       supervisor: {
@@ -79,6 +83,7 @@ describe.skipIf(!sqliteAvailable)("BackendHostCore retired delegated-agent recov
       onEvent: (event) => published.push(event),
       onReset: () => {},
     });
+    attachRuntimeFixture(getSqlite());
     return host;
   }
   beforeEach(() => {

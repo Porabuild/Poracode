@@ -1,11 +1,8 @@
 import { spawn } from "node:child_process";
-import type { Dirent } from "node:fs";
 import { existsSync } from "node:fs";
-import { readdir, readFile, stat } from "node:fs/promises";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import {
-  aggregateClaudeCost,
   priceTokens,
   type CostEstimate,
   type UsageCost,
@@ -21,26 +18,18 @@ import { claudeConfigDirs } from "./claudeCredentials";
  * The native `poracode-usage-scanner` streams each JSONL file line by line and
  * keeps a per-file offset cache, so a later refresh skips unchanged files after
  * one stat and reads only appended bytes. The provider's field mapping is sent
- * in the request; the binary itself is provider-neutral. When the helper is not
- * staged, the TypeScript aggregator remains as a bounded fallback.
+ * in the request; the binary itself is provider-neutral.
  *
  * Native host only — WSL-side logs are out of scope (matches the WSL "simple
  * fallback" decision).
  */
 
-export const USAGE_SCANNER_PROTOCOL_VERSION = 1;
+export const USAGE_SCANNER_PROTOCOL_VERSION = 2;
 export const USAGE_SCANNER_BINARY_NAME = "poracode-usage-scanner";
 
 const THIRTY_DAYS_MS = 30 * 24 * 60 * 60 * 1000;
-const MAX_TOTAL_BYTES = 64 * 1024 * 1024;
 const SCANNER_TIMEOUT_MS = 60_000;
 const SCANNER_STDOUT_LIMIT_BYTES = 8 * 1024 * 1024;
-
-interface FileRef {
-  path: string;
-  mtimeMs: number;
-  size: number;
-}
 
 interface ClaudeCostEnv {
   CLAUDE_CONFIG_DIR?: string | undefined;
@@ -50,41 +39,9 @@ function claudeProjectsDirs(env: ClaudeCostEnv = process.env): string[] {
   return claudeConfigDirs(env).map((dir) => join(dir, "projects"));
 }
 
-async function safeReaddir(dir: string): Promise<Dirent[]> {
-  try {
-    return await readdir(dir, { withFileTypes: true });
-  } catch {
-    return [];
-  }
-}
-
-async function collectRecentClaudeLogs(sinceMs: number, env?: ClaudeCostEnv): Promise<FileRef[]> {
-  const files = new Map<string, FileRef>();
-  const visit = async (dir: string): Promise<void> => {
-    for (const entry of await safeReaddir(dir)) {
-      if (entry.isDirectory()) {
-        await visit(join(dir, entry.name));
-      } else if (entry.isFile() && entry.name.endsWith(".jsonl")) {
-        const path = join(dir, entry.name);
-        try {
-          const st = await stat(path);
-          if (st.mtimeMs < sinceMs) continue;
-          files.set(path, { path, mtimeMs: st.mtimeMs, size: st.size });
-        } catch {
-          // unreadable file — skip
-        }
-      }
-    }
-  };
-  for (const dir of claudeProjectsDirs(env)) {
-    await visit(dir);
-  }
-  return [...files.values()];
-}
-
 export interface ClaudeCostScan {
   estimate: CostEstimate | undefined;
-  /** True if the TypeScript fallback hit its byte cap and skipped recent logs. */
+  /** Native scans stream the full input without truncation. */
   truncated: boolean;
   /** Diagnostics from the native scanner, when it ran. */
   scanner?: UsageScannerDiagnostics;
@@ -105,6 +62,8 @@ interface UsageScannerModelTokens {
 }
 
 interface UsageScannerResponse {
+  signature?: string;
+  unchanged?: boolean;
   perModel?: Record<string, UsageScannerModelTokens>;
   filesScanned?: number;
   filesCached?: number;
@@ -130,6 +89,7 @@ interface UsageScannerRequest {
   roots: string[];
   sinceMs: number;
   nowMs: number;
+  previousSignature?: string;
   cachePath?: string;
   fieldSpec: UsageScannerFieldSpec;
 }
@@ -168,15 +128,12 @@ export function usageScannerTargetId(
 
 /**
  * Resolve the staged native scanner for this host. Returns undefined when no
- * binary is staged, which keeps the TypeScript fallback in charge.
+ * binary is staged.
  */
 export function usageScannerBinaryPath(helpersDir?: string): string | undefined {
   const override = process.env.PORACODE_USAGE_SCANNER_BIN?.trim();
   if (override) {
     return existsSync(override) ? override : undefined;
-  }
-  if (process.env.PORACODE_DISABLE_USAGE_SCANNER === "1") {
-    return undefined;
   }
   const id = usageScannerTargetId();
   if (!id) return undefined;
@@ -197,7 +154,11 @@ export function usageScannerBinaryPath(helpersDir?: string): string | undefined 
     const candidate = join(root, "usage-scanner", id, executable);
     if (existsSync(candidate)) return candidate;
   }
-  return undefined;
+  const sourceRoot = resolve(dirname(fileURLToPath(import.meta.url)), "../../..");
+  const debug = join(sourceRoot, "native", "target", "debug", executable);
+  return existsSync(join(sourceRoot, "native", "usage-scanner", "Cargo.toml")) && existsSync(debug)
+    ? debug
+    : undefined;
 }
 
 /** Persistent per-file offset cache path for the native scanner. */
@@ -331,99 +292,44 @@ function runUsageScanner(
   });
 }
 
-async function scanWithUsageScanner(
-  roots: readonly string[],
-  sinceMs: number,
-  nowMs: number,
-): Promise<{ estimate: CostEstimate | undefined; scanner: UsageScannerDiagnostics } | undefined> {
-  const binary = usageScannerBinaryPath();
-  if (!binary) return undefined;
-  const request: UsageScannerRequest = {
-    roots: [...roots],
-    sinceMs,
-    nowMs,
-    cachePath: claudeUsageCachePath(),
-    fieldSpec: CLAUDE_USAGE_FIELD_SPEC,
-  };
-  try {
-    const response = await runUsageScanner(binary, request);
-    return { estimate: estimateFromScanner(response), scanner: scannerDiagnostics(response) };
-  } catch (error) {
-    // stderr (console.warn), never stdout — the supervisor reserves stdout for IPC.
-    console.warn(
-      `[usage] native usage scanner failed; using the TypeScript fallback: ${
-        error instanceof Error ? error.message : String(error)
-      }`,
-    );
-    return undefined;
-  }
-}
-
-let moduleMemo: { signature: string; result: ClaudeCostScan } | undefined;
-
-function signatureOf(files: readonly FileRef[]): string {
-  return files
-    .map((f) => `${f.path}:${f.mtimeMs}:${f.size}`)
-    .sort()
-    .join("|");
-}
+let moduleMemo:
+  | { context: string; signature: string; result: ClaudeCostScan }
+  | undefined;
 
 /** Drop the in-memory memo (tests that need to exercise an unchanged rescan). */
 export function clearClaudeCostScanMemo(): void {
   moduleMemo = undefined;
 }
 
-async function scanWithTypeScriptFallback(
-  files: FileRef[],
-  sinceMs: number,
-  nowMs: number,
-): Promise<ClaudeCostScan> {
-  // Newest first so a byte cap keeps the most relevant data.
-  files.sort((a, b) => b.mtimeMs - a.mtimeMs);
-  const contents: string[] = [];
-  let bytes = 0;
-  let truncated = false;
-  for (const file of files) {
-    if (bytes + file.size > MAX_TOTAL_BYTES) {
-      truncated = true;
-      continue;
-    }
-    try {
-      contents.push(await readFile(file.path, "utf8"));
-      bytes += file.size;
-    } catch {
-      // unreadable file — skip
-    }
-  }
-  if (truncated) {
-    console.warn(
-      `[usage] Claude cost scan capped at ${MAX_TOTAL_BYTES / (1024 * 1024)}MB; some 30d logs skipped.`,
-    );
-  }
-  return { estimate: aggregateClaudeCost(contents, { sinceMs, nowMs }), truncated };
-}
-
-/**
- * Estimate Claude 30-day cost + tokens from local logs. Prefers the native
- * streaming scanner with its persistent offset cache; falls back to the
- * bounded TypeScript aggregator when no binary is staged.
- */
+/** Stream the last 30 days in Rust. The caller can still show provider usage
+ * when an estimate is unavailable. Never read whole session logs in Node. */
 export async function scanClaudeCost(nowMs: number, env?: ClaudeCostEnv): Promise<ClaudeCostScan> {
   const sinceMs = nowMs - THIRTY_DAYS_MS;
-  const roots = claudeProjectsDirs(env);
-  const files = await collectRecentClaudeLogs(sinceMs, env);
   const binary = usageScannerBinaryPath();
-  const signature = `${binary ? "native" : "typescript"}|${signatureOf(files)}`;
-  if (moduleMemo && moduleMemo.signature === signature) return moduleMemo.result;
-
-  const native = await scanWithUsageScanner(roots, sinceMs, nowMs);
-  const result: ClaudeCostScan = native
-    ? {
-        estimate: native.estimate,
-        truncated: false,
-        scanner: native.scanner,
-      }
-    : await scanWithTypeScriptFallback(files, sinceMs, nowMs);
-  moduleMemo = { signature, result };
+  if (!binary) throw new Error("poracode-usage-scanner is required for cost estimates.");
+  const roots = claudeProjectsDirs(env);
+  // Records can cross either edge of the rolling window without any file changing.
+  const context = JSON.stringify([binary, roots, sinceMs, nowMs, CLAUDE_USAGE_FIELD_SPEC]);
+  const response = await runUsageScanner(binary, {
+    roots,
+    sinceMs,
+    nowMs,
+    ...(moduleMemo?.context === context ? { previousSignature: moduleMemo.signature } : {}),
+    cachePath: claudeUsageCachePath(),
+    fieldSpec: CLAUDE_USAGE_FIELD_SPEC,
+  });
+  if (typeof response.signature !== "string" || response.signature.length === 0)
+    throw new Error("usage scanner returned no inventory signature");
+  if (response.unchanged === true) {
+    if (moduleMemo?.context !== context || moduleMemo.signature !== response.signature)
+      throw new Error("usage scanner returned an unexpected unchanged inventory");
+    return moduleMemo.result;
+  }
+  const result = {
+    estimate: estimateFromScanner(response),
+    truncated: false,
+    scanner: scannerDiagnostics(response),
+  };
+  moduleMemo = { context, signature: response.signature, result };
   return result;
 }

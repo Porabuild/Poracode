@@ -14,259 +14,13 @@
 //! into one of the six intents; the supervisor applies the returned
 //! transition without branching on `agentKind`.
 
-use std::fmt;
-
-use serde::{Deserialize, Deserializer, Serialize};
-use serde_json::{Map, Value};
-
-/// Latest agent-event envelope protocol version this build produces.
-pub const PROTOCOL_VERSION: i64 = 1;
-
-/// Oldest agent-event envelope protocol version this build accepts.
-pub const MIN_PROTOCOL_VERSION: i64 = 1;
-
-/// Largest accepted hook body, matching the ingress `MAX_BODY_BYTES`.
-pub const MAX_BODY_BYTES: usize = 64 * 1024;
-
-/// HTTP status for an envelope older than the supported window.
-pub const HTTP_UPGRADE_REQUIRED: u16 = 426;
-
-/// The closed vocabulary of state-changing intents.
-///
-/// Plugins translate native agent events into one of these; the supervisor
-/// maps each to a [`AgentEventStateChange`]. Adding an intent requires a
-/// protocol version bump so older supervisors reject it.
-#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
-pub enum AgentEventIntent {
-    /// Proof-of-life bookkeeping; it does not transition state.
-    #[serde(rename = "session.started")]
-    Started,
-    /// A turn began.
-    #[serde(rename = "session.turn_started")]
-    TurnStarted,
-    /// The turn is paused waiting for an approval decision.
-    #[serde(rename = "session.needs_approval")]
-    NeedsApproval,
-    /// The turn is paused waiting for a user reply.
-    #[serde(rename = "session.needs_reply")]
-    NeedsReply,
-    /// The turn completed and the thread settled.
-    #[serde(rename = "session.turn_finished")]
-    TurnFinished,
-    /// The turn failed.
-    #[serde(rename = "session.turn_errored")]
-    TurnErrored,
-}
-
-impl AgentEventIntent {
-    /// Every intent in the closed vocabulary.
-    pub const ALL: [Self; 6] = [
-        Self::Started,
-        Self::TurnStarted,
-        Self::NeedsApproval,
-        Self::NeedsReply,
-        Self::TurnFinished,
-        Self::TurnErrored,
-    ];
-
-    /// Wire spelling.
-    pub const fn as_str(self) -> &'static str {
-        match self {
-            Self::Started => "session.started",
-            Self::TurnStarted => "session.turn_started",
-            Self::NeedsApproval => "session.needs_approval",
-            Self::NeedsReply => "session.needs_reply",
-            Self::TurnFinished => "session.turn_finished",
-            Self::TurnErrored => "session.turn_errored",
-        }
-    }
-}
-
-/// Normalized thread status, mirroring the renderer `ThreadStatus` union.
-#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
-#[serde(rename_all = "snake_case")]
-pub enum ThreadStatus {
-    /// No session is running.
-    Inactive,
-    /// A session is starting.
-    Launching,
-    /// The agent is working.
-    Working,
-    /// The agent finished a turn and is waiting for input.
-    Idle,
-    /// The thread finished successfully.
-    Finished,
-    /// The agent is waiting for an approval decision.
-    NeedsApproval,
-    /// The agent is waiting for a reply.
-    NeedsReply,
-    /// The agent failed.
-    Error,
-}
-
-impl ThreadStatus {
-    /// Wire spelling.
-    pub const fn as_str(self) -> &'static str {
-        match self {
-            Self::Inactive => "inactive",
-            Self::Launching => "launching",
-            Self::Working => "working",
-            Self::Idle => "idle",
-            Self::Finished => "finished",
-            Self::NeedsApproval => "needs_approval",
-            Self::NeedsReply => "needs_reply",
-            Self::Error => "error",
-        }
-    }
-}
-
-/// Normalized attention state, mirroring the renderer `ThreadAttention`
-/// union.
-#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
-#[serde(rename_all = "snake_case")]
-pub enum ThreadAttention {
-    /// Nothing needs the user's attention.
-    None,
-    /// The agent is working.
-    Working,
-    /// An approval decision is required.
-    NeedsApproval,
-    /// A reply is required.
-    NeedsReply,
-    /// The agent failed.
-    Error,
-}
-
-impl ThreadAttention {
-    /// Wire spelling.
-    pub const fn as_str(self) -> &'static str {
-        match self {
-            Self::None => "none",
-            Self::Working => "working",
-            Self::NeedsApproval => "needs_approval",
-            Self::NeedsReply => "needs_reply",
-            Self::Error => "error",
-        }
-    }
-}
-
-/// The state transition one intent applies.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub struct AgentEventStateChange {
-    /// New thread status.
-    pub status: ThreadStatus,
-    /// New thread attention.
-    pub attention: ThreadAttention,
-}
-
-/// Map an intent onto the shared state table.
-///
-/// `session.started` is bookkeeping only and returns `None`.
-pub const fn intent_to_state(intent: AgentEventIntent) -> Option<AgentEventStateChange> {
-    match intent {
-        AgentEventIntent::Started => None,
-        AgentEventIntent::TurnStarted => Some(AgentEventStateChange {
-            status: ThreadStatus::Working,
-            attention: ThreadAttention::Working,
-        }),
-        AgentEventIntent::NeedsApproval => Some(AgentEventStateChange {
-            status: ThreadStatus::NeedsApproval,
-            attention: ThreadAttention::NeedsApproval,
-        }),
-        AgentEventIntent::NeedsReply => Some(AgentEventStateChange {
-            status: ThreadStatus::NeedsReply,
-            attention: ThreadAttention::NeedsReply,
-        }),
-        AgentEventIntent::TurnFinished => Some(AgentEventStateChange {
-            status: ThreadStatus::Idle,
-            attention: ThreadAttention::None,
-        }),
-        AgentEventIntent::TurnErrored => Some(AgentEventStateChange {
-            status: ThreadStatus::Error,
-            attention: ThreadAttention::Error,
-        }),
-    }
-}
-
-/// The universal envelope POSTed by every CLI hook plugin.
-#[derive(Clone, Debug, PartialEq, Deserialize, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct AgentEventEnvelope {
-    /// Envelope protocol version.
-    #[serde(deserialize_with = "deserialize_i64_integral")]
-    pub protocol_version: i64,
-    /// Provider kind, validated as non-empty but never branched on.
-    pub agent_kind: String,
-    /// Installed plugin version.
-    pub plugin_version: String,
-    /// Agent-native session id, used when `thread_id` is absent.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub session_id: Option<String>,
-    /// Owning thread id, the primary routing key.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub thread_id: Option<String>,
-    /// Event timestamp in milliseconds since the Unix epoch.
-    #[serde(deserialize_with = "deserialize_u64_integral")]
-    pub ts: u64,
-    /// State-changing intent.
-    pub intent: AgentEventIntent,
-    /// Free-form provider diagnostics; never interpreted for state.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub extra: Option<Map<String, Value>>,
-}
-
-impl AgentEventEnvelope {
-    /// The routing identity: `threadId` first, `sessionId` fallback.
-    ///
-    /// Returns `None` only for an envelope built outside [`HookCoordinator`]
-    /// without either identity; accepted envelopes always return `Some`.
-    pub fn routing_key(&self) -> Option<RoutingKey<'_>> {
-        if let Some(thread_id) = self.thread_id.as_deref() {
-            return Some(RoutingKey::Thread(thread_id));
-        }
-        self.session_id.as_deref().map(RoutingKey::Session)
-    }
-}
-
-/// Which identity a hook event routes by.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum RoutingKey<'a> {
-    /// The primary, PTY-provided thread id.
-    Thread(&'a str),
-    /// The fallback, agent-native session id.
-    Session(&'a str),
-}
-
-/// How an accepted envelope should be acknowledged.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum AgentEventDisposition {
-    /// Version inside the supported window: reply `202 Accepted`.
-    Accepted,
-    /// Version newer than this build: reply `200 OK` with `downgraded`.
-    AcceptedDowngraded {
-        /// Version this build understands.
-        supported_protocol: i64,
-    },
-}
-
-impl AgentEventDisposition {
-    /// HTTP status for the ingress response.
-    pub const fn http_status(self) -> u16 {
-        match self {
-            Self::Accepted => 202,
-            Self::AcceptedDowngraded { .. } => 200,
-        }
-    }
-}
-
-/// A validated envelope plus its acknowledgement disposition.
-#[derive(Clone, Debug, PartialEq)]
-pub struct ValidatedAgentEvent {
-    /// The validated envelope.
-    pub envelope: AgentEventEnvelope,
-    /// How the ingress should acknowledge it.
-    pub disposition: AgentEventDisposition,
-}
+pub use poracode_hook_contract::{
+    AgentEventDisposition, AgentEventEnvelope, AgentEventIntent, AgentEventStateChange,
+    HTTP_UPGRADE_REQUIRED, HookEventRejection, MAX_BODY_BYTES, MAX_REPORTED_ISSUES,
+    MAX_SAFE_INTEGER, MIN_PROTOCOL_VERSION, PROTOCOL_VERSION, RoutingKey, ThreadAttention,
+    ThreadStatus, ValidatedAgentEvent, intent_to_state, validate_agent_event,
+    validate_agent_event_for_protocol,
+};
 
 /// A validated envelope plus the transition it applies.
 #[derive(Clone, Debug, PartialEq)]
@@ -288,182 +42,6 @@ impl AgentEventAcceptance {
     /// The routing identity of the accepted envelope.
     pub fn routing_key(&self) -> Option<RoutingKey<'_>> {
         self.envelope.routing_key()
-    }
-}
-
-/// Why a hook event was refused.
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub enum HookEventRejection {
-    /// The body exceeds [`MAX_BODY_BYTES`]; reply 413.
-    PayloadTooLarge {
-        /// Configured body limit.
-        limit: usize,
-    },
-    /// The body is not JSON; reply 400.
-    InvalidJson {
-        /// JSON parser message.
-        message: String,
-    },
-    /// The envelope is older than the supported protocol window; reply 426.
-    UpgradeRequired {
-        /// Latest protocol this build produces.
-        supported_protocol: i64,
-        /// Oldest protocol this build accepts.
-        min_protocol: i64,
-    },
-    /// The envelope does not match the contract; reply 400.
-    InvalidEnvelope {
-        /// Up to [`MAX_REPORTED_ISSUES`] concrete violations.
-        issues: Vec<String>,
-    },
-}
-
-/// Maximum number of envelope issues reported, matching the ingress.
-pub const MAX_REPORTED_ISSUES: usize = 5;
-
-impl HookEventRejection {
-    /// HTTP status for the ingress response.
-    pub const fn http_status(&self) -> u16 {
-        match self {
-            Self::PayloadTooLarge { .. } => 413,
-            Self::InvalidJson { .. } | Self::InvalidEnvelope { .. } => 400,
-            Self::UpgradeRequired { .. } => HTTP_UPGRADE_REQUIRED,
-        }
-    }
-
-    /// Stable ingress error code.
-    pub const fn error_code(&self) -> &'static str {
-        match self {
-            Self::PayloadTooLarge { .. } => "payload_too_large",
-            Self::InvalidJson { .. } => "invalid_json",
-            Self::UpgradeRequired { .. } => "upgrade_required",
-            Self::InvalidEnvelope { .. } => "invalid_envelope",
-        }
-    }
-
-    /// The concrete envelope violations, when the envelope shape was wrong.
-    pub fn issues(&self) -> &[String] {
-        match self {
-            Self::InvalidEnvelope { issues } => issues,
-            _ => &[],
-        }
-    }
-}
-
-impl fmt::Display for HookEventRejection {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Self::PayloadTooLarge { limit } => {
-                write!(f, "agent-event body exceeds {limit} bytes")
-            }
-            Self::InvalidJson { message } => {
-                write!(f, "invalid agent-event JSON: {message}")
-            }
-            Self::UpgradeRequired {
-                supported_protocol,
-                min_protocol,
-            } => write!(
-                f,
-                "agent-event protocol is older than {min_protocol}; supported protocol is {supported_protocol}"
-            ),
-            Self::InvalidEnvelope { issues } => {
-                write!(f, "invalid agent-event envelope: {}", issues.join("; "))
-            }
-        }
-    }
-}
-
-impl std::error::Error for HookEventRejection {}
-
-/// Validate one hook body exactly as the TypeScript ingress does.
-pub fn validate_agent_event(body: &[u8]) -> Result<ValidatedAgentEvent, HookEventRejection> {
-    if body.len() > MAX_BODY_BYTES {
-        return Err(HookEventRejection::PayloadTooLarge {
-            limit: MAX_BODY_BYTES,
-        });
-    }
-    let value: Value =
-        serde_json::from_slice(body).map_err(|error| HookEventRejection::InvalidJson {
-            message: error.to_string(),
-        })?;
-    let object = value
-        .as_object()
-        .ok_or_else(|| HookEventRejection::InvalidEnvelope {
-            issues: vec!["agent-event must be a JSON object".to_owned()],
-        })?;
-
-    // Zod `optional()` accepts an absent key but not an explicit null.
-    for field in ["threadId", "sessionId", "extra"] {
-        if matches!(object.get(field), Some(Value::Null)) {
-            return Err(HookEventRejection::InvalidEnvelope {
-                issues: vec![format!("{field} must not be null")],
-            });
-        }
-    }
-
-    // Cheap version pre-check, before the full schema runs, so an old plugin
-    // gets the friendly 426 rather than a generic 400.
-    if let Some(raw_version) = object.get("protocolVersion").and_then(Value::as_f64)
-        && raw_version < MIN_PROTOCOL_VERSION as f64
-    {
-        return Err(HookEventRejection::UpgradeRequired {
-            supported_protocol: PROTOCOL_VERSION,
-            min_protocol: MIN_PROTOCOL_VERSION,
-        });
-    }
-
-    let envelope: AgentEventEnvelope =
-        serde_json::from_value(value).map_err(|error| HookEventRejection::InvalidEnvelope {
-            issues: vec![error.to_string()],
-        })?;
-    envelope.validate()?;
-    let disposition = if envelope.protocol_version > PROTOCOL_VERSION {
-        AgentEventDisposition::AcceptedDowngraded {
-            supported_protocol: PROTOCOL_VERSION,
-        }
-    } else {
-        AgentEventDisposition::Accepted
-    };
-    Ok(ValidatedAgentEvent {
-        envelope,
-        disposition,
-    })
-}
-
-impl AgentEventEnvelope {
-    fn validate(&self) -> Result<(), HookEventRejection> {
-        let mut issues = Vec::new();
-        if self.agent_kind.is_empty() {
-            issues.push("agentKind must not be empty".to_owned());
-        }
-        if self.plugin_version.is_empty() {
-            issues.push("pluginVersion must not be empty".to_owned());
-        }
-        if let Some(thread_id) = &self.thread_id
-            && thread_id.is_empty()
-        {
-            issues.push("threadId must not be empty".to_owned());
-        }
-        if let Some(session_id) = &self.session_id
-            && session_id.is_empty()
-        {
-            issues.push("sessionId must not be empty".to_owned());
-        }
-        if self.thread_id.is_none() && self.session_id.is_none() {
-            issues.push("agent-event requires threadId or sessionId for routing".to_owned());
-        }
-        if self.protocol_version < MIN_PROTOCOL_VERSION {
-            return Err(HookEventRejection::UpgradeRequired {
-                supported_protocol: PROTOCOL_VERSION,
-                min_protocol: MIN_PROTOCOL_VERSION,
-            });
-        }
-        if issues.is_empty() {
-            Ok(())
-        } else {
-            issues.truncate(MAX_REPORTED_ISSUES);
-            Err(HookEventRejection::InvalidEnvelope { issues })
-        }
     }
 }
 
@@ -490,57 +68,11 @@ impl HookCoordinator {
     }
 }
 
-fn deserialize_i64_integral<'de, D>(deserializer: D) -> Result<i64, D::Error>
-where
-    D: Deserializer<'de>,
-{
-    let number = serde_json::Number::deserialize(deserializer)?;
-    if let Some(value) = number.as_i64() {
-        return Ok(value);
-    }
-    if let Some(value) = number.as_u64() {
-        return i64::try_from(value)
-            .map_err(|_| serde::de::Error::custom("integer is out of range"));
-    }
-    if let Some(value) = number.as_f64()
-        && value.is_finite()
-        && value.fract() == 0.0
-        && (i64::MIN as f64..9_223_372_036_854_775_808.0).contains(&value)
-    {
-        return Ok(value as i64);
-    }
-    Err(serde::de::Error::custom("expected an integer number"))
-}
-
-fn deserialize_u64_integral<'de, D>(deserializer: D) -> Result<u64, D::Error>
-where
-    D: Deserializer<'de>,
-{
-    let number = serde_json::Number::deserialize(deserializer)?;
-    if let Some(value) = number.as_u64() {
-        return Ok(value);
-    }
-    if let Some(value) = number.as_i64() {
-        return u64::try_from(value)
-            .map_err(|_| serde::de::Error::custom("timestamp must be non-negative"));
-    }
-    if let Some(value) = number.as_f64()
-        && value.is_finite()
-        && value.fract() == 0.0
-        && (0.0..18_446_744_073_709_551_616.0).contains(&value)
-    {
-        return Ok(value as u64);
-    }
-    Err(serde::de::Error::custom(
-        "expected a non-negative integer number",
-    ))
-}
-
 #[cfg(test)]
 #[allow(clippy::expect_used, clippy::panic)]
 mod tests {
     use super::*;
-    use serde_json::json;
+    use serde_json::{Value, json};
 
     fn valid_event() -> Value {
         json!({
@@ -744,10 +276,7 @@ mod tests {
         assert_eq!(rejection.http_status(), 400);
         assert_eq!(rejection.error_code(), "invalid_envelope");
         assert!(
-            rejection
-                .issues()
-                .iter()
-                .any(|issue| issue.contains("unknown variant")),
+            rejection.issues().iter().any(|issue| !issue.is_empty()),
             "{rejection}"
         );
     }
@@ -764,6 +293,40 @@ mod tests {
         let mut event = valid_event();
         event["ts"] = json!(1.0);
         assert!(accept(&event).is_ok());
+
+        let mut event = valid_event();
+        event["ts"] = json!(MAX_SAFE_INTEGER);
+        assert!(accept(&event).is_ok());
+
+        let mut event = valid_event();
+        event["ts"] = json!(MAX_SAFE_INTEGER as u64 + 1);
+        assert_eq!(reject(&event).http_status(), 400);
+    }
+
+    #[test]
+    fn accepts_integral_exponents_and_rejects_unsafe_protocol_versions() {
+        let raw = valid_event()
+            .to_string()
+            .replace("\"protocolVersion\":1,", "\"protocolVersion\":1e3,")
+            .replace("\"ts\":1700000000000,", "\"ts\":1.7e12,");
+        let accepted = HookCoordinator::new()
+            .accept(raw.as_bytes())
+            .expect("integral exponent values are valid safe integers");
+        assert_eq!(accepted.envelope.protocol_version, 1000);
+        assert_eq!(accepted.envelope.ts, 1_700_000_000_000);
+        assert_eq!(accepted.http_status(), 200);
+
+        let raw = valid_event().to_string().replace(
+            "\"protocolVersion\":1,",
+            "\"protocolVersion\":9007199254740992,",
+        );
+        assert_eq!(
+            HookCoordinator::new()
+                .accept(raw.as_bytes())
+                .expect_err("unsafe protocol versions are not JS integers")
+                .http_status(),
+            400
+        );
     }
 
     #[test]
@@ -811,6 +374,9 @@ mod tests {
         let accepted = accept(&event).expect("valid event");
         let extra = accepted.envelope.extra.expect("extra");
         assert_eq!(extra["diagnostic"]["nested"][1], 2);
+
+        event["extra"] = json!(["array is not a record"]);
+        assert_eq!(reject(&event).http_status(), 400);
     }
 
     #[test]

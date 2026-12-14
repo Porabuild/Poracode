@@ -5,17 +5,12 @@ import type { ResolvedMcpServer } from "@/shared/contracts";
 import type { CreateStructuredSessionInput } from "../base";
 
 const mocks = vi.hoisted(() => ({
-  spawn: vi.fn<(...args: unknown[]) => unknown>(),
-  terminateChildProcessTree: vi.fn<(child: unknown) => void>(),
+  startProviderTransport: vi.fn<(...args: unknown[]) => unknown>(),
   agentsConfigSupported: true,
 }));
 
-vi.mock("node:child_process", async (importOriginal) => ({
-  ...(await importOriginal<typeof import("node:child_process")>()),
-  spawn: mocks.spawn,
-}));
-vi.mock("@/shared/processTree", () => ({
-  terminateChildProcessTree: mocks.terminateChildProcessTree,
+vi.mock("@/shared/native/providerTransportClient", () => ({
+  startProviderTransport: mocks.startProviderTransport,
 }));
 vi.mock("./argv", () => ({
   buildCodexAppServerCommand: () => ({
@@ -37,14 +32,31 @@ import {
 } from "./serverPool";
 
 function fakeChildProcess() {
-  return Object.assign(new EventEmitter(), {
+  const child = Object.assign(new EventEmitter(), {
     stdin: new PassThrough(),
+    requestMessages: new PassThrough({ objectMode: true }),
     stdout: new PassThrough(),
+    messages: new PassThrough({ objectMode: true }),
     stderr: new PassThrough(),
-    exitCode: null,
+    exitCode: null as number | null,
+    signalCode: null,
     killed: false,
+    pid: 123,
+    kill: vi.fn(() => {
+      child.killed = true;
+      return true;
+    }),
+    ref() {
+      return child;
+    },
+    unref() {
+      return child;
+    },
   });
+  fakeProcesses.push(child);
+  return child;
 }
+const fakeProcesses: Array<{ kill: () => boolean }> = [];
 
 function browserServer(threadId: string, baseUrl = "http://127.0.0.1:9000"): ResolvedMcpServer {
   return {
@@ -84,9 +96,12 @@ function input(threadId: string, server: ResolvedMcpServer): CreateStructuredSes
 
 describe("Codex app-server pool", () => {
   beforeEach(() => {
-    mocks.spawn.mockReset();
-    mocks.terminateChildProcessTree.mockReset();
-    mocks.spawn.mockImplementation(() => fakeChildProcess());
+    fakeProcesses.length = 0;
+    mocks.startProviderTransport.mockReset();
+    mocks.startProviderTransport.mockImplementation(() => {
+      const child = fakeChildProcess();
+      return Promise.resolve({ child, ready: Promise.resolve() });
+    });
   });
 
   afterEach(() => {
@@ -127,13 +142,13 @@ describe("Codex app-server pool", () => {
     };
     const second = await acquireCodexAppServer(secondInput);
 
-    expect(mocks.spawn).toHaveBeenCalledOnce();
+    expect(mocks.startProviderTransport).toHaveBeenCalledOnce();
     expect(second.connection).toBe(first.connection);
 
     first.dispose();
-    expect(mocks.terminateChildProcessTree).not.toHaveBeenCalled();
+    expect(fakeProcesses[0]?.kill).not.toHaveBeenCalled();
     second.dispose();
-    expect(mocks.terminateChildProcessTree).toHaveBeenCalledOnce();
+    expect(fakeProcesses[0]?.kill).toHaveBeenCalledOnce();
   });
 
   it("reuses one process when thread context windows differ", async () => {
@@ -146,7 +161,7 @@ describe("Codex app-server pool", () => {
       config: { model: "gpt-5.6-sol", contextSize: "272k" },
     });
 
-    expect(mocks.spawn).toHaveBeenCalledOnce();
+    expect(mocks.startProviderTransport).toHaveBeenCalledOnce();
     expect(second.connection).toBe(first.connection);
 
     first.dispose();
@@ -158,16 +173,16 @@ describe("Codex app-server pool", () => {
     const second = await acquireCodexAppServer(input("local-b", browserServer("local-b")));
     const third = await acquireCodexAppServer(input("local-c", browserServer("local-c")));
 
-    expect(mocks.spawn).toHaveBeenCalledOnce();
+    expect(mocks.startProviderTransport).toHaveBeenCalledOnce();
     expect(second.connection).toBe(first.connection);
     expect(third.connection).toBe(first.connection);
 
     first.dispose();
-    expect(mocks.terminateChildProcessTree).not.toHaveBeenCalled();
+    expect(fakeProcesses[0]?.kill).not.toHaveBeenCalled();
     second.dispose();
-    expect(mocks.terminateChildProcessTree).not.toHaveBeenCalled();
+    expect(fakeProcesses[0]?.kill).not.toHaveBeenCalled();
     third.dispose();
-    expect(mocks.terminateChildProcessTree).toHaveBeenCalledOnce();
+    expect(fakeProcesses[0]?.kill).toHaveBeenCalledOnce();
   });
 
   it("keeps the shared process alive when its final established lease overlaps an acquisition", async () => {
@@ -178,11 +193,11 @@ describe("Codex app-server pool", () => {
     established.dispose();
     const replacement = await acquiring;
 
-    expect(mocks.spawn).toHaveBeenCalledOnce();
-    expect(mocks.terminateChildProcessTree).not.toHaveBeenCalled();
+    expect(mocks.startProviderTransport).toHaveBeenCalledOnce();
+    expect(fakeProcesses[0]?.kill).not.toHaveBeenCalled();
 
     replacement.dispose();
-    expect(mocks.terminateChildProcessTree).toHaveBeenCalledOnce();
+    expect(fakeProcesses[0]?.kill).toHaveBeenCalledOnce();
   });
 
   it("survives repeated waves of concurrent thread acquisition and removal", async () => {
@@ -199,12 +214,12 @@ describe("Codex app-server pool", () => {
       for (const lease of acquired.slice(0, -1)) lease.dispose();
       established = acquired.at(-1)!;
 
-      expect(mocks.spawn).toHaveBeenCalledOnce();
-      expect(mocks.terminateChildProcessTree).not.toHaveBeenCalled();
+      expect(mocks.startProviderTransport).toHaveBeenCalledOnce();
+      expect(fakeProcesses[0]?.kill).not.toHaveBeenCalled();
     }
 
     established.dispose();
-    expect(mocks.terminateChildProcessTree).toHaveBeenCalledOnce();
+    expect(fakeProcesses[0]?.kill).toHaveBeenCalledOnce();
   });
 
   it("starts a fresh process after the final lease is released", async () => {
@@ -214,7 +229,7 @@ describe("Codex app-server pool", () => {
     first.dispose();
     await acquireCodexAppServer(launch);
 
-    expect(mocks.spawn).toHaveBeenCalledTimes(2);
+    expect(mocks.startProviderTransport).toHaveBeenCalledTimes(2);
   });
 
   it("does not reuse a process across different MCP endpoints", async () => {
@@ -223,7 +238,7 @@ describe("Codex app-server pool", () => {
       input("local-b", browserServer("local-b", "http://127.0.0.1:9100")),
     );
 
-    expect(mocks.spawn).toHaveBeenCalledTimes(2);
+    expect(mocks.startProviderTransport).toHaveBeenCalledTimes(2);
   });
 
   it("keeps incompatible execution runtimes in separate pools", async () => {
@@ -372,21 +387,25 @@ describe("Codex app-server pool", () => {
 
   it("evicts an exited process before the next acquisition", async () => {
     const firstChild = fakeChildProcess();
-    mocks.spawn.mockImplementationOnce(() => firstChild);
+    mocks.startProviderTransport.mockImplementationOnce(() =>
+      Promise.resolve({ child: firstChild, ready: Promise.resolve() }),
+    );
     const launch = input("local-a", browserServer("local-a"));
 
     await acquireCodexAppServer(launch);
     firstChild.emit("exit", 1);
     await acquireCodexAppServer(launch);
 
-    expect(mocks.spawn).toHaveBeenCalledTimes(2);
+    expect(mocks.startProviderTransport).toHaveBeenCalledTimes(2);
   });
 
   it("evicts a failed spawn so the next acquisition can retry", async () => {
-    mocks.spawn.mockImplementationOnce(() => {
+    mocks.startProviderTransport.mockImplementationOnce(() => {
       const child = fakeChildProcess();
-      queueMicrotask(() => child.emit("error", new Error("spawn failed")));
-      return child;
+      return Promise.resolve({
+        child,
+        ready: Promise.reject(new Error("spawn failed")),
+      });
     });
 
     const launch = input("local-a", browserServer("local-a"));
@@ -395,6 +414,6 @@ describe("Codex app-server pool", () => {
     );
     await acquireCodexAppServer(launch);
 
-    expect(mocks.spawn).toHaveBeenCalledTimes(2);
+    expect(mocks.startProviderTransport).toHaveBeenCalledTimes(2);
   });
 });

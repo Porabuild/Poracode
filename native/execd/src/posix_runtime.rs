@@ -27,7 +27,7 @@ use uuid::Uuid;
 const POLL: Duration = Duration::from_millis(5);
 const LEASE: Duration = Duration::from_secs(30);
 const DRAIN: Duration = Duration::from_secs(7);
-const KILL_ESCALATION: Duration = Duration::from_millis(400);
+pub(crate) const KILL_ESCALATION: Duration = Duration::from_millis(400);
 const OUTPUT_CHUNK: usize = 16 * 1024;
 const REPLAY_CHUNK: usize = 48 * 1024;
 const MAX_RETAINED: usize = 4 * 1024 * 1024;

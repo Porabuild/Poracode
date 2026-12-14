@@ -8,7 +8,14 @@ import { execdResource } from "@/shared/runtimeResourceInventory";
 import type { ExecdTarget } from "@/shared/contracts/execdArtifact";
 import { processEnvRecord } from "../processEnv";
 import { resolveWslHelpersDir } from "../wsl/wslDeploy";
-import type { IDisposable, IPty, IPtyForkOptions, IExitEvent } from "./managedPty";
+import {
+  registerManagedPty,
+  type IDisposable,
+  type IPty,
+  type IPtyForkOptions,
+  type IExitEvent,
+  type ManagedPtyCustody,
+} from "./managedPty";
 
 export interface ExecdPtyAssets {
   resourcesDirectory?: string;
@@ -109,7 +116,7 @@ type BridgeFrame =
   | { type: "exit"; exitCode: number; signal?: number };
 
 /** One uncontrolled PTY backed by a `poracode-execd --pty` bridge child. */
-export class ExecdBridgePty implements IPty {
+export class ExecdBridgePty implements IPty, ManagedPtyCustody {
   private readonly child: ChildProcessWithoutNullStreams;
   private readonly dataListeners = new Set<(data: string) => void>();
   private readonly exitListeners = new Set<(event: IExitEvent) => void>();
@@ -121,7 +128,21 @@ export class ExecdBridgePty implements IPty {
   private flowControl: boolean;
   private paused = false;
   private exited = false;
+  private closing = false;
+  private readonly bridgeClosed = Promise.withResolvers<void>();
+  private receivedExit = false;
   private carry = Buffer.alloc(0);
+
+  get closed(): Promise<void> {
+    return this.bridgeClosed.promise;
+  }
+  get exitConfirmed(): boolean {
+    return this.receivedExit;
+  }
+  close(): Promise<void> {
+    this.kill();
+    return this.closed;
+  }
 
   constructor(
     private readonly command: string,
@@ -147,7 +168,13 @@ export class ExecdBridgePty implements IPty {
     this.child.stdin.on("error", () => {});
     this.child.stdout.on("error", () => this.finish(1));
     this.child.once("error", () => this.finish(1));
-    this.child.once("close", () => this.finish(1));
+    this.child.once("close", () => {
+      this.finish(1);
+      this.bridgeClosed.resolve();
+    });
+    // The bridge owns even the interval before the started frame. Never use
+    // a cached child PID to signal or infer exit of a native PTY.
+    registerManagedPty(this, this);
     this.writeBridge({
       command,
       args,
@@ -242,7 +269,15 @@ export class ExecdBridgePty implements IPty {
 
   kill(signal?: string): void {
     if (this.exited) return;
-    this.writeBridge({ type: "kill", signal: signal ?? "SIGTERM" });
+    // No signal means retire the owned PTY. An explicit signal is a
+    // separate operation (e.g. interrupt) and must not arm retirement.
+    if (signal !== undefined) {
+      this.writeBridge({ type: "kill", signal });
+      return;
+    }
+    if (this.closing) return;
+    this.closing = true;
+    this.writeBridge({ type: "kill" });
   }
 
   private writeBridge(frame: Record<string, unknown>): void {
@@ -287,6 +322,7 @@ export class ExecdBridgePty implements IPty {
         return;
       }
       case "exit":
+        this.receivedExit = typeof frame.exitCode === "number";
         this.finish(
           typeof frame.exitCode === "number" ? frame.exitCode : 1,
           typeof frame.signal === "number" ? frame.signal : undefined,

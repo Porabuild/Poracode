@@ -1,4 +1,8 @@
-import { mkdtempSync, rmSync } from "node:fs";
+import { HostOwnerController } from "./ownership/HostOwnerController";
+import { getAsyncDatabaseWrites } from "@/host/db/asyncWrites";
+import { runtimeHistoryNoticeExactToken } from "@/shared/runtimeHistoryNotice";
+import { randomUUID } from "node:crypto";
+import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { once } from "node:events";
@@ -8,15 +12,16 @@ import type { Thread } from "@/shared/contracts";
 import { runtimeEventSchema } from "@/shared/contracts/runtimeEvent";
 import { toWebSocketUrl } from "@/shared/remote";
 import type { SupervisorEvent } from "@/shared/ipc";
-import { dbUpsertProject, dbUpsertThread } from "@/host/db/projectsThreads";
-import { getSqlite } from "@/host/db/connection";
+import { dbUpsertThread } from "@/host/db/threadWrites";
+import { dbRegisterProject } from "@/host/db/projectWrites";
+import { inspectFixtureDatabase, withFixtureWriter } from "@/host/db/nativeWriter.testFixtures";
 import { nativeBindingEnv, sqliteAvailable } from "@/host/db/runtimeItems.testFixtures";
 import {
   createRuntimeGapAcknowledgedHook,
   createRuntimeHistoryGapPort,
   RUNTIME_GAP_ACKNOWLEDGED_RESYNC_REASON,
 } from "@/host/remote/runtimeHistoryGapComposition";
-import { RemoteAccessServer } from "@/host/remote/RemoteAccessServer";
+import { RemoteAccessServer } from "@/host/remote/RemoteAccessServer.testFixtures";
 
 /**
  * Composition-path regression for the B1 acknowledgement, on REAL compositions
@@ -66,13 +71,25 @@ import { BackendHostCore } from "./BackendHostCore";
 import { BackendDesktopServices } from "./BackendDesktopServices";
 
 const THREAD = "thread-composed";
-const GAP_A = "gap2:e11111111-1111-4111-8111-111111111111";
 
 const hosts: BackendHostCore[] = [];
 const servers: RemoteAccessServer[] = [];
 const composedDesktopServices: BackendDesktopServices[] = [];
 const sockets: WebSocket[] = [];
 const tempDirs: string[] = [];
+const owners: HostOwnerController[] = [];
+async function openProfile() {
+  const root = mkdtempSync(join(tmpdir(), "poracode-ack-composition-"));
+  tempDirs.push(root);
+  const owner = HostOwnerController.acquire(join(root, "test"), "headless");
+  owners.push(owner);
+  const { paths, lease } = await owner.initialize({ mode: "session-only" });
+  return {
+    dir: paths.baseDir,
+    ownerGeneration: lease.generation,
+    assertOwnerActive: () => lease.assertActive(),
+  };
+}
 
 afterEach(async () => {
   for (const socket of sockets.splice(0)) socket.terminate();
@@ -81,6 +98,7 @@ afterEach(async () => {
   await Promise.all(composedDesktopServices.splice(0).map((services) => services.dispose()));
   await Promise.all(servers.splice(0).map((server) => server.dispose()));
   await Promise.all(hosts.splice(0).map((host) => host.dispose()));
+  for (const owner of owners.splice(0)) await owner.close();
   for (const dir of tempDirs.splice(0)) rmSync(dir, { recursive: true, force: true });
   vi.unstubAllEnvs();
 });
@@ -111,8 +129,8 @@ function threadFixture(id: string): Thread {
   };
 }
 
-function seedCommittedPrefix(): void {
-  dbUpsertProject(
+async function seedCommittedPrefix(): Promise<void> {
+  await dbRegisterProject(
     {
       id: "project-1",
       name: "Project 1",
@@ -121,24 +139,28 @@ function seedCommittedPrefix(): void {
     },
     0,
   );
-  dbUpsertThread(threadFixture(THREAD), 0);
-  const insertItem = getSqlite().prepare(
-    `INSERT INTO thread_runtime_items (thread_id, item_id, position, type, state, payload)
+  await dbUpsertThread(threadFixture(THREAD), 0);
+  withFixtureWriter((db) => {
+    const insertItem = db.prepare(
+      `INSERT INTO thread_runtime_items (thread_id, item_id, position, type, state, payload)
      VALUES (?, ?, ?, 'assistant', 'completed', ?)`,
-  );
-  for (let index = 0; index < 5; index += 1) {
-    insertItem.run(THREAD, `item-${index}`, index, `{"text":"committed-${index}"}`);
-  }
+    );
+    for (let index = 0; index < 5; index += 1) {
+      insertItem.run(THREAD, `item-${index}`, index, `{"text":"committed-${index}"}`);
+    }
+  });
 }
 
 function committedBytes(): string {
   return JSON.stringify(
-    getSqlite()
-      .prepare(
-        `SELECT item_id, position, type, state, payload FROM thread_runtime_items
+    inspectFixtureDatabase((db) =>
+      db
+        .prepare(
+          `SELECT item_id, position, type, state, payload FROM thread_runtime_items
          WHERE thread_id = ? ORDER BY position`,
-      )
-      .all(THREAD),
+        )
+        .all(THREAD),
+    ),
   );
 }
 
@@ -199,7 +221,11 @@ async function connect(
  * makes for the renderer) starts the real loopback `RemoteAccessServer` and
  * mints the attach credential.
  */
-async function composeDesktopBackend(dir: string): Promise<{
+async function composeDesktopBackend({
+  dir,
+  ownerGeneration,
+  assertOwnerActive,
+}: Awaited<ReturnType<typeof openProfile>>): Promise<{
   host: BackendHostCore;
   endpoint: CompositionEndpoint;
   observe(event: SupervisorEvent): void;
@@ -212,7 +238,8 @@ async function composeDesktopBackend(dir: string): Promise<{
     wslHelpersDir: "/dev/null/wsl",
     secretStorageKey: "secret",
   };
-  const host = new BackendHostCore({
+  const host = await BackendHostCore.open({
+    ownerGeneration: randomUUID(),
     baseDir: dir,
     dbPath: join(dir, "state.sqlite"),
     supervisor,
@@ -226,6 +253,7 @@ async function composeDesktopBackend(dir: string): Promise<{
   });
   hosts.push(host);
   services = new BackendDesktopServices({
+    hostId: "runtime-history-test",
     initialize: {
       baseDir: dir,
       dbPath: join(dir, "state.sqlite"),
@@ -263,7 +291,7 @@ async function composeDesktopBackend(dir: string): Promise<{
  */
 async function assertAcknowledgementRecovery(input: {
   endpoint: CompositionEndpoint;
-  acknowledge(): Promise<{ outcome: string }>;
+  acknowledge(token: string): Promise<{ outcome: string }>;
   publishLate(): void;
 }): Promise<void> {
   const before = committedBytes();
@@ -271,15 +299,25 @@ async function assertAcknowledgementRecovery(input: {
   const { frames: legacyFrames } = await connect(input.endpoint, token, false);
   const { frames: capableFrames } = await connect(input.endpoint, token, true);
 
-  getSqlite()
-    .prepare(
-      `INSERT INTO thread_runtime_gaps
-       (thread_id, reason, refused_events, refused_bytes, epoch, created_at, episode_id)
-     VALUES (?, 'age', 2, 20, 1, 111, '11111111-1111-4111-8111-111111111111')`,
-    )
-    .run(THREAD);
-
-  expect((await input.acknowledge()).outcome).toBe("applied");
+  // Commit through the running owner so both SQLite and the live activity
+  // projection observe the episode before the acknowledgement.
+  const writer = getAsyncDatabaseWrites();
+  if (!writer?.required) throw new Error("Expected managed writer");
+  const currentEpoch = inspectFixtureDatabase((db) =>
+    db.prepare("SELECT epoch FROM runtime_persistence_epoch WHERE id=1 AND armed=1").pluck().get(),
+  );
+  await writer.executeOp("record_runtime_gap", {
+    threadId: THREAD,
+    reason: "age",
+    refusedEvents: 2,
+    refusedBytes: 20,
+    currentEpoch,
+  });
+  const episode = writer.activity?.gap(THREAD)?.episode_id;
+  if (!episode) throw new Error("Missing committed runtime gap");
+  expect((await input.acknowledge(runtimeHistoryNoticeExactToken(episode))).outcome).toBe(
+    "applied",
+  );
 
   // 1. Committed transcript bytes are byte-identical: the ack's `thread-reset`
   // never reached supervisor-event persistence in either composition.
@@ -364,11 +402,14 @@ async function assertAcknowledgementRecovery(input: {
 describe.skipIf(!sqliteAvailable)("B1 acknowledgement composition path", () => {
   it("headless funnel: the real server publishes the acknowledgement recovery", async () => {
     if (nativeBindingEnv) process.env.PORACODE_BETTER_SQLITE3_NATIVE_BINDING = nativeBindingEnv;
-    const dir = mkdtempSync(join(tmpdir(), "poracode-ack-composition-"));
-    tempDirs.push(dir);
+    const root = mkdtempSync(join(tmpdir(), "poracode-ack-composition-"));
+    tempDirs.push(root);
+    const dir = join(root, "test.host-v1");
+    mkdirSync(dir);
 
     let server: RemoteAccessServer | null = null;
-    const host = new BackendHostCore({
+    const host = await BackendHostCore.open({
+      ownerGeneration: randomUUID(),
       baseDir: dir,
       dbPath: join(dir, "state.sqlite"),
       supervisor: {
@@ -386,7 +427,7 @@ describe.skipIf(!sqliteAvailable)("B1 acknowledgement composition path", () => {
     });
     hosts.push(host);
 
-    seedCommittedPrefix();
+    await seedCommittedPrefix();
 
     server = new RemoteAccessServer({
       truncateThreadRuntime: () => {},
@@ -412,31 +453,33 @@ describe.skipIf(!sqliteAvailable)("B1 acknowledgement composition path", () => {
         wsBaseUrl: info.wsBaseUrl,
         pairingUrl: info.pairingUrl,
       },
-      acknowledge: () => host.acknowledgeThreadRuntimeGap(THREAD, GAP_A),
+      acknowledge: (token) => host.acknowledgeThreadRuntimeGap(THREAD, token),
       publishLate: () => server!.publishSupervisorEvent(lateRuntimeEvent()),
     });
   });
 
   it("desktop funnel: the real BackendDesktopServices composition forwards the recovery", async () => {
     if (nativeBindingEnv) process.env.PORACODE_BETTER_SQLITE3_NATIVE_BINDING = nativeBindingEnv;
-    const dir = mkdtempSync(join(tmpdir(), "poracode-ack-composition-"));
-    tempDirs.push(dir);
+    const root = mkdtempSync(join(tmpdir(), "poracode-ack-composition-"));
+    tempDirs.push(root);
+    const dir = join(root, "test.host-v1");
+    mkdirSync(dir);
 
     // The composed server binds an ephemeral loopback port instead of scanning
     // the production range; the composition wiring under test is unchanged.
     vi.stubEnv("PORACODE_REMOTE_ACCESS_PORT", "0");
 
-    const composed = await composeDesktopBackend(dir);
+    const composed = await composeDesktopBackend(await openProfile());
     // The production readiness surface returned a live loopback credential.
     expect(composed.endpoint.pairingUrl).toContain("#token=");
-    seedCommittedPrefix();
+    await seedCommittedPrefix();
 
     mocks.runThreadMutation.mockImplementation((_threadId, operation) =>
       Promise.resolve(operation()),
     );
     await assertAcknowledgementRecovery({
       endpoint: composed.endpoint,
-      acknowledge: () => composed.host.acknowledgeThreadRuntimeGap(THREAD, GAP_A),
+      acknowledge: (token) => composed.host.acknowledgeThreadRuntimeGap(THREAD, token),
       publishLate: () => composed.observe(lateRuntimeEvent()),
     });
   });

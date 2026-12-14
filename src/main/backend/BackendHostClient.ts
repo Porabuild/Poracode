@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { desktopHostControlAckSchema } from "@/shared/desktopHostControl";
 import { AGENT_UPDATE_REQUEST_TIMEOUT_MS } from "@/shared/agents/updatePolicy";
-import { fork, type ChildProcess } from "node:child_process";
+import type { ChildProcess } from "node:child_process";
 import { constants as osConstants, setPriority } from "node:os";
 import type { Readable } from "node:stream";
 import {
@@ -37,10 +37,8 @@ import type {
   SupervisorProcedureName,
 } from "@/shared/ipc";
 import { awaitProcessTermination } from "@/shared/awaitProcessTermination";
-import {
-  createNodeIpcTransport,
-  type FramedIpcChannel,
-} from "@/shared/ipc/transport/framedIpcTransport";
+import {launchFramedChild,childChannel} from "@/shared/ipc/transport/framedChild";
+import type { FramedIpcChannel } from "@/shared/ipc/transport/framedIpcTransport";
 import { SupervisorIpcSender } from "@/shared/ipc/transport/supervisorIpcSender";
 
 const REQUEST_TIMEOUT_MS = 10 * 60 * 1000;
@@ -71,11 +69,7 @@ export interface BackendHostClientOptions {
   initialize: BackendHostInitializePayload;
   resolveExtraEnv(): Record<string, string>;
   assignPid?(pid: number): Promise<void>;
-  /**
-   * Override the main <-> backend channel for one launched child. Defaults to
-   * Node fork IPC (`createNodeIpcTransport`); a framed socket transport can be
-   * supplied when the backend runs behind a non-Node owner.
-   */
+  /** Inject a channel for isolated transport tests. */
   transportFactory?(child: ChildProcess): FramedIpcChannel<unknown, unknown>;
   reportError?(error: unknown, tags?: PoracodeDiagnosticTags): void;
   /** Override for tests so recovery timeouts do not need fake waiter timers. */
@@ -181,10 +175,7 @@ export class BackendHostClient {
     if (this.disposed || this.child || this.retiringChild) return;
     let child: ChildProcess | null;
     try {
-      child = fork(this.options.backendHostPath, [], {
-        stdio: ["ignore", "pipe", "pipe", "ipc"],
-        env: process.env,
-      });
+      child = launchFramedChild(this.options.backendHostPath,process.env);
     } catch (error) {
       this.handleSpawnFailure(
         error instanceof Error ? error : new Error("Failed to spawn backend host."),
@@ -212,7 +203,7 @@ export class BackendHostClient {
         Promise.resolve();
     }
 
-    const transport = (this.options.transportFactory ?? createNodeIpcTransport)(child);
+    const transport = (this.options.transportFactory ?? childChannel)(child);
     const sender = new SupervisorIpcSender<BackendHostRequest>({
       ...(this.options.queueDiagnostics ? { queueDiagnostics: this.options.queueDiagnostics } : {}),
       send: (message, callback) => {

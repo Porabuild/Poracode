@@ -5,7 +5,6 @@ import {
   REMOTE_PROJECT_COMMAND_RESULT_DECLARATION,
   REMOTE_PROJECT_COMMAND_RESULT_HEADER,
 } from "@/shared/remote";
-import { dbGetCheckpointRevertOperation } from "@/host/db";
 import { RemoteHttpError, type AuthenticatedRemoteSession } from "../auth";
 import {
   REMOTE_AUDIT_LOG_VERSION,
@@ -30,6 +29,7 @@ import type { RemoteServerContext } from "./context";
  * routes (null otherwise) — the audit trail uses its id to attribute events.
  */
 export interface HttpRouteCall {
+  readonly directLoopbackPeer: boolean;
   readonly ctx: RemoteServerContext;
   readonly req: IncomingMessage;
   readonly res: ServerResponse;
@@ -149,38 +149,4 @@ export function requireRemoteCommandId(req: IncomingMessage, commandKind: string
 export function remoteProjectCommandResultIsBounded(req: IncomingMessage): boolean {
   const raw = req.headers[REMOTE_PROJECT_COMMAND_RESULT_HEADER];
   return (Array.isArray(raw) ? raw[0] : raw) === REMOTE_PROJECT_COMMAND_RESULT_DECLARATION;
-}
-
-/**
- * Canonical target validation for a checkpoint-revert outer-receipt hit.
- * The outer `remote_command_receipts` row is keyed by
- * `checkpoint-revert:${operationKey}` and routed by thread path; it does not
- * store the checkpoint item. Before replaying it, bind to the inner journal's
- * frozen target: a same-ID request for a different checkpoint (or thread)
- * conflicts exactly like the journal's hard conflict, with zero side effects.
- * A missing inner row (retention-aged or pre-journal legacy receipt) replays
- * the outer frozen result rather than starting a new mutation. The replay
- * marks `replayed:true` so HTTP agrees with local-direct replay semantics.
- */
-export function mapCheckpointRevertCompletedResponse<T>(
-  payload: { threadId: string; checkpointItemId: string; operationKey: string },
-  cached: T,
-): T {
-  const inner = dbGetCheckpointRevertOperation(payload.operationKey);
-  if (inner) {
-    if (
-      inner.threadId !== payload.threadId ||
-      inner.checkpointItemId !== payload.checkpointItemId
-    ) {
-      throw new RemoteHttpError(
-        "command_id_conflict",
-        "Remote command id was already used for another operation.",
-        409,
-      );
-    }
-  }
-  if (cached !== null && typeof cached === "object" && "replayed" in cached) {
-    return { ...(cached as Record<string, unknown>), replayed: true } as T;
-  }
-  return cached;
 }

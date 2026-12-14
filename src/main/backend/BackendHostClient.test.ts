@@ -1,3 +1,4 @@
+vi.mock("@/shared/ipc/transport/framedChild",async()=>import("@/shared/ipc/transport/framedChild.testFixtures"));
 import { EventEmitter } from "node:events";
 import type { ChildProcess } from "node:child_process";
 import { connect, createServer, type AddressInfo, type Server, type Socket } from "node:net";

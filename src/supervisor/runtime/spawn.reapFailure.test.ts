@@ -1,42 +1,45 @@
 import { EventEmitter } from "node:events";
 import { describe, expect, it, vi } from "vitest";
 
-const { spawnMock } = vi.hoisted(() => ({
-  spawnMock: vi.fn<(...args: unknown[]) => unknown>(),
+const mocks = vi.hoisted(() => ({
+  start: vi.fn<(...args: unknown[]) => unknown>(),
+  stop: vi.fn<(...args: unknown[]) => unknown>(),
 }));
-
-vi.mock("node:child_process", async () => {
-  const actual = await vi.importActual<typeof import("node:child_process")>("node:child_process");
-  return { ...actual, spawn: spawnMock };
-});
+vi.mock("@/shared/native/providerTransportClient", () => ({
+  startOneShotTransport: mocks.start,
+}));
+vi.mock("@/shared/native/stopProviderTransport", () => ({
+  stopProviderTransport: mocks.stop,
+}));
 
 import { spawnAndAwaitExit } from "./spawn";
 
-/** A child whose `exit` event never fires and whose SIGKILL is ignored. */
-class UnreapableChild extends EventEmitter {
-  /** Out-of-range pid so the best-effort `process.kill` cannot reach a real process. */
-  readonly pid = 2_147_483_647;
-  readonly kill = vi.fn<() => boolean>(() => true);
-  readonly stderr = Object.assign(new EventEmitter(), { resume: () => undefined });
-  readonly stdin = undefined;
-  readonly stdout = undefined;
+function fakeChild() {
+  return Object.assign(new EventEmitter(), {
+    pid: 2_147_483_647,
+    providerPid: 2_147_483_647,
+    messages: new EventEmitter(),
+  });
 }
 
-describe("spawnAndAwaitExit reap failure", () => {
-  it("rejects with a truthful error when SIGKILL cannot be confirmed", async () => {
-    const child = new UnreapableChild();
-    spawnMock.mockReturnValue(child);
-
-    const pending = spawnAndAwaitExit("wedged-extractor", [], {
-      timeoutMs: 20,
-      label: "wedged extraction",
-      terminateGraceMs: 20,
-      reapTimeoutMs: 40,
-    });
-
-    await expect(pending).rejects.toThrow(
-      /wedged extraction timed out after 20ms and could not be confirmed exited after SIGKILL/,
-    );
-    expect(child.kill).toHaveBeenCalledWith("SIGKILL");
+describe("spawnAndAwaitExit native reap failure", () => {
+  it("rejects truthfully when the native helper cannot confirm process exit", async () => {
+    vi.useFakeTimers();
+    try {
+      mocks.start.mockReturnValue({ child: fakeChild(), ready: Promise.resolve() });
+      mocks.stop.mockRejectedValue(new Error("native helper remained alive"));
+      const pending = spawnAndAwaitExit("wedged-extractor", [], {
+        timeoutMs: 20,
+        label: "wedged extraction",
+      });
+      const outcome = expect(pending).rejects.toThrow(
+        /wedged extraction timed out after 20ms and could not be confirmed exited after SIGKILL/u,
+      );
+      await vi.advanceTimersByTimeAsync(20);
+      await outcome;
+      expect(mocks.stop).toHaveBeenCalledTimes(1);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });

@@ -2,7 +2,11 @@ import { describe, expect, it } from "vitest";
 import {
   isMspRpcError,
   isRetryableMspError,
+  isTestedCompatibleMspSchema,
   MspRpcError,
+  MSP_SCHEMA_COMPATIBILITY_EPOCH,
+  MSP_SCHEMA_FINGERPRINT,
+  MSP_SCHEMA_VERSION,
   parseMspFrame,
   parseMspInitializeResult,
   parseMspModelListResult,
@@ -94,6 +98,58 @@ describe("parseMspInitializeResult", () => {
       grantedCapabilities: [],
       experimentalApi: false,
     });
+  });
+
+  it("retains a valid optional compatibility epoch and marks malformed values unknown", () => {
+    expect(
+      parseMspInitializeResult({ schema: { version: 1, fingerprint: "fp" } }).schema,
+    ).toEqual({ version: 1, fingerprint: "fp" });
+    expect(
+      parseMspInitializeResult({
+        schema: { version: 1, fingerprint: "fp", compatibilityEpoch: 0 },
+      }).schema,
+    ).toEqual({ version: 1, fingerprint: "fp", compatibilityEpoch: 0 });
+    expect(
+      parseMspInitializeResult({
+        schema: { version: 1, fingerprint: "fp", compatibilityEpoch: "0" },
+      }).schema,
+    ).toEqual({ version: 1, fingerprint: "fp", compatibilityEpoch: null });
+  });
+
+  it("accepts only the explicitly reviewed version, fingerprint, and epoch tuple", () => {
+    expect(
+      isTestedCompatibleMspSchema({
+        version: MSP_SCHEMA_VERSION,
+        fingerprint: MSP_SCHEMA_FINGERPRINT,
+      }),
+    ).toBe(true);
+    expect(
+      isTestedCompatibleMspSchema({
+        version: MSP_SCHEMA_VERSION,
+        fingerprint: "sha256:ae5eb5f0dea7d3019da71f157f9e703120d4d43648fdd367bef9d15218e21ed5",
+        compatibilityEpoch: MSP_SCHEMA_COMPATIBILITY_EPOCH,
+      }),
+    ).toBe(true);
+    expect(
+      isTestedCompatibleMspSchema({
+        version: MSP_SCHEMA_VERSION,
+        fingerprint: MSP_SCHEMA_FINGERPRINT,
+        compatibilityEpoch: MSP_SCHEMA_COMPATIBILITY_EPOCH + 1,
+      }),
+    ).toBe(false);
+    expect(
+      isTestedCompatibleMspSchema({
+        version: MSP_SCHEMA_VERSION,
+        fingerprint: MSP_SCHEMA_FINGERPRINT,
+        compatibilityEpoch: null,
+      }),
+    ).toBe(false);
+    expect(
+      isTestedCompatibleMspSchema({
+        version: MSP_SCHEMA_VERSION + 1,
+        fingerprint: MSP_SCHEMA_FINGERPRINT,
+      }),
+    ).toBe(false);
   });
 });
 

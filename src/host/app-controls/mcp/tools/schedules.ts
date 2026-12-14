@@ -21,13 +21,13 @@ const createSchedule = defineAppControlTool({
   description:
     "Create a schedule with model config and recurrence. Pass projectId or null for Home; omitted project, agent, and config inherit caller defaults.",
   input: createArgsSchema,
-  run: ({ projectId, config, agentKind, ...fields }, ctx) => {
-    const source = ctx.identity.threadId ? ctx.getThread(ctx.identity.threadId) : null;
+  run: async ({ projectId, config, agentKind, ...fields }, ctx) => {
+    const source = ctx.identity.threadId ? await ctx.readThread(ctx.identity.threadId) : null;
     const resolvedAgent = agentKind ?? source?.agentKind;
     const resolvedModel = source?.config.model;
     if (!resolvedAgent || (!config && !resolvedModel))
       throw new Error("Provide agentKind and config when the calling thread has no defaults.");
-    return ctx.scheduleService.create({
+    const task = ctx.scheduleService.create({
       ...fields,
       agentKind: resolvedAgent,
       projectId:
@@ -45,6 +45,8 @@ const createSchedule = defineAppControlTool({
         ...(source?.config.fast !== undefined ? { fast: source.config.fast } : {}),
       },
     });
+    await ctx.scheduleService.pending?.(task.id);
+    return task;
   },
 });
 
@@ -53,9 +55,9 @@ const updateSchedule = defineAppControlTool({
   description:
     "Update selected schedule fields. Pass projectId: null for Home or config for model selection; omitted fields keep saved values.",
   input: updateArgsSchema,
-  run: ({ id, projectId, config, ...patch }, ctx) => {
+  run: async ({ id, projectId, config, ...patch }, ctx) => {
     const current = requireSchedule(ctx, id);
-    return ctx.scheduleService.update(id, {
+    const task = ctx.scheduleService.update(id, {
       name: patch.name ?? current.name,
       prompt: patch.prompt ?? current.prompt,
       recurrence: patch.recurrence ?? current.recurrence,
@@ -68,6 +70,8 @@ const updateSchedule = defineAppControlTool({
         : {}),
       config: config ?? current.config,
     });
+    await ctx.scheduleService.pending?.(task.id);
+    return task;
   },
 });
 
@@ -144,7 +148,11 @@ export const scheduleTools: ToolDomain = {
   handlers: {
     list_schedules: (_args, ctx) => ctx.scheduleService.list(),
     ...generatedScheduleTools.handlers,
-    run_schedule: (args, ctx) => ctx.scheduleService.runNow(idArgsSchema.parse(args).id),
+    run_schedule: async (args, ctx) => {
+      const task = ctx.scheduleService.runNow(idArgsSchema.parse(args).id);
+      await ctx.scheduleService.pending?.(task.id);
+      return task;
+    },
     list_schedule_runs: (args, ctx) =>
       ctx.scheduleService.runs(scheduleRunsArgsSchema.parse(args).scheduleId),
     list_schedule_run_inbox: (args, ctx) =>
@@ -157,16 +165,17 @@ export const scheduleTools: ToolDomain = {
       ctx.scheduleService.updateRunState({ id: idArgsSchema.parse(args).id, archived: true }),
     restore_schedule_run: (args, ctx) =>
       ctx.scheduleService.updateRunState({ id: idArgsSchema.parse(args).id, archived: false }),
-    cancel_schedule_run: (args, ctx) => {
+    cancel_schedule_run: async (args, ctx) => {
       const { id } = idArgsSchema.parse(args);
-      const run = ctx.scheduleService.getRun(id);
+      const run = await ctx.scheduleService.getRun(id);
       if (run) assertNotSelf(ctx, run.threadId, "cancel");
       return { id, cancelled: ctx.scheduleService.cancelRun(id) };
     },
-    delete_schedule: (args, ctx) => {
+    delete_schedule: async (args, ctx) => {
       const { id } = idArgsSchema.parse(args);
       requireSchedule(ctx, id);
       ctx.scheduleService.delete(id);
+      await ctx.scheduleService.pending?.(id);
       return { deleted: true, id };
     },
   },

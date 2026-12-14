@@ -14,6 +14,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import type { PoracodePaths } from "@/shared/poracodePaths";
 import { resolvePoracodePaths } from "@/shared/poracodePaths";
 import { saveUploadedAttachmentFile } from "@/host/attachments/attachmentStorage";
+import { useNativeManagedHostFixture } from "@/host/managedHost.testFixtures";
 import {
   readLocalImageFile,
   readClientDraftFile,
@@ -70,6 +71,15 @@ vi.mock("node:fs/promises", async (importOriginal) => {
       }
       return actual.writeFile(path, data, options);
     }) as typeof actual.writeFile,
+  };
+});
+
+vi.mock("@/host/managedHost", async () => {
+  const fixture = await import("@/host/managedHost.testFixtures");
+  return {
+    bindManagedHost: (root: string) =>
+      <T>(op: string, params: Record<string, unknown>) =>
+        fixture.executeNativeManagedHostTestOperation<T>(root, op, params),
   };
 });
 
@@ -207,40 +217,6 @@ describe("saveClipboardImageFile", () => {
     ).rejects.toThrow(/ENOENT/);
   });
 
-  it("preserves a safe display name and avoids overwriting duplicates", async () => {
-    tempDir = mkdtempSync(join(tmpdir(), "poracode-attachments-"));
-    const paths = resolvePoracodePaths(tempDir);
-
-    const first = await saveUploadedAttachmentFile(paths, {
-      threadId: "thread-1",
-      fileName: "notes.md",
-      data: new Uint8Array([1]),
-    });
-    const second = await saveUploadedAttachmentFile(paths, {
-      threadId: "thread-1",
-      fileName: "notes.md",
-      data: new Uint8Array([2]),
-    });
-
-    expect(basename(first)).toBe("notes.md");
-    expect(basename(second)).toBe("notes (2).md");
-    expect(readFileSync(first)).toEqual(Buffer.from([1]));
-    expect(readFileSync(second)).toEqual(Buffer.from([2]));
-  });
-
-  it("keeps untrusted thread ids inside the attachment root", async () => {
-    tempDir = mkdtempSync(join(tmpdir(), "poracode-attachments-"));
-    const paths = resolvePoracodePaths(tempDir);
-
-    const filePath = await saveUploadedAttachmentFile(paths, {
-      threadId: "..",
-      fileName: "notes.md",
-      data: new Uint8Array([1]),
-    });
-
-    expect(dirname(filePath)).toBe(join(paths.attachmentsDir, "--"));
-  });
-
   it("reads bytes from a local image protocol URL", async () => {
     tempDir = mkdtempSync(join(tmpdir(), "poracode-local-image-"));
     const filePath = join(tempDir, "image.png");
@@ -293,6 +269,41 @@ describe("saveClipboardImageFile", () => {
     });
     expect(readFileSync(filePath, "utf8")).toBe("# Handoff\n");
     expect(dirname(filePath)).toBe(join(paths.attachmentsDir, "thread-1"));
+  });
+});
+
+describe("saveUploadedAttachmentFile", () => {
+  const managedHost = useNativeManagedHostFixture();
+
+  it("preserves display names and avoids overwriting duplicates", async () => {
+    const { paths } = managedHost();
+    const first = await saveUploadedAttachmentFile(paths, {
+      threadId: "thread-1",
+      fileName: "notes.md",
+      data: new Uint8Array([1]),
+    });
+    const second = await saveUploadedAttachmentFile(paths, {
+      threadId: "thread-1",
+      fileName: "notes.md",
+      data: new Uint8Array([2]),
+    });
+
+    expect(basename(first)).toBe("notes.md");
+    expect(basename(second)).toBe("notes (2).md");
+    expect(readFileSync(first)).toEqual(Buffer.from([1]));
+    expect(readFileSync(second)).toEqual(Buffer.from([2]));
+  });
+
+  it("keeps untrusted thread ids inside the attachment root and allows empty files", async () => {
+    const { paths } = managedHost();
+    const filePath = await saveUploadedAttachmentFile(paths, {
+      threadId: "..",
+      fileName: "notes.md",
+      data: new Uint8Array(),
+    });
+
+    expect(dirname(filePath)).toBe(join(paths.attachmentsDir, "--"));
+    expect(readFileSync(filePath)).toEqual(Buffer.alloc(0));
   });
 });
 

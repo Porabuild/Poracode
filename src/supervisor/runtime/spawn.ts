@@ -1,89 +1,64 @@
-import { spawn } from "node:child_process";
-import { terminateChildProcessTree } from "@/shared/processTree";
+import {
+  startOneShotTransport,
+  type ProviderTransportProcess,
+} from "@/shared/native/providerTransportClient";
+import { stopProviderTransport } from "@/shared/native/stopProviderTransport";
 
 export interface SpawnAndAwaitExitOptions {
-  /**
-   * Hard deadline for the child. On expiry the process tree is terminated,
-   * SIGKILL is escalated after a bounded grace, and the promise settles on the
-   * child's actual exit — or, if SIGKILL cannot reap it, with an explicit
-   * "could not be confirmed exited" error. It never resolves successfully on a
-   * deadline and never leaves the caller pending forever.
-   */
+  /** Hard deadline for the child; timeout settles only after native termination is confirmed. */
   timeoutMs?: number;
   /** Caller cancellation; behaves like the timeout for process termination. */
   signal?: AbortSignal;
   /** Human-readable label for error messages (defaults to the command). */
   label?: string;
-  /** Optional bounded-output consumer used by runtime availability probes. */
+  /** Optional output consumer used by runtime availability probes. */
   onStdout?: (chunk: Buffer) => void;
-  /**
-   * Grace after the initial terminate (SIGTERM / `taskkill`) before escalating
-   * to SIGKILL. Test seam; production uses the default.
-   */
-  terminateGraceMs?: number;
-  /**
-   * Bound on awaiting the child's exit after SIGKILL. When the child still has
-   * not exited, the promise rejects with an explicit "could not be confirmed
-   * exited" error instead of holding the caller forever. Test seam; production
-   * uses the default.
-   */
-  reapTimeoutMs?: number;
 }
 
-/** Grace before escalating a timed-out/aborted child from SIGTERM to SIGKILL. */
-const TERMINATE_GRACE_MS = 2_000;
-/** Bound on awaiting the actual exit after SIGKILL before reporting failure. */
-const REAP_TIMEOUT_MS = 2_000;
 /** Retain only the diagnostic tail, including chatty login-shell probe failures. */
 const STDERR_MAX_CHARS = 64 * 1024;
 
 /**
- * Spawn a child process and resolve when it exits 0; reject on non-zero
- * exit (with stderr in the message), spawn error, timeout, or abort. Used by
- * both the WSL and native runtime resolvers for `tar` extraction — same
- * `windowsHide` + stderr-collection pattern, parameterized only by argv.
- *
- * Timeout/abort terminate the process tree, escalate to SIGKILL after a
- * bounded grace, and then join the child's actual `exit` event, so no
- * background extraction can race a successor install. A child that survives
- * SIGKILL is never silently released: the promise rejects with an error that
- * says its exit could not be confirmed.
+ * Run a one-shot process through hostd. Native owns process-tree termination;
+ * this adapter preserves stderr diagnostics and waits for confirmed helper exit
+ * after timeout or cancellation before releasing resources to the caller.
  */
 export function spawnAndAwaitExit(
   command: string,
   args: readonly string[],
   options?: SpawnAndAwaitExitOptions,
 ): Promise<void> {
+  const label = options?.label ?? command;
+  const env: Record<string, string> = {};
+  for (const [key, value] of Object.entries(process.env)) {
+    if (typeof value === "string") env[key] = value;
+  }
+
+  let child: ProviderTransportProcess;
+  let ready: Promise<void>;
+  try {
+    ({ child, ready } = startOneShotTransport({ command, args, env }));
+  } catch (error) {
+    return Promise.reject(error);
+  }
+
   return new Promise<void>((resolve, reject) => {
-    const label = options?.label ?? command;
-    const terminateGraceMs = options?.terminateGraceMs ?? TERMINATE_GRACE_MS;
-    const reapTimeoutMs = options?.reapTimeoutMs ?? REAP_TIMEOUT_MS;
-    const child = spawn(command, args, {
-      windowsHide: true,
-      detached: process.platform !== "win32",
-      stdio: ["ignore", "pipe", "pipe"],
-    });
     let stderr = "";
     let settled = false;
-    let exited = false;
     let timedOut = false;
     let aborted = false;
     let timer: ReturnType<typeof setTimeout> | undefined;
-    let graceTimer: ReturnType<typeof setTimeout> | undefined;
-    let reapTimer: ReturnType<typeof setTimeout> | undefined;
-    const clearTimers = (): void => {
-      if (timer) clearTimeout(timer);
-      if (graceTimer) clearTimeout(graceTimer);
-      if (reapTimer) clearTimeout(reapTimer);
-      graceTimer = undefined;
-      reapTimer = undefined;
+    let stopping: Promise<void> | undefined;
+
+    const clearDeadline = (): void => {
+      if (timer !== undefined) clearTimeout(timer);
       timer = undefined;
+      options?.signal?.removeEventListener("abort", onAbort);
     };
     const finish = (error?: Error): void => {
       if (settled) return;
       settled = true;
-      clearTimers();
-      options?.signal?.removeEventListener("abort", onAbort);
+      clearDeadline();
       if (error) reject(error);
       else resolve();
     };
@@ -94,75 +69,78 @@ export function spawnAndAwaitExit(
       const reason = options?.signal?.reason;
       return reason instanceof Error ? reason : new Error(`${label} aborted`);
     };
-    const unconfirmedExitError = (): Error => {
+    const unconfirmedExitError = (cause: unknown): Error => {
       const detail = stderr.trim() ? `: ${stderr.trim()}` : "";
       const trigger = timedOut ? `timed out after ${options?.timeoutMs}ms` : "was aborted";
-      return new Error(
+      const pid = child.providerPid ?? child.pid ?? "unknown";
+      const error = new Error(
         `${label} ${trigger} and could not be confirmed exited after SIGKILL; ` +
-          `process ${child.pid ?? "unknown"} may still be running${detail}`,
+          `process ${pid} may still be running${detail}`,
       );
+      if (cause instanceof Error) error.cause = cause;
+      return error;
     };
-    /**
-     * SIGKILL escalation. Ownership is only released on the child's actual
-     * exit; when SIGKILL cannot reap it either, the caller is told so instead
-     * of being left pending forever or handed a false success.
-     */
-    const escalate = (): void => {
-      if (settled || exited) return;
-      try {
-        child.kill("SIGKILL");
-      } catch {
-        // Best effort; the reap timer below bounds the wait either way.
-      }
-      reapTimer = setTimeout(() => {
-        reapTimer = undefined;
-        if (settled || exited) return;
-        finish(unconfirmedExitError());
-      }, reapTimeoutMs);
-      reapTimer.unref?.();
-    };
-    const terminate = (): void => {
-      if (settled || exited) return;
-      terminateChildProcessTree(child, { ownedProcessGroup: process.platform !== "win32" });
-      if (settled || exited || graceTimer) return;
-      graceTimer = setTimeout(() => {
-        graceTimer = undefined;
-        escalate();
-      }, terminateGraceMs);
-      graceTimer.unref?.();
+    const stop = (): void => {
+      stopping ??= stopProviderTransport(child);
+      void stopping.then(
+        () => {
+          if (timedOut || aborted) finish(deadlineError());
+        },
+        (error: unknown) => finish(unconfirmedExitError(error)),
+      );
     };
     const onAbort = (): void => {
       aborted = true;
-      terminate();
+      stop();
     };
-    timer = options?.timeoutMs
-      ? setTimeout(() => {
-          timedOut = true;
-          terminate();
-        }, options.timeoutMs)
-      : undefined;
-    timer?.unref?.();
-    options?.signal?.addEventListener("abort", onAbort, { once: true });
-    if (options?.signal?.aborted) onAbort();
 
-    if (options?.onStdout) child.stdout?.on("data", options.onStdout);
-    child.stderr?.on("data", (chunk: Buffer) => {
-      stderr = (stderr + chunk.toString()).slice(-STDERR_MAX_CHARS);
-    });
-    child.on("error", (error) => finish(error));
-    child.on("exit", (code) => {
-      exited = true;
-      if (timedOut) {
-        finish(deadlineError());
+    child.messages.on("data", (message: unknown) => {
+      if (!message || typeof message !== "object") return;
+      const output = message as { kind?: unknown; stream?: unknown; data?: unknown };
+      if (
+        output.kind !== "terminalOutput" ||
+        (output.stream !== "stdout" && output.stream !== "stderr") ||
+        typeof output.data !== "string"
+      ) {
         return;
       }
-      if (aborted) {
-        finish(deadlineError());
-        return;
+      const chunk = Buffer.from(output.data, "base64");
+      if (output.stream === "stdout") {
+        options?.onStdout?.(chunk);
+      } else {
+        stderr = (stderr + chunk.toString()).slice(-STDERR_MAX_CHARS);
       }
-      if (code === 0) finish();
-      else finish(new Error(`${label} exited ${code}: ${stderr.trim()}`));
     });
+    child.once("error", (error: Error) => {
+      if (timedOut || aborted) stop();
+      else finish(error);
+    });
+    child.once("close", (code: number | null) => {
+      if (timedOut || aborted) {
+        finish(deadlineError());
+      } else if (code === 0) {
+        finish();
+      } else {
+        finish(new Error(`${label} exited ${code}: ${stderr.trim()}`));
+      }
+    });
+    void ready.catch((error: unknown) => {
+      if (timedOut || aborted) {
+        stop();
+      } else {
+        finish(error instanceof Error ? error : new Error(String(error)));
+      }
+    });
+
+    options?.signal?.addEventListener("abort", onAbort, { once: true });
+    if (options?.timeoutMs) {
+      timer = setTimeout(() => {
+        timedOut = true;
+        stop();
+      }, options.timeoutMs);
+      timer.unref?.();
+    }
+    if (options?.signal?.aborted) onAbort();
   });
 }
 

@@ -12,13 +12,18 @@ import {
   worktreeHasUnmergedPullRequest,
 } from "./hostWorktreeLifecycle";
 
+vi.mock("@/host/db/asyncReads", async (original) => ({
+  ...(await original<typeof import("@/host/db/asyncReads")>()),
+  readDatabaseAsync: (await import("./snapshotReads.testFixtures")).readFixtureDatabaseAsync,
+}));
 vi.mock("@/host/db", () => ({
+  dbGetProject: (id: string) => dbGetProjects().find((p) => p.id === id) ?? null,
   dbGetProjects: vi.fn<() => unknown[]>(),
   dbGetThreads: vi.fn<() => unknown[]>(),
   dbGetState: vi.fn<() => null>(() => null),
 }));
 
-import { dbGetProjects, dbGetThreads } from "@/host/db";
+import { dbGetProjects, dbGetThreads } from "@/host/db/projectsThreads.testFixtures";
 
 function createContext(
   callSupervisor: RemoteServerContext["options"]["callSupervisor"],

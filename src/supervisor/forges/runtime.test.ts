@@ -1,15 +1,35 @@
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import type { WslBridgeClient } from "../wsl/bridge/client";
-import { resolveNodeForDistro } from "../wsl/runtime";
 import { ForgeRuntime } from "./runtime";
 
+const wslMocks = vi.hoisted(() => ({
+  resolveDistroArch: vi.fn(async () => "x64" as const),
+  markDistroBinaryExecutable: vi.fn(async () => true),
+  deployFilesToWslHome: vi.fn(async () => ({ linuxBaseDir: "/home/fixture/.poracode" })),
+  resolveWslHelpersDir: vi.fn<() => string | undefined>(),
+}));
+
 vi.mock("../wsl/runtime", () => ({
-  resolveNodeForDistro: vi.fn<() => Promise<{ nodePath: string }>>(async () => ({
-    nodePath: "/home/fixture/.poracode/runtime/node",
-  })),
+  resolveDistroArch: wslMocks.resolveDistroArch,
+  markDistroBinaryExecutable: wslMocks.markDistroBinaryExecutable,
+}));
+vi.mock("../wsl/wslDeploy", () => ({
+  deployFilesToWslHome: wslMocks.deployFilesToWslHome,
+  resolveWslHelpersDir: wslMocks.resolveWslHelpersDir,
 }));
 
 describe("source review runtime", () => {
+  let helperRoot: string | undefined;
+
+  afterEach(() => {
+    if (helperRoot) rmSync(helperRoot, { recursive: true, force: true });
+    helperRoot = undefined;
+    wslMocks.resolveWslHelpersDir.mockReset();
+  });
+
   const location = {
     kind: process.platform === "win32" ? ("windows" as const) : ("posix" as const),
     path: process.cwd(),
@@ -40,7 +60,7 @@ describe("source review runtime", () => {
     expect(await runtime.patch(location, "a.ts", "old\n", "new\n")).toContain("-old\n+new\n");
   });
 
-  it("uses the distro's managed Node for environment, HTTP and stdin wrappers", async () => {
+  it("uses the staged native WSL helper with login environment and command stdin", async () => {
     const wsl = {
       kind: "wsl" as const,
       distro: "Fixture",
@@ -50,16 +70,41 @@ describe("source review runtime", () => {
     const processExec = vi.fn<
       (
         location: unknown,
-        input: { env?: Record<string, string> },
+        input: {
+          command: string;
+          args: string[];
+          input?: string;
+          env?: Record<string, string>;
+          loginEnv?: boolean;
+          cwd: string;
+          maxInputBytes?: number;
+          maxOutputBytes?: number;
+        },
       ) => Promise<{ ok: boolean; exitCode: number; stdout: string; stderr: string }>
-    >(async (_location: unknown, input: { env?: Record<string, string> }) => ({
+    >(async (_location: unknown, input) => ({
       ok: true,
       exitCode: 0,
-      stdout: input.env?.PORACODE_FORGE_REQUEST ? '{"status":200,"headers":{},"body":"{}"}' : "{}",
+      stdout: input.input?.startsWith("{")
+        ? JSON.stringify({
+            ok: true,
+            status: 200,
+            headers: {},
+            bodyBase64: Buffer.from("{}").toString("base64"),
+          })
+        : "{}",
       stderr: "",
     }));
-    const runtime = new ForgeRuntime(() => ({ processExec }) as unknown as WslBridgeClient);
-    await runtime.environment(wsl);
+    const forgeEnvironment = vi.fn(async () => ({ HOME: "/home/fixture" }));
+    helperRoot = mkdtempSync(join(tmpdir(), "poracode-forge-http-test-"));
+    const helper = join(helperRoot, "forge-http", "linux-x64", "poracode-forge-http");
+    mkdirSync(join(helperRoot, "forge-http", "linux-x64"), { recursive: true });
+    writeFileSync(helper, "fixture helper");
+    wslMocks.resolveWslHelpersDir.mockReturnValue(helperRoot);
+    const runtime = new ForgeRuntime(
+      () => ({ processExec, forgeEnvironment }) as unknown as WslBridgeClient,
+    );
+    expect(await runtime.environment(wsl)).toEqual({ HOME: "/home/fixture" });
+    expect(forgeEnvironment).toHaveBeenCalledWith(wsl);
     await runtime.http(wsl)({
       url: "https://fixture.example/api/user",
       method: "GET",
@@ -73,15 +118,74 @@ describe("source review runtime", () => {
       false,
       "host=fixture.example\n\n",
     );
-    expect(resolveNodeForDistro).toHaveBeenCalledWith("Fixture");
-    for (const call of processExec.mock.calls)
-      expect(call[1]).toMatchObject({
-        command: "/home/fixture/.poracode/runtime/node",
-        cwd: "/repo",
-        loginEnv: true,
-      });
-    expect(processExec.mock.calls.at(-1)?.[1].env?.PORACODE_FORGE_COMMAND).toBe(
-      JSON.stringify({ binary: "cafe", args: ["auth", "http", "credential", "get"] }),
+    expect(wslMocks.resolveDistroArch).toHaveBeenCalledWith("Fixture");
+    expect(wslMocks.deployFilesToWslHome).toHaveBeenCalledWith(
+      "Fixture",
+      [{ src: helper, relDest: "forge-http/poracode-forge-http" }],
     );
+    expect(wslMocks.markDistroBinaryExecutable).toHaveBeenCalledWith(
+      "Fixture",
+      "/home/fixture/.poracode/forge-http/poracode-forge-http",
+    );
+    expect(processExec).toHaveBeenCalledTimes(2);
+    const http = processExec.mock.calls[0]![1];
+    expect(http).toMatchObject({
+      command: "/home/fixture/.poracode/forge-http/poracode-forge-http",
+      args: ["--forge-http-stdio"],
+      cwd: "/repo",
+      loginEnv: true,
+      timeoutMs: 32_000,
+      maxInputBytes: 8 * 1024 * 1024,
+      maxOutputBytes: 68 * 1024 * 1024,
+    });
+    expect(http.env).toBeUndefined();
+    expect(JSON.parse(http.input!)).toEqual({
+      url: "https://fixture.example/api/user",
+      method: "GET",
+      headers: { Authorization: "fixture" },
+    });
+    expect(processExec.mock.calls[1]![1]).toEqual({
+      command: "cafe",
+      args: ["auth", "http", "credential", "get"],
+      cwd: "/repo",
+      loginEnv: true,
+      timeoutMs: 30_000,
+      env: { CAFE_TOKEN: "" },
+      input: "host=fixture.example\n\n",
+    });
+  });
+
+  it("scopes WSL scratch writes to the created directory and cleans up on failure", async () => {
+    const dir = "/tmp/poracode-forge-Abcd12";
+    const location = {
+      kind: "wsl" as const,
+      distro: "Fixture",
+      linuxPath: "/repo",
+      uncPath: "unused",
+    };
+    const writeNewFile = vi.fn();
+    const rm = vi.fn();
+    const runtime = new ForgeRuntime(
+      () =>
+        ({
+          processExec: async () => ({ ok: true, stdout: dir }),
+          writeNewFile,
+          rm,
+        }) as unknown as WslBridgeClient,
+    );
+    await expect(
+      runtime.temporary(location, { old: "data" }, async () => {
+        throw new Error("stop");
+      }),
+    ).rejects.toThrow("stop");
+    expect(writeNewFile).toHaveBeenCalledWith(
+      expect.objectContaining({ linuxPath: dir }),
+      dir + "/old",
+      Buffer.from("data"),
+    );
+    expect(rm).toHaveBeenCalledWith(expect.objectContaining({ linuxPath: "/tmp" }), dir, {
+      recursive: true,
+      force: true,
+    });
   });
 });

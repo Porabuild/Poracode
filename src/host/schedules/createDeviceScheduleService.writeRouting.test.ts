@@ -2,35 +2,21 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { ScheduledTask, ScheduledTaskInput, ScheduledTaskRun } from "@/shared/contracts";
 import { closeDatabase, getSqlite, initDatabase } from "@/host/db/connection";
 import { nativeBindingEnv } from "@/host/db/runtimeItems.testFixtures";
-import { dbGetSchedule, dbUpsertSchedule } from "@/host/db/schedules";
-import { dbInsertScheduleRun } from "@/host/db/scheduleRuns";
+import { dbGetSchedule } from "@/host/db/schedules.testFixtures";
+import { dbUpsertSchedule } from "@/host/db/schedules.testFixtures";
+import { dbInsertScheduleRun } from "@/host/db/scheduleRuns.testFixtures";
 import { createDeviceScheduleService } from "./index";
 
-const writer = vi.hoisted(() => {
-  const state = { ready: false };
-  const executeOp = vi.fn<(op: string, params: Record<string, unknown>) => Promise<unknown>>(
+const writer = vi.hoisted(() => ({
+  state: { ready: false },
+  executeOp: vi.fn<(op: string, params: Record<string, unknown>) => Promise<unknown>>(
     async () => null,
-  );
-  const tryExecute = vi.fn<
-    (
-      op: string,
-      params: Record<string, unknown>,
-    ) => Promise<{ routed: false } | { routed: true; result: unknown }>
-  >(async (op, params) => {
-    if (!state.ready) return { routed: false } as const;
-    return { routed: true as const, result: await executeOp(op, params) };
-  });
-  return { state, executeOp, tryExecute };
-});
-
-vi.mock("@/host/db/asyncWrites", async (importOriginal) => {
-  const actual = await importOriginal<typeof import("@/host/db/asyncWrites")>();
-  return {
-    ...actual,
-    isAsyncDatabaseWritesReady: () => writer.state.ready,
-    tryExecuteAsyncDatabaseOp: writer.tryExecute,
-  };
-});
+  ),
+}));
+vi.mock("@/host/db/asyncWrites", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/host/db/asyncWrites")>()),
+  getAsyncDatabaseWrites: () => (writer.state.ready ? writer : null),
+}));
 
 const input: ScheduledTaskInput = {
   name: "Nightly brief",
@@ -90,7 +76,6 @@ beforeEach(() => {
   dbInsertScheduleRun(run);
   writer.state.ready = false;
   writer.executeOp.mockClear();
-  writer.tryExecute.mockClear();
 });
 afterEach(() => {
   closeDatabase();
@@ -99,18 +84,40 @@ afterEach(() => {
 });
 
 describe("createDeviceScheduleService writer routing", () => {
-  it("routes schedule create and run-state writes when the writer is ready", () => {
+  it("routes schedule create and run-state writes when the writer is ready", async () => {
     writer.state.ready = true;
     const service = createDeviceScheduleService({
       runTask: async () => "Done",
       onError: () => {},
     });
 
+    writer.executeOp.mockResolvedValueOnce([]);
+    await service.prepare();
+    writer.executeOp.mockImplementationOnce(async (_op, { params }) => {
+      const { task: created } = params as { task: ScheduledTask };
+      return { task: created, config: JSON.stringify(created.config) };
+    });
     const created = service.create(input);
-    expect(writer.executeOp).toHaveBeenCalledWith("upsert_schedule", { task: created });
+    expect(writer.executeOp).toHaveBeenCalledWith("change_schedule_timer", {
+      op: "upsert_schedule_reviewed",
+      params: { task: created, expectedConfig: null },
+    });
     expect(dbGetSchedule(created.id)).toBeNull();
 
-    const updated = service.updateRunState({ id: run.id, unread: false });
+    await service.pending(created.id);
+    writer.executeOp.mockResolvedValueOnce({
+      ...run,
+      result: {
+        outcome: "unknown",
+        summary: null,
+        severity: "info",
+        unread: false,
+        archivedAt: null,
+        changedFiles: [],
+        stopReason: null,
+      },
+    });
+    const updated = await service.updateRunState({ id: run.id, unread: false });
     expect(writer.executeOp).toHaveBeenCalledWith("update_schedule_run_state", {
       id: run.id,
       unread: false,
@@ -119,19 +126,20 @@ describe("createDeviceScheduleService writer routing", () => {
     service.dispose();
   });
 
-  it("keeps the synchronous store and run-state transition without a writer", () => {
+  it("fails closed without a writer and leaves the SQLite ledger untouched", async () => {
     const service = createDeviceScheduleService({ runTask: async () => "Done" });
-
-    const created = service.create(input);
-    expect(dbGetSchedule(created.id)?.name).toBe(input.name);
-    expect(writer.tryExecute).not.toHaveBeenCalled();
-
-    const updated = service.updateRunState({ id: run.id, archived: true });
-    expect(updated?.result).toMatchObject({ unread: false, archivedAt: expect.any(String) });
+    expect(() => service.create(input)).toThrow(/Native host unavailable/);
+    await expect(service.updateRunState({ id: run.id, archived: true })).rejects.toThrow(
+      /Native host unavailable/,
+    );
+    expect(getSqlite().prepare("SELECT archived_at FROM scheduled_task_runs").get()).toEqual({
+      archived_at: null,
+    });
+    expect(writer.executeOp).not.toHaveBeenCalled();
     service.dispose();
   });
 
-  it("refuses a routed full save over unsupported stored selection bytes", () => {
+  it("refuses a routed full save over unsupported stored selection bytes", async () => {
     getSqlite()
       .prepare("UPDATE scheduled_tasks SET config = ? WHERE id = ?")
       .run(JSON.stringify({ model: "claude-fable-5", selectionBinding: { version: 2 } }), task.id);
@@ -141,6 +149,12 @@ describe("createDeviceScheduleService writer routing", () => {
       onError: () => {},
     });
 
+    const row = getSqlite()
+      .prepare("SELECT config FROM scheduled_tasks WHERE id=?")
+      .get(task.id) as { config: string };
+    writer.executeOp.mockResolvedValueOnce([{ task: dbGetSchedule(task.id), config: row.config }]);
+    await service.prepare();
+    writer.executeOp.mockClear();
     expect(() => service.update(task.id, input)).toThrow(/unsupported selection data/i);
     expect(writer.executeOp).not.toHaveBeenCalled();
     service.dispose();

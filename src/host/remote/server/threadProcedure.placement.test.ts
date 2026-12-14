@@ -6,13 +6,15 @@ import {
   REMOTE_PROTOCOL_VERSION_HEADER,
   REMOTE_PROTOCOL_VERSION_HEADER_VALUE,
 } from "@/shared/remote";
-import { closeDatabase, dbUpsertProject, initDatabase } from "@/host/db";
+import { initDatabase } from "@/host/db/connection";
+import { closeDatabase } from "@/host/db";
+import { dbUpsertProject } from "@/host/db/projectWrites.testFixtures";
 import { nativeBindingEnv, sqliteAvailable } from "@/host/db/runtimeItems.testFixtures";
 import {
   RemoteAccessServer,
   type RemoteAccessServerInfo,
   type RemoteAccessServerOptions,
-} from "../RemoteAccessServer";
+} from "../RemoteAccessServer.testFixtures";
 
 const servers: RemoteAccessServer[] = [];
 

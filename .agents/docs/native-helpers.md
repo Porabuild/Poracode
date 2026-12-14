@@ -8,6 +8,20 @@ For the longer-term ownership and migration contract, see
 [Rust migration](rust-migration.md). This guide remains the procedure for
 individual helpers.
 
+## Terminal bridge shutdown
+
+Desktop and standalone terminal panels use `poracode-execd --pty`. A
+`kill` frame with no signal retires the session, as does losing the
+owner's input stream. On POSIX the bridge sends a hangup, allows 400 ms
+for shell cleanup and escalates if the group leader remains. It reserves
+the PID until the last group signal, then reaps the leader and drains
+output. An explicit signal such as `SIGINT` only forwards that signal.
+The supervisor waits for the exit frame. A closed pipe alone cannot
+confirm exit. Windows retains native Job Object termination.
+
+After `bun run prepare:execd`, exercise both POSIX paths with
+`bun run vitest run --configLoader runner --config vitest.perf.config.ts src/perf/terminalRetirement.perf.test.ts`.
+
 ## When to write Rust
 
 - **New code is Rust by default** when it is a standalone executable (helper,
@@ -40,15 +54,15 @@ workload and again after an idle minute, because V8 heaps shrink late.
 
 | Crate                        | Binary                        | Role                                                                                             | Staged at                                       | Without a binary                                                                                             |
 | ---------------------------- | ----------------------------- | ------------------------------------------------------------------------------------------------ | ----------------------------------------------- | ------------------------------------------------------------------------------------------------------------ |
-| `native/computer-use-helper` | `poracode-computer-use`       | `computer_use` backends ([computer-use.md](computer-use.md))                                     | `resources/computer-use-helper/<target>/`       | legacy foreground driver (Windows, macOS)                                                                    |
+| `native/computer-use-helper` | `poracode-computer-use`       | `computer_use` backends ([computer-use.md](computer-use.md))                                     | `resources/computer-use-helper/<target>/`       | Computer Use is unavailable                                                                                  |
 | `native/mcp-relay`           | `poracode-mcp-relay`          | MCP HTTP/HTTPS/SSE relay, stdio cwd launcher, and tool-filter/schema proxy                       | `resources/wsl-helpers/mcp-relay/<target>/`     | MCP relay action fails closed; the app still launches                                                        |
-| `native/chrome-native-host`  | `poracode-chrome-native-host` | Chrome native-messaging host returning live bridge tokens to the pinned extension ID             | `resources/chrome-native-host/<target>/`        | generated Node native host script and launcher                                                               |
+| `native/chrome-native-host`  | `poracode-chrome-native-host` | Chrome native-messaging host returning live bridge tokens to the pinned extension ID             | `resources/chrome-native-host/<target>/`        | registration fails without writing a launcher                                                                |
 | `native/git-helper`          | `poracode-git-helper`         | local Git status/search/listing, command execution (`--exec-v1`), and scoped filesystem watching | `resources/wsl-helpers/git-helper/<target>/`    | status/search/listing/exec use TypeScript fallbacks; local filesystem watching is unavailable (fails closed) |
-| `native/poracode-hook`       | `poracode-hook`               | provider-neutral hook envelope forwarder: stdin JSONL to HTTP intent                             | `resources/wsl-helpers/hook/<target>/`          | provider hooks use the Node `forward.mjs` runtime                                                            |
-| `native/usage-scanner`       | `poracode-usage-scanner`      | provider-neutral streaming JSONL usage and cost scanner (`--scan`)                               | `resources/wsl-helpers/usage-scanner/<target>/` | estimated cost falls back to the TypeScript scanner                                                          |
-| `native/hostdb-writer`       | `poracode-hostdb-writer`      | SQLite migration engine and live runtime-event writer (`--migrate`, `--serve`)                   | `resources/hostdb-writer/<target>/`             | TypeScript migrations and synchronous writes remain the fallback                                             |
-| `native/hostd`               | `poracode-hostd`              | experimental standalone host daemon: auth/HTTP/WebSocket/static web plus embedded hostdb reads   | `resources/hostd/<target>/`                     | TypeScript host remains the control plane                                                                    |
-| `native/relay-server`        | `poracode-relay`              | self-hostable relay: host control socket plus visitor HTTP/WebSocket tunneling                   | `resources/relay/<target>/`                     | Node relay (`src/server/relay/cli.ts`) remains available                                                     |
+| `native/poracode-hook`       | `poracode-hook`               | provider-neutral hook envelope forwarder: stdin JSONL to HTTP intent                             | `resources/wsl-helpers/hook/<target>/`          | required for command-based provider hooks                                                                    |
+| `native/usage-scanner`       | `poracode-usage-scanner`      | provider-neutral streaming JSONL usage and cost scanner (`--scan`)                               | `resources/wsl-helpers/usage-scanner/<target>/` | local estimates unavailable, provider usage still available                                                  |
+| `native/hostdb-writer`       | `poracode-hostdb-writer`      | SQLite migration engine and live runtime-event writer (`--migrate`, `--serve`)                   | `resources/hostdb-writer/<target>/`             | managed migration is embedded in hostd, native transfer and export require this helper                       |
+| `native/hostd`               | `poracode-hostd`              | managed profile owner, storage RPC and migrations, standalone HTTP/WS mode                       | `resources/hostd/<target>/`                     | desktop and server startup fail                                                                              |
+| `native/relay-server`        | `poracode-relay`              | self-hostable relay: host control socket plus visitor HTTP/WebSocket tunneling                   | `resources/relay/<target>/`                     | relay startup fails                                                                                          |
 | `native/poracode-cli`        | `poracode-cli`                | standalone `poracode` CLI entrypoint: command parsing and server lifecycle                       | `resources/cli/<target>/`                       | Node CLI (`packages/poracode-cli`) remains the entrypoint                                                    |
 
 Targets are `darwin-universal` (lipo of x86_64 and aarch64), `win32-x64`,
@@ -105,11 +119,10 @@ the TypeScript parity tests that need its freshly built binary.
    --check`, `clippy -D warnings`, `test`, `doc`, and `cargo deny` on Linux,
    Windows, and macOS, and add it to `ci_gate`. Packaging workflows run only for
    nightly and release builds, so run the prepare script locally before pushing.
-6. **Runtime.** Resolve the staged binary for the host target, and define the
-   no-binary behavior explicitly. A missing binary must never fail application
-   launch. Prefer a qualified fallback for core behavior; where no fallback can
-   preserve the same correctness or custody contract, fail only that feature
-   closed and document the refusal in the helper table and versioning inventory.
+6. **Runtime.** Require native helpers at build time. A missing or incompatible
+   host daemon must stop startup before database work begins. For independent
+   features, report unavailability and avoid retrying through an older driver.
+   Document each behavior in the helper table and versioning inventory.
 7. **Versioning.** Add the helper to the deployed-helper inventory in
    [versioning.md](versioning.md).
 8. **Tests.** Write Rust unit tests and integration tests that run the built

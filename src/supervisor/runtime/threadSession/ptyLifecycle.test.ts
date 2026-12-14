@@ -95,49 +95,43 @@ describe("PtyLifecycle shutdown", () => {
     expect(nativeKill).not.toHaveBeenCalled();
   });
 
-  it("forwards the kill to the PTY bridge while the OS reports the pid", () => {
-    const platform = vi.spyOn(process, "platform", "get").mockReturnValue("linux");
+  it.each([0, 4321])("routes retirement through the adapter without probing PID %i", (pid) => {
     const osKill = vi.spyOn(process, "kill").mockReturnValue(true);
     try {
       const lifecycle = new PtyLifecycle();
       const kill = vi.fn<IPty["kill"]>();
-      const session = {
-        pty: { pid: 4321, kill } as unknown as IPty,
-        ptyExited: false,
-      } as SessionRuntime;
-
+      const session = { pty: { pid, kill }, ptyExited: false } as unknown as SessionRuntime;
       lifecycle.kill(session);
       lifecycle.killShell(session as unknown as ShellSessionRuntime);
-
       expect(kill).toHaveBeenCalledTimes(2);
-      expect(osKill).toHaveBeenCalledWith(4321, 0);
+      lifecycle.resolveExit(session);
+      lifecycle.kill(session);
+      lifecycle.killShell(session as unknown as ShellSessionRuntime);
+      expect(kill).toHaveBeenCalledTimes(2);
+      expect(osKill).not.toHaveBeenCalled();
     } finally {
       osKill.mockRestore();
-      platform.mockRestore();
     }
   });
 
-  it("skips the PTY bridge kill when the OS reports the pid gone", () => {
-    const platform = vi.spyOn(process, "platform", "get").mockReturnValue("linux");
-    const osKill = vi.spyOn(process, "kill").mockImplementation(() => {
-      throw new Error("ESRCH");
-    });
+  it("retains custody after an adapter error without signalling a recycled PID", async () => {
+    const osKill = vi.spyOn(process, "kill").mockReturnValue(true);
     try {
       const lifecycle = new PtyLifecycle();
-      const kill = vi.fn<IPty["kill"]>();
-      const session = {
-        pty: { pid: 4321, kill } as unknown as IPty,
-        ptyExited: false,
-      } as SessionRuntime;
-
+      const kill = vi.fn<IPty["kill"]>(() => {
+        throw new Error("retirement failed");
+      });
+      const session = { pty: { pid: 4321, kill }, ptyExited: false } as unknown as SessionRuntime;
+      lifecycle.track(session);
       lifecycle.kill(session);
-      lifecycle.killShell(session as unknown as ShellSessionRuntime);
-
-      expect(kill).not.toHaveBeenCalled();
-      expect(osKill).toHaveBeenCalledTimes(2);
+      expect(kill).toHaveBeenCalledOnce();
+      expect(osKill).not.toHaveBeenCalled();
+      expect(session.ptyExited).toBe(false);
+      const waiting = lifecycle.waitForAllExits();
+      lifecycle.resolveExit(session);
+      await expect(waiting).resolves.toBe(true);
     } finally {
       osKill.mockRestore();
-      platform.mockRestore();
     }
   });
 

@@ -4,7 +4,7 @@ import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { ThreadStatus } from "@/shared/contracts";
 import { PushCoordinator, type PushScheduler } from "./PushCoordinator";
-import { PushRegistrationStore, pushRegistrationsFilePath } from "./PushRegistrationStore";
+import { PushRegistrationStore, pushRegistrationsFilePath } from "./PushRegistrationStore.testFixtures";
 import type { SendPush, SendPushResult } from "./pushGateway";
 
 const cleanups: Array<() => Promise<void>> = [];
@@ -37,8 +37,7 @@ function fixture(send: SendPush = async () => ok) {
     sendPush,
     getSettings,
     scheduler,
-    getThreads: () => [],
-    getProjects: () => [],
+    getThreadInfo: () => null,
   });
   cleanups.push(async () => {
     await coordinator.dispose();

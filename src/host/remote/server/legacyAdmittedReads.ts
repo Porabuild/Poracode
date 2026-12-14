@@ -4,7 +4,7 @@ import { writeJson } from "./httpResponses";
 import { requirePathParam, type HttpRouteCall } from "./httpRouteHandlers.shared";
 import { handleCatalogShellSnapshot, parseLegacyShellSnapshotOptions } from "./catalogPages";
 import { handleBoundedThreadHistory, parseLegacyThreadHistoryOptions } from "./historyReadHandlers";
-import { LegacyReadTooLargeError, legacyReadRetryAfterSeconds } from "./legacyReadPrecheck";
+import { LegacyReadTooLargeError, legacyReadRetryAfterSeconds } from "./legacyReadErrors";
 
 /**
  * B4 legacy bulk-read wrapper handlers (H1).

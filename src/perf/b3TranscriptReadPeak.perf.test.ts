@@ -6,12 +6,9 @@
  * budget only afterwards. On a long thread both the rows and the formatted
  * transcript live in memory at once.
  *
- * The Phase 3 reader applies the same budget inside
- * `poracode-hostdb-writer --serve` (`read_bounded_transcript`): it prices every
- * row from stored lengths, walks newest-first, and returns only the slice that
- * fits. The second test compares that path against the unbounded TypeScript
- * read on the same database and asserts a smaller Node heap delta and a
- * shorter read.
+ * Compare full client formatting with the actual native handoff text,
+ * including both stream hydration and JSON transport. The original task
+ * and short visible tails can fit even when the raw streams would not.
  */
 import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -20,12 +17,13 @@ import { describe, expect, it, vi } from "vitest";
 import type { Project, Thread } from "@/shared/contracts";
 import { closeDatabase, getSqlite, initDatabase } from "@/host/db/connection";
 import { createClosedDatabaseTemplate } from "@/host/db/migratedDatabase.testFixtures";
-import { dbUpsertProject, dbUpsertThread } from "@/host/db/projectsThreads";
-import { dbReadThreadRuntimeItems } from "@/host/db/runtimeItems";
+import { dbUpsertThread } from "@/host/db/threadWrites.testFixtures";
+import { dbUpsertProject } from "@/host/db/projectWrites.testFixtures";
+import {dbReadThreadRuntimeItems} from "@/host/db/runtimeReferenceReads.testFixtures";
 import { nativeBindingEnv, testThread } from "@/host/db/runtimeItems.testFixtures";
-import { AsyncDatabaseWrites, type BoundedTranscriptResult } from "@/host/db/asyncWrites";
+import { AsyncDatabaseWrites } from "@/host/db/asyncWrites";
 import { tryResolveHostDbWriterBinary } from "@/host/db/rustWriter";
-import { buildHandoffTranscriptContext } from "@/shared/handoffTranscript";
+import { buildHandoffTranscriptContext, handoffTranscriptHeader } from "@/shared/handoffTranscript";
 import { gc, measure, perfReps, report, sized, stats, type PerfStats } from "./benchUtil";
 
 const project: Project = {
@@ -158,13 +156,19 @@ describe("B3 transcript read peak", () => {
       initDatabase(dbPath);
       seedTranscript();
       const thread = { ...testThread(), id: THREAD_ID, projectId: project.id } as Thread;
-      const fullIds = dbReadThreadRuntimeItems(THREAD_ID).map((item) => item.id);
+      const header = handoffTranscriptHeader("perf");
+      const expected = buildHandoffTranscriptContext(
+        thread,
+        "perf",
+        dbReadThreadRuntimeItems(THREAD_ID),
+        BUDGET,
+      )?.summary;
       // Start the separate writer after migration and fixture writes release SQLite.
       const writer = new AsyncDatabaseWrites(dbPath, hostDbWriter);
       writerToClose = writer;
       await vi.waitUntil(() => writer.isReady, { timeout: 10_000 });
 
-      let boundedResult: BoundedTranscriptResult | undefined;
+      let boundedResult = "";
       const baseline = await measureRead(() => {
         const items = dbReadThreadRuntimeItems(THREAD_ID);
         expect(items.length).toBe(ITEM_COUNT);
@@ -172,33 +176,23 @@ describe("B3 transcript read peak", () => {
         expect(context?.summary.length).toBeGreaterThan(0);
       });
       const bounded = await measureRead(async () => {
-        const result = await writer.executeOp<BoundedTranscriptResult>("read_bounded_transcript", {
+        const result = await writer.executeOp<string | null>("read_handoff_transcript", {
           threadId: THREAD_ID,
-          maxChars: BUDGET,
+          maxChars: BUDGET - header.length,
         });
-        boundedResult = result;
-        const context = buildHandoffTranscriptContext(thread, "perf", result.items, BUDGET);
-        expect(context?.summary.length).toBeGreaterThan(0);
+        if (!result) throw new Error("Rust writer returned no transcript.");
+        boundedResult = header + result;
       });
-
-      expect(boundedResult).toBeDefined();
-      if (!boundedResult) throw new Error("Rust writer returned no bounded transcript.");
-      expect(boundedResult.totalItems).toBe(ITEM_COUNT);
-      expect(boundedResult.truncated).toBe(true);
-      expect(boundedResult.items.length).toBeLessThan(ITEM_COUNT);
-      expect(boundedResult.totalChars).toBeLessThanOrEqual(BUDGET);
-      // Chronological tail: the newest rows, oldest first.
-      expect(boundedResult.items.map((item) => item.id)).toEqual(
-        fullIds.slice(-boundedResult.items.length),
-      );
-
+      expect(boundedResult).toBe(expected);
+      expect(boundedResult.length).toBeLessThanOrEqual(BUDGET);
+      expect(boundedResult.match(/Assistant:\n/g)).toHaveLength(ITEM_COUNT);
       report("b3-transcript-bounded-rust", {
         inputs: {
           items: ITEM_COUNT,
           charsPerItem: CHARS_PER_ITEM,
           budget: BUDGET,
-          returnedItems: boundedResult.items.length,
-          returnedChars: boundedResult.totalChars,
+          returnedItems: boundedResult.match(/Assistant:\n/g)?.length,
+          returnedChars: boundedResult.length,
         },
         nodeHeapBytes: { unbounded: baseline.heap, bounded: bounded.heap },
         readMs: { unbounded: baseline.time, bounded: bounded.time },

@@ -8,12 +8,12 @@
  * Provider-agnostic — any agent that supports `--acp` can use this.
  */
 
-import { spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
 import { AsyncLocalStorage } from "node:async_hooks";
+import type { ChildProcess } from "node:child_process";
 import { Readable, Writable } from "node:stream";
 import {
-  ndJsonStream,
   PROTOCOL_VERSION,
+  type AnyMessage,
   type AuthMethod,
   type AuthMethodAgent,
   type InitializeResponse,
@@ -29,7 +29,12 @@ import type {
   ThreadMode,
 } from "@/shared/contracts";
 import { canonicalizeEffortId, sortEffortsByCanonicalOrder } from "@/shared/effortOrder";
-import { terminateChildProcessTree } from "@/shared/processTree";
+import {
+  startProviderTransportSync,
+  type NativeProviderMessage,
+  type ProviderTransportProcess,
+} from "@/shared/native/providerTransportClient";
+import { stopProviderTransport } from "@/shared/native/stopProviderTransport";
 import { ChildProcessLifetime } from "@/shared/childProcessLifetime";
 import { assertAgentLaunchAllowed } from "@/supervisor/agentLaunchGuard";
 import { projectModelConfigGroups } from "./modelConfigGroups";
@@ -45,7 +50,7 @@ import {
   resolveThoughtLevelToggleValues,
 } from "./thoughtLevel";
 import { isAcpAuthRequiredError } from "./sessionErrors";
-import { filterAcpStdoutNonJsonLines } from "./sessionStreamFilter";
+import { createAcpInboundStream } from "./sessionInboundStream";
 import {
   readUnstableInitializeModels,
   readUnstableSessionModels,
@@ -709,7 +714,7 @@ export async function probeAcpCapabilities(
   const timeoutMs = options?.timeoutMs ?? 15_000;
   const deadline = Date.now() + timeoutMs;
   const tag = options?.label ? `[acp-probe:${options.label}]` : "[acp-probe]";
-  let child: ReturnType<typeof spawn> | undefined;
+  let child: ProviderTransportProcess | undefined;
   let lifetime: ChildProcessLifetime | undefined;
   let abortProbe: (() => void) | undefined;
   let connection: AcpClientConnection | undefined;
@@ -718,7 +723,6 @@ export async function probeAcpCapabilities(
   let utilityCleanupContext: AcpUtilityCleanupContext | undefined;
   let processRetired = true;
   let cleanupReserveMs = 0;
-  const ownedProcessGroup = process.platform !== "win32";
   const probeResult: AcpProbeResult = {};
   const utilityCommand: AcpUtilityCommand = {
     command,
@@ -741,16 +745,15 @@ export async function probeAcpCapabilities(
     // (initialize + authenticate handshake), so mock sessions refuse it; the
     // probe fails like any other spawn error.
     assertAgentLaunchAllowed("session-probe");
-    child = spawn(command, args, {
-      cwd: options?.processCwd,
-      stdio: ["pipe", "pipe", "pipe"],
-      env: options?.env ? { ...process.env, ...options.env } : process.env,
-      shell: false,
-      windowsHide: true,
-      detached: ownedProcessGroup,
+    const started = startProviderTransportSync("acp", {
+      command,
+      args,
+      ...(options?.processCwd ? { cwd: options.processCwd } : {}),
+      env: { TERM: "xterm-256color", ...(options?.env ?? {}) },
     });
+    child = started.child;
     if (ownership) {
-      lifetime = new ChildProcessLifetime(child);
+      lifetime = new ChildProcessLifetime(child as unknown as ChildProcess);
       ownership.onProcess(lifetime);
     }
 
@@ -817,21 +820,25 @@ export async function probeAcpCapabilities(
       }
     };
 
-    // Bail early if the process fails to start
-    const spawnError = await new Promise<Error | undefined>((resolve) => {
-      child!.once("error", (err) => resolve(err));
-      // If no error fires in the next tick, the process started fine
-      setImmediate(() => resolve(undefined));
-    });
+    // The native readiness handshake confirms the provider process exists.
+    const spawnError = await Promise.race([
+      started.ready.then(
+        () => undefined,
+        (error: unknown) => (error instanceof Error ? error : new Error(String(error))),
+      ),
+      probeAborted.then(() => new Error("ACP probe aborted")),
+    ]);
     if (spawnError) {
       console.log("%s failed to spawn: %s", tag, spawnError.message);
       options?.onFailureDetail?.(`failed to spawn: ${spawnError.message}`);
       return undefined;
     }
 
-    const toAgent = Writable.toWeb(child.stdin!) as WritableStream<Uint8Array>;
-    const fromAgent = Readable.toWeb(child.stdout!) as ReadableStream<Uint8Array>;
-    const stream = ndJsonStream(toAgent, filterAcpStdoutNonJsonLines(fromAgent));
+    const toAgent = Writable.toWeb(child.requestMessages) as WritableStream<AnyMessage>;
+    const fromAgent = Readable.toWeb(child.messages, {
+      strategy: { highWaterMark: 1, size: () => 1 },
+    }) as unknown as ReadableStream<NativeProviderMessage>;
+    const stream = createAcpInboundStream(toAgent, fromAgent);
 
     connection = connectAcpClient(stream, {
       requestPermission: () => Promise.resolve({ outcome: { outcome: "cancelled" as const } }),
@@ -1269,16 +1276,7 @@ export async function probeAcpCapabilities(
         if (cleanupTimer) clearTimeout(cleanupTimer);
       }
     }
-    if (child && !child.killed) {
-      // Destroy stdin before killing to prevent the ACP SDK from writing
-      // to a dead pipe (which causes noisy "ACP write error" logs).
-      try {
-        child.stdin?.destroy();
-      } catch {
-        /* ignore */
-      }
-      terminateChildProcessTree(child, { ownedProcessGroup });
-    }
+    if (child && !child.killed) await stopProviderTransport(child);
     const cleanupAfterProcess = options?.utilitySession?.cleanupAfterProcess;
     if (
       cleanupAfterProcess &&
@@ -1326,56 +1324,48 @@ export async function authenticateAcpAgent(
 ): Promise<void> {
   const tag = `[acp-auth:${options?.label ?? command}]`;
   const timeoutMs = options?.timeoutMs ?? 10 * 60_000;
-  let child: ChildProcessWithoutNullStreams | undefined;
+  let child: ProviderTransportProcess | undefined;
   let lifetime: ChildProcessLifetime | undefined;
   let authentication: Promise<void> | undefined;
   let timer: ReturnType<typeof setTimeout> | undefined;
   let abort: (() => void) | undefined;
-  const ownedProcessGroup = process.platform !== "win32";
 
   try {
     options?.signal?.throwIfAborted();
     // Mock-QA enforcement: sign-in executes the real provider CLI's auth flow
     // and mutates real credentials — mock sessions refuse it outright.
     assertAgentLaunchAllowed("session-auth");
-    child = spawn(command, args, {
+    const started = startProviderTransportSync("acp", {
+      command,
+      args,
       ...(options?.processCwd ? { cwd: options.processCwd } : {}),
-      stdio: ["pipe", "pipe", "pipe"],
-      env: { ...process.env, TERM: "xterm-256color", ...(options?.env ?? {}) },
-      shell: false,
-      windowsHide: true,
-      detached: ownedProcessGroup,
+      env: { TERM: "xterm-256color", ...(options?.env ?? {}) },
     });
-    lifetime = new ChildProcessLifetime(child);
+    child = started.child;
+    lifetime = new ChildProcessLifetime(child as unknown as ChildProcess);
     options?.onProcess?.(lifetime);
-
-    const spawnReady = new Promise<void>((resolve, reject) => {
-      child?.on("error", (err) => reject(new Error(`ACP agent failed to start: ${err.message}`)));
-      child?.on("spawn", resolve);
-    });
 
     child.stderr.on("data", (chunk) => {
       console.log("%s stderr: %s", tag, String(chunk).trimEnd());
     });
 
     authentication = (async () => {
-      await spawnReady;
-      const toAgent = Writable.toWeb(child!.stdin) as WritableStream<Uint8Array>;
-      const fromAgent = Readable.toWeb(child!.stdout) as ReadableStream<Uint8Array>;
-      const connection = connectAcpClient(
-        ndJsonStream(toAgent, filterAcpStdoutNonJsonLines(fromAgent)),
-        {
-          requestPermission() {
-            throw new Error("ACP auth did not request permission support.");
-          },
-          sessionUpdate() {
-            return Promise.resolve();
-          },
-          extNotification() {
-            return Promise.resolve();
-          },
+      await started.ready;
+      const toAgent = Writable.toWeb(child!.requestMessages) as WritableStream<AnyMessage>;
+      const fromAgent = Readable.toWeb(child!.messages, {
+        strategy: { highWaterMark: 1, size: () => 1 },
+      }) as unknown as ReadableStream<NativeProviderMessage>;
+      const connection = connectAcpClient(createAcpInboundStream(toAgent, fromAgent), {
+        requestPermission() {
+          throw new Error("ACP auth did not request permission support.");
         },
-      );
+        sessionUpdate() {
+          return Promise.resolve();
+        },
+        extNotification() {
+          return Promise.resolve();
+        },
+      });
       const initResult = await connection.initialize({
         protocolVersion: PROTOCOL_VERSION,
         clientInfo: { name: "poracode-auth", version: "0.1.0" },
@@ -1404,13 +1394,8 @@ export async function authenticateAcpAgent(
     clearTimeout(timer);
     if (abort) options?.signal?.removeEventListener("abort", abort);
     if (child && lifetime) {
-      try {
-        child.stdin?.destroy();
-      } catch {
-        /* ignore */
-      }
-      if (child.exitCode === null && child.signalCode === null)
-        terminateChildProcessTree(child, { ownedProcessGroup });
+      if (!child.killed && child.exitCode === null && child.signalCode === null)
+        await stopProviderTransport(child);
       await lifetime.stop();
       await authentication?.catch(() => undefined);
     }
@@ -1429,24 +1414,19 @@ export async function logoutAcpAgent(
 ): Promise<void> {
   const tag = `[acp-logout:${options?.label ?? command}]`;
   const timeoutMs = options?.timeoutMs ?? 2 * 60_000;
-  let child: ChildProcessWithoutNullStreams | undefined;
+  let child: ProviderTransportProcess | undefined;
 
   try {
     // Mock-QA enforcement: logout destroys real provider credentials — mock
     // sessions refuse it so QA cannot tear down the user's real sign-ins.
     assertAgentLaunchAllowed("session-auth");
-    child = spawn(command, args, {
+    const started = startProviderTransportSync("acp", {
+      command,
+      args,
       ...(options?.processCwd ? { cwd: options.processCwd } : {}),
-      stdio: ["pipe", "pipe", "pipe"],
-      env: { ...process.env, TERM: "xterm-256color", ...(options?.env ?? {}) },
-      shell: false,
-      windowsHide: true,
+      env: { TERM: "xterm-256color", ...(options?.env ?? {}) },
     });
-
-    const spawnReady = new Promise<void>((resolve, reject) => {
-      child?.on("error", (err) => reject(new Error(`ACP agent failed to start: ${err.message}`)));
-      child?.on("spawn", resolve);
-    });
+    child = started.child;
 
     child.stderr.on("data", (chunk) => {
       console.log("%s stderr: %s", tag, String(chunk).trimEnd());
@@ -1454,23 +1434,22 @@ export async function logoutAcpAgent(
 
     await Promise.race([
       (async () => {
-        await spawnReady;
-        const toAgent = Writable.toWeb(child!.stdin) as WritableStream<Uint8Array>;
-        const fromAgent = Readable.toWeb(child!.stdout) as ReadableStream<Uint8Array>;
-        const connection = connectAcpClient(
-          ndJsonStream(toAgent, filterAcpStdoutNonJsonLines(fromAgent)),
-          {
-            requestPermission() {
-              throw new Error("ACP logout did not request permission support.");
-            },
-            sessionUpdate() {
-              return Promise.resolve();
-            },
-            extNotification() {
-              return Promise.resolve();
-            },
+        await started.ready;
+        const toAgent = Writable.toWeb(child!.requestMessages) as WritableStream<AnyMessage>;
+        const fromAgent = Readable.toWeb(child!.messages, {
+          strategy: { highWaterMark: 1, size: () => 1 },
+        }) as unknown as ReadableStream<NativeProviderMessage>;
+        const connection = connectAcpClient(createAcpInboundStream(toAgent, fromAgent), {
+          requestPermission() {
+            throw new Error("ACP logout did not request permission support.");
           },
-        );
+          sessionUpdate() {
+            return Promise.resolve();
+          },
+          extNotification() {
+            return Promise.resolve();
+          },
+        });
         const initResult = await connection.initialize({
           protocolVersion: PROTOCOL_VERSION,
           clientInfo: { name: "poracode-auth", version: "0.1.0" },
@@ -1486,13 +1465,6 @@ export async function logoutAcpAgent(
       ),
     ]);
   } finally {
-    if (child && !child.killed) {
-      try {
-        child.stdin?.destroy();
-      } catch {
-        /* ignore */
-      }
-      terminateChildProcessTree(child);
-    }
+    if (child && !child.killed) await stopProviderTransport(child);
   }
 }

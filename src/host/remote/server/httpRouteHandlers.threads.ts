@@ -1,3 +1,4 @@
+import { readDatabaseAsync } from "@/host/db/asyncReads";
 import {
   normalizeProviderRuntimeSelection,
   resolveProviderRuntimeStart,
@@ -39,7 +40,6 @@ import {
 } from "@/shared/threadSessionRefusal";
 import { msg } from "@/shared/messages";
 import { isThreadReadUnavailableRefusal } from "@/shared/threadLaunchRefusal";
-import { dbGetProject, dbGetThread } from "@/host/db";
 import { RemoteHttpError } from "../auth";
 import {
   assertRemoteThreadCommandExperimentSafe,
@@ -48,7 +48,6 @@ import {
 import type { RemoteAccessServerOptions } from "../RemoteAccessServer";
 import { writeJson, writeNegotiatedJsonResponse } from "./httpResponses";
 import {
-  mapCheckpointRevertCompletedResponse,
   remoteCommandId,
   requirePathParam,
   requireRemoteCommandId,
@@ -162,7 +161,7 @@ export const THREAD_ROUTE_HANDLERS: Pick<HttpRouteHandlerTable, ThreadRouteId> =
   "thread-item-presentations": handleRuntimeItemPresentations,
   "thread-agent-vision": async ({ ctx, res, params, url }) => {
     const threadId = requirePathParam(params, "threadId");
-    const thread = dbGetThread(threadId);
+    const thread = await readDatabaseAsync("thread", [threadId]);
     if (!thread) throw new RemoteHttpError("not_found", "Thread not found.", 404);
     res.setHeader("Cache-Control", "no-store");
     const preview = url.searchParams.get("preview") !== "0";
@@ -200,11 +199,11 @@ export const THREAD_ROUTE_HANDLERS: Pick<HttpRouteHandlerTable, ThreadRouteId> =
         400,
       );
     }
-    const thread = dbGetThread(threadId);
+    const thread = await readDatabaseAsync("thread", [threadId]);
     if (!thread) {
       throw new RemoteHttpError("thread_not_found", "Thread not found.", 404);
     }
-    assertRemoteThreadStartExperimentSafe(threadId);
+    await assertRemoteThreadStartExperimentSafe(threadId);
     if (startExistingThreadBodySchema.parse(body).ensureRunning) {
       if (
         payload.prompt ||
@@ -308,7 +307,7 @@ export const THREAD_ROUTE_HANDLERS: Pick<HttpRouteHandlerTable, ThreadRouteId> =
     // the gate before the truncate applies, so it maps to a retryable 503
     // instead of an opaque 500.
     try {
-      ctx.options.truncateThreadRuntime(payload.threadId, payload.itemId);
+      await ctx.options.truncateThreadRuntime(payload.threadId, payload.itemId);
     } catch (error) {
       throw mapPersistenceRefusal(error);
     }
@@ -348,13 +347,7 @@ export const THREAD_ROUTE_HANDLERS: Pick<HttpRouteHandlerTable, ThreadRouteId> =
       isRetryableResult: (value) =>
         Boolean(value && typeof value === "object" && "outcome" in value) &&
         (value as { outcome?: unknown }).outcome === "failed",
-      // The outer receipt must not bypass canonical validation: a cache
-      // hit still binds to the inner journal's frozen target.
-      mapCompletedResponse: (cached) => mapCheckpointRevertCompletedResponse(payload, cached),
-      // A pre-binding frozen response is safe to replay: it is a cached result,
-      // never a new mutation, and `mapCompletedResponse` still validates it
-      // against the inner journal whenever that row survives.
-      isLegacyCompletedResponseReplayable: () => true,
+      checkpointTarget: payload,
       // An interrupted revert resumes through its own journal: the journal is
       // claimed before the first side effect, records every phase before its
       // effect, and never re-runs a completed destructive provider phase.
@@ -391,8 +384,12 @@ export const THREAD_ROUTE_HANDLERS: Pick<HttpRouteHandlerTable, ThreadRouteId> =
         400,
       );
     }
-    assertRemoteThreadCommandExperimentSafe(command);
-    if (command.kind === "start") qualifyPersistedThreadRuntimeStart(command);
+    await assertRemoteThreadCommandExperimentSafe(command);
+    if (command.kind === "start")
+      qualifyPersistedThreadRuntimeStart(
+        command,
+        await readDatabaseAsync("thread", [command.threadId]),
+      );
     if (command.kind === "import-session") {
       // Imports read host transcript files, like listing them.
       ctx.security.requireBearer(req, ["projects:manage"]);
@@ -404,11 +401,14 @@ export const THREAD_ROUTE_HANDLERS: Pick<HttpRouteHandlerTable, ThreadRouteId> =
       // with a fresh id. Everything after the mark (worktree preparation, the
       // durable row write, the provider launch) may have produced an external
       // effect and must stay `uncertain`, never a definite failure.
-      if (command.kind === "start" && !dbGetProject(command.projectId)) {
-        throw new RemoteHttpError("project_not_found", msg("remote.project.notFound"), 404);
-      }
       if (command.kind === "start") {
-        qualifyPersistedThreadRuntimeStart(command);
+        const { project, thread } = await readDatabaseAsync("threadContext", [
+          command.threadId,
+          command.projectId,
+        ]);
+        if (!project)
+          throw new RemoteHttpError("project_not_found", msg("remote.project.notFound"), 404);
+        qualifyPersistedThreadRuntimeStart(command, thread);
         markDispatched?.();
       }
       if (command.kind === "start" && command.isNewWorktree && command.worktreePath) {
@@ -531,10 +531,11 @@ export const THREAD_ROUTE_HANDLERS: Pick<HttpRouteHandlerTable, ThreadRouteId> =
               operation: (markDispatched) => dispatch(markDispatched),
               // Only the created row and prepared checkout survive this refusal;
               // the supervisor confirmed that no provider or prompt was admitted.
-              isRetainedPreparationFailure: (error) =>
+              isRetainedPreparationFailure: async (error) =>
                 command.kind === "start" &&
                 isThreadReadUnavailableRefusal(error) &&
-                dbGetThread(command.threadId)?.projectId === command.projectId,
+                (await readDatabaseAsync("thread", [command.threadId]))?.projectId ===
+                  command.projectId,
             })
           : await dispatch();
     } catch (error) {
@@ -567,10 +568,10 @@ export const THREAD_ROUTE_HANDLERS: Pick<HttpRouteHandlerTable, ThreadRouteId> =
         // uncertain), so the predicate is scoped to the absence refusal only.
         isPreEffectFailure: isThreadSessionAbsenceRefusal,
         operation: async (markDispatched) => {
-          const finishActivityTouch = beginHostThreadActivityTouch(ctx, threadId);
+          const finishActivityTouch = await beginHostThreadActivityTouch(ctx, threadId);
           markDispatched();
           await ctx.options.callSupervisor("sendThreadInput", payload, { trustedUserPrompt: true });
-          finishActivityTouch();
+          await finishActivityTouch();
           return { ok: true };
         },
       });
@@ -615,7 +616,7 @@ export const THREAD_ROUTE_HANDLERS: Pick<HttpRouteHandlerTable, ThreadRouteId> =
 
   "thread-steer-set": (call) =>
     forwardThreadBodyPost(call, async (callSupervisor, body) => {
-      const finishActivityTouch = beginHostThreadActivityTouch(
+      const finishActivityTouch = await beginHostThreadActivityTouch(
         call.ctx,
         requirePathParam(call.params, "threadId"),
         { forceBroadcast: true },
@@ -623,7 +624,7 @@ export const THREAD_ROUTE_HANDLERS: Pick<HttpRouteHandlerTable, ThreadRouteId> =
       await callSupervisor("setPendingSteer", setPendingSteerPayloadSchema.parse(body), {
         trustedUserPrompt: true,
       });
-      finishActivityTouch();
+      await finishActivityTouch();
     }),
 
   "thread-steer-clear": (call) =>
@@ -643,7 +644,7 @@ export const THREAD_ROUTE_HANDLERS: Pick<HttpRouteHandlerTable, ThreadRouteId> =
 
   "request-resolve": (call) =>
     forwardThreadBodyPost(call, async (callSupervisor, body) => {
-      const finishActivityTouch = beginHostThreadActivityTouch(
+      const finishActivityTouch = await beginHostThreadActivityTouch(
         call.ctx,
         requirePathParam(call.params, "threadId"),
         { forceBroadcast: true },
@@ -652,7 +653,7 @@ export const THREAD_ROUTE_HANDLERS: Pick<HttpRouteHandlerTable, ThreadRouteId> =
         "resolveThreadServerRequest",
         resolveThreadServerRequestPayloadSchema.parse(body),
       );
-      finishActivityTouch();
+      await finishActivityTouch();
     }),
 
   "terminal-close": (call) =>
@@ -665,12 +666,12 @@ export const THREAD_ROUTE_HANDLERS: Pick<HttpRouteHandlerTable, ThreadRouteId> =
   // B1 declared-only durable-gap recovery. `notices=v1` is required on both
   // routes; the ack requires the standard command-id receipt and never touches
   // committed transcript bytes.
-  "thread-runtime-gap": (call) => {
+  "thread-runtime-gap": async (call) => {
     const { ctx, res, url, params } = call;
     const threadId = requirePathParam(params, "threadId");
     requireRuntimeHistoryNoticesDeclaration(url);
     const port = requireRuntimeHistoryGapPort(ctx);
-    if (!dbGetThread(threadId)) {
+    if (!(await readDatabaseAsync("thread", [threadId]))) {
       throw new RemoteHttpError("thread_not_found", "Thread not found.", 404);
     }
     try {
@@ -694,7 +695,7 @@ export const THREAD_ROUTE_HANDLERS: Pick<HttpRouteHandlerTable, ThreadRouteId> =
     const threadId = requirePathParam(params, "threadId");
     requireRuntimeHistoryNoticesDeclaration(url);
     const port = requireRuntimeHistoryGapPort(ctx);
-    if (!dbGetThread(threadId)) {
+    if (!(await readDatabaseAsync("thread", [threadId]))) {
       throw new RemoteHttpError("thread_not_found", "Thread not found.", 404);
     }
     const body = await readJsonBody(req);

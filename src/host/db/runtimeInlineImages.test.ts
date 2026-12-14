@@ -1,3 +1,4 @@
+import "@/host/db/nativeReads.testFixtures";
 import { createHash } from "node:crypto";
 import { mkdirSync, mkdtempSync, rmSync, statSync } from "node:fs";
 import { join } from "node:path";
@@ -6,29 +7,24 @@ import sharp from "sharp";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { isRemoteImageRef } from "@/shared/remote";
 import { closeDatabase, getSqlite, initDatabase, reclaimDatabaseSpace } from "./connection";
-import { readConversationSearchBatch } from "./conversationSearchReads";
-import { dbReadThreadHistoryPagePhase1, dbReadThreadHistoryPhase2 } from "./historyReads";
-import { dbMeasureLegacyHistoryCharge } from "./legacyReadCharge";
+import { readConversationSearchBatch } from "./conversationSearchReads.testFixtures";
+import { dbReadThreadHistoryPagePhase1, dbReadThreadHistoryPhase2 } from "./historyReads.testFixtures";
+import { dbMeasureLegacyHistoryCharge } from "./legacyReadCharge.testFixtures";
 import {
   assertRequiredDatabaseSchema,
   LATEST_SCHEMA_VERSION,
   runDatabaseMigrations,
 } from "./migrations";
-import { dbDeleteThread, dbUpsertProject, dbUpsertThread } from "./projectsThreads";
-import { dbReadCommittedRuntimeItemImageBlob } from "./runtimeInlineImageReads";
+import { dbDeleteThread, dbUpsertThread } from "./threadWrites.testFixtures";
+import { dbUpsertProject } from "./projectWrites.testFixtures";
+import { dbReadCommittedRuntimeItemImageBlob } from "./runtimeInlineImageReads.testFixtures";
 import {
   isPersistedInlineImageStub,
   measureExternalizedImageSizesByItem,
   reclaimOrphanInlineImageBlobs,
 } from "./runtimeInlineImages";
-import {
-  dbApplyThreadRuntimeEvents,
-  dbFlushThreadRuntimeWrites,
-  dbGetThreadRuntimeItem,
-  dbGetThreadRuntimeItems,
-  dbReadLatestThreadGoalItem,
-  dbReplaceThreadRuntimeItems,
-} from "./runtimeItems";
+import {dbApplyThreadRuntimeEvents,dbFlushThreadRuntimeWrites,dbGetThreadRuntimeItem,dbGetThreadRuntimeItems,dbReplaceThreadRuntimeItems} from "./runtimeItems";
+import {dbReadLatestThreadGoalItem} from "./runtimeReferenceReads.testFixtures";
 import { nativeBindingEnv, sqliteAvailable, testThread } from "./runtimeItems.testFixtures";
 import { readRuntimePayloadOrigin } from "./runtimePayloadOrigins";
 import {
@@ -37,9 +33,9 @@ import {
   migrateSchema53FixtureThrough,
   ORIGIN_A,
 } from "./runtimePayloadOrigins.testFixtures";
-import { dbReclaimDeletedThreadSpace } from "./threadHousekeeping";
+import { dbReclaimDeletedThreadSpace } from "./threadHousekeeping.testFixtures";
 import { resolveCatalogEffectiveCaps } from "@/host/remote/server/catalogPageBudget";
-import { readProjectedHistoryWindow } from "@/host/remote/server/historyWindow";
+import { readProjectedHistoryWindow } from "@/host/remote/server/historyWindow.testFixtures";
 import {
   projectPayloadImageRefs,
   resolveImageRef,
@@ -201,7 +197,7 @@ describe.skipIf(!sqliteAvailable)(
       expect(
         dbReadCommittedRuntimeItemImageBlob("thread-1", "msg-1", ["nested", "forged"]),
       ).toBeNull();
-      expect(resolveImageRef("thread-1", "msg-1", ["nested", "forged"])).toBeNull();
+      expect(await resolveImageRef("thread-1", "msg-1", ["nested", "forged"])).toBeNull();
       expect(await resolveImageRefAfterFence("thread-1", "msg-1", ["nested", "forged"])).toBeNull();
 
       // Direct rehydrated reads restore exact byte-for-byte strings, leaving forgedStub inert JSON.
@@ -209,15 +205,15 @@ describe.skipIf(!sqliteAvailable)(
       expect(rehydrated?.payload).toEqual(originalPayload);
 
       // Direct O(1) blob resolution returns exact decoded bytes & MIME for all 3 externalized kinds.
-      expect(resolveImageRef("thread-1", "msg-1", ["images", 0])).toEqual({
+      expect(await resolveImageRef("thread-1", "msg-1", ["images", 0])).toEqual({
         mime: "image/png",
         data: pngBytesA,
       });
-      expect(resolveImageRef("thread-1", "msg-1", ["nested", "rawBase64"])).toEqual({
+      expect(await resolveImageRef("thread-1", "msg-1", ["nested", "rawBase64"])).toEqual({
         mime: "image/png",
         data: pngBytesB,
       });
-      expect(resolveImageRef("thread-1", "msg-1", ["nested", "diagram"])).toEqual({
+      expect(await resolveImageRef("thread-1", "msg-1", ["nested", "diagram"])).toEqual({
         mime: "image/svg+xml",
         data: Buffer.from(rawSvg, "utf8"),
       });

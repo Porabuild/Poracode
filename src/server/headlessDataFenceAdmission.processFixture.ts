@@ -1,3 +1,4 @@
+import {parentChannel} from "@/shared/ipc/transport/framedChild";
 import { HostOwnerController } from "@/backend/ownership/HostOwnerController";
 import { HostDataFence } from "@/backend/ownership/hostDataFence";
 import { resolveHostRootPaths } from "@/backend/ownership/hostRootPaths";
@@ -51,8 +52,7 @@ async function run({ operation, baseDir }: AdmissionRequest): Promise<AdmissionR
         port: 0,
         signal: cancellation.signal,
       });
-      // The free probe has been acquired synchronously; cancellation occurs
-      // across its await, before release and the initialization boundary.
+      // Cancel while admission is in flight, before profile initialization.
       if (operation === "cancel") cancellation.abort(new Error("fixture-startup-canceled"));
       host = await creation;
       const { getSqlite } = await import("@/host/db/connection");
@@ -71,6 +71,7 @@ async function run({ operation, baseDir }: AdmissionRequest): Promise<AdmissionR
   }
 }
 
-process.on("message", (request: AdmissionRequest) => {
-  void run(request).then((reply) => process.send?.(reply));
+const parent = parentChannel();
+parent.onMessage( (request) => {
+  void run(request as AdmissionRequest).then((reply) => parent.send(reply));
 });

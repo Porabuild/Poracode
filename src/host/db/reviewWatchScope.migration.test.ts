@@ -3,12 +3,13 @@ import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import type { ForgeReviewScope, PrWatch } from "@/shared/contracts";
 import { closeDatabase, getSqlite, initDatabase } from "./connection";
-import { dbUpsertProject } from "./projectsThreads";
-import { dbGetPrWatch, dbPatchPrWatchRuntime, dbUpsertPrWatch } from "./prWatches";
+import { dbUpsertProject } from "./projectWrites.testFixtures";
+import { dbGetPrWatch } from "./prWatches.testFixtures";
+import { dbPatchPrWatchRuntime, dbUpsertPrWatch } from "./prWatches.testFixtures";
 import {
   dbAdmitPrWatchExecution,
   dbReadPrWatchExecutionSnapshot,
-} from "./prWatchExecutionAdmission";
+} from "./prWatchExecutionAdmission.testFixtures";
 import { DATABASE_MIGRATIONS, LATEST_SCHEMA_VERSION } from "./migrations";
 import { nativeBindingEnv, sqliteAvailable } from "./runtimeItems.testFixtures";
 import {

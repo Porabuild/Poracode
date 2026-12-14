@@ -1,3 +1,6 @@
+import { applyIdleExperiment } from "@/host/db/experimentIntents.testFixtures";
+import { startNativeTestWriter } from "@/host/db/nativeWriter.testFixtures";
+import { closeAsyncDatabaseWrites } from "@/host/db/asyncWrites";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -9,10 +12,12 @@ import type {
   Thread,
 } from "@/shared/contracts";
 import { LEGACY_CREW_BINDING_VERSION, type CrewRole, type ThreadCrewBinding } from "@/shared/crew";
-import { closeDatabase, dbGetProject, dbGetThread, initDatabase } from "@/host/db";
-import { dbApplyExperimentIntent } from "@/host/db/experimentIntents";
+import { initDatabase } from "@/host/db/connection";
+import { closeDatabase } from "@/host/db";
+import { dbGetProject, dbGetThread } from "@/host/db/projectsThreads.testFixtures";
 import { dbSetProjectLastDraftConfig } from "@/host/db/catalogIntents";
-import { dbUpdateProject, dbUpsertProject, dbUpsertThread } from "@/host/db/projectsThreads";
+import { dbUpsertThread } from "@/host/db/threadWrites.testFixtures";
+import { dbUpdateProject, dbUpsertProject } from "@/host/db/projectWrites.testFixtures";
 import {
   createClosedDatabaseTemplate,
   type ClosedDatabaseTemplate,
@@ -95,26 +100,30 @@ describe.skipIf(!sqliteAvailable)("host crew version pinning (real sqlite)", () 
     );
   });
 
-  afterEach(() => {
+  afterEach(async () => {
+    await closeAsyncDatabaseWrites();
     closeDatabase();
     rmSync(dir, { recursive: true, force: true });
     delete process.env.PORACODE_BETTER_SQLITE3_NATIVE_BINDING;
   });
 
   describe("remote thread creation", () => {
-    it("persists a 7-role crew sent as version 1 at version 3", () => {
-      createRemoteThread(createCommand("swarm", crewOf(LEGACY_CREW_BINDING_VERSION, 7)));
+    it("persists a 7-role crew sent as version 1 at version 3", async () => {
+      await startNativeTestWriter(join(dir, "state.sqlite"));
+      await createRemoteThread(createCommand("swarm", crewOf(LEGACY_CREW_BINDING_VERSION, 7)));
       expect(storedCrewVersion("swarm")).toMatchObject({ version: 3 });
       expect(storedCrewVersion("swarm")?.roles).toHaveLength(7);
     });
 
-    it("keeps a 2-role version 1 crew at version 1", () => {
-      createRemoteThread(createCommand("small", crewOf(LEGACY_CREW_BINDING_VERSION, 2)));
+    it("keeps a 2-role version 1 crew at version 1", async () => {
+      await startNativeTestWriter(join(dir, "state.sqlite"));
+      await createRemoteThread(createCommand("small", crewOf(LEGACY_CREW_BINDING_VERSION, 2)));
       expect(storedCrewVersion("small")).toMatchObject({ version: 1 });
     });
 
-    it("stores no crew when none was sent", () => {
-      createRemoteThread({
+    it("stores no crew when none was sent", async () => {
+      await startNativeTestWriter(join(dir, "state.sqlite"));
+      await createRemoteThread({
         ...createCommand("plain", crewOf(1, 1)),
         config: { model: "sonnet" },
       });
@@ -152,9 +161,10 @@ describe.skipIf(!sqliteAvailable)("host crew version pinning (real sqlite)", () 
       expect(dbGetProject("project-1")?.lastDraftConfig?.crew).toMatchObject({ version: 1 });
     });
 
-    it("pins lastDraftConfig.crew on the narrow draft write", () => {
+    it("pins lastDraftConfig.crew on the narrow draft write", async () => {
+      await startNativeTestWriter(join(dir, "state.sqlite"));
       expect(
-        dbSetProjectLastDraftConfig("project-1", {
+        await dbSetProjectLastDraftConfig("project-1", {
           agentKind: "claude",
           model: "sonnet",
           crew: crewOf(1, 7),
@@ -196,7 +206,8 @@ describe.skipIf(!sqliteAvailable)("host crew version pinning (real sqlite)", () 
       worktreeBranch: `poracode/experiment-${threadId}`,
     });
 
-    it("pins the crew on candidate threads and replays the same creation idempotently", () => {
+    it("pins the crew on candidate threads and replays the same creation idempotently", async () => {
+      await startNativeTestWriter(join(dir, "state.sqlite"));
       const experiment = record(["big", "small"]);
       const intent = {
         kind: "create" as const,
@@ -204,12 +215,15 @@ describe.skipIf(!sqliteAvailable)("host crew version pinning (real sqlite)", () 
         record: experiment,
         threads: [spec("big", crewOf(1, 7)), spec("small", crewOf(1, 2))],
       };
-      expect(dbApplyExperimentIntent(intent)).toMatchObject({ status: "applied" });
+      expect(await applyIdleExperiment(intent)).toMatchObject({ status: "applied" });
       expect(storedCrewVersion("big")).toMatchObject({ version: 3 });
       expect(storedCrewVersion("small")).toMatchObject({ version: 1 });
       // The projection check compares the stored row with the pinned spec, so a
       // replay of the same client command is recognised, not refused as a conflict.
-      expect(dbApplyExperimentIntent(intent)).toEqual({ status: "already_exists" });
+      expect(await applyIdleExperiment(intent)).toMatchObject({
+        status: "applied",
+        stage: "unchanged",
+      });
     });
   });
 });

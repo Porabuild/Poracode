@@ -42,7 +42,6 @@ export function parseArgs(argv, extraFlags = {}) {
     force: false,
     hostOnly: false,
     platform: null,
-    require: false,
   };
   for (const flag of Object.keys(extraFlags)) options[flag] = false;
   for (let index = 0; index < argv.length; index += 1) {
@@ -50,7 +49,7 @@ export function parseArgs(argv, extraFlags = {}) {
     if (argument === "--check") options.check = true;
     else if (argument === "--force") options.force = true;
     else if (argument === "--host-only") options.hostOnly = true;
-    else if (argument === "--require") options.require = true;
+    else if (argument === "--require") continue; // Accepted for existing build commands. All helpers are required.
     else if (argument === "--platform" || argument === "--arch") {
       const value = argv[index + 1];
       if (!value || value.startsWith("--")) throw new Error(`${argument} requires a value`);
@@ -516,34 +515,14 @@ export function runNativeHelperPrepare(spec, io = {}) {
   const manifestPath = join(resourcesRoot, "manifest.json");
   const expectedVersion = spec.expectedVersion();
 
-  let targets;
-  try {
-    targets = requestedTargets(
-      platform,
-      options.arch,
-      options.hostOnly,
-      hostArch,
-      ctx.targetTable,
-      spec.noun,
-    );
-  } catch (error) {
-    // A host with no target for --host-only (e.g. linux-riscv64) warns and
-    // exits 0 so the JavaScript fallback is used — unless --require or
-    // --check asked for a real artifact, or --arch was given explicitly
-    // (an explicit request must fail rather than silently warn).
-    if (
-      spec.unsupportedHostArch === "warn" &&
-      error instanceof UnsupportedArchError &&
-      options.hostOnly &&
-      !options.require &&
-      !options.check &&
-      options.arch == null
-    ) {
-      console.warn(`[${spec.scriptName}] ${error.message}; the JavaScript relay will be used`);
-      return;
-    }
-    throw error;
-  }
+  const targets = requestedTargets(
+    platform,
+    options.arch,
+    options.hostOnly,
+    hostArch,
+    ctx.targetTable,
+    spec.noun,
+  );
 
   if (options.check) {
     if (!existsSync(manifestPath))
@@ -565,11 +544,7 @@ export function runNativeHelperPrepare(spec, io = {}) {
   }
 
   if (!commandExists("cargo") || !commandExists("rustup")) {
-    const message = spec.missingToolMessage(platform);
-    if (options.require && !spec.allowMissing()) throw new Error(message);
-    if (spec.allowMissing()) mkdirSync(resourcesRoot, { recursive: true });
-    console.warn(`[${spec.scriptName}] ${message}`);
-    return;
+    throw new Error("Rust cargo/rustup is required to build " + spec.binaryName);
   }
 
   const targetDirectory = cargoTargetDirectory(spec.crateRoot);

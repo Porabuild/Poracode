@@ -412,7 +412,7 @@ describe("ThreadSessionManager restart admission", () => {
     await expect(send).resolves.toBeUndefined();
 
     failTurn.resolve();
-    await runtime.waitForExpectedError(1_000);
+    await runtime.waitForExpectedError();
     manager.flushCanonicalEventsForShutdown();
 
     expect(manager.sessions.get(THREAD_ID)).toMatchObject({

@@ -407,10 +407,9 @@ Before selecting a reference implementation, apply the [cross-provider integrati
   provider folder. See
   [Provider Isolation — Hard Rules](#provider-isolation--hard-rules).
 - L1 hook plugin → `pluginId`/`installPlugin`/`pluginLaunchExtras` plus a
-  `plugin/` dir containing `plugin.json` and exactly one staged runtime
-  (`forward.mjs`). Packaging discovers
-  these automatically; `prepareAgentPlugins.test.ts` pins the provider set and
-  staged asset shape. Hook Node resolution:
+  `plugin/` dir containing `plugin.json` and a declarative hook-spec.json.
+  Packaging discovers both files and the installer stages the Rust executable.
+  See the command and deployment details in
   [Provider Runtime](provider-runtime.md#hook-runtime-resolution).
 - OSC status (title spinner / iTerm2 progress) → `handleOscTitle` /
   `handleOscNotification` (see Grok); OSC 7501 Program Status →

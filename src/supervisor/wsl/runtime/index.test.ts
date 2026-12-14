@@ -16,6 +16,15 @@ const getWslCommandMock = vi.hoisted(() => vi.fn<() => string>(() => "wsl.exe"))
 const pathExistsMock = vi.hoisted(() =>
   vi.fn<(distro: string, path: string) => Promise<boolean>>(),
 );
+const runNativeCommandMock = vi.hoisted(() =>
+  vi.fn<
+    (
+      command: string,
+      args: readonly string[],
+      options?: { timeout?: number; signal?: AbortSignal },
+    ) => Promise<{ stdout: string; stderr: string }>
+  >(),
+);
 
 vi.mock("../../agents/base", () => ({
   batchWslCommandsAsync: batchWslCommandsAsyncMock,
@@ -24,6 +33,9 @@ vi.mock("../../agents/base", () => ({
   resolveWslHomeDirectory: resolveWslHomeDirectoryMock,
   resolveWslHomeDirectoryAsync: resolveWslHomeDirectoryAsyncMock,
   getWslCommand: getWslCommandMock,
+}));
+vi.mock("@/shared/native/runNativeCommand", () => ({
+  runNativeCommand: runNativeCommandMock,
 }));
 
 vi.mock("../staging", () => ({
@@ -64,6 +76,28 @@ beforeEach(() => {
   execInWslMock.mockReset();
   getWslCommandMock.mockReturnValue("wsl.exe");
   pathExistsMock.mockReset().mockResolvedValue(false);
+  runNativeCommandMock.mockReset().mockImplementation(async (_command, args) => {
+    const distro = args[1];
+    if (distro && args[3] === "sh") {
+      return { stdout: resolveWslHomeDirectoryMock(distro) ?? "", stderr: "" };
+    }
+    const script = args[7];
+    const token = script?.match(/(__PORACODE_BOOTSTRAP_[A-Fa-f0-9]+__)/u)?.[1];
+    const commands = [...(script ?? "").matchAll(/\((.*?)\) 2>\/dev\/null;/gsu)].map(
+      (match) => match[1] ?? "",
+    );
+    if (!distro || !token || commands.length === 0) {
+      throw new Error("unexpected native WSL bootstrap command");
+    }
+    const results = await batchWslCommandsAsyncMock(distro, commands);
+    const stdout = results
+      .map(
+        (result, index) =>
+          `${token}:${String(index)}:start\n${result?.stdout ?? ""}\n${token}:${String(index)}:end`,
+      )
+      .join("\n");
+    return { stdout, stderr: "" };
+  });
 });
 
 afterEach(() => {
@@ -128,6 +162,8 @@ describe("resolveNodeForDistro", () => {
       nodeVersion: "22.4.0",
       source: "user-installed",
     });
+    expect(runNativeCommandMock).toHaveBeenCalledTimes(1);
+    expect(execInWslMock).not.toHaveBeenCalled();
   });
 
   it("emits probe-start, probe-result, and ready in order", async () => {

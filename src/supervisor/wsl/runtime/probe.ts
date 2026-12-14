@@ -1,15 +1,11 @@
-import { execFile } from "node:child_process";
 import { randomUUID } from "node:crypto";
-import { promisify } from "node:util";
+import { runNativeCommand } from "@/shared/native/runNativeCommand";
 import { parseNodeMajor } from "../../runtime/pinnedNode";
-import { batchWslCommandsAsync, getWslCommand } from "../../agents/base";
-
-const execFileAsync = promisify(execFile);
+import { getWslCommand } from "../../agents/base";
 
 export type LinuxArch = "x64" | "arm64";
 
 export interface NodeProbeOptions {
-  useBridge?: boolean;
   signal?: AbortSignal;
 }
 
@@ -24,10 +20,11 @@ export async function probeUserNode(
   options?: NodeProbeOptions,
 ): Promise<{ nodePath: string; version: string } | null> {
   const commands = ["command -v node", "node --version 2>/dev/null"];
-  const [pathResult, versionResult] =
-    options?.useBridge === false
-      ? await batchWslCommandsForBootstrap(distro, commands, options?.signal)
-      : await batchWslCommandsAsync(distro, commands);
+  const [pathResult, versionResult] = await batchWslCommandsForBootstrap(
+    distro,
+    commands,
+    options?.signal,
+  );
 
   const nodePath = (pathResult?.stdout ?? "").trim();
   const versionRaw = (versionResult?.stdout ?? "").trim();
@@ -40,13 +37,9 @@ export async function probeUserNode(
 
 export async function probeDistroArch(
   distro: string,
-  useBridge: boolean,
   signal?: AbortSignal,
 ): Promise<LinuxArch | null> {
-  const [archResult] =
-    useBridge === false
-      ? await batchWslCommandsForBootstrap(distro, ["uname -m"], signal)
-      : await batchWslCommandsAsync(distro, ["uname -m"]);
+  const [archResult] = await batchWslCommandsForBootstrap(distro, ["uname -m"], signal);
   const out = (archResult?.stdout ?? "").trim();
   if (out === "x86_64" || out === "amd64") return "x64";
   if (out === "aarch64" || out === "arm64") return "arm64";
@@ -67,12 +60,10 @@ export async function batchWslCommandsForBootstrap(
     )
     .join("\n");
   try {
-    const { stdout } = await execFileAsync(
+    const { stdout } = await runNativeCommand(
       getWslCommand(),
       ["-d", distro, "--", "/bin/bash", "-l", "-i", "-c", script],
       {
-        encoding: "utf8",
-        windowsHide: true,
         timeout: 15_000,
         ...(signal ? { signal } : {}),
       },
@@ -114,12 +105,10 @@ export async function resolveWslHomeDirectoryForBootstrap(
   signal?: AbortSignal,
 ): Promise<string | undefined> {
   try {
-    const { stdout } = await execFileAsync(
+    const { stdout } = await runNativeCommand(
       getWslCommand(),
       ["-d", distro, "--", "sh", "-lc", 'printf %s "$HOME"'],
       {
-        encoding: "utf8",
-        windowsHide: true,
         timeout: 5_000,
         ...(signal ? { signal } : {}),
       },

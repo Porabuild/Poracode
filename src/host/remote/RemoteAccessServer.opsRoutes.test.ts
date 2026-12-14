@@ -2,7 +2,7 @@ import { networkInterfaces } from "node:os";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { HostResourceAdmissionStatus } from "@/shared/hostResourceAdmission";
 import { metricsResponseSchema } from "@/shared/remote/contract/routeSchemas";
-import { RemoteAccessServer, type RemoteAccessServerOptions } from "./RemoteAccessServer";
+import { RemoteAccessServer, type RemoteAccessServerOptions } from "./RemoteAccessServer.testFixtures";
 import { detectLanIpv4Address } from "./config";
 import { RELAY_LOOPBACK_HOP_HEADER } from "./server/security";
 import { relayLoopbackHopSecret } from "./server/relayHopSecret";

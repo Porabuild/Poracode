@@ -1,6 +1,6 @@
-import type { ChildProcess } from "node:child_process";
+import type { ProviderTransportProcess } from "@/shared/native/providerTransportClient";
 import type { ProjectLocation } from "@/shared/contracts";
-import { awaitProcessTermination } from "@/shared/awaitProcessTermination";
+import { stopProviderTransport } from "@/shared/native/stopProviderTransport";
 import { batchWslCommandsAsync, quotePosixShellArg } from "../../base";
 import type { MuseMspClient } from "./client";
 
@@ -14,16 +14,16 @@ async function killSurvivingWslHost(location: ProjectLocation, hostCookie: strin
   if (!result?.ok) throw new Error("Muse MSP WSL host termination could not be confirmed.");
 }
 
-/** Both the writer and transcript observer own their client, process group and WSL cookie. */
+/** Stop the native-owned provider and confirm any surviving WSL host is gone. */
 export async function stopMuseServeHost(
   location: ProjectLocation,
-  child: ChildProcess,
+  child: ProviderTransportProcess,
   client: Pick<MuseMspClient, "dispose">,
   hostCookie: string,
 ): Promise<void> {
   client.dispose();
   const stops = await Promise.allSettled([
-    awaitProcessTermination(child, { ownedProcessGroup: process.platform !== "win32" }),
+    stopProviderTransport(child),
     killSurvivingWslHost(location, hostCookie),
   ]);
   const failures = stops.filter((stop) => stop.status === "rejected");

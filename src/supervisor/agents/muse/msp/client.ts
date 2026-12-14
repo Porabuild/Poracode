@@ -1,25 +1,33 @@
-import { spawn, type ChildProcess } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import type { ProjectLocation } from "@/shared/contracts";
-import { terminateChildProcessTree } from "@/shared/processTree";
 import { assertAgentLaunchAllowed } from "@/supervisor/agentLaunchGuard";
+import {
+  startProviderTransport,
+  type ProviderTransportProcess,
+} from "@/shared/native/providerTransportClient";
 import { buildAgentCommand, prepareAgentLocationEnvironment } from "../../base";
 import { resolveProbeSpawnCwd } from "../../probeCwd";
 import { classifyMuseServeExit } from "./exitClassification";
 import {
   MspRpcError,
-  parseMspFrame,
   parseMspInitializeResult,
   type MspInitializeResult,
   type MspRequestId,
-  type MspRpcErrorFrame,
-  type MspRpcNotification,
-  type MspRpcRequest,
-  type MspRpcSuccess,
 } from "./protocol";
-import { MuseMspStdioTransport, type MuseMspTransport } from "./stdioTransport";
+import {
+  MuseMspStdioTransport,
+  type MuseMspClassifiedMessage,
+  type MuseMspTransport,
+  type MuseMspTransportCommand,
+} from "./stdioTransport";
 
 export const MSP_DEFAULT_REQUEST_TIMEOUT_MS = 30_000;
+const MSP_MAX_PENDING_REQUESTS = 4_096;
+const MSP_MAX_TIMEOUT_MS = 24 * 60 * 60 * 1_000;
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return !!value && typeof value === "object" && !Array.isArray(value);
+}
 
 export type MuseMspNotificationHandler = (method: string, params: Record<string, unknown>) => void;
 export type MuseMspErrorHandler = (error: Error) => void;
@@ -48,7 +56,7 @@ export interface SpawnMuseServeHostOptions {
  * Spawn a `muse serve` session host with piped stdio, mirroring the Codex
  * app-server probe spawn (WSL project login-shell routing via `buildAgentCommand`,
  * own process group off Windows). Rejects when the process fails to spawn
- * or exits immediately; callers own teardown via `terminateChildProcessTree`
+ * or exits immediately; callers own teardown through hostd
  * plus `hostCookie` (a WSL project launch can outlive its Windows wrapper — the
  * cookie finds the surviving Linux process by environ for a bridge kill).
  */
@@ -56,7 +64,7 @@ export async function spawnMuseServeHost(
   location: ProjectLocation,
   options: SpawnMuseServeHostOptions,
 ): Promise<{
-  child: ChildProcess;
+  child: ProviderTransportProcess;
   transport: MuseMspStdioTransport;
   commandLabel: string;
   hostCookie: string;
@@ -69,30 +77,25 @@ export async function spawnMuseServeHost(
     PORACODE_MUSE_HOST_COOKIE: hostCookie,
   });
   const spawnCwd = options.isolateCwd === false ? cmd.cwd : resolveProbeSpawnCwd(location, cmd.cwd);
-  const ownedProcessGroup = process.platform !== "win32";
   // Mock-QA enforcement: the session host is a real provider CLI process, so
   // mock sessions refuse it whether it is spawned for a session or a probe.
   assertAgentLaunchAllowed("session-host");
-  const child = spawn(cmd.command, cmd.args, {
+  const { child, ready } = await startProviderTransport("muse", {
+    command: cmd.command,
+    args: cmd.args,
     ...(spawnCwd ? { cwd: spawnCwd } : {}),
-    env: { ...process.env, ...cmd.env, TERM: "xterm-256color" },
-    stdio: ["pipe", "pipe", "pipe"],
-    shell: false,
-    windowsHide: true,
-    detached: ownedProcessGroup,
+    env: { ...cmd.env, TERM: "xterm-256color" },
   });
   const transport = new MuseMspStdioTransport(child);
-
-  const spawnError = await new Promise<Error | undefined>((resolve) => {
-    child.once("error", (error) => resolve(error));
-    setImmediate(() => resolve(undefined));
-  });
-  if (spawnError) {
-    terminateChildProcessTree(child, { ownedProcessGroup });
-    throw new Error(`${tag} failed to spawn: ${spawnError.message}`);
+  try {
+    await ready;
+  } catch (error) {
+    child.kill("SIGTERM");
+    throw new Error(
+      `${tag} failed to spawn: ${error instanceof Error ? error.message : String(error)}`,
+    );
   }
   if (child.exitCode !== null) {
-    terminateChildProcessTree(child, { ownedProcessGroup });
     const classification = classifyMuseServeExit(child.exitCode, child.signalCode ?? null);
     throw new Error(
       `${tag} exited before handshake (${classification.kind}): ${classification.detail}${transport.formatOutput()}`,
@@ -104,19 +107,18 @@ export async function spawnMuseServeHost(
 interface PendingMspRequest {
   resolve: (result: Record<string, unknown>) => void;
   reject: (error: Error) => void;
-  timeout: NodeJS.Timeout;
+  watchdog: NodeJS.Timeout;
 }
 
 /**
- * Minimal MSP client: `initialize`/`initialized` handshake, id-correlated
- * requests with timeouts, server→client notification fan-out. Unknown
- * methods and fields pass through untouched — the schema is additive-open,
- * so the client never validates beyond the envelope (see `parseMspFrame`).
- * Higher-level session/turn flows belong in the structured session module.
+ * MSP session client. Rust owns provider-visible JSON-RPC ids, response
+ * correlation, handshake sequence and request deadlines. This layer maps
+ * opaque request handles to existing Promises and dispatches application
+ * notifications/server requests. Unknown methods and fields stay open.
  */
 export class MuseMspClient {
   private nextId = 1;
-  private readonly pending = new Map<MspRequestId, PendingMspRequest>();
+  private readonly pending = new Map<string, PendingMspRequest>();
   private readonly notificationHandlers = new Set<MuseMspNotificationHandler>();
   private readonly errorHandlers = new Set<MuseMspErrorHandler>();
   private readonly serverRequestHandlers = new Set<MuseMspServerRequestHandler>();
@@ -170,32 +172,55 @@ export class MuseMspClient {
     if (this.disposed) {
       return Promise.reject(new Error("Muse MSP client is disposed."));
     }
-    const id = this.nextId++;
+    if (this.pending.size >= MSP_MAX_PENDING_REQUESTS) {
+      return Promise.reject(new Error("Too many pending Muse MSP requests."));
+    }
+    const requestTimeoutMs = timeoutMs ?? this.defaultTimeoutMs;
+    if (
+      !Number.isSafeInteger(requestTimeoutMs) ||
+      requestTimeoutMs < 1 ||
+      requestTimeoutMs > MSP_MAX_TIMEOUT_MS
+    ) {
+      return Promise.reject(new Error("Muse MSP timeout must be between 1ms and 24h."));
+    }
+    const requestId = `msp-${this.nextId++}`;
     return new Promise<Record<string, unknown>>((resolve, reject) => {
-      const timeout = setTimeout(() => {
-        this.pending.delete(id);
-        reject(new Error(`Muse MSP request timed out: ${method}`));
-      }, timeoutMs ?? this.defaultTimeoutMs);
-      if (typeof timeout.unref === "function") timeout.unref();
-      this.pending.set(id, { resolve, reject, timeout });
+      // Rust owns the request deadline. Keep a slower watchdog only for a
+      // broken helper that fails to emit its timeout event.
+      const watchdog = setTimeout(() => {
+        if (!this.pending.delete(requestId)) return;
+        try {
+          this.transport.write({ msp: "cancel", requestId });
+        } catch {
+          // The timeout still settles the public promise if the host has gone.
+        }
+        reject(new Error(`Muse MSP request timed out: ${method} (native watchdog)`));
+      }, requestTimeoutMs + Math.max(100, requestTimeoutMs));
+      if (typeof watchdog.unref === "function") watchdog.unref();
+      this.pending.set(requestId, { resolve, reject, watchdog });
       try {
-        const frame: MspRpcRequest = {
-          jsonrpc: "2.0",
-          id,
+        const frame: MuseMspTransportCommand = {
+          msp: "request",
+          requestId,
           method,
           ...(params ? { params } : {}),
+          timeoutMs: requestTimeoutMs,
         };
         this.transport.write(frame);
       } catch (error) {
-        clearTimeout(timeout);
-        this.pending.delete(id);
+        clearTimeout(watchdog);
+        this.pending.delete(requestId);
         reject(error instanceof Error ? error : new Error("Muse MSP write failed."));
       }
     });
   }
 
   notify(method: string, params?: Record<string, unknown>): void {
-    const frame: MspRpcNotification = { jsonrpc: "2.0", method, ...(params ? { params } : {}) };
+    const frame: MuseMspTransportCommand = {
+      msp: "notification",
+      method,
+      ...(params ? { params } : {}),
+    };
     this.transport.write(frame);
   }
 
@@ -233,34 +258,48 @@ export class MuseMspClient {
     this.transport.dispose();
   }
 
-  private handleMessage(message: unknown): void {
-    const frame = parseMspFrame(message);
-    if (frame.kind === "response") {
-      const pending = this.pending.get(frame.id);
+  private handleMessage(message: MuseMspClassifiedMessage): void {
+    if (!isRecord(message.raw)) return;
+    const raw = message.raw;
+    if (message.classification === "response") {
+      const id = raw["id"];
+      if (typeof id !== "string") return;
+      const pending = this.pending.get(id);
       if (!pending) return;
-      this.pending.delete(frame.id);
-      clearTimeout(pending.timeout);
-      if (frame.error) {
+      const result = raw["result"];
+      const error = raw["error"];
+      if (!isRecord(result) && !isRecord(error)) return;
+      this.pending.delete(id);
+      clearTimeout(pending.watchdog);
+      if (isRecord(result)) {
+        pending.resolve(result);
+      } else {
+        const detail = error as Record<string, unknown>;
+        const data = isRecord(detail["data"]) ? detail["data"] : undefined;
+        const code = typeof detail["code"] === "number" ? detail["code"] : -32603;
+        const text = typeof detail["message"] === "string" ? detail["message"] : "MSP error";
+        const kind = data && typeof data["kind"] === "string" ? data["kind"] : undefined;
+        const retryable =
+          data && typeof data["retryable"] === "boolean" ? data["retryable"] : undefined;
         pending.reject(
-          new MspRpcError(frame.error.message, {
-            code: frame.error.code,
-            ...(typeof frame.error.data?.["kind"] === "string"
-              ? { kind: frame.error.data["kind"] }
-              : {}),
-            requestId: frame.id,
-            ...(frame.error.data ? { data: { ...frame.error.data } } : {}),
-            ...(frame.error.retryable !== undefined ? { retryable: frame.error.retryable } : {}),
+          new MspRpcError(text, {
+            code,
+            requestId: id,
+            ...(kind ? { kind } : {}),
+            ...(data ? { data: { ...data } } : {}),
+            ...(retryable !== undefined ? { retryable } : {}),
           }),
         );
-      } else {
-        pending.resolve(frame.result ?? {});
       }
       return;
     }
-    if (frame.kind === "notification") {
+    if (message.classification === "notification") {
+      const method = raw["method"];
+      if (typeof method !== "string") return;
+      const params = isRecord(raw["params"]) ? raw["params"] : {};
       for (const handler of [...this.notificationHandlers]) {
         try {
-          handler(frame.method, frame.params);
+          handler(method, params);
         } catch {
           // One bad subscriber must not break fan-out to the rest.
           // Handlers must stay non-blocking: the stdio server never severs a
@@ -269,8 +308,11 @@ export class MuseMspClient {
       }
       return;
     }
-    if (frame.kind === "request") {
-      this.answerServerRequest(frame.id, frame.method, frame.params);
+    if (message.classification === "request") {
+      const id = raw["id"];
+      const method = raw["method"];
+      if ((typeof id !== "number" && typeof id !== "string") || typeof method !== "string") return;
+      this.answerServerRequest(id, method, isRecord(raw["params"]) ? raw["params"] : {});
       return;
     }
     // Unknown frames are ignored so additive schema growth never breaks the client.
@@ -287,10 +329,10 @@ export class MuseMspClient {
     ): void => {
       try {
         if ("result" in payload) {
-          const response: MspRpcSuccess = { jsonrpc: "2.0", id, result: payload.result };
+          const response: MuseMspTransportCommand = { msp: "respond", id, result: payload.result };
           this.transport.write(response);
         } else {
-          const response: MspRpcErrorFrame = { jsonrpc: "2.0", id, error: payload.error };
+          const response: MuseMspTransportCommand = { msp: "respond", id, error: payload.error };
           this.transport.write(response);
         }
       } catch {
@@ -305,8 +347,8 @@ export class MuseMspClient {
       .then(() => handler({ id, method, params }))
       .then(
         (result) => respond({ result }),
-        (error: unknown) => {
-          console.warn(`[muse] MSP server-request handler failed for ${method}:`, error);
+        (_error: unknown) => {
+          console.warn("[muse] MSP server-request handler failed.");
           respond({ error: { code: -32603, message: `Handler failed for ${method}` } });
         },
       );
@@ -314,10 +356,15 @@ export class MuseMspClient {
 
   private failPending(error: Error): void {
     if (this.pending.size === 0) return;
-    const pending = [...this.pending.values()];
+    const pending = [...this.pending.entries()];
     this.pending.clear();
-    for (const { reject, timeout } of pending) {
-      clearTimeout(timeout);
+    for (const [requestId, { reject, watchdog }] of pending) {
+      clearTimeout(watchdog);
+      try {
+        this.transport.write({ msp: "cancel", requestId });
+      } catch {
+        // The transport may already be closed; the caller still needs rejection.
+      }
       reject(error);
     }
   }

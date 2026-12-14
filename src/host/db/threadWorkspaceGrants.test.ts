@@ -1,27 +1,24 @@
 import { ZodError } from "zod";
 import { describe, expect, it } from "vitest";
 import { getSqlite } from "./connection";
-import {
-  dbDeleteProject,
-  dbDeleteThread,
-  dbGetProject,
-  dbGetThread,
-  dbUpsertProject,
-  dbUpsertThread,
-} from "./projectsThreads";
-import { dbSyncAll, dbSyncChanges } from "./sync";
+import { dbGetProject, dbGetThread } from "./projectsThreads.testFixtures";
+import { dbDeleteThread, dbUpsertThread } from "./threadWrites.testFixtures";
+import { dbDeleteProject, dbUpsertProject } from "./projectWrites.testFixtures";
+import { dbSyncAll, dbSyncChanges } from "./sync.testFixtures";
 import { testThread } from "./runtimeItems.testFixtures";
 import { installWorkspaceGrantFixture } from "./threadWorkspaceGrants.testFixtures";
 import { MAX_THREAD_WORKSPACE_GRANT_OPERATIONS } from "./threadWorkspaceGrantsSchema";
 import {
-  dbBeginThreadWorkspaceGrantOperation,
-  dbCommitThreadWorkspaceGrants,
   dbGetThreadWorkspaceGrantOperation,
   dbGetUnresolvedThreadWorkspaceGrantOperation,
-  dbMarkThreadWorkspaceGrantDispatched,
   dbReadThreadWorkspaceGrantOwner,
+} from "./workspaceGrantReads.testFixtures";
+import {
+  dbBeginThreadWorkspaceGrantOperation,
+  dbCommitThreadWorkspaceGrants,
+  dbMarkThreadWorkspaceGrantDispatched,
   dbSettleThreadWorkspaceGrantFailure,
-} from "./threadWorkspaceGrants";
+} from "./workspaceGrantWrites.testFixtures";
 import { onProjectThreadDataChanged } from "./projectThreadChanges";
 import type { ProjectLocation } from "@/shared/contracts";
 

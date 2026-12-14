@@ -58,8 +58,8 @@ function writeFakeHelper(
 ): string {
   const path = join(artifactsDir, `fake-helper-${mode}-${Math.random().toString(36).slice(2)}.cjs`);
   const config = JSON.stringify(marker === undefined ? { mode } : { mode, marker });
-  const helperVersion = JSON.stringify(hello.helperVersion ?? "0.7.0");
-  const protocolVersion = hello.protocolVersion ?? 5;
+  const helperVersion = JSON.stringify(hello.helperVersion ?? "0.8.0");
+  const protocolVersion = hello.protocolVersion ?? 6;
   writeFileSync(
     path,
     [
@@ -318,7 +318,7 @@ describe.skipIf(!helperSuiteAvailable)("gitExecWorkerClient", () => {
     await expect(pending!).rejects.toMatchObject({ name: "AbortError", code: "ABORT_ERR" });
   });
 
-  it("falls back to inline execFile when the native binary is absent", async () => {
+  it("falls back to native command execution when the Git helper binary is absent", async () => {
     setGitExecWorkerPathForTests(join(artifactsDir, "nope-poracode-git-helper"));
     expect(execGitOnWorkerThread(fakeExecRequest({ maxBuffer: 1024 }))).toBeNull();
 

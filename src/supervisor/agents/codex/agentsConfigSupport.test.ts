@@ -1,6 +1,8 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
-const probeMock = vi.hoisted(() => vi.fn<() => [number, number, number] | null>(() => [0, 165, 0]));
+const probeMock = vi.hoisted(() =>
+  vi.fn<() => Promise<[number, number, number] | null>>(async () => [0, 165, 0]),
+);
 vi.mock("./plugin/install", () => ({ probeCodexCliSemver: probeMock }));
 
 import type { ProjectLocation } from "@/shared/contracts";
@@ -19,44 +21,44 @@ async function load() {
 }
 
 beforeEach(() => {
-  probeMock.mockReset().mockReturnValue([0, 165, 0]);
+  probeMock.mockReset().mockResolvedValue([0, 165, 0]);
 });
 
 describe("isCodexAgentsConfigSupported", () => {
   it("probes the native CLI once and caches the answer", async () => {
     const { isCodexAgentsConfigSupported } = await load();
 
-    expect(isCodexAgentsConfigSupported(native)).toBe(true);
-    expect(isCodexAgentsConfigSupported(native)).toBe(true);
+    await expect(isCodexAgentsConfigSupported(native)).resolves.toBe(true);
+    await expect(isCodexAgentsConfigSupported(native)).resolves.toBe(true);
     expect(probeMock).toHaveBeenCalledTimes(1);
   });
 
   it("treats an old or unreadable native CLI as unsupported", async () => {
-    probeMock.mockReturnValue([0, 144, 2]);
-    expect((await load()).isCodexAgentsConfigSupported(native)).toBe(false);
+    probeMock.mockResolvedValue([0, 144, 2]);
+    await expect((await load()).isCodexAgentsConfigSupported(native)).resolves.toBe(false);
 
-    probeMock.mockReturnValue(null);
-    expect((await load()).isCodexAgentsConfigSupported(native)).toBe(false);
+    probeMock.mockResolvedValue(null);
+    await expect((await load()).isCodexAgentsConfigSupported(native)).resolves.toBe(false);
   });
 
   it("never probes for WSL and stays unsupported until detection primes it", async () => {
     const { isCodexAgentsConfigSupported, primeCodexAgentsConfigSupport } = await load();
 
-    expect(isCodexAgentsConfigSupported(ubuntu)).toBe(false);
+    await expect(isCodexAgentsConfigSupported(ubuntu)).resolves.toBe(false);
     expect(probeMock).not.toHaveBeenCalled();
 
     primeCodexAgentsConfigSupport(ubuntu, "codex-cli 0.165.0");
-    expect(isCodexAgentsConfigSupported(ubuntu)).toBe(true);
+    await expect(isCodexAgentsConfigSupported(ubuntu)).resolves.toBe(true);
   });
 
   it("re-evaluates when detection reports a different version", async () => {
     const { isCodexAgentsConfigSupported, primeCodexAgentsConfigSupport } = await load();
 
     primeCodexAgentsConfigSupport(native, "codex-cli 0.144.0");
-    expect(isCodexAgentsConfigSupported(native)).toBe(false);
+    await expect(isCodexAgentsConfigSupported(native)).resolves.toBe(false);
 
     primeCodexAgentsConfigSupport(native, "codex-cli 0.165.0");
-    expect(isCodexAgentsConfigSupported(native)).toBe(true);
+    await expect(isCodexAgentsConfigSupported(native)).resolves.toBe(true);
     expect(probeMock).not.toHaveBeenCalled();
   });
 
@@ -66,7 +68,7 @@ describe("isCodexAgentsConfigSupported", () => {
 
     primeCodexAgentsConfigSupport(ubuntu, "codex-cli 0.165.0");
 
-    expect(isCodexAgentsConfigSupported(ubuntu)).toBe(true);
-    expect(isCodexAgentsConfigSupported(debian)).toBe(false);
+    await expect(isCodexAgentsConfigSupported(ubuntu)).resolves.toBe(true);
+    await expect(isCodexAgentsConfigSupported(debian)).resolves.toBe(false);
   });
 });

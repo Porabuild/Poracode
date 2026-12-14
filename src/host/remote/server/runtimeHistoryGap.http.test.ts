@@ -1,3 +1,5 @@
+import { startNativeTestWriter } from "@/host/db/nativeWriter.testFixtures";
+import { closeAsyncDatabaseWrites } from "@/host/db/asyncWrites";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -15,22 +17,22 @@ import {
   closeDatabase,
   getRuntimeThreadGapDescriptor,
   getRuntimeThreadGapNotice,
-  initDatabase,
   lookupRuntimeNotice,
 } from "@/host/db";
 import { RuntimePersistenceDurableStateUnavailableError } from "@/host/db/runtimePersistenceTypes";
-import { getSqlite } from "@/host/db/connection";
+import { initDatabase, getSqlite } from "@/host/db/connection";
 import {
   createClosedDatabaseTemplate,
   type ClosedDatabaseTemplate,
 } from "@/host/db/migratedDatabase.testFixtures";
-import { dbUpsertProject, dbUpsertThread } from "@/host/db/projectsThreads";
+import { dbUpsertThread } from "@/host/db/threadWrites.testFixtures";
+import { dbUpsertProject } from "@/host/db/projectWrites.testFixtures";
 import { nativeBindingEnv, sqliteAvailable } from "@/host/db/runtimeItems.testFixtures";
 import {
   RemoteAccessServer,
   type RemoteAccessServerInfo,
   type RemoteAccessServerOptions,
-} from "../RemoteAccessServer";
+} from "../RemoteAccessServer.testFixtures";
 
 /**
  * B1 GUI durable-gap recovery over the REAL HTTP server + REAL SQLite:
@@ -51,6 +53,7 @@ const MISSING_UUID = "00000000-0000-4000-8000-000000000000";
 
 afterEach(async () => {
   await Promise.all(servers.splice(0).map((server) => server.dispose()));
+  await closeAsyncDatabaseWrites();
   closeDatabase();
   for (const dir of tempDirs.splice(0)) rmSync(dir, { recursive: true, force: true });
 });
@@ -197,9 +200,13 @@ function snapshotItemRows(threadId: string): string {
   );
 }
 
-function openDb(dbPath: string, initOptions: { schemaMode?: "migrate" | "validate" } = {}): void {
+async function openDb(
+  dbPath: string,
+  initOptions: { schemaMode?: "migrate" | "validate" } = {},
+): Promise<void> {
   if (nativeBindingEnv) process.env.PORACODE_BETTER_SQLITE3_NATIVE_BINDING = nativeBindingEnv;
   initDatabase(dbPath, initOptions);
+  await startNativeTestWriter(dbPath);
   attachRuntimePersistenceDurableGapFromCurrentConnection();
 }
 
@@ -211,7 +218,7 @@ async function startServer(
   const dir = mkdtempSync(join(tmpdir(), "poracode-runtime-gap-"));
   tempDirs.push(dir);
   template ??= createClosedDatabaseTemplate(nativeBindingEnv);
-  openDb(template.copyInto(dir), { schemaMode: "validate" });
+  await openDb(template.copyInto(dir), { schemaMode: "validate" });
   seedProject();
   seed();
   const server = createServer(overrides, options);
@@ -635,7 +642,7 @@ describe.skipIf(!sqliteAvailable)("B1 runtime-gap recovery over real HTTP", () =
     const dir = mkdtempSync(join(tmpdir(), "poracode-runtime-gap-reopen-"));
     tempDirs.push(dir);
     const dbPath = join(dir, "state.sqlite");
-    openDb(dbPath);
+    await openDb(dbPath);
     seedProject();
     seedThread(THREAD, 1);
     insertGap(THREAD, "11111111-1111-4111-8111-111111111111");
@@ -659,8 +666,9 @@ describe.skipIf(!sqliteAvailable)("B1 runtime-gap recovery over real HTTP", () =
 
     // Close and reopen the same database: the binding receipt and the durable
     // notice both survive, and the retry is zero-write.
+    await closeAsyncDatabaseWrites();
     closeDatabase();
-    openDb(dbPath);
+    await openDb(dbPath);
     expect(getRuntimeThreadGapNotice(THREAD)?.acknowledgedToken).toBe(GAP_A);
     const writes = totalChanges();
     const replayed = await postJson(info, token, path, { episodeToken: GAP_A }, "ack-reopen");

@@ -24,6 +24,7 @@ import {
   buildElectronBuilderConfig,
   buildStagePackageJson,
   verifyDesktopExecdTargets,
+  verifyDesktopWslTargets,
   verifyLockedComputerUseResources,
 } from "./build-desktop-artifact.mjs";
 
@@ -170,18 +171,17 @@ void test("desktop packaging verifies every selected execd target and includes o
   }
 });
 
-void test("desktop packaging includes staged native helper resources only when present", () => {
+void test("desktop packaging requires hostd and includes other staged native helpers when present", () => {
   const included = parse(
     buildElectronBuilderConfig("branded", "win", true, "x64", true, {
       includeCredstore: true,
-      includeHostdbWriter: true,
-      includeHostd: true,
     }),
   );
   for (const [from, to] of [
     ["resources/credstore", "credstore"],
     ["resources/hostdb-writer", "hostdb-writer"],
     ["resources/hostd", "hostd"],
+    ["resources/chrome-native-host", "chrome-native-host"],
   ]) {
     assert.ok(
       included.extraResources.some((entry) => entry.from === from && entry.to === to),
@@ -189,9 +189,9 @@ void test("desktop packaging includes staged native helper resources only when p
     );
   }
   const omitted = parse(buildElectronBuilderConfig("branded", "win", true, "x64", true));
-  for (const from of ["resources/credstore", "resources/hostdb-writer", "resources/hostd"]) {
-    assert.ok(!omitted.extraResources.some((entry) => entry.from === from), from);
-  }
+  assert.ok(omitted.extraResources.some((entry) => entry.from === "resources/hostd"));
+  assert.ok(omitted.extraResources.some((entry) => entry.from === "resources/hostdb-writer"));
+  assert.ok(!omitted.extraResources.some((entry) => entry.from === "resources/credstore"));
 });
 
 void test("pins runtime, required peers and packaging tools to installed versions", (t) => {
@@ -247,6 +247,7 @@ void test("preserves supported Electron locales on Windows/Linux and macOS", () 
   assert.equal(keeps("it"), false);
   assert.ok(config.files.includes("!node_modules/effect/src/**/*"));
   assert.ok(config.files.includes("node_modules/**/*"));
+  assert.ok(config.asarUnpack.includes("dist/renderer/**/*"));
   assert.ok(config.asarUnpack.includes("node_modules/better-sqlite3/**/*"));
 });
 
@@ -329,4 +330,22 @@ void test("presigned macOS packaging preserves only the signed execd bytes", () 
     if (original === undefined) delete process.env.PORACODE_PRESIGNED_EXECD;
     else process.env.PORACODE_PRESIGNED_EXECD = original;
   }
+});
+
+test("Windows desktop requires both WSL services on both distro architectures", (t) => {
+  const root = mkdtempSync(join(tmpdir(), "wsl-stage-"));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const targets = ["linux-x64", "linux-arm64"];
+  for (const name of ["wslfs", "wslexec"]) {
+    const helper = "poracode-" + name;
+    const dir = join(root, "wsl-helpers", name);
+    for (const target of targets) {
+      mkdirSync(join(dir, target), { recursive: true });
+      writeFileSync(join(dir, target, helper), "fixture");
+    }
+    writeFileSync(join(dir, "manifest.json"), JSON.stringify({ helper, targets }));
+  }
+  verifyDesktopWslTargets(root);
+  writeFileSync(join(root, "wsl-helpers/wslfs/linux-arm64/poracode-wslfs"), "");
+  assert.throws(() => verifyDesktopWslTargets(root), /linux-arm64/u);
 });

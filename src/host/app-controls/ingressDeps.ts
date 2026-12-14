@@ -1,5 +1,7 @@
+import { readDatabaseAsync } from "@/host/db/asyncReads";
+import type { ThreadEditBatch } from "@/host/remote/server/threadMetadataCommands";
 import { mkdirSync, statSync } from "node:fs";
-import type { Project, RemoteThreadCommand, Thread } from "@/shared/contracts";
+import type { Project, RemoteThreadCommand } from "@/shared/contracts";
 import {
   type RemoteProjectCommand,
   type RemoteProjectCommandResult,
@@ -7,29 +9,24 @@ import {
 } from "@/shared/remote";
 import { resolveImplicitThreadWorktreeBase } from "@/shared/threadWorktreeLaunch";
 import type { SharedSettings } from "@/shared/settings";
-import { HOME_PROJECT_ID } from "@/shared/homeScope";
 import {
   beginProjectRemoval,
   dbDeleteProject,
   dbDeleteThread,
-  dbFindProjectByLocation,
-  dbGetProject,
-  dbGetProjects,
-  dbGetThread,
-  dbGetThreads,
   dbReorderProjectRelative,
   dbSetProjectLastDraftConfig,
   dbSetProjectWorkspace,
   dbUpdateProject,
-  dbUpsertProject,
+  dbRegisterProject,
   dbUpsertThread,
 } from "@/host/db";
 import {
+  assertPersistedThreadGroupChangeSafe,
   discardPersistedProjectExperiments,
-  readPersistedExperiments,
+  isExperimentGroup,
 } from "@/host/remote/experimentOwnership";
 import { applyRemoteProjectCommand } from "@/host/remote/projectCommands";
-import { sortOrderForThread } from "@/host/remote/server/snapshots";
+import { dbCommitThreadEdits } from "@/host/db/threadEdits";
 import { ensureHomeProjectRow } from "@/host/schedules";
 import {
   createAppThread,
@@ -64,7 +61,7 @@ export interface AppControlsIngressDepsParams {
 export interface SharedAppControlsIngressDeps {
   directoryExists(path: string): boolean;
   applyProjectCommand(command: RemoteProjectCommand): Promise<RemoteProjectCommandResult>;
-  updateProject(project: Project): void;
+  updateProject(project: Project, previous: Project): Promise<void>;
   /**
    * Launch a thread; the optional per-call admission options stay host-only
    * and ephemeral (never part of the wire request).
@@ -74,8 +71,8 @@ export interface SharedAppControlsIngressDeps {
     options?: CreateAppThreadLaunchOptions,
   ): Promise<CreateAppThreadResult>;
   /** Fails closed when durable experiment ownership cannot be read. */
-  isExperimentGroup(groupId: string): boolean;
-  updateThreadRow(threadId: string, mutate: (thread: Thread) => Thread): void;
+  isExperimentGroup(groupId: string): boolean | Promise<boolean>;
+  commitThreadEdits(batch: ThreadEditBatch): Promise<void>;
   publishThreadsChanged?(threadIds: readonly string[]): void;
 }
 
@@ -85,11 +82,8 @@ export interface SharedAppControlsIngressDeps {
  * app-controls home-project resolution through here so host-local project
  * creation reaches remote membership instead of silently diverging.
  */
-export function ensureHomeProjectWithPublish(publishProjectsChanged: () => void): Project {
-  const existed = dbGetProject(HOME_PROJECT_ID) != null;
-  const project = ensureHomeProjectRow();
-  if (!existed) publishProjectsChanged();
-  return project;
+export function ensureHomeProjectWithPublish(publishProjectsChanged: () => void): Promise<Project> {
+  return ensureHomeProjectRow(publishProjectsChanged);
 }
 
 /**
@@ -111,8 +105,7 @@ export function buildSharedAppControlsIngressDeps(
   } = params;
   return {
     ...(publishThreadsChanged ? { publishThreadsChanged } : {}),
-    isExperimentGroup: (groupId) =>
-      readPersistedExperiments().some((experiment) => experiment.id === groupId),
+    isExperimentGroup,
     directoryExists: (path) => {
       try {
         return statSync(path).isDirectory();
@@ -122,9 +115,9 @@ export function buildSharedAppControlsIngressDeps(
     },
     applyProjectCommand: async (command) => {
       const application = await applyRemoteProjectCommand(command, {
-        getProjects: dbGetProjects,
-        getProject: dbGetProject,
-        findProjectByLocation: dbFindProjectByLocation,
+        getProjects: () => readDatabaseAsync("projects", []),
+        getProject: (id) => readDatabaseAsync("project", [id]),
+        findProjectByLocation: (location) => readDatabaseAsync("projectByLocation", [location]),
         beginProjectRemoval,
         reorderProject: (input) => dbReorderProjectRelative(input),
         setProjectWorkspace: (projectId, workspaceId) =>
@@ -138,16 +131,11 @@ export function buildSharedAppControlsIngressDeps(
         relocateProjectRuntime: async (projectId, newLocation) => {
           await call("relocateProject", { projectId, newLocation });
         },
-        hasRunningProjectThread: (projectId) =>
-          dbGetThreads().some(
-            (thread) => thread.projectId === projectId && thread.status === "working",
-          ),
-        listProjectThreadIds: (projectId) =>
-          dbGetThreads()
-            .filter((thread) => thread.projectId === projectId)
-            .map((thread) => thread.id),
-        upsertProject: (project, sortOrder) => dbUpsertProject(project, sortOrder),
-        updateProject: (project) => dbUpdateProject(project),
+        hasRunningProjectThread: async (id) =>
+          (await readDatabaseAsync("projectThreadIds", [id, true])).length > 0,
+        listProjectThreadIds: (id) => readDatabaseAsync("projectThreadIds", [id]),
+        upsertProject: (project, sortOrder) => dbRegisterProject(project, sortOrder),
+        updateProject: (project, previous) => dbUpdateProject(project, previous),
         deleteProject: (projectId) => dbDeleteProject(projectId),
         closeThread: (threadId) =>
           call("closeThreadConfirmed", { threadId }).catch(() => ({ confirmed: false })),
@@ -164,8 +152,8 @@ export function buildSharedAppControlsIngressDeps(
       publishProjectsChanged();
       return parsed;
     },
-    updateProject: (project) => {
-      dbUpdateProject(project);
+    updateProject: async (project, previous) => {
+      await dbUpdateProject(project, previous);
       publishProjectsChanged();
     },
     createThread: async (request, options) => {
@@ -200,11 +188,11 @@ export function buildSharedAppControlsIngressDeps(
             }).then(() => undefined),
           sendThreadCommand,
           ensureHomeProject: () => ensureHomeProjectWithPublish(publishProjectsChanged),
-          getProject: dbGetProject,
+          getProject: (id) => readDatabaseAsync("project", [id]),
           getSharedSettings,
           upsertThread: dbUpsertThread,
           deleteThread: dbDeleteThread,
-          threadExists: (threadId) => dbGetThread(threadId) != null,
+          threadExists: async (threadId) => (await readDatabaseAsync("thread", [threadId])) != null,
           onUncertainLaunch: (threadId) => publishThreadsChanged?.([threadId]),
         },
         request,
@@ -216,13 +204,19 @@ export function buildSharedAppControlsIngressDeps(
       publishThreadsChanged?.([result.threadId]);
       return result;
     },
-    updateThreadRow: (threadId, mutate) => {
-      // Sort order genuinely needs the full list (sortOrderForThread indexes
-      // into it), so the single row is read from that same snapshot.
-      const threads = dbGetThreads();
-      const current = threads.find((entry) => entry.id === threadId);
-      if (!current) return;
-      dbUpsertThread(mutate(current), sortOrderForThread(threads, threadId));
+    commitThreadEdits: async (batch) => {
+      const group = batch.commands.find(
+        (command) =>
+          command.threadId === batch.threadId &&
+          (command.kind === "set-group" || command.kind === "clear-group"),
+      );
+      const revision = group
+        ? await assertPersistedThreadGroupChangeSafe(
+            batch.expectedGroupId,
+            group.kind === "set-group" ? group.groupId : undefined,
+          )
+        : undefined;
+      return dbCommitThreadEdits(batch, revision);
     },
   };
 }

@@ -1,10 +1,9 @@
+import { StringDecoder } from "node:string_decoder";
 import { spawn, type ChildProcess, type StdioOptions } from "node:child_process";
 import { getWslCommand } from "../agents/base";
 
 /**
- * Long-lived `wsl.exe` child whose stdout is parsed line by line. Used by:
- *   - `projectWatcher.spawnWslWatcher` — bash script invoking the parcel watcher
- *   - `WslBridgeServer` — `node bridge.mjs` listening inside the distro
+ * Long-lived WSL child with a line-oriented native helper protocol.
  *
  * The helper is intentionally minimal: any "what command to run" decision
  * stays in the caller (it owns `argv`), and we only standardise the wsl.exe
@@ -15,8 +14,7 @@ export interface WslLineChildOpts {
   /** Optional `--cd <path>` (Linux-style path inside the distro). */
   cwd?: string;
   /**
-   * Argv passed verbatim after `--`, e.g. `["bash", "-lc", "<script>"]` or
-   * `["node", "/home/me/.poracode/bridge/bridge.mjs"]`.
+   * Argv passed verbatim after the WSL argument separator.
    */
   argv: string[];
   /**
@@ -97,9 +95,10 @@ export function attachLineSplitter(
   opts: Pick<WslLineChildOpts, "onLine" | "onError">,
 ): void {
   if (!child.stdout) return;
+  const decoder = new StringDecoder("utf8");
   let buffer = "";
   child.stdout.on("data", (chunk: Buffer | string) => {
-    buffer += typeof chunk === "string" ? chunk : chunk.toString("utf8");
+    buffer += typeof chunk === "string" ? chunk : decoder.write(chunk);
     let nlIndex = buffer.indexOf("\n");
     while (nlIndex !== -1) {
       const raw = buffer.slice(0, nlIndex);

@@ -14,8 +14,7 @@ import {
   type AutomationsSnapshot,
   type UpdateScheduleRunStatePayload,
 } from "@/shared/contracts";
-import type { ScheduleRuntimePatch } from "@/host/db/schedules";
-import { routeScheduleRunsInterrupt } from "./writeRouting";
+import type { ScheduleRuntimePatch } from "@/host/db/scheduleRuntimePatch";
 import { normalizeCronExpression } from "@/shared/contracts/schedule";
 import { advanceScheduleRunAt, nextScheduleRunAt } from "@/shared/schedules";
 import { toErrorMessage } from "@/shared/errorMessage";
@@ -28,6 +27,7 @@ const MISFIRE_GRACE_MS = 1_000;
 class ScheduleRetryCancelledError extends Error {}
 
 export interface ScheduleStore {
+  pending?(id: string): Promise<void> | undefined;
   list(): ScheduledTask[];
   get(id: string): ScheduledTask | null;
   upsert(task: ScheduledTask): void;
@@ -43,18 +43,15 @@ export interface ScheduleStore {
 
 export interface ScheduleServiceOptions {
   store: ScheduleStore;
+  prepare?: () => Promise<void>;
+  admitExecution?: (task: ScheduledTask) => Promise<void>;
   runTask: ScheduleTaskRunner;
   cancelRun?(runId: string): boolean;
   recordSkipped?(task: ScheduledTask, context: ScheduleRunContext): void;
-  onRetryingRun?(runId: string): void;
-  onRetryWaitFinished?(runId: string, continuing: boolean): void;
-  /**
-   * Called during post-startup normalization for each task that was left in a
-   * `running` state by a previous process. Lets the run-history layer mark its
-   * dangling run rows as "interrupted". Optional so existing callers/tests keep
-   * working unchanged.
-   */
-  onStartupInterrupted?(scheduleId: string): void;
+  onRetryingRun?(runId: string): void | Promise<void>;
+  onRetryWaitFinished?(runId: string, continuing: boolean): void | Promise<void>;
+  /** Sweep dangling attempts even if the schedule's latest status changed. */
+  onStartupInterrupted?(scheduleId: string): void | Promise<void>;
   /**
    * Reports per-task failures that must not abort the loop: a refused running
    * save for one due task, a failed settlement write, or a failing startup
@@ -62,11 +59,12 @@ export interface ScheduleServiceOptions {
    * way. Optional so existing callers/tests keep working unchanged.
    */
   onError?(scheduleId: string, error: unknown): void;
-  getRun?(id: string): ScheduledTaskRun | null;
-  listRuns?(scheduleId: string): ScheduledTaskRun[];
-  listInbox?(query: ScheduleRunInboxQuery): ScheduledTaskRun[];
-  unreadCount?(): number;
-  updateRunState?(payload: UpdateScheduleRunStatePayload): ScheduledTaskRun | null;
+  getRun?(id: string): Promise<ScheduledTaskRun | null>;
+  listTasks?(): Promise<ScheduledTask[]>;
+  listRuns?(scheduleId: string): Promise<ScheduledTaskRun[]>;
+  listInbox?(query: ScheduleRunInboxQuery): Promise<ScheduledTaskRun[]>;
+  snapshot?(query: ScheduleRunInboxQuery): Promise<AutomationsSnapshot>;
+  updateRunState?(payload: UpdateScheduleRunStatePayload): Promise<ScheduledTaskRun | null>;
   now?: () => number;
   tickIntervalMs?: number;
 }
@@ -79,7 +77,7 @@ export class ScheduleService {
   private readonly retryWaiters = new Map<
     string,
     {
-      timer: ReturnType<typeof setTimeout>;
+      timer?: ReturnType<typeof setTimeout>;
       resolve: (continueRetrying: boolean) => void;
       runId: string | null;
     }
@@ -89,6 +87,23 @@ export class ScheduleService {
   private disposed = false;
 
   constructor(private readonly options: ScheduleServiceOptions) {}
+
+  async prepare() {
+    this.assertOpen();
+    await this.options.prepare?.();
+    this.assertOpen();
+  }
+
+  admitExecution(task: ScheduledTask) {
+    this.assertOpen();
+    if (!this.options.admitExecution) throw new Error("Schedule admission unavailable.");
+    return this.options.admitExecution(task);
+  }
+
+  recordRunStatus(id: string, patch: ScheduleRuntimePatch) {
+    this.assertOpen();
+    this.options.store.patchRuntime(id, patch);
+  }
 
   start(): void {
     if (this.started || this.disposed) return;
@@ -110,9 +125,10 @@ export class ScheduleService {
     this.startFailureUntil.clear();
   }
 
-  list(): ScheduledTask[] {
+  list(): Promise<ScheduledTask[]> {
     this.assertOpen();
-    return this.options.store.list();
+    if (!this.options.listTasks) throw new Error("Schedule list unavailable.");
+    return this.options.listTasks();
   }
 
   get(id: string): ScheduledTask | null {
@@ -120,33 +136,31 @@ export class ScheduleService {
     return this.options.store.get(id);
   }
 
-  runs(id: string): ScheduledTaskRun[] {
+  pending(id: string): Promise<void> | undefined {
+    return this.options.store.pending?.(id);
+  }
+
+  async runs(id: string): Promise<ScheduledTaskRun[]> {
     this.requireTask(id);
     return this.options.listRuns?.(id) ?? [];
   }
-
-  getRun(id: string): ScheduledTaskRun | null {
+  async getRun(id: string): Promise<ScheduledTaskRun | null> {
     this.assertOpen();
     return this.options.getRun?.(id) ?? null;
   }
-
-  inbox(query: ScheduleRunInboxQuery): ScheduledTaskRun[] {
+  async inbox(query: ScheduleRunInboxQuery): Promise<ScheduledTaskRun[]> {
     this.assertOpen();
     return this.options.listInbox?.(query) ?? [];
   }
-
-  snapshot(query: ScheduleRunInboxQuery): AutomationsSnapshot {
+  async snapshot(query: ScheduleRunInboxQuery): Promise<AutomationsSnapshot> {
     this.assertOpen();
-    return {
-      schedules: this.list(),
-      runs: this.inbox(query),
-      unreadCount: this.options.unreadCount?.() ?? 0,
-    };
+    if (!this.options.snapshot) throw new Error("Schedule snapshots unavailable.");
+    return this.options.snapshot(query);
   }
-
-  updateRunState(payload: UpdateScheduleRunStatePayload): ScheduledTaskRun | null {
+  async updateRunState(payload: UpdateScheduleRunStatePayload): Promise<ScheduledTaskRun | null> {
     this.assertOpen();
-    return this.options.updateRunState?.(payload) ?? null;
+    if (!this.options.updateRunState) throw new Error("Schedule run storage unavailable.");
+    return this.options.updateRunState(payload);
   }
 
   create(input: ScheduledTaskInput): ScheduledTask {
@@ -374,6 +388,12 @@ export class ScheduleService {
     const generation = this.retryGenerations.get(task.id) ?? 0;
     const retryIsCurrent = () =>
       !this.disposed && (this.retryGenerations.get(task.id) ?? 0) === generation;
+    const admission = this.pending(task.id);
+    if (admission) {
+      await admission;
+      if (!retryIsCurrent())
+        throw new ScheduleRetryCancelledError(msg("automation.retry.cancelled"));
+    }
     let context = initialContext;
     let failedRunId: string | null = null;
 
@@ -393,7 +413,6 @@ export class ScheduleService {
           return outcome;
         }
         failedRunId = outcome.runId;
-        this.options.onRetryingRun?.(outcome.runId);
       } catch (error) {
         if (
           error instanceof ScheduleRunPersistenceError ||
@@ -406,9 +425,15 @@ export class ScheduleService {
 
       const delaySeconds = this.retryDelaySeconds(retryPolicy, context.attempt);
       const continuing =
-        (await this.waitForRetry(task.id, delaySeconds * 1_000, failedRunId)) && retryIsCurrent();
-      if (failedRunId) this.options.onRetryWaitFinished?.(failedRunId, continuing);
-      if (!continuing) throw new ScheduleRetryCancelledError(msg("automation.retry.cancelled"));
+        retryIsCurrent() &&
+        (await this.waitForRetry(task.id, delaySeconds * 1_000, failedRunId)) &&
+        retryIsCurrent();
+      if (failedRunId) {
+        const receipt = this.options.onRetryWaitFinished?.(failedRunId, continuing);
+        if (receipt) await receipt;
+      }
+      if (!continuing || !retryIsCurrent())
+        throw new ScheduleRetryCancelledError(msg("automation.retry.cancelled"));
       if (!this.options.store.get(task.id)) {
         throw new Error(msg("automation.retry.taskDeleted"));
       }
@@ -434,19 +459,31 @@ export class ScheduleService {
     return 0;
   }
 
-  private waitForRetry(
+  private async waitForRetry(
     scheduleId: string,
     delayMs: number,
     runId: string | null,
   ): Promise<boolean> {
-    return new Promise((resolve) => {
-      const timer = setTimeout(() => {
-        this.retryWaiters.delete(scheduleId);
-        resolve(true);
-      }, delayMs);
-      timer.unref?.();
-      this.retryWaiters.set(scheduleId, { timer, resolve, runId });
-    });
+    // Cancellation can arrive before the pending retry is committed. Register
+    // first, but start the delay only once the ledger has accepted the change.
+    const { promise, resolve } = Promise.withResolvers<boolean>();
+    const waiter = { resolve, runId };
+    this.retryWaiters.set(scheduleId, waiter);
+    try {
+      const receipt = runId && this.options.onRetryingRun?.(runId);
+      if (receipt) await receipt;
+    } catch (error) {
+      this.cancelRetryWaiter(scheduleId);
+      throw new ScheduleRunPersistenceError("Unable to record pending retry.", { cause: error });
+    }
+    if (this.retryWaiters.get(scheduleId) !== waiter) return false;
+    const timer = setTimeout(() => {
+      this.retryWaiters.delete(scheduleId);
+      resolve(true);
+    }, delayMs);
+    timer.unref?.();
+    this.retryWaiters.set(scheduleId, { ...waiter, timer });
+    return promise;
   }
 
   private cancelRetryWaiter(scheduleId: string): boolean {
@@ -545,15 +582,8 @@ export class ScheduleService {
             : this.resolveStartupEnablement(task, now);
         const wasRunning =
           task.lastStatus === "running" || task.lastStatus === "waiting-for-approval";
-        // Sweep orphan active attempts even when the latest task status was changed.
-        // A ready Rust writer owns the sweep; the wired callback stays the
-        // synchronous fallback (it runs the same statement against SQLite).
-        routeScheduleRunsInterrupt(
-          task.id,
-          new Date(now).toISOString(),
-          () => this.options.onStartupInterrupted?.(task.id),
-          (error) => this.report(task.id, error),
-        );
+        const interruption = this.options.onStartupInterrupted?.(task.id);
+        if (interruption) void interruption.catch((error: unknown) => this.report(task.id, error));
         if (skipped && task.nextRunAt) {
           this.options.recordSkipped?.(task, {
             scheduledFor: task.nextRunAt,

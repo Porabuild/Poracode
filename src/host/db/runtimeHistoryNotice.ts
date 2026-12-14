@@ -1,4 +1,7 @@
-import type Database from "better-sqlite3";
+import { requireEvidence, type NoticeRow } from "./runtimeGapBinding";
+import { requireGapFixture } from "./runtimeGapBinding";
+import { z } from "zod";
+import type { ProfileConnection } from "./profileConnection";
 import {
   isRuntimeHistoryEpisodeId,
   parseRuntimeHistoryNoticeToken,
@@ -10,11 +13,7 @@ import {
   type RuntimeHistoryNoticeLookup,
   type RuntimeHistoryNoticeSource,
 } from "@/shared/runtimeHistoryNotice";
-import {
-  isKnownContaminationReason,
-  withScopedBusyTimeout,
-  type RuntimeDurableGapResolution,
-} from "./runtimeDurableGap";
+import { isKnownContaminationReason, type RuntimeDurableGapResolution } from "./runtimeDurableGap";
 import {
   RuntimePersistenceDurableStateUnavailableError,
   RuntimePersistenceGapIdentityError,
@@ -22,8 +21,8 @@ import {
 
 /**
  * Cohesive notice/acknowledgement half of the B1 durable-gap evidence: the
- * read-only descriptor and notice projections, the single synchronous
- * acknowledgement transaction, and the bounded derived notice-lookup cache
+ * read-only descriptor and notice projections, the acknowledgement
+ * transaction for managed and offline connections, and the bounded derived notice-lookup cache
  * used by live/replay scoping.
  *
  * The boot-generation half (arm/touch/persistGap) stays in
@@ -33,7 +32,7 @@ import {
  * the opaque exact token before any write. Legacy suspect notices remain
  * readable when they recorded refused events.
  *
- * Acknowledgement transaction (one synchronous SQL transaction):
+ * Acknowledgement transaction (one SQL transaction):
  * - exact token: `DELETE FROM thread_runtime_gaps WHERE thread_id AND
  *   episode_id` — exactly one row, else the whole transaction rolls back;
  * - `DELETE FROM thread_runtime_epoch_touches WHERE thread_id AND epoch
@@ -81,47 +80,35 @@ export interface RuntimeHistoryGapAcknowledgeExtras {
   acceptedBytes: number;
 }
 
-interface NoticeRow {
-  acknowledged_token: string;
-  source: string;
-  reason: string;
-  refused_events: number;
-  refused_bytes: number;
-  acknowledged_count: number;
-  first_acknowledged_at: number;
-  last_acknowledged_at: number;
-}
+export type PostGapAcknowledgement = (params: {
+  threadId: string;
+  episodeId: string;
+  currentEpoch: number;
+  reason: RuntimeHistoryGapDescriptor["reason"];
+  refusedEvents: number;
+  refusedBytes: number;
+  extraEvents: number;
+  extraBytes: number;
+  now: number;
+}) => Promise<unknown>;
 
-const SELECT_NOTICE_ROW =
-  "SELECT acknowledged_token, source, reason, refused_events, refused_bytes, acknowledged_count, first_acknowledged_at, last_acknowledged_at FROM thread_runtime_gap_notices WHERE thread_id = ?";
-const SELECT_NOTICE_EXISTS = "SELECT 1 AS ok FROM thread_runtime_gap_notices WHERE thread_id = ?";
-const DELETE_GAP_BY_EPISODE =
-  "DELETE FROM thread_runtime_gaps WHERE thread_id = ? AND episode_id = ?";
-const DELETE_FOREIGN_TOUCHES =
-  "DELETE FROM thread_runtime_epoch_touches WHERE thread_id = ? AND epoch != ?";
-const UPSERT_NOTICE = `INSERT INTO thread_runtime_gap_notices
-     (thread_id, acknowledged_token, source, reason, refused_events, refused_bytes,
-      acknowledged_count, first_acknowledged_at, last_acknowledged_at)
-   VALUES (?, ?, ?, ?, ?, ?, 1, ?, ?)
- ON CONFLICT(thread_id) DO UPDATE SET
-   acknowledged_token = excluded.acknowledged_token,
-   source = excluded.source,
-   reason = excluded.reason,
-   refused_events = thread_runtime_gap_notices.refused_events + excluded.refused_events,
-   refused_bytes = thread_runtime_gap_notices.refused_bytes + excluded.refused_bytes,
-   acknowledged_count = thread_runtime_gap_notices.acknowledged_count + 1,
-   last_acknowledged_at = excluded.last_acknowledged_at`;
-
-/** Internal rollback signal for the (single-threaded) episode-change guard. */
-class EpisodeChangedRollback extends Error {}
+const noticeCounters = z
+  .object({
+    refusedEvents: z.number().int().nonnegative(),
+    refusedBytes: z.number().int().nonnegative(),
+    acknowledgedCount: z.number().int().positive(),
+    firstAcknowledgedAt: z.number().int(),
+  })
+  .nullable();
 
 export class RuntimeHistoryNoticeStore {
   private readonly options: RuntimeHistoryNoticeStoreOptions;
+  private readonly acknowledging = new Set<string>();
   private readonly lookupCache = new Map<string, boolean>();
   private readonly lookupCacheMaxEntries: number;
 
   constructor(
-    private readonly sqlite: InstanceType<typeof Database>,
+    private readonly sqlite: ProfileConnection,
     options: RuntimeHistoryNoticeStoreOptions,
   ) {
     this.options = options;
@@ -163,17 +150,18 @@ export class RuntimeHistoryNoticeStore {
 
   /** Ordinary SELECT-only notice read; one row per thread. */
   readNotice(threadId: string): RuntimeHistoryNotice | null {
-    const row = this.sqlite.prepare(SELECT_NOTICE_ROW).get(threadId) as NoticeRow | undefined;
+    const row = requireEvidence(this.sqlite).notice(threadId);
     if (!row) return null;
     return this.noticeFromRow(threadId, row);
   }
 
   /**
-   * Bounded derived lookup for live/replay scoping. A cache miss re-queries the
-   * durable notice table; a read failure is returned as `error` so the caller
+   * Bounded derived lookup for live/replay scoping. A cache miss consults the
+   * committed evidence; a read failure is returned as `error` so the caller
    * can fail closed (treat as notice) instead of assuming clean.
    */
   lookupNotice(threadId: string): RuntimeHistoryNoticeLookup {
+    if (this.acknowledging.has(threadId)) return { kind: "notice" };
     const cached = this.lookupCache.get(threadId);
     if (cached !== undefined) {
       this.lookupCache.delete(threadId);
@@ -181,8 +169,7 @@ export class RuntimeHistoryNoticeStore {
       return cached ? { kind: "notice" } : { kind: "clean" };
     }
     try {
-      const row = this.sqlite.prepare(SELECT_NOTICE_EXISTS).get(threadId);
-      const hasNotice = row !== undefined;
+      const hasNotice = requireEvidence(this.sqlite).hasNotice(threadId);
       this.cacheLookup(threadId, hasNotice);
       return hasNotice ? { kind: "notice" } : { kind: "clean" };
     } catch (error) {
@@ -200,17 +187,17 @@ export class RuntimeHistoryNoticeStore {
     this.lookupCache.clear();
   }
 
-  /**
-   * One synchronous acknowledgement transaction. Never partially applies:
-   * `already`/`stale` and any SQL failure return or throw with zero writes and
-   * zero derived-cache changes, so the caller cannot discard in-memory state
-   * for an acknowledgement that did not commit.
-   */
-  acknowledge(
+  private prepareAcknowledgement(
     threadId: string,
     requestedToken: string,
-    extras: RuntimeHistoryGapAcknowledgeExtras,
-  ): RuntimeHistoryGapAcknowledgeResult {
+  ):
+    | Exclude<RuntimeHistoryGapAcknowledgeResult, { outcome: "applied" }>
+    | {
+        outcome: "ready";
+        descriptor: RuntimeHistoryGapDescriptor;
+        currentEpoch: number;
+        episodeId: string;
+      } {
     const currentEpoch = this.options.currentEpoch();
     if (currentEpoch === null) {
       // Fail closed: an unarmed connection cannot preserve "the current boot's
@@ -227,47 +214,88 @@ export class RuntimeHistoryNoticeStore {
     const descriptor = this.readDescriptor(threadId);
     const requested = parseRuntimeHistoryNoticeToken(requestedToken);
     if (
-      !requested ||
+      requested?.kind !== "exact" ||
       descriptor === null ||
       !runtimeHistoryNoticeTokensEqual(descriptor.token, requestedToken)
     ) {
       return { outcome: "stale", current: descriptor };
     }
+    return { outcome: "ready", descriptor, currentEpoch, episodeId: requested.episodeId };
+  }
+
+  async acknowledgeNative(
+    threadId: string,
+    token: string,
+    extras: RuntimeHistoryGapAcknowledgeExtras,
+    post: PostGapAcknowledgement,
+  ): Promise<RuntimeHistoryGapAcknowledgeResult> {
+    const prepared = this.prepareAcknowledgement(threadId, token);
+    if (prepared.outcome !== "ready") return prepared;
+    const { descriptor, currentEpoch, episodeId } = prepared;
+    const now = this.options.now();
+    // During the commit a stale negative must never let canonical events
+    // through. Invalidate again on settlement in case another lookup raced.
+    this.acknowledging.add(threadId);
+    let counters;
+    try {
+      counters = noticeCounters.parse(
+        await post({
+          threadId,
+          currentEpoch,
+          episodeId,
+          reason: descriptor.reason,
+          refusedEvents: descriptor.refusedEvents,
+          refusedBytes: descriptor.refusedBytes,
+          extraEvents: extras.pendingEvents + extras.acceptedEvents,
+          extraBytes: extras.pendingBytes + extras.acceptedBytes,
+          now,
+        }),
+      );
+    } finally {
+      this.acknowledging.delete(threadId);
+      this.options.invalidateResolution(threadId);
+      this.invalidateNotice(threadId);
+    }
+    if (!counters) return { outcome: "stale", current: this.readDescriptor(threadId) };
+    this.cacheLookup(threadId, true);
+    return {
+      outcome: "applied",
+      descriptor,
+      supersededAcceptedEvents: extras.acceptedEvents,
+      notice: {
+        threadId,
+        acknowledgedToken: descriptor.token,
+        source: "exact",
+        reason: descriptor.reason,
+        lastAcknowledgedAt: now,
+        ...counters,
+      },
+    };
+  }
+
+  /** Synchronous transaction for an offline connection without a managed writer. */
+  acknowledge(
+    threadId: string,
+    requestedToken: string,
+    extras: RuntimeHistoryGapAcknowledgeExtras,
+  ): RuntimeHistoryGapAcknowledgeResult {
+    const prepared = this.prepareAcknowledgement(threadId, requestedToken);
+    if (prepared.outcome !== "ready") return prepared;
+    const { descriptor, currentEpoch, episodeId } = prepared;
     const now = this.options.now();
     const refusedEvents = descriptor.refusedEvents + extras.pendingEvents + extras.acceptedEvents;
     const refusedBytes = descriptor.refusedBytes + extras.pendingBytes + extras.acceptedBytes;
-    let notice: RuntimeHistoryNotice;
-    try {
-      notice = withScopedBusyTimeout(this.sqlite, () =>
-        this.sqlite.transaction(() => {
-          if (requested.kind !== "exact") throw new EpisodeChangedRollback();
-          const deleted = this.sqlite
-            .prepare(DELETE_GAP_BY_EPISODE)
-            .run(threadId, requested.episodeId).changes;
-          if (deleted !== 1) throw new EpisodeChangedRollback();
-          this.sqlite.prepare(DELETE_FOREIGN_TOUCHES).run(threadId, currentEpoch);
-          this.sqlite
-            .prepare(UPSERT_NOTICE)
-            .run(
-              threadId,
-              descriptor.token,
-              descriptor.source,
-              descriptor.reason,
-              refusedEvents,
-              refusedBytes,
-              now,
-              now,
-            );
-          const row = this.sqlite.prepare(SELECT_NOTICE_ROW).get(threadId) as NoticeRow;
-          return this.noticeFromRow(threadId, row);
-        })(),
-      );
-    } catch (error) {
-      if (error instanceof EpisodeChangedRollback) {
-        this.options.invalidateResolution(threadId);
-        return { outcome: "stale", current: this.readDescriptor(threadId) };
-      }
-      throw error;
+    const notice = requireGapFixture(this.sqlite).acknowledge(
+      { threadId, descriptor, episodeId, currentEpoch, now, refusedEvents, refusedBytes },
+      () => {
+        const row = this.readNotice(threadId);
+        if (!row) throw new Error("Missing acknowledgement receipt");
+        return row;
+      },
+    );
+    if (!notice) {
+      this.options.invalidateResolution(threadId);
+      return { outcome: "stale", current: this.readDescriptor(threadId) };
     }
     this.cacheLookup(threadId, true);
     return {

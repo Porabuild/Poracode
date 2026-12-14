@@ -1,3 +1,5 @@
+import { dbAppendThreadCompletedTurn } from "@/host/db/runtimeMutations.testFixtures";
+import "@/host/db/nativeReads.testFixtures";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -8,15 +10,12 @@ import {
   type ClosedDatabaseTemplate,
 } from "./migratedDatabase.testFixtures";
 import { onProjectThreadDataChanged } from "./projectThreadChanges";
-import { dbGetThread, dbUpsertProject, dbUpsertThread } from "./projectsThreads";
-import {
-  dbAppendThreadCompletedTurn,
-  dbApplyThreadRuntimeEvents,
-  dbFlushThreadRuntimeWrites,
-  dbGetThreadCompletedTurns,
-  dbGetThreadRuntimeItems,
-  dbTruncateThreadRuntimeAfter,
-} from "./runtimeItems";
+import { dbGetThread } from "./projectsThreads.testFixtures";
+import { dbUpsertThread } from "./threadWrites.testFixtures";
+import { dbUpsertProject } from "./projectWrites.testFixtures";
+import { dbTruncateThreadRuntimeAfter } from "@/host/db/runtimeTruncation.testFixtures";
+import {dbApplyThreadRuntimeEvents,dbFlushThreadRuntimeWrites,dbGetThreadRuntimeItems} from "./runtimeItems";
+import {dbGetThreadCompletedTurns} from "./runtimeReferenceReads.testFixtures";
 import { nativeBindingEnv, sqliteAvailable, testThread } from "./runtimeItems.testFixtures";
 
 describe.skipIf(!sqliteAvailable)("dbTruncateThreadRuntimeAfter mutation contract", () => {
@@ -220,6 +219,7 @@ describe.skipIf(!sqliteAvailable)("dbTruncateThreadRuntimeAfter mutation contrac
     dbUpsertThread(testThread(), 0, undefined, "error");
     seedItems(["item-a", "item-b"]);
     await dbFlushThreadRuntimeWrites("thread-1");
+    expect(await dbGetThreadRuntimeItems("thread-1")).toHaveLength(2);
     getSqlite().exec(
       "CREATE TRIGGER reject_marker BEFORE UPDATE OF interrupted_turn ON threads BEGIN SELECT RAISE(ABORT, 'blocked marker'); END",
     );

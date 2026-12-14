@@ -10,7 +10,7 @@ import { join } from "node:path";
 import { z } from "zod";
 import { writeFileAtomic } from "@/shared/atomicFile";
 import { readBoundedNodeRequestBody } from "@/shared/http";
-import { HttpServerConnections } from "@/shared/httpServerConnections";
+import { LocalOwnerListener } from "./localOwnerListener";
 import {
   authenticateHostControlRequest,
   createHostControlRequestProof,
@@ -225,7 +225,7 @@ export class HostCredentialAdoptionService {
   private readonly generation: string;
   private readonly token = randomBytes(32).toString("base64url");
   private readonly nonce = randomBytes(32).toString("base64url");
-  private readonly connections: HttpServerConnections;
+  private readonly connections: LocalOwnerListener;
   private starting: Promise<void> | undefined;
   private closing: Promise<void> | undefined;
   private stopping = false;
@@ -239,11 +239,7 @@ export class HostCredentialAdoptionService {
   constructor(private readonly options: HostCredentialAdoptionServiceOptions) {
     options.lease.assertActive();
     this.generation = options.lease.generation;
-    this.connections = new HttpServerConnections(this.server);
-    this.server.maxConnections = 2;
-    this.server.maxRequestsPerSocket = 1;
-    this.server.on("upgrade", (_, socket) => socket.destroy());
-    this.server.on("clientError", (_, socket) => socket.destroy());
+    this.connections = new LocalOwnerListener(this.server, "adoption");
   }
 
   start(): Promise<void> {
@@ -251,37 +247,28 @@ export class HostCredentialAdoptionService {
     if (this.starting) return this.starting;
     const barrier = Promise.withResolvers<void>();
     this.starting = barrier.promise;
-    this.server.once("error", barrier.reject);
-    try {
-      this.options.lease.assertActive(this.generation);
-      this.server.listen(0, "127.0.0.1", () => {
-        try {
-          const address = this.server.address();
-          if (!address || typeof address === "string")
-            throw new Error("Key adoption listen failed.");
-          this.port = address.port;
-          const offer: HostKeyAdoptionOffer = {
-            formatVersion: HOST_KEY_ADOPTION_OFFER_VERSION,
-            profileNamespace: this.options.lease.paths.profileNamespace,
-            dataRoot: this.options.lease.paths.dataRoot,
-            ownerGeneration: this.generation,
-            transport: { kind: "http-loopback", port: this.port },
-            token: this.token,
-            nonce: this.nonce,
-            createdAt: new Date().toISOString(),
-          };
-          writeFileAtomic(offerPath(this.options.lease.paths), `${JSON.stringify(offer)}\n`, {
-            encoding: "utf8",
-            mode: 0o600,
-          });
-          barrier.resolve();
-        } catch (error) {
-          barrier.reject(error);
-        }
-      });
-    } catch (error) {
-      barrier.reject(error);
-    }
+    void Promise.resolve()
+      .then(async () => {
+        this.options.lease.assertActive(this.generation);
+        this.port = await this.connections.listen();
+        this.options.lease.assertActive(this.generation);
+        if (this.stopping) throw new Error("Key adoption is stopping.");
+        const offer: HostKeyAdoptionOffer = {
+          formatVersion: HOST_KEY_ADOPTION_OFFER_VERSION,
+          profileNamespace: this.options.lease.paths.profileNamespace,
+          dataRoot: this.options.lease.paths.dataRoot,
+          ownerGeneration: this.generation,
+          transport: { kind: "http-loopback", port: this.port },
+          token: this.token,
+          nonce: this.nonce,
+          createdAt: new Date().toISOString(),
+        };
+        writeFileAtomic(offerPath(this.options.lease.paths), `${JSON.stringify(offer)}\n`, {
+          encoding: "utf8",
+          mode: 0o600,
+        });
+      })
+      .then(barrier.resolve, barrier.reject);
     return this.starting;
   }
 

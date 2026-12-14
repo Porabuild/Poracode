@@ -1,3 +1,4 @@
+import "@/host/db/nativeReads.testFixtures";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -10,14 +11,15 @@ import {
   createClosedDatabaseTemplate,
   type ClosedDatabaseTemplate,
 } from "./migratedDatabase.testFixtures";
-import { dbUpsertProject, dbUpsertThread } from "./projectsThreads";
+import { dbUpsertThread } from "./threadWrites.testFixtures";
+import { dbUpsertProject } from "./projectWrites.testFixtures";
+import { dbTruncateThreadRuntimeAfter } from "@/host/db/runtimeTruncation.testFixtures";
 import {
   dbApplyThreadRuntimeEvents,
   dbFlushThreadRuntimeWrites,
   dbGetThreadRuntimeItems,
   dbHasPendingThreadRuntimeWrites,
   dbReplaceThreadRuntimeSnapshot,
-  dbTruncateThreadRuntimeAfter,
 } from "./runtimeItems";
 import {
   getRuntimeDurableGapPendingThreadIds,

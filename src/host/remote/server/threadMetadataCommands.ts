@@ -1,4 +1,4 @@
-import type { RemoteThreadCommand, Thread } from "@/shared/contracts";
+import type { RemoteThreadCommand } from "@/shared/contracts";
 
 /**
  * Metadata-only thread commands. These mutate the persisted thread row and,
@@ -29,38 +29,13 @@ export function threadMetadataClosesSession(command: ThreadMetadataCommand): boo
   return (command.kind === "set-done" && command.done) || command.kind === "archive";
 }
 
-/**
- * The authoritative row mutation for a metadata command, shared by the remote
- * thread-command route and the app-controls `update_thread` tool so both
- * persist identical fields and timestamps. `now` defaults to the apply-time
- * ISO stamp used by the timestamped fields (doneAt / archivedAt / updatedAt).
- */
-export function applyThreadMetadataCommand(
-  thread: Thread,
-  command: ThreadMetadataCommand,
-  now = new Date().toISOString(),
-): Thread {
-  switch (command.kind) {
-    case "rename":
-      return { ...thread, title: command.title };
-    case "acknowledge":
-      // Acknowledging only clears a finished thread's completion marker.
-      return thread.status === "finished" ? { ...thread, status: "idle" } : thread;
-    case "set-done":
-      return command.done
-        ? { ...thread, done: true, doneAt: now, starred: false }
-        : { ...thread, done: false, doneAt: undefined };
-    case "set-starred":
-      return { ...thread, starred: command.starred };
-    case "set-group":
-      return { ...thread, groupId: command.groupId, groupName: command.groupName };
-    case "clear-group": {
-      const { groupId: _groupId, groupName: _groupName, ...ungrouped } = thread;
-      return ungrouped;
-    }
-    case "archive":
-      return { ...thread, archived: true, archivedAt: now, updatedAt: now };
-    case "unarchive":
-      return { ...thread, archived: false, archivedAt: undefined, updatedAt: now };
-  }
+export interface ThreadEditBatch {
+  threadId: string;
+  commands: readonly (
+    | ThreadMetadataCommand
+    | Extract<RemoteThreadCommand, { kind: "set-workspace" }>
+  )[];
+  expectedGroupId?: string;
+  ungroupAll: boolean;
+  now: string;
 }

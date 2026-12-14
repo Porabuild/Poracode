@@ -1,6 +1,5 @@
 import { createHash } from "node:crypto";
-import { mkdir, readFile, readdir, rename, stat, unlink, writeFile } from "node:fs/promises";
-import { join } from "node:path";
+import { bindNativeStorage } from "@/host/db/nativeStorage";
 import type { ResolvedRefImage } from "./imageRefProjection";
 
 /**
@@ -38,7 +37,6 @@ const MAX_ENTRIES = 64;
 const MAX_BYTES = 32 * 1024 * 1024;
 const MAX_ACTIVE_JOBS = 4;
 const MAX_RETAINED_BYTES = 32 * 1024 * 1024;
-const MAX_STORED_VARIANT_FILES = 512;
 const MAX_STORED_VARIANT_BYTES = 128 * 1024 * 1024;
 const MAX_BACKGROUND_JOBS = 16;
 const MAX_BACKGROUND_RETAINED_BYTES = 16 * 1024 * 1024;
@@ -49,6 +47,7 @@ const PASSTHROUGH_MIMES = new Set(["image/svg+xml", "image/gif"]);
 
 interface VariantStore {
   readonly dir: string;
+  readonly request: ReturnType<typeof bindNativeStorage>["request"];
   readonly files: Map<string, number>;
   bytes: number;
   ready: Promise<void>;
@@ -59,7 +58,7 @@ interface BackgroundVariantJob {
   readonly key: string;
   readonly retainedBytes: number;
   readonly generation: symbol;
-  readonly decode: () => ResolvedRefImage | null;
+  readonly decode: () => ResolvedRefImage | null | Promise<ResolvedRefImage | null>;
 }
 
 let generator: ImageCardVariantGenerator | null = null;
@@ -153,8 +152,10 @@ export async function setImageCardVariantStoreDir(dir: string | null): Promise<v
   store = null;
   await previous?.writes;
   if (!dir || storeInstallation !== installation) return;
+  const nativeStorage = bindNativeStorage();
   const installed: VariantStore = {
     dir,
+    request: nativeStorage.request,
     files: new Map(),
     bytes: 0,
     ready: Promise.resolve(),
@@ -166,36 +167,22 @@ export async function setImageCardVariantStoreDir(dir: string | null): Promise<v
 }
 
 async function indexVariantStore(installed: VariantStore): Promise<void> {
-  const { dir } = installed;
   try {
-    await mkdir(dir, { recursive: true });
-    const names = (await readdir(dir)).filter((name) => name.endsWith(".bin"));
-    const entries: Array<{ name: string; mtimeMs: number; size: number }> = [];
-    for (const name of names) {
-      try {
-        const stats = await stat(join(dir, name));
-        if (stats.isFile()) entries.push({ name, mtimeMs: stats.mtimeMs, size: stats.size });
-      } catch {
-        // Vanished or unreadable cache entries are disposable.
-      }
-    }
-    entries.sort((a, b) => b.mtimeMs - a.mtimeMs);
-    let keptBytes = 0;
-    const kept: typeof entries = [];
-    for (const entry of entries) {
+    const result = await installed.request("host.imageVariant.list", { dir: installed.dir });
+    if (store !== installed || !isRecord(result) || !Array.isArray(result.entries)) return;
+    installed.files.clear();
+    installed.bytes = 0;
+    for (const entry of result.entries) {
       if (store !== installed) return;
       if (
-        kept.length < MAX_STORED_VARIANT_FILES &&
-        keptBytes + entry.size <= MAX_STORED_VARIANT_BYTES
-      ) {
-        kept.push(entry);
-        keptBytes += entry.size;
-      } else {
-        await unlink(join(dir, entry.name)).catch(() => undefined);
-      }
-    }
-    for (const entry of kept.reverse()) {
-      if (store !== installed) return;
+        !isRecord(entry) ||
+        typeof entry.name !== "string" ||
+        !/^[a-f0-9]{64}\.bin$/.test(entry.name) ||
+        typeof entry.size !== "number" ||
+        !Number.isSafeInteger(entry.size) ||
+        entry.size <= 0 ||
+        entry.size > MAX_STORED_VARIANT_BYTES
+      ) continue;
       installed.files.set(entry.name, entry.size);
       installed.bytes += entry.size;
     }
@@ -220,21 +207,83 @@ async function readStoredVariant(
   if (store !== installed) return null;
   const fileName = variantStoreFileName(key);
   if (!installed.files.has(fileName)) return null;
-  const filePath = join(installed.dir, fileName);
   try {
-    const raw = await readFile(filePath);
+    const first = await installed.request("host.imageVariant.readChunk", {
+      dir: installed.dir,
+      key,
+      offset: 0,
+    });
+    if (first === null) {
+      forgetStoredFile(installed, fileName);
+      return null;
+    }
+    if (
+      !isRecord(first) ||
+      typeof first.totalBytes !== "number" ||
+      !Number.isSafeInteger(first.totalBytes)
+    ) {
+      forgetStoredFile(installed, fileName);
+      return null;
+    }
+    const totalBytes = first.totalBytes;
+    if (totalBytes <= 0 || totalBytes > MAX_STORED_VARIANT_BYTES) {
+      forgetStoredFile(installed, fileName);
+      await installed
+        .request("host.imageVariant.remove", { dir: installed.dir, key })
+        .catch(() => undefined);
+      return null;
+    }
+    const parts: Buffer[] = [];
+    let offset = 0;
+    let response: unknown = first;
+    while (offset < totalBytes) {
+      if (store !== installed) return null;
+      if (
+        !isRecord(response) ||
+        response.totalBytes !== totalBytes ||
+        typeof response.dataBase64 !== "string"
+      ) {
+        throw new Error("Invalid native image variant chunk.");
+      }
+      const encoded = response.dataBase64;
+      const chunk = Buffer.from(encoded, "base64");
+      if (
+        chunk.length === 0 ||
+        chunk.length > 2 * 1024 * 1024 ||
+        chunk.toString("base64") !== encoded ||
+        offset + chunk.length > totalBytes
+      ) {
+        throw new Error("Invalid native image variant chunk.");
+      }
+      parts.push(chunk);
+      offset += chunk.length;
+      if (offset < totalBytes) {
+        response = await installed.request("host.imageVariant.readChunk", {
+          dir: installed.dir,
+          key,
+          offset,
+        });
+      }
+    }
+    if (store !== installed) return null;
+    const raw = Buffer.concat(parts, totalBytes);
     const decoded = decodeVariantEnvelope(raw);
     if (
       !decoded ||
       (maxBytesExclusive !== undefined && decoded.data.byteLength >= maxBytesExclusive)
     ) {
       forgetStoredFile(installed, fileName);
-      await unlink(filePath).catch(() => undefined);
+      await installed
+        .request("host.imageVariant.remove", { dir: installed.dir, key })
+        .catch(() => undefined);
       return null;
     }
     return decoded;
   } catch {
     forgetStoredFile(installed, fileName);
+    await installed
+      .request("host.imageVariant.remove", { dir: installed.dir, key })
+      .catch(() => undefined);
     return null;
   }
 }
@@ -248,33 +297,55 @@ async function persistStoredVariant(key: string, variant: ResolvedRefImage): Pro
     await installed.ready;
     if (store !== installed) return;
     const fileName = variantStoreFileName(key);
-    const target = join(installed.dir, fileName);
-    const temporary = `${target}.${process.pid}.tmp`;
+    let writeId: string | null = null;
+    let committed = false;
     try {
-      await writeFile(temporary, envelope);
-      await rename(temporary, target);
-      installed.bytes -= installed.files.get(fileName) ?? 0;
-      installed.files.delete(fileName);
-      installed.files.set(fileName, envelope.byteLength);
-      installed.bytes += envelope.byteLength;
-      while (
-        installed.files.size > MAX_STORED_VARIANT_FILES ||
-        installed.bytes > MAX_STORED_VARIANT_BYTES
-      ) {
-        const oldest = installed.files.entries().next();
-        if (oldest.done) break;
-        const [name, size] = oldest.value;
-        await unlink(join(installed.dir, name)).catch(() => undefined);
-        installed.files.delete(name);
-        installed.bytes -= size;
+      const begin = await installed.request("host.imageVariant.writeBegin", {
+        dir: installed.dir,
+        key,
+        totalBytes: envelope.byteLength,
+      });
+      if (!isRecord(begin) || typeof begin.writeId !== "string" || begin.writeId.length === 0)
+        return;
+      writeId = begin.writeId;
+      for (let offset = 0; offset < envelope.byteLength; offset += 2 * 1024 * 1024) {
+        if (store !== installed) return;
+        const chunk = envelope.subarray(
+          offset,
+          Math.min(envelope.byteLength, offset + 2 * 1024 * 1024),
+        );
+        const result = await installed.request("host.imageVariant.writeChunk", {
+          dir: installed.dir,
+          writeId,
+          offset,
+          dataBase64: chunk.toString("base64"),
+        });
+        if (!isRecord(result) || result.received !== offset + chunk.byteLength)
+          throw new Error("Invalid native image variant write receipt.");
       }
+      if (store !== installed) return;
+      const result = await installed.request("host.imageVariant.writeCommit", {
+        dir: installed.dir,
+        writeId,
+      });
+      if (!isRecord(result) || result.ok !== true) return;
+      committed = true;
+      await indexVariantStore(installed);
     } catch {
       // Disposable cache write failures never surface.
     } finally {
-      await unlink(temporary).catch(() => undefined);
+      if (writeId && !committed) {
+        await installed
+          .request("host.imageVariant.writeCancel", { dir: installed.dir, writeId })
+          .catch(() => undefined);
+      }
     }
   });
   await installed.writes;
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
 /**
@@ -303,7 +374,7 @@ export async function readCachedOrStoredCardVariant(key: string): Promise<Resolv
 export function scheduleImageCardVariant(
   key: string,
   sourceBytes: number,
-  decode: () => ResolvedRefImage | null,
+  decode: () => ResolvedRefImage | null | Promise<ResolvedRefImage | null>,
 ): boolean {
   if (
     !generator ||
@@ -344,7 +415,7 @@ async function drainBackgroundVariants(): Promise<void> {
   try {
     if (!generator || next.generation !== generation) return;
     if (cache.has(next.key) || store?.files.has(variantStoreFileName(next.key))) return;
-    const source = next.decode();
+    const source = await next.decode();
     if (source && next.generation === generation) {
       await resolveCardVariant(source, next.key);
     }

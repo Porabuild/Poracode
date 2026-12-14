@@ -26,8 +26,7 @@ describe("ThreadNotificationPublisher", () => {
   it("publishes a host-owned notification after a real status transition", () => {
     const publish = vi.fn<(notification: { category: string; threadId: string }) => void>();
     const publisher = new ThreadNotificationPublisher({
-      getThread: () => thread({ status: "finished" }),
-      getProjectName: () => "Repo",
+      getThreadInfo: () => ({ ...thread({ status: "finished" }), project: "Repo" }),
       getSettings: () => ({
         notificationsEnabled: true,
         notificationStatuses: { done: true, needsAttention: true, error: true },
@@ -65,8 +64,7 @@ describe("ThreadNotificationPublisher", () => {
   it("does not publish when host settings disable the category", () => {
     const publish = vi.fn<(notification: { category: string }) => void>();
     const publisher = new ThreadNotificationPublisher({
-      getThread: () => thread(),
-      getProjectName: () => "Repo",
+      getThreadInfo: () => ({ ...thread(), project: "Repo" }),
       getSettings: () => ({
         notificationsEnabled: true,
         notificationStatuses: { done: false, needsAttention: true, error: true },

@@ -1,3 +1,7 @@
+import {useNativeShellListeners} from "@/host/nativeShellListeners.testFixtures";
+import { dbReplaceThreadCompletedTurns } from "@/host/db/runtimeMutations.testFixtures";
+import { startNativeTestWriter } from "@/host/db/nativeWriter.testFixtures";
+import { closeAsyncDatabaseWrites } from "@/host/db/asyncWrites";
 import { encodePortableCrossHostThreadReference } from "@/shared/contracts/appCrossHostThreadRead";
 import type { AppControlsRuntime } from "./mcp/tools/types";
 import { execFileSync } from "node:child_process";
@@ -13,7 +17,7 @@ import {
 } from "@/shared/plugins/spec";
 import { PluginRegistry } from "@/supervisor/plugins/PluginRegistry";
 import { PluginCatalogService } from "@/supervisor/plugins/PluginCatalogService";
-import { SkillsService } from "@/supervisor/skills/SkillsService";
+import { createSkillsServiceForTest } from "@/supervisor/skills/SkillsService.testFixtures";
 import { GitService } from "@/supervisor/git";
 import { disposeGitExecWorker, disposeNativeGitHelper } from "@/supervisor/git/exec";
 import { agentCapabilitySchema, getGitFileContentPayloadSchema } from "@/shared/contracts";
@@ -48,19 +52,16 @@ import type {
 import type { RemoteProjectCommand, RemoteProjectCommandResult } from "@/shared/remote";
 import { defaultSharedSettings } from "@/shared/settings";
 import { runtimeHistoryNoticeExactToken } from "@/shared/runtimeHistoryNotice";
-import {
-  closeDatabase,
-  dbGetThread,
-  dbGetThreads,
-  dbReplaceThreadCompletedTurns,
-  dbReplaceThreadRuntimeItems,
-  dbUpsertProject,
-  dbUpsertThread,
-  initDatabase,
-} from "@/host/db";
-import { getSqlite } from "@/host/db/connection";
+import { dbGetThread, dbGetThreads } from "@/host/db/projectsThreads.testFixtures";
+import { closeDatabase, dbReplaceThreadRuntimeItems } from "@/host/db";
+import { dbUpsertThread } from "@/host/db/threadWrites.testFixtures";
+import { dbUpsertProject } from "@/host/db/projectWrites.testFixtures";
+import { initDatabase, getSqlite } from "@/host/db/connection";
 import { resolveBetterSqliteNativeBindingOptions } from "@/host/db/nativeBinding";
-import { dbSetMemoryThreadState, dbUpsertMemorySuggestion } from "@/host/db/memoryStore";
+import {
+  dbSetMemoryThreadState,
+  dbUpsertMemorySuggestion,
+} from "@/host/db/memoryStore.testFixtures";
 import { handleMemoryCommand } from "@/host/memory/runtime";
 import { setMemorySettingsReader } from "@/host/memory/settingsReader";
 import { defaultMemorySettings } from "@/shared/memory";
@@ -76,6 +77,8 @@ import { AppControlsMcpIngress, type AppControlsMcpIngressDeps } from "./AppCont
 import { buildSharedAppControlsIngressDeps } from "./ingressDeps";
 import { appControlAnnotations } from "./mcp/toolAnnotations";
 import { ALL_OPERATIONS, isKnownToolName, TOOLS } from "./mcp/toolRegistry";
+
+const listenerScope=useNativeShellListeners();
 
 type SC = AppControlsMcpIngressDeps["supervisor"];
 
@@ -104,6 +107,7 @@ const thread = {
 
 function deps(overrides: Partial<AppControlsMcpIngressDeps> = {}): AppControlsMcpIngressDeps {
   return {
+    listenerScope,
     scheduleService: {
       list: vi.fn<() => ScheduledTask[]>(() => []),
       create: vi.fn<(input: ScheduledTaskInput) => ScheduledTask>(
@@ -111,6 +115,12 @@ function deps(overrides: Partial<AppControlsMcpIngressDeps> = {}): AppControlsMc
       ),
     } as unknown as ScheduleService,
     getThread: (id) => (id === thread.id ? thread : null),
+    async readThread(id: string) {
+      return this.getThread(id) as import("@/shared/contracts").Thread | null;
+    },
+    async readThreads() {
+      return this.getThreads() as import("@/shared/contracts").Thread[];
+    },
     getThreads: () => [thread],
     isExperimentGroup: () => false,
     getProjects: () => [{ id: "project-1", name: "Alpha" } as Project],
@@ -120,7 +130,9 @@ function deps(overrides: Partial<AppControlsMcpIngressDeps> = {}): AppControlsMc
     applyProjectCommand: vi.fn<
       (command: RemoteProjectCommand) => Promise<RemoteProjectCommandResult>
     >(async () => ({ projects: [] })),
-    updateProject: vi.fn<(project: Project) => void>(),
+    updateProject: vi
+      .fn<(project: Project, previous: Project) => Promise<void>>()
+      .mockResolvedValue(undefined),
     settings: {
       read: () => defaultSharedSettings,
       editField: async () => {
@@ -352,7 +364,7 @@ function deps(overrides: Partial<AppControlsMcpIngressDeps> = {}): AppControlsMc
       }),
     ),
     emitRemoteThreadCommand: vi.fn<(command: RemoteThreadCommand) => boolean>(() => true),
-    updateThreadRow: vi.fn<(threadId: string, mutate: (thread: Thread) => Thread) => void>(),
+    commitThreadEdits: vi.fn<() => Promise<void>>(async () => {}),
     openThreadInUi: vi.fn<(threadId: string) => boolean>(() => true),
     notifyUser: vi.fn<() => { delivered: boolean; note?: string }>(() => ({ delivered: true })),
     checkForUpdate: vi.fn<() => Promise<{ supported: boolean }>>(async () => ({ supported: true })),
@@ -427,7 +439,7 @@ describe("AppControlsMcpIngress", () => {
         bundledPluginsDir: () => join(process.cwd(), "resources", "plugins"),
         userPluginsDir: () => join(root, "plugins"),
       });
-      const skills = new SkillsService({
+      const skills = createSkillsServiceForTest({
         adapters: new Map(),
         env: {},
         homeDirectory: () => root,
@@ -1618,8 +1630,10 @@ describe("AppControlsMcpIngress", () => {
     async () => {
       const previousBinding = process.env.PORACODE_BETTER_SQLITE3_NATIVE_BINDING;
       if (nativeBindingEnv) process.env.PORACODE_BETTER_SQLITE3_NATIVE_BINDING = nativeBindingEnv;
+      const directory = mkdtempSync(join(tmpdir(), "poracode-mcp-transcript-"));
       try {
-        initDatabase(":memory:");
+        const path = join(directory, "state.sqlite");
+        initDatabase(path);
         const project = {
           id: thread.projectId,
           name: "Fixture",
@@ -1674,6 +1688,7 @@ describe("AppControlsMcpIngress", () => {
             },
           },
         ]);
+        await startNativeTestWriter(path);
         let status: Thread["status"] = "needs_reply";
         ingress = new AppControlsMcpIngress(
           deps({
@@ -1744,7 +1759,9 @@ describe("AppControlsMcpIngress", () => {
       } finally {
         await ingress?.dispose();
         ingress = null;
+        await closeAsyncDatabaseWrites();
         closeDatabase();
+        rmSync(directory, { recursive: true, force: true });
         if (previousBinding === undefined)
           delete process.env.PORACODE_BETTER_SQLITE3_NATIVE_BINDING;
         else process.env.PORACODE_BETTER_SQLITE3_NATIVE_BINDING = previousBinding;
@@ -1834,8 +1851,11 @@ describe("AppControlsMcpIngress", () => {
   it.skipIf(!sqliteAvailable)("pins review actions and replays mutation receipts", async () => {
     const previousBinding = process.env.PORACODE_BETTER_SQLITE3_NATIVE_BINDING;
     if (nativeBindingEnv) process.env.PORACODE_BETTER_SQLITE3_NATIVE_BINDING = nativeBindingEnv;
+    const dir = mkdtempSync(join(tmpdir(), "poracode-mcp-receipts-"));
     try {
-      initDatabase(":memory:");
+      const path = join(dir, "state.sqlite");
+      initDatabase(path);
+      await startNativeTestWriter(path);
       const projectId = thread.projectId;
       const projectLocation = { kind: "posix", path: "/fixture/repo" } as const;
       const forgeAccount = { forge: "github", host: "https://github.com", login: "fixture" };
@@ -1933,7 +1953,9 @@ describe("AppControlsMcpIngress", () => {
     } finally {
       await ingress?.dispose();
       ingress = null;
+      await closeAsyncDatabaseWrites();
       closeDatabase();
+      rmSync(dir, { recursive: true, force: true });
       if (previousBinding === undefined) delete process.env.PORACODE_BETTER_SQLITE3_NATIVE_BINDING;
       else process.env.PORACODE_BETTER_SQLITE3_NATIVE_BINDING = previousBinding;
     }
@@ -2123,7 +2145,8 @@ describe("AppControlsMcpIngress", () => {
       const previousBinding = process.env.PORACODE_BETTER_SQLITE3_NATIVE_BINDING;
       if (nativeBindingEnv) process.env.PORACODE_BETTER_SQLITE3_NATIVE_BINDING = nativeBindingEnv;
       try {
-        initDatabase(":memory:");
+        initDatabase(join(projectPath, "state.sqlite"));
+        await startNativeTestWriter(join(projectPath, "state.sqlite"));
         dbUpsertProject(
           {
             id: thread.projectId,
@@ -2305,6 +2328,7 @@ describe("AppControlsMcpIngress", () => {
       } finally {
         await ingress?.dispose();
         await deviceWorkspace.dispose();
+        await closeAsyncDatabaseWrites();
         closeDatabase();
         setMemorySettingsReader(() => defaultMemorySettings);
         rmSync(projectPath, { recursive: true, force: true });
@@ -2320,8 +2344,11 @@ describe("AppControlsMcpIngress", () => {
     async () => {
       const previousBinding = process.env.PORACODE_BETTER_SQLITE3_NATIVE_BINDING;
       if (nativeBindingEnv) process.env.PORACODE_BETTER_SQLITE3_NATIVE_BINDING = nativeBindingEnv;
+      const directory = mkdtempSync(join(tmpdir(), "poracode-mcp-history-"));
       try {
-        initDatabase(":memory:");
+        const path = join(directory, "state.sqlite");
+        initDatabase(path);
+        await startNativeTestWriter(path);
         const { id: threadId, projectId, createdAt } = thread;
         dbUpsertProject(
           {
@@ -2421,7 +2448,9 @@ describe("AppControlsMcpIngress", () => {
       } finally {
         await ingress?.dispose();
         ingress = null;
+        await closeAsyncDatabaseWrites();
         closeDatabase();
+        rmSync(directory, { recursive: true, force: true });
         if (previousBinding === undefined)
           delete process.env.PORACODE_BETTER_SQLITE3_NATIVE_BINDING;
         else process.env.PORACODE_BETTER_SQLITE3_NATIVE_BINDING = previousBinding;
@@ -3218,8 +3247,8 @@ it.skipIf(!sqliteAvailable)("persists headless MCP done state across a later arc
     ingress = new AppControlsMcpIngress({
       ...base,
       ...shared,
-      getThread: dbGetThread,
-      getThreads: dbGetThreads,
+      getThread: (threadId) => dbGetThread(threadId, "activity"),
+      getThreads: () => dbGetThreads("activity"),
       emitRemoteThreadCommand: sendThreadCommand,
     });
     const { url, token } = await ingress.start();

@@ -2,10 +2,11 @@
 //!
 //! Pi speaks newline-delimited JSON over stdio: commands are written to its
 //! stdin (`{"type":"prompt",...}`), and command responses plus asynchronous
-//! events stream back on stdout. This client owns request/response correlation
-//! and normalizes the event types the supervisor needs (`message_update`,
-//! `tool_execution_start`, `tool_execution_end`, `agent_end`). It works over
-//! any [`Read`]/[`Write`] pair and uses only `serde`, `serde_json`, and `std`.
+//! events stream back on stdout. The live nonblocking registry owns request
+//! correlation and deadlines; this module classifies responses and normalizes
+//! event types (`message_update`, `tool_execution_start`,
+//! `tool_execution_end`, `agent_end`). The blocking client remains available
+//! for deterministic protocol consumers and tests.
 //!
 //! A command may carry an `id`; Pi answers it with
 //! `{"type":"response","id":...,"success":bool,"data":...,"error":...}`.
@@ -16,6 +17,61 @@ use std::fmt;
 use std::io::{self, BufReader, Read, Write};
 
 use serde_json::{Value, json};
+
+/// Run the hostd-owned Pi process transport.
+///
+/// Session policy remains in the supervisor. This entry point gives the
+/// provider's JSONL stream a Rust-owned child lifetime and private framed
+/// control channel.
+pub fn serve_pi_transport() -> io::Result<()> {
+    crate::provider_transport::serve_provider_transport("pi")
+}
+
+/// Validate one Pi RPC JSONL message without changing or normalizing its data.
+pub fn validate_transport_message(message: &Value) -> Result<(), String> {
+    classify_transport_message(message).map(|_| ())
+}
+
+/// Classify an already parsed Pi JSONL envelope at the native boundary.
+///
+/// This is intentionally a small stable discriminator. The complete original
+/// value remains attached to the transport frame, so unknown provider fields
+/// and future event variants survive unchanged.
+pub fn classify_transport_message(message: &Value) -> Result<&'static str, String> {
+    if message.get("type").and_then(Value::as_str) == Some("response") {
+        if message.get("success").and_then(Value::as_bool).is_none() {
+            return Err("Pi response is missing a boolean success flag".to_owned());
+        }
+        // Pi can emit idless responses for unsolicited extension/runtime
+        // activity. The client historically forwards those through its event
+        // handlers; only the native registry correlates string-id replies.
+        return Ok("response");
+    }
+    const EXTRA_EVENTS: &[&str] = &[
+        "message_end",
+        "tool_execution_update",
+        "agent_start",
+        "compaction_start",
+        "compaction_end",
+        "auto_retry_start",
+        "auto_retry_end",
+        "agent_settled",
+        "extension_ui_request",
+        "entry_appended",
+    ];
+    if let Some(name) = message["type"].as_str()
+        && let Some(&kind) = EXTRA_EVENTS.iter().find(|&&candidate| candidate == name)
+    {
+        return Ok(kind);
+    }
+    match parse_event(message).map_err(|error| error.to_string())? {
+        PiEvent::MessageUpdate(_) => Ok("message_update"),
+        PiEvent::ToolExecutionStart(_) => Ok("tool_execution_start"),
+        PiEvent::ToolExecutionEnd(_) => Ok("tool_execution_end"),
+        PiEvent::AgentEnd(_) => Ok("agent_end"),
+        PiEvent::Other { .. } => Ok("other"),
+    }
+}
 
 /// One normalized `message_update` notification.
 #[derive(Clone, Debug, PartialEq)]
@@ -458,6 +514,88 @@ mod tests {
             response["error"] = json!(error);
         }
         response
+    }
+
+    #[test]
+    fn transport_validation_accepts_pi_responses_and_events() {
+        assert!(validate_transport_message(&prompt_response(1, true, None)).is_ok());
+        assert!(validate_transport_message(&event("agent_end", json!({}))).is_ok());
+        assert!(validate_transport_message(&json!({ "type": "message_update" })).is_err());
+    }
+
+    #[test]
+    fn classifies_typed_events_and_preserves_unknown_provider_events() {
+        let cases = [
+            (prompt_response(1, true, None), "response"),
+            (
+                event(
+                    "message_update",
+                    json!({
+                        "assistantMessageEvent": { "type": "text_delta", "delta": "hello" }
+                    }),
+                ),
+                "message_update",
+            ),
+            (
+                event(
+                    "tool_execution_start",
+                    json!({ "toolCallId":"t1", "toolName":"bash" }),
+                ),
+                "tool_execution_start",
+            ),
+            (
+                event(
+                    "tool_execution_end",
+                    json!({ "toolCallId":"t1", "toolName":"bash" }),
+                ),
+                "tool_execution_end",
+            ),
+            (
+                event("agent_end", json!({ "future": {"retained": true} })),
+                "agent_end",
+            ),
+            (
+                event("message_end", json!({"message":{"role":"assistant"}})),
+                "message_end",
+            ),
+            (
+                event("tool_execution_update", json!({"toolCallId":"t1"})),
+                "tool_execution_update",
+            ),
+            (event("agent_start", json!({})), "agent_start"),
+            (event("compaction_start", json!({})), "compaction_start"),
+            (event("compaction_end", json!({})), "compaction_end"),
+            (event("auto_retry_start", json!({})), "auto_retry_start"),
+            (event("auto_retry_end", json!({})), "auto_retry_end"),
+            (event("agent_settled", json!({})), "agent_settled"),
+            (
+                event("extension_ui_request", json!({"id":"x"})),
+                "extension_ui_request",
+            ),
+            (
+                event("entry_appended", json!({"entry":{}})),
+                "entry_appended",
+            ),
+            (event("future_event", json!({ "opaque": 7 })), "other"),
+        ];
+        for (message, expected) in cases {
+            assert_eq!(classify_transport_message(&message), Ok(expected));
+        }
+        let future = event("future_event", json!({ "opaque": 7 }));
+        assert_eq!(future["opaque"], json!(7));
+    }
+
+    #[test]
+    fn accepts_idless_response_and_rejects_malformed_messages_before_classification() {
+        assert_eq!(
+            classify_transport_message(&json!({"type":"response","success":true})),
+            Ok("response")
+        );
+        assert!(classify_transport_message(&json!({"type":"response","id":4})).is_err());
+        assert!(
+            classify_transport_message(&json!({"type":"tool_execution_start","toolName":"bash"}))
+                .is_err()
+        );
     }
 
     #[test]

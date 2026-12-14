@@ -60,6 +60,9 @@ vi.mock("@/server/serverLogFile", async (importOriginal) => {
   };
 });
 vi.mock("@/host/db/databaseRpc", () => ({ callDatabaseRpc: () => null }));
+vi.mock("@/host/remote/identity", () => ({
+  readOrCreateRemoteAccessIdentity: async () => ({ desktopId: "fixture", label: "Test host" }),
+}));
 vi.mock("./BackendHostCore", () => ({
   BackendEventRouter: class {
     dispose() {}
@@ -69,6 +72,9 @@ vi.mock("./BackendHostCore", () => ({
     }
   },
   BackendHostCore: class {
+    static async open(options: never) {
+      return new this(options);
+    }
     supervisorClient = { call: state.supervisor };
     constructor(options: {
       assertOwnerActive?: () => void;
@@ -91,9 +97,14 @@ vi.mock("./BackendHostCore", () => ({
     }
     // Mirrors the real contract: the supervisor joins first, and only then
     // can the database close.
-    async disposeSupervisor() {
+    async retireSupervisor() {
       await state.stopSupervisor();
+    }
+    async disposeSupervisor() {
       state.supervisorJoined = true;
+    }
+    async closeDatabaseAndJoin() {
+      this.closeDatabase();
     }
     closeDatabase() {
       if (!state.supervisorJoined)
@@ -118,15 +129,14 @@ vi.mock("./BackendDesktopServices", () => ({
     }
   },
 }));
-// Exercise the real fork adapter without taking over Vitest's own process IPC.
 let parent: EventEmitter;
 let connected: boolean;
-vi.mock("@/shared/ipc/transport/framedIpcTransport", async (importOriginal) => {
-  const actual = await importOriginal<typeof import("@/shared/ipc/transport/framedIpcTransport")>();
+vi.mock("@/shared/ipc/transport/framedChild", async () => {
+  const { createProcessIpcTransport } =
+    await import("@/shared/ipc/transport/framedChild.testFixtures");
   return {
-    ...actual,
-    createProcessIpcTransport: () =>
-      actual.createProcessIpcTransport({
+    parentChannel: () =>
+      createProcessIpcTransport({
         get connected() {
           return connected;
         },

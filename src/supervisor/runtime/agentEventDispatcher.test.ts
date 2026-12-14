@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
-import { PROTOCOL_VERSION, type AgentEventEnvelope } from "@/shared/contracts";
+import { intentToState, PROTOCOL_VERSION, type AgentEventEnvelope } from "@/shared/contracts";
 import { dispatchAgentEvent, type SessionLookup } from "./agentEventDispatcher";
 import type { SessionRuntime } from "./sessionTypes";
 
@@ -45,7 +45,8 @@ describe("dispatchAgentEvent", () => {
     const applyCliHookPluginState =
       vi.fn<(session: SessionRuntime, change: { status: string; attention: string }) => void>();
 
-    dispatchAgentEvent(envelope({ threadId: "thread-1", sessionId: "sess-x" }), {
+    const env = envelope({ threadId: "thread-1", sessionId: "sess-x" });
+    dispatchAgentEvent(env, intentToState(env.intent), {
       lookupSession: lookup,
       applyCliHookPluginState,
     });
@@ -72,7 +73,7 @@ describe("dispatchAgentEvent", () => {
       ts: Date.now(),
       intent: "session.needs_approval",
     };
-    dispatchAgentEvent(env, { lookupSession: lookup, applyCliHookPluginState });
+    dispatchAgentEvent(env, intentToState(env.intent), { lookupSession: lookup, applyCliHookPluginState });
 
     expect(lookup).toHaveBeenCalledWith({ sessionId: "sess-2" });
     expect(applyCliHookPluginState).toHaveBeenCalledWith(session, {
@@ -88,7 +89,7 @@ describe("dispatchAgentEvent", () => {
     const onUnroutable = vi.fn<(env: AgentEventEnvelope) => void>();
 
     const env = envelope({ threadId: "missing" });
-    dispatchAgentEvent(env, { lookupSession: lookup, applyCliHookPluginState, onUnroutable });
+    dispatchAgentEvent(env, intentToState(env.intent), { lookupSession: lookup, applyCliHookPluginState, onUnroutable });
 
     expect(onUnroutable).toHaveBeenCalledWith(env);
     expect(applyCliHookPluginState).not.toHaveBeenCalled();
@@ -99,7 +100,8 @@ describe("dispatchAgentEvent", () => {
     const applyCliHookPluginState =
       vi.fn<(session: SessionRuntime, change: { status: string; attention: string }) => void>();
 
-    dispatchAgentEvent(envelope({ threadId: "thread-3", intent: "session.started" }), {
+    const env = envelope({ threadId: "thread-3", intent: "session.started" });
+    dispatchAgentEvent(env, intentToState(env.intent), {
       lookupSession: () => session,
       applyCliHookPluginState,
     });
@@ -109,11 +111,7 @@ describe("dispatchAgentEvent", () => {
     expect(applyCliHookPluginState).not.toHaveBeenCalled();
   });
 
-  it("derives identical state from identical intents across agents", () => {
-    // Cross-agent equivalence: same intent, different agentKind → same state.
-    // This is the headline value of the universal envelope. If you find
-    // yourself wanting to special-case an agent here, the right fix is to
-    // make the agent's plugin emit a different intent — not branch on kind.
+  it("applies the native transition without re-deriving it from the intent", () => {
     const claudeSession = makeSession("claude-thread");
     const codexSession = makeSession("codex-thread");
     const applied: Array<{ session: SessionRuntime; status: string }> = [];
@@ -124,6 +122,7 @@ describe("dispatchAgentEvent", () => {
 
     dispatchAgentEvent(
       envelope({ threadId: "claude-thread", agentKind: "claude", intent: "session.turn_finished" }),
+      { status: "working", attention: "working" },
       {
         lookupSession: ({ threadId }) => (threadId === "claude-thread" ? claudeSession : undefined),
         applyCliHookPluginState: apply,
@@ -131,6 +130,7 @@ describe("dispatchAgentEvent", () => {
     );
     dispatchAgentEvent(
       envelope({ threadId: "codex-thread", agentKind: "codex", intent: "session.turn_finished" }),
+      { status: "working", attention: "working" },
       {
         lookupSession: ({ threadId }) => (threadId === "codex-thread" ? codexSession : undefined),
         applyCliHookPluginState: apply,
@@ -138,8 +138,8 @@ describe("dispatchAgentEvent", () => {
     );
 
     expect(applied).toEqual([
-      { session: claudeSession, status: "idle" },
-      { session: codexSession, status: "idle" },
+      { session: claudeSession, status: "working" },
+      { session: codexSession, status: "working" },
     ]);
   });
 
@@ -147,7 +147,7 @@ describe("dispatchAgentEvent", () => {
     const session = makeSession("thread-4");
 
     const fixedTs = 1_700_000_000_000;
-    dispatchAgentEvent(envelope({ threadId: "thread-4", ts: fixedTs }), {
+    dispatchAgentEvent(envelope({ threadId: "thread-4", ts: fixedTs }), { status: "working", attention: "working" }, {
       lookupSession: () => session,
       applyCliHookPluginState: () => undefined,
     });
@@ -155,7 +155,7 @@ describe("dispatchAgentEvent", () => {
 
     // ts=0 (envelope-provided) is treated as "no timestamp" so we stamp now.
     const before = Date.now();
-    dispatchAgentEvent(envelope({ threadId: "thread-4", ts: 0 }), {
+    dispatchAgentEvent(envelope({ threadId: "thread-4", ts: 0 }), { status: "working", attention: "working" }, {
       lookupSession: () => session,
       applyCliHookPluginState: () => undefined,
     });

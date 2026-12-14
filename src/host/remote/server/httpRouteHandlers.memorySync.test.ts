@@ -1,8 +1,12 @@
+import { startNativeTestWriter } from "@/host/db/nativeWriter.testFixtures";
+import { closeAsyncDatabaseWrites } from "@/host/db/asyncWrites";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { closeDatabase, dbUpsertProject, initDatabase } from "@/host/db";
+import { initDatabase } from "@/host/db/connection";
+import { closeDatabase } from "@/host/db";
+import { dbUpsertProject } from "@/host/db/projectWrites.testFixtures";
 import { nativeBindingEnv, sqliteAvailable } from "@/host/db/runtimeItems.testFixtures";
 import { handleMemoryCommand } from "@/host/memory/runtime";
 import { setMemoryRepoKeyReader } from "@/host/memory/repoKeyReader";
@@ -13,7 +17,10 @@ import {
   REMOTE_PROTOCOL_VERSION_HEADER_VALUE,
 } from "@/shared/remote";
 import { RemoteDesktopClient } from "@/shared/remote/client";
-import { RemoteAccessServer, type RemoteAccessServerInfo } from "../RemoteAccessServer";
+import {
+  RemoteAccessServer,
+  type RemoteAccessServerInfo,
+} from "../RemoteAccessServer.testFixtures";
 
 const servers: RemoteAccessServer[] = [];
 
@@ -44,6 +51,7 @@ describe.skipIf(!sqliteAvailable)("remote memory routes", () => {
     if (nativeBindingEnv) process.env.PORACODE_BETTER_SQLITE3_NATIVE_BINDING = nativeBindingEnv;
     dir = mkdtempSync(join(tmpdir(), "poracode-memory-sync-http-"));
     initDatabase(join(dir, "state.sqlite"));
+    await startNativeTestWriter(join(dir, "state.sqlite"));
     dbUpsertProject(
       {
         id: "project-host",
@@ -92,6 +100,7 @@ describe.skipIf(!sqliteAvailable)("remote memory routes", () => {
     setMemorySettingsReader(() => defaultMemorySettings);
     setMemoryRepoKeyReader(undefined);
     await Promise.all(servers.splice(0).map((server) => server.dispose()));
+    await closeAsyncDatabaseWrites();
     closeDatabase();
     rmSync(dir, { recursive: true, force: true });
     delete process.env.PORACODE_BETTER_SQLITE3_NATIVE_BINDING;
@@ -181,6 +190,10 @@ describe.skipIf(!sqliteAvailable)("remote memory routes", () => {
     );
     expect(await client.memoryCatalog({ action: "list" })).toEqual({ action: "list", result: [] });
 
+    expect((await postMemory("catalog", { action: "save", entry: { ...entry, id } })).status).toBe(
+      404,
+    );
+    expect(await client.memoryCatalog({ action: "list" })).toEqual({ action: "list", result: [] });
     const standaloneNote = await client.memoryCatalog({
       action: "save",
       entry: { ...entry, projectId: "other-project" },
@@ -193,7 +206,9 @@ describe.skipIf(!sqliteAvailable)("remote memory routes", () => {
   });
 
   it("denies a viewer access to memory catalog operations", async () => {
-    const viewerUrl = servers.at(-1)!.issueIndependentPairingUrl("Viewer", { preset: "viewer" });
+    const viewerUrl = await servers
+      .at(-1)!
+      .issueIndependentPairingUrl("Viewer", { preset: "viewer" });
     const viewer = await exchangePairingUrl(viewerUrl, ["session:read"]);
     expect(viewer).toBeTruthy();
     expect((await postMemory("catalog", { action: "list" }, viewer)).status).toBe(403);

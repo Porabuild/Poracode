@@ -510,7 +510,7 @@ export default ['backendHost','supervisor'].map(name=>{const entryPath=name==='b
     const pendingProvider = join(root, "pending-provider");
     await mkdir(join(pendingProvider, "plugin"), { recursive: true });
     await writeFile(join(pendingProvider, "plugin", "plugin.json"), "{}");
-    await writeFile(join(pendingProvider, "plugin", "forward.mjs"), "export {};");
+    await writeFile(join(pendingProvider, "plugin", "hook-spec.json"), "{}");
     await rename(pendingProvider, join(root, "src/supervisor/agents/fixture"));
     expect(() =>
       verifyRuntimeResources(restored.resources, {

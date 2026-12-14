@@ -41,6 +41,7 @@ pub fn hello_line() -> String {
         "protocolVersion": WSLEXEC_PROTOCOL_VERSION,
         "platform": platform_name(),
         "arch": arch_name(),
+        "capabilities": ["commands-v1", "watch-v1", "bridge-v1", "shared-hook-contract-v1"],
     })
     .to_string()
 }

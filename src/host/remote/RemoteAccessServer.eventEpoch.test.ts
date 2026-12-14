@@ -1,3 +1,4 @@
+import "@/host/db/nativeReads.testFixtures";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -6,7 +7,8 @@ import { WebSocket } from "ws";
 import { runtimeEventSchema } from "@/shared/contracts/runtimeEvent";
 import type { RuntimeEvent } from "@/shared/contracts";
 import { RuntimeEventBuffer } from "@/supervisor/runtime/threadSession/runtimeEventBuffer";
-import { closeDatabase, initDatabase } from "@/host/db";
+import { initDatabase } from "@/host/db/connection";
+import { closeDatabase } from "@/host/db";
 import { RemoteDesktopClient } from "@/shared/remote/client";
 import { remoteShellSnapshotSchema } from "@/shared/remote";
 import {
@@ -14,8 +16,8 @@ import {
   REMOTE_EVENT_EPOCH_WS_PARAM,
   REMOTE_LAST_SEEN_EPOCH_WS_PARAM,
 } from "@/shared/remote/protocol/eventEpoch";
-import { createPersistentRemoteAuthStore } from "./auth";
-import { RemoteAccessServer, type RemoteAccessServerInfo } from "./RemoteAccessServer";
+import { createPersistentRemoteAuthStore } from "./auth.testFixtures";
+import { RemoteAccessServer, type RemoteAccessServerInfo } from "./RemoteAccessServer.testFixtures";
 import type { RemoteBroadcastEvent } from "./server/context";
 
 // A restart is modelled exactly like production: a fresh server instance over

@@ -1,6 +1,7 @@
 import { EventEmitter } from "node:events";
 import { PassThrough } from "node:stream";
 import { describe, expect, it, vi } from "vitest";
+import type { ProviderTransportProcess } from "@/shared/native/providerTransportClient";
 import { DiagnosticError } from "@/shared/diagnostics/sentryPolicy";
 import { classifySupervisorIpcFailure } from "@/supervisor/diagnostics/sentry";
 import { createCodexAdapter, deriveCodexStructuredState, parseCodexSocketMessage } from "./index";
@@ -198,18 +199,21 @@ describe("deriveCodexStructuredState", () => {
 
   it("treats method messages with ids as server requests, not client responses", () => {
     expect(
-      parseCodexSocketMessage({
-        jsonrpc: "2.0",
-        id: "req-1",
-        method: "item/tool/requestUserInput",
-        params: {
-          threadId: "provider-thread",
-          turnId: "turn-1",
-          itemId: "item-1",
-          questions: [],
-          autoResolutionMs: null,
+      parseCodexSocketMessage(
+        {
+          jsonrpc: "2.0",
+          id: "req-1",
+          method: "item/tool/requestUserInput",
+          params: {
+            threadId: "provider-thread",
+            turnId: "turn-1",
+            itemId: "item-1",
+            questions: [],
+            autoResolutionMs: null,
+          },
         },
-      }),
+        "request",
+      ),
     ).toEqual({
       kind: "request",
       id: "req-1",
@@ -226,14 +230,17 @@ describe("deriveCodexStructuredState", () => {
 
   it("preserves numeric server request ids", () => {
     expect(
-      parseCodexSocketMessage({
-        jsonrpc: "2.0",
-        id: 0,
-        method: "item/commandExecution/requestApproval",
-        params: {
-          command: "pnpm test",
+      parseCodexSocketMessage(
+        {
+          jsonrpc: "2.0",
+          id: 0,
+          method: "item/commandExecution/requestApproval",
+          params: {
+            command: "pnpm test",
+          },
         },
-      }),
+        "request",
+      ),
     ).toEqual({
       kind: "request",
       id: 0,
@@ -244,15 +251,33 @@ describe("deriveCodexStructuredState", () => {
     });
   });
 
+  it("uses the Rust classification for versionless envelopes while preserving raw fields", () => {
+    const raw = { id: 0, method: "item/commandExecution/requestApproval", vendorField: { x: 1 } };
+    expect(parseCodexSocketMessage(raw, "request")).toEqual({
+      kind: "request",
+      id: 0,
+      method: "item/commandExecution/requestApproval",
+    });
+    expect(
+      parseCodexSocketMessage({ id: "opaque", result: null, vendorField: true }, "response"),
+    ).toEqual({ kind: "response", id: "opaque", result: null });
+    expect(
+      parseCodexSocketMessage({ method: "thread/started", params: {} }, "notification"),
+    ).toEqual({ kind: "notification", method: "thread/started", params: {} });
+  });
+
   it("treats id-only messages as JSON-RPC responses", () => {
     expect(
-      parseCodexSocketMessage({
-        jsonrpc: "2.0",
-        id: "poracode-1",
-        result: {
-          ok: true,
+      parseCodexSocketMessage(
+        {
+          jsonrpc: "2.0",
+          id: "poracode-1",
+          result: {
+            ok: true,
+          },
         },
-      }),
+        "response",
+      ),
     ).toEqual({
       kind: "response",
       id: "poracode-1",
@@ -266,24 +291,28 @@ describe("deriveCodexStructuredState", () => {
 function createTransportHarness() {
   const child = new EventEmitter() as EventEmitter & {
     stdin: PassThrough;
-    stdout: PassThrough;
+    requestMessages: PassThrough;
+    messages: PassThrough;
     stderr: PassThrough;
   };
   child.stdin = new PassThrough();
-  child.stdout = new PassThrough();
+  child.requestMessages = new PassThrough({ objectMode: true });
+  child.messages = new PassThrough({ objectMode: true });
   child.stderr = new PassThrough();
 
-  const writes: string[] = [];
-  child.stdin.on("data", (chunk) => writes.push(String(chunk)));
+  const writes: unknown[] = [];
+  child.requestMessages.on("data", (message) => writes.push(message));
 
   const messages: unknown[] = [];
   const errors: Error[] = [];
   let closed = false;
-  const transport = new CodexStdioTransport(
-    child as unknown as import("node:child_process").ChildProcess,
-  );
+  const classifications: Array<string | undefined> = [];
+  const transport = new CodexStdioTransport(child as unknown as ProviderTransportProcess);
   transport.setListener({
-    onMessage: (message) => messages.push(message),
+    onMessage: (message, classification) => {
+      messages.push(message);
+      classifications.push(classification);
+    },
     onClose: () => {
       closed = true;
     },
@@ -294,6 +323,7 @@ function createTransportHarness() {
     child,
     transport,
     messages,
+    classifications,
     errors,
     writes,
     get closed() {
@@ -303,36 +333,35 @@ function createTransportHarness() {
 }
 
 describe("CodexStdioTransport", () => {
-  it("parses newline-delimited JSON-RPC messages across split stdout chunks", () => {
-    const { child, messages } = createTransportHarness();
+  it("passes Rust-classified versionless envelopes without reparsing JSON-RPC in Node", () => {
+    const { child, messages, classifications } = createTransportHarness();
+    const response = { id: "1", result: { ok: true }, vendorField: 3 };
+    const notification = { method: "turn/started", params: { threadId: "thread-1" } };
 
-    child.stdout.write('{"jsonrpc":"2.0","id":"1",');
-    expect(messages).toEqual([]);
+    child.messages.write({ classification: "response", raw: response });
+    child.messages.write({ classification: "notification", raw: notification });
 
-    child.stdout.write('"result":{"ok":true}}\n{"jsonrpc":"2.0","method":"turn/started"}\r\n');
-
-    expect(messages).toEqual([
-      { jsonrpc: "2.0", id: "1", result: { ok: true } },
-      { jsonrpc: "2.0", method: "turn/started" },
-    ]);
+    expect(messages).toEqual([response, notification]);
+    expect(classifications).toEqual(["response", "notification"]);
   });
 
   it("keeps stderr out of protocol parsing and records it for diagnostics", () => {
     const { child, messages, transport } = createTransportHarness();
 
     child.stderr.write("warning from app-server\n");
-    child.stdout.write('{"jsonrpc":"2.0","id":"1","result":null}\n');
+    child.messages.write({ classification: "response", raw: { id: "1", result: null } });
 
-    expect(messages).toEqual([{ jsonrpc: "2.0", id: "1", result: null }]);
+    expect(messages).toEqual([{ id: "1", result: null }]);
     expect(transport.formatOutput()).toContain("warning from app-server");
   });
 
-  it("writes outgoing JSON-RPC messages as newline-delimited JSON", () => {
+  it("passes outgoing JSON-RPC objects to Rust for validation and serialization", async () => {
     const { transport, writes } = createTransportHarness();
 
     transport.write({ jsonrpc: "2.0", method: "initialized" });
+    await new Promise((resolve) => setImmediate(resolve));
 
-    expect(writes).toEqual(['{"jsonrpc":"2.0","method":"initialized"}\n']);
+    expect(writes).toEqual([{ jsonrpc: "2.0", method: "initialized" }]);
   });
 });
 
@@ -1158,7 +1187,7 @@ describe("CodexStructuredSession", () => {
   }
 
   function dispatchNotification(session: CodexStructuredSession, payload: unknown): void {
-    const message = parseCodexSocketMessage(payload);
+    const message = parseCodexSocketMessage(payload, "notification");
     if (message.kind !== "notification") {
       throw new Error("Expected a Codex notification payload.");
     }

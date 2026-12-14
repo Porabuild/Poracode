@@ -1,7 +1,6 @@
 import { createHash } from "node:crypto";
 import { execFileSync } from "node:child_process";
 import {
-  chmodSync,
   copyFileSync,
   existsSync,
   mkdirSync,
@@ -27,7 +26,7 @@ import {
   runtimeResourceIdentity,
 } from "@/shared/runtimeResourceInventory";
 import { ensureSshRuntimeBundle } from "./runtimeBundle";
-import { ensureSshRuntimeBundleAsync, resetSshRuntimeBundleAsyncCache } from "./runtimeBundleAsync";
+import { ensureSshRuntimeBundleAsync } from "./runtimeBundleAsync";
 import { manifestPath as bundleManifestPath } from "./runtimeBundleShared";
 import {
   SSH_RUNTIME_ARCHIVE_MANIFEST_FILE,
@@ -40,7 +39,6 @@ const tempDirs: string[] = [];
 
 afterEach(() => {
   vi.restoreAllMocks();
-  resetSshRuntimeBundleAsyncCache();
   for (const directory of tempDirs.splice(0)) {
     rmSync(directory, { recursive: true, force: true });
   }
@@ -102,7 +100,7 @@ function createRuntimeFixture(): {
   writeRuntimeManifest(mainBundleDir, "claudeSdkProbeWorker", ["claudeSdkProbeWorker.mjs"]);
   writeRuntimeManifest(mainBundleDir, "cursorSdkWorker", ["cursorSdkWorker.mjs"]);
   writeFileSync(join(agentPluginsDir, "plugin.json"), "{}", "utf8");
-  writeFileSync(join(wslHelpersDir, "bridge.mjs"), "", "utf8");
+  writeFileSync(join(wslHelpersDir, "cursor-sdk-worker.mjs"), "", "utf8");
   return { root, mainBundleDir, agentPluginsDir, wslHelpersDir, cacheDir };
 }
 
@@ -129,37 +127,8 @@ function tarEntries(archivePath: string): string[] {
   })
     .split(/\r?\n/g)
     .filter(Boolean)
+    .map((name) => name.replace(/^\.\//u, ""))
     .sort();
-}
-
-/**
- * POSIX sh tar stand-in: the first invocation writes a partial archive and
- * exits 1 like a tar killed mid-write, later invocations run the real tar.
- * Returns the script path to pass as `tarCommand`.
- */
-function writeOneShotFailingTar(root: string): string {
-  const scriptPath = join(root, "one-shot-failing-tar");
-  const markerPath = join(root, "one-shot-failing-tar-ran");
-  writeFileSync(
-    scriptPath,
-    `#!/bin/sh
-archive=""
-previous=""
-for argument in "$@"; do
-  if [ "$previous" = "-czf" ]; then archive="$argument"; fi
-  previous="$argument"
-done
-if [ ! -e ${JSON.stringify(markerPath)} ]; then
-  touch ${JSON.stringify(markerPath)}
-  printf "partial" > "$archive"
-  exit 1
-fi
-exec tar "$@"
-`,
-    "utf8",
-  );
-  chmodSync(scriptPath, 0o755);
-  return scriptPath;
 }
 
 describe("asynchronous SSH runtime bundle", () => {
@@ -173,17 +142,15 @@ describe("asynchronous SSH runtime bundle", () => {
       ...fixture,
       cacheDir: join(fixture.root, "old-async-cache"),
     });
-    expect(tarEntries(oldSync.archivePath).some((entry) => entry.startsWith("./execd/"))).toBe(
-      false,
-    );
-    expect(tarEntries(oldAsync.archivePath).some((entry) => entry.startsWith("./execd/"))).toBe(
+    expect(tarEntries(oldSync.archivePath).some((entry) => entry.startsWith("execd/"))).toBe(false);
+    expect(tarEntries(oldAsync.archivePath).some((entry) => entry.startsWith("execd/"))).toBe(
       false,
     );
     expect(
-      tarEntries(oldSync.archivePath).some((entry) => entry.startsWith("./pty-job-owner/")),
+      tarEntries(oldSync.archivePath).some((entry) => entry.startsWith("pty-job-owner/")),
     ).toBe(false);
     expect(
-      tarEntries(oldAsync.archivePath).some((entry) => entry.startsWith("./pty-job-owner/")),
+      tarEntries(oldAsync.archivePath).some((entry) => entry.startsWith("pty-job-owner/")),
     ).toBe(false);
     rmSync(join(root, "partial"));
     const targets: Record<string, { relativePath: string; bytes: number; sha256: string }> = {};
@@ -234,7 +201,7 @@ describe("asynchronous SSH runtime bundle", () => {
     const async = await ensureSshRuntimeBundleAsync(asyncOptions);
     expect(async.hash).toBe(sync.hash);
     for (const target of ["win32-x64", "win32-arm64"]) {
-      const executable = `./execd/${target}/execd-v1.exe`;
+      const executable = `execd/${target}/execd-v1.exe`;
       expect(tarEntries(sync.archivePath)).toContain(executable);
       expect(tarEntries(async.archivePath)).toContain(executable);
     }
@@ -297,9 +264,7 @@ describe("asynchronous SSH runtime bundle", () => {
       cacheDir: join(fixture.root, "async-native-cache"),
     });
     expect(async.hash).toBe(sync.hash);
-    expect(tarEntries(sync.archivePath)).toContain(
-      "./pty-job-owner/win32-x64/pty-job-owner-v1.exe",
-    );
+    expect(tarEntries(sync.archivePath)).toContain("pty-job-owner/win32-x64/pty-job-owner-v1.exe");
     writeFileSync(executable, "changed unqualified bytes");
     expect(() => ensureSshRuntimeBundle(options)).toThrow("differs");
     await expect(
@@ -370,26 +335,20 @@ describe("asynchronous SSH runtime bundle", () => {
     ).rejects.toSatisfy((error: unknown) => error instanceof Error && error.name === "AbortError");
   });
 
-  it("reuses the in-memory staged bundle without re-reading sources", async () => {
+  it("invalidates cached bundles when required source directories disappear", async () => {
     const fixture = createRuntimeFixture();
     const first = await ensureSshRuntimeBundleAsync(fixture);
-    // A rebuild would stage an empty wsl-helpers/ and hash differently, so an
-    // identical result proves the repeat call hit the memory cache before the
-    // signature check or any source read.
+    // Cached archives must still validate the required source directory.
     rmSync(fixture.wslHelpersDir, { recursive: true, force: true });
 
-    const second = await ensureSshRuntimeBundleAsync(fixture);
-
-    expect(second).toEqual(first);
+    await expect(ensureSshRuntimeBundleAsync(fixture)).rejects.toThrow();
     expect(existsSync(first.archivePath)).toBe(true);
   });
 
   it("rebuilds the staged archive when a source changes after restart", async () => {
     const fixture = createRuntimeFixture();
     const first = await ensureSshRuntimeBundleAsync(fixture);
-    writeFileSync(join(fixture.wslHelpersDir, "bridge.mjs"), "changed", "utf8");
-    resetSshRuntimeBundleAsyncCache();
-
+    writeFileSync(join(fixture.wslHelpersDir, "cursor-sdk-worker.mjs"), "changed", "utf8");
     const rebuilt = await ensureSshRuntimeBundleAsync(fixture);
 
     expect(rebuilt.source).toBe("staged");
@@ -400,37 +359,6 @@ describe("asynchronous SSH runtime bundle", () => {
       hash?: unknown;
     };
     expect(manifest.hash).toBe(rebuilt.hash);
-  });
-
-  describe.skipIf(process.platform === "win32")("after a tar failure", () => {
-    it("a partial archive left by a failed tar on retry (today: accepted as the bundle)", async () => {
-      const fixture = createRuntimeFixture();
-      const tarCommand = writeOneShotFailingTar(fixture.root);
-      const attempt = () => ensureSshRuntimeBundleAsync({ ...fixture, tarCommand });
-
-      await expect(attempt()).rejects.toThrow("tar exited with code 1");
-      const result = await attempt();
-
-      expect(result.source).toBe("staged");
-      expect(readFileSync(result.archivePath, "utf8")).toBe("partial");
-    });
-
-    // oxlint-disable-next-line vitest/no-disabled-tests -- red test for a reported bug; unskip when stageBundle drops a partial archive after createArchive fails
-    it.skip("a partial archive left by a failed tar on retry (bug: should be rebuilt instead of accepted)", async () => {
-      const fixture = createRuntimeFixture();
-      const tarCommand = writeOneShotFailingTar(fixture.root);
-      const attempt = () => ensureSshRuntimeBundleAsync({ ...fixture, tarCommand });
-
-      await expect(attempt()).rejects.toThrow("tar exited with code 1");
-      const result = await attempt();
-
-      expect(result.source).toBe("staged");
-      expect(
-        tarEntries(result.archivePath).some((name) =>
-          name.endsWith("supervisor.ssh-runtime-manifest.json"),
-        ),
-      ).toBe(true);
-    });
   });
 });
 

@@ -12,7 +12,9 @@ import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { HostOwnerController } from "@/backend/ownership/HostOwnerController";
 import { resolveHostRootPaths } from "@/backend/ownership/hostRootPaths";
-import { closeDatabase, dbGetThreads, initDatabase } from "@/host/db";
+import { initDatabase } from "@/host/db/connection";
+import { closeDatabase } from "@/host/db";
+import { dbGetThreads } from "@/host/db/projectsThreads.testFixtures";
 import { seedLoadWorkload } from "./helpers/loadWorkloadSeed";
 import {
   prepareRealHostFixture,

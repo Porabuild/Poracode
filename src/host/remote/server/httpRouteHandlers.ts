@@ -11,7 +11,6 @@ import { WORKSPACE_ROUTE_HANDLERS } from "./httpRouteHandlers.workspace";
 
 export {
   auditRouteEvent,
-  mapCheckpointRevertCompletedResponse,
   requirePathParam,
   type HttpRouteCall,
   type HttpRouteHandler,

@@ -1,5 +1,9 @@
-import { spawn, type ChildProcess } from "node:child_process";
-import { awaitProcessTermination } from "@/shared/awaitProcessTermination";
+import { stopProviderTransport } from "@/shared/native/stopProviderTransport";
+import {
+  startProviderTransport,
+  type NativeProviderMessage,
+  type ProviderTransportProcess,
+} from "@/shared/native/providerTransportClient";
 
 export interface PiRpcResponse {
   success: boolean;
@@ -31,51 +35,48 @@ interface PendingRequest {
  */
 export class PiRpcClient {
   readonly spawnReady: Promise<void>;
-  private readonly child: ChildProcess;
+  private readonly child: ProviderTransportProcess;
   private readonly exitPromise: Promise<void>;
   private readonly pending = new Map<string, PendingRequest>();
   private readonly eventHandlers = new Set<PiRpcEventHandler>();
   private readonly exitHandlers = new Set<() => void>();
   private readonly stderrTail: string[] = [];
-  private buffer = "";
   private sequence = 0;
   private closed = false;
   private closePromise: Promise<void> | undefined;
 
-  private constructor(child: ChildProcess) {
+  private constructor(child: ProviderTransportProcess, ready: Promise<void>) {
     this.child = child;
-    this.spawnReady = new Promise<void>((resolve, reject) => {
-      child.on("error", (error) => {
-        reject(new Error(`Pi RPC agent failed to start: ${error.message}`));
-      });
-      child.on("spawn", () => resolve());
+    this.spawnReady = ready.catch((error: unknown) => {
+      throw new Error(
+        `Pi RPC agent failed to start: ${error instanceof Error ? error.message : String(error)}`,
+      );
     });
     this.exitPromise = new Promise<void>((resolve) => {
       child.on("exit", () => resolve());
     });
     void this.exitPromise.then(() => this.handleClose());
-    child.stdin?.on("error", (error: Error) => {
+    const onInputError = (error: Error) => {
       for (const pending of this.pending.values()) pending.reject(error);
       this.pending.clear();
       void this.close().catch(() => undefined);
-    });
-    child.stdout?.on("data", (chunk: Buffer | string) => this.onData(String(chunk)));
+    };
+    child.requestMessages.on("error", onInputError);
+    child.messages.on("data", (message: NativeProviderMessage) => this.onMessage(message));
     child.stderr?.on("data", (chunk: Buffer | string) => {
       this.stderrTail.push(String(chunk));
       if (this.stderrTail.length > 20) this.stderrTail.shift();
     });
   }
 
-  static spawn(spec: PiRpcSpawnSpec): PiRpcClient {
-    const child = spawn(spec.command, spec.args, {
+  static async spawn(spec: PiRpcSpawnSpec): Promise<PiRpcClient> {
+    const { child, ready } = await startProviderTransport("pi", {
+      command: spec.command,
+      args: spec.args,
       ...(spec.cwd ? { cwd: spec.cwd } : {}),
-      stdio: ["pipe", "pipe", "pipe"],
-      env: { ...process.env, TERM: "xterm-256color", ...(spec.env ?? {}) },
-      shell: false,
-      windowsHide: true,
-      detached: process.platform !== "win32",
+      env: { TERM: "xterm-256color", ...(spec.env ?? {}) },
     });
-    return new PiRpcClient(child);
+    return new PiRpcClient(child, ready);
   }
 
   get isClosed(): boolean {
@@ -109,61 +110,63 @@ export class PiRpcClient {
     if (this.closed) throw new Error("Pi RPC session is closed.");
     await this.spawnReady;
     if (this.closed) throw new Error("Pi RPC session is closed.");
-    const id = `pi-rpc-${++this.sequence}`;
+    const requestId = `pi-rpc-${++this.sequence}`;
     return new Promise<PiRpcResponse>((resolve, reject) => {
-      this.pending.set(id, { resolve, reject });
-      this.write({ id, type: command, ...params });
+      this.pending.set(requestId, { resolve, reject });
+      try {
+        this.child.requestMessages.write({
+          pi: "request",
+          requestId,
+          message: { type: command, ...params },
+        });
+      } catch (error) {
+        this.pending.delete(requestId);
+        reject(error instanceof Error ? error : new Error(String(error)));
+      }
     });
   }
 
-  /** Send a message that does not expect a correlated response. */
+  /** Send an uncorrelated message while preserving provider-owned fields such as UI ids. */
   notify(message: Record<string, unknown>): void {
     if (this.closed) return;
-    this.write(message);
+    this.child.requestMessages.write({ pi: "send", message });
   }
 
   close(): Promise<void> {
     this.closed = true;
-    this.closePromise ??= awaitProcessTermination(this.child, {
-      ownedProcessGroup: process.platform !== "win32",
-    }).catch((error: unknown) => {
+    this.closePromise ??= stopProviderTransport(this.child).catch((error: unknown) => {
       this.closePromise = undefined;
       throw error;
     });
     return this.closePromise;
   }
 
-  private write(message: Record<string, unknown>): void {
-    this.child.stdin?.write(`${JSON.stringify(message)}\n`);
+  private onMessage({ raw, classification }: NativeProviderMessage): void {
+    if (!raw || typeof raw !== "object") {
+      this.failProtocol("Native Pi transport emitted an invalid classified message.");
+      return;
+    }
+    const message = raw as PiRpcEvent;
+    if (classification === "response" && typeof message.id === "string") {
+      const pending = this.pending.get(message.id);
+      if (pending) {
+        this.pending.delete(message.id);
+        pending.resolve({
+          success: message.success === true,
+          ...(message.data !== undefined ? { data: message.data } : {}),
+          ...(message.error !== undefined ? { error: String(message.error) } : {}),
+        });
+      }
+      return;
+    }
+    for (const handler of this.eventHandlers) handler(message);
   }
 
-  private onData(chunk: string): void {
-    this.buffer += chunk;
-    let newline: number;
-    while ((newline = this.buffer.indexOf("\n")) >= 0) {
-      const line = this.buffer.slice(0, newline).trim();
-      this.buffer = this.buffer.slice(newline + 1);
-      if (!line) continue;
-      let message: PiRpcEvent;
-      try {
-        message = JSON.parse(line) as PiRpcEvent;
-      } catch {
-        continue;
-      }
-      if (message.type === "response" && typeof message.id === "string") {
-        const pending = this.pending.get(message.id);
-        if (pending) {
-          this.pending.delete(message.id);
-          pending.resolve({
-            success: message.success === true,
-            ...(message.data !== undefined ? { data: message.data } : {}),
-            ...(message.error !== undefined ? { error: String(message.error) } : {}),
-          });
-        }
-        continue;
-      }
-      for (const handler of this.eventHandlers) handler(message);
-    }
+  private failProtocol(reason: string): void {
+    const error = new Error(reason);
+    for (const pending of this.pending.values()) pending.reject(error);
+    this.pending.clear();
+    void this.close().catch(() => undefined);
   }
 
   private handleClose(): void {

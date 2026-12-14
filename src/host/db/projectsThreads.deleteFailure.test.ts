@@ -3,7 +3,11 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { closeDatabase, getSqlite, initDatabase } from "./connection";
-import { dbDeleteProject, dbUpsertProject, dbUpsertThread } from "./projectsThreads";
+import { dbUpsertThread } from "./threadWrites.testFixtures";
+import { dbDeleteProject } from "./projectWrites";
+import { startNativeTestWriter } from "./nativeWriter.testFixtures";
+import { closeAsyncDatabaseWrites } from "./asyncWrites";
+import { dbUpsertProject } from "./projectWrites.testFixtures";
 import { dbApplyThreadRuntimeEvents, dbHasPendingThreadRuntimeWrites } from "./runtimeItems";
 import { nativeBindingEnv, sqliteAvailable, testThread } from "./runtimeItems.testFixtures";
 import { resetRuntimePersistenceForTests } from "./runtimePersistenceRuntime";
@@ -33,7 +37,8 @@ describe.skipIf(!sqliteAvailable)("project deletion transaction", () => {
       .run("project-1", "Keep these notes if deletion fails", "[]", "2026-01-01T00:00:00.000Z");
   });
 
-  afterEach(() => {
+  afterEach(async () => {
+    await closeAsyncDatabaseWrites();
     getSqlite().exec("DROP TRIGGER IF EXISTS refuse_project_notes_delete");
     resetRuntimePersistenceForTests();
     closeDatabase();
@@ -42,7 +47,7 @@ describe.skipIf(!sqliteAvailable)("project deletion transaction", () => {
     else process.env.PORACODE_BETTER_SQLITE3_NATIVE_BINDING = previousBinding;
   });
 
-  it("rolls back the project and thread cascade when notes deletion fails, then retries safely", () => {
+  it("rolls back the project and thread cascade when notes deletion fails, then retries safely", async () => {
     expect(
       dbApplyThreadRuntimeEvents("thread-1", [
         {
@@ -58,7 +63,8 @@ describe.skipIf(!sqliteAvailable)("project deletion transaction", () => {
       BEGIN SELECT RAISE(ABORT, 'notes deletion refused'); END;
     `);
 
-    expect(() => dbDeleteProject("project-1")).toThrow("notes deletion refused");
+    await startNativeTestWriter(join(directory, "state.sqlite"));
+    await expect(dbDeleteProject("project-1")).rejects.toThrow("notes deletion refused");
     expect(
       getSqlite().prepare("SELECT id FROM projects WHERE id = ?").get("project-1"),
     ).toBeTruthy();
@@ -69,7 +75,7 @@ describe.skipIf(!sqliteAvailable)("project deletion transaction", () => {
     ).toHaveLength(1);
 
     getSqlite().exec("DROP TRIGGER refuse_project_notes_delete");
-    dbDeleteProject("project-1");
+    await dbDeleteProject("project-1");
     expect(getSqlite().prepare("SELECT id FROM projects").all()).toHaveLength(0);
     expect(getSqlite().prepare("SELECT id FROM threads").all()).toHaveLength(0);
     expect(getSqlite().prepare("SELECT project_id FROM project_notes").all()).toHaveLength(0);

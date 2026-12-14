@@ -4,21 +4,21 @@ import {
   APP_THREAD_REQUESTS_VERSION,
   appThreadRequestInputSchema,
 } from "@/shared/contracts/appThreadRequests";
-import {
-  dbGetThreadContextUsage,
-  dbGetThreadOpenRequestItems,
-  dbGetThreadTokenUsage,
-  getRuntimeThreadGapNotice,
-} from "@/host/db";
+import { dbGetThreadOpenRequestItems, getRuntimeThreadGapNotice } from "@/host/db";
 import { readDatabaseAsync } from "@/host/db/asyncReads";
 import { toRemoteRuntimeHistoryNotice } from "@/host/remote/server/runtimeHistoryNoticeGate";
-import { readThreadTranscriptItems } from "@/host/remote/server/threadHandoffContext";
-import { buildHandoffTranscriptContext, handoffTranscriptBudget } from "@/shared/handoffTranscript";
+import { readHandoffContext } from "@/host/remote/server/threadHandoffContext";
+import { handoffTranscriptBudget } from "@/shared/handoffTranscript";
 import { projectLocationKey } from "@/shared/projectIdentity";
 import { requestsFromRuntimeItems } from "@/shared/runtimeRequestPreview";
 import { threadAttentionStatus } from "@/shared/threadAttention";
 import { appControlToolDomain, defineAppControlTool } from "../defineTools";
-import { requireAppRuntime, requireProject, requireThread, resolveWorktreeInfo } from "./types";
+import {
+  requireAppRuntime,
+  requireProject,
+  readRequiredThread,
+  resolveWorktreeInfo,
+} from "./types";
 import { describeThreadRequest } from "./threadRequestPreview";
 
 const threadIdInput = extractContextPayloadSchema.pick({ threadId: true }).strict();
@@ -54,7 +54,7 @@ export const threadContextTools = appControlToolDomain(
     ]),
     run: async (input, ctx) => {
       const { threadId, action } = input;
-      const source = requireThread(ctx, threadId);
+      const source = await readRequiredThread(ctx, threadId);
       switch (action) {
         case "live_requests": {
           const result = await requireAppRuntime(ctx).call("appThreadRequests", {
@@ -84,14 +84,14 @@ export const threadContextTools = appControlToolDomain(
           });
         case "usage": {
           const [contextUsage, tokenUsage] = await Promise.all([
-            readDatabaseAsync("contextUsage", [threadId], () => dbGetThreadContextUsage(threadId)),
-            readDatabaseAsync("tokenUsage", [threadId], () => dbGetThreadTokenUsage(threadId)),
+            readDatabaseAsync("contextUsage", [threadId]),
+            readDatabaseAsync("tokenUsage", [threadId]),
           ]);
           return { threadId, contextUsage, tokenUsage };
         }
         case "requests": {
           const items = await dbGetThreadOpenRequestItems(threadId);
-          const current = requireThread(ctx, threadId);
+          const current = await readRequiredThread(ctx, threadId);
           const live = ctx.threadStates.getLiveState(threadId);
           const status = threadAttentionStatus(
             live?.status ?? current.status,
@@ -110,8 +110,7 @@ export const threadContextTools = appControlToolDomain(
         }
         case "transcript": {
           const budget = handoffTranscriptBudget(input.contextSize);
-          const items = await readThreadTranscriptItems(threadId, budget);
-          const context = buildHandoffTranscriptContext(source, source.agentKind, items, budget);
+          const context = await readHandoffContext(source, source.agentKind, budget);
           return { threadId, context, ...historyNotice(threadId) };
         }
         case "cancel":
@@ -124,7 +123,7 @@ export const threadContextTools = appControlToolDomain(
           const worktreePath = source.worktreePath
             ? (await resolveWorktreeInfo(ctx, project.location, source.worktreePath)).path
             : undefined;
-          const current = requireThread(ctx, threadId);
+          const current = await readRequiredThread(ctx, threadId);
           if (
             current.projectId !== source.projectId ||
             current.agentKind !== source.agentKind ||

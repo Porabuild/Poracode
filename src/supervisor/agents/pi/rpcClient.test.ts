@@ -2,47 +2,148 @@ import { EventEmitter } from "node:events";
 import { PassThrough } from "node:stream";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
-const spawn = vi.hoisted(() => vi.fn<() => EventEmitter>());
-const terminate = vi.hoisted(() => vi.fn<() => Promise<void>>());
-vi.mock("node:child_process", () => ({ spawn }));
-vi.mock("@/shared/awaitProcessTermination", () => ({ awaitProcessTermination: terminate }));
+const start = vi.hoisted(() => vi.fn());
+const stopProvider = vi.hoisted(() => vi.fn<() => Promise<void>>());
+vi.mock("@/shared/native/stopProviderTransport", () => ({
+  stopProviderTransport: stopProvider,
+}));
+vi.mock("@/shared/native/providerTransportClient", () => ({ startProviderTransport: start }));
 
 import { PiRpcClient } from "./rpcClient";
 
-function createClient() {
+async function createClient() {
   const child = Object.assign(new EventEmitter(), {
     pid: 12345,
     exitCode: null,
     signalCode: null,
     stdin: new PassThrough(),
-    stdout: new PassThrough(),
+    requestMessages: new PassThrough({ objectMode: true }),
+    messages: new PassThrough({ objectMode: true }),
     stderr: new PassThrough(),
   });
-  spawn.mockReturnValue(child);
-  const client = PiRpcClient.spawn({ command: "fixture", args: [] });
-  child.emit("spawn");
+  start.mockResolvedValue({ child, ready: Promise.resolve() });
+  const client = await PiRpcClient.spawn({ command: "fixture", args: [] });
   return { client, child };
 }
 
 beforeEach(() => {
   vi.clearAllMocks();
-  terminate.mockResolvedValue(undefined);
+  stopProvider.mockResolvedValue(undefined);
+});
+
+describe("PiRpcClient native message routing", () => {
+  it("dispatches classified event messages while preserving unknown fields", async () => {
+    const { client, child } = await createClient();
+    const handler = vi.fn();
+    client.onEvent(handler);
+    child.messages.write({
+      classification: "other",
+      raw: { type: "future_event", opaque: { retained: true } },
+    });
+    expect(handler).toHaveBeenCalledExactlyOnceWith({
+      type: "future_event",
+      opaque: { retained: true },
+    });
+  });
+
+  it("sends notifications through native transport without rewriting provider-owned ids", async () => {
+    const { client, child } = await createClient();
+    client.notify({ type: "extension_ui_response", id: "dialog-1", value: "alpha" });
+    const command = await new Promise<{
+      pi: string;
+      message: Record<string, unknown>;
+    }>((resolve) => {
+      child.requestMessages.once("data", resolve);
+    });
+    expect(command).toEqual({
+      pi: "send",
+      message: { type: "extension_ui_response", id: "dialog-1", value: "alpha" },
+    });
+  });
+
+  it("preserves idless response messages as ordinary events", async () => {
+    const { client, child } = await createClient();
+    const handler = vi.fn();
+    client.onEvent(handler);
+    const raw = { type: "response", success: true, vendorField: "kept" };
+    child.messages.write({ classification: "response", raw });
+    expect(handler).toHaveBeenCalledExactlyOnceWith(raw);
+  });
+
+  it("routes concurrent requests by their native correlation ids", async () => {
+    const { client, child } = await createClient();
+    const first = client.request("get_state");
+    const second = client.request("set_model", { id: "caller-field", model: "model-a" });
+    const commands = await new Promise<Array<{ requestId: string; message: Record<string, unknown> }>>(
+      (resolve) => {
+        const seen: Array<{ requestId: string; message: Record<string, unknown> }> = [];
+        child.requestMessages.on("data", (command) => {
+          seen.push(command);
+          if (seen.length === 2) resolve(seen);
+        });
+      },
+    );
+    expect(commands[0]?.requestId).not.toBe(commands[1]?.requestId);
+    expect(commands[1]?.message).toMatchObject({ id: "caller-field", type: "set_model" });
+    child.messages.write({
+      classification: "response",
+      raw: { type: "response", id: commands[1]?.requestId, success: true },
+    });
+    child.messages.write({
+      classification: "response",
+      raw: {
+        type: "response",
+        id: commands[0]?.requestId,
+        success: false,
+        error: "Pi RPC request timed out.",
+      },
+    });
+    await expect(second).resolves.toEqual({ success: true });
+    await expect(first).resolves.toEqual({ success: false, error: "Pi RPC request timed out." });
+  });
+
+  it("resolves only the matching id from a natively classified response", async () => {
+    const { client, child } = await createClient();
+    const request = client.request("prompt", { message: "hello" });
+    const command = await new Promise<{
+      pi: string;
+      requestId: string;
+      message: Record<string, unknown>;
+    }>((resolve) => {
+      child.requestMessages.once("data", resolve);
+    });
+    expect(command).toMatchObject({
+      pi: "request",
+      message: { type: "prompt", message: "hello" },
+    });
+    expect(command.requestId).toMatch(/^pi-rpc-/);
+    child.messages.write({
+      classification: "response",
+      raw: {
+        type: "response",
+        id: command.requestId,
+        success: true,
+        data: { accepted: true },
+      },
+    });
+    await expect(request).resolves.toEqual({ success: true, data: { accepted: true } });
+  });
 });
 
 describe("PiRpcClient shutdown", () => {
   it.each(["EPIPE", "EOF"])("joins the child after stdin reports %s", async (code) => {
     const terminated = Promise.withResolvers<void>();
-    terminate.mockReturnValue(terminated.promise);
-    const { client, child } = createClient();
+    stopProvider.mockReturnValue(terminated.promise);
+    const { client, child } = await createClient();
     const onExit = vi.fn<() => void>();
     client.onExit(onExit);
     const request = client.request("prompt");
     await Promise.resolve();
     const rejected = request.catch((error: unknown) => error);
-    child.stdin.emit("error", Object.assign(new Error("pipe closed"), { code }));
+    child.requestMessages.emit("error", Object.assign(new Error("pipe closed"), { code }));
     await expect(rejected).resolves.toMatchObject({ message: "pipe closed" });
     expect(client.isClosed).toBe(true);
-    expect(terminate).toHaveBeenCalledTimes(1);
+    expect(stopProvider).toHaveBeenCalledTimes(1);
     expect(onExit).not.toHaveBeenCalled();
     await expect(client.request("prompt")).rejects.toThrow("closed");
     child.emit("exit", 1, null);
@@ -53,20 +154,18 @@ describe("PiRpcClient shutdown", () => {
 
   it("shares close completion and waits for confirmed exit", async () => {
     let finish!: () => void;
-    terminate.mockReturnValue(
+    stopProvider.mockReturnValue(
       new Promise((resolve) => {
         finish = resolve;
       }),
     );
-    const { client, child } = createClient();
+    const { client, child } = await createClient();
     const first = client.close();
     expect(client.close()).toBe(first);
     const onExit = vi.fn<() => void>();
     client.onExit(onExit);
     expect(onExit).not.toHaveBeenCalled();
-    expect(terminate).toHaveBeenCalledExactlyOnceWith(child, {
-      ownedProcessGroup: process.platform !== "win32",
-    });
+    expect(stopProvider).toHaveBeenCalledExactlyOnceWith(child);
     child.emit("exit", 0, null);
     finish();
     await first;
@@ -74,11 +173,11 @@ describe("PiRpcClient shutdown", () => {
   });
 
   it("retries failed shutdown while continuing to reject new requests", async () => {
-    const { client } = createClient();
-    terminate.mockRejectedValueOnce(new Error("Process still alive"));
+    const { client } = await createClient();
+    stopProvider.mockRejectedValueOnce(new Error("Process still alive"));
     await expect(client.close()).rejects.toThrow("Process still alive");
     await expect(client.request("prompt")).rejects.toThrow("closed");
     await client.close();
-    expect(terminate).toHaveBeenCalledTimes(2);
+    expect(stopProvider).toHaveBeenCalledTimes(2);
   });
 });

@@ -9,16 +9,10 @@ import {
   type ClosedDatabaseTemplate,
 } from "./migratedDatabase.testFixtures";
 import { nativeBindingEnv, sqliteAvailable } from "./runtimeItems.testFixtures";
-import {
-  dbGetProject,
-  dbGetProjects,
-  dbGetThread,
-  dbGetThreads,
-  dbUpdateProject,
-  dbUpsertProject,
-  dbUpsertThread,
-} from "./projectsThreads";
-import { dbReadCatalogProjectPhase2, dbReadCatalogThreadPhase2 } from "./catalogReads";
+import { dbGetProject, dbGetProjects, dbGetThread, dbGetThreads } from "./projectsThreads.testFixtures";
+import { dbUpsertThread } from "./threadWrites.testFixtures";
+import { dbUpdateProject, dbUpsertProject } from "./projectWrites.testFixtures";
+import { dbReadCatalogProjectPhase2, dbReadCatalogThreadPhase2 } from "./catalogReads.testFixtures";
 import { onProjectThreadDataChanged } from "./projectThreadChanges";
 
 const project: Project = {

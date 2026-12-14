@@ -145,6 +145,26 @@ const DEFAULT_TARGET_ARCHES = {
 
 export { ARCH_LINUX_DESKTOP_DEPENDS };
 
+// A Windows host may run either Linux architecture. Check the copied
+// binaries even when the packaging job reuses a prebuilt runtime.
+export function verifyDesktopWslTargets(resourceRoot) {
+  for (const name of ["wslfs", "wslexec"]) {
+    const dir = join(resourceRoot, "wsl-helpers", name);
+    const manifest = JSON.parse(readFileSync(join(dir, "manifest.json"), "utf8"));
+    for (const target of ["linux-x64", "linux-arm64"]) {
+      const binary = join(dir, target, "poracode-" + name);
+      const file = statSync(binary, { throwIfNoEntry: false });
+      if (
+        manifest.helper !== "poracode-" + name ||
+        !manifest.targets?.includes(target) ||
+        !file?.isFile() ||
+        !file.size
+      )
+        throw new Error("Incomplete WSL helper staging for " + binary);
+    }
+  }
+}
+
 export function verifyDesktopPtyTargets(resourceRoot, arches) {
   for (const arch of arches)
     readPtyJobOwnerArtifact(join(resourceRoot, "pty-job-owner"), `win32-${arch}`);
@@ -370,6 +390,10 @@ async function main() {
     if (platform === "mac") {
       run("node", ["scripts/prepare-locked-computer-use.mjs"], { cwd: repoRoot });
     }
+    if (platform === "win") {
+      run("node", ["scripts/prepare-wslfs.mjs", "--require"], { cwd: repoRoot });
+      run("node", ["scripts/prepare-wslexec.mjs", "--require"], { cwd: repoRoot });
+    }
     run("bun", ["run", "prepare:package-assets"], { cwd: repoRoot });
   }
 
@@ -424,6 +448,7 @@ async function main() {
       execd: join(stageRoot, "resources/execd"),
     });
     if (platform === "win") {
+      verifyDesktopWslTargets(join(stageRoot, "resources"));
       verifyDesktopPtyTargets(
         join(stageRoot, "resources"),
         arch ? [arch] : DEFAULT_TARGET_ARCHES.win,
@@ -434,12 +459,18 @@ async function main() {
       arch ? [arch] : DEFAULT_TARGET_ARCHES[platform],
       platform,
     );
-    // credstore/hostdb-writer/hostd ship as extraResources only when the
-    // staged helpers are present in this stage (same pattern as execd).
+    for (const helper of [
+      "hostd",
+      "hostdb-writer",
+      "chrome-native-host",
+      "wsl-helpers/usage-scanner",
+      "wsl-helpers/hook",
+    ]) {
+      if (!existsSync(join(stageRoot, "resources", helper, "manifest.json")))
+        throw new Error("The desktop runtime requires a staged " + helper);
+    }
     const stagedNativeHelperResources = {
       includeCredstore: existsSync(join(stageRoot, "resources", "credstore")),
-      includeHostdbWriter: existsSync(join(stageRoot, "resources", "hostdb-writer")),
-      includeHostd: existsSync(join(stageRoot, "resources", "hostd")),
     };
 
     // 4. Generate stage package.json.
@@ -592,7 +623,7 @@ export function buildElectronBuilderConfig(
   includePtyOwner = platform === "win",
   arch,
   includeExecd = ["win", "mac", "linux"].includes(platform),
-  { includeCredstore = false, includeHostdbWriter = false, includeHostd = false } = {},
+  { includeCredstore = false } = {},
 ) {
   // Generate the staged electron-builder config with a drastically simplified
   // `files:` block — the stage's node_modules contains only the runtime
@@ -635,12 +666,9 @@ export function buildElectronBuilderConfig(
   const credstoreResources = includeCredstore
     ? '\n  - from: resources/credstore\n    to: credstore\n    filter:\n      - "**/*"'
     : "";
-  const hostdbWriterResources = includeHostdbWriter
-    ? '\n  - from: resources/hostdb-writer\n    to: hostdb-writer\n    filter:\n      - "**/*"'
-    : "";
-  const hostdResources = includeHostd
-    ? '\n  - from: resources/hostd\n    to: hostd\n    filter:\n      - "**/*"'
-    : "";
+  const hostdbWriterResources =
+    '\n  - from: resources/hostdb-writer\n    to: hostdb-writer\n    filter:\n      - "**/*"';
+  const hostdResources = '\n  - from: resources/hostd\n    to: hostd\n    filter:\n      - "**/*"';
   const desktopCliUnpack = includeDesktopCli
     ? [
         "claudeSdkProbeWorker.mjs",
@@ -710,6 +738,10 @@ extraResources:${desktopCliResources}${ptyOwnerResources}${execdResources}${cred
     to: computer-use-helper
     filter:
       - "**/*"${lockedComputerUseResources}
+  - from: resources/chrome-native-host
+    to: chrome-native-host
+    filter:
+      - "**/*"
   - from: resources/wsl-helpers
     to: wsl-helpers
     filter:
@@ -756,6 +788,8 @@ toolsets:
 
 asar: true
 asarUnpack:
+  # Electron resolves these through app.asar, hostd needs their physical paths.
+  - dist/renderer/**/*
   - node_modules/better-sqlite3/**/*
   - dist/main/claudeSdkProbeWorker.mjs
   - dist/main/cursorSdkWorker.mjs

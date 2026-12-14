@@ -1,14 +1,16 @@
+import { ThreadReadUnavailableRefusalError } from "@/shared/threadLaunchRefusal";
+import { startNativeTestWriter } from "@/host/db/nativeWriter.testFixtures";
+import { closeAsyncDatabaseWrites } from "@/host/db/asyncWrites";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import { closeDatabase, getSqlite, initDatabase } from "@/host/db/connection";
 import {
-  closeDatabase,
   dbClaimRemoteCommand,
   dbCompleteRemoteCommand,
-  initDatabase,
-} from "@/host/db";
-import { getSqlite } from "@/host/db/connection";
+} from "@/host/db/remoteCommandReceipts.testFixtures";
+import { remoteCommandReceipts } from "./commandReceiptStore";
 import {
   createClosedDatabaseTemplate,
   type ClosedDatabaseTemplate,
@@ -23,7 +25,7 @@ import {
   ThreadSessionAbsenceRefusalError,
   isThreadSessionAbsenceRefusal,
 } from "@/shared/threadSessionRefusal";
-import { RemoteAuthStore, RemoteHttpError } from "../auth";
+import { RemoteAuthStore, RemoteHttpError } from "../auth.testFixtures";
 import {
   canonicalRemoteCommandJson,
   remoteCommandRequestDigest,
@@ -121,23 +123,28 @@ describe.skipIf(!sqliteAvailable)("runRemoteCommand crash-aware receipts", () =>
     return () => template.cleanup();
   });
 
-  beforeEach(() => {
+  beforeEach(async () => {
     if (nativeBindingEnv) {
       process.env.PORACODE_BETTER_SQLITE3_NATIVE_BINDING = nativeBindingEnv;
     }
     dir = mkdtempSync(join(tmpdir(), "poracode-idempotency-test-"));
-    initDatabase(template.copyInto(dir));
+    const path = template.copyInto(dir);
+    initDatabase(path);
+    await startNativeTestWriter(path);
   });
 
-  afterEach(() => {
+  afterEach(async () => {
+    await closeAsyncDatabaseWrites();
     closeDatabase();
     rmSync(dir, { recursive: true, force: true });
     delete process.env.PORACODE_BETTER_SQLITE3_NATIVE_BINDING;
   });
 
-  const reopen = () => {
+  const reopen = async () => {
+    await closeAsyncDatabaseWrites();
     closeDatabase();
     initDatabase(join(dir, "state.sqlite"));
+    await startNativeTestWriter(join(dir, "state.sqlite"));
   };
 
   const run = <T>(
@@ -152,6 +159,23 @@ describe.skipIf(!sqliteAvailable)("runRemoteCommand crash-aware receipts", () =>
       operation,
       ...overrides,
     });
+
+  it.each([true, false])(
+    "distinguishes a retained preparation from an uncertain read refusal (confirmed %s)",
+    async (confirmed) => {
+      const refusal = new ThreadReadUnavailableRefusalError();
+      const attempt = run(
+        async (mark) => {
+          mark();
+          throw refusal;
+        },
+        { isRetainedPreparationFailure: async () => confirmed },
+      );
+      if (confirmed) await expect(attempt).rejects.toBe(refusal);
+      else await expect(attempt).rejects.toMatchObject({ code: REMOTE_COMMAND_UNCERTAIN_CODE });
+      expect(receiptRow("cmd-1")?.state).toBe(confirmed ? "failed" : "uncertain");
+    },
+  );
 
   it("runs without a receipt when the client supplies no command id", async () => {
     const operation = vi.fn<() => Promise<string>>(async () => "result");
@@ -182,6 +206,30 @@ describe.skipIf(!sqliteAvailable)("runRemoteCommand crash-aware receipts", () =>
     expect(row?.response).toBe(JSON.stringify({ ok: true }));
   });
 
+  it("rejects completion after a profile switch, even if the command ID is reused", async () => {
+    const stale = remoteCommandReceipts("late");
+    expect(await stale.claim(LEGACY_IDENTITY, {})).toEqual({ state: "claimed" });
+    await closeAsyncDatabaseWrites();
+    closeDatabase();
+    const next = join(dir, "other.sqlite");
+    initDatabase(next);
+    await startNativeTestWriter(next);
+    const current = remoteCommandReceipts("late");
+    expect(await current.claim(LEGACY_IDENTITY, {})).toEqual({ state: "claimed" });
+    await expect(stale.complete({ old: true })).rejects.toThrow("Native host unavailable");
+    expect(receiptRow("late")?.state).toBe("in_progress");
+    await current.complete({ ok: true });
+    expect(receiptRow("late")?.state).toBe("completed");
+  });
+
+  it("never claims on the local connection without a native owner", async () => {
+    await closeAsyncDatabaseWrites();
+    const operation = vi.fn<() => Promise<{ ok: boolean }>>(async () => ({ ok: true }));
+    await expect(run(operation)).rejects.toThrow("Native host unavailable");
+    expect(operation).not.toHaveBeenCalled();
+    expect(receiptRow("cmd-1")).toBeUndefined();
+  });
+
   it("reports an interrupted command as typed uncertain and never re-executes it", async () => {
     // A process crash after the claim leaves this exact row on disk.
     expect(
@@ -191,7 +239,7 @@ describe.skipIf(!sqliteAvailable)("runRemoteCommand crash-aware receipts", () =>
         requestDigest: remoteCommandRequestDigest(PAYLOAD),
       }),
     ).toEqual({ state: "claimed" });
-    reopen();
+    await reopen();
     expect(receiptRow("cmd-1")?.state).toBe("uncertain");
 
     const retry = vi.fn<() => Promise<{ ok: boolean }>>(async () => ({ ok: true }));
@@ -519,9 +567,38 @@ describe.skipIf(!sqliteAvailable)("runRemoteCommand crash-aware receipts", () =>
     expect(reconciled).toHaveBeenCalledTimes(1);
   });
 
+  it("admits one retry while a bound uncertain command is being checked", async () => {
+    await expect(
+      run(async (mark) => {
+        mark();
+        throw new Error("interrupted");
+      }),
+    ).rejects.toThrow("interrupted");
+    const started = Promise.withResolvers<void>();
+    const release = Promise.withResolvers<void>();
+    const operation = vi.fn<() => Promise<{ ok: boolean }>>(async () => ({ ok: true }));
+    const retry = run(operation, {
+      reconcileUncertain: async () => {
+        started.resolve();
+        await release.promise;
+        return { kind: "resume" };
+      },
+    });
+    await started.promise;
+    try {
+      await expect(
+        run(operation, { reconcileUncertain: () => ({ kind: "resume" }) }),
+      ).rejects.toMatchObject({ code: "command_in_progress" });
+    } finally {
+      release.resolve();
+    }
+    await expect(retry).resolves.toEqual({ ok: true });
+    expect(operation).toHaveBeenCalledTimes(1);
+  });
+
   it("does not reconcile an unbound legacy interrupted receipt", async () => {
     expect(dbClaimRemoteCommand("legacy-cmd", LEGACY_IDENTITY)).toEqual({ state: "claimed" });
-    reopen();
+    await reopen();
 
     const reconcile = vi.fn<() => { kind: "resume" }>(() => ({ kind: "resume" as const }));
     const operation = vi.fn<() => Promise<{ ok: boolean }>>(async () => ({ ok: true }));

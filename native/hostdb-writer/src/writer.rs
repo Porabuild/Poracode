@@ -1,28 +1,44 @@
-//! Cluster 1 write operations (projects/threads/notes/app_state) plus
-//! terminal scrollback, mirroring the TypeScript writers in
-//! `src/host/db/projectsThreads.ts`, `notes.ts`, `catalogIntents.ts`,
-//! `threadHousekeeping.ts`, `worktreeLinks.ts`, `mainCreatedThreads.ts`,
-//! `experimentStore.ts`, and `terminalScrollback.ts` /
-//! `terminalScrollbackStore.ts` / `terminalStreamLedgerStore.ts`.
+//! Cluster 1 catalog writes and terminal scrollback persistence. The
+//! TypeScript scrollback and ledger writers are test-only parity references.
 //!
 //! RPC params are JSON objects. Thread/project payloads use the same
 //! camelCase shapes as the TypeScript domain types; single-column and
 //! metadata ops accept flat fields (or a nested `update`/object field).
 
-use std::collections::HashMap;
-
-use rusqlite::{Connection, params};
+use rusqlite::{Connection, OptionalExtension, params};
 use serde_json::{Map, Value};
 
 use crate::migrations::transforms::{js_len, sha256_hex};
 
+pub(crate) mod activity;
+mod catalog_intents;
+mod catalog_project;
+mod catalog_thread;
+mod checkpoint;
 pub mod cluster2;
 pub mod cluster3;
 pub mod cluster4;
 pub mod cluster5;
 pub mod cluster6;
+mod crew;
+pub mod custody;
+mod delegated;
+mod grants;
+mod history_gap;
+mod housekeeping;
+mod imports;
+mod maintenance;
+mod mirror;
+pub(crate) mod notes;
+mod profile;
+mod recovery;
+pub(crate) mod runtime_epoch;
+mod snapshot;
+mod terminal_recovery;
+mod thread_state;
 pub(crate) mod usage_ledger;
 pub(crate) mod usage_pricing;
+mod worktrees;
 
 pub const EXECUTION_CUSTODY_ERROR: &str =
     "Execution custody is unresolved. Retirement is not confirmed and recovery is blocked.";
@@ -247,14 +263,6 @@ pub(crate) fn string_array(value: &Value) -> Vec<String> {
         .unwrap_or_default()
 }
 
-pub(crate) fn opt_string_array(params: &Value, key: &str) -> Vec<String> {
-    obj(params)
-        .ok()
-        .and_then(|map| map.get(key))
-        .map(string_array)
-        .unwrap_or_default()
-}
-
 pub(crate) fn params_string_array(params: &Value, key: &str) -> OpResult<Vec<String>> {
     match obj(params)?.get(key) {
         Some(value) => Ok(string_array(value)),
@@ -280,11 +288,14 @@ pub(crate) fn bool_to_int(value: Option<&Value>) -> i64 {
 
 /// Current time as an ISO-8601 UTC string with millisecond precision.
 pub fn now_iso() -> String {
-    let millis = std::time::SystemTime::now()
+    format_iso8601(now_ms())
+}
+
+fn now_ms() -> i64 {
+    std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| (d.as_millis()) as i64)
-        .unwrap_or(0);
-    format_iso8601(millis)
+        .map(|d| d.as_millis() as i64)
+        .unwrap_or(0)
 }
 
 pub fn format_iso8601(epoch_ms: i64) -> String {
@@ -378,12 +389,16 @@ fn project_mutable(project: &Value) -> OpResult<ProjectMutable> {
         } else {
             None
         },
-        last_draft_config: json_field(map, "lastDraftConfig"),
+        last_draft_config: present_non_null(map, "lastDraftConfig").map(|config| {
+            let mut pinned = config.clone();
+            crew::pin_config(&mut pinned);
+            json_string(&pinned)
+        }),
         scripts: json_field(map, "scripts"),
         search_settings: json_field(map, "searchSettings"),
         worktree_location: json_field(map, "worktreeLocation"),
         mcp_servers: json_field(map, "mcpServers"),
-        gh_account: opt_str_value(map.get("ghAccount")),
+        gh_account: json_field(map, "ghAccount"),
         worktree_base_branch: opt_str_value(map.get("worktreeBaseBranch")),
         pinned_branches: if pinned {
             json_field(map, "pinnedBranches")
@@ -400,6 +415,7 @@ pub fn run_project_upsert(conn: &Connection, project: &Value, sort_order: i64) -
     let map = project
         .as_object()
         .ok_or_else(|| failed("project must be an object"))?;
+    mirror::guard_incoming(project.get("lastDraftConfig"))?;
     let mutable = project_mutable(project)?;
     let id = str_field(map, "id").unwrap_or("");
     let created_at = str_field(map, "createdAt").unwrap_or("");
@@ -463,79 +479,49 @@ pub fn run_project_upsert(conn: &Connection, project: &Value, sort_order: i64) -
     Ok(())
 }
 
+/// A single fixed row is shared with the renderer, schedules and app controls.
+/// Keep the user's saved location and metadata even across concurrent launches.
+fn ensure_home_project(conn: &Connection, params: &Value) -> OpResult<Value> {
+    use rusqlite::{Transaction, TransactionBehavior};
+    use serde_json::json;
+    const HOME: &str = "__lightcode_home__";
+    let path = req_str(params, "path")?;
+    let kind = req_str(params, "kind")?;
+    if path.is_empty() || !matches!(kind.as_str(), "posix" | "windows") {
+        return Err(failed("Invalid Home project location"));
+    }
+    let tx =
+        Transaction::new_unchecked(conn, TransactionBehavior::Immediate).map_err(sql_failed)?;
+    let existing = crate::reader::catalog_projects_by_ids(&tx, &[HOME.to_owned()])?.pop();
+    let created = existing.is_none();
+    let project = if let Some(project) = existing {
+        project
+    } else {
+        let project = json!({
+            "id":HOME, "name":"Home", "location":{"kind":kind, "path":path},
+            "disabled":true, "createdAt":now_iso()
+        });
+        run_project_upsert(&tx, &project, 0)?;
+        project
+    };
+    tx.commit().map_err(sql_failed)?;
+    Ok(json!({"project":project, "created":created}))
+}
+
 fn op_upsert_project(conn: &Connection, params: &Value) -> OpResult<Value> {
     let project = req_value(params, "project")?;
     let sort_order = obj(params)?
         .get("sortOrder")
         .and_then(Value::as_i64)
         .unwrap_or(0);
-    run_project_upsert(conn, project, sort_order)?;
-    Ok(Value::Null)
-}
-
-fn op_update_project(conn: &Connection, params: &Value) -> OpResult<Value> {
-    let project = req_value(params, "project")?;
-    let map = project
-        .as_object()
-        .ok_or_else(|| failed("project must be an object"))?;
-    let mutable = project_mutable(project)?;
-    conn.execute(
-        "UPDATE projects SET
-         name = ?,
-         icon = ?,
-         location_kind = ?,
-         location_path = ?,
-         location_distro = ?,
-         location_linux_path = ?,
-         location_unc_path = ?,
-         last_draft_config = ?,
-         scripts = ?,
-         search_settings = ?,
-         worktree_location = ?,
-         mcp_servers = ?,
-         gh_account = ?,
-         worktree_base_branch = ?,
-         pinned_branches = ?,
-         plugin_overrides = ?,
-         workspace_id = ?,
-         disabled = ?
-        WHERE id = ?",
-        params![
-            mutable.name,
-            mutable.icon,
-            mutable.location_kind,
-            mutable.location_path,
-            mutable.location_distro,
-            mutable.location_linux_path,
-            mutable.location_unc_path,
-            mutable.last_draft_config,
-            mutable.scripts,
-            mutable.search_settings,
-            mutable.worktree_location,
-            mutable.mcp_servers,
-            mutable.gh_account,
-            mutable.worktree_base_branch,
-            mutable.pinned_branches,
-            mutable.plugin_overrides,
-            mutable.workspace_id,
-            mutable.disabled,
-            str_field(map, "id").unwrap_or("")
-        ],
-    )
-    .map_err(sql_failed)?;
-    Ok(Value::Null)
-}
-
-fn op_delete_project(conn: &Connection, params: &Value) -> OpResult<Value> {
-    let project_id = req_str(params, "projectId")?;
-    let tx = conn.unchecked_transaction().map_err(sql_failed)?;
-    tx.execute("DELETE FROM projects WHERE id = ?", [&project_id])
+    let tx = rusqlite::Transaction::new_unchecked(conn, rusqlite::TransactionBehavior::Immediate)
         .map_err(sql_failed)?;
-    tx.execute(
-        "DELETE FROM project_notes WHERE project_id = ?",
-        [&project_id],
-    )
-    .map_err(sql_failed)?;
+    mirror::guard_selection(
+        &tx,
+        "SELECT last_draft_config FROM projects WHERE id = ?",
+        &req_str(project, "id")?,
+    )?;
+    run_project_upsert(&tx, project, sort_order)?;
     tx.commit().map_err(sql_failed)?;
     Ok(Value::Null)
 }
@@ -551,7 +537,7 @@ struct StoredThread {
     presentation_mode: String,
 }
 
-fn read_stored_thread(conn: &Connection, thread_id: &str) -> Option<StoredThread> {
+fn read_stored_thread(conn: &Connection, thread_id: &str) -> OpResult<Option<StoredThread>> {
     conn.query_row(
         "SELECT agent_kind, agent_instance_id, config, can_resume_with_config, session_ref, presentation_mode FROM threads WHERE id = ?",
         [thread_id],
@@ -566,7 +552,7 @@ fn read_stored_thread(conn: &Connection, thread_id: &str) -> Option<StoredThread
             })
         },
     )
-    .ok()
+    .optional().map_err(sql_failed)
 }
 
 fn grok_saved_refusal(agent_kind: &str, config: &Value) -> bool {
@@ -784,16 +770,21 @@ pub(crate) struct ThreadUpsertOptions {
 pub(crate) fn run_thread_upsert(
     conn: &Connection,
     thread_in: &Value,
-    sort_order: i64,
+    sort_order: impl rusqlite::ToSql,
     options: &ThreadUpsertOptions,
 ) -> OpResult<Value> {
-    let thread = normalize_thread_selection(thread_in);
+    let mut thread = normalize_thread_selection(thread_in);
+    crew::pin(&mut thread);
+    mirror::guard_incoming(thread.get("config"))?;
     let map = thread
         .as_object()
         .cloned()
         .ok_or_else(|| failed("thread must be an object"))?;
     let thread_id = str_field(&map, "id").unwrap_or("").to_string();
-    let stored = read_stored_thread(conn, &thread_id);
+    let stored = read_stored_thread(conn, &thread_id)?;
+    if let Some(stored) = &stored {
+        mirror::guard_json(&stored.config)?;
+    }
     let owner: Option<StoredThread> = if options.runtime_owner.as_deref() == Some("replica") {
         stored
     } else if options.runtime_owner.as_deref() == Some("retarget") {
@@ -984,13 +975,9 @@ fn op_upsert_thread(conn: &Connection, params: &Value) -> OpResult<Value> {
         .and_then(Value::as_str)
         .unwrap_or("")
         .to_string();
-    let tx = conn.unchecked_transaction().map_err(sql_failed)?;
-    let already_exists: bool = tx
-        .query_row("SELECT 1 FROM threads WHERE id = ?", [&thread_id], |row| {
-            row.get::<_, i64>(0)
-        })
-        .is_ok();
-    let is_new = !already_exists;
+    let tx = rusqlite::Transaction::new_unchecked(conn, rusqlite::TransactionBehavior::Immediate)
+        .map_err(sql_failed)?;
+    let is_new = thread_slot(&tx, &thread_id)?.is_none();
     let options = ThreadUpsertOptions {
         runtime_owner: replica.then(|| "replica".to_string()),
         write_thread_status_source: !replica,
@@ -1011,72 +998,81 @@ fn op_upsert_thread(conn: &Connection, params: &Value) -> OpResult<Value> {
     Ok(Value::Null)
 }
 
-fn op_retarget_thread(conn: &Connection, params: &Value) -> OpResult<Value> {
-    let thread_id = req_str(params, "threadId")?;
-    let replacement = req_value(params, "thread")?.clone();
-    let tx = conn.unchecked_transaction().map_err(sql_failed)?;
-    let sort_order: Option<i64> = tx
-        .query_row(
-            "SELECT sort_order FROM threads WHERE id = ?",
-            [&thread_id],
-            |row| row.get(0),
-        )
-        .ok();
-    let Some(sort_order) = sort_order else {
-        return Ok(Value::Null);
+fn thread_slot(conn: &Connection, id: &str) -> OpResult<Option<rusqlite::types::Value>> {
+    conn.query_row("SELECT sort_order FROM threads WHERE id=?", [id], |row| {
+        row.get(0)
+    })
+    .optional()
+    .map_err(sql_failed)
+}
+
+/// A null expectation is insert-only. A launch or switch that read an
+/// existing row must still own exactly that projection when it commits.
+/// Ordering is independent of the projection and can be fractional.
+fn save_host_thread(conn: &Connection, input: &Value) -> OpResult<Value> {
+    let thread = req_value(input, "thread")?;
+    let id = req_str(thread, "id")?;
+    let expected = req_value(input, "expected")?;
+    let kind = req_str(input, "kind")?;
+    let retarget = match kind.as_str() {
+        "retarget" => true,
+        "launch" | "import" => false,
+        _ => return Err(failed("Unknown thread write.")),
+    };
+    let tx = rusqlite::Transaction::new_unchecked(conn, rusqlite::TransactionBehavior::Immediate)
+        .map_err(sql_failed)?;
+    let slot = thread_slot(&tx, &id)?;
+    let fresh = slot.is_none();
+    if kind == "import" {
+        if !fresh || !expected.is_null() {
+            return Err(failed("Import target already exists"));
+        }
+        imports::validate(&tx, thread)?;
+    }
+    let order = match slot {
+        None if expected.is_null() && !retarget => rusqlite::types::Value::Integer(
+            input["sortOrder"]
+                .as_i64()
+                .ok_or_else(|| failed("Missing thread order."))?,
+        ),
+        Some(slot)
+            if !expected.is_null()
+                && expected["projectId"] == thread["projectId"]
+                && (!retarget || expected["createdAt"] == thread["createdAt"])
+                && crate::reader::edited_thread(&tx, &id)? == *expected =>
+        {
+            slot
+        }
+        _ => {
+            return Err(failed(
+                "The thread changed before the write. Refresh and retry.",
+            ));
+        }
     };
     let options = ThreadUpsertOptions {
-        runtime_owner: Some("retarget".to_string()),
+        runtime_owner: retarget.then(|| "retarget".to_string()),
         write_thread_status_source: true,
         write_error_message: true,
     };
-    let normalized = run_thread_upsert(&tx, &replacement, sort_order, &options)?;
-    update_thread_interrupted_turn(&tx, &thread_id, Some(&Value::Null))?;
-    tx.commit().map_err(sql_failed)?;
-    Ok(normalized)
-}
-
-fn op_update_thread_metadata(conn: &Connection, params: &Value) -> OpResult<Value> {
-    let thread_id = req_str(params, "threadId")?;
-    let fields: &Value = obj(params)?.get("update").unwrap_or(params);
-    let fmap = fields
-        .as_object()
-        .ok_or_else(|| failed("update fields must be an object"))?;
-    let tx = conn.unchecked_transaction().map_err(sql_failed)?;
-    let exists: bool = tx
-        .query_row("SELECT 1 FROM threads WHERE id = ?", [&thread_id], |row| {
-            row.get::<_, i64>(0)
-        })
-        .is_ok();
-    if !exists {
-        return Ok(Value::Null);
+    run_thread_upsert(&tx, thread, order, &options)?;
+    if fresh {
+        tx.execute(
+            "INSERT INTO main_created_threads (thread_id) VALUES (?)",
+            [&id],
+        )
+        .map_err(sql_failed)?;
     }
-    tx.execute(
-        "UPDATE threads SET title = ?, done = ?, done_at = ?, starred = ?,
-      archived = ?, archived_at = ?, updated_at = ? WHERE id = ?",
-        params![
-            str_field(fmap, "title").unwrap_or(""),
-            bool_to_int(fmap.get("done")),
-            opt_str_value(fmap.get("doneAt")),
-            bool_to_int(fmap.get("starred")),
-            bool_to_int(fmap.get("archived")),
-            opt_str_value(fmap.get("archivedAt")),
-            str_field(fmap, "updatedAt").unwrap_or(""),
-            thread_id
-        ],
-    )
-    .map_err(sql_failed)?;
+    if retarget {
+        update_thread_interrupted_turn(&tx, &id, Some(&Value::Null))?;
+    }
+    let result = crate::reader::edited_thread(&tx, &id)?;
+    let result = if kind == "import" {
+        serde_json::json!({"thread":result,"owner":imports::begin(&tx, &id)?})
+    } else {
+        result
+    };
     tx.commit().map_err(sql_failed)?;
-    Ok(serde_json::json!({
-        "id": thread_id,
-        "title": str_field(fmap, "title").unwrap_or(""),
-        "done": bool_to_int(fmap.get("done")) != 0,
-        "doneAt": opt_str_value(fmap.get("doneAt")),
-        "starred": bool_to_int(fmap.get("starred")) != 0,
-        "archived": bool_to_int(fmap.get("archived")) != 0,
-        "archivedAt": opt_str_value(fmap.get("archivedAt")),
-        "updatedAt": str_field(fmap, "updatedAt").unwrap_or(""),
-    }))
+    Ok(result)
 }
 
 fn op_set_threads_done(conn: &Connection, params: &Value) -> OpResult<Value> {
@@ -1130,124 +1126,6 @@ fn op_set_thread_group(conn: &Connection, params: &Value) -> OpResult<Value> {
     Ok(Value::Null)
 }
 
-fn op_mark_live_threads_inactive(conn: &Connection, params: &Value) -> OpResult<Value> {
-    let pending_stop = opt_string_array(params, "pendingStopThreadIds");
-    let custody_blocked = opt_string_array(params, "custodyBlockedThreadIds");
-    let only_present =
-        obj(params).is_ok_and(|m| m.get("onlyThreadIds").is_some_and(|v| !v.is_null()));
-    let only_ids: Option<Vec<String>> = if only_present {
-        Some(opt_string_array(params, "onlyThreadIds"))
-    } else {
-        None
-    };
-    let admitted: Vec<Value> = obj(params)
-        .ok()
-        .and_then(|m| m.get("admittedStates"))
-        .and_then(Value::as_array)
-        .cloned()
-        .unwrap_or_default();
-    let tx = conn.unchecked_transaction().map_err(sql_failed)?;
-    for state in &admitted {
-        let Some(state_map) = state.as_object() else {
-            continue;
-        };
-        tx.execute(
-            "UPDATE threads SET status = ?, can_resume_with_config = ?,
-         active_turn_started_at = CASE
-           WHEN ? IN ('launching', 'working', 'needs_approval', 'needs_reply')
-             THEN active_turn_started_at ELSE NULL END
-         WHERE id = ? AND agent_kind = ?",
-            params![
-                str_field(state_map, "status").unwrap_or(""),
-                bool_to_int(state_map.get("canResumeWithConfig")),
-                str_field(state_map, "status").unwrap_or(""),
-                str_field(state_map, "id").unwrap_or(""),
-                str_field(state_map, "agentKind").unwrap_or("")
-            ],
-        )
-        .map_err(sql_failed)?;
-    }
-    let only_json: Option<String> = only_ids.as_ref().map(|ids| {
-        json_string(&Value::Array(
-            ids.iter().map(|s| Value::String(s.clone())).collect(),
-        ))
-    });
-    tx.execute(
-        "UPDATE threads
-       SET status = 'inactive', attention = 'none', active_turn_started_at = NULL,
-           error_message = CASE WHEN error_message = ? THEN NULL ELSE error_message END,
-           interrupted_turn = CASE
-             WHEN interrupted_turn = 'stopped'
-               OR id IN (SELECT value FROM json_each(?)) THEN NULL
-             WHEN status IN ('launching', 'working', 'needs_approval', 'needs_reply')
-               THEN 'restart'
-             WHEN status = 'error' AND error_message = ? AND active_turn_started_at IS NOT NULL
-               THEN 'restart'
-             ELSE interrupted_turn
-           END
-       WHERE (status NOT IN ('inactive', 'error') OR (status = 'error' AND error_message = ?))
-         AND id NOT IN (SELECT value FROM json_each(?))
-         AND (? IS NULL OR id IN (SELECT value FROM json_each(?)))",
-        params![
-            EXECUTION_CUSTODY_ERROR,
-            json_string(&Value::Array(
-                pending_stop
-                    .iter()
-                    .map(|s| Value::String(s.clone()))
-                    .collect()
-            )),
-            EXECUTION_CUSTODY_ERROR,
-            EXECUTION_CUSTODY_ERROR,
-            json_string(&Value::Array(
-                custody_blocked
-                    .iter()
-                    .map(|s| Value::String(s.clone()))
-                    .collect()
-            )),
-            only_json,
-            only_json
-        ],
-    )
-    .map_err(sql_failed)?;
-    if !custody_blocked.is_empty() {
-        tx.execute(
-            "UPDATE threads SET status = 'error', attention = 'error', error_message = ?,
-         interrupted_turn = CASE
-           WHEN interrupted_turn = 'stopped' OR id IN (SELECT value FROM json_each(?))
-             THEN 'stopped'
-           WHEN status IN ('launching', 'working', 'needs_approval', 'needs_reply')
-             THEN 'restart'
-           ELSE interrupted_turn END
-         WHERE id IN (SELECT value FROM json_each(?))",
-            params![
-                EXECUTION_CUSTODY_ERROR,
-                json_string(&Value::Array(
-                    pending_stop
-                        .iter()
-                        .map(|s| Value::String(s.clone()))
-                        .collect()
-                )),
-                json_string(&Value::Array(
-                    custody_blocked
-                        .iter()
-                        .map(|s| Value::String(s.clone()))
-                        .collect()
-                ))
-            ],
-        )
-        .map_err(sql_failed)?;
-    }
-    tx.commit().map_err(sql_failed)?;
-    Ok(Value::Null)
-}
-
-fn op_delete_thread(conn: &Connection, params: &Value) -> OpResult<Value> {
-    let thread_id = req_str(params, "threadId")?;
-    conn.execute("DELETE FROM threads WHERE id = ?", [&thread_id])
-        .map_err(sql_failed)?;
-    Ok(Value::Null)
-}
-
 fn op_set_state(conn: &Connection, params: &Value) -> OpResult<Value> {
     let key = req_str(params, "key")?;
     let value = req_str(params, "value")?;
@@ -1259,681 +1137,7 @@ fn op_set_state(conn: &Connection, params: &Value) -> OpResult<Value> {
     Ok(Value::Null)
 }
 
-// ── Project notes ────────────────────────────────────────────────────
-
-struct NotesRow {
-    project_id: String,
-    doc: Option<String>,
-    todos: Option<String>,
-    updated_at: String,
-    revision: Option<String>,
-}
-
-fn read_notes_row(conn: &Connection, project_id: &str) -> Option<NotesRow> {
-    let has_revision = crate::migrations::column_names(conn, "project_notes").contains("revision");
-    if has_revision {
-        conn.query_row(
-            "SELECT project_id, doc, todos, updated_at, revision FROM project_notes WHERE project_id = ?",
-            [project_id],
-            |row| {
-                Ok(NotesRow {
-                    project_id: row.get(0)?,
-                    doc: row.get(1)?,
-                    todos: row.get(2)?,
-                    updated_at: row.get(3)?,
-                    revision: row.get(4)?,
-                })
-            },
-        )
-        .ok()
-    } else {
-        conn.query_row(
-            "SELECT project_id, doc, todos, updated_at FROM project_notes WHERE project_id = ?",
-            [project_id],
-            |row| {
-                Ok(NotesRow {
-                    project_id: row.get(0)?,
-                    doc: row.get(1)?,
-                    todos: row.get(2)?,
-                    updated_at: row.get(3)?,
-                    revision: None,
-                })
-            },
-        )
-        .ok()
-    }
-}
-
-fn notes_row_revision(row: &NotesRow) -> String {
-    let payload = Value::Array(vec![
-        row.revision.clone().map_or(Value::Null, Value::String),
-        Value::String(row.updated_at.clone()),
-        row.doc.clone().map_or(Value::Null, Value::String),
-        row.todos.clone().map_or(Value::Null, Value::String),
-    ]);
-    sha256_hex(json_string(&payload).as_bytes())
-}
-
-fn notes_value(row: &NotesRow) -> Value {
-    let doc = row
-        .doc
-        .as_deref()
-        .and_then(|raw| serde_json::from_str::<Value>(raw).ok());
-    let todos = row
-        .todos
-        .as_deref()
-        .and_then(|raw| serde_json::from_str::<Value>(raw).ok())
-        .filter(|value| value.is_array())
-        .unwrap_or_else(|| Value::Array(vec![]));
-    serde_json::json!({
-        "projectId": row.project_id,
-        "doc": doc.unwrap_or(Value::Null),
-        "todos": todos,
-        "updatedAt": row.updated_at,
-        "revision": notes_row_revision(row),
-    })
-}
-
-fn write_notes_row(
-    conn: &Connection,
-    project_id: &str,
-    doc_json: Option<String>,
-    todos_json: String,
-    updated_at: &str,
-    revision: Option<String>,
-) -> OpResult<()> {
-    let has_revision = crate::migrations::column_names(conn, "project_notes").contains("revision");
-    if has_revision {
-        conn.execute(
-            "INSERT INTO project_notes (project_id, doc, todos, updated_at, revision)
-       VALUES (?, ?, ?, ?, ?)
-       ON CONFLICT(project_id) DO UPDATE SET
-         doc = excluded.doc, todos = excluded.todos,
-         updated_at = excluded.updated_at, revision = excluded.revision",
-            params![project_id, doc_json, todos_json, updated_at, revision],
-        )
-    } else {
-        conn.execute(
-            "INSERT INTO project_notes (project_id, doc, todos, updated_at)
-       VALUES (?, ?, ?, ?)
-       ON CONFLICT(project_id) DO UPDATE SET
-         doc = excluded.doc, todos = excluded.todos,
-         updated_at = excluded.updated_at",
-            params![project_id, doc_json, todos_json, updated_at],
-        )
-    }
-    .map_err(sql_failed)?;
-    Ok(())
-}
-
-fn notes_doc_json(doc: Option<&Value>) -> Option<String> {
-    match doc {
-        None | Some(Value::Null) => None,
-        Some(value) => Some(json_string(value)),
-    }
-}
-
-fn notes_todos_json(todos: Option<&Value>) -> String {
-    match todos {
-        None | Some(Value::Null) => "[]".to_string(),
-        Some(value) => json_string(value),
-    }
-}
-
-fn op_set_project_notes(conn: &Connection, params: &Value) -> OpResult<Value> {
-    let notes = obj(params)?.get("notes").unwrap_or(params);
-    let notes_map = notes
-        .as_object()
-        .ok_or_else(|| failed("notes must be an object"))?;
-    let project_id = str_field(notes_map, "projectId").unwrap_or("").to_string();
-    let doc_json = notes_doc_json(notes_map.get("doc"));
-    let todos_json = notes_todos_json(notes_map.get("todos"));
-    let updated_at = str_field(notes_map, "updatedAt").unwrap_or("").to_string();
-    let tx = conn.unchecked_transaction().map_err(sql_failed)?;
-    if let Some(previous) = read_notes_row(&tx, &project_id)
-        && previous.revision.is_some()
-    {
-        if previous.doc == doc_json && previous.todos.as_deref() == Some(todos_json.as_str()) {
-            return Ok(Value::Null);
-        }
-        return Err(OpError::new(
-            "project_notes_conflict",
-            "Project Notes changed. Reload the saved notes before editing again.",
-        ));
-    }
-    write_notes_row(&tx, &project_id, doc_json, todos_json, &updated_at, None)?;
-    tx.commit().map_err(sql_failed)?;
-    Ok(Value::Null)
-}
-
-fn op_compare_and_set_project_notes(conn: &Connection, params: &Value) -> OpResult<Value> {
-    let project_id = req_str(params, "projectId")?;
-    let base_revision = obj(params)?.get("baseRevision").cloned();
-    let replacement = req_value(params, "replacement")?.clone();
-    let replacement_map = replacement
-        .as_object()
-        .ok_or_else(|| failed("replacement must be an object"))?
-        .clone();
-    let updated_at_override = opt_str_value(obj(params)?.get("updatedAt"));
-    let revision_override = opt_str_value(obj(params)?.get("revision"));
-    let tx = conn.unchecked_transaction().map_err(sql_failed)?;
-    let exists: bool = tx
-        .query_row(
-            "SELECT 1 FROM projects WHERE id = ?",
-            [&project_id],
-            |row| row.get::<_, i64>(0),
-        )
-        .is_ok();
-    if !exists {
-        return Err(failed("Project not found."));
-    }
-    let previous = read_notes_row(&tx, &project_id);
-    let current_revision: Option<String> = previous.as_ref().map(notes_row_revision);
-    let base_matches = match (&base_revision, &current_revision) {
-        (None, None) => true,
-        (Some(Value::Null), None) => true,
-        (Some(Value::String(base)), Some(current)) => base == current,
-        _ => false,
-    };
-    if !base_matches {
-        let notes = previous.as_ref().map(notes_value).unwrap_or(Value::Null);
-        return Ok(serde_json::json!({"status": "conflict", "notes": notes}));
-    }
-    let updated_at = updated_at_override.unwrap_or_else(now_iso);
-    let revision = revision_override.unwrap_or_else(|| uuid::Uuid::new_v4().to_string());
-    write_notes_row(
-        &tx,
-        &project_id,
-        notes_doc_json(replacement_map.get("doc")),
-        notes_todos_json(replacement_map.get("todos")),
-        &updated_at,
-        Some(revision),
-    )?;
-    let saved_row = read_notes_row(&tx, &project_id);
-    tx.commit().map_err(sql_failed)?;
-    let notes = saved_row
-        .map(|row| notes_value(&row))
-        .unwrap_or(Value::Null);
-    Ok(serde_json::json!({"status": "saved", "notes": notes}))
-}
-
-// ── Catalog intents ──────────────────────────────────────────────────
-
-fn reorder_catalog_ids(
-    ids: &[String],
-    source_id: &str,
-    target_id: &str,
-    placement: &str,
-) -> Vec<String> {
-    if source_id == target_id {
-        return ids.to_vec();
-    }
-    let Some(source_idx) = ids.iter().position(|id| id == source_id) else {
-        return ids.to_vec();
-    };
-    let Some(target_idx) = ids.iter().position(|id| id == target_id) else {
-        return ids.to_vec();
-    };
-    let is_noop = if placement == "before" {
-        source_idx + 1 == target_idx
-    } else {
-        target_idx + 1 == source_idx
-    };
-    if is_noop {
-        return ids.to_vec();
-    }
-    let mut remaining: Vec<String> = ids
-        .iter()
-        .filter(|id| id.as_str() != source_id)
-        .cloned()
-        .collect();
-    let Some(insert_at) = remaining.iter().position(|id| id == target_id) else {
-        return ids.to_vec();
-    };
-    let at = if placement == "before" {
-        insert_at
-    } else {
-        insert_at + 1
-    };
-    remaining.insert(at, source_id.to_string());
-    remaining
-}
-
-fn reorder_catalog_block_ids(
-    ids: &[String],
-    block_ids: &[String],
-    target_id: &str,
-    placement: &str,
-) -> Vec<String> {
-    if block_ids.is_empty() || block_ids.contains(&target_id.to_string()) {
-        return ids.to_vec();
-    }
-    let block_set: std::collections::HashSet<&str> = block_ids.iter().map(String::as_str).collect();
-    let block: Vec<String> = ids
-        .iter()
-        .filter(|id| block_set.contains(id.as_str()))
-        .cloned()
-        .collect();
-    if block.len() != block_ids.len() {
-        return ids.to_vec();
-    }
-    let mut remaining: Vec<String> = ids
-        .iter()
-        .filter(|id| !block_set.contains(id.as_str()))
-        .cloned()
-        .collect();
-    let Some(target_idx) = remaining.iter().position(|id| id == target_id) else {
-        return ids.to_vec();
-    };
-    let at = if placement == "before" {
-        target_idx
-    } else {
-        target_idx + 1
-    };
-    for (offset, member) in block.iter().enumerate() {
-        remaining.insert(at + offset, member.clone());
-    }
-    if remaining == ids {
-        ids.to_vec()
-    } else {
-        remaining
-    }
-}
-
-#[derive(Clone)]
-struct OrderRow {
-    id: String,
-    sort_order: i64,
-    #[allow(dead_code)]
-    project_id: Option<String>,
-}
-
-fn read_project_order(conn: &Connection) -> OpResult<Vec<OrderRow>> {
-    let mut stmt = conn
-        .prepare("SELECT id, sort_order FROM projects ORDER BY sort_order ASC, id ASC")
-        .map_err(sql_failed)?;
-    let mapped = stmt
-        .query_map([], |row| {
-            Ok(OrderRow {
-                id: row.get(0)?,
-                sort_order: row.get(1)?,
-                project_id: None,
-            })
-        })
-        .map_err(sql_failed)?;
-    let mut rows = Vec::new();
-    for row in mapped {
-        rows.push(row.map_err(sql_failed)?);
-    }
-    Ok(rows)
-}
-
-fn read_thread_order_project(conn: &Connection, project_id: &str) -> OpResult<Vec<OrderRow>> {
-    let mut stmt = conn
-        .prepare(
-            "SELECT id, project_id, sort_order FROM threads WHERE project_id = ? ORDER BY sort_order ASC, id ASC",
-        )
-        .map_err(sql_failed)?;
-    let mapped = stmt
-        .query_map([project_id], |row| {
-            Ok(OrderRow {
-                id: row.get(0)?,
-                sort_order: row.get(2)?,
-                project_id: Some(row.get(1)?),
-            })
-        })
-        .map_err(sql_failed)?;
-    let mut rows = Vec::new();
-    for row in mapped {
-        rows.push(row.map_err(sql_failed)?);
-    }
-    Ok(rows)
-}
-
-fn read_thread_order_all(conn: &Connection) -> OpResult<Vec<OrderRow>> {
-    let mut stmt = conn
-        .prepare("SELECT id, project_id, sort_order FROM threads ORDER BY sort_order ASC, id ASC")
-        .map_err(sql_failed)?;
-    let mapped = stmt
-        .query_map([], |row| {
-            Ok(OrderRow {
-                id: row.get(0)?,
-                sort_order: row.get(2)?,
-                project_id: Some(row.get(1)?),
-            })
-        })
-        .map_err(sql_failed)?;
-    let mut rows = Vec::new();
-    for row in mapped {
-        rows.push(row.map_err(sql_failed)?);
-    }
-    Ok(rows)
-}
-
-fn has_strictly_increasing(rows: &[OrderRow]) -> bool {
-    rows.windows(2)
-        .all(|pair| pair[1].sort_order > pair[0].sort_order)
-}
-
-fn plan_slot_preserving(rows: &[OrderRow], next_ids: &[String]) -> Option<Vec<(String, i64)>> {
-    if !has_strictly_increasing(rows) {
-        return None;
-    }
-    let current: HashMap<&str, i64> = rows
-        .iter()
-        .map(|row| (row.id.as_str(), row.sort_order))
-        .collect();
-    let mut updates = Vec::new();
-    for (index, id) in next_ids.iter().enumerate() {
-        let slot = rows[index].sort_order;
-        if current.get(id.as_str()) != Some(&slot) {
-            updates.push((id.clone(), slot));
-        }
-    }
-    Some(updates)
-}
-
-fn plan_full_renumber(rows: &[OrderRow], next_ids: &[String]) -> Vec<(String, i64)> {
-    let current: HashMap<&str, i64> = rows
-        .iter()
-        .map(|row| (row.id.as_str(), row.sort_order))
-        .collect();
-    let mut updates = Vec::new();
-    for (index, id) in next_ids.iter().enumerate() {
-        if current.get(id.as_str()) != Some(&(index as i64)) {
-            updates.push((id.clone(), index as i64));
-        }
-    }
-    updates
-}
-
-fn apply_sort_order_updates(
-    conn: &Connection,
-    table: &str,
-    updates: &[(String, i64)],
-) -> OpResult<()> {
-    if updates.is_empty() {
-        return Ok(());
-    }
-    let tx = conn.unchecked_transaction().map_err(sql_failed)?;
-    for (id, sort_order) in updates {
-        tx.execute(
-            &format!("UPDATE {table} SET sort_order = ? WHERE id = ?"),
-            params![sort_order, id],
-        )
-        .map_err(sql_failed)?;
-    }
-    tx.commit().map_err(sql_failed)?;
-    Ok(())
-}
-
-fn op_reorder_project_relative(conn: &Connection, params: &Value) -> OpResult<Value> {
-    let project_id = req_str(params, "projectId")?;
-    let target_project_id = req_str(params, "targetProjectId")?;
-    let placement = req_str(params, "placement")?;
-    let rows = read_project_order(conn)?;
-    let ids: Vec<String> = rows.iter().map(|row| row.id.clone()).collect();
-    if !ids.contains(&project_id) {
-        return Ok(serde_json::json!({"status": "project_missing"}));
-    }
-    if project_id != target_project_id && !ids.contains(&target_project_id) {
-        return Ok(serde_json::json!({"status": "target_missing"}));
-    }
-    let next_ids = reorder_catalog_ids(&ids, &project_id, &target_project_id, &placement);
-    if next_ids == ids {
-        return Ok(serde_json::json!({"status": "noop"}));
-    }
-    let updates = plan_slot_preserving(&rows, &next_ids)
-        .unwrap_or_else(|| plan_full_renumber(&rows, &next_ids));
-    if updates.is_empty() {
-        return Ok(serde_json::json!({"status": "noop"}));
-    }
-    let changed = updates.len();
-    apply_sort_order_updates(conn, "projects", &updates)?;
-    Ok(serde_json::json!({"status": "applied", "changed": changed}))
-}
-
-fn op_reorder_thread_block_relative(conn: &Connection, params: &Value) -> OpResult<Value> {
-    let project_id = req_str(params, "projectId")?;
-    let anchor = req_str(params, "anchorThreadId")?;
-    let thread_ids = params_string_array(params, "threadIds")?;
-    let target = req_str(params, "targetThreadId")?;
-    let placement = req_str(params, "placement")?;
-    let scope = obj(params)?
-        .get("scope")
-        .and_then(Value::as_str)
-        .unwrap_or("project")
-        .to_string();
-    if HashMap::<String, ()>::from_iter(thread_ids.iter().map(|id| (id.clone(), ()))).len()
-        != thread_ids.len()
-    {
-        return Ok(serde_json::json!({"status": "block_duplicate"}));
-    }
-    if thread_ids.first().map(String::as_str) != Some(anchor.as_str()) {
-        return Ok(serde_json::json!({"status": "anchor_mismatch"}));
-    }
-    let project_exists: bool = conn
-        .query_row(
-            "SELECT 1 FROM projects WHERE id = ?",
-            [&project_id],
-            |row| row.get::<_, i64>(0),
-        )
-        .is_ok();
-    if !project_exists {
-        return Ok(serde_json::json!({"status": "project_missing"}));
-    }
-    let mut named_ids: Vec<String> = {
-        let mut seen = std::collections::HashSet::new();
-        let mut values = Vec::new();
-        for id in thread_ids.iter().chain(std::iter::once(&target)) {
-            if seen.insert(id.clone()) {
-                values.push(id.clone());
-            }
-        }
-        values
-    };
-    let _ = &mut named_ids;
-    let named_rows_map: HashMap<String, String> = {
-        let mut stmt = conn
-            .prepare(&format!(
-                "SELECT id, project_id FROM threads WHERE id IN ({})",
-                named_ids.iter().map(|_| "?").collect::<Vec<_>>().join(", ")
-            ))
-            .map_err(sql_failed)?;
-        let mapped = stmt
-            .query_map(rusqlite::params_from_iter(named_ids.iter()), |row| {
-                Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
-            })
-            .map_err(sql_failed)?;
-        let mut map = HashMap::new();
-        for row in mapped {
-            let (id, pid) = row.map_err(sql_failed)?;
-            map.insert(id, pid);
-        }
-        map
-    };
-    let missing: Vec<String> = named_ids
-        .iter()
-        .filter(|id| !named_rows_map.contains_key(id.as_str()))
-        .cloned()
-        .collect();
-    if !missing.is_empty() {
-        return Ok(serde_json::json!({"status": "thread_missing", "threadIds": missing}));
-    }
-    let catalog_scope = scope == "catalog";
-    let mismatched_source: Vec<String> = if catalog_scope {
-        thread_ids.clone()
-    } else {
-        named_ids.clone()
-    };
-    let mismatched: Vec<String> = mismatched_source
-        .iter()
-        .filter(|id| {
-            named_rows_map
-                .get(id.as_str())
-                .is_some_and(|pid| pid != &project_id)
-        })
-        .cloned()
-        .collect();
-    if !mismatched.is_empty() {
-        return Ok(serde_json::json!({"status": "project_mismatch", "threadIds": mismatched}));
-    }
-    let order_rows = if catalog_scope {
-        read_thread_order_all(conn)?
-    } else {
-        read_thread_order_project(conn, &project_id)?
-    };
-    let scoped_ids: Vec<String> = order_rows.iter().map(|row| row.id.clone()).collect();
-    let next_ids = reorder_catalog_block_ids(&scoped_ids, &thread_ids, &target, &placement);
-    if next_ids == scoped_ids {
-        return Ok(serde_json::json!({"status": "noop"}));
-    }
-    if let Some(updates) = plan_slot_preserving(&order_rows, &next_ids) {
-        if updates.is_empty() {
-            return Ok(serde_json::json!({"status": "noop"}));
-        }
-        let changed = updates.len();
-        apply_sort_order_updates(conn, "threads", &updates)?;
-        return Ok(serde_json::json!({"status": "applied", "changed": changed}));
-    }
-    let all_rows = if catalog_scope {
-        order_rows.clone()
-    } else {
-        read_thread_order_all(conn)?
-    };
-    let scoped_set: std::collections::HashSet<&str> =
-        scoped_ids.iter().map(String::as_str).collect();
-    let mut cursor = 0usize;
-    let next_global_ids: Vec<String> = all_rows
-        .iter()
-        .map(|row| {
-            if scoped_set.contains(row.id.as_str()) {
-                let value = next_ids[cursor].clone();
-                cursor += 1;
-                value
-            } else {
-                row.id.clone()
-            }
-        })
-        .collect();
-    let updates = plan_full_renumber(&all_rows, &next_global_ids);
-    if updates.is_empty() {
-        return Ok(serde_json::json!({"status": "noop"}));
-    }
-    let changed = updates.len();
-    apply_sort_order_updates(conn, "threads", &updates)?;
-    Ok(serde_json::json!({"status": "applied", "changed": changed}))
-}
-
-fn op_set_project_workspace(conn: &Connection, params: &Value) -> OpResult<Value> {
-    let project_id = req_str(params, "projectId")?;
-    let workspace_id = opt_str_value(obj(params)?.get("workspaceId"));
-    let changes = conn
-        .execute(
-            "UPDATE projects SET workspace_id = ? WHERE id = ?",
-            params![workspace_id, project_id],
-        )
-        .map_err(sql_failed)?;
-    Ok(Value::Bool(changes > 0))
-}
-
-fn op_set_thread_workspace(conn: &Connection, params: &Value) -> OpResult<Value> {
-    let thread_id = req_str(params, "threadId")?;
-    let workspace_id = opt_str_value(obj(params)?.get("workspaceId"));
-    let changes = conn
-        .execute(
-            "UPDATE threads SET workspace_id = ? WHERE id = ?",
-            params![workspace_id, thread_id],
-        )
-        .map_err(sql_failed)?;
-    Ok(Value::Bool(changes > 0))
-}
-
-fn op_set_project_last_draft_config(conn: &Connection, params: &Value) -> OpResult<Value> {
-    let project_id = req_str(params, "projectId")?;
-    let draft = obj(params)?.get("lastDraftConfig");
-    let draft_json: Option<String> = match draft {
-        Some(Value::Null) | None => None,
-        Some(value) => Some(json_string(value)),
-    };
-    let tx = conn.unchecked_transaction().map_err(sql_failed)?;
-    let changes = tx
-        .execute(
-            "UPDATE projects SET last_draft_config = ? WHERE id = ?",
-            params![draft_json, project_id],
-        )
-        .map_err(sql_failed)?;
-    tx.commit().map_err(sql_failed)?;
-    Ok(Value::Bool(changes > 0))
-}
-
 // ── Thread housekeeping ──────────────────────────────────────────────
-
-fn op_archive_done_threads(conn: &Connection, params: &Value) -> OpResult<Value> {
-    let now = req_str(params, "now")?;
-    let cutoff = req_str(params, "cutoff")?;
-    let exclude = opt_string_array(params, "excludeThreadIds");
-    let exclusion = if exclude.is_empty() {
-        String::new()
-    } else {
-        format!(
-            " AND id NOT IN ({})",
-            exclude.iter().map(|_| "?").collect::<Vec<_>>().join(", ")
-        )
-    };
-    let candidates: Vec<String> = {
-        let sql = format!(
-            "SELECT id FROM threads
-          WHERE done = 1 AND archived = 0 AND starred = 0
-            AND COALESCE(done_at, updated_at) <= ?{exclusion}
-          ORDER BY id ASC"
-        );
-        let mut bind: Vec<Value> = vec![Value::String(cutoff.clone())];
-        bind.extend(exclude.iter().map(|id| Value::String(id.clone())));
-        let mut stmt = conn.prepare(&sql).map_err(sql_failed)?;
-        let mapped = stmt
-            .query_map(
-                rusqlite::params_from_iter(bind.iter().map(|v| v.as_str().unwrap_or(""))),
-                |row| row.get::<_, String>(0),
-            )
-            .map_err(sql_failed)?;
-        let mut collected = Vec::new();
-        for row in mapped {
-            collected.push(row.map_err(sql_failed)?);
-        }
-        collected
-    };
-    if candidates.is_empty() {
-        return Ok(Value::Array(vec![]));
-    }
-    let placeholders = candidates
-        .iter()
-        .map(|_| "?")
-        .collect::<Vec<_>>()
-        .join(", ");
-    let sql = format!(
-        "UPDATE threads
-         SET archived = 1, archived_at = ?
-        WHERE id IN ({placeholders})
-          AND done = 1 AND archived = 0 AND starred = 0
-          AND COALESCE(done_at, updated_at) <= ?"
-    );
-    let mut bind: Vec<Value> = vec![Value::String(now.clone())];
-    bind.extend(candidates.iter().map(|id| Value::String(id.clone())));
-    bind.push(Value::String(cutoff));
-    let changes = conn
-        .execute(
-            &sql,
-            rusqlite::params_from_iter(bind.iter().map(|v| v.as_str().unwrap_or(""))),
-        )
-        .map_err(sql_failed)?;
-    if changes == 0 {
-        return Ok(Value::Array(vec![]));
-    }
-    Ok(Value::Array(
-        candidates.into_iter().map(Value::String).collect(),
-    ))
-}
 
 // ── Experiment store (app_state splice writer) ───────────────────────
 
@@ -1944,37 +1148,7 @@ fn experiment_revision(raw: Option<&str>) -> String {
     format!("xh1:{}", sha256_hex(raw.unwrap_or("").as_bytes()))
 }
 
-fn op_write_experiment_store_records(conn: &Connection, params: &Value) -> OpResult<Value> {
-    let records = req_value(params, "records")?.clone();
-    let mut document = Map::new();
-    let mut state = Map::new();
-    state.insert("experiments".to_string(), records);
-    document.insert("state".to_string(), Value::Object(state));
-    document.insert("version".to_string(), Value::from(1));
-    let serialized = json_string(&Value::Object(document));
-    let previous_raw: Option<String> = conn
-        .query_row(
-            "SELECT value FROM app_state WHERE key = ?",
-            [EXPERIMENT_STORE_KEY],
-            |row| row.get(0),
-        )
-        .ok();
-    let too_large = serialized.len() > MAX_EXPERIMENT_STATE_BYTES
-        && serialized.len() >= previous_raw.as_deref().unwrap_or("").len();
-    if too_large {
-        return Ok(serde_json::json!({"status": "too_large"}));
-    }
-    conn.execute(
-        "INSERT INTO app_state (key, value) VALUES (?, ?)
-       ON CONFLICT(key) DO UPDATE SET value = excluded.value",
-        params![EXPERIMENT_STORE_KEY, serialized.clone()],
-    )
-    .map_err(sql_failed)?;
-    Ok(serde_json::json!({
-        "status": "written",
-        "revision": experiment_revision(Some(&serialized)),
-    }))
-}
+mod experiment;
 
 // ── Terminal scrollback store port ───────────────────────────────────
 
@@ -1990,7 +1164,7 @@ fn known_terminal_columns(value: Option<i64>) -> Option<i64> {
 
 fn safe_int(value: &Value) -> Option<i64> {
     let n = value.as_i64()?;
-    if n.abs() <= 9_007_199_254_740_991 {
+    if n.unsigned_abs() <= 9_007_199_254_740_991 {
         Some(n)
     } else {
         None
@@ -2314,7 +1488,7 @@ struct ScrollbackRow {
     generation_boundaries: Option<String>,
 }
 
-fn read_scrollback_row(conn: &Connection, thread_id: &str) -> Option<ScrollbackRow> {
+fn read_scrollback_row(conn: &Connection, thread_id: &str) -> OpResult<Option<ScrollbackRow>> {
     conn.query_row(
         "SELECT transcript, output_length, chunked, stored_chars, next_seq, column_changes, generation_boundaries FROM thread_terminal_scrollback WHERE thread_id = ?",
         [thread_id],
@@ -2330,14 +1504,16 @@ fn read_scrollback_row(conn: &Connection, thread_id: &str) -> Option<ScrollbackR
             })
         },
     )
-    .ok()
+    .optional().map_err(sql_failed)
 }
 
-fn thread_exists(conn: &Connection, thread_id: &str) -> bool {
+fn thread_exists(conn: &Connection, thread_id: &str) -> OpResult<bool> {
     conn.query_row("SELECT 1 FROM threads WHERE id = ?", [thread_id], |row| {
         row.get::<_, i64>(0)
     })
-    .is_ok()
+    .optional()
+    .map(|row| row.is_some())
+    .map_err(sql_failed)
 }
 
 fn utf16le_bytes(units: &[u16]) -> Vec<u8> {
@@ -2376,7 +1552,7 @@ fn ledger_commit_high_water(
             params![execution_generation_id, stream_generation_id],
             |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
         )
-        .ok();
+        .optional().map_err(sql_failed)?;
     match existing {
         None => {
             conn.execute(
@@ -2446,10 +1622,10 @@ fn append_terminal_output(
     output_length: i64,
     incoming_columns: &[ColumnChange],
     stream_commit: Option<&Map<String, Value>>,
-) -> OpResult<()> {
-    let previous = read_scrollback_row(conn, thread_id);
-    if previous.is_none() && !thread_exists(conn, thread_id) {
-        return Ok(());
+) -> OpResult<bool> {
+    let previous = read_scrollback_row(conn, thread_id)?;
+    if previous.is_none() && !thread_exists(conn, thread_id)? {
+        return Ok(false);
     }
     if previous.is_none() {
         conn.execute(
@@ -2506,7 +1682,18 @@ fn append_terminal_output(
             [thread_id],
             |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
         )
-        .ok();
+        .optional()
+        .map_err(sql_failed)?;
+    if let Some((seq, chars, data)) = &last_chunk {
+        if seq.checked_add(1) != Some(next_seq) {
+            return Err(failed("Terminal scrollback tail sequence mismatch."));
+        }
+        if usize::try_from(*chars).ok().and_then(|n| n.checked_mul(2)) != Some(data.len()) {
+            return Err(failed("Terminal scrollback tail length mismatch."));
+        }
+    } else if stored_chars != 0 {
+        return Err(failed("Terminal scrollback tail is missing."));
+    }
     if let Some((last_seq, last_chars, last_data)) = last_chunk
         && (last_chars as usize) < TERMINAL_SCROLLBACK_CHUNK_CHARS
     {
@@ -2677,43 +1864,52 @@ fn append_terminal_output(
             &committed_at,
         )?;
     }
-    Ok(())
+    Ok(true)
 }
 
 fn op_append_terminal_output(conn: &Connection, params: &Value) -> OpResult<Value> {
     let thread_id = req_str(params, "threadId")?;
     let data = req_str(params, "data")?;
     if data.is_empty() {
-        return Ok(Value::Null);
+        return Ok(Value::Bool(false));
     }
     let output_length = obj(params)?
         .get("outputLength")
         .and_then(Value::as_i64)
         .ok_or_else(|| failed("params.outputLength must be an integer"))?;
     let column_changes = sanitize_column_changes(obj(params)?.get("columnChanges"));
-    let stream_commit = obj(params)?
-        .get("streamCommit")
-        .and_then(Value::as_object)
-        .cloned();
+    let stream_commit = obj(params)?.get("streamCommit").map(obj).transpose()?;
+    if let Some(commit) = stream_commit {
+        for key in [
+            "executionGenerationId",
+            "streamGenerationId",
+            "scopeKey",
+            "rootId",
+        ] {
+            if str_field(commit, key).is_none_or(str::is_empty) {
+                return Err(failed(format!("Invalid terminal stream {key}.")));
+            }
+        }
+    }
     let tx = conn.unchecked_transaction().map_err(sql_failed)?;
-    append_terminal_output(
+    let committed = append_terminal_output(
         &tx,
         &thread_id,
         &data,
         output_length,
         &column_changes,
-        stream_commit.as_ref(),
+        stream_commit,
     )?;
     tx.commit().map_err(sql_failed)?;
-    Ok(Value::Null)
+    Ok(Value::Bool(committed))
 }
 
 fn op_mark_thread_terminal_generation(conn: &Connection, params: &Value) -> OpResult<Value> {
     let thread_id = req_str(params, "threadId")?;
     let boundary = req_value(params, "boundary")?.clone();
     let tx = conn.unchecked_transaction().map_err(sql_failed)?;
-    let mut row = read_scrollback_row(&tx, &thread_id);
-    if row.is_none() && !thread_exists(&tx, &thread_id) {
+    let mut row = read_scrollback_row(&tx, &thread_id)?;
+    if row.is_none() && !thread_exists(&tx, &thread_id)? {
         return Ok(Value::Null);
     }
     if row.is_none() {
@@ -2723,7 +1919,7 @@ fn op_mark_thread_terminal_generation(conn: &Connection, params: &Value) -> OpRe
             [&thread_id],
         )
         .map_err(sql_failed)?;
-        row = read_scrollback_row(&tx, &thread_id);
+        row = read_scrollback_row(&tx, &thread_id)?;
     }
     let existing = row.as_ref().and_then(|r| r.generation_boundaries.clone());
     let boundaries =
@@ -2744,12 +1940,21 @@ fn op_mark_thread_terminal_generation(conn: &Connection, params: &Value) -> OpRe
 
 fn op_clear_thread_terminal_scrollback(conn: &Connection, params: &Value) -> OpResult<Value> {
     let thread_id = req_str(params, "threadId")?;
-    conn.execute(
+    // A replacement PTY may use the same thread and cursor as the old
+    // one. Retained byte offsets must never outlive their transcript.
+    let tx = conn.unchecked_transaction().map_err(sql_failed)?;
+    tx.execute(
         "DELETE FROM thread_terminal_scrollback WHERE thread_id = ?",
         [&thread_id],
     )
     .map_err(sql_failed)?;
-    Ok(Value::Null)
+    tx.execute(
+        "DELETE FROM thread_terminal_stream_ledger WHERE scope_key = ?",
+        [&thread_id],
+    )
+    .map_err(sql_failed)?;
+    tx.commit().map_err(sql_failed)?;
+    Ok(Value::Bool(true))
 }
 
 fn op_integrity_check(conn: &Connection, pragma: &str) -> OpResult<Value> {
@@ -2792,7 +1997,18 @@ pub fn execute_op(conn: &Connection, op: &str, params: &Value) -> OpResult<Value
         "integrity_check" => op_integrity_check(conn, "integrity_check"),
         "quick_check" => op_integrity_check(conn, "quick_check"),
         "get_state" => op_get_state(conn, params),
-        "read_bounded_transcript" => crate::reader::op_read_bounded_transcript(conn, params),
+        "read_handoff_transcript" => crate::reader::handoff::read(conn, params),
+        "read_notification_info" => crate::reader::lookup::notification_info(conn, params),
+        "read_project_thread_ids" => crate::reader::lookup::project_thread_ids(conn, params),
+        "read_project_by_location" => catalog_project::by_location(conn, params),
+        "read_location_registry" => crate::reader::lookup::location_registry(conn, params),
+        "read_thread_context" => crate::reader::lookup::thread_context(conn, params),
+        "read_worktree_threads" => crate::reader::lookup::worktrees(conn, params),
+        "read_catalog_membership" => crate::reader::lookup::membership(conn, params),
+        "read_thread" => crate::reader::lookup::thread(conn, params),
+        "read_project" => crate::reader::lookup::project(conn, params),
+        "read_history_revision" => crate::reader::lookup::history_revision(conn, params),
+        "read_wsl_distros" => crate::reader::lookup::wsl_distros(conn),
         "read_projects" => crate::reader::op_read_projects(conn, params),
         "read_threads" => crate::reader::op_read_threads(conn, params),
         "read_threads_page" => crate::reader::op_read_threads_page(conn, params),
@@ -2805,7 +2021,13 @@ pub fn execute_op(conn: &Connection, op: &str, params: &Value) -> OpResult<Value
         "read_token_usage" => crate::reader::op_read_token_usage(conn, params),
         "read_project_notes" => crate::reader::op_read_project_notes(conn, params),
         "read_prompt_index" => crate::reader::op_read_prompt_index(conn, params),
+        "read_schedule_run_result_items" => {
+            crate::reader::schedule_runs::read_result_items(conn, params)
+        }
         "read_schedule_runs" => crate::reader::op_read_schedule_runs(conn, params),
+        "read_thread_open_request_items" => {
+            crate::reader::op_read_thread_open_request_items(conn, params)
+        }
         "read_thread_runtime_items" => crate::reader::op_read_thread_runtime_items(conn, params),
         "read_thread_runtime_items_after" => {
             crate::reader::op_read_thread_runtime_items_after(conn, params)
@@ -2821,42 +2043,80 @@ pub fn execute_op(conn: &Connection, op: &str, params: &Value) -> OpResult<Value
             crate::reader::op_read_committed_runtime_snapshot(conn, params)
         }
         "read_conversation_search" => crate::reader::op_read_conversation_search(conn, params),
-        "read_conversation_search_batch" => {
-            crate::reader::op_read_conversation_search_batch(conn, params)
+        "read_profile_core_stats" | "read_profile_token_stats" => {
+            crate::reader::profile::Rollups::default().read(conn, op, params)
         }
-        "read_profile_core_rollup" => crate::reader::op_read_profile_core_rollup(conn, params),
-        "read_profile_token_rollup" => crate::reader::op_read_profile_token_rollup(conn, params),
+        "execution_custody_open" => custody::open(conn, params),
+        "execution_custody_read" => custody::read(conn, params),
+        "execution_custody_commit" => custody::commit(conn, params),
         "read_legacy_shell_catalog" => crate::reader::op_read_legacy_shell_catalog(conn, params),
         "read_catalog_thread_page" => crate::reader::op_read_catalog_thread_page(conn, params),
         "read_catalog_project_page" => crate::reader::op_read_catalog_project_page(conn, params),
         "read_catalog_shell" => crate::reader::op_read_catalog_shell(conn, params),
+        "read_image_reference" => crate::reader::op_read_image_reference(conn, params),
+        "read_history_detail" => crate::reader::history::detail(conn, params),
+        "read_history_resume" => crate::reader::op_read_history_resume(conn, params),
+        "read_presentation_sources" => crate::reader::lookup::presentations(conn, params),
         "read_bounded_snapshot" => crate::reader::op_read_bounded_snapshot(conn, params),
         "read_bounded_history_items" => crate::reader::op_read_bounded_history_items(conn, params),
         "read_completed_turn_page" => crate::reader::op_read_completed_turn_page(conn, params),
+        "sync_changes" => mirror::sync(conn, params, false),
+        "sync_all" => mirror::sync(conn, params, true),
+        "profile_snapshot" => profile::snapshot(conn, params),
         "set_state" => op_set_state(conn, params),
+        "ensure_home_project" => ensure_home_project(conn, params),
         "upsert_project" => op_upsert_project(conn, params),
-        "update_project" => op_update_project(conn, params),
-        "delete_project" => op_delete_project(conn, params),
+        "register_project" => catalog_project::register(conn, params),
+        "patch_project" => catalog_project::patch(conn, params),
+        "delete_project" | "delete_project_reviewed" => mirror::delete(
+            conn,
+            params,
+            mirror::Target::Project(req_str(params, "projectId")?),
+            op == "delete_project_reviewed",
+        ),
+        "persist_thread_state" => thread_state::persist(conn, params),
         "upsert_thread" => op_upsert_thread(conn, params),
-        "update_thread_metadata" => op_update_thread_metadata(conn, params),
-        "retarget_thread" => op_retarget_thread(conn, params),
+        "catalog_thread_edit" => catalog_thread::edit(conn, params),
+        "catalog_thread_patch" => catalog_thread::patch(conn, params),
+        "catalog_archive_threads" => catalog_thread::archive(conn, params),
+        "catalog_save_thread" => save_host_thread(conn, params),
         "set_threads_done" => op_set_threads_done(conn, params),
         "touch_thread_updated_at" => op_touch_thread_updated_at(conn, params),
         "set_thread_group" => op_set_thread_group(conn, params),
-        "mark_live_threads_inactive" => op_mark_live_threads_inactive(conn, params),
-        "delete_thread" => op_delete_thread(conn, params),
-        "set_project_notes" => op_set_project_notes(conn, params),
-        "compare_and_set_project_notes" => op_compare_and_set_project_notes(conn, params),
-        "set_project_workspace" => op_set_project_workspace(conn, params),
-        "set_thread_workspace" => op_set_thread_workspace(conn, params),
-        "set_project_last_draft_config" => op_set_project_last_draft_config(conn, params),
-        "reorder_project_relative" => op_reorder_project_relative(conn, params),
-        "reorder_thread_block_relative" => op_reorder_thread_block_relative(conn, params),
-        "archive_done_threads" => op_archive_done_threads(conn, params),
+        "replace_thread_runtime_snapshot" => snapshot::replace(conn, params, false),
+        "acknowledge_runtime_gap" => history_gap::acknowledge(conn, params),
+        "read_thread_launch" => crate::reader::fork::context(conn, params, true),
+        "read_checkpoint_context" => crate::reader::fork::context(conn, params, false),
+        "read_mutation_admission" => mirror::admission(conn, params),
+        "plan_thread_fork" => crate::reader::fork::prepare(conn, params),
+        "fork_thread_snapshot" => snapshot::replace(conn, params, true),
+        "inspect_session_import" => imports::inspect(conn, params),
+        "settle_session_import" => imports::settle(conn, params),
+        "cross_host_grants" => grants::grants(conn, params),
+        "reconcile_worktree_links" => worktrees::reconcile(conn, params),
+        "reclaim_database_space" => maintenance::reclaim(conn),
+        "capture_delegated_runs" => delegated::capture(conn, params),
+        "settle_delegated_runs" => delegated::settle(conn, params),
+        "mark_live_threads_inactive" => recovery::mark_inactive(conn, params),
+        "delete_thread" | "delete_thread_reviewed" => mirror::delete(
+            conn,
+            params,
+            mirror::Target::Thread(req_str(params, "threadId")?),
+            op == "delete_thread_reviewed",
+        ),
+        "set_project_notes" => notes::set(conn, params),
+        "compare_and_set_project_notes" => notes::compare_and_set(conn, params),
+        "catalog_intent_v2" => catalog_intents::apply(conn, params),
+        "archive_done_threads" => housekeeping::archive(conn, params),
+        "inspect_thread_housekeeping" => housekeeping::inspect(conn, params),
         "mark_thread_terminal_generation" => op_mark_thread_terminal_generation(conn, params),
-        "append_thread_terminal_output" => op_append_terminal_output(conn, params),
-        "clear_thread_terminal_scrollback" => op_clear_thread_terminal_scrollback(conn, params),
-        "write_experiment_store_records" => op_write_experiment_store_records(conn, params),
+        "read_terminal_baseline" => terminal_recovery::baseline(conn, params),
+        "read_terminal_recovery" => terminal_recovery::read(conn, params),
+        "append_thread_terminal_output_v2" => op_append_terminal_output(conn, params),
+        "clear_thread_terminal_scrollback_v2" => op_clear_thread_terminal_scrollback(conn, params),
+        "read_experiment_authority" => experiment::authority(conn, params),
+        "experiment_snapshot" => experiment::snapshot(conn, params),
+        "experiment_intent" => experiment::intent(conn, params),
         "select_purge_candidate_thread_ids" => {
             let cutoff = req_str(params, "cutoff")?;
             let mut stmt = conn
@@ -2913,8 +2173,7 @@ mod tests {
         execute_op(conn, name, &params).map_err(|e| e.message)
     }
 
-    #[test]
-    fn project_thread_notes_round_trip() -> Result<(), String> {
+    pub(super) fn thread_fixture() -> Result<Connection, String> {
         let conn = migrated_memory_db()?;
         op(
             &conn,
@@ -2932,6 +2191,105 @@ mod tests {
                 "sortOrder": 0
             }),
         )?;
+        Ok(conn)
+    }
+
+    #[test]
+    fn catalog_launch_and_switch_guard_identity_and_fractional_order() -> Result<(), String> {
+        use serde_json::json;
+        let db = thread_fixture()?;
+        let prior = crate::reader::edited_thread(&db, "t1").map_err(|e| e.message)?;
+        let mut next = prior.clone();
+        next["agentKind"] = json!("codex");
+        let save = |input| op(&db, "catalog_save_thread", input);
+        assert!(
+            save(json!({"kind":"launch","expected":null,"thread":next,"sortOrder":1})).is_err()
+        );
+        let switch = json!({"kind":"retarget","expected":prior,"thread":next});
+        db.execute_batch("UPDATE threads SET sort_order=0.125")
+            .map_err(|e| e.to_string())?;
+        assert_eq!(save(switch.clone())?["agentKind"], "codex");
+        assert!(save(switch).is_err());
+        let order: f64 = db
+            .query_row("SELECT sort_order FROM threads WHERE id='t1'", [], |r| {
+                r.get(0)
+            })
+            .map_err(|e| e.to_string())?;
+        assert_eq!(order, 0.125);
+        next["id"] = json!("t2");
+        assert!(save(json!({"kind":"retarget","expected":prior,"thread":next})).is_err());
+        let launch = json!({"kind":"launch","expected":null,"thread":next,"sortOrder":1});
+        db.execute_batch("CREATE TRIGGER refuse_guard BEFORE INSERT ON main_created_threads BEGIN SELECT RAISE(ABORT,'blocked'); END;").map_err(|e|e.to_string())?;
+        assert!(save(launch.clone()).is_err());
+        assert!(thread_slot(&db, "t2").map_err(|e| e.message)?.is_none());
+        db.execute_batch("DROP TRIGGER refuse_guard")
+            .map_err(|e| e.to_string())?;
+        assert_eq!(save(launch)?["id"], "t2");
+        Ok(())
+    }
+
+    fn gap_fixture() -> Result<(Connection, Value), String> {
+        let db = thread_fixture()?;
+        db.execute_batch("
+            UPDATE runtime_persistence_epoch SET armed=1,epoch=7;
+            INSERT INTO thread_runtime_epoch_touches VALUES('t1',5,40),('t1',7,60);
+            INSERT INTO thread_runtime_gaps(thread_id,episode_id,refused_events,refused_bytes,reason,epoch,created_at)
+              VALUES('t1','AAAABBBB-1111-4444-8888-111111111111',2,10,'age',7,70);
+            INSERT INTO thread_runtime_gap_notices VALUES('t1','gap2:s5','suspect','age',1,8,1,50,50);
+        ").map_err(|e|e.to_string())?;
+        Ok((
+            db,
+            serde_json::json!({"threadId":"t1","episodeId":"aaaabbbb-1111-4444-8888-111111111111","currentEpoch":7,"reason":"age","refusedEvents":2,"refusedBytes":10,"extraEvents":4,"extraBytes":22,"now":77}),
+        ))
+    }
+
+    #[test]
+    fn checks_boot_and_exact_counts_before_accumulating_once() -> Result<(), String> {
+        use serde_json::json;
+        let (db, ack) = gap_fixture()?;
+        let send = |params| op(&db, "acknowledge_runtime_gap", params);
+        let mut stale = ack.clone();
+        stale["currentEpoch"] = json!(6);
+        assert!(send(stale).is_err());
+        for key in ["refusedEvents", "refusedBytes", "episodeId"] {
+            let mut stale = ack.clone();
+            stale[key] = if key == "episodeId" {
+                json!("aaaabbbb-1111-4444-8888-111111111112")
+            } else {
+                json!(0)
+            };
+            assert_eq!(send(stale)?, Value::Null);
+        }
+        assert_eq!(
+            send(ack.clone())?,
+            json!({"refusedEvents":7,"refusedBytes":40,"acknowledgedCount":2,"firstAcknowledgedAt":50})
+        );
+        assert_eq!(send(ack)?, Value::Null);
+        assert_eq!(
+            db.query_row(
+                "SELECT group_concat(epoch) FROM thread_runtime_epoch_touches",
+                [],
+                |r| r.get::<_, String>(0)
+            )
+            .map_err(|e| e.to_string())?,
+            "7"
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn failed_notice_restores_gap_and_old_touch() -> Result<(), String> {
+        let (db, ack) = gap_fixture()?;
+        db.execute_batch("CREATE TRIGGER deny BEFORE UPDATE ON thread_runtime_gap_notices BEGIN SELECT RAISE(ABORT,'refused'); END;").map_err(|e|e.to_string())?;
+        assert!(op(&db, "acknowledge_runtime_gap", ack).is_err());
+        let evidence=db.query_row("SELECT (SELECT count(*) FROM thread_runtime_gaps),count(*) FROM thread_runtime_epoch_touches",[],|r|Ok((r.get::<_,i64>(0)?,r.get::<_,i64>(1)?))).map_err(|e|e.to_string())?;
+        assert_eq!(evidence, (1, 2));
+        Ok(())
+    }
+
+    #[test]
+    fn project_thread_notes_round_trip() -> Result<(), String> {
+        let conn = thread_fixture()?;
         let marker: i64 = conn
             .query_row(
                 "SELECT count(*) FROM main_created_threads WHERE thread_id = 't1'",
@@ -2964,32 +2322,47 @@ mod tests {
     }
 
     #[test]
+    fn terminal_read_failure_is_not_an_absent_thread() -> Result<(), String> {
+        let conn = thread_fixture()?;
+        conn.execute("ALTER TABLE threads RENAME TO unavailable_threads", [])
+            .map_err(|e| e.to_string())?;
+        let params = serde_json::json!({"threadId":"t1","data":"hello","outputLength":5});
+        assert!(op(&conn, "append_thread_terminal_output_v2", params).is_err());
+        Ok(())
+    }
+
+    #[test]
     fn terminal_append_and_ledger_commit() -> Result<(), String> {
-        let conn = migrated_memory_db()?;
-        op(
-            &conn,
-            "upsert_project",
-            serde_json::json!({
-                "project": {"id": "p1", "name": "P", "location": {"kind": "posix", "path": "/tmp/p1"}, "createdAt": "2026-01-01T00:00:00.000Z"},
-                "sortOrder": 0
-            }),
-        )?;
-        op(
-            &conn,
-            "upsert_thread",
-            serde_json::json!({
-                "thread": {"id": "t1", "projectId": "p1", "title": "T", "agentKind": "claude", "config": {"model": "m"}, "status": "inactive", "attention": "none", "createdAt": "2026-01-01T00:00:00.000Z", "updatedAt": "2026-01-01T00:00:00.000Z"},
-                "sortOrder": 0
-            }),
-        )?;
-        op(
-            &conn,
-            "append_thread_terminal_output",
-            serde_json::json!({
-                "threadId": "t1", "data": "hello", "outputLength": 5,
-                "streamCommit": {"executionGenerationId": "e1", "streamGenerationId": "s1", "scopeKey": "k", "rootId": "r", "highWaterByte": 10, "committedAt": "2026-01-01T00:00:00.000Z"}
-            }),
-        )?;
+        let conn = thread_fixture()?;
+        let mut request = serde_json::json!({
+            "threadId": "missing", "data": "hello", "outputLength": 5,
+            "streamCommit": {"executionGenerationId": "e1", "streamGenerationId": "s1", "scopeKey": "t1", "rootId": "r", "highWaterByte": 10, "committedAt": "2026-01-01T00:00:00.000Z"}
+        });
+        const APPEND: &str = "append_thread_terminal_output_v2";
+        assert_eq!(op(&conn, APPEND, request.clone())?, false);
+        let count = |table: &str| {
+            conn.query_row(&format!("SELECT count(*) FROM {table}"), [], |r| {
+                r.get::<_, i64>(0)
+            })
+            .map_err(|e| e.to_string())
+        };
+        assert_eq!(count("thread_terminal_stream_ledger")?, 0);
+        request["threadId"] = Value::from("t1");
+        let mut invalid = request.clone();
+        invalid["streamCommit"] = Value::Null;
+        assert!(op(&conn, APPEND, invalid).is_err());
+        assert_eq!(count("thread_terminal_scrollback")?, 0);
+        assert_eq!(op(&conn, APPEND, request.clone())?, true);
+        conn.execute(
+            "DELETE FROM thread_terminal_scrollback_chunks WHERE thread_id='t1'",
+            [],
+        )
+        .map_err(|e| e.to_string())?;
+        request["outputLength"] = Value::from(10);
+        request["streamCommit"]["highWaterByte"] = Value::from(15);
+        assert!(
+            matches!(op(&conn, APPEND, request), Err(error) if error.contains("tail is missing"))
+        );
         let ledger_seq: i64 = conn
             .query_row(
                 "SELECT commit_seq FROM thread_terminal_stream_ledger WHERE execution_generation_id = 'e1'",
@@ -2998,8 +2371,7 @@ mod tests {
             )
             .map_err(|e| e.to_string())?;
         assert_eq!(ledger_seq, 1);
-        let _ = crate::migrations::transforms::is_antigravity_agent_kind("antigravity");
-        let _ = crate::migrations::transforms::js_slice("hello", 0, 2);
+
         Ok(())
     }
 
@@ -3031,6 +2403,43 @@ mod tests {
             payload.get("name").and_then(Value::as_str),
             Some("SqliteError")
         );
+        Ok(())
+    }
+
+    #[test]
+    fn home_project_reuses_the_existing_id_and_user_metadata() -> Result<(), String> {
+        let conn = Connection::open_in_memory().map_err(|e| e.to_string())?;
+        conn.execute_batch(crate::base_schema::BASE_SCHEMA_DDL)
+            .map_err(|e| e.to_string())?;
+        crate::migrations::run_database_migrations(&conn, 0)?;
+        let ensure = |kind, path| {
+            ensure_home_project(&conn, &serde_json::json!({"kind":kind,"path":path}))
+                .map_err(|e| format!("{e:?}"))
+        };
+        assert!(ensure("unsupported", "/tmp").is_err());
+        let created = ensure("windows", r"C:\Users\Tester")?;
+        assert_eq!(created["created"], true);
+        assert_eq!(created["project"]["disabled"], true);
+        conn.execute(
+            "UPDATE projects SET name='Saved name',sort_order=42 WHERE id='__lightcode_home__'",
+            [],
+        )
+        .map_err(|e| e.to_string())?;
+        let saved = ensure("posix", "/home/test")?;
+        assert_eq!(saved["created"], false);
+        assert_eq!(saved["project"]["id"], "__lightcode_home__");
+        assert_eq!(saved["project"]["name"], "Saved name");
+        assert_eq!(saved["project"]["location"], created["project"]["location"]);
+        assert_eq!(
+            saved["project"]["createdAt"],
+            created["project"]["createdAt"]
+        );
+        let values = conn
+            .query_row("SELECT count(*),sum(sort_order) FROM projects", [], |row| {
+                Ok((row.get::<_, i64>(0)?, row.get::<_, i64>(1)?))
+            })
+            .map_err(|e| e.to_string())?;
+        assert_eq!(values, (1, 42));
         Ok(())
     }
 

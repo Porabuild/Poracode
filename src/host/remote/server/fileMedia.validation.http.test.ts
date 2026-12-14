@@ -3,16 +3,23 @@ import { open } from "node:fs/promises";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { ProjectLocation } from "@/shared/contracts";
-import { dbGetProjects, dbGetThreads } from "@/host/db";
+import { dbGetProjects, dbGetThreads } from "@/host/db/projectsThreads.testFixtures";
 import { RemoteDesktopClient } from "@/shared/remote/client";
-import { RemoteAccessServer, type RemoteAccessServerOptions } from "../RemoteAccessServer";
-import { RemoteAuthStore, RemoteHttpError } from "../auth";
+import { ManagedListener } from "../managedListener";
+import { useNativeRemoteProfile } from "../nativeRemoteProfile.testFixtures";
+import { RemoteAccessServer, type RemoteAccessServerOptions } from "../RemoteAccessServer.testFixtures";
+import { RemoteAuthStore, RemoteHttpError } from "../auth.testFixtures";
 import { baseOptions, exchangeToken } from "../environments/environmentProxyTestFixtures";
 
 vi.mock("node:fs/promises", async (original) => {
   const actual = await original<typeof import("node:fs/promises")>();
   return { ...actual, open: vi.fn<typeof actual.open>(actual.open) };
 });
+vi.mock("@/host/db/asyncReads", async (original) => ({
+  ...(await original<typeof import("@/host/db/asyncReads")>()),
+  readDatabaseAsync: (await import("./snapshotReads.testFixtures")).readFixtureDatabaseAsync,
+}));
+
 vi.mock("@/host/db", () => ({
   addRuntimePersistenceHealthListener: vi.fn<(...args: unknown[]) => () => void>(() => () => {}),
   dbGetProjects: vi.fn<typeof dbGetProjects>(() => []),
@@ -20,10 +27,12 @@ vi.mock("@/host/db", () => ({
   dbGetThread: vi.fn<(...args: unknown[]) => unknown>(() => null),
   dbGetProject: vi.fn<(...args: unknown[]) => unknown>(() => null),
 }));
+vi.mock("@/host/db/projectsThreads.testFixtures", async () => import("@/host/db"));
 
 let root: string;
 let location: ProjectLocation;
 const cleanup: (() => Promise<void>)[] = [];
+const nativeProfile = useNativeRemoteProfile();
 beforeEach(() => {
   mkdirSync("tmp/issue-806", { recursive: true });
   root = mkdtempSync(join(process.cwd(), "tmp/issue-806/media-validation-"));
@@ -46,7 +55,12 @@ function register() {
 async function host(callSupervisor?: RemoteAccessServerOptions["callSupervisor"]) {
   const authStore = new RemoteAuthStore();
   const server = new RemoteAccessServer(
-    baseOptions({ authStore, ...(callSupervisor ? { callSupervisor } : {}) }),
+    baseOptions({
+      authStore,
+      listener: new ManagedListener(nativeProfile()),
+      tls: null,
+      ...(callSupervisor ? { callSupervisor } : {}),
+    }),
   );
   cleanup.push(() => server.dispose());
   const info = await server.start();
@@ -140,7 +154,7 @@ describe("post-await media validation over real HTTP", () => {
             const info = await originalStat();
             if (mutation === "registry-after-stat") vi.mocked(dbGetProjects).mockReturnValue([]);
             else
-              hosted.server.revokeAccessSession(
+              await hosted.server.revokeAccessSession(
                 hosted.authStore.authenticateBearerToken(hosted.token).sessionId,
               );
             return info;
@@ -161,7 +175,7 @@ describe("post-await media validation over real HTTP", () => {
           symlinkSync(outside, join(root, "root-alias"));
         }
         if (mutation === "revocation")
-          hosted.server.revokeAccessSession(
+          await hosted.server.revokeAccessSession(
             hosted.authStore.authenticateBearerToken(hosted.token).sessionId,
           );
         return descriptor;

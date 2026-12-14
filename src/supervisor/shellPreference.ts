@@ -1,16 +1,9 @@
-import { execFile, spawnSync } from "node:child_process";
-import { promisify } from "node:util";
-
 import { existsSync, readdirSync, realpathSync } from "node:fs";
 import { homedir } from "node:os";
 import { win32 } from "node:path";
 import type { AvailableWindowsShell, SharedSettings, WindowsShellKind } from "@/shared/settings";
 import { WINDOWS_SHELL_AUTO } from "@/shared/settings";
 import { getWindowsSystemCommand } from "./agents/base/shellBasics";
-
-const execFileAsync = promisify(execFile);
-const APPX_POWERSHELL_LOCATIONS_COMMAND =
-  "Get-AppxPackage -Name Microsoft.PowerShell* -ErrorAction SilentlyContinue | Sort-Object { if ($_.Name -eq 'Microsoft.PowerShell') { 0 } else { 1 } } | ForEach-Object { $_.InstallLocation }";
 
 export interface WindowsShellPreference {
   shell: string;
@@ -21,6 +14,7 @@ export interface WindowsShellPreference {
 export interface DetectedPowerShell {
   path: string;
   kind: "pwsh" | "powershell";
+  version?: string;
 }
 
 export type ResolveWindowsExecutable = (name: string) => string | undefined;
@@ -41,13 +35,6 @@ export function setWindowsPowerShellPreferenceResolver(
   return () => {
     if (resolveConfiguredPowerShell === resolver) resolveConfiguredPowerShell = undefined;
   };
-}
-
-export interface DetectWindowsShellsOptions {
-  /** Test seam: installed pwsh paths that are not PATH-resolved. */
-  extraPwshPaths?: readonly string[];
-  /** Test seam for resolving the product version of generic install paths. */
-  resolvePwshVersion?: (path: string) => string | undefined | Promise<string | undefined>;
 }
 
 /** Store/MSIX App Execution Alias, deprioritized when a real package image is discoverable. */
@@ -140,34 +127,13 @@ function listPwshUnderPackageRoot(root: string, pathExists: (path: string) => bo
   }
 }
 
-export function parseAppxInstallLocations(stdout: string): string[] {
-  return stdout
-    .split(/\r?\n/g)
-    .map((line) => line.trim())
-    .filter((line) => /^[A-Za-z]:[\\/]/u.test(line));
-}
-
-function listMsixPwshFromAppx(pathExists: (path: string) => boolean): string[] {
-  const powershell = getWindowsSystemCommand("WindowsPowerShell\\v1.0\\powershell.exe");
-  const result = spawnSync(
-    powershell,
-    ["-NoProfile", "-NonInteractive", "-Command", APPX_POWERSHELL_LOCATIONS_COMMAND],
-    { encoding: "utf8", shell: false, timeout: 5_000, windowsHide: true },
-  );
-  if (result.error || result.status !== 0) return [];
-  return parseAppxInstallLocations(`${result.stdout ?? ""}`)
-    .map((dir) => win32.join(dir, "pwsh.exe"))
-    .filter(pathExists);
-}
-
 /**
- * Real Store/MSIX images, not the Local\Microsoft\WindowsApps execution alias.
- * Filesystem probes first (WinGet package roots, readable WindowsApps dirs);
- * Appx is the fallback when the package directory is not listable.
+ * Installed MSIX images are supplied by the Rust shell catalog. This helper
+ * remains filesystem-only so synchronous launch resolution never starts a
+ * PowerShell process.
  */
 export function findInstalledWindowsPwsh(
   pathExists: (path: string) => boolean = existsSync,
-  options?: { probeAppx?: boolean },
 ): string[] {
   const localAppData = process.env.LOCALAPPDATA;
   const scoopRoot = win32.join(homedir(), "scoop", "apps", "pwsh");
@@ -182,18 +148,17 @@ export function findInstalledWindowsPwsh(
       listPwshUnderPackageRoot(win32.join(programFiles, "WindowsApps"), pathExists),
     ),
   ];
-  const found = [
-    ...windowsProgramFilesDirs().flatMap((programFiles) =>
-      listPwshInChildFolders(win32.join(programFiles, "PowerShell"), pathExists),
-    ),
-    ...windowsPwshWellKnownPaths().filter(pathExists),
-    ...listPwshInChildFolders(scoopRoot, pathExists),
-    ...msixFromFs,
-  ];
-  if (msixFromFs.length === 0 && options?.probeAppx !== false && pathExists === existsSync) {
-    found.push(...listMsixPwshFromAppx(pathExists));
-  }
-  return uniqueExistingPaths(found, pathExists);
+  return uniqueExistingPaths(
+    [
+      ...windowsProgramFilesDirs().flatMap((programFiles) =>
+        listPwshInChildFolders(win32.join(programFiles, "PowerShell"), pathExists),
+      ),
+      ...windowsPwshWellKnownPaths().filter(pathExists),
+      ...listPwshInChildFolders(scoopRoot, pathExists),
+      ...msixFromFs,
+    ],
+    pathExists,
+  );
 }
 
 function canonicalizeWindowsPath(path: string): string {
@@ -213,46 +178,6 @@ export function inferPwshVersion(path: string): string | undefined {
   const folder = /\\(?:PowerShell|pwsh)\\([^\\]+)\\pwsh\.exe$/i.exec(normalized)?.[1];
   if (folder && folder.toLowerCase() !== "current") return folder;
   return undefined;
-}
-
-export function parsePwshVersion(stdout: string): string | undefined {
-  return stdout
-    .split(/\r?\n/gu)
-    .map((line) => line.trim())
-    .find((line) => /^\d+(?:\.\d+){1,3}(?:-[0-9A-Za-z.-]+)?$/u.test(line));
-}
-
-export async function probePwshVersion(path: string): Promise<string | undefined> {
-  try {
-    const { stdout } = await execFileAsync(
-      path,
-      [
-        "-NoLogo",
-        "-NoProfile",
-        "-NonInteractive",
-        "-Command",
-        "$PSVersionTable.PSVersion.ToString()",
-      ],
-      { encoding: "utf8", shell: false, timeout: 5_000, windowsHide: true },
-    );
-    return parsePwshVersion(stdout);
-  } catch {
-    return undefined;
-  }
-}
-
-function toPwshShell(
-  path: string,
-  resolvePwshVersion: (path: string) => string | undefined,
-): AvailableWindowsShell {
-  const inferredVersion = inferPwshVersion(path) ?? inferPwshVersion(canonicalizeWindowsPath(path));
-  const previewPackage = /Microsoft\.PowerShellPreview_/iu.test(path);
-  const version =
-    inferredVersion && inferredVersion !== "7" && inferredVersion !== "7-preview" && !previewPackage
-      ? inferredVersion
-      : (resolvePwshVersion(path) ??
-        (previewPackage && inferredVersion ? `${inferredVersion}-preview` : inferredVersion));
-  return version ? { path, kind: "pwsh", version } : { path, kind: "pwsh" };
 }
 
 function collectLaunchablePwsh(
@@ -281,94 +206,6 @@ export function inferWindowsShellKind(path: string): WindowsShellKind {
   return "cmd";
 }
 
-function pushShell(
-  shells: AvailableWindowsShell[],
-  seenPaths: Set<string>,
-  path: string | undefined,
-  kind: WindowsShellKind,
-): void {
-  if (!path) return;
-  const key = path.toLowerCase();
-  if (seenPaths.has(key)) return;
-  seenPaths.add(key);
-  shells.push({ path, kind });
-}
-
-/**
- * Detect every supported Windows shell in automatic preference order. PATH
- * resolution is tried first; Store/MSIX aliases and installer layouts are
- * then resolved to a real pwsh.exe so the PTY bridge can spawn it.
- */
-export async function detectWindowsShells(
-  resolveExecutable: (name: string) => string | undefined | Promise<string | undefined>,
-  pathExists: (path: string) => boolean = existsSync,
-  options?: DetectWindowsShellsOptions,
-): Promise<AvailableWindowsShell[]> {
-  if (process.platform !== "win32") return [];
-
-  const shells: AvailableWindowsShell[] = [];
-  const seenPaths = new Set<string>();
-  const resolvedPwsh = (await resolveExecutable("pwsh.exe")) ?? (await resolveExecutable("pwsh"));
-  const installedPwsh =
-    options?.extraPwshPaths !== undefined
-      ? uniqueExistingPaths(options.extraPwshPaths, pathExists)
-      : findInstalledWindowsPwsh(pathExists, { probeAppx: false });
-  if (
-    options?.extraPwshPaths === undefined &&
-    pathExists === existsSync &&
-    !installedPwsh.some((path) => /Microsoft\.PowerShell(?:Preview)?_/iu.test(path))
-  ) {
-    try {
-      const { stdout } = await execFileAsync(
-        getWindowsSystemCommand("WindowsPowerShell\\v1.0\\powershell.exe"),
-        ["-NoProfile", "-NonInteractive", "-Command", APPX_POWERSHELL_LOCATIONS_COMMAND],
-        { encoding: "utf8", shell: false, timeout: 5_000, windowsHide: true },
-      );
-      installedPwsh.push(
-        ...parseAppxInstallLocations(stdout)
-          .map((dir) => win32.join(dir, "pwsh.exe"))
-          .filter(pathExists),
-      );
-    } catch {
-      /* Appx discovery is best effort. */
-    }
-  }
-  const resolvePwshVersion = options?.resolvePwshVersion ?? probePwshVersion;
-  for (const path of collectLaunchablePwsh(resolvedPwsh, installedPwsh)) {
-    const inferred = toPwshShell(path, () => undefined);
-    const needsProbe =
-      !inferred.version ||
-      inferred.version === "7" ||
-      inferred.version === "7-preview" ||
-      /Microsoft\.PowerShellPreview_/iu.test(path);
-    const version = needsProbe ? await resolvePwshVersion(path) : undefined;
-    const shell = toPwshShell(path, () => version);
-    const key = canonicalizeWindowsPath(shell.path).toLowerCase();
-    if (seenPaths.has(key)) continue;
-    seenPaths.add(key);
-    shells.push(shell);
-  }
-
-  const legacyPowerShell = getWindowsSystemCommand("WindowsPowerShell\\v1.0\\powershell.exe");
-  pushShell(
-    shells,
-    seenPaths,
-    (await resolveExecutable("powershell.exe")) ??
-      (await resolveExecutable("powershell")) ??
-      (pathExists(legacyPowerShell) ? legacyPowerShell : undefined),
-    "powershell",
-  );
-
-  const commandPrompt = getWindowsSystemCommand("cmd.exe");
-  pushShell(
-    shells,
-    seenPaths,
-    (await resolveExecutable("cmd.exe")) ?? (await resolveExecutable("cmd")) ?? commandPrompt,
-    "cmd",
-  );
-  return shells;
-}
-
 export function detectPowerShell(
   resolveExecutable: ResolveWindowsExecutable,
 ): DetectedPowerShell | undefined {
@@ -376,7 +213,10 @@ export function detectPowerShell(
   const configured = resolveConfiguredPowerShell?.();
   if (configured) return configured;
   const pwsh = resolveExecutable("pwsh.exe") ?? resolveExecutable("pwsh");
-  if (pwsh) return toPwshShell(pwsh, () => undefined) as DetectedPowerShell;
+  if (pwsh) {
+    const version = inferPwshVersion(pwsh);
+    return { path: pwsh, kind: "pwsh", ...(version ? { version } : {}) };
+  }
   const powershell = resolveExecutable("powershell.exe") ?? resolveExecutable("powershell");
   return powershell ? { path: powershell, kind: "powershell" } : undefined;
 }
@@ -385,6 +225,7 @@ export function detectPowerShell(
 export function createWindowsPowerShellLaunchResolver(
   resolveExecutable: ResolveWindowsExecutable,
   pathExists: (path: string) => boolean = existsSync,
+  nativeShells: () => readonly AvailableWindowsShell[] = () => [],
 ): (configuredPath: string) => DetectedPowerShell | undefined {
   let automatic: DetectedPowerShell | undefined;
   return (configuredPath) => {
@@ -399,6 +240,9 @@ export function createWindowsPowerShellLaunchResolver(
     }
     if (automatic && pathExists(automatic.path)) return automatic;
 
+    const catalogPaths = nativeShells()
+      .filter((shell) => shell.kind === "pwsh")
+      .map((shell) => shell.path);
     const pathCandidates = (process.env.Path ?? process.env.PATH ?? "")
       .split(";")
       .map((directory) => directory.trim().replace(/^"(.*)"$/u, "$1"))
@@ -411,10 +255,16 @@ export function createWindowsPowerShellLaunchResolver(
     );
     if (!pwsh) {
       const resolved = resolveExecutable("pwsh.exe") ?? resolveExecutable("pwsh");
+      const nativeAlias = catalogPaths.find(
+        (path) => isWindowsAppExecutionAlias(path) && pathExists(path),
+      );
       pwsh =
         resolved && !isWindowsAppExecutionAlias(resolved) && pathExists(resolved)
           ? resolved
-          : collectLaunchablePwsh(resolved, findInstalledWindowsPwsh(pathExists))[0];
+          : (collectLaunchablePwsh(resolved, [
+              ...catalogPaths,
+              ...findInstalledWindowsPwsh(pathExists),
+            ])[0] ?? nativeAlias);
     }
     const legacy = getWindowsSystemCommand("WindowsPowerShell\\v1.0\\powershell.exe");
     automatic = pwsh

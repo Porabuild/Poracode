@@ -1,9 +1,18 @@
-import Database from "better-sqlite3";
-import { existsSync, readFileSync, statSync, writeFileSync } from "node:fs";
-import { dirname, join } from "node:path";
+import { attachActivityFixture } from "./activity.testFixtures";
+import { attachGapFixture } from "./runtimeGapWrites.testFixtures";
+/** Standalone database setup for offline fixtures and parity tests. Never
+ * imported by the desktop or headless runtime. */
+export * from "./profileConnection";
+import {
+  assertWriterHandoffFence,
+  attachProfileConnection,
+  configureProfileReads,
+  readStoredSchemaVersion,
+} from "./profileConnection";
+import type BetterSqliteDatabase from "better-sqlite3";
+import { readFileSync, statSync, writeFileSync } from "node:fs";
 import { BASE_SCHEMA_DDL } from "./baseSchema";
-import { resolveBetterSqliteNativeBindingOptions } from "./nativeBinding";
-import { releaseAsyncDatabaseReads } from "./asyncReads";
+import { loadBetterSqlite, resolveBetterSqliteNativeBindingOptions } from "./nativeBinding";
 import {
   assertRequiredDatabaseSchema,
   assertSupportedDatabaseSchemaVersion,
@@ -24,76 +33,14 @@ import {
   preflightConversationSearchGeneration,
 } from "./conversationSearchSchema";
 import { reclaimOrphanInlineImageBlobs } from "./runtimeInlineImages";
-import { recoverInterruptedSessionImports } from "./sessionImportJournal";
-import {
-  WRITER_HANDOFF_JOURNAL_FILE,
-  assertWriterHandoffAllowsSourceOpen,
-} from "./writerHandoffJournal";
-
-let _sqlite: InstanceType<typeof Database> | undefined;
-
-/**
- * Monotonic counter bumped ONLY by writes the profile actually reads — the
- * durable usage_events log (dbAppendUsageEvents) and identity edits. The profile
- * caches key on this, so high-frequency chat persistence (runtime snapshots/
- * turns) does NOT churn the cache during active sessions.
- */
-let _profileDataGeneration = 0;
-let _profileUsageResetGeneration = 0;
-export function getProfileDataGeneration(): number {
-  return _profileDataGeneration;
-}
-export function getProfileUsageResetGeneration(): number {
-  return _profileUsageResetGeneration;
-}
-export function bumpProfileDataGeneration(): void {
-  _profileDataGeneration++;
-}
-
 /** How long durable usage events are retained (well beyond the 364-day heatmap). */
 const USAGE_EVENTS_RETENTION_DAYS = 730;
 const REMOTE_COMMAND_RECEIPTS_RETENTION_DAYS = 30;
 
-function openDatabase(dbPath: string): InstanceType<typeof Database> {
+function openDatabase(dbPath: string): InstanceType<typeof BetterSqliteDatabase> {
   const options = resolveBetterSqliteNativeBindingOptions();
+  const Database = loadBetterSqlite();
   return new Database(dbPath, options);
-}
-
-/**
- * Slice 5e writer-handoff fence: once the journal records that the Rust
- * target owns the writer (`completed`, or ambiguous `validated`), the
- * TypeScript source must not open the database again — two live writers
- * would corrupt it. `initReadOnlyDatabase` intentionally skips this check:
- * read-only workers may keep reading while Rust owns writes.
- *
- * Fast no-op when no `writer-handoff.json` sits beside the database (the
- * common case for every existing SQLite caller): one `existsSync` stat and
- * return, matching `assertWriterHandoffAllowsSourceOpen`'s own ENOENT path.
- * When a journal does exist, its stored `profileNamespace` is read from the
- * file so the strict journal reader's namespace check matches the owner
- * that wrote it; a foreign `dataRoot` still fails closed in that reader.
- * Production journals store the canonical profile namespace, which is also
- * `dirname(dbPath)` minus the `.host-v1` suffix — the fallback below.
- */
-function assertWriterHandoffFence(dbPath: string): void {
-  if (dbPath === ":memory:") return;
-  const dataRoot = dirname(dbPath);
-  const journalPath = join(dataRoot, WRITER_HANDOFF_JOURNAL_FILE);
-  if (!existsSync(journalPath)) return;
-  let profileNamespace = dataRoot.endsWith(".host-v1")
-    ? dataRoot.slice(0, -".host-v1".length)
-    : dataRoot;
-  try {
-    const parsed = JSON.parse(readFileSync(journalPath, "utf8")) as {
-      profileNamespace?: unknown;
-    };
-    if (typeof parsed.profileNamespace === "string" && parsed.profileNamespace.length > 0) {
-      profileNamespace = parsed.profileNamespace;
-    }
-  } catch {
-    // Malformed journal: let the validating reader below refuse loudly.
-  }
-  assertWriterHandoffAllowsSourceOpen({ dataRoot, profileNamespace });
 }
 
 /**
@@ -239,15 +186,9 @@ function runRustDatabaseMigrateIfAvailable(dbPath: string): void {
   writeRustMigrateStamp(dbPath, binary);
 }
 
-function readStoredSchemaVersion(sqlite: InstanceType<typeof Database>): number {
-  const row = sqlite.prepare("SELECT value FROM app_state WHERE key = 'schema_version'").get() as
-    | { value: string }
-    | undefined;
-  return Number(row?.value ?? "0");
-}
-
 /** Workers validate the existing schema; they never migrate, prune, or arm it. */
 export function initReadOnlyDatabase(dbPath: string): void {
+  const Database = loadBetterSqlite();
   const sqlite = new Database(dbPath, {
     ...resolveBetterSqliteNativeBindingOptions(),
     readonly: true,
@@ -263,9 +204,7 @@ export function initReadOnlyDatabase(dbPath: string): void {
     assertRequiredDatabaseSchema(sqlite);
     assertSupportedDatabaseSchemaVersion(readStoredSchemaVersion(sqlite));
     assertConversationSearchReady(sqlite);
-    _sqlite = sqlite;
-    _profileDataGeneration++;
-    _profileUsageResetGeneration++;
+    attachProfileConnection(sqlite);
   } catch (error) {
     sqlite.close();
     throw error;
@@ -285,52 +224,34 @@ export function initDatabase(
     runRustDatabaseMigrateIfAvailable(dbPath);
   }
   const sqlite = openDatabase(dbPath);
-  if (
-    options.schemaMode !== "validate" &&
-    Number(sqlite.pragma("page_count", { simple: true }) ?? 0) === 0
-  ) {
-    // Enable incremental auto-vacuum on brand-new databases before page 1 or WAL
-    // headers are written so purged transcripts and image blobs return disk space.
-    sqlite.pragma("auto_vacuum = INCREMENTAL");
-  }
   try {
+    if (
+      options.schemaMode !== "validate" &&
+      Number(sqlite.pragma("page_count", { simple: true }) ?? 0) === 0
+    )
+      sqlite.pragma("auto_vacuum = INCREMENTAL");
     preflightConversationSearchGeneration(sqlite);
     if (options.schemaMode === "validate") {
       assertRequiredDatabaseSchema(sqlite);
       assertSupportedDatabaseSchemaVersion(readStoredSchemaVersion(sqlite));
       assertConversationSearchReady(sqlite);
     }
+    sqlite.pragma("journal_mode = WAL");
+    sqlite.pragma("journal_size_limit = 33554432");
+    sqlite.pragma("synchronous = NORMAL");
+    sqlite.pragma("busy_timeout = 5000");
+    configureProfileReads(sqlite);
+    if (options.schemaMode !== "validate") migrateFixture(sqlite);
+    attachActivityFixture(sqlite);
+    attachGapFixture(sqlite);
+    attachProfileConnection(sqlite);
+    return sqlite;
   } catch (error) {
     sqlite.close();
     throw error;
   }
-  sqlite.pragma("journal_mode = WAL");
-  sqlite.pragma("journal_size_limit = 33554432");
-  sqlite.pragma("synchronous = NORMAL");
-  sqlite.pragma("foreign_keys = ON");
-  sqlite.pragma("busy_timeout = 5000");
-  sqlite.pragma("cache_size = -8192");
-  sqlite.pragma("mmap_size = 0");
-  sqlite.pragma("temp_store = FILE");
-  // SQLite lower() handles ASCII only; schedule search uses the same deterministic
-  // Unicode normalization for persisted text and the user's query.
-  sqlite.function("schedule_search_text", { deterministic: true }, (value: unknown) =>
-    typeof value === "string" ? value.normalize("NFKC").toLowerCase() : "",
-  );
-
-  // Read-then-write transactions use BEGIN IMMEDIATE to reserve SQLite's
-  // single writer before taking a snapshot.
-
-  const previousSqlite = _sqlite;
-  _sqlite = sqlite;
-  _profileDataGeneration++;
-  _profileUsageResetGeneration++;
-
-  if (options.schemaMode === "validate") {
-    console.log("[db] validated");
-    return sqlite;
-  }
-
+}
+function migrateFixture(sqlite: InstanceType<typeof BetterSqliteDatabase>) {
   // Create tables if they don't exist.
   sqlite.exec(BASE_SCHEMA_DDL);
 
@@ -344,15 +265,7 @@ export function initDatabase(
   runDatabaseMigrations(sqlite, storedVersion);
   repairSafeSchemaDrift(sqlite);
   assertRequiredDatabaseSchema(sqlite);
-  try {
-    ensureConversationSearchGeneration(sqlite);
-    recoverInterruptedSessionImports(sqlite);
-  } catch (error) {
-    sqlite.close();
-    _sqlite = previousSqlite;
-    throw error;
-  }
-
+  ensureConversationSearchGeneration(sqlite);
   // These secondary indexes speed up startup maintenance. They are optional
   // for readers and older owners, so the stored schema version stays valid.
   try {
@@ -406,16 +319,6 @@ export function initDatabase(
     )
     .run(receiptCutoff);
   reclaimDatabaseSpace(sqlite);
-
-  console.log("[db] initialized");
-  return sqlite;
-}
-
-/** Worker-only attach of a pre-validated writable SQLite connection. */
-export function attachEditableDatabaseHandle(sqlite: InstanceType<typeof Database>): void {
-  _sqlite = sqlite;
-  _profileDataGeneration++;
-  _profileUsageResetGeneration++;
 }
 
 export interface DatabaseSpaceReclamationResult {
@@ -433,7 +336,7 @@ export interface DatabaseSpaceReclamationResult {
  * in-memory page cache.
  */
 export function reclaimDatabaseSpace(
-  sqlite: InstanceType<typeof Database>,
+  sqlite: InstanceType<typeof BetterSqliteDatabase>,
   options: {
     readonly maxOrphanBlobs?: number;
     readonly maxVacuumPages?: number;
@@ -459,48 +362,4 @@ export function reclaimDatabaseSpace(
 
   sqlite.pragma("shrink_memory");
   return { deletedOrphanBlobs, reclaimedFreelistPages };
-}
-
-export function isDatabaseInitialized(): boolean {
-  return _sqlite !== undefined;
-}
-
-/** better-sqlite3 handle; every DB module issues prepared statements against it. */
-export function getSqlite(): InstanceType<typeof Database> {
-  if (!_sqlite) throw new Error("Database not initialized");
-  return _sqlite;
-}
-
-/**
- * Hooks run while the database is still open, before it closes. Registered by
- * modules that buffer writes (see `runtimeItems.ts`) so nothing queued is lost
- * on shutdown. Registration order is preserved; a failed hook leaves the
- * database open so its buffered writes can be retried instead of discarded.
- */
-const beforeCloseHooks: Array<() => void> = [];
-
-export function registerBeforeDatabaseClose(hook: () => void): void {
-  beforeCloseHooks.push(hook);
-}
-
-export function closeDatabase() {
-  const sqlite = _sqlite;
-  if (sqlite) {
-    releaseAsyncDatabaseReads();
-    for (const hook of beforeCloseHooks) hook();
-    // With journal_mode=WAL + synchronous=NORMAL, committed transactions live
-    // in the -wal file and only become durable across an OS crash/power loss
-    // after a checkpoint. Fold the WAL back into the main db on shutdown so the
-    // most recent writes (threads/messages the user just made) are not at risk
-    // if `close()`'s implicit checkpoint is skipped on an unclean exit.
-    try {
-      sqlite.pragma("wal_checkpoint(TRUNCATE)");
-    } catch (error) {
-      console.error("[db] wal_checkpoint on close failed:", error);
-    }
-    sqlite.close();
-  }
-  _sqlite = undefined;
-  _profileDataGeneration++;
-  _profileUsageResetGeneration++;
 }

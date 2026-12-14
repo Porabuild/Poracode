@@ -1,4 +1,4 @@
-import type { Project, Thread } from "@/shared/contracts";
+
 import {
   CATALOG_JSON_BOUND_FACTOR,
   CATALOG_PAGE_MAX_LIMIT,
@@ -6,20 +6,13 @@ import {
   CatalogCursorError,
   decodeCatalogInventoryCursor,
   decodeCatalogProjectPaintCursor,
-  decodeCatalogThreadPaintCursor,
   escapedUnitsLowerBound,
   type CatalogPaintOrder,
   type CatalogReadMode,
 } from "@/shared/remote/catalogReadContract";
-import { getSqlite } from "./connection";
+import { getSqlite } from "./profileConnection";
 import { prepareCachedRead } from "./readStatementCache";
-import {
-  rowToLocation,
-  rowToProject,
-  rowToThread,
-  type ProjectRow,
-  type ThreadRow,
-} from "./rowMappers";
+import { rowToLocation, type ProjectRow } from "./rowMappers";
 import type { HostProjectSummary } from "@/shared/contracts/hostProjects";
 
 /**
@@ -80,7 +73,7 @@ export interface DbCatalogPhase1Page {
   readonly frontier?: string;
 }
 
-interface ThreadPhase1SqlRow {
+interface CatalogPhase1SqlRow {
   id: string;
   sort_order: number;
   updated_at: string;
@@ -89,38 +82,6 @@ interface ThreadPhase1SqlRow {
   lower_wire: number | null;
   lower_cps: number | null;
 }
-
-const THREAD_PHASE1_RAW_COLUMNS = [
-  "t.id",
-  "t.project_id",
-  "t.workspace_id",
-  "t.title",
-  "t.agent_kind",
-  "t.agent_instance_id",
-  "t.status",
-  "t.attention",
-  "(CASE WHEN t.status = 'error' THEN t.error_message ELSE NULL END)",
-  "t.thread_status_source",
-  "t.worktree_path",
-  "t.worktree_branch",
-  "t.group_id",
-  "t.group_name",
-  "t.parent_thread_id",
-  "t.archived_at",
-  "t.done_at",
-  "t.created_at",
-  "t.updated_at",
-  "t.active_turn_started_at",
-  "t.last_turn_started_at",
-  "t.last_turn_ended_at",
-] as const;
-
-const THREAD_PHASE1_JSON_COLUMNS = [
-  "t.config",
-  "t.session_ref",
-  "t.forked_from",
-  "t.additional_directories",
-] as const;
 
 const PROJECT_PHASE1_RAW_COLUMNS = [
   "p.id",
@@ -145,73 +106,6 @@ const PROJECT_PHASE1_JSON_COLUMNS = [
   "p.pinned_branches",
   "p.plugin_overrides",
 ] as const;
-
-/** Every field `rowToThread` reads except `terminal_prompt`, which the wire
- * thread schema never carries. Keeping it out means a large staged prompt can
- * never be materialized by a catalog page. */
-const THREAD_PHASE2_COLUMNS = [
-  "id",
-  "project_id",
-  "additional_directories",
-  "workspace_grant_revision",
-  "workspace_id",
-  "title",
-  "agent_kind",
-  "agent_instance_id",
-  "config",
-  "status",
-  "attention",
-  "error_message",
-  "thread_status_source",
-  "can_resume_with_config",
-  "session_ref",
-  "worktree_path",
-  "worktree_branch",
-  "pr_number",
-  "group_id",
-  "group_name",
-  "parent_thread_id",
-  "forked_from",
-  "archived",
-  "archived_at",
-  "done",
-  "done_at",
-  "starred",
-  "presentation_mode",
-  "sort_order",
-  "created_at",
-  "updated_at",
-  "active_turn_started_at",
-  "last_turn_started_at",
-  "last_turn_ended_at",
-  "interrupted_turn",
-].join(", ");
-
-/** Project columns the remote project schema emits. `mcp_servers` is stripped
- * by the wire schema, so phase 2 selects `NULL` to avoid parsing it. */
-const PROJECT_PHASE2_COLUMNS = [
-  "id",
-  "name",
-  "icon",
-  "location_kind",
-  "location_path",
-  "location_distro",
-  "location_linux_path",
-  "location_unc_path",
-  "last_draft_config",
-  "scripts",
-  "search_settings",
-  "worktree_location",
-  "gh_account",
-  "worktree_base_branch",
-  "pinned_branches",
-  "plugin_overrides",
-  "workspace_id",
-  "disabled",
-  "sort_order",
-  "created_at",
-  "NULL AS mcp_servers",
-].join(", ");
 
 function jsonQuoteByteSum(columns: readonly string[]): string {
   return columns
@@ -255,9 +149,6 @@ function lowerCodePointExpression(expressions: readonly string[]): string {
   return expressions.length > 0 ? `(${expressions.join(" + ")})` : "0";
 }
 
-const THREAD_LOWER_BOUND_BYTES = THREAD_PHASE1_RAW_COLUMNS.map(guardedEscapedBytes);
-const THREAD_LOWER_BOUND_CODE_POINTS = THREAD_PHASE1_RAW_COLUMNS.map(guardedEscapedCodePoints);
-
 /**
  * Project location fields are emitted only for the matching location kind
  * (`rowToLocation`), so the lower bound guards on `location_kind` exactly.
@@ -294,7 +185,7 @@ function assertPageLimit(limit: number): void {
   }
 }
 
-function toRowMeta(row: ThreadPhase1SqlRow): CatalogPageRowMeta {
+function toRowMeta(row: CatalogPhase1SqlRow): CatalogPageRowMeta {
   const lowerBoundWireBytes = Number(row.lower_wire ?? 0);
   const lowerBoundUnits = escapedUnitsLowerBound(Number(row.lower_cps ?? 0), lowerBoundWireBytes);
   return {
@@ -305,95 +196,6 @@ function toRowMeta(row: ThreadPhase1SqlRow): CatalogPageRowMeta {
     boundWireBytes: CATALOG_ROW_ENVELOPE_BYTES + (row.bound_wire ?? 0),
     lowerBoundWireBytes,
     lowerBoundDecodeBytes: lowerBoundUnits * 2,
-  };
-}
-
-function decodeThreadPaintCursorForOrder(
-  cursor: string,
-  order: CatalogPaintOrder,
-): ReturnType<typeof decodeCatalogThreadPaintCursor> {
-  const decoded = decodeCatalogThreadPaintCursor(cursor);
-  if (decoded.order !== order) throw new CatalogCursorError("thread");
-  return decoded;
-}
-
-/**
- * Phase 1 for the thread catalog: paint (`order` keyset) or inventory (`id`
- * frontier). The WHERE clause and ORDER BY are chosen from compile-time maps,
- * so no request value reaches SQL except through bound parameters.
- */
-export function dbReadCatalogThreadPhase1(query: DbCatalogPhase1Query): DbCatalogPhase1Page {
-  assertPageLimit(query.limit);
-  const conditions: string[] = [];
-  const params: (string | number)[] = [];
-  let orderBy: string;
-  let frontier: string | undefined;
-
-  if (query.mode === "inventory") {
-    if (query.cursor !== undefined) {
-      const decoded = decodeCatalogInventoryCursor(query.cursor, "thread");
-      conditions.push("t.id > ?", "t.id <= ?");
-      params.push(decoded.id, decoded.frontier);
-      frontier = decoded.frontier;
-    } else {
-      const maxRow = prepareCachedRead(
-        getSqlite(),
-        "SELECT MAX(id) AS max_id FROM threads",
-      ).get() as { max_id: string | null } | undefined;
-      const maxId = maxRow?.max_id ?? null;
-      if (maxId === null) return { rows: [], moreBeyondWindow: false };
-      frontier = maxId;
-      conditions.push("t.id <= ?");
-      params.push(maxId);
-    }
-    orderBy = "t.id ASC";
-  } else {
-    const order = query.order ?? "manual";
-    if (query.cursor !== undefined) {
-      if (order === "manual") {
-        const decoded = decodeThreadPaintCursorForOrder(query.cursor, order);
-        if (decoded.order !== "manual") throw new CatalogCursorError("thread");
-        conditions.push("(t.sort_order, t.id) > (?, ?)");
-        params.push(decoded.sortOrder, decoded.id);
-      } else if (order === "updated") {
-        const decoded = decodeThreadPaintCursorForOrder(query.cursor, order);
-        if (decoded.order !== "updated") throw new CatalogCursorError("thread");
-        conditions.push("(t.updated_at, t.id) < (?, ?)");
-        params.push(decoded.updatedAt, decoded.id);
-      } else {
-        const decoded = decodeThreadPaintCursorForOrder(query.cursor, order);
-        if (decoded.order !== "created") throw new CatalogCursorError("thread");
-        conditions.push("(t.created_at, t.id) < (?, ?)");
-        params.push(decoded.createdAt, decoded.id);
-      }
-    }
-    orderBy =
-      order === "updated"
-        ? "t.updated_at DESC, t.id DESC"
-        : order === "created"
-          ? "t.created_at DESC, t.id DESC"
-          : "t.sort_order ASC, t.id ASC";
-  }
-
-  const whereSql = conditions.length > 0 ? `WHERE ${conditions.join(" AND ")}` : "";
-  const sql = `
-    SELECT t.id, t.sort_order, t.updated_at, t.created_at,
-           ${boundWireExpression(THREAD_PHASE1_RAW_COLUMNS, THREAD_PHASE1_JSON_COLUMNS)} AS bound_wire,
-           ${lowerWireExpression(THREAD_LOWER_BOUND_BYTES)} AS lower_wire,
-           ${lowerCodePointExpression(THREAD_LOWER_BOUND_CODE_POINTS)} AS lower_cps
-    FROM threads t
-    ${whereSql}
-    ORDER BY ${orderBy}
-    LIMIT ?
-  `;
-  const window = prepareCachedRead(getSqlite(), sql).all(
-    ...params,
-    query.limit + 1,
-  ) as ThreadPhase1SqlRow[];
-  return {
-    rows: window.slice(0, query.limit).map(toRowMeta),
-    moreBeyondWindow: window.length > query.limit,
-    ...(frontier !== undefined ? { frontier } : {}),
   };
 }
 
@@ -447,42 +249,12 @@ export function dbReadCatalogProjectPhase1(query: DbCatalogPhase1Query): DbCatal
   const window = prepareCachedRead(getSqlite(), sql).all(
     ...params,
     query.limit + 1,
-  ) as ThreadPhase1SqlRow[];
+  ) as CatalogPhase1SqlRow[];
   return {
     rows: window.slice(0, query.limit).map(toRowMeta),
     moreBeyondWindow: window.length > query.limit,
     ...(frontier !== undefined ? { frontier } : {}),
   };
-}
-
-/** Phase 2: fetch exactly the packed thread ids and restore page order. */
-export function dbReadCatalogThreadPhase2(ids: readonly string[]): Thread[] {
-  if (ids.length === 0) return [];
-  const placeholders = ids.map(() => "?").join(", ");
-  const rows = prepareCachedRead(
-    getSqlite(),
-    `SELECT ${THREAD_PHASE2_COLUMNS} FROM threads WHERE id IN (${placeholders})`,
-  ).all(...ids) as ThreadRow[];
-  const byId = new Map(rows.map((row) => [row.id, rowToThread(row)]));
-  return ids.flatMap((id) => {
-    const thread = byId.get(id);
-    return thread ? [thread] : [];
-  });
-}
-
-/** Phase 2: fetch exactly the packed project ids and restore page order. */
-export function dbReadCatalogProjectPhase2(ids: readonly string[]): Project[] {
-  if (ids.length === 0) return [];
-  const placeholders = ids.map(() => "?").join(", ");
-  const rows = prepareCachedRead(
-    getSqlite(),
-    `SELECT ${PROJECT_PHASE2_COLUMNS} FROM projects WHERE id IN (${placeholders})`,
-  ).all(...ids) as ProjectRow[];
-  const byId = new Map(rows.map((row) => [row.id, rowToProject(row)]));
-  return ids.flatMap((id) => {
-    const project = byId.get(id);
-    return project ? [project] : [];
-  });
 }
 
 /** Local administration never materializes project scripts, settings or credentials. */

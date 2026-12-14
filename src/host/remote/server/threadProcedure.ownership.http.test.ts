@@ -1,18 +1,20 @@
+import { dbGetProject } from "@/host/db/projectsThreads.testFixtures";
+import { startNativeTestWriter } from "@/host/db/nativeWriter.testFixtures";
+import { closeAsyncDatabaseWrites } from "@/host/db/asyncWrites";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import { dbClaimCheckpointRevertOperation } from "@/host/db/checkpointRevert.testFixtures";
+import { initDatabase } from "@/host/db/connection";
 import {
   closeDatabase,
-  dbGetThread,
-  dbGetProject,
   dbBeginWorktreeObservation,
   dbReconcileProjectWorktrees,
-  dbClaimCheckpointRevertOperation,
-  dbUpsertProject,
-  dbUpsertThread,
-  initDatabase,
 } from "@/host/db";
+import { dbGetThread } from "@/host/db/projectsThreads.testFixtures";
+import { dbUpsertThread } from "@/host/db/threadWrites.testFixtures";
+import { dbUpsertProject } from "@/host/db/projectWrites.testFixtures";
 import {
   GIT_ADMISSION_QUEUE_FULL_CODE,
   GitProcessAdmissionRefusalError,
@@ -35,7 +37,7 @@ import {
   RemoteAccessServer,
   type RemoteAccessServerInfo,
   type RemoteAccessServerOptions,
-} from "../RemoteAccessServer";
+} from "../RemoteAccessServer.testFixtures";
 
 const servers: RemoteAccessServer[] = [];
 
@@ -82,7 +84,9 @@ describe.skipIf(!sqliteAvailable)("procedure passthrough ownership", () => {
   beforeEach(async () => {
     if (nativeBindingEnv) process.env.PORACODE_BETTER_SQLITE3_NATIVE_BINDING = nativeBindingEnv;
     dir = mkdtempSync(join(tmpdir(), "poracode-procedure-ownership-"));
-    initDatabase(template.copyInto(dir), { schemaMode: "validate" });
+    const path = template.copyInto(dir);
+    initDatabase(path, { schemaMode: "validate" });
+    await startNativeTestWriter(path);
     dbUpsertProject(
       {
         id: "project-1",
@@ -122,6 +126,7 @@ describe.skipIf(!sqliteAvailable)("procedure passthrough ownership", () => {
   afterEach(async () => {
     await Promise.all(servers.splice(0).map((server) => server.dispose()));
     await coordinator.dispose();
+    await closeAsyncDatabaseWrites();
     closeDatabase();
     rmSync(dir, { recursive: true, force: true });
     delete process.env.PORACODE_BETTER_SQLITE3_NATIVE_BINDING;
@@ -210,8 +215,8 @@ describe.skipIf(!sqliteAvailable)("procedure passthrough ownership", () => {
           executor: { gitProjectSnapshot: async () => snapshot } as unknown as GitStateExecutor,
           beginWorktreeObservation: (projectId) => {
             const observation = dbBeginWorktreeObservation(projectId);
-            return (worktrees) =>
-              dbReconcileProjectWorktrees(projectId, worktrees, observation) !== null;
+            return async (worktrees) =>
+              (await dbReconcileProjectWorktrees(projectId, worktrees, observation)) !== null;
           },
         });
         await service.refreshProject("project-1");
@@ -454,7 +459,7 @@ describe.skipIf(!sqliteAvailable)("procedure passthrough ownership", () => {
     const payload = { projectLocation: { kind: "posix", path: dir }, path: "synthetic.txt" };
     expect((await call("readProjectFile", payload)).status).toBe(403);
     expect(callSupervisor).not.toHaveBeenCalled();
-    token = await exchangePairingUrl(servers[0]!.issuePairingUrl(), [
+    token = await exchangePairingUrl(await servers[0]!.issuePairingUrl(), [
       "session:read",
       "projects:manage",
     ]);

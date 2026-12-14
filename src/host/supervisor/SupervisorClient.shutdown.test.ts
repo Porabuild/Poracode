@@ -1,3 +1,8 @@
+vi.mock("@/shared/ipc/transport/framedChild",async()=>import("@/shared/ipc/transport/framedChild.testFixtures"));
+vi.mock(
+  "@/host/supervisor/nativeSupervisor",
+  async () => import("@/host/supervisor/nativeSupervisor.testFixtures"),
+);
 import { EventEmitter } from "node:events";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { SupervisorEvent } from "@/shared/ipc";
@@ -35,7 +40,10 @@ class FakeChild extends EventEmitter {
   }
 }
 
-function fixture() {
+function fixture(
+  onReset: () => void | Promise<void> = vi.fn<() => void>(),
+  confirmThreadStop?: (id: string) => Promise<void>,
+) {
   const first = new FakeChild();
   const second = new FakeChild();
   mocks.fork.mockReturnValueOnce(first).mockReturnValueOnce(second);
@@ -50,7 +58,8 @@ function fixture() {
     secretStorageKey: "fixture",
     onEvent,
     onOutputShed,
-    onReset: vi.fn<() => void>(),
+    onReset,
+    ...(confirmThreadStop ? { confirmThreadStop } : {}),
   });
   void client.start();
   return { client, first, second, onEvent, onOutputShed };
@@ -60,6 +69,83 @@ describe("SupervisorClient joined shutdown", () => {
   beforeEach(() => {
     mocks.fork.mockReset();
     mocks.terminate.mockReset();
+  });
+
+  it("waits for the Stop receipt after the supervisor has replied", async () => {
+    const receipt = Promise.withResolvers<void>();
+    const confirm = vi.fn<(id: string) => Promise<void>>(() => receipt.promise);
+    const { client, first } = fixture(undefined, confirm);
+    const interrupt = client.call("interruptThread", { threadId: "stopping" });
+    const done = vi.fn<() => void>();
+    const observed = interrupt.then(done, done);
+    const request = first.send.mock.calls[0]?.[0] as { id: string };
+    first.emit("message", { replyTo: request.id, ok: true, data: undefined });
+    await new Promise<void>((resolve) => setImmediate(resolve));
+    expect(confirm).toHaveBeenCalledExactlyOnceWith("stopping");
+    expect(done).not.toHaveBeenCalled();
+    receipt.reject(new Error("Stop commit failed"));
+    await expect(interrupt).rejects.toThrow("Stop commit failed");
+    await observed;
+    const disposal = client.dispose();
+    first.finish();
+    await disposal;
+  });
+
+  it("joins recovery after an unexpected exit before admitting a replacement", async () => {
+    const recovery = Promise.withResolvers<void>();
+    const { client, first, second } = fixture(() => recovery.promise);
+    first.finish();
+    const starting = client.start();
+    await new Promise<void>((resolve) => setImmediate(resolve));
+    expect(mocks.fork).toHaveBeenCalledOnce();
+    recovery.resolve();
+    await starting;
+    expect(mocks.fork).toHaveBeenCalledTimes(2);
+    const disposal = client.dispose();
+    second.finish();
+    await disposal;
+  });
+
+  it("cancels a queued replacement when stopped during unexpected exit recovery", async () => {
+    const recovery = Promise.withResolvers<void>();
+    const { client, first } = fixture(() => recovery.promise);
+    first.finish();
+    const starting = client.start();
+    const stopping = client.stop(new Error("closing"));
+    recovery.resolve();
+    await Promise.all([starting, stopping]);
+    expect(mocks.fork).toHaveBeenCalledOnce();
+    await client.dispose();
+  });
+
+  it.each(["start", "restart"] as const)(
+    "cancels %s and waiting calls after another stop during retirement",
+    async (method) => {
+      const recovery = Promise.withResolvers<void>();
+      const { client, first } = fixture(() => recovery.promise);
+      const retiring = client.stop(new Error("retiring"));
+      const starting = client[method]();
+      const call = client.call("any" as never, undefined as never);
+      first.finish();
+      const closing = client.stop(new Error("closing"));
+      recovery.resolve();
+      await expect(call).rejects.toThrow("Supervisor is not running.");
+      await Promise.all([retiring, starting, closing]);
+      expect(mocks.fork).toHaveBeenCalledOnce();
+      await client.dispose();
+    },
+  );
+
+  it("retains a failed recovery barrier through restart and shutdown", async () => {
+    const recovery = Promise.withResolvers<void>();
+    const { client, first } = fixture(() => recovery.promise);
+    const restart = client.restart();
+    first.finish();
+    recovery.reject(new Error("native recovery refused"));
+    await expect(restart).rejects.toThrow("native recovery refused");
+    await expect(client.start()).rejects.toThrow("native recovery refused");
+    await expect(client.dispose()).rejects.toThrow("native recovery refused");
+    expect(mocks.fork).toHaveBeenCalledOnce();
   });
 
   it("waits for the retiring child and accepts its final events only before exit", async () => {

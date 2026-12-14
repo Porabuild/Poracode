@@ -1,3 +1,13 @@
+import { startNativeTestWriter } from "./nativeWriter.testFixtures";
+import { closeAsyncDatabaseWrites } from "./asyncWrites";
+import {
+  AsyncDatabaseReads,
+  enableAsyncDatabaseReads,
+  closeAsyncDatabaseReads,
+} from "./asyncReads.testFixtures";
+import { runRustWriterBatchSync } from "./rustWriter";
+import { generateImagePreview } from "../remote/server/imagePreviewGenerator";
+import { readVerifiedInlineImageRefs } from "./runtimeInlineImages";
 import {
   copyFileSync,
   existsSync,
@@ -13,7 +23,7 @@ import sharp from "sharp";
 import { fork, type ChildProcess } from "node:child_process";
 import { tracingChannel } from "node:diagnostics_channel";
 import { join, resolve as resolvePath } from "node:path";
-import { fileURLToPath } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import { build } from "esbuild";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import {
@@ -22,35 +32,19 @@ import {
   RUNTIME_PAYLOAD_PROJECTION_MODULE,
   TOOL_PRESENTATION_ADAPTER_MODULE,
 } from "@/build/runtimePayloadProjectionSource.mjs";
-import {
-  AsyncDatabaseReads,
-  RUST_READ_ROUTES,
-  closeAsyncDatabaseReads,
-  enableAsyncDatabaseReads,
-  readDatabaseAsync,
-  type RustReadWriter,
-} from "./asyncReads";
-import { databaseReadOperations } from "./databaseReadOperations";
+import { RUST_READ_ROUTES, readDatabaseAsync, type RustReadWriter } from "./asyncReads";
+import { databaseReadOperations } from "./databaseReadOperations.testFixtures";
 import { closeDatabase, getSqlite, initDatabase } from "./connection";
 import { LATEST_SCHEMA_VERSION } from "./migrations";
-import { dbAppendUsageEvents } from "./usageEvents";
+import { dbAppendUsageEvents } from "./usageEvents.testFixtures";
 import { getProfileCoreStats, getProfileTokenStats } from "../profile";
 import { callDatabaseRpc } from "./databaseRpc";
-import {
-  dbGetProjects,
-  dbGetThreads,
-  dbSetState,
-  dbUpsertProject,
-  dbUpsertThread,
-} from "./projectsThreads";
-import {
-  dbGetThreadRuntimeItems,
-  dbReadThreadRuntimeItems,
-  dbReplaceThreadRuntimeItems,
-} from "./runtimeItems";
-import { readConversationSearchBatch } from "./conversationSearchReads";
-import { readLegacyShellCatalog } from "./legacyCatalogReads";
-import { readCommittedRuntimeSnapshot } from "./runtimeSnapshotRead";
+import { dbGetProjects, dbGetThreads } from "./projectsThreads.testFixtures";
+import { dbSetState } from "./appState.testFixtures";
+import { dbUpsertThread } from "./threadWrites.testFixtures";
+import { dbUpsertProject } from "./projectWrites.testFixtures";
+import { dbGetThreadRuntimeItems, dbReplaceThreadRuntimeItems } from "./runtimeItems";
+import { dbReadThreadRuntimeItems } from "./runtimeReferenceReads.testFixtures";
 import { started, delta } from "./runtimePersistence.atomic.testFixtures";
 import { applyRuntimeEvents, runThreadRuntimeMutation } from "./runtimePersistenceRuntime";
 import { testThread } from "./runtimeItems.testFixtures";
@@ -59,10 +53,8 @@ import { createSchema53PayloadOriginDatabase } from "./runtimePayloadOrigins.tes
 import { CatalogCursorError } from "@/shared/remote/catalogReadContract";
 import { LEGACY_READ_BUSY_CODE } from "@/shared/remote/legacyReadContract";
 import { parseCatalogReadNegotiation } from "../remote/server/catalogPages";
-import {
-  DATABASE_READ_WORKER_PROTOCOL_VERSION,
-  DatabaseReadUnavailableError,
-} from "./databaseReadProtocol";
+import { DATABASE_READ_WORKER_PROTOCOL_VERSION } from "./databaseReadWorkerProtocol.testFixtures";
+import { DatabaseReadUnavailableError } from "./databaseReadProtocol";
 import { HistoryItemTooLargeError } from "../remote/server/historyReadBudget";
 import { resolveCatalogEffectiveCaps } from "../remote/server/catalogPageBudget";
 import { RuntimePersistenceController } from "./runtimePersistenceController";
@@ -70,8 +62,11 @@ import {
   RuntimePersistenceContaminatedError,
   RuntimePersistenceDegradedError,
 } from "./runtimePersistenceTypes";
-import { applyThreadRuntimeEventsNow } from "./runtimeItemsWriter";
-import { RemoteAccessServer, type RemoteAccessServerOptions } from "../remote/RemoteAccessServer";
+import { applyThreadRuntimeEventsNow } from "./runtimeItemsWriter.testFixtures";
+import {
+  RemoteAccessServer,
+  type RemoteAccessServerOptions,
+} from "../remote/RemoteAccessServer.testFixtures";
 import {
   REMOTE_PROTOCOL_VERSION_HEADER,
   REMOTE_PROTOCOL_VERSION_HEADER_VALUE,
@@ -82,6 +77,7 @@ import { resetStableUpdatedAt } from "../remote/server/stableUpdatedAt";
 import {
   readImagePreviewSnapshot,
   resetImagePreviews,
+  setImagePreviewGenerator,
   setImagePreviewStoreDir,
 } from "../remote/server/imagePreview";
 
@@ -98,10 +94,14 @@ beforeAll(async () => {
   artifacts = mkdtempSync(resolvePath("tmp/async-database-workers-"));
   const source = createRuntimePayloadProjectionSource(process.cwd()).source;
   const toolSource = createToolPresentationAdapterSource(process.cwd()).source;
-  for (const name of ["databaseReadWorker", "databaseReadWorker.testFixtures"]) {
+  for (const name of ["databaseReadParityWorker.testFixtures", "databaseReadWorker.testFixtures"]) {
+    const outfile = join(artifacts, name + ".cjs");
     await build({
       entryPoints: [fileURLToPath(new URL(`./${name}.ts`, import.meta.url))],
-      outfile: join(artifacts, `${name}.cjs`),
+      outfile,
+      // This CommonJS bundle has no import.meta. Supply its actual file URL
+      // to dependencies shared with the native host's ESM source runner.
+      define: { "import.meta.url": JSON.stringify(pathToFileURL(outfile).href) },
       bundle: true,
       platform: "node",
       format: "cjs",
@@ -111,6 +111,19 @@ beforeAll(async () => {
         {
           name: "runtime-payload-projections",
           setup(builder) {
+            // The SQL parity isolate owns a read-only fixture. Route the
+            // projection's deferred preview read through that same oracle.
+            builder.onResolve({ filter: /asyncReads$/ }, (args) =>
+              args.importer.endsWith("imageRefProjection.ts")
+                ? { path: "preview-oracle", namespace: "sql-parity" }
+                : undefined,
+            );
+            builder.onLoad({ filter: /.*/, namespace: "sql-parity" }, () => ({
+              contents:
+                'import {executeDatabaseRead} from "./databaseReadOperations.testFixtures";export const readDatabaseAsync=async(...args)=>executeDatabaseRead(...args);',
+              loader: "ts",
+              resolveDir: resolvePath("src/host/db"),
+            }));
             builder.onResolve({ filter: /^poracode:runtime-payload-projections$/ }, () => ({
               path: RUNTIME_PAYLOAD_PROJECTION_MODULE,
               namespace: "runtime-projection",
@@ -134,7 +147,7 @@ beforeAll(async () => {
       ],
     });
   }
-  workerPath = join(artifacts, "databaseReadWorker.cjs");
+  workerPath = join(artifacts, "databaseReadParityWorker.testFixtures.cjs");
   delayedWorkerPath = join(artifacts, "databaseReadWorker.testFixtures.cjs");
   // Migrate the schema-53 fixture once; each test copies the closed database
   // into its own directory instead of rerunning every migration.
@@ -159,6 +172,7 @@ beforeEach(() => {
 
 afterEach(async () => {
   await closeAsyncDatabaseReads();
+  await closeAsyncDatabaseWrites();
   await Promise.all(pools.splice(0).map((reader) => reader.close()));
   resetImagePreviews();
   await setImagePreviewStoreDir(null);
@@ -265,62 +279,94 @@ describe("worker-backed SQLite reads", () => {
     }
   });
 
-  it("generates and persists previews from bounded history and restores them into replacement workers", async () => {
-    const previewDir = join(directory, "image-previews-v1");
-    await setImagePreviewStoreDir(previewDir);
-    const png = await sharp(randomBytes(256 * 256 * 3), {
-      raw: { width: 256, height: 256, channels: 3 },
-    })
-      .png()
-      .toBuffer();
-    await dbReplaceThreadRuntimeItems("thread-1", [
-      {
-        id: "image-1",
-        type: "tool_call",
-        state: "completed",
-        streams: {},
-        payload: {
-          name: "Read",
-          status: "success",
-          images: [`data:image/png;base64,${png.toString("base64")}`],
+  it.each(["native", "worker"])(
+    "persists and restores bounded history previews (%s)",
+    async (mode) => {
+      const reader = (previews: boolean) => {
+        if (mode === "worker") return pool(workerPath, previews);
+        const writer: RustReadWriter = {
+          isReady: true,
+          async executeOp<T>(op: string, params: Record<string, unknown>) {
+            return runRustWriterBatchSync(dbPath, [{ op, params }])[0] as T;
+          },
+        };
+        const reads = new AsyncDatabaseReads(
+          dbPath,
+          "nonexistent-worker",
+          previews,
+          60_000,
+          () => writer,
+        );
+        pools.push(reads);
+        return reads;
+      };
+      if (mode === "native") setImagePreviewGenerator(generateImagePreview);
+      const previewDir = join(directory, "image-previews-v1");
+      await setImagePreviewStoreDir(previewDir);
+      const png = await sharp(randomBytes(256 * 256 * 3), {
+        raw: { width: 256, height: 256, channels: 3 },
+      })
+        .png()
+        .toBuffer();
+      await dbReplaceThreadRuntimeItems("thread-1", [
+        {
+          id: "image-1",
+          type: "tool_call",
+          state: "completed",
+          streams: {},
+          payload: {
+            name: "Read",
+            status: "success",
+            images: [`data:image/png;base64,${png.toString("base64")}`],
+          },
         },
-      },
-    ]);
-    const input = { threadId: "thread-1", limit: 50 };
-    const caps = resolveCatalogEffectiveCaps({});
-    const reads = pool(workerPath, true);
-    const first = await reads.read("boundedSnapshot", [
-      "thread-1",
-      {
-        compactDetails: false,
-        includeTerminalScrollback: false,
-        completedTurnsLimit: 10,
-        targetTimelineEntryCount: 50,
-        caps,
-      },
-    ]);
-    const payload = first.projectedDesc[0]!.payload as { images: unknown[] };
-    expect(readRemoteImageRef(payload.images[0])?.preview).toBeUndefined();
-    await vi.waitFor(() => expect(readImagePreviewSnapshot("thread-1")).toHaveLength(1));
-    await vi.waitFor(() =>
-      expect(readdirSync(previewDir).filter((name) => name.endsWith(".json"))).toHaveLength(1),
-    );
-    await reads.close();
-    resetImagePreviews();
-    await setImagePreviewStoreDir(previewDir);
-    const replacement = pool(workerPath, true);
-    const next = JSON.parse(
-      await replacement.read("boundedItems", [input, caps, undefined, false]),
-    );
-    expect(readRemoteImageRef(next.items[0].payload.images[0])?.preview).toMatch(
-      /^data:image\/jpeg;base64,/,
-    );
-    const headless = pool();
-    const without = JSON.parse(
-      await headless.read("boundedItems", [input, caps, undefined, false]),
-    );
-    expect(readRemoteImageRef(without.items[0].payload.images[0])?.preview).toBeUndefined();
-  });
+      ]);
+      const input = { threadId: "thread-1", limit: 50 };
+      const caps = resolveCatalogEffectiveCaps({});
+      const reads = reader(true);
+      const item = await reads.read("runtimeItem", [
+        "thread-1",
+        "image-1",
+        { preserveExternalizedImageStubs: true },
+      ]);
+      expect(readVerifiedInlineImageRefs(item?.payload)?.size).toBe(
+        mode === "native" ? 1 : undefined,
+      );
+      expect(item).not.toHaveProperty("$poracodeVerifiedImages");
+      const first = await reads.read("boundedSnapshot", [
+        "thread-1",
+        {
+          compactDetails: false,
+          includeTerminalScrollback: false,
+          completedTurnsLimit: 10,
+          targetTimelineEntryCount: 50,
+          caps,
+        },
+      ]);
+      const payload = first.projectedDesc[0]!.payload as { images: unknown[] };
+      expect(readRemoteImageRef(payload.images[0])?.preview).toBeUndefined();
+      await vi.waitFor(() => expect(readImagePreviewSnapshot("thread-1")).toHaveLength(1));
+      await vi.waitFor(() =>
+        expect(readdirSync(previewDir).filter((name) => name.endsWith(".json"))).toHaveLength(1),
+      );
+      await reads.close();
+      resetImagePreviews();
+      if (mode === "native") setImagePreviewGenerator(generateImagePreview);
+      await setImagePreviewStoreDir(previewDir);
+      const replacement = reader(true);
+      const next = JSON.parse(
+        await replacement.read("boundedItems", [input, caps, undefined, false]),
+      );
+      expect(readRemoteImageRef(next.items[0].payload.images[0])?.preview).toMatch(
+        /^data:image\/jpeg;base64,/,
+      );
+      const headless = reader(false);
+      const without = JSON.parse(
+        await headless.read("boundedItems", [input, caps, undefined, false]),
+      );
+      expect(readRemoteImageRef(without.items[0].payload.images[0])?.preview).toBeUndefined();
+    },
+  );
   it("keeps shell response bytes stable after a read process is replaced", async () => {
     resetStableUpdatedAt();
     const negotiation = parseCatalogReadNegotiation(
@@ -592,11 +638,7 @@ describe("worker-backed SQLite reads", () => {
 
   it("keeps later runtime writes and same-thread mutations outside a worker's pinned prefix", async () => {
     enableAsyncDatabaseReads(dbPath, delayedWorkerPath);
-    await Promise.all(
-      Array.from({ length: 2 }, () =>
-        readDatabaseAsync("runtimeItems", ["fast"], () => dbReadThreadRuntimeItems("fast")),
-      ),
-    );
+    await Promise.all(Array.from({ length: 2 }, () => readDatabaseAsync("runtimeItems", ["fast"])));
     applyRuntimeEvents("slow", [started("slow", "first"), delta("slow", "prefix", "first")]);
     writeFileSync(`${dbPath}.hold-slow-query`, "hold until the parallel read finishes");
     const reading = dbGetThreadRuntimeItems("slow");
@@ -854,20 +896,26 @@ describe("worker-backed SQLite reads", () => {
     }
   });
 
-  it("serves app state on the owner connection while read workers are enabled", async () => {
-    // A worker that cannot start would reject any read routed to it.
+  it("serves app state from the native owner even when the worker fixture cannot start", async () => {
     enableAsyncDatabaseReads(dbPath, join(directory, "missing-worker.cjs"));
     dbSetState("window-bounds", '{"width":1200}');
-
-    expect(await callDatabaseRpc({ name: "dbGetState", payload: "window-bounds" })).toBe(
-      '{"width":1200}',
-    );
+    await startNativeTestWriter(dbPath);
+    try {
+      expect(await callDatabaseRpc({ name: "dbGetState", payload: "window-bounds" })).toBe(
+        '{"width":1200}',
+      );
+    } finally {
+      await closeAsyncDatabaseWrites();
+    }
   });
 
-  it("uses the direct reader only for explicit offline database compositions", async () => {
-    expect(
-      await readDatabaseAsync("runtimeItems", ["fast"], () => dbReadThreadRuntimeItems("fast")),
-    ).toEqual([]);
+  it("refuses ownerless managed reads even with a local SQLite connection", async () => {
+    await expect(readDatabaseAsync("runtimeItems", ["fast"])).rejects.toBeInstanceOf(
+      DatabaseReadUnavailableError,
+    );
+    await expect(
+      callDatabaseRpc({ name: "dbGetTraySnapshot", payload: {} }),
+    ).rejects.toBeInstanceOf(DatabaseReadUnavailableError);
   });
 
   describe("reads from a real schema-53 upgrade", () => {
@@ -880,6 +928,7 @@ describe("worker-backed SQLite reads", () => {
     it("builds cold profile rollups off the owner from an upgraded database and appends incrementally", async () => {
       recreateSchema53Fixture().close();
       initDatabase(dbPath);
+      await startNativeTestWriter(dbPath);
       seedProjectsAndThreads();
       const now = Date.now();
       dbAppendUsageEvents([
@@ -906,6 +955,9 @@ describe("worker-backed SQLite reads", () => {
         ]);
         expect((await getProfileCoreStats({ utcOffsetMinutes: 0 })).totals.totalPrompts).toBe(2);
         expect((await getProfileTokenStats({ utcOffsetMinutes: 0 })).lifetimeTokens).toBe(1200);
+        expect(prepare.mock.calls.some(([sql]) => String(sql).includes("FROM usage_events"))).toBe(
+          false,
+        );
       } finally {
         prepare.mockRestore();
       }
@@ -1064,7 +1116,7 @@ describe("Rust-writer-backed reads", () => {
     expect(reads.hasPendingReads).toBe(false);
   });
 
-  it("serves thread metadata, notes, prompt-index, and schedule-run reads through the writer", async () => {
+  it("serves thread metadata and prompt-index reads through the writer", async () => {
     const executeOp = vi.fn<(op: string, params: Record<string, unknown>) => Promise<unknown>>(
       async (op: string) => {
         switch (op) {
@@ -1076,18 +1128,8 @@ describe("Rust-writer-backed reads", () => {
             return { usedTokens: 1200, maxTokens: 20000 };
           case "read_token_usage":
             return { version: 1, members: [] };
-          case "read_project_notes":
-            return {
-              projectId: "project-1",
-              doc: null,
-              todos: [],
-              updatedAt: "2026-01-01T00:00:00.000Z",
-              revision: "hash",
-            };
           case "read_prompt_index":
             return { prompts: [], truncated: false };
-          case "read_schedule_runs":
-            return [];
           default:
             throw new Error(`Unexpected Rust read op: ${op}`);
         }
@@ -1119,13 +1161,6 @@ describe("Rust-writer-backed reads", () => {
         maxTokens: 20000,
       });
       expect(await reads.read("tokenUsage", ["thread-1"])).toEqual({ version: 1, members: [] });
-      expect(await reads.read("notes", ["project-1"])).toEqual({
-        projectId: "project-1",
-        doc: null,
-        todos: [],
-        updatedAt: "2026-01-01T00:00:00.000Z",
-        revision: "hash",
-      });
       expect(await reads.read("promptIndex", ["thread-1"])).toEqual({
         prompts: [],
         truncated: false,
@@ -1134,8 +1169,6 @@ describe("Rust-writer-backed reads", () => {
         prompts: [],
         truncated: false,
       });
-      expect(await reads.read("scheduleRuns", ["schedule-1"])).toEqual([]);
-      expect(await reads.read("scheduleRuns", ["schedule-1", 3])).toEqual([]);
     } finally {
       spawned.unsubscribe(observer);
     }
@@ -1145,11 +1178,8 @@ describe("Rust-writer-backed reads", () => {
       ["read_completed_turns", { threadId: "thread-1" }],
       ["read_context_usage", { threadId: "thread-1" }],
       ["read_token_usage", { threadId: "thread-1" }],
-      ["read_project_notes", { projectId: "project-1" }],
       ["read_prompt_index", { threadId: "thread-1" }],
       ["read_prompt_index", { threadId: "thread-1", maxPrompts: 5 }],
-      ["read_schedule_runs", { scheduleId: "schedule-1" }],
-      ["read_schedule_runs", { scheduleId: "schedule-1", limit: 3 }],
     ]);
     expect(reads.hasPendingReads).toBe(false);
   });
@@ -1162,6 +1192,7 @@ describe("Rust-writer-backed reads", () => {
             return { threads: [{ id: "thread-1" }], nextCursor: "tp1.cursor" };
           case "read_legacy_thread_catalog":
             return { threads: [{ id: "thread-1" }], nextCursor: null, summaries: {} };
+          case "read_thread_open_request_items":
           case "read_thread_runtime_items":
             return [];
           case "read_thread_runtime_items_after":
@@ -1203,6 +1234,7 @@ describe("Rust-writer-backed reads", () => {
         nextCursor: null,
         summaries: {},
       });
+      expect(await reads.read("openRequestItems", ["thread-1"])).toEqual([]);
       expect(await reads.read("runtimeItems", ["thread-1"])).toEqual([]);
       expect(await reads.read("runtimeItemsAfter", ["thread-1", 5])).toEqual([]);
       expect(await reads.read("runtimeItem", ["thread-1", "item-1"])).toBeNull();
@@ -1225,6 +1257,7 @@ describe("Rust-writer-backed reads", () => {
     expect(executeOp.mock.calls).toEqual([
       ["read_threads_page", { query: { limit: 2 } }],
       ["read_legacy_thread_catalog", { query: { limit: 2 } }],
+      ["read_thread_open_request_items", { threadId: "thread-1" }],
       ["read_thread_runtime_items", { threadId: "thread-1" }],
       ["read_thread_runtime_items_after", { threadId: "thread-1", cursor: 5 }],
       ["read_thread_runtime_item", { threadId: "thread-1", itemId: "item-1" }],
@@ -1239,7 +1272,7 @@ describe("Rust-writer-backed reads", () => {
     expect(reads.hasPendingReads).toBe(false);
   });
 
-  it("serves timeline pages, snapshots, search, and profile rollups through the writer", async () => {
+  it("serves timeline pages, snapshots, search, and profile projections through the writer", async () => {
     const searchQuery = { version: "1" as const, query: "hello" };
     const executeOp = vi.fn<(op: string, params: Record<string, unknown>) => Promise<unknown>>(
       async (op: string) => {
@@ -1262,62 +1295,10 @@ describe("Rust-writer-backed reads", () => {
               nextCursor: null,
               indexing: false,
             };
-          case "read_conversation_search_batch":
-            return [{ threadId: "thread-1", itemId: "item-1", revision: 1, text: "hello" }];
-          case "read_profile_core_rollup":
-            return {
-              offset: 60,
-              firstRowId: 1,
-              lastRowId: 2,
-              accountStats: [["claude", { count: 2, firstId: 1 }]],
-              buckets: [
-                {
-                  dayIndex: 3,
-                  provider: "claude",
-                  totalThreads: 1,
-                  modeCounts: { $map: [["chat", 1]] },
-                  messagesSent: 0,
-                  goalsSet: 0,
-                  totalTurns: 1,
-                  longestTaskMs: 10,
-                  totalTurnMs: 10,
-                  hourCounts: { $map: [[4, 1]] },
-                  modelCounts: { $map: [] },
-                  fastTurns: 0,
-                  effortTurns: 0,
-                  effortCounts: { $map: [] },
-                  skillCounts: { $map: [] },
-                  totalSkillsUsed: 0,
-                  workflowRuns: 0,
-                  subagentRuns: 0,
-                  mcpToolCalls: 0,
-                  mcpCounts: { $map: [] },
-                  aiActions: {
-                    $map: [
-                      [
-                        "commit",
-                        {
-                          count: 1,
-                          providers: { $map: [["claude", 1]] },
-                          models: { $map: [] },
-                        },
-                      ],
-                    ],
-                  },
-                },
-              ],
-            };
-          case "read_profile_token_rollup":
-            return {
-              offset: 60,
-              scanTodayIndex: 100,
-              firstRowId: 1,
-              lastRowId: 2,
-              activityFirstTs: [["claude", 5]],
-              exactTokenProviders: [],
-              historicalBuckets: [],
-              recentSamples: [],
-            };
+          case "read_profile_core_stats":
+            return { todayIndex: 100, providers: [{ key: "claude", count: 2 }] };
+          case "read_profile_token_stats":
+            return { todayIndex: 100, lifetimeTokens: 500 };
           default:
             throw new Error(`Unexpected Rust read op: ${op}`);
         }
@@ -1353,30 +1334,14 @@ describe("Rust-writer-backed reads", () => {
       nextCursor: null,
       indexing: false,
     });
-    expect(await reads.read("conversationSearchBatch", [])).toEqual([
-      { threadId: "thread-1", itemId: "item-1", revision: 1, text: "hello" },
-    ]);
-
-    const rollup = await reads.read("profileCoreRollup", [60]);
-    expect(rollup.offset).toBe(60);
-    expect(rollup.accountStats).toEqual([["claude", { count: 2, firstId: 1 }]]);
-    expect(rollup.buckets).toHaveLength(1);
-    expect(rollup.buckets[0]!.modeCounts).toEqual(new Map([["chat", 1]]));
-    expect(rollup.buckets[0]!.hourCounts).toEqual(new Map([[4, 1]]));
-    expect(rollup.buckets[0]!.aiActions.get("commit")?.providers).toEqual(new Map([["claude", 1]]));
-
-    const tokens = await reads.read("profileTokenRollup", [60, 100]);
-    expect(tokens).toEqual({
-      offset: 60,
-      scanTodayIndex: 100,
-      firstRowId: 1,
-      lastRowId: 2,
-      activityFirstTs: [["claude", 5]],
-      exactTokenProviders: [],
-      historicalBuckets: [],
-      recentSamples: [],
+    expect(await reads.read("profileCoreStats", [60, 100])).toEqual({
+      todayIndex: 100,
+      providers: [{ key: "claude", count: 2 }],
     });
-    expect(tokens.firstExactTs).toBeUndefined();
+    expect(await reads.read("profileTokenStats", [60, 100])).toEqual({
+      todayIndex: 100,
+      lifetimeTokens: 500,
+    });
     expect(reads.hasPendingReads).toBe(false);
 
     expect(executeOp.mock.calls).toEqual([
@@ -1387,9 +1352,8 @@ describe("Rust-writer-backed reads", () => {
       ["read_thread_runtime_page", { threadId: "thread-1", beforePosition: 7, limit: 10 }],
       ["read_committed_runtime_snapshot", { threadId: "thread-1", options: {} }],
       ["read_conversation_search", { query: searchQuery }],
-      ["read_conversation_search_batch", {}],
-      ["read_profile_core_rollup", { offset: 60 }],
-      ["read_profile_token_rollup", { offset: 60, todayIndex: 100 }],
+      ["read_profile_core_stats", { offset: 60, todayIndex: 100 }],
+      ["read_profile_token_stats", { offset: 60, todayIndex: 100 }],
     ]);
   });
 
@@ -1409,32 +1373,122 @@ describe("Rust-writer-backed reads", () => {
     });
   });
 
-  it("falls back to the worker when the Rust reader refuses a provider-owned payload", async () => {
+  it("rejects legacy image retry markers without opening a worker", async () => {
     const executeOp = vi.fn<(op: string, params: Record<string, unknown>) => Promise<unknown>>(
-      async () => ({ $poracodeRustReadFallback: "inline-image" }),
+      async () => ({ $poracodeRustReadFallback: "inline-image-limit" }),
     );
     const reads = new AsyncDatabaseReads(dbPath, workerPath, false, 60_000, () =>
       rustWriter(executeOp),
     );
     pools.push(reads);
-    expect(await reads.read("runtimeItems", ["thread-1"])).toEqual(
-      dbReadThreadRuntimeItems("thread-1"),
+    await expect(reads.read("runtimeItems", ["thread-1"])).rejects.toBeInstanceOf(
+      DatabaseReadUnavailableError,
     );
-    expect(await reads.read("runtimeSnapshot", ["thread-1", {}])).toEqual(
-      readCommittedRuntimeSnapshot("thread-1", {}),
+    await expect(reads.read("runtimeSnapshot", ["thread-1", {}])).rejects.toBeInstanceOf(
+      DatabaseReadUnavailableError,
     );
-    expect(await reads.read("conversationSearchBatch", [])).toEqual(readConversationSearchBatch());
-    expect(executeOp).toHaveBeenCalledTimes(3);
+    expect(executeOp).toHaveBeenCalledTimes(2);
+  });
+
+  it("preserves ordinary state keys that happen to name reader markers", async () => {
+    const key = "$poracodeRustReadFallback";
+    const reads = new AsyncDatabaseReads(dbPath, "nonexistent-worker", false, 60_000, () =>
+      rustWriter(async () => ({ [key]: "stored" })),
+    );
+    pools.push(reads);
+    expect(await reads.read("state", [key])).toBe("stored");
+  });
+
+  it("revives native history failures without retrying in a worker", async () => {
+    const executeOp = vi.fn<() => Promise<unknown>>(async () => ({
+      $poracodeReadFailure: {
+        kind: "http",
+        code: "thread_not_found",
+        status: 404,
+        message: "Thread not found.",
+      },
+    }));
+    const reads = new AsyncDatabaseReads(dbPath, "nonexistent-worker", false, 60_000, () =>
+      rustWriter(executeOp),
+    );
+    pools.push(reads);
+    const caps = resolveCatalogEffectiveCaps({});
+    await expect(
+      reads.read("completedTurnPage", [{ threadId: "missing", limit: 20, caps }]),
+    ).rejects.toMatchObject({ code: "thread_not_found", status: 404 });
+    await expect(
+      reads.read("boundedItems", [{ threadId: "missing", limit: 20 }, caps, undefined, false]),
+    ).rejects.toMatchObject({ code: "thread_not_found", status: 404 });
+    expect(executeOp).toHaveBeenCalledTimes(2);
+  });
+
+  it("propagates catalog cursor errors without a worker retry", async () => {
+    const projection = { seq: 0, gitSummaries: {} };
+    const negotiation = parseCatalogReadNegotiation(
+      new URL("http://host/api/threads?reads=bounded-v1"),
+      "thread-list",
+    );
+    const reads = new AsyncDatabaseReads(dbPath, "nonexistent-worker", false, 60_000, () =>
+      rustWriter(async () => ({
+        $poracodeReadFailure: {
+          kind: "catalog-cursor",
+          resource: "thread",
+          message: "Invalid cursor",
+        },
+      })),
+    );
+    pools.push(reads);
+    await expect(
+      reads.read("catalogThreadPage", [projection, negotiation, "invalid"]),
+    ).rejects.toMatchObject({
+      name: "CatalogCursorError",
+      kind: "thread",
+      message: "Invalid cursor",
+    });
+    for (const route of [
+      RUST_READ_ROUTES.catalogThreadPage,
+      RUST_READ_ROUTES.catalogProjectPage,
+      RUST_READ_ROUTES.catalogShell,
+    ]) {
+      expect(route).not.toHaveProperty("fallbackToWorker");
+    }
   });
 
   it("routes every database read operation to the Rust writer", () => {
     expect(Object.keys(RUST_READ_ROUTES).sort()).toEqual(
       Object.keys(databaseReadOperations).sort(),
     );
-    expect(Object.keys(RUST_READ_ROUTES)).toHaveLength(30);
+    // Project Notes bind directly to the same owner for reads and writes.
+    // databaseRpc.test.ts covers read_project_notes and profile replacement.
+    expect(RUST_READ_ROUTES).not.toHaveProperty("notes");
+    // The schedule ledger now binds its reads and writes together too.
+    expect(RUST_READ_ROUTES).not.toHaveProperty("scheduleRuns");
+    // Indexing must never send full message bodies back through IPC.
+    expect(RUST_READ_ROUTES).not.toHaveProperty("conversationSearchBatch");
+    expect(Object.keys(RUST_READ_ROUTES)).toHaveLength(45);
+    expect(RUST_READ_ROUTES).not.toHaveProperty("profileCoreRollup");
+    expect(RUST_READ_ROUTES).not.toHaveProperty("profileTokenRollup");
+    expect(RUST_READ_ROUTES.profileTokenStats.op).toBe("read_profile_token_stats");
+    expect(RUST_READ_ROUTES.profileTokenStats.params([60, 120, 30, "codex:work", 1000])).toEqual({
+      offset: 60,
+      todayIndex: 120,
+      windowDays: 30,
+      provider: "codex:work",
+      nowMs: 1000,
+    });
+    expect(RUST_READ_ROUTES.profileCoreStats).toMatchObject({
+      op: "read_profile_core_stats",
+      params: expect.any(Function),
+    });
+    expect(RUST_READ_ROUTES.profileCoreStats.params([60, 120, 30, "codex:work"])).toEqual({
+      offset: 60,
+      todayIndex: 120,
+      windowDays: 30,
+      provider: "codex:work",
+    });
   });
 
-  it("routes legacy shell and bounded history reads and falls back on refusal", async () => {
+  it("rejects old native history retry markers without a second read", async () => {
     const executeOp = vi.fn<(op: string, params: Record<string, unknown>) => Promise<unknown>>(
       async () => ({ $poracodeRustReadFallback: "test-refusal" }),
     );
@@ -1444,31 +1498,27 @@ describe("Rust-writer-backed reads", () => {
     pools.push(reads);
     const caps = resolveCatalogEffectiveCaps({});
 
-    expect(await reads.read("legacyShellCatalog", [{ threadListLimit: 2 }])).toEqual(
-      readLegacyShellCatalog({ threadListLimit: 2 }),
+    await expect(reads.read("legacyShellCatalog", [{ threadListLimit: 2 }])).rejects.toBeInstanceOf(
+      DatabaseReadUnavailableError,
     );
-    const snapshot = await reads.read("boundedSnapshot", [
-      "fast",
-      {
-        compactDetails: false,
-        includeTerminalScrollback: false,
-        completedTurnsLimit: 10,
-        targetTimelineEntryCount: 40,
-        caps,
-      },
-    ]);
-    expect(snapshot.keptMeta).toEqual([]);
-    expect(
-      typeof (await reads.read("boundedItems", [
-        { threadId: "fast", limit: 20 },
-        caps,
-        undefined,
-        false,
-      ])),
-    ).toBe("string");
-    expect(
-      typeof (await reads.read("completedTurnPage", [{ threadId: "fast", limit: 20, caps }])),
-    ).toBe("string");
+    await expect(
+      reads.read("boundedSnapshot", [
+        "fast",
+        {
+          compactDetails: false,
+          includeTerminalScrollback: false,
+          completedTurnsLimit: 10,
+          targetTimelineEntryCount: 40,
+          caps,
+        },
+      ]),
+    ).rejects.toBeInstanceOf(DatabaseReadUnavailableError);
+    await expect(
+      reads.read("boundedItems", [{ threadId: "fast", limit: 20 }, caps, undefined, false]),
+    ).rejects.toBeInstanceOf(DatabaseReadUnavailableError);
+    await expect(
+      reads.read("completedTurnPage", [{ threadId: "fast", limit: 20, caps }]),
+    ).rejects.toBeInstanceOf(DatabaseReadUnavailableError);
 
     expect(executeOp).toHaveBeenCalledWith("read_legacy_shell_catalog", {
       query: { threadListLimit: 2 },

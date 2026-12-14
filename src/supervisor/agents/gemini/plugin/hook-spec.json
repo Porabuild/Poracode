@@ -1,7 +1,7 @@
 {
   "version": 1,
   "agentKind": "gemini",
-  "pluginVersion": "1.2.3",
+  "pluginVersion": "1.2.4",
   "eventSource": "hook_event_name",
   "sessionId": ["session_id"],
   "extra": [

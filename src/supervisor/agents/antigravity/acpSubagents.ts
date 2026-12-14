@@ -421,15 +421,15 @@ export class AntigravitySubagentBridge implements AcpExternalSessionUpdateSource
     if (!this.sessionId && notification.sessionId.trim()) {
       this.sessionId = notification.sessionId.trim();
     }
+    const launch = readInvokeSubagentLaunch(notification.update, this.pendingLaunches);
+    if (launch?.status === "pending") {
+      // Approvals go directly to the session even while a previous launch resolves.
+      this.pendingLaunches.set(launch.toolCallId, launch.specs);
+      return;
+    }
     if (this.resolvingCount > 0) {
       this.deferredNotifications.push(notification);
       return true;
-    }
-    const launch = readInvokeSubagentLaunch(notification.update, this.pendingLaunches);
-    if (launch?.status === "pending") {
-      // The row and its approval prompt must reach the session untouched.
-      this.pendingLaunches.set(launch.toolCallId, launch.specs);
-      return;
     }
     if (launch) {
       void this.resolveCandidateToolCall(notification).catch((error) => {

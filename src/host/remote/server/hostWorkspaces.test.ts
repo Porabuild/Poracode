@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { remoteHostWorkspaces, remoteShellSnapshotSchema } from "@/shared/remote";
 import type { RemoteServerContext } from "./context";
-import { captureCatalogReadProjection } from "./catalogPageBuilders";
+import { captureCatalogReadProjection } from "./catalogPageBuilders.testFixtures";
 import { readHostWorkspaces } from "./snapshots";
 
 const workspaces = [

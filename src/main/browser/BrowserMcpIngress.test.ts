@@ -1,7 +1,10 @@
+import {useNativeShellListeners} from "@/host/nativeShellListeners.testFixtures";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { BrowserMcpIngress } from "./BrowserMcpIngress";
 import { AgentVisionService } from "@/host/AgentVisionService";
 import type { BrowserPanelManager } from "./BrowserPanelManager";
+
+const listenerScope=useNativeShellListeners();
 
 let ingress: BrowserMcpIngress | null = null;
 
@@ -12,7 +15,7 @@ afterEach(async () => {
 
 describe("BrowserMcpIngress", () => {
   it("advertises browser instructions and API discovery on initialize", async () => {
-    ingress = new BrowserMcpIngress();
+    ingress = new BrowserMcpIngress(listenerScope);
     const info = await ingress.start();
 
     const response = await fetch(`${info.url}/mcp`, {
@@ -57,7 +60,7 @@ describe("BrowserMcpIngress", () => {
   });
 
   it("routes MCP reload, get_url, and fill through the browser panel tab", async () => {
-    ingress = new BrowserMcpIngress();
+    ingress = new BrowserMcpIngress(listenerScope);
     const vision = new AgentVisionService();
     ingress.setAgentVision(vision);
     const send = vi.fn<(method: string, params?: Record<string, unknown>) => Promise<unknown>>(
@@ -184,7 +187,7 @@ describe("BrowserMcpIngress", () => {
   });
 
   it("blocks disabled extended page actions inside perform batches", async () => {
-    ingress = new BrowserMcpIngress();
+    ingress = new BrowserMcpIngress(listenerScope);
     const executeJavaScript = vi.fn<() => Promise<unknown>>();
     const tab = {
       tabId: "tab-1",

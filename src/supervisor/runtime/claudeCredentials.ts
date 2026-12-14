@@ -13,7 +13,7 @@ import {
   readClaudeCredentialsFromMacKeychainService,
   writeClaudeCredentialsToMacKeychain,
 } from "../agents/claude/macKeychain";
-import { createNodeHttpClient } from "./usageHttpClient";
+import { createNativeUsageHttpClient } from "./usageHttpClient";
 import { readClaudeCredentialsFromWindowsVault } from "./windowsClaudeVault";
 import { readClaudeCredsFromWsl } from "./wslCredentials";
 
@@ -264,7 +264,7 @@ export interface ClaudeRefreshDeps {
 }
 
 export function defaultClaudeRefreshDeps(): ClaudeRefreshDeps {
-  const http = createNodeHttpClient();
+  const http = createNativeUsageHttpClient();
   return {
     now: () => Date.now(),
     refresh: (refreshToken, nowMs) => refreshClaudeOAuthToken(http, refreshToken, nowMs),

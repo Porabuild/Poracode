@@ -1,5 +1,9 @@
 import { describe, expect, it } from "vitest";
-import { builtClientHtmlFile, isBuiltClientAssetPath, isLegacyClientPath } from "./staticClientApp";
+import {
+  builtClientHtmlFile,
+  isBuiltClientAssetPath,
+  isLegacyClientPath,
+} from "./staticClientApp.testFixtures";
 
 describe("built canonical client", () => {
   it("serves only the canonical root entry", () => {

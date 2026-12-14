@@ -12,7 +12,7 @@
  * reverse. Anything the handlers need from the session (project location,
  * cwd, session-id assertion) is threaded in via `AcpTerminalManagerContext`.
  */
-import { spawn as spawnChild } from "node:child_process";
+import { StringDecoder } from "node:string_decoder";
 import {
   RequestError,
   type CreateTerminalRequest,
@@ -25,7 +25,7 @@ import {
   type WaitForTerminalExitResponse,
 } from "@agentclientprotocol/sdk/unstable";
 import type { ProjectLocation } from "@/shared/contracts";
-import { terminateChildProcessTree } from "@/shared/processTree";
+import { startAcpTerminalTransport } from "@/shared/native/providerTransportClient";
 import {
   acpTerminalEnvEntries,
   buildAcpTerminalLaunch,
@@ -129,39 +129,27 @@ export class AcpTerminalManager {
     // In particular, a PTY per command risks leaking PTY masters on macOS,
     // eventually exhausting the machine's PTY pool even after commands exit.
     // Interactive terminal presentation remains owned by the PTY runtime.
-    const ownedProcessGroup = process.platform !== "win32";
-    const child = spawnChild(launch.command, launch.args, {
+    const { child, ready } = startAcpTerminalTransport({
+      command: launch.command,
+      args: launch.args,
       ...(launch.cwd ? { cwd: launch.cwd } : {}),
       env: launch.env,
-      stdio: ["ignore", "pipe", "pipe"],
-      shell: false,
-      windowsHide: true,
-      detached: ownedProcessGroup,
     });
-    let processExited = false;
     let stdioClosed = false;
+    let disposed = false;
     let exitDrainTimer: ReturnType<typeof setTimeout> | undefined;
     const kill = () => {
       if (stdioClosed) return;
-      if (!processExited) {
-        terminateChildProcessTree(child, { ownedProcessGroup });
-      } else if (ownedProcessGroup && child.pid) {
-        // The leader is reaped; only its still-owned group may be signaled.
-        // Falling back to its positive PID could target a reused PID.
-        try {
-          process.kill(-child.pid, "SIGKILL");
-        } catch {
-          // The group may already be gone.
-        }
-      }
+      // Terminal cancellation is immediate and owns the complete process
+      // group. Match the previous terminateChildProcessTree behavior.
+      child.kill("SIGKILL");
     };
     const record: AcpTerminalRecord = {
       kill,
       dispose: () => {
+        disposed = true;
         clearTimeout(exitDrainTimer);
         kill();
-        child.stdout?.destroy();
-        child.stderr?.destroy();
       },
       commandLine: buildTerminalCommandLine(params.command, params.args ?? []),
       output: "",
@@ -172,30 +160,50 @@ export class AcpTerminalManager {
     };
     this.acpTerminals.set(terminalId, record);
     this.acpTerminalCommandById.set(terminalId, record.commandLine);
-    child.stdout
-      ?.setEncoding("utf8")
-      .on("data", (data: string) => appendTerminalOutput(record, data));
-    child.stderr
-      ?.setEncoding("utf8")
-      .on("data", (data: string) => appendTerminalOutput(record, data));
+    const decoders = { stdout: new StringDecoder("utf8"), stderr: new StringDecoder("utf8") };
+    child.messages.on("data", (message: unknown) => {
+      if (!message || typeof message !== "object") return;
+      const output = message as { kind?: unknown; stream?: unknown; data?: unknown };
+      if (
+        output.kind !== "terminalOutput" ||
+        (output.stream !== "stdout" && output.stream !== "stderr") ||
+        typeof output.data !== "string"
+      )
+        return;
+      const decoded = decoders[output.stream].write(Buffer.from(output.data, "base64"));
+      if (!disposed) appendTerminalOutput(record, decoded);
+    });
     child.once("error", (error) => {
       clearTimeout(exitDrainTimer);
-      appendTerminalOutput(record, `${error.message}\n`);
+      if (!disposed) appendTerminalOutput(record, `${error.message}\n`);
       completeAcpTerminal(record, { exitCode: 1 });
     });
     child.once("exit", (code, signal) => {
-      processExited = true;
       if (record.exitStatus) return;
-      exitDrainTimer = setTimeout(() => {
-        completeAcpTerminal(record, childExitStatus(code, signal));
-      }, TERMINAL_EXIT_DRAIN_MS);
+      const status = childExitStatus(code, signal);
+      exitDrainTimer = setTimeout(() => completeAcpTerminal(record, status), TERMINAL_EXIT_DRAIN_MS);
     });
-    // close follows normal stdio drain; inherited pipes use the deadline above.
+    // The native helper reports the leader's exit after the same bounded drain
+    // window while retaining custody of descendants and their output pipes.
     child.once("close", (code, signal) => {
       stdioClosed = true;
       clearTimeout(exitDrainTimer);
-      completeAcpTerminal(record, childExitStatus(code, signal));
+      const stdoutTail = decoders.stdout.end();
+      const stderrTail = decoders.stderr.end();
+      if (!disposed) {
+        appendTerminalOutput(record, stdoutTail);
+        appendTerminalOutput(record, stderrTail);
+      }
+      completeAcpTerminal(record, record.exitStatus ?? childExitStatus(code, signal));
     });
+    try {
+      await ready;
+    } catch (error) {
+      clearTimeout(exitDrainTimer);
+      if (!disposed)
+        appendTerminalOutput(record, `${error instanceof Error ? error.message : String(error)}\n`);
+      completeAcpTerminal(record, { exitCode: 1 });
+    }
     return { terminalId };
   }
 

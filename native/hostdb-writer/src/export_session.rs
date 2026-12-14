@@ -31,10 +31,8 @@ const MAX_SCROLLBACK_CHARS: usize = 200_000;
 const MAX_COLUMN_CHANGES: usize = 2_049;
 const MAX_GENERATION_BOUNDARIES: usize = 256;
 const MAX_SAFE_INTEGER: i64 = (1i64 << 53) - 1;
-const CODEX_FORMAT_OWNER_KEY: &str = "codex.file-change/v1";
-const CODEX_MAX_STORED_JSON_UNITS: i64 = 512 * 1024;
-const CODEX_MAX_INSPECTED_DIFF_UNITS: i64 = 256 * 1024;
-const CODEX_MAX_CHANGES_PER_SOURCE: usize = 64;
+pub(crate) mod projections;
+use projections::project_payload;
 
 #[derive(Debug, Clone)]
 pub struct ExportError {
@@ -188,7 +186,7 @@ impl JVal {
 
 fn safe_int(value: &JVal) -> Option<i64> {
     match value {
-        JVal::Num(JNum::Int(n)) => Some(*n).filter(|n| n.abs() <= MAX_SAFE_INTEGER),
+        JVal::Num(JNum::Int(n)) => Some(*n).filter(|n| n.unsigned_abs() <= MAX_SAFE_INTEGER as u64),
         JVal::Num(JNum::UInt(n)) => i64::try_from(*n).ok().filter(|v| *v <= MAX_SAFE_INTEGER),
         JVal::Num(JNum::Float(n)) => {
             if n.is_finite() && n.fract() == 0.0 && n.abs() <= MAX_SAFE_INTEGER as f64 {
@@ -1129,158 +1127,6 @@ fn prepare_payload(
     Ok((Some(payload), (base_len + length_delta).max(0)))
 }
 
-// --- codex file-change payload projection ----------------------------------
-
-fn projection_applies(conn: &Connection, thread_id: &str, item_id: &str) -> ExportResult<bool> {
-    let found: Option<i64> = conn
-        .query_row(
-            "SELECT 1 FROM thread_runtime_item_payload_origins o \
-             JOIN thread_runtime_items i \
-               ON i.thread_id = o.thread_id AND i.item_id = o.item_id \
-             WHERE o.thread_id = ? AND o.item_id = ? \
-               AND o.format_owner_key = ? AND o.origin_format_version = 1 \
-               AND i.type IN ('file_change') \
-               AND NOT EXISTS (SELECT 1 FROM thread_runtime_item_stream_state s \
-                 WHERE s.thread_id = o.thread_id AND s.item_id = o.item_id \
-                   AND s.elided_chars > 0) LIMIT 1",
-            params![thread_id, item_id, CODEX_FORMAT_OWNER_KEY],
-            |row| row.get(0),
-        )
-        .ok();
-    Ok(found.is_some())
-}
-
-fn project_payload(
-    conn: &Connection,
-    thread_id: &str,
-    item_id: &str,
-    item_type: &str,
-    payload: JVal,
-    effective_len: i64,
-) -> ExportResult<JVal> {
-    if item_type != "file_change" || effective_len > CODEX_MAX_STORED_JSON_UNITS {
-        return Ok(payload);
-    }
-    if !projection_applies(conn, thread_id, item_id)? {
-        return Ok(payload);
-    }
-    Ok(normalize_codex_payload(&payload, effective_len).unwrap_or(payload))
-}
-
-fn trimmed_units(text: &[u16]) -> String {
-    lossy(text).trim().to_string()
-}
-
-fn complete_add_source(source: &JVal, work: &mut i64) -> Option<Vec<(Vec<u16>, Vec<u16>)>> {
-    source.as_obj()?;
-    if source.is_true_key("truncated")
-        || source.is_true_key("elided")
-        || source.is_true_key("omitted")
-    {
-        return None;
-    }
-    let JVal::Arr(changes) = source.get("changes")? else {
-        return None;
-    };
-    if changes.is_empty() || changes.len() > CODEX_MAX_CHANGES_PER_SOURCE {
-        return None;
-    }
-    let mut out = Vec::new();
-    for change in changes {
-        change.as_obj()?;
-        let kind_type = change.get("kind").and_then(|kind| kind.str_key("type"))?;
-        if lossy(kind_type) != "add" {
-            return None;
-        }
-        let path = change.str_key("path")?;
-        let diff = change.str_key("diff")?;
-        if path.is_empty()
-            || diff.is_empty()
-            || change.is_true_key("truncated")
-            || change.is_true_key("elided")
-            || change.is_true_key("omitted")
-        {
-            return None;
-        }
-        *work += diff.len() as i64 + path.len() as i64;
-        if *work > CODEX_MAX_INSPECTED_DIFF_UNITS || trimmed_units(path).is_empty() {
-            return None;
-        }
-        out.push((path.clone(), diff.clone()));
-    }
-    Some(out)
-}
-
-fn count_added_lines(diff: &[u16]) -> i64 {
-    if diff.is_empty() {
-        return 0;
-    }
-    let mut count: i64 = if diff.last() == Some(&0x0A) { 0 } else { 1 };
-    count += diff.iter().filter(|u| **u == 0x0A).count() as i64;
-    count
-}
-
-fn normalize_codex_payload(payload: &JVal, effective_len: i64) -> Option<JVal> {
-    if !(0..=CODEX_MAX_STORED_JSON_UNITS).contains(&effective_len) {
-        return None;
-    }
-    payload.as_obj()?;
-    if lossy(payload.str_key("changeKind")?) != "create" {
-        return None;
-    }
-    let path = payload.str_key("path")?;
-    let summary = payload.get("diffSummary")?;
-    summary.as_obj()?;
-    let added = summary.get("added").and_then(safe_int)?;
-    let removed = summary.get("removed").and_then(safe_int)?;
-    if added < 0
-        || removed < 0
-        || payload.is_true_key("truncated")
-        || payload.is_true_key("elided")
-        || payload.is_true_key("omitted")
-    {
-        return None;
-    }
-    let mut work: i64 = path.len() as i64;
-    if work > CODEX_MAX_INSPECTED_DIFF_UNITS {
-        return None;
-    }
-    let has_result = payload.has("result");
-    let source = if has_result {
-        payload.get("result")?
-    } else {
-        payload.get("args")?
-    };
-    let changes = complete_add_source(source, &mut work)?;
-    if trimmed_units(&changes[0].0) != trimmed_units(path) {
-        return None;
-    }
-    if has_result && payload.has("args") {
-        let prior = complete_add_source(payload.get("args")?, &mut work)?;
-        if prior.len() != changes.len()
-            || prior
-                .iter()
-                .zip(changes.iter())
-                .any(|(a, b)| a.0 != b.0 || a.1 != b.1)
-        {
-            return None;
-        }
-    }
-    let computed_added: i64 = changes
-        .iter()
-        .map(|(_, diff)| count_added_lines(diff))
-        .sum();
-    if added == computed_added && removed == 0 {
-        return None;
-    }
-    let mut next = payload.clone();
-    if let Some(summary) = next.get_mut("diffSummary") {
-        summary.insert("added", JVal::Num(JNum::Int(computed_added)));
-        summary.insert("removed", JVal::Num(JNum::Int(0)));
-    }
-    Some(next)
-}
-
 // --- streams ---------------------------------------------------------------
 
 fn without_trailing_partial_line(text: &[u16]) -> Vec<u16> {
@@ -1289,7 +1135,7 @@ fn without_trailing_partial_line(text: &[u16]) -> Vec<u16> {
     }
     match text.iter().rposition(|u| *u == 0x0A) {
         Some(index) => text[..=index].to_vec(),
-        None => Vec::new(),
+        None => text.to_vec(),
     }
 }
 
@@ -1417,7 +1263,7 @@ fn tail_texts(conn: &Connection, thread_id: &str, item_id: &str) -> ExportResult
     let mut elided: Vec<(Vec<u16>, i64)> = Vec::new();
     {
         let mut stmt = conn
-            .prepare(
+            .prepare_cached(
                 "SELECT stream, elided_chars FROM thread_runtime_item_stream_state \
                  WHERE thread_id = ? AND item_id = ? AND elided_chars > 0 ORDER BY rowid",
             )
@@ -1435,7 +1281,7 @@ fn tail_texts(conn: &Connection, thread_id: &str, item_id: &str) -> ExportResult
     let mut texts: Vec<(Vec<u16>, Vec<u16>)> = Vec::new();
     {
         let mut stmt = conn
-            .prepare(
+            .prepare_cached(
                 "SELECT stream, text FROM thread_runtime_item_stream_chunks \
                  WHERE thread_id = ? AND item_id = ? ORDER BY stream ASC, seq ASC",
             )
@@ -1458,15 +1304,10 @@ fn tail_texts(conn: &Connection, thread_id: &str, item_id: &str) -> ExportResult
     Ok((texts, elided))
 }
 
-fn assemble_streams(
-    conn: &Connection,
-    thread_id: &str,
-    item_id: &str,
-    seed_raw: Option<&str>,
-) -> ExportResult<Vec<(Vec<u16>, JVal)>> {
+fn stream_heads(conn: &Connection, thread_id: &str, item_id: &str) -> ExportResult<Vec<HeadMeta>> {
     let heads: Vec<HeadMeta> = {
         let mut stmt = conn
-            .prepare(
+            .prepare_cached(
                 "SELECT head_id, stream_key, seed_chars, head_chars, next_seq, open_seq, \
                  open_chars, head_wire_bytes, head_json_units, head_has_content, head_last_unit \
                  FROM thread_runtime_item_stream_heads \
@@ -1497,6 +1338,120 @@ fn assemble_streams(
         rows
     };
 
+    Ok(heads)
+}
+
+fn assemble_streams(
+    conn: &Connection,
+    thread_id: &str,
+    item_id: &str,
+    seed_raw: Option<&str>,
+) -> ExportResult<Vec<(Vec<u16>, JVal)>> {
+    assemble_with_heads(
+        conn,
+        thread_id,
+        item_id,
+        seed_raw,
+        stream_heads(conn, thread_id, item_id)?,
+        true,
+    )
+}
+
+/// Indexed heads must pass the same metadata, sequence and UTF-16 checks on
+/// interactive reads as they do on export. Unindexed seeds retain their legacy
+/// JSON shape until a tail actually needs joining.
+pub(crate) fn live_streams(
+    conn: &Connection,
+    thread_id: &str,
+    item_id: &str,
+    seed_raw: Option<&str>,
+    include_tails: bool,
+) -> ExportResult<Option<serde_json::Value>> {
+    let heads = stream_heads(conn, thread_id, item_id)?;
+    let seed_raw = seed_raw.filter(|s| !s.is_empty());
+    if heads.is_empty() {
+        let seed = match seed_raw {
+            None => Some(serde_json::json!({})),
+            Some(raw) => serde_json::from_str::<serde_json::Value>(raw).ok(),
+        };
+        if !include_tails {
+            return Ok(seed);
+        }
+        let (texts, elided) = tail_texts(conn, thread_id, item_id)?;
+        if texts.is_empty() && elided.is_empty() {
+            return Ok(seed);
+        }
+        let pairs = match seed {
+            Some(serde_json::Value::Object(obj)) => obj
+                .into_iter()
+                .map(|(key, v)| (units(&key), v))
+                .collect::<Vec<_>>(),
+            Some(serde_json::Value::Array(values)) => values
+                .into_iter()
+                .enumerate()
+                .map(|(i, v)| (units(&i.to_string()), v))
+                .collect(),
+            Some(serde_json::Value::String(value)) => value
+                .encode_utf16()
+                .enumerate()
+                .map(|(i, c)| {
+                    (
+                        units(&i.to_string()),
+                        serde_json::Value::String(lossy(&[c])),
+                    )
+                })
+                .collect(),
+            _ => Vec::new(),
+        };
+        let head = pairs
+            .into_iter()
+            .map(|(k, v)| {
+                let value = match v {
+                    serde_json::Value::String(text) => JVal::Str(units(&text)),
+                    serde_json::Value::Null => JVal::Str(Vec::new()),
+                    _ => parse_jval(&crate::js_json::json_string(&v)).unwrap_or(JVal::Null),
+                };
+                (k, value)
+            })
+            .collect();
+        return Ok(Some(wire_streams(join_streams(head, texts, elided))));
+    }
+    if seed_raw.is_some_and(|raw| parse_jval(raw).is_none()) {
+        return failed("Invalid indexed runtime stream head seed.");
+    }
+    Ok(Some(wire_streams(assemble_with_heads(
+        conn,
+        thread_id,
+        item_id,
+        seed_raw,
+        heads,
+        include_tails,
+    )?)))
+}
+
+fn wire_streams(pairs: Vec<(Vec<u16>, JVal)>) -> serde_json::Value {
+    serde_json::Value::Object(
+        pairs
+            .into_iter()
+            .map(|(key, value)| {
+                let text = match value {
+                    JVal::Str(units) => lossy(&units),
+                    _ => lossy(&js_to_string_units(&value)),
+                };
+                (lossy(&key), serde_json::Value::String(text))
+            })
+            .collect(),
+    )
+}
+
+fn assemble_with_heads(
+    conn: &Connection,
+    thread_id: &str,
+    item_id: &str,
+    seed_raw: Option<&str>,
+    heads: Vec<HeadMeta>,
+    include_tails: bool,
+) -> ExportResult<Vec<(Vec<u16>, JVal)>> {
     let seed: JVal = seed_raw
         .and_then(parse_jval)
         .unwrap_or(JVal::Obj(Vec::new()));
@@ -1588,48 +1543,42 @@ fn assemble_streams(
         }
     }
 
+    if !include_tails {
+        return Ok(head_pairs);
+    }
     let (texts, elided) = tail_texts(conn, thread_id, item_id)?;
-    let mut order: Vec<Vec<u16>> = Vec::new();
-    let push_key = |key: &Vec<u16>, order: &mut Vec<Vec<u16>>| {
-        if !order.iter().any(|existing| existing == key) {
-            order.push(key.clone());
-        }
-    };
-    for (key, _) in &head_pairs {
-        push_key(key, &mut order);
+    Ok(join_streams(head_pairs, texts, elided))
+}
+
+fn join_streams(
+    head_pairs: Vec<(Vec<u16>, JVal)>,
+    texts: Vec<(Vec<u16>, Vec<u16>)>,
+    elided: Vec<(Vec<u16>, i64)>,
+) -> Vec<(Vec<u16>, JVal)> {
+    // Preserve first-seen JS property order while merging each stream once.
+    #[derive(Default)]
+    struct Parts {
+        head: Vec<u16>,
+        tail: Vec<u16>,
+        elided: i64,
     }
-    for (key, _) in &texts {
-        push_key(key, &mut order);
+    let mut streams = indexmap::IndexMap::<Vec<u16>, Parts>::with_capacity(head_pairs.len());
+    for (key, value) in head_pairs {
+        streams.entry(key).or_default().head = js_to_string_units(&value);
     }
-    for (key, _) in &elided {
-        push_key(key, &mut order);
+    for (key, value) in texts {
+        streams.entry(key).or_default().tail = value;
     }
-    let mut out: Vec<(Vec<u16>, JVal)> = Vec::new();
-    for key in order {
-        let head_value = head_pairs
-            .iter()
-            .find(|(k, _)| *k == key)
-            .map(|(_, v)| v.clone());
-        let head_text = head_value
-            .as_ref()
-            .map(js_to_string_units)
-            .unwrap_or_default();
-        let tail_text = texts
-            .iter()
-            .find(|(k, _)| *k == key)
-            .map(|(_, v)| v.clone())
-            .unwrap_or_default();
-        let elided_chars = elided
-            .iter()
-            .find(|(k, _)| *k == key)
-            .map(|(_, v)| *v)
-            .unwrap_or(0);
-        out.push((
-            key,
-            JVal::Str(join_with_elision(&head_text, &tail_text, elided_chars)),
-        ));
+    for (key, count) in elided {
+        streams.entry(key).or_default().elided = count;
     }
-    Ok(out)
+    streams
+        .into_iter()
+        .map(|(key, part)| {
+            let value = join_with_elision(&part.head, &part.tail, part.elided);
+            (key, JVal::Str(value))
+        })
+        .collect()
 }
 
 // --- terminal scrollback ---------------------------------------------------
@@ -2016,6 +1965,14 @@ mod tests {
     }
 
     #[test]
+    fn elision_keeps_a_single_line_head_even_without_a_newline() {
+        assert_eq!(
+            lossy(&join_with_elision(&units("retained"), &units("tail"), 3)),
+            "retained\n[... poracode elided 3 characters of earlier output ...]\ntail"
+        );
+    }
+
+    #[test]
     fn assembles_stream_tails_elision_images_and_codex_projection() {
         let (_dir, path) = fixture_db();
         let conn = Connection::open(&path).unwrap();
@@ -2164,28 +2121,6 @@ mod tests {
         let err_text = String::from_utf8(err).unwrap();
         assert!(err_text.contains("\"code\":\"export_failed\""));
         assert!(!err_text.contains("ready"));
-    }
-
-    #[test]
-    fn empty_diff_add_change_keeps_stored_diff_summary() {
-        // Mirrors persistedRuntimePayload.ts: a complete add source never
-        // has an empty diff, so normalization declines and the caller
-        // keeps the stored payload (and its {added:1,removed:0} summary).
-        let payload = parse_jval(
-            r#"{"changeKind":"create","path":"a.txt","diffSummary":{"added":1,"removed":0},"result":{"changes":[{"path":"a.txt","kind":{"type":"add"},"diff":""}]}}"#,
-        )
-        .unwrap();
-        assert!(normalize_codex_payload(&payload, 10).is_none());
-
-        // Positive control: a non-empty diff still rewrites the summary.
-        let payload = parse_jval(
-            r#"{"changeKind":"create","path":"a.txt","diffSummary":{"added":0,"removed":5},"result":{"changes":[{"path":"a.txt","kind":{"type":"add"},"diff":"line\n"}]}}"#,
-        )
-        .unwrap();
-        let normalized = normalize_codex_payload(&payload, 10).unwrap();
-        let summary = normalized.get("diffSummary").unwrap();
-        assert_eq!(summary.get("added"), Some(&JVal::Num(JNum::Int(1))));
-        assert_eq!(summary.get("removed"), Some(&JVal::Num(JNum::Int(0))));
     }
 
     #[test]

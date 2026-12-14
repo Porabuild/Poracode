@@ -1,9 +1,7 @@
-import { execFile, spawn } from "node:child_process";
+import { bindManagedHost } from "@/host/managedHost";
+import { getAsyncDatabaseWrites } from "@/host/db/asyncWrites";
 import { existsSync } from "node:fs";
-import { promisify } from "node:util";
 import { z } from "zod";
-
-const execFileAsync = promisify(execFile);
 
 /**
  * Tailscale integration for HTTPS remote access. When the local Tailscale
@@ -14,7 +12,7 @@ const execFileAsync = promisify(execFile);
  *
  * This module deliberately has no Electron imports so it stays unit-testable.
  * The CLI is invoked through an injectable {@link TailscaleRunner} so tests can
- * mock `child_process` behaviour.
+ * use an injectable runner while production calls the managed Rust host.
  */
 
 const STATUS_TIMEOUT_MS = 5_000;
@@ -76,13 +74,77 @@ export type TailscaleRunner = (
   options?: { readonly timeoutMs?: number },
 ) => Promise<TailscaleRunResult>;
 
-const defaultRunner: TailscaleRunner = async (args, options) => {
-  const { stdout, stderr } = await execFileAsync(tailscaleCliPath(), [...args], {
-    timeout: options?.timeoutMs ?? STATUS_TIMEOUT_MS,
-    windowsHide: true,
-    encoding: "utf8",
+interface NativeTailscaleResult {
+  readonly stdout: string;
+  readonly stderr: string;
+  readonly code: number | null;
+  readonly notFound: boolean;
+  readonly spawnError?: string;
+  readonly timedOut?: boolean;
+  readonly outputExceeded?: boolean;
+}
+
+function managedTailscaleHost() {
+  const root = getAsyncDatabaseWrites()?.managedRoot;
+  if (!root) throw new Error("Managed host is unavailable for Tailscale operations.");
+  return bindManagedHost(root);
+}
+
+async function invokeNativeTailscale(
+  action: "status" | "serveEnable" | "serveDisable" | "launchGui",
+  port?: number,
+): Promise<NativeTailscaleResult> {
+  return managedTailscaleHost()<NativeTailscaleResult>("host.tailscale.run", {
+    action,
+    ...(port === undefined ? {} : { port }),
   });
-  return { stdout, stderr };
+}
+
+function nativeFailure(result: NativeTailscaleResult): Record<string, unknown> | undefined {
+  if (result.code === 0 && !result.timedOut && !result.outputExceeded) return undefined;
+  return {
+    message:
+      result.spawnError ??
+      (result.outputExceeded
+        ? "Tailscale output exceeded its 1 MiB limit."
+        : undefined) ??
+      (result.timedOut
+        ? "Tailscale command timed out."
+        : `Tailscale command exited with ${result.code ?? "unknown"}.`),
+    stdout: result.stdout,
+    stderr: result.stderr,
+    code: result.notFound ? "ENOENT" : result.code,
+  };
+}
+
+const defaultRunner: TailscaleRunner = async (args, _options) => {
+  let action: "status" | "serveEnable" | "serveDisable";
+  let port: number | undefined;
+  if (args.length === 2 && args[0] === "status" && args[1] === "--json") {
+    action = "status";
+  } else if (
+    args.length === 4 &&
+    args[0] === "serve" &&
+    args[1] === "--bg" &&
+    args[2] === "--https=443" &&
+    /^http:\/\/127\.0\.0\.1:\d+$/u.test(args[3]!)
+  ) {
+    action = "serveEnable";
+    port = Number(args[3]!.slice("http://127.0.0.1:".length));
+  } else if (
+    args.length === 3 &&
+    args[0] === "serve" &&
+    args[1] === "--https=443" &&
+    args[2] === "off"
+  ) {
+    action = "serveDisable";
+  } else {
+    throw new Error("Unsupported Tailscale operation.");
+  }
+  const result = await invokeNativeTailscale(action, port);
+  const failure = nativeFailure(result);
+  if (failure) throw failure;
+  return { stdout: result.stdout, stderr: result.stderr };
 };
 
 /** Discriminated result of a `tailscale status` probe. */
@@ -240,8 +302,6 @@ export function buildTailscaleHttpsUrl(dnsName: string): string {
   return `https://${stripTrailingDot(dnsName.trim())}`;
 }
 
-const LAUNCH_TIMEOUT_MS = 10_000;
-
 /**
  * Injectable seam for launching the Tailscale GUI app, so {@link launchTailscaleApp}
  * stays unit-testable without touching real processes. `run` awaits a short-lived
@@ -256,22 +316,6 @@ export interface TailscaleLaunchDeps {
   readonly fileExists: (path: string) => boolean;
 }
 
-const defaultLaunchDeps: TailscaleLaunchDeps = {
-  platform: process.platform,
-  run: async (command, args) => {
-    await execFileAsync(command, [...args], { timeout: LAUNCH_TIMEOUT_MS, windowsHide: true });
-  },
-  spawnDetached: (command, args) => {
-    const child = spawn(command, [...args], {
-      detached: true,
-      stdio: "ignore",
-      windowsHide: true,
-    });
-    child.unref();
-  },
-  fileExists: existsSync,
-};
-
 /**
  * Launches the Tailscale GUI so the user can start the daemon / complete login
  * without a terminal. Same action serves the "not-running" and "needs-login"
@@ -284,8 +328,23 @@ const defaultLaunchDeps: TailscaleLaunchDeps = {
  * Never throws — failures collapse into `{ ok: false, message }`.
  */
 export async function launchTailscaleApp(
-  deps: TailscaleLaunchDeps = defaultLaunchDeps,
+  deps?: TailscaleLaunchDeps,
 ): Promise<TailscaleServeResult> {
+  if (!deps) {
+    if (process.platform !== "darwin" && process.platform !== "win32") {
+      return {
+        ok: false,
+        message: "Start the Tailscale daemon with: sudo systemctl start tailscaled",
+      };
+    }
+    try {
+      const result = await invokeNativeTailscale("launchGui");
+      const failure = nativeFailure(result);
+      return failure ? { ok: false, message: errorMessage(failure) } : { ok: true };
+    } catch (error) {
+      return { ok: false, message: errorMessage(error) };
+    }
+  }
   if (deps.platform === "darwin") {
     try {
       await deps.run("open", ["-a", "Tailscale"]);

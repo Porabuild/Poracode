@@ -7,6 +7,41 @@ hook installation. The isolation rules in
 [Agent Adapter Rules](agent-adapters.md#provider-isolation--hard-rules) apply
 to all of it.
 
+## Native ownership boundaries (current)
+
+This is a partial cutover; native transport does not mean all provider policy
+has moved to Rust. The current production boundaries are:
+
+- **ACP registry and public version feeds:** `hostd --provider-registry-stdio`
+  owns bounded HTTPS requests to compiled source/host allowlists. TypeScript
+  (`publicRegistryTransport.ts`, `acpRegistry.ts`, `updateAgent.ts`) selects
+  the source, validates/maps returned data, and owns install/update policy.
+  The Rust source list does not include a Muse registry; Muse MSP is a runtime
+  protocol, described below.
+- **Usage HTTP:** `hostd --usage-http-stdio` owns HTTP/TLS, redirects, bounded
+  bodies, native deadlines/retry policy, and opted-in proxy handling.
+  `usageHttpClient.ts` is the required transport adapter; provider-specific
+  usage parsing, credential refresh, and service policy remain TypeScript.
+  There is no production Node-fetch transport fallback.
+- **Runtime downloads:** `hostd --runtime-download-stdio` streams and bounds
+  downloads, computes and verifies SHA-256, and atomically publishes from a
+  temporary sibling file. `runtime/download.ts` owns the helper lifecycle and
+  progress/abort callbacks; callers still choose URLs, destinations and
+  expected digests, then own extraction and installation state. There is no
+  Node HTTP fallback for this path.
+- **Synchronous subprocess callers:** `runNativeCommandSync.ts` uses
+  `spawnSync` only to submit a framed request to hostd. The native one-shot
+  transport starts, times out, and reaps the requested command; TypeScript
+  retains the synchronous caller API and decodes its result. Async subprocess
+  call sites use the separate hostd-backed async adapter.
+- **Muse MSP:** the Rust provider transport owns the `muse serve` child and
+  classifies/validates structured MSP messages. The TypeScript MSP client
+  maps native request handles to application promises and retains Muse session
+  policy, server-request handlers, and canonical UI mapping.
+
+These boundaries describe the implementation; provider policy and mapping
+remain in TypeScript where stated above.
+
 ## ACP
 
 ### Session ownership
@@ -147,7 +182,9 @@ Every ACP transport, dedicated or shared, talks to the agent through
 `acp/clientConnection.ts` (`connectAcpClient`), built on
 `@agentclientprotocol/sdk/unstable`: the full ACP v1 surface, which Poracode
 needs for `configOptions` on session setup and `usage` on prompt responses. The
-default entrypoint is stable-only and does not type those.
+default entrypoint is stable-only and does not type those. The connection
+module owns JSON-RPC envelopes and pending request lifecycle; its dispatch
+callbacks and SDK codec validation live in `acp/clientHandlers.ts`.
 
 The module is the SDK 1.x `ClientSideConnection` behaviour rebuilt on the 2.x
 app API, kept identical because it is what every agent, old or current, talks
@@ -257,40 +294,18 @@ revision covers both native configuration and saved server definitions.
 
 ## Hook Runtime Resolution
 
-Hook plugins (`forward.mjs` and the WSL `bridge.mjs`) need a Node binary they
-can invoke by absolute path: `/bin/sh -c` does not source nvm, so a bare `node`
-fails for nvm-only users. Both runtimes resolve an absolute Node path before
-staging the wrapper. The pinned Node version and per-target SHA256 checksums
-live in `src/supervisor/runtime/pinnedNode.ts`.
+The seven command-based provider plugins use the Rust poracode-hook binary
+on native hosts and in WSL. Staging copies the executable, plugin.json and
+hook-spec.json. An installation missing the target binary or spec must be
+restaged. A missing binary fails installation before rewriting provider commands.
+No Node probe, runtime download or Electron wrapper is needed for these hooks.
 
-**Native** (`src/supervisor/native/runtime/index.ts`), cheapest first:
-
-1. Managed runtime fast path — one `existsSync` on
-   `~/.poracode/runtime/node-v<x>-<target>/{bin/node,node.exe}`.
-2. Login-shell probe — macOS GUI apps do not inherit the interactive PATH, so
-   POSIX spawns `$SHELL -lic` with sentinel markers to read `node` past rc-file
-   noise; Windows uses `where.exe node`. Accepted when the major version is at
-   least `MIN_ACCEPTED_NODE_MAJOR`.
-3. Background install — download, verify SHA256, extract, and return null for
-   this pass, which falls back to `ELECTRON_RUN_AS_NODE=1`; the next supervisor
-   boot takes the fast path.
-
-The result is memoized per base dir for the supervisor lifetime.
-`resolveNativeNode` is the public entry point.
+Other WSL tools that require Node use the pinned runtime below.
 
 **WSL** (`src/supervisor/wsl/runtime/index.ts`): probe `command -v node` through
 the login shell first; otherwise download the pinned tarball, verify it against
 `NODE_TARBALL_CHECKSUMS`, and extract inside the distro. glibc only —
 Alpine/musl users must provide their own node.
-
-**Wrapper:** `writeNativeHookWrapper(pluginDir, { nodePath? })` in
-`src/supervisor/agents/plugin/installerBase.ts` writes `poracode-hook.{sh,cmd}`
-next to `forward.mjs`. With a `nodePath` it execs Node directly (faster cold
-start); without one it sets `ELECTRON_RUN_AS_NODE=1` and execs the bundled
-Electron, which always works. `installPlugin` calls `resolveInstallNodePath(ctx)`,
-which routes to the WSL or native resolver, and threads the result through
-`options.resolvedNodePath`. The wrapper is rewritten on every install pass, so a
-Node installed between launches is picked up on the next boot.
 
 **Bumping pinned Node:** edit `PORACODE_PINNED_NODE_VERSION` in `pinnedNode.ts`,
 then run `node scripts/refresh-node-checksums.mjs`, which refreshes every

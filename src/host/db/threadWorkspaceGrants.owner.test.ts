@@ -1,22 +1,18 @@
 import { describe, expect, it } from "vitest";
 import { getSqlite } from "./connection";
-import {
-  dbDeleteThread,
-  dbGetProject,
-  dbGetThread,
-  dbUpsertProject,
-  dbUpsertThread,
-} from "./projectsThreads";
-import { dbSyncAll, dbSyncChanges } from "./sync";
+import { dbGetProject, dbGetThread } from "./projectsThreads.testFixtures";
+import { dbDeleteThread, dbUpsertThread } from "./threadWrites.testFixtures";
+import { dbUpsertProject } from "./projectWrites.testFixtures";
+import { dbSyncAll, dbSyncChanges } from "./sync.testFixtures";
 import { testThread } from "./runtimeItems.testFixtures";
 import { installWorkspaceGrantFixture } from "./threadWorkspaceGrants.testFixtures";
+import { dbReadThreadWorkspaceGrantOwner } from "./workspaceGrantReads.testFixtures";
 import {
   dbBeginThreadWorkspaceGrantOperation,
   dbCommitThreadWorkspaceGrants,
   dbMarkThreadWorkspaceGrantDispatched,
-  dbReadThreadWorkspaceGrantOwner,
   dbSettleThreadWorkspaceGrantFailure,
-} from "./threadWorkspaceGrants";
+} from "./workspaceGrantWrites.testFixtures";
 
 const read = () => dbReadThreadWorkspaceGrantOwner("thread-1");
 function request(operationToken = "approval") {

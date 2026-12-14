@@ -23,29 +23,44 @@ import {
   resetPendingInterruptedTurnsForTests,
 } from "./pendingInterruptedTurns";
 import { SessionConfigInventory } from "./sessionConfigInventory";
-import {
-  buildAgentStatuses,
-  buildAgentSlashCommands,
-  buildShellSnapshot,
-  buildThreadListPage,
-  buildThreadSnapshot,
-} from "./snapshots";
-import { dbGetProjects, dbGetThread, dbGetThreads, dbGetThreadsPage } from "@/host/db";
-
-vi.mock("@/host/db", () => ({
-  dbGetThreads: vi.fn<() => Thread[]>(() => []),
-  dbGetThreadsPage: vi.fn<() => { threads: Thread[]; nextCursor: null }>(() => ({
+import { buildAgentStatuses, buildAgentSlashCommands, buildThreadSnapshot } from "./snapshots";
+import { dbGetProjects } from "@/host/db";
+const mockedCatalogReads = vi.hoisted(() => ({
+  projects: vi.fn<() => Project[]>(() => []),
+  project: vi.fn<(projectId: string) => Project | null>(() => null),
+  state: vi.fn<(key: string) => string | null>(() => null),
+  threads: vi.fn<() => Thread[]>(() => []),
+  thread: vi.fn<() => Thread | null>(() => null),
+  page: vi.fn<() => { threads: Thread[]; nextCursor: null }>(() => ({
     threads: [],
     nextCursor: null,
   })),
-  dbGetProjects: vi.fn<() => Project[]>(() => []),
-  dbGetThreadRuntimeSummariesCommitted: vi.fn<() => Record<string, never>>(() => ({})),
-  dbGetThread: vi.fn<() => Thread | undefined>(),
-  dbReadThreadRuntimeItems: vi.fn<() => unknown[]>(() => []),
-  dbReadLatestThreadGoalItem: vi.fn<() => null>(() => null),
-  dbGetThreadCompletedTurns: vi.fn<() => unknown[]>(() => []),
-  dbGetThreadContextUsage: vi.fn<() => null>(() => null),
-  dbGetThreadTerminalScrollback: vi.fn<() => string>(() => ""),
+}));
+const mockedRuntimeReads = vi.hoisted(() => ({
+  summaries: vi.fn<(threadIds: readonly string[]) => Record<string, never>>(() => ({})),
+  items: vi.fn<(threadId: string) => never[]>(() => []),
+  latestGoal: vi.fn<(threadId: string) => null>(() => null),
+  completedTurns: vi.fn<(threadId: string) => never[]>(() => []),
+  contextUsage: vi.fn<(threadId: string) => null>(() => null),
+}));
+const dbGetThreads = mockedCatalogReads.threads;
+const dbGetThread = mockedCatalogReads.thread;
+const dbGetThreadsPage = mockedCatalogReads.page;
+
+import { buildShellSnapshot, buildThreadListPage } from "./snapshots.testFixtures";
+vi.mock("@/host/db", () => ({
+  dbGetThreads: mockedCatalogReads.threads,
+  dbGetThreadsPage: mockedCatalogReads.page,
+  dbGetProjects: mockedCatalogReads.projects,
+  dbGetProject: mockedCatalogReads.project,
+  dbGetState: mockedCatalogReads.state,
+  dbGetThreadRuntimeSummariesCommitted: mockedRuntimeReads.summaries,
+  dbGetThread: mockedCatalogReads.thread,
+  dbReadThreadRuntimeItems: mockedRuntimeReads.items,
+  dbReadLatestThreadGoalItem: mockedRuntimeReads.latestGoal,
+  dbGetThreadCompletedTurns: mockedRuntimeReads.completedTurns,
+  dbGetThreadContextUsage: mockedRuntimeReads.contextUsage,
+
   beginRuntimeFence: vi.fn<(threadId: string) => RuntimeFenceToken>((threadId) => ({
     threadId,
     throughPersistSeq: 0,
@@ -62,10 +77,34 @@ vi.mock("@/host/db", () => ({
   >((_token, read) => read()),
 }));
 
+// The async read fixture imports this module directly, bypassing the `@/host/db`
+// mock above. Point its catalog reads at the same spies so reads stay isolated.
+vi.mock("@/host/db/projectsThreads.testFixtures", () => ({
+  dbGetProjects: mockedCatalogReads.projects,
+  dbGetProject: mockedCatalogReads.project,
+  dbGetState: mockedCatalogReads.state,
+  dbFindProjectByLocation: vi.fn(() => null),
+  dbGetThreads: mockedCatalogReads.threads,
+  dbGetThread: mockedCatalogReads.thread,
+  dbGetThreadsPage: mockedCatalogReads.page,
+}));
+vi.mock("@/host/db/runtimeReferenceReads.testFixtures", () => ({
+  dbGetThreadRuntimeItemCommitted: vi.fn(() => null),
+  dbGetThreadRuntimeSummariesCommitted: mockedRuntimeReads.summaries,
+  dbReadThreadRuntimeItemsPage: vi.fn(() => null),
+  dbReadThreadRuntimeItems: mockedRuntimeReads.items,
+  dbReadLatestThreadGoalItem: mockedRuntimeReads.latestGoal,
+  dbGetThreadCompletedTurns: mockedRuntimeReads.completedTurns,
+  dbGetThreadContextUsage: mockedRuntimeReads.contextUsage,
+}));
+
 // These tests own host projection behavior; the read layer supplies committed
 // data through its new aggregate seam instead of querying a real database.
-vi.mock("@/host/db/legacyCatalogReads", async () => import("./snapshotReads.testFixtures"));
-vi.mock("@/host/db/runtimeSnapshotRead", async () => import("./snapshotReads.testFixtures"));
+vi.mock("@/host/db/legacyCatalogReads.testFixtures", async () => import("./snapshotReads.testFixtures"));
+vi.mock(
+  "@/host/db/runtimeSnapshotRead.testFixtures",
+  async () => import("./snapshotReads.testFixtures"),
+);
 
 const controls: SessionConfigOptions = [
   {
@@ -133,6 +172,8 @@ function context(
 beforeEach(() => {
   resetPendingInterruptedTurnsForTests();
   vi.mocked(dbGetProjects).mockReturnValue([]);
+  vi.mocked(mockedCatalogReads.project).mockReturnValue(null);
+  vi.mocked(mockedCatalogReads.state).mockReturnValue(null);
   vi.mocked(dbGetThread).mockReturnValue(dbRow());
   vi.mocked(dbGetThreads).mockReturnValue([dbRow()]);
   vi.mocked(dbGetThreadsPage).mockReturnValue({ threads: [dbRow()], nextCursor: null });
@@ -427,3 +468,11 @@ describe("session-config pull enrichment", () => {
     },
   );
 });
+
+vi.mock("@/host/db/asyncReads", async () => ({
+  readDatabaseAsync: (await import("./snapshotReads.testFixtures")).readFixtureDatabaseAsync,
+}));
+
+vi.mock("@/host/db/terminalScrollback.testFixtures", () => ({
+  dbGetThreadTerminalScrollback: () => "",
+}));

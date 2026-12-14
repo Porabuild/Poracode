@@ -36,6 +36,7 @@ import type {
   InstalledPlugins,
   LoadedPlugin,
 } from "@/shared/contracts";
+import type { NativeSkillFile, NativeSkillRootPage } from "@/shared/supervisorNativeHostProtocol";
 import {
   deleteSkillPayloadSchema,
   importSkillsPayloadSchema,
@@ -184,6 +185,16 @@ export interface SkillsServiceOptions {
    */
   readPlugins?: (projectFsPath?: string) => readonly LoadedPlugin[];
   hostPlatform?: NodeJS.Platform;
+  /** Private hostd scanner used only for local provider roots. */
+  scanSkillRootPage?: (root: string, offset: number) => Promise<NativeSkillRootPage>;
+  /** Bounded native SKILL.md read; symlink and WSL targets stay on the local path. */
+  readNativeSkillFile?: (root: string, folderName: string) => Promise<NativeSkillFile>;
+}
+
+interface SkillRootDirent {
+  name: string;
+  isDirectory(): boolean;
+  isSymbolicLink(): boolean;
 }
 
 async function resolveWslEnvironment(
@@ -249,6 +260,8 @@ export class SkillsService {
   private readonly wslFsPath: (distro: string, linuxPath: string) => string;
   private readonly resolveAgentVersion: (kind: AgentKind, wslDistro?: string) => string | undefined;
   private readonly fetchImpl: typeof fetch;
+  private readonly scanSkillRootPage: SkillsServiceOptions["scanSkillRootPage"];
+  private readonly readNativeSkillFile: SkillsServiceOptions["readNativeSkillFile"];
   private readonly pluginSkillPolicy: PluginSkillPolicy;
   private readonly readPlugins: (projectFsPath?: string) => readonly LoadedPlugin[];
   private readonly marketplaceCache = new Map<
@@ -268,6 +281,8 @@ export class SkillsService {
     this.wslFsPath = options.wslFsPath ?? toWslUncPath;
     this.resolveAgentVersion = options.resolveAgentVersion ?? (() => undefined);
     this.fetchImpl = options.fetch ?? fetch;
+    this.scanSkillRootPage = options.scanSkillRootPage;
+    this.readNativeSkillFile = options.readNativeSkillFile;
     this.readPlugins = options.readPlugins ?? (() => []);
     this.pluginSkillPolicy = new PluginSkillPolicy({
       readPluginRoots: (projectFsPath) => this.pluginSkillRoots(projectFsPath),
@@ -1740,18 +1755,54 @@ export class SkillsService {
     issues: SkillScanIssue[],
     invocationFor?: SkillInvocationResolver,
   ): Promise<SkillEntry[]> {
-    let directories;
-    try {
-      directories = await readdir(rootPath, { withFileTypes: true });
-    } catch (error) {
-      if ((error as NodeJS.ErrnoException).code !== "ENOENT") {
+    let directories: SkillRootDirent[];
+    const nativeScan = !root.wslDistro;
+    if (nativeScan) {
+      if (!this.scanSkillRootPage || !this.readNativeSkillFile) {
+        issues.push({
+          providerId: root.providerId,
+          path: root.displayPath,
+          message: "Native skill scanner is unavailable.",
+        });
+        return [];
+      }
+      try {
+        directories = [];
+        let offset = 0;
+        while (true) {
+          const page = await this.scanSkillRootPage(rootPath, offset);
+          directories.push(
+            ...page.entries.map((entry) => ({
+              name: entry.name,
+              isDirectory: () => entry.directory,
+              isSymbolicLink: () => entry.symlink,
+            })),
+          );
+          if (page.next_offset === null) break;
+          if (page.next_offset <= offset) throw new Error("Native skill scan did not advance.");
+          offset = page.next_offset;
+        }
+      } catch (error) {
         issues.push({
           providerId: root.providerId,
           path: root.displayPath,
           message: error instanceof Error ? error.message : String(error),
         });
+        return [];
       }
-      return [];
+    } else {
+      try {
+        directories = await readdir(rootPath, { withFileTypes: true });
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code !== "ENOENT") {
+          issues.push({
+            providerId: root.providerId,
+            path: root.displayPath,
+            message: error instanceof Error ? error.message : String(error),
+          });
+        }
+        return [];
+      }
     }
 
     const wslLinks = directories.flatMap((directory) => {
@@ -1781,96 +1832,123 @@ export class SkillsService {
       });
     }
 
-    const scanned = await Promise.all(
-      directories.map(async (directory): Promise<SkillEntry | undefined> => {
-        if (
-          (!directory.isDirectory() && !directory.isSymbolicLink()) ||
-          directory.name.startsWith(".")
-        ) {
-          return undefined;
-        }
-        const absolutePath = join(rootPath, directory.name);
-        const resolvedWslLink = resolvedWslLinks.get(absolutePath);
+    const scanDirectory = async (directory: SkillRootDirent): Promise<SkillEntry | undefined> => {
+      if (
+        (!directory.isDirectory() && !directory.isSymbolicLink()) ||
+        directory.name.startsWith(".")
+      ) {
+        return undefined;
+      }
+      const absolutePath = join(rootPath, directory.name);
+      const resolvedWslLink = resolvedWslLinks.get(absolutePath);
+      const nativeFileEligible = !directory.isSymbolicLink();
         let linked = directory.isSymbolicLink();
-        let sourcePath = resolvedWslLink;
-        if (linked && !sourcePath) {
-          try {
-            const target = await readlink(absolutePath);
-            sourcePath = isAbsolute(target) ? target : resolve(dirname(absolutePath), target);
-          } catch {
-            linked = false;
-          }
-        }
-        if (
-          linked &&
-          root.origin === "external" &&
-          root.linkProjectionFromVersion !== undefined &&
-          sourcePath &&
-          isCanonicalManagedSkillPath(sourcePath, directory.name)
-        ) {
-          return undefined;
-        }
-        const readablePath = resolvedWslLink ?? absolutePath;
-        const manifest = await readManifest(readablePath);
-        if (manifest?.mode === "projection") return undefined;
-        const skillFsPath = join(readablePath, SKILL_FILE);
-        const skillFilePath = posix.join(root.displayPath, directory.name, SKILL_FILE);
-        let content: string | undefined;
-        let fileInvalidReason: SkillInvalidReason | undefined;
+      let sourcePath = resolvedWslLink;
+      if (linked && !sourcePath) {
         try {
-          const buffer = await readFile(skillFsPath);
+          const target = await readlink(absolutePath);
+          sourcePath = isAbsolute(target) ? target : resolve(dirname(absolutePath), target);
+        } catch {
+          linked = false;
+        }
+      }
+      if (
+        linked &&
+        root.origin === "external" &&
+        root.linkProjectionFromVersion !== undefined &&
+        sourcePath &&
+        isCanonicalManagedSkillPath(sourcePath, directory.name)
+      ) {
+        return undefined;
+      }
+      const readablePath = resolvedWslLink ?? absolutePath;
+      const manifest = await readManifest(readablePath);
+      if (manifest?.mode === "projection") return undefined;
+      const skillFsPath = join(readablePath, SKILL_FILE);
+      const skillFilePath = posix.join(root.displayPath, directory.name, SKILL_FILE);
+      let content: string | undefined;
+      let fileInvalidReason: SkillInvalidReason | undefined;
+      let nativeFile: NativeSkillFile | undefined;
+      if (nativeScan && nativeFileEligible && this.readNativeSkillFile) {
+        try {
+          nativeFile = await this.readNativeSkillFile(rootPath, directory.name);
+        } catch (error) {
+          fileInvalidReason = "read-error";
+          issues.push({
+            providerId: root.providerId,
+            path: skillFilePath,
+            message: error instanceof Error ? error.message : String(error),
+          });
+        }
+      }
+      if (nativeFile?.state === "ok") {
+        content = nativeFile.content;
+      } else if (nativeFile?.state === "too-large") {
+        fileInvalidReason = "too-large";
+      } else if (nativeFile?.state === "missing") {
+        fileInvalidReason = "missing-file";
+      } else if (nativeFile?.state === "read-error") {
+        fileInvalidReason = "read-error";
+      } else if (!nativeScan || !nativeFileEligible) {
+        try {
+            const buffer = await readFile(skillFsPath);
           if (buffer.length > MAX_SKILL_FILE_BYTES) fileInvalidReason = "too-large";
           else content = buffer.toString("utf8");
         } catch (error) {
           fileInvalidReason =
             (error as NodeJS.ErrnoException).code === "ENOENT" ? "missing-file" : "read-error";
         }
-        const metadata = content
-          ? parseSkillMetadata(content, directory.name)
-          : {
-              name: directory.name,
-              description: "",
-              hasFrontmatter: false,
-              hasName: false,
-              hasDescription: false,
-              fields: {},
-            };
-        const metadataInvalidReason = content
-          ? validateSkillMetadata(metadata, directory.name)
-          : undefined;
-        const invalidReason = fileInvalidReason ?? metadataInvalidReason;
-        const invocation = invocationFor?.(metadata.fields);
-        sourcePath ??= manifest?.sourcePath;
-        return {
-          id: `${root.scope}:${root.providerId}:${directory.name}:${enabled ? "on" : "off"}`,
-          name: metadata.name,
-          description: metadata.description,
-          folderName: directory.name,
-          absolutePath,
-          skillFilePath,
-          rootPath: root.fsPath,
-          providerId: root.providerId,
-          providerLabel: root.providerLabel,
-          ...(root.providerGroupId ? { providerGroupId: root.providerGroupId } : {}),
-          ...(root.providerGroupLabel ? { providerGroupLabel: root.providerGroupLabel } : {}),
-          ...(root.providerGroupOrder !== undefined
-            ? { providerGroupOrder: root.providerGroupOrder }
-            : {}),
-          scope: root.scope,
-          scopeLabel: root.scopeLabel,
-          ...(root.availability ? { availability: root.availability } : {}),
-          origin: root.origin,
-          enabled,
-          mutable: root.mutable,
-          valid: !fileInvalidReason && (root.origin === "managed" ? !metadataInvalidReason : true),
-          portable: !invalidReason,
-          linked,
-          ...(sourcePath ? { sourcePath } : {}),
-          ...(invalidReason ? { invalidReason } : {}),
-          ...(invocation ? { invocation } : {}),
-        };
-      }),
-    );
+      } else if (!fileInvalidReason) {
+        fileInvalidReason = "read-error";
+      }
+      const metadata = content
+        ? parseSkillMetadata(content, directory.name)
+        : {
+            name: directory.name,
+            description: "",
+            hasFrontmatter: false,
+            hasName: false,
+            hasDescription: false,
+            fields: {},
+          };
+      const metadataInvalidReason = content
+        ? validateSkillMetadata(metadata, directory.name)
+        : undefined;
+      const invalidReason = fileInvalidReason ?? metadataInvalidReason;
+      const invocation = invocationFor?.(metadata.fields);
+      sourcePath ??= manifest?.sourcePath;
+      return {
+        id: `${root.scope}:${root.providerId}:${directory.name}:${enabled ? "on" : "off"}`,
+        name: metadata.name,
+        description: metadata.description,
+        folderName: directory.name,
+        absolutePath,
+        skillFilePath,
+        rootPath: root.fsPath,
+        providerId: root.providerId,
+        providerLabel: root.providerLabel,
+        ...(root.providerGroupId ? { providerGroupId: root.providerGroupId } : {}),
+        ...(root.providerGroupLabel ? { providerGroupLabel: root.providerGroupLabel } : {}),
+        ...(root.providerGroupOrder !== undefined
+          ? { providerGroupOrder: root.providerGroupOrder }
+          : {}),
+        scope: root.scope,
+        scopeLabel: root.scopeLabel,
+        ...(root.availability ? { availability: root.availability } : {}),
+        origin: root.origin,
+        enabled,
+        mutable: root.mutable,
+        valid: !fileInvalidReason && (root.origin === "managed" ? !metadataInvalidReason : true),
+        portable: !invalidReason,
+        linked,
+        ...(sourcePath ? { sourcePath } : {}),
+        ...(invalidReason ? { invalidReason } : {}),
+        ...(invocation ? { invocation } : {}),
+      };
+    };
+    const scanned = nativeScan
+      ? await mapWithConcurrency(directories, 4, scanDirectory)
+      : await Promise.all(directories.map(scanDirectory));
     return scanned.filter((skill): skill is SkillEntry => skill !== undefined);
   }
 

@@ -1,4 +1,3 @@
-import { createServer, type AddressInfo } from "node:net";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   DEFAULT_REMOTE_ACCESS_HOST,
@@ -153,6 +152,12 @@ describe("remote access config", () => {
     expect(isAvailable).not.toHaveBeenCalled();
   });
 
+  it("requires an injected managed probe for automatic port selection", async () => {
+    await expect(
+      resolveRemoteAccessPort({ host: "127.0.0.1", rangeStart: 52000, rangeEnd: 52000 }),
+    ).rejects.toThrow("A managed listener port probe is required");
+  });
+
   it.each([
     ["0.0.0.0", "127.0.0.1"],
     ["::", "127.0.0.1"],
@@ -168,35 +173,25 @@ describe("remote access config", () => {
   });
 
   it("does not select a wildcard port already serving another loopback host", async () => {
-    const server = createServer();
-    await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
-    const { port } = server.address() as AddressInfo;
-    try {
-      await expect(
-        resolveRemoteAccessPort({ host: "0.0.0.0", rangeStart: port, rangeEnd: port }),
-      ).rejects.toMatchObject({ code: "EADDRINUSE" });
-    } finally {
-      await new Promise<void>((resolve, reject) => {
-        server.close((error) => (error ? reject(error) : resolve()));
-      });
-    }
+    await expect(
+      resolveRemoteAccessPort({
+        host: "0.0.0.0",
+        rangeStart: 52000,
+        rangeEnd: 52000,
+        isAvailable: async (_port, host) => host !== "127.0.0.1",
+      }),
+    ).rejects.toMatchObject({ code: "EADDRINUSE" });
   });
 
   it("does not select a loopback port another host already serves on all interfaces", async () => {
-    // Windows admits 127.0.0.1:P beside another process's 0.0.0.0:P and would
-    // then route that host's loopback clients here.
-    const server = createServer();
-    await new Promise<void>((resolve) => server.listen(0, "0.0.0.0", resolve));
-    const { port } = server.address() as AddressInfo;
-    try {
-      await expect(
-        resolveRemoteAccessPort({ host: "127.0.0.1", rangeStart: port, rangeEnd: port }),
-      ).rejects.toMatchObject({ code: "EADDRINUSE" });
-    } finally {
-      await new Promise<void>((resolve, reject) => {
-        server.close((error) => (error ? reject(error) : resolve()));
-      });
-    }
+    await expect(
+      resolveRemoteAccessPort({
+        host: "127.0.0.1",
+        rangeStart: 52000,
+        rangeEnd: 52000,
+        isAvailable: async () => false,
+      }),
+    ).rejects.toMatchObject({ code: "EADDRINUSE" });
   });
 
   it("falls back to automatic selection for an invalid environment port", async () => {

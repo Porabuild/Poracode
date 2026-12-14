@@ -2,13 +2,15 @@
 
 #![allow(clippy::expect_used)]
 
-use std::fs::{self, File, OpenOptions};
+use std::fs::{self, File, FileTimes, OpenOptions};
 use std::io::{BufWriter, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+use std::time::{Duration, UNIX_EPOCH};
 
 use poracode_usage_scanner::{
-    FieldSpec, RecordTypeFilter, ScanRequest, TokenFieldPaths, TokenTotals, cache, run, scan,
+    FieldSpec, RecordTypeFilter, SCANNER_PROTOCOL_VERSION, ScanRequest, TokenFieldPaths,
+    TokenTotals, cache, run, scan,
 };
 use serde_json::{Value, json};
 
@@ -42,6 +44,7 @@ fn request(roots: &[&Path], cache_path: Option<&Path>) -> ScanRequest {
             .collect(),
         since_ms: SINCE_MS,
         now_ms: NOW_MS,
+        previous_signature: None,
         cache_path: cache_path.map(|path| path.to_string_lossy().into_owned()),
         field_spec: spec(),
     }
@@ -133,6 +136,125 @@ fn streams_multiple_files_and_aggregates_per_model() {
     assert_eq!(totals(response.per_model.get("model-sonnet")), 162);
     assert_eq!(totals(response.per_model.get("model-opus")), 206);
     assert_eq!(response.per_model.len(), 2);
+}
+
+#[test]
+fn discovers_nested_recent_and_future_mtime_logs_once_and_ignores_old_and_cache_files() {
+    let directory = tempfile::tempdir().expect("tempdir");
+    let root = directory.path().join("logs");
+    let nested = root.join("project").join("sessions");
+    let recent = nested.join("recent.jsonl");
+    let future_mtime = nested.join("future-mtime.jsonl");
+    let old = root.join("old.jsonl");
+    let cache_path = root.join(".cache").join("usage-scanner-cache.json");
+    write_file(&recent, &[line("recent", "r1", "model-sonnet", 10)]);
+    write_file(
+        &future_mtime,
+        &[line("future-mtime", "r4", "model-sonnet", 20)],
+    );
+    write_file(&old, &[line("old", "r2", "model-opus", 999)]);
+    write_file(
+        &root.join("project").join("uppercase.JSONL"),
+        &[line("upper", "r3", "model-opus", 500)],
+    );
+    write_file(&cache_path, &["not a usage log".to_owned()]);
+    File::open(&old)
+        .expect("open old fixture")
+        .set_times(
+            FileTimes::new().set_modified(
+                UNIX_EPOCH + Duration::from_millis((SINCE_MS - 24 * 60 * 60 * 1000) as u64),
+            ),
+        )
+        .expect("set old fixture mtime");
+    File::open(&future_mtime)
+        .expect("open future-mtime fixture")
+        .set_times(FileTimes::new().set_modified(
+            UNIX_EPOCH + Duration::from_millis(1_830_297_600_000),
+        ))
+        .expect("set future fixture mtime");
+
+    let missing_root = root.join("missing");
+    let response = scan(&request(
+        &[&root, &nested, &root, &missing_root],
+        Some(&cache_path),
+    ));
+
+    assert_eq!(response.files_scanned, 2, "nested duplicate roots scan once");
+    assert_eq!(response.files_ignored, 1, "old log is ignored by mtime");
+    assert_eq!(totals(response.per_model.get("model-sonnet")), 42);
+    assert!(!response.per_model.contains_key("model-opus"));
+}
+
+#[cfg(unix)]
+#[test]
+fn does_not_follow_symlinked_log_files_or_nested_directories() {
+    use std::os::unix::fs::symlink;
+
+    let directory = tempfile::tempdir().expect("tempdir");
+    let root = directory.path().join("root");
+    let outside = directory.path().join("outside");
+    fs::create_dir_all(&root).expect("create root");
+    fs::create_dir_all(&outside).expect("create outside");
+    write_file(&root.join("owned.jsonl"), &[line("owned", "r1", "model-sonnet", 10)]);
+    write_file(&outside.join("external.jsonl"), &[line("external", "r2", "model-opus", 999)]);
+    symlink(outside.join("external.jsonl"), root.join("linked.jsonl")).expect("link file");
+    symlink(&outside, root.join("linked-dir")).expect("link directory");
+
+    let response = scan(&request(&[&root], None));
+
+    assert_eq!(response.files_scanned, 1);
+    assert_eq!(totals(response.per_model.get("model-sonnet")), 16);
+    assert!(!response.per_model.contains_key("model-opus"));
+}
+
+#[cfg(unix)]
+#[test]
+fn accepts_a_symlink_as_the_requested_root() {
+    use std::os::unix::fs::symlink;
+
+    let directory = tempfile::tempdir().expect("tempdir");
+    let real_root = directory.path().join("real-root");
+    let linked_root = directory.path().join("linked-root");
+    write_file(
+        &real_root.join("nested").join("session.jsonl"),
+        &[line("linked", "r1", "model-sonnet", 10)],
+    );
+    symlink(&real_root, &linked_root).expect("link root");
+
+    let response = scan(&request(&[&linked_root], None));
+
+    assert_eq!(response.files_scanned, 1);
+    assert_eq!(totals(response.per_model.get("model-sonnet")), 16);
+}
+
+#[test]
+fn reports_a_stable_inventory_signature_and_detects_new_nested_logs() {
+    let directory = tempfile::tempdir().expect("tempdir");
+    let root = directory.path();
+    let nested_root = root.join("nested");
+    let first = root.join("one.jsonl");
+    write_file(&first, &[line("first", "r1", "model-sonnet", 10)]);
+
+    let baseline = scan(&request(&[root, &nested_root], None));
+    assert!(!baseline.signature.is_empty());
+    assert!(!baseline.unchanged);
+
+    let mut repeated_request = request(&[root, &nested_root], None);
+    repeated_request.previous_signature = Some(baseline.signature.clone());
+    let repeated = scan(&repeated_request);
+    assert_eq!(repeated.signature, baseline.signature);
+    assert!(repeated.unchanged);
+    assert_eq!(repeated.files_scanned, 0);
+    assert_eq!(repeated.files_cached, 0);
+    assert_eq!(repeated.bytes_read, 0);
+
+    let nested = nested_root.join("two.jsonl");
+    write_file(&nested, &[line("second", "r2", "model-opus", 20)]);
+    let changed = scan(&repeated_request);
+    assert_ne!(changed.signature, baseline.signature);
+    assert!(!changed.unchanged);
+    assert_eq!(totals(changed.per_model.get("model-sonnet")), 16);
+    assert_eq!(totals(changed.per_model.get("model-opus")), 26);
 }
 
 #[test]
@@ -503,7 +625,7 @@ fn cli_handshake_and_scan_round_trip() {
     assert!(hello.status.success());
     let hello: Value = serde_json::from_slice(&hello.stdout).expect("hello JSON");
     assert_eq!(hello["helper"], "poracode-usage-scanner");
-    assert_eq!(hello["protocolVersion"], 1);
+    assert_eq!(hello["protocolVersion"], SCANNER_PROTOCOL_VERSION);
     let expected_platform = if cfg!(windows) {
         "win32"
     } else if cfg!(target_os = "macos") {

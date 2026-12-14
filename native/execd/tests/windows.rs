@@ -355,7 +355,39 @@ fn fill_stdout<R: Read + AsRawHandle>(stdout: &BufReader<R>) -> (HANDLE, u32) {
 fn pipe_near_capacity(available: u32, capacity: u32) -> bool {
     available >= capacity - capacity / 4
 }
+// These ConPTY fixtures have no status rules. An OSC control frame must be
+// immediately followed by the output that produced it, even under pressure.
+// Validate both on the same deadline and let callers check the raw bytes.
 fn read_before<R: Read + AsRawHandle>(
+    stdout: &mut BufReader<R>,
+    pipe: HANDLE,
+    deadline: Instant,
+    detail: &str,
+) -> Value {
+    let frame = read_frame_before(stdout, pipe, deadline, detail);
+    if frame["type"] != "terminal-osc" {
+        return frame;
+    }
+    let events = frame["events"].as_array().expect("OSC events");
+    assert!(!events.is_empty());
+    let output = read_frame_before(stdout, pipe, deadline, detail);
+    assert_eq!(output["type"], "output", "unpaired OSC control frame");
+    for field in [
+        "v",
+        "rootId",
+        "operationId",
+        "operationSeq",
+        "executionGenerationId",
+        "leaseId",
+        "streamGenerationId",
+    ] {
+        assert!(!frame[field].is_null(), "missing OSC {field}");
+        assert_eq!(frame[field], output[field], "OSC/output {field} mismatch");
+    }
+    output
+}
+
+fn read_frame_before<R: Read + AsRawHandle>(
     stdout: &mut BufReader<R>,
     pipe: HANDLE,
     deadline: Instant,
@@ -439,6 +471,51 @@ fn wait_for_retirement(dir: &Dir, child: &mut Child, target: &Value, deadline: I
         thread::sleep(Duration::from_millis(10));
     }
 }
+// The writer is a duplicate of the same synchronous Windows pipe handle.
+// A blocking read while idle prevents the next control write (including
+// shutdown) from acquiring the handle. Only read when data is available.
+fn spawn_frame_reader(
+    mut reader: BufReader<File>,
+    tx: mpsc::Sender<Value>,
+    stop: Arc<AtomicBool>,
+) -> thread::JoinHandle<()> {
+    thread::spawn(move || {
+        let pipe = HANDLE(reader.get_ref().as_raw_handle());
+        let mut line = Vec::new();
+        while !stop.load(Ordering::Acquire) {
+            if reader.buffer().is_empty() {
+                let mut available = 0;
+                if unsafe { PeekNamedPipe(pipe, None, 0, None, Some(&mut available), None) }
+                    .is_err()
+                {
+                    break;
+                }
+                if available == 0 {
+                    thread::sleep(Duration::from_millis(5));
+                    continue;
+                }
+                if reader.fill_buf().map_or(true, |buffer| buffer.is_empty()) {
+                    break;
+                }
+            }
+            let buffered = reader.buffer();
+            let newline = buffered.iter().position(|byte| *byte == b'\n');
+            let length = newline.map_or(buffered.len(), |index| index + 1);
+            line.extend_from_slice(&buffered[..length]);
+            reader.consume(length);
+            if newline.is_some() {
+                let Ok(frame) = serde_json::from_slice(&line) else {
+                    break;
+                };
+                if tx.send(frame).is_err() {
+                    break;
+                }
+                line.clear();
+            }
+        }
+    })
+}
+
 struct Service {
     child: Child,
     frames: Receiver<Value>,
@@ -486,7 +563,7 @@ impl Service {
     fn connect(&mut self, epoch: u64, authority_id: &str) {
         self.disconnect();
         self.incarnation += 1;
-        let (pipe, mut reader, accepted) = connect(
+        let (pipe, reader, accepted) = connect(
             &self.endpoint,
             &self.instance,
             epoch,
@@ -499,41 +576,7 @@ impl Service {
         } else {
             let stop = Arc::new(AtomicBool::new(false));
             self.reader_stop = Some(stop.clone());
-            self.reader = Some(thread::spawn(move || {
-                let pipe = HANDLE(reader.get_ref().as_raw_handle());
-                let mut line = Vec::new();
-                while !stop.load(Ordering::Acquire) {
-                    if reader.buffer().is_empty() {
-                        let mut available = 0;
-                        if unsafe { PeekNamedPipe(pipe, None, 0, None, Some(&mut available), None) }
-                            .is_err()
-                        {
-                            break;
-                        }
-                        if available == 0 {
-                            thread::sleep(Duration::from_millis(5));
-                            continue;
-                        }
-                        if reader.fill_buf().map_or(true, |buffer| buffer.is_empty()) {
-                            break;
-                        }
-                    }
-                    let buffered = reader.buffer();
-                    let newline = buffered.iter().position(|byte| *byte == b'\n');
-                    let length = newline.map_or(buffered.len(), |index| index + 1);
-                    line.extend_from_slice(&buffered[..length]);
-                    reader.consume(length);
-                    if newline.is_some() {
-                        let Ok(frame) = serde_json::from_slice(&line) else {
-                            break;
-                        };
-                        if tx.send(frame).is_err() {
-                            break;
-                        }
-                        line.clear();
-                    }
-                }
-            }));
+            self.reader = Some(spawn_frame_reader(reader, tx, stop));
         }
         self.pipe = Some(pipe);
         self.frames = frames;
@@ -2162,17 +2205,7 @@ fn deferred_start_close_is_durable_and_does_not_block_other_executions() {
     );
     send_frame(&mut stdin, "close", noisy);
     let (tx, frames) = mpsc::channel();
-    let reader = thread::spawn(move || {
-        for line in stdout.lines() {
-            let Ok(line) = line else { break };
-            let Ok(frame) = serde_json::from_str::<Value>(&line) else {
-                break;
-            };
-            if tx.send(frame).is_err() {
-                break;
-            }
-        }
-    });
+    let reader = spawn_frame_reader(stdout, tx, Arc::new(AtomicBool::new(false)));
     let expected_output = format!("ACTIVE_OUTPUT_{emit_input}");
     let deadline = Instant::now() + Duration::from_secs(12);
     let mut refusal = false;

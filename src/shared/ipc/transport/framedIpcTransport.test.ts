@@ -1,3 +1,4 @@
+import { createProcessIpcTransport, type ProcessIpcSource } from "./framedChild.testFixtures";
 import { EventEmitter } from "node:events";
 import { connect, createServer, type AddressInfo, type Server, type Socket } from "node:net";
 import type { Duplex } from "node:stream";
@@ -5,13 +6,13 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   FRAMED_IPC_FRAME_HEADER_BYTES,
   FRAMED_IPC_FRAME_KIND_JSON,
+  FRAMED_IPC_FRAME_KIND_NATIVE_REQUEST,
   FRAMED_IPC_MAX_FRAME_BYTES,
   FRAMED_IPC_PROTOCOL_VERSION,
   FramedIpcTransport,
-  createProcessIpcTransport,
+  prepareJsonFrame,
   type FramedIpcHello,
   type FramedIpcTransportOptions,
-  type ProcessIpcSource,
 } from "./framedIpcTransport";
 
 const cleanups: Array<() => void> = [];
@@ -189,6 +190,110 @@ describe("FramedIpcTransport", () => {
     await expect(fromSupervisor).resolves.toEqual(reply);
   });
 
+  it("reuses a prepared ordinary JSON frame at its exact byte limit", async () => {
+    const message = { text: "x".repeat(256) };
+    const maxFrameBytes = Buffer.byteLength(JSON.stringify(message), "utf8");
+    const { host, supervisor, supervisorSocket } = await createPair({ host: { maxFrameBytes } });
+    await Promise.all([host.ready, supervisor.ready]);
+
+    const prepared = prepareJsonFrame(message, maxFrameBytes);
+    expect(prepared.byteLength).toBe(maxFrameBytes + FRAMED_IPC_FRAME_HEADER_BYTES);
+    expect(() => prepareJsonFrame(message, maxFrameBytes - 1)).toThrow(/exceeds/);
+
+    const wireFrame = new Promise<Buffer>((resolve) => {
+      supervisorSocket.once("data", (chunk) => resolve(Buffer.from(chunk)));
+    });
+    const received = new Promise<unknown>((resolve) => supervisor.onMessage(resolve));
+    expect(host.send(prepared)).toBe(true);
+
+    const frame = await wireFrame;
+    expect(frame.readUInt32BE(0)).toBe(maxFrameBytes);
+    expect(frame[FRAMED_IPC_FRAME_HEADER_BYTES - 1]).toBe(FRAMED_IPC_FRAME_KIND_JSON);
+    await expect(received).resolves.toEqual(message);
+  });
+
+  it("enforces the receiving transport limit when sending a prepared frame", async () => {
+    const { host, supervisor } = await createPair({ host: { maxFrameBytes: 160 } });
+    await Promise.all([host.ready, supervisor.ready]);
+    const prepared = prepareJsonFrame({ text: "x".repeat(256) }, 512);
+    const sent = new Promise<Error | null>((resolve) => {
+      expect(host.send(prepared, resolve)).toBe(false);
+    });
+
+    await expect(sent).resolves.toMatchObject({ message: expect.stringContaining("exceeds") });
+    host.close();
+  });
+
+  it("sends native request frames only from a token-authenticated supervisor", async () => {
+    const { host, supervisor, hostSocket } = await createPair({
+      host: { expectedToken: "native-relay-token" },
+      supervisor: { token: "native-relay-token" },
+    });
+    await Promise.all([host.ready, supervisor.ready]);
+
+    const rawFrame = new Promise<Buffer>((resolve) => {
+      hostSocket.once("data", (chunk) => resolve(Buffer.from(chunk)));
+    });
+    const flushed = new Promise<Error | null>((resolve) => {
+      expect(supervisor.sendNativeRequest({ op: "native.query", params: { id: 7 } }, resolve)).toBe(
+        true,
+      );
+    });
+    expect(await flushed).toBeNull();
+    const frame = await rawFrame;
+    expect(frame[FRAMED_IPC_FRAME_HEADER_BYTES - 1]).toBe(FRAMED_IPC_FRAME_KIND_NATIVE_REQUEST);
+    expect(frame.subarray(FRAMED_IPC_FRAME_HEADER_BYTES).toString("utf8")).toBe(
+      JSON.stringify({ op: "native.query", params: { id: 7 } }),
+    );
+
+    const pair = await createPair({
+      host: { expectedToken: "native-relay-token" },
+      supervisor: { token: "native-relay-token" },
+    });
+    await Promise.all([pair.host.ready, pair.supervisor.ready]);
+    const prepared = prepareJsonFrame({ op: "native.prepared" });
+    const preparedError = new Promise<Error | null>((resolve) => {
+      expect(pair.supervisor.sendNativeRequest(prepared, resolve)).toBe(false);
+    });
+    await expect(preparedError).resolves.toMatchObject({
+      message: expect.stringContaining("Prepared frames can only be sent as ordinary JSON"),
+    });
+  });
+
+  it("refuses native request frames from unauthenticated or host-role channels", async () => {
+    const { host, supervisor } = await createPair();
+    await Promise.all([host.ready, supervisor.ready]);
+    const unauthenticatedCallback = vi.fn<(error: Error | null) => void>();
+    expect(supervisor.sendNativeRequest({ op: "native.query" }, unauthenticatedCallback)).toBe(
+      false,
+    );
+    await vi.waitFor(() =>
+      expect(unauthenticatedCallback).toHaveBeenCalledWith(
+        expect.objectContaining({ message: expect.stringMatching(/authenticated supervisor/) }),
+      ),
+    );
+
+    const hostCallback = vi.fn<(error: Error | null) => void>();
+    expect(host.sendNativeRequest({ op: "native.query" }, hostCallback)).toBe(false);
+    await vi.waitFor(() =>
+      expect(hostCallback).toHaveBeenCalledWith(
+        expect.objectContaining({ message: expect.stringMatching(/authenticated supervisor/) }),
+      ),
+    );
+  });
+
+  it("rejects native request frame kinds on Node inbound channels", async () => {
+    const { host, supervisorSocket } = await createPair();
+    const closed = new Promise<Error | undefined>((resolve) => host.onClose(resolve));
+    await host.ready;
+    supervisorSocket.write(
+      encodeFrame({ op: "native.query" }, FRAMED_IPC_FRAME_KIND_NATIVE_REQUEST),
+    );
+    expect((await closed)?.message).toContain(
+      `frame kind ${FRAMED_IPC_FRAME_KIND_NATIVE_REQUEST} is not supported`,
+    );
+  });
+
   it("decodes frames split across TCP chunks", async () => {
     const { hostSocket, supervisorSocket } = await connectLoopbackSockets();
     const host = new FramedIpcTransport(hostSocket, { role: "host" });
@@ -223,6 +328,22 @@ describe("FramedIpcTransport", () => {
 
     await host.ready;
     await vi.waitFor(() => expect(messages).toEqual([{ id: 1 }, { id: 2 }, { id: 3 }]));
+  });
+
+  it("rejects invalid UTF-8 even inside a JSON string", async () => {
+    const { host, supervisorSocket } = await createPair();
+    const closed = new Promise<Error | undefined>((resolve) => host.onClose(resolve));
+    const bytes = encodeFrame("x");
+    bytes[FRAMED_IPC_FRAME_HEADER_BYTES + 1] = 0xff;
+    supervisorSocket.write(bytes);
+    expect((await closed)?.message).toContain("UTF-8");
+  });
+
+  it("reports a partial frame when its peer closes", async () => {
+    const { host, supervisorSocket } = await createPair();
+    const closed = new Promise<Error | undefined>((resolve) => host.onClose(resolve));
+    supervisorSocket.end(encodeFrame({ body: "unfinished" }).subarray(0, -2));
+    expect((await closed)?.message).toContain("Truncated");
   });
 
   it("round-trips a 4 MiB payload through the framed transport", async () => {

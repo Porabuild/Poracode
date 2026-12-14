@@ -1,7 +1,6 @@
 import { existsSync } from "node:fs";
 import { join } from "node:path";
 import { HostOwnerController } from "@/backend/ownership/HostOwnerController";
-import { acquireHostDataFenceWithWait } from "@/backend/ownership/hostDataFence";
 import { readHostCredentialState } from "@/backend/ownership/hostCredentialState";
 import { migrateHeadlessCredentialsToNativeOnly } from "@/backend/ownership/credentialMigration";
 import {
@@ -44,6 +43,7 @@ export interface HeadlessRemoteHostOptions {
   readonly isDev?: boolean;
   /** Path to the bundled `supervisor.cjs` the host should fork. */
   readonly supervisorPath: string;
+  /** @deprecated Accepted for existing CLI launchers only. Native hosts own every read. */
   readonly databaseReadWorkerPath?: string;
   readonly sessionExportWorkerPath?: string;
   /** Directory of in-WSL helper assets; forwarded to the supervisor for parity. */
@@ -156,6 +156,7 @@ export interface HeadlessRemoteHost {
 
 // SQLite and the configured credential key are process-owned singletons.
 let activeOwner: HostOwnerController | undefined;
+let acquiringOwner = false;
 
 /**
  * Decide whether this installation starts in OS-native custody
@@ -224,11 +225,14 @@ export async function createHeadlessRemoteHost(
     throw new Error(
       "Local task ownership cannot stage an upgrade, register a browser host or use a relay.",
     );
-  if (activeOwner) throw new Error("This process already owns a headless host.");
-  const owner = HostOwnerController.acquire(
-    options.baseDir ?? resolvePoracodeBaseDir(),
-    "headless",
-  );
+  if (activeOwner || acquiringOwner) throw new Error("This process already owns a headless host.");
+  acquiringOwner = true;
+  let owner: HostOwnerController;
+  try {
+    owner = await HostOwnerController.acquireHeadless(options.baseDir ?? resolvePoracodeBaseDir());
+  } finally {
+    acquiringOwner = false;
+  }
   activeOwner = owner;
   const cancelStartup = () => owner.cancelStartup();
   options.signal?.addEventListener("abort", cancelStartup, { once: true });
@@ -238,11 +242,7 @@ export async function createHeadlessRemoteHost(
     if (activeOwner === owner) activeOwner = undefined;
   };
   try {
-    // An orphaned desktop backend can retain data custody after its owner exits.
-    // Probe before root/key preparation; our held kernel lease closes the gap
-    // after releasing the probe and protects the in-process headless database.
-    const dataFence = await acquireHostDataFenceWithWait(owner.lease.paths.dataFencePath);
-    dataFence.release();
+    // The native owner already holds both locks before any root or key work.
     options.signal?.throwIfAborted();
     const osNativeCustody = await resolveHeadlessOsNativeCustody(owner, options);
     options.signal?.throwIfAborted();

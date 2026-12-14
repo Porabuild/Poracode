@@ -7,15 +7,16 @@ import type { RuntimeEvent, Thread } from "@/shared/contracts";
 import { runtimeEventSchema } from "@/shared/contracts/runtimeEvent";
 import type { LiveEventInterests } from "@/shared/liveEventInterests";
 import { closeDatabase, getSqlite, initDatabase } from "@/host/db/connection";
-import { dbUpsertProject, dbUpsertThread } from "@/host/db/projectsThreads";
+import { dbUpsertThread } from "@/host/db/threadWrites.testFixtures";
+import { dbUpsertProject } from "@/host/db/projectWrites.testFixtures";
 import {
   applyThreadRuntimeEventsNow,
   resetRuntimeItemsWriterCache,
-} from "@/host/db/runtimeItemsWriter";
+} from "@/host/db/runtimeItemsWriter.testFixtures";
 import { assembleItemStreams, readStreamTails } from "@/host/db/runtimeStreamStore";
 import { readRuntimeStreamHeads } from "@/host/db/runtimeStreamHeadRead";
 import { RuntimeWriteQueue } from "@/host/db/runtimeWriteQueue";
-import { RemoteAccessServer, type RemoteAccessServerInfo } from "./RemoteAccessServer";
+import { RemoteAccessServer, type RemoteAccessServerInfo } from "./RemoteAccessServer.testFixtures";
 import type { RemoteBroadcastEvent } from "./server/context";
 
 /**
@@ -380,7 +381,7 @@ async function connectFanOutClient(
   const principal = Math.floor(index / SOCKETS_PER_PRINCIPAL);
   let accessToken = principalTokens.get(principal);
   if (accessToken === undefined) {
-    const pairingUrl = server.issueIndependentPairingUrl(`amp-principal-${principal}`);
+    const pairingUrl = await server.issueIndependentPairingUrl(`amp-principal-${principal}`);
     const credential = new URLSearchParams(new URL(pairingUrl).hash.slice(1)).get("token");
     if (!credential) throw new Error("Independent pairing URL carries no credential.");
     const tokenResponse = await fetch(new URL("/oauth/token", info.httpBaseUrl), {

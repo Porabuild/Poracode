@@ -1,38 +1,19 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { ScheduledTask, ScheduledTaskRun } from "@/shared/contracts";
 import type { ScheduleStore } from "./ScheduleService";
-import {
-  createRoutedScheduleStore,
-  projectScheduleRunState,
-  routeScheduleRunState,
-  routeScheduleRunsInterrupt,
-} from "./writeRouting";
+import { createRoutedScheduleStore } from "./writeRouting";
+import { nativeSchedules } from "@/host/db/scheduleRuns";
 
-const writer = vi.hoisted(() => {
-  const state = { ready: false, denyRouting: false };
-  const executeOp = vi.fn<(op: string, params: Record<string, unknown>) => Promise<unknown>>(
+const writer = vi.hoisted(() => ({
+  state: { ready: false },
+  executeOp: vi.fn<(op: string, params: Record<string, unknown>) => Promise<unknown>>(
     async () => null,
-  );
-  const tryExecute = vi.fn<
-    (
-      op: string,
-      params: Record<string, unknown>,
-    ) => Promise<{ routed: false } | { routed: true; result: unknown }>
-  >(async (op, params) => {
-    if (!state.ready || state.denyRouting) return { routed: false } as const;
-    return { routed: true as const, result: await executeOp(op, params) };
-  });
-  return { state, executeOp, tryExecute };
-});
-
-vi.mock("@/host/db/asyncWrites", async (importOriginal) => {
-  const actual = await importOriginal<typeof import("@/host/db/asyncWrites")>();
-  return {
-    ...actual,
-    isAsyncDatabaseWritesReady: () => writer.state.ready,
-    tryExecuteAsyncDatabaseOp: writer.tryExecute,
-  };
-});
+  ),
+}));
+vi.mock("@/host/db/asyncWrites", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/host/db/asyncWrites")>()),
+  getAsyncDatabaseWrites: () => (writer.state.ready ? writer : null),
+}));
 
 const task: ScheduledTask = {
   id: "11111111-1111-4111-8111-111111111111",
@@ -98,23 +79,21 @@ function memoryStore() {
 
 beforeEach(() => {
   writer.state.ready = false;
-  writer.state.denyRouting = false;
   writer.executeOp.mockClear();
-  writer.tryExecute.mockClear();
 });
 
 describe("createRoutedScheduleStore", () => {
   it("routes schedule mutations through the writer with exact op params", async () => {
     writer.state.ready = true;
     const base = memoryStore();
-    const store = createRoutedScheduleStore(base);
+    const store = createRoutedScheduleStore(base, { storedConfig: () => null });
 
     store.upsert(task);
     store.patchRuntime(task.id, { enabled: false, updatedAt: task.updatedAt });
     store.delete(task.id);
 
     expect(writer.executeOp.mock.calls).toEqual([
-      ["upsert_schedule", { task }],
+      ["upsert_schedule_reviewed", { task, expectedConfig: null }],
       [
         "patch_schedule_runtime",
         { id: task.id, patch: { enabled: false, updatedAt: task.updatedAt } },
@@ -128,55 +107,48 @@ describe("createRoutedScheduleStore", () => {
     expect(base.upsert).not.toHaveBeenCalled();
   });
 
-  it("keeps the synchronous SQLite store when no writer is ready", () => {
+  it("refuses all mutations without a writer", () => {
     const base = memoryStore();
     const store = createRoutedScheduleStore(base);
-
-    store.upsert(task);
-    store.patchRuntime(task.id, { enabled: false, updatedAt: task.updatedAt });
-    store.delete(task.id);
-
-    expect(base.upsert).toHaveBeenCalledWith(task);
-    expect(base.patchRuntime).toHaveBeenCalledWith(task.id, {
-      enabled: false,
-      updatedAt: task.updatedAt,
-    });
-    expect(base.delete).toHaveBeenCalledWith(task.id);
-    expect(writer.tryExecute).not.toHaveBeenCalled();
-  });
-
-  it("falls back once the writer declines the op during routing", async () => {
-    writer.state.ready = true;
-    writer.state.denyRouting = true;
-    const base = memoryStore();
-    const store = createRoutedScheduleStore(base);
-
-    store.upsert(task);
-
-    expect(writer.tryExecute).toHaveBeenCalledWith("upsert_schedule", { task });
+    expect(() => store.upsert(task)).toThrow(/Native host unavailable/);
+    expect(() => store.delete(task.id)).toThrow(/Native host unavailable/);
+    expect(() => store.patchRuntime(task.id, { updatedAt: task.updatedAt })).toThrow(
+      /Native host unavailable/,
+    );
     expect(base.upsert).not.toHaveBeenCalled();
-    await Promise.resolve();
-    expect(base.upsert).toHaveBeenCalledWith(task);
+    expect(base.delete).not.toHaveBeenCalled();
+    expect(base.patchRuntime).not.toHaveBeenCalled();
   });
 
-  it("runs the caller's stored-selection guard before a routed full save", () => {
+  it("rejects a failed receipt without applying a synchronous edit", async () => {
     writer.state.ready = true;
     const base = memoryStore();
-    const guard = vi.fn<(entry: ScheduledTask) => void>(() => {
-      throw new Error("unsupported stored selection");
-    });
-    const store = createRoutedScheduleStore(base, { assertReplaceable: guard });
+    const failure = new Error("full");
+    const reportError = vi.fn<(id: string, error: unknown) => void>();
+    const store = createRoutedScheduleStore(base, { storedConfig: () => null, reportError });
+    writer.executeOp.mockRejectedValueOnce(failure);
+    store.upsert(task);
+    await expect(store.pending?.(task.id)).rejects.toBe(failure);
+    expect(store.get(task.id)).toBeNull();
+    expect(reportError).toHaveBeenCalledExactlyOnceWith(task.id, failure);
+    expect(base.upsert).not.toHaveBeenCalled();
+  });
 
-    expect(() => store.upsert(task)).toThrow("unsupported stored selection");
-    expect(guard).toHaveBeenCalledWith(task);
-    expect(writer.tryExecute).not.toHaveBeenCalled();
+  it("guards the actual stored bytes before a full save", () => {
+    writer.state.ready = true;
+    const base = memoryStore();
+    const store = createRoutedScheduleStore(base, {
+      storedConfig: () => JSON.stringify({ selectionBinding: { version: 2 } }),
+    });
+    expect(() => store.upsert(task)).toThrow(/unsupported selection data/i);
+    expect(writer.executeOp).not.toHaveBeenCalled();
     expect(base.upsert).not.toHaveBeenCalled();
   });
 
   it("observes a routed upsert immediately and clears the overlay once the write settles", async () => {
     writer.state.ready = true;
     const base = memoryStore();
-    const store = createRoutedScheduleStore(base);
+    const store = createRoutedScheduleStore(base, { storedConfig: () => null });
     const pendingWrite = Promise.withResolvers<unknown>();
     writer.executeOp.mockImplementationOnce(() => pendingWrite.promise);
     const updated = { ...task, name: "Updated brief" };
@@ -196,7 +168,7 @@ describe("createRoutedScheduleStore", () => {
     writer.state.ready = true;
     const base = memoryStore();
     base.upsert(task);
-    const store = createRoutedScheduleStore(base);
+    const store = createRoutedScheduleStore(base, { storedConfig: () => null });
     const patch = { enabled: false, nextRunAt: null, updatedAt: task.updatedAt };
     const patchWrite = Promise.withResolvers<unknown>();
     writer.executeOp.mockImplementationOnce(() => patchWrite.promise);
@@ -226,7 +198,7 @@ describe("createRoutedScheduleStore", () => {
     writer.state.ready = true;
     const base = memoryStore();
     base.upsert(task);
-    const store = createRoutedScheduleStore(base);
+    const store = createRoutedScheduleStore(base, { storedConfig: () => null });
     const firstWrite = Promise.withResolvers<unknown>();
     const secondWrite = Promise.withResolvers<unknown>();
     writer.executeOp
@@ -247,103 +219,86 @@ describe("createRoutedScheduleStore", () => {
   });
 });
 
-describe("routeScheduleRunState", () => {
-  it("posts the unread transition and returns the local projection", () => {
+describe("native schedule ledger", () => {
+  it("waits for committed edits and uses the authoritative result", async () => {
     writer.state.ready = true;
-    const fallback = vi.fn<() => ScheduledTaskRun | null>(() => null);
-    const result = routeScheduleRunState(
-      { id: run.id, unread: false },
-      {
-        fallback,
-        current: () => run,
-        now: () => "2026-07-10T00:05:00.000Z",
-      },
-    );
-
-    expect(writer.executeOp).toHaveBeenCalledWith("update_schedule_run_state", {
+    const ledger = nativeSchedules();
+    const gate = Promise.withResolvers<unknown>();
+    writer.executeOp.mockReturnValueOnce(gate.promise);
+    const done = vi.fn<() => void>();
+    const result = ledger.updateRunState({ id: run.id, unread: true });
+    void result.then(done);
+    await flush();
+    expect(done).not.toHaveBeenCalled();
+    expect(writer.executeOp).toHaveBeenCalledExactlyOnceWith("update_schedule_run_state", {
       id: run.id,
-      unread: false,
+      unread: true,
     });
-    expect(fallback).not.toHaveBeenCalled();
-    expect(result).toMatchObject({
-      id: run.id,
-      result: { outcome: "unknown", severity: "info", unread: false, archivedAt: null },
-    });
+    gate.resolve(run);
+    await expect(result).resolves.toEqual(run);
   });
-
-  it("passes the archive timestamp so the projection matches the writer", () => {
+  it("rejects a write failure and a mismatched archive receipt", async () => {
     writer.state.ready = true;
-    const archivedAt = "2026-07-10T00:05:00.000Z";
-    const current = {
-      ...run,
-      result: {
-        outcome: "no-findings" as const,
-        summary: "Done",
-        severity: "info" as const,
-        unread: true,
-        archivedAt: null,
-        changedFiles: [],
-        stopReason: null,
-      },
-    };
-    const result = routeScheduleRunState(
-      { id: run.id, archived: true },
-      { fallback: () => null, current: () => current, now: () => archivedAt },
-    );
-
-    expect(writer.executeOp).toHaveBeenCalledWith("update_schedule_run_state", {
-      id: run.id,
-      archived: true,
-      archivedAt,
-    });
-    expect(result?.result).toMatchObject({ archivedAt, unread: false });
-    expect(projectScheduleRunState(current, { id: run.id, archived: true }, archivedAt)).toEqual(
-      result,
+    const ledger = nativeSchedules();
+    writer.executeOp
+      .mockRejectedValueOnce(new Error("refused"))
+      .mockResolvedValueOnce({ ...run, id: task.id });
+    await expect(ledger.updateRunState({ id: run.id, archived: true })).rejects.toThrow("refused");
+    await expect(ledger.updateRunState({ id: run.id, archived: true })).rejects.toThrow(
+      "another run",
     );
   });
-
-  it("uses the SQLite transition when no writer is ready", () => {
-    const fallback = vi.fn<() => ScheduledTaskRun | null>(() => run);
-    expect(
-      routeScheduleRunState(
-        { id: run.id, unread: false },
-        { fallback, current: () => run, now: () => "2026-07-10T00:05:00.000Z" },
-      ),
-    ).toBe(run);
-    expect(fallback).toHaveBeenCalledTimes(1);
-    expect(writer.tryExecute).not.toHaveBeenCalled();
-  });
-
-  it("persists through SQLite when the writer declines during routing", async () => {
+  it("cannot switch to a replacement owner after startup", async () => {
+    const ledger = nativeSchedules();
     writer.state.ready = true;
-    writer.state.denyRouting = true;
-    const fallback = vi.fn<() => ScheduledTaskRun | null>(() => run);
-    routeScheduleRunState(
-      { id: run.id, unread: false },
-      { fallback, current: () => run, now: () => "2026-07-10T00:05:00.000Z" },
+    await expect(ledger.updateRunState({ id: run.id, archived: false })).rejects.toThrow(
+      /Native host unavailable/,
     );
-    expect(fallback).not.toHaveBeenCalled();
-    await Promise.resolve();
-    expect(fallback).toHaveBeenCalledTimes(1);
+    expect(writer.executeOp).not.toHaveBeenCalled();
   });
-});
-
-describe("routeScheduleRunsInterrupt", () => {
-  it("routes startup interruption when the writer is ready", () => {
+  it("rejects a lost receipt rather than retrying after shutdown", async () => {
     writer.state.ready = true;
-    const fallback = vi.fn<() => void>();
-    routeScheduleRunsInterrupt(task.id, "2026-07-10T00:05:00.000Z", fallback);
-    expect(writer.executeOp).toHaveBeenCalledWith("interrupt_schedule_runs", {
+    const pending = nativeSchedules().updateRunState({ id: run.id, unread: false });
+    writer.state.ready = false;
+    await expect(pending).rejects.toThrow(/Native host unavailable/);
+    expect(writer.executeOp).toHaveBeenCalledTimes(1);
+  });
+  it("interrupts active attempts through the original writer", async () => {
+    writer.state.ready = true;
+    const ledger = nativeSchedules();
+    await ledger.interrupt(task.id, task.updatedAt);
+    expect(writer.executeOp).toHaveBeenCalledExactlyOnceWith("interrupt_schedule_runs", {
       scheduleId: task.id,
-      completedAt: "2026-07-10T00:05:00.000Z",
+      completedAt: task.updatedAt,
     });
-    expect(fallback).not.toHaveBeenCalled();
+    writer.state.ready = false;
+    await expect(ledger.interrupt(task.id, task.updatedAt)).rejects.toThrow(
+      /Native host unavailable/,
+    );
+    expect(writer.executeOp).toHaveBeenCalledTimes(1);
   });
-
-  it("runs the wired startup sweep when no writer is ready", () => {
-    const fallback = vi.fn<() => void>();
-    routeScheduleRunsInterrupt(task.id, "2026-07-10T00:05:00.000Z", fallback);
-    expect(fallback).toHaveBeenCalledTimes(1);
-    expect(writer.tryExecute).not.toHaveBeenCalled();
+  it("keeps retry transitions on the writer without rescanning a stale result", async () => {
+    writer.state.ready = true;
+    const ledger = nativeSchedules();
+    await ledger.transitionRetry(run.id, "retry-pending");
+    await ledger.transitionRetry(run.id, "retry-attempt");
+    await ledger.transitionRetry(run.id, "retry-cancelled");
+    expect(writer.executeOp.mock.calls).toEqual(
+      ["retry-pending", "retry-attempt", "retry-cancelled"].map((phase) => [
+        "transition_schedule_retry",
+        { id: run.id, phase },
+      ]),
+    );
+  });
+  it("reads capped task history, including explicit limits", async () => {
+    writer.state.ready = true;
+    writer.executeOp.mockResolvedValueOnce([run]).mockResolvedValueOnce([run]);
+    const ledger = nativeSchedules();
+    expect(await ledger.history(task.id)).toEqual([run]);
+    expect(await ledger.history(task.id, 3)).toEqual([run]);
+    expect(writer.executeOp.mock.calls).toEqual([
+      ["read_schedule_runs", { scheduleId: task.id }],
+      ["read_schedule_runs", { scheduleId: task.id, limit: 3 }],
+    ]);
   });
 });

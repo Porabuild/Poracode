@@ -31,11 +31,13 @@ import {
 function createTestMapper(threadId = "t-agy") {
   const state = createAcpMapperState(threadId, createAntigravityAcpExtension());
   const events: RuntimeEvent[] = [];
+  const firstIngest = Promise.withResolvers<void>();
   const ingest = (notification: SessionNotification) => {
     const transformed = transformAntigravitySessionUpdate(notification);
     events.push(...mapAcpSessionUpdate(transformed, state));
+    firstIngest.resolve();
   };
-  return { state, events, ingest };
+  return { state, events, ingest, firstIngested: firstIngest.promise };
 }
 
 function writeJsonl(filePath: string, rows: unknown[]): void {
@@ -92,7 +94,7 @@ async function launchSingleSubagent(
   ]);
 
   const location: ProjectLocation = { kind: "windows", path: tempRoot };
-  const { events, ingest } = createTestMapper();
+  const { events, ingest, firstIngested } = createTestMapper();
   const bridge = new AntigravitySubagentBridge(ingest, location, {
     brainRootPath: brainRoot,
     pollIntervalMs: 60_000,
@@ -113,7 +115,7 @@ async function launchSingleSubagent(
     },
   });
   expect(intercepted).toBe(true);
-  await new Promise((resolve) => setTimeout(resolve, 30));
+  await firstIngested;
   await bridge.flush();
   return { bridge, events, brainRoot, parentSessionId, childId };
 }
@@ -329,7 +331,7 @@ describe("AntigravitySubagentBridge", () => {
       ]);
 
       const location: ProjectLocation = { kind: "windows", path: tempRoot };
-      const { events, ingest } = createTestMapper("t-subagents");
+      const { events, ingest, firstIngested } = createTestMapper("t-subagents");
       const bridge = new AntigravitySubagentBridge(
         (notification) => ingest(notification),
         location,
@@ -357,7 +359,7 @@ describe("AntigravitySubagentBridge", () => {
       expect(intercepted).toBe(true);
 
       // Wait for async candidate resolution and initial poll
-      await new Promise((resolve) => setTimeout(resolve, 60));
+      await firstIngested;
       await bridge.flush();
 
       // Both subagents should be started as detached subagent tool_call items
@@ -524,7 +526,7 @@ describe("AntigravitySubagentBridge", () => {
     try {
       const brainRoot = join(tempRoot, "brain");
       const location: ProjectLocation = { kind: "windows", path: tempRoot };
-      const { events, ingest } = createTestMapper("t-generic");
+      const { events, ingest, firstIngested } = createTestMapper("t-generic");
       const bridge = new AntigravitySubagentBridge(
         (notification) => ingest(notification),
         location,
@@ -548,7 +550,7 @@ describe("AntigravitySubagentBridge", () => {
       };
 
       expect(bridge.onSessionUpdate(mcpCall)).toBe(true);
-      await new Promise((resolve) => setTimeout(resolve, 25));
+      await firstIngested;
 
       expect(events).toContainEqual(
         expect.objectContaining({
@@ -615,7 +617,7 @@ describe("AntigravitySubagentBridge", () => {
       ]);
 
       const location: ProjectLocation = { kind: "windows", path: tempRoot };
-      const { events, ingest } = createTestMapper("t-mismatch");
+      const { events, ingest, firstIngested } = createTestMapper("t-mismatch");
       const bridge = new AntigravitySubagentBridge(ingest, location, {
         brainRootPath: brainRoot,
         pollIntervalMs: 60_000,
@@ -635,7 +637,7 @@ describe("AntigravitySubagentBridge", () => {
         },
       });
       expect(intercepted).toBe(true);
-      await new Promise((resolve) => setTimeout(resolve, 30));
+      await firstIngested;
 
       // No title-identical planner call: the notification must render as the
       // plain row it is, never as subagent cards bound positionally.
@@ -693,7 +695,7 @@ describe("AntigravitySubagentBridge", () => {
       ]);
 
       const location: ProjectLocation = { kind: "windows", path: tempRoot };
-      const { events, ingest } = createTestMapper("t-stale");
+      const { events, ingest, firstIngested } = createTestMapper("t-stale");
       const bridge = new AntigravitySubagentBridge(ingest, location, {
         brainRootPath: brainRoot,
         pollIntervalMs: 60_000,
@@ -713,7 +715,7 @@ describe("AntigravitySubagentBridge", () => {
         },
       });
       expect(intercepted).toBe(true);
-      await new Promise((resolve) => setTimeout(resolve, 30));
+      await firstIngested;
 
       // Same title, but the transcript call is hours old (session resumed):
       // binding it would fan out cards for a long-finished invocation.
@@ -949,7 +951,7 @@ describe("AntigravitySubagentBridge", () => {
     try {
       const brainRoot = join(tempRoot, "brain");
       const location: ProjectLocation = { kind: "windows", path: tempRoot };
-      const { events, ingest } = createTestMapper("t-resolve-fail");
+      const { events, ingest, firstIngested } = createTestMapper("t-resolve-fail");
       let failOnce = true;
       const bridge = new AntigravitySubagentBridge(
         (notification) => {
@@ -975,7 +977,7 @@ describe("AntigravitySubagentBridge", () => {
         },
       };
       expect(bridge.onSessionUpdate(notification)).toBe(true);
-      await new Promise((resolve) => setTimeout(resolve, 30));
+      await firstIngested;
 
       // The first ingest threw; the fail-open path must still render the row.
       expect(events).toContainEqual(
@@ -1035,7 +1037,7 @@ describe("AntigravitySubagentBridge", () => {
       );
 
       const location: ProjectLocation = { kind: "windows", path: tempRoot };
-      const { events, ingest } = createTestMapper("t-malformed");
+      const { events, ingest, firstIngested } = createTestMapper("t-malformed");
       const bridge = new AntigravitySubagentBridge(ingest, location, {
         brainRootPath: brainRoot,
         pollIntervalMs: 60_000,
@@ -1055,7 +1057,7 @@ describe("AntigravitySubagentBridge", () => {
         },
       });
       expect(intercepted).toBe(true);
-      await new Promise((resolve) => setTimeout(resolve, 30));
+      await firstIngested;
       await bridge.flush();
 
       expect(events).toContainEqual(
@@ -1980,12 +1982,12 @@ describe("agy_acp_server 1.5.x wire", () => {
   });
 
   describe("approval-gated invoke_subagent launch", () => {
-    function pendingLaunch(): SessionNotification {
+    function pendingLaunch(toolCallId = WIRE_LAUNCH_ID): SessionNotification {
       return {
         sessionId: WIRE_PARENT_SESSION,
         update: {
           sessionUpdate: "tool_call",
-          toolCallId: WIRE_LAUNCH_ID,
+          toolCallId,
           title: "Run invoke_subagent?",
           kind: "other",
           status: "pending",
@@ -2060,6 +2062,24 @@ describe("agy_acp_server 1.5.x wire", () => {
         expect(ingested).not.toHaveBeenCalled();
         bridge.dispose();
       } finally {
+        rmSync(tempRoot, { recursive: true, force: true });
+      }
+    });
+
+    it("passes a second approval to the session before the first launch resolves", async () => {
+      const tempRoot = mkdtempSync(join(tmpdir(), "agy-concurrent-approval-"));
+      const { bridge, ingested } = setupWireFixture(tempRoot);
+      try {
+        bridge.onSessionUpdate(pendingLaunch());
+        expect(bridge.onSessionUpdate(launchRunning())).toBe(true);
+        expect(bridge.onSessionUpdate(pendingLaunch("parent-1:9"))).toBeUndefined();
+        await until(() => detachedLaunches(ingested).length > 0);
+        await bridge.flush();
+        expect(ingestedUpdates(ingested).some((update) => update.toolCallId === "parent-1:9")).toBe(
+          false,
+        );
+      } finally {
+        bridge.dispose();
         rmSync(tempRoot, { recursive: true, force: true });
       }
     });
@@ -2300,7 +2320,8 @@ describe("agy_acp_server 1.5.x wire", () => {
         }),
       ).toBe(true);
       await until(() => detachedLaunches(ingested).length > 0);
-      await new Promise((resolve) => setTimeout(resolve, 20));
+      // Finish reading the initial child transcript before the fixture replaces it.
+      await bridge.flush();
     }
 
     function childWireUpdates(

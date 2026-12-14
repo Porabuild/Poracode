@@ -1,3 +1,6 @@
+import { bindEvidence } from "./runtimeGapBinding";
+import type { NativeRuntimeEpoch } from "./nativeRuntimeEpoch";
+import { msg } from "@/shared/messages";
 import type { RuntimeEvent } from "@/shared/contracts";
 import { noteRuntimeHistoryMutation } from "./runtimeHistoryRevision";
 import {
@@ -16,7 +19,11 @@ import type {
   RuntimeHistoryGapDescriptor,
   RuntimeHistoryNotice,
 } from "@/shared/runtimeHistoryNotice";
-import { getSqlite, registerBeforeDatabaseClose } from "./connection";
+import {
+  getProfileConnection,
+  isManagedProfileConnection,
+  registerBeforeDatabaseClose,
+} from "./profileConnection";
 import type { RuntimeHistoryNoticeLookup } from "./runtimeHistoryNotice";
 import {
   RuntimePersistenceController,
@@ -27,12 +34,12 @@ import type {
   RuntimeQueueCapacityChange,
   RuntimeQueueCapacitySnapshot,
 } from "./runtimeQueueCapacity";
+import { bindNativeRuntimeWriter, standaloneRuntimeFixture } from "./runtimeWriteBinding";
 import {
-  applyThreadRuntimeEventsNow,
-  applyRuntimeEventBatchesNow,
-  resetRuntimeItemsWriterCache,
-} from "./runtimeItemsWriter";
-import { getAsyncDatabaseWrites, releaseAsyncDatabaseWritesSync } from "./asyncWrites";
+  type AsyncDatabaseWrites,
+  getAsyncDatabaseWrites,
+  releaseAsyncDatabaseWritesSync,
+} from "./asyncWrites";
 import {
   RuntimePersistenceDrainIncompleteError,
   type RuntimeAdmission,
@@ -87,8 +94,8 @@ function notifyHealthListeners(notify: (listener: RuntimePersistenceHealthListen
 export const runtimePersistenceController = new RuntimePersistenceController({
   onAuthoritativeHistoryChanged: noteRuntimeHistoryMutation,
   write: (threadId, events, busyTimeoutMs) =>
-    applyThreadRuntimeEventsNow(threadId, events, busyTimeoutMs),
-  atomicBatchWriter: (batches) => applyRuntimeEventBatchesNow(batches),
+    standaloneRuntimeFixture().write(threadId, events, busyTimeoutMs),
+  atomicBatchWriter: (batches) => standaloneRuntimeFixture().batch(batches),
   resolveAsyncWriters: () => {
     const asyncWrites = getAsyncDatabaseWrites();
     if (!asyncWrites) return null;
@@ -124,9 +131,9 @@ let lastConnection: unknown;
  * the health state so admission is not permanently closed after a close.
  */
 function bindCurrentConnection(): void {
-  let sqlite: ReturnType<typeof getSqlite>;
+  let sqlite: ReturnType<typeof getProfileConnection>;
   try {
-    sqlite = getSqlite();
+    sqlite = getProfileConnection();
   } catch {
     // No database open (unit harnesses with injected writers): the controller
     // still classifies whatever the operation itself throws.
@@ -140,23 +147,40 @@ function bindCurrentConnection(): void {
   // Arming is eager for a production composition (BackendHostCore) and lazy on
   // the first canonical admission or pre-launch touch for direct harnesses, so
   // a pure GET/bind/validate/import can never arm or write.
-  runtimePersistenceController.bindDurableGapForConnection(sqlite);
+  const writer = getAsyncDatabaseWrites();
+  if (isManagedProfileConnection(sqlite)) {
+    if (!writer?.required || !writer.activity) {
+      throw new Error("Runtime evidence requires the managed writer activity snapshot.");
+    }
+    runtimePersistenceController.bindDurableGapForConnection(sqlite, writer.activity);
+  } else {
+    runtimePersistenceController.bindDurableGapForConnection(sqlite);
+  }
+}
+
+/** Producers must have joined. Leave the native writer and handle owned on failure. */
+export async function drainManagedRuntimeWrites(): Promise<void> {
+  const writer = getAsyncDatabaseWrites();
+  if (!writer?.required) return;
+  const report = await writer.joinDrain(runtimePersistenceController.shutdownNative());
+  lastShutdownReport = report;
+  if (report.kind === "incomplete") throw new RuntimePersistenceDrainIncompleteError(report);
+  await writer.joinDrain(runtimePersistenceController.finalizeNativeGapClose());
 }
 
 registerBeforeDatabaseClose(() => {
+  if (getAsyncDatabaseWrites()?.required && runtimePersistenceController.hasPending())
+    throw new Error("Drain managed runtime writes before closing SQLite.");
   releaseAsyncDatabaseWritesSync();
   const report = runtimePersistenceController.shutdown();
   if (report.kind === "incomplete") {
     lastShutdownReport = report;
     throw new RuntimePersistenceDrainIncompleteError(report);
   }
-  // Durable evidence finalize: retry every pending exact gap, then delete this
-  // boot's touches and clear the armed flag in one transaction. A throw here
-  // keeps the handle open (failed-hook custody), so the armed epoch and every
-  // touch survive to the next boot and no false clean history is possible.
+  // Direct connections retire their evidence here. Managed shutdown has
+  // already joined the native transaction before releasing the writer.
   runtimePersistenceController.finalizeDurableGapClose();
   lastShutdownReport = report;
-  resetRuntimeItemsWriterCache();
 });
 
 export function getRuntimePersistenceShutdownReport(): RuntimeShutdownReport | null {
@@ -166,15 +190,26 @@ export function getRuntimePersistenceShutdownReport(): RuntimeShutdownReport | n
 /**
  * Eager runtime-owned durable-gap open for a production composition. Runs after
  * `initDatabase` and before any canonical event can be admitted: binds the
- * store and commits this boot's root arm (one write per boot). A storage
- * failure is classified into the typed degraded state and never throws.
+ * store to the epoch already armed by the managed writer. Direct connections
+ * arm locally and classify storage failures as degraded.
  */
-export function attachRuntimePersistenceDurableGapFromCurrentConnection(): void {
-  const sqlite = getSqlite();
+export function attachRuntimePersistenceDurableGapFromCurrentConnection(
+  native?: NativeRuntimeEpoch,
+): void {
+  const sqlite = getProfileConnection();
+  if (native) {
+    const writer = getAsyncDatabaseWrites();
+    if (!writer?.required || !writer.activity)
+      throw new Error("Runtime evidence requires the managed writer.");
+    bindEvidence(sqlite, writer.activity);
+    bindNativeRuntimeWriter(sqlite);
+  } else if (isManagedProfileConnection(sqlite)) {
+    throw new Error("Managed runtime evidence requires its native epoch.");
+  }
   // Fresh boot on a freshly opened handle: re-arm the pipeline before the
   // durable open so admission is not left closed by a previous close.
   runtimePersistenceController.resetForNewConnection();
-  runtimePersistenceController.attachDurableGapForConnection(sqlite);
+  runtimePersistenceController.attachDurableGapForConnection(sqlite, native);
   // The eager open is this boot's connection bind: later runtime entry points
   // must not reset the pipeline (or rebind the store) for the same handle.
   lastConnection = sqlite;
@@ -467,6 +502,50 @@ export function runThreadRuntimeMutation<T>(
   return runtimePersistenceController.runThreadMutation(threadId, kind, operation, options);
 }
 
+/** The source fence is checked at posting. The native transaction rechecks
+ * the source and rejects a conflicting target before writing any fork data. */
+export function runNativeSnapshot(
+  writer: AsyncDatabaseWrites,
+  threadId: string,
+  kind: "replace" | "reset" | "delete",
+  snapshot: Record<string, unknown>,
+  source?: RuntimeFenceToken,
+): Promise<void> {
+  bindCurrentConnection();
+  return runtimePersistenceController.runNativeRebase(threadId, kind, async (evidence) => {
+    if (!writer.required || getAsyncDatabaseWrites() !== writer)
+      throw new Error("Native snapshot owner unavailable.");
+    const post = () =>
+      writer.executeOp<string>(
+        source ? "fork_thread_snapshot" : "replace_thread_runtime_snapshot",
+        {
+          ...snapshot,
+          ...evidence,
+          threadId,
+          sourceThreadId: source?.threadId,
+        },
+      );
+    const receipt = await (source ? readRuntimeFence(source, post) : post());
+    if (getAsyncDatabaseWrites() !== writer) throw new Error("Native snapshot owner changed.");
+    if (receipt === "applied" || (!source && receipt === "absent")) return;
+    switch (receipt) {
+      case "alreadyExists":
+        throw new Error(msg("thread.alreadyExists"));
+      case "forkSourceActive":
+        throw new Error(msg("thread.forkSourceActive"));
+      case "forkSourceUnavailable":
+        throw new Error(msg("thread.forkSourceUnavailable"));
+      default:
+        throw new Error("Invalid native snapshot receipt.");
+    }
+  });
+}
+
+export function runNativeTruncate<T>(threadId: string, post: () => Promise<T>): Promise<T> {
+  bindCurrentConnection();
+  return runtimePersistenceController.runNativeTruncate(threadId, post);
+}
+
 export function tryRunThreadRuntimeMutation<T>(
   threadId: string,
   kind: "truncate" | "replace" | "reset",
@@ -504,7 +583,7 @@ export function getRuntimeThreadGapNotice(threadId: string): RuntimeHistoryNotic
 /**
  * Acknowledge one durable canonical-gap episode under the per-thread mutation
  * gate. The caller owns the supervisor dispatch lock (BackendHostCore); this
- * wrapper only binds the connection. Resolves with the typed idempotence
+ * wrapper binds the connection and captures its writer. Resolves with the typed idempotence
  * outcome (`applied`/`already`/`stale`); a storage failure rejects and has
  * performed zero writes and zero discards.
  */
@@ -513,7 +592,21 @@ export function acknowledgeRuntimeThreadGap(
   token: string,
 ): Promise<RuntimeHistoryGapAcknowledgeResult> {
   bindCurrentConnection();
-  return runtimePersistenceController.acknowledgeThreadRuntimeGap(threadId, token);
+  const writer = getAsyncDatabaseWrites();
+  if (!writer?.required)
+    return runtimePersistenceController.acknowledgeThreadRuntimeGap(threadId, token);
+  return runtimePersistenceController.acknowledgeThreadRuntimeGap(
+    threadId,
+    token,
+    async (params) => {
+      if (getAsyncDatabaseWrites() !== writer)
+        throw new Error("Runtime acknowledgement owner changed.");
+      const result = await writer.executeOp("acknowledge_runtime_gap", params);
+      if (getAsyncDatabaseWrites() !== writer)
+        throw new Error("Runtime acknowledgement owner changed.");
+      return result;
+    },
+  );
 }
 
 /**

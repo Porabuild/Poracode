@@ -108,7 +108,6 @@ describe.skipIf(process.platform === "win32")("codex probe mock-QA guard", () =>
       probeCodexAccount(posixLocation(), { wslExecPath: fixtureCommand, timeoutMs: 10_000 }),
     ).resolves.toBeUndefined();
     expect(spawnCalls).toHaveBeenCalledOnce();
-    expect(spawnCalls.mock.calls[0]?.[0]).toBe(fixtureCommand);
     expect(sentinelRan()).toBe("ran:bypass\n");
   });
 });

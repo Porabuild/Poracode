@@ -1,30 +1,25 @@
-import { constants } from "node:fs";
-import {
-  copyFile,
-  link,
-  mkdir,
-  open,
-  readdir,
-  stat,
-  truncate,
-  unlink,
-  writeFile,
-} from "node:fs/promises";
-import { join } from "node:path";
+import { dirname } from "node:path";
+import { randomUUID } from "node:crypto";
 import {
   ATTACHMENT_UPLOAD_CHUNK_BYTES,
-  MAX_ACTIVE_ATTACHMENT_UPLOADS,
   MAX_CHUNKED_ATTACHMENT_BYTES,
 } from "@/shared/attachmentUpload";
-import {
-  attachmentPathForSuffix,
-  getThreadAttachmentDir,
-  retainThreadAttachmentDirectory,
-  sanitizedAttachmentName,
-} from "./attachmentStorage";
+import { bindManagedHost } from "@/host/managedHost";
+import { retainThreadAttachmentDirectory } from "./attachmentStorageState";
 
 const DEFAULT_IDLE_TTL_MS = 15 * 60 * 1000;
-const LINK_COPY_FALLBACK = new Set(["EPERM", "ENOTSUP", "EXDEV", "ENOSYS"]);
+
+type UploadOperation =
+  | "host.upload.create"
+  | "host.upload.append"
+  | "host.upload.cancel"
+  | "host.upload.dispose"
+  | "host.attachment.saveEmpty";
+
+export type AttachmentUploadNativeInvoke = <T>(
+  op: UploadOperation,
+  params: Record<string, unknown>,
+) => Promise<T>;
 
 export class AttachmentUploadSessionError extends Error {
   readonly code: string;
@@ -38,19 +33,6 @@ export class AttachmentUploadSessionError extends Error {
   }
 }
 
-interface UploadSession {
-  readonly uploadId: string;
-  readonly threadId: string;
-  readonly name: string;
-  readonly size: number;
-  readonly threadDir: string;
-  readonly partPath: string;
-  readonly release: () => void;
-  received: number;
-  lastActivity: number;
-  writing: boolean;
-}
-
 export interface AttachmentUploadCreateResult {
   readonly uploadId: string;
   readonly chunkBytes: number;
@@ -61,37 +43,49 @@ export interface AttachmentUploadAppendResult {
   readonly path?: string;
 }
 
-/**
- * In-memory staging for one host's chunked attachment uploads. The part file
- * lives beside the thread's attachment directory until the declared size is
- * reached, then it is claimed with the same sanitized `name (n)` scheme as a
- * single-request save.
- */
+interface UploadOperationResult {
+  readonly expiredUploadIds?: readonly string[];
+}
+
+/** Thin JS lifetime adapter around the managed host's native upload sessions. */
 export class AttachmentUploadSessions {
   private readonly attachmentsDir: string;
+  private readonly scopeKey: string;
+  private readonly invoke: AttachmentUploadNativeInvoke;
   private readonly now: () => number;
   private readonly idleTtlMs: number;
   private readonly maxBytes: number;
   private readonly chunkBytes: number;
-  private readonly sessions = new Map<string, UploadSession>();
-  /** Creates past the cap check that have not been inserted into the session map yet. */
-  private pendingCreates = 0;
+  private readonly releases = new Map<string, () => void>();
+  private readonly pendingCreates = new Set<Promise<string | null>>();
+  private disposePromise: Promise<void> | null = null;
 
   constructor(options: {
     attachmentsDir: string;
+    /** Managed profile root; defaults to the parent of `attachmentsDir`. */
+    managedRoot?: string;
+    /** Optional isolated native scope key for tests. Production uses a random id. */
+    scopeKey?: string;
+    /** Native operation seam for focused adapter tests. */
+    invoke?: AttachmentUploadNativeInvoke;
     now?: () => number;
-    /** Drop sessions idle longer than this. Default 15 minutes. */
     idleTtlMs?: number;
     /** Test injection. Production uses {@link MAX_CHUNKED_ATTACHMENT_BYTES}. */
     maxBytes?: number;
-    /** Test injection. Production uses {@link ATTACHMENT_UPLOAD_CHUNK_BYTES}. */
+    /** Test injection. Production is capped at 4 MiB. */
     chunkBytes?: number;
   }) {
     this.attachmentsDir = options.attachmentsDir;
+    this.scopeKey = options.scopeKey ?? randomUUID();
+    this.invoke =
+      options.invoke ?? bindManagedHost(options.managedRoot ?? dirname(options.attachmentsDir));
     this.now = options.now ?? Date.now;
     this.idleTtlMs = options.idleTtlMs ?? DEFAULT_IDLE_TTL_MS;
     this.maxBytes = options.maxBytes ?? MAX_CHUNKED_ATTACHMENT_BYTES;
-    this.chunkBytes = options.chunkBytes ?? ATTACHMENT_UPLOAD_CHUNK_BYTES;
+    this.chunkBytes = Math.min(
+      options.chunkBytes ?? ATTACHMENT_UPLOAD_CHUNK_BYTES,
+      ATTACHMENT_UPLOAD_CHUNK_BYTES,
+    );
   }
 
   async create(input: {
@@ -99,64 +93,50 @@ export class AttachmentUploadSessions {
     name: string;
     size: number;
   }): Promise<AttachmentUploadCreateResult> {
-    await this.sweep();
-    const threadId = input?.threadId;
-    const name = input?.name;
-    const size = input?.size;
-    if (typeof threadId !== "string" || threadId.length < 1) {
-      throw invalidAttachment("An attachment thread id, file name, and size are required.");
-    }
-    if (typeof name !== "string" || name.length < 1 || name.length > 255) {
-      throw invalidAttachment("An attachment thread id, file name, and size are required.");
-    }
-    if (typeof size !== "number" || !Number.isSafeInteger(size) || size < 1) {
-      throw invalidAttachment("An attachment thread id, file name, and size are required.");
-    }
-    if (size > this.maxBytes) {
-      throw new AttachmentUploadSessionError(
-        "attachment_too_large",
-        413,
-        "The attachment is too large.",
-      );
-    }
-    if (this.sessions.size + this.pendingCreates >= MAX_ACTIVE_ATTACHMENT_UPLOADS) {
-      throw new AttachmentUploadSessionError(
-        "attachment_upload_limit",
-        429,
-        "Too many attachment uploads are in progress.",
-      );
-    }
-    this.pendingCreates += 1;
-    let release: (() => void) | undefined;
-    let inserted = false;
+    validateCreate(input, this.maxBytes);
+    const retain = retainThreadAttachmentDirectory(input.threadId);
+    let retained = true;
+    const release = (): void => {
+      if (!retained) return;
+      retained = false;
+      retain();
+    };
+    let resolvePending!: (uploadId: string | null) => void;
+    const pending = new Promise<string | null>((resolve) => {
+      resolvePending = resolve;
+    });
+    this.pendingCreates.add(pending);
     try {
-      const uploadId = crypto.randomUUID();
-      const releaseDirectory = retainThreadAttachmentDirectory(threadId);
-      release = releaseDirectory;
-      const threadDir = getThreadAttachmentDir({ attachmentsDir: this.attachmentsDir }, threadId);
-      const partPath = join(threadDir, `.upload-${uploadId}.part`);
-      await mkdir(threadDir, { recursive: true });
-      await this.removeStaleOrphanParts(threadDir);
-      await writeFile(partPath, Buffer.alloc(0));
-      this.sessions.set(uploadId, {
-        uploadId,
-        threadId,
-        name,
-        size,
-        threadDir,
-        partPath,
-        release: releaseDirectory,
-        received: 0,
-        lastActivity: this.now(),
-        writing: false,
+      const created = await this.invokeNative<AttachmentUploadCreateResult>("host.upload.create", {
+        scopeKey: this.scopeKey,
+        attachmentsDir: this.attachmentsDir,
+        threadId: input.threadId,
+        name: input.name,
+        size: input.size,
+        maxBytes: this.maxBytes,
+        chunkBytes: this.chunkBytes,
+        idleTtlMs: this.idleTtlMs,
+        nowMs: this.now(),
       });
-      inserted = true;
-      return { uploadId, chunkBytes: this.chunkBytes };
+      if (
+        !created ||
+        typeof created.uploadId !== "string" ||
+        !created.uploadId ||
+        !Number.isSafeInteger(created.chunkBytes) ||
+        created.chunkBytes < 1 ||
+        created.chunkBytes > this.chunkBytes
+      ) {
+        throw new Error("Native attachment upload returned an invalid create result.");
+      }
+      this.releases.set(created.uploadId, release);
+      resolvePending(created.uploadId);
+      return created;
     } catch (error) {
-      if (!inserted) release?.();
+      release();
+      resolvePending(null);
       throw error;
     } finally {
-      this.pendingCreates -= 1;
+      this.pendingCreates.delete(pending);
     }
   }
 
@@ -165,151 +145,233 @@ export class AttachmentUploadSessions {
     offset: number,
     data: Uint8Array,
   ): Promise<AttachmentUploadAppendResult> {
-    await this.sweep();
-    const session = this.sessions.get(uploadId);
-    if (!session) throw uploadNotFound();
-    if (data.byteLength === 0) throw invalidAttachment("The attachment chunk is empty.");
-    if (data.byteLength > this.chunkBytes) {
-      throw new AttachmentUploadSessionError(
-        "attachment_too_large",
-        413,
-        "The attachment is too large.",
-      );
-    }
-    if (session.writing) {
-      throw new AttachmentUploadSessionError(
-        "attachment_upload_offset_mismatch",
-        409,
-        "An attachment chunk is already in progress.",
-      );
-    }
-    if (!Number.isSafeInteger(offset) || offset < 0 || offset !== session.received) {
-      throw new AttachmentUploadSessionError(
-        "attachment_upload_offset_mismatch",
-        409,
-        "The attachment chunk offset does not match the bytes already received.",
-      );
-    }
-    if (offset + data.byteLength > session.size) {
-      throw new AttachmentUploadSessionError(
-        "attachment_too_large",
-        413,
-        "The attachment chunk exceeds the declared size.",
-      );
-    }
-    session.writing = true;
-    session.lastActivity = this.now();
     try {
-      try {
-        await writeChunkAt(session.partPath, session.received, data);
-      } catch (error) {
-        await truncate(session.partPath, session.received).catch(() => undefined);
-        throw error;
+      const result = await this.invokeNative<AttachmentUploadAppendResult>("host.upload.append", {
+        scopeKey: this.scopeKey,
+        attachmentsDir: this.attachmentsDir,
+        uploadId,
+        offset,
+        dataBase64: Buffer.from(data).toString("base64"),
+        chunkBytes: this.chunkBytes,
+        idleTtlMs: this.idleTtlMs,
+        nowMs: this.now(),
+      });
+      if (!result || !Number.isSafeInteger(result.received) || result.received < 0) {
+        throw new Error("Native attachment upload returned an invalid append result.");
       }
-      session.received += data.byteLength;
-      if (session.received === session.size) {
-        try {
-          const path = await this.finalize(session);
-          return { received: session.received, path };
-        } catch (error) {
-          await this.discard(session);
-          throw error;
+      if (result.path !== undefined) {
+        if (typeof result.path !== "string") {
+          throw new Error("Native attachment upload returned an invalid finalized path.");
+        }
+        this.releaseUpload(uploadId);
+      }
+      return result;
+    } catch (error) {
+      if (isUploadNotFound(error)) this.releaseUpload(uploadId);
+      throw error;
+    }
+  }
+
+  async save(input: { threadId: string; fileName: string; data: Uint8Array }): Promise<string> {
+    if (input.data.byteLength === 0) {
+      const release = retainThreadAttachmentDirectory(input.threadId);
+      try {
+        const result = await this.invokeNative<{ path: string }>("host.attachment.saveEmpty", {
+          scopeKey: this.scopeKey,
+          attachmentsDir: this.attachmentsDir,
+          threadId: input.threadId,
+          name: input.fileName,
+        });
+        if (typeof result.path !== "string") {
+          throw new Error("Native attachment save returned an invalid path.");
+        }
+        return result.path;
+      } finally {
+        release();
+      }
+    }
+    const created = await this.create({
+      threadId: input.threadId,
+      name: input.fileName,
+      size: input.data.byteLength,
+    });
+    try {
+      for (let offset = 0; offset < input.data.byteLength; offset += created.chunkBytes) {
+        const end = Math.min(offset + created.chunkBytes, input.data.byteLength);
+        const result = await this.append(
+          created.uploadId,
+          offset,
+          input.data.subarray(offset, end),
+        );
+        if (end === input.data.byteLength) {
+          if (!result.path) throw new Error("Native attachment upload did not finalize.");
+          return result.path;
         }
       }
-      return { received: session.received };
-    } finally {
-      session.writing = false;
+      throw new Error("Native attachment upload did not finalize.");
+    } catch (error) {
+      if (this.releases.has(created.uploadId)) {
+        await this.cancel(created.uploadId).catch(() => undefined);
+      }
+      throw error;
     }
   }
 
   async cancel(uploadId: string): Promise<void> {
-    const session = this.sessions.get(uploadId);
-    if (!session) throw uploadNotFound();
-    if (session.writing) {
-      throw new AttachmentUploadSessionError(
-        "attachment_upload_offset_mismatch",
-        409,
-        "An attachment chunk is already in progress.",
-      );
+    try {
+      const result = await this.invokeNative<UploadOperationResult>("host.upload.cancel", {
+        scopeKey: this.scopeKey,
+        attachmentsDir: this.attachmentsDir,
+        uploadId,
+      });
+      this.releaseUpload(uploadId);
+    } catch (error) {
+      if (isUploadNotFound(error)) this.releaseUpload(uploadId);
+      throw error;
     }
-    await this.discard(session);
   }
 
   async dispose(): Promise<void> {
-    const pending = [...this.sessions.values()];
-    for (const session of pending) {
-      session.writing = false;
-      await this.discard(session);
-    }
-  }
-
-  private async sweep(): Promise<void> {
-    const now = this.now();
-    const expired = [...this.sessions.values()].filter(
-      (session) => !session.writing && now - session.lastActivity > this.idleTtlMs,
-    );
-    for (const session of expired) await this.discard(session);
-  }
-
-  private async removeStaleOrphanParts(threadDir: string): Promise<void> {
-    let names: string[] = [];
+    if (this.disposePromise) return this.disposePromise;
+    const activeUploadIds = [...this.releases.keys()];
+    const pendingCreates = [...this.pendingCreates];
+    const operation = (async () => {
+      const createdBeforeDispose = await Promise.all(pendingCreates);
+      const uploadIds = [
+        ...new Set([
+          ...activeUploadIds,
+          ...createdBeforeDispose.filter((uploadId): uploadId is string => uploadId !== null),
+        ]),
+      ];
+      await this.invokeNative<UploadOperationResult>("host.upload.dispose", {
+        scopeKey: this.scopeKey,
+        attachmentsDir: this.attachmentsDir,
+        uploadIds,
+      });
+      for (const uploadId of uploadIds) this.releaseUpload(uploadId);
+    })();
+    this.disposePromise = operation;
     try {
-      names = await readdir(threadDir);
-    } catch {
-      return;
+      await operation;
+    } finally {
+      if (this.disposePromise === operation) this.disposePromise = null;
     }
-    const now = this.now();
-    await Promise.all(
-      names.map(async (name) => {
-        const uploadId = /^\.upload-(.+)\.part$/.exec(name)?.[1];
-        if (uploadId === undefined || this.sessions.has(uploadId)) return;
-        try {
-          const info = await stat(join(threadDir, name));
-          if (now - info.mtimeMs <= this.idleTtlMs) return;
-          await unlink(join(threadDir, name));
-        } catch {
-          // A missing or busy part is retried on a later create.
-        }
-      }),
-    );
   }
 
-  private async discard(session: UploadSession): Promise<void> {
-    if (!this.sessions.delete(session.uploadId)) return;
-    session.release();
-    await unlink(session.partPath).catch((error: NodeJS.ErrnoException) => {
-      if (error?.code !== "ENOENT") throw error;
-    });
+  private async invokeNative<T>(op: UploadOperation, params: Record<string, unknown>): Promise<T> {
+    try {
+      const result = await this.invoke<T | NativeUploadErrorReply>(op, params);
+      if (result && typeof result === "object" && "expiredUploadIds" in result) {
+        this.releaseExpired(result as UploadOperationResult);
+      }
+      if (isNativeUploadErrorReply(result)) throw uploadError(result.error);
+      return stripExpiredMetadata(result) as T;
+    } catch (error) {
+      if (error && typeof error === "object" && "expiredUploadIds" in error) {
+        this.releaseExpired(error as UploadOperationResult);
+      }
+      if (error instanceof AttachmentUploadSessionError) throw error;
+      const details = nativeErrorDetails(error);
+      if (details) throw uploadError(details);
+      throw error;
+    }
   }
 
-  private async finalize(session: UploadSession): Promise<string> {
-    const planned = sanitizedAttachmentName(session.name);
-    const path = await claimAttachmentPart(session.partPath, session.threadDir, planned);
-    if (this.sessions.delete(session.uploadId)) session.release();
-    await unlink(session.partPath).catch((error: NodeJS.ErrnoException) => {
-      if (error?.code !== "ENOENT") throw error;
-    });
-    return path;
+  private releaseExpired(result: UploadOperationResult): void {
+    for (const uploadId of result.expiredUploadIds ?? []) this.releaseUpload(uploadId);
+  }
+
+  private releaseUpload(uploadId: string): void {
+    const release = this.releases.get(uploadId);
+    if (!release) return;
+    this.releases.delete(uploadId);
+    release();
   }
 }
 
-async function writeChunkAt(partPath: string, position: number, data: Uint8Array): Promise<void> {
-  const handle = await open(partPath, "r+");
+/** One-shot bounded native save for callers that do not expose session methods. */
+export async function saveAttachmentWithNativeUploads(
+  paths: { readonly attachmentsDir: string; readonly managedRoot?: string },
+  input: { readonly threadId: string; readonly fileName: string; readonly data: Uint8Array },
+): Promise<string> {
+  const uploads = new AttachmentUploadSessions(paths);
   try {
-    const payload = Buffer.from(data);
-    let written = 0;
-    while (written < payload.byteLength) {
-      const { bytesWritten } = await handle.write(
-        payload,
-        written,
-        payload.byteLength - written,
-        position + written,
-      );
-      if (bytesWritten <= 0) throw new Error("Attachment chunk write made no progress.");
-      written += bytesWritten;
-    }
+    return await uploads.save(input);
   } finally {
-    await handle.close();
+    await uploads.dispose();
+  }
+}
+
+interface NativeUploadErrorReply {
+  readonly error: { readonly code: string; readonly status: number; readonly message: string };
+}
+
+function isNativeUploadErrorReply(value: unknown): value is NativeUploadErrorReply {
+  if (!value || typeof value !== "object" || !("error" in value)) return false;
+  const error = (value as { error?: unknown }).error;
+  return Boolean(
+    error &&
+    typeof error === "object" &&
+    typeof (error as Record<string, unknown>).code === "string" &&
+    typeof (error as Record<string, unknown>).status === "number" &&
+    typeof (error as Record<string, unknown>).message === "string",
+  );
+}
+
+function stripExpiredMetadata<T>(value: T): T {
+  if (!value || typeof value !== "object" || !("expiredUploadIds" in value)) return value;
+  const { expiredUploadIds: _expiredUploadIds, ...publicValue } =
+    value as unknown as Record<string, unknown>;
+  return publicValue as T;
+}
+
+function nativeErrorDetails(error: unknown): NativeUploadErrorReply["error"] | null {
+  if (!error || typeof error !== "object") return null;
+  const record = error as Record<string, unknown>;
+  if (
+    typeof record.code === "string" &&
+    typeof record.status === "number" &&
+    typeof record.message === "string"
+  ) {
+    return { code: record.code, status: record.status, message: record.message };
+  }
+  if (typeof record.message === "string") {
+    try {
+      const parsed = JSON.parse(record.message) as unknown;
+      if (isNativeUploadErrorReply(parsed)) return parsed.error;
+    } catch {
+      // Non-JSON host errors remain their original transport errors.
+    }
+  }
+  return null;
+}
+
+function uploadError(error: NativeUploadErrorReply["error"]): AttachmentUploadSessionError {
+  return new AttachmentUploadSessionError(error.code, error.status, error.message);
+}
+
+function validateCreate(
+  input: { threadId: string; name: string; size: number },
+  maxBytes: number,
+): void {
+  if (
+    typeof input?.threadId !== "string" ||
+    input.threadId.length < 1 ||
+    typeof input.name !== "string" ||
+    input.name.length < 1 ||
+    input.name.length > 255 ||
+    typeof input.size !== "number" ||
+    !Number.isSafeInteger(input.size) ||
+    input.size < 1
+  ) {
+    throw invalidAttachment("An attachment thread id, file name, and size are required.");
+  }
+  if (input.size > maxBytes) {
+    throw new AttachmentUploadSessionError(
+      "attachment_too_large",
+      413,
+      "The attachment is too large.",
+    );
   }
 }
 
@@ -317,37 +379,8 @@ function invalidAttachment(message: string): AttachmentUploadSessionError {
   return new AttachmentUploadSessionError("invalid_attachment", 400, message);
 }
 
-function uploadNotFound(): AttachmentUploadSessionError {
-  return new AttachmentUploadSessionError(
-    "attachment_upload_not_found",
-    404,
-    "The attachment upload was not found.",
+function isUploadNotFound(error: unknown): boolean {
+  return (
+    error instanceof AttachmentUploadSessionError && error.code === "attachment_upload_not_found"
   );
-}
-
-async function claimAttachmentPart(
-  partPath: string,
-  threadDir: string,
-  planned: ReturnType<typeof sanitizedAttachmentName>,
-): Promise<string> {
-  for (let suffix = 1; ; suffix += 1) {
-    const filePath = attachmentPathForSuffix(threadDir, planned, suffix);
-    try {
-      await link(partPath, filePath);
-      return filePath;
-    } catch (error) {
-      const code = (error as NodeJS.ErrnoException).code;
-      if (code === "EEXIST") continue;
-      if (code && LINK_COPY_FALLBACK.has(code)) {
-        try {
-          await copyFile(partPath, filePath, constants.COPYFILE_EXCL);
-          return filePath;
-        } catch (copyError) {
-          if ((copyError as NodeJS.ErrnoException).code === "EEXIST") continue;
-          throw copyError;
-        }
-      }
-      throw error;
-    }
-  }
 }

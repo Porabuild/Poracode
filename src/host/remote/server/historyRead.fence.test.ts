@@ -8,7 +8,7 @@ import type { RuntimeFenceToken } from "@/host/db/runtimePersistenceTypes";
 import { RemoteHttpError } from "../auth";
 import type { RemoteServerContext } from "./context";
 import { buildBoundedThreadSnapshot, parseHistoryReadNegotiation } from "./historyRead";
-import type { HistoryPageRowMeta } from "@/host/db/historyReads";
+import type { HistoryPageRowMeta } from "@/host/db/historyReads.testFixtures";
 
 /**
  * B4 fence composition: the intake prefix and `ctx.seq` are captured in the
@@ -61,7 +61,7 @@ vi.mock("@/host/db/runtimePersistenceRuntime", () => ({
   }),
 }));
 
-vi.mock("@/host/db/projectsThreads", () => ({
+vi.mock("@/host/db/projectsThreads.testFixtures", () => ({
   dbGetThread: vi.fn<() => Thread>(() => ({
     id: "thread-1",
     projectId: "project-1",
@@ -80,11 +80,11 @@ vi.mock("@/host/db/projectsThreads", () => ({
   })),
 }));
 
-vi.mock("@/host/db/terminalScrollback", () => ({
+vi.mock("@/host/db/terminalScrollback.testFixtures", () => ({
   dbGetThreadTerminalScrollback: vi.fn<() => string>(() => ""),
 }));
 
-vi.mock("@/host/db/historyReads", () => ({
+vi.mock("@/host/db/historyReads.testFixtures", () => ({
   dbReadThreadHistoryPagePhase1: vi.fn<
     (threadId: string, query: unknown) => { rows: HistoryPageRowMeta[]; moreBeyondWindow: boolean }
   >((_threadId, _query) => {
@@ -127,7 +127,7 @@ vi.mock("@/host/db/historyReads", () => ({
   }),
 }));
 
-vi.mock("@/host/db/completedTurnPages", () => ({
+vi.mock("@/host/db/completedTurnPages.testFixtures", () => ({
   dbReadCompletedTurnPhase1: vi.fn<() => { rows: never[]; moreBeyondWindow: false }>(() => ({
     rows: [],
     moreBeyondWindow: false,
@@ -135,8 +135,8 @@ vi.mock("@/host/db/completedTurnPages", () => ({
   dbReadCompletedTurnPhase2: vi.fn<() => never[]>(() => []),
 }));
 
-vi.mock("@/host/db/runtimeItems", async (importOriginal) => {
-  const actual = await importOriginal<typeof import("@/host/db/runtimeItems")>();
+vi.mock("@/host/db/runtimeReferenceReads.testFixtures", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/host/db/runtimeReferenceReads.testFixtures")>();
   return {
     ...actual,
     dbReadLatestThreadGoalItem: vi.fn<() => null>(() => null),
@@ -232,3 +232,19 @@ describe("B4 bounded history fence composition", () => {
     expect((failure as RemoteHttpError).code).toBe("persistence_degraded");
   });
 });
+
+vi.mock("@/host/db/asyncReads", () => ({
+  async readDatabaseAsync(
+    operation: string,
+    args: Parameters<
+      typeof import("./boundedHistoryDatabaseReads.testFixtures").readBoundedHistorySnapshotData
+    >,
+  ) {
+    if (operation === "thread")
+      return (await import("@/host/db/projectsThreads.testFixtures")).dbGetThread(args[0]);
+    if (operation !== "boundedSnapshot") throw new Error("Unexpected fence test operation");
+    return (
+      await import("./boundedHistoryDatabaseReads.testFixtures")
+    ).readBoundedHistorySnapshotData(...args);
+  },
+}));

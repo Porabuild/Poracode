@@ -2,10 +2,8 @@ import "fake-indexeddb/auto";
 import { getSqlite } from "@/host/db/connection";
 import { cachedThreadHistorySchema } from "@/shared/remote/historyReadSchemas";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
-import {
-  dbReplaceThreadRuntimeItems,
-  dbGetThreadRuntimeItemCommitted,
-} from "@/host/db/runtimeItems";
+import {dbReplaceThreadRuntimeItems} from "@/host/db/runtimeItems";
+import {dbGetThreadRuntimeItemCommitted} from "@/host/db/runtimeReferenceReads.testFixtures";
 import { readManagedLoopbackActivation } from "@/renderer/hostTransport/loopbackHttpWsTransport";
 import { cacheRecentHistory, readRecentHistory } from "@/renderer/browser/recentHistoryCache";
 import { getManagedParentAuthorityState } from "../remoteServers/managedLoopbackOwner";
@@ -20,7 +18,7 @@ import { useAppStore } from "../appStore";
 import { readHostThreadHistory } from "../hostThreadHistory";
 import { beginHistorySnapshotRead, readHistoryResume } from "../historyResumeRegistry";
 import { installHistoryResume } from "../historyResumeInstall";
-import { dbDeleteThread } from "@/host/db/projectsThreads";
+import { dbDeleteThread } from "@/host/db/threadWrites.testFixtures";
 import { createSupervisorEventReducer } from "../remote/reducers/supervisorEventReducer";
 import { acquireHistoryItemDetails } from "../historyItemDetails";
 import { toRuntimeChatItem } from "../slices/runtimeEventSlice";

@@ -8,19 +8,15 @@ import {
   type ClosedDatabaseTemplate,
 } from "./migratedDatabase.testFixtures";
 import { nativeBindingEnv, sqliteAvailable } from "./runtimeItems.testFixtures";
-import { dbUpsertProject } from "./projectsThreads";
+import { dbUpsertProject } from "./projectWrites.testFixtures";
+import { dbGetPrWatch } from "./prWatches.testFixtures";
+import type { PrWatchRuntimePatch } from "./watchProjection";
+import { dbDeletePrWatch, dbPatchPrWatchRuntime, dbUpsertPrWatch } from "./prWatches.testFixtures";
 import {
-  dbDeletePrWatch,
-  dbGetPrWatch,
-  dbPatchPrWatchRuntime,
-  dbUpsertPrWatch,
-  type PrWatchRuntimePatch,
-} from "./prWatches";
-import {
-  PrWatchExecutionAdmissionError,
   dbAdmitPrWatchExecution,
   dbReadPrWatchExecutionSnapshot,
-} from "./prWatchExecutionAdmission";
+} from "./prWatchExecutionAdmission.testFixtures";
+import { PrWatchExecutionAdmissionError } from "./watchAdmission";
 
 const PROJECT_ID = "p1";
 const PR_NUMBER = 42;

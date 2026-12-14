@@ -1,31 +1,17 @@
 import { existsSync, readFileSync, statSync } from "node:fs";
 import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import type { ExecFileOptions } from "node:child_process";
 import { toWslUncPath } from "@/shared/wsl";
 import { setWslStagingService } from "../../wsl/staging";
 import { stageLaunchFiles } from "./launchFiles";
 
-const { execFileAsync } = vi.hoisted(() => ({
-  execFileAsync:
-    vi.fn<
-      (
-        file: string,
-        args: readonly string[],
-        options: ExecFileOptions,
-      ) => Promise<{ stdout: string | Buffer; stderr: string | Buffer }>
-    >(),
+const { runNativeCommand } = vi.hoisted(() => ({
+  runNativeCommand: vi.fn<
+    (file: string, args: readonly string[]) => Promise<{ stdout: string; stderr: string }>
+  >(),
 }));
 
-vi.mock("node:child_process", async (importActual) => {
-  const actual = await importActual<typeof import("node:child_process")>();
-  const { promisify } = await import("node:util");
-  execFileAsync.mockImplementation(promisify(actual.execFile));
-  return {
-    ...actual,
-    execFile: Object.assign(vi.fn(), { [promisify.custom]: execFileAsync }),
-  };
-});
+vi.mock("@/shared/native/runNativeCommand", () => ({ runNativeCommand }));
 
 const cleanup: (() => void)[] = [];
 afterEach(() => {
@@ -39,7 +25,7 @@ describe("private launch files", () => {
     async () => {
       const identity = Promise.withResolvers<{ stdout: string; stderr: string }>();
       const permissions = Promise.withResolvers<{ stdout: string; stderr: string }>();
-      execFileAsync
+      runNativeCommand
         .mockImplementationOnce(() => identity.promise)
         .mockImplementationOnce(() => permissions.promise);
 
@@ -48,13 +34,12 @@ describe("private launch files", () => {
       });
       identity.resolve({ stdout: '"test","S-1-5-21-123"', stderr: "" });
       await vi.waitFor(() =>
-        expect(execFileAsync).toHaveBeenLastCalledWith(
+        expect(runNativeCommand).toHaveBeenLastCalledWith(
           expect.stringMatching(/icacls\.exe$/u),
           expect.any(Array),
-          { windowsHide: true },
         ),
       );
-      const directory = (execFileAsync.mock.calls.at(-1)![1] as string[])[0]!;
+      const directory = (runNativeCommand.mock.calls.at(-1)![1] as string[])[0]!;
       expect(existsSync(join(directory, "config.json"))).toBe(false);
       permissions.resolve({ stdout: "", stderr: "" });
       const files = await staging;
@@ -66,7 +51,7 @@ describe("private launch files", () => {
   it.runIf(process.platform === "win32")(
     "removes the empty directory when Windows permission setup fails",
     async () => {
-      execFileAsync
+      runNativeCommand
         .mockResolvedValueOnce({ stdout: '"test","S-1-5-21-123"', stderr: "" })
         .mockRejectedValueOnce(new Error("ACL refused"));
       await expect(
@@ -74,7 +59,7 @@ describe("private launch files", () => {
           "config.json": "dummy",
         }),
       ).rejects.toThrow("ACL refused");
-      const directory = (execFileAsync.mock.calls.at(-1)![1] as string[])[0]!;
+      const directory = (runNativeCommand.mock.calls.at(-1)![1] as string[])[0]!;
       expect(existsSync(directory)).toBe(false);
     },
   );

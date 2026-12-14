@@ -850,6 +850,63 @@ enum CodexMessage {
     },
 }
 
+/// The app-server protocol also accepts envelopes without the optional
+/// jsonrpc marker. Preserve opaque IDs and future method names.
+pub fn validate_transport_message(message: &Value) -> Result<(), String> {
+    let envelope = message.as_object().ok_or("Expected a JSON-RPC object")?;
+    if envelope.get("jsonrpc").is_some_and(|v| v != "2.0") {
+        return Err("Invalid JSON-RPC version".into());
+    }
+    if let Some(method) = envelope.get("method") {
+        if method.as_str().is_some_and(|v| !v.is_empty()) {
+            return Ok(());
+        }
+        return Err("Invalid JSON-RPC method".into());
+    }
+    if !envelope.contains_key("id")
+        || envelope.contains_key("result") == envelope.contains_key("error")
+    {
+        return Err("Invalid JSON-RPC response".into());
+    }
+    Ok(())
+}
+
+/// Classify one validated app-server envelope for the shared native provider
+/// relay. The protocol permits versionless envelopes and opaque future fields.
+pub fn classify_transport_message(message: &Value) -> Result<&'static str, String> {
+    validate_transport_message(message)?;
+    let envelope = message.as_object().ok_or("Expected a JSON-RPC object")?;
+    if envelope.contains_key("method") {
+        if envelope.contains_key("id") {
+            Ok("request")
+        } else {
+            Ok("notification")
+        }
+    } else {
+        Ok("response")
+    }
+}
+
+#[test]
+fn accepts_versionless_app_server_messages_and_checks_response_shape() {
+    assert!(validate_transport_message(&json!({"method":"thread/started","params":{}})).is_ok());
+    assert!(validate_transport_message(&json!({"id":"opaque","result":null})).is_ok());
+    assert!(validate_transport_message(&json!({"id":2,"result":null,"error":{}})).is_err());
+    assert!(validate_transport_message(&json!({"jsonrpc":"1.0","method":"test"})).is_err());
+    assert_eq!(
+        classify_transport_message(&json!({"method":"thread/started"})),
+        Ok("notification")
+    );
+    assert_eq!(
+        classify_transport_message(&json!({"id":2,"method":"approval/request","params":{}})),
+        Ok("request")
+    );
+    assert_eq!(
+        classify_transport_message(&json!({"id":"opaque","result":null})),
+        Ok("response")
+    );
+}
+
 fn classify_message(message: Value) -> Result<CodexMessage, CodexClientError> {
     let object = message
         .as_object()
@@ -1100,6 +1157,13 @@ fn parse_rpc_error(value: &Value) -> CodexClientError {
 
 fn invalid(message: impl Into<String>) -> CodexClientError {
     CodexClientError::InvalidMessage(message.into())
+}
+
+/// Run the native Codex provider transport selected by `poracode-hostd
+/// --codex-transport`. The provider supervisor owns process lifecycle and the
+/// framing protocol while `CodexAppServerConnection` remains the RPC authority.
+pub fn serve_codex_transport() -> io::Result<()> {
+    crate::provider_transport::serve_provider_transport("codex")
 }
 
 #[cfg(test)]

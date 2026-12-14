@@ -1,3 +1,5 @@
+import { startNativeTestWriter } from "@/host/db/nativeWriter.testFixtures";
+import { closeAsyncDatabaseWrites } from "@/host/db/asyncWrites";
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -12,7 +14,9 @@ import { threadHandoffInputSchema } from "@/shared/contracts/threadHandoff";
 import { ThreadLaunchFailedRefusalError } from "@/shared/threadLaunchRefusal";
 import { WorkspaceLaunchUnavailableError } from "@/shared/threadWorkspaceRefusal";
 import { closeDatabase, initDatabase } from "@/host/db/connection";
-import { dbGetThread, dbUpsertProject, dbUpsertThread } from "@/host/db/projectsThreads";
+import { dbGetThread } from "@/host/db/projectsThreads.testFixtures";
+import { dbUpsertThread } from "@/host/db/threadWrites.testFixtures";
+import { dbUpsertProject } from "@/host/db/projectWrites.testFixtures";
 import { dbGetThreadRuntimeItems, dbReplaceThreadRuntimeSnapshot } from "@/host/db/runtimeItems";
 import { nativeBindingEnv, testThread } from "@/host/db/runtimeItems.testFixtures";
 import type { RemoteServerContext } from "./context";
@@ -27,9 +31,10 @@ let source: Thread;
 
 beforeEach(async () => {
   if (nativeBindingEnv) process.env.PORACODE_BETTER_SQLITE3_NATIVE_BINDING = nativeBindingEnv;
-  initDatabase(":memory:");
   mkdirSync("tmp", { recursive: true });
   directory = mkdtempSync(resolve("tmp/app-thread-handoff-"));
+  const path = join(directory, "state.sqlite");
+  initDatabase(path);
   project = {
     id: "project-1",
     name: "Project",
@@ -60,9 +65,11 @@ beforeEach(async () => {
     [],
     null,
   );
+  await startNativeTestWriter(path);
 });
 
-afterEach(() => {
+afterEach(async () => {
+  await closeAsyncDatabaseWrites();
   closeDatabase();
   delete process.env.PORACODE_BETTER_SQLITE3_NATIVE_BINDING;
   rmSync(directory, { recursive: true, force: true });
@@ -113,6 +120,7 @@ function fixture(input?: {
         case "startThread": {
           const payload = raw as StartThreadPayload;
           input?.beforeLaunch?.(payload);
+          await options?.reviewLaunch?.();
           options?.assertLaunchCurrent?.();
           if (input?.failLaunch) throw new Error("Supervisor connection lost");
           if (input?.workspaceLaunchUnavailable) {

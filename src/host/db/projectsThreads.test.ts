@@ -1,3 +1,9 @@
+import { applyIdleExperiment } from "@/host/db/experimentIntents.testFixtures";
+import { startNativeTestWriter } from "./nativeWriter.testFixtures";
+import { closeAsyncDatabaseWrites } from "./asyncWrites";
+import { dbUpdateThreadMetadata, dbEditThread } from "./threadEdits";
+import { dbReadThreadWorkspaceGrantOwner } from "./workspaceGrantReads.testFixtures";
+import { dbMarkLiveThreadsInactive } from "@/host/db/liveThreads.testFixtures";
 import { execFileSync } from "node:child_process";
 import { existsSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -22,37 +28,32 @@ import {
   removeConversationSearchFixtureSchema,
 } from "./runtimeItems.testFixtures";
 import {
-  dbDeleteThread,
   dbFindProjectByLocation,
   dbGetThread,
   dbGetState,
   dbGetProject,
   dbGetThreads,
   dbGetThreadsPage,
-  dbGetThreadSortOrder,
   dbGetTraySnapshot,
-  dbMarkLiveThreadsInactive,
-  dbSetState,
-  dbUpdateProject,
-  dbUpsertProject,
-  dbUpsertThread,
-  dbUpdateThreadMetadata,
-} from "./projectsThreads";
+} from "./projectsThreads.testFixtures";
+import { dbGetThreadSortOrder } from "./projectsThreads.testFixtures";
+import { dbSetState } from "./appState.testFixtures";
+import { dbDeleteThread, dbUpsertThread } from "./threadWrites.testFixtures";
+import { dbUpdateProject, dbUpsertProject } from "./projectWrites.testFixtures";
 import { onProjectThreadDataChanged } from "./projectThreadChanges";
 import {
   dbClaimRemoteCommand,
   dbCompleteRemoteCommand,
   dbFailRemoteCommand,
-} from "./remoteCommandReceipts";
-import { dbSyncAll } from "./sync";
-import { dbApplyExperimentIntent } from "./experimentIntents";
+} from "./remoteCommandReceipts.testFixtures";
+import { dbSyncAll } from "./sync.testFixtures";
 import {
-  dbAppendThreadTerminalOutput,
-  dbClearThreadTerminalScrollback,
   dbGetThreadTerminalScrollback,
   dbGetThreadTerminalScrollbackRecord,
   MAX_PERSISTED_TERMINAL_SCROLLBACK_CHARS,
-} from "./terminalScrollback";
+  dbAppendThreadTerminalOutput,
+  dbClearThreadTerminalScrollback,
+} from "@/host/db/terminalScrollback.testFixtures";
 
 // node_modules/better-sqlite3 may be compiled for Electron's ABI. Fall back to
 // the Node-ABI binding used by the headless server, preparing it on demand so
@@ -131,13 +132,15 @@ describe("projectsThreads (real sqlite round-trip)", () => {
     );
   });
 
-  afterEach(() => {
+  afterEach(async () => {
+    await closeAsyncDatabaseWrites();
     closeDatabase();
     rmSync(dir, { recursive: true, force: true });
     delete process.env.PORACODE_BETTER_SQLITE3_NATIVE_BINDING;
   });
 
-  it("updates fresh metadata without rewriting configuration, runtime state, order or history", () => {
+  it("updates fresh metadata without rewriting configuration, runtime state, order or history", async () => {
+    await startNativeTestWriter(join(dir, "state.sqlite"));
     const original = testThread({ starred: true, status: "working" });
     dbUpsertThread(original, 17.5);
     const sqlite = getSqlite();
@@ -148,16 +151,20 @@ describe("projectsThreads (real sqlite round-trip)", () => {
       string,
       unknown
     >;
-    const updated = dbUpdateThreadMetadata(original.id, (current) => {
-      expect(current.status).toBe("working");
-      return { ...current, title: "New title", archived: true, archivedAt: "2026-10-21T00:00:00Z" };
-    });
+    const owner = dbReadThreadWorkspaceGrantOwner(original.id).owner;
+    sqlite.pragma("query_only = ON");
+    const updated = await dbUpdateThreadMetadata(
+      { threadId: original.id, kind: "rename", title: "New title" },
+      owner,
+    );
+    expect(updated?.status).toBe("working");
+    await dbEditThread({ threadId: original.id, kind: "archive" });
     expect(updated?.title).toBe("New title");
     const after = sqlite.prepare("SELECT * FROM threads WHERE id = ?").get(original.id) as Record<
       string,
       unknown
     >;
-    const allowed = new Set(["title", "archived", "archived_at"]);
+    const allowed = new Set(["title", "archived", "archived_at", "updated_at"]);
     const retained = (row: Record<string, unknown>) =>
       Object.fromEntries(Object.entries(row).filter(([key]) => !allowed.has(key)));
     expect(retained(after)).toEqual(retained(before));
@@ -165,22 +172,16 @@ describe("projectsThreads (real sqlite round-trip)", () => {
     expect(dbGetThreadTerminalScrollback(original.id)).toBe("Retained history");
   });
 
-  it("does not recreate missing metadata or commit a rejected computation", () => {
+  it("does not recreate missing metadata or commit a rejected computation", async () => {
+    await startNativeTestWriter(join(dir, "state.sqlite"));
     dbUpsertThread(testThread(), 2);
-    expect(() =>
-      dbUpdateThreadMetadata("thread-1", () => {
-        throw new Error("identity changed");
-      }),
-    ).toThrow("identity changed");
+    await expect(
+      dbUpdateThreadMetadata({ kind: "rename", threadId: "thread-1", title: "Rejected" }, "stale"),
+    ).rejects.toThrow("identity changed");
     expect(dbGetThread("thread-1")?.title).toBe("Test thread");
-    let called = false;
     expect(
-      dbUpdateThreadMetadata("missing", (thread) => {
-        called = true;
-        return thread;
-      }),
+      await dbUpdateThreadMetadata({ kind: "archive", threadId: "missing" }, "stale"),
     ).toBeNull();
-    expect(called).toBe(false);
     expect(dbGetThread("missing")).toBeNull();
   });
 
@@ -1497,7 +1498,8 @@ describe("projectsThreads (real sqlite round-trip)", () => {
     expect(dbGetProject("v32-project")?.icon).toBeUndefined();
   });
 
-  it("persists candidates with the record, refuses conflicts, and rolls back mid-write failures", () => {
+  it("persists candidates with the record, refuses conflicts, and rolls back mid-write failures", async () => {
+    await startNativeTestWriter(join(dir, "state.sqlite"));
     // Migrated from the retired `dbPersistExperimentState` atomicity test
     // (hop 16): the host experiment authority is the only experiment writer
     // now, so the same invariant — candidate rows and the experiment record
@@ -1537,7 +1539,7 @@ describe("projectsThreads (real sqlite round-trip)", () => {
       threads: experiment.candidates.map(({ threadId }) => spec(experiment, threadId)),
     });
 
-    const applied = dbApplyExperimentIntent(create(record("E1", ["c1", "c2"])));
+    const applied = await applyIdleExperiment(create(record("E1", ["c1", "c2"])));
     expect(applied).toMatchObject({ status: "applied", stage: "created" });
     expect(dbGetThread("c1")).toBeDefined();
     expect(dbGetThread("c2")).toBeDefined();
@@ -1545,7 +1547,7 @@ describe("projectsThreads (real sqlite round-trip)", () => {
     const rawStoreBefore = dbGetState(EXPERIMENT_STORE_KEY);
     const rowsBefore = JSON.stringify([dbGetThread("c1"), dbGetThread("c2")]);
 
-    const refused = dbApplyExperimentIntent(create(record("E2", ["c1", "c3"])));
+    const refused = await applyIdleExperiment(create(record("E2", ["c1", "c3"])));
     expect(refused).toEqual({ status: "thread_exists", threadIds: ["c1"] });
 
     expect(dbGetThread("c3")).toBeNull();
@@ -1559,7 +1561,7 @@ describe("projectsThreads (real sqlite round-trip)", () => {
     if (applied.status !== "applied") throw new Error("Experiment create failed");
     const sqlite = getSqlite();
     sqlite.exec(`
-      CREATE TEMP TRIGGER fail_experiment_store_update
+      CREATE TRIGGER fail_experiment_store_update
       BEFORE UPDATE ON app_state WHEN NEW.key = '${EXPERIMENT_STORE_KEY}'
       BEGIN
         SELECT CASE
@@ -1570,14 +1572,14 @@ describe("projectsThreads (real sqlite round-trip)", () => {
       END;
     `);
     try {
-      expect(() =>
-        dbApplyExperimentIntent({
+      await expect(
+        applyIdleExperiment({
           kind: "remove",
           experimentId: "E1",
           revision: applied.revision,
           candidateDisposition: "delete",
         }),
-      ).toThrow("forced failure after candidate deletion");
+      ).rejects.toThrow("forced failure after candidate deletion");
       expect(JSON.stringify([dbGetThread("c1"), dbGetThread("c2")])).toBe(rowsBefore);
       expect(dbGetState(EXPERIMENT_STORE_KEY)).toBe(rawStoreBefore);
     } finally {

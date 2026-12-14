@@ -1,9 +1,12 @@
+import {useNativeShellListeners} from "@/host/nativeShellListeners.testFixtures";
 import { setImmediate as nextTurn } from "node:timers/promises";
 import { expect, it } from "vitest";
 import { BrowserMcpIngress } from "../browser/BrowserMcpIngress";
 import type { BrowserPanelManager } from "../browser/BrowserPanelManager";
 import { ChromeMcpIngress } from "@/host/browser/external/ChromeMcpIngress";
 import type { ExternalChromeConnection } from "@/host/browser/external/ExternalChromeConnection";
+
+const listenerScope=useNativeShellListeners();
 
 it.each(["browser", "chrome"] as const)(
   "%s facade joins an admitted native continuation after its HTTP socket closes",
@@ -17,7 +20,7 @@ it.each(["browser", "chrome"] as const)(
       order.push("native-settled");
       return { tabId: "synthetic-tab" };
     };
-    const ingress = kind === "browser" ? new BrowserMcpIngress() : new ChromeMcpIngress();
+    const ingress = kind === "browser" ? new BrowserMcpIngress(listenerScope) : new ChromeMcpIngress(listenerScope);
     if (ingress instanceof BrowserMcpIngress) {
       ingress.setManagerAccessor(() => ({ createTab: native }) as unknown as BrowserPanelManager);
     } else {

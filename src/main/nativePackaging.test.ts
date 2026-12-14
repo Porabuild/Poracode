@@ -1,3 +1,4 @@
+import assert from "node:assert/strict";
 import {
   existsSync,
   mkdirSync,
@@ -31,6 +32,7 @@ describe("native N-API packaging", () => {
   let fixture: string;
 
   afterEach(() => {
+    vi.restoreAllMocks();
     vi.unstubAllEnvs();
     if (fixture) rmSync(fixture, { recursive: true, force: true });
   });
@@ -44,7 +46,7 @@ describe("native N-API packaging", () => {
     });
   }
 
-  function prepare(platform: string, missingTarget?: string) {
+  function prepare(platform: string, missingTarget?: string, architectures = "arm64 x86_64") {
     const tmp = join(process.cwd(), "tmp");
     mkdirSync(tmp, { recursive: true });
     fixture = mkdtempSync(join(tmp, "native-packaging-"));
@@ -59,9 +61,54 @@ describe("native N-API packaging", () => {
     for (const target of targets) {
       if (target !== missingTarget) writeFileSync(join(sqlite, `${target}.node`), target);
     }
-    vi.stubEnv("PORACODE_ALLOW_MISSING_COMPUTER_USE_HELPER", "1");
+    const root = join(resources, "computer-use-helper");
+    if (platform === "darwin") {
+      // Exercise both Mac slices on every CI OS without depending on Apple's lipo.
+      const childProcess = require("node:child_process") as typeof import("node:child_process");
+      vi.spyOn(childProcess, "spawnSync").mockImplementation((command, args) => {
+        assert.equal(command, "lipo");
+        assert.deepEqual(args, ["-archs", join(root, "darwin-universal", "poracode-computer-use")]);
+        return { status: 0, signal: null, pid: 1, output: [], stdout: architectures, stderr: "" };
+      });
+    }
+    const helpers =
+      platform === "darwin"
+        ? ["darwin-universal"]
+        : targets.filter((t) => t.startsWith(platform + "-"));
+    for (const id of helpers) {
+      mkdirSync(join(root, id), { recursive: true });
+      writeFileSync(
+        join(
+          root,
+          id,
+          platform === "win32" ? "poracode-computer-use.exe" : "poracode-computer-use",
+        ),
+        "fixture",
+      );
+    }
+    writeFileSync(
+      join(root, "manifest.json"),
+      JSON.stringify({
+        protocolVersion: 4,
+        clientProtocolVersion: 4,
+        minClientProtocolVersion: 1,
+        targets: helpers,
+      }),
+    );
     return sqlite;
   }
+
+  it("rejects a missing native computer-use manifest even with the retired bypass set", async () => {
+    prepare("linux");
+    vi.stubEnv("PORACODE_ALLOW_MISSING_COMPUTER_USE_HELPER", "1");
+    rmSync(join(fixture, "resources", "computer-use-helper", "manifest.json"));
+    await expect(pack("linux", 1)).rejects.toThrow(/computer-use helper manifest missing/);
+  });
+
+  it("rejects a thin macOS computer-use helper", async () => {
+    prepare("darwin", undefined, "arm64");
+    await expect(pack("darwin", 3)).rejects.toThrow(/computer-use helper is not universal/);
+  });
 
   it.each(targets)("keeps only the %s prebuild without a staged rebuild", async (target) => {
     const [platform, arch] = target.split("-");
@@ -101,21 +148,7 @@ describe("native N-API packaging", () => {
     "verifies and prunes the Linux computer-use helper for $target",
     async ({ arch, target, foreign }) => {
       prepare("linux");
-      vi.stubEnv("PORACODE_ALLOW_MISSING_COMPUTER_USE_HELPER", "");
       const helperRoot = join(fixture, "resources", "computer-use-helper");
-      for (const id of [target, foreign]) {
-        mkdirSync(join(helperRoot, id), { recursive: true });
-        writeFileSync(join(helperRoot, id, "poracode-computer-use"), "elf");
-      }
-      writeFileSync(
-        join(helperRoot, "manifest.json"),
-        JSON.stringify({
-          protocolVersion: 4,
-          clientProtocolVersion: 4,
-          minClientProtocolVersion: 1,
-          targets: [target, foreign],
-        }),
-      );
       await pack("linux", arch);
       expect(existsSync(join(helperRoot, target, "poracode-computer-use"))).toBe(true);
       expect(existsSync(join(helperRoot, foreign))).toBe(false);

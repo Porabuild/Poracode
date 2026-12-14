@@ -13,9 +13,9 @@ import type { AppExperimentEdit } from "@/shared/contracts/appExperiment";
 import { editAppExperiment, readRemoteExperimentState } from "./server/experimentCommands";
 import type { MoveThreadToWorktreeInput } from "@/shared/contracts/threadWorktreeMove";
 import type { IncomingMessage } from "node:http";
-import type { Server as NetServer } from "node:net";
 import { performance } from "node:perf_hooks";
-import { WebSocket, WebSocketServer } from "ws";
+import { WebSocket } from "ws";
+import { NativeWebSocketServer, type RemoteSocketAcceptor } from "./nativeWebSocketServer";
 import { recordHandlerTiming } from "@/shared/diagnostics/handlerTimingObservations";
 import type { IpcProcedurePayload, SupervisorProcedureName } from "@/shared/ipc";
 import type { SupervisorCallOptions } from "@/host/supervisor/SupervisorClient";
@@ -35,16 +35,14 @@ import type {
   RemoteThreadCommand,
   TerminalSize,
 } from "@/shared/contracts";
-import { RemoteAuthStore, RemoteHttpError, type AuthenticatedRemoteSession } from "./auth";
+import { type RemoteAuthAuthority, RemoteHttpError, type AuthenticatedRemoteSession } from "./auth";
 import type { EnvironmentProxyGatewayLike } from "./environments/types";
-import { loadRemoteAccessTlsMaterial } from "./server/tlsMaterial";
 import {
   FORWARD_ORIGIN_UNAVAILABLE,
   type ForwardOriginAvailability,
   type ForwardOriginIdentity,
 } from "./portForward/forwardOriginIdentity";
 import { ForwardOriginPolicy } from "./portForward/forwardOrigin";
-import { imageTickets } from "./server/imageTickets";
 import { fileMediaGrants } from "./server/fileMedia";
 import { projectWatchOwnerForSession } from "./server/projectWatchProcedure";
 import {
@@ -60,12 +58,12 @@ import type {
 } from "./server/context";
 import {
   DEFAULT_MAX_WEBSOCKET_PAYLOAD_BYTES,
-  REMOTE_PER_MESSAGE_DEFLATE,
   WebSocketHeartbeat,
   rejectUpgrade,
 } from "./server/wsConnections";
 import { TerminalCursorSyncRegistry } from "./server/terminalCursorSync";
 import { TerminalLiveDeliveryTracker } from "./server/terminalLiveDelivery";
+import { webSocketSessionIdentityOf } from "./server/wsSessionIdentity";
 import { registerDesktopInternalStreamHost } from "./server/desktopInternalStream";
 import { writeError } from "./server/httpResponses";
 import {
@@ -115,6 +113,7 @@ import {
   exchangePairingCredential,
   issueIndependentPairingUrl,
   issueIndependentPairingGrant,
+  mintIndependentPairingGrant,
   issuePairingUrl,
   mintLoopbackRendererCredential,
   recordAudit,
@@ -219,21 +218,17 @@ const DESKTOP_INTERNAL_EVENT_TYPES: ReadonlySet<RemoteBroadcastEvent["type"]> = 
 ]);
 
 export class RemoteAccessServer {
-  private readonly auth: RemoteAuthStore;
-  private readonly tls: {
-    readonly cert: string;
-    readonly key: string;
-    readonly fingerprint: string;
-  } | null;
+  private readonly auth: RemoteAuthAuthority;
+  private readonly tls: RemoteAccessServerHost["tls"];
+  protected readonly listener: RemoteAccessServerHost["listener"];
   private readonly server: import("node:http").Server;
   private readonly connections: import("@/shared/httpServerConnections").HttpServerConnections;
   private readonly work = new AsyncWorkTracker();
-  private readonly wss: WebSocketServer;
+  private readonly wss: RemoteSocketAcceptor;
   private readonly security: RemoteServerSecurity;
   private readonly heartbeat: WebSocketHeartbeat;
   private readonly clients = new Map<WebSocket, AuthenticatedRemoteSession>();
   private readonly replayingClients = new Set<WebSocket>();
-  private readonly clientLiveness = new Map<WebSocket, boolean>();
   /** Per-connection terminal ids the client opted into live `terminal-output` for. */
   private readonly terminalWatches = new Map<WebSocket, Set<string>>();
   /** Opt-in reliable (cursor-sync) watch state, keyed per connection/terminal. */
@@ -288,13 +283,21 @@ export class RemoteAccessServer {
   private seq = 0;
   private info: RemoteAccessServerInfo | null = null;
   private activePairingCredential: string | null = null;
-  private loopbackGuard: NetServer | null = null;
   private stopping = false;
   private readonly listenCancellation = new AbortController();
   private starting: Promise<RemoteAccessServerInfo> | undefined;
   private closing: Promise<void> | undefined;
 
-  constructor(private readonly options: RemoteAccessServerOptions) {
+  protected createSocketServer(maxPayload: number): RemoteSocketAcceptor {
+    return new NativeWebSocketServer(maxPayload);
+  }
+
+  constructor(
+    private readonly options: RemoteAccessServerOptions &
+      Required<
+        Pick<RemoteAccessServerOptions, "authStore" | "managedRouteDispatch" | "tls" | "listener">
+      >,
+  ) {
     const limits = resolveIngressAdmissionLimits(options);
     this.maxConcurrentIngressWork = limits.maxConcurrentIngressWork;
     this.maxConcurrentIngressWorkPerSource = limits.maxConcurrentIngressWorkPerSource;
@@ -307,21 +310,16 @@ export class RemoteAccessServer {
       // through the same teardown path as any other slow peer. Termination does
       // not free their accounting — retained transport bytes stay reserved
       // until the send callbacks or the socket close release them.
-      { evictSocket: (ws) => dropWebSocketClient(this.asHost(), ws) },
+      { sockets: options.listener, evictSocket: (ws) => dropWebSocketClient(this.asHost(), ws) },
     );
     this.environmentProxy =
       options.environmentProxy?.({ principalAdmission: this.principalAdmission }) ?? null;
-    this.auth = options.authStore ?? new RemoteAuthStore();
-    // Gate 6 item 4.2 (TLS): material comes from the option when the
-    // composition supplies it, otherwise from the environment. A partial or
-    // unloadable env configuration throws here (startup failure), never
-    // silently downgrades to plaintext.
-    this.tls =
-      options.tls === undefined
-        ? loadRemoteAccessTlsMaterial()
-        : options.tls === null
-          ? null
-          : options.tls;
+    this.auth = options.authStore;
+    // Only an explicit null from the composition can select plaintext.
+    if (options.tls === undefined)
+      throw new Error("Remote listener TLS configuration is unresolved.");
+    this.tls = options.tls;
+    this.listener = options.listener;
     this.security = new RemoteServerSecurity({
       getHttpBaseUrl: () => this.info?.httpBaseUrl,
       getLocalHttpBaseUrl: () => this.info?.localHttpBaseUrl,
@@ -347,24 +345,28 @@ export class RemoteAccessServer {
         this.principalAdmission.releaseBaseline(ws, spec.watchId, spec.epoch);
       },
     });
-    this.wss = new WebSocketServer({
-      noServer: true,
-      // B3: ws's built-in auto-pong answers a received ping from inside the
-      // receiver, before the application `ping` event and completely outside
-      // `sendRaw`'s per-socket cap and aggregate reservation. A valid peer
-      // that stops reading could then grow the transport queue with protocol
-      // pongs while sending zero application bytes. The connection's own
-      // `ping` handler (server/wsConnections.ts) replies through
-      // `sendControlFrame`, so protocol frames are admitted, charged, and
-      // released exactly like data frames.
-      autoPong: false,
-      maxPayload: options.maxWebSocketPayloadBytes ?? DEFAULT_MAX_WEBSOCKET_PAYLOAD_BYTES,
-      perMessageDeflate: REMOTE_PER_MESSAGE_DEFLATE,
-    });
+    this.wss = this.createSocketServer(
+      options.maxWebSocketPayloadBytes ?? DEFAULT_MAX_WEBSOCKET_PAYLOAD_BYTES,
+    );
     this.heartbeat = new WebSocketHeartbeat({
       intervalMs: options.webSocketHeartbeatIntervalMs,
       clients: this.clients,
-      clientLiveness: this.clientLiveness,
+      nativeSweep: (generation, sweepId) => {
+        if (!this.listener) throw new Error("Native WebSocket liveness authority is unavailable.");
+        const connections = [...this.clients.keys()].flatMap((socket) => {
+          const connectionId = webSocketSessionIdentityOf(socket)?.connectionId;
+          const session = this.clients.get(socket);
+          return connectionId && session
+            ? [
+                {
+                  connectionId,
+                  expiresAtMs: this.auth.accessSessionExpiresAtMs(session.sessionId) ?? 0,
+                },
+              ]
+            : [];
+        });
+        return this.listener.sweepWebSocketSessions(connections, generation, sweepId);
+      },
       // B3: the liveness ping rides the same budgeted control-frame path as
       // every other outbound frame; a peer whose ping cannot be admitted is
       // terminated like any over-budget recipient.
@@ -402,26 +404,30 @@ export class RemoteAccessServer {
         }
       });
     };
-    const created = createRemoteAccessHttpServer(this.tls, requestHandler, (req, socket, head) => {
-      if (this.stopping) {
-        rejectUpgrade(socket, 503, "Service Unavailable");
-        return;
-      }
-      // Upgrades stay bulk: the control class is the stop/approval POST
-      // routes, which need only HTTP. The upgrade handshake is cheap and the
-      // established socket never holds an ingress slot: a proxied upgrade
-      // returns it via `releaseIngress` once the 101 is relayed, while its
-      // operation and leases run until close. The resolved address keys the
-      // pre-auth fairness bound (never identity).
-      const clientAddress = this.security.resolveClientAddress(req);
-      void this.runIngressWork(
-        (releaseIngress) =>
-          handleRemoteAccessUpgrade(this.context, req, socket, head, releaseIngress),
-        socket,
-        "bulk",
-        clientAddress,
-      ).catch(() => socket.destroy());
-    });
+    const created = createRemoteAccessHttpServer(
+      this.listener.createHttpServer ?? null,
+      requestHandler,
+      (req, socket, head) => {
+        if (this.stopping) {
+          rejectUpgrade(socket, 503, "Service Unavailable");
+          return;
+        }
+        // Upgrades stay bulk: the control class is the stop/approval POST
+        // routes, which need only HTTP. The upgrade handshake is cheap and the
+        // established socket never holds an ingress slot: a proxied upgrade
+        // returns it via `releaseIngress` once the 101 is relayed, while its
+        // operation and leases run until close. The resolved address keys the
+        // pre-auth fairness bound (never identity).
+        const clientAddress = this.security.resolveClientAddress(req);
+        void this.runIngressWork(
+          (releaseIngress) =>
+            handleRemoteAccessUpgrade(this.context, req, socket, head, releaseIngress),
+          socket,
+          "bulk",
+          clientAddress,
+        ).catch(() => socket.destroy());
+      },
+    );
     this.server = created.server;
     this.connections = created.connections;
   }
@@ -460,7 +466,6 @@ export class RemoteAccessServer {
       legacyBulkReadAdmission: this.legacyBulkReadAdmission,
       clients: this.clients,
       replayingClients: this.replayingClients,
-      clientLiveness: this.clientLiveness,
       terminalWatches: this.terminalWatches,
       terminalCursorSync: this.terminalCursorSync,
       terminalLiveDelivery: this.terminalLiveDelivery,
@@ -474,6 +479,9 @@ export class RemoteAccessServer {
       sessionConfigInventory: this.sessionConfigInventory,
       threadLiveReadState: this.threadLiveReadState,
       threadHistoryReplay: this.threadHistoryReplay,
+      get snapshotEpoch() {
+        return server.listener.eventEpoch;
+      },
       get seq() {
         return server.seq;
       },
@@ -694,10 +702,10 @@ export class RemoteAccessServer {
    * the session in memory, so every live grant is torn down regardless (fail
    * closed) before the error surfaces as "revocation not confirmed".
    */
-  revokeAccessSession(sessionId: string): boolean {
+  async revokeAccessSession(sessionId: string): Promise<boolean> {
     let durableFailure: { readonly error: unknown } | null = null;
     try {
-      if (!this.auth.revokeAccessSession(sessionId)) return false;
+      if (!(await this.auth.revokeAccessSession(sessionId))) return false;
       this.recordAudit("revoke", { detail: { sessionId } });
     } catch (error) {
       durableFailure = { error };
@@ -718,7 +726,6 @@ export class RemoteAccessServer {
         errors.push(error);
       }
     };
-    step(() => imageTickets.revokeSession(sessionId));
     step(() => fileMediaGrants(this.auth).revokeSession(sessionId));
     step(() => this.options.portForward?.revokeSessionTickets(sessionId));
     // C1: a revoked parent session closes its environment proxy legs (and its
@@ -760,8 +767,8 @@ export class RemoteAccessServer {
     );
   }
 
-  reopenAppThread(threadId: string, initialSize: TerminalSize) {
-    assertRemoteThreadStartExperimentSafe(threadId);
+  async reopenAppThread(threadId: string, initialSize: TerminalSize) {
+    await assertRemoteThreadStartExperimentSafe(threadId);
     return ensureRemoteThreadRunning(this.context, threadId, initialSize);
   }
 
@@ -773,7 +780,7 @@ export class RemoteAccessServer {
     return handoffHostThread(this.context, attachmentsDir, input);
   }
 
-  beginAppQueueActivity(threadId: string): () => void {
+  beginAppQueueActivity(threadId: string): Promise<() => Promise<void>> {
     return beginHostThreadActivityTouch(this.context, threadId, { forceBroadcast: true });
   }
 
@@ -800,7 +807,7 @@ export class RemoteAccessServer {
       { kind: "fork" | "delete" | "delete-worktree-group" | "prepare-worktree" }
     >,
   ): Promise<void> {
-    assertRemoteThreadCommandExperimentSafe(command);
+    await assertRemoteThreadCommandExperimentSafe(command);
     await applyRemoteThreadCommand(this.context, command);
     try {
       if (command.kind === "fork") this.publishThreadsChanged([command.threadId]);
@@ -861,7 +868,10 @@ export class RemoteAccessServer {
    * grant defaults to the operator preset (Gate 6 item 4.3); hosts offering a
    * read-only device pass `preset: "viewer"`.
    */
-  issuePairingUrl(label?: string, options?: { readonly preset?: RemoteAccessScopePreset }): string {
+  issuePairingUrl(
+    label?: string,
+    options?: { readonly preset?: RemoteAccessScopePreset },
+  ): Promise<string> {
     return issuePairingUrl(this.asHost(), label, options);
   }
 
@@ -872,8 +882,12 @@ export class RemoteAccessServer {
   issueIndependentPairingUrl(
     label?: string,
     options?: { readonly preset?: RemoteAccessScopePreset },
-  ): string {
+  ): Promise<string> {
     return issueIndependentPairingUrl(this.asHost(), label, options);
+  }
+
+  mintIndependentPairingGrant(input: Parameters<typeof mintIndependentPairingGrant>[1]) {
+    return mintIndependentPairingGrant(this.asHost(), input);
   }
 
   issueIndependentPairingGrant(
@@ -891,11 +905,7 @@ export class RemoteAccessServer {
    * republishes pairing info — reachable, not advertised. `null` once stopping
    * or before the listener is ready.
    */
-  mintLoopbackRendererCredential(options?: { readonly browserExtension?: boolean }): {
-    endpoint: string;
-    pairingUrl: string;
-    expiresAt: string;
-  } | null {
+  mintLoopbackRendererCredential(options?: { readonly browserExtension?: boolean }) {
     return mintLoopbackRendererCredential(this.asHost(), options);
   }
 

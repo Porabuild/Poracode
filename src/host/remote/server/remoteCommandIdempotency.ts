@@ -1,3 +1,5 @@
+import { UnconfirmedDatabaseWrite } from "@/host/db/unconfirmedDatabaseWrite";
+import type { CheckpointRevertPayload } from "@/shared/contracts/thread";
 import { createHash } from "node:crypto";
 import { REMOTE_COMMAND_OUTCOME_UNCERTAIN_CODE } from "@/shared/remote/clientErrors";
 import { isHostResourceAdmissionRefusal } from "@/shared/hostResourceAdmission";
@@ -6,13 +8,7 @@ import {
   isThreadReadUnavailableRefusal,
 } from "@/shared/threadLaunchRefusal";
 import { isThreadSessionAbsenceRefusal } from "@/shared/threadSessionRefusal";
-import {
-  dbClaimRemoteCommand,
-  dbCompleteRemoteCommand,
-  dbFailRemoteCommand,
-  dbMarkRemoteCommandUncertain,
-  dbResetRemoteCommand,
-} from "@/host/db";
+import { remoteCommandReceipts } from "./commandReceiptStore";
 import { RemoteHttpError } from "../auth";
 
 /**
@@ -82,6 +78,8 @@ export type RemoteCommandReconcileOutcome =
 export interface RunRemoteCommandOptions<T> {
   /** Client-supplied idempotency key; absent means the command is not deduped. */
   readonly commandId: string | null;
+  /** Bind a checkpoint receipt to its journal inside the native claim transaction. */
+  readonly checkpointTarget?: CheckpointRevertPayload;
   /** Canonical operation+target (the route pathname, including path params). */
   readonly route: string;
   /** Stable remote auth session id; NULL only for non-bearer/legacy callers. */
@@ -113,13 +111,15 @@ export interface RunRemoteCommandOptions<T> {
    */
   readonly isPreEffectFailure?: (error: unknown) => boolean;
   /** A start may retain its created row/worktree after a confirmed refusal. */
-  readonly isRetainedPreparationFailure?: (error: unknown) => boolean;
+  readonly isRetainedPreparationFailure?: (error: unknown) => boolean | Promise<boolean>;
   /** Validates (and may adjust) a completed receipt before it is replayed. */
   readonly mapCompletedResponse?: (cached: T) => T;
   /** Vouches for an unbound pre-upgrade completed receipt (journal proof only). */
   readonly isLegacyCompletedResponseReplayable?: (cached: unknown) => boolean;
   /** Route reconcile hook run only for a bound `uncertain` receipt. */
-  readonly reconcileUncertain?: () => RemoteCommandReconcileOutcome;
+  readonly reconcileUncertain?: () =>
+    | RemoteCommandReconcileOutcome
+    | Promise<RemoteCommandReconcileOutcome>;
   /** Diagnostic sink for receipt-write failures; defaults to console.error. */
   readonly onReceiptWriteError?: (error: unknown) => void;
 }
@@ -219,6 +219,14 @@ export function commandOutcomeUncertainAfterEffect(error: unknown): RemoteHttpEr
  */
 export async function runRemoteCommand<T>(options: RunRemoteCommandOptions<T>): Promise<T> {
   const { commandId } = options;
+  async function retainedPreparation(error: unknown) {
+    // A failed lookup cannot prove a post-dispatch effect was limited to preparation.
+    try {
+      return (await options.isRetainedPreparationFailure?.(error)) === true;
+    } catch {
+      return false;
+    }
+  }
   if (!commandId) {
     // Admission-only unkeyed classification (H1): without a durable receipt
     // there is no place to record a dispatch boundary, so only a
@@ -231,6 +239,8 @@ export async function runRemoteCommand<T>(options: RunRemoteCommandOptions<T>): 
     try {
       return await options.operation(() => {});
     } catch (error) {
+      if (error instanceof UnconfirmedDatabaseWrite)
+        throw commandOutcomeUncertainAfterEffect(error);
       if (
         isHostResourceAdmissionRefusal(error) &&
         !isProvenPreEffectRefusal(error, options.isPreEffectFailure)
@@ -240,15 +250,15 @@ export async function runRemoteCommand<T>(options: RunRemoteCommandOptions<T>): 
       if (
         isThreadReadUnavailableRefusal(error) &&
         !isProvenPreEffectRefusal(error, options.isPreEffectFailure) &&
-        options.isRetainedPreparationFailure?.(error) !== true
+        !(await retainedPreparation(error))
       )
         throw commandOutcomeUncertainFromRefusal(error);
       throw error;
     }
   }
 
-  const claim = dbClaimRemoteCommand(
-    commandId,
+  const receipts = remoteCommandReceipts(commandId, options.checkpointTarget);
+  const claim = await receipts.claim(
     {
       route: options.route,
       principalId: options.principalId,
@@ -285,66 +295,81 @@ export async function runRemoteCommand<T>(options: RunRemoteCommandOptions<T>): 
       409,
     );
   }
-  if (claim.state === "uncertain") {
-    const outcome = claim.bound ? options.reconcileUncertain?.() : undefined;
-    if (outcome?.kind !== "resume") {
-      throw new RemoteHttpError(
-        REMOTE_COMMAND_UNCERTAIN_CODE,
-        "Remote command outcome is uncertain and was not repeated.",
-        409,
-      );
-    }
+  if (claim.state === "uncertain" && resuming.has(commandId)) {
+    throw new RemoteHttpError("command_in_progress", "Remote command is already in progress.", 409);
   }
-
-  const reportReceiptWriteError = (error: unknown) => {
-    if (options.onReceiptWriteError) options.onReceiptWriteError(error);
-    else console.error("[remote-command] failed to record receipt outcome:", error);
-  };
-
-  let dispatched = false;
-  const markDispatched = () => {
-    dispatched = true;
-  };
+  if (claim.state === "uncertain") resuming.add(commandId);
   try {
-    const response = await options.operation(markDispatched);
-    try {
-      if (options.isRetryableResult?.(response)) {
-        dbResetRemoteCommand(commandId);
-      } else {
-        dbCompleteRemoteCommand(commandId, response);
+    if (claim.state === "uncertain") {
+      const outcome = claim.bound ? await options.reconcileUncertain?.() : undefined;
+      if (outcome?.kind !== "resume") {
+        throw new RemoteHttpError(
+          REMOTE_COMMAND_UNCERTAIN_CODE,
+          "Remote command outcome is uncertain and was not repeated.",
+          409,
+        );
       }
+    }
+
+    const reportReceiptWriteError = (error: unknown) => {
+      if (options.onReceiptWriteError) options.onReceiptWriteError(error);
+      else console.error("[remote-command] failed to record receipt outcome:", error);
+    };
+
+    let dispatched = false;
+    const markDispatched = () => {
+      dispatched = true;
+    };
+    try {
+      const response = await options.operation(markDispatched);
+      try {
+        if (options.isRetryableResult?.(response)) {
+          await receipts.reset();
+        } else {
+          await receipts.complete(response);
+        }
+      } catch (error) {
+        // The external effect already happened. Failing the response here would
+        // report a false failure; keep the truthful result and let the
+        // unresolved receipt block/reconcile a later retry.
+        reportReceiptWriteError(error);
+      }
+      return response;
     } catch (error) {
-      // The external effect already happened. Failing the response here would
-      // report a false failure; keep the truthful result and let the
-      // unresolved receipt block/reconcile a later retry.
-      reportReceiptWriteError(error);
-    }
-    return response;
-  } catch (error) {
-    const admissionRefusal = isHostResourceAdmissionRefusal(error);
-    const provenPreEffect = isProvenPreEffectRefusal(error, options.isPreEffectFailure);
-    const retainedPreparation =
-      isThreadReadUnavailableRefusal(error) &&
-      options.isRetainedPreparationFailure?.(error) === true;
-    // A resumed `uncertain` receipt is never downgraded: even a current
-    // attempt proven pre-effect cannot erase the earlier ambiguity.
-    const receiptUncertain =
-      claim.state === "uncertain" || (dispatched && !provenPreEffect && !retainedPreparation);
-    try {
-      if (receiptUncertain) {
-        dbMarkRemoteCommandUncertain(commandId);
-      } else {
-        dbFailRemoteCommand(commandId);
+      const admissionRefusal = isHostResourceAdmissionRefusal(error);
+      const provenPreEffect = isProvenPreEffectRefusal(error, options.isPreEffectFailure);
+      const preparationConfirmed =
+        isThreadReadUnavailableRefusal(error) && (await retainedPreparation(error));
+      // A resumed `uncertain` receipt is never downgraded: even a current
+      // attempt proven pre-effect cannot erase the earlier ambiguity.
+      const receiptUncertain =
+        error instanceof UnconfirmedDatabaseWrite ||
+        claim.state === "uncertain" ||
+        (dispatched && !provenPreEffect && !preparationConfirmed);
+      try {
+        if (receiptUncertain) {
+          await receipts.uncertain();
+        } else {
+          await receipts.fail();
+        }
+      } catch (recordError) {
+        reportReceiptWriteError(recordError);
       }
-    } catch (recordError) {
-      reportReceiptWriteError(recordError);
+      if (error instanceof UnconfirmedDatabaseWrite)
+        throw commandOutcomeUncertainAfterEffect(error);
+      if (receiptUncertain && admissionRefusal) {
+        throw commandOutcomeUncertainFromRefusal(error);
+      }
+      if (receiptUncertain && isThreadReadUnavailableRefusal(error)) {
+        throw commandOutcomeUncertainFromRefusal(error);
+      }
+      throw error;
     }
-    if (receiptUncertain && admissionRefusal) {
-      throw commandOutcomeUncertainFromRefusal(error);
-    }
-    if (receiptUncertain && isThreadReadUnavailableRefusal(error)) {
-      throw commandOutcomeUncertainFromRefusal(error);
-    }
-    throw error;
+  } finally {
+    if (claim.state === "uncertain") resuming.delete(commandId);
   }
 }
+
+// Bound uncertain receipts stay uncertain in SQLite while their async
+// postconditions are checked. Only one retry can own that window.
+const resuming = new Set<string>();

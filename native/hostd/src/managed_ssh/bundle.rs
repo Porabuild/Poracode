@@ -1,0 +1,757 @@
+//! Native SSH runtime bundle staging, verification and deterministic archive output.
+
+use flate2::{Compression, GzBuilder};
+use serde::Deserialize;
+use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
+use std::{
+    fmt::Write as _,
+    fs::{self, File, OpenOptions},
+    io::{self, Read, Write},
+    path::{Component, Path, PathBuf},
+};
+use tar::{Builder, EntryType, Header};
+use tempfile::NamedTempFile;
+
+const MAX_MANIFEST_BYTES: u64 = 256 * 1024;
+const MAX_FILE_BYTES: u64 = 8 * 1024 * 1024;
+const MAX_FILES: usize = 4096;
+const MAX_DEPTH: usize = 64;
+const MAX_RESOURCE_BYTES: u64 = 16 * 1024 * 1024;
+const MAX_CODE_FILES: usize = 128;
+const MAX_CODE_TOTAL: u64 = 16 * 1024 * 1024;
+const MAX_ARCHIVE_BYTES: u64 = 2 * 1024 * 1024 * 1024;
+const MAX_PREASSEMBLED_ARCHIVE_BYTES: u64 = 64 * 1024 * 1024;
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct BuildRequest {
+    cache_dir: PathBuf,
+    package_json: String,
+    key: String,
+    signature: String,
+    manifest_digest: String,
+    manifest_files: Vec<String>,
+    code_files: Vec<CodeFile>,
+    resources: Vec<Resource>,
+    directories: Vec<Directory>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct CodeFile {
+    source: PathBuf,
+    path: String,
+    bytes: u64,
+    sha256: String,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct Resource {
+    kind: String,
+    sha256: String,
+    path: PathBuf,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct Directory {
+    source: Option<PathBuf>,
+    destination: String,
+    required: bool,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct ArchiveReadRequest {
+    archive_dir: PathBuf,
+    source_hash: String,
+    version: String,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct ArchiveManifest {
+    format_version: u32,
+    archive: String,
+    hash: String,
+    archive_sha256: String,
+    source_hash: String,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct BundleManifest {
+    key: String,
+    signature: String,
+    hash: String,
+    archive_sha256: Option<String>,
+}
+
+#[derive(Clone)]
+struct FileEntry {
+    path: String,
+    source: PathBuf,
+}
+
+fn sha256(bytes: &[u8]) -> String {
+    let digest = Sha256::digest(bytes);
+    hex_bytes(digest.as_ref())
+}
+
+fn hex_bytes(bytes: &[u8]) -> String {
+    let mut output = String::new();
+    for byte in bytes.iter() {
+        let _ = write!(output, "{byte:02x}");
+    }
+    output
+}
+
+fn hex_digest(value: &str) -> bool {
+    value.len() == 64
+        && value
+            .bytes()
+            .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())
+}
+
+fn valid_relative_path(value: &str) -> bool {
+    !value.is_empty()
+        && value.len() <= 1024
+        && !value.contains(['\\', '%', '?', '#', ':', '*', '<', '>', '"', '|'])
+        && !value.chars().any(char::is_control)
+        && Path::new(value)
+            .components()
+            .all(|part| matches!(part, Component::Normal(_)))
+        && !value
+            .split('/')
+            .any(|part| part.eq_ignore_ascii_case("node_modules"))
+}
+
+fn utf16_cmp(left: &str, right: &str) -> std::cmp::Ordering {
+    left.encode_utf16().cmp(right.encode_utf16())
+}
+
+fn walk(root: &Path, dir: &Path, depth: usize, files: &mut Vec<FileEntry>) -> Result<(), String> {
+    if depth > MAX_DEPTH {
+        return Err("Runtime resource directory exceeds its inventory boundary.".into());
+    }
+    let metadata = fs::symlink_metadata(dir).map_err(|e| e.to_string())?;
+    if metadata.file_type().is_symlink() || !metadata.is_dir() {
+        return Err("Runtime resource directory cannot follow symbolic links.".into());
+    }
+    let mut entries = fs::read_dir(dir)
+        .map_err(|e| e.to_string())?
+        .map(|entry| entry.map_err(|e| e.to_string()))
+        .collect::<Result<Vec<_>, _>>()?;
+    entries.sort_by(|a, b| {
+        utf16_cmp(
+            &a.file_name().to_string_lossy(),
+            &b.file_name().to_string_lossy(),
+        )
+    });
+    for entry in entries {
+        let path = entry.path();
+        let meta = fs::symlink_metadata(&path).map_err(|e| e.to_string())?;
+        if meta.file_type().is_symlink() {
+            return Err("Runtime resource inventory cannot follow symbolic links.".into());
+        }
+        if meta.is_dir() {
+            walk(root, &path, depth + 1, files)?;
+        } else if meta.is_file() {
+            let relative = path.strip_prefix(root).map_err(|e| e.to_string())?;
+            let logical = relative
+                .to_string_lossy()
+                .replace(std::path::MAIN_SEPARATOR, "/");
+            files.push(FileEntry {
+                path: logical,
+                source: path,
+            });
+            if files.len() > MAX_FILES {
+                return Err("Runtime resource inventory exceeds its file limit.".into());
+            }
+        } else {
+            return Err("Runtime resource is not a regular file.".into());
+        }
+    }
+    Ok(())
+}
+
+fn inventory(root: &Path) -> Result<Vec<FileEntry>, String> {
+    let mut files = Vec::new();
+    walk(root, root, 0, &mut files)?;
+    files.sort_by(|a, b| utf16_cmp(&a.path, &b.path));
+    Ok(files)
+}
+
+fn read_bounded(path: &Path, limit: u64) -> Result<Vec<u8>, String> {
+    let meta = fs::symlink_metadata(path).map_err(|e| e.to_string())?;
+    if meta.file_type().is_symlink() || !meta.is_file() {
+        return Err("Runtime source is not a regular file.".into());
+    }
+    if meta.len() > limit {
+        return Err("Runtime source exceeds its byte limit.".into());
+    }
+    let file = File::open(path).map_err(|e| e.to_string())?;
+    let mut data = Vec::with_capacity(meta.len() as usize);
+    file.take(limit + 1)
+        .read_to_end(&mut data)
+        .map_err(|e| e.to_string())?;
+    if data.len() as u64 > limit {
+        return Err("Runtime source exceeds its byte limit.".into());
+    }
+    Ok(data)
+}
+
+fn resource_digest(root: &Path) -> Result<String, String> {
+    let mut files = inventory(root)?;
+    files.sort_by(|a, b| utf16_cmp(&a.path, &b.path));
+    let mut total = 0u64;
+    let mut digest = Sha256::new();
+    for file in files {
+        let bytes = read_bounded(
+            &file.source,
+            MAX_FILE_BYTES.min(MAX_RESOURCE_BYTES.saturating_sub(total)),
+        )?;
+        total += bytes.len() as u64;
+        let tuple = json!([file.path, bytes.len(), sha256(&bytes)]);
+        let encoded = serde_json::to_string(&tuple).map_err(|e| e.to_string())?;
+        digest.update(encoded.as_bytes());
+        digest.update(b"\n");
+        if total > MAX_RESOURCE_BYTES {
+            return Err("Runtime resource exceeds its total byte limit.".into());
+        }
+    }
+    let digest = digest.finalize();
+    Ok(hex_bytes(digest.as_ref()))
+}
+
+fn verify_resources(resources: &[Resource]) -> Result<(), String> {
+    if resources.len() > 4 {
+        return Err("Too many runtime resources.".into());
+    }
+    let mut seen = std::collections::HashSet::new();
+    for resource in resources {
+        if !matches!(
+            resource.kind.as_str(),
+            "agent-plugins" | "bundled-plugins" | "pty-job-owner" | "execd"
+        ) || !hex_digest(&resource.sha256)
+            || !seen.insert(resource.kind.as_str())
+        {
+            return Err("Invalid runtime resource declaration.".into());
+        }
+        if resource.kind == "execd" {
+            reject_partial_execd_publication(&resource.path)?;
+        }
+        if resource_digest(&resource.path)? != resource.sha256 {
+            return Err(format!(
+                "Runtime resource declaration differs: {}.",
+                resource.kind
+            ));
+        }
+    }
+    Ok(())
+}
+
+fn reject_partial_execd_publication(root: &Path) -> Result<(), String> {
+    for path in [
+        "manifest.json.pending",
+        "win32-x64/execd-v1.exe.pending.exe",
+        "win32-arm64/execd-v1.exe.pending.exe",
+        "darwin-x64/execd-v1.pending",
+        "darwin-arm64/execd-v1.pending",
+        "linux-x64/execd-v1.pending",
+        "linux-arm64/execd-v1.pending",
+    ] {
+        match fs::symlink_metadata(root.join(path)) {
+            Ok(_) => {
+                return Err("A partial execd publication exists; preserve and inspect it.".into());
+            }
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+            Err(error) => return Err(error.to_string()),
+        }
+    }
+    Ok(())
+}
+
+fn copy_file(
+    source: &Path,
+    destination: &Path,
+    limit: u64,
+    expected: Option<(u64, &str)>,
+) -> Result<(), String> {
+    let metadata = fs::symlink_metadata(source).map_err(|e| e.to_string())?;
+    if metadata.file_type().is_symlink() || !metadata.is_file() {
+        return Err("Runtime source is not a regular file.".into());
+    }
+    let bytes = read_bounded(source, limit)?;
+    if let Some((expected_bytes, expected_hash)) = expected
+        && (bytes.len() as u64 != expected_bytes || sha256(&bytes) != expected_hash)
+    {
+        return Err(format!("Runtime build file changed: {}.", source.display()));
+    }
+    let parent = destination
+        .parent()
+        .ok_or("Runtime destination has no parent.")?;
+    fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+    let mut output = OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(destination)
+        .map_err(|e| e.to_string())?;
+    output.write_all(&bytes).map_err(|e| e.to_string())?;
+    output.sync_all().map_err(|e| e.to_string())?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::{MetadataExt, PermissionsExt};
+        fs::set_permissions(
+            destination,
+            fs::Permissions::from_mode(metadata.mode() & 0o777),
+        )
+        .map_err(|e| e.to_string())?;
+    }
+    Ok(())
+}
+
+fn copy_directory(source: Option<&Path>, destination: &Path, required: bool) -> Result<(), String> {
+    fs::create_dir_all(destination).map_err(|e| e.to_string())?;
+    let Some(source) = source else {
+        if required {
+            return Err("Required runtime directory is missing.".into());
+        }
+        return Ok(());
+    };
+    let metadata = match fs::symlink_metadata(source) {
+        Ok(value) => value,
+        Err(error) if error.kind() == io::ErrorKind::NotFound && !required => return Ok(()),
+        Err(error) => return Err(error.to_string()),
+    };
+    if metadata.file_type().is_symlink() || !metadata.is_dir() {
+        return Err("Runtime source is not a regular directory.".into());
+    }
+    for file in inventory(source)? {
+        let relative = Path::new(&file.path);
+        copy_file(
+            &file.source,
+            &destination.join(relative),
+            MAX_FILE_BYTES,
+            None,
+        )?;
+    }
+    Ok(())
+}
+
+fn hash_tree(root: &Path) -> Result<String, String> {
+    let mut digest = Sha256::new();
+    for file in inventory(root)? {
+        let bytes = read_bounded(&file.source, MAX_FILE_BYTES)?;
+        digest.update(file.path.as_bytes());
+        digest.update([0]);
+        digest.update(bytes);
+        digest.update([0]);
+    }
+    let digest = digest.finalize();
+    Ok(hex_bytes(digest.as_ref()))
+}
+
+fn archive_digest(path: &Path, limit: u64) -> Result<String, String> {
+    let meta = fs::symlink_metadata(path).map_err(|e| e.to_string())?;
+    if meta.file_type().is_symlink() || !meta.is_file() {
+        return Err("Runtime archive is not a regular file.".into());
+    }
+    if meta.len() > limit {
+        return Err("Runtime archive exceeds its byte limit.".into());
+    }
+    let mut file = File::open(path).map_err(|e| e.to_string())?;
+    let mut digest = Sha256::new();
+    let mut buffer = [0u8; 64 * 1024];
+    loop {
+        let read = file.read(&mut buffer).map_err(|e| e.to_string())?;
+        if read == 0 {
+            break;
+        }
+        digest.update(&buffer[..read]);
+    }
+    let digest = digest.finalize();
+    Ok(hex_bytes(digest.as_ref()))
+}
+
+fn create_archive(stage: &Path, path: &Path) -> Result<(), String> {
+    let temp = NamedTempFile::new_in(path.parent().ok_or("Archive path has no parent.")?)
+        .map_err(|e| e.to_string())?;
+    let encoder = GzBuilder::new().mtime(0).write(
+        temp.reopen().map_err(|e| e.to_string())?,
+        Compression::default(),
+    );
+    let mut archive = Builder::new(encoder);
+    let mut files = inventory(stage)?;
+    for entry in &files {
+        let header_path = entry.path.replace('\\', "/");
+        let bytes = read_bounded(&entry.source, MAX_FILE_BYTES)?;
+        let metadata = fs::symlink_metadata(&entry.source).map_err(|e| e.to_string())?;
+        let mut header = Header::new_gnu();
+        header.set_entry_type(EntryType::Regular);
+        header.set_size(bytes.len() as u64);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            header.set_mode(metadata.permissions().mode() & 0o777);
+        }
+        #[cfg(not(unix))]
+        header.set_mode(0o644);
+        header.set_mtime(0);
+        header.set_path(header_path).map_err(|e| e.to_string())?;
+        header.set_cksum();
+        archive
+            .append(&header, bytes.as_slice())
+            .map_err(|e| e.to_string())?;
+    }
+    files.clear();
+    let encoder = archive.into_inner().map_err(|e| e.to_string())?;
+    encoder.finish().map_err(|e| e.to_string())?;
+    // The encoder wrote through the temp's reopened handle. Close all handles
+    // before replacing the content-addressed path.
+    temp.persist(path).map_err(|e| e.error.to_string())?;
+    Ok(())
+}
+
+fn verify_manifest_files(
+    files: &[String],
+    main_dir: &Path,
+    stage: &Path,
+    expected_digest: &str,
+) -> Result<(), String> {
+    let mut digest = Sha256::new();
+    for name in files {
+        if !valid_relative_path(name) {
+            return Err("Invalid runtime manifest path.".into());
+        }
+        let source = read_bounded(&main_dir.join(name), MAX_MANIFEST_BYTES)?;
+        digest.update(name.as_bytes());
+        digest.update([0]);
+        digest.update(&source);
+        digest.update([0]);
+        copy_file_from_bytes(stage, name, &source)?;
+    }
+    let digest = digest.finalize();
+    if hex_bytes(digest.as_ref()) != expected_digest {
+        return Err("Runtime manifest changed during archive staging.".into());
+    }
+    Ok(())
+}
+
+fn verify_manifest_sources(
+    files: &[String],
+    main_dir: &Path,
+    expected_digest: &str,
+) -> Result<(), String> {
+    let mut digest = Sha256::new();
+    for name in files {
+        if !valid_relative_path(name) {
+            return Err("Invalid runtime manifest path.".into());
+        }
+        let source = read_bounded(&main_dir.join(name), MAX_MANIFEST_BYTES)?;
+        digest.update(name.as_bytes());
+        digest.update([0]);
+        digest.update(source);
+        digest.update([0]);
+    }
+    let digest = digest.finalize();
+    if hex_bytes(digest.as_ref()) != expected_digest {
+        return Err("Runtime manifest changed during archive staging.".into());
+    }
+    Ok(())
+}
+
+fn verify_code_sources(files: &[CodeFile]) -> Result<(), String> {
+    for file in files {
+        let bytes = read_bounded(&file.source, MAX_FILE_BYTES)?;
+        if bytes.len() as u64 != file.bytes || sha256(&bytes) != file.sha256 {
+            return Err(format!(
+                "Runtime build file changed: {}.",
+                file.source.display()
+            ));
+        }
+    }
+    Ok(())
+}
+
+fn server_has_electron(path: &Path) -> Result<bool, String> {
+    let source = String::from_utf8(read_bounded(path, MAX_FILE_BYTES)?)
+        .map_err(|_| "Runtime server bundle is not UTF-8.")?;
+    for token in [
+        "require(\"electron\")",
+        "require('electron')",
+        "import(\"electron\")",
+        "import('electron')",
+    ] {
+        if source.contains(token) {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
+fn write_manifest(path: &Path, manifest: &Value) -> Result<(), String> {
+    let parent = path.parent().ok_or("Bundle manifest has no parent.")?;
+    let mut temp = NamedTempFile::new_in(parent).map_err(|e| e.to_string())?;
+    serde_json::to_writer(&mut temp, manifest).map_err(|e| e.to_string())?;
+    temp.write_all(b"\n").map_err(|e| e.to_string())?;
+    temp.persist(path).map_err(|e| e.error.to_string())?;
+    Ok(())
+}
+
+pub(super) fn build(params: &Value) -> Result<Value, String> {
+    let request: BuildRequest = serde_json::from_value(params.clone())
+        .map_err(|e| format!("Invalid runtime bundle request: {e}"))?;
+    if request.key.is_empty() || request.key.len() > MAX_MANIFEST_BYTES as usize {
+        return Err("Invalid runtime bundle cache key.".into());
+    }
+    if !hex_digest(&request.signature) || !hex_digest(&request.manifest_digest) {
+        return Err("Invalid runtime bundle signature.".into());
+    }
+    if request.code_files.is_empty() || request.code_files.len() > MAX_CODE_FILES {
+        return Err("Invalid runtime code declaration.".into());
+    }
+    let mut total = 0u64;
+    let mut seen = std::collections::HashSet::new();
+    for file in &request.code_files {
+        if !valid_relative_path(&file.path)
+            || !hex_digest(&file.sha256)
+            || file.bytes > MAX_FILE_BYTES
+            || !seen.insert(file.path.to_lowercase())
+        {
+            return Err("Invalid runtime code file declaration.".into());
+        }
+        total += file.bytes;
+    }
+    if total > MAX_CODE_TOTAL {
+        return Err("Runtime code declaration exceeds its byte limit.".into());
+    }
+    verify_resources(&request.resources)?;
+    let server_source = request
+        .code_files
+        .iter()
+        .find(|file| file.path == "server.cjs")
+        .map(|file| file.source.as_path());
+    if let Some(server) = server_source
+        && server_has_electron(server)?
+    {
+        return Err(
+            "Poracode Helper cannot include Electron. Check the standalone server import graph."
+                .into(),
+        );
+    }
+    verify_code_sources(&request.code_files)?;
+    let source_main_dir = request
+        .code_files
+        .first()
+        .and_then(|file| file.source.parent())
+        .ok_or("Runtime code directory is empty.")?;
+    verify_manifest_sources(
+        &request.manifest_files,
+        source_main_dir,
+        &request.manifest_digest,
+    )?;
+    fs::create_dir_all(&request.cache_dir).map_err(|e| e.to_string())?;
+    let manifest_path = request.cache_dir.join("bundle-manifest.json");
+    if let Ok(bytes) = read_bounded(&manifest_path, MAX_MANIFEST_BYTES)
+        && let Ok(manifest) = serde_json::from_slice::<BundleManifest>(&bytes)
+        && manifest.key == request.key
+        && manifest.signature == request.signature
+        && hex_digest(&manifest.hash)
+    {
+        let archive = request.cache_dir.join(format!("{}.tar.gz", manifest.hash));
+        if let Ok(hash) = archive_digest(&archive, MAX_ARCHIVE_BYTES)
+            && manifest.archive_sha256.as_deref() == Some(hash.as_str())
+        {
+            return Ok(
+                json!({"archivePath": archive, "hash": manifest.hash, "archiveSha256": hash}),
+            );
+        }
+    }
+    let temp = tempfile::Builder::new()
+        .prefix("stage-")
+        .tempdir_in(&request.cache_dir)
+        .map_err(|e| e.to_string())?;
+    let stage = temp.path();
+    for file in &request.code_files {
+        let destination = stage.join(&file.path);
+        copy_file(
+            &file.source,
+            &destination,
+            MAX_FILE_BYTES,
+            Some((file.bytes, &file.sha256)),
+        )?;
+    }
+    for directory in &request.directories {
+        if !valid_relative_path(&directory.destination) {
+            return Err("Invalid runtime directory destination.".into());
+        }
+        copy_directory(
+            directory.source.as_deref(),
+            &stage.join(&directory.destination),
+            directory.required,
+        )?;
+    }
+    let main_dir = request
+        .code_files
+        .first()
+        .and_then(|file| file.source.parent())
+        .ok_or("Runtime code directory is empty.")?;
+    verify_manifest_files(
+        &request.manifest_files,
+        main_dir,
+        stage,
+        &request.manifest_digest,
+    )?;
+    copy_file_from_bytes(stage, "package.json", request.package_json.as_bytes())?;
+    verify_resources_in_stage(&request.resources, stage)?;
+    let server = stage.join("server.cjs");
+    if server.exists() && server_has_electron(&server)? {
+        return Err(
+            "Poracode Helper cannot include Electron. Check the standalone server import graph."
+                .into(),
+        );
+    }
+    let hash = hash_tree(stage)?;
+    let archive = request.cache_dir.join(format!("{hash}.tar.gz"));
+    if fs::symlink_metadata(&archive).is_ok() {
+        let _ = fs::remove_file(&archive);
+    }
+    create_archive(stage, &archive)?;
+    let archive_sha256 = archive_digest(&archive, MAX_ARCHIVE_BYTES)?;
+    write_manifest(
+        &manifest_path,
+        &json!({"key":request.key,"signature":request.signature,"hash":hash,"archiveSha256":archive_sha256}),
+    )?;
+    Ok(json!({"archivePath": archive, "hash": hash, "archiveSha256": archive_sha256}))
+}
+
+fn copy_file_from_bytes(root: &Path, relative: &str, bytes: &[u8]) -> Result<(), String> {
+    if !valid_relative_path(relative) || bytes.len() as u64 > MAX_FILE_BYTES {
+        return Err("Invalid runtime generated file.".into());
+    }
+    let path = root.join(relative);
+    let parent = path.parent().ok_or("Runtime destination has no parent.")?;
+    fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+    let mut file = OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(path)
+        .map_err(|e| e.to_string())?;
+    file.write_all(bytes).map_err(|e| e.to_string())?;
+    Ok(())
+}
+
+fn verify_resources_in_stage(resources: &[Resource], stage: &Path) -> Result<(), String> {
+    for resource in resources {
+        let name = match resource.kind.as_str() {
+            "agent-plugins" => "agent-plugins",
+            "bundled-plugins" => "plugins",
+            "pty-job-owner" => "pty-job-owner",
+            "execd" => "execd",
+            _ => return Err("Unknown runtime resource.".into()),
+        };
+        let digest = resource_digest(&stage.join(name))?;
+        if digest != resource.sha256 {
+            return Err(format!(
+                "Staged runtime resource changed: {}.",
+                resource.kind
+            ));
+        }
+    }
+    Ok(())
+}
+
+pub(super) fn read_archive(params: &Value) -> Result<Value, String> {
+    let request: ArchiveReadRequest =
+        serde_json::from_value(params.clone()).map_err(|e| e.to_string())?;
+    let manifest_path = request.archive_dir.join("manifest.json");
+    let metadata = match fs::symlink_metadata(&manifest_path) {
+        Ok(value) => value,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => {
+            return Ok(json!({"bundle": null}));
+        }
+        Err(error) => return Err(error.to_string()),
+    };
+    if metadata.file_type().is_symlink() || !metadata.is_file() {
+        return Err("Preassembled SSH runtime manifest is not a regular file.".into());
+    }
+    let bytes = read_bounded(&manifest_path, MAX_MANIFEST_BYTES)?;
+    let manifest: ArchiveManifest = serde_json::from_slice(&bytes)
+        .map_err(|e| format!("Invalid input: preassembled SSH runtime manifest: {e}"))?;
+    if manifest.format_version != 1
+        || !safe_archive_name(&manifest.archive)
+        || !hex_digest(&manifest.hash)
+        || !hex_digest(&manifest.archive_sha256)
+        || !hex_digest(&manifest.source_hash)
+    {
+        return Err("Invalid input: preassembled SSH runtime manifest.".into());
+    }
+    if manifest.source_hash != request.source_hash {
+        return Ok(
+            json!({"bundle":null,"staleReason":format!("Preassembled SSH runtime archive was built from {}.",manifest.source_hash)}),
+        );
+    }
+    let archive = request.archive_dir.join(&manifest.archive);
+    match fs::symlink_metadata(&archive) {
+        Ok(metadata) if metadata.file_type().is_symlink() || !metadata.is_file() => {
+            return Err("Preassembled SSH runtime archive is not a regular file.".into());
+        }
+        Ok(_) => {}
+        Err(error) if error.kind() == io::ErrorKind::NotFound => {
+            return Err("Preassembled SSH runtime archive is missing its archive file.".into());
+        }
+        Err(error) => return Err(error.to_string()),
+    }
+    let digest = archive_digest(&archive, MAX_PREASSEMBLED_ARCHIVE_BYTES)?;
+    if digest != manifest.archive_sha256 {
+        return Err("Preassembled SSH runtime archive does not match its manifest.".into());
+    }
+    Ok(
+        json!({"bundle":{"archivePath":archive,"hash":manifest.hash,"version":request.version,"archiveSha256":manifest.archive_sha256}}),
+    )
+}
+
+pub(super) fn verify_cached_archive(
+    cache_dir: &Path,
+    hash: &str,
+    archive_path: &Path,
+) -> Result<(), String> {
+    let expected_path = cache_dir.join(format!("{hash}.tar.gz"));
+    if archive_path != expected_path {
+        return Err("SSH runtime archive path does not match its content hash.".into());
+    }
+    let manifest_path = cache_dir.join("bundle-manifest.json");
+    let bytes = read_bounded(&manifest_path, MAX_MANIFEST_BYTES)?;
+    let manifest: BundleManifest = serde_json::from_slice(&bytes)
+        .map_err(|error| format!("Invalid SSH runtime cache manifest: {error}"))?;
+    let expected_archive_hash = manifest
+        .archive_sha256
+        .as_deref()
+        .filter(|value| hex_digest(value))
+        .ok_or("SSH runtime cache manifest has no archive hash.")?;
+    if manifest.hash != hash
+        || archive_digest(archive_path, MAX_ARCHIVE_BYTES)? != expected_archive_hash
+    {
+        return Err("SSH runtime archive failed its content integrity check.".into());
+    }
+    Ok(())
+}
+
+pub(super) fn verify_archive_sha256(path: &Path, expected: &str) -> Result<(), String> {
+    if !hex_digest(expected) || archive_digest(path, MAX_ARCHIVE_BYTES)? != expected {
+        return Err("SSH runtime archive failed its content integrity check.".into());
+    }
+    Ok(())
+}
+
+fn safe_archive_name(name: &str) -> bool {
+    !name.is_empty()
+        && name.len() <= 255
+        && name.as_bytes()[0].is_ascii_alphanumeric()
+        && name
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b"._-".contains(&b))
+}

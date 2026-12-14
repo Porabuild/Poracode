@@ -39,11 +39,13 @@ function fixture() {
         (location) =>
           rows.find((row) => JSON.stringify(row.location) === JSON.stringify(location)) ?? null,
       ),
-      upsertProject: vi.fn<Ports["registration"]["upsertProject"]>((row) => {
+      upsertProject: vi.fn<Ports["registration"]["upsertProject"]>(async (row) => {
         rows.push(row);
+        return null;
       }),
-      updateProject: vi.fn<Ports["registration"]["updateProject"]>((row) => {
+      updateProject: vi.fn<Ports["registration"]["updateProject"]>(async (row) => {
         rows[rows.findIndex((current) => current.id === row.id)] = row;
+        return row;
       }),
       getProjects: vi.fn<Ports["registration"]["getProjects"]>(() => {
         throw new Error("Unbounded catalog read");

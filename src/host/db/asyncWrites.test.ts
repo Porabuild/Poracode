@@ -1,3 +1,4 @@
+import { runRemoteCommand } from "../remote/server/remoteCommandIdempotency";
 import { createHash } from "node:crypto";
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { join, resolve as resolvePath } from "node:path";
@@ -8,20 +9,21 @@ import {
   enableAsyncDatabaseWrites,
   getAsyncDatabaseWrites,
   releaseAsyncDatabaseWritesSync,
-  tryExecuteAsyncDatabaseOp,
 } from "./asyncWrites";
 import { callDatabaseRpc } from "./databaseRpc";
 import type { CheckpointRevertClaim } from "./checkpointRevertOperations";
-import type { UsageEventInput } from "./usageEvents";
+import type { UsageEventInput } from "./usageEvents.testFixtures";
 import { closeDatabase, getProfileDataGeneration, getSqlite, initDatabase } from "./connection";
 import {
   createClosedDatabaseTemplate,
   type ClosedDatabaseTemplate,
 } from "./migratedDatabase.testFixtures";
-import { dbUpsertProject, dbUpsertThread } from "./projectsThreads";
+import { dbUpsertThread } from "./threadWrites.testFixtures";
+import { dbUpsertProject } from "./projectWrites.testFixtures";
 import { addRuntimeItemCommitListener } from "./runtimeItemCommitListeners";
-import { dbGetThreadRuntimeItem, dbReadThreadRuntimeItems } from "./runtimeItems";
-import { dbReadCommittedRuntimeItemImageBlob } from "./runtimeInlineImageReads";
+import {dbGetThreadRuntimeItem} from "./runtimeItems";
+import {dbReadThreadRuntimeItems} from "./runtimeReferenceReads.testFixtures";
+import { dbReadCommittedRuntimeItemImageBlob } from "./runtimeInlineImageReads.testFixtures";
 import { isPersistedInlineImageStub } from "./runtimeInlineImages";
 import { nativeBindingEnv, testThread } from "./runtimeItems.testFixtures";
 import { readRuntimePayloadOrigin } from "./runtimePayloadOrigins";
@@ -30,7 +32,7 @@ import {
   migrateSchema53FixtureThrough,
 } from "./runtimePayloadOrigins.testFixtures";
 import { RuntimePersistenceController } from "./runtimePersistenceController";
-import { applyThreadRuntimeEventsNow } from "./runtimeItemsWriter";
+import { applyThreadRuntimeEventsNow } from "./runtimeItemsWriter.testFixtures";
 import type { RuntimeEvent } from "@/shared/contracts";
 import {
   applyAdmittedRuntimePayloadBatch,
@@ -49,6 +51,12 @@ import {
 } from "@/shared/runtimePayloadOriginProtocol";
 
 let artifactsDir: string;
+async function executeTestOp<T>(op: string, params: Record<string, unknown>) {
+  const writer = getAsyncDatabaseWrites();
+  if (!writer) throw new Error("Test writer unavailable");
+  return { routed: true as const, result: await writer.executeOp<T>(op, params) };
+}
+
 let writerBinaryPath: string;
 let tempDbDir: string;
 let dbPath: string;
@@ -127,6 +135,63 @@ afterAll(() => {
 });
 
 describe("AsyncDatabaseWrites Rust writer offload", () => {
+  it("binds, retries and replays command receipts through a single native writer", async () => {
+    await startWriteWorker();
+    const writer = getAsyncDatabaseWrites()!;
+    const execute = vi.spyOn(writer, "executeOp");
+    const operation = vi
+      .fn<() => Promise<string>>()
+      .mockResolvedValueOnce("retry")
+      .mockResolvedValue("done");
+    const run = (principalId = "a") =>
+      runRemoteCommand({
+        commandId: "native-command",
+        route: "/send",
+        principalId,
+        requestPayload: { message: "hello" },
+        operation,
+        isRetryableResult: (value) => value === "retry",
+      });
+    expect(await run()).toBe("retry");
+    await expect(run("b")).rejects.toMatchObject({ code: "command_id_conflict" });
+    expect(await run()).toBe("done");
+    expect(await run()).toBe("done");
+    expect(operation).toHaveBeenCalledTimes(2);
+    expect(execute).toHaveBeenCalledWith(
+      "claim_remote_command_v2",
+      expect.objectContaining({ reviewToken: expect.any(String) }),
+    );
+    expect(execute).toHaveBeenCalledWith("reset_remote_command", { commandId: "native-command" });
+    expect(execute).toHaveBeenCalledWith("complete_remote_command", {
+      commandId: "native-command",
+      response: "done",
+    });
+    getSqlite()
+      .prepare(
+        "UPDATE remote_command_receipts SET principal_id=NULL,request_digest=NULL WHERE command_id='native-command'",
+      )
+      .run();
+    await expect(run()).rejects.toMatchObject({ status: 409 });
+    expect(
+      await runRemoteCommand({
+        commandId: "native-command",
+        route: "/send",
+        principalId: "a",
+        requestPayload: { message: "hello" },
+        operation,
+        isLegacyCompletedResponseReplayable: (value) => value === "done",
+      }),
+    ).toBe("done");
+    expect(operation).toHaveBeenCalledTimes(2);
+    expect(
+      getSqlite()
+        .prepare(
+          "SELECT principal_id FROM remote_command_receipts WHERE command_id='native-command'",
+        )
+        .get(),
+    ).toEqual({ principal_id: null });
+  });
+
   it("writes a migrated SDK thread without changing an unrelated draft or unresolved history", async () => {
     closeDatabase();
     const legacyPath = join(tempDbDir, "schema-80.sqlite");
@@ -607,7 +672,7 @@ describe("AsyncDatabaseWrites Rust writer offload", () => {
     }
   });
 
-  it("falls back synchronously and then routes appendUsageEvents through the writer", async () => {
+  it("refuses offline usage writes and records each accepted native batch once", async () => {
     const events: UsageEventInput[] = [
       {
         ts: 1_700_000_000_123,
@@ -625,19 +690,18 @@ describe("AsyncDatabaseWrites Rust writer offload", () => {
         },
       },
     ];
-    // No writer child: the helper reports no routing and the RPC keeps the
-    // synchronous store.
-    const fallbackGeneration = getProfileDataGeneration();
-    await callDatabaseRpc({
-      name: "appendUsageEvents",
-      payload: { events: [] },
-    });
-    expect(getProfileDataGeneration()).toBe(fallbackGeneration);
-    await callDatabaseRpc({ name: "appendUsageEvents", payload: { events } });
-    expect(getProfileDataGeneration()).toBe(fallbackGeneration + 1);
-    expect(getSqlite().prepare("SELECT count(*) AS n FROM usage_events").get()).toEqual({ n: 1 });
-
+    const generation = getProfileDataGeneration();
+    await expect(
+      callDatabaseRpc({ name: "appendUsageEvents", payload: { events } }),
+    ).rejects.toThrow("Native host unavailable");
+    expect(getProfileDataGeneration()).toBe(generation);
+    expect(getSqlite().prepare("SELECT count(*) AS n FROM usage_events").get()).toEqual({ n: 0 });
     await startWriteWorker();
+    await callDatabaseRpc({ name: "appendUsageEvents", payload: { events: [] } });
+    expect(getProfileDataGeneration()).toBe(generation);
+    await callDatabaseRpc({ name: "appendUsageEvents", payload: { events } });
+    expect(getProfileDataGeneration()).toBe(generation + 1);
+    expect(getSqlite().prepare("SELECT count(*) AS n FROM usage_events").get()).toEqual({ n: 1 });
     const writer = getAsyncDatabaseWrites()!;
     const executeOp = vi.spyOn(writer, "executeOp");
     const routedGeneration = getProfileDataGeneration();
@@ -707,7 +771,7 @@ describe("AsyncDatabaseWrites Rust writer offload", () => {
       projectLocationJson: JSON.stringify({ kind: "posix", path: "/repo" }),
       configJson: JSON.stringify({ model: "haiku" }),
     };
-    const claimed = await tryExecuteAsyncDatabaseOp<CheckpointRevertClaim>(
+    const claimed = await executeTestOp<CheckpointRevertClaim>(
       "claim_checkpoint_revert_operation",
       claimInput,
     );
@@ -733,7 +797,7 @@ describe("AsyncDatabaseWrites Rust writer offload", () => {
       },
     });
 
-    const resumed = await tryExecuteAsyncDatabaseOp<CheckpointRevertClaim>(
+    const resumed = await executeTestOp<CheckpointRevertClaim>(
       "claim_checkpoint_revert_operation",
       claimInput,
     );
@@ -741,7 +805,7 @@ describe("AsyncDatabaseWrites Rust writer offload", () => {
     expect(resumed.result.kind).toBe("resume");
 
     await expect(
-      tryExecuteAsyncDatabaseOp("claim_checkpoint_revert_operation", {
+      executeTestOp("claim_checkpoint_revert_operation", {
         ...claimInput,
         explicitProjectLocationJson: JSON.stringify({
           kind: "posix",
@@ -754,7 +818,7 @@ describe("AsyncDatabaseWrites Rust writer offload", () => {
       providerPhase: "completed" as const,
       removedAnchors: ["anchor-1"],
     };
-    const updated = await tryExecuteAsyncDatabaseOp("update_checkpoint_revert_phases", {
+    const updated = await executeTestOp("update_checkpoint_revert_phases", {
       operationKey: "op-1",
       update,
     });
@@ -763,12 +827,12 @@ describe("AsyncDatabaseWrites Rust writer offload", () => {
       operationKey: "op-1",
       update,
     });
-    await tryExecuteAsyncDatabaseOp("update_checkpoint_revert_phases", {
+    await executeTestOp("update_checkpoint_revert_phases", {
       operationKey: "op-1",
       update: { outcome: "completed" },
     });
 
-    const replayed = await tryExecuteAsyncDatabaseOp<CheckpointRevertClaim>(
+    const replayed = await executeTestOp<CheckpointRevertClaim>(
       "claim_checkpoint_revert_operation",
       claimInput,
     );
@@ -807,7 +871,7 @@ describe("AsyncDatabaseWrites Rust writer offload", () => {
       updatedAt: "2026-07-01T00:00:00.000Z",
       source: "user",
     };
-    expect(await tryExecuteAsyncDatabaseOp("upsert_memory_entry", { entry })).toEqual({
+    expect(await executeTestOp("upsert_memory_entry", { entry })).toEqual({
       routed: true,
       result: null,
     });
@@ -825,7 +889,7 @@ describe("AsyncDatabaseWrites Rust writer offload", () => {
       locked_by_user: 1,
     });
 
-    const spooled = await tryExecuteAsyncDatabaseOp<{ id: string }>("spool_memory_capture", {
+    const spooled = await executeTestOp<{ id: string }>("spool_memory_capture", {
       threadId: "thread-1",
       projectId: null,
       text: "user: Always use bun",
@@ -841,7 +905,7 @@ describe("AsyncDatabaseWrites Rust writer offload", () => {
     expect(spooled.result).toEqual({ id: expect.any(String) });
 
     expect(
-      await tryExecuteAsyncDatabaseOp("set_memory_thread_state", {
+      await executeTestOp("set_memory_thread_state", {
         threadId: "thread-1",
         cursor: 3,
         updatedAt: "2026-07-01T00:00:01.000Z",
@@ -856,7 +920,7 @@ describe("AsyncDatabaseWrites Rust writer offload", () => {
     ).toEqual({ mode: "learn", last_item_position: 3 });
 
     expect(
-      await tryExecuteAsyncDatabaseOp("insert_memory_dream_run", {
+      await executeTestOp("insert_memory_dream_run", {
         run: {
           id: "dream-1",
           startedAt: "2026-07-01T00:00:00.000Z",
@@ -874,7 +938,7 @@ describe("AsyncDatabaseWrites Rust writer offload", () => {
     ).toEqual({ report_json: "Promoted 1.", undone: 0 });
 
     expect(
-      await tryExecuteAsyncDatabaseOp("set_memory_meta", {
+      await executeTestOp("set_memory_meta", {
         key: "lastDreamAt",
         value: "now",
       }),
@@ -884,7 +948,7 @@ describe("AsyncDatabaseWrites Rust writer offload", () => {
     ).toEqual({ value: "now" });
 
     expect(
-      await tryExecuteAsyncDatabaseOp("delete_memory_entry", {
+      await executeTestOp("delete_memory_entry", {
         id: "mem-1",
         deletedAt: "2026-07-02T00:00:00.000Z",
         recordTombstone: true,
@@ -900,7 +964,7 @@ describe("AsyncDatabaseWrites Rust writer offload", () => {
     ).toEqual({ scope: "global", deleted_at: "2026-07-02T00:00:00.000Z" });
 
     expect(
-      await tryExecuteAsyncDatabaseOp("delete_memory_spool", {
+      await executeTestOp("delete_memory_spool", {
         id: spooled.result.id,
       }),
     ).toEqual({ routed: true, result: null });

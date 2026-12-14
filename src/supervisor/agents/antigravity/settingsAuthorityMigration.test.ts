@@ -2,14 +2,33 @@ import { randomUUID } from "node:crypto";
 import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { SettingsAuthority } from "@/backend/settings/SettingsAuthority";
+import { configureSettingsTestManagedHost } from "@/backend/settings/settingsAuthority.testFixtures";
 import { LEGACY_ANTIGRAVITY_ACP_KIND } from "@/shared/agents/antigravity";
 import { settingsSubjectId, type SettingsSubject } from "@/shared/settingsTransactions";
+
+vi.mock("@/host/db/asyncWrites", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/host/db/asyncWrites")>();
+  const fixture = await import("@/backend/settings/settingsTestManagedHost");
+  return {
+    ...actual,
+    getAsyncDatabaseWrites: () =>
+      fixture.getSettingsTestAsyncDatabaseWrites(
+        actual.getAsyncDatabaseWrites() as never,
+      ) as ReturnType<typeof actual.getAsyncDatabaseWrites>,
+  };
+});
+vi.mock("@/host/managedHost", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/host/managedHost")>();
+  const fixture = await import("@/backend/settings/settingsTestManagedHost");
+  return { ...actual, bindManagedHost: fixture.bindSettingsTestManagedHost };
+});
 
 describe("Antigravity settings authority migration", () => {
   it("does not resurrect a deleted canonical entry on the next commit or restart", async () => {
     const root = await mkdtemp(join(tmpdir(), "settings-alias-migration-"));
+    configureSettingsTestManagedHost(root);
     const settingsPath = join(root, "settings.json");
     const generation = randomUUID();
     const lease = { paths: { dataRoot: root }, generation, assertActive: () => {} };
@@ -75,6 +94,7 @@ describe("Antigravity settings authority migration", () => {
 
   it("refuses a mutation whose migration would change an undeclared subject", async () => {
     const root = await mkdtemp(join(tmpdir(), "settings-alias-scope-"));
+    configureSettingsTestManagedHost(root);
     let authority: SettingsAuthority | undefined;
     try {
       await writeFile(

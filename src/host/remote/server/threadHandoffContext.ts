@@ -9,7 +9,11 @@ import type { ThreadHandoffInput, ThreadHandoffResult } from "@/shared/contracts
 import { capabilitiesForPresentation, agentStatusForPresentation } from "@/shared/agentSelection";
 import { getProjectAgentStatuses } from "@/shared/agentStatus";
 import { continuesInPlace, supportsPresentation } from "@/shared/continueProviderRanking";
-import { buildHandoffTranscriptContext, handoffTranscriptBudget } from "@/shared/handoffTranscript";
+import {
+  handoffContextFromTranscript,
+  handoffTranscriptHeader,
+  handoffTranscriptBudget,
+} from "@/shared/handoffTranscript";
 import {
   resolveProviderHandoffStrategy,
   targetGuaranteesReadThreadTool,
@@ -17,38 +21,40 @@ import {
 import { defaultHandoffPrompt } from "@/shared/providerHandoffLaunch";
 import { inlinePromptSegmentText } from "@/shared/promptContent";
 import { normalizeWorktreePathForComparison } from "@/shared/worktree";
-import { readBoundedTranscript } from "@/host/db/asyncWrites";
-import { dbReadThreadRuntimeItems, fenceRefusalError } from "@/host/db/runtimeItems";
+import { bindNativeStorage } from "@/host/db/nativeStorage";
+import { fenceRefusalError } from "@/host/db/runtimeItems";
 import {
   beginRuntimeFence,
   flushRuntimeFence,
   readRuntimeFenceAsync,
 } from "@/host/db/runtimePersistenceRuntime";
-import type { TranscriptItemLike } from "@/shared/handoffTranscriptRows";
 import { resolveThreadInputSegments } from "@/host/threads/threadInputSegments";
 import type { RemoteServerContext } from "./context";
 
-/**
- * Transcript rows for handoff and `read_thread` context. The Rust writer
- * returns only the newest slice that fits the formatted-text budget; a test or
- * in-memory database with no writer child keeps the unbounded TypeScript read
- * (the formatter still applies the budget). A bounded read that selects
- * nothing for a non-empty thread (one item larger than the whole budget) also
- * falls back so the newest turn is never dropped.
- */
-export async function readThreadTranscriptItems(
-  threadId: string,
+/** Handoff and MCP share the same fenced, display-only native projection. */
+export async function readHandoffContext(
+  thread: Thread,
+  sourceLabel: string,
   maxChars: number,
-): Promise<readonly TranscriptItemLike[]> {
+): Promise<ExtractContextResult | null> {
+  const store = bindNativeStorage();
+  const threadId = thread.id;
+  const header = handoffTranscriptHeader(sourceLabel);
+  const budget = Math.max(0, maxChars - header.length);
   const token = beginRuntimeFence(threadId);
   const flushed = await flushRuntimeFence(token);
   if (flushed.kind !== "committed") throw fenceRefusalError(threadId, flushed);
   return readRuntimeFenceAsync(token, async () => {
-    const bounded = await readBoundedTranscript(threadId, maxChars);
-    if (bounded && (bounded.items.length > 0 || bounded.totalItems === 0)) {
-      return bounded.items;
-    }
-    return dbReadThreadRuntimeItems(threadId);
+    const transcript = await store.request("read_handoff_transcript", {
+      threadId,
+      maxChars: budget,
+    });
+    if (
+      transcript !== null &&
+      (typeof transcript !== "string" || !transcript.length || transcript.length > budget)
+    )
+      throw new Error("Invalid native handoff transcript.");
+    return handoffContextFromTranscript(thread, header, transcript);
   });
 }
 
@@ -58,7 +64,7 @@ export async function prepareHandoffContext(
   input: ThreadHandoffInput,
   source: Thread,
   project: Project,
-  admitSource: () => void,
+  admitSource: () => Promise<void>,
 ) {
   const { sourceThreadId, agentKind, presentationMode } = input;
   const targetDistro = input.config.executionEnvironment?.distro;
@@ -125,18 +131,13 @@ export async function prepareHandoffContext(
         ),
       });
     }
-    admitSource();
+    await admitSource();
     if (strategy === "context-file" && sourceMode === "gui") {
       const budget = handoffTranscriptBudget(config.contextSize);
-      extracted = buildHandoffTranscriptContext(
-        source,
-        sourceAgent?.label ?? source.agentKind,
-        await readThreadTranscriptItems(sourceThreadId, budget),
-        budget,
-      );
+      extracted = await readHandoffContext(source, sourceAgent?.label ?? source.agentKind, budget);
     }
     if (strategy === "context-file" && !extracted && source.sessionRef) {
-      admitSource();
+      await admitSource();
       const sourceCaps = sourceAgent
         ? agentStatusForPresentation(sourceAgent, sourceMode, source.sessionRef).capabilities
         : undefined;

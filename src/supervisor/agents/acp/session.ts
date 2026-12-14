@@ -10,7 +10,6 @@ import { captureAcpConfigApplicationOwner } from "./sessionConfigOwnership";
  * changes required.
  */
 
-import { spawn as spawnChild, type ChildProcess } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { writeFile } from "node:fs/promises";
 import { isDeepStrictEqual } from "node:util";
@@ -77,7 +76,6 @@ import {
   attributeAcpCommandTerminal,
   type AcpMapperState,
 } from "./canonicalMapping";
-import { awaitProcessTermination } from "@/shared/awaitProcessTermination";
 import { closeOpenContentItems } from "./canonicalMapping/state";
 import { isTextOnlyPrompt, type AcpPromptSteering } from "./promptSteering";
 import {
@@ -113,6 +111,7 @@ import {
   isAssumedMcpCompatibilityError,
   isOrphanTurnActivity,
   isReplacementOnlyDeltaBatch,
+  looksLikeAcpSessionNotification,
 } from "./sessionProtocolHelpers";
 
 export { buildAcpInitializeRequest };
@@ -148,8 +147,13 @@ export {
 };
 
 import { segmentsToContentBlocks } from "./sessionContentBlocks";
-import { looksLikeAcpSessionNotification } from "./sessionStreamFilter";
-import { createAcpInboundStream, ACP_STDOUT_QUEUED_BYTES } from "./sessionInboundStream";
+import { createAcpInboundStream } from "./sessionInboundStream";
+import {
+  startProviderTransportSync,
+  type NativeProviderMessage,
+  type ProviderTransportProcess,
+} from "@/shared/native/providerTransportClient";
+import { stopProviderTransport } from "@/shared/native/stopProviderTransport";
 import type { AcpSharedProcessLease, AcpSharedProcessMember } from "./sharedProcess";
 import { maybeCaptureAcpUpdate } from "./sessionDiagnostics";
 import { AcpTerminalManager } from "./terminalManager";
@@ -540,7 +544,7 @@ export class AcpStructuredSession implements StructuredSessionHandle {
   private externalSessionUpdateSources?: Set<AcpExternalSessionUpdateSource>;
 
   private readonly acpToolCallIdToItemId = new Map<string, string>();
-  private readonly child: ChildProcess | undefined;
+  private readonly child: ProviderTransportProcess | undefined;
   private readonly sharedLease: AcpSharedProcessLease | undefined;
   private readonly connection: AcpClientConnection;
   private readonly cwd: string;
@@ -930,7 +934,7 @@ export class AcpStructuredSession implements StructuredSessionHandle {
   }
 
   private constructor(
-    child: ChildProcess | undefined,
+    child: ProviderTransportProcess | undefined,
     connection: AcpClientConnection,
     projectLocation: ProjectLocation,
     cwd: string,
@@ -1166,25 +1170,21 @@ export class AcpStructuredSession implements StructuredSessionHandle {
     const sessionCwd = resolveSessionCwd(projectLocation);
     const spawnCwd = command.cwd ?? resolveSpawnCwd(projectLocation);
 
-    const child = spawnChild(command.command, command.args, {
+    // The proxy bypass for direct MCP endpoints is applied to `command.env`
+    // in the factory — the one seam every location shares — so vars on the
+    // `wsl.exe` process itself never need to cross.
+    const started = startProviderTransportSync("acp", {
+      command: command.command,
+      args: command.args,
       ...(spawnCwd ? { cwd: spawnCwd } : {}),
-      stdio: ["pipe", "pipe", "pipe"],
-      // The proxy bypass for direct MCP endpoints is applied to
-      // `command.env` in the factory — the one seam every location shares —
-      // so vars on the `wsl.exe` process itself never need to cross.
-      env: { ...process.env, TERM: "xterm-256color", ...(command.env ?? {}) },
-      shell: false,
-      windowsHide: true,
-      detached: process.platform !== "win32",
+      env: { TERM: "xterm-256color", ...(command.env ?? {}) },
     });
-
-    // Track spawn outcome — activate() awaits this before writing to stdin.
-    const spawnReady = new Promise<void>((resolve, reject) => {
-      child.on("error", (err) => {
-        console.log("[acp] spawn error:", err.message);
-        reject(new Error(`ACP agent failed to start: ${err.message}`));
-      });
-      child.on("spawn", resolve);
+    const { child } = started;
+    // The provider helper readiness handshake confirms the process started.
+    const spawnReady = started.ready.catch((error: unknown) => {
+      const message = error instanceof Error ? error.message : String(error);
+      console.log("[acp] spawn error:", message);
+      throw new Error(`ACP agent failed to start: ${message}`);
     });
 
     let session: AcpStructuredSession;
@@ -1202,13 +1202,10 @@ export class AcpStructuredSession implements StructuredSessionHandle {
     // Wrap Node.js streams into Web Streams for the ACP SDK.
     // The Node.js → Web Stream adapters produce compatible types but
     // tsgo's strict generics require explicit casts.
-    const toAgent = Writable.toWeb(child.stdin!) as WritableStream<Uint8Array>;
-    const fromAgent = Readable.toWeb(child.stdout!, {
-      strategy: {
-        highWaterMark: ACP_STDOUT_QUEUED_BYTES,
-        size: (chunk: Uint8Array) => chunk.byteLength,
-      },
-    }) as ReadableStream<Uint8Array>;
+    const toAgent = Writable.toWeb(child.requestMessages) as WritableStream<AnyMessage>;
+    const fromAgent = Readable.toWeb(child.messages, {
+      strategy: { highWaterMark: 1, size: () => 1 },
+    }) as unknown as ReadableStream<NativeProviderMessage>;
     const stream = createAcpInboundStream(toAgent, fromAgent, {
       onBeforeWrite: (message) => session.endHistoryReplay(message),
     });
@@ -2480,9 +2477,7 @@ export class AcpStructuredSession implements StructuredSessionHandle {
           // process once the last member releases.
           await this.sharedLease.release();
         } else if (this.child) {
-          await awaitProcessTermination(this.child, {
-            ownedProcessGroup: process.platform !== "win32",
-          });
+          await stopProviderTransport(this.child);
         }
       })
       .catch((error: unknown) => {

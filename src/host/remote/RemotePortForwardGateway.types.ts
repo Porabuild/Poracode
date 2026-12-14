@@ -1,7 +1,10 @@
-import type { Agent } from "node:http";
-import type { Server, Socket } from "node:net";
+import type { NativeLoopbackPool } from "./server/nativeLoopbackPool";
 import type { ActivePortForward } from "@/shared/remote";
 import type { LoopbackHost } from "./portForward/loopback";
+import type {
+  NativeForwardGatewayFactory,
+  NativeForwardGatewayTransport,
+} from "./nativeForwardGateway";
 
 export interface RemotePortForwardGatewayOptions {
   /** Host the forward's TCP listeners bind to. Composition roots pass the
@@ -38,6 +41,8 @@ export interface RemotePortForwardGatewayOptions {
    * `(token) => auth.authenticateBearerToken(token, ["ports:forward"])` wrapped
    * to catch the throw). Absent = only per-forward tickets authenticate. */
   readonly authorizeConnectToken?: (token: string) => boolean | Promise<boolean>;
+  /** Test seam for native helper loss and command races. */
+  readonly nativeForwardGatewayFactory?: NativeForwardGatewayFactory;
 }
 
 /** A live handle on one forward's lifetime, handed out by
@@ -52,12 +57,10 @@ export interface ForwardLifetime {
   readonly forwardId: string;
   readonly targetPort: number;
   readonly signal: AbortSignal;
-  /** This forward instance's private keep-alive agent — the only agent the
-   * plain-HTTP reverse-proxy path (`proxyForwardedHttpRequest`) dials this
-   * target through. Its idle sockets are destroyed with the forward
-   * ({@link stopForward}); the shared global agent would instead leave them
-   * open and hand them to a later forward that reuses the same target port. */
-  readonly agent: Agent;
+  /** This forward instance's private native keep-alive pool. Its sockets are
+   * destroyed with the forward, so a new owner of the same target port cannot
+   * inherit old connections. */
+  readonly pool: NativeLoopbackPool;
   /** The loopback family this forward's own listener shadows (mirrored-port
    * bind over the gateway's bind host), or `null`/`undefined` when none. The
    * reverse-proxy paths exclude it from their dial fallback chain — dialing it
@@ -76,16 +79,15 @@ export interface ForwardEntry {
    * fallback never shadows). Surfaced via {@link ForwardLifetime} so the
    * reverse-proxy paths skip dialing our own listener. */
   readonly shadowedLoopback: LoopbackHost | null;
-  readonly server: Server;
-  readonly sockets: Set<Socket>;
+  readonly transport: NativeForwardGatewayTransport;
   /** Backs this forward's {@link ForwardLifetime} — aborted by
    * {@link stopForward}. Kept on the entry so no side map mirrors `forwards`. */
   readonly lifetime: AbortController;
-  /** The forward's private keep-alive agent, handed out via
+  /** The forward's private native keep-alive pool, handed out via
    * {@link acquireForwardLifetime} and destroyed by {@link stopForward}
-   * (see {@link ForwardLifetime.agent}). Kept on the entry, like `lifetime`,
+   * (see {@link ForwardLifetime.pool}). Kept on the entry, like `lifetime`,
    * so no side map mirrors `forwards`. */
-  readonly agent: Agent;
+  readonly pool: NativeLoopbackPool;
 }
 
 export function toPublic(entry: ForwardEntry): ActivePortForward {

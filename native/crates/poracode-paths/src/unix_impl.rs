@@ -172,7 +172,22 @@ fn manual_walk(
             Err(_) => return Err(refused(Refusal::InvalidComponent)),
         };
         let opened = rustix::fs::openat(&current, ctext.as_c_str(), oflags, Mode::empty())
-            .map_err(errno_refusal)?;
+            .map_err(|err| {
+                // Darwin can report ENOTDIR for a symlink opened with
+                // O_DIRECTORY|O_NOFOLLOW. Inspect the rejected entry only
+                // to classify the error. Never retry the open.
+                if err == rustix::io::Errno::NOTDIR
+                    && let Ok(stat) = rustix::fs::statat(
+                        &current,
+                        ctext.as_c_str(),
+                        rustix::fs::AtFlags::SYMLINK_NOFOLLOW,
+                    )
+                    && rustix::fs::FileType::from_raw_mode(stat.st_mode as _).is_symlink()
+                {
+                    return refused(Refusal::ReparsePoint);
+                }
+                errno_refusal(err)
+            })?;
         current = opened;
     }
     Ok(current)
@@ -715,6 +730,15 @@ impl RootHandle {
         from_components: &[&str],
         to_components: &[&str],
     ) -> Result<(), ContainmentError> {
+        self.rename_checked(from_components, to_components, false)
+    }
+
+    pub(crate) fn rename_checked(
+        &self,
+        from_components: &[&str],
+        to_components: &[&str],
+        exclusive: bool,
+    ) -> Result<(), ContainmentError> {
         let (from_parents, from_last) = split_final(from_components)?;
         let (to_parents, to_last) = split_final(to_components)?;
         let from_parent = walk_dir(&self.inner.fd, from_parents)?;
@@ -732,6 +756,26 @@ impl RootHandle {
             if kind.is_symlink() {
                 return Err(refused(Refusal::ReparsePoint));
             }
+        }
+        if !exclusive
+            && let Ok(stat) = rustix::fs::statat(
+                &to_parent,
+                cstring(to_last)?.as_c_str(),
+                rustix::fs::AtFlags::SYMLINK_NOFOLLOW,
+            )
+            && rustix::fs::FileType::from_raw_mode(stat.st_mode as _).is_symlink()
+        {
+            return Err(refused(Refusal::ReparsePoint));
+        }
+        if exclusive {
+            return rustix::fs::renameat_with(
+                &from_parent,
+                from_name.as_c_str(),
+                &to_parent,
+                cstring(to_last)?.as_c_str(),
+                rustix::fs::RenameFlags::NOREPLACE,
+            )
+            .map_err(errno_io);
         }
         rustix::fs::renameat(
             &from_parent,

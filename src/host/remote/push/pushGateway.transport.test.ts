@@ -1,4 +1,4 @@
-import { createServer, type ServerResponse } from "node:http";
+import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
 import { afterEach, expect, it, vi } from "vitest";
 import { createPushGateway, createWebPushPublicKeyResolver } from "./pushGateway";
 
@@ -8,10 +8,10 @@ afterEach(async () => {
   vi.restoreAllMocks();
 });
 
-async function gateway(handle: (response: ServerResponse) => void) {
+async function gateway(handle: (response: ServerResponse, request: IncomingMessage) => void) {
   const server = createServer((request, response) => {
+    handle(response, request);
     request.resume();
-    handle(response);
   });
   await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
   cleanup.push(async () => {
@@ -24,6 +24,28 @@ async function gateway(handle: (response: ServerResponse) => void) {
   if (!address || typeof address === "string") throw new Error("Missing fixture address.");
   return `http://127.0.0.1:${address.port}`;
 }
+
+it("sends only to a synthetic loopback gateway and keeps payload secrets out of diagnostics", async () => {
+  const received = Promise.withResolvers<string>();
+  const gatewayUrl = await gateway((response, request) => {
+    let body = "";
+    request.setEncoding("utf8");
+    request.on("data", (chunk: string) => (body += chunk));
+    request.on("end", () => {
+      received.resolve(body);
+      response.writeHead(503);
+      response.end("synthetic gateway failure");
+    });
+  });
+  const warning = vi.spyOn(console, "warn").mockImplementation(() => {});
+  const send = createPushGateway({ gatewayUrl });
+  const secret = "synthetic-private-token-9c1f";
+  await expect(
+    send({ platform: "android", token: secret, pushType: "alert", payload: { marker: secret } }),
+  ).resolves.toMatchObject({ ok: false, status: 503, unregistered: false });
+  expect(JSON.parse(await received.promise)).toMatchObject({ token: secret, payload: { marker: secret } });
+  expect(JSON.stringify(warning.mock.calls)).not.toContain(secret);
+});
 
 it("keeps the public-key deadline active through an actual held response body", async () => {
   const received = Promise.withResolvers<ServerResponse>();

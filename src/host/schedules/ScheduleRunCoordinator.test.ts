@@ -11,11 +11,12 @@ import type {
   ThreadConfig,
   ThreadStatus,
 } from "@/shared/contracts";
-import { ScheduleExecutionAdmissionError } from "@/host/db/scheduleExecutionAdmission";
+import { ScheduleExecutionAdmissionError } from "@/host/db/scheduleAdmissionError";
 import type { SupervisorEvent } from "@/shared/ipc";
 import { defaultSharedSettings } from "@/shared/settings";
 import type { PersistedRuntimeItem } from "../db/runtimeItems";
 import { ScheduleRunCoordinator, type ScheduleRunCoordinatorDeps } from "./ScheduleRunCoordinator";
+import { collectScheduleRunItems } from "./scheduleRunResults.testFixtures";
 
 const HOME_PROJECT: Project = {
   id: "__lightcode_home__",
@@ -180,7 +181,8 @@ function makeHarness(overrides: Partial<ScheduleRunCoordinatorDeps> = {}): Harne
     getAgentStatuses: async () => agentStatuses(),
     admitScheduleExecution: () => {},
     getThreadRuntimeItemCursor: (id) => (runtimeItems.get(id)?.length ?? 0) - 1,
-    getThreadRuntimeItemsAfter: (id, cursor) => (runtimeItems.get(id) ?? []).slice(cursor + 1),
+    getScheduleRunResultItems: async (id, cursor) =>
+      collectScheduleRunItems((runtimeItems.get(id) ?? []).slice(cursor + 1)),
     sendThreadCommand: (command) => {
       sent.push(command);
       return true;
@@ -199,7 +201,9 @@ function makeHarness(overrides: Partial<ScheduleRunCoordinatorDeps> = {}): Harne
       threads.delete(threadId);
     },
     threadExists: (threadId) => threads.has(threadId),
-    getThread: (id) => threads.get(id) ?? null,
+    async getTarget(id, projectId) {
+      return { thread: threads.get(id) ?? null, project: await this.getProject(projectId) };
+    },
     insertRun: (run) => {
       runs.set(run.id, run);
     },
@@ -960,7 +964,7 @@ describe("ScheduleRunCoordinator", () => {
     });
   });
 
-  it("admits before Home creation and again after the permission lookup", async () => {
+  it("admits before Home creation, before insertion and after the receipt", async () => {
     const order: string[] = [];
     const ensureHomeProject = vi.fn<() => Project>(() => {
       order.push("ensureHomeProject");
@@ -981,18 +985,24 @@ describe("ScheduleRunCoordinator", () => {
       getAgentStatuses,
       upsertThread,
       admitScheduleExecution: admit,
+      insertRun: async () => {
+        order.push("insert");
+      },
     });
 
     const settled = coordinator.runScheduleAsThread(task);
     await flush();
 
-    expect(admit).toHaveBeenCalledTimes(2);
+    expect(admit).toHaveBeenCalledTimes(4);
     expect(order).toEqual([
       "admit",
       "ensureHomeProject",
       "getAgentStatuses",
       "admit",
+      "insert",
+      "admit",
       "upsertThread",
+      "admit",
     ]);
     expect(threadPort.starts).toHaveLength(1);
 
@@ -1091,6 +1101,60 @@ describe("ScheduleRunCoordinator", () => {
 });
 
 describe("scheduled turn ownership regressions", () => {
+  it("reserves a heartbeat across native Home creation and cancels it on reset", async () => {
+    const home = Promise.withResolvers<Project>();
+    const h = makeHarness({ ensureHomeProject: () => home.promise });
+    h.threads.set("target-thread", targetThread());
+    const first = h.coordinator.runScheduleAsThread(heartbeatTask());
+    await expect(h.coordinator.runScheduleAsThread(heartbeatTask())).resolves.toMatchObject({
+      result: { stopReason: "target-busy" },
+    });
+    h.coordinator.handleSupervisorReset();
+    home.resolve(HOME_PROJECT);
+    await expect(first).resolves.toMatchObject({
+      status: "interrupted",
+      result: { stopReason: "supervisor-reset" },
+    });
+    expect(h.threadPort.inputs).toHaveLength(0);
+    await h.coordinator.dispose();
+  });
+
+  it("joins an interrupted thread insert without publishing or launching it", async () => {
+    const insert = Promise.withResolvers<void>();
+    const entered = Promise.withResolvers<void>();
+    const h = makeHarness({
+      upsertThread: async (thread) => {
+        entered.resolve();
+        await insert.promise;
+        h.threads.set(thread.id, thread);
+      },
+    });
+    const result = h.coordinator.runScheduleAsThread(task);
+    void result.catch(() => undefined);
+    await entered.promise;
+    const disposal = h.coordinator.dispose();
+    insert.resolve();
+    await disposal;
+    await expect(result).rejects.toThrow("shutting down");
+    expect(h.runs.get("run-1")?.status).toBe("interrupted");
+    expect(h.threadPort.interrupts).toEqual([]);
+    expect(h.threadPort.starts).toEqual([]);
+    expect(h.sent).toEqual([]);
+    expect(h.threads.size).toBe(0);
+  });
+
+  it("joins Home creation on disposal without launching a thread", async () => {
+    const home = Promise.withResolvers<Project>();
+    const h = makeHarness({ ensureHomeProject: () => home.promise });
+    const run = h.coordinator.runScheduleAsThread(heartbeatTask());
+    await flush();
+    const disposal = h.coordinator.dispose();
+    home.resolve(HOME_PROJECT);
+    await expect(run).rejects.toThrow("shutting down");
+    await disposal;
+    expect(h.threadPort.inputs).toHaveLength(0);
+  });
+
   it("reserves a heartbeat conversation before capability lookup", async () => {
     const capabilities = Promise.withResolvers<AgentStatusesResponse>();
     const h = makeHarness({ getAgentStatuses: () => capabilities.promise });
@@ -1127,8 +1191,8 @@ describe("scheduled turn ownership regressions", () => {
   });
 
   it("does not interrupt a newer user turn while collecting a completed result", async () => {
-    const evidence = Promise.withResolvers<PersistedRuntimeItem[]>();
-    const h = makeHarness({ getThreadRuntimeItemsAfter: () => evidence.promise });
+    const evidence = Promise.withResolvers<{ summary: string | null; changedFiles: string[] }>();
+    const h = makeHarness({ getScheduleRunResultItems: () => evidence.promise });
     h.threads.set("target-thread", targetThread());
     const settled = h.coordinator.runScheduleAsThread(heartbeatTask());
     await flush();
@@ -1138,7 +1202,7 @@ describe("scheduled turn ownership regressions", () => {
     h.coordinator.observeSupervisorEvent(threadState("target-thread", "working"));
     expect(h.coordinator.cancelRun(runId)).toBe(true);
     expect(h.threadPort.interrupts).toEqual([]);
-    evidence.resolve([]);
+    evidence.resolve({ summary: null, changedFiles: [] });
     await expect(settled).resolves.toMatchObject({ status: "cancelled" });
   });
 

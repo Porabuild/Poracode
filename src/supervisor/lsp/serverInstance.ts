@@ -1,6 +1,8 @@
-import { spawn, type ChildProcess } from "node:child_process";
+import type { ChildProcess } from "node:child_process";
+import { EventEmitter } from "node:events";
 import { existsSync } from "node:fs";
 import { extname, resolve } from "node:path";
+import { PassThrough } from "node:stream";
 import {
   createMessageConnection,
   StreamMessageReader,
@@ -9,7 +11,11 @@ import {
 } from "vscode-jsonrpc/node";
 import type { ProjectLocation } from "@/shared/contracts";
 import { createLspRootUri, type LspSessionStatus } from "@/shared/lsp";
-import { terminateChildProcessTree } from "@/shared/processTree";
+import {
+  startOneShotTransport,
+  type ProviderTransportProcess,
+} from "@/shared/native/providerTransportClient";
+import { stopProviderTransport } from "@/shared/native/stopProviderTransport";
 import { getProjectFsPath } from "@/shared/wsl";
 import {
   buildAgentCommand,
@@ -22,10 +28,130 @@ import { waitForServerCandidate } from "./serverStartup";
 
 interface StartupAttempt {
   cancellation: AbortController;
-  process: ChildProcess | null;
+  process: RawProcess | null;
   connection: MessageConnection | null;
   ready: boolean;
   removeExitListener?: () => void;
+}
+
+interface RawProcess extends EventEmitter {
+  readonly stdin: ProviderTransportProcess["stdin"];
+  readonly stdout: PassThrough;
+  readonly stderr: PassThrough;
+  exitCode: number | null;
+  signalCode: NodeJS.Signals | null;
+  kill(signal?: NodeJS.Signals | number): boolean;
+  stop(): Promise<void>;
+}
+
+/** Restores the ChildProcess stream surface while hostd owns the real process. */
+class NativeLspProcess extends EventEmitter implements RawProcess {
+  readonly stdout = new PassThrough();
+  readonly stderr = new PassThrough();
+  readonly stdin: ProviderTransportProcess["stdin"];
+  exitCode: number | null = null;
+  signalCode: NodeJS.Signals | null = null;
+  private stdoutBlocked = false;
+  private stderrBlocked = false;
+  private readonly onNativeError: (error: Error) => void;
+  private readonly onNativeExit: (code: number | null, signal: NodeJS.Signals | null) => void;
+  private readonly onNativeClose: (code: number | null, signal: NodeJS.Signals | null) => void;
+
+  constructor(private readonly child: ProviderTransportProcess) {
+    super();
+    this.stdin = child.stdin;
+    child.messages.on("data", this.onOutput);
+    child.messages.once("end", this.finishStreams);
+    this.onNativeError = (error: Error) => this.emit("error", error);
+    this.onNativeExit = (code: number | null, signal: NodeJS.Signals | null) => {
+      this.exitCode = code;
+      this.signalCode = signal;
+      this.emit("exit", code, signal);
+    };
+    this.onNativeClose = (code: number | null, signal: NodeJS.Signals | null) => {
+      this.exitCode = code;
+      this.signalCode = signal;
+      this.finishStreams();
+      this.emit("close", code, signal);
+      this.detachNativeListeners();
+    };
+    child.messages.on("error", this.onNativeError);
+    child.on("error", this.onNativeError);
+    child.on("exit", this.onNativeExit);
+    child.on("close", this.onNativeClose);
+    this.stdout.on("drain", () => {
+      this.stdoutBlocked = false;
+      this.resumeOutputIfPossible();
+    });
+    this.stderr.on("drain", () => {
+      this.stderrBlocked = false;
+      this.resumeOutputIfPossible();
+    });
+    this.on("error", () => undefined);
+  }
+
+  kill(signal?: NodeJS.Signals | number): boolean {
+    return this.child.kill(signal);
+  }
+
+  stop(): Promise<void> {
+    return stopProviderTransport(this.child);
+  }
+
+  private readonly onOutput = (message: unknown): void => {
+    if (!message || typeof message !== "object") return;
+    const output = message as { kind?: unknown; stream?: unknown; data?: unknown };
+    if (output.kind !== "terminalOutput" || typeof output.data !== "string") return;
+    if (output.stream !== "stdout" && output.stream !== "stderr") return;
+    const destination = output.stream === "stdout" ? this.stdout : this.stderr;
+    const bytes = Buffer.from(output.data, "base64");
+    if (!destination.write(bytes)) {
+      if (output.stream === "stdout") this.stdoutBlocked = true;
+      else this.stderrBlocked = true;
+      this.child.messages.pause();
+    }
+  };
+
+  private readonly finishStreams = (): void => {
+    this.stdout.end();
+    this.stderr.end();
+  };
+
+  private resumeOutputIfPossible(): void {
+    if (!this.stdoutBlocked && !this.stderrBlocked) this.child.messages.resume();
+  }
+
+  private detachNativeListeners(): void {
+    this.child.messages.off("data", this.onOutput);
+    this.child.messages.off("end", this.finishStreams);
+    this.child.messages.off("error", this.onNativeError);
+    this.child.off("error", this.onNativeError);
+    this.child.off("exit", this.onNativeExit);
+    this.child.off("close", this.onNativeClose);
+  }
+}
+
+function launchLspProcess(
+  command: string,
+  args: readonly string[],
+  cwd: string | undefined,
+  overrides: Record<string, string> | undefined,
+): { process: RawProcess; ready: Promise<void> } {
+  const env: Record<string, string> = {};
+  for (const [key, value] of Object.entries(process.env)) {
+    if (typeof value === "string") env[key] = value;
+  }
+  if (overrides) Object.assign(env, overrides);
+  const started = startOneShotTransport({
+    command,
+    args,
+    env,
+    ...(cwd ? { cwd } : {}),
+  });
+  return {
+    process: new NativeLspProcess(started.child),
+    ready: started.ready,
+  };
 }
 
 /**
@@ -60,7 +186,7 @@ function resolveWslCommand(cmd: string, linuxPath: string): string {
 }
 
 export class ServerInstance {
-  private process: ChildProcess | null = null;
+  private process: RawProcess | null = null;
   private connection: MessageConnection | null = null;
   private restartCount = 0;
   private disposed = false;
@@ -135,27 +261,32 @@ export class ServerInstance {
             : resolveNativeCommand(candidate.command, projectRoot);
         const spec = buildAgentCommand(this.projectLocation, command, candidate.args);
         if (!this.isCurrent(attempt)) return;
-        const proc = spawn(spec.command, spec.args, {
-          ...(spec.cwd ? { cwd: spec.cwd } : {}),
-          ...(spec.env ? { env: { ...process.env, ...spec.env } } : {}),
-          stdio: ["pipe", "pipe", "pipe"],
-          windowsHide: true,
-        });
+        const { process: proc, ready } = launchLspProcess(
+          spec.command,
+          spec.args,
+          spec.cwd,
+          spec.env,
+        );
         attempt.process = proc;
         this.process = proc;
+        proc.stderr?.resume();
         if (!this.isCurrent(attempt)) {
-          this.releaseProcess(attempt);
+          await this.releaseProcess(attempt);
           return;
         }
-        const earlyExit = await waitForServerCandidate(proc, attempt.cancellation.signal);
-        if (!this.isCurrent(attempt)) return;
+        const earlyExit = await waitForServerCandidate(
+          proc as unknown as ChildProcess,
+          attempt.cancellation.signal,
+        );
         if (earlyExit || proc.exitCode !== null || proc.signalCode !== null) {
-          this.releaseProcess(attempt);
+          await this.releaseProcess(attempt);
           continue;
         }
+        await ready;
+        if (!this.isCurrent(attempt)) return;
         break;
       } catch {
-        this.releaseProcess(attempt);
+        await this.releaseProcess(attempt);
         if (!this.isCurrent(attempt)) return;
       }
     }
@@ -295,6 +426,8 @@ export class ServerInstance {
 
   private releaseConnection(attempt: StartupAttempt): void {
     const connection = attempt.connection;
+    attempt.process?.stdout.resume();
+    attempt.process?.stderr.resume();
     attempt.connection = null;
     if (this.connection === connection) this.connection = null;
     try {
@@ -304,22 +437,26 @@ export class ServerInstance {
     }
   }
 
-  private releaseProcess(attempt: StartupAttempt): void {
+  private async releaseProcess(attempt: StartupAttempt): Promise<void> {
     attempt.removeExitListener?.();
     delete attempt.removeExitListener;
     const proc = attempt.process;
     attempt.process = null;
     if (this.process === proc) this.process = null;
-    if (proc) terminateChildProcessTree(proc);
+    if (proc && proc.exitCode === null && proc.signalCode === null) {
+      await proc.stop().catch((error: unknown) => {
+        console.error(`[LSP ${this.sessionId}] Native server shutdown failed:`, error);
+      });
+    }
   }
 
   private releaseAttempt(attempt: StartupAttempt): void {
     attempt.cancellation.abort();
     this.releaseConnection(attempt);
-    this.releaseProcess(attempt);
+    void this.releaseProcess(attempt);
   }
 
-  private processExited(attempt: StartupAttempt, proc: ChildProcess, code: number | null): void {
+  private processExited(attempt: StartupAttempt, proc: RawProcess, code: number | null): void {
     if (!this.isCurrent(attempt) || this.process !== proc) return;
     attempt.removeExitListener?.();
     delete attempt.removeExitListener;

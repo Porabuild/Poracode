@@ -1,9 +1,5 @@
-import { execFile } from "node:child_process";
-import { promisify } from "node:util";
-import { normalizeWslListOutput } from "@/shared/wsl";
-import { batchWslCommandsAsync, getWslCommand } from "../agents/base";
-
-const execFileAsync = promisify(execFile);
+import { wslDistroNamesSchema } from "@/shared/supervisorNativeHostProtocol";
+import { batchWslCommandsAsync } from "../agents/base";
 
 /**
  * WSL-side credential fallback. When a provider's native (Windows host) creds
@@ -23,6 +19,7 @@ const execFileAsync = promisify(execFile);
  */
 
 let hasActiveWslContext: (() => boolean) | undefined;
+let nativeWslDistroReader: (() => Promise<unknown>) | undefined;
 
 /**
  * Late-bound by the supervisor at boot. When the predicate reports no WSL
@@ -30,22 +27,24 @@ let hasActiveWslContext: (() => boolean) | undefined;
  * touching any distro. Unset means unconstrained (tests, non-supervisor
  * consumers).
  */
-export function setWslCredentialProjectScope(predicate: (() => boolean) | undefined): () => void {
+export function setWslCredentialProjectScope(
+  predicate: (() => boolean) | undefined,
+  listWslDistros?: () => Promise<unknown>,
+): () => void {
   hasActiveWslContext = predicate;
+  nativeWslDistroReader = listWslDistros;
   return () => {
-    if (hasActiveWslContext === predicate) hasActiveWslContext = undefined;
+    if (hasActiveWslContext === predicate && nativeWslDistroReader === listWslDistros) {
+      hasActiveWslContext = undefined;
+      nativeWslDistroReader = undefined;
+    }
   };
 }
 
 async function listWslDistros(): Promise<string[]> {
   if (process.platform !== "win32") return [];
   try {
-    const { stdout } = await execFileAsync(getWslCommand(), ["-l", "-q"], {
-      encoding: "utf8",
-      windowsHide: true,
-      timeout: 5_000,
-    });
-    return normalizeWslListOutput(stdout ?? "");
+    return wslDistroNamesSchema.parse((await nativeWslDistroReader?.()) ?? []);
   } catch {
     return [];
   }

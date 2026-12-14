@@ -9,14 +9,14 @@
  * app-server JSON-RPC 2.0 protocol over newline-delimited stdio.
  */
 
-import { spawn, type ChildProcess } from "node:child_process";
+import type { ProviderTransportProcess } from "@/shared/native/providerTransportClient";
 import type { AgentSlashCommand, ProjectLocation } from "@/shared/contracts";
-import { terminateChildProcessTree } from "@/shared/processTree";
 import { assertAgentLaunchAllowed } from "@/supervisor/agentLaunchGuard";
 import { resolveNodeForDistro } from "../../wsl/runtime";
 import { resolveProbeSpawnCwd } from "../probeCwd";
 import { buildCodexAppServerCommand } from "./argv";
 import { CodexStdioTransport } from "./stdioTransport";
+import { startProviderTransport } from "@/shared/native/providerTransportClient";
 
 // ── Types ────────────────────────────────────────────────────────
 
@@ -357,55 +357,37 @@ export function mapCodexRequirements(
  */
 class ProbeClient {
   private seq = 0;
-  private pending = new Map<
-    string,
-    { resolve: (v: unknown) => void; reject: (e: Error) => void }
-  >();
 
-  constructor(private readonly transport: CodexStdioTransport) {
+  constructor(
+    private readonly transport: CodexStdioTransport,
+    private readonly timeoutMs: number,
+  ) {
     this.transport.setListener({
-      onMessage: (message) => {
-        if (!message || typeof message !== "object") return;
-        const msg = message as Record<string, unknown>;
-        if ("id" in msg && typeof msg.id === "string") {
-          const entry = this.pending.get(msg.id);
-          if (!entry) return;
-          this.pending.delete(msg.id);
-          if (msg.error !== undefined) {
-            const err = msg.error;
-            const errMsg =
-              typeof err === "object" && err !== null && "message" in err
-                ? String((err as Record<string, unknown>).message)
-                : String(err);
-            entry.reject(new Error(errMsg));
-          } else {
-            entry.resolve(msg.result);
-          }
-        }
-      },
-      onClose: () => {
-        this.rejectAll(new Error(`Codex app-server exited.${this.transport.formatOutput()}`));
-      },
-      onError: (error) => {
-        this.rejectAll(error);
-      },
+      onMessage: () => {},
+      onClose: () => {},
+      onError: () => {},
     });
-  }
-
-  private rejectAll(error: Error): void {
-    for (const entry of this.pending.values()) {
-      entry.reject(error);
-    }
-    this.pending.clear();
   }
 
   request(method: string, params: Record<string, unknown>): Promise<unknown> {
-    const id = `probe-${this.seq++}`;
-    const promise = new Promise<unknown>((resolve, reject) => {
-      this.pending.set(id, { resolve, reject });
-    });
-    this.transport.write({ id, method, params });
-    return promise;
+    const id = `poracode-${this.seq++}`;
+    return this.transport
+      .request("probe", { id, method, params }, this.timeoutMs)
+      .then((response) => {
+        if (typeof response !== "object" || response === null) {
+          throw new Error("Codex probe received a malformed JSON-RPC response.");
+        }
+        const envelope = response as Record<string, unknown>;
+        if (Object.hasOwn(envelope, "error")) {
+          const error = envelope.error;
+          const message =
+            typeof error === "object" && error !== null && "message" in error
+              ? String((error as Record<string, unknown>).message)
+              : String(error);
+          throw new Error(message);
+        }
+        return envelope.result;
+      });
   }
 
   notify(method: string): void {
@@ -413,8 +395,7 @@ class ProbeClient {
   }
 
   dispose(): void {
-    this.rejectAll(new Error("Probe disposed."));
-    this.transport.dispose();
+    this.transport.dispose(new Error("Probe disposed."));
   }
 }
 
@@ -447,11 +428,10 @@ async function runWithCodexAppServer<T>(
 ): Promise<T | undefined> {
   const timeoutMs = options?.timeoutMs ?? 12_000;
   const tag = options?.label ? `[codex-probe:${options.label}]` : "[codex-probe]";
-  let appServer: ChildProcess | undefined;
+  let appServer: ProviderTransportProcess | undefined;
   let client: ProbeClient | undefined;
   let timeout: NodeJS.Timeout | undefined;
   let abortProbe: (() => void) | undefined;
-  const ownedProcessGroup = process.platform !== "win32";
 
   if (options?.signal?.aborted) return undefined;
 
@@ -469,32 +449,27 @@ async function runWithCodexAppServer<T>(
     // the initialize handshake, so mock sessions refuse it; the probe fails
     // like any other spawn error.
     assertAgentLaunchAllowed("session-probe");
-    appServer = spawn(cmd.command, cmd.args, {
-      cwd: spawnCwd ?? undefined,
-      env: { ...process.env, ...cmd.env, TERM: "xterm-256color" },
-      stdio: ["pipe", "pipe", "pipe"],
-      shell: false,
-      windowsHide: true,
-      detached: ownedProcessGroup,
+    const started = await startProviderTransport("codex", {
+      command: cmd.command,
+      args: cmd.args,
+      ...(spawnCwd ? { cwd: spawnCwd } : {}),
+      env: { ...cmd.env, TERM: "xterm-256color" },
     });
+    appServer = started.child;
     const transport = new CodexStdioTransport(appServer);
-
-    const spawnError = await new Promise<Error | undefined>((resolve) => {
-      appServer!.once("error", (err) => resolve(err));
-      setImmediate(() => resolve(undefined));
-    });
-    if (spawnError) {
-      console.log("%s failed to spawn: %s", tag, spawnError.message);
+    const stop = () => {
+      if (appServer && !appServer.killed) appServer.kill();
+    };
+    try {
+      await started.ready;
+    } catch (error) {
+      console.log("%s failed to spawn: %s", tag, error instanceof Error ? error.message : error);
       return undefined;
     }
     if (appServer.exitCode !== null) {
       console.log("%s exited before probe:%s", tag, transport.formatOutput());
       return undefined;
     }
-
-    const stop = () => {
-      if (appServer) terminateChildProcessTree(appServer, { ownedProcessGroup });
-    };
     const signal = options?.signal;
     const abortPromise = signal
       ? new Promise<never>((_, reject) => {
@@ -508,7 +483,7 @@ async function runWithCodexAppServer<T>(
       : undefined;
     return await Promise.race([
       (async () => {
-        client = new ProbeClient(transport);
+        client = new ProbeClient(transport, timeoutMs);
         const initResult = await client.request("initialize", {
           clientInfo: { name: "poracode-probe", version: "0.1.0" },
           capabilities: { experimentalApi: true, requestAttestation: false },
@@ -532,9 +507,7 @@ async function runWithCodexAppServer<T>(
     if (timeout) clearTimeout(timeout);
     if (abortProbe) options?.signal?.removeEventListener("abort", abortProbe);
     client?.dispose();
-    if (appServer && !appServer.killed) {
-      terminateChildProcessTree(appServer, { ownedProcessGroup });
-    }
+    if (appServer && !appServer.killed) appServer.kill();
   }
 }
 

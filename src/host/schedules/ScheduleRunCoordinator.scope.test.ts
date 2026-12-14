@@ -3,18 +3,16 @@ import type { Project, ScheduledTask } from "@/shared/contracts";
 import { defaultSharedSettings } from "@/shared/settings";
 import { closeDatabase, initDatabase } from "@/host/db/connection";
 import { nativeBindingEnv } from "@/host/db/runtimeItems.testFixtures";
+import { dbGetProject, dbGetThread, dbGetThreads } from "@/host/db/projectsThreads.testFixtures";
+import { dbDeleteThread, dbUpsertThread } from "@/host/db/threadWrites.testFixtures";
 import {
   dbDeleteProject,
-  dbDeleteThread,
-  dbGetProject,
-  dbGetThread,
-  dbGetThreads,
   dbUpdateProject,
   dbUpsertProject,
-  dbUpsertThread,
-} from "@/host/db/projectsThreads";
-import { dbGetSchedule, dbUpsertSchedule } from "@/host/db/schedules";
-import { dbAdmitScheduleExecution } from "@/host/db/scheduleExecutionAdmission";
+} from "@/host/db/projectWrites.testFixtures";
+import { dbGetSchedule } from "@/host/db/schedules.testFixtures";
+import { dbUpsertSchedule } from "@/host/db/schedules.testFixtures";
+import { dbAdmitScheduleExecution } from "@/host/db/scheduleExecutionAdmission.testFixtures";
 import { readWorkspaceLaunchSelection } from "@/host/threads/workspaceLaunchScope";
 import { ScheduleRunCoordinator, type ScheduleRunCoordinatorDeps } from "./ScheduleRunCoordinator";
 
@@ -64,7 +62,7 @@ it.each(["relocated", "deleted"] as const)(
     const startThread = vi.fn<ScheduleRunCoordinatorDeps["startThread"]>(async (payload) => {
       // If this regression returns, exercise the actual guard that allowed the
       // fresh unscoped row. No real provider is launched by this fixture.
-      readWorkspaceLaunchSelection(payload);
+      await readWorkspaceLaunchSelection(payload);
       throw new Error("Unexpected native launch");
     });
     const insertRun = vi.fn<ScheduleRunCoordinatorDeps["insertRun"]>();
@@ -73,7 +71,7 @@ it.each(["relocated", "deleted"] as const)(
     const coordinator = new ScheduleRunCoordinator({
       startThread,
       getThreadRuntimeItemCursor: () => -1,
-      getThreadRuntimeItemsAfter: () => [],
+      getScheduleRunResultItems: async () => ({ summary: null, changedFiles: [] }),
       admitScheduleExecution: dbAdmitScheduleExecution,
       getProject: dbGetProject,
       ensureHomeProject: () => project,

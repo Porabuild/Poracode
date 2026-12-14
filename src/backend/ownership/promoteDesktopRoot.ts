@@ -1,8 +1,6 @@
 import { createHash } from "node:crypto";
-import Database from "better-sqlite3";
 import { existsSync, lstatSync, readFileSync, readdirSync } from "node:fs";
 import { join } from "node:path";
-import { resolveBetterSqliteNativeBindingOptions } from "@/host/db/nativeBinding";
 import { preparePoracodeDataRoot } from "@/host/poracodeData";
 import type { PoracodePaths } from "@/shared/poracodePaths";
 import type { HostCredentialMode } from "./hostCredentialState";
@@ -286,7 +284,7 @@ export async function promoteDesktopRootUnderLease(
     // leaves SQLite WAL/hot-journal bookkeeping behind; folding it into the
     // database now is what makes the source a consistent offline snapshot
     // (SQLite removes the bookkeeping on this clean close).
-    checkpointPlainRootDatabase(paths.profileNamespace);
+    await checkpointPlainRootDatabase(lease);
     await stageHostImport(lease, {
       sourceBackupPath: paths.profileNamespace,
       sourceDeclaredOffline: true,
@@ -343,19 +341,15 @@ function readPromotionReceipt(paths: HostRootPaths): HostImportReceipt {
  * and the exclusive staging open would refuse the source. Idempotent and
  * crash-safe: recovery is SQLite's own, and a clean close converges.
  */
-function checkpointPlainRootDatabase(namespace: string): void {
-  const databasePath = join(namespace, "state.sqlite");
-  if (!existsSync(databasePath)) return;
-  const database = new Database(databasePath, {
-    ...resolveBetterSqliteNativeBindingOptions(),
-    fileMustExist: true,
-    timeout: 0,
-  });
-  try {
-    database.pragma("wal_checkpoint(TRUNCATE)");
-  } finally {
-    database.close();
+async function checkpointPlainRootDatabase(lease: HostOwnerLease): Promise<void> {
+  const nativeOwner = lease.nativeProfile;
+  if (!nativeOwner) {
+    throw new Error("Desktop root promotion requires the live native profile owner.");
   }
+  const generation = lease.generation;
+  lease.assertActive(generation);
+  await nativeOwner.checkpointPlainRootDatabase();
+  lease.assertActive(generation);
 }
 
 interface PromotionCustodyPlan {

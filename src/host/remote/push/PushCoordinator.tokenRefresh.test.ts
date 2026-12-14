@@ -1,6 +1,5 @@
-import { mkdtempSync, readFileSync, rmSync } from "node:fs";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { useNativeRemoteProfile } from "../nativeRemoteProfile.testFixtures";
+import { readFileSync } from "node:fs";
 import { describe, expect, it, vi } from "vitest";
 import type { RemotePushRegistration } from "@/shared/remote";
 import { PushCoordinator } from "./PushCoordinator";
@@ -124,18 +123,18 @@ const cases: Array<{
 ];
 
 describe("late push registration rejection", () => {
+  const profileDir = useNativeRemoteProfile();
   it.each(cases)(
     "preserves a replacement $name after the old request reports unregistered",
     async ({ initial, replacement, endingActivity, removeFirst }) => {
-      const root = mkdtempSync(join(tmpdir(), "poracode-push-token-refresh-"));
+      const root = profileDir();
       const store = new PushRegistrationStore(root);
       const held = Promise.withResolvers<SendPushResult>();
       const sendPush = vi.fn<SendPush>(() => held.promise);
       const coordinator = new PushCoordinator({
         store,
         sendPush,
-        getThreads: () => [],
-        getProjects: () => [],
+        getThreadInfo: () => null,
         getSettings: () => ({ enabled: true, redactContent: true }),
       });
       const event = (status: "working" | "finished") =>
@@ -147,7 +146,8 @@ describe("late push registration rejection", () => {
           canResumeWithConfig: false,
         });
       try {
-        store.upsert(initial);
+        await store.initialize();
+        await store.upsert(initial);
         if (endingActivity) {
           sendPush.mockResolvedValueOnce(ok);
           event("working");
@@ -160,18 +160,17 @@ describe("late push registration rejection", () => {
             : "finished",
         );
         expect(sendPush).toHaveBeenCalledOnce();
-        if (removeFirst) store.remove(initial.deviceId, initial.routing);
-        store.upsert(replacement);
+        if (removeFirst) await store.remove(initial.deviceId, initial.routing);
+        await store.upsert(replacement);
         const file = pushRegistrationsFilePath(root);
         const before = readFileSync(file, "utf8");
         held.resolve(gone);
-        await new Promise<void>((resolve) => setImmediate(resolve));
+        await coordinator.dispose();
         expect(readFileSync(file, "utf8")).toBe(before);
         expect(store.list()).toHaveLength(1);
       } finally {
         held.resolve(ok);
         await coordinator.dispose();
-        rmSync(root, { recursive: true, force: true });
       }
     },
   );

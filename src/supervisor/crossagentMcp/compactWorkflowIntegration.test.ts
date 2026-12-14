@@ -79,6 +79,30 @@ async function startWorkflow(ctx: SubagentToolContext): Promise<WorkflowSnapshot
 }
 
 describe("compact worker results through the real run manager", () => {
+  it("does not spawn workflow tasks when native DAG validation rejects the graph", async () => {
+    const h = makeHarness();
+    const ctx = context(h);
+    ctx.validateWorkflowDag = async () => {
+      throw new Error("Workflow dependencies must not contain cycles");
+    };
+
+    const response = await dispatchTool(
+      "run_workflow",
+      {
+        background: true,
+        tasks: [
+          { id: "implement", prompt: "Implement", write_scope: ["src/owned.ts"] },
+          { id: "review", prompt: "Review", depends_on: ["implement"], write_scope: [] },
+        ],
+      },
+      ctx,
+    );
+
+    expect(response.isError).toBe(true);
+    expect(response.content[0]?.text).toContain("Workflow dependencies must not contain cycles");
+    expect(h.handles).toHaveLength(0);
+  });
+
   it("returns the worker report without consuming evidence and keeps legacy/full reads available", async () => {
     const h = makeHarness();
     const ctx = context(h);

@@ -1,3 +1,4 @@
+import { readDatabaseAsync } from "@/host/db/asyncReads";
 import { REMOTE_AUDIT_LOG_VERSION } from "./auditLog";
 import type { IncomingMessage } from "node:http";
 import {
@@ -8,12 +9,7 @@ import {
 } from "@/shared/remote";
 import type { IpcProcedurePayload, SupervisorProcedureName } from "@/shared/ipc";
 import type { GitProjectSnapshotResult, GitWorktreeListResult } from "@/shared/contracts";
-import {
-  dbBeginWorktreeObservation,
-  dbFindProjectByLocation,
-  dbGetThread,
-  dbReconcileProjectWorktrees,
-} from "@/host/db";
+import { dbBeginWorktreeObservation, dbReconcileProjectWorktrees } from "@/host/db";
 import { ipcProcedureMap, parseRemoteProcedureResultValue } from "@/shared/ipc";
 import { resolveProviderRuntimeStart } from "@/shared/providerRuntimeSelection";
 import { FILE_SAVE_CONFLICT_MESSAGE } from "@/shared/fileSaveErrors";
@@ -25,7 +21,7 @@ import { readJsonBody } from "./requestBody";
 import { runRemoteCommand } from "./remoteCommandIdempotency";
 import { authorizeProjectProcedurePayload } from "./projectProcedureAuthorization";
 import { isProjectWatchProcedure, runProjectWatchProcedure } from "./projectWatchProcedure";
-import { requireCurrentRemoteProtocolVersion } from "./writerProtocolAdmission";
+import { REMOTE_PROTOCOL_VERSION_HEADER } from "@/shared/remote";
 import {
   assertOwnedThreadReopenRuntime,
   requireThreadRuntimeSelectionRoute,
@@ -55,7 +51,7 @@ export async function runRemoteProcedure(
   // pre-auth enumeration oracle — and forces the server to buffer+parse up to
   // 1MB per unauthenticated request. `[]` requires only a valid token (no scope);
   // the per-procedure scope is still enforced below once the procedure is known.
-  ctx.security.requireBearer(req, []);
+  const accessToken = ctx.security.requireBearer(req, []);
   const { procedure, payload } = remoteGitCallPayloadSchema.parse(await readJsonBody(req));
   if (!isRemoteProcedure(procedure)) {
     throw new RemoteHttpError(
@@ -64,17 +60,19 @@ export async function runRemoteProcedure(
       403,
     );
   }
-  ctx.security.requireBearer(req, [REMOTE_PROCEDURE_SPECS[procedure].scope]);
-  // Fence 1 (remote 13): this shared dispatch hosts both reads and writes, so
-  // the actual resolved procedure scope is the writer classification — never a
-  // client-supplied mutation hint. A non-`session:read` procedure requires the
-  // exact current writer generation, checked after authentication and scope
-  // authorization but before the audit line, the per-procedure payload parse,
-  // or any supervisor effect. Read-scoped procedures stay open to undeclared
-  // (old) clients.
-  if (REMOTE_PROCEDURE_SPECS[procedure].scope !== "session:read") {
-    requireCurrentRemoteProtocolVersion(req);
+  // The procedure, unlike a fixed route, is only known after parsing the envelope.
+  const admitted = (await ctx.options.managedRouteDispatch!("procedure", {
+    procedure,
+    accessToken,
+    generation: req.headers?.[REMOTE_PROTOCOL_VERSION_HEADER],
+  })) as { sessionId: string } | { error: { code: string; message: string; status: number } };
+  if ("error" in admitted) {
+    const { code, message, status } = admitted.error;
+    throw new RemoteHttpError(code, message, status);
   }
+  const current = ctx.security.requireBearerSession(req, [REMOTE_PROCEDURE_SPECS[procedure].scope]);
+  if (current.session.sessionId !== admitted.sessionId)
+    throw new RemoteHttpError("invalid_access_token", "Invalid access token.", 401);
   const isRuntimeLaunch = isThreadRuntimeLaunchProcedure(procedure);
   if (isRuntimeLaunch || versionedRoute) {
     requireThreadRuntimeSelectionRoute(isRuntimeLaunch ? payload : undefined, versionedRoute);
@@ -87,7 +85,7 @@ export async function runRemoteProcedure(
     v: REMOTE_AUDIT_LOG_VERSION,
     at: new Date().toISOString(),
     kind: "procedure",
-    sessionId: ctx.security.requireBearerSession(req, []).session.sessionId,
+    sessionId: current.session.sessionId,
     detail: { procedure },
   });
   // R1: the allowlist is supervisor-typed (`REMOTE_PROCEDURE_SPECS` is
@@ -115,11 +113,11 @@ export async function runRemoteProcedure(
     const requested = parsedPayload as IpcProcedurePayload<"ensureThreadRunning">;
     assertOwnedThreadReopenRuntime(
       requested,
-      requested.threadId ? dbGetThread(requested.threadId) : undefined,
+      requested.threadId ? await readDatabaseAsync("thread", [requested.threadId]) : undefined,
     );
   }
-  assertRemoteGitMutationExperimentSafe(procedure, parsedPayload);
-  authorizeProjectProcedurePayload(procedure, parsedPayload, () =>
+  await assertRemoteGitMutationExperimentSafe(procedure, parsedPayload);
+  await authorizeProjectProcedurePayload(procedure, parsedPayload, () =>
     ctx.security.requireBearerSession(req, []).session.scopes.includes("projects:manage"),
   );
   const resultSchema = ipcProcedureMap[name].resultSchema;
@@ -134,14 +132,19 @@ export async function runRemoteProcedure(
     name === "gitProjectSnapshot" || name === "gitListWorktrees"
       ? (parsedPayload as IpcProcedurePayload<"gitListWorktrees">).projectLocation
       : undefined;
-  const observedProject = observedLocation ? dbFindProjectByLocation(observedLocation) : null;
-  const observation = observedProject ? dbBeginWorktreeObservation(observedProject.id) : undefined;
+  const observedProject = observedLocation
+    ? await readDatabaseAsync("projectByLocation", [observedLocation])
+    : null;
+  ctx.security.requireBearer(req, [REMOTE_PROCEDURE_SPECS[procedure].scope]);
+  const observation = observedProject
+    ? dbBeginWorktreeObservation(observedProject.id, observedProject.location)
+    : undefined;
   const activityThreadId =
     name === "queueThreadFollowUp"
       ? (parsedPayload as IpcProcedurePayload<"queueThreadFollowUp">).threadId
       : undefined;
   const finishActivityTouch = activityThreadId
-    ? beginHostThreadActivityTouch(ctx, activityThreadId, { forceBroadcast: true })
+    ? await beginHostThreadActivityTouch(ctx, activityThreadId, { forceBroadcast: true })
     : undefined;
   let raw: unknown;
   try {
@@ -157,7 +160,9 @@ export async function runRemoteProcedure(
       // `name === "startThread"` already selected the start payload schema, so
       // the validated union narrows to the start payload here.
       const requested = parsedPayload as IpcProcedurePayload<"startThread">;
-      const saved = requested.threadId ? dbGetThread(requested.threadId) : undefined;
+      const saved = requested.threadId
+        ? await readDatabaseAsync("thread", [requested.threadId])
+        : undefined;
       const {
         selection: startPayload,
         refusal,
@@ -225,7 +230,7 @@ export async function runRemoteProcedure(
         trustedPrompt ? { trustedUserPrompt: true } : undefined,
       );
     }
-    finishActivityTouch?.();
+    await finishActivityTouch?.();
   } catch (error) {
     throw mapSupervisorProcedureError(name, error);
   }
@@ -247,11 +252,15 @@ export async function runRemoteProcedure(
   if (
     observedProject &&
     observedLocation &&
-    dbFindProjectByLocation(observedLocation)?.id === observedProject.id
+    (await readDatabaseAsync("projectByLocation", [observedLocation]))?.id === observedProject.id
   ) {
     const { worktrees } = result as GitProjectSnapshotResult | GitWorktreeListResult;
     if (worktrees) {
-      const changedIds = dbReconcileProjectWorktrees(observedProject.id, worktrees, observation);
+      const changedIds = await dbReconcileProjectWorktrees(
+        observedProject.id,
+        worktrees,
+        observation,
+      );
       if (changedIds?.length) ctx.publishThreadsChanged(changedIds);
     }
   }

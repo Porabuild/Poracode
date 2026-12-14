@@ -7,7 +7,7 @@ import {
   createClosedDatabaseTemplate,
   type ClosedDatabaseTemplate,
 } from "./migratedDatabase.testFixtures";
-import { dbMeasureLegacyHistoryCharge, dbMeasureLegacySnapshotCharge } from "./legacyReadCharge";
+import { dbMeasureLegacyHistoryCharge, dbMeasureLegacySnapshotCharge } from "./legacyReadCharge.testFixtures";
 import { nativeBindingEnv, sqliteAvailable } from "./runtimeItems.testFixtures";
 
 const bytes = (value: string) => Buffer.byteLength(value, "utf8");

@@ -7,7 +7,8 @@ import {
   getAsyncDatabaseWrites,
 } from "@/host/db/asyncWrites";
 import { closeDatabase, getSqlite, initDatabase } from "@/host/db/connection";
-import { dbUpsertProject, dbUpsertThread } from "@/host/db/projectsThreads";
+import { dbUpsertThread } from "@/host/db/threadWrites.testFixtures";
+import { dbUpsertProject } from "@/host/db/projectWrites.testFixtures";
 import {
   applyRuntimeEvents,
   attachRuntimePersistenceDurableGapFromCurrentConnection,

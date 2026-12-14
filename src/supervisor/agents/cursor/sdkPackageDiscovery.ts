@@ -1,4 +1,3 @@
-import { execFile } from "node:child_process";
 import { constants as fsConstants } from "node:fs";
 import { access, readFile, realpath, stat } from "node:fs/promises";
 import { createRequire } from "node:module";
@@ -12,6 +11,7 @@ import {
   type CursorSdkPinHint,
 } from "./sdkLoaderSupport";
 import { CURSOR_SDK_PACKAGE_NAME } from "@/shared/agents/cursorSdkPackage";
+import { runNativeCommand } from "@/shared/native/runNativeCommand";
 
 const PACKAGE_JSON_MAX_BYTES = 1024 * 1024;
 const GLOBAL_ROOT_PROBE_TIMEOUT_MS = 5_000;
@@ -600,22 +600,17 @@ async function probePackageManagerRoot(
   platform: NodeJS.Platform,
   env: Readonly<Record<string, string | undefined>>,
 ): Promise<string | undefined> {
-  const output = await new Promise<string | undefined>((resolveOutput) => {
-    const command = platform === "win32" ? env.ComSpec || env.COMSPEC || "cmd.exe" : manager;
-    const args =
-      platform === "win32" ? ["/d", "/s", "/c", `${manager}.cmd root -g`] : ["root", "-g"];
-    execFile(
-      command,
-      args,
-      {
-        env: env as NodeJS.ProcessEnv,
-        timeout: GLOBAL_ROOT_PROBE_TIMEOUT_MS,
-        maxBuffer: GLOBAL_ROOT_PROBE_MAX_BYTES,
-        windowsHide: true,
-      },
-      (error, stdout) => resolveOutput(error ? undefined : stdout),
-    );
-  });
+  const command = platform === "win32" ? env.ComSpec || env.COMSPEC || "cmd.exe" : manager;
+  const args =
+    platform === "win32" ? ["/d", "/s", "/c", `${manager}.cmd root -g`] : ["root", "-g"];
+  const output = await runNativeCommand(command, args, {
+    env: env as NodeJS.ProcessEnv,
+    timeout: GLOBAL_ROOT_PROBE_TIMEOUT_MS,
+    maxBuffer: GLOBAL_ROOT_PROBE_MAX_BYTES,
+  }).then(
+    ({ stdout }) => stdout,
+    () => undefined,
+  );
   if (!output) return undefined;
   return output
     .split(/\r?\n/)

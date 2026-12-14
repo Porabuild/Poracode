@@ -8,13 +8,14 @@ import {
   createClosedDatabaseTemplate,
   type ClosedDatabaseTemplate,
 } from "./migratedDatabase.testFixtures";
-import { dbUpsertProject, dbUpsertThread } from "./projectsThreads";
+import { dbUpsertThread } from "./threadWrites.testFixtures";
+import { dbUpsertProject } from "./projectWrites.testFixtures";
 import { nativeBindingEnv, sqliteAvailable, testThread } from "./runtimeItems.testFixtures";
 import {
   RuntimePersistenceController,
   type RuntimePersistenceControllerOptions,
 } from "./runtimePersistenceController";
-import { applyThreadRuntimeEventsNow } from "./runtimeItemsWriter";
+import { applyThreadRuntimeEventsNow } from "./runtimeItemsWriter.testFixtures";
 import { started, delta } from "./runtimePersistence.atomic.testFixtures";
 import { RuntimePersistenceContaminatedError } from "./runtimePersistenceTypes";
 

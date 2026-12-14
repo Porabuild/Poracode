@@ -1,3 +1,5 @@
+import { startNativeTestWriter } from "./nativeWriter.testFixtures";
+import { closeAsyncDatabaseWrites } from "./asyncWrites";
 import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { afterEach, beforeAll, beforeEach, describe, expect, it } from "vitest";
@@ -14,7 +16,10 @@ import {
   createClosedDatabaseTemplate,
   type ClosedDatabaseTemplate,
 } from "./migratedDatabase.testFixtures";
-import { dbGetThread, dbSetState, dbUpsertProject, dbUpsertThread } from "./projectsThreads";
+import { dbGetThread } from "./projectsThreads.testFixtures";
+import { dbSetState } from "./appState.testFixtures";
+import { dbUpsertThread } from "./threadWrites.testFixtures";
+import { dbUpsertProject } from "./projectWrites.testFixtures";
 import { nativeBindingEnv, testThread } from "./runtimeItems.testFixtures";
 import { dbBeginWorktreeObservation, dbReconcileProjectWorktrees } from "./worktreeLinks";
 
@@ -40,14 +45,16 @@ describe("persisted worktree links", () => {
     return () => template.cleanup();
   });
 
-  beforeEach(() => {
+  beforeEach(async () => {
     if (nativeBindingEnv) process.env.PORACODE_BETTER_SQLITE3_NATIVE_BINDING = nativeBindingEnv;
     mkdirSync("tmp", { recursive: true });
     dir = mkdtempSync(join("tmp", "worktree-links-"));
     initDatabase(template.copyInto(dir));
+    await startNativeTestWriter(getSqlite().name);
     dbUpsertProject(project, 0);
   });
-  afterEach(() => {
+  afterEach(async () => {
+    await closeAsyncDatabaseWrites();
     closeDatabase();
     rmSync(dir, { recursive: true, force: true });
     delete process.env.PORACODE_BETTER_SQLITE3_NATIVE_BINDING;
@@ -65,27 +72,30 @@ describe("persisted worktree links", () => {
     return dbGetThread(id)!;
   }
 
-  it("repairs previous-release branch links for every sibling without changing other saved fields", () => {
+  it("repairs previous-release branch links for every sibling without changing other saved fields", async () => {
     const active = seed("active");
     const archived = seed("archived", { archived: true });
     const orderBefore = getSqlite().prepare("SELECT id, sort_order FROM threads ORDER BY id").all();
 
-    expect(dbReconcileProjectWorktrees(project.id, [worktree])).toEqual(["active", "archived"]);
+    expect(await dbReconcileProjectWorktrees(project.id, [worktree])).toEqual([
+      "active",
+      "archived",
+    ]);
     expect(dbGetThread(active.id)).toEqual({ ...active, worktreeBranch: worktree.branch });
     expect(dbGetThread(archived.id)).toEqual({ ...archived, worktreeBranch: worktree.branch });
     expect(getSqlite().prepare("SELECT id, sort_order FROM threads ORDER BY id").all()).toEqual(
       orderBefore,
     );
-    expect(dbReconcileProjectWorktrees(project.id, [worktree])).toEqual([]);
+    expect(await dbReconcileProjectWorktrees(project.id, [worktree])).toEqual([]);
   });
 
   describe("dbReconcileProjectWorktrees", () => {
-    it("moves a registered branch to its observed path", () => {
+    it("moves a registered branch to its observed path", async () => {
       const thread = seed("moved-branch", {
         worktreePath: "/repo/old-worktree",
         worktreeBranch: worktree.branch,
       });
-      expect(dbReconcileProjectWorktrees(project.id, [worktree])).toEqual([thread.id]);
+      expect(await dbReconcileProjectWorktrees(project.id, [worktree])).toEqual([thread.id]);
       expect(dbGetThread(thread.id)).toEqual({
         ...thread,
         worktreePath: worktree.path,
@@ -93,45 +103,47 @@ describe("persisted worktree links", () => {
       });
     });
 
-    it("renames a branch at its registered path", () => {
+    it("renames a branch at its registered path", async () => {
       const thread = seed("renamed-branch", { worktreeBranch: worktree.branch });
       expect(
-        dbReconcileProjectWorktrees(project.id, [{ ...worktree, branch: "next-name" }]),
+        await dbReconcileProjectWorktrees(project.id, [{ ...worktree, branch: "next-name" }]),
       ).toEqual([thread.id]);
       expect(dbGetThread(thread.id)).toEqual({ ...thread, worktreeBranch: "next-name" });
     });
 
-    it("preserves a link with no registered worktree", () => {
+    it("preserves a link with no registered worktree", async () => {
       const thread = seed("missing-link", {
         worktreePath: "/repo/missing",
         worktreeBranch: "main",
       });
-      expect(dbReconcileProjectWorktrees(project.id, [])).toEqual([]);
+      expect(await dbReconcileProjectWorktrees(project.id, [])).toEqual([]);
       expect(dbGetThread(thread.id)).toEqual(thread);
     });
 
-    it("preserves a missing link when its branch is on the main worktree", () => {
+    it("preserves a missing link when its branch is on the main worktree", async () => {
       const thread = seed("main-link", { worktreePath: "/repo/missing", worktreeBranch: "main" });
       expect(
-        dbReconcileProjectWorktrees(project.id, [{ ...worktree, branch: "main", isMain: true }]),
+        await dbReconcileProjectWorktrees(project.id, [
+          { ...worktree, branch: "main", isMain: true },
+        ]),
       ).toEqual([]);
       expect(dbGetThread(thread.id)).toEqual(thread);
     });
 
-    it("does not modify threads owned by another project", () => {
+    it("does not modify threads owned by another project", async () => {
       dbUpsertProject({ ...project, id: "other" }, 1);
       const thread = seed("other-thread", { projectId: "other" });
-      expect(dbReconcileProjectWorktrees(project.id, [worktree])).toEqual([]);
+      expect(await dbReconcileProjectWorktrees(project.id, [worktree])).toEqual([]);
       expect(dbGetThread(thread.id)).toEqual(thread);
     });
 
-    it("preserves the path from an applied newer observation", () => {
+    it("preserves the path from an applied newer observation", async () => {
       const thread = seed("stale-applied", { worktreeBranch: worktree.branch });
       const older = dbBeginWorktreeObservation(project.id);
       const newer = dbBeginWorktreeObservation(project.id);
       const moved = { ...worktree, path: "/repo/moved-wt" };
-      expect(dbReconcileProjectWorktrees(project.id, [moved], newer)).toEqual([thread.id]);
-      expect(dbReconcileProjectWorktrees(project.id, [worktree], older)).toBeNull();
+      expect(await dbReconcileProjectWorktrees(project.id, [moved], newer)).toEqual([thread.id]);
+      expect(await dbReconcileProjectWorktrees(project.id, [worktree], older)).toBeNull();
       expect(dbGetThread(thread.id)).toEqual({
         ...thread,
         worktreePath: moved.path,
@@ -139,28 +151,40 @@ describe("persisted worktree links", () => {
       });
     });
 
-    it("preserves the stored path when a newer observation never applies", () => {
+    it("preserves the stored path when a newer observation never applies", async () => {
       const thread = seed("stale-pending", {
         worktreePath: "/repo/moved-wt",
         worktreeBranch: worktree.branch,
       });
       const pending = dbBeginWorktreeObservation(project.id);
       dbBeginWorktreeObservation(project.id);
-      expect(dbReconcileProjectWorktrees(project.id, [worktree], pending)).toBeNull();
+      expect(await dbReconcileProjectWorktrees(project.id, [worktree], pending)).toBeNull();
       expect(dbGetThread(thread.id)).toEqual(thread);
     });
   });
 
-  it("does not apply an observation to a reopened database", () => {
+  it("refuses a Git result for a project moved after the observation", async () => {
+    const thread = seed("relocated");
+    const observation = dbBeginWorktreeObservation(project.id, project.location);
+    getSqlite().prepare("UPDATE projects SET location_path=? WHERE id=?").run("/new", project.id);
+    const moved = dbGetThread(thread.id);
+    expect(moved?.workspaceGrantRevision).toBe(1);
+    expect(await dbReconcileProjectWorktrees(project.id, [worktree], observation)).toBeNull();
+    expect(dbGetThread(thread.id)).toEqual(moved);
+  });
+
+  it("does not apply an observation to a reopened database", async () => {
     const thread = seed("linked");
     const observation = dbBeginWorktreeObservation(project.id);
+    await closeAsyncDatabaseWrites();
     closeDatabase();
     initDatabase(join(dir, "state.sqlite"));
-    expect(dbReconcileProjectWorktrees(project.id, [worktree], observation)).toBeNull();
+    await startNativeTestWriter(getSqlite().name);
+    expect(await dbReconcileProjectWorktrees(project.id, [worktree], observation)).toBeNull();
     expect(dbGetThread(thread.id)).toEqual(thread);
   });
 
-  it("preserves experiment custody for both frozen and repaired worktree identities", () => {
+  it("preserves experiment custody for both frozen and repaired worktree identities", async () => {
     seed("candidate", { worktreePath: "/repo/old-wt", worktreeBranch: "candidate-old" });
     const experiment = {
       id: "experiment",
@@ -195,26 +219,26 @@ describe("persisted worktree links", () => {
       EXPERIMENT_STORE_KEY,
       JSON.stringify({ state: { experiments: { experiment } }, version: EXPERIMENT_STORE_VERSION }),
     );
-    dbReconcileProjectWorktrees(project.id, [
+    await dbReconcileProjectWorktrees(project.id, [
       { ...worktree, path: "/repo/new-wt", branch: "candidate-old" },
     ]);
-    dbReconcileProjectWorktrees(project.id, [
+    await dbReconcileProjectWorktrees(project.id, [
       { ...worktree, path: "/repo/new-wt", branch: "candidate-new" },
     ]);
     for (const path of ["/repo/old-wt", "/repo/new-wt"]) {
-      expect(() =>
+      await expect(
         assertRemoteGitMutationExperimentSafe("gitRevertAll", {
           projectLocation: { kind: "posix", path },
         }),
-      ).toThrow("Experiment candidates");
+      ).rejects.toThrow("Experiment candidates");
     }
     for (const branch of ["candidate-old", "candidate-new"]) {
-      expect(() =>
+      await expect(
         assertRemoteGitMutationExperimentSafe("gitDeleteBranch", {
           projectLocation: project.location,
           branch,
         }),
-      ).toThrow("Experiment candidates");
+      ).rejects.toThrow("Experiment candidates");
     }
   });
 });

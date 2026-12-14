@@ -1,8 +1,11 @@
 import { createServer } from "node:net";
-import { spawn, type ChildProcess, type ChildProcessWithoutNullStreams } from "node:child_process";
 import { existsSync, readFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
+import {
+  startOneShotTransport,
+  type ProviderTransportProcess,
+} from "@/shared/native/providerTransportClient";
 import {
   sshConnectPayloadSchema,
   type SshConnectPayload,
@@ -14,7 +17,6 @@ import {
   bootstrapRemoteRuntime,
   issueRemotePairingCredential,
   SSH_BOOTSTRAP_LOCK_WAIT_MS,
-  SSH_COMMAND_TIMEOUT_MS,
   SSH_INSTALL_LOCK_WAIT_MS,
   SSH_INSTALL_TIMEOUT_MS,
   upgradeRemoteRuntime,
@@ -27,14 +29,10 @@ import {
   type SshRuntimeBundleAsyncResult,
 } from "./runtimeBundleAsync";
 import type { SshRuntimeBundle } from "./runtimeBundleShared";
-import {
-  appendBoundedOutput,
-  joinChildProcess,
-  SSH_COMMAND_MAX_OUTPUT_BYTES,
-  SshTrackedCommandRunner,
-} from "./sshTrackedCommands";
+import { stopProviderTransport } from "@/shared/native/stopProviderTransport";
 import { ensureRemoteRuntimeInstalled } from "./sshRuntimeInstall";
 import type { SshKnownHostsPolicy } from "./sshHostKeyTrust";
+import { HostdSshTrustTransport } from "./nativeSshTrustTransport";
 import {
   isSshOperationAbortError,
   sshOperationAbortError,
@@ -43,6 +41,16 @@ import {
 } from "./sshEnvironmentController";
 
 const SSH_EXISTING_TUNNEL_READY_TIMEOUT_MS = 2_000;
+const SSH_TUNNEL_STDERR_MAX_BYTES = 256 * 1024;
+
+function appendTunnelStderr(current: string, chunk: Buffer): string {
+  const currentBytes = Buffer.from(current);
+  const combined = Buffer.concat([currentBytes, chunk]);
+  if (combined.length <= SSH_TUNNEL_STDERR_MAX_BYTES) return current + chunk.toString("utf8");
+  let start = combined.length - SSH_TUNNEL_STDERR_MAX_BYTES;
+  while (start < combined.length && (combined[start]! & 0xc0) === 0x80) start++;
+  return combined.toString("utf8", start);
+}
 
 interface TunnelEntry {
   readonly configKey: string;
@@ -53,7 +61,7 @@ interface TunnelEntry {
   readonly runtimeHash: string;
   /** Manager operation generation that registered this tunnel. */
   readonly generation: number;
-  readonly child: ChildProcessWithoutNullStreams;
+  readonly child: ProviderTransportProcess;
 }
 
 /**
@@ -136,25 +144,6 @@ export function buildSshBaseArgs(
     ...knownHostsArgs(knownHosts),
     ...(connection.port ? ["-p", String(connection.port)] : []),
     ...(connection.identityFile ? ["-i", connection.identityFile] : []),
-  ];
-}
-
-export function buildScpArgs(
-  connection: SshConnectionConfig,
-  localPath: string,
-  remotePath: string,
-  sshConfigFile?: string,
-  knownHosts?: SshKnownHostsPolicy,
-): string[] {
-  return [
-    "-q",
-    ...(sshConfigFile ? ["-F", sshConfigFile] : []),
-    ...COMMON_SSH_OPTS,
-    ...knownHostsArgs(knownHosts),
-    ...(connection.port ? ["-P", String(connection.port)] : []),
-    ...(connection.identityFile ? ["-i", connection.identityFile] : []),
-    localPath,
-    `${connection.target}:${remotePath}`,
   ];
 }
 
@@ -244,12 +233,9 @@ async function reserveLoopbackPort(): Promise<number> {
 export class SshConnectionManager implements SshEnvironmentController {
   private readonly tunnels = new Map<string, TunnelEntry>();
   private readonly connecting = new Map<string, PendingConnect>();
-  /** Long-lived tunnel children; one-shot commands are owned by `commands`. */
-  private readonly tunnelChildren = new Set<ChildProcess>();
+  /** Long-lived tunnel children; local archive transfers are owned by `commands`. */
+  private readonly tunnelChildren = new Set<ProviderTransportProcess>();
   private readonly tunnelExitListeners = new Set<(connectionId: string) => void>();
-  private readonly commands = new SshTrackedCommandRunner({
-    defaultTimeoutMs: SSH_COMMAND_TIMEOUT_MS,
-  });
   private readonly fetchImpl: typeof fetch;
   private operationGeneration = 0;
   private disposed = false;
@@ -388,10 +374,8 @@ export class SshConnectionManager implements SshEnvironmentController {
     const tunnels = [...this.tunnels.values()];
     this.tunnels.clear();
     await Promise.all(tunnels.map((entry) => this.stopTunnelChild(entry.child)));
-    // Belt and braces: any one-shot command or tunnel child spawned by a race
-    // that escaped operation ownership is still joined before dispose resolves.
-    await this.commands.dispose();
-    await Promise.all([...this.tunnelChildren].map((child) => joinChildProcess(child)));
+    // Belt and braces: every native tunnel owner is stopped before dispose resolves.
+    await Promise.all([...this.tunnelChildren].map((child) => stopProviderTransport(child)));
   }
 
   private begin(
@@ -613,11 +597,24 @@ export class SshConnectionManager implements SshEnvironmentController {
 
     const bundle = await this.ensureBundle(signal);
     this.throwIfCancelled(pending);
-    const transport = this.remoteTransport(connection, bundle, signal, knownHosts);
-    await ensureRemoteRuntimeInstalled(transport, bundle.hash, {
+    if (!bundle.archiveSha256) {
+      throw new Error("SSH runtime archive is missing its SHA-256 digest.");
+    }
+    await ensureRemoteRuntimeInstalled({
+      connection,
+      archivePath: bundle.archivePath,
+      archiveSha256: bundle.archiveSha256,
+      hash: bundle.hash,
+      cacheDir: this.options.cacheDir,
+      ...(this.options.sshCommand ? { sshCommand: this.options.sshCommand } : {}),
+      ...(this.options.scpCommand ? { scpCommand: this.options.scpCommand } : {}),
+      ...(this.options.sshConfigFile ? { sshConfigFile: this.options.sshConfigFile } : {}),
+      ...(knownHosts ? { knownHosts } : {}),
       lockWaitMs: SSH_INSTALL_LOCK_WAIT_MS,
+      signal,
     });
     this.throwIfCancelled(pending);
+    const transport = this.remoteTransport(connection, bundle, signal, knownHosts);
     const launched = await upgradeRemoteRuntime(transport, connection.id, bundle.hash, {
       lockWaitMs: SSH_BOOTSTRAP_LOCK_WAIT_MS,
     });
@@ -656,7 +653,7 @@ export class SshConnectionManager implements SshEnvironmentController {
     localPort: number,
     remotePort: number,
     runtimeHash: string,
-    child: ChildProcessWithoutNullStreams,
+    child: ProviderTransportProcess,
   ): void {
     const entry: TunnelEntry = {
       configKey: pending.configKey,
@@ -687,17 +684,37 @@ export class SshConnectionManager implements SshEnvironmentController {
     return {
       runScript: this.scriptRunner(connection, signal, knownHosts),
       deliverArchive: async (remotePath) => {
-        await this.commands.run(
-          this.options.scpCommand ?? (process.platform === "win32" ? "scp.exe" : "scp"),
-          buildScpArgs(
-            connection,
-            bundle.archivePath,
-            remotePath,
-            this.options.sshConfigFile,
-            knownHosts,
-          ),
-          { timeoutMs: SSH_INSTALL_TIMEOUT_MS, signal },
-        );
+        if (!bundle.archiveSha256) {
+          throw new Error("SSH runtime archive is missing its SHA-256 digest.");
+        }
+        const transport = new HostdSshTrustTransport();
+        try {
+          await transport.invoke<{ readonly uploaded: true }>(
+            "host.ssh.archive.upload",
+            {
+              sshCommand: this.options.sshCommand ?? (process.platform === "win32" ? "ssh.exe" : "ssh"),
+              scpCommand: this.options.scpCommand ?? (process.platform === "win32" ? "scp.exe" : "scp"),
+              target: connection.target,
+              ...(connection.port === undefined ? {} : { port: connection.port }),
+              ...(connection.identityFile === undefined
+                ? {}
+                : { identityFile: connection.identityFile }),
+              ...(connection.hostKeyFingerprint === undefined
+                ? {}
+                : { hostKeyFingerprint: connection.hostKeyFingerprint }),
+              ...(this.options.sshConfigFile ? { sshConfigFile: this.options.sshConfigFile } : {}),
+              ...(knownHosts ? { knownHosts } : {}),
+              archivePath: bundle.archivePath,
+              archiveSha256: bundle.archiveSha256,
+              hash: bundle.hash,
+              remotePath,
+              timeoutMs: SSH_INSTALL_TIMEOUT_MS,
+            },
+            signal,
+          );
+        } finally {
+          await transport.dispose();
+        }
       },
     };
   }
@@ -729,19 +746,33 @@ export class SshConnectionManager implements SshEnvironmentController {
     knownHosts?: SshKnownHostsPolicy,
   ): RemoteScriptRunner {
     return async (script, args, timeoutMs) => {
-      const result = await this.commands.run(
-        this.options.sshCommand ?? (process.platform === "win32" ? "ssh.exe" : "ssh"),
-        [
-          ...buildSshBaseArgs(connection, this.options.sshConfigFile, knownHosts),
-          connection.target,
-          "sh",
-          "-s",
-          "--",
-          ...args,
-        ],
-        { stdin: script, timeoutMs, signal },
-      );
-      return result.stdout;
+      const transport = new HostdSshTrustTransport();
+      try {
+        const result = await transport.invoke<{ readonly stdout: string }>(
+          "host.ssh.execScript",
+          {
+            sshCommand:
+              this.options.sshCommand ?? (process.platform === "win32" ? "ssh.exe" : "ssh"),
+            target: connection.target,
+            ...(connection.port === undefined ? {} : { port: connection.port }),
+            ...(connection.identityFile === undefined
+              ? {}
+              : { identityFile: connection.identityFile }),
+            ...(connection.hostKeyFingerprint === undefined
+              ? {}
+              : { hostKeyFingerprint: connection.hostKeyFingerprint }),
+            ...(this.options.sshConfigFile ? { sshConfigFile: this.options.sshConfigFile } : {}),
+            ...(knownHosts ? { knownHosts } : {}),
+            script,
+            args,
+            timeoutMs,
+          },
+          signal,
+        );
+        return result.stdout;
+      } finally {
+        await transport.dispose();
+      }
     };
   }
 
@@ -765,7 +796,7 @@ export class SshConnectionManager implements SshEnvironmentController {
     endpoint: string,
     signal?: AbortSignal,
     knownHosts?: SshKnownHostsPolicy,
-  ): Promise<ChildProcessWithoutNullStreams> {
+  ): Promise<ProviderTransportProcess> {
     const sshCommand =
       this.options.sshCommand ?? (process.platform === "win32" ? "ssh.exe" : "ssh");
     const args = [
@@ -782,10 +813,7 @@ export class SshConnectionManager implements SshEnvironmentController {
       connection.target,
     ];
     signal?.throwIfAborted();
-    const child = spawn(sshCommand, args, {
-      windowsHide: true,
-      stdio: ["pipe", "pipe", "pipe"],
-    });
+    const { child, ready: spawned } = startOneShotTransport({ command: sshCommand, args, env: {} });
     this.tunnelChildren.add(child);
     // A tunnel that exits immediately (ExitOnForwardFailure, refused
     // connection) can close stdin before the end() flushes. The exited
@@ -793,35 +821,47 @@ export class SshConnectionManager implements SshEnvironmentController {
     // here never change the outcome — swallowing them only prevents an
     // unhandled 'error' from taking down the process.
     child.stdin.on("error", () => undefined);
-    child.stdin.end();
     let stderr = "";
-    child.stderr.on("data", (chunk: Buffer) => {
-      stderr = appendBoundedOutput(stderr, chunk, SSH_COMMAND_MAX_OUTPUT_BYTES);
+    child.messages.on("data", (message: unknown) => {
+      if (!message || typeof message !== "object") return;
+      const output = message as { kind?: unknown; stream?: unknown; data?: unknown };
+      if (
+        output.kind === "terminalOutput" &&
+        output.stream === "stderr" &&
+        typeof output.data === "string"
+      ) {
+        stderr = appendTunnelStderr(stderr, Buffer.from(output.data, "base64"));
+      }
     });
-    child.once("exit", () => {
+    const removeChild = (): void => {
       this.tunnelChildren.delete(child);
-    });
+    };
+    child.once("exit", removeChild);
+    child.once("close", removeChild);
 
     const exited = new Promise<never>((_resolve, reject) => {
       child.once("error", reject);
-      child.once("exit", (code) => {
-        reject(new Error(stderr.trim() || `SSH tunnel exited with code ${code ?? "unknown"}.`));
+      child.once("exit", (code, signalCode) => {
+        const status = signalCode ? `signal ${signalCode}` : `code ${code ?? "unknown"}`;
+        reject(new Error(stderr.trim() || `SSH tunnel exited with ${status}.`));
       });
     });
     void exited.catch(() => undefined);
+    const inputClosed = spawned.then(() => child.stdin.end());
+    void inputClosed.catch(() => undefined);
     try {
       // The readiness poll owns its own cancellation: an aborted operation
       // cancels the in-flight request and the pause, so the race below settles
       // without a detached poll or timer.
-      const ready = waitForRemoteEndpoint(this.fetchImpl, endpoint, undefined, {
+      const endpointReady = waitForRemoteEndpoint(this.fetchImpl, endpoint, undefined, {
         ...(signal === undefined ? {} : { signal }),
       });
-      void ready.catch(() => undefined);
-      await Promise.race([ready, exited]);
+      void endpointReady.catch(() => undefined);
+      await Promise.race([Promise.all([inputClosed, endpointReady]), exited]);
       signal?.throwIfAborted();
       return child;
     } catch (error) {
-      await joinChildProcess(child);
+      await stopProviderTransport(child);
       if (signal?.aborted) throw sshOperationAbortError(signal.reason);
       throw error;
     } finally {
@@ -834,8 +874,8 @@ export class SshConnectionManager implements SshEnvironmentController {
     await this.stopTunnelChild(entry.child);
   }
 
-  private async stopTunnelChild(child: ChildProcessWithoutNullStreams): Promise<void> {
+  private async stopTunnelChild(child: ProviderTransportProcess): Promise<void> {
     if (child.exitCode !== null || child.signalCode != null) return;
-    await joinChildProcess(child);
+    await stopProviderTransport(child);
   }
 }

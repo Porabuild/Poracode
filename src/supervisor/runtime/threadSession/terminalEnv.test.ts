@@ -1,15 +1,12 @@
-import { describe, expect, it, vi } from "vitest";
+import { beforeEach, describe, expect, it, vi } from "vitest";
 
-const spawnSyncMock = vi.hoisted(() => vi.fn<(...args: unknown[]) => unknown>());
-const execFileMock = vi.hoisted(() => vi.fn<(...args: unknown[]) => unknown>());
+const runNativeCommandMock = vi.hoisted(() => vi.fn());
+vi.mock("@/shared/native/runNativeCommand", () => ({
+  runNativeCommand: runNativeCommandMock,
+}));
 
-vi.mock("node:child_process", async (importActual) => {
-  const actual = await importActual<typeof import("node:child_process")>();
-  return {
-    ...actual,
-    spawnSync: spawnSyncMock,
-    execFile: execFileMock,
-  };
+beforeEach(() => {
+  runNativeCommandMock.mockReset();
 });
 
 async function loadTerminalEnv() {
@@ -29,105 +26,63 @@ function probeLocation() {
 }
 
 describe("resolveTerminalColorEnv", () => {
-  it.each([1, null])(
-    "caches unavailable terminfo (probe status %s) across terminal opens",
-    async (status) => {
-      spawnSyncMock.mockClear().mockReturnValue({ status });
-      const { resolveTerminalColorEnv } = await loadTerminalEnv();
-      const location = probeLocation();
+  it("returns immediately and warms the synchronous cache through a native one-shot", async () => {
+    const probe = Promise.withResolvers<{ stdout: string; stderr: string }>();
+    runNativeCommandMock.mockReturnValue(probe.promise);
+    const { resolveTerminalColorEnv, resolveTerminalColorEnvAsync } = await loadTerminalEnv();
+    const location = probeLocation();
 
-      expect(resolveTerminalColorEnv(location)).toEqual({
-        TERM: "xterm-256color",
-        COLORTERM: "truecolor",
-      });
-      expect(resolveTerminalColorEnv(location)).toEqual({
-        TERM: "xterm-256color",
-        COLORTERM: "truecolor",
-      });
-      expect(spawnSyncMock).toHaveBeenCalledTimes(1);
-    },
-  );
-
-  it("falls back to xterm-256color when ghostty terminfo is unavailable", async () => {
-    spawnSyncMock.mockReturnValue({ status: 1 });
-    const { resolveTerminalColorEnv } = await loadTerminalEnv();
-
-    expect(resolveTerminalColorEnv({ kind: "posix", path: "/repo" })).toEqual({
+    expect(resolveTerminalColorEnv(location)).toEqual({
       TERM: "xterm-256color",
+      COLORTERM: "truecolor",
+    });
+    expect(runNativeCommandMock).toHaveBeenCalledTimes(1);
+    probe.resolve({ stdout: "", stderr: "" });
+    await expect(resolveTerminalColorEnvAsync(location)).resolves.toEqual({
+      TERM: "xterm-ghostty",
+      COLORTERM: "truecolor",
+    });
+    expect(resolveTerminalColorEnv(location)).toEqual({
+      TERM: "xterm-ghostty",
       COLORTERM: "truecolor",
     });
   });
 
-  it.skipIf(process.platform === "win32")(
-    "uses xterm-ghostty when the host terminfo entry is available",
-    async () => {
-      spawnSyncMock.mockReturnValue({ status: 0 });
-      const { resolveTerminalColorEnv } = await loadTerminalEnv();
+  it("falls back to xterm-256color when native infocmp fails", async () => {
+    runNativeCommandMock.mockRejectedValue(new Error("ENOENT"));
+    const { resolveTerminalColorEnv, resolveTerminalColorEnvAsync } = await loadTerminalEnv();
+    const location = probeLocation();
 
-      expect(resolveTerminalColorEnv({ kind: "posix", path: "/repo" })).toEqual({
-        TERM: "xterm-ghostty",
-        COLORTERM: "truecolor",
-      });
-      expect(spawnSyncMock).toHaveBeenCalledWith(
-        "infocmp",
-        ["-x", "xterm-ghostty"],
-        expect.objectContaining({ stdio: "ignore", timeout: 250, windowsHide: true }),
-      );
-    },
-  );
-
-  it.skipIf(process.platform !== "win32")(
-    "uses xterm-ghostty when the WSL terminfo entry is available",
-    async () => {
-      spawnSyncMock.mockReturnValue({ status: 0 });
-      const { resolveTerminalColorEnv } = await loadTerminalEnv();
-
-      expect(
-        resolveTerminalColorEnv({
-          kind: "wsl",
-          distro: "Ubuntu",
-          linuxPath: "/repo",
-          uncPath: "\\\\wsl.localhost\\Ubuntu\\repo",
-        }),
-      ).toEqual({
-        TERM: "xterm-ghostty",
-        COLORTERM: "truecolor",
-      });
-      expect(spawnSyncMock).toHaveBeenCalledWith(
-        expect.stringContaining("wsl"),
-        ["-d", "Ubuntu", "--", "sh", "-lc", "infocmp -x xterm-ghostty >/dev/null 2>&1"],
-        expect.objectContaining({ stdio: "ignore", timeout: 250, windowsHide: true }),
-      );
-    },
-  );
+    await expect(resolveTerminalColorEnvAsync(location)).resolves.toEqual({
+      TERM: "xterm-256color",
+      COLORTERM: "truecolor",
+    });
+    expect(resolveTerminalColorEnv(location).TERM).toBe("xterm-256color");
+  });
 
   it("coalesces concurrent async terminfo probes via resolveTerminalColorEnvAsync", async () => {
-    execFileMock.mockClear().mockImplementation((_cmd, _args, _opts, cb) => {
-      setTimeout(() => (cb as (err: Error | null) => void)(null), 10);
-    });
+    const probe = Promise.withResolvers<{ stdout: string; stderr: string }>();
+    runNativeCommandMock.mockReturnValue(probe.promise);
     const { resolveTerminalColorEnvAsync } = await loadTerminalEnv();
     const location = probeLocation();
-    const [a, b] = await Promise.all([
-      resolveTerminalColorEnvAsync(location),
-      resolveTerminalColorEnvAsync(location),
-    ]);
+    const aPromise = resolveTerminalColorEnvAsync(location);
+    const bPromise = resolveTerminalColorEnvAsync(location);
+    probe.resolve({ stdout: "", stderr: "" });
+    const [a, b] = await Promise.all([aPromise, bPromise]);
     expect(a).toEqual({ TERM: "xterm-ghostty", COLORTERM: "truecolor" });
     expect(b).toEqual({ TERM: "xterm-ghostty", COLORTERM: "truecolor" });
-    expect(execFileMock).toHaveBeenCalledTimes(1);
-    expect(execFileMock.mock.calls[0]?.[1]).toEqual(
+    expect(runNativeCommandMock).toHaveBeenCalledTimes(1);
+    expect(runNativeCommandMock.mock.calls[0]?.[1]).toEqual(
       expect.arrayContaining([expect.stringContaining("xterm-ghostty")]),
     );
-    expect(execFileMock.mock.calls[0]?.[2]).toEqual({
+    expect(runNativeCommandMock.mock.calls[0]?.[2]).toEqual({
       timeout: 250,
-      windowsHide: true,
+      maxBuffer: 256 * 1024,
     });
-    expect(spawnSyncMock).not.toHaveBeenCalled();
   });
 
   it("falls back and caches when the async terminfo probe fails", async () => {
-    execFileMock.mockClear().mockImplementation((_cmd, _args, _opts, cb) => {
-      setTimeout(() => (cb as (err: Error) => void)(new Error("ENOENT")), 0);
-    });
+    runNativeCommandMock.mockRejectedValue(new Error("ENOENT"));
     const { resolveTerminalColorEnvAsync } = await loadTerminalEnv();
     const location = probeLocation();
 
@@ -139,11 +94,10 @@ describe("resolveTerminalColorEnv", () => {
       TERM: "xterm-256color",
       COLORTERM: "truecolor",
     });
-    expect(execFileMock).toHaveBeenCalledTimes(1);
+    expect(runNativeCommandMock).toHaveBeenCalledTimes(1);
   });
 
   it("falls back without probing when the location kind cannot run on this host", async () => {
-    spawnSyncMock.mockReturnValue({ status: 0 });
     const { resolveTerminalColorEnv } = await loadTerminalEnv();
     const location =
       process.platform === "win32"
@@ -159,7 +113,7 @@ describe("resolveTerminalColorEnv", () => {
       TERM: "xterm-256color",
       COLORTERM: "truecolor",
     });
-    expect(spawnSyncMock).not.toHaveBeenCalled();
+    expect(runNativeCommandMock).not.toHaveBeenCalled();
   });
 });
 

@@ -22,6 +22,8 @@
 
 pub mod acp_client;
 pub mod acp_manifest;
+pub mod acp_rpc;
+pub mod acp_terminal;
 pub mod admission;
 pub mod antigravity_client;
 pub mod claude_stream_client;
@@ -33,8 +35,11 @@ pub mod grok_client;
 pub mod hook_coordinator;
 mod json_lines;
 pub mod muse_client;
+mod muse_rpc;
 pub mod opencode_client;
 pub mod pi_client;
+mod pi_rpc;
+pub mod provider_transport;
 pub mod session_registry;
 pub mod sidecar;
 pub mod skills_scanner;
@@ -70,7 +75,7 @@ pub use codex_client::{
     CodexInitializeResponse, CodexInput, CodexItem, CodexItemKind, CodexNotification,
     CodexServerRequestError, CodexServerRequestHandler, CodexThreadStartOutcome,
     CodexThreadStartParams, CodexTurn, CodexTurnOutcome, CodexTurnStartParams,
-    NoopServerRequestHandler,
+    NoopServerRequestHandler, serve_codex_transport,
 };
 pub use devin_client::{
     DEVIN_PROTOCOL_VERSION, DevinClient, DevinClientError, DevinEvent, DevinInitialize,

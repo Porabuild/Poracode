@@ -1,16 +1,12 @@
+import { ManagedListener, type ShellListenerControl } from "@/host/remote/managedListener";
 import {
-  CHROME_BRIDGE_HEX_256,
   CHROME_BRIDGE_REPLACED_CLOSE_CODE,
   CHROME_SIDEBAR_PROTOCOL_VERSION,
-  chromeBridgeClientProofMessage,
-  chromeBridgeServerProofMessage,
   chromeSidebarBootstrapRequestSchema,
   type ChromeSidebarHelloAck,
-  isChromeExtensionOrigin,
   resolveChromeSidebarExtensionIds,
 } from "@/shared/chromeSidebarProtocol";
 import type { ManagedLoopbackBootstrap } from "@/shared/managedLoopback";
-import { createHmac, randomBytes, timingSafeEqual } from "node:crypto";
 import { createServer } from "node:http";
 import { WebSocketServer, type WebSocket } from "ws";
 import { HttpServerConnections } from "@/shared/httpServerConnections";
@@ -59,15 +55,13 @@ const PORT_RANGES = [
 
 /** Mints per connection while one is in flight; beyond this a request is refused at once. */
 const MAX_QUEUED_BOOTSTRAPS = 4;
-/** Mints per bridge per minute, across connections. */
-const MAX_BOOTSTRAPS_PER_MINUTE = 12;
-
 export interface ChromeBridgeInfo {
   port: number;
   token: string;
 }
 
 export interface ChromeBridgeOptions {
+  listenerScope: ShellListenerControl | string;
   /** File to write `{ port, token }` to for extension pairing. */
   pairingFilePath: string;
   /** Override discovery ports for isolated integration fixtures. */
@@ -81,7 +75,7 @@ export interface ChromeBridgeOptions {
 }
 
 export class ChromeBridgeServer {
-  private readonly token = randomBytes(24).toString("hex");
+  private readonly listener: ManagedListener;
   private readonly server = createServer((_, response) => {
     response.writeHead(404, { connection: "close" });
     response.end();
@@ -94,8 +88,6 @@ export class ChromeBridgeServer {
   });
   private connection: ExternalChromeConnection | null = null;
   private connectionAuthenticated = false;
-  private readonly extensionIds: readonly string[];
-  private readonly recentMints: number[] = [];
   private nativeEntryPath: string | undefined;
   private info: ChromeBridgeInfo | null = null;
   private readonly changeListeners = new Set<() => void>();
@@ -104,14 +96,18 @@ export class ChromeBridgeServer {
   private stopping = false;
 
   constructor(private readonly options: ChromeBridgeOptions) {
-    this.extensionIds = options.extensionIds ?? resolveChromeSidebarExtensionIds(process.env);
+    this.listener = new ManagedListener(options.listenerScope, {
+      kind: "chrome",
+      extensionIds: options.extensionIds ?? resolveChromeSidebarExtensionIds(process.env),
+      sidebar: !!options.getChatBootstrap,
+    });
     this.server.on("upgrade", (request, socket, head) => {
       if (this.stopping) {
         socket.destroy();
         return;
       }
       this.wss.handleUpgrade(request, socket, head, (client) =>
-        this.handleConnection(client, request.headers.origin, this.tokenMatches(request.url)),
+        this.handleConnection(client, request.headers.origin, this.requestToken(request.url)),
       );
     });
   }
@@ -124,7 +120,7 @@ export class ChromeBridgeServer {
     void this.listenOnAvailablePort()
       .then((port) => {
         if (this.stopping) throw new Error("Chrome bridge is stopping.");
-        this.info = { port, token: this.token };
+        this.info = { port, token: this.listener.credential() };
         this.writePairingFile(this.info);
         this.publishNativeEntry(this.info);
         // eslint-disable-next-line no-console
@@ -162,7 +158,8 @@ export class ChromeBridgeServer {
     this.connection?.dispose();
     this.connection = null;
     this.connectionAuthenticated = false;
-    if (this.nativeEntryPath) removeChromeBridgeEntry(this.nativeEntryPath, this.token);
+    if (this.nativeEntryPath && this.info)
+      removeChromeBridgeEntry(this.nativeEntryPath, this.info.token);
     this.nativeEntryPath = undefined;
     for (const client of this.wss.clients) client.close();
     void Promise.resolve(this.starting)
@@ -172,7 +169,7 @@ export class ChromeBridgeServer {
           this.wss.close((error) => (error ? reject(error) : resolve()));
         });
         await joinRuntimeShutdown(
-          [() => websocketClose, () => this.connections.close(250)],
+          [() => websocketClose, () => this.listener.close(), () => this.connections.close(250)],
           "Chrome bridge shutdown is unconfirmed.",
         );
         this.info = null;
@@ -199,7 +196,12 @@ export class ChromeBridgeServer {
     for (const [index, port] of ports.entries()) {
       if (this.stopping) throw new Error("Chrome bridge is stopping.");
       try {
-        return await this.listen(port);
+        return await this.listener.bind({
+          server: this.server,
+          stopping: this.stopping,
+          tls: null,
+          options: { host: "127.0.0.1", port },
+        });
       } catch (error) {
         if (
           !error ||
@@ -214,98 +216,40 @@ export class ChromeBridgeServer {
     throw new Error("No Chrome bridge discovery ports are configured.");
   }
 
-  private listen(port: number): Promise<number> {
-    return new Promise((resolve, reject) => {
-      const cleanup = () => {
-        this.server.off("error", failed);
-        this.server.off("listening", listening);
-      };
-      const failed = (error: Error) => {
-        cleanup();
-        reject(error);
-      };
-      const listening = () => {
-        cleanup();
-        const address = this.server.address();
-        if (!address || typeof address === "string")
-          reject(new Error("Chrome bridge address is unavailable."));
-        else resolve(address.port);
-      };
-      this.server.once("error", failed);
-      this.server.once("listening", listening);
-      try {
-        this.server.listen(port, "127.0.0.1");
-      } catch (error) {
-        cleanup();
-        reject(error);
-      }
-    });
-  }
-
   private verifyClient(
     origin: string | undefined,
     url: string | undefined,
     cb: (ok: boolean, code?: number) => void,
   ): void {
-    // Zero-config auto-connect: pinned extension origins may open the CDP relay
-    // (web pages always carry an http(s) Origin; the consent for control is
-    // Chrome's own "started debugging this browser" banner). Chat credentials
-    // additionally require the token, checked after the hello frame.
-    if (
-      !this.stopping &&
-      (this.tokenMatches(url) || isChromeExtensionOrigin(origin, this.extensionIds))
-    ) {
-      cb(true);
-    } else {
-      cb(false, 401);
-    }
+    void this.listener
+      .admit<boolean>("upgrade", {
+        origin: this.extensionOrigin(origin),
+        token: this.requestToken(url),
+      })
+      .then(
+        (allowed) => cb(allowed === true && !this.stopping, 401),
+        () => cb(false, 401),
+      );
   }
 
-  private tokenMatches(url: string | undefined): boolean {
-    if (!url) return false;
+  private requestToken(url: string | undefined): string | null {
+    if (!url) return null;
     try {
-      return this.secretMatches(new URL(url, "ws://127.0.0.1").searchParams.get("token"));
+      const value = new URL(url, "ws://127.0.0.1").searchParams.get("token");
+      return value?.length === 48 ? value : null;
     } catch {
-      return false;
+      return null;
     }
   }
 
-  private secretMatches(candidate: unknown): boolean {
-    if (typeof candidate !== "string" || candidate.length === 0) return false;
-    const expected = Buffer.from(this.token, "utf8");
-    const actual = Buffer.from(candidate, "utf8");
-    return actual.length === expected.length && timingSafeEqual(actual, expected);
-  }
-
-  private listenerPort(): number | null {
-    const address = this.server.address();
-    return address && typeof address !== "string" ? address.port : null;
-  }
-
-  private mac(message: string): Buffer {
-    return createHmac("sha256", Buffer.from(this.token, "utf8")).update(message, "utf8").digest();
-  }
-
-  /** Whether `clientProof` MACs `nonce` for the port this bridge actually listens on. */
-  private clientProofMatches(port: number | null, nonce: unknown, proof: unknown): boolean {
-    if (
-      port === null ||
-      typeof nonce !== "string" ||
-      typeof proof !== "string" ||
-      !CHROME_BRIDGE_HEX_256.test(nonce) ||
-      !CHROME_BRIDGE_HEX_256.test(proof)
-    )
-      return false;
-    return timingSafeEqual(
-      Buffer.from(proof, "hex"),
-      this.mac(chromeBridgeClientProofMessage(port, nonce)),
-    );
+  private extensionOrigin(value: string | undefined) {
+    return value && value.length <= 128 ? value : null;
   }
 
   private handleConnection(
     socket: WebSocket,
     origin: string | undefined,
-    urlAuthenticated: boolean,
+    token: string | null,
   ): void {
     if (this.stopping) {
       socket.terminate();
@@ -313,8 +257,7 @@ export class ChromeBridgeServer {
     }
     // The `hello` frame carries the extension version; wait for it before
     // publishing the connection so consumers see a populated status.
-    const onFirst = (data: unknown): void => {
-      socket.off("message", onFirst);
+    const onFirst = async (data: unknown): Promise<void> => {
       if (this.stopping) {
         socket.terminate();
         return;
@@ -333,19 +276,26 @@ export class ChromeBridgeServer {
           clientProof = parsed.clientProof;
         }
       } catch {}
-      const port = this.listenerPort();
-      const proven = this.clientProofMatches(port, nonce, clientProof);
-      const authenticated = urlAuthenticated || proven;
+      const ack = await this.listener.admit<ChromeSidebarHelloAck>("hello", {
+        token,
+        origin: this.extensionOrigin(origin),
+        version: typeof sidebarVersion === "number" ? sidebarVersion : null,
+        nonce: typeof nonce === "string" && nonce.length === 64 ? nonce : null,
+        clientProof:
+          typeof clientProof === "string" && clientProof.length === 64 ? clientProof : null,
+      });
+      if (this.stopping || socket.readyState !== socket.OPEN) {
+        socket.terminate();
+        return;
+      }
+      const { authenticated } = ack;
       // An unauthenticated origin can be asserted by any local process, so it
       // may only take over from another unauthenticated relay.
       if (!authenticated && this.connection && this.connectionAuthenticated) {
         socket.close(1008, "An authenticated extension is connected.");
         return;
       }
-      const sidebarNegotiated =
-        sidebarVersion === CHROME_SIDEBAR_PROTOCOL_VERSION &&
-        isChromeExtensionOrigin(origin, this.extensionIds) &&
-        this.options.getChatBootstrap !== undefined;
+      const sidebarNegotiated = ack.sidebarBootstrapVersion === CHROME_SIDEBAR_PROTOCOL_VERSION;
       // Replace any previous connection (latest extension wins). Install the
       // new connection first so disposing the old one cannot emit a transient
       // disconnect.
@@ -374,17 +324,6 @@ export class ChromeBridgeServer {
       this.connectionAuthenticated = authenticated;
       // Lets the extension tell an app that predates its sidebar protocol
       // (no ack) from one whose native host is not reachable yet.
-      const ack: ChromeSidebarHelloAck = {
-        type: "helloAck",
-        sidebarBootstrapVersion: sidebarNegotiated ? CHROME_SIDEBAR_PROTOCOL_VERSION : null,
-        authenticated,
-      };
-      // Proof answers proof only: never a MAC oracle for an unproven nonce.
-      if (proven && port !== null && typeof nonce === "string") {
-        ack.serverProof = this.mac(chromeBridgeServerProofMessage(port, nonce, ack)).toString(
-          "hex",
-        );
-      }
       socket.send(JSON.stringify(ack));
       previous?.dispose({
         code: CHROME_BRIDGE_REPLACED_CLOSE_CODE,
@@ -392,7 +331,9 @@ export class ChromeBridgeServer {
       });
       this.notifyChange();
     };
-    socket.on("message", onFirst);
+    socket.once("message", (data) => {
+      void onFirst(data).catch(() => socket.terminate());
+    });
   }
 
   /**
@@ -424,7 +365,11 @@ export class ChromeBridgeServer {
       while (queue.length > 0) {
         const requestId = queue.shift()!;
         const bootstrap =
-          !this.stopping && isCurrent() && this.takeMintSlot()
+          !this.stopping &&
+          isCurrent() &&
+          (await this.listener.admit<boolean>("mint").catch(() => false)) &&
+          !this.stopping &&
+          isCurrent()
             ? await this.options.getChatBootstrap!().catch(() => null)
             : null;
         // A replaced or closing connection gets nothing; its socket is closing.
@@ -446,16 +391,6 @@ export class ChromeBridgeServer {
       queue.push(request.data.requestId);
       if (!draining) void drain();
     };
-  }
-
-  private takeMintSlot(): boolean {
-    const now = Date.now();
-    while (this.recentMints.length > 0 && now - this.recentMints[0]! >= 60_000) {
-      this.recentMints.shift();
-    }
-    if (this.recentMints.length >= MAX_BOOTSTRAPS_PER_MINUTE) return false;
-    this.recentMints.push(now);
-    return true;
   }
 
   private publishNativeEntry(info: ChromeBridgeInfo): void {

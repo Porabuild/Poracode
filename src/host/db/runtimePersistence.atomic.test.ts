@@ -9,8 +9,9 @@ import {
 } from "./migratedDatabase.testFixtures";
 import { LATEST_SCHEMA_VERSION } from "./migrations";
 import { nativeBindingEnv, sqliteAvailable, testThread } from "./runtimeItems.testFixtures";
-import { dbDeleteThread, dbUpsertProject, dbUpsertThread } from "./projectsThreads";
-import { dbReadThreadRuntimeItems } from "./runtimeItems";
+import { dbDeleteThread, dbUpsertThread } from "./threadWrites.testFixtures";
+import { dbUpsertProject } from "./projectWrites.testFixtures";
+import {dbReadThreadRuntimeItems} from "./runtimeReferenceReads.testFixtures";
 import { RuntimeWriteQueue } from "./runtimeWriteQueue";
 import {
   RuntimePersistenceController,
@@ -21,7 +22,7 @@ import {
   applyRuntimeEventBatchesNow,
   applyThreadRuntimeEventsNow,
   resetRuntimeItemsWriterCache,
-} from "./runtimeItemsWriter";
+} from "./runtimeItemsWriter.testFixtures";
 import {
   applyRuntimeEvents,
   getRuntimePersistenceShutdownReport,

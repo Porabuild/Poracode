@@ -42,21 +42,10 @@ export function observeRestartErrors(threadId: string, expectedMessage?: string)
           break;
       }
     },
-    async waitForExpectedError(timeoutMs?: number): Promise<void> {
-      if (timeoutMs === undefined) return expectedError.promise;
-      let timer: ReturnType<typeof setTimeout> | undefined;
-      try {
-        await Promise.race([
-          expectedError.promise,
-          new Promise<never>((_, reject) => {
-            timer = setTimeout(() => {
-              reject(new Error(`Missing runtime error for ${threadId}: ${expectedMessage}`));
-            }, timeoutMs);
-          }),
-        ]);
-      } finally {
-        clearTimeout(timer);
-      }
+    // Wait on the routed event itself. Vitest bounds the whole operation,
+    // including provider startup and deferred canonical event publication.
+    waitForExpectedError(): Promise<void> {
+      return expectedError.promise;
     },
   };
 }

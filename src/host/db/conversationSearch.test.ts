@@ -1,18 +1,11 @@
+import { startNativeTestWriter } from "@/host/db/nativeWriter.testFixtures";
+import { closeAsyncDatabaseWrites, getAsyncDatabaseWrites } from "@/host/db/asyncWrites";
 import { createHash } from "node:crypto";
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import Database from "better-sqlite3";
 import { tmpdir } from "node:os";
-import { join, resolve as resolvePath } from "node:path";
-import { fileURLToPath } from "node:url";
-import { build } from "esbuild";
+import { join } from "node:path";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
-import {
-  createRuntimePayloadProjectionSource,
-  createToolPresentationAdapterSource,
-  RUNTIME_PAYLOAD_PROJECTION_MODULE,
-  TOOL_PRESENTATION_ADAPTER_MODULE,
-} from "@/build/runtimePayloadProjectionSource.mjs";
-import * as asyncReads from "./asyncReads";
 import { elisionNotice } from "@/shared/runtimeStreamRetentionPolicy";
 import { messageReplyFormText } from "@/shared/messageReplyForm";
 import { closeDatabase, getSqlite, initDatabase, initReadOnlyDatabase } from "./connection";
@@ -20,21 +13,14 @@ import {
   createClosedDatabaseTemplate,
   type ClosedDatabaseTemplate,
 } from "./migratedDatabase.testFixtures";
-import { dbDeleteThread, dbUpsertProject, dbUpsertThread } from "./projectsThreads";
-import {
-  dbApplyThreadRuntimeEvents,
-  dbFlushThreadRuntimeWrites,
-  dbGetThreadRuntimeItemCommitted,
-  dbReplaceThreadRuntimeItems,
-  dbTruncateThreadRuntimeAfter,
-  type PersistedRuntimeItem,
-} from "./runtimeItems";
+import { dbDeleteThread, dbUpsertThread } from "./threadWrites.testFixtures";
+import { dbUpsertProject } from "./projectWrites.testFixtures";
+import { dbTruncateThreadRuntimeAfter } from "@/host/db/runtimeTruncation.testFixtures";
+import {dbApplyThreadRuntimeEvents,dbFlushThreadRuntimeWrites,dbReplaceThreadRuntimeItems,type PersistedRuntimeItem} from "./runtimeItems";
+import {dbGetThreadRuntimeItemCommitted} from "./runtimeReferenceReads.testFixtures";
 import { dbSearchConversations } from "./conversationSearch";
-import {
-  conversationSearchExpression,
-  readConversationSearchBatch,
-  SEARCH_INDEX_BATCH_ITEMS,
-} from "./conversationSearchReads";
+import { conversationSearchExpression } from "./conversationSearchReads";
+import { readConversationSearchBatch, SEARCH_INDEX_BATCH_ITEMS } from "./conversationSearchReads.testFixtures";
 import { nativeBindingEnv, sqliteAvailable, testThread } from "./runtimeItems.testFixtures";
 import {
   assertRequiredDatabaseSchema,
@@ -57,10 +43,12 @@ describe.skipIf(!sqliteAvailable)("saved conversation search", () => {
     template = createClosedDatabaseTemplate(nativeBindingEnv);
     return () => template.cleanup();
   });
-  beforeEach(() => {
+  beforeEach(async () => {
     if (nativeBindingEnv) process.env.PORACODE_BETTER_SQLITE3_NATIVE_BINDING = nativeBindingEnv;
     directory = mkdtempSync(join(tmpdir(), "poracode-search-"));
-    initDatabase(template.copyInto(directory));
+    const path = template.copyInto(directory);
+    initDatabase(path);
+    await startNativeTestWriter(path);
     dbUpsertProject(
       {
         id: "project-1",
@@ -72,8 +60,9 @@ describe.skipIf(!sqliteAvailable)("saved conversation search", () => {
     );
     dbUpsertThread({ ...testThread(), status: "idle", attention: "none" }, 0);
   });
-  afterEach(() => {
+  afterEach(async () => {
     vi.restoreAllMocks();
+    await closeAsyncDatabaseWrites();
     closeDatabase();
     rmSync(directory, { recursive: true, force: true });
     delete process.env.PORACODE_BETTER_SQLITE3_NATIVE_BINDING;
@@ -349,28 +338,12 @@ describe.skipIf(!sqliteAvailable)("saved conversation search", () => {
     expect((await search("replacementneedle")).entries).toHaveLength(1);
   });
 
-  it("rejects a worker snapshot after deletion and reuse of the same canonical item ID", async () => {
+  it("invalidates the pending revision after deletion and reuse of the same canonical item ID", async () => {
     await search("needle");
     await dbReplaceThreadRuntimeItems("thread-1", [message("reused", "oldneedle", "user_message")]);
-    let release!: () => void;
-    let captured!: () => void;
-    const ready = new Promise<void>((resolve) => {
-      captured = resolve;
-    });
-    const held = new Promise<void>((resolve) => {
-      release = resolve;
-    });
-    vi.spyOn(asyncReads, "readDatabaseAsync").mockImplementationOnce(async () => {
-      const snapshot = readConversationSearchBatch();
-      captured();
-      await held;
-      return snapshot as never;
-    });
-    const stale = dbSearchConversations({ version: "1", query: "oldneedle" });
-    await ready;
+    const snapshot = readConversationSearchBatch();
     await dbReplaceThreadRuntimeItems("thread-1", [message("reused", "newneedle", "user_message")]);
-    release();
-    expect((await stale).entries).toEqual([]);
+    expect(readConversationSearchBatch()[0]!.revision).toBeGreaterThan(snapshot[0]!.revision);
     expect((await search("newneedle")).entries[0]?.itemId).toBe("reused");
     expect((await search("oldneedle")).entries).toEqual([]);
   });
@@ -485,7 +458,7 @@ describe.skipIf(!sqliteAvailable)("saved conversation search", () => {
     expect(dbGetThreadRuntimeItemCommitted("thread-1", "generated")).toEqual(committed);
   });
 
-  it("extracts native text and rejects an old-generation cursor through the real read worker", async () => {
+  it("extracts native text and rejects an old-generation cursor through the native reader", async () => {
     await dbReplaceThreadRuntimeItems("thread-1", [
       message(
         "native",
@@ -500,70 +473,39 @@ describe.skipIf(!sqliteAvailable)("saved conversation search", () => {
         },
       },
     ]);
-    mkdirSync(resolvePath("tmp"), { recursive: true });
-    const artifacts = mkdtempSync(resolvePath("tmp/search-read-worker-"));
-    const workerPath = join(artifacts, "databaseReadWorker.cjs");
-    const projectionsPath = join(artifacts, "runtimePayloadProjections.ts");
-    const toolAdaptersPath = join(artifacts, "toolPresentationAdapters.ts");
-    try {
-      writeFileSync(projectionsPath, createRuntimePayloadProjectionSource(process.cwd()).source);
-      writeFileSync(toolAdaptersPath, createToolPresentationAdapterSource(process.cwd()).source);
-      await build({
-        entryPoints: [fileURLToPath(new URL("./databaseReadWorker.ts", import.meta.url))],
-        outfile: workerPath,
-        bundle: true,
-        platform: "node",
-        format: "cjs",
-        packages: "external",
-        alias: {
-          "@": resolvePath("src"),
-          [RUNTIME_PAYLOAD_PROJECTION_MODULE]: projectionsPath,
-          [TOOL_PRESENTATION_ADAPTER_MODULE]: toolAdaptersPath,
-        },
-      });
-      asyncReads.enableAsyncDatabaseReads(join(directory, "state.sqlite"), workerPath);
-      const reads = vi.spyOn(asyncReads, "readDatabaseAsync");
-      const first = await search("needle", { limit: 1 });
-      expect(first.nextCursor).not.toBeNull();
-      const next = await search("needle", { cursor: first.nextCursor });
-      expect(next.entries[0]).toMatchObject({
-        itemId: "native",
-        excerpt: expect.stringContaining("Publictitle"),
-      });
-      expect((await search("nativebodysecret")).entries).toEqual([]);
-      expect((await search("Generatedquestionneedle")).entries).toEqual([]);
-      expect(reads).toHaveBeenCalledWith(
-        "conversationSearchBatch",
-        [],
-        readConversationSearchBatch,
+    const reads = vi.spyOn(getAsyncDatabaseWrites()!, "executeOp");
+    const first = await search("needle", { limit: 1 });
+    expect(first.nextCursor).not.toBeNull();
+    const next = await search("needle", { cursor: first.nextCursor });
+    expect(next.entries[0]).toMatchObject({
+      itemId: "native",
+      excerpt: expect.stringContaining("Publictitle"),
+    });
+    expect((await search("nativebodysecret")).entries).toEqual([]);
+    expect((await search("Generatedquestionneedle")).entries).toEqual([]);
+    expect(reads).toHaveBeenCalledWith("read_conversation_search", {
+      query: expect.objectContaining({ query: "needle" }),
+    });
+    const cursor = JSON.parse(Buffer.from(first.nextCursor!.slice(4), "base64url").toString()) as {
+      q: string;
+      id: number;
+    };
+    for (const generation of ["2.visual1", "2.visual2", "3.visual2"]) {
+      cursor.q = createHash("sha256")
+        .update(JSON.stringify([generation, "needle", null, "true"]))
+        .digest("base64url");
+      const oldCursor = `cs1.${Buffer.from(JSON.stringify(cursor)).toString("base64url")}`;
+      await expect(search("needle", { cursor: oldCursor })).rejects.toThrow(
+        "does not match this query or index version",
       );
-      const cursor = JSON.parse(
-        Buffer.from(first.nextCursor!.slice(4), "base64url").toString(),
-      ) as {
-        q: string;
-        id: number;
-      };
-      for (const generation of ["2.visual1", "2.visual2", "3.visual2"]) {
-        cursor.q = createHash("sha256")
-          .update(JSON.stringify([generation, "needle", null, "true"]))
-          .digest("base64url");
-        const oldCursor = `cs1.${Buffer.from(JSON.stringify(cursor)).toString("base64url")}`;
-        await expect(search("needle", { cursor: oldCursor })).rejects.toThrow(
-          "does not match this query or index version",
-        );
-        expect(reads).toHaveBeenCalledWith(
-          "conversationSearch",
-          [expect.objectContaining({ cursor: oldCursor })],
-          expect.any(Function),
-        );
-      }
-    } finally {
-      await asyncReads.closeAsyncDatabaseReads();
-      rmSync(artifacts, { recursive: true, force: true });
+      expect(reads).toHaveBeenCalledWith("read_conversation_search", {
+        query: expect.objectContaining({ cursor: oldCursor }),
+      });
     }
   });
 
   it("upgrades actual pre-search schema61 through the exact cost62 dependency and search63", async () => {
+    await closeAsyncDatabaseWrites();
     closeDatabase();
     const path = join(directory, "previous.sqlite");
     const previous = createSchema53PayloadOriginDatabase(path);
@@ -598,6 +540,7 @@ describe.skipIf(!sqliteAvailable)("saved conversation search", () => {
       previous.close();
     }
     initDatabase(path);
+    await startNativeTestWriter(path);
     expect((await search("upgrade-search-needle")).entries[0]?.itemId).toBe("pre-search");
   });
 
@@ -611,6 +554,7 @@ describe.skipIf(!sqliteAvailable)("saved conversation search", () => {
       const before = sqlite.serialize();
       await expect(search("savedneedle")).rejects.toThrow("newer or unknown generation");
       expect(sqlite.serialize()).toEqual(before);
+      await closeAsyncDatabaseWrites();
       closeDatabase();
       const path = join(directory, "state.sqlite");
       const bytes = readFileSync(path);
@@ -788,6 +732,7 @@ describe.skipIf(!sqliteAvailable)("saved conversation search", () => {
   it.each([64, LATEST_SCHEMA_VERSION])(
     "repairs an existing schema%i/gen3 root at startup before the first writer, preserving canonical evidence",
     async (schemaVersion) => {
+      await closeAsyncDatabaseWrites();
       closeDatabase();
       const path = join(directory, "old64.sqlite");
       const previous = createSchema53PayloadOriginDatabase(path);
@@ -826,6 +771,7 @@ describe.skipIf(!sqliteAvailable)("saved conversation search", () => {
       expect(() => initReadOnlyDatabase(path)).toThrow(refusal);
       expect(() => initDatabase(path, { schemaMode: "validate" })).toThrow(refusal);
       const sqlite = initDatabase(path);
+      await startNativeTestWriter(path);
       const historyIncarnation = expect.stringMatching(/^[0-9a-f]{32}$/);
       const expected = [
         ...before.map((table) =>
@@ -941,6 +887,7 @@ describe.skipIf(!sqliteAvailable)("saved conversation search", () => {
       "CREATE TRIGGER reject_projection_rebuild BEFORE INSERT ON conversation_search_pending BEGIN SELECT RAISE(ABORT,'projection rebuild rejected'); END;",
     );
     const before = sqlite.serialize();
+    await closeAsyncDatabaseWrites();
     closeDatabase();
     const path = join(directory, "state.sqlite");
     expect(() => initDatabase(path)).toThrow("projection rebuild rejected");
@@ -955,7 +902,7 @@ describe.skipIf(!sqliteAvailable)("saved conversation search", () => {
     }
   });
 
-  it("rejects a pre-upgrade worker batch by its monotonic pending revision", async () => {
+  it("invalidates the pre-upgrade batch by its monotonic pending revision", async () => {
     await dbReplaceThreadRuntimeItems("thread-1", [message("a", "oldneedle", "user_message")]);
     const sqlite = getSqlite();
     const snapshot = readConversationSearchBatch();
@@ -967,14 +914,14 @@ describe.skipIf(!sqliteAvailable)("saved conversation search", () => {
       .get() as { revision: number };
     expect(current.revision).toBeGreaterThan(revision);
     await dbReplaceThreadRuntimeItems("thread-1", [message("a", "newneedle", "user_message")]);
-    vi.spyOn(asyncReads, "readDatabaseAsync").mockImplementationOnce(async () => snapshot as never);
+    expect(readConversationSearchBatch()[0]!.revision).toBeGreaterThan(current.revision);
     expect((await dbSearchConversations({ version: "1", query: "oldneedle" })).entries).toEqual([]);
     expect((await search("newneedle")).entries[0]?.itemId).toBe("a");
   });
 
   it.each(["missing-row", "non-string"])(
     "refuses malformed existing metadata %s before exposing a new handle",
-    (mode) => {
+    async (mode) => {
       const sqlite = getSqlite();
       if (mode === "missing-row") sqlite.exec("DELETE FROM conversation_search_meta");
       else
@@ -986,6 +933,7 @@ describe.skipIf(!sqliteAvailable)("saved conversation search", () => {
         "metadata is incomplete or malformed",
       );
       expect(sqlite.serialize()).toEqual(before);
+      await closeAsyncDatabaseWrites();
       closeDatabase();
       const path = join(directory, "state.sqlite");
       const bytes = readFileSync(path);
@@ -995,12 +943,13 @@ describe.skipIf(!sqliteAvailable)("saved conversation search", () => {
     },
   );
 
-  it("refuses missing schema63 metadata before startup writes", () => {
+  it("refuses missing schema63 metadata before startup writes", async () => {
     const sqlite = getSqlite();
     sqlite.exec("DROP TABLE conversation_search_meta");
     const before = sqlite.serialize();
     expect(() => ensureConversationSearchGeneration(sqlite)).toThrow("metadata is missing");
     expect(sqlite.serialize()).toEqual(before);
+    await closeAsyncDatabaseWrites();
     closeDatabase();
     const path = join(directory, "state.sqlite");
     const bytes = readFileSync(path);

@@ -136,78 +136,6 @@ fn run_migrate(database: &Path) -> Result<i64, String> {
     migrate_database(database)
 }
 
-fn serve(database: &Path) -> Result<(), String> {
-    let conn = open_and_migrate(database)?;
-    let stdin = std::io::stdin();
-    let mut reader = std::io::BufReader::new(stdin.lock());
-    let stdout = std::io::stdout();
-    let mut writer = std::io::BufWriter::new(stdout.lock());
-    let mut line = String::new();
-    loop {
-        line.clear();
-        let read = reader.read_line(&mut line).map_err(|e| e.to_string())?;
-        if read == 0 {
-            break;
-        }
-        let trimmed = line.trim();
-        if trimmed.is_empty() {
-            continue;
-        }
-        let request: Value = match serde_json::from_str(trimmed) {
-            Ok(value) => value,
-            Err(error) => {
-                let response = json!({
-                    "id": Value::Null,
-                    "ok": false,
-                    "error": {"code": "bad-request", "message": error.to_string()},
-                });
-                writeln!(writer, "{response}").map_err(|e| e.to_string())?;
-                writer.flush().map_err(|e| e.to_string())?;
-                continue;
-            }
-        };
-        let id = request.get("id").cloned().unwrap_or(Value::Null);
-        let op = request
-            .get("op")
-            .and_then(Value::as_str)
-            .unwrap_or("")
-            .to_string();
-        let params = request.get("params").cloned().unwrap_or(Value::Null);
-        if op == "shutdown" {
-            let response = json!({"id": id, "ok": true, "result": Value::Null});
-            writeln!(writer, "{response}").map_err(|e| e.to_string())?;
-            writer.flush().map_err(|e| e.to_string())?;
-            clean_shutdown(&conn);
-            drop(conn);
-            return Ok(());
-        }
-        let response = if op == "ping" {
-            json!({"id": id, "ok": true, "result": {"pong": true}})
-        } else if op == "migrate" {
-            match poracode_hostdb_writer::migrations::migrate_on_connection(&conn) {
-                Ok(version) => json!({"id": id, "ok": true, "result": {"schemaVersion": version}}),
-                Err(message) => json!({
-                    "id": id,
-                    "ok": false,
-                    "error": {"code": "migration-failed", "message": message},
-                }),
-            }
-        } else {
-            match execute_op(&conn, &op, &params) {
-                Ok(result) => json!({"id": id, "ok": true, "result": result}),
-                Err(error) => {
-                    json!({"id": id, "ok": false, "error": error_json(&error)})
-                }
-            }
-        };
-        writeln!(writer, "{response}").map_err(|e| e.to_string())?;
-        writer.flush().map_err(|e| e.to_string())?;
-    }
-    clean_shutdown(&conn);
-    drop(conn);
-    Ok(())
-}
-
 /// Synchronous batch mode: read every NDJSON request line from stdin, execute
 /// sequentially on one connection, write one response line per request, then
 /// checkpoint/truncate and close cleanly at EOF. The synchronous
@@ -383,7 +311,7 @@ fn main() -> ExitCode {
         };
     }
     if options.serve {
-        return match serve(&database) {
+        return match poracode_hostdb_writer::stdio::serve(&database) {
             Ok(()) => ExitCode::SUCCESS,
             Err(message) => {
                 eprintln!("error[serve-failed]: {message}");

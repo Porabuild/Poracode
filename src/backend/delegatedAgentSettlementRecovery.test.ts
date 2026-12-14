@@ -30,10 +30,6 @@ vi.mock("@/host/db/runtimePersistenceRuntime", async (importOriginal) => ({
     return mocks.unsubscribe;
   },
 }));
-vi.mock("./delegatedAgentBootSettle", async (importOriginal) => ({
-  ...(await importOriginal<typeof import("./delegatedAgentBootSettle")>()),
-  settleDeferredDelegatedAgentRuns: mocks.settle,
-}));
 import { DelegatedAgentSettlementRecovery } from "./delegatedAgentSettlementRecovery";
 
 const THREAD = "retired-thread";
@@ -81,7 +77,7 @@ afterEach(() => {
 
 describe("delegated-agent settlement continuation triggers", () => {
   it("leaves gap refusals quiet until explicit acknowledgement", async () => {
-    const recovery = new DelegatedAgentSettlementRecovery(() => {});
+    const recovery = new DelegatedAgentSettlementRecovery(() => {}, mocks.settle);
     mocks.settle.mockResolvedValue([]);
     recovery.capture(report("gap"));
     vi.mocked(console.warn).mockClear();
@@ -105,7 +101,7 @@ describe("delegated-agent settlement continuation triggers", () => {
   });
 
   it("retries busy captures only on access release and warns once per reason", async () => {
-    const recovery = new DelegatedAgentSettlementRecovery(() => {});
+    const recovery = new DelegatedAgentSettlementRecovery(() => {}, mocks.settle);
     mocks.settle.mockRejectedValue(new RuntimePersistenceBusyError(THREAD, "mutation", 1));
     recovery.capture(report("busy"));
     await continuations();
@@ -128,7 +124,7 @@ describe("delegated-agent settlement continuation triggers", () => {
   });
 
   it("retries storage refusals on commits while keeping gap contamination quiet", async () => {
-    const recovery = new DelegatedAgentSettlementRecovery(() => {});
+    const recovery = new DelegatedAgentSettlementRecovery(() => {}, mocks.settle);
     mocks.settle
       .mockRejectedValueOnce(new RuntimePersistenceDegradedError(THREAD, 1, 1, "storage", 1))
       .mockRejectedValueOnce(
@@ -156,7 +152,7 @@ describe("delegated-agent settlement continuation triggers", () => {
   });
 
   it("resumes a storage-refused capture when persistence becomes healthy", async () => {
-    const recovery = new DelegatedAgentSettlementRecovery(() => {});
+    const recovery = new DelegatedAgentSettlementRecovery(() => {}, mocks.settle);
     mocks.settle
       .mockRejectedValueOnce(new RuntimePersistenceDegradedError(THREAD, 1, 1, "storage", 1))
       .mockResolvedValue([]);
@@ -176,7 +172,7 @@ describe("delegated-agent settlement continuation triggers", () => {
   });
 
   it("contains synchronous scheduling failures after an applied acknowledgement", async () => {
-    const recovery = new DelegatedAgentSettlementRecovery(() => {});
+    const recovery = new DelegatedAgentSettlementRecovery(() => {}, mocks.settle);
     recovery.capture(report("gap"));
     mocks.settle.mockImplementation(() => {
       throw new Error("connection closed");
@@ -188,7 +184,7 @@ describe("delegated-agent settlement continuation triggers", () => {
   });
 
   it("continues a new capture after reset forgets an in-flight capture", async () => {
-    const recovery = new DelegatedAgentSettlementRecovery(() => {});
+    const recovery = new DelegatedAgentSettlementRecovery(() => {}, mocks.settle);
     let resolve!: (events: RuntimeEvent[]) => void;
     let active!: () => boolean;
     mocks.settle

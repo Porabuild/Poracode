@@ -14,6 +14,14 @@ const DEFAULT_MAX_PENDING_EVENTS_GLOBAL = 20_000;
 const DEFAULT_MAX_PENDING_BYTES_GLOBAL = 8 * 1024 * 1024;
 const DEFAULT_MAX_PENDING_EVENTS_PER_THREAD = 2_000;
 const DEFAULT_MAX_PENDING_BYTES_PER_THREAD = 2 * 1024 * 1024;
+// Disk spill is a larger, explicit safety window beyond the in-memory caps.
+// Keeping its limits separate prevents a paused consumer from filling scratch
+// storage indefinitely while still allowing short persistence stalls to drain.
+const DEFAULT_MAX_SPILLED_EVENTS_GLOBAL = 100_000;
+const DEFAULT_MAX_SPILLED_BYTES_GLOBAL = 128 * 1024 * 1024;
+const DEFAULT_MAX_SPILLED_EVENTS_PER_THREAD = 8_192;
+const DEFAULT_MAX_SPILLED_BYTES_PER_THREAD = 32 * 1024 * 1024;
+const DEFAULT_MAX_ACTIVE_SPILLS = 16;
 /**
  * Envelope chunking bounds. One canonical envelope never carries more than
  * `maxEnvelopeBytesPerThread` estimated bytes for one thread (a single larger
@@ -54,6 +62,15 @@ export interface RuntimeEventBufferOptions {
   maxPendingBytesGlobal?: number;
   maxPendingEventsPerThread?: number;
   maxPendingBytesPerThread?: number;
+  /** Hard caps for native scratch storage, separate from resident-memory caps. */
+  maxSpilledEventsGlobal?: number;
+  maxSpilledBytesGlobal?: number;
+  maxSpilledEventsPerThread?: number;
+  maxSpilledBytesPerThread?: number;
+  /** Bound helper processes/worker threads across simultaneously stalled threads. */
+  maxActiveSpills?: number;
+  /** Focused test seam for exercising framed spill failures. */
+  createSpool?: () => RuntimeEventSpool;
   maxEnvelopeBytesPerThread?: number;
   maxEnvelopeBytesTotal?: number;
   maxSingleEventBytes?: number;
@@ -109,6 +126,12 @@ export class RuntimeEventBuffer {
   private readonly maxPendingBytesGlobal: number;
   private readonly maxPendingEventsPerThread: number;
   private readonly maxPendingBytesPerThread: number;
+  private readonly maxSpilledEventsGlobal: number;
+  private readonly maxSpilledBytesGlobal: number;
+  private readonly maxSpilledEventsPerThread: number;
+  private readonly maxSpilledBytesPerThread: number;
+  private readonly maxActiveSpills: number;
+  private readonly createSpool: () => RuntimeEventSpool;
   private readonly maxEnvelopeBytesPerThread: number;
   private readonly maxEnvelopeBytesTotal: number;
   private readonly maxSingleEventBytes: number;
@@ -126,6 +149,9 @@ export class RuntimeEventBuffer {
   private readonly deferredOverflows: RuntimeEventBufferOverflow[] = [];
   private totalEvents = 0;
   private totalBytes = 0;
+  private spilledEvents = 0;
+  private spilledBytes = 0;
+  private activeSpills = 0;
   /**
    * S6: one admission estimate per event object, reused for every later size
    * check. Callers may mutate a queued event's payload in place between append
@@ -151,6 +177,16 @@ export class RuntimeEventBuffer {
       options.maxPendingEventsPerThread ?? DEFAULT_MAX_PENDING_EVENTS_PER_THREAD;
     this.maxPendingBytesPerThread =
       options.maxPendingBytesPerThread ?? DEFAULT_MAX_PENDING_BYTES_PER_THREAD;
+    this.maxSpilledEventsGlobal =
+      options.maxSpilledEventsGlobal ?? DEFAULT_MAX_SPILLED_EVENTS_GLOBAL;
+    this.maxSpilledBytesGlobal =
+      options.maxSpilledBytesGlobal ?? DEFAULT_MAX_SPILLED_BYTES_GLOBAL;
+    this.maxSpilledEventsPerThread =
+      options.maxSpilledEventsPerThread ?? DEFAULT_MAX_SPILLED_EVENTS_PER_THREAD;
+    this.maxSpilledBytesPerThread =
+      options.maxSpilledBytesPerThread ?? DEFAULT_MAX_SPILLED_BYTES_PER_THREAD;
+    this.maxActiveSpills = options.maxActiveSpills ?? DEFAULT_MAX_ACTIVE_SPILLS;
+    this.createSpool = options.createSpool ?? (() => new RuntimeEventSpool());
     this.maxEnvelopeBytesPerThread =
       options.maxEnvelopeBytesPerThread ?? DEFAULT_MAX_ENVELOPE_BYTES_PER_THREAD;
     this.maxEnvelopeBytesTotal = options.maxEnvelopeBytesTotal ?? DEFAULT_MAX_ENVELOPE_BYTES_TOTAL;
@@ -270,8 +306,15 @@ export class RuntimeEventBuffer {
       return;
     batch.enqueued++;
     if (batch.spool && !batch.overflowNotified) {
+      if (!this.canAppendToSpill(batch, bytes)) {
+        this.appendDeferred(batch, event, bytes);
+        this.diskFailure(threadId, batch, new Error("Runtime event spill quota exceeded."), false);
+        return;
+      }
       try {
         batch.spool.append(threadId, event, bytes);
+        this.spilledEvents++;
+        this.spilledBytes += bytes;
       } catch (error) {
         // Publish the failed write in the queue before invoking the reentrant stop handler.
         this.appendDeferred(batch, event, bytes);
@@ -573,14 +616,15 @@ export class RuntimeEventBuffer {
     if (chunk.fromSpool) {
       try {
         cleanupError = batch.spool!.consume();
+        this.spilledEvents--;
+        this.spilledBytes -= chunk.inputBytes;
       } catch (error) {
         this.diskFailure(threadId, batch, error, true);
         this.finishBatch(threadId, batch);
         return;
       }
       if (!batch.spool!.records) {
-        batch.spool!.close();
-        delete batch.spool;
+        this.closeSpill(batch);
       }
     } else {
       const removed = batch.events.splice(0, chunk.count);
@@ -603,7 +647,7 @@ export class RuntimeEventBuffer {
       batch.markers.length
     )
       return;
-    batch.spool?.close();
+    this.closeSpill(batch);
     this.pending.delete(threadId);
     this.waitingForCapacity.delete(threadId);
   }
@@ -611,7 +655,7 @@ export class RuntimeEventBuffer {
   clearAllForThread(threadId: string): void {
     const batch = this.pending.get(threadId);
     if (!batch) return;
-    batch.spool?.close();
+    this.closeSpill(batch);
     this.totalEvents -= batch.events.length + (batch.deferred?.events.length ?? 0);
     this.totalBytes -= batch.bytes + (batch.deferred?.bytes ?? 0);
     this.pending.delete(threadId);
@@ -664,31 +708,59 @@ export class RuntimeEventBuffer {
 
   private spillBatch(threadId: string, batch: PendingBatch): void {
     if (batch.overflowNotified || batch.spool) return;
+    const events = batch.events.length;
+    const bytes = batch.bytes;
+    if (
+      this.activeSpills >= this.maxActiveSpills ||
+      events > this.maxSpilledEventsPerThread ||
+      bytes > this.maxSpilledBytesPerThread ||
+      this.spilledEvents + events > this.maxSpilledEventsGlobal ||
+      this.spilledBytes + bytes > this.maxSpilledBytesGlobal
+    ) {
+      this.diskFailure(threadId, batch, new Error("Runtime event spill quota exceeded."), false);
+      return;
+    }
     try {
-      batch.spool = new RuntimeEventSpool();
-      while (batch.events.length) {
-        const event = batch.events[0]!;
-        const admittedBytes = batch.eventBytes.shift()!;
-        batch.spool.append(threadId, event, admittedBytes);
-        batch.events.shift();
-        batch.bytes -= admittedBytes;
-        this.totalEvents--;
-        this.totalBytes -= admittedBytes;
-      }
+      batch.spool = this.createSpool();
+      this.activeSpills++;
+      batch.spool.appendBatch(
+        batch.events.map((event, index) => ({
+          threadId,
+          event,
+          bytes: batch.eventBytes[index]!,
+        })),
+      );
+      this.spilledEvents += events;
+      this.spilledBytes += bytes;
+      batch.events = [];
+      batch.eventBytes = [];
+      batch.bytes = 0;
+      this.totalEvents -= events;
+      this.totalBytes -= bytes;
       this.waitingForCapacity.add(threadId);
     } catch (error) {
-      if (batch.events.length && batch.spool?.records) {
-        batch.deferred = {
-          events: batch.events,
-          eventBytes: batch.eventBytes,
-          bytes: batch.bytes,
-        };
-        batch.events = [];
-        batch.eventBytes = [];
-        batch.bytes = 0;
-      }
+      this.closeSpill(batch);
       this.diskFailure(threadId, batch, error, false);
     }
+  }
+
+  private canAppendToSpill(batch: PendingBatch, bytes: number): boolean {
+    return (
+      batch.spool!.records + 1 <= this.maxSpilledEventsPerThread &&
+      batch.spool!.bytes + bytes <= this.maxSpilledBytesPerThread &&
+      this.spilledEvents + 1 <= this.maxSpilledEventsGlobal &&
+      this.spilledBytes + bytes <= this.maxSpilledBytesGlobal
+    );
+  }
+
+  private closeSpill(batch: PendingBatch): void {
+    const spool = batch.spool;
+    if (!spool) return;
+    this.spilledEvents -= spool.records;
+    this.spilledBytes -= spool.bytes;
+    spool.close();
+    delete batch.spool;
+    this.activeSpills--;
   }
 
   private diskFailure(
@@ -702,8 +774,7 @@ export class RuntimeEventBuffer {
     // Unreadable records cannot be retried; report the loss and let later
     // independent work and the stop marker progress.
     if (unreadable && batch.spool) {
-      batch.spool.close();
-      delete batch.spool;
+      this.closeSpill(batch);
       batch.delivered += records;
     }
     if (batch.overflowNotified) return;

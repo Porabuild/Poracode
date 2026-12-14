@@ -1490,6 +1490,9 @@ export class ThreadSessionManager {
       if (this.disposed) {
         throw new Error("ThreadSessionManager is disposed.");
       }
+      if (process.platform === "win32" && payload.projectLocation.kind === "windows") {
+        await this.options.prepareWindowsShellResolution?.();
+      }
       payload = snapshotWorkspaceStart(payload);
       assertWorkspaceLaunchSupported(
         payload.workspaceScope,
@@ -2714,6 +2717,9 @@ export class ThreadSessionManager {
 
   async startShell(payload: StartShellPayload): Promise<void> {
     this.executionControl.assertUnowned(payload.shellId);
+    if (process.platform === "win32" && payload.projectLocation.kind === "windows") {
+      await this.options.prepareWindowsShellResolution?.();
+    }
     this.recentlyRemovedThreadIds.delete(payload.shellId);
     // Id reuse must not append old retained bytes to a new generation.
     this.clearRetainedShellSnapshot(payload.shellId);

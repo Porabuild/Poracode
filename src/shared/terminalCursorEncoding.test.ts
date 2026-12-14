@@ -2,27 +2,19 @@ import { StringDecoder } from "node:string_decoder";
 import Database from "better-sqlite3";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { nativeBindingEnv, sqliteAvailable } from "@/host/db/runtimeItems.testFixtures";
-import { terminalScrollbackStore } from "@/host/db/terminalScrollbackStore";
+import { terminalScrollbackStore } from "@/host/db/terminalScrollbackStore.testFixtures";
 import {
   buildCursorTaggedTerminalOutput,
-  composeTerminalWatchReadyResult,
+  readyResultFromSnapshot,
   sliceTerminalBaselineChunks,
 } from "@/host/remote/server/terminalCursorSync";
-import { TerminalScrollbackPersistence } from "@/host/remote/server/terminalScrollbackPersistence";
-import { dbGetThreadTerminalScrollbackRecord } from "@/host/db";
+import { fixtureTerminalQueue } from "@/host/remote/server/terminalScrollbackPersistence.testFixtures";
+import { decodeTerminalBaseline } from "@/host/db/nativeTerminalRecovery";
 import { SupervisorIpcSender } from "@/shared/ipc/transport/supervisorIpcSender";
 import { remoteWebSocketServerMessageSchema } from "@/shared/remote";
 import { decodeTerminalCursorFrameMessage } from "@/shared/remote/contract/terminalCursorMachine";
 import vectors from "../../tests/fixtures/terminal-cursor/conformance.json";
 import { TranscriptBuffer } from "./transcriptBuffer";
-
-vi.mock("@/host/db", () => ({
-  dbGetThread: vi.fn<() => null>(() => null),
-  dbGetThreadTerminalScrollbackRecord: vi.fn<() => null>(() => null),
-  dbAppendThreadTerminalOutput: vi.fn<() => void>(),
-  dbMarkThreadTerminalGeneration: vi.fn<() => void>(),
-  dbClearThreadTerminalScrollback: vi.fn<() => void>(),
-}));
 
 const textFromUnits = (units: readonly number[]) => String.fromCharCode(...units);
 const unitsFromText = (text: string) =>
@@ -122,8 +114,13 @@ describe("terminal cursor encoding fixtures", () => {
       expect(unitsFromText(transcript.readTail(fixture.maxLength))).toEqual(fixture.tailUnits);
       const record = store.read("thread");
       expect(record).toEqual({ transcript: fullText, outputLength: cursor });
-      vi.mocked(dbGetThreadTerminalScrollbackRecord).mockReturnValue(record);
-      expect(composeTerminalWatchReadyResult(null, "thread")).toMatchObject({
+      const decoded = decodeTerminalBaseline("thread", {
+        threadId: "thread",
+        utf16le: Buffer.from(record!.transcript, "utf16le").toString("base64"),
+        fromCursor: fixture.startCursor,
+        toCursor: record!.outputLength,
+      });
+      expect(readyResultFromSnapshot(decoded!)).toMatchObject({
         status: "ready",
         generation: null,
         fromCursor: fixture.startCursor,
@@ -184,11 +181,11 @@ describe("terminal cursor encoding fixtures", () => {
     expect(decodeTerminalCursorFrameMessage(frame) !== null).toBe(fixture.machineAccepts);
   });
 
-  it("coalesces by generation and columns without changing the cursor text", () => {
+  it("coalesces by generation and columns without changing the cursor text", async () => {
     vi.useFakeTimers();
     const ipcBatches: typeof vectors.batchCase.ipcBatches = [];
     const persistedBatches: typeof vectors.batchCase.persistedBatches = [];
-    const persistence = new TerminalScrollbackPersistence({
+    const persistence = fixtureTerminalQueue({
       append: (_threadId, data, outputLength) => {
         persistedBatches.push({ units: unitsFromText(data), toCursor: outputLength });
       },
@@ -222,14 +219,14 @@ describe("terminal cursor encoding fixtures", () => {
       });
     }
     sender.reply({ replyTo: "flush", ok: true, data: null });
-    persistence.flush();
+    await persistence.drain();
     expect(ipcBatches).toEqual(vectors.batchCase.ipcBatches);
     expect(persistedBatches).toEqual(vectors.batchCase.persistedBatches);
   });
 
-  it("charges a split pair using the UTF-8 bytes of the joined pending string", () => {
+  it("charges a split pair using the UTF-8 bytes of the joined pending string", async () => {
     const append = vi.fn<(threadId: string, data: string, outputLength: number) => void>();
-    const persistence = new TerminalScrollbackPersistence({ append });
+    const persistence = fixtureTerminalQueue({ append });
     for (const [index, unit] of [55357, 56832].entries()) {
       persistence.handle({
         type: "thread-output",
@@ -240,7 +237,7 @@ describe("terminal cursor encoding fixtures", () => {
       });
       expect(persistence.getPendingBytes()).toBe(index === 0 ? 3 : 4);
     }
-    persistence.flush();
+    await persistence.drain();
     expect(append).toHaveBeenCalledWith("thread", "😀", 2);
     expect(persistence.getPendingBytes()).toBe(0);
   });

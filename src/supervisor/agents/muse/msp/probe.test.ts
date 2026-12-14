@@ -3,25 +3,24 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it, vi } from "vitest";
 import type { ProjectLocation } from "@/shared/contracts";
-import { terminateChildProcessTree } from "@/shared/processTree";
 import { probeMuseModelCatalog } from "./probe";
-import { MSP_SCHEMA_FINGERPRINT, MSP_SCHEMA_VERSION } from "./protocol";
-import type {
-  MspRpcErrorFrame,
-  MspRpcNotification,
-  MspRpcRequest,
-  MspRpcSuccess,
+import {
+  MSP_SCHEMA_FINGERPRINT,
+  MSP_SCHEMA_VERSION,
+  MSP_TESTED_COMPATIBLE_SCHEMAS,
+  parseMspFrame,
 } from "./protocol";
-import type { MuseMspTransport, MuseMspTransportListener } from "./stdioTransport";
+import type {
+  MuseMspTransport,
+  MuseMspTransportCommand,
+  MuseMspTransportListener,
+} from "./stdioTransport";
 
-vi.mock("@/shared/processTree", () => ({
-  terminateChildProcessTree: vi.fn<(child: unknown) => void>(),
-}));
+const terminate = vi.fn(() => true);
 
 /** In-memory `muse serve`: answers initialize + model/list like the real host. */
 class ScriptedServeHost implements MuseMspTransport {
-  readonly written: Array<MspRpcRequest | MspRpcNotification | MspRpcSuccess | MspRpcErrorFrame> =
-    [];
+  readonly written: MuseMspTransportCommand[] = [];
   listener: MuseMspTransportListener | undefined;
   private listIndex = 0;
   private readonly catalogs: ReadonlyArray<Record<string, unknown>>;
@@ -45,22 +44,27 @@ class ScriptedServeHost implements MuseMspTransport {
     return this.catalogs[index] ?? {};
   }
 
+  private deliver(raw: unknown): void {
+    const classification = parseMspFrame(raw).kind;
+    this.listener?.onMessage({ classification, raw });
+  }
+
   setListener(listener: MuseMspTransportListener): void {
     this.listener = listener;
   }
 
-  write(message: MspRpcRequest | MspRpcNotification | MspRpcSuccess | MspRpcErrorFrame): void {
+  write(message: MuseMspTransportCommand): void {
     this.written.push(message);
     if (this.neverAnswer) return;
-    if (!("method" in message)) return;
+    if (message.msp !== "request") return;
     const { method } = message;
     if (method !== "initialize" && method !== "model/list" && method !== "permissionProfile/list")
       return;
-    const id = "id" in message ? message.id : undefined;
-    if (method === "initialize" && typeof id === "number") {
+    const id = message.requestId;
+    if (method === "initialize") {
       if (this.failHandshake) {
         queueMicrotask(() =>
-          this.listener?.onMessage({
+          this.deliver({
             jsonrpc: "2.0",
             id,
             error: { code: -32602, message: "bad init", data: { kind: "invalidParams" } },
@@ -68,7 +72,7 @@ class ScriptedServeHost implements MuseMspTransport {
         );
       } else {
         queueMicrotask(() =>
-          this.listener?.onMessage({
+          this.deliver({
             jsonrpc: "2.0",
             id,
             result: {
@@ -81,12 +85,12 @@ class ScriptedServeHost implements MuseMspTransport {
           }),
         );
       }
-    } else if (method === "model/list" && typeof id === "number") {
+    } else if (method === "model/list") {
       const result = this.catalogForList();
-      queueMicrotask(() => this.listener?.onMessage({ jsonrpc: "2.0", id, result }));
-    } else if (method === "permissionProfile/list" && typeof id === "number") {
+      queueMicrotask(() => this.deliver({ jsonrpc: "2.0", id, result }));
+    } else if (method === "permissionProfile/list") {
       queueMicrotask(() =>
-        this.listener?.onMessage({
+        this.deliver({
           jsonrpc: "2.0",
           id,
           result: { profiles: this.permissionProfiles },
@@ -141,7 +145,7 @@ function spawnHostFor(
   const calls: Array<{ args: unknown }> = [];
   const spawnHost = async (...args: unknown[]) => {
     calls.push({ args });
-    return { child: { pid: 4242 } as never, transport: host };
+    return { child: { pid: 4242, kill: terminate } as never, transport: host };
   };
   return { host, calls, spawnHost };
 }
@@ -230,7 +234,10 @@ describe("probeMuseModelCatalog", () => {
         executablePath: "/usr/bin/muse",
         settleMs: 0,
         catalogCacheDir: null,
-        spawnHost: (async () => ({ child: { pid: 4242 } as never, transport: host })) as never,
+        spawnHost: (async () => ({
+          child: { pid: 4242, kill: terminate } as never,
+          transport: host,
+        })) as never,
       });
       expect(result?.models).toEqual([]);
       expect(result?.sessionMcpSupported).toBe(grants?.includes("sessionMcp") ?? false);
@@ -266,7 +273,7 @@ describe("probeMuseModelCatalog", () => {
       "muse-spark-1.3-contributor",
     ]);
     expect(
-      host.written.filter((frame) => "method" in frame && frame.method === "model/list"),
+      host.written.filter((frame) => frame.msp === "request" && frame.method === "model/list"),
     ).toHaveLength(3);
   });
 
@@ -301,7 +308,7 @@ describe("probeMuseModelCatalog", () => {
     ]);
     // Returned once the refreshed rows held for one interval, not at the window end.
     expect(
-      host.written.filter((frame) => "method" in frame && frame.method === "model/list"),
+      host.written.filter((frame) => frame.msp === "request" && frame.method === "model/list"),
     ).toHaveLength(7);
   });
 
@@ -337,7 +344,7 @@ describe("probeMuseModelCatalog", () => {
       "muse-spark-1.3-contributor",
     ]);
     expect(
-      host.written.filter((frame) => "method" in frame && frame.method === "model/list").length,
+      host.written.filter((frame) => frame.msp === "request" && frame.method === "model/list").length,
     ).toBeGreaterThan(2);
   });
 
@@ -578,7 +585,7 @@ describe("probeMuseModelCatalog", () => {
     expect(result?.models).toEqual([]);
     expect(result?.source).toBe("bundledCatalog");
     expect(
-      host.written.filter((frame) => "method" in frame && frame.method === "model/list"),
+      host.written.filter((frame) => frame.msp === "request" && frame.method === "model/list"),
     ).toHaveLength(1);
   });
 
@@ -619,10 +626,11 @@ describe("probeMuseModelCatalog", () => {
   it("warns on schema drift but still returns the catalog", async () => {
     const host = new ScriptedServeHost(LIVE_CATALOG, false, {
       fingerprint: "sha256:drifted",
-      version: 999,
+      version: MSP_SCHEMA_VERSION,
+      compatibilityEpoch: 0,
     });
     const spawnHost = (async () => ({
-      child: { pid: 4242 } as never,
+      child: { pid: 4242, kill: terminate } as never,
       transport: host,
     })) as never;
     const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
@@ -641,12 +649,64 @@ describe("probeMuseModelCatalog", () => {
     }
   });
 
+  it("accepts the explicitly reviewed 1.4.28 additive schema without warning", async () => {
+    const reviewed = MSP_TESTED_COMPATIBLE_SCHEMAS[1];
+    const host = new ScriptedServeHost(LIVE_CATALOG, false, {
+      fingerprint: reviewed.fingerprint,
+      version: reviewed.version,
+      compatibilityEpoch: reviewed.compatibilityEpoch,
+    });
+    const spawnHost = (async () => ({
+      child: { pid: 4242, kill: terminate } as never,
+      transport: host,
+    })) as never;
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    try {
+      const result = await probeMuseModelCatalog(location, {
+        executablePath: "/usr/bin/muse",
+        settleMs: 0,
+        catalogCacheDir: null,
+        refreshWindowMs: 20,
+        spawnHost,
+      });
+      expect(result?.models).toHaveLength(2);
+      expect(warn).not.toHaveBeenCalled();
+    } finally {
+      warn.mockRestore();
+    }
+  });
+
+  it("still warns when a reviewed fingerprint reports a different compatibility epoch", async () => {
+    const host = new ScriptedServeHost(LIVE_CATALOG, false, {
+      fingerprint: MSP_SCHEMA_FINGERPRINT,
+      version: MSP_SCHEMA_VERSION,
+      compatibilityEpoch: 1,
+    });
+    const spawnHost = (async () => ({
+      child: { pid: 4242, kill: terminate } as never,
+      transport: host,
+    })) as never;
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    try {
+      const result = await probeMuseModelCatalog(location, {
+        executablePath: "/usr/bin/muse",
+        settleMs: 0,
+        catalogCacheDir: null,
+        refreshWindowMs: 20,
+        spawnHost,
+      });
+      expect(result?.models).toHaveLength(2);
+      expect(warn).toHaveBeenCalledWith(expect.stringContaining("epoch 1"));
+    } finally {
+      warn.mockRestore();
+    }
+  });
+
   it("tears the host down on timeout", async () => {
-    const terminate = vi.mocked(terminateChildProcessTree);
     terminate.mockClear();
     const host = new ScriptedServeHost(LIVE_CATALOG, false, undefined, true);
     const spawnHost = (async () => ({
-      child: { pid: 4242 } as never,
+      child: { pid: 4242, kill: terminate } as never,
       transport: host,
     })) as never;
     await expect(
@@ -660,11 +720,10 @@ describe("probeMuseModelCatalog", () => {
   });
 
   it("tears the host down on mid-flight abort", async () => {
-    const terminate = vi.mocked(terminateChildProcessTree);
     terminate.mockClear();
     const host = new ScriptedServeHost(LIVE_CATALOG, false, undefined, true);
     const spawnHost = (async () => ({
-      child: { pid: 4242 } as never,
+      child: { pid: 4242, kill: terminate } as never,
       transport: host,
     })) as never;
     const controller = new AbortController();

@@ -11,12 +11,12 @@ import {
   type RemoteEnvironmentDescriptor,
 } from "@/shared/remote/protocol";
 import type { SshConnectPayload, SshConnectResult } from "@/shared/ssh";
-import {
-  sshKeyFingerprint,
-  type SshHostKeyObservation,
-  type SshHostKeyProbe,
-  type SshResolvedTarget,
+import type {
+  SshHostKeyObservation,
+  SshHostKeyProbe,
+  SshResolvedTarget,
 } from "@/host/ssh/sshHostKeyTrust";
+import { sshKeyFingerprint } from "@/host/ssh/sshHostKeyTrust.testFixtures";
 import type { SshRuntimeBundle } from "@/host/ssh/runtimeBundleShared";
 import type { EnvironmentRuntime } from "@/shared/environments";
 import {

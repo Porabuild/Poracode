@@ -15,7 +15,7 @@ import {
   startStreamUpstream,
   type CleanupRegistry,
 } from "./portForward/testFixtures";
-import { RemoteAccessServer, type RemoteAccessServerOptions } from "./RemoteAccessServer";
+import { RemoteAccessServer, type RemoteAccessServerOptions } from "./RemoteAccessServer.testFixtures";
 import { RemotePortForwardGateway } from "./RemotePortForwardGateway";
 
 const cleanup: CleanupRegistry = [];

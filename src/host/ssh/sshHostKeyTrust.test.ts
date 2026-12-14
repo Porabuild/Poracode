@@ -1,17 +1,22 @@
 import { mkdtempSync, readFileSync, rmSync, statSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import {
-  parseHostKeyObservations,
-  parseSshResolvedConfig,
   SshHostKeyTrust,
   SshHostKeyTrustError,
-  sshKeyFingerprint,
-  sshKnownHostsLookupName,
-  type SshCommandExecutor,
+  type SshHostKeyTrustOptions,
   type SshHostKeyObservation,
 } from "./sshHostKeyTrust";
+import type { NativeSshTrustTransport } from "./nativeSshTrustTransport";
+import {
+  createCommandBackedSshTrustFixture,
+  parseHostKeyObservations,
+  parseSshResolvedConfig,
+  sshKeyFingerprint,
+  sshKnownHostsLookupName,
+  type SshCommandExecutorFixture,
+} from "./sshHostKeyTrust.testFixtures";
 
 const roots: string[] = [];
 const sshCommand = process.platform === "win32" ? "ssh.exe" : "ssh";
@@ -43,7 +48,7 @@ function observation(keyType: string, blob: string): SshHostKeyObservation {
   };
 }
 
-class FakeExecutor implements SshCommandExecutor {
+class FakeExecutor implements SshCommandExecutorFixture {
   readonly calls: Array<{ command: string; args: readonly string[] }> = [];
   private readonly responses = new Map<string, { stdout: string; stderr?: string }>();
   private readonly failures = new Map<string, Error>();
@@ -67,6 +72,23 @@ class FakeExecutor implements SshCommandExecutor {
     }
     return Promise.resolve({ stdout: response.stdout, stderr: response.stderr ?? "" });
   }
+}
+
+function fixtureTrust(
+  options: Omit<SshHostKeyTrustOptions, "nativeTransport"> & {
+    readonly executor: SshCommandExecutorFixture;
+    readonly systemKnownHostsFiles?: readonly string[];
+  },
+): SshHostKeyTrust {
+  const { executor, systemKnownHostsFiles, ...trustOptions } = options;
+  return new SshHostKeyTrust({
+    ...trustOptions,
+    nativeTransport: createCommandBackedSshTrustFixture({
+      executor,
+      ...trustOptions,
+      ...(systemKnownHostsFiles === undefined ? {} : { systemKnownHostsFiles }),
+    }),
+  });
 }
 
 describe("sshKeyFingerprint", () => {
@@ -157,11 +179,60 @@ describe("parseHostKeyObservations", () => {
 });
 
 describe("SshHostKeyTrust", () => {
+  it("uses native hostd for resolution, probing, trusted-key reads, and atomic writes", async () => {
+    const observation = {
+      keyType: "ssh-ed25519",
+      keyBlob: blobA,
+      fingerprint: fingerprintA,
+      hostField: "host.example",
+    };
+    const calls: string[] = [];
+    const invoke: NativeSshTrustTransport["invoke"] = async <T>(
+      op: Parameters<NativeSshTrustTransport["invoke"]>[0],
+    ): Promise<T> => {
+      calls.push(op);
+      const values: Record<string, unknown> = {
+        "host.ssh.resolveTarget": {
+          host: "host.example",
+          port: 22,
+          lookupName: "host.example",
+        },
+        "host.ssh.probe": { observations: [observation], preferred: observation },
+        "host.ssh.readSystemTrust": {
+          lookupName: "host.example",
+          observations: [observation],
+        },
+        "host.ssh.writeKnownHosts": { written: true },
+      };
+      return values[op] as T;
+    };
+    const nativeTransport: NativeSshTrustTransport = {
+      invoke,
+      dispose: vi.fn(async () => undefined),
+    };
+    const trust = new SshHostKeyTrust({ nativeTransport });
+    const target = await trust.resolveTarget({ target: "host.example" });
+    await expect(trust.probe(target)).resolves.toMatchObject({ preferred: observation });
+    await expect(trust.readSystemTrust(target)).resolves.toEqual({
+      lookupName: "host.example",
+      observations: [observation],
+    });
+    await trust.writeKnownHostsFile("/tmp/known_hosts", [
+      trust.knownHostsLine(observation, target),
+    ]);
+    expect(calls).toEqual([
+      "host.ssh.resolveTarget",
+      "host.ssh.probe",
+      "host.ssh.readSystemTrust",
+      "host.ssh.writeKnownHosts",
+    ]);
+  });
+
   describe("resolveTarget", () => {
     it("resolves a target through ssh -G without connecting", async () => {
       const executor = new FakeExecutor();
       executor.respond(sshCommand, ["-G", "-p", "2222", "build"], "hostname 10.0.0.7\nport 2222\n");
-      const trust = new SshHostKeyTrust({ executor });
+      const trust = fixtureTrust({ executor });
       await expect(trust.resolveTarget({ target: "build", port: 2222 })).resolves.toEqual({
         host: "10.0.0.7",
         port: 2222,
@@ -176,7 +247,7 @@ describe("SshHostKeyTrust", () => {
         ["-G", "-F", "/etc/poracode/ssh_config", "-p", "2222", "build"],
         "hostname 10.0.0.7\nport 2222\n",
       );
-      const trust = new SshHostKeyTrust({ executor, sshConfigFile: "/etc/poracode/ssh_config" });
+      const trust = fixtureTrust({ executor, sshConfigFile: "/etc/poracode/ssh_config" });
       await expect(trust.resolveTarget({ target: "build", port: 2222 })).resolves.toEqual({
         host: "10.0.0.7",
         port: 2222,
@@ -193,7 +264,7 @@ describe("SshHostKeyTrust", () => {
         ["-T", "15", "-p", "2222", "10.0.0.7"],
         `# 10.0.0.7:2222 SSH-2.0-OpenSSH\n10.0.0.7 ssh-rsa ${blobRsa}\n10.0.0.7 ssh-ed25519 ${blobA}\n`,
       );
-      const trust = new SshHostKeyTrust({ executor });
+      const trust = fixtureTrust({ executor });
       const probe = await trust.probe({
         host: "10.0.0.7",
         port: 2222,
@@ -224,7 +295,7 @@ describe("SshHostKeyTrust", () => {
     it("fails closed when the probe yields no usable host key", async () => {
       const executor = new FakeExecutor();
       executor.respond(keyscanCommand, ["-T", "15", "-p", "22", "host.example"], "# nothing\n");
-      const trust = new SshHostKeyTrust({ executor });
+      const trust = fixtureTrust({ executor });
       const failure = trust.probe({
         host: "host.example",
         port: 22,
@@ -248,7 +319,7 @@ describe("SshHostKeyTrust", () => {
         ["-F", "host.example", "-f", "/etc/ssh/known_hosts"],
         `# Host host.example found: line 1\nhost.example ssh-ed25519 ${blobA}\n`,
       );
-      const trust = new SshHostKeyTrust({
+      const trust = fixtureTrust({
         executor,
         systemKnownHostsFiles: ["/home/dev/.ssh/known_hosts", "/etc/ssh/known_hosts"],
       });
@@ -271,7 +342,7 @@ describe("SshHostKeyTrust", () => {
   describe("writeKnownHostsFile", () => {
     it("writes exactly the accepted lines", async () => {
       const executor = new FakeExecutor();
-      const trust = new SshHostKeyTrust({ executor });
+      const trust = fixtureTrust({ executor });
       const path = join(tempDir(), "known-hosts", "env.known_hosts");
       const target = { host: "host.example", port: 22, lookupName: "host.example" };
       await trust.writeKnownHostsFile(path, [
@@ -289,7 +360,7 @@ describe("SshHostKeyTrust", () => {
 
     it.skipIf(process.platform === "win32")("writes the policy file owner-only", async () => {
       const executor = new FakeExecutor();
-      const trust = new SshHostKeyTrust({ executor });
+      const trust = fixtureTrust({ executor });
       const path = join(tempDir(), "known-hosts", "env.known_hosts");
       await trust.writeKnownHostsFile(path, []);
       expect(statSync(path).mode & 0o777).toBe(0o600);

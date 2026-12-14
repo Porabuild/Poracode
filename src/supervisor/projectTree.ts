@@ -1,18 +1,8 @@
 import { FILE_SAVE_CONFLICT_MESSAGE } from "@/shared/fileSaveErrors";
-import type { Dirent, Stats } from "node:fs";
-import {
-  cp,
-  lstat,
-  mkdir,
-  opendir,
-  readdir,
-  readFile,
-  rm,
-  stat,
-  writeFile,
-} from "node:fs/promises";
+import type { Stats } from "node:fs";
+import { cp, lstat, mkdir, readFile, rm, stat, writeFile } from "node:fs/promises";
 import { homedir } from "node:os";
-import { dirname, isAbsolute, join, posix, resolve } from "node:path";
+import { dirname, isAbsolute, posix, resolve } from "node:path";
 import type {
   BrowseHostDirectoryPayload,
   BrowseHostDirectoryResult,
@@ -43,11 +33,7 @@ import { fileMediaType } from "@/shared/fileMedia";
 import { isPdfPath } from "@/shared/promptContent";
 import { getProjectFsPath, joinProjectPosixPath } from "@/shared/wsl";
 import { ProjectSearchIndex } from "./ProjectSearchIndex";
-import {
-  isNativeGitHelperActive,
-  isNativeGitHelperIdle,
-  queryNativeListTree,
-} from "./git/gitNativeHelperClient";
+import { queryNativeHostDirectory, queryNativeListTree } from "./git/gitNativeHelperClient";
 import { GIT_DEFAULT_TIMEOUT } from "./git/exec";
 import {
   BOM,
@@ -65,8 +51,6 @@ import {
   resolveContainedProjectEntryPath,
 } from "./projectPaths";
 
-const MAX_HOST_BROWSE_ENTRIES = 4_000;
-
 // The deployed WSL bridge already reports commit-time conflicts with EMTIME.
 // Normalize that stable code before IPC reduces the error to its message.
 function rethrowWslFileWriteError(error: unknown): never {
@@ -74,24 +58,6 @@ function rethrowWslFileWriteError(error: unknown): never {
     throw new Error(FILE_SAVE_CONFLICT_MESSAGE);
   }
   throw error;
-}
-
-/** Existing drive roots (C:\, D:\, …) as directory entries, for the picker. */
-async function listWindowsDriveRoots(): Promise<HostDirectoryEntry[]> {
-  const letters = Array.from({ length: 26 }, (_, i) => String.fromCharCode(65 + i));
-  const roots = await Promise.all(
-    letters.map(async (letter): Promise<HostDirectoryEntry | null> => {
-      const root = `${letter}:\\`;
-      try {
-        return (await stat(root)).isDirectory()
-          ? { name: `${letter}:`, path: root, type: "directory" }
-          : null;
-      } catch {
-        return null;
-      }
-    }),
-  );
-  return roots.filter((entry): entry is HostDirectoryEntry => entry !== null);
 }
 
 type RawFileRead =
@@ -146,8 +112,6 @@ export class ProjectTreeService {
     this.resolveEntryPath(location, path),
   );
   private wslClient: WslBridgeClient | undefined;
-  private activeChildProbes = 0;
-  private readonly childProbeWaiters: Array<() => void> = [];
 
   /** Late-bound so the supervisor can wire the bridge client after boot. */
   setWslClient(client: WslBridgeClient): void {
@@ -173,50 +137,12 @@ export class ProjectTreeService {
       );
     }
 
-    // Reuse an idle Git helper. Local reads avoid both cold process startup
-    // and queueing the Files panel behind status/search requests.
-    if (!("mock" in opendir) && isNativeGitHelperActive() && isNativeGitHelperIdle()) {
-      const entries = await queryNativeListTree({
-        rootPath: getProjectFsPath(payload.projectLocation),
-        directoryPath,
-        timeoutMs: GIT_DEFAULT_TIMEOUT,
-      });
-      if (entries) return { directoryPath, entries };
-    }
-
-    const fullPath = await this.resolveContainedEntryPath(payload.projectLocation, directoryPath);
-    const entries = await readdir(fullPath, { withFileTypes: true });
-    const visible = entries.filter((entry) => entry.name !== ".git");
-
-    // Batch-classify symlinks so we don't spawn one wsl.exe per symlink.
-    const symlinkDirs = await this.classifySymlinks(
-      payload.projectLocation,
+    const entries = await queryNativeListTree({
+      rootPath: getProjectFsPath(payload.projectLocation),
       directoryPath,
-      visible,
-    );
-
-    const visibleEntries = await Promise.all(
-      visible.map(async (entry): Promise<ProjectTreeEntry> => {
-        const path = joinRelativePath(directoryPath, entry.name);
-        const isDir = entry.isDirectory() || symlinkDirs.has(entry.name);
-        if (isDir) {
-          return {
-            path,
-            name: entry.name,
-            type: "directory",
-            hasChildren: await this.directoryHasVisibleChildren(
-              this.resolveEntryPath(payload.projectLocation, path),
-            ),
-          };
-        }
-        return { path, name: entry.name, type: "file" };
-      }),
-    );
-
-    return {
-      directoryPath,
-      entries: sortEntries(visibleEntries),
-    };
+      timeoutMs: GIT_DEFAULT_TIMEOUT,
+    });
+    return { directoryPath, entries };
   }
 
   /**
@@ -236,51 +162,14 @@ export class ProjectTreeService {
   ): Promise<BrowseHostDirectoryResult> {
     const home = homedir();
     const requested = payload.path.trim();
-    if (requested === HOST_DRIVE_LIST_PATH) {
-      return {
-        path: HOST_DRIVE_LIST_PATH,
-        parentPath: null,
-        homePath: home,
-        entries: await listWindowsDriveRoots(),
-        truncated: false,
-      };
-    }
-    const target = requested ? resolve(requested) : home;
-
-    const targetStat = await stat(target);
-    if (!targetStat.isDirectory()) {
-      throw new Error("Not a directory.");
-    }
-
-    const allDirents = await readdir(target, { withFileTypes: true });
-    const truncated = allDirents.length > MAX_HOST_BROWSE_ENTRIES;
-    const dirents = truncated ? allDirents.slice(0, MAX_HOST_BROWSE_ENTRIES) : allDirents;
-
-    // Resolve symlink targets in parallel so a folder full of links doesn't
-    // serialize a stat() per entry.
-    const symlinkDirNames = new Set<string>();
-    await Promise.all(
-      dirents
-        .filter((entry) => entry.isSymbolicLink())
-        .map(async (entry) => {
-          try {
-            if ((await stat(join(target, entry.name))).isDirectory()) {
-              symlinkDirNames.add(entry.name);
-            }
-          } catch {
-            // Broken symlink — treat as a file.
-          }
-        }),
-    );
-
-    const entries: HostDirectoryEntry[] = dirents.map((entry) => {
-      const isDir = entry.isDirectory() || symlinkDirNames.has(entry.name);
-      return {
-        name: entry.name,
-        path: join(target, entry.name),
-        type: isDir ? "directory" : "file",
-      };
+    const target =
+      requested === HOST_DRIVE_LIST_PATH ? requested : requested ? resolve(requested) : home;
+    const { entries, truncated } = await queryNativeHostDirectory({
+      rootPath: target,
+      timeoutMs: GIT_DEFAULT_TIMEOUT,
     });
+    if (target === HOST_DRIVE_LIST_PATH)
+      return { path: target, parentPath: null, homePath: home, entries, truncated };
 
     const parent = dirname(target);
     // At a Windows drive root, "up" surfaces the synthetic drive list so
@@ -989,36 +878,6 @@ export class ProjectTreeService {
   }
 
   /**
-   * Determine which symlink entries point to directories.
-   * Returns a Set of entry names whose symlink targets are directories.
-   */
-  private async classifySymlinks(
-    location: ProjectLocation,
-    directoryPath: string,
-    entries: Dirent[],
-  ): Promise<Set<string>> {
-    const symlinks = entries.filter((e) => e.isSymbolicLink());
-    if (symlinks.length === 0) return new Set();
-
-    if (location.kind === "wsl") return new Set();
-
-    // Non-WSL: stat each symlink locally (fast syscall, follows symlinks).
-    const dirNames = new Set<string>();
-    await Promise.all(
-      symlinks.map(async (entry) => {
-        try {
-          const path = joinRelativePath(directoryPath, entry.name);
-          const full = await this.resolveContainedEntryPath(location, path);
-          if ((await stat(full)).isDirectory()) dirNames.add(entry.name);
-        } catch {
-          // broken symlink
-        }
-      }),
-    );
-    return dirNames;
-  }
-
-  /**
    * `stat()` a native project entry.
    * Returns both the resolved path and the Stats object so callers never
    * need a redundant second `stat()`.
@@ -1033,32 +892,6 @@ export class ProjectTreeService {
 
   private resolveContainedEntryPath(location: ProjectLocation, path: string): Promise<string> {
     return resolveContainedProjectEntryPath(location, path);
-  }
-
-  private async directoryHasVisibleChildren(fullPath: string): Promise<boolean> {
-    if (this.activeChildProbes >= 32) {
-      await new Promise<void>((resume) => this.childProbeWaiters.push(resume));
-    } else {
-      this.activeChildProbes += 1;
-    }
-    // Early-exit scan: a full readdir per child directory makes listing a
-    // wide directory cost O(total entries in all child directories).
-    let dir: Awaited<ReturnType<typeof opendir>> | undefined;
-    try {
-      dir = await opendir(fullPath);
-      for (let entry = await dir.read(); entry !== null; entry = await dir.read()) {
-        if (entry.name !== ".git") return true;
-      }
-      return false;
-    } catch (error) {
-      console.warn(`[project-tree] failed to read directory ${fullPath}:`, error);
-      return false;
-    } finally {
-      await dir?.close().catch(() => {});
-      const next = this.childProbeWaiters.shift();
-      if (next) next();
-      else this.activeChildProbes -= 1;
-    }
   }
 
   invalidateCaches(location: ProjectLocation): void {

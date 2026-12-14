@@ -1,3 +1,4 @@
+import "@/host/db/nativeReads.testFixtures";
 import { existsSync, mkdtempSync, readdirSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -10,7 +11,8 @@ import {
   createClosedDatabaseTemplate,
   type ClosedDatabaseTemplate,
 } from "@/host/db/migratedDatabase.testFixtures";
-import { dbUpsertProject, dbUpsertThread } from "@/host/db/projectsThreads";
+import { dbUpsertThread } from "@/host/db/threadWrites.testFixtures";
+import { dbUpsertProject } from "@/host/db/projectWrites.testFixtures";
 import {
   dbApplyThreadRuntimeEvents,
   dbGetThreadRuntimeItem,
@@ -218,22 +220,14 @@ describe.skipIf(!sqliteAvailable)("resolveImageRef", () => {
       },
     ]);
     const prepare = vi.spyOn(getSqlite(), "prepare");
-    expect(resolveImageRef("thread-1", "item-1", ["images", 0])?.data).toEqual(
+    expect((await resolveImageRef("thread-1", "item-1", ["images", 0]))?.data).toEqual(
       Buffer.from(bigPngBase64, "base64"),
     );
-    expect(prepare.mock.calls).toHaveLength(1);
-    expect(prepare.mock.calls[0]![0]).toContain("FROM thread_runtime_item_image_refs");
-    expect(prepare.mock.calls[0]![0]).not.toMatch(/\bstreams\b|thread_runtime_item_stream_/);
-    prepare.mockClear();
+    expect(prepare).not.toHaveBeenCalled();
     expect((await resolveImageRefAfterFence("thread-1", "item-1", ["images", 0]))?.data).toEqual(
       Buffer.from(bigPngBase64, "base64"),
     );
-    expect(
-      prepare.mock.calls.some(([sql]) => sql.includes("FROM thread_runtime_item_image_refs")),
-    ).toBe(true);
-    expect(
-      prepare.mock.calls.some(([sql]) => /\bstreams\b|thread_runtime_item_stream_/.test(sql)),
-    ).toBe(false);
+    expect(prepare).not.toHaveBeenCalled();
     prepare.mockRestore();
     expect((await dbGetThreadRuntimeItem("thread-1", "item-1"))?.streams.command_output).toBe(
       stream,
@@ -253,7 +247,7 @@ describe.skipIf(!sqliteAvailable)("resolveImageRef", () => {
     ]);
     expect(admission.kind).toBe("accepted");
     // The former endpoint reads only the committed prefix and reports 404 here.
-    expect(resolveImageRef("thread-1", "live-image", ["images", 0])).toBeNull();
+    expect(await resolveImageRef("thread-1", "live-image", ["images", 0])).toBeNull();
     const resolved = await resolveImageRefAfterFence("thread-1", "live-image", ["images", 0]);
     expect(resolved?.data).toEqual(Buffer.from(bigPngBase64, "base64"));
     expect(await resolveImageRefAfterFence("thread-1", "missing", ["images", 0])).toBeNull();
@@ -261,7 +255,7 @@ describe.skipIf(!sqliteAvailable)("resolveImageRef", () => {
 
   it("resolves a projected reference back to the exact bytes", async () => {
     await persist({ images: [bigPngDataUrl] });
-    const resolved = resolveImageRef("thread-1", "item-1", ["images", 0]);
+    const resolved = await resolveImageRef("thread-1", "item-1", ["images", 0]);
     expect(resolved?.mime).toBe("image/png");
     expect(resolved?.data.equals(Buffer.from(bigPngBase64, "base64"))).toBe(true);
   });
@@ -296,9 +290,9 @@ describe.skipIf(!sqliteAvailable)("resolveImageRef", () => {
       retainedBytes: 0,
     });
     const expected = Buffer.from(image.slice(image.indexOf(",") + 1), "base64");
-    expect(resolveImageRef(ref!.threadId, ref!.itemId, ref!.path)?.data.equals(expected)).toBe(
-      true,
-    );
+    expect(
+      (await resolveImageRef(ref!.threadId, ref!.itemId, ref!.path))?.data.equals(expected),
+    ).toBe(true);
     expect(
       (await resolveImageRefAfterFence(ref!.threadId, ref!.itemId, ref!.path))?.data.equals(
         expected,
@@ -308,9 +302,9 @@ describe.skipIf(!sqliteAvailable)("resolveImageRef", () => {
 
   it("resolves bare base64 as well as data URLs", async () => {
     await persist({ images: [bigPngBase64] });
-    expect(resolveImageRef("thread-1", "item-1", ["images", 0])?.data.byteLength).toBeGreaterThan(
-      0,
-    );
+    expect(
+      (await resolveImageRef("thread-1", "item-1", ["images", 0]))?.data.byteLength,
+    ).toBeGreaterThan(0);
   });
 
   it("round-trips a reference produced by the projection", async () => {
@@ -321,7 +315,7 @@ describe.skipIf(!sqliteAvailable)("resolveImageRef", () => {
     ]);
     const ref = readRemoteImageRef((projected[0]!.payload as { images: unknown[] }).images[0]);
     expect(ref).not.toBeNull();
-    expect(resolveImageRef(ref!.threadId, ref!.itemId, ref!.path)?.data.byteLength).toBe(
+    expect((await resolveImageRef(ref!.threadId, ref!.itemId, ref!.path))?.data.byteLength).toBe(
       Buffer.from(bigPngBase64, "base64").byteLength,
     );
   });
@@ -331,22 +325,22 @@ describe.skipIf(!sqliteAvailable)("resolveImageRef", () => {
     // value there is re-verified as an inline image. A tool result naming a local
     // file resolves to nothing rather than being read off disk.
     await persist({ images: ["/etc/passwd"], args: { path: "/etc/passwd" } });
-    expect(resolveImageRef("thread-1", "item-1", ["images", 0])).toBeNull();
-    expect(resolveImageRef("thread-1", "item-1", ["args", "path"])).toBeNull();
+    expect(await resolveImageRef("thread-1", "item-1", ["images", 0])).toBeNull();
+    expect(await resolveImageRef("thread-1", "item-1", ["args", "path"])).toBeNull();
   });
 
   it("refuses to serve an agent-supplied http(s) or file URL", async () => {
     await persist({ images: ["https://tracker.example/pixel.png", "file:///etc/hosts"] });
-    expect(resolveImageRef("thread-1", "item-1", ["images", 0])).toBeNull();
-    expect(resolveImageRef("thread-1", "item-1", ["images", 1])).toBeNull();
+    expect(await resolveImageRef("thread-1", "item-1", ["images", 0])).toBeNull();
+    expect(await resolveImageRef("thread-1", "item-1", ["images", 1])).toBeNull();
   });
 
   it("returns null for an unknown thread, item, or path", async () => {
     await persist({ images: [bigPngDataUrl] });
-    expect(resolveImageRef("nope", "item-1", ["images", 0])).toBeNull();
-    expect(resolveImageRef("thread-1", "nope", ["images", 0])).toBeNull();
-    expect(resolveImageRef("thread-1", "item-1", ["images", 9])).toBeNull();
-    expect(resolveImageRef("thread-1", "item-1", ["missing"])).toBeNull();
+    expect(await resolveImageRef("nope", "item-1", ["images", 0])).toBeNull();
+    expect(await resolveImageRef("thread-1", "nope", ["images", 0])).toBeNull();
+    expect(await resolveImageRef("thread-1", "item-1", ["images", 9])).toBeNull();
+    expect(await resolveImageRef("thread-1", "item-1", ["missing"])).toBeNull();
   });
 
   it("does not resolve a reference object left in place of the image", async () => {
@@ -362,7 +356,7 @@ describe.skipIf(!sqliteAvailable)("resolveImageRef", () => {
         }),
       ],
     });
-    expect(resolveImageRef("thread-1", "item-1", ["images", 0])).toBeNull();
+    expect(await resolveImageRef("thread-1", "item-1", ["images", 0])).toBeNull();
   });
 });
 

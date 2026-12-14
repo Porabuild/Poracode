@@ -6,7 +6,8 @@ import type { RuntimeFenceToken } from "@/host/db/runtimePersistenceTypes";
 import type { RemoteServerContext } from "./context";
 import { SessionConfigInventory } from "./sessionConfigInventory";
 import { buildThreadSnapshot } from "./snapshots";
-import { dbGetThread, dbReadThreadRuntimeItems } from "@/host/db";
+import { dbGetThread } from "@/host/db/projectsThreads.testFixtures";
+import {dbReadThreadRuntimeItems} from "@/host/db/runtimeReferenceReads.testFixtures";
 
 const { MockPersistenceDegradedError, MockPersistenceContaminatedError, fence } = vi.hoisted(
   () => ({
@@ -38,7 +39,7 @@ vi.mock("@/host/db", () => ({
   dbReadThreadRuntimeItems: vi.fn<() => unknown[]>(() => fence.captured),
   dbGetThreadCompletedTurns: vi.fn<() => unknown[]>(() => []),
   dbGetThreadContextUsage: vi.fn<() => null>(() => null),
-  dbGetThreadTerminalScrollback: vi.fn<() => string>(() => "persisted history"),
+
   RuntimePersistenceDegradedError: MockPersistenceDegradedError,
   RuntimePersistenceContaminatedError: MockPersistenceContaminatedError,
   beginRuntimeFence: vi.fn<(threadId: string) => RuntimeFenceToken>((threadId) => {
@@ -56,7 +57,10 @@ vi.mock("@/host/db", () => ({
   releaseRuntimeFence: vi.fn<() => void>(),
 }));
 
-vi.mock("@/host/db/runtimeSnapshotRead", async () => import("./snapshotReads.testFixtures"));
+vi.mock(
+  "@/host/db/runtimeSnapshotRead.testFixtures",
+  async () => import("./snapshotReads.testFixtures"),
+);
 
 const thread: Thread = {
   id: "snapshot-gui",
@@ -201,3 +205,11 @@ describe("GUI snapshot supervisor reads", () => {
     expect(snapshot.terminalSize).toBeUndefined();
   });
 });
+
+vi.mock("@/host/db/asyncReads", async () => ({
+  readDatabaseAsync: (await import("./snapshotReads.testFixtures")).readFixtureDatabaseAsync,
+}));
+
+vi.mock("@/host/db/terminalScrollback.testFixtures", () => ({
+  dbGetThreadTerminalScrollback: () => "persisted history",
+}));

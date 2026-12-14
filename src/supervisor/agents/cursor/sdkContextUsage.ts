@@ -17,7 +17,7 @@
 import { createHash } from "node:crypto";
 import { homedir } from "node:os";
 import { join } from "node:path";
-import { withReadonlyDb } from "../../runtime/sqliteRead";
+import { readProviderStore } from "../../runtime/sqliteRead";
 
 export interface CursorSdkContextCategory {
   id: string;
@@ -54,27 +54,15 @@ export async function readCursorSdkContextUsage(
   input: CursorSdkContextUsageInput,
 ): Promise<CursorSdkContextUsage | undefined> {
   const stateRoot = input.stateRoot ?? cursorSdkStateRoot(input.cwd, input.homeDir);
-  const blobId = await withReadonlyDb(join(stateRoot, "index.db"), (db) => {
-    const row = db
-      .prepare("SELECT latest_checkpoint_ref_json FROM agents WHERE agent_id = ?")
-      .get(input.agentId) as { latest_checkpoint_ref_json?: string | null } | undefined;
-    if (!row?.latest_checkpoint_ref_json) return undefined;
-    const parsed = JSON.parse(row.latest_checkpoint_ref_json) as { blobId?: string };
-    return parsed.blobId;
+  const encodedBlob = await readProviderStore({
+    kind: "cursorCheckpoint",
+    path: stateRoot,
+    agentId: input.agentId,
   }).catch(() => undefined);
-  if (!blobId) return undefined;
-
-  const agentDir = `agent-${createHash("sha256").update(input.agentId).digest("hex")}`;
-  const blob = await withReadonlyDb(join(stateRoot, "agents", agentDir, "store.db"), (db) => {
-    const row = db.prepare("SELECT data FROM blobs WHERE id = ?").get(blobId) as
-      | { data?: Uint8Array | null }
-      | undefined;
-    return row?.data ? new Uint8Array(row.data) : undefined;
-  }).catch(() => undefined);
-  if (!blob) return undefined;
+  if (!encodedBlob) return undefined;
 
   try {
-    return decodeConversationStateContextUsage(blob);
+    return decodeConversationStateContextUsage(Buffer.from(encodedBlob, "base64"));
   } catch {
     return undefined;
   }

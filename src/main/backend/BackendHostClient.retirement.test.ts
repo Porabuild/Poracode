@@ -1,3 +1,4 @@
+import { framedPeerPrelude } from "@/shared/ipc/transport/framedProcess.testFixtures";
 import { access, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { createServer } from "node:net";
 import { tmpdir } from "node:os";
@@ -18,7 +19,7 @@ import { BackendHostClient } from "./BackendHostClient";
 // SIGKILL can end it. The first generation fails `initialize`; the next one
 // succeeds and is later disposed. Real forks only, temporary ports/PIDs that
 // belong to this test.
-const FIXTURE_SOURCE = `
+const FIXTURE_SOURCE = framedPeerPrelude + `
 const fs = require("node:fs");
 const net = require("node:net");
 const path = require("node:path");
@@ -45,10 +46,10 @@ const server = net.createServer();
 server.listen(0, "127.0.0.1", () => {
   fs.writeFileSync(path.join(dir, "port." + process.pid), String(server.address().port));
 });
-process.on("message", (message) => {
+channel.onMessage( (message) => {
   if (!message || typeof message !== "object") return;
   if (message.operation === "initialize" && firstGeneration) {
-    process.send({
+    channel.send({
       version: message.version,
       kind: "reply",
       replyTo: message.id,
@@ -57,7 +58,7 @@ process.on("message", (message) => {
     });
     return;
   }
-  process.send({ version: message.version, kind: "reply", replyTo: message.id, ok: true, data: null });
+  channel.send({ version: message.version, kind: "reply", replyTo: message.id, ok: true, data: null });
 });
 `;
 

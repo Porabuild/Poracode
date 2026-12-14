@@ -1,20 +1,8 @@
-import {
-  existsSync,
-  mkdtempSync,
-  readdirSync,
-  rmSync,
-  statSync,
-  writeFileSync,
-  type Stats,
-} from "node:fs";
-import * as fileSystem from "node:fs/promises";
-import { tmpdir } from "node:os";
-import { basename, join } from "node:path";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { beforeEach, describe, expect, it, vi } from "vitest";
 import {
   databaseImagePreviewSchema,
   databaseImagePreviewSnapshotSchema,
-} from "@/host/db/databaseReadProtocol";
+} from "@/host/db/databaseReadWorkerProtocol.testFixtures";
 import {
   getCachedImagePreview,
   imagePreviewKey,
@@ -24,34 +12,40 @@ import {
   setImagePreviewStoreDir,
 } from "./imagePreview";
 
-vi.mock("node:fs/promises", async (importOriginal) => {
-  const actual = await importOriginal<typeof import("node:fs/promises")>();
-  return {
-    ...actual,
-    readdir: vi.fn<typeof actual.readdir>(actual.readdir),
-    stat: vi.fn<typeof actual.stat>(actual.stat),
-    readFile: vi.fn<typeof actual.readFile>(actual.readFile),
-  };
-});
+const native = vi.hoisted(() => ({
+  entries: [] as { key: string; preview: string }[],
+  calls: [] as { op: string; params: Record<string, unknown> }[],
+  fail: false,
+}));
+
+vi.mock("@/host/db/nativeStorage", () => ({
+  bindNativeStorage: () => ({
+    request: async (op: string, params: Record<string, unknown>) => {
+      native.calls.push({ op, params });
+      if (native.fail) throw new Error("native host unavailable");
+      if (op === "host.imagePreview.list") return { entries: [...native.entries] };
+      if (op === "host.imagePreview.write") {
+        const entry = { key: params.key as string, preview: params.preview as string };
+        native.entries = native.entries.filter((item) => item.key !== entry.key);
+        native.entries.push(entry);
+        return { ok: true };
+      }
+      throw new Error(`unexpected operation: ${op}`);
+    },
+  }),
+}));
 
 const flush = () => new Promise<void>((resolve) => setImmediate(() => setImmediate(resolve)));
 const source = () => ({ data: Buffer.from([1, 2, 3]), mime: "image/png" });
 const PREVIEW = "data:image/jpeg;base64,AAA";
 
 describe("persisted image preview store", () => {
-  let dir: string;
-
-  beforeEach(() => {
-    dir = mkdtempSync(join(tmpdir(), "poracode-image-previews-"));
-  });
-
-  afterEach(async () => {
+  beforeEach(async () => {
     resetImagePreviews();
     await setImagePreviewStoreDir(null);
-    vi.mocked(fileSystem.readdir).mockReset();
-    vi.mocked(fileSystem.stat).mockReset();
-    vi.mocked(fileSystem.readFile).mockReset();
-    rmSync(dir, { recursive: true, force: true });
+    native.entries = [];
+    native.calls = [];
+    native.fail = false;
   });
 
   it("bounds worker preview events and snapshots before they enter the owning cache", () => {
@@ -81,85 +75,77 @@ describe("persisted image preview store", () => {
   it("serves a generated preview after an in-memory reset without regenerating", async () => {
     const generator = vi.fn<() => string>(() => PREVIEW);
     setImagePreviewGenerator(generator);
-    await setImagePreviewStoreDir(dir);
+    await setImagePreviewStoreDir("/managed/cache/image-previews-v1");
     const key = imagePreviewKey("thread-1", "item-1", ["images", 0]);
     expect(scheduleImagePreview(key, 3, source)).toBe(true);
     await flush();
     expect(getCachedImagePreview(key)).toBe(PREVIEW);
-    // Persistence is fire-and-forget; wait for the stored file to land.
     await vi.waitFor(() => {
-      expect(readdirSync(dir).filter((name) => name.endsWith(".json"))).toHaveLength(1);
+      expect(native.entries).toEqual([{ key, preview: PREVIEW }]);
     });
 
-    // Simulate a host restart: in-memory state and generator identity reset,
-    // then the composition reinstalls the generator and the store directory.
     resetImagePreviews();
     expect(getCachedImagePreview(key)).toBeUndefined();
     const nextGenerator = vi.fn<() => string>(() => "data:image/jpeg;base64,BBB");
     setImagePreviewGenerator(nextGenerator);
-    await setImagePreviewStoreDir(dir);
+    await setImagePreviewStoreDir("/managed/cache/image-previews-v1");
     expect(getCachedImagePreview(key)).toBe(PREVIEW);
-    // A projection now hits the cache, so nothing is scheduled or generated.
     expect(scheduleImagePreview(key, 3, source)).toBe(false);
     await flush();
     expect(nextGenerator).not.toHaveBeenCalled();
+    expect(native.calls.map(({ op }) => op)).toEqual([
+      "host.imagePreview.list",
+      "host.imagePreview.write",
+      "host.imagePreview.list",
+    ]);
   });
 
-  it("ignores corrupt and non-image stored entries on preload", async () => {
-    writeFileSync(join(dir, "broken.json"), "not json", "utf8");
-    writeFileSync(
-      join(dir, "evil.json"),
-      JSON.stringify({ key: "k", preview: "https://example.test/x.png" }),
-      "utf8",
-    );
-    writeFileSync(join(dir, "ignored.txt"), "{}", "utf8");
-    setImagePreviewGenerator(() => PREVIEW);
-    await setImagePreviewStoreDir(dir);
-    expect(getCachedImagePreview("k")).toBeUndefined();
+  it("ignores invalid stored entries and preserves native oldest-first order", async () => {
+    native.entries = [
+      { key: "old", preview: PREVIEW },
+      { key: "invalid-url", preview: "https://example.test/x.png" },
+      { key: "", preview: PREVIEW },
+      { key: "new", preview: "data:image/png;base64,BBB" },
+    ];
+    await setImagePreviewStoreDir("/managed/cache/image-previews-v1");
+    expect(getCachedImagePreview("old")).toBe(PREVIEW);
+    expect(getCachedImagePreview("new")).toBe("data:image/png;base64,BBB");
+    expect(getCachedImagePreview("invalid-url")).toBeUndefined();
+    expect(getCachedImagePreview("")).toBeUndefined();
   });
 
-  it("enforces the file cap as new previews are persisted without restarting", async () => {
-    const oldest = join(dir, "0.json");
-    writeFileSync(oldest, JSON.stringify({ key: "old-0", preview: PREVIEW }));
-    const template = statSync(oldest);
-    vi.mocked(fileSystem.readdir as (path: string) => Promise<string[]>).mockResolvedValueOnce(
-      Array.from({ length: 4096 }, (_, i) => `${i}.json`),
-    );
-    vi.mocked(fileSystem.stat as (path: string) => Promise<Stats>).mockImplementation(
-      async (path) => {
-        const metadata = Object.create(template) as Stats;
-        metadata.mtimeMs = Number(basename(path, ".json"));
-        return metadata;
-      },
-    );
-    vi.mocked(
-      fileSystem.readFile as (path: string, encoding: "utf8") => Promise<string>,
-    ).mockResolvedValue(JSON.stringify({ key: "old", preview: PREVIEW }));
+  it("delegates persistence and retention to native storage", async () => {
     setImagePreviewGenerator(() => PREVIEW);
-    await setImagePreviewStoreDir(dir);
+    await setImagePreviewStoreDir("/managed/cache/image-previews-v1");
     expect(scheduleImagePreview("new", 3, source)).toBe(true);
     await flush();
     await vi.waitFor(() => {
-      expect(existsSync(oldest)).toBe(false);
-      expect(readdirSync(dir).filter((name) => name.endsWith(".json"))).toHaveLength(1);
+      expect(native.calls.some(({ op }) => op === "host.imagePreview.write")).toBe(true);
+    });
+    const write = native.calls.find(({ op }) => op === "host.imagePreview.write");
+    expect(write?.params).toEqual({
+      dir: "/managed/cache/image-previews-v1",
+      key: "new",
+      preview: PREVIEW,
     });
   });
 
-  it("enforces the stored-byte cap after a write", async () => {
-    writeFileSync(join(dir, "large.json"), "x".repeat(32 * 1024 * 1024));
+  it("keeps preview generation working when native storage is unavailable", async () => {
+    native.fail = true;
     setImagePreviewGenerator(() => PREVIEW);
-    await setImagePreviewStoreDir(dir);
-    expect(scheduleImagePreview("new", 3, source)).toBe(true);
+    await setImagePreviewStoreDir("/managed/cache/image-previews-v1");
+    expect(scheduleImagePreview("local-only", 3, source)).toBe(true);
     await flush();
-    await vi.waitFor(() => expect(existsSync(join(dir, "large.json"))).toBe(false));
+    expect(getCachedImagePreview("local-only")).toBe(PREVIEW);
   });
 
   it("does not persist or preload without a store directory", async () => {
     setImagePreviewGenerator(() => PREVIEW);
-    const key = imagePreviewKey("thread-1", "item-1", ["images", 0]);
-    expect(scheduleImagePreview(key, 3, source)).toBe(true);
+    expect(scheduleImagePreview(imagePreviewKey("thread-1", "item-1", ["images", 0]), 3, source))
+      .toBe(true);
     await flush();
-    expect(getCachedImagePreview(key)).toBe(PREVIEW);
-    expect(readdirSync(dir)).toEqual([]);
+    expect(getCachedImagePreview(imagePreviewKey("thread-1", "item-1", ["images", 0])))
+      .toBe(PREVIEW);
+    expect(native.calls).toEqual([]);
   });
 });

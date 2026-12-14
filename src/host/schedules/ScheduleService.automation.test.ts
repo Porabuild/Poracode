@@ -488,45 +488,59 @@ describe("ScheduleService", () => {
     }
   });
 
-  it("cancels a pending retry by its failed run id", async () => {
-    vi.useFakeTimers();
-    try {
-      const store = memoryStore();
-      const runTask = vi
-        .fn<ScheduleServiceOptions["runTask"]>()
-        .mockResolvedValueOnce(
-          executionOutcome({
-            status: "failed",
-            error: "Temporary failure",
-            result: {
-              ...executionOutcome().result,
-              outcome: "needs-attention",
-              severity: "error",
-              stopReason: "runtime-error",
-            },
-          }),
-        )
-        .mockResolvedValueOnce(executionOutcome({ runId: "run-2" }));
-      const service = new ScheduleService({ store, runTask });
-      const task = service.create({
-        ...input,
-        automation: {
-          ...DEFAULT_SCHEDULE_AUTOMATION,
-          retryPolicy: { kind: "fixed", maxAttempts: 2, delaySeconds: 10 },
-        },
-      });
+  it.each([false, true])(
+    "cancels a retry by failed run id (receipt pending %s)",
+    async (pending) => {
+      vi.useFakeTimers();
+      try {
+        const store = memoryStore();
+        const runTask = vi
+          .fn<ScheduleServiceOptions["runTask"]>()
+          .mockResolvedValueOnce(
+            executionOutcome({
+              status: "failed",
+              error: "Temporary failure",
+              result: {
+                ...executionOutcome().result,
+                outcome: "needs-attention",
+                severity: "error",
+                stopReason: "runtime-error",
+              },
+            }),
+          )
+          .mockResolvedValueOnce(executionOutcome({ runId: "run-2" }));
+        const gate = Promise.withResolvers<void>();
+        const onRetryWaitFinished =
+          vi.fn<NonNullable<ScheduleServiceOptions["onRetryWaitFinished"]>>();
+        const service = new ScheduleService({
+          store,
+          runTask,
+          onRetryingRun: () => (pending ? gate.promise : undefined),
+          onRetryWaitFinished,
+        });
+        const task = service.create({
+          ...input,
+          automation: {
+            ...DEFAULT_SCHEDULE_AUTOMATION,
+            retryPolicy: { kind: "fixed", maxAttempts: 2, delaySeconds: 10 },
+          },
+        });
 
-      service.runNow(task.id);
-      await Promise.resolve();
-      await Promise.resolve();
-      expect(service.cancelRun("run-1")).toBe(true);
-      await vi.waitFor(() => expect(store.get(task.id)?.lastStatus).toBe("cancelled"));
-      await vi.advanceTimersByTimeAsync(10_000);
-      expect(runTask).toHaveBeenCalledTimes(1);
-    } finally {
-      vi.useRealTimers();
-    }
-  });
+        service.runNow(task.id);
+        await Promise.resolve();
+        await Promise.resolve();
+        expect(service.cancelRun("run-1")).toBe(true);
+        expect(onRetryWaitFinished).not.toHaveBeenCalled();
+        gate.resolve();
+        await vi.waitFor(() => expect(store.get(task.id)?.lastStatus).toBe("cancelled"));
+        expect(onRetryWaitFinished).toHaveBeenCalledWith("run-1", false);
+        await vi.advanceTimersByTimeAsync(10_000);
+        expect(runTask).toHaveBeenCalledTimes(1);
+      } finally {
+        vi.useRealTimers();
+      }
+    },
+  );
 
   it("cancels a pending retry when the schedule is paused", async () => {
     vi.useFakeTimers();

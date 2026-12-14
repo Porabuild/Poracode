@@ -4,7 +4,7 @@ import type Database from "better-sqlite3";
 import { expect, it } from "vitest";
 import { closeDatabase, initDatabase } from "./connection";
 import { LATEST_SCHEMA_VERSION, runDatabaseMigrations } from "./migrations";
-import { dbGetProjects, dbGetThreads } from "./projectsThreads";
+import { dbGetProjects, dbGetThreads } from "./projectsThreads.testFixtures";
 import {
   createSchema53PayloadOriginDatabase,
   migrateSchema53FixtureThrough,

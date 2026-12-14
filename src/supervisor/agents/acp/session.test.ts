@@ -27,7 +27,8 @@ import {
   shouldEmitAcpPromptRpcErrorItem,
   type AcpPromptErrorReasonResolver,
 } from "./sessionErrors";
-import * as textFileRead from "./sessionTextFileRead";
+import { bindNativeAcpTextReader } from "./sessionTextFileRead";
+import { sliceTextFileContent } from "./sessionPaths";
 import { withAcpCommandStatus } from "./canonicalMapping/commandStatus";
 import { acpMcpServerName } from "../userMcp";
 
@@ -1129,9 +1130,25 @@ describe("ACP resource path helpers", () => {
 });
 
 describe("ACP client protocol helpers", () => {
+  let unbindTextReader: (() => void) | undefined;
+
   beforeEach(() => {
     delete process.env.PORACODE_BROWSER_MCP_URL;
     delete process.env.PORACODE_BROWSER_MCP_TOKEN;
+    unbindTextReader = bindNativeAcpTextReader(async (path, line, limit) => {
+      try {
+        const content = readFileSync(path, "utf8");
+        return { content: sliceTextFileContent(content, line, limit) };
+      } catch (error) {
+        const code = (error as NodeJS.ErrnoException).code;
+        return { code: typeof code === "string" ? code : "EIO" };
+      }
+    });
+  });
+
+  afterEach(() => {
+    unbindTextReader?.();
+    unbindTextReader = undefined;
   });
 
   const HOST_KIND: "windows" | "posix" = process.platform === "win32" ? "windows" : "posix";
@@ -1144,7 +1161,8 @@ describe("ACP client protocol helpers", () => {
 
   it("serves fs/read_text_file with ACP line and limit semantics inside the project", async () => {
     const projectRoot = makePosixProject();
-    writeFileSync(join(projectRoot, "notes.txt"), "one\ntwo\nthree\nfour", "utf8");
+    const path = join(projectRoot, "notes.txt");
+    writeFileSync(path, "one\ntwo\nthree\nfour", "utf8");
     const { session } = makeConfigSyncSession();
     (session as unknown as Record<string, unknown>)["projectLocation"] = {
       kind: HOST_KIND,
@@ -1156,7 +1174,7 @@ describe("ACP client protocol helpers", () => {
     );
 
     await expect(
-      read({ sessionId: "session-1", path: join(projectRoot, "notes.txt"), line: 2, limit: 2 }),
+      read({ sessionId: "session-1", path, line: 2, limit: 2 }),
     ).resolves.toEqual({ content: "two\nthree" });
   });
 
@@ -1192,20 +1210,20 @@ describe("ACP client protocol helpers", () => {
       notifyClientFileRead(path: string): void;
     };
     internal.projectLocation = { kind: HOST_KIND, path: projectRoot };
-    const fault = Object.assign(new Error("fixture close EIO"), { code: "EIO" });
-    const reader = vi.spyOn(textFileRead, "readTextFileContent").mockRejectedValueOnce(fault);
+    const reader = vi.fn(async () => ({ code: "EIO" }));
+    const unbindFaultReader = bindNativeAcpTextReader(reader);
     const completion = vi.spyOn(internal, "notifyClientFileRead");
     try {
       await expect(
         internal.handleReadTextFile({ sessionId: "session-1", path, line: 1, limit: 1 }),
       ).rejects.toMatchObject({
         code: -32603,
-        data: { path, code: "EIO", message: fault.message },
+        data: { path, code: "EIO", message: "Native ACP text read failed (EIO)." },
       });
       expect(reader).toHaveBeenCalledWith(path, 1, 1);
       expect(completion).not.toHaveBeenCalled();
     } finally {
-      reader.mockRestore();
+      unbindFaultReader();
       completion.mockRestore();
     }
   });
@@ -1303,10 +1321,8 @@ describe("ACP client protocol helpers", () => {
   });
 
   it("answers a read for a missing file with resource-not-found, not an internal error", async () => {
-    // A plain Node `ENOENT` escapes as JSON-RPC `-32603 Internal error`, which
-    // reads as a broken client rather than a missing file. Agents that probe
-    // for a not-yet-created file (plan files, per-session config) then treat
-    // the answer as fatal.
+    // Native `ENOENT` maps to resource-not-found so agents probing for
+    // not-yet-created files (plans, per-session config) do not treat it as fatal.
     const projectRoot = makePosixProject();
     const { session } = makeConfigSyncSession();
     (session as unknown as Record<string, unknown>)["projectLocation"] = {

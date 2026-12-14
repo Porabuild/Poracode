@@ -1,3 +1,4 @@
+import { framedPeerPrelude } from "@/shared/ipc/transport/framedProcess.testFixtures";
 import { access, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { createServer } from "node:net";
 import { tmpdir } from "node:os";
@@ -11,7 +12,7 @@ import { BackendHostClient } from "./BackendHostClient";
 // registers a SIGTERM handler and then blocks its event loop synchronously on
 // `dispose`: only a bounded SIGKILL escalation can release the child's
 // resources, and the test verifies the actual process death and port release.
-const FIXTURE_SOURCE = `
+const FIXTURE_SOURCE = framedPeerPrelude + `
 const net = require("node:net");
 const fs = require("node:fs");
 const portFile = process.env.PORACODE_TEST_WEDGE_PORT_FILE;
@@ -23,7 +24,7 @@ process.on("SIGTERM", () => {
   // Registered exactly like the real backend host; a synchronously blocked
   // loop can never run this handler, so SIGTERM alone cannot stop the child.
 });
-process.on("message", (message) => {
+channel.onMessage( (message) => {
   if (!message || typeof message !== "object") return;
   if (message.operation === "dispose") {
     // Pid-keyed marker proves the child received dispose and entered the
@@ -37,7 +38,7 @@ process.on("message", (message) => {
     while (Date.now() < until) {}
     return;
   }
-  process.send?.({ version: message.version, kind: "reply", replyTo: message.id, ok: true, data: null });
+  channel.send({ version: message.version, kind: "reply", replyTo: message.id, ok: true, data: null });
 });
 `;
 

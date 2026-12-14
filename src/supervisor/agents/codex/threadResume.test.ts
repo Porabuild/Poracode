@@ -1,16 +1,16 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { CodexAppServerRpc } from "./appServerRpc";
-import type { CodexStdioTransportListener } from "./stdioTransport";
+import { classifiedCodexTestListener, type ClassifiedCodexTestListener } from "./rpcTestFixtures";
 import { setupCodexStructuredSession } from "./structuredSessionTestHarness";
 import { forkCodexThread, resumeCodexThread } from "./threadResume";
 
 function rpcHarness() {
-  let listener: CodexStdioTransportListener;
+  let listener: ClassifiedCodexTestListener;
   const writes: Array<Record<string, unknown>> = [];
   const rpc = new CodexAppServerRpc(
     {
       setListener: (value) => {
-        listener = value;
+        listener = classifiedCodexTestListener(value);
       },
       write: (message: Record<string, unknown>) => {
         writes.push(message);

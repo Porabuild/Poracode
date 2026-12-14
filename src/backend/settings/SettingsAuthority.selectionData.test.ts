@@ -1,11 +1,29 @@
 import { randomUUID } from "node:crypto";
-import { readFileSync, writeFileSync } from "node:fs";
+import { readFileSync } from "node:fs";
 import { mkdir, mkdtemp, readFile, readdir, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { settingsSubjectId } from "@/shared/settingsTransactions";
 import { SettingsAuthority } from "./SettingsAuthority";
 import { SETTINGS_DOCUMENT_BASE_VERSION, SETTINGS_DOCUMENT_VERSION_KEY } from "./settingsDocument";
+import { configureSettingsTestManagedHost } from "./settingsAuthority.testFixtures";
+
+vi.mock("@/host/db/asyncWrites", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/host/db/asyncWrites")>();
+  const fixture = await import("./settingsTestManagedHost");
+  return {
+    ...actual,
+    getAsyncDatabaseWrites: () =>
+      fixture.getSettingsTestAsyncDatabaseWrites(
+        actual.getAsyncDatabaseWrites() as never,
+      ) as ReturnType<typeof actual.getAsyncDatabaseWrites>,
+  };
+});
+vi.mock("@/host/managedHost", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/host/managedHost")>();
+  const fixture = await import("./settingsTestManagedHost");
+  return { ...actual, bindManagedHost: fixture.bindSettingsTestManagedHost };
+});
 
 const subject = { kind: "field", field: "themeMode" } as const;
 const futureSelection = {
@@ -23,6 +41,7 @@ beforeEach(async () => {
   await mkdir("tmp", { recursive: true });
   root = await mkdtemp(join("tmp", "settings-selection-"));
   path = join(root, "settings.json");
+  configureSettingsTestManagedHost(root);
 });
 afterEach(async () => {
   await Promise.all(authorities.splice(0).map((authority) => authority.close()));
@@ -40,6 +59,17 @@ async function open(assertPreparedDatabaseForWrite = () => {}) {
   });
   authorities.push(authority);
   return { authority, onCommitted };
+}
+
+function injectBeforeManagedRead(contents: string, readNumber = 1): () => number {
+  let reads = 0;
+  configureSettingsTestManagedHost(root, {
+    beforeRead: async () => {
+      reads += 1;
+      if (reads === readNumber) await writeFile(path, contents);
+    },
+  });
+  return () => reads;
 }
 
 function edit(authority: SettingsAuthority) {
@@ -131,7 +161,7 @@ describe("authoritative persisted settings selection refusal", () => {
     const { authority, onCommitted } = await open();
     const request = edit(authority);
     const contents = ` {"themeMode":"dark","commitGenSelection":${JSON.stringify(futureSelection)}}\n`;
-    await writeFile(path, contents);
+    injectBeforeManagedRead(contents);
     await expect(authority.mutate(request, () => true)).rejects.toThrow(
       "unsupported selection data",
     );
@@ -140,22 +170,17 @@ describe("authoritative persisted settings selection refusal", () => {
     expect(onCommitted).not.toHaveBeenCalled();
   });
 
-  it.each([2, 3, 4, 5, 6])(
-    "refuses new unsupported disk data at persistence checkpoint %i",
+  it.each([1, 2])(
+    "refuses unsupported settings data at managed read checkpoint %i",
     async (failAt) => {
       await writeFile(path, '{"themeMode":"dark"}');
-      let calls = 0;
-      let protectedContents = "";
-      const { authority, onCommitted } = await open(() => {
-        if (++calls === failAt) {
-          protectedContents = ` {"themeMode":"dark","commitGenSelection":${JSON.stringify(futureSelection)}}\n`;
-          writeFileSync(path, protectedContents);
-        }
-      });
+      const { authority, onCommitted } = await open();
+      const protectedContents = ` {"themeMode":"dark","commitGenSelection":${JSON.stringify(futureSelection)}}\n`;
+      const reads = injectBeforeManagedRead(protectedContents, failAt);
       await expect(authority.mutate(edit(authority), () => true)).rejects.toThrow(
         "unsupported selection data",
       );
-      expect(calls).toBe(failAt);
+      expect(reads()).toBe(failAt);
       expect(readFileSync(path, "utf8")).toBe(protectedContents);
       expect(await readdir(root)).toEqual(["settings.json"]);
       expect(authority.snapshot().sequence).toBe(0);
@@ -167,7 +192,7 @@ describe("authoritative persisted settings selection refusal", () => {
     await writeFile(path, '{"themeMode":"dark"}');
     const { authority } = await open();
     const contents = JSON.stringify({ [SETTINGS_DOCUMENT_VERSION_KEY]: 200, themeMode: "dark" });
-    await writeFile(path, contents);
+    injectBeforeManagedRead(contents);
     await expect(authority.mutate(edit(authority), () => true)).rejects.toThrow(
       "unsupported document version",
     );
@@ -178,11 +203,28 @@ describe("authoritative persisted settings selection refusal", () => {
     await writeFile(path, '{"themeMode":"dark"}');
     const { authority } = await open();
     const contents = '{"themeMode":"dark","guiChatFontSize":18}';
-    await writeFile(path, contents);
+    injectBeforeManagedRead(contents);
     await expect(authority.mutate(edit(authority), () => true)).rejects.toThrow(
       "data is not ready",
     );
     expect(await readFile(path, "utf8")).toBe(contents);
     expect(authority.snapshot().sequence).toBe(0);
+  });
+
+  it("uses the managed baseline compare to refuse a replacement race after the final read", async () => {
+    const initial = '{"themeMode":"dark"}';
+    await writeFile(path, initial);
+    const { authority, onCommitted } = await open();
+    const snapshot = authority.snapshot();
+    const external = ` {"themeMode":"dark","commitGenSelection":${JSON.stringify(futureSelection)}}\n`;
+    configureSettingsTestManagedHost(root, {
+      beforeReplace: async () => writeFile(path, external),
+    });
+
+    await expect(authority.mutate(edit(authority), () => true)).rejects.toThrow("data is not ready");
+    expect(await readFile(path, "utf8")).toBe(external);
+    expect(await readdir(root)).toEqual(["settings.json"]);
+    expect(authority.snapshot()).toEqual(snapshot);
+    expect(onCommitted).not.toHaveBeenCalled();
   });
 });

@@ -1,7 +1,12 @@
+vi.mock("@/shared/ipc/transport/framedChild",async()=>import("@/shared/ipc/transport/framedChild.testFixtures"));
+vi.mock(
+  "@/host/supervisor/nativeSupervisor",
+  async () => import("@/host/supervisor/nativeSupervisor.testFixtures"),
+);
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { makeRuntimePayloadCustodyHarness } from "@/backend/runtimePayloadCustody.testFixtures";
 import { custodyAdapter } from "@/supervisor/runtime/threadSession/runtimePayloadCustody.testFixtures";
-import { dbGetThreadRuntimeItemCommitted } from "@/host/db/runtimeItemRead";
+import { dbGetThreadRuntimeItemCommitted } from "@/host/db/runtimeItemRead.testFixtures";
 import { PERSISTED_RUNTIME_PAYLOAD_FORMAT_OWNER_KEY } from "./persistedRuntimePayload";
 const mocks = vi.hoisted(() => ({ fork: vi.fn<(...args: unknown[]) => unknown>() }));
 vi.mock("node:child_process", async (original) => ({

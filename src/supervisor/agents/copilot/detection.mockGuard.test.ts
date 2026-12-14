@@ -1,10 +1,14 @@
-import { chmodSync, existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { EventEmitter } from "node:events";
+import { PassThrough, Writable } from "node:stream";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { MOCK_AGENTS_ENV } from "@/supervisor/agentLaunchGuard";
 import type { AcpProbeResult } from "../acp";
 import type { DetectProbeCtx } from "../base";
+import type {
+  ProviderTransportLaunchSpec,
+  ProviderTransportProcess,
+  StartedProviderTransport,
+} from "@/shared/native/providerTransportClient";
 
 const mocks = vi.hoisted(() => ({
   probeAcpCapabilities:
@@ -16,6 +20,10 @@ const mocks = vi.hoisted(() => ({
         options?: { timeoutMs?: number; label?: string },
       ) => Promise<AcpProbeResult | undefined>
     >(),
+  startProviderTransport: vi.fn<
+    (provider: "acp", spec: ProviderTransportLaunchSpec) => Promise<StartedProviderTransport>
+  >(),
+  stopProviderTransport: vi.fn<(child: ProviderTransportProcess) => Promise<void>>(),
 }));
 
 // Only the shared ACP probe is replaced (its refusal is covered by the guard
@@ -25,49 +33,61 @@ vi.mock("../acp", async (importOriginal) => ({
   probeAcpCapabilities: mocks.probeAcpCapabilities,
 }));
 
-const spawnCalls = vi.hoisted(() => vi.fn<(...args: unknown[]) => void>());
-
-vi.mock("node:child_process", async (importOriginal) => {
-  const actual = await importOriginal<typeof import("node:child_process")>();
-  return {
-    ...actual,
-    spawn: ((...args: Parameters<typeof actual.spawn>) => {
-      spawnCalls(...args);
-      return actual.spawn(...args);
-    }) as typeof actual.spawn,
-  };
-});
+vi.mock("@/shared/native/providerTransportClient", () => ({
+  startProviderTransport: mocks.startProviderTransport,
+}));
+vi.mock("@/shared/native/stopProviderTransport", () => ({
+  stopProviderTransport: mocks.stopProviderTransport,
+}));
 
 import { copilotDetectionSpec } from "./detection";
 
-/**
- * The fixture is the probe's `executablePath`, so a spawn executes it directly
- * on posix. It appends a marker the moment it runs, then sleeps to keep the
- * stdio pipes open for the ACP handshake; its absence under
- * `PORACODE_MOCK_AGENTS=1` is the evidence the process was never created.
- */
-const sentinelDir = join(tmpdir(), "poracode-copilot-probe-guard-");
-let workDir: string;
-let sentinelFile: string;
-let fixtureCommand: string;
+const workDir = "/tmp/copilot-detection-transport-test";
+const fixtureCommand = "/tmp/copilot-detection-transport-test/copilot";
+let fakeChild: ProviderTransportProcess;
+
+function createFakeChild(): ProviderTransportProcess {
+  const child = Object.assign(new EventEmitter(), {
+    stdin: new Writable({
+      write(_chunk, _encoding, callback) {
+        callback();
+      },
+    }),
+    requestMessages: new Writable({
+      objectMode: true,
+      write(_message, _encoding, callback) {
+        callback();
+      },
+    }),
+    messages: new PassThrough({ objectMode: true }),
+    stderr: new PassThrough(),
+    pid: 123,
+    providerPid: 456,
+    exitCode: null,
+    signalCode: null,
+    killed: false,
+    kill: vi.fn(() => true),
+    ref() {
+      return this;
+    },
+    unref() {
+      return this;
+    },
+  });
+  return child as unknown as ProviderTransportProcess;
+}
 
 beforeEach(() => {
-  workDir = mkdtempSync(sentinelDir);
-  sentinelFile = join(workDir, "sentinel.log");
-  fixtureCommand = join(workDir, "fixture-copilot.sh");
-  writeFileSync(
-    fixtureCommand,
-    [
-      "#!/bin/sh",
-      // The ACP session spawn inherits process.env (the probe passes no custom
-      // env), so the sentinel path is baked into the script instead.
-      `printf "ran:bypass\\n" >> "${sentinelFile}"`,
-      "exec sleep 30",
-      "",
-    ].join("\n"),
-  );
-  chmodSync(fixtureCommand, 0o755);
-  spawnCalls.mockClear();
+  fakeChild = createFakeChild();
+  mocks.startProviderTransport.mockReset().mockResolvedValue({
+    child: fakeChild,
+    ready: Promise.resolve(),
+  });
+  mocks.stopProviderTransport.mockReset().mockImplementation(async (child) => {
+    (child.messages as PassThrough).end();
+    child.requestMessages.end();
+    child.stderr.end();
+  });
   mocks.probeAcpCapabilities.mockReset();
   mocks.probeAcpCapabilities.mockResolvedValue({
     models: [{ id: "fixture-model", label: "Fixture Model" }],
@@ -76,7 +96,6 @@ beforeEach(() => {
 
 afterEach(() => {
   vi.unstubAllEnvs();
-  rmSync(workDir, { recursive: true, force: true });
 });
 
 function mockSessionEnv(): void {
@@ -88,10 +107,6 @@ function realModeEnv(): void {
   vi.stubEnv(MOCK_AGENTS_ENV, "0");
 }
 
-function sentinelRan(): string | undefined {
-  return existsSync(sentinelFile) ? readFileSync(sentinelFile, "utf8") : undefined;
-}
-
 function probeCtx(signal?: AbortSignal): DetectProbeCtx {
   return {
     location: { kind: "posix", path: workDir },
@@ -100,30 +115,32 @@ function probeCtx(signal?: AbortSignal): DetectProbeCtx {
   };
 }
 
-describe.skipIf(process.platform === "win32")("copilot model-effort probe mock-QA guard", () => {
-  it("refuses the model-effort session without executing the fixture binary", async () => {
+describe("copilot model-effort probe mock-QA guard", () => {
+  it("refuses the model-effort session before starting native transport", async () => {
     mockSessionEnv();
     const result = await copilotDetectionSpec.capabilitiesProbe?.(probeCtx());
 
     expect(result?.models).toHaveLength(1);
     // `copilotDefaultCapabilities` always carries an (empty) efforts map.
     expect(result?.modelEfforts).toEqual({});
-    expect(spawnCalls).not.toHaveBeenCalled();
-    expect(sentinelRan()).toBeUndefined();
+    expect(mocks.startProviderTransport).not.toHaveBeenCalled();
     // The probe's internal sweep timeout (15s) must never be reached here.
   }, 20_000);
 
-  it("executes the fixture for the model-effort session without the flag (real-mode parity)", async () => {
+  it("starts the ACP native transport and stops it when model probing is aborted", async () => {
     realModeEnv();
     const abort = new AbortController();
     const pending = copilotDetectionSpec.capabilitiesProbe?.(probeCtx(abort.signal));
-    await vi.waitFor(() => expect(sentinelRan()).toBe("ran:bypass\n"));
+    await vi.waitFor(() => expect(mocks.startProviderTransport).toHaveBeenCalledOnce());
     abort.abort();
 
     const result = await pending;
-    expect(spawnCalls).toHaveBeenCalledOnce();
-    expect(spawnCalls.mock.calls[0]?.[0]).toBe(fixtureCommand);
-    // The fixture does not speak ACP, so the aborted sweep reports no efforts.
+    expect(mocks.startProviderTransport).toHaveBeenCalledWith(
+      "acp",
+      expect.objectContaining({ command: fixtureCommand, args: ["--acp", "--stdio"] }),
+    );
+    expect(mocks.stopProviderTransport).toHaveBeenCalledOnce();
+    expect(mocks.stopProviderTransport).toHaveBeenCalledWith(fakeChild);
     expect(result?.modelEfforts).toEqual({});
     expect(result?.models).toHaveLength(1);
   });

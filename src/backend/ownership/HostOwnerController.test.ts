@@ -16,6 +16,7 @@ import { fileURLToPath } from "node:url";
 import { build } from "esbuild";
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { HostOwnerController } from "./HostOwnerController";
+import { OfflineImportDatabase } from "./hostImportDatabase";
 import { HostRootInUseError, readHostOwnerRecord } from "./hostOwnerLease";
 import { HOST_CREDENTIAL_STATE_FILE } from "./hostCredentialState";
 import { syntheticNativeCodec } from "./fixtures/ownedKeyFixture";
@@ -84,16 +85,20 @@ function holdBackup() {
   const entered = Promise.withResolvers<void>();
   const release = Promise.withResolvers<void>();
   releases.push(() => release.resolve());
-  const original = Database.prototype.backup;
-  vi.spyOn(Database.prototype, "backup").mockImplementation(async function (
-    this: InstanceType<typeof Database>,
+  const original = OfflineImportDatabase.prototype.copyTo;
+  vi.spyOn(OfflineImportDatabase.prototype, "copyTo").mockImplementation(async function (
+    this: OfflineImportDatabase,
     destination,
-    options,
+    assertOwner,
+    onProgress,
   ) {
-    const result = await original.call(this, destination, options);
+    const backup = original.call(this, destination, assertOwner, onProgress);
+    // Observe the actual native backup request in flight, then hold the
+    // operation so the controller barrier is exercised deterministically.
+    void backup.catch(() => undefined);
     entered.resolve();
     await release.promise;
-    return result;
+    return backup;
   });
   return { entered: entered.promise, release: () => release.resolve() };
 }

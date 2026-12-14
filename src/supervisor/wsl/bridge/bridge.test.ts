@@ -1,3 +1,5 @@
+import { nativeFs } from "../wslfs/native.testFixtures";
+import { ensureWslexecTestBinary, nativeCommand } from "./nativeCommands.testFixtures";
 import { execFileSync, spawn, type ChildProcess } from "node:child_process";
 import { createServer, type Server } from "node:http";
 import {
@@ -19,22 +21,16 @@ import { createInterface } from "node:readline";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 
 /**
- * End-to-end tests for the in-distro bridge server. `bridge.mjs` uses
- * `node:path/posix` because it runs in a Linux distro in production — so
- * these tests must also execute on a POSIX host to exercise real paths.
- * On Windows dev machines the suite is skipped; CI in WSL / Linux runs it.
+ * Native bridge-v1 integration tests run against the Linux wslexec helper.
  */
-const describeOnPosix = process.platform === "linux" ? describe : describe.skip;
+const describeOnLinux = process.platform === "linux" ? describe : describe.skip;
 
 const SECRET = "integration-test-secret";
-const BRIDGE_SCRIPT = join(__dirname, "bridge.mjs");
-
 it.skipIf(process.platform === "win32")(
-  "confines bridge file reads, writes and listings after symlink resolution",
+  "confines native file reads, writes and listings after symlink resolution",
   async () => {
     const root = mkdtempSync(join(tmpdir(), "poracode-bridge-boundary-"));
     const outside = mkdtempSync(join(tmpdir(), "poracode-bridge-private-"));
-    const bridge = await startBridge();
     try {
       writeFileSync(join(outside, "synthetic.txt"), "private fixture");
       symlinkSync(outside, join(root, "escape"), "dir");
@@ -47,7 +43,7 @@ it.skipIf(process.platform === "win32")(
         ],
         ["readdir", join(root, "escape"), {}],
       ] as const) {
-        const response = await post(`${bridge.baseUrl}/v1/fs/${endpoint}`, {
+        const response = await nativeFs(endpoint, {
           projectRoot: root,
           path,
           ...extra,
@@ -55,7 +51,7 @@ it.skipIf(process.platform === "win32")(
         expect(response.status).toBe(400);
         expect(response.body).toMatchObject({ code: "ESCAPE" });
       }
-      const mediaStat = await post(`${bridge.baseUrl}/v1/fs/stat`, {
+      const mediaStat = await nativeFs("stat", {
         projectRoot: root,
         paths: [join(root, "escape", "synthetic.txt")],
         follow: true,
@@ -69,14 +65,13 @@ it.skipIf(process.platform === "win32")(
       symlinkSync(join(root, "inside.txt"), join(root, "inside-link.txt"));
       expect(
         (
-          await post(`${bridge.baseUrl}/v1/fs/read`, {
+          await nativeFs("read", {
             projectRoot: root,
             path: join(root, "inside-link.txt"),
           })
         ).status,
       ).toBe(200);
     } finally {
-      await bridge.dispose();
       rmSync(root, { recursive: true, force: true });
       rmSync(outside, { recursive: true, force: true });
     }
@@ -86,19 +81,23 @@ it.skipIf(process.platform === "win32")(
 interface RunningBridge {
   child: ChildProcess;
   baseUrl: string;
+  lines: string[];
   dispose: () => Promise<void>;
 }
 
 async function startBridge(extraEnv: Record<string, string> = {}): Promise<RunningBridge> {
-  const child = spawn(process.execPath, [BRIDGE_SCRIPT], {
+  const helperBinary = ensureWslexecTestBinary();
+  const child = spawn(helperBinary, ["--bridge-v1"], {
     env: { ...process.env, PORACODE_HOOK_SECRET: SECRET, ...extraEnv },
-    stdio: [extraEnv.PORACODE_BRIDGE_PARENT_STDIN === "1" ? "pipe" : "ignore", "pipe", "ignore"],
+    stdio: ["pipe", "pipe", "pipe"],
   });
 
+  const lines: string[] = [];
   const baseUrl = await new Promise<string>((resolveUrl, reject) => {
     const rl = createInterface({ input: child.stdout! });
     const timer = setTimeout(() => reject(new Error("boot timed out")), 5_000);
     rl.on("line", (line) => {
+      lines.push(line);
       try {
         const msg = JSON.parse(line);
         if (msg.type === "boot" && typeof msg.port === "number") {
@@ -109,15 +108,23 @@ async function startBridge(extraEnv: Record<string, string> = {}): Promise<Runni
         // ignore non-JSON
       }
     });
-    child.once("exit", () => reject(new Error("bridge exited before boot")));
+    child.once("error", reject);
+    child.once("exit", () => {
+      clearTimeout(timer);
+      reject(new Error("bridge exited before boot"));
+    });
+  }).catch((error) => {
+    child.kill();
+    throw error;
   });
 
   return {
     child,
     baseUrl,
+    lines,
     dispose: () =>
       new Promise<void>((resolve) => {
-        if (child.exitCode !== null) return resolve();
+        if (child.exitCode !== null || child.signalCode !== null) return resolve();
         child.once("exit", () => resolve());
         child.kill();
       }),
@@ -128,16 +135,19 @@ function closeServer(server: Server): Promise<void> {
   return new Promise((resolve) => server.close(() => resolve()));
 }
 
-it("exits the helper when its supervisor closes the parent pipe", async () => {
-  const bridge = await startBridge({ PORACODE_BRIDGE_PARENT_STDIN: "1" });
-  try {
-    const exited = new Promise<number | null>((resolve) => bridge.child.once("exit", resolve));
-    bridge.child.stdin!.end();
-    expect(await exited).toBe(0);
-  } finally {
-    await bridge.dispose();
-  }
-});
+it.skipIf(process.platform !== "linux")(
+  "exits the helper when its supervisor closes the parent pipe",
+  async () => {
+    const bridge = await startBridge();
+    try {
+      const exited = new Promise<number | null>((resolve) => bridge.child.once("exit", resolve));
+      bridge.child.stdin!.end();
+      expect(await exited).toBe(0);
+    } finally {
+      await bridge.dispose();
+    }
+  },
+);
 
 function isProcessRunning(pid: number): boolean {
   try {
@@ -148,23 +158,14 @@ function isProcessRunning(pid: number): boolean {
   }
 }
 
-function listenLocalServer(server: Server, preferredHost: string): Promise<string> {
+function listenLocalServer(server: Server): Promise<string> {
   return new Promise((resolve, reject) => {
-    function listen(host: string) {
-      server.once("error", (error: NodeJS.ErrnoException) => {
-        if (host === preferredHost && error.code === "EADDRNOTAVAIL") {
-          listen("0.0.0.0");
-          return;
-        }
-        reject(error);
-      });
-      server.listen(0, host, () => {
-        const address = server.address();
-        if (!address || typeof address === "string") throw new Error("unexpected address");
-        resolve(`http://${host}:${address.port}`);
-      });
-    }
-    listen(preferredHost);
+    server.once("error", reject);
+    server.listen(0, "127.0.0.1", () => {
+      const address = server.address();
+      if (!address || typeof address === "string") throw new Error("unexpected address");
+      resolve(`http://127.0.0.1:${address.port}`);
+    });
   });
 }
 
@@ -179,206 +180,201 @@ async function post(url: string, body: unknown): Promise<{ status: number; body:
   return { status: response.status, body: parsed };
 }
 
-describe.skipIf(process.platform === "win32")(
-  "bridge.mjs project-scope symlink containment",
-  () => {
-    let bridge: RunningBridge;
-    let projectRoot: string;
-    let outside: string;
+describe.skipIf(process.platform === "win32")("wslfs project-scope symlink containment", () => {
+  let projectRoot: string;
+  let outside: string;
 
-    beforeEach(async () => {
-      projectRoot = mkdtempSync(join(tmpdir(), "poracode-bridge-project-"));
-      outside = mkdtempSync(join(tmpdir(), "poracode-bridge-outside-"));
-      bridge = await startBridge();
+  beforeEach(async () => {
+    projectRoot = mkdtempSync(join(tmpdir(), "poracode-bridge-project-"));
+    outside = mkdtempSync(join(tmpdir(), "poracode-bridge-outside-"));
+  });
+
+  afterEach(async () => {
+    rmSync(projectRoot, { recursive: true, force: true });
+    rmSync(outside, { recursive: true, force: true });
+  });
+
+  function linkOrSkip(target: string, path: string, type: "dir" | "file", skip: () => void) {
+    try {
+      symlinkSync(target, path, type);
+    } catch (error) {
+      if (
+        ["EACCES", "ENOSYS", "ENOTSUP", "EOPNOTSUPP", "EPERM"].includes(
+          (error as NodeJS.ErrnoException).code ?? "",
+        )
+      ) {
+        skip();
+        return;
+      }
+      throw error;
+    }
+  }
+
+  it("rejects rename through symlinked source and destination paths", async ({ skip }) => {
+    const outsideDir = join(outside, "nested");
+    const outsideFile = join(outsideDir, "secret.txt");
+    const outsideLink = join(projectRoot, "outside-link");
+    const sourceLink = join(projectRoot, "source-link");
+    const destinationLink = join(projectRoot, "destination-link");
+    const localFile = join(projectRoot, "local.txt");
+    mkdirSync(outsideDir);
+    writeFileSync(outsideFile, "private");
+    writeFileSync(localFile, "local");
+    linkOrSkip(outside, outsideLink, "dir", skip);
+    linkOrSkip(outsideFile, sourceLink, "file", skip);
+    linkOrSkip(outsideFile, destinationLink, "file", skip);
+
+    for (const [from, to] of [
+      [join(outsideLink, "nested", "secret.txt"), join(projectRoot, "stolen.txt")],
+      [sourceLink, join(projectRoot, "moved-link")],
+      [localFile, join(outsideLink, "nested", "written.txt")],
+      [localFile, destinationLink],
+    ]) {
+      const response = await nativeFs("rename", { projectRoot, from, to });
+      expect(response.status).toBe(400);
+      expect(response.body).toMatchObject({ ok: false, code: "ELOOP" });
+    }
+
+    expect(readFileSync(outsideFile, "utf8")).toBe("private");
+    expect(readFileSync(localFile, "utf8")).toBe("local");
+    expect(existsSync(join(outsideDir, "written.txt"))).toBe(false);
+    expect(existsSync(join(projectRoot, "stolen.txt"))).toBe(false);
+    expect(lstatSync(sourceLink).isSymbolicLink()).toBe(true);
+    expect(lstatSync(destinationLink).isSymbolicLink()).toBe(true);
+
+    const destination = join(projectRoot, "destination.txt");
+    writeFileSync(destination, "old");
+    const allowed = await nativeFs("rename", {
+      projectRoot,
+      from: localFile,
+      to: destination,
     });
+    expect(allowed.status).toBe(200);
+    expect(readFileSync(destination, "utf8")).toBe("local");
+    expect(existsSync(localFile)).toBe(false);
 
-    afterEach(async () => {
-      await bridge.dispose();
-      rmSync(projectRoot, { recursive: true, force: true });
-      rmSync(outside, { recursive: true, force: true });
+    const missing = await nativeFs("rename", {
+      projectRoot,
+      from: localFile,
+      to: destination,
     });
+    expect(missing.status).toBe(404);
+    expect(missing.body).toMatchObject({ ok: false, code: "ENOENT" });
+  });
 
-    function linkOrSkip(target: string, path: string, type: "dir" | "file", skip: () => void) {
-      try {
-        symlinkSync(target, path, type);
-      } catch (error) {
-        if (
-          ["EACCES", "ENOSYS", "ENOTSUP", "EOPNOTSUPP", "EPERM"].includes(
-            (error as NodeJS.ErrnoException).code ?? "",
-          )
-        ) {
-          skip();
-          return;
+  it("refuses to rename or replace a project root, including a symlinked root", async ({
+    skip,
+  }) => {
+    const linkedRoot = join(outside, "project-link");
+    linkOrSkip(projectRoot, linkedRoot, "dir", skip);
+    writeFileSync(join(projectRoot, "source.txt"), "source");
+
+    for (const root of [projectRoot, linkedRoot]) {
+      for (const rootEndpoint of [root, `${root}/.`, `${root}/`]) {
+        for (const [from, to] of [
+          [rootEndpoint, join(root, "moved-root")],
+          [join(root, "source.txt"), rootEndpoint],
+        ]) {
+          const response = await nativeFs("rename", {
+            projectRoot: `${root}/.`,
+            from,
+            to,
+          });
+          expect(response.status).toBe(400);
+          expect(response.body).toMatchObject({
+            ok: false,
+            code: "ESCAPE",
+            message: "rename endpoints must stay within projectRoot",
+          });
+          expect(lstatSync(linkedRoot).isSymbolicLink()).toBe(true);
+          expect(readFileSync(join(root, "source.txt"), "utf8")).toBe("source");
+          expect(existsSync(join(root, "moved-root"))).toBe(false);
         }
-        throw error;
       }
     }
 
-    it("rejects rename through symlinked source and destination paths", async ({ skip }) => {
-      const outsideDir = join(outside, "nested");
-      const outsideFile = join(outsideDir, "secret.txt");
-      const outsideLink = join(projectRoot, "outside-link");
-      const sourceLink = join(projectRoot, "source-link");
-      const destinationLink = join(projectRoot, "destination-link");
-      const localFile = join(projectRoot, "local.txt");
-      mkdirSync(outsideDir);
-      writeFileSync(outsideFile, "private");
-      writeFileSync(localFile, "local");
-      linkOrSkip(outside, outsideLink, "dir", skip);
-      linkOrSkip(outsideFile, sourceLink, "file", skip);
-      linkOrSkip(outsideFile, destinationLink, "file", skip);
+    const allowed = await nativeFs("rename", {
+      projectRoot: linkedRoot,
+      from: join(linkedRoot, "source.txt"),
+      to: join(linkedRoot, "destination.txt"),
+    });
+    expect(allowed.status).toBe(200);
+    expect(lstatSync(linkedRoot).isSymbolicLink()).toBe(true);
+    expect(readFileSync(join(projectRoot, "destination.txt"), "utf8")).toBe("source");
+    expect(existsSync(join(projectRoot, "source.txt"))).toBe(false);
+  });
 
-      for (const [from, to] of [
-        [join(outsideLink, "nested", "secret.txt"), join(projectRoot, "stolen.txt")],
-        [sourceLink, join(projectRoot, "moved-link")],
-        [localFile, join(outsideLink, "nested", "written.txt")],
-        [localFile, destinationLink],
+  it("confines both find modes while allowing symlinks inside the project", async ({ skip }) => {
+    const insideDir = join(projectRoot, "inside");
+    const insideLink = join(projectRoot, "inside-link");
+    const outsideLink = join(projectRoot, "outside-link");
+    const danglingLink = join(projectRoot, "dangling-link");
+    const loopLink = join(projectRoot, "loop-link");
+    mkdirSync(join(outside, "nested"));
+    writeFileSync(join(outside, "nested", "secret.txt"), "private");
+    mkdirSync(join(insideDir, "nested"), { recursive: true });
+    writeFileSync(join(insideDir, "nested", "kept.txt"), "kept");
+    linkOrSkip(outside, outsideLink, "dir", skip);
+    linkOrSkip(insideDir, insideLink, "dir", skip);
+    linkOrSkip(outside, join(insideDir, "escape"), "dir", skip);
+    linkOrSkip(join(outside, "missing"), danglingLink, "dir", skip);
+    linkOrSkip(loopLink, loopLink, "dir", skip);
+
+    for (const newestFirst of [false, true]) {
+      for (const root of [
+        outside,
+        outsideLink,
+        // The destination is outside even when the target does not exist.
+        danglingLink,
+        join(outsideLink, "nested"),
+        join(insideLink, "escape"),
       ]) {
-        const response = await post(`${bridge.baseUrl}/v1/fs/rename`, { projectRoot, from, to });
+        const response = await nativeFs("find", {
+          projectRoot,
+          root,
+          newestFirst,
+        });
         expect(response.status).toBe(400);
-        expect(response.body).toMatchObject({ ok: false, code: "ELOOP" });
+        expect(response.body).toMatchObject({ ok: false, code: "ESCAPE" });
       }
 
-      expect(readFileSync(outsideFile, "utf8")).toBe("private");
-      expect(readFileSync(localFile, "utf8")).toBe("local");
-      expect(existsSync(join(outsideDir, "written.txt"))).toBe(false);
-      expect(existsSync(join(projectRoot, "stolen.txt"))).toBe(false);
-      expect(lstatSync(sourceLink).isSymbolicLink()).toBe(true);
-      expect(lstatSync(destinationLink).isSymbolicLink()).toBe(true);
-
-      const destination = join(projectRoot, "destination.txt");
-      writeFileSync(destination, "old");
-      const allowed = await post(`${bridge.baseUrl}/v1/fs/rename`, {
-        projectRoot,
-        from: localFile,
-        to: destination,
-      });
-      expect(allowed.status).toBe(200);
-      expect(readFileSync(destination, "utf8")).toBe("local");
-      expect(existsSync(localFile)).toBe(false);
-
-      const missing = await post(`${bridge.baseUrl}/v1/fs/rename`, {
-        projectRoot,
-        from: localFile,
-        to: destination,
-      });
-      expect(missing.status).toBe(500);
-      expect(missing.body).toMatchObject({ ok: false, code: "ENOENT" });
-    });
-
-    it("refuses to rename or replace a project root, including a symlinked root", async ({
-      skip,
-    }) => {
-      const linkedRoot = join(outside, "project-link");
-      linkOrSkip(projectRoot, linkedRoot, "dir", skip);
-      writeFileSync(join(projectRoot, "source.txt"), "source");
-
-      for (const root of [projectRoot, linkedRoot]) {
-        for (const rootEndpoint of [root, `${root}/.`, `${root}/`]) {
-          for (const [from, to] of [
-            [rootEndpoint, join(root, "moved-root")],
-            [join(root, "source.txt"), rootEndpoint],
-          ]) {
-            const response = await post(`${bridge.baseUrl}/v1/fs/rename`, {
-              projectRoot: `${root}/.`,
-              from,
-              to,
-            });
-            expect(response.status).toBe(400);
-            expect(response.body).toMatchObject({
-              ok: false,
-              code: "ESCAPE",
-              message: "rename endpoints must stay within projectRoot",
-            });
-            expect(lstatSync(linkedRoot).isSymbolicLink()).toBe(true);
-            expect(readFileSync(join(root, "source.txt"), "utf8")).toBe("source");
-            expect(existsSync(join(root, "moved-root"))).toBe(false);
-          }
-        }
+      for (const [root, expected] of [
+        [projectRoot, "inside/nested/kept.txt"],
+        [insideLink, "nested/kept.txt"],
+        [join(insideLink, "nested"), "kept.txt"],
+      ]) {
+        const response = await nativeFs("find", {
+          projectRoot,
+          root,
+          newestFirst,
+        });
+        expect(response.status).toBe(200);
+        const data = (response.body as { data: { entries: { path: string }[] } }).data;
+        const paths = data.entries.map((entry) => entry.path);
+        expect(paths).toContain(expected);
+        expect(paths.some((path) => path.includes("escape") || path.includes("secret"))).toBe(
+          false,
+        );
       }
 
-      const allowed = await post(`${bridge.baseUrl}/v1/fs/rename`, {
-        projectRoot: linkedRoot,
-        from: join(linkedRoot, "source.txt"),
-        to: join(linkedRoot, "destination.txt"),
-      });
-      expect(allowed.status).toBe(200);
-      expect(lstatSync(linkedRoot).isSymbolicLink()).toBe(true);
-      expect(readFileSync(join(projectRoot, "destination.txt"), "utf8")).toBe("source");
-      expect(existsSync(join(projectRoot, "source.txt"))).toBe(false);
-    });
-
-    it("confines both find modes while allowing symlinks inside the project", async ({ skip }) => {
-      const insideDir = join(projectRoot, "inside");
-      const insideLink = join(projectRoot, "inside-link");
-      const outsideLink = join(projectRoot, "outside-link");
-      const danglingLink = join(projectRoot, "dangling-link");
-      const loopLink = join(projectRoot, "loop-link");
-      mkdirSync(join(outside, "nested"));
-      writeFileSync(join(outside, "nested", "secret.txt"), "private");
-      mkdirSync(join(insideDir, "nested"), { recursive: true });
-      writeFileSync(join(insideDir, "nested", "kept.txt"), "kept");
-      linkOrSkip(outside, outsideLink, "dir", skip);
-      linkOrSkip(insideDir, insideLink, "dir", skip);
-      linkOrSkip(outside, join(insideDir, "escape"), "dir", skip);
-      linkOrSkip(join(outside, "missing"), danglingLink, "dir", skip);
-      linkOrSkip(loopLink, loopLink, "dir", skip);
-
-      for (const newestFirst of [false, true]) {
-        for (const root of [
-          outside,
-          outsideLink,
-          join(outsideLink, "nested"),
-          join(insideLink, "escape"),
-        ]) {
-          const response = await post(`${bridge.baseUrl}/v1/fs/find`, {
-            projectRoot,
-            root,
-            newestFirst,
-          });
-          expect(response.status).toBe(400);
-          expect(response.body).toMatchObject({ ok: false, code: "ESCAPE" });
-        }
-
-        for (const [root, expected] of [
-          [projectRoot, "inside/nested/kept.txt"],
-          [insideLink, "nested/kept.txt"],
-          [join(insideLink, "nested"), "kept.txt"],
-        ]) {
-          const response = await post(`${bridge.baseUrl}/v1/fs/find`, {
-            projectRoot,
-            root,
-            newestFirst,
-          });
-          expect(response.status).toBe(200);
-          const data = (response.body as { data: { entries: { path: string }[] } }).data;
-          const paths = data.entries.map((entry) => entry.path);
-          expect(paths).toContain(expected);
-          expect(paths.some((path) => path.includes("escape") || path.includes("secret"))).toBe(
-            false,
-          );
-        }
-
-        for (const root of [
-          join(projectRoot, "missing"),
-          join(insideDir, "nested", "kept.txt", "child"),
-          danglingLink,
-          loopLink,
-        ]) {
-          const unresolved = await post(`${bridge.baseUrl}/v1/fs/find`, {
-            projectRoot,
-            root,
-            newestFirst,
-          });
-          expect(unresolved.status).toBe(200);
-          expect(unresolved.body).toMatchObject({ data: { entries: [], truncated: false } });
-        }
+      for (const root of [
+        join(projectRoot, "missing"),
+        join(insideDir, "nested", "kept.txt", "child"),
+        loopLink,
+      ]) {
+        const unresolved = await nativeFs("find", {
+          projectRoot,
+          root,
+          newestFirst,
+        });
+        expect(unresolved.status).toBe(200);
+        expect(unresolved.body).toMatchObject({ data: { entries: [], truncated: false } });
       }
-    });
-  },
-);
+    }
+  });
+});
 
-describe("bridge.mjs Browser MCP proxy", () => {
+describe.skipIf(process.platform !== "linux")("native bridge Browser MCP proxy", () => {
   let upstream: Server;
   let upstreamBaseUrl: string;
   let bridge: RunningBridge;
@@ -412,7 +408,7 @@ describe("bridge.mjs Browser MCP proxy", () => {
         res.end(JSON.stringify({ jsonrpc: "2.0", id: 1, result: { ok: true } }));
       });
     });
-    upstreamBaseUrl = await listenLocalServer(upstream, "0.0.0.0");
+    upstreamBaseUrl = await listenLocalServer(upstream);
     bridge = await startBridge({
       PORACODE_BROWSER_MCP_URL: upstreamBaseUrl,
       PORACODE_BROWSER_MCP_TOKEN: "upstream-token",
@@ -458,7 +454,7 @@ describe("bridge.mjs Browser MCP proxy", () => {
       res.setHeader("content-type", "application/json");
       res.end(JSON.stringify({ jsonrpc: "2.0", id: 7, result: { via: "loopback" } }));
     });
-    const loopbackBaseUrl = await listenLocalServer(loopbackUpstream, "127.0.0.1");
+    const loopbackBaseUrl = await listenLocalServer(loopbackUpstream);
     const loopbackBridge = await startBridge({
       PORACODE_BROWSER_MCP_URL: loopbackBaseUrl,
       PORACODE_BROWSER_MCP_TOKEN: "upstream-token",
@@ -493,27 +489,52 @@ describe("bridge.mjs Browser MCP proxy", () => {
     expect(response.headers.get("allow")).toBe("POST");
     expect(received).toBeUndefined();
   });
+
+  it("accepts authenticated agent hooks and forwards the event on stdout", async () => {
+    const payload = {
+      protocolVersion: 1,
+      agentKind: "codex",
+      pluginVersion: "test",
+      ts: 1,
+      intent: "session.started",
+      threadId: "thread-test",
+    };
+    const response = await post(`${bridge.baseUrl}/v1/agent-event`, payload);
+    expect(response.status).toBe(202);
+    expect(response.body).toEqual({ ok: true });
+    await expect
+      .poll(() =>
+        bridge.lines.some((line) => {
+          try {
+            return (
+              JSON.parse(line).type === "event" &&
+              JSON.parse(line).payload.threadId === "thread-test"
+            );
+          } catch {
+            return false;
+          }
+        }),
+      )
+      .toBe(true);
+  });
 });
 
-describeOnPosix("bridge.mjs fs endpoints", () => {
-  let bridge: RunningBridge;
+describe.skipIf(process.platform === "win32")("native WSL filesystem", () => {
   let projectRoot: string;
 
-  beforeEach(async () => {
+  beforeEach(() => {
     projectRoot = mkdtempSync(join(tmpdir(), "lc-bridge-root-"));
     mkdirSync(join(projectRoot, "src"));
     writeFileSync(join(projectRoot, "README.md"), "hi");
     writeFileSync(join(projectRoot, "src", "index.ts"), "// x");
-    bridge = await startBridge();
   });
 
-  afterEach(async () => {
-    await bridge.dispose();
+  afterEach(() => {
     rmSync(projectRoot, { recursive: true, force: true });
   });
 
   it("readdir lists files and directories", async () => {
-    const { status, body } = await post(`${bridge.baseUrl}/v1/fs/readdir`, {
+    const { status, body } = await nativeFs("readdir", {
       projectRoot: projectRoot,
       path: projectRoot,
     });
@@ -526,7 +547,7 @@ describeOnPosix("bridge.mjs fs endpoints", () => {
 
   it("readdir with includeChildCount marks empty dirs", async () => {
     mkdirSync(join(projectRoot, "empty"));
-    const { body } = await post(`${bridge.baseUrl}/v1/fs/readdir`, {
+    const { body } = await nativeFs("readdir", {
       projectRoot: projectRoot,
       path: projectRoot,
       includeChildCount: true,
@@ -541,7 +562,7 @@ describeOnPosix("bridge.mjs fs endpoints", () => {
   });
 
   it("readdir rejects paths that escape the project root", async () => {
-    const { status, body } = await post(`${bridge.baseUrl}/v1/fs/readdir`, {
+    const { status, body } = await nativeFs("readdir", {
       projectRoot: projectRoot,
       path: "/etc",
     });
@@ -551,17 +572,8 @@ describeOnPosix("bridge.mjs fs endpoints", () => {
     expect(envelope.code).toBe("ESCAPE");
   });
 
-  it("rejects unauthorized requests", async () => {
-    const response = await fetch(`${bridge.baseUrl}/v1/fs/readdir`, {
-      method: "POST",
-      headers: { authorization: "Bearer WRONG", "content-type": "application/json" },
-      body: JSON.stringify({ projectRoot, path: projectRoot }),
-    });
-    expect(response.status).toBe(401);
-  });
-
   it("stat returns batched stats with Node-style error codes", async () => {
-    const { body } = await post(`${bridge.baseUrl}/v1/fs/stat`, {
+    const { body } = await nativeFs("stat", {
       projectRoot: projectRoot,
       paths: [join(projectRoot, "README.md"), join(projectRoot, "missing.txt")],
     });
@@ -583,7 +595,7 @@ describeOnPosix("bridge.mjs fs endpoints", () => {
     writeFileSync(source, "source");
     writeFileSync(destination, "destination");
 
-    const collision = await post(`${bridge.baseUrl}/v1/fs/move-no-replace`, {
+    const collision = await nativeFs("move-no-replace", {
       projectRoot,
       from: source,
       to: destination,
@@ -593,7 +605,7 @@ describeOnPosix("bridge.mjs fs endpoints", () => {
     expect(readFileSync(destination, "utf8")).toBe("destination");
 
     rmSync(destination);
-    const moved = await post(`${bridge.baseUrl}/v1/fs/move-no-replace`, {
+    const moved = await nativeFs("move-no-replace", {
       projectRoot,
       from: source,
       to: destination,
@@ -608,7 +620,7 @@ describeOnPosix("bridge.mjs fs endpoints", () => {
     try {
       writeFileSync(join(outside, "keep.txt"), "keep");
       symlinkSync(outside, join(projectRoot, "outside-link"));
-      const response = await post(`${bridge.baseUrl}/v1/fs/rm`, {
+      const response = await nativeFs("rm", {
         projectRoot,
         path: join(projectRoot, "outside-link", "keep.txt"),
         recursive: false,
@@ -625,7 +637,7 @@ describeOnPosix("bridge.mjs fs endpoints", () => {
   it("find walks the tree, skips ignored dirs, and caps at maxEntries", async () => {
     mkdirSync(join(projectRoot, "node_modules"));
     writeFileSync(join(projectRoot, "node_modules", "a.js"), "");
-    const { body } = await post(`${bridge.baseUrl}/v1/fs/find`, {
+    const { body } = await nativeFs("find", {
       projectRoot: projectRoot,
       maxEntries: 100,
       ignore: ["node_modules", ".git"],
@@ -655,7 +667,7 @@ describeOnPosix("bridge.mjs fs endpoints", () => {
     utimesSync(midPath, new Date(1_500), new Date(1_500));
     utimesSync(newPath, new Date(2_000), new Date(2_000));
 
-    const { body } = await post(`${bridge.baseUrl}/v1/fs/find`, {
+    const { body } = await nativeFs("find", {
       projectRoot,
       maxEntries: 2,
       fileName: "session.jsonl",
@@ -682,7 +694,7 @@ describeOnPosix("bridge.mjs fs endpoints", () => {
       // the kernel refused to make the link rather than flake the test suite.
       return;
     }
-    const { body } = await post(`${bridge.baseUrl}/v1/fs/readdir`, {
+    const { body } = await nativeFs("readdir", {
       projectRoot: projectRoot,
       path: projectRoot,
     });
@@ -693,8 +705,68 @@ describeOnPosix("bridge.mjs fs endpoints", () => {
     expect(link?.type).toBe("symlink");
     expect(link?.isDirectoryLink).toBe(true);
   });
+});
 
-  it("serves directory requests while checkpoint Git is waiting", async () => {
+describe.skipIf(process.platform !== "linux")("native bridge route boundaries", () => {
+  let bridge: RunningBridge;
+  const projectRoot = tmpdir();
+
+  beforeEach(async () => {
+    bridge = await startBridge();
+  });
+
+  afterEach(async () => {
+    await bridge.dispose();
+  });
+
+  it("does not expose filesystem verbs on the bridge", async () => {
+    const response = await post(bridge.baseUrl + "/v1/fs/readdir", {
+      projectRoot,
+      path: projectRoot,
+    });
+    expect(response.status).toBe(404);
+  });
+  it("returns 404 for retired watch and command HTTP routes", async () => {
+    for (const path of [
+      "/v1/watch/subscribe",
+      "/v1/watch/unsubscribe",
+      "/v1/git/exec",
+      "/v1/git/batch",
+      "/v1/git/checkpoint-snapshot",
+      "/v1/process/exec",
+      "/v1/process/batch",
+      "/v1/commands/exec",
+      "/v1/commands/batch",
+      "/v1/gh/version",
+    ]) {
+      expect((await post(bridge.baseUrl + path, {})).status, path).toBe(404);
+    }
+  });
+  it("rejects unauthorized requests", async () => {
+    const response = await fetch(`${bridge.baseUrl}/v1/git/batch`, {
+      method: "POST",
+      headers: { authorization: "Bearer WRONG", "content-type": "application/json" },
+      body: JSON.stringify({ projectRoot, path: projectRoot }),
+    });
+    expect(response.status).toBe(401);
+  });
+});
+
+describeOnLinux("native wslexec Linux commands", () => {
+  let projectRoot: string;
+
+  beforeEach(async () => {
+    projectRoot = mkdtempSync(join(tmpdir(), "lc-bridge-root-"));
+    mkdirSync(join(projectRoot, "src"));
+    writeFileSync(join(projectRoot, "README.md"), "hi");
+    writeFileSync(join(projectRoot, "src", "index.ts"), "// x");
+  });
+
+  afterEach(async () => {
+    rmSync(projectRoot, { recursive: true, force: true });
+  });
+
+  it("keeps filesystem requests independent while native checkpoint Git is waiting", async () => {
     git(projectRoot, "init");
     const tools = mkdtempSync(join(tmpdir(), "poracode-bridge-slow-git-"));
     const entered = join(tools, "entered");
@@ -710,23 +782,31 @@ exec /usr/bin/git "$@"
 `,
       { mode: 0o755 },
     );
-    const slow = await startBridge({
-      PATH: `${tools}:${process.env.PATH}`,
-      PORACODE_TEST_GIT_ENTERED: entered,
-      PORACODE_TEST_GIT_RELEASE: release,
-    });
-    const checkpoint = post(`${slow.baseUrl}/v1/git/checkpoint-snapshot`, {
-      projectRoot,
-      ref: "refs/poracode/checkpoints/thread/item",
-      metadata: { threadId: "thread" },
-    });
+    const checkpoint = Promise.resolve(
+      nativeCommand(
+        "/v1/git/checkpoint-snapshot",
+        {
+          projectRoot,
+          ref: "refs/poracode/checkpoints/thread/item",
+          metadata: { threadId: "thread" },
+          timeoutMs: 10_000,
+        },
+        {
+          env: {
+            PATH: `${tools}:${process.env.PATH}`,
+            PORACODE_TEST_GIT_ENTERED: entered,
+            PORACODE_TEST_GIT_RELEASE: release,
+          },
+        },
+      ),
+    );
     try {
       const deadline = Date.now() + 5_000;
       while (!existsSync(entered) && Date.now() < deadline)
         await new Promise((resolve) => setTimeout(resolve, 5));
       expect(existsSync(entered)).toBe(true);
       const response = await Promise.race([
-        post(`${slow.baseUrl}/v1/fs/readdir`, { projectRoot, path: projectRoot }),
+        nativeFs("readdir", { projectRoot, path: projectRoot }),
         new Promise<never>((_resolve, reject) =>
           setTimeout(
             () => reject(new Error("Folder request waited on checkpoint Git")),
@@ -740,13 +820,12 @@ exec /usr/bin/git "$@"
       try {
         expect((await checkpoint).status).toBe(200);
       } finally {
-        await slow.dispose();
         rmSync(tools, { recursive: true, force: true });
       }
     }
   });
 
-  it("creates git checkpoint snapshots inside the bridge process", async () => {
+  it("creates Git checkpoint snapshots through native commands", async () => {
     git(projectRoot, "init");
     git(projectRoot, "config", "user.email", "test@example.com");
     git(projectRoot, "config", "user.name", "Poracode Test");
@@ -764,7 +843,7 @@ exec /usr/bin/git "$@"
       // above common argv limits to prove commit-tree receives it over stdin.
       changedFiles: [{ path: `generated/${"x".repeat(300_000)}.txt` }],
     };
-    const { status, body } = await post(`${bridge.baseUrl}/v1/git/checkpoint-snapshot`, {
+    const { status, body } = await nativeCommand("/v1/git/checkpoint-snapshot", {
       projectRoot,
       ref: metadata.ref,
       metadata,
@@ -786,35 +865,34 @@ exec /usr/bin/git "$@"
   it("falls back to a Poracode identity when the repository has no git identity", async () => {
     git(projectRoot, "init");
     // Fresh distros can have no user.name/user.email in any config scope.
-    // Route the bridge's own global/system config at nonexistent files so it
-    // sees exactly that, instead of inheriting the host's real identity.
-    const identityBridge = await startBridge({
-      GIT_CONFIG_GLOBAL: join(projectRoot, "absent-global-config"),
-      GIT_CONFIG_SYSTEM: join(projectRoot, "absent-system-config"),
-      GIT_CONFIG_NOSYSTEM: "1",
-    });
-    try {
-      const metadata = {
-        threadId: "thread-1",
-        checkpointItemId: "user-1",
-        capturedAt: "2026-05-16T00:00:00.000Z",
-        ref: "refs/poracode/checkpoints/dGhyZWFkLTE/dXNlci0x",
-      };
-      const { status, body } = await post(`${identityBridge.baseUrl}/v1/git/checkpoint-snapshot`, {
+    const metadata = {
+      threadId: "thread-1",
+      checkpointItemId: "user-1",
+      capturedAt: "2026-05-16T00:00:00.000Z",
+      ref: "refs/poracode/checkpoints/dGhyZWFkLTE/dXNlci0x",
+    };
+    const { status, body } = await nativeCommand(
+      "/v1/git/checkpoint-snapshot",
+      {
         projectRoot,
         ref: metadata.ref,
         metadata,
-      });
+      },
+      {
+        env: {
+          GIT_CONFIG_GLOBAL: join(projectRoot, "absent-global-config"),
+          GIT_CONFIG_SYSTEM: join(projectRoot, "absent-system-config"),
+          GIT_CONFIG_NOSYSTEM: "1",
+        },
+      },
+    );
 
-      expect(status).toBe(200);
-      const envelope = body as { ok: boolean; data: { commit: string } };
-      expect(envelope.ok).toBe(true);
-      expect(git(projectRoot, "log", "-1", "--format=%an <%ae>", envelope.data.commit).trim()).toBe(
-        "Poracode <checkpoints@poracode.local>",
-      );
-    } finally {
-      await identityBridge.dispose();
-    }
+    expect(status).toBe(200);
+    const envelope = body as { ok: boolean; data: { commit: string } };
+    expect(envelope.ok).toBe(true);
+    expect(git(projectRoot, "log", "-1", "--format=%an <%ae>", envelope.data.commit).trim()).toBe(
+      "Poracode <checkpoints@poracode.local>",
+    );
   });
 
   it("runs structured git batches without a shell", async () => {
@@ -822,7 +900,7 @@ exec /usr/bin/git "$@"
     git(projectRoot, "config", "user.email", "test@example.com");
     git(projectRoot, "config", "user.name", "Poracode Test");
 
-    const { status, body } = await post(`${bridge.baseUrl}/v1/git/batch`, {
+    const { status, body } = await nativeCommand("/v1/git/batch", {
       timeoutMs: 10_000,
       commands: [
         { cwd: projectRoot, args: ["rev-parse", "--is-inside-work-tree"] },
@@ -841,7 +919,7 @@ exec /usr/bin/git "$@"
   });
 
   it("runs structured process batches without a shell", async () => {
-    const { status, body } = await post(`${bridge.baseUrl}/v1/process/batch`, {
+    const { status, body } = await nativeCommand("/v1/process/batch", {
       timeoutMs: 10_000,
       commands: [
         {
@@ -865,6 +943,24 @@ exec /usr/bin/git "$@"
     });
   });
 
+  it("detects GitHub CLI version through native commands", async () => {
+    const tools = mkdtempSync(join(tmpdir(), "poracode-bridge-gh-version-"));
+    writeFileSync(join(tools, "gh"), "#!/bin/sh\nprintf 'gh version 9.9.9 (fixture)\\n'\n", {
+      mode: 0o755,
+    });
+    try {
+      const { status, body } = await nativeCommand(
+        "/v1/gh/version",
+        { cwd: projectRoot, timeoutMs: 10_000 },
+        { env: { PATH: `${tools}:/usr/bin:/bin` } },
+      );
+      expect(status).toBe(200);
+      expect(body).toMatchObject({ data: { ok: true, stdout: "gh version 9.9.9 (fixture)\n" } });
+    } finally {
+      rmSync(tools, { recursive: true, force: true });
+    }
+  });
+
   it("kills a timed-out process and its descendants", async () => {
     const script = [
       'const { spawn } = require("node:child_process");',
@@ -872,7 +968,7 @@ exec /usr/bin/git "$@"
       "process.stdout.write(String(child.pid));",
       "setInterval(() => {}, 1000);",
     ].join("\n");
-    const { status, body } = await post(`${bridge.baseUrl}/v1/process/exec`, {
+    const { status, body } = await nativeCommand("/v1/process/exec", {
       command: process.execPath,
       cwd: projectRoot,
       args: ["-e", script],
@@ -906,7 +1002,7 @@ exec /usr/bin/git "$@"
       "child.unref();",
       "process.stdout.write(String(child.pid));",
     ].join("\n");
-    const { status, body } = await post(`${bridge.baseUrl}/v1/process/exec`, {
+    const { status, body } = await nativeCommand("/v1/process/exec", {
       command: process.execPath,
       cwd: projectRoot,
       args: ["-e", script],
@@ -934,15 +1030,16 @@ exec /usr/bin/git "$@"
   });
 
   it("strips inherited Git control variables from process env", async () => {
-    await bridge.dispose();
-    bridge = await startBridge({ GIT_DIR: "/tmp/host-git-dir" });
-
-    const { status, body } = await post(`${bridge.baseUrl}/v1/process/exec`, {
-      command: "sh",
-      cwd: projectRoot,
-      args: ["-lc", 'printf "%s" "${GIT_DIR:-missing}"'],
-      timeoutMs: 10_000,
-    });
+    const { status, body } = await nativeCommand(
+      "/v1/process/exec",
+      {
+        command: "sh",
+        cwd: projectRoot,
+        args: ["-lc", 'printf "%s" "${GIT_DIR:-missing}"'],
+        timeoutMs: 10_000,
+      },
+      { env: { GIT_DIR: "/tmp/host-git-dir" } },
+    );
 
     expect(status).toBe(200);
     const envelope = body as {
@@ -960,19 +1057,18 @@ exec /usr/bin/git "$@"
       "#!/bin/sh\nread unused || true\nexport PORACODE_TEST_LOGIN_EOF=ready\nenv -0\n",
       { mode: 0o755 },
     );
-    const login = await startBridge({ SHELL: shell });
-    try {
-      const result = await post(`${login.baseUrl}/v1/process/exec`, {
+    const result = await nativeCommand(
+      "/v1/process/exec",
+      {
         cwd: projectRoot,
         command: "/bin/sh",
         args: ["-c", 'printf %s "$PORACODE_TEST_LOGIN_EOF"'],
         loginEnv: true,
-      });
-      expect(result.status).toBe(200);
-      expect(result.body).toMatchObject({ data: { ok: true, stdout: "ready" } });
-    } finally {
-      await login.dispose();
-    }
+      },
+      { env: { SHELL: shell } },
+    );
+    expect(result.status).toBe(200);
+    expect(result.body).toMatchObject({ data: { ok: true, stdout: "ready" } });
   }, 5_000);
 
   it("runs login-env git execs without exposing the bridge secret to hooks", async () => {
@@ -995,12 +1091,18 @@ exec /usr/bin/git "$@"
     writeFileSync(join(projectRoot, "README.md"), "after");
     git(projectRoot, "add", "README.md");
 
-    const { status, body } = await post(`${bridge.baseUrl}/v1/git/exec`, {
-      cwd: projectRoot,
-      args: ["commit", "-m", "with hook"],
-      loginEnv: true,
-      timeoutMs: 10_000,
-    });
+    const { status, body } = await nativeCommand(
+      "/v1/git/exec",
+      {
+        cwd: projectRoot,
+        args: ["commit", "-m", "with hook"],
+        loginEnv: true,
+        timeoutMs: 10_000,
+      },
+      {
+        env: { PORACODE_HOOK_SECRET: SECRET, PORACODE_HOOK_PROTOCOL_VERSION: "1" },
+      },
+    );
 
     expect(status).toBe(200);
     const envelope = body as {
@@ -1013,26 +1115,23 @@ exec /usr/bin/git "$@"
   });
 });
 
-describe.skipIf(process.platform === "win32")("bridge.mjs git stdin", () => {
+describeOnLinux("native wslexec git stdin", () => {
   const HELLO_BLOB = "ce013625030ba8dba906f756967f9e9ca394464a";
-  let bridge: RunningBridge;
   let projectRoot: string;
 
   beforeEach(async () => {
     projectRoot = mkdtempSync(join(tmpdir(), "lc-bridge-stdin-"));
     git(projectRoot, "init");
-    bridge = await startBridge();
   });
 
   afterEach(async () => {
-    await bridge.dispose();
     rmSync(projectRoot, { recursive: true, force: true });
   });
 
   type ExecEnvelope = { ok: boolean; data: { ok: boolean; stdout: string; exitCode: number } };
 
   it("writes input to the stdin of a git exec", async () => {
-    const { status, body } = await post(`${bridge.baseUrl}/v1/git/exec`, {
+    const { status, body } = await nativeCommand("/v1/git/exec", {
       cwd: projectRoot,
       args: ["hash-object", "--stdin"],
       input: "hello\n",
@@ -1048,7 +1147,7 @@ describe.skipIf(process.platform === "win32")("bridge.mjs git stdin", () => {
   });
 
   it("writes per-command input in a git batch", async () => {
-    const { status, body } = await post(`${bridge.baseUrl}/v1/git/batch`, {
+    const { status, body } = await nativeCommand("/v1/git/batch", {
       timeoutMs: 10_000,
       commands: [
         { cwd: projectRoot, args: ["hash-object", "--stdin"], input: "hello\n" },
@@ -1069,7 +1168,7 @@ describe.skipIf(process.platform === "win32")("bridge.mjs git stdin", () => {
 
   it("rejects non-string input", async () => {
     for (const input of [42, ["hello"], null, { text: "hello" }]) {
-      const exec = await post(`${bridge.baseUrl}/v1/git/exec`, {
+      const exec = await nativeCommand("/v1/git/exec", {
         cwd: projectRoot,
         args: ["hash-object", "--stdin"],
         input,
@@ -1077,7 +1176,7 @@ describe.skipIf(process.platform === "win32")("bridge.mjs git stdin", () => {
       expect(exec.status).toBe(400);
       expect(exec.body).toMatchObject({ code: "EINVAL", message: "input must be a string" });
     }
-    const batch = await post(`${bridge.baseUrl}/v1/git/batch`, {
+    const batch = await nativeCommand("/v1/git/batch", {
       commands: [{ cwd: projectRoot, args: ["hash-object", "--stdin"], input: 7 }],
     });
     expect(batch.status).toBe(400);
@@ -1085,7 +1184,7 @@ describe.skipIf(process.platform === "win32")("bridge.mjs git stdin", () => {
   });
 
   it("rejects input over 1 MiB with the validation error", async () => {
-    const { status, body } = await post(`${bridge.baseUrl}/v1/git/exec`, {
+    const { status, body } = await nativeCommand("/v1/git/exec", {
       cwd: projectRoot,
       args: ["hash-object", "--stdin"],
       input: "x".repeat(1024 * 1024 + 1),
@@ -1096,7 +1195,7 @@ describe.skipIf(process.platform === "win32")("bridge.mjs git stdin", () => {
   });
 
   it("accepts input of exactly 1 MiB", async () => {
-    const { status, body } = await post(`${bridge.baseUrl}/v1/git/exec`, {
+    const { status, body } = await nativeCommand("/v1/git/exec", {
       cwd: projectRoot,
       args: ["hash-object", "--stdin"],
       input: "x".repeat(1024 * 1024),

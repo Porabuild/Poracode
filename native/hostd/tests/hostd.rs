@@ -199,7 +199,31 @@ fn hello_reports_exact_contract() {
                 "remote-ws-v1",
                 "static-web-v1",
                 "remote-env-v1",
-                "remote-ws-replay-v1"
+                "managed-stdio-v2",
+                "remote-ws-replay-v1",
+                "ssh-transport-v1",
+                "provider-registry-v1",
+                "supervisor-requests-v1",
+                "forge-http-v1",
+                "pr-watch-v1",
+                "push-gateway-v1",
+                "device-hub-v1",
+                "windows-setup-v1",
+                "runtime-download-v1",
+                "device-preview-v1",
+                "usage-http-v1",
+                "acp-rpc-v1",
+                "dev-servers-v1",
+                "image-preview-store-v1",
+                "muse-rpc-v1",
+                "mdns-v1",
+                "pi-rpc-v1",
+                "plugin-artwork-v1",
+                "image-variant-store-v1",
+                "child-media-v1",
+                "local-image-v1",
+                "plugin-digest-v1",
+                "loopback-proxy-v1"
             ],
         })
     );
@@ -5030,4 +5054,138 @@ fn default_host_skills_symlink_is_refused() {
         "{body}"
     );
     stop_on_stdin_eof(running);
+}
+
+#[test]
+fn managed_stdio_requires_a_live_lease_and_preserves_profile_on_upgrade() {
+    use poracode_hostdb_writer::migrations::{
+        LATEST_SCHEMA_VERSION, open_and_migrate, read_stored_schema_version, registry_digest,
+    };
+    let dir = tempfile::tempdir().expect("profile directory");
+    let namespace = dir.path().join("QA profile");
+    let root = dir.path().join("QA profile.host-v1");
+    std::fs::create_dir(&root).expect("host root");
+    let db_path = root.join("state.sqlite");
+    let generation = uuid::Uuid::new_v4().to_string();
+    std::fs::write(
+        dir.path().join("QA profile.host-owner.json"),
+        json!({
+            "formatVersion": 1, "managedHostProtocol": 1, "generation": generation,
+            "profileNamespace": namespace, "dataRoot": root, "phase": "ready"
+        })
+        .to_string(),
+    )
+    .expect("namespace record");
+    let lease = rusqlite::Connection::open(dir.path().join("QA profile.host-owner.sqlite"))
+        .expect("namespace lease");
+    let command = |owner: &str| {
+        let mut command = Command::new(env!("CARGO_BIN_EXE_poracode-hostd"));
+        command
+            .arg("--managed-stdio-v2")
+            .arg(&root)
+            .arg(owner)
+            .arg(LATEST_SCHEMA_VERSION.to_string())
+            .arg(registry_digest());
+        command
+    };
+    let refuse = |owner: &str| {
+        let output = command(owner).output().expect("launch daemon");
+        assert!(!output.status.success());
+        assert!(output.stdout.is_empty());
+    };
+    refuse(&generation);
+    lease
+        .execute_batch("BEGIN EXCLUSIVE")
+        .expect("lock namespace");
+    refuse("stale");
+    assert!(!db_path.exists());
+
+    {
+        let db = open_and_migrate(&db_path).expect("create fixture");
+        db.execute_batch(
+            "DROP TABLE thread_terminal_stream_ledger;
+             UPDATE app_state SET value='83' WHERE key='schema_version';
+             INSERT INTO app_state(key,value) VALUES ('qa.marker','retained');",
+        )
+        .expect("stage pre-ledger schema");
+    }
+    for _ in 0..2 {
+        let mut child = command(&generation)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn()
+            .expect("start managed daemon");
+        let lines = line_reader(child.stdout.take().expect("stdout"));
+        let mut input = child.stdin.take().expect("stdin");
+        writeln!(input, "{}", json!({"op":"ping","id":1})).expect("ping");
+        let reply = lines
+            .recv_timeout(Duration::from_secs(20))
+            .expect("ready receipt");
+        assert_eq!(
+            serde_json::from_str::<Value>(&reply).expect("parse pong"),
+            json!({"id":1,"ok":true,"result":{"pong":true}})
+        );
+        refuse(&generation);
+        let contender = rusqlite::Connection::open(dir.path().join("QA profile.host-data.sqlite"))
+            .expect("data fence");
+        contender.busy_timeout(Duration::ZERO).expect("do not wait");
+        let busy = contender
+            .execute_batch("BEGIN EXCLUSIVE")
+            .expect_err("managed headless fence");
+        assert_eq!(
+            busy.sqlite_error_code(),
+            Some(rusqlite::ErrorCode::DatabaseBusy)
+        );
+        #[cfg(unix)]
+        for signal in [libc::SIGTERM, libc::SIGINT] {
+            // SAFETY: this is our unreaped child. Its PID cannot be reused.
+            assert_eq!(unsafe { libc::kill(child.id() as libc::pid_t, signal) }, 0);
+            let request = json!({
+                "id": 2, "op": "set_state",
+                "params": {"key": "qa.tail", "value": "flushed"}
+            });
+            writeln!(input, "{request}").expect("last write");
+            let receipt = lines
+                .recv_timeout(Duration::from_secs(5))
+                .expect("write receipt");
+            assert_eq!(
+                serde_json::from_str::<Value>(&receipt).expect("parse write receipt"),
+                json!({"id":2,"ok":true,"result":null})
+            );
+        }
+        drop(input);
+        assert!(child.wait().expect("join on EOF").success());
+        assert!(!root.join(".host-owner.json").exists());
+        contender
+            .execute_batch("BEGIN EXCLUSIVE; ROLLBACK")
+            .expect("released on EOF");
+    }
+    let db = rusqlite::Connection::open(&db_path).expect("reopen fixture");
+    assert_eq!(read_stored_schema_version(&db), LATEST_SCHEMA_VERSION);
+    assert!(
+        db.table_exists(None, "thread_terminal_stream_ledger")
+            .expect("ledger")
+    );
+    let marker: String = db
+        .query_row(
+            "SELECT value FROM app_state WHERE key='qa.marker'",
+            [],
+            |row| row.get(0),
+        )
+        .expect("marker");
+    assert_eq!(marker, "retained");
+    #[cfg(unix)]
+    assert_eq!(
+        db.query_row(
+            "SELECT value FROM app_state WHERE key='qa.tail'",
+            [],
+            |row| row.get::<_, String>(0)
+        )
+        .expect("final managed write"),
+        "flushed"
+    );
+    let integrity: String = db
+        .query_row("PRAGMA quick_check", [], |row| row.get(0))
+        .expect("integrity");
+    assert_eq!(integrity, "ok");
 }

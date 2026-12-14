@@ -1,21 +1,23 @@
 // Module hooks for process tests that fork the real TS backend entry
-// (`src/backend/index.ts`) under plain Node. Transpiles TS with esbuild
+// (`src/backend/index.ts`) under plain Node. Transpiles TS with Oxc
 // (correct type-import elision for the whole backend graph) and JSON-as-JS:
 // the backend graph imports bundled plugin manifests
 // (`src/shared/plugins/builtInCoreSkills.ts`) as bare JSON imports, which the
 // bundler inlines in production but Node's ESM loader would refuse without an
 // import attribute.
-import { register } from "node:module";
+import { registerHooks } from "node:module";
 import { existsSync, readFileSync } from "node:fs";
 import { dirname, extname, join, resolve as resolvePath } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
-import { transformSync } from "esbuild";
+import { transformSync } from "oxc-transform-react";
 import {
   loadRuntimePayloadProjectionModule,
   resolveRuntimePayloadProjectionModule,
 } from "../build/runtimePayloadProjectionSource.mjs";
 
-register("./backendChildProcessRegister.mjs", import.meta.url);
+// Synchronous hooks keep the crash fixture on the same loader as the app
+// entry without a per-module round trip to a second loader or compiler process.
+registerHooks({ resolve, load });
 
 const repositoryRoot = resolvePath(dirname(fileURLToPath(import.meta.url)), "..", "..");
 
@@ -26,7 +28,8 @@ function candidateFiles(specifier) {
   return [`${specifier}.ts`, `${specifier}.tsx`, join(specifier, "index.ts")];
 }
 
-export async function resolve(specifier, context, nextResolve) {
+function resolve(specifier, context, nextResolve) {
+  if (context.conditions.includes("require")) return nextResolve(specifier, context);
   const projection = resolveRuntimePayloadProjectionModule(specifier);
   if (projection) return projection;
   if (specifier.startsWith("@/")) {
@@ -49,7 +52,8 @@ export async function resolve(specifier, context, nextResolve) {
   return nextResolve(specifier, context);
 }
 
-export async function load(url, context, nextLoad) {
+function load(url, context, nextLoad) {
+  if (context.conditions.includes("require")) return nextLoad(url, context);
   const projection = loadRuntimePayloadProjectionModule(url, repositoryRoot);
   if (projection) return projection;
   if (url.endsWith(".json")) {
@@ -71,12 +75,13 @@ export async function load(url, context, nextLoad) {
         "const __filename = __shim_f2p(import.meta.url);\n" +
         "const __dirname = __shim_dirname(__filename);\n"
       : "";
-    const result = transformSync(shim + source, {
-      loader,
-      format: "esm",
-      target: "node24",
-      sourcefile: sourcePath,
+    const result = transformSync(sourcePath, shim + source, {
+      lang: loader,
+      sourceType: "module",
+      reactCompiler: false,
     });
+    if (result.fatal)
+      throw new Error("Failed to transform " + sourcePath + ": " + JSON.stringify(result.errors));
     return { format: "module", shortCircuit: true, source: result.code };
   }
   return nextLoad(url, context);

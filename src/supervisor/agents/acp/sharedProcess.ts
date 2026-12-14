@@ -1,9 +1,6 @@
-import { spawn as spawnChild, type ChildProcess } from "node:child_process";
 import { createHash } from "node:crypto";
 import { realpathSync } from "node:fs";
-import { mkdtemp, rm } from "node:fs/promises";
-import { tmpdir } from "node:os";
-import { delimiter, join } from "node:path";
+import { delimiter } from "node:path";
 import { Readable, Writable } from "node:stream";
 import {
   RequestError,
@@ -21,10 +18,14 @@ import {
   type AcpClientConnection,
   type AcpClientHandlers,
 } from "./clientConnection";
-import { awaitProcessTermination } from "@/shared/awaitProcessTermination";
 import { toErrorMessage } from "@/shared/errorMessage";
 import type { CommandSpec } from "../base";
-import { ACP_STDOUT_QUEUED_BYTES, createAcpInboundStream } from "./sessionInboundStream";
+import { createAcpInboundStream } from "./sessionInboundStream";
+import {
+  startProviderTransport,
+  type ProviderTransportProcess,
+} from "@/shared/native/providerTransportClient";
+import { stopProviderTransport } from "@/shared/native/stopProviderTransport";
 
 /**
  * Shared ACP agent processes.
@@ -214,8 +215,7 @@ class SharedAcpProcessEntry {
   private readonly spec: AcpSharedProcessSpec;
   private readonly key: string;
 
-  private child: ChildProcess | undefined;
-  private privateDir: string | undefined;
+  private child: ProviderTransportProcess | undefined;
   private prepared:
     | { readonly env?: Readonly<Record<string, string>>; cleanup(): Promise<void> }
     | undefined;
@@ -280,44 +280,33 @@ class SharedAcpProcessEntry {
         ? await this.spec.options.prepare.materialize()
         : undefined;
       this.prepared = prepared;
-      this.privateDir = await mkdtemp(join(tmpdir(), "poracode-acp-shared-"));
-      const child = spawnChild(this.spec.command.command, this.spec.command.args, {
-        cwd: this.privateDir,
-        stdio: ["pipe", "pipe", "pipe"],
+      const { child, ready } = await startProviderTransport("acp", {
+        command: this.spec.command.command,
+        args: this.spec.command.args,
         env: {
-          ...process.env,
           TERM: "xterm-256color",
           ...(this.spec.command.env ?? {}),
           ...(prepared?.env ?? {}),
         },
-        shell: false,
-        windowsHide: true,
-        detached: process.platform !== "win32",
       });
       this.child = child;
-      child.stderr?.on("data", (chunk: Buffer | string) => {
+      child.stderr.on("data", (chunk: Buffer | string) => {
         this.onStderr(String(chunk));
       });
       child.once("exit", (code) => {
         this.onChildExit(code);
       });
-      const spawnReady = new Promise<void>((resolve, reject) => {
-        child.on("error", (error) => {
-          console.log("[acp] spawn error:", error.message);
-          reject(new Error(`ACP agent failed to start: ${error.message}`));
-        });
-        child.on("spawn", () => {
-          resolve();
-        });
+      child.on("error", (error) => {
+        console.log("[acp] spawn error:", error.message);
       });
-      await spawnReady;
-      const toAgent = Writable.toWeb(child.stdin!) as WritableStream<Uint8Array>;
-      const fromAgent = Readable.toWeb(child.stdout!, {
+      await ready;
+      const toAgent = Writable.toWeb(child.requestMessages) as WritableStream<AnyMessage>;
+      const fromAgent = Readable.toWeb(child.messages, {
         strategy: {
-          highWaterMark: ACP_STDOUT_QUEUED_BYTES,
-          size: (chunk: Uint8Array) => chunk.byteLength,
+          highWaterMark: 1,
+          size: () => 1,
         },
-      }) as ReadableStream<Uint8Array>;
+      }) as ReadableStream<import("@/shared/native/providerTransportClient").NativeProviderMessage>;
       const stream = createAcpInboundStream(toAgent, fromAgent, {
         onBeforeWrite: (message) => this.onBeforeWrite(message),
       });
@@ -724,11 +713,6 @@ class SharedAcpProcessEntry {
             console.warn("[acp] shared process prepare cleanup failed:", toErrorMessage(error));
           }
         }
-        if (this.privateDir !== undefined) {
-          await rm(this.privateDir, { recursive: true, force: true }).catch((error: unknown) => {
-            console.warn("[acp] shared process cwd cleanup failed:", toErrorMessage(error));
-          });
-        }
       } finally {
         const scoped = sharedProcessScopes.get(this.scope);
         scoped?.delete(this);
@@ -745,9 +729,7 @@ class SharedAcpProcessEntry {
       this.drain();
       try {
         if (this.child !== undefined) {
-          await awaitProcessTermination(this.child, {
-            ownedProcessGroup: process.platform !== "win32",
-          });
+          await stopProviderTransport(this.child);
         }
       } finally {
         await this.cleanupProcess();

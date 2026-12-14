@@ -1,14 +1,32 @@
 import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { expect, it } from "vitest";
+import { expect, it, vi } from "vitest";
 import { HostOwnerLease } from "@/backend/ownership/hostOwnerLease";
 import { resolveHostRootPaths } from "@/backend/ownership/hostRootPaths";
+import { configureSettingsTestManagedHost } from "@/backend/settings/settingsAuthority.testFixtures";
 import { readSharedSettingsFile, writeSharedSettingsFile } from "@/host/sharedSettingsFile";
 import { resolvePoracodePaths } from "@/shared/poracodePaths";
 import { REDACTED_SECRET_VALUE, isEncryptedSecret } from "@/shared/secretFormat";
 import { defaultSharedSettings } from "@/shared/settings";
 import { composeHeadlessSettingsAuthority } from "./headlessSettingsAuthority";
+
+vi.mock("@/host/db/asyncWrites", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/host/db/asyncWrites")>();
+  const fixture = await import("@/backend/settings/settingsTestManagedHost");
+  return {
+    ...actual,
+    getAsyncDatabaseWrites: () =>
+      fixture.getSettingsTestAsyncDatabaseWrites(
+        actual.getAsyncDatabaseWrites() as never,
+      ) as ReturnType<typeof actual.getAsyncDatabaseWrites>,
+  };
+});
+vi.mock("@/host/managedHost", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/host/managedHost")>();
+  const fixture = await import("@/backend/settings/settingsTestManagedHost");
+  return { ...actual, bindManagedHost: fixture.bindSettingsTestManagedHost };
+});
 
 it("updates and removes only the addressed profile through the standalone gateway", async () => {
   const root = realpathSync(mkdtempSync(join(tmpdir(), "headless-profile-settings-")));
@@ -23,6 +41,7 @@ it("updates and removes only the addressed profile through the standalone gatewa
       ...defaultSharedSettings,
       machineSettings: { local: { agentSettings: machineCredentials } },
     });
+    configureSettingsTestManagedHost(lease.paths.dataRoot);
     authority = await composeHeadlessSettingsAuthority(
       {
         lease,
@@ -36,12 +55,12 @@ it("updates and removes only the addressed profile through the standalone gatewa
       },
       {
         assertPreparedDatabaseForWrite: () => {},
-        readSettings,
         readProject: () => null,
-        writeProject: () => {},
+        writeProject: async () => {},
         projectsChanged: () => {},
       },
     );
+    expect(authority.readSettings()).toEqual(readSettings());
     const gateway = authority.remoteSettingsGateway(authority.mcpSettings);
     for (const id of ["work", "sibling"]) {
       await gateway.commandAgentProfiles({
@@ -54,6 +73,7 @@ it("updates and removes only the addressed profile through the standalone gatewa
         },
       });
     }
+    expect(authority.readSettings()).toEqual(readSettings());
     const before = readSettings().agentInstances;
     const secret = before.work?.environment?.CURSOR_API_KEY?.value;
     expect(isEncryptedSecret(secret ?? "")).toBe(true);
@@ -75,6 +95,7 @@ it("updates and removes only the addressed profile through the standalone gatewa
         },
       }),
     );
+    expect(authority.readSettings()).toEqual(readSettings());
     const response = await gateway.commandAgentProfiles({
       kind: "update",
       instanceId: "work",

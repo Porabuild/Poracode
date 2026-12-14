@@ -24,19 +24,16 @@
  * stamp failure never rejects a runtime the binary itself proved.
  */
 
-import { execFile } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { promisify } from "node:util";
-import { execInWsl, getWslCommand } from "../../agents/base";
+import { runNativeCommand } from "@/shared/native/runNativeCommand";
+import { getWslCommand } from "../../agents/base";
 import { safeRm } from "../../runtime/cleanup";
 import { PORACODE_PINNED_NODE_VERSION } from "../../runtime/pinnedNode";
 import type { WslStagingService } from "../staging";
 import type { NodeTargetTriple } from "./types";
-
-const execFileAsync = promisify(execFile);
 
 /** Atomically published proof that a managed runtime extraction completed. */
 export const MANAGED_RUNTIME_MARKER_FILE = ".poracode-managed-complete.json";
@@ -73,7 +70,6 @@ export interface ManagedRuntimeIdentity {
 }
 
 export interface ManagedRuntimeUseOptions {
-  useBridge: boolean;
   signal: AbortSignal | undefined;
 }
 
@@ -228,29 +224,12 @@ async function managedNodeRunsVerified(
   options: ManagedRuntimeUseOptions,
 ): Promise<boolean> {
   const expected = `v${PORACODE_PINNED_NODE_VERSION}`;
-  if (options.useBridge) {
-    let stdout: string;
-    try {
-      stdout = await execInWsl(identity.distro, "/", identity.linuxNodePath, ["--version"], {
-        timeout: LEGACY_VALIDATION_TIMEOUT_MS,
-      });
-    } catch {
-      return false;
-    }
-    // Abort after a completed probe must not read as "binary did not prove
-    // itself": a caller that cancelled must not trigger a reinstall.
-    options.signal?.throwIfAborted();
-    return stdout.trim() === expected;
-  }
   try {
-    const { stdout } = await execFileAsync(
+    const { stdout } = await runNativeCommand(
       getWslCommand(),
       ["-d", identity.distro, "--", identity.linuxNodePath, "--version"],
       {
-        encoding: "utf8",
         timeout: LEGACY_VALIDATION_TIMEOUT_MS,
-        killSignal: "SIGKILL",
-        windowsHide: true,
         ...(options.signal ? { signal: options.signal } : {}),
       },
     );

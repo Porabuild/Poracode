@@ -8,9 +8,11 @@ import {
 } from "./runtimePayloadOrigins.testFixtures";
 import { LATEST_SCHEMA_VERSION, runDatabaseMigrations } from "./migrations";
 import { closeDatabase, getSqlite, initDatabase } from "./connection";
-import { dbGetSchedules, dbUpsertSchedule } from "./schedules";
-import { dbGetPrWatches, dbUpsertPrWatch } from "./prWatches";
-import { dbAdmitScheduleExecution } from "./scheduleExecutionAdmission";
+import { dbGetSchedules } from "./schedules.testFixtures";
+import { dbUpsertSchedule } from "./schedules.testFixtures";
+import { dbGetPrWatches } from "./prWatches.testFixtures";
+import { dbUpsertPrWatch } from "./prWatches.testFixtures";
+import { dbAdmitScheduleExecution } from "./scheduleExecutionAdmission.testFixtures";
 
 it("migrates a schema-80 SDK profile thread without changing the saved reference", () => {
   const root = mkdtempSync(join(tmpdir(), "grok-db-v80-"));

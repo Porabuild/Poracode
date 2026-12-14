@@ -22,12 +22,18 @@ import {
   mkdirSync,
   copyFileSync,
   readFileSync,
-  writeFileSync,
   statSync,
 } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { spawnSync } from "node:child_process";
+import { nativeSourceFingerprint } from "./lib/native-helper-prepare.mjs";
+import {
+  invalidateStaleWslexecStage,
+  validateWslexecHello,
+  wslexecStageIsCurrent,
+  writeWslexecManifest,
+} from "./lib/wslexec-prepare.mjs";
 
 const repoRoot = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const crateRoot = join(repoRoot, "native");
@@ -48,6 +54,21 @@ const TARGETS = [
 ];
 
 const requireBuild = process.argv.includes("--require");
+const checkOnly = process.argv.includes("--check");
+
+const targetDirectory = resolve(crateRoot, process.env.CARGO_TARGET_DIR?.trim() || "target");
+
+function sourceFingerprint() {
+  return nativeSourceFingerprint(
+    crateRoot,
+    [
+      fileURLToPath(import.meta.url),
+      fileURLToPath(new URL("./lib/wslexec-prepare.mjs", import.meta.url)),
+      protocolPath,
+    ],
+    targetDirectory,
+  );
+}
 
 function wslexecProtocolVersion() {
   const source = readFileSync(protocolPath, "utf8");
@@ -63,31 +84,68 @@ function cargoVersion() {
   return probe.status === 0 ? probe.stdout.trim() : null;
 }
 
-function failOrWarn(message) {
+function verifyRunnableHello(binaryPath, version) {
+  const result = spawnSync(binaryPath, ["--hello"], { encoding: "utf8", timeout: 5_000 });
+  if (result.error || result.status !== 0) return false;
+  try {
+    return validateWslexecHello(JSON.parse(result.stdout), version);
+  } catch {
+    return false;
+  }
+}
+
+function failOrWarn(message, existingStageCurrent = false) {
   if (requireBuild) {
     console.error(`[prepare-wslexec] ${message}`);
     process.exit(1);
   }
-  console.warn(
-    `[prepare-wslexec] ${message}; controlled WSL terminal execution will remain unavailable`,
-  );
+  const availability = existingStageCurrent
+    ? "a verified current staged helper remains available"
+    : "controlled WSL terminal execution will remain unavailable";
+  console.warn(`[prepare-wslexec] ${message}; ${availability}`);
   process.exit(0);
 }
 
+const protocolVersion = wslexecProtocolVersion();
+const fingerprint = sourceFingerprint();
+const hadCurrentStage = wslexecStageIsCurrent(resourcesRoot, protocolVersion, fingerprint);
+if (checkOnly) {
+  const hostTargetId = process.platform === "linux" ? `linux-${process.arch}` : undefined;
+  const hostBinary = hostTargetId
+    ? join(resourcesRoot, hostTargetId, "poracode-wslexec")
+    : undefined;
+  if (
+    !hadCurrentStage ||
+    (hostBinary !== undefined && !verifyRunnableHello(hostBinary, protocolVersion))
+  ) {
+    console.error("[prepare-wslexec] staged helper is missing, stale, or incomplete");
+    process.exit(1);
+  }
+  console.log("[prepare-wslexec] verified linux-x64, linux-arm64");
+  process.exit(0);
+}
+invalidateStaleWslexecStage(resourcesRoot, protocolVersion, fingerprint);
+
 if (!cargoVersion()) {
-  failOrWarn("cargo is unavailable");
+  failOrWarn("cargo is unavailable", hadCurrentStage);
 }
 
 for (const target of TARGETS) {
-  const add = spawnSync("rustup", ["target", "add", target.triple], { stdio: "pipe" });
+  const add = spawnSync("rustup", ["target", "add", target.triple], {
+    cwd: crateRoot,
+    stdio: "pipe",
+  });
   if (add.status !== 0) {
-    failOrWarn(`rustup target add ${target.triple} failed: ${add.stderr?.toString() ?? "unknown"}`);
+    failOrWarn(
+      `rustup target add ${target.triple} failed: ${add.stderr?.toString() ?? "unknown"}`,
+      hadCurrentStage,
+    );
   }
 }
 
 mkdirSync(resourcesRoot, { recursive: true });
 
-let builtAny = false;
+const builtBinaries = [];
 for (const target of TARGETS) {
   const destination = join(resourcesRoot, target.id, "poracode-wslexec");
   const env = { ...process.env, [target.linkerEnv]: "rust-lld" };
@@ -98,27 +156,33 @@ for (const target of TARGETS) {
     { cwd: crateRoot, env, stdio: "inherit" },
   );
   if (build.status !== 0) {
-    failOrWarn(`cargo build failed for ${target.triple}`);
+    failOrWarn(`cargo build failed for ${target.triple}`, hadCurrentStage);
   }
   const targetDir = process.env.CARGO_TARGET_DIR
     ? join(process.env.CARGO_TARGET_DIR, target.triple, "release", "poracode-wslexec")
     : join(crateRoot, "target", target.triple, "release", "poracode-wslexec");
   if (!existsSync(targetDir) || statSync(targetDir).size === 0) {
-    failOrWarn(`built binary missing at ${targetDir}`);
+    failOrWarn(`built binary missing at ${targetDir}`, hadCurrentStage);
   }
-  mkdirSync(dirname(destination), { recursive: true });
-  copyFileSync(targetDir, destination);
-  builtAny = true;
-  console.log(`[prepare-wslexec] staged ${target.id} (${statSync(destination).size} bytes)`);
+  builtBinaries.push({ target, source: targetDir, destination });
 }
 
-if (builtAny) {
-  const manifest = {
-    helper: "poracode-wslexec",
-    protocolVersion: wslexecProtocolVersion(),
-    targets: TARGETS.map((target) => target.id),
-    builtAt: new Date().toISOString(),
-  };
-  writeFileSync(join(resourcesRoot, "manifest.json"), `${JSON.stringify(manifest, null, 2)}\n`);
-  console.log("[prepare-wslexec] manifest written");
+if (process.platform === "linux") {
+  const hostBuild = builtBinaries.find(({ target }) => target.id === `linux-${process.arch}`);
+  if (hostBuild && !verifyRunnableHello(hostBuild.source, protocolVersion)) {
+    failOrWarn(`built helper --hello is missing required capabilities for ${hostBuild.target.id}`);
+  }
 }
+
+if (sourceFingerprint() !== fingerprint) {
+  invalidateStaleWslexecStage(resourcesRoot, protocolVersion, sourceFingerprint());
+  failOrWarn("native workspace inputs changed during the helper build; rerun preparation");
+}
+
+for (const { target, source, destination } of builtBinaries) {
+  mkdirSync(dirname(destination), { recursive: true });
+  copyFileSync(source, destination);
+  console.log(`[prepare-wslexec] staged ${target.id} (${statSync(destination).size} bytes)`);
+}
+writeWslexecManifest(resourcesRoot, protocolVersion, fingerprint);
+console.log("[prepare-wslexec] manifest written");

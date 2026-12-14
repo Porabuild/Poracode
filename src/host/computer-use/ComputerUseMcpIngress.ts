@@ -48,6 +48,7 @@ export type ComputerUseActivityEvent =
     };
 
 export interface ComputerUseMcpIngressOptions {
+  listenerScope: import("@/host/remote/managedListener").ShellListenerControl | string;
   vision?: AgentVisionService;
   resolvePooledIdentity?: PooledMcpIdentityResolver;
   driver?: ComputerUseDriver;
@@ -86,7 +87,7 @@ export class ComputerUseMcpIngress {
   private closing: Promise<void> | undefined;
   private stopping = false;
 
-  constructor(private readonly options: ComputerUseMcpIngressOptions = {}) {
+  constructor(private readonly options: ComputerUseMcpIngressOptions) {
     const configuredWarn = options.driverOptions?.warn;
     this.driver =
       options.driver ??
@@ -106,6 +107,7 @@ export class ComputerUseMcpIngress {
       // browser ingress, which binds 0.0.0.0 for WSL reachability).
       bindHost: "127.0.0.1",
       serverId: "computer-use",
+      listenerScope: options.listenerScope,
       ...(options.resolvePooledIdentity
         ? { resolvePooledIdentity: options.resolvePooledIdentity }
         : {}),

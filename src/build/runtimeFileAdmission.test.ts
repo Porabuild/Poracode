@@ -247,14 +247,9 @@ async function fixture(root: string, kind: string) {
     "packages/poracode-cli/lib/errors.mjs",
   ])
     await writeFile(join(root, path), "{}");
-  await mkdir(join(sourceAgentsDir, "plugin/forward-runtime"), { recursive: true });
-  await writeFile(
-    join(sourceAgentsDir, "plugin/forward-runtime/poracode-hook-runtime.mjs"),
-    "export {};",
-  );
   await mkdir(join(sourceAgentsDir, "fixture/plugin"), { recursive: true });
   await writeFile(join(sourceAgentsDir, "fixture/plugin/plugin.json"), "{}");
-  await writeFile(join(sourceAgentsDir, "fixture/plugin/forward.mjs"), "export {};");
+  await writeFile(join(sourceAgentsDir, "fixture/plugin/hook-spec.json"), "{}");
   if (kind.startsWith("source"))
     return {
       kind,
@@ -271,8 +266,8 @@ async function fixture(root: string, kind: string) {
     module: resolve(import.meta.dirname, "../../scripts/prepare-agent-plugins.mjs"),
     fifo:
       kind === "stage-source"
-        ? join(sourceAgentsDir, "fixture/plugin/forward.mjs")
-        : join(destinationBase, "fixture/forward.mjs"),
+        ? join(sourceAgentsDir, "fixture/plugin/hook-spec.json")
+        : join(destinationBase, "fixture/hook-spec.json"),
     options: { sourceAgentsDir, destinationBase },
   };
 }

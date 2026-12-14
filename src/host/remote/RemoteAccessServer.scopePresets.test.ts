@@ -1,7 +1,9 @@
+import "@/host/remote/server/commandReceiptStore.testFixtures";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { useNativeManagedHostFixture } from "@/host/managedHost.testFixtures";
 import { REMOTE_HTTP_ROUTES } from "@/shared/remote/contract";
 import {
   REMOTE_OPERATOR_SCOPES,
@@ -14,37 +16,27 @@ import {
   RemoteAccessServer,
   type RemoteAccessServerInfo,
   type RemoteAccessServerOptions,
-} from "./RemoteAccessServer";
+} from "./RemoteAccessServer.testFixtures";
+
+const managedRoot = vi.hoisted(() => ({ value: "" }));
+vi.mock("@/host/db/asyncWrites", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/host/db/asyncWrites")>();
+  const fixture = await import("@/host/managedHost.testFixtures");
+  const writer = {
+    executeOp: <T>(op: string, params: Record<string, unknown>) =>
+      fixture.executeNativeManagedHostTestOperation<T>(managedRoot.value, op, params),
+  };
+  return {
+    ...actual,
+    getAsyncDatabaseWrites: () => (managedRoot.value ? writer : actual.getAsyncDatabaseWrites()),
+  };
+});
 
 vi.mock("@/host/db", () => {
   const appState = new Map<string, string>();
   return {
     dbAppendThreadCompletedTurn: vi.fn<(...args: unknown[]) => unknown>(),
     dbApplyThreadRuntimeEvents: vi.fn<(...args: unknown[]) => unknown>(),
-    // B4 legacy bulk-read pre-check: empty reservations keep the legacy read
-    // inside the cap (these tests use no real SQLite).
-    dbMeasureLegacySnapshotCharge: vi.fn<
-      () => { threadsStoredBytes: number; projectsStoredBytes: number }
-    >(() => ({ threadsStoredBytes: 0, projectsStoredBytes: 0 })),
-    dbMeasureLegacyHistoryCharge: vi.fn<
-      () => {
-        itemsStoredBytes: number;
-        streamTailStoredBytes: number;
-        completedTurnsStoredBytes: number;
-        scrollbackStoredBytes: number;
-        contextUsageStoredBytes: number;
-      }
-    >(() => ({
-      itemsStoredBytes: 0,
-      streamTailStoredBytes: 0,
-      completedTurnsStoredBytes: 0,
-      scrollbackStoredBytes: 0,
-      contextUsageStoredBytes: 0,
-    })),
-    dbClaimRemoteCommand: vi.fn<(...args: unknown[]) => unknown>(() => ({ state: "claimed" })),
-    dbCompleteRemoteCommand: vi.fn<(...args: unknown[]) => unknown>(),
-    dbFailRemoteCommand: vi.fn<(...args: unknown[]) => unknown>(),
-    dbResetRemoteCommand: vi.fn<(...args: unknown[]) => unknown>(),
     dbGetCheckpointRevertOperation: vi.fn<(...args: unknown[]) => unknown>(() => null),
     dbDeleteThread: vi.fn<(...args: unknown[]) => unknown>(),
     dbGetProject: vi.fn<(...args: unknown[]) => unknown>(() => null),
@@ -82,7 +74,7 @@ vi.mock("@/host/db", () => {
     >((_token, read) => read()),
     releaseRuntimeFence: vi.fn<() => void>(),
     dbGetThreadRuntimeSummariesCommitted: vi.fn<(...args: unknown[]) => unknown>(() => ({})),
-    dbGetThreadTerminalScrollback: vi.fn<(...args: unknown[]) => unknown>(() => ""),
+
     dbGetThreadTerminalScrollbackRecord: vi.fn<(...args: unknown[]) => unknown>(() => null),
     dbReplaceThreadRuntimeSnapshot: vi.fn<(...args: unknown[]) => unknown>(),
     dbGetState: vi.fn<(key: string) => string | null>((key: string) => appState.get(key) ?? null),
@@ -101,8 +93,14 @@ vi.mock("@/host/db", () => {
   };
 });
 
-vi.mock("@/host/db/legacyCatalogReads", async () => import("./server/snapshotReads.testFixtures"));
-vi.mock("@/host/db/runtimeSnapshotRead", async () => import("./server/snapshotReads.testFixtures"));
+vi.mock(
+  "@/host/db/legacyCatalogReads.testFixtures",
+  async () => import("./server/snapshotReads.testFixtures"),
+);
+vi.mock(
+  "@/host/db/runtimeSnapshotRead.testFixtures",
+  async () => import("./server/snapshotReads.testFixtures"),
+);
 vi.mock("@/host/db/asyncReads", async (original) => ({
   ...(await original<typeof import("@/host/db/asyncReads")>()),
   readDatabaseAsync: (await import("./server/snapshotReads.testFixtures")).readFixtureDatabaseAsync,
@@ -112,6 +110,7 @@ const servers: RemoteAccessServer[] = [];
 const tempDirs: string[] = [];
 
 afterEach(async () => {
+  managedRoot.value = "";
   await Promise.all(servers.splice(0).map((server) => server.dispose()));
   for (const dir of tempDirs.splice(0)) {
     rmSync(dir, { recursive: true, force: true });
@@ -139,7 +138,7 @@ async function issueToken(
   info: RemoteAccessServerInfo,
   scopes: readonly string[] | undefined,
 ): Promise<string> {
-  const pairingUrl = server.issueIndependentPairingUrl("Matrix grant");
+  const pairingUrl = await server.issueIndependentPairingUrl("Matrix grant");
   const credential = new URLSearchParams(new URL(pairingUrl).hash.slice(1)).get("token");
   expect(credential).toBeTruthy();
   const response = await fetch(new URL("/oauth/token", info.httpBaseUrl), {
@@ -281,51 +280,55 @@ describe("RemoteAccessServer scope presets (Gate 6 item 4.3)", () => {
     expect(viewerReadableRoutes.length + procedureDefinedRoutes.length).toBeGreaterThan(0);
   });
 
-  it("admits a viewer token on every read-only registry route", async () => {
-    const server = createServer();
-    const info = await server.start();
-    const viewer = await issueToken(server, info, REMOTE_VIEWER_SCOPES);
-    expectExactBearerPartition();
+  describe("managed viewer reads", () => {
+    const managedHost = useNativeManagedHostFixture();
+    it("admits a viewer token on every read-only registry route", async () => {
+      const { root } = managedHost();
+      managedRoot.value = root;
+      const server = createServer();
+      const info = await server.start();
+      const viewer = await issueToken(server, info, REMOTE_VIEWER_SCOPES);
+      expectExactBearerPartition();
 
-    const { viewerReadableRoutes } = splitBearerRoutes();
-    expect(viewerReadableRoutes.length).toBe(EXPECTED_VIEWER_READABLE_ROUTE_COUNT);
-    expect(viewerReadableRoutes.length).toBeGreaterThan(0);
+      const { viewerReadableRoutes } = splitBearerRoutes();
+      expect(viewerReadableRoutes.length).toBe(EXPECTED_VIEWER_READABLE_ROUTE_COUNT);
+      expect(viewerReadableRoutes.length).toBeGreaterThan(0);
 
-    for (const route of viewerReadableRoutes) {
-      const response = await fetch(new URL(routePath(route.path), info.httpBaseUrl), {
-        method: route.method,
-        headers: {
-          authorization: `Bearer ${viewer}`,
-          "content-type": "application/json",
-          [REMOTE_PROTOCOL_VERSION_HEADER]: REMOTE_PROTOCOL_VERSION_HEADER_VALUE,
-        },
-        ...(route.method === "POST" ? { body: "{}" } : {}),
-      });
-      // The scope gate must admit the token; whatever the handler then answers
-      // for the placeholder parameters, it is never a scope denial.
-      expect(`${route.id} code ${await errorCode(response)}`).not.toBe(
-        `${route.id} code missing_scope`,
-      );
-    }
+      for (const route of viewerReadableRoutes) {
+        const response = await fetch(new URL(routePath(route.path), info.httpBaseUrl), {
+          method: route.method,
+          headers: {
+            authorization: `Bearer ${viewer}`,
+            "content-type": "application/json",
+            [REMOTE_PROTOCOL_VERSION_HEADER]: REMOTE_PROTOCOL_VERSION_HEADER_VALUE,
+          },
+          ...(route.method === "POST" ? { body: "{}" } : {}),
+        });
+        // The scope gate must admit the token; whatever the handler then answers
+        // for the placeholder parameters, it is never a scope denial.
+        expect(`${route.id} code ${await errorCode(response)}`).not.toBe(
+          `${route.id} code missing_scope`,
+        );
+      }
 
-    // Representative reads answer 200 for a viewer.
-    expect(
-      (
-        await fetch(new URL("/api/auth/websocket-ticket", info.httpBaseUrl), {
-          method: "POST",
-          headers: { authorization: `Bearer ${viewer}` },
-        })
-      ).status,
-    ).toBe(200);
-    expect(
-      (
-        await fetch(new URL("/api/snapshot", info.httpBaseUrl), {
-          headers: { authorization: `Bearer ${viewer}` },
-        })
-      ).status,
-    ).toBe(200);
+      // Representative reads answer 200 for a viewer.
+      expect(
+        (
+          await fetch(new URL("/api/auth/websocket-ticket", info.httpBaseUrl), {
+            method: "POST",
+            headers: { authorization: `Bearer ${viewer}` },
+          })
+        ).status,
+      ).toBe(200);
+      expect(
+        (
+          await fetch(new URL("/api/snapshot", info.httpBaseUrl), {
+            headers: { authorization: `Bearer ${viewer}` },
+          })
+        ).status,
+      ).toBe(200);
+    });
   });
-
   it("enforces the per-procedure scope on the procedure route for viewer tokens", async () => {
     const server = createServer();
     const info = await server.start();
@@ -363,36 +366,40 @@ describe("RemoteAccessServer scope presets (Gate 6 item 4.3)", () => {
     expect(await errorCode(allowed)).not.toBe("missing_scope");
   });
 
-  it("keeps read-only image routes usable for viewer tokens", async () => {
-    const dir = mkdtempSync(join(tmpdir(), "poracode-remote-viewer-"));
-    tempDirs.push(dir);
-    const imagePath = join(dir, "pixel.png");
-    writeFileSync(imagePath, Buffer.from([0x89, 0x50, 0x4e, 0x47]));
-    const server = createServer();
-    const info = await server.start();
-    const viewer = await issueToken(server, info, REMOTE_VIEWER_SCOPES);
+  describe("managed local image reads", () => {
+    const managedHost = useNativeManagedHostFixture();
 
-    const imageUrl = new URL("/api/files/image", info.httpBaseUrl);
-    imageUrl.searchParams.set("path", imagePath);
-    const response = await fetch(imageUrl, {
-      headers: { authorization: `Bearer ${viewer}` },
-    });
-    expect(response.status).toBe(200);
-    expect(response.headers.get("content-type")).toBe("image/png");
+    it("keeps read-only image routes usable for viewer tokens", async () => {
+      const { root } = managedHost();
+      managedRoot.value = root;
+      const imagePath = join(root, "pixel.png");
+      writeFileSync(imagePath, Buffer.from([0x89, 0x50, 0x4e, 0x47]));
+      const server = createServer();
+      const info = await server.start();
+      const viewer = await issueToken(server, info, REMOTE_VIEWER_SCOPES);
 
-    // Minting an image ticket is a read-side artifact: viewer tokens may mint.
-    const minted = await fetch(new URL("/api/files/image-ticket", info.httpBaseUrl), {
-      method: "POST",
-      headers: { authorization: `Bearer ${viewer}`, "content-type": "application/json" },
-      body: JSON.stringify({ path: imagePath }),
+      const imageUrl = new URL("/api/files/image", info.httpBaseUrl);
+      imageUrl.searchParams.set("path", imagePath);
+      const response = await fetch(imageUrl, {
+        headers: { authorization: `Bearer ${viewer}` },
+      });
+      expect(response.status).toBe(200);
+      expect(response.headers.get("content-type")).toBe("image/png");
+
+      // Minting an image ticket is a read-side artifact: viewer tokens may mint.
+      const minted = await fetch(new URL("/api/files/image-ticket", info.httpBaseUrl), {
+        method: "POST",
+        headers: { authorization: `Bearer ${viewer}`, "content-type": "application/json" },
+        body: JSON.stringify({ path: imagePath }),
+      });
+      expect(minted.status).toBe(200);
     });
-    expect(minted.status).toBe(200);
   });
 
   it("issues viewer-preset pairings server-side without any client scope request", async () => {
     const server = createServer();
     const info = await server.start();
-    const pairingUrl = server.issueIndependentPairingUrl("Tablet", { preset: "viewer" });
+    const pairingUrl = await server.issueIndependentPairingUrl("Tablet", { preset: "viewer" });
     const credential = new URLSearchParams(new URL(pairingUrl).hash.slice(1)).get("token");
     expect(credential).toBeTruthy();
 
@@ -457,3 +464,13 @@ describe("RemoteAccessServer scope presets (Gate 6 item 4.3)", () => {
     expect(await errorCode(denied)).not.toBe("missing_scope");
   });
 });
+
+vi.mock("@/host/db/projectsThreads.testFixtures", async () => ({
+  ...(await import("@/host/db")),
+  dbGetThreadsPage: () => ({ threads: [], nextCursor: null }),
+}));
+vi.mock("@/host/db/runtimeReferenceReads.testFixtures", async () => import("@/host/db"));
+
+vi.mock("@/host/db/terminalScrollback.testFixtures", () => ({
+  dbGetThreadTerminalScrollback: () => "",
+}));

@@ -1,22 +1,19 @@
 import { EventEmitter } from "node:events";
 import { PassThrough } from "node:stream";
-import type { ChildProcess } from "node:child_process";
 import type { MessageConnection } from "vscode-jsonrpc/node";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { LspSessionStatus } from "@/shared/lsp";
 
 const hooks = vi.hoisted(() => ({
-  spawn: vi.fn<typeof import("node:child_process").spawn>(),
+  startNative: vi.fn<typeof import("@/shared/native/providerTransportClient").startOneShotTransport>(),
   connection: vi.fn<typeof import("vscode-jsonrpc/node").createMessageConnection>(),
   prime: vi.fn<typeof import("../agents/base").primeProjectShellEnv>(),
   prepare: vi.fn<typeof import("../agents/base").prepareAgentLocationEnvironment>(),
   command: vi.fn<typeof import("../agents/base").buildAgentCommand>(),
-  terminate: vi.fn<typeof import("@/shared/processTree").terminateChildProcessTree>(),
   capture: vi.fn<(error: unknown, tags?: Record<string, string>) => void>(),
 }));
-vi.mock("node:child_process", async (importOriginal) => ({
-  ...(await importOriginal<typeof import("node:child_process")>()),
-  spawn: hooks.spawn,
+vi.mock("@/shared/native/providerTransportClient", () => ({
+  startOneShotTransport: hooks.startNative,
 }));
 vi.mock("vscode-jsonrpc/node", async (importOriginal) => ({
   ...(await importOriginal<typeof import("vscode-jsonrpc/node")>()),
@@ -27,7 +24,6 @@ vi.mock("../agents/base", () => ({
   prepareAgentLocationEnvironment: hooks.prepare,
   buildAgentCommand: hooks.command,
 }));
-vi.mock("@/shared/processTree", () => ({ terminateChildProcessTree: hooks.terminate }));
 vi.mock("../diagnostics/sentry", () => ({ captureSupervisorException: hooks.capture }));
 
 import { ServerInstance } from "./serverInstance";
@@ -37,14 +33,24 @@ function deferred<T>() {
 }
 function fakeProcess() {
   const events = new EventEmitter();
+  const messages = new PassThrough({ objectMode: true });
   const process = Object.assign(events, {
     stdin: new PassThrough(),
-    stdout: new PassThrough(),
+    messages,
     stderr: new PassThrough(),
     exitCode: null as number | null,
     signalCode: null as NodeJS.Signals | null,
-  }) as unknown as ChildProcess;
-  return { process, events };
+    kill: vi.fn((signal?: NodeJS.Signals | number) => {
+      const actualSignal = typeof signal === "string" ? signal : "SIGKILL";
+      queueMicrotask(() => {
+        events.emit("exit", null, actualSignal);
+        messages.end();
+        events.emit("close", null, actualSignal);
+      });
+      return true;
+    }),
+  });
+  return { process, events, ready: Promise.resolve() };
 }
 function fakeConnection() {
   let notification: ((method: string, params: unknown) => void) | null = null;
@@ -94,10 +100,10 @@ beforeEach(() => {
   hooks.prime.mockResolvedValue(undefined);
   hooks.prepare.mockResolvedValue(undefined);
   hooks.command.mockImplementation((_location, command, args) => ({ command, args }));
-  hooks.spawn.mockImplementation(() => {
+  hooks.startNative.mockImplementation(() => {
     const child = fakeProcess();
     children.push(child);
-    return child.process;
+    return { child: child.process as never, ready: child.ready };
   });
   hooks.connection.mockReturnValue(connection.value);
 });
@@ -148,7 +154,7 @@ describe("ServerInstance startup ownership", () => {
       await vi.runAllTimersAsync();
       const result = await pending;
       instance.dispose();
-      expect(hooks.spawn).not.toHaveBeenCalled();
+      expect(hooks.startNative).not.toHaveBeenCalled();
       expect(result).toEqual({ resolved: true });
       expect(statuses).toEqual(["starting", "stopped"]);
     },
@@ -157,12 +163,10 @@ describe("ServerInstance startup ownership", () => {
   it("owns the spawned candidate before its readiness window", async () => {
     const { instance, statuses } = fixture();
     const pending = observe(instance.start());
-    await vi.waitFor(() => expect(hooks.spawn).toHaveBeenCalledOnce());
+    await vi.waitFor(() => expect(hooks.startNative).toHaveBeenCalledOnce());
     const child = children[0]!;
     instance.dispose();
-    const terminatedAtStop = hooks.terminate.mock.calls.filter(
-      ([process]) => process === child.process,
-    ).length;
+    const terminatedAtStop = child.process.kill.mock.calls.length;
     await vi.runAllTimersAsync();
     const result = await pending;
     instance.dispose();
@@ -201,7 +205,7 @@ describe("ServerInstance startup ownership", () => {
       expect(statuses).toHaveLength(statusCount);
       expect(messages).toHaveLength(0);
       expect(connection.dispose).toHaveBeenCalledOnce();
-      expect(hooks.terminate).toHaveBeenCalledOnce();
+      expect(children[0]!.process.kill).toHaveBeenCalledOnce();
       expect(hooks.capture).not.toHaveBeenCalled();
       expect(connection.sendNotification).toHaveBeenCalledTimes(phase === "initialized" ? 1 : 0);
     },
@@ -219,7 +223,7 @@ describe("ServerInstance startup ownership", () => {
     await vi.advanceTimersByTimeAsync(200);
     await Promise.all([first, second]);
     expect(instance.start()).toBe(first);
-    expect(hooks.spawn).toHaveBeenCalledOnce();
+    expect(hooks.startNative).toHaveBeenCalledOnce();
     expect(hooks.connection).toHaveBeenCalledOnce();
     expect(statuses).toEqual(["starting", "ready"]);
   });
@@ -233,36 +237,41 @@ describe("ServerInstance startup ownership", () => {
     instance.dispose();
     priming.reject(new Error("late environment failure"));
     expect(await pending).toEqual({ resolved: true });
-    expect(hooks.spawn).not.toHaveBeenCalled();
+    expect(hooks.startNative).not.toHaveBeenCalled();
     expect(statuses).toEqual(["starting", "stopped"]);
   });
 
   it("preserves candidate fallback order and releases readiness listeners", async () => {
     const { instance, statuses } = fixture(["first-server", "fallback-server"]);
     const pending = instance.start();
-    await vi.waitFor(() => expect(hooks.spawn).toHaveBeenCalledOnce());
+    await vi.waitFor(() => expect(hooks.startNative).toHaveBeenCalledOnce());
     const first = children[0]!;
     first.events.emit("error", new Error("candidate failed"));
     await vi.advanceTimersByTimeAsync(200);
     await pending;
 
-    expect(hooks.spawn.mock.calls.map(([command]) => command)).toEqual([
+    expect(hooks.startNative.mock.calls.map(([spec]) => spec.command)).toEqual([
       "first-server",
       "fallback-server",
     ]);
-    expect(hooks.terminate).toHaveBeenCalledExactlyOnceWith(first.process);
+    expect(first.process.kill).toHaveBeenCalledExactlyOnceWith("SIGTERM");
     expect(first.events.listenerCount("error")).toBe(0);
     expect(first.events.listenerCount("exit")).toBe(0);
     expect(vi.getTimerCount()).toBe(0);
     first.events.emit("exit", 1);
     expect(statuses).toEqual(["starting", "ready"]);
+    const fallbackClosed = new Promise<void>((resolve) =>
+      children[1]!.events.once("close", resolve),
+    );
     instance.dispose();
+    expect(children[1]!.process.kill).toHaveBeenCalledExactlyOnceWith("SIGTERM");
+    await fallbackClosed;
     expect(children[1]!.events.listenerCount("exit")).toBe(0);
-    expect(hooks.terminate).toHaveBeenCalledTimes(2);
+    expect(children[1]!.events.listenerCount("error")).toBe(0);
   });
 
   it("reports no server found when every candidate fails to spawn", async () => {
-    hooks.spawn.mockImplementation(() => {
+    hooks.startNative.mockImplementation(() => {
       throw new Error("spawn failed");
     });
     const { instance, statuses } = fixture(["first-server", "fallback-server"]);
@@ -275,13 +284,13 @@ describe("ServerInstance startup ownership", () => {
         'No language server found for "test". Install one of: first-server, fallback-server',
       ),
     });
-    expect(hooks.spawn.mock.calls.map(([command]) => command)).toEqual([
+    expect(hooks.startNative.mock.calls.map(([spec]) => spec.command)).toEqual([
       "first-server",
       "fallback-server",
     ]);
     expect(statuses).toEqual(["starting", "error"]);
     expect(hooks.connection).not.toHaveBeenCalled();
-    expect(hooks.terminate).not.toHaveBeenCalled();
+    expect(children).toHaveLength(0);
     expect(hooks.capture).not.toHaveBeenCalled();
     expect(vi.getTimerCount()).toBe(0);
   });
@@ -296,7 +305,7 @@ describe("ServerInstance startup ownership", () => {
     instance.dispose();
     const countAtStop = statuses.length;
     await vi.advanceTimersByTimeAsync(10000);
-    expect(hooks.spawn).toHaveBeenCalledOnce();
+    expect(hooks.startNative).toHaveBeenCalledOnce();
     expect(statuses).toHaveLength(countAtStop);
     expect(connection.dispose).toHaveBeenCalledOnce();
     expect(vi.getTimerCount()).toBe(0);
@@ -331,7 +340,7 @@ describe("ServerInstance startup ownership", () => {
     await vi.advanceTimersByTimeAsync(8200);
     children[3]!.events.emit("exit", 1);
     await vi.advanceTimersByTimeAsync(20000);
-    expect(hooks.spawn).toHaveBeenCalledTimes(4);
+    expect(hooks.startNative).toHaveBeenCalledTimes(4);
     // Initial startup plus immediate backoff and actual restart for three retries.
     expect(statuses.filter((status) => status === "starting")).toHaveLength(7);
     expect(statuses.filter((status) => status === "ready")).toHaveLength(4);
@@ -352,8 +361,8 @@ describe("ServerInstance startup ownership", () => {
 
       expect(statuses).toEqual(["starting", "ready", "stopped"]);
       expect(instance.isReady()).toBe(false);
-      expect(hooks.spawn).toHaveBeenCalledOnce();
-      expect(hooks.terminate).not.toHaveBeenCalled();
+      expect(hooks.startNative).toHaveBeenCalledOnce();
+      expect(children[0]!.process.kill).not.toHaveBeenCalled();
       expect(connection.dispose).toHaveBeenCalledOnce();
       expect(hooks.capture).not.toHaveBeenCalled();
       expect(warn).not.toHaveBeenCalled();
@@ -393,11 +402,11 @@ describe("ServerInstance startup ownership", () => {
     expect(statuses).toEqual(["starting", "error"]);
     expect(connection.sendNotification).not.toHaveBeenCalled();
     expect(connection.dispose).toHaveBeenCalledOnce();
-    expect(hooks.terminate).toHaveBeenCalledExactlyOnceWith(children[0]!.process);
+    expect(children[0]!.process.kill).toHaveBeenCalledExactlyOnceWith("SIGTERM");
     expect(children[0]!.events.listenerCount("exit")).toBe(0);
     expect(hooks.capture).not.toHaveBeenCalled();
     instance.dispose();
     expect(connection.dispose).toHaveBeenCalledOnce();
-    expect(hooks.terminate).toHaveBeenCalledOnce();
+    expect(children[0]!.process.kill).toHaveBeenCalledOnce();
   });
 });

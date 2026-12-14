@@ -23,9 +23,27 @@ import {
   type HostAdminCatalogCommand,
 } from "@/shared/contracts/hostPluginCatalog";
 import { SettingsAuthority } from "@/backend/settings/SettingsAuthority";
+import { configureSettingsTestManagedHost } from "@/backend/settings/settingsAuthority.testFixtures";
 import { SettingsCompatWriter } from "@/backend/settings/settingsCompatWrites";
 import type { AdminSupervisorCall } from "./hostProviderAuth";
 import { administerPluginCatalog } from "./hostPluginCatalog";
+
+vi.mock("@/host/db/asyncWrites", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/host/db/asyncWrites")>();
+  const fixture = await import("@/backend/settings/settingsTestManagedHost");
+  return {
+    ...actual,
+    getAsyncDatabaseWrites: () =>
+      fixture.getSettingsTestAsyncDatabaseWrites(
+        actual.getAsyncDatabaseWrites() as never,
+      ) as ReturnType<typeof actual.getAsyncDatabaseWrites>,
+  };
+});
+vi.mock("@/host/managedHost", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/host/managedHost")>();
+  const fixture = await import("@/backend/settings/settingsTestManagedHost");
+  return { ...actual, bindManagedHost: fixture.bindSettingsTestManagedHost };
+});
 
 const cleanups: Array<() => Promise<void>> = [];
 afterEach(async () => {
@@ -34,6 +52,7 @@ afterEach(async () => {
 });
 async function fixture() {
   const root = mkdtempSync(join(tmpdir(), "poracode-catalog-admin-"));
+  configureSettingsTestManagedHost(root);
   cleanups.push(async () => rmSync(root, { recursive: true, force: true }));
   const marketplace = join(root, "marketplace"),
     pkg = join(marketplace, "plugins", "notes"),

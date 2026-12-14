@@ -4,9 +4,12 @@ import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import type { RuntimeEvent } from "@/shared/contracts";
 import { getSqlite } from "./connection";
-import { dbGetThreadRuntimeItemCommitted } from "./runtimeItemRead";
+import { dbGetThreadRuntimeItemCommitted } from "./runtimeItemRead.testFixtures";
 import { dbReplaceThreadRuntimeItems } from "./runtimeItems";
-import { applyRuntimeEventBatchesNow, applyThreadRuntimeEventsNow } from "./runtimeItemsWriter";
+import {
+  applyRuntimeEventBatchesNow,
+  applyThreadRuntimeEventsNow,
+} from "./runtimeItemsWriter.testFixtures";
 import { HEAD_CHARS, TAIL_CHARS } from "./runtimeStreamCap";
 import { RUNTIME_STREAM_HEAD_BLOCK_CHARS } from "./runtimeStreamHeadSchema";
 import { nativeBindingEnv, sqliteAvailable } from "./runtimeItems.testFixtures";

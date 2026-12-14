@@ -205,7 +205,7 @@ jobs:
         run: node --test scripts/native-e2e.test.mjs scripts/native-e2e-signals.test.mjs
 
       - name: Nightly qualification regression tests
-        run: node --test scripts/ci-server-artifact-meta.test.mjs scripts/qualification-http.test.mjs scripts/server-n1-qualification.test.mjs scripts/package-chrome-extension.test.mjs scripts/chrome-extension-worker.test.mjs scripts/ci-change-*.test.mjs scripts/qualify-nightly-pwa.test.mjs scripts/nightly-pwa-workflows.test.mjs scripts/deploy-website-workflow.test.mjs scripts/native-ci-workflows.test.mjs scripts/qualify-release-pwa.test.mjs scripts/server-gate-workflows.test.mjs scripts/verify-server-tarball-contents.test.mjs scripts/prepare-server-native.test.mjs scripts/server-release-install.test.mjs scripts/runtime-closure.test.mjs scripts/generate-runtime-manifest.test.mjs scripts/set-release-version.test.mjs scripts/build-ssh-runtime-archive.test.mjs scripts/poracode-cli-qualification.test.mjs scripts/publish-npm-package.test.mjs packages/poracode-cli/test/launcher.test.mjs scripts/update-test-durations.test.mjs scripts/wait-for-run-artifact.test.mjs scripts/dispatch-npm-publish.test.mjs scripts/build-standalone-archive.test.mjs scripts/install-script.test.mjs scripts/package-managers.test.mjs scripts/installer-qualification.test.mjs
+        run: node --test scripts/ci-server-artifact-meta.test.mjs scripts/qualification-http.test.mjs scripts/server-n1-qualification.test.mjs scripts/package-chrome-extension.test.mjs scripts/chrome-extension-worker.test.mjs scripts/ci-change-*.test.mjs scripts/qualify-nightly-pwa.test.mjs scripts/nightly-pwa-workflows.test.mjs scripts/deploy-website-workflow.test.mjs scripts/native-ci-workflows.test.mjs scripts/qualify-release-pwa.test.mjs scripts/server-gate-workflows.test.mjs scripts/prepare-forge-http.test.mjs scripts/verify-server-tarball-contents.test.mjs scripts/prepare-server-native.test.mjs scripts/server-release-install.test.mjs scripts/runtime-closure.test.mjs scripts/generate-runtime-manifest.test.mjs scripts/set-release-version.test.mjs scripts/build-ssh-runtime-archive.test.mjs scripts/poracode-cli-qualification.test.mjs scripts/publish-npm-package.test.mjs packages/poracode-cli/test/launcher.test.mjs scripts/update-test-durations.test.mjs scripts/wait-for-run-artifact.test.mjs scripts/dispatch-npm-publish.test.mjs scripts/build-standalone-archive.test.mjs scripts/install-script.test.mjs scripts/package-managers.test.mjs scripts/installer-qualification.test.mjs
 
       - name: Desktop CLI packaging and bootstrap regressions
         run: node --test scripts/prepare-desktop-cli.test.mjs
@@ -314,6 +314,10 @@ jobs:
         run: >-
           cargo test --locked -p poracode-framing -p poracode-hello
           -p poracode-custody -p poracode-paths -p poracode-terminal
+
+      - name: Test WSL native helpers
+        if: runner.os == 'Linux'
+        run: cargo test --locked -p poracode-wslfs -p poracode-wslexec
 
       - name: Lint foundational crates and service launcher
         run: >-
@@ -641,8 +645,13 @@ jobs:
           -p poracode-execd
           -p poracode-git-helper
           -p poracode-hostdb-writer
+          -p poracode-hostd
+          -p poracode-usage-scanner
+          -p poracode-chrome-native-host
           -p poracode-hostdb-shadow
           -p poracode-credstore
+          -p poracode-wslfs
+          -p poracode-wslexec
 
       - name: Upload debug native helpers
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -652,8 +661,13 @@ jobs:
             native/target/debug/poracode-execd
             native/target/debug/poracode-git-helper
             native/target/debug/poracode-hostdb-writer
+            native/target/debug/poracode-hostd
+            native/target/debug/poracode-usage-scanner
+            native/target/debug/poracode-chrome-native-host
             native/target/debug/poracode-hostdb-shadow
             native/target/debug/poracode-credstore
+            native/target/debug/poracode-wslfs
+            native/target/debug/poracode-wslexec
           if-no-files-found: error
           overwrite: true
           compression-level: 1

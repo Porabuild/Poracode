@@ -8,12 +8,13 @@ import {
   createClosedDatabaseTemplate,
   type ClosedDatabaseTemplate,
 } from "./migratedDatabase.testFixtures";
-import { dbUpsertProject, dbUpsertThread } from "./projectsThreads";
+import { dbUpsertThread } from "./threadWrites.testFixtures";
+import { dbUpsertProject } from "./projectWrites.testFixtures";
 import {
   dbArchiveDoneThreads,
   dbIsThreadPurgeEligible,
   dbSelectPurgeCandidateThreadIds,
-} from "./threadHousekeeping";
+} from "./threadHousekeeping.testFixtures";
 import { nativeBindingEnv, sqliteAvailable } from "./runtimeItems.testFixtures";
 
 function testProject(id: string): Project {

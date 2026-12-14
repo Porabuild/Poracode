@@ -1,15 +1,20 @@
+import "@/host/remote/server/commandReceiptStore.testFixtures";
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { appendFile } from "node:fs/promises";
 import { connect, createServer as createNetServer, type AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { useNativeManagedHostFixture } from "@/host/managedHost.testFixtures";
 import {
   REMOTE_PROTOCOL_VERSION_HEADER,
   REMOTE_PROTOCOL_VERSION_HEADER_VALUE,
 } from "@/shared/remote";
 import { REMOTE_HTTP_ROUTES } from "@/shared/remote/contract";
-import { RemoteAccessServer, type RemoteAccessServerOptions } from "./RemoteAccessServer";
+import {
+  RemoteAccessServer,
+  type RemoteAccessServerOptions,
+} from "./RemoteAccessServer.testFixtures";
 import { RemotePortForwardGateway } from "./RemotePortForwardGateway";
 import {
   REMOTE_AUDIT_LOG_VERSION,
@@ -17,11 +22,16 @@ import {
   createRemoteAuditLog,
   remoteAuditLogPath,
   type RemoteAuditEvent,
-} from "./server/auditLog";
+} from "./server/auditLog.testFixtures";
 
 /** Hoisted mock handles the audit test asserts against. */
 const dbGetThreadMock = vi.fn<(...args: unknown[]) => unknown>(() => null);
+const managedRoot = vi.hoisted(() => ({ value: "" }));
 
+vi.mock("@/host/db/asyncReads", async (original) => ({
+  ...(await original<typeof import("@/host/db/asyncReads")>()),
+  readDatabaseAsync: (await import("./server/snapshotReads.testFixtures")).readFixtureDatabaseAsync,
+}));
 vi.mock("@/host/db", () => {
   const appState = new Map<string, string>();
   return {
@@ -33,9 +43,27 @@ vi.mock("@/host/db", () => {
       appState.set(key, value);
     }),
     dbGetThreadRuntimeItem: vi.fn<() => undefined>(() => undefined),
-    dbClaimRemoteCommand: vi.fn<() => { state: "claimed" }>(() => ({ state: "claimed" })),
-    dbCompleteRemoteCommand: vi.fn<() => void>(),
-    dbFailRemoteCommand: vi.fn<() => void>(),
+  };
+});
+vi.mock("@/host/db/projectsThreads.testFixtures", () => ({
+  dbGetProjects: vi.fn(() => []),
+  dbGetProject: vi.fn(() => null),
+  dbGetState: vi.fn(() => null),
+  dbFindProjectByLocation: vi.fn(() => null),
+  dbGetThread: (...args: unknown[]) => dbGetThreadMock(...args),
+  dbGetThreads: vi.fn(() => []),
+  dbGetThreadsPage: vi.fn(() => ({ threads: [], nextCursor: null })),
+}));
+vi.mock("@/host/db/asyncWrites", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/host/db/asyncWrites")>();
+  const fixture = await import("@/host/managedHost.testFixtures");
+  const writer = {
+    executeOp: <T>(op: string, params: Record<string, unknown>) =>
+      fixture.executeNativeManagedHostTestOperation<T>(managedRoot.value, op, params),
+  };
+  return {
+    ...actual,
+    getAsyncDatabaseWrites: () => (managedRoot.value ? writer : actual.getAsyncDatabaseWrites()),
   };
 });
 
@@ -43,6 +71,7 @@ const servers: RemoteAccessServer[] = [];
 const tempDirs: string[] = [];
 
 afterEach(async () => {
+  managedRoot.value = "";
   await Promise.all(servers.splice(0).map((server) => server.dispose()));
   for (const dir of tempDirs.splice(0)) {
     rmSync(dir, { recursive: true, force: true });
@@ -168,6 +197,7 @@ describe("RemoteAccessServer Host-header allowlist (Gate 6 item 4.7)", () => {
 });
 
 describe("RemoteAccessServer audit log (Gate 6 item 4.7)", () => {
+  const managedHost = useNativeManagedHostFixture();
   function createAuditDir(): string {
     const dir = mkdtempSync(join(tmpdir(), "poracode-remote-audit-"));
     tempDirs.push(dir);
@@ -208,8 +238,8 @@ describe("RemoteAccessServer audit log (Gate 6 item 4.7)", () => {
       const info = await server.start();
 
       // pair: startup pairing + an independent grant.
-      const exchangeCredential = () => {
-        const pairingUrl = server.issueIndependentPairingUrl("Auditor");
+      const exchangeCredential = async () => {
+        const pairingUrl = await server.issueIndependentPairingUrl("Auditor");
         return new URLSearchParams(new URL(pairingUrl).hash.slice(1)).get("token");
       };
 
@@ -219,7 +249,7 @@ describe("RemoteAccessServer audit log (Gate 6 item 4.7)", () => {
         headers: { "content-type": "application/json" },
         body: JSON.stringify({
           grantType: "pairing-token",
-          credential: exchangeCredential(),
+          credential: await exchangeCredential(),
           client: { label: "Auditor desktop", deviceType: "desktop" },
         }),
       });
@@ -294,7 +324,9 @@ describe("RemoteAccessServer audit log (Gate 6 item 4.7)", () => {
         body: new Uint8Array([1, 2, 3]),
       });
       expect(attachment.status).toBe(200);
-      const attachmentPath = join(auditDir, "note.png");
+      const { root } = managedHost();
+      managedRoot.value = root;
+      const attachmentPath = join(root, "note.png");
       writeFileSync(attachmentPath, Buffer.from([0x89, 0x50, 0x4e, 0x47]));
       const image = await fetch(
         new URL(`/api/files/image?path=${encodeURIComponent(attachmentPath)}`, info.httpBaseUrl),
@@ -311,7 +343,7 @@ describe("RemoteAccessServer audit log (Gate 6 item 4.7)", () => {
       expect(forward.status).toBe(200);
 
       // revoke.
-      expect(server.revokeAccessSession(sessionId!)).toBe(true);
+      expect(await server.revokeAccessSession(sessionId!)).toBe(true);
 
       const events = await readAuditLines(auditDir, audit);
       const kinds = events.map((event) => event.kind);
@@ -371,7 +403,7 @@ describe("RemoteAccessServer audit log (Gate 6 item 4.7)", () => {
     const audit = createRemoteAuditLog(auditDir);
     const server = createServer({ audit });
     const info = await server.start();
-    const pairingUrl = server.issueIndependentPairingUrl("Auditor");
+    const pairingUrl = await server.issueIndependentPairingUrl("Auditor");
     const credential = new URLSearchParams(new URL(pairingUrl).hash.slice(1)).get("token");
     const tokenResponse = await fetch(new URL("/oauth/token", info.httpBaseUrl), {
       method: "POST",

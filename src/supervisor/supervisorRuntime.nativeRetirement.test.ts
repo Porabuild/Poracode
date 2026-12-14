@@ -10,7 +10,7 @@ beforeEach(() => {
   retireKeychain.mockReset().mockResolvedValue(undefined);
 });
 
-function runtimeFixture(disposeNativeRuntime: () => Promise<void>) {
+function runtimeFixture() {
   const dispose = vi.fn<() => void>();
   const closeThreads = vi.fn<() => Promise<boolean>>(async () => true);
   const closeHooks = vi.fn<() => Promise<void>>(async () => {});
@@ -19,7 +19,6 @@ function runtimeFixture(disposeNativeRuntime: () => Promise<void>) {
   const closeExecutor = vi.fn<() => Promise<void>>(async () => {});
   const disposeHexVoice = vi.fn<() => Promise<void>>(async () => {});
   const runtime = Object.assign(Object.create(SupervisorRuntime.prototype), {
-    disposeNativeRuntime,
     agentRegistryService: { disposeAcpAuthentications: closeAuthentications },
     disposeWindowsPowerShellPreference: dispose,
     disposeWslCredentialProjectScope: dispose,
@@ -55,17 +54,18 @@ function runtimeFixture(disposeNativeRuntime: () => Promise<void>) {
 
 it("reports an unconfirmed executor shutdown", async () => {
   const failure = new Error("executor shutdown was not confirmed");
-  const f = runtimeFixture(async () => {});
+  const f = runtimeFixture();
   f.closeExecutor.mockRejectedValue(failure);
   await expect(f.runtime.disposeAsync()).rejects.toMatchObject({ errors: [failure] });
 });
 
-it("starts ordinary child teardown while native extraction retirement is still joining", async () => {
+it("starts ordinary child teardown while executor shutdown is still joining", async () => {
   let release!: () => void;
   const pending = new Promise<void>((resolve) => {
     release = resolve;
   });
-  const f = runtimeFixture(() => pending);
+  const f = runtimeFixture();
+  f.closeExecutor.mockReturnValue(pending);
   const disposing = f.runtime.disposeAsync();
   try {
     await Promise.resolve();
@@ -77,11 +77,10 @@ it("starts ordinary child teardown while native extraction retirement is still j
   expect(f.disposeHexVoice).toHaveBeenCalledOnce();
 });
 
-it("reports failed native retirement after closing the other owned sessions and hooks", async () => {
-  const failure = new Error("extraction exit could not be confirmed");
-  const f = runtimeFixture(async () => {
-    throw failure;
-  });
+it("reports failed executor retirement after closing the other owned sessions and hooks", async () => {
+  const failure = new Error("executor exit could not be confirmed");
+  const f = runtimeFixture();
+  f.closeExecutor.mockRejectedValue(failure);
   await expect(f.runtime.disposeAsync()).rejects.toMatchObject({ errors: [failure] });
   expect(f.closeThreads).toHaveBeenCalledOnce();
   expect(f.closeHooks).toHaveBeenCalledOnce();
@@ -90,7 +89,7 @@ it("reports failed native retirement after closing the other owned sessions and 
 it("joins pending Keychain clients without delaying other owned sessions", async () => {
   const pending = Promise.withResolvers<void>();
   retireKeychain.mockReturnValue(pending.promise);
-  const f = runtimeFixture(async () => {});
+  const f = runtimeFixture();
   let completed = false;
   const disposing = f.runtime.disposeAsync().then(() => {
     completed = true;
@@ -107,7 +106,7 @@ it("joins pending Keychain clients without delaying other owned sessions", async
 it("reports failed Keychain retirement after closing other owned sessions and hooks", async () => {
   const failure = new Error("Keychain client exit could not be confirmed");
   retireKeychain.mockRejectedValue(failure);
-  const f = runtimeFixture(async () => {});
+  const f = runtimeFixture();
   await expect(f.runtime.disposeAsync()).rejects.toMatchObject({ errors: [failure] });
   expect(f.closeThreads).toHaveBeenCalledOnce();
   expect(f.closeHooks).toHaveBeenCalledOnce();
@@ -115,7 +114,7 @@ it("reports failed Keychain retirement after closing other owned sessions and ho
 
 it("joins controlled authentication retirement while still retiring ordinary sessions", async () => {
   const pending = Promise.withResolvers<void>();
-  const f = runtimeFixture(async () => {});
+  const f = runtimeFixture();
   f.closeAuthentications.mockReturnValue(pending.promise);
   let completed = false;
   const disposed = f.runtime.disposeAsync().then(() => {
@@ -132,7 +131,7 @@ it("joins controlled authentication retirement while still retiring ordinary ses
 
 it("joins OAuth retirement without delaying ordinary child shutdown", async () => {
   const pending = Promise.withResolvers<void>();
-  const f = runtimeFixture(async () => {});
+  const f = runtimeFixture();
   f.closeOAuth.mockReturnValue(pending.promise);
   let completed = false;
   const disposed = f.runtime.disposeAsync().then(() => {
@@ -151,7 +150,7 @@ it("joins OAuth retirement without delaying ordinary child shutdown", async () =
 
 it("reports failed OAuth retirement after joining other owned sessions", async () => {
   const failure = new Error("OAuth listener retirement could not be confirmed");
-  const f = runtimeFixture(async () => {});
+  const f = runtimeFixture();
   f.closeOAuth.mockRejectedValue(failure);
   await expect(f.runtime.disposeAsync()).rejects.toMatchObject({ errors: [failure] });
   expect(f.closeThreads).toHaveBeenCalledOnce();

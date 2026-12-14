@@ -19,7 +19,7 @@ import { deriveForwardOwner, ForwardOriginPolicy } from "./portForward/forwardOr
 import { createForwardOriginIdentity } from "./portForward/forwardOriginIdentity";
 import { FORWARD_ORIGIN_EXCHANGE_PATH, PortProxy } from "./portForward/portProxy";
 import { rawRequestWithAuthority, type CleanupRegistry } from "./portForward/testFixtures";
-import { RemoteAccessServer, type RemoteAccessServerOptions } from "./RemoteAccessServer";
+import { RemoteAccessServer, type RemoteAccessServerOptions } from "./RemoteAccessServer.testFixtures";
 import type { RemoteAccessServerHost } from "./remoteAccessServerTypes";
 import { RemotePortForwardGateway } from "./RemotePortForwardGateway";
 
@@ -91,8 +91,11 @@ async function expectEcho(socket: WebSocket, text: string): Promise<void> {
   expect(String((await reply)[0])).toBe(text);
 }
 
-function environmentSocketUrl(host: ParentHostHandle, childPath = "/ws?ticket=child"): string {
-  const parent = host.gateway.mintWebSocketTicket({
+async function environmentSocketUrl(
+  host: ParentHostHandle,
+  childPath = "/ws?ticket=child",
+): Promise<string> {
+  const parent = await host.gateway.mintWebSocketTicket({
     parentAccessToken: host.parentAccessToken,
     environmentId: "env-1",
   });
@@ -116,7 +119,7 @@ describe("environment proxy upgrades", () => {
 
     const sockets: WebSocket[] = [];
     for (let index = 0; index < SOCKETS; index += 1) {
-      const opened = await openSocket(environmentSocketUrl(host));
+      const opened = await openSocket(await environmentSocketUrl(host));
       expect(opened.status).toBe(101);
       sockets.push(opened.socket);
     }
@@ -136,7 +139,7 @@ describe("environment proxy upgrades", () => {
     expect(ticket.status).toBe(200);
 
     // Revocation still closes every socket; each lease returns exactly once.
-    host.server.revokeAccessSession(sessionId);
+    await host.server.revokeAccessSession(sessionId);
     await Promise.all(sockets.map((socket) => closed(socket)));
     await vi.waitFor(() => {
       expect(host.gateway.activeLegCount()).toBe(0);
@@ -189,12 +192,12 @@ describe("environment proxy upgrades", () => {
     };
 
     host.targets.connect("env-1", (child.address() as AddressInfo).port);
-    expect((await openSocket(environmentSocketUrl(host, "/refuse"))).status).toBe(403);
+    expect((await openSocket(await environmentSocketUrl(host, "/refuse"))).status).toBe(403);
     await settled("refused");
 
     // A pending handshake keeps its slot; a client that gives up on it is torn
     // down and the slot returns exactly once.
-    const abandoned = new WebSocket(environmentSocketUrl(host, "/stall"));
+    const abandoned = new WebSocket(await environmentSocketUrl(host, "/stall"));
     abandoned.on("error", () => {});
     cleanup.push(async () => abandoned.terminate());
     await vi.waitFor(() => expect(childSockets).toHaveLength(2));
@@ -208,7 +211,7 @@ describe("environment proxy upgrades", () => {
     const closedPort = (unreachable.address() as AddressInfo).port;
     await new Promise<void>((resolve) => unreachable.close(() => resolve()));
     host.targets.connect("env-1", closedPort);
-    expect((await openSocket(environmentSocketUrl(host))).status).toBe(0);
+    expect((await openSocket(await environmentSocketUrl(host))).status).toBe(0);
     await settled("unreachable");
 
     const invalid = await openSocket(
@@ -222,7 +225,7 @@ describe("environment proxy upgrades", () => {
     const { host, upgradeSockets } = await startEnvironmentHost();
     const upstream = await startWsUpstream(cleanup);
     host.targets.connect("env-1", upstream.port);
-    const opened = await openSocket(environmentSocketUrl(host));
+    const opened = await openSocket(await environmentSocketUrl(host));
     expect(opened.status).toBe(101);
     expectNoIngressHeld(host.server, upgradeSockets);
     expect(host.gateway.activeLegCount()).toBe(1);

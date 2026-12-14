@@ -1,5 +1,7 @@
-import { mkdtempSync, rmSync } from "node:fs";
-import { tmpdir } from "node:os";
+vi.mock(
+  "@/host/remote/push/PushRegistrationStore",
+  async () => import("@/host/remote/push/PushRegistrationStore.testFixtures"),
+);
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { defaultSharedSettings, type SharedSettings } from "@/shared/settings";
@@ -93,16 +95,16 @@ const h = vi.hoisted(() => {
       h.publishedSupervisorEvents.push(event);
     }
 
-    issuePairingUrl() {
+    async issuePairingUrl() {
       this.issuePairingUrlCalls += 1;
       return `http://127.0.0.1:43123/pair#token=rotated-${this.issuePairingUrlCalls}`;
     }
 
-    mintLoopbackRendererCredential(): {
+    async mintLoopbackRendererCredential(): Promise<{
       endpoint: string;
       pairingUrl: string;
       expiresAt: string;
-    } | null {
+    } | null> {
       if (!this.info) return null;
       const credential = `renderer-${this.id}-${this.mintedCredentials.length + 1}`;
       this.mintedCredentials.push(credential);
@@ -148,7 +150,9 @@ vi.mock("@/host/db", () => ({
   dbGetProject: () => null,
   dbGetThread: () => null,
   dbUpdateProject: vi.fn<(project: unknown) => void>(),
-  dbUpsertProject: vi.fn<(project: unknown, index: number) => void>(),
+}));
+vi.mock("@/host/schedules/homeProject", () => ({
+  ensureHomeProjectRow: vi.fn<() => Promise<void>>(async () => {}),
 }));
 vi.mock("@/host/sharedSettingsFile", () => ({
   readSharedSettingsFile: () => h.settings,
@@ -164,13 +168,30 @@ vi.mock("@/host/remote/config", async (importOriginal) => ({
   remoteForwardBaseUrl: () => undefined,
   resolveRemoteAccessPort: async () => 43123,
 }));
+vi.mock("@/host/remote/portForward/forwardOriginSecret", () => ({
+  readOrCreateForwardOriginSecret: async () => "A".repeat(43),
+}));
+vi.mock("@/host/remote/remoteAccessPortMemory", async (original) => {
+  const ports = new Map<string, number>();
+  return {
+    ...(await original<typeof import("@/host/remote/remoteAccessPortMemory")>()),
+    preferredRemoteAccessPort: async (root: string, host: string) =>
+      ports.get(root + "|" + host) ??
+      (await import("@/host/remote/config")).DEFAULT_REMOTE_ACCESS_PORT,
+    rememberRemoteAccessPort: async (root: string, host: string, port: number) => {
+      ports.set(root + "|" + host, port);
+    },
+  };
+});
 vi.mock("@/host/remote/identity", () => ({
   readOrCreateRemoteAccessIdentity: () => ({ desktopId: "fixture-host", label: "Fixture" }),
 }));
-vi.mock("@/host/remote/auth", async (importOriginal) => ({
-  ...(await importOriginal<typeof import("@/host/remote/auth")>()),
-  createPersistentRemoteAuthStore: () => ({}),
+vi.mock("@/host/remote/server/auditLog", async (original) => ({
+  ...(await original<typeof import("@/host/remote/server/auditLog")>()),
+  createRemoteAuditLog: () => ({ record: vi.fn(), rotate: vi.fn() }),
 }));
+vi.mock("@/host/remote/managedAuth", () => ({ ManagedRemoteAuth: { open: async () => ({}) } }));
+vi.mock("@/host/remote/managedRoutes", () => ({ bindRemoteManagedRoutes: async () => undefined }));
 vi.mock("@/host/remote/portForward/portForwarding", () => ({
   createPortForwarding: (options: { bindHost: string; remoteAccessPort: number }) => {
     h.portForwardingBinds.push({
@@ -224,8 +245,10 @@ import {
   type DesktopRemoteAccessController,
 } from "./DesktopRemoteAccessController";
 import { ProjectWatchLeases } from "@/host/gitState";
+import { useNativeRemoteProfile } from "@/host/remote/nativeRemoteProfile.testFixtures";
 
-const fixtures: Array<{ root: string; controller: DesktopRemoteAccessController }> = [];
+const fixtures: Array<{ controller: DesktopRemoteAccessController }> = [];
+const profileDir = useNativeRemoteProfile();
 
 beforeEach(() => {
   vi.stubEnv("PORACODE_REMOTE_ACCESS_HOST", undefined);
@@ -250,9 +273,8 @@ beforeEach(() => {
 });
 
 afterEach(async () => {
-  for (const { root, controller } of fixtures.splice(0)) {
+  for (const { controller } of fixtures.splice(0)) {
     await controller.dispose().catch(() => {});
-    rmSync(root, { recursive: true, force: true });
   }
   vi.restoreAllMocks();
   vi.unstubAllEnvs();
@@ -264,7 +286,7 @@ async function fixture(
     readonly runThreadMutation?: RemoteAccessServerOptions["runThreadMutation"];
   } = {},
 ): Promise<DesktopRemoteAccessController> {
-  const root = mkdtempSync(join(tmpdir(), "poracode-desktop-loopback-"));
+  const root = profileDir();
   const controller = createDesktopRemoteAccessController({
     ...overrides,
     appVersion: "fixture",
@@ -274,6 +296,7 @@ async function fixture(
     truncateThreadRuntime: vi.fn<NonNullable<RemoteAccessServerOptions["truncateThreadRuntime"]>>(),
     dispatchThreadCommand: () => false,
     settingsWrites: {
+      readSettings: () => h.settings,
       commitCompatPatch: async (patch) => {
         const merged = { ...h.settings } as Record<string, unknown>;
         for (const [key, value] of Object.entries(patch)) {
@@ -322,7 +345,7 @@ async function fixture(
     gitStateService: {} as never,
     updates: {} as never,
   });
-  fixtures.push({ root, controller });
+  fixtures.push({ controller });
   return controller;
 }
 
@@ -614,11 +637,8 @@ describe("managed always-on loopback server", () => {
     expect(parsed.endpoint.startsWith("http://127.0.0.1:")).toBe(true);
     expect(parsed.pairingUrl.startsWith(parsed.endpoint)).toBe(true);
     expect(parsed.pairingUrl).toContain("#token=renderer-1-1");
-    const { dbUpsertProject } = await import("@/host/db");
-    expect(dbUpsertProject).toHaveBeenCalledWith(
-      expect.objectContaining({ id: "__lightcode_home__", disabled: true }),
-      0,
-    );
+    const { ensureHomeProjectRow } = await import("@/host/schedules/homeProject");
+    expect(ensureHomeProjectRow).toHaveBeenCalled();
     // The renderer credential is minted per ask, without rotating the QR.
     const second = await controller.getManagedLoopbackBootstrap();
     expect((second as ManagedLoopbackBootstrap).pairingUrl).toContain("#token=renderer-1-2");

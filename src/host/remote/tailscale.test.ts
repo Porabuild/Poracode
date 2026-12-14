@@ -1,4 +1,11 @@
 import { describe, expect, it, vi } from "vitest";
+
+const managedInvoke = vi.hoisted(() => vi.fn());
+vi.mock("@/host/db/asyncWrites", () => ({
+  getAsyncDatabaseWrites: () => ({ managedRoot: "/profile" }),
+}));
+vi.mock("@/host/managedHost", () => ({ bindManagedHost: () => managedInvoke }));
+
 import {
   buildTailscaleHttpsUrl,
   disableTailscaleServe,
@@ -8,6 +15,42 @@ import {
   type TailscaleLaunchDeps,
   type TailscaleRunner,
 } from "./tailscale";
+
+describe("managed native Tailscale runner", () => {
+  it("routes status through the managed host and preserves status output", async () => {
+    managedInvoke.mockResolvedValueOnce({
+      stdout: JSON.stringify({ BackendState: "Running", Self: { DNSName: "host.ts.net." } }),
+      stderr: "",
+      code: 0,
+      notFound: false,
+    });
+    await expect(probeTailscaleStatus()).resolves.toMatchObject({
+      state: "running",
+      dnsName: "host.ts.net",
+    });
+    expect(managedInvoke).toHaveBeenCalledWith("host.tailscale.run", { action: "status" });
+  });
+
+  it("routes serve setup with the requested loopback port", async () => {
+    managedInvoke.mockResolvedValueOnce({ stdout: "", stderr: "", code: 0, notFound: false });
+    await expect(enableTailscaleServe(38987)).resolves.toEqual({ ok: true });
+    expect(managedInvoke).toHaveBeenCalledWith("host.tailscale.run", {
+      action: "serveEnable",
+      port: 38987,
+    });
+  });
+
+  it("maps a native missing-binary result to not-installed", async () => {
+    managedInvoke.mockResolvedValueOnce({
+      stdout: "",
+      stderr: "",
+      code: null,
+      notFound: true,
+      spawnError: "No such file or directory",
+    });
+    await expect(probeTailscaleStatus()).resolves.toEqual({ state: "not-installed" });
+  });
+});
 
 function runnerReturning(stdout: string): TailscaleRunner {
   return vi.fn<TailscaleRunner>(async () => ({ stdout, stderr: "" }));

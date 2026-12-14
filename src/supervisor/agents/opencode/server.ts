@@ -1,5 +1,9 @@
-import { spawn, type ChildProcess } from "node:child_process";
-import { terminateChildProcessTree } from "@/shared/processTree";
+import { StringDecoder } from "node:string_decoder";
+import {
+  startAcpTerminalTransport,
+  type ProviderTransportProcess,
+} from "@/shared/native/providerTransportClient";
+import { stopProviderTransport } from "@/shared/native/stopProviderTransport";
 import { ExpectedStructuredRuntimeError, type CommandSpec } from "../base";
 import { classifyOpenCodeError } from "./opencodeErrors";
 
@@ -8,18 +12,30 @@ const URL_REGEX = /on\s+(https?:\/\/[^\s]+)/;
 const PASSWORD_LINE_PREFIX = "server password";
 const PASSWORD_REGEX = /^server password (\S+)$/;
 const READY_TIMEOUT_MS = 15_000;
-const POSIX_TERM_GRACE_MS = 1_000;
 
 /** Environmental/provider readiness failure, distinct from runtime defects. */
 export class OpenCodeReadinessTimeoutError extends ExpectedStructuredRuntimeError {
   override readonly name = "OpenCodeReadinessTimeoutError";
 }
 
-const activeServerChildren = new Set<ChildProcess>();
+const activeServerChildren = new Set<ProviderTransportProcess>();
+const stoppingServerChildren = new Map<ProviderTransportProcess, Promise<void>>();
 let processExitCleanupRegistered = false;
 
+export interface OpenCodeServerChildObserver {
+  readonly exitCode: number | null;
+  once(
+    event: "exit",
+    listener: (code: number | null, signal: NodeJS.Signals | null) => void,
+  ): void;
+  off(
+    event: "exit",
+    listener: (code: number | null, signal: NodeJS.Signals | null) => void,
+  ): void;
+}
+
 export interface OpenCodeServerHandle {
-  readonly child: ChildProcess;
+  readonly child: OpenCodeServerChildObserver;
   readonly baseUrl: Promise<string>;
   /** Server-generated Basic password, announced on stdout after the URL. */
   readonly password: Promise<string>;
@@ -33,56 +49,41 @@ interface PendingResolve {
   reject(err: Error): void;
 }
 
-function terminateOpenCodeServerChildNow(child: ChildProcess): void {
-  if (typeof child.pid !== "number") return;
-  if (child.exitCode !== null || child.killed) return;
-
-  if (process.platform === "win32") {
-    terminateChildProcessTree(child);
-    return;
-  }
-
-  try {
-    process.kill(-child.pid, "SIGKILL");
-  } catch {
-    try {
-      process.kill(child.pid, "SIGKILL");
-    } catch {
-      // Already gone.
-    }
-  }
+function stopOpenCodeServerChild(child: ProviderTransportProcess): Promise<void> {
+  const existing = stoppingServerChildren.get(child);
+  if (existing) return existing;
+  const stopping = stopProviderTransport(child).finally(() => {
+    stoppingServerChildren.delete(child);
+  });
+  stoppingServerChildren.set(child, stopping);
+  return stopping;
 }
 
 /** Terminate only `opencode serve` children spawned through {@link spawnOpenCodeServer}. */
 export function disposeSpawnedOpenCodeServerHandles(): void {
   for (const child of activeServerChildren) {
-    terminateOpenCodeServerChildNow(child);
+    void stopOpenCodeServerChild(child).catch(() => undefined);
   }
-  activeServerChildren.clear();
 }
 
 function registerProcessExitCleanup(): void {
   if (processExitCleanupRegistered) return;
   processExitCleanupRegistered = true;
-  process.once("exit", disposeSpawnedOpenCodeServerHandles);
+  process.once("exit", () => disposeSpawnedOpenCodeServerHandles());
 }
 
 export function spawnOpenCodeServer(commandSpec: CommandSpec): OpenCodeServerHandle {
   registerProcessExitCleanup();
-  const isWin = process.platform === "win32";
-  const child = spawn(commandSpec.command, commandSpec.args, {
-    cwd: commandSpec.cwd,
-    env: {
-      ...process.env,
-      ...commandSpec.env,
-    },
-    stdio: ["pipe", "pipe", "pipe"],
-    shell: false,
-    windowsHide: true,
-    // POSIX: own process group so dispose() can `kill(-pid, ...)` to take
-    // the whole tree down (opencode forks subprocesses for tools).
-    // Windows has no process groups; taskkill /T handles the tree.
-    detached: !isWin,
+  const env: Record<string, string> = {};
+  for (const [key, value] of Object.entries(process.env)) {
+    if (typeof value === "string") env[key] = value;
+  }
+  Object.assign(env, commandSpec.env);
+  const { child, ready } = startAcpTerminalTransport({
+    command: commandSpec.command,
+    args: commandSpec.args,
+    ...(commandSpec.cwd ? { cwd: commandSpec.cwd } : {}),
+    env,
   });
   activeServerChildren.add(child);
 
@@ -92,6 +93,8 @@ export function spawnOpenCodeServer(commandSpec: CommandSpec): OpenCodeServerHan
   let baseUrl: string | undefined;
   let password: string | undefined;
   let pending: PendingResolve | undefined;
+  const stdoutDecoder = new StringDecoder("utf8");
+  const stderrDecoder = new StringDecoder("utf8");
 
   const readyPromise = new Promise<{ baseUrl: string; password: string }>((resolve, reject) => {
     pending = { resolve, reject };
@@ -117,7 +120,6 @@ export function spawnOpenCodeServer(commandSpec: CommandSpec): OpenCodeServerHan
     );
   });
   child.once("exit", (code, signal) => {
-    activeServerChildren.delete(child);
     if (!baseUrl || !password) {
       const detail = formatOutput();
       const exitMessage = `opencode serve exited before ready (code=${code} signal=${signal}).${detail}`;
@@ -135,7 +137,6 @@ export function spawnOpenCodeServer(commandSpec: CommandSpec): OpenCodeServerHan
       );
     }
   });
-
   const readyTimeout = setTimeout(() => {
     if (!baseUrl || !password) {
       pending?.reject(
@@ -153,8 +154,7 @@ export function spawnOpenCodeServer(commandSpec: CommandSpec): OpenCodeServerHan
   // Don't keep the event loop alive on this timer.
   if (typeof readyTimeout.unref === "function") readyTimeout.unref();
 
-  child.stdout?.setEncoding("utf8");
-  child.stdout?.on("data", (chunk: string) => {
+  const consumeStdout = (chunk: string): void => {
     stdoutBuf += chunk;
     // Scan complete lines for the two ready markers: the bind URL first, then
     // the generated password the server prints right after it. A partial
@@ -181,9 +181,8 @@ export function spawnOpenCodeServer(commandSpec: CommandSpec): OpenCodeServerHan
     // possible password fragment as a new line.
     if (stdoutBuf.length > 64_000) stdoutBuf = stdoutBuf.slice(0, 64_000);
     settleIfReady();
-  });
-  child.stderr?.setEncoding("utf8");
-  child.stderr?.on("data", (chunk: string) => {
+  };
+  const consumeStderr = (chunk: string): void => {
     // opencode emits structured `INFO ...` lines on stderr when run with
     // --print-logs; treat as diagnostic output, not errors.
     stderrBuf += chunk;
@@ -191,6 +190,36 @@ export function spawnOpenCodeServer(commandSpec: CommandSpec): OpenCodeServerHan
     if (stderrBuf.length > 64_000) {
       stderrBuf = stderrBuf.slice(-32_000);
     }
+  };
+  child.messages.on("data", (message: unknown) => {
+    if (!message || typeof message !== "object") return;
+    const output = message as { kind?: unknown; stream?: unknown; data?: unknown };
+    if (
+      output.kind !== "terminalOutput" ||
+      (output.stream !== "stdout" && output.stream !== "stderr") ||
+      typeof output.data !== "string"
+    ) {
+      return;
+    }
+    const bytes = Buffer.from(output.data, "base64");
+    if (output.stream === "stdout") consumeStdout(stdoutDecoder.write(bytes));
+    else consumeStderr(stderrDecoder.write(bytes));
+  });
+  child.once("close", () => {
+    consumeStdout(stdoutDecoder.end());
+    consumeStderr(stderrDecoder.end());
+    activeServerChildren.delete(child);
+  });
+
+  void ready.catch((error: unknown) => {
+    pending?.reject(
+      new Error(
+        classifyOpenCodeError({
+          cause: error,
+          operation: "spawn opencode serve",
+        }),
+      ),
+    );
   });
 
   function formatOutput(): string {
@@ -207,50 +236,11 @@ export function spawnOpenCodeServer(commandSpec: CommandSpec): OpenCodeServerHan
     return parts.join("");
   }
 
-  let disposed = false;
-  async function dispose(): Promise<void> {
-    if (disposed) return;
-    disposed = true;
+  let disposePromise: Promise<void> | undefined;
+  function dispose(): Promise<void> {
     clearTimeout(readyTimeout);
-    if (child.exitCode !== null || child.killed) return;
-
-    if (isWin) {
-      // taskkill /T /F walks the descendant tree. Cleanest available signal
-      // on Windows; no graceful equivalent exists for our use case.
-      terminateChildProcessTree(child);
-      return;
-    }
-
-    // POSIX: SIGTERM the process group, wait briefly, then SIGKILL.
-    const pid = child.pid;
-    if (typeof pid !== "number") return;
-    try {
-      process.kill(-pid, "SIGTERM");
-    } catch {
-      // Group may be gone; fall back to single-process kill.
-      try {
-        process.kill(pid, "SIGTERM");
-      } catch {
-        return;
-      }
-    }
-    await new Promise<void>((resolve) => {
-      const timer = setTimeout(resolve, POSIX_TERM_GRACE_MS);
-      child.once("exit", () => {
-        clearTimeout(timer);
-        resolve();
-      });
-    });
-    if (child.exitCode !== null) return;
-    try {
-      process.kill(-pid, "SIGKILL");
-    } catch {
-      try {
-        process.kill(pid, "SIGKILL");
-      } catch {
-        // Already gone.
-      }
-    }
+    disposePromise ??= stopOpenCodeServerChild(child);
+    return disposePromise;
   }
 
   return {

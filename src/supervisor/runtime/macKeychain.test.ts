@@ -1,5 +1,4 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { mockExecFileCommand } from "./macKeychain.testFixtures";
 import {
   readMacKeychainFingerprint,
   readMacKeychainPassword,
@@ -13,12 +12,15 @@ const security = vi.hoisted(() =>
     (file: string, args: string[], options: { timeout: number }) => Promise<{ stdout: string }>
   >(),
 );
-vi.mock("node:child_process", async (importOriginal) => ({
-  ...(await importOriginal<typeof import("node:child_process")>()),
-  execFile: Object.assign(vi.fn(), {
-    [Symbol.for("nodejs.util.promisify.custom")]: (...args: Parameters<typeof security>) =>
-      mockExecFileCommand(security(...args)),
-  }),
+const runNative = vi.hoisted(() => vi.fn());
+const resolveCredStoreBinary = vi.hoisted(() => vi.fn(() => "/fixture/credstore"));
+vi.mock("@/shared/native/runNativeCommand", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/shared/native/runNativeCommand")>()),
+  runNativeCommand: runNative,
+}));
+vi.mock("@/backend/ownership/rustCredStore", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/backend/ownership/rustCredStore")>()),
+  resolveCredStoreBinary,
 }));
 
 const ITEM = { service: "test-credentials", account: "test-user" };
@@ -33,6 +35,14 @@ const platformDescriptor = Object.getOwnPropertyDescriptor(process, "platform")!
 beforeEach(() => {
   resetMacKeychainStateForTests();
   security.mockReset();
+  runNative
+    .mockReset()
+    .mockImplementation(
+      (command: string, args: string[], options: { timeout: number; input?: string }) =>
+        command === "/usr/bin/security"
+          ? security(command, args, options)
+          : Promise.resolve({ stdout: '{"ok":true}', stderr: "" }),
+    );
   Object.defineProperty(process, "platform", { value: "darwin", configurable: true });
 });
 
@@ -159,7 +169,7 @@ describe("macOS Keychain authorization", () => {
       expect(call).toEqual([
         "/usr/bin/security",
         ["find-generic-password", "-a", ITEM.account, "-w", "-s", ITEM.service],
-        { timeout: 120_000, encoding: "utf8" },
+        { timeout: 120_000, requireStopConfirmation: true, signal: expect.any(AbortSignal) },
       ]);
     }
   });
@@ -180,7 +190,7 @@ describe("macOS Keychain credential compatibility", () => {
     expect(security).toHaveBeenCalledWith(
       "/usr/bin/security",
       ["find-generic-password", "-a", ITEM.account, "-s", ITEM.service],
-      { timeout: 5_000, encoding: "utf8" },
+      { timeout: 5_000, requireStopConfirmation: true, signal: expect.any(AbortSignal) },
     );
     security.mockResolvedValue({ stdout: ATTRIBUTES.replace("000001Z", "000002Z") });
     await expect(readMacKeychainFingerprint(ITEM)).resolves.not.toBe(FINGERPRINT);
@@ -213,34 +223,34 @@ describe("macOS Keychain credential compatibility", () => {
     ]);
   });
 
-  it("updates password data through the same OS tool without passing ACL changes", async () => {
-    security.mockResolvedValue({ stdout: "" });
+  it("updates password data through the native helper stdin without exposing it in argv", async () => {
     await writeMacKeychainPassword(ITEM, "rotated-password");
-    expect(security).toHaveBeenCalledExactlyOnceWith(
-      "/usr/bin/security",
-      [
-        "add-generic-password",
-        "-U",
-        "-a",
-        ITEM.account,
-        "-s",
-        ITEM.service,
-        "-w",
-        "rotated-password",
-      ],
-      { timeout: 120_000, encoding: "utf8" },
+    expect(runNative).toHaveBeenCalledExactlyOnceWith(
+      "/fixture/credstore",
+      ["--op"],
+      expect.objectContaining({ timeout: 120_000, input: expect.any(String) }),
     );
+    const request = JSON.parse(runNative.mock.calls[0]![2].input as string) as Record<
+      string,
+      string
+    >;
+    expect(request).toEqual({
+      op: "write_generic_password",
+      service: ITEM.service,
+      account: ITEM.account,
+      password: "rotated-password",
+    });
+    expect(runNative.mock.calls[0]![1]).not.toContain("rotated-password");
+    expect(security).not.toHaveBeenCalled();
   });
 
-  it("does not leak a password from execFile errors or retry a denied update", async () => {
-    security.mockRejectedValue(
-      Object.assign(new Error("security -w secret-password"), { code: 51 }),
-    );
+  it("does not leak a password from helper errors or retry a denied update", async () => {
+    runNative.mockImplementationOnce(() => Promise.reject(new Error("private helper failure")));
     await expect(writeMacKeychainPassword(ITEM, "secret-password")).rejects.toThrow(
       /^Unable to update the Keychain password\.$/,
     );
     await expect(writeMacKeychainPassword(ITEM, "replacement")).rejects.toThrow("unavailable");
     await expect(readMacKeychainPassword(ITEM)).resolves.toBeUndefined();
-    expect(security).toHaveBeenCalledOnce();
+    expect(runNative).toHaveBeenCalledOnce();
   });
 });

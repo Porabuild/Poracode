@@ -11,7 +11,7 @@
  * into the same provider-neutral MCP descriptor used for every server.
  *
  * WSL reachability: unlike the browser MCP — which tunnels through the in-WSL
- * `bridge.mjs` reverse proxy (its `/mcp` route is hard-wired to the browser
+ * native reverse proxy (its `/mcp` route is hard-wired to the browser
  * upstream with a fixed env token) — the Crossagents ingress uses PER-THREAD
  * bearer tokens that can't be baked into a shared per-distro proxy. Instead we
  * mirror `BrowserMcpIngress`'s network posture: the supervisor ingress binds

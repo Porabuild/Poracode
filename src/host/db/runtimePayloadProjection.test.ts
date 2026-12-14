@@ -1,3 +1,4 @@
+import "@/host/db/nativeReads.testFixtures";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -8,16 +9,17 @@ import {
   createClosedDatabaseTemplate,
   type ClosedDatabaseTemplate,
 } from "./migratedDatabase.testFixtures";
-import { dbUpsertProject, dbUpsertThread } from "./projectsThreads";
+import { dbUpsertThread } from "./threadWrites.testFixtures";
+import { dbUpsertProject } from "./projectWrites.testFixtures";
 import {
   dbReplaceThreadRuntimeItems,
   dbGetThreadRuntimeItems,
   dbGetThreadRuntimeItemsPage,
 } from "./runtimeItems";
-import { dbGetThreadRuntimeItemCommitted } from "./runtimeItemRead";
-import { dbReadThreadHistoryPagePhase1, dbReadThreadHistoryPhase2 } from "./historyReads";
+import { dbGetThreadRuntimeItemCommitted } from "./runtimeItemRead.testFixtures";
+import { dbReadThreadHistoryPagePhase1, dbReadThreadHistoryPhase2 } from "./historyReads.testFixtures";
 import { installTrustedRuntimePayloadOriginAfterCompleteWrite } from "./runtimePayloadOrigins";
-import { dbMeasureLegacyHistoryCharge } from "./legacyReadCharge";
+import { dbMeasureLegacyHistoryCharge } from "./legacyReadCharge.testFixtures";
 import { PERSISTED_RUNTIME_PAYLOAD_FORMAT_OWNER_KEY } from "@/supervisor/agents/codex/persistedRuntimePayload";
 
 import {

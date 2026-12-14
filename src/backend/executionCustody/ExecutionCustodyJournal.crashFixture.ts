@@ -1,5 +1,5 @@
 import { closeSync, fsyncSync, openSync, readFileSync, renameSync, writeSync } from "node:fs";
-import { ExecutionCustodyJournal, type FaultPoint } from "./ExecutionCustodyJournal";
+import { ExecutionCustodyJournal, type FaultPoint } from "./ExecutionCustodyJournal.testFixtures";
 
 const [path, effectPath, markerPath, faultPoint] = process.argv.slice(2);
 if (!path || !effectPath || !markerPath || !faultPoint) throw new Error("Missing fixture argument");

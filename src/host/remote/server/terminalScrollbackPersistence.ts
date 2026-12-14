@@ -4,14 +4,8 @@ import {
   TerminalColumnHistory,
   type TerminalColumnChange,
 } from "@/shared/terminalColumnHistory";
-import {
-  dbAppendThreadTerminalOutput,
-  dbClearThreadTerminalScrollback,
-  dbMarkThreadTerminalGeneration,
-} from "@/host/db";
 import type { TerminalGenerationBoundary } from "@/shared/contracts/thread";
-import { runRuntimeControlWrite } from "@/host/db/runtimePersistenceRuntime";
-import { getAsyncDatabaseWrites } from "@/host/db/asyncWrites";
+import type { StreamCommitRef } from "@/host/db/terminalScrollbackStore";
 
 const FLUSH_INTERVAL_MS = 250;
 const FLUSH_BATCH_CHARS = 64 * 1024;
@@ -29,14 +23,6 @@ function isHighSurrogate(code: number): boolean {
 
 function isLowSurrogate(code: number): boolean {
   return code >= LOW_SURROGATE_MIN && code <= LOW_SURROGATE_MAX;
-}
-
-interface StreamCommitRef {
-  executionGenerationId: string;
-  streamGenerationId: string;
-  scopeKey: string;
-  rootId: string;
-  highWaterByte: number;
 }
 
 interface PendingOutput {
@@ -84,15 +70,8 @@ export interface TerminalScrollbackAsyncWriter {
 }
 
 export interface TerminalScrollbackPersistenceOptions {
-  append?(
-    threadId: string,
-    data: string,
-    outputLength: number,
-    columnChanges?: TerminalColumnChange[],
-    streamCommit?: StreamCommitRef,
-  ): void;
-  clear?(threadId: string): void;
-  markBoundary?(threadId: string, boundary: TerminalGenerationBoundary): void;
+  /** Captured at host open. Retries and delayed clears never resolve a new owner. */
+  writer: TerminalScrollbackAsyncWriter;
   /**
    * Fires after the scrollback append and ledger commit land in the same
    * committed transaction. The composition wires this to the output-ack path
@@ -109,30 +88,11 @@ export interface TerminalScrollbackPersistenceOptions {
   onOverflow?(threadIds: string[]): void;
   maxPendingBytes?: number;
   maxPendingBytesPerThread?: number;
-  /**
-   * Override for the async scrollback writer resolver (tests). Defaults to
-   * the process-wide `poracode-hostdb-writer --serve` instance once it is
-   * ready; null keeps the synchronous store path (in-memory/test databases).
-   */
-  resolveAsyncWriter?: () => TerminalScrollbackAsyncWriter | null;
 }
 
-/**
- * Coalesces PTY output before SQLite so terminal-heavy agents cannot turn the
- * backend event loop into a per-chunk database writer.
- *
- * B7: when the `poracode-hostdb-writer --serve` process is ready, flushes are
- * posted to it (`append_thread_terminal_output`, `mark_thread_terminal_generation`,
- * `clear_thread_terminal_scrollback`) instead of running synchronous SQLite
- * transactions on the Node event loop. Without an async writer (in-memory or
- * test databases) the same batches go through `terminalScrollbackStore`.
- *
- * B1 bounds: pending output is capped per thread and globally. A write failure
- * is classified by the persistence controller (never thrown into the timer or
- * the supervisor message handler), the batch is retained for retry, and an
- * over-cap retry drops the rebuildable batch with a resync request instead of
- * growing without limit. Canonical chat events never travel this path.
- */
+/** Coalesce rebuildable PTY output for the owning Rust writer. A failed
+ * append is retried separately, ahead of newer output. Excess queued bytes
+ * are shed with a resynchronization request. Chat events never use this queue. */
 export class TerminalScrollbackPersistence {
   private readonly pending = new Map<string, PendingOutput>();
   private readonly pendingBoundaries = new Map<string, TerminalGenerationBoundary[]>();
@@ -141,6 +101,7 @@ export class TerminalScrollbackPersistence {
    * flight; newer output coalesces into a fresh `pending` entry so a batch is
    * never mutated after it has been serialized.
    */
+  private readonly receipts = new Map<Promise<void>, string>();
   private readonly inFlightAppends = new Map<string, InFlightAppend>();
   /**
    * Failed async batches, retried before any newer pending data for the
@@ -160,34 +121,31 @@ export class TerminalScrollbackPersistence {
   private readonly persistedThrough = new Map<string, number>();
   /** Reset epochs: a clear supersedes an append posted before it. */
   private readonly clearEpochs = new Map<string, number>();
+  /** Replacement output waits behind the reset, including after retries
+   * are exhausted. Only a confirmed reset releases this thread's queue. */
+  private readonly clears = new Map<string, "pending" | "posted">();
   /** Boundary writes currently posted for this thread. */
   private readonly boundariesInFlight = new Set<string>();
   /** Threads whose async failure has already been logged (avoids retry spam). */
   private readonly failedAsyncThreads = new Set<string>();
   private timer: ReturnType<typeof setTimeout> | undefined;
-  private readonly append: NonNullable<TerminalScrollbackPersistenceOptions["append"]>;
-  private readonly clear: NonNullable<TerminalScrollbackPersistenceOptions["clear"]>;
-  private readonly markBoundary: NonNullable<TerminalScrollbackPersistenceOptions["markBoundary"]>;
+  private readonly writer: TerminalScrollbackAsyncWriter;
   private readonly flushIntervalMs: number;
   private readonly maxPendingBytes: number;
   private readonly maxPendingBytesPerThread: number;
   private readonly onOverflow: TerminalScrollbackPersistenceOptions["onOverflow"];
   private readonly onStreamCommitted: TerminalScrollbackPersistenceOptions["onStreamCommitted"];
-  private readonly resolveAsyncWriter: () => TerminalScrollbackAsyncWriter | null;
   private pendingBytes = 0;
   private droppedBytes = 0;
 
-  constructor(options: TerminalScrollbackPersistenceOptions = {}) {
-    this.append = options.append ?? dbAppendThreadTerminalOutput;
-    this.clear = options.clear ?? dbClearThreadTerminalScrollback;
-    this.markBoundary = options.markBoundary ?? dbMarkThreadTerminalGeneration;
+  constructor(options: TerminalScrollbackPersistenceOptions) {
+    this.writer = options.writer;
     this.flushIntervalMs = options.flushIntervalMs ?? FLUSH_INTERVAL_MS;
     this.maxPendingBytes = options.maxPendingBytes ?? DEFAULT_MAX_PENDING_BYTES;
     this.maxPendingBytesPerThread =
       options.maxPendingBytesPerThread ?? DEFAULT_MAX_PENDING_BYTES_PER_THREAD;
     this.onOverflow = options.onOverflow;
     this.onStreamCommitted = options.onStreamCommitted;
-    this.resolveAsyncWriter = options.resolveAsyncWriter ?? getAsyncDatabaseWrites;
   }
 
   handle(event: SupervisorEvent): void {
@@ -223,24 +181,63 @@ export class TerminalScrollbackPersistence {
       this.persistedThrough.delete(event.threadId);
       const epoch = (this.clearEpochs.get(event.threadId) ?? 0) + 1;
       this.clearEpochs.set(event.threadId, epoch);
-      this.clearThread(event.threadId, epoch);
+      this.clears.set(event.threadId, "pending");
+      this.flushClear(event.threadId);
       return;
     }
     if (event.type === "thread-exited") this.flushThread(event.threadId);
   }
 
-  /**
-   * Dispatch every pending batch now. With an async writer the append receipts
-   * land after this returns (the writer process owns commit custody); without
-   * one each append commits synchronously. Shutdown/quiesce callers run after
-   * the writer has joined, so their reads observe every committed batch.
-   */
+  /** Post all available batches. Shutdown joins the receipts with drain(). */
   flush(): void {
     if (this.timer) clearTimeout(this.timer);
     this.timer = undefined;
+    for (const threadId of this.clears.keys()) this.flushClear(threadId);
     for (const threadId of [...this.pending.keys()]) this.flushThread(threadId);
     for (const threadId of [...this.retrying.keys()]) this.flushThread(threadId);
     for (const threadId of [...this.pendingBoundaries.keys()]) this.flushBoundaries(threadId);
+  }
+
+  private track(threadId: string, receipt: Promise<void>): void {
+    this.receipts.set(receipt, threadId);
+    void receipt.then(
+      () => this.receipts.delete(receipt),
+      (error: unknown) => {
+        this.receipts.delete(receipt);
+        console.error("[db] terminal persistence failed:", error);
+      },
+    );
+  }
+
+  /** Join all writes at shutdown, or just the recovering terminal. A receipt
+   * can post another batch or boundary, so recheck the queue after each join. */
+  async drain(threadId?: string): Promise<void> {
+    const hasPending = (map: ReadonlyMap<string, unknown>) =>
+      threadId === undefined ? map.size > 0 : map.has(threadId);
+    for (let attempt = 0; attempt < 3; attempt++) {
+      if (threadId === undefined) this.flush();
+      else {
+        this.flushClear(threadId);
+        this.flushThread(threadId);
+        this.flushBoundaries(threadId);
+      }
+      while (this.receipts.size) {
+        const pending =
+          threadId === undefined
+            ? [...this.receipts.keys()]
+            : [...this.receipts].filter(([, id]) => id === threadId).map(([receipt]) => receipt);
+        if (!pending.length) break;
+        await Promise.all(pending);
+      }
+      if (
+        !hasPending(this.clears) &&
+        !hasPending(this.pending) &&
+        !hasPending(this.retrying) &&
+        !hasPending(this.pendingBoundaries)
+      )
+        return;
+    }
+    throw new Error("Terminal scrollback still has uncommitted output.");
   }
 
   /** Pending bytes retained for retry (diagnostics/tests). */
@@ -326,17 +323,23 @@ export class TerminalScrollbackPersistence {
     }
     const pending = this.pending.get(threadId);
     if (!pending) return;
-    const pendingChars = pending.bytes;
-    if (pendingChars >= FLUSH_BATCH_CHARS || pendingChars >= this.maxPendingBytesPerThread) {
-      this.flushThread(threadId);
-      if (this.pendingBytes >= this.maxPendingBytes) this.enforceGlobalCap();
+    // Posted bytes cannot be withdrawn. Check the caps before moving any
+    // more output out of the pending map, even with a stalled native writer.
+    const outstanding = this.inFlightAppends.get(threadId)?.output ?? this.retrying.get(threadId);
+    if (pending.bytes + (outstanding?.bytes ?? 0) > this.maxPendingBytesPerThread) {
+      this.droppedBytes += pending.bytes;
+      this.dropPending(threadId);
+      this.reportOverflow([threadId]);
       return;
     }
-    // Many individually small batches can overflow the shared retry budget
-    // before any one thread reaches its immediate-flush threshold.
     if (this.pendingBytes >= this.maxPendingBytes) {
-      this.flush();
       this.enforceGlobalCap();
+      this.flush();
+      return;
+    }
+    if (pending.bytes >= FLUSH_BATCH_CHARS || pending.bytes >= this.maxPendingBytesPerThread) {
+      this.flushThread(threadId);
+      return;
     }
     if (this.pending.size > 0 || this.retrying.size > 0) this.scheduleFlush();
   }
@@ -423,29 +426,10 @@ export class TerminalScrollbackPersistence {
   }
 
   private flushThread(threadId: string): void {
-    if (this.inFlightAppends.has(threadId)) return;
-    const writer = this.resolveAsyncWriter();
-    const retrying = this.retrying.get(threadId);
-    if (retrying) {
-      if (writer) this.appendThroughWriter(threadId, retrying, writer, true);
-      else this.appendThroughStore(threadId, retrying, true);
-      return;
-    }
-    const output = this.pending.get(threadId);
+    if (this.clears.has(threadId) || this.inFlightAppends.has(threadId)) return;
+    const output = this.retrying.get(threadId) ?? this.pending.get(threadId);
     if (!output) return;
-    this.pending.delete(threadId);
-    if (writer) this.appendThroughWriter(threadId, output, writer, false);
-    else this.appendThroughStore(threadId, output, false);
-  }
-
-  /** Post one coalesced append to `poracode-hostdb-writer --serve`. */
-  private appendThroughWriter(
-    threadId: string,
-    output: PendingOutput,
-    writer: TerminalScrollbackAsyncWriter,
-    fromRetry: boolean,
-  ): void {
-    if (fromRetry) this.retrying.delete(threadId);
+    if (!this.retrying.delete(threadId)) this.pending.delete(threadId);
     const commit = this.activeStreamCommit(output);
     const columnChanges = this.pendingColumnChanges(output);
     const clearEpoch = this.clearEpochs.get(threadId) ?? 0;
@@ -457,9 +441,23 @@ export class TerminalScrollbackPersistence {
       ...(columnChanges !== undefined ? { columnChanges } : {}),
       ...(commit !== undefined ? { streamCommit: commit } : {}),
     };
-    void writer.executeOp("append_thread_terminal_output", params).then(
-      () => this.completeAsyncAppend(threadId, output, commit, clearEpoch),
-      (error: unknown) => this.failAsyncAppend(threadId, output, clearEpoch, error),
+    this.track(
+      threadId,
+      this.writer.executeOp("append_thread_terminal_output_v2", params).then(
+        (committed) => {
+          if (typeof committed !== "boolean") {
+            this.failAsyncAppend(
+              threadId,
+              output,
+              clearEpoch,
+              new Error("Invalid terminal append receipt."),
+            );
+            return;
+          }
+          this.completeAsyncAppend(threadId, output, commit, clearEpoch, committed);
+        },
+        (error: unknown) => this.failAsyncAppend(threadId, output, clearEpoch, error),
+      ),
     );
   }
 
@@ -468,6 +466,7 @@ export class TerminalScrollbackPersistence {
     output: PendingOutput,
     commit: StreamCommitRef | undefined,
     clearEpoch: number,
+    committed: boolean,
   ): void {
     const inFlight = this.inFlightAppends.get(threadId);
     if (inFlight?.output === output) this.inFlightAppends.delete(threadId);
@@ -476,7 +475,9 @@ export class TerminalScrollbackPersistence {
     // A reset superseded this batch's cursor space; its bytes still landed
     // before the clear, but they must not advance the new generation's
     // persisted cursor (boundary ordering reads it).
-    if ((this.clearEpochs.get(threadId) ?? 0) === clearEpoch) {
+    // A deleted thread consumes a batch without writing a ledger entry.
+    // Only a committed receipt authorizes releasing bytes at the executor.
+    if (committed && (this.clearEpochs.get(threadId) ?? 0) === clearEpoch) {
       this.notePersisted(threadId, output.outputLength);
       this.notifyStreamCommitted(threadId, commit);
     }
@@ -511,89 +512,6 @@ export class TerminalScrollbackPersistence {
     }
     this.retrying.set(threadId, output);
     this.scheduleFlush(RETRY_BACKOFF_MS);
-  }
-
-  /** Synchronous store fallback: used when no async writer is ready. */
-  private appendThroughStore(threadId: string, output: PendingOutput, fromRetry: boolean): void {
-    const commit = this.activeStreamCommit(output);
-    const columnChanges = this.pendingColumnChanges(output);
-    // Keep the minimal legacy arity when the batch carries nothing extra:
-    // callers and tests pin the exact 3-arg and 4-arg call shapes.
-    const args: [
-      string,
-      string,
-      number,
-      (TerminalColumnChange[] | undefined)?,
-      (StreamCommitRef | undefined)?,
-    ] = [threadId, output.data, output.outputLength];
-    if (columnChanges !== undefined || commit !== undefined) {
-      args.push(columnChanges);
-      if (commit !== undefined) args.push(commit);
-    }
-    const result = runRuntimeControlWrite(() => this.append(...args), threadId);
-    if (result.ok) {
-      if (fromRetry) this.retrying.delete(threadId);
-      this.pendingBytes -= output.bytes;
-      this.notePersisted(threadId, output.outputLength);
-      this.notifyStreamCommitted(threadId, commit);
-      this.flushBoundaries(threadId);
-      this.continueFlush(threadId);
-      return;
-    }
-    if (fromRetry) {
-      if (output.bytes > this.maxPendingBytesPerThread) {
-        this.retrying.delete(threadId);
-        this.pendingBytes -= output.bytes;
-        this.droppedBytes += output.bytes;
-        this.reportOverflow([threadId]);
-        return;
-      }
-      this.scheduleFlush(RETRY_BACKOFF_MS);
-      return;
-    }
-    this.retainFailedSyncOutput(threadId, output);
-    if (this.retrying.has(threadId) || this.pending.has(threadId)) {
-      this.scheduleFlush(RETRY_BACKOFF_MS);
-    }
-  }
-
-  /**
-   * Fold a failed synchronous batch back into the pending entry, matching the
-   * pre-B7 retry contract (one combined append on the next attempt). Output
-   * that arrived for another terminal instance after an async failure is kept
-   * in the retry slot instead: those two batches must flush separately.
-   */
-  private retainFailedSyncOutput(threadId: string, output: PendingOutput): void {
-    if (output.bytes > this.maxPendingBytesPerThread) {
-      this.pendingBytes -= output.bytes;
-      this.droppedBytes += output.bytes;
-      this.reportOverflow([threadId]);
-      return;
-    }
-    const existing = this.pending.get(threadId);
-    if (!existing) {
-      this.pending.set(threadId, output);
-      return;
-    }
-    if (existing.terminalInstanceId !== output.terminalInstanceId) {
-      this.retrying.set(threadId, output);
-      return;
-    }
-    const data = output.data + existing.data;
-    const bytes = Buffer.byteLength(data, "utf8");
-    const merged: PendingOutput = {
-      data,
-      bytes,
-      outputLength: existing.outputLength,
-      terminalInstanceId: existing.terminalInstanceId,
-      startCursor: output.startCursor,
-      geometryContiguous: false,
-      ...((existing.streamCommit ?? output.streamCommit)
-        ? { streamCommit: existing.streamCommit ?? output.streamCommit }
-        : {}),
-    };
-    this.pendingBytes += bytes - existing.bytes - output.bytes;
-    this.pending.set(threadId, merged);
   }
 
   private notePersisted(threadId: string, outputLength: number): void {
@@ -640,6 +558,7 @@ export class TerminalScrollbackPersistence {
   }
 
   private flushBoundaries(threadId: string): void {
+    if (this.clears.has(threadId)) return;
     const boundaries = this.pendingBoundaries.get(threadId);
     if (!boundaries?.length) {
       this.pendingBoundaries.delete(threadId);
@@ -648,36 +567,19 @@ export class TerminalScrollbackPersistence {
     if (this.boundariesInFlight.has(threadId)) return;
     // The append carrying the boundary's preceding bytes is not durable yet.
     if (this.inFlightAppends.has(threadId) || this.retrying.has(threadId)) return;
-    const writer = this.resolveAsyncWriter();
-    if (writer) {
-      void this.flushBoundariesAsync(threadId, writer);
-      return;
-    }
-    this.flushBoundariesSync(threadId, boundaries);
+    this.track(threadId, this.flushBoundariesAsync(threadId));
   }
 
-  private flushBoundariesSync(threadId: string, boundaries: TerminalGenerationBoundary[]): void {
-    while (boundaries.length) {
-      const boundary = boundaries[0]!;
-      if (!this.boundaryMayFlush(threadId, boundary)) return;
-      const result = runRuntimeControlWrite(() => this.markBoundary(threadId, boundary), threadId);
-      if (!result.ok) {
-        this.scheduleFlush(RETRY_BACKOFF_MS);
-        return;
-      }
-      boundaries.shift();
-    }
-    this.pendingBoundaries.delete(threadId);
-  }
-
-  private async flushBoundariesAsync(
-    threadId: string,
-    writer: TerminalScrollbackAsyncWriter,
-  ): Promise<void> {
+  private async flushBoundariesAsync(threadId: string): Promise<void> {
     this.boundariesInFlight.add(threadId);
     try {
       while (true) {
-        if (this.inFlightAppends.has(threadId) || this.retrying.has(threadId)) return;
+        if (
+          this.clears.has(threadId) ||
+          this.inFlightAppends.has(threadId) ||
+          this.retrying.has(threadId)
+        )
+          return;
         const boundaries = this.pendingBoundaries.get(threadId);
         if (!boundaries?.length) {
           this.pendingBoundaries.delete(threadId);
@@ -686,7 +588,7 @@ export class TerminalScrollbackPersistence {
         const boundary = boundaries[0]!;
         if (!this.boundaryMayFlush(threadId, boundary)) return;
         try {
-          await writer.executeOp("mark_thread_terminal_generation", { threadId, boundary });
+          await this.writer.executeOp("mark_thread_terminal_generation", { threadId, boundary });
         } catch (error) {
           console.error("[db] terminal scrollback boundary write failed; retrying:", error);
           this.scheduleFlush(RETRY_BACKOFF_MS);
@@ -710,46 +612,39 @@ export class TerminalScrollbackPersistence {
     return boundary.fromCursor <= (this.persistedThrough.get(threadId) ?? -1);
   }
 
-  private clearThread(threadId: string, clearEpoch: number): void {
-    const writer = this.resolveAsyncWriter();
-    if (!writer) {
-      runRuntimeControlWrite(() => this.clear(threadId), threadId);
-      return;
-    }
-    void this.clearThroughWriter(threadId, clearEpoch, writer);
+  private flushClear(threadId: string): void {
+    if (this.clears.get(threadId) !== "pending") return;
+    this.clears.set(threadId, "posted");
+    this.track(threadId, this.clearThroughWriter(threadId, this.clearEpochs.get(threadId)!));
   }
 
-  private async clearThroughWriter(
-    threadId: string,
-    clearEpoch: number,
-    writer: TerminalScrollbackAsyncWriter,
-  ): Promise<void> {
-    try {
-      await writer.executeOp("clear_thread_terminal_scrollback", { threadId });
-    } catch (error) {
-      // A newer reset owns the row now.
-      if ((this.clearEpochs.get(threadId) ?? 0) !== clearEpoch) return;
-      // A failed clear must not delete output that arrived after it: the next
-      // append's cursor mismatch already replaces the stale row.
-      if (
-        this.pending.has(threadId) ||
-        this.inFlightAppends.has(threadId) ||
-        this.retrying.has(threadId)
-      ) {
-        console.error(
-          "[db] terminal scrollback clear failed after newer output; the next append resets the row:",
-          error,
-        );
-        return;
+  private async clearThroughWriter(threadId: string, epoch: number): Promise<void> {
+    for (let attempt = 0; attempt < 2; attempt++) {
+      try {
+        const cleared = await this.writer.executeOp("clear_thread_terminal_scrollback_v2", {
+          threadId,
+        });
+        if (cleared !== true) throw new Error("Invalid terminal reset receipt.");
+      } catch (error) {
+        if (this.clearEpochs.get(threadId) !== epoch) return;
+        if (attempt === 0) continue;
+        // A later drain can retry, but cannot expose the previous session
+        // or let a late clear overtake its replacement.
+        this.clears.set(threadId, "pending");
+        throw error;
       }
-      runRuntimeControlWrite(() => this.clear(threadId), threadId);
+      if (this.clearEpochs.get(threadId) !== epoch) return;
+      this.clears.delete(threadId);
+      this.flushThread(threadId);
+      this.flushBoundaries(threadId);
+      return;
     }
   }
 
   private enforceGlobalCap(): void {
     const overflowed: string[] = [];
     for (const [threadId, output] of this.pending) {
-      if (this.pendingBytes < this.maxPendingBytes) break;
+      if (this.pendingBytes <= this.maxPendingBytes) break;
       this.droppedBytes += output.bytes;
       this.pendingBytes -= output.bytes;
       this.pending.delete(threadId);

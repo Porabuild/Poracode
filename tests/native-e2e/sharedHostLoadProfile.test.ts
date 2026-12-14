@@ -6,13 +6,14 @@ import Database from "better-sqlite3";
 import { beforeAll, afterAll, describe, expect, it } from "vitest";
 import { PORACODE_REMOTE_PROTOCOL_VERSION } from "../../src/shared/remote/protocol.ts";
 import type { RuntimeEvent, Thread } from "../../src/shared/contracts.ts";
+import { executeDatabaseRead } from "../../src/host/db/databaseReadOperations.testFixtures";
 import { closeDatabase, initDatabase } from "../../src/host/db/connection.ts";
 import {
   dbApplyThreadRuntimeEvents,
   dbFlushThreadRuntimeWrites,
-  dbGetThreadRuntimeItemsPage,
 } from "../../src/host/db/runtimeItems.ts";
-import { dbGetProjects, dbUpsertThread } from "../../src/host/db/projectsThreads.ts";
+import { dbGetProjects } from "../../src/host/db/projectsThreads.ts";
+import { dbUpsertThread } from "../../src/host/db/threadWrites.testFixtures.ts";
 import { collectRuntimeEventsFromSupervisoryMessage } from "../../src/renderer/state/remote/runtimeRequests.ts";
 import { LOOPBACK_HOST } from "./harness/constants.ts";
 import { detectHeadlessServerEntrypoint, findRepoRoot } from "./harness/paths.ts";
@@ -917,9 +918,12 @@ describe.skipIf(!entrypoint)(
         initDatabase(dbPath);
         try {
           for (const fixture of guiThreadFixtures) {
-            const dbIds = (
-              await dbGetThreadRuntimeItemsPage(fixture.threadId, undefined, 500)
-            ).items.map((item) => item.id);
+            const dbIds = executeDatabaseRead("runtimePage", [
+              fixture.threadId,
+              undefined,
+              500,
+              undefined,
+            ]).items.map((item) => item.id);
             assert.deepStrictEqual(
               dbIds,
               fixture.survivingItemIds,

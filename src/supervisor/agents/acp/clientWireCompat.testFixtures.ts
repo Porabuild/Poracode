@@ -8,14 +8,18 @@
  * against the same recording.
  */
 
-import { spawn } from "node:child_process";
 import { mkdtemp, readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { Readable, Writable } from "node:stream";
-import { RequestError, type Stream } from "@agentclientprotocol/sdk/unstable";
+import { RequestError, type AnyMessage, type Stream } from "@agentclientprotocol/sdk/unstable";
 import { createAcpInboundStream } from "./sessionInboundStream";
+import {
+  startProviderTransport,
+  type NativeProviderMessage,
+} from "@/shared/native/providerTransportClient";
+import { stopProviderTransport } from "@/shared/native/stopProviderTransport";
 
 /** The client-side handler surface Poracode implements (the shape the SDK 1.x `Client` interface had). */
 export interface WireCompatHandlers {
@@ -163,10 +167,10 @@ export async function runWireCompatScenario(
   const handlerSettled: string[] = [];
   const outcomes: WireCompatTranscript["outcomes"] = [];
 
-  const child = spawn(process.execPath, [WIRE_COMPAT_AGENT], {
-    stdio: ["pipe", "pipe", "ignore"],
+  const { child } = await startProviderTransport("acp", {
+    command: process.execPath,
+    args: [WIRE_COMPAT_AGENT],
     env: {
-      ...process.env,
       PORACODE_WIRE_LOG: logPath,
       PORACODE_WIRE_DONE: donePath,
       PORACODE_WIRE_INIT: scenario.init,
@@ -175,6 +179,7 @@ export async function runWireCompatScenario(
       PORACODE_WIRE_STRAY: scenario.stray ? "1" : "",
     },
   });
+  child.stderr.resume();
 
   const record = (handler: string, method: string, params: unknown) => {
     handlerCalls.push({ handler, method, params: structuredClone(params) });
@@ -250,8 +255,10 @@ export async function runWireCompatScenario(
     };
   }
 
-  const toAgent = Writable.toWeb(child.stdin!) as WritableStream<Uint8Array>;
-  const fromAgent = Readable.toWeb(child.stdout!) as ReadableStream<Uint8Array>;
+  const toAgent = Writable.toWeb(child.requestMessages) as WritableStream<AnyMessage>;
+  const fromAgent = Readable.toWeb(child.messages, {
+    strategy: { highWaterMark: 1, size: () => 1 },
+  }) as ReadableStream<NativeProviderMessage>;
   const stream = createAcpInboundStream(toAgent, fromAgent);
 
   const settle = async <T>(method: string, fn: () => Promise<T> | T): Promise<T | undefined> => {
@@ -379,7 +386,7 @@ export async function runWireCompatScenario(
 
     return { calls, wireOrder, agentSaw, handlerCalls, handlerSettled, outcomes, closed };
   } finally {
-    child.kill();
+    await stopProviderTransport(child);
     await rm(dir, { recursive: true, force: true });
   }
 }

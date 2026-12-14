@@ -1,3 +1,6 @@
+import { OfflineBackendHostCore } from "./BackendHostCore.testFixtures";
+import { startNativeTestWriter } from "@/host/db/nativeWriter.testFixtures";
+import { closeAsyncDatabaseWrites } from "@/host/db/asyncWrites";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -7,13 +10,15 @@ import {
   REMOTE_PROTOCOL_VERSION_HEADER,
   REMOTE_PROTOCOL_VERSION_HEADER_VALUE,
 } from "@/shared/remote";
-import { closeDatabase, dbGetProject, dbGetThread, initDatabase } from "@/host/db";
+import { initDatabase } from "@/host/db/connection";
+import { closeDatabase } from "@/host/db";
+import { dbGetProject, dbGetThread } from "@/host/db/projectsThreads.testFixtures";
 import { nativeBindingEnv, sqliteAvailable } from "@/host/db/runtimeItems.testFixtures";
 import {
   RemoteAccessServer,
   type RemoteAccessServerInfo,
   type RemoteAccessServerOptions,
-} from "@/host/remote/RemoteAccessServer";
+} from "@/host/remote/RemoteAccessServer.testFixtures";
 
 const mocks = vi.hoisted(() => ({
   dispose: vi.fn<() => Promise<void>>(async () => undefined),
@@ -39,7 +44,7 @@ vi.mock("@/host/supervisor/SupervisorClient", () => ({
   },
 }));
 
-import { BackendHostCore } from "./BackendHostCore";
+import type { BackendHostCore } from "./BackendHostCore";
 
 /**
  * Fresh-profile managed Home launch: the owning managed-host startup persists
@@ -72,6 +77,7 @@ describe.skipIf(!sqliteAvailable)("managed host canonical Home startup", () => {
   }
 
   async function startServer(): Promise<void> {
+    await startNativeTestWriter(join(dir, "state.sqlite"));
     const server = new RemoteAccessServer({
       truncateThreadRuntime: () => {},
       appVersion: "1.0.0",
@@ -106,7 +112,7 @@ describe.skipIf(!sqliteAvailable)("managed host canonical Home startup", () => {
   }
 
   function createHost(databaseSchemaMode?: "migrate" | "validate"): BackendHostCore {
-    return new BackendHostCore({
+    return new OfflineBackendHostCore({
       baseDir: dir,
       dbPath: join(dir, "state.sqlite"),
       ...(databaseSchemaMode ? { databaseSchemaMode } : {}),
@@ -128,6 +134,7 @@ describe.skipIf(!sqliteAvailable)("managed host canonical Home startup", () => {
   });
 
   afterEach(async () => {
+    await closeAsyncDatabaseWrites();
     await Promise.all(servers.splice(0).map((server) => server.dispose()));
     closeDatabase();
     rmSync(dir, { recursive: true, force: true });
@@ -165,6 +172,7 @@ describe.skipIf(!sqliteAvailable)("managed host canonical Home startup", () => {
         projectId: HOME_PROJECT_ID,
       });
     } finally {
+      await closeAsyncDatabaseWrites();
       await host.dispose();
     }
   });
@@ -181,6 +189,7 @@ describe.skipIf(!sqliteAvailable)("managed host canonical Home startup", () => {
       expect(response.status).toBe(404);
       expect(dbGetThread("home-validate-only")).toBeNull();
     } finally {
+      await closeAsyncDatabaseWrites();
       await host.dispose();
     }
   });

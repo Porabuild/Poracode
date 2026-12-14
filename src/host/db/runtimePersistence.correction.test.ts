@@ -1,25 +1,22 @@
+import "@/host/remote/server/threadControls.testFixtures";
+import "@/host/db/nativeReads.testFixtures";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import type { RuntimeEvent } from "@/shared/contracts";
-import { applyThreadRuntimeEventsNow } from "./runtimeItemsWriter";
+import { applyThreadRuntimeEventsNow } from "./runtimeItemsWriter.testFixtures";
 import { nativeBindingEnv, sqliteAvailable, testThread } from "./runtimeItems.testFixtures";
 import { closeDatabase, getSqlite, initDatabase } from "./connection";
 import {
   createClosedDatabaseTemplate,
   type ClosedDatabaseTemplate,
 } from "./migratedDatabase.testFixtures";
-import { dbGetThread, dbUpsertProject, dbUpsertThread } from "./projectsThreads";
-import {
-  dbApplyThreadRuntimeEvents,
-  dbFlushThreadRuntimeWrites,
-  dbGetThreadRuntimeItems,
-  dbGetThreadRuntimeSummariesCommitted,
-  dbHasPendingThreadRuntimeWrites,
-  dbReadThreadRuntimeItems,
-  dbReplaceThreadRuntimeSnapshot,
-} from "./runtimeItems";
+import { dbGetThread } from "./projectsThreads.testFixtures";
+import { dbUpsertThread } from "./threadWrites.testFixtures";
+import { dbUpsertProject } from "./projectWrites.testFixtures";
+import {dbApplyThreadRuntimeEvents,dbFlushThreadRuntimeWrites,dbGetThreadRuntimeItems,dbHasPendingThreadRuntimeWrites,dbReplaceThreadRuntimeSnapshot} from "./runtimeItems";
+import {dbGetThreadRuntimeSummariesCommitted,dbReadThreadRuntimeItems} from "./runtimeReferenceReads.testFixtures";
 import { RuntimePersistenceController } from "./runtimePersistenceController";
 import { DEFAULT_RUNTIME_QUEUE_BOUNDS } from "./runtimeWriteQueue";
 import {

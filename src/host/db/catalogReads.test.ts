@@ -1,3 +1,4 @@
+import "@/host/db/nativeReads.testFixtures";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -18,28 +19,24 @@ import {
   createClosedDatabaseTemplate,
   type ClosedDatabaseTemplate,
 } from "./migratedDatabase.testFixtures";
-import {
-  dbGetProject,
-  dbGetThread,
-  dbUpsertProject,
-  dbUpsertThread,
-  encodeDbThreadPageCursor,
-} from "./projectsThreads";
+import { dbGetProject, dbGetThread, encodeDbThreadPageCursor } from "./projectsThreads.testFixtures";
+import { dbUpsertThread } from "./threadWrites.testFixtures";
+import { dbUpsertProject } from "./projectWrites.testFixtures";
 import {
   dbReadCatalogProjectPhase1,
   dbReadCatalogProjectPhase2,
   dbReadCatalogProjectSummaries,
   dbReadCatalogThreadPhase1,
   dbReadCatalogThreadPhase2,
-} from "./catalogReads";
+} from "./catalogReads.testFixtures";
 import { dbReadCatalogMembership } from "./catalogMembershipReads";
 import { nativeBindingEnv, sqliteAvailable } from "./runtimeItems.testFixtures";
+import { dbReadThreadWorkspaceGrantOwner } from "./workspaceGrantReads.testFixtures";
 import {
   dbBeginThreadWorkspaceGrantOperation,
   dbCommitThreadWorkspaceGrants,
   dbMarkThreadWorkspaceGrantDispatched,
-  dbReadThreadWorkspaceGrantOwner,
-} from "./threadWorkspaceGrants";
+} from "./workspaceGrantWrites.testFixtures";
 
 function testThread(overrides: Partial<Thread> = {}): Thread {
   return {
@@ -384,7 +381,7 @@ describe.skipIf(!sqliteAvailable)("catalogReads (real sqlite)", () => {
     expect(ids).toHaveLength(5);
   });
 
-  it("ignores an insert behind the cursor but confirms it through membership", () => {
+  it("ignores an insert behind the cursor but confirms it through membership", async () => {
     for (let index = 0; index < 6; index += 1) {
       dbUpsertThread(testThread({ id: `t-${index}` }), index);
     }
@@ -397,7 +394,7 @@ describe.skipIf(!sqliteAvailable)("catalogReads (real sqlite)", () => {
     dbUpsertThread(testThread({ id: "t-0000-behind" }), -1);
     const page2 = dbReadCatalogThreadPhase1({ mode: "inventory", limit: 10, cursor });
     expect(page2.rows.map((row) => row.id)).not.toContain("t-0000-behind");
-    expect(dbReadCatalogMembership({ threadIds: ["t-0000-behind"] })).toEqual({
+    expect(await dbReadCatalogMembership({ threadIds: ["t-0000-behind"] })).toEqual({
       existingThreadIds: ["t-0000-behind"],
       existingProjectIds: [],
     });
@@ -551,18 +548,18 @@ describe.skipIf(!sqliteAvailable)("catalogReads (real sqlite)", () => {
     expect(first?.mcpServers).toBeUndefined();
   });
 
-  it("membership preserves request order, filters absent ids, and enforces the bound", () => {
+  it("membership preserves request order, filters absent ids, and enforces the bound", async () => {
     dbUpsertThread(testThread({ id: "a" }), 0);
     dbUpsertProject(testProject("pa"), 0);
     expect(
-      dbReadCatalogMembership({ threadIds: ["missing", "a"], projectIds: ["pa", "missing"] }),
+      await dbReadCatalogMembership({ threadIds: ["missing", "a"], projectIds: ["pa", "missing"] }),
     ).toEqual({ existingThreadIds: ["a"], existingProjectIds: ["pa"] });
-    expect(dbReadCatalogMembership({})).toEqual({
+    expect(await dbReadCatalogMembership({})).toEqual({
       existingThreadIds: [],
       existingProjectIds: [],
     });
     const tooMany = Array.from({ length: 201 }, (_, index) => `id-${index}`);
-    expect(() => dbReadCatalogMembership({ threadIds: tooMany })).toThrow(/200/);
+    await expect(dbReadCatalogMembership({ threadIds: tooMany })).rejects.toThrow(/200/);
   });
 
   it("computes lower bounds that never exceed the actual serialized row", () => {

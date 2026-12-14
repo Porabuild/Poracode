@@ -1,4 +1,4 @@
-import type Database from "better-sqlite3";
+import type { NativeRuntimeEpoch } from "./nativeRuntimeEpoch";
 import type {
   RuntimeHistoryGapAcknowledgeResult,
   RuntimeHistoryGapDescriptor,
@@ -13,8 +13,13 @@ import {
   type RuntimeDurableGapPort,
   type RuntimeDurableGapResolution,
 } from "./runtimeDurableGap";
-import { RuntimeHistoryNoticeStore, type RuntimeHistoryNoticeLookup } from "./runtimeHistoryNotice";
+import {
+  RuntimeHistoryNoticeStore,
+  type PostGapAcknowledgement,
+  type RuntimeHistoryNoticeLookup,
+} from "./runtimeHistoryNotice";
 import { onProjectThreadDataChanged } from "./projectThreadChanges";
+import { bindEvidence, type EvidenceReads } from "./runtimeGapBinding";
 import {
   RuntimePersistenceDurableStateUnavailableError,
   RuntimePersistenceDurableGapPendingError,
@@ -22,7 +27,7 @@ import {
   type RuntimeContaminationReason,
 } from "./runtimePersistenceTypes";
 
-type SqliteDatabase = InstanceType<typeof Database>;
+type SqliteDatabase = import("./profileConnection").ProfileConnection;
 
 /**
  * Boot-lifecycle owner for the durable-gap store: handle binding, the eager
@@ -53,6 +58,7 @@ export interface RuntimeDurableGapCoordinatorOptions {
 }
 
 interface PendingGapObligation {
+  revision: number;
   readonly owner: unknown;
   reason: RuntimeContaminationReason;
   refusedEvents: number;
@@ -61,6 +67,7 @@ interface PendingGapObligation {
 
 export class RuntimeDurableGapCoordinator {
   private readonly options: RuntimeDurableGapCoordinatorOptions;
+  private native: NativeRuntimeEpoch | undefined;
   private store: RuntimeDurableGapStore | null = null;
   private noticeStore: RuntimeHistoryNoticeStore | null = null;
   private projectThreadChangeUnsubscribe: (() => void) | null = null;
@@ -80,7 +87,9 @@ export class RuntimeDurableGapCoordinator {
    * notice/acknowledgement store is constructed for the same handle and reads
    * the current episode through this store's resolution.
    */
-  bindForConnection(sqlite: SqliteDatabase): void {
+  bindForConnection(sqlite: SqliteDatabase, evidence?: EvidenceReads): void {
+    this.native = undefined;
+    if (evidence) bindEvidence(sqlite, evidence);
     const store = new RuntimeDurableGapStore({
       ...(this.options.now ? { now: this.options.now } : {}),
       ...(this.options.resolutionCacheMaxEntries !== undefined
@@ -117,13 +126,18 @@ export class RuntimeDurableGapCoordinator {
    * still resolve from durable evidence. It never throws: the boot is allowed
    * to continue in an explicitly degraded state.
    */
-  attachAndArm(sqlite: SqliteDatabase): void {
+  attachAndArm(sqlite: SqliteDatabase, native?: NativeRuntimeEpoch): void {
     if (this.store === null || this.owner !== identityOfRuntimeDatabase(sqlite)) {
       this.bindForConnection(sqlite);
     }
     // A boot arms exactly once: repeated attach calls for the same live handle
     // (composition re-entry, tests) must not advance the epoch again.
     if (this.store?.isArmed()) return;
+    if (native) {
+      this.native = native;
+      this.store?.adoptNativeEpoch(native.epoch);
+      return;
+    }
     try {
       this.store?.arm();
     } catch (error) {
@@ -136,6 +150,7 @@ export class RuntimeDurableGapCoordinator {
    * caches go with it; pending obligations are evidence and stay tracked.
    */
   resetForConnection(): void {
+    this.native = undefined;
     this.store = null;
     this.noticeStore = null;
     this.owner = undefined;
@@ -181,8 +196,15 @@ export class RuntimeDurableGapCoordinator {
     const store = this.store;
     if (!store) return;
     try {
-      store.ensureArmed();
-      store.touch(threadId);
+      if (this.native) {
+        if (!this.native.hasTouch(threadId)) {
+          store.assertKnownThread(threadId);
+          throw new Error("A native thread touch must commit before admission.");
+        }
+      } else {
+        store.ensureArmed();
+        store.touch(threadId);
+      }
       this.options.onStorageSuccess?.();
     } catch (error) {
       if (!(error instanceof RuntimePersistenceUnknownThreadError)) {
@@ -207,15 +229,39 @@ export class RuntimeDurableGapCoordinator {
     reason: RuntimeContaminationReason,
     refusedEvents: number,
     refusedBytes: number,
+    renewEpisode = false,
   ): void {
     const store = this.store;
     if (!store) return;
     try {
-      store.persistGap(threadId, reason, refusedEvents, refusedBytes);
+      if (this.native) {
+        this.native.record(
+          { threadId, reason, refusedEvents, refusedBytes, renewEpisode },
+          (error) => {
+            store.forgetThread(threadId);
+            if (error !== undefined) {
+              this.options.onStorageFailure(error);
+              this.recordPendingObligation(threadId, reason, refusedEvents, refusedBytes);
+            }
+          },
+        );
+      } else store.persistGap(threadId, reason, refusedEvents, refusedBytes, renewEpisode);
     } catch (error) {
       this.options.onStorageFailure(error);
       this.recordPendingObligation(threadId, reason, refusedEvents, refusedBytes);
     }
+  }
+
+  get managed(): boolean {
+    return this.native !== undefined;
+  }
+
+  pendingReceipt(threadId: string): Promise<void> | undefined {
+    return this.native?.pending(threadId);
+  }
+
+  forgetTouch(threadId: string): void {
+    this.native?.forget(threadId);
   }
 
   /**
@@ -223,7 +269,38 @@ export class RuntimeDurableGapCoordinator {
    * anything is still unwritten or the reserve overflowed. Obligations owned by
    * another root are never written here and also keep the close refused.
    */
+  async closeNative(): Promise<void> {
+    const native = this.native;
+    if (!native) return;
+    await native.drain();
+    const pending = [...this.pending];
+    if (this.reserveLatched || pending.some(([, entry]) => entry.owner !== this.owner)) {
+      throw new RuntimePersistenceDurableGapPendingError(
+        [...this.pending.keys()],
+        this.reserveLatched,
+      );
+    }
+    await native.close(
+      pending.map(([threadId, { reason, refusedEvents, refusedBytes }]) => ({
+        threadId,
+        reason,
+        refusedEvents,
+        refusedBytes,
+      })),
+    );
+    this.pending.clear();
+    this.pendingBytes = 0;
+  }
+
   flushPendingGaps(): void {
+    if (this.native) {
+      if (this.pending.size || this.reserveLatched)
+        throw new RuntimePersistenceDurableGapPendingError(
+          [...this.pending.keys()],
+          this.reserveLatched,
+        );
+      return;
+    }
     const store = this.store;
     if (store) {
       for (const [threadId, entry] of [...this.pending]) {
@@ -247,7 +324,7 @@ export class RuntimeDurableGapCoordinator {
 
   /** Clean-close step 3: delete this boot's touches and disarm. */
   disarmAfterCleanClose(): void {
-    this.store?.disarmAfterCleanClose();
+    if (!this.native) this.store?.disarmAfterCleanClose();
   }
 
   /** After an applied authoritative rebase/delete: drop in-memory obligations. */
@@ -308,6 +385,44 @@ export class RuntimeDurableGapCoordinator {
     return this.noticeStore?.lookupCacheSize() ?? 0;
   }
 
+  async acknowledgeNative(
+    threadId: string,
+    token: string,
+    accepted: { events: number; bytes: number },
+    post: PostGapAcknowledgement,
+  ): Promise<RuntimeHistoryGapAcknowledgeResult> {
+    const store = this.requireNoticeStore(threadId, "acknowledge");
+    const pending = this.pendingObligationFor(threadId);
+    const original = this.pending.get(threadId);
+    const revision = original?.revision;
+    const result = await store.acknowledgeNative(
+      threadId,
+      token,
+      {
+        pendingEvents: pending?.refusedEvents ?? 0,
+        pendingBytes: pending?.refusedBytes ?? 0,
+        acceptedEvents: accepted.events,
+        acceptedBytes: accepted.bytes,
+      },
+      post,
+    );
+    // A failed refusal write while the transaction was posted remains due.
+    if (
+      result.outcome === "applied" &&
+      pending &&
+      original &&
+      this.pending.get(threadId) === original
+    ) {
+      original.refusedEvents -= pending.refusedEvents;
+      original.refusedBytes -= pending.refusedBytes;
+      if (original.revision === revision) {
+        this.pending.delete(threadId);
+        this.pendingBytes -= pendingEntryBytes(threadId);
+      }
+    }
+    return result;
+  }
+
   /**
    * One synchronous acknowledgement transaction under the caller's per-thread
    * mutation gate. The owner-checked pending obligation is folded into the
@@ -362,8 +477,8 @@ export class RuntimeDurableGapCoordinator {
     return {
       armThread: (threadId) => this.armThreadForAdmission(threadId),
       resolve: (threadId) => this.resolve(threadId),
-      recordGap: (threadId, reason, refusedEvents, refusedBytes) =>
-        this.recordGap(threadId, reason, refusedEvents, refusedBytes),
+      recordGap: (threadId, reason, refusedEvents, refusedBytes, renewEpisode) =>
+        this.recordGap(threadId, reason, refusedEvents, refusedBytes, renewEpisode),
       reportFailure: (error) => this.options.onStorageFailure(error),
     };
   }
@@ -389,6 +504,7 @@ export class RuntimeDurableGapCoordinator {
   ): void {
     const existing = this.pending.get(threadId);
     if (existing) {
+      existing.revision++;
       existing.refusedEvents += refusedEvents;
       existing.refusedBytes += refusedBytes;
       return;
@@ -406,6 +522,7 @@ export class RuntimeDurableGapCoordinator {
       return;
     }
     this.pending.set(threadId, {
+      revision: 0,
       owner: this.owner,
       reason,
       refusedEvents,

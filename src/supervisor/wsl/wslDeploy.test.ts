@@ -7,13 +7,12 @@ import type { WslStagingRequest } from "./staging/protocol";
 import {
   deployFilesToWslHome,
   deployFilesToWslTempBase,
-  readBundledHelperVersion,
   removeWslStagedPath,
   resolveWslHelpersDir,
 } from "./wslDeploy";
 
 /**
- * Direct unit tests for `resolveWslHelpersDir` (env-var fallback) and the
+ * Direct unit tests for `resolveWslHelpersDir` and the
  * idempotent staleness check used by `deployFilesToWslHome`. The full UNC
  * deploy path requires WSL to be installed, so we cover that integration in
  * the higher-level bridge tests with a stubbed `deploy` callback.
@@ -45,10 +44,10 @@ describe("resolveWslHelpersDir", () => {
     expect(resolveWslHelpersDir()).toBe("C:/new/helpers");
   });
 
-  it("falls back to PORACODE_WSL_WATCHER_DIR when the new var is unset", () => {
+  it("ignores the obsolete watcher directory when helpers are missing", () => {
     delete process.env.PORACODE_WSL_HELPERS_DIR;
     process.env.PORACODE_WSL_WATCHER_DIR = "C:/legacy";
-    expect(resolveWslHelpersDir()).toBe("C:/legacy");
+    expect(resolveWslHelpersDir()).toBeUndefined();
   });
 
   it("returns undefined when neither env var is set", () => {
@@ -98,52 +97,6 @@ describe("deployment file freshness", () => {
     const srcStat = statSync(src);
     const destStat = statSync(dest);
     expect(srcStat.mtimeMs).toBeGreaterThan(destStat.mtimeMs);
-  });
-});
-
-describe("readBundledHelperVersion", () => {
-  it("reads a const declaration at top level", () => {
-    const dir = makeTempDir();
-    writeFileSync(
-      join(dir, "helper.cjs"),
-      `"use strict";\nconst HELPER_VERSION = "1.2.3";\n`,
-      "utf8",
-    );
-    expect(readBundledHelperVersion("helper.cjs", "HELPER_VERSION", dir)).toBe("1.2.3");
-  });
-
-  it("ignores example literals inside comments (start-of-line anchoring)", () => {
-    // Regression: the earlier unanchored pattern matched the literal
-    // `const WATCHER_VERSION = "x.y.z"` we printed inside a doc comment,
-    // returning "x.y.z" as the bundled version.
-    const dir = makeTempDir();
-    writeFileSync(
-      join(dir, "helper.cjs"),
-      [
-        `// Example form: \`const HELPER_VERSION = "x.y.z"\` — don't match me.`,
-        `//   const HELPER_VERSION = "y.z.w"`,
-        `const HELPER_VERSION = "9.9.9";`,
-        "",
-      ].join("\n"),
-      "utf8",
-    );
-    expect(readBundledHelperVersion("helper.cjs", "HELPER_VERSION", dir)).toBe("9.9.9");
-  });
-
-  it("returns undefined when the constant is absent", () => {
-    const dir = makeTempDir();
-    writeFileSync(join(dir, "helper.cjs"), `// no version here\n`, "utf8");
-    expect(readBundledHelperVersion("helper.cjs", "HELPER_VERSION", dir)).toBeUndefined();
-  });
-
-  it("returns undefined when helpersDir is unset", () => {
-    expect(readBundledHelperVersion("helper.cjs", "HELPER_VERSION", undefined)).toBeUndefined();
-  });
-
-  it("accepts `export const` declarations", () => {
-    const dir = makeTempDir();
-    writeFileSync(join(dir, "helper.mjs"), `export const V = "2.0.0";\n`, "utf8");
-    expect(readBundledHelperVersion("helper.mjs", "V", dir)).toBe("2.0.0");
   });
 });
 
@@ -293,7 +246,9 @@ describe("attachLineSplitter contract", () => {
     stdout.emit("data", Buffer.from("aaa\nbb"));
     stdout.emit("data", Buffer.from("b\n\n  cc"));
     stdout.emit("data", Buffer.from("c\r\n"));
-    expect(lines).toEqual(["aaa", "bbb", "ccc"]);
+    const unicode = Buffer.from("工程/📁.rs\n");
+    for (const byte of unicode) stdout.emit("data", Buffer.from([byte]));
+    expect(lines).toEqual(["aaa", "bbb", "ccc", "工程/📁.rs"]);
   });
 
   it("forwards onLine throws to onError instead of crashing", async () => {

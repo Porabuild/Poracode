@@ -1,9 +1,17 @@
-import { fork, type ChildProcess } from "node:child_process";
+import {
+  launchFramedFixture,
+  sendFramedFixture,
+  managedSupervisorPrelude,
+} from "@/shared/ipc/transport/framedProcess.testFixtures";
+import { hostServiceCapabilities } from "@/shared/hostControlProtocol";
+import { HostOwnerController } from "./ownership/HostOwnerController";
+import { DESKTOP_HOST_CONTROL_VERSION } from "@/shared/desktopHostControl";
+import type { ChildProcess } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import { once } from "node:events";
 import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join, resolve } from "node:path";
+import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   BACKEND_HOST_PROTOCOL_VERSION,
@@ -23,6 +31,7 @@ import { sqliteAvailable } from "@/host/db/runtimeItems.testFixtures";
  */
 describe("backend child native activity projection (forked entry)", () => {
   let root: string;
+  let owner: HostOwnerController | undefined;
   let children: ChildProcess[] = [];
 
   beforeEach(async () => {
@@ -36,18 +45,13 @@ describe("backend child native activity projection (forked entry)", () => {
         await once(child, "exit");
       }
     }
+    await owner?.close();
+    owner = undefined;
     await rm(root, { recursive: true, force: true });
   });
 
   function launch(): ChildProcess {
-    const child = fork(resolve("src/backend/index.ts"), [], {
-      execArgv: [
-        "--disable-warning=ExperimentalWarning",
-        "--import",
-        resolve("src/backend/backendChildProcessRegister.mjs"),
-      ],
-      stdio: ["ignore", "pipe", "pipe", "ipc"],
-    });
+    const child = launchFramedFixture("src/backend/index.ts");
     children.push(child);
     child.stderr?.on("data", (chunk) => {
       process.stderr.write(`[backend-child] ${String(chunk)}`);
@@ -56,7 +60,7 @@ describe("backend child native activity projection (forked entry)", () => {
   }
 
   function send(child: ChildProcess, request: BackendHostRequest): Promise<BackendHostReply> {
-    child.send(request);
+    sendFramedFixture(child, request);
     return new Promise<BackendHostReply>((resolveReply, rejectReply) => {
       const onMessage = (message: unknown): void => {
         const reply = message as BackendHostReply;
@@ -75,21 +79,25 @@ describe("backend child native activity projection (forked entry)", () => {
     async () => {
       const burstSize = 20;
       const bulkMarker = "terminal-bulk-".repeat(8);
+      owner = HostOwnerController.acquire(join(root, "profile"), "desktop");
+      const { paths, lease } = await owner.initialize({ mode: "session-only" });
+      const fencePath = lease.paths.dataFencePath;
       const supervisorPath = join(root, "supervisor.cjs");
       await writeFile(
         supervisorPath,
-        `const reply = (request, data) => process.send({ replyTo: request.id, ok: true, data });
-process.on("message", (request) => {
+        managedSupervisorPrelude +
+          `const reply = (request, data) => channel.send({ replyTo: request.id, ok: true, data });
+channel.onMessage( (request) => {
   if (request && request.type === "getCrossagentRouting") {
     for (let i = 0; i < ${burstSize}; i += 1) {
-      process.send({ type: "thread-output", threadId: "thread-1", data: "${bulkMarker}", outputLength: 104, terminalInstanceId: "gen-burst" });
+      channel.send({ type: "thread-output", threadId: "thread-1", data: "${bulkMarker}", outputLength: 104, terminalInstanceId: "gen-burst" });
     }
     for (let i = 0; i < ${burstSize}; i += 1) {
-      process.send({ type: "thread-runtime-events", threadId: "thread-1", events: [{ type: "item.completed", threadId: "thread-1", itemId: "item-" + i }] });
+      channel.send({ type: "thread-runtime-events", threadId: "thread-1", events: [{ type: "item.completed", threadId: "thread-1", itemId: "item-" + i }] });
     }
-    process.send({ type: "thread-state", threadId: "thread-1", status: "working", attention: "working", canResumeWithConfig: false });
-    process.send({ type: "thread-state", threadId: "thread-1", status: "idle", attention: "none", canResumeWithConfig: false });
-    process.send({ type: "thread-state", threadId: "thread-2", status: "launching", attention: "none", canResumeWithConfig: false });
+    channel.send({ type: "thread-state", threadId: "thread-1", status: "working", attention: "working", canResumeWithConfig: false });
+    channel.send({ type: "thread-state", threadId: "thread-1", status: "idle", attention: "none", canResumeWithConfig: false });
+    channel.send({ type: "thread-state", threadId: "thread-2", status: "launching", attention: "none", canResumeWithConfig: false });
     reply(request, null);
     return;
   }
@@ -108,9 +116,19 @@ setInterval(() => {}, 1000);
         id: "init-1",
         operation: "initialize",
         payload: {
-          baseDir: root,
-          dbPath: join(root, "state.sqlite"),
-          desktop: { channel: "stable", settingsPath: join(root, "settings.json") },
+          baseDir: paths.baseDir,
+          dbPath: paths.dbPath,
+          desktop: {
+            channel: "stable",
+            settingsPath: paths.settingsPath,
+            hostCapabilities: hostServiceCapabilities(),
+            localControl: {
+              version: DESKTOP_HOST_CONTROL_VERSION,
+              profileNamespace: lease.paths.profileNamespace,
+              ownerGeneration: lease.generation,
+            },
+            dataFencePath: fencePath,
+          },
           supervisor: {
             appVersion: "test",
             isDev: false,
@@ -120,7 +138,9 @@ setInterval(() => {}, 1000);
           },
         },
       });
-      expect(initializeReply.ok).toBe(true);
+      expect(initializeReply, initializeReply.ok ? undefined : initializeReply.error).toMatchObject(
+        { ok: true },
+      );
 
       await send(child, {
         version: BACKEND_HOST_PROTOCOL_VERSION,

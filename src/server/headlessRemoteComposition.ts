@@ -1,17 +1,13 @@
+import { readDatabaseAsync } from "@/host/db/asyncReads";
+import { bindManagedHost } from "@/host/managedHost";
+import { ManagedRemoteAuth } from "@/host/remote/managedAuth";
+import { readNotificationInfo } from "@/host/remote/notificationInfo";
 import { randomBytes } from "node:crypto";
 import { dirname, join } from "node:path";
 import { homedir } from "node:os";
 import { AttachmentUploadSessions } from "@/host/attachments/attachmentUploadSessions";
-import { saveUploadedAttachmentFile } from "@/host/attachments/attachmentStorage";
 import { createGitStatePrewarm } from "@/host/gitState/gitStatePrewarm";
-import {
-  dbFindProjectByLocation,
-  dbGetProject,
-  dbGetProjects,
-  dbGetThread,
-  dbGetThreads,
-  dbUpdateProject,
-} from "@/host/db";
+import { dbFindProjectByLocation, dbGetProject, dbGetThreads, dbUpdateProject } from "@/host/db";
 import { resolveWorktreePlacement } from "@/shared/worktree";
 import { callDatabaseRpc } from "@/host/db/databaseRpc";
 import { tryResolveHostDbWriterBinary } from "@/host/db/rustWriter";
@@ -23,8 +19,7 @@ import {
 } from "@/backend/BackendHostCore";
 import { BackendDurableServices } from "@/backend/BackendDurableServices";
 import { joinRuntimeShutdown } from "@/backend/joinRuntimeShutdown";
-import { createSharedSettingsFileReader } from "@/host/sharedSettingsFile";
-import { createPersistentRemoteAuthStore, RemoteHttpError } from "@/host/remote/auth";
+import { RemoteHttpError } from "@/host/remote/auth";
 import { readOrCreateRemoteAccessIdentity } from "@/host/remote/identity";
 import {
   createForwardOriginIdentity,
@@ -47,6 +42,9 @@ import {
   PushRegistrationStore,
 } from "@/host/remote/push";
 import { RemoteAccessServer, type RemoteAccessServerInfo } from "@/host/remote/RemoteAccessServer";
+import { ManagedListener } from "@/host/remote/managedListener";
+import { bindRemoteManagedRoutes } from "@/host/remote/managedRoutes";
+import { loadManagedRemoteAccessTlsMaterial } from "@/host/remote/server/managedTlsMaterial";
 import {
   createRuntimeGapAcknowledgedHook,
   createRuntimeHistoryGapPort,
@@ -60,19 +58,16 @@ import {
   remoteAccessPort,
   remoteForwardBaseUrl,
   resolveRemoteAccessPort,
+  DEFAULT_REMOTE_ACCESS_PORT,
 } from "@/host/remote/config";
-import {
-  listeningPortOf,
-  preferredRemoteAccessPort,
-  rememberRemoteAccessPort,
-} from "@/host/remote/remoteAccessPortMemory";
+import { listeningPortOf, rememberRemoteAccessPort } from "@/host/remote/remoteAccessPortMemory";
 import {
   createMdnsAdvertiser,
   shouldAdvertiseMdns,
   type MdnsAdvertiser,
 } from "@/host/remote/mdnsAdvertiser";
 import { resolveMcpLaunchSnapshot } from "@/shared/contracts";
-import { inactivateLiveThreads } from "@/backend/inactivateLiveThreads";
+import { recoverLiveThreads } from "@/backend/inactivateLiveThreads";
 import { PORACODE_REMOTE_PROTOCOL_VERSION } from "@/shared/remote";
 import { startRelayHost, type RelayHostHandle } from "./relay/relayHost";
 
@@ -88,7 +83,6 @@ import {
   type HeadlessSettingsComposition,
 } from "./headlessSettingsAuthority";
 import { composeHostServices } from "@/host/hostServices/composeHostServices";
-import { ensureHomeProjectRow } from "@/host/schedules/homeProject";
 import type { SshConnectionManager } from "@/host/ssh/SshConnectionManager";
 import {
   composeHostEnvironments,
@@ -120,13 +114,25 @@ export async function composeHeadlessRemoteHost(
   // Paired clients store the full endpoint, so an automatically chosen port
   // returns to the previous one across restarts.
   const remembersPort = !localOnly && explicitPort === undefined;
+  let invokeManagedHost: ReturnType<typeof bindManagedHost> | undefined;
   const port = localOnly
     ? 0
     : await resolveRemoteAccessPort({
         host,
+        isAvailable: async (candidate, address) => {
+          const invoke = invokeManagedHost ??= bindManagedHost(runtime.paths.baseDir);
+          const result = await invoke<{ available: boolean }>(
+            "host.listener.probePort",
+            { host: address, port: candidate },
+          );
+          return result.available;
+        },
         ...(explicitPort !== undefined
           ? { port: explicitPort }
-          : { preferredPort: preferredRemoteAccessPort(runtime.paths.baseDir, host) }),
+          : {
+              preferredPort:
+                runtime.lease.nativeProfile?.preferredPort(host) ?? DEFAULT_REMOTE_ACCESS_PORT,
+            }),
       });
   const paths = runtime.paths;
   options.signal?.throwIfAborted();
@@ -134,7 +140,11 @@ export async function composeHeadlessRemoteHost(
   const relaySecret = options.relayUrl
     ? readOwnedHeadlessRelaySecret(runtime, options.relaySecret)
     : undefined;
-  const getSharedSettings = createSharedSettingsFileReader(paths.settingsPath);
+  let settingsAuthority: HeadlessSettingsComposition | null = null;
+  const getSharedSettings = () => {
+    if (!settingsAuthority) throw new Error("Managed shared settings are not ready.");
+    return settingsAuthority.readSettings();
+  };
 
   // These are assigned after the core is constructed and before its supervisor
   // starts, so the event callback always sees the completed composition.
@@ -154,7 +164,6 @@ export async function composeHeadlessRemoteHost(
   // `backendHostRef`, so this handle is the composition's only retryable path
   // to the still-open database.
   let retainedStartupCustody: RetainedStartupCustody | null = null;
-  let settingsAuthority: HeadlessSettingsComposition | null = null;
   let control: HostControlServer | null = null;
   let administration: ReturnType<typeof createHostAdministration> | null = null;
   // D4 staging admission: a candidate opens its database (running any pending
@@ -297,7 +306,7 @@ export async function composeHeadlessRemoteHost(
         for (const close of [
           () => control?.dispose(),
           () => administration?.dispose(),
-          () => backendHostRef?.disposeSupervisor(),
+          () => backendHostRef?.retireSupervisor(),
         ]) {
           try {
             await close();
@@ -320,8 +329,8 @@ export async function composeHeadlessRemoteHost(
         ),
       () => localStarting?.catch(() => undefined),
     ])
-      .then(() => {
-        portForwardingRef?.dispose();
+      .then(async () => {
+        await portForwardingRef?.dispose();
         if (retainedStartupCustody) {
           // Failed construction: `backendHostRef` was never assigned and this
           // handle is the only path to the database whose close was refused.
@@ -331,7 +340,8 @@ export async function composeHeadlessRemoteHost(
           retainedStartupCustody.retryCloseDatabase();
           retainedStartupCustody = null;
         } else {
-          backendHostRef?.closeDatabase();
+          await backendHostRef?.disposeSupervisor();
+          await backendHostRef?.closeDatabaseAndJoin();
         }
         disposed = true;
         durableServices = null;
@@ -345,14 +355,12 @@ export async function composeHeadlessRemoteHost(
   };
 
   try {
-    const backendHost = new BackendHostCore({
+    const backendHost = await BackendHostCore.open({
       baseDir: paths.baseDir,
       dbPath: paths.dbPath,
       ownerGeneration: runtime.lease.generation,
+      nativeProfile: runtime.lease.nativeProfile,
       assertOwnerActive: () => runtime.lease.assertActive(),
-      ...(options.databaseReadWorkerPath
-        ? { databaseReadWorkerPath: options.databaseReadWorkerPath }
-        : {}),
       // No agent session survived the restart; without a renderer to run
       // markThreadsInactiveOnLaunch, stale live statuses would be re-served to
       // every client snapshot until the next supervisor event for that thread.
@@ -429,7 +437,7 @@ export async function composeHeadlessRemoteHost(
         );
       },
       onRuntimeGapAcknowledged: createRuntimeGapAcknowledgedHook(() => serverRef),
-      onReset: () => {
+      onReset: async () => {
         hostServicesRef?.agentVision.stopAll();
         hostServicesRef?.resetThreadActivity();
         administration?.reset();
@@ -437,8 +445,8 @@ export async function composeHeadlessRemoteHost(
         // Match the desktop backend: a supervisor crash leaves durable rows
         // `working`, and without a renderer launch sweep those statuses stay
         // live. Clients then try to steer a session that no longer exists.
-        const { queueEvents, inactiveEvents, blockedEvents } = inactivateLiveThreads((threadId) =>
-          backendHostRef!.isExecutionScopeBlocked(threadId),
+        const { queueEvents, inactiveEvents, blockedEvents } = await recoverLiveThreads(
+          await backendHostRef!.recoveryBlockedThreadIds(),
         );
         // No `thread-exited` is emitted for the sessions that died with the old
         // supervisor process, so their cached background-task levels would
@@ -457,9 +465,6 @@ export async function composeHeadlessRemoteHost(
       },
     });
     backendHostRef = backendHost;
-    // The built-in projectless chat scope is available before any client attaches,
-    // including clients restoring an existing credential after a server restart.
-    ensureHomeProjectRow();
     const supervisorClient = backendHost.supervisorClient;
 
     // V5 plan 1.1 (H3): the SAME composeHostServices the desktop startup
@@ -485,7 +490,9 @@ export async function composeHeadlessRemoteHost(
         return supervisorClient.call("resolveMcpSessionIdentity", { metadata, serverId });
       },
       getChatBootstrap: async () => {
-        const credential = serverRef?.mintLoopbackRendererCredential({ browserExtension: true });
+        const credential = await serverRef?.mintLoopbackRendererCredential({
+          browserExtension: true,
+        });
         return credential
           ? { endpoint: credential.endpoint, pairingUrl: credential.pairingUrl }
           : null;
@@ -528,7 +535,6 @@ export async function composeHeadlessRemoteHost(
     settingsAuthority = await composeHeadlessSettingsAuthority(runtime, {
       assertPreparedDatabaseForWrite: () =>
         backendHost.assertPreparedDatabaseForWrite(paths.baseDir),
-      readSettings: getSharedSettings,
       readProject: dbGetProject,
       writeProject: dbUpdateProject,
       projectsChanged: publishHeadlessProjectsChanged,
@@ -540,9 +546,10 @@ export async function composeHeadlessRemoteHost(
     });
     const settings = settingsAuthority;
 
-    const identity = readOrCreateRemoteAccessIdentity(paths.baseDir);
-    const authStore = createPersistentRemoteAuthStore(paths.baseDir);
+    const identity = await readOrCreateRemoteAccessIdentity(paths.baseDir);
+    const authStore = await ManagedRemoteAuth.open(paths.baseDir);
     const pushStore = new PushRegistrationStore(paths.baseDir);
+    await pushStore.initialize();
     const pushGatewayOptions = {
       ...(options.reportError ? { onError: (error: unknown) => options.reportError?.(error) } : {}),
     };
@@ -550,14 +557,12 @@ export async function composeHeadlessRemoteHost(
     pushCoordinator = new PushCoordinator({
       store: pushStore,
       sendPush: createPushGateway(pushGatewayOptions),
-      getThreads: () => dbGetThreads(),
-      getProjects: () => dbGetProjects(),
+      getThreadInfo: readNotificationInfo,
       getSettings: () => settings.pushSettings(),
       getAttributes: () => ({ desktopId: identity.desktopId, desktopName: identity.label }),
     });
     threadNotifications = new ThreadNotificationPublisher({
-      getThread: dbGetThread,
-      getProjectName: (projectId) => dbGetProject(projectId)?.name ?? "Project",
+      getThreadInfo: readNotificationInfo,
       getSettings: () => settings.threadNotificationSettings(),
       publish: (notification) => {
         serverRef?.publishSupervisorEvent({
@@ -569,6 +574,7 @@ export async function composeHeadlessRemoteHost(
 
     const crossHostReadRelay = new CrossHostThreadReadRelay();
     durableServices = new BackendDurableServices({
+      baseDir: paths.baseDir,
       readCrossHostThread: (request, receivingThreadId, signal) =>
         crossHostReadRelay.read(receivingThreadId, request, signal),
       editCatalog: async (command, operationKey) => {
@@ -646,7 +652,7 @@ export async function composeHeadlessRemoteHost(
     const scheduleService = durableServices.scheduleService;
     const prWatchService = durableServices.prWatchService;
     const gitStateService = durableServices.gitStateService;
-    const prewarmGitState = createGitStatePrewarm(gitStateService, () => dbGetThreads());
+    const prewarmGitState = createGitStatePrewarm(gitStateService, () => dbGetThreads("activity"));
     const projectWatchLeases = durableServices.projectWatchLeases;
 
     // In dev, advertise loopback by default so the iOS simulator's WebView can
@@ -667,7 +673,7 @@ export async function composeHeadlessRemoteHost(
     // registration will carry the same secret); a malformed explicit
     // PORACODE_REMOTE_FORWARD_BASE_URL fails startup loudly, absence only
     // disables browser-origin forwarding (raw TCP keeps working).
-    const forwardOriginSecret = readOrCreateForwardOriginSecret(paths.baseDir);
+    const forwardOriginSecret = await readOrCreateForwardOriginSecret(paths.baseDir);
     const forwardDispatchKey = randomBytes(32).toString("base64url");
     let relayForwardOrigin: ForwardOriginIdentity | null = null;
     let relayPublicOrigin: string | null = null;
@@ -701,6 +707,9 @@ export async function composeHeadlessRemoteHost(
       attachmentsDir: paths.attachmentsDir,
     });
     const server: RemoteAccessServer = new RemoteAccessServer({
+      listener: new ManagedListener(paths.baseDir),
+      managedRouteDispatch: await bindRemoteManagedRoutes(paths.baseDir),
+      tls: localOnly ? null : await loadManagedRemoteAccessTlsMaterial(paths.baseDir),
       deviceWorkspace: durableServices.deviceWorkspace,
       readAgentVision: (threadId, preview, streaming) =>
         hostServices.agentVision.read(threadId, preview, streaming),
@@ -730,8 +739,8 @@ export async function composeHeadlessRemoteHost(
       host,
       port,
       advertisedHost,
-      ...(localOnly ? { tls: null } : {}),
       ...(pairingAppUrl ? { pairingAppUrl } : {}),
+      readTerminalBaseline: (id) => backendHost.readTerminalBaseline(id),
       callSupervisor: (name, payload, ...callOptions) => {
         // Listener attachment seeds existing runtimes; a cold host has none.
         if (name === "getThreadSnapshots" && supervisorClient.isSupervisorProvenAbsent())
@@ -747,8 +756,8 @@ export async function composeHeadlessRemoteHost(
         supervisorClient.runThreadMutation(threadId, operation),
       captureThreadControlState: (threadId, expectedControls) =>
         supervisorClient.captureThreadControlState(threadId, expectedControls),
-      truncateThreadRuntime: (threadId, itemId) => {
-        backendHost.truncateThreadRuntime(threadId, itemId);
+      truncateThreadRuntime: async (threadId, itemId) => {
+        await backendHost.truncateThreadRuntime(threadId, itemId);
       },
       revertCheckpoint: async (input) => {
         try {
@@ -770,7 +779,7 @@ export async function composeHeadlessRemoteHost(
         ),
       settings: settings.remoteSettingsGateway(settings.mcpSettings),
       attachments: {
-        save: (input) => saveUploadedAttachmentFile(paths, input),
+        save: (input) => attachmentUploads.save(input),
         uploads: attachmentUploads,
       },
       // `ScheduleService`'s public methods already match the gateway interface,
@@ -795,7 +804,7 @@ export async function composeHeadlessRemoteHost(
     });
     serverRef = server;
     administration = createHostAdministration({
-      attachments: { save: (input) => saveUploadedAttachmentFile(paths, input) },
+      attachments: { save: (input) => attachmentUploads.save(input) },
       statusCachePath: paths.statusCachePath,
       call: (name, payload, callOptions) =>
         callOptions
@@ -814,7 +823,7 @@ export async function composeHeadlessRemoteHost(
         dbPath: paths.dbPath,
       },
       sessions: {
-        readThread: dbGetThread,
+        readThread: (id) => readDatabaseAsync("thread", [id]),
         readPage: async (payload) =>
           persistedThreadPageSchema.parse(
             await callDatabaseRpc({ name: "dbGetThreadsPage", payload }),
@@ -925,7 +934,9 @@ export async function composeHeadlessRemoteHost(
       const info = await server.start();
       assertRunning();
       const listeningPort = remembersPort ? listeningPortOf(info.localHttpBaseUrl) : null;
-      if (listeningPort !== null) rememberRemoteAccessPort(paths.baseDir, host, listeningPort);
+      if (listeningPort !== null)
+        await rememberRemoteAccessPort(paths.baseDir, host, listeningPort);
+      assertRunning();
       maybeAdvertiseMdns(info);
       if (!holdAdmission) await control?.start();
       assertRunning();
@@ -966,6 +977,7 @@ export async function composeHeadlessRemoteHost(
       const fingerprint = serverRef?.tlsFingerprint();
       if (!fingerprint) return;
       const decision = shouldAdvertiseMdns({
+        env: process.env,
         mode: classifyBindHostExposure(host),
         tlsConfigured: true,
       });
@@ -985,6 +997,7 @@ export async function composeHeadlessRemoteHost(
           tlsFingerprint: fingerprint,
         },
         {
+          invoke: (op, params) => (invokeManagedHost ??= bindManagedHost(runtime.paths.baseDir))(op, params),
           onError: (error) => options.reportError?.(error),
         },
       );

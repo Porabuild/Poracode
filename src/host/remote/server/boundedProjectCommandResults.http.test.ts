@@ -1,3 +1,5 @@
+import { startNativeTestWriter } from "@/host/db/nativeWriter.testFixtures";
+import { closeAsyncDatabaseWrites } from "@/host/db/asyncWrites";
 import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -11,8 +13,9 @@ import {
   remoteProjectSchema,
 } from "@/shared/remote";
 import type { Project, RemoteThreadCommand } from "@/shared/contracts";
-import { closeDatabase, dbGetProject, dbUpsertProject, initDatabase } from "@/host/db";
-import { getSqlite } from "@/host/db/connection";
+import { closeDatabase, dbGetProject } from "@/host/db";
+import { dbUpsertProject } from "@/host/db/projectWrites.testFixtures";
+import { initDatabase, getSqlite } from "@/host/db/connection";
 import {
   createClosedDatabaseTemplate,
   type ClosedDatabaseTemplate,
@@ -22,7 +25,7 @@ import {
   RemoteAccessServer,
   type RemoteAccessServerInfo,
   type RemoteAccessServerOptions,
-} from "../RemoteAccessServer";
+} from "../RemoteAccessServer.testFixtures";
 import type { BufferedSupervisorEvent } from "./context";
 
 /**
@@ -221,14 +224,16 @@ describe.skipIf(!sqliteAvailable)("bounded project-command results over real HTT
     })();
   }
 
-  beforeEach(() => {
+  beforeEach(async () => {
     if (nativeBindingEnv) process.env.PORACODE_BETTER_SQLITE3_NATIVE_BINDING = nativeBindingEnv;
     dir = mkdtempSync(join(tmpdir(), "poracode-bounded-project-"));
     initDatabase(template.copyInto(dir), { schemaMode: "validate" });
+    await startNativeTestWriter(join(dir, "state.sqlite"));
   });
 
   afterEach(async () => {
     await Promise.all(servers.splice(0).map((instance) => instance.dispose()));
+    await closeAsyncDatabaseWrites();
     closeDatabase();
     rmSync(dir, { recursive: true, force: true });
     delete process.env.PORACODE_BETTER_SQLITE3_NATIVE_BINDING;

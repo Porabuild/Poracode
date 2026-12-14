@@ -28,7 +28,6 @@ export interface OutboundFrameHost {
   readonly options: RemoteAccessServerOptions;
   readonly clients: Map<WebSocket, AuthenticatedRemoteSession>;
   readonly replayingClients: Set<WebSocket>;
-  readonly clientLiveness: Map<WebSocket, boolean>;
   readonly terminalWatches: Map<WebSocket, Set<string>>;
   readonly principalAdmission: PrincipalAdmissionController;
   readonly terminalCursorSync: TerminalCursorSyncRegistry;
@@ -155,11 +154,8 @@ export function sendRaw(
 const CONTROL_FRAME_HEADER_BYTES = 2;
 
 /**
- * Sends an RFC 6455 control frame (ping/pong) through the same immediate
- * per-socket and aggregate admission as every data frame: control frames are
- * transport bytes too, and the remote access server constructs its
- * `WebSocketServer` with `autoPong: false`, so this is the only ping/pong
- * path. The write callback releases the reservation, a close releases whatever
+ * The native relay delegates ping and pong to this budgeted path.
+ * The write callback releases the reservation, a close releases whatever
  * is still pending, and a frame that cannot be admitted terminates the
  * recipient for replay instead of letting protocol output grow unaccounted.
  */
@@ -181,7 +177,6 @@ export function sendControlFrame(
 export function dropWebSocketClient(host: OutboundFrameHost, ws: WebSocket): void {
   host.clients.delete(ws);
   host.replayingClients.delete(ws);
-  host.clientLiveness.delete(ws);
   host.terminalWatches.delete(ws);
   // Releases the socket's watch/baseline admission leases immediately — those
   // are logical interests that die with the connection. Its queued-byte

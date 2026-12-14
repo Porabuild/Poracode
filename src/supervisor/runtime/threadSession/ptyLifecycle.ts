@@ -121,19 +121,12 @@ export class PtyLifecycle {
     if (ptyExited) {
       return;
     }
-    try {
-      process.kill(pty.pid, 0);
-    } catch {
-      return;
-    }
+    // Injected PTYs own their shutdown too. A PID can still be zero at
+    // admission, or already recycled by the time a close request arrives.
     try {
       pty.kill();
     } catch {
-      try {
-        process.kill(pty.pid);
-      } catch {
-        // The process exited between the liveness probe and the kill.
-      }
+      // Leave tracking armed. Only an exit callback can establish exit.
     }
   }
 }

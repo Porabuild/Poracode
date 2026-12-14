@@ -1,6 +1,6 @@
-import { spawn, type ChildProcess } from "node:child_process";
 import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
+import { NativeCommandError, runNativeCommand } from "@/shared/native/runNativeCommand";
 import {
   mcpProbePayloadSchema,
   mcpProbeResultSchema,
@@ -10,7 +10,6 @@ import {
   type McpServer,
   type ProjectLocation,
 } from "@/shared/contracts";
-import { terminateProcessTree } from "@/shared/processTree";
 import { getWslCommand } from "../agents/base";
 import { markDistroBinaryExecutable, resolveDistroArch } from "../wsl/runtime";
 import { deployFilesToWslTempBase, resolveWslHelpersDir } from "../wsl/wslDeploy";
@@ -92,89 +91,44 @@ function wslNativeMcpRelayBinaryPath(
 }
 
 /**
- * Spawns `poracode-mcp-relay --probe` (directly on the host, or via `wsl.exe`
- * inside the distro), feeds it the bounded `{ server, environment }` payload,
- * and parses its single `McpProbeResult` JSON line. Server stderr stays
- * ignored so probe output never copies it into Poracode logs.
+ * Runs `poracode-mcp-relay --probe` through the native process owner (directly
+ * on the host, or via `wsl.exe` inside the distro), feeds the bounded
+ * `{ server, environment }` payload on stdin, and parses its single result.
+ * Output and the entire process tree are bounded and owned by the Rust helper.
  */
-function runProbeProcess(
+async function runProbeProcess(
   command: string,
   args: readonly string[],
   server: McpServer,
   environment: McpProbeEnvironment,
   signal: AbortSignal,
 ): Promise<McpProbeResult> {
-  return new Promise<McpProbeResult>((resolve) => {
-    let child: ChildProcess | undefined;
-    let output = "";
-    let settled = false;
-    const finish = (result: McpProbeResult): void => {
-      if (settled) return;
-      settled = true;
-      signal.removeEventListener("abort", onAbort);
-      resolve(result);
-    };
-    // The relay runs in its own POSIX process group (detached spawn below),
-    // so aborting kills the relay's whole tree — including a probed stdio
-    // server it spawned — instead of only the relay pid. On Windows,
-    // terminateProcessTree's taskkill /T walk covers the tree.
-    const terminateRelayTree = (): void => {
-      if (!child || typeof child.pid !== "number") return;
-      terminateProcessTree(
-        child.pid,
-        process.platform === "win32" ? undefined : { ownedProcessGroup: true },
-      );
-    };
-    const onAbort = (): void => {
-      terminateRelayTree();
-      finish(unavailableMcpProbeResult("timeout", environment, "Connection timed out."));
-    };
+  if (signal.aborted) {
+    return unavailableMcpProbeResult("timeout", environment, "Connection timed out.");
+  }
+  try {
+    const { stdout } = await runNativeCommand(command, [...args], {
+      input: JSON.stringify({ server, environment }),
+      maxBuffer: PROBE_OUTPUT_MAX_BYTES,
+      signal,
+      // The service's controller normally aborts at server.timeoutMs. Keep the
+      // command-level watchdog behind it while still bounding missed aborts.
+      timeout: Math.min(server.timeoutMs + 1_000, 2_147_483_647),
+    });
+    const result = mcpProbeResultSchema.parse(JSON.parse(stdout));
+    return { ...result, environment };
+  } catch (error) {
     if (signal.aborted) {
-      onAbort();
-      return;
+      return unavailableMcpProbeResult("timeout", environment, "Connection timed out.");
     }
-    signal.addEventListener("abort", onAbort, { once: true });
-
-    try {
-      child = spawn(command, [...args], {
-        stdio: ["pipe", "pipe", "ignore"],
-        windowsHide: true,
-        // POSIX: own process group so terminateRelayTree can kill(-pid).
-        detached: process.platform !== "win32",
-      });
-    } catch {
-      finish(unavailableMcpProbeResult("probe-unavailable", environment));
-      return;
+    if (
+      error instanceof NativeCommandError &&
+      error.code === "ERR_CHILD_PROCESS_STDIO_MAXBUFFER"
+    ) {
+      return unavailableMcpProbeResult("protocol-error", environment);
     }
-
-    child.on("error", () => finish(unavailableMcpProbeResult("probe-unavailable", environment)));
-    child.stdin?.on("error", () => {
-      terminateRelayTree();
-      finish(unavailableMcpProbeResult("probe-unavailable", environment));
-    });
-    child.stdout?.on("error", () => {
-      terminateRelayTree();
-      finish(unavailableMcpProbeResult("probe-unavailable", environment));
-    });
-    child.stdout?.on("data", (chunk: Buffer | string) => {
-      output += typeof chunk === "string" ? chunk : chunk.toString("utf8");
-      if (Buffer.byteLength(output, "utf8") > PROBE_OUTPUT_MAX_BYTES && child) {
-        terminateRelayTree();
-        finish(unavailableMcpProbeResult("protocol-error", environment));
-      }
-    });
-    child.on("close", () => {
-      if (settled) return;
-      try {
-        const result = mcpProbeResultSchema.parse(JSON.parse(output));
-        finish({ ...result, environment });
-      } catch {
-        finish(unavailableMcpProbeResult("probe-unavailable", environment));
-      }
-    });
-
-    child.stdin?.end(JSON.stringify({ server, environment }));
-  });
+    return unavailableMcpProbeResult("probe-unavailable", environment);
+  }
 }
 
 async function runHostProbe(

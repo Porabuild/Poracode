@@ -1,49 +1,24 @@
-import { isAsyncDatabaseWritesReady, tryExecuteAsyncDatabaseOp } from "@/host/db/asyncWrites";
-import { getSqlite } from "@/host/db/connection";
+import { bindNativeStorage } from "@/host/db/nativeStorage";
 import { assertSelectionJsonReplaceable } from "@/host/db/persistedSelectionData";
-import { forgeReviewScopeSchema, type PrWatch } from "@/shared/contracts";
-import type { PrWatchRuntimePatch } from "@/host/db/prWatches";
+import { prWatchSchema, prWatchBlockedReasonSchema, type PrWatch } from "@/shared/contracts";
+import type { PrWatchRuntimePatch } from "@/host/db/watchProjection";
 import { msg } from "@/shared/messages";
 import type { PrWatchStore } from "./PrWatchService";
 
-/**
- * Cluster 4 PR watch writes go through `poracode-hostdb-writer --serve` when a
- * writer child owns this database. The service API is synchronous, so a ready
- * writer receives the op in the background; without one the authoritative
- * SQLite store runs inline and keeps today's ordering.
- */
-function routePrWatchWrite(
-  op: string,
-  params: Record<string, unknown>,
-  fallback: () => void,
-  reportError?: (error: unknown) => void,
-  onSettled?: () => void,
-): void {
-  if (!isAsyncDatabaseWritesReady()) {
-    fallback();
-    onSettled?.();
-    return;
-  }
-  void tryExecuteAsyncDatabaseOp(op, params)
-    .then((routed) => {
-      if (!routed.routed) fallback();
-    })
-    .catch((error: unknown) => {
-      try {
-        reportError?.(error);
-      } catch {
-        /* Reporting a refused receipt never changes write custody. */
-      }
-    })
-    .finally(() => onSettled?.());
+import { readReviewScope } from "@/host/db/watchProjection";
+
+interface Selection {
+  config: string | null;
+  reviewScope: string | null;
 }
 
 interface PendingPrWatchWrite {
-  generation: number;
+  receipt: Promise<void>;
   value: PrWatch | null;
+  selection: Selection | null | undefined;
 }
 
-function prWatchKey(projectId: string, prNumber: number): string {
+export function prWatchKey(projectId: string, prNumber: number): string {
   return `${projectId}:${prNumber}`;
 }
 
@@ -58,47 +33,46 @@ function applyPrWatchRuntimePatch(watch: PrWatch, patch: PrWatchRuntimePatch): P
   };
 }
 
-export interface RoutedPrWatchStoreOptions {
-  reportError?: (error: unknown) => void;
-  /**
-   * Caller validation the Rust writer does not reproduce: a full save must
-   * never replace stored config bytes that carry unsupported selection data,
-   * or an unreadable stored review scope.
-   */
-  assertReplaceable?: (watch: PrWatch) => void;
-}
-
-/**
- * Wrap the authoritative PR watch store so every mutation uses the Rust writer
- * when it is ready and the guarded synchronous store otherwise. A routed write
- * cannot be read back on the next statement, so its pending value is overlaid
- * on reads until the writer receipt settles; execution-admission gates stay
- * direct because they must observe the committed row synchronously.
- */
+/** The optimistic timer overlay retires only after the owner confirms the row. */
 export function createRoutedPrWatchStore(
-  store: PrWatchStore,
-  options: RoutedPrWatchStoreOptions = {},
+  store: Pick<PrWatchStore, "list" | "get" | "readExecutionSnapshot" | "admitExecution">,
+  options: {
+    reportError?: (error: unknown) => void;
+    commit?: (id: string, op: string, params: Record<string, unknown>) => Promise<void>;
+    storedSelection: (watch: PrWatch) => Selection | null;
+  },
 ): PrWatchStore {
+  const writer = bindNativeStorage();
   const pendingById = new Map<string, PendingPrWatchWrite>();
-  let nextGeneration = 0;
 
-  const dispatch = (
+  function dispatch(
     id: string,
     value: PrWatch | null,
     op: string,
     params: Record<string, unknown>,
-    fallback: () => void,
-  ): void => {
-    const generation = ++nextGeneration;
-    pendingById.set(id, { generation, value });
-    routePrWatchWrite(op, params, fallback, options.reportError, () => {
-      if (pendingById.get(id)?.generation === generation) pendingById.delete(id);
+    selection: Selection | null | undefined,
+  ) {
+    writer.assertOwner();
+    const receipt = options.commit ? options.commit(id, op, params) : writer.write(op, params);
+    const entry = { receipt, value, selection };
+    pendingById.set(id, entry);
+    const retire = () => {
+      if (pendingById.get(id) === entry) pendingById.delete(id);
+    };
+    void receipt.then(retire, (error: unknown) => {
+      retire();
+      try {
+        options.reportError?.(error);
+      } catch {
+        /* Reporting cannot change the receipt. */
+      }
     });
-  };
-
+  }
   return {
+    pending: (projectId, prNumber) => pendingById.get(prWatchKey(projectId, prNumber))?.receipt,
     list: () => {
-      if (pendingById.size === 0) return store.list();
+      writer.assertOwner();
+      if (!pendingById.size) return store.list();
       const byId = new Map(
         store.list().map((watch) => [prWatchKey(watch.projectId, watch.prNumber), watch]),
       );
@@ -109,31 +83,51 @@ export function createRoutedPrWatchStore(
       return [...byId.values()];
     },
     get: (projectId, prNumber) => {
-      const pending = pendingById.get(prWatchKey(projectId, prNumber));
-      return pending ? pending.value : store.get(projectId, prNumber);
+      writer.assertOwner();
+      const entry = pendingById.get(prWatchKey(projectId, prNumber));
+      return entry ? entry.value : store.get(projectId, prNumber);
     },
-    upsert: (watch: PrWatch) => {
-      if (isAsyncDatabaseWritesReady()) options.assertReplaceable?.(watch);
+    upsert: (input) => {
+      writer.assertOwner();
+      const watch = prWatchSchema.parse(input);
+      const id = prWatchKey(watch.projectId, watch.prNumber);
+      const prior = pendingById.get(id)?.selection;
+      const expected = prior !== undefined ? prior : options.storedSelection(watch);
+      assertSelectionJsonReplaceable(expected?.config);
+      if (expected?.reviewScope != null && !readReviewScope(expected.reviewScope).success)
+        throw new Error(msg("forge.watchScopeUnsupported"));
       dispatch(
-        prWatchKey(watch.projectId, watch.prNumber),
+        id,
         watch,
-        "upsert_pr_watch",
-        { watch },
-        () => store.upsert(watch),
+        "upsert_pr_watch_reviewed",
+        { watch, expected },
+        {
+          config: watch.config ? JSON.stringify(watch.config) : null,
+          reviewScope: watch.reviewScope
+            ? JSON.stringify(watch.reviewScope)
+            : (expected?.reviewScope ?? null),
+        },
       );
     },
-    delete: (projectId: string, prNumber: number) =>
+    delete: (projectId, prNumber) =>
       dispatch(
         prWatchKey(projectId, prNumber),
         null,
         "delete_pr_watch",
         { projectId, prNumber },
-        () => store.delete(projectId, prNumber),
+        null,
       ),
-    readExecutionSnapshot: (projectId, prNumber) =>
-      store.readExecutionSnapshot(projectId, prNumber),
-    admitExecution: (captured) => store.admitExecution(captured),
-    patchRuntime: (projectId: string, prNumber: number, patch: PrWatchRuntimePatch) => {
+    readExecutionSnapshot: (projectId, prNumber) => {
+      writer.assertOwner();
+      return store.readExecutionSnapshot(projectId, prNumber);
+    },
+    admitExecution: (captured) => {
+      writer.assertOwner();
+      store.admitExecution(captured);
+    },
+    patchRuntime: (projectId, prNumber, patch) => {
+      writer.assertOwner();
+      if (patch.blockedReason != null) prWatchBlockedReasonSchema.parse(patch.blockedReason);
       const id = prWatchKey(projectId, prNumber);
       const pending = pendingById.get(id);
       const current = pending ? pending.value : store.get(projectId, prNumber);
@@ -142,31 +136,8 @@ export function createRoutedPrWatchStore(
         current ? applyPrWatchRuntimePatch(current, patch) : null,
         "patch_pr_watch_runtime",
         { projectId, prNumber, patch },
-        () => store.patchRuntime(projectId, prNumber, patch),
+        pending?.selection,
       );
     },
   };
-}
-
-/**
- * The guarded full-save checks `dbUpsertPrWatch` performs against the raw
- * previous row. The writer stores the payload verbatim, so the routed caller
- * must refuse replacing unsupported config bytes or an unreadable review scope.
- */
-export function assertPrWatchStoredSelectionReplaceable(projectId: string, prNumber: number): void {
-  const row = getSqlite()
-    .prepare("SELECT config, review_scope FROM pr_watches WHERE project_id = ? AND pr_number = ?")
-    .get(projectId, prNumber) as { config: string | null; review_scope: string | null } | undefined;
-  assertSelectionJsonReplaceable(row?.config);
-  if (row?.review_scope != null && readStoredReviewScope(row.review_scope) === null)
-    throw new Error(msg("forge.watchScopeUnsupported"));
-}
-
-function readStoredReviewScope(json: string): unknown {
-  try {
-    const parsed = forgeReviewScopeSchema.safeParse(JSON.parse(json) as unknown);
-    return parsed.success ? parsed.data : null;
-  } catch {
-    return null;
-  }
 }

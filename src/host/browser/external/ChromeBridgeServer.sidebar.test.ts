@@ -1,3 +1,4 @@
+import { useNativeShellListeners } from "@/host/nativeShellListeners.testFixtures";
 import { createHmac, randomBytes } from "node:crypto";
 import { once } from "node:events";
 import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync } from "node:fs";
@@ -9,7 +10,7 @@ import { ChromeBridgeServer } from "./ChromeBridgeServer";
 import {
   RemoteAccessServer,
   type RemoteAccessServerOptions,
-} from "@/host/remote/RemoteAccessServer";
+} from "@/host/remote/RemoteAccessServer.testFixtures";
 import { generateSelfSignedTlsMaterial } from "@/host/remote/server/tlsMaterial";
 import {
   CHROME_BRIDGE_REPLACED_CLOSE_CODE,
@@ -21,6 +22,8 @@ import {
   chromeSidebarBootstrapResponseSchema,
   chromeSidebarHelloAckSchema,
 } from "@/shared/chromeSidebarProtocol";
+
+const listenerScope = useNativeShellListeners();
 
 const origin = `chrome-extension://${CHROME_SIDEBAR_EXTENSION_IDS[0]}`;
 const otherExtension = `chrome-extension://${"a".repeat(32)}`;
@@ -51,11 +54,12 @@ async function startHost(
   await server.start();
   cleanups.push(() => server.dispose());
   const issue = vi.fn<BootstrapIssuer>(async () => {
-    const credential = server.mintLoopbackRendererCredential({ browserExtension: true });
+    const credential = await server.mintLoopbackRendererCredential({ browserExtension: true });
     return credential ? { endpoint: credential.endpoint, pairingUrl: credential.pairingUrl } : null;
   });
   const nativeHostDir = join(root, "native-host");
   const bridge = new ChromeBridgeServer({
+    listenerScope,
     pairingFilePath: join(root, "bridge.json"),
     ports: [0],
     getChatBootstrap: issue,
@@ -410,14 +414,14 @@ describe("sidebar bootstrap compatibility and authentication", () => {
   it("does not mint an unusable credential when the server is not plain-http loopback", async () => {
     const host = await startHost({ tls: generateSelfSignedTlsMaterial() });
     const issuePairing = vi.spyOn(
-      (host.server as unknown as { auth: { issuePairingCredential: () => unknown } }).auth,
-      "issuePairingCredential",
+      (host.server as unknown as { auth: { mintInvitation: () => unknown } }).auth,
+      "mintInvitation",
     );
     const client = await connect(host, { sidebarBootstrapVersion: SIDEBAR });
     expect((await requestBootstrap(client, "tls")).bootstrap).toBeNull();
     expect(issuePairing).not.toHaveBeenCalled();
     // The co-located desktop renderer keeps its existing credential path.
-    expect(host.server.mintLoopbackRendererCredential()?.endpoint).toMatch(
+    expect((await host.server.mintLoopbackRendererCredential())?.endpoint).toMatch(
       /^https:\/\/127\.0\.0\.1:/,
     );
   });

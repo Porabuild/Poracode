@@ -9,7 +9,6 @@ import {
   execdServiceReplySchema,
   execdServiceRequestSchema,
   parseExecdServiceReply,
-  parseExecdTerminalOscFlag,
 } from "./execd";
 import { execdManifestSchema } from "./execdArtifact";
 import { execdControlRequestSchema } from "@/shared/execdControl";
@@ -258,13 +257,6 @@ describe("executor service v4 contracts", () => {
   });
 
   it("parses the executor terminal-osc event stream", () => {
-    expect([undefined, "0", "false", "1", "TRUE"].map(parseExecdTerminalOscFlag)).toEqual([
-      false,
-      false,
-      false,
-      true,
-      true,
-    ]);
     const terminalOsc = {
       ...service,
       ...execution,

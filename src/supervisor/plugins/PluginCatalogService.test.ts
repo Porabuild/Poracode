@@ -13,10 +13,11 @@ import {
   chmodSync,
   statSync,
 } from "node:fs";
+import { open } from "node:fs/promises";
 import { randomUUID } from "node:crypto";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { isAbsolute, join, resolve } from "node:path";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   pluginCatalogPayloadSchema,
   pluginCatalogResultSchema,
@@ -25,9 +26,40 @@ import { AGENT_PLUGINS_MANIFEST_SCHEMA_URL } from "@/shared/plugins/spec";
 import { parsePluginMarketplace, RECOMMENDED_PLUGIN_CATALOGS } from "@/shared/plugins/marketplaces";
 import { PluginRegistry } from "./PluginRegistry";
 import { PluginCatalogService, pluginPackageDigest } from "./PluginCatalogService";
+import { bindNativePluginArtwork } from "./pluginArtwork";
+import { bindNativePluginDigest, pluginPackageDigestSync } from "./pluginPackageDigest";
+import { relativePolicyPath } from "./pathContainment";
 
 const roots: string[] = [];
+let unbindArtwork: (() => void) | undefined;
+let unbindDigest: (() => void) | undefined;
+beforeEach(() => {
+  unbindDigest = bindNativePluginDigest(async (root) => ({ digest: pluginPackageDigestSync(root) }));
+  unbindArtwork = bindNativePluginArtwork(async (input) => {
+    if ("url" in input) throw new Error("Unexpected network artwork request in catalog test.");
+    if (isAbsolute(input.path)) throw new Error("Unsupported artwork path.");
+    const file = resolve(input.root, input.path);
+    if (relativePolicyPath(input.root, file) === undefined)
+      throw new Error("Artwork escapes package root.");
+    const handle = await open(file, "r");
+    try {
+      const metadata = await handle.stat();
+      if (!metadata.isFile() || metadata.size > input.maxBytes)
+        throw new Error("Artwork exceeds size limit.");
+      const bytes = Buffer.alloc(input.maxBytes + 1);
+      const { bytesRead } = await handle.read(bytes, 0, bytes.length, 0);
+      if (bytesRead > input.maxBytes) throw new Error("Artwork exceeds size limit.");
+      return bytes.subarray(0, bytesRead);
+    } finally {
+      await handle.close();
+    }
+  });
+});
 afterEach(() => {
+  unbindDigest?.();
+  unbindDigest = undefined;
+  unbindArtwork?.();
+  unbindArtwork = undefined;
   vi.restoreAllMocks();
   for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true });
 });

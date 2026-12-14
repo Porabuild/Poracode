@@ -4,12 +4,12 @@ import {
   REMOTE_PROTOCOL_VERSION_HEADER,
   REMOTE_PROTOCOL_VERSION_HEADER_VALUE,
 } from "@/shared/remote";
-import { RemoteAuthStore } from "./auth";
+import { RemoteAuthStore } from "./auth.testFixtures";
 import {
   RemoteAccessServer,
   type RemoteAccessServerInfo,
   type RemoteAccessServerOptions,
-} from "./RemoteAccessServer";
+} from "./RemoteAccessServer.testFixtures";
 import type { RemoteAuditEvent } from "./server/auditLog";
 
 const servers: RemoteAccessServer[] = [];
@@ -195,7 +195,7 @@ describe("RemoteAccessServer.revokeAccessSession teardown", () => {
     const closed = closeOf(paired.socket);
     failPersistence();
 
-    expect(() => server.revokeAccessSession(paired.sessionId)).toThrow(/disk full/);
+    await expect(server.revokeAccessSession(paired.sessionId)).rejects.toThrow(/disk full/);
 
     await expect(closed).resolves.toEqual({ code: 1008, reason: "Remote access session revoked" });
     expect(releaseOwner).toHaveBeenCalledExactlyOnceWith(`session:${paired.sessionId}`);
@@ -217,7 +217,7 @@ describe("RemoteAccessServer.revokeAccessSession teardown", () => {
     const paired = await pairWithSocket(info);
     const closed = closeOf(paired.socket);
 
-    expect(() => server.revokeAccessSession(paired.sessionId)).toThrow(portTeardown);
+    await expect(server.revokeAccessSession(paired.sessionId)).rejects.toThrow(portTeardown);
 
     await expect(closed).resolves.toMatchObject({ code: 1008 });
     expect(releaseOwner).toHaveBeenCalledExactlyOnceWith(`session:${paired.sessionId}`);
@@ -230,12 +230,12 @@ describe("RemoteAccessServer.revokeAccessSession teardown", () => {
     const paired = await pairWithSocket(info);
     const closed = closeOf(paired.socket);
 
-    expect(server.revokeAccessSession(paired.sessionId)).toBe(true);
+    expect(await server.revokeAccessSession(paired.sessionId)).toBe(true);
 
     await expect(closed).resolves.toMatchObject({ code: 1008 });
     expect(releaseOwner).toHaveBeenCalledExactlyOnceWith(`session:${paired.sessionId}`);
     expect(audits.filter((event) => event.kind === "revoke")).toHaveLength(1);
-    expect(server.revokeAccessSession(paired.sessionId)).toBe(false);
+    expect(await server.revokeAccessSession(paired.sessionId)).toBe(false);
     expect(releaseOwner).toHaveBeenCalledOnce();
   });
 });

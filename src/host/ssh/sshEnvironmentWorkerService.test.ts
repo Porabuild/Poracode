@@ -130,7 +130,7 @@ function createWorkerConfig(options: { heavy?: boolean } = {}): SshEnvironmentWo
     );
   }
   writeFileSync(join(agentPluginsDir, "plugin.json"), "{}", "utf8");
-  writeFileSync(join(wslHelpersDir, "bridge.mjs"), "", "utf8");
+  writeFileSync(join(wslHelpersDir, "cursor-sdk-worker.mjs"), "", "utf8");
   if (options.heavy) {
     // A multi-MB closure so staging is measurably in flight when shutdown lands.
     const chunk = Buffer.alloc(64 * 1024, 7);

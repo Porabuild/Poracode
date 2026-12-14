@@ -136,8 +136,8 @@ describe("CrossagentMcpIngress", () => {
     providerMcpUrl = providerConfig.url;
   });
 
-  afterEach(() => {
-    ingress.dispose();
+  afterEach(async () => {
+    await ingress.dispose();
     vi.useRealTimers();
   });
 
@@ -201,6 +201,14 @@ describe("CrossagentMcpIngress", () => {
     expect(token).toHaveLength(64);
     // Re-registering the same thread reuses the token.
     expect(ingress.registerThread("thread-1")!.token).toBe(token);
+  });
+
+  it("closes the native listener and invalidates registrations on disposal", async () => {
+    await ingress.dispose();
+    expect(ingress.getInfo()).toBeNull();
+    expect(ingress.registerThread("thread-1")).toBeUndefined();
+    await expect(fetch(mcpUrl)).rejects.toThrow();
+    await expect(ingress.dispose()).resolves.toBeUndefined();
   });
 
   it("rejects unknown tokens with 401", async () => {
@@ -302,7 +310,7 @@ describe("CrossagentMcpIngress", () => {
       const restartedConfig = restarted.registerProviderSessionThread("thread-1");
       expect(restartedConfig?.token).not.toBe(providerToken);
     } finally {
-      restarted.dispose();
+      await restarted.dispose();
     }
   });
 
@@ -822,6 +830,49 @@ describe("CrossagentMcpIngress", () => {
     });
     const batchCall = await rpc("tools/call", { name: "spawn_agents", arguments: {} });
     expect((await batchCall.json()).result).toMatchObject({ isError: true });
+  });
+
+  it("fails a workflow at native DAG validation before any stage is spawned", async () => {
+    const rm = makeRunManager();
+    const validateWorkflowDag = vi.fn(async () => {
+      throw new Error("Workflow dependencies must not contain cycles");
+    });
+    const nativeIngress = new CrossagentMcpIngress({
+      runManager: rm.runManager,
+      getSpawnableAgents: async () => AGENTS,
+      validateWorkflowDag,
+    });
+    try {
+      await nativeIngress.start();
+      const config = nativeIngress.registerThread("native-validation-test");
+      if (!config) throw new Error("registerThread returned undefined");
+      const response = await fetch(config.url, {
+        method: "POST",
+        headers: {
+          "content-type": "application/json",
+          authorization: `Bearer ${config.token}`,
+        },
+        body: JSON.stringify({
+          jsonrpc: "2.0",
+          id: 1,
+          method: "tools/call",
+          params: {
+            name: "run_workflow",
+            arguments: {
+              background: true,
+              tasks: [{ id: "build", prompt: "Build", write_scope: ["src/build"] }],
+            },
+          },
+        }),
+      });
+      const result = (await response.json()).result;
+      expect(result).toMatchObject({ isError: true });
+      expect(result.content[0]?.text).toContain("Workflow dependencies must not contain cycles");
+      expect(validateWorkflowDag).toHaveBeenCalledOnce();
+      expect(rm.spawned).toHaveLength(0);
+    } finally {
+      await nativeIngress.dispose();
+    }
   });
 
   it("omits the crew_instructions pointer and tool when the connection disables it", async () => {

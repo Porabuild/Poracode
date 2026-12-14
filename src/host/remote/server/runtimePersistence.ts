@@ -1,20 +1,13 @@
 // Direct module imports (not the `@/host/db` barrel): this module is loaded by
 // remote-server tests that mock the barrel, and persistence must still be the
 // real bounded implementation, not a test double.
-import {
-  dbApplyThreadRuntimeEvents,
-  replaceThreadRuntimeSnapshotUnchecked,
-} from "@/host/db/runtimeItems";
+import { dbApplyThreadRuntimeEvents } from "@/host/db/runtimeItems";
 import {
   enqueueRuntimeControlOperation,
   applyAdmittedRuntimePayloadBatch,
   commitRuntimeThreadPrefixAsync,
   markRuntimeRebaseDropped,
-  runThreadRuntimeMutation,
-  runRuntimeControlWrite,
-  waitForAsyncRuntimeWrites,
 } from "@/host/db/runtimePersistenceRuntime";
-import { isAsyncDatabaseWritesReady } from "@/host/db/asyncWrites";
 import type { RuntimeAdmission } from "@/host/db/runtimePersistenceTypes";
 // The admission fence reads the row through the barrel, like the write it fences.
 import { dbGetThread } from "@/host/db";
@@ -32,12 +25,13 @@ import {
   isPendingThreadStateCurrent,
   retirePendingThreadState,
   pendingInterruptedTurn,
+  pendingThreadStopRequested,
   pendingThreadActivity,
   pendingThreadErrorMessage,
   pendingThreadRecoveryState,
   resetPendingInterruptedTurnsForTests,
 } from "./pendingInterruptedTurns";
-import { persistThreadStateEvent } from "./threadStatePersistence";
+import { bindThreadControls } from "./threadControls";
 
 /**
  * Outstanding-of `persistSupervisorEvent`: the composition publishes exactly
@@ -220,11 +214,12 @@ function dispatchPersist(
       };
     }
     case "thread-state": {
+      const controls = bindThreadControls();
       // Fence before admission as well as at the eventual row write: a departed
       // provider must not publish a marker or replace its successor's queued state.
       // A thread whose row is not visible yet has no successor to protect: its
       // state still publishes, and the write re-reads the row when it runs.
-      const thread = dbGetThread(event.threadId);
+      const thread = dbGetThread(event.threadId, "activity");
       if (thread && event.agentKind !== undefined && event.agentKind !== thread.agentKind) {
         return { kind: "withhold", reason: "refused", threadIds: [event.threadId] };
       }
@@ -269,16 +264,6 @@ function dispatchPersist(
         errorMessage: admission.errorMessage ?? "",
         ...(nextUpdatedAt !== undefined ? { updatedAt: nextUpdatedAt } : {}),
       };
-      // Stop must reach disk before a reset can classify the active row as
-      // interrupted. It also needs queued details when Stop follows a failure.
-      if (
-        thread &&
-        event.turnStopRequested &&
-        runRuntimeControlWrite(() => persistThreadStateEvent(persistedEvent), event.threadId).ok
-      ) {
-        retirePendingThreadState(event.threadId);
-        return { kind: "publish", event: publishedEvent };
-      }
       // Control write: queued for bounded retry (idempotent upsert). Row lag is
       // replay-covered, so publication stays immediate — but only once the
       // write was actually queued. A refused control reserve means the row
@@ -286,23 +271,22 @@ function dispatchPersist(
       // transition that does not exist.
       const queued = enqueueRuntimeControlOperation({
         key: `thread-state:${event.threadId}`,
+        separatesKeys: new Set([`thread-reset:${event.threadId}`]),
         describe: `thread-state ${event.threadId}`,
         run: async () => {
           // Rewind may retire this admitted state before its delayed write.
           // The captured event itself can contain a marker, so clearing the
           // projection map alone cannot prevent resurrection.
           if (!isPendingThreadStateCurrent(event.threadId, admission)) return;
-          const currentThread = dbGetThread(event.threadId);
+          controls.assertOwner();
+          const currentThread = dbGetThread(event.threadId, "activity");
           if (
             currentThread &&
             isThreadTurnActive(currentThread.status) &&
             !isThreadTurnActive(event.status)
           ) {
-            if (isAsyncDatabaseWritesReady()) {
-              await commitRuntimeThreadPrefixAsync(event.threadId);
-            } else {
-              await waitForAsyncRuntimeWrites(event.threadId);
-            }
+            await commitRuntimeThreadPrefixAsync(event.threadId);
+            controls.assertOwner();
           }
           if (!isPendingThreadStateCurrent(event.threadId, admission)) return;
           const recovery = pendingThreadRecoveryState(event.threadId, admission);
@@ -315,13 +299,17 @@ function dispatchPersist(
             ...(interruptedTurn === undefined ? {} : { interruptedTurn }),
             ...recovery,
           };
+          if (thread && pendingThreadStopRequested(thread)) state.turnStopRequested = true;
           if (recovery) {
             // Recovery already committed the marker, including private Stop.
             delete state.interruptedTurn;
             delete state.turnStopRequested;
           }
-          persistThreadStateEvent(state);
-          retirePendingThreadState(event.threadId);
+          await controls.persist(state);
+          // The writer can acknowledge after a successor replaced our token.
+          if (isPendingThreadStateCurrent(event.threadId, admission)) {
+            retirePendingThreadState(event.threadId);
+          }
         },
       });
       if (queued === "refused") {
@@ -335,8 +323,12 @@ function dispatchPersist(
         canResumeWithConfig: event.canResumeWithConfig,
         ...(nextUpdatedAt !== undefined ? { updatedAt: nextUpdatedAt } : {}),
       });
-      if (thread && event.interruptedTurn !== undefined) {
-        notePendingInterruptedTurn(thread, event.interruptedTurn, event.turnStopRequested === true);
+      if (thread && (event.interruptedTurn !== undefined || event.turnStopRequested)) {
+        notePendingInterruptedTurn(
+          thread,
+          event.turnStopRequested ? null : (event.interruptedTurn ?? null),
+          event.turnStopRequested === true,
+        );
       }
       return { kind: "publish", event: publishedEvent };
     }
@@ -384,17 +376,16 @@ function enqueueDeferredReset(
   event: Extract<RemoteBroadcastEvent, { type: "thread-reset" }>,
   publishDeferredEvent: ((event: RemoteBroadcastEvent) => void) | undefined,
 ): void {
+  const controls = bindThreadControls();
   let published = false;
-  pendingResetThreadIds.add(event.threadId);
+  const marker = Symbol();
   const enqueueResult = enqueueRuntimeControlOperation({
     key: `thread-reset:${event.threadId}`,
+    separatesKeys: new Set([`thread-state:${event.threadId}`]),
     describe: `thread-reset ${event.threadId}`,
-    run: () =>
-      runThreadRuntimeMutation(event.threadId, "reset", () =>
-        replaceThreadRuntimeSnapshotUnchecked(event.threadId, [], [], null),
-      ),
+    run: () => controls.reset(event.threadId),
     onCompleted: (result) => {
-      pendingResetThreadIds.delete(event.threadId);
+      if (pendingResets.get(event.threadId) === marker) pendingResets.delete(event.threadId);
       if (!result.ok) {
         // The bounded retry was exhausted: the durable rebase will never apply
         // and is not republished. Leave the explicit per-thread gap marker.
@@ -416,8 +407,9 @@ function enqueueDeferredReset(
       }
     },
   });
-  if (enqueueResult === "refused") {
-    pendingResetThreadIds.delete(event.threadId);
+  if (enqueueResult === "accepted") {
+    pendingResets.set(event.threadId, marker);
+  } else {
     markRuntimeRebaseDropped(event.threadId);
     console.error(
       `[db] deferred thread-reset for ${event.threadId} was refused: the control reserve is exhausted; the thread stays contaminated until an authoritative rebase.`,
@@ -430,13 +422,14 @@ function enqueueDeferredReset(
  * this exposes only whether a reset is still pending publication.
  */
 export function hasDeferredThreadReset(threadId: string): boolean {
-  return pendingResetThreadIds.has(threadId);
+  return pendingResets.has(threadId);
 }
 
-const pendingResetThreadIds = new Set<string>();
+// A prior reset can finish after a successor replaces it in the queue.
+const pendingResets = new Map<string, symbol>();
 
-/** Test helper: clears the diagnostics-only pending-reset marker set. */
+/** Test helper: clears the diagnostics-only pending-reset markers. */
 export function resetDeferredThreadResetsForTests(): void {
-  pendingResetThreadIds.clear();
+  pendingResets.clear();
   resetPendingInterruptedTurnsForTests();
 }

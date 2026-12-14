@@ -10,16 +10,14 @@ import {
   createClosedDatabaseTemplate,
   type ClosedDatabaseTemplate,
 } from "./migratedDatabase.testFixtures";
-import {
-  ScheduleExecutionAdmissionError,
-  dbAdmitScheduleExecution,
-} from "./scheduleExecutionAdmission";
+import { dbAdmitScheduleExecution } from "./scheduleExecutionAdmission.testFixtures";
+import { ScheduleExecutionAdmissionError } from "./scheduleAdmissionError";
+import { dbGetSchedule } from "./schedules.testFixtures";
 import {
   dbDeleteSchedule,
-  dbGetSchedule,
   dbPatchScheduleRuntime,
   dbUpsertSchedule,
-} from "./schedules";
+} from "./schedules.testFixtures";
 
 const serverNativeBinding = join(process.cwd(), "dist", "server-native", "better_sqlite3.node");
 let nativeBindingEnv: string | undefined;

@@ -1,14 +1,11 @@
+import { fixtureTerminalQueue } from "@/host/remote/server/terminalScrollbackPersistence.testFixtures";
 /**
  * B7 — terminal scrollback append + flush.
  *
  * `TerminalScrollbackPersistence` coalesces PTY chunks in memory and flushes a
  * tail blob per thread. B7 removed the per-chunk `Buffer.byteLength` over the
- * whole accumulated batch (incremental UTF-8 accounting) and, when
- * `poracode-hostdb-writer --serve` is ready, posts each flush to the writer
- * instead of running synchronous SQLite transactions on the Node event loop.
- *
- * The first test measures the synchronous store fallback used by in-memory or
- * test databases; the second measures the async writer path end to end.
+ * whole accumulated batch. The first test uses a local reference to measure
+ * coalescing, the second exercises the actual Rust writer.
  * Baseline for the synchronous path at B7 start: ~11.5 ms append, ~0.3 ms
  * flush for 300 × 4 KiB chunks. Regression budget: 3x that baseline.
  */
@@ -20,9 +17,10 @@ import type { Project, Thread } from "@/shared/contracts";
 import type { SupervisorEvent } from "@/shared/ipc";
 import { closeDatabase, getSqlite, initDatabase } from "@/host/db/connection";
 import { createClosedDatabaseTemplate } from "@/host/db/migratedDatabase.testFixtures";
-import { dbUpsertProject, dbUpsertThread } from "@/host/db/projectsThreads";
+import { dbUpsertThread } from "@/host/db/threadWrites.testFixtures";
+import { dbUpsertProject } from "@/host/db/projectWrites.testFixtures";
 import { nativeBindingEnv, testThread } from "@/host/db/runtimeItems.testFixtures";
-import { terminalScrollbackStore } from "@/host/db/terminalScrollbackStore";
+import { terminalScrollbackStore } from "@/host/db/terminalScrollbackStore.testFixtures";
 import { AsyncDatabaseWrites } from "@/host/db/asyncWrites";
 import { tryResolveHostDbWriterBinary } from "@/host/db/rustWriter";
 import { TerminalScrollbackPersistence } from "@/host/remote/server/terminalScrollbackPersistence";
@@ -67,7 +65,7 @@ function nextChunk(seed: number, chunkBytes = CHUNK_BYTES): { seed: number; data
 }
 
 describe("B7 scrollback flush", () => {
-  it("appends and flushes terminal output inside the budget", () => {
+  it("appends and flushes terminal output inside the budget", async () => {
     const template = createClosedDatabaseTemplate(nativeBindingEnv);
     const dir = mkdtempSync(join(tmpdir(), "poracode-b7-db-"));
     mkdirSync(dir, { recursive: true });
@@ -84,7 +82,9 @@ describe("B7 scrollback flush", () => {
       let transcriptChars = 0;
 
       for (let run = 0; run < runs; run += 1) {
-        const persistence = new TerminalScrollbackPersistence({
+        const persistence = fixtureTerminalQueue({
+          maxPendingBytesPerThread:
+            Math.max(CHUNK_COUNT * CHUNK_BYTES, SMALL_CHUNK_COUNT * SMALL_CHUNK_BYTES) + 1,
           append: store.append,
           markBoundary: store.markBoundary,
           flushIntervalMs: 60_000,
@@ -102,8 +102,9 @@ describe("B7 scrollback flush", () => {
         appendTimes.push(append.median);
         const flush = measure(() => persistence.flush(), 1);
         flushTimes.push(flush.median);
+        await persistence.drain();
         transcriptChars += store.read(THREAD_ID)?.transcript.length ?? 0;
-        persistence.flush();
+        expect(persistence.getDroppedBytes()).toBe(0);
       }
 
       const appendStats = stats(appendTimes);
@@ -112,7 +113,9 @@ describe("B7 scrollback flush", () => {
       // batch, so this input guards the incremental accounting specifically.
       const smallAppendTimes: number[] = [];
       for (let run = 0; run < runs; run += 1) {
-        const persistence = new TerminalScrollbackPersistence({
+        const persistence = fixtureTerminalQueue({
+          maxPendingBytesPerThread:
+            Math.max(CHUNK_COUNT * CHUNK_BYTES, SMALL_CHUNK_COUNT * SMALL_CHUNK_BYTES) + 1,
           append: store.append,
           markBoundary: store.markBoundary,
           flushIntervalMs: 60_000,
@@ -129,7 +132,8 @@ describe("B7 scrollback flush", () => {
             }
           }, 1).median,
         );
-        persistence.flush();
+        await persistence.drain();
+        expect(persistence.getDroppedBytes()).toBe(0);
       }
       const smallAppendStats = stats(smallAppendTimes);
       report("b7-scrollback-flush", {
@@ -182,12 +186,8 @@ describe("B7 scrollback flush", () => {
         writerToClose = writer;
         await vi.waitUntil(() => writer.isReady, { timeout: 10_000 });
         const persistence = new TerminalScrollbackPersistence({
-          // Any synchronous fallback here would throw: the async writer must
-          // own the append path for this test to pass.
-          append: () => {
-            throw new Error("sync scrollback append must not run with an async writer");
-          },
-          resolveAsyncWriter: () => writer,
+          writer,
+          maxPendingBytesPerThread: CHUNK_COUNT * CHUNK_BYTES + 1,
           flushIntervalMs: 60_000,
         });
         let outputLength = 0;
@@ -205,6 +205,8 @@ describe("B7 scrollback flush", () => {
         const dispatchStart = performance.now();
         persistence.flush();
         const dispatchMs = performance.now() - dispatchStart;
+        await persistence.drain();
+        expect(persistence.getDroppedBytes()).toBe(0);
         // A FIFO ping proves every posted append committed before the read.
         await writer.executeOp("ping", {});
         await vi.waitFor(() => expect(persistence.getPendingBytes()).toBe(0));

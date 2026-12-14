@@ -65,7 +65,7 @@ function harness(
       settings = { ...settings, mcpServers: servers };
     },
     readProject: (projectId) => (projectId === storedProject.id ? storedProject : undefined),
-    writeProject: (next) => {
+    writeProject: async (next) => {
       writes.push("project");
       storedProject = next;
       options.onProjectWrite?.((servers) => {

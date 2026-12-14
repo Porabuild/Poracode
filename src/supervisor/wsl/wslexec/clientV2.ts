@@ -1,7 +1,7 @@
 import type { ChildProcess } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { spawnWslLineChild, type WslLineChildOpts } from "../wslChild";
-import { deployFilesToWslHome } from "../wslDeploy";
+import { deployExecutablesToWslHome } from "../wslDeploy";
 import { probeDistroArch } from "../runtime";
 import { hasStagedWslexecHelper, wslExecBinaryPath } from "./binary";
 import { createWslexecPty, type WslExecOpenRequest, type WslexecPty } from "./pty";
@@ -47,7 +47,7 @@ import {
 export interface WslexecV2ClientOptions {
   /** Test seam: replace the `wsl.exe` spawner. */
   spawn?: (opts: WslLineChildOpts) => ChildProcess;
-  /** Test seam: replace staging. Return value shape mirrors deployFilesToWslHome. */
+  /** Test seam: replace staging. Return value shape mirrors deployExecutablesToWslHome. */
   deploy?: (
     distro: string,
     files: { src: string; relDest: string }[],
@@ -410,7 +410,7 @@ export class WslexecV2Client {
 
   private async resolveBinary(state: DistroState): Promise<string | undefined> {
     if (state.binaryPath) return state.binaryPath;
-    const probe = this.options.probeArch ?? ((d: string) => probeDistroArch(d, false, undefined));
+    const probe = this.options.probeArch ?? ((d: string) => probeDistroArch(d));
     const arch = await probe(state.distro).catch(() => null);
     if (!arch) {
       this.log(`[wslexec-v2] cannot detect architecture for distro "${state.distro}"`);
@@ -421,9 +421,7 @@ export class WslexecV2Client {
       this.log(`[wslexec-v2] no staged binary for linux-${arch}`);
       return undefined;
     }
-    const deploy =
-      this.options.deploy ??
-      ((d: string, files: { src: string; relDest: string }[]) => deployFilesToWslHome(d, files));
+    const deploy = this.options.deploy ?? deployExecutablesToWslHome;
     const deployed = await deploy(state.distro, [
       { src: binary, relDest: `wslexec/${WSLEXEC_BINARY_NAME}` },
     ]).catch((error) => {

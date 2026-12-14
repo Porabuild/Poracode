@@ -1,21 +1,20 @@
+import {
+  dbReadProjectOrderRows,
+  dbReadThreadOrderRowsByProject,
+} from "@/host/db/catalogIntents.testFixtures";
+import { startNativeTestWriter } from "@/host/db/nativeWriter.testFixtures";
+import { closeAsyncDatabaseWrites, getAsyncDatabaseWrites } from "@/host/db/asyncWrites";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { WebSocket } from "ws";
 import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { Project, RemoteThreadCommand, Thread } from "@/shared/contracts";
-import {
-  dbGetProjects,
-  dbGetThreads,
-  dbReadProjectOrderRows,
-  dbReadThreadOrderRowsByProject,
-  dbUpsertProject,
-  dbUpsertThread,
-  closeDatabase,
-  initDatabase,
-  onProjectThreadDataChanged,
-} from "@/host/db";
-import { getSqlite } from "@/host/db/connection";
+import { closeDatabase, onProjectThreadDataChanged } from "@/host/db";
+import { dbGetProjects, dbGetThreads } from "@/host/db/projectsThreads.testFixtures";
+import { dbUpsertThread } from "@/host/db/threadWrites.testFixtures";
+import { dbUpsertProject } from "@/host/db/projectWrites.testFixtures";
+import { initDatabase, getSqlite } from "@/host/db/connection";
 import {
   createClosedDatabaseTemplate,
   type ClosedDatabaseTemplate,
@@ -30,7 +29,7 @@ import {
   RemoteAccessServer,
   type RemoteAccessServerInfo,
   type RemoteAccessServerOptions,
-} from "../RemoteAccessServer";
+} from "../RemoteAccessServer.testFixtures";
 
 /**
  * End-to-end managed-catalog host intents over the REAL HTTP server + REAL
@@ -216,6 +215,7 @@ describe.skipIf(!sqliteAvailable)("managed catalog host intents over real HTTP",
     dir = mkdtempSync(join(tmpdir(), "poracode-catalog-http-"));
     template ??= createClosedDatabaseTemplate(nativeBindingEnv);
     initDatabase(template.copyInto(dir), { schemaMode: "validate" });
+    await startNativeTestWriter(join(dir, "state.sqlite"));
     ["p1", "p2", "p3", "p4"].forEach((id, index) =>
       dbUpsertProject(testProject(id, `Project ${id}`), index),
     );
@@ -255,6 +255,7 @@ describe.skipIf(!sqliteAvailable)("managed catalog host intents over real HTTP",
 
   afterEach(async () => {
     await Promise.all(servers.splice(0).map((instance) => instance.dispose()));
+    await closeAsyncDatabaseWrites();
     closeDatabase();
     rmSync(dir, { recursive: true, force: true });
     delete process.env.PORACODE_BETTER_SQLITE3_NATIVE_BINDING;
@@ -349,7 +350,7 @@ describe.skipIf(!sqliteAvailable)("managed catalog host intents over real HTTP",
 
       // A different principal never replays another session's receipt.
       const otherToken = await exchangePairingUrl(
-        server.issueIndependentPairingUrl("Second operator"),
+        await server.issueIndependentPairingUrl("Second operator"),
         ["projects:manage"],
       );
       const other = await postCommand(
@@ -533,7 +534,7 @@ describe.skipIf(!sqliteAvailable)("managed catalog host intents over real HTTP",
       expect(changedBody.body).toMatchObject({ error: { code: "command_id_conflict" } });
 
       const otherToken = await exchangePairingUrl(
-        server.issueIndependentPairingUrl("Other flat operator"),
+        await server.issueIndependentPairingUrl("Other flat operator"),
         ["session:operate"],
       );
       const otherPrincipal = await postCommand(
@@ -558,8 +559,10 @@ describe.skipIf(!sqliteAvailable)("managed catalog host intents over real HTTP",
 
       // A real SQLite close/reopen plus a real host snapshot, with no renderer
       // persistence involved, proves the accepted ordering survives reload.
+      await closeAsyncDatabaseWrites();
       closeDatabase();
       initDatabase(join(dir, "state.sqlite"));
+      await startNativeTestWriter(join(dir, "state.sqlite"));
       const snapshotResponse = await fetch(new URL("/api/snapshot", info.httpBaseUrl), {
         headers: { authorization: `Bearer ${operatorToken}` },
       });
@@ -575,7 +578,7 @@ describe.skipIf(!sqliteAvailable)("managed catalog host intents over real HTTP",
   });
 
   it("publishes a host-local reorder to both paired clients and serves the new order after reconnect", async () => {
-    const viewerToken = await exchangePairingUrl(server.issuePairingUrl("Catalog viewer"), [
+    const viewerToken = await exchangePairingUrl(await server.issuePairingUrl("Catalog viewer"), [
       "session:read",
     ]);
     const operator = await openPairedSocket(info, operatorToken);
@@ -629,7 +632,7 @@ describe.skipIf(!sqliteAvailable)("managed catalog host intents over real HTTP",
   });
 
   it("shares guarded Notes saves across paired sessions and refuses a legacy overwrite", async () => {
-    const other = await exchangePairingUrl(server.issuePairingUrl("Notes editor"), [
+    const other = await exchangePairingUrl(await server.issuePairingUrl("Notes editor"), [
       "session:read",
       "session:operate",
     ]);
@@ -700,9 +703,10 @@ describe.skipIf(!sqliteAvailable)("managed catalog host intents over real HTTP",
     expect(missingTarget.status).toBe(404);
     expect(missingTarget.body).toMatchObject({ error: { code: "thread_not_found" } });
     expect(receiptRow("catalog-flat-target-missing-1")?.state).toBe("failed");
-    const readerToken = await exchangePairingUrl(server.issueIndependentPairingUrl("Flat reader"), [
-      "session:read",
-    ]);
+    const readerToken = await exchangePairingUrl(
+      await server.issueIndependentPairingUrl("Flat reader"),
+      ["session:read"],
+    );
     const noScope = await postCommand(
       info,
       readerToken,
@@ -1002,7 +1006,7 @@ describe.skipIf(!sqliteAvailable)("managed catalog host intents over real HTTP",
 
   it("denies catalog mutations to viewer-scoped tokens without any effect", async () => {
     const viewerToken = await exchangePairingUrl(
-      server.issueIndependentPairingUrl("Viewer tablet", { preset: "viewer" }),
+      await server.issueIndependentPairingUrl("Viewer tablet", { preset: "viewer" }),
     );
     const before = JSON.stringify(dbGetProjects());
     const project = await postCommand(info, viewerToken, "/api/projects/command", {
@@ -1070,6 +1074,39 @@ describe.skipIf(!sqliteAvailable)("managed catalog host intents over real HTTP",
     expect(changed.status).toBe(409);
     expect(changed.body).toMatchObject({ error: { code: "command_id_conflict" } });
     expect(threadOrder("p1")).toEqual(["t5", "t1", "t2", "t3", "t4"]);
+  });
+
+  it("retains an uncertain receipt when a committed native reorder returns malformed data", async () => {
+    const writer = getAsyncDatabaseWrites()!;
+    const execute = writer.executeOp.bind(writer);
+    const spy = vi.spyOn(writer, "executeOp").mockImplementation(async (op, params) => {
+      const result = await execute(op, params);
+      return op === "catalog_intent_v2" ? { status: "applied", changed: 0 } : result;
+    });
+    const commandId = "lost-catalog-reply";
+    const send = () =>
+      postCommand(
+        info,
+        operatorToken,
+        "/api/projects/command",
+        { kind: "reorder", projectId: "p4", targetProjectId: "p1", placement: "before" },
+        commandId,
+      );
+    try {
+      expect(await send()).toMatchObject({
+        status: 409,
+        body: { error: { code: "command_outcome_uncertain" } },
+      });
+      expect(projectOrder()).toEqual(["p4", "p1", "p2", "p3"]);
+      expect(receiptRow(commandId)?.state).toBe("uncertain");
+      expect(await send()).toMatchObject({
+        status: 409,
+        body: { error: { code: "command_outcome_uncertain" } },
+      });
+      expect(spy.mock.calls.filter(([op]) => op === "catalog_intent_v2")).toHaveLength(1);
+    } finally {
+      spy.mockRestore();
+    }
   });
 
   it("classifies a post-commit change-listener failure as uncertain on the project route", async () => {

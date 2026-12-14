@@ -9,6 +9,8 @@ import {
 } from "node:fs";
 import { resolve, join } from "node:path";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import { NativeRuntimeEpoch } from "./nativeRuntimeEpoch";
+import { attachManagedProfile } from "./profileConnection";
 import { closeDatabase, initDatabase } from "./connection";
 import {
   createClosedDatabaseTemplate,
@@ -69,6 +71,24 @@ function captureError(call: () => void): unknown {
 }
 
 describe("live prepared database write admission", () => {
+  it("rejects a replaced file even when the pending native schema read succeeds", async () => {
+    const path = template.copyInto(root);
+    const epoch = await NativeRuntimeEpoch.arm({
+      required: true,
+      isReady: true,
+      executeOp: vi.fn().mockResolvedValue(1),
+    });
+    const pending = Promise.withResolvers<string>();
+    const profile = attachManagedProfile(path, epoch, () => pending.promise);
+    const admit = capturePreparedDatabaseWriteAdmission(profile, root, path);
+    const result = admit(root);
+    const old = join(root, "original.sqlite");
+    renameSync(path, old);
+    copyFileSync(old, path);
+    pending.resolve(String(LATEST_SCHEMA_VERSION));
+    await expect(result).rejects.toMatchObject({ reason: "file" });
+  });
+
   it("admits the actual current root and rechecks its schema on each call", () => {
     const { database, assertWrite } = prepared();
     expect(() => assertWrite(root)).not.toThrow();

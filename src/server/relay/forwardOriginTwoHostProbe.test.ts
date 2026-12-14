@@ -24,7 +24,7 @@ import {
   RemoteAccessServer,
   type RemoteAccessServerInfo,
   type RemoteAccessServerOptions,
-} from "@/host/remote/RemoteAccessServer";
+} from "@/host/remote/RemoteAccessServer.testFixtures";
 import { startRelayHost } from "./relayHost";
 import { RelayServer } from "./relayServer";
 

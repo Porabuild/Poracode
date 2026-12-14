@@ -10,13 +10,14 @@ import {
 } from "./migratedDatabase.testFixtures";
 import {
   dbClaimCheckpointRevertOperation,
-  dbFindRunningCheckpointRevertForThreads,
   dbGetCheckpointRevertOperation,
   dbUpdateCheckpointRevertPhases,
-  ThreadCheckpointRevertActiveError,
-} from "./checkpointRevertOperations";
-import { dbDeleteProject, dbDeleteThread } from "./projectsThreads";
-import { dbSyncChanges } from "./sync";
+} from "@/host/db/checkpointRevert.testFixtures";
+import { dbFindRunningCheckpointRevertForThreads } from "./checkpointAdmission.testFixtures";
+import { ThreadCheckpointRevertActiveError } from "./checkpointRevertOperations";
+import { dbDeleteThread } from "./threadWrites.testFixtures";
+import { dbDeleteProject } from "./projectWrites.testFixtures";
+import { dbSyncChanges } from "./sync.testFixtures";
 
 const serverNativeBinding = join(process.cwd(), "dist", "server-native", "better_sqlite3.node");
 let nativeBindingEnv: string | undefined;

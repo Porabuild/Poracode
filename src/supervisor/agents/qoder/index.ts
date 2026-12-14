@@ -17,7 +17,7 @@ import {
   type CreateStructuredSessionInput,
 } from "../base";
 import { resolveAgentBinaryPath } from "../binaryResolver";
-import { resolveInstallNodePath, warnIfPluginManifestMissing } from "../plugin/installerBase";
+import { warnIfPluginManifestMissing } from "../plugin/installerBase";
 import { buildQoderArgs, QODER_DEFAULT_MODEL_ID } from "./argv";
 import { buildQoderCommand, qoderDefaultCapabilities, qoderDetectionSpec } from "./detection";
 import {
@@ -75,11 +75,7 @@ export function createQoderAdapter(): AgentAdapter {
     pluginVersion: QODER_PLUGIN_VERSION,
     minProtocolVersion: 1,
     async isPluginSupported(ctx) {
-      // Native: forward.mjs runs under Electron-as-Node via a generated
-      // wrapper script — always supported.
-      // WSL: hooks always supported; the runtime resolver probes the distro
-      // for an existing node and falls back to installing the pinned LTS if
-      // none is available. The actual install happens in `installPlugin`.
+      // The installer checks the target-specific Rust binary before publishing commands.
       void ctx;
       return true;
     },
@@ -87,9 +83,7 @@ export function createQoderAdapter(): AgentAdapter {
       return isQoderPluginInstalled(ctx);
     },
     async installPlugin(ctx) {
-      const node = await resolveInstallNodePath(ctx);
-      if (!node.ok) return node;
-      const result = await installQoderPlugin(ctx, { resolvedNodePath: node.nodePath });
+      const result = await installQoderPlugin(ctx);
       if (!result.ok) return result;
       return { ok: true, version: result.version };
     },

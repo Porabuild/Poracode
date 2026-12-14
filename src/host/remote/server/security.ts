@@ -4,7 +4,7 @@ import {
 } from "@/shared/chromeSidebarProtocol";
 import { isIP } from "node:net";
 import type { IncomingHttpHeaders, IncomingMessage, ServerResponse } from "node:http";
-import { isLoopbackHostname } from "@/shared/http";
+import type { RequestAdmission } from "../managedRoutes";
 import {
   REMOTE_COMMAND_ID_HEADER,
   REMOTE_PROJECT_COMMAND_RESULT_HEADER,
@@ -22,7 +22,7 @@ import {
   parseBearerAuthorizationHeader,
   RemoteHttpError,
   type AuthenticatedRemoteSession,
-  type RemoteAuthStore,
+  type RemoteAuthAuthority,
 } from "../auth";
 import type { RemoteAccessServerOptions } from "../RemoteAccessServer";
 
@@ -42,39 +42,11 @@ export const DEFAULT_TOKEN_EXCHANGE_RATE_LIMIT = {
   windowMs: 5 * 60 * 1000,
 } as const;
 
-interface RateLimitBucket {
-  count: number;
-  resetAtMs: number;
-}
-
 export function normalizeHostForUrl(host: string): string {
   return host.includes(":") && !host.startsWith("[") ? `[${host}]` : host;
 }
 
-/**
- * The ONE socket-address loopback classifier for peer-gating (deep-review
- * consolidation: httpRouteHandlers, security, and desktopInternalStream each
- * kept a slightly divergent copy). `undefined` means no socket address was
- * reported (never admit); an empty address is a unix-domain socket (local by
- * construction).
- */
-export function isLoopbackSocketAddress(address: string | undefined): boolean {
-  if (address === undefined) return false;
-  const normalized = address.trim().toLowerCase();
-  if (normalized === "") return true;
-  if (normalized === "::1" || normalized === "[::1]") return true;
-  const mapped = normalized.startsWith("::ffff:") ? normalized.slice("::ffff:".length) : normalized;
-  const host = mapped.startsWith("[") ? mapped.slice(1, mapped.indexOf("]")) : mapped;
-  return host === "127.0.0.1" || host.startsWith("127.");
-}
-
 export { RELAY_LOOPBACK_HOP_HEADER, hasRelayLoopbackHopMarker } from "./relayHopSecret";
-
-/** The request slice the direct-loopback peer classifier reads. */
-export interface DirectLoopbackPeerRequest {
-  readonly headers: IncomingHttpHeaders;
-  readonly socket: { readonly remoteAddress?: string | undefined };
-}
 
 /**
  * Headers a reverse proxy or tunnel stamps when dialing on someone else's
@@ -88,26 +60,6 @@ const PROXY_FORWARDING_HEADERS = ["x-forwarded-for", "forwarded", "x-real-ip"] a
 /** Whether the request carries any proxy-forwarding claim (single or array form). */
 export function hasProxyForwardingHeaders(req: { readonly headers: IncomingHttpHeaders }): boolean {
   return PROXY_FORWARDING_HEADERS.some((header) => req.headers[header] !== undefined);
-}
-
-/**
- * Whether the request is a DIRECT loopback peer: socket address loopback AND
- * no proxied-dial marker. The relay adapter connects from loopback, which
- * alone would make every remote visitor 'local' to address-based gates; a
- * configured trusted proxy (or a request advertising forwarding via
- * `X-Forwarded-For` / `Forwarded` / `X-Real-IP`) hides the real visitor behind
- * that same loopback socket — all three fail closed here.
- */
-export function isDirectLoopbackPeer(
-  req: DirectLoopbackPeerRequest,
-  trustedProxies: readonly string[] = [],
-): boolean {
-  return (
-    isLoopbackSocketAddress(req.socket.remoteAddress) &&
-    !hasRelayLoopbackHopMarker(req) &&
-    !socketMatchesTrustedProxy(req.socket.remoteAddress, trustedProxies) &&
-    !hasProxyForwardingHeaders(req)
-  );
 }
 
 /**
@@ -135,7 +87,7 @@ export function resolvedTrustedProxies(options: {
  * hop marker is stripped at ingress and never grants a budget (V6 A.6).
  */
 export function resolveRateLimitClient(
-  req: IncomingMessage,
+  req: { headers: IncomingHttpHeaders; socket: { remoteAddress?: string | undefined } },
   trustedProxies: readonly string[] = [],
 ): string {
   const remoteAddress = req.socket.remoteAddress ?? "unknown";
@@ -166,23 +118,6 @@ function unbracketForwardedHop(hop: string): string {
   return end > 1 ? hop.slice(1, end) : hop;
 }
 
-/**
- * A loopback web origin (any port), e.g. `http://localhost:3100` or
- * `http://127.0.0.1:8080`. The page itself is local, but its target Poracode
- * app may be any paired desktop/headless host. Pairing still requires the
- * one-time credential, and the resulting access token remains isolated to the
- * page's exact browser origin.
- */
-function isLoopbackWebOrigin(origin: string): boolean {
-  try {
-    const url = new URL(origin);
-    if (url.protocol !== "http:" && url.protocol !== "https:") return false;
-    return isLoopbackHostname(url.hostname);
-  } catch {
-    return false;
-  }
-}
-
 function normalizeCorsOrigin(rawOrigin: string): string | null {
   const trimmed = rawOrigin.trim().replace(/\/+$/, "");
   if (!trimmed || trimmed === "null") return null;
@@ -209,20 +144,11 @@ export interface SecurityContext {
   getLocalHttpBaseUrl(): string | undefined;
   getDirectHttpBaseUrls(): readonly string[];
   readonly options: RemoteAccessServerOptions;
-  readonly auth: RemoteAuthStore;
+  readonly auth: RemoteAuthAuthority;
 }
 
-/**
- * Owns the CORS trust decision, the per-client rate-limit buckets, and bearer
- * authentication for the remote HTTP surface. Keeps its mutable caches
- * (`trustedCorsOrigins`, `rateLimitBuckets`) private so the orchestrator only
- * delegates rather than reaching into them.
- */
+/** Projects the trusted listener configuration and applies native decisions. */
 export class RemoteServerSecurity {
-  private readonly rateLimitBuckets = new Map<string, RateLimitBucket>();
-  /** Cached normalized allow-list, keyed on the (only) mutable input `httpBaseUrl`. */
-  private trustedCorsOrigins: { key: string | undefined; origins: ReadonlySet<string> } | null =
-    null;
   /**
    * Cached Host-header allowlist (Gate 6 item 4.7), keyed on the advertised
    * base URL — the only input that changes after startup.
@@ -240,7 +166,7 @@ export class RemoteServerSecurity {
     return resolveRateLimitClient(req, resolvedTrustedProxies(this.ctx.options));
   }
 
-  applyCors(req: IncomingMessage, res: ServerResponse): boolean {
+  private prepareCorsHeaders(res: ServerResponse): void {
     res.setHeader(
       "Access-Control-Allow-Headers",
       // Fixed allow-list, never a reflection of `Access-Control-Request-Headers`.
@@ -265,43 +191,77 @@ export class RemoteServerSecurity {
     res.setHeader("Access-Control-Expose-Headers", ENVIRONMENT_AUTH_AUTHORITY_HEADER);
     // An absent Origin is a distinct cache variant too (native vs browser).
     res.setHeader("Vary", "Origin");
-    const origin = this.trustedRequestOrigin(req);
-    if (origin === false) return false;
-    if (origin) {
-      res.setHeader("Access-Control-Allow-Origin", origin);
-    }
-    if (req.method === "OPTIONS" && origin) {
-      // Reuse the CORS permission check without another network round trip.
-      // Every actual request still validates its origin and bearer credential.
-      res.setHeader("Access-Control-Max-Age", "600");
-    }
-    return true;
   }
 
-  allowsUpgradeOrigin(req: IncomingMessage): boolean {
-    return this.trustedRequestOrigin(req) !== false;
+  /** Bind the native decision to the original request only. The environment
+   * gateway must never authorize the child's bearer as a parent credential. */
+  admittedRequest(request: IncomingMessage, decision: RequestAdmission) {
+    return {
+      applyCors: (req: IncomingMessage, res: ServerResponse) => {
+        if (req !== request) throw new Error("Admission belongs to a different request.");
+        this.prepareCorsHeaders(res);
+        if (!decision.originAllowed) {
+          const pending = this.advertisedEndpointPendingError();
+          if (pending) throw pending;
+          return false;
+        }
+        if (decision.corsOrigin) {
+          res.setHeader("Access-Control-Allow-Origin", decision.corsOrigin);
+          if (req.method === "OPTIONS") res.setHeader("Access-Control-Max-Age", "600");
+        }
+        return true;
+      },
+      enforceHostHeader: (req: IncomingMessage) => {
+        if (req !== request || !decision.hostAllowed) throw this.hostHeaderRejection();
+      },
+    };
   }
 
-  private trustedRequestOrigin(req: IncomingMessage): string | null | false {
+  private originCache?: { key: string | undefined; origins: readonly string[] };
+
+  /** Server-owned security inputs for the single native route/admission call. */
+  managedSecurityPolicy(req: IncomingMessage): Record<string, unknown> {
     const rawOrigin = Array.isArray(req.headers.origin)
       ? req.headers.origin[0]
       : req.headers.origin;
-    if (!rawOrigin) return null;
-    // The companion client pairs through the existing local Chrome bridge.
-    // Origin trust grants CORS only, for pinned extension IDs; all data still
-    // requires the normal bearer.
-    if (
-      isChromeExtensionOrigin(rawOrigin, resolveChromeSidebarExtensionIds(process.env)) &&
-      isDirectLoopbackPeer(req, resolvedTrustedProxies(this.ctx.options))
-    )
-      return rawOrigin!;
-    const origin = normalizeCorsOrigin(rawOrigin);
-    if (!origin || !this.isTrustedCorsOrigin(origin)) {
-      const pending = this.advertisedEndpointPendingError();
-      if (pending) throw pending;
-      return false;
+    const host = Array.isArray(req.headers.host) ? req.headers.host[0] : req.headers.host;
+    const key = this.ctx.getHttpBaseUrl();
+    const forms = this.resolveAllowedHostForms();
+    if (!this.originCache || this.originCache.key !== key) {
+      const origins = new Set(NATIVE_WEBVIEW_ORIGINS);
+      for (const value of [
+        key,
+        ...this.ctx.getDirectHttpBaseUrls(),
+        this.ctx.options.tailscaleHttpBaseUrl,
+        this.ctx.options.pairingAppUrl,
+        this.ctx.options.devWebAppUrl,
+        ...(this.ctx.options.trustedCorsOrigins ?? []),
+      ]) {
+        const normalized = value && normalizeCorsOrigin(value);
+        if (normalized) origins.add(normalized);
+      }
+      this.originCache = { key, origins: [...origins] };
     }
-    return origin;
+    const relay = this.ctx.options.getRelayPublicOrigin?.();
+    const relayOrigin = relay && normalizeCorsOrigin(relay);
+    const origins = this.originCache.origins;
+    return {
+      origin: rawOrigin ?? "",
+      canonicalOrigin: rawOrigin ? normalizeCorsOrigin(rawOrigin) : null,
+      host: host ?? "",
+      peer: req.socket.remoteAddress ?? "",
+      peerPresent: req.socket.remoteAddress !== undefined,
+      forwardingHeaders: hasProxyForwardingHeaders(req),
+      relayHop: hasRelayLoopbackHopMarker(req),
+      trustedProxies: resolvedTrustedProxies(this.ctx.options),
+      chromeExtensionOrigin:
+        !!rawOrigin &&
+        isChromeExtensionOrigin(rawOrigin, resolveChromeSidebarExtensionIds(process.env)),
+      allowedOrigins: relayOrigin ? [...origins, relayOrigin] : origins,
+      hostnames: [...forms.hostnames],
+      hostnamePorts: Object.fromEntries(forms.hostnamePorts),
+      localPort: forms.localPort,
+    };
   }
 
   private advertisedEndpointPendingError(): RemoteHttpError | null {
@@ -322,61 +282,6 @@ export class RemoteServerSecurity {
     );
   }
 
-  private isTrustedCorsOrigin(origin: string): boolean {
-    if (NATIVE_WEBVIEW_ORIGINS.has(origin)) return true;
-    if (isLoopbackWebOrigin(origin)) return true;
-    const relayOrigin = this.ctx.options.getRelayPublicOrigin?.();
-    if (relayOrigin && normalizeCorsOrigin(relayOrigin) === origin) return true;
-    const key = this.ctx.getHttpBaseUrl();
-    let cache = this.trustedCorsOrigins;
-    if (!cache || cache.key !== key) {
-      const origins = new Set<string>();
-      for (const value of [
-        key,
-        ...this.ctx.getDirectHttpBaseUrls(),
-        this.ctx.options.tailscaleHttpBaseUrl,
-        this.ctx.options.pairingAppUrl,
-        this.ctx.options.devWebAppUrl,
-        ...(this.ctx.options.trustedCorsOrigins ?? []),
-      ]) {
-        if (!value) continue;
-        const normalized = normalizeCorsOrigin(value);
-        if (normalized) origins.add(normalized);
-      }
-      cache = { key, origins };
-      this.trustedCorsOrigins = cache;
-    }
-    return cache.origins.has(origin);
-  }
-
-  enforceRateLimit(
-    req: IncomingMessage,
-    bucketName: string,
-    config: { readonly maxAttempts: number; readonly windowMs: number },
-  ): void {
-    const now = Date.now();
-    for (const [key, bucket] of this.rateLimitBuckets) {
-      if (bucket.resetAtMs <= now) {
-        this.rateLimitBuckets.delete(key);
-      }
-    }
-    const client = resolveRateLimitClient(req, resolvedTrustedProxies(this.ctx.options));
-    const key = `${bucketName}:${client}`;
-    const bucket = this.rateLimitBuckets.get(key);
-    if (!bucket || bucket.resetAtMs <= now) {
-      this.rateLimitBuckets.set(key, { count: 1, resetAtMs: now + config.windowMs });
-      return;
-    }
-    if (bucket.count >= config.maxAttempts) {
-      throw new RemoteHttpError(
-        "rate_limited",
-        "Too many remote access attempts. Try again shortly.",
-        429,
-      );
-    }
-    bucket.count += 1;
-  }
-
   requireBearer(req: IncomingMessage, scopes: readonly RemoteAccessScope[]): string {
     return this.requireBearerSession(req, scopes).token;
   }
@@ -387,10 +292,12 @@ export class RemoteServerSecurity {
    * decisions) without re-hashing the token. Same checks as
    * {@link requireBearer}.
    */
-  requireBearerSession(
-    req: IncomingMessage,
-    scopes: readonly RemoteAccessScope[],
-  ): { token: string; session: AuthenticatedRemoteSession } {
+  requireBearerSession(req: IncomingMessage, scopes: readonly RemoteAccessScope[]) {
+    const token = this.bearerToken(req);
+    return { token, session: this.ctx.auth.authenticateBearerToken(token, scopes) };
+  }
+
+  private bearerToken(req: IncomingMessage) {
     const header = Array.isArray(req.headers.authorization)
       ? req.headers.authorization[0]
       : req.headers.authorization;
@@ -398,62 +305,7 @@ export class RemoteServerSecurity {
     if (!token) {
       throw new RemoteHttpError("missing_access_token", "Missing access token.", 401);
     }
-    const session = this.ctx.auth.authenticateBearerToken(token, scopes);
-    return { token, session };
-  }
-
-  /**
-   * Gate 6 item 4.7 (S7): DNS-rebinding defense on the remote server, same
-   * posture as the MCP ingress (`StreamableHttpMcpIngress.isAllowedHost`): a
-   * browser that resolves an attacker-controlled DNS name to this server sends
-   * that name in `Host`, so only the server's own advertised host/port forms
-   * are admitted — loopback names, raw IP literals (direct LAN/tailnet and
-   * relay-proxy dials), and the explicitly advertised hostnames
-   * (`advertisedHost`, `advertisedBaseUrl`, `tailscaleHttpBaseUrl`). When the
-   * `Host` header carries a port it must be the bound port (or, for an
-   * advertised hostname, that origin's own proxy port). Fails closed.
-   *
-   * Runs on the Poracode API/PWA request path only: forward child-origin
-   * traffic is dispatched (or bounded-errored) before this router, and the
-   * relay's local adapter dials the server by its loopback address, which the
-   * IP-literal rule admits.
-   */
-  enforceHostHeader(req: IncomingMessage): void {
-    const hostHeader = Array.isArray(req.headers.host) ? req.headers.host[0] : req.headers.host;
-    const trimmed = hostHeader?.trim();
-    if (!trimmed) {
-      throw this.hostHeaderRejection();
-    }
-    let parsed: URL;
-    try {
-      parsed = new URL(`http://${trimmed}`);
-    } catch {
-      throw this.hostHeaderRejection();
-    }
-    let hostname = parsed.hostname.toLowerCase();
-    if (hostname.startsWith("[") && hostname.endsWith("]")) {
-      hostname = hostname.slice(1, -1);
-    }
-    const headerPort = parsed.port === "" ? null : Number(parsed.port);
-    const forms = this.resolveAllowedHostForms();
-    if (isIP(hostname) !== 0 || hostname === "localhost") {
-      // Loopback and raw IP dials must target the bound port when they say one.
-      if (headerPort !== null && headerPort !== forms.localPort) {
-        throw this.hostHeaderRejection();
-      }
-      return;
-    }
-    if (forms.hostnames.has(hostname)) {
-      const allowedPorts = forms.hostnamePorts.get(hostname);
-      // Hostnames of advertised origins may arrive without a port (proxied
-      // default-port requests); an explicit port must be one that origin is
-      // actually advertised on (or the bound port).
-      if (headerPort !== null && !allowedPorts?.includes(headerPort)) {
-        throw this.hostHeaderRejection();
-      }
-      return;
-    }
-    throw this.hostHeaderRejection();
+    return token;
   }
 
   private resolveAllowedHostForms(): AllowedHostForms {

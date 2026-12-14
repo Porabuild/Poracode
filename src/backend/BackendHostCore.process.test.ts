@@ -1,20 +1,31 @@
+import { framedPeerPrelude } from "@/shared/ipc/transport/framedProcess.testFixtures";
+vi.mock(
+  "@/host/supervisor/nativeSupervisor",
+  async () => import("@/host/supervisor/nativeSupervisor.testFixtures"),
+);
+import "@/host/remote/server/threadControls.testFixtures";
+import { OfflineBackendHostCore } from "./BackendHostCore.testFixtures";
+import "@/host/db/nativeReads.testFixtures";
 import { existsSync } from "node:fs";
 import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { expect, it, vi } from "vitest";
 import type { NativeThreadActivityChange } from "@/shared/backendHostProtocol";
+import { HostOwnerController } from "./ownership/HostOwnerController";
+import { dbUpsertThread as registerThread } from "@/host/db/threadWrites";
+import { dbRegisterProject } from "@/host/db/projectWrites";
 import { BackendHostCore } from "./BackendHostCore";
 import { createNativeThreadActivityProjection } from "./nativeThreadActivity";
 import {
   closeDatabase,
   dbGetThreadRuntimeItems,
-  dbUpsertProject,
-  dbUpsertThread,
-  initDatabase,
   RuntimePersistenceUnknownThreadError,
 } from "@/host/db";
-import { getSqlite } from "@/host/db/connection";
+import { dbUpsertThread } from "@/host/db/threadWrites.testFixtures";
+import { dbUpsertProject } from "@/host/db/projectWrites.testFixtures";
+import { inspectFixtureDatabase, withFixtureWriter } from "@/host/db/nativeWriter.testFixtures";
+import { initDatabase, getSqlite } from "@/host/db/connection";
 import { sqliteAvailable, testThread } from "@/host/db/runtimeItems.testFixtures";
 
 it.skipIf(!sqliteAvailable || process.platform === "win32")(
@@ -35,12 +46,13 @@ it.skipIf(!sqliteAvailable || process.platform === "win32")(
     };
     await writeFile(
       supervisorPath,
-      `process.on("message",request=>process.send({replyTo:request.id,ok:true,data:process.pid}));process.on("SIGTERM",()=>process.send(${JSON.stringify(finalEvent)},()=>setTimeout(()=>process.exit(0),80)));setInterval(()=>{},1000);`,
+      framedPeerPrelude +
+        `channel.onMessage(request=>channel.send({replyTo:request.id,ok:true,data:process.pid}));process.on("SIGTERM",()=>channel.send(${JSON.stringify(finalEvent)},()=>setTimeout(()=>process.exit(0),80)));setInterval(()=>{},1000);`,
     );
     let host: BackendHostCore | undefined;
     try {
       const onEvent = vi.fn<() => void>();
-      host = new BackendHostCore({
+      host = new OfflineBackendHostCore({
         baseDir: root,
         dbPath,
         supervisor: {
@@ -94,18 +106,19 @@ it.skipIf(!sqliteAvailable || process.platform === "win32")(
     const bulkMarker = "x".repeat(64);
     await writeFile(
       supervisorPath,
-      `const reply = (request, data) => process.send({ replyTo: request.id, ok: true, data });
-process.on("message", (request) => {
+      framedPeerPrelude +
+        `const reply = (request, data) => channel.send({ replyTo: request.id, ok: true, data });
+channel.onMessage( (request) => {
   if (request && request.type === "fixture-burst") {
     for (let i = 0; i < ${burstSize}; i += 1) {
-      process.send({ type: "thread-output", threadId: "thread-1", data: "${bulkMarker}", outputLength: 64, terminalInstanceId: "gen-burst" });
+      channel.send({ type: "thread-output", threadId: "thread-1", data: "${bulkMarker}", outputLength: 64, terminalInstanceId: "gen-burst" });
     }
     for (let i = 0; i < ${burstSize}; i += 1) {
-      process.send({ type: "thread-runtime-events", threadId: "thread-1", events: [{ type: "item.completed", threadId: "thread-1", itemId: "item-" + i }] });
+      channel.send({ type: "thread-runtime-events", threadId: "thread-1", events: [{ type: "item.completed", threadId: "thread-1", itemId: "item-" + i }] });
     }
-    process.send({ type: "thread-state", threadId: "thread-1", status: "working", attention: "working", canResumeWithConfig: false });
-    process.send({ type: "thread-state", threadId: "thread-1", status: "idle", attention: "none", canResumeWithConfig: false });
-    process.send({ type: "thread-state", threadId: "thread-2", status: "launching", attention: "none", canResumeWithConfig: false });
+    channel.send({ type: "thread-state", threadId: "thread-1", status: "working", attention: "working", canResumeWithConfig: false });
+    channel.send({ type: "thread-state", threadId: "thread-1", status: "idle", attention: "none", canResumeWithConfig: false });
+    channel.send({ type: "thread-state", threadId: "thread-2", status: "launching", attention: "none", canResumeWithConfig: false });
     reply(request, null);
     return;
   }
@@ -122,7 +135,7 @@ setInterval(() => {}, 1000);
     const observed: string[] = [];
     const onReset = vi.fn<() => void>();
     try {
-      host = new BackendHostCore({
+      host = new OfflineBackendHostCore({
         baseDir: root,
         dbPath,
         supervisor: {
@@ -187,28 +200,33 @@ it.skipIf(!sqliteAvailable || process.platform === "win32")(
   "refuses an unknown-thread launch before the supervisor receives it (B1 pre-launch touch)",
   async () => {
     const root = await mkdtemp(join(tmpdir(), "poracode-host-prelaunch-touch-"));
-    const dbPath = join(root, "state.sqlite");
+    const owner = await HostOwnerController.acquireHeadless(join(root, "profile"));
     const supervisorPath = join(root, "supervisor.cjs");
     const markerPath = join(root, "start-thread.received");
     // The fixture records every startThread it receives; the unknown-thread
     // refusal must happen before the request reaches it at all.
     await writeFile(
       supervisorPath,
-      `const { writeFileSync } = require("node:fs");
-process.on("message", (request) => {
+      framedPeerPrelude +
+        `const { writeFileSync } = require("node:fs");
+channel.onMessage( (request) => {
   if (request && request.type === "startThread") {
     writeFileSync(${JSON.stringify(markerPath)}, String(request.payload.threadId));
   }
-  process.send({ replyTo: request.id, ok: true, data: process.pid });
+  channel.send({ replyTo: request.id, ok: true, data: process.pid });
 });
 setInterval(() => {}, 1000);
 `,
     );
     let host: BackendHostCore | undefined;
     try {
-      host = new BackendHostCore({
-        baseDir: root,
-        dbPath,
+      const { paths, lease } = await owner.initialize({ mode: "session-only" });
+      host = await BackendHostCore.open({
+        baseDir: paths.baseDir,
+        dbPath: paths.dbPath,
+        nativeProfile: lease.nativeProfile,
+        ownerGeneration: lease.generation,
+        assertOwnerActive: () => lease.assertActive(),
         supervisor: {
           appVersion: "test",
           isDev: false,
@@ -219,6 +237,24 @@ setInterval(() => {}, 1000);
         onEvent: vi.fn<() => void>(),
         onReset: vi.fn<() => void>(),
       });
+      expect(() => getSqlite()).toThrow(/managed profiles require native/i);
+      await host.assertPreparedDatabaseForWrite(paths.baseDir);
+      const marker = inspectFixtureDatabase((db) =>
+        db.prepare("SELECT value FROM app_state WHERE key='schema_version'").pluck().get(),
+      );
+      const update = (value: unknown) =>
+        withFixtureWriter((db) =>
+          db.prepare("UPDATE app_state SET value=? WHERE key='schema_version'").run(value),
+        );
+      update("0");
+      try {
+        await expect(host.assertPreparedDatabaseForWrite(paths.baseDir)).rejects.toMatchObject({
+          reason: "schema",
+        });
+      } finally {
+        update(marker);
+      }
+      await host.assertPreparedDatabaseForWrite(paths.baseDir);
       await host.startSupervisor();
       const launchPayload = {
         threadId: "thread-missing",
@@ -234,7 +270,7 @@ setInterval(() => {}, 1000);
       expect(existsSync(markerPath)).toBe(false);
 
       // A real thread is touched before dispatch and reaches the supervisor.
-      dbUpsertProject(
+      await dbRegisterProject(
         {
           id: "project-1",
           name: "Fixture",
@@ -243,19 +279,22 @@ setInterval(() => {}, 1000);
         },
         0,
       );
-      dbUpsertThread({ ...testThread(), id: "thread-known" }, 0);
+      await registerThread({ ...testThread(), id: "thread-known" }, 0);
       await host.supervisorClient.call("startThread", {
         ...launchPayload,
         threadId: "thread-known",
       } as never);
       expect(existsSync(markerPath)).toBe(true);
       expect(
-        getSqlite()
-          .prepare("SELECT epoch FROM thread_runtime_epoch_touches WHERE thread_id = ?")
-          .get("thread-known"),
+        inspectFixtureDatabase((db) =>
+          db
+            .prepare("SELECT epoch FROM thread_runtime_epoch_touches WHERE thread_id = ?")
+            .get("thread-known"),
+        ),
       ).toEqual({ epoch: 1 });
     } finally {
       await host?.dispose();
+      await owner.close();
       await rm(root, { recursive: true, force: true });
     }
   },

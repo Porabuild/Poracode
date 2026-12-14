@@ -1,7 +1,37 @@
 import { expect, it, vi } from "vitest";
 import type { RuntimeEvent } from "@/shared/contracts";
 import type { SupervisorEvent } from "@/shared/ipc";
+import { estimateRuntimeEventBytes } from "@/shared/runtimeEventSize";
 import { RuntimeEventBuffer, type RuntimeEventBufferOverflow } from "./runtimeEventBuffer";
+import { RuntimeEventSpool, type RuntimeEventSpoolRequestInterceptor } from "./runtimeEventSpool";
+
+const OP_EVENT_GET = 6;
+const OP_EVENT_DELETE = 7;
+const OP_EVENT_PUT_BATCH = 8;
+
+function errorReply(frame: Buffer, message: string, maxResponseBytes: number): Buffer {
+  const messageBytes = Buffer.from(message, "utf8").subarray(0, Math.max(0, maxResponseBytes - 5));
+  const response = Buffer.alloc(5 + messageBytes.length);
+  response[0] = 1;
+  response.writeUInt32BE(frame.readUInt32BE(1), 1);
+  messageBytes.copy(response, 5);
+  return response;
+}
+
+function failSpillOperation(
+  op: number,
+  occurrence = 1,
+  message = "fixture spill failure",
+): RuntimeEventSpoolRequestInterceptor {
+  let seen = 0;
+  return (frame, maxResponseBytes, send) =>
+    frame[0] === op && ++seen === occurrence
+      ? errorReply(frame, message, maxResponseBytes)
+      : send();
+}
+function createSpool(interceptRequest: RuntimeEventSpoolRequestInterceptor) {
+  return () => new RuntimeEventSpool({ interceptRequest });
+}
 
 it("retains a default-limit burst while canonical credit is exhausted", () => {
   const overflow = vi.fn<(info: RuntimeEventBufferOverflow) => void>();
@@ -201,12 +231,6 @@ it.each(["clear", "thread"])("removes spool resources on %s", async (action) => 
 });
 
 it("reports a spool write failure explicitly and keeps previously accepted events ordered", async () => {
-  const { RuntimeEventSpool } = await import("./runtimeEventSpool");
-  const append = vi.spyOn(RuntimeEventSpool.prototype, "append");
-  const original = append.getMockImplementation()!;
-  append.mockImplementationOnce(original).mockImplementationOnce(() => {
-    throw new Error("disk full");
-  });
   const log = vi.spyOn(console, "error").mockImplementation(() => {});
   const overflow = vi.fn<(info: RuntimeEventBufferOverflow) => void>();
   const sent: SupervisorEvent[] = [];
@@ -215,7 +239,12 @@ it("reports a spool write failure explicitly and keeps previously accepted event
     (e) => {
       sent.push(e);
     },
-    { canonicalCapacity: () => credit, maxPendingEventsPerThread: 1, onOverflow: overflow },
+    {
+      canonicalCapacity: () => credit,
+      maxPendingEventsPerThread: 1,
+      onOverflow: overflow,
+      createSpool: createSpool(failSpillOperation(OP_EVENT_PUT_BATCH, 2, "disk full")),
+    },
   );
   for (const i of [1, 2, 3])
     buffer.append("t", {
@@ -236,7 +265,6 @@ it("reports a spool write failure explicitly and keeps previously accepted event
         : [],
   );
   expect(events.map((e) => (e as { itemId: string }).itemId)).toEqual(["i1", "i2", "i3"]);
-  append.mockRestore();
   log.mockRestore();
 });
 
@@ -307,6 +335,78 @@ it("spools beyond the default event-count limit without stopping", () => {
   buffer.setCanonicalCapacity(credit);
   expect(received).toBe(2_101);
   expect(buffer.hasPending()).toBe(false);
+});
+
+it("stops a thread when its separate spill quota is exhausted and bounds the tail", () => {
+  const log = vi.spyOn(console, "error").mockImplementation(() => {});
+  const overflow = vi.fn<(info: RuntimeEventBufferOverflow) => void>();
+  const buffer = new RuntimeEventBuffer(() => {}, {
+    canonicalCapacity: () => 0,
+    maxPendingEventsPerThread: 1,
+    maxSpilledEventsPerThread: 2,
+    onOverflow: overflow,
+  });
+  try {
+    for (let i = 0; i < 100; i++) buffer.append("a", item("a", String(i)));
+    expect(overflow).toHaveBeenCalledOnce();
+    expect(overflow).toHaveBeenCalledWith(expect.objectContaining({ reason: "disk" }));
+    // Two events occupy the spill quota; the existing bounded post-stop tail
+    // can retain at most two more events.
+    expect(buffer.pendingStats().events).toBeLessThanOrEqual(4);
+  } finally {
+    buffer.clear();
+    log.mockRestore();
+  }
+});
+
+it("enforces spill byte quotas and the global spill quota", () => {
+  const log = vi.spyOn(console, "error").mockImplementation(() => {});
+  const overflow = vi.fn<(info: RuntimeEventBufferOverflow) => void>();
+  const sameEvent = item("a", "same");
+  const buffer = new RuntimeEventBuffer(() => {}, {
+    canonicalCapacity: () => 0,
+    maxPendingEventsPerThread: 0,
+    maxSpilledBytesPerThread: estimateRuntimeEventBytes(sameEvent),
+    maxSpilledEventsGlobal: 1,
+    onOverflow: overflow,
+  });
+  try {
+    buffer.append("a", sameEvent);
+    buffer.append("a", sameEvent);
+    expect(overflow).toHaveBeenCalledOnce();
+    expect(buffer.pendingStats().events).toBe(2);
+    // The first thread consumes the global event quota, so a second thread
+    // cannot create another scratch worker or bypass the global ceiling.
+    buffer.append("b", item("b", "other"));
+    expect(overflow).toHaveBeenCalledTimes(2);
+    expect(buffer.pendingStats().events).toBeLessThanOrEqual(3);
+  } finally {
+    buffer.clear();
+    log.mockRestore();
+  }
+});
+
+it("caps active spill workers and releases a slot when a thread is cleared", () => {
+  const log = vi.spyOn(console, "error").mockImplementation(() => {});
+  const overflow = vi.fn<(info: RuntimeEventBufferOverflow) => void>();
+  const buffer = new RuntimeEventBuffer(() => {}, {
+    canonicalCapacity: () => 0,
+    maxPendingEventsPerThread: 0,
+    maxActiveSpills: 1,
+    onOverflow: overflow,
+  });
+  try {
+    buffer.append("a", item("a", "first"));
+    buffer.append("b", item("b", "blocked"));
+    expect(overflow).toHaveBeenCalledOnce();
+    expect(buffer.pendingStats().events).toBe(2);
+    buffer.clearAllForThread("a");
+    buffer.append("c", item("c", "released"));
+    expect((buffer as unknown as { activeSpills: number }).activeSpills).toBe(1);
+  } finally {
+    buffer.clear();
+    log.mockRestore();
+  }
 });
 
 it("bounds simultaneous spool reads across threads", () => {
@@ -448,8 +548,6 @@ it("does not redeliver an in-flight head when the sender synchronously signals c
 });
 
 it("queues a failed write before invoking a reentrant overflow stop", async () => {
-  const { RuntimeEventSpool } = await import("./runtimeEventSpool");
-  const append = vi.spyOn(RuntimeEventSpool.prototype, "append");
   const log = vi.spyOn(console, "error").mockImplementation(() => {});
   let credit = 0;
   const sent: string[] = [];
@@ -461,6 +559,7 @@ it("queues a failed write before invoking a reentrant overflow stop", async () =
     {
       canonicalCapacity: () => credit,
       maxPendingEventsPerThread: 1,
+      createSpool: createSpool(failSpillOperation(OP_EVENT_PUT_BATCH, 2, "disk full")),
       onOverflow: () => {
         buffer.releaseThread("a");
         buffer.queueStopMarker("a", stop("a"));
@@ -469,23 +568,15 @@ it("queues a failed write before invoking a reentrant overflow stop", async () =
   );
   buffer.append("a", item("a", "a1"));
   buffer.append("a", item("a", "a2"));
-  append.mockImplementationOnce(() => {
-    throw new Error("disk full");
-  });
   credit = Infinity;
   buffer.append("a", item("a", "a3"));
   buffer.flush();
   expect(sent).toEqual(["a1", "a2", "a3", "STOP"]);
   expect(buffer.pendingStats()).toEqual({ events: 0, bytes: 0, threads: 0 });
-  append.mockRestore();
   log.mockRestore();
 });
 
-it("reports unreadable scratch and releases its marker without blocking other sessions", async () => {
-  const { RuntimeEventSpool } = await import("./runtimeEventSpool");
-  const read = vi.spyOn(RuntimeEventSpool.prototype, "nextBytes").mockImplementationOnce(() => {
-    throw new Error("unreadable");
-  });
+it("reports unreadable scratch and releases its marker without blocking other sessions", () => {
   const log = vi.spyOn(console, "error").mockImplementation(() => {});
   const overflow = vi.fn<(info: RuntimeEventBufferOverflow) => void>();
   let credit = 0;
@@ -498,6 +589,7 @@ it("reports unreadable scratch and releases its marker without blocking other se
     {
       canonicalCapacity: () => credit,
       maxPendingEventsPerThread: 0,
+      createSpool: createSpool(failSpillOperation(OP_EVENT_GET, 1, "unreadable")),
       onOverflow: (info) => {
         overflow(info);
         buffer.releaseThread("a");
@@ -512,8 +604,8 @@ it("reports unreadable scratch and releases its marker without blocking other se
   expect(overflow).toHaveBeenCalledWith(expect.objectContaining({ threadId: "a", reason: "disk" }));
   expect(sent).toContain("b1");
   expect(sent).toContain("STOP");
+  expect(buffer.pendingStats().threads).toBe(0);
   expect(buffer.hasPending()).toBe(false);
-  read.mockRestore();
   log.mockRestore();
 });
 
@@ -601,11 +693,7 @@ it("limits synchronous spool draining and schedules the remaining work", () => {
   vi.useRealTimers();
 });
 
-it("bounds the tail of a producer that keeps writing after a disk failure", async () => {
-  const { RuntimeEventSpool } = await import("./runtimeEventSpool");
-  const append = vi.spyOn(RuntimeEventSpool.prototype, "append").mockImplementation(() => {
-    throw new Error("disk full");
-  });
+it("bounds the tail of a producer that keeps writing after a disk failure", () => {
   const log = vi.spyOn(console, "error").mockImplementation(() => {});
   const overflow = vi.fn<(info: RuntimeEventBufferOverflow) => void>();
   const buffer = new RuntimeEventBuffer(() => {}, {
@@ -613,16 +701,16 @@ it("bounds the tail of a producer that keeps writing after a disk failure", asyn
     maxPendingEventsPerThread: 1,
     maxPendingEventsGlobal: 1,
     onOverflow: overflow,
+    createSpool: createSpool(failSpillOperation(OP_EVENT_PUT_BATCH, 1, "disk full")),
   });
   for (let i = 0; i < 100; i++) buffer.append("a", item("a", String(i)));
   expect(overflow).toHaveBeenCalledOnce();
   expect(buffer.pendingStats().events).toBeLessThanOrEqual(2);
   buffer.clear();
-  append.mockRestore();
   log.mockRestore();
 });
 
-it("finishes an entire split event before a synchronous SQLITE_FULL stop", () => {
+it("finishes an entire split event before a failed native spill stops the thread", () => {
   const log = vi.spyOn(console, "error").mockImplementation(() => {});
   let credit = 0;
   const sent: SupervisorEvent[] = [];
@@ -634,6 +722,9 @@ it("finishes an entire split event before a synchronous SQLITE_FULL stop", () =>
     {
       canonicalCapacity: () => credit,
       maxPendingEventsPerThread: 1,
+      createSpool: createSpool(
+        failSpillOperation(OP_EVENT_PUT_BATCH, 2, "native spill unavailable"),
+      ),
       onOverflow: () => {
         buffer.releaseThread("a");
         buffer.queueStopMarker("a", stop("a"));
@@ -643,13 +734,6 @@ it("finishes an entire split event before a synchronous SQLITE_FULL stop", () =>
   try {
     buffer.append("a", item("a", "a1"));
     buffer.append("a", item("a", "a2"));
-    const spool = (
-      buffer as unknown as {
-        pending: Map<string, { spool: { db: import("better-sqlite3").Database } }>;
-      }
-    ).pending.get("a")!.spool;
-    const pages = spool.db.pragma("page_count", { simple: true });
-    spool.db.pragma(`max_page_count = ${pages}`);
     credit = Infinity;
     buffer.append("a", item("a", "split", 3 * 1024 * 1024));
     buffer.flush();
@@ -677,7 +761,7 @@ it("finishes an entire split event before a synchronous SQLITE_FULL stop", () =>
   }
 });
 
-it("continues a readable spool suffix after SQLite refuses deletion", () => {
+it("continues a readable spool suffix after deletion reports an error", () => {
   const log = vi.spyOn(console, "error").mockImplementation(() => {});
   let credit = 0;
   const sent: string[] = [];
@@ -690,6 +774,7 @@ it("continues a readable spool suffix after SQLite refuses deletion", () => {
     {
       canonicalCapacity: () => credit,
       maxPendingEventsPerThread: 0,
+      createSpool: createSpool(failSpillOperation(OP_EVENT_DELETE, 1, "delete reply failed")),
       onOverflow: (info) => {
         overflow(info);
         buffer.queueStopMarker("a", stop("a"));
@@ -700,12 +785,6 @@ it("continues a readable spool suffix after SQLite refuses deletion", () => {
     buffer.append("a", item("a", "a1"));
     buffer.append("a", item("a", "a2"));
     buffer.append("a", item("a", "a3"));
-    const spool = (
-      buffer as unknown as {
-        pending: Map<string, { spool: { db: import("better-sqlite3").Database } }>;
-      }
-    ).pending.get("a")!.spool;
-    spool.db.pragma("query_only = ON");
     credit = Infinity;
     buffer.setCanonicalCapacity(credit);
     expect(sent).toEqual(["a1", "a2", "a3", "STOP"]);
@@ -717,27 +796,26 @@ it("continues a readable spool suffix after SQLite refuses deletion", () => {
   }
 });
 
-it("removes a genuinely unreadable empty spool without a stop callback", () => {
+it("removes an unreadable spool and releases its active slot", () => {
   const log = vi.spyOn(console, "error").mockImplementation(() => {});
   let credit = 0;
   const overflow = vi.fn<(info: RuntimeEventBufferOverflow) => void>();
   const buffer = new RuntimeEventBuffer(() => {}, {
     canonicalCapacity: () => credit,
     maxPendingEventsPerThread: 0,
+    maxActiveSpills: 1,
     onOverflow: overflow,
+    createSpool: createSpool(failSpillOperation(OP_EVENT_GET, 1, "unreadable")),
   });
   try {
     buffer.append("a", item("a", "a1"));
-    const spool = (
-      buffer as unknown as {
-        pending: Map<string, { spool: { db: import("better-sqlite3").Database } }>;
-      }
-    ).pending.get("a")!.spool;
-    spool.db.exec("DELETE FROM events");
     credit = Infinity;
     buffer.setCanonicalCapacity(credit);
     expect(overflow).toHaveBeenCalledOnce();
     expect(buffer.pendingStats()).toEqual({ events: 0, bytes: 0, threads: 0 });
+    credit = 0;
+    buffer.append("b", item("b", "fresh"));
+    expect((buffer as unknown as { activeSpills: number }).activeSpills).toBe(1);
   } finally {
     buffer.clear();
     log.mockRestore();

@@ -1,8 +1,8 @@
-import { randomBytes, randomUUID, timingSafeEqual } from "node:crypto";
+import { ManagedListener, type ShellListenerControl } from "@/host/remote/managedListener";
+import { randomUUID } from "node:crypto";
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
-import { isIP } from "node:net";
 import { decodeThreadIdentity, type McpThreadIdentity } from "@/shared/browserMcpThread";
-import { isLocalhostOrigin, readBoundedNodeRequestBody, writeJsonResponse } from "@/shared/http";
+import { readBoundedNodeRequestBody, writeJsonResponse } from "@/shared/http";
 import { AsyncWorkTracker } from "@/shared/asyncWorkTracker";
 import { HttpServerConnections } from "@/shared/httpServerConnections";
 import type { McpToolAnnotations } from "@/shared/contracts/mcpServer";
@@ -46,6 +46,7 @@ export interface StreamableHttpMcpIngressOptions<TContext> {
    * `"127.0.0.1"` to bind loopback only.
    */
   bindHost?: string;
+  listenerScope: ShellListenerControl | string;
   serverId?: string;
   resolvePooledIdentity?: PooledMcpIdentityResolver;
   contextUnavailableMessage?: string;
@@ -92,9 +93,9 @@ type JsonRpcResponse = JsonRpcResponseOk | JsonRpcResponseErr;
 
 export class StreamableHttpMcpIngress<TContext> {
   private readonly server: Server;
+  private readonly listener: ManagedListener;
   private readonly connections: HttpServerConnections;
   private readonly work = new AsyncWorkTracker();
-  private token = randomBytes(32).toString("hex");
   private info: StreamableHttpMcpIngressInfo | null = null;
   private starting: Promise<StreamableHttpMcpIngressInfo> | undefined;
   private closing: Promise<void> | undefined;
@@ -103,6 +104,7 @@ export class StreamableHttpMcpIngress<TContext> {
   private readonly publishedTools: readonly StreamableHttpMcpToolSpec[];
 
   constructor(private readonly options: StreamableHttpMcpIngressOptions<TContext>) {
+    this.listener = new ManagedListener(options.listenerScope, { kind: "mcp" });
     this.resolvePooledIdentity = options.resolvePooledIdentity;
     this.publishedTools = options.tools.map((tool) => ({
       ...tool,
@@ -133,39 +135,19 @@ export class StreamableHttpMcpIngress<TContext> {
     return starting;
   }
 
-  private listen(): Promise<StreamableHttpMcpIngressInfo> {
-    const bindHost = this.options.bindHost ?? "0.0.0.0";
-    return new Promise((resolve, reject) => {
-      const cleanup = () => {
-        this.server.off("error", onError);
-        this.server.off("listening", onListening);
-      };
-      const onError = (error: Error) => {
-        cleanup();
-        reject(error);
-      };
-      const onListening = () => {
-        cleanup();
-        if (this.stopping) {
-          reject(new Error("MCP ingress is shutting down."));
-          return;
-        }
-        const addr = this.server.address();
-        const port = typeof addr === "object" && addr ? addr.port : 0;
-        this.info = { url: `http://127.0.0.1:${port}`, token: this.token, port };
-        resolve(this.info);
-      };
-      this.server.once("error", onError);
-      this.server.once("listening", onListening);
-      // Access is guarded by a 256-bit bearer token regenerated per app launch;
-      // the URL is only ever passed to immediate child processes via env vars.
-      try {
-        this.server.listen(0, bindHost);
-      } catch (error) {
-        cleanup();
-        reject(error);
-      }
+  private async listen(): Promise<StreamableHttpMcpIngressInfo> {
+    const host = this.options.bindHost ?? "0.0.0.0";
+    // Browser and app-controls support WSL gateway access. Both require
+    // their per-launch bearer token even on loopback.
+    const port = await this.listener.bind({
+      server: this.server,
+      stopping: this.stopping,
+      tls: null,
+      options: { host, port: 0, plaintextLanAcknowledged: host === "0.0.0.0" },
     });
+    if (this.stopping) throw new Error("MCP ingress is shutting down.");
+    this.info = { url: "http://127.0.0.1:" + port, token: this.listener.credential(), port };
+    return this.info;
   }
 
   getInfo(): StreamableHttpMcpIngressInfo | null {
@@ -179,7 +161,7 @@ export class StreamableHttpMcpIngress<TContext> {
       await this.starting?.catch(() => undefined);
       // Preserve prompt transport cancellation, but retain ownership of every
       // admitted tool continuation until it has actually settled.
-      await this.connections.close(0);
+      await Promise.all([this.listener.close(), this.connections.close(0)]);
       await this.work.drain();
       this.info = null;
     });
@@ -196,118 +178,47 @@ export class StreamableHttpMcpIngress<TContext> {
     writeJsonResponse(res, status, body, { cacheControl: "no-store" });
   }
 
-  private checkAuth(req: IncomingMessage): boolean {
-    const auth = req.headers.authorization;
-    if (auth && auth.startsWith("Bearer ") && this.tokenMatches(auth.slice(7).trim())) {
-      return true;
-    }
-    const xToken = req.headers["x-poracode-token"];
-    return typeof xToken === "string" && this.tokenMatches(xToken);
-  }
-
-  /**
-   * Constant-time bearer-token comparison. A plain `===` short-circuits on the
-   * first mismatching byte, leaking token bytes through response timing; compare
-   * over the full length instead. `timingSafeEqual` throws on length mismatch,
-   * so gate on length first (the length itself is not secret — the token is a
-   * fixed 64-hex-char string).
-   */
-  private tokenMatches(candidate: string): boolean {
-    const expected = Buffer.from(this.token);
-    const actual = Buffer.from(candidate);
-    if (actual.length !== expected.length) {
-      return false;
-    }
-    return timingSafeEqual(actual, expected);
-  }
-
-  /**
-   * DNS-rebinding defense-in-depth: reject requests whose `Host` header is a
-   * real DNS name rather than a loopback name or a raw IP literal. A rebinding
-   * attack points an attacker-controlled hostname at the loopback address, so
-   * the forged request carries that hostname in `Host`. Loopback (`localhost`)
-   * and IP literals are safe: the browser ingress binds `0.0.0.0` and WSL
-   * agents reach it via the host-gateway IP (an IP literal), so this stays
-   * compatible with every legitimate caller. The port, when present, must match
-   * the bound port.
-   */
-  private isAllowedHost(req: IncomingMessage): boolean {
-    const hostHeader = req.headers.host;
-    if (typeof hostHeader !== "string" || hostHeader.length === 0) {
-      return false;
-    }
-    let parsed: URL;
-    try {
-      parsed = new URL(`http://${hostHeader}`);
-    } catch {
-      return false;
-    }
-    const boundPort = this.info?.port;
-    if (boundPort !== undefined && parsed.port !== "" && Number(parsed.port) !== boundPort) {
-      return false;
-    }
-    let hostname = parsed.hostname;
-    if (hostname.startsWith("[") && hostname.endsWith("]")) {
-      hostname = hostname.slice(1, -1);
-    }
-    if (hostname === "localhost") {
-      return true;
-    }
-    return isIP(hostname) !== 0;
-  }
-
   private async handle(req: IncomingMessage, res: ServerResponse): Promise<void> {
     try {
       if (!req.url) {
         this.sendJson(res, 404, { error: "not found" });
         return;
       }
-      if (!this.isAllowedHost(req)) {
-        this.sendJson(res, 403, { error: "forbidden host" });
-        return;
-      }
-      const path = new URL(req.url, "http://x").pathname;
-
-      // CORS preflight — restrict to localhost origins so remote web pages
-      // cannot issue cross-origin requests to the MCP ingress.
-      if (req.method === "OPTIONS") {
-        const origin = req.headers.origin;
-        if (typeof origin === "string" && isLocalhostOrigin(origin)) {
-          res.setHeader("Access-Control-Allow-Origin", origin);
+      // Bound the fields on the private control pipe independently of HTTP
+      // payload limits. Never truncate a credential to a matching prefix.
+      const header = (value: unknown, limit: number) =>
+        typeof value === "string" && value.length <= limit ? value : "";
+      const decision = await this.listener.admit<{
+        status: number;
+        error?: string;
+        allow?: string;
+        cors?: string;
+      }>("mcp", {
+        method: req.method,
+        path: header(new URL(req.url, "http://x").pathname, 16),
+        host: header(req.headers.host, 256),
+        origin: header(req.headers.origin, 512),
+        authorization: header(req.headers.authorization, 512),
+        token: header(req.headers["x-poracode-token"], 128),
+      });
+      if (this.stopping || res.destroyed) return;
+      if (decision.status === 204) {
+        if (decision.cors) {
+          res.setHeader("Access-Control-Allow-Origin", decision.cors);
           res.setHeader(
             "Access-Control-Allow-Headers",
             "Authorization, X-Poracode-Token, Content-Type, Mcp-Session-Id",
           );
           res.setHeader("Access-Control-Allow-Methods", "POST, GET, OPTIONS");
         }
-        res.statusCode = 204;
-        res.end();
-        return;
-      }
-
-      if (!this.checkAuth(req)) {
-        this.sendJson(res, 401, { error: "unauthorized" });
-        return;
-      }
-
-      if (path === "/mcp" || path === "/mcp/") {
-        if (req.method === "GET") {
-          // MCP Streamable HTTP allows GET to open an SSE stream. We don't
-          // push server-initiated events; return 405 with Allow header.
-          res.statusCode = 405;
-          res.setHeader("Allow", "POST");
-          res.end();
-          return;
-        }
-        if (req.method !== "POST") {
-          this.sendJson(res, 405, { error: "method not allowed" });
-          return;
-        }
+        res.writeHead(204).end();
+      } else if (decision.status === 405 && decision.allow === "POST") {
+        res.writeHead(405, { Allow: "POST" }).end();
+      } else if (decision.status === 200) {
         await this.handleMcp(req, res);
-        return;
+      } else {
+        this.sendJson(res, decision.status, { error: decision.error });
       }
-
-      this.sendJson(res, 404, { error: "not found" });
     } catch (err) {
       this.sendJson(res, 500, { error: (err as Error).message ?? "internal" });
     }

@@ -1,18 +1,21 @@
-import { getWindowsSystemCommand } from "../../agents/base/shellBasics";
 import { createHash, randomUUID } from "node:crypto";
-import { execFileSync } from "node:child_process";
+import { spawnSync } from "node:child_process";
 import {
   existsSync,
   lstatSync,
   mkdirSync,
+  realpathSync,
   readFileSync,
   renameSync,
   rmSync,
   writeFileSync,
 } from "node:fs";
-import { dirname, join } from "node:path";
+import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
+import { tryResolveHostdBinary } from "@/shared/native/hostdBinary";
 import { z } from "zod";
 import type { NativeMcpConfigFile } from "./configFile";
+
+type CreatePrivateTemp = (parent: string) => string;
 
 // New boundary: no proxy manifests are accepted as ownership of native servers.
 const manifestSchema = z.object({
@@ -51,28 +54,77 @@ function rejectLinks(path: string): void {
     if (current === dirname(current)) break;
   }
 }
-function atomicWrite(path: string, text: string, expected: string | undefined): void {
+function createWindowsPrivateTemp(parent: string): string {
+  const binary = tryResolveHostdBinary();
+  if (!binary) throw new Error("Native MCP private-file helper is unavailable");
+  const absoluteParent = resolve(parent);
+  const result = spawnSync(binary, ["--mcp-private-temp-stdio"], {
+    encoding: "utf8",
+    input: JSON.stringify({ parent: absoluteParent }),
+    maxBuffer: 16 * 1024,
+    timeout: 5_000,
+    windowsHide: true,
+  });
+  if (result.error || result.status !== 0) {
+    throw new Error("Native MCP private-file helper failed");
+  }
+  let reply: unknown;
+  try {
+    reply = JSON.parse(result.stdout);
+  } catch {
+    throw new Error("Native MCP private-file helper returned an invalid response");
+  }
+  const path =
+    typeof reply === "object" && reply !== null && "path" in reply
+      ? (reply as { path?: unknown }).path
+      : undefined;
+  if (typeof path !== "string" || !isAbsolute(path)) {
+    throw new Error("Native MCP private-file helper returned an invalid path");
+  }
+  // The helper canonicalizes the parent. On Windows that can add a `\\?\`
+  // prefix or normalize casing/short names, so compare canonical filesystem
+  // paths instead of mixing its result with the caller's spelling.
+  let child: string;
+  try {
+    rejectLinks(path);
+    if (!lstatSync(path).isFile()) throw new Error("invalid temp file");
+    child = relative(realpathSync.native(absoluteParent), realpathSync.native(path));
+  } catch {
+    throw new Error("Native MCP private-file helper returned an invalid path");
+  }
+  if (
+    !child ||
+    child === ".." ||
+    child.startsWith(`..${sep}`) ||
+    isAbsolute(child) ||
+    basename(child) !== child ||
+    !/^\.poracode-private-[a-f0-9-]+\.tmp$/u.test(child)
+  ) {
+    throw new Error("Native MCP private-file helper returned an invalid path");
+  }
+  return path;
+}
+
+function atomicWrite(
+  path: string,
+  text: string,
+  expected: string | undefined,
+  createPrivateTemp: CreatePrivateTemp,
+): void {
   rejectLinks(path);
   mkdirSync(dirname(path), { recursive: true, mode: 0o700 });
-  const temp = `${path}.poracode-${randomUUID()}`;
+  const temp =
+    process.platform === "win32"
+      ? createPrivateTemp(dirname(path))
+      : `${path}.poracode-${randomUUID()}`;
   try {
-    // Establish file permissions before writing any credentials.
-    writeFileSync(temp, "", { flag: "wx", mode: 0o600 });
-    if (process.platform === "win32") {
-      const identity = execFileSync(
-        getWindowsSystemCommand("whoami.exe"),
-        ["/user", "/fo", "csv", "/nh"],
-        { encoding: "utf8", windowsHide: true },
-      );
-      const sid = identity.match(/S-1-[0-9-]+/u)?.[0];
-      if (!sid) throw new Error("Windows security identity unavailable");
-      execFileSync(
-        getWindowsSystemCommand("icacls.exe"),
-        [temp, "/inheritance:r", "/grant:r", `*${sid}:F`],
-        { windowsHide: true },
-      );
+    // On Windows hostd creates the sibling with a protected owner-only DACL
+    // before returning its path. POSIX creates a mode-0600 exclusive file.
+    if (process.platform !== "win32") {
+      writeFileSync(temp, text, { flag: "wx", mode: 0o600 });
+    } else {
+      writeFileSync(temp, text);
     }
-    writeFileSync(temp, text);
     rejectLinks(path);
     if (readOptional(path) !== expected)
       throw new Error("Native MCP configuration changed; refresh before retrying");
@@ -87,6 +139,7 @@ export class NativeMcpInstallation {
   constructor(
     readonly config: NativeMcpConfigFile,
     baseDir: string,
+    private readonly createPrivateTemp: CreatePrivateTemp = createWindowsPrivateTemp,
   ) {
     this.manifestPath = join(baseDir, "native-mcp-config", `${digest(config.path)}.json`);
   }
@@ -147,12 +200,13 @@ export class NativeMcpInstallation {
       configPath: this.config.path,
       entries: Object.fromEntries(journal),
     });
-    atomicWrite(this.manifestPath, pending, before.manifestText);
-    atomicWrite(this.config.path, next, before.text);
+    atomicWrite(this.manifestPath, pending, before.manifestText, this.createPrivateTemp);
+    atomicWrite(this.config.path, next, before.text, this.createPrivateTemp);
     atomicWrite(
       this.manifestPath,
       JSON.stringify({ version: 1, configPath: this.config.path, entries }),
       pending,
+      this.createPrivateTemp,
     );
   }
 }

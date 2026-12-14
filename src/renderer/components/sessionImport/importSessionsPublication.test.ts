@@ -1,13 +1,9 @@
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import type { ImportableSession, Project, RemoteThreadCommand, Thread } from "@/shared/contracts";
-import { closeDatabase, initDatabase } from "@/host/db/connection";
-import {
-  dbGetProjects,
-  dbGetThreads,
-  dbUpsertProject,
-  dbUpsertThread,
-  dbUpdateProject,
-} from "@/host/db/projectsThreads";
+import { openNativeTestDatabase } from "@/host/db/nativeWriter.testFixtures";
+import { dbGetProjects, dbGetThreads } from "@/host/db/projectsThreads.testFixtures";
+import { dbUpsertThread } from "@/host/db/threadWrites.testFixtures";
+import { dbUpsertProject, dbUpdateProject } from "@/host/db/projectWrites.testFixtures";
 import { registerExistingProjectDirectory } from "@/host/remote/projectCommands";
 import type { RemoteServerContext } from "@/host/remote/server/context";
 import { importRemoteSession } from "@/host/remote/server/sessionImportCommand";
@@ -69,7 +65,7 @@ let publishProject: (row: Project) => void;
 
 /**
  * The real host code behind the managed host's client: project registration
- * and the `import-session` thread command, over an in-memory host database.
+ * and the `import-session` thread command, against a disposable native host database.
  */
 function connectHostOverRealCommands() {
   const ctx = {
@@ -84,20 +80,28 @@ function connectHostOverRealCommands() {
     }),
     projectCommand: async (command: { kind: string; path?: string }) => {
       if (command.kind !== "add-existing") throw new Error("Unexpected project command");
-      return registerExistingProjectDirectory(
-        command as never,
-        {
-          platform: "linux",
-          now: () => new Date().toISOString(),
-          getProjects: dbGetProjects,
-          findProjectByLocation: (location) =>
-            dbGetProjects().find(
-              (row) => projectLocationKey(row.location) === projectLocationKey(location),
-            ) ?? null,
-          upsertProject: (row) => publishProject(row),
-          updateProject: dbUpdateProject,
-        },
-        { resultMode: "bounded" },
+      return (
+        await registerExistingProjectDirectory(
+          command as never,
+          {
+            platform: "linux",
+            now: () => new Date().toISOString(),
+            getProjects: dbGetProjects,
+            findProjectByLocation: (location) =>
+              dbGetProjects().find(
+                (row) => projectLocationKey(row.location) === projectLocationKey(location),
+              ) ?? null,
+            upsertProject: async (row) => {
+              publishProject(row);
+              return null;
+            },
+            updateProject: async (row) => {
+              dbUpdateProject(row);
+              return row;
+            },
+          },
+          { resultMode: "bounded" },
+        )
       ).response;
     },
     sendThreadCommand: async (command: RemoteThreadCommand) => {
@@ -117,14 +121,14 @@ function connectHostOverRealCommands() {
   return client;
 }
 
-beforeEach(() => {
-  initDatabase(":memory:");
+beforeEach(async () => {
+  const cleanup = await openNativeTestDatabase();
   publishProject = (row) => dbUpsertProject(row, 0);
   supervisor.importSessionTranscript.mockResolvedValue({ messageCount: 1 });
   connectHostOverRealCommands();
+  return cleanup;
 });
 afterEach(() => {
-  closeDatabase();
   useAppStore.setState({ projects: [], threads: [], view: { kind: "home" } });
   supervisor.importSessionTranscript.mockReset();
   hostHandle.current.mockReset();

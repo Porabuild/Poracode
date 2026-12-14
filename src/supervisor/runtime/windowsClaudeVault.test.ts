@@ -1,18 +1,9 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 
-const execFileMock = vi.hoisted(() =>
-  vi.fn<
-    (
-      file: string,
-      args: string[],
-      options: unknown,
-      callback: (error: Error | null, result?: { stdout: string; stderr: string }) => void,
-    ) => void
-  >(),
-);
+const runNativeCommandMock = vi.hoisted(() => vi.fn());
 
-vi.mock("node:child_process", () => ({
-  execFile: execFileMock,
+vi.mock("@/shared/native/runNativeCommand", () => ({
+  runNativeCommand: runNativeCommandMock,
 }));
 
 import {
@@ -21,16 +12,7 @@ import {
 } from "./windowsClaudeVault";
 
 function succeed(stdout: string) {
-  execFileMock.mockImplementation(
-    (
-      _file: string,
-      _args: string[],
-      _options: unknown,
-      callback: (error: Error | null, result: { stdout: string; stderr: string }) => void,
-    ) => {
-      callback(null, { stdout, stderr: "" });
-    },
-  );
+  runNativeCommandMock.mockResolvedValue({ stdout, stderr: "" });
 }
 
 describe("windowsCredentialTargetExists", () => {
@@ -39,7 +21,7 @@ describe("windowsCredentialTargetExists", () => {
   afterEach(() => {
     Object.defineProperty(process, "platform", { value: originalPlatform, configurable: true });
     resetWindowsCredentialPresenceCacheForTests();
-    execFileMock.mockReset();
+    runNativeCommandMock.mockReset();
   });
 
   it("does not query Credential Manager off Windows or for an unsafe target", async () => {
@@ -49,7 +31,7 @@ describe("windowsCredentialTargetExists", () => {
     );
     Object.defineProperty(process, "platform", { value: "win32", configurable: true });
     await expect(windowsCredentialTargetExists("gemini\ncli")).resolves.toBe(false);
-    expect(execFileMock).not.toHaveBeenCalled();
+    expect(runNativeCommandMock).not.toHaveBeenCalled();
   });
 
   it("treats an exact yes as present and any other result as absent", async () => {
@@ -66,16 +48,7 @@ describe("windowsCredentialTargetExists", () => {
     );
 
     resetWindowsCredentialPresenceCacheForTests();
-    execFileMock.mockImplementation(
-      (
-        _file: string,
-        _args: string[],
-        _options: unknown,
-        callback: (error: Error | null, result?: { stdout: string; stderr: string }) => void,
-      ) => {
-        callback(new Error("powershell failed"));
-      },
-    );
+    runNativeCommandMock.mockRejectedValue(new Error("powershell failed"));
     await expect(windowsCredentialTargetExists("gemini-cli-api-key/default-api-key")).resolves.toBe(
       false,
     );
@@ -87,27 +60,21 @@ describe("windowsCredentialTargetExists", () => {
     const gate = new Promise<void>((resolve) => {
       release = resolve;
     });
-    execFileMock.mockImplementation(
-      (
-        _file: string,
-        _args: string[],
-        _options: unknown,
-        callback: (error: Error | null, result: { stdout: string; stderr: string }) => void,
-      ) => {
-        void gate.then(() => callback(null, { stdout: "yes", stderr: "" }));
-      },
-    );
+    runNativeCommandMock.mockImplementation(async () => {
+      await gate;
+      return { stdout: "yes", stderr: "" };
+    });
 
     const first = windowsCredentialTargetExists("gemini-cli-api-key/default-api-key");
     const second = windowsCredentialTargetExists("gemini-cli-api-key/default-api-key");
     release?.();
     await expect(Promise.all([first, second])).resolves.toEqual([true, true]);
-    expect(execFileMock).toHaveBeenCalledTimes(1);
+    expect(runNativeCommandMock).toHaveBeenCalledTimes(1);
 
-    execFileMock.mockClear();
+    runNativeCommandMock.mockClear();
     await expect(windowsCredentialTargetExists("gemini-cli-api-key/default-api-key")).resolves.toBe(
       true,
     );
-    expect(execFileMock).not.toHaveBeenCalled();
+    expect(runNativeCommandMock).not.toHaveBeenCalled();
   });
 });

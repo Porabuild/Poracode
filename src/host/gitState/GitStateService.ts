@@ -342,7 +342,7 @@ export class GitStateService {
     await this.dedupe(
       `project:${projectId}`,
       async () => {
-        const observe = this.options.beginWorktreeObservation?.(projectId);
+        const observe = this.options.beginWorktreeObservation?.(projectId, project.location);
         const stamp = this.beginStatusRead();
         const result = await this.options.executor.gitProjectSnapshot({
           projectLocation: project.location,
@@ -356,7 +356,17 @@ export class GitStateService {
         )
           return;
         const worktrees =
-          result.worktrees && observe?.(result.worktrees) === false ? undefined : result.worktrees;
+          result.worktrees && observe && (await observe(result.worktrees)) === false
+            ? undefined
+            : result.worktrees;
+        if (observe && result.worktrees) {
+          const latest = this.disposed ? null : this.options.getProject(projectId);
+          if (
+            !latest ||
+            projectLocationKey(latest.location) !== projectLocationKey(project.location)
+          )
+            return;
+        }
         const refreshedAt = this.timestamp();
         const projectRef = { hostId: this.options.hostId, projectId };
         const projectKey = gitProjectKey(projectRef);
@@ -437,7 +447,7 @@ export class GitStateService {
   private async refreshWorktrees(projectId: string): Promise<void> {
     const project = this.requireProject(projectId);
     await this.dedupe(`worktrees:${projectId}`, async () => {
-      const observe = this.options.beginWorktreeObservation?.(projectId);
+      const observe = this.options.beginWorktreeObservation?.(projectId, project.location);
       const { worktrees } = await this.options.executor.gitListWorktrees({
         projectLocation: project.location,
       });
@@ -448,7 +458,12 @@ export class GitStateService {
         projectLocationKey(currentProject.location) !== projectLocationKey(project.location)
       )
         return;
-      if (observe?.(worktrees) === false) return;
+      if (observe) {
+        if (!(await observe(worktrees))) return;
+        const latest = this.disposed ? null : this.options.getProject(projectId);
+        if (!latest || projectLocationKey(latest.location) !== projectLocationKey(project.location))
+          return;
+      }
       const ref = { hostId: this.options.hostId, projectId };
       const key = gitProjectKey(ref);
       this.publish({

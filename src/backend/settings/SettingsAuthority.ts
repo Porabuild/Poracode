@@ -1,7 +1,10 @@
 import { randomUUID } from "node:crypto";
-import { readFile } from "node:fs/promises";
 import { join } from "node:path";
+import { isDeepStrictEqual } from "node:util";
+import { bindManagedHost } from "@/host/managedHost";
+import { getAsyncDatabaseWrites } from "@/host/db/asyncWrites";
 import type { SharedSettings } from "@/shared/settings";
+import { msg } from "@/shared/messages";
 import {
   SETTINGS_LIST_FIELDS,
   settingsMutationSchema,
@@ -13,10 +16,12 @@ import {
   type SettingsAdmissionLimits,
 } from "@/shared/settingsTransactions";
 import { reportSettingsError } from "../BackendSettingsNotifications";
-import { persistSettingsDocument } from "./persistSettingsDocument";
+import {
+  persistSettingsDocument,
+  type ManagedSettingsReplaceResult,
+} from "./persistSettingsDocument";
 import { assertSettingsCredentialPersistence } from "./settingsCredentials";
 import { SettingsAdmission } from "./SettingsAdmission";
-import { assertSettingsDocumentWriteAdmission } from "./settingsDocumentWriteAdmission";
 import {
   SETTINGS_DOCUMENT_VERSION_KEY,
   assertKnownSettingsValue,
@@ -25,7 +30,9 @@ import {
   preserveUnknownSettingsValues,
   settingsDocumentVersionFor,
   type SettingsDocument,
+  SettingsDocumentError,
 } from "./settingsDocument";
+import { assertSettingsSelectionDataReplaceable } from "./settingsSelectionData";
 import {
   allSettingsSubjects,
   affectedSettingsRevisions,
@@ -52,17 +59,14 @@ export type SettingsMutationAuthorizer = (
 
 export interface SettingsAuthorityOptions {
   lease: SettingsAuthorityLease;
-  /** Synchronous owner capability: revalidate the prepared root, live SQLite identity
-   * and latest schema at every persistence checkpoint. Never caches admission. */
-  assertPreparedDatabaseForWrite(): void;
+  /** Revalidates the prepared root, live SQLite identity and latest schema
+   * at every persistence checkpoint. Never caches admission. */
+  assertPreparedDatabaseForWrite(): void | Promise<void>;
   /** Omit for session-only credentials. Captures the prepared owner's generation and key mode. */
   assertPersistentCredentials?(): void;
   admissionLimits?: Partial<SettingsAdmissionLimits>;
   onCommitted?(result: SettingsMutationResult, settings: SharedSettings): void;
   reportError?(error: unknown): void;
-  /** Defaults to process.platform; injected by tests to cover the non-win32
-   * directory-durability path on Windows. */
-  platform?: NodeJS.Platform;
 }
 
 /** One committed in-memory view and one async write queue for a leased settings document. */
@@ -74,30 +78,48 @@ export class SettingsAuthority {
   private sequence = 0;
   private pending: Promise<void> = Promise.resolve();
   private closing = false;
+  private persistedContents: string | null;
+  private readonly managedHost: ReturnType<typeof bindManagedHost>;
+  private readonly managedOwner: NonNullable<ReturnType<typeof getAsyncDatabaseWrites>>;
 
   private constructor(
     private readonly options: SettingsAuthorityOptions,
     private document: SettingsDocument,
+    persistedContents: string | null,
+    managedHost: ReturnType<typeof bindManagedHost>,
+    managedOwner: NonNullable<ReturnType<typeof getAsyncDatabaseWrites>>,
   ) {
     this.generation = options.lease.generation;
     this.admission = new SettingsAdmission(options.admissionLimits);
     this.settingsPath = join(options.lease.paths.dataRoot, "settings.json");
+    this.persistedContents = persistedContents;
+    this.managedHost = managedHost;
+    this.managedOwner = managedOwner;
   }
 
   static async open(options: SettingsAuthorityOptions): Promise<SettingsAuthority> {
     const generation = options.lease.generation;
     options.lease.assertActive(generation);
-    let document: SettingsDocument;
-    try {
-      document = parseSettingsDocument(
-        await readFile(join(options.lease.paths.dataRoot, "settings.json"), "utf8"),
-      );
-    } catch (error) {
-      if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
-      document = decodeSettingsDocument({});
-    }
+    const currentOwner = getAsyncDatabaseWrites();
+    if (!currentOwner?.required || currentOwner.managedRoot !== options.lease.paths.dataRoot)
+      throw new Error("Settings authority requires the managed host for its leased root.");
+    const managedHost = bindManagedHost(options.lease.paths.dataRoot);
+    const response = await managedHost<{ contents: unknown }>("host.settings.read", {});
+    if (typeof response.contents !== "string" && response.contents !== null)
+      throw new Error("Native settings reader returned invalid contents.");
+    const persistedContents = response.contents;
+    const document =
+      persistedContents === null
+        ? decodeSettingsDocument({})
+        : parseSettingsDocument(persistedContents);
     options.lease.assertActive(generation);
-    return new SettingsAuthority(options, document);
+    return new SettingsAuthority(
+      options,
+      document,
+      persistedContents,
+      managedHost,
+      currentOwner,
+    );
   }
 
   readSettings(): SharedSettings {
@@ -216,13 +238,35 @@ export class SettingsAuthority {
         this.options.assertPersistentCredentials,
       );
       const revisions = affectedSettingsRevisions(next.settings, subjects, this.document.settings);
-      this.assertWritable();
+      await this.assertWritable();
       next.raw[SETTINGS_DOCUMENT_VERSION_KEY] = settingsDocumentVersionFor(next.settings);
-      await persistSettingsDocument(this.settingsPath, `${JSON.stringify(next.raw, null, 2)}\n`, {
+      const nextContents = `${JSON.stringify(next.raw, null, 2)}\n`;
+      await persistSettingsDocument(this.settingsPath, nextContents, {
         assertActive: () => this.assertWritable(),
-        ...(this.options.platform ? { platform: this.options.platform } : {}),
+        expectedContents: this.persistedContents,
+        managedReplace: async (
+          expectedContents: string | null,
+          contents: string,
+        ): Promise<ManagedSettingsReplaceResult> => {
+          this.managedHost.assertActive();
+          const response = await this.managedOwner.executeOp<Record<string, unknown>>(
+            "host.settings.replace",
+            { expectedContents, contents },
+          );
+          if (response.ok === false && response.reason === "baseline_mismatch")
+            return { ok: false, reason: "baseline_mismatch" };
+          if (response.ok !== true)
+            throw new Error("Native settings writer returned an invalid response.");
+          return {
+            ok: true,
+            ...(typeof response.directorySyncError === "string"
+              ? { directorySyncError: response.directorySyncError }
+              : {}),
+          };
+        },
         committed: () => {
           this.document = next;
+          this.persistedContents = nextContents;
           this.sequence++;
         },
         ...(this.options.reportError ? { reportError: this.options.reportError } : {}),
@@ -255,9 +299,9 @@ export class SettingsAuthority {
 
   /** The persistence checks a write runs, without writing: lets a trusted owner
    * runtime refuse before side effects that a refused commit would strand. */
-  assertWriteAdmission(): void {
+  assertWriteAdmission(): void | Promise<void> {
     if (this.closing) throw new Error("Settings authority is closing.");
-    this.assertWritable();
+    return this.assertWritable();
   }
 
   async close(): Promise<void> {
@@ -265,10 +309,33 @@ export class SettingsAuthority {
     await this.pending;
   }
 
-  private assertWritable(): void {
+  private assertWritable(): void | Promise<void> {
     this.assertLease();
-    this.options.assertPreparedDatabaseForWrite();
-    assertSettingsDocumentWriteAdmission(this.settingsPath, this.document.raw);
+    const admission = this.options.assertPreparedDatabaseForWrite();
+    if (isPromiseLike(admission)) {
+      return Promise.resolve(admission).then(() => this.assertSettingsWriteState());
+    }
+    return this.assertSettingsWriteState();
+  }
+  private assertSettingsWriteState(): void | Promise<void> {
+    // The database check may yield to another owner or writer. Revalidate
+    // lease and the settings bytes after it, at the actual write boundary.
+    this.assertLease();
+    assertSettingsSelectionDataReplaceable(this.document.raw);
+    return this.managedHost<{ contents: unknown }>("host.settings.read", {}).then((response) => {
+      this.assertLease();
+      if (typeof response.contents !== "string" && response.contents !== null)
+        throw new Error("Native settings reader returned invalid contents.");
+      if (response.contents === null) {
+        this.persistedContents = null;
+        return;
+      }
+      const current = parseSettingsDocument(response.contents);
+      assertSettingsSelectionDataReplaceable(current.raw);
+      if (!isDeepStrictEqual(current.raw, this.document.raw))
+        throw new SettingsDocumentError("corrupt", msg("settings.dataNotPrepared"));
+      this.persistedContents = response.contents;
+    });
   }
   private assertLease(): void {
     this.options.lease.assertActive(this.generation);
@@ -277,4 +344,8 @@ export class SettingsAuthority {
     if (this.closing) throw new Error("Settings authority is closing.");
     this.assertLease();
   }
+}
+
+function isPromiseLike(value: void | Promise<void>): value is Promise<void> {
+  return value !== undefined && typeof value.then === "function";
 }

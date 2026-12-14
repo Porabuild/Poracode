@@ -37,6 +37,12 @@ Checks and desktop renderer builds cache automatically; `verify` and CI run fres
 
 Use `bun run lint --fix` for lint fixes. `dev:electron` launches the app against an existing renderer server; `dev:runtime` only watches and rebuilds the host bundles. `typecheck:tsc` remains available to compare with the TypeScript 7 compiler.
 
+### Windows and WSL development
+
+For WSL-backed forge requests from a Windows development build, install and initialize a default WSL distro first (`wsl --install`, then launch the distro once and finish its Linux user setup). Inside that distro, install Rust via rustup and the Linux build tools (`sudo apt-get install build-essential cmake perl musl-tools`). The pinned workspace toolchain is in `native/rust-toolchain.toml`. On `bun run dev`, the launcher builds the forge HTTP helper for the default distro's architecture when no suitable binary is staged. It keeps the app launchable when WSL or the Rust/musl toolchain is unavailable, and logs that WSL forge requests will be unavailable until the helper is prepared. To retry after setup, run `node scripts/prepare-forge-http.mjs --build-in-wsl` from the checkout.
+
+Release packaging does not build in WSL: CI stages the Linux x64 and arm64 musl helpers from their native Linux runners, then validates both artifacts on Windows before packaging.
+
 ## Pull request flow
 
 1. Fork the repo and branch from the latest `master`. Name the branch `123-short-slug` when it fixes issue #123, otherwise `<type>/short-slug` (for example `fix/sidebar-pending-identity`).

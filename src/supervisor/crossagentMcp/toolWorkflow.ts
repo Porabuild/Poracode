@@ -150,7 +150,14 @@ export async function dispatchWorkflow(
     }),
   );
   signal?.throwIfAborted();
-  const { workflowId } = manager.start(parent, tasks);
+  const nativeStages = tasks.map((task) => ({
+    id: task.id,
+    dependsOn: task.dependsOn,
+    writeScope: task.writeScope,
+    retryMode: task.request.retryMode ?? "startup",
+  }));
+  if (ctx.validateWorkflowDag) await ctx.validateWorkflowDag(nativeStages);
+  const { workflowId } = manager.start(parent, tasks, Boolean(ctx.validateWorkflowDag));
   if (selections.length) ctx.recordExplicitSelections?.(selections);
   const timeoutMs = parseWaitTimeoutMs(args, ctx.maxWaitTimeoutMs);
   return workflowToolResult(

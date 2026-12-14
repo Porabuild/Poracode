@@ -1,25 +1,22 @@
 import type { Project } from "@/shared/contracts";
-import { HOME_PROJECT_ID, HOME_PROJECT_NAME } from "@/shared/homeScope";
+import { HOME_PROJECT_ID } from "@/shared/homeScope";
 import { homeScopeLocation } from "@/shared/homeScopeLocation";
-import { dbGetProjects, dbUpsertProject } from "@/host/db";
 
-/**
- * Resolve the persisted "Home" project row that scheduled-run threads live
- * under. Reuses an existing row if the renderer (or a previous run) already
- * created one, so the two never diverge; otherwise creates it with the exact
- * shape the renderer's `ensureHomeProject` uses (same fixed id/name, disabled).
- */
-export function ensureHomeProjectRow(): Project {
-  const existing = dbGetProjects().find((project) => project.id === HOME_PROJECT_ID);
-  if (existing) return existing;
+import { getAsyncDatabaseWrites } from "@/host/db/asyncWrites";
+import { notifyProjectThreadDataChanged } from "@/host/db/projectThreadChanges";
 
-  const project: Project = {
-    id: HOME_PROJECT_ID,
-    name: HOME_PROJECT_NAME,
-    location: homeScopeLocation(),
-    disabled: true,
-    createdAt: new Date().toISOString(),
-  };
-  dbUpsertProject(project, 0);
+export async function ensureHomeProjectRow(publishCreated?: () => void): Promise<Project> {
+  const writer = getAsyncDatabaseWrites();
+  if (!writer?.required) throw new Error("Home requires the managed native writer.");
+  const { project, created } = await writer.executeOp<{ project: Project; created: boolean }>(
+    "ensure_home_project",
+    { ...homeScopeLocation() },
+  );
+  if (getAsyncDatabaseWrites() !== writer || project?.id !== HOME_PROJECT_ID)
+    throw new Error("Home project ownership changed during creation.");
+  if (created) {
+    notifyProjectThreadDataChanged();
+    publishCreated?.();
+  }
   return project;
 }

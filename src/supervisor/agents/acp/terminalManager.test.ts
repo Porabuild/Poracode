@@ -147,7 +147,9 @@ it("settles spawn errors with diagnostic output", async () => {
   await expect(manager.handleWaitForTerminalExit(request(terminalId))).resolves.toEqual({
     exitCode: 1,
   });
-  expect(manager.handleTerminalOutput(request(terminalId)).output).toContain("ENOENT");
+  expect(manager.handleTerminalOutput(request(terminalId)).output).toMatch(
+    /ENOENT|No such file or directory/,
+  );
   expect(spawnPty).not.toHaveBeenCalled();
 });
 
@@ -176,6 +178,8 @@ it.skipIf(process.platform === "win32")("kills the command's owned process group
 
   // Only the descendant opens the FIFO for writing. Its descriptor survives
   // exec, so EOF tracks its exit even if its PID has yet to be reaped.
+  // Give the leader its own bounded sleep. A shell waiting on the descendant
+  // can return its status (137) before the same group signal reaches the shell.
   const fallbackSeconds = 5;
   const startedAt = performance.now();
   try {
@@ -184,7 +188,7 @@ it.skipIf(process.platform === "win32")("kills the command's owned process group
       command: "/bin/sh",
       args: [
         "-c",
-        `/bin/sh -c 'exec 3>"$1"; printf ready; exec /bin/sleep "$2"' sh "$1" "$2" & wait "$!"`,
+        `/bin/sh -c 'exec 3>"$1"; printf ready; exec /bin/sleep "$2"' sh "$1" "$2" & exec /bin/sleep "$2"`,
         "sh",
         fifo.path,
         String(fallbackSeconds),

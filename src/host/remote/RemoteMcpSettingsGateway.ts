@@ -38,7 +38,7 @@ export interface RemoteMcpSettingsGatewayDependencies {
   readSettings(): SharedSettings;
   editGlobalServers(edit: (current: McpServer[]) => McpServer[]): Promise<void>;
   readProject(projectId: string): Project | null | undefined;
-  writeProject(project: Project): void;
+  writeProject(project: Project, previous: Project): Promise<Project | void>;
   projectsChanged(): void;
 }
 
@@ -209,7 +209,7 @@ async function editScope(
   const before = project.mcpServers ?? [];
   const servers = edit(before);
   if (servers === before) return;
-  dependencies.writeProject({ ...project, mcpServers: servers });
+  await dependencies.writeProject({ ...project, mcpServers: servers }, project);
   dependencies.projectsChanged();
 }
 

@@ -27,7 +27,6 @@ import { invalidateExecutablePathCache } from "../agents/base";
 import {
   AgentStatusService,
   detectWslAgentStatuses,
-  parseWslRegistryDistributionNames,
   type AgentStatusServiceOptions,
 } from "./agentStatusService";
 
@@ -39,7 +38,13 @@ function makeTempDir(): string {
   return dir;
 }
 
+const originalProcessPlatform = process.platform;
+
 afterEach(() => {
+  Object.defineProperty(process, "platform", {
+    value: originalProcessPlatform,
+    configurable: true,
+  });
   for (const dir of tempDirs.splice(0)) {
     rmSync(dir, { recursive: true, force: true });
   }
@@ -122,6 +127,7 @@ function makeService(
 function makeMultiAdapterService(
   adapters: AgentAdapter[],
   prepareWslEnvironment?: (distro: string) => Promise<void>,
+  listWslDistros?: AgentStatusServiceOptions["listWslDistros"],
 ): {
   service: AgentStatusService;
   statusCachePath: string;
@@ -138,30 +144,27 @@ function makeMultiAdapterService(
     statusCachePath,
     emit,
     ...(prepareWslEnvironment ? { prepareWslEnvironment } : {}),
+    ...(listWslDistros ? { listWslDistros } : {}),
   });
   return { service, statusCachePath, settingsPath, emit };
 }
 
 describe("AgentStatusService", () => {
-  it("parses WSL distro names from the Lxss registry output", () => {
-    expect(
-      parseWslRegistryDistributionNames(`
-HKEY_CURRENT_USER\\Software\\Microsoft\\Windows\\CurrentVersion\\Lxss\\{111}
-    DistributionName    REG_SZ    Ubuntu
-
-HKEY_CURRENT_USER\\Software\\Microsoft\\Windows\\CurrentVersion\\Lxss\\{222}
-    DistributionName    REG_SZ    Debian
-
-HKEY_CURRENT_USER\\Software\\Microsoft\\Windows\\CurrentVersion\\Lxss\\{333}
-    DistributionName    REG_SZ    Ubuntu
-
-HKEY_CURRENT_USER\\Software\\Microsoft\\Windows\\CurrentVersion\\Lxss\\{444}
-    DistributionName    REG_SZ    docker-desktop
-
-HKEY_CURRENT_USER\\Software\\Microsoft\\Windows\\CurrentVersion\\Lxss\\{555}
-    DistributionName    REG_SZ    docker-desktop-data
-`),
-    ).toEqual(["Ubuntu", "Debian"]);
+  it("uses the native host reader once and caches defensive copies", async () => {
+    Object.defineProperty(process, "platform", { value: "win32", configurable: true });
+    const deferred = Promise.withResolvers<unknown>();
+    const listWslDistros = vi.fn(() => deferred.promise);
+    const { service } = makeMultiAdapterService([], undefined, listWslDistros);
+    const first = service.listWslDistros();
+    const concurrent = service.listWslDistros();
+    expect(listWslDistros).toHaveBeenCalledOnce();
+    deferred.resolve(["Ubuntu", "Debian"]);
+    const [firstResult, concurrentResult] = await Promise.all([first, concurrent]);
+    expect(firstResult).toEqual(["Ubuntu", "Debian"]);
+    expect(concurrentResult).toEqual(firstResult);
+    firstResult.pop();
+    await expect(service.listWslDistros()).resolves.toEqual(["Ubuntu", "Debian"]);
+    expect(listWslDistros).toHaveBeenCalledOnce();
   });
 
   it("runs automatic startup detection only once across status reads", async () => {

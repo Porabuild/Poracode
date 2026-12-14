@@ -19,7 +19,7 @@ vi.mock("node:os", async (importOriginal) => {
   return { ...actual, homedir: () => osMock.home };
 });
 
-const { clearClaudeCostScanMemo, claudeUsageCachePath, scanClaudeCost, usageScannerBinaryPath } =
+const { clearClaudeCostScanMemo, claudeUsageCachePath, scanClaudeCost } =
   await import("./usageCostScanner");
 
 const NOW = Date.now();
@@ -61,17 +61,14 @@ function readCacheEntry(path: string): CacheEntry | undefined {
 
 let savedConfigDir: string | undefined;
 let savedDataDir: string | undefined;
-let savedScannerDisabled: string | undefined;
 let savedScannerBin: string | undefined;
 
 beforeEach(() => {
   osMock.home = mkdtempSync(join(tmpdir(), "lc-cost-"));
   savedConfigDir = process.env.CLAUDE_CONFIG_DIR;
   savedDataDir = process.env.PORACODE_DATA_DIR;
-  savedScannerDisabled = process.env.PORACODE_DISABLE_USAGE_SCANNER;
   savedScannerBin = process.env.PORACODE_USAGE_SCANNER_BIN;
   delete process.env.CLAUDE_CONFIG_DIR;
-  delete process.env.PORACODE_DISABLE_USAGE_SCANNER;
   delete process.env.PORACODE_USAGE_SCANNER_BIN;
   // Keep the native offset cache inside the isolated home, never the real app
   // profile. resolvePoracodePaths() honors this absolute override.
@@ -85,8 +82,6 @@ afterEach(() => {
   else process.env.CLAUDE_CONFIG_DIR = savedConfigDir;
   if (savedDataDir === undefined) delete process.env.PORACODE_DATA_DIR;
   else process.env.PORACODE_DATA_DIR = savedDataDir;
-  if (savedScannerDisabled === undefined) delete process.env.PORACODE_DISABLE_USAGE_SCANNER;
-  else process.env.PORACODE_DISABLE_USAGE_SCANNER = savedScannerDisabled;
   if (savedScannerBin === undefined) delete process.env.PORACODE_USAGE_SCANNER_BIN;
   else process.env.PORACODE_USAGE_SCANNER_BIN = savedScannerBin;
 });
@@ -108,21 +103,40 @@ describe("scanClaudeCost", () => {
     expect(second).toBe(first);
   });
 
+  it("expires old records even when the log itself has not changed", async () => {
+    writeSessionLog(osMock.home);
+    expect((await scanClaudeCost(NOW)).estimate?.tokens.total).toBe(150);
+    const later = NOW + 30 * 24 * 60 * 60 * 1000;
+    expect((await scanClaudeCost(later)).estimate).toBeUndefined();
+  });
+
+  it("asks native inventory before reusing memoized totals after a log changes", async () => {
+    const path = writeSessionLog(osMock.home, `${sessionLine(100)}\n`);
+    const first = await scanClaudeCost(NOW);
+    appendFileSync(path, `${sessionLine(25, "msg-2", "req-2")}\n`);
+
+    const changed = await scanClaudeCost(NOW);
+    expect(changed).not.toBe(first);
+    expect(changed.estimate?.tokens.total).toBe(225);
+    expect(changed.scanner?.filesScanned).toBe(1);
+    expect(changed.scanner?.bytesRead).toBe(
+      Buffer.byteLength(`${sessionLine(25, "msg-2", "req-2")}\n`),
+    );
+  });
+
   it("returns no estimate when there are no logs", async () => {
     const scan = await scanClaudeCost(NOW);
     expect(scan.estimate).toBeUndefined();
   });
 
-  it("falls back to the TypeScript scanner when the native helper is disabled", async () => {
+  it("refuses an unavailable scanner instead of opening whole logs in Node", async () => {
     writeSessionLog(osMock.home);
-    process.env.PORACODE_DISABLE_USAGE_SCANNER = "1";
-    const scan = await scanClaudeCost(NOW);
-    expect(scan.estimate?.tokens.total).toBe(150);
-    expect(scan.scanner).toBeUndefined();
+    process.env.PORACODE_USAGE_SCANNER_BIN = join(osMock.home, "missing");
+    await expect(scanClaudeCost(NOW)).rejects.toThrow("poracode-usage-scanner is required");
   });
 });
 
-describe.skipIf(!usageScannerBinaryPath())("native usage scanner", () => {
+describe("native usage scanner", () => {
   it("streams logs and keeps the first record for a repeated dedup key", async () => {
     const duplicate = sessionLine(999);
     writeSessionLog(osMock.home, `${sessionLine(100)}\n${duplicate}\n`);

@@ -11,7 +11,7 @@ import { access, mkdtemp, readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { describe, it } from "vitest";
+import { describe, expect, it } from "vitest";
 import { probeAcpCapabilities, type AcpProbeResult } from "./probe";
 
 const FIXTURE = fileURLToPath(new URL("./fixtures/fake-acp-agent.mjs", import.meta.url));
@@ -41,6 +41,11 @@ async function waitForFile(path: string): Promise<void> {
 }
 
 describe("probeAcpCapabilities live-process paths", () => {
+  it("uses native ACP classification to ignore startup stdout diagnostics", async () => {
+    const result = await probeWith({ FAKE_STDOUT_TEXT: "fixture startup diagnostic\n" }, 5_000);
+    expect(result?.sessionEstablished).toBe(true);
+  });
+
   // These two catalog orderings both require the per-model config sweep to
   // finish inside the caller's real 3000ms budget. Under full-suite load the
   // production 2s slash-command grace plus the handshake can consume that

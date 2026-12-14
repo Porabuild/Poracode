@@ -1,5 +1,4 @@
 import { describe, expect, it, vi } from "vitest";
-import type { Thread } from "@/shared/contracts";
 import type { StructuredSessionUpdate } from "../base";
 import { ThreadNotificationPublisher } from "@/host/remote/ThreadNotificationPublisher";
 import type { UserNotification } from "@/shared/threadNotification";
@@ -271,24 +270,7 @@ describe("Codex async question attention", () => {
     const h = setup();
     const publish = vi.fn<(notification: UserNotification) => void>();
     const publisher = new ThreadNotificationPublisher({
-      getThread: () =>
-        ({
-          id: "local-thread",
-          projectId: "project",
-          title: "Async question",
-          agentKind: "codex",
-          config: { model: "gpt-5.4" },
-          status: "working",
-          attention: "working",
-          canResumeWithConfig: false,
-          archived: false,
-          done: false,
-          starred: false,
-          presentationMode: "gui",
-          createdAt: "2026-11-10T00:00:00.000Z",
-          updatedAt: "2026-11-10T00:00:00.000Z",
-        }) satisfies Thread,
-      getProjectName: () => "Fixture",
+      getThreadInfo: () => ({ title: "Async question", project: "Fixture" }),
       getSettings: () => ({
         notificationsEnabled: true,
         notificationStatuses: { done: true, needsAttention: true, error: true },

@@ -1,7 +1,7 @@
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { readFileSync, writeFileSync } from "node:fs";
+import { useNativeRemoteProfile } from "./nativeRemoteProfile.testFixtures";
 import { join } from "node:path";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { beforeEach, describe, expect, it } from "vitest";
 import { DEFAULT_REMOTE_ACCESS_PORT } from "./config";
 import {
   REMOTE_ACCESS_PORT_MEMORY_FILE,
@@ -15,53 +15,50 @@ describe("remote access port memory", () => {
   let baseDir: string;
   const memoryFile = () => join(baseDir, REMOTE_ACCESS_PORT_MEMORY_FILE);
 
+  const root = useNativeRemoteProfile();
   beforeEach(() => {
-    baseDir = mkdtempSync(join(tmpdir(), "poracode-port-memory-"));
+    baseDir = root();
   });
 
-  afterEach(() => {
-    rmSync(baseDir, { recursive: true, force: true });
-  });
-
-  it("prefers the default port for a host root written before the memory existed", () => {
+  it("prefers the default port for a host root written before the memory existed", async () => {
     // A pre-upgrade root has only the identity file; its clients were paired
     // against the default port unless it was taken.
     writeFileSync(
       join(baseDir, "remote-access-identity.json"),
       JSON.stringify({ desktopId: "host", label: "Host" }),
     );
-    expect(preferredRemoteAccessPort(baseDir, "0.0.0.0")).toBe(DEFAULT_REMOTE_ACCESS_PORT);
+    expect(await preferredRemoteAccessPort(baseDir, "0.0.0.0")).toBe(DEFAULT_REMOTE_ACCESS_PORT);
   });
 
-  it("remembers each bind host's port separately", () => {
-    rememberRemoteAccessPort(baseDir, "0.0.0.0", 49153);
-    rememberRemoteAccessPort(baseDir, "127.0.0.1", 49160);
+  it("remembers each bind host's port separately", async () => {
+    await rememberRemoteAccessPort(baseDir, "0.0.0.0", 49153);
+    await rememberRemoteAccessPort(baseDir, "127.0.0.1", 49160);
 
-    expect(preferredRemoteAccessPort(baseDir, "0.0.0.0")).toBe(49153);
-    expect(preferredRemoteAccessPort(baseDir, "127.0.0.1")).toBe(49160);
+    expect(await preferredRemoteAccessPort(baseDir, "0.0.0.0")).toBe(49153);
+    expect(await preferredRemoteAccessPort(baseDir, "127.0.0.1")).toBe(49160);
     expect(JSON.parse(readFileSync(memoryFile(), "utf8"))).toEqual({
       version: REMOTE_ACCESS_PORT_MEMORY_VERSION,
       ports: { "0.0.0.0": 49153, "127.0.0.1": 49160 },
     });
   });
 
-  it("replaces a malformed memory file", () => {
+  it("replaces a malformed memory file", async () => {
     writeFileSync(memoryFile(), "{not json");
-    expect(preferredRemoteAccessPort(baseDir, "0.0.0.0")).toBe(DEFAULT_REMOTE_ACCESS_PORT);
+    expect(await preferredRemoteAccessPort(baseDir, "0.0.0.0")).toBe(DEFAULT_REMOTE_ACCESS_PORT);
 
-    rememberRemoteAccessPort(baseDir, "0.0.0.0", 49155);
-    expect(preferredRemoteAccessPort(baseDir, "0.0.0.0")).toBe(49155);
+    await rememberRemoteAccessPort(baseDir, "0.0.0.0", 49155);
+    expect(await preferredRemoteAccessPort(baseDir, "0.0.0.0")).toBe(49155);
   });
 
-  it("ignores and never overwrites a memory file from a newer version", () => {
+  it("ignores and never overwrites a memory file from a newer version", async () => {
     const future = JSON.stringify({
       version: REMOTE_ACCESS_PORT_MEMORY_VERSION + 1,
       ports: { "0.0.0.0": 49170 },
     });
     writeFileSync(memoryFile(), future);
 
-    expect(preferredRemoteAccessPort(baseDir, "0.0.0.0")).toBe(DEFAULT_REMOTE_ACCESS_PORT);
-    rememberRemoteAccessPort(baseDir, "0.0.0.0", 49152);
+    expect(await preferredRemoteAccessPort(baseDir, "0.0.0.0")).toBe(DEFAULT_REMOTE_ACCESS_PORT);
+    await rememberRemoteAccessPort(baseDir, "0.0.0.0", 49152);
     expect(readFileSync(memoryFile(), "utf8")).toBe(future);
   });
 

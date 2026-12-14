@@ -71,6 +71,19 @@ export interface AgentEventStateChange {
   attention: import("./common").ThreadAttention;
 }
 
+export const agentEventStateChangeSchema = z
+  .object({
+    status: threadStatusSchema,
+    attention: threadAttentionSchema,
+  })
+  .strict();
+
+/** Validated event plus the transition computed by the native host. */
+export interface AgentEventDelivery {
+  envelope: AgentEventEnvelope;
+  change: AgentEventStateChange | null;
+}
+
 const INTENT_STATE: Partial<Record<AgentEventIntent, AgentEventStateChange>> = {
   "session.turn_started": { status: "working", attention: "working" },
   "session.needs_approval": { status: "needs_approval", attention: "needs_approval" },

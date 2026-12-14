@@ -1,25 +1,26 @@
-import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { bindCheckpointStore } from "./nativeCheckpointStore";
+import { dbAppendThreadCompletedTurn } from "@/host/db/runtimeMutations.testFixtures";
+import { existsSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { join, relative } from "node:path";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import { closeAsyncDatabaseWrites, startManagedDatabase } from "./asyncWrites";
+import { resolveHostDbWriterBinary } from "./rustWriter";
 import { closeDatabase, getSqlite, initDatabase } from "./connection";
 import {
   createClosedDatabaseTemplate,
   type ClosedDatabaseTemplate,
 } from "./migratedDatabase.testFixtures";
-import { dbDeleteThread, dbGetThread, dbUpsertProject, dbUpsertThread } from "./projectsThreads";
-import {
-  dbAppendThreadCompletedTurn,
-  dbGetThreadCompletedTurns,
-  dbGetThreadRuntimeItems,
-  dbReplaceThreadRuntimeSnapshot,
-} from "./runtimeItems";
+import { dbGetThread } from "./projectsThreads.testFixtures";
+import { dbDeleteThread, dbUpsertThread } from "./threadWrites.testFixtures";
+import { dbUpsertProject } from "./projectWrites.testFixtures";
+import { dbGetThreadRuntimeItems, dbReplaceThreadRuntimeSnapshot } from "./runtimeItems";
+import { dbGetThreadCompletedTurns } from "./runtimeReferenceReads.testFixtures";
 import { nativeBindingEnv, sqliteAvailable, testThread } from "./runtimeItems.testFixtures";
 import {
   acknowledgeThreadForkInitialInstructions,
   dbForkThread,
-  isInheritedThreadForkItem,
-  readThreadForkInitialInstructions,
+  readThreadLaunch,
 } from "./threadForks";
 import { resolvePoracodePaths } from "@/shared/poracodePaths";
 import * as attachmentStorage from "@/host/attachments/attachmentStorage";
@@ -32,8 +33,43 @@ import {
   dbGrantCrossHostThreadReads,
   dbHasCrossHostThreadReadGrant,
 } from "./crossHostThreadGrants";
+import { useNativeManagedHostFixture } from "@/host/managedHost.testFixtures";
+
+const managedAttachmentFixture = vi.hoisted(() => ({ root: "", attachmentsDir: "" }));
+
+vi.mock("@/host/managedHost", async () => {
+  const fixture = await import("@/host/managedHost.testFixtures");
+  return {
+    bindManagedHost:
+      (_requestedRoot: string) =>
+      async <T>(op: string, params: Record<string, unknown>): Promise<T> => {
+        const { root, attachmentsDir } = managedAttachmentFixture;
+        if (!root || !attachmentsDir) throw new Error("Native attachment fixture is not ready.");
+        const requestedAttachments = params.attachmentsDir;
+        const result = await fixture.executeNativeManagedHostTestOperation<T>(root, op, {
+          ...params,
+          ...(typeof requestedAttachments === "string" ? { attachmentsDir } : {}),
+        });
+        if (
+          typeof requestedAttachments === "string" &&
+          result &&
+          typeof result === "object" &&
+          "path" in result &&
+          typeof result.path === "string" &&
+          result.path.startsWith(attachmentsDir)
+        ) {
+          return {
+            ...result,
+            path: join(requestedAttachments, relative(attachmentsDir, result.path)),
+          } as T;
+        }
+        return result;
+      },
+  };
+});
 
 describe.skipIf(!sqliteAvailable)("independent thread forks", () => {
+  const nativeAttachments = useNativeManagedHostFixture();
   let dir: string;
   const turns = ["a1", "a2"].map((anchorItemId, index) => ({
     anchorItemId,
@@ -48,6 +84,10 @@ describe.skipIf(!sqliteAvailable)("independent thread forks", () => {
     title: "Try another approach",
   };
 
+  async function openWriter() {
+    const path = join(dir, "state.sqlite");
+    await startManagedDatabase(path, resolveHostDbWriterBinary(), ["--serve", "--database", path]);
+  }
   let template: ClosedDatabaseTemplate;
   beforeAll(() => {
     template = createClosedDatabaseTemplate(nativeBindingEnv);
@@ -56,7 +96,12 @@ describe.skipIf(!sqliteAvailable)("independent thread forks", () => {
   beforeEach(async () => {
     if (nativeBindingEnv) process.env.PORACODE_BETTER_SQLITE3_NATIVE_BINDING = nativeBindingEnv;
     dir = mkdtempSync(join(tmpdir(), "poracode-thread-forks-"));
+    const fixture = nativeAttachments();
+    managedAttachmentFixture.root = fixture.root;
+    managedAttachmentFixture.attachmentsDir = fixture.paths.attachmentsDir;
+    symlinkSync(fixture.paths.attachmentsDir, join(dir, "attachments"), "dir");
     initDatabase(template.copyInto(dir));
+    await openWriter();
     dbUpsertProject(
       {
         id: "project-1",
@@ -111,11 +156,23 @@ describe.skipIf(!sqliteAvailable)("independent thread forks", () => {
     );
   });
 
-  afterEach(() => {
+  afterEach(async () => {
     vi.restoreAllMocks();
+    await closeAsyncDatabaseWrites();
     closeDatabase();
     rmSync(dir, { recursive: true, force: true });
     delete process.env.PORACODE_BETTER_SQLITE3_NATIVE_BINDING;
+  });
+
+  it("never records fork delivery through the local handle when the owner is gone", async () => {
+    await dbForkThread(command);
+    await closeAsyncDatabaseWrites();
+    await expect(acknowledgeThreadForkInitialInstructions("fork")).rejects.toThrow(
+      "managed native writer",
+    );
+    await expect(readThreadLaunch("fork")).rejects.toThrow("Native host unavailable");
+    await openWriter();
+    expect((await readThreadLaunch("fork")).instructions).toContain("First answer");
   });
 
   it("copies the inclusive boundary atomically and preserves the source session", async () => {
@@ -137,8 +194,8 @@ describe.skipIf(!sqliteAvailable)("independent thread forks", () => {
     expect(dbGetThread("thread-1")).toEqual(source);
     expect((await dbGetThreadRuntimeItems("fork")).map((item) => item.id)).toEqual(["u1", "a1"]);
     expect(dbGetThreadCompletedTurns("fork")).toEqual([turns[0]]);
-    expect(readThreadForkInitialInstructions("fork")).toContain("First answer");
-    expect(readThreadForkInitialInstructions("fork")).not.toContain("Later answer");
+    expect((await readThreadLaunch("fork")).instructions).toContain("First answer");
+    expect((await readThreadLaunch("fork")).instructions).not.toContain("Later answer");
   });
 
   it("does not inherit a source thread's foreign read grants", async () => {
@@ -147,21 +204,23 @@ describe.skipIf(!sqliteAvailable)("independent thread forks", () => {
       sourceThreadId: "source",
       grantId: "5704a46b-a965-44fe-983e-e00a0d2288b0",
     });
-    dbGrantCrossHostThreadReads("thread-1", [ref], "u1", "grant-1");
-    dbActivateCrossHostThreadReads("thread-1", "grant-1");
+    await dbGrantCrossHostThreadReads("thread-1", [ref], "u1", "grant-1");
+    await dbActivateCrossHostThreadReads("thread-1", "grant-1");
     await dbForkThread(command);
-    expect(dbHasCrossHostThreadReadGrant("thread-1", ref)).toBe(true);
-    expect(dbHasCrossHostThreadReadGrant("fork", ref)).toBe(false);
+    expect(await dbHasCrossHostThreadReadGrant("thread-1", ref)).toBe(true);
+    expect(await dbHasCrossHostThreadReadGrant("fork", ref)).toBe(false);
   });
 
   it("keeps history and first-turn context after deleting the source and restarting", async () => {
     await dbForkThread(command);
     dbDeleteThread("thread-1");
+    await closeAsyncDatabaseWrites();
     closeDatabase();
     initDatabase(join(dir, "state.sqlite"));
+    await openWriter();
     expect(dbGetThread("fork")?.forkedFrom?.title).toBe("Runtime persistence");
     expect(await dbGetThreadRuntimeItems("fork")).toHaveLength(2);
-    expect(readThreadForkInitialInstructions("fork")).toContain("First answer");
+    expect((await readThreadLaunch("fork")).instructions).toContain("First answer");
     const fork = dbGetThread("fork")!;
     dbUpsertThread(
       {
@@ -170,17 +229,23 @@ describe.skipIf(!sqliteAvailable)("independent thread forks", () => {
       },
       0,
     );
-    expect(readThreadForkInitialInstructions("fork")).toContain("First answer");
+    expect((await readThreadLaunch("fork")).instructions).toContain("First answer");
     dbAppendThreadCompletedTurn("fork", {
       startedAt: "2026-10-20T11:00:00Z",
       endedAt: "2026-10-20T11:00:10Z",
       anchorItemId: "new-answer",
     });
-    expect(readThreadForkInitialInstructions("fork")).toContain("First answer");
-    acknowledgeThreadForkInitialInstructions("fork");
+    expect((await readThreadLaunch("fork")).instructions).toContain("First answer");
+    const receipt = acknowledgeThreadForkInitialInstructions("fork");
+    const launching = readThreadLaunch("fork");
+    expect(acknowledgeThreadForkInitialInstructions("fork")).toBe(receipt);
+    expect((await launching).instructions).toBeUndefined();
+    await receipt;
+    await closeAsyncDatabaseWrites();
     closeDatabase();
     initDatabase(join(dir, "state.sqlite"));
-    expect(readThreadForkInitialInstructions("fork")).toBeUndefined();
+    await openWriter();
+    expect((await readThreadLaunch("fork")).instructions).toBeUndefined();
   });
 
   it("refuses active sources and invalid boundaries without creating a row", async () => {
@@ -206,11 +271,16 @@ describe.skipIf(!sqliteAvailable)("independent thread forks", () => {
   it.each([false, true])(
     "owns inherited uploads and refuses revoked source fences=%s before commit",
     async (revoke) => {
-      const path = await saveUploadedAttachmentFile(resolvePoracodePaths(dir), {
+      const actualPath = await saveUploadedAttachmentFile(nativeAttachments().paths, {
         threadId: "thread-1",
         fileName: "design.txt",
         data: Buffer.from("three blue squares"),
       });
+      const path = join(
+        resolvePoracodePaths(dir).attachmentsDir,
+        relative(nativeAttachments().paths.attachmentsDir, actualPath),
+      );
+      expect(realpathSync(path)).toBe(actualPath);
       await dbReplaceThreadRuntimeSnapshot(
         "thread-1",
         [
@@ -265,9 +335,9 @@ describe.skipIf(!sqliteAvailable)("independent thread forks", () => {
       rmSync(path);
       expect(existsSync(copiedPath)).toBe(true);
       expect(readFileSync(copiedPath, "utf8")).toBe("three blue squares");
-      expect(readThreadForkInitialInstructions("fork")).toContain(JSON.stringify(copiedPath));
-      expect(isInheritedThreadForkItem("fork", "a1")).toBe(true);
-      expect(isInheritedThreadForkItem("fork", "new-message")).toBe(false);
+      expect((await readThreadLaunch("fork")).instructions).toContain(JSON.stringify(copiedPath));
+      expect((await bindCheckpointStore().context("fork", "a1")).inherited).toBe(true);
+      expect((await bindCheckpointStore().context("fork", "new-message")).inherited).toBe(false);
     },
   );
 
@@ -345,14 +415,16 @@ describe.skipIf(!sqliteAvailable)("independent thread forks", () => {
     ]);
   });
 
-  it("migrates a previous-version database without changing its conversations", () => {
+  it("migrates a previous-version database without changing its conversations", async () => {
     const sqlite = getSqlite();
     sqlite.exec("DROP TABLE thread_fork_contexts; ALTER TABLE threads DROP COLUMN forked_from");
     expect(() => assertRequiredDatabaseSchema(sqlite)).toThrow("schema");
     sqlite.prepare("UPDATE app_state SET value = '63' WHERE key = 'schema_version'").run();
     const source = dbGetThread("thread-1");
+    await closeAsyncDatabaseWrites();
     closeDatabase();
     initDatabase(join(dir, "state.sqlite"));
+    await openWriter();
     expect(dbGetThread("thread-1")).toEqual(source);
     expect(
       getSqlite()

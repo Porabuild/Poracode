@@ -1,10 +1,9 @@
 import { EventEmitter } from "node:events";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type { ChildProcess } from "node:child_process";
 import type { ProjectLocation, ResolvedMcpServer } from "@/shared/contracts";
 import type { CommandSpec } from "../base";
 import type { OpenCodeClient, SessionInterruptResponse } from "./clientTypes";
-import type { OpenCodeServerHandle } from "./server";
+import type { OpenCodeServerChildObserver, OpenCodeServerHandle } from "./server";
 
 const mocks = vi.hoisted(() => ({
   buildOpenCodeServerCommand:
@@ -19,6 +18,8 @@ const mocks = vi.hoisted(() => ({
   resolveAgentBinaryPath: vi.fn<() => string>(),
   spawnOpenCodeServer: vi.fn<() => OpenCodeServerHandle>(),
   disposeSpawnedOpenCodeServerHandles: vi.fn<() => void>(),
+  nativeUsageRequest: vi.fn(),
+  createNativeUsageHttpClient: vi.fn(() => ({ request: mocks.nativeUsageRequest })),
 }));
 
 vi.mock("./binary", () => ({
@@ -49,9 +50,13 @@ vi.mock("@opencode/client", () => ({
   OpenCode: { make: mocks.makeOpenCodeClient },
 }));
 
+vi.mock("@/supervisor/runtime/usageHttpClient", () => ({
+  createNativeUsageHttpClient: mocks.createNativeUsageHttpClient,
+}));
+
 function makeHandle(baseUrl: string, password = "server-password") {
   return {
-    child: new EventEmitter() as ChildProcess,
+    child: new EventEmitter() as unknown as OpenCodeServerChildObserver,
     baseUrl: Promise.resolve(baseUrl),
     password: Promise.resolve(password),
     formatOutput: () => "",
@@ -92,13 +97,18 @@ describe("acquireOpenCodeServer", () => {
     mocks.resolveAgentBinaryPath.mockReset().mockReturnValue("opencode");
     mocks.spawnOpenCodeServer.mockReset();
     mocks.disposeSpawnedOpenCodeServerHandles.mockReset();
-    vi.stubGlobal("fetch", vi.fn().mockResolvedValue(new Response(null, { status: 401 })));
+    mocks.nativeUsageRequest.mockReset().mockResolvedValue({
+      status: 401,
+      headers: {},
+      body: "",
+      bodyBytes: new Uint8Array(),
+    });
+    mocks.createNativeUsageHttpClient.mockClear();
   });
 
   afterEach(async () => {
     const { shutdownSpawnedOpenCodeServers } = await import("./client");
     shutdownSpawnedOpenCodeServers();
-    vi.unstubAllGlobals();
     vi.useRealTimers();
   });
 
@@ -431,11 +441,6 @@ describe("acquireOpenCodeServer", () => {
     const ubuntuHandle = makeHandle("http://127.0.0.1:4400");
     const debianHandle = makeHandle("http://127.0.0.1:4401");
     mocks.spawnOpenCodeServer.mockReturnValueOnce(ubuntuHandle).mockReturnValueOnce(debianHandle);
-    const fetchMock = vi
-      .fn<() => Promise<Response>>()
-      .mockResolvedValue(new Response(null, { status: 401 }));
-    vi.stubGlobal("fetch", fetchMock);
-
     const { acquireOpenCodeServer } = await import("./client");
     const ubuntuA = await acquireOpenCodeServer({
       projectLocation: {
@@ -466,27 +471,55 @@ describe("acquireOpenCodeServer", () => {
     expect(ubuntuA.baseUrl).toBe(ubuntuB.baseUrl);
     expect(debian.baseUrl).not.toBe(ubuntuA.baseUrl);
     // A 401 still proves the localhost relay round-trips.
-    expect(fetchMock).toHaveBeenCalled();
+    expect(mocks.createNativeUsageHttpClient).toHaveBeenCalledWith({ maxResponseBytes: 16 * 1024 });
+    expect(mocks.nativeUsageRequest).toHaveBeenCalledTimes(2);
+    expect(mocks.nativeUsageRequest).toHaveBeenCalledWith(
+      expect.objectContaining({
+        url: "http://127.0.0.1:4400",
+        method: "GET",
+        timeoutMs: 1_000,
+        redirect: "error",
+        headers: {
+          Authorization: `Basic ${Buffer.from("opencode:server-password").toString("base64")}`,
+        },
+      }),
+    );
 
     await ubuntuA.dispose();
     await ubuntuB.dispose();
     await debian.dispose();
   });
 
+  it("accepts an oversized response as proof of reachability without reading the body", async () => {
+    const handle = makeHandle("http://127.0.0.1:4420");
+    mocks.spawnOpenCodeServer.mockReturnValue(handle);
+    mocks.nativeUsageRequest.mockRejectedValue(
+      Object.assign(new Error("Native usage HTTP request failed."), { code: "response-too-large" }),
+    );
+    const { acquireOpenCodeServer } = await import("./client");
+
+    const acquired = await acquireOpenCodeServer({
+      projectLocation: {
+        kind: "wsl",
+        distro: "Ubuntu",
+        linuxPath: "/repo",
+        uncPath: "\\\\wsl.localhost\\Ubuntu\\repo",
+      },
+    });
+
+    expect(mocks.nativeUsageRequest).toHaveBeenCalledOnce();
+    await acquired.dispose();
+  });
+
   it("does not poll reachability for a native server", async () => {
     const handle = makeHandle("http://127.0.0.1:4410");
     mocks.spawnOpenCodeServer.mockReturnValue(handle);
-    const fetchMock = vi
-      .fn<() => Promise<Response>>()
-      .mockResolvedValue(new Response(null, { status: 401 }));
-    vi.stubGlobal("fetch", fetchMock);
-
     const { acquireOpenCodeServer } = await import("./client");
     const acquired = await acquireOpenCodeServer({
       projectLocation: { kind: "posix", path: "/repo" },
     });
 
-    expect(fetchMock).not.toHaveBeenCalled();
+    expect(mocks.nativeUsageRequest).not.toHaveBeenCalled();
     await acquired.dispose();
   });
 

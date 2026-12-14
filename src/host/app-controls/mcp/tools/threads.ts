@@ -38,6 +38,7 @@ import { resolveThreadInputSegments } from "@/host/threads/threadInputSegments";
 import { dbGetThreadConversationItemsPage } from "../../../db";
 import {
   assertNotSelf,
+  readRequiredThread,
   requireThread,
   threadIdProp,
   type AppControlsToolContext,
@@ -118,7 +119,7 @@ const sendThreadTool = defineAppControlTool({
     const text = prompt ?? message ?? "";
     if (!hasSendablePromptContent(text, segments))
       throw new Error("Provide a prompt or sendable segments.");
-    const thread = requireThread(ctx, threadId);
+    const thread = await readRequiredThread(ctx, threadId);
     if (interruptFirst) assertNotSelf(ctx, threadId, "interrupt");
     const prepared = segments ? await resolveThreadInputSegments(segments, text) : undefined;
     const settings = config ?? thread.config;
@@ -179,7 +180,7 @@ const listThreadsTool = defineAppControlTool({
     const projectsById = new Map(ctx.getProjects().map((project) => [project.id, project]));
     const callerProject = caller ? projectsById.get(caller.projectId) : undefined;
     const snapshots = await snapshotMap(ctx);
-    const matches = ctx.getThreads().filter((thread) => {
+    const matches = (await ctx.readThreads()).filter((thread) => {
       if (projectId && thread.projectId !== projectId) return false;
       if (
         caller &&
@@ -346,7 +347,7 @@ export const threadTools: ToolDomain = {
           note: "This MCP request is not associated with a Poracode thread.",
         };
       }
-      const thread = requireThread(ctx, threadId);
+      const thread = await readRequiredThread(ctx, threadId);
       const project = ctx.getProject(thread.projectId) ?? undefined;
       const snapshots = await snapshotMap(ctx);
       return threadView(thread, project, snapshots.get(threadId));
@@ -354,7 +355,7 @@ export const threadTools: ToolDomain = {
     [listThreadsTool.spec.name]: listThreadsTool.handler,
     get_thread: async (args, ctx) => {
       const { threadId } = threadIdArgsSchema.parse(args);
-      const thread = requireThread(ctx, threadId);
+      const thread = await readRequiredThread(ctx, threadId);
       const project = ctx.getProject(thread.projectId) ?? undefined;
       const snapshots = await snapshotMap(ctx);
       const snapshot = snapshots.get(threadId);
@@ -387,17 +388,18 @@ export const threadTools: ToolDomain = {
           ctx.deviceWorkspace.authorizeAgent(caller, ctx.identity.deviceProof);
           return caller;
         };
-        const authorize = () => {
-          const caller = authorizeIdentity();
-          if (!ctx.hasCrossHostThreadReadGrant?.(caller, threadId))
-            throw new Error("This thread has not been granted access to the referenced thread.");
-        };
         const caller = authorizeIdentity();
-        if (!ctx.hasCrossHostThreadReadGrant?.(caller, threadId)) {
-          if (!(await ctx.waitForCrossHostThreadReadGrant?.(caller, threadId)))
-            throw new Error("This thread has not been granted access to the referenced thread.");
-          authorize();
+        const hasGrant = () => ctx.hasCrossHostThreadReadGrant?.(caller, threadId);
+        const denied = () =>
+          new Error("This thread has not been granted access to the referenced thread.");
+        if (!(await hasGrant())) {
+          if (
+            !(await ctx.waitForCrossHostThreadReadGrant?.(caller, threadId)) ||
+            !(await hasGrant())
+          )
+            throw denied();
         }
+        if (authorizeIdentity() !== caller) throw denied();
         const result = await ctx.readCrossHostThread(
           {
             version: 1,
@@ -409,7 +411,7 @@ export const threadTools: ToolDomain = {
           caller,
           ctx.requestSignal,
         );
-        authorize();
+        if (!(await hasGrant()) || authorizeIdentity() !== caller) throw denied();
         return result;
       }
       if (!localThread) requireThread(ctx, threadId);
@@ -512,7 +514,7 @@ export const threadTools: ToolDomain = {
     },
     steer_thread: async (args, ctx) => {
       const { threadId, prompt, clear } = steerArgsSchema.parse(args);
-      const thread = requireThread(ctx, threadId);
+      const thread = await readRequiredThread(ctx, threadId);
       assertNotSelf(ctx, threadId, "steer");
       if (clear) {
         await ctx.supervisor.clearPendingSteer({ threadId });
@@ -536,7 +538,7 @@ export const threadTools: ToolDomain = {
     },
     rollback_thread: async (args, ctx) => {
       const { threadId, numTurns } = rollbackArgsSchema.parse(args);
-      const thread = requireThread(ctx, threadId);
+      const thread = await readRequiredThread(ctx, threadId);
       assertNotSelf(ctx, threadId, "roll back");
       await ctx.supervisor.rollbackThreadConversation({
         threadId,
@@ -707,7 +709,7 @@ async function currentWorktreeTerminals(ctx: AppControlsToolContext) {
   );
 }
 
-function currentThread(ctx: AppControlsToolContext): Thread {
+function currentThread(ctx: AppControlsToolContext) {
   const threadId = ctx.identity.threadId;
   if (!threadId) {
     throw new Error("This MCP request is not associated with a Poracode thread.");

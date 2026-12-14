@@ -10,6 +10,19 @@ const db = vi.hoisted(() => ({
   upsertedProjects: [] as Project[],
 }));
 
+vi.mock("@/host/db/asyncReads", () => ({
+  readDatabaseAsync: async (operation: string, [key]: unknown[]) => {
+    if (operation === "experimentAuthority") return { raw: null, projects: [], threads: [] };
+    if (operation === "project") return db.projects.find((row) => row.id === key) ?? null;
+    if (operation === "thread") return db.threads.find((row) => row.id === key) ?? null;
+    if (operation === "projects") return db.projects;
+    if (operation === "projectByLocation")
+      return (
+        db.projects.find((row) => JSON.stringify(row.location) === JSON.stringify(key)) ?? null
+      );
+    throw new Error("Unexpected launcher read " + operation);
+  },
+}));
 vi.mock("@/host/db", () => ({
   dbGetProject: (projectId: string) =>
     db.projects.find((project) => project.id === projectId) ?? null,
@@ -24,9 +37,10 @@ vi.mock("@/host/db", () => ({
   dbDeleteThread: (threadId: string) => {
     db.threads = db.threads.filter((thread) => thread.id !== threadId);
   },
-  dbUpsertProject: (project: Project) => {
+  dbRegisterProject: async (project: Project) => {
     db.upsertedProjects.push(project);
     if (!db.projects.some((entry) => entry.id === project.id)) db.projects.push(project);
+    return null;
   },
   dbUpdateProject: () => {},
   dbDeleteProject: () => {},
@@ -61,7 +75,7 @@ function buildDeps(
   });
 }
 
-describe("app-controls ingress host-local invalidation", () => {
+describe("app-controls ingress host-local invalidation", async () => {
   it("publishes the new thread id after create_thread persists the row", async () => {
     db.projects = [alphaProject()];
     db.threads = [];
@@ -132,19 +146,14 @@ describe("app-controls ingress host-local invalidation", () => {
     expect(publishThreadsChanged).not.toHaveBeenCalled();
   });
 
-  it("publishes projects-changed only when ensureHomeProjectWithPublish creates the row", () => {
+  it("refuses Home creation and publication when the native owner is absent", async () => {
     db.projects = [];
     db.upsertedProjects = [];
     const publishProjectsChanged = vi.fn<() => void>();
-
-    const first = ensureHomeProjectWithPublish(publishProjectsChanged);
-
-    expect(db.upsertedProjects.map((entry) => entry.id)).toContain(first.id);
-    expect(publishProjectsChanged).toHaveBeenCalledTimes(1);
-
-    const second = ensureHomeProjectWithPublish(publishProjectsChanged);
-
-    expect(second.id).toBe(first.id);
-    expect(publishProjectsChanged).toHaveBeenCalledTimes(1);
+    await expect(ensureHomeProjectWithPublish(publishProjectsChanged)).rejects.toThrow(
+      "Home requires the managed native writer",
+    );
+    expect(db.upsertedProjects).toEqual([]);
+    expect(publishProjectsChanged).not.toHaveBeenCalled();
   });
 });

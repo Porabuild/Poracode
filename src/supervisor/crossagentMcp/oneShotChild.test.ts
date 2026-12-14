@@ -1,14 +1,17 @@
 import { describe, expect, it, vi } from "vitest";
-import { spawn, type ChildProcess } from "node:child_process";
 import { EventEmitter } from "node:events";
 import { PassThrough } from "node:stream";
+import type { ProviderTransportProcess } from "@/shared/native/providerTransportClient";
 import type { ProjectLocation } from "@/shared/contracts";
 import type { OneShotChildParams } from "./oneShotChild";
 import type { AgentAdapter, OneShotChildCommand } from "@/supervisor/agents/base";
 
-vi.mock("node:child_process", async (importOriginal) => {
-  const original = await importOriginal<typeof import("node:child_process")>();
-  return { ...original, spawn: vi.fn<typeof original.spawn>(original.spawn) };
+vi.mock("@/shared/native/providerTransportClient", async (importOriginal) => {
+  const original = await importOriginal<typeof import("@/shared/native/providerTransportClient")>();
+  return {
+    ...original,
+    startOneShotTransport: vi.fn(original.startOneShotTransport),
+  };
 });
 
 // Pass the built command through unchanged so the driver spawns exactly what the
@@ -24,6 +27,7 @@ vi.mock("@/supervisor/oneShotSpawn", () => ({
 }));
 
 const { runOneShotChild } = await import("./oneShotChild");
+const { startOneShotTransport } = await import("@/shared/native/providerTransportClient");
 
 const PROJECT: ProjectLocation = { kind: "posix", path: "/tmp/project" };
 
@@ -132,48 +136,85 @@ describe("runOneShotChild", () => {
     const ready = Promise.withResolvers<void>();
     const terminating = Promise.withResolvers<void>();
     const onSettle = vi.fn<OneShotChildParams["onSettle"]>();
+    let output = "";
     const child = Object.assign(new EventEmitter(), {
       pid: 1_234_567,
-      exitCode: null,
+      exitCode: null as number | null,
       signalCode: null,
       stdin: new PassThrough(),
-      stdout: new PassThrough(),
+      requestMessages: new PassThrough({ objectMode: true }),
+      messages: new PassThrough({ objectMode: true }),
       stderr: new PassThrough(),
       kill: vi.fn<() => boolean>(() => true),
+      ref() {
+        return this;
+      },
+      unref() {
+        return this;
+      },
     });
-    vi.mocked(spawn).mockReturnValueOnce(child as unknown as ChildProcess);
+    vi.mocked(startOneShotTransport).mockReturnValueOnce({
+      child: child as unknown as ProviderTransportProcess,
+      ready: Promise.resolve(),
+    });
     const handle = await runOneShotChild({
       adapter: nodeAdapter(() => ({
         command: process.execPath,
         args: [],
-        stdin: "",
+        stdin: "hi",
       })),
       projectLocation: PROJECT,
       model: "m",
       effort: undefined,
       prompt: "hi",
       onTextDelta: (delta) => {
+        output += delta;
         if (delta.includes("ready")) ready.resolve();
         if (delta.includes("terminating")) terminating.resolve();
       },
       onSettle,
     });
+    const input = new Promise<string>((resolve) => {
+      child.stdin.once("data", (chunk: Buffer) => resolve(chunk.toString()));
+    });
+    expect(await input).toBe("hi");
     let closed = false;
     void handle.closed.then(() => {
       closed = true;
     });
-    child.stdout.write("ready");
+    child.messages.write({
+      kind: "terminalOutput",
+      stream: "stdout",
+      data: Buffer.from("ready").toString("base64"),
+    });
+    const crab = Buffer.from("🦀");
+    child.messages.write({
+      kind: "terminalOutput",
+      stream: "stdout",
+      data: crab.subarray(0, 2).toString("base64"),
+    });
+    child.messages.write({
+      kind: "terminalOutput",
+      stream: "stdout",
+      data: crab.subarray(2).toString("base64"),
+    });
     await ready.promise;
     handle.cancel();
     handle.cancel();
     expect(child.kill).toHaveBeenCalledExactlyOnceWith("SIGTERM");
-    child.stdout.write("terminating");
+    child.messages.write({
+      kind: "terminalOutput",
+      stream: "stdout",
+      data: Buffer.from("terminating").toString("base64"),
+    });
     await terminating.promise;
     expect(closed).toBe(false);
     expect(onSettle).not.toHaveBeenCalled();
-    child.emit("close", 0);
+    child.exitCode = 0;
+    child.emit("close", 0, null);
     await handle.closed;
     expect(onSettle).toHaveBeenCalledExactlyOnceWith({ status: "completed" });
+    expect(output).toBe("ready🦀terminating");
     handle.cancel();
   });
 

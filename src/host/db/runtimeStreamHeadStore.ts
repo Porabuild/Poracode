@@ -39,6 +39,24 @@ export type RuntimeStreamHeadPreparation =
       readonly head: RuntimeStreamHeadMetadata | undefined;
     };
 
+function createReads(sqlite: SqliteDatabase) {
+  return {
+    peek: sqlite.prepare(`SELECT ${RUNTIME_STREAM_HEAD_METADATA_COLUMNS}
+      FROM thread_runtime_item_stream_heads WHERE thread_id = ? AND item_id = ? AND stream_key = ?`),
+    indexed: sqlite.prepare(`SELECT 1 FROM thread_runtime_item_stream_heads
+      WHERE thread_id = ? AND item_id = ? LIMIT 1`),
+  };
+}
+const readSets = new WeakMap<SqliteDatabase, ReturnType<typeof createReads>>();
+function reads(sqlite: SqliteDatabase): ReturnType<typeof createReads> {
+  let cached = readSets.get(sqlite);
+  if (!cached) {
+    cached = createReads(sqlite);
+    readSets.set(sqlite, cached);
+  }
+  return cached;
+}
+
 function createStatements(sqlite: SqliteDatabase) {
   return {
     item: sqlite.prepare(`
@@ -52,12 +70,8 @@ function createStatements(sqlite: SqliteDatabase) {
     seed: sqlite.prepare(
       "SELECT item_id, streams FROM thread_runtime_items WHERE thread_id = ? AND item_id = ?",
     ),
-    peek: sqlite.prepare(`SELECT ${RUNTIME_STREAM_HEAD_METADATA_COLUMNS}
-      FROM thread_runtime_item_stream_heads WHERE thread_id = ? AND item_id = ? AND stream_key = ?`),
     byId: sqlite.prepare(`SELECT ${RUNTIME_STREAM_HEAD_METADATA_COLUMNS}
       FROM thread_runtime_item_stream_heads WHERE head_id = ?`),
-    indexed: sqlite.prepare(`SELECT 1 FROM thread_runtime_item_stream_heads
-      WHERE thread_id = ? AND item_id = ? LIMIT 1`),
     nextOrder: sqlite.prepare(`SELECT COALESCE(MAX(stream_order), -1) + 1 AS ordinal
       FROM thread_runtime_item_stream_heads WHERE thread_id = ? AND item_id = ?`),
     insertHead: sqlite.prepare(`INSERT INTO thread_runtime_item_stream_heads
@@ -111,7 +125,7 @@ export function peekRuntimeStreamHead(
   sqlite: SqliteDatabase,
   key: RuntimeStreamHeadKey,
 ): RuntimeStreamHeadMetadata | undefined {
-  const head = statements(sqlite).peek.get(
+  const head = reads(sqlite).peek.get(
     key.threadId,
     key.itemId,
     encodeRuntimeStreamKey(key.stream),
@@ -125,7 +139,7 @@ export function isRuntimeStreamHeadIndexed(
   threadId: string,
   itemId: string,
 ): boolean {
-  return statements(sqlite).indexed.get(threadId, itemId) !== undefined;
+  return reads(sqlite).indexed.get(threadId, itemId) !== undefined;
 }
 
 function insertHead(

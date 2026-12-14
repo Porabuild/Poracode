@@ -192,10 +192,9 @@ describe("RemotePortForwardGateway.scanPorts", () => {
   it("detects an HTTP listener as protocol http", async () => {
     // Deliberately not mixing in a well-known port like 5173 here: this suite
     // must stay hermetic even when a real dev server happens to be listening
-    // on one of those ports on the machine running it, and `PORT_LABELS` in
-    // `portForward/portScanner.ts` isn't injectable, so there's no way to
-    // exercise well-known-port labeling without a real listener on that exact
-    // port. Only dynamically-allocated ports are used as candidates.
+    // on one of those ports on the machine running it. Only dynamically
+    // allocated ports are used as candidates so the test never claims a
+    // framework label for an unrelated process.
     const { port } = await startHttpServer();
     const gateway = makeGateway({
       bindHost: "127.0.0.1",

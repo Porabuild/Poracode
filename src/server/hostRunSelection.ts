@@ -4,10 +4,9 @@ import {
 } from "@/shared/providerRuntimeSelection";
 import { isDeepStrictEqual } from "node:util";
 import type { HostControlContext } from "@/backend/ownership/HostControlServer";
-import { dbGetProject, dbGetThread } from "@/host/db";
-import { getSqlite } from "@/host/db/connection";
-import { assertStoredThreadSelectionReplaceable } from "@/host/db/persistedSelectionData";
-import { dbReadThreadWorkspaceGrantOwner } from "@/host/db/threadWorkspaceGrants";
+import { dbGetProject } from "@/host/db";
+import { bindSavedSession } from "@/host/db/threadWorkspaceGrants";
+import { msg } from "@/shared/messages";
 import {
   captureProjectExecutionScope,
   hasSameProjectExecutionScope,
@@ -222,7 +221,10 @@ export async function prepareHostRunResumeSelection(
   readSettings: () => SharedSettings,
 ) {
   context.assertActive();
-  const resume = dbGetThread(input.threadId);
+  const read = bindSavedSession();
+  const snapshot = await read(input.threadId);
+  context.assertActive();
+  const resume = snapshot?.thread;
   if (!resume)
     throw new Error(
       "Saved session not found in this profile. Run sessions list with the same --base-dir.",
@@ -239,7 +241,7 @@ export async function prepareHostRunResumeSelection(
     throw new Error(
       "The saved session has no provider resume reference. Start a new run explicitly; no replacement session was created.",
     );
-  assertStoredThreadSelectionReplaceable(getSqlite(), resume.id);
+  if (snapshot.unsupported) throw new Error(msg("modelSelection.unsupportedStoredData"));
   const config = threadConfigSchema.strict().parse(resume.config);
   if (!isDeepStrictEqual(config, resume.config))
     throw new Error(
@@ -247,14 +249,16 @@ export async function prepareHostRunResumeSelection(
     );
   sessionRefSchema.strict().parse(resume.sessionRef);
   const savedSelection = normalizeProviderRuntimeSelection({ ...resume, config });
-  const owner = dbReadThreadWorkspaceGrantOwner(resume.id).owner;
+  const owner = snapshot.owner;
   const agentKindAtRead = resume.agentKind;
   const agentInstanceAtRead = resume.agentInstanceId;
   const configRevision = JSON.stringify(resume.config);
   const sessionRevision = JSON.stringify(resume.sessionRef);
-  const assertSavedSelection = () => {
+  const assertSavedSelection = async () => {
     context.assertActive();
-    const current = dbGetThread(resume.id);
+    const saved = await read(resume.id);
+    context.assertActive();
+    const current = saved?.thread;
     if (
       !current ||
       current.archived ||
@@ -263,14 +267,14 @@ export async function prepareHostRunResumeSelection(
       current.remoteId ||
       current.agentKind !== agentKindAtRead ||
       current.agentInstanceId !== agentInstanceAtRead ||
-      dbReadThreadWorkspaceGrantOwner(resume.id).owner !== owner ||
+      saved.owner !== owner ||
       JSON.stringify(current.config) !== configRevision ||
       JSON.stringify(current.sessionRef) !== sessionRevision
     )
       throw new Error(
         "The saved session's execution selection changed. Prepare the continuation again.",
       );
-    assertStoredThreadSelectionReplaceable(getSqlite(), resume.id);
+    if (saved.unsupported) throw new Error(msg("modelSelection.unsupportedStoredData"));
   };
   const target = await readHostRunTarget(
     {
@@ -284,7 +288,8 @@ export async function prepareHostRunResumeSelection(
     resume.sessionRef,
     config.runtimeVariant,
   );
-  assertSavedSelection();
+  await assertSavedSelection();
+  target.assertSelection();
   if (resume.agentInstanceId !== undefined && resume.agentInstanceId !== target.instanceId)
     throw new Error(
       "The saved provider profile does not match its execution identity. No default account or provider was selected.",
@@ -317,9 +322,7 @@ export async function prepareHostRunResumeSelection(
       ...(target.runtimeVariant ? { runtimeVariant: target.runtimeVariant } : {}),
     },
     instanceId: target.instanceId,
-    assertSelection() {
-      target.assertSelection();
-      assertSavedSelection();
-    },
+    assertSelection: target.assertSelection,
+    reviewSavedSelection: assertSavedSelection,
   };
 }

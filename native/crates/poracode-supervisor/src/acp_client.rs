@@ -872,6 +872,166 @@ impl Drop for AcpProcess {
     }
 }
 
+/// Run the native ACP provider transport selected by hostd's dedicated mode.
+/// The transport owns one provider child and validates its JSONL stdio.
+pub fn serve_acp_transport() -> io::Result<()> {
+    crate::provider_transport::serve_provider_transport("acp")
+}
+
+/// Restore the optional-field tolerance of ACP 1.x before the 2.x SDK schema
+/// sees incoming client requests. Returns true when the JSON value changed.
+pub fn normalize_legacy_client_request(message: &mut Value) -> bool {
+    let Some(envelope) = message.as_object_mut() else {
+        return false;
+    };
+    if !envelope.contains_key("id") || !envelope.contains_key("params") {
+        return false;
+    }
+    let Some(method) = envelope
+        .get("method")
+        .and_then(Value::as_str)
+        .map(str::to_owned)
+    else {
+        return false;
+    };
+    let Some(params) = envelope.get_mut("params").and_then(Value::as_object_mut) else {
+        return false;
+    };
+    let mut changed = false;
+    match method.as_str() {
+        "fs/read_text_file" => {
+            for key in ["line", "limit"] {
+                if params
+                    .get(key)
+                    .is_some_and(|value| !value.is_null() && !is_js_uint32(value))
+                {
+                    params.remove(key);
+                    changed = true;
+                }
+            }
+        }
+        "terminal/create" => {
+            if params.get("args").is_some_and(|value| !value.is_array()) {
+                params.insert("args".to_owned(), Value::Array(Vec::new()));
+                changed = true;
+            }
+            if let Some(args) = params.get_mut("args").and_then(Value::as_array_mut) {
+                let original_len = args.len();
+                args.retain(Value::is_string);
+                changed |= args.len() != original_len;
+            }
+            if params.get("env").is_some_and(|value| !value.is_array()) {
+                params.insert("env".to_owned(), Value::Array(Vec::new()));
+                changed = true;
+            }
+            if let Some(env) = params.get_mut("env").and_then(Value::as_array_mut) {
+                let original_len = env.len();
+                env.retain(|entry| {
+                    entry.as_object().is_some_and(|fields| {
+                        fields.get("name").is_some_and(Value::is_string)
+                            && fields.get("value").is_some_and(Value::is_string)
+                    })
+                });
+                changed |= env.len() != original_len;
+            }
+            if params
+                .get("cwd")
+                .is_some_and(|value| !value.is_null() && !value.is_string())
+            {
+                params.remove("cwd");
+                changed = true;
+            }
+            if params
+                .get("outputByteLimit")
+                .is_some_and(|value| !value.is_null() && !is_js_non_negative_integer(value))
+            {
+                params.remove("outputByteLimit");
+                changed = true;
+            }
+        }
+        _ => {}
+    }
+    changed
+}
+
+fn is_js_uint32(value: &Value) -> bool {
+    value.as_f64().is_some_and(|number| {
+        number.is_finite() && number.fract() == 0.0 && (0.0..=4_294_967_295.0).contains(&number)
+    })
+}
+
+fn is_js_non_negative_integer(value: &Value) -> bool {
+    value
+        .as_f64()
+        .is_some_and(|number| number.is_finite() && number.fract() == 0.0 && number >= 0.0)
+}
+
+/// Classify and normalize a parsed ACP JSON-RPC envelope for the shared native
+/// transport. `noise` represents input the former TypeScript stream adapter
+/// ignored, including non-envelopes and the synthetic skills-reload response.
+pub fn classify_transport_message(message: &Value) -> Result<&'static str, String> {
+    let Some(envelope) = message.as_object() else {
+        return Ok("noise");
+    };
+    if envelope
+        .get("jsonrpc")
+        .is_some_and(|version| version != "2.0")
+    {
+        return Ok("noise");
+    }
+    if let Some(method) = envelope.get("method") {
+        if method.as_str().is_none_or(str::is_empty) {
+            return Ok("noise");
+        }
+        return if envelope.contains_key("id") {
+            Ok("request")
+        } else {
+            Ok("notification")
+        };
+    }
+    if envelope.contains_key("id")
+        && envelope.contains_key("result") != envelope.contains_key("error")
+    {
+        if envelope.get("id").and_then(Value::as_str) == Some("skills-reload") {
+            return Ok("noise");
+        }
+        return Ok("response");
+    }
+    Ok("noise")
+}
+
+/// JSON-RPC parse error previously synthesized by the TypeScript ACP stream
+/// adapter. Keep the exact SDK wire shape and omit `data` when unavailable.
+pub const TRANSPORT_PARSE_ERROR: &[u8] =
+    br#"{"jsonrpc":"2.0","id":null,"error":{"code":-32700,"message":"Parse error"}}"#;
+
+/// Validate one outbound ACP JSON-RPC envelope before native JSONL encoding.
+/// ACP clients may omit the optional version marker for compatibility; when
+/// present it must be 2.0. A parse-error response with a null id is valid.
+pub fn validate_transport_message(message: &Value) -> Result<(), String> {
+    let envelope = message
+        .as_object()
+        .ok_or_else(|| "ACP message must be a JSON object".to_owned())?;
+    if envelope
+        .get("jsonrpc")
+        .is_some_and(|version| version != "2.0")
+    {
+        return Err("ACP JSON-RPC version must be 2.0".to_owned());
+    }
+    if let Some(method) = envelope.get("method") {
+        if !method.as_str().is_some_and(|method| !method.is_empty()) {
+            return Err("ACP JSON-RPC method must be a non-empty string".to_owned());
+        }
+        return Ok(());
+    }
+    if envelope.contains_key("id")
+        && envelope.contains_key("result") != envelope.contains_key("error")
+    {
+        return Ok(());
+    }
+    Err("ACP message is not a JSON-RPC request, notification, or response".to_owned())
+}
+
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct NewSessionResponse {
@@ -979,6 +1139,135 @@ mod tests {
 
     fn client_with_raw_input(input: &str) -> AcpClient<Cursor<Vec<u8>>, Vec<u8>> {
         AcpClient::new(Cursor::new(input.as_bytes().to_vec()), Vec::new())
+    }
+
+    #[test]
+    fn classifies_acp_requests_notifications_and_responses() {
+        assert_eq!(
+            classify_transport_message(&json!({"jsonrpc":"2.0","id":1,"method":"session/new"})),
+            Ok("request")
+        );
+        assert_eq!(
+            classify_transport_message(&json!({"jsonrpc":"2.0","method":"session/update"})),
+            Ok("notification")
+        );
+        assert_eq!(
+            classify_transport_message(&json!({"jsonrpc":"2.0","id":"r","result":{}})),
+            Ok("response")
+        );
+    }
+
+    #[test]
+    fn classifies_unknown_envelopes_as_noise() {
+        assert_eq!(classify_transport_message(&json!(null)), Ok("noise"));
+        assert_eq!(
+            classify_transport_message(&json!({"jsonrpc":"1.0","method":"x"})),
+            Ok("noise")
+        );
+        assert_eq!(
+            classify_transport_message(&json!({"id":1,"result":{},"error":{}})),
+            Ok("noise")
+        );
+    }
+
+    #[test]
+    fn suppresses_the_legacy_skills_reload_response_but_not_other_responses() {
+        assert_eq!(
+            classify_transport_message(&json!({"jsonrpc":"2.0","id":"skills-reload","result":{}})),
+            Ok("noise")
+        );
+        assert_eq!(
+            classify_transport_message(&json!({"jsonrpc":"2.0","id":"other","result":{}})),
+            Ok("response")
+        );
+        assert!(
+            serde_json::from_slice::<Value>(TRANSPORT_PARSE_ERROR).is_ok_and(|value| {
+                value
+                    == json!({"jsonrpc":"2.0","id":null,"error":{"code":-32700,"message":"Parse error"}})
+            })
+        );
+    }
+
+    #[test]
+    fn restores_legacy_optional_parameter_tolerance_for_client_requests() {
+        let mut read = json!({
+            "jsonrpc":"2.0", "id":1, "method":"fs/read_text_file",
+            "params":{"line":"bad", "limit":-1, "path":"/x", "vendor":true}
+        });
+        assert!(normalize_legacy_client_request(&mut read));
+        assert_eq!(
+            read,
+            json!({"jsonrpc":"2.0","id":1,"method":"fs/read_text_file","params":{"path":"/x","vendor":true}})
+        );
+
+        let mut create = json!({
+            "jsonrpc":"2.0", "id":2, "method":"terminal/create",
+            "params":{
+                "args":["a",1,"b"],
+                "env":[{"name":"A","value":"1"},{"bad":1},{"name":"MISSING"}],
+                "cwd":1, "outputByteLimit":-1, "vendor":"preserved"
+            }
+        });
+        assert!(normalize_legacy_client_request(&mut create));
+        assert_eq!(
+            create["params"],
+            json!({"args":["a","b"],"env":[{"name":"A","value":"1"}],"vendor":"preserved"})
+        );
+
+        let mut valid = json!({
+            "jsonrpc":"2.0", "id":3, "method":"terminal/create",
+            "params":{"args":["a"],"env":[],"cwd":null,"outputByteLimit":1.0}
+        });
+        assert!(!normalize_legacy_client_request(&mut valid));
+        assert_eq!(valid["params"]["outputByteLimit"], json!(1.0));
+    }
+
+    #[test]
+    fn legacy_tolerance_is_limited_to_matching_requests_and_preserves_nulls() {
+        let mut notification = json!({
+            "jsonrpc":"2.0", "method":"terminal/create",
+            "params":{"args":1,"cwd":null,"outputByteLimit":null}
+        });
+        assert!(!normalize_legacy_client_request(&mut notification));
+        assert_eq!(notification["params"]["args"], json!(1));
+
+        let mut extension = json!({
+            "jsonrpc":"2.0", "id":4, "method":"vendor/terminal.create",
+            "params":{"args":1}
+        });
+        assert!(!normalize_legacy_client_request(&mut extension));
+        assert_eq!(extension["params"]["args"], json!(1));
+
+        let mut nulls = json!({
+            "jsonrpc":"2.0", "id":5, "method":"terminal/create",
+            "params":{"cwd":null,"outputByteLimit":null}
+        });
+        assert!(!normalize_legacy_client_request(&mut nulls));
+        assert_eq!(nulls["params"]["cwd"], Value::Null);
+        assert_eq!(nulls["params"]["outputByteLimit"], Value::Null);
+    }
+
+    #[test]
+    fn validates_outbound_acp_parse_errors_and_rejects_invalid_envelopes() {
+        assert!(
+            validate_transport_message(&json!({
+                "jsonrpc": "2.0",
+                "id": null,
+                "error": { "code": -32700, "message": "Parse error" }
+            }))
+            .is_ok()
+        );
+        assert!(
+            validate_transport_message(&json!({
+                "jsonrpc": "2.0",
+                "method": "session/update",
+                "params": {}
+            }))
+            .is_ok()
+        );
+        assert!(validate_transport_message(&json!({"jsonrpc":"2.0","method":""})).is_err());
+        assert!(validate_transport_message(&json!({"jsonrpc":"1.0","method":"x"})).is_err());
+        assert!(validate_transport_message(&json!({"result":{},"error":{}})).is_err());
     }
 
     fn written_messages(writer: &[u8]) -> Vec<Value> {
