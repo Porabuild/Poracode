@@ -1,9 +1,10 @@
 import type { ReactNode } from "react";
-import { act, fireEvent } from "@testing-library/react";
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { act, cleanup, fireEvent } from "@testing-library/react";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { agentStatusSchema, type Project, type Thread } from "@/shared/contracts";
 import { useContinueInProviderStore } from "@/renderer/state/continueInProviderStore";
 import { useRemoteServersStore } from "@/renderer/state/remoteServersStore";
+import { useSharedSettings } from "@/renderer/state/sharedSettingsStore";
 import { useThreadTransferStore } from "@/renderer/state/threadTransferStore";
 import type { RemoteServerRecord } from "@/renderer/state/remoteServers/types";
 import { setConfirmThreadDelete } from "@/renderer/state/threadDeletePreference";
@@ -71,6 +72,7 @@ const project = {
 describe("CompactThreadHeader", () => {
   beforeEach(() => {
     deleteThread.mockClear();
+    useSharedSettings.setState({ colorfulProjectBadges: false });
     useContinueInProviderStore.setState({ requestedThreadId: null });
     useThreadTransferStore.setState({ sourceThreadId: null });
     transferCandidates.mockReset();
@@ -81,8 +83,13 @@ describe("CompactThreadHeader", () => {
     } as never);
   });
 
+  afterEach(() => {
+    cleanup();
+    useSharedSettings.setState({ colorfulProjectBadges: false });
+  });
+
   it("shows the project and hosting machine beneath the thread title", () => {
-    const { getByText, queryByTestId } = render(
+    const { container, getByText, queryByTestId, rerender } = render(
       <CompactThreadHeader thread={thread} project={project} />,
     );
 
@@ -90,6 +97,22 @@ describe("CompactThreadHeader", () => {
     const projectLine = getByText("Lightcode").parentElement;
     expect(projectLine).toHaveTextContent("LightcodeMacBook 16");
     expect(queryByTestId("thread-status")).not.toBeInTheDocument();
+
+    const neutralBadge = container.querySelector("[data-project-monogram]");
+    expect(neutralBadge).toHaveAttribute("data-project-monogram", "neutral");
+    expect(neutralBadge).toHaveTextContent("L");
+    expect(neutralBadge?.className).toContain("size-2.5");
+    expect(neutralBadge?.className).toContain("rounded-[3px]");
+    expect(neutralBadge?.className).toContain("text-[7px]");
+    expect(neutralBadge?.className).not.toContain("rounded-[4px]");
+
+    act(() => {
+      useSharedSettings.setState({ colorfulProjectBadges: true });
+    });
+    rerender(<CompactThreadHeader thread={thread} project={project} />);
+    const colorfulBadge = container.querySelector("[data-project-monogram]");
+    expect(colorfulBadge?.getAttribute("data-project-monogram")).not.toBe("neutral");
+    expect(colorfulBadge?.className).toContain("text-white");
   });
 
   it("asks for confirmation before deleting from the thread header", () => {

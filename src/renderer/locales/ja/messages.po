@@ -4484,6 +4484,11 @@ msgstr "todo ドックを折りたたむ"
 msgid "Collapse warning"
 msgstr "警告を折りたたむ"
 
+#: src/renderer/views/SettingsOverlay/parts/AppearanceSettings.tsx
+#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndex.ts
+msgid "Colorful project badges"
+msgstr "カラフルなプロジェクトバッジ"
+
 #: src/renderer/views/MainView/parts/Sidebar/parts/useProjectEnvironmentMenuItems.tsx
 msgid "Combine with {name} ({machines})"
 msgstr "{name} と統合 ({machines})"
@@ -22536,6 +22541,11 @@ msgstr "検出されたセッションを使用しますか?"
 #: src/renderer/components/providers/devin/profileSettings.tsx
 msgid "Use Devin's main account"
 msgstr "Devinのメインアカウントを使用"
+
+#: src/renderer/views/SettingsOverlay/parts/AppearanceSettings.tsx
+#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndex.ts
+msgid "Use distinct colors for default project letter badges instead of neutral tiles."
+msgstr "デフォルトのプロジェクト文字バッジに、ニュートラルなタイルではなく個別の色を使用します。"
 
 #: src/renderer/views/ProjectSettingsOverlay/parts/PluginsSection.tsx
 msgid "Use global (off)"

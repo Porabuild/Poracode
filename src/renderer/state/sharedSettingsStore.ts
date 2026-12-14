@@ -161,6 +161,7 @@ interface SharedSettingsState extends SharedSettings {
   setSidebarShortcutVisible: (id: SidebarShortcutId, visible: boolean) => void;
   setSidebarShortcutOrder: (order: SidebarShortcutId[]) => void;
   setSidebarTranslucency: (value: boolean) => void;
+  setColorfulProjectBadges: (value: boolean) => void;
   setNewsLineEnabled: (value: boolean) => void;
   setNewsLineActivity: (value: boolean) => void;
   /** Hide a community promotion on every surface (idempotent). */
@@ -715,6 +716,11 @@ export const useSharedSettings = create<SharedSettingsState>()((set, get) => ({
   setSidebarTranslucency: (sidebarTranslucency) => {
     if (get().sidebarTranslucency === sidebarTranslucency) return;
     set({ sidebarTranslucency });
+    persistSettings(selectSharedSettings(get()));
+  },
+  setColorfulProjectBadges: (colorfulProjectBadges) => {
+    if (get().colorfulProjectBadges === colorfulProjectBadges) return;
+    set({ colorfulProjectBadges });
     persistSettings(selectSharedSettings(get()));
   },
   setNewsLineEnabled: (newsLineEnabled) => {
