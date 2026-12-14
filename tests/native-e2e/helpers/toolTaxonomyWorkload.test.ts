@@ -99,11 +99,11 @@ describe("finite normalized taxonomy declarations", () => {
   it("has unique identities, an exact inventory linkage, and independent expectation tables", () => {
     const all = [...ALL_TAXONOMY_CASES, ...CROSSAGENT_STATE_CASES];
     expect(new Set(all.map((c) => c.id)).size).toBe(all.length);
-    expect(TOOL_NAME_CASES).toHaveLength(35);
-    expect(new Set(TOOL_NAME_CASES.map((c) => payload(c.id).name)).size).toBe(35);
-    expect(RAW_TITLE_NAMES).toHaveLength(27);
+    expect(TOOL_NAME_CASES).toHaveLength(39);
+    expect(new Set(TOOL_NAME_CASES.map((c) => payload(c.id).name)).size).toBe(39);
+    expect(RAW_TITLE_NAMES).toHaveLength(31);
     expect(SPAWN_ALIASES).toHaveLength(10);
-    expect(SUMMARY_CASES).toHaveLength(14);
+    expect(SUMMARY_CASES).toHaveLength(16);
     expect(KIND_CASES).toHaveLength(10);
     expect(new Set(NAME_ALIAS_CASES.map((c) => c.id)).size).toBe(NAME_ALIAS_CASES.length);
     expect(GROUPING_SCENARIOS).toHaveLength(13);
@@ -138,8 +138,15 @@ describe("finite normalized taxonomy declarations", () => {
     const categorizer = source(
       "renderer/components/thread/ChatPane/parts/items/toolCallCategorization.ts",
     );
-    expect(casesInFunction(display, "mapClaudeRawTool").toSorted()).toEqual(
+    const planCases = casesInFunction(display, "mapCanonicalPlanTool");
+    expect([...casesInFunction(display, "mapClaudeRawTool"), ...planCases].toSorted()).toEqual(
       [...RAW_TITLE_NAMES].toSorted(),
+    );
+    const classification = source("shared/toolCallClassification.ts");
+    const planNamesBlock = /PLAN_TOOL_NAMES = new Set\(\[([\s\S]*?)\]\)/.exec(classification)?.[1];
+    expect(planNamesBlock).toBeDefined();
+    expect([...planNamesBlock!.matchAll(/"([^"]+)"/g)].map((m) => m[1]).toSorted()).toEqual(
+      planCases.toSorted(),
     );
     const classifiedNames = casesInFunction(categorizer, "categorizeToolName");
     expect(new Set(classifiedNames).size).toBe(classifiedNames.length);

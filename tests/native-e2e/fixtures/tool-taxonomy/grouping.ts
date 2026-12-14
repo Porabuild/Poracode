@@ -19,6 +19,7 @@ const categories = [
   "edit_unified",
   "command_command",
   "mcp_names",
+  "name:plan_handoff",
   "tool_plain",
 ];
 const childItems = [

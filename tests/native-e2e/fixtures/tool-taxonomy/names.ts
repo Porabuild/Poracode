@@ -31,8 +31,12 @@ const RAW_NAME_ROWS = [
   ["BashOutput", { bash_id: "shell-1" }, "executed", "Bash output: shell-1", "Terminal"],
   ["KillBash", { shell_id: "shell-1" }, "executed", "Kill bash: shell-1", "Terminal"],
   ["KillShell", { bash_id: "shell-1" }, "executed", "Kill bash: shell-1", "Terminal"],
-  ["ExitPlanMode", { plan: "Fixture plan" }, "other", "Exit plan mode", "Wrench"],
-  ["EnterPlanMode", {}, "other", "Enter plan mode", "Wrench"],
+  ["plan_handoff", { plan: "Fixture handoff plan" }, "plan", "Plan handoff", "ListChecks"],
+  ["plan_review", { reason: "Fixture plan review" }, "plan", "Plan review", "ListChecks"],
+  ["ExitPlanMode", { plan: "Fixture plan" }, "plan", "Exit plan mode", "ListChecks"],
+  ["exit_plan_mode", { plan: "Fixture plan" }, "plan", "Exit plan mode", "ListChecks"],
+  ["EnterPlanMode", {}, "plan", "Enter plan mode", "ListChecks"],
+  ["enter_plan_mode", {}, "plan", "Enter plan mode", "ListChecks"],
   [
     "WebFetch",
     { url: "https://fixture.invalid" },
@@ -94,7 +98,9 @@ export const TOOL_NAME_CASES: readonly TaxonomyCase[] = [
       title,
       icon,
       subagent: false,
-      ...(name === "ExitPlanMode" ? { planProposal: true, groupEligible: false } : {}),
+      ...(name === "ExitPlanMode" || name === "exit_plan_mode"
+        ? { planProposal: true, groupEligible: false }
+        : {}),
     }),
   ),
   ...EDIT_CATEGORY_NAMES.map((name) =>

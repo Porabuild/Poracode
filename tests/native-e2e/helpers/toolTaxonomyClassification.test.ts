@@ -4,6 +4,7 @@
 import { describe, expect, it } from "vitest";
 import {
   Bot,
+  Brain,
   Clock,
   Download,
   Eye,
@@ -12,6 +13,7 @@ import {
   GitBranch,
   Globe,
   ImageIcon,
+  ListChecks,
   Pencil,
   Plug,
   SearchCode,
@@ -89,6 +91,7 @@ describe("production classification, recognition, and timeline eligibility", () 
 
   const iconMap = {
     Bot,
+    Brain,
     Clock,
     Download,
     Eye,
@@ -97,6 +100,7 @@ describe("production classification, recognition, and timeline eligibility", () 
     GitBranch,
     Globe,
     ImageIcon,
+    ListChecks,
     Pencil,
     Plug,
     SearchCode,
