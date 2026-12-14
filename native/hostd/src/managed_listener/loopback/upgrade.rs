@@ -13,6 +13,7 @@ use serde::Serialize;
 use std::{collections::HashSet, io, net::SocketAddr};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpStream;
+use tokio::sync::oneshot;
 use tokio::time::{Duration, timeout};
 
 const MAX_REPLY_HEAD: usize = 128 * 1024;
@@ -161,12 +162,14 @@ async fn copy_body(
 
 async fn read_cancel<T>(
     reader: &mut (impl tokio::io::AsyncRead + Unpin),
+    cancel: &mut oneshot::Receiver<()>,
     future: impl std::future::Future<Output = io::Result<T>>,
 ) -> io::Result<T> {
     tokio::pin!(future);
     tokio::select! {
         biased;
         result = &mut future => result,
+        _ = &mut *cancel => Err(io::Error::new(io::ErrorKind::ConnectionAborted, "Loopback operation cancelled.")),
         read = reader.read_u8() => match read {
             Ok(0) => Err(io::Error::new(io::ErrorKind::UnexpectedEof, "Loopback client disconnected.")),
             Ok(_) => Err(invalid("Loopback client sent data before the upgrade completed.")),
@@ -175,27 +178,48 @@ async fn read_cancel<T>(
     }
 }
 
-async fn write_raw_duplex(mut pipe: Pipe, upstream: Upgraded) -> io::Result<()> {
+async fn write_raw_duplex(
+    mut pipe: Pipe,
+    upstream: Upgraded,
+    cancel: &mut oneshot::Receiver<()>,
+) -> io::Result<()> {
     let mut upstream = TokioIo::new(upstream);
     // Revoke both directions together even if the upstream ignores FIN.
     let (mut from_client, mut to_client) = tokio::io::split(&mut pipe);
     let (mut from_host, mut to_host) = tokio::io::split(&mut upstream);
     tokio::select! {
-        result=tokio::io::copy(&mut from_client,&mut to_host)=>result?,
-        result=tokio::io::copy(&mut from_host,&mut to_client)=>result?,
+        biased;
+        _ = cancel => {}
+        result=tokio::io::copy(&mut from_client,&mut to_host)=> { let _ = result?; }
+        result=tokio::io::copy(&mut from_host,&mut to_client)=> { let _ = result?; }
     };
     Ok(())
 }
 
-struct AbortOnDrop<T>(tokio::task::JoinHandle<T>);
+struct AbortOnDrop<T>(Option<tokio::task::JoinHandle<T>>);
 
-impl<T> Drop for AbortOnDrop<T> {
-    fn drop(&mut self) {
-        self.0.abort();
+impl<T> AbortOnDrop<T> {
+    async fn close(mut self) {
+        if let Some(handle) = self.0.take() {
+            handle.abort();
+            let _ = handle.await;
+        }
     }
 }
 
-pub(super) async fn serve(pipe: Pipe, request: Request) -> io::Result<()> {
+impl<T> Drop for AbortOnDrop<T> {
+    fn drop(&mut self) {
+        if let Some(handle) = self.0.take() {
+            handle.abort();
+        }
+    }
+}
+
+pub(super) async fn serve(
+    pipe: Pipe,
+    request: Request,
+    mut cancel: oneshot::Receiver<()>,
+) -> io::Result<()> {
     if !request.upgrade {
         return Err(invalid("Loopback upgrade directive was not an upgrade."));
     }
@@ -207,7 +231,7 @@ pub(super) async fn serve(pipe: Pipe, request: Request) -> io::Result<()> {
         let mut connected = None;
         for (index, address) in hosts.iter().enumerate() {
             let attempt = with_deadline(CONNECT_TIMEOUT, TcpStream::connect(*address));
-            match read_cancel(&mut pipe_reader, attempt).await {
+            match read_cancel(&mut pipe_reader, &mut cancel, attempt).await {
                 Ok(stream) => {
                     connected = Some((stream, request.hosts[index].as_str()));
                     break;
@@ -215,7 +239,9 @@ pub(super) async fn serve(pipe: Pipe, request: Request) -> io::Result<()> {
                 Err(error)
                     if matches!(
                         error.kind(),
-                        io::ErrorKind::UnexpectedEof | io::ErrorKind::InvalidData
+                        io::ErrorKind::UnexpectedEof
+                            | io::ErrorKind::InvalidData
+                            | io::ErrorKind::ConnectionAborted
                     ) =>
                 {
                     return Err(error);
@@ -231,51 +257,62 @@ pub(super) async fn serve(pipe: Pipe, request: Request) -> io::Result<()> {
 
     let (mut sender, connection) = read_cancel(
         &mut pipe_reader,
+        &mut cancel,
         with_deadline(
             HANDSHAKE_TIMEOUT,
             http1::handshake::<_, UpgradeBody>(TokioIo::new(upstream)),
         ),
     )
     .await?;
-    let connection_task = AbortOnDrop(tokio::spawn(
-        async move { connection.with_upgrades().await },
-    ));
-    let mut response = read_cancel(
-        &mut pipe_reader,
-        with_deadline(HANDSHAKE_TIMEOUT, sender.send_request(http_request)),
-    )
-    .await?;
-    let status = response.status().as_u16();
-    let response_headers = response
-        .headers()
-        .iter()
-        .map(|(name, value)| {
-            (
-                name.as_str().to_owned(),
-                value
-                    .as_bytes()
-                    .iter()
-                    .map(|byte| char::from(*byte))
-                    .collect(),
-            )
-        })
-        .collect::<Vec<_>>();
-    if status == StatusCode::SWITCHING_PROTOCOLS.as_u16() {
-        let upgraded = read_cancel(
+    let connection_task = AbortOnDrop(Some(tokio::spawn(async move {
+        connection.with_upgrades().await
+    })));
+    let result: io::Result<()> = async {
+        let mut response = read_cancel(
             &mut pipe_reader,
-            with_deadline(HANDSHAKE_TIMEOUT, hyper::upgrade::on(&mut response)),
+            &mut cancel,
+            with_deadline(HANDSHAKE_TIMEOUT, sender.send_request(http_request)),
         )
         .await?;
-        write_reply(&mut pipe_writer, status, response_headers, selected_host).await?;
-        let pipe = pipe_reader.unsplit(pipe_writer);
-        write_raw_duplex(pipe, upgraded).await?;
-    } else {
-        write_reply(&mut pipe_writer, status, response_headers, selected_host).await?;
-        let body = response.into_body();
-        read_cancel(&mut pipe_reader, copy_body(body, &mut pipe_writer)).await?;
+        let status = response.status().as_u16();
+        let response_headers = response
+            .headers()
+            .iter()
+            .map(|(name, value)| {
+                (
+                    name.as_str().to_owned(),
+                    value
+                        .as_bytes()
+                        .iter()
+                        .map(|byte| char::from(*byte))
+                        .collect(),
+                )
+            })
+            .collect::<Vec<_>>();
+        if status == StatusCode::SWITCHING_PROTOCOLS.as_u16() {
+            let upgraded = read_cancel(
+                &mut pipe_reader,
+                &mut cancel,
+                with_deadline(HANDSHAKE_TIMEOUT, hyper::upgrade::on(&mut response)),
+            )
+            .await?;
+            write_reply(&mut pipe_writer, status, response_headers, selected_host).await?;
+            let pipe = pipe_reader.unsplit(pipe_writer);
+            write_raw_duplex(pipe, upgraded, &mut cancel).await?;
+        } else {
+            write_reply(&mut pipe_writer, status, response_headers, selected_host).await?;
+            let body = response.into_body();
+            read_cancel(
+                &mut pipe_reader,
+                &mut cancel,
+                copy_body(body, &mut pipe_writer),
+            )
+            .await?;
+        }
+        Ok(())
     }
-    // Dropping the task guard aborts any connection driver that outlived the
-    // private stream (including on caller cancellation or a broken pipe).
-    drop(connection_task);
-    Ok(())
+    .await;
+    drop(sender);
+    connection_task.close().await;
+    result
 }

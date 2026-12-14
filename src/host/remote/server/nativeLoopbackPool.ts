@@ -51,6 +51,7 @@ export class NativeLoopbackPool {
   private readonly channels = new WeakMap<Socket, string>();
   private readonly sockets = new Set<Socket>();
   private readonly handshakes = new Set<Socket>();
+  private readonly inFlightCancels = new Set<Promise<void>>();
   private server: Server | undefined;
   private pipe: string | undefined;
   private directory: string | undefined;
@@ -283,10 +284,13 @@ export class NativeLoopbackPool {
   }
 
   private cancelChannel(channel: string): Promise<void> {
-    return this.owner!.invoke("host.loopback.cancel", { id: this.id, channel }).then(
+    const flight = this.owner!.invoke("host.loopback.cancel", { id: this.id, channel }).then(
       () => undefined,
       () => undefined,
     );
+    this.inFlightCancels.add(flight);
+    void flight.finally(() => this.inFlightCancels.delete(flight));
+    return flight;
   }
 
   private configureSocket(socket: Socket): void {
@@ -314,6 +318,7 @@ export class NativeLoopbackPool {
       this.server.close(() => resolve());
     });
     await Promise.all(cancellations);
+    await Promise.all(this.inFlightCancels);
     this.closeOwnerFlight ??= (
       this.openedNative
         ? this.owner!.invoke("host.loopback.close", { id: this.id })

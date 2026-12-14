@@ -10,6 +10,7 @@ use std::{collections::HashMap, io, sync::Arc, time::Duration};
 use tokio::{
     io::{AsyncReadExt, AsyncWriteExt},
     runtime::{Builder, Runtime},
+    sync::oneshot,
     task::JoinHandle,
     time::timeout,
 };
@@ -41,14 +42,22 @@ struct Open {
     timeout: u64,
 }
 
+struct StreamEntry {
+    cancel: Option<oneshot::Sender<()>>,
+    task: JoinHandle<()>,
+}
+
 struct Owner {
     pool: Arc<http::Pool>,
-    streams: HashMap<Uuid, JoinHandle<()>>,
+    streams: HashMap<Uuid, StreamEntry>,
 }
 impl Drop for Owner {
     fn drop(&mut self) {
-        for task in self.streams.values() {
-            task.abort();
+        for (_, mut entry) in self.streams.drain() {
+            if let Some(cancel) = entry.cancel.take() {
+                let _ = cancel.send(());
+            }
+            entry.task.abort();
         }
     }
 }
@@ -71,22 +80,38 @@ impl Broker {
         let id = uuid(&params["id"])?;
         match op {
             "host.loopback.close" => {
-                self.owners.remove(&id);
+                if let Some(mut owner) = self.owners.remove(&id) {
+                    let entries: Vec<_> = owner.streams.drain().map(|(_, entry)| entry).collect();
+                    let pool = owner.pool.clone();
+                    if let Some(runtime) = &self.runtime {
+                        runtime.block_on(async move {
+                            for mut entry in entries {
+                                if let Some(cancel) = entry.cancel.take() {
+                                    let _ = cancel.send(());
+                                }
+                                let _ = entry.task.await;
+                            }
+                            pool.close().await;
+                        });
+                    }
+                }
                 Ok(json!({"closed":true}))
             }
             "host.loopback.cancel" => {
                 let channel = uuid(&params["channel"])?;
-                if let Some(task) = self
+                if let Some(mut entry) = self
                     .owners
                     .get_mut(&id)
                     .and_then(|o| o.streams.remove(&channel))
                 {
-                    task.abort();
-                    // Dispatch runs on the shell control thread. Acknowledge
-                    // cancellation only once the stream future has dropped
-                    // its private pipe and the upstream connection guard.
+                    // Signal graceful stream cancellation and wait until the
+                    // stream task has awaited upstream driver teardown before
+                    // acknowledging cancellation.
+                    if let Some(cancel) = entry.cancel.take() {
+                        let _ = cancel.send(());
+                    }
                     if let Some(runtime) = &self.runtime {
-                        let _ = runtime.block_on(task);
+                        let _ = runtime.block_on(entry.task);
                     }
                 }
                 Ok(json!({"cancelled":true}))
@@ -132,25 +157,32 @@ impl Broker {
                     )),
                     streams: HashMap::new(),
                 });
-                owner.streams.retain(|_, t| !t.is_finished());
+                owner.streams.retain(|_, entry| !entry.task.is_finished());
                 if owner.streams.len() >= 1024 || owner.streams.contains_key(&channel) {
                     return Err("Loopback stream capacity exceeded".into());
                 }
                 let pool = owner.pool.clone();
+                let (cancel_tx, mut cancel_rx) = oneshot::channel();
                 owner.streams.insert(
                     channel,
-                    runtime.spawn(async move {
-                        let Ok(Ok((pipe, request))) =
-                            timeout(Duration::from_secs(10), authenticate(open, &secret)).await
-                        else {
-                            return;
-                        };
-                        if request.upgrade {
-                            let _ = upgrade::serve(pipe, request).await;
-                        } else {
-                            let _ = http::serve(pipe, pool, request).await;
-                        }
-                    }),
+                    StreamEntry {
+                        cancel: Some(cancel_tx),
+                        task: runtime.spawn(async move {
+                            let auth = tokio::select! {
+                                biased;
+                                _ = &mut cancel_rx => return,
+                                result = timeout(Duration::from_secs(10), authenticate(open, &secret)) => result,
+                            };
+                            let Ok(Ok((pipe, request))) = auth else {
+                                return;
+                            };
+                            if request.upgrade {
+                                let _ = upgrade::serve(pipe, request, cancel_rx).await;
+                            } else {
+                                let _ = http::serve(pipe, pool, request, cancel_rx).await;
+                            }
+                        }),
+                    },
                 );
                 Ok(json!({"accepted":true}))
             }
@@ -276,6 +308,109 @@ mod tests {
             }
         }
         assert!(proxy.owners.is_empty());
+        Ok(())
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn cancel_joins_active_upstream_driver_before_acknowledging()
+    -> Result<(), Box<dyn std::error::Error>> {
+        use std::{
+            io::{Read, Write},
+            net::TcpListener,
+            os::unix::net::UnixListener,
+        };
+        let mut proxy = Broker::default();
+        let root = tempfile::tempdir_in("/tmp")?;
+        let pipe_path = root.path().join("sock");
+        let pipe_listener = UnixListener::bind(&pipe_path)?;
+        pipe_listener.set_nonblocking(true)?;
+        let upstream_listener = TcpListener::bind("127.0.0.1:0")?;
+        let upstream_port = upstream_listener.local_addr()?.port();
+        let id = Uuid::new_v4().to_string();
+        let channel = Uuid::new_v4().to_string();
+        let secret = [7u8; 32];
+        let key = hmac::Key::new(hmac::HMAC_SHA256, &secret);
+
+        proxy.dispatch(
+            "host.loopback.open",
+            json!({
+                "id": id,
+                "channel": channel,
+                "pipe": pipe_path,
+                "secret": URL_SAFE_NO_PAD.encode(secret),
+                "maxSockets": 4,
+                "maxFreeSockets": 0,
+                "timeout": 5000
+            }),
+        )?;
+
+        let deadline = std::time::Instant::now() + Duration::from_secs(2);
+        let (mut pipe, _) = loop {
+            match pipe_listener.accept() {
+                Ok(pair) => break pair,
+                Err(e)
+                    if e.kind() == io::ErrorKind::WouldBlock
+                        && std::time::Instant::now() < deadline =>
+                {
+                    std::thread::sleep(Duration::from_millis(2))
+                }
+                Err(e) => return Err(e.into()),
+            }
+        };
+        pipe.set_nonblocking(false)?;
+        pipe.set_read_timeout(Some(Duration::from_secs(2)))?;
+        let mut proof = [0; 32];
+        pipe.read_exact(&mut proof)?;
+        assert!(hmac::verify(&key, channel.as_bytes(), &proof).is_ok());
+        pipe.write_all(hmac::sign(&key, format!("accept:{channel}").as_bytes()).as_ref())?;
+        let req = serde_json::to_vec(&json!({
+            "method": "GET",
+            "path": "/held",
+            "headers": {"host": [format!("127.0.0.1:{upstream_port}")]},
+            "hosts": ["127.0.0.1"],
+            "port": upstream_port,
+            "upgrade": false
+        }))?;
+        pipe.write_all(&(req.len() as u32).to_be_bytes())?;
+        pipe.write_all(&req)?;
+        pipe.write_all(&0u32.to_be_bytes())?;
+        pipe.flush()?;
+
+        let (mut upstream_stream, _) = upstream_listener.accept()?;
+        upstream_stream.set_read_timeout(Some(Duration::from_secs(2)))?;
+        let mut req_buf = [0u8; 256];
+        let _ = upstream_stream.read(&mut req_buf)?;
+        upstream_stream
+            .write_all(b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n4\r\nheld\r\n")?;
+        upstream_stream.flush()?;
+
+        // Read the response head and first chunk so the Hyper driver is live.
+        let mut len_buf = [0u8; 4];
+        pipe.read_exact(&mut len_buf)?;
+        let head_len = u32::from_be_bytes(len_buf) as usize;
+        pipe.read_exact(&mut vec![0u8; head_len])?;
+        pipe.read_exact(&mut len_buf)?;
+        let chunk_len = u32::from_be_bytes(len_buf) as usize;
+        pipe.read_exact(&mut vec![0u8; chunk_len])?;
+
+        proxy.dispatch(
+            "host.loopback.cancel",
+            json!({"id": id, "channel": channel}),
+        )?;
+
+        // By the time cancel acknowledges, the upstream TcpStream has received EOF.
+        let mut eof_buf = [0u8; 16];
+        match upstream_stream.read(&mut eof_buf) {
+            Ok(0) => {}
+            Err(e) if e.kind() == io::ErrorKind::ConnectionReset => {}
+            other => {
+                return Err(
+                    format!("upstream socket remained open after cancel: {other:?}").into(),
+                );
+            }
+        }
+        proxy.dispatch("host.loopback.close", json!({"id": id}))?;
         Ok(())
     }
 }

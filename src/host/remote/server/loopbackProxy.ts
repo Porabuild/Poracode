@@ -237,7 +237,7 @@ export async function proxyLoopbackHttpRequest(
     });
     // The native side handles loopback family fallback and safe stale-socket
     // retry. Keep upload and response directions concurrent and bounded.
-    const upload = writeLoopbackBody(socket, req).catch(() => undefined);
+    void writeLoopbackBody(socket, req).catch(() => undefined);
     const head = await reader.readHeader();
     if (!head) {
       sendBadGateway();
@@ -420,8 +420,7 @@ export async function proxyLoopbackWebSocketUpgrade(
     signal.removeEventListener("abort", onRevoke);
     reader?.detach();
     if (settled && upstream) {
-      upstream.destroy();
-      if (signal.aborted) await pool.cancel(upstream);
+      await Promise.all([pool.cancel(upstream), destroyAndWaitForClose(upstream)]);
     }
   }
 

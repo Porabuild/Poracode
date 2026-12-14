@@ -22,8 +22,10 @@ it("keeps a forwarded HTTP operation owned until both stream legs close", async 
   const pool = new NativeLoopbackPool({ keepAlive: false });
   const admitted = Promise.withResolvers<void>();
   let upstreamSocket: Socket | undefined;
+  let upstreamSocketClosed: Promise<void> | undefined;
   const upstream = createServer((_req, res) => {
     upstreamSocket = res.socket ?? undefined;
+    upstreamSocketClosed = upstreamSocket ? closed(upstreamSocket) : undefined;
     res.writeHead(200);
     res.write("held response");
     admitted.resolve();
@@ -62,6 +64,7 @@ it("keeps a forwarded HTTP operation owned until both stream legs close", async 
     cancellation.abort();
     await operation;
     expect(responseClosed).toBe(true);
+    await upstreamSocketClosed;
     expect(upstreamSocket?.closed).toBe(true);
     expect(completed).toBe(true);
   } finally {
@@ -73,14 +76,22 @@ it("keeps a forwarded HTTP operation owned until both stream legs close", async 
   }
 });
 
-/** `events.once` would reject on the hang-up `error` a torn-down handshake
- * emits before `close`. */
-function closed(socket: WebSocket): Promise<void> {
+/** `events.once` would reject on the hang-up `error` a torn-down socket or
+ * handshake emits before `close`. */
+function closed(socket: {
+  readonly closed?: boolean;
+  once(event: "close", listener: () => void): unknown;
+}): Promise<void> {
+  if (socket.closed) return Promise.resolve();
   return new Promise((resolve) => socket.once("close", () => resolve()));
 }
 
 /** A proxy whose upgrade handler records each operation and its 101 signals. */
-async function startSignalingProxy(targetPort: number, signal: AbortSignal, pool: NativeLoopbackPool) {
+async function startSignalingProxy(
+  targetPort: number,
+  signal: AbortSignal,
+  pool: NativeLoopbackPool,
+) {
   const operations: Promise<void>[] = [];
   let upgraded = 0;
   const proxy = createServer();
