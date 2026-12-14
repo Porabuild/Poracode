@@ -32,6 +32,7 @@ export const CLIENT_WS_FIXTURES = {
     },
   },
   "terminal-unwatch": { type: "terminal-unwatch", id: FIXTURE_TERMINAL_ID },
+  "terminal-input": { type: "terminal-input", id: FIXTURE_TERMINAL_ID, data: "ls\r" },
   "git-state-interests": {
     type: "git-state-interests",
     interests: [{ kind: "target", projectId: FIXTURE_PROJECT_ID, includePrDetails: true }],

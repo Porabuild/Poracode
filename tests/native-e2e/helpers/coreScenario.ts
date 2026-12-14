@@ -268,6 +268,7 @@ export async function exerciseCoreWebSocket(
   }
   first.ws.send(JSON.stringify(CLIENT_WS_FIXTURES.ping));
   assert.equal(((await first.next()) as { type: string }).type, "pong");
+  first.ws.send(JSON.stringify(CLIENT_WS_FIXTURES["terminal-input"]));
   first.ws.send(JSON.stringify(CLIENT_WS_FIXTURES["terminal-unwatch"]));
   // Desktop-internal stream gate: with no opted-in session connected the
   // fixture delivers nothing, and the ordinary native socket proves it with a
