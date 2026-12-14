@@ -299,6 +299,139 @@ describe("ThreadGoalDock", () => {
     );
   });
 
+  it("toggles overflowing goal main text, preserves expansion across metadata updates, and resets when objective changes", () => {
+    vi.stubGlobal("ResizeObserver", MockResizeObserver);
+    const renderDock = (objective: string, iterations = 2) => (
+      <AppProvider>
+        <ThreadGoalDock
+          threadId="thread-1"
+          state={{
+            sourceItemId: "goal-1",
+            itemState: "completed",
+            objective,
+            status: "active",
+            action: "updated",
+            iterations,
+          }}
+          placement="right"
+        />
+      </AppProvider>
+    );
+    const { rerender } = render(renderDock("A long multi-line goal objective that overflows"));
+    let fullHeight = 112;
+    const mockHeight = (element: HTMLElement) => {
+      Object.defineProperties(element, {
+        scrollHeight: { configurable: true, get: () => fullHeight },
+        clientHeight: {
+          configurable: true,
+          get: () =>
+            element.classList.contains("line-clamp-4") ? Math.min(fullHeight, 78) : fullHeight,
+        },
+      });
+    };
+
+    const objectiveEl = screen.getByText("A long multi-line goal objective that overflows");
+    mockHeight(objectiveEl);
+    act(() => MockResizeObserver.notify(objectiveEl));
+
+    const showMore = screen.getByRole("button", { name: "Show more" });
+    expect(showMore).toHaveAttribute("aria-expanded", "false");
+    expect(showMore).toHaveAttribute("aria-controls", objectiveEl.id);
+    expect(objectiveEl).toHaveClass("line-clamp-4");
+    expect(objectiveEl.parentElement).not.toHaveClass("overflow-y-auto");
+
+    fireEvent.click(showMore);
+    expect(screen.getByRole("button", { name: "Show less" })).toHaveAttribute(
+      "aria-expanded",
+      "true",
+    );
+    expect(objectiveEl).not.toHaveClass("line-clamp-4");
+    expect(objectiveEl.parentElement).toHaveClass(
+      "max-h-[min(12rem,32vh)]",
+      "overflow-y-auto",
+      "focus-visible:focus-ring",
+    );
+    expect(objectiveEl.parentElement).toHaveAttribute("tabindex", "0");
+
+    // Unrelated metadata updates keep the expanded goal open.
+    rerender(renderDock("A long multi-line goal objective that overflows", 3));
+    expect(screen.getByText("3 checks")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Show less" })).toHaveAttribute(
+      "aria-expanded",
+      "true",
+    );
+
+    fireEvent.click(screen.getByRole("button", { name: "Show less" }));
+    expect(screen.getByRole("button", { name: "Show more" })).toHaveAttribute(
+      "aria-expanded",
+      "false",
+    );
+    expect(objectiveEl).toHaveClass("line-clamp-4");
+
+    // Expanding then changing the objective resets back to collapsed.
+    fireEvent.click(screen.getByRole("button", { name: "Show more" }));
+    rerender(renderDock("An updated long goal objective that also overflows", 3));
+    const nextObjectiveEl = screen.getByText("An updated long goal objective that also overflows");
+    expect(nextObjectiveEl).toHaveClass("line-clamp-4");
+    mockHeight(nextObjectiveEl);
+    act(() => MockResizeObserver.notify(nextObjectiveEl));
+    expect(screen.getByRole("button", { name: "Show more" })).toHaveAttribute(
+      "aria-expanded",
+      "false",
+    );
+  });
+
+  it("toggles overflowing goal main text and evaluation independently", () => {
+    vi.stubGlobal("ResizeObserver", MockResizeObserver);
+    render(
+      <AppProvider>
+        <ThreadGoalDock
+          threadId="thread-1"
+          state={{
+            sourceItemId: "goal-1",
+            itemState: "completed",
+            objective: "Long objective text",
+            status: "active",
+            action: "updated",
+            iterations: 8,
+            lastReason: "Long evaluation text",
+          }}
+          placement="right"
+        />
+      </AppProvider>,
+    );
+
+    const objectiveEl = screen.getByText("Long objective text");
+    const evaluationEl = screen.getByText(/Long evaluation text/);
+    for (const el of [objectiveEl, evaluationEl]) {
+      Object.defineProperties(el, {
+        scrollHeight: { configurable: true, value: 96 },
+        clientHeight: {
+          configurable: true,
+          get: () => (el.classList.contains("line-clamp-4") ? 64 : 96),
+        },
+      });
+      act(() => MockResizeObserver.notify(el));
+    }
+
+    const buttons = screen.getAllByRole("button", { name: "Show more" });
+    expect(buttons).toHaveLength(2);
+    expect(buttons[0]).toHaveAttribute("aria-controls", objectiveEl.id);
+    expect(buttons[1]).toHaveAttribute("aria-controls", evaluationEl.id);
+
+    fireEvent.click(buttons[0]!);
+    expect(objectiveEl).not.toHaveClass("line-clamp-4");
+    expect(evaluationEl).toHaveClass("line-clamp-4");
+    expect(screen.getByRole("button", { name: "Show less" })).toHaveAttribute(
+      "aria-controls",
+      objectiveEl.id,
+    );
+    expect(screen.getByRole("button", { name: "Show more" })).toHaveAttribute(
+      "aria-controls",
+      evaluationEl.id,
+    );
+  });
+
   it("offers Codex edit, pause, and clear controls and sends direct goal actions", async () => {
     render(
       <AppProvider>
