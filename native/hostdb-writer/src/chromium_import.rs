@@ -428,7 +428,7 @@ mod tests {
     }
 
     #[test]
-    fn refuses_relative_and_missing_paths() {
+    fn refuses_relative_and_missing_paths() -> std::io::Result<()> {
         let rel = run_stdio(&json!({ "kind": "logins", "path": "relative/Login Data" }));
         assert!(matches!(
             rel,
@@ -437,8 +437,11 @@ mod tests {
                 ..
             })
         ));
-        let missing =
-            run_stdio(&json!({ "kind": "cookies", "path": "/nonexistent/poracode-chromium-db" }));
+        let missing_dir = tempfile::tempdir()?;
+        let missing = run_stdio(&json!({
+            "kind": "cookies",
+            "path": missing_dir.path().join("poracode-chromium-db")
+        }));
         assert!(matches!(
             missing,
             Err(ChromiumImportError {
@@ -446,5 +449,6 @@ mod tests {
                 ..
             })
         ));
+        Ok(())
     }
 }
