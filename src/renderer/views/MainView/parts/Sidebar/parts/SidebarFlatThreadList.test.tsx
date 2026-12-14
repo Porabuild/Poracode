@@ -525,8 +525,8 @@ describe("SidebarFlatThreadList", () => {
     const row = screen.getByText(/thread:p1 in Poracode/).closest("[data-testid=row]");
     const glyph = row?.querySelector("svg");
     expect(glyph).not.toBeNull();
-    // 12px, not the 16px menu default: the tag text next to it is 10px.
-    expect(glyph?.getAttribute("class")).toContain("size-3");
+    // 10px, not the 16px menu default: matches the 10px tag text next to it.
+    expect(glyph?.getAttribute("class")).toContain("size-2.5");
   });
 
   it("tags WSL project rows with the WSL marker; native rows carry none", () => {
