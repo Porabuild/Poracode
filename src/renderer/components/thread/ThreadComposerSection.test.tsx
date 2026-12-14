@@ -44,7 +44,10 @@ import {
 import { useSharedSettings } from "@/renderer/state/sharedSettingsStore";
 import { initializeAdaptiveLayout, resetAdaptiveLayoutForTest } from "@/renderer/adaptiveLayout";
 import { useThreadTodoDockStore } from "@/renderer/state/threadTodoDockStore";
-import { useThreadBackgroundTasksDockStore } from "@/renderer/state/threadBackgroundTasksDockStore";
+import {
+  resetThreadBackgroundTasksDockStore,
+  useThreadBackgroundTasksDockStore,
+} from "@/renderer/state/threadBackgroundTasksDockStore";
 import { useThreadSubAgentDockStore } from "@/renderer/state/threadSubAgentDockStore";
 import { useThreadComposerControlStore } from "@/renderer/state/threadComposerControlStore";
 import { useThreadLiveWorkflowStore } from "@/renderer/state/threadLiveWorkflowStore";
@@ -447,6 +450,7 @@ describe("ThreadComposerSection", () => {
       defaultCollapsed: false,
       byThreadId: {},
     });
+    resetThreadBackgroundTasksDockStore();
     useAppStore.setState({
       threads: [],
       projects: [],
@@ -917,7 +921,21 @@ describe("ThreadComposerSection", () => {
     (remote) => {
       bridgeMock.isRemoteSession.mockReturnValue(remote);
       usePanelStore.setState({ threadDocksPanelOpen: false, rightPanelTab: "git" });
-      useThreadBackgroundTasksDockStore.setState({ dismissedTasksKeyByThread: {} });
+      useThreadBackgroundTasksDockStore.setState({
+        finishedByThread: {
+          [guiThread.id]: [
+            {
+              id: "done-1:100",
+              taskId: "done-1",
+              kind: "command",
+              description: "Finished build",
+              startedAt: 100,
+              finishedAt: 200,
+              status: "completed",
+            },
+          ],
+        },
+      });
       useAppStore.setState({
         runtimeBackgroundTasksByThread: {
           [guiThread.id]: [{ taskId: "server", kind: "command", description: "pnpm dev" }],
@@ -4757,8 +4775,24 @@ describe("ThreadComposerSection", () => {
     });
 
     it("does not offer Stop for a settled turn with no live work", () => {
+      useThreadBackgroundTasksDockStore.setState({
+        finishedByThread: {
+          [guiThread.id]: [
+            {
+              id: "done-1:100",
+              taskId: "done-1",
+              kind: "command",
+              description: "Finished build",
+              startedAt: 100,
+              finishedAt: 200,
+              status: "completed",
+            },
+          ],
+        },
+      });
       renderComposer();
       expect(screen.queryByRole("button", { name: "Stop response" })).toBeNull();
+      expect(document.querySelector('[data-dock-bubble="backgroundTasks"]')).toBeNull();
     });
 
     it("ignores completed workflow and agent rows left behind by a finished run", () => {

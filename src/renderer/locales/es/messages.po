@@ -4490,6 +4490,11 @@ msgstr "Contraer panel de tareas"
 msgid "Collapse warning"
 msgstr "Contraer advertencia"
 
+#: src/renderer/views/SettingsOverlay/parts/AppearanceSettings.tsx
+#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndex.ts
+msgid "Colorful project badges"
+msgstr "Insignias de proyecto con color"
+
 #: src/renderer/views/MainView/parts/Sidebar/parts/useProjectEnvironmentMenuItems.tsx
 msgid "Combine with {name} ({machines})"
 msgstr "Combinar con {name} ({machines})"
@@ -4683,6 +4688,7 @@ msgstr "Completa las instrucciones en este terminal. Se cerrará al finalizar."
 
 #: src/renderer/components/thread/ChatPane/parts/items/ActiveSubAgentTile.tsx
 #: src/renderer/components/thread/ChatPane/parts/items/PlanItem.tsx
+#: src/renderer/components/thread/ThreadBackgroundTaskRow.tsx
 #: src/renderer/components/thread/ThreadTodoDock.tsx
 msgid "completed"
 msgstr "completado"
@@ -6767,6 +6773,10 @@ msgstr "Descartar"
 #: src/renderer/components/thread/ThreadErrorDock.tsx
 msgid "Dismiss error"
 msgstr "Descartar error"
+
+#: src/renderer/components/thread/ThreadBackgroundTasksDock.tsx
+msgid "Dismiss finished tasks"
+msgstr "Descartar tareas finalizadas"
 
 #: src/renderer/components/thread/ThreadErrorDock.tsx
 #: src/renderer/components/thread/ThreadHistoryNoticeDock.tsx
@@ -11848,6 +11858,14 @@ msgstr "Más, {count, plural, one {# ejecución} other {# ejecuciones}}"
 msgid "More, {count, plural, one {# run} other {# runs}}, {failedCount, plural, one {# failed} other {# failed}}"
 msgstr "Más, {count, plural, one {# ejecución} other {# ejecuciones}}, {failedCount, plural, one {# fallido} other {# fallido}}"
 
+#: src/renderer/components/thread/ThreadDockUI.tsx
+msgid "More, {count, plural, one {# task} other {# tasks}}"
+msgstr "Más, {count, plural, one {# tarea} other {# tareas}}"
+
+#: src/renderer/components/thread/ThreadDockUI.tsx
+msgid "More, {count, plural, one {# task} other {# tasks}}, {failedCount, plural, one {# failed} other {# failed}}"
+msgstr "Más, {count, plural, one {# tarea} other {# tareas}}, {failedCount, plural, one {# fallido} other {# fallido}}"
+
 #: src/renderer/views/ProfileOverlay/parts/ActivityInsights.tsx
 msgid "Most active hour"
 msgstr "Hora más activa"
@@ -12721,6 +12739,10 @@ msgid "No other agents installed"
 msgstr "No hay otros agentes instalados"
 
 #: src/renderer/components/thread/ThreadBackgroundTaskRow.tsx
+msgid "No output"
+msgstr "Sin salida"
+
+#: src/renderer/components/thread/ThreadBackgroundTaskRow.tsx
 msgid "No output yet"
 msgstr "Aún no hay salida"
 
@@ -13174,6 +13196,14 @@ msgstr "Anteriores, {count, plural, one {# ejecución} other {# ejecuciones}}"
 msgid "Older, {count, plural, one {# run} other {# runs}}, {failedCount, plural, one {# failed} other {# failed}}"
 msgstr "Anteriores, {count, plural, one {# ejecución} other {# ejecuciones}}, {failedCount, plural, one {# fallido} other {# fallido}}"
 
+#: src/renderer/components/thread/ThreadDockUI.tsx
+msgid "Older, {count, plural, one {# task} other {# tasks}}"
+msgstr "Anteriores, {count, plural, one {# tarea} other {# tareas}}"
+
+#: src/renderer/components/thread/ThreadDockUI.tsx
+msgid "Older, {count, plural, one {# task} other {# tasks}}, {failedCount, plural, one {# failed} other {# failed}}"
+msgstr "Anteriores, {count, plural, one {# tarea} other {# tareas}}, {failedCount, plural, one {# fallido} other {# fallido}}"
+
 #: src/renderer/views/PullRequestsOverlay/summary/ActivityFeed.tsx
 #: src/renderer/views/PullRequestsOverlay/timeline/TimelineTab.tsx
 msgid "Oldest first"
@@ -13292,7 +13322,7 @@ msgstr "Solo al archivar o marcar hecho"
 msgid "Only the conversation moves: this folder isn't a Git repository."
 msgstr "Solo se mueve la conversación: esta carpeta no es un repositorio de Git."
 
-#. placeholder {0}: i18n.number(state.totalBytes)
+#. placeholder {0}: i18n.number(totalBytes)
 #: src/renderer/components/thread/ThreadBackgroundTaskRow.tsx
 msgid "Only the end of the output is shown ({0} bytes)."
 msgstr "Solo se muestra el final de la salida ({0} bytes)."
@@ -15366,6 +15396,10 @@ msgstr "Plan de tokens de Qwen"
 msgid "Ralph autonomous loop"
 msgstr "Bucle autónomo Ralph"
 
+#: src/renderer/components/thread/ThreadBackgroundTaskRow.tsx
+msgid "Ran for {elapsed}"
+msgstr "Se ejecutó durante {elapsed}"
+
 #: src/renderer/components/providers/usageFormat.ts
 msgid "Ran out"
 msgstr "Agotado"
@@ -15823,6 +15857,10 @@ msgstr "¿Eliminar «{removingTarget}» de OpenCode? Puedes volver a instalarlo 
 msgid "Remove {0}"
 msgstr "Eliminar {0}"
 
+#: src/renderer/components/thread/ThreadBackgroundTaskRow.tsx
+msgid "Remove {label} from panel"
+msgstr "Eliminar {label} del panel"
+
 #: src/renderer/views/SettingsOverlay/parts/SearchExcludeBody.tsx
 msgid "Remove {pattern}"
 msgstr "Eliminar {pattern}"
@@ -15899,6 +15937,7 @@ msgid "Remove from group"
 msgstr "Quitar del grupo"
 
 #: src/renderer/components/thread/ChatPane/parts/items/ActiveSubAgentTile.tsx
+#: src/renderer/components/thread/ThreadBackgroundTaskRow.tsx
 msgid "Remove from panel"
 msgstr "Quitar del panel"
 
@@ -19158,7 +19197,12 @@ msgstr "Detener entrada de voz"
 msgid "Stop when"
 msgstr "Detener cuando"
 
+#: src/renderer/components/thread/ThreadBackgroundTaskRow.tsx
+msgid "stopped"
+msgstr "detenido"
+
 #: src/renderer/components/devices/DeviceListItem.tsx
+#: src/renderer/components/thread/ThreadBackgroundTaskRow.tsx
 msgid "Stopped"
 msgstr "Detenido"
 
@@ -22551,6 +22595,11 @@ msgstr "¿Usar la sesión detectada?"
 #: src/renderer/components/providers/devin/profileSettings.tsx
 msgid "Use Devin's main account"
 msgstr "Usar la cuenta principal de Devin"
+
+#: src/renderer/views/SettingsOverlay/parts/AppearanceSettings.tsx
+#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndex.ts
+msgid "Use distinct colors for default project letter badges instead of neutral tiles."
+msgstr "Usar colores distintos para las insignias de letra predeterminadas de cada proyecto en lugar de recuadros neutros."
 
 #: src/renderer/views/ProjectSettingsOverlay/parts/PluginsSection.tsx
 msgid "Use global (off)"

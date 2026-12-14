@@ -25,11 +25,21 @@ export function isPlanToolPayload(payload: ToolCallPayload | undefined): boolean
   return isPlanToolName(payload.name);
 }
 
-export function parseMcpName(payload: ToolCallPayload): McpInfo | null {
-  const m1 = /^mcp__(.+?)__(.+)$/.exec(payload.name);
+export function parseMcpToolName(name: string): McpInfo | null {
+  const m1 = /^mcp__(.+?)__(.+)$/.exec(name);
   if (m1) return { server: m1[1]!, tool: m1[2]! };
-  const m2 = /^(.+?)-mcp-server-(.+)$/.exec(payload.name);
+  const m2 = /^(.+?)-mcp-server-(.+)$/.exec(name);
   if (m2) return { server: m2[1]!, tool: m2[2]! };
+  return null;
+}
+
+export function isMcpToolName(name: string): boolean {
+  return parseMcpToolName(name) !== null;
+}
+
+export function parseMcpName(payload: ToolCallPayload): McpInfo | null {
+  const parsed = parseMcpToolName(payload.name);
+  if (parsed) return parsed;
   if (payload.serverId && payload.serverId.length > 0) {
     return { server: payload.serverId, tool: payload.name };
   }

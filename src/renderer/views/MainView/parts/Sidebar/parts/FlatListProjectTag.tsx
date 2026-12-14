@@ -23,9 +23,9 @@ function FlatListProjectTagInner(props: {
     <span
       className={`${stacked ? "min-w-0 flex-1" : "ml-auto max-w-[9rem] shrink-0 pl-1"} flex items-center gap-1 text-[10px] leading-4 text-muted/70`}
     >
-      {/* Sized to the tag, not the 16px menu default, so a
-          discovered icon or monogram reads as part of the 10px label. */}
-      <ProjectAvatar project={project} className="size-3" textClassName="text-[8px]" />
+      {/* Sized to match the 10px tag icons and cap height so a discovered icon
+          or monogram stays optically centered with the label. */}
+      <ProjectAvatar project={project} size="xs" />
       <span className="truncate">{project.name}</span>
       <ProjectRemoteServerChip info={remote} size="xs" />
       {/* Mirrors the grouped header's trailing WSL marker. */}

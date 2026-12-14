@@ -16,6 +16,10 @@ import {
 } from "@/shared/remote/protocol/forgeActivity";
 import { useAppStore } from "@/renderer/state/appStore";
 import {
+  collectRemovedBackgroundTasks,
+  useThreadBackgroundTasksDockStore,
+} from "@/renderer/state/threadBackgroundTasksDockStore";
+import {
   isThreadFollowUpQueueSnapshotCurrent,
   useThreadFollowUpQueueStore,
   type ThreadFollowUpQueueSnapshotGuard,
@@ -462,6 +466,8 @@ function applyBackgroundTasksFromSnapshot(
   if (snapshotIsStaleForThread(snapshot, lastSeenEventSeq)) return;
   const threadId = snapshot.thread.id;
   const tasks = snapshot.backgroundTasks ?? [];
+  const prevTasks = useAppStore.getState().runtimeBackgroundTasksByThread[threadId];
+  const finished = collectRemovedBackgroundTasks(prevTasks, tasks);
   useAppStore.setState((current) => {
     if (tasks.length === 0) {
       if (!(threadId in current.runtimeBackgroundTasksByThread)) return {};
@@ -475,6 +481,9 @@ function applyBackgroundTasksFromSnapshot(
       },
     };
   });
+  if (finished.length > 0) {
+    useThreadBackgroundTasksDockStore.getState().recordFinished(threadId, finished);
+  }
 }
 
 function syncThreadMetadataFromSnapshot(

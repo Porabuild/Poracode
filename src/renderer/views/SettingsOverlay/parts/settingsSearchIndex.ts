@@ -237,6 +237,13 @@ export const SETTINGS_SEARCH_INDEX: readonly SettingsSearchEntry[] = [
   },
   {
     section: "appearance",
+    anchor: "appearance.colorfulProjectBadges",
+    title: msg`Colorful project badges`,
+    description: msg`Use distinct colors for default project letter badges instead of neutral tiles.`,
+    keywords: "project icon avatar badge monogram letter color colorful tint neutral sidebar",
+  },
+  {
+    section: "appearance",
     anchor: "appearance.translucentSidebar",
     title: msg`Translucent sidebar`,
     keywords: "transparency blur vibrancy acrylic glass frosted material translucent",
