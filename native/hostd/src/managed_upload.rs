@@ -426,11 +426,7 @@ impl Uploads {
                 }
                 if data.len() > session.chunk_bytes {
                     return Ok(with_expired(
-                        failure(
-                            "attachment_too_large",
-                            413,
-                            "The attachment is too large.",
-                        ),
+                        failure("attachment_too_large", 413, "The attachment is too large."),
                         expired_ids,
                     ));
                 }
@@ -779,10 +775,10 @@ impl Uploads {
                     .collect();
                 let mut immediate = Vec::new();
                 for key in keys {
-                    let (finalizing, has_in_flight) = state
-                        .sessions
-                        .get(&key)
-                        .map_or((false, false), |s| (s.finalizing, !s.in_flight_chunks.is_empty()));
+                    let (finalizing, has_in_flight) =
+                        state.sessions.get(&key).map_or((false, false), |s| {
+                            (s.finalizing, !s.in_flight_chunks.is_empty())
+                        });
                     if finalizing {
                         continue;
                     }
@@ -821,13 +817,16 @@ impl Uploads {
             }
 
             let mut state = lock(&shared.state);
-            while state.retiring.keys().any(|(s, id)| {
-                s == &scope && selected.as_ref().is_none_or(|ids| ids.contains(id))
-            }) || state.sessions.iter().any(|((s, id), session)| {
-                s == &scope
-                    && session.finalizing
-                    && selected.as_ref().is_none_or(|ids| ids.contains(id))
-            }) {
+            while state
+                .retiring
+                .keys()
+                .any(|(s, id)| s == &scope && selected.as_ref().is_none_or(|ids| ids.contains(id)))
+                || state.sessions.iter().any(|((s, id), session)| {
+                    s == &scope
+                        && session.finalizing
+                        && selected.as_ref().is_none_or(|ids| ids.contains(id))
+                })
+            {
                 state = shared
                     .changed
                     .wait(state)
@@ -1202,7 +1201,12 @@ fn remove_stale_parts(
             .sessions
             .values()
             .map(|session| session.part_path.clone())
-            .chain(state.retiring.values().map(|session| session.part_path.clone()))
+            .chain(
+                state
+                    .retiring
+                    .values()
+                    .map(|session| session.part_path.clone()),
+            )
             .collect()
     };
     for entry in fs::read_dir(thread_dir)? {
@@ -1413,8 +1417,11 @@ mod tests {
         op: &str,
         params: Value,
     ) -> Result<Value, Box<dyn std::error::Error>> {
-        let reply = uploads.dispatch(root, op, &params).map_err(io::Error::other)?;
-        read_reply(reply).map_err(|err| Box::new(io::Error::other(err)) as Box<dyn std::error::Error>)
+        let reply = uploads
+            .dispatch(root, op, &params)
+            .map_err(io::Error::other)?;
+        read_reply(reply)
+            .map_err(|err| Box::new(io::Error::other(err)) as Box<dyn std::error::Error>)
     }
 
     #[test]
@@ -1479,32 +1486,36 @@ mod tests {
         };
 
         // Launch two concurrent writes (offsets 8 and 0) up to maxParallelChunks = 2.
-        let r_a = uploads.dispatch(
-            root,
-            "host.upload.append",
-            &json!({
-                "scopeKey": scope,
-                "attachmentsDir": attachments_str,
-                "uploadId": upload_id,
-                "offset": 8,
-                "dataBase64": STANDARD.encode([8u8, 9]),
-                "chunkBytes": 4,
-                "nowMs": 1001
-            }),
-        ).map_err(io::Error::other)?;
-        let r_b = uploads.dispatch(
-            root,
-            "host.upload.append",
-            &json!({
-                "scopeKey": scope,
-                "attachmentsDir": attachments_str,
-                "uploadId": upload_id,
-                "offset": 0,
-                "dataBase64": STANDARD.encode([0u8, 1, 2, 3]),
-                "chunkBytes": 4,
-                "nowMs": 1001
-            }),
-        ).map_err(io::Error::other)?;
+        let r_a = uploads
+            .dispatch(
+                root,
+                "host.upload.append",
+                &json!({
+                    "scopeKey": scope,
+                    "attachmentsDir": attachments_str,
+                    "uploadId": upload_id,
+                    "offset": 8,
+                    "dataBase64": STANDARD.encode([8u8, 9]),
+                    "chunkBytes": 4,
+                    "nowMs": 1001
+                }),
+            )
+            .map_err(io::Error::other)?;
+        let r_b = uploads
+            .dispatch(
+                root,
+                "host.upload.append",
+                &json!({
+                    "scopeKey": scope,
+                    "attachmentsDir": attachments_str,
+                    "uploadId": upload_id,
+                    "offset": 0,
+                    "dataBase64": STANDARD.encode([0u8, 1, 2, 3]),
+                    "chunkBytes": 4,
+                    "nowMs": 1001
+                }),
+            )
+            .map_err(io::Error::other)?;
 
         let t_a = std::thread::spawn(move || read_reply(r_a));
         let t_b = std::thread::spawn(move || read_reply(r_b));
@@ -1533,7 +1544,10 @@ mod tests {
             }),
         )?;
         assert_eq!(dup_in_flight["error"]["status"], 409);
-        assert_eq!(dup_in_flight["error"]["code"], "attachment_upload_offset_mismatch");
+        assert_eq!(
+            dup_in_flight["error"]["code"],
+            "attachment_upload_offset_mismatch"
+        );
 
         // Third distinct chunk beyond maxParallelChunks = 2 -> 429 attachment_upload_busy.
         let busy = run_dispatch(
@@ -1560,11 +1574,20 @@ mod tests {
             guard.1 = true;
             cv.notify_all();
         }
-        let res_a = t_a.join().map_err(|_| io::Error::other("join a"))?.map_err(io::Error::other)?;
-        let res_b = t_b.join().map_err(|_| io::Error::other("join b"))?.map_err(io::Error::other)?;
+        let res_a = t_a
+            .join()
+            .map_err(|_| io::Error::other("join a"))?
+            .map_err(io::Error::other)?;
+        let res_b = t_b
+            .join()
+            .map_err(|_| io::Error::other("join b"))?
+            .map_err(io::Error::other)?;
         assert!(res_a.get("path").is_none());
         assert!(res_b.get("path").is_none());
-        assert_eq!(res_a["received"].as_u64().unwrap_or(0) + res_b["received"].as_u64().unwrap_or(0), 2 + 6);
+        assert_eq!(
+            res_a["received"].as_u64().unwrap_or(0) + res_b["received"].as_u64().unwrap_or(0),
+            2 + 6
+        );
 
         // Idempotent duplicate of already-stored chunk 0 returns running total without rewriting.
         let dup_stored = run_dispatch(
@@ -1601,7 +1624,10 @@ mod tests {
         )?;
         assert_eq!(finished["received"], 10);
         let final_path = finished["path"].as_str().ok_or("missing path")?;
-        assert!(weak_file.upgrade().is_none(), "single File handle must close on finalize");
+        assert!(
+            weak_file.upgrade().is_none(),
+            "single File handle must close on finalize"
+        );
         assert_eq!(fs::read(final_path)?, vec![0, 1, 2, 3, 4, 5, 6, 7, 8, 9]);
         Ok(())
     }
@@ -1763,9 +1789,15 @@ mod tests {
             guard.1 = true;
             cv.notify_all();
         }
-        let in_flight_res = writer.join().map_err(|_| io::Error::other("join writer"))?.map_err(io::Error::other)?;
+        let in_flight_res = writer
+            .join()
+            .map_err(|_| io::Error::other("join writer"))?
+            .map_err(io::Error::other)?;
         assert_eq!(in_flight_res["error"]["status"], 404);
-        assert!(weak_file.upgrade().is_none(), "File handle must drop once retiring write ends");
+        assert!(
+            weak_file.upgrade().is_none(),
+            "File handle must drop once retiring write ends"
+        );
         assert!(!part_path.exists());
 
         // Slot freed so creating another upload now succeeds.

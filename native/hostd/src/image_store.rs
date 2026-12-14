@@ -1,7 +1,7 @@
 //! Safe persistence for disposable remote image-preview decorations.
 
-use poracode_hostdb_writer::stdio::HostReply;
 use base64::{Engine as _, engine::general_purpose::STANDARD};
+use poracode_hostdb_writer::stdio::HostReply;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::collections::HashMap;
@@ -534,8 +534,8 @@ fn open_regular_file_with_limit(
     {
         let opened_identity = crate::windows_file::from_file(&file)
             .map_err(|_| "image preview store path is unsafe")?;
-        let path_identity = crate::windows_file::at_path(path)
-            .map_err(|_| "image preview store path is unsafe")?;
+        let path_identity =
+            crate::windows_file::at_path(path).map_err(|_| "image preview store path is unsafe")?;
         if opened_identity != path_identity {
             return Err("image preview store path is unsafe".into());
         }
@@ -690,9 +690,7 @@ fn list_variants(dir: &Path) -> Result<Vec<Value>, String> {
     let mut kept = Vec::new();
     let mut bytes = 0u64;
     for file in files {
-        if kept.len() < MAX_VARIANT_FILES
-            && bytes.saturating_add(file.size) <= MAX_VARIANT_BYTES
-        {
+        if kept.len() < MAX_VARIANT_FILES && bytes.saturating_add(file.size) <= MAX_VARIANT_BYTES {
             bytes += file.size;
             kept.push(file);
         } else {
@@ -723,9 +721,7 @@ fn prune_variants(dir: &Path) -> Result<(), String> {
     let mut count = 0usize;
     let mut bytes = 0u64;
     for file in files {
-        if count < MAX_VARIANT_FILES
-            && bytes.saturating_add(file.size) <= MAX_VARIANT_BYTES
-        {
+        if count < MAX_VARIANT_FILES && bytes.saturating_add(file.size) <= MAX_VARIANT_BYTES {
             count += 1;
             bytes += file.size;
         } else {
@@ -926,7 +922,8 @@ fn validate_variant_envelope(file: &mut File, expected_bytes: u64) -> Result<boo
         return Ok(false);
     }
     let mime_len = usize::from(header[4]);
-    if mime_len == 0 || mime_len > MAX_VARIANT_MIME_BYTES || expected_bytes <= (5 + mime_len) as u64 {
+    if mime_len == 0 || mime_len > MAX_VARIANT_MIME_BYTES || expected_bytes <= (5 + mime_len) as u64
+    {
         return Ok(false);
     }
     let mut mime = vec![0u8; mime_len];
@@ -951,7 +948,10 @@ fn read_variant_chunk(dir: &Path, key: &str, offset: u64) -> Result<Value, Strin
         Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(Value::Null),
         Err(_) => return Ok(Value::Null),
     };
-    if metadata.file_type().is_symlink() || !metadata.is_file() || metadata.len() > MAX_VARIANT_BYTES {
+    if metadata.file_type().is_symlink()
+        || !metadata.is_file()
+        || metadata.len() > MAX_VARIANT_BYTES
+    {
         let _ = safe_remove_file(dir, &path);
         return Ok(Value::Null);
     }
@@ -1278,13 +1278,15 @@ mod tests {
             )?["ok"],
             true
         );
-        assert!(call(
-            &mut store,
-            temp.path(),
-            "host.imageVariant.readChunk",
-            json!({ "dir": dir_text, "key": key, "offset": 0 }),
-        )?
-        .is_null());
+        assert!(
+            call(
+                &mut store,
+                temp.path(),
+                "host.imageVariant.readChunk",
+                json!({ "dir": dir_text, "key": key, "offset": 0 }),
+            )?
+            .is_null()
+        );
         Ok(())
     }
 
@@ -1309,8 +1311,14 @@ mod tests {
             "host.imageVariant.list",
             json!({ "dir": dir.to_string_lossy() }),
         )?;
-        assert_eq!(entries["entries"].as_array().map(Vec::len), Some(MAX_VARIANT_FILES));
-        assert_eq!(collect_variants(&fs::canonicalize(&dir).map_err(|error| error.to_string())?)?.len(), MAX_VARIANT_FILES);
+        assert_eq!(
+            entries["entries"].as_array().map(Vec::len),
+            Some(MAX_VARIANT_FILES)
+        );
+        assert_eq!(
+            collect_variants(&fs::canonicalize(&dir).map_err(|error| error.to_string())?)?.len(),
+            MAX_VARIANT_FILES
+        );
         assert!(!orphan.exists());
         Ok(())
     }
@@ -1329,15 +1337,25 @@ mod tests {
         let link = dir.join(variant_file_name(key));
         symlink(&outside, &link).map_err(|error| error.to_string())?;
         let mut store = ImageStore::default();
-        assert!(call(
-            &mut store,
-            temp.path(),
-            "host.imageVariant.readChunk",
-            json!({ "dir": dir.to_string_lossy(), "key": key, "offset": 0 }),
-        )?
-        .is_null());
-        assert_eq!(fs::read(&outside).map_err(|error| error.to_string())?, b"secret foreign file");
-        assert!(fs::symlink_metadata(&link).map_err(|error| error.to_string())?.file_type().is_symlink());
+        assert!(
+            call(
+                &mut store,
+                temp.path(),
+                "host.imageVariant.readChunk",
+                json!({ "dir": dir.to_string_lossy(), "key": key, "offset": 0 }),
+            )?
+            .is_null()
+        );
+        assert_eq!(
+            fs::read(&outside).map_err(|error| error.to_string())?,
+            b"secret foreign file"
+        );
+        assert!(
+            fs::symlink_metadata(&link)
+                .map_err(|error| error.to_string())?
+                .file_type()
+                .is_symlink()
+        );
         Ok(())
     }
 }

@@ -214,7 +214,8 @@ async fn resolve_upstream() -> Result<(Uri, String), ()> {
 
 async fn networking_mode() -> Option<String> {
     let output = tokio::process::Command::new("wslinfo")
-        .kill_on_drop(true).env_clear()
+        .kill_on_drop(true)
+        .env_clear()
         .env("PATH", "/usr/bin:/bin:/usr/sbin:/sbin")
         .arg("--networking-mode")
         .output()
@@ -232,7 +233,8 @@ async fn networking_mode() -> Option<String> {
 
 async fn default_gateway() -> Option<IpAddr> {
     let output = tokio::process::Command::new("ip")
-        .kill_on_drop(true).env_clear()
+        .kill_on_drop(true)
+        .env_clear()
         .env("PATH", "/usr/bin:/bin:/usr/sbin:/sbin")
         .args(["route", "show", "default"])
         .output()

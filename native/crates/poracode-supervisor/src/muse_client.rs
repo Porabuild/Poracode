@@ -937,7 +937,9 @@ impl<R: Read, W: Write> MuseClient<R, W> {
                     params,
                 } => {
                     if self.deferred_events.len() >= 16_384 {
-                        return Err(invalid("Muse deferred server-request buffer exceeded limit"));
+                        return Err(invalid(
+                            "Muse deferred server-request buffer exceeded limit",
+                        ));
                     }
                     self.answer_server_request(id, request_method, &params)?;
                     // Answer exactly once: buffer the pre-answered event for

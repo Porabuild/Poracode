@@ -160,17 +160,15 @@ fn discovers_nested_recent_and_future_mtime_logs_once_and_ignores_old_and_cache_
     write_file(&cache_path, &["not a usage log".to_owned()]);
     File::open(&old)
         .expect("open old fixture")
-        .set_times(
-            FileTimes::new().set_modified(
-                UNIX_EPOCH + Duration::from_millis((SINCE_MS - 24 * 60 * 60 * 1000) as u64),
-            ),
-        )
+        .set_times(FileTimes::new().set_modified(
+            UNIX_EPOCH + Duration::from_millis((SINCE_MS - 24 * 60 * 60 * 1000) as u64),
+        ))
         .expect("set old fixture mtime");
     File::open(&future_mtime)
         .expect("open future-mtime fixture")
-        .set_times(FileTimes::new().set_modified(
-            UNIX_EPOCH + Duration::from_millis(1_830_297_600_000),
-        ))
+        .set_times(
+            FileTimes::new().set_modified(UNIX_EPOCH + Duration::from_millis(1_830_297_600_000)),
+        )
         .expect("set future fixture mtime");
 
     let missing_root = root.join("missing");
@@ -179,7 +177,10 @@ fn discovers_nested_recent_and_future_mtime_logs_once_and_ignores_old_and_cache_
         Some(&cache_path),
     ));
 
-    assert_eq!(response.files_scanned, 2, "nested duplicate roots scan once");
+    assert_eq!(
+        response.files_scanned, 2,
+        "nested duplicate roots scan once"
+    );
     assert_eq!(response.files_ignored, 1, "old log is ignored by mtime");
     assert_eq!(totals(response.per_model.get("model-sonnet")), 42);
     assert!(!response.per_model.contains_key("model-opus"));
@@ -195,8 +196,14 @@ fn does_not_follow_symlinked_log_files_or_nested_directories() {
     let outside = directory.path().join("outside");
     fs::create_dir_all(&root).expect("create root");
     fs::create_dir_all(&outside).expect("create outside");
-    write_file(&root.join("owned.jsonl"), &[line("owned", "r1", "model-sonnet", 10)]);
-    write_file(&outside.join("external.jsonl"), &[line("external", "r2", "model-opus", 999)]);
+    write_file(
+        &root.join("owned.jsonl"),
+        &[line("owned", "r1", "model-sonnet", 10)],
+    );
+    write_file(
+        &outside.join("external.jsonl"),
+        &[line("external", "r2", "model-opus", 999)],
+    );
     symlink(outside.join("external.jsonl"), root.join("linked.jsonl")).expect("link file");
     symlink(&outside, root.join("linked-dir")).expect("link directory");
 

@@ -359,20 +359,14 @@ mod tests {
             )?,
             "second request",
         )?;
-        let response_b = registry.translate(
-            "response",
-            json!({"id":b["id"],"result":{"v":2}}),
-            now,
-        )?;
+        let response_b =
+            registry.translate("response", json!({"id":b["id"],"result":{"v":2}}), now)?;
         assert_eq!(
             required_translation(response_b, "second response")?["id"],
             "b"
         );
-        let response_a = registry.translate(
-            "response",
-            json!({"id":a["id"],"result":{"v":1}}),
-            now,
-        )?;
+        let response_a =
+            registry.translate("response", json!({"id":a["id"],"result":{"v":1}}), now)?;
         assert_eq!(
             required_translation(response_a, "first response")?["id"],
             "a"
@@ -416,7 +410,8 @@ mod tests {
             "cancelled request",
         )?;
         assert!(
-            registry.outbound(&command("cancel", json!({"requestId":"cancel"})), now)?
+            registry
+                .outbound(&command("cancel", json!({"requestId":"cancel"})), now)?
                 .is_none()
         );
         Ok(())

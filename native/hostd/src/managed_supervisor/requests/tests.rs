@@ -144,10 +144,7 @@ fn successful_operation_has_only_the_success_reply_fields() -> io::Result<()> {
 fn closed_generation_rejects_private_request_before_dispatch() -> io::Result<()> {
     let (owner, receiver) = tokio::sync::watch::channel(());
     drop(owner);
-    let reply = execute_in_generation(
-        &request("unsupported.after-close", json!({})),
-        receiver,
-    )?;
+    let reply = execute_in_generation(&request("unsupported.after-close", json!({})), receiver)?;
     assert_eq!(reply["ok"], false);
     assert_eq!(reply["id"], ID);
     assert_eq!(reply["error"], "supervisor generation is no longer active");

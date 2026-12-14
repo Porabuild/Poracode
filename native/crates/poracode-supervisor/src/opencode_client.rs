@@ -488,8 +488,7 @@ impl<R: BufRead> ChunkedReader<R> {
                 let mut trailer_bytes = 0usize;
                 loop {
                     let mut trailer = String::new();
-                    let read =
-                        read_bounded_line(&mut self.reader, &mut trailer, MAX_HEADER_BYTES)?;
+                    let read = read_bounded_line(&mut self.reader, &mut trailer, MAX_HEADER_BYTES)?;
                     if read == 0 {
                         break;
                     }
@@ -559,13 +558,14 @@ struct ResponseHead {
 
 fn read_response_head<R: BufRead>(reader: &mut R) -> Result<ResponseHead, OpenCodeClientError> {
     let mut status_line = String::new();
-    let mut total = read_bounded_line(reader, &mut status_line, MAX_HEADER_BYTES).map_err(|error| {
-        if error.kind() == io::ErrorKind::InvalidData {
-            OpenCodeClientError::MalformedResponse(error.to_string())
-        } else {
-            OpenCodeClientError::Io(error)
-        }
-    })?;
+    let mut total =
+        read_bounded_line(reader, &mut status_line, MAX_HEADER_BYTES).map_err(|error| {
+            if error.kind() == io::ErrorKind::InvalidData {
+                OpenCodeClientError::MalformedResponse(error.to_string())
+            } else {
+                OpenCodeClientError::Io(error)
+            }
+        })?;
     if total == 0 {
         return Err(OpenCodeClientError::MalformedResponse(
             "server closed before the status line".to_owned(),

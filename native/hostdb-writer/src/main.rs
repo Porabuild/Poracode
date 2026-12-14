@@ -227,8 +227,7 @@ fn main() -> ExitCode {
         let stdout = std::io::stdout();
         let mut input = stdin.lock();
         let mut output = stdout.lock();
-        return match poracode_hostdb_writer::chromium_import::serve_stdio(&mut input, &mut output)
-        {
+        return match poracode_hostdb_writer::chromium_import::serve_stdio(&mut input, &mut output) {
             Ok(()) => ExitCode::SUCCESS,
             Err(error) => {
                 eprintln!("error[{}]: {}", error.code, error.message);

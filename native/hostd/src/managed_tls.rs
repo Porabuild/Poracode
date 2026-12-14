@@ -86,12 +86,10 @@ fn handle_stdio_request(input: &[u8]) -> Value {
             let fingerprint = probe_certificate_fingerprint(&request.url, timeout_ms);
             json!({ "ok": true, "fingerprint": fingerprint })
         }
-        Some(StdioTlsOp::Fingerprint(request)) => {
-            match fingerprint_certificate_pem(&request.pem) {
-                Ok(fingerprint) => json!({ "ok": true, "fingerprint": fingerprint }),
-                Err(_) => json!({ "ok": false, "error": "invalid-certificate" }),
-            }
-        }
+        Some(StdioTlsOp::Fingerprint(request)) => match fingerprint_certificate_pem(&request.pem) {
+            Ok(fingerprint) => json!({ "ok": true, "fingerprint": fingerprint }),
+            Err(_) => json!({ "ok": false, "error": "invalid-certificate" }),
+        },
         None => json!({ "ok": false, "error": "invalid-request" }),
     }
 }

@@ -10018,7 +10018,9 @@ mod tests {
                 }
             }),
         )?;
-        let prefix = shell_body["jsonPrefix"].as_str().ok_or("jsonPrefix missing")?;
+        let prefix = shell_body["jsonPrefix"]
+            .as_str()
+            .ok_or("jsonPrefix missing")?;
         let shell_json: Value = serde_json::from_str(&format!(
             "{prefix},\"updatedAt\":\"1970-01-01T00:00:00.000Z\"}}\n"
         ))

@@ -234,9 +234,7 @@ fn parse_process_command(
     }
     let input = match object.get("input") {
         None => None,
-        Some(Value::String(input)) => {
-            Some(input.clone())
-        }
+        Some(Value::String(input)) => Some(input.clone()),
         Some(_) => return Err("input must be a string".into()),
     };
     let timeout_ms = normalize_timeout(object.get("timeoutMs"));
@@ -257,13 +255,11 @@ fn parse_process_command(
         Some(_) if !allow_output_override || !forge_http_helper => {
             return Err("maxOutputBytes is only supported for the native forge HTTP helper".into());
         }
-        Some(value) => {
-            value
-                .as_u64()
-                .and_then(|bytes| usize::try_from(bytes).ok())
-                .filter(|bytes| (1..=process::MAX_FORGE_HTTP_OUTPUT_BYTES).contains(bytes))
-                .ok_or_else(|| "maxOutputBytes is out of range".to_owned())?
-        }
+        Some(value) => value
+            .as_u64()
+            .and_then(|bytes| usize::try_from(bytes).ok())
+            .filter(|bytes| (1..=process::MAX_FORGE_HTTP_OUTPUT_BYTES).contains(bytes))
+            .ok_or_else(|| "maxOutputBytes is out of range".to_owned())?,
     };
     if input
         .as_ref()
@@ -339,7 +335,8 @@ mod tests {
             execute("/v1/gh/version", json!({}), &cancelled),
             Err(error) if error.contains("cwd must be absolute")
         ));
-        let command = parse_process_command(&json!({"cwd":"/tmp","args":[],"timeoutMs":1}), "gh", false);
+        let command =
+            parse_process_command(&json!({"cwd":"/tmp","args":[],"timeoutMs":1}), "gh", false);
         assert!(command.is_ok());
         if let Ok(command) = command {
             assert_eq!(command.timeout_ms, 1_000);
@@ -348,14 +345,17 @@ mod tests {
 
     #[test]
     fn larger_output_limit_is_opt_in_and_only_available_for_standalone_process_exec() {
-        let default = parse_generic_command(&json!({"command":"cat","cwd":"/tmp","args":[]}), false);
+        let default =
+            parse_generic_command(&json!({"command":"cat","cwd":"/tmp","args":[]}), false);
         assert!(matches!(default, Ok(spec) if spec.max_output_bytes == process::MAX_OUTPUT_BYTES));
 
         let larger = parse_generic_command(
             &json!({"command":"/home/user/.poracode/forge-http/poracode-forge-http","cwd":"/tmp","args":["--forge-http-stdio"],"maxInputBytes":process::MAX_FORGE_HTTP_INPUT_BYTES,"maxOutputBytes":process::MAX_FORGE_HTTP_OUTPUT_BYTES,"input":"request"}),
             true,
         );
-        assert!(matches!(larger, Ok(spec) if spec.max_output_bytes == process::MAX_FORGE_HTTP_OUTPUT_BYTES));
+        assert!(
+            matches!(larger, Ok(spec) if spec.max_output_bytes == process::MAX_FORGE_HTTP_OUTPUT_BYTES)
+        );
 
         let too_large = parse_generic_command(
             &json!({"command":"/home/user/.poracode/forge-http/poracode-forge-http","cwd":"/tmp","args":["--forge-http-stdio"],"maxInputBytes":process::MAX_FORGE_HTTP_INPUT_BYTES,"maxOutputBytes":process::MAX_FORGE_HTTP_OUTPUT_BYTES + 1,"input":"request"}),

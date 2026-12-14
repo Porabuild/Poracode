@@ -1,7 +1,7 @@
 //! Point reads on the profile owner's connection.
 use super::{
-    PROJECT_COLUMNS, THREAD_COLUMNS, project_value_with_icon_cache, read_project_icon_cache_entries,
-    read_project_row, read_thread_row, thread_value,
+    PROJECT_COLUMNS, THREAD_COLUMNS, project_value_with_icon_cache,
+    read_project_icon_cache_entries, read_project_row, read_thread_row, thread_value,
 };
 use crate::writer::{OpResult, failed, req_str, sql_failed};
 use rusqlite::{Connection, OptionalExtension};

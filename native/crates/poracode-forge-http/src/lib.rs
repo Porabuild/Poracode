@@ -343,7 +343,11 @@ fn fetch(request: Request) -> Result<Reply, String> {
         return Err("request body is not supported for this method".into());
     }
 
-    let proxy = proxy_for(&url, request.proxy_url.as_deref(), request.no_proxy.as_deref())?;
+    let proxy = proxy_for(
+        &url,
+        request.proxy_url.as_deref(),
+        request.no_proxy.as_deref(),
+    )?;
 
     let agent: ureq::Agent = ureq::Agent::config_builder()
         .proxy(proxy)

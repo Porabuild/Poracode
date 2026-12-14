@@ -1475,7 +1475,9 @@ mod tests {
             .expect("session/resume");
         assert_eq!(resumed.session_id, "session-resumed");
 
-        client.close_session("session-resumed").expect("session/close");
+        client
+            .close_session("session-resumed")
+            .expect("session/close");
 
         let messages = written_messages(client.writer());
         assert_eq!(messages[1]["method"], "session/load");

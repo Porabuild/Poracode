@@ -1023,10 +1023,7 @@ mod tests {
                 "success": true
             }),
         ]);
-        assert_eq!(
-            client.get_session_id().expect("get_session_id"),
-            "pi-ses-1"
-        );
+        assert_eq!(client.get_session_id().expect("get_session_id"), "pi-ses-1");
         client
             .switch_session("/sessions/pi-ses-1.jsonl")
             .expect("switch_session");

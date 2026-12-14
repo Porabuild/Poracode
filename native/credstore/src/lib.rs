@@ -734,15 +734,25 @@ pub fn handle_op_line(line: &str) -> String {
             string_field(&request, "service"),
             string_field(&request, "account"),
             string_field(&request, "password"),
-        ) else { return StoreError::Invalid.response(); };
-        if request.as_object().is_none_or(|fields| fields.len()!=4)
-            || !mac_keychain_write::valid_target(service,account) || password.is_empty() {
+        ) else {
+            return StoreError::Invalid.response();
+        };
+        if request.as_object().is_none_or(|fields| fields.len() != 4)
+            || !mac_keychain_write::valid_target(service, account)
+            || password.is_empty()
+        {
             return StoreError::Invalid.response();
         }
-        return match mac_keychain_write::write_generic_password(service, account, password.as_bytes()) {
+        return match mac_keychain_write::write_generic_password(
+            service,
+            account,
+            password.as_bytes(),
+        ) {
             Ok(()) => json!({"ok": true}).to_string(),
             Err(mac_keychain_write::GenericError::InvalidInput) => StoreError::Invalid.response(),
-            Err(mac_keychain_write::GenericError::Unavailable) => StoreError::Unavailable.response(),
+            Err(mac_keychain_write::GenericError::Unavailable) => {
+                StoreError::Unavailable.response()
+            }
         };
     }
     if op == "status" {

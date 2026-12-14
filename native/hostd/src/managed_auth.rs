@@ -611,7 +611,10 @@ mod invitation_tests {
             "host.auth.issueWebSocketTicket",
             &json!({"accessToken": access_token}),
         )?;
-        let ticket_one = ws_one["ticket"].as_str().ok_or("missing ticket")?.to_owned();
+        let ticket_one = ws_one["ticket"]
+            .as_str()
+            .ok_or("missing ticket")?
+            .to_owned();
         let admitted = auth.admit_socket(root.path(), &format!("ticket={ticket_one}"), false)?;
         assert_eq!(admitted["sessionId"], session_id);
         let replayed = auth.admit_socket(root.path(), &format!("ticket={ticket_one}"), false)?;
@@ -623,13 +626,19 @@ mod invitation_tests {
             "host.auth.issueWebSocketTicket",
             &json!({"accessToken": access_token}),
         )?;
-        let ticket_two = ws_two["ticket"].as_str().ok_or("missing ticket")?.to_owned();
+        let ticket_two = ws_two["ticket"]
+            .as_str()
+            .ok_or("missing ticket")?
+            .to_owned();
         let img = auth.dispatch(
             root.path(),
             "host.auth.issueImage",
             &json!({"sessionId": session_id, "path": "/tmp/a.png"}),
         )?;
-        let img_ticket = img["ticket"].as_str().ok_or("missing image ticket")?.to_owned();
+        let img_ticket = img["ticket"]
+            .as_str()
+            .ok_or("missing image ticket")?
+            .to_owned();
         let store_id = uuid::Uuid::new_v4().to_string();
         let media = auth.dispatch(
             root.path(),
@@ -641,7 +650,10 @@ mod invitation_tests {
                 "authorityExpiresAtMs": now_ms() + 120_000,
             }),
         )?;
-        let media_ticket = media["ticket"].as_str().ok_or("missing media ticket")?.to_owned();
+        let media_ticket = media["ticket"]
+            .as_str()
+            .ok_or("missing media ticket")?
+            .to_owned();
 
         let revoked = auth.dispatch(
             root.path(),
@@ -651,8 +663,7 @@ mod invitation_tests {
         assert_eq!(revoked["reply"]["revoked"], true);
 
         assert_eq!(
-            auth.admit_socket(root.path(), &format!("ticket={ticket_two}"), false)?["error"]
-                ["code"],
+            auth.admit_socket(root.path(), &format!("ticket={ticket_two}"), false)?["error"]["code"],
             "invalid_websocket_ticket"
         );
         assert_eq!(

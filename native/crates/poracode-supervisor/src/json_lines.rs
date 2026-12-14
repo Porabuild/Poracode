@@ -90,12 +90,10 @@ mod tests {
     fn rejects_oversized_lines_without_allocating_unbounded_buffers() {
         assert_eq!(MAX_JSON_LINE_BYTES, 64 * 1024 * 1024 + 64 * 1024);
         let mut input = &b"{\"text\":\"0123456789abcdef\"}\n"[..];
-        let result = read_message_with_limit(
-            &mut input,
-            16,
-            AcpClientError::Closed,
-            |line, message| AcpClientError::MalformedJson { line, message },
-        );
+        let result =
+            read_message_with_limit(&mut input, 16, AcpClientError::Closed, |line, message| {
+                AcpClientError::MalformedJson { line, message }
+            });
         assert!(matches!(
             result,
             Err(AcpClientError::Io(error)) if error.kind() == io::ErrorKind::InvalidData

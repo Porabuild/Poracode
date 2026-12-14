@@ -798,9 +798,12 @@ fn is_loopback_origin_host(host: &str) -> bool {
         return false;
     };
     !prefix.is_empty()
-        && prefix
-            .split('.')
-            .all(|label| !label.is_empty() && label.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-'))
+        && prefix.split('.').all(|label| {
+            !label.is_empty()
+                && label
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b == b'-')
+        })
 }
 
 fn origin_host(origin: &str) -> Option<&str> {

@@ -9,7 +9,9 @@ use std::{
 use windows::{
     Win32::{
         Foundation::{CloseHandle, HANDLE, HLOCAL, LocalFree},
-        Security::Authorization::{ConvertStringSecurityDescriptorToSecurityDescriptorW, SDDL_REVISION_1},
+        Security::Authorization::{
+            ConvertStringSecurityDescriptorToSecurityDescriptorW, SDDL_REVISION_1,
+        },
         Security::{GetTokenInformation, PSECURITY_DESCRIPTOR, TOKEN_QUERY, TOKEN_USER, TokenUser},
         Storage::FileSystem::{
             BY_HANDLE_FILE_INFORMATION, FILE_ATTRIBUTE_REPARSE_POINT, FILE_FLAG_OPEN_REPARSE_POINT,
@@ -227,10 +229,14 @@ fn replace_private_temp(file: &File, destination: &Path) -> io::Result<()> {
         .len()
         .checked_mul(size_of::<u16>())
         .and_then(|size| u32::try_from(size).ok())
-        .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "destination path is too long"))?;
+        .ok_or_else(|| {
+            io::Error::new(io::ErrorKind::InvalidInput, "destination path is too long")
+        })?;
     let length = offset_of!(FILE_RENAME_INFO, FileName)
         .checked_add(name_bytes as usize)
-        .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "destination path is too long"))?;
+        .ok_or_else(|| {
+            io::Error::new(io::ErrorKind::InvalidInput, "destination path is too long")
+        })?;
     let mut storage = vec![0_u64; length.div_ceil(size_of::<u64>())];
     let info = storage.as_mut_ptr().cast::<FILE_RENAME_INFO>();
     // SAFETY: storage is aligned and large enough for the fixed header and
@@ -253,8 +259,9 @@ fn replace_private_temp(file: &File, destination: &Path) -> io::Result<()> {
             HANDLE(file.as_raw_handle()),
             FileRenameInfo,
             info.cast(),
-            u32::try_from(length)
-                .map_err(|_| io::Error::new(io::ErrorKind::InvalidInput, "destination path is too long"))?,
+            u32::try_from(length).map_err(|_| {
+                io::Error::new(io::ErrorKind::InvalidInput, "destination path is too long")
+            })?,
         )
     }
     .map_err(io::Error::other)
@@ -350,8 +357,8 @@ pub(crate) mod tests {
     use windows::Win32::{
         Foundation::ERROR_SUCCESS,
         Security::Authorization::{GetSecurityInfo, SE_FILE_OBJECT},
-        Security::{DACL_SECURITY_INFORMATION,
-            ACL_SIZE_INFORMATION, AclSizeInformation, GetAclInformation,
+        Security::{
+            ACL_SIZE_INFORMATION, AclSizeInformation, DACL_SECURITY_INFORMATION, GetAclInformation,
             GetSecurityDescriptorControl, SE_DACL_PROTECTED,
         },
         Storage::FileSystem::READ_CONTROL,
@@ -381,8 +388,14 @@ pub(crate) mod tests {
         // the ACL and its entries throughout inspection.
         let result = unsafe {
             GetSecurityInfo(
-                HANDLE(file.as_raw_handle()), SE_FILE_OBJECT, DACL_SECURITY_INFORMATION,
-                None, None, Some(&mut dacl), None, Some(&mut descriptor),
+                HANDLE(file.as_raw_handle()),
+                SE_FILE_OBJECT,
+                DACL_SECURITY_INFORMATION,
+                None,
+                None,
+                Some(&mut dacl),
+                None,
+                Some(&mut descriptor),
             )
         };
         if result != ERROR_SUCCESS {
@@ -409,9 +422,8 @@ pub(crate) mod tests {
         let mut ace = std::ptr::null_mut();
         unsafe { GetAce(dacl, 0, &mut ace) }.map_err(io::Error::other)?;
         let ace = unsafe { &*ace.cast::<ACCESS_ALLOWED_ACE>() };
-        let ace_sid = windows::Win32::Security::PSID(
-            std::ptr::addr_of!(ace.SidStart).cast_mut().cast(),
-        );
+        let ace_sid =
+            windows::Win32::Security::PSID(std::ptr::addr_of!(ace.SidStart).cast_mut().cast());
         assert_eq!(sid_to_string(ace_sid)?, current_user_sid_string()?);
         Ok(())
     }

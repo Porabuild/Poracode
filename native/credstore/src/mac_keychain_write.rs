@@ -48,10 +48,25 @@ pub fn write_generic_password(
 /// Only the provider and config-directory suffixes produced by the Claude adapter.
 pub(super) fn valid_target(service: &str, account: &str) -> bool {
     !account.is_empty()
-        && account.bytes().all(|ch| ch.is_ascii_alphanumeric() || matches!(ch,b'.'|b'_'|b'-'))
-        && ["Claude Code-credentials","Claude Code-custom-oauth-credentials","Claude Code-local-oauth-credentials"].iter().any(|prefix| {
-            service.strip_prefix(prefix).is_some_and(|tail| tail.is_empty() ||
-                tail.strip_prefix('-').is_some_and(|hash|hash.len()==8 && hash.bytes().all(|ch|ch.is_ascii_hexdigit() && !ch.is_ascii_uppercase())))
+        && account
+            .bytes()
+            .all(|ch| ch.is_ascii_alphanumeric() || matches!(ch, b'.' | b'_' | b'-'))
+        && [
+            "Claude Code-credentials",
+            "Claude Code-custom-oauth-credentials",
+            "Claude Code-local-oauth-credentials",
+        ]
+        .iter()
+        .any(|prefix| {
+            service.strip_prefix(prefix).is_some_and(|tail| {
+                tail.is_empty()
+                    || tail.strip_prefix('-').is_some_and(|hash| {
+                        hash.len() == 8
+                            && hash
+                                .bytes()
+                                .all(|ch| ch.is_ascii_hexdigit() && !ch.is_ascii_uppercase())
+                    })
+            })
         })
 }
 
@@ -60,13 +75,21 @@ mod tests {
     use super::valid_target;
     #[test]
     fn provider_target_is_scoped_without_accessing_keychain() {
-        assert!(valid_target("Claude Code-credentials","user.one"));
-        assert!(valid_target("Claude Code-custom-oauth-credentials-2ae133ab","a-b"));
-        assert!(valid_target("Claude Code-local-oauth-credentials","name_2"));
-        assert!(!valid_target("Claude Code-credentials-other","account"));
-        assert!(!valid_target("Claude Code-credentials",""));
-        assert!(!valid_target("Claude Code-credentials","name/path"));
-        let response=crate::handle_op_line(r#"{"op":"write_generic_password","account":"tester","service":"unrelated","password":"synthetic-value"}"#);
+        assert!(valid_target("Claude Code-credentials", "user.one"));
+        assert!(valid_target(
+            "Claude Code-custom-oauth-credentials-2ae133ab",
+            "a-b"
+        ));
+        assert!(valid_target(
+            "Claude Code-local-oauth-credentials",
+            "name_2"
+        ));
+        assert!(!valid_target("Claude Code-credentials-other", "account"));
+        assert!(!valid_target("Claude Code-credentials", ""));
+        assert!(!valid_target("Claude Code-credentials", "name/path"));
+        let response = crate::handle_op_line(
+            r#"{"op":"write_generic_password","account":"tester","service":"unrelated","password":"synthetic-value"}"#,
+        );
         assert!(response.contains(r#""ok":false"#));
         assert!(!response.contains("synthetic-value"));
     }

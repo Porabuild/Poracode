@@ -747,7 +747,9 @@ impl<R: Read, W: Write> AcpClient<R, W> {
         });
         let result = self.request_streaming_with_handler(method, params, on_update, handler)?;
         let object = result.as_object().ok_or_else(|| {
-            AcpClientError::InvalidMessage(format!("invalid ACP {method} response: expected object"))
+            AcpClientError::InvalidMessage(format!(
+                "invalid ACP {method} response: expected object"
+            ))
         })?;
         let resolved_id = match object.get("sessionId") {
             Some(value) => {
@@ -2131,8 +2133,16 @@ mod tests {
             .initialize(&ClientInfo::new("poracode", "0.1.0"))
             .expect("initialize");
         assert!(init.agent_capabilities.load_session);
-        assert!(init.agent_capabilities.session_capabilities.supports_resume());
-        assert!(init.agent_capabilities.session_capabilities.supports_close());
+        assert!(
+            init.agent_capabilities
+                .session_capabilities
+                .supports_resume()
+        );
+        assert!(
+            init.agent_capabilities
+                .session_capabilities
+                .supports_close()
+        );
 
         let mut replayed = Vec::new();
         let loaded = client
@@ -2154,7 +2164,9 @@ mod tests {
             .expect("session/resume");
         assert_eq!(resumed.session_id, "ses-1-resumed");
 
-        client.session_close("ses-1-resumed").expect("session/close");
+        client
+            .session_close("ses-1-resumed")
+            .expect("session/close");
 
         let requests = written_messages(client.writer());
         assert_eq!(requests[1]["method"], "session/load");

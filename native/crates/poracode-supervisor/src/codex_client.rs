@@ -691,9 +691,11 @@ impl<R: Read, W: Write> CodexClient<R, W> {
         let request_params = params.to_params(true)?;
         match self.request("thread/resume", request_params) {
             Ok(result) => parse_thread_start_result(result),
-            Err(CodexClientError::Rpc { code: -32602, ref message, .. })
-                if params.exclude_turns && is_unknown_exclude_turns_error(message) =>
-            {
+            Err(CodexClientError::Rpc {
+                code: -32602,
+                ref message,
+                ..
+            }) if params.exclude_turns && is_unknown_exclude_turns_error(message) => {
                 let legacy_params = params.to_params(false)?;
                 let result = self.request("thread/resume", legacy_params)?;
                 parse_thread_start_result(result)

@@ -155,20 +155,25 @@ mod tests {
     use serde_json::json;
 
     #[test]
-    fn launch_request_requires_absolute_command_and_bounded_string_arguments() -> std::io::Result<()> {
+    fn launch_request_requires_absolute_command_and_bounded_string_arguments() -> std::io::Result<()>
+    {
         let absolute = std::env::current_exe()?.to_string_lossy().into_owned();
-        assert!(parse_request(json!({
-            "op": "launch",
-            "command": "relative",
-            "args": []
-        }))
-        .is_err());
-        assert!(parse_request(json!({
-            "op": "launch",
-            "command": absolute.as_str(),
-            "args": [1]
-        }))
-        .is_err());
+        assert!(
+            parse_request(json!({
+                "op": "launch",
+                "command": "relative",
+                "args": []
+            }))
+            .is_err()
+        );
+        assert!(
+            parse_request(json!({
+                "op": "launch",
+                "command": absolute.as_str(),
+                "args": [1]
+            }))
+            .is_err()
+        );
         assert!(
             parse_request(json!({
                 "op": "launch",
@@ -176,14 +181,16 @@ mod tests {
                 "args": [],
                 "cwd": "/tmp"
             }))
-                .is_err()
+            .is_err()
         );
-        assert!(parse_request(json!({
-            "op": "launch",
-            "command": absolute.as_str(),
-            "args": []
-        }))
-        .is_ok());
+        assert!(
+            parse_request(json!({
+                "op": "launch",
+                "command": absolute.as_str(),
+                "args": []
+            }))
+            .is_ok()
+        );
         Ok(())
     }
 }
