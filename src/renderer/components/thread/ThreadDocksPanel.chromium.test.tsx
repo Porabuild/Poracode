@@ -2,14 +2,18 @@ import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-li
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import "@/renderer/tailwind.css";
 import type { Thread, ToolCallPayload } from "@/shared/contracts";
+import { RemoteEnvironmentImageCache } from "@/shared/remote/clientEnvironmentImages";
 import { AppProvider } from "@/renderer/components/ui/provider";
 import { useAppStore } from "@/renderer/state/appStore";
+import { createCacheImageReadiness } from "@/renderer/state/cacheImageReadiness";
 import type { RuntimeChatItem } from "@/renderer/state/slices/runtimeEventSlice";
 import { usePanelStore } from "@/renderer/state/panelStore";
 import { useProviderUsageStore } from "@/renderer/state/providerUsageStore";
 import { useSharedSettings } from "@/renderer/state/sharedSettingsStore";
 import { useThreadGoalDockStore } from "@/renderer/state/threadGoalDockStore";
+import { galleryImageResource } from "./ChatPane/parts/items/threadGalleryImageReadiness";
 import { ThreadDocksPanel } from "./ThreadDocksPanel";
+import { ThreadImagesDock } from "./ThreadImagesDock";
 
 async function browserContext() {
   return (await import("vitest/browser")) as unknown as {
@@ -313,16 +317,25 @@ describe("ThreadDocksPanel cards", () => {
         expect(getComputedStyle(mediaBody).paddingLeft).toBe("10px");
         expect(getComputedStyle(mediaBody).paddingTop).toBe("10px");
 
-        // The media strip bleeds to both card edges (no side gap clips scrolled
-        // tiles) while the first tile keeps the body's resting inset.
+        // The media strip bleeds to both card edges and starts scrolled to the
+        // trailing (newest) end with a 10px resting inset on both ends.
         const mediaStrip = within(mediaRegion).getByRole("list", { name: "Thread media" });
         const mediaBodyRect = mediaBody.getBoundingClientRect();
         const mediaStripRect = mediaStrip.getBoundingClientRect();
         expect(mediaStripRect.left).toBe(mediaBodyRect.left);
         expect(mediaStripRect.right).toBe(mediaBodyRect.right);
         expect(mediaStrip.clientWidth).toBe(mediaBody.clientWidth);
-        const firstTile = within(mediaStrip).getAllByRole("listitem")[0]!;
-        expect(firstTile.getBoundingClientRect().left - mediaBodyRect.left).toBe(10);
+        const mediaTiles = within(mediaStrip).getAllByRole("listitem");
+        const firstTile = mediaTiles[0]!;
+        const lastTile = mediaTiles[mediaTiles.length - 1]!;
+        expect(mediaStrip.scrollLeft).toBeGreaterThan(0);
+        expect(
+          Math.abs(mediaBodyRect.right - lastTile.getBoundingClientRect().right - 10),
+        ).toBeLessThanOrEqual(0.5);
+        mediaStrip.scrollLeft = 0;
+        expect(
+          Math.abs(firstTile.getBoundingClientRect().left - mediaBodyRect.left - 10),
+        ).toBeLessThanOrEqual(0.5);
 
         // Active goal icon inherits the theme foreground (not hardcoded white in light mode).
         const goalTarget = container.querySelector<SVGElement>(".poracode-goal-active-icon svg")!;
@@ -560,5 +573,369 @@ describe("ThreadDocksPanel cards", () => {
       );
       expect(screen.getByText("267K used")).toBeVisible();
     });
+  });
+
+  it("keeps sparse media left-aligned, anchors overflowing media to the right, and preserves unpinned/prepended scroll", async () => {
+    const page = await browserPage();
+    await page.viewport(420, 720);
+    const makeGallery = (indices: readonly number[]) =>
+      indices.map((n) => ({
+        src: sampleImageSvg(`Tile ${n}`, "#60a5fa", "#0f172a"),
+        alt: `Tile ${n}`,
+      }));
+
+    // 1. Sparse gallery stays left-aligned with no horizontal overflow.
+    const view = render(
+      <AppProvider>
+        <div style={{ width: 340 }}>
+          <ThreadImagesDock gallery={makeGallery([2, 1])} threadId="thread-sparse" />
+        </div>
+      </AppProvider>,
+    );
+    const getStrip = () => screen.getByRole("list", { name: "Thread media" });
+    const sparseTiles = within(getStrip()).getAllByRole("listitem");
+    expect(getStrip().scrollLeft).toBe(0);
+    expect(
+      Math.abs(
+        sparseTiles[0]!.getBoundingClientRect().left - getStrip().getBoundingClientRect().left - 10,
+      ),
+    ).toBeLessThanOrEqual(0.5);
+
+    // 2. Overflowing 12-tile gallery opens at the trailing edge: newest visible, oldest offscreen left.
+    const twelveNewestFirst = [12, 11, 10, 9, 8, 7, 6, 5, 4, 3, 2, 1];
+    view.rerender(
+      <AppProvider>
+        <div style={{ width: 340 }}>
+          <ThreadImagesDock gallery={makeGallery(twelveNewestFirst)} threadId="thread-overflow" />
+        </div>
+      </AppProvider>,
+    );
+    const strip = getStrip();
+    const stripRect = strip.getBoundingClientRect();
+    const oldestBtn = screen.getByRole("button", { name: "Open image 1 of 12" });
+    const newestBtn = screen.getByRole("button", { name: "Open image 12 of 12" });
+    expect(strip.scrollLeft).toBeGreaterThan(0);
+    expect(oldestBtn.getBoundingClientRect().right).toBeLessThan(stripRect.left);
+    expect(newestBtn.getBoundingClientRect().left).toBeGreaterThanOrEqual(stripRect.left);
+    expect(
+      Math.abs(stripRect.right - newestBtn.getBoundingClientRect().right - 10),
+    ).toBeLessThanOrEqual(0.5);
+
+    // 3. Pinned live arrival advances to keep the new newest tile flush at the right edge.
+    view.rerender(
+      <AppProvider>
+        <div style={{ width: 340 }}>
+          <ThreadImagesDock
+            gallery={makeGallery([14, 13, ...twelveNewestFirst])}
+            threadId="thread-overflow"
+          />
+        </div>
+      </AppProvider>,
+    );
+    const newNewestBtn = screen.getByRole("button", { name: "Open image 14 of 14" });
+    expect(
+      Math.abs(
+        strip.getBoundingClientRect().right - newNewestBtn.getBoundingClientRect().right - 10,
+      ),
+    ).toBeLessThanOrEqual(0.5);
+
+    // 4. Scrolling left unpins so a live arrival does not jump back to the right edge.
+    strip.scrollLeft = 100;
+    fireEvent.scroll(strip);
+    const tileFiveLeftBefore = screen
+      .getByRole("button", { name: "Open image 5 of 14" })
+      .getBoundingClientRect().left;
+    view.rerender(
+      <AppProvider>
+        <div style={{ width: 340 }}>
+          <ThreadImagesDock
+            gallery={makeGallery([16, 15, 14, 13, ...twelveNewestFirst])}
+            threadId="thread-overflow"
+          />
+        </div>
+      </AppProvider>,
+    );
+    expect(strip.scrollLeft).toBe(100);
+    expect(
+      Math.abs(
+        screen.getByRole("button", { name: "Open image 5 of 16" }).getBoundingClientRect().left -
+          tileFiveLeftBefore,
+      ),
+    ).toBeLessThanOrEqual(0.5);
+
+    // 5. Older history prepending on the left while unpinned shifts scrollLeft to keep the user's spot.
+    view.rerender(
+      <AppProvider>
+        <div style={{ width: 340 }}>
+          <ThreadImagesDock
+            gallery={makeGallery([16, 15, 14, 13, ...twelveNewestFirst, 0, -1])}
+            threadId="thread-overflow"
+          />
+        </div>
+      </AppProvider>,
+    );
+    expect(strip.scrollLeft).toBeGreaterThan(100);
+    expect(
+      Math.abs(
+        screen.getByRole("button", { name: "Open image 7 of 18" }).getBoundingClientRect().left -
+          tileFiveLeftBefore,
+      ),
+    ).toBeLessThanOrEqual(1);
+
+    // 6. Odd-count (1-item) prepend on an even-count gallery keeps the strip anchored without over-shifting.
+    const scrollBeforeOddPrepend = strip.scrollLeft;
+    view.rerender(
+      <AppProvider>
+        <div style={{ width: 340 }}>
+          <ThreadImagesDock
+            gallery={makeGallery([16, 15, 14, 13, ...twelveNewestFirst, 0, -1, -2])}
+            threadId="thread-overflow"
+          />
+        </div>
+      </AppProvider>,
+    );
+    expect(strip.scrollLeft).toBe(scrollBeforeOddPrepend);
+
+    // 7. Simultaneous prepend + live arrival while unpinned preserves the viewed tile's position.
+    const tileFiveNowLeft = screen
+      .getByRole("button", { name: "Open image 8 of 19" })
+      .getBoundingClientRect().left;
+    view.rerender(
+      <AppProvider>
+        <div style={{ width: 340 }}>
+          <ThreadImagesDock
+            gallery={makeGallery([17, 16, 15, 14, 13, ...twelveNewestFirst, 0, -1, -2, -3, -4])}
+            threadId="thread-overflow"
+          />
+        </div>
+      </AppProvider>,
+    );
+    expect(
+      Math.abs(
+        screen.getByRole("button", { name: "Open image 10 of 22" }).getBoundingClientRect().left -
+          tileFiveNowLeft,
+      ),
+    ).toBeLessThanOrEqual(1);
+  });
+
+  it("preserves unpinned media scroll across PanelActivity hide/restore and keeps trailing pin across consecutive panel narrowing", async () => {
+    const page = await browserPage();
+    await page.viewport(500, 760);
+
+    // Seed 12 images in the store so ThreadDocksPanel + PanelActivity render the overflowing strip.
+    const ids: string[] = [];
+    const items: Record<string, RuntimeChatItem> = {};
+    for (let i = 1; i <= 12; i++) {
+      const id = `act-img-${i}`;
+      ids.push(id);
+      items[id] = {
+        id,
+        type: "image_view",
+        state: "completed",
+        payload: {
+          name: "imageGeneration",
+          status: "success",
+          result: { image: sampleImageSvg(`Act ${i}`, "#60a5fa", "#0f172a") },
+        },
+        streams: {},
+      };
+    }
+    useSharedSettings.setState({ threadDocksOrder: ["images"] });
+    useAppStore.setState({
+      runtimeItemIdsByThread: { "thread-cards": ids },
+      runtimeItemsByIdByThread: { "thread-cards": items },
+      runtimeStructuralVersionByThread: { "thread-cards": 3 },
+    });
+
+    const view = render(
+      <AppProvider>
+        <div style={{ width: 420, height: 700 }}>
+          <ThreadDocksPanel threadId="thread-cards" visible />
+        </div>
+      </AppProvider>,
+    );
+
+    const getStrip = () => screen.getByRole("list", { name: "Thread media" });
+    expect(getStrip().scrollLeft).toBeGreaterThan(0);
+
+    // 1. Scroll left while visible, then hide ThreadDocksPanel past PanelActivity's 120ms timer.
+    getStrip().scrollLeft = 100;
+    fireEvent.scroll(getStrip());
+    const tileFourLeftBefore = screen
+      .getByRole("button", { name: "Open image 4 of 12" })
+      .getBoundingClientRect().left;
+
+    view.rerender(
+      <AppProvider>
+        <div style={{ width: 420, height: 700 }}>
+          <ThreadDocksPanel threadId="thread-cards" visible={false} />
+        </div>
+      </AppProvider>,
+    );
+    await new Promise((resolve) => setTimeout(resolve, 180));
+
+    // Prepend two older images while hidden, then return to ThreadDocksPanel.
+    useAppStore.setState({
+      runtimeItemIdsByThread: { "thread-cards": ["act-old-1", "act-old-2", ...ids] },
+      runtimeItemsByIdByThread: {
+        "thread-cards": {
+          ...items,
+          "act-old-1": {
+            id: "act-old-1",
+            type: "image_view",
+            state: "completed",
+            payload: {
+              name: "imageGeneration",
+              status: "success",
+              result: { image: sampleImageSvg("Old 1", "#60a5fa", "#0f172a") },
+            },
+            streams: {},
+          },
+          "act-old-2": {
+            id: "act-old-2",
+            type: "image_view",
+            state: "completed",
+            payload: {
+              name: "imageGeneration",
+              status: "success",
+              result: { image: sampleImageSvg("Old 2", "#60a5fa", "#0f172a") },
+            },
+            streams: {},
+          },
+        },
+      },
+      runtimeStructuralVersionByThread: { "thread-cards": 4 },
+    });
+
+    view.rerender(
+      <AppProvider>
+        <div style={{ width: 420, height: 700 }}>
+          <ThreadDocksPanel threadId="thread-cards" visible />
+        </div>
+      </AppProvider>,
+    );
+    await nextAnimationFrame();
+    expect(getStrip().scrollLeft).toBeGreaterThan(100);
+    expect(
+      Math.abs(
+        screen.getByRole("button", { name: "Open image 6 of 14" }).getBoundingClientRect().left -
+          tileFourLeftBefore,
+      ),
+    ).toBeLessThanOrEqual(1);
+
+    // 2. Re-pin to trailing edge and narrow the container over consecutive frames.
+    const strip = getStrip();
+    strip.scrollLeft = strip.scrollWidth - strip.clientWidth;
+    fireEvent.scroll(strip);
+    await nextAnimationFrame();
+
+    const renderWidth = (width: number) =>
+      view.rerender(
+        <AppProvider>
+          <div style={{ width, height: 700 }}>
+            <ThreadDocksPanel threadId="thread-cards" visible />
+          </div>
+        </AppProvider>,
+      );
+
+    renderWidth(380);
+    await nextAnimationFrame();
+    renderWidth(320);
+    await nextAnimationFrame();
+    await nextAnimationFrame();
+
+    // A live image arrival after consecutive-frame narrowing must still auto-follow to the right edge.
+    const nextItems = {
+      ...useAppStore.getState().runtimeItemsByIdByThread["thread-cards"],
+      "act-new-15": {
+        id: "act-new-15",
+        type: "image_view" as const,
+        state: "completed" as const,
+        payload: {
+          name: "imageGeneration",
+          status: "success",
+          result: { image: sampleImageSvg("New 15", "#34d399", "#132a23") },
+        },
+        streams: {},
+      },
+    };
+    useAppStore.setState({
+      runtimeItemIdsByThread: {
+        "thread-cards": [
+          ...useAppStore.getState().runtimeItemIdsByThread["thread-cards"]!,
+          "act-new-15",
+        ],
+      },
+      runtimeItemsByIdByThread: { "thread-cards": nextItems },
+      runtimeStructuralVersionByThread: { "thread-cards": 5 },
+    });
+    await nextAnimationFrame();
+    const latestBtn = screen.getByRole("button", { name: "Open image 15 of 15" });
+    expect(
+      Math.abs(strip.getBoundingClientRect().right - latestBtn.getBoundingClientRect().right - 10),
+    ).toBeLessThanOrEqual(0.5);
+  });
+
+  it("lazy-loads only visible trailing remote tiles on open and fetches older tiles only when scrolled left", async () => {
+    const page = await browserPage();
+    await page.viewport(420, 720);
+    const requestedPaths: string[] = [];
+    let createdUrlCount = 0;
+    const pngBytes = new Uint8Array([
+      137, 80, 78, 71, 13, 10, 26, 10, 0, 0, 0, 13, 73, 72, 68, 82, 0, 0, 0, 1, 0, 0, 0, 1, 8, 6, 0,
+      0, 0, 31, 21, 196, 137, 0, 0, 0, 10, 73, 68, 65, 84, 120, 156, 99, 0, 1, 0, 0, 5, 0, 1, 13,
+      10, 45, 180, 0, 0, 0, 0, 73, 69, 78, 68, 174, 66, 96, 130,
+    ]);
+    const imageCache = new RemoteEnvironmentImageCache({
+      maxEntries: 32,
+      fetchBytes: async (path) => {
+        requestedPaths.push(path);
+        return { bytes: pngBytes, contentType: "image/png" };
+      },
+      createObjectUrl: () => sampleImageSvg(`Remote ${createdUrlCount++}`, "#34d399", "#132a23"),
+      revokeObjectUrl: () => undefined,
+    });
+
+    try {
+      const readiness = createCacheImageReadiness(imageCache);
+      // 16 images (8 columns) newest-first: img-15 (newest) .. img-0 (oldest).
+      const gallery = Array.from({ length: 16 }, (_, i) => {
+        const chronologicalIndex = 15 - i;
+        return {
+          src: "",
+          alt: `Remote ${chronologicalIndex}`,
+          resource: galleryImageResource(readiness, `/remote/img-${chronologicalIndex}.png`),
+        };
+      });
+
+      render(
+        <AppProvider>
+          <div style={{ width: 340 }}>
+            <ThreadImagesDock gallery={gallery} threadId="thread-lazy" visible />
+          </div>
+        </AppProvider>,
+      );
+
+      const strip = screen.getByRole("list", { name: "Thread media" });
+      expect(strip.scrollLeft).toBeGreaterThan(0);
+
+      await waitFor(() => expect(requestedPaths.some((p) => p.includes("img-15.png"))).toBe(true));
+      await nextAnimationFrame();
+      await nextAnimationFrame();
+
+      // Rightmost visible tiles fetched; offscreen far-left oldest tiles remained lazy.
+      expect(requestedPaths.some((p) => p.includes("img-14.png"))).toBe(true);
+      expect(requestedPaths.some((p) => p.includes("img-0.png"))).toBe(false);
+      expect(requestedPaths.some((p) => p.includes("img-1.png"))).toBe(false);
+      expect(requestedPaths.some((p) => p.includes("img-2.png"))).toBe(false);
+
+      // Scrolling to the left edge triggers foreground fetches for the oldest tiles.
+      strip.scrollLeft = 0;
+      fireEvent.scroll(strip);
+      await waitFor(() => expect(requestedPaths.some((p) => p.includes("img-0.png"))).toBe(true));
+      expect(requestedPaths.some((p) => p.includes("img-1.png"))).toBe(true);
+    } finally {
+      imageCache.dispose();
+    }
   });
 });

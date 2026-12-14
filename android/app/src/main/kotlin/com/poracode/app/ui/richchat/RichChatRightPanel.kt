@@ -148,7 +148,9 @@ internal fun RichChatRightPanel(
     }
     val transcriptItems = chatState.transcript?.itemsInOrder.orEmpty()
     val galleryImages = remember(transcriptItems) {
-        transcriptItems.flatMap { RichChatUiLogic.images(it) }.distinct()
+        RichChatMediaGalleryScrollPlan.chronologicalUnique(
+            transcriptItems.flatMap { RichChatUiLogic.images(it) },
+        )
     }
     val refreshing = "history" in chatState.activeOperations
     val mutating = chatState.activeOperations.any { it != "history" && it != "older" }
@@ -203,6 +205,7 @@ internal fun RichChatRightPanel(
                         RichChatMediaGalleryCard(
                             images = galleryImages,
                             runtime = runtime,
+                            threadId = threadId,
                         )
                         RichChatControlPanel(
                             runtime = runtime,
