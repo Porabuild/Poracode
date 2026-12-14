@@ -8,10 +8,7 @@ import { PORACODE_REMOTE_PROTOCOL_VERSION } from "../../src/shared/remote/protoc
 import type { RuntimeEvent, Thread } from "../../src/shared/contracts.ts";
 import { executeDatabaseRead } from "../../src/host/db/databaseReadOperations.testFixtures";
 import { closeDatabase, initDatabase } from "../../src/host/db/connection.ts";
-import {
-  dbApplyThreadRuntimeEvents,
-  dbFlushThreadRuntimeWrites,
-} from "../../src/host/db/runtimeItems.ts";
+import { applyThreadRuntimeEventsNow } from "../../src/host/db/runtimeItemsWriter.testFixtures.ts";
 import { dbGetProjects } from "../../src/host/db/projectsThreads.testFixtures.ts";
 import { dbUpsertThread } from "../../src/host/db/threadWrites.testFixtures.ts";
 import { collectRuntimeEventsFromSupervisoryMessage } from "../../src/renderer/state/remote/runtimeRequests.ts";
@@ -289,7 +286,7 @@ async function appendGuiThreadItems(
   fixture: GuiThreadFixture,
   count: number,
 ): Promise<string[]> {
-  initDatabase(dbPath);
+  initDatabase(dbPath, { schemaMode: "validate" });
   try {
     const appended: string[] = [];
     const events: RuntimeEvent[] = [];
@@ -313,8 +310,7 @@ async function appendGuiThreadItems(
         },
       );
     }
-    dbApplyThreadRuntimeEvents(fixture.threadId, events);
-    await dbFlushThreadRuntimeWrites(fixture.threadId);
+    applyThreadRuntimeEventsNow(fixture.threadId, events);
     return appended;
   } finally {
     await closeDatabaseWhenUnlocked();
@@ -322,7 +318,7 @@ async function appendGuiThreadItems(
 }
 
 async function seedGuiThreads(dbPath: string, projectId: string): Promise<GuiThreadFixture[]> {
-  initDatabase(dbPath);
+  initDatabase(dbPath, { schemaMode: "validate" });
   try {
     const now = new Date().toISOString();
     const fixtures: GuiThreadFixture[] = [];
@@ -477,7 +473,7 @@ describe.skipIf(!entrypoint)(
 
       const dbPath = join(host.baseDir, "state.sqlite");
       const seededProjectId = ((): string => {
-        initDatabase(dbPath);
+        initDatabase(dbPath, { schemaMode: "validate" });
         try {
           return dbGetProjects()[0]!.id;
         } finally {
