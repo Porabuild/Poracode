@@ -485,17 +485,68 @@ describe("ThreadImagesDock", () => {
     expect(tiles[0]!.querySelector("span[aria-hidden='true']")).toHaveClass(
       "group-hover:bg-foreground/10",
     );
-    // The dock lists newest first; the lightbox runs oldest to latest, left to right.
-    fireEvent.click(tiles[2]!);
+    // Both the dock and the lightbox run oldest to latest, left to right.
+    fireEvent.click(tiles[1]!);
     expect(document.querySelector(".poracode-image-lightbox")).not.toBeNull();
     expect(document.querySelector(".poracode-image-lightbox__counter")).toHaveTextContent("2 / 4");
     act(closeImageLightbox);
-    // The latest image opens at the right end, with older images to its left.
+    // The oldest tile opens at the left end.
     fireEvent.click(tiles[0]!);
+    expect(document.querySelector(".poracode-image-lightbox__counter")).toHaveTextContent("1 / 4");
+    expect(screen.getByRole("button", { name: "Previous image" })).toBeDisabled();
+    act(closeImageLightbox);
+    // The latest tile opens at the right end, with older images to its left.
+    fireEvent.click(tiles[3]!);
     expect(document.querySelector(".poracode-image-lightbox__counter")).toHaveTextContent("4 / 4");
     expect(screen.getByRole("button", { name: "Next image" })).toBeDisabled();
     fireEvent.keyDown(window, { key: "ArrowLeft" });
     expect(document.querySelector(".poracode-image-lightbox__counter")).toHaveTextContent("3 / 4");
+  });
+
+  it("orders multiple videos chronologically before images to match the lightbox strip", () => {
+    const olderImg = { src: "data:image/png;base64,OLD", alt: "older-img" };
+    const newerImg = { src: "data:image/png;base64,NEW", alt: "newer-img" };
+    const olderVideo = {
+      target: "https://example.com/older.mp4",
+      name: "Older clip",
+      src: "https://example.com/older.mp4",
+      external: true,
+    };
+    const newerVideo = {
+      target: "https://example.com/newer.mp4",
+      name: "Newer clip",
+      src: "https://example.com/newer.mp4",
+      external: true,
+    };
+
+    render(
+      <>
+        <ThreadImagesDock gallery={[newerImg, olderImg]} videos={[newerVideo, olderVideo]} />
+        <ImageLightboxHost />
+      </>,
+    );
+
+    const tileLabels = screen
+      .getAllByRole("button", { name: /^Open (video|image) / })
+      .map((button) => button.getAttribute("aria-label"));
+    expect(tileLabels).toEqual([
+      "Open video 1 of 2: Older clip",
+      "Open video 2 of 2: Newer clip",
+      "Open image 1 of 2",
+      "Open image 2 of 2",
+    ]);
+
+    fireEvent.click(screen.getByRole("button", { name: "Open video 1 of 2: Older clip" }));
+    expect(document.querySelector(".poracode-image-lightbox__counter")).toHaveTextContent("1 / 4");
+    expect(screen.getByRole("dialog", { name: "Older clip" })).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole("button", { name: "Next image" }));
+    expect(document.querySelector(".poracode-image-lightbox__counter")).toHaveTextContent("2 / 4");
+    expect(screen.getByRole("dialog", { name: "Newer clip" })).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole("button", { name: "Next image" }));
+    expect(document.querySelector(".poracode-image-lightbox__counter")).toHaveTextContent("3 / 4");
+    expect(screen.getByRole("dialog", { name: "older-img" })).toBeInTheDocument();
   });
 
   it("renders video tiles in Media and opens them for playback in the lightbox", () => {
@@ -694,6 +745,212 @@ describe("ThreadImagesDock", () => {
   it("stays hidden when the thread holds no media", () => {
     render(<ThreadImagesDock gallery={[]} />);
     expect(screen.queryByRole("region", { name: "Media" })).not.toBeInTheDocument();
+  });
+
+  it("anchors overflowing strips to the right, follows when pinned, and preserves unpinned/prepended scroll", () => {
+    const scrollPositions = new WeakMap<Element, number>();
+    const resizeCallbacks: ResizeObserverCallback[] = [];
+    let viewportWidth = 320;
+    const isStrip = (el: Element) => el.getAttribute("aria-label") === "Thread media";
+    const stripScrollWidth = (el: Element) => {
+      const columns = Math.ceil(el.querySelectorAll('[role="listitem"]').length / 2);
+      return columns === 0 ? 0 : columns * 166 - 6 + 20;
+    };
+
+    class MockResizeObserver {
+      readonly callback: ResizeObserverCallback;
+      constructor(callback: ResizeObserverCallback) {
+        this.callback = callback;
+        resizeCallbacks.push(callback);
+      }
+      observe() {}
+      disconnect() {}
+    }
+
+    const prevResizeObserver = globalThis.ResizeObserver;
+    vi.stubGlobal("ResizeObserver", MockResizeObserver);
+
+    const clientWidthDesc = Object.getOwnPropertyDescriptor(Element.prototype, "clientWidth");
+    const scrollWidthDesc = Object.getOwnPropertyDescriptor(Element.prototype, "scrollWidth");
+    const scrollLeftDesc = Object.getOwnPropertyDescriptor(Element.prototype, "scrollLeft");
+    const offsetLeftDesc = Object.getOwnPropertyDescriptor(HTMLElement.prototype, "offsetLeft");
+    Object.defineProperty(Element.prototype, "clientWidth", {
+      configurable: true,
+      get() {
+        return isStrip(this as Element) ? viewportWidth : (clientWidthDesc?.get?.call(this) ?? 0);
+      },
+    });
+    Object.defineProperty(Element.prototype, "scrollWidth", {
+      configurable: true,
+      get() {
+        return isStrip(this as Element)
+          ? stripScrollWidth(this as Element)
+          : (scrollWidthDesc?.get?.call(this) ?? 0);
+      },
+    });
+    Object.defineProperty(Element.prototype, "scrollLeft", {
+      configurable: true,
+      get() {
+        return isStrip(this as Element)
+          ? (scrollPositions.get(this as Element) ?? 0)
+          : (scrollLeftDesc?.get?.call(this) ?? 0);
+      },
+      set(value: number) {
+        if (isStrip(this as Element)) {
+          scrollPositions.set(this as Element, value);
+        } else {
+          scrollLeftDesc?.set?.call(this, value);
+        }
+      },
+    });
+    Object.defineProperty(HTMLElement.prototype, "offsetLeft", {
+      configurable: true,
+      get() {
+        const el = this as HTMLElement;
+        if (el.getAttribute("role") === "listitem" && el.parentElement) {
+          const index = Array.prototype.indexOf.call(el.parentElement.children, el);
+          if (index >= 0) return Math.floor(index / 2) * 166 + 10;
+        }
+        return offsetLeftDesc?.get?.call(this) ?? 0;
+      },
+    });
+
+    const makeImages = (indices: readonly number[]) =>
+      indices.map((n) => ({ src: `data:image/png;base64,IMG${n}`, alt: `img-${n}` }));
+
+    try {
+      // 1. Sparse strip does not overflow -> scrollLeft stays 0.
+      const { rerender } = render(
+        <ThreadImagesDock gallery={makeImages([2, 1])} threadId="t-scroll" visible />,
+      );
+      const getStrip = () => screen.getByRole("list", { name: "Thread media" });
+      expect(getStrip().scrollLeft).toBe(0);
+
+      // 2. Overflowing mount (6 items = 3 columns -> scrollWidth 512, max 192) snaps right.
+      rerender(
+        <ThreadImagesDock gallery={makeImages([6, 5, 4, 3, 2, 1])} threadId="t-scroll" visible />,
+      );
+      expect(getStrip().scrollLeft).toBe(192);
+
+      // 3. Scrolling left unpins; a new trailing image must not hijack scrollLeft.
+      getStrip().scrollLeft = 40;
+      fireEvent.scroll(getStrip());
+      rerender(
+        <ThreadImagesDock
+          gallery={makeImages([8, 7, 6, 5, 4, 3, 2, 1])}
+          threadId="t-scroll"
+          visible
+        />,
+      );
+      expect(getStrip().scrollLeft).toBe(40);
+
+      // 4. Older items prepending on the left shift scrollLeft to keep the user's spot.
+      rerender(
+        <ThreadImagesDock
+          gallery={makeImages([8, 7, 6, 5, 4, 3, 2, 1, 0, -1])}
+          threadId="t-scroll"
+          visible
+        />,
+      );
+      expect(getStrip().scrollLeft).toBe(40 + 166);
+
+      // 5. Odd-count (1-item) prepend on an even-count gallery keeps column 0 tiles in column 0 (no jump).
+      rerender(
+        <ThreadImagesDock
+          gallery={makeImages([8, 7, 6, 5, 4, 3, 2, 1, 0, -1, -2])}
+          threadId="t-scroll"
+          visible
+        />,
+      );
+      expect(getStrip().scrollLeft).toBe(40 + 166);
+
+      // 6. Simultaneous prepend (-3, -4) + live arrival (9) while unpinned shifts by the prepended column width.
+      rerender(
+        <ThreadImagesDock
+          gallery={makeImages([9, 8, 7, 6, 5, 4, 3, 2, 1, 0, -1, -2, -3, -4])}
+          threadId="t-scroll"
+          visible
+        />,
+      );
+      expect(getStrip().scrollLeft).toBe(40 + 166 + 166);
+
+      // 7. Scrolling back near the trailing edge (within 4px) re-pins; live arrivals follow.
+      const maxAtFourteen = 7 * 166 - 6 + 20 - 320;
+      getStrip().scrollLeft = maxAtFourteen - 2;
+      fireEvent.scroll(getStrip());
+      rerender(
+        <ThreadImagesDock
+          gallery={makeImages([10, 9, 8, 7, 6, 5, 4, 3, 2, 1, 0, -1, -2, -3, -4])}
+          threadId="t-scroll"
+          visible
+        />,
+      );
+      const maxAtFifteen = 8 * 166 - 6 + 20 - 320;
+      expect(getStrip().scrollLeft).toBe(maxAtFifteen);
+
+      // 8. In-place threadId change while unpinned resets to the trailing edge without changing key.
+      getStrip().scrollLeft = 24;
+      fireEvent.scroll(getStrip());
+      rerender(
+        <ThreadImagesDock gallery={makeImages([6, 5, 4, 3, 2, 1])} threadId="t-in-place" visible />,
+      );
+      expect(getStrip().scrollLeft).toBe(192);
+
+      // 9. Collapse and re-expand snaps back to the trailing edge even if unpinned.
+      getStrip().scrollLeft = 24;
+      fireEvent.scroll(getStrip());
+      fireEvent.click(screen.getByRole("button", { name: "Collapse media" }));
+      fireEvent.click(screen.getByRole("button", { name: "Expand media" }));
+      expect(getStrip().scrollLeft).toBe(192);
+
+      // 10. Prepending while clientWidth === 0 and snapping via ResizeObserver must not false-jump on a later trailing arrival.
+      viewportWidth = 0;
+      rerender(
+        <ThreadImagesDock
+          key="t-zero-width"
+          gallery={makeImages([6, 5, 4, 3, 2, 1])}
+          threadId="t-zero-width"
+          visible
+        />,
+      );
+      rerender(
+        <ThreadImagesDock
+          key="t-zero-width"
+          gallery={makeImages([6, 5, 4, 3, 2, 1, 0, -1])}
+          threadId="t-zero-width"
+          visible
+        />,
+      );
+      viewportWidth = 320;
+      act(() => {
+        for (const cb of resizeCallbacks) cb([], {} as ResizeObserver);
+      });
+      const maxAtEight = 4 * 166 - 6 + 20 - 320;
+      expect(getStrip().scrollLeft).toBe(maxAtEight);
+      getStrip().scrollLeft = 40;
+      fireEvent.scroll(getStrip());
+      rerender(
+        <ThreadImagesDock
+          key="t-zero-width"
+          gallery={makeImages([7, 6, 5, 4, 3, 2, 1, 0, -1])}
+          threadId="t-zero-width"
+          visible
+        />,
+      );
+      expect(getStrip().scrollLeft).toBe(40);
+    } finally {
+      if (prevResizeObserver) vi.stubGlobal("ResizeObserver", prevResizeObserver);
+      else vi.unstubAllGlobals();
+      if (clientWidthDesc) Object.defineProperty(Element.prototype, "clientWidth", clientWidthDesc);
+      else delete (Element.prototype as unknown as Record<string, unknown>).clientWidth;
+      if (scrollWidthDesc) Object.defineProperty(Element.prototype, "scrollWidth", scrollWidthDesc);
+      else delete (Element.prototype as unknown as Record<string, unknown>).scrollWidth;
+      if (scrollLeftDesc) Object.defineProperty(Element.prototype, "scrollLeft", scrollLeftDesc);
+      else delete (Element.prototype as unknown as Record<string, unknown>).scrollLeft;
+      if (offsetLeftDesc)
+        Object.defineProperty(HTMLElement.prototype, "offsetLeft", offsetLeftDesc);
+      else delete (HTMLElement.prototype as unknown as Record<string, unknown>).offsetLeft;
+    }
   });
 });
 
