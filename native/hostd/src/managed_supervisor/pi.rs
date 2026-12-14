@@ -161,6 +161,10 @@ mod tests {
     #[test]
     fn lists_matching_session_headers_sorted_by_modification_time() -> Result<(), String> {
         let temp = tempfile::tempdir().map_err(|error| error.to_string())?;
+        let repo_dir = temp.path().join("repo");
+        let other_dir = temp.path().join("elsewhere");
+        let repo_cwd = repo_dir.to_str().ok_or("repo path is not utf8")?;
+        let other_cwd = other_dir.to_str().ok_or("other path is not utf8")?;
         let root = temp.path().join("sessions");
         let group = root.join("project-slug");
         fs::create_dir_all(&group).map_err(|error| error.to_string())?;
@@ -168,25 +172,34 @@ mod tests {
         let newer = group.join("newer.jsonl");
         fs::write(
             &older,
-            "{\"type\":\"session\",\"id\":\"old\",\"cwd\":\"/repo\"}\n",
+            format!(
+                "{}\n",
+                json!({"type": "session", "id": "old", "cwd": repo_cwd})
+            ),
         )
         .map_err(|error| error.to_string())?;
         fs::write(
             &newer,
-            "{\"type\":\"session\",\"id\":\"new\",\"cwd\":\"/repo\"}\n",
+            format!(
+                "{}\n",
+                json!({"type": "session", "id": "new", "cwd": repo_cwd})
+            ),
         )
         .map_err(|error| error.to_string())?;
         let other = group.join("other.jsonl");
         fs::write(
             &other,
-            "{\"type\":\"session\",\"id\":\"other\",\"cwd\":\"/elsewhere\"}\n",
+            format!(
+                "{}\n",
+                json!({"type": "session", "id": "other", "cwd": other_cwd})
+            ),
         )
         .map_err(|error| error.to_string())?;
         let malformed = group.join("malformed.jsonl");
         fs::write(&malformed, "not-json\n").map_err(|error| error.to_string())?;
         let non_session = group.join("event.jsonl");
         fs::write(&non_session, "{\"type\":\"message\"}\n").map_err(|error| error.to_string())?;
-        let output = list_sessions(root.to_str().ok_or("root path is not utf8")?, "/repo")?;
+        let output = list_sessions(root.to_str().ok_or("root path is not utf8")?, repo_cwd)?;
         let rows = output["sessions"].as_array().ok_or("sessions missing")?;
         assert_eq!(rows.len(), 2);
         assert_eq!(rows[0]["id"], "new");
@@ -198,6 +211,8 @@ mod tests {
     #[test]
     fn bounds_headers_and_rejects_invalid_paths() -> Result<(), String> {
         let temp = tempfile::tempdir().map_err(|error| error.to_string())?;
+        let repo_dir = temp.path().join("repo");
+        let repo_cwd = repo_dir.to_str().ok_or("repo path is not utf8")?;
         let root = temp.path().join("sessions");
         let group = root.join("slug");
         fs::create_dir_all(&group).map_err(|error| error.to_string())?;
@@ -209,9 +224,9 @@ mod tests {
             ),
         )
         .map_err(|error| error.to_string())?;
-        let output = list_sessions(root.to_str().ok_or("root path is not utf8")?, "/repo")?;
+        let output = list_sessions(root.to_str().ok_or("root path is not utf8")?, repo_cwd)?;
         assert_eq!(output["sessions"].as_array().map(Vec::len), Some(0));
-        assert!(list_sessions("relative", "/repo").is_err());
+        assert!(list_sessions("relative", repo_cwd).is_err());
         assert!(list_sessions(root.to_str().ok_or("root path is not utf8")?, "relative").is_err());
         Ok(())
     }

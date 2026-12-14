@@ -13,7 +13,8 @@ use std::net::SocketAddr;
 use std::path::Path;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
-use tokio::net::TcpStream;
+use tokio::net::{TcpStream, lookup_host};
+use tokio::task::JoinSet;
 use tokio::time::timeout;
 use tokio_rustls::TlsConnector;
 use url::{Host, Url};
@@ -247,7 +248,7 @@ async fn probe_certificate_fingerprint_async(raw_url: &str, timeout_ms: u64) -> 
     let deadline = Duration::from_millis(timeout_ms.clamp(1, MAX_PROBE_TIMEOUT_MS));
     let handshake = async {
         let stream = match host {
-            Host::Domain(domain) => TcpStream::connect((domain, port)).await.ok()?,
+            Host::Domain(domain) => connect_domain(domain, port).await?,
             Host::Ipv4(ipv4) => TcpStream::connect(SocketAddr::from((ipv4, port)))
                 .await
                 .ok()?,
@@ -263,6 +264,21 @@ async fn probe_certificate_fingerprint_async(raw_url: &str, timeout_ms: u64) -> 
     };
 
     timeout(deadline, handshake).await.ok().flatten()
+}
+
+async fn connect_domain(domain: &str, port: u16) -> Option<TcpStream> {
+    let addrs: Vec<SocketAddr> = lookup_host((domain, port)).await.ok()?.take(8).collect();
+    let mut set = JoinSet::new();
+    for addr in addrs {
+        set.spawn(TcpStream::connect(addr));
+    }
+    while let Some(joined) = set.join_next().await {
+        if let Ok(Ok(stream)) = joined {
+            set.abort_all();
+            return Some(stream);
+        }
+    }
+    None
 }
 
 fn load(params: &Value) -> Result<Value, String> {

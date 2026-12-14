@@ -386,10 +386,14 @@ mod tests {
         let root = temp.path().join("pi-sessions");
         let group = root.join("project");
         std::fs::create_dir_all(&group)?;
+        let repo_cwd = temp.path().join("repo").to_string_lossy().into_owned();
         let session_path = group.join("session.jsonl");
         std::fs::write(
             &session_path,
-            "{\"type\":\"session\",\"id\":\"pi-session-1\",\"cwd\":\"/repo\"}\n",
+            format!(
+                "{}\n",
+                json!({"type": "session", "id": "pi-session-1", "cwd": repo_cwd})
+            ),
         )?;
         let text_path = temp.path().join("notes.txt");
         std::fs::write(&text_path, "alpha\nbeta\ngamma\n")?;
@@ -450,7 +454,7 @@ mod tests {
             &mut supervisor_peer,
             "e920e6a1-8fce-4337-9946-622c65898075",
             "pi.listSessions",
-            json!({"root":root,"cwd":"/repo"}),
+            json!({"root":root,"cwd":repo_cwd}),
         )
         .await?;
         assert_eq!(sessions["ok"], true);

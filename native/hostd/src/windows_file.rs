@@ -223,24 +223,29 @@ fn replace_private_temp(file: &File, destination: &Path) -> io::Result<()> {
         FILE_RENAME_INFO, FILE_RENAME_INFO_0, FileRenameInfo, SetFileInformationByHandle,
     };
 
-    let name = windows_path_wide(destination)?;
-    let name = &name[..name.len().saturating_sub(1)];
-    let name_bytes = name
-        .len()
+    let name_with_nul = windows_path_wide(destination)?;
+    let name_without_nul_len = name_with_nul.len().saturating_sub(1);
+    let name_bytes = name_without_nul_len
         .checked_mul(size_of::<u16>())
         .and_then(|size| u32::try_from(size).ok())
         .ok_or_else(|| {
             io::Error::new(io::ErrorKind::InvalidInput, "destination path is too long")
         })?;
+    let buffer_name_bytes = name_with_nul
+        .len()
+        .checked_mul(size_of::<u16>())
+        .ok_or_else(|| {
+            io::Error::new(io::ErrorKind::InvalidInput, "destination path is too long")
+        })?;
     let length = offset_of!(FILE_RENAME_INFO, FileName)
-        .checked_add(name_bytes as usize)
+        .checked_add(buffer_name_bytes)
         .ok_or_else(|| {
             io::Error::new(io::ErrorKind::InvalidInput, "destination path is too long")
         })?;
     let mut storage = vec![0_u64; length.div_ceil(size_of::<u64>())];
     let info = storage.as_mut_ptr().cast::<FILE_RENAME_INFO>();
     // SAFETY: storage is aligned and large enough for the fixed header and
-    // variable UTF-16 filename; the file handle remains live for this call.
+    // variable NUL-terminated UTF-16 filename; the file handle remains live for this call.
     unsafe {
         info.write(FILE_RENAME_INFO {
             Anonymous: FILE_RENAME_INFO_0 { ReplaceIfExists: 1 },
@@ -249,11 +254,11 @@ fn replace_private_temp(file: &File, destination: &Path) -> io::Result<()> {
             FileName: [0],
         });
         std::ptr::copy_nonoverlapping(
-            name.as_ptr(),
+            name_with_nul.as_ptr(),
             info.cast::<u8>()
                 .add(offset_of!(FILE_RENAME_INFO, FileName))
                 .cast::<u16>(),
-            name.len(),
+            name_with_nul.len(),
         );
         SetFileInformationByHandle(
             HANDLE(file.as_raw_handle()),
@@ -435,6 +440,18 @@ pub(crate) mod tests {
         assert_private_acl(temp.file_mut())?;
         drop(temp);
         assert_eq!(std::fs::read_dir(directory.path())?.count(), 0);
+        Ok(())
+    }
+
+    #[test]
+    fn replacement_handles_every_utf16_length_alignment() -> io::Result<()> {
+        let directory = tempfile::tempdir()?;
+        for width in 1..=12 {
+            let destination = directory.path().join(format!("{}.json", "a".repeat(width)));
+            crate::private_file::replace(&destination, "first")?;
+            crate::private_file::replace(&destination, "second")?;
+            assert_eq!(std::fs::read_to_string(&destination)?, "second");
+        }
         Ok(())
     }
 }

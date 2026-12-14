@@ -504,13 +504,6 @@ mod tests {
         }
     }
 
-    fn unused_loopback_url() -> Result<String, Box<dyn std::error::Error>> {
-        let listener = TcpListener::bind("127.0.0.1:0")?;
-        let address = listener.local_addr()?;
-        drop(listener);
-        Ok(format!("http://{address}/usage"))
-    }
-
     fn read_headers(stream: &mut TcpStream) -> io::Result<()> {
         stream.set_read_timeout(Some(Duration::from_secs(2)))?;
         let mut bytes = Vec::with_capacity(1024);
@@ -611,17 +604,47 @@ mod tests {
     #[test]
     fn retries_one_transient_get_but_never_replays_post_or_http_status()
     -> Result<(), Box<dyn std::error::Error>> {
-        let url = unused_loopback_url()?;
+        use std::sync::Arc;
+        use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+
+        let drop_listener = TcpListener::bind("127.0.0.1:0")?;
+        let drop_addr = drop_listener.local_addr()?;
+        let attempts = Arc::new(AtomicUsize::new(0));
+        let stop = Arc::new(AtomicBool::new(false));
+        let attempts_server = Arc::clone(&attempts);
+        let stop_server = Arc::clone(&stop);
+        let drop_server = std::thread::spawn(move || {
+            for accepted in drop_listener.incoming() {
+                if stop_server.load(Ordering::SeqCst) {
+                    break;
+                }
+                if let Ok(mut stream) = accepted {
+                    attempts_server.fetch_add(1, Ordering::SeqCst);
+                    let mut byte = [0_u8; 1];
+                    let _ = stream.read(&mut byte);
+                    drop(stream);
+                }
+            }
+        });
+
+        let url = format!("http://{drop_addr}/usage");
         let started = Instant::now();
         let get = perform(local_request(url.clone(), "GET", 5_000, 1024));
         assert!(get.is_err());
+        assert_eq!(attempts.load(Ordering::SeqCst), 2);
         assert!(started.elapsed() >= NETWORK_RETRY_DELAY);
 
+        attempts.store(0, Ordering::SeqCst);
         let started = Instant::now();
         let mut post = local_request(url, "POST", 5_000, 1024);
         post.body = Some("fixture".to_owned());
         assert!(perform(post).is_err());
+        assert_eq!(attempts.load(Ordering::SeqCst), 1);
         assert!(started.elapsed() < NETWORK_RETRY_DELAY);
+
+        stop.store(true, Ordering::SeqCst);
+        let _ = TcpStream::connect(drop_addr);
+        let _ = drop_server.join();
 
         let listener = TcpListener::bind("127.0.0.1:0")?;
         let address = listener.local_addr()?;
