@@ -169,6 +169,7 @@ export function ThreadDraftView(props: ThreadDraftViewProps) {
   const helperOptions = useCrewHelperOptions(crewMachineKey);
   const sharedSettingsHydrated = useSharedSettings((s) => s.sharedSettingsHydrated);
   const newsLineEnabled = useSharedSettings((s) => s.newsLineEnabled);
+  const showAllPermissionModes = useSharedSettings((s) => s.showAllPermissionModes);
   const draftVisit = useAppStore((s) => s.draftVisit);
   const compactLayout = useCompactLayout();
   const isHomeScope = isHomeProject(project);
@@ -1640,6 +1641,7 @@ export function ThreadDraftView(props: ThreadDraftViewProps) {
       },
       presentationMode,
       isDisabled: false,
+      showAllPermissionModes,
       onConfigChange: (patch, origin) => latestConfigPatchRef.current(patch, origin),
     });
     if (!crewSection) return composed;

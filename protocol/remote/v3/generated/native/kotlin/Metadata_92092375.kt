@@ -13,7 +13,7 @@ object RemoteContractMetadata {
     const val protocolVersion = 17
     const val bindingFormatVersion = 2
     const val generatorVersion = 9
-    const val sourceHash = "sha256:5a8ca404e3277d5221e67421bc24d8fab79120627c95982a2267bdfbe31aae9e"
+    const val sourceHash = "sha256:346d1200247568751e370a98068adfce1fb0288da534480d2e1eedcdf3256862"
     const val manifestHash = "sha256:fbc286337b0b7323ac572b5867698bd68f8e2d318e4bc82a596c0bdad38c0ecd"
     val validationBoundary = RemoteValidationBoundary.ROOT_CODEC_ONLY
     val generatedModelSerializationSemantics = RemoteGeneratedSerializerSemantics.NON_VALIDATING_REPRESENTATION_ONLY
@@ -23,7 +23,7 @@ object RemoteContractMetadata {
         RemoteRouteDescriptor("agent-profiles-command", "POST", "/api/settings/agent-profiles/command", "bearer", listOf("session:operate"), "json", "json", 200, "RouteagentU2DProfilesU2DCommandRequest_35421c706b", "RouteagentU2DProfilesU2DCommandResponse_504e56daa5", listOf()),
         RemoteRouteDescriptor("agent-profiles-read", "GET", "/api/settings/agent-profiles", "bearer", listOf("session:read"), "empty", "json", 200, "RemoteUnit", "RouteagentU2DProfilesU2DReadResponse_c97404be97", listOf()),
         RemoteRouteDescriptor("agent-slash-commands", "GET", "/api/agents/{kind}/slash-commands", "bearer", listOf("session:read"), "empty", "json", 200, "RemoteUnit", "RouteagentU2DSlashU2DCommandsResponse_d50d163800", listOf()),
-        RemoteRouteDescriptor("agent-statuses", "GET", "/api/agent-statuses", "bearer", listOf("session:read"), "empty", "json", 200, "RemoteUnit", "RouteagentU2DStatusesResponse_0170ad7cfc", listOf(RemoteQueryParameterDescriptor("slashCommands", "0-or-1", true, false))),
+        RemoteRouteDescriptor("agent-statuses", "GET", "/api/agent-statuses", "bearer", listOf("session:read"), "empty", "json", 200, "RemoteUnit", "RouteagentU2DStatusesResponse_d48606440b", listOf(RemoteQueryParameterDescriptor("slashCommands", "0-or-1", true, false))),
         RemoteRouteDescriptor("attachment-upload", "POST", "/api/files/attachment", "bearer", listOf("session:operate"), "raw-upload", "json", 200, "ByteArray", "ProcedurecloneRepoResult_6a0c18e639", listOf(RemoteQueryParameterDescriptor("threadId", "string", false, false), RemoteQueryParameterDescriptor("name", "string", false, false))),
         RemoteRouteDescriptor("attachment-upload-cancel", "POST", "/api/files/attachment-uploads/{uploadId}/cancel", "bearer", listOf("session:operate"), "empty", "json", 200, "RemoteUnit", "RouteattachmentU2DUploadU2DCancelResponse_badd682f35", listOf()),
         RemoteRouteDescriptor("attachment-upload-chunk", "POST", "/api/files/attachment-uploads/{uploadId}/chunk", "bearer", listOf("session:operate"), "raw-upload", "json", 200, "ByteArray", "RouteattachmentU2DUploadU2DChunkResponse_6a4d53b9e6", listOf(RemoteQueryParameterDescriptor("offset", "int", false, false))),
@@ -120,8 +120,8 @@ object RemoteContractMetadata {
         RemoteRouteDescriptor("schedule-runs-read", "GET", "/api/schedules/runs", "bearer", listOf("session:read"), "empty", "json", 200, "RemoteUnit", "RoutescheduleU2DRunU2DInboxResponse_d9b927ff80", listOf(RemoteQueryParameterDescriptor("id", "string", false, false))),
         RemoteRouteDescriptor("schedules-command", "POST", "/api/schedules/command", "bearer", listOf("session:operate"), "json", "json", 200, "RouteschedulesU2DCommandRequest_10d6f6882d", "RouteschedulesU2DCommandResponse_842a89b71a", listOf()),
         RemoteRouteDescriptor("schedules-read", "GET", "/api/schedules", "bearer", listOf("session:read"), "empty", "json", 200, "RemoteUnit", "RouteschedulesU2DCommandResponse_842a89b71a", listOf()),
-        RemoteRouteDescriptor("settings-read", "GET", "/api/settings", "bearer", listOf("session:read"), "empty", "json", 200, "RemoteUnit", "RoutesettingsU2DReadResponse_cbc218c6b2", listOf()),
-        RemoteRouteDescriptor("settings-write", "POST", "/api/settings", "bearer", listOf("session:operate"), "json", "json", 200, "RoutesettingsU2DWriteRequest_55cacfca16", "RoutesettingsU2DReadResponse_cbc218c6b2", listOf()),
+        RemoteRouteDescriptor("settings-read", "GET", "/api/settings", "bearer", listOf("session:read"), "empty", "json", 200, "RemoteUnit", "RoutesettingsU2DReadResponse_612c3f3d0e", listOf()),
+        RemoteRouteDescriptor("settings-write", "POST", "/api/settings", "bearer", listOf("session:operate"), "json", "json", 200, "RoutesettingsU2DWriteRequest_0c26efb185", "RoutesettingsU2DReadResponse_612c3f3d0e", listOf()),
         RemoteRouteDescriptor("shell-snapshot", "GET", "/api/snapshot", "bearer", listOf("session:read"), "empty", "json", 200, "RemoteUnit", "RouteshellU2DSnapshotResponse_a19a82f62f", listOf(RemoteQueryParameterDescriptor("reads", "string", true, false), RemoteQueryParameterDescriptor("threadLimit", "int", true, false), RemoteQueryParameterDescriptor("order", "string", true, false), RemoteQueryParameterDescriptor("projectLimit", "int", true, false), RemoteQueryParameterDescriptor("summaries", "0-or-1", true, false), RemoteQueryParameterDescriptor("maxBytes", "int", true, false), RemoteQueryParameterDescriptor("maxDecodeBytes", "int", true, false))),
         RemoteRouteDescriptor("terminal-close", "POST", "/api/threads/{threadId}/terminal/close", "bearer", listOf("terminal:operate"), "json", "json", 200, "ProceduregetAvailableWindowsShellsRequest_81055c9199", "RouteattachmentU2DUploadU2DCancelResponse_badd682f35", listOf()),
         RemoteRouteDescriptor("terminal-resize", "POST", "/api/threads/{threadId}/terminal/resize", "bearer", listOf("terminal:operate"), "json", "json", 200, "ProcedureensureThreadRunningRequestU2DInitialSize_55ee222c09", "RouteattachmentU2DUploadU2DCancelResponse_badd682f35", listOf()),
@@ -320,7 +320,7 @@ object RemoteContractMetadata {
         RemoteProcedureDescriptor("readTerminalSize", "session:read", "thread", "json", "ProcedurecancelExtractContextRequest_09b78d9c1d", "ProcedurereadTerminalSizeResult_2d2a48957e"),
         RemoteProcedureDescriptor("readTerminalSnapshot", "session:read", "thread", "json", "ProcedurecancelExtractContextRequest_09b78d9c1d", "ProcedurereadTerminalSnapshotResult_979d193c97"),
         RemoteProcedureDescriptor("readThreadBackgroundTasks", "session:read", "thread", "json", "ProcedurecancelExtractContextRequest_09b78d9c1d", "ProcedurereadThreadBackgroundTasksResult_f5906c75b7"),
-        RemoteProcedureDescriptor("refreshAgentStatuses", "session:operate", "desktop", "json", "ProcedurerefreshAgentStatusesRequest_0cf7156720", "ProcedurerefreshAgentStatusesResult_8c4b8eeb10"),
+        RemoteProcedureDescriptor("refreshAgentStatuses", "session:operate", "desktop", "json", "ProcedurerefreshAgentStatusesRequest_0cf7156720", "ProcedurerefreshAgentStatusesResult_aba1398577"),
         RemoteProcedureDescriptor("refreshPlugins", "session:read", "optionalProjectLocation", "json", "ProcedurelistPluginsRequest_16b775effb", "ProcedurelistPluginsResult_c8fcec3264"),
         RemoteProcedureDescriptor("refreshProviderUsage", "session:operate", "desktop", "json", "ProceduregetProviderUsageRequest_f2b9759b60", "ProceduregetProviderUsageResult_bf64eabed7"),
         RemoteProcedureDescriptor("reloadAgentMcpServers", "session:operate", "desktop", "omitted", "ProceduregetAgentConfigDefaultsRequest_d8b98c8024", "RemoteUnit"),

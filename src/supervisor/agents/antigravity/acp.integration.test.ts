@@ -109,7 +109,7 @@ describe("Antigravity official ACP runtime", () => {
     });
   }, 100_000);
 
-  it.concurrent("probes server-owned modes/models/resume and appends synthetic Bypass Permissions when missing", async () => {
+  it.concurrent("probes server-owned modes/models/resume and appends synthetic Trusted when missing", async () => {
     const adapter = createAntigravityAcpRuntime(
       acpInstance({
         FAKE_MODELS: "gemini-pro,gemini-flash",
@@ -130,7 +130,7 @@ describe("Antigravity official ACP runtime", () => {
     expect(gui?.modes).toEqual(["agent"]);
     expect(gui?.approvalPolicies).toEqual([
       { id: "default", label: "Default" },
-      { id: "never", label: "Bypass Permissions" },
+      { id: "never", label: "Trusted" },
     ]);
     expect(gui?.supportsResume).toBe(true);
 

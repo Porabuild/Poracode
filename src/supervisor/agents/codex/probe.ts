@@ -72,13 +72,13 @@ export interface CodexAccountInfo {
 /** Default approval policies when no enterprise requirements restrict the list. */
 const DEFAULT_APPROVAL_POLICIES: Array<{ id: string; label: string }> = [
   { id: "on-request", label: "On Request" },
-  { id: "never", label: "Full Access" },
+  { id: "never", label: "Trusted" },
   { id: "untrusted", label: "Untrusted" },
 ];
 
 const APPROVAL_POLICY_LABELS: Record<string, string> = {
   "on-request": "On Request",
-  never: "Full Access",
+  never: "Trusted",
   untrusted: "Untrusted",
 };
 

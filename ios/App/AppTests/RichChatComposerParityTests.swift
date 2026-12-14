@@ -186,7 +186,7 @@ final class RichChatComposerParityTests: XCTestCase {
     catalog.applyPermissionPolicy("auto", to: &configuration)
     XCTAssertEqual(configuration.approvalPolicy, "auto")
     XCTAssertEqual(configuration.sandboxMode, "all-files")
-    XCTAssertEqual(catalog.permissionSelectionLabel(configuration), RichChatStrings.fullAccess)
+    XCTAssertEqual(catalog.permissionSelectionLabel(configuration), RichChatStrings.trustedPermission)
   }
 
   func testGuiPermissionsUseThePresentationOverride() throws {

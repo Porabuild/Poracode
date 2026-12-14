@@ -37,10 +37,15 @@ const agents = [
 vi.mock("@/renderer/hooks/uiSelectors", () => ({
   useDraftEnvironment: () => ({ agentStatuses: agents }),
 }));
-vi.mock("@/renderer/state/sharedSettingsStore", () => ({
-  useSharedSettings: (selector: (state: unknown) => unknown) =>
-    selector({ hiddenModels: {}, disabledAgents: [] }),
-}));
+vi.mock("@/renderer/state/sharedSettingsStore", () => {
+  const state = { hiddenModels: {}, disabledAgents: [], showAllPermissionModes: false };
+  return {
+    useSharedSettings: Object.assign(
+      (selector: (value: typeof state) => unknown) => selector(state),
+      { getState: () => state },
+    ),
+  };
+});
 import { useSideChatDraftControls } from "./useSideChatDraftControls";
 const source = {
   id: "parent",

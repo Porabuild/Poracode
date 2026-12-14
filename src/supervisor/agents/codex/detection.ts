@@ -345,6 +345,11 @@ export const codexDefaultCapabilities: AgentCapability = {
   defaultApprovalsReviewer: "auto_review",
   defaultSandboxMode: "workspace-write",
   bypassPermissions: { approvalPolicy: "never", sandboxMode: "danger-full-access" },
+  autoApproval: {
+    approvalPolicy: "on-request",
+    approvalsReviewer: "auto_review",
+    sandboxMode: "workspace-write",
+  },
   // Terminal MCP config rides the `-c` launch argv. GUI sessions apply the
   // same shape as a per-thread app-server config override.
   mcpScope: { terminal: "launch", gui: "launch" },

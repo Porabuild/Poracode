@@ -456,7 +456,7 @@ function mergeAcpProbeCapabilities(
   ) {
     merged.approvalPolicies = [
       { id: "default", label: "Supervised" },
-      { id: "never", label: "Auto Approve" },
+      { id: "never", label: "Trusted" },
     ];
     merged.defaultApprovalPolicy = "never";
   }

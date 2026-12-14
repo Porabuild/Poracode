@@ -229,7 +229,9 @@ describe("remote v3 native binding generator", () => {
         // and Protocol 17 terminal generation boundaries combine in the merged contract.
         // Optional `maxParallelChunks` on `chunkedAttachmentUpload` moves only the source hash.
         // Optional `iconDataUrl` on `Project` (host-cached project icon) moves only the source hash.
-        sourceHash: "sha256:5a8ca404e3277d5221e67421bc24d8fab79120627c95982a2267bdfbe31aae9e",
+        // The optional `autoApproval` capability (one structural type) and the optional
+        // `showAllPermissionModes` setting move the source hash.
+        sourceHash: "sha256:346d1200247568751e370a98068adfce1fb0288da534480d2e1eedcdf3256862",
         manifestHash: "sha256:fbc286337b0b7323ac572b5867698bd68f8e2d318e4bc82a596c0bdad38c0ecd",
         counts: {
           routes: 136,
@@ -240,7 +242,7 @@ describe("remote v3 native binding generator", () => {
           // 11 shared + the desktop-internal `desktop-event` frame (V5 plan 2.5).
           webSocketServerVariants: 14,
           schemaRoots: 645,
-          structuralTypes: 1683,
+          structuralTypes: 1684,
           semanticValidators: 31,
           // Content-defined shards (emitterCommon.shardDeclarations) average
           // ~200 lines, so a contract change rewrites only nearby files.

@@ -19,7 +19,7 @@ const capabilities: AgentCapability = {
     { id: "untrusted", label: "Untrusted" },
     { id: "on-request", label: "On Request" },
     { id: "never", label: "Never Ask" },
-    { id: "yolo", label: "Bypass Approvals" },
+    { id: "yolo", label: "Trusted" },
   ],
   sandboxModes: [],
   supportsResume: true,
@@ -51,6 +51,7 @@ describe("Muse composer controls", () => {
       isDisabled: false,
       onConfigChange,
       presentationMode: "terminal",
+      showAllPermissionModes: true,
     });
 
     expect(controls?.some((c) => "iconKind" in c && c.iconKind === "mode")).toBe(false);
@@ -62,6 +63,25 @@ describe("Muse composer controls", () => {
     });
 
     permission?.onChange?.("yolo");
+    expect(onConfigChange).toHaveBeenCalledWith({ approvalPolicy: "yolo" });
+  });
+
+  it("shows a Trusted toggle that keeps the current restricted mode visible by default", () => {
+    const onConfigChange = vi.fn<(patch: Partial<ThreadConfig>) => void>();
+    const controls = getComposerControls("muse")?.({
+      capabilities,
+      config: { model: "muse-spark-1.2", mode: "agent", approvalPolicy: "on-request" },
+      isDisabled: false,
+      onConfigChange,
+      presentationMode: "terminal",
+    });
+
+    const permission = controls?.find(
+      (control) => "iconKind" in control && control.iconKind === "permission",
+    );
+    expect(permission).toMatchObject({ kind: "toggle", label: "On Request", isSelected: false });
+    if (permission?.kind !== "toggle") throw new Error("Expected permission toggle");
+    permission.onChange?.(true);
     expect(onConfigChange).toHaveBeenCalledWith({ approvalPolicy: "yolo" });
   });
 });

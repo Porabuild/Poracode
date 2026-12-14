@@ -21,6 +21,8 @@
     <string name="crews_selected">Wybrano</string>
     <string name="settings_agents_enabled_title">Włączeni agenci</string>
     <string name="settings_agents_visible_models">Widoczne modele</string>
+    <string name="settings_agents_show_all_permission_modes">Pokaż wszystkie tryby uprawnień</string>
+    <string name="settings_agents_show_all_permission_modes_description">Selektory uprawnień pokazują wszystkie tryby agenta zamiast tylko Auto i Pełne zaufanie.</string>
     <string name="settings_agents_visible_models_count">Widoczne %1$d z %2$d modeli</string>
     <string name="settings_agents_manage_models">Zarządzaj</string>
     <string name="settings_agents_provider_order">Kolejność dostawców</string>

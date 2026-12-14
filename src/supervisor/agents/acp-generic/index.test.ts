@@ -238,7 +238,7 @@ describe("createAcpGenericAdapter", () => {
 
   it("injects synthetic supervised and auto-approve policies when the probe declares none", async () => {
     // Some agents don't advertise yolo/autopilot. We expose a synthetic
-    // "never" policy so users can still pick "Auto Approve", while "default"
+    // "never" policy so users can still pick "Trusted", while "default"
     // keeps the supervised prompting path available.
     vi.mocked(probeAcpCapabilities).mockResolvedValue({
       models: [{ id: "model-a", label: "Model A" }],
@@ -247,7 +247,7 @@ describe("createAcpGenericAdapter", () => {
     const status = await adapter.detectInstall();
     expect(status.capabilities.approvalPolicies).toEqual([
       { id: "default", label: "Supervised" },
-      { id: "never", label: "Auto Approve" },
+      { id: "never", label: "Trusted" },
     ]);
     expect(status.capabilities.defaultApprovalPolicy).toBe("never");
   });
@@ -260,7 +260,7 @@ describe("createAcpGenericAdapter", () => {
     const status = await adapter.detectInstall();
     expect(status.capabilities.approvalPolicies).toEqual([
       { id: "default", label: "Supervised" },
-      { id: "never", label: "Auto Approve" },
+      { id: "never", label: "Trusted" },
     ]);
     expect(status.capabilities.defaultApprovalPolicy).toBe("never");
   });
@@ -286,7 +286,7 @@ describe("createAcpGenericAdapter", () => {
     expect(status.capabilities.modes).toEqual(["agent", "plan"]);
     expect(status.capabilities.approvalPolicies).toEqual([
       { id: "default", label: "Supervised" },
-      { id: "never", label: "Auto Approve" },
+      { id: "never", label: "Trusted" },
     ]);
   });
 

@@ -21,7 +21,7 @@ export const qwenDefaultCapabilities: AgentCapability = {
     { id: "default", label: "Ask Permissions" },
     { id: "auto-edit", label: "Auto-edit" },
     { id: "auto", label: "Auto" },
-    { id: "never", label: "Bypass Permissions" },
+    { id: "never", label: "Trusted" },
   ],
   sandboxModes: [],
   supportsResume: true,
@@ -33,6 +33,7 @@ export const qwenDefaultCapabilities: AgentCapability = {
   presentationModes: ["terminal", "gui"],
   defaultApprovalPolicy: "auto",
   bypassPermissions: { approvalPolicy: "never" },
+  autoApproval: { approvalPolicy: "auto" },
   mcpScope: { terminal: "launch", gui: "launch" },
   settingDefs: [],
 };

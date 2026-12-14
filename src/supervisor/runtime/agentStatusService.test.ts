@@ -420,16 +420,16 @@ HKEY_CURRENT_USER\\Software\\Microsoft\\Windows\\CurrentVersion\\Lxss\\{555}
       const detectInstall = vi.fn<AgentAdapter["detectInstall"]>();
       const { service } = makeService(detectInstall, undefined, version);
       await service.ready;
-      expect(STATUS_CACHE_VERSION).toBe(88);
+      expect(STATUS_CACHE_VERSION).toBe(89);
       expect(service.getCachedCapabilities("codex")).toBeUndefined();
     },
   );
 
-  it("accepts the current model catalog cache generation v88", async () => {
+  it("accepts the current model catalog cache generation v89", async () => {
     const detectInstall = vi.fn<AgentAdapter["detectInstall"]>();
-    const { service } = makeService(detectInstall, undefined, 88);
+    const { service } = makeService(detectInstall, undefined, 89);
     await service.ready;
-    expect(STATUS_CACHE_VERSION).toBe(88);
+    expect(STATUS_CACHE_VERSION).toBe(89);
     expect(service.getCachedCapabilities("codex")).toEqual(capabilities);
   });
 

@@ -77,7 +77,7 @@ describe("Grok Build SDK composer controls", () => {
     );
 
     expect(supervised.isSelected).toBe(false);
-    expect(supervised.label).toBe("Auto-review");
+    expect(supervised.label).toBe("Auto");
     supervised.onChange?.(true);
     expect(onConfigChange).toHaveBeenCalledWith({
       approvalPolicy: "never",
@@ -93,7 +93,7 @@ describe("Grok Build SDK composer controls", () => {
       onConfigChange,
     );
     expect(unrestricted.isSelected).toBe(true);
-    expect(unrestricted.label).toBe("Full access");
+    expect(unrestricted.label).toBe("Trusted");
   });
 
   it("restores the SDK's safe defaults when full access is disabled", () => {

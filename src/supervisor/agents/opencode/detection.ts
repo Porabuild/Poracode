@@ -38,7 +38,7 @@ export const opencodeDefaultCapabilities: AgentCapability = {
   modes: ["agent", "plan"],
   approvalPolicies: [
     { id: "default", label: "Default" },
-    { id: "yolo", label: "Bypass Permissions" },
+    { id: "yolo", label: "Trusted" },
   ],
   sandboxModes: [],
   supportsResume: true,

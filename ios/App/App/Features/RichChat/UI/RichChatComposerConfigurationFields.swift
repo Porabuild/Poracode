@@ -108,25 +108,36 @@ struct RichChatComposerConfigurationFields: View {
 
   @ViewBuilder
   private var permissionSection: some View {
-    let options = catalog.permissionOptions.map {
-      RichChatComposerOption(
-        id: $0.id, label: catalog.permissionOptionLabel($0),
-        modelDescription: $0.modelDescription)
-    }
-    if options.count > 1 {
+    if case .trustedToggle = catalog.permissionControl {
       Section(HomeStrings.permissions) {
-        choicePicker(
-          HomeStrings.permissions, options: options,
-          selection: Binding(
-            get: {
-              guard let option = options.first(where: { $0.id == catalog.effectivePermissionPolicy(draft) }),
-                catalog.isPermissionOptionSelected(option, configuration: draft) else { return "" }
-              return option.id
-            },
-            set: { catalog.applyPermissionPolicy($0, to: &draft) }
-          )
-        )
+        Toggle(RichChatStrings.trustedPermission, isOn: Binding(
+          get: { catalog.isTrustedPermissionSelected(draft) },
+          set: { catalog.applyTrustedPermission($0, to: &draft) }
+        ))
+        .poracodeSwitchStyle()
         Text(catalog.permissionSelectionLabel(draft)).font(.caption).foregroundStyle(.secondary)
+      }
+    } else {
+      let options = catalog.visiblePermissionOptions(draft).map {
+        RichChatComposerOption(
+          id: $0.id, label: catalog.permissionOptionLabel($0),
+          modelDescription: $0.modelDescription)
+      }
+      if options.count > 1 {
+        Section(HomeStrings.permissions) {
+          choicePicker(
+            HomeStrings.permissions, options: options,
+            selection: Binding(
+              get: {
+                guard let option = options.first(where: { $0.id == catalog.effectivePermissionPolicy(draft) }),
+                  catalog.isPermissionOptionSelected(option, configuration: draft) else { return "" }
+                return option.id
+              },
+              set: { catalog.applyPermissionPolicy($0, to: &draft) }
+            )
+          )
+          Text(catalog.permissionSelectionLabel(draft)).font(.caption).foregroundStyle(.secondary)
+        }
       }
     }
   }

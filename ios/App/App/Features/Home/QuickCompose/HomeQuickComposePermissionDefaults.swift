@@ -3,12 +3,17 @@ import Foundation
 /// The PWA restores an explicit project draft's supported permission choices.
 /// A previous conversation is only a model fallback, not a saved permission
 /// preference. Empty catalogs retain only defaults/bypass values the host names.
+/// Unless the host shows all permission modes, a provider default the picker
+/// would hide starts the draft on Auto (else Trusted) with its declared
+/// reviewer and sandbox (`PermissionModes.composerCapabilities`).
 enum HomeQuickComposePermissionDefaults {
   static func resolve(
     _ configuration: ThreadLaunchConfiguration,
     saved: Bool,
-    capabilities: [String: JSONValue]
+    capabilities advertised: [String: JSONValue],
+    showAllPermissionModes: Bool = false
   ) -> ThreadLaunchConfiguration {
+    let capabilities = PermissionModes.composerCapabilities(advertised, showAll: showAllPermissionModes)
     var result = configuration
     let preferredPolicy = saved ? configuration.approvalPolicy : nil
     let preferredSandbox = saved ? configuration.sandboxMode : nil
@@ -26,8 +31,12 @@ enum HomeQuickComposePermissionDefaults {
       result.approvalPolicy = defaultPolicy.flatMap { policies.contains($0) ? $0 : nil } ?? policies.first
     }
     if sandboxes.isEmpty {
+      // The composer posture (Auto or Trusted) carries its own sandbox even
+      // when the provider lists no sandbox choices.
+      let postureSandbox = result.approvalPolicy == defaultPolicy
+        && defaultSandbox != advertised["defaultSandboxMode"]?.stringValue ? defaultSandbox : nil
       result.sandboxMode = declared(preferredSandbox, default: defaultSandbox,
-        bypass: bypass?["sandboxMode"]?.stringValue)
+        bypass: bypass?["sandboxMode"]?.stringValue) ?? postureSandbox
     } else if let preferredSandbox {
       result.sandboxMode = sandboxes.contains(preferredSandbox) ? preferredSandbox : nil
     } else {

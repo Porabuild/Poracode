@@ -23480,6 +23480,172 @@
           }
         }
       }
+    },
+    "settings.agents.permissionModes.showAll": {
+      "extractionState": "manual",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Alle Berechtigungsmodi anzeigen"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Show all permission modes"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Mostrar todos los modos de permisos"
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Afficher tous les modes d’autorisation"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "すべての権限モードを表示"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "모든 권한 모드 표시"
+          }
+        },
+        "pl": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Pokaż wszystkie tryby uprawnień"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Mostrar todos os modos de permissão"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Показывать все режимы разрешений"
+          }
+        },
+        "tr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Tüm izin modlarını göster"
+          }
+        },
+        "uk": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Показувати всі режими дозволів"
+          }
+        },
+        "vi": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Hiển thị tất cả chế độ quyền"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "显示所有权限模式"
+          }
+        }
+      }
+    },
+    "settings.agents.permissionModes.showAll.description": {
+      "extractionState": "manual",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Berechtigungsauswahlen zeigen jeden Agentenmodus statt nur „Automatisch“ und „Volles Vertrauen“."
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Permission pickers show every agent mode instead of only Auto and Trusted."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Los selectores de permisos muestran todos los modos del agente en lugar de solo Automático y Confianza total."
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Les sélecteurs d’autorisations affichent tous les modes de l’agent au lieu de seulement Automatique et Confiance totale."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "権限の選択肢に「自動」と「完全信頼」だけでなく、エージェントのすべてのモードを表示します。"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "권한 선택기에 자동과 완전 신뢰만이 아니라 에이전트의 모든 모드를 표시합니다."
+          }
+        },
+        "pl": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Selektory uprawnień pokazują wszystkie tryby agenta zamiast tylko Auto i Pełne zaufanie."
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Os seletores de permissão mostram todos os modos do agente em vez de apenas Automático e Confiança total."
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Выбор разрешений показывает все режимы агента, а не только «Авто» и «Полное доверие»."
+          }
+        },
+        "tr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "İzin seçicileri yalnızca Otomatik ve Tam güven yerine temsilcinin tüm modlarını gösterir."
+          }
+        },
+        "uk": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Вибір дозволів показує всі режими агента, а не лише «Авто» та «Повна довіра»."
+          }
+        },
+        "vi": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Bộ chọn quyền hiển thị mọi chế độ của tác nhân thay vì chỉ Tự động và Tin cậy hoàn toàn."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "权限选择器显示智能体的所有模式，而不仅是“自动”和“完全信任”。"
+          }
+        }
+      }
     }
   },
   "version": "1.0"

@@ -194,18 +194,6 @@ msgstr "{0} — ターミナル"
 msgid "{0} · Installed"
 msgstr "{0} · インストール済み"
 
-#: src/renderer/views/SettingsOverlay/parts/SingleAgentSettings/parts/useAgentEnvironmentControllers.ts
-msgid "{agentLabel} ({envName}) is already up to date."
-msgstr "{agentLabel}({envName}) はすでに最新です。"
-
-#: src/renderer/views/SettingsOverlay/parts/SingleAgentSettings/parts/useAgentEnvironmentControllers.ts
-msgid "{agentLabel} ({envName}) updated to v{newVersion}."
-msgstr "{agentLabel}({envName}) は v{newVersion}に更新されました。"
-
-#: src/renderer/views/SettingsOverlay/parts/SingleAgentSettings/parts/useAgentEnvironmentControllers.ts
-msgid "{agentLabel} ({envName}) updated."
-msgstr "{agentLabel}({envName}) が更新されました。"
-
 #. placeholder {0}: ""
 #. placeholder {0}: source.title
 #. placeholder {0}: sourceThread.title
@@ -230,18 +218,12 @@ msgstr "{0} 行追加、{1} 行削除"
 msgid "{0} at {time}"
 msgstr "{0}の{time}"
 
-#. placeholder {0}: agent.label
 #. placeholder {0}: agentStatus.label
 #. placeholder {0}: status.label
 #: src/renderer/components/thread/AgentDiscoveryScreen.tsx
 #: src/renderer/components/thread/ThreadAuthRequiredDock.tsx
-#: src/renderer/views/SettingsOverlay/parts/SingleAgentSettings/SingleAgentSettings.tsx
 msgid "{0} authenticated."
 msgstr "{0}が認証されました。"
-
-#: src/renderer/views/SettingsOverlay/parts/SingleAgentSettings/parts/useAgentEnvironmentControllers.ts
-msgid "{agentLabel} authenticated."
-msgstr "{agentLabel}が認証されました。"
 
 #. placeholder {0}: selectedAgent?.capabilities.models.find((candidate) => candidate.id === model)?.label ?? model
 #: src/renderer/components/thread/ThreadDraftView.tsx
@@ -255,20 +237,14 @@ msgstr "{0} は Crew を率いられません。先に別のモデルを選ん�
 msgid "{0} copy"
 msgstr "{0} のコピー"
 
-#: src/renderer/views/SettingsOverlay/parts/SingleAgentSettings/parts/useAgentEnvironmentControllers.ts
-msgid "{agentLabel} credentials removed."
-msgstr "{agentLabel}資格情報が削除されました。"
-
-#: src/renderer/views/SettingsOverlay/parts/SingleAgentSettings/parts/useAgentEnvironmentControllers.ts
-msgid "{agentLabel} credentials saved."
-msgstr "{agentLabel}資格情報が保存されました。"
-
 #. placeholder {0}: devices.length
 #: src/renderer/views/ProfileOverlay/parts/ProfileHeader.tsx
 msgid "{0} devices"
 msgstr "{0}台のデバイス"
 
+#. placeholder {0}: String(olderFailedCount)
 #. placeholder {0}: summary.failed
+#: src/renderer/components/thread/ChatPane/parts/items/ActiveSubAgentTile.tsx
 #: src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/parts/PrChecksIndicator.tsx
 msgid "{0} failed"
 msgstr "{0} 件失敗"
@@ -298,10 +274,6 @@ msgstr "このプロジェクトの{0}"
 msgid "{0} is already in the list."
 msgstr "{0} はすでにリストにあります。"
 
-#: src/renderer/views/SettingsOverlay/parts/SingleAgentSettings/parts/useAgentEnvironmentControllers.ts
-msgid "{agentLabel} is already up to date."
-msgstr "{agentLabel}はすでに最新です。"
-
 #. placeholder {0}: entry.judgeLabel
 #: src/renderer/views/ExperimentView/parts/ExperimentJudgeRunDialog.tsx
 msgid "{0} is comparing the anonymized chat responses…"
@@ -330,10 +302,6 @@ msgstr "{0} は利用できないため、{1} がリードのままです。"
 #: src/renderer/components/thread/ThreadContextDock.tsx
 msgid "{0} limit"
 msgstr "{0}制限"
-
-#: src/renderer/views/SettingsOverlay/parts/SingleAgentSettings/parts/useAgentEnvironmentControllers.ts
-msgid "{agentLabel} logged out."
-msgstr "{agentLabel}がログアウトしました。"
 
 #. placeholder {0}: Math.ceil(item.downloadBytes / 1_000_000)
 #: src/renderer/views/SettingsOverlay/parts/HexSetupDialog.tsx
@@ -461,16 +429,10 @@ msgstr "{0}が v{1}に更新されました。"
 msgid "{0} updated to v{latestRegistryVersion}."
 msgstr "{0}が v{latestRegistryVersion}に更新されました。"
 
-#. placeholder {0}: agent.label
 #. placeholder {0}: agentStatus.label
 #: src/renderer/components/thread/ThreadRuntimeInstallDock.tsx
-#: src/renderer/views/SettingsOverlay/parts/SingleAgentSettings/SingleAgentSettings.tsx
 msgid "{0} updated to v{newVersion}."
 msgstr "{0}が v{newVersion}に更新されました。"
-
-#: src/renderer/views/SettingsOverlay/parts/SingleAgentSettings/parts/useAgentEnvironmentControllers.ts
-msgid "{agentLabel} updated to v{newVersion}."
-msgstr "{agentLabel}が v{newVersion}に更新されました。"
 
 #. placeholder {0}: agent.label
 #. placeholder {0}: agentStatus.label
@@ -478,13 +440,8 @@ msgstr "{agentLabel}が v{newVersion}に更新されました。"
 #: src/renderer/components/providers/settings/useProviderUpdates.ts
 #: src/renderer/components/providers/useCombinedProviderRuntimeUpdates.ts
 #: src/renderer/components/thread/ThreadRuntimeInstallDock.tsx
-#: src/renderer/views/SettingsOverlay/parts/SingleAgentSettings/SingleAgentSettings.tsx
 msgid "{0} updated."
 msgstr "{0}が更新されました。"
-
-#: src/renderer/views/SettingsOverlay/parts/SingleAgentSettings/parts/useAgentEnvironmentControllers.ts
-msgid "{agentLabel} updated."
-msgstr "{agentLabel}が更新されました。"
 
 #. placeholder {0}: summary.usedLabel
 #: src/renderer/components/thread/ThreadContextDock.tsx
@@ -561,9 +518,49 @@ msgstr "{agent} は認証に成功したと報告しましたが、Poracode で�
 msgid "{agentCount, plural, one {up to # agent} other {up to # agents}}"
 msgstr "{agentCount, plural, one {最大 # エージェント} other {最大 # エージェント}}"
 
-#: src/renderer/views/SettingsOverlay/parts/AcpRegistrySettings.tsx
+#: src/renderer/views/SettingsOverlay/parts/SingleAgentSettings/parts/useAgentEnvironmentControllers.ts
+msgid "{agentLabel} ({envName}) is already up to date."
+msgstr "{agentLabel}({envName}) はすでに最新です。"
+
+#: src/renderer/views/SettingsOverlay/parts/SingleAgentSettings/parts/useAgentEnvironmentControllers.ts
+msgid "{agentLabel} ({envName}) updated to v{newVersion}."
+msgstr "{agentLabel}({envName}) は v{newVersion}に更新されました。"
+
+#: src/renderer/views/SettingsOverlay/parts/SingleAgentSettings/parts/useAgentEnvironmentControllers.ts
+msgid "{agentLabel} ({envName}) updated."
+msgstr "{agentLabel}({envName}) が更新されました。"
+
+#: src/renderer/views/SettingsOverlay/parts/SingleAgentSettings/parts/useAgentEnvironmentControllers.ts
+msgid "{agentLabel} authenticated."
+msgstr "{agentLabel}が認証されました。"
+
+#: src/renderer/views/SettingsOverlay/parts/SingleAgentSettings/parts/useAgentEnvironmentControllers.ts
+msgid "{agentLabel} credentials removed."
+msgstr "{agentLabel}資格情報が削除されました。"
+
+#: src/renderer/views/SettingsOverlay/parts/SingleAgentSettings/parts/useAgentEnvironmentControllers.ts
+msgid "{agentLabel} credentials saved."
+msgstr "{agentLabel}資格情報が保存されました。"
+
+#: src/renderer/views/SettingsOverlay/parts/AcpNativeProviderCard.tsx
 msgid "{agentLabel} install targets"
 msgstr "{agentLabel}インストールターゲット"
+
+#: src/renderer/views/SettingsOverlay/parts/SingleAgentSettings/parts/useAgentEnvironmentControllers.ts
+msgid "{agentLabel} is already up to date."
+msgstr "{agentLabel}はすでに最新です。"
+
+#: src/renderer/views/SettingsOverlay/parts/SingleAgentSettings/parts/useAgentEnvironmentControllers.ts
+msgid "{agentLabel} logged out."
+msgstr "{agentLabel}がログアウトしました。"
+
+#: src/renderer/views/SettingsOverlay/parts/SingleAgentSettings/parts/useAgentEnvironmentControllers.ts
+msgid "{agentLabel} updated to v{newVersion}."
+msgstr "{agentLabel}が v{newVersion}に更新されました。"
+
+#: src/renderer/views/SettingsOverlay/parts/SingleAgentSettings/parts/useAgentEnvironmentControllers.ts
+msgid "{agentLabel} updated."
+msgstr "{agentLabel}が更新されました。"
 
 #: src/renderer/components/thread/ThreadHeaderStatus.tsx
 msgid "{agentLabel}: {statusLabel}. Hover for status details."
@@ -712,7 +709,7 @@ msgstr "{label} の自動更新間隔 (分単位)"
 msgid "{label} can't lead a crew. Pick another model first."
 msgstr "{label} は Crew を率いられません。先に別のモデルを選んでください。"
 
-#: src/renderer/views/SettingsOverlay/parts/RemoteAccessSettings.tsx
+#: src/renderer/views/SettingsOverlay/parts/RemoteAccessPairingCard.tsx
 msgid "{label} copied."
 msgstr "{label}をコピーしました。"
 
@@ -734,7 +731,7 @@ msgstr "{label}。{0} から取得できませんでした。先行数と遅延�
 msgid "{maxLabel} context"
 msgstr "{maxLabel}コンテキスト"
 
-#: src/renderer/views/SettingsOverlay/parts/RemoteAccessSettings.tsx
+#: src/renderer/views/SettingsOverlay/parts/RemoteAccessPairingCard.tsx
 msgid "{meta} · expires {expiresAt}"
 msgstr "{meta} · 有効期限: {expiresAt}"
 
@@ -1137,8 +1134,8 @@ msgstr "7日"
 msgid "A candidate is no longer on its experiment branch."
 msgstr "候補が実験ブランチ上にありません。"
 
-#: src/renderer/views/SettingsOverlay/parts/MemorySettings.tsx
-#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndex.ts
+#: src/renderer/views/SettingsOverlay/parts/MemorySettingsFields.tsx
+#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndexAgentEntries.ts
 msgid "A delete never waits on a model. Text is saved first, then read later."
 msgstr "削除はモデルを待ちません。テキストを先に保存し、あとで読みます。"
 
@@ -1349,7 +1346,7 @@ msgid "Accounts belong to this plugin and service. Account labels are yours; the
 msgstr "アカウントはこのプラグインとサービスに属します。名前は自分で設定するものであり、サービスから確認済みの本人情報が提供されない場合があります。プロバイダーへのログインとは別です。"
 
 #: src/renderer/components/thread/ThreadHeaderStatus.tsx
-#: src/renderer/views/SettingsOverlay/parts/AcpRegistrySettings.tsx
+#: src/renderer/views/SettingsOverlay/parts/AcpRegistryAgentCard.tsx
 msgid "ACP"
 msgstr "ACP"
 
@@ -1770,11 +1767,11 @@ msgstr "カスタムのベースURLを通知します（例: リバースプロ�
 msgid "After authorizing, copy the full URL from the browser address bar and paste it here, even if the page fails to load."
 msgstr "認証後、ページが表示されなくても、ブラウザーのアドレスバーから URL 全体をコピーしてここに貼り付けてください。"
 
-#: src/renderer/views/SettingsOverlay/parts/MemorySettings.tsx
+#: src/renderer/views/SettingsOverlay/parts/MemorySettingsFields.tsx
 msgid "After the turn settles (2 min)"
 msgstr "ターンが落ち着いてから (2 分)"
 
-#: src/renderer/views/SettingsOverlay/parts/MemorySettings.tsx
+#: src/renderer/views/SettingsOverlay/parts/MemorySettingsFields.tsx
 msgid "After the turn settles (90 sec)"
 msgstr "ターンが落ち着いてから (90 秒)"
 
@@ -1880,7 +1877,6 @@ msgid "Agent's view"
 msgstr "エージェントの表示"
 
 #: src/renderer/components/thread/ThreadDockBubbles.tsx
-#: src/renderer/components/thread/ThreadDocksPanel.tsx
 #: src/renderer/views/SettingsOverlay/parts/MobileSettingsIndex.tsx
 #: src/renderer/views/SettingsOverlay/parts/settingsNavigation.tsx
 #: src/renderer/views/SettingsOverlay/parts/SettingsSidebar.tsx
@@ -2059,7 +2055,7 @@ msgid "Allow"
 msgstr "許可する"
 
 #: src/renderer/views/SettingsOverlay/parts/BrowserSettings.tsx
-#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndex.ts
+#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndexAgentEntries.ts
 msgid "Allow agents to read/write cookies and storage"
 msgstr "エージェントに Cookie とストレージの読み取り/書き込みを許可する"
 
@@ -2068,7 +2064,7 @@ msgid "Allow camera access for this site in your browser settings and try again,
 msgstr "ブラウザ設定でこのサイトのカメラアクセスを許可して再試行するか、代わりにペアリングリンクを貼り付けてください。"
 
 #: src/renderer/views/SettingsOverlay/parts/BrowserSettings.tsx
-#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndex.ts
+#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndexAgentEntries.ts
 msgid "Allow eval"
 msgstr "評価を許可する"
 
@@ -2430,14 +2426,14 @@ msgstr "質問できません。このプロジェクトでチャットを開始
 msgid "Ask Question"
 msgstr "質問する"
 
-#: src/renderer/views/SettingsOverlay/parts/MemorySettings.tsx
-#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndex.ts
+#: src/renderer/views/SettingsOverlay/parts/MemorySettingsFields.tsx
+#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndexAgentEntries.ts
 msgid "Ask sessions not to write a separate provider memory on top of this one."
 msgstr "このメモリに加えて、プロバイダ独自のメモリを書かないようセッションに頼みます。"
 
 #: src/renderer/components/providers/kimi/index.tsx
-msgid "Ask When Needed"
-msgstr "必要に応じて確認"
+#~ msgid "Ask When Needed"
+#~ msgstr "必要に応じて確認"
 
 #: src/renderer/components/thread/ChatPane/ConversationSearchFocusView.tsx
 msgid "Assistant"
@@ -2551,13 +2547,14 @@ msgid "Authorization: Bearer token"
 msgstr "Authorization: Bearer token"
 
 #: src/renderer/components/common/effortLabel.ts
+#: src/renderer/components/providers/permissionModeControls.ts
 #: src/renderer/views/SettingsOverlay/parts/AISettings.tsx
 msgid "Auto"
 msgstr "自動"
 
 #: src/renderer/components/providers/composerControlBuilders.tsx
-msgid "Auto Approve"
-msgstr "自動承認"
+#~ msgid "Auto Approve"
+#~ msgstr "自動承認"
 
 #: src/renderer/components/git/PrAutomationSlider.tsx
 msgid "Auto Fix"
@@ -2576,8 +2573,8 @@ msgid "Auto Merge"
 msgstr "自動マージ"
 
 #: src/renderer/components/providers/deepseek/index.tsx
-msgid "Auto Review"
-msgstr "自動レビュー"
+#~ msgid "Auto Review"
+#~ msgstr "自動レビュー"
 
 #: src/renderer/views/SettingsOverlay/parts/settingsSearchIndex.ts
 #: src/renderer/views/SettingsOverlay/parts/ThreadSettings.tsx
@@ -2597,7 +2594,6 @@ msgid "Auto-refresh interval in minutes, 0 to turn off"
 msgstr "自動更新間隔 (分単位)、オフにする場合は 0"
 
 #: src/renderer/components/providers/codex/index.tsx
-#: src/renderer/components/providers/cursor/sdkRenderer.tsx
 msgid "Auto-review"
 msgstr "自動レビュー"
 
@@ -2659,7 +2655,7 @@ msgstr "利用範囲"
 msgid "Availability depends on your Devin organization."
 msgstr "利用可否は Devin 組織によって異なります。"
 
-#: src/renderer/views/SettingsOverlay/parts/AcpRegistrySettings.tsx
+#: src/renderer/views/SettingsOverlay/parts/AcpNativeProviderCard.tsx
 msgid "available"
 msgstr "利用可能"
 
@@ -2827,7 +2823,7 @@ msgid "Billed spend"
 msgstr "請求済み利用額"
 
 #: src/renderer/views/PullRequestsOverlay/changes/FileKindIcon.tsx
-#: src/renderer/views/SettingsOverlay/parts/AcpRegistrySettings.tsx
+#: src/renderer/views/SettingsOverlay/parts/AcpRegistryAgentCard.tsx
 msgid "Binary"
 msgstr "バイナリ"
 
@@ -3149,8 +3145,8 @@ msgid "Bypass branch protection rules (admin merge)"
 msgstr "ブランチ保護ルールをバイパスする (管理マージ)"
 
 #: src/renderer/components/providers/deepseek/index.tsx
-msgid "Bypass Permissions"
-msgstr "権限確認をバイパス"
+#~ msgid "Bypass Permissions"
+#~ msgstr "権限確認をバイパス"
 
 #: src/renderer/views/ProfileOverlay/parts/CostHistory.tsx
 msgid "cache"
@@ -3262,7 +3258,7 @@ msgstr "この画面ではこのモデル設定を使用できません"
 #: src/renderer/views/SettingsOverlay/parts/CustomThemeEditor.tsx
 #: src/renderer/views/SettingsOverlay/parts/EnvironmentSettingsSection.tsx
 #: src/renderer/views/SettingsOverlay/parts/HexSetupDialog.tsx
-#: src/renderer/views/SettingsOverlay/parts/MemoryCatalogDialog.tsx
+#: src/renderer/views/SettingsOverlay/parts/MemoryCatalogRow.tsx
 #: src/renderer/views/SettingsOverlay/parts/MemoryEditorDialog.tsx
 #: src/renderer/views/SettingsOverlay/parts/MobileRemoteServersSettings.tsx
 #: src/renderer/views/SettingsOverlay/parts/OllamaModelDownloadPanel.tsx
@@ -3366,13 +3362,13 @@ msgstr "キャプチャと表示のコントロール"
 msgid "Capture audio from this device."
 msgstr "このデバイスからオーディオをキャプチャします。"
 
-#: src/renderer/views/SettingsOverlay/parts/MemorySettings.tsx
-#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndex.ts
+#: src/renderer/views/SettingsOverlay/parts/MemorySettingsFields.tsx
+#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndexAgentEntries.ts
 msgid "Capture model"
 msgstr "記録モデル"
 
-#: src/renderer/views/SettingsOverlay/parts/MemorySettings.tsx
-#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndex.ts
+#: src/renderer/views/SettingsOverlay/parts/MemorySettingsFields.tsx
+#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndexAgentEntries.ts
 msgid "Capture new notes after turns finish."
 msgstr "ターン終了後に新しいメモを取り込む。"
 
@@ -3860,11 +3856,11 @@ msgid "Choose whether chat messages sent while an agent is working steer the cur
 msgstr "エージェントの作業中に送信したチャットメッセージを、現在の応答に反映するか、次の応答のためにキューに入れるかを選択します。{followUpShortcut} では逆の操作になります。"
 
 #: src/renderer/views/SettingsOverlay/parts/BrowserSettings.tsx
-#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndex.ts
+#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndexAgentEntries.ts
 msgid "Choose whether links from Poracode and browser popups stay in Poracode or open externally."
 msgstr "Poracode とブラウザのポップアップからのリンクを Poracode 内に残すか、外部で開くかを選択します。"
 
-#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndex.ts
+#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndexAgentEntries.ts
 #: src/renderer/views/SettingsOverlay/parts/UsageDisplaySettings.tsx
 msgid "Choose which providers show usage rings in the sidebar."
 msgstr "サイドバーに使用状況リングを表示するプロバイダーを選択します。"
@@ -4604,7 +4600,7 @@ msgstr "コミットメッセージ (Ctrl+Enter)"
 
 #: src/renderer/views/SettingsOverlay/parts/AISettings.tsx
 #: src/renderer/views/SettingsOverlay/parts/RemoteHostSettingsSection.tsx
-#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndex.ts
+#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndexAgentEntries.ts
 msgid "Commit Message Generation"
 msgstr "コミットメッセージの生成"
 
@@ -4815,7 +4811,7 @@ msgstr "マージを確認"
 
 #: src/renderer/views/SettingsOverlay/parts/AISettings.tsx
 #: src/renderer/views/SettingsOverlay/parts/RemoteHostSettingsSection.tsx
-#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndex.ts
+#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndexAgentEntries.ts
 msgid "Conflict Resolver"
 msgstr "競合解決ツール"
 
@@ -4881,7 +4877,7 @@ msgstr "ホストに接続して Hex をセットアップします。"
 #: src/renderer/components/plugins/PluginDetail.tsx
 #: src/renderer/components/plugins/PluginServiceAccounts.tsx
 #: src/renderer/views/SettingsOverlay/parts/EnvironmentSettingsSection.tsx
-#: src/renderer/views/SettingsOverlay/parts/RemoteAccessSettings.tsx
+#: src/renderer/views/SettingsOverlay/parts/RemoteAccessPairingCard.tsx
 msgid "Connected"
 msgstr "接続済み"
 
@@ -5144,7 +5140,7 @@ msgstr "クリップボードにコピーしました"
 #: src/renderer/components/common/EditContextMenuHost.tsx
 #: src/renderer/components/terminal/XTermSurface.tsx
 #: src/renderer/components/thread/CopyValueButton.tsx
-#: src/renderer/views/SettingsOverlay/parts/RemoteAccessSettings.tsx
+#: src/renderer/views/SettingsOverlay/parts/RemoteAccessPairingCard.tsx
 msgid "Copy"
 msgstr "コピー"
 
@@ -5174,7 +5170,7 @@ msgstr "コードをコピーする"
 msgid "Copy Current URL"
 msgstr "現在の URL をコピー"
 
-#: src/renderer/views/SettingsOverlay/parts/RemoteAccessSettings.tsx
+#: src/renderer/views/SettingsOverlay/parts/RemoteAccessPairingCard.tsx
 msgid "Copy desktop endpoint"
 msgstr "デスクトップエンドポイントをコピー"
 
@@ -5219,11 +5215,11 @@ msgstr "メッセージをコピーする"
 msgid "Copy number"
 msgstr "番号をコピー"
 
-#: src/renderer/views/SettingsOverlay/parts/RemoteAccessSettings.tsx
+#: src/renderer/views/SettingsOverlay/parts/RemoteAccessPairingCard.tsx
 msgid "Copy pairing link"
 msgstr "ペアリングリンクをコピー"
 
-#: src/renderer/views/SettingsOverlay/parts/RemoteAccessSettings.tsx
+#: src/renderer/views/SettingsOverlay/parts/RemoteAccessPairingCard.tsx
 msgid "Copy pairing token"
 msgstr "ペアリングトークンをコピー"
 
@@ -5708,6 +5704,7 @@ msgstr "クレジット"
 #: src/renderer/components/thread/CrewDockSection.tsx
 #: src/renderer/components/thread/MoveThreadAgentComposer.tsx
 #: src/renderer/components/thread/ThreadComposerSection.tsx
+#: src/renderer/components/thread/ThreadDocksPanel.tsx
 #: src/renderer/components/thread/ThreadDraftView.tsx
 #: src/renderer/views/ExperimentView/parts/ExperimentWinnerCrewActions.tsx
 msgid "Crew"
@@ -5780,7 +5777,7 @@ msgstr "Crew：{subagent}"
 #: src/renderer/views/SettingsOverlay/parts/McpServersSettings.tsx
 #: src/renderer/views/SettingsOverlay/parts/MobileSettingsIndex.tsx
 #: src/renderer/views/SettingsOverlay/parts/settingsNavigation.tsx
-#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndex.ts
+#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndexAgentEntries.ts
 msgid "Crews"
 msgstr "クルー"
 
@@ -5854,6 +5851,7 @@ msgstr "Crossagent：{subagent}"
 #: src/renderer/components/plugins/pluginCopy.ts
 #: src/renderer/components/providers/settings/ProviderMcpServersSection.tsx
 #: src/renderer/components/thread/ChatPane/parts/items/ActiveSubAgentTile.tsx
+#: src/renderer/components/thread/ThreadDocksPanel.tsx
 #: src/renderer/views/SettingsOverlay/parts/McpServersSettings.tsx
 msgid "Crossagents"
 msgstr "Crossagents"
@@ -5911,7 +5909,7 @@ msgstr "現在の連続日数"
 #: src/renderer/commands/shortcutCatalog.ts
 #: src/renderer/components/providers/codex/index.tsx
 #: src/renderer/views/SchedulesView/ScheduleEditor.tsx
-#: src/renderer/views/SettingsOverlay/parts/AcpRegistrySettings.tsx
+#: src/renderer/views/SettingsOverlay/parts/AcpRegistryAgentCard.tsx
 #: src/renderer/views/SettingsOverlay/parts/AISettings.tsx
 #: src/renderer/views/SettingsOverlay/parts/settingsOptions.ts
 msgid "Custom"
@@ -5937,12 +5935,12 @@ msgstr "カスタムコンテキストウィンドウ"
 msgid "Custom endpoint"
 msgstr "カスタムエンドポイント"
 
-#: src/renderer/views/SettingsOverlay/parts/MemorySettings.tsx
+#: src/renderer/views/SettingsOverlay/parts/MemorySettingsFields.tsx
 msgid "Custom idle delay"
 msgstr "カスタムの待機"
 
-#: src/renderer/views/SettingsOverlay/parts/MemorySettings.tsx
-#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndex.ts
+#: src/renderer/views/SettingsOverlay/parts/MemorySettingsFields.tsx
+#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndexAgentEntries.ts
 msgid "Custom idle minutes"
 msgstr "カスタムの待機分数"
 
@@ -6081,13 +6079,13 @@ msgstr "DeepSeek Web API 課金"
 #: src/renderer/components/providers/settings/CodexAdvancedSettings.tsx
 #: src/renderer/views/ProjectSettingsOverlay/parts/ProjectIconPicker.tsx
 #: src/renderer/views/ProjectSettingsOverlay/parts/ProjectIconSources.tsx
-#: src/renderer/views/SettingsOverlay/parts/MemorySettings.tsx
+#: src/renderer/views/SettingsOverlay/parts/MemorySettingsFields.tsx
 #: src/renderer/views/SettingsOverlay/parts/TerminalFontPicker.tsx
 #: src/renderer/views/SettingsOverlay/parts/TerminalFontSetting.tsx
 msgid "Default"
 msgstr "デフォルト"
 
-#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndex.ts
+#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndexAgentEntries.ts
 #: src/renderer/views/SettingsOverlay/parts/UsageSettings.tsx
 msgid "Default auto-refresh (minutes)"
 msgstr "既定の自動更新 (分)"
@@ -6154,12 +6152,12 @@ msgstr "他の AI エージェントに作業を委任します。"
 #: src/renderer/views/MainView/parts/Sidebar/parts/SidebarThreadRow.tsx
 #: src/renderer/views/PullRequestsOverlay/changes/inlineComments.tsx
 #: src/renderer/views/SchedulesView/SchedulesView.tsx
-#: src/renderer/views/SettingsOverlay/parts/AcpRegistrySettings.tsx
+#: src/renderer/views/SettingsOverlay/parts/AcpRegistryAgentCard.tsx
 #: src/renderer/views/SettingsOverlay/parts/ArchivedThreadsSettings.tsx
 #: src/renderer/views/SettingsOverlay/parts/CrewsSettings.tsx
 #: src/renderer/views/SettingsOverlay/parts/CustomThemes.tsx
 #: src/renderer/views/SettingsOverlay/parts/EnvironmentSettingsSection.tsx
-#: src/renderer/views/SettingsOverlay/parts/MemoryCatalogDialog.tsx
+#: src/renderer/views/SettingsOverlay/parts/MemoryCatalogRow.tsx
 #: src/renderer/views/SettingsOverlay/parts/settingsOptions.ts
 #: src/renderer/views/SettingsOverlay/parts/WorkspacesSettings.tsx
 msgid "Delete"
@@ -6229,7 +6227,7 @@ msgstr "環境を削除"
 msgid "Delete file"
 msgstr "ファイルの削除"
 
-#: src/renderer/views/SettingsOverlay/parts/MemoryCatalogDialog.tsx
+#: src/renderer/views/SettingsOverlay/parts/MemoryCatalogRow.tsx
 msgid "Delete memory?"
 msgstr "メモリを削除しますか？"
 
@@ -6320,7 +6318,7 @@ msgstr "削除"
 msgid "Deleted schedule"
 msgstr "削除されたスケジュール"
 
-#: src/renderer/views/SettingsOverlay/parts/AcpRegistrySettings.tsx
+#: src/renderer/views/SettingsOverlay/parts/AcpRegistryAgentCard.tsx
 msgid "Deleting"
 msgstr "削除中"
 
@@ -6370,7 +6368,7 @@ msgstr "デザイナー"
 msgid "Designs and builds UI from the design system and platform guidelines, verifies it in the running app with screenshots, and reports the changes with evidence."
 msgstr "デザインシステムとプラットフォームのガイドラインに沿ってUIを設計・実装し、実行中のアプリでスクリーンショットにより検証して、変更点を根拠とともに報告します。"
 
-#: src/renderer/views/SettingsOverlay/parts/RemoteAccessSettings.tsx
+#: src/renderer/views/SettingsOverlay/parts/RemoteAccessPairingCard.tsx
 msgid "Desktop endpoint"
 msgstr "デスクトップエンドポイント"
 
@@ -6422,7 +6420,8 @@ msgid "Detect agents on this machine"
 msgstr "このマシンでエージェントを検出"
 
 #: src/renderer/views/MainView/parts/RightPanel/parts/PortsPanel/PortsPanel.tsx
-#: src/renderer/views/SettingsOverlay/parts/AcpRegistrySettings.tsx
+#: src/renderer/views/SettingsOverlay/parts/AcpNativeProviderCard.tsx
+#: src/renderer/views/SettingsOverlay/parts/AcpRegistryAgentCard.tsx
 msgid "Detected"
 msgstr "検出済み"
 
@@ -6628,7 +6627,7 @@ msgid "Disable Chrome MCP"
 msgstr "Chrome MCPを無効にする"
 
 #: src/renderer/views/SettingsOverlay/parts/DevSettings.tsx
-#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndex.ts
+#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndexAgentEntries.ts
 msgid "Disable CLI hook plugin (L1)"
 msgstr "CLI フック プラグインを無効にする (L1)"
 
@@ -6733,7 +6732,7 @@ msgstr "請求額を切断"
 
 #: src/renderer/components/plugins/PluginServiceAccounts.tsx
 #: src/renderer/views/SettingsOverlay/parts/EnvironmentSettingsSection.tsx
-#: src/renderer/views/SettingsOverlay/parts/RemoteAccessSettings.tsx
+#: src/renderer/views/SettingsOverlay/parts/RemoteAccessPairingCard.tsx
 msgid "Disconnected"
 msgstr "切断済み"
 
@@ -6815,7 +6814,7 @@ msgstr "右にドッキング"
 msgid "Docks"
 msgstr "ドック"
 
-#: src/renderer/views/SettingsOverlay/parts/AcpRegistrySettings.tsx
+#: src/renderer/views/SettingsOverlay/parts/AcpNativeProviderCard.tsx
 msgid "Docs"
 msgstr "ドキュメント"
 
@@ -6873,8 +6872,8 @@ msgstr "完了 ({doneCount})"
 msgid "Done ({remainingSeconds}s)"
 msgstr "完了 ({remainingSeconds}秒)"
 
-#: src/renderer/views/SettingsOverlay/parts/MemorySettings.tsx
-#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndex.ts
+#: src/renderer/views/SettingsOverlay/parts/MemorySettingsFields.tsx
+#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndexAgentEntries.ts
 msgid "Done, archive, unload, and delete still capture immediately when allowed."
 msgstr "完了、アーカイブ、アンロード、削除は、許可されていればすぐ取り込みます。"
 
@@ -6984,7 +6983,7 @@ msgid "Drag"
 msgstr "ドラッグ"
 
 #: src/renderer/views/SettingsOverlay/parts/ModelOrderSection.tsx
-#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndex.ts
+#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndexAgentEntries.ts
 msgid "Drag to reorder how providers appear in the model picker."
 msgstr "ドラッグして、モデル ピッカーでのプロバイダーの表示順序を変更します。"
 
@@ -7014,8 +7013,8 @@ msgstr "整理が完了しました: {report}"
 msgid "Dream finished."
 msgstr "整理が完了しました。"
 
-#: src/renderer/views/SettingsOverlay/parts/MemorySettings.tsx
-#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndex.ts
+#: src/renderer/views/SettingsOverlay/parts/MemorySettingsFields.tsx
+#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndexAgentEntries.ts
 msgid "Dream model"
 msgstr "整理モデル"
 
@@ -7023,8 +7022,8 @@ msgstr "整理モデル"
 msgid "Dream now"
 msgstr "今すぐ整理"
 
-#: src/renderer/views/SettingsOverlay/parts/MemorySettings.tsx
-#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndex.ts
+#: src/renderer/views/SettingsOverlay/parts/MemorySettingsFields.tsx
+#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndexAgentEntries.ts
 msgid "Dream schedule"
 msgstr "整理の間隔"
 
@@ -7050,7 +7049,7 @@ msgid "Drop here to attach"
 msgstr "ここにドロップして添付します"
 
 #: src/renderer/views/SettingsOverlay/parts/DevSettings.tsx
-#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndex.ts
+#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndexAgentEntries.ts
 msgid "Drops incoming hook envelopes on the supervisor so agents fall back to L2 (OSC 9;4 progress) without touching install or iTerm2 notifications. Takes effect on the next hook event — no restart needed."
 msgstr "受信したフック エンベロープをスーパーバイザー側で破棄し、インストールや iTerm2 通知に影響を与えずにエージェントが L2 (OSC 9;4 の進行状況) にフォールバックするようにします。次のフック イベントから有効になります。再起動は不要です。"
 
@@ -7105,7 +7104,7 @@ msgstr "朝型: 最近の {percent}% のプロンプトは午前10時前でし�
 #: src/renderer/views/PullRequestsOverlay/parts/PrCommentBody.tsx
 #: src/renderer/views/PullRequestsOverlay/summary/DescriptionCard.tsx
 #: src/renderer/views/SettingsOverlay/parts/EnvironmentSettingsSection.tsx
-#: src/renderer/views/SettingsOverlay/parts/MemoryCatalogDialog.tsx
+#: src/renderer/views/SettingsOverlay/parts/MemoryCatalogRow.tsx
 #: src/renderer/views/SettingsOverlay/parts/ProfileSettings.tsx
 msgid "Edit"
 msgstr "編集"
@@ -7200,7 +7199,7 @@ msgstr "テーマを編集"
 msgid "Edit title"
 msgstr "タイトルを編集"
 
-#: src/renderer/views/SettingsOverlay/parts/MemoryCatalogDialog.tsx
+#: src/renderer/views/SettingsOverlay/parts/MemoryCatalogRow.tsx
 msgid "Edited by you"
 msgstr "あなたが編集"
 
@@ -7605,7 +7604,7 @@ msgstr "{every} 時間ごと"
 msgid "Every {every} minutes"
 msgstr "{every} 分ごと"
 
-#: src/renderer/views/SettingsOverlay/parts/MemorySettings.tsx
+#: src/renderer/views/SettingsOverlay/parts/MemorySettingsFields.tsx
 msgid "Every 3 days"
 msgstr "3 日ごと"
 
@@ -7640,7 +7639,7 @@ msgid "Exclude from sync"
 msgstr "同期から除外"
 
 #: src/renderer/views/SettingsOverlay/parts/SearchExcludeBody.tsx
-#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndex.ts
+#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndexAgentEntries.ts
 msgid "Exclude patterns"
 msgstr "パターンを除外する"
 
@@ -7740,7 +7739,7 @@ msgstr "メディアを展開"
 msgid "Expand thread info"
 msgstr "スレッド情報を展開"
 
-#: src/renderer/views/SettingsOverlay/parts/RemoteAccessSettings.tsx
+#: src/renderer/views/SettingsOverlay/parts/RemoteAccessPairingCard.tsx
 msgid "Expand to review or revoke access."
 msgstr "展開してアクセスを確認または取り消します。"
 
@@ -8049,7 +8048,7 @@ msgstr "お気に入り"
 msgid "Favorites"
 msgstr "お気に入り"
 
-#: src/renderer/views/SettingsOverlay/parts/MemoryCatalogDialog.tsx
+#: src/renderer/views/SettingsOverlay/parts/MemoryCatalogRow.tsx
 msgid "Feedback"
 msgstr "フィードバック"
 
@@ -8167,7 +8166,7 @@ msgid "Files for {projectName}"
 msgstr "{projectName}のファイル"
 
 #: src/renderer/views/SettingsOverlay/parts/SearchExcludeBody.tsx
-#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndex.ts
+#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndexAgentEntries.ts
 msgid "Files matching these globs are hidden from the @file mention search."
 msgstr "これらのグロブに一致するファイルは、@file メンション検索から非表示になります。"
 
@@ -8608,8 +8607,8 @@ msgstr "固定されたワークツリーのソースがローカルブランチ
 
 #: src/renderer/components/providers/codex/index.tsx
 #: src/renderer/components/providers/composerControlBuilders.tsx
-msgid "Full access"
-msgstr "フルアクセス"
+#~ msgid "Full access"
+#~ msgstr "フルアクセス"
 
 #: src/renderer/components/mcp/McpServerEditor.tsx
 msgid "Full configuration"
@@ -8702,13 +8701,13 @@ msgstr "生成された画像"
 
 #: src/renderer/views/SettingsOverlay/parts/AISettings.tsx
 #: src/renderer/views/SettingsOverlay/parts/RemoteHostSettingsSection.tsx
-#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndex.ts
+#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndexAgentEntries.ts
 msgid "Generates commit messages from staged changes."
 msgstr "ステージされた変更からコミットメッセージを生成します。"
 
 #: src/renderer/views/SettingsOverlay/parts/AISettings.tsx
 #: src/renderer/views/SettingsOverlay/parts/RemoteHostSettingsSection.tsx
-#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndex.ts
+#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndexAgentEntries.ts
 msgid "Generates short titles for new threads."
 msgstr "新しいスレッドの短いタイトルを生成します。"
 
@@ -8830,6 +8829,7 @@ msgstr "グローバル"
 #: src/renderer/components/skills/SkillImportModal.tsx
 #: src/renderer/components/thread/ThreadCommandPanel.tsx
 #: src/renderer/views/SettingsOverlay/parts/MemoryCatalogDialog.tsx
+#: src/renderer/views/SettingsOverlay/parts/MemoryCatalogRow.tsx
 #: src/renderer/views/SettingsOverlay/parts/MemoryEditorDialog.tsx
 msgid "Global"
 msgstr "グローバル"
@@ -9432,7 +9432,8 @@ msgid "ID the server exposes after loading"
 msgstr "読み込み後にサーバーが公開する ID"
 
 #. placeholder {0}: agent.id
-#: src/renderer/views/SettingsOverlay/parts/AcpRegistrySettings.tsx
+#: src/renderer/views/SettingsOverlay/parts/AcpNativeProviderCard.tsx
+#: src/renderer/views/SettingsOverlay/parts/AcpRegistryAgentCard.tsx
 msgid "ID: {0}"
 msgstr "ID:{0}"
 
@@ -9656,8 +9657,8 @@ msgstr "非アクティブ"
 msgid "Include in sync"
 msgstr "同期に追加"
 
-#: src/renderer/views/SettingsOverlay/parts/MemorySettings.tsx
-#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndex.ts
+#: src/renderer/views/SettingsOverlay/parts/MemorySettingsFields.tsx
+#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndexAgentEntries.ts
 msgid "Include memory when a thread starts."
 msgstr "スレッド開始時にメモリを含める。"
 
@@ -9809,7 +9810,8 @@ msgstr "インストールする"
 #: src/renderer/components/providers/opencode/OpenCodePluginManager.tsx
 #: src/renderer/components/skills/SkillMarketplaceModal.tsx
 #: src/renderer/components/thread/DraftHookInstallProposal.tsx
-#: src/renderer/views/SettingsOverlay/parts/AcpRegistrySettings.tsx
+#: src/renderer/views/SettingsOverlay/parts/AcpNativeProviderCard.tsx
+#: src/renderer/views/SettingsOverlay/parts/AcpRegistryAgentCard.tsx
 #: src/renderer/views/SettingsOverlay/parts/CursorSdkRuntimeSetup.tsx
 #: src/renderer/views/SettingsOverlay/parts/GeneralSettings.tsx
 #: src/renderer/views/SettingsOverlay/parts/HexSetupDialog.tsx
@@ -9833,7 +9835,7 @@ msgstr "{0}をインストールしてスレッドを作成します。"
 msgid "Install {0}."
 msgstr "{0}をインストールします。"
 
-#: src/renderer/views/SettingsOverlay/parts/SingleAgentSettings/SingleAgentSettings.tsx
+#: src/renderer/views/SettingsOverlay/parts/SingleAgentSettings/parts/AgentEnvironmentSection.tsx
 msgid "Install {badge}"
 msgstr "{badge}をインストール"
 
@@ -9866,7 +9868,7 @@ msgstr "{environment} に Antigravity をインストール"
 msgid "Install app"
 msgstr "アプリをインストール"
 
-#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndex.ts
+#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndexAgentEntries.ts
 msgid "Install bundles of skills and MCP servers built for the Agent Plugins specification."
 msgstr "Agent Plugins 仕様に基づいて作られたスキルとMCPサーバーのバンドルをインストールします。"
 
@@ -10001,7 +10003,8 @@ msgstr "このクライアントではインストール済みフォントを選
 msgid "Installed, turned off"
 msgstr "インストール済み、オフ"
 
-#: src/renderer/views/SettingsOverlay/parts/AcpRegistrySettings.tsx
+#: src/renderer/views/SettingsOverlay/parts/AcpNativeProviderCard.tsx
+#: src/renderer/views/SettingsOverlay/parts/AcpRegistryAgentCard.tsx
 #: src/renderer/views/SettingsOverlay/parts/SingleAgentSettings/parts/AgentEnvironmentRow.tsx
 msgid "Installing"
 msgstr "インストール中"
@@ -10163,7 +10166,7 @@ msgid "Keep me on track"
 msgstr "順調に進める"
 
 #: src/renderer/views/SettingsOverlay/parts/ModelOrderSection.tsx
-#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndex.ts
+#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndexAgentEntries.ts
 msgid "Keep one provider order everywhere. Turn off to arrange per machine."
 msgstr "すべてのマシンで同じプロバイダー順序を使用します。オフにするとマシンごとに並べ替えられます。"
 
@@ -10222,7 +10225,7 @@ msgstr "ラベル"
 msgid "Labels cannot be saved while the review is busy. Close this panel again to retry."
 msgstr "レビューが処理中のあいだはラベルを保存できません。このパネルをもう一度閉じて、再試行してください。"
 
-#: src/renderer/views/SettingsOverlay/parts/RemoteAccessSettings.tsx
+#: src/renderer/views/SettingsOverlay/parts/RemoteAccessPairingCard.tsx
 msgid "LAN"
 msgstr "LAN"
 
@@ -10291,11 +10294,11 @@ msgid "Last 7 days"
 msgstr "過去 7 日間"
 
 #. placeholder {0}: formatSessionTime(session.lastConnectedAt)
-#: src/renderer/views/SettingsOverlay/parts/RemoteAccessSettings.tsx
+#: src/renderer/views/SettingsOverlay/parts/RemoteAccessPairingCard.tsx
 msgid "Last connected: {0}"
 msgstr "最終接続: {0}"
 
-#: src/renderer/views/SettingsOverlay/parts/RemoteAccessSettings.tsx
+#: src/renderer/views/SettingsOverlay/parts/RemoteAccessPairingCard.tsx
 msgid "Last connected: unknown"
 msgstr "最終接続: 不明"
 
@@ -10363,8 +10366,8 @@ msgid "Lead + Sidekick"
 msgstr "主モデル + 補助モデル"
 
 #: src/renderer/components/composer/MemoryAddMenu.tsx
-#: src/renderer/views/SettingsOverlay/parts/MemorySettings.tsx
-#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndex.ts
+#: src/renderer/views/SettingsOverlay/parts/MemorySettingsFields.tsx
+#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndexAgentEntries.ts
 msgid "Learn from chats"
 msgstr "チャットから学ぶ"
 
@@ -10760,7 +10763,7 @@ msgstr "読み込み中…"
 #: src/renderer/components/common/RemoteServerPicker.tsx
 #: src/renderer/utils/machineLabels.ts
 #: src/renderer/views/ProfileOverlay/parts/ProfileHeader.tsx
-#: src/renderer/views/SettingsOverlay/parts/RemoteAccessSettings.tsx
+#: src/renderer/views/SettingsOverlay/parts/RemoteAccessPairingCard.tsx
 #: src/renderer/views/SettingsOverlay/parts/UsageSettings.tsx
 msgid "Local"
 msgstr "ローカル"
@@ -10802,8 +10805,8 @@ msgid "Location and maps"
 msgstr "位置情報と地図"
 
 #: src/renderer/views/ProjectSettingsOverlay/parts/ProjectIconPicker.tsx
-msgid "Location glyph"
-msgstr "場所グリフ"
+#~ msgid "Location glyph"
+#~ msgstr "場所グリフ"
 
 #: src/renderer/components/layout/UnifiedRightPanel.tsx
 msgid "Lock panel to the open thread"
@@ -10846,14 +10849,16 @@ msgid "Logging out"
 msgstr "ログアウト中"
 
 #: src/renderer/views/LoginTerminalOverlay/LoginTerminalOverlay.tsx
-#: src/renderer/views/SettingsOverlay/parts/SingleAgentSettings/SingleAgentSettings.tsx
+#: src/renderer/views/SettingsOverlay/parts/SingleAgentSettings/parts/useAgentEnvironmentControllers.ts
 msgid "login"
 msgstr "ログイン"
 
 #: src/renderer/components/providers/devin/profileSettings.tsx
 #: src/renderer/components/thread/ThreadAuthRequiredDock.tsx
-#: src/renderer/views/SettingsOverlay/parts/AcpRegistrySettings.tsx
+#: src/renderer/views/SettingsOverlay/parts/AcpNativeProviderCard.tsx
+#: src/renderer/views/SettingsOverlay/parts/AcpRegistryAgentCard.tsx
 #: src/renderer/views/SettingsOverlay/parts/SingleAgentSettings/parts/AgentEnvironmentRow.tsx
+#: src/renderer/views/SettingsOverlay/parts/SingleAgentSettings/parts/useAgentEnvironmentControllers.ts
 #: src/renderer/views/SettingsOverlay/parts/SingleAgentSettings/SingleAgentSettings.tsx
 msgid "Login"
 msgstr "ログイン"
@@ -10985,7 +10990,7 @@ msgstr "プロジェクトを管理"
 msgid "Manage providers"
 msgstr "プロバイダーを管理"
 
-#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndex.ts
+#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndexAgentEntries.ts
 #: src/renderer/views/SettingsOverlay/parts/SkillsSettings.tsx
 msgid "Manage shared skills across global and project scopes."
 msgstr "グローバルおよびプロジェクトスコープの共有スキルを管理します。"
@@ -10995,7 +11000,7 @@ msgid "Manage the Devin account used by this profile."
 msgstr "このプロファイルで使用するDevinアカウントを管理します。"
 
 #: src/renderer/views/SettingsOverlay/parts/McpServersSettings.tsx
-#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndex.ts
+#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndexAgentEntries.ts
 msgid "Manage the MCP server configurations Poracode adds when starting supported agents. Workspace servers can be configured in each project's settings."
 msgstr "対応エージェントの起動時にPoracodeが追加するMCPサーバー設定を管理します。ワークスペースのサーバーは、各プロジェクトの設定で構成できます。"
 
@@ -11050,7 +11055,7 @@ msgstr "このホストで管理"
 msgid "Manual connection"
 msgstr "手動接続"
 
-#: src/renderer/views/SettingsOverlay/parts/MemorySettings.tsx
+#: src/renderer/views/SettingsOverlay/parts/MemorySettingsFields.tsx
 msgid "Manual only"
 msgstr "手動のみ"
 
@@ -11330,7 +11335,7 @@ msgstr "MCPサーバー"
 #: src/renderer/views/SettingsOverlay/parts/McpServersSettings.tsx
 #: src/renderer/views/SettingsOverlay/parts/MobileSettingsIndex.tsx
 #: src/renderer/views/SettingsOverlay/parts/settingsNavigation.tsx
-#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndex.ts
+#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndexAgentEntries.ts
 msgid "MCP Servers"
 msgstr "MCPサーバー"
 
@@ -11380,7 +11385,7 @@ msgid "Memory"
 msgstr "メモリ"
 
 #: src/renderer/components/composer/MemoryAddMenu.tsx
-#: src/renderer/views/SettingsOverlay/parts/MemoryCatalogDialog.tsx
+#: src/renderer/views/SettingsOverlay/parts/MemoryCatalogRow.tsx
 msgid "Memory actions"
 msgstr "メモリ操作"
 
@@ -11406,8 +11411,8 @@ msgstr "{crownedLabel} の変更を {mergeTarget} にマージしますか？"
 msgid "Merge & Remove"
 msgstr "マージして削除"
 
-#: src/renderer/views/SettingsOverlay/parts/MemorySettings.tsx
-#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndex.ts
+#: src/renderer/views/SettingsOverlay/parts/MemorySettingsFields.tsx
+#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndexAgentEntries.ts
 msgid "Merge and retire notes. Skipped when nothing new was captured."
 msgstr "メモを統合し、不要なものを外します。新しい取り込みがなければスキップします。"
 
@@ -12032,7 +12037,7 @@ msgstr "名前は必須です。"
 msgid "Name your project and choose where to create it."
 msgstr "プロジェクトに名前を付け、作成する場所を選択します。"
 
-#: src/renderer/views/SettingsOverlay/parts/AcpRegistrySettings.tsx
+#: src/renderer/views/SettingsOverlay/parts/AcpNativeProviderCard.tsx
 msgid "Native"
 msgstr "ネイティブ"
 
@@ -12044,7 +12049,7 @@ msgstr "ネイティブMCP設定を更新しました。新しいCLIセッショ
 msgid "Native Providers"
 msgstr "ネイティブプロバイダー"
 
-#: src/renderer/views/SettingsOverlay/parts/AcpRegistrySettings.tsx
+#: src/renderer/views/SettingsOverlay/parts/AcpRegistryAgentCard.tsx
 msgid "Native support"
 msgstr "ネイティブサポート"
 
@@ -12110,10 +12115,10 @@ msgid "Never"
 msgstr "しない"
 
 #: src/renderer/components/providers/kimi/index.tsx
-msgid "Never Ask"
-msgstr "確認しない"
+#~ msgid "Never Ask"
+#~ msgstr "確認しない"
 
-#: src/renderer/views/SettingsOverlay/parts/MemorySettings.tsx
+#: src/renderer/views/SettingsOverlay/parts/MemorySettingsFields.tsx
 msgid "Never capture deleted threads"
 msgstr "削除したスレッドは取り込まない"
 
@@ -12143,7 +12148,7 @@ msgstr "新しいチャット"
 msgid "New Claude profile config directory"
 msgstr "新しい Claude プロファイル設定ディレクトリ"
 
-#: src/renderer/views/SettingsOverlay/parts/RemoteAccessSettings.tsx
+#: src/renderer/views/SettingsOverlay/parts/RemoteAccessPairingCard.tsx
 msgid "New code"
 msgstr "新しいコード"
 
@@ -12193,7 +12198,7 @@ msgstr "新しいMCPサーバー"
 msgid "new model"
 msgstr "新しいモデル"
 
-#: src/renderer/views/SettingsOverlay/parts/RemoteAccessSettings.tsx
+#: src/renderer/views/SettingsOverlay/parts/RemoteAccessPairingCard.tsx
 msgid "New phones, tablets, and browsers appear here after pairing."
 msgstr "新しい電話、タブレット、ブラウザーはペアリング後にここに表示されます。"
 
@@ -12260,7 +12265,7 @@ msgid "New thread from this to-do"
 msgstr "この ToDo からの新しいスレッド"
 
 #. placeholder {0}: project.name
-#. placeholder {0}: props.projectName
+#. placeholder {0}: props.projectName ?? props.project?.name ?? ""
 #: src/renderer/components/thread/ThreadHeaderProject.tsx
 #: src/renderer/views/HomeView.tsx
 msgid "New thread in {0}"
@@ -12717,7 +12722,7 @@ msgstr "出力はまだありません"
 msgid "No package plugins installed."
 msgstr "プラグインパッケージはインストールされていません。"
 
-#: src/renderer/views/SettingsOverlay/parts/RemoteAccessSettings.tsx
+#: src/renderer/views/SettingsOverlay/parts/RemoteAccessPairingCard.tsx
 msgid "No paired devices yet."
 msgstr "ペアリング済みデバイスはまだありません。"
 
@@ -12985,7 +12990,7 @@ msgid "Not detected on this machine yet."
 msgstr "このマシンではまだ検出されていません。"
 
 #: src/renderer/views/SettingsOverlay/parts/nativeAgentRuntimes.ts
-#: src/renderer/views/SettingsOverlay/parts/SingleAgentSettings/SingleAgentSettings.tsx
+#: src/renderer/views/SettingsOverlay/parts/SingleAgentSettings/parts/AgentEnvironmentSection.tsx
 msgid "not installed"
 msgstr "未インストール"
 
@@ -13236,7 +13241,7 @@ msgstr "サーバー上"
 msgid "Once on {0}"
 msgstr "{0}に1回"
 
-#: src/renderer/views/SettingsOverlay/parts/MemorySettings.tsx
+#: src/renderer/views/SettingsOverlay/parts/MemorySettingsFields.tsx
 msgid "Once per day"
 msgstr "1 日 1 回"
 
@@ -13273,7 +13278,7 @@ msgstr "オンライン"
 msgid "Only chat threads can move to another machine."
 msgstr "別のマシンに移動できるのはチャットスレッドだけです。"
 
-#: src/renderer/views/SettingsOverlay/parts/MemorySettings.tsx
+#: src/renderer/views/SettingsOverlay/parts/MemorySettingsFields.tsx
 msgid "Only on archive or done"
 msgstr "アーカイブまたは完了のときだけ"
 
@@ -13286,7 +13291,7 @@ msgstr "会話だけが移動します。このフォルダーは Git リポジ�
 msgid "Only the end of the output is shown ({0} bytes)."
 msgstr "出力の最後のみを表示しています（{0} バイト）。"
 
-#: src/renderer/views/SettingsOverlay/parts/MemorySettings.tsx
+#: src/renderer/views/SettingsOverlay/parts/MemorySettingsFields.tsx
 msgid "Only when a thread is done or archived"
 msgstr "スレッドが完了またはアーカイブされたときだけ"
 
@@ -13298,7 +13303,7 @@ msgstr "焦点が合っていないときのみ"
 msgid "Only whitespace changes"
 msgstr "空白の変更のみ"
 
-#: src/renderer/views/SettingsOverlay/parts/RemoteAccessSettings.tsx
+#: src/renderer/views/SettingsOverlay/parts/RemoteAccessPairingCard.tsx
 msgid "Only works on this computer."
 msgstr "このコンピューターでのみ使用できます。"
 
@@ -13314,7 +13319,7 @@ msgstr "このプルリクエストでは自分のコメントのみ編集でき
 #: src/renderer/utils/prStatus.ts
 #: src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/parts/PrSection.tsx
 #: src/renderer/views/PullRequestsOverlay/list/PrListMenuSections.tsx
-#: src/renderer/views/SettingsOverlay/parts/RemoteAccessSettings.tsx
+#: src/renderer/views/SettingsOverlay/parts/RemoteAccessPairingCard.tsx
 msgid "Open"
 msgstr "開く"
 
@@ -13548,7 +13553,7 @@ msgid "Open link"
 msgstr "リンクを開く"
 
 #: src/renderer/views/SettingsOverlay/parts/BrowserSettings.tsx
-#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndex.ts
+#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndexAgentEntries.ts
 msgid "Open links in"
 msgstr "リンクを開く"
 
@@ -13764,7 +13769,7 @@ msgstr "Poracode のデスクトップ制御ツールでデスクトップアプ
 msgid "Operate sessions"
 msgstr "セッションを操作"
 
-#: src/renderer/views/SettingsOverlay/parts/RemoteAccessSettings.tsx
+#: src/renderer/views/SettingsOverlay/parts/RemoteAccessPairingCard.tsx
 msgid "Operator"
 msgstr "オペレーター"
 
@@ -13989,11 +13994,11 @@ msgstr "このデバイスで {0} をペアリングしました。"
 msgid "Paired connection"
 msgstr "ペアリング済みの接続"
 
-#: src/renderer/views/SettingsOverlay/parts/RemoteAccessSettings.tsx
+#: src/renderer/views/SettingsOverlay/parts/RemoteAccessPairingCard.tsx
 msgid "Paired devices"
 msgstr "ペアリング済みデバイス"
 
-#: src/renderer/views/SettingsOverlay/parts/RemoteAccessSettings.tsx
+#: src/renderer/views/SettingsOverlay/parts/RemoteAccessPairingCard.tsx
 msgid "Pairing access"
 msgstr "ペアリングの権限"
 
@@ -14004,11 +14009,11 @@ msgstr "ペアリングの期限が切れました。再接続するにはもう
 
 #: src/renderer/views/MainView/parts/BrowserConnectionPage/parts/PairingChrome.tsx
 #: src/renderer/views/SettingsOverlay/parts/MobileRemoteServersSettings.tsx
-#: src/renderer/views/SettingsOverlay/parts/RemoteAccessSettings.tsx
+#: src/renderer/views/SettingsOverlay/parts/RemoteAccessPairingCard.tsx
 msgid "Pairing link"
 msgstr "ペアリングリンク"
 
-#: src/renderer/views/SettingsOverlay/parts/RemoteAccessSettings.tsx
+#: src/renderer/views/SettingsOverlay/parts/RemoteAccessPairingCard.tsx
 msgid "Pairing token"
 msgstr "ペアリングトークン"
 
@@ -14251,6 +14256,11 @@ msgstr "許可"
 msgid "Permission"
 msgstr "権限"
 
+#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndex.ts
+#: src/renderer/views/SettingsOverlay/parts/ThreadSettings.tsx
+msgid "Permission pickers show every agent mode instead of only Auto and Trusted."
+msgstr "権限の選択肢に「自動」と「完全信頼」だけでなく、エージェントのすべてのモードを表示します。"
+
 #: src/renderer/components/providers/devin/cloudProfileSettings.tsx
 msgid "Persona (optional)"
 msgstr "ペルソナ（省略可）"
@@ -14311,7 +14321,7 @@ msgstr "OpenAI 互換のエンドポイントとモデルを固定します。�
 #: src/renderer/components/common/BranchSelector/parts/BranchListBox.tsx
 #: src/renderer/components/thread/CompactThreadHeader.tsx
 #: src/renderer/views/MainView/parts/Sidebar/parts/useThreadActionMenu.tsx
-#: src/renderer/views/SettingsOverlay/parts/MemoryCatalogDialog.tsx
+#: src/renderer/views/SettingsOverlay/parts/MemoryCatalogRow.tsx
 #: src/renderer/views/SettingsOverlay/parts/MemoryEditorDialog.tsx
 msgid "Pin to top"
 msgstr "トップにピン留めする"
@@ -14328,7 +14338,7 @@ msgstr "ピンク"
 #: src/renderer/components/common/BranchSelector/parts/useBranchList.ts
 #: src/renderer/views/MainView/parts/Sidebar/parts/SortableThreadItem/parts/ThreadItemSuffix.tsx
 #: src/renderer/views/SettingsOverlay/parts/EnvironmentSettingsSection.tsx
-#: src/renderer/views/SettingsOverlay/parts/MemoryCatalogDialog.tsx
+#: src/renderer/views/SettingsOverlay/parts/MemoryCatalogRow.tsx
 msgid "Pinned"
 msgstr "固定された"
 
@@ -14433,7 +14443,7 @@ msgstr "plugin.json はこのビルドが対応していない Agent Plugins バ
 #: src/renderer/views/ProjectSettingsOverlay/ProjectSettingsOverlay.tsx
 #: src/renderer/views/SettingsOverlay/parts/MobileSettingsIndex.tsx
 #: src/renderer/views/SettingsOverlay/parts/settingsNavigation.tsx
-#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndex.ts
+#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndexAgentEntries.ts
 msgid "Plugins"
 msgstr "プラグイン"
 
@@ -14669,8 +14679,8 @@ msgstr "PR タイトル (自動生成するには空のままにしてくださ�
 msgid "Pre-commit hook failed"
 msgstr "コミット前のフックが失敗しました"
 
-#: src/renderer/views/SettingsOverlay/parts/MemorySettings.tsx
-#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndex.ts
+#: src/renderer/views/SettingsOverlay/parts/MemorySettingsFields.tsx
+#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndexAgentEntries.ts
 msgid "Prefer Poracode memory"
 msgstr "Poracode のメモリを優先"
 
@@ -14913,6 +14923,7 @@ msgstr "プロファイル"
 #: src/renderer/views/ProjectSettingsOverlay/ProjectSettingsOverlay.tsx
 #: src/renderer/views/SchedulesView/ScheduleEditor.tsx
 #: src/renderer/views/SettingsOverlay/parts/MemoryCatalogDialog.tsx
+#: src/renderer/views/SettingsOverlay/parts/MemoryCatalogRow.tsx
 #: src/renderer/views/SettingsOverlay/parts/MemoryEditorDialog.tsx
 msgid "Project"
 msgstr "プロジェクト"
@@ -14944,7 +14955,7 @@ msgid "project managed"
 msgstr "プロジェクト管理"
 
 #: src/renderer/views/SettingsOverlay/parts/McpServersSettings.tsx
-#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndex.ts
+#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndexAgentEntries.ts
 msgid "Project MCP servers"
 msgstr "プロジェクトのMCPサーバー"
 
@@ -15128,7 +15139,7 @@ msgstr "プロバイダー"
 #: src/renderer/views/SettingsOverlay/parts/ModelOrderSection.tsx
 #: src/renderer/views/SettingsOverlay/parts/ProfileSettings.tsx
 #: src/renderer/views/SettingsOverlay/parts/ProviderModelVisibilityPopover.tsx
-#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndex.ts
+#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndexAgentEntries.ts
 msgid "Providers"
 msgstr "プロバイダー"
 
@@ -15136,6 +15147,7 @@ msgstr "プロバイダー"
 msgid "Public registry with verified sources and GitHub metrics."
 msgstr "検証済みソースと GitHub 指標を備えた公開レジストリ。"
 
+#: src/renderer/views/SettingsOverlay/parts/RemoteAccessPairingCard.tsx
 #: src/renderer/views/SettingsOverlay/parts/RemoteAccessSettings.tsx
 msgid "Public URL"
 msgstr "公開URL"
@@ -15311,7 +15323,7 @@ msgstr "v{0}への更新待ち"
 msgid "Quit"
 msgstr "終了"
 
-#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndex.ts
+#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndexAgentEntries.ts
 #: src/renderer/views/SettingsOverlay/parts/UsageDisplaySettings.tsx
 msgid "Quota display"
 msgstr "クォータ表示"
@@ -15456,7 +15468,7 @@ msgstr "準備完了。オンにすると、新しいペアリングコードで
 
 #: src/renderer/components/common/EffortContextMenu/EffortContextMenu.tsx
 #: src/renderer/components/common/ProviderModelMenu/ModelConfigurationPanel.tsx
-#: src/renderer/views/SettingsOverlay/parts/MemorySettings.tsx
+#: src/renderer/views/SettingsOverlay/parts/MemorySettingsFields.tsx
 msgid "Reasoning"
 msgstr "推論"
 
@@ -15531,7 +15543,7 @@ msgstr "デバイスに再接続しています…"
 msgid "Reconnecting to the server…"
 msgstr "サーバーに再接続中…"
 
-#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndex.ts
+#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndexAgentEntries.ts
 #: src/renderer/views/SettingsOverlay/parts/UsageDisplaySettings.tsx
 msgid "Reconstructed from local logs at public API rates — it does not reflect your real bill on subscription plans."
 msgstr "ローカルログから公開 API 料金で再構成した値です。サブスクリプションプランでの実際の請求額を示すものではありません。"
@@ -15575,7 +15587,7 @@ msgstr "視差効果を減らす"
 #: src/renderer/components/plugins/PluginCatalogBrowser.tsx
 #: src/renderer/components/plugins/PluginCatalogDetail.tsx
 #: src/renderer/components/plugins/PluginDetail.tsx
-#: src/renderer/views/SettingsOverlay/parts/MemoryCatalogDialog.tsx
+#: src/renderer/views/SettingsOverlay/parts/MemoryCatalogRow.tsx
 msgid "Reference"
 msgstr "参照"
 
@@ -15656,12 +15668,12 @@ msgid "Refresh workflows"
 msgstr "ワークフローを更新"
 
 #. placeholder {0}: status.label
-#: src/renderer/views/SettingsOverlay/parts/SingleAgentSettings/SingleAgentSettings.tsx
+#: src/renderer/views/SettingsOverlay/parts/SingleAgentSettings/parts/useAgentEnvironmentControllers.ts
 msgid "Refreshing {0} authentication status."
 msgstr "{0}認証ステータスを更新しています。"
 
 #. placeholder {0}: status.label
-#: src/renderer/views/SettingsOverlay/parts/SingleAgentSettings/SingleAgentSettings.tsx
+#: src/renderer/views/SettingsOverlay/parts/SingleAgentSettings/parts/useAgentEnvironmentControllers.ts
 msgid "Refreshing {env} {0} authentication status."
 msgstr "{env}{0}認証ステータスを更新しています。"
 
@@ -15716,7 +15728,7 @@ msgstr "リモートアクセス"
 msgid "Remote Access"
 msgstr "リモートアクセス"
 
-#: src/renderer/views/SettingsOverlay/parts/RemoteAccessSettings.tsx
+#: src/renderer/views/SettingsOverlay/parts/RemoteAccessPairingCard.tsx
 msgid "Remote access pairing QR code"
 msgstr "リモートアクセスペアリングQRコード"
 
@@ -15755,7 +15767,7 @@ msgstr "リモート名"
 msgid "Remote server not found."
 msgstr "リモートサーバーが見つかりません。"
 
-#: src/renderer/views/SettingsOverlay/parts/RemoteAccessSettings.tsx
+#: src/renderer/views/SettingsOverlay/parts/RemoteAccessPairingCard.tsx
 msgid "Remote session"
 msgstr "リモートセッション"
 
@@ -15768,7 +15780,7 @@ msgid "Remote URL"
 msgstr "リモートURL"
 
 #: src/renderer/components/common/BranchSelector/BranchSelector.tsx
-#: src/renderer/components/composer/MentionInput.tsx
+#: src/renderer/components/composer/mentionInputHelpers.ts
 #: src/renderer/components/providers/opencode/OpenCodePluginCards.tsx
 #: src/renderer/components/providers/opencode/OpenCodePluginManager.tsx
 #: src/renderer/components/providers/settings/ModelProviderManager.tsx
@@ -16114,8 +16126,8 @@ msgstr "修復"
 msgid "Repeat"
 msgstr "繰り返し"
 
-#: src/renderer/views/SettingsOverlay/parts/MemorySettings.tsx
-#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndex.ts
+#: src/renderer/views/SettingsOverlay/parts/MemorySettingsFields.tsx
+#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndexAgentEntries.ts
 msgid "Repeated workflows appear in Settings → Skills for you to edit and approve."
 msgstr "繰り返される手順は設定 → スキルに表示され、編集して承認できます。"
 
@@ -16141,7 +16153,7 @@ msgstr "リポジトリ"
 
 #: src/renderer/components/plugins/PluginCatalogDetail.tsx
 #: src/renderer/components/plugins/PluginDetail.tsx
-#: src/renderer/views/SettingsOverlay/parts/AcpRegistrySettings.tsx
+#: src/renderer/views/SettingsOverlay/parts/AcpRegistryAgentCard.tsx
 #: src/renderer/views/SettingsOverlay/parts/AgentProfileAddModelDialog.tsx
 msgid "Repository"
 msgstr "リポジトリ"
@@ -16215,7 +16227,7 @@ msgstr "リセット"
 #: src/renderer/components/providers/deepseek/DeepSeekAdvancedSettings.tsx
 #: src/renderer/components/providers/settings/CodexAdvancedSettings.tsx
 #: src/renderer/components/providers/settings/ProviderContextWindowSettings.tsx
-#: src/renderer/views/SettingsOverlay/parts/MemorySettings.tsx
+#: src/renderer/views/SettingsOverlay/parts/MemorySettingsFields.tsx
 msgid "Reset"
 msgstr "リセット"
 
@@ -16342,7 +16354,7 @@ msgstr "解決済み"
 
 #: src/renderer/views/SettingsOverlay/parts/AISettings.tsx
 #: src/renderer/views/SettingsOverlay/parts/RemoteHostSettingsSection.tsx
-#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndex.ts
+#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndexAgentEntries.ts
 msgid "Resolves merge conflicts during rebase or merge."
 msgstr "リベースまたはマージ中のマージ競合を解決します。"
 
@@ -16779,7 +16791,7 @@ msgstr "修正メモ（省略可）"
 msgid "Revoke"
 msgstr "取り消す"
 
-#: src/renderer/views/SettingsOverlay/parts/RemoteAccessSettings.tsx
+#: src/renderer/views/SettingsOverlay/parts/RemoteAccessPairingCard.tsx
 msgid "Revoke {name}"
 msgstr "{name}を取り消す"
 
@@ -17047,7 +17059,7 @@ msgid "Same login as Devin"
 msgstr "Devin と同じログイン"
 
 #: src/renderer/views/SettingsOverlay/parts/ModelOrderSection.tsx
-#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndex.ts
+#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndexAgentEntries.ts
 msgid "Same provider order on all machines"
 msgstr "すべてのマシンで同じプロバイダー順序"
 
@@ -17151,7 +17163,7 @@ msgstr "Grok Build SDK API キーを保存"
 msgid "Save image"
 msgstr "画像を保存"
 
-#: src/renderer/views/SettingsOverlay/parts/MemorySettings.tsx
+#: src/renderer/views/SettingsOverlay/parts/MemorySettingsFields.tsx
 msgid "Save learnings before deleting"
 msgstr "削除前に学びを保存"
 
@@ -17191,7 +17203,7 @@ msgid "Saved crews for the model picker"
 msgstr "モデルピッカー用の保存済みクルー"
 
 #: src/renderer/views/SettingsOverlay/parts/CrewsSettings.tsx
-#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndex.ts
+#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndexAgentEntries.ts
 msgid "Saved crews: a lead and the helpers it hands work to. Pick one under Poracode in any model picker."
 msgstr "保存済みクルー: リードと、そのリードから作業を引き継ぐヘルパーです。モデルピッカーのPoracodeから選択できます。"
 
@@ -17864,7 +17876,7 @@ msgid "Server offline — this conversation may be out of date."
 msgstr "サーバーがオフラインです。この会話は最新でない可能性があります。"
 
 #: src/renderer/views/SettingsOverlay/parts/McpServersSettings.tsx
-#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndex.ts
+#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndexAgentEntries.ts
 msgid "Servers in a project's settings apply only to that project and override global servers with the same name. To move a global server, edit it and change its scope."
 msgstr "プロジェクト設定のサーバーはそのプロジェクトにのみ適用され、同名のグローバルサーバーより優先されます。グローバルサーバーを移動するには、編集してスコープを変更してください。"
 
@@ -17951,7 +17963,7 @@ msgstr "このセッションの開始時に確定されます — プラグイ�
 msgid "Settings"
 msgstr "設定"
 
-#: src/renderer/state/sharedSettingsStore.ts
+#: src/renderer/state/sharedSettingsBridge.ts
 msgid "Settings aren't available yet, so your changes couldn't be saved. Please try again."
 msgstr "設定はまだ利用できないため、変更を保存できませんでした。もう一度お試しください。"
 
@@ -17988,8 +18000,8 @@ msgstr "図形と記号"
 msgid "Share"
 msgstr "共有"
 
-#: src/renderer/views/SettingsOverlay/parts/MemorySettings.tsx
-#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndex.ts
+#: src/renderer/views/SettingsOverlay/parts/MemorySettingsFields.tsx
+#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndexAgentEntries.ts
 msgid "Share global and linked-project notes with paired computers and WSL. Unlinked folders stay separate."
 msgstr "グローバルメモと関連付けたプロジェクトメモをペア済み端末や WSL と共有します。関連付けられていないフォルダーは分離されます。"
 
@@ -18081,6 +18093,11 @@ msgstr "エージェントの検出を表示"
 msgid "Show all"
 msgstr "すべて表示"
 
+#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndex.ts
+#: src/renderer/views/SettingsOverlay/parts/ThreadSettings.tsx
+msgid "Show all permission modes"
+msgstr "すべての権限モードを表示"
+
 #: src/renderer/views/MainView/parts/RightPanel/parts/BrowserPanel/parts/BrowserMenu.tsx
 msgid "Show bookmark bar"
 msgstr "ブックマークバーを表示"
@@ -18097,12 +18114,12 @@ msgstr "コミット {sha} の変更を表示"
 msgid "Show chart"
 msgstr "グラフを表示"
 
-#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndex.ts
+#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndexAgentEntries.ts
 #: src/renderer/views/SettingsOverlay/parts/UsageDisplaySettings.tsx
 msgid "Show circles in sidebar"
 msgstr "サイドバーにリングを表示"
 
-#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndex.ts
+#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndexAgentEntries.ts
 #: src/renderer/views/SettingsOverlay/parts/UsageDisplaySettings.tsx
 msgid "Show compact per-provider usage rings in the sidebar."
 msgstr "サイドバーにプロバイダーごとのコンパクトな使用状況リングを表示します。"
@@ -18136,7 +18153,7 @@ msgstr "ドックをコンポーザーの上に表示"
 msgid "Show docks in the right panel"
 msgstr "ドックを右パネルに表示"
 
-#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndex.ts
+#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndexAgentEntries.ts
 #: src/renderer/views/SettingsOverlay/parts/UsageDisplaySettings.tsx
 msgid "Show estimated cost"
 msgstr "推定コストを表示"
@@ -18210,7 +18227,7 @@ msgid "Show notifications when thread status changes."
 msgstr "スレッドのステータスが変化したときに通知を表示します。"
 
 #: src/renderer/views/SettingsOverlay/parts/BrowserSettings.tsx
-#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndex.ts
+#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndexAgentEntries.ts
 msgid "Show opened links in"
 msgstr "開いているリンクを表示する"
 
@@ -18269,7 +18286,7 @@ msgstr "スレッドのツールを表示する"
 msgid "Show updates, tips, and community links below the new-thread composer."
 msgstr "新しいスレッドの入力欄の下に、更新情報、ヒント、コミュニティへのリンクを表示します。"
 
-#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndex.ts
+#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndexAgentEntries.ts
 #: src/renderer/views/SettingsOverlay/parts/UsageDisplaySettings.tsx
 msgid "Show usage as amount used (0% to 100%) or remaining (100% to 0%)."
 msgstr "使用量を消費量（0%〜100%）または残量（100%〜0%）として表示します。"
@@ -18381,7 +18398,8 @@ msgstr "ペアリング済みのデスクトップでサインインしてから
 
 #: src/renderer/components/mobileComposer/ComposerInfoChips.tsx
 #: src/renderer/components/thread/ThreadAuthRequiredDock.tsx
-#: src/renderer/views/SettingsOverlay/parts/AcpRegistrySettings.tsx
+#: src/renderer/views/SettingsOverlay/parts/AcpNativeProviderCard.tsx
+#: src/renderer/views/SettingsOverlay/parts/AcpRegistryAgentCard.tsx
 msgid "Sign in required"
 msgstr "サインインが必要です"
 
@@ -18454,7 +18472,8 @@ msgstr "{serverName} にサインインしました。"
 msgid "Signed out of {serverName}."
 msgstr "{serverName} からサインアウトしました。"
 
-#: src/renderer/views/SettingsOverlay/parts/AcpRegistrySettings.tsx
+#: src/renderer/views/SettingsOverlay/parts/AcpNativeProviderCard.tsx
+#: src/renderer/views/SettingsOverlay/parts/AcpRegistryAgentCard.tsx
 msgid "Signing in"
 msgstr "サインインしています"
 
@@ -18463,11 +18482,11 @@ msgstr "サインインしています"
 msgid "Signing in…"
 msgstr "サインイン中…"
 
-#: src/renderer/views/SettingsOverlay/parts/SingleAgentSettings/SingleAgentSettings.tsx
+#: src/renderer/views/SettingsOverlay/parts/SingleAgentSettings/parts/useAgentEnvironmentControllers.ts
 msgid "Signing out {env}. Detected agents will refresh when it finishes."
 msgstr "{env}からサインアウトします。検出されたエージェントは終了時に更新されます。"
 
-#: src/renderer/views/SettingsOverlay/parts/SingleAgentSettings/SingleAgentSettings.tsx
+#: src/renderer/views/SettingsOverlay/parts/SingleAgentSettings/parts/useAgentEnvironmentControllers.ts
 msgid "Signing out. Detected agents will refresh when it finishes."
 msgstr "サインアウトしています。検出されたエージェントは終了時に更新されます。"
 
@@ -18550,7 +18569,7 @@ msgstr "SKILL.md が大きすぎます。"
 #: src/renderer/views/SettingsOverlay/parts/MobileSettingsIndex.tsx
 #: src/renderer/views/SettingsOverlay/parts/ProfileSettings.tsx
 #: src/renderer/views/SettingsOverlay/parts/settingsNavigation.tsx
-#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndex.ts
+#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndexAgentEntries.ts
 #: src/renderer/views/SettingsOverlay/parts/SkillsSettings.tsx
 msgid "Skills"
 msgstr "スキル"
@@ -19204,6 +19223,7 @@ msgstr "サブエージェント実行"
 
 #: src/renderer/components/mobileComposer/ComposerInfoChips.tsx
 #: src/renderer/components/thread/ChatPane/parts/items/ActiveSubAgentTile.tsx
+#: src/renderer/components/thread/ThreadDocksPanel.tsx
 msgid "Subagents"
 msgstr "サブエージェント"
 
@@ -19240,8 +19260,8 @@ msgstr "サブスクリプションの請求額"
 msgid "Succeeded"
 msgstr "成功"
 
-#: src/renderer/views/SettingsOverlay/parts/MemorySettings.tsx
-#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndex.ts
+#: src/renderer/views/SettingsOverlay/parts/MemorySettingsFields.tsx
+#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndexAgentEntries.ts
 msgid "Suggest skills"
 msgstr "スキルを提案"
 
@@ -19296,7 +19316,7 @@ msgstr "サポート:"
 
 #: src/renderer/components/common/ProviderModelMenu/parts/ModelMenuRow.tsx
 #: src/renderer/views/SettingsOverlay/parts/ModelVisibilityPopover.tsx
-#: src/renderer/views/SettingsOverlay/parts/ProviderModelVisibilityPopover.tsx
+#: src/renderer/views/SettingsOverlay/parts/ProviderModelVisibilityControls.tsx
 msgid "Supports Fast mode"
 msgstr "高速モードに対応"
 
@@ -19428,8 +19448,8 @@ msgstr "同期（リベース）"
 msgid "Sync ↓{behind} ↑{ahead}"
 msgstr "同期 ↓{behind}↑{ahead}"
 
-#: src/renderer/views/SettingsOverlay/parts/MemorySettings.tsx
-#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndex.ts
+#: src/renderer/views/SettingsOverlay/parts/MemorySettingsFields.tsx
+#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndexAgentEntries.ts
 msgid "Sync across environments"
 msgstr "環境間で同期"
 
@@ -19483,7 +19503,7 @@ msgstr "システムのデフォルト"
 msgid "System notifications"
 msgstr "システム通知"
 
-#: src/renderer/views/SettingsOverlay/parts/RemoteAccessSettings.tsx
+#: src/renderer/views/SettingsOverlay/parts/RemoteAccessPairingCard.tsx
 msgid "Tailscale"
 msgstr "Tailscale"
 
@@ -19851,8 +19871,8 @@ msgstr "候補はまだ変更を加えていません。"
 msgid "The changes are too large to move ({size}). Commit or ignore large files first."
 msgstr "変更が大きすぎて移動できません ({size})。先に大きなファイルをコミットするか無視してください。"
 
-#: src/renderer/views/SettingsOverlay/parts/MemorySettings.tsx
-#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndex.ts
+#: src/renderer/views/SettingsOverlay/parts/MemorySettingsFields.tsx
+#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndexAgentEntries.ts
 msgid "The cheapest model from the highest-rated provider reads a finished turn. You can choose any model."
 msgstr "評価が最も高いプロバイダーの最安モデルが、終わったターンを読みます。どのモデルでも選べます。"
 
@@ -19888,7 +19908,7 @@ msgstr "会話はすでに処理中でした。"
 msgid "The custom theme limit has been reached. Delete a theme before adding another."
 msgstr "カスタムテーマの上限に達しました。新しいテーマを追加する前にテーマを削除してください。"
 
-#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndex.ts
+#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndexAgentEntries.ts
 #: src/renderer/views/SettingsOverlay/parts/UsageSettings.tsx
 msgid "The default background refresh cadence. Providers may use a slower default unless an interval is set below. Set to 0 to turn off (manual only). The minimum interval is 2 minutes."
 msgstr "バックグラウンド更新の既定の間隔です。以下で間隔を設定しない場合、プロバイダーによっては更新間隔が長くなることがあります。0 に設定すると自動更新が無効になります（手動のみ）。最小間隔は 2 分です。"
@@ -20393,8 +20413,8 @@ msgstr "保存済みの設定は無効です。下で保存するとこのフォ
 msgid "The stored configuration is invalid. The stored values are kept; saving below replaces them with what this form holds."
 msgstr "保存済みの設定は無効です。保存済みの値は保持され、下で保存するとこのフォームの内容で置き換えられます。"
 
-#: src/renderer/views/SettingsOverlay/parts/MemorySettings.tsx
-#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndex.ts
+#: src/renderer/views/SettingsOverlay/parts/MemorySettingsFields.tsx
+#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndexAgentEntries.ts
 msgid "The strongest model from the highest-rated provider merges notes. You can choose any model."
 msgstr "評価が最も高いプロバイダーの最強モデルがメモをまとめます。どのモデルでも選べます。"
 
@@ -20572,11 +20592,11 @@ msgstr "この候補の応答が大きすぎて比較できません。実験を
 msgid "This cannot be undone."
 msgstr "この操作は取り消せません。"
 
-#: src/renderer/views/SettingsOverlay/parts/RemoteAccessSettings.tsx
+#: src/renderer/views/SettingsOverlay/parts/RemoteAccessPairingCard.tsx
 msgid "This code expires in {countdown}"
 msgstr "このコードは {countdown} で期限切れになります"
 
-#: src/renderer/views/SettingsOverlay/parts/RemoteAccessSettings.tsx
+#: src/renderer/views/SettingsOverlay/parts/RemoteAccessPairingCard.tsx
 msgid "This code has expired."
 msgstr "このコードは期限切れです。"
 
@@ -20731,7 +20751,7 @@ msgstr "このマシン（ローカル）"
 msgid "This media preview is unavailable."
 msgstr "このメディアのプレビューは利用できません。"
 
-#: src/renderer/views/SettingsOverlay/parts/MemoryCatalogDialog.tsx
+#: src/renderer/views/SettingsOverlay/parts/MemoryCatalogRow.tsx
 msgid "This memory will be permanently removed."
 msgstr "このメモリは完全に削除されます。"
 
@@ -20833,11 +20853,11 @@ msgstr "このプルリクエストを読み込めませんでした。"
 msgid "This pull request has no head branch to check out"
 msgstr "このプルリクエストにはチェックアウトできるヘッドブランチがありません"
 
-#: src/renderer/views/SettingsOverlay/parts/RemoteAccessSettings.tsx
+#: src/renderer/views/SettingsOverlay/parts/RemoteAccessPairingCard.tsx
 msgid "This QR grants full operator access."
 msgstr "このQRコードはフルオペレーター権限を付与します。"
 
-#: src/renderer/views/SettingsOverlay/parts/RemoteAccessSettings.tsx
+#: src/renderer/views/SettingsOverlay/parts/RemoteAccessPairingCard.tsx
 msgid "This QR grants read-only viewer access."
 msgstr "このQRコードは閲覧専用権限を付与します。"
 
@@ -21216,7 +21236,7 @@ msgstr "タイトル"
 
 #: src/renderer/views/SettingsOverlay/parts/AISettings.tsx
 #: src/renderer/views/SettingsOverlay/parts/RemoteHostSettingsSection.tsx
-#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndex.ts
+#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndexAgentEntries.ts
 msgid "Title Generation"
 msgstr "タイトルの生成"
 
@@ -21439,6 +21459,11 @@ msgstr "PR、Issue、CI、公開フローを処理します。"
 msgid "Triggers:"
 msgstr "トリガー："
 
+#: src/renderer/components/providers/codex/index.tsx
+#: src/renderer/components/providers/permissionModeControls.ts
+msgid "Trusted"
+msgstr "完全信頼"
+
 #: src/renderer/components/newsLine/featureCatalog.ts
 msgid "Try a crew"
 msgstr "クルーを試す"
@@ -21509,12 +21534,10 @@ msgstr "回答を入力…"
 msgid "UI"
 msgstr "UI"
 
-#. placeholder {0}: agent.label
 #. placeholder {0}: agentStatus.label
 #. placeholder {0}: status.label
 #: src/renderer/components/thread/AgentDiscoveryScreen.tsx
 #: src/renderer/components/thread/ThreadAuthRequiredDock.tsx
-#: src/renderer/views/SettingsOverlay/parts/SingleAgentSettings/SingleAgentSettings.tsx
 msgid "Unable to authenticate {0}."
 msgstr "{0}を認証できません。"
 
@@ -21531,7 +21554,7 @@ msgstr "候補を比較できません：{0}"
 msgid "Unable to connect. Retrying…"
 msgstr "接続できません。再試行中…"
 
-#: src/renderer/views/SettingsOverlay/parts/RemoteAccessSettings.tsx
+#: src/renderer/views/SettingsOverlay/parts/RemoteAccessPairingCard.tsx
 msgid "Unable to copy desktop endpoint."
 msgstr "デスクトップエンドポイントをコピーできませんでした。"
 
@@ -21539,11 +21562,11 @@ msgstr "デスクトップエンドポイントをコピーできませんでし
 msgid "Unable to copy image."
 msgstr "画像をコピーできませんでした。"
 
-#: src/renderer/views/SettingsOverlay/parts/RemoteAccessSettings.tsx
+#: src/renderer/views/SettingsOverlay/parts/RemoteAccessPairingCard.tsx
 msgid "Unable to copy pairing link."
 msgstr "ペアリングリンクをコピーできませんでした。"
 
-#: src/renderer/views/SettingsOverlay/parts/RemoteAccessSettings.tsx
+#: src/renderer/views/SettingsOverlay/parts/RemoteAccessPairingCard.tsx
 msgid "Unable to copy pairing token."
 msgstr "ペアリングトークンをコピーできません。"
 
@@ -21597,12 +21620,10 @@ msgstr "ブラウザ データをインポートできませんでした。"
 msgid "Unable to install {0} hooks."
 msgstr "{0}フックをインストールできません。"
 
-#. placeholder {0}: agent.label
 #. placeholder {0}: agentStatus.label
 #. placeholder {0}: input.label
 #: src/renderer/actions/agentLoginActions.ts
 #: src/renderer/components/thread/ThreadRuntimeInstallDock.tsx
-#: src/renderer/views/SettingsOverlay/parts/SingleAgentSettings/SingleAgentSettings.tsx
 msgid "Unable to install {0}."
 msgstr "{0}をインストールできません。"
 
@@ -21703,7 +21724,7 @@ msgstr "候補の未追跡ファイルを読み取れません: {path}"
 #. placeholder {0}: status.label
 #: src/renderer/components/providers/useCombinedProviderRuntimeUpdates.ts
 #: src/renderer/components/thread/ThreadAuthRequiredDock.tsx
-#: src/renderer/views/SettingsOverlay/parts/SingleAgentSettings/SingleAgentSettings.tsx
+#: src/renderer/views/SettingsOverlay/parts/SingleAgentSettings/parts/useAgentEnvironmentControllers.ts
 msgid "Unable to refresh {0} status."
 msgstr "{0}ステータスを更新できません。"
 
@@ -21714,7 +21735,7 @@ msgstr "{0}ステータスを更新できません。"
 msgid "Unable to refresh {0}."
 msgstr "{0}を更新できません。"
 
-#: src/renderer/views/SettingsOverlay/parts/AcpRegistrySettings.tsx
+#: src/renderer/views/SettingsOverlay/parts/AcpNativeProviderCard.tsx
 msgid "Unable to refresh {agentLabel} status."
 msgstr "{agentLabel}ステータスを更新できません。"
 
@@ -21790,14 +21811,6 @@ msgstr "{label}を開始できません。"
 msgid "Unable to start Tailscale."
 msgstr "Tailscale を起動できません。"
 
-#: src/renderer/views/SettingsOverlay/parts/SingleAgentSettings/parts/useAgentEnvironmentControllers.ts
-msgid "Unable to update {agentLabel} ({envName}): {detailText}"
-msgstr "{agentLabel}({envName}) を更新できません:{detailText}"
-
-#: src/renderer/views/SettingsOverlay/parts/SingleAgentSettings/parts/useAgentEnvironmentControllers.ts
-msgid "Unable to update {agentLabel} ({envName})."
-msgstr "{agentLabel}({envName}) を更新できません。"
-
 #. placeholder {0}: props.agentLabel
 #: src/renderer/views/SettingsOverlay/parts/SingleAgentSettings/parts/HookPluginSettings.tsx
 msgid "Unable to update {0} hooks."
@@ -21812,10 +21825,6 @@ msgstr "{0}フックを更新できません。"
 msgid "Unable to update {0}: {1}"
 msgstr "{0}を更新できません:{1}"
 
-#: src/renderer/views/SettingsOverlay/parts/SingleAgentSettings/parts/useAgentEnvironmentControllers.ts
-msgid "Unable to update {agentLabel}: {detailText}"
-msgstr "{agentLabel}を更新できません:{detailText}"
-
 #. placeholder {0}: agent.label
 #. placeholder {0}: agentStatus.label
 #. placeholder {0}: status.label
@@ -21827,7 +21836,20 @@ msgstr "{agentLabel}を更新できません:{detailText}"
 msgid "Unable to update {0}."
 msgstr "{0}を更新できません。"
 
-#: src/renderer/views/SettingsOverlay/parts/AcpRegistrySettings.tsx
+#: src/renderer/views/SettingsOverlay/parts/SingleAgentSettings/parts/useAgentEnvironmentControllers.ts
+msgid "Unable to update {agentLabel} ({envName}): {detailText}"
+msgstr "{agentLabel}({envName}) を更新できません:{detailText}"
+
+#: src/renderer/views/SettingsOverlay/parts/SingleAgentSettings/parts/useAgentEnvironmentControllers.ts
+msgid "Unable to update {agentLabel} ({envName})."
+msgstr "{agentLabel}({envName}) を更新できません。"
+
+#: src/renderer/views/SettingsOverlay/parts/SingleAgentSettings/parts/useAgentEnvironmentControllers.ts
+msgid "Unable to update {agentLabel}: {detailText}"
+msgstr "{agentLabel}を更新できません:{detailText}"
+
+#: src/renderer/views/SettingsOverlay/parts/AcpNativeProviderCard.tsx
+#: src/renderer/views/SettingsOverlay/parts/SingleAgentSettings/parts/useAgentEnvironmentControllers.ts
 msgid "Unable to update {agentLabel}."
 msgstr "{agentLabel}を更新できません。"
 
@@ -22017,7 +22039,7 @@ msgstr "マイクのミュートを解除"
 msgid "Unmute voice replies"
 msgstr "音声の返答のミュートを解除"
 
-#: src/renderer/views/SettingsOverlay/parts/RemoteAccessSettings.tsx
+#: src/renderer/views/SettingsOverlay/parts/RemoteAccessPairingCard.tsx
 msgid "Unnamed device"
 msgstr "名前なしのデバイス"
 
@@ -22028,7 +22050,7 @@ msgstr "フェーズなし:"
 #: src/renderer/components/common/BranchSelector/parts/BranchListBox.tsx
 #: src/renderer/components/thread/CompactThreadHeader.tsx
 #: src/renderer/views/MainView/parts/Sidebar/parts/useThreadActionMenu.tsx
-#: src/renderer/views/SettingsOverlay/parts/MemoryCatalogDialog.tsx
+#: src/renderer/views/SettingsOverlay/parts/MemoryCatalogRow.tsx
 msgid "Unpin"
 msgstr "固定を解除する"
 
@@ -22121,7 +22143,7 @@ msgstr "更新"
 #: src/renderer/components/providers/antigravity/index.tsx
 #: src/renderer/components/providers/opencode/OpenCodePluginCards.tsx
 #: src/renderer/components/thread/ThreadAgentUpdateDock.tsx
-#: src/renderer/views/SettingsOverlay/parts/AcpRegistrySettings.tsx
+#: src/renderer/views/SettingsOverlay/parts/AcpNativeProviderCard.tsx
 #: src/renderer/views/SettingsOverlay/parts/CursorSdkRuntimeSetup.tsx
 #: src/renderer/views/SettingsOverlay/parts/HexSetupDialog.tsx
 #: src/renderer/views/SettingsOverlay/parts/ModelOrderSection.tsx
@@ -22258,7 +22280,7 @@ msgstr "{0}の{updateLabel}への更新"
 #. placeholder {0}: agent.version
 #. placeholder {0}: props.latestRegistryVersion
 #. placeholder {0}: update.targetVersion
-#: src/renderer/views/SettingsOverlay/parts/AcpRegistrySettings.tsx
+#: src/renderer/views/SettingsOverlay/parts/AcpRegistryAgentCard.tsx
 #: src/renderer/views/SettingsOverlay/parts/ModelOrderSection.tsx
 #: src/renderer/views/SettingsOverlay/parts/SingleAgentSettings/parts/AgentHeader.tsx
 msgid "Update to v{0}"
@@ -22282,14 +22304,15 @@ msgstr "更新日時"
 msgid "Updated {0}"
 msgstr "{0}を更新しました"
 
-#: src/renderer/views/SettingsOverlay/parts/MemoryCatalogDialog.tsx
+#: src/renderer/views/SettingsOverlay/parts/MemoryCatalogRow.tsx
 msgid "Updated {formattedUpdatedAt}"
 msgstr "更新: {formattedUpdatedAt}"
 
 #: src/renderer/components/providers/antigravity/index.tsx
 #: src/renderer/components/providers/opencode/OpenCodePluginCards.tsx
 #: src/renderer/components/thread/ThreadAgentUpdateDock.tsx
-#: src/renderer/views/SettingsOverlay/parts/AcpRegistrySettings.tsx
+#: src/renderer/views/SettingsOverlay/parts/AcpNativeProviderCard.tsx
+#: src/renderer/views/SettingsOverlay/parts/AcpRegistryAgentCard.tsx
 #: src/renderer/views/SettingsOverlay/parts/ModelOrderSection.tsx
 msgid "Updating"
 msgstr "更新中"
@@ -22524,7 +22547,7 @@ msgid "Use global (on)"
 msgstr "グローバル設定を使用（オン）"
 
 #: src/renderer/views/SettingsOverlay/parts/SearchExcludeBody.tsx
-#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndex.ts
+#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndexAgentEntries.ts
 msgid "Use ignore files"
 msgstr "無視ファイルを使用する"
 
@@ -22545,8 +22568,8 @@ msgid "Use lowercase letters, numbers, and hyphens."
 msgstr "小文字の英字、数字、ハイフンを使用してください。"
 
 #: src/renderer/components/composer/MemoryAddMenu.tsx
-#: src/renderer/views/SettingsOverlay/parts/MemorySettings.tsx
-#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndex.ts
+#: src/renderer/views/SettingsOverlay/parts/MemorySettingsFields.tsx
+#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndexAgentEntries.ts
 msgid "Use memory"
 msgstr "メモリを使う"
 
@@ -22601,7 +22624,7 @@ msgstr "このアカウントを使用状況の追跡に使用するか、続行
 msgid "Use this folder"
 msgstr "このフォルダーを使用"
 
-#: src/renderer/views/SettingsOverlay/parts/RemoteAccessSettings.tsx
+#: src/renderer/views/SettingsOverlay/parts/RemoteAccessPairingCard.tsx
 msgid "Use this link on devices connected to the same network."
 msgstr "同じネットワークに接続されたデバイスでこのリンクを使用してください。"
 
@@ -22777,7 +22800,7 @@ msgstr "Poracode で確認済み"
 msgid "Viewed on source host"
 msgstr "ソースホストで確認済み"
 
-#: src/renderer/views/SettingsOverlay/parts/RemoteAccessSettings.tsx
+#: src/renderer/views/SettingsOverlay/parts/RemoteAccessPairingCard.tsx
 msgid "Viewer"
 msgstr "閲覧者"
 
@@ -22797,14 +22820,14 @@ msgstr "ビューポートの幅"
 msgid "Violet"
 msgstr "バイオレット"
 
-#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndex.ts
+#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndexAgentEntries.ts
 #: src/renderer/views/SettingsOverlay/parts/SidebarUsageVisibilityPopover.tsx
 #: src/renderer/views/SettingsOverlay/parts/UsageDisplaySettings.tsx
 msgid "Visible in sidebar"
 msgstr "サイドバーに表示"
 
 #: src/renderer/views/SettingsOverlay/parts/ModelVisibilitySection.tsx
-#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndex.ts
+#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndexAgentEntries.ts
 #: src/renderer/views/SettingsOverlay/parts/SingleAgentSettings/parts/ModelVisibilityDropdown.tsx
 msgid "Visible models"
 msgstr "可視モデル"
@@ -22883,8 +22906,8 @@ msgstr "ワークツリーに移動する前に、スレッドの起動が完了
 msgid "Wait for the thread to finish starting."
 msgstr "スレッドの開始が完了するまで待ちます。"
 
-#: src/renderer/views/SettingsOverlay/parts/MemorySettings.tsx
-#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndex.ts
+#: src/renderer/views/SettingsOverlay/parts/MemorySettingsFields.tsx
+#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndexAgentEntries.ts
 msgid "Wait this long after a turn finishes."
 msgstr "ターン終了後、この時間待つ。"
 
@@ -22892,19 +22915,19 @@ msgstr "ターン終了後、この時間待つ。"
 msgid "Waiting"
 msgstr "待機中"
 
-#: src/renderer/views/SettingsOverlay/parts/SingleAgentSettings/SingleAgentSettings.tsx
+#: src/renderer/views/SettingsOverlay/parts/SingleAgentSettings/parts/useAgentEnvironmentControllers.ts
 msgid "Waiting for {authEnv} {authMethodName} authentication. Detected agents will refresh when it finishes."
 msgstr "{authEnv}{authMethodName}認証を待機しています。検出されたエージェントは終了時に更新されます。"
 
-#: src/renderer/views/SettingsOverlay/parts/SingleAgentSettings/SingleAgentSettings.tsx
+#: src/renderer/views/SettingsOverlay/parts/SingleAgentSettings/parts/useAgentEnvironmentControllers.ts
 msgid "Waiting for {authMethodName} authentication. Detected agents will refresh when it finishes."
 msgstr "{authMethodName}認証を待機しています。検出されたエージェントは終了時に更新されます。"
 
-#: src/renderer/views/SettingsOverlay/parts/SingleAgentSettings/SingleAgentSettings.tsx
+#: src/renderer/views/SettingsOverlay/parts/SingleAgentSettings/parts/useAgentEnvironmentControllers.ts
 msgid "Waiting for {env} {methodName} authentication. Detected agents will refresh when it finishes."
 msgstr "{env}{methodName}認証を待機しています。検出されたエージェントは終了時に更新されます。"
 
-#: src/renderer/views/SettingsOverlay/parts/SingleAgentSettings/SingleAgentSettings.tsx
+#: src/renderer/views/SettingsOverlay/parts/SingleAgentSettings/parts/useAgentEnvironmentControllers.ts
 msgid "Waiting for {methodName} authentication. Detected agents will refresh when it finishes."
 msgstr "{methodName}認証を待機しています。検出されたエージェントは終了時に更新されます。"
 
@@ -23009,7 +23032,7 @@ msgstr "Webサーバー"
 #. External link to the product website
 #: src/renderer/views/MainView/parts/RightPanel/parts/BrowserPanel/parts/BrowserPasswordsPage.tsx
 #: src/renderer/views/SettingsOverlay/parts/AboutSettings.tsx
-#: src/renderer/views/SettingsOverlay/parts/AcpRegistrySettings.tsx
+#: src/renderer/views/SettingsOverlay/parts/AcpRegistryAgentCard.tsx
 msgid "Website"
 msgstr "ウェブサイト"
 
@@ -23038,7 +23061,7 @@ msgid "Weekend builder: {percent}% of your recent prompts ran on weekends"
 msgstr "週末ビルダー: 最近の {percent}% のプロンプトは週末でした"
 
 #: src/renderer/views/SchedulesView/ScheduleEditor.tsx
-#: src/renderer/views/SettingsOverlay/parts/MemorySettings.tsx
+#: src/renderer/views/SettingsOverlay/parts/MemorySettingsFields.tsx
 msgid "Weekly"
 msgstr "毎週"
 
@@ -23079,8 +23102,8 @@ msgstr "新着情報"
 msgid "What's new in Poracode, newest first."
 msgstr "Poracodeの新着情報（新しい順）。"
 
-#: src/renderer/views/SettingsOverlay/parts/MemorySettings.tsx
-#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndex.ts
+#: src/renderer/views/SettingsOverlay/parts/MemorySettingsFields.tsx
+#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndexAgentEntries.ts
 msgid "When a thread is deleted"
 msgstr "スレッドを削除したとき"
 
@@ -23089,7 +23112,7 @@ msgid "When enabled, search respects <0>.gitignore</0> entries."
 msgstr "有効にすると、検索では <0>.gitignore</0> エントリが尊重されます。"
 
 #: src/renderer/views/SettingsOverlay/parts/BrowserSettings.tsx
-#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndex.ts
+#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndexAgentEntries.ts
 msgid "When links open in a Poracode browser tab, choose where the browser is revealed."
 msgstr "Poracode ブラウザ タブでリンクが開くとき、ブラウザが表示される場所を選択します。"
 
@@ -23097,8 +23120,8 @@ msgstr "Poracode ブラウザ タブでリンクが開くとき、ブラウザ�
 msgid "When off, suppress notifications from terminal threads whose status comes from the OSC fallback (no CLI hook plugin)."
 msgstr "オフの場合、OSC フォールバック (CLI フック プラグインなし) からステータスが取得される端末スレッドからの通知を抑制します。"
 
-#: src/renderer/views/SettingsOverlay/parts/MemorySettings.tsx
-#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndex.ts
+#: src/renderer/views/SettingsOverlay/parts/MemorySettingsFields.tsx
+#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndexAgentEntries.ts
 msgid "When to capture"
 msgstr "取り込むタイミング"
 
@@ -23244,6 +23267,7 @@ msgstr "ワークフロー:{description}"
 #: src/renderer/components/mobileComposer/ComposerInfoChips.tsx
 #: src/renderer/components/thread/buildModelPickerControls.tsx
 #: src/renderer/components/thread/ChatPane/parts/items/ActiveSubAgentTile.tsx
+#: src/renderer/components/thread/ThreadDocksPanel.tsx
 #: src/renderer/views/GitHubActionsView/GitHubActionsMobileWorkflowList.tsx
 #: src/renderer/views/GitHubActionsView/GitHubActionsSidebar.tsx
 msgid "Workflows"

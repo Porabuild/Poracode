@@ -29,22 +29,22 @@ describe("Grok Build status cache policy", () => {
   );
 
   it.each(["grok", "grok:work"])(
-    "invalidates pre-v88 %s observations without dropping other providers",
+    "invalidates pre-v89 %s observations without dropping other providers",
     (kind) => {
       const native = row(kind, { label: "Grok Build" });
       const wsl = row(kind, { envKind: "wsl", envDistro: "Ubuntu" });
       const unaffected = { ...native, kind: "unaffected", label: "Unaffected" };
 
       const stale = decodeAgentStatusCache({
-        version: 87,
+        version: 88,
         windows: [native, unaffected],
         wsl: [wsl],
       });
       expect(stale.state).toBe("available");
       expect(stale.statuses).toEqual({ windows: [unaffected], wsl: [], fromCache: false });
-      expect(isAgentStatusCacheEntryCompatible(kind, 87)).toBe(false);
-      expect(isAgentStatusCacheEntryCompatible(kind, 88)).toBe(true);
-      expect(isAgentStatusCacheEntryCompatible("unaffected", 87)).toBe(true);
+      expect(isAgentStatusCacheEntryCompatible(kind, 88)).toBe(false);
+      expect(isAgentStatusCacheEntryCompatible(kind, 89)).toBe(true);
+      expect(isAgentStatusCacheEntryCompatible("unaffected", 88)).toBe(true);
 
       const fresh = decodeAgentStatusCache({
         version: STATUS_CACHE_VERSION,

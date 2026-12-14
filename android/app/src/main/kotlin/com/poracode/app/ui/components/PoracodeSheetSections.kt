@@ -19,6 +19,7 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import com.poracode.app.R
+import com.poracode.app.model.ThreadConfig
 import com.poracode.app.ui.theme.PoracodeIcons
 import com.poracode.app.ui.theme.PoracodeTheme
 
@@ -34,6 +35,93 @@ fun permissionOptionLabel(label: String): String = when (label) {
     "Ask When Needed" -> stringResource(R.string.rich_chat_ask_when_needed)
     "Never Ask" -> stringResource(R.string.rich_chat_never_ask)
     else -> label
+}
+
+/** Unified localized label for Auto/Trusted; restricted modes keep their provider label. */
+@Composable
+internal fun permissionModeLabel(kind: PermissionModeKind, label: String): String = when (kind) {
+    PermissionModeKind.TRUSTED -> stringResource(R.string.rich_chat_permission_trusted)
+    PermissionModeKind.AUTO -> stringResource(R.string.rich_chat_permission_auto)
+    PermissionModeKind.RESTRICTED -> permissionOptionLabel(label)
+}
+
+/**
+ * The composer permission control under the shared Auto/Trusted rule: a
+ * picker of the visible policies, or a single Trusted toggle for a provider
+ * without an Auto mode. [options] are every advertised approval policy.
+ */
+@Composable
+internal fun PermissionModeSection(
+    modes: ComposerPermissionModes,
+    options: List<PoracodeChoiceOption>,
+    configuration: ThreadConfig,
+    onChange: (ThreadConfig) -> Unit,
+) {
+    val label = stringResource(R.string.rich_chat_permissions)
+    val effectivePolicy = modes.effectivePolicy(configuration)
+    val activeOptionLabel = options.firstOrNull { it.id == effectivePolicy }
+        ?.let { permissionOptionLabel(it.label) }
+        ?: effectivePolicy
+    when (modes.control) {
+        is PermissionControl.TrustedToggle -> {
+            val isTrusted = modes.isTrustedSelected(configuration)
+            Column(
+                Modifier.fillMaxWidth(),
+                verticalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                PoracodeSectionLabel(label)
+                PoracodeToggleRow(
+                    label = stringResource(R.string.rich_chat_permission_trusted),
+                    checked = isTrusted,
+                ) { onChange(modes.applyTrusted(configuration, it)) }
+                if (!isTrusted && !activeOptionLabel.isNullOrBlank()) {
+                    Text(
+                        text = activeOptionLabel,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = PoracodeTheme.colors.muted,
+                    )
+                }
+            }
+        }
+        PermissionControl.Picker -> {
+            val visible = modes.visible(options, configuration) { it.id }
+            if (visible.size > 1) {
+                val displayOptions = visible.map {
+                    it.copy(label = permissionModeLabel(modes.kind(it.id), it.label))
+                }
+                val selectedId = effectivePolicy?.takeIf { policy ->
+                    visible.any { it.id == policy } && modes.isOptionSelected(policy, configuration)
+                }
+                if (selectedId != null) {
+                    PoracodeChoiceSection(
+                        label = label,
+                        options = displayOptions,
+                        selectedId = selectedId,
+                        onSelect = { onChange(modes.apply(configuration, it)) },
+                    )
+                } else {
+                    Column(
+                        Modifier.fillMaxWidth(),
+                        verticalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        PoracodeSectionLabel(label)
+                        PoracodeOptionList(
+                            options = displayOptions,
+                            selectedId = null,
+                            onSelect = { onChange(modes.apply(configuration, it)) },
+                        )
+                        if (!activeOptionLabel.isNullOrBlank()) {
+                            Text(
+                                text = activeOptionLabel,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = PoracodeTheme.colors.muted,
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
 }
 
 /** Sheet-action row for one option; the selected row carries an accent check. */

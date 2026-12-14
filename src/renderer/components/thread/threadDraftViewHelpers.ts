@@ -25,6 +25,11 @@ import { modelFamilyForModel } from "@/shared/modelFamilySelection";
 import { i18n } from "@/renderer/i18n/i18n";
 import type { ProviderModelPreference } from "@/shared/settings";
 import { getConfigNormalizer } from "@/renderer/components/providers/providerComposer";
+import { useSharedSettings } from "@/renderer/state/sharedSettingsStore";
+import {
+  composerPermissionCapabilities,
+  resolveComposerDefaultApprovalPolicy,
+} from "@/shared/agents/permissionModes";
 
 export function resolveProviderModelPreference(
   agentKind: AgentStatus["kind"],
@@ -204,7 +209,11 @@ export { formatEffortLabel } from "@/renderer/components/common/effortLabel";
  * Falling back to the provider's declared default keeps a valid posture
  * selected instead.
  */
-export function resolveApprovalPolicyValue(agent: AgentStatus, preferred?: string): string {
+export function resolveApprovalPolicyValue(
+  agent: AgentStatus,
+  preferred?: string,
+  showAllPermissionModes: boolean = useSharedSettings.getState().showAllPermissionModes,
+): string {
   const policies = agent.capabilities.approvalPolicies;
   // A restrictive read-only selection must fail closed when a probe or provider
   // update stops advertising it. Substituting the provider default could turn a
@@ -220,7 +229,9 @@ export function resolveApprovalPolicyValue(agent: AgentStatus, preferred?: strin
   if (preferred !== undefined && policies.some((p) => p.id === preferred)) {
     return preferred;
   }
-  const explicit = agent.capabilities.defaultApprovalPolicy;
+  // A provider default the picker would hide moves to Auto, else Trusted,
+  // unless the user shows all permission modes.
+  const explicit = resolveComposerDefaultApprovalPolicy(agent.capabilities, showAllPermissionModes);
   if (explicit && policies.some((p) => p.id === explicit)) {
     return explicit;
   }
@@ -357,10 +368,22 @@ export function resolveProviderDraftConfig(
     | "agent"
     | "plan"
     | "autopilot";
-  const nextApproval = resolveApprovalPolicyValue(agent, normalizedPreferred?.approvalPolicy);
-  const nextSandbox = resolveSandboxModeValue(agent, normalizedPreferred?.sandboxMode);
+  // Permission defaults follow the composer rule (a hidden provider default
+  // becomes Auto or Trusted together with its declared reviewer/sandbox).
+  const permissionAgent = {
+    ...agent,
+    capabilities: composerPermissionCapabilities(
+      agent.capabilities,
+      useSharedSettings.getState().showAllPermissionModes,
+    ),
+  };
+  const nextApproval = resolveApprovalPolicyValue(
+    permissionAgent,
+    normalizedPreferred?.approvalPolicy,
+  );
+  const nextSandbox = resolveSandboxModeValue(permissionAgent, normalizedPreferred?.sandboxMode);
   const nextReviewer =
-    normalizedPreferred?.approvalsReviewer ?? agent.capabilities.defaultApprovalsReviewer;
+    normalizedPreferred?.approvalsReviewer ?? permissionAgent.capabilities.defaultApprovalsReviewer;
 
   return {
     model: nextModel,

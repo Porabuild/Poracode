@@ -243,13 +243,13 @@ function terminalRuntimeCapabilities(capabilities: AgentCapability): AgentCapabi
   };
 }
 
-const ANTIGRAVITY_ACP_BYPASS_POLICY = { id: "never", label: "Bypass Permissions" } as const;
+const ANTIGRAVITY_ACP_BYPASS_POLICY = { id: "never", label: "Trusted" } as const;
 
 /**
  * Built-in `agy acp` advertises `default`, `accept-edits`, `auto`, and `plan`,
  * without a native `yolo`/`never` mode. Append Poracode's synthetic `never`
  * policy whenever the server advertises modes without a full-bypass option so
- * the picker exposes Bypass Permissions, new chats default to it instead of
+ * the picker exposes Trusted, new chats default to it instead of
  * `default`, and unattended runs (Crews, schedules, Home scope) auto-approve
  * `session/request_permission` through `AcpSessionRequests`.
  */
@@ -263,7 +263,7 @@ function withAntigravityAcpBypassPolicy(
 
 /**
  * Chat's permission modes come from `agy acp` (`Default` / `Accept edits` /
- * `Auto`, plus Poracode's synthetic `Bypass Permissions` -> `never`), and
+ * `Auto`, plus Poracode's synthetic `Trusted` -> `never`), and
  * their ids are not the CLI's — ACP uses `never` where `agy` CLI names the
  * same posture `yolo`. The root status keeps the CLI's capabilities, and
  * `capabilitiesForPresentation` only overwrites the keys the GUI override

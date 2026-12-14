@@ -41,7 +41,7 @@ export const defaultCommandCodeCapabilities: AgentCapability = {
     { id: "default", label: "Default" },
     { id: "auto_edit", label: "Auto-accept edits" },
     { id: "dont-ask", label: "Don't ask (deny)" },
-    { id: "yolo", label: "Bypass Permissions" },
+    { id: "yolo", label: "Trusted" },
   ],
   sandboxModes: [],
   supportsResume: true,

@@ -113,6 +113,8 @@
     <string name="rich_chat_workflows">Flux de travail</string>
     <string name="rich_chat_mode">Mode</string>
     <string name="rich_chat_permissions">Autorisations</string>
+    <string name="rich_chat_permission_trusted">Confiance totale</string>
+    <string name="rich_chat_permission_auto">Automatique</string>
     <string name="rich_chat_mcp_servers">Serveurs MCP</string>
     <string name="rich_chat_browser_mcp">Navigateur</string>
     <string name="rich_chat_crossagent_mcp">Crossagents</string>

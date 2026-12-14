@@ -54,7 +54,7 @@ public struct RoutesettingsU2DReadResponseU2DSettingsU2DUsage_18dc352c9a: Codabl
 
 public typealias RoutesettingsU2DReadResponseU2DSettingsU2DWslCrews_952c3730b7 = [String: [RoutesettingsU2DReadResponseU2DSettingsU2DCrewsU2DItem_94666c7698]]
 
-public struct RoutesettingsU2DReadResponseU2DSettings_d3fe7e6d9d: Codable, Sendable, RemoteModelMetadata {
+public struct RoutesettingsU2DReadResponseU2DSettings_e4a94c7aa4: Codable, Sendable, RemoteModelMetadata {
   public var agentSettings: RoutesettingsU2DReadResponseU2DSettingsU2DAgentSettings_deb61378c1
   public var autoArchiveDoneAfterDays: RemoteField<Int64> = .missing
   public var autoMarkDoneOnPrMerge: RemoteField<Bool> = .missing
@@ -89,6 +89,7 @@ public struct RoutesettingsU2DReadResponseU2DSettings_d3fe7e6d9d: Codable, Senda
   public var providerOrder: [ProcedureapplyNativeMcpSetupResultU2DCandidatesU2DItemU2DId_bf0b727f7b]
   public var searchExclude: RemoteField<RouteagentU2DProfilesU2DCommandResponseU2DInstanceU2DAuthAcknowledgedU2DWsl_cda18ebe4a> = .missing
   public var searchUseIgnoreFiles: RemoteField<Bool> = .missing
+  public var showAllPermissionModes: RemoteField<Bool> = .missing
   public var staleThreadUnloadMinutes: RemoteField<Int64> = .missing
   public var titleGenEffort: ProcedureapplyNativeMcpSetupResultU2DCandidatesU2DItemU2DId_bf0b727f7b
   public var titleGenFast: Bool
@@ -155,6 +156,7 @@ public struct RoutesettingsU2DReadResponseU2DSettings_d3fe7e6d9d: Codable, Senda
     .init(wireName: "providerOrder", typeName: "[ProcedureapplyNativeMcpSetupResultU2DCandidatesU2DItemU2DId_bf0b727f7b]", required: true, nullable: false, minimum: nil, maximum: nil, minLength: nil, maxLength: nil, minItems: nil, maxItems: nil, pattern: nil, format: nil, semanticValidatorIds: []),
     .init(wireName: "searchExclude", typeName: "RouteagentU2DProfilesU2DCommandResponseU2DInstanceU2DAuthAcknowledgedU2DWsl_cda18ebe4a", required: false, nullable: false, minimum: nil, maximum: nil, minLength: nil, maxLength: nil, minItems: nil, maxItems: nil, pattern: nil, format: nil, semanticValidatorIds: []),
     .init(wireName: "searchUseIgnoreFiles", typeName: "Bool", required: false, nullable: false, minimum: nil, maximum: nil, minLength: nil, maxLength: nil, minItems: nil, maxItems: nil, pattern: nil, format: nil, semanticValidatorIds: []),
+    .init(wireName: "showAllPermissionModes", typeName: "Bool", required: false, nullable: false, minimum: nil, maximum: nil, minLength: nil, maxLength: nil, minItems: nil, maxItems: nil, pattern: nil, format: nil, semanticValidatorIds: []),
     .init(wireName: "staleThreadUnloadMinutes", typeName: "Int64", required: false, nullable: false, minimum: 0, maximum: 9007199254740991, minLength: nil, maxLength: nil, minItems: nil, maxItems: nil, pattern: nil, format: nil, semanticValidatorIds: []),
     .init(wireName: "titleGenEffort", typeName: "ProcedureapplyNativeMcpSetupResultU2DCandidatesU2DItemU2DId_bf0b727f7b", required: true, nullable: false, minimum: nil, maximum: nil, minLength: nil, maxLength: nil, minItems: nil, maxItems: nil, pattern: nil, format: nil, semanticValidatorIds: []),
     .init(wireName: "titleGenFast", typeName: "Bool", required: true, nullable: false, minimum: nil, maximum: nil, minLength: nil, maxLength: nil, minItems: nil, maxItems: nil, pattern: nil, format: nil, semanticValidatorIds: []),
@@ -222,6 +224,7 @@ public struct RoutesettingsU2DReadResponseU2DSettings_d3fe7e6d9d: Codable, Senda
     case providerOrder = "providerOrder"
     case searchExclude = "searchExclude"
     case searchUseIgnoreFiles = "searchUseIgnoreFiles"
+    case showAllPermissionModes = "showAllPermissionModes"
     case staleThreadUnloadMinutes = "staleThreadUnloadMinutes"
     case titleGenEffort = "titleGenEffort"
     case titleGenFast = "titleGenFast"

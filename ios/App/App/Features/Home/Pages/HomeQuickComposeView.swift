@@ -87,7 +87,8 @@ struct HomeQuickComposeView: View {
     } ?? [:]
     let saved = draft.restoredSelection != nil
       || selectedProject?.lastDraftConfig?.objectValue?["agentKind"]?.stringValue == selectedAgent?.kind
-    let resolved = HomeQuickComposePermissionDefaults.resolve(configuration, saved: saved, capabilities: capabilities)
+    let resolved = HomeQuickComposePermissionDefaults.resolve(configuration, saved: saved, capabilities: capabilities,
+      showAllPermissionModes: draft.showAllPermissionModes)
     return ThreadLaunchConfiguration(ModelSelectionBindings.validated(ThreadConfig(resolved), owner: composerSelectionOwner))
   }
 
