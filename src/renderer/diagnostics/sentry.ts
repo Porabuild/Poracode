@@ -11,6 +11,15 @@ import {
   type SentryEventLike,
 } from "@/shared/diagnostics/sentryPrivacy";
 
+/**
+ * Only the desktop app reports renderer crashes: browser clients (web, PWA and
+ * the Chrome extension) never enable Sentry, so their builds compile the SDK
+ * out instead of downloading it on every open.
+ */
+const SENTRY_AVAILABLE =
+  import.meta.env.VITE_PORACODE_BUILD_TARGET !== "web" &&
+  import.meta.env.VITE_PORACODE_BUILD_TARGET !== "extension";
+
 const DISABLED_INTEGRATIONS = new Set([
   "Breadcrumbs",
   "CaptureConsole",
@@ -96,7 +105,7 @@ function buildBaseTags(): PoracodeDiagnosticTags {
 
 export function initializeRendererSentry(): boolean {
   const bridge = readBridge();
-  if (!bridge.sentryEnabled) {
+  if (!SENTRY_AVAILABLE || !bridge.sentryEnabled) {
     return false;
   }
 
@@ -141,7 +150,7 @@ export function initializeRendererSentry(): boolean {
 export function setRendererRuntimeDiagnosticContext(
   context: PoracodeRuntimeDiagnosticContext | null,
 ): void {
-  if (!Sentry.isEnabled()) return;
+  if (!SENTRY_AVAILABLE || !Sentry.isEnabled()) return;
   const scope = Sentry.getCurrentScope();
   const tags = context ? buildRuntimeDiagnosticTags(context) : {};
   for (const key of RUNTIME_TAG_KEYS) {
@@ -154,7 +163,7 @@ export function captureRendererException(
   context?: PoracodeRuntimeDiagnosticContext,
   componentStack?: string,
 ): void {
-  if (!Sentry.isEnabled()) return;
+  if (!SENTRY_AVAILABLE || !Sentry.isEnabled()) return;
   Sentry.withScope((scope) => {
     scope.setTags({
       ...(context ? buildRuntimeDiagnosticTags(context) : {}),

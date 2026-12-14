@@ -193,3 +193,22 @@ describe("renderer Sentry diagnostics", () => {
     expect(prepareRendererSentryEvent(event)).toEqual(event);
   });
 });
+
+describe("renderer Sentry in browser builds", () => {
+  it.each(["web", "extension"])("never touches the SDK in the %s build", async (target) => {
+    vi.clearAllMocks();
+    vi.stubEnv("VITE_PORACODE_BUILD_TARGET", target);
+    vi.resetModules();
+    try {
+      const browserBuild = await import("./sentry");
+      expect(browserBuild.initializeRendererSentry()).toBe(false);
+      browserBuild.captureRendererException(new Error("boom"));
+      browserBuild.setRendererRuntimeDiagnosticContext(null);
+      expect(sentry.isEnabled).not.toHaveBeenCalled();
+      expect(sentry.captureException).not.toHaveBeenCalled();
+    } finally {
+      vi.unstubAllEnvs();
+      vi.resetModules();
+    }
+  });
+});
