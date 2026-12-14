@@ -9128,6 +9128,10 @@ msgid "Hex color"
 msgstr "HEX-колір"
 
 #: src/renderer/speech/hexVoice.ts
+msgid "Hex could not process this request. Check the Hex model in Poracode's Audio settings on the host."
+msgstr "Hex не вдалося обробити цей запит. Перевірте модель Hex у налаштуваннях аудіо Poracode на хості."
+
+#: src/renderer/speech/hexVoice.ts
 msgid "Hex could not process this request. Check the model and language in Audio settings."
 msgstr "Hex не вдалося обробити цей запит. Перевірте модель і мову в налаштуваннях аудіо."
 
@@ -14679,6 +14683,10 @@ msgstr "Збій хука pre-commit"
 #: src/renderer/views/SettingsOverlay/parts/settingsSearchIndex.ts
 msgid "Prefer Poracode memory"
 msgstr "Надавати перевагу пам'яті Poracode"
+
+#: src/renderer/speech/hexVoice.ts
+msgid "Prepare the default Hex model in Poracode's Audio settings on the host, then try again."
+msgstr "Підготуйте модель Hex за замовчуванням у налаштуваннях аудіо Poracode на хості й повторіть спробу."
 
 #: src/renderer/speech/hexVoice.ts
 msgid "Prepare the selected Hex model in Audio settings before recording."

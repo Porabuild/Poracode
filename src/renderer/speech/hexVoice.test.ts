@@ -390,4 +390,14 @@ describe("Hex client audio", () => {
       "Hex is unavailable on this host. Install a compatible Hex executable and restart Poracode.",
     );
   });
+
+  it("sends extension users to the host's Audio settings, since the sidebar has none", () => {
+    expect(new HexVoiceError("not_ready").message).toBe(
+      "Prepare the selected Hex model in Audio settings before recording.",
+    );
+    vi.stubEnv("VITE_PORACODE_BUILD_TARGET", "extension");
+    for (const code of ["not_ready", "failed"] as const) {
+      expect(new HexVoiceError(code).message).toContain("Poracode's Audio settings on the host");
+    }
+  });
 });

@@ -58,7 +58,7 @@ export function keepWoff2FontSources(css) {
   });
 }
 
-const REFERENCE_RE = /[\w.@-]+\.(?:js|css|wasm|woff2?|ttf|svg|png|mp3|json|webmanifest)/gu;
+const REFERENCE_RE = /[\w.@-]+\.(?:js|css|wasm|woff2?|ttf|svg|png|mp3|json|webmanifest)(?!\w)/gu;
 const TEXT_FILE_RE = /\.(?:js|css|html|json|svg)$/u;
 
 async function listFiles(dir) {
@@ -80,12 +80,10 @@ export async function pruneUnreferencedFiles(output) {
     byName.set(basename(file), [...(byName.get(basename(file)) ?? []), file]);
   const manifest = JSON.parse(await readFile(resolve(output, "manifest.json"), "utf8"));
   const reachable = new Set();
-  const queue = [
-    "manifest.json",
-    manifest.background.service_worker,
-    manifest.side_panel.default_path,
-    ...Object.values(manifest.icons ?? {}),
-  ].map((path) => resolve(output, path));
+  // The manifest names the worker and icons; the regex does not match HTML.
+  const queue = ["manifest.json", manifest.side_panel.default_path].map((path) =>
+    resolve(output, path),
+  );
   while (queue.length > 0) {
     const file = queue.pop();
     if (reachable.has(file)) continue;
@@ -99,6 +97,7 @@ export async function pruneUnreferencedFiles(output) {
   return unreferenced.length;
 }
 
+const CATALOG_FILE_RE = /^messages-[\w-]+\.js$/u;
 const CATALOG_CHUNK_RE = /^var (\w+)=JSON\.parse\(`[\s\S]*`\);export\{\1 as (\w+)\};\s*$/u;
 const QUOTED_TOKEN_RE = /(?<=[`"'])[\w.:-]{1,120}(?=[`"'])/gu;
 
@@ -114,11 +113,14 @@ export async function pruneCatalogMessages(output) {
   for (const file of await listFiles(output)) {
     if (file.endsWith(".js")) scripts.push({ file, source: await readFile(file, "utf8") });
   }
-  const catalogs = scripts.filter(({ source }) => CATALOG_CHUNK_RE.test(source));
-  if (catalogs.length === 0) return 0;
+  const catalogs = scripts.filter(
+    ({ file, source }) => CATALOG_FILE_RE.test(basename(file)) && CATALOG_CHUNK_RE.test(source),
+  );
+  if (catalogs.length === 0) throw new Error("No Lingui catalog chunk matched; update the pruner.");
+  const catalogFiles = new Set(catalogs.map(({ file }) => file));
   const referenced = new Set();
-  for (const { source } of scripts) {
-    if (catalogs.some((catalog) => catalog.source === source)) continue;
+  for (const { file, source } of scripts) {
+    if (catalogFiles.has(file)) continue;
     for (const [token] of source.matchAll(QUOTED_TOKEN_RE)) referenced.add(token);
   }
   let removed = 0;

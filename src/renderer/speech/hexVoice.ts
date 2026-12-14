@@ -18,16 +18,21 @@ import {
 
 export class HexVoiceError extends Error {
   constructor(readonly code: HexVoiceErrorCode) {
+    // The Chrome extension has no built-in backend to fall back to and no
+    // Audio settings of its own; it records with the default Hex model.
+    const extension = import.meta.env.VITE_PORACODE_BUILD_TARGET === "extension";
     const messages = {
-      // The Chrome extension has no built-in backend to fall back to.
-      unavailable:
-        import.meta.env.VITE_PORACODE_BUILD_TARGET === "extension"
-          ? msg`Hex is unavailable on this host. Install a compatible Hex executable and restart Poracode.`
-          : msg`Hex is unavailable on this host. Install a compatible Hex executable and restart Poracode, or choose the built-in backend.`,
+      unavailable: extension
+        ? msg`Hex is unavailable on this host. Install a compatible Hex executable and restart Poracode.`
+        : msg`Hex is unavailable on this host. Install a compatible Hex executable and restart Poracode, or choose the built-in backend.`,
       busy: msg`Hex is busy with another voice request. Try again shortly.`,
       invalid_request: msg`The voice request is invalid or has expired. Please try again.`,
-      not_ready: msg`Prepare the selected Hex model in Audio settings before recording.`,
-      failed: msg`Hex could not process this request. Check the model and language in Audio settings.`,
+      not_ready: extension
+        ? msg`Prepare the default Hex model in Poracode's Audio settings on the host, then try again.`
+        : msg`Prepare the selected Hex model in Audio settings before recording.`,
+      failed: extension
+        ? msg`Hex could not process this request. Check the Hex model in Poracode's Audio settings on the host.`
+        : msg`Hex could not process this request. Check the model and language in Audio settings.`,
       cancelled: msg`Voice transcription cancelled.`,
       timeout: msg`Hex timed out. Please try again.`,
       disconnected: msg`The connected Poracode host is unavailable. Reconnect and try again.`,

@@ -296,12 +296,13 @@ void test("packaging removes only files no shipped file references", async (t) =
     "icons/icon-16.png": "png",
     "client/index.html": `<script type="module" src="./assets/app-1.js"></script>`,
     "client/assets/app-1.js": `import("./lazy-2.js"); new URL("./worker-3.js", import.meta.url);`,
-    "client/assets/lazy-2.js": `const css = "main-4.css";`,
+    "client/assets/lazy-2.js": `const css = "main-4.css"; fetch("./data-8.json");`,
     "client/assets/worker-3.js": "self.onmessage = () => {};",
     "client/assets/main-4.css": "@font-face{src:url(./font-5.woff2)}",
     "client/assets/font-5.woff2": "font",
     "client/assets/omitted-6.js": `import "./omitted-dep-7.js";`,
     "client/assets/omitted-dep-7.js": "",
+    "client/assets/data-8.json": "{}",
   };
   for (const [path, content] of Object.entries(files)) await writeFile(join(output, path), content);
 
@@ -309,6 +310,7 @@ void test("packaging removes only files no shipped file references", async (t) =
   const remaining = (await readdir(join(output, "client/assets"))).sort();
   assert.deepEqual(remaining, [
     "app-1.js",
+    "data-8.json",
     "font-5.woff2",
     "lazy-2.js",
     "main-4.css",
@@ -332,6 +334,7 @@ void test("catalogs keep only the messages shipped scripts can look up", async (
     }),
     "messages-ru.js": catalog("e", "messages", { kept01: ["Открыть"], gone01: ["Настройки"] }),
     "messages-alias.js": `export{t as messages}from"./messages-en.js";`,
+    "data-9.js": catalog("d", "data", { row01: ["not a catalog"] }),
   };
   for (const [path, content] of Object.entries(files)) await writeFile(join(output, path), content);
 
@@ -343,8 +346,10 @@ void test("catalogs keep only the messages shipped scripts can look up", async (
     kept03: ["Close"],
   });
   assert.deepEqual((await load("messages-ru.js")).messages, { kept01: ["Открыть"] });
-  assert.equal(
-    await readFile(join(output, "messages-alias.js"), "utf8"),
-    files["messages-alias.js"],
-  );
+  for (const untouched of ["messages-alias.js", "data-9.js"]) {
+    assert.equal(await readFile(join(output, untouched), "utf8"), files[untouched]);
+  }
+  await rm(join(output, "messages-en.js"));
+  await rm(join(output, "messages-ru.js"));
+  await assert.rejects(pruneCatalogMessages(output), /No Lingui catalog chunk matched/u);
 });

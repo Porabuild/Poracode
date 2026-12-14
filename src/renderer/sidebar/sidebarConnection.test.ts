@@ -6,11 +6,13 @@ const mocks = vi.hoisted(() => ({
   rehydrate: vi.fn<() => Promise<void>>(),
   install: vi.fn<(onStatus: (error: unknown) => void) => () => void>(),
   stop: vi.fn<() => void>(),
+  connectAll: vi.fn<() => Promise<void>>(),
 }));
 
 vi.mock("@/renderer/state/remoteServersStore", () => ({
   useRemoteServersStore: {
     persist: { hasHydrated: () => mocks.hydrated, rehydrate: mocks.rehydrate },
+    getState: () => ({ connectAll: mocks.connectAll }),
   },
 }));
 vi.mock("./autoConnect", () => ({
@@ -45,6 +47,8 @@ describe("sidebar connection", () => {
     await vi.waitFor(() => expect(mocks.install).toHaveBeenCalledOnce());
     expect(mocks.rehydrate).toHaveBeenCalledOnce();
     expect(result.current).toEqual({ checked: true, issue: null });
+    // Only the proof-gated sidebar handshake connects; saved hosts never do.
+    expect(mocks.connectAll).not.toHaveBeenCalled();
   });
 
   it("starts at once when the store already hydrated, and still connects if hydration fails", () => {
