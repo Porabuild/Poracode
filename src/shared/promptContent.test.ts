@@ -6,6 +6,7 @@ import {
   isAudioPath,
   isPdfPath,
   mimeForPath,
+  resolveFileUrlPath,
   resolveLocalFileUrlPath,
   toFileUrl,
   toLocalFileUrl,
@@ -220,6 +221,67 @@ describe("toFileUrl", () => {
     expect(toFileUrl("\\\\wsl.localhost\\Ubuntu\\home\\me\\doc.pdf")).toBe(
       "file://wsl.localhost/Ubuntu/home/me/doc.pdf",
     );
+  });
+});
+
+describe("resolveFileUrlPath", () => {
+  it("decodes a POSIX file URL", () => {
+    expect(resolveFileUrlPath("file:///Users/me/proposal_a.jpg")).toBe("/Users/me/proposal_a.jpg");
+  });
+
+  it("decodes percent-encoded spaces and literal %25 once", () => {
+    expect(resolveFileUrlPath("file:///Users/me/My%20Dir/100%25%20shot.png")).toBe(
+      "/Users/me/My Dir/100% shot.png",
+    );
+  });
+
+  it("decodes Windows drive file URLs (both file:///C:/ and file://C:/)", () => {
+    expect(resolveFileUrlPath("file:///C:/Users/me/shot.png")).toBe("C:/Users/me/shot.png");
+    expect(resolveFileUrlPath("file://C:/Users/me/shot.png")).toBe("C:/Users/me/shot.png");
+  });
+
+  it("treats file://localhost as local", () => {
+    expect(resolveFileUrlPath("file://localhost/Users/me/shot.png")).toBe("/Users/me/shot.png");
+    expect(resolveFileUrlPath("file://localhost/C:/Users/me/shot.png")).toBe(
+      "C:/Users/me/shot.png",
+    );
+  });
+
+  it("preserves remote/UNC hosts from file://host/share URLs", () => {
+    expect(resolveFileUrlPath("file://wsl.localhost/Ubuntu/home/me/shot.png")).toBe(
+      "//wsl.localhost/Ubuntu/home/me/shot.png",
+    );
+    expect(resolveFileUrlPath("file://server/share/shot.png")).toBe("//server/share/shot.png");
+  });
+
+  it("strips query/fragment and handles uppercase FILE://", () => {
+    expect(resolveFileUrlPath("FILE:///tmp/shot%201.png?v=2#view")).toBe("/tmp/shot 1.png");
+  });
+
+  it("round-trips POSIX, Windows, and WSL UNC paths from toFileUrl", () => {
+    for (const [input, expected] of [
+      ["/Users/me/Biometric Reuse.pdf", "/Users/me/Biometric Reuse.pdf"],
+      ["C:\\Users\\me\\Biometric Reuse.pdf", "C:/Users/me/Biometric Reuse.pdf"],
+      ["\\\\wsl.localhost\\Ubuntu\\home\\me\\doc.pdf", "//wsl.localhost/Ubuntu/home/me/doc.pdf"],
+    ] as const) {
+      expect(resolveFileUrlPath(toFileUrl(input))).toBe(expected);
+    }
+  });
+
+  it.each([
+    "",
+    "https://example.test/shot.png",
+    "poracode-local://local/tmp/shot.png",
+    "/tmp/shot.png",
+    "file:///tmp/bad%ZZ.png",
+    "file:///tmp/a%00b.png",
+    "file:///tmp/a%0Ab.png",
+    "file:///tmp/a%0Db.png",
+    "file:///tmp/a%7Fb.png",
+    "file:///tmp/a\nb.png",
+    "file:///tmp/a\x7fb.png",
+  ])("returns undefined for non-file or unsafe input %j", (input) => {
+    expect(resolveFileUrlPath(input)).toBeUndefined();
   });
 });
 

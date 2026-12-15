@@ -102,7 +102,7 @@ describe("collectThreadVideos", () => {
       {
         target: "/tmp/tool-recording.webm",
         name: "Tool clip",
-        src: "file:///tmp/tool-recording.webm",
+        src: "poracode-local://local/tmp/tool-recording.webm",
         external: false,
         filePath: "/tmp/tool-recording.webm",
         mimeType: "video/webm",

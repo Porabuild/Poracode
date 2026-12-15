@@ -202,6 +202,36 @@ export function toFileUrl(absolutePath: string): string {
   return `file://${encodeAbsolutePathForUrl(absolutePath)}`;
 }
 
+function hasControlChar(value: string): boolean {
+  for (const char of value) {
+    const code = char.charCodeAt(0);
+    if (code < 0x20 || code === 0x7f) return true;
+  }
+  return false;
+}
+
+/**
+ * Inverse of {@link toFileUrl}: decode a `file://` URL into a native
+ * filesystem path (POSIX, Windows drive `C:/…`, or UNC `//host/share/…`).
+ * Returns undefined for non-`file://` URLs, control characters (raw or
+ * percent-encoded), or malformed percent-encoding.
+ */
+export function resolveFileUrlPath(src: string): string | undefined {
+  if (!/^file:\/\//iu.test(src) || hasControlChar(src)) return undefined;
+  try {
+    const url = new URL(src);
+    if (url.protocol !== "file:") return undefined;
+    const path = decodeURIComponent(url.pathname);
+    if (hasControlChar(path)) return undefined;
+    if (url.hostname && url.hostname !== "localhost") {
+      return `//${url.hostname}${path}`;
+    }
+    return /^\/[a-z]:[\\/]/iu.test(path) ? path.slice(1) : path;
+  } catch {
+    return undefined;
+  }
+}
+
 /**
  * Build a `poracode-local://` URL for an absolute filesystem path.
  *

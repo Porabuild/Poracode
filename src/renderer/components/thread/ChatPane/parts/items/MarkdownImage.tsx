@@ -43,7 +43,7 @@ export function MarkdownImage({ alt, className, src, width, height }: MarkdownIm
   const resolveFullSrc =
     path && readiness ? () => fetchRemoteImagePathUrl(path, readiness) : undefined;
   const warmFull = path && readiness ? () => readiness.requestPath(path, "prefetch") : undefined;
-  if (!canonicalSrc) return null;
+  if (!canonicalSrc || /^file:/i.test(canonicalSrc.trim())) return null;
   return (
     <ImageCard
       viewportRef={viewportRef}

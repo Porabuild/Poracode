@@ -2,7 +2,7 @@ import { unified } from "unified";
 import remarkParse from "remark-parse";
 import { assistantDisplayText } from "@/shared/assistantMessageText";
 import { isVideoPath } from "@/shared/chatVideo";
-import { fileNameFromPath, isImagePath } from "@/shared/promptContent";
+import { fileNameFromPath, isImagePath, resolveFileUrlPath } from "@/shared/promptContent";
 import { normalizeWindowsDrivePath } from "@/shared/pathUtils";
 import type { MessageItemPayload } from "@/shared/contracts";
 import { useAppStore } from "@/renderer/state/appStore";
@@ -167,10 +167,9 @@ function artifactFromHref(href: string): ThreadArtifact | undefined {
   let path = explicit?.path ?? href;
   try {
     if (/^file:\/\//i.test(path)) {
-      const url = new URL(path);
-      path = decodeURIComponent(url.pathname);
-      if (url.hostname) path = `//${url.hostname}${path}`;
-      else if (/^\/[a-z]:[\\/]/i.test(path)) path = path.slice(1);
+      const resolved = resolveFileUrlPath(path);
+      if (!resolved) return undefined;
+      path = resolved;
     } else if (!explicit) path = decodeURIComponent(path);
   } catch {
     return undefined;

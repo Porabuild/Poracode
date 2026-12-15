@@ -1018,6 +1018,99 @@ describe("ItemMarkdownInner", () => {
     );
   });
 
+  it("canonicalizes file:// markdown image URLs for local and remote owners", () => {
+    const first = render(
+      <AppProvider>
+        <ItemMarkdownInner text={"![Option B](file:///Users/me/shots/proposal_b.jpg)"} />
+      </AppProvider>,
+    );
+
+    expect(screen.getByAltText("Option B")).toHaveAttribute(
+      "src",
+      "poracode-local://local/Users/me/shots/proposal_b.jpg",
+    );
+
+    first.unmount();
+
+    const remoteLocalImageUrl = vi.fn<(url: string) => string>(
+      () => "https://remote.test/api/files/image?path=proposal_b.jpg",
+    );
+    const actions = makeActions({ remoteLocalImageUrl });
+
+    render(
+      <AppProvider>
+        <ChatPaneActionsContext.Provider value={actions}>
+          <ItemMarkdownInner text={"![Option B](file:///Users/me/shots/proposal_b.jpg)"} />
+        </ChatPaneActionsContext.Provider>
+      </AppProvider>,
+    );
+
+    expect(remoteLocalImageUrl).toHaveBeenCalledWith(
+      "poracode-local://local/Users/me/shots/proposal_b.jpg",
+    );
+    expect(screen.getByAltText("Option B")).toHaveAttribute(
+      "src",
+      "https://remote.test/api/files/image?path=proposal_b.jpg",
+    );
+  });
+
+  it("canonicalizes file:// images inside list continuations and drops single-slash file:/ schemes", () => {
+    const actions = makeActions({});
+    const { container } = render(
+      <AppProvider>
+        <ChatPaneActionsContext.Provider value={actions}>
+          <ItemMarkdownInner
+            text={
+              "1. Option B:\n\n    ![Option B](file:///Users/me/My Folder/proposal_b.jpg)\n\n![Bad](file:/Users/me/shot.png)"
+            }
+          />
+        </ChatPaneActionsContext.Provider>
+      </AppProvider>,
+    );
+
+    expect(screen.getByAltText("Option B")).toHaveAttribute(
+      "src",
+      "poracode-local://local/Users/me/My%20Folder/proposal_b.jpg",
+    );
+    expect(screen.queryByAltText("Bad")).toBeNull();
+    expect(container.querySelector('img[src^="file:"]')).toBeNull();
+  });
+
+  it("canonicalizes reference-style and raw HTML file:// images via rehype fallback", () => {
+    render(
+      <AppProvider>
+        <ItemMarkdownInner
+          text={
+            '![Ref][shot]\n\n[shot]: file:///tmp/ref%20shot.png\n\n<img src="file:///tmp/html%20shot.jpg" alt="HTML">'
+          }
+        />
+      </AppProvider>,
+    );
+
+    expect(screen.getByAltText("Ref")).toHaveAttribute(
+      "src",
+      "poracode-local://local/tmp/ref%20shot.png",
+    );
+    expect(screen.getByAltText("HTML")).toHaveAttribute(
+      "src",
+      "poracode-local://local/tmp/html%20shot.jpg",
+    );
+  });
+
+  it("never renders raw file:// <img> elements for malformed or non-image file URLs", () => {
+    const { container } = render(
+      <AppProvider>
+        <ItemMarkdownInner
+          text={"![Bad](file:///tmp/bad%ZZ.png)\n\n![Secret](file:///etc/passwd)"}
+        />
+      </AppProvider>,
+    );
+
+    expect(container.querySelector('img[src^="file:"]')).toBeNull();
+    expect(screen.queryByAltText("Bad")).toBeNull();
+    expect(screen.queryByAltText("Secret")).toBeNull();
+  });
+
   it("renders Windows backslash markdown image paths without CommonMark escape corruption", () => {
     // Paths with `\.` (dot-folders) are mangled by CommonMark unless rewritten
     // to poracode-local:// before parse.

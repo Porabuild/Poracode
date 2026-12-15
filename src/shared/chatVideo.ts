@@ -1,4 +1,4 @@
-import { fileNameFromPath, mimeForPath } from "./promptContent";
+import { fileNameFromPath, mimeForPath, resolveFileUrlPath } from "./promptContent";
 import type { CanonicalItemType } from "./contracts";
 
 export interface ChatVideoSource {
@@ -80,13 +80,12 @@ export function isChatVideoSource(src: string, mimeType?: string): boolean {
 }
 
 export function chatVideoFilePath(src: string): string | undefined {
-  if (!/^(file|poracode-local):\/\//iu.test(src)) return src;
+  if (/^file:\/\//iu.test(src)) return resolveFileUrlPath(src);
+  if (!/^poracode-local:\/\//iu.test(src)) return src;
   try {
     const url = new URL(src);
     const path = decodeURIComponent(url.pathname);
-    if (url.protocol === "file:" && url.hostname && url.hostname !== "localhost") {
-      return `//${url.hostname}${path}`;
-    }
+    if (path.includes("\0")) return undefined;
     return /^\/[a-z]:\//iu.test(path) ? path.slice(1) : path;
   } catch {
     return undefined;
