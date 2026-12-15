@@ -1921,6 +1921,7 @@ name = "poracode-chrome-native-host"
 version = "0.1.0"
 dependencies = [
  "libc",
+ "poracode-winres",
  "serde",
  "serde_json",
  "tempfile",
@@ -1934,6 +1935,7 @@ dependencies = [
  "libc",
  "poracode-custody",
  "poracode-hello",
+ "poracode-winres",
  "serde",
  "serde_json",
  "sha2",
@@ -1960,6 +1962,7 @@ dependencies = [
  "objc2-core-graphics",
  "objc2-foundation",
  "objc2-screen-capture-kit",
+ "poracode-winres",
  "serde",
  "serde_json",
  "tempfile",
@@ -1976,6 +1979,7 @@ name = "poracode-credstore"
 version = "0.1.0"
 dependencies = [
  "base64",
+ "poracode-winres",
  "security-framework",
  "serde_json",
  "tempfile",
@@ -1994,6 +1998,7 @@ dependencies = [
  "libc",
  "poracode-framing",
  "poracode-terminal",
+ "poracode-winres",
  "rusqlite",
  "serde",
  "serde_json",
@@ -2015,6 +2020,7 @@ dependencies = [
  "libgit2-sys",
  "notify",
  "poracode-paths",
+ "poracode-winres",
  "serde",
  "serde_json",
  "unicode-normalization",
@@ -2028,6 +2034,7 @@ version = "0.1.0"
 name = "poracode-hook"
 version = "0.1.0"
 dependencies = [
+ "poracode-winres",
  "serde",
  "serde_json",
 ]
@@ -2042,6 +2049,7 @@ dependencies = [
  "poracode-hello",
  "poracode-hostdb-writer",
  "poracode-supervisor",
+ "poracode-winres",
  "rusqlite",
  "serde",
  "serde_json",
@@ -2070,6 +2078,7 @@ dependencies = [
  "flate2",
  "hex",
  "libc",
+ "poracode-winres",
  "rusqlite",
  "ryu-js",
  "serde",
@@ -2086,6 +2095,7 @@ version = "0.3.0"
 dependencies = [
  "base64",
  "libc",
+ "poracode-winres",
  "serde",
  "serde_json",
  "ureq",
@@ -2102,17 +2112,24 @@ dependencies = [
 [[package]]
 name = "poracode-pty-job-owner"
 version = "1.0.0"
+dependencies = [
+ "poracode-winres",
+]
 
 [[package]]
 name = "poracode-relay"
 version = "0.1.0"
 dependencies = [
+ "poracode-winres",
  "serde_json",
 ]
 
 [[package]]
 name = "poracode-service-launcher"
 version = "1.0.0"
+dependencies = [
+ "poracode-winres",
+]
 
 [[package]]
 name = "poracode-supervisor"
@@ -2135,9 +2152,17 @@ dependencies = [
 name = "poracode-usage-scanner"
 version = "0.1.0"
 dependencies = [
+ "poracode-winres",
  "serde",
  "serde_json",
  "tempfile",
+]
+
+[[package]]
+name = "poracode-winres"
+version = "0.1.0"
+dependencies = [
+ "windows 0.101.0",
 ]
 
 [[package]]

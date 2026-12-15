@@ -28,5 +28,8 @@ base64.workspace = true
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"
 
+[build-dependencies]
+poracode-winres = { version = "0.1.0", path = "../crates/poracode-winres" }
+
 [lints]
 workspace = true

@@ -326,12 +326,14 @@ jobs:
         run: >-
           cargo test --locked -p poracode-framing -p poracode-hello
           -p poracode-custody -p poracode-paths -p poracode-terminal
+          -p poracode-winres
 
       - name: Lint foundational crates and service launcher
         run: >-
           cargo clippy --locked --all-targets --all-features
           -p poracode-framing -p poracode-hello -p poracode-custody
-          -p poracode-paths -p poracode-terminal -p poracode-service-launcher -- -D warnings
+          -p poracode-paths -p poracode-terminal -p poracode-winres
+          -p poracode-service-launcher -- -D warnings
 
       - name: Test execd
         run: cargo --config execd/.cargo/config.toml test -p poracode-execd --locked

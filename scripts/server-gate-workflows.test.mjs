@@ -429,7 +429,7 @@ void test("native artifact caches and CI jobs cover the workspace", async () => 
   const foundations = ci.jobs.rust_helper.steps.find(
     (step) => step.name === "Test foundational workspace crates",
   );
-  for (const crate of ["framing", "hello", "custody", "paths", "terminal"])
+  for (const crate of ["framing", "hello", "custody", "paths", "terminal", "winres"])
     assert.ok(foundations.run.includes(`-p poracode-${crate}`));
   const foundationLint = ci.jobs.rust_helper.steps.find(
     (step) => step.name === "Lint foundational crates and service launcher",
