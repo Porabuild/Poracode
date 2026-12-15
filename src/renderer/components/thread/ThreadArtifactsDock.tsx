@@ -8,10 +8,10 @@ import { buildFileEditorContext, openFileInEditor } from "@/renderer/utils/gitHe
 import { openExternalWithFeedback } from "@/renderer/utils/openExternal";
 import { createChatPaneFileActions } from "./ChatPane/chatPaneFileActions";
 import type { ThreadArtifact } from "./threadArtifacts";
+import { CountBadge } from "@/renderer/components/common/CountBadge";
 import {
   ThreadDockBody,
   ThreadDockCollapseButton,
-  ThreadDockCountBadge,
   ThreadDockHeader,
   ThreadDockSection,
 } from "./ThreadDockUI";
@@ -86,7 +86,7 @@ function ThreadFileCollectionDock({
             />
           }
         >
-          <ThreadDockCountBadge>{items.length}</ThreadDockCountBadge>
+          <CountBadge className="ml-auto">{items.length}</CountBadge>
         </ThreadDockHeader>
         {!collapsed ? (
           <ThreadDockBody padding="compact">
