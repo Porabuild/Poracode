@@ -211,7 +211,11 @@ function getOptionLabel(option: OptionMenuOption): string {
   return typeof option === "string" ? option : option.label;
 }
 
-function resolveControlProbeLabel(control: ComposerControl, thinkingLabel: string): string {
+function resolveControlProbeLabel(
+  control: ComposerControl,
+  thinkingLabel: string,
+  translate: (descriptor: MessageDescriptor) => string,
+): string {
   if (control.kind === "provider-model") {
     // The probe must measure what the trigger displays: with an active crew
     // the trigger shows the crew name, not the lead model label.
@@ -250,7 +254,10 @@ function resolveControlProbeLabel(control: ComposerControl, thinkingLabel: strin
   }
 
   if (control.kind === "crew") return control.model.summary;
-  if (control.kind === "toggle") return control.label;
+  if (control.kind === "toggle") {
+    // Measure what the toggle draws: its localized label when it has one.
+    return control.displayLabel ? translate(control.displayLabel) : control.label;
+  }
   if (control.kind === "static") return control.value;
   const selectedOption = control.options.find(
     (option) => (typeof option === "string" ? option : option.id) === control.value,
@@ -846,7 +853,7 @@ export function ThreadComposer(props: {
             control.iconOnly ? "min-w-9 px-2" : ""
           }`
         : "poracode-composer-menu inline-flex min-w-0 items-center gap-[0.35rem] px-2.5";
-    const label = resolveControlProbeLabel(control, t`Thinking`);
+    const label = resolveControlProbeLabel(control, t`Thinking`, t);
 
     return (
       <div key={`probe-control-${index}`} className={probeClassName}>

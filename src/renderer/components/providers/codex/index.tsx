@@ -8,6 +8,8 @@ import providerManifest from "./manifest";
 import { planWorkToggle } from "../composerControlBuilders";
 import {
   permissionModeLabel,
+  AUTO_PERMISSION_TOGGLE_OFF,
+  permissionToggle,
   TRUSTED_PERMISSION_CONTROL_LABEL,
   TRUSTED_PERMISSION_LABEL,
 } from "../permissionModeControls";
@@ -225,6 +227,26 @@ function buildCodexPermissionControl(
       : classified.filter(({ preset, kind }) =>
           isPermissionModeVisible(kind, preset === current, false),
         );
+  // With the setting off, Auto and Trusted alone are a binary choice: switch
+  // between them with one click. A current restricted or custom posture keeps
+  // the menu.
+  const autoPreset = visiblePresets.find((entry) => entry.kind === "auto")?.preset;
+  const trustedPreset = visiblePresets.find((entry) => entry.kind === "trusted")?.preset;
+  if (
+    !showAllPermissionModes &&
+    current &&
+    autoPreset &&
+    trustedPreset &&
+    visiblePresets.length === 2
+  ) {
+    return permissionToggle({
+      isTrusted: current.id === trustedPreset.id,
+      off: AUTO_PERMISSION_TOGGLE_OFF,
+      isDisabled,
+      hideLabelOnWrap: true,
+      onChange: (isSelected) => applyPreset(isSelected ? trustedPreset : autoPreset),
+    });
+  }
   return {
     iconKind: "permission",
     options: [

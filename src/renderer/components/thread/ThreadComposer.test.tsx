@@ -946,6 +946,27 @@ it("keeps one pairing button in the toolbar and measures its summary in every ge
   }
 });
 
+it("measures a toggle's localized label in the geometry probes", () => {
+  const { container } = renderComposer([
+    {
+      kind: "toggle",
+      label: "Auto",
+      displayLabel: { id: "composer-probe-test-auto", message: "Automatic approvals" },
+      iconKind: "permission",
+      isSelected: false,
+      onChange: vi.fn<(isSelected: boolean) => void>(),
+    },
+  ]);
+  expect(screen.getByRole("button", { name: /Automatic approvals/ })).toBeInTheDocument();
+  const probes = [...container.querySelectorAll(".probe-wrap-container")];
+  expect(probes.length).toBeGreaterThan(0);
+  for (const probe of probes) {
+    expect(probe.querySelector(".poracode-composer-toggle")).toHaveTextContent(
+      "Automatic approvals",
+    );
+  }
+});
+
 it("keeps ordinary controls in order without adding a pairing or duplicate effort button", () => {
   renderComposer([
     {

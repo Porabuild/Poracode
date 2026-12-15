@@ -179,13 +179,7 @@ describe("DeepSeek Harness renderer plugin", () => {
       isDisabled: false,
       onConfigChange,
     });
-    expect(hidden[0]).toMatchObject({
-      value: "auto-review",
-      options: [
-        { id: "auto-review", label: "Auto" },
-        { id: "bypassPermissions", label: "Trusted" },
-      ],
-    });
+    expect(hidden[0]).toMatchObject({ kind: "toggle", label: "Auto", isSelected: false });
     const controls = getComposerControls(manifest.kind)!({
       capabilities: deepSeekDefaultCapabilities,
       config: { model: accountFlash },
