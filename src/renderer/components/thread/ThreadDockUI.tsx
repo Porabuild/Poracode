@@ -490,33 +490,6 @@ export function partitionOlderDockRows<T>(
 }
 
 /**
- * Partition settled agent rows between inline visibility and a collapsed
- * overflow disclosure.
- */
-export function partitionOlderAgentRows(
-  hasActive: boolean,
-  olderIds: readonly string[],
-  olderFailed: readonly boolean[],
-): {
-  inlineIds: readonly string[];
-  hiddenIds: readonly string[];
-  hiddenFailedCount: number;
-  disclosureVariant: "older" | "more";
-} {
-  const { inlineItems, hiddenItems, hiddenFailedCount, disclosureVariant } = partitionOlderDockRows(
-    hasActive,
-    olderIds,
-    (_, index) => Boolean(olderFailed[index]),
-  );
-  return {
-    inlineIds: inlineItems,
-    hiddenIds: hiddenItems,
-    hiddenFailedCount,
-    disclosureVariant,
-  };
-}
-
-/**
  * Collapsed-by-default "Older" or "More" disclosure for settled dock rows kept inline
  * inside a right-panel dock list. Shares the card's own surface with no
  * background shift or header divider; the trigger matches the card's rounded
@@ -533,7 +506,7 @@ export function ThreadDockOlderRows({
   count: number;
   /** Settled rows inside this disclosure whose outcome resolved to failed; drives the whisper. */
   failedCount?: number;
-  /** `"older"` when live runs are active; `"more"` for idle overflow beyond the recent rows. */
+  /** `"older"` when live runs are active in a run-only dock; `"more"` for idle overflow or always-collapsed settled runs. */
   variant?: "older" | "more";
   /** Accessible unit label in `aria-label` (defaults to `"run"`). */
   unit?: "run" | "task";
