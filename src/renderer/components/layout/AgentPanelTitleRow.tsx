@@ -2,8 +2,7 @@ import type { ReactNode } from "react";
 
 export const agentPanelTitleTextClass =
   "block truncate text-[0.6875rem] font-medium leading-tight text-foreground";
-export const agentPanelMetaTextClass =
-  "block truncate text-[0.5625rem] leading-tight text-foreground-muted";
+export const agentPanelMetaTextClass = "block truncate text-[0.5625rem] leading-tight text-muted";
 
 /** Second header row shared by Crossagent, Subagent and side conversations. */
 export function AgentPanelTitleRow({

@@ -295,8 +295,8 @@ describe("UnifiedRightPanel", () => {
 
     // The arrow is the single exit: no separate close button remains.
     const back = screen.getByRole("button", { name: "Back to Thread Info" });
-    expect(back.className).toContain("size-7");
-    expect(back.className).toContain("rounded-lg");
+    expect(back.className).toContain("size-[22px]");
+    expect(back.className).toContain("rounded-3xl");
     expect(screen.queryByTitle("Close subagent")).toBeNull();
   });
 });
