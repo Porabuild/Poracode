@@ -70,21 +70,19 @@ import {
   ThreadDockList,
   ThreadDockOlderRows,
   ThreadDockSection,
-  partitionOlderAgentRows,
 } from "./ThreadDockUI";
 
 const EMPTY_OLDER_IDS: readonly string[] = Object.freeze([]);
-const EMPTY_OLDER_FAILED: readonly boolean[] = Object.freeze([]);
 
 export function CrewDockSection(props: {
   threadId: string;
   thread: Thread;
   binding: ThreadCrewBinding;
   runIds: readonly string[];
-  /** Settled Crossagents runs kept in the crew dock (up to 4 inline when idle). */
+  /** Settled Crossagents runs folded under the crew dock's collapsed "More" disclosure. */
   olderRunIds?: readonly string[];
-  /** Parallel to `olderRunIds`: whether each settled run failed, resolved by the merged view. */
-  olderRunFailed?: readonly boolean[];
+  /** Failed runs within `olderRunIds`, resolved by the merged view. */
+  olderFailedCount?: number;
   renderRun: (id: string, taskOnly: boolean) => ReactNode;
   showPlacementToggle: boolean;
 }) {
@@ -178,13 +176,7 @@ export function CrewDockSection(props: {
       }).length,
   );
   const olderRunIds = props.olderRunIds ?? EMPTY_OLDER_IDS;
-  const olderRunFailed = props.olderRunFailed ?? EMPTY_OLDER_FAILED;
-  const {
-    inlineIds: inlineOlderRunIds,
-    hiddenIds: hiddenOlderRunIds,
-    hiddenFailedCount,
-    disclosureVariant,
-  } = partitionOlderAgentRows(props.runIds.length > 0, olderRunIds, olderRunFailed);
+  const olderFailedCount = props.olderFailedCount ?? 0;
   const runningIds = useAppStore(
     useShallow((state) =>
       props.runIds.filter((id) => {
@@ -557,16 +549,15 @@ export function CrewDockSection(props: {
                 </div>
               </div>
             ) : null}
-            {inlineOlderRunIds.map((id) => props.renderRun(id, false))}
-            {hiddenOlderRunIds.length > 0 ? (
+            {olderRunIds.length > 0 ? (
               <li className="list-none pt-1">
                 <ThreadDockOlderRows
-                  key={disclosureVariant}
-                  variant={disclosureVariant}
-                  count={hiddenOlderRunIds.length}
-                  failedCount={hiddenFailedCount}
+                  key={props.threadId}
+                  variant="more"
+                  count={olderRunIds.length}
+                  failedCount={olderFailedCount}
                 >
-                  {hiddenOlderRunIds.map((id) => props.renderRun(id, false))}
+                  {olderRunIds.map((id) => props.renderRun(id, false))}
                 </ThreadDockOlderRows>
               </li>
             ) : null}

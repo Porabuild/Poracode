@@ -856,6 +856,124 @@ describe("ThreadDocksPanel", () => {
     ).toHaveClass("cursor-grab");
   });
 
+  it("folds all settled crew runs behind More inside ThreadDocksPanel without showing them inline", () => {
+    const role = {
+      id: "sidekick",
+      label: "Sidekick",
+      selection: { agentKind: "codex", model: "gpt-5.5" },
+    };
+    const binding: ThreadCrewBinding = {
+      version: 1,
+      crewId: "crew-1",
+      name: "Work Crew 1",
+      policy: "crew-only",
+      roles: [role],
+    };
+    const thread = {
+      id: "thread-crew-settled",
+      projectId: "project-1",
+      agentKind: "codex",
+      title: "Crew settled",
+      config: { model: "gpt-5.5", crew: binding },
+      status: "idle",
+      attention: "none",
+      canResumeWithConfig: true,
+      presentationMode: "gui",
+      archived: false,
+      done: false,
+      starred: false,
+      createdAt: "2026-12-12T00:00:00.000Z",
+      updatedAt: "2026-12-12T00:00:00.000Z",
+    } as unknown as Thread;
+
+    const settledOk: RuntimeChatItem = {
+      id: "sub:settled-ok",
+      type: "tool_call",
+      state: "completed",
+      payload: {
+        name: "Codex · GPT-5.5",
+        title: "Add placement_percent dimension",
+        status: "success",
+        isCrossagent: true,
+        crossagentStatus: "completed",
+        crossagentProvider: "codex",
+        subAgentType: "Sidekick",
+      } satisfies ToolCallPayload,
+      streams: {},
+    };
+    const settledFail: RuntimeChatItem = {
+      id: "sub:settled-fail",
+      type: "tool_call",
+      state: "completed",
+      payload: {
+        name: "Codex · GPT-5.5",
+        title: "Placement text counts in the widget",
+        status: "error",
+        isCrossagent: true,
+        crossagentStatus: "failed",
+        crossagentProvider: "codex",
+      } satisfies ToolCallPayload,
+      streams: {},
+    };
+
+    useAppStore.setState({
+      threads: [thread],
+      runtimeItemIdsByThread: { [thread.id]: [settledOk.id, settledFail.id] },
+      runtimeItemsByIdByThread: {
+        [thread.id]: {
+          [settledOk.id]: settledOk,
+          [settledFail.id]: settledFail,
+        },
+      },
+      runtimeStructuralVersionByThread: { [thread.id]: 1 },
+      runtimeBackgroundTasksByThread: {},
+    });
+    useSharedSettings.setState({
+      threadDocksPlacement: "right",
+      threadDocksOrder: ["crossagents"],
+    });
+
+    const { container } = render(
+      <AppProvider>
+        <ThreadDocksPanel threadId={thread.id} />
+      </AppProvider>,
+    );
+
+    const crewSection = container.querySelector<HTMLElement>('[data-dock-kind="crossagents"]')!;
+    expect(within(crewSection).getByRole("button", { name: "Work Crew 1" })).toHaveTextContent("2");
+    expect(screen.queryByText("Add placement_percent dimension")).not.toBeInTheDocument();
+    expect(screen.queryByText("Placement text counts in the widget")).not.toBeInTheDocument();
+
+    const more = within(crewSection).getByRole("button", { name: "More, 2 runs, 1 failed" });
+    expect(more).toHaveAttribute("aria-expanded", "false");
+    fireEvent.click(more);
+
+    expect(more).toHaveAttribute("aria-expanded", "true");
+    expect(screen.getByText("Add placement_percent dimension")).toBeInTheDocument();
+    expect(screen.getByText("Placement text counts in the widget")).toBeInTheDocument();
+
+    fireEvent.click(
+      within(crewSection).getByRole("button", {
+        name: "Remove Add placement_percent dimension from panel",
+      }),
+    );
+    expect(screen.queryByText("Add placement_percent dimension")).not.toBeInTheDocument();
+    expect(screen.getByText("Placement text counts in the widget")).toBeInTheDocument();
+    expect(within(crewSection).getByRole("button", { name: "Work Crew 1" })).toHaveTextContent("1");
+    expect(
+      within(crewSection).getByRole("button", { name: "More, 1 run, 1 failed" }),
+    ).toHaveAttribute("aria-expanded", "true");
+
+    fireEvent.click(
+      within(crewSection).getByRole("button", {
+        name: "Remove Placement text counts in the widget from panel",
+      }),
+    );
+    expect(screen.queryByText("Placement text counts in the widget")).not.toBeInTheDocument();
+    expect(within(crewSection).queryByRole("button", { name: /^More/ })).toBeNull();
+    expect(within(crewSection).getByRole("button", { name: "Work Crew 1" })).toBeInTheDocument();
+  });
+
   it("scrolls to Crossagents when focused on agents and no Subagents are visible", () => {
     const threadId = "thread-focus-crossagents";
     const crossagent: RuntimeChatItem = {
