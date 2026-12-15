@@ -188,6 +188,8 @@ function readStringList(value: unknown): string[] {
 }
 
 export function pickToolOutput(source: CodexItemPayload): unknown {
+  const mcpError = source.result == null ? pickMcpToolCallError(source) : undefined;
+  if (mcpError) return mcpError;
   if (source.result !== undefined) return source.result;
   if (source.output !== undefined) return source.output;
   if (source.type === "imageGeneration") {
@@ -196,6 +198,17 @@ export function pickToolOutput(source: CodexItemPayload): unknown {
   }
   if (isCodexCollabAgentToolCall(source)) return pickCollabAgentResult(source);
   return undefined;
+}
+
+/**
+ * A failed `mcpToolCall` carries `result: null` and the reason in
+ * `error.message`. Keep the reason in the MCP error-result shape so the
+ * transcript shows why the call failed.
+ */
+function pickMcpToolCallError(source: CodexItemPayload): Record<string, unknown> | undefined {
+  if (canonicalTypeFor(source.type ?? source.kind) !== "mcp_tool_call") return undefined;
+  const message = readNonEmptyString(readRecord(source.error)?.message);
+  return message ? { content: [{ type: "text", text: message }], isError: true } : undefined;
 }
 
 /**

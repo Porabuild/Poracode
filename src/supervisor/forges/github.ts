@@ -1,5 +1,7 @@
 import {
   PR_REACTION_CONTENTS,
+  type ForgeAttachPrFilesPayload,
+  type ForgeSetPrAutoMergePayload,
   type ForgeEditPrPayload,
   type ForgeEditPrCommentPayload,
   type ForgeRepository,
@@ -21,6 +23,12 @@ export class GitHubReview implements ForgeReviewAdapter {
     private readonly service: GitHubService,
     private readonly location: ProjectLocation,
   ) {}
+  attachPrFiles(input: ForgeAttachPrFilesPayload) {
+    return this.service.attachPrFiles(this.location, input.prNumber, input.attachments);
+  }
+  setPrAutoMerge(input: ForgeSetPrAutoMergePayload) {
+    return this.service.setPrAutoMerge(this.location, input);
+  }
   private withSource(pr: PrData): PrData {
     return {
       ...pr,

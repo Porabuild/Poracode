@@ -417,6 +417,7 @@ export type AppRuntimeProcedure =
   | "generateCommitMessage"
   | "generatePrSummary"
   | "getGitFileContent"
+  | "getGitStatus"
   | "getExperimentCandidateStats"
   | "cancelJudgeExperiment"
   | "manageModelProviders"
@@ -460,7 +461,13 @@ export type AppRuntimeProcedure =
   | "ghDispatchWorkflow"
   | "ghRerunWorkflowRun"
   | "ghCancelWorkflowRun"
-  | "ghDeleteWorkflowRun";
+  | "ghDeleteWorkflowRun"
+  | "ghGetWorkflowRunLog"
+  | "gitStagePaths"
+  | "gitGetRangeDiff"
+  | "gitGetLog"
+  | "forgeAttachPrFiles"
+  | "forgeSetPrAutoMerge";
 
 export interface AppControlsRuntime {
   call<Name extends AppRuntimeProcedure>(
@@ -502,6 +509,7 @@ export interface AppControlsToolContext {
   ): Promise<import("@/shared/contracts/sessionImport").AppSessionImportResult>;
   deviceWorkspace?: DeviceWorkspaceService;
   runtime?: AppControlsRuntime;
+  reviewScope?: Pick<IpcProcedurePayload<"forgeAttachPrFiles">, "forgeRepository" | "forgeAccount">;
   prWatches?: Pick<
     PrWatchService,
     "list" | "get" | "requestCheck" | "upsert" | "upsertScoped" | "delete" | "syncAgent"

@@ -259,10 +259,31 @@ fixture worktrees do not replace the task checkout.
 
 Use `commit` for a commit, `create-pr` for publishing a PR with verification and any useful UI screenshots, and
 `finalize` when the user requests the complete review, manual QA, fix, publish, and merge workflow. These skills use
-Poracode's Git/GitHub tools so their observed state reaches the UI. Resolve the current thread once for `projectId`
-and the exact `worktreePath`; omitting the path operates on the main checkout. After CLI-only operations such as
-`gh pr edit --attach`, call `gh_get_pr` and `git_status` for that same target. A `syncWarning` means the operation
+Poracode's Git/GitHub tools so their observed state reaches the UI. Omit `projectId` for the calling thread's checkout
+on Git and PR tools. An explicit project without a path selects its root. After CLI-only operations, call `gh_get_pr` and `git_status` for that same target. A `syncWarning` means the operation
 completed but the UI refresh needs retrying; do not repeat the mutation.
+
+Stay on these tools for the whole publish flow when the host offers the inputs below. Inspect the live schema on
+an older host.
+
+- Pass `include: []` to `git_status` for compact status or `include: ["headFiles"]` to also see files changed by
+  the reported head commit. Omitting `include` lists every branch and worktree.
+- Wait for CI with `gh_get_pr` and `waitForChecks: true`. It returns when no check is pending or one fails, with
+  a `checksSummary` count and `checksSettled`. Repeat only while checks are pending and none failed.
+  If the list is empty, inspect `checksNote` and verify the head and repository requirements before waiting again.
+- Edit a pull request's title or body with `review_edit`. Inspect a workflow run and its jobs with
+  `github_actions` and `action: "get_run"`. Read the failed steps with `get_log`, `runId` and optional `jobId`. Set `failedOnly: false` for all steps.
+- Use `git_log` for history and `git_range_diff` with `commit` or `base` and `head` for committed changes. Set
+  `format` to `stat` or `names` for a summary. Stage multiple paths together with `git_stage`.
+- Pass `attachments` to `gh_create_pr` or use `gh_attach_pr_files` on an existing PR. Check the body after an
+  `attachmentWarning` and upload only missing files. For a scoped GitHub review use
+  `review_attach_pr_files` with the original account and repository.
+- With merge authorization, `gh_merge_pr` accepts `auto: "enable"` or `"disable"`. Enabling can merge immediately.
+  Pass the verified `expectedHeadSha` and read back the result.
+- A commit runs the repository's hooks and can take minutes. Wait for the result. If a call still ends without
+  one, read `git_status` or the pull request before repeating a commit, push or merge, because the host may have
+  completed it.
+- When a result says Poracode is running other Git work, read `git_status` and call the same tool again.
 
 1. Start from the narrowest tool that answers the question. `list_terminals` and `read_terminal` for the Terminal panel, `list_threads` / `read_thread` for other work, `git_status` / `git_diff` for the working tree, `gh_list_prs` for review state.
 2. For a Terminal request, call `list_terminals` directly — it resolves the caller's project and worktree on its own. Never ask the user for an id, and never pass a `threadId` to `read_terminal`.

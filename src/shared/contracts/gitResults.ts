@@ -52,6 +52,22 @@ export const gitDiffResultSchema = z.object({
   diff: z.string(),
 });
 
+export const gitLogCommitSchema = z.object({
+  hash: z.string(),
+  parents: z.array(z.string()),
+  authorName: z.string(),
+  /** Author date, ISO 8601. */
+  authorDate: z.string(),
+  subject: z.string(),
+  body: z.string().optional(),
+});
+export type GitLogCommit = z.infer<typeof gitLogCommitSchema>;
+
+export const gitGetLogResultSchema = z.object({
+  commits: z.array(gitLogCommitSchema),
+});
+export type GitGetLogResult = z.infer<typeof gitGetLogResultSchema>;
+
 export const gitDiffBatchResultSchema = z.object({
   staged: z.record(z.string(), z.string()),
   unstaged: z.record(z.string(), z.string()),

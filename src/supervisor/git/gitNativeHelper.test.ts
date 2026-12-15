@@ -707,6 +707,9 @@ describe("poracode-git-helper parity & fallback", () => {
     const full = await native.getWorktreeStatusBatch(localLocation(main), paths, "full");
     expect(full[main]?.ahead).toBe(1);
     expect(full[main]?.behind).toBe(1);
+    expect(full[main]?.headSha).toMatch(/^[a-f0-9]{40}$/);
+    expect(full[main]?.headSha).toBe(summary[main]?.headSha);
+    expect(full[unborn]?.headSha).toBe("(initial)");
     expect(summary[unborn]?.headSha).toBe("(initial)");
     expect(full[detached]?.branch).toBe("(detached)");
     expect(full[merging]?.mergeInProgress).toBe(true);

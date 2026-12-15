@@ -4,6 +4,10 @@ import type {
   CaptureExperimentSnapshotResult,
   CreateExperimentWorktreesPayload,
   CreateExperimentWorktreesResult,
+  GitGetLogPayload,
+  GitLogCommit,
+  GitGetRangeDiffPayload,
+  GitStagePathsPayload,
   GitAbortMergeResult,
   GitCommitResult,
   GitAddWorktreeResult,
@@ -449,6 +453,81 @@ export class GitService {
       hash.update("\0");
     }
     return { hash: hash.digest("hex"), candidates };
+  }
+
+  async stagePaths({ projectLocation, filePaths, unstage }: GitStagePathsPayload) {
+    const args = unstage ? ["reset", "HEAD"] : ["add"];
+    await this.withStatusInvalidation(projectLocation, () =>
+      execGit(projectLocation, [...args, "--pathspec-from-file=-", "--pathspec-file-nul"], {
+        input: filePaths.map((path) => ":(literal)" + path + "\0").join(""),
+      }),
+    );
+  }
+
+  async getRangeDiff({
+    projectLocation,
+    commit,
+    base,
+    head,
+    mergeBase,
+    format,
+    filePaths,
+  }: GitGetRangeDiffPayload) {
+    const args = commit
+      ? ["show", "--format=", commit]
+      : ["diff", ...(mergeBase && head ? ["--merge-base"] : []), base!, ...(head ? [head] : [])];
+    if (format !== "patch") args.push(format === "stat" ? "--stat" : "--name-only");
+    args.push(
+      "--no-color",
+      "--no-ext-diff",
+      "--no-textconv",
+      "--",
+      ...filePaths.map((path) => ":(literal)" + path),
+    );
+    return { diff: await execGit(projectLocation, args) };
+  }
+
+  async getLog({
+    projectLocation,
+    base,
+    head,
+    filePaths,
+    maxCount,
+    includeBody,
+  }: GitGetLogPayload) {
+    const output = await execGit(projectLocation, [
+      "log",
+      "-z",
+      "--no-show-signature",
+      "--no-color",
+      "--max-count=" + maxCount,
+      "--format=%H%x00%P%x00%an%x00%aI%x00%s%x00" + (includeBody ? "%b" : ""),
+      head ?? "HEAD",
+      ...(base ? ["^" + base] : []),
+      "--",
+      ...filePaths.map((path) => ":(literal)" + path),
+    ]);
+    const fields = output.split("\0");
+    const commits: GitLogCommit[] = [];
+    for (let i = 0; i + 5 < fields.length; i += 6) {
+      const [hash, parents, authorName, authorDate, subject, body] = fields.slice(i, i + 6) as [
+        string,
+        string,
+        string,
+        string,
+        string,
+        string,
+      ];
+      commits.push({
+        hash,
+        parents: parents ? parents.split(" ") : [],
+        authorName,
+        authorDate,
+        subject,
+        ...(includeBody ? { body } : {}),
+      });
+    }
+    return { commits };
   }
 
   async stage(location: ProjectLocation, filePath: string): Promise<void> {

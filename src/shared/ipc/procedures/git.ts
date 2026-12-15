@@ -1,4 +1,8 @@
 import {
+  gitGetLogPayloadSchema,
+  gitGetLogResultSchema,
+  gitGetRangeDiffPayloadSchema,
+  gitStagePathsPayloadSchema,
   createFileCheckpointPayloadSchema,
   finalizeFileCheckpointPayloadSchema,
   generateCommitMessagePayloadSchema,
@@ -83,6 +87,10 @@ import {
   threadTransferRepoProbeResultSchema,
 } from "../../contracts";
 import type {
+  GitGetLogPayload,
+  GitGetLogResult,
+  GitGetRangeDiffPayload,
+  GitStagePathsPayload,
   CreateFileCheckpointPayload,
   CreateFileCheckpointResult,
   FinalizeFileCheckpointPayload,
@@ -233,6 +241,25 @@ export const gitProcedures = {
     "supervisor",
     gitStagePayloadSchema,
     omittedResultSchema,
+  ),
+  // Host-only: App Controls calls these on its own supervisor; no remote route exists.
+  gitStagePaths: definePayloadProcedure<GitStagePathsPayload, void, "supervisor">(
+    "gitStagePaths",
+    "supervisor",
+    gitStagePathsPayloadSchema,
+    omittedResultSchema,
+  ),
+  gitGetRangeDiff: definePayloadProcedure<GitGetRangeDiffPayload, GitDiffResult, "supervisor">(
+    "gitGetRangeDiff",
+    "supervisor",
+    gitGetRangeDiffPayloadSchema,
+    gitDiffResultSchema,
+  ),
+  gitGetLog: definePayloadProcedure<GitGetLogPayload, GitGetLogResult, "supervisor">(
+    "gitGetLog",
+    "supervisor",
+    gitGetLogPayloadSchema,
+    gitGetLogResultSchema,
   ),
   gitUnstage: definePayloadProcedure<GitUnstagePayload, void, "supervisor">(
     "gitUnstage",

@@ -15,6 +15,10 @@ import {
   sendThreadInputPortableSchema,
   threadComposerConfigSchema,
 } from "@/shared/contracts";
+import {
+  APP_CONTROLS_THREAD_WAIT_DEFAULT_SECONDS,
+  APP_CONTROLS_THREAD_WAIT_MAX_SECONDS,
+} from "@/shared/appControlsMcpTiming";
 import { hasSendablePromptContent } from "@/shared/promptContent";
 import { parseCrossHostThreadReference } from "@/shared/contracts/appCrossHostThreadRead";
 import { projectConversationItem } from "@/shared/threadConversation";
@@ -55,8 +59,8 @@ const SETTLED_STATUSES: ReadonlySet<ThreadStatus> = new Set<ThreadStatus>([
 ]);
 
 /** Default / hard-capped `wait_for_thread` budget (seconds). */
-const WAIT_DEFAULT_SECONDS = 600;
-const WAIT_MAX_SECONDS = 1_800;
+const WAIT_DEFAULT_SECONDS = APP_CONTROLS_THREAD_WAIT_DEFAULT_SECONDS;
+const WAIT_MAX_SECONDS = APP_CONTROLS_THREAD_WAIT_MAX_SECONDS;
 
 /** Default / capped transcript page size for `read_thread`. */
 const READ_DEFAULT_LIMIT = 30;
