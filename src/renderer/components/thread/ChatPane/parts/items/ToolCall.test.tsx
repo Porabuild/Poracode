@@ -1,6 +1,7 @@
 import { fireEvent, render, waitFor } from "@testing-library/react";
-import { describe, expect, it } from "vitest";
+import { beforeAll, describe, expect, it } from "vitest";
 import { AppProvider } from "@/renderer/components/ui/provider";
+import { DeferredItemMarkdownInner } from "@/renderer/deferredFeatures";
 import type { RuntimeChatItem } from "@/renderer/state/slices/runtimeEventSlice";
 import { ToolCall } from "./ToolCall";
 
@@ -242,6 +243,10 @@ describe("ToolCall — titled identifier-named tools", () => {
 });
 
 describe("ToolCall — Canonical plan tools", () => {
+  beforeAll(async () => {
+    await DeferredItemMarkdownInner.preload();
+  });
+
   it("renders plan_handoff with ListChecks icon and formatted Markdown instead of raw args JSON", async () => {
     const item: RuntimeChatItem = {
       id: "toolu_plan_handoff",

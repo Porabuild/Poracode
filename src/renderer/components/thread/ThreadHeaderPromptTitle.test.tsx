@@ -1,7 +1,8 @@
 import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type { Thread } from "@/shared/contracts";
+import type { Project, Thread } from "@/shared/contracts";
 import { AppProvider } from "@/renderer/components/ui/provider";
+import { useAppStore } from "@/renderer/state/appStore";
 import {
   useThreadStickyPromptStore,
   type ThreadStickyPrompt,
@@ -442,5 +443,76 @@ describe("ThreadHeaderIdentitySlot", () => {
     await waitFor(() => expect(screen.getByText("Other thread")).toBeInTheDocument());
     expect(document.querySelector(".poracode-header-swap-in-down")).toBeNull();
     expect(document.querySelector(".poracode-header-swap-out-down")).toBeNull();
+  });
+
+  it("keeps Thread actions reachable in an icon-only breadcrumb pill while scrolled past a prompt", async () => {
+    const prevProjects = useAppStore.getState().projects;
+    const prevThreads = useAppStore.getState().threads;
+    const project: Project = {
+      id: THREAD.projectId,
+      name: "smx-widgets",
+      location: { kind: "windows", path: "C:\\repo" },
+      createdAt: "2026-07-01T00:00:00.000Z",
+      scripts: { actions: [] },
+    } as unknown as Project;
+    useAppStore.setState({ projects: [project], threads: [THREAD] });
+
+    try {
+      const dragRef = vi.fn<(element: Element | null) => void>();
+      const { container } = renderSlot({
+        menuEnabled: true,
+        paneDraggable: true,
+        dragHandleRef: dragRef,
+        onRename: vi.fn<() => void>(),
+      });
+
+      const actionsTrigger = container.querySelector<HTMLElement>(
+        "[data-poracode-thread-actions]",
+      )!;
+      expect(actionsTrigger).not.toBeNull();
+      expect(actionsTrigger).toHaveAttribute("data-poracode-thread-drag-target", "");
+      expect(actionsTrigger).toHaveTextContent("SIT-2433 review epic");
+
+      fireEvent.click(actionsTrigger);
+      expect(await screen.findByRole("menu")).toBeInTheDocument();
+      fireEvent.keyDown(screen.getByRole("menu"), { key: "Escape" });
+      await waitFor(() => expect(screen.queryByRole("menu")).toBeNull());
+
+      // Swapping to a scrolled-past prompt keeps the exact same trigger mounted in icon-only mode.
+      const { prompt } = publishPrompt({ promptNumber: 2, totalPrompts: 5 });
+      expect(container.querySelector("[data-poracode-thread-actions]")).toBe(actionsTrigger);
+      expect(actionsTrigger).toHaveClass("w-6", "shrink-0", "justify-center");
+      expect(actionsTrigger).toHaveAccessibleName(/SIT-2433 review epic/);
+      expect(actionsTrigger.querySelector(".poracode-thread-pane-title")).toBeNull();
+
+      const promptButton = screen.getByRole("button", {
+        name: "Scroll to prompt: Analyze results and check ticket",
+      });
+      expect(actionsTrigger.contains(promptButton)).toBe(false);
+      expect(promptButton).toHaveClass("text-xs", "font-normal");
+
+      fireEvent.click(promptButton);
+      expect(prompt.onScrollToPrompt).toHaveBeenCalledOnce();
+      expect(screen.queryByRole("menu")).toBeNull();
+
+      fireEvent.click(actionsTrigger);
+      expect(await screen.findByRole("menu")).toBeInTheDocument();
+      fireEvent.keyDown(screen.getByRole("menu"), { key: "Escape" });
+      await waitFor(() => expect(screen.queryByRole("menu")).toBeNull());
+
+      // Clearing the sticky prompt restores the visible title with swap-in class and working menu.
+      act(() => {
+        useThreadStickyPromptStore.setState({ entries: {} });
+      });
+      expect(container.querySelector("[data-poracode-header-prompt]")).toBeNull();
+      const restoredSpan = container.querySelector(".poracode-thread-pane-title > span")!;
+      expect(restoredSpan).toHaveTextContent("SIT-2433 review epic");
+      expect(restoredSpan).toHaveClass("poracode-header-swap-in-down");
+
+      fireEvent.click(actionsTrigger);
+      expect(await screen.findByRole("menu")).toBeInTheDocument();
+    } finally {
+      useAppStore.setState({ projects: prevProjects, threads: prevThreads });
+    }
   });
 });

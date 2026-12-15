@@ -35,7 +35,6 @@ import { ThreadHeaderIdentitySlot } from "./ThreadHeaderPromptTitle";
 import { ThreadHeaderProject } from "./ThreadHeaderProject";
 import { ThreadActionIconButton } from "./ThreadActionIconButton";
 import { ThreadHandoffMenuButton } from "./ThreadHandoffMenuButton";
-import { ThreadHeaderActions } from "./ThreadHeaderActions";
 import { ThreadToolRail } from "./ThreadToolRail";
 import { ThreadInfoButton } from "./ThreadInfoButton";
 import { useCompactLayout } from "@/renderer/adaptiveLayout";
@@ -408,9 +407,9 @@ export const ThreadView = memo(function ThreadView(props: ThreadViewProps) {
           />
         )}
 
-        {/* Header bar — the provider icon and title are the pane's single drag
-            target; the status tooltip uses HeroUI tooltip (anchored bottom
-            start). Header actions stay outside the activator. */}
+        {/* Header bar — the provider icon and title breadcrumb button is both
+            the Thread actions menu trigger and the pane's drag target. Header
+            actions on the right stay outside the activator. */}
         {props.chatOnly ? null : (
           <div
             data-poracode-thread-header=""
@@ -439,35 +438,32 @@ export const ThreadView = memo(function ThreadView(props: ThreadViewProps) {
                   </>
                 ) : null}
                 <ThreadHeaderIdentitySlot
+                  key={thread.id}
                   thread={thread}
                   agentStatus={agentStatus}
+                  surface={windowSurface ? "window" : "main"}
+                  menuEnabled={showThreadActionsMenu}
                   paneDraggable={paneDraggable}
                   dragHandleRef={dragHandleRef}
+                  isDragging={isDragging}
                   renaming={renaming}
                   headerVisible={!compactLayout && !hidden}
+                  onRename={() => setRenaming(true)}
                   onFinishRename={() => setRenaming(false)}
+                  {...(onMarkDone ? { onMarkDone } : {})}
+                  canContinueInProvider={onContinueInProvider !== undefined}
+                  {...(onContinueInProvider
+                    ? { onOpenContinueDialog: () => setContinueDialogOpen(true) }
+                    : {})}
+                  {...(import.meta.env.DEV && !usesTerminalPresentation
+                    ? {
+                        runtimeDebug: {
+                          isOpen: runtimeDebugOpen,
+                          onToggle: () => setRuntimeDebugOpen((open) => !open),
+                        },
+                      }
+                    : {})}
                 />
-                {showThreadActionsMenu ? (
-                  <ThreadHeaderActions
-                    key={thread.id}
-                    thread={thread}
-                    surface={windowSurface ? "window" : "main"}
-                    onRename={() => setRenaming(true)}
-                    {...(onMarkDone ? { onMarkDone } : {})}
-                    canContinueInProvider={onContinueInProvider !== undefined}
-                    {...(onContinueInProvider
-                      ? { onOpenContinueDialog: () => setContinueDialogOpen(true) }
-                      : {})}
-                    {...(import.meta.env.DEV && !usesTerminalPresentation
-                      ? {
-                          runtimeDebug: {
-                            isOpen: runtimeDebugOpen,
-                            onToggle: () => setRuntimeDebugOpen((open) => !open),
-                          },
-                        }
-                      : {})}
-                  />
-                ) : null}
                 <div
                   data-poracode-thread-header-controls=""
                   className="ml-auto flex shrink-0 items-center"

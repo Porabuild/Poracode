@@ -8,7 +8,6 @@ import {
   type ReactNode,
 } from "react";
 import { createPortal } from "react-dom";
-import { Tooltip } from "@heroui/react";
 import { Trans, useLingui } from "@lingui/react/macro";
 import { ArrowUp } from "lucide-react";
 import type { AgentStatus, Thread } from "@/shared/contracts";
@@ -24,7 +23,7 @@ import {
   type ThreadStickyPrompt,
 } from "@/renderer/state/threadStickyPromptStore";
 import { InlineRenameInput } from "@/renderer/views/MainView/parts/Sidebar/parts/InlineRenameInput";
-import { PaneDragActivator } from "./PaneDragAndDrop";
+import { ThreadHeaderActions } from "./ThreadHeaderActions";
 import { ThreadHeaderStatusButton } from "./ThreadHeaderStatus";
 import {
   swapEnterClass,
@@ -37,8 +36,8 @@ import {
 const HOVER_PREVIEW_DELAY_MS = 180;
 const POPOVER_MAX_WIDTH_PX = 460;
 const POPOVER_EDGE_MARGIN_PX = 12;
-const DESKTOP_TITLE_TYPE_CLASS =
-  "text-sm font-medium leading-tight @max-[560px]:text-xs @max-[360px]:text-[11px]";
+const DESKTOP_TITLE_TYPE_CLASS = "text-xs font-normal leading-tight @max-[360px]:text-[11px]";
+const NOOP = () => {};
 
 function PromptInlineLabel({
   preview,
@@ -271,7 +270,7 @@ function HeaderPromptTrigger({
 
   return (
     <>
-      <div className="relative -ml-1 flex h-7 min-w-0 max-w-full items-center overflow-hidden">
+      <div className="relative -ml-1 flex h-6 min-w-0 max-w-full items-center overflow-hidden">
         <button
           ref={buttonRef}
           type="button"
@@ -318,47 +317,45 @@ function HeaderPromptTrigger({
 }
 
 /**
- * Desktop/web thread header identity: wraps the provider status icon and thread
- * title inside `PaneDragActivator`, and smoothly swaps the title to the active
- * scrolled-past prompt outside the activator so clicking jumps back without
- * interfering with pane dragging.
+ * Desktop/web thread header identity: delegates the thread status/title pill
+ * and Thread actions menu to `ThreadHeaderActions`, collapsing it into an
+ * icon-only pill when scrolled past a prompt so `<HeaderPromptTrigger>` can
+ * occupy the adjacent title slot without disturbing the drag activator.
  */
 export function ThreadHeaderIdentitySlot(props: {
   thread: Thread;
   agentStatus: AgentStatus | undefined;
+  surface?: "main" | "window" | undefined;
+  menuEnabled?: boolean | undefined;
   paneDraggable: boolean;
   dragHandleRef: ((element: Element | null) => void) | undefined;
+  isDragging?: boolean | undefined;
   renaming: boolean;
   headerVisible?: boolean;
+  onRename?: (() => void) | undefined;
   onFinishRename: () => void;
+  onMarkDone?: (() => void) | undefined;
+  canContinueInProvider?: boolean | undefined;
+  onOpenContinueDialog?: (() => void) | undefined;
+  runtimeDebug?: { isOpen: boolean; onToggle: () => void } | undefined;
 }) {
   const {
     thread,
     agentStatus,
+    surface,
+    menuEnabled,
     paneDraggable,
     dragHandleRef,
+    isDragging,
     renaming,
     headerVisible = true,
+    onRename,
     onFinishRename,
+    onMarkDone,
+    canContinueInProvider,
+    onOpenContinueDialog,
+    runtimeDebug,
   } = props;
-  const { t } = useLingui();
-  const headerIdentityId = useId();
-  const movePaneLabelId = `${headerIdentityId}-move-pane`;
-  const titleLabelId = `${headerIdentityId}-title`;
-  const statusLabelId = `${headerIdentityId}-status`;
-  const paneLabelledBy = paneDraggable
-    ? `${movePaneLabelId} ${titleLabelId} ${statusLabelId}`
-    : undefined;
-
-  const [statusTooltipOpen, setStatusTooltipOpen] = useState(false);
-  const titleRef = useRef<HTMLSpanElement>(null);
-  const [isTitleTooltipOpen, setIsTitleTooltipOpen] = useState(false);
-  const [prevThreadId, setPrevThreadId] = useState(thread.id);
-  if (prevThreadId !== thread.id) {
-    setPrevThreadId(thread.id);
-    setStatusTooltipOpen(false);
-    setIsTitleTooltipOpen(false);
-  }
 
   const activePrompt = useThreadStickyPrompt(thread.id);
   const { outgoing, direction, step } = useHeaderSwapTransition(
@@ -367,111 +364,66 @@ export function ThreadHeaderIdentitySlot(props: {
     activePrompt,
     renaming,
   );
-  const showingPrompt = !renaming && activePrompt !== null;
 
-  if ((showingPrompt || renaming) && isTitleTooltipOpen) {
-    setIsTitleTooltipOpen(false);
-  }
-  if (!paneDraggable && statusTooltipOpen) {
-    setStatusTooltipOpen(false);
-  }
-
-  return (
-    <>
-      <PaneDragActivator
-        key={paneDraggable ? "drag" : "static"}
-        handleRef={paneDraggable ? dragHandleRef : undefined}
-        labelledBy={paneLabelledBy}
-        grow={renaming}
-        shrink={!showingPrompt}
-        {...(paneDraggable
-          ? {
-              onFocus: () => {
-                setStatusTooltipOpen(true);
-              },
-              onBlur: () => {
-                setStatusTooltipOpen(false);
-              },
-              onKeyDown: (event: React.KeyboardEvent<HTMLDivElement>) => {
-                if (event.key === "Escape") setStatusTooltipOpen(false);
-              },
-            }
-          : {})}
-      >
-        {paneDraggable ? (
-          <span id={movePaneLabelId} className="sr-only">
-            {t`Move pane`}:
-          </span>
-        ) : null}
+  if (renaming) {
+    return (
+      <div className="poracode-overlay-header__controls flex h-6 min-h-6 min-w-0 flex-1 items-center gap-1.5 px-1.5">
         <ThreadHeaderStatusButton
           threadId={thread.id}
           fallbackThread={thread}
           fallbackAgentKind={thread.agentKind}
-          agentLabel={agentStatus?.label}
-          agentIcon={agentStatus?.icon}
-          passive={paneDraggable}
-          statusLabelId={paneDraggable ? statusLabelId : undefined}
-          tooltipOpen={paneDraggable ? statusTooltipOpen : undefined}
-          onTooltipOpenChange={setStatusTooltipOpen}
+          {...(agentStatus?.label !== undefined ? { agentLabel: agentStatus.label } : {})}
+          {...(agentStatus?.icon !== undefined ? { agentIcon: agentStatus.icon } : {})}
+          passive
         />
-        {renaming ? (
-          <div
-            className={`poracode-thread-pane-title min-w-0 flex-1 ${DESKTOP_TITLE_TYPE_CLASS} text-foreground`}
-          >
-            <InlineRenameInput
-              initialValue={thread.title}
-              onCommit={(title) => {
-                renameThread(thread.id, title);
-                onFinishRename();
-              }}
-              onCancel={onFinishRename}
-            />
-          </div>
-        ) : showingPrompt ? (
-          <span id={titleLabelId} className="sr-only">
-            {thread.title}
-          </span>
-        ) : (
-          <Tooltip
-            delay={500}
-            isOpen={isTitleTooltipOpen}
-            onOpenChange={(open) => {
-              if (open) {
-                const el = titleRef.current;
-                if (el && el.scrollWidth > el.clientWidth) {
-                  setIsTitleTooltipOpen(true);
-                }
-              } else {
-                setIsTitleTooltipOpen(false);
-              }
+        <div
+          className={`poracode-thread-pane-title min-w-0 flex-1 ${DESKTOP_TITLE_TYPE_CLASS} text-foreground`}
+        >
+          <InlineRenameInput
+            initialValue={thread.title}
+            onCommit={(title) => {
+              renameThread(thread.id, title);
+              onFinishRename();
             }}
-          >
-            <Tooltip.Trigger
-              className="poracode-thread-pane-title relative flex h-7 min-w-0 items-center overflow-hidden"
-              tabIndex={-1}
-              role="none"
-            >
-              <span
-                key={step}
-                id={titleLabelId}
-                ref={titleRef}
-                className={`block truncate ${DESKTOP_TITLE_TYPE_CLASS} text-foreground ${swapEnterClass(direction)}`}
-              >
-                {thread.title}
-              </span>
-              <HeaderSwapGhost
-                outgoing={outgoing}
-                direction={direction}
-                step={step}
-                className={`gap-2 ${DESKTOP_TITLE_TYPE_CLASS} text-foreground/90`}
-              />
-            </Tooltip.Trigger>
-            <Tooltip.Content placement="bottom" className="max-w-[28rem] break-words text-xs">
-              {thread.title}
-            </Tooltip.Content>
-          </Tooltip>
-        )}
-      </PaneDragActivator>
+            onCancel={onFinishRename}
+          />
+        </div>
+      </div>
+    );
+  }
+
+  const showingPrompt = activePrompt !== null;
+  const titleEnterClass = swapEnterClass(direction);
+  const titleSwapGhost =
+    outgoing !== null ? (
+      <HeaderSwapGhost
+        outgoing={outgoing}
+        direction={direction}
+        step={step}
+        className={`gap-2 ${DESKTOP_TITLE_TYPE_CLASS} text-foreground/90`}
+      />
+    ) : undefined;
+
+  return (
+    <>
+      <ThreadHeaderActions
+        thread={thread}
+        {...(surface !== undefined ? { surface } : {})}
+        {...(agentStatus?.label !== undefined ? { agentLabel: agentStatus.label } : {})}
+        {...(agentStatus?.icon !== undefined ? { agentIcon: agentStatus.icon } : {})}
+        menuEnabled={Boolean(menuEnabled && onRename)}
+        {...(paneDraggable && dragHandleRef ? { dragHandleRef } : {})}
+        {...(isDragging !== undefined ? { isDragging } : {})}
+        hideTitle={showingPrompt}
+        {...(titleEnterClass ? { titleEnterClass } : {})}
+        titleSwapStep={step}
+        {...(titleSwapGhost !== undefined ? { titleSwapGhost } : {})}
+        onRename={onRename ?? NOOP}
+        {...(onMarkDone ? { onMarkDone } : {})}
+        canContinueInProvider={canContinueInProvider ?? false}
+        {...(onOpenContinueDialog ? { onOpenContinueDialog } : {})}
+        {...(runtimeDebug ? { runtimeDebug } : {})}
+      />
       {showingPrompt ? (
         <HeaderPromptTrigger
           key={thread.id}

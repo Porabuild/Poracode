@@ -1,80 +1,122 @@
-import { useEffect, useId, useRef, useState, type PointerEvent as ReactPointerEvent } from "react";
+import { useEffect, useId, useRef, useState, type ReactNode } from "react";
 import { Tooltip } from "@heroui/react";
-import { Ellipsis } from "lucide-react";
 import { useLingui } from "@lingui/react/macro";
 import type { Project, Thread } from "@/shared/contracts";
 import {
   ContextMenuSurface,
-  MENU_ROOT_ATTR,
-  MENU_SURFACE_ATTR,
+  dismissOpenContextMenus,
 } from "@/renderer/components/common/ContextMenu";
+import { usePostDragClickGuard } from "@/renderer/components/common/usePostDragClickGuard";
 import { useProject, useThread } from "@/renderer/state/useThread";
 import { useThreadActionMenu } from "@/renderer/views/MainView/parts/Sidebar/parts/useThreadActionMenu";
-import { ThreadActionIconButton } from "./ThreadActionIconButton";
-
-/** A deliberate hover, not a pointer merely passing over the header. */
-const HOVER_OPEN_DELAY_MS = 250;
-/** Grace period for the gap between the trigger, menu, and submenu popovers. */
-const HOVER_CLOSE_DELAY_MS = 200;
-
-type MenuOpenedBy = "hover" | "explicit";
+import { PaneDragActivator } from "./PaneDragAndDrop";
+import { ThreadHeaderStatusButton } from "./ThreadHeaderStatus";
 
 type MenuPlacement = {
   position: { x: number; y: number };
   trigger: HTMLElement;
-  /** Hover-opened menus must not take focus; explicit opens keep menu focus. */
-  openedBy: MenuOpenedBy;
-  /** Focus before a hover open, for automatic closes after pointer browsing. */
-  previousFocus: HTMLElement | null;
 };
 
-function isInsideMenuSurface(target: EventTarget | null, surfaceId: string): boolean {
-  return (
-    target instanceof Element && target.closest(`[${MENU_SURFACE_ATTR}="${surfaceId}"]`) !== null
-  );
-}
-
-function isInsideMenuRoot(target: EventTarget | null, surfaceId: string): boolean {
-  return target instanceof Element && target.closest(`[${MENU_ROOT_ATTR}="${surfaceId}"]`) !== null;
-}
+const THREAD_BREADCRUMB_BASE_CLASS =
+  "flex h-6 min-h-6 min-w-0 max-w-full shrink items-center justify-start gap-1.5 rounded-[5px] px-1.5 text-xs font-normal leading-tight text-foreground @max-[360px]:text-[11px]";
+const THREAD_ICON_ONLY_BASE_CLASS =
+  "flex h-6 min-h-6 w-6 shrink-0 items-center justify-center rounded-[5px] text-xs font-normal leading-tight text-foreground";
 
 /**
- * Restore focus after the menu closes. Explicit menus return to their trigger.
- * A hover-opened menu returns to where focus was before the pointer opened it
- * when pointer browsing moved focus into the menu, rather than always sending
- * the user to the overflow trigger.
+ * Restore focus to the menu trigger after dismissal, unless focus moved to
+ * another control outside the trigger.
  */
-function restoreMenuFocus(menu: MenuPlacement | null, preferPreviousFocus: boolean): void {
-  if (!menu) return;
-  const previous = preferPreviousFocus && menu.openedBy === "hover" ? menu.previousFocus : null;
-  const target = previous?.isConnected ? previous : menu.trigger;
-  if (!target.isConnected) return;
-  // The outside press that closed the menu may move focus to another field
-  // after our close handler runs. Decide after the event has settled: keep
-  // focus wherever it landed, unless it fell back to the page or stayed on
-  // the removed menu (Escape/action), where it returns to the saved target.
+function restoreMenuFocus(target: HTMLElement, restoringFocusRef: React.RefObject<boolean>): void {
+  restoringFocusRef.current = true;
   window.setTimeout(() => {
-    if (!target.isConnected) return;
-    const active = document.activeElement;
-    if (active instanceof HTMLElement && active !== document.body && active !== target) {
-      return;
+    try {
+      if (!target.isConnected) return;
+      const active = document.activeElement;
+      if (active instanceof HTMLElement && active !== document.body && !target.contains(active)) {
+        return;
+      }
+      if (active !== target) {
+        target.focus({ preventScroll: true });
+      }
+    } finally {
+      restoringFocusRef.current = false;
     }
-    target.focus({ preventScroll: true });
   }, 0);
 }
 
+function ThreadTitleTooltip(props: {
+  title: string;
+  titleLabelId: string;
+  isOpen: boolean;
+  isDisabled?: boolean;
+  enterClass?: string | undefined;
+  swapStep?: number | undefined;
+  swapGhost?: ReactNode | undefined;
+  onOpenChange: (open: boolean) => void;
+}) {
+  const titleRef = useRef<HTMLSpanElement>(null);
+  return (
+    <Tooltip
+      delay={500}
+      isOpen={props.isOpen}
+      {...(props.isDisabled ? { isDisabled: true } : {})}
+      onOpenChange={(open) => {
+        if (open) {
+          const el = titleRef.current;
+          if (el && el.scrollWidth > el.clientWidth) {
+            props.onOpenChange(true);
+          }
+        } else {
+          props.onOpenChange(false);
+        }
+      }}
+    >
+      <Tooltip.Trigger
+        className="poracode-thread-pane-title relative flex h-6 min-w-0 items-center overflow-hidden"
+        tabIndex={-1}
+        role="none"
+      >
+        <span
+          key={props.swapStep ?? 0}
+          id={props.titleLabelId}
+          ref={titleRef}
+          className={`block truncate${props.enterClass ? ` ${props.enterClass}` : ""}`}
+        >
+          {props.title}
+        </span>
+        {props.swapGhost ?? null}
+      </Tooltip.Trigger>
+      <Tooltip.Content placement="bottom" className="max-w-[28rem] break-words text-xs">
+        {props.title}
+      </Tooltip.Content>
+    </Tooltip>
+  );
+}
+
 /**
- * The desktop pane header's Thread actions menu. It shares the sidebar's item
- * construction and handlers; the detached thread window gets the reduced
- * window-scoped set and its way back to the main window.
+ * The desktop pane header's Thread breadcrumb button and actions menu.
  *
- * A deliberate mouse hover opens it without moving focus, and it stays open
- * while the pointer crosses into the portaled menu or a submenu. Click and
- * keyboard opens keep the usual first-item focus.
+ * Visually mirrors the adjacent project breadcrumb button in height, shape,
+ * padding, and typography while keeping the thread title in primary foreground.
+ * Clicking, right-clicking, or pressing Enter/ArrowDown (or Space when not
+ * draggable) opens the Thread actions menu; dragging the button reorders or
+ * detaches the pane via dnd-kit without triggering the menu.
  */
 export function ThreadHeaderActions(props: {
   thread: Thread;
   surface?: "main" | "window";
+  agentLabel?: string | undefined;
+  agentIcon?: string | undefined;
+  /** False when the desktop header is hidden (compact layout or hidden keep-alive pane). */
+  menuEnabled?: boolean;
+  /** Attached to the breadcrumb button while this pane can be dragged or torn off. */
+  dragHandleRef?: ((element: Element | null) => void) | undefined;
+  isDragging?: boolean | undefined;
+  /** Collapses the title text to an sr-only label and keeps an icon-only pill while a scrolled prompt owns the header slot. */
+  hideTitle?: boolean | undefined;
+  titleEnterClass?: string | undefined;
+  titleSwapStep?: number | undefined;
+  titleSwapGhost?: ReactNode | undefined;
   onRename: () => void;
   onMarkDone?: (() => void) | undefined;
   canContinueInProvider: boolean;
@@ -84,177 +126,301 @@ export function ThreadHeaderActions(props: {
   runtimeDebug?: { isOpen: boolean; onToggle: () => void } | undefined;
 }) {
   const { t } = useLingui();
-  const menuSurfaceId = useId();
+  const identityId = useId();
+  const actionsLabelId = `${identityId}-actions`;
+  const movePaneLabelId = `${identityId}-move-pane`;
+  const titleLabelId = `${identityId}-title`;
+  const statusLabelId = `${identityId}-status`;
+
   // Subscribed here rather than relying on ThreadView's memoized thread: labels
   // (Pin/Unpin, Mark/Unmark Done) must follow the live row while the menu is open.
   const project = useProject(props.thread.projectId);
+  const interactive = (props.menuEnabled ?? true) && project !== undefined;
+  const paneDraggable = props.dragHandleRef !== undefined;
+  const isDragging = Boolean(props.isDragging);
+  const hideTitle = Boolean(props.hideTitle);
+  const baseClass = hideTitle ? THREAD_ICON_ONLY_BASE_CLASS : THREAD_BREADCRUMB_BASE_CLASS;
+  const dragClickGuard = usePostDragClickGuard(isDragging);
+
   const [menu, setMenu] = useState<MenuPlacement | null>(null);
-  const hoverOpenTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
-  const hoverCloseTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const [statusTooltipOpen, setStatusTooltipOpen] = useState(false);
+  const [isTitleTooltipOpen, setIsTitleTooltipOpen] = useState(false);
 
-  const clearHoverOpenTimer = () => {
-    if (hoverOpenTimerRef.current === null) return;
-    clearTimeout(hoverOpenTimerRef.current);
-    hoverOpenTimerRef.current = null;
-  };
+  const wasOpenOnPointerDownRef = useRef(false);
+  const pointerPressingRef = useRef(false);
+  const restoringFocusRef = useRef(false);
 
-  const clearHoverCloseTimer = () => {
-    if (hoverCloseTimerRef.current === null) return;
-    clearTimeout(hoverCloseTimerRef.current);
-    hoverCloseTimerRef.current = null;
-  };
+  const [prevThreadId, setPrevThreadId] = useState(props.thread.id);
+  if (prevThreadId !== props.thread.id) {
+    setPrevThreadId(props.thread.id);
+    setMenu(null);
+    setStatusTooltipOpen(false);
+    setIsTitleTooltipOpen(false);
+  }
 
-  useEffect(
-    () => () => {
-      if (hoverOpenTimerRef.current !== null) clearTimeout(hoverOpenTimerRef.current);
-      if (hoverCloseTimerRef.current !== null) clearTimeout(hoverCloseTimerRef.current);
-    },
-    [],
-  );
+  const [prevHideTitle, setPrevHideTitle] = useState(hideTitle);
+  if (prevHideTitle !== hideTitle) {
+    setPrevHideTitle(hideTitle);
+    if (hideTitle) {
+      setIsTitleTooltipOpen(false);
+    }
+  }
 
-  useEffect(() => {
-    if (!menu) return;
-    const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key !== "Escape") return;
-      // Explicit menus own their Escape contract. A hover-opened menu closes
-      // from this window fallback; only focus inside a portaled submenu is left
-      // to React Aria so Escape steps back to the parent menu first.
-      if (menu.openedBy !== "hover") return;
-      if (
-        isInsideMenuSurface(document.activeElement, menuSurfaceId) &&
-        !isInsideMenuRoot(document.activeElement, menuSurfaceId)
-      ) {
-        return;
-      }
-      event.preventDefault();
-      event.stopPropagation();
+  const [prevInteractive, setPrevInteractive] = useState(interactive);
+  if (prevInteractive !== interactive) {
+    setPrevInteractive(interactive);
+    if (!interactive) {
       setMenu(null);
-      restoreMenuFocus(menu, true);
-    };
-    window.addEventListener("keydown", onKeyDown, true);
-    return () => window.removeEventListener("keydown", onKeyDown, true);
-  }, [menu, menuSurfaceId]);
+      setStatusTooltipOpen(false);
+      setIsTitleTooltipOpen(false);
+    }
+  }
+
+  const [prevIsDragging, setPrevIsDragging] = useState(isDragging);
+  if (prevIsDragging !== isDragging) {
+    setPrevIsDragging(isDragging);
+    if (isDragging) {
+      setMenu(null);
+      setStatusTooltipOpen(false);
+      setIsTitleTooltipOpen(false);
+    }
+  }
 
   useEffect(() => {
-    if (menu?.openedBy !== "hover") return;
-    const trigger = menu.trigger;
-    const scheduleClose = () => {
-      if (hoverCloseTimerRef.current !== null) return;
-      hoverCloseTimerRef.current = setTimeout(() => {
-        hoverCloseTimerRef.current = null;
-        setMenu((current) => (current === menu ? null : current));
-        restoreMenuFocus(menu, true);
-      }, HOVER_CLOSE_DELAY_MS);
-    };
-    const cancelClose = () => {
-      if (hoverCloseTimerRef.current === null) return;
-      clearTimeout(hoverCloseTimerRef.current);
-      hoverCloseTimerRef.current = null;
-    };
-    const isInKeepZone = (target: EventTarget | null) =>
-      (target instanceof Node && trigger.contains(target)) ||
-      isInsideMenuSurface(target, menuSurfaceId);
-    const onPointerOver = (event: PointerEvent) => {
-      if (isInKeepZone(event.target)) cancelClose();
-    };
-    const onPointerOut = (event: PointerEvent) => {
-      if (!isInKeepZone(event.target) || isInKeepZone(event.relatedTarget)) return;
-      scheduleClose();
-    };
-    const onPointerMove = (event: PointerEvent) => {
-      if (event.pointerType === "touch") return;
-      if (isInKeepZone(event.target)) {
-        cancelClose();
-        return;
-      }
-      scheduleClose();
-    };
-    document.addEventListener("pointerover", onPointerOver, true);
-    document.addEventListener("pointerout", onPointerOut, true);
-    document.addEventListener("pointerleave", onPointerOut, true);
-    document.addEventListener("pointermove", onPointerMove, true);
-    return () => {
-      document.removeEventListener("pointerover", onPointerOver, true);
-      document.removeEventListener("pointerout", onPointerOut, true);
-      document.removeEventListener("pointerleave", onPointerOut, true);
-      document.removeEventListener("pointermove", onPointerMove, true);
-      if (hoverCloseTimerRef.current !== null) {
-        clearTimeout(hoverCloseTimerRef.current);
-        hoverCloseTimerRef.current = null;
-      }
-    };
-  }, [menu, menuSurfaceId]);
+    if (!isDragging) return;
+    pointerPressingRef.current = false;
+    wasOpenOnPointerDownRef.current = false;
+  }, [isDragging]);
 
-  if (!project) return null;
+  const menuOpen = menu !== null;
+
+  const handleStatusTooltipOpenChange = (open: boolean) => {
+    setStatusTooltipOpen(open);
+    if (open) setIsTitleTooltipOpen(false);
+  };
+
+  const handleTitleTooltipOpenChange = (open: boolean) => {
+    setIsTitleTooltipOpen(open);
+    if (open) setStatusTooltipOpen(false);
+  };
 
   const closeMenu = () => {
     const closing = menu;
     setMenu(null);
-    // A hover-opened menu returns to where focus was before pointer browsing
-    // moved it into the menu; an explicit menu keeps its trigger contract.
-    restoreMenuFocus(closing, closing?.openedBy === "hover");
+    if (!closing) return;
+    restoreMenuFocus(closing.trigger, restoringFocusRef);
   };
 
-  const openMenu = (trigger: HTMLElement, openedBy: MenuOpenedBy) => {
-    clearHoverCloseTimer();
-    const rect = trigger.getBoundingClientRect();
-    const active = document.activeElement;
-    setMenu({
-      position: { x: rect.left, y: rect.bottom },
-      trigger,
-      openedBy,
-      previousFocus:
-        openedBy === "hover" && active instanceof HTMLElement && active !== document.body
-          ? active
-          : null,
-    });
+  const openMenu = (trigger: HTMLElement, explicitPosition?: { x: number; y: number }) => {
+    wasOpenOnPointerDownRef.current = false;
+    setStatusTooltipOpen(false);
+    setIsTitleTooltipOpen(false);
+    const position =
+      explicitPosition ??
+      (() => {
+        const rect = trigger.getBoundingClientRect();
+        return { x: rect.left, y: rect.bottom };
+      })();
+    setMenu({ position, trigger });
   };
 
-  const handlePointerEnter = (event: ReactPointerEvent<HTMLElement>) => {
-    // Touch has no hover, and a pointer holding a button is already dragging.
-    if (event.pointerType !== "mouse" || event.buttons !== 0) return;
-    if (menu) return;
-    if (document.documentElement.dataset.poracodeDragActive === "true") return;
-    const trigger = event.currentTarget;
-    clearHoverOpenTimer();
-    hoverOpenTimerRef.current = setTimeout(() => {
-      hoverOpenTimerRef.current = null;
-      // A pane drag may have started during the delay.
-      if (document.documentElement.dataset.poracodeDragActive === "true") return;
-      if (!trigger.isConnected) return;
-      openMenu(trigger, "hover");
-    }, HOVER_OPEN_DELAY_MS);
+  const statusProps = {
+    threadId: props.thread.id,
+    fallbackThread: props.thread,
+    fallbackAgentKind: props.thread.agentKind,
+    ...(props.agentLabel !== undefined ? { agentLabel: props.agentLabel } : {}),
+    ...(props.agentIcon !== undefined ? { agentIcon: props.agentIcon } : {}),
   };
+
+  const titleIdentity = hideTitle ? (
+    <span id={titleLabelId} className="sr-only">
+      {props.thread.title}
+    </span>
+  ) : (
+    <ThreadTitleTooltip
+      title={props.thread.title}
+      titleLabelId={titleLabelId}
+      isDisabled={menuOpen}
+      isOpen={!menuOpen && isTitleTooltipOpen}
+      onOpenChange={handleTitleTooltipOpenChange}
+      {...(props.titleEnterClass ? { enterClass: props.titleEnterClass } : {})}
+      {...(props.titleSwapStep !== undefined ? { swapStep: props.titleSwapStep } : {})}
+      {...(props.titleSwapGhost !== undefined ? { swapGhost: props.titleSwapGhost } : {})}
+    />
+  );
+
+  const passiveIdentity = (
+    <>
+      <ThreadHeaderStatusButton
+        {...statusProps}
+        passive
+        statusLabelId={statusLabelId}
+        tooltipDisabled={menuOpen}
+        tooltipOpen={!menuOpen && statusTooltipOpen}
+        onTooltipOpenChange={handleStatusTooltipOpenChange}
+      />
+      {titleIdentity}
+    </>
+  );
+
+  if (!interactive || !project) {
+    if (paneDraggable) {
+      return (
+        <PaneDragActivator
+          key="drag"
+          handleRef={props.dragHandleRef}
+          labelledBy={`${movePaneLabelId} ${titleLabelId} ${statusLabelId}`}
+          shrink={!hideTitle}
+          onFocus={() => {
+            setStatusTooltipOpen(true);
+          }}
+          onBlur={() => {
+            setStatusTooltipOpen(false);
+          }}
+          onKeyDown={(event) => {
+            if (event.key === "Escape") setStatusTooltipOpen(false);
+          }}
+        >
+          <span id={movePaneLabelId} className="sr-only">
+            {t`Move pane`}:
+          </span>
+          <div className={baseClass}>{passiveIdentity}</div>
+        </PaneDragActivator>
+      );
+    }
+
+    return (
+      <div key="static" className={baseClass}>
+        <ThreadHeaderStatusButton {...statusProps} />
+        {titleIdentity}
+      </div>
+    );
+  }
 
   return (
     <>
-      <Tooltip delay={0} isDisabled={menu !== null}>
-        <Tooltip.Trigger>
-          <ThreadActionIconButton
-            aria-label={t`Thread actions`}
-            aria-haspopup="menu"
-            aria-expanded={menu !== null}
-            className="text-muted/60 hover:text-foreground"
-            onPointerEnter={handlePointerEnter}
-            onPointerLeave={clearHoverOpenTimer}
-            onPointerDown={clearHoverOpenTimer}
-            onPress={(event) => {
-              clearHoverOpenTimer();
-              if (menu) {
-                closeMenu();
-                return;
-              }
-              const trigger =
-                event.target instanceof Element ? event.target.closest("button") : null;
-              if (!trigger) return;
-              openMenu(trigger, "explicit");
-            }}
-          >
-            <Ellipsis className="size-3.5" />
-          </ThreadActionIconButton>
-        </Tooltip.Trigger>
-        <Tooltip.Content>{t`Thread actions`}</Tooltip.Content>
-      </Tooltip>
+      {/* dnd-kit never removes its activator attributes once written, so key by
+          drag availability to mount a clean node across split transitions. */}
+      {/* eslint-disable-next-line jsx-a11y/no-static-element-interactions -- div[role=button] avoids nesting HeroUI's div tooltip trigger inside a native button while keeping full button and drag activator semantics. */}
+      <div
+        key={paneDraggable ? "drag" : "static"}
+        ref={paneDraggable ? props.dragHandleRef : undefined}
+        data-poracode-thread-actions=""
+        data-poracode-thread-drag-target={paneDraggable ? "" : undefined}
+        role="button"
+        tabIndex={0}
+        aria-haspopup="menu"
+        aria-expanded={menuOpen}
+        aria-labelledby={
+          paneDraggable
+            ? `${actionsLabelId} ${titleLabelId} ${statusLabelId} ${movePaneLabelId}`
+            : `${actionsLabelId} ${titleLabelId} ${statusLabelId}`
+        }
+        className={`${baseClass} poracode-overlay-header__controls select-none outline-none transition-colors hover:bg-[var(--row-hover)] focus-visible:focus-ring${
+          menuOpen ? " bg-[var(--row-hover)]" : ""
+        }${paneDraggable ? " poracode-content-over-drag-region" : ""}${
+          isDragging ? " cursor-grabbing" : " cursor-[var(--cursor-interactive)]"
+        }`}
+        onPointerDown={(event) => {
+          if (event.button !== 0) return;
+          pointerPressingRef.current = true;
+          dragClickGuard.onPointerDown();
+          wasOpenOnPointerDownRef.current = menuOpen;
+          setStatusTooltipOpen(false);
+          setIsTitleTooltipOpen(false);
+        }}
+        onMouseDown={(event) => {
+          if (event.button !== 0 || event.target === event.currentTarget) return;
+          // Passive tooltip triggers inside the breadcrumb carry tabIndex={-1};
+          // keep pointer focus on the enclosing button so keyboard controls and
+          // focus restoration never strand activeElement on a role="none" child.
+          event.preventDefault();
+          if (document.activeElement !== event.currentTarget) {
+            event.currentTarget.focus({ preventScroll: true });
+          }
+        }}
+        onPointerUp={() => {
+          pointerPressingRef.current = false;
+        }}
+        onPointerCancel={() => {
+          pointerPressingRef.current = false;
+          wasOpenOnPointerDownRef.current = false;
+        }}
+        onClick={(event) => {
+          pointerPressingRef.current = false;
+          if (dragClickGuard.consumeWasDragging()) return;
+          // Clicking while open may have dismissed the menu on pointerdown before click
+          // arrived; consume that toggle rather than reopening immediately.
+          if (wasOpenOnPointerDownRef.current) {
+            wasOpenOnPointerDownRef.current = false;
+            if (menuOpen) closeMenu();
+            return;
+          }
+          if (menuOpen) {
+            closeMenu();
+            return;
+          }
+          openMenu(event.currentTarget);
+        }}
+        onContextMenu={(event) => {
+          event.preventDefault();
+          wasOpenOnPointerDownRef.current = false;
+          if (!menuOpen) dismissOpenContextMenus();
+          openMenu(event.currentTarget, { x: event.clientX, y: event.clientY });
+        }}
+        onFocus={() => {
+          setIsTitleTooltipOpen(false);
+          if (!restoringFocusRef.current && !pointerPressingRef.current && !menuOpen) {
+            setStatusTooltipOpen(true);
+          }
+        }}
+        onBlur={(event) => {
+          if (
+            event.relatedTarget instanceof Node &&
+            event.currentTarget.contains(event.relatedTarget)
+          ) {
+            return;
+          }
+          pointerPressingRef.current = false;
+          setStatusTooltipOpen(false);
+        }}
+        onKeyDown={(event) => {
+          if (event.target !== event.currentTarget) return;
+          if (event.key === "Escape") {
+            setStatusTooltipOpen(false);
+            return;
+          }
+          if (
+            event.defaultPrevented ||
+            isDragging ||
+            event.altKey ||
+            event.ctrlKey ||
+            event.metaKey
+          ) {
+            return;
+          }
+          const isToggleKey = event.key === "Enter" || (!paneDraggable && event.key === " ");
+          if (!isToggleKey && event.key !== "ArrowDown") return;
+          event.preventDefault();
+          wasOpenOnPointerDownRef.current = false;
+          if (menuOpen && event.key !== "ArrowDown") {
+            closeMenu();
+            return;
+          }
+          openMenu(event.currentTarget);
+        }}
+      >
+        <span id={actionsLabelId} className="sr-only">
+          {t`Thread actions`}:
+        </span>
+        {paneDraggable ? (
+          <span id={movePaneLabelId} className="sr-only">
+            {" · "}
+            {t`Move pane`}
+          </span>
+        ) : null}
+        {passiveIdentity}
+      </div>
       {menu ? (
         <ThreadHeaderMenu
           thread={props.thread}
@@ -262,8 +428,6 @@ export function ThreadHeaderActions(props: {
           surface={props.surface ?? "main"}
           position={menu.position}
           returnFocusElement={menu.trigger}
-          surfaceId={menuSurfaceId}
-          focusOnOpen={menu.openedBy === "explicit"}
           canContinueInProvider={props.canContinueInProvider}
           onRename={props.onRename}
           {...(props.onMarkDone ? { onMarkDone: props.onMarkDone } : {})}
@@ -284,8 +448,6 @@ function ThreadHeaderMenu(props: {
   surface: "main" | "window";
   position: { x: number; y: number };
   returnFocusElement: HTMLElement;
-  surfaceId: string;
-  focusOnOpen: boolean;
   onRename: () => void;
   onMarkDone?: (() => void) | undefined;
   canContinueInProvider: boolean;
@@ -316,8 +478,6 @@ function ThreadHeaderMenu(props: {
       items={items}
       onAction={handleAction}
       onClose={props.onClose}
-      surfaceId={props.surfaceId}
-      focusOnOpen={props.focusOnOpen}
     />
   );
 }

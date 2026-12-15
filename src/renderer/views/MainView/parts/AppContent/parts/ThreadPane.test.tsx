@@ -249,7 +249,7 @@ describe("ThreadPane drag registration accessibility", () => {
     expect(queryDndActivatorArtifacts(getPaneElement(container))).toEqual([]);
   });
 
-  it("exposes a single-pane thread without drag-button semantics", async () => {
+  it("exposes a single-pane thread as a clean menu button without drag-button semantics", async () => {
     const { container } = render(makeUi(1));
     await settleDndAttributes();
     const pane = getPaneElement(container);
@@ -257,10 +257,20 @@ describe("ThreadPane drag registration accessibility", () => {
     expectNoDisabledDraggableAncestor(pane);
     expect(container.querySelector("[data-poracode-thread-drag-target]")).toBeNull();
     expect(container.querySelector("[data-poracode-thread-drag-handle]")).toBeNull();
-    // Without a drag target the status icon stays an ordinary focusable button.
-    expect(screen.getByRole("button", { name: /Hover for status details/ })).toBeInTheDocument();
+    // Without a drag target the breadcrumb button opens the Thread actions menu
+    // cleanly without any dnd-kit attributes or nested buttons.
+    const actionsButton = screen.getByRole("button", { name: /^Thread actions:/ });
+    expect(actionsButton).toHaveAttribute("data-poracode-thread-actions", "");
+    expect(actionsButton).toHaveAttribute("aria-haspopup", "menu");
+    expect(actionsButton).not.toHaveAttribute("aria-roledescription");
+    expect(actionsButton).not.toHaveAttribute("aria-disabled");
+    expect(actionsButton).not.toHaveAttribute("aria-describedby");
+    expect(actionsButton.querySelectorAll("button")).toHaveLength(0);
     expect(pane.hasAttribute("role")).toBe(false);
     expect(pane.hasAttribute("aria-disabled")).toBe(false);
+
+    fireEvent.click(actionsButton);
+    expect(await screen.findByRole("menu")).toBeInTheDocument();
   });
 
   it("exposes clean semantics in compact layout where pane dragging is unavailable", async () => {
@@ -283,10 +293,13 @@ describe("ThreadPane drag registration accessibility", () => {
     await settleDndAttributes();
     const pane = getPaneElement(container);
     expect(target).toHaveAttribute("role", "button");
+    expect(target).toHaveAttribute("aria-haspopup", "menu");
+    expect(target).toHaveAttribute("data-poracode-thread-actions", "");
     expect(target).toHaveAttribute("aria-roledescription", "draggable");
     expect(target).toHaveAttribute("aria-disabled", "false");
     expect(target).toHaveAttribute("tabindex", "0");
-    // The accessible name is the stable identity plus the live status label;
+    expect(target).toHaveClass("h-6", "rounded-[5px]", "text-xs", "font-normal", "text-foreground");
+    // The accessible name is the actions label, title, live status, and move cue;
     // dnd-kit's keyboard instructions keep their own aria-describedby.
     const labelledBy = target.getAttribute("aria-labelledby");
     expect(labelledBy).toBeTruthy();
@@ -294,17 +307,21 @@ describe("ThreadPane drag registration accessibility", () => {
       .split(" ")
       .map((id) => document.getElementById(id)?.textContent ?? "")
       .join(" ");
-    expect(labelText).toContain("Move pane: Pane accessibility");
+    expect(labelText).toContain("Thread actions");
+    expect(labelText).toContain("Pane accessibility");
     expect(labelText).toContain("codex: Idle");
+    expect(labelText).toContain("Move pane");
     expect(
-      screen.getByRole("button", { name: "Move pane: Pane accessibility · codex: Idle" }),
+      screen.getByRole("button", {
+        name: "Thread actions: Pane accessibility · codex: Idle · Move pane",
+      }),
     ).toBe(target);
     expect(target.getAttribute("aria-describedby")).toMatch(/^dnd-kit-description/);
     expect(target.querySelector("[data-poracode-thread-status]")).not.toBeNull();
     expect(target.querySelectorAll("[data-poracode-thread-status]")).toHaveLength(1);
     expect(screen.queryByRole("button", { name: /Hover for status details/ })).toBeNull();
     expect(pane.querySelectorAll("[data-poracode-thread-status-label]")).toHaveLength(1);
-    const statusLabelId = labelledBy!.split(" ").pop()!;
+    const statusLabelId = labelledBy!.split(" ")[2]!;
     const statusLabel = document.getElementById(statusLabelId);
     expect(statusLabel).toHaveClass("sr-only");
     expect(statusLabel).toHaveTextContent("codex: Idle");
@@ -343,7 +360,7 @@ describe("ThreadPane drag registration accessibility", () => {
     // never a nested button, and never an ancestor of the header controls.
     expect(target.querySelectorAll("button")).toHaveLength(0);
     expect(target.querySelector("[data-poracode-thread-close]")).toBeNull();
-    expect(target.querySelector('[aria-label="Thread actions"]')).toBeNull();
+    expect(target.querySelector("[data-poracode-thread-actions]")).toBeNull();
     expect(target.querySelector(".poracode-thread-pane-project")).toBeNull();
     // The pane itself must never become the activator, and nothing else inside
     // the pane may pick up activator branding (composer included).
@@ -466,6 +483,73 @@ describe("ThreadPane drag registration accessibility", () => {
     expect(document.documentElement.dataset.poracodeDragActive).toBeUndefined();
   });
 
+  it("opens the Thread actions menu on click and Enter without triggering drag, while Space starts drag", async () => {
+    const { container } = render(makeUi(2));
+    const target = await waitFor(() => {
+      const element = container.querySelector("[data-poracode-thread-drag-target]");
+      expect(element).not.toBeNull();
+      return element as HTMLElement;
+    });
+    await settleDndAttributes();
+
+    fireEvent.click(target);
+    expect(await screen.findByRole("menu")).toBeInTheDocument();
+    expect(document.documentElement.dataset.poracodeDragActive).toBeUndefined();
+
+    fireEvent.keyDown(screen.getByRole("menu"), { key: "Escape" });
+    await waitFor(() => expect(screen.queryByRole("menu")).toBeNull());
+
+    target.focus();
+    fireEvent.keyDown(target, { key: "Enter", code: "Enter" });
+    expect(await screen.findByRole("menu")).toBeInTheDocument();
+    expect(document.documentElement.dataset.poracodeDragActive).toBeUndefined();
+
+    fireEvent.keyDown(screen.getByRole("menu"), { key: "Escape" });
+    await waitFor(() => expect(screen.queryByRole("menu")).toBeNull());
+
+    target.focus();
+    fireEvent.keyDown(target, { key: " ", code: "Space" });
+    await settleDndAttributes();
+    expect(document.documentElement.dataset.poracodeDragActive).toBe("true");
+    expect(screen.queryByRole("menu")).toBeNull();
+
+    fireEvent.keyDown(target, { key: "ArrowDown", code: "ArrowDown" });
+    await settleDndAttributes();
+    expect(screen.queryByRole("menu")).toBeNull();
+
+    fireEvent.keyDown(target, { key: "Enter", code: "Enter" });
+    await settleDndAttributes();
+    expect(document.documentElement.dataset.poracodeDragActive).toBeUndefined();
+    expect(screen.queryByRole("menu")).toBeNull();
+  });
+
+  it("does not open the Thread actions menu from a trailing click after dragging the title", async () => {
+    const { container } = render(makeUi(2));
+    const target = await waitFor(() => {
+      const element = container.querySelector("[data-poracode-thread-drag-target]");
+      expect(element).not.toBeNull();
+      return element as HTMLElement;
+    });
+    await settleDndAttributes();
+    const title = target.querySelector(".poracode-thread-pane-title");
+    expect(title).not.toBeNull();
+
+    startPaneDrag(title as Element);
+    await settleDndAttributes();
+    expect(document.documentElement.dataset.poracodeDragActive).toBe("true");
+
+    fireEvent.pointerUp(document, { ...POINTER, clientX: 30, clientY: 30 });
+    fireEvent.click(title as Element, POINTER);
+    expect(screen.queryByRole("menu")).toBeNull();
+
+    await settleDndAttributes();
+    expect(document.documentElement.dataset.poracodeDragActive).toBeUndefined();
+
+    fireEvent.pointerDown(title as Element, POINTER);
+    fireEvent.click(title as Element, POINTER);
+    expect(await screen.findByRole("menu")).toBeInTheDocument();
+  });
+
   it("withdraws drag semantics while renaming so the input stays selectable", async () => {
     windowActions.capability = true;
     const { container } = render(makeUi(1));
@@ -474,7 +558,7 @@ describe("ThreadPane drag registration accessibility", () => {
     });
     await settleDndAttributes();
 
-    fireEvent.click(screen.getByRole("button", { name: "Thread actions" }));
+    fireEvent.click(screen.getByRole("button", { name: /^Thread actions:/ }));
     fireEvent.click(await screen.findByRole("menuitem", { name: "Rename" }));
     const input = screen.getByRole<HTMLInputElement>("textbox", { name: "Rename thread" });
     await settleDndAttributes();

@@ -5,6 +5,7 @@ import { I18nProvider } from "@lingui/react";
 import { Disclosure } from "@heroui/react";
 import { Pencil, Terminal as TerminalIcon } from "lucide-react";
 import { AppProvider } from "@/renderer/components/ui/provider";
+import { DeferredItemMarkdownInner } from "@/renderer/deferredFeatures";
 import { useAppStore } from "@/renderer/state/appStore";
 import type { RuntimeChatItem } from "@/renderer/state/slices/runtimeEventSlice";
 import { ToolCallGroup } from "./ToolCallGroup";
@@ -1261,6 +1262,7 @@ describe("ToolCallGroup", () => {
   });
 
   it("groups canonical plan tools under plans with ListChecks and renders their markdown on expand", async () => {
+    await DeferredItemMarkdownInner.preload();
     const threadId = "thread-1";
     const handoff: RuntimeChatItem = {
       id: "plan-handoff-1",
