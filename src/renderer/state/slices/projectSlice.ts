@@ -249,7 +249,14 @@ export const createProjectSlice: SliceCreator<ProjectSlice> = (set, get) => ({
         projects: nextProjects,
         threads: nextThreads,
         chatPromptAnchorIds: Object.fromEntries(
-          Object.entries(state.chatPromptAnchorIds).filter(([id]) => !projectThreadIds.has(id)),
+          Object.entries(state.chatPromptAnchorIds ?? {}).filter(
+            ([id]) => !projectThreadIds.has(id),
+          ),
+        ),
+        chatScrollToPromptRequests: Object.fromEntries(
+          Object.entries(state.chatScrollToPromptRequests ?? {}).filter(
+            ([id]) => !projectThreadIds.has(id),
+          ),
         ),
         pendingThreadConfigByThreadId: retainPendingThreadConfigs(
           state.pendingThreadConfigByThreadId,

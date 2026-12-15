@@ -10,6 +10,7 @@ import type {
 } from "@/shared/contracts";
 import type { PersistedRuntimeItem } from "@/shared/ipc";
 import type { HistoryRuntimeItem } from "@/shared/remote/historyPresentation";
+import type { ChatScrollToPromptRequest } from "./viewSlice";
 import type { SliceCreator } from "./shared";
 import {
   collectFinishedBackgroundTasksFromEvents,
@@ -43,10 +44,34 @@ import {
 } from "@/renderer/hooks/streamRevealProgress";
 import {
   getRuntimeItemPayload as readRuntimeItemPayload,
+  isVisibleUserPromptItem,
   type CheckpointRuntimeItem,
 } from "@/shared/runtimeItemVisibility";
 
 export type { RuntimeChatItem } from "./runtimeChatItem";
+
+function withHistoricalScrollPrompts(
+  requests: Record<string, ChatScrollToPromptRequest> | undefined,
+  threadId: string,
+  items: readonly RuntimeChatItem[],
+): Record<string, ChatScrollToPromptRequest> | undefined {
+  const active = requests?.[threadId];
+  if (!active || !requests) return undefined;
+  let nextExisting: Set<string> | undefined;
+  for (const item of items) {
+    if (!isVisibleUserPromptItem(item) || active.existingPromptIds.has(item.id)) continue;
+    nextExisting ??= new Set(active.existingPromptIds);
+    nextExisting.add(item.id);
+  }
+  if (!nextExisting) return undefined;
+  return {
+    ...requests,
+    [threadId]: {
+      ...active,
+      existingPromptIds: nextExisting,
+    },
+  };
+}
 
 /**
  * Frozen "Worked for X" record for a turn that has finished. Persisted so the
@@ -541,6 +566,11 @@ export const createRuntimeEventSlice: SliceCreator<RuntimeEventSlice> = (set, ge
         items.map((item) => [item.id, retainHydratedItemStreams(item)]),
       );
       forgetThreadGalleryCache(threadId);
+      const chatScrollToPromptRequests = withHistoricalScrollPrompts(
+        state.chatScrollToPromptRequests,
+        threadId,
+        items,
+      );
       return {
         runtimeItemIdsByThread: {
           ...state.runtimeItemIdsByThread,
@@ -559,6 +589,7 @@ export const createRuntimeEventSlice: SliceCreator<RuntimeEventSlice> = (set, ge
           ...state.runtimeStructuralVersionByThread,
           [threadId]: (state.runtimeStructuralVersionByThread[threadId] ?? 0) + 1,
         },
+        ...(chatScrollToPromptRequests ? { chatScrollToPromptRequests } : {}),
       };
     }),
 
@@ -585,6 +616,11 @@ export const createRuntimeEventSlice: SliceCreator<RuntimeEventSlice> = (set, ge
         ...Object.fromEntries(incoming.map((item) => [item.id, retainHydratedItemStreams(item)])),
         ...existingItems,
       };
+      const chatScrollToPromptRequests = withHistoricalScrollPrompts(
+        state.chatScrollToPromptRequests,
+        threadId,
+        incoming,
+      );
       return {
         runtimeItemIdsByThread: {
           ...state.runtimeItemIdsByThread,
@@ -603,6 +639,7 @@ export const createRuntimeEventSlice: SliceCreator<RuntimeEventSlice> = (set, ge
           ...state.runtimeStructuralVersionByThread,
           [threadId]: (state.runtimeStructuralVersionByThread[threadId] ?? 0) + 1,
         },
+        ...(chatScrollToPromptRequests ? { chatScrollToPromptRequests } : {}),
       };
     }),
 
@@ -710,6 +747,13 @@ export const createRuntimeEventSlice: SliceCreator<RuntimeEventSlice> = (set, ge
       invalidateThreadPromptIndex(threadId);
       clearRuntimeStructuralChangeHint(threadId);
       forgetThreadGalleryCache(threadId);
+      const clearAnchor = state.chatPromptAnchorIds?.[threadId] === itemId;
+      const nextChatPromptAnchorIds = clearAnchor
+        ? (() => {
+            const { [threadId]: _clearedAnchor, ...rest } = state.chatPromptAnchorIds;
+            return rest;
+          })()
+        : undefined;
       return {
         runtimeItemIdsByThread: {
           ...state.runtimeItemIdsByThread,
@@ -728,6 +772,7 @@ export const createRuntimeEventSlice: SliceCreator<RuntimeEventSlice> = (set, ge
           ...state.runtimeStructuralVersionByThread,
           [threadId]: (state.runtimeStructuralVersionByThread[threadId] ?? 0) + 1,
         },
+        ...(nextChatPromptAnchorIds ? { chatPromptAnchorIds: nextChatPromptAnchorIds } : {}),
       };
     }),
 

@@ -1,5 +1,5 @@
 import type { CanonicalContentBlock, MessageItemPayload } from "@/shared/contracts";
-import { getRuntimeItemPayload, isAutomaticUserMessage } from "@/shared/runtimeItemVisibility";
+import { getRuntimeItemPayload, isVisibleUserPromptItem } from "@/shared/runtimeItemVisibility";
 import type { RuntimeChatItem } from "@/renderer/state/slices/runtimeChatItem";
 
 export interface PromptHistoryEntry {
@@ -24,7 +24,7 @@ export function threadPromptHistory(
   for (let index = itemIds.length - 1; index >= 0; index--) {
     const item = itemsById[itemIds[index]!];
     // A prompt the app sent for the user (a handoff with no note) was never typed.
-    if (!item || item.parentItemId || isAutomaticUserMessage(item)) continue;
+    if (!isVisibleUserPromptItem(item)) continue;
     const payload = getRuntimeItemPayload<MessageItemPayload>(item, "user_message");
     if (
       !payload ||

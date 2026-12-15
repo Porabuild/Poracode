@@ -146,7 +146,9 @@ export function appendOptimisticInitialInput(
     return { userMessageItemId: itemId, modelSwitch: undefined };
   }
   const modelSwitch = paintOptimisticModelSwitch(thread);
-  store.requestChatScrollToPrompt?.(thread.id);
+  if (!options?.automatic) {
+    store.requestChatScrollToPrompt?.(thread.id);
+  }
   store.applyRuntimeEvent(thread.id, {
     type: "item.started",
     threadId: thread.id,

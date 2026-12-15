@@ -371,6 +371,74 @@ describe("ChatScrollControls", () => {
     },
   );
 
+  it.each(["button", "user end"])(
+    "keeps the prompt anchor when returning to end before LegendList reports reserved space: %s",
+    (returnAction) => {
+      vi.useFakeTimers();
+      try {
+        vi.advanceTimersByTime(1_000);
+        let scrollTop = 800;
+        const scrollEl = document.createElement("div");
+        Object.defineProperties(scrollEl, {
+          scrollHeight: { configurable: true, get: () => 1000 },
+          clientHeight: { configurable: true, get: () => 200 },
+          scrollTop: {
+            configurable: true,
+            get: () => scrollTop,
+            set: (value: number) => {
+              scrollTop = Math.min(value, 800);
+            },
+          },
+        });
+        const readerFollow = createChatReaderFollowSignal();
+        const controlsRef = createRef<ChatScrollControlsHandle>();
+        const { getByRole } = renderWithI18n(
+          <Harness
+            scrollEl={scrollEl}
+            controlsRef={controlsRef}
+            virtualScrollToBottom={() => undefined}
+            readerFollow={readerFollow}
+          />,
+        );
+        const button = getByRole("button", { hidden: true });
+        const triggerReturn = () => {
+          if (returnAction === "button") {
+            fireEvent.click(button);
+          } else {
+            act(() => {
+              controlsRef.current?.markUserScrollIntent();
+              scrollTop = 800;
+              fireEvent.scroll(scrollEl);
+            });
+          }
+        };
+        act(() => {
+          controlsRef.current?.anchorToPrompt();
+          controlsRef.current?.markUserScrollIntent();
+          scrollTop = 300;
+          fireEvent.scroll(scrollEl);
+        });
+        expect(button).toBeEnabled();
+
+        triggerReturn();
+        expect(scrollTop).toBe(800);
+        expect(clearChatPromptAnchor).not.toHaveBeenCalled();
+
+        act(() => {
+          vi.advanceTimersByTime(100);
+          controlsRef.current?.markUserScrollIntent();
+          scrollTop = 300;
+          fireEvent.scroll(scrollEl);
+        });
+        scrollEl.dataset.chatEndSpaceSize = "0";
+        triggerReturn();
+        expect(clearChatPromptAnchor).toHaveBeenCalledWith("thread-1");
+      } finally {
+        vi.useRealTimers();
+      }
+    },
+  );
+
   it.each(["with growth", "before growth"])(
     "follows the tail once the reply fills the space reserved under its prompt: %s",
     (sequence) => {

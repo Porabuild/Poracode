@@ -374,10 +374,14 @@ export const createThreadSlice: SliceCreator<ThreadSlice> = (set, get) => ({
       confirmPendingThreadInput(threadId);
       retirePendingProviderSwitch(threadId);
       const nextThreads = state.threads.filter((thread) => thread.id !== threadId);
-      const chatPromptAnchorIds = omitRecordKey(state.chatPromptAnchorIds, threadId);
+      const chatPromptAnchorIds = omitRecordKey(state.chatPromptAnchorIds ?? {}, threadId);
+      const chatScrollToPromptRequests = omitRecordKey(
+        state.chatScrollToPromptRequests ?? {},
+        threadId,
+      );
 
       if (nextThreads.length === state.threads.length) {
-        return { chatPromptAnchorIds };
+        return { chatPromptAnchorIds, chatScrollToPromptRequests };
       }
 
       useThreadFollowUpQueueStore.getState().setQueue(threadId, null);
@@ -449,6 +453,7 @@ export const createThreadSlice: SliceCreator<ThreadSlice> = (set, get) => ({
         ),
         runtimeItemIdsByThread,
         chatPromptAnchorIds,
+        chatScrollToPromptRequests,
         runtimeItemsByIdByThread,
         runtimeRequestsByThread,
         runtimeContextByThread,
@@ -809,7 +814,12 @@ export const createThreadSlice: SliceCreator<ThreadSlice> = (set, get) => ({
       return {
         threads: nextThreads,
         chatPromptAnchorIds: Object.fromEntries(
-          Object.entries(state.chatPromptAnchorIds).filter(([id]) => keptThreadIds.has(id)),
+          Object.entries(state.chatPromptAnchorIds ?? {}).filter(([id]) => keptThreadIds.has(id)),
+        ),
+        chatScrollToPromptRequests: Object.fromEntries(
+          Object.entries(state.chatScrollToPromptRequests ?? {}).filter(([id]) =>
+            keptThreadIds.has(id),
+          ),
         ),
       };
     });

@@ -2,7 +2,7 @@ import { useLayoutEffect, useRef, useState } from "react";
 import { useLingui } from "@lingui/react/macro";
 import { useShallow } from "zustand/react/shallow";
 import type { MessageItemPayload } from "@/shared/contracts";
-import { isAutomaticUserMessage } from "@/shared/runtimeItemVisibility";
+import { isVisibleUserPromptItem } from "@/shared/runtimeItemVisibility";
 import {
   compactInlinePieces,
   inlinePiecesFromContent,
@@ -67,8 +67,7 @@ export function StickyPrompt({
     const itemsById = state.runtimeItemsByIdByThread[threadId];
     const promptIndex = findStickyPromptIndex(firstVisibleIndex, (index) => {
       const entry = entries[index];
-      const item = entry?.kind === "item" ? itemsById?.[entry.id] : undefined;
-      return item?.type === "user_message" && !isAutomaticUserMessage(item);
+      return entry?.kind === "item" && isVisibleUserPromptItem(itemsById?.[entry.id]);
     });
     return promptIndex === null ? null : (entries[promptIndex]?.id ?? null);
   });

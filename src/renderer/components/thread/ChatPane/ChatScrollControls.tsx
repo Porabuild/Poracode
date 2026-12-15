@@ -29,6 +29,7 @@ import {
   shouldSkipScrollToBottomWrite,
   shouldTrustCachedAtBottom,
   nextAtBottomCacheUntil,
+  readChatEndSpaceSize,
   shouldRepinForContentGrowth,
   THREAD_OPEN_COALESCE_MS,
 } from "./chatScrollGeometry";
@@ -56,11 +57,6 @@ const TOUCH_FIRST_POINTER_QUERY = "(hover: none) and (pointer: coarse)";
  * virtualizer adjustment recovers on the next streaming pin.
  */
 const PIN_HOLDOFF_MS = 150;
-
-/** Blank reply space LegendList reserves below an anchored prompt. */
-function reservedReplySpace(el: HTMLElement | null) {
-  return Number(el?.dataset.chatEndSpaceSize ?? 0);
-}
 
 export type ChatScrollControlsHandle = {
   beginVirtualizerLayoutChange(): void;
@@ -230,12 +226,8 @@ export function ChatScrollControls(props: {
    * unless the reader took over in the meantime.
    */
   function followReplyPastPromptSpace(el: HTMLElement): boolean {
-    if (
-      !promptReplySpaceShownRef.current ||
-      el.dataset.chatEndSpaceSize === undefined ||
-      reservedReplySpace(el) > 0
-    )
-      return false;
+    const endSpace = readChatEndSpaceSize(el);
+    if (!promptReplySpaceShownRef.current || endSpace === null || endSpace > 0) return false;
     promptReplySpaceShownRef.current = false;
     // Keyboard navigation arms intent without a takeover; keep that reader's place.
     if (hasRecentUserScrollIntent()) return false;
@@ -247,7 +239,7 @@ export function ChatScrollControls(props: {
   function isContentAtBottom(el: HTMLElement) {
     // Reserved reply space permits top-aligned prompts without hiding messages.
     return isElementAtBottom({
-      scrollHeight: el.scrollHeight - reservedReplySpace(el),
+      scrollHeight: el.scrollHeight - (readChatEndSpaceSize(el) ?? 0),
       scrollTop: el.scrollTop,
       clientHeight: el.clientHeight,
     });
@@ -745,7 +737,7 @@ export function ChatScrollControls(props: {
       userScrollTowardEndUntilRef.current = 0;
       promptAnchoredRef.current = true;
       // The ready callback re-anchors after LegendList reports the reply space.
-      promptReplySpaceShownRef.current = reservedReplySpace(scrollRef.current) > 0;
+      promptReplySpaceShownRef.current = (readChatEndSpaceSize(scrollRef.current) ?? 0) > 0;
     },
     isStickToBottom: () => stickToBottomRef.current,
     markUserScrollIntent,
@@ -1129,7 +1121,8 @@ export function ChatScrollControls(props: {
     promptAnchoredRef.current = false;
     // Keep reply space the prompt still has; clearing it would shrink the
     // transcript under the reader and pull the prompt down.
-    if (reservedReplySpace(scrollRef.current) <= 0) {
+    const endSpace = readChatEndSpaceSize(scrollRef.current);
+    if (endSpace !== null && endSpace <= 0) {
       clearChatPromptAnchor(threadId);
     }
     // The button is an explicit request to resume following the tail. Do not

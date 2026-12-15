@@ -13,6 +13,8 @@ import {
   shouldTrustCachedAtBottom,
   nextAtBottomCacheUntil,
   shouldRepinForContentGrowth,
+  readChatEndSpaceSize,
+  writeChatEndSpaceSize,
 } from "./chatScrollGeometry";
 
 function scroller(partial: { scrollHeight: number; scrollTop: number; clientHeight: number }) {
@@ -601,6 +603,25 @@ describe("chatScrollGeometry", () => {
           threadOpenCoalesceUntil: 400,
         }),
       ).toBe(false);
+    });
+  });
+
+  describe("chatEndSpaceSize dataset helpers", () => {
+    it("reads null when unreported and numeric values when reported", () => {
+      const el = document.createElement("div");
+      expect(readChatEndSpaceSize(null)).toBeNull();
+      expect(readChatEndSpaceSize(el)).toBeNull();
+
+      writeChatEndSpaceSize(el, 0);
+      expect(el.dataset.chatEndSpaceSize).toBe("0");
+      expect(readChatEndSpaceSize(el)).toBe(0);
+
+      writeChatEndSpaceSize(el, 240);
+      expect(readChatEndSpaceSize(el)).toBe(240);
+
+      writeChatEndSpaceSize(el, null);
+      expect(el.dataset.chatEndSpaceSize).toBeUndefined();
+      expect(readChatEndSpaceSize(el)).toBeNull();
     });
   });
 });

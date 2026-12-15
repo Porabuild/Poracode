@@ -1,10 +1,51 @@
 import { useCallback, useLayoutEffect, useRef, type RefObject } from "react";
 import type { AnchoredEndSpaceConfig, LegendListRef } from "@legendapp/list/react";
+import { isVisibleUserPromptItem } from "@/shared/runtimeItemVisibility";
 import { useAppStore } from "@/renderer/state/appStore";
+import type { RuntimeChatItem } from "@/renderer/state/slices/runtimeEventSlice";
+import type { ChatScrollToPromptRequest } from "@/renderer/state/slices/viewSlice";
 import type { ChatTimelineEntry } from "../chatPaneSelectors";
+import { writeChatEndSpaceSize } from "../chatScrollGeometry";
 
 const PROMPT_SCROLL_DURATION_MS = 180;
 const PROMPT_TOP_OFFSET_PX = 0;
+
+function cancelAnimationFrameRef(frameRef: { current: number | null }): void {
+  if (frameRef.current !== null) {
+    cancelAnimationFrame(frameRef.current);
+    frameRef.current = null;
+  }
+}
+
+function resolvePendingPromptId(
+  entries: readonly ChatTimelineEntry[],
+  items: Record<string, RuntimeChatItem> | undefined,
+  request: ChatScrollToPromptRequest,
+): string | null {
+  for (let index = entries.length - 1; index >= 0; index -= 1) {
+    const entry = entries[index]!;
+    if (entry.kind === "item" && isVisibleUserPromptItem(items?.[entry.id])) {
+      return request.existingPromptIds.has(entry.id) ? null : entry.id;
+    }
+  }
+  return null;
+}
+
+function collectUnseenPromptIds(
+  entries: readonly ChatTimelineEntry[],
+  items: Record<string, RuntimeChatItem> | undefined,
+  existingPromptIds: ReadonlySet<string>,
+): string[] {
+  const unseen: string[] = [];
+  for (let index = entries.length - 1; index >= 0; index -= 1) {
+    const entry = entries[index]!;
+    if (entry.kind === "item" && isVisibleUserPromptItem(items?.[entry.id])) {
+      if (existingPromptIds.has(entry.id)) break;
+      unseen.push(entry.id);
+    }
+  }
+  return unseen;
+}
 
 export function useNewPromptScroll({
   threadId,
@@ -22,21 +63,15 @@ export function useNewPromptScroll({
   const request = useAppStore((state) => state.chatScrollToPromptRequests[threadId]);
   const bottomToken = useAppStore((state) => state.chatScrollToBottomTokens[threadId] ?? 0);
   const anchorId = useAppStore((state) => state.chatPromptAnchorIds[threadId] ?? null);
-  const latestPromptId = useAppStore((state) => {
+  const pendingPromptId = useAppStore((state) => {
     // Streaming updates still notify this selector. A settled transcript has
     // no prompt jump to resolve, so do not rescan its history for every delta.
-    if (!state.chatScrollToPromptRequests[threadId]) return null;
-    const items = state.runtimeItemsByIdByThread[threadId];
-    return (
-      entries.findLast(
-        (entry) =>
-          entry.kind === "item" &&
-          items?.[entry.id]?.type === "user_message" &&
-          !items[entry.id]?.parentItemId,
-      )?.id ?? null
-    );
+    const activeRequest = state.chatScrollToPromptRequests[threadId];
+    return activeRequest
+      ? resolvePendingPromptId(entries, state.runtimeItemsByIdByThread[threadId], activeRequest)
+      : null;
   });
-  const seenRequest = useRef(request);
+  const seenRequestToken = useRef<number | undefined>(request?.token);
   const seenBottomToken = useRef(bottomToken);
   const pendingRequest = useRef(request);
   const pendingAnimation = useRef<string | null>(anchorId);
@@ -48,34 +83,60 @@ export function useNewPromptScroll({
     pendingRequest.current = undefined;
     pendingAnimation.current = null;
     restoringAnchor.current = false;
-    if (animationFrame.current !== null) cancelAnimationFrame(animationFrame.current);
-    animationFrame.current = null;
+    cancelAnimationFrameRef(animationFrame);
   }, []);
+
+  // Run before request promotion so clearing/missing-anchor resets never wipe
+  // a `pendingAnimation` that the request effect below sets in the same commit.
+  useLayoutEffect(() => {
+    if (anchorIndex >= 0) return;
+    const hadActiveAnimation = animationFrame.current !== null;
+    cancelAnimationFrameRef(animationFrame);
+    if (anchorId === null) {
+      pendingAnimation.current = null;
+      restoringAnchor.current = false;
+    } else if (hadActiveAnimation || pendingAnimation.current === anchorId) {
+      pendingAnimation.current = anchorId;
+    }
+    writeChatEndSpaceSize(listRef.current?.getScrollableNode(), null);
+  }, [anchorId, anchorIndex, listRef]);
 
   useLayoutEffect(() => {
     if (bottomToken !== seenBottomToken.current) {
       seenBottomToken.current = bottomToken;
-      pendingRequest.current = undefined;
       cancelAnimation();
     }
-    if (request !== seenRequest.current) {
-      seenRequest.current = request;
+    if (request?.token !== seenRequestToken.current) {
+      seenRequestToken.current = request?.token;
       cancelAnimation();
       pendingRequest.current = request;
+    } else if (pendingRequest.current) {
+      pendingRequest.current = request;
     }
-    if (
-      !pendingRequest.current ||
-      !latestPromptId ||
-      latestPromptId === pendingRequest.current.afterItemId
-    )
-      return;
-    pendingRequest.current = undefined;
-    pendingAnimation.current = latestPromptId;
-    const nextRequest =
-      request && request.remaining > 1
-        ? { afterItemId: latestPromptId, remaining: request.remaining - 1 }
-        : undefined;
-    seenRequest.current = nextRequest;
+    const activeRequest = pendingRequest.current;
+    if (!activeRequest || !pendingPromptId) return;
+    cancelAnimationFrameRef(animationFrame);
+    restoringAnchor.current = false;
+    pendingAnimation.current = pendingPromptId;
+    let nextRequest: ChatScrollToPromptRequest | undefined;
+    if (activeRequest.remaining > 1) {
+      const unseenIds = collectUnseenPromptIds(
+        entries,
+        useAppStore.getState().runtimeItemsByIdByThread[threadId],
+        activeRequest.existingPromptIds,
+      );
+      const remainingAfter = activeRequest.remaining - Math.max(1, unseenIds.length);
+      if (remainingAfter > 0) {
+        const existingPromptIds = new Set(activeRequest.existingPromptIds);
+        for (const id of unseenIds) existingPromptIds.add(id);
+        nextRequest = {
+          token: activeRequest.token,
+          existingPromptIds,
+          remaining: remainingAfter,
+        };
+      }
+    }
+    seenRequestToken.current = nextRequest?.token;
     pendingRequest.current = nextRequest;
     useAppStore.setState((state) => {
       if (state.chatScrollToPromptRequests[threadId] !== request) return {};
@@ -84,23 +145,23 @@ export function useNewPromptScroll({
       else delete requests[threadId];
       return {
         chatScrollToPromptRequests: requests,
-        chatPromptAnchorIds: { ...state.chatPromptAnchorIds, [threadId]: latestPromptId },
+        chatPromptAnchorIds: { ...state.chatPromptAnchorIds, [threadId]: pendingPromptId },
       };
     });
-    const element = listRef.current?.getScrollableNode();
-    if (element) delete element.dataset.chatEndSpaceSize;
+    writeChatEndSpaceSize(listRef.current?.getScrollableNode(), null);
     onNewPrompt?.();
-  }, [request, bottomToken, latestPromptId, listRef, onNewPrompt, cancelAnimation, threadId]);
+  }, [
+    request,
+    bottomToken,
+    pendingPromptId,
+    entries,
+    listRef,
+    onNewPrompt,
+    cancelAnimation,
+    threadId,
+  ]);
 
   useLayoutEffect(() => cancelAnimation, [cancelAnimation]);
-
-  useLayoutEffect(() => {
-    if (anchorIndex >= 0) return;
-    if (anchorId === null && animationFrame.current !== null) cancelAnimation();
-    if (anchorId !== null) pendingAnimation.current = anchorId;
-    const element = listRef.current?.getScrollableNode();
-    if (element) delete element.dataset.chatEndSpaceSize;
-  }, [anchorId, anchorIndex, cancelAnimation, listRef]);
 
   const anchoredEndSpace: AnchoredEndSpaceConfig | undefined =
     anchorIndex < 0
@@ -109,12 +170,11 @@ export function useNewPromptScroll({
           anchorIndex,
           anchorOffset: PROMPT_TOP_OFFSET_PX,
           onSizeChanged: (size) => {
-            const element = listRef.current?.getScrollableNode();
-            if (element) element.dataset.chatEndSpaceSize = String(size);
+            writeChatEndSpaceSize(listRef.current?.getScrollableNode(), size);
           },
           onReady: ({ anchorKey, size }) => {
             const element = listRef.current?.getScrollableNode();
-            if (element) element.dataset.chatEndSpaceSize = String(size);
+            writeChatEndSpaceSize(element, size);
             if (!anchorKey || pendingAnimation.current !== anchorKey) return;
             pendingAnimation.current = null;
             if (restoringAnchor.current && size <= 0) {
@@ -132,20 +192,23 @@ export function useNewPromptScroll({
             restoringAnchor.current = false;
             let startedAt: number | undefined;
             const step = (now: number) => {
+              const position = listRef.current?.getState().positionByKey(anchorKey);
+              if (position === undefined || !Number.isFinite(position)) {
+                animationFrame.current = null;
+                return;
+              }
               if (startedAt === undefined) onNewPrompt?.();
               startedAt ??= now;
               const progress = reducedMotion
                 ? 1
                 : Math.min(1, (now - startedAt) / PROMPT_SCROLL_DURATION_MS);
-              const target = Math.max(
-                0,
-                (listRef.current?.getState().positionByKey(anchorKey) ?? 0) - PROMPT_TOP_OFFSET_PX,
-              );
+              const target = Math.max(0, position - PROMPT_TOP_OFFSET_PX);
               const top = from + (target - from) * (1 - (1 - progress) ** 3);
               element.scrollTop = top;
               onScrollWrite?.(element.scrollTop);
               animationFrame.current = progress < 1 ? requestAnimationFrame(step) : null;
             };
+            cancelAnimationFrameRef(animationFrame);
             // The ready signal precedes the trailing-space DOM commit.
             animationFrame.current = requestAnimationFrame(step);
           },
@@ -154,8 +217,7 @@ export function useNewPromptScroll({
   return {
     anchoredEndSpace,
     anchorKey: anchorIndex >= 0 ? anchorId : null,
-    newPromptReady:
-      request !== undefined && latestPromptId !== null && latestPromptId !== request.afterItemId,
+    newPromptReady: pendingPromptId !== null,
     cancelAnimation: () => {
       cancelAnimation();
       useAppStore.setState((state) => {

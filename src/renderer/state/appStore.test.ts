@@ -191,17 +191,36 @@ describe("appStore runtime config sync", () => {
     expect(useAppStore.getState().connectingThreadIds["thread-1"]).toBeUndefined();
   });
 
-  it("keeps prompt anchors transient and across thread reopen until cleared", () => {
+  it("keeps prompt anchors and scroll requests transient and across thread reopen until cleared", () => {
+    useAppStore.getState().requestChatScrollToPrompt("first");
     useAppStore.setState({ chatPromptAnchorIds: { first: "prompt-1", second: "prompt-2" } });
     const partialize = useAppStore.persist.getOptions().partialize!;
     expect(partialize(useAppStore.getState())).not.toHaveProperty("chatPromptAnchorIds");
+    expect(partialize(useAppStore.getState())).not.toHaveProperty("chatScrollToPromptRequests");
 
     useAppStore.getState().requestChatScrollToBottom("first");
     expect(useAppStore.getState().chatPromptAnchorIds).toEqual({
       first: "prompt-1",
       second: "prompt-2",
     });
-    useAppStore.getState().clearChatPromptAnchor("first");
+    expect(useAppStore.getState().chatScrollToPromptRequests.first).toBeUndefined();
+
+    useAppStore.getState().applyRuntimeEvent("first", {
+      type: "item.started",
+      threadId: "first",
+      itemId: "prompt-1",
+      itemType: "user_message",
+    });
+    useAppStore.getState().applyRuntimeEvent("first", {
+      type: "item.started",
+      threadId: "first",
+      itemId: "other-item",
+      itemType: "assistant_message",
+    });
+    useAppStore.getState().removeThreadRuntimeItem("first", "other-item");
+    expect(useAppStore.getState().chatPromptAnchorIds.first).toBe("prompt-1");
+
+    useAppStore.getState().removeThreadRuntimeItem("first", "prompt-1");
     expect(useAppStore.getState().chatPromptAnchorIds).toEqual({ second: "prompt-2" });
   });
 
