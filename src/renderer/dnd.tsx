@@ -494,7 +494,18 @@ function DesktopAppDndProvider(props: AppDndProviderProps) {
       PointerSensor.configure({
         activationConstraints: [new PointerActivationConstraints.Distance({ value: 5 })],
       }),
-      KeyboardSensor,
+      KeyboardSensor.configure({
+        preventActivation: (event, source) => {
+          const target = source.handle ?? source.element;
+          if (event.target !== target) return true;
+          // Menu-trigger drag activators (e.g. the thread header breadcrumb button)
+          // reserve Enter for opening their menu and keep Space for keyboard drag.
+          if (target?.getAttribute("aria-haspopup") === "menu" && event.key === "Enter") {
+            return true;
+          }
+          return false;
+        },
+      }),
     ],
     [],
   );

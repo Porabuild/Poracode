@@ -178,6 +178,7 @@ export function ThreadHeaderStatusButton(props: {
    * tab stop, so its focus/blur and Escape drive the same details hover shows.
    */
   tooltipOpen?: boolean | undefined;
+  tooltipDisabled?: boolean | undefined;
   onTooltipOpenChange?: ((open: boolean) => void) | undefined;
 }) {
   const { t } = useLingui();
@@ -205,13 +206,17 @@ export function ThreadHeaderStatusButton(props: {
 
   return (
     <>
-      <Tooltip delay={0} {...controlledTooltip}>
+      <Tooltip
+        delay={0}
+        {...(props.tooltipDisabled ? { isDisabled: true } : {})}
+        {...controlledTooltip}
+      >
         {props.passive ? (
           <Tooltip.Trigger
             data-poracode-thread-status=""
             role="none"
             tabIndex={-1}
-            className="poracode-overlay-header__controls inline-flex size-6 shrink-0 items-center justify-center rounded text-muted/60 hover:bg-[var(--row-hover)]"
+            className="inline-flex size-4 shrink-0 items-center justify-center"
           >
             {icon}
           </Tooltip.Trigger>

@@ -1,5 +1,5 @@
-import { act, fireEvent, screen, waitFor, within } from "@testing-library/react";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { act, createEvent, fireEvent, screen, waitFor, within } from "@testing-library/react";
+import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { Project, Thread } from "@/shared/contracts";
 import { HOME_PROJECT_ID } from "@/shared/homeScope";
 import { groupExperiment } from "@/shared/test/threadGroups";
@@ -85,6 +85,8 @@ function renderActions(
   target: Thread,
   options: {
     surface?: "main" | "window";
+    menuEnabled?: boolean;
+    dragHandleRef?: ((element: Element | null) => void) | undefined;
     canContinueInProvider?: boolean;
     runtimeDebug?: { isOpen: boolean; onToggle: () => void };
   } = {},
@@ -97,6 +99,8 @@ function renderActions(
         surface={options.surface ?? "main"}
         onRename={vi.fn<() => void>()}
         canContinueInProvider={options.canContinueInProvider ?? true}
+        {...(options.menuEnabled !== undefined ? { menuEnabled: options.menuEnabled } : {})}
+        {...(options.dragHandleRef ? { dragHandleRef: options.dragHandleRef } : {})}
         {...(options.runtimeDebug ? { runtimeDebug: options.runtimeDebug } : {})}
       />
     </AppProvider>,
@@ -104,21 +108,15 @@ function renderActions(
 }
 
 async function openMenu() {
-  const trigger = screen.getByRole("button", { name: "Thread actions" });
+  const trigger = screen.getByRole("button", { name: /^Thread actions:/ });
   fireEvent.click(trigger);
   const menu = await screen.findByRole("menu");
   return { trigger, menu };
 }
 
-const hoverOpen = 250;
-const hoverClose = 200;
 const settle = (ms: number) => act(async () => new Promise((resolve) => setTimeout(resolve, ms)));
 
 describe("ThreadHeaderActions", () => {
-  afterEach(() => {
-    delete document.documentElement.dataset.poracodeDragActive;
-  });
-
   beforeEach(() => {
     vi.clearAllMocks();
     localStorage.clear();
@@ -132,16 +130,27 @@ describe("ThreadHeaderActions", () => {
     transferAvailability.available = false;
   });
 
-  it("replaces the direct header shortcuts with an accessible actions menu", async () => {
-    const target = thread({ worktreePath: "C:\\repo\\worktree" });
+  it("replaces the direct header shortcuts with an accessible breadcrumb actions button", async () => {
+    const target = thread({ title: "Breadcrumb thread", worktreePath: "C:\\repo\\worktree" });
     renderActions(target);
     const { trigger, menu } = await openMenu();
 
     expect(screen.queryByRole("button", { name: "Mark done" })).toBeNull();
     expect(screen.queryByRole("button", { name: "Continue in another provider" })).toBeNull();
     expect(screen.queryByRole("button", { name: "Open in new window" })).toBeNull();
+    expect(trigger).toHaveAttribute("data-poracode-thread-actions", "");
     expect(trigger).toHaveAttribute("aria-haspopup", "menu");
     expect(trigger).toHaveAttribute("aria-expanded", "true");
+    expect(trigger).toHaveClass(
+      "h-6",
+      "rounded-[5px]",
+      "text-xs",
+      "font-normal",
+      "text-foreground",
+    );
+    expect(trigger.querySelectorAll("button")).toHaveLength(0);
+    expect(within(trigger).getByText("Breadcrumb thread")).toBeInTheDocument();
+    expect(trigger).toHaveAccessibleName("Thread actions: Breadcrumb thread · claude: Idle");
     expect(menu).toBeInTheDocument();
 
     await waitFor(() => expect(menu.contains(document.activeElement)).toBe(true));
@@ -180,7 +189,7 @@ describe("ThreadHeaderActions", () => {
 
   it("returns from a submenu to the parent menu on Escape", async () => {
     renderActions(thread());
-    fireEvent.click(screen.getByRole("button", { name: "Thread actions" }));
+    fireEvent.click(screen.getByRole("button", { name: /^Thread actions:/ }));
 
     const submenuTrigger = await screen.findByRole("menuitem", { name: "Move to Worktree" });
     fireEvent.pointerEnter(submenuTrigger, { pointerType: "mouse" });
@@ -222,10 +231,10 @@ describe("ThreadHeaderActions", () => {
       </AppProvider>,
     );
     const first = within(screen.getByTestId("first")).getByRole("button", {
-      name: "Thread actions",
+      name: /^Thread actions:/,
     });
     const second = within(screen.getByTestId("second")).getByRole("button", {
-      name: "Thread actions",
+      name: /^Thread actions:/,
     });
 
     fireEvent.click(first);
@@ -372,7 +381,7 @@ describe("ThreadHeaderActions", () => {
       </AppProvider>,
     );
 
-    fireEvent.click(screen.getByRole("button", { name: "Thread actions" }));
+    fireEvent.click(screen.getByRole("button", { name: /^Thread actions:/ }));
     fireEvent.click(await screen.findByRole("menuitem", { name: "Continue in..." }));
 
     expect(onOpenContinueDialog).toHaveBeenCalledOnce();
@@ -408,11 +417,11 @@ describe("ThreadHeaderActions", () => {
         <ThreadHeaderActions thread={target} onRename={onRename} canContinueInProvider />
       </AppProvider>,
     );
-    fireEvent.click(screen.getByRole("button", { name: "Thread actions" }));
+    fireEvent.click(screen.getByRole("button", { name: /^Thread actions:/ }));
     fireEvent.click(await screen.findByRole("menuitem", { name: "Rename" }));
     expect(onRename).toHaveBeenCalledOnce();
 
-    fireEvent.click(screen.getByRole("button", { name: "Thread actions" }));
+    fireEvent.click(screen.getByRole("button", { name: /^Thread actions:/ }));
     fireEvent.click(await screen.findByRole("menuitem", { name: "Delete Thread" }));
     expect(useWorktreeDeleteStore.getState().dialog).toMatchObject({
       kind: "single-thread",
@@ -466,181 +475,107 @@ describe("ThreadHeaderActions", () => {
     expect(screen.queryByRole("menuitem", { name: /Move to another machine/ })).toBeNull();
   });
 
-  it("opens a deliberate mouse hover without moving focus out of the composer", async () => {
-    const target = thread();
-    seed(target);
-    render(
-      <AppProvider>
-        <input aria-label="composer" />
-        <ThreadHeaderActions thread={target} onRename={vi.fn<() => void>()} canContinueInProvider />
-      </AppProvider>,
-    );
-    const input = screen.getByRole("textbox", { name: "composer" });
-    input.focus();
-    const trigger = screen.getByRole("button", { name: "Thread actions" });
-
-    fireEvent.pointerEnter(trigger, { pointerType: "mouse" });
-    expect(screen.queryByRole("menu")).toBeNull();
-
-    await waitFor(() => expect(screen.queryByRole("menu")).not.toBeNull(), {
-      timeout: hoverOpen + 800,
-    });
-    expect(input).toHaveFocus();
-  });
-
-  it("dismisses a hover-opened menu with Escape without moving composer focus", async () => {
-    const target = thread();
-    seed(target);
-    render(
-      <AppProvider>
-        <input aria-label="composer" />
-        <ThreadHeaderActions thread={target} onRename={vi.fn<() => void>()} canContinueInProvider />
-      </AppProvider>,
-    );
-    const input = screen.getByRole("textbox", { name: "composer" });
-    input.focus();
-    const trigger = screen.getByRole("button", { name: "Thread actions" });
-
-    fireEvent.pointerEnter(trigger, { pointerType: "mouse" });
-    await screen.findByRole("menu", {}, { timeout: hoverOpen + 800 });
-    expect(input).toHaveFocus();
-
-    fireEvent.keyDown(input, { key: "Escape" });
-
-    await waitFor(() => expect(screen.queryByRole("menu")).toBeNull());
-    expect(input).toHaveFocus();
-  });
-
-  it("does not hover-open for touch pointers or during a pane drag", async () => {
+  it("does not open on pointer hover", async () => {
     renderActions(thread());
-    const trigger = screen.getByRole("button", { name: "Thread actions" });
+    const trigger = screen.getByRole("button", { name: /^Thread actions:/ });
 
-    fireEvent.pointerEnter(trigger, { pointerType: "touch" });
-    await settle(hoverOpen + 100);
-    expect(screen.queryByRole("menu")).toBeNull();
-
-    document.documentElement.dataset.poracodeDragActive = "true";
     fireEvent.pointerEnter(trigger, { pointerType: "mouse" });
-    await settle(hoverOpen + 100);
+    await settle(350);
+
     expect(screen.queryByRole("menu")).toBeNull();
   });
 
-  it("keeps a hover-opened menu through the portaled menu and closes after leaving it", async () => {
+  it("toggles the menu closed when the breadcrumb button is clicked again", async () => {
     renderActions(thread());
-    const trigger = screen.getByRole("button", { name: "Thread actions" });
+    const { trigger } = await openMenu();
 
-    fireEvent.pointerEnter(trigger, { pointerType: "mouse" });
-    const menu = await screen.findByRole("menu", {}, { timeout: hoverOpen + 800 });
+    fireEvent.pointerDown(trigger, { pointerType: "mouse", button: 0 });
+    fireEvent.mouseDown(trigger, { button: 0 });
+    fireEvent.pointerUp(trigger, { pointerType: "mouse", button: 0 });
+    fireEvent.mouseUp(trigger, { button: 0 });
+    fireEvent.click(trigger, { button: 0 });
+    await settle(30);
 
-    fireEvent.pointerMove(menu, { pointerType: "mouse" });
-    await settle(hoverClose + 100);
-    expect(screen.queryByRole("menu")).not.toBeNull();
-
-    fireEvent.pointerMove(document.body, { pointerType: "mouse" });
-    await waitFor(() => expect(screen.queryByRole("menu")).toBeNull(), {
-      timeout: hoverClose + 800,
-    });
+    expect(screen.queryByRole("menu")).toBeNull();
+    expect(trigger).toHaveAttribute("aria-expanded", "false");
   });
 
-  it("keeps a hover-opened menu open while the pointer is in a portaled submenu", async () => {
+  it("opens the menu on right-click", async () => {
     renderActions(thread());
-    const trigger = screen.getByRole("button", { name: "Thread actions" });
+    const trigger = screen.getByRole("button", { name: /^Thread actions:/ });
 
-    fireEvent.pointerEnter(trigger, { pointerType: "mouse" });
-    await screen.findByRole("menu", {}, { timeout: hoverOpen + 800 });
+    fireEvent.contextMenu(trigger, { clientX: 80, clientY: 24 });
 
-    fireEvent.pointerEnter(screen.getByRole("menuitem", { name: "Move to Worktree" }));
-    const submenuItem = await screen.findByRole("menuitem", { name: "Clean Worktree" });
-
-    fireEvent.pointerOver(submenuItem, { pointerType: "mouse" });
-    await settle(hoverClose + 100);
-
-    expect(screen.getByRole("menuitem", { name: "Clean Worktree" })).toBeInTheDocument();
+    expect(await screen.findByRole("menu")).toBeInTheDocument();
+    expect(trigger).toHaveAttribute("aria-expanded", "true");
   });
 
-  it("returns to the pre-hover focus after pointer browsing moved focus into the menu", async () => {
+  it("gives explicit keyboard opens (Enter, ArrowDown, Space when static) first-item focus", async () => {
+    renderActions(thread());
+    const trigger = screen.getByRole("button", { name: /^Thread actions:/ });
+
+    for (const key of ["Enter", "ArrowDown", " "]) {
+      act(() => trigger.focus());
+      fireEvent.keyDown(trigger, { key });
+      const menu = await screen.findByRole("menu");
+      await waitFor(() => expect(menu.contains(document.activeElement)).toBe(true));
+      expect(screen.getByRole("menuitem", { name: "Move to Worktree" })).toHaveFocus();
+      fireEvent.keyDown(screen.getByRole("menuitem", { name: "Move to Worktree" }), {
+        key: "Escape",
+      });
+      await waitFor(() => expect(screen.queryByRole("menu")).toBeNull());
+    }
+  });
+
+  it("suppresses the trailing click after a drag and allows subsequent normal clicks", async () => {
     const target = thread();
     seed(target);
-    render(
+    const ui = (isDragging: boolean) => (
       <AppProvider>
-        <input aria-label="composer" />
-        <ThreadHeaderActions thread={target} onRename={vi.fn<() => void>()} canContinueInProvider />
-      </AppProvider>,
+        <ThreadHeaderActions
+          thread={target}
+          dragHandleRef={vi.fn<(element: Element | null) => void>()}
+          isDragging={isDragging}
+          onRename={vi.fn<() => void>()}
+          canContinueInProvider
+        />
+      </AppProvider>
     );
-    const input = screen.getByRole("textbox", { name: "composer" });
-    input.focus();
+    const { rerender } = render(ui(false));
+    const trigger = screen.getByRole("button", { name: /^Thread actions:/ });
 
-    fireEvent.pointerEnter(screen.getByRole("button", { name: "Thread actions" }), {
-      pointerType: "mouse",
-    });
-    await screen.findByRole("menu", {}, { timeout: hoverOpen + 800 });
-    fireEvent.pointerEnter(screen.getByRole("menuitem", { name: "Move to Worktree" }));
-    const submenuItem = await screen.findByRole("menuitem", { name: "Clean Worktree" });
-    act(() => submenuItem.focus());
+    fireEvent.pointerDown(trigger, { pointerType: "mouse", button: 0 });
+    rerender(ui(true));
+    expect(trigger).toHaveClass("cursor-grabbing");
+    rerender(ui(false));
+    fireEvent.click(trigger, { button: 0 });
+    expect(screen.queryByRole("menu")).toBeNull();
 
-    fireEvent.pointerMove(document.body, { pointerType: "mouse" });
-
-    await waitFor(() => expect(screen.queryByRole("menu")).toBeNull(), {
-      timeout: hoverClose + 800,
-    });
-    await waitFor(() => expect(input).toHaveFocus());
+    await settle(20);
+    fireEvent.pointerDown(trigger, { pointerType: "mouse", button: 0 });
+    fireEvent.click(trigger, { button: 0 });
+    expect(await screen.findByRole("menu")).toBeInTheDocument();
   });
 
-  it("restores pre-hover focus when Escape closes after pointer browsing", async () => {
-    const target = thread();
-    seed(target);
-    render(
-      <AppProvider>
-        <input aria-label="composer" />
-        <ThreadHeaderActions thread={target} onRename={vi.fn<() => void>()} canContinueInProvider />
-      </AppProvider>,
-    );
-    const input = screen.getByRole("textbox", { name: "composer" });
-    input.focus();
-
-    fireEvent.pointerEnter(screen.getByRole("button", { name: "Thread actions" }), {
-      pointerType: "mouse",
-    });
-    await screen.findByRole("menu", {}, { timeout: hoverOpen + 800 });
-    const item = screen.getByRole("menuitem", { name: "Rename" });
-    act(() => item.focus());
-
-    fireEvent.keyDown(item, { key: "Escape" });
-
-    await waitFor(() => expect(screen.queryByRole("menu")).toBeNull());
-    await waitFor(() => expect(input).toHaveFocus());
-  });
-
-  it("executes an action clicked in a hover-opened menu", async () => {
-    const target = thread();
-    const onRename = vi.fn<() => void>();
-    seed(target);
-    render(
-      <AppProvider>
-        <ThreadHeaderActions thread={target} onRename={onRename} canContinueInProvider />
-      </AppProvider>,
-    );
-
-    fireEvent.pointerEnter(screen.getByRole("button", { name: "Thread actions" }), {
-      pointerType: "mouse",
-    });
-    fireEvent.click(await screen.findByRole("menuitem", { name: "Rename" }));
-
-    expect(onRename).toHaveBeenCalledOnce();
-    await waitFor(() => expect(screen.queryByRole("menu")).toBeNull());
-  });
-
-  it("gives a keyboard explicit open the normal first-item menu focus", async () => {
+  it("reveals status details on keyboard focus and restores focus without popping the tooltip after closing", async () => {
     renderActions(thread());
-    const trigger = screen.getByRole("button", { name: "Thread actions" });
-    trigger.focus();
+    const trigger = screen.getByRole("button", { name: /^Thread actions:/ });
+
+    fireEvent.keyDown(document.body, { key: "Tab" });
+    act(() => trigger.focus());
+    const tooltip = await screen.findByRole("tooltip");
+    expect(tooltip).toHaveTextContent("Status:");
+    expect(tooltip).toHaveTextContent("Support:");
 
     fireEvent.keyDown(trigger, { key: "Enter" });
-    fireEvent.keyUp(trigger, { key: "Enter" });
-    const menu = await screen.findByRole("menu");
+    await screen.findByRole("menu");
+    await waitFor(() => expect(screen.queryByRole("tooltip")).toBeNull());
 
-    await waitFor(() => expect(menu.contains(document.activeElement)).toBe(true));
-    expect(screen.getByRole("menuitem", { name: "Move to Worktree" })).toHaveFocus();
+    fireEvent.keyDown(screen.getByRole("menu"), { key: "Escape" });
+    await waitFor(() => expect(screen.queryByRole("menu")).toBeNull());
+    await waitFor(() => expect(trigger).toHaveFocus());
+    await settle(20);
+    expect(screen.queryByRole("tooltip")).toBeNull();
   });
 
   it("toggles the runtime debug panel from the main header menu", async () => {
@@ -666,5 +601,161 @@ describe("ThreadHeaderActions", () => {
 
     expect(onToggle).toHaveBeenCalledOnce();
     await waitFor(() => expect(screen.queryByRole("menu")).toBeNull());
+  });
+
+  it("keeps status and title tooltips disabled on hover while the menu is open", async () => {
+    renderActions(thread({ title: "A long truncated thread title" }));
+    const trigger = screen.getByRole("button", { name: /^Thread actions:/ });
+    const titleSpan = trigger.querySelector(".poracode-thread-pane-title > span") as HTMLElement;
+    Object.defineProperty(titleSpan, "scrollWidth", { configurable: true, value: 300 });
+    Object.defineProperty(titleSpan, "clientWidth", { configurable: true, value: 100 });
+
+    await openMenu();
+
+    fireEvent.pointerMove(document.body, { pointerType: "mouse" });
+    const statusTrigger = trigger.querySelector("[data-poracode-thread-status]") as HTMLElement;
+    const titleTrigger = trigger.querySelector(".poracode-thread-pane-title") as HTMLElement;
+    fireEvent.pointerEnter(statusTrigger, { pointerType: "mouse" });
+    fireEvent.pointerEnter(titleTrigger, { pointerType: "mouse" });
+    await settle(600);
+
+    expect(screen.queryByRole("tooltip")).toBeNull();
+  });
+
+  it("shows only one tooltip at a time across status focus and truncated title hover", async () => {
+    renderActions(thread({ title: "Truncated thread title" }));
+    const trigger = screen.getByRole("button", { name: /^Thread actions:/ });
+    const titleTrigger = trigger.querySelector(".poracode-thread-pane-title") as HTMLElement;
+    const titleSpan = titleTrigger.querySelector("span") as HTMLElement;
+    Object.defineProperty(titleSpan, "scrollWidth", { configurable: true, value: 300 });
+    Object.defineProperty(titleSpan, "clientWidth", { configurable: true, value: 100 });
+
+    fireEvent.keyDown(document.body, { key: "Tab" });
+    act(() => trigger.focus());
+    expect(await screen.findByRole("tooltip")).toHaveTextContent("Status:");
+
+    fireEvent.pointerMove(document.body, { pointerType: "mouse" });
+    fireEvent.pointerEnter(titleTrigger, { pointerType: "mouse" });
+    await waitFor(() => {
+      const tooltips = screen.getAllByRole("tooltip");
+      expect(tooltips).toHaveLength(1);
+      expect(tooltips[0]).toHaveTextContent("Truncated thread title");
+      expect(tooltips[0]).not.toHaveTextContent("Status:");
+    });
+  });
+
+  it("renders non-interactive drag-only and static fallbacks when the menu is disabled", () => {
+    const dragTarget = thread({ title: "Drag fallback thread" });
+    const { rerender } = renderActions(dragTarget, {
+      menuEnabled: false,
+      dragHandleRef: vi.fn<(element: Element | null) => void>(),
+    });
+
+    expect(screen.queryByRole("button", { name: /^Thread actions:/ })).toBeNull();
+    const dragActivator = screen.getByRole("button", { name: /Move pane:/ });
+    expect(dragActivator).toHaveAttribute("data-poracode-thread-drag-target", "");
+    expect(dragActivator).toHaveAttribute("aria-labelledby");
+    expect(dragActivator).not.toHaveAttribute("aria-haspopup");
+    fireEvent.click(dragActivator);
+    expect(screen.queryByRole("menu")).toBeNull();
+
+    const staticTarget = thread({ title: "Static fallback thread" });
+    rerender(
+      <AppProvider>
+        <ThreadHeaderActions
+          thread={staticTarget}
+          menuEnabled={false}
+          onRename={vi.fn<() => void>()}
+          canContinueInProvider
+        />
+      </AppProvider>,
+    );
+
+    expect(screen.queryByRole("button", { name: /^Thread actions:/ })).toBeNull();
+    expect(screen.getByRole("button", { name: /Hover for status details\.$/ })).toBeInTheDocument();
+    fireEvent.click(screen.getByText("Static fallback thread"));
+    expect(screen.queryByRole("menu")).toBeNull();
+  });
+
+  it("closes an open menu when drag starts and accepts clicks after drag ends", async () => {
+    const target = thread();
+    seed(target);
+    const ui = (isDragging: boolean) => (
+      <AppProvider>
+        <ThreadHeaderActions
+          thread={target}
+          dragHandleRef={vi.fn<(element: Element | null) => void>()}
+          isDragging={isDragging}
+          onRename={vi.fn<() => void>()}
+          canContinueInProvider
+        />
+      </AppProvider>
+    );
+    const { rerender } = render(ui(false));
+    const trigger = screen.getByRole("button", { name: /^Thread actions:/ });
+
+    fireEvent.click(trigger, { button: 0 });
+    expect(await screen.findByRole("menu")).toBeInTheDocument();
+
+    fireEvent.pointerDown(trigger, { pointerType: "mouse", button: 0 });
+    rerender(ui(true));
+    expect(screen.queryByRole("menu")).toBeNull();
+    expect(trigger).toHaveAttribute("aria-expanded", "false");
+    expect(trigger).toHaveClass("cursor-grabbing");
+
+    rerender(ui(false));
+    await settle(20);
+    fireEvent.pointerDown(trigger, { pointerType: "mouse", button: 0 });
+    fireEvent.click(trigger, { button: 0 });
+    expect(await screen.findByRole("menu")).toBeInTheDocument();
+  });
+
+  it("keeps focus on the trigger button when clicking the nested title text to open or toggle the menu", async () => {
+    renderActions(thread({ title: "Nested click target" }));
+    const trigger = screen.getByRole("button", { name: /^Thread actions:/ });
+    const titleTrigger = trigger.querySelector(".poracode-thread-pane-title") as HTMLElement;
+
+    const clickTitle = () => {
+      fireEvent.pointerDown(titleTrigger, { pointerType: "mouse", button: 0 });
+      fireEvent.mouseDown(titleTrigger, { button: 0 });
+      fireEvent.pointerUp(titleTrigger, { pointerType: "mouse", button: 0 });
+      fireEvent.mouseUp(titleTrigger, { button: 0 });
+      fireEvent.click(titleTrigger, { button: 0 });
+    };
+
+    clickTitle();
+    expect(await screen.findByRole("menu")).toBeInTheDocument();
+
+    fireEvent.keyDown(screen.getByRole("menu"), { key: "Escape" });
+    await waitFor(() => expect(screen.queryByRole("menu")).toBeNull());
+    await waitFor(() => expect(trigger).toHaveFocus());
+
+    clickTitle();
+    expect(await screen.findByRole("menu")).toBeInTheDocument();
+
+    clickTitle();
+    await settle(30);
+    expect(screen.queryByRole("menu")).toBeNull();
+    await waitFor(() => expect(trigger).toHaveFocus());
+
+    fireEvent.keyDown(trigger, { key: "Enter" });
+    expect(await screen.findByRole("menu")).toBeInTheDocument();
+  });
+
+  it("ignores modified or already-prevented keydowns on the trigger", async () => {
+    renderActions(thread());
+    const trigger = screen.getByRole("button", { name: /^Thread actions:/ });
+    act(() => trigger.focus());
+
+    fireEvent.keyDown(trigger, { key: "Enter", altKey: true });
+    fireEvent.keyDown(trigger, { key: "ArrowDown", ctrlKey: true });
+    fireEvent.keyDown(trigger, { key: "Enter", metaKey: true });
+
+    const preventedArrow = createEvent.keyDown(trigger, { key: "ArrowDown" });
+    preventedArrow.preventDefault();
+    fireEvent(trigger, preventedArrow);
+
+    await settle(20);
+    expect(screen.queryByRole("menu")).toBeNull();
   });
 });
