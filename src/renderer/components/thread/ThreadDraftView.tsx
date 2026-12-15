@@ -34,13 +34,11 @@ import {
   resolveComposerPresentationMode,
   supportsWorkflowMode,
 } from "@/shared/agentSelection";
-import { normalizeProviderModelConfig } from "@/renderer/components/providers/modelConfig";
 import type { ProviderModelPreference } from "@/shared/settings";
 import {
   appendProviderComposerControls,
   buildModelPickerControls,
   buildProviderModelMenuProviders,
-  patchConfigForModelChange,
   resolveModelSelectionEdit,
 } from "./buildModelPickerControls";
 import {
@@ -61,10 +59,11 @@ import {
   resolveProviderModelPreference,
   resolveSavedProviderDraftConfig,
   resolveThinkingValue,
+  normalizePickedProviderModel,
 } from "./threadDraftViewHelpers";
 import { composerSelectionEvent, type ComposerSelectionOrigin } from "./composerSelectionMutation";
 import { applyThreadConfigMutation, type SelectionMutationEvent } from "@/shared/selectionBinding";
-import { isThreadConfigEqual } from "@/shared/contracts/config";
+import { areSelectionBindingsEqual, isThreadConfigEqual } from "@/shared/contracts/config";
 import {
   canLeadCrew,
   crewBindingFromSavedCrew,
@@ -113,6 +112,8 @@ import { draftLayoutClasses } from "./parts/threadDraftLayout";
 import {
   agentSupportsPresentation,
   branchSwitchStatusPatch,
+  buildNonFamilyModelPickPatch,
+  buildPendingProbeDraftConfig,
   draftLaunchApprovalPolicy,
   draftLaunchConfig,
   draftMcpMentions,
@@ -122,6 +123,7 @@ import {
   isolatedSelectionDraftConfig,
   providerModelPreferenceFromConfig,
   rememberedProjectDraftConfig,
+  resolveTargetSurfaceModelPick,
 } from "./parts/threadDraftHelpers";
 
 export function ThreadDraftView(props: ThreadDraftViewProps) {
@@ -267,7 +269,9 @@ export function ThreadDraftView(props: ThreadDraftViewProps) {
     chatOnly: props.chatOnly,
     worktreeMode,
   });
-  const lastAppliedAgentKindRef = useRef<AgentStatus["kind"] | undefined>(undefined);
+  const [appliedAgentKind, setAppliedAgentKind] = useState<AgentStatus["kind"] | undefined>(
+    undefined,
+  );
 
   // Presentation-mode picker — only meaningful for adapters that advertise
   // multiple modes. The render fork in ThreadView consumes `presentationMode`
@@ -404,6 +408,7 @@ export function ThreadDraftView(props: ThreadDraftViewProps) {
   const hasLocalConfigEditRef = useRef(false);
   const crewLeadRestoredRef = useRef(false);
   const pendingClientSelectionRef = useRef<AgentStatus["kind"] | undefined>(undefined);
+  const pendingProbeDraftRef = useRef<AgentStatus["kind"] | undefined>(undefined);
   const hasLocalContextEditRef = useRef(false);
   effectiveAgentKindRef.current = effectiveAgentKind;
   // Spread is required: the effects below mutate `providerConfigsRef.current[kind]`
@@ -501,8 +506,9 @@ export function ThreadDraftView(props: ThreadDraftViewProps) {
       setDraftCrewExplicitlyCleared(crewOverride === null);
     }
     const providerConfig = withoutDraftCrew(config);
+    pendingProbeDraftRef.current = undefined;
     setDraftConfig(providerConfig);
-    lastAppliedAgentKindRef.current = kind;
+    setAppliedAgentKind(kind);
     persistProviderConfig(kind, providerConfig);
     persistProjectDraftConfig(
       { ...providerConfig, agentKind: kind, worktreeMode: effectiveWorktreeMode },
@@ -596,7 +602,7 @@ export function ThreadDraftView(props: ThreadDraftViewProps) {
     }
 
     const explicitSelection = pendingClientSelectionRef.current === effectiveAgentKind;
-    const alreadyApplied = lastAppliedAgentKindRef.current === effectiveAgentKind;
+    const alreadyApplied = appliedAgentKind === effectiveAgentKind;
     if (awaitingHostVisibility && !explicitSelection && !hasLocalConfigEditRef.current) return;
     if (
       alreadyApplied &&
@@ -606,7 +612,7 @@ export function ThreadDraftView(props: ThreadDraftViewProps) {
       return;
     }
     // An empty catalog resolves the model to "". Committing that sets
-    // lastAppliedAgentKindRef, and this effect re-runs when the status object
+    // appliedAgentKind, and this effect re-runs when the status object
     // changes, so the latch would ignore the catalog when it arrives.
     if (selectedAgentForDefaults.capabilities.models.length === 0) {
       return;
@@ -620,24 +626,25 @@ export function ThreadDraftView(props: ThreadDraftViewProps) {
         (candidate) => candidate.id === lastDraftConfig.model,
       );
     const initialIsolated = isolatedSelectionRef.current?.initial;
-    const saved =
-      explicitSelection && alreadyApplied
-        ? draftConfig
-        : isIsolatedSelection
-          ? effectiveAgentKind === initialIsolated?.agentKind && initialIsolated
-            ? withoutDraftCrew(initialIsolated.config)
-            : providerConfigsRef.current[effectiveAgentKind]
-          : resolveSavedProviderDraftConfig(
-              effectiveAgentKind,
-              lastDraftConfig,
-              isHomeScope ? {} : providerConfigsRef.current,
-              providerModelPreferencesRef.current,
-              // Surface-aware restoration: a saved family member keeps its own
-              // carriers; unscoped per-model preferences are never replayed onto it.
-              savedProjectModelIsAvailable
-                ? selectedAgentForConfig.capabilities
-                : selectedAgentForDefaults.capabilities,
-            );
+    const useCurrentDraft =
+      explicitSelection && (alreadyApplied || pendingProbeDraftRef.current === effectiveAgentKind);
+    const saved = useCurrentDraft
+      ? draftConfig
+      : isIsolatedSelection
+        ? effectiveAgentKind === initialIsolated?.agentKind && initialIsolated
+          ? withoutDraftCrew(initialIsolated.config)
+          : providerConfigsRef.current[effectiveAgentKind]
+        : resolveSavedProviderDraftConfig(
+            effectiveAgentKind,
+            lastDraftConfig,
+            isHomeScope ? {} : providerConfigsRef.current,
+            providerModelPreferencesRef.current,
+            // Surface-aware restoration: a saved family member keeps its own
+            // carriers; unscoped per-model preferences are never replayed onto it.
+            savedProjectModelIsAvailable
+              ? selectedAgentForConfig.capabilities
+              : selectedAgentForDefaults.capabilities,
+          );
     const resolved = resolveProviderDraftConfig(
       explicitSelection || savedProjectModelIsAvailable
         ? selectedAgentForConfig
@@ -650,6 +657,7 @@ export function ThreadDraftView(props: ThreadDraftViewProps) {
     // Persist per-provider config app-wide, last-used provider per project.
     commitDraftConfigRef.current(effectiveAgentKind, resolved, undefined, explicitSelection);
   }, [
+    appliedAgentKind,
     awaitingHostVisibility,
     draftConfig,
     draftCrew,
@@ -668,7 +676,7 @@ export function ThreadDraftView(props: ThreadDraftViewProps) {
   ]);
 
   useEffect(() => {
-    if (!selectedAgentForConfig || !effectiveAgentKind) {
+    if (!selectedAgentForConfig || !effectiveAgentKind || appliedAgentKind !== effectiveAgentKind) {
       return;
     }
     if (!model) {
@@ -711,19 +719,34 @@ export function ThreadDraftView(props: ThreadDraftViewProps) {
       nextFast !== fast ||
       nextThinking !== thinking
     ) {
-      setDraftConfig(({ contextSize: _previousContext, ...current }) => ({
-        ...current,
-        model: nextModel,
-        effort: nextEffort,
-        ...(nextContext !== undefined ? { contextSize: nextContext } : {}),
-        fast: nextFast,
-        thinking: nextThinking,
-      }));
+      setDraftConfig(
+        ({ contextSize: _previousContext, selectionBinding: previousBinding, ...current }) => ({
+          ...current,
+          ...(nextModel === model && previousBinding ? { selectionBinding: previousBinding } : {}),
+          model: nextModel,
+          effort: nextEffort,
+          ...(nextContext !== undefined ? { contextSize: nextContext } : {}),
+          fast: nextFast,
+          thinking: nextThinking,
+        }),
+      );
 
       // Persist the corrected values
+      const {
+        runtimeVariant: _savedRuntimeVariant,
+        contextSize: _savedContext,
+        selectionBinding: _savedBinding,
+        ...savedProviderConfig
+      } = providerConfigsRef.current?.[effectiveAgentKind] ?? {};
+      const retainedBinding =
+        nextModel === model && draftConfig.selectionBinding
+          ? { selectionBinding: draftConfig.selectionBinding }
+          : {};
       const corrected: ProviderDraftConfig = {
-        ...providerConfigsRef.current?.[effectiveAgentKind],
+        ...savedProviderConfig,
+        ...retainedBinding,
         model: nextModel,
+        ...(draftConfig.runtimeVariant ? { runtimeVariant: draftConfig.runtimeVariant } : {}),
         effort: nextEffort,
         ...(nextContext ? { contextSize: nextContext } : {}),
         fast: nextFast,
@@ -732,7 +755,9 @@ export function ThreadDraftView(props: ThreadDraftViewProps) {
       persistProviderConfigRef.current(effectiveAgentKind, corrected);
       persistProjectDraftConfigRef.current({
         agentKind: effectiveAgentKind,
+        ...retainedBinding,
         model: nextModel,
+        ...(draftConfig.runtimeVariant ? { runtimeVariant: draftConfig.runtimeVariant } : {}),
         effort: nextEffort,
         ...(nextContext ? { contextSize: nextContext } : {}),
         fast: nextFast,
@@ -745,6 +770,9 @@ export function ThreadDraftView(props: ThreadDraftViewProps) {
       });
     }
   }, [
+    appliedAgentKind,
+    draftConfig.runtimeVariant,
+    draftConfig.selectionBinding,
     effort,
     draftCrew,
     isIsolatedSelection,
@@ -772,6 +800,7 @@ export function ThreadDraftView(props: ThreadDraftViewProps) {
       !sharedSettingsHydrated ||
       !selectedAgentForConfig ||
       !effectiveAgentKind ||
+      appliedAgentKind !== effectiveAgentKind ||
       !model
     ) {
       return;
@@ -819,6 +848,7 @@ export function ThreadDraftView(props: ThreadDraftViewProps) {
     setDraftConfig((current) => ({ ...current, effort: nextEffort, fast: nextFast }));
     const corrected: ProviderDraftConfig = {
       model,
+      ...(draftConfig.runtimeVariant ? { runtimeVariant: draftConfig.runtimeVariant } : {}),
       effort: nextEffort,
       ...(contextSize ? { contextSize } : {}),
       ...(resolved.fast !== undefined ? { fast: resolved.fast } : {}),
@@ -835,6 +865,8 @@ export function ThreadDraftView(props: ThreadDraftViewProps) {
       worktreeMode: effectiveWorktreeMode,
     });
   }, [
+    appliedAgentKind,
+    draftConfig.runtimeVariant,
     isIsolatedSelection,
     sharedSettingsHydrated,
     selectedAgentForConfig,
@@ -855,10 +887,10 @@ export function ThreadDraftView(props: ThreadDraftViewProps) {
     if (isIsolatedSelection || isHomeScope || !sharedSettingsHydrated || awaitingHostVisibility) {
       return;
     }
-    if (!selectedAgentForConfig || !effectiveAgentKind) {
+    if (!selectedAgentForConfig || !effectiveAgentKind || appliedAgentKind !== effectiveAgentKind) {
       return;
     }
-    // A restore commit writes model "" and sets lastAppliedAgentKindRef, so
+    // A restore commit writes model "" and sets appliedAgentKind, so
     // the kind-change effect will not apply the catalog when it arrives.
     if (selectedAgentForConfig.capabilities.models.length === 0) {
       return;
@@ -961,13 +993,15 @@ export function ThreadDraftView(props: ThreadDraftViewProps) {
       nextMode === mode &&
       nextApproval === approvalPolicy &&
       nextReviewer === approvalsReviewer &&
-      nextSandbox === sandboxMode
+      nextSandbox === sandboxMode &&
+      resolved.runtimeVariant === draftConfig.runtimeVariant &&
+      areSelectionBindingsEqual(resolved.selectionBinding, draftConfig.selectionBinding)
     ) {
       return;
     }
 
     setDraftConfig(resolved);
-    lastAppliedAgentKindRef.current = effectiveAgentKind;
+    setAppliedAgentKind(effectiveAgentKind);
 
     if (
       !hasInitialProjectDraft &&
@@ -979,7 +1013,9 @@ export function ThreadDraftView(props: ThreadDraftViewProps) {
         providerConfig.mode !== nextMode ||
         providerConfig.approvalPolicy !== nextApproval ||
         providerConfig.approvalsReviewer !== nextReviewer ||
-        providerConfig.sandboxMode !== nextSandbox)
+        providerConfig.sandboxMode !== nextSandbox ||
+        providerConfig.runtimeVariant !== resolved.runtimeVariant ||
+        !areSelectionBindingsEqual(providerConfig.selectionBinding, resolved.selectionBinding))
     ) {
       persistProviderConfigRef.current(effectiveAgentKind, resolved);
     }
@@ -990,6 +1026,7 @@ export function ThreadDraftView(props: ThreadDraftViewProps) {
       worktreeMode: effectiveWorktreeMode,
     });
   }, [
+    appliedAgentKind,
     awaitingHostVisibility,
     isIsolatedSelection,
     sharedSettingsHydrated,
@@ -1047,11 +1084,12 @@ export function ThreadDraftView(props: ThreadDraftViewProps) {
   function resolveSurfaceTransition(
     targetAgent: AgentStatus,
     targetMode: ThreadPresentationMode,
+    targetRuntimeVariant?: string,
   ): Partial<ThreadConfig> | null | undefined {
     if (!selectedAgentForConfig) return undefined;
     return resolveFamilyPresentationTransition(
       selectedAgentForConfig.capabilities,
-      agentWithCapabilities(targetAgent, targetMode).capabilities,
+      agentWithCapabilities(targetAgent, targetMode, targetRuntimeVariant).capabilities,
       {
         model,
         effort,
@@ -1097,10 +1135,19 @@ export function ThreadDraftView(props: ThreadDraftViewProps) {
     targetMode: ThreadPresentationMode,
     transitionPatch: Partial<ThreadConfig>,
     crewOverride?: ThreadCrewBinding | null,
+    targetRuntimeVariant?: string,
   ) {
-    const targetAgentForConfig = agentWithCapabilities(targetAgent, targetMode);
+    const targetAgentForConfig = agentWithCapabilities(
+      targetAgent,
+      targetMode,
+      targetRuntimeVariant,
+    );
+    const { runtimeVariant: _previousRuntime, ...draftWithoutRuntime } = draftConfig;
     const resolved = resolveProviderDraftConfig(targetAgentForConfig, {
-      ...draftConfig,
+      ...draftWithoutRuntime,
+      ...(targetMode === "gui" && targetRuntimeVariant
+        ? { runtimeVariant: targetRuntimeVariant }
+        : {}),
       ...(transitionPatch.model !== undefined ? { model: transitionPatch.model } : {}),
       ...(transitionPatch.effort !== undefined ? { effort: transitionPatch.effort } : {}),
       ...(transitionPatch.fast !== undefined ? { fast: transitionPatch.fast } : {}),
@@ -1237,7 +1284,7 @@ export function ThreadDraftView(props: ThreadDraftViewProps) {
       : (nextPresentationMode ?? presentationMode);
     const nextRuntimeVariant =
       targetPresentationMode === "gui"
-        ? pickedRuntimeVariant === "sdk" || pickedRuntimeVariant === "acp"
+        ? pickedRuntimeVariant
           ? pickedRuntimeVariant
           : nextKind === selectedAgent.kind
             ? selectedRuntimeVariant
@@ -1245,11 +1292,41 @@ export function ThreadDraftView(props: ThreadDraftViewProps) {
         : undefined;
     const pickedRuntime = pickedRuntimeVariant !== undefined;
     const runtimeSwitch =
-      (pickedRuntime && nextRuntimeVariant !== draftConfig.runtimeVariant) ||
+      (pickedRuntime && nextRuntimeVariant !== selectedRuntimeVariant) ||
       (targetPresentationMode === "terminal" && selectedRuntimeVariant !== undefined);
-    if (nextKind !== selectedAgent.kind || runtimeSwitch) {
-      const targetAgent = installedAgents.find((agent) => agent.kind === nextKind);
+    const crossProvider = nextKind !== selectedAgent.kind;
+    const surfaceOrRuntimeSwitch = targetPresentationMode !== presentationMode || runtimeSwitch;
+    if (crossProvider || surfaceOrRuntimeSwitch) {
+      const targetAgent = crossProvider
+        ? installedAgents.find((agent) => agent.kind === nextKind)
+        : selectedAgent;
       if (!targetAgent) return false;
+      if (
+        !crossProvider &&
+        targetPresentationMode !== presentationMode &&
+        selectionIntent === "family"
+      ) {
+        const transition = resolveSurfaceTransition(
+          selectedAgent,
+          targetPresentationMode,
+          nextRuntimeVariant,
+        );
+        if (transition !== undefined) {
+          if (transition === null) {
+            if (!overrides?.suppressFailureToast) familyTransitionFailureToast();
+            return false;
+          }
+          applyFamilySurfaceTransition(
+            selectedAgent,
+            targetPresentationMode,
+            transition,
+            overrides?.crew,
+            nextRuntimeVariant,
+          );
+          return true;
+        }
+      }
+
       const targetAgentForConfig = agentWithCapabilities(
         targetAgent,
         targetPresentationMode,
@@ -1263,186 +1340,148 @@ export function ThreadDraftView(props: ThreadDraftViewProps) {
       // family-less target or select the mapped source tuple instead of the
       // clicked row), and a family row must adopt the target's declared
       // default, not retain the source selection. The source family mapping
-      // only governs same-provider surface switches below.
-      const targetSaved = isHomeScope
-        ? undefined
-        : resolveSavedProviderDraftConfig(targetAgent.kind, undefined, providerConfigsRef.current);
-      const targetBase = { ...targetSaved, runtimeVariant: nextRuntimeVariant };
-      delete targetBase.effort;
-      delete targetBase.fast;
-      let resolved: ProviderDraftConfig;
-      let targetRelation: ReturnType<typeof modelFamilyForModel>;
-      // A pick onto a family member of the target provider resolves through
-      // the atomic selection edit — honoring the event's row intent — instead
-      // of replaying per-model preferences onto the family's axes.
-      if (modelFamilyForModel(targetAgentForConfig.capabilities, nextModel)) {
-        // A new provider's family row adopts its default. Native model IDs may
-        // be shared across profiles, so the source UID must not turn this into
-        // a retain-current event in the target provider's family.
-        const patch = resolveModelSelectionEdit(
-          targetAgentForConfig.capabilities,
-          {
-            ...targetBase,
-            model: "",
-          },
-          selectionIntent === "family"
-            ? { kind: "family", model: nextModel }
-            : { kind: "model", model: nextModel },
-          { showFailureToast: !overrides?.suppressFailureToast },
-        );
-        if (patch === null) {
-          // An automatic restore is not a user edit: a refusal stays silent.
-          if (!overrides?.suppressFailureToast) familyTransitionFailureToast();
-          return false;
+      // only governs same-provider surface switches above.
+      const rawSource = crossProvider
+        ? isHomeScope
+          ? undefined
+          : resolveSavedProviderDraftConfig(targetAgent.kind, undefined, providerConfigsRef.current)
+        : draftConfig;
+      const {
+        runtimeVariant: _previousRuntime,
+        selectionBinding: _previousBinding,
+        effort: _previousEffort,
+        fast: _previousFast,
+        ...baseWithoutCarriers
+      } = rawSource ?? {};
+      const targetBase: Partial<ProviderDraftConfig> = {
+        ...baseWithoutCarriers,
+        ...(nextRuntimeVariant ? { runtimeVariant: nextRuntimeVariant } : {}),
+      };
+
+      if (targetAgentForConfig.capabilities.models.length === 0) {
+        if (targetPresentationMode !== presentationMode) {
+          setPresentationMode(targetPresentationMode);
         }
-        targetRelation =
-          selectionIntent === "family"
-            ? modelFamilyForModel(targetAgentForConfig.capabilities, patch.model ?? nextModel)
-            : undefined;
-        resolved = resolveProviderDraftConfig(targetAgentForConfig, {
-          ...targetBase,
-          model: patch.model ?? nextModel,
-          ...(patch.effort !== undefined ? { effort: patch.effort } : {}),
-          ...(patch.fast !== undefined ? { fast: patch.fast } : {}),
-        });
-      } else {
-        const targetPreference = resolveProviderModelPreference(
-          nextKind as AgentStatus["kind"],
-          nextModel,
-          providerConfigsRef.current,
-          providerModelPreferencesRef.current,
+        if (effectiveAgentKind && crossProvider) {
+          persistProviderConfig(effectiveAgentKind, draftConfig);
+        }
+        if (crossProvider) {
+          setAgentKind(targetAgent.kind);
+        }
+        if (overrides?.crew !== undefined) {
+          setDraftCrew(overrides.crew ?? undefined);
+          setDraftCrewExplicitlyCleared(overrides.crew === null);
+        }
+        pendingClientSelectionRef.current = targetAgent.kind;
+        pendingProbeDraftRef.current = targetAgent.kind;
+        setDraftConfig(
+          buildPendingProbeDraftConfig({
+            agentKind: targetAgent.kind,
+            nextModel,
+            nextRuntimeVariant,
+            baseConfig: withoutDraftCrew({ model: "", ...targetBase }),
+            providerConfigs: providerConfigsRef.current,
+            providerModelPreferences: providerModelPreferencesRef.current,
+            ...(overrides ? { overrides } : {}),
+          }),
         );
-        resolved = resolveProviderDraftConfig(targetAgentForConfig, {
-          ...targetBase,
-          model: nextModel,
-          ...(targetPreference?.effort !== undefined ? { effort: targetPreference.effort } : {}),
-          ...(targetPreference?.fast !== undefined ? { fast: targetPreference.fast } : {}),
-        });
+        return true;
       }
-      if (overrides?.effort !== undefined) resolved.effort = overrides.effort;
-      if (overrides?.fast !== undefined) resolved.fast = overrides.fast;
-      if (overrides?.contextSize) resolved.contextSize = overrides.contextSize;
+
+      const outcome = resolveTargetSurfaceModelPick({
+        targetAgentForConfig,
+        nextModel,
+        selectionIntent,
+        baseConfig: targetBase,
+        providerConfigs: providerConfigsRef.current,
+        providerModelPreferences: providerModelPreferencesRef.current,
+        resetModelCarriers: crossProvider || runtimeSwitch || selectionIntent === "family",
+        ...(overrides ? { overrides } : {}),
+      });
+      if (!outcome) {
+        if (!overrides?.suppressFailureToast) familyTransitionFailureToast();
+        return false;
+      }
       // The target config is valid: commit the surface and preserve the source
       // provider's draft snapshot together with the target selection.
       if (targetPresentationMode !== presentationMode) {
         setPresentationMode(targetPresentationMode);
       }
-      if (effectiveAgentKind) {
+      if (effectiveAgentKind && crossProvider) {
         persistProviderConfig(effectiveAgentKind, draftConfig);
       }
-      // Only a deliberate target family row establishes fresh target intent;
-      // any other cross-provider pick drops the source record.
-      setAgentKind(nextKind as AgentStatus["kind"]);
+      if (crossProvider) {
+        setAgentKind(targetAgent.kind);
+      }
       commitDraftConfig(
-        nextKind as AgentStatus["kind"],
+        targetAgent.kind,
         mutateDraftSelection(
-          resolved,
-          nextKind as AgentStatus["kind"],
+          outcome.resolved,
+          targetAgent.kind,
           targetPresentationMode,
-          targetRelation
-            ? { type: "family-member-edit", relation: targetRelation }
+          outcome.relation
+            ? { type: "family-member-edit", relation: outcome.relation }
             : { type: "owner-retarget" },
         ),
         overrides?.crew,
       );
       return true;
-    } else {
-      const picked = normalizeProviderModelConfig(
-        selectedAgentForConfig.kind,
-        { model: nextModel },
-        selectedAgentForConfig.capabilities.models,
-      );
-      const targetModel = picked.model ?? nextModel;
-      // A picker row that carries a different presentation mode is a deliberate
-      // surface switch: resolve the family mapping before the mode commits.
-      if (targetPresentationMode !== presentationMode) {
-        const transition = resolveSurfaceTransition(selectedAgent, targetPresentationMode);
-        if (transition !== undefined) {
-          if (transition === null) {
-            familyTransitionFailureToast();
-            return false;
-          }
-          applyFamilySurfaceTransition(
-            selectedAgent,
-            targetPresentationMode,
-            transition,
-            overrides?.crew,
-          );
-          return true;
-        }
-        retargetPresentation(targetPresentationMode);
-      }
-      // A pick into or out of a family relation resolves through the shared
-      // edit helper at this event boundary: a projected family row keeps the
-      // `family` intent ({} retains the exact current member), every exact row
-      // — a favorite or recent of the representative included — selects its
-      // exact member, and `null` is a visible rejection. No preference replay:
-      // encoded axes live in the UID and config-bound carriers stay as
-      // requested.
-      if (
-        (selectedAgentForConfig.capabilities.modelFamilies?.length ?? 0) > 0 &&
-        (modelFamilyForModel(selectedAgentForConfig.capabilities, targetModel) ||
-          modelFamilyForModel(selectedAgentForConfig.capabilities, model))
-      ) {
-        const patch = resolveModelSelectionEdit(
-          selectedAgentForConfig.capabilities,
-          draftConfig,
-          selectionIntent === "family"
-            ? { kind: "family", model: targetModel }
-            : { kind: "model", model: targetModel },
-          { showFailureToast: !overrides?.suppressFailureToast },
-        );
-        // An empty family retain still reaches the reduction so a stale record
-        // can drop; only a family row may mint.
-        if (patch) {
-          const nextPatch = {
-            ...patch,
-            ...(overrides?.effort !== undefined ? { effort: overrides.effort } : {}),
-            ...(overrides?.fast !== undefined ? { fast: overrides.fast } : {}),
-            ...(overrides?.contextSize ? { contextSize: overrides.contextSize } : {}),
-          };
-          latestConfigPatchRef.current(
-            nextPatch,
-            selectionIntent === "family" ? { kind: "family-resolved" } : { kind: "raw-pick" },
-            overrides?.crew,
-          );
-          return true;
-        }
-        return false;
-      }
-      const modelPreference = resolveProviderModelPreference(
-        effectiveAgentKind as AgentStatus["kind"],
-        targetModel,
-        providerConfigsRef.current,
-        providerModelPreferencesRef.current,
-      );
-      const modelPatch = patchConfigForModelChange(
+    }
+
+    const picked = normalizePickedProviderModel(selectedAgentForConfig, nextModel);
+    const targetModel = picked.model;
+    // A pick into or out of a family relation resolves through the shared
+    // edit helper at this event boundary: a projected family row keeps the
+    // `family` intent ({} retains the exact current member), every exact row
+    // — a favorite or recent of the representative included — selects its
+    // exact member, and `null` is a visible rejection. No preference replay:
+    // encoded axes live in the UID and config-bound carriers stay as
+    // requested.
+    if (
+      (selectedAgentForConfig.capabilities.modelFamilies?.length ?? 0) > 0 &&
+      (modelFamilyForModel(selectedAgentForConfig.capabilities, targetModel) ||
+        modelFamilyForModel(selectedAgentForConfig.capabilities, model))
+    ) {
+      const patch = resolveModelSelectionEdit(
         selectedAgentForConfig.capabilities,
-        targetModel,
-        {
-          ...(modelPreference?.effort !== undefined ? { effort: modelPreference.effort } : {}),
-          ...(contextSize ? { contextSize } : {}),
-          ...(modelPreference?.fast !== undefined
-            ? { fast: modelPreference.fast }
-            : picked.fast !== undefined
-              ? { fast: picked.fast }
-              : {}),
-          ...(approvalPolicy ? { approvalPolicy } : {}),
-        },
-        effectiveAgentKind ?? selectedAgent.kind,
+        draftConfig,
+        selectionIntent === "family"
+          ? { kind: "family", model: targetModel }
+          : { kind: "model", model: targetModel },
+        { showFailureToast: !overrides?.suppressFailureToast },
       );
-      latestConfigPatchRef.current(
-        {
-          ...modelPatch,
+      // An empty family retain still reaches the reduction so a stale record
+      // can drop; only a family row may mint.
+      if (patch) {
+        const nextPatch = {
+          ...patch,
           ...(overrides?.effort !== undefined ? { effort: overrides.effort } : {}),
           ...(overrides?.fast !== undefined ? { fast: overrides.fast } : {}),
           ...(overrides?.contextSize ? { contextSize: overrides.contextSize } : {}),
-        },
-        undefined,
-        overrides?.crew,
-      );
-      return true;
+        };
+        latestConfigPatchRef.current(
+          nextPatch,
+          selectionIntent === "family" ? { kind: "family-resolved" } : { kind: "raw-pick" },
+          overrides?.crew,
+        );
+        return true;
+      }
+      return false;
     }
+    latestConfigPatchRef.current(
+      buildNonFamilyModelPickPatch({
+        agent: selectedAgentForConfig,
+        picked,
+        contextSize,
+        ...(approvalPolicy ? { approvalPolicy } : {}),
+        providerConfigs: providerConfigsRef.current,
+        providerModelPreferences: providerModelPreferencesRef.current,
+        ...(overrides ? { overrides } : {}),
+      }),
+      undefined,
+      overrides?.crew,
+    );
+    return true;
   };
 
   const roleTemplates = CREW_ROLE_TEMPLATE_DESCRIPTORS.map(({ brief, label, ...template }) => ({

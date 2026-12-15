@@ -1,7 +1,6 @@
 import { retainPendingThreadConfigs } from "../pendingThreadConfig";
 import { composerDraftStorage } from "../composerDraftStorage";
-import { areSelectionBindingsEqual } from "@/shared/contracts";
-import { isThreadConfigCrewEqual } from "@/shared/crew";
+import { isThreadConfigEqual } from "@/shared/contracts";
 import type {
   Project,
   ProjectDraftConfig,
@@ -34,19 +33,9 @@ function projectDraftConfigEqual(
 ): boolean {
   return (
     a !== undefined &&
-    isThreadConfigCrewEqual(a.crew, b.crew) &&
-    areSelectionBindingsEqual(a.selectionBinding, b.selectionBinding) &&
     a.agentKind === b.agentKind &&
-    a.model === b.model &&
-    a.effort === b.effort &&
-    a.contextSize === b.contextSize &&
-    a.fast === b.fast &&
-    a.thinking === b.thinking &&
-    a.mode === b.mode &&
-    a.approvalPolicy === b.approvalPolicy &&
-    a.approvalsReviewer === b.approvalsReviewer &&
-    a.sandboxMode === b.sandboxMode &&
-    a.worktreeMode === b.worktreeMode
+    a.worktreeMode === b.worktreeMode &&
+    isThreadConfigEqual(a, b)
   );
 }
 

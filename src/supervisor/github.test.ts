@@ -42,6 +42,8 @@ vi.mock("node:child_process", () => {
 });
 
 vi.mock("node:fs/promises", () => ({
+  realpath: async (file: string) => file,
+  stat: async () => ({ isFile: () => true }),
   mkdtemp: mkdtempMock,
   rm: rmMock,
   writeFile: writeFileMock,
@@ -1014,6 +1016,63 @@ describe("GitHubService", () => {
 
       expect(rmMock).toHaveBeenCalledTimes(1);
     });
+  });
+
+  it("limits PR attachments to checkout media and guards automatic merges", async () => {
+    const service = new GitHubService();
+    execFileAsyncMock.mockResolvedValue({ stdout: "" });
+    const root = { kind: "posix" as const, path: "/repo" };
+    await expect(service.attachPrFiles(root, 7, [{ path: "../file.png" }])).rejects.toThrow(
+      /checkout-relative/,
+    );
+    await expect(service.attachPrFiles(root, 7, [{ path: ".env" }])).rejects.toThrow(
+      /image or video/,
+    );
+    await service.attachPrFiles(root, 7, [{ path: "tmp/a b.png", alt: "A" }]);
+    expect(buildAgentCommandMock.mock.calls[0]![2]).toEqual([
+      "pr",
+      "edit",
+      "7",
+      "--attach",
+      "./tmp/a b.png#A",
+    ]);
+    const sha = "a".repeat(40);
+    await service.setPrAutoMerge(location, {
+      projectLocation: location,
+      prNumber: 7,
+      method: "squash",
+      enabled: true,
+      expectedHeadSha: sha,
+    });
+    expect(buildAgentCommandMock.mock.calls[1]![2]).toEqual([
+      "pr",
+      "merge",
+      "7",
+      "--auto",
+      "--squash",
+      "--match-head-commit",
+      sha,
+    ]);
+  });
+
+  it("reads only failed job steps and returns a bounded tail", async () => {
+    execFileAsyncMock.mockResolvedValue({ stdout: "a".repeat(1000) + "end" });
+    const result = await new GitHubService().getWorkflowRunLog({
+      projectLocation: location,
+      runId: 12,
+      jobId: 3,
+      failedOnly: true,
+      maxChars: 1000,
+    });
+    expect(result).toEqual({ log: "a".repeat(997) + "end", truncated: true, totalChars: 1003 });
+    expect(buildAgentCommandMock.mock.calls[0]![2]).toEqual([
+      "run",
+      "view",
+      "12",
+      "--job",
+      "3",
+      "--log-failed",
+    ]);
   });
 
   describe("mergePr", () => {

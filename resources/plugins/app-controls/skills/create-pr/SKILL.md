@@ -23,8 +23,7 @@ opening a duplicate. A PR request alone does not authorize merging.
 4. Use `gh_get_pr` to read back the result and synchronize Poracode's UI. Verify the head, base, draft state, title,
    body, and URL. Inspect live schemas; older hosts may lack some tools or omit core `pr` state.
 
-Use CLI only for unavailable operations, such as editing title/body or attaching local screenshots. After those
-operations, call `git_status` and `gh_get_pr` when available. Never repeat a successful publication because its UI
+Edit a title or body with `poracode_run` and `operation: "review_edit"`. Use CLI only for unavailable operations. After those operations, call `git_status` and `gh_get_pr` when available. Never repeat a successful publication because its UI
 refresh failed: check the existing remote object first. A `syncWarning` means the operation succeeded but refresh
 needs retrying.
 
@@ -65,7 +64,9 @@ Use the project's interactive testing workflow when available, or an appropriate
 Capture only the changed surface and the states the change affects. Keep scratch images in the project's ignored
 temporary directory. Never fabricate a before image or present a mockup as a running app.
 
-Upload images through a supported attachment tool. If the installed `gh pr create --help` / `gh pr edit --help`
+Pass `attachments: [{path: "tmp/pr-shots/after.png", alt: "After"}]` to `gh_create_pr` or use
+`gh_attach_pr_files` with `prNumber` for an existing PR. On an `attachmentWarning`, check the PR and retry only
+missing images. Older hosts may need a CLI upload. If the installed `gh pr create --help` / `gh pr edit --help`
 advertises `--attach`, use it with each local path (and optional `#alt text`). Put the matching local image references
 in the body (a Before / After table for comparisons) so gh replaces them with uploaded URLs. Do not assume older gh
 versions support the flag. Read back the body and verify accessible uploaded image URLs, never local paths.

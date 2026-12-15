@@ -1,6 +1,7 @@
 // @vitest-environment node
 
 import { describe, expect, it } from "vitest";
+import { selectionBindingMatches } from "@/shared/selectionBinding";
 import { buildProjectDraftConfig } from "./draftConfig";
 
 describe("buildProjectDraftConfig", () => {
@@ -101,5 +102,49 @@ describe("buildProjectDraftConfig", () => {
         worktreeMode: false,
       }).fast,
     ).toBe(false);
+  });
+
+  it("preserves runtimeVariant, selectionBinding, explicit false thinking, and family-bound empty contextSize", () => {
+    const selectionBinding = {
+      version: 1 as const,
+      kind: "family-member" as const,
+      owner: { agentKind: "cursor", presentationMode: "gui" as const },
+      model: "gpt-5.5",
+      inertValues: { contextSize: "", thinking: false },
+    };
+
+    const familyDraft = buildProjectDraftConfig({
+      agentKind: "cursor",
+      config: {
+        model: "gpt-5.5",
+        runtimeVariant: "sdk",
+        contextSize: "",
+        thinking: false,
+        selectionBinding,
+      },
+      worktreeMode: false,
+    });
+    expect(familyDraft.runtimeVariant).toBe("sdk");
+    expect(familyDraft.selectionBinding).toEqual(selectionBinding);
+    expect(familyDraft.contextSize).toBe("");
+    expect(familyDraft.thinking).toBe(false);
+    expect(
+      selectionBindingMatches(familyDraft.selectionBinding, {
+        owner: selectionBinding.owner,
+        selection: familyDraft,
+      }),
+    ).toBe(true);
+
+    const nonFamilyDraft = buildProjectDraftConfig({
+      agentKind: "cursor",
+      config: {
+        model: "gpt-5.5",
+        runtimeVariant: "acp",
+        contextSize: "",
+      },
+      worktreeMode: false,
+    });
+    expect(nonFamilyDraft.runtimeVariant).toBe("acp");
+    expect(nonFamilyDraft).not.toHaveProperty("contextSize");
   });
 });

@@ -437,7 +437,12 @@ export class GitProcessAdmissionScheduler {
       this.counts.queueFullRefusals += 1;
       throw this.refusal(GIT_ADMISSION_QUEUE_FULL_CODE, gitClass, units);
     }
-    const waitTimeoutMs = this.waitTimeout(gitClass);
+    // A queued commit or push can sit behind another worktree's hooks. Keep
+    // its place in the bounded queue without replaying a multi-step command.
+    const waitTimeoutMs =
+      subcommand === "commit" || subcommand === "push"
+        ? Math.max(this.waitTimeout(gitClass), 60_000)
+        : this.waitTimeout(gitClass);
     return await new Promise<GitProcessAdmissionTicket>((settle, fail) => {
       const entry: QueueEntry = {
         gitClass,

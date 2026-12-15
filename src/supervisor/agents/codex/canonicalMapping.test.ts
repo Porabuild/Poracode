@@ -973,6 +973,32 @@ describe("mapCodexNotification — item lifecycle (item/started, item/completed)
     });
   });
 
+  it("keeps the reason a Codex mcpToolCall failed", () => {
+    const state = createCodexMapperState("t-codex");
+    const item = { id: "mcp-tool-2", type: "mcpToolCall", server: "poracode", tool: "git_sync" };
+    mapCodexNotification("item/started", { threadId: "x", itemId: item.id, item }, state);
+
+    const completed = mapCodexNotification(
+      "item/completed",
+      {
+        threadId: "x",
+        itemId: item.id,
+        item: {
+          ...item,
+          status: "failed",
+          result: null,
+          error: { message: "tool call timed out" },
+        },
+      },
+      state,
+    );
+
+    expect((completed.at(-1) as { payload: Record<string, unknown> }).payload).toMatchObject({
+      status: "error",
+      result: { content: [{ type: "text", text: "tool call timed out" }], isError: true },
+    });
+  });
+
   it("preserves Codex skill-file reads and codex_apps MCP names for usage capture", () => {
     const state = createCodexMapperState("t-codex");
     const skill = mapCodexNotification(

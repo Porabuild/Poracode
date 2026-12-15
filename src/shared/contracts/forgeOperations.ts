@@ -17,7 +17,9 @@ import {
   ghGetPrDetailsPayloadSchema,
   ghPostPrCommentPayloadSchema,
   ghSubmitPrReviewPayloadSchema,
+  prMergeMethodSchema,
 } from "./github";
+import { projectLocationSchema } from "./common";
 
 // Account-scoped calls use distinct procedure names. A pre-forge supervisor
 // must reject them instead of stripping the account and acting as another user.
@@ -57,3 +59,49 @@ export type ForgeGetPrDiffPayload = z.infer<typeof forgeGetPrDiffPayloadSchema>;
 export type ForgeGetPrDetailsPayload = z.infer<typeof forgeGetPrDetailsPayloadSchema>;
 export type ForgePostPrCommentPayload = z.infer<typeof forgePostPrCommentPayloadSchema>;
 export type ForgeSubmitPrReviewPayload = z.infer<typeof forgeSubmitPrReviewPayloadSchema>;
+
+const scopedPr = {
+  projectLocation: projectLocationSchema,
+  prNumber: z.number().int().min(1),
+  ...account,
+};
+
+export const PR_ATTACHMENT_MAX_FILES = 20;
+
+/**
+ * A file inside the checkout to upload to a pull request. The path is relative
+ * to the checkout; `#` separates the path from the alt text on the host CLI.
+ */
+export const prAttachmentSchema = z.object({
+  path: z
+    .string()
+    .min(1)
+    .max(1024)
+    .regex(/^[^#\r\n]+$/u),
+  alt: z
+    .string()
+    .min(1)
+    .max(300)
+    .regex(/^[^\r\n]+$/u)
+    .optional(),
+});
+export type PrAttachment = z.infer<typeof prAttachmentSchema>;
+
+/** Uploads images or videos and appends them to the pull request body. */
+export const forgeAttachPrFilesPayloadSchema = z.object({
+  ...scopedPr,
+  attachments: z.array(prAttachmentSchema).min(1).max(PR_ATTACHMENT_MAX_FILES),
+});
+export type ForgeAttachPrFilesPayload = z.infer<typeof forgeAttachPrFilesPayloadSchema>;
+
+/** Turns merge-when-requirements-pass on or off. `method` applies when enabling. */
+export const forgeSetPrAutoMergePayloadSchema = z.object({
+  ...scopedPr,
+  enabled: z.boolean(),
+  method: prMergeMethodSchema.optional(),
+  expectedHeadSha: z
+    .string()
+    .regex(/^(?:[0-9a-fA-F]{40}|[0-9a-fA-F]{64})$/)
+    .optional(),
+});
+export type ForgeSetPrAutoMergePayload = z.infer<typeof forgeSetPrAutoMergePayloadSchema>;

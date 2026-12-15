@@ -117,6 +117,9 @@ ashpd = { version = "0.14", default-features = false, features = [
 [dev-dependencies]
 tempfile = "3"
 
+[build-dependencies]
+poracode-winres = { version = "0.1.0", path = "../crates/poracode-winres" }
+
 [lints.clippy]
 all = { level = "warn", priority = -1 }
 undocumented_unsafe_blocks = "deny"

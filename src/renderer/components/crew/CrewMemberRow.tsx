@@ -10,6 +10,7 @@ import { modelFamilyMemberDisplay } from "@/renderer/components/common/ProviderM
 import { splitModelLabel } from "@/renderer/components/common/ProviderModelMenu/parts/splitModelLabel";
 import { EffortContextMenu } from "@/renderer/components/common/EffortContextMenu/EffortContextMenu";
 import { ProviderIcon } from "@/renderer/components/providers/ProviderIcon";
+import { canonicalProviderModelId } from "@/renderer/components/providers/modelConfig";
 import { ThreadDockIconButton } from "@/renderer/components/thread/ThreadDockUI";
 import type { AgentCapability, AgentStatus } from "@/shared/contracts";
 import { capabilitiesForPresentation } from "@/shared/agentSelection";
@@ -136,7 +137,15 @@ export function CrewMemberRow(props: {
         candidate.kind === next.agentKind &&
         (!next.runtimeVariant || candidate.runtimeVariant === next.runtimeVariant),
     );
-    if (!nextProvider?.capabilities.models.some((candidate) => candidate.id === next.model)) return;
+    if (!nextProvider) return;
+    const canonicalModel = canonicalProviderModelId(
+      next.agentKind,
+      next.model,
+      nextProvider.capabilities.models,
+    );
+    if (!nextProvider.capabilities.models.some((candidate) => candidate.id === canonicalModel)) {
+      return;
+    }
     const resolved = resolveCrewMemberSelectionEdit(
       nextProvider.capabilities,
       selection,

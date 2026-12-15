@@ -198,6 +198,17 @@ describe("GitProcessAdmissionScheduler aggregate caps", () => {
 });
 
 describe("GitProcessAdmissionScheduler bounded wait and cancellation", () => {
+  it.each(["commit", "push"])("keeps a queued %s behind slow hooks", async (subcommand) => {
+    vi.useFakeTimers();
+    const scheduler = makeScheduler();
+    const holder = await scheduler.admit("long");
+    const pending = scheduler.admit("long", { subcommand });
+    await vi.advanceTimersByTimeAsync(12_000);
+    expect(scheduler.usage().long.queued).toBe(1);
+    holder.release();
+    (await pending).release();
+  });
+
   it("times out queued admission on its own deadline, independent of command timeouts", async () => {
     vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
     const scheduler = createGitProcessAdmissionScheduler({

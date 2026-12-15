@@ -4,7 +4,11 @@ import { describe, expect, it } from "vitest";
 import type { AgentCapability, AgentStatus } from "@/shared/contracts";
 import { claudeCapabilities } from "@/supervisor/agents/claude/detection";
 import { getComposerControls, getConfigNormalizer } from "../providerComposer";
-import { patchConfigForModelChange } from "@/renderer/components/thread/buildModelPickerControls";
+import {
+  patchConfigForModelChange,
+  patchConfigForPickedModel,
+} from "@/renderer/components/thread/buildModelPickerControls";
+import { buildNonFamilyModelPickPatch } from "@/renderer/components/thread/parts/threadDraftHelpers";
 import { resolveProviderDraftConfig } from "@/renderer/components/thread/threadDraftViewHelpers";
 import type { ComposerControl } from "@/renderer/components/thread/ThreadComposer";
 import "./index";
@@ -237,6 +241,22 @@ describe("Claude composer controls", () => {
         "claude",
       ).approvalPolicy,
     ).toBeUndefined();
+    expect(
+      patchConfigForPickedModel({
+        capabilities: claudeCapabilities,
+        agentKind: "claude",
+        picked: { model: "haiku" },
+        fallback: { approvalPolicy: "auto" },
+      }),
+    ).toMatchObject({ model: "haiku", approvalPolicy: "bypassPermissions" });
+    expect(
+      patchConfigForPickedModel({
+        capabilities: claudeCapabilities,
+        agentKind: "claude",
+        picked: { model: "haiku" },
+        fallback: { approvalPolicy: "default" },
+      }).approvalPolicy,
+    ).toBeUndefined();
 
     const claudeAgent = {
       kind: "claude",
@@ -245,6 +265,35 @@ describe("Claude composer controls", () => {
       authState: "authenticated",
       capabilities: claudeCapabilities,
     } as AgentStatus;
+    expect(
+      buildNonFamilyModelPickPatch({
+        agent: claudeAgent,
+        picked: { model: "haiku" },
+        contextSize: undefined,
+        approvalPolicy: "auto",
+        providerConfigs: {},
+        providerModelPreferences: {},
+      }),
+    ).toMatchObject({ model: "haiku", approvalPolicy: "bypassPermissions" });
+    expect(
+      buildNonFamilyModelPickPatch({
+        agent: claudeAgent,
+        picked: { model: "haiku" },
+        contextSize: undefined,
+        providerConfigs: {},
+        providerModelPreferences: {},
+      }),
+    ).toMatchObject({ model: "haiku", approvalPolicy: "bypassPermissions" });
+    expect(
+      buildNonFamilyModelPickPatch({
+        agent: claudeAgent,
+        picked: { model: "haiku" },
+        contextSize: undefined,
+        approvalPolicy: "default",
+        providerConfigs: {},
+        providerModelPreferences: {},
+      }).approvalPolicy,
+    ).toBeUndefined();
     expect(resolveProviderDraftConfig(claudeAgent, { model: "haiku" }).approvalPolicy).toBe(
       "bypassPermissions",
     );

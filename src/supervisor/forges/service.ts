@@ -6,6 +6,8 @@ import { poracodeBaseDirFromEnv } from "@/shared/poracodePaths";
 import { splitUnifiedDiff, viewedFingerprint } from "@/shared/reviewDiff";
 import type {
   ForgeAccountRef,
+  ForgeAttachPrFilesPayload,
+  ForgeSetPrAutoMergePayload,
   ForgeCreatePrPayload,
   ForgeEditPrPayload,
   ForgeEditPrCommentPayload,
@@ -483,6 +485,16 @@ export class ForgeReviewService {
     if (input.decision !== "approve" && !input.body.trim())
       throw new Error(msg("forge.bodyRequired"));
     await adapter.review(input.prNumber, input.decision, input.body);
+  }
+  async attachPrFiles(input: ForgeAttachPrFilesPayload) {
+    const adapter = await this.required(input);
+    if (!(adapter instanceof GitHubReview)) unsupported(adapter.source);
+    await adapter.attachPrFiles(input);
+  }
+  async setPrAutoMerge(input: ForgeSetPrAutoMergePayload) {
+    const adapter = await this.required(input);
+    if (!(adapter instanceof GitHubReview)) unsupported(adapter.source);
+    await adapter.setPrAutoMerge(input);
   }
   async mergePr(input: ForgeMergePrPayload & { expectedHeadSha?: string }) {
     const adapter = await this.required(input);
