@@ -321,6 +321,22 @@ export function parseDiffNumstat(output: string): DiffStatEntry[] {
  * and `git diff --numstat`. Lets snapshot orchestrators batch the raw command
  * outputs and feed them through one parser.
  */
+export function nonRepoStatus(): GitStatusResult {
+  return {
+    isRepo: false,
+    branch: "",
+    tracking: "",
+    hasRemote: false,
+    remoteInfo: null,
+    ahead: 0,
+    behind: 0,
+    staged: [],
+    unstaged: [],
+    totalInsertions: 0,
+    totalDeletions: 0,
+  };
+}
+
 export function buildGitStatusResultFromOutputs(args: {
   isRepo: boolean;
   statusOutput: string;
@@ -331,19 +347,7 @@ export function buildGitStatusResultFromOutputs(args: {
   unstagedNumstat: string | null;
 }): GitStatusResult {
   if (!args.isRepo) {
-    return {
-      isRepo: false,
-      branch: "",
-      tracking: "",
-      hasRemote: false,
-      remoteInfo: null,
-      ahead: 0,
-      behind: 0,
-      staged: [],
-      unstaged: [],
-      totalInsertions: 0,
-      totalDeletions: 0,
-    };
+    return nonRepoStatus();
   }
 
   const parsed = parseStatusPorcelainV2(args.statusOutput);
@@ -433,16 +437,6 @@ export function buildGitStatusSummaryFromOutput(
 export function nonRepoSummaryStatus(): GitStatusResult {
   return {
     detail: "summary",
-    isRepo: false,
-    branch: "",
-    tracking: "",
-    hasRemote: false,
-    remoteInfo: null,
-    ahead: 0,
-    behind: 0,
-    staged: [],
-    unstaged: [],
-    totalInsertions: 0,
-    totalDeletions: 0,
+    ...nonRepoStatus(),
   };
 }

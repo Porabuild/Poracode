@@ -1,4 +1,5 @@
 import { readFile, stat } from "node:fs/promises";
+import { existsSync } from "node:fs";
 import { join, posix } from "node:path";
 import {
   type GitDiffBatchResult,
@@ -30,6 +31,7 @@ import {
 } from "./gitProcessAdmission";
 import { isNativeGitHelperActive, queryNativeGitStatusBatch } from "./gitNativeHelperClient";
 import type { NativeGitStatusEntry } from "./gitNativeHelperProtocol";
+import { isTransientProcessFailure } from "../processFailure";
 import { writeWorktreeConfig } from "./worktreeService";
 import { buildWorktreeLocation } from "@/shared/worktree";
 import {
@@ -38,6 +40,7 @@ import {
   buildGitStatusSummaryFromOutput,
   expandUntrackedEntries,
   LS_FILES_UNTRACKED_ARGS,
+  nonRepoStatus,
   nonRepoSummaryStatus,
   numstatFromBatchResult,
   parseDiffNumstat,
@@ -87,6 +90,120 @@ function countTextLines(buffer: Buffer): number {
 
   const content = buffer.toString("utf-8");
   return content.endsWith("\n") ? content.split("\n").length - 1 : content.split("\n").length;
+}
+
+const NON_REPO_GIT_ERROR_RE = /not a git repository|must be run in a work tree/i;
+const GIT_EXECUTION_INFRA_RE = /git execution (?:worker|helper|request)|output exceeded/i;
+const WSL_GENERIC_EXEC_WRAPPER_RE = /^(?:command failed:|git exited \d+)/i;
+
+/**
+ * Distinguishes an actual "not a Git repository" result from transient OS,
+ * timeout, helper-restart, buffer-limit, or repository-corruption errors so
+ * callers keep cached status instead of flipping a live repo to `isRepo: false`.
+ */
+function isNonRepositoryGitFailure(location: ProjectLocation, error: unknown): boolean {
+  if (isTransientProcessFailure(error)) return false;
+
+  const seen = new Set<unknown>();
+  const numericCodes: number[] = [];
+  const stderrParts: string[] = [];
+  const messageParts: string[] = [];
+
+  let current: unknown = error;
+  while (current !== undefined && current !== null && !seen.has(current)) {
+    seen.add(current);
+    if (isGitProcessAdmissionError(current)) return false;
+    if (typeof current !== "object") {
+      messageParts.push(String(current));
+      break;
+    }
+
+    const details = current as {
+      code?: unknown;
+      stderr?: unknown;
+      message?: unknown;
+      cause?: unknown;
+    };
+    if (typeof details.code === "string") {
+      // ENOENT on an existing directory means `git` itself failed to spawn.
+      if (details.code === "ENOENT") {
+        return location.kind !== "wsl" && !existsSync(location.path);
+      }
+      return false;
+    }
+    if (typeof details.code === "number") numericCodes.push(details.code);
+    if (typeof details.stderr === "string") stderrParts.push(details.stderr);
+    if (typeof details.message === "string") messageParts.push(details.message);
+    current = details.cause;
+  }
+
+  const combined = [...stderrParts, ...messageParts].join("\n");
+  if (GIT_EXECUTION_INFRA_RE.test(combined)) return false;
+  if (NON_REPO_GIT_ERROR_RE.test(combined)) return true;
+
+  return stderrParts.join("\n").trim().length === 0 && numericCodes.includes(128);
+}
+
+interface WslBatchCommandResult {
+  ok: boolean;
+  stdout: string;
+  stderr: string;
+  exitCode: number;
+  signal?: string;
+  error?: string;
+  timedOut?: boolean;
+}
+
+function isNonRepositoryWslBatchFailure(result: WslBatchCommandResult): boolean {
+  if (result.signal || result.timedOut) return false;
+  if (/timed?\s*out|wsl bridge unavailable/i.test(`${result.stderr}\n${result.error ?? ""}`)) {
+    return false;
+  }
+  if (
+    NON_REPO_GIT_ERROR_RE.test(result.stderr) ||
+    (result.error !== undefined && NON_REPO_GIT_ERROR_RE.test(result.error))
+  ) {
+    return true;
+  }
+  if (result.stderr.trim().length > 0) return false;
+  if (result.error && !WSL_GENERIC_EXEC_WRAPPER_RE.test(result.error.trim())) return false;
+  return result.exitCode === 128;
+}
+
+function parseWslSummaryBatchEntry(
+  statusResult: WslBatchCommandResult | undefined,
+  untrackedResult: WslBatchCommandResult | undefined,
+): GitStatusResult | null {
+  if (!statusResult) return null;
+  if (statusResult.ok) {
+    return buildGitStatusSummaryFromOutput(
+      statusResult.stdout,
+      untrackedResult?.ok ? untrackedResult.stdout : "",
+    );
+  }
+  return isNonRepositoryWslBatchFailure(statusResult) ? nonRepoSummaryStatus() : null;
+}
+
+function parseWslFullBatchBase(
+  results: readonly WslBatchCommandResult[],
+  offset: number,
+): { base: GitStatusResult; statusOutput: string } | null {
+  const revParse = results[offset];
+  if (!revParse) return null;
+  if (!revParse.ok && !isNonRepositoryWslBatchFailure(revParse)) return null;
+  const isRepo = revParse.ok && revParse.stdout.trim() !== "false";
+  if (!isRepo) return { base: nonRepoStatus(), statusOutput: "" };
+  const statusOutput = results[offset + 1]?.stdout ?? "";
+  return {
+    base: buildGitStatusResultFromOutputs({
+      isRepo,
+      statusOutput,
+      remoteOutput: results[offset + 2]?.stdout ?? "",
+      stagedNumstat: numstatFromBatchResult(results[offset + 3]),
+      unstagedNumstat: numstatFromBatchResult(results[offset + 4]),
+    }),
+    statusOutput,
+  };
 }
 
 export class GitStatusService {
@@ -145,24 +262,15 @@ export class GitStatusService {
     }
 
     try {
-      await execGit(location, ["rev-parse", "--is-inside-work-tree"], {
+      const insideWorkTree = await execGit(location, ["rev-parse", "--is-inside-work-tree"], {
         timeout: GIT_STATUS_TIMEOUT,
       });
+      if (insideWorkTree.trim() === "false") {
+        return nonRepoStatus();
+      }
     } catch (error) {
-      if (isGitProcessAdmissionError(error)) throw error;
-      return {
-        isRepo: false,
-        branch: "",
-        tracking: "",
-        hasRemote: false,
-        remoteInfo: null,
-        ahead: 0,
-        behind: 0,
-        staged: [],
-        unstaged: [],
-        totalInsertions: 0,
-        totalDeletions: 0,
-      };
+      if (!isNonRepositoryGitFailure(location, error)) throw error;
+      return nonRepoStatus();
     }
 
     const [statusOutput, remoteOutput, stagedNumstat, unstagedNumstat] = await Promise.all([
@@ -239,11 +347,11 @@ export class GitStatusService {
       );
       const result = results[0];
       const untracked = results[1];
-      if (!result?.ok) return nonRepoSummaryStatus();
-      const summary = buildGitStatusSummaryFromOutput(
-        result.stdout,
-        untracked?.ok ? untracked.stdout : "",
-      );
+      const summary = parseWslSummaryBatchEntry(result, untracked);
+      if (!summary) {
+        throw new Error(result?.error || result?.stderr || "WSL git status summary failed");
+      }
+      if (!summary.isRepo) return summary;
       await this.clearInheritedStartPointUpstream(location, summary);
       return summary;
     }
@@ -268,7 +376,7 @@ export class GitStatusService {
       await this.clearInheritedStartPointUpstream(location, summary);
       return summary;
     } catch (error) {
-      if (isGitProcessAdmissionError(error)) throw error;
+      if (!isNonRepositoryGitFailure(location, error)) throw error;
       console.warn("[git] status summary failed, treating as non-repo:", error);
       return nonRepoSummaryStatus();
     }
@@ -405,17 +513,14 @@ export class GitStatusService {
       ],
       GIT_STATUS_TIMEOUT,
     );
-    const isRepo = results[0]!.ok;
-    const base = buildGitStatusResultFromOutputs({
-      isRepo,
-      statusOutput: results[1]!.stdout,
-      remoteOutput: results[2]!.stdout,
-      stagedNumstat: numstatFromBatchResult(results[3]),
-      unstagedNumstat: numstatFromBatchResult(results[4]),
-    });
-    if (!isRepo) return base;
-    const enriched = await this.enrichStatusInternal(location, base);
-    return this.applyMergeState(location, results[1]!.stdout, enriched);
+    const entry = parseWslFullBatchBase(results, 0);
+    if (!entry) {
+      const revParse = results[0];
+      throw new Error(revParse?.error || revParse?.stderr || "WSL git rev-parse failed");
+    }
+    if (!entry.base.isRepo) return entry.base;
+    const enriched = await this.enrichStatusInternal(location, entry.base);
+    return this.applyMergeState(location, entry.statusOutput, enriched);
   }
 
   /**
@@ -444,17 +549,10 @@ export class GitStatusService {
     const out: Record<string, GitStatusResult> = {};
     await Promise.all(
       worktreePaths.map(async (path, i) => {
-        const off = i * PER_WORKTREE_CMDS;
-        const isRepo = results[off]!.ok;
-        const statusOutput = results[off + 1]!.stdout;
-        const base = buildGitStatusResultFromOutputs({
-          isRepo,
-          statusOutput,
-          remoteOutput: results[off + 2]!.stdout,
-          stagedNumstat: numstatFromBatchResult(results[off + 3]),
-          unstagedNumstat: numstatFromBatchResult(results[off + 4]),
-        });
-        if (!isRepo) {
+        const entry = parseWslFullBatchBase(results, i * PER_WORKTREE_CMDS);
+        if (!entry) return;
+        const { base, statusOutput } = entry;
+        if (!base.isRepo) {
           out[path] = base;
           return;
         }
@@ -498,15 +596,8 @@ export class GitStatusService {
     const out: Record<string, GitStatusResult> = {};
     for (let i = 0; i < worktreePaths.length; i += 1) {
       const off = i * PER_WORKTREE_CMDS;
-      const statusResult = results[off];
-      if (!statusResult) continue;
-      const untrackedResult = results[off + 1];
-      out[worktreePaths[i]!] = statusResult.ok
-        ? buildGitStatusSummaryFromOutput(
-            statusResult.stdout,
-            untrackedResult?.ok ? untrackedResult.stdout : "",
-          )
-        : nonRepoSummaryStatus();
+      const summary = parseWslSummaryBatchEntry(results[off], results[off + 1]);
+      if (summary) out[worktreePaths[i]!] = summary;
     }
     return out;
   }
@@ -893,19 +984,7 @@ export class GitStatusService {
     }
 
     if (!entry.isRepo) {
-      return {
-        isRepo: false,
-        branch: "",
-        tracking: "",
-        hasRemote: false,
-        remoteInfo: null,
-        ahead: 0,
-        behind: 0,
-        staged: [],
-        unstaged: [],
-        totalInsertions: 0,
-        totalDeletions: 0,
-      };
+      return nonRepoStatus();
     }
 
     const { hasRemote, remoteInfo } = parseRemoteInfo(entry.remoteOutput ?? "");

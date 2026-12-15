@@ -66,16 +66,17 @@ const basePr: PrData = {
 };
 
 describe("GitBadge", () => {
-  it("keeps a blocked compact badge at the inline size and active treatment", () => {
+  it("keeps a compact badge at the inline size and active treatment when PR polling is blocked", () => {
     useGitStore.getState().setGithubPollingProblem("project-1", {
       kind: "authentication",
       executionHost: "host",
       retryAt: "later",
     });
     render(<GitBadge projectId="project-1" projectName="Project" compact isActive />);
-    const badge = screen.getByRole("button", { name: /PR data is unavailable/ });
+    const badge = screen.getByRole("button", { name: "Git status for Project" });
     expect(badge.className).toContain("poracode-compact-git-badge");
     expect(badge.className).toContain("bg-accent/15");
+    expect(badge.querySelector(".lucide-triangle-alert")).toBeNull();
   });
   beforeEach(() => {
     ghGetPrForBranchMock.mockReset();
@@ -445,5 +446,186 @@ describe("GitBadge", () => {
       }
     });
     expect(useGitStore.getState().prData[buildBranchPrKey("project-1")]?.number).toBe(2);
+  });
+
+  it("shows local diff counts and worktree icon while PR polling is blocked", () => {
+    useGitStore.setState({
+      worktreeStatuses: {
+        "/wt/feature": makeStatus({ totalInsertions: 199, totalDeletions: 53 }),
+      },
+      ghAvailable: { "project-1": true },
+      githubPollingProblems: {
+        "project-1": { kind: "authentication", executionHost: "host", retryAt: "later" },
+      },
+    });
+
+    render(
+      <GitBadge
+        projectId="project-1"
+        projectName="feature/pr"
+        worktreePath="/wt/feature"
+        fallbackToWorktreeIcon
+      />,
+    );
+
+    const badge = screen.getByRole("button", { name: "Git status for feature/pr" });
+    expect(screen.getByText("+199")).toBeInTheDocument();
+    expect(screen.getByText("-53")).toBeInTheDocument();
+    expect(badge.querySelector(".lucide-git-fork")).not.toBeNull();
+    expect(badge.querySelector(".lucide-triangle-alert")).toBeNull();
+    expect(screen.queryByText(/PR data is unavailable/)).toBeNull();
+  });
+
+  it("does not synthesize a create-PR icon while PR polling is blocked", () => {
+    useGitStore.setState({
+      worktreeStatuses: { "/wt/feature": makeStatus() },
+      ghAvailable: { "project-1": true },
+      githubPollingProblems: {
+        "project-1": { kind: "authentication", executionHost: "host", retryAt: "later" },
+      },
+    });
+
+    render(
+      <GitBadge
+        projectId="project-1"
+        projectName="feature/pr"
+        worktreePath="/wt/feature"
+        fallbackToWorktreeIcon
+      />,
+    );
+
+    const badge = screen.getByRole("button", { name: "Git status for feature/pr" });
+    expect(badge.querySelector(".lucide-git-pull-request")).toBeNull();
+    expect(badge.querySelector(".lucide-git-fork")).not.toBeNull();
+  });
+
+  it("keeps cached PR status alongside local changes when PR polling is blocked", () => {
+    useGitStore.setState({
+      worktreeStatuses: {
+        "/wt/feature": makeStatus({ totalInsertions: 12, totalDeletions: 3 }),
+      },
+      prData: { "/wt/feature": basePr },
+      ghAvailable: { "project-1": true },
+      githubPollingProblems: {
+        "project-1": { kind: "authentication", executionHost: "host", retryAt: "later" },
+      },
+    });
+
+    render(
+      <GitBadge
+        projectId="project-1"
+        projectName="feature/pr"
+        worktreePath="/wt/feature"
+        fallbackToWorktreeIcon
+      />,
+    );
+
+    const badge = screen.getByRole("button", { name: "Git status for feature/pr: Open" });
+    expect(screen.getByText("+12")).toBeInTheDocument();
+    expect(screen.getByText("-3")).toBeInTheDocument();
+    expect(badge.querySelector(".lucide-git-pull-request")).not.toBeNull();
+    expect(badge.querySelector(".lucide-triangle-alert")).toBeNull();
+  });
+
+  it("skips background project PR lookup while blocked and still renders project diff counts", async () => {
+    useAppStore.setState({
+      projects: [
+        {
+          id: "project-1",
+          name: "Project",
+          location: { kind: "posix", path: "/repo" },
+          createdAt: "2026-06-02T00:00:00.000Z",
+        },
+      ],
+    });
+    useGitStore.setState({
+      statuses: {
+        "project-1": makeStatus({ totalInsertions: 8, totalDeletions: 2 }),
+      },
+      ghAvailable: { "project-1": true },
+      githubPollingProblems: {
+        "project-1": { kind: "authentication", executionHost: "host", retryAt: "later" },
+      },
+    });
+
+    render(<GitBadge projectId="project-1" projectName="Project" />);
+
+    expect(screen.getByText("+8")).toBeInTheDocument();
+    expect(screen.getByText("-2")).toBeInTheDocument();
+    expect(ghGetPrForBranchMock).not.toHaveBeenCalled();
+
+    // Recovery: clearing the polling problem resumes background project PR lookup.
+    ghGetPrForBranchMock.mockResolvedValueOnce(basePr);
+    await act(async () => {
+      useGitStore.getState().setGithubPollingProblem("project-1", null);
+    });
+    await waitFor(() => {
+      expect(ghGetPrForBranchMock).toHaveBeenCalledTimes(1);
+    });
+    const recoveredBadge = screen.getByRole("button", { name: "Git status for Project: Open" });
+    expect(recoveredBadge.querySelector(".lucide-git-pull-request")).not.toBeNull();
+  });
+
+  it("restores worktree create-PR icon when a PR polling problem clears", async () => {
+    useGitStore.setState({
+      worktreeStatuses: { "/wt/feature": makeStatus() },
+      ghAvailable: { "project-1": true },
+      githubPollingProblems: {
+        "project-1": { kind: "authentication", executionHost: "host", retryAt: "later" },
+      },
+    });
+
+    render(
+      <GitBadge
+        projectId="project-1"
+        projectName="feature/pr"
+        worktreePath="/wt/feature"
+        fallbackToWorktreeIcon
+      />,
+    );
+
+    const blocked = screen.getByRole("button", { name: "Git status for feature/pr" });
+    expect(blocked.querySelector(".lucide-git-pull-request")).toBeNull();
+    expect(blocked.querySelector(".lucide-git-fork")).not.toBeNull();
+
+    await act(async () => {
+      useGitStore.getState().setGithubPollingProblem("project-1", null);
+    });
+
+    expect(blocked.querySelector(".lucide-git-pull-request")).not.toBeNull();
+    expect(blocked.querySelector(".lucide-git-fork")).toBeNull();
+  });
+
+  it("preserves non-repo indicator and dirty compact sizing while PR polling is blocked", () => {
+    useGitStore.setState({
+      statuses: { "project-1": makeStatus({ isRepo: false }) },
+      githubPollingProblems: {
+        "project-1": { kind: "authentication", executionHost: "host", retryAt: "later" },
+      },
+    });
+
+    const { rerender } = render(<GitBadge projectId="project-1" projectName="Project" />);
+    const nonRepo = screen.getByRole("button", {
+      name: "Git status for Project: not a Git repository",
+    });
+    expect(nonRepo.querySelector(".lucide-git-branch-minus")).not.toBeNull();
+    expect(nonRepo.querySelector(".lucide-triangle-alert")).toBeNull();
+
+    act(() => {
+      useGitStore.setState({
+        statuses: { "project-1": makeStatus({ totalInsertions: 5, totalDeletions: 1 }) },
+        githubPollingProblems: {
+          "project-1": { kind: "authentication", executionHost: "host", retryAt: "later" },
+        },
+      });
+      rerender(<GitBadge projectId="project-1" projectName="Project" compact isActive />);
+    });
+
+    const dirtyCompact = screen.getByRole("button", { name: "Git status for Project" });
+    expect(dirtyCompact.className).toContain("poracode-compact-git-badge");
+    expect(dirtyCompact.className).toContain("bg-accent/15");
+    expect(screen.getByText("+5")).toBeInTheDocument();
+    expect(screen.getByText("-1")).toBeInTheDocument();
+    expect(dirtyCompact.querySelector(".lucide-triangle-alert")).toBeNull();
   });
 });
