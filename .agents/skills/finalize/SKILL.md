@@ -9,10 +9,11 @@ The user's invocation authorizes this entire workflow, including readiness and m
 Stay in the current worktree and keep its existing non-master branch. Preserve unrelated changes and staged work.
 If the target or ownership is genuinely ambiguous, resolve it before publication.
 
-1. Read repository instructions and inspect the full intended diff against `origin/master`, including committed,
+1. Read repository instructions and inspect the full intended diff from the merge base with `origin/master`, including committed,
    staged, unstaged, and untracked work. Record the starting branch, HEAD, and paths.
    Keep a compact record of completed checks, their commands/results, and the tree or affected files they covered.
-   Reuse evidence from this session when its inputs are unchanged; committing alone does not invalidate it.
+   Start with the implementation results and any running checks. Wait for the existing job once.
+   Follow the integration rule in `AGENTS.md` before QA. Entering Finalize never requires a base update.
 2. Run `deep-review` in fix mode. Validate findings and fix in-scope issues without unrelated cleanup.
 3. Use `interactive-testing` for real manual QA of affected app behavior, with an isolated managed session. Add
    `provider-chat-smoke` or `mobile-apps` when applicable. Record real interactions and outcomes; tests do not replace
@@ -23,8 +24,9 @@ If the target or ownership is genuinely ambiguous, resolve it before publication
    skip them otherwise. When that pass finishes, delete its smoke session directory, as interactive-testing requires.
    Finish heavy app builds before starting local tests; avoid overlapping baseline/branch builds and test runs.
    Reuse valid captures and managed builds while their relevant source, fixtures, and runtime inputs are unchanged.
-4. Fix confirmed QA issues. Apply the integration rule in `AGENTS.md` before final checks. Follow the
-   `verify` skill for the whole branch. Use the full gate for broad diffs or when the planner falls
+4. Fix confirmed QA issues. Follow the `verify` skill for the whole branch. For a previous focused pass
+   use `bun run test --since origin/master --reuse-passed` under that skill's reuse rules. Carry the
+   same evidence through publication. Use the full gate for broad diffs or when the planner falls
    back to the full unit suite. Run applicable conditional checks once. Use local CI for platform-specific
    diagnosis or requested reproduction. Report hosted-only checks in the PR, including macOS jobs
    skipped on Windows, and verify them before merge.
