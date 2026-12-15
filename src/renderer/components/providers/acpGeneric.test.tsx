@@ -61,16 +61,35 @@ describe("generic ACP composer controls", () => {
 
     const permission = controls.find(isToggleControl);
     expect(permission).toMatchObject({
-      label: "Supervised",
+      label: "Trusted",
       iconKind: "permission",
-      isSelected: false,
+      isSelected: true,
     });
 
     if (!permission) {
       throw new Error("Expected permission toggle");
     }
-    permission.onChange?.(true);
-    expect(onConfigChange).toHaveBeenCalledWith({ approvalPolicy: "never" });
+    permission.onChange?.(false);
+    expect(onConfigChange).toHaveBeenCalledWith({ approvalPolicy: "default" });
+
+    const explicitDefault = buildControls(
+      {
+        ...baseCapabilities,
+        approvalPolicies: [
+          { id: "default", label: "Supervised" },
+          { id: "never", label: "Trusted" },
+        ],
+      },
+      { model: "model-a", approvalPolicy: "default" },
+    );
+    const defaultPermission = explicitDefault.controls.find(isToggleControl);
+    expect(defaultPermission).toMatchObject({
+      label: "Supervised",
+      iconKind: "permission",
+      isSelected: false,
+    });
+    defaultPermission?.onChange?.(true);
+    expect(explicitDefault.onConfigChange).toHaveBeenCalledWith({ approvalPolicy: "never" });
   });
 
   it("labels enabled synthetic bypass as Trusted", () => {

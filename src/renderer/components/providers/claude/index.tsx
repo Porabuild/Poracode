@@ -4,7 +4,7 @@ import { ClaudeIcon } from "./ClaudeIcon";
 import providerManifest from "./manifest";
 import { approvalPolicyDropdown, planWorkToggle } from "../composerControlBuilders";
 import { registerProviderIcon } from "../ProviderIcon";
-import { registerComposerControls } from "../providerComposer";
+import { registerComposerControls, registerConfigNormalizer } from "../providerComposer";
 import { registerCommitGenDefaults } from "../commitGen";
 import { registerConflictResolverDefaults } from "../conflictResolver";
 import { registerTitleGenDefaults } from "../titleGen";
@@ -38,6 +38,12 @@ registerConflictResolverDefaults(PROVIDER_KIND, {
   model: "claude-opus-4-8",
   effort: "high",
 });
+
+registerConfigNormalizer(PROVIDER_KIND, ({ config }) =>
+  !isClaudeAutoCapable(config.model) && (!config.approvalPolicy || config.approvalPolicy === "auto")
+    ? { approvalPolicy: "bypassPermissions" }
+    : {},
+);
 
 registerComposerControls(PROVIDER_KIND, ({ capabilities, config, isDisabled, onConfigChange }) => {
   const isPlanMode = (config.mode ?? "agent") !== "agent";

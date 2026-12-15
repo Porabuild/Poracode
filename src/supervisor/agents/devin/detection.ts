@@ -52,7 +52,7 @@ export const devinDefaultCapabilities: AgentCapability = {
   presentationMode: "terminal",
   presentationModes: ["terminal", "gui"],
   mcpScope: { terminal: "none", gui: "launch" },
-  defaultApprovalPolicy: "smart",
+  defaultApprovalPolicy: "bypass",
   presentationCapabilities: { gui: { defaultApprovalPolicy: "bypass" } },
   // Goal objectives title new Devin threads instead of the literal command.
   threadTitleCommands: [DEVIN_GOAL_THREAD_TITLE_COMMAND],

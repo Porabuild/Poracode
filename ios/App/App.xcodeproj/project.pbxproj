@@ -922,6 +922,7 @@
 		D398B9236C7D48EF805B93F8 /* WhisperKit in Frameworks */ = {isa = PBXBuildFile; productRef = 149B472DCF014530B477C0D2 /* WhisperKit */; };
 		65F7AEDB3DBC4DE2AC91AE8C /* VoiceInputTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 71FCB427B0B8471D8C531B90 /* VoiceInputTests.swift */; };
 		C0DECF000000000000000003 /* ComposerPreferencesTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = C0DECF000000000000000002 /* ComposerPreferencesTests.swift */; };
+		C0DECF000000000000000023 /* PermissionModesTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = C0DECF000000000000000022 /* PermissionModesTests.swift */; };
 		C0DEAF000000000000000003 /* WorkflowLivenessTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = C0DEAF000000000000000002 /* WorkflowLivenessTests.swift */; };
 		C0DEAF000000000000000007 /* WorkflowActivityGatewayTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = C0DEAF000000000000000006 /* WorkflowActivityGatewayTests.swift */; };
 		C0DEAF000000000000000005 /* NativeWorkflowJourneyUITests.swift in Sources */ = {isa = PBXBuildFile; fileRef = C0DEAF000000000000000004 /* NativeWorkflowJourneyUITests.swift */; };
@@ -1945,6 +1946,7 @@
 		2747D0297086470C977DE795 /* CrewRosterDraftTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CrewRosterDraftTests.swift; sourceTree = "<group>"; };
 		71FCB427B0B8471D8C531B90 /* VoiceInputTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = VoiceInputTests.swift; sourceTree = "<group>"; };
 		C0DECF000000000000000002 /* ComposerPreferencesTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ComposerPreferencesTests.swift; sourceTree = "<group>"; };
+		C0DECF000000000000000022 /* PermissionModesTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PermissionModesTests.swift; sourceTree = "<group>"; };
 		C0DEAF000000000000000002 /* WorkflowLivenessTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WorkflowLivenessTests.swift; sourceTree = "<group>"; };
 		C0DEAF000000000000000006 /* WorkflowActivityGatewayTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WorkflowActivityGatewayTests.swift; sourceTree = "<group>"; };
 		C0DEAF000000000000000004 /* NativeWorkflowJourneyUITests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NativeWorkflowJourneyUITests.swift; sourceTree = "<group>"; };
@@ -3352,6 +3354,7 @@
 				D1A35A04C63A44E7A5F7A8DB /* CrewRuntimeLaunchTests.swift */,
 				71FCB427B0B8471D8C531B90 /* VoiceInputTests.swift */,
 				C0DECF000000000000000002 /* ComposerPreferencesTests.swift */,
+				C0DECF000000000000000022 /* PermissionModesTests.swift */,
 				C0DECF000000000000000012 /* ProviderOrderPreferencesTests.swift */,
 				C0DEAF000000000000000002 /* WorkflowLivenessTests.swift */,
 				C0DEB1000000000000000002 /* ToolPresentationTests.swift */,
@@ -4761,6 +4764,7 @@
 				8776E400A4194CF69E582DAB /* CrewRuntimeLaunchTests.swift in Sources */,
 				65F7AEDB3DBC4DE2AC91AE8C /* VoiceInputTests.swift in Sources */,
 				C0DECF000000000000000003 /* ComposerPreferencesTests.swift in Sources */,
+				C0DECF000000000000000023 /* PermissionModesTests.swift in Sources */,
 				C0DECF000000000000000013 /* ProviderOrderPreferencesTests.swift in Sources */,
 				C0DEAF000000000000000003 /* WorkflowLivenessTests.swift in Sources */,
 				C0DEB1000000000000000003 /* ToolPresentationTests.swift in Sources */,

@@ -1,5 +1,6 @@
 // Explicit registration only. These provider-owned declarations are pure data:
 // the host codec and renderer migration must apply exactly the same policy.
+import { acpGenericStatusCachePolicy } from "@/supervisor/agents/acp-generic/statusCache";
 import { antigravityStatusCachePolicy } from "@/supervisor/agents/antigravity/statusCache";
 import { claudeStatusCachePolicy } from "@/supervisor/agents/claude/statusCache";
 import { codexStatusCachePolicy } from "@/supervisor/agents/codex/statusCache";
@@ -23,6 +24,7 @@ export interface AgentStatusCachePolicy {
 }
 
 const policies: readonly AgentStatusCachePolicy[] = [
+  acpGenericStatusCachePolicy,
   antigravityStatusCachePolicy,
   claudeStatusCachePolicy,
   codexStatusCachePolicy,

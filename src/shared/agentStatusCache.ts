@@ -10,7 +10,7 @@ import {
 } from "./contracts/agent";
 
 // The supervisor, passive owner inventory, and renderer migration share this
-// codec. v67-v89 have compatible shapes; provider-owned policies invalidate only
+// codec. v67-v90 have compatible shapes; provider-owned policies invalidate only
 // changed derivations. Older/future generations still refuse in full. v71 adds
 // the optional workflow-mode capability fields; only Claude rows are re-probed.
 // v72 refreshes Pi models from the user's scoped settings.
@@ -51,7 +51,10 @@ import {
 // rows; clients relabel the bypass option by classification, not cached text.
 // v90 re-probes Antigravity, whose Chat runtime row dropped the Auto posture,
 // and Qoder, which now declares the `auto` mode its newer CLIs advertise.
-export const STATUS_CACHE_VERSION = 90;
+// v91 moves provider default permission postures to Trusted and drops eager
+// auto-reviewer defaults where full bypass is the default. Affected providers
+// re-probe through their policies; unaffected providers retain their cached rows.
+export const STATUS_CACHE_VERSION = 91;
 const MINIMUM_COMPATIBLE_STATUS_CACHE_VERSION = 67;
 
 export interface AgentStatusCacheSnapshot {

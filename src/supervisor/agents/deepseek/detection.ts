@@ -19,7 +19,7 @@ export const deepSeekDefaultCapabilities: AgentCapability = {
     { id: "auto-review", label: "Auto Review" },
     { id: "bypassPermissions", label: "Trusted" },
   ],
-  defaultApprovalPolicy: "auto-review",
+  defaultApprovalPolicy: "bypassPermissions",
   bypassPermissions: { approvalPolicy: "bypassPermissions" },
   autoApproval: { approvalPolicy: "auto-review" },
   sandboxModes: [],

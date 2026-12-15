@@ -222,24 +222,40 @@ export function buildNonFamilyModelPickPatch(input: {
   agent: AgentStatus;
   picked: ReturnType<typeof normalizePickedProviderModel>;
   contextSize: string | undefined;
+  approvalPolicy?: string;
   providerConfigs: Record<string, ProviderDraftConfig>;
   providerModelPreferences: Record<string, Record<string, ProviderModelPreference>>;
   overrides?: ModelPickOverrides;
 }): Partial<ThreadConfig> {
-  const { agent, picked, contextSize, providerConfigs, providerModelPreferences, overrides } =
-    input;
+  const {
+    agent,
+    picked,
+    contextSize,
+    approvalPolicy,
+    providerConfigs,
+    providerModelPreferences,
+    overrides,
+  } = input;
   const modelPreference = resolveProviderModelPreference(
     agent.kind,
     picked.model,
     providerConfigs,
     providerModelPreferences,
   );
+  const effectiveApproval = approvalPolicy || agent.capabilities.defaultApprovalPolicy;
+  const fallback =
+    contextSize || effectiveApproval
+      ? {
+          ...(contextSize ? { contextSize } : {}),
+          ...(effectiveApproval ? { approvalPolicy: effectiveApproval } : {}),
+        }
+      : undefined;
   const modelPatch = patchConfigForPickedModel({
     capabilities: agent.capabilities,
     agentKind: agent.kind,
     picked,
     ...(modelPreference ? { preference: modelPreference } : {}),
-    ...(contextSize ? { fallback: { contextSize } } : {}),
+    ...(fallback ? { fallback } : {}),
     ...(overrides ? { overrides } : {}),
   });
   return {

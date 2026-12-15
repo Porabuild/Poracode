@@ -641,4 +641,45 @@ describe("migrateAgentStatusCache", () => {
       wslLoaded: false,
     });
   });
+
+  it("re-probes v86 rows invalidated by v91 permission capability policies across native and WSL", () => {
+    const staleKinds = [
+      "claude",
+      "codex",
+      "codex:work",
+      "qwen",
+      "devin",
+      "deepseek",
+      "fx",
+      "acp-generic:example",
+    ];
+    const staleNative = staleKinds.map((kind) => makeStatus({ kind, label: kind }));
+    const staleWsl = staleNative.map((entry) => ({
+      ...entry,
+      envKind: "wsl" as const,
+      envDistro: "Ubuntu",
+    }));
+    const keptKinds = ["antigravity", "qoder", "opencode"].map((kind) =>
+      makeStatus({ kind, label: kind }),
+    );
+    const keptWsl = keptKinds.map((entry) => ({
+      ...entry,
+      envKind: "wsl" as const,
+      envDistro: "Ubuntu",
+    }));
+    const previous = {
+      agentStatuses: [...staleNative, ...keptKinds],
+      wslAgentStatuses: [...staleWsl, ...keptWsl],
+      windowsLoaded: true,
+      wslLoaded: true,
+    };
+    expect(migrateAgentStatusCache(previous, 86)).toEqual({
+      ...previous,
+      hasCompletedDiscovery: true,
+      agentStatuses: keptKinds,
+      wslAgentStatuses: keptWsl,
+      windowsLoaded: false,
+      wslLoaded: false,
+    });
+  });
 });

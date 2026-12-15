@@ -267,7 +267,9 @@ internal class HomeQuickComposeCatalog(
                 ?: configuration.model
         }
         val base = if (model == configuration.model) configuration else applyModel(configuration, model)
-        val composerDefault = if (base.approvalPolicy == null) permissionModes.composerDefault() else null
+        val keepBasePermissions = base.approvalPolicy != null &&
+            (approvalPolicies.isEmpty() || approvalPolicies.any { it.id == base.approvalPolicy })
+        val composerDefault = if (keepBasePermissions) null else permissionModes.composerDefault()
         // A model-bound relation owns Effort/Fast as encoded coordinates:
         // restore and save keep the exact UID and the stored seeds — inert or
         // meaningful — untouched, so legacy overrides stay with the supervisor.
@@ -305,20 +307,16 @@ internal class HomeQuickComposeCatalog(
             workflows = launchWorkflows(base, base.model),
             mode = normalizeOptional(base.mode, modes),
             // A provider default the picker would hide starts the draft on
-            // Auto (else Trusted) with its declared companions, unless the
+            // Trusted (else Auto) with its declared companions, unless the
             // host shows all permission modes.
             approvalPolicy = normalizeOptional(
-                base.approvalPolicy ?: composerDefault?.approvalPolicy
-                    ?: (capabilities["bypassPermissions"] as? JsonObject)
-                    ?.get("preferDeclaredApprovalPolicy")
-                    ?.let { it as? JsonPrimitive }
-                    ?.booleanOrNull
-                    ?.takeIf { it }
-                    ?.let { capabilities["defaultApprovalPolicy"]?.stringOrNull() },
+                (base.approvalPolicy.takeIf { keepBasePermissions }) ?: composerDefault?.approvalPolicy,
                 approvalPolicies,
+                composerDefault?.approvalPolicy ?: capabilities["defaultApprovalPolicy"]?.stringOrNull(),
             ),
-            approvalsReviewer = base.approvalsReviewer ?: composerDefault?.approvalsReviewer,
-            sandboxMode = base.sandboxMode ?: composerDefault?.sandboxMode,
+            approvalsReviewer = (base.approvalsReviewer.takeIf { keepBasePermissions })
+                ?: composerDefault?.approvalsReviewer,
+            sandboxMode = (base.sandboxMode.takeIf { keepBasePermissions }) ?: composerDefault?.sandboxMode,
         )
     }
 

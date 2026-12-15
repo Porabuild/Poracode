@@ -308,7 +308,7 @@ describe("agent status cache", () => {
     const service = runtime.agentStatusService as unknown as {
       readCachedStatuses(distros: string[]): unknown;
     };
-    expect(STATUS_CACHE_VERSION).toBe(90);
+    expect(STATUS_CACHE_VERSION).toBe(91);
     expect(service.readCachedStatuses([])).toEqual({ windows: [], wsl: [], fromCache: false });
   });
   it("invalidates v32 snapshots so connected accounts and credentials are re-probed", async () => {
@@ -330,7 +330,7 @@ describe("agent status cache", () => {
     const service = runtime.agentStatusService as unknown as {
       readCachedStatuses(distros: string[]): unknown;
     };
-    expect(STATUS_CACHE_VERSION).toBe(90);
+    expect(STATUS_CACHE_VERSION).toBe(91);
     expect(service.readCachedStatuses([])).toEqual({ windows: [], wsl: [], fromCache: false });
   });
 
@@ -371,7 +371,7 @@ describe("agent status cache", () => {
     const service = runtime.agentStatusService as unknown as {
       readCachedStatuses(distros: string[]): unknown;
     };
-    expect(STATUS_CACHE_VERSION).toBe(90);
+    expect(STATUS_CACHE_VERSION).toBe(91);
     expect(service.readCachedStatuses([])).toEqual({ windows: [], wsl: [], fromCache: false });
   });
   it("invalidates v22 native terminal-only Muse statuses", async () => {
@@ -417,7 +417,7 @@ describe("agent status cache", () => {
       }
     ).readCachedStatuses(["Ubuntu"]);
 
-    expect(STATUS_CACHE_VERSION).toBe(90);
+    expect(STATUS_CACHE_VERSION).toBe(91);
     expect(cached).toEqual({ windows: [], wsl: [], fromCache: false });
   });
 
@@ -468,7 +468,7 @@ describe("agent status cache", () => {
       }
     ).readCachedStatuses(["Ubuntu"]);
 
-    expect(STATUS_CACHE_VERSION).toBe(90);
+    expect(STATUS_CACHE_VERSION).toBe(91);
     expect(cached).toEqual({ windows: [], wsl: [], fromCache: false });
   });
 
@@ -508,7 +508,7 @@ describe("agent status cache", () => {
       }
     ).readCachedStatuses([]);
 
-    expect(STATUS_CACHE_VERSION).toBe(90);
+    expect(STATUS_CACHE_VERSION).toBe(91);
     expect(cached).toEqual({ windows: [], wsl: [], fromCache: false });
   });
 
@@ -549,7 +549,7 @@ describe("agent status cache", () => {
       }
     ).readCachedStatuses([]);
 
-    expect(STATUS_CACHE_VERSION).toBe(90);
+    expect(STATUS_CACHE_VERSION).toBe(91);
     expect(cached).toEqual({ windows: [], wsl: [], fromCache: false });
   });
 
@@ -604,7 +604,7 @@ describe("agent status cache", () => {
         }
       ).readCachedStatuses([]);
 
-      expect(STATUS_CACHE_VERSION).toBe(90);
+      expect(STATUS_CACHE_VERSION).toBe(91);
       expect(cached).toEqual({
         windows: [expect.objectContaining({ kind: "opencode" })],
         wsl: [],
@@ -647,7 +647,7 @@ describe("agent status cache", () => {
       }
     ).readCachedStatuses([]);
 
-    expect(STATUS_CACHE_VERSION).toBe(90);
+    expect(STATUS_CACHE_VERSION).toBe(91);
     expect(cached).toEqual({ windows: [], wsl: [], fromCache: false });
   });
 
@@ -690,7 +690,7 @@ describe("agent status cache", () => {
       }
     ).readCachedStatuses([]);
 
-    expect(STATUS_CACHE_VERSION).toBe(90);
+    expect(STATUS_CACHE_VERSION).toBe(91);
     expect(cached).toEqual({ windows: [], wsl: [], fromCache: false });
   });
 
@@ -729,7 +729,7 @@ describe("agent status cache", () => {
       }
     ).readCachedStatuses([]);
 
-    expect(STATUS_CACHE_VERSION).toBe(90);
+    expect(STATUS_CACHE_VERSION).toBe(91);
     expect(cached).toEqual({ windows: [], wsl: [], fromCache: false });
   });
 
@@ -762,7 +762,7 @@ describe("agent status cache", () => {
         readCachedStatuses: (distros: readonly string[]) => unknown;
       }
     ).readCachedStatuses(["Ubuntu"]);
-    expect(STATUS_CACHE_VERSION).toBe(90);
+    expect(STATUS_CACHE_VERSION).toBe(91);
     expect(cached).toEqual({ windows: [], wsl: [], fromCache: false });
   });
 
@@ -802,7 +802,7 @@ describe("agent status cache", () => {
         readCachedStatuses: (distros: readonly string[]) => unknown;
       }
     ).readCachedStatuses([]);
-    expect(STATUS_CACHE_VERSION).toBe(90);
+    expect(STATUS_CACHE_VERSION).toBe(91);
     expect(cached).toEqual({ windows: [], wsl: [], fromCache: false });
   });
 
@@ -833,7 +833,7 @@ describe("agent status cache", () => {
         readCachedStatuses: (distros: readonly string[]) => unknown;
       }
     ).readCachedStatuses([]);
-    expect(STATUS_CACHE_VERSION).toBe(90);
+    expect(STATUS_CACHE_VERSION).toBe(91);
     expect(cached).toEqual({ windows: [], wsl: [], fromCache: false });
   });
 
@@ -947,7 +947,7 @@ describe("agent status cache", () => {
         }
       ).readCachedStatuses(["Ubuntu"]);
 
-      expect(STATUS_CACHE_VERSION).toBe(90);
+      expect(STATUS_CACHE_VERSION).toBe(91);
       expect(cached.fromCache).toBe(false);
       expect(cached.windows.map((status) => status.kind)).toEqual(["opencode"]);
       expect(cached.wsl.map((status) => status.kind)).toEqual(["opencode"]);
@@ -1036,7 +1036,7 @@ describe("agent status cache", () => {
         }
       ).readCachedStatuses(["Ubuntu"]);
 
-      expect(STATUS_CACHE_VERSION).toBe(90);
+      expect(STATUS_CACHE_VERSION).toBe(91);
       expect(cached.fromCache).toBe(false);
       expect(cached.windows.map((status) => status.kind)).toEqual(["opencode"]);
       expect(cached.wsl.map((status) => status.kind)).toEqual(["opencode"]);

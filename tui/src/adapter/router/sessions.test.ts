@@ -1935,3 +1935,78 @@ test("a named runtime launches the canonical model and persists the runtime pin"
     await rm(home, { recursive: true, force: true });
   }
 });
+
+test("propagates capability defaultApprovalsReviewer when launching a new thread", async () => {
+  const home = await mkdtemp(join(tmpdir(), "poracode-tui-reviewer-"));
+  const previous = process.env.PORACODE_TUI_HOME;
+  process.env.PORACODE_TUI_HOME = home;
+  try {
+    const project = remoteProjectSchema.parse({
+      id: "project-1",
+      name: "project",
+      location: { kind: "windows", path: "C:/repo" },
+      createdAt: "2026-01-01T00:00:00.000Z",
+    });
+    const starts: Parameters<RemoteDesktopClient["startNewThread"]>[0][] = [];
+    const client = {
+      boundedProjectListPage: async () => ({ projects: [project] }),
+      agentStatuses: async () => ({
+        windows: [
+          agentStatusSchema.parse({
+            kind: "codex",
+            label: "Codex",
+            installed: true,
+            authState: "authenticated",
+            capabilities: {
+              presentationModes: ["gui"],
+              presentationMode: "gui",
+              models: [{ id: "gpt-5", label: "GPT-5" }],
+              defaultApprovalPolicy: "on-request",
+              defaultApprovalsReviewer: "auto_review",
+              defaultSandboxMode: "workspace-write",
+            },
+          }),
+        ],
+        wsl: [],
+      }),
+      boundedThreadListPage: async () => ({ page: { threads: [] } }),
+      callRemoteProcedure: async () => ({ directoryPath: "", entries: [] }),
+      startNewThread: async (start: Parameters<RemoteDesktopClient["startNewThread"]>[0]) => {
+        starts.push(start);
+        return { threadId: start.threadId };
+      },
+    } as unknown as RemoteDesktopClient;
+    const { value } = S.router(client, home);
+    const created = await value.handle(
+      new Request("http://poracode.invalid/api/session", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ id: "ses_reviewer", model: { providerID: "codex", id: "gpt-5" } }),
+      }),
+    );
+    expect(created.status).toBe(200);
+    const prompted = await value.handle(
+      new Request("http://poracode.invalid/api/session/ses_reviewer/prompt", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ text: "Check enterprise reviewer" }),
+      }),
+    );
+    expect(prompted.status).toBe(200);
+    expect(starts).toMatchObject([
+      {
+        agentKind: "codex",
+        config: {
+          model: "gpt-5",
+          approvalPolicy: "on-request",
+          approvalsReviewer: "auto_review",
+          sandboxMode: "workspace-write",
+        },
+      },
+    ]);
+  } finally {
+    if (previous === undefined) delete process.env.PORACODE_TUI_HOME;
+    else process.env.PORACODE_TUI_HOME = previous;
+    await rm(home, { recursive: true, force: true });
+  }
+});

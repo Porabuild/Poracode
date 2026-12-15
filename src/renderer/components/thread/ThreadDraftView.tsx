@@ -1473,6 +1473,7 @@ export function ThreadDraftView(props: ThreadDraftViewProps) {
         agent: selectedAgentForConfig,
         picked,
         contextSize,
+        ...(approvalPolicy ? { approvalPolicy } : {}),
         providerConfigs: providerConfigsRef.current,
         providerModelPreferences: providerModelPreferencesRef.current,
         ...(overrides ? { overrides } : {}),

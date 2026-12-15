@@ -4,7 +4,7 @@ import Foundation
 /// A previous conversation is only a model fallback, not a saved permission
 /// preference. Empty catalogs retain only defaults/bypass values the host names.
 /// Unless the host shows all permission modes, a provider default the picker
-/// would hide starts the draft on Auto (else Trusted) with its declared
+/// would hide starts the draft on Trusted (else Auto) with its declared
 /// reviewer and sandbox (`PermissionModes.composerCapabilities`).
 enum HomeQuickComposePermissionDefaults {
   static func resolve(

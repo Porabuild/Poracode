@@ -125,7 +125,7 @@ describe("DeepSeek Harness renderer plugin", () => {
       const agent = detectedStatus(probe);
       expect(resolveProviderDraftConfig(agent)).toMatchObject({
         model: expectedModel,
-        approvalPolicy: "auto-review",
+        approvalPolicy: "bypassPermissions",
       });
       for (const resolve of utilityResolvers) {
         expect(resolve(agent, "", "")).toMatchObject({ model: expectedModel, effort: "low" });
@@ -171,7 +171,7 @@ describe("DeepSeek Harness renderer plugin", () => {
         config: { model: accountFlash, approvalPolicy: "never" },
         presentationMode: "gui",
       }),
-    ).toEqual({ approvalPolicy: "auto-review" });
+    ).toEqual({ approvalPolicy: "bypassPermissions" });
     const onConfigChange = vi.fn<(config: Partial<ThreadConfig>) => void>();
     const hidden = getComposerControls(manifest.kind)!({
       capabilities: deepSeekDefaultCapabilities,
@@ -179,7 +179,7 @@ describe("DeepSeek Harness renderer plugin", () => {
       isDisabled: false,
       onConfigChange,
     });
-    expect(hidden[0]).toMatchObject({ kind: "toggle", label: "Auto", isSelected: false });
+    expect(hidden[0]).toMatchObject({ kind: "toggle", label: "Trusted", isSelected: true });
     const controls = getComposerControls(manifest.kind)!({
       capabilities: deepSeekDefaultCapabilities,
       config: { model: accountFlash },
@@ -189,7 +189,7 @@ describe("DeepSeek Harness renderer plugin", () => {
     });
     const permissions = controls[0]!;
     expect(permissions).toMatchObject({
-      value: "auto-review",
+      value: "bypassPermissions",
       options: [
         { id: "default", label: "Default" },
         { id: "auto-review", label: "Auto" },

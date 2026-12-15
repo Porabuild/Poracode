@@ -31,10 +31,25 @@ function advertises(capabilities: PermissionModeCapabilities, id: string | undef
   return id !== undefined && capabilities.approvalPolicies.some((policy) => policy.id === id);
 }
 
+function supportsSandboxMode(
+  capabilities: PermissionModeCapabilities,
+  sandboxMode: string | undefined,
+): sandboxMode is string {
+  return (
+    sandboxMode !== undefined &&
+    (capabilities.sandboxModes.length === 0 ||
+      capabilities.sandboxModes.some((mode) => mode.id === sandboxMode))
+  );
+}
+
 /** The advertised full-bypass ("Trusted") approval-policy id, if any. */
 export function resolveTrustedApprovalPolicy(
   capabilities: PermissionModeCapabilities,
 ): string | undefined {
+  const trustedSandbox = capabilities.bypassPermissions?.sandboxMode;
+  if (trustedSandbox && !supportsSandboxMode(capabilities, trustedSandbox)) {
+    return undefined;
+  }
   const policy = resolveUnrestrictedPermissionConfig(capabilities).approvalPolicy;
   return advertises(capabilities, policy) ? policy : undefined;
 }
@@ -132,9 +147,9 @@ export function visibleApprovalPolicies<T extends { id: string }>(
 
 /**
  * The approval policy a new composer starts with. With the setting off, a
- * provider default that would be hidden becomes Auto when declared, otherwise
- * Trusted. Host-side unattended defaults (schedules, subagents, Home scope)
- * resolve their own posture and do not read this.
+ * provider default that would be hidden becomes Trusted when available,
+ * otherwise Auto. Host-side unattended defaults (schedules, subagents, Home
+ * scope) resolve their own posture and do not read this.
  */
 export function resolveComposerDefaultApprovalPolicy(
   capabilities: PermissionModeCapabilities,
@@ -147,28 +162,35 @@ export function resolveComposerDefaultApprovalPolicy(
     return declared;
   }
   return (
-    resolveAutoApproval(capabilities)?.approvalPolicy ??
     resolveTrustedApprovalPolicy(capabilities) ??
+    resolveAutoApproval(capabilities)?.approvalPolicy ??
     declared
   );
 }
 
-function supportsSandboxMode(
-  capabilities: PermissionModeCapabilities,
-  sandboxMode: string | undefined,
-): sandboxMode is string {
-  return (
-    sandboxMode !== undefined &&
-    (capabilities.sandboxModes.length === 0 ||
-      capabilities.sandboxModes.some((mode) => mode.id === sandboxMode))
-  );
+/** Extract the non-empty default permission fields declared on `capabilities`. */
+export function resolveDefaultPermissionConfig(
+  capabilities: Pick<
+    AgentCapability,
+    "defaultApprovalPolicy" | "defaultApprovalsReviewer" | "defaultSandboxMode"
+  >,
+): { approvalPolicy?: string; approvalsReviewer?: string; sandboxMode?: string } {
+  return {
+    ...(capabilities.defaultApprovalPolicy
+      ? { approvalPolicy: capabilities.defaultApprovalPolicy }
+      : {}),
+    ...(capabilities.defaultApprovalsReviewer
+      ? { approvalsReviewer: capabilities.defaultApprovalsReviewer }
+      : {}),
+    ...(capabilities.defaultSandboxMode ? { sandboxMode: capabilities.defaultSandboxMode } : {}),
+  };
 }
 
 /**
  * Capabilities as the composer should see them: the default approval policy
- * follows {@link resolveComposerDefaultApprovalPolicy}. When the Auto posture
- * becomes the default, its declared reviewer and sandbox become the defaults
- * too, so the pair stays consistent.
+ * follows {@link resolveComposerDefaultApprovalPolicy}. When the Trusted or
+ * Auto posture becomes the default, its declared reviewer and sandbox become
+ * the defaults too, so the pair stays consistent.
  */
 export function composerPermissionCapabilities<T extends PermissionModeCapabilities>(
   capabilities: T & Pick<AgentCapability, "defaultApprovalsReviewer" | "defaultSandboxMode">,
@@ -178,44 +200,39 @@ export function composerPermissionCapabilities<T extends PermissionModeCapabilit
     capabilities,
     showAllPermissionModes,
   );
-  const currentDefaultConfig = {
-    ...(capabilities.defaultApprovalPolicy !== undefined
-      ? { approvalPolicy: capabilities.defaultApprovalPolicy }
-      : {}),
-    ...(capabilities.defaultApprovalsReviewer !== undefined
-      ? { approvalsReviewer: capabilities.defaultApprovalsReviewer }
-      : {}),
-    ...(capabilities.defaultSandboxMode !== undefined
-      ? { sandboxMode: capabilities.defaultSandboxMode }
-      : {}),
-  };
   const declaredCompanionsMatch =
     showAllPermissionModes ||
-    classifyPermissionConfig(capabilities, currentDefaultConfig) !== "restricted";
+    classifyPermissionConfig(capabilities, resolveDefaultPermissionConfig(capabilities)) !==
+      "restricted";
   if (defaultApprovalPolicy === capabilities.defaultApprovalPolicy && declaredCompanionsMatch) {
     return capabilities;
   }
+  const trustedPolicy = resolveTrustedApprovalPolicy(capabilities);
+  if (trustedPolicy !== undefined && defaultApprovalPolicy === trustedPolicy) {
+    const { defaultApprovalsReviewer: _droppedReviewer, ...withoutReviewer } = capabilities;
+    const trustedSandbox = capabilities.bypassPermissions?.sandboxMode;
+    return {
+      ...withoutReviewer,
+      defaultApprovalPolicy,
+      ...(trustedSandbox ? { defaultSandboxMode: trustedSandbox } : {}),
+    } as T;
+  }
   const auto = resolveAutoApproval(capabilities);
-  const trusted = defaultApprovalPolicy === resolveTrustedApprovalPolicy(capabilities);
-  const autoSandbox =
-    auto &&
-    defaultApprovalPolicy === auto.approvalPolicy &&
-    supportsSandboxMode(capabilities, auto.sandboxMode)
+  if (auto && defaultApprovalPolicy === auto.approvalPolicy) {
+    const autoSandbox = supportsSandboxMode(capabilities, auto.sandboxMode)
       ? auto.sandboxMode
       : undefined;
-  const trustedSandbox =
-    trusted && supportsSandboxMode(capabilities, capabilities.bypassPermissions?.sandboxMode)
-      ? capabilities.bypassPermissions?.sandboxMode
-      : undefined;
-  return {
-    ...capabilities,
-    ...(defaultApprovalPolicy !== undefined ? { defaultApprovalPolicy } : {}),
-    ...(auto && defaultApprovalPolicy === auto.approvalPolicy
-      ? {
-          ...(auto.approvalsReviewer ? { defaultApprovalsReviewer: auto.approvalsReviewer } : {}),
-          ...(autoSandbox ? { defaultSandboxMode: autoSandbox } : {}),
-        }
-      : {}),
-    ...(trustedSandbox ? { defaultSandboxMode: trustedSandbox } : {}),
-  };
+    return {
+      ...capabilities,
+      defaultApprovalPolicy,
+      ...(auto.approvalsReviewer ? { defaultApprovalsReviewer: auto.approvalsReviewer } : {}),
+      ...(autoSandbox ? { defaultSandboxMode: autoSandbox } : {}),
+    } as T;
+  }
+  return defaultApprovalPolicy !== capabilities.defaultApprovalPolicy
+    ? ({
+        ...capabilities,
+        ...(defaultApprovalPolicy !== undefined ? { defaultApprovalPolicy } : {}),
+      } as T)
+    : capabilities;
 }

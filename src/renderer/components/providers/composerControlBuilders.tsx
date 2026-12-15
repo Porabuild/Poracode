@@ -185,7 +185,7 @@ export function buildAcpComposerControls({
   if (usesSyntheticBypassToggle) {
     controls.push(
       fullAccessToggle({
-        isFullAccess: config.approvalPolicy === "never",
+        isFullAccess: (config.approvalPolicy ?? capabilities.defaultApprovalPolicy) === "never",
         isDisabled,
         onChange: (isSelected) =>
           onConfigChange({ approvalPolicy: isSelected ? "never" : "default" }),

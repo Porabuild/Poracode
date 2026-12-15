@@ -26,7 +26,10 @@ import {
   type ProjectLocation,
   type ThreadConfig,
 } from "@/shared/contracts";
-import { isFullBypassApprovalPolicy } from "@/shared/agents/unrestrictedPermissions";
+import {
+  isFullBypassApprovalPolicy,
+  resolveUnrestrictedPermissionConfig,
+} from "@/shared/agents/unrestrictedPermissions";
 import {
   authenticateAcpAgent,
   createAcpStructuredSession,
@@ -458,7 +461,13 @@ function mergeAcpProbeCapabilities(
       { id: "default", label: "Supervised" },
       { id: "never", label: "Trusted" },
     ];
-    merged.defaultApprovalPolicy = "never";
+  }
+  if (!merged.defaultApprovalPolicy) {
+    const { approvalPolicy: bypassPolicy } = resolveUnrestrictedPermissionConfig(merged);
+    if (bypassPolicy) {
+      merged.defaultApprovalPolicy = bypassPolicy;
+      merged.bypassPermissions ??= { approvalPolicy: bypassPolicy };
+    }
   }
   return merged;
 }

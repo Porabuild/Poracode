@@ -61,7 +61,7 @@ describe("createFxAdapter", () => {
     expect(argv).toEqual({
       binary: "fx",
       args: ["--model", "spacexai/grok-4.7", "--effort", "auto", "--fast"],
-      env: { FX_PERMISSION_MODE: "auto" },
+      env: { FX_PERMISSION_MODE: "full-access" },
     });
   });
 

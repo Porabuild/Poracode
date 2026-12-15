@@ -106,4 +106,33 @@ describe("decodeAgentStatusCache", () => {
       });
     },
   );
+
+  it.each(["codex", "codex:work"])(
+    "refreshes v90 Auto-review default observations for %s while keeping other providers",
+    (kind) => {
+      const stale = {
+        kind,
+        label: "Codex",
+        installed: true,
+        authState: "authenticated",
+        capabilities: agentCapabilitySchema.parse({
+          defaultApprovalPolicy: "on-request",
+          defaultApprovalsReviewer: "auto_review",
+          defaultSandboxMode: "workspace-write",
+        }),
+      };
+      const unaffected = { ...stale, kind: "unaffected", label: "Unaffected" };
+      expect(
+        decodeAgentStatusCache({
+          version: 90,
+          windows: [stale, unaffected],
+          wsl: [{ ...stale, envKind: "wsl", envDistro: "Ubuntu" }],
+        }),
+      ).toEqual({
+        state: "available",
+        version: 90,
+        statuses: { windows: [unaffected], wsl: [], fromCache: false },
+      });
+    },
+  );
 });

@@ -171,8 +171,21 @@ describe("visible approval policies", () => {
 });
 
 describe("composer default approval policy", () => {
-  it("moves a hidden default to Auto when declared", () => {
-    expect(resolveComposerDefaultApprovalPolicy(withAuto, false)).toBe("auto");
+  it("moves a hidden default to Trusted when declared and falls back to Auto", () => {
+    expect(resolveComposerDefaultApprovalPolicy(withAuto, false)).toBe("bypassPermissions");
+    const autoOnly = caps({ ...withAuto, bypassPermissions: undefined });
+    // Remove Trusted from approvalPolicies to verify fallback to Auto.
+    expect(
+      resolveComposerDefaultApprovalPolicy(
+        {
+          ...autoOnly,
+          approvalPolicies: autoOnly.approvalPolicies.filter(
+            (policy) => policy.id !== "bypassPermissions" && policy.id !== "dontAsk",
+          ),
+        },
+        false,
+      ),
+    ).toBe("auto");
   });
 
   it("moves a hidden default to Trusted when there is no Auto", () => {
@@ -192,7 +205,7 @@ describe("composer default approval policy", () => {
     ).toBe("bypassPermissions");
   });
 
-  it("applies the Auto posture's reviewer and sandbox with its default", () => {
+  it("applies Trusted companions (dropping restricted reviewer) or Auto companions when Trusted is absent", () => {
     const layered = caps({
       approvalPolicies: [
         { id: "on-request", label: "On Request" },
@@ -208,12 +221,24 @@ describe("composer default approval policy", () => {
         sandboxMode: "workspace-write",
       },
     });
-    expect(composerPermissionCapabilities(layered, false)).toMatchObject({
+    const resolvedTrusted = composerPermissionCapabilities(layered, false);
+    expect(resolvedTrusted).toMatchObject({
+      defaultApprovalPolicy: "never",
+      defaultSandboxMode: "danger-full-access",
+    });
+    expect(resolvedTrusted.defaultApprovalsReviewer).toBeUndefined();
+    expect(composerPermissionCapabilities(layered, true)).toBe(layered);
+
+    const autoOnlyLayered = caps({
+      ...layered,
+      approvalPolicies: [{ id: "on-request", label: "On Request" }],
+      bypassPermissions: undefined,
+    });
+    expect(composerPermissionCapabilities(autoOnlyLayered, false)).toMatchObject({
       defaultApprovalPolicy: "on-request",
       defaultApprovalsReviewer: "auto_review",
       defaultSandboxMode: "workspace-write",
     });
-    expect(composerPermissionCapabilities(layered, true)).toBe(layered);
   });
 
   it("does not classify a restricted sandbox as Trusted when danger-full-access is disallowed", () => {
@@ -256,6 +281,13 @@ describe("composer default approval policy", () => {
       defaultApprovalsReviewer: "auto_review",
       defaultSandboxMode: "workspace-write",
     });
+    expect(resolveTrustedApprovalPolicy(enterprise)).toBeUndefined();
+    expect(
+      resolveComposerDefaultApprovalPolicy(
+        { ...enterprise, defaultApprovalPolicy: "untrusted" },
+        false,
+      ),
+    ).toBe("on-request");
     // When trusted sandbox is not advertised, composerPermissionCapabilities does not inject it.
     const noAuto = { ...enterprise, autoApproval: undefined, defaultApprovalPolicy: "untrusted" };
     expect(composerPermissionCapabilities(noAuto, false).defaultSandboxMode).toBe("read-only");
