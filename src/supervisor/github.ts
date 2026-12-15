@@ -56,6 +56,7 @@ export { aggregateChecksStatus, mapGitHubApiRepo, parseGhAuthAccounts } from "./
 import { buildAgentCommand, primeProjectShellEnv } from "./agents/base";
 import type { RemoteBranchHead } from "./forges/types";
 import { getLocationIdentity, resolveClonedProjectPath } from "./git/exec";
+import { isTransientProcessFailure } from "./processFailure";
 import type { WslBridgeClient, WslProcessExecResult } from "./wsl/bridge/client";
 
 const execFileAsync = promisify(execFile);
@@ -238,10 +239,36 @@ export class GhUnavailableError extends Error {
 
 export function classifyError(error: unknown, operation: string): Error {
   if (error instanceof GhUnavailableError) return error;
-  const msg = error instanceof Error ? error.message : String(error);
-  const lower = msg.toLowerCase();
+  const topMsg = error instanceof Error ? error.message : String(error);
+
+  const seen = new Set<unknown>();
+  const textParts: string[] = [];
+  let hasEnoent = false;
+  let current: unknown = error;
+  while (current !== undefined && current !== null && !seen.has(current)) {
+    seen.add(current);
+    if (current instanceof GhUnavailableError) return current;
+    if (typeof current !== "object") {
+      textParts.push(String(current));
+      break;
+    }
+    const details = current as {
+      code?: unknown;
+      message?: unknown;
+      stderr?: unknown;
+      cause?: unknown;
+    };
+    if (details.code === "ENOENT") hasEnoent = true;
+    if (typeof details.message === "string") textParts.push(details.message);
+    if (typeof details.stderr === "string") textParts.push(details.stderr);
+    current = details.cause;
+  }
+
+  const combined = textParts.join("\n");
+  const lower = combined.toLowerCase();
 
   if (
+    hasEnoent ||
     lower.includes("command not found") ||
     // A shell's "gh: not found", not gh api's own "gh: Not Found (HTTP 404)".
     (lower.includes("gh: not found") && !lower.includes("(http 404)")) ||
@@ -256,7 +283,7 @@ export function classifyError(error: unknown, operation: string): Error {
   // Account-scoped failures name the account; keep them actionable instead of
   // collapsing into the generic "not authenticated" message below.
   if (lower.includes("couldn't access the github account")) {
-    return error instanceof Error ? error : new Error(msg);
+    return error instanceof Error ? error : new Error(topMsg);
   }
 
   if (
@@ -273,7 +300,7 @@ export function classifyError(error: unknown, operation: string): Error {
     );
   }
 
-  return new Error(`gh ${operation} failed: ${msg}`, { cause: error });
+  return new Error(`gh ${operation} failed: ${topMsg}`, { cause: error });
 }
 
 type GhScope = "project" | "runtime";
@@ -434,7 +461,9 @@ async function runGh(
   // Only a repository selected by Poracode may override the Git repository at cwd.
   if (projectEnv) delete projectEnv.GH_REPO;
   const direct = machineReadable || scopedPosix || projectEnv !== undefined;
-  const { stdout } = await execFileAsync(direct ? "gh" : spec.command, direct ? args : spec.args, {
+  const directCommand =
+    direct && !/^(?:.*[\\/])?gh(?:\.(?:exe|com))?$/i.test(spec.command) ? "gh" : spec.command;
+  const { stdout } = await execFileAsync(directCommand, direct ? args : spec.args, {
     windowsHide: true,
     timeout: timeoutMs,
     ...(cwd ? { cwd } : {}),
@@ -746,8 +775,16 @@ export class GitHubService {
     } else {
       try {
         token = (await service.runGh(location, ["auth", "token", "--hostname", url.host])).trim();
-      } catch {
-        throw new Error(sharedMsg("forge.credentials"));
+      } catch (error) {
+        const classified = classifyError(error, "auth token");
+        if (
+          classified instanceof GhUnavailableError ||
+          isTransientProcessFailure(error) ||
+          /could not (?:load|read) the project's direnv environment/i.test(classified.message)
+        ) {
+          throw classified;
+        }
+        throw new Error(sharedMsg("forge.credentials"), { cause: error });
       }
     }
     if (!token) throw new Error(sharedMsg("forge.credentials"));
@@ -759,9 +796,8 @@ export class GitHubService {
         repositoryEnvironment.GH_REPO,
       ),
     };
-    const login = await service.getViewerLogin(location, true);
+    const login = await service.readAuthenticatedViewerLogin(location);
     if (account && login !== account.login) throw new Error(sharedMsg("forge.accountMismatch"));
-    if (!login) throw new Error(sharedMsg("forge.credentials"));
     return {
       service,
       host: url.origin,
@@ -1094,6 +1130,24 @@ export class GitHubService {
     }
   }
 
+  private async readAuthenticatedViewerLogin(location: ProjectLocation): Promise<string> {
+    const key = locationKey(location);
+    let stdout: string;
+    try {
+      stdout = await this.runGh(location, ["api", "user", "--jq", ".login"]);
+    } catch (error) {
+      this.viewerLoginCache.delete(key);
+      throw classifyError(error, "api user");
+    }
+    const login = stdout.trim();
+    if (!login) {
+      this.viewerLoginCache.delete(key);
+      throw new Error(sharedMsg("forge.credentials"));
+    }
+    this.viewerLoginCache.set(key, login);
+    return login;
+  }
+
   private async getViewerLogin(
     location: ProjectLocation,
     forceRefresh = false,
@@ -1104,10 +1158,7 @@ export class GitHubService {
       if (cached !== undefined) return cached ?? undefined;
     }
     try {
-      const stdout = await this.runGh(location, ["api", "user", "--jq", ".login"]);
-      const login = stdout.trim();
-      this.viewerLoginCache.set(key, login || null);
-      return login || undefined;
+      return await this.readAuthenticatedViewerLogin(location);
     } catch {
       this.viewerLoginCache.set(key, null);
       return undefined;
