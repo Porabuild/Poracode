@@ -1,1 +1,1 @@
-export { AgentSettingsEmpty, SingleAgentSettings } from "./SingleAgentSettings";
+export { SingleAgentSettings } from "./SingleAgentSettings";

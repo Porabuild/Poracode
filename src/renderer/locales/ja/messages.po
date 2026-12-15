@@ -356,7 +356,7 @@ msgstr "{0}件のプロンプト - {when}"
 
 #. placeholder {0}: agent.label
 #. placeholder {1}: update.targetVersion
-#: src/renderer/views/SettingsOverlay/parts/ModelOrderSection.tsx
+#: src/renderer/views/SettingsOverlay/parts/ProviderOrderRows.tsx
 msgid "{0} queued for update to v{1}"
 msgstr "{0}はv{1}への更新待ち"
 
@@ -1815,6 +1815,10 @@ msgstr "エージェントはアクティブで準備完了です"
 msgid "Agent is currently disabled"
 msgstr "エージェントは現在無効になっています"
 
+#: src/renderer/views/SettingsOverlay/parts/SingleAgentSettings/parts/AgentBreadcrumbBar.tsx
+msgid "Agent navigation"
+msgstr "エージェントナビゲーション"
+
 #: src/renderer/views/SettingsOverlay/parts/SingleAgentSettings/SingleAgentSettings.tsx
 msgid "Agent not found"
 msgstr "エージェントが見つかりません"
@@ -1823,8 +1827,6 @@ msgstr "エージェントが見つかりません"
 msgid "Agent profile not found."
 msgstr "エージェントプロファイルが見つかりません。"
 
-#: src/renderer/views/SettingsOverlay/parts/AcpRegistrySettings.tsx
-#: src/renderer/views/SettingsOverlay/parts/MobileSettingsIndex.tsx
 #: src/renderer/views/SettingsOverlay/parts/settingsNavigation.tsx
 #: src/renderer/views/SettingsOverlay/parts/SettingsSidebar.tsx
 msgid "Agent Registry"
@@ -1881,17 +1883,16 @@ msgid "Agent's view"
 msgstr "エージェントの表示"
 
 #: src/renderer/components/thread/ThreadDockBubbles.tsx
+#: src/renderer/views/SettingsOverlay/parts/AgentsHeader.tsx
 #: src/renderer/views/SettingsOverlay/parts/MobileSettingsIndex.tsx
 #: src/renderer/views/SettingsOverlay/parts/settingsNavigation.tsx
 #: src/renderer/views/SettingsOverlay/parts/SettingsSidebar.tsx
-#: src/renderer/views/SettingsOverlay/parts/SingleAgentSettings/SingleAgentSettings.tsx
+#: src/renderer/views/SettingsOverlay/parts/SingleAgentSettings/parts/AgentBreadcrumbBar.tsx
 #: src/renderer/views/SettingsOverlay/SettingsOverlay.tsx
 msgid "Agents"
 msgstr "エージェント"
 
-#: src/renderer/views/SettingsOverlay/parts/AgentsGeneralSettings.tsx
 #: src/renderer/views/SettingsOverlay/parts/settingsNavigation.tsx
-#: src/renderer/views/SettingsOverlay/parts/SettingsSidebar.tsx
 msgid "Agents · General"
 msgstr "エージェント · 一般"
 
@@ -1899,9 +1900,17 @@ msgstr "エージェント · 一般"
 msgid "Agents classify delegated work with task tags. Manual task routes rank first, followed by matching learned routes, global Crossagents usage, normal agent usage and favorites, and built-in order."
 msgstr "エージェントはタスクタグで委任された作業を分類します。手動のタスクルートが最優先され、次に一致する学習済みルート、Crossagents全体の使用状況、通常のエージェント使用状況とお気に入り、組み込みの順序が続きます。"
 
+#: src/renderer/views/SettingsOverlay/parts/SettingsSidebar.tsx
+msgid "Agents need attention"
+msgstr "注意が必要なエージェントがあります"
+
 #: src/renderer/components/newsLine/insightContent.tsx
 msgid "Agents shipped {summary} this week"
 msgstr "今週エージェントは {summary} を完了しました"
+
+#: src/renderer/views/SettingsOverlay/parts/AgentsHeader.tsx
+msgid "Agents views"
+msgstr "エージェント表示"
 
 #: src/renderer/views/SettingsOverlay/parts/MobileSettingsIndex.tsx
 msgid "Agents, skills, MCP, plugins, usage, and more"
@@ -2434,10 +2443,6 @@ msgstr "質問する"
 msgid "Ask sessions not to write a separate provider memory on top of this one."
 msgstr "このメモリに加えて、プロバイダ独自のメモリを書かないようセッションに頼みます。"
 
-#: src/renderer/components/providers/kimi/index.tsx
-#~ msgid "Ask When Needed"
-#~ msgstr "必要に応じて確認"
-
 #: src/renderer/components/thread/ChatPane/ConversationSearchFocusView.tsx
 msgid "Assistant"
 msgstr "アシスタント"
@@ -2555,10 +2560,6 @@ msgstr "Authorization: Bearer token"
 msgid "Auto"
 msgstr "自動"
 
-#: src/renderer/components/providers/composerControlBuilders.tsx
-#~ msgid "Auto Approve"
-#~ msgstr "自動承認"
-
 #: src/renderer/components/git/PrAutomationSlider.tsx
 msgid "Auto Fix"
 msgstr "自動修正"
@@ -2574,10 +2575,6 @@ msgstr "「自動修正」はチェックの完了を待ち、マージの妨げ
 #: src/renderer/components/git/PrAutomationSlider.tsx
 msgid "Auto Merge"
 msgstr "自動マージ"
-
-#: src/renderer/components/providers/deepseek/index.tsx
-#~ msgid "Auto Review"
-#~ msgstr "自動レビュー"
 
 #: src/renderer/views/SettingsOverlay/parts/settingsSearchIndex.ts
 #: src/renderer/views/SettingsOverlay/parts/ThreadSettings.tsx
@@ -2993,6 +2990,10 @@ msgstr "ライブラリ全体を参照"
 msgid "Browse plugins"
 msgstr "プラグインを見る"
 
+#: src/renderer/views/SettingsOverlay/parts/AgentsGeneralSettings.tsx
+msgid "Browse Registry"
+msgstr "レジストリを見る"
+
 #: src/renderer/components/newsLine/featureCatalog.ts
 msgid "Browse skills"
 msgstr "スキルを見る"
@@ -3145,10 +3146,6 @@ msgstr "ブランチ保護ルールをバイパスする"
 #: src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/parts/PrSection.tsx
 msgid "Bypass branch protection rules (admin merge)"
 msgstr "ブランチ保護ルールをバイパスする (管理マージ)"
-
-#: src/renderer/components/providers/deepseek/index.tsx
-#~ msgid "Bypass Permissions"
-#~ msgstr "権限確認をバイパス"
 
 #: src/renderer/views/ProfileOverlay/parts/CostHistory.tsx
 msgid "cache"
@@ -3624,6 +3621,7 @@ msgid "Checking {targetLabel}…"
 msgstr "{targetLabel} を確認しています…"
 
 #: src/renderer/views/MainView/parts/CheckForUpdatesButton.tsx
+#: src/renderer/views/SettingsOverlay/parts/ModelOrderSection.tsx
 msgid "Checking for updates…"
 msgstr "アップデートを確認しています…"
 
@@ -3639,6 +3637,7 @@ msgstr "このホストを確認しています…"
 #: src/renderer/components/plugins/ComputerUsePluginSettings.tsx
 #: src/renderer/components/startup/StartupRecoveryScreen.tsx
 #: src/renderer/views/SettingsOverlay/parts/AboutSettings.tsx
+#: src/renderer/views/SettingsOverlay/parts/ModelOrderSection.tsx
 #: src/renderer/views/SettingsOverlay/parts/RemoteHostUpdateControl.tsx
 msgid "Checking…"
 msgstr "確認中…"
@@ -4125,14 +4124,6 @@ msgstr "接続の操作メニューを閉じる"
 msgid "Close Crossagent"
 msgstr "Crossagentを閉じる"
 
-#: src/renderer/components/thread/ChatPane/parts/items/ActiveSubAgentTile.tsx
-#~ msgid "Close Crossagents"
-#~ msgstr "Crossagentsを閉じる"
-
-#: src/renderer/components/thread/ChatPane/parts/items/ActiveSubAgentTile.tsx
-#~ msgid "Close Crossagents panel"
-#~ msgstr "Crossagentsパネルを閉じる"
-
 #: src/renderer/components/devices/DeviceWorkspace.tsx
 msgid "Close device settings"
 msgstr "デバイス設定を閉じる"
@@ -4260,14 +4251,6 @@ msgstr "分割を閉じる"
 msgid "Close subagent"
 msgstr "サブエージェントを閉じる"
 
-#: src/renderer/components/thread/ChatPane/parts/items/ActiveSubAgentTile.tsx
-#~ msgid "Close subagents"
-#~ msgstr "サブエージェントを閉じる"
-
-#: src/renderer/components/thread/ChatPane/parts/items/ActiveSubAgentTile.tsx
-#~ msgid "Close subagents panel"
-#~ msgstr "サブエージェントパネルを閉じる"
-
 #: src/renderer/views/MainView/parts/RightPanel/parts/BrowserPanel/parts/BrowserTabStrip.tsx
 #: src/renderer/views/MainView/parts/RightPanel/parts/DevTerminalPanel/parts/BottomTerminalLayout.tsx
 #: src/renderer/views/MainView/parts/RightPanel/parts/DevTerminalPanel/parts/RightTerminalLayout.tsx
@@ -4295,14 +4278,6 @@ msgstr "トレイに最小化"
 #: src/renderer/components/thread/ThreadUsageBubble.tsx
 msgid "Close usage details"
 msgstr "使用状況の詳細を閉じる"
-
-#: src/renderer/components/thread/ChatPane/parts/items/ActiveSubAgentTile.tsx
-#~ msgid "Close workflows"
-#~ msgstr "ワークフローを閉じる"
-
-#: src/renderer/components/thread/ChatPane/parts/items/ActiveSubAgentTile.tsx
-#~ msgid "Close workflows panel"
-#~ msgstr "ワークフローパネルを閉じる"
 
 #: src/renderer/components/devices/DeviceWorkspace.tsx
 #: src/renderer/utils/prStatus.ts
@@ -5185,6 +5160,7 @@ msgstr "現在の URL をコピー"
 msgid "Copy desktop endpoint"
 msgstr "デスクトップエンドポイントをコピー"
 
+#: src/renderer/components/ui/AppToastProvider.tsx
 #: src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/parts/useGitReviewActions.ts
 msgid "Copy details"
 msgstr "詳細をコピーする"
@@ -6436,6 +6412,7 @@ msgstr "検出済み"
 
 #: src/renderer/components/thread/parts/ThreadDraftSections.tsx
 #: src/renderer/views/QuickComposerOverlay/QuickComposerOverlay.tsx
+#: src/renderer/views/SettingsOverlay/parts/AgentsGeneralSettings.tsx
 msgid "Detecting agents…"
 msgstr "エージェントを検出中…"
 
@@ -6604,6 +6581,10 @@ msgstr "サイズ："
 msgid "Direct fetch (default)"
 msgstr "直接取得（デフォルト）"
 
+#: src/renderer/views/SettingsOverlay/parts/ProviderOrderRows.tsx
+msgid "Disable"
+msgstr "無効化"
+
 #. placeholder {0}: server.name
 #. placeholder {0}: skill.name
 #: src/renderer/components/providers/settings/ProviderMcpServersSection.tsx
@@ -6668,8 +6649,14 @@ msgstr "外部プロバイダーがまとめてしまうレベルを無効化し
 #: src/renderer/components/mcp/McpServersManager.tsx
 #: src/renderer/components/skills/SkillsManager.tsx
 #: src/renderer/views/SettingsOverlay/parts/AISettings.tsx
+#: src/renderer/views/SettingsOverlay/parts/SingleAgentSettings/parts/AgentBreadcrumbBar.tsx
 msgid "Disabled"
 msgstr "無効"
+
+#. placeholder {0}: visibleDisabledAgents.length
+#: src/renderer/views/SettingsOverlay/parts/ModelOrderSection.tsx
+msgid "Disabled ({0})"
+msgstr "無効 ({0})"
 
 #: src/renderer/components/mcp/McpServersManager.tsx
 msgid "Disabled globally"
@@ -6865,6 +6852,7 @@ msgstr "完了しました"
 #: src/renderer/components/providers/opencode/OpenCodePluginsSettings.tsx
 #: src/renderer/components/providers/settings/ModelProvidersSettings.tsx
 #: src/renderer/components/thread/AgentDiscoveryDoneButton.tsx
+#: src/renderer/notifications.ts
 #: src/renderer/views/MainView/parts/Sidebar/parts/SidebarProjectFilter.tsx
 #: src/renderer/views/PullRequestsOverlay/summary/LabelPicker.tsx
 #: src/renderer/views/PullRequestsOverlay/summary/ReviewerPicker.tsx
@@ -6994,16 +6982,6 @@ msgstr "ドラフトのみ"
 #: src/renderer/components/thread/ThreadAgentVisionDock.tsx
 msgid "Drag"
 msgstr "ドラッグ"
-
-#: src/renderer/views/SettingsOverlay/parts/ModelOrderSection.tsx
-#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndexAgentEntries.ts
-msgid "Drag to reorder how providers appear in the model picker."
-msgstr "ドラッグして、モデル ピッカーでのプロバイダーの表示順序を変更します。"
-
-#. placeholder {0}: selectedMachine.label
-#: src/renderer/views/SettingsOverlay/parts/ModelOrderSection.tsx
-msgid "Drag to reorder providers on {0}."
-msgstr "ドラッグして {0} のプロバイダーの順序を変更します。"
 
 #: src/renderer/views/MainView/parts/RightPanel/parts/NotesPanel/TodoRow.tsx
 msgid "Drag to reorder; double-click to edit"
@@ -7264,10 +7242,16 @@ msgstr "メールアドレス"
 msgid "Emoji"
 msgstr "絵文字"
 
+#: src/renderer/views/SettingsOverlay/parts/ProviderOrderRows.tsx
+msgid "Enable"
+msgstr "有効化"
+
+#. placeholder {0}: agent.label
 #. placeholder {0}: server.name
 #. placeholder {0}: skill.name
 #: src/renderer/components/providers/settings/ProviderMcpServersSection.tsx
 #: src/renderer/components/skills/SkillsManager.tsx
+#: src/renderer/views/SettingsOverlay/parts/ProviderOrderRows.tsx
 msgid "Enable {0}"
 msgstr "{0} を有効化"
 
@@ -7343,10 +7327,6 @@ msgstr "このプラグインのスキルとサーバーを新しいスレッド
 #: src/renderer/views/SettingsOverlay/parts/SingleAgentSettings/parts/AgentHeader.tsx
 msgid "Enabled"
 msgstr "有効"
-
-#: src/renderer/views/SettingsOverlay/parts/MobileSettingsIndex.tsx
-msgid "Enabled agents, model visibility and order"
-msgstr "有効なエージェント、モデルの表示と順序"
 
 #: src/renderer/components/composer/ComposerMcpServersMenu.tsx
 msgid "Enabled MCP servers stay on for new threads"
@@ -7551,6 +7531,7 @@ msgstr "エラー"
 #: src/renderer/components/thread/ThreadErrorDock.tsx
 #: src/renderer/components/thread/ThreadHeaderStatus.tsx
 #: src/renderer/components/ui/toastContent.ts
+#: src/renderer/notifications.ts
 #: src/renderer/views/SettingsOverlay/parts/EnvironmentSettingsSection.tsx
 #: src/renderer/views/SettingsOverlay/parts/NotificationSettings.tsx
 #: src/renderer/views/SettingsOverlay/parts/settingsSearchIndex.ts
@@ -8198,6 +8179,10 @@ msgstr "絞り込み"
 msgid "Filter activity"
 msgstr "アクティビティを絞り込む"
 
+#: src/renderer/views/SettingsOverlay/parts/SingleAgentSettings/parts/AgentBreadcrumbBar.tsx
+msgid "Filter agents"
+msgstr "エージェントを絞り込む"
+
 #: src/renderer/views/PullRequestsOverlay/list/PrCompactListBar.tsx
 msgid "Filter and sort"
 msgstr "絞り込みと並べ替え"
@@ -8230,6 +8215,10 @@ msgstr "ソースでマーケットプレイスを絞り込む"
 msgid "Filter plugins"
 msgstr "プラグインを絞り込む"
 
+#: src/renderer/views/SettingsOverlay/parts/ModelOrderSection.tsx
+msgid "Filter providers"
+msgstr "プロバイダーを絞り込む"
+
 #: src/renderer/views/PullRequestsOverlay/list/PrListMenus.tsx
 msgid "Filter pull requests"
 msgstr "プルリクエストを絞り込む"
@@ -8249,6 +8238,10 @@ msgstr "スレッドを絞り込み"
 #: src/renderer/views/PullRequestsOverlay/timeline/TimelineTab.tsx
 msgid "Filter timeline"
 msgstr "タイムラインを絞り込む"
+
+#: src/renderer/views/SettingsOverlay/parts/ModelOrderSection.tsx
+msgid "Filter…"
+msgstr "絞り込み…"
 
 #: src/renderer/components/plugins/pluginCopy.ts
 msgid "Finalize"
@@ -8298,6 +8291,7 @@ msgid "Finish your review"
 msgstr "レビューを完了する"
 
 #: src/renderer/components/thread/ThreadHeaderStatus.tsx
+#: src/renderer/notifications.ts
 msgid "Finished"
 msgstr "完了しました"
 
@@ -8617,11 +8611,6 @@ msgstr "システムのぼかしの上に重ねる{appearance}モードのサイ
 msgid "Frozen worktree source is not a local branch: {branch}"
 msgstr "固定されたワークツリーのソースがローカルブランチではありません: {branch}"
 
-#: src/renderer/components/providers/codex/index.tsx
-#: src/renderer/components/providers/composerControlBuilders.tsx
-#~ msgid "Full access"
-#~ msgstr "フルアクセス"
-
 #: src/renderer/components/mcp/McpServerEditor.tsx
 msgid "Full configuration"
 msgstr "完全な設定"
@@ -8691,7 +8680,6 @@ msgstr "Gemini はこのプロファイルを、GEMINI_CLI_HOME を下記のデ�
 #: src/renderer/views/SettingsOverlay/parts/GeneralSettings.tsx
 #: src/renderer/views/SettingsOverlay/parts/MobileSettingsIndex.tsx
 #: src/renderer/views/SettingsOverlay/parts/settingsNavigation.tsx
-#: src/renderer/views/SettingsOverlay/parts/SettingsSidebar.tsx
 msgid "General"
 msgstr "一般"
 
@@ -9858,9 +9846,9 @@ msgstr "{0}をインストールします。"
 msgid "Install {badge}"
 msgstr "{badge}をインストール"
 
-#: src/renderer/views/SettingsOverlay/parts/MobileSettingsIndex.tsx
-msgid "Install agents from the ACP registry"
-msgstr "ACPレジストリからエージェントをインストール"
+#: src/renderer/views/SettingsOverlay/parts/AgentsGeneralSettings.tsx
+msgid "Install a native provider or ACP agent from the registry."
+msgstr "ネイティブプロバイダーまたはレジストリから ACP エージェントをインストールします。"
 
 #: src/renderer/components/providers/opencode/OpenCodePluginsSettings.tsx
 msgid "Install and manage native OpenCode plugins."
@@ -10003,6 +9991,7 @@ msgstr "インストールを検証できなかったため、元に戻しまし
 #: src/renderer/components/providers/settings/CursorProviderSettings.tsx
 #: src/renderer/components/skills/SkillMarketplaceModal.tsx
 #: src/renderer/views/SettingsOverlay/parts/agentRegistryNative.ts
+#: src/renderer/views/SettingsOverlay/parts/AgentsHeader.tsx
 #: src/renderer/views/SettingsOverlay/parts/antigravityRuntimeInstall.ts
 #: src/renderer/views/SettingsOverlay/parts/SingleAgentSettings/parts/HookPluginSettings.tsx
 #: src/renderer/views/SettingsOverlay/parts/SingleAgentSettings/parts/NativeMcpSettings.tsx
@@ -10013,6 +10002,10 @@ msgstr "インストール済み"
 #: src/renderer/components/skills/SkillMarketplaceModal.tsx
 msgid "Installed {0}."
 msgstr "{0} をインストールしました。"
+
+#: src/renderer/views/SettingsOverlay/parts/MobileSettingsIndex.tsx
+msgid "Installed agents, registry, and model order"
+msgstr "インストール済みエージェント、レジストリ、モデル順"
 
 #: src/renderer/views/SettingsOverlay/parts/TerminalFontSetting.tsx
 msgid "Installed-font selection is unavailable in this client."
@@ -10823,10 +10816,6 @@ msgstr "場所"
 msgid "Location and maps"
 msgstr "位置情報と地図"
 
-#: src/renderer/views/ProjectSettingsOverlay/parts/ProjectIconPicker.tsx
-#~ msgid "Location glyph"
-#~ msgstr "場所グリフ"
-
 #: src/renderer/components/layout/UnifiedRightPanel.tsx
 msgid "Lock panel to the open thread"
 msgstr "パネルを開いているスレッドに固定する"
@@ -10876,6 +10865,7 @@ msgstr "ログイン"
 #: src/renderer/components/thread/ThreadAuthRequiredDock.tsx
 #: src/renderer/views/SettingsOverlay/parts/AcpNativeProviderCard.tsx
 #: src/renderer/views/SettingsOverlay/parts/AcpRegistryAgentCard.tsx
+#: src/renderer/views/SettingsOverlay/parts/ProviderOrderRows.tsx
 #: src/renderer/views/SettingsOverlay/parts/SingleAgentSettings/parts/AgentEnvironmentRow.tsx
 #: src/renderer/views/SettingsOverlay/parts/SingleAgentSettings/parts/useAgentEnvironmentControllers.ts
 #: src/renderer/views/SettingsOverlay/parts/SingleAgentSettings/SingleAgentSettings.tsx
@@ -11932,7 +11922,7 @@ msgid "Move device to window"
 msgstr "デバイスを別ウィンドウに移動"
 
 #: src/renderer/components/thread/PaneDragAndDrop.tsx
-#: src/renderer/components/thread/ThreadHeaderPromptTitle.tsx
+#: src/renderer/components/thread/ThreadHeaderActions.tsx
 msgid "Move pane"
 msgstr "ペインを移動"
 
@@ -11958,6 +11948,10 @@ msgstr "別のマシンに移動…"
 #: src/renderer/components/thread/CompactThreadHeader.tsx
 msgid "Move to clean worktree"
 msgstr "クリーンなワークツリーに移動"
+
+#: src/renderer/views/SettingsOverlay/parts/ProviderOrderRows.tsx
+msgid "Move to top"
+msgstr "先頭に移動"
 
 #: src/renderer/components/workspace/workspaceMenuItems.tsx
 msgid "Move to Workspace"
@@ -12097,6 +12091,7 @@ msgid "Navigation controls"
 msgstr "ナビゲーションコントロール"
 
 #: src/renderer/components/thread/ThreadHeaderStatus.tsx
+#: src/renderer/notifications.ts
 msgid "Needs approval"
 msgstr "承認が必要です"
 
@@ -12128,6 +12123,7 @@ msgid "Needs repair"
 msgstr "修復が必要"
 
 #: src/renderer/components/thread/ThreadHeaderStatus.tsx
+#: src/renderer/notifications.ts
 msgid "Needs reply"
 msgstr "返信が必要です"
 
@@ -12139,10 +12135,6 @@ msgstr "中立"
 #: src/renderer/views/SettingsOverlay/parts/GeneralSettings.tsx
 msgid "Never"
 msgstr "しない"
-
-#: src/renderer/components/providers/kimi/index.tsx
-#~ msgid "Never Ask"
-#~ msgstr "確認しない"
 
 #: src/renderer/views/SettingsOverlay/parts/MemorySettingsFields.tsx
 msgid "Never capture deleted threads"
@@ -12425,13 +12417,13 @@ msgstr "PR サマリーを生成できるエージェントがいません"
 msgid "No agents in this phase."
 msgstr "このフェーズにはエージェントがいません。"
 
+#: src/renderer/views/SettingsOverlay/parts/AgentsGeneralSettings.tsx
+msgid "No agents installed on this machine."
+msgstr "このマシンにインストールされているエージェントはありません。"
+
 #: src/renderer/components/thread/AgentDiscoveryScreen.tsx
 msgid "No agents installed yet"
 msgstr "エージェントはまだインストールされていません"
-
-#: src/renderer/views/SettingsOverlay/parts/SingleAgentSettings/SingleAgentSettings.tsx
-msgid "No agents installed."
-msgstr "エージェントがインストールされていません。"
 
 #: src/renderer/views/ProfileOverlay/parts/AiActions.tsx
 msgid "No AI commits, PRs, or conflict resolutions tracked yet."
@@ -12655,12 +12647,17 @@ msgid "No matches."
 msgstr "一致はありません。"
 
 #: src/renderer/views/SettingsOverlay/parts/AcpRegistrySettings.tsx
+#: src/renderer/views/SettingsOverlay/parts/SingleAgentSettings/parts/AgentBreadcrumbBar.tsx
 msgid "No matching agents."
 msgstr "一致するエージェントはありません。"
 
 #: src/renderer/views/PullRequestsOverlay/summary/LabelPicker.tsx
 msgid "No matching labels."
 msgstr "一致するラベルはありません。"
+
+#: src/renderer/views/SettingsOverlay/parts/ModelOrderSection.tsx
+msgid "No matching providers."
+msgstr "一致するプロバイダーがありません。"
 
 #: src/renderer/views/PullRequestsOverlay/list/PrListPanel.tsx
 msgid "No matching pull requests."
@@ -13353,6 +13350,7 @@ msgstr "このプルリクエストでは自分のコメントのみ編集でき
 #: src/renderer/components/devices/DeviceWorkspace.tsx
 #: src/renderer/components/newsLine/useAnnouncementItems.tsx
 #: src/renderer/components/thread/ThreadUsageBubble.tsx
+#: src/renderer/components/ui/AppToastProvider.tsx
 #: src/renderer/notifications.ts
 #: src/renderer/utils/prStatus.ts
 #: src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/parts/PrSection.tsx
@@ -13529,7 +13527,7 @@ msgid "Open git review as a right-side panel or a full page."
 msgstr "git review を右側のパネルまたはページ全体として開きます。"
 
 #. placeholder {0}: index + 1
-#. placeholder {1}: gallery.length
+#. placeholder {1}: chronologicalGallery.length
 #: src/renderer/components/thread/ThreadImagesDock.tsx
 msgid "Open image {0} of {1}"
 msgstr "画像 {0}/{1} を開く"
@@ -13741,7 +13739,7 @@ msgid "Open thread in summary"
 msgstr "概要でスレッドを開く"
 
 #. placeholder {0}: index + 1
-#. placeholder {1}: videos.length
+#. placeholder {1}: chronologicalVideos.length
 #. placeholder {2}: video.name
 #: src/renderer/components/thread/ThreadImagesDock.tsx
 msgid "Open video {0} of {1}: {2}"
@@ -14708,7 +14706,6 @@ msgid "PR checks"
 msgstr "PR チェック"
 
 #: src/renderer/components/common/GithubPollingNotice.tsx
-#: src/renderer/views/MainView/parts/Sidebar/parts/GitBadge.tsx
 msgid "PR data is unavailable; cached results may be stale."
 msgstr "PR データを取得できません。キャッシュされた結果は古い可能性があります。"
 
@@ -14880,12 +14877,12 @@ msgstr "ホストキーを確認"
 
 #. placeholder {0}: agent.label
 #. placeholder {1}: update.targetVersion
-#: src/renderer/views/SettingsOverlay/parts/ModelOrderSection.tsx
+#: src/renderer/views/SettingsOverlay/parts/ProviderOrderRows.tsx
 msgid "Probing {0} v{1}"
 msgstr "{0} v{1}を確認中"
 
 #. placeholder {0}: update.targetVersion
-#: src/renderer/views/SettingsOverlay/parts/ModelOrderSection.tsx
+#: src/renderer/views/SettingsOverlay/parts/ProviderOrderRows.tsx
 msgid "Probing v{0}"
 msgstr "v{0}を確認中"
 
@@ -14905,7 +14902,9 @@ msgstr "生産性"
 #: src/renderer/views/MainView/parts/MainPageLayout.tsx
 #: src/renderer/views/MainView/parts/Sidebar/parts/MobileHomeActions.tsx
 #: src/renderer/views/SettingsOverlay/parts/MobileSettingsIndex.tsx
+#: src/renderer/views/SettingsOverlay/parts/ProviderOrderRows.tsx
 #: src/renderer/views/SettingsOverlay/parts/settingsNavigation.tsx
+#: src/renderer/views/SettingsOverlay/parts/SingleAgentSettings/parts/AgentBreadcrumbBar.tsx
 msgid "Profile"
 msgstr "プロフィール"
 
@@ -15347,7 +15346,7 @@ msgid "Queue message"
 msgstr "メッセージをキューに入れる"
 
 #: src/renderer/views/GitHubActionsView/GitHubActionsRunList.tsx
-#: src/renderer/views/SettingsOverlay/parts/ModelOrderSection.tsx
+#: src/renderer/views/SettingsOverlay/parts/ProviderOrderRows.tsx
 msgid "Queued"
 msgstr "キュー待ち"
 
@@ -15364,7 +15363,7 @@ msgid "Queued follow-ups are only supported for chat threads."
 msgstr "キューに入ったフォローアップはチャットスレッドでのみサポートされています。"
 
 #. placeholder {0}: update.targetVersion
-#: src/renderer/views/SettingsOverlay/parts/ModelOrderSection.tsx
+#: src/renderer/views/SettingsOverlay/parts/ProviderOrderRows.tsx
 msgid "Queued for v{0}"
 msgstr "v{0}への更新待ち"
 
@@ -15729,6 +15728,10 @@ msgstr "{0}認証ステータスを更新しています。"
 #: src/renderer/views/SettingsOverlay/parts/SingleAgentSettings/parts/useAgentEnvironmentControllers.ts
 msgid "Refreshing {env} {0} authentication status."
 msgstr "{env}{0}認証ステータスを更新しています。"
+
+#: src/renderer/views/SettingsOverlay/parts/AgentsHeader.tsx
+msgid "Registry"
+msgstr "レジストリ"
 
 #: src/renderer/components/thread/ChatPane/parts/items/NativeVisualDiagram.tsx
 msgid "Relationship diagram"
@@ -16146,19 +16149,12 @@ msgstr "レンダラーが未処理の Promise 拒否に遭遇しました"
 msgid "Reopen pull request"
 msgstr "プルリクエストを再オープン"
 
-#. placeholder {0}: agent.label
 #. placeholder {0}: shortcut.label
 #. placeholder {0}: splitModelLabel(props.item.label).name
 #: src/renderer/components/common/ProviderModelMenu/parts/ModelMenuRow.tsx
-#: src/renderer/views/SettingsOverlay/parts/ModelOrderSection.tsx
 #: src/renderer/views/SettingsOverlay/parts/SidebarShortcutsSelector.tsx
 msgid "Reorder {0}"
 msgstr "{0}を並べ替える"
-
-#: src/renderer/components/providers/UsageProviderCardView.tsx
-#: src/renderer/components/thread/ThreadDocksPanel.tsx
-#~ msgid "Reorder {label}"
-#~ msgstr "{label}を並べ替える"
 
 #: src/renderer/components/thread/ThreadFollowUpQueueItem.tsx
 msgid "Reorder queued follow-up"
@@ -16307,8 +16303,8 @@ msgid "Reset inputs"
 msgstr "入力値をリセット"
 
 #: src/renderer/views/SettingsOverlay/parts/ModelOrderSection.tsx
-msgid "Reset model order"
-msgstr "モデルの順序をリセット"
+msgid "Reset order"
+msgstr "順序をリセット"
 
 #: src/renderer/views/SettingsOverlay/parts/AppearanceSettings.tsx
 msgid "Reset sidebar frosting to default"
@@ -16529,6 +16525,7 @@ msgstr "このホストに保存された使用量のみです。"
 #: src/renderer/components/thread/ThreadHistoryLoadFailureDock.tsx
 #: src/renderer/i18n/sharedMessages.ts
 #: src/renderer/state/managedRootCatalog/ManagedRootCatalogStatusNotice.tsx
+#: src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/parts/ConflictFileCard.tsx
 #: src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/parts/useSourceBranchData.ts
 #: src/renderer/views/GitReviewOverlay/parts/GitStackedDiff.tsx
 #: src/renderer/views/MainView/parts/MobileUtilityPage.tsx
@@ -19409,6 +19406,14 @@ msgstr "スウォーム"
 msgid "Switch"
 msgstr "切り替え"
 
+#: src/renderer/views/SettingsOverlay/parts/SingleAgentSettings/parts/AgentBreadcrumbBar.tsx
+msgid "Switch agent"
+msgstr "エージェントを切り替え"
+
+#: src/renderer/views/SettingsOverlay/parts/SingleAgentSettings/parts/AgentBreadcrumbBar.tsx
+msgid "Switch agent…"
+msgstr "エージェントを切り替え…"
+
 #: src/renderer/views/GitReviewOverlay/GitReviewOverlay.tsx
 #: src/renderer/views/GitReviewOverlay/parts/GitReviewPanel.tsx
 msgid "Switch branch"
@@ -21692,6 +21697,7 @@ msgstr "{0}をインストールできません。"
 msgid "Unable to install {agentLabel}."
 msgstr "{agentLabel}をインストールできません。"
 
+#: src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/parts/ConflictFileCard.tsx
 #: src/renderer/views/GitReviewOverlay/parts/GitStackedDiff.tsx
 msgid "Unable to load diff."
 msgstr "差分を読み込めませんでした。"
@@ -22207,7 +22213,7 @@ msgstr "更新"
 #: src/renderer/views/SettingsOverlay/parts/AcpNativeProviderCard.tsx
 #: src/renderer/views/SettingsOverlay/parts/CursorSdkRuntimeSetup.tsx
 #: src/renderer/views/SettingsOverlay/parts/HexSetupDialog.tsx
-#: src/renderer/views/SettingsOverlay/parts/ModelOrderSection.tsx
+#: src/renderer/views/SettingsOverlay/parts/ProviderOrderRows.tsx
 #: src/renderer/views/SettingsOverlay/parts/SingleAgentSettings/parts/AgentEnvironmentRow.tsx
 #: src/renderer/views/SettingsOverlay/parts/SingleAgentSettings/parts/HookPluginSettings.tsx
 msgid "Update"
@@ -22217,14 +22223,14 @@ msgstr "アップデート"
 #. placeholder {0}: pkg.target
 #. placeholder {0}: props.agentLabel
 #: src/renderer/components/providers/opencode/OpenCodePluginCards.tsx
-#: src/renderer/views/SettingsOverlay/parts/ModelOrderSection.tsx
+#: src/renderer/views/SettingsOverlay/parts/ProviderOrderRows.tsx
 #: src/renderer/views/SettingsOverlay/parts/SingleAgentSettings/parts/AgentEnvironmentRow.tsx
 msgid "Update {0}"
 msgstr "{0}を更新"
 
 #. placeholder {0}: agent.label
 #. placeholder {0}: props.agentLabel
-#: src/renderer/views/SettingsOverlay/parts/ModelOrderSection.tsx
+#: src/renderer/views/SettingsOverlay/parts/ProviderOrderRows.tsx
 #: src/renderer/views/SettingsOverlay/parts/SingleAgentSettings/parts/AgentEnvironmentRow.tsx
 msgid "Update {0} to {updateLabel}"
 msgstr "{0}を{updateLabel}に更新します"
@@ -22342,7 +22348,7 @@ msgstr "{0}の{updateLabel}への更新"
 #. placeholder {0}: props.latestRegistryVersion
 #. placeholder {0}: update.targetVersion
 #: src/renderer/views/SettingsOverlay/parts/AcpRegistryAgentCard.tsx
-#: src/renderer/views/SettingsOverlay/parts/ModelOrderSection.tsx
+#: src/renderer/views/SettingsOverlay/parts/ProviderOrderRows.tsx
 #: src/renderer/views/SettingsOverlay/parts/SingleAgentSettings/parts/AgentHeader.tsx
 msgid "Update to v{0}"
 msgstr "v{0}に更新"
@@ -22374,7 +22380,7 @@ msgstr "更新: {formattedUpdatedAt}"
 #: src/renderer/components/thread/ThreadAgentUpdateDock.tsx
 #: src/renderer/views/SettingsOverlay/parts/AcpNativeProviderCard.tsx
 #: src/renderer/views/SettingsOverlay/parts/AcpRegistryAgentCard.tsx
-#: src/renderer/views/SettingsOverlay/parts/ModelOrderSection.tsx
+#: src/renderer/views/SettingsOverlay/parts/ProviderOrderRows.tsx
 msgid "Updating"
 msgstr "更新中"
 
@@ -22386,7 +22392,7 @@ msgstr "更新中（{0}/{1}）"
 
 #. placeholder {0}: agent.label
 #. placeholder {0}: props.agentLabel
-#: src/renderer/views/SettingsOverlay/parts/ModelOrderSection.tsx
+#: src/renderer/views/SettingsOverlay/parts/ProviderOrderRows.tsx
 #: src/renderer/views/SettingsOverlay/parts/SingleAgentSettings/parts/AgentEnvironmentRow.tsx
 msgid "Updating {0}"
 msgstr "{0}を更新しています"
@@ -22400,7 +22406,7 @@ msgstr "{0} を更新中 ({1}/{2})…"
 
 #. placeholder {0}: agent.label
 #. placeholder {1}: update.targetVersion
-#: src/renderer/views/SettingsOverlay/parts/ModelOrderSection.tsx
+#: src/renderer/views/SettingsOverlay/parts/ProviderOrderRows.tsx
 msgid "Updating {0} to v{1}"
 msgstr "{0}をv{1}に更新しています"
 
@@ -22417,7 +22423,7 @@ msgstr "プロバイダーを更新中（{1} 件中 {0} 件完了）"
 #. placeholder {0}: pkg.latestVersion
 #. placeholder {0}: update.targetVersion
 #: src/renderer/components/providers/opencode/OpenCodePluginCards.tsx
-#: src/renderer/views/SettingsOverlay/parts/ModelOrderSection.tsx
+#: src/renderer/views/SettingsOverlay/parts/ProviderOrderRows.tsx
 msgid "Updating to v{0}"
 msgstr "v{0}に更新しています"
 

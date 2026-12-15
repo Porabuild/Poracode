@@ -13,18 +13,12 @@ import {
 } from "@/shared/contracts";
 import { localMachineKey } from "@/shared/machines";
 import { friendlyError } from "@/shared/messages";
-import { useCompactLayout } from "@/renderer/adaptiveLayout";
 import { isWindows, readBridge } from "@/renderer/bridge";
 import { runAgentLoginCommand } from "@/renderer/actions/agentLoginActions";
 import { useHostAgentStatusPools } from "@/renderer/hooks/useHostAgentStatuses";
 import { useAgentStatusesStore } from "@/renderer/state/agentStatusesStore";
 import { useAppStore } from "@/renderer/state/appStore";
-import {
-  machineIdForStatus,
-  useAgentsScopeMachines,
-  useMachines,
-  useSelectedMachine,
-} from "@/renderer/state/machines";
+import { machineIdForStatus, useSelectedMachine } from "@/renderer/state/machines";
 import { buildWslProjectDistrosKey } from "@/renderer/state/projectKeys";
 import {
   agentAuthTarget,
@@ -58,6 +52,8 @@ import {
   installedRecordForMachine,
 } from "./AcpRegistryAgentCard";
 import { AcpNativeProviderCard } from "./AcpNativeProviderCard";
+import { AgentsHeader } from "./AgentsHeader";
+import { getMachineInstalledAgents } from "./machineScope/useMachineProviders";
 
 function registrySearchText(agent: AcpRegistryAgent): string {
   return [
@@ -87,7 +83,10 @@ function findStatusInResponse(
   return pool.find((status) => kindSet.has(status.kind));
 }
 
-export function AcpRegistrySettings(props: { onOpenAgentSettings?: (kind: string) => void }) {
+export function AcpRegistrySettings(props: {
+  onOpenAgentSettings?: (kind: string) => void;
+  onOpenInstalled?: () => void;
+}) {
   const { t } = useLingui();
   const [listingsByHost, setListingsByHost] = useState<
     Readonly<Record<string, AcpRegistryAgent[]>>
@@ -104,15 +103,13 @@ export function AcpRegistrySettings(props: { onOpenAgentSettings?: (kind: string
   const requestedLatestVersionsRef = useRef<Set<string>>(new Set());
 
   const selectedMachine = useSelectedMachine();
-  const machines = useAgentsScopeMachines(useMachines());
-  const compactLayout = useCompactLayout();
-  const showsScopeBar = !compactLayout && machines.length > 1;
   const agentHost = agentManagementHostForMachine(selectedMachine);
   const isRemoteHost = agentHost.isRemote;
   const isMachineOnline = selectedMachine.status === "online";
   const machineHost =
     selectedMachine.ref.host === "remote" ? selectedMachine.ref.desktopId : undefined;
   const machinePools = useHostAgentStatusPools(machineHost);
+  const installedCount = getMachineInstalledAgents(machinePools, selectedMachine).length;
   const machineEnvId = localMachineKey(selectedMachine.ref.env);
   const scopedStatuses =
     selectedMachine.ref.env.kind === "native"
@@ -578,6 +575,7 @@ export function AcpRegistrySettings(props: { onOpenAgentSettings?: (kind: string
         onRemove={removeAgent}
         onAuthenticate={authenticateAgent}
         onTerminalLogin={runTerminalLogin}
+        onOpenAgentSettings={props.onOpenAgentSettings}
       />
     );
   };
@@ -604,10 +602,10 @@ export function AcpRegistrySettings(props: { onOpenAgentSettings?: (kind: string
     }
 
     return (
-      <div className="flex flex-col gap-8">
+      <div className="flex flex-col gap-6">
         {visibleNativeAgents.length > 0 && (
-          <div className="flex flex-col gap-3">
-            <h2 className="text-sm font-semibold text-muted">
+          <div className="flex flex-col gap-2">
+            <h2 className="text-xs font-medium text-muted">
               <Trans>Native Providers</Trans>
             </h2>
             {visibleNativeAgents.map((agent) => (
@@ -632,14 +630,15 @@ export function AcpRegistrySettings(props: { onOpenAgentSettings?: (kind: string
                 selectedMachine={selectedMachine}
                 setMachineError={setMachineError}
                 wslDistro={wslDistro}
+                onOpenAgentSettings={props.onOpenAgentSettings}
               />
             ))}
           </div>
         )}
 
         {installedAgents.length > 0 && (
-          <div className="flex flex-col gap-3">
-            <h2 className="text-sm font-semibold text-muted">
+          <div className="flex flex-col gap-2">
+            <h2 className="text-xs font-medium text-muted">
               <Trans>ACP Agents</Trans>
             </h2>
             {installedAgents.map(renderRegistryAgentCard)}
@@ -647,8 +646,8 @@ export function AcpRegistrySettings(props: { onOpenAgentSettings?: (kind: string
         )}
 
         {availableAgents.length > 0 && (
-          <div className="flex flex-col gap-3">
-            <h2 className="text-sm font-semibold text-muted">
+          <div className="flex flex-col gap-2">
+            <h2 className="text-xs font-medium text-muted">
               <Trans>Available ACP Agents</Trans>
             </h2>
             {availableAgents.map(renderRegistryAgentCard)}
@@ -659,109 +658,102 @@ export function AcpRegistrySettings(props: { onOpenAgentSettings?: (kind: string
   };
 
   return (
-    <div className="flex h-full min-h-0 flex-col px-6 pt-4">
-      <div className="mx-auto flex min-h-0 w-full max-w-[980px] flex-1 flex-col overflow-hidden">
-        <div className="mb-6 flex shrink-0 flex-col gap-4">
-          <div className="flex flex-wrap items-center justify-between gap-3">
-            <div className="min-w-0">
-              <h1 className="text-xl font-semibold text-foreground">
-                <Trans>Agent Registry</Trans>
-              </h1>
-              <p className="text-sm text-muted">
-                <Trans>
-                  Install native providers first; use ACP for additional protocol agents.
-                </Trans>
-              </p>
-              {isRemoteHost ? <RemoteMachineNotice machine={selectedMachine} /> : null}
-            </div>
-            <div className="flex items-center gap-2">
-              <Tooltip>
-                <Tooltip.Trigger>
-                  <Button
-                    isIconOnly
-                    size="sm"
-                    variant="tertiary"
-                    aria-label={t`Refresh registry`}
-                    isPending={isLoading}
-                    isDisabled={isLoading || !isMachineOnline}
-                    onPress={() => {
-                      if (isLoading || !isMachineOnline) return;
-                      const targetMachine = selectedMachine;
-                      const targetHost = agentHost;
-                      setLoadingHostKey(targetHost.key);
-                      clearMachineError(targetMachine.id, targetHost.key);
-                      // An explicit refresh must bypass the shared listing's
-                      // TTL, then leave the fresh result in the shared cache.
-                      resetAcpRegistryListingCache();
-                      loadAcpRegistryListing(targetHost)
-                        .then((result) => {
-                          setListingsByHost((prev) => ({
-                            ...prev,
-                            [targetHost.key]: result.agents,
-                          }));
-                          if (targetHost.isRemote) {
-                            void targetHost
-                              .rediscoverAgents(distrosForHost(targetHost, targetMachine.ref.env))
-                              .catch(() => undefined);
-                          } else {
-                            void refreshStatuses({
-                              reset: false,
-                              host: targetHost,
-                              distros: wslDistros,
-                            });
-                          }
-                        })
-                        .catch((err: unknown) => {
-                          setErrorsByHost((prev) => ({
-                            ...prev,
-                            [targetHost.key]: err instanceof Error ? err.message : String(err),
-                          }));
-                        })
-                        .finally(() => {
-                          setLoadingHostKey((current) =>
-                            current === targetHost.key ? undefined : current,
-                          );
+    <div className="settings-page mx-auto min-h-full max-w-[720px]">
+      <AgentsHeader
+        activeTab="registry"
+        installedCount={installedCount}
+        onSelectTab={(tab) => {
+          if (tab === "installed") props.onOpenInstalled?.();
+        }}
+        description={
+          <>
+            <p>
+              <Trans>Install native providers first; use ACP for additional protocol agents.</Trans>
+            </p>
+            {isRemoteHost ? <RemoteMachineNotice machine={selectedMachine} /> : null}
+          </>
+        }
+        actions={
+          <Tooltip>
+            <Tooltip.Trigger role="none" tabIndex={-1}>
+              <Button
+                isIconOnly
+                size="sm"
+                variant="ghost"
+                aria-label={t`Refresh registry`}
+                isPending={isLoading}
+                isDisabled={isLoading || !isMachineOnline}
+                onPress={() => {
+                  if (isLoading || !isMachineOnline) return;
+                  const targetMachine = selectedMachine;
+                  const targetHost = agentHost;
+                  setLoadingHostKey(targetHost.key);
+                  clearMachineError(targetMachine.id, targetHost.key);
+                  // An explicit refresh must bypass the shared listing's
+                  // TTL, then leave the fresh result in the shared cache.
+                  resetAcpRegistryListingCache();
+                  loadAcpRegistryListing(targetHost)
+                    .then((result) => {
+                      setListingsByHost((prev) => ({
+                        ...prev,
+                        [targetHost.key]: result.agents,
+                      }));
+                      if (targetHost.isRemote) {
+                        void targetHost
+                          .rediscoverAgents(distrosForHost(targetHost, targetMachine.ref.env))
+                          .catch(() => undefined);
+                      } else {
+                        void refreshStatuses({
+                          reset: false,
+                          host: targetHost,
+                          distros: wslDistros,
                         });
-                    }}
-                  >
-                    {({ isPending }) =>
-                      isPending ? <PixelLoader size="xs" /> : <RefreshCw className="size-4" />
-                    }
-                  </Button>
-                </Tooltip.Trigger>
-                <Tooltip.Content>
-                  <Trans>Refresh registry</Trans>
-                </Tooltip.Content>
-              </Tooltip>
-            </div>
-          </div>
+                      }
+                    })
+                    .catch((err: unknown) => {
+                      setErrorsByHost((prev) => ({
+                        ...prev,
+                        [targetHost.key]: err instanceof Error ? err.message : String(err),
+                      }));
+                    })
+                    .finally(() => {
+                      setLoadingHostKey((current) =>
+                        current === targetHost.key ? undefined : current,
+                      );
+                    });
+                }}
+              >
+                {({ isPending }) =>
+                  isPending ? <PixelLoader size="xs" /> : <RefreshCw className="size-4" />
+                }
+              </Button>
+            </Tooltip.Trigger>
+            <Tooltip.Content>
+              <Trans>Refresh registry</Trans>
+            </Tooltip.Content>
+          </Tooltip>
+        }
+      />
 
-          <div className="relative w-full shrink-0">
-            <Search className="pointer-events-none absolute left-3 top-1/2 size-4 -translate-y-1/2 text-muted" />
-            <Input
-              aria-label={t`Search agents`}
-              className="w-full pl-9"
-              placeholder={t`Search agents...`}
-              value={query}
-              onChange={(event) => setQuery(event.target.value)}
-            />
-          </div>
+      <div className="settings-page__content space-y-5">
+        <div className="relative w-full">
+          <Search className="pointer-events-none absolute left-3 top-1/2 size-4 -translate-y-1/2 text-muted" />
+          <Input
+            aria-label={t`Search agents`}
+            className="w-full pl-9"
+            placeholder={t`Search agents...`}
+            value={query}
+            onChange={(event) => setQuery(event.target.value)}
+          />
         </div>
 
         {error ? (
-          <div className="mb-4 shrink-0 rounded-md border border-danger/40 bg-danger/10 px-3 py-2 text-sm text-danger">
+          <div className="rounded-md border border-danger/40 bg-danger/10 px-3 py-2 text-sm text-danger">
             {error}
           </div>
         ) : null}
 
-        <div
-          data-settings-scroll-area="true"
-          className={`min-h-0 flex-1 overflow-y-auto pr-2 [scrollbar-gutter:stable] ${
-            showsScopeBar ? "pb-20" : "pb-8"
-          }`}
-        >
-          {renderAgentList()}
-        </div>
+        {renderAgentList()}
       </div>
     </div>
   );

@@ -1,12 +1,11 @@
 import { remoteConnectionKey } from "@/renderer/state/remoteServers/types";
-import { useCallback, useEffect, useState, type ReactNode } from "react";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { useLingui } from "@lingui/react/macro";
 import { BrowserRemoteConnectionGate } from "@/renderer/views/MainView/parts/BrowserRemoteConnectionGate";
 import { useProductViewTracking } from "@/renderer/analytics/useProductViewTracking";
 import { isRemoteSession, isWindows } from "@/renderer/bridge";
 import { useAppStore } from "@/renderer/state/appStore";
 import { usePanelStore } from "@/renderer/state/panelStore";
-import { useHostAgentStatusPools } from "@/renderer/hooks/useHostAgentStatuses";
 import { agentManagementHostForMachine } from "@/renderer/components/providers/settings/agentManagementHost";
 import {
   useAgentsScopeMachines,
@@ -19,12 +18,7 @@ import { MobileMachineToolbar } from "@/renderer/components/common/MobileMachine
 import { FloatingScopeBar } from "@/renderer/components/machineScope/FloatingScopeBar";
 import { MachineSelect } from "@/renderer/components/machineScope/MachineSelect";
 import { LOCAL_NATIVE_MACHINE_KEY, machineKey } from "@/shared/machines";
-import { agentStatusNeedsAuthAttention } from "@/shared/agentSelection";
-import {
-  canonicalSettingsAgentKind,
-  isRetiredPickerKind,
-} from "@/renderer/components/providers/providerManifest";
-import { getSettingsInstalledAgents } from "@/shared/agentStatus";
+import { canonicalSettingsAgentKind } from "@/renderer/components/providers/providerManifest";
 import { normalizeAnalyticsProvider } from "@/shared/analytics/posthogPrivacy";
 import { ProfileSettings } from "./parts/ProfileSettings";
 import { AppearanceSettings } from "./parts/AppearanceSettings";
@@ -64,10 +58,10 @@ import { SettingsSidebar } from "./parts/SettingsSidebar";
 import { useSettingsSectionLabel } from "./parts/settingsNavigation";
 import { MobileSettingsIndex } from "./parts/MobileSettingsIndex";
 import { WorkspacesSettings } from "./parts/WorkspacesSettings";
-import { AgentSettingsEmpty, SingleAgentSettings } from "./parts/SingleAgentSettings";
+import { SingleAgentSettings } from "./parts/SingleAgentSettings";
 import { AgentsMachineBar } from "./parts/machineScope/AgentsMachineBar";
 import { SettingsHostBar, UsageHostBar } from "./parts/machineScope/SettingsHostBar";
-import type { SettingsSection } from "./parts/types";
+import { isAgentsSection, type SettingsSection } from "./parts/types";
 import { useCompactLayout } from "@/renderer/adaptiveLayout";
 import { useRemoteServersStore } from "@/renderer/state/remoteServersStore";
 import { useSettingsHostServer, useSettingsHostStore } from "@/renderer/state/settingsHostStore";
@@ -107,7 +101,6 @@ const SECTION_VIEWS: Partial<Record<SettingsSection, () => ReactNode>> = {
   remoteAccess: () => <RemoteAccessSettings />,
   remoteServers: () => <RemoteServersSettings />,
   shortcuts: () => <ShortcutsSettings />,
-  agents: () => <AgentSettingsEmpty />,
   skills: () => <SkillsSettings />,
   memory: () => <MemorySettings />,
   browser: () => <BrowserSettings />,
@@ -150,6 +143,7 @@ const HOST_SCOPED_SECTIONS = new Set<SettingsSection>([
 function renderSection(
   activeSection: SettingsSection,
   onSectionChange: (section: SettingsSection) => void,
+  onBackToAgents: () => void,
   onOpenDesktopSettings: (desktopId: string) => void,
   archiveScope: ArchivedThreadsScopeProps,
   mcpMachine: MachineDescriptor | undefined,
@@ -167,17 +161,25 @@ function renderSection(
       : undefined;
   if (activeSection === "acpRegistry") {
     section = (
-      <AcpRegistrySettings onOpenAgentSettings={(kind) => onSectionChange(`agents:${kind}`)} />
+      <AcpRegistrySettings
+        onOpenAgentSettings={(kind) => onSectionChange(`agents:${kind}`)}
+        onOpenInstalled={() => onSectionChange("agentsGeneral")}
+      />
     );
-  } else if (activeSection === "agentsGeneral") {
+  } else if (activeSection === "agentsGeneral" || activeSection === "agents") {
     section = (
-      <AgentsGeneralSettings onOpenAgentSettings={(kind) => onSectionChange(`agents:${kind}`)} />
+      <AgentsGeneralSettings
+        onOpenAgentSettings={(kind) => onSectionChange(`agents:${kind}`)}
+        onOpenRegistry={() => onSectionChange("acpRegistry")}
+      />
     );
   } else if (activeSection.startsWith("agents:")) {
     section = (
       <SingleAgentSettings
         agentKind={activeSection.slice(7)}
         onOpenProfile={(kind) => onSectionChange(`agents:${kind}`)}
+        onBackToAgents={onBackToAgents}
+        onSelectAgent={(kind) => onSectionChange(`agents:${kind}`)}
       />
     );
   } else if (activeSection === "archived") {
@@ -273,6 +275,7 @@ function renderSection(
 }
 
 function primarySettingsSection(section: SettingsSection): SettingsSection {
+  if (section === "agents") return "agentsGeneral";
   return section.startsWith("agents:")
     ? `agents:${canonicalSettingsAgentKind(section.slice(7))}`
     : section;
@@ -372,11 +375,12 @@ export function SettingsOverlay(props: { onClose: () => void; onBack?: () => voi
       setScrollTarget((prev) =>
         requestedAnchor ? { anchor: requestedAnchor, token: (prev?.token ?? 0) + 1 } : null,
       );
-      setActiveSection(primarySettingsSection(requestedSection as SettingsSection));
+      const nextSection = primarySettingsSection(requestedSection as SettingsSection);
+      setActiveSection(nextSection);
       setMobileDetailParent(
         hadInitialRequest
           ? "main"
-          : DESKTOP_MOBILE_SECTIONS.has(requestedSection as SettingsSection)
+          : DESKTOP_MOBILE_SECTIONS.has(nextSection) || isAgentsSection(nextSection)
             ? "desktop"
             : "root",
       );
@@ -389,6 +393,17 @@ export function SettingsOverlay(props: { onClose: () => void; onBack?: () => voi
     if (desktopId) chooseSettingsHost(desktopId);
   };
 
+  const isMachineScopedSection = isAgentsSection(activeSection);
+  const selectedMachine = useSelectedMachine();
+  const agentsScopeKey = `${agentManagementHostForMachine(selectedMachine).connectionKey ?? ""}:${selectedMachine.id}`;
+
+  const detailScrollAreaRef = useRef<HTMLDivElement>(null);
+  const agentsListScrollTopRef = useRef(0);
+  const prevSectionForScrollRef = useRef<SettingsSection>(activeSection);
+  const prevScopeForScrollRef = useRef(agentsScopeKey);
+  const [tabFocusToken, setTabFocusToken] = useState(0);
+  const handledTabFocusTokenRef = useRef(0);
+
   useEffect(() => {
     setActiveSettingsSection(activeSection);
     if (requestedSection || requestedAnchor) clearSettingsSection();
@@ -399,9 +414,43 @@ export function SettingsOverlay(props: { onClose: () => void; onBack?: () => voi
     clearSettingsSection,
     setActiveSettingsSection,
   ]);
+
+  useLayoutEffect(() => {
+    const prev = prevSectionForScrollRef.current;
+    const prevScope = prevScopeForScrollRef.current;
+    prevSectionForScrollRef.current = activeSection;
+    prevScopeForScrollRef.current = agentsScopeKey;
+    if (prevScope !== agentsScopeKey || mobileScreen !== "detail") {
+      agentsListScrollTopRef.current = 0;
+      if (detailScrollAreaRef.current && prevScope !== agentsScopeKey) {
+        detailScrollAreaRef.current.scrollTop = 0;
+      }
+    } else if (activeSection === "agentsGeneral" || activeSection === "agents") {
+      if (prev.startsWith("agents:") && !scrollTarget && detailScrollAreaRef.current) {
+        detailScrollAreaRef.current.scrollTop = agentsListScrollTopRef.current;
+      }
+    } else if (!activeSection.startsWith("agents:")) {
+      agentsListScrollTopRef.current = 0;
+    }
+    if (tabFocusToken !== handledTabFocusTokenRef.current) {
+      handledTabFocusTokenRef.current = tabFocusToken;
+      detailScrollAreaRef.current
+        ?.querySelector<HTMLElement>('[role="tab"][aria-selected="true"]')
+        ?.focus();
+    }
+  }, [activeSection, agentsScopeKey, mobileScreen, scrollTarget, tabFocusToken]);
+
   const navigateToSection = useCallback(
     (section: SettingsSection, anchor?: string, parent: MobileSettingsParent = "root") => {
-      setActiveSection(primarySettingsSection(section));
+      const next = primarySettingsSection(section);
+      if (
+        (next === "agentsGeneral" || next === "acpRegistry") &&
+        document.activeElement?.closest('[role="tab"]') !== null
+      ) {
+        // State increment stays ref-free so this callback can be passed down during render.
+        setTabFocusToken((token) => token + 1);
+      }
+      setActiveSection(next);
       setMobileDetailParent(parent);
       setMobileScreen("detail");
       if (anchor) {
@@ -411,6 +460,11 @@ export function SettingsOverlay(props: { onClose: () => void; onBack?: () => voi
       }
     },
     [],
+  );
+
+  const handleBackToAgents = useCallback(
+    () => navigateToSection("agentsGeneral", undefined, mobileDetailParent),
+    [navigateToSection, mobileDetailParent],
   );
 
   // After the target section mounts, scroll its anchor into view and flash it.
@@ -443,25 +497,6 @@ export function SettingsOverlay(props: { onClose: () => void; onBack?: () => voi
     return () => cancelAnimationFrame(raf);
   }, [scrollTarget]);
 
-  const isMachineScopedSection =
-    activeSection === "agentsGeneral" ||
-    activeSection === "acpRegistry" ||
-    activeSection.startsWith("agents:");
-  const selectedMachine = useSelectedMachine();
-  const agentsConnectionKey =
-    isMachineScopedSection || activeSection === "agents"
-      ? agentManagementHostForMachine(selectedMachine).connectionKey
-      : undefined;
-  const { windows: agentStatuses, wsl: wslAgentStatuses } =
-    useHostAgentStatusPools(agentsConnectionKey);
-  const installedAgents = getSettingsInstalledAgents(agentStatuses, wslAgentStatuses).filter(
-    (agent) => !isRetiredPickerKind(agent.kind),
-  );
-  const attentionAgentKinds = new Set(
-    [...agentStatuses, ...wslAgentStatuses]
-      .filter(agentStatusNeedsAuthAttention)
-      .map((status) => status.kind),
-  );
   const machines = useMachines();
   const projectMachines = useAgentsScopeMachines(machines);
   const crewsMachines = useAgentsScopeMachines(machines, crewsMachineId);
@@ -531,11 +566,11 @@ export function SettingsOverlay(props: { onClose: () => void; onBack?: () => voi
   const remountsOnRemoteHostChange =
     HOST_SCOPED_SECTIONS.has(activeSection) ||
     activeSection === "archived" ||
-    isMachineScopedSection ||
-    activeSection === "agents";
+    isMachineScopedSection;
   const section = renderSection(
     activeSection,
     (nextSection) => navigateToSection(nextSection, undefined, mobileDetailParent),
+    handleBackToAgents,
     (desktopId) => {
       changeMobileDesktop(desktopId);
       setMobileDesktopParent("connections");
@@ -552,7 +587,13 @@ export function SettingsOverlay(props: { onClose: () => void; onBack?: () => voi
     (mobileScreen === "desktop" || (mobileScreen === "detail" && activeSection === "memory"));
   const openSchedules = useAppStore((state) => state.openSchedules);
   const detailTitle = (() => {
-    if (activeSection === "agentsGeneral") return t`Agents`;
+    if (
+      activeSection === "agentsGeneral" ||
+      activeSection === "agents" ||
+      activeSection === "acpRegistry"
+    ) {
+      return t`Agents`;
+    }
     if (activeSection === "remoteServers") return t`Connections`;
     return settingsSectionLabel ?? t`Settings`;
   })();
@@ -579,52 +620,50 @@ export function SettingsOverlay(props: { onClose: () => void; onBack?: () => voi
     />
   );
 
-  const detailContent =
-    activeSection === "acpRegistry" ? (
-      <div className="relative flex h-full min-h-0 flex-col">
-        <div
-          key={
-            remoteSession && selectedDesktop
-              ? `${activeSection}:${remoteConnectionKey(selectedDesktop)}`
-              : activeSection
-          }
-          className="min-h-0 flex-1"
-        >
-          {section}
-        </div>
-        {!compactLayout ? scopeBar : null}
-      </div>
-    ) : compactLayout ? (
+  const saveAgentsListScroll =
+    activeSection === "agentsGeneral" || activeSection === "agents"
+      ? (event: React.SyntheticEvent<HTMLDivElement>) => {
+          agentsListScrollTopRef.current = event.currentTarget.scrollTop;
+        }
+      : undefined;
+
+  const detailContent = compactLayout ? (
+    <div
+      ref={detailScrollAreaRef}
+      key={activeSection}
+      data-settings-scroll-area="true"
+      onScroll={saveAgentsListScroll}
+      onPointerDownCapture={saveAgentsListScroll}
+      className="m-settings__body relative"
+    >
+      {section}
+    </div>
+  ) : (
+    <div className="relative flex h-full min-h-0 flex-col">
       <div
-        key={activeSection}
+        ref={detailScrollAreaRef}
+        // Bridge-rebound host pages remount when the remote host changes so
+        // they read the newly bound host; client-only and mixed pages stay
+        // mounted so client controls do not reset when switching hosts.
+        key={
+          remoteSession && selectedDesktop && remountsOnRemoteHostChange
+            ? `${activeSection}:${remoteConnectionKey(selectedDesktop)}`
+            : activeSection
+        }
         data-settings-scroll-area="true"
-        className="m-settings__body relative"
+        onScroll={saveAgentsListScroll}
+        onPointerDownCapture={saveAgentsListScroll}
+        className={`relative min-h-0 flex-1 overflow-y-auto px-6 pt-4 [overflow-anchor:none] [scrollbar-gutter:stable] ${
+          showsScopeBar ? "pb-20" : "pb-8"
+        }`}
       >
         {section}
       </div>
-    ) : (
-      <div className="relative flex h-full min-h-0 flex-col">
-        <div
-          // Bridge-rebound host pages remount when the remote host changes so
-          // they read the newly bound host; client-only and mixed pages stay
-          // mounted so client controls do not reset when switching hosts.
-          key={
-            remoteSession && selectedDesktop && remountsOnRemoteHostChange
-              ? `${activeSection}:${remoteConnectionKey(selectedDesktop)}`
-              : activeSection
-          }
-          data-settings-scroll-area="true"
-          className={`relative min-h-0 flex-1 overflow-y-auto px-6 pt-4 [overflow-anchor:none] [scrollbar-gutter:stable] ${
-            showsScopeBar ? "pb-20" : "pb-8"
-          }`}
-        >
-          {section}
-        </div>
-        {/* Floats over the scroll area rather than living in the section's
-            flow, so it keeps its position and state across section remounts. */}
-        {scopeBar}
-      </div>
-    );
+      {/* Floats over the scroll area rather than living in the section's
+          flow, so it keeps its position and state across section remounts. */}
+      {scopeBar}
+    </div>
+  );
 
   const pageContent = compactLayout && mobileScreen !== "detail" ? mobileIndex : detailContent;
   const scopedPageContent =
@@ -663,6 +702,8 @@ export function SettingsOverlay(props: { onClose: () => void; onBack?: () => voi
           }
         } else if (mobileDetailParent === "main") {
           onBack();
+        } else if (activeSection.startsWith("agents:")) {
+          navigateToSection("agentsGeneral", undefined, mobileDetailParent);
         } else {
           setMobileScreen(mobileDetailParent);
         }
@@ -673,8 +714,6 @@ export function SettingsOverlay(props: { onClose: () => void; onBack?: () => voi
           activeSection={activeSection}
           onSectionChange={navigateToSection}
           onClose={onClose}
-          installedAgents={installedAgents}
-          attentionAgentKinds={attentionAgentKinds}
         />
       }
       content={scopedPageContent}
