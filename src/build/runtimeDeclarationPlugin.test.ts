@@ -50,6 +50,7 @@ async function fixture() {
     "native/execd/src",
     "native/crates/poracode-framing/src",
     "native/crates/poracode-terminal/src",
+    "native/crates/poracode-winres/src",
     "src/shared/contracts",
     "resources/plugins",
     "scripts",
@@ -75,6 +76,7 @@ async function fixture() {
     "native/execd/src/main.rs",
     "native/crates/poracode-framing/src/lib.rs",
     "native/crates/poracode-terminal/src/lib.rs",
+    "native/crates/poracode-winres/src/lib.rs",
     "src/shared/contracts/execd.ts",
     "src/shared/contracts/execdArtifact.ts",
     "src/shared/execdArtifact.ts",
@@ -168,6 +170,7 @@ it("captures native owner source and generator inputs and refuses a stale staged
   for (const path of [
     "native/pty-job-owner/main.rs",
     "native/pty-job-owner/Cargo.toml",
+    "native/crates/poracode-winres/src/lib.rs",
     "native/Cargo.toml",
     "native/Cargo.lock",
     "native/rust-toolchain.toml",
@@ -240,6 +243,7 @@ it("declares execd inputs and checks its resource and source provenance", async 
     "native/execd/src/main.rs",
     "native/crates/poracode-framing/src/lib.rs",
     "native/crates/poracode-terminal/src/lib.rs",
+    "native/crates/poracode-winres/src/lib.rs",
     "scripts/prepare-execd.mjs",
     "src/shared/contracts/execdArtifact.ts",
   ]) {

@@ -6,6 +6,9 @@ rust-version.workspace = true
 license.workspace = true
 publish.workspace = true
 
+[build-dependencies]
+poracode-winres = { version = "0.1.0", path = "../crates/poracode-winres" }
+
 [lints]
 workspace = true
 
