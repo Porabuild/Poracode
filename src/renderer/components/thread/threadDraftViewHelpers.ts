@@ -145,7 +145,10 @@ export function resolveSavedProviderDraftConfig(
 export function resolveModelValue(agent: AgentStatus, preferred?: string): string {
   const normalized = normalizeProviderModelConfig(
     agent.kind,
-    { model: preferred },
+    normalizeCursorPreferredDraft(
+      agent,
+      preferred !== undefined ? { model: preferred } : undefined,
+    ) ?? {},
     agent.capabilities.models,
   );
   return resolveModelSelection(agent.capabilities, normalized.model);
@@ -284,6 +287,30 @@ function normalizeCursorPreferredDraft(
     ...(parsed.contextSize && !preferred.contextSize ? { contextSize: parsed.contextSize } : {}),
     fast: preferred.fast ?? parsed.fast,
     thinking: preferred.thinking ?? parsed.thinking,
+  };
+}
+
+export function normalizePickedProviderModel(
+  agent: AgentStatus,
+  modelId: string,
+): {
+  model: string;
+  effort?: string;
+  contextSize?: string;
+  fast?: boolean;
+  thinking?: boolean;
+} {
+  const normalized = normalizeProviderModelConfig(
+    agent.kind,
+    normalizeCursorPreferredDraft(agent, { model: modelId }) ?? { model: modelId },
+    agent.capabilities.models,
+  );
+  return {
+    model: normalized.model ?? modelId,
+    ...(normalized.effort !== undefined ? { effort: normalized.effort } : {}),
+    ...(normalized.contextSize !== undefined ? { contextSize: normalized.contextSize } : {}),
+    ...(normalized.fast !== undefined ? { fast: normalized.fast } : {}),
+    ...(normalized.thinking !== undefined ? { thinking: normalized.thinking } : {}),
   };
 }
 

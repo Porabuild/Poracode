@@ -500,7 +500,9 @@ function resolveModelRef(
     // never offered it. Hidden ones drop out of the section; genuinely unknown
     // ids (stale recents, custom models) still get a synthesized row. Only this
     // miss path pays for the hidden lookup — a resolvable id can't be hidden.
-    const hidden = getHiddenAliases(hiddenModels?.[visibleProvider.visibilityKey]);
+    const hidden = getHiddenAliases(
+      hiddenModels?.[visibleProvider.visibilityKey] ?? provider.capabilities.defaultHiddenModels,
+    );
     if (hidden.size > 0) {
       for (const alias of modelLookupAliases(ref.modelId)) {
         if (hidden.has(alias)) return undefined;
