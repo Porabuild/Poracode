@@ -1,7 +1,17 @@
 import type { AgentCapability } from "@/shared/contracts";
 import type { SessionConfigOptions } from "@/shared/contracts/sessionConfigOptions";
+import { canonicalizeEffortId } from "@/shared/effortOrder";
+import { parseBracketParams, stripBracketParams } from "@/shared/modelLabels";
 import { capabilitiesForSessionConfig } from "@/shared/sessionConfigCapabilities";
 import { getProviderManifest } from "./providerManifest";
+
+export interface NormalizableModelConfig {
+  model?: string | undefined;
+  effort?: string | undefined;
+  contextSize?: string | undefined;
+  fast?: boolean | undefined;
+  thinking?: boolean | undefined;
+}
 
 export function defaultFastEnabled(agentKind: string): boolean {
   return getProviderManifest(agentKind)?.defaultFastEnabled ?? true;
@@ -31,14 +41,51 @@ export function projectProviderComposerCapabilities(
   );
 }
 
-export function normalizeProviderModelConfig<
-  T extends { model?: string | undefined; fast?: boolean | undefined },
->(
+export function normalizeProviderModelConfig<T extends NormalizableModelConfig>(
   agentKind: string,
   config: T,
   models: readonly { id: string }[],
-): T & { fast?: boolean | undefined } {
-  return getProviderManifest(agentKind)?.normalizeModelConfig?.(config, models) ?? config;
+): T & Omit<NormalizableModelConfig, "model"> {
+  const manifestNormalizer = getProviderManifest(agentKind)?.normalizeModelConfig;
+  const afterProvider = manifestNormalizer?.(config, models) ?? config;
+  const currentModel = afterProvider.model;
+  if (
+    !currentModel ||
+    !currentModel.includes("[") ||
+    models.some((candidate) => candidate.id === currentModel)
+  ) {
+    return afterProvider;
+  }
+  const stripped = stripBracketParams(currentModel);
+  if (!stripped) return afterProvider;
+  const candidateConfig = { ...afterProvider, model: stripped };
+  const normalizedStripped = manifestNormalizer?.(candidateConfig, models) ?? candidateConfig;
+  if (
+    !normalizedStripped.model ||
+    !models.some((candidate) => candidate.id === normalizedStripped.model)
+  ) {
+    return afterProvider;
+  }
+  const params = parseBracketParams(currentModel);
+  const rawEffort = params.reasoning ?? params.effort;
+  const parsedEffort = rawEffort ? canonicalizeEffortId(rawEffort) : undefined;
+  const parsedContextSize = params.context;
+  const parsedFast = params.fast === "true" ? true : params.fast === "false" ? false : undefined;
+  const parsedThinking =
+    params.thinking === "true" ? true : params.thinking === "false" ? false : undefined;
+  return {
+    ...normalizedStripped,
+    ...(parsedEffort && !normalizedStripped.effort ? { effort: parsedEffort } : {}),
+    ...(parsedContextSize && !normalizedStripped.contextSize
+      ? { contextSize: parsedContextSize }
+      : {}),
+    ...(parsedFast !== undefined && normalizedStripped.fast === undefined
+      ? { fast: parsedFast }
+      : {}),
+    ...(parsedThinking !== undefined && normalizedStripped.thinking === undefined
+      ? { thinking: parsedThinking }
+      : {}),
+  };
 }
 
 export function canonicalProviderModelId(

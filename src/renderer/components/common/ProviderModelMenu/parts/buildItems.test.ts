@@ -776,3 +776,39 @@ it("removes primary group headers while retaining regular model groups", () => {
   expect(rows[0]?.id).toBe("model:grouped-primary-fixture:pair");
   expect(rows.some((row) => row.id === "models:grouped-primary-fixture")).toBe(true);
 });
+
+it("excludes defaultHiddenModels from shortcut sections until unhidden", () => {
+  const provider = makeProvider("default-hidden-shortcuts", "Default Hidden", [
+    { id: "visible-model", label: "Visible Model" },
+  ]);
+  provider.capabilities.defaultHiddenModels = ["hidden-default"];
+  const otherProvider = makeProvider("other-shortcuts", "Other", [
+    { id: "other-model", label: "Other Model" },
+  ]);
+
+  const defaultRows = buildProviderModelItems({
+    providers: [provider, otherProvider],
+    search: "",
+    favorites: [{ agentKind: "default-hidden-shortcuts", modelId: "hidden-default" }],
+    recents: [{ agentKind: "default-hidden-shortcuts", modelId: "hidden-default" }],
+  });
+  expect(defaultRows.some((row) => row.type === "model" && row.modelId === "hidden-default")).toBe(
+    false,
+  );
+
+  const visibilityKey = defaultRows.find(
+    (row): row is Extract<ProviderModelItem, { type: "model" }> =>
+      row.type === "model" && row.providerKind === "default-hidden-shortcuts",
+  )?.hiddenModelsKey;
+  expect(visibilityKey).toBeTruthy();
+
+  const unhiddenRows = buildProviderModelItems({
+    providers: [provider, otherProvider],
+    search: "",
+    favorites: [{ agentKind: "default-hidden-shortcuts", modelId: "hidden-default" }],
+    hiddenModels: { [visibilityKey!]: [] },
+  });
+  expect(unhiddenRows.some((row) => row.type === "model" && row.modelId === "hidden-default")).toBe(
+    true,
+  );
+});

@@ -28,7 +28,6 @@ import {
 } from "@/shared/settings";
 import { memorySettingsSchema, type MemorySettings } from "@/shared/memory";
 import {
-  isThreadConfigCrewEqual,
   MAX_SAVED_CREWS,
   normalizeCrewRoles,
   savedCrewSchema,
@@ -56,7 +55,7 @@ import type {
   LoadedPlugin,
   Workspace,
 } from "@/shared/contracts";
-import { areSelectionBindingsEqual, nextWorkspaceIconId } from "@/shared/contracts";
+import { isThreadConfigEqual, nextWorkspaceIconId } from "@/shared/contracts";
 import {
   installPlugin as addInstalledPlugin,
   setInstalledPluginEnabled as updateInstalledPluginEnabled,
@@ -299,26 +298,6 @@ interface SharedSettingsState extends SharedSettings {
 }
 
 const RECENT_MODELS_LIMIT = 16;
-
-function providerDraftConfigEqual(
-  a: ProviderDraftConfig | undefined,
-  b: ProviderDraftConfig,
-): boolean {
-  return (
-    a !== undefined &&
-    isThreadConfigCrewEqual(a.crew, b.crew) &&
-    areSelectionBindingsEqual(a.selectionBinding, b.selectionBinding) &&
-    a.model === b.model &&
-    a.effort === b.effort &&
-    a.contextSize === b.contextSize &&
-    a.fast === b.fast &&
-    a.thinking === b.thinking &&
-    a.mode === b.mode &&
-    a.approvalPolicy === b.approvalPolicy &&
-    a.approvalsReviewer === b.approvalsReviewer &&
-    a.sandboxMode === b.sandboxMode
-  );
-}
 
 const initialSettings = loadFallbackSettings();
 
@@ -1000,7 +979,7 @@ export const useSharedSettings = create<SharedSettingsState>()((set, get) => ({
       return;
     }
     const current = get().providerConfigs;
-    if (providerDraftConfigEqual(current[agentKind], config)) {
+    if (isThreadConfigEqual(current[agentKind], config)) {
       return;
     }
     set({ providerConfigs: { ...current, [agentKind]: config } });

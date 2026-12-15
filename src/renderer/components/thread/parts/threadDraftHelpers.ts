@@ -1,6 +1,7 @@
 import type {
   AgentCapability,
   AgentStatus,
+  ModelFamilySelection,
   ProjectDraftConfig,
   ProviderDraftConfig,
   ThreadConfig,
@@ -10,8 +11,18 @@ import type { GitStatusResult, GitSwitchBranchResult } from "@/shared/contracts/
 import type { BuiltInMcpServerId } from "@/shared/contracts/mcpServer";
 import type { ThreadCrewBinding } from "@/shared/crew";
 import type { ProviderModelPreference } from "@/shared/settings";
+import type { ProviderModelSelectionIntent } from "@/renderer/components/common/ProviderModelMenu/parts/types";
+import { modelFamilyForModel } from "@/shared/modelFamilySelection";
+import { stripBracketParams } from "@/shared/modelLabels";
 import { isRetiredPickerKind } from "@/renderer/components/providers/providerManifest";
-import { launchSelectionFields, resolveApprovalPolicyValue } from "../threadDraftViewHelpers";
+import { patchConfigForPickedModel, resolveModelSelectionEdit } from "../buildModelPickerControls";
+import {
+  launchSelectionFields,
+  normalizePickedProviderModel,
+  resolveApprovalPolicyValue,
+  resolveProviderDraftConfig,
+  resolveProviderModelPreference,
+} from "../threadDraftViewHelpers";
 
 /**
  * The providers a new-thread draft may offer: installed, not retired from the
@@ -197,4 +208,176 @@ export function draftLaunchConfig(input: {
     ...input.mcpConfig,
     ...(input.crew ? { crew: input.crew } : input.crewExplicitlyCleared ? { crew: null } : {}),
   };
+}
+
+export interface ModelPickOverrides {
+  effort?: string;
+  fast?: boolean;
+  contextSize?: string;
+  suppressFailureToast?: boolean;
+}
+
+/** Build a non-family model patch preserving bracketed hints and saved preferences. */
+export function buildNonFamilyModelPickPatch(input: {
+  agent: AgentStatus;
+  picked: ReturnType<typeof normalizePickedProviderModel>;
+  contextSize: string | undefined;
+  providerConfigs: Record<string, ProviderDraftConfig>;
+  providerModelPreferences: Record<string, Record<string, ProviderModelPreference>>;
+  overrides?: ModelPickOverrides;
+}): Partial<ThreadConfig> {
+  const { agent, picked, contextSize, providerConfigs, providerModelPreferences, overrides } =
+    input;
+  const modelPreference = resolveProviderModelPreference(
+    agent.kind,
+    picked.model,
+    providerConfigs,
+    providerModelPreferences,
+  );
+  const modelPatch = patchConfigForPickedModel({
+    capabilities: agent.capabilities,
+    agentKind: agent.kind,
+    picked,
+    ...(modelPreference ? { preference: modelPreference } : {}),
+    ...(contextSize ? { fallback: { contextSize } } : {}),
+    ...(overrides ? { overrides } : {}),
+  });
+  return {
+    ...modelPatch,
+    ...(overrides?.effort !== undefined ? { effort: overrides.effort } : {}),
+    ...(overrides?.fast !== undefined ? { fast: overrides.fast } : {}),
+    ...(overrides?.contextSize ? { contextSize: overrides.contextSize } : {}),
+  };
+}
+
+function applyResolvedPickOverrides(
+  resolved: ProviderDraftConfig,
+  overrides?: ModelPickOverrides,
+): ProviderDraftConfig {
+  if (!overrides) return resolved;
+  return {
+    ...resolved,
+    ...(overrides.effort !== undefined ? { effort: overrides.effort } : {}),
+    ...(overrides.fast !== undefined ? { fast: overrides.fast } : {}),
+    ...(overrides.contextSize ? { contextSize: overrides.contextSize } : {}),
+  };
+}
+
+/**
+ * Build a temporary draft config while the target surface's model catalog is
+ * still probing, preserving saved per-model effort/fast preferences and base controls.
+ */
+export function buildPendingProbeDraftConfig(input: {
+  agentKind: AgentStatus["kind"];
+  nextModel: string;
+  nextRuntimeVariant: string | undefined;
+  baseConfig: Partial<ProviderDraftConfig>;
+  providerConfigs: Record<string, ProviderDraftConfig>;
+  providerModelPreferences: Record<string, Record<string, ProviderModelPreference>>;
+  overrides?: ModelPickOverrides;
+}): ProviderDraftConfig {
+  const {
+    agentKind,
+    nextModel,
+    nextRuntimeVariant,
+    baseConfig,
+    providerConfigs,
+    providerModelPreferences,
+    overrides,
+  } = input;
+  const modelKey = stripBracketParams(nextModel) || nextModel;
+  const preference = resolveProviderModelPreference(
+    agentKind,
+    modelKey,
+    providerConfigs,
+    providerModelPreferences,
+  );
+  const contextSize = overrides?.contextSize || baseConfig.contextSize;
+  const fast = overrides?.fast ?? preference?.fast;
+  return {
+    model: nextModel,
+    effort: overrides?.effort ?? preference?.effort ?? "",
+    ...(contextSize ? { contextSize } : {}),
+    ...(fast !== undefined ? { fast } : {}),
+    ...(baseConfig.thinking !== undefined ? { thinking: baseConfig.thinking } : {}),
+    ...(nextRuntimeVariant ? { runtimeVariant: nextRuntimeVariant } : {}),
+    mode: baseConfig.mode ?? "agent",
+    approvalPolicy: baseConfig.approvalPolicy ?? "",
+    approvalsReviewer: baseConfig.approvalsReviewer ?? "",
+    sandboxMode: baseConfig.sandboxMode ?? "",
+  };
+}
+
+/**
+ * Resolve a model pick against a target provider or target presentation surface.
+ * Returns `null` when a family-constrained selection is unavailable on that surface.
+ */
+export function resolveTargetSurfaceModelPick(input: {
+  targetAgentForConfig: AgentStatus;
+  nextModel: string;
+  selectionIntent: ProviderModelSelectionIntent | undefined;
+  baseConfig: Partial<ProviderDraftConfig>;
+  providerConfigs: Record<string, ProviderDraftConfig>;
+  providerModelPreferences: Record<string, Record<string, ProviderModelPreference>>;
+  resetModelCarriers: boolean;
+  overrides?: ModelPickOverrides;
+}): { resolved: ProviderDraftConfig; relation: ModelFamilySelection | undefined } | null {
+  const {
+    targetAgentForConfig,
+    nextModel,
+    selectionIntent,
+    baseConfig,
+    providerConfigs,
+    providerModelPreferences,
+    resetModelCarriers,
+    overrides,
+  } = input;
+  const picked = normalizePickedProviderModel(targetAgentForConfig, nextModel);
+  const targetModel = picked.model;
+  if (modelFamilyForModel(targetAgentForConfig.capabilities, targetModel)) {
+    const patch = resolveModelSelectionEdit(
+      targetAgentForConfig.capabilities,
+      resetModelCarriers ? { ...baseConfig, model: "" } : baseConfig,
+      selectionIntent === "family"
+        ? { kind: "family", model: targetModel }
+        : { kind: "model", model: targetModel },
+      { showFailureToast: false },
+    );
+    if (patch === null) return null;
+    const relation =
+      selectionIntent === "family"
+        ? modelFamilyForModel(targetAgentForConfig.capabilities, patch.model ?? targetModel)
+        : undefined;
+    const baseResolved = resolveProviderDraftConfig(targetAgentForConfig, {
+      ...baseConfig,
+      model: patch.model ?? targetModel,
+      ...(patch.effort !== undefined ? { effort: patch.effort } : {}),
+      ...(patch.fast !== undefined ? { fast: patch.fast } : {}),
+    });
+    return { resolved: applyResolvedPickOverrides(baseResolved, overrides), relation };
+  }
+
+  const targetPreference = resolveProviderModelPreference(
+    targetAgentForConfig.kind,
+    targetModel,
+    providerConfigs,
+    providerModelPreferences,
+  );
+  const baseResolved = resolveProviderDraftConfig(targetAgentForConfig, {
+    ...baseConfig,
+    model: targetModel,
+    ...(targetPreference?.effort !== undefined
+      ? { effort: targetPreference.effort }
+      : picked.effort !== undefined
+        ? { effort: picked.effort }
+        : {}),
+    ...(picked.contextSize ? { contextSize: picked.contextSize } : {}),
+    ...(targetPreference?.fast !== undefined
+      ? { fast: targetPreference.fast }
+      : picked.fast !== undefined
+        ? { fast: picked.fast }
+        : {}),
+    ...(picked.thinking !== undefined ? { thinking: picked.thinking } : {}),
+  });
+  return { resolved: applyResolvedPickOverrides(baseResolved, overrides), relation: undefined };
 }

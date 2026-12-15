@@ -10,10 +10,15 @@ export function buildProjectDraftConfig(input: {
   return {
     agentKind,
     model: config.model,
+    ...(config.runtimeVariant ? { runtimeVariant: config.runtimeVariant } : {}),
     ...(config.effort !== undefined ? { effort: config.effort } : {}),
-    ...(config.contextSize ? { contextSize: config.contextSize } : {}),
+    ...(config.contextSize !== undefined &&
+    (config.contextSize !== "" || config.selectionBinding !== undefined)
+      ? { contextSize: config.contextSize }
+      : {}),
     ...(config.fast !== undefined ? { fast: config.fast } : {}),
-    ...(config.thinking === true ? { thinking: true } : {}),
+    ...(config.thinking !== undefined ? { thinking: config.thinking } : {}),
+    ...(config.selectionBinding ? { selectionBinding: config.selectionBinding } : {}),
     ...(config.mode ? { mode: config.mode === "plan" ? "agent" : config.mode } : {}),
     // Preserve explicit empty strings — "" means "use provider defaults"
     // (e.g. Codex "Default permissions"). Stripping it would make reload

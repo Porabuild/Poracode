@@ -6,6 +6,7 @@ import {
   useState,
   type PointerEvent,
   type PointerEventHandler,
+  type RefObject,
 } from "react";
 import { useLingui } from "@lingui/react/macro";
 import { DragDropProvider, type DragEndEvent } from "@dnd-kit/react";
@@ -233,7 +234,7 @@ interface WindowedProviderModelListProps {
   modelRowHeight: number;
   mobile: boolean;
   mobileExpanded: boolean;
-  isSearching?: boolean;
+  searchQuery?: string;
   onActiveChange: (itemId: string | null) => void;
   modelFastEnabled: (providerKind: string, modelId: string) => boolean;
   toggleFavorite: (
@@ -251,6 +252,13 @@ interface WindowedProviderModelListProps {
   onRemoveRecentCrew: (crewId: string) => void;
 }
 
+function armKeyboardPointerGuard(
+  keyboardPointerAnchorRef: RefObject<{ x: number; y: number } | "arm" | null>,
+  lastPointerCoordsRef: RefObject<{ x: number; y: number } | null>,
+) {
+  keyboardPointerAnchorRef.current = lastPointerCoordsRef.current ?? "arm";
+}
+
 export const WindowedProviderModelList = forwardRef<
   WindowedProviderModelListHandle,
   WindowedProviderModelListProps
@@ -262,7 +270,7 @@ export const WindowedProviderModelList = forwardRef<
     modelRowHeight,
     mobile,
     mobileExpanded,
-    isSearching = false,
+    searchQuery = "",
     onActiveChange,
     modelFastEnabled,
     toggleFavorite,
@@ -286,6 +294,7 @@ export const WindowedProviderModelList = forwardRef<
   const favoriteIndexById = new Map(sortableFavorites.map((item, index) => [item.id, index]));
   const dragAccessibility = useFavoriteModelDragAccessibility(sortableFavorites);
 
+  const isSearching = searchQuery.length > 0;
   const [visibleRow, setVisibleRow] = useState(0);
   const [scrollTop, setScrollTop] = useState(0);
   const [measuredViewportHeight, setMeasuredViewportHeight] = useState(0);
@@ -302,6 +311,8 @@ export const WindowedProviderModelList = forwardRef<
   const shouldAutoScrollRef = useRef(!isSearching);
   const shouldCenterActiveRef = useRef(!isSearching);
   const ignorePointerRef = useRef(true);
+  const lastPointerCoordsRef = useRef<{ x: number; y: number } | null>(null);
+  const keyboardPointerAnchorRef = useRef<{ x: number; y: number } | "arm" | null>(null);
 
   useEffect(() => {
     const timer = setTimeout(() => {
@@ -367,15 +378,10 @@ export const WindowedProviderModelList = forwardRef<
     ? meta.firstSelectableId
     : ((selectedIndex >= 0 ? items[selectedIndex]?.id : undefined) ?? meta.firstSelectableId);
 
-  const [prevSearchSnapshot, setPrevSearchSnapshot] = useState({
-    isSearching,
-    structureKey: meta.structureKey,
-  });
-  const searchChanged =
-    prevSearchSnapshot.isSearching !== isSearching ||
-    (isSearching && prevSearchSnapshot.structureKey !== meta.structureKey);
+  const [prevSearchQuery, setPrevSearchQuery] = useState(searchQuery);
+  const searchChanged = prevSearchQuery !== searchQuery;
   if (searchChanged) {
-    setPrevSearchSnapshot({ isSearching, structureKey: meta.structureKey });
+    setPrevSearchQuery(searchQuery);
   }
   const candidateIndex = activeRowId == null ? -1 : (meta.itemIndexById.get(activeRowId) ?? -1);
   // Reset to the selected/first model when search changes or the active id no
@@ -465,27 +471,35 @@ export const WindowedProviderModelList = forwardRef<
     }
   }, [meta, scrollRef, totalScrollHeight, viewportHeight]);
 
-  // Reset the scroll position whenever the row structure changes (search
-  // text, favorites, or provider list updates). Compared through a ref: the
-  // item list is rebuilt every render, so the effect triggers on the structure
-  // key rather than the list/meta identity (a starring toggle must not reset
-  // the scroll offset, for example). While searching, keep the list anchored at
+  // Reset the scroll position whenever the search query changes or the
+  // non-searching structure updates. While searching, keep scroll anchored at
   // the top instead of jumping to center the currently selected model mid-list.
   const prevStructureKeyRef = useRef(meta.structureKey);
-  const prevIsSearchingRef = useRef(isSearching);
+  const prevSearchQueryRef = useRef(searchQuery);
   useEffect(() => {
     const element = scrollRef.current;
     if (!element) return;
-    const searchModeChanged = prevIsSearchingRef.current !== isSearching;
-    if (prevStructureKeyRef.current === meta.structureKey && !searchModeChanged) return;
+    const prevQuery = prevSearchQueryRef.current;
+    const queryChanged = prevQuery !== searchQuery;
+    const searchModeChanged = prevQuery.length > 0 !== isSearching;
+    const structureChanged = prevStructureKeyRef.current !== meta.structureKey;
+    if (!structureChanged && !queryChanged) return;
     prevStructureKeyRef.current = meta.structureKey;
-    prevIsSearchingRef.current = isSearching;
+    prevSearchQueryRef.current = searchQuery;
+    if (queryChanged) {
+      armKeyboardPointerGuard(keyboardPointerAnchorRef, lastPointerCoordsRef);
+    }
+    // Background catalog refreshes while actively searching should not yank
+    // the user's scroll position back to the top.
+    if (!queryChanged && !searchModeChanged && isSearching) {
+      return;
+    }
     element.scrollTop = 0;
     setScrollTop(0);
     setVisibleRow(0);
     shouldAutoScrollRef.current = !isSearching;
     shouldCenterActiveRef.current = !isSearching;
-  }, [scrollRef, meta.structureKey, isSearching]);
+  }, [scrollRef, meta.structureKey, isSearching, searchQuery]);
 
   useEffect(() => {
     if (activeIndex < 0) return;
@@ -526,20 +540,24 @@ export const WindowedProviderModelList = forwardRef<
     }
   }, [activeIndex, items, meta, modelRowHeight, scrollRef, totalScrollHeight, viewportHeight]);
 
+  function activateRowByKeyboard(index: number | undefined) {
+    if (mobile) setShowMobileKeyboardHighlight(true);
+    armKeyboardPointerGuard(keyboardPointerAnchorRef, lastPointerCoordsRef);
+    shouldAutoScrollRef.current = true;
+    if (index !== undefined) {
+      setActiveRowId(items[index]?.id ?? null);
+    }
+  }
+
   function moveActive(delta: number) {
     if (selectableRowIndices.length === 0) return;
-    if (mobile) setShowMobileKeyboardHighlight(true);
-    shouldAutoScrollRef.current = true;
     const currentPosition = meta.selectablePositionByIndex.get(activeIndex) ?? -1;
     const basePosition = currentPosition < 0 ? (delta > 0 ? -1 : 0) : currentPosition;
     const nextPosition = Math.max(
       0,
       Math.min(selectableRowIndices.length - 1, basePosition + delta),
     );
-    const nextIndex = selectableRowIndices[nextPosition];
-    if (nextIndex !== undefined) {
-      setActiveRowId(items[nextIndex]?.id ?? null);
-    }
+    activateRowByKeyboard(selectableRowIndices[nextPosition]);
   }
 
   function handleFavoriteDragEnd(event: DragEndEvent) {
@@ -598,6 +616,21 @@ export const WindowedProviderModelList = forwardRef<
   ) {
     if (mobile || draggingRef.current || ignorePointerRef.current) return;
     if (event.movementX === 0 && event.movementY === 0) return;
+    const coords = { x: event.clientX, y: event.clientY };
+    lastPointerCoordsRef.current = coords;
+    const anchor = keyboardPointerAnchorRef.current;
+    if (anchor === "arm") {
+      if ((coords.x !== 0 || coords.y !== 0) && Math.hypot(event.movementX, event.movementY) < 4) {
+        keyboardPointerAnchorRef.current = coords;
+        return;
+      }
+      keyboardPointerAnchorRef.current = null;
+    } else if (anchor !== null) {
+      if (Math.hypot(coords.x - anchor.x, coords.y - anchor.y) < 4) {
+        return;
+      }
+      keyboardPointerAnchorRef.current = null;
+    }
     if (itemIndex === activeIndex) return;
     shouldAutoScrollRef.current = false;
     setActiveRowId(itemId);
@@ -653,6 +686,11 @@ export const WindowedProviderModelList = forwardRef<
         data-mobile={mobile ? "true" : undefined}
         style={mobileExpanded ? undefined : { height: viewportHeight }}
         tabIndex={0}
+        onPointerMove={(event) => {
+          if (!mobile && (event.clientX !== 0 || event.clientY !== 0)) {
+            lastPointerCoordsRef.current = { x: event.clientX, y: event.clientY };
+          }
+        }}
         onScroll={(event) => {
           const nextScrollTop = draggingRef.current
             ? Math.min(event.currentTarget.scrollTop, dragMaxScrollTop)
@@ -691,22 +729,12 @@ export const WindowedProviderModelList = forwardRef<
           }
           if (event.key === "Home") {
             event.preventDefault();
-            if (mobile) setShowMobileKeyboardHighlight(true);
-            shouldAutoScrollRef.current = true;
-            const firstIndex = selectableRowIndices[0];
-            if (firstIndex !== undefined) {
-              setActiveRowId(items[firstIndex]?.id ?? null);
-            }
+            activateRowByKeyboard(selectableRowIndices[0]);
             return;
           }
           if (event.key === "End") {
             event.preventDefault();
-            if (mobile) setShowMobileKeyboardHighlight(true);
-            shouldAutoScrollRef.current = true;
-            const lastIndex = selectableRowIndices[selectableRowIndices.length - 1];
-            if (lastIndex !== undefined) {
-              setActiveRowId(items[lastIndex]?.id ?? null);
-            }
+            activateRowByKeyboard(selectableRowIndices[selectableRowIndices.length - 1]);
             return;
           }
           if ((event.key === "Enter" || event.key === " ") && activeIndex >= 0) {

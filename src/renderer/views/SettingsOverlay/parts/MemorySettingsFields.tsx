@@ -12,6 +12,7 @@ import type { ProviderModelMenuProvider } from "@/renderer/components/common/Pro
 import { formatEffortLabel } from "@/renderer/components/common/effortLabel";
 import { resolveModelSelectionEdit } from "@/renderer/components/thread/buildModelPickerControls";
 import { EffortIcon } from "@/renderer/components/providers/EffortIcon";
+import { normalizeProviderModelConfig } from "@/renderer/components/providers/modelConfig";
 import { getProviderUtilityRank } from "@/renderer/components/providers/providerManifest";
 import type { AgentStatus } from "@/shared/contracts";
 import type {
@@ -112,18 +113,27 @@ function MemoryModelPicker(props: {
             currentModel={model}
             isDisabled={props.isDisabled ?? false}
             onChange={(next) => {
+              const targetModels =
+                props.providers.find((provider) => provider.kind === next.agentKind)?.capabilities
+                  .models ?? [];
+              const picked = normalizeProviderModelConfig(
+                next.agentKind,
+                { model: next.model },
+                targetModels,
+              );
+              const pickedModel = picked.model;
               const nextModel =
                 next.selectionIntent === "family" &&
                 next.agentKind === agentKind &&
-                next.model === family?.model
+                pickedModel === family?.model
                   ? model
-                  : next.model;
+                  : pickedModel;
               const sameModel = next.agentKind === agentKind && nextModel === model;
               props.onChange(
                 next.agentKind,
                 nextModel,
-                sameModel ? props.effort : "",
-                sameModel && props.fast,
+                sameModel ? props.effort : (picked.effort ?? ""),
+                sameModel ? props.fast : (picked.fast ?? false),
               );
             }}
           />

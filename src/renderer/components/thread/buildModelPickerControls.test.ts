@@ -10,6 +10,7 @@ import {
   buildProviderModelMenuProviders,
   expandAgentToVisibilityProviders,
   patchConfigForModelChange,
+  patchConfigForPickedModel,
   resolveModelSelectionEdit,
   type ActiveComposerCrewHandlers,
   type ModelPickerConfigPatch,
@@ -61,7 +62,6 @@ describe("patchConfigForModelChange", () => {
         effort: "high",
         contextSize: "256k",
         fast: true,
-        thinking: false,
       }),
     ).toEqual({
       model: "b",
@@ -1937,5 +1937,28 @@ describe("buildControls family model picks", () => {
     if (modelControl?.kind !== "provider-model") throw new Error("Missing model control");
     modelControl.onChange({ agentKind: "codex", model: "b" });
     expect(configChanges).toHaveBeenCalledWith(expect.objectContaining({ model: "b", crew: null }));
+  });
+
+  it("honors bracketed thinking=false on thinking-capable models and clamps true on non-thinking models", () => {
+    expect(
+      patchConfigForPickedModel({
+        capabilities,
+        agentKind: "codex",
+        picked: { model: "b", thinking: false },
+      }),
+    ).toMatchObject({
+      model: "b",
+      thinking: false,
+    });
+    expect(
+      patchConfigForPickedModel({
+        capabilities,
+        agentKind: "codex",
+        picked: { model: "a", thinking: true },
+      }),
+    ).toMatchObject({
+      model: "a",
+      thinking: false,
+    });
   });
 });
