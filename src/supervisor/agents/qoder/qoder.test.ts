@@ -1,5 +1,10 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import type { ProjectLocation, ThreadConfig } from "@/shared/contracts";
+import {
+  classifyApprovalPolicy,
+  resolveAutoApproval,
+  resolveComposerDefaultApprovalPolicy,
+} from "@/shared/agents/permissionModes";
+import type { AgentCapability, ProjectLocation, ThreadConfig } from "@/shared/contracts";
 import { createQoderAdapter } from ".";
 import { buildQoderArgs, QODER_DEFAULT_MODEL_ID } from "./argv";
 import { buildQoderProbeCapabilities, QODER_AUTH_ENV_KEYS, qoderDetectionSpec } from "./detection";
@@ -231,6 +236,36 @@ describe("buildQoderProbeCapabilities", () => {
     expect(capabilities.defaultApprovalPolicy).toBe("bypassPermissions");
     expect(capabilities.slashCommands).toHaveLength(1);
     expect(capabilities.preferTerminalLogin).toBe(true);
+  });
+
+  it("classifies the probed Auto and Trusted modes and keeps Trusted as the default", () => {
+    // qodercli 1.1.112 advertises `auto` and names its bypass mode `yolo`,
+    // which the shared ACP probe maps to `never`.
+    const capabilities = buildQoderProbeCapabilities({
+      approvalPolicies: [
+        { id: "default", label: "Default" },
+        { id: "acceptEdits", label: "Accept Edits" },
+        { id: "auto", label: "Auto" },
+        { id: "dontAsk", label: "Don't Ask" },
+        { id: "never", label: "Bypass Permissions" },
+      ],
+    }) as AgentCapability;
+
+    expect(
+      capabilities.approvalPolicies.map((policy) =>
+        classifyApprovalPolicy(capabilities, policy.id),
+      ),
+    ).toEqual(["restricted", "restricted", "auto", "restricted", "trusted"]);
+    expect(capabilities.defaultApprovalPolicy).toBe("never");
+    expect(capabilities.bypassPermissions).toEqual({ approvalPolicy: "never" });
+    expect(resolveComposerDefaultApprovalPolicy(capabilities, false)).toBe("never");
+  });
+
+  it("offers no Auto mode when the probe does not advertise one", () => {
+    const capabilities = buildQoderProbeCapabilities(undefined) as AgentCapability;
+
+    expect(resolveAutoApproval(capabilities)).toBeUndefined();
+    expect(resolveComposerDefaultApprovalPolicy(capabilities, false)).toBe("bypassPermissions");
   });
 
   it("defaults the built-in ladder to medium rather than its leading none tier", () => {

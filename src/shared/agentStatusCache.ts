@@ -10,7 +10,7 @@ import {
 } from "./contracts/agent";
 
 // The supervisor, passive owner inventory, and renderer migration share this
-// codec. v67-v88 have compatible shapes; provider-owned policies invalidate only
+// codec. v67-v89 have compatible shapes; provider-owned policies invalidate only
 // changed derivations. Older/future generations still refuse in full. v71 adds
 // the optional workflow-mode capability fields; only Claude rows are re-probed.
 // v72 refreshes Pi models from the user's scoped settings.
@@ -49,7 +49,9 @@ import {
 // policies: a cached row without it would hide Auto and move an Auto default
 // to Trusted while pickers show only Auto/Trusted. Other providers keep their
 // rows; clients relabel the bypass option by classification, not cached text.
-export const STATUS_CACHE_VERSION = 89;
+// v90 re-probes Antigravity, whose Chat runtime row dropped the Auto posture,
+// and Qoder, which now declares the `auto` mode its newer CLIs advertise.
+export const STATUS_CACHE_VERSION = 90;
 const MINIMUM_COMPATIBLE_STATUS_CACHE_VERSION = 67;
 
 export interface AgentStatusCacheSnapshot {
