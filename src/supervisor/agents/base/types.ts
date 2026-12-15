@@ -1153,7 +1153,7 @@ export interface AgentOneShotRunner {
  * runner, so they inherit the same login-shell / WSL routing used for detection.
  */
 export interface AgentUpdaterCommand {
-  /** Executable name or absolute path (e.g. "claude", "npm", "brew"). */
+  /** Executable name or absolute path (e.g. "agent-cli", "npm", "brew"). */
   binary: string;
   args: string[];
   /** Optional environment overrides merged onto the parent process env. */

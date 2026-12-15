@@ -1,5 +1,6 @@
 import {
   memo,
+  useEffectEvent,
   useLayoutEffect,
   useRef,
   useState,
@@ -83,12 +84,16 @@ export function BrowserHost() {
   const [isResizing, setIsResizing] = useState(false);
   useBrowserHostPositioning({ wrapperRef, mode, drawerWidth, dockedVisible });
 
+  const onEscapeOverlay = useEffectEvent(() => {
+    setBrowserOverlayMaximized(false);
+    setBrowserOverlayOpen(false);
+    if (browserPanelOpen) setRightPanelTab("browser");
+  });
+
   useLayoutEffect(() => {
     if (mode !== "drawer" && mode !== "fullscreen") return;
-    return pushEscapeHandler(restoreOrCloseOverlay);
-    // restoreOrCloseOverlay closes over stable store setters.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [mode, browserPanelOpen]);
+    return pushEscapeHandler(onEscapeOverlay);
+  }, [mode]);
 
   // Extracted → the standalone window owns the browser. Background renders the
   // webviews off-screen ONLY while the agent is actively automating (and there

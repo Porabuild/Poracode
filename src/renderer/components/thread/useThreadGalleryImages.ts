@@ -1,10 +1,11 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useEffectEvent, useMemo, useRef, useState } from "react";
 import {
   environmentImageRefKey,
   environmentLocalImageKey,
 } from "@/shared/remote/clientEnvironmentImages";
 import { useRemoteBridgeImageReadiness } from "@/renderer/browser/useRemoteBridgeImages";
 import { useAppStore } from "@/renderer/state/appStore";
+const getAppStoreState = () => useAppStore.getState();
 import { useRemoteServersStore } from "@/renderer/state/remoteServersStore";
 import { useManagedLoopbackImageSession } from "@/renderer/state/managedLoopbackImages";
 import { managedRootOwner } from "@/renderer/state/managedRootCatalog/rootCatalogCommands";
@@ -39,6 +40,41 @@ const EMPTY_COLLECTION: ThreadGalleryCollection = {
   readyRemoteRefs: [],
   readyRemotePaths: [],
 };
+
+function computeThreadGalleryCollection(args: {
+  threadId: string | undefined;
+  mergedItemIds: readonly string[];
+  mergedItemsById: Record<
+    string,
+    import("@/renderer/state/slices/runtimeEventSlice").RuntimeChatItem
+  >;
+  thread: ReturnType<typeof getAppStoreState>["threads"][number] | undefined;
+  project: unknown;
+  structuralVersion: number;
+  remoteRevision: string;
+  locale: string;
+  readinessRevision: number;
+  imageAuthority: ReturnType<typeof resolveThreadImageAuthority>["custody"];
+  lightbox: boolean;
+  historyIndexEntry: unknown;
+}): ThreadGalleryCollection {
+  if (!args.threadId) return EMPTY_COLLECTION;
+  const resolvers = buildGalleryResolversFromState(getAppStoreState(), args.threadId);
+  const readiness = args.lightbox ? resolveThreadImageAuthority(args.thread).readiness : undefined;
+  if (readiness) resolvers.lightboxReadiness = readiness;
+  return getCachedThreadGallery(
+    args.threadId,
+    args.mergedItemIds,
+    args.mergedItemsById,
+    resolvers,
+    {
+      structuralVersion: args.structuralVersion,
+      remoteRevision: args.remoteRevision,
+      locale: args.locale,
+      imageAuthority: args.imageAuthority,
+    },
+  );
+}
 
 /**
  * Ordered gallery of every renderable image in a thread's history (loaded window plus the older-history index prefix when present):
@@ -137,33 +173,37 @@ export function useThreadGalleryCollection(
       };
   const mergedItemIds = mergedView.itemIds;
   const mergedItemsById = mergedView.itemsById;
-  // eslint-disable-next-line react-hooks/preserve-manual-memoization -- intentional escape hatch: the module cache below already dedupes across subscribers; this memo only re-reads the live remote clients per store update
-  const collection = useMemo(() => {
-    if (!threadId) return EMPTY_COLLECTION;
-    const resolvers = buildGalleryResolversFromState(useAppStore.getState(), threadId);
-    const readiness = lightbox ? resolveThreadImageAuthority(thread).readiness : undefined;
-    if (readiness) resolvers.lightboxReadiness = readiness;
-    return getCachedThreadGallery(threadId, mergedItemIds, mergedItemsById, resolvers, {
+  const collection = useMemo(
+    () =>
+      computeThreadGalleryCollection({
+        threadId,
+        mergedItemIds,
+        mergedItemsById,
+        thread,
+        project,
+        structuralVersion,
+        remoteRevision,
+        locale,
+        readinessRevision,
+        imageAuthority,
+        lightbox,
+        historyIndexEntry,
+      }),
+    [
+      threadId,
+      mergedItemIds,
+      mergedItemsById,
+      thread,
+      project,
       structuralVersion,
       remoteRevision,
       locale,
+      readinessRevision,
       imageAuthority,
-    });
-    // eslint-disable-next-line react-hooks/exhaustive-deps -- intentional: resolvers derive from live store state per update
-  }, [
-    threadId,
-    mergedItemIds,
-    mergedItemsById,
-    thread,
-    project,
-    structuralVersion,
-    remoteRevision,
-    locale,
-    readinessRevision,
-    imageAuthority,
-    lightbox,
-    historyIndexEntry,
-  ]);
+      lightbox,
+      historyIndexEntry,
+    ],
+  );
   const images = collection.images;
   const readyRefs = collection.readyRemoteRefs;
   const readyPaths = collection.readyRemotePaths;
@@ -189,62 +229,106 @@ export function useThreadGalleryCollection(
     pendingPathsRef.current = pendingPaths;
   });
 
-  useEffect(() => {
-    if (
-      !threadId ||
-      (pendingKey.length === 0 &&
-        readyRefsRef.current.length === 0 &&
-        readyPathsRef.current.length === 0)
-    )
-      return;
-    // Re-resolve the readiness surface at effect time: it is bound to the live
-    // session, and a real environment-client rebuild is picked up by the
-    // subscription itself (which rebinds mounted listeners).
-    const readiness = resolveThreadImageAuthority(
-      useAppStore.getState().threads.find((candidate) => candidate.id === threadId),
-      { managedSession: managedImageSession, browserReadiness: browserImageReadiness },
-    ).readiness;
-    if (!readiness) return;
-    const refs = pendingRefsRef.current;
-    const paths = pendingPathsRef.current;
-    const onTransition = () => {
-      invalidateCachedThreadGallery(threadId);
-      setReadinessRevision((revision) => revision + 1);
-    };
-    const unsubscribes = [
-      ...readyRefsRef.current.map((ref) =>
-        readiness.subscribeRef(ref, onTransition, "background", undefined, requestPending),
+  const subscribeGalleryReadiness = useEffectEvent(
+    (
+      currentThreadId: string | undefined,
+      _remoteServerId: string | undefined,
+      currentPendingKey: string,
+      _readinessKey: unknown,
+      _readinessRevision: number,
+      currentBrowserReadiness: typeof browserImageReadiness,
+      _imageReadinessFor: unknown,
+      _remoteServerRecord: unknown,
+      _isManagedThread: boolean,
+      currentManagedSession: typeof managedImageSession,
+      shouldRequestPending: boolean,
+    ) => {
+      if (
+        !currentThreadId ||
+        (currentPendingKey.length === 0 &&
+          readyRefsRef.current.length === 0 &&
+          readyPathsRef.current.length === 0)
+      )
+        return undefined;
+      // Re-resolve the readiness surface at effect time: it is bound to the live
+      // session, and a real environment-client rebuild is picked up by the
+      // subscription itself (which rebinds mounted listeners).
+      const readiness = resolveThreadImageAuthority(
+        getAppStoreState().threads.find((candidate) => candidate.id === currentThreadId),
+        { managedSession: currentManagedSession, browserReadiness: currentBrowserReadiness },
+      ).readiness;
+      if (!readiness) return undefined;
+      const refs = pendingRefsRef.current;
+      const paths = pendingPathsRef.current;
+      const onTransition = () => {
+        invalidateCachedThreadGallery(currentThreadId);
+        setReadinessRevision((revision) => revision + 1);
+      };
+      const unsubscribes = [
+        ...readyRefsRef.current.map((ref) =>
+          readiness.subscribeRef(ref, onTransition, "background", undefined, shouldRequestPending),
+        ),
+        ...readyPathsRef.current.map((path) =>
+          readiness.subscribePath(
+            path,
+            onTransition,
+            "background",
+            undefined,
+            shouldRequestPending,
+          ),
+        ),
+        ...refs.map((ref) =>
+          readiness.subscribeRef(ref, onTransition, "background", undefined, shouldRequestPending),
+        ),
+        ...paths.map((path) =>
+          readiness.subscribePath(
+            path,
+            onTransition,
+            "background",
+            undefined,
+            shouldRequestPending,
+          ),
+        ),
+      ];
+      if (shouldRequestPending) {
+        for (const ref of refs) readiness.requestRef(ref, "background");
+        for (const path of paths) readiness.requestPath(path, "background");
+      }
+      return () => {
+        for (const unsubscribe of unsubscribes) unsubscribe();
+      };
+    },
+  );
+
+  useEffect(
+    () =>
+      subscribeGalleryReadiness(
+        threadId,
+        remoteServerId,
+        pendingKey,
+        readinessKey,
+        readinessRevision,
+        browserImageReadiness,
+        imageReadinessFor,
+        remoteServerRecord,
+        isManagedThread,
+        managedImageSession,
+        requestPending,
       ),
-      ...readyPathsRef.current.map((path) =>
-        readiness.subscribePath(path, onTransition, "background", undefined, requestPending),
-      ),
-      ...refs.map((ref) =>
-        readiness.subscribeRef(ref, onTransition, "background", undefined, requestPending),
-      ),
-      ...paths.map((path) =>
-        readiness.subscribePath(path, onTransition, "background", undefined, requestPending),
-      ),
-    ];
-    if (requestPending) {
-      for (const ref of refs) readiness.requestRef(ref, "background");
-      for (const path of paths) readiness.requestPath(path, "background");
-    }
-    return () => {
-      for (const unsubscribe of unsubscribes) unsubscribe();
-    };
-  }, [
-    threadId,
-    remoteServerId,
-    pendingKey,
-    readinessKey,
-    readinessRevision,
-    browserImageReadiness,
-    imageReadinessFor,
-    remoteServerRecord,
-    isManagedThread,
-    managedImageSession,
-    requestPending,
-  ]);
+    [
+      threadId,
+      remoteServerId,
+      pendingKey,
+      readinessKey,
+      readinessRevision,
+      browserImageReadiness,
+      imageReadinessFor,
+      remoteServerRecord,
+      isManagedThread,
+      managedImageSession,
+      requestPending,
+    ],
+  );
 
   useEffect(() => {
     if (lightbox) updateImageLightboxFromThread(threadId, images);

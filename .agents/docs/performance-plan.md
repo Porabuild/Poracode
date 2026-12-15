@@ -185,19 +185,61 @@ least three repetitions. The scripts and per-repetition results are in
 `tmp/perf-bench/`; `RESULTS.md` there has ranges and exact commands. Phase 0
 moves them into tracked perf tests.
 
-| ID  | What                            | Input                                                    | Before                                                                                        | Candidate fix                                                                                                                                                |
-| --- | ------------------------------- | -------------------------------------------------------- | --------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| R1  | Append to a stream past its cap | 8,000 deltas of 256 units on a 4.3M-unit stream          | 0.39 ms and 4.26M units allocated per delta. 0.54 ms for non-Latin-1 text                     | A 25% tail slack was slower, 0.43 ms: slicing the tail still copies the text. Skipping the slice took 0.0002 ms, but the copy then happens at the first read |
-| R2  | Inactive-thread budget          | Six threads grown by 20 MB each through the real reducer | Estimate 19,428 bytes before and after. 121.9 MB retained. No thread evicted                  | A fresh measurement evicts three threads                                                                                                                     |
-| R4  | Syntax highlight                | 100 KiB and 1 MiB of TypeScript                          | 201 ms and 1,937 ms, synchronous. 475 ms for the first highlight                              | —                                                                                                                                                            |
-| R6  | Size estimate at admission      | One 256 KiB delta event                                  | 185 µs                                                                                        | A length bound takes 0.03 µs but over-counts ASCII about six times, so it needs calibration                                                                  |
-| S1  | Claude cost scan                | This machine's logs: 526 files, 2.0 GiB                  | 159 ms, a 121 ms event-loop block, and 297 MiB of growth. 67 MB read. Result marked truncated | —                                                                                                                                                            |
-| S3  | Git response framing            | One 20 MiB line in 64 KiB chunks                         | 450 ms and 531 MiB peak heap                                                                  | Chunk list: 19.5 ms and 41 MiB                                                                                                                               |
-| B2  | Transfer import                 | 50 MiB of JSON, 9,677 items                              | Peak resident memory 6.8 times the JSON size. Heap 2.3 times                                  | —                                                                                                                                                            |
-| B6  | Thread status change            | 1,000 and 10,000 threads                                 | 2.8 ms and 23.5 ms per change                                                                 | Single-row query: 0.03 ms and 0.15 ms                                                                                                                        |
-| P1  | One hook event, end to end      | `PostToolUse` with a 2 KB payload                        | 76 ms through the shell wrapper and Node. 81 ms with Electron-as-Node                         | Floor for a native binary: 3.8 ms for a Rust helper, 2.3 ms for a bare spawn                                                                                 |
-| P2  | Pre-launch checkpoint           | This repository, 13,300 tracked files                    | 1,695 ms in 8 processes. `add -A` alone is 1,329 ms                                           | Temporary index seeded from the real index: 552 ms against 2,463 ms in the same conditions, identical tree                                                   |
-| M1  | Dock icon                       | An isolated Electron app                                 | 64 MB with the icon set, 26 MB without                                                        | 32 MB after clearing the icon                                                                                                                                |
+- **R1**
+  - What: Append to a stream past its cap
+  - Input: 8,000 deltas of 256 units on a 4.3M-unit stream
+  - Before: 0.39 ms and 4.26M units allocated per delta. 0.54 ms for non-Latin-1 text
+  - Candidate fix: A 25% tail slack was slower, 0.43 ms: slicing the tail still copies the text. Skipping the slice took 0.0002 ms, but the copy then happens at the first read
+- **R2**
+  - What: Inactive-thread budget
+  - Input: Six threads grown by 20 MB each through the real reducer
+  - Before: Estimate 19,428 bytes before and after. 121.9 MB retained. No thread evicted
+  - Candidate fix: A fresh measurement evicts three threads
+- **R4**
+  - What: Syntax highlight
+  - Input: 100 KiB and 1 MiB of TypeScript
+  - Before: 201 ms and 1,937 ms, synchronous. 475 ms for the first highlight
+  - Candidate fix: —
+- **R6**
+  - What: Size estimate at admission
+  - Input: One 256 KiB delta event
+  - Before: 185 µs
+  - Candidate fix: A length bound takes 0.03 µs but over-counts ASCII about six times, so it needs calibration
+- **S1**
+  - What: Claude cost scan
+  - Input: This machine's logs: 526 files, 2.0 GiB
+  - Before: 159 ms, a 121 ms event-loop block, and 297 MiB of growth. 67 MB read. Result marked truncated
+  - Candidate fix: —
+- **S3**
+  - What: Git response framing
+  - Input: One 20 MiB line in 64 KiB chunks
+  - Before: 450 ms and 531 MiB peak heap
+  - Candidate fix: Chunk list: 19.5 ms and 41 MiB
+- **B2**
+  - What: Transfer import
+  - Input: 50 MiB of JSON, 9,677 items
+  - Before: Peak resident memory 6.8 times the JSON size. Heap 2.3 times
+  - Candidate fix: —
+- **B6**
+  - What: Thread status change
+  - Input: 1,000 and 10,000 threads
+  - Before: 2.8 ms and 23.5 ms per change
+  - Candidate fix: Single-row query: 0.03 ms and 0.15 ms
+- **P1**
+  - What: One hook event, end to end
+  - Input: `PostToolUse` with a 2 KB payload
+  - Before: 76 ms through the shell wrapper and Node. 81 ms with Electron-as-Node
+  - Candidate fix: Floor for a native binary: 3.8 ms for a Rust helper, 2.3 ms for a bare spawn
+- **P2**
+  - What: Pre-launch checkpoint
+  - Input: This repository, 13,300 tracked files
+  - Before: 1,695 ms in 8 processes. `add -A` alone is 1,329 ms
+  - Candidate fix: Temporary index seeded from the real index: 552 ms against 2,463 ms in the same conditions, identical tree
+- **M1**
+  - What: Dock icon
+  - Input: An isolated Electron app
+  - Before: 64 MB with the icon set, 26 MB without
+  - Candidate fix: 32 MB after clearing the icon
 
 Three results changed the plan:
 
@@ -218,80 +260,240 @@ reads, **I** inventory estimate from one read.
 
 Paths are under `src/renderer/` unless they start with `src/`.
 
-| ID  | Problem                                                                                                                                                                                                                                                                                                 | Where                                                                                                                                  | Fix                                                                                                                 | Ev. |
-| --- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------- | --- |
-| R1  | A stream past its cap is rebuilt in full on every delta. The cap is 256,000 head plus 4,000,000 tail UTF-16 units. Each later delta costs 0.39 ms and allocates a new string of about 4.26M units, twice the bytes for non-Latin-1 text. Below the cap an append costs under 0.001 ms.                  | `state/slices/runtimeStreamRetention.ts:86-98`                                                                                         | Keep the tail as chunks and give readers a bounded view. A tail slack alone was benchmarked and is slower           | M   |
-| R2  | The memory budget for inactive threads reads stale sizes. The estimator caches by object identity and the reducer mutates each thread's item map in place, so the 16 MB per-thread and 64 MB total caps never see growth. In the benchmark six threads grew by 122 MB and the estimate stayed at 19 KB. | `state/inactiveRuntimeRetention.ts:13-21`, `state/browserMetadataCacheProjection.ts:34`, `state/slices/runtimeEventReducer.ts:190-203` | Keep a running byte total per thread in the reducer                                                                 | M   |
-| R3  | While a sub-agent or workflow call is running, every item from the earliest live one to the end is kept and the 6 MB tail limit stops applying. A thread with a reader has no item cap either. Sub-agent rows stay live after the thread ends, and trimming waits for the next batch.                   | `state/runtimeWindowRetention.ts:168-169,270-304`, `state/chatRuntimePersister.ts:949-951`                                             | Keep live rows, their ancestors, and the bounded tail. Drop completed rows in between                               | V   |
-| R4  | Syntax highlighting runs synchronously on the main thread with no size cap: 201 ms for 100 KiB and 1.9 s for 1 MiB. The cache key contains the full text and is rebuilt on every render.                                                                                                                | `components/thread/ChatPane/parts/items/CodeBlock.tsx:58-65`, `shikiClient.ts`                                                         | Size cap with a plain-text fallback, then a worker                                                                  | M   |
-| R5  | An expanded running command strips ANSI codes from, and joins, its whole output (up to about 4.26M units) on every stream batch. Tool groups pass the full text to a viewport with no windowing.                                                                                                        | `CommandExecution.tsx:51-58`, `CommandOutputViewport.tsx:13`, `ToolCallGroup.tsx:794-811` (same directory as R4)                       | Render a bounded tail, strip incrementally                                                                          | V   |
-| R6  | Per-event overhead. Each queued event is serialized once only to measure it, 185 µs for a 256 KiB delta. The window trim serializes every item payload again every 5 s or 400 items, for every thread in the batch. Each assistant delta scans the whole thread list.                                   | `state/runtimeEventQueue.ts:316`, `state/runtimeWindowRetention.ts:56,241`, `state/slices/runtimeEventReducer.ts:407`                  | Estimate without serializing, calibrated so admission does not change. Cache sizes per item. Add an id-to-index map | M   |
-| R7  | Up to 8 hidden terminals stay mounted with 5,000 lines of scrollback each and keep parsing output. Each terminal thread also keeps a 500,000-unit transcript until the thread is removed, not when it is done or archived.                                                                              | `state/slices/paneCacheSlice.ts:27`, `components/terminal/XTermSurface.tsx:619`, `state/threadOutputStore.ts:36`                       | Pause writes while hidden, release on done and archive                                                              | V   |
-| R8  | A streaming message re-runs whole-message string passes and block lexing up to 60 times per second. Only the changed block is re-rendered. This applies to rich messages under 65,536 characters.                                                                                                       | `components/thread/ChatPane/parts/items/ItemMarkdown.tsx:73-76`, `ItemMarkdownInner.tsx:236-250`                                       | Reveal at 15 to 20 Hz                                                                                               | V   |
-| R9  | The diff cache keeps full old and new file text for 32 files. It is bounded by count, not bytes, and is never cleared when the review closes. Local sessions only.                                                                                                                                      | `views/GitReviewOverlay/parts/GitStackedDiff.tsx:58-81`                                                                                | Bound by bytes, drop source text once the diff is built, clear on close                                             | V   |
-| R10 | The renderer starts through four serial awaits, then a dynamic import and draft recovery, before the first render.                                                                                                                                                                                      | `bootstrap.ts:91-155`, `main.tsx:212-218`                                                                                              | Import in parallel, recover drafts after first paint                                                                | V   |
-| R11 | Blur layers over the transcript. Only the thread tool rail is always present; the rest are conditional.                                                                                                                                                                                                 | `styles.css:4224-4234`, `ThreadToolRail.tsx:51`                                                                                        | Measure first. Change only if a trace shows cost                                                                    | V   |
+- **R1**
+  - Problem: A stream past its cap is rebuilt in full on every delta. The cap is 256,000 head plus 4,000,000 tail UTF-16 units. Each later delta costs 0.39 ms and allocates a new string of about 4.26M units, twice the bytes for non-Latin-1 text. Below the cap an append costs under 0.001 ms.
+  - Where: `state/slices/runtimeStreamRetention.ts:86-98`
+  - Fix: Keep the tail as chunks and give readers a bounded view. A tail slack alone was benchmarked and is slower
+  - Ev.: M
+- **R2**
+  - Problem: The memory budget for inactive threads reads stale sizes. The estimator caches by object identity and the reducer mutates each thread's item map in place, so the 16 MB per-thread and 64 MB total caps never see growth. In the benchmark six threads grew by 122 MB and the estimate stayed at 19 KB.
+  - Where: `state/inactiveRuntimeRetention.ts:13-21`, `state/browserMetadataCacheProjection.ts:34`, `state/slices/runtimeEventReducer.ts:190-203`
+  - Fix: Keep a running byte total per thread in the reducer
+  - Ev.: M
+- **R3**
+  - Problem: While a sub-agent or workflow call is running, every item from the earliest live one to the end is kept and the 6 MB tail limit stops applying. A thread with a reader has no item cap either. Sub-agent rows stay live after the thread ends, and trimming waits for the next batch.
+  - Where: `state/runtimeWindowRetention.ts:168-169,270-304`, `state/chatRuntimePersister.ts:949-951`
+  - Fix: Keep live rows, their ancestors, and the bounded tail. Drop completed rows in between
+  - Ev.: V
+- **R4**
+  - Problem: Syntax highlighting runs synchronously on the main thread with no size cap: 201 ms for 100 KiB and 1.9 s for 1 MiB. The cache key contains the full text and is rebuilt on every render.
+  - Where: `components/thread/ChatPane/parts/items/CodeBlock.tsx:58-65`, `shikiClient.ts`
+  - Fix: Size cap with a plain-text fallback, then a worker
+  - Ev.: M
+- **R5**
+  - Problem: An expanded running command strips ANSI codes from, and joins, its whole output (up to about 4.26M units) on every stream batch. Tool groups pass the full text to a viewport with no windowing.
+  - Where: `CommandExecution.tsx:51-58`, `CommandOutputViewport.tsx:13`, `ToolCallGroup.tsx:794-811` (same directory as R4)
+  - Fix: Render a bounded tail, strip incrementally
+  - Ev.: V
+- **R6**
+  - Problem: Per-event overhead. Each queued event is serialized once only to measure it, 185 µs for a 256 KiB delta. The window trim serializes every item payload again every 5 s or 400 items, for every thread in the batch. Each assistant delta scans the whole thread list.
+  - Where: `state/runtimeEventQueue.ts:316`, `state/runtimeWindowRetention.ts:56,241`, `state/slices/runtimeEventReducer.ts:407`
+  - Fix: Estimate without serializing, calibrated so admission does not change. Cache sizes per item. Add an id-to-index map
+  - Ev.: M
+- **R7**
+  - Problem: Up to 8 hidden terminals stay mounted with 5,000 lines of scrollback each and keep parsing output. Each terminal thread also keeps a 500,000-unit transcript until the thread is removed, not when it is done or archived.
+  - Where: `state/slices/paneCacheSlice.ts:27`, `components/terminal/XTermSurface.tsx:619`, `state/threadOutputStore.ts:36`
+  - Fix: Pause writes while hidden, release on done and archive
+  - Ev.: V
+- **R8**
+  - Problem: A streaming message re-runs whole-message string passes and block lexing up to 60 times per second. Only the changed block is re-rendered. This applies to rich messages under 65,536 characters.
+  - Where: `components/thread/ChatPane/parts/items/ItemMarkdown.tsx:73-76`, `ItemMarkdownInner.tsx:236-250`
+  - Fix: Reveal at 15 to 20 Hz
+  - Ev.: V
+- **R9**
+  - Problem: The diff cache keeps full old and new file text for 32 files. It is bounded by count, not bytes, and is never cleared when the review closes. Local sessions only.
+  - Where: `views/GitReviewOverlay/parts/GitStackedDiff.tsx:58-81`
+  - Fix: Bound by bytes, drop source text once the diff is built, clear on close
+  - Ev.: V
+- **R10**
+  - Problem: The renderer starts through four serial awaits, then a dynamic import and draft recovery, before the first render.
+  - Where: `bootstrap.ts:91-155`, `main.tsx:212-218`
+  - Fix: Import in parallel, recover drafts after first paint
+  - Ev.: V
+- **R11**
+  - Problem: Blur layers over the transcript. Only the thread tool rail is always present; the rest are conditional.
+  - Where: `styles.css:4224-4234`, `ThreadToolRail.tsx:51`
+  - Fix: Measure first. Change only if a trace shows cost
+  - Ev.: V
 
 ### Supervisor
 
 Paths are under `src/supervisor/` unless they start with `packages/`.
 
-| ID  | Problem                                                                                                                                                                                                                                                                                                                                                                                                                                                                                 | Where                                                                                                                                      | Fix                                                       | Ev. |
-| --- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------ | --------------------------------------------------------- | --- |
-| S1  | The Claude cost scan re-reads up to 64 MiB of logs into memory and parses them synchronously on each usage refresh (5 minutes by default). On this machine one scan blocks the event loop for 121 ms and grows the process by 297 MiB. It reads 67 MB of 2.0 GiB, so the estimate covers 3% of the 30 days. Its one-slot cache is keyed on every file's mtime, so an active Claude session always invalidates it. It runs only when `showEstimatedCost` is on, which is off by default. | `runtime/usageCostScanner.ts:19,84-118`, `packages/agents-usage/src/cost.ts:51-70`                                                         | Rust streaming scanner with a per-file offset cache       | M   |
-| S2  | Output of an agent terminal thread is copied about 8 times and scanned twice more per chunk. `execd` sends JSON lines with base64 data. The supervisor decodes, checks for duplicate keys, re-encodes to compare, batches, and serializes again as JSON for IPC. This is the default path on macOS and Linux.                                                                                                                                                                           | `pty/execdExecutorService.ts:818`, `src/shared/contracts/execd.ts:531-547`, `pty/execdWindowsPty.ts:429-431`, `supervisorIpcSender.ts:456` | Binary frames from `execd` (Phase 4)                      | V   |
-| S3  | Git helper responses are framed with `buffer += chunk` followed by a search of the whole buffer. One 20 MiB line takes 450 ms and 531 MiB of heap; a chunk list takes 19.5 ms and 41 MiB. The cap is 50 MiB.                                                                                                                                                                                                                                                                            | `git/gitExecWorkerClient.ts:423-445`, `git/gitNativeHelperClient.ts:169-174`                                                               | Keep a chunk list and search only the new chunk           | M   |
-| S4  | Every provider adapter loads at supervisor start: 19 static factory imports. `sharp` and the MCP SDK modules load eagerly too.                                                                                                                                                                                                                                                                                                                                                          | `agents/registry.ts`, `plugins/pluginArtwork.ts:6`, `supervisorRuntime.ts:136-146`                                                         | Provider boundary (Phase 6). Lazy `sharp` and MCP SDK now | V   |
-| S5  | Sub-agent transcripts grow without a cap, and 256 settled runs per parent are kept until the parent closes. ACP terminal output is unbounded when the agent sets no limit.                                                                                                                                                                                                                                                                                                              | `crossagentMcp/SubagentTranscript.ts:65`, `crossagentMcp/SubagentRunManager.ts:55`, `agents/acp/sessionTerminal.ts:23`                     | Keep a tail after settle, add a default cap               | V   |
-| S6  | Each structured runtime event is serialized three extra times in the supervisor to estimate its size, and twice more in the host write queue.                                                                                                                                                                                                                                                                                                                                           | `runtime/runtimeEventBuffer.ts:177,497,512`, `src/host/db/runtimeWriteQueue.ts:299`                                                        | Carry the size from the producer                          | V   |
-| S7  | Structured runtime processes are spawned by Node directly and are outside `execd` custody.                                                                                                                                                                                                                                                                                                                                                                                              | `agents/acp/sharedProcess.ts`, `agents/base/processRuntime.ts`                                                                             | `execd` pipe custody (Phase 6)                            | V   |
-| S8  | 188 `execGit` call sites each start a `git` process, through the helper's exec mode or directly.                                                                                                                                                                                                                                                                                                                                                                                        | `git/exec.ts:323`, `native/git-helper/src/exec_server.rs:400`                                                                              | libgit2 operations for the hot paths                      | V   |
+- **S1**
+  - Problem: The Claude cost scan re-reads up to 64 MiB of logs into memory and parses them synchronously on each usage refresh (5 minutes by default). On this machine one scan blocks the event loop for 121 ms and grows the process by 297 MiB. It reads 67 MB of 2.0 GiB, so the estimate covers 3% of the 30 days. Its one-slot cache is keyed on every file's mtime, so an active Claude session always invalidates it. It runs only when `showEstimatedCost` is on, which is off by default.
+  - Where: `runtime/usageCostScanner.ts:19,84-118`, `packages/agents-usage/src/cost.ts:51-70`
+  - Fix: Rust streaming scanner with a per-file offset cache
+  - Ev.: M
+- **S2**
+  - Problem: Output of an agent terminal thread is copied about 8 times and scanned twice more per chunk. `execd` sends JSON lines with base64 data. The supervisor decodes, checks for duplicate keys, re-encodes to compare, batches, and serializes again as JSON for IPC. This is the default path on macOS and Linux.
+  - Where: `pty/execdExecutorService.ts:818`, `src/shared/contracts/execd.ts:531-547`, `pty/execdWindowsPty.ts:429-431`, `supervisorIpcSender.ts:456`
+  - Fix: Binary frames from `execd` (Phase 4)
+  - Ev.: V
+- **S3**
+  - Problem: Git helper responses are framed with `buffer += chunk` followed by a search of the whole buffer. One 20 MiB line takes 450 ms and 531 MiB of heap; a chunk list takes 19.5 ms and 41 MiB. The cap is 50 MiB.
+  - Where: `git/gitExecWorkerClient.ts:423-445`, `git/gitNativeHelperClient.ts:169-174`
+  - Fix: Keep a chunk list and search only the new chunk
+  - Ev.: M
+- **S4**
+  - Problem: Every provider adapter loads at supervisor start: 19 static factory imports. `sharp` and the MCP SDK modules load eagerly too.
+  - Where: `agents/registry.ts`, `plugins/pluginArtwork.ts:6`, `supervisorRuntime.ts:136-146`
+  - Fix: Provider boundary (Phase 6). Lazy `sharp` and MCP SDK now
+  - Ev.: V
+- **S5**
+  - Problem: Sub-agent transcripts grow without a cap, and 256 settled runs per parent are kept until the parent closes. ACP terminal output is unbounded when the agent sets no limit.
+  - Where: `crossagentMcp/SubagentTranscript.ts:65`, `crossagentMcp/SubagentRunManager.ts:55`, `agents/acp/sessionTerminal.ts:23`
+  - Fix: Keep a tail after settle, add a default cap
+  - Ev.: V
+- **S6**
+  - Problem: Each structured runtime event is serialized three extra times in the supervisor to estimate its size, and twice more in the host write queue.
+  - Where: `runtime/runtimeEventBuffer.ts:177,497,512`, `src/host/db/runtimeWriteQueue.ts:299`
+  - Fix: Carry the size from the producer
+  - Ev.: V
+- **S7**
+  - Problem: Structured runtime processes are spawned by Node directly and are outside `execd` custody.
+  - Where: `agents/acp/sharedProcess.ts`, `agents/base/processRuntime.ts`
+  - Fix: `execd` pipe custody (Phase 6)
+  - Ev.: V
+- **S8**
+  - Problem: 188 `execGit` call sites each start a `git` process, through the helper's exec mode or directly.
+  - Where: `git/exec.ts:323`, `native/git-helper/src/exec_server.rs:400`
+  - Fix: libgit2 operations for the hot paths
+  - Ev.: V
 
 ### Backend host
 
 Paths are under `src/host/` unless they start with `src/`.
 
-| ID  | Problem                                                                                                                                                                                                                                                                                                                                                                  | Where                                                                                                                                                                              | Fix                                                                 | Ev. |
-| --- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------- | --- |
-| B1  | The storage plane is half-migrated. Rust `--serve` handles two runtime-event operations. Every other write uses the in-process better-sqlite3 handle, from the 25 writer modules in `inventory-write-surface.md`. Reads use that handle plus up to two forked Node processes. `writerHandoffExecutor.ts` has no production importer.                                     | `db/asyncWrites.ts:124,152`, `db/connection.ts:210-217`, `db/asyncReads.ts:15-19`                                                                                                  | Phase 3                                                             | M   |
-| B2  | Thread transfer import holds the transcript several times: gunzip up to 256 MB, then a string, then `JSON.parse`, then a zod copy. Peak memory is 6.8 times the JSON size.                                                                                                                                                                                               | `threads/transfer/threadTransferService.ts:232-238`                                                                                                                                | Streaming import in Rust (Phase 2)                                  | M   |
-| B3  | Whole transcripts are loaded into the host heap for handoff and MCP thread context, and trimmed to a budget only afterwards. Legacy bulk reads allow 64 MiB each, two at a time. Results cross IPC as object graphs.                                                                                                                                                     | `remote/server/threadHandoffContext.ts:101`, `app-controls/mcp/tools/threadContext.ts:112`, `db/asyncReads.ts:135`                                                                 | Apply the budget in the reader and return bytes (Phase 3)           | V   |
-| B4  | The memory capture pass runs every 20 s. The first pass after enabling drains every old thread synchronously, and each pass scans all threads. It runs only when Memory is enabled, which is off by default.                                                                                                                                                             | `src/backend/BackendDurableServices.ts:767,783`, `memory/runtime.ts:456-472`                                                                                                       | Cap rows and bytes per pass                                         | V   |
-| B5  | Fetched pull request review bundles are never released. A diff can be 50 MB, and nothing removes pull requests from the snapshot.                                                                                                                                                                                                                                        | `gitState/GitStateService.ts:703-760,1517`                                                                                                                                         | Release when the last interest ends                                 | V   |
-| B6  | Every thread status change decodes the whole `threads` table to find one sort order: 23.5 ms per change at 10,000 threads, against 0.15 ms for a single-row query.                                                                                                                                                                                                       | `remote/server/threadStatePersistence.ts:116`                                                                                                                                      | Query the one row                                                   | M   |
-| B7  | Buffers. The write queue allows 64 MiB counted as UTF-8 but held as objects. Two replay buffers keep each event as an object and as JSON, and re-sum every entry on each push. Each terminal chunk is encoded once per watching client. Scrollback recounts its pending string per append and rewrites a tail blob in a synchronous transaction per thread every 250 ms. | `db/runtimeWriteQueue.ts:130-135`, `remote/remoteAccessServerEvents.ts:361-366,719`, `remote/server/terminalScrollbackPersistence.ts:221`, `db/terminalScrollbackStore.ts:199-299` | Single representation now. The rest moves in Phases 4 and 5         | V   |
-| B8  | An unexpected error on a host route returns a generic HTTP 500 and is logged nowhere. The sustained cell's refused shells left no trace in any log.                                                                                                                                                                                                                      | `remote/server/httpResponses.ts:243-249`                                                                                                                                           | Log the route and error on the host; the Rust host must do the same | V   |
+- **B1**
+  - Problem: The storage plane is half-migrated. Rust `--serve` handles two runtime-event operations. Every other write uses the in-process better-sqlite3 handle, from the 25 writer modules in `inventory-write-surface.md`. Reads use that handle plus up to two forked Node processes. `writerHandoffExecutor.ts` has no production importer.
+  - Where: `db/asyncWrites.ts:124,152`, `db/connection.ts:210-217`, `db/asyncReads.ts:15-19`
+  - Fix: Phase 3
+  - Ev.: M
+- **B2**
+  - Problem: Thread transfer import holds the transcript several times: gunzip up to 256 MB, then a string, then `JSON.parse`, then a zod copy. Peak memory is 6.8 times the JSON size.
+  - Where: `threads/transfer/threadTransferService.ts:232-238`
+  - Fix: Streaming import in Rust (Phase 2)
+  - Ev.: M
+- **B3**
+  - Problem: Whole transcripts are loaded into the host heap for handoff and MCP thread context, and trimmed to a budget only afterwards. Legacy bulk reads allow 64 MiB each, two at a time. Results cross IPC as object graphs.
+  - Where: `remote/server/threadHandoffContext.ts:101`, `app-controls/mcp/tools/threadContext.ts:112`, `db/asyncReads.ts:135`
+  - Fix: Apply the budget in the reader and return bytes (Phase 3)
+  - Ev.: V
+- **B4**
+  - Problem: The memory capture pass runs every 20 s. The first pass after enabling drains every old thread synchronously, and each pass scans all threads. It runs only when Memory is enabled, which is off by default.
+  - Where: `src/backend/BackendDurableServices.ts:767,783`, `memory/runtime.ts:456-472`
+  - Fix: Cap rows and bytes per pass
+  - Ev.: V
+- **B5**
+  - Problem: Fetched pull request review bundles are never released. A diff can be 50 MB, and nothing removes pull requests from the snapshot.
+  - Where: `gitState/GitStateService.ts:703-760,1517`
+  - Fix: Release when the last interest ends
+  - Ev.: V
+- **B6**
+  - Problem: Every thread status change decodes the whole `threads` table to find one sort order: 23.5 ms per change at 10,000 threads, against 0.15 ms for a single-row query.
+  - Where: `remote/server/threadStatePersistence.ts:116`
+  - Fix: Query the one row
+  - Ev.: M
+- **B7**
+  - Problem: Buffers. The write queue allows 64 MiB counted as UTF-8 but held as objects. Two replay buffers keep each event as an object and as JSON, and re-sum every entry on each push. Each terminal chunk is encoded once per watching client. Scrollback recounts its pending string per append and rewrites a tail blob in a synchronous transaction per thread every 250 ms.
+  - Where: `db/runtimeWriteQueue.ts:130-135`, `remote/remoteAccessServerEvents.ts:361-366,719`, `remote/server/terminalScrollbackPersistence.ts:221`, `db/terminalScrollbackStore.ts:199-299`
+  - Fix: Single representation now. The rest moves in Phases 4 and 5
+  - Ev.: V
+- **B8**
+  - Problem: An unexpected error on a host route returns a generic HTTP 500 and is logged nowhere. The sustained cell's refused shells left no trace in any log.
+  - Where: `remote/server/httpResponses.ts:243-249`
+  - Fix: Log the route and error on the host; the Rust host must do the same
+  - Ev.: V
 
 ### Electron main
 
-| ID  | Problem                                                                                                                                                                                                                                               | Where                                                                             | Fix                                                                                             | Ev. |
-| --- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------- | --- |
-| M1  | The Dock icon refresh pins a 32 MB image buffer per call. Clearing the icon releases it.                                                                                                                                                              | `src/main/macDockIcon.ts:16-17`                                                   | Clear the override once the Dock has refreshed, or call it only on first launch after an update | M   |
-| M2  | The tray reloads all projects and all threads into the main process on every thread write, including status events that change nothing. Nothing coalesces these, and refreshes can overlap. The menu uses two project fields and eight thread fields. | `src/main/desktopAppBackendHost.ts:278-283`, `src/host/db/projectsThreads.ts:331` | One bounded, debounced query for what the menu shows                                            | V   |
-| M3  | The main process loads better-sqlite3, `electron-updater`, and the browser panel with its MCP tool modules at startup. The lease and fence need better-sqlite3 at boot.                                                                               | `src/main/main.ts:5,20-21,121-128`, `src/main/desktopAppReady.ts:19`              | Lazy updater and browser modules now. The lease and fence move in Phase 5                       | V   |
+- **M1**
+  - Problem: The Dock icon refresh pins a 32 MB image buffer per call. Clearing the icon releases it.
+  - Where: `src/main/macDockIcon.ts:16-17`
+  - Fix: Clear the override once the Dock has refreshed, or call it only on first launch after an update
+  - Ev.: M
+- **M2**
+  - Problem: The tray reloads all projects and all threads into the main process on every thread write, including status events that change nothing. Nothing coalesces these, and refreshes can overlap. The menu uses two project fields and eight thread fields.
+  - Where: `src/main/desktopAppBackendHost.ts:278-283`, `src/host/db/projectsThreads.ts:331`
+  - Fix: One bounded, debounced query for what the menu shows
+  - Ev.: V
+- **M3**
+  - Problem: The main process loads better-sqlite3, `electron-updater`, and the browser panel with its MCP tool modules at startup. The lease and fence need better-sqlite3 at boot.
+  - Where: `src/main/main.ts:5,20-21,121-128`, `src/main/desktopAppReady.ts:19`
+  - Fix: Lazy updater and browser modules now. The lease and fence move in Phase 5
+  - Ev.: V
 
 ### Process spawns and startup
 
-| ID  | Problem                                                                                                                                                                                                                                                                                                                       | Where                                                                                                             | Fix                                                                                                                                  | Ev. |
-| --- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------ | --- |
-| P1  | Every hook event starts a Node process through a shell wrapper: 76 ms end to end, against a floor of about 4 ms for a native binary. On Windows the chain is `cmd`, `where`, PowerShell, then Node (not measured). Claude's default set has 12 events, including one after every tool call. Seven providers ship a forwarder. | `src/supervisor/agents/plugin/installerBase.ts:460-492`, `src/supervisor/agents/claude/plugin/install.ts:326-339` | Rust forwarder (Phase 2)                                                                                                             | M   |
-| P2  | A file checkpoint is awaited before every thread launch. On this repository it takes 1.7 s in 8 `git` processes, because the temporary index starts without the real index's stat cache and `add -A` re-hashes every file.                                                                                                    | `src/supervisor/git/checkpointService.ts:259-270`, `src/renderer/actions/threadLaunchActions.ts:310`              | Seed the temporary index from the real index now: about 4 times faster with an identical tree. One `git-helper` operation in Phase 2 | M   |
-| P3  | The main window waits for the backend process to initialize and for 8 state reads. The backend runs `hostdb-writer --hello` and `--migrate` with `spawnSync` on every boot, with no stamp to skip them. Two credential store processes run in series before that.                                                             | `src/main/desktopAppReady.ts:164`, `src/host/db/connection.ts:187-188`, `src/main/desktopAppShell.ts:405`         | Show the window from cached bounds, skip migrate on a matching stamp, one credential call                                            | V   |
-| P4  | The supervisor serves cached provider status at once, then runs a full detection in the background on every start: a login shell plus about three probes per installed provider. In the real-mode baseline it started at least 83 child processes in two minutes, and discovery took 20 s.                                    | `src/supervisor/runtime/agentStatusService.ts:417-420,859,1030`                                                   | Skip probes when binary mtime and version are unchanged                                                                              | M   |
-| P5  | Three MCP resolvers run in series before launch although they are independent. The later authorization, apps, and filter steps depend on each other and stay serial.                                                                                                                                                          | `src/supervisor/runtime/threadSession/spawnPipelineMcp.ts:340-373`                                                | Run the three resolvers together and keep the fence between them                                                                     | V   |
+- **P1**
+  - Problem: Every hook event starts a Node process through a shell wrapper: 76 ms end to end, against a floor of about 4 ms for a native binary. On Windows the chain is `cmd`, `where`, PowerShell, then Node (not measured). Claude's default set has 12 events, including one after every tool call. Seven providers ship a forwarder.
+  - Where: `src/supervisor/agents/plugin/installerBase.ts:460-492`, `src/supervisor/agents/claude/plugin/install.ts:326-339`
+  - Fix: Rust forwarder (Phase 2)
+  - Ev.: M
+- **P2**
+  - Problem: A file checkpoint is awaited before every thread launch. On this repository it takes 1.7 s in 8 `git` processes, because the temporary index starts without the real index's stat cache and `add -A` re-hashes every file.
+  - Where: `src/supervisor/git/checkpointService.ts:259-270`, `src/renderer/actions/threadLaunchActions.ts:310`
+  - Fix: Seed the temporary index from the real index now: about 4 times faster with an identical tree. One `git-helper` operation in Phase 2
+  - Ev.: M
+- **P3**
+  - Problem: The main window waits for the backend process to initialize and for 8 state reads. The backend runs `hostdb-writer --hello` and `--migrate` with `spawnSync` on every boot, with no stamp to skip them. Two credential store processes run in series before that.
+  - Where: `src/main/desktopAppReady.ts:164`, `src/host/db/connection.ts:187-188`, `src/main/desktopAppShell.ts:405`
+  - Fix: Show the window from cached bounds, skip migrate on a matching stamp, one credential call
+  - Ev.: V
+- **P4**
+  - Problem: The supervisor serves cached provider status at once, then runs a full detection in the background on every start: a login shell plus about three probes per installed provider. In the real-mode baseline it started at least 83 child processes in two minutes, and discovery took 20 s.
+  - Where: `src/supervisor/runtime/agentStatusService.ts:417-420,859,1030`
+  - Fix: Skip probes when binary mtime and version are unchanged
+  - Ev.: M
+- **P5**
+  - Problem: Three MCP resolvers run in series before launch although they are independent. The later authorization, apps, and filter steps depend on each other and stay serial.
+  - Where: `src/supervisor/runtime/threadSession/spawnPipelineMcp.ts:340-373`
+  - Fix: Run the three resolvers together and keep the fence between them
+  - Ev.: V
 
 ### Rust helpers and packaging
 
-| ID  | Problem                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                            | Where                                                                                                                                                            | Fix                                                                                                           | Ev. |
-| --- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------- | --- |
-| H1  | `git-helper` peaked at 200 MB in the live session and kept 176 MB of freed allocator regions mapped. It buffers up to 50 MB of `git` output, copies it to a string, then to a vector of strings, in up to 4 workers. It runs as three processes.                                                                                                                                                                                                                                                                                                   | `native/git-helper/src/git_exec.rs:14,179`, `search.rs:16-20`, `main.rs:24`                                                                                      | Stream the parse, sweep expired slots, return memory after bursts, merge the processes                        | M   |
-| H2  | Built but not used. `hostd` is packaged and never launched. It implements 23 routes, 17 of the 136 in the inventory. Most `hostdb-writer` write operations have no production caller. Four stub crates (`framing`, `hello`, `custody`, `terminal`) have no dependents.                                                                                                                                                                                                                                                                             | `native/hostd/src/http.rs:910-920,1103-1193`, `scripts/build-desktop-artifact.mjs:442`                                                                           | Phases 3 to 5 use them or delete them                                                                         | V   |
-| H3  | The standalone tarball stages only computer-use, mcp-relay, and git-helper, so servers run TypeScript migrations and synchronous writes.                                                                                                                                                                                                                                                                                                                                                                                                           | `.github/workflows/_server-artifact.yml:178-180`                                                                                                                 | Stage every helper (Phase 3)                                                                                  | V   |
-| H4  | `rust-migration-endgame.md` says the writer handoff is live and that some MCP upstreams fall back to JavaScript. Neither matches the code.                                                                                                                                                                                                                                                                                                                                                                                                         | [rust-migration-endgame.md](rust-migration-endgame.md)                                                                                                           | Correct in Phase 0                                                                                            | V   |
-| H5  | The desktop package ships the renderer twice: 68 MB of a 249 MB archive.                                                                                                                                                                                                                                                                                                                                                                                                                                                                           | `scripts/prepare-desktop-cli.mjs:26`                                                                                                                             | One copy (Phase 7)                                                                                            | M   |
-| H6  | The managed test session runs a development renderer build. There is no production performance lane.                                                                                                                                                                                                                                                                                                                                                                                                                                               | `.agents/skills/interactive-testing/references/launcher.md:25-26`                                                                                                | Production mode in Phase 0                                                                                    | V   |
-| H7  | Node is installed or required where the app runs remotely. The standalone archive bundles Node 26. The SSH runtime uploads JavaScript and runs `npm install` on the remote. WSL installs a pinned Node 22 into each distro for the bridge.                                                                                                                                                                                                                                                                                                         | `scripts/build-standalone-archive.mjs`, `src/shared/sshRemoteScripts.ts:105`, `src/supervisor/wsl/bridge/bridge.mjs`                                             | Static Rust binaries (Phase 7)                                                                                | V   |
-| H8  | Test launches do not exercise what ships. The managed session copies `execd`, `credstore`, `hostdb-writer`, and `hostd` from the checkout only when they are already staged, and builds none of them. In a fresh worktree it had no `execd`, so no terminal could start and the sustained cell failed at setup; it passed once the helpers were staged by hand. The cell also starts the app with `VITEST` set, which skips the Rust writer. The full mock smoke suite exits 1 on current `master` in a fresh worktree, with three failing checks. | `.agents/skills/interactive-testing/scripts/smoke-runtime-build.mjs:75-104`, `src/supervisor/pty/execdPtySpawn.ts:332-336`, `src/backend/BackendHostCore.ts:295` | Build and stage every helper in the session, drop the `VITEST` inheritance, and get the suite green (Phase 0) | M   |
+- **H1**
+  - Problem: `git-helper` peaked at 200 MB in the live session and kept 176 MB of freed allocator regions mapped. It buffers up to 50 MB of `git` output, copies it to a string, then to a vector of strings, in up to 4 workers. It runs as three processes.
+  - Where: `native/git-helper/src/git_exec.rs:14,179`, `search.rs:16-20`, `main.rs:24`
+  - Fix: Stream the parse, sweep expired slots, return memory after bursts, merge the processes
+  - Ev.: M
+- **H2**
+  - Problem: Built but not used. `hostd` is packaged and never launched. It implements 23 routes, 17 of the 136 in the inventory. Most `hostdb-writer` write operations have no production caller. Four stub crates (`framing`, `hello`, `custody`, `terminal`) have no dependents.
+  - Where: `native/hostd/src/http.rs:910-920,1103-1193`, `scripts/build-desktop-artifact.mjs:442`
+  - Fix: Phases 3 to 5 use them or delete them
+  - Ev.: V
+- **H3**
+  - Problem: The standalone tarball stages only computer-use, mcp-relay, and git-helper, so servers run TypeScript migrations and synchronous writes.
+  - Where: `.github/workflows/_server-artifact.yml:178-180`
+  - Fix: Stage every helper (Phase 3)
+  - Ev.: V
+- **H4**
+  - Problem: `rust-migration-endgame.md` says the writer handoff is live and that some MCP upstreams fall back to JavaScript. Neither matches the code.
+  - Where: [rust-migration-endgame.md](rust-migration-endgame.md)
+  - Fix: Correct in Phase 0
+  - Ev.: V
+- **H5**
+  - Problem: The desktop package ships the renderer twice: 68 MB of a 249 MB archive.
+  - Where: `scripts/prepare-desktop-cli.mjs:26`
+  - Fix: One copy (Phase 7)
+  - Ev.: M
+- **H6**
+  - Problem: The managed test session runs a development renderer build. There is no production performance lane.
+  - Where: `.agents/skills/interactive-testing/references/launcher.md:25-26`
+  - Fix: Production mode in Phase 0
+  - Ev.: V
+- **H7**
+  - Problem: Node is installed or required where the app runs remotely. The standalone archive bundles Node 26. The SSH runtime uploads JavaScript and runs `npm install` on the remote. WSL installs a pinned Node 22 into each distro for the bridge.
+  - Where: `scripts/build-standalone-archive.mjs`, `src/shared/sshRemoteScripts.ts:105`, `src/supervisor/wsl/bridge/bridge.mjs`
+  - Fix: Static Rust binaries (Phase 7)
+  - Ev.: V
+- **H8**
+  - Problem: Test launches do not exercise what ships. The managed session copies `execd`, `credstore`, `hostdb-writer`, and `hostd` from the checkout only when they are already staged, and builds none of them. In a fresh worktree it had no `execd`, so no terminal could start and the sustained cell failed at setup; it passed once the helpers were staged by hand. The cell also starts the app with `VITEST` set, which skips the Rust writer. The full mock smoke suite exits 1 on current `master` in a fresh worktree, with three failing checks.
+  - Where: `.agents/skills/interactive-testing/scripts/smoke-runtime-build.mjs:75-104`, `src/supervisor/pty/execdPtySpawn.ts:332-336`, `src/backend/BackendHostCore.ts:295`
+  - Fix: Build and stage every helper in the session, drop the `VITEST` inheritance, and get the suite green (Phase 0)
+  - Ev.: M
 
 ## What can leave Node and Electron
 
@@ -348,11 +550,24 @@ client-local and stay in the main process. None is bound to JavaScript.
 
 ### Providers
 
-| Class                   | Providers                                                                                                         | Lines  | Final home                            | Phase | Size |
-| ----------------------- | ----------------------------------------------------------------------------------------------------------------- | ------ | ------------------------------------- | ----- | ---- |
-| 1: shared ACP plus data | qwen, qoder, factory, fx, copilot, deepseek, commandcode, gemini, kimi, acp-generic, registry agents              | 16,500 | Manifests and the Rust ACP client     | 6     | L    |
-| 2: open protocols       | codex (JSON-RPC app-server), opencode (HTTP and SSE), muse (MSP), pi (JSONL RPC), devin, antigravity, grok on ACP | 54,600 | Rust runtimes, one provider at a time | 6     | XL   |
-| 3: JavaScript SDK       | claude (Agent SDK, 11,900), the Cursor SDK worker used by grok (9,100)                                            | 21,000 | On-demand Node sidecar                | 6     | M    |
+- **1: shared ACP plus data**
+  - Providers: qwen, qoder, factory, fx, copilot, deepseek, commandcode, gemini, kimi, acp-generic, registry agents
+  - Lines: 16,500
+  - Final home: Manifests and the Rust ACP client
+  - Phase: 6
+  - Size: L
+- **2: open protocols**
+  - Providers: codex (JSON-RPC app-server), opencode (HTTP and SSE), muse (MSP), pi (JSONL RPC), devin, antigravity, grok on ACP
+  - Lines: 54,600
+  - Final home: Rust runtimes, one provider at a time
+  - Phase: 6
+  - Size: XL
+- **3: JavaScript SDK**
+  - Providers: claude (Agent SDK, 11,900), the Cursor SDK worker used by grok (9,100)
+  - Lines: 21,000
+  - Final home: On-demand Node sidecar
+  - Phase: 6
+  - Size: M
 
 Of the provider code, about 48,000 lines are structured runtimes and event
 mapping, 7,600 detection, 6,200 usage and catalogs, 5,000 session-file parsers,
@@ -363,17 +578,51 @@ and 4,800 hook plugins.
 Live traffic already bypasses the main process: the renderer talks to the host
 over loopback HTTP and WebSocket. The main process relays only control calls.
 
-| Area                                                                                                                                                            | Lines  | Final home                                      | Phase | Size |
-| --------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------ | ----------------------------------------------- | ----- | ---- |
-| Browser logic: MCP ingress and tools, credential, history and bookmark stores, Chromium import                                                                  | 2,200  | `hostd`. Main keeps a page-operations interface | 7     | L    |
-| Backend fork client, attach bootstrap, state store                                                                                                              | 1,660  | A small client of `hostd`                       | 5     | M    |
-| Remote HTTP engine: pinned-TLS fetch in a utility process                                                                                                       | 1,140  | `hostd`                                         | 7     | M    |
-| SSH environment worker and captured runtime                                                                                                                     | 1,360  | `hostd`                                         | 7     | M    |
-| Windows job-object helper spawn                                                                                                                                 | 740    | `hostd` launcher                                | 7     | S    |
-| CLI registration, keybindings, project directory and icons                                                                                                      | 780    | `hostd` procedures                              | 7     | S    |
-| Thumbnails and attachment writes, usage-login probes                                                                                                            | 580    | `hostd`                                         | 7     | S    |
-| Host-service composition and pass-through handlers                                                                                                              | 450    | Deleted with the TypeScript host                | 5     | S    |
-| Windows, lifecycle, tray, notifications, shortcuts, dialogs, updater, protocols, `safeStorage` codec, webview page layer, computer-use overlay, crash reporting | 13,900 | Stays                                           | —     | —    |
+- **Browser logic: MCP ingress and tools, credential, history and bookmark stores, Chromium import**
+  - Lines: 2,200
+  - Final home: `hostd`. Main keeps a page-operations interface
+  - Phase: 7
+  - Size: L
+- **Backend fork client, attach bootstrap, state store**
+  - Lines: 1,660
+  - Final home: A small client of `hostd`
+  - Phase: 5
+  - Size: M
+- **Remote HTTP engine: pinned-TLS fetch in a utility process**
+  - Lines: 1,140
+  - Final home: `hostd`
+  - Phase: 7
+  - Size: M
+- **SSH environment worker and captured runtime**
+  - Lines: 1,360
+  - Final home: `hostd`
+  - Phase: 7
+  - Size: M
+- **Windows job-object helper spawn**
+  - Lines: 740
+  - Final home: `hostd` launcher
+  - Phase: 7
+  - Size: S
+- **CLI registration, keybindings, project directory and icons**
+  - Lines: 780
+  - Final home: `hostd` procedures
+  - Phase: 7
+  - Size: S
+- **Thumbnails and attachment writes, usage-login probes**
+  - Lines: 580
+  - Final home: `hostd`
+  - Phase: 7
+  - Size: S
+- **Host-service composition and pass-through handlers**
+  - Lines: 450
+  - Final home: Deleted with the TypeScript host
+  - Phase: 5
+  - Size: S
+- **Windows, lifecycle, tray, notifications, shortcuts, dialogs, updater, protocols, `safeStorage` codec, webview page layer, computer-use overlay, crash reporting**
+  - Lines: 13,900
+  - Final home: Stays
+  - Phase: —
+  - Size: —
 
 ### Server, CLI, and side processes
 
@@ -669,17 +918,33 @@ Ledger for branch `poracode/bright-yak-aa38674b`: 23 commits from
 not mean the phase exit is met: no legacy owner has been deleted, and `hostd`
 is not the owner. The last column names what the final flip still needs.
 
-| Phase | Landed on this branch                                                                                                                                                                                                                                                                 | Remaining before the Phase 8 deletion                                                                                                                                                   |
-| ----- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| 0     | Rules and scope docs; 16 tracked perf tests with budgets; production renderer mode; R1/R2/R3 retention drivers; fresh-worktree helper staging and 10/10 deterministic mock gates; `dev-memory-report`; closure audit in CI.                                                           | None for Phase 0. The perf lane is the measurement gate used below.                                                                                                                     |
-| 1     | R1 chunked tail; R2 running byte ledger; R3 live-row drop; R4–R10 hot paths; M1–M3, P2–P5, B4–B8, and S3–S6 fixes; 18 UI monolith splits.                                                                                                                                             | R11 only if a trace shows cost. S6 misses its one-estimate budget by 0.04% in the full-scale lane.                                                                                      |
-| 2     | `poracode-hook`; `poracode-usage-scanner`; libgit2 checkpoint RPC; streaming transfer import; `git-helper` memory and idle-exit work.                                                                                                                                                 | TypeScript fallbacks still exist: seven `forward.mjs` files, the bounded usage scanner, and the transfer `parsePackagedItems` path. The exit deletion is not done.                      |
-| 3     | 30/30 database read routes through the Rust reader; all remaining write clusters (1 and 3–6) through the writer; bounded transcript reads (B3); `PORACODE_RUST_MIGRATE` retired.                                                                                                      | Node read workers still fall back; `src/host/db` still holds SQL and the better-sqlite3 write path; `hostdb-shadow` remains a parity comparator. The read-worker bundle is not deleted. |
-| 4     | `poracode-framing` binary PTY frames (default, NDJSON escape); `poracode-terminal` UTF-16/OSC/ANSI/status tables in `execd`; pipe custody; 16 KiB PTY recovery cap; `PORACODE_CONTROLLED_*` flags gone.                                                                               | OSC extraction is still env opt-in (`PORACODE_EXECD_TERMINAL_OSC`); `PORACODE_EXECD_NDJSON` remains; one-copy terminal retention is not closed.                                         |
-| 5     | `hostd` auth, HTTP/WS, framed IPC, CRUD, hook ingress, memory/usage, sessions/revocation, attachments, supervisor proxy/registry, relay client, and `HostdClient` launcher.                                                                                                           | `hostd` is opt-in (`PORACODE_HOSTD_FRAMED_IPC=1` or an injected factory). The TypeScript host is still the sole owner; the lease/fence and the one fenced transfer are not done.        |
-| 6     | `poracode-supervisor` crate: ACP client, hook coordinator, event buffer, subagents, session registry, tool filter, skills scanner, workflow DAG; dispatcher resolving 10 Class 1 manifests, 7 Class 2 lanes, and 2 Class 3 sidecar providers; sidecar entry; `hostd` registry/routes. | The Node supervisor is still production. Structured processes are not under `execd` custody by default; the provider host split and `supervisor.cjs` deletion remain.                   |
-| 7     | `poracode-cli` (status, doctor, serve/relay delegation, backup, service); `poracode-relay`; Chrome native host; H5 renderer de-duplication; WSL helper staging.                                                                                                                       | Node CLI, relay, and Chrome native-host fallbacks remain. The standalone archive still bundles Node; SSH/WSL static runtimes, the Chrome cutover, and `src/server` deletion remain.     |
-| 8     | Not started. The Phase 0 closure audit passes (see below).                                                                                                                                                                                                                            | Everything above: flip, delete the legacy owners, remove `better-sqlite3`, rerun baselines, update docs, publish the comparison.                                                        |
+- **0**
+  - Landed on this branch: Rules and scope docs; 16 tracked perf tests with budgets; production renderer mode; R1/R2/R3 retention drivers; fresh-worktree helper staging and 10/10 deterministic mock gates; `dev-memory-report`; closure audit in CI.
+  - Remaining before the Phase 8 deletion: None for Phase 0. The perf lane is the measurement gate used below.
+- **1**
+  - Landed on this branch: R1 chunked tail; R2 running byte ledger; R3 live-row drop; R4–R10 hot paths; M1–M3, P2–P5, B4–B8, and S3–S6 fixes; 18 UI monolith splits.
+  - Remaining before the Phase 8 deletion: R11 only if a trace shows cost. S6 misses its one-estimate budget by 0.04% in the full-scale lane.
+- **2**
+  - Landed on this branch: `poracode-hook`; `poracode-usage-scanner`; libgit2 checkpoint RPC; streaming transfer import; `git-helper` memory and idle-exit work.
+  - Remaining before the Phase 8 deletion: TypeScript fallbacks still exist: seven `forward.mjs` files, the bounded usage scanner, and the transfer `parsePackagedItems` path. The exit deletion is not done.
+- **3**
+  - Landed on this branch: 30/30 database read routes through the Rust reader; all remaining write clusters (1 and 3–6) through the writer; bounded transcript reads (B3); `PORACODE_RUST_MIGRATE` retired.
+  - Remaining before the Phase 8 deletion: Node read workers still fall back; `src/host/db` still holds SQL and the better-sqlite3 write path; `hostdb-shadow` remains a parity comparator. The read-worker bundle is not deleted.
+- **4**
+  - Landed on this branch: `poracode-framing` binary PTY frames (default, NDJSON escape); `poracode-terminal` UTF-16/OSC/ANSI/status tables in `execd`; pipe custody; 16 KiB PTY recovery cap; `PORACODE_CONTROLLED_*` flags gone.
+  - Remaining before the Phase 8 deletion: OSC extraction is still env opt-in (`PORACODE_EXECD_TERMINAL_OSC`); `PORACODE_EXECD_NDJSON` remains; one-copy terminal retention is not closed.
+- **5**
+  - Landed on this branch: `hostd` auth, HTTP/WS, framed IPC, CRUD, hook ingress, memory/usage, sessions/revocation, attachments, supervisor proxy/registry, relay client, and `HostdClient` launcher.
+  - Remaining before the Phase 8 deletion: `hostd` is opt-in (`PORACODE_HOSTD_FRAMED_IPC=1` or an injected factory). The TypeScript host is still the sole owner; the lease/fence and the one fenced transfer are not done.
+- **6**
+  - Landed on this branch: `poracode-supervisor` crate: ACP client, hook coordinator, event buffer, subagents, session registry, tool filter, skills scanner, workflow DAG; dispatcher resolving 10 Class 1 manifests, 7 Class 2 lanes, and 2 Class 3 sidecar providers; sidecar entry; `hostd` registry/routes.
+  - Remaining before the Phase 8 deletion: The Node supervisor is still production. Structured processes are not under `execd` custody by default; the provider host split and `supervisor.cjs` deletion remain.
+- **7**
+  - Landed on this branch: `poracode-cli` (status, doctor, serve/relay delegation, backup, service); `poracode-relay`; Chrome native host; H5 renderer de-duplication; WSL helper staging.
+  - Remaining before the Phase 8 deletion: Node CLI, relay, and Chrome native-host fallbacks remain. The standalone archive still bundles Node; SSH/WSL static runtimes, the Chrome cutover, and `src/server` deletion remain.
+- **8**
+  - Landed on this branch: Not started. The Phase 0 closure audit passes (see below).
+  - Remaining before the Phase 8 deletion: Everything above: flip, delete the legacy owners, remove `better-sqlite3`, rerun baselines, update docs, publish the comparison.
 
 ### Measured before/after
 

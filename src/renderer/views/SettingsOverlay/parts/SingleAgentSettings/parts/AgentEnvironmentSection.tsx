@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useEffectEvent, useState } from "react";
 import { useLingui } from "@lingui/react/macro";
 import { extractAcpGenericInstanceId } from "@/shared/contracts";
 import type { AgentProviderMetadata, AgentStatus, UsageSnapshot } from "@/shared/contracts";
@@ -146,24 +146,35 @@ export function AgentEnvironmentRows(props: {
   // opens; undefined for agents without a resolver.
   const providerUsage: UsageSnapshot | undefined = useProviderUsage(agentKind);
   const accountResolver = providerEntry?.accountResolver;
-  useEffect(() => {
-    setProviderAccount(undefined);
-    if (!accountResolver || !isMachineOnline) {
-      return;
-    }
-    let cancelled = false;
-    accountResolver(distrosForMachine, agentHost)
-      .then((account) => {
-        if (!cancelled) setProviderAccount(account);
-      })
-      .catch(() => {
-        if (!cancelled) setProviderAccount(undefined);
+  const resolveProviderAccount = useEffectEvent(
+    (
+      resolver: typeof accountResolver,
+      host: typeof agentHost,
+      online: boolean,
+      _distrosKey: string,
+    ) => {
+      let cancelled = false;
+      void Promise.resolve().then(() => {
+        if (cancelled) return;
+        setProviderAccount(undefined);
+        if (!resolver || !online) return;
+        resolver(distrosForMachine, host)
+          .then((account) => {
+            if (!cancelled) setProviderAccount(account);
+          })
+          .catch(() => {
+            if (!cancelled) setProviderAccount(undefined);
+          });
       });
-    return () => {
-      cancelled = true;
-    };
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [accountResolver, agentHost, isMachineOnline, wslProjectDistrosKey]);
+      return () => {
+        cancelled = true;
+      };
+    },
+  );
+  useEffect(
+    () => resolveProviderAccount(accountResolver, agentHost, isMachineOnline, wslProjectDistrosKey),
+    [accountResolver, agentHost, isMachineOnline, wslProjectDistrosKey],
+  );
 
   const runtimesForStatus = (status: AgentStatus): AgentEnvironmentRuntimes | undefined => {
     if (!runtimeSlots) return undefined;

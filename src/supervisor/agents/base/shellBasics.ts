@@ -34,7 +34,7 @@ export function buildPosixExportPrefix(env: Record<string, string> | undefined):
   if (!env) return "";
   const entries = Object.entries(env).filter(([k]) => POSIX_ENV_NAME_RE.test(k));
   if (entries.length === 0) return "";
-  return entries.map(([k, v]) => `export ${k}=${quotePosixShellArg(v)}`).join("; ") + "; ";
+  return entries.map(([k, v]) => `export ${k}=${quotePosixAndFishShellArg(v)}`).join("; ") + "; ";
 }
 
 export function getPosixUserShell(): string {
@@ -58,6 +58,15 @@ export function quotePowerShellLiteral(value: string): string {
 
 export function quotePosixShellArg(value: string): string {
   return `'${value.replaceAll("'", "'\\''")}'`;
+}
+
+/**
+ * Quote a shell argument so both POSIX shells (sh/bash/zsh) and fish decode
+ * backslashes verbatim. Fish interprets `\\` and `\'` inside single quotes,
+ * so keep backslashes outside single-quoted chunks as `\\`.
+ */
+export function quotePosixAndFishShellArg(value: string): string {
+  return value.split("\\").map(quotePosixShellArg).join("\\\\");
 }
 
 /**

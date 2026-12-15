@@ -1,5 +1,5 @@
 import { ContentSurface } from "@/renderer/components/common/ContentSurface";
-import { useEffect, useState } from "react";
+import { useEffect, useEffectEvent, useState } from "react";
 import { Button } from "@heroui/react";
 import { Trans, useLingui } from "@lingui/react/macro";
 import { agentEnvKey, type AgentEnv } from "@/shared/machines";
@@ -31,33 +31,42 @@ export function ModelProviderManager({
   const envKey = agentEnvKey(env);
   const disabled = busy || !settingsHost.isOnline;
 
-  useEffect(() => {
-    if (!settingsHost.isOnline) {
-      setBusy(false);
-      return;
-    }
-    let active = true;
-    setBusy(true);
-    void settingsHost
-      .callProcedure("manageModelProviders", { agentKind, env, action: "list" })
-      .then((result) => {
+  const loadProviders = useEffectEvent(
+    (_hostKey: string, isOnline: boolean, kind: string, _envKey: string) => {
+      let active = true;
+      void Promise.resolve().then(() => {
         if (!active) return;
-        if (result.ok) {
-          setData(result);
-          setError("");
-        } else setError(t`Unable to load providers.`);
-      })
-      .catch(() => {
-        if (active) setError(t`Unable to load providers.`);
-      })
-      .finally(() => {
-        if (active) setBusy(false);
+        if (!isOnline) {
+          setBusy(false);
+          return;
+        }
+        setBusy(true);
+        void settingsHost
+          .callProcedure("manageModelProviders", { agentKind: kind, env, action: "list" })
+          .then((result) => {
+            if (!active) return;
+            if (result.ok) {
+              setData(result);
+              setError("");
+            } else setError(t`Unable to load providers.`);
+          })
+          .catch(() => {
+            if (active) setError(t`Unable to load providers.`);
+          })
+          .finally(() => {
+            if (active) setBusy(false);
+          });
       });
-    return () => {
-      active = false;
-    };
-    // eslint-disable-next-line react-hooks/exhaustive-deps -- host & environment identity are stable across status refreshes.
-  }, [settingsHost.key, settingsHost.isOnline, agentKind, envKey, t]);
+      return () => {
+        active = false;
+      };
+    },
+  );
+
+  useEffect(
+    () => loadProviders(settingsHost.key, settingsHost.isOnline, agentKind, envKey),
+    [settingsHost.key, settingsHost.isOnline, agentKind, envKey],
+  );
 
   const mutate = async (request: ManageModelProvidersPayload) => {
     if (!settingsHost.isOnline) return;

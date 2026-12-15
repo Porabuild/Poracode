@@ -1,7 +1,9 @@
+import { randomUUID } from "node:crypto";
 import { spawn, type ChildProcess } from "node:child_process";
 import { mkdir, mkdtemp, rm } from "node:fs/promises";
 import { existsSync } from "node:fs";
 import { dirname, join } from "node:path";
+import { renameWithRetry } from "@/shared/atomicFileAsync";
 import { SSH_RUNTIME_MANIFEST_VERSION } from "@/shared/sshRuntimeManifest";
 import { RUNTIME_BUILD_SOURCE_HASH } from "@/shared/runtimeBuildIdentity";
 import { verifyRuntimeResources } from "@/shared/runtimeResourceInventory";
@@ -227,13 +229,34 @@ async function stageBundle(
     const hash = await hashRuntimeDirectoryAsync(stage, signal);
     const archivePath = join(options.cacheDir, `${hash}.tar.gz`);
     if (!(await regularArchiveExistsAsync(archivePath))) {
-      await createArchive(
-        options.tarCommand ?? (process.platform === "win32" ? "tar.exe" : "tar"),
-        `${hash}.tar.gz`,
-        stage,
-        options.cacheDir,
-        signal,
-      );
+      const tempArchiveName = `${hash}.tar.gz.tmp-${randomUUID()}`;
+      const tempArchivePath = join(options.cacheDir, tempArchiveName);
+      try {
+        await createArchive(
+          options.tarCommand ?? (process.platform === "win32" ? "tar.exe" : "tar"),
+          tempArchiveName,
+          stage,
+          options.cacheDir,
+          signal,
+        );
+        try {
+          await renameWithRetry(tempArchivePath, archivePath);
+        } catch (renameError) {
+          const code = (renameError as NodeJS.ErrnoException).code;
+          if (
+            (code === "EPERM" || code === "EACCES" || code === "EBUSY" || code === "EEXIST") &&
+            (await regularArchiveExistsAsync(archivePath))
+          ) {
+            // Another concurrent connect already published the identical content-addressed archive.
+            await rm(tempArchivePath, { force: true }).catch(() => undefined);
+          } else {
+            throw renameError;
+          }
+        }
+      } catch (error) {
+        await rm(tempArchivePath, { force: true }).catch(() => undefined);
+        throw error;
+      }
     }
     cachedBundle = { key: cacheKey, hash, version: sshRuntimeVersion(), source: "staged" };
     try {

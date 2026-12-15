@@ -756,10 +756,10 @@ export function ChatScrollControls(props: {
     onContentHeightChange: syncLayoutNowAndAfterPaint,
   }));
 
-  useLayoutEffect(() => {
+  const resetScrollForThread = useEffectEvent((nextThreadId: string) => {
     // Activity reconnects effects without opening a new thread or resetting its reader.
-    if (initializedThreadRef.current === threadId) return;
-    initializedThreadRef.current = threadId;
+    if (initializedThreadRef.current === nextThreadId) return;
+    initializedThreadRef.current = nextThreadId;
     promptAnchoredRef.current = false;
     readerFollow?.resume();
     cancelScheduledPin();
@@ -771,7 +771,10 @@ export function ChatScrollControls(props: {
     lastSeenClientHeightRef.current = scrollRef.current?.clientHeight ?? 0;
     scrollToBottom({ reconcileVirtualizer: true });
     scheduleInitialScrollSettle();
-    // eslint-disable-next-line react-hooks/exhaustive-deps -- scroll reset is keyed to thread changes; the helper reads refs/state setters only.
+  });
+
+  useLayoutEffect(() => {
+    resetScrollForThread(threadId);
   }, [threadId]);
 
   const revealMeasuredInitialLayout = useEffectEvent(() => {
@@ -800,28 +803,32 @@ export function ChatScrollControls(props: {
   // keep the user's place if they already scrolled up. Run synchronously —
   // dock expand/collapse can shift scrollTop without changing scrollHeight,
   // and open-storm coalesce would otherwise leave the view stranded for a frame.
-  useLayoutEffect(() => {
-    if (layoutChangeToken === initialLayoutChangeTokenRef.current) return;
-    initialLayoutChangeTokenRef.current = layoutChangeToken;
+  const handleLayoutTokenChange = useEffectEvent((token: string | null | undefined) => {
+    if (token === initialLayoutChangeTokenRef.current) return;
+    initialLayoutChangeTokenRef.current = token;
     cancelScheduledLayoutSync();
     invalidateBottomPin();
     syncLayoutNow();
-    // eslint-disable-next-line react-hooks/exhaustive-deps -- effect is keyed to layout token changes; the helper reads refs/state setters only.
+  });
+  useLayoutEffect(() => {
+    handleLayoutTokenChange(layoutChangeToken);
   }, [layoutChangeToken]);
 
   // Scroll to bottom when the composer signals a fresh user submission.
   // Token increments per submit, so consecutive sends still re-trigger.
   const initialScrollTokenRef = useRef(scrollToBottomToken);
-  useLayoutEffect(() => {
-    if (scrollToBottomToken === initialScrollTokenRef.current) return;
-    initialScrollTokenRef.current = scrollToBottomToken;
+  const handleScrollToBottomToken = useEffectEvent((token: number) => {
+    if (token === initialScrollTokenRef.current) return;
+    initialScrollTokenRef.current = token;
     promptAnchoredRef.current = false;
     // A fresh submission explicitly resumes following the tail, even if it
     // lands inside the short scroll-away intent window.
     userScrollIntentUntilRef.current = 0;
     readerFollow?.resume();
     scrollToBottom({ reconcileVirtualizer: true });
-    // eslint-disable-next-line react-hooks/exhaustive-deps -- helper reads refs/state setters only.
+  });
+  useLayoutEffect(() => {
+    handleScrollToBottomToken(scrollToBottomToken);
   }, [scrollToBottomToken]);
 
   const resumeReaderAtEnd = useEffectEvent(() => {
@@ -830,7 +837,6 @@ export function ChatScrollControls(props: {
     scheduleExplicitPinSettle();
   });
 
-  // eslint-disable-next-line react-hooks/exhaustive-deps -- scroll listener is keyed to the scroller/thread; helpers close over refs.
   useEffect(() => {
     const el = scrollRef.current;
     if (!el) return;
@@ -1077,42 +1083,42 @@ export function ChatScrollControls(props: {
     });
   });
 
-  useLayoutEffect(() => {
-    const becameSettled = initialScrollSettled && !previousInitialScrollSettledRef.current;
-    previousInitialScrollSettledRef.current = initialScrollSettled;
+  const syncPinnedContentOnChange = useEffectEvent((settled: boolean, layoutReady: boolean) => {
+    const becameSettled = settled && !previousInitialScrollSettledRef.current;
+    previousInitialScrollSettledRef.current = settled;
     // Measured readiness already owns the pending reveal. A second settle
     // here would re-arm the frames that its layout effect just cancelled.
-    if (initialLayoutReady && !initialScrollSettled && initialScrollRevealDelayMs === 0) return;
+    if (layoutReady && !settled && initialScrollRevealDelayMs === 0) return;
     // Both measured readiness and the delayed reveal already pinned the DOM.
     // Re-running scrollToEnd because the reveal state changed would let
     // LegendList apply another deferred anchor offset to the visible viewport.
-    if (becameSettled && (initialScrollRevealDelayMs > 0 || initialLayoutReady)) {
+    if (becameSettled && (initialScrollRevealDelayMs > 0 || layoutReady)) {
       cancelScheduledInitialSettle();
       cancelScheduledPin();
       return;
     }
     syncPinnedContentChange(becameSettled);
+  });
+  useLayoutEffect(() => {
     // The submit signal can arrive before the optimistic user row is mounted.
     // Keying this settle to the tail entry as well re-pins after that row
     // actually changes the virtualized content height. Manual scrollback stays
     // untouched because syncPinnedContentChange only follows an active sticky
     // bottom anchor.
-    // eslint-disable-next-line react-hooks/exhaustive-deps -- pinning is keyed to tail/loader visibility changes; the effect event reads latest layout refs.
+    void tailEntryId;
+    void tailLoaderVisible;
+    syncPinnedContentOnChange(initialScrollSettled, initialLayoutReady);
   }, [tailEntryId, tailLoaderVisible, initialScrollSettled, initialLayoutReady]);
 
   // When a panel/divider drag ends, the coalesced in-drag syncs above skipped
   // the full settle pass. Run it once now so the final bottom-pin / scroll-down
   // button state is correct against the settled layout.
-  useLayoutEffect(
-    () =>
-      subscribePanelResize((resizing) => {
-        if (resizing) return;
-        cancelScheduledLayoutSync();
-        syncLayoutNowAndAfterPaint();
-      }),
-    // eslint-disable-next-line react-hooks/exhaustive-deps -- subscribe once; the callback reads mutable layout refs and stable store actions.
-    [],
-  );
+  const handlePanelResizeEnd = useEffectEvent((resizing: boolean) => {
+    if (resizing) return;
+    cancelScheduledLayoutSync();
+    syncLayoutNowAndAfterPaint();
+  });
+  useLayoutEffect(() => subscribePanelResize(handlePanelResizeEnd), []);
 
   useEffect(() => cancelScheduledLayoutSync, []);
   useEffect(() => cancelScheduledInitialSettle, []);

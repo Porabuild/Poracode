@@ -11,7 +11,7 @@ Concrete starting points include [BackendHostCore](../../src/backend/BackendHost
 the [host owner lease](../../src/backend/ownership/hostOwnerLease.ts), the
 [data-custody fence](../../src/backend/ownership/hostDataFence.ts), the
 [provider registry](../../src/supervisor/agents/registry.ts), and the
-[terminal broker](../../src/supervisor/pty/ptyBroker.ts).
+[managed PTY runtime](../../src/supervisor/pty/managedPty.ts).
 
 ## Ownership and scope
 

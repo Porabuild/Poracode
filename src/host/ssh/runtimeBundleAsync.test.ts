@@ -403,20 +403,7 @@ describe("asynchronous SSH runtime bundle", () => {
   });
 
   describe.skipIf(process.platform === "win32")("after a tar failure", () => {
-    it("a partial archive left by a failed tar on retry (today: accepted as the bundle)", async () => {
-      const fixture = createRuntimeFixture();
-      const tarCommand = writeOneShotFailingTar(fixture.root);
-      const attempt = () => ensureSshRuntimeBundleAsync({ ...fixture, tarCommand });
-
-      await expect(attempt()).rejects.toThrow("tar exited with code 1");
-      const result = await attempt();
-
-      expect(result.source).toBe("staged");
-      expect(readFileSync(result.archivePath, "utf8")).toBe("partial");
-    });
-
-    // oxlint-disable-next-line vitest/no-disabled-tests -- red test for a reported bug; unskip when stageBundle drops a partial archive after createArchive fails
-    it.skip("a partial archive left by a failed tar on retry (bug: should be rebuilt instead of accepted)", async () => {
+    it("drops a partial archive left by a failed tar and rebuilds on retry", async () => {
       const fixture = createRuntimeFixture();
       const tarCommand = writeOneShotFailingTar(fixture.root);
       const attempt = () => ensureSshRuntimeBundleAsync({ ...fixture, tarCommand });

@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useEffectEvent, useRef, useState } from "react";
 import { toast } from "@heroui/react";
 import { useLingui } from "@lingui/react/macro";
 import { isNewerVersion } from "@/shared/agents/updateResolver";
@@ -199,20 +199,20 @@ export function useCombinedProviderRuntimeUpdates(
     .toSorted()
     .join("\0");
 
-  useEffect(() => {
-    if (!probesKey) return;
+  const probeRuntimeUpdates = useEffectEvent((key: string, currentHost: typeof host) => {
+    if (!key) return undefined;
     let cancelled = false;
-    for (const [key, probe] of probes) {
-      void probeLatestVersion(probe.status, probe.runtime, host)
+    for (const [probeEntryKey, probe] of probes) {
+      void probeLatestVersion(probe.status, probe.runtime, currentHost)
         .then((version) => {
           if (cancelled || !version) return;
           setLatestByProbe((current) =>
-            current[key] === version ? current : { ...current, [key]: version },
+            current[probeEntryKey] === version ? current : { ...current, [probeEntryKey]: version },
           );
         })
         .catch((error) => {
           console.warn(
-            `[combined-runtime-updates] probe failed for ${key}:`,
+            `[combined-runtime-updates] probe failed for ${probeEntryKey}:`,
             error instanceof Error ? error.message : error,
           );
         });
@@ -220,9 +220,8 @@ export function useCombinedProviderRuntimeUpdates(
     return () => {
       cancelled = true;
     };
-    // `probesKey` is the stable identity of the provider-owned probe set.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [probesKey, host]);
+  });
+  useEffect(() => probeRuntimeUpdates(probesKey, host), [probesKey, host]);
 
   function entryFor(status: AgentStatus): CombinedProviderRuntimeUpdateEntry {
     const resolver = resolveRuntimes(status);

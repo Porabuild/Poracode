@@ -19,7 +19,7 @@ import {
   getProjectShellEnv,
   getWindowsSystemCommand,
   getWindowsPathOverrideEnv,
-  quotePosixShellArg,
+  quotePosixAndFishShellArg,
 } from "../base";
 import {
   assertAcpCanonicalHostFsPath,
@@ -96,8 +96,8 @@ function buildPosixTerminalScript(command: string, args: string[]): string {
   // outside the quoted chunks, escaped in both fish and POSIX shells.
   // No wire or persisted shape changes are needed.
   return args.length === 0
-    ? `exec /bin/bash -c ${command.split("\\").map(quotePosixShellArg).join("\\\\")}`
-    : `exec ${[command, ...args].map(quotePosixShellArg).join(" ")}`;
+    ? `exec /bin/bash -c ${quotePosixAndFishShellArg(command)}`
+    : `exec ${[command, ...args].map(quotePosixAndFishShellArg).join(" ")}`;
 }
 
 export function acpTerminalEnvEntries(

@@ -348,7 +348,7 @@ export function usePrWriteActions(args: UsePrWriteActionsArgs): UsePrWriteAction
       onRefresh();
       return true;
     } catch (err) {
-      if (reviewSourceIdentity(getCurrentPrData()?.source) !== identity) return false;
+      if (!isCurrentReview()) return false;
       console.error("[git] edit PR failed", err);
       toast.danger(friendlyError(err));
       return false;
