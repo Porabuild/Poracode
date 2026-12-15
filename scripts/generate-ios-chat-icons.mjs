@@ -25,6 +25,7 @@ const icons = {
   ChatList: "folder-search",
   ChatTool: "wrench",
   ChatMcp: "plug",
+  ChatPlan: "list-checks",
   ChatThought: "brain",
   ChatArrowDown: "arrow-down",
 };

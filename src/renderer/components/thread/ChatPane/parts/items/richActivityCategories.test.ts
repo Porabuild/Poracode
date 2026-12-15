@@ -10,6 +10,7 @@ const categoryNames = {
   edited: "edit",
   executed: "command",
   mcp: "mcp",
+  plan: "plan",
   other: "tool",
   thought: "thought",
 } as const;

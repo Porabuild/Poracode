@@ -571,6 +571,49 @@ import SwiftUI
     XCTAssertFalse(TranscriptDisclosureContext.binding(a, id: group, fallback: .constant(false)).wrappedValue)
     XCTAssertFalse(a.tailBinding(id: group, opensByDefault: false).wrappedValue)
   }
+
+  func testCanonicalPlanToolBodyMatchesSharedFixtureAndFiltersArgs() throws {
+    let fixture = try loadRichChatFixture("rich-plan-tool-body.json")
+    XCTAssertEqual(fixture["version"]?.exactInt64Value, 1)
+    for value in try richFixtureArray(XCTUnwrap(fixture["cases"])) {
+      let row = try richFixtureObject(value)
+      let name = row["name"]?.stringValue ?? "plan case"
+      let rawItem = try XCTUnwrap(row["item"])
+      let item = try XCTUnwrap(RichContentDecoder.decodeRuntimeItems(.array([rawItem])).first)
+      XCTAssertEqual(RichChatActivityGroupSummary.category(for: item).rawValue, row["category"]?.stringValue, name)
+      let body = RichChatPresentedTool.planToolBody(for: item)
+      if let expectedMarkdown = row["markdown"]?.stringValue {
+        XCTAssertEqual(body?.markdown, expectedMarkdown, name)
+        if let extra = row["extraArgs"], extra != .null {
+          XCTAssertEqual(body?.extraArgsJSON, RichToolTextProjection.json(extra), name)
+        } else {
+          XCTAssertNil(body?.extraArgsJSON, name)
+        }
+      } else {
+        XCTAssertNil(body, name)
+      }
+    }
+
+    let reviewWithResult = RichRuntimeItem(
+      id: "plan-result",
+      type: "tool_call",
+      state: .completed,
+      payload: .object([
+        "name": .string("plan_review"),
+        "kind": .string("other"),
+        "status": .string("success"),
+        "args": .object(["reason": .string("Status"), "checkpoint": .number(2)]),
+        "result": .string("Plan mode is on."),
+      ]),
+      streams: [:],
+      parentItemID: nil
+    )
+    let presentation = try XCTUnwrap(catalog().itemTypes["tool_call"])
+    let remainingSections = RichToolTextProjection.sections(presentation, item: reviewWithResult)
+      .filter { $0.descriptor.label != "args" }
+    XCTAssertEqual(remainingSections.map(\.descriptor.label), ["result"])
+    XCTAssertEqual(remainingSections.first?.part.text, "Plan mode is on.")
+  }
 }
 
 private actor HeadingGateway: RichChatHistoryGateway {

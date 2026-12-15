@@ -1,7 +1,10 @@
+import { setupI18n } from "@lingui/core";
+import { I18nProvider } from "@lingui/react";
 import { act, cleanup, render } from "@testing-library/react";
-import { Plug } from "lucide-react";
+import { ListChecks, Plug } from "lucide-react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { AppProvider } from "@/renderer/components/ui/provider";
+import { messages as ruMessages } from "@/renderer/locales/ru/messages.po";
 import { GroupSummarySection } from "./GroupSummarySection";
 
 function Summary({ count, running = true }: { count: number; running?: boolean }) {
@@ -100,5 +103,72 @@ describe("GroupSummarySection", () => {
       vi.advanceTimersByTime(100);
     });
     expect(label.style.backgroundPositionX).toBe(paintedPosition);
+  });
+
+  it("renders singular and plural plan summary labels with the plan icon", () => {
+    const one = render(
+      <AppProvider>
+        <GroupSummarySection
+          section={{
+            category: "plan",
+            count: 1,
+            label: "plan",
+            Icon: ListChecks,
+            hasRunning: false,
+          }}
+          showRunning
+        />
+      </AppProvider>,
+    );
+    expect(one.container.querySelector("code")!.textContent).toBe("1 plan");
+    expect(one.container.querySelector("svg.lucide-list-checks")).not.toBeNull();
+    one.unmount();
+
+    const two = render(
+      <AppProvider>
+        <GroupSummarySection
+          section={{
+            category: "plan",
+            count: 2,
+            label: "plans",
+            Icon: ListChecks,
+            hasRunning: false,
+          }}
+          showRunning
+        />
+      </AppProvider>,
+    );
+    expect(two.container.querySelector("code")!.textContent).toBe("2 plans");
+    expect(two.container.querySelector("svg.lucide-list-checks")).not.toBeNull();
+  });
+
+  it("remounts the shimmer label and updates metadata across localized plural forms", () => {
+    const ruI18n = setupI18n({ locale: "ru", messages: { ru: ruMessages } });
+    const makeSection = (count: number) => ({
+      category: "plan" as const,
+      count,
+      label: count === 1 ? "plan" : "plans",
+      Icon: ListChecks,
+      hasRunning: true,
+    });
+
+    const view = render(
+      <I18nProvider i18n={ruI18n}>
+        <GroupSummarySection section={makeSection(2)} showRunning />
+      </I18nProvider>,
+    );
+    const firstLabel = view.container.querySelector<HTMLElement>(".poracode-thinking-text")!;
+    expect(view.container.querySelector("code")!.textContent).toBe("2 плана");
+    expect(firstLabel.dataset.poracodeShimmerText).toBe("плана");
+
+    view.rerender(
+      <I18nProvider i18n={ruI18n}>
+        <GroupSummarySection section={makeSection(5)} showRunning />
+      </I18nProvider>,
+    );
+    const secondLabel = view.container.querySelector<HTMLElement>(".poracode-thinking-text")!;
+    expect(view.container.querySelector("code")!.textContent).toBe("5 планов");
+    expect(secondLabel.dataset.poracodeShimmerText).toBe("планов");
+    expect(secondLabel).not.toBe(firstLabel);
   });
 });

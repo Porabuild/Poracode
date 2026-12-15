@@ -241,6 +241,158 @@ describe("ToolCall — titled identifier-named tools", () => {
   });
 });
 
+describe("ToolCall — Canonical plan tools", () => {
+  it("renders plan_handoff with ListChecks icon and formatted Markdown instead of raw args JSON", async () => {
+    const item: RuntimeChatItem = {
+      id: "toolu_plan_handoff",
+      type: "tool_call",
+      state: "completed",
+      streams: {},
+      payload: {
+        name: "plan_handoff",
+        title: "Plan handoff",
+        kind: "other",
+        status: "success",
+        args: {
+          plan: "## Implementation Plan\n\n- Update **icon** styling\n- Verify `markdown` rendering",
+        },
+      },
+    };
+
+    const { container, unmount } = render(
+      <AppProvider>
+        <ToolCall item={item} />
+      </AppProvider>,
+    );
+
+    const trigger = getDisclosureTrigger();
+    expect(trigger.textContent).toContain("Plan handoff");
+    expect(container.querySelector("svg.lucide-list-checks")).not.toBeNull();
+    expect(container.querySelector("svg.lucide-wrench")).toBeNull();
+
+    fireEvent.click(trigger);
+
+    await waitFor(() => {
+      const body = document.querySelector('[data-slot="disclosure-body"]');
+      expect(body).not.toBeNull();
+      expect(body?.querySelector("h2")?.textContent).toBe("Implementation Plan");
+      expect(body?.querySelectorAll("ul li")).toHaveLength(2);
+      expect(body?.querySelector('[data-streamdown="strong"]')?.textContent).toBe("icon");
+      expect(body?.querySelector("code")?.textContent).toBe("markdown");
+    });
+
+    expect(findSectionHeader("args")).toBeNull();
+    expect(document.body.textContent).not.toContain('"plan":');
+    unmount();
+  });
+
+  it("renders plan_review markdown alongside result and secondary args keys", async () => {
+    const item: RuntimeChatItem = {
+      id: "toolu_plan_review",
+      type: "tool_call",
+      state: "completed",
+      streams: {},
+      payload: {
+        name: "plan_review",
+        title: "Plan review",
+        kind: "other",
+        status: "success",
+        args: {
+          reason: "Status report:\n- Steps 1-4 are **complete** (`ok`).",
+          checkpoint: 2,
+        },
+        result: "Plan mode is on.",
+      },
+    };
+
+    const { container } = render(
+      <AppProvider>
+        <ToolCall item={item} />
+      </AppProvider>,
+    );
+
+    const trigger = getDisclosureTrigger();
+    expect(trigger.textContent).toContain("Plan review");
+    expect(container.querySelector("svg.lucide-list-checks")).not.toBeNull();
+    expect(container.querySelector("svg.lucide-wrench")).toBeNull();
+
+    fireEvent.click(trigger);
+
+    await waitFor(() => {
+      const body = document.querySelector('[data-slot="disclosure-body"]');
+      expect(body).not.toBeNull();
+      expect(body?.querySelector("ul li")).not.toBeNull();
+      expect(body?.querySelector('[data-streamdown="strong"]')?.textContent).toBe("complete");
+      expect(body?.querySelector("code")?.textContent).toBe("ok");
+      expect(findSectionHeader("args")).not.toBeNull();
+      expect(findSectionHeader("result")).not.toBeNull();
+    });
+
+    const bodyText = document.querySelector('[data-slot="disclosure-body"]')?.textContent ?? "";
+    expect(bodyText).toContain('"checkpoint": 2');
+    expect(bodyText).not.toContain('"reason":');
+    expect(bodyText).toContain("Plan mode is on.");
+  });
+
+  it("preserves PlanProposal rendering for ExitPlanMode and exit_plan_mode", () => {
+    for (const name of ["ExitPlanMode", "exit_plan_mode"] as const) {
+      const { unmount } = render(
+        <AppProvider>
+          <ToolCall
+            item={{
+              id: `toolu_${name}`,
+              type: "tool_call",
+              state: "completed",
+              streams: {},
+              payload: {
+                name,
+                kind: "other",
+                status: "success",
+                args: { plan: "# Proposed changes\n- Keep PlanProposal intact" },
+              },
+            }}
+          />
+        </AppProvider>,
+      );
+
+      expect(document.body.textContent).toContain("Proposed plan");
+      expect(document.body.textContent).toContain("Keep PlanProposal intact");
+      unmount();
+    }
+  });
+
+  it("keeps mcp_tool_call rows with plan names on Plug and raw args JSON", async () => {
+    const item: RuntimeChatItem = {
+      id: "toolu_mcp_plan",
+      type: "mcp_tool_call",
+      state: "completed",
+      streams: {},
+      payload: {
+        name: "plan_review",
+        kind: "other",
+        status: "success",
+        args: { reason: "Should remain JSON args" },
+      },
+    };
+
+    const { container } = render(
+      <AppProvider>
+        <ToolCall item={item} />
+      </AppProvider>,
+    );
+
+    expect(container.querySelector("svg.lucide-plug")).not.toBeNull();
+    expect(container.querySelector("svg.lucide-list-checks")).toBeNull();
+
+    fireEvent.click(getDisclosureTrigger());
+
+    await waitFor(() => expect(findSectionHeader("args")).not.toBeNull());
+    expect(document.querySelector('[data-slot="disclosure-body"]')?.textContent).toContain(
+      '"reason": "Should remain JSON args"',
+    );
+  });
+});
+
 function getDisclosureTrigger(): HTMLElement {
   const trigger = document.querySelector('[data-slot="disclosure-trigger"]');
   if (!(trigger instanceof HTMLElement)) {

@@ -8,6 +8,7 @@ import {
   GitBranch,
   Globe,
   ImageIcon,
+  ListChecks,
   Pencil,
   Plug,
   SearchCode,
@@ -21,10 +22,11 @@ import type { MessageDescriptor } from "@lingui/core";
 import { msg } from "@lingui/core/macro";
 import type { ToolCallPayload } from "@/shared/contracts";
 import { extractLeadingPath } from "@/shared/extractLeadingPath";
-import { isWorkflowTool, parseMcpName } from "@/shared/toolCallClassification";
+import { isPlanToolPayload, isWorkflowTool, parseMcpName } from "@/shared/toolCallClassification";
 import { formatMcpToolTitle } from "@/shared/toolPresentationAdapters";
 import { i18n } from "@/renderer/i18n/i18n";
 import { extractAcpPatchTargetPath } from "./acpToolPayload";
+import { CATEGORY_META, categorizePersistedToolSummary } from "./toolActivityCategories";
 import { parseWorkflowInfo } from "./workflowDisplay";
 
 /**
@@ -108,6 +110,8 @@ export interface ToolDisplayOptions {
    * would just repeat the header on every item.
    */
   bareAgentTitle?: boolean;
+  /** Semantic `mcp_tool_call` items stay MCP even when `serverId` and `mcp__` prefix are absent. */
+  isMcpItem?: boolean;
 }
 
 export function deriveToolDisplay(
@@ -117,8 +121,11 @@ export function deriveToolDisplay(
   const args = readArgsObject(payload);
 
   const mcp = parseMcpName(payload);
-  if (mcp) {
-    return { title: formatMcpToolTitle(mcp), Icon: Plug };
+  if (mcp || options?.isMcpItem) {
+    return {
+      title: mcp ? formatMcpToolTitle(mcp) : payload.title?.trim() || payload.name,
+      Icon: Plug,
+    };
   }
 
   if (isSkillTool(payload)) {
@@ -136,6 +143,9 @@ export function deriveToolDisplay(
       Icon: GitBranch,
     };
   }
+
+  const planTool = mapCanonicalPlanTool(payload);
+  if (planTool) return planTool;
 
   const claude = mapClaudeRawTool(payload.name, args, options);
   if (claude) return claude;
@@ -194,10 +204,6 @@ function mapClaudeRawTool(
         title: titleWithValue(i18n._(msg`Kill bash`), args, "shell_id", "bash_id"),
         Icon: Terminal,
       };
-    case "ExitPlanMode":
-      return { title: i18n._(msg`Exit plan mode`), Icon: Wrench };
-    case "EnterPlanMode":
-      return { title: i18n._(msg`Enter plan mode`), Icon: Wrench };
     case "WebFetch":
       return withPath("Fetch", args, ["url"], Globe);
     case "WebSearch":
@@ -299,6 +305,47 @@ function readInt(args: Record<string, unknown> | undefined, ...keys: string[]): 
     }
   }
   return undefined;
+}
+
+function formatPlanToolTitle(
+  payload: ToolCallPayload,
+  rawName: string,
+  defaultEnglish: string,
+  descriptor: MessageDescriptor,
+): string {
+  const title = payload.title?.trim();
+  if (
+    title &&
+    title.toLowerCase() !== rawName.toLowerCase() &&
+    title.toLowerCase() !== defaultEnglish.toLowerCase()
+  ) {
+    return title;
+  }
+  return i18n._(descriptor);
+}
+
+function mapCanonicalPlanTool(payload: ToolCallPayload): ToolDisplay | null {
+  if (!isPlanToolPayload(payload)) return null;
+  switch (payload.name.trim()) {
+    case "plan_handoff":
+      return {
+        title: formatPlanToolTitle(payload, "plan_handoff", "Plan handoff", msg`Plan handoff`),
+        Icon: ListChecks,
+      };
+    case "plan_review":
+      return {
+        title: formatPlanToolTitle(payload, "plan_review", "Plan review", msg`Plan review`),
+        Icon: ListChecks,
+      };
+    case "ExitPlanMode":
+    case "exit_plan_mode":
+      return { title: i18n._(msg`Exit plan mode`), Icon: ListChecks };
+    case "EnterPlanMode":
+    case "enter_plan_mode":
+      return { title: i18n._(msg`Enter plan mode`), Icon: ListChecks };
+    default:
+      return null;
+  }
 }
 
 function readArgsObject(payload: ToolCallPayload): Record<string, unknown> | undefined {
@@ -633,58 +680,10 @@ function withTarget(
   return { title: `${prefix}${target}`, Icon, parts };
 }
 
-type ToolSummaryCategory = "viewed" | "searched" | "edited" | "executed" | "other";
-
-const TOOL_SUMMARY_META: Record<
-  ToolSummaryCategory,
-  { Icon: LucideIcon; labels: readonly string[]; priority: number }
-> = {
-  viewed: { Icon: Eye, labels: ["view", "views"], priority: 0 },
-  searched: { Icon: SearchCode, labels: ["search", "searches"], priority: 1 },
-  edited: { Icon: Pencil, labels: ["edit", "edits"], priority: 2 },
-  executed: { Icon: Terminal, labels: ["command", "commands"], priority: 3 },
-  other: { Icon: Wrench, labels: ["tool", "tools"], priority: 4 },
-};
-
 function mapPersistedToolSummary(name: string): ToolDisplay | null {
-  const category = parsePersistedToolSummaryCategory(name);
+  const category = categorizePersistedToolSummary(name);
   if (!category) return null;
-  return { title: name, Icon: TOOL_SUMMARY_META[category].Icon };
-}
-
-function parsePersistedToolSummaryCategory(name: string): ToolSummaryCategory | null {
-  const parts = name
-    .split(",")
-    .map((part) => part.trim())
-    .filter((part) => part.length > 0);
-  if (parts.length === 0) return null;
-
-  const counts = new Map<ToolSummaryCategory, number>();
-  for (const part of parts) {
-    const match = /^(\d+)\s+([a-z]+)$/i.exec(part);
-    if (!match) return null;
-    const count = Number(match[1]);
-    const category = categoryFromSummaryLabel(match[2]!);
-    if (!Number.isFinite(count) || !category) return null;
-    counts.set(category, (counts.get(category) ?? 0) + count);
-  }
-
-  return (
-    [...counts.entries()].sort(
-      ([aCat, aCount], [bCat, bCount]) =>
-        bCount - aCount || TOOL_SUMMARY_META[aCat].priority - TOOL_SUMMARY_META[bCat].priority,
-    )[0]?.[0] ?? null
-  );
-}
-
-function categoryFromSummaryLabel(label: string): ToolSummaryCategory | null {
-  const normalized = label.toLowerCase();
-  for (const [category, meta] of Object.entries(TOOL_SUMMARY_META) as Array<
-    [ToolSummaryCategory, (typeof TOOL_SUMMARY_META)[ToolSummaryCategory]]
-  >) {
-    if (meta.labels.includes(normalized)) return category;
-  }
-  return null;
+  return { title: name, Icon: CATEGORY_META[category].Icon };
 }
 
 /**
@@ -693,8 +692,8 @@ function categoryFromSummaryLabel(label: string): ToolSummaryCategory | null {
  * payloads that don't match an MCP, Skill, or Claude raw shape.
  */
 function pickIconByVerbPrefix(name: string): LucideIcon {
-  const summary = parsePersistedToolSummaryCategory(name);
-  if (summary) return TOOL_SUMMARY_META[summary].Icon;
+  const summary = categorizePersistedToolSummary(name);
+  if (summary) return CATEGORY_META[summary].Icon;
 
   const t = name.toLowerCase().trim();
   if (t.startsWith("viewing") || t.startsWith("reading") || t.startsWith("read ")) return Eye;

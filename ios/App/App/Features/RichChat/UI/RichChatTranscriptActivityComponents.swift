@@ -182,6 +182,7 @@ struct RichChatIcon: View {
     case package = "ChatPackage"
     case list = "ChatList"
     case mcp = "ChatMcp"
+    case plan = "ChatPlan"
     case tool = "ChatTool"
     case thought = "ChatThought"
     case arrowDown = "ChatArrowDown"
@@ -193,6 +194,7 @@ struct RichChatIcon: View {
       case .edit: .edit
       case .command: .command
       case .mcp: .mcp
+      case .plan: .plan
       case .tool: .tool
       case .thought: .thought
       }

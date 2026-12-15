@@ -100,7 +100,7 @@ export function getToolCallCollapsedHeader(
   item: RuntimeChatItem,
   payload: ToolCallPayload,
 ): ToolCallCollapsedHeader {
-  return getCachedHeader(toolCallCache, item, () => computeToolCallHeader(payload));
+  return getCachedHeader(toolCallCache, item, () => computeToolCallHeader(payload, item.type));
 }
 
 export function getFileChangeCollapsedHeader(
@@ -117,7 +117,10 @@ export function getCommandExecutionCollapsedHeader(
   return getCachedHeader(commandCache, item, () => computeCommandHeader(payload));
 }
 
-function computeToolCallHeader(payload: ToolCallPayload): ToolCallCollapsedHeader {
+function computeToolCallHeader(
+  payload: ToolCallPayload,
+  itemType?: RuntimeChatItem["type"],
+): ToolCallCollapsedHeader {
   const lazyReadPath = pickLazyReadPath(payload);
   const readResultPart =
     isReadLikeToolPayload(payload) && !lazyReadPath
@@ -127,7 +130,10 @@ function computeToolCallHeader(payload: ToolCallPayload): ToolCallCollapsedHeade
   const diffPart = isEditLikeToolPayload(payload) ? extractAcpDiffResultPart(payload) : undefined;
   const hasDiffText = !!diffPart?.text;
   return {
-    display: deriveToolDisplay(payload),
+    display: deriveToolDisplay(
+      payload,
+      itemType === "mcp_tool_call" ? { isMcpItem: true } : undefined,
+    ),
     lazyReadPath,
     hasReadResult,
     hasDiffText,

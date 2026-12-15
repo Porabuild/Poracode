@@ -1,0 +1,155 @@
+{
+  "version": 1,
+  "cases": [
+    {
+      "name": "plan_handoff prefers plan over reason",
+      "item": {
+        "id": "plan-body-1",
+        "type": "tool_call",
+        "state": "completed",
+        "payload": {
+          "name": "plan_handoff",
+          "title": "Plan handoff",
+          "kind": "other",
+          "status": "success",
+          "args": {
+            "reason": "Ignored fallback",
+            "plan": "## Rollout\n\n- Switch **icon**"
+          }
+        },
+        "streams": {}
+      },
+      "category": "plan",
+      "markdown": "## Rollout\n\n- Switch **icon**",
+      "extraArgs": {
+        "reason": "Ignored fallback"
+      }
+    },
+    {
+      "name": "plan_review prefers reason and preserves sorted extraArgs",
+      "item": {
+        "id": "plan-body-2",
+        "type": "tool_call",
+        "state": "completed",
+        "payload": {
+          "name": "plan_review",
+          "title": "Plan review",
+          "kind": "other",
+          "status": "success",
+          "args": {
+            "reason": "Status report:\n- Steps 1-4 **done**",
+            "checkpoint": 2,
+            "scope": "renderer"
+          },
+          "result": "Plan mode is on."
+        },
+        "streams": {}
+      },
+      "category": "plan",
+      "markdown": "Status report:\n- Steps 1-4 **done**",
+      "extraArgs": {
+        "checkpoint": 2,
+        "scope": "renderer"
+      }
+    },
+    {
+      "name": "EnterPlanMode and exit_plan_mode extract markdown cleanly",
+      "item": {
+        "id": "plan-body-3",
+        "type": "tool_call",
+        "state": "completed",
+        "payload": {
+          "name": "EnterPlanMode",
+          "kind": "other",
+          "status": "success",
+          "args": {
+            "reason": "Re-enter plan mode to resolve ambiguity"
+          }
+        },
+        "streams": {}
+      },
+      "category": "plan",
+      "markdown": "Re-enter plan mode to resolve ambiguity",
+      "extraArgs": null
+    },
+    {
+      "name": "raw string args pass through as markdown",
+      "item": {
+        "id": "plan-body-4",
+        "type": "tool_call",
+        "state": "completed",
+        "payload": {
+          "name": "exit_plan_mode",
+          "kind": "other",
+          "status": "success",
+          "args": "# Raw Markdown Plan\n1. Verify"
+        },
+        "streams": {}
+      },
+      "category": "plan",
+      "markdown": "# Raw Markdown Plan\n1. Verify",
+      "extraArgs": null
+    },
+    {
+      "name": "blank plan text yields null body while keeping plan category",
+      "item": {
+        "id": "plan-body-5",
+        "type": "tool_call",
+        "state": "completed",
+        "payload": {
+          "name": "plan_handoff",
+          "kind": "other",
+          "status": "success",
+          "args": {
+            "plan": "   \n  "
+          }
+        },
+        "streams": {}
+      },
+      "category": "plan",
+      "markdown": null,
+      "extraArgs": null
+    },
+    {
+      "name": "mcp_tool_call without serverId stays mcp and does not extract plan body",
+      "item": {
+        "id": "plan-body-6",
+        "type": "mcp_tool_call",
+        "state": "completed",
+        "payload": {
+          "name": "plan_review",
+          "kind": "other",
+          "status": "success",
+          "args": {
+            "reason": "MCP call"
+          }
+        },
+        "streams": {}
+      },
+      "category": "mcp",
+      "markdown": null,
+      "extraArgs": null
+    },
+    {
+      "name": "delegated subagent plan name stays command/executed and does not extract plan body",
+      "item": {
+        "id": "plan-body-7",
+        "type": "tool_call",
+        "state": "completed",
+        "payload": {
+          "name": "plan_handoff",
+          "isSubAgent": true,
+          "kind": "other",
+          "status": "success",
+          "args": {
+            "plan": "# Delegated"
+          }
+        },
+        "streams": {}
+      },
+      "category": "command",
+      "markdown": null,
+      "extraArgs": null
+    }
+  ]
+}
