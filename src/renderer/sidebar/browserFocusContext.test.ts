@@ -1,6 +1,12 @@
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { TURN_CLIENT_CONTEXT_URL_MAX_LENGTH, turnClientContextSchema } from "@/shared/contracts";
-import { createBrowserFocusCapture, type BrowserTabsApi } from "./browserFocusContext";
+import {
+  clearSidebarPendingFocus,
+  createBrowserFocusCapture,
+  resetSidebarOpenThreadForTests,
+  setSidebarOpenThread,
+  type BrowserTabsApi,
+} from "./browserFocusContext";
 
 interface FakeTab {
   readonly id?: number;
@@ -11,7 +17,11 @@ interface FakeTab {
 }
 
 /** Two browser windows; the side panel lives in `sidebarWindowId`. */
-function fakeBrowser(tabs: FakeTab[], sidebarWindowId: number) {
+function fakeBrowser(
+  tabs: FakeTab[],
+  sidebarWindowId: number,
+  sendMessage?: (message: Record<string, unknown>) => Promise<unknown>,
+) {
   const query = vi.fn<BrowserTabsApi["tabs"]["query"]>(async (info) =>
     tabs.filter((tab) => tab.active === info.active && tab.windowId === info.windowId),
   );
@@ -22,11 +32,17 @@ function fakeBrowser(tabs: FakeTab[], sidebarWindowId: number) {
       })),
     },
     tabs: { query },
+    ...(sendMessage ? { runtime: { sendMessage } } : {}),
   };
   return { api, query };
 }
 
+beforeEach(() => {
+  resetSidebarOpenThreadForTests();
+});
+
 afterEach(() => {
+  resetSidebarOpenThreadForTests();
   vi.useRealTimers();
 });
 
@@ -164,5 +180,138 @@ describe("createBrowserFocusCapture", () => {
       if (original === undefined) delete globals.chrome;
       else globals.chrome = original;
     }
+  });
+
+  it("syncs open thread lifecycle, live title, and submit-time tab focus to the worker", async () => {
+    const sendMessage = vi.fn<(msg: Record<string, unknown>) => Promise<unknown>>(async () => ({
+      ok: true,
+    }));
+    const { api } = fakeBrowser(
+      [{ id: 55, windowId: 2, active: true, title: "Olimpus", url: "https://olimpusmusic.com/" }],
+      2,
+      sendMessage,
+    );
+
+    const capture = createBrowserFocusCapture(api);
+    await capture();
+    expect(sendMessage).toHaveBeenCalledWith({
+      cmd: "setSidebarThreadFocus",
+      tabId: 55,
+      windowId: 2,
+    });
+
+    sendMessage.mockClear();
+    setSidebarOpenThread({ threadId: "t1", title: "Initial" }, api);
+    await vi.waitFor(() =>
+      expect(sendMessage).toHaveBeenCalledWith({
+        cmd: "setSidebarOpenThread",
+        threadId: "t1",
+        title: "Initial",
+        windowId: 2,
+      }),
+    );
+
+    sendMessage.mockClear();
+    await capture();
+    expect(sendMessage).toHaveBeenCalledWith({
+      cmd: "setSidebarThreadFocus",
+      threadId: "t1",
+      title: "Initial",
+      tabId: 55,
+      windowId: 2,
+    });
+
+    sendMessage.mockClear();
+    setSidebarOpenThread({ threadId: "t1", title: "Renamed" }, api);
+    await vi.waitFor(() =>
+      expect(sendMessage).toHaveBeenCalledWith({
+        cmd: "setSidebarOpenThread",
+        threadId: "t1",
+        title: "Renamed",
+        windowId: 2,
+      }),
+    );
+    expect(sendMessage).not.toHaveBeenCalledWith(
+      expect.objectContaining({ cmd: "clearSidebarOpenThread" }),
+    );
+
+    sendMessage.mockClear();
+    setSidebarOpenThread(undefined, api);
+    await vi.waitFor(() =>
+      expect(sendMessage).toHaveBeenCalledWith({
+        cmd: "clearSidebarOpenThread",
+        threadId: "t1",
+        windowId: 2,
+      }),
+    );
+  });
+
+  it("never lets a hung or rejecting worker sendMessage block focus capture", async () => {
+    vi.useFakeTimers();
+    const { api: hanging } = fakeBrowser(
+      [{ id: 55, windowId: 2, active: true, title: "Olimpus", url: "https://olimpusmusic.com/" }],
+      2,
+      () => new Promise(() => {}),
+    );
+    const pending = createBrowserFocusCapture(hanging, 200)();
+    await vi.advanceTimersByTimeAsync(200);
+    await expect(pending).resolves.toEqual({
+      browserFocus: {
+        activeTab: { tabId: 55, title: "Olimpus", url: "https://olimpusmusic.com/" },
+      },
+    });
+
+    const { api: rejecting } = fakeBrowser(
+      [{ id: 55, windowId: 2, active: true, title: "Olimpus", url: "https://olimpusmusic.com/" }],
+      2,
+      async () => {
+        throw new Error("worker gone");
+      },
+    );
+    await expect(createBrowserFocusCapture(rejecting, 200)()).resolves.toEqual({
+      browserFocus: {
+        activeTab: { tabId: 55, title: "Olimpus", url: "https://olimpusmusic.com/" },
+      },
+    });
+  });
+
+  it("serializes open-thread transitions across async getCurrent and clears pending draft focus", async () => {
+    const sent: Array<Record<string, unknown>> = [];
+    const resolvers: Array<(win: { id: number }) => void> = [];
+    const api: BrowserTabsApi = {
+      windows: {
+        getCurrent: () =>
+          new Promise((resolve) => {
+            resolvers.push(resolve);
+          }),
+      },
+      tabs: { query: async () => [] },
+      runtime: {
+        sendMessage: async (msg) => {
+          sent.push(msg);
+          return { ok: true };
+        },
+      },
+    };
+
+    setSidebarOpenThread({ threadId: "t1", title: "First" }, api);
+    setSidebarOpenThread({ threadId: "t2", title: "Second" }, api);
+    setSidebarOpenThread(undefined, api);
+    clearSidebarPendingFocus(api);
+
+    for (let i = 0; i < 4; i += 1) {
+      await vi.waitFor(() => expect(resolvers.length).toBeGreaterThan(i));
+      resolvers[i]!({ id: 2 });
+    }
+
+    await vi.waitFor(() =>
+      expect(sent).toEqual([
+        { cmd: "setSidebarOpenThread", threadId: "t1", title: "First", windowId: 2 },
+        { cmd: "clearSidebarOpenThread", threadId: "t1", windowId: 2 },
+        { cmd: "setSidebarOpenThread", threadId: "t2", title: "Second", windowId: 2 },
+        { cmd: "clearSidebarOpenThread", threadId: "t2", windowId: 2 },
+        { cmd: "clearSidebarPendingFocus", windowId: 2 },
+      ]),
+    );
   });
 });

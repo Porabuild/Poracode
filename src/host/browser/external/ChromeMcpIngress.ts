@@ -71,9 +71,24 @@ export class ChromeMcpIngress {
     }
     const originalTarget = ctx.connection?.status();
     const connection = ctx.connection;
-    let tabId = originalTarget?.attachedTabId;
+    const isConnectionForThread = (): boolean =>
+      typeof connection?.isAttachedFor !== "function" || connection.isAttachedFor(ctx.threadId);
+    const isSwitchingTab =
+      name === "open" || name === "attach" || (name === "enable" && typeof args.tabId === "number");
+    const initialTarget =
+      !isSwitchingTab && originalTarget?.attachedTabId != null && isConnectionForThread()
+        ? originalTarget
+        : undefined;
+    let tabId = initialTarget?.attachedTabId ?? null;
     const capture = async () => {
-      if (!connection || tabId == null || connection.status().attachedTabId !== tabId) return null;
+      if (
+        !connection ||
+        tabId == null ||
+        !isConnectionForThread() ||
+        connection.status().attachedTabId !== tabId
+      ) {
+        return null;
+      }
       const bytes = await captureScreenshotPng(connection.cdpSession(tabId), {
         format: "jpeg",
         quality: 60,
@@ -81,10 +96,10 @@ export class ChromeMcpIngress {
       return { image: `data:image/jpeg;base64,${bytes.toString("base64")}` };
     };
     const activity = this.vision.begin(ctx.threadId, "chrome", name, {
-      ...(!["open", "attach"].includes(name)
+      ...(!isSwitchingTab
         ? {
             capture,
-            ...(originalTarget?.attachedUrl ? { target: originalTarget.attachedUrl } : {}),
+            ...(initialTarget?.attachedUrl ? { target: initialTarget.attachedUrl } : {}),
           }
         : {}),
     });
@@ -95,12 +110,21 @@ export class ChromeMcpIngress {
           ? (result as {
               opened?: { tabId: number; url: string };
               attached?: { tabId: number; url: string };
+              status?: { attachedTabId?: number | null; attachedUrl?: string };
               url?: string;
             })
           : undefined;
       const returnedTab = returned?.opened ?? returned?.attached;
-      tabId = returnedTab?.tabId ?? tabId;
-      const target = returnedTab?.url ?? returned?.url ?? originalTarget?.attachedUrl;
+      const currentTarget =
+        (isSwitchingTab || tabId == null) && returnedTab == null && isConnectionForThread()
+          ? (connection?.status() ?? returned?.status)
+          : undefined;
+      tabId = returnedTab?.tabId ?? currentTarget?.attachedTabId ?? tabId;
+      const target =
+        returnedTab?.url ??
+        returned?.url ??
+        currentTarget?.attachedUrl ??
+        initialTarget?.attachedUrl;
       activity?.finish({
         failed: Boolean(result && typeof result === "object" && "error" in result),
         ...(target ? { target } : {}),
@@ -150,6 +174,8 @@ export class ChromeMcpIngress {
         else this.activeSessions.delete(sessionId);
         return this.activeSessions.size === 0;
       },
+      isSessionActive: () => this.activeSessions.has(sessionId),
+      isAnySessionActive: () => this.activeSessions.size > 0,
       ...(identity.threadId ? { threadId: identity.threadId } : {}),
       ...(identity.title ? { threadTitle: identity.title } : {}),
     };

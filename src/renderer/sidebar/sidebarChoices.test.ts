@@ -84,4 +84,15 @@ describe("sidebar GUI chat selection", () => {
     expect(sidebarThreadChoices([...threads], "local-app")).not.toBe(first);
     expect(sidebarThreadChoices([...threads], "local-app")).toEqual(first);
   });
+
+  it("exposes remoteId as hostThreadId when projected and falls back to id otherwise", () => {
+    const projected = {
+      ...chat,
+      id: "remote:local-app:thread:host-123",
+      remoteId: "host-123",
+    };
+    const choices = sidebarThreadChoices([projected, chat], "local-app");
+    expect(choices.find((row) => row.id === projected.id)?.hostThreadId).toBe("host-123");
+    expect(choices.find((row) => row.id === chat.id)?.hostThreadId).toBe(chat.id);
+  });
 });

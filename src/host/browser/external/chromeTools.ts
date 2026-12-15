@@ -16,7 +16,11 @@ import { setCursorOverlayVisible, withCursorOverlayHidden } from "../cursorOverl
 
 import type { McpContent, McpToolResult, ToolSpec } from "../mcp/tools/types";
 
-import type { ExternalChromeConnection } from "./ExternalChromeConnection";
+import type {
+  ChromeThreadGroupFields,
+  ExternalChromeConnection,
+  OpenTabOptions,
+} from "./ExternalChromeConnection";
 
 /**
  * Tools for driving the user's REAL Chrome via the
@@ -36,13 +40,15 @@ export interface ChromeToolContext {
   threadId?: string;
   threadTitle?: string;
   setSessionActive?: (active: boolean) => boolean;
+  isSessionActive?: () => boolean;
+  isAnySessionActive?: () => boolean;
 }
 
 const CHROME_CORE_SKILL = uniqueCoreSkillForBuiltInMcp("chrome");
 
 export const CHROME_MCP_INSTRUCTIONS = [
   "Controls the USER'S OWN Chrome browser via the Poracode companion extension (real tabs, cookies, logins).",
-  "Work in a BACKGROUND 'Poracode' tab group by default: open reuses one workspace tab (newTab:true opens another); use attach only when the user asks to act on an existing tab.",
+  "In a browser-sidebar turn, acting on the page (attach or page tools) adopts and groups the user's tab; otherwise open uses a background workspace tab in the thread's group (newTab:true opens another).",
   `Call status first, ${loadPluginCoreSkillPhrase(CHROME_CORE_SKILL)}, call chrome.enable before actions, and call chrome.disable before pausing or finishing.`,
   `Prefer snapshot/find (@e refs) before click/fill/type. Use perform to batch actions or run extended page actions (${PERFORM_EXTENDED_PAGE_ACTIONS_SUMMARY}; observe:'none' skips snapshot).`,
   "Confirm destructive or account-affecting actions with the user first.",
@@ -55,11 +61,7 @@ function pageExecutor(cdp: CdpSession): { executeJavaScript: (code: string) => P
 
 /** Per-thread tab-group options for the extension's `openTab`, derived from the
  *  calling thread. Absent when no thread is on the URL (falls back to Poracode). */
-function threadGroupOpts(ctx: ChromeToolContext): {
-  groupKey?: string;
-  groupTitle?: string;
-  groupColor?: string;
-} {
+function threadGroupOpts(ctx: ChromeToolContext): ChromeThreadGroupFields {
   if (!ctx.threadId) return {};
   return {
     groupKey: ctx.threadId,
@@ -85,6 +87,84 @@ export function normalizeChromeToolName(name: string): string {
   return name.replace(/^chrome_/, "");
 }
 
+function isAttachmentTracked(conn: ExternalChromeConnection): boolean {
+  return typeof conn.isAttachedFor === "function" || typeof conn.isAttached === "function";
+}
+
+function hasThreadAttachment(conn: ExternalChromeConnection, groupOpts: OpenTabOptions): boolean {
+  if (typeof conn.isAttachedFor === "function") {
+    return conn.isAttachedFor(groupOpts.groupKey);
+  }
+  return typeof conn.isAttached === "function" ? conn.isAttached() : false;
+}
+
+function isBlockedPageTool(
+  command: string,
+  payload: Record<string, unknown>,
+  ctx: ChromeToolContext,
+): boolean {
+  if (command === "cookies" || command === "storage") return !ctx.allowDataAccess;
+  if (command === "eval" || command === "wait_for_js") return !ctx.allowEval;
+  if (command === "wait")
+    return typeof payload.js === "string" && payload.js.length > 0 && !ctx.allowEval;
+  return false;
+}
+
+async function hideAttachedCursor(conn: ExternalChromeConnection): Promise<void> {
+  if (typeof conn.status === "function") {
+    const tabId = conn.status().attachedTabId;
+    if (tabId == null) return;
+    await setCursorOverlayVisible(conn.cdpSession(tabId), false);
+    return;
+  }
+  if (typeof conn.isAttached === "function" && !conn.isAttached()) return;
+  await setCursorOverlayVisible(conn.cdpSession(), false);
+}
+
+async function showAttachedCursor(
+  conn: ExternalChromeConnection,
+  ctx: ChromeToolContext,
+  groupOpts: OpenTabOptions,
+  explicitTabId?: number,
+): Promise<void> {
+  if (!ctx.isSessionActive?.()) return;
+  const targetTabId =
+    explicitTabId ??
+    (typeof conn.status === "function" ? (conn.status().attachedTabId ?? undefined) : undefined);
+  if (targetTabId === undefined && typeof conn.status === "function") return;
+  await setCursorOverlayVisible(conn.cdpSession(targetTabId, groupOpts), true);
+}
+
+/** Ensure a workspace tab is attached with thread group context and presence cursor. */
+async function ensureAttachedWorkspace(
+  conn: ExternalChromeConnection,
+  ctx: ChromeToolContext,
+  groupOpts: OpenTabOptions,
+): Promise<number | undefined> {
+  if (typeof conn.ensureWorkspace !== "function") return undefined;
+  const wasAttachedForThread = hasThreadAttachment(conn, groupOpts);
+  if (!wasAttachedForThread) {
+    await hideAttachedCursor(conn);
+  }
+  const tabId = await conn.ensureWorkspace(groupOpts);
+  if (!wasAttachedForThread) {
+    await showAttachedCursor(conn, ctx, groupOpts, tabId);
+  }
+  return tabId;
+}
+
+/** Resolve/attach the workspace when needed and return a CDP session for the thread. */
+async function ensureSessionCdp(
+  conn: ExternalChromeConnection,
+  ctx: ChromeToolContext,
+  groupOpts: OpenTabOptions,
+): Promise<CdpSession> {
+  if (isAttachmentTracked(conn) && !hasThreadAttachment(conn, groupOpts)) {
+    await ensureAttachedWorkspace(conn, ctx, groupOpts);
+  }
+  return conn.cdpSession(undefined, groupOpts);
+}
+
 export async function dispatchChromeTool(
   name: string,
   payload: Record<string, unknown>,
@@ -105,9 +185,13 @@ export async function dispatchChromeTool(
 
   if (name === "disable") {
     const shouldDetach = ctx.setSessionActive?.(false) ?? true;
+    const expectedTabId =
+      typeof conn?.status === "function" ? (conn.status().attachedTabId ?? undefined) : undefined;
     if (shouldDetach && conn?.isAttached()) {
-      await setCursorOverlayVisible(conn.cdpSession(), false);
-      await conn.detach();
+      await hideAttachedCursor(conn);
+      if (!ctx.isAnySessionActive?.()) {
+        await conn.detach(expectedTabId);
+      }
     }
     return { enabled: false };
   }
@@ -120,16 +204,25 @@ export async function dispatchChromeTool(
   }
 
   const command = name;
-  if (command === "perform")
-    readPerformSteps(payload, (ctx.disabledTools ?? []).map(normalizeChromeToolName));
-  const cdp = conn.cdpSession(command === "perform" ? await conn.ensureWorkspace() : undefined);
+  const groupOpts = threadGroupOpts(ctx);
   if (command === "perform" || PAGE_TOOL_NAMES.has(command)) {
+    const disabledTools = (ctx.disabledTools ?? []).map(normalizeChromeToolName);
+    let cdp: CdpSession;
+    if (command === "perform") {
+      readPerformSteps(payload, disabledTools);
+      const pinnedTabId = await ensureAttachedWorkspace(conn, ctx, groupOpts);
+      cdp = conn.cdpSession(pinnedTabId, groupOpts);
+    } else {
+      cdp = isBlockedPageTool(command, payload, ctx)
+        ? conn.cdpSession(undefined, groupOpts)
+        : await ensureSessionCdp(conn, ctx, groupOpts);
+    }
     const page = {
       cdp,
       webContents: pageExecutor(cdp),
       allowEval: ctx.allowEval,
       allowDataAccess: ctx.allowDataAccess,
-      disabledTools: (ctx.disabledTools ?? []).map(normalizeChromeToolName),
+      disabledTools,
       pressKey: (key: string, shift: boolean) => pressKey(cdp, key, shift),
     };
     return command === "perform"
@@ -137,41 +230,80 @@ export async function dispatchChromeTool(
       : dispatchPageTool(command, payload, page);
   }
   switch (name) {
-    case "enable":
-      await conn.ensureWorkspace();
+    case "enable": {
+      const explicitTabId = typeof payload.tabId === "number" ? payload.tabId : undefined;
+      if (explicitTabId !== undefined) {
+        await hideAttachedCursor(conn);
+        await conn.attach(explicitTabId, groupOpts);
+      }
       ctx.setSessionActive?.(true);
-      await setCursorOverlayVisible(cdp, true);
+      if (hasThreadAttachment(conn, groupOpts)) {
+        await showAttachedCursor(conn, ctx, groupOpts, explicitTabId);
+      }
       return { enabled: true, status: conn.status() };
+    }
     case "list_tabs":
       return { tabs: await conn.listTabs() };
     case "open": {
       const url = typeof payload.url === "string" ? payload.url : undefined;
       const reuse = payload.newTab !== true;
-      const tab = await conn.openTab(url, { reuse, ...threadGroupOpts(ctx) });
+      await hideAttachedCursor(conn);
+      const tab = await conn.openTab(url, { reuse, ...groupOpts });
+      await showAttachedCursor(conn, ctx, groupOpts, tab.tabId);
       return { opened: tab };
     }
     case "attach": {
       const tabId = typeof payload.tabId === "number" ? payload.tabId : undefined;
-      const tab = await conn.attach(tabId);
+      await hideAttachedCursor(conn);
+      const tab = await conn.attach(tabId, groupOpts);
+      await showAttachedCursor(conn, ctx, groupOpts, tab.tabId);
       return { attached: tab };
     }
     case "navigate": {
       const url = String(payload.url ?? "");
       if (!url) throw new Error("url required");
-      await navigate(cdp, url);
+      if (!isAttachmentTracked(conn)) {
+        if (typeof conn.resolveSessionTab === "function") {
+          await conn.resolveSessionTab(groupOpts);
+        }
+        await showAttachedCursor(conn, ctx, groupOpts);
+        await navigate(conn.cdpSession(undefined, groupOpts), url);
+        return { ok: true, url };
+      }
+      if (!hasThreadAttachment(conn, groupOpts)) {
+        await hideAttachedCursor(conn);
+        if (typeof conn.resolveSessionTab === "function") {
+          await conn.resolveSessionTab(groupOpts);
+        }
+        if (!hasThreadAttachment(conn, groupOpts)) {
+          const tab = await conn.openTab(url, { reuse: true, ...groupOpts });
+          await showAttachedCursor(conn, ctx, groupOpts, tab.tabId);
+          return { ok: true, url };
+        }
+      }
+      await showAttachedCursor(conn, ctx, groupOpts);
+      await navigate(conn.cdpSession(undefined, groupOpts), url);
       return { ok: true, url };
     }
-    case "reload":
-      await reload(cdp);
+    case "reload": {
+      await reload(await ensureSessionCdp(conn, ctx, groupOpts));
       return { ok: true };
-    case "get_url":
-      return { url: await evalJs<string>(cdp, "location.href") };
-    case "get_title":
-      return { title: await evalJs<string>(cdp, "document.title") };
+    }
+    case "get_url": {
+      return {
+        url: await evalJs<string>(await ensureSessionCdp(conn, ctx, groupOpts), "location.href"),
+      };
+    }
+    case "get_title": {
+      return {
+        title: await evalJs<string>(await ensureSessionCdp(conn, ctx, groupOpts), "document.title"),
+      };
+    }
     case "screenshot": {
+      const activeCdp = await ensureSessionCdp(conn, ctx, groupOpts);
       const fullPage = payload.fullPage === true;
-      const buffer = await withCursorOverlayHidden(cdp, () =>
-        captureScreenshotPng(cdp, {
+      const buffer = await withCursorOverlayHidden(activeCdp, () =>
+        captureScreenshotPng(activeCdp, {
           format: "jpeg",
           quality: 60,
           scale: 0.75,
@@ -239,8 +371,13 @@ const RAW_CHROME_TOOLS: ToolSpec[] = [
   {
     name: "enable",
     description:
-      "Begin one uninterrupted Chrome MCP session, attach the background workspace, and keep agent presence active between calls.",
-    inputSchema: { type: "object", properties: {} },
+      "Begin a Chrome MCP session and mark agent presence active. Pass tabId to attach and group a specific tab now; otherwise a tab is adopted or opened on the first browser action.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        tabId: { type: "number", description: "Optional tab id to attach immediately" },
+      },
+    },
   },
   {
     name: "disable",
@@ -271,7 +408,7 @@ const RAW_CHROME_TOOLS: ToolSpec[] = [
   {
     name: "attach",
     description:
-      "Attach to one of the user's EXISTING tabs (shows a 'Poracode started debugging' banner). Use only when asked to act on a tab the user already has open; pass a tabId from list_tabs (omit for the active tab).",
+      "Attach to an EXISTING tab and wrap it in the thread's tab group (shows Chrome's debugging banner). Pass a tabId from list_tabs or client context (omit for active tab).",
     inputSchema: {
       type: "object",
       properties: { tabId: { type: "number", description: "Chrome tab id from list_tabs" } },
