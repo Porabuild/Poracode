@@ -169,6 +169,11 @@ msgstr "{0, plural, one {导入 # 个会话} other {导入 # 个会话}}"
 msgid "{0, plural, one {MCP} other {MCPs}}"
 msgstr "{0, plural, one {MCP} other {MCP}}"
 
+#. placeholder {0}: section.count
+#: src/renderer/components/thread/ChatPane/parts/items/GroupSummarySection.tsx
+msgid "{0, plural, one {plan} other {plans}}"
+msgstr "{0, plural, one {个计划} other {个计划}}"
+
 #. placeholder {0}: details.patterns.length
 #: src/renderer/components/thread/ThreadRuntimeRequestPanel/parts/PermissionDetailsLine.tsx
 msgid "{0, plural, one {target} other {targets}}"
@@ -4038,6 +4043,10 @@ msgstr "点击某一行即可评论。拖动行号或按住 Shift 点击可选�
 msgid "Click a shortcut to record a new key, or ＋ to add another."
 msgstr "点击快捷键以录制新的按键，或点击 ＋ 添加另一个。"
 
+#: src/renderer/components/thread/ThreadHeaderPromptTitle.tsx
+msgid "Click to scroll to prompt"
+msgstr "点击滚动到提示"
+
 #: src/renderer/views/MainView/parts/CreateProject/CloneProjectModal.tsx
 #: src/renderer/views/SettingsOverlay/parts/MobileRemoteProjectsSheet.tsx
 #: src/renderer/views/SettingsOverlay/parts/RemoteServersSettings.tsx
@@ -4485,6 +4494,11 @@ msgstr "折叠待办事项面板"
 msgid "Collapse warning"
 msgstr "折叠警告"
 
+#: src/renderer/views/SettingsOverlay/parts/AppearanceSettings.tsx
+#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndex.ts
+msgid "Colorful project badges"
+msgstr "彩色项目徽章"
+
 #: src/renderer/views/MainView/parts/Sidebar/parts/useProjectEnvironmentMenuItems.tsx
 msgid "Combine with {name} ({machines})"
 msgstr "与 {name} 合并 ({machines})"
@@ -4678,6 +4692,7 @@ msgstr "完成此终端中的提示。完成后关闭。"
 
 #: src/renderer/components/thread/ChatPane/parts/items/ActiveSubAgentTile.tsx
 #: src/renderer/components/thread/ChatPane/parts/items/PlanItem.tsx
+#: src/renderer/components/thread/ThreadBackgroundTaskRow.tsx
 #: src/renderer/components/thread/ThreadTodoDock.tsx
 msgid "completed"
 msgstr "已完成"
@@ -6762,6 +6777,10 @@ msgstr "关闭"
 #: src/renderer/components/thread/ThreadErrorDock.tsx
 msgid "Dismiss error"
 msgstr "忽略错误"
+
+#: src/renderer/components/thread/ThreadBackgroundTasksDock.tsx
+msgid "Dismiss finished tasks"
+msgstr "忽略已完成的任务"
 
 #: src/renderer/components/thread/ThreadErrorDock.tsx
 #: src/renderer/components/thread/ThreadHistoryNoticeDock.tsx
@@ -11842,6 +11861,14 @@ msgstr "更多, {count, plural, one {# 次} other {# 次}}"
 msgid "More, {count, plural, one {# run} other {# runs}}, {failedCount, plural, one {# failed} other {# failed}}"
 msgstr "更多, {count, plural, one {# 次} other {# 次}}, {failedCount, plural, one {# 失败了} other {# 失败了}}"
 
+#: src/renderer/components/thread/ThreadDockUI.tsx
+msgid "More, {count, plural, one {# task} other {# tasks}}"
+msgstr "更多, {count, plural, one {# 项任务} other {# 项任务}}"
+
+#: src/renderer/components/thread/ThreadDockUI.tsx
+msgid "More, {count, plural, one {# task} other {# tasks}}, {failedCount, plural, one {# failed} other {# failed}}"
+msgstr "更多, {count, plural, one {# 项任务} other {# 项任务}}, {failedCount, plural, one {# 失败了} other {# 失败了}}"
+
 #: src/renderer/views/ProfileOverlay/parts/ActivityInsights.tsx
 msgid "Most active hour"
 msgstr "最活跃时段"
@@ -11906,7 +11933,7 @@ msgid "Move device to window"
 msgstr "将设备移至独立窗口"
 
 #: src/renderer/components/thread/PaneDragAndDrop.tsx
-#: src/renderer/components/thread/ThreadView.tsx
+#: src/renderer/components/thread/ThreadHeaderPromptTitle.tsx
 msgid "Move pane"
 msgstr "移动窗格"
 
@@ -12715,6 +12742,10 @@ msgid "No other agents installed"
 msgstr "没有安装其他代理"
 
 #: src/renderer/components/thread/ThreadBackgroundTaskRow.tsx
+msgid "No output"
+msgstr "无输出"
+
+#: src/renderer/components/thread/ThreadBackgroundTaskRow.tsx
 msgid "No output yet"
 msgstr "暂无输出"
 
@@ -13168,6 +13199,14 @@ msgstr "更早, {count, plural, one {# 次} other {# 次}}"
 msgid "Older, {count, plural, one {# run} other {# runs}}, {failedCount, plural, one {# failed} other {# failed}}"
 msgstr "更早, {count, plural, one {# 次} other {# 次}}, {failedCount, plural, one {# 失败了} other {# 失败了}}"
 
+#: src/renderer/components/thread/ThreadDockUI.tsx
+msgid "Older, {count, plural, one {# task} other {# tasks}}"
+msgstr "更早, {count, plural, one {# 项任务} other {# 项任务}}"
+
+#: src/renderer/components/thread/ThreadDockUI.tsx
+msgid "Older, {count, plural, one {# task} other {# tasks}}, {failedCount, plural, one {# failed} other {# failed}}"
+msgstr "更早, {count, plural, one {# 项任务} other {# 项任务}}, {failedCount, plural, one {# 失败了} other {# 失败了}}"
+
 #: src/renderer/views/PullRequestsOverlay/summary/ActivityFeed.tsx
 #: src/renderer/views/PullRequestsOverlay/timeline/TimelineTab.tsx
 msgid "Oldest first"
@@ -13286,7 +13325,7 @@ msgstr "仅在归档或完成时"
 msgid "Only the conversation moves: this folder isn't a Git repository."
 msgstr "仅移动对话：此文件夹不是 Git 仓库。"
 
-#. placeholder {0}: i18n.number(state.totalBytes)
+#. placeholder {0}: i18n.number(totalBytes)
 #: src/renderer/components/thread/ThreadBackgroundTaskRow.tsx
 msgid "Only the end of the output is shown ({0} bytes)."
 msgstr "仅显示输出的末尾（{0} 字节）。"
@@ -14359,6 +14398,10 @@ msgstr "Pixel 8"
 msgid "Plan"
 msgstr "计划"
 
+#: src/renderer/components/thread/ChatPane/parts/items/toolDisplay.ts
+msgid "Plan handoff"
+msgstr "计划交接"
+
 #: src/renderer/components/thread/ThreadRuntimeRequestPanel/parts/PlanReviewModal.tsx
 msgid "Plan line {lineNumber}"
 msgstr "计划第 {lineNumber} 行"
@@ -14370,6 +14413,10 @@ msgstr "计划行"
 #: src/renderer/components/providers/settings/CodexAdvancedSettings.tsx
 msgid "Plan mode reasoning effort"
 msgstr "计划模式推理强度"
+
+#: src/renderer/components/thread/ChatPane/parts/items/toolDisplay.ts
+msgid "Plan review"
+msgstr "计划审阅"
 
 #: src/renderer/components/thread/ThreadDraftComposerArea.tsx
 #: src/renderer/views/MainView/parts/Sidebar/parts/MobileQuickCompose.tsx
@@ -15352,6 +15399,10 @@ msgstr "Qwen Token 套餐"
 msgid "Ralph autonomous loop"
 msgstr "Ralph 自主循环"
 
+#: src/renderer/components/thread/ThreadBackgroundTaskRow.tsx
+msgid "Ran for {elapsed}"
+msgstr "运行了 {elapsed}"
+
 #: src/renderer/components/providers/usageFormat.ts
 msgid "Ran out"
 msgstr "已用尽"
@@ -15809,6 +15860,10 @@ msgstr "要从 OpenCode 中删除“{removingTarget}”吗？你可以稍后在�
 msgid "Remove {0}"
 msgstr "删除{0}"
 
+#: src/renderer/components/thread/ThreadBackgroundTaskRow.tsx
+msgid "Remove {label} from panel"
+msgstr "从面板中删除{label}"
+
 #: src/renderer/views/SettingsOverlay/parts/SearchExcludeBody.tsx
 msgid "Remove {pattern}"
 msgstr "删除{pattern}"
@@ -15885,6 +15940,7 @@ msgid "Remove from group"
 msgstr "从组中删除"
 
 #: src/renderer/components/thread/ChatPane/parts/items/ActiveSubAgentTile.tsx
+#: src/renderer/components/thread/ThreadBackgroundTaskRow.tsx
 msgid "Remove from panel"
 msgstr "从面板上移除"
 
@@ -17363,7 +17419,7 @@ msgid "Scroll to bottom"
 msgstr "滚动到底部"
 
 #: src/renderer/components/thread/ChatPane/ChatPromptRail.tsx
-#: src/renderer/components/thread/ChatPane/StickyPrompt.tsx
+#: src/renderer/components/thread/ThreadHeaderPromptTitle.tsx
 msgid "Scroll to prompt: {preview}"
 msgstr "滚动到提示：{preview}"
 
@@ -19144,7 +19200,12 @@ msgstr "停止语音输入"
 msgid "Stop when"
 msgstr "停止条件"
 
+#: src/renderer/components/thread/ThreadBackgroundTaskRow.tsx
+msgid "stopped"
+msgstr "已停止"
+
 #: src/renderer/components/devices/DeviceListItem.tsx
+#: src/renderer/components/thread/ThreadBackgroundTaskRow.tsx
 msgid "Stopped"
 msgstr "已停止"
 
@@ -22537,6 +22598,11 @@ msgstr "使用检测到的会话？"
 #: src/renderer/components/providers/devin/profileSettings.tsx
 msgid "Use Devin's main account"
 msgstr "使用 Devin 的主账户"
+
+#: src/renderer/views/SettingsOverlay/parts/AppearanceSettings.tsx
+#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndex.ts
+msgid "Use distinct colors for default project letter badges instead of neutral tiles."
+msgstr "为默认的项目字母徽章使用不同颜色，而不是中性底块。"
 
 #: src/renderer/views/ProjectSettingsOverlay/parts/PluginsSection.tsx
 msgid "Use global (off)"

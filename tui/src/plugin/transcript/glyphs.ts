@@ -21,6 +21,7 @@ const ICON_GLYPHS: Record<string, string> = {
   Image: "▨",
   ImageIcon: "▨",
   Layers: "≋",
+  ListChecks: "☑",
   Package: "▣",
   Pencil: "✎",
   Plug: "◇",

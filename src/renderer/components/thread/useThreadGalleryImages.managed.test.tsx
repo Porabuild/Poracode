@@ -475,9 +475,11 @@ it("updates a mounted gallery and lightbox with every image from one tool row", 
   );
   expect(document.querySelector("[data-images-dock]")).toHaveTextContent("3");
   const dockView = within(document.querySelector("[data-images-dock]") as HTMLElement);
-  // The dock's oldest tile is the lightbox's leftmost image.
-  fireEvent.click(dockView.getByRole("button", { name: "Open image 3 of 3" }));
+  // The dock's tiles run chronologically (oldest first, newest last), matching the lightbox.
+  fireEvent.click(dockView.getByRole("button", { name: "Open image 1 of 3" }));
   expect(screen.getByText("1 / 3")).toBeInTheDocument();
+  fireEvent.click(dockView.getByRole("button", { name: "Open image 3 of 3" }));
+  expect(screen.getByText("3 / 3")).toBeInTheDocument();
 });
 
 it("retains pending browser attachments and project-relative markdown in lightbox order", async () => {

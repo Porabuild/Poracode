@@ -169,6 +169,11 @@ msgstr "{0, plural, one {Nhập # phiên} other {Nhập # phiên}}"
 msgid "{0, plural, one {MCP} other {MCPs}}"
 msgstr "{0, plural, one {MCP} other {MCP}}"
 
+#. placeholder {0}: section.count
+#: src/renderer/components/thread/ChatPane/parts/items/GroupSummarySection.tsx
+msgid "{0, plural, one {plan} other {plans}}"
+msgstr "{0, plural, one {kế hoạch} other {kế hoạch}}"
+
 #. placeholder {0}: details.patterns.length
 #: src/renderer/components/thread/ThreadRuntimeRequestPanel/parts/PermissionDetailsLine.tsx
 msgid "{0, plural, one {target} other {targets}}"
@@ -4038,6 +4043,10 @@ msgstr "Bấm vào một dòng để bình luận. Kéo qua số dòng hoặc Sh
 msgid "Click a shortcut to record a new key, or ＋ to add another."
 msgstr "Nhấp vào một phím tắt để ghi lại phím mới, hoặc ＋ để thêm phím khác."
 
+#: src/renderer/components/thread/ThreadHeaderPromptTitle.tsx
+msgid "Click to scroll to prompt"
+msgstr "Nhấp để cuộn đến lời nhắc"
+
 #: src/renderer/views/MainView/parts/CreateProject/CloneProjectModal.tsx
 #: src/renderer/views/SettingsOverlay/parts/MobileRemoteProjectsSheet.tsx
 #: src/renderer/views/SettingsOverlay/parts/RemoteServersSettings.tsx
@@ -4485,6 +4494,11 @@ msgstr "Thu gọn thanh việc cần làm"
 msgid "Collapse warning"
 msgstr "Thu gọn cảnh báo"
 
+#: src/renderer/views/SettingsOverlay/parts/AppearanceSettings.tsx
+#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndex.ts
+msgid "Colorful project badges"
+msgstr "Huy hiệu dự án nhiều màu"
+
 #: src/renderer/views/MainView/parts/Sidebar/parts/useProjectEnvironmentMenuItems.tsx
 msgid "Combine with {name} ({machines})"
 msgstr "Gộp với {name} ({machines})"
@@ -4678,6 +4692,7 @@ msgstr "Hoàn thành các lời nhắc trong thiết bị đầu cuối này. Đ
 
 #: src/renderer/components/thread/ChatPane/parts/items/ActiveSubAgentTile.tsx
 #: src/renderer/components/thread/ChatPane/parts/items/PlanItem.tsx
+#: src/renderer/components/thread/ThreadBackgroundTaskRow.tsx
 #: src/renderer/components/thread/ThreadTodoDock.tsx
 msgid "completed"
 msgstr "hoàn thành"
@@ -6762,6 +6777,10 @@ msgstr "Loại bỏ"
 #: src/renderer/components/thread/ThreadErrorDock.tsx
 msgid "Dismiss error"
 msgstr "Loại bỏ lỗi"
+
+#: src/renderer/components/thread/ThreadBackgroundTasksDock.tsx
+msgid "Dismiss finished tasks"
+msgstr "Loại bỏ các tác vụ đã xong"
 
 #: src/renderer/components/thread/ThreadErrorDock.tsx
 #: src/renderer/components/thread/ThreadHistoryNoticeDock.tsx
@@ -11843,6 +11862,14 @@ msgstr "Thêm, {count, plural, one {# lượt chạy} other {# lượt chạy}}"
 msgid "More, {count, plural, one {# run} other {# runs}}, {failedCount, plural, one {# failed} other {# failed}}"
 msgstr "Thêm, {count, plural, one {# lượt chạy} other {# lượt chạy}}, {failedCount, plural, one {# thất bại} other {# thất bại}}"
 
+#: src/renderer/components/thread/ThreadDockUI.tsx
+msgid "More, {count, plural, one {# task} other {# tasks}}"
+msgstr "Thêm, {count, plural, one {# tác vụ} other {# tác vụ}}"
+
+#: src/renderer/components/thread/ThreadDockUI.tsx
+msgid "More, {count, plural, one {# task} other {# tasks}}, {failedCount, plural, one {# failed} other {# failed}}"
+msgstr "Thêm, {count, plural, one {# tác vụ} other {# tác vụ}}, {failedCount, plural, one {# thất bại} other {# thất bại}}"
+
 #: src/renderer/views/ProfileOverlay/parts/ActivityInsights.tsx
 msgid "Most active hour"
 msgstr "Giờ hoạt động nhiều nhất"
@@ -11907,7 +11934,7 @@ msgid "Move device to window"
 msgstr "Chuyển thiết bị sang cửa sổ riêng"
 
 #: src/renderer/components/thread/PaneDragAndDrop.tsx
-#: src/renderer/components/thread/ThreadView.tsx
+#: src/renderer/components/thread/ThreadHeaderPromptTitle.tsx
 msgid "Move pane"
 msgstr "Di chuyển ngăn"
 
@@ -12716,6 +12743,10 @@ msgid "No other agents installed"
 msgstr "Không có tác nhân nào khác được cài đặt"
 
 #: src/renderer/components/thread/ThreadBackgroundTaskRow.tsx
+msgid "No output"
+msgstr "Không có đầu ra"
+
+#: src/renderer/components/thread/ThreadBackgroundTaskRow.tsx
 msgid "No output yet"
 msgstr "Chưa có đầu ra"
 
@@ -13169,6 +13200,14 @@ msgstr "Cũ hơn, {count, plural, one {# lượt chạy} other {# lượt chạy
 msgid "Older, {count, plural, one {# run} other {# runs}}, {failedCount, plural, one {# failed} other {# failed}}"
 msgstr "Cũ hơn, {count, plural, one {# lượt chạy} other {# lượt chạy}}, {failedCount, plural, one {# thất bại} other {# thất bại}}"
 
+#: src/renderer/components/thread/ThreadDockUI.tsx
+msgid "Older, {count, plural, one {# task} other {# tasks}}"
+msgstr "Cũ hơn, {count, plural, one {# tác vụ} other {# tác vụ}}"
+
+#: src/renderer/components/thread/ThreadDockUI.tsx
+msgid "Older, {count, plural, one {# task} other {# tasks}}, {failedCount, plural, one {# failed} other {# failed}}"
+msgstr "Cũ hơn, {count, plural, one {# tác vụ} other {# tác vụ}}, {failedCount, plural, one {# thất bại} other {# thất bại}}"
+
 #: src/renderer/views/PullRequestsOverlay/summary/ActivityFeed.tsx
 #: src/renderer/views/PullRequestsOverlay/timeline/TimelineTab.tsx
 msgid "Oldest first"
@@ -13287,7 +13326,7 @@ msgstr "Chỉ khi lưu trữ hoặc đánh dấu xong"
 msgid "Only the conversation moves: this folder isn't a Git repository."
 msgstr "Chỉ cuộc trò chuyện được chuyển: thư mục này không phải là kho Git."
 
-#. placeholder {0}: i18n.number(state.totalBytes)
+#. placeholder {0}: i18n.number(totalBytes)
 #: src/renderer/components/thread/ThreadBackgroundTaskRow.tsx
 msgid "Only the end of the output is shown ({0} bytes)."
 msgstr "Chỉ hiển thị phần cuối của đầu ra ({0} byte)."
@@ -14360,6 +14399,10 @@ msgstr "Pixel 8"
 msgid "Plan"
 msgstr "kế hoạch"
 
+#: src/renderer/components/thread/ChatPane/parts/items/toolDisplay.ts
+msgid "Plan handoff"
+msgstr "Bàn giao kế hoạch"
+
 #: src/renderer/components/thread/ThreadRuntimeRequestPanel/parts/PlanReviewModal.tsx
 msgid "Plan line {lineNumber}"
 msgstr "Dòng {lineNumber} của kế hoạch"
@@ -14371,6 +14414,10 @@ msgstr "Các dòng của kế hoạch"
 #: src/renderer/components/providers/settings/CodexAdvancedSettings.tsx
 msgid "Plan mode reasoning effort"
 msgstr "Mức nỗ lực suy luận ở chế độ kế hoạch"
+
+#: src/renderer/components/thread/ChatPane/parts/items/toolDisplay.ts
+msgid "Plan review"
+msgstr "Xem xét kế hoạch"
 
 #: src/renderer/components/thread/ThreadDraftComposerArea.tsx
 #: src/renderer/views/MainView/parts/Sidebar/parts/MobileQuickCompose.tsx
@@ -15353,6 +15400,10 @@ msgstr "Gói Qwen Token"
 msgid "Ralph autonomous loop"
 msgstr "Vòng lặp tự động Ralph"
 
+#: src/renderer/components/thread/ThreadBackgroundTaskRow.tsx
+msgid "Ran for {elapsed}"
+msgstr "Đã chạy trong {elapsed}"
+
 #: src/renderer/components/providers/usageFormat.ts
 msgid "Ran out"
 msgstr "Đã hết"
@@ -15810,6 +15861,10 @@ msgstr "Xóa “{removingTarget}” khỏi OpenCode? Bạn có thể cài lại 
 msgid "Remove {0}"
 msgstr "Xóa {0}"
 
+#: src/renderer/components/thread/ThreadBackgroundTaskRow.tsx
+msgid "Remove {label} from panel"
+msgstr "Xóa {label} khỏi bảng điều khiển"
+
 #: src/renderer/views/SettingsOverlay/parts/SearchExcludeBody.tsx
 msgid "Remove {pattern}"
 msgstr "Xóa {pattern}"
@@ -15886,6 +15941,7 @@ msgid "Remove from group"
 msgstr "Xóa khỏi nhóm"
 
 #: src/renderer/components/thread/ChatPane/parts/items/ActiveSubAgentTile.tsx
+#: src/renderer/components/thread/ThreadBackgroundTaskRow.tsx
 msgid "Remove from panel"
 msgstr "Xóa khỏi bảng điều khiển"
 
@@ -17364,7 +17420,7 @@ msgid "Scroll to bottom"
 msgstr "Cuộn xuống dưới cùng"
 
 #: src/renderer/components/thread/ChatPane/ChatPromptRail.tsx
-#: src/renderer/components/thread/ChatPane/StickyPrompt.tsx
+#: src/renderer/components/thread/ThreadHeaderPromptTitle.tsx
 msgid "Scroll to prompt: {preview}"
 msgstr "Cuộn đến lời nhắc: {preview}"
 
@@ -19145,7 +19201,12 @@ msgstr "Dừng nhập bằng giọng nói"
 msgid "Stop when"
 msgstr "Dừng khi"
 
+#: src/renderer/components/thread/ThreadBackgroundTaskRow.tsx
+msgid "stopped"
+msgstr "đã dừng"
+
 #: src/renderer/components/devices/DeviceListItem.tsx
+#: src/renderer/components/thread/ThreadBackgroundTaskRow.tsx
 msgid "Stopped"
 msgstr "Đã dừng"
 
@@ -22538,6 +22599,11 @@ msgstr "Sử dụng phiên được phát hiện?"
 #: src/renderer/components/providers/devin/profileSettings.tsx
 msgid "Use Devin's main account"
 msgstr "Dùng tài khoản chính của Devin"
+
+#: src/renderer/views/SettingsOverlay/parts/AppearanceSettings.tsx
+#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndex.ts
+msgid "Use distinct colors for default project letter badges instead of neutral tiles."
+msgstr "Dùng màu sắc riêng cho huy hiệu chữ cái mặc định của dự án thay cho ô trung tính."
 
 #: src/renderer/views/ProjectSettingsOverlay/parts/PluginsSection.tsx
 msgid "Use global (off)"

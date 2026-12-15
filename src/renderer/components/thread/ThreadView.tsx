@@ -31,15 +31,12 @@ import { useThreadTransferStore } from "@/renderer/state/threadTransferStore";
 import { useThreadTransferAvailable } from "@/renderer/hooks/useThreadTransferAvailable";
 import { GuiThreadContent } from "./ThreadContent";
 import { TerminalThreadContent } from "./TerminalThreadContent";
-import { ThreadHeaderStatusButton } from "./ThreadHeaderStatus";
+import { ThreadHeaderIdentitySlot } from "./ThreadHeaderPromptTitle";
 import { ThreadHeaderProject } from "./ThreadHeaderProject";
 import { ThreadActionIconButton } from "./ThreadActionIconButton";
 import { ThreadHandoffMenuButton } from "./ThreadHandoffMenuButton";
-import { ThreadHeaderActions } from "./ThreadHeaderActions";
 import { ThreadToolRail } from "./ThreadToolRail";
 import { ThreadInfoButton } from "./ThreadInfoButton";
-import { InlineRenameInput } from "@/renderer/views/MainView/parts/Sidebar/parts/InlineRenameInput";
-import { renameThread } from "@/renderer/actions/threadActions";
 import { useCompactLayout } from "@/renderer/adaptiveLayout";
 import { PaneVisibility } from "@/renderer/paneVisibility";
 
@@ -440,55 +437,33 @@ export const ThreadView = memo(function ThreadView(props: ThreadViewProps) {
                     </span>
                   </>
                 ) : null}
-                {renaming ? (
-                  <div className="poracode-overlay-header__controls flex h-6 min-h-6 min-w-0 flex-1 items-center gap-1.5 px-1.5">
-                    <ThreadHeaderStatusButton
-                      threadId={thread.id}
-                      fallbackThread={thread}
-                      fallbackAgentKind={thread.agentKind}
-                      {...(agentStatus?.label !== undefined
-                        ? { agentLabel: agentStatus.label }
-                        : {})}
-                      {...(agentStatus?.icon !== undefined ? { agentIcon: agentStatus.icon } : {})}
-                      passive
-                    />
-                    <div className="poracode-thread-pane-title min-w-0 flex-1 text-xs font-normal leading-tight text-foreground @max-[360px]:text-[11px]">
-                      <InlineRenameInput
-                        initialValue={thread.title}
-                        onCommit={(title) => {
-                          renameThread(thread.id, title);
-                          setRenaming(false);
-                        }}
-                        onCancel={() => setRenaming(false)}
-                      />
-                    </div>
-                  </div>
-                ) : (
-                  <ThreadHeaderActions
-                    key={thread.id}
-                    thread={thread}
-                    surface={windowSurface ? "window" : "main"}
-                    {...(agentStatus?.label !== undefined ? { agentLabel: agentStatus.label } : {})}
-                    {...(agentStatus?.icon !== undefined ? { agentIcon: agentStatus.icon } : {})}
-                    menuEnabled={showThreadActionsMenu}
-                    {...(paneDraggable ? { dragHandleRef } : {})}
-                    {...(isDragging !== undefined ? { isDragging } : {})}
-                    onRename={() => setRenaming(true)}
-                    {...(onMarkDone ? { onMarkDone } : {})}
-                    canContinueInProvider={onContinueInProvider !== undefined}
-                    {...(onContinueInProvider
-                      ? { onOpenContinueDialog: () => setContinueDialogOpen(true) }
-                      : {})}
-                    {...(import.meta.env.DEV && !usesTerminalPresentation
-                      ? {
-                          runtimeDebug: {
-                            isOpen: runtimeDebugOpen,
-                            onToggle: () => setRuntimeDebugOpen((open) => !open),
-                          },
-                        }
-                      : {})}
-                  />
-                )}
+                <ThreadHeaderIdentitySlot
+                  key={thread.id}
+                  thread={thread}
+                  agentStatus={agentStatus}
+                  surface={windowSurface ? "window" : "main"}
+                  menuEnabled={showThreadActionsMenu}
+                  paneDraggable={paneDraggable}
+                  dragHandleRef={dragHandleRef}
+                  isDragging={isDragging}
+                  renaming={renaming}
+                  headerVisible={!compactLayout && !hidden}
+                  onRename={() => setRenaming(true)}
+                  onFinishRename={() => setRenaming(false)}
+                  {...(onMarkDone ? { onMarkDone } : {})}
+                  canContinueInProvider={onContinueInProvider !== undefined}
+                  {...(onContinueInProvider
+                    ? { onOpenContinueDialog: () => setContinueDialogOpen(true) }
+                    : {})}
+                  {...(import.meta.env.DEV && !usesTerminalPresentation
+                    ? {
+                        runtimeDebug: {
+                          isOpen: runtimeDebugOpen,
+                          onToggle: () => setRuntimeDebugOpen((open) => !open),
+                        },
+                      }
+                    : {})}
+                />
                 <div
                   data-poracode-thread-header-controls=""
                   className="ml-auto flex shrink-0 items-center"
@@ -563,7 +538,7 @@ export const ThreadView = memo(function ThreadView(props: ThreadViewProps) {
                 paneCount={paneCount}
                 terminalPaneRef={terminalPaneRef}
                 runtimeDebugOpen={import.meta.env.DEV && runtimeDebugOpen}
-                {...(props.chatOnly ? { submitOnEnter: true } : {})}
+                {...(props.chatOnly ? { submitOnEnter: true, publishStickyPrompt: false } : {})}
                 {...(onSubmitInput ? { onSubmitInput } : {})}
                 {...(onOpenProjectRelativePath ? { onOpenProjectRelativePath } : {})}
                 {...(checkpointActions ? { checkpointActions } : {})}

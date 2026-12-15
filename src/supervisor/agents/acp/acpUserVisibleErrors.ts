@@ -52,15 +52,14 @@ export function isFatalAcpQuotaError(message: string): boolean {
 
 /** Pull a user-facing message out of Antigravity/provider failure blobs. */
 export function parseAcpProviderFailureText(text: string): string | undefined {
-  const quotaDetail = text.match(/request failed \(code 429\):\s*(.+?)(?:[".]\s*\)\s*)?$/is);
-  if (quotaDetail?.[1]) {
-    return quotaDetail[1].replace(/[".\s]+$/u, "").trim();
-  }
-  const quotaSentence = text.match(/Individual quota reached\.[^"]*/i);
-  if (quotaSentence) return quotaSentence[0].trim();
-  if (/Agent execution terminated due to error/i.test(text) && /\b429\b|quota/i.test(text)) {
-    return httpStatusUserMessage("429");
-  }
+  const failure = text.match(
+    /^(?:(?:Encountered retryable error from model provider:\s*)?Agent execution terminated due to error\.\s*\("([^"\r\n]+)"\)|([^"\r\n]+))$/i,
+  );
+  const detail = failure?.[1] ?? failure?.[2];
+  if (!detail) return undefined;
+  const quotaDetail = /^request failed \(code 429\):\s*(.+)$/i.exec(detail);
+  if (quotaDetail?.[1]) return quotaDetail[1].trim();
+  if (/^Individual quota reached\./i.test(detail)) return detail;
   return undefined;
 }
 

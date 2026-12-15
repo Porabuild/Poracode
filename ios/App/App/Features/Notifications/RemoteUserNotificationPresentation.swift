@@ -209,46 +209,67 @@ struct RemoteUserNotificationBannerView: View {
   let open: () -> Void
   let dismiss: () -> Void
 
+  @ScaledMetric(relativeTo: .footnote) private var iconBadgeSize: CGFloat = 26
+  @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+
   var body: some View {
+    let trimmedThread = banner.notification.threadTitle.trimmingCharacters(in: .whitespacesAndNewlines)
+    let trimmedProject = banner.notification.projectName.trimmingCharacters(in: .whitespacesAndNewlines)
+    let statusText = ThreadLifecycleStrings.status(banner.notification.status)
+    let primaryTitle =
+      !trimmedThread.isEmpty
+      ? trimmedThread
+      : (!trimmedProject.isEmpty ? trimmedProject : statusText)
+    let secondaryLine: String? =
+      !trimmedThread.isEmpty && !trimmedProject.isEmpty
+      ? "\(statusText) · \(trimmedProject)"
+      : (!trimmedThread.isEmpty || !trimmedProject.isEmpty ? statusText : nil)
+    let lineLimit = dynamicTypeSize.isAccessibilitySize ? 2 : 1
+
     Button(action: open) {
-      HStack(spacing: 12) {
+      HStack(spacing: 10) {
         Image(systemName: symbolName)
-          .font(.body.weight(.semibold))
+          .font(.footnote.weight(.semibold))
           .foregroundStyle(tint)
-          .frame(width: 32, height: 32)
+          .frame(width: iconBadgeSize, height: iconBadgeSize)
           .background(tint.opacity(0.14), in: Circle())
-        VStack(alignment: .leading, spacing: 2) {
-          Text(banner.notification.projectName)
-            .font(.subheadline.weight(.semibold))
+          .accessibilityHidden(true)
+        VStack(alignment: .leading, spacing: 1) {
+          Text(primaryTitle)
+            .font(.footnote.weight(.semibold))
             .foregroundStyle(.primary)
-            .lineLimit(1)
-          Text(banner.notification.threadTitle)
-            .font(.footnote)
-            .foregroundStyle(.primary)
-            .lineLimit(1)
-          Text(ThreadLifecycleStrings.status(banner.notification.status))
-            .font(.caption)
-            .foregroundStyle(.secondary)
-            .lineLimit(1)
+            .lineLimit(lineLimit)
+          if let secondaryLine {
+            Text(secondaryLine)
+              .font(.caption)
+              .foregroundStyle(.secondary)
+              .lineLimit(lineLimit)
+          }
         }
         Spacer(minLength: 8)
         Image(systemName: "chevron.right")
-          .font(.caption.weight(.semibold))
+          .font(.caption2.weight(.semibold))
           .foregroundStyle(.tertiary)
+          .accessibilityHidden(true)
       }
-      .padding(.horizontal, 14)
-      .padding(.vertical, 12)
-      .contentShape(RoundedRectangle(cornerRadius: 20, style: .continuous))
+      .padding(.horizontal, 12)
+      .padding(.vertical, 8)
+      .contentShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
     }
     .buttonStyle(.plain)
-    .poracodeGlassBackground(in: RoundedRectangle(cornerRadius: 20, style: .continuous))
-    .shadow(color: .black.opacity(0.12), radius: 18, y: 8)
-    .gesture(
+    .poracodeGlassBackground(
+      in: RoundedRectangle(cornerRadius: 16, style: .continuous),
+      interactive: true
+    )
+    .shadow(color: .black.opacity(0.10), radius: 12, y: 4)
+    .highPriorityGesture(
       DragGesture(minimumDistance: 12)
         .onEnded { value in
           if value.translation.height < -24 { dismiss() }
         }
     )
+    .accessibilityAction(named: AdvancedOperationsStrings.dismiss) { dismiss() }
+    .accessibilityAction(.escape) { dismiss() }
     .accessibilityIdentifier("remote-user-notification-banner")
   }
 

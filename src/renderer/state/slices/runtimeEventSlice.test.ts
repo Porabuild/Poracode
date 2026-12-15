@@ -14,6 +14,11 @@ import {
   pruneLiveObservedCrossagentItems,
   terminateStaleSubAgentItems,
 } from "./staleSubAgents";
+import {
+  markBackgroundTaskStopRequested,
+  resetThreadBackgroundTasksDockStore,
+  useThreadBackgroundTasksDockStore,
+} from "../threadBackgroundTasksDockStore";
 
 /**
  * Reducer tests for the runtime event slice. Exercise it as a standalone
@@ -1665,6 +1670,7 @@ describe("runtimeEventSlice background tasks", () => {
   let store: ReturnType<typeof makeStore>;
 
   beforeEach(() => {
+    resetThreadBackgroundTasksDockStore();
     store = makeStore();
   });
 
@@ -1672,48 +1678,122 @@ describe("runtimeEventSlice background tasks", () => {
     store.getState().applyRuntimeEvent(threadId, event);
   }
 
-  it("replaces the live background task list and drops the key when it drains", () => {
+  it("replaces the live background task list, records finished tasks, and drops the key when it drains", () => {
+    const b1 = {
+      taskId: "b1",
+      kind: "command" as const,
+      description: "pnpm test",
+      startedAt: 1_000,
+    };
+    const b2 = {
+      taskId: "b2",
+      kind: "other" as const,
+      description: "watch build",
+      startedAt: 2_000,
+    };
     apply("t1", {
       type: "background_tasks.changed",
       threadId: "t1",
-      tasks: [{ taskId: "b1", kind: "command", description: "pnpm test" }],
+      tasks: [b1],
     });
-    expect(store.getState().runtimeBackgroundTasksByThread["t1"]).toEqual([
-      { taskId: "b1", kind: "command", description: "pnpm test" },
-    ]);
+    expect(store.getState().runtimeBackgroundTasksByThread["t1"]).toEqual([b1]);
+    expect(useThreadBackgroundTasksDockStore.getState().finishedByThread["t1"]).toBeUndefined();
 
     // REPLACE, never merge: b1 finished and b2 appeared in one level.
     apply("t1", {
       type: "background_tasks.changed",
       threadId: "t1",
-      tasks: [{ taskId: "b2", kind: "other", description: "watch build" }],
+      tasks: [b2],
     });
-    expect(store.getState().runtimeBackgroundTasksByThread["t1"]).toEqual([
-      { taskId: "b2", kind: "other", description: "watch build" },
-    ]);
+    expect(store.getState().runtimeBackgroundTasksByThread["t1"]).toEqual([b2]);
+    expect(
+      useThreadBackgroundTasksDockStore
+        .getState()
+        .finishedByThread["t1"]?.map((entry) => [entry.taskId, entry.status]),
+    ).toEqual([["b1", "completed"]]);
 
     // A repeated identical level is a no-op — no new map identity.
     const before = store.getState().runtimeBackgroundTasksByThread;
     apply("t1", {
       type: "background_tasks.changed",
       threadId: "t1",
-      tasks: [{ taskId: "b2", kind: "other", description: "watch build" }],
+      tasks: [b2],
     });
     expect(store.getState().runtimeBackgroundTasksByThread).toBe(before);
 
-    // Draining drops the key instead of storing an empty list.
+    // Draining drops the key instead of storing an empty list and records b2 as stopped when marked.
+    markBackgroundTaskStopRequested("t1", b2);
     apply("t1", { type: "background_tasks.changed", threadId: "t1", tasks: [] });
     expect("t1" in store.getState().runtimeBackgroundTasksByThread).toBe(false);
+    expect(
+      useThreadBackgroundTasksDockStore
+        .getState()
+        .finishedByThread["t1"]?.map((entry) => [entry.taskId, entry.status]),
+    ).toEqual([
+      ["b2", "stopped"],
+      ["b1", "completed"],
+    ]);
+
+    // clearThreadRuntimeEvents and evictThreadRuntimeItems preserve finished tasks.
+    store.getState().clearThreadRuntimeEvents("t1");
+    store.getState().evictThreadRuntimeItems("t1");
+    expect(useThreadBackgroundTasksDockStore.getState().finishedByThread["t1"]).toHaveLength(2);
   });
 
-  it("clears background tasks when the session exits", () => {
+  it("records background tasks as stopped when the session exits", () => {
     apply("t1", {
       type: "background_tasks.changed",
       threadId: "t1",
-      tasks: [{ taskId: "b1", kind: "command", description: "serve" }],
+      tasks: [{ taskId: "b1", kind: "command", description: "serve", startedAt: 1_000 }],
     });
     apply("t1", { type: "session.exited", threadId: "t1" });
     expect("t1" in store.getState().runtimeBackgroundTasksByThread).toBe(false);
+    expect(
+      useThreadBackgroundTasksDockStore
+        .getState()
+        .finishedByThread["t1"]?.map((entry) => [entry.taskId, entry.status]),
+    ).toEqual([["b1", "stopped"]]);
+  });
+
+  it("groups multi-batch background task transitions per thread in applyRuntimeEventBatches", () => {
+    const a1 = { taskId: "a1", kind: "command" as const, description: "first", startedAt: 100 };
+    const a2 = { taskId: "a2", kind: "command" as const, description: "second", startedAt: 200 };
+    const b1 = {
+      taskId: "b1",
+      kind: "other" as const,
+      description: "other-thread",
+      startedAt: 300,
+    };
+
+    store.getState().applyRuntimeEventBatches([
+      {
+        threadId: "t-a",
+        events: [
+          { type: "background_tasks.changed", threadId: "t-a", tasks: [a1] },
+          { type: "background_tasks.changed", threadId: "t-a", tasks: [a2] },
+        ],
+      },
+      {
+        threadId: "t-b",
+        events: [{ type: "background_tasks.changed", threadId: "t-b", tasks: [b1] }],
+      },
+      {
+        threadId: "t-a",
+        events: [{ type: "session.exited", threadId: "t-a" }],
+      },
+    ]);
+
+    expect("t-a" in store.getState().runtimeBackgroundTasksByThread).toBe(false);
+    expect(store.getState().runtimeBackgroundTasksByThread["t-b"]).toEqual([b1]);
+    expect(
+      useThreadBackgroundTasksDockStore
+        .getState()
+        .finishedByThread["t-a"]?.map((entry) => [entry.taskId, entry.status]),
+    ).toEqual([
+      ["a2", "stopped"],
+      ["a1", "completed"],
+    ]);
+    expect(useThreadBackgroundTasksDockStore.getState().finishedByThread["t-b"]).toBeUndefined();
   });
 
   it("skips notifying store subscribers when a runtime batch produces no state mutations", () => {

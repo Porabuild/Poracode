@@ -1,5 +1,16 @@
 import { describe, expect, it } from "vitest";
-import { Eye, GitBranch, ImageIcon, Pencil, SearchCode, Sparkles, Terminal } from "lucide-react";
+import {
+  Bot,
+  Eye,
+  GitBranch,
+  ImageIcon,
+  ListChecks,
+  Pencil,
+  Plug,
+  SearchCode,
+  Sparkles,
+  Terminal,
+} from "lucide-react";
 import type { ToolCallPayload } from "@/shared/contracts";
 import {
   deriveToolDisplay,
@@ -412,5 +423,72 @@ describe("deriveToolDisplay", () => {
     });
 
     expect(deriveToolDisplay(payload).title).toBe("Agent (worker): Reading README.md");
+  });
+
+  it("displays canonical plan tools with ListChecks and honors MCP precedence", () => {
+    const handoff = deriveToolDisplay(
+      makePayload({ name: "plan_handoff", title: "Plan handoff", kind: "other" }),
+    );
+    expect(handoff.title).toBe("Plan handoff");
+    expect(handoff.Icon).toBe(ListChecks);
+
+    const customReview = deriveToolDisplay(
+      makePayload({ name: "plan_review", title: "Ready for architecture review", kind: "other" }),
+    );
+    expect(customReview.title).toBe("Ready for architecture review");
+    expect(customReview.Icon).toBe(ListChecks);
+
+    const defaultReview = deriveToolDisplay(
+      makePayload({ name: "plan_review", title: "plan_review", kind: "other" }),
+    );
+    expect(defaultReview.title).toBe("Plan review");
+    expect(defaultReview.Icon).toBe(ListChecks);
+
+    for (const [name, expectedTitle] of [
+      ["EnterPlanMode", "Enter plan mode"],
+      ["enter_plan_mode", "Enter plan mode"],
+      ["ExitPlanMode", "Exit plan mode"],
+      ["exit_plan_mode", "Exit plan mode"],
+    ] as const) {
+      const display = deriveToolDisplay(makePayload({ name, kind: "other" }));
+      expect(display.title).toBe(expectedTitle);
+      expect(display.Icon).toBe(ListChecks);
+    }
+
+    for (const summary of ["1 plan", "2 plans"] as const) {
+      const display = deriveToolDisplay(makePayload({ name: summary, kind: "other" }));
+      expect(display.title).toBe(summary);
+      expect(display.Icon).toBe(ListChecks);
+    }
+
+    const mcpQualified = deriveToolDisplay(
+      makePayload({ name: "mcp__server__plan_review", title: "plan_review", kind: "other" }),
+    );
+    expect(mcpQualified.Icon).toBe(Plug);
+
+    const mcpWithServerId = deriveToolDisplay(
+      makePayload({ name: "plan_review", serverId: "srv", kind: "other" }),
+    );
+    expect(mcpWithServerId.Icon).toBe(Plug);
+
+    const mcpItemType = deriveToolDisplay(makePayload({ name: "plan_review", kind: "other" }), {
+      isMcpItem: true,
+    });
+    expect(mcpItemType.Icon).toBe(Plug);
+
+    for (const name of ["ExitPlanMode", "EnterPlanMode", "plan_review"] as const) {
+      const delegated = deriveToolDisplay(makePayload({ name, isSubAgent: true, kind: "other" }));
+      expect(delegated.Icon).toBe(Bot);
+    }
+
+    const mixedMcpSummary = deriveToolDisplay(
+      makePayload({ name: "1 MCP, 1 plan", kind: "other" }),
+    );
+    expect(mixedMcpSummary.Icon).toBe(Plug);
+
+    const planHeavySummary = deriveToolDisplay(
+      makePayload({ name: "2 plans, 1 MCP", kind: "other" }),
+    );
+    expect(planHeavySummary.Icon).toBe(ListChecks);
   });
 });

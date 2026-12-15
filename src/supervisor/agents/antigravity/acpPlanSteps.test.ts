@@ -177,6 +177,107 @@ describe("transformAntigravityPlanToolCall", () => {
     });
   });
 
+  it("handles Run update_steps?, Running update_steps, stringified steps, and in-progress spelling", () => {
+    const state = createAcpMapperState("thread-variants");
+
+    const promptForm = transformAntigravitySessionUpdate({
+      sessionId: "sess-variants",
+      update: {
+        sessionUpdate: "tool_call",
+        toolCallId: "call_prompt_form",
+        title: "Run update_steps?",
+        kind: "other",
+        status: "in_progress",
+        rawInput: {
+          steps: JSON.stringify([
+            { title: "Step 1", status: "in-progress" },
+            { title: "Step 2", status: "pending" },
+          ]),
+        },
+      },
+    } as unknown as SessionNotification);
+    const started = mapAcpSessionUpdate(promptForm, state);
+    expect(started).toHaveLength(1);
+    expect(started[0]).toMatchObject({
+      type: "item.started",
+      itemType: "plan",
+      payload: {
+        steps: [
+          { step: "Step 1", status: "in_progress" },
+          { step: "Step 2", status: "pending" },
+        ],
+      },
+    });
+
+    const runningForm = transformAntigravitySessionUpdate({
+      sessionId: "sess-variants",
+      update: {
+        sessionUpdate: "tool_call",
+        toolCallId: "call_running_form",
+        title: "Running update_steps",
+        kind: "other",
+        status: "completed",
+        rawInput: {
+          steps: [
+            { title: "Step 1", status: "done" },
+            { title: "Step 2", status: "inprogress" },
+          ],
+        },
+      },
+    } as unknown as SessionNotification);
+    const updated = mapAcpSessionUpdate(runningForm, state);
+    expect(updated).toHaveLength(1);
+    expect(updated[0]).toMatchObject({
+      type: "item.updated",
+      itemId: (started[0] as { itemId: string }).itemId,
+      payload: {
+        steps: [
+          { step: "Step 1", status: "completed" },
+          { step: "Step 2", status: "in_progress" },
+        ],
+      },
+    });
+  });
+
+  it("emits a single completed plan when two-frame all-done update_steps carries identical steps", () => {
+    const state = createAcpMapperState("thread-dedupe");
+
+    const frame1 = mapAcpSessionUpdate(
+      transformAntigravitySessionUpdate(
+        updateStepsNotification(
+          [
+            { title: "Step one", status: "done" },
+            { title: "Step two", status: "done" },
+          ],
+          {
+            toolCallId: "call_done_1",
+            status: "completed",
+          },
+        ),
+      ),
+      state,
+    );
+    expect(frame1.map((event) => event.type)).toEqual(["item.started", "item.completed"]);
+
+    const frame2 = mapAcpSessionUpdate(
+      transformAntigravitySessionUpdate(
+        updateStepsNotification(
+          [
+            { title: "Step one", status: "done" },
+            { title: "Step two", status: "done" },
+          ],
+          {
+            sessionUpdate: "tool_call_update",
+            toolCallId: "call_done_1",
+            status: "completed",
+          },
+        ),
+      ),
+      state,
+    );
+    expect(frame2).toEqual([]);
+  });
+
   it("leaves unrelated tool calls untouched and suppresses empty update_steps frames", () => {
     const other: SessionNotification = {
       sessionId: "sess-1",

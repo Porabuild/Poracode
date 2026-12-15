@@ -1,4 +1,4 @@
-import { useEffect, useId, useRef, useState } from "react";
+import { useEffect, useId, useRef, useState, type ReactNode } from "react";
 import { Tooltip } from "@heroui/react";
 import { useLingui } from "@lingui/react/macro";
 import type { Project, Thread } from "@/shared/contracts";
@@ -19,6 +19,8 @@ type MenuPlacement = {
 
 const THREAD_BREADCRUMB_BASE_CLASS =
   "flex h-6 min-h-6 min-w-0 max-w-full shrink items-center justify-start gap-1.5 rounded-[5px] px-1.5 text-xs font-normal leading-tight text-foreground @max-[360px]:text-[11px]";
+const THREAD_ICON_ONLY_BASE_CLASS =
+  "flex h-6 min-h-6 w-6 shrink-0 items-center justify-center rounded-[5px] text-xs font-normal leading-tight text-foreground";
 
 /**
  * Restore focus to the menu trigger after dismissal, unless focus moved to
@@ -47,6 +49,9 @@ function ThreadTitleTooltip(props: {
   titleLabelId: string;
   isOpen: boolean;
   isDisabled?: boolean;
+  enterClass?: string | undefined;
+  swapStep?: number | undefined;
+  swapGhost?: ReactNode | undefined;
   onOpenChange: (open: boolean) => void;
 }) {
   const titleRef = useRef<HTMLSpanElement>(null);
@@ -66,10 +71,20 @@ function ThreadTitleTooltip(props: {
         }
       }}
     >
-      <Tooltip.Trigger className="poracode-thread-pane-title min-w-0" tabIndex={-1} role="none">
-        <span id={props.titleLabelId} ref={titleRef} className="block truncate">
+      <Tooltip.Trigger
+        className="poracode-thread-pane-title relative flex h-6 min-w-0 items-center overflow-hidden"
+        tabIndex={-1}
+        role="none"
+      >
+        <span
+          key={props.swapStep ?? 0}
+          id={props.titleLabelId}
+          ref={titleRef}
+          className={`block truncate${props.enterClass ? ` ${props.enterClass}` : ""}`}
+        >
           {props.title}
         </span>
+        {props.swapGhost ?? null}
       </Tooltip.Trigger>
       <Tooltip.Content placement="bottom" className="max-w-[28rem] break-words text-xs">
         {props.title}
@@ -97,6 +112,11 @@ export function ThreadHeaderActions(props: {
   /** Attached to the breadcrumb button while this pane can be dragged or torn off. */
   dragHandleRef?: ((element: Element | null) => void) | undefined;
   isDragging?: boolean | undefined;
+  /** Collapses the title text to an sr-only label and keeps an icon-only pill while a scrolled prompt owns the header slot. */
+  hideTitle?: boolean | undefined;
+  titleEnterClass?: string | undefined;
+  titleSwapStep?: number | undefined;
+  titleSwapGhost?: ReactNode | undefined;
   onRename: () => void;
   onMarkDone?: (() => void) | undefined;
   canContinueInProvider: boolean;
@@ -118,6 +138,8 @@ export function ThreadHeaderActions(props: {
   const interactive = (props.menuEnabled ?? true) && project !== undefined;
   const paneDraggable = props.dragHandleRef !== undefined;
   const isDragging = Boolean(props.isDragging);
+  const hideTitle = Boolean(props.hideTitle);
+  const baseClass = hideTitle ? THREAD_ICON_ONLY_BASE_CLASS : THREAD_BREADCRUMB_BASE_CLASS;
   const dragClickGuard = usePostDragClickGuard(isDragging);
 
   const [menu, setMenu] = useState<MenuPlacement | null>(null);
@@ -127,6 +149,22 @@ export function ThreadHeaderActions(props: {
   const wasOpenOnPointerDownRef = useRef(false);
   const pointerPressingRef = useRef(false);
   const restoringFocusRef = useRef(false);
+
+  const [prevThreadId, setPrevThreadId] = useState(props.thread.id);
+  if (prevThreadId !== props.thread.id) {
+    setPrevThreadId(props.thread.id);
+    setMenu(null);
+    setStatusTooltipOpen(false);
+    setIsTitleTooltipOpen(false);
+  }
+
+  const [prevHideTitle, setPrevHideTitle] = useState(hideTitle);
+  if (prevHideTitle !== hideTitle) {
+    setPrevHideTitle(hideTitle);
+    if (hideTitle) {
+      setIsTitleTooltipOpen(false);
+    }
+  }
 
   const [prevInteractive, setPrevInteractive] = useState(interactive);
   if (prevInteractive !== interactive) {
@@ -194,6 +232,23 @@ export function ThreadHeaderActions(props: {
     ...(props.agentIcon !== undefined ? { agentIcon: props.agentIcon } : {}),
   };
 
+  const titleIdentity = hideTitle ? (
+    <span id={titleLabelId} className="sr-only">
+      {props.thread.title}
+    </span>
+  ) : (
+    <ThreadTitleTooltip
+      title={props.thread.title}
+      titleLabelId={titleLabelId}
+      isDisabled={menuOpen}
+      isOpen={!menuOpen && isTitleTooltipOpen}
+      onOpenChange={handleTitleTooltipOpenChange}
+      {...(props.titleEnterClass ? { enterClass: props.titleEnterClass } : {})}
+      {...(props.titleSwapStep !== undefined ? { swapStep: props.titleSwapStep } : {})}
+      {...(props.titleSwapGhost !== undefined ? { swapGhost: props.titleSwapGhost } : {})}
+    />
+  );
+
   const passiveIdentity = (
     <>
       <ThreadHeaderStatusButton
@@ -204,13 +259,7 @@ export function ThreadHeaderActions(props: {
         tooltipOpen={!menuOpen && statusTooltipOpen}
         onTooltipOpenChange={handleStatusTooltipOpenChange}
       />
-      <ThreadTitleTooltip
-        title={props.thread.title}
-        titleLabelId={titleLabelId}
-        isDisabled={menuOpen}
-        isOpen={!menuOpen && isTitleTooltipOpen}
-        onOpenChange={handleTitleTooltipOpenChange}
-      />
+      {titleIdentity}
     </>
   );
 
@@ -221,6 +270,7 @@ export function ThreadHeaderActions(props: {
           key="drag"
           handleRef={props.dragHandleRef}
           labelledBy={`${movePaneLabelId} ${titleLabelId} ${statusLabelId}`}
+          shrink={!hideTitle}
           onFocus={() => {
             setStatusTooltipOpen(true);
           }}
@@ -234,20 +284,15 @@ export function ThreadHeaderActions(props: {
           <span id={movePaneLabelId} className="sr-only">
             {t`Move pane`}:
           </span>
-          <div className={THREAD_BREADCRUMB_BASE_CLASS}>{passiveIdentity}</div>
+          <div className={baseClass}>{passiveIdentity}</div>
         </PaneDragActivator>
       );
     }
 
     return (
-      <div key="static" className={THREAD_BREADCRUMB_BASE_CLASS}>
+      <div key="static" className={baseClass}>
         <ThreadHeaderStatusButton {...statusProps} />
-        <ThreadTitleTooltip
-          title={props.thread.title}
-          titleLabelId={titleLabelId}
-          isOpen={isTitleTooltipOpen}
-          onOpenChange={handleTitleTooltipOpenChange}
-        />
+        {titleIdentity}
       </div>
     );
   }
@@ -271,7 +316,7 @@ export function ThreadHeaderActions(props: {
             ? `${actionsLabelId} ${titleLabelId} ${statusLabelId} ${movePaneLabelId}`
             : `${actionsLabelId} ${titleLabelId} ${statusLabelId}`
         }
-        className={`${THREAD_BREADCRUMB_BASE_CLASS} poracode-overlay-header__controls select-none outline-none transition-colors hover:bg-[var(--row-hover)] focus-visible:focus-ring${
+        className={`${baseClass} poracode-overlay-header__controls select-none outline-none transition-colors hover:bg-[var(--row-hover)] focus-visible:focus-ring${
           menuOpen ? " bg-[var(--row-hover)]" : ""
         }${paneDraggable ? " poracode-content-over-drag-region" : ""}${
           isDragging ? " cursor-grabbing" : " cursor-[var(--cursor-interactive)]"

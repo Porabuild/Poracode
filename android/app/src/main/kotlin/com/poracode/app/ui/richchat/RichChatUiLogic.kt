@@ -429,4 +429,10 @@ object RichChatUiLogic {
         if (trimmed.isEmpty()) return false
         return trimmed != lastVisibleItemId?.trim()
     }
+
+    /** Extract markdown body, secondary args, and result from canonical plan tool calls. */
+    fun planToolBody(item: RichRuntimeItem): PlanToolBody? = extractPlanToolBody(item)
+
+    /** Extract markdown body from canonical plan-handoff / plan-review / plan-mode tool calls. */
+    fun planToolMarkdown(item: RichRuntimeItem): String? = planToolBody(item)?.markdown
 }

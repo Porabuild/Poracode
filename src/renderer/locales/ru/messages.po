@@ -169,6 +169,11 @@ msgstr "{0, plural, one {Импортировать # сессию} few {Имп�
 msgid "{0, plural, one {MCP} other {MCPs}}"
 msgstr "{0, plural, one {MCP} few {MCP} many {MCP} other {MCP}}"
 
+#. placeholder {0}: section.count
+#: src/renderer/components/thread/ChatPane/parts/items/GroupSummarySection.tsx
+msgid "{0, plural, one {plan} other {plans}}"
+msgstr "{0, plural, one {план} few {плана} many {планов} other {плана}}"
+
 #. placeholder {0}: details.patterns.length
 #: src/renderer/components/thread/ThreadRuntimeRequestPanel/parts/PermissionDetailsLine.tsx
 msgid "{0, plural, one {target} other {targets}}"
@@ -4038,6 +4043,10 @@ msgstr "Щёлкните строку, чтобы прокомментирова
 msgid "Click a shortcut to record a new key, or ＋ to add another."
 msgstr "Нажмите на сочетание клавиш, чтобы записать новую клавишу, или ＋, чтобы добавить ещё одно."
 
+#: src/renderer/components/thread/ThreadHeaderPromptTitle.tsx
+msgid "Click to scroll to prompt"
+msgstr "Нажмите, чтобы прокрутить к промпту"
+
 #: src/renderer/views/MainView/parts/CreateProject/CloneProjectModal.tsx
 #: src/renderer/views/SettingsOverlay/parts/MobileRemoteProjectsSheet.tsx
 #: src/renderer/views/SettingsOverlay/parts/RemoteServersSettings.tsx
@@ -4485,6 +4494,11 @@ msgstr "Свернуть панель задач"
 msgid "Collapse warning"
 msgstr "Свернуть предупреждение"
 
+#: src/renderer/views/SettingsOverlay/parts/AppearanceSettings.tsx
+#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndex.ts
+msgid "Colorful project badges"
+msgstr "Цветные значки проектов"
+
 #: src/renderer/views/MainView/parts/Sidebar/parts/useProjectEnvironmentMenuItems.tsx
 msgid "Combine with {name} ({machines})"
 msgstr "Объединить с {name} ({machines})"
@@ -4678,6 +4692,7 @@ msgstr "Выполните подсказки в этом терминале. О
 
 #: src/renderer/components/thread/ChatPane/parts/items/ActiveSubAgentTile.tsx
 #: src/renderer/components/thread/ChatPane/parts/items/PlanItem.tsx
+#: src/renderer/components/thread/ThreadBackgroundTaskRow.tsx
 #: src/renderer/components/thread/ThreadTodoDock.tsx
 msgid "completed"
 msgstr "завершено"
@@ -6762,6 +6777,10 @@ msgstr "Закрыть"
 #: src/renderer/components/thread/ThreadErrorDock.tsx
 msgid "Dismiss error"
 msgstr "Закрыть ошибку"
+
+#: src/renderer/components/thread/ThreadBackgroundTasksDock.tsx
+msgid "Dismiss finished tasks"
+msgstr "Закрыть завершённые задачи"
 
 #: src/renderer/components/thread/ThreadErrorDock.tsx
 #: src/renderer/components/thread/ThreadHistoryNoticeDock.tsx
@@ -11843,6 +11862,14 @@ msgstr "Ещё, {count, plural, one {# запуск} few {# запуска} many
 msgid "More, {count, plural, one {# run} other {# runs}}, {failedCount, plural, one {# failed} other {# failed}}"
 msgstr "Ещё, {count, plural, one {# запуск} few {# запуска} many {# запусков} other {# запуска}}, {failedCount, plural, one {# не удалось} few {# не удалось} many {# не удалось} other {# не удалось}}"
 
+#: src/renderer/components/thread/ThreadDockUI.tsx
+msgid "More, {count, plural, one {# task} other {# tasks}}"
+msgstr "Ещё, {count, plural, one {# задача} few {# задачи} many {# задач} other {# задачи}}"
+
+#: src/renderer/components/thread/ThreadDockUI.tsx
+msgid "More, {count, plural, one {# task} other {# tasks}}, {failedCount, plural, one {# failed} other {# failed}}"
+msgstr "Ещё, {count, plural, one {# задача} few {# задачи} many {# задач} other {# задачи}}, {failedCount, plural, one {# не удалось} few {# не удалось} many {# не удалось} other {# не удалось}}"
+
 #: src/renderer/views/ProfileOverlay/parts/ActivityInsights.tsx
 msgid "Most active hour"
 msgstr "Самый активный час"
@@ -11907,7 +11934,7 @@ msgid "Move device to window"
 msgstr "Переместить устройство в отдельное окно"
 
 #: src/renderer/components/thread/PaneDragAndDrop.tsx
-#: src/renderer/components/thread/ThreadView.tsx
+#: src/renderer/components/thread/ThreadHeaderPromptTitle.tsx
 msgid "Move pane"
 msgstr "Переместить панель"
 
@@ -12716,6 +12743,10 @@ msgid "No other agents installed"
 msgstr "Других установленных агентов нет"
 
 #: src/renderer/components/thread/ThreadBackgroundTaskRow.tsx
+msgid "No output"
+msgstr "Нет вывода"
+
+#: src/renderer/components/thread/ThreadBackgroundTaskRow.tsx
 msgid "No output yet"
 msgstr "Вывода пока нет"
 
@@ -13169,6 +13200,14 @@ msgstr "Старые, {count, plural, one {# запуск} few {# запуска
 msgid "Older, {count, plural, one {# run} other {# runs}}, {failedCount, plural, one {# failed} other {# failed}}"
 msgstr "Старые, {count, plural, one {# запуск} few {# запуска} many {# запусков} other {# запуска}}, {failedCount, plural, one {# не удалось} few {# не удалось} many {# не удалось} other {# не удалось}}"
 
+#: src/renderer/components/thread/ThreadDockUI.tsx
+msgid "Older, {count, plural, one {# task} other {# tasks}}"
+msgstr "Старые, {count, plural, one {# задача} few {# задачи} many {# задач} other {# задачи}}"
+
+#: src/renderer/components/thread/ThreadDockUI.tsx
+msgid "Older, {count, plural, one {# task} other {# tasks}}, {failedCount, plural, one {# failed} other {# failed}}"
+msgstr "Старые, {count, plural, one {# задача} few {# задачи} many {# задач} other {# задачи}}, {failedCount, plural, one {# не удалось} few {# не удалось} many {# не удалось} other {# не удалось}}"
+
 #: src/renderer/views/PullRequestsOverlay/summary/ActivityFeed.tsx
 #: src/renderer/views/PullRequestsOverlay/timeline/TimelineTab.tsx
 msgid "Oldest first"
@@ -13287,7 +13326,7 @@ msgstr "Только при архиве или завершении"
 msgid "Only the conversation moves: this folder isn't a Git repository."
 msgstr "Переносится только разговор: эта папка не является Git-репозиторием."
 
-#. placeholder {0}: i18n.number(state.totalBytes)
+#. placeholder {0}: i18n.number(totalBytes)
 #: src/renderer/components/thread/ThreadBackgroundTaskRow.tsx
 msgid "Only the end of the output is shown ({0} bytes)."
 msgstr "Показан только конец вывода ({0} байт)."
@@ -14360,6 +14399,10 @@ msgstr "Pixel 8"
 msgid "Plan"
 msgstr "План"
 
+#: src/renderer/components/thread/ChatPane/parts/items/toolDisplay.ts
+msgid "Plan handoff"
+msgstr "Передача плана"
+
 #: src/renderer/components/thread/ThreadRuntimeRequestPanel/parts/PlanReviewModal.tsx
 msgid "Plan line {lineNumber}"
 msgstr "Строка плана {lineNumber}"
@@ -14371,6 +14414,10 @@ msgstr "Строки плана"
 #: src/renderer/components/providers/settings/CodexAdvancedSettings.tsx
 msgid "Plan mode reasoning effort"
 msgstr "Уровень рассуждений в режиме плана"
+
+#: src/renderer/components/thread/ChatPane/parts/items/toolDisplay.ts
+msgid "Plan review"
+msgstr "Проверка плана"
 
 #: src/renderer/components/thread/ThreadDraftComposerArea.tsx
 #: src/renderer/views/MainView/parts/Sidebar/parts/MobileQuickCompose.tsx
@@ -15353,6 +15400,10 @@ msgstr "Тариф Qwen Token"
 msgid "Ralph autonomous loop"
 msgstr "Автономный цикл Ralph"
 
+#: src/renderer/components/thread/ThreadBackgroundTaskRow.tsx
+msgid "Ran for {elapsed}"
+msgstr "Выполнялось {elapsed}"
+
 #: src/renderer/components/providers/usageFormat.ts
 msgid "Ran out"
 msgstr "Исчерпано"
@@ -15810,6 +15861,10 @@ msgstr "Удалить «{removingTarget}» из OpenCode? Вы сможете �
 msgid "Remove {0}"
 msgstr "Удалить {0}"
 
+#: src/renderer/components/thread/ThreadBackgroundTaskRow.tsx
+msgid "Remove {label} from panel"
+msgstr "Удалить {label} с панели"
+
 #: src/renderer/views/SettingsOverlay/parts/SearchExcludeBody.tsx
 msgid "Remove {pattern}"
 msgstr "Удалить {pattern}"
@@ -15886,6 +15941,7 @@ msgid "Remove from group"
 msgstr "Удалить из группы"
 
 #: src/renderer/components/thread/ChatPane/parts/items/ActiveSubAgentTile.tsx
+#: src/renderer/components/thread/ThreadBackgroundTaskRow.tsx
 msgid "Remove from panel"
 msgstr "Удалить с панели"
 
@@ -17364,7 +17420,7 @@ msgid "Scroll to bottom"
 msgstr "Прокрутить вниз"
 
 #: src/renderer/components/thread/ChatPane/ChatPromptRail.tsx
-#: src/renderer/components/thread/ChatPane/StickyPrompt.tsx
+#: src/renderer/components/thread/ThreadHeaderPromptTitle.tsx
 msgid "Scroll to prompt: {preview}"
 msgstr "Прокрутить к промпту: {preview}"
 
@@ -19145,7 +19201,12 @@ msgstr "Остановить голосовой ввод"
 msgid "Stop when"
 msgstr "Условие остановки"
 
+#: src/renderer/components/thread/ThreadBackgroundTaskRow.tsx
+msgid "stopped"
+msgstr "остановлено"
+
 #: src/renderer/components/devices/DeviceListItem.tsx
+#: src/renderer/components/thread/ThreadBackgroundTaskRow.tsx
 msgid "Stopped"
 msgstr "Остановлено"
 
@@ -22538,6 +22599,11 @@ msgstr "Использовать обнаруженную сессию?"
 #: src/renderer/components/providers/devin/profileSettings.tsx
 msgid "Use Devin's main account"
 msgstr "Использовать основной аккаунт Devin"
+
+#: src/renderer/views/SettingsOverlay/parts/AppearanceSettings.tsx
+#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndex.ts
+msgid "Use distinct colors for default project letter badges instead of neutral tiles."
+msgstr "Использовать разные цвета для стандартных значков с буквой проекта вместо нейтральных плиток."
 
 #: src/renderer/views/ProjectSettingsOverlay/parts/PluginsSection.tsx
 msgid "Use global (off)"

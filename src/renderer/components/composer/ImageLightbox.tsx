@@ -52,10 +52,9 @@ function getLightboxSnapshot(): LightboxState | null {
 }
 
 /**
- * Thread galleries are collected newest first (the dock and mosaic show them
- * that way). The lightbox lays them out chronologically instead: the earliest
- * image on the left of the strip, the latest on the right, so ArrowLeft steps
- * back in time.
+ * Thread galleries are collected newest first. Both the Media dock and the
+ * lightbox display them chronologically instead: the earliest media on the
+ * left, the latest on the right, so ArrowLeft steps back in time.
  */
 function chronologicalGallery(newestFirst: readonly LightboxImage[]): LightboxImage[] {
   return [...newestFirst].reverse();

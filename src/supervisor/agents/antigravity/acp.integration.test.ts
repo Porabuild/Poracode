@@ -1030,4 +1030,247 @@ describe("Antigravity official ACP runtime", () => {
       await session!.dispose();
     }
   }, 30_000);
+
+  it("keeps one live plan with in_progress steps across background-wait hold, orphan idle, and two-frame update_steps completion", async () => {
+    const root = await mkdtemp(join(tmpdir(), "poracode-antigravity-plan-hold-"));
+    roots.push(root);
+    const promptMarker = join(root, "prompt.txt");
+    const adapter = createAntigravityAcpRuntime(
+      acpInstance({
+        FAKE_MODELS: "gemini-pro-orchestrator-neon",
+        FAKE_HANG_PROMPT: "1",
+        FAKE_PROMPT_MARKER: promptMarker,
+      }),
+    )!;
+    const session = await adapter.createStructuredSession?.({
+      threadId: "antigravity-plan-hold",
+      projectLocation: projectLocation(),
+      config: { model: "gemini-pro-orchestrator-neon", approvalPolicy: "never" },
+      presentationMode: "gui",
+    });
+    expect(session).toBeDefined();
+    const sessionListener = listener();
+    session!.setListener(sessionListener);
+
+    try {
+      await session!.activate?.();
+      await session!.openThread?.({
+        model: "gemini-pro-orchestrator-neon",
+        approvalPolicy: "never",
+      });
+
+      const internal = session as unknown as {
+        handleSessionUpdate(notification: unknown): void;
+        holdTurnForBackgroundWork(): void;
+      };
+
+      const turn = session!.startTurn?.("run background smoke check with plan", {
+        model: "gemini-pro-orchestrator-neon",
+        approvalPolicy: "never",
+      });
+      await waitForFile(promptMarker);
+
+      vi.useFakeTimers();
+      try {
+        // Initial two-frame update_steps: Step 1 in_progress, Step 2 pending.
+        internal.handleSessionUpdate({
+          sessionId: "fake-session-1",
+          update: {
+            sessionUpdate: "tool_call",
+            toolCallId: "steps-1",
+            name: "update_steps",
+            title: "Run update_steps",
+            kind: "other",
+            status: "completed",
+            rawInput: {
+              steps: [
+                { title: "Capture before screenshot", status: "in_progress" },
+                { title: "Run verification", status: "pending" },
+              ],
+            },
+          },
+        });
+        internal.handleSessionUpdate({
+          sessionId: "fake-session-1",
+          update: {
+            sessionUpdate: "tool_call_update",
+            toolCallId: "steps-1",
+            name: "update_steps",
+            title: "Run update_steps",
+            status: "completed",
+            rawInput: {
+              steps: [
+                { title: "Capture before screenshot", status: "in_progress" },
+                { title: "Run verification", status: "pending" },
+              ],
+            },
+          },
+        });
+
+        // Background daemon + schedule trigger turn hold.
+        internal.handleSessionUpdate({
+          sessionId: "fake-session-1",
+          update: {
+            sessionUpdate: "tool_call",
+            toolCallId: "daemon-plan-1",
+            name: "run_command",
+            kind: "execute",
+            status: "in_progress",
+            rawInput: {
+              CommandLine: "node scripts/smoke.mjs",
+              IsDaemon: true,
+              toolSummary: "Launch smoke daemon",
+            },
+          },
+        });
+        internal.handleSessionUpdate({
+          sessionId: "fake-session-1",
+          update: {
+            sessionUpdate: "tool_call",
+            toolCallId: "sched-plan-1",
+            name: "schedule",
+            title: "Run schedule",
+            kind: "other",
+            status: "in_progress",
+            rawInput: { DurationSeconds: 60, Prompt: "Check smoke daemon" },
+          },
+        });
+        internal.handleSessionUpdate({
+          sessionId: "fake-session-1",
+          update: {
+            sessionUpdate: "agent_message_chunk",
+            content: { type: "text", text: "Started daemon and scheduled check." },
+          },
+        });
+
+        internal.holdTurnForBackgroundWork();
+
+        const planEvents = () =>
+          sessionListener.onRuntimeEvent.mock.calls
+            .map(
+              ([event]) =>
+                event as {
+                  type?: string;
+                  itemType?: string;
+                  itemId?: string;
+                  payload?: { steps?: Array<{ step: string; status: string }> };
+                },
+            )
+            .filter(
+              (event) =>
+                event.itemType === "plan" ||
+                (event.itemId !== undefined && event.itemId.startsWith("plan-")),
+            );
+
+        expect(planEvents().filter((event) => event.type === "item.started")).toHaveLength(1);
+        const planItemId = planEvents()[0]!.itemId!;
+        expect(planEvents().some((event) => event.type === "item.completed")).toBe(false);
+
+        // Wake up after timer during held prompt: two-frame update_steps advances Step 1 -> done, Step 2 -> in_progress.
+        internal.handleSessionUpdate({
+          sessionId: "fake-session-1",
+          update: {
+            sessionUpdate: "tool_call",
+            toolCallId: "steps-2",
+            name: "update_steps",
+            title: "Run update_steps",
+            kind: "other",
+            status: "in_progress",
+            rawInput: {
+              steps: [
+                { title: "Capture before screenshot", status: "done" },
+                { title: "Run verification", status: "in_progress" },
+              ],
+            },
+          },
+        });
+        internal.handleSessionUpdate({
+          sessionId: "fake-session-1",
+          update: {
+            sessionUpdate: "tool_call_update",
+            toolCallId: "steps-2",
+            status: "completed",
+            rawInput: {
+              steps: [
+                { title: "Capture before screenshot", status: "done" },
+                { title: "Run verification", status: "in_progress" },
+              ],
+            },
+          },
+        });
+
+        expect(planEvents().filter((event) => event.type === "item.started")).toHaveLength(1);
+        expect(planEvents().at(-1)).toMatchObject({
+          type: "item.updated",
+          itemId: planItemId,
+          payload: {
+            steps: [
+              { step: "Capture before screenshot", status: "completed" },
+              { step: "Run verification", status: "in_progress" },
+            ],
+          },
+        });
+
+        // Orphan turn idles for >20s while prompt is still held -> plan must NOT complete or drop in_progress.
+        vi.advanceTimersByTime(20_001);
+        expect(planEvents().some((event) => event.type === "item.completed")).toBe(false);
+
+        // Final two-frame all-done update_steps emits exactly ONE item.completed and no duplicate plan item.
+        internal.handleSessionUpdate({
+          sessionId: "fake-session-1",
+          update: {
+            sessionUpdate: "tool_call",
+            toolCallId: "steps-3",
+            name: "update_steps",
+            title: "Run update_steps",
+            kind: "other",
+            status: "completed",
+            rawInput: {
+              steps: [
+                { title: "Capture before screenshot", status: "done" },
+                { title: "Run verification", status: "done" },
+              ],
+            },
+          },
+        });
+        internal.handleSessionUpdate({
+          sessionId: "fake-session-1",
+          update: {
+            sessionUpdate: "tool_call_update",
+            toolCallId: "steps-3",
+            name: "update_steps",
+            title: "Run update_steps",
+            status: "completed",
+            rawInput: {
+              steps: [
+                { title: "Capture before screenshot", status: "done" },
+                { title: "Run verification", status: "done" },
+              ],
+            },
+          },
+        });
+
+        expect(planEvents().filter((event) => event.type === "item.started")).toHaveLength(1);
+        expect(planEvents().filter((event) => event.type === "item.completed")).toEqual([
+          expect.objectContaining({
+            type: "item.completed",
+            itemId: planItemId,
+            payload: {
+              steps: [
+                { step: "Capture before screenshot", status: "completed" },
+                { step: "Run verification", status: "completed" },
+              ],
+            },
+          }),
+        ]);
+      } finally {
+        vi.useRealTimers();
+      }
+
+      await session!.interruptTurn?.();
+      await turn;
+    } finally {
+      await session!.dispose();
+    }
+  }, 30_000);
 });

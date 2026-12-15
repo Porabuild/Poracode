@@ -28,7 +28,7 @@ export const CONTROL_PAYLOAD_CASES: readonly TaxonomyCase[] = [
         planFilePath: "/tmp/fixture-plan.md",
       },
     },
-    "other",
+    "plan",
     { planProposal: true, groupEligible: false },
   ),
   toolCase(

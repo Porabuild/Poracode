@@ -273,6 +273,54 @@
         "streams": {}
       },
       "category": "mcp"
+    },
+    {
+      "name": "canonical plan handoff",
+      "item": {
+        "id": "activity-plan-handoff",
+        "type": "tool_call",
+        "state": "completed",
+        "payload": {
+          "name": "plan_handoff",
+          "title": "Plan handoff",
+          "kind": "other",
+          "status": "completed"
+        },
+        "streams": {}
+      },
+      "category": "plan"
+    },
+    {
+      "name": "canonical plan review",
+      "item": {
+        "id": "activity-plan-review",
+        "type": "tool_call",
+        "state": "completed",
+        "payload": {
+          "name": "plan_review",
+          "title": "Plan review",
+          "kind": "other",
+          "status": "completed"
+        },
+        "streams": {}
+      },
+      "category": "plan"
+    },
+    {
+      "name": "MCP identity precedes plan name",
+      "item": {
+        "id": "activity-mcp-plan",
+        "type": "mcp_tool_call",
+        "state": "completed",
+        "payload": {
+          "name": "plan_review",
+          "serverId": "fixture",
+          "kind": "other",
+          "status": "completed"
+        },
+        "streams": {}
+      },
+      "category": "mcp"
     }
   ]
 }

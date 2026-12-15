@@ -3,7 +3,11 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { BackgroundTask } from "@/shared/contracts";
 import { AppProvider } from "@/renderer/components/ui/provider";
 import { useAppStore } from "@/renderer/state/appStore";
-import { useThreadBackgroundTasksDockStore } from "@/renderer/state/threadBackgroundTasksDockStore";
+import {
+  resetThreadBackgroundTasksDockStore,
+  useThreadBackgroundTasksDockStore,
+  type FinishedBackgroundTask,
+} from "@/renderer/state/threadBackgroundTasksDockStore";
 import { ThreadBackgroundTasksDock } from "./ThreadBackgroundTasksDock";
 
 type SessionActionRequest = {
@@ -47,13 +51,27 @@ function deferred<T>() {
   return { promise, resolve };
 }
 
+function makeFinishedTask(
+  index: number,
+  overrides: Partial<FinishedBackgroundTask> = {},
+): FinishedBackgroundTask {
+  return {
+    id: `fin-${index}:1000`,
+    taskId: `fin-${index}`,
+    kind: "command",
+    category: "command",
+    description: `Finished task ${index}`,
+    startedAt: 1_000,
+    finishedAt: 2_000 + index,
+    status: "completed",
+    ...overrides,
+  };
+}
+
 describe("ThreadBackgroundTasksDock", () => {
   beforeEach(() => {
     invoke.mockReset();
-    useThreadBackgroundTasksDockStore.setState({
-      collapsed: false,
-      dismissedTasksKeyByThread: {},
-    });
+    resetThreadBackgroundTasksDockStore();
     useAppStore.setState({ runtimeBackgroundTasksByThread: {} });
   });
 
@@ -150,5 +168,224 @@ describe("ThreadBackgroundTasksDock", () => {
     expect(screen.getByRole("region", { name: "Background tasks" })).toHaveClass(
       "[&>div>ul]:max-h-[min(18rem,calc(45dvh-3rem))]",
     );
+  });
+
+  it("keeps finished tasks in right placement with 4 inline + More, supports row removal/collapse/clear, and omits them in composer", () => {
+    const finished = Array.from({ length: 6 }, (_, i) => makeFinishedTask(i + 1));
+    useThreadBackgroundTasksDockStore.setState({
+      finishedByThread: { "thread-idle": finished },
+    });
+
+    const composerView = render(
+      <AppProvider>
+        <ThreadBackgroundTasksDock threadId="thread-idle" placement="composer" />
+      </AppProvider>,
+    );
+    expect(screen.queryByRole("region", { name: "Background tasks" })).not.toBeInTheDocument();
+    composerView.unmount();
+
+    render(
+      <AppProvider>
+        <ThreadBackgroundTasksDock threadId="thread-idle" placement="right" />
+      </AppProvider>,
+    );
+    const region = screen.getByRole("region", { name: "Background tasks" });
+    expect(region).toHaveTextContent("6");
+    for (const i of [1, 2, 3, 4]) {
+      expect(screen.getByText(`Finished task ${i}`)).toBeInTheDocument();
+    }
+    expect(screen.queryByText("Finished task 5")).not.toBeInTheDocument();
+
+    const moreButton = screen.getByRole("button", { name: "More, 2 tasks" });
+    expect(moreButton).toHaveTextContent("More·2");
+    fireEvent.click(moreButton);
+    expect(screen.getByText("Finished task 5")).toBeInTheDocument();
+    expect(screen.getByText("Finished task 6")).toBeInTheDocument();
+
+    // Removing one finished row updates the list and the More count.
+    fireEvent.click(screen.getByRole("button", { name: "Remove Finished task 2 from panel" }));
+    expect(screen.queryByText("Finished task 2")).not.toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "More, 1 task" })).toBeInTheDocument();
+    expect(region).toHaveTextContent("5");
+
+    // Collapsing an idle finished card hides the entire list cleanly.
+    fireEvent.click(screen.getByRole("button", { name: "Collapse background tasks" }));
+    expect(screen.queryByText("Finished task 1")).not.toBeInTheDocument();
+
+    // Re-expanding and pressing Close permanently clears finished tasks for the thread.
+    fireEvent.click(screen.getByRole("button", { name: "Expand background tasks" }));
+    expect(screen.getByText("Finished task 1")).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Close background tasks" }));
+    expect(
+      useThreadBackgroundTasksDockStore.getState().finishedByThread["thread-idle"],
+    ).toBeUndefined();
+    expect(screen.queryByRole("region", { name: "Background tasks" })).not.toBeInTheDocument();
+  });
+
+  it("folds finished tasks behind Older while active tasks run, auto-expands on new active task, and switches back to More on settle", () => {
+    const finished = Array.from({ length: 5 }, (_, i) => makeFinishedTask(i + 1));
+    useThreadBackgroundTasksDockStore.setState({
+      collapsed: true,
+      finishedByThread: { "thread-mixed": finished },
+    });
+    useAppStore.setState({
+      runtimeBackgroundTasksByThread: {},
+    });
+
+    render(
+      <AppProvider>
+        <ThreadBackgroundTasksDock threadId="thread-mixed" placement="right" />
+      </AppProvider>,
+    );
+    expect(screen.queryByText("Finished task 1")).not.toBeInTheDocument();
+
+    // Starting an active task auto-expands the right-panel card and moves finished tasks under Older.
+    act(() => {
+      useAppStore.setState({
+        runtimeBackgroundTasksByThread: { "thread-mixed": [pendingTask] },
+      });
+    });
+    expect(useThreadBackgroundTasksDockStore.getState().collapsed).toBe(false);
+    expect(screen.getByText("Pending task")).toBeInTheDocument();
+    expect(screen.queryByText("Finished task 1")).not.toBeInTheDocument();
+    const olderButton = screen.getByRole("button", { name: "Older, 5 tasks" });
+    expect(olderButton).toHaveTextContent("Older·5");
+    expect(screen.getByRole("region", { name: "Background tasks" })).toHaveTextContent("1");
+    fireEvent.click(olderButton);
+    expect(screen.getByText("Finished task 1")).toBeInTheDocument();
+
+    // When the active task settles, all 6 finished tasks partition into 4 inline + More · 2.
+    act(() => {
+      useAppStore.getState().applyRuntimeEvent("thread-mixed", {
+        type: "background_tasks.changed",
+        threadId: "thread-mixed",
+        tasks: [],
+      });
+    });
+    expect(screen.getByText("Pending task")).toBeInTheDocument();
+    expect(screen.getByText("Finished task 3")).toBeInTheDocument();
+    expect(screen.queryByText("Finished task 4")).not.toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "More, 2 tasks" })).toBeInTheDocument();
+    expect(screen.getByRole("region", { name: "Background tasks" })).toHaveTextContent("6");
+  });
+
+  it("restores Older finished rows when a new active task arrives after dismissing an active right-panel dock", () => {
+    const finished = [makeFinishedTask(1)];
+    const secondTask: BackgroundTask = {
+      ...pendingTask,
+      taskId: "worker-2",
+      description: "Second active task",
+      stopAction: { id: STOP_ACTION_ID, payload: { runKey: "two" } },
+      outputAction: { id: OUTPUT_ACTION_ID, payload: { runKey: "two" } },
+    };
+    useThreadBackgroundTasksDockStore.setState({
+      finishedByThread: { "thread-dismiss-mixed": finished },
+    });
+    useAppStore.setState({
+      runtimeBackgroundTasksByThread: { "thread-dismiss-mixed": [pendingTask] },
+    });
+
+    render(
+      <AppProvider>
+        <ThreadBackgroundTasksDock threadId="thread-dismiss-mixed" placement="right" />
+      </AppProvider>,
+    );
+    expect(screen.getByRole("button", { name: "Older, 1 task" })).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole("button", { name: "Close background tasks" }));
+    expect(screen.queryByRole("region", { name: "Background tasks" })).not.toBeInTheDocument();
+
+    // A new active task invalidates the active-task fingerprint and must also reveal Older · 1 again.
+    act(() => {
+      useAppStore.setState({
+        runtimeBackgroundTasksByThread: {
+          "thread-dismiss-mixed": [pendingTask, secondTask],
+        },
+      });
+    });
+    expect(screen.getByText("Pending task")).toBeInTheDocument();
+    expect(screen.getByText("Second active task")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Older, 1 task" })).toBeInTheDocument();
+  });
+
+  it("preserves collapsed across thread switches and keeps finished row state isolated per thread", () => {
+    const sharedFinished = makeFinishedTask(1);
+    useThreadBackgroundTasksDockStore.setState({
+      collapsed: true,
+      finishedByThread: {
+        "thread-b": [sharedFinished],
+        "thread-c": [{ ...sharedFinished, description: "Thread C finished" }],
+      },
+    });
+    useAppStore.setState({
+      runtimeBackgroundTasksByThread: {
+        "thread-a": [pendingTask],
+      },
+    });
+
+    const { rerender } = render(
+      <AppProvider>
+        <ThreadBackgroundTasksDock threadId="thread-a" placement="right" />
+      </AppProvider>,
+    );
+    expect(useThreadBackgroundTasksDockStore.getState().collapsed).toBe(true);
+
+    // Switch to idle finished Thread B, then back to active Thread A -> stays collapsed.
+    rerender(
+      <AppProvider>
+        <ThreadBackgroundTasksDock threadId="thread-b" placement="right" />
+      </AppProvider>,
+    );
+    expect(useThreadBackgroundTasksDockStore.getState().collapsed).toBe(true);
+    rerender(
+      <AppProvider>
+        <ThreadBackgroundTasksDock threadId="thread-a" placement="right" />
+      </AppProvider>,
+    );
+    expect(useThreadBackgroundTasksDockStore.getState().collapsed).toBe(true);
+
+    // Starting an active task on the same mounted thread still auto-expands, and
+    // colliding finished item ids across threads do not leak row expanded state.
+    useThreadBackgroundTasksDockStore.setState({ collapsed: false });
+    rerender(
+      <AppProvider>
+        <ThreadBackgroundTasksDock threadId="thread-b" placement="right" />
+      </AppProvider>,
+    );
+    fireEvent.click(screen.getByRole("button", { name: "Finished task 1" }));
+    expect(screen.getByText("Output isn’t available for this task.")).toBeInTheDocument();
+
+    rerender(
+      <AppProvider>
+        <ThreadBackgroundTasksDock threadId="thread-c" placement="right" />
+      </AppProvider>,
+    );
+    expect(screen.queryByText("Output isn’t available for this task.")).not.toBeInTheDocument();
+
+    useThreadBackgroundTasksDockStore.setState({ collapsed: true });
+    act(() => {
+      useAppStore.setState({
+        runtimeBackgroundTasksByThread: { "thread-c": [pendingTask] },
+      });
+    });
+    expect(useThreadBackgroundTasksDockStore.getState().collapsed).toBe(false);
+  });
+
+  it("excludes finished tasks and Older disclosure when placement is composer even alongside active tasks", () => {
+    useThreadBackgroundTasksDockStore.setState({
+      finishedByThread: { "thread-comp-mixed": [makeFinishedTask(1), makeFinishedTask(2)] },
+    });
+    useAppStore.setState({
+      runtimeBackgroundTasksByThread: { "thread-comp-mixed": [pendingTask] },
+    });
+
+    render(
+      <AppProvider>
+        <ThreadBackgroundTasksDock threadId="thread-comp-mixed" placement="composer" />
+      </AppProvider>,
+    );
+    expect(screen.getByText("Pending task")).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: /^Older/ })).not.toBeInTheDocument();
+    expect(screen.queryByText("Finished task 1")).not.toBeInTheDocument();
   });
 });

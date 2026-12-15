@@ -9,6 +9,7 @@
 import type { CanonicalItemType } from "@/shared/contracts";
 import { readMcpAppResource } from "@/shared/mcpAppResources";
 import { readToolVideoSources } from "@/shared/chatVideo";
+import { isMcpToolName } from "@/shared/toolCallClassification";
 import { readFileChangePath } from "../../fileChangeSummary";
 
 export function normalizeToolText(value: string | null | undefined): string | undefined {
@@ -138,18 +139,18 @@ export function classifyToolCallItemType(
   kind: string | null | undefined,
   title: string | null | undefined,
   locations?: Array<{ path?: string | null; line?: number | null }> | null,
+  canonicalName?: string | null,
 ): CanonicalItemType {
   const k = (kind ?? "").toLowerCase();
   const t = (title ?? "").toLowerCase();
-  if (k === "execute" || k === "shell" || /^(run|exec|shell)\b/.test(t)) return "command_execution";
-  if (
-    k === "edit" ||
-    k === "delete" ||
-    k === "move" ||
-    isApplyPatchToolName(k) ||
-    /\b(edit|write|create|delete|patch|move|rename)\b/.test(t) ||
-    isApplyPatchToolName(t)
-  ) {
+  if (typeof canonicalName === "string" && isMcpToolName(canonicalName)) {
+    return "tool_call";
+  }
+  // Explicit ACP kinds other than "other" are authoritative: a search query
+  // or read path can legitimately contain words like "patch", "edit", or
+  // "write", so title keyword heuristics must never override the provider's kind.
+  if (k === "execute" || k === "shell") return "command_execution";
+  if (k === "edit" || k === "delete" || k === "move" || isApplyPatchToolName(k)) {
     return "file_change";
   }
   if (k === "search") {
@@ -157,7 +158,12 @@ export function classifyToolCallItemType(
       ? "tool_call"
       : "web_search";
   }
+  if (k === "read" || k === "fetch" || k === "think" || k === "switch_mode") return "tool_call";
+  if (/^(run|exec|shell)\b/.test(t)) return "command_execution";
   if (isWebSearchTitle(t)) return "web_search";
+  if (/\b(edit|write|create|delete|patch|move|rename)\b/.test(t) || isApplyPatchToolName(t)) {
+    return "file_change";
+  }
   return "tool_call";
 }
 

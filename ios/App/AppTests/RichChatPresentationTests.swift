@@ -1,3 +1,4 @@
+import SwiftUI
 import XCTest
 
 @testable import App
@@ -288,6 +289,49 @@ final class RichChatPresentationTests: XCTestCase {
     ])
     XCTAssertEqual(index.images(in: [first]), [.local(path: "/project/first.png")])
     XCTAssertTrue(index.images(in: []).isEmpty)
+  }
+
+  func testMediaGalleryLayoutOrdersChronologicallyAndAnchorsLegacyOverflowToTrailing() {
+    let ordered = RichChatMediaGalleryLayout.chronological(
+      newestFirstImages: ["img-new", "img-old"],
+      newestFirstVideos: ["vid-new", "vid-old"]
+    )
+    XCTAssertEqual(ordered.videos, ["vid-old", "vid-new"])
+    XCTAssertEqual(ordered.images, ["img-old", "img-new"])
+    XCTAssertEqual(RichChatMediaGalleryLayout.legacyScrollAnchor(totalCount: 0), .leading)
+    XCTAssertEqual(RichChatMediaGalleryLayout.legacyScrollAnchor(totalCount: 4), .leading)
+    XCTAssertEqual(RichChatMediaGalleryLayout.legacyScrollAnchor(totalCount: 5), .trailing)
+    XCTAssertNil(
+      RichChatMediaGalleryLayout.isPinnedToTrailingEdge(
+        contentOffsetX: 0, contentWidth: 500, containerWidth: 0
+      )
+    )
+    XCTAssertEqual(
+      RichChatMediaGalleryLayout.isPinnedToTrailingEdge(
+        contentOffsetX: 0, contentWidth: 200, containerWidth: 320
+      ),
+      true
+    )
+    XCTAssertEqual(
+      RichChatMediaGalleryLayout.isPinnedToTrailingEdge(
+        contentOffsetX: 676, contentWidth: 1000, containerWidth: 320
+      ),
+      true
+    )
+    XCTAssertEqual(
+      RichChatMediaGalleryLayout.isPinnedToTrailingEdge(
+        contentOffsetX: 600, contentWidth: 1000, containerWidth: 320
+      ),
+      false
+    )
+    XCTAssertEqual(
+      RichChatMediaGalleryLayout.isPinnedToTrailingEdge(
+        contentOffsetX: 688, contentWidth: 1000, containerWidth: 320, leadingInset: 10, trailingInset: 10
+      ),
+      true
+    )
+    XCTAssertEqual(RichChatMediaGalleryLayout.sizeChangesAnchor(isPinnedToEnd: true), .trailing)
+    XCTAssertEqual(RichChatMediaGalleryLayout.sizeChangesAnchor(isPinnedToEnd: false), .leading)
   }
 
   func testRemoteMediaIDsDistinguishPathsWithTheSameDepth() {
@@ -1040,6 +1084,24 @@ final class RichChatPresentationTests: XCTestCase {
         row["name"]?.stringValue ?? "activity category"
       )
     }
+  }
+
+  func testCanonicalPlanCategoryIconAndLocalizedLabels() {
+    for name in ["plan_handoff", "plan_review", "EnterPlanMode", "enter_plan_mode", "ExitPlanMode", "exit_plan_mode"] {
+      let item = RichRuntimeItem(
+        id: "plan-\(name)",
+        type: "tool_call",
+        state: .completed,
+        payload: .object(["name": .string(name), "kind": .string("other")]),
+        streams: [:],
+        parentItemID: nil
+      )
+      XCTAssertEqual(RichChatActivityGroupSummary.category(for: item), .plan, name)
+    }
+    XCTAssertEqual(RichChatIcon.Kind(category: .plan), .plan)
+    XCTAssertEqual(RichChatIcon.Kind.plan.rawValue, "ChatPlan")
+    XCTAssertFalse(RichChatStrings.activityCategoryCount(.plan, 1).isEmpty)
+    XCTAssertFalse(RichChatStrings.activityCategoryCount(.plan, 2).isEmpty)
   }
 
   func testGrokUsageRingsShowTheSharedWeeklyPool() {

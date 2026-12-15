@@ -3,6 +3,7 @@ import {
   createMemo,
   createSignal,
   For,
+  Index,
   Match,
   onCleanup,
   Show,
@@ -455,7 +456,12 @@ function ToolRow(props: Props & { item: RuntimeChatItem; inline?: boolean; inden
             />
           </Clickable>
           <Show when={row().hasBody && disclosure.expanded()}>
-            <Body context={props.context} body={row().body()} indent={(props.indent ?? ROW) + 2} />
+            <Body
+              context={props.context}
+              body={row().body()}
+              indent={(props.indent ?? ROW) + 2}
+              running={row().running}
+            />
           </Show>
         </box>
       )}
@@ -530,7 +536,12 @@ function DiffBlock(props: { context: Plugin.Context; text: string; path: string 
   );
 }
 
-function Body(props: { context: Plugin.Context; body: ToolBody | undefined; indent: number }) {
+function Body(props: {
+  context: Plugin.Context;
+  body: ToolBody | undefined;
+  indent: number;
+  running?: boolean;
+}) {
   const theme = () => props.context.theme;
   return (
     <Show when={props.body}>
@@ -574,18 +585,35 @@ function Body(props: { context: Plugin.Context; body: ToolBody | undefined; inde
               }
             >
               {(sections) => (
-                <For each={sections().sections}>
+                <Index each={sections().sections}>
                   {(section) => (
                     <box flexDirection="column">
-                      <text fg={theme().text.muted}>{section.label}</text>
-                      <CodeBlock
-                        context={props.context}
-                        text={section.text}
-                        {...(section.language ? { language: section.language } : {})}
-                      />
+                      <Show when={section().label}>
+                        {(label) => <text fg={theme().text.muted}>{label()}</text>}
+                      </Show>
+                      <Show
+                        when={section().markdown}
+                        fallback={
+                          <CodeBlock
+                            context={props.context}
+                            text={section().text}
+                            {...(section().language ? { language: section().language! } : {})}
+                          />
+                        }
+                      >
+                        <code
+                          filetype="markdown"
+                          drawUnstyledText={false}
+                          streaming={Boolean(props.running)}
+                          syntaxStyle={props.context.syntax}
+                          content={section().text}
+                          conceal={true}
+                          fg={theme().text.base}
+                        />
+                      </Show>
                     </box>
                   )}
-                </For>
+                </Index>
               )}
             </Match>
           </Switch>

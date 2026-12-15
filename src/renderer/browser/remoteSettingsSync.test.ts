@@ -76,27 +76,33 @@ describe("pushDesktopSettingsDiff push ordering", () => {
     expect(h.applyExternalSharedSettings).toHaveBeenCalledWith(settings("v0"));
     expect(settings("v0")).not.toHaveProperty("terminalFontFamily");
   });
-  it("keeps usageDisplayMode device-local across remote hydration and edits", () => {
-    const remotePayload = pickRemoteSettings({
-      ...defaultSharedSettings,
-      titleGenProvider: "v0",
-      usageDisplayMode: "remaining",
-    });
-    expect(remotePayload).not.toHaveProperty("usageDisplayMode");
-    applyDesktopSettings(remotePayload as unknown as RemoteSettings);
-    expect(h.applyExternalSharedSettings).toHaveBeenCalledWith(
-      expect.not.objectContaining({ usageDisplayMode: expect.anything() }),
-    );
-    const client = {
-      updateSettings: vi.fn<(patch: RemoteSettingsPatch) => Promise<RemoteSettings>>(),
-    } as unknown as RemoteDesktopClient;
-    pushDesktopSettingsDiff(client, {
-      ...defaultSharedSettings,
-      titleGenProvider: "v0",
-      usageDisplayMode: "remaining",
-    });
-    expect(client.updateSettings).not.toHaveBeenCalled();
-  });
+  it.each([
+    ["usageDisplayMode", "remaining"],
+    ["colorfulProjectBadges", true],
+  ] as const)(
+    "keeps %s device-local across remote hydration and edits",
+    (settingKey, sampleValue) => {
+      const remotePayload = pickRemoteSettings({
+        ...defaultSharedSettings,
+        titleGenProvider: "v0",
+        [settingKey]: sampleValue,
+      });
+      expect(remotePayload).not.toHaveProperty(settingKey);
+      applyDesktopSettings(remotePayload as unknown as RemoteSettings);
+      expect(h.applyExternalSharedSettings).toHaveBeenCalledWith(
+        expect.not.objectContaining({ [settingKey]: expect.anything() }),
+      );
+      const client = {
+        updateSettings: vi.fn<(patch: RemoteSettingsPatch) => Promise<RemoteSettings>>(),
+      } as unknown as RemoteDesktopClient;
+      pushDesktopSettingsDiff(client, {
+        ...defaultSharedSettings,
+        titleGenProvider: "v0",
+        [settingKey]: sampleValue,
+      });
+      expect(client.updateSettings).not.toHaveBeenCalled();
+    },
+  );
 
   beforeEach(() => {
     resetDesktopSettings();

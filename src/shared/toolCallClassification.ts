@@ -7,11 +7,39 @@ export interface McpInfo {
 
 const CROSSAGENT_SPAWN_TOOL_NAMES = new Set(["spawn_agent", "run_agent"]);
 
-export function parseMcpName(payload: ToolCallPayload): McpInfo | null {
-  const m1 = /^mcp__(.+?)__(.+)$/.exec(payload.name);
+const PLAN_TOOL_NAMES = new Set([
+  "plan_handoff",
+  "plan_review",
+  "EnterPlanMode",
+  "enter_plan_mode",
+  "ExitPlanMode",
+  "exit_plan_mode",
+]);
+
+export function isPlanToolName(name: string | undefined): boolean {
+  return typeof name === "string" && PLAN_TOOL_NAMES.has(name.trim());
+}
+
+export function isPlanToolPayload(payload: ToolCallPayload | undefined): boolean {
+  if (!payload || parseMcpName(payload) || isDelegatedAgentTool(payload)) return false;
+  return isPlanToolName(payload.name);
+}
+
+export function parseMcpToolName(name: string): McpInfo | null {
+  const m1 = /^mcp__(.+?)__(.+)$/.exec(name);
   if (m1) return { server: m1[1]!, tool: m1[2]! };
-  const m2 = /^(.+?)-mcp-server-(.+)$/.exec(payload.name);
+  const m2 = /^(.+?)-mcp-server-(.+)$/.exec(name);
   if (m2) return { server: m2[1]!, tool: m2[2]! };
+  return null;
+}
+
+export function isMcpToolName(name: string): boolean {
+  return parseMcpToolName(name) !== null;
+}
+
+export function parseMcpName(payload: ToolCallPayload): McpInfo | null {
+  const parsed = parseMcpToolName(payload.name);
+  if (parsed) return parsed;
   if (payload.serverId && payload.serverId.length > 0) {
     return { server: payload.serverId, tool: payload.name };
   }

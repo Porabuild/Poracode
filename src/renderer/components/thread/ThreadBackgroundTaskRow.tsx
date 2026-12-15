@@ -3,28 +3,37 @@ import { Tooltip, useMediaQuery } from "@heroui/react";
 import {
   Activity,
   Bot,
+  Check,
   ChevronRight,
   CircleAlert,
+  CircleSlash,
   Radio,
   Square,
   Terminal,
   Workflow,
   Wrench,
+  X,
   type LucideIcon,
 } from "lucide-react";
 import { msg } from "@lingui/core/macro";
 import { useLingui } from "@lingui/react/macro";
-import type { BackgroundTask } from "@/shared/contracts";
+import type { BackgroundTask, BackgroundTaskOutput } from "@/shared/contracts";
 import type { ThreadDocksPlacement } from "@/shared/settings";
 import { friendlyError } from "@/shared/messages";
 import { readBridge } from "@/renderer/bridge";
 import { useCompactLayout } from "@/renderer/adaptiveLayout";
 import { Button } from "@/renderer/components/common";
 import { PixelLoader } from "@/renderer/components/common/PixelLoader";
+import {
+  backgroundTaskActionKey,
+  clearBackgroundTaskStopRequested,
+  markBackgroundTaskStopRequested,
+  type FinishedBackgroundTaskStatus,
+} from "@/renderer/state/threadBackgroundTasksDockStore";
 import { formatElapsed } from "@/renderer/utils/formatTime";
 import { CommandOutputViewport } from "./ChatPane/parts/items/CommandOutputViewport";
 import {
-  backgroundTaskActionKey,
+  useCachedFinishedBackgroundTaskOutput,
   useThreadBackgroundTaskOutput,
 } from "./useThreadBackgroundTaskOutput";
 import { ThreadDockIconButton } from "./ThreadDockUI";
@@ -53,15 +62,26 @@ function taskCategory(task: BackgroundTask): TaskCategory {
   return task.category ?? (task.kind === "command" ? "command" : "other");
 }
 
+export interface FinishedTaskRowInfo {
+  id?: string | undefined;
+  finishedAt: number;
+  status: FinishedBackgroundTaskStatus;
+  cachedOutput?: BackgroundTaskOutput | undefined;
+}
+
 /** Matches subagent rows: stacked metadata in the panel, one line above the composer. */
 export function ThreadBackgroundTaskRow({
   threadId,
   task,
   placement = "composer",
+  finished,
+  onRemove,
 }: {
   threadId: string;
   task: BackgroundTask;
   placement?: ThreadDocksPlacement;
+  finished?: FinishedTaskRowInfo;
+  onRemove?: () => void;
 }) {
   const { t } = useLingui();
   const detailsId = useId();
@@ -135,15 +155,19 @@ export function ThreadBackgroundTaskRow({
         element.scrollWidth > element.clientWidth + 1);
     setLabelTooltipOpen(overflows);
   }
-  const output = useThreadBackgroundTaskOutput(threadId, task, expanded);
+  const output = useThreadBackgroundTaskOutput(threadId, task, expanded && !finished);
+  const liveCachedFinishedOutput = useCachedFinishedBackgroundTaskOutput(threadId, finished?.id);
+  const resolvedFinishedOutput = finished?.cachedOutput ?? liveCachedFinishedOutput;
   const outputBusy =
-    output.state.status === "loading" ||
-    (output.state.status === "ready" && output.state.refreshing);
+    !finished &&
+    (output.state.status === "loading" ||
+      (output.state.status === "ready" && output.state.refreshing));
 
   async function stop() {
-    if (!task.stopAction || stopping) return;
+    if (!task.stopAction || stopping || finished) return;
     const identity = stopIdentity;
     setStopState({ identity, stopping: true });
+    markBackgroundTaskStopRequested(threadId, task);
     try {
       await readBridge().invokeThreadSessionAction({
         threadId,
@@ -152,6 +176,7 @@ export function ThreadBackgroundTaskRow({
       });
       setStopState({ identity, stopping: false });
     } catch (failure) {
+      clearBackgroundTaskStopRequested(threadId, task);
       setStopState({
         identity,
         stopping: false,
@@ -161,20 +186,77 @@ export function ThreadBackgroundTaskRow({
     }
   }
 
+  const leadingIcon = finished ? (
+    finished.status === "stopped" ? (
+      <CircleSlash
+        role="img"
+        aria-label={t`stopped`}
+        className="size-3.5 shrink-0 text-[color:var(--dock-settled-glyph-soft)]"
+      />
+    ) : (
+      <Check
+        role="img"
+        aria-label={t`completed`}
+        className="size-3.5 shrink-0 text-[color:var(--dock-settled-glyph)]"
+      />
+    )
+  ) : (
+    <span
+      className="inline-flex size-3.5 shrink-0 items-center justify-center text-foreground-muted"
+      aria-hidden
+    >
+      <CategoryIcon className="size-3.5" />
+    </span>
+  );
+  const metadataColorClass = finished ? "text-[color:var(--dock-settled-meta)]" : "text-muted";
+  const metadata = (
+    <span
+      id={metadataId}
+      className={`flex text-[0.6875rem] ${metadataColorClass} ${
+        inPanel ? "min-w-0 items-baseline gap-1 leading-tight" : "shrink-0 items-center gap-1"
+      }`}
+    >
+      <span {...(inPanel ? { className: "shrink-0" } : {})}>{categoryLabel}</span>
+      {task.startedAt !== undefined ? (
+        <>
+          <span aria-hidden>·</span>
+          {finished ? (
+            <FrozenTaskElapsed
+              startedAt={task.startedAt}
+              finishedAt={finished.finishedAt}
+              {...(inPanel ? { className: "" } : {})}
+            />
+          ) : (
+            <TaskElapsed startedAt={task.startedAt} {...(inPanel ? { className: "" } : {})} />
+          )}
+        </>
+      ) : null}
+      {finished?.status === "stopped" ? (
+        <>
+          <span aria-hidden>·</span>
+          <span className="shrink-0">{t`Stopped`}</span>
+        </>
+      ) : finished ? (
+        <span className="sr-only"> {t`completed`}</span>
+      ) : null}
+      {showSummaryProgress ? (
+        <>
+          <span aria-hidden>·</span>
+          <span className="truncate">{genuineProgress}</span>
+        </>
+      ) : null}
+    </span>
+  );
+
   return (
-    <li data-row-key={task.taskId} className="min-w-0">
+    <li data-row-key={task.taskId} className="group min-w-0">
       <div
         data-summary="true"
         className={`flex items-center gap-2 rounded px-2 py-1 leading-5 ${
           !inPanel && expanded ? "sticky top-0 z-10 bg-[var(--content-background)]" : ""
         }`}
       >
-        <span
-          className="inline-flex size-3.5 shrink-0 items-center justify-center text-foreground-muted"
-          aria-hidden
-        >
-          <CategoryIcon className="size-3.5" />
-        </span>
+        {leadingIcon}
         <Tooltip delay={300} isOpen={labelTooltipOpen} onOpenChange={handleLabelTooltipOpenChange}>
           <Button
             variant="ghost"
@@ -193,30 +275,13 @@ export function ThreadBackgroundTaskRow({
                   clampTwoLines
                     ? "line-clamp-2 whitespace-pre-wrap break-words leading-tight"
                     : "truncate leading-5"
-                } ${commandIsLabel ? "font-mono text-[0.95em]" : ""}`}
+                } ${commandIsLabel ? "font-mono text-[0.95em]" : ""} ${
+                  finished ? "text-[color:var(--dock-settled-title)]" : ""
+                }`}
               >
                 {label}
               </span>
-              {inPanel ? (
-                <span
-                  id={metadataId}
-                  className="flex min-w-0 items-baseline gap-1 text-[0.6875rem] leading-tight text-muted"
-                >
-                  <span className="shrink-0">{categoryLabel}</span>
-                  {task.startedAt !== undefined ? (
-                    <>
-                      <span aria-hidden>·</span>
-                      <TaskElapsed startedAt={task.startedAt} className="" />
-                    </>
-                  ) : null}
-                  {showSummaryProgress ? (
-                    <>
-                      <span aria-hidden>·</span>
-                      <span className="truncate">{genuineProgress}</span>
-                    </>
-                  ) : null}
-                </span>
-              ) : null}
+              {inPanel ? metadata : null}
             </span>
             <ChevronRight
               aria-hidden
@@ -248,21 +313,8 @@ export function ThreadBackgroundTaskRow({
             </div>
           </Tooltip.Content>
         </Tooltip>
-        {!inPanel ? (
-          <span
-            id={metadataId}
-            className="flex shrink-0 items-center gap-1 text-[0.6875rem] text-muted"
-          >
-            <span>{categoryLabel}</span>
-            {task.startedAt !== undefined ? (
-              <>
-                <span aria-hidden>·</span>
-                <TaskElapsed startedAt={task.startedAt} />
-              </>
-            ) : null}
-          </span>
-        ) : null}
-        {task.stopAction ? (
+        {!inPanel ? metadata : null}
+        {!finished && task.stopAction ? (
           <ThreadDockIconButton
             label={stopping ? t`Stopping ${label}…` : t`Stop ${label}`}
             tooltip={stopping ? t`Stopping task…` : t`Stop task`}
@@ -279,6 +331,19 @@ export function ThreadBackgroundTaskRow({
               <Square aria-hidden className="size-3 fill-current" />
             )}
           </ThreadDockIconButton>
+        ) : null}
+        {finished && onRemove ? (
+          <span className="opacity-0 transition-opacity focus-within:opacity-100 group-hover:opacity-100 [@media(hover:none)]:opacity-100 [@media(pointer:coarse)]:opacity-100">
+            <ThreadDockIconButton
+              label={t`Remove ${label} from panel`}
+              tooltip={t`Remove from panel`}
+              danger
+              compact
+              onPress={onRemove}
+            >
+              <X className="size-3" />
+            </ThreadDockIconButton>
+          </span>
         ) : null}
       </div>
       {expanded ? (
@@ -299,7 +364,7 @@ export function ThreadBackgroundTaskRow({
           {showDetailsProgress ? (
             <>
               <p className="whitespace-pre-wrap break-words">{genuineProgress}</p>
-              {task.lastProgressAt !== undefined ? (
+              {!finished && task.lastProgressAt !== undefined ? (
                 <TaskElapsed startedAt={task.lastProgressAt} progress />
               ) : null}
             </>
@@ -309,7 +374,9 @@ export function ThreadBackgroundTaskRow({
             aria-label={t`Task output`}
             aria-busy={outputBusy ? true : undefined}
           >
-            {task.outputAction ? (
+            {resolvedFinishedOutput ? (
+              <TaskOutputBody {...resolvedFinishedOutput} emptyLabel={t`No output`} />
+            ) : !finished && task.outputAction ? (
               <TaskOutput {...output} />
             ) : (
               <p>{t`Output isn’t available for this task.`}</p>
@@ -327,6 +394,27 @@ export function ThreadBackgroundTaskRow({
   );
 }
 
+function TaskOutputBody({
+  output,
+  totalBytes,
+  truncated,
+  emptyLabel,
+}: BackgroundTaskOutput & { emptyLabel: string }) {
+  const { i18n, t } = useLingui();
+  return (
+    <>
+      {truncated ? (
+        <p>{t`Only the end of the output is shown (${i18n.number(totalBytes)} bytes).`}</p>
+      ) : null}
+      {output.length === 0 ? (
+        <p>{emptyLabel}</p>
+      ) : (
+        <CommandOutputViewport text={output} language="plain" />
+      )}
+    </>
+  );
+}
+
 function TaskOutput({
   state,
   retry,
@@ -334,7 +422,7 @@ function TaskOutput({
   state: ReturnType<typeof useThreadBackgroundTaskOutput>["state"];
   retry: () => void;
 }) {
-  const { i18n, t } = useLingui();
+  const { t } = useLingui();
   if (state.status === "idle") return null;
   if (state.status === "loading") {
     return (
@@ -359,18 +447,34 @@ function TaskOutput({
       </div>
     );
   }
-  const truncated = state.truncated ? (
-    <p>{t`Only the end of the output is shown (${i18n.number(state.totalBytes)} bytes).`}</p>
-  ) : null;
   return (
-    <>
-      {truncated}
-      {state.output.length === 0 ? (
-        <p>{t`No output yet`}</p>
-      ) : (
-        <CommandOutputViewport text={state.output} language="plain" />
-      )}
-    </>
+    <TaskOutputBody
+      output={state.output}
+      totalBytes={state.totalBytes}
+      truncated={state.truncated}
+      emptyLabel={t`No output yet`}
+    />
+  );
+}
+
+function FrozenTaskElapsed({
+  startedAt,
+  finishedAt,
+  className = "text-[0.85em]",
+}: {
+  startedAt: number;
+  finishedAt: number;
+  className?: string;
+}) {
+  const { t } = useLingui();
+  const elapsed = formatElapsed(Math.max(0, Math.floor((finishedAt - startedAt) / 1000)));
+  return (
+    <span
+      title={t`Ran for ${elapsed}`}
+      className={`shrink-0 [font-variant-numeric:tabular-nums] ${className}`}
+    >
+      {elapsed}
+    </span>
   );
 }
 

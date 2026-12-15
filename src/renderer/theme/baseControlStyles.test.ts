@@ -313,13 +313,55 @@ describe("base control styles", () => {
   });
 
   it("composes toast swipe dismissal with HeroUI's stack transform", () => {
-    const toast = ruleFor(".lc-toast");
+    const toast = styles.match(/^\.lc-toast\s*\{([^}]+)\}/m)?.[1];
+    expect(toast).toBeDefined();
     expect(toast).toContain("display: flex");
+    expect(toast).toContain("padding: 0");
+    expect(toast).toContain("border-radius: 10px");
     expect(toast).toContain("var(--toast-y, 0px)");
     expect(toast).toContain("var(--toast-enter, 0%)");
     expect(toast).toContain("scale(var(--toast-scale, 1))");
     expect(toast).toContain("translate3d(var(--lc-toast-swipe-x), var(--lc-toast-swipe-y), 0)");
     expect(toast).toContain("height var(--toast-height-duration, 350ms)");
+    expect(toast).not.toContain("filter:");
+    expect(ruleFor('.lc-toast[data-swipe-dragging="true"]')).toContain(
+      "filter: opacity(var(--lc-toast-swipe-opacity))",
+    );
+    expect(ruleFor('.lc-toast[data-swipe-dismissing="true"]')).toContain(
+      "filter: opacity(var(--lc-toast-swipe-opacity))",
+    );
+  });
+
+  it("applies floating glass styling, reduced-motion/transparency fallbacks, and compact/iOS toast sizing", () => {
+    const darkToast = ruleFor("html .poracode-floating-chrome.poracode-floating-chrome--toast");
+    expect(darkToast).toContain("backdrop-filter: blur(16px) saturate(135%)");
+    expect(darkToast).toContain("color-mix(in oklab, var(--composer-surface) 84%, transparent)");
+    expect(
+      ruleFor(
+        'html:is(.light, [data-theme="light"]) .poracode-floating-chrome.poracode-floating-chrome--toast',
+      ),
+    ).toContain("color-mix(in oklab, var(--surface) 92%, transparent)");
+    expect(styles).toMatch(
+      /@media \(prefers-reduced-transparency: reduce\)[\s\S]*?html \.poracode-floating-chrome\.poracode-floating-chrome--toast\s*\{[^}]*backdrop-filter:\s*none;[^}]*\}[\s\S]*?html \.poracode-floating-chrome\.poracode-floating-chrome--toast\s*\{[^}]*background-color:\s*var\(--overlay\);[^}]*\}[\s\S]*?html:is\(\.light, \[data-theme="light"\]\)\s*\.poracode-floating-chrome\.poracode-floating-chrome--toast\s*\{[^}]*background-color:\s*var\(--surface\);/,
+    );
+    expect(styles).toMatch(
+      /@supports \(-webkit-touch-callout: none\)[\s\S]*?\.lc-toast-region\.toast-region--bottom-end \.lc-toast\s*\{[^}]*width:\s*min\(var\(--toast-width\),\s*calc\(100vw - 1\.5rem\)\);/,
+    );
+    expect(styles).toMatch(
+      /@media \(prefers-reduced-motion: reduce\)[\s\S]*?\.lc-toast,[\s\S]*?\.lc-toast\[data-swipe-dismissing="true"\],[\s\S]*?\.lc-toast__main--interactive,[\s\S]*?\.lc-toast \.toast__close-button\s*\{[^}]*transition:\s*none;[^}]*animation:\s*none;/,
+    );
+    expect(ruleFor(".lc-toast__title--reserve-1,\n.lc-toast__title--reserve-2")).toContain(
+      "min-height: 1.375rem",
+    );
+    expect(
+      ruleFor(
+        "html[data-coarse-input] :is(.lc-toast__title--reserve-1, .lc-toast__title--reserve-2)",
+      ),
+    ).toContain("min-height: 2.25rem");
+    expect(ruleFor(".lc-toast .toast__close-button")).toContain("opacity: 1");
+    expect(
+      ruleFor("html[data-compact-layout] .lc-toast-region.toast-region--bottom-end"),
+    ).toContain("bottom: calc(0.75rem + env(safe-area-inset-bottom))");
   });
 
   it("uses shared translucent chrome for bottom-sheet headers", () => {
@@ -396,5 +438,14 @@ describe("base control styles", () => {
     expect(
       ruleFor(":is(html[data-compact-layout], .m-sheet) .poracode-model-menu-header"),
     ).toContain("color: var(--muted)");
+  });
+
+  it("hides header swap outgoing ghosts under prefers-reduced-motion", () => {
+    const start = styles.lastIndexOf("@media (prefers-reduced-motion: reduce)");
+    if (start < 0) throw new Error("Missing prefers-reduced-motion media block");
+    const reducedMotionBlock = styles.slice(start);
+    expect(reducedMotionBlock).toMatch(
+      /\.poracode-header-swap-out-up,\s*\.poracode-header-swap-out-down\s*\{\s*display:\s*none;/,
+    );
   });
 });

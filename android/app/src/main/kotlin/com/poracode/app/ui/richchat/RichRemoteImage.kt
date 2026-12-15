@@ -135,6 +135,7 @@ fun RichRemoteImage(
     source: RichImageSource,
     runtime: RichChatSessionRuntime,
     modifier: Modifier = Modifier,
+    onOpenLightbox: ((Bitmap) -> Unit)? = null,
 ) {
     val chatState by runtime.chat.state.collectAsStateWithLifecycle()
     val selection = chatState.selection
@@ -167,7 +168,7 @@ fun RichRemoteImage(
     }
 
     val loadedBitmap = (state as? RichImageLoadState.Loaded)?.bitmap
-    if (lightboxOpen && loadedBitmap != null) {
+    if (lightboxOpen && loadedBitmap != null && onOpenLightbox == null) {
         val sources = remember(gallery, source) {
             if (source in gallery) gallery else listOf(source) + gallery
         }
@@ -186,7 +187,15 @@ fun RichRemoteImage(
         modifier = modifier
             .fillMaxWidth()
             .heightIn(min = 80.dp, max = 360.dp)
-            .then(if (loadedBitmap != null) Modifier.clickable { lightboxOpen = true } else Modifier),
+            .then(
+                if (loadedBitmap != null) {
+                    Modifier.clickable {
+                        if (onOpenLightbox != null) onOpenLightbox(loadedBitmap) else lightboxOpen = true
+                    }
+                } else {
+                    Modifier
+                },
+            ),
         contentAlignment = Alignment.Center,
     ) {
         when (val image = state) {

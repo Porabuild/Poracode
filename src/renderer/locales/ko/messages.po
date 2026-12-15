@@ -169,6 +169,11 @@ msgstr "{0, plural, one {세션 #개 가져오기} other {세션 #개 가져오�
 msgid "{0, plural, one {MCP} other {MCPs}}"
 msgstr "{0, plural, one {MCP} other {MCP}}"
 
+#. placeholder {0}: section.count
+#: src/renderer/components/thread/ChatPane/parts/items/GroupSummarySection.tsx
+msgid "{0, plural, one {plan} other {plans}}"
+msgstr "{0, plural, one {개 계획} other {개 계획}}"
+
 #. placeholder {0}: details.patterns.length
 #: src/renderer/components/thread/ThreadRuntimeRequestPanel/parts/PermissionDetailsLine.tsx
 msgid "{0, plural, one {target} other {targets}}"
@@ -4038,6 +4043,10 @@ msgstr "줄을 클릭해 댓글을 남기세요. 줄 번호를 드래그하거�
 msgid "Click a shortcut to record a new key, or ＋ to add another."
 msgstr "단축키를 클릭하여 새 키를 기록하거나 ＋를 눌러 추가하세요."
 
+#: src/renderer/components/thread/ThreadHeaderPromptTitle.tsx
+msgid "Click to scroll to prompt"
+msgstr "클릭하여 프롬프트로 스크롤"
+
 #: src/renderer/views/MainView/parts/CreateProject/CloneProjectModal.tsx
 #: src/renderer/views/SettingsOverlay/parts/MobileRemoteProjectsSheet.tsx
 #: src/renderer/views/SettingsOverlay/parts/RemoteServersSettings.tsx
@@ -4485,6 +4494,11 @@ msgstr "할 일 도크 접기"
 msgid "Collapse warning"
 msgstr "경고 접기"
 
+#: src/renderer/views/SettingsOverlay/parts/AppearanceSettings.tsx
+#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndex.ts
+msgid "Colorful project badges"
+msgstr "컬러 프로젝트 배지"
+
 #: src/renderer/views/MainView/parts/Sidebar/parts/useProjectEnvironmentMenuItems.tsx
 msgid "Combine with {name} ({machines})"
 msgstr "{name}와(과) 합치기 ({machines})"
@@ -4678,6 +4692,7 @@ msgstr "이 터미널의 프롬프트를 완료하세요. 완료되면 닫힙니
 
 #: src/renderer/components/thread/ChatPane/parts/items/ActiveSubAgentTile.tsx
 #: src/renderer/components/thread/ChatPane/parts/items/PlanItem.tsx
+#: src/renderer/components/thread/ThreadBackgroundTaskRow.tsx
 #: src/renderer/components/thread/ThreadTodoDock.tsx
 msgid "completed"
 msgstr "완료"
@@ -6762,6 +6777,10 @@ msgstr "닫기"
 #: src/renderer/components/thread/ThreadErrorDock.tsx
 msgid "Dismiss error"
 msgstr "오류 무시"
+
+#: src/renderer/components/thread/ThreadBackgroundTasksDock.tsx
+msgid "Dismiss finished tasks"
+msgstr "완료된 작업 닫기"
 
 #: src/renderer/components/thread/ThreadErrorDock.tsx
 #: src/renderer/components/thread/ThreadHistoryNoticeDock.tsx
@@ -11843,6 +11862,14 @@ msgstr "더 보기, {count, plural, one {#회} other {#회}}"
 msgid "More, {count, plural, one {# run} other {# runs}}, {failedCount, plural, one {# failed} other {# failed}}"
 msgstr "더 보기, {count, plural, one {#회} other {#회}}, {failedCount, plural, one {# 실패} other {# 실패}}"
 
+#: src/renderer/components/thread/ThreadDockUI.tsx
+msgid "More, {count, plural, one {# task} other {# tasks}}"
+msgstr "더 보기, {count, plural, one {#개 작업} other {#개 작업}}"
+
+#: src/renderer/components/thread/ThreadDockUI.tsx
+msgid "More, {count, plural, one {# task} other {# tasks}}, {failedCount, plural, one {# failed} other {# failed}}"
+msgstr "더 보기, {count, plural, one {#개 작업} other {#개 작업}}, {failedCount, plural, one {# 실패} other {# 실패}}"
+
 #: src/renderer/views/ProfileOverlay/parts/ActivityInsights.tsx
 msgid "Most active hour"
 msgstr "가장 활발한 시간"
@@ -11907,7 +11934,7 @@ msgid "Move device to window"
 msgstr "기기를 별도 창으로 이동"
 
 #: src/renderer/components/thread/PaneDragAndDrop.tsx
-#: src/renderer/components/thread/ThreadView.tsx
+#: src/renderer/components/thread/ThreadHeaderPromptTitle.tsx
 msgid "Move pane"
 msgstr "창 이동"
 
@@ -12716,6 +12743,10 @@ msgid "No other agents installed"
 msgstr "다른 에이전트가 설치되어 있지 않습니다."
 
 #: src/renderer/components/thread/ThreadBackgroundTaskRow.tsx
+msgid "No output"
+msgstr "출력 없음"
+
+#: src/renderer/components/thread/ThreadBackgroundTaskRow.tsx
 msgid "No output yet"
 msgstr "아직 출력이 없습니다"
 
@@ -13169,6 +13200,14 @@ msgstr "이전, {count, plural, one {#회} other {#회}}"
 msgid "Older, {count, plural, one {# run} other {# runs}}, {failedCount, plural, one {# failed} other {# failed}}"
 msgstr "이전, {count, plural, one {#회} other {#회}}, {failedCount, plural, one {# 실패} other {# 실패}}"
 
+#: src/renderer/components/thread/ThreadDockUI.tsx
+msgid "Older, {count, plural, one {# task} other {# tasks}}"
+msgstr "이전, {count, plural, one {#개 작업} other {#개 작업}}"
+
+#: src/renderer/components/thread/ThreadDockUI.tsx
+msgid "Older, {count, plural, one {# task} other {# tasks}}, {failedCount, plural, one {# failed} other {# failed}}"
+msgstr "이전, {count, plural, one {#개 작업} other {#개 작업}}, {failedCount, plural, one {# 실패} other {# 실패}}"
+
 #: src/renderer/views/PullRequestsOverlay/summary/ActivityFeed.tsx
 #: src/renderer/views/PullRequestsOverlay/timeline/TimelineTab.tsx
 msgid "Oldest first"
@@ -13287,7 +13326,7 @@ msgstr "보관 또는 완료 때만"
 msgid "Only the conversation moves: this folder isn't a Git repository."
 msgstr "대화만 이동합니다. 이 폴더는 Git 저장소가 아닙니다."
 
-#. placeholder {0}: i18n.number(state.totalBytes)
+#. placeholder {0}: i18n.number(totalBytes)
 #: src/renderer/components/thread/ThreadBackgroundTaskRow.tsx
 msgid "Only the end of the output is shown ({0} bytes)."
 msgstr "출력의 끝부분만 표시됩니다({0}바이트)."
@@ -14360,6 +14399,10 @@ msgstr "Pixel 8"
 msgid "Plan"
 msgstr "계획"
 
+#: src/renderer/components/thread/ChatPane/parts/items/toolDisplay.ts
+msgid "Plan handoff"
+msgstr "계획 인계"
+
 #: src/renderer/components/thread/ThreadRuntimeRequestPanel/parts/PlanReviewModal.tsx
 msgid "Plan line {lineNumber}"
 msgstr "계획 {lineNumber}번 줄"
@@ -14371,6 +14414,10 @@ msgstr "계획 줄"
 #: src/renderer/components/providers/settings/CodexAdvancedSettings.tsx
 msgid "Plan mode reasoning effort"
 msgstr "계획 모드 추론 강도"
+
+#: src/renderer/components/thread/ChatPane/parts/items/toolDisplay.ts
+msgid "Plan review"
+msgstr "계획 검토"
 
 #: src/renderer/components/thread/ThreadDraftComposerArea.tsx
 #: src/renderer/views/MainView/parts/Sidebar/parts/MobileQuickCompose.tsx
@@ -15353,6 +15400,10 @@ msgstr "Qwen Token 요금제"
 msgid "Ralph autonomous loop"
 msgstr "Ralph 자율 루프"
 
+#: src/renderer/components/thread/ThreadBackgroundTaskRow.tsx
+msgid "Ran for {elapsed}"
+msgstr "{elapsed} 동안 실행됨"
+
 #: src/renderer/components/providers/usageFormat.ts
 msgid "Ran out"
 msgstr "소진됨"
@@ -15810,6 +15861,10 @@ msgstr "OpenCode에서 “{removingTarget}”을(를) 제거할까요? ‘탐색
 msgid "Remove {0}"
 msgstr "{0} 제거"
 
+#: src/renderer/components/thread/ThreadBackgroundTaskRow.tsx
+msgid "Remove {label} from panel"
+msgstr "패널에서 {label} 제거"
+
 #: src/renderer/views/SettingsOverlay/parts/SearchExcludeBody.tsx
 msgid "Remove {pattern}"
 msgstr "{pattern} 제거"
@@ -15886,6 +15941,7 @@ msgid "Remove from group"
 msgstr "그룹에서 제거"
 
 #: src/renderer/components/thread/ChatPane/parts/items/ActiveSubAgentTile.tsx
+#: src/renderer/components/thread/ThreadBackgroundTaskRow.tsx
 msgid "Remove from panel"
 msgstr "패널에서 제거"
 
@@ -17364,7 +17420,7 @@ msgid "Scroll to bottom"
 msgstr "맨 아래로 스크롤"
 
 #: src/renderer/components/thread/ChatPane/ChatPromptRail.tsx
-#: src/renderer/components/thread/ChatPane/StickyPrompt.tsx
+#: src/renderer/components/thread/ThreadHeaderPromptTitle.tsx
 msgid "Scroll to prompt: {preview}"
 msgstr "프롬프트로 스크롤: {preview}"
 
@@ -19145,7 +19201,12 @@ msgstr "음성 입력 중지"
 msgid "Stop when"
 msgstr "중지 조건"
 
+#: src/renderer/components/thread/ThreadBackgroundTaskRow.tsx
+msgid "stopped"
+msgstr "중지됨"
+
 #: src/renderer/components/devices/DeviceListItem.tsx
+#: src/renderer/components/thread/ThreadBackgroundTaskRow.tsx
 msgid "Stopped"
 msgstr "중지됨"
 
@@ -22538,6 +22599,11 @@ msgstr "감지된 세션을 사용하시겠습니까?"
 #: src/renderer/components/providers/devin/profileSettings.tsx
 msgid "Use Devin's main account"
 msgstr "Devin의 기본 계정 사용"
+
+#: src/renderer/views/SettingsOverlay/parts/AppearanceSettings.tsx
+#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndex.ts
+msgid "Use distinct colors for default project letter badges instead of neutral tiles."
+msgstr "기본 프로젝트 문자 배지에 중립적인 타일 대신 고유한 색상을 사용합니다."
 
 #: src/renderer/views/ProjectSettingsOverlay/parts/PluginsSection.tsx
 msgid "Use global (off)"

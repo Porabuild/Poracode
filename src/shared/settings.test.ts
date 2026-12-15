@@ -387,6 +387,22 @@ describe("shared settings defaults", () => {
     );
   });
 
+  it("defaults absent or invalid colorfulProjectBadges to false while retaining true", () => {
+    expect(normalizeSharedSettings({}).colorfulProjectBadges).toBe(false);
+    expect(normalizeSharedSettings({ colorfulProjectBadges: "yes" }).colorfulProjectBadges).toBe(
+      false,
+    );
+    expect(normalizeSharedSettings({ colorfulProjectBadges: 123 }).colorfulProjectBadges).toBe(
+      false,
+    );
+    expect(normalizeSharedSettings({ colorfulProjectBadges: null }).colorfulProjectBadges).toBe(
+      false,
+    );
+    expect(normalizeSharedSettings({ colorfulProjectBadges: true }).colorfulProjectBadges).toBe(
+      true,
+    );
+  });
+
   it("normalizes legacy chrome_-prefixed disabled MCP tools once at load", () => {
     const normalized = normalizeSharedSettings({
       disabledBuiltInMcpTools: {
