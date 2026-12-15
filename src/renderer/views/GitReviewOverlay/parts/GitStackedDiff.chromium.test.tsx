@@ -193,6 +193,11 @@ function nextAnimationFrame(): Promise<void> {
   return new Promise((resolve) => requestAnimationFrame(() => resolve()));
 }
 
+async function waitForTwoFrames(): Promise<void> {
+  await nextAnimationFrame();
+  await nextAnimationFrame();
+}
+
 function PanelHarness(props: {
   files: GitFileChange[];
   touch?: boolean;
@@ -380,6 +385,9 @@ describe("GitStackedDiff layout and loading steadiness", () => {
     fireEvent.click(targetHeader);
     const cardFrame = targetHeader.parentElement!;
     await waitFor(() => expect(cardFrame.querySelector(".diff-view-wrapper")).not.toBeNull());
+    await waitFor(() =>
+      expect(scrollContainer.scrollHeight).toBeGreaterThan(scrollContainer.clientHeight + 120),
+    );
 
     const cardBg = getComputedStyle(cardFrame).backgroundColor;
     const headerBg = getComputedStyle(targetHeader).backgroundColor;
@@ -439,36 +447,55 @@ describe("GitStackedDiff layout and loading steadiness", () => {
     const trailingHeader = screen
       .getByText("trailing.ts")
       .closest('[role="button"]') as HTMLElement;
+    const hugeSlot = hugeHeader.closest("[data-index]") as HTMLElement;
+    const failingSlot = failingHeader.closest("[data-index]") as HTMLElement;
     await document.fonts.ready;
     await nextAnimationFrame();
+    await waitFor(() => expect(trailingHeader.getBoundingClientRect().top).toBeGreaterThan(0));
+    const collapsedTrailingTop = trailingHeader.getBoundingClientRect().top;
 
     // 1. Expand >5,000-line file, then click "Show diff": card must not snap shut to 26px while pending.
     fireEvent.click(hugeHeader);
     const showDiffBtn = await screen.findByRole("button", { name: "Show diff" });
-    await nextAnimationFrame();
+    await waitFor(() => {
+      const delta = hugeSlot.getBoundingClientRect().height - 26;
+      expect(delta).toBeGreaterThan(0);
+      expect(
+        Math.abs(trailingHeader.getBoundingClientRect().top - (collapsedTrailingTop + delta)),
+      ).toBeLessThanOrEqual(1);
+    });
+    const hugeBannerHeight = hugeHeader.parentElement!.getBoundingClientRect().height;
     const hugeBannerTrailingTop = trailingHeader.getBoundingClientRect().top;
 
     fireEvent.click(showDiffBtn);
-    await nextAnimationFrame();
-    expect(hugeHeader.parentElement!.getBoundingClientRect().height).toBeGreaterThan(26);
+    await waitForTwoFrames();
+    expect(hugeHeader.parentElement!.getBoundingClientRect().height).toBe(hugeBannerHeight);
     expect(trailingHeader.getBoundingClientRect().top).toBe(hugeBannerTrailingTop);
 
     pendingLarge.resolve(makeDiffPayload("const oldHuge = 1;", "const newHuge = 2;"));
     await waitFor(() => expect(hugeHeader.parentElement!.textContent).toContain("newHuge"));
     fireEvent.click(hugeHeader);
-    await waitFor(() =>
-      expect(hugeHeader.parentElement!.querySelector(".diff-view-wrapper")).toBeNull(),
-    );
+    await waitFor(() => {
+      expect(hugeHeader.parentElement!.querySelector(".diff-view-wrapper")).toBeNull();
+      expect(trailingHeader.getBoundingClientRect().top).toBe(collapsedTrailingTop);
+    });
 
     // 2. Expand failing file, then click "Retry": card keeps its banner height while pending.
     fireEvent.click(failingHeader);
     const retryBtn = await screen.findByRole("button", { name: "Retry" });
-    await nextAnimationFrame();
+    await waitFor(() => {
+      const delta = failingSlot.getBoundingClientRect().height - 26;
+      expect(delta).toBeGreaterThan(0);
+      expect(
+        Math.abs(trailingHeader.getBoundingClientRect().top - (collapsedTrailingTop + delta)),
+      ).toBeLessThanOrEqual(1);
+    });
+    const retryBannerHeight = failingHeader.parentElement!.getBoundingClientRect().height;
     const retryBannerTrailingTop = trailingHeader.getBoundingClientRect().top;
 
     fireEvent.click(retryBtn);
-    await nextAnimationFrame();
-    expect(failingHeader.parentElement!.getBoundingClientRect().height).toBeGreaterThan(26);
+    await waitForTwoFrames();
+    expect(failingHeader.parentElement!.getBoundingClientRect().height).toBe(retryBannerHeight);
     expect(trailingHeader.getBoundingClientRect().top).toBe(retryBannerTrailingTop);
 
     pendingRetry.resolve(makeDiffPayload("const oldFail = 1;", "const newFail = 2;"));
