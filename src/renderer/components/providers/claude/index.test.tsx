@@ -52,6 +52,7 @@ describe("Claude composer controls", () => {
       config: { model: "claude-opus-5" },
       isDisabled: false,
       onConfigChange: () => undefined,
+      showAllPermissionModes: true,
     });
 
     const permission = controls?.find(isPermissionControl);
@@ -68,6 +69,7 @@ describe("Claude composer controls", () => {
         config: { model },
         isDisabled: false,
         onConfigChange: () => undefined,
+        showAllPermissionModes: true,
       });
 
       const permission = controls?.find(isPermissionControl);
@@ -84,6 +86,7 @@ describe("Claude composer controls", () => {
       config: { model: "claude-fable-5" },
       isDisabled: false,
       onConfigChange: () => undefined,
+      showAllPermissionModes: true,
     });
 
     const permission = controls?.find(isPermissionControl);
@@ -135,7 +138,11 @@ describe("Claude composer controls", () => {
       isDisabled: false,
       onConfigChange: () => undefined,
     });
-    expect(hidden?.find(isPermissionControl)).toMatchObject({ value: "auto" });
+    expect(hidden?.find(isPermissionControl)).toMatchObject({
+      kind: "toggle",
+      label: "Auto",
+      isSelected: false,
+    });
 
     const shown = getComposerControls("claude")?.({
       capabilities: withDefault,

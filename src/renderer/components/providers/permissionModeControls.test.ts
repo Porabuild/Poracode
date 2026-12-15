@@ -107,15 +107,32 @@ function menuOptions(control: ComposerControl | undefined) {
 }
 
 describe("permission picker Auto/Trusted rule", () => {
-  it("offers only Auto and Trusted with unified labels by default", () => {
-    const { permission } = build("claude", claudeCaps, {
+  it("switches between Auto and Trusted with a toggle by default", () => {
+    const { permission, onConfigChange } = build("claude", claudeCaps, {
       model: "opus",
       approvalPolicy: "auto",
     });
-    expect(menuOptions(permission)).toEqual([
-      { id: "auto", label: "Auto" },
-      { id: "bypassPermissions", label: "Trusted" },
-    ]);
+    expect(permission).toMatchObject({
+      kind: "toggle",
+      label: "Auto",
+      displayLabel: { message: "Auto" },
+      iconKind: "permission",
+      isSelected: false,
+    });
+    (permission as ToggleControl).onChange?.(true);
+    expect(onConfigChange).toHaveBeenLastCalledWith({ approvalPolicy: "bypassPermissions" });
+
+    const trusted = build("claude", claudeCaps, {
+      model: "opus",
+      approvalPolicy: "bypassPermissions",
+    });
+    expect(trusted.permission).toMatchObject({
+      kind: "toggle",
+      label: "Trusted",
+      isSelected: true,
+    });
+    (trusted.permission as ToggleControl).onChange?.(false);
+    expect(trusted.onConfigChange).toHaveBeenLastCalledWith({ approvalPolicy: "auto" });
   });
 
   it("keeps the thread's current hidden policy with its native label", () => {
@@ -150,7 +167,7 @@ describe("permission picker Auto/Trusted rule", () => {
   it("selects Auto when a new composer's provider default is hidden", () => {
     // Qoder uses the shared dropdown, which falls back to the declared default.
     const { permission } = build("qoder", claudeCaps, { model: "model-a" });
-    expect(permission).toMatchObject({ value: "auto" });
+    expect(permission).toMatchObject({ kind: "toggle", label: "Auto", isSelected: false });
     const shown = build("qoder", claudeCaps, { model: "model-a" }, true);
     expect(shown.permission).toMatchObject({ value: "default" });
   });
@@ -207,16 +224,47 @@ describe("permission picker Auto/Trusted rule", () => {
     ]);
   });
 
-  it("limits Codex presets to Auto and Trusted plus the current preset", () => {
+  it("limits Codex presets to an Auto/Trusted toggle plus the current preset", () => {
     const auto = build("codex", codexCaps, {
       model: "model-a",
       approvalPolicy: "on-request",
       approvalsReviewer: "auto_review",
       sandboxMode: "workspace-write",
     });
-    expect(menuOptions(auto.permission).map(({ id, label }) => ({ id, label }))).toEqual([
-      { id: "auto-review", label: "Auto" },
-      { id: "full-access", label: "Trusted" },
+    expect(auto.permission).toMatchObject({ kind: "toggle", label: "Auto", isSelected: false });
+    (auto.permission as ToggleControl).onChange?.(true);
+    expect(auto.onConfigChange).toHaveBeenLastCalledWith({
+      approvalPolicy: "never",
+      approvalsReviewer: "",
+      sandboxMode: "danger-full-access",
+    });
+
+    const trusted = build("codex", codexCaps, {
+      model: "model-a",
+      approvalPolicy: "never",
+      sandboxMode: "danger-full-access",
+    });
+    expect(trusted.permission).toMatchObject({
+      kind: "toggle",
+      label: "Trusted",
+      isSelected: true,
+    });
+    (trusted.permission as ToggleControl).onChange?.(false);
+    expect(trusted.onConfigChange).toHaveBeenLastCalledWith({
+      approvalPolicy: "on-request",
+      approvalsReviewer: "auto_review",
+      sandboxMode: "workspace-write",
+    });
+
+    const custom = build("codex", codexCaps, {
+      model: "model-a",
+      approvalPolicy: "untrusted",
+      sandboxMode: "workspace-write",
+    });
+    expect(menuOptions(custom.permission).map((option) => option.id)).toEqual([
+      "custom-permissions",
+      "auto-review",
+      "full-access",
     ]);
 
     const readOnly = build("codex", codexCaps, {

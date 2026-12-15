@@ -1,3 +1,4 @@
+import type { MessageDescriptor } from "@lingui/core";
 import { msg } from "@lingui/core/macro";
 import type {
   ComposerControl,
@@ -17,6 +18,8 @@ export const TRUSTED_PERMISSION_LABEL = msg`Trusted`;
 export const AUTO_PERMISSION_LABEL = msg`Auto`;
 /** Stable English identity of the Trusted toggle (`ComposerControl.label`). */
 export const TRUSTED_PERMISSION_CONTROL_LABEL = "Trusted";
+/** Stable English identity of an Auto/Trusted toggle while Auto is selected. */
+const AUTO_PERMISSION_CONTROL_LABEL = "Auto";
 
 /** Unified, localized label for Auto/Trusted; restricted modes keep their native label. */
 export function permissionModeLabel(kind: PermissionModeKind, nativeLabel: string): string {
@@ -65,10 +68,11 @@ function restrictedFallback(
  * pass through; their provider applies the same rule itself.
  *
  * - Auto/Trusted options always use the unified localized labels.
- * - With "Show all permission modes" off, a provider with an Auto mode gets a
- *   menu of Auto and Trusted (plus the current restricted policy); one with
- *   only Trusted gets a single Trusted toggle whose off state is the current
- *   restricted policy, or the provider's restricted fallback.
+ * - With "Show all permission modes" off, a provider with Auto and Trusted
+ *   gets a Trusted toggle whose off state is Auto, or a menu of both plus the
+ *   current restricted policy while one is selected; one with only Trusted
+ *   gets a single Trusted toggle whose off state is the current restricted
+ *   policy, or the provider's restricted fallback.
  */
 function reshapePermissionMenu(
   control: PermissionMenuControl,
@@ -93,34 +97,72 @@ function reshapePermissionMenu(
   if (trusted && !hasAuto) {
     const fallback = restrictedFallback(capabilities.defaultApprovalPolicy, options);
     if (!fallback) return { ...control, options: options.map(strip) };
-    const isTrusted = control.value === trusted.id;
     const current = options.find((option) => option.id === control.value);
-    return {
-      kind: "toggle",
-      label: isTrusted ? TRUSTED_PERMISSION_CONTROL_LABEL : (current ?? fallback).label,
-      ...(isTrusted ? { displayLabel: TRUSTED_PERMISSION_LABEL } : {}),
-      iconKind: "permission",
-      isSelected: isTrusted,
-      isCurrentState: true,
-      ...(control.hideLabelOnWrap !== undefined
-        ? { hideLabelOnWrap: control.hideLabelOnWrap }
-        : {}),
-      ...(control.isDisabled !== undefined ? { isDisabled: control.isDisabled } : {}),
-      ...(control.tier !== undefined ? { tier: control.tier } : {}),
-      ...(control.onChange
-        ? {
-            onChange: (isSelected: boolean) =>
-              control.onChange?.(isSelected ? trusted.id : fallback.id),
-          }
-        : {}),
-    };
+    return trustedToggle(control, trusted.id, fallback.id, { label: (current ?? fallback).label });
   }
+  const visible = options.filter((option) =>
+    isPermissionModeVisible(option.kind, option.id === control.value, false),
+  );
+  // Auto and Trusted alone are a binary choice: switch between them with one
+  // click. A current restricted policy keeps the menu so it stays reachable.
+  const auto = visible.find((option) => option.kind === "auto");
+  if (trusted && auto && visible.length === 2) {
+    return trustedToggle(control, trusted.id, auto.id, AUTO_PERMISSION_TOGGLE_OFF);
+  }
+  return { ...control, options: visible.map(strip) };
+}
+
+/** Off state of a Trusted toggle whose alternative is Auto. */
+export const AUTO_PERMISSION_TOGGLE_OFF = {
+  label: AUTO_PERMISSION_CONTROL_LABEL,
+  displayLabel: AUTO_PERMISSION_LABEL,
+};
+
+/**
+ * A permission toggle that is on for Trusted and names `off` while unselected.
+ * Providers that build their own preset menus share it with the reshaped menus.
+ */
+export function permissionToggle(input: {
+  isTrusted: boolean;
+  off: { label: string; displayLabel?: MessageDescriptor };
+  isDisabled?: boolean;
+  hideLabelOnWrap?: boolean;
+  tier?: number;
+  onChange?: (isSelected: boolean) => void;
+}): ComposerControl {
+  const displayLabel = input.isTrusted ? TRUSTED_PERMISSION_LABEL : input.off.displayLabel;
   return {
-    ...control,
-    options: options
-      .filter((option) => isPermissionModeVisible(option.kind, option.id === control.value, false))
-      .map(strip),
+    kind: "toggle",
+    label: input.isTrusted ? TRUSTED_PERMISSION_CONTROL_LABEL : input.off.label,
+    ...(displayLabel ? { displayLabel } : {}),
+    iconKind: "permission",
+    isSelected: input.isTrusted,
+    isCurrentState: true,
+    ...(input.hideLabelOnWrap !== undefined ? { hideLabelOnWrap: input.hideLabelOnWrap } : {}),
+    ...(input.isDisabled !== undefined ? { isDisabled: input.isDisabled } : {}),
+    ...(input.tier !== undefined ? { tier: input.tier } : {}),
+    ...(input.onChange ? { onChange: input.onChange } : {}),
   };
+}
+
+/** A Trusted toggle standing in for a permission menu: on selects `trustedId`, off `offId`. */
+function trustedToggle(
+  control: PermissionMenuControl,
+  trustedId: string,
+  offId: string,
+  off: { label: string; displayLabel?: MessageDescriptor },
+): ComposerControl {
+  const { onChange } = control;
+  return permissionToggle({
+    isTrusted: control.value === trustedId,
+    off,
+    ...(control.isDisabled !== undefined ? { isDisabled: control.isDisabled } : {}),
+    ...(control.hideLabelOnWrap !== undefined ? { hideLabelOnWrap: control.hideLabelOnWrap } : {}),
+    ...(control.tier !== undefined ? { tier: control.tier } : {}),
+    ...(onChange
+      ? { onChange: (isSelected: boolean) => onChange(isSelected ? trustedId : offId) }
+      : {}),
+  });
 }
 
 /** Reshape every provider permission control by the shared Auto/Trusted rule. */
