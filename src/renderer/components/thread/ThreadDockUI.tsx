@@ -212,24 +212,6 @@ export function ThreadDockHeader({
   );
 }
 
-export function ThreadDockCountBadge({
-  children,
-  className = "",
-}: {
-  children: ReactNode;
-  className?: string;
-}) {
-  return (
-    <span
-      className={`ml-auto shrink-0 rounded border border-[var(--hairline-soft)] bg-foreground/[0.04] px-1.5 py-0.5 text-[11px] leading-none tabular-nums text-muted${
-        className ? ` ${className}` : ""
-      }`}
-    >
-      {children}
-    </span>
-  );
-}
-
 export const THREAD_DOCK_SUMMARY_RING_SIZE = 18;
 
 export function ThreadDockProgressRing({

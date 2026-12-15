@@ -7,10 +7,10 @@ import { useImageViewportPriority } from "@/renderer/components/common/useImageV
 import { useRenderOnNotify } from "@/renderer/state/remoteServers/useRemoteImageReadiness";
 import type { ThreadGalleryImage } from "./ChatPane/parts/items/threadGalleryImages";
 import { DownsampledThumb } from "./DownsampledThumb";
+import { CountBadge } from "@/renderer/components/common/CountBadge";
 import {
   ThreadDockBody,
   ThreadDockCollapseButton,
-  ThreadDockCountBadge,
   ThreadDockHeader,
   ThreadDockSection,
 } from "./ThreadDockUI";
@@ -273,7 +273,7 @@ export function ThreadImagesDock({
             />
           }
         >
-          <ThreadDockCountBadge>{totalCount}</ThreadDockCountBadge>
+          <CountBadge className="ml-auto">{totalCount}</CountBadge>
         </ThreadDockHeader>
         {!collapsed ? (
           <ThreadDockBody padding="media">

@@ -5,6 +5,7 @@ export * from "./Card";
 export * from "./ConfirmDialog";
 export * from "./ContentSurface";
 export * from "./ContextMenu";
+export * from "./CountBadge";
 export * from "./DiffStat";
 export * from "./EffortContextMenu";
 export * from "./FileIcon";

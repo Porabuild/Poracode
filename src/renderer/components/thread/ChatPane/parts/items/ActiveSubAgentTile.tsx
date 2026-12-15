@@ -53,10 +53,10 @@ import { PixelLoader } from "@/renderer/components/common/PixelLoader";
 import { ProviderIcon } from "@/renderer/components/providers/ProviderIcon";
 import { getProviderManifest } from "@/renderer/components/providers/providerManifest";
 import { formatTokenCount } from "@/renderer/components/thread/formatTokenCount";
+import { CountBadge } from "@/renderer/components/common/CountBadge";
 import {
   ThreadDockActionRow,
   ThreadDockCollapseButton,
-  ThreadDockCountBadge,
   ThreadDockHeader,
   ThreadDockList,
   ThreadDockOlderRows,
@@ -378,10 +378,10 @@ function ActiveAgentSection({
                 </span>
                 <span className="sr-only">{t`${String(olderFailedCount)} failed`}</span>
               </span>
-              <ThreadDockCountBadge className="ml-0">{countContent}</ThreadDockCountBadge>
+              <CountBadge>{countContent}</CountBadge>
             </span>
           ) : (
-            <ThreadDockCountBadge>{countContent}</ThreadDockCountBadge>
+            <CountBadge className="ml-auto">{countContent}</CountBadge>
           )
         ) : null}
       </ThreadDockHeader>

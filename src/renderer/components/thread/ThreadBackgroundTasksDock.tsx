@@ -14,9 +14,9 @@ import {
   useVisibleThreadBackgroundTasks,
 } from "./useThreadDocksSummary";
 import { ThreadDocksPlacementToggle } from "./ThreadDocksPlacementToggle";
+import { CountBadge } from "@/renderer/components/common/CountBadge";
 import {
   ThreadDockCollapseButton,
-  ThreadDockCountBadge,
   ThreadDockHeader,
   ThreadDockIconButton,
   ThreadDockList,
@@ -171,7 +171,7 @@ export function ThreadBackgroundTasksDock({
           )
         }
       >
-        {placement === "right" ? <ThreadDockCountBadge>{headerCount}</ThreadDockCountBadge> : null}
+        {placement === "right" ? <CountBadge className="ml-auto">{headerCount}</CountBadge> : null}
       </ThreadDockHeader>
       {!isCollapsed ? (
         <ThreadDockList placement={placement} collapsed={false} gap="px">
