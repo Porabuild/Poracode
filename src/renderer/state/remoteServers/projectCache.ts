@@ -5,6 +5,7 @@ function sidebarProject(project: Project): Project {
   return {
     id: project.id,
     name: project.name,
+    ...(project.icon !== undefined ? { icon: project.icon } : {}),
     location: project.location,
     ...(project.disabled !== undefined ? { disabled: project.disabled } : {}),
     createdAt: project.createdAt,

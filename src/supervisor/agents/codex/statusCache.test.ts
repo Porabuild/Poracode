@@ -108,7 +108,7 @@ describe("decodeAgentStatusCache", () => {
   );
 
   it.each(["codex", "codex:work"])(
-    "refreshes v89 Auto-review default observations for %s while keeping other providers",
+    "refreshes v90 Auto-review default observations for %s while keeping other providers",
     (kind) => {
       const stale = {
         kind,
@@ -124,13 +124,13 @@ describe("decodeAgentStatusCache", () => {
       const unaffected = { ...stale, kind: "unaffected", label: "Unaffected" };
       expect(
         decodeAgentStatusCache({
-          version: 89,
+          version: 90,
           windows: [stale, unaffected],
           wsl: [{ ...stale, envKind: "wsl", envDistro: "Ubuntu" }],
         }),
       ).toEqual({
         state: "available",
-        version: 89,
+        version: 90,
         statuses: { windows: [unaffected], wsl: [], fromCache: false },
       });
     },

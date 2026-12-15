@@ -1476,7 +1476,7 @@ fn migrate_grok_sdk_runtime_selections(conn: &Connection) -> Result<(), String> 
 
 // ── v50 duplicate project repair ─────────────────────────────────────
 
-fn is_home_project_id(project_id: &str) -> bool {
+pub(crate) fn is_home_project_id(project_id: &str) -> bool {
     project_id == "__lightcode_home__"
         || (project_id.starts_with("remote:")
             && project_id.ends_with(":project:__lightcode_home__"))

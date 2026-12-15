@@ -35,7 +35,7 @@ const row = (kind: string, extra: Record<string, unknown> = {}) => ({
 
 describe("devin status cache policy", () => {
   it("requires account-scoped observations and the earlier model derivations", () => {
-    expect(devinStatusCachePolicy).toEqual({ kind: "devin", minimumVersion: 90 });
+    expect(devinStatusCachePolicy).toEqual({ kind: "devin", minimumVersion: 91 });
     // The stale row really did advertise a defaulted "medium" for Adaptive.
     const gui = capabilitiesForPresentation(staleAdaptiveCapabilities, "gui");
     expect(modelSelectionFor(gui, "adaptive").reasoning).toEqual({
@@ -62,7 +62,8 @@ describe("devin status cache policy", () => {
       expect(isAgentStatusCacheEntryCompatible(kind, 75)).toBe(false);
       expect(isAgentStatusCacheEntryCompatible(kind, 88)).toBe(false);
       expect(isAgentStatusCacheEntryCompatible(kind, 89)).toBe(false);
-      expect(isAgentStatusCacheEntryCompatible(kind, 90)).toBe(true);
+      expect(isAgentStatusCacheEntryCompatible(kind, 90)).toBe(false);
+      expect(isAgentStatusCacheEntryCompatible(kind, 91)).toBe(true);
       expect(isAgentStatusCacheEntryCompatible("unaffected", 73)).toBe(true);
     },
   );

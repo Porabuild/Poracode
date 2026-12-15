@@ -642,7 +642,7 @@ describe("migrateAgentStatusCache", () => {
     });
   });
 
-  it("re-probes v85 rows invalidated by v90 permission capability policies across native and WSL", () => {
+  it("re-probes v86 rows invalidated by v91 permission capability policies across native and WSL", () => {
     const staleKinds = [
       "claude",
       "codex",
@@ -659,21 +659,25 @@ describe("migrateAgentStatusCache", () => {
       envKind: "wsl" as const,
       envDistro: "Ubuntu",
     }));
-    const unchanged = makeStatus({ kind: "opencode", label: "OpenCode" });
+    const keptKinds = ["antigravity", "qoder", "opencode"].map((kind) =>
+      makeStatus({ kind, label: kind }),
+    );
+    const keptWsl = keptKinds.map((entry) => ({
+      ...entry,
+      envKind: "wsl" as const,
+      envDistro: "Ubuntu",
+    }));
     const previous = {
-      agentStatuses: [...staleNative, unchanged],
-      wslAgentStatuses: [
-        ...staleWsl,
-        { ...unchanged, envKind: "wsl" as const, envDistro: "Ubuntu" },
-      ],
+      agentStatuses: [...staleNative, ...keptKinds],
+      wslAgentStatuses: [...staleWsl, ...keptWsl],
       windowsLoaded: true,
       wslLoaded: true,
     };
-    expect(migrateAgentStatusCache(previous, 85)).toEqual({
+    expect(migrateAgentStatusCache(previous, 86)).toEqual({
       ...previous,
       hasCompletedDiscovery: true,
-      agentStatuses: [unchanged],
-      wslAgentStatuses: [{ ...unchanged, envKind: "wsl", envDistro: "Ubuntu" }],
+      agentStatuses: keptKinds,
+      wslAgentStatuses: keptWsl,
       windowsLoaded: false,
       wslLoaded: false,
     });

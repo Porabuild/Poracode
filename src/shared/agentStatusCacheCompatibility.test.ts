@@ -250,11 +250,37 @@ describe("decodeAgentStatusCache", () => {
     expect(decoded.state).toBe("available");
     // Rows without `autoApproval` from Auto providers are dropped; Trusted-only
     // providers keep theirs because clients relabel the bypass by classification.
-    expect(decoded.statuses.windows.map((status) => status.kind)).toEqual(["qoder", "opencode"]);
+    expect(decoded.statuses.windows.map((status) => status.kind)).toEqual(["opencode"]);
     expect(decoded.statuses.fromCache).toBe(false);
   });
 
-  it("re-probes v89 rows of providers whose default posture moved to Trusted", () => {
+  it("re-probes v89 Antigravity and Qoder rows that hide their Auto mode", () => {
+    const row = (kind: string) => ({
+      kind,
+      label: kind,
+      installed: true,
+      authState: "authenticated",
+      capabilities: {
+        approvalPolicies: [
+          { id: "default", label: "Default" },
+          { id: "auto", label: "Auto" },
+          { id: "never", label: "Trusted" },
+        ],
+        defaultApprovalPolicy: "never",
+      },
+    });
+    const decoded = decodeAgentStatusCache({
+      version: 89,
+      windows: ["antigravity", "qoder", "qoder:work", "kimi", "opencode"].map(row),
+      wsl: [],
+    });
+    expect(decoded.state).toBe("available");
+    // Only the two providers whose v89 rows lack the Auto posture are dropped.
+    expect(decoded.statuses.windows.map((status) => status.kind)).toEqual(["kimi", "opencode"]);
+    expect(decoded.statuses.fromCache).toBe(false);
+  });
+
+  it("re-probes v90 rows of providers whose default posture moved to Trusted", () => {
     const row = (kind: string) => ({
       kind,
       label: kind,
@@ -269,7 +295,7 @@ describe("decodeAgentStatusCache", () => {
       },
     });
     const decoded = decodeAgentStatusCache({
-      version: 89,
+      version: 90,
       windows: [
         "claude",
         "codex",
@@ -279,6 +305,7 @@ describe("decodeAgentStatusCache", () => {
         "deepseek",
         "fx",
         "acp-generic:example",
+        "antigravity",
         "qoder",
         "opencode",
         "kimi:work",
@@ -287,6 +314,7 @@ describe("decodeAgentStatusCache", () => {
     });
     expect(decoded.state).toBe("available");
     expect(decoded.statuses.windows.map((status) => status.kind)).toEqual([
+      "antigravity",
       "qoder",
       "opencode",
       "kimi:work",
