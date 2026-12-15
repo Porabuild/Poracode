@@ -123,15 +123,139 @@ const CLIENT_PROOF_DOMAIN = "poracode-chrome-bridge/client-proof/v1";
 const SERVER_PROOF_DOMAIN = "poracode-chrome-bridge/server-proof/v1";
 const HEX_256 = /^[0-9a-f]{64}$/;
 /** Host requests that read or control the browser; served only to a proven bridge. */
-const RELAY_REQUESTS = new Set(["listTabs", "attach", "openTab", "detach", "cdp"]);
+const RELAY_REQUESTS = new Set([
+  "listTabs",
+  "attach",
+  "resolveSessionTab",
+  "openTab",
+  "detach",
+  "cdp",
+]);
 const NATIVE_HOST_TIMEOUT_MS = 3000;
 /** Native-host retries for an unauthenticated connection, while the sidebar asks. */
 const NATIVE_RETRY_MS = 10000;
 const HELLO_ACK_TIMEOUT_MS = 5000;
 const SIDEBAR_REQUEST_TIMEOUT_MS = 5000;
 const LEGACY_HOST = "legacy";
+const PENDING_FOCUS_TTL_MS = 30000;
+const THREAD_FOCUS_TTL_MS = 10 * 60 * 1000;
+const MAX_SIDEBAR_THREADS = 64;
+const NAVIGATE_ATTACH_TIMEOUT_MS = 3000;
+const NAVIGATE_ATTACH_POLL_MS = 50;
 /** tabIds we currently hold a debugger attachment on. */
 const attachedTabs = new Set();
+
+const sidebarState = {
+  focusByThread: {},
+  openByThread: {},
+  titlesByThread: {},
+  pendingFocusByWindow: {},
+};
+
+const hasOwn = (obj, key) =>
+  obj != null && typeof obj === "object" && Object.prototype.hasOwnProperty.call(obj, key);
+
+function isPlainRecord(value) {
+  return Boolean(value) && typeof value === "object" && !Array.isArray(value);
+}
+
+function restoreValidatedMap(value, validateEntry) {
+  if (!isPlainRecord(value)) return {};
+  const result = {};
+  for (const [k, raw] of Object.entries(value)) {
+    if (!readSidebarThreadId(k)) continue;
+    const valid = validateEntry(raw);
+    if (valid !== null) result[k] = valid;
+  }
+  return result;
+}
+
+function validateRestoredFocus(raw) {
+  if (!isPlainRecord(raw)) return null;
+  if (typeof raw.at !== "number" || !Number.isFinite(raw.at)) return null;
+  const tabId = readValidTabId(raw.tabId);
+  const windowId = readValidWindowId(raw.windowId);
+  if (tabId === null && windowId === null) return null;
+  return buildFocusEntry(tabId, windowId, raw.at, raw.consumed === true);
+}
+
+function validateRestoredOpen(raw) {
+  if (!isPlainRecord(raw)) return null;
+  const windowId = readValidWindowId(raw.windowId);
+  const at = typeof raw.at === "number" && Number.isFinite(raw.at) ? raw.at : 0;
+  return { ...(windowId !== null ? { windowId } : {}), at };
+}
+
+function restorePendingFocusByWindow(saved) {
+  if (isPlainRecord(saved.pendingFocusByWindow)) {
+    const restored = {};
+    for (const [k, raw] of Object.entries(saved.pendingFocusByWindow)) {
+      if (!readSidebarThreadId(k)) continue;
+      if (!isPlainRecord(raw) || typeof raw.at !== "number" || !Number.isFinite(raw.at)) continue;
+      const tabId = readValidTabId(raw.tabId);
+      const windowId = readValidWindowId(raw.windowId);
+      if (tabId === null && windowId === null) continue;
+      restored[k] = {
+        ...(tabId !== null ? { tabId } : {}),
+        ...(windowId !== null ? { windowId } : {}),
+        at: raw.at,
+      };
+    }
+    return restored;
+  }
+  if (
+    isPlainRecord(saved.pendingFocus) &&
+    typeof saved.pendingFocus.at === "number" &&
+    Number.isFinite(saved.pendingFocus.at)
+  ) {
+    const tabId = readValidTabId(saved.pendingFocus.tabId);
+    const windowId = readValidWindowId(saved.pendingFocus.windowId);
+    if (tabId !== null || windowId !== null) {
+      return {
+        [pendingFocusWindowKey(windowId)]: {
+          ...(tabId !== null ? { tabId } : {}),
+          ...(windowId !== null ? { windowId } : {}),
+          at: saved.pendingFocus.at,
+        },
+      };
+    }
+  }
+  return {};
+}
+
+const sidebarStateRestored = (async () => {
+  try {
+    const saved = (await chrome.storage.session?.get("sidebarState"))?.sidebarState;
+    if (!isPlainRecord(saved)) return;
+    sidebarState.focusByThread = restoreValidatedMap(saved.focusByThread, validateRestoredFocus);
+    sidebarState.openByThread = restoreValidatedMap(saved.openByThread, validateRestoredOpen);
+    sidebarState.titlesByThread = restoreValidatedMap(saved.titlesByThread, normalizeGroupTitle);
+    sidebarState.pendingFocusByWindow = restorePendingFocusByWindow(saved);
+  } catch {}
+})();
+
+function trimSidebarMap(map, limit = MAX_SIDEBAR_THREADS) {
+  const keys = Object.keys(map);
+  if (keys.length <= limit) return;
+  const excess = keys.length - limit;
+  for (let i = 0; i < excess; i += 1) {
+    delete map[keys[i]];
+  }
+}
+
+function setBoundedEntry(map, key, value) {
+  delete map[key];
+  map[key] = value;
+  trimSidebarMap(map);
+}
+
+function saveSidebarState() {
+  trimSidebarMap(sidebarState.focusByThread);
+  trimSidebarMap(sidebarState.openByThread);
+  trimSidebarMap(sidebarState.titlesByThread);
+  trimSidebarMap(sidebarState.pendingFocusByWindow);
+  void chrome.storage.session?.set({ sidebarState }).catch(() => {});
+}
 
 function isOpen() {
   return ws && ws.readyState === WebSocket.OPEN;
@@ -489,54 +613,13 @@ async function handleRequest(data, socket) {
       });
       return;
     }
-    if (type === "attach") {
-      const tab = await resolveTargetTab(msg.tabId);
-      await debuggerAttach(tab.id);
-      reply(id, {
-        tab: { tabId: tab.id, url: tab.url || "", title: tab.title || "", active: !!tab.active },
-      });
-      return;
-    }
-    if (type === "openTab") {
-      // Background workspace: prefer REUSING an existing tab in the thread's tab
-      // group (navigating it) so the agent doesn't pile up tabs; only create a
-      // new one when none exists or newTab was requested. Tabs are never closed.
-      const spec = groupSpec(msg);
-      const reuse = msg.reuse !== false;
-      const existing = reuse ? await findWorkspaceTab(spec) : null;
-      if (existing) {
-        if (msg.url) await chrome.tabs.update(existing.id, { url: msg.url });
-        // Keep the group's label in sync with the (evolving) task title on reuse.
-        await addToGroup(existing.id, spec);
-        await debuggerAttach(existing.id);
-        reply(id, {
-          tab: {
-            tabId: existing.id,
-            url: msg.url || existing.url || "",
-            title: existing.title || "",
-            active: !!existing.active,
-            reused: true,
-          },
-        });
-        return;
-      }
-      const created = await chrome.tabs.create({ url: msg.url || "about:blank", active: false });
-      await addToGroup(created.id, spec);
-      await debuggerAttach(created.id);
-      reply(id, {
-        tab: {
-          tabId: created.id,
-          url: created.url || msg.url || "",
-          title: created.title || "",
-          active: false,
-          reused: false,
-        },
-      });
-      return;
-    }
-    if (type === "detach") {
-      if (typeof msg.tabId === "number") await debuggerDetach(msg.tabId);
-      reply(id, { ok: true });
+    if (
+      type === "attach" ||
+      type === "resolveSessionTab" ||
+      type === "openTab" ||
+      type === "detach"
+    ) {
+      await withTabLifecycleLock(() => handleTabLifecycleRequest(type, msg, id));
       return;
     }
     if (type === "cdp") {
@@ -557,6 +640,178 @@ async function handleRequest(data, socket) {
   }
 }
 
+let tabLifecycleQueue = Promise.resolve();
+function withTabLifecycleLock(fn) {
+  const run = tabLifecycleQueue.then(fn, fn);
+  tabLifecycleQueue = run.then(
+    () => undefined,
+    () => undefined,
+  );
+  return run;
+}
+
+function assertTabStillAttached(tabId) {
+  if (!attachedTabs.has(tabId)) {
+    throw new Error(`tab ${tabId} detached during grouping`);
+  }
+}
+
+async function handleTabLifecycleRequest(type, msg, id) {
+  if (type === "attach") {
+    await sidebarStateRestored;
+    const spec = groupSpec(msg);
+    const tab = await resolveTargetTab(msg.tabId, spec.key);
+    await debuggerAttach(tab.id);
+    if (
+      spec.key !== DEFAULT_GROUP_KEY &&
+      hasOwn(sidebarState.focusByThread, spec.key) &&
+      !sidebarState.focusByThread[spec.key].consumed
+    ) {
+      sidebarState.focusByThread[spec.key].consumed = true;
+      saveSidebarState();
+    }
+    await addToGroup(tab.id, spec, {
+      windowId: tab.windowId,
+      isWorkspaceTab: isBlankOrNewTabUrl(tab.pendingUrl || tab.url || ""),
+    });
+    assertTabStillAttached(tab.id);
+    reply(id, {
+      tab: { tabId: tab.id, url: tab.url || "", title: tab.title || "", active: !!tab.active },
+    });
+    return;
+  }
+  if (type === "resolveSessionTab") {
+    await sidebarStateRestored;
+    const spec = groupSpec(msg);
+    if (spec.key === DEFAULT_GROUP_KEY) {
+      reply(id, { tab: null });
+      return;
+    }
+    let tab = await resolveFocusedSidebarTab(spec.key, { consume: true });
+    if (!tab) {
+      const groupId = await resolveGroup(spec);
+      if (groupId != null) {
+        try {
+          const groupTabs = await chrome.tabs.query({ groupId });
+          if (Array.isArray(groupTabs) && groupTabs.length > 0) {
+            tab = groupTabs.find((t) => t.active) ?? groupTabs[0] ?? null;
+          }
+        } catch {}
+      }
+    }
+    if (!tab || typeof tab.id !== "number") {
+      reply(id, { tab: null });
+      return;
+    }
+    if (isBlankOrNewTabUrl(tab.pendingUrl || tab.url || "")) {
+      await addToGroup(tab.id, spec, { windowId: tab.windowId, isWorkspaceTab: true });
+      try {
+        await debuggerAttach(tab.id);
+      } catch (err) {
+        if (isNonDebuggableError(err)) {
+          reply(id, { tab: null, groupedTabId: tab.id });
+          return;
+        }
+        throw err;
+      }
+    } else {
+      try {
+        await debuggerAttach(tab.id);
+      } catch (err) {
+        if (isNonDebuggableError(err)) {
+          reply(id, { tab: null });
+          return;
+        }
+        throw err;
+      }
+      await addToGroup(tab.id, spec, { windowId: tab.windowId, isWorkspaceTab: false });
+      assertTabStillAttached(tab.id);
+    }
+    reply(id, {
+      tab: {
+        tabId: tab.id,
+        url: tab.url || "",
+        title: tab.title || "",
+        active: !!tab.active,
+      },
+    });
+    return;
+  }
+  if (type === "openTab") {
+    // Background workspace: prefer REUSING an existing workspace tab in the
+    // thread's tab group (navigating it) so the agent doesn't pile up tabs;
+    // only create a new one when none exists or newTab was requested. Tabs are never closed.
+    await sidebarStateRestored;
+    const spec = groupSpec(msg);
+    const reuse = msg.reuse !== false;
+    const existing = reuse ? await findWorkspaceTab(spec) : null;
+    if (existing) {
+      if (msg.url) {
+        await chrome.tabs.update(existing.id, { url: msg.url });
+        await debuggerAttachAfterNavigate(existing.id, true);
+        await addToGroup(existing.id, spec, {
+          windowId: existing.windowId,
+          isWorkspaceTab: true,
+        });
+        assertTabStillAttached(existing.id);
+        reply(id, {
+          tab: {
+            tabId: existing.id,
+            url: msg.url || existing.url || "",
+            title: existing.title || "",
+            active: !!existing.active,
+            reused: true,
+          },
+        });
+        return;
+      }
+      try {
+        await debuggerAttachAfterNavigate(existing.id, false);
+        await addToGroup(existing.id, spec, {
+          windowId: existing.windowId,
+          isWorkspaceTab: true,
+        });
+        assertTabStillAttached(existing.id);
+        reply(id, {
+          tab: {
+            tabId: existing.id,
+            url: existing.url || "",
+            title: existing.title || "",
+            active: !!existing.active,
+            reused: true,
+          },
+        });
+        return;
+      } catch (err) {
+        if (!isNonDebuggableError(err)) throw err;
+        // An unnavigated New Tab cannot be attached with no URL; create a blank workspace tab.
+      }
+    }
+    const targetWindowId = await resolveWorkspaceWindowId(spec);
+    const created = await createWorkspaceTab(msg.url || "about:blank", targetWindowId);
+    await debuggerAttachAfterNavigate(created.id, Boolean(msg.url));
+    await addToGroup(created.id, spec, {
+      windowId: created.windowId,
+      isWorkspaceTab: true,
+    });
+    assertTabStillAttached(created.id);
+    reply(id, {
+      tab: {
+        tabId: created.id,
+        url: created.url || msg.url || "",
+        title: created.title || "",
+        active: false,
+        reused: false,
+      },
+    });
+    return;
+  }
+  if (type === "detach") {
+    if (typeof msg.tabId === "number") await debuggerDetach(msg.tabId);
+    reply(id, { ok: true });
+  }
+}
+
 function reply(id, payload) {
   if (typeof id !== "number") return;
   send({ id, type: "result", ok: true, ...payload });
@@ -567,61 +822,258 @@ function replyError(id, error) {
   send({ id, type: "result", ok: false, error });
 }
 
-async function resolveTargetTab(tabId) {
+function readSidebarThreadId(value) {
+  return typeof value === "string" &&
+    value.length > 0 &&
+    value !== "__proto__" &&
+    value !== "constructor" &&
+    value !== "prototype" &&
+    !hasOwn(Object.prototype, value)
+    ? value
+    : null;
+}
+
+function readValidTabId(value) {
+  return typeof value === "number" && Number.isSafeInteger(value) && value >= 0 ? value : null;
+}
+
+function readValidWindowId(value) {
+  return typeof value === "number" && Number.isSafeInteger(value) ? value : null;
+}
+
+function normalizeGroupTitle(value) {
+  if (typeof value !== "string") return null;
+  const trimmed = value.trim();
+  return trimmed ? trimmed.slice(0, 60) : null;
+}
+
+function isBlankOrNewTabUrl(url) {
+  if (!url) return true;
+  const normalized = String(url).trim().toLowerCase();
+  return (
+    normalized === "about:blank" ||
+    normalized === "about:newtab" ||
+    /^(?:chrome|edge|brave):\/\/newtab\/?$/.test(normalized)
+  );
+}
+
+function isNonDebuggableError(err) {
+  return /Cannot access|Cannot attach to this target/i.test(
+    err && err.message ? err.message : String(err),
+  );
+}
+
+function pendingFocusWindowKey(windowId) {
+  return typeof windowId === "number" ? String(windowId) : "default";
+}
+
+function buildFocusEntry(tabId, windowId, at, consumed = false) {
+  return {
+    ...(typeof tabId === "number" ? { tabId } : {}),
+    ...(typeof windowId === "number" ? { windowId } : {}),
+    consumed,
+    at,
+  };
+}
+
+function claimPendingFocusForThread(threadId, targetWindowId = null) {
+  if (hasOwn(sidebarState.focusByThread, threadId)) return false;
+  const exactKey = pendingFocusWindowKey(targetWindowId);
+  let key = hasOwn(sidebarState.pendingFocusByWindow, exactKey) ? exactKey : null;
+  if (!key && hasOwn(sidebarState.pendingFocusByWindow, "default")) {
+    key = "default";
+  }
+  if (!key) return false;
+  const pending = sidebarState.pendingFocusByWindow[key];
+  delete sidebarState.pendingFocusByWindow[key];
+  if (!isPlainRecord(pending)) return true;
+  const fresh = typeof pending.at === "number" && Date.now() - pending.at <= PENDING_FOCUS_TTL_MS;
+  if (!fresh) return true;
+  setBoundedEntry(
+    sidebarState.focusByThread,
+    threadId,
+    buildFocusEntry(pending.tabId, pending.windowId, pending.at, false),
+  );
+  return true;
+}
+
+async function getTabOrNull(tabId) {
+  if (typeof tabId !== "number") return null;
+  try {
+    const tab = await chrome.tabs.get(tabId);
+    return tab && typeof tab.id === "number" ? tab : null;
+  } catch {
+    return null;
+  }
+}
+
+async function getActiveTabInWindow(windowId) {
+  if (typeof windowId !== "number") return null;
+  try {
+    const tabs = await chrome.tabs.query({ active: true, windowId });
+    return tabs && tabs[0] && typeof tabs[0].id === "number" ? tabs[0] : null;
+  } catch {
+    return null;
+  }
+}
+
+async function resolveFocusedSidebarTab(threadKey, { consume = false } = {}) {
+  if (!readSidebarThreadId(threadKey) || threadKey === DEFAULT_GROUP_KEY) return null;
+  let dirty = false;
+  if (!hasOwn(sidebarState.focusByThread, threadKey)) {
+    const openEntry = hasOwn(sidebarState.openByThread, threadKey)
+      ? sidebarState.openByThread[threadKey]
+      : null;
+    dirty = claimPendingFocusForThread(threadKey, readValidWindowId(openEntry?.windowId));
+  }
+  const focus = hasOwn(sidebarState.focusByThread, threadKey)
+    ? sidebarState.focusByThread[threadKey]
+    : null;
+  if (!focus || focus.consumed) {
+    if (dirty) saveSidebarState();
+    return null;
+  }
+  const fresh = typeof focus.at === "number" && Date.now() - focus.at <= THREAD_FOCUS_TTL_MS;
+  if (!fresh) {
+    delete sidebarState.focusByThread[threadKey];
+    saveSidebarState();
+    return null;
+  }
+  if (consume) {
+    focus.consumed = true;
+    dirty = true;
+  }
+  if (dirty) saveSidebarState();
+  if (typeof focus.tabId === "number") {
+    return getTabOrNull(focus.tabId);
+  }
+  return getActiveTabInWindow(focus.windowId);
+}
+
+async function resolveTargetTab(tabId, threadKey) {
   if (typeof tabId === "number") {
     const tab = await chrome.tabs.get(tabId);
     if (!tab || typeof tab.id !== "number") throw new Error(`tab ${tabId} not found`);
     return tab;
   }
+  const focusedTab = await resolveFocusedSidebarTab(threadKey);
+  if (focusedTab) return focusedTab;
+  const open =
+    readSidebarThreadId(threadKey) && hasOwn(sidebarState.openByThread, threadKey)
+      ? sidebarState.openByThread[threadKey]
+      : null;
+  const openTab = await getActiveTabInWindow(open?.windowId);
+  if (openTab) return openTab;
   const [active] = await chrome.tabs.query({ active: true, lastFocusedWindow: true });
   if (!active || typeof active.id !== "number") throw new Error("no active tab");
   return active;
 }
 
-/** Normalize an openTab message into a { key, title, color } group spec. */
+/** Normalize an openTab/attach/resolveSessionTab message into a { key, title, color } group spec. */
 function groupSpec(msg) {
-  const key = typeof msg.groupKey === "string" && msg.groupKey ? msg.groupKey : DEFAULT_GROUP_KEY;
+  const key = readSidebarThreadId(msg.groupKey) ?? DEFAULT_GROUP_KEY;
+  const cachedTitle =
+    key !== DEFAULT_GROUP_KEY && hasOwn(sidebarState.titlesByThread, key)
+      ? sidebarState.titlesByThread[key]
+      : null;
   const title =
-    typeof msg.groupTitle === "string" && msg.groupTitle.trim()
-      ? msg.groupTitle.trim().slice(0, 60)
-      : DEFAULT_GROUP_TITLE;
+    normalizeGroupTitle(cachedTitle) ?? normalizeGroupTitle(msg.groupTitle) ?? DEFAULT_GROUP_TITLE;
   const color =
     typeof msg.groupColor === "string" && msg.groupColor ? msg.groupColor : DEFAULT_GROUP_COLOR;
   return { key, title, color };
 }
 
-/** thread key -> { groupId, title }, persisted so it survives worker eviction. */
+let groupLock = Promise.resolve();
+function withGroupLock(fn) {
+  const run = groupLock.then(fn, fn);
+  groupLock = run.then(
+    () => undefined,
+    () => undefined,
+  );
+  return run;
+}
+
+/** thread key -> { groupId, title, workspaceTabId? }, persisted so it survives worker eviction. */
 async function loadGroupMap() {
   const { threadGroups } = await chrome.storage.local.get("threadGroups");
-  return threadGroups && typeof threadGroups === "object" ? threadGroups : {};
+  return isPlainRecord(threadGroups) ? threadGroups : {};
 }
 
-async function rememberGroup(key, groupId, title) {
-  const map = await loadGroupMap();
-  map[key] = { groupId, title };
-  await chrome.storage.local.set({ threadGroups: map });
-}
-
-async function forgetGroup(key) {
-  const map = await loadGroupMap();
-  if (map[key]) {
-    delete map[key];
+function rememberGroup(key, groupId, title, workspaceTabId) {
+  if (!readSidebarThreadId(key)) return Promise.resolve();
+  return withGroupLock(async () => {
+    const map = await loadGroupMap();
+    const existing = hasOwn(map, key) && isPlainRecord(map[key]) ? map[key] : {};
+    const nextWorkspaceTabId =
+      workspaceTabId === null
+        ? undefined
+        : typeof workspaceTabId === "number"
+          ? workspaceTabId
+          : typeof existing.workspaceTabId === "number"
+            ? existing.workspaceTabId
+            : undefined;
+    map[key] = {
+      groupId,
+      title,
+      ...(nextWorkspaceTabId !== undefined ? { workspaceTabId: nextWorkspaceTabId } : {}),
+    };
     await chrome.storage.local.set({ threadGroups: map });
+  });
+}
+
+function forgetGroup(key) {
+  if (!readSidebarThreadId(key)) return Promise.resolve();
+  return withGroupLock(async () => {
+    const map = await loadGroupMap();
+    if (hasOwn(map, key)) {
+      delete map[key];
+      await chrome.storage.local.set({ threadGroups: map });
+    }
+  });
+}
+
+function syncExistingGroupTitle(threadId, cleanTitle) {
+  if (!readSidebarThreadId(threadId) || !cleanTitle || !chrome.tabGroups?.get) {
+    return Promise.resolve();
   }
+  return withGroupLock(async () => {
+    const map = await loadGroupMap();
+    const entry = hasOwn(map, threadId) ? map[threadId] : null;
+    if (!entry || typeof entry.groupId !== "number") return;
+    const latestTitle =
+      (hasOwn(sidebarState.titlesByThread, threadId) && sidebarState.titlesByThread[threadId]) ||
+      cleanTitle;
+    try {
+      const group = await chrome.tabGroups.get(entry.groupId);
+      if (!group) return;
+      if (group.title !== latestTitle) {
+        await chrome.tabGroups.update(entry.groupId, { title: latestTitle });
+      }
+      const nextMap = await loadGroupMap();
+      const latestEntry = hasOwn(nextMap, threadId) ? nextMap[threadId] : null;
+      if (!latestEntry || latestEntry.groupId !== entry.groupId) return;
+      nextMap[threadId] = { ...latestEntry, title: latestTitle };
+      await chrome.storage.local.set({ threadGroups: nextMap });
+    } catch {}
+  });
 }
 
 /**
- * Resolve the live chrome groupId for a thread's group, tolerating a stale
- * remembered id and falling back to a title match (so a group survives a fresh
- * worker even before it's been remembered).
+ * Resolve the live chrome groupId (+ windowId) for a thread's group, tolerating
+ * a stale remembered id and falling back to a title match for the default
+ * group. Respects window boundaries so a tab is never moved across windows.
  */
-async function resolveGroup(spec) {
+async function resolveGroupInfo(spec, targetWindowId = null) {
   const map = await loadGroupMap();
-  const entry = map[spec.key];
+  const entry = readSidebarThreadId(spec.key) && hasOwn(map, spec.key) ? map[spec.key] : null;
   if (entry && typeof entry.groupId === "number") {
     try {
-      await chrome.tabGroups.get(entry.groupId);
-      return entry.groupId;
+      const group = await chrome.tabGroups.get(entry.groupId);
+      const windowId = readValidWindowId(group?.windowId);
+      if (typeof targetWindowId === "number" && windowId !== null && windowId !== targetWindowId) {
+        return null;
+      }
+      return { groupId: entry.groupId, windowId };
     } catch {
       await forgetGroup(spec.key);
     }
@@ -632,23 +1084,68 @@ async function resolveGroup(spec) {
   if (spec.key === DEFAULT_GROUP_KEY) {
     try {
       const groups = await chrome.tabGroups.query({ title: spec.title });
-      if (groups && groups[0]) {
-        await rememberGroup(spec.key, groups[0].id, spec.title);
-        return groups[0].id;
+      const match = Array.isArray(groups)
+        ? groups.find(
+            (g) =>
+              typeof targetWindowId !== "number" ||
+              typeof g?.windowId !== "number" ||
+              g.windowId === targetWindowId,
+          )
+        : null;
+      if (match) {
+        await rememberGroup(spec.key, match.id, spec.title);
+        return { groupId: match.id, windowId: readValidWindowId(match.windowId) };
       }
     } catch {}
   }
   return null;
 }
 
-/** The first still-open tab in the thread's group, or null. Used to reuse the
- *  agent's background workspace instead of opening a new tab each time. */
+async function resolveGroup(spec, targetWindowId = null) {
+  return (await resolveGroupInfo(spec, targetWindowId))?.groupId ?? null;
+}
+
+async function resolveWorkspaceWindowId(spec) {
+  const groupInfo = await resolveGroupInfo(spec);
+  if (groupInfo?.windowId != null) return groupInfo.windowId;
+  if (spec.key === DEFAULT_GROUP_KEY) return null;
+  const openEntry = hasOwn(sidebarState.openByThread, spec.key)
+    ? sidebarState.openByThread[spec.key]
+    : null;
+  const openWindowId = readValidWindowId(openEntry?.windowId);
+  if (openWindowId !== null) return openWindowId;
+  const focusEntry = hasOwn(sidebarState.focusByThread, spec.key)
+    ? sidebarState.focusByThread[spec.key]
+    : null;
+  return readValidWindowId(focusEntry?.windowId);
+}
+
+async function createWorkspaceTab(url, targetWindowId) {
+  if (typeof targetWindowId === "number") {
+    try {
+      return await chrome.tabs.create({ url, active: false, windowId: targetWindowId });
+    } catch {}
+  }
+  return chrome.tabs.create({ url, active: false });
+}
+
+/** The reusable background workspace tab in the thread's group, or null. */
 async function findWorkspaceTab(spec) {
+  const map = await loadGroupMap();
+  const entry = readSidebarThreadId(spec.key) && hasOwn(map, spec.key) ? map[spec.key] : null;
   const groupId = await resolveGroup(spec);
   if (groupId == null) return null;
   try {
     const tabs = await chrome.tabs.query({ groupId });
-    return tabs && tabs[0] ? tabs[0] : null;
+    if (!Array.isArray(tabs) || tabs.length === 0) return null;
+    if (typeof entry?.workspaceTabId === "number") {
+      const workspace = tabs.find((t) => t.id === entry.workspaceTabId);
+      if (workspace) return workspace;
+    }
+    const blank = tabs.find((t) => isBlankOrNewTabUrl(t.pendingUrl || t.url || ""));
+    if (blank) return blank;
+    if (spec.key === DEFAULT_GROUP_KEY) return tabs[0] ?? null;
+    return null;
   } catch {
     return null;
   }
@@ -656,50 +1153,92 @@ async function findWorkspaceTab(spec) {
 
 /** Add a tab to the thread's group, creating + labelling it on first use and
  *  keeping the title in sync with the evolving task title. */
-async function addToGroup(tabId, spec) {
+async function addToGroup(tabId, spec, opts = {}) {
   try {
-    const existing = await resolveGroup(spec);
+    if (!chrome.tabs?.group || !chrome.tabGroups?.update) return;
+    const existing = await resolveGroup(spec, opts.windowId);
+    const workspaceArg = opts.isWorkspaceTab ? tabId : undefined;
     if (existing != null) {
       await chrome.tabs.group({ tabIds: [tabId], groupId: existing });
       try {
         await chrome.tabGroups.update(existing, { title: spec.title });
       } catch {}
-      await rememberGroup(spec.key, existing, spec.title);
+      await rememberGroup(spec.key, existing, spec.title, workspaceArg);
     } else {
       const groupId = await chrome.tabs.group({ tabIds: [tabId] });
       await chrome.tabGroups.update(groupId, { title: spec.title, color: spec.color });
-      await rememberGroup(spec.key, groupId, spec.title);
+      await rememberGroup(spec.key, groupId, spec.title, workspaceArg);
     }
   } catch {
     // Grouping is best-effort; the tab still works ungrouped.
   }
 }
 
-async function debuggerAttach(tabId) {
-  for (const attachedTabId of Array.from(attachedTabs)) {
-    if (attachedTabId !== tabId) await debuggerDetach(attachedTabId);
+let debuggerQueue = Promise.resolve();
+function withDebuggerLock(fn) {
+  const run = debuggerQueue.then(fn, fn);
+  debuggerQueue = run.then(
+    () => undefined,
+    () => undefined,
+  );
+  return run;
+}
+
+async function debuggerAttachAfterNavigate(tabId, navigated) {
+  if (!navigated) {
+    await debuggerAttach(tabId);
+    return;
   }
-  return new Promise((resolve, reject) => {
-    chrome.debugger.attach({ tabId }, DEBUGGER_PROTOCOL_VERSION, () => {
-      const err = chrome.runtime.lastError;
-      if (err && !/already attached/i.test(err.message || "")) {
-        reject(new Error(err.message));
-        return;
+  const deadline = Date.now() + NAVIGATE_ATTACH_TIMEOUT_MS;
+  const maxAttempts = Math.ceil(NAVIGATE_ATTACH_TIMEOUT_MS / NAVIGATE_ATTACH_POLL_MS) + 1;
+  let lastErr;
+  for (let attempt = 0; attempt < maxAttempts; attempt += 1) {
+    try {
+      await debuggerAttach(tabId);
+      return;
+    } catch (err) {
+      lastErr = err;
+      if (!isNonDebuggableError(err) || Date.now() >= deadline) throw err;
+      await new Promise((resolve) => setTimeout(resolve, NAVIGATE_ATTACH_POLL_MS));
+    }
+  }
+  throw lastErr;
+}
+
+function detachAttachedTab(tabId, reason) {
+  return new Promise((resolve) => {
+    chrome.debugger.detach({ tabId }, () => {
+      void chrome.runtime.lastError;
+      const removed = attachedTabs.delete(tabId);
+      if (removed && reason) {
+        send({ type: "detached", tabId, reason });
       }
-      attachedTabs.add(tabId);
       resolve();
     });
   });
 }
 
-function debuggerDetach(tabId) {
-  return new Promise((resolve) => {
-    chrome.debugger.detach({ tabId }, () => {
-      void chrome.runtime.lastError;
-      attachedTabs.delete(tabId);
-      resolve();
+function debuggerAttach(tabId) {
+  return withDebuggerLock(async () => {
+    for (const attachedTabId of Array.from(attachedTabs)) {
+      if (attachedTabId !== tabId) await detachAttachedTab(attachedTabId, "replaced");
+    }
+    await new Promise((resolve, reject) => {
+      chrome.debugger.attach({ tabId }, DEBUGGER_PROTOCOL_VERSION, () => {
+        const err = chrome.runtime.lastError;
+        if (err && !/already attached/i.test(err.message || "")) {
+          reject(new Error(err.message));
+          return;
+        }
+        attachedTabs.add(tabId);
+        resolve();
+      });
     });
   });
+}
+
+function debuggerDetach(tabId) {
+  return withDebuggerLock(() => detachAttachedTab(tabId));
 }
 
 function detachAll() {
@@ -848,13 +1387,122 @@ function requestSidebarBootstrap() {
   });
 }
 
+function updateThreadTitleState(threadId, rawTitle) {
+  if (typeof rawTitle !== "string") return null;
+  const cleanTitle = normalizeGroupTitle(rawTitle);
+  if (cleanTitle) {
+    setBoundedEntry(sidebarState.titlesByThread, threadId, cleanTitle);
+    return cleanTitle;
+  }
+  delete sidebarState.titlesByThread[threadId];
+  return null;
+}
+
+async function handleSetSidebarThreadFocus(message) {
+  await sidebarStateRestored;
+  const threadId = readSidebarThreadId(message.threadId);
+  const tabId = readValidTabId(message.tabId);
+  const windowId = readValidWindowId(message.windowId);
+  const now = Date.now();
+  let syncTitle = null;
+  if (threadId) {
+    syncTitle = updateThreadTitleState(threadId, message.title);
+    setBoundedEntry(
+      sidebarState.focusByThread,
+      threadId,
+      buildFocusEntry(tabId, windowId, now, false),
+    );
+  } else {
+    setBoundedEntry(sidebarState.pendingFocusByWindow, pendingFocusWindowKey(windowId), {
+      ...(tabId !== null ? { tabId } : {}),
+      ...(windowId !== null ? { windowId } : {}),
+      at: now,
+    });
+  }
+  saveSidebarState();
+  if (threadId && syncTitle) {
+    void syncExistingGroupTitle(threadId, syncTitle);
+  }
+  return { ok: true };
+}
+
+async function handleSetSidebarOpenThread(message) {
+  await sidebarStateRestored;
+  const threadId = readSidebarThreadId(message.threadId);
+  if (!threadId) return { ok: true };
+  const windowId = readValidWindowId(message.windowId);
+  const syncTitle = updateThreadTitleState(threadId, message.title);
+  setBoundedEntry(sidebarState.openByThread, threadId, {
+    ...(windowId !== null ? { windowId } : {}),
+    at: Date.now(),
+  });
+  claimPendingFocusForThread(threadId, windowId);
+  saveSidebarState();
+  if (syncTitle) {
+    await syncExistingGroupTitle(threadId, syncTitle);
+  }
+  return { ok: true };
+}
+
+async function handleClearSidebarOpenThread(message) {
+  await sidebarStateRestored;
+  const threadId = readSidebarThreadId(message.threadId);
+  const windowId = readValidWindowId(message.windowId);
+  if (threadId && hasOwn(sidebarState.openByThread, threadId)) {
+    const existingWindowId = sidebarState.openByThread[threadId].windowId;
+    if (
+      windowId === null ||
+      typeof existingWindowId !== "number" ||
+      existingWindowId === windowId
+    ) {
+      delete sidebarState.openByThread[threadId];
+      saveSidebarState();
+    }
+  }
+  return { ok: true };
+}
+
+async function handleClearSidebarPendingFocus(message) {
+  await sidebarStateRestored;
+  const windowId = readValidWindowId(message.windowId);
+  const key = pendingFocusWindowKey(windowId);
+  if (hasOwn(sidebarState.pendingFocusByWindow, key)) {
+    delete sidebarState.pendingFocusByWindow[key];
+    saveSidebarState();
+  }
+  return { ok: true };
+}
+
+function isTrustedExtensionSender(sender) {
+  if (!chrome.runtime?.id) return true;
+  if (!sender || typeof sender !== "object" || sender.tab) return false;
+  if (sender.id !== chrome.runtime.id) return false;
+  const expectedOrigin = `chrome-extension://${chrome.runtime.id}`;
+  if (typeof sender.origin === "string" && sender.origin !== expectedOrigin) return false;
+  if (typeof sender.url === "string" && !sender.url.startsWith(`${expectedOrigin}/`)) return false;
+  return true;
+}
+
+const SIDEBAR_MESSAGE_HANDLERS = {
+  setSidebarThreadFocus: handleSetSidebarThreadFocus,
+  setSidebarOpenThread: handleSetSidebarOpenThread,
+  clearSidebarOpenThread: handleClearSidebarOpenThread,
+  clearSidebarPendingFocus: handleClearSidebarPendingFocus,
+};
+
 chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
-  if (message && message.cmd === "getChatConnection") {
+  if (!isTrustedExtensionSender(_sender)) return false;
+  const cmd = message && typeof message.cmd === "string" ? message.cmd : null;
+  if (cmd === "getChatConnection") {
     sendResponse(currentChatConnection());
     return true;
   }
-  if (message && message.cmd === "getChatBootstrap") {
+  if (cmd === "getChatBootstrap") {
     chatBootstrap(message.takeOver === true).then(sendResponse, () => sendResponse(null));
+    return true;
+  }
+  if (cmd && hasOwn(SIDEBAR_MESSAGE_HANDLERS, cmd)) {
+    SIDEBAR_MESSAGE_HANDLERS[cmd](message).then(sendResponse, () => sendResponse({ ok: false }));
     return true;
   }
   return false;

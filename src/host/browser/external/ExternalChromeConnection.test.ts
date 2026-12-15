@@ -130,11 +130,17 @@ describe("ExternalChromeConnection", () => {
     await expect(promise).resolves.toEqual([{ tabId: 7, url: "https://x" }]);
   });
 
-  it("opens a background workspace tab before the first CDP command", async () => {
+  it("opens a background workspace tab before the first CDP command when no session tab applies", async () => {
     const { conn, ws } = makeConn();
     const promise = conn.sendCdp("Runtime.evaluate", { expression: "1" });
 
-    // First frame opens a background Poracode-group tab (no focus steal).
+    // First frame checks whether a sidebar or thread-group tab can be adopted.
+    const resolveReq = ws.last();
+    expect(resolveReq.type).toBe("resolveSessionTab");
+    ws.inbound({ id: resolveReq.id, type: "result", ok: true, tab: null });
+    await flush();
+
+    // Falls back to opening a background Poracode-group tab (no focus steal).
     const openReq = ws.last();
     expect(openReq.type).toBe("openTab");
     ws.inbound({
@@ -152,6 +158,242 @@ describe("ExternalChromeConnection", () => {
 
     await expect(promise).resolves.toEqual({ value: 1 });
     expect(conn.isAttached()).toBe(true);
+  });
+
+  it("adopts an existing session tab before falling back to openTab", async () => {
+    const { conn, ws } = makeConn();
+    const promise = conn.ensureWorkspace({
+      groupKey: "t1",
+      groupTitle: "Task",
+      groupColor: "blue",
+    });
+
+    const resolveReq = ws.last();
+    expect(resolveReq).toMatchObject({
+      type: "resolveSessionTab",
+      groupKey: "t1",
+      groupTitle: "Task",
+      groupColor: "blue",
+    });
+    ws.inbound({
+      id: resolveReq.id,
+      type: "result",
+      ok: true,
+      tab: { tabId: 55, url: "https://olimpusmusic.com/", title: "Olimpus", active: true },
+    });
+
+    await expect(promise).resolves.toBe(55);
+    expect(ws.sent).toHaveLength(1);
+    expect(conn.status()).toMatchObject({
+      attachedTabId: 55,
+      attachedUrl: "https://olimpusmusic.com/",
+      attachedTitle: "Olimpus",
+    });
+    conn.dispose();
+  });
+
+  it("falls back cleanly when an older extension rejects resolveSessionTab", async () => {
+    const { conn, ws } = makeConn();
+    const promise = conn.ensureWorkspace({
+      groupKey: "t1",
+      groupTitle: "Task",
+      groupColor: "blue",
+    });
+
+    const resolveReq = ws.last();
+    expect(resolveReq.type).toBe("resolveSessionTab");
+    ws.inbound({
+      id: resolveReq.id,
+      type: "result",
+      ok: false,
+      error: "unknown request: resolveSessionTab",
+    });
+    await flush();
+
+    const openReq = ws.last();
+    expect(openReq).toMatchObject({
+      type: "openTab",
+      groupKey: "t1",
+      groupTitle: "Task",
+      groupColor: "blue",
+    });
+    ws.inbound({
+      id: openReq.id,
+      type: "result",
+      ok: true,
+      tab: { tabId: 77, url: "about:blank", title: "", active: false },
+    });
+
+    await expect(promise).resolves.toBe(77);
+    conn.dispose();
+  });
+
+  it("passes thread group options on attach and lazy CDP workspace creation", async () => {
+    const { conn, ws } = makeConn();
+    const attachPromise = conn.attach(55, {
+      groupKey: "t1",
+      groupTitle: "Task",
+      groupColor: "green",
+    });
+    expect(ws.last()).toMatchObject({
+      type: "attach",
+      tabId: 55,
+      groupKey: "t1",
+      groupTitle: "Task",
+      groupColor: "green",
+    });
+    ws.inbound({
+      id: ws.last().id,
+      type: "result",
+      ok: true,
+      tab: { tabId: 55, url: "https://a.test" },
+    });
+    await attachPromise;
+
+    ws.inbound({ type: "detached", tabId: 55, reason: "canceled_by_user" });
+    const cdpPromise = conn
+      .cdpSession(undefined, { groupKey: "t1", groupTitle: "Task", groupColor: "green" })
+      .send("Page.reload");
+    expect(ws.last()).toMatchObject({
+      type: "resolveSessionTab",
+      groupKey: "t1",
+      groupTitle: "Task",
+      groupColor: "green",
+    });
+    ws.inbound({
+      id: ws.last().id,
+      type: "result",
+      ok: true,
+      tab: { tabId: 55, url: "https://a.test" },
+    });
+    await flush();
+    expect(ws.last()).toMatchObject({ type: "cdp", tabId: 55, method: "Page.reload" });
+    ws.inbound({ id: ws.last().id, type: "result", ok: true, result: {} });
+    await expect(cdpPromise).resolves.toEqual({});
+    conn.dispose();
+  });
+
+  it("does not let another thread's attachment satisfy a different groupKey in ensureWorkspace", async () => {
+    const { conn, ws } = makeConn();
+    const attachA = conn.attach(12, {
+      groupKey: "thread-a",
+      groupTitle: "Task A",
+      groupColor: "purple",
+    });
+    ws.inbound({
+      id: ws.last().id,
+      type: "result",
+      ok: true,
+      tab: { tabId: 12, url: "https://a.test" },
+    });
+    await attachA;
+
+    expect(conn.isAttachedFor("thread-a")).toBe(true);
+    expect(conn.isAttachedFor("thread-b")).toBe(false);
+
+    const workspaceB = conn.ensureWorkspace({
+      groupKey: "thread-b",
+      groupTitle: "Task B",
+      groupColor: "blue",
+    });
+    const resolveReq = ws.last();
+    expect(resolveReq).toMatchObject({
+      type: "resolveSessionTab",
+      groupKey: "thread-b",
+      groupTitle: "Task B",
+      groupColor: "blue",
+    });
+    ws.inbound({
+      id: resolveReq.id,
+      type: "result",
+      ok: true,
+      tab: { tabId: 55, url: "https://b.test", title: "Tab B", active: true },
+    });
+    await expect(workspaceB).resolves.toBe(55);
+    expect(conn.isAttachedFor("thread-b")).toBe(true);
+    expect(conn.isAttachedFor("thread-a")).toBe(false);
+    conn.dispose();
+  });
+
+  it("enforces exact scope matching on isAttachedFor across unscoped and scoped callers", async () => {
+    const { conn, ws } = makeConn();
+    const unscopedAttach = conn.attach(12);
+    ws.inbound({
+      id: ws.last().id,
+      type: "result",
+      ok: true,
+      tab: { tabId: 12, url: "https://unscoped.test" },
+    });
+    await unscopedAttach;
+
+    expect(conn.isAttachedFor(undefined)).toBe(true);
+    expect(conn.isAttachedFor("thread-b")).toBe(false);
+
+    const workspaceB = conn.ensureWorkspace({
+      groupKey: "thread-b",
+      groupTitle: "Task B",
+      groupColor: "blue",
+    });
+    expect(ws.last()).toMatchObject({ type: "resolveSessionTab", groupKey: "thread-b" });
+    ws.inbound({
+      id: ws.last().id,
+      type: "result",
+      ok: true,
+      tab: { tabId: 55, url: "https://scoped.test" },
+    });
+    await expect(workspaceB).resolves.toBe(55);
+
+    expect(conn.isAttachedFor("thread-b")).toBe(true);
+    expect(conn.isAttachedFor(undefined)).toBe(false);
+
+    const workspaceUnscoped = conn.ensureWorkspace();
+    expect(ws.last()).toMatchObject({ type: "resolveSessionTab" });
+    expect(ws.last()).not.toHaveProperty("groupKey");
+    ws.inbound({
+      id: ws.last().id,
+      type: "result",
+      ok: true,
+      tab: { tabId: 77, url: "https://global.test" },
+    });
+    await expect(workspaceUnscoped).resolves.toBe(77);
+    conn.dispose();
+  });
+
+  it("coalesces concurrent ensureWorkspace calls for the same thread group", async () => {
+    const { conn, ws } = makeConn();
+    const opts = { groupKey: "thread-c", groupTitle: "Parallel", groupColor: "cyan" };
+    const first = conn.ensureWorkspace(opts);
+    const second = conn.ensureWorkspace(opts);
+
+    expect(ws.sent).toHaveLength(1);
+    expect(ws.last()).toMatchObject({ type: "resolveSessionTab", groupKey: "thread-c" });
+
+    ws.inbound({
+      id: ws.last().id,
+      type: "result",
+      ok: true,
+      tab: { tabId: 88, url: "https://parallel.test" },
+    });
+    await expect(Promise.all([first, second])).resolves.toEqual([88, 88]);
+    conn.dispose();
+  });
+
+  it("ignores detach(expectedTabId) when attachment already switched to a newer tab", async () => {
+    const { conn, ws } = makeConn();
+    const attach = conn.attach(10, { groupKey: "t1" });
+    ws.inbound({
+      id: ws.last().id,
+      type: "result",
+      ok: true,
+      tab: { tabId: 10, url: "https://a" },
+    });
+    await attach;
+
+    const sentBefore = ws.sent.length;
+    await conn.detach(5);
+    expect(ws.sent).toHaveLength(sentBefore);
+    expect(conn.status().attachedTabId).toBe(10);
+    conn.dispose();
   });
 
   it("rejects when the extension returns ok:false", async () => {

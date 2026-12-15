@@ -11,6 +11,7 @@ import { ChatSidebarHeader } from "./ChatSidebarHeader";
 const threads = [
   {
     id: "a",
+    hostThreadId: "a",
     title: "Browser research",
     projectId: "repo-a",
     remoteServerId: "host",
@@ -18,6 +19,7 @@ const threads = [
   },
   {
     id: "b",
+    hostThreadId: "b",
     title: "Home chat",
     projectId: "home",
     remoteServerId: "host",
