@@ -1833,6 +1833,7 @@ describe("performInitialThreadLaunch host transport", () => {
       expect(mocks.bridge.startThread).toHaveBeenCalledWith(
         expect.objectContaining({ automaticPrompt: true }),
       );
+      expect(mocks.appState.requestChatScrollToPrompt).not.toHaveBeenCalled();
     });
 
     it("sends the mark alongside an already painted row", async () => {
@@ -1886,6 +1887,7 @@ describe("performInitialThreadLaunch host transport", () => {
       expect(mocks.bridge.startThread).toHaveBeenCalledWith(
         expect.objectContaining({ automaticPrompt: true }),
       );
+      expect(mocks.appState.requestChatScrollToPrompt).not.toHaveBeenCalled();
     });
 
     it("sends no mark for a typed prompt", async () => {

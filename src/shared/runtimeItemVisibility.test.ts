@@ -3,6 +3,7 @@ import {
   getRuntimeItemPayload,
   isAutomaticUserMessage,
   isVisibleRuntimeItem,
+  isVisibleUserPromptItem,
   type CheckpointRuntimeItem,
 } from "./runtimeItemVisibility";
 
@@ -73,5 +74,15 @@ describe("automatic user messages", () => {
     const assistantWithFlag = assistant({ content, automatic: true }, "Done.");
     expect(isAutomaticUserMessage(assistantWithFlag)).toBe(false);
     expect(isVisibleRuntimeItem(assistantWithFlag)).toBe(true);
+  });
+
+  it("identifies only visible top-level user prompts", () => {
+    expect(isVisibleUserPromptItem(userMessage({ content }))).toBe(true);
+    expect(isVisibleUserPromptItem(userMessage({ content, automatic: true }))).toBe(false);
+    expect(
+      isVisibleUserPromptItem({ ...userMessage({ content }), parentItemId: "subagent-1" }),
+    ).toBe(false);
+    expect(isVisibleUserPromptItem(assistant({ content }, "Done."))).toBe(false);
+    expect(isVisibleUserPromptItem(undefined)).toBe(false);
   });
 });

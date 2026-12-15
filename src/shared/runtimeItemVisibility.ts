@@ -89,6 +89,24 @@ export function isAutomaticUserMessage(item: { type: string; payload?: unknown }
   );
 }
 
+/**
+ * Whether a runtime item is a visible top-level user prompt in the chat
+ * timeline. Shared across chat prompt surfaces (scroll-to-prompt request
+ * capture and matching, sticky prompt tracking, prompt rail indexing, and
+ * composer prompt history) so hidden rows such as `automatic: true`
+ * handoff/resume prompts or subagent prompts are consistently excluded.
+ */
+export function isVisibleUserPromptItem<T extends CheckpointRuntimeItem>(
+  item: T | undefined,
+): item is T {
+  return (
+    item !== undefined &&
+    item.type === "user_message" &&
+    !item.parentItemId &&
+    isVisibleRuntimeItem(item)
+  );
+}
+
 export function isVisibleRuntimeItem(item: CheckpointRuntimeItem): boolean {
   // Plans and goals are rendered exclusively in composer docks — never inline
   // in chat. Empty completed reasoning items are already dropped at the data

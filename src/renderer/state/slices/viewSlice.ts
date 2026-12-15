@@ -1,5 +1,6 @@
 import type { AppView } from "@/shared/contracts";
 import { makeDraftPaneId, parseDraftProjectId } from "@/shared/paneId";
+import { isVisibleUserPromptItem } from "@/shared/runtimeItemVisibility";
 import { keepAlivePatch } from "./paneCacheSlice";
 import {
   adjustInsertTargetForRemoval,
@@ -31,6 +32,14 @@ import type { SavedGroupLayout } from "./types";
 import type { SliceCreator } from "./shared";
 import { usePanelStore } from "../panelStore";
 
+let nextChatScrollToPromptToken = 1;
+
+export interface ChatScrollToPromptRequest {
+  readonly token: number;
+  readonly existingPromptIds: ReadonlySet<string>;
+  readonly remaining: number;
+}
+
 export interface ViewSlice {
   view: AppView;
   /** Project id of the most recently opened unsubmitted draft, so "New thread" re-opens it. */
@@ -45,7 +54,7 @@ export interface ViewSlice {
   draftVisit: number;
   pendingComposerFocusThreadId: string | null;
   chatScrollToBottomTokens: Record<string, number>;
-  chatScrollToPromptRequests: Record<string, { afterItemId: string | null; remaining: number }>;
+  chatScrollToPromptRequests: Record<string, ChatScrollToPromptRequest>;
   /** Renderer-only anchors survive pane remounts without persisting scroll state. */
   chatPromptAnchorIds: Record<string, string>;
   /**
@@ -141,19 +150,31 @@ export const createViewSlice: SliceCreator<ViewSlice> = (set) => ({
     })),
   requestChatScrollToPrompt: (threadId, queued = false) =>
     set((state) => {
+      const previous = state.chatScrollToPromptRequests[threadId];
+      if (queued && previous) {
+        return {
+          chatScrollToPromptRequests: {
+            ...state.chatScrollToPromptRequests,
+            [threadId]: {
+              ...previous,
+              remaining: previous.remaining + 1,
+            },
+          },
+        };
+      }
       const ids = state.runtimeItemIdsByThread[threadId] ?? [];
       const items = state.runtimeItemsByIdByThread[threadId];
-      const afterItemId =
-        ids.findLast((id) => items?.[id]?.type === "user_message" && !items[id]?.parentItemId) ??
-        null;
+      const existingPromptIds = new Set<string>();
+      for (const id of ids) {
+        if (isVisibleUserPromptItem(items?.[id])) existingPromptIds.add(id);
+      }
       return {
         chatScrollToPromptRequests: {
           ...state.chatScrollToPromptRequests,
           [threadId]: {
-            afterItemId,
-            remaining: queued
-              ? (state.chatScrollToPromptRequests[threadId]?.remaining ?? 0) + 1
-              : 1,
+            token: nextChatScrollToPromptToken++,
+            existingPromptIds,
+            remaining: 1,
           },
         },
       };
