@@ -56,7 +56,13 @@ describe("ThreadWindowPlaceholder", () => {
       />,
     );
 
-    fireEvent.click(screen.getByRole("button", { name: "Close pane" }));
+    const header = document.querySelector("[data-placeholder-header]");
+    expect(header).not.toBeNull();
+    const closeButton = screen.getByRole("button", { name: "Close pane" });
+    expect(closeButton.className).toContain("poracode-overlay-header__controls");
+    expect(closeButton.querySelector(".poracode-overlay-header__controls")).toBeNull();
+
+    fireEvent.click(closeButton);
 
     expect(useAppStore.getState().view).toMatchObject({ kind: "thread", panes: ["other"] });
     expect(bridge.closeThreadWindow).not.toHaveBeenCalled();

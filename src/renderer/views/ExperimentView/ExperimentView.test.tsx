@@ -139,6 +139,21 @@ describe("ExperimentView", () => {
     expect(screen.getByText("We have a winner!")).toBeInTheDocument();
   });
 
+  it("gives the desktop header top-row drag, right-controls clearance, and full inner width", () => {
+    act(() => {
+      useExperimentStore.setState({ experiments: { [experiment.id]: experiment } });
+    });
+
+    const { container } = render(<ExperimentView experimentId={experiment.id} />);
+
+    const dragHeader = container.querySelector(".poracode-top-row-drag");
+    expect(dragHeader).not.toBeNull();
+    expect(dragHeader?.className).toContain("poracode-right-window-controls-pad");
+    const inner = dragHeader?.querySelector(".max-w-4xl");
+    expect(inner?.className).toContain("w-full");
+    expect(inner?.className).toContain("min-w-0");
+  });
+
   it("uses a wrapping touch toolbar instead of the desktop titlebar on compact", () => {
     layout.compact = true;
     act(() => {

@@ -2435,10 +2435,6 @@ msgstr "Frage stellen"
 msgid "Ask sessions not to write a separate provider memory on top of this one."
 msgstr "Sitzungen bitten, kein zusätzliches Anbieter-Gedächtnis neben diesem zu schreiben."
 
-#: src/renderer/components/providers/kimi/index.tsx
-#~ msgid "Ask When Needed"
-#~ msgstr "Bei Bedarf fragen"
-
 #: src/renderer/components/thread/ChatPane/ConversationSearchFocusView.tsx
 msgid "Assistant"
 msgstr "Assistent"
@@ -2556,10 +2552,6 @@ msgstr "Authorization: Bearer token"
 msgid "Auto"
 msgstr "Automatisch"
 
-#: src/renderer/components/providers/composerControlBuilders.tsx
-#~ msgid "Auto Approve"
-#~ msgstr "Automatisch genehmigen"
-
 #: src/renderer/components/git/PrAutomationSlider.tsx
 msgid "Auto Fix"
 msgstr "Automatisch beheben"
@@ -2575,10 +2567,6 @@ msgstr "„Automatisch beheben“ wartet auf Checks und behebt Merge-Blocker. �
 #: src/renderer/components/git/PrAutomationSlider.tsx
 msgid "Auto Merge"
 msgstr "Automatisch mergen"
-
-#: src/renderer/components/providers/deepseek/index.tsx
-#~ msgid "Auto Review"
-#~ msgstr "Automatische Prüfung"
 
 #: src/renderer/views/SettingsOverlay/parts/settingsSearchIndex.ts
 #: src/renderer/views/SettingsOverlay/parts/ThreadSettings.tsx
@@ -3146,10 +3134,6 @@ msgstr "Branch-Schutzregeln umgehen"
 #: src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/parts/PrSection.tsx
 msgid "Bypass branch protection rules (admin merge)"
 msgstr "Branch-Schutzregeln umgehen (Admin-Zusammenführung)"
-
-#: src/renderer/components/providers/deepseek/index.tsx
-#~ msgid "Bypass Permissions"
-#~ msgstr "Berechtigungen umgehen"
 
 #: src/renderer/views/ProfileOverlay/parts/CostHistory.tsx
 msgid "cache"
@@ -4126,14 +4110,6 @@ msgstr "Verbindungsaktionen schließen"
 msgid "Close Crossagent"
 msgstr "Crossagent schließen"
 
-#: src/renderer/components/thread/ChatPane/parts/items/ActiveSubAgentTile.tsx
-#~ msgid "Close Crossagents"
-#~ msgstr "Crossagents schließen"
-
-#: src/renderer/components/thread/ChatPane/parts/items/ActiveSubAgentTile.tsx
-#~ msgid "Close Crossagents panel"
-#~ msgstr "Crossagents-Bereich schließen"
-
 #: src/renderer/components/devices/DeviceWorkspace.tsx
 msgid "Close device settings"
 msgstr "Geräteeinstellungen schließen"
@@ -4261,14 +4237,6 @@ msgstr "Split schließen"
 msgid "Close subagent"
 msgstr "Subagent schließen"
 
-#: src/renderer/components/thread/ChatPane/parts/items/ActiveSubAgentTile.tsx
-#~ msgid "Close subagents"
-#~ msgstr "Subagenten schließen"
-
-#: src/renderer/components/thread/ChatPane/parts/items/ActiveSubAgentTile.tsx
-#~ msgid "Close subagents panel"
-#~ msgstr "Schließen Sie den Subagentenbereich"
-
 #: src/renderer/views/MainView/parts/RightPanel/parts/BrowserPanel/parts/BrowserTabStrip.tsx
 #: src/renderer/views/MainView/parts/RightPanel/parts/DevTerminalPanel/parts/BottomTerminalLayout.tsx
 #: src/renderer/views/MainView/parts/RightPanel/parts/DevTerminalPanel/parts/RightTerminalLayout.tsx
@@ -4296,14 +4264,6 @@ msgstr "In den Infobereich minimieren"
 #: src/renderer/components/thread/ThreadUsageBubble.tsx
 msgid "Close usage details"
 msgstr "Nutzungsdetails schließen"
-
-#: src/renderer/components/thread/ChatPane/parts/items/ActiveSubAgentTile.tsx
-#~ msgid "Close workflows"
-#~ msgstr "Workflows schließen"
-
-#: src/renderer/components/thread/ChatPane/parts/items/ActiveSubAgentTile.tsx
-#~ msgid "Close workflows panel"
-#~ msgstr "Workflow-Bereich schließen"
 
 #: src/renderer/components/devices/DeviceWorkspace.tsx
 #: src/renderer/utils/prStatus.ts
@@ -5186,6 +5146,7 @@ msgstr "Aktuelle URL kopieren"
 msgid "Copy desktop endpoint"
 msgstr "Desktop-Endpunkt kopieren"
 
+#: src/renderer/components/ui/AppToastProvider.tsx
 #: src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/parts/useGitReviewActions.ts
 msgid "Copy details"
 msgstr "Details kopieren"
@@ -6866,6 +6827,7 @@ msgstr "erledigt"
 #: src/renderer/components/providers/opencode/OpenCodePluginsSettings.tsx
 #: src/renderer/components/providers/settings/ModelProvidersSettings.tsx
 #: src/renderer/components/thread/AgentDiscoveryDoneButton.tsx
+#: src/renderer/notifications.ts
 #: src/renderer/views/MainView/parts/Sidebar/parts/SidebarProjectFilter.tsx
 #: src/renderer/views/PullRequestsOverlay/summary/LabelPicker.tsx
 #: src/renderer/views/PullRequestsOverlay/summary/ReviewerPicker.tsx
@@ -7552,6 +7514,7 @@ msgstr "Fehler"
 #: src/renderer/components/thread/ThreadErrorDock.tsx
 #: src/renderer/components/thread/ThreadHeaderStatus.tsx
 #: src/renderer/components/ui/toastContent.ts
+#: src/renderer/notifications.ts
 #: src/renderer/views/SettingsOverlay/parts/EnvironmentSettingsSection.tsx
 #: src/renderer/views/SettingsOverlay/parts/NotificationSettings.tsx
 #: src/renderer/views/SettingsOverlay/parts/settingsSearchIndex.ts
@@ -8299,6 +8262,7 @@ msgid "Finish your review"
 msgstr "Review abschließen"
 
 #: src/renderer/components/thread/ThreadHeaderStatus.tsx
+#: src/renderer/notifications.ts
 msgid "Finished"
 msgstr "Fertig"
 
@@ -8617,11 +8581,6 @@ msgstr "Mattierung der Seitenleiste im {appearance}-Modus über der System-Unsch
 #: src/renderer/i18n/sharedMessages.ts
 msgid "Frozen worktree source is not a local branch: {branch}"
 msgstr "Die eingefrorene Worktree-Quelle ist kein lokaler Branch: {branch}"
-
-#: src/renderer/components/providers/codex/index.tsx
-#: src/renderer/components/providers/composerControlBuilders.tsx
-#~ msgid "Full access"
-#~ msgstr "Voller Zugriff"
 
 #: src/renderer/components/mcp/McpServerEditor.tsx
 msgid "Full configuration"
@@ -10824,14 +10783,6 @@ msgstr "Standort"
 msgid "Location and maps"
 msgstr "Standort und Karten"
 
-#: src/renderer/views/ProjectSettingsOverlay/parts/ProjectIconPicker.tsx
-#~ msgid "Location glyph"
-#~ msgstr "Standortsymbol"
-
-#: src/renderer/components/layout/UnifiedRightPanel.tsx
-msgid "Lock panel to the open thread"
-msgstr "Panel an den offenen Thread binden"
-
 #: src/renderer/components/plugins/ComputerUsePluginSettings.tsx
 msgid "Locked Computer Use"
 msgstr "Computernutzung bei gesperrtem Mac"
@@ -11934,7 +11885,7 @@ msgid "Move device to window"
 msgstr "Gerät in ein Fenster verschieben"
 
 #: src/renderer/components/thread/PaneDragAndDrop.tsx
-#: src/renderer/components/thread/ThreadHeaderPromptTitle.tsx
+#: src/renderer/components/thread/ThreadHeaderActions.tsx
 msgid "Move pane"
 msgstr "Bereich verschieben"
 
@@ -12099,6 +12050,7 @@ msgid "Navigation controls"
 msgstr "Navigationssteuerung"
 
 #: src/renderer/components/thread/ThreadHeaderStatus.tsx
+#: src/renderer/notifications.ts
 msgid "Needs approval"
 msgstr "Braucht Genehmigung"
 
@@ -12130,6 +12082,7 @@ msgid "Needs repair"
 msgstr "Reparatur erforderlich"
 
 #: src/renderer/components/thread/ThreadHeaderStatus.tsx
+#: src/renderer/notifications.ts
 msgid "Needs reply"
 msgstr "Benötigt eine Antwort"
 
@@ -12141,10 +12094,6 @@ msgstr "Neutral"
 #: src/renderer/views/SettingsOverlay/parts/GeneralSettings.tsx
 msgid "Never"
 msgstr "Nie"
-
-#: src/renderer/components/providers/kimi/index.tsx
-#~ msgid "Never Ask"
-#~ msgstr "Nie fragen"
 
 #: src/renderer/views/SettingsOverlay/parts/MemorySettingsFields.tsx
 msgid "Never capture deleted threads"
@@ -13355,6 +13304,7 @@ msgstr "Du kannst nur deine eigenen Kommentare zu diesem Pull Request bearbeiten
 #: src/renderer/components/devices/DeviceWorkspace.tsx
 #: src/renderer/components/newsLine/useAnnouncementItems.tsx
 #: src/renderer/components/thread/ThreadUsageBubble.tsx
+#: src/renderer/components/ui/AppToastProvider.tsx
 #: src/renderer/notifications.ts
 #: src/renderer/utils/prStatus.ts
 #: src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/parts/PrSection.tsx
@@ -13531,7 +13481,7 @@ msgid "Open git review as a right-side panel or a full page."
 msgstr "Öffnen Sie Git Review als rechten Bereich oder als ganze Seite."
 
 #. placeholder {0}: index + 1
-#. placeholder {1}: gallery.length
+#. placeholder {1}: chronologicalGallery.length
 #: src/renderer/components/thread/ThreadImagesDock.tsx
 msgid "Open image {0} of {1}"
 msgstr "Bild {0} von {1} öffnen"
@@ -13743,7 +13693,7 @@ msgid "Open thread in summary"
 msgstr "Thread in der Zusammenfassung öffnen"
 
 #. placeholder {0}: index + 1
-#. placeholder {1}: videos.length
+#. placeholder {1}: chronologicalVideos.length
 #. placeholder {2}: video.name
 #: src/renderer/components/thread/ThreadImagesDock.tsx
 msgid "Open video {0} of {1}: {2}"
@@ -14710,7 +14660,6 @@ msgid "PR checks"
 msgstr "PR-Prüfungen"
 
 #: src/renderer/components/common/GithubPollingNotice.tsx
-#: src/renderer/views/MainView/parts/Sidebar/parts/GitBadge.tsx
 msgid "PR data is unavailable; cached results may be stale."
 msgstr "PR-Daten sind nicht verfügbar; zwischengespeicherte Ergebnisse sind möglicherweise veraltet."
 
@@ -16157,11 +16106,6 @@ msgstr "Pull Request wieder öffnen"
 msgid "Reorder {0}"
 msgstr "{0} neu anordnen"
 
-#: src/renderer/components/providers/UsageProviderCardView.tsx
-#: src/renderer/components/thread/ThreadDocksPanel.tsx
-#~ msgid "Reorder {label}"
-#~ msgstr "{label} neu anordnen"
-
 #: src/renderer/components/thread/ThreadFollowUpQueueItem.tsx
 msgid "Reorder queued follow-up"
 msgstr "Folgenachricht in der Warteschlange verschieben"
@@ -16531,6 +16475,7 @@ msgstr "Nur gespeicherte Nutzung auf diesem Host."
 #: src/renderer/components/thread/ThreadHistoryLoadFailureDock.tsx
 #: src/renderer/i18n/sharedMessages.ts
 #: src/renderer/state/managedRootCatalog/ManagedRootCatalogStatusNotice.tsx
+#: src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/parts/ConflictFileCard.tsx
 #: src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/parts/useSourceBranchData.ts
 #: src/renderer/views/GitReviewOverlay/parts/GitStackedDiff.tsx
 #: src/renderer/views/MainView/parts/MobileUtilityPage.tsx
@@ -19488,14 +19433,6 @@ msgstr "Zu {targetLabel} gewechselt"
 msgid "Switching starts a new thread with the same title, because the chat can only continue in place between two chat providers."
 msgstr "Beim Wechseln wird ein neuer Thread mit demselben Titel gestartet, denn der Chat kann nur zwischen zwei Chat-Anbietern an Ort und Stelle fortgesetzt werden."
 
-#: src/renderer/components/layout/UnifiedRightPanel.tsx
-msgid "Switching threads keeps this panel on the current project and worktree."
-msgstr "Beim Wechseln der Threads bleibt dieses Panel beim aktuellen Projekt und Worktree."
-
-#: src/renderer/components/layout/UnifiedRightPanel.tsx
-msgid "Switching threads updates this panel to the focused thread's project and worktree."
-msgstr "Beim Wechseln der Threads aktualisiert sich dieses Panel auf das Projekt und den Worktree des fokussierten Threads."
-
 #: src/renderer/components/thread/ThreadToolGitPreview.tsx
 #: src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/parts/CommitSyncPanel.tsx
 #: src/renderer/views/MainView/parts/Sidebar/parts/useProjectMenu.tsx
@@ -19528,6 +19465,11 @@ msgstr "Jetzt synchronisieren"
 #: src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/parts/CommitSyncPanel.tsx
 msgid "Sync options"
 msgstr "Synchronisierungsoptionen"
+
+#: src/renderer/views/SettingsOverlay/parts/GeneralSettings.tsx
+#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndex.ts
+msgid "Sync right panel to active thread"
+msgstr "Rechtes Panel mit aktivem Thread synchronisieren"
 
 #: src/renderer/views/SettingsOverlay/parts/MemorySettings.tsx
 msgid "Synced with {count} hosts; memories updated."
@@ -21694,6 +21636,7 @@ msgstr "{0} konnte nicht installiert werden."
 msgid "Unable to install {agentLabel}."
 msgstr "{agentLabel} konnte nicht installiert werden."
 
+#: src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/parts/ConflictFileCard.tsx
 #: src/renderer/views/GitReviewOverlay/parts/GitStackedDiff.tsx
 msgid "Unable to load diff."
 msgstr "Diff konnte nicht geladen werden."
@@ -22085,10 +22028,6 @@ msgstr "Inaktive Threads entladen nach (Minuten)"
 msgid "Unload Thread"
 msgstr "Thread entladen"
 
-#: src/renderer/components/layout/UnifiedRightPanel.tsx
-msgid "Unlock panel from the open thread"
-msgstr "Panel vom offenen Thread lösen"
-
 #: src/renderer/components/thread/CompactThreadHeader.tsx
 #: src/renderer/views/MainView/parts/Sidebar/parts/useThreadActionMenu.tsx
 msgid "Unmark Done"
@@ -22318,6 +22257,11 @@ msgstr "Aktualisiere den Remote-Host, um den Nebenchat mit verborgenem Kontext z
 #: src/renderer/views/SettingsOverlay/parts/PluginsSettings.tsx
 msgid "Update the remote server first."
 msgstr "Aktualisiere zuerst den Remote-Server."
+
+#: src/renderer/views/SettingsOverlay/parts/GeneralSettings.tsx
+#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndex.ts
+msgid "Update the right panel to follow the focused thread's project and worktree. Turn off to keep the panel detached."
+msgstr "Aktualisiert das rechte Panel auf das Projekt und den Worktree des fokussierten Threads. Deaktivieren, um das Panel unabhängig zu halten."
 
 #: src/renderer/views/SettingsOverlay/parts/TerminalSettings.tsx
 msgid "Update this host to configure Windows shells remotely."

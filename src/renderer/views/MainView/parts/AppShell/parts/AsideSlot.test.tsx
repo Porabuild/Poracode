@@ -36,6 +36,7 @@ describe("AsideSlot", () => {
     expect(handle.className).toContain("poracode-resize-handle--right");
     const aside = handle.nextElementSibling as HTMLElement | null;
     expect(aside?.tagName).toBe("ASIDE");
+    expect(aside?.dataset.asideOrientation).toBe("vertical");
     expect(aside?.className).toContain("border-l-0");
     expect(aside?.className).not.toContain("border-l ");
 
@@ -71,6 +72,25 @@ describe("AsideSlot", () => {
     expect(screen.getByText("panel body").closest("aside")?.style.transitionDuration).toBe(
       state.duration,
     );
+  });
+
+  it("marks horizontal panels with data-aside-orientation=horizontal", () => {
+    render(
+      <AsideSlot
+        orientation="horizontal"
+        isOpen
+        targetHeight={260}
+        onResizeStart={vi.fn<() => void>()}
+        onResizeKeyDown={vi.fn<() => void>()}
+        panelRef={createRef<HTMLDivElement>()}
+        panelInnerRef={createRef<HTMLDivElement>()}
+        ariaLabel="Resize bottom panel"
+      >
+        <div>horizontal panel body</div>
+      </AsideSlot>,
+    );
+    const aside = screen.getByText("horizontal panel body").closest("aside");
+    expect(aside?.dataset.asideOrientation).toBe("horizontal");
   });
 });
 

@@ -1,6 +1,6 @@
 import type { CSSProperties } from "react";
 import { isWindows } from "@/renderer/bridge";
-import { hasMacWindowChrome, hasNativeWindowChrome } from "./windowChrome";
+import { hasMacWindowChrome, hasNativeWindowChrome, hasRightWindowChrome } from "./windowChrome";
 
 /**
  * Shared left-sidebar chrome: main app thread list, overflow/git/settings/file-editor panels.
@@ -22,15 +22,33 @@ export const macosTrafficLightGutterClass = "w-[68px] shrink-0" as const;
 export const macosTrafficLightPadClass = "poracode-mac-traffic-light-pad" as const;
 
 /**
+ * Opt-in class for generic top-right content headers (active group header,
+ * placeholder close strip, draft pane, etc.) that need to clear right-side
+ * titleBarOverlay window controls on Windows/Linux when the main shell owns them.
+ */
+export const rightWindowControlsPadClass = "poracode-right-window-controls-pad" as const;
+
+/**
+ * Native titlebar strip height (or web fallback): keeps `36px` fallback on
+ * Windows/Linux Electron (matching `DEFAULT_WINDOW_CHROME_HEIGHT`) and `32px`
+ * on macOS and browser clients.
+ */
+export function nativeTitlebarHeight(): string | number {
+  if (!hasNativeWindowChrome()) {
+    return 32;
+  }
+  return hasRightWindowChrome()
+    ? "env(titlebar-area-height, 36px)"
+    : "env(titlebar-area-height, 32px)";
+}
+
+/**
  * Inline styles for full-width overlay title rows: titlebar height plus right inset on
  * Windows/Linux (titleBarOverlay controls) so header actions stay clear of window buttons.
  */
 export function overlayHeaderStyle(): CSSProperties {
-  if (!hasNativeWindowChrome()) {
-    return { height: 32 };
-  }
-  const height = "env(titlebar-area-height, 32px)";
-  if (hasMacWindowChrome()) {
+  const height = nativeTitlebarHeight();
+  if (!hasNativeWindowChrome() || hasMacWindowChrome()) {
     return { height };
   }
   return {

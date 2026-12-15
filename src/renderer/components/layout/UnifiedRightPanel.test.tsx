@@ -13,8 +13,6 @@ function buildPanelElement(overrides?: {
   splitTab?: RightPanelTab;
   splitPlacement?: "top" | "bottom";
   onCloseSplit?: () => void;
-  followsThread?: boolean;
-  onToggleFollowsThread?: () => void;
   showDevicesTab?: boolean;
   devicesThreadId?: string;
   onExpandGitToOverlay?: () => void;
@@ -44,12 +42,6 @@ function buildPanelElement(overrides?: {
         {...(overrides?.splitTab ? { splitTab: overrides.splitTab } : {})}
         {...(overrides?.splitPlacement ? { splitPlacement: overrides.splitPlacement } : {})}
         {...(overrides?.onCloseSplit ? { onCloseSplit: overrides.onCloseSplit } : {})}
-        {...(overrides?.followsThread !== undefined
-          ? { followsThread: overrides.followsThread }
-          : {})}
-        {...(overrides?.onToggleFollowsThread
-          ? { onToggleFollowsThread: overrides.onToggleFollowsThread }
-          : {})}
         {...(overrides?.showDevicesTab !== undefined
           ? { showDevicesTab: overrides.showDevicesTab }
           : {})}
@@ -205,7 +197,7 @@ describe("UnifiedRightPanel", () => {
     expect(sheets[1]?.textContent).toContain("Git body");
   });
 
-  it("keeps the More trigger reachable on narrow devices panels and preserves lit state when lock overflows", () => {
+  it("keeps the More trigger reachable on narrow devices panels, omits header lock, and preserves lit state when active tab overflows", () => {
     const rectSpy = vi
       .spyOn(HTMLElement.prototype, "getBoundingClientRect")
       .mockImplementation(function (this: HTMLElement) {
@@ -222,14 +214,15 @@ describe("UnifiedRightPanel", () => {
       });
 
     try {
-      renderRightPanel({
+      const { container } = renderRightPanel({
         activeTab: "devices",
         showDevicesTab: true,
         devicesThreadId: "thread-1",
-        followsThread: true,
-        onToggleFollowsThread: vi.fn<() => void>(),
       });
 
+      const navBar = container.querySelector(".poracode-right-panel-nav");
+      expect(navBar).not.toBeNull();
+      expect(screen.queryByRole("button", { name: /panel.*open thread/i })).toBeNull();
       const moreTrigger = screen.getByRole("button", { name: "More" });
       expect(moreTrigger).toBeTruthy();
       expect(moreTrigger.className).toContain("bg-[var(--row-active)]");

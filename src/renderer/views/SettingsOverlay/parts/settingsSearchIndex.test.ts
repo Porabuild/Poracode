@@ -182,6 +182,12 @@ describe("searchSettings", () => {
     expect(searchSettings("side-by-side", t, remote).map((r) => r.anchor)).toContain(
       "general.defaultNewThread",
     );
+    expect(searchSettings("lock", t).map((r) => r.anchor)).toContain(
+      "general.rightPanelFollowsThread",
+    );
+    expect(searchSettings("detached", t, remote).map((r) => r.anchor)).toContain(
+      "general.rightPanelFollowsThread",
+    );
     expect(searchSettings("home scope", t, remote).map((r) => r.anchor)).toContain(
       "general.homeScope",
     );

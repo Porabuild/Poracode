@@ -19,7 +19,11 @@ import { formatModelConfigLabel } from "@/renderer/components/providers/modelDis
 import { openThread } from "@/renderer/actions/threadActions";
 import { Button } from "@/renderer/components/common/Button";
 import { ConfirmDialog } from "@/renderer/components/common/ConfirmDialog";
-import { macosTrafficLightPadClass } from "@/renderer/components/layout/sidebarChrome";
+import {
+  macosTrafficLightPadClass,
+  nativeTitlebarHeight,
+  rightWindowControlsPadClass,
+} from "@/renderer/components/layout/sidebarChrome";
 import { useAppStore } from "@/renderer/state/appStore";
 import { useAgentStatusesStore } from "@/renderer/state/agentStatusesStore";
 import { useExperimentStore } from "@/renderer/state/experimentStore";
@@ -277,15 +281,18 @@ export function ExperimentView(props: { experimentId: string }) {
         </div>
       ) : (
         <div
-          className={`poracode-content-over-drag-region ${macosTrafficLightPadClass} h-[env(titlebar-area-height,32px)] shrink-0 px-3`}
+          className={`poracode-content-over-drag-region--drag poracode-top-row-drag ${macosTrafficLightPadClass} ${rightWindowControlsPadClass} shrink-0 px-3`}
+          style={{ height: nativeTitlebarHeight() }}
         >
-          <div className="mx-auto flex h-full max-w-4xl items-center gap-2">
+          <div className="mx-auto flex h-full w-full min-w-0 max-w-4xl items-center gap-2">
             <FlaskConical className="size-3.5 shrink-0 text-muted" />
             <span className="truncate text-xs font-medium">{exp.title}</span>
             <span className="shrink-0 rounded-full bg-surface-secondary px-1.5 py-0.5 text-[10px] text-muted">
               <Plural value={candidates.length} one="# candidate" other="# candidates" />
             </span>
-            <div className="ml-auto flex items-center gap-1">{toolbarActions}</div>
+            <div className="poracode-overlay-header__controls ml-auto flex items-center gap-1">
+              {toolbarActions}
+            </div>
           </div>
         </div>
       )}

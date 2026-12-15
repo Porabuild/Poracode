@@ -112,7 +112,7 @@ export function HomeView() {
 
   return (
     <div className="h-full overflow-y-auto">
-      <div className="flex min-h-full flex-col px-8 py-8">
+      <div className="poracode-reclaimed-page-top flex min-h-full flex-col px-8 py-8">
         <div className="m-auto grid w-full max-w-[1080px] items-start gap-12 md:grid-cols-[minmax(16rem,22rem)_minmax(0,1fr)]">
           {projectOptions.length > 0 ? (
             <section className="min-w-0">
