@@ -510,19 +510,33 @@ struct RichChatComposerControlCatalog {
     configuration.approvalPolicy = policy
     let defaultSandbox = capabilities["defaultSandboxMode"]?.stringValue
     let defaultReviewer = capabilities["defaultApprovalsReviewer"]?.stringValue
+    let auto = PermissionModes.autoApproval(capabilities)
+    let trustedSandbox = PermissionModes.trustedSandboxMode(capabilities)
     switch PermissionModes.classify(capabilities, policy: policy) {
     case .trusted:
-      if let sandbox = PermissionModes.trustedSandboxMode(capabilities), supportsSandboxValue(sandbox) {
+      if let sandbox = trustedSandbox, PermissionModes.supportsSandboxMode(capabilities, sandbox) {
         configuration.sandboxMode = sandbox
       }
-      if defaultReviewer != nil { configuration.approvalsReviewer = "" }
+      if defaultReviewer != nil || auto?.approvalsReviewer != nil { configuration.approvalsReviewer = "" }
     case .auto:
-      let auto = PermissionModes.autoApproval(capabilities)
-      if let sandbox = auto?.sandboxMode ?? defaultSandbox, supportsSandboxValue(sandbox) { configuration.sandboxMode = sandbox }
+      if let sandbox = auto?.sandboxMode ?? defaultSandbox,
+        PermissionModes.supportsSandboxMode(capabilities, sandbox)
+      {
+        configuration.sandboxMode = sandbox
+      }
       if let reviewer = auto?.approvalsReviewer ?? defaultReviewer { configuration.approvalsReviewer = reviewer }
     case .restricted:
-      if let defaultSandbox, supportsSandboxValue(defaultSandbox) { configuration.sandboxMode = defaultSandbox }
-      if let defaultReviewer { configuration.approvalsReviewer = defaultReviewer }
+      let restrictedSandbox = (defaultSandbox != trustedSandbox ? defaultSandbox : nil)
+        ?? (auto?.sandboxMode != trustedSandbox ? auto?.sandboxMode : nil)
+        ?? PermissionModes.optionIDs(capabilities["sandboxModes"]).first(where: { $0 != trustedSandbox })
+      if let restrictedSandbox, PermissionModes.supportsSandboxMode(capabilities, restrictedSandbox) {
+        configuration.sandboxMode = restrictedSandbox
+      }
+      if let defaultReviewer {
+        configuration.approvalsReviewer = defaultReviewer
+      } else if auto?.approvalsReviewer != nil {
+        configuration.approvalsReviewer = ""
+      }
     }
   }
 
@@ -530,11 +544,6 @@ struct RichChatComposerControlCatalog {
     PermissionModes.classify(capabilities, approvalPolicy: effectivePermissionPolicy(configuration),
       approvalsReviewer: configuration.approvalsReviewer,
       sandboxMode: configuration.sandboxMode?.trimmedNonEmpty ?? capabilities["defaultSandboxMode"]?.stringValue)
-  }
-
-  private func supportsSandboxValue(_ value: String) -> Bool {
-    let options = Self.options(capabilities["sandboxModes"])
-    return options.isEmpty || options.contains { $0.id == value }
   }
 
   var slashCommands: [RichChatSlashCommandOption] {

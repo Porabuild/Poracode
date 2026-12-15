@@ -287,9 +287,9 @@ CLI/ACP references cannot resume and their saved history remains available.
   active turn via `goalPauseInterruptsTurn`. Goal state is process-local;
   no-goal replies clear a stale dock. The 50-turn auto-pause was not captured
   live; a paused snapshot would display as Paused.
-- Terminal uses Smart permissions; structured Chat uses Bypass (Plan still
-  selects the ACP plan mode). Signed-in ACP also advertises Smart; Bypass
-  remains the requested GUI policy. The adapter declares a `resolveMode` hook
+- Both Terminal and structured Chat default to Bypass permissions (`Plan` still
+  selects the ACP plan mode). Signed-in ACP also advertises Smart and Ask;
+  Bypass remains the default policy. The adapter declares a `resolveMode` hook
   for this mapping; shared ACP code has no provider-specific mode rules.
 - ACP runs only for GUI threads, because `session/new` alone does not persist a
   native session. Terminal launches use native SQLite ID discovery without

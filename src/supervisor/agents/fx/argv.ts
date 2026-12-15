@@ -5,7 +5,11 @@ export type FxPermissionMode = "auto" | "ask" | "full-access";
 
 /** Map Poracode's approval policy onto fx's FX_PERMISSION_MODE vocabulary. */
 export function fxPermissionModeFor(approvalPolicy?: string): FxPermissionMode {
-  if (isFullBypassApprovalPolicy(approvalPolicy) || approvalPolicy === "full-access") {
+  if (
+    approvalPolicy === undefined ||
+    isFullBypassApprovalPolicy(approvalPolicy) ||
+    approvalPolicy === "full-access"
+  ) {
     return "full-access";
   }
   if (approvalPolicy === "ask") return "ask";

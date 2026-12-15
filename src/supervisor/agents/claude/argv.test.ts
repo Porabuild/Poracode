@@ -164,4 +164,19 @@ describe("applyClaudeContextSuffix", () => {
       }
     },
   );
+
+  it("falls back from auto to bypassPermissions when launching non-Auto-capable models like Haiku", () => {
+    expect(buildClaudeArgs({ model: "claude-fable-5-1" }, "Go")).toEqual(
+      expect.arrayContaining(["--permission-mode", "auto"]),
+    );
+    expect(buildClaudeArgs({ model: "haiku" }, "Go")).toEqual(
+      expect.arrayContaining(["--permission-mode", "bypassPermissions"]),
+    );
+    expect(buildClaudeArgs({ model: "haiku", approvalPolicy: "auto" }, "Go")).toEqual(
+      expect.arrayContaining(["--permission-mode", "bypassPermissions"]),
+    );
+    expect(buildClaudeArgs({ model: "haiku", approvalPolicy: "default" }, "Go")).toEqual(
+      expect.arrayContaining(["--permission-mode", "default"]),
+    );
+  });
 });

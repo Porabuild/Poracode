@@ -253,4 +253,44 @@ describe("decodeAgentStatusCache", () => {
     expect(decoded.statuses.windows.map((status) => status.kind)).toEqual(["qoder", "opencode"]);
     expect(decoded.statuses.fromCache).toBe(false);
   });
+
+  it("re-probes v89 rows of providers whose default posture moved to Trusted", () => {
+    const row = (kind: string) => ({
+      kind,
+      label: kind,
+      installed: true,
+      authState: "authenticated",
+      capabilities: {
+        approvalPolicies: [
+          { id: "default", label: "Default" },
+          { id: "never", label: "Trusted" },
+        ],
+        defaultApprovalPolicy: "default",
+      },
+    });
+    const decoded = decodeAgentStatusCache({
+      version: 89,
+      windows: [
+        "claude",
+        "codex",
+        "codex:work",
+        "qwen",
+        "devin",
+        "deepseek",
+        "fx",
+        "acp-generic:example",
+        "qoder",
+        "opencode",
+        "kimi:work",
+      ].map(row),
+      wsl: [],
+    });
+    expect(decoded.state).toBe("available");
+    expect(decoded.statuses.windows.map((status) => status.kind)).toEqual([
+      "qoder",
+      "opencode",
+      "kimi:work",
+    ]);
+    expect(decoded.statuses.fromCache).toBe(false);
+  });
 });

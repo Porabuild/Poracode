@@ -5,6 +5,7 @@ export { QWEN_DEFAULT_MODEL_ID } from "@/shared/agents/qwenModels";
 
 function approvalModeFor(config: ThreadConfig): string {
   if (config.mode === "plan") return "plan";
+  if (!config.approvalPolicy) return "yolo";
   switch (config.approvalPolicy) {
     case "auto_edit":
     case "auto-edit":

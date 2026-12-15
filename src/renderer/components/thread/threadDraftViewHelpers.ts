@@ -229,7 +229,7 @@ export function resolveApprovalPolicyValue(
   if (preferred !== undefined && policies.some((p) => p.id === preferred)) {
     return preferred;
   }
-  // A provider default the picker would hide moves to Auto, else Trusted,
+  // A provider default the picker would hide moves to Trusted, else Auto,
   // unless the user shows all permission modes.
   const explicit = resolveComposerDefaultApprovalPolicy(agent.capabilities, showAllPermissionModes);
   if (explicit && policies.some((p) => p.id === explicit)) {
@@ -296,19 +296,19 @@ export function resolveProviderDraftConfig(
     normalizeCursorPreferredDraft(agent, preferred) ?? {},
     agent.capabilities.models,
   );
+  const nextModel = resolveModelValue(agent, preferredModelConfig.model);
   // Normalize surface-specific intent before unsupported values fall back to
   // defaults, so a restored permission alias keeps its original posture.
   const normalizer = getConfigNormalizer(agent.kind);
   const normalizedApprovalPolicy = normalizer?.({
     capabilities: agent.capabilities,
-    config: { ...preferredModelConfig, model: preferredModelConfig.model ?? "" },
+    config: { ...preferredModelConfig, model: nextModel },
     presentationMode: agent.capabilities.presentationMode,
   }).approvalPolicy;
   const normalizedPreferred = {
     ...preferredModelConfig,
     ...(normalizedApprovalPolicy !== undefined ? { approvalPolicy: normalizedApprovalPolicy } : {}),
   };
-  const nextModel = resolveModelValue(agent, normalizedPreferred.model);
   // Family members own their display coordinates: a model-bound axis carries
   // them in the exact UID (restore keeps the stored seeds — an empty effort and
   // a false Fast stay inert and are never ladder-filled), and a config-bound

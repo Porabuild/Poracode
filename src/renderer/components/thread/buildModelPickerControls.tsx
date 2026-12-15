@@ -45,7 +45,10 @@ import {
   getProviderManifest,
   isRetiredPickerKind,
 } from "@/renderer/components/providers/providerManifest";
-import { getComposerControls } from "@/renderer/components/providers/providerComposer";
+import {
+  getComposerControls,
+  getConfigNormalizer,
+} from "@/renderer/components/providers/providerComposer";
 import { EffortIcon } from "@/renderer/components/providers/EffortIcon";
 import {
   capabilitiesForPresentation,
@@ -71,6 +74,7 @@ export type ModelPickerConfigPatch = {
   fast?: boolean;
   thinking?: boolean;
   workflows?: boolean;
+  approvalPolicy?: string;
 };
 
 export type BuildModelPickerControlsInput = {
@@ -299,6 +303,7 @@ export function patchConfigForModelChange(
     contextSize?: string;
     fast?: boolean;
     thinking?: boolean;
+    approvalPolicy?: string;
   },
   agentKind = "",
 ): ModelPickerConfigPatch {
@@ -313,6 +318,14 @@ export function patchConfigForModelChange(
     inheritedContext ??
     nextContextIds?.[0] ??
     (nextContextIds ? "" : (capabilities.defaultContextSize ?? ""));
+  const normalizedApproval =
+    current.approvalPolicy !== undefined && agentKind
+      ? getConfigNormalizer(agentKind)?.({
+          capabilities,
+          config: { model, approvalPolicy: current.approvalPolicy },
+          presentationMode: capabilities.presentationMode,
+        }).approvalPolicy
+      : undefined;
   return {
     model,
     effort: resolveReasoningSelection(capabilities, model, current.effort),
@@ -321,6 +334,9 @@ export function patchConfigForModelChange(
       ? (current.fast ?? defaultFastEnabled(agentKind))
       : false,
     thinking: capabilities.thinkingModels?.includes(model) ?? false,
+    ...(normalizedApproval !== undefined && normalizedApproval !== current.approvalPolicy
+      ? { approvalPolicy: normalizedApproval }
+      : {}),
   };
 }
 
@@ -825,6 +841,7 @@ export function buildControls(
         : current.model === model
           ? current.fast
           : undefined);
+    const currentApproval = effectiveConfig.approvalPolicy ?? filteredCaps.defaultApprovalPolicy;
     onPatch(
       {
         ...patchConfigForModelChange(
@@ -843,6 +860,7 @@ export function buildControls(
                 : {}),
             ...(fast !== undefined ? { fast } : {}),
             ...(effectiveConfig.thinking ? { thinking: effectiveConfig.thinking } : {}),
+            ...(currentApproval ? { approvalPolicy: currentApproval } : {}),
           },
           thread.agentKind,
         ),

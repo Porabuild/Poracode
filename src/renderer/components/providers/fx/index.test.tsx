@@ -25,7 +25,7 @@ const capabilities: AgentCapability = {
   liveInputMode: "terminal",
   presentationMode: "terminal",
   presentationModes: ["terminal", "gui"],
-  defaultApprovalPolicy: "auto",
+  defaultApprovalPolicy: "bypassPermissions",
   settingDefs: [],
 };
 
@@ -40,7 +40,7 @@ function isModeControl(control: ComposerControl): boolean {
 }
 
 describe("fx composer controls", () => {
-  it("resolves a fresh draft to Auto", () => {
+  it("resolves a fresh draft to Trusted", () => {
     const agent = {
       kind: "fx",
       label: "fx",
@@ -48,7 +48,7 @@ describe("fx composer controls", () => {
       capabilities,
     } as AgentStatus;
 
-    expect(resolveProviderDraftConfig(agent).approvalPolicy).toBe("auto");
+    expect(resolveProviderDraftConfig(agent).approvalPolicy).toBe("bypassPermissions");
   });
 
   it("switches Auto and Trusted with a toggle by default", () => {

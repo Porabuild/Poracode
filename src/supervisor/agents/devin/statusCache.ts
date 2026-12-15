@@ -8,4 +8,5 @@
 // v80 discards observations probed with APPDATA-only Windows isolation, which
 // could advertise the primary account's models and login methods for a profile.
 // v89 declares Smart as the Auto posture (`autoApproval`).
-export const devinStatusCachePolicy = { kind: "devin", minimumVersion: 89 };
+// v90 moves Terminal `defaultApprovalPolicy` from `smart` to `bypass` (Trusted).
+export const devinStatusCachePolicy = { kind: "devin", minimumVersion: 90 };

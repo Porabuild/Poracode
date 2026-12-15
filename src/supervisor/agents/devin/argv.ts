@@ -23,7 +23,7 @@ export function isDevinCliPermissionMode(policy: string): boolean {
 
 /** Terminal `--permission-mode` value for a stored Poracode approval policy. */
 export function devinCliPermissionMode(approvalPolicy: string | undefined): string {
-  if (!approvalPolicy) return "smart";
+  if (!approvalPolicy) return "bypass";
   const policy = approvalPolicy === "bypassPermissions" ? "bypass" : approvalPolicy;
   return isDevinCliPermissionMode(policy) ? policy : "smart";
 }

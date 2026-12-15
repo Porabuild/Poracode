@@ -14,16 +14,16 @@ describe("decodeAgentStatusCache", () => {
         capabilities: agentCapabilitySchema.parse({}),
       };
       const unaffected = { ...cached, kind: "unaffected", label: "Unaffected" };
-      // v88 rows predate the declared Auto posture (`autoApproval`).
+      // v89 rows carried `bypassPermissions.approvalPolicy: "auto"`.
       expect(
         decodeAgentStatusCache({
-          version: 88,
+          version: 89,
           windows: [cached, unaffected],
           wsl: [],
         }),
       ).toEqual({
         state: "available",
-        version: 88,
+        version: 89,
         statuses: { windows: [unaffected], wsl: [], fromCache: false },
       });
     },
@@ -41,10 +41,10 @@ describe("decodeAgentStatusCache", () => {
       };
       const unaffected = { ...cached, kind: "unaffected", label: "Unaffected" };
       expect(
-        decodeAgentStatusCache({ version: 89, windows: [cached, unaffected], wsl: [] }),
+        decodeAgentStatusCache({ version: 90, windows: [cached, unaffected], wsl: [] }),
       ).toEqual({
         state: "available",
-        version: 89,
+        version: 90,
         statuses: { windows: [cached, unaffected], wsl: [], fromCache: true },
       });
     },

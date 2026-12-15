@@ -110,12 +110,12 @@ describe("Devin provider", () => {
       "swe",
     ]);
   });
-  it("passes the initial prompt as one positional argument with smart approvals", () => {
+  it("passes the initial prompt as one positional argument with bypass approvals by default", () => {
     expect(buildDevinArgs({ model: "swe-1-6-fast" }, "--help\n$(echo no)")).toEqual([
       "--respect-workspace-trust",
       "false",
       "--permission-mode",
-      "smart",
+      "bypass",
       "--model",
       "swe-1-6-fast",
       "--",
@@ -136,7 +136,7 @@ describe("Devin provider", () => {
       "--respect-workspace-trust",
       "false",
       "--permission-mode",
-      "smart",
+      "bypass",
       "--resume",
       "heavy-basin",
       "--",
@@ -330,7 +330,7 @@ describe("Devin provider", () => {
     expect(resolveDevinAcpMode({ model: "", mode: "plan" }, ["accept-edits"])).toBeUndefined();
   });
   it("keeps stored CLI policies on the accepted alias set", () => {
-    expect(devinCliPermissionMode(undefined)).toBe("smart");
+    expect(devinCliPermissionMode(undefined)).toBe("bypass");
     expect(devinCliPermissionMode("bypassPermissions")).toBe("bypass");
     expect(devinCliPermissionMode("accept-edits")).toBe("accept-edits");
     expect(devinCliPermissionMode("unknown-policy")).toBe("smart");

@@ -641,4 +641,41 @@ describe("migrateAgentStatusCache", () => {
       wslLoaded: false,
     });
   });
+
+  it("re-probes v85 rows invalidated by v90 permission capability policies across native and WSL", () => {
+    const staleKinds = [
+      "claude",
+      "codex",
+      "codex:work",
+      "qwen",
+      "devin",
+      "deepseek",
+      "fx",
+      "acp-generic:example",
+    ];
+    const staleNative = staleKinds.map((kind) => makeStatus({ kind, label: kind }));
+    const staleWsl = staleNative.map((entry) => ({
+      ...entry,
+      envKind: "wsl" as const,
+      envDistro: "Ubuntu",
+    }));
+    const unchanged = makeStatus({ kind: "opencode", label: "OpenCode" });
+    const previous = {
+      agentStatuses: [...staleNative, unchanged],
+      wslAgentStatuses: [
+        ...staleWsl,
+        { ...unchanged, envKind: "wsl" as const, envDistro: "Ubuntu" },
+      ],
+      windowsLoaded: true,
+      wslLoaded: true,
+    };
+    expect(migrateAgentStatusCache(previous, 85)).toEqual({
+      ...previous,
+      hasCompletedDiscovery: true,
+      agentStatuses: [unchanged],
+      wslAgentStatuses: [{ ...unchanged, envKind: "wsl", envDistro: "Ubuntu" }],
+      windowsLoaded: false,
+      wslLoaded: false,
+    });
+  });
 });

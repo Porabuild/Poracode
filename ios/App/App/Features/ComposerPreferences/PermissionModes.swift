@@ -39,8 +39,17 @@ enum PermissionModes {
     return optionIDs(capabilities["approvalPolicies"]).contains(id)
   }
 
+  static func supportsSandboxMode(_ capabilities: [String: JSONValue], _ mode: String?) -> Bool {
+    guard let mode, !mode.isEmpty else { return true }
+    let modes = optionIDs(capabilities["sandboxModes"])
+    return modes.isEmpty || modes.contains(mode)
+  }
+
   /// The advertised full-bypass ("Trusted") approval-policy id, if any.
   static func trustedApprovalPolicy(_ capabilities: [String: JSONValue]) -> String? {
+    if let trustedSandbox = trustedSandboxMode(capabilities), !supportsSandboxMode(capabilities, trustedSandbox) {
+      return nil
+    }
     let policies = optionIDs(capabilities["approvalPolicies"])
     guard !policies.isEmpty else { return nil }
     let bypass = capabilities["bypassPermissions"]?.objectValue
@@ -126,12 +135,12 @@ enum PermissionModes {
   }
 
   /// The approval policy a new composer starts with: with the setting off, a
-  /// provider default the picker would hide becomes Auto, else Trusted.
+  /// provider default the picker would hide becomes Trusted, else Auto.
   static func composerDefaultApprovalPolicy(_ capabilities: [String: JSONValue], showAll: Bool) -> String? {
     let declared = capabilities["defaultApprovalPolicy"]?.stringValue
     if showAll || optionIDs(capabilities["approvalPolicies"]).isEmpty { return declared }
     if declared != nil, classify(capabilities, policy: declared) != .restricted { return declared }
-    return autoApproval(capabilities)?.approvalPolicy ?? trustedApprovalPolicy(capabilities) ?? declared
+    return trustedApprovalPolicy(capabilities) ?? autoApproval(capabilities)?.approvalPolicy ?? declared
   }
 
   /// Capabilities as a new composer should see them: the default approval
@@ -139,15 +148,27 @@ enum PermissionModes {
   /// Trusted companions become the reviewer/sandbox defaults too.
   static func composerCapabilities(_ capabilities: [String: JSONValue], showAll: Bool) -> [String: JSONValue] {
     let policy = composerDefaultApprovalPolicy(capabilities, showAll: showAll)
-    guard policy != capabilities["defaultApprovalPolicy"]?.stringValue else { return capabilities }
+    let declared = capabilities["defaultApprovalPolicy"]?.stringValue
+    let companionsMatch = showAll || classify(
+      capabilities,
+      approvalPolicy: declared,
+      approvalsReviewer: capabilities["defaultApprovalsReviewer"]?.stringValue,
+      sandboxMode: capabilities["defaultSandboxMode"]?.stringValue
+    ) != .restricted
+    guard policy != declared || !companionsMatch else { return capabilities }
     var result = capabilities
     if let policy { result["defaultApprovalPolicy"] = .string(policy) }
     if let auto = autoApproval(capabilities), policy == auto.approvalPolicy {
       if let reviewer = auto.approvalsReviewer { result["defaultApprovalsReviewer"] = .string(reviewer) }
-      if let sandbox = auto.sandboxMode { result["defaultSandboxMode"] = .string(sandbox) }
+      if let sandbox = auto.sandboxMode, supportsSandboxMode(capabilities, sandbox) {
+        result["defaultSandboxMode"] = .string(sandbox)
+      }
     }
-    if policy != nil, policy == trustedApprovalPolicy(capabilities), let sandbox = trustedSandboxMode(capabilities) {
-      result["defaultSandboxMode"] = .string(sandbox)
+    if policy != nil, policy == trustedApprovalPolicy(capabilities) {
+      result.removeValue(forKey: "defaultApprovalsReviewer")
+      if let sandbox = trustedSandboxMode(capabilities) {
+        result["defaultSandboxMode"] = .string(sandbox)
+      }
     }
     return result
   }

@@ -8,7 +8,7 @@ import type {
 } from "@anthropic-ai/claude-agent-sdk";
 import type { ThreadConfig } from "@/shared/contracts";
 import { chosenOptionIds } from "../questionAnswers";
-import { CLAUDE_DEFAULT_APPROVAL_POLICY } from "./detection";
+import { resolveClaudeApprovalPolicy } from "./argv";
 import { ACCEPT_SUGGESTION_OPTION_PREFIX, type ClaudeQuestion } from "./sdkCanonicalMapping";
 import { isExitPlanModeToolName } from "./canonicalMapping/toolClassification";
 
@@ -44,13 +44,11 @@ interface PermissionDecision {
 }
 
 export function permissionModeForConfig(config: ThreadConfig): PermissionMode {
-  return (
-    config.mode === "plan" ? "plan" : (config.approvalPolicy ?? CLAUDE_DEFAULT_APPROVAL_POLICY)
-  ) as PermissionMode;
+  return (config.mode === "plan" ? "plan" : resolveClaudeApprovalPolicy(config)) as PermissionMode;
 }
 
 export function basePermissionModeForConfig(config: ThreadConfig): PermissionMode {
-  return (config.approvalPolicy ?? CLAUDE_DEFAULT_APPROVAL_POLICY) as PermissionMode;
+  return resolveClaudeApprovalPolicy(config) as PermissionMode;
 }
 
 /** Replace ordinary Plan approvals while preserving native explicit asks. */

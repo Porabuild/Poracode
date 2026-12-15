@@ -49,7 +49,10 @@ import {
 // policies: a cached row without it would hide Auto and move an Auto default
 // to Trusted while pickers show only Auto/Trusted. Other providers keep their
 // rows; clients relabel the bypass option by classification, not cached text.
-export const STATUS_CACHE_VERSION = 89;
+// v90 moves provider default permission postures to Trusted and drops eager
+// auto-reviewer defaults where full bypass is the default. Affected providers
+// re-probe through their policies; unaffected providers retain their cached rows.
+export const STATUS_CACHE_VERSION = 90;
 const MINIMUM_COMPATIBLE_STATUS_CACHE_VERSION = 67;
 
 export interface AgentStatusCacheSnapshot {

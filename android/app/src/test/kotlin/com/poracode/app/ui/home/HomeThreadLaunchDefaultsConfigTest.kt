@@ -91,4 +91,32 @@ class HomeThreadLaunchDefaultsConfigTest {
         val defaults = HomeThreadListPresentation.launchDefaults(project(null), listOf(item))
         assertEquals(ThreadConfig(model = "fixture-model"), defaults?.config)
     }
+
+    @Test
+    fun priorThreadPermissionsAreNotInheritedWhenNoDraftExists() {
+        val thread = RemoteThread(
+            id = "thread-fixture-002",
+            projectId = "project-fixture-001",
+            title = "Fixture thread",
+            agentKind = "fixture-model",
+            status = "idle",
+            attention = "none",
+            config = ThreadConfig(
+                model = "fixture-model",
+                approvalPolicy = "on-request",
+                approvalsReviewer = "auto_review",
+                sandboxMode = "workspace-write",
+            ),
+            createdAt = "2026-01-01T00:00:00.000Z",
+            updatedAt = "2026-01-02T00:00:00.000Z",
+        )
+        val item = HostPresentation.UnifiedThreadItem(
+            connectionId = ClientConnectionId("10000000-0000-4000-8000-000000000001"),
+            hostName = "Fixture Mac",
+            project = project(null),
+            thread = thread,
+        )
+        val defaults = HomeThreadListPresentation.launchDefaults(project(null), listOf(item))
+        assertEquals(ThreadConfig(model = "fixture-model"), defaults?.config)
+    }
 }

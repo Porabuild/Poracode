@@ -341,9 +341,8 @@ export const codexDefaultCapabilities: AgentCapability = {
   liveInputMode: "terminal",
   presentationMode: "terminal",
   presentationModes: ["terminal", "gui"],
-  defaultApprovalPolicy: "on-request",
-  defaultApprovalsReviewer: "auto_review",
-  defaultSandboxMode: "workspace-write",
+  defaultApprovalPolicy: "never",
+  defaultSandboxMode: "danger-full-access",
   bypassPermissions: { approvalPolicy: "never", sandboxMode: "danger-full-access" },
   autoApproval: {
     approvalPolicy: "on-request",
@@ -365,6 +364,32 @@ export const codexDefaultCapabilities: AgentCapability = {
   ...buildCodexContextSizeCapabilities([], DEFAULT_CODEX_CONTEXT_WINDOWS),
 };
 
+function resolveCodexProbedDefaultPermissions(
+  probe: CodexProbeResult,
+): Partial<
+  Pick<AgentCapability, "defaultApprovalPolicy" | "defaultApprovalsReviewer" | "defaultSandboxMode">
+> {
+  const allows = (options: readonly { id: string }[] | undefined, id: string) =>
+    !options?.length || options.some((option) => option.id === id);
+  if (allows(probe.approvalPolicies, "never") && allows(probe.sandboxModes, "danger-full-access")) {
+    return {};
+  }
+
+  const defaultApprovalPolicy = allows(probe.approvalPolicies, "on-request")
+    ? "on-request"
+    : probe.approvalPolicies?.[0]?.id;
+  const defaultSandboxMode = allows(probe.sandboxModes, "workspace-write")
+    ? "workspace-write"
+    : probe.sandboxModes?.[0]?.id;
+  return {
+    ...(defaultApprovalPolicy ? { defaultApprovalPolicy } : {}),
+    ...(defaultApprovalPolicy === "on-request" && defaultSandboxMode === "workspace-write"
+      ? { defaultApprovalsReviewer: "auto_review" }
+      : {}),
+    ...(defaultSandboxMode ? { defaultSandboxMode } : {}),
+  };
+}
+
 export function probeResultToCapabilityPartial(probe: CodexProbeResult): Partial<AgentCapability> {
   const slashCommands = probe.slashCommands?.some((command) => command.section !== "skills")
     ? probe.slashCommands
@@ -379,6 +404,7 @@ export function probeResultToCapabilityPartial(probe: CodexProbeResult): Partial
     ...(probe.modelEfforts ? { modelEfforts: probe.modelEfforts } : {}),
     ...(probe.approvalPolicies?.length ? { approvalPolicies: probe.approvalPolicies } : {}),
     ...(probe.sandboxModes?.length ? { sandboxModes: probe.sandboxModes } : {}),
+    ...resolveCodexProbedDefaultPermissions(probe),
     slashCommands,
     ...(probe.disabledSkillNames ? { disabledSkillNames: probe.disabledSkillNames } : {}),
     // Only models whose `model/list` entry advertises the Fast/priority service

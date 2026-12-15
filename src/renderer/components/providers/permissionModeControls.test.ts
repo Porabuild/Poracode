@@ -164,10 +164,21 @@ describe("permission picker Auto/Trusted rule", () => {
     ]);
   });
 
-  it("selects Auto when a new composer's provider default is hidden", () => {
+  it("selects Trusted (or Auto when Trusted is unavailable) when a new composer's provider default is hidden", () => {
     // Qoder uses the shared dropdown, which falls back to the declared default.
     const { permission } = build("qoder", claudeCaps, { model: "model-a" });
-    expect(permission).toMatchObject({ kind: "toggle", label: "Auto", isSelected: false });
+    expect(permission).toMatchObject({ kind: "toggle", label: "Trusted", isSelected: true });
+    const autoOnly = build(
+      "qoder",
+      {
+        ...claudeCaps,
+        approvalPolicies: claudeCaps.approvalPolicies.filter(
+          (policy) => policy.id !== "bypassPermissions" && policy.id !== "dontAsk",
+        ),
+      },
+      { model: "model-a" },
+    );
+    expect(autoOnly.permission).toMatchObject({ value: "auto" });
     const shown = build("qoder", claudeCaps, { model: "model-a" }, true);
     expect(shown.permission).toMatchObject({ value: "default" });
   });

@@ -300,9 +300,19 @@ export async function createAppThread(
         ...(selection.runtimeVariant ? { runtimeVariant: selection.runtimeVariant } : {}),
       },
     );
+    const hasExplicitPermissions =
+      request.config?.approvalPolicy !== undefined ||
+      request.config?.approvalsReviewer !== undefined ||
+      request.config?.sandboxMode !== undefined;
+    const {
+      approvalPolicy: _defaultApprovalPolicy,
+      approvalsReviewer: _defaultApprovalsReviewer,
+      sandboxMode: _defaultSandboxMode,
+      ...otherLaunchDefaults
+    } = launchDefaults;
     const config: ThreadConfig = {
       ...selection,
-      ...launchDefaults,
+      ...(hasExplicitPermissions ? otherLaunchDefaults : launchDefaults),
       ...request.config,
       ...(request.mcpServers !== undefined ? { mcpServerOverrides: request.mcpServers } : {}),
       ...(request.plugins !== undefined ? { pluginOverrides: request.plugins } : {}),

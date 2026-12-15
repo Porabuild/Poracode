@@ -1,8 +1,11 @@
 // @vitest-environment node
 
 import { describe, expect, it } from "vitest";
-import type { AgentCapability } from "@/shared/contracts";
-import { getComposerControls } from "../providerComposer";
+import type { AgentCapability, AgentStatus } from "@/shared/contracts";
+import { claudeCapabilities } from "@/supervisor/agents/claude/detection";
+import { getComposerControls, getConfigNormalizer } from "../providerComposer";
+import { patchConfigForModelChange } from "@/renderer/components/thread/buildModelPickerControls";
+import { resolveProviderDraftConfig } from "@/renderer/components/thread/threadDraftViewHelpers";
 import type { ComposerControl } from "@/renderer/components/thread/ThreadComposer";
 import "./index";
 
@@ -140,9 +143,22 @@ describe("Claude composer controls", () => {
     });
     expect(hidden?.find(isPermissionControl)).toMatchObject({
       kind: "toggle",
-      label: "Auto",
-      isSelected: false,
+      label: "Trusted",
+      isSelected: true,
     });
+
+    const autoOnly = getComposerControls("claude")?.({
+      capabilities: {
+        ...withDefault,
+        approvalPolicies: withDefault.approvalPolicies.filter(
+          (policy) => policy.id !== "bypassPermissions",
+        ),
+      },
+      config: { model: "claude-opus-5" },
+      isDisabled: false,
+      onConfigChange: () => undefined,
+    });
+    expect(autoOnly?.find(isPermissionControl)).toMatchObject({ value: "auto" });
 
     const shown = getComposerControls("claude")?.({
       capabilities: withDefault,
@@ -152,6 +168,89 @@ describe("Claude composer controls", () => {
       showAllPermissionModes: true,
     });
     expect(shown?.find(isPermissionControl)).toMatchObject({ value: "default" });
+  });
+
+  it("defaults Claude's real capabilities to Auto and falls back to Trusted on Haiku", () => {
+    expect(claudeCapabilities.defaultApprovalPolicy).toBe("auto");
+    expect(claudeCapabilities.bypassPermissions).toEqual({
+      approvalPolicy: "bypassPermissions",
+    });
+
+    const defaultModel = claudeCapabilities.models[0]!.id;
+    const hidden = getComposerControls("claude")?.({
+      capabilities: claudeCapabilities,
+      config: { model: defaultModel },
+      isDisabled: false,
+      onConfigChange: () => undefined,
+    });
+    expect(hidden?.find(isPermissionControl)).toMatchObject({
+      kind: "toggle",
+      label: "Auto",
+      isSelected: false,
+    });
+
+    const shown = getComposerControls("claude")?.({
+      capabilities: claudeCapabilities,
+      config: { model: defaultModel },
+      isDisabled: false,
+      onConfigChange: () => undefined,
+      showAllPermissionModes: true,
+    });
+    expect(shown?.find(isPermissionControl)).toMatchObject({ value: "auto" });
+
+    const haiku = getComposerControls("claude")?.({
+      capabilities: claudeCapabilities,
+      config: { model: "haiku" },
+      isDisabled: false,
+      onConfigChange: () => undefined,
+    });
+    expect(haiku?.find(isPermissionControl)).toMatchObject({
+      kind: "toggle",
+      label: "Trusted",
+      isSelected: true,
+    });
+
+    const normalizer = getConfigNormalizer("claude");
+    expect(
+      normalizer?.({
+        capabilities: claudeCapabilities,
+        config: { model: "haiku", approvalPolicy: "auto" },
+        presentationMode: "gui",
+      }),
+    ).toEqual({ approvalPolicy: "bypassPermissions" });
+    expect(
+      normalizer?.({
+        capabilities: claudeCapabilities,
+        config: { model: "haiku", approvalPolicy: "default" },
+        presentationMode: "gui",
+      }),
+    ).toEqual({});
+
+    expect(
+      patchConfigForModelChange(claudeCapabilities, "haiku", { approvalPolicy: "auto" }, "claude"),
+    ).toMatchObject({ model: "haiku", approvalPolicy: "bypassPermissions" });
+    expect(
+      patchConfigForModelChange(
+        claudeCapabilities,
+        "haiku",
+        { approvalPolicy: "default" },
+        "claude",
+      ).approvalPolicy,
+    ).toBeUndefined();
+
+    const claudeAgent = {
+      kind: "claude",
+      label: "Claude Code",
+      installed: true,
+      authState: "authenticated",
+      capabilities: claudeCapabilities,
+    } as AgentStatus;
+    expect(resolveProviderDraftConfig(claudeAgent, { model: "haiku" }).approvalPolicy).toBe(
+      "bypassPermissions",
+    );
+    expect(resolveProviderDraftConfig(claudeAgent, { model: defaultModel }).approvalPolicy).toBe(
+      "auto",
+    );
   });
 
   it("uses the Claude composer controls for profile-backed Claude providers", () => {

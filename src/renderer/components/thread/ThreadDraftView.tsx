@@ -1427,6 +1427,7 @@ export function ThreadDraftView(props: ThreadDraftViewProps) {
             : picked.fast !== undefined
               ? { fast: picked.fast }
               : {}),
+          ...(approvalPolicy ? { approvalPolicy } : {}),
         },
         effectiveAgentKind ?? selectedAgent.kind,
       );

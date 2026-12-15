@@ -75,7 +75,7 @@ describe("buildQwenArgs", () => {
     ["default", "default"],
     ["never", "yolo"],
     ["bypassPermissions", "yolo"],
-    [undefined, "auto"],
+    [undefined, "yolo"],
   ] as const)("maps approval policy %s to %s", (approvalPolicy, expected) => {
     const config: ThreadConfig = {
       model: QWEN_DEFAULT_MODEL_ID,
@@ -109,7 +109,7 @@ describe("createQwenAdapter", () => {
   it("exposes terminal and ACP runtimes, updater metadata, and Qwen skill roots", () => {
     const adapter = createQwenAdapter();
     expect(adapter.capabilities.modes).toEqual(["agent", "plan"]);
-    expect(adapter.capabilities.defaultApprovalPolicy).toBe("auto");
+    expect(adapter.capabilities.defaultApprovalPolicy).toBe("never");
     expect(adapter.capabilities.presentationModes).toEqual(["terminal", "gui"]);
     expect(adapter.createStructuredSession).toBeTypeOf("function");
     expect(adapter.update).toEqual({
