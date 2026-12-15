@@ -1,5 +1,5 @@
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { setupI18n } from "@lingui/core";
 import { I18nProvider } from "@lingui/react";
 import { Disclosure } from "@heroui/react";
@@ -24,6 +24,10 @@ vi.mock("@/renderer/state/historyItemDetails", () => ({
 }));
 
 describe("ToolCallGroup", () => {
+  beforeAll(async () => {
+    await DeferredItemMarkdownInner.preload();
+  });
+
   beforeEach(() => {
     localStorage.clear();
     useAppStore.setState({

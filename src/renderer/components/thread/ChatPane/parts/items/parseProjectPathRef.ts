@@ -1,3 +1,5 @@
+import { mimeForPath } from "@/shared/promptContent";
+
 export type ProjectPathRef =
   | { kind: "file"; path: string; line?: number; endLine?: number }
   | { kind: "folder"; path: string };
@@ -33,12 +35,15 @@ interface ParseOptions {
 export function parseProjectPathRef(s: string, options: ParseOptions = {}): ProjectPathRef | null {
   const t = s.trim();
   if (t.length < 2 || /\s/.test(t)) return null;
-  if (/^https?:\/\//i.test(t)) return null;
 
   const lineMatch = t.match(/^(.+):(\d+)(?:-(\d+))?$/);
   const candidate = lineMatch ? lineMatch[1]! : t;
+  // Reject explicit URL schemes (http:, javascript:, blob:, data:, etc.)
+  // while keeping Windows drive paths (`C:\...`, `D:/...`) intact.
+  if (/^[a-z][a-z\d+.-]*:/iu.test(candidate) && !/^[a-z]:[\\/]/iu.test(candidate)) return null;
   const hasSeparator = candidate.includes("/") || candidate.includes("\\");
-  const hasExtension = PATH_EXTENSION_RE.test(candidate);
+  const hasExtension =
+    PATH_EXTENSION_RE.test(candidate) || mimeForPath(candidate)?.startsWith("video/") === true;
   const segments = candidate.split(/[\\/]/).filter(Boolean);
   // Model prose often abbreviates paths as `/var/...` or `src/…/file.ts`.
   // These do not identify an entry that the editor or file tree can open.

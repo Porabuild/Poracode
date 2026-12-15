@@ -118,7 +118,11 @@ enum RichChatAttributedText {
     )) ?? AttributedString(source)
   }
 
-  static func presentation(_ source: String, projectLocation: ProjectLocation? = nil) -> AttributedString {
+  static func presentation(
+    _ source: String,
+    projectLocation: ProjectLocation? = nil,
+    allowsVideoLinks: Bool = false
+  ) -> AttributedString {
     var result = inlineMarkdown(source)
 
     let matches = linkDetector?.matches(
@@ -144,22 +148,37 @@ enum RichChatAttributedText {
         searchStart = renderedRange.upperBound
       }
     }
-    guard let projectLocation else { return result }
+    let resolvesVideos = allowsVideoLinks || projectLocation != nil
+    guard projectLocation != nil || resolvesVideos else { return result }
     for run in Array(result.runs) {
-      let target: ProjectWorkspaceFileTarget?
-      if let link = run.link {
-        target = RichChatProjectFileLink.target(link.relativeString, in: projectLocation, markdown: true)
-        if target == nil, !RichChatProjectFileLink.isExternal(link) {
-          result[run.range].link = nil
+      let target = projectLocation.flatMap { location -> ProjectWorkspaceFileTarget? in
+        if let link = run.link {
+          return RichChatProjectFileLink.target(link.relativeString, in: location, markdown: true)
+        } else if run.inlinePresentationIntent?.contains(.code) == true {
+          return RichChatProjectFileLink.target(
+            String(result[run.range].characters), in: location, markdown: false)
+        } else {
+          return nil
         }
-      } else if run.inlinePresentationIntent?.contains(.code) == true {
-        let code = String(result[run.range].characters)
-        target = RichChatProjectFileLink.target(code, in: projectLocation, markdown: false)
-      } else {
-        target = nil
       }
       if let target, let url = RichChatProjectFileLink.url(for: target) {
         result[run.range].link = url
+        continue
+      }
+      if let link = run.link {
+        if resolvesVideos,
+          let videoURL = RichChatVideoPresentation.inlineVideoURL(
+            for: link.relativeString, markdown: true)
+        {
+          result[run.range].link = videoURL
+        } else if !RichChatProjectFileLink.isExternal(link) {
+          result[run.range].link = nil
+        }
+      } else if resolvesVideos, run.inlinePresentationIntent?.contains(.code) == true {
+        let code = String(result[run.range].characters)
+        if let videoURL = RichChatVideoPresentation.inlineVideoURL(for: code, markdown: false) {
+          result[run.range].link = videoURL
+        }
       }
     }
     return result

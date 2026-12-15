@@ -263,6 +263,39 @@ describe("remarkAutolinkProjectPaths", () => {
       }),
     );
   });
+
+  it("leaves markdown video link destinations intact while autolinking plain-text video paths", () => {
+    const tree: MdNode = {
+      type: "root",
+      children: [
+        {
+          type: "paragraph",
+          children: [
+            { type: "link", url: "videos/demo.mp4", children: [{ type: "text", value: "Watch" }] },
+            { type: "text", value: " and " },
+            {
+              type: "link",
+              url: "file:///project/demo.mp4",
+              children: [{ type: "text", value: "demo.mp4" }],
+            },
+            { type: "text", value: " or videos/clip.mp4" },
+          ],
+        },
+      ],
+    };
+
+    remarkAutolinkProjectPaths({
+      parsePathRef: (token): ProjectPathRef | null => ({ kind: "file", path: token }),
+    })(tree);
+
+    const children = tree.children?.[0]?.children ?? [];
+    expect(children[0]?.url).toBe("videos/demo.mp4");
+    expect(children[2]?.url).toBe("file:///project/demo.mp4");
+    const autolinked = children.find(
+      (node) => node.type === "link" && node.children?.[0]?.value === "videos/clip.mp4",
+    );
+    expect(autolinked?.url).toBe(pathRefUrl({ kind: "file", path: "videos/clip.mp4" }));
+  });
 });
 // @vitest-environment node
 import { realpathSync } from "node:fs";

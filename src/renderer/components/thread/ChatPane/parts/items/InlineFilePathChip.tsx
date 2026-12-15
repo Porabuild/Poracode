@@ -102,6 +102,10 @@ function FilePathChip({
     line !== undefined ? `${line}${endLine !== undefined ? `-${endLine}` : ""}` : "";
   const title = line !== undefined ? `${path}:${lineLabel}` : path;
 
+  const hasPrimaryAction =
+    webUrl || (downloadOnClick ? canDownload : !inert && (Boolean(onOpen) || canDownload));
+  const isDisabled = !hasPrimaryAction && !canDownload;
+
   const handleClick = (event: React.MouseEvent) => {
     event.preventDefault();
     event.stopPropagation();
@@ -113,7 +117,11 @@ function FilePathChip({
       openExternalWithFeedback(path);
       return;
     }
-    if (inert || !onOpen) return;
+    if (inert) return;
+    if (!onOpen) {
+      if (canDownload) download();
+      return;
+    }
     const result = onOpen(path, line);
     if (result && typeof result.catch === "function") {
       result.catch((error: unknown) => {
@@ -168,8 +176,8 @@ function FilePathChip({
         type="button"
         className={`poracode-inline-path-chip${inert ? " poracode-inline-path-chip--inert" : ""}`}
         title={title}
-        disabled={(inert || downloadOnClick) && !canDownload}
-        aria-disabled={inert || (downloadOnClick && !canDownload)}
+        disabled={isDisabled}
+        aria-disabled={!hasPrimaryAction}
         aria-busy={pending}
         onClick={handleClick}
       >

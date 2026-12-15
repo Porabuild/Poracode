@@ -29,7 +29,7 @@ import {
   rewriteMarkdownLocalImageUrls,
 } from "@/shared/markdownLocalImages";
 import { isChatVideoSource } from "@/shared/chatVideo";
-import { isChatDownloadSource } from "@/shared/chatFile";
+import { chatFileLocalPath, isChatDownloadSource } from "@/shared/chatFile";
 import { getProjectFsPath } from "@/shared/wsl";
 import { useChatPaneActions } from "../../chatPaneActionsContext";
 import { normalizeChatProjectPath } from "../../chatPathUtils";
@@ -89,6 +89,7 @@ function buildRehypePlugins(): RehypePlugins {
           rehypeLocalImageUrls,
           allowLocalImageProtocol(plugin),
           rehypeFileOnlyLists,
+          rehypeStandaloneVideoLinks,
           [rehypeStrongTextRunComponents, STRONG_TEXT_RUN_OPTIONS],
         ];
       }
@@ -313,8 +314,15 @@ const MD_COMPONENTS: StreamdownComponents = {
       </MdCode>
     );
   },
-  a({ href, children }) {
-    return <MdAnchor href={href ?? ""}>{children}</MdAnchor>;
+  a({ href, children, node }) {
+    const standaloneVideo = Boolean(
+      (node?.data as Record<PropertyKey, unknown> | undefined)?.[STANDALONE_VIDEO_LINK],
+    );
+    return (
+      <MdAnchor href={href ?? ""} standaloneVideo={standaloneVideo}>
+        {children}
+      </MdAnchor>
+    );
   },
   img(props) {
     return typeof props.src === "string" && isChatVideoSource(props.src) ? (
@@ -380,16 +388,20 @@ const inlineCodeChipClass =
   "rounded border-0 bg-foreground/10 px-[0.35em] py-[0.1em] font-mono text-[0.875em] leading-none align-baseline text-foreground [overflow-wrap:anywhere]";
 const chatCodeFenceClass =
   "lc-chat-code-fence not-prose relative my-2 min-w-0 max-w-full overflow-hidden font-mono text-[0.875em] leading-snug text-foreground";
-const transformMarkdownUrl: UrlTransform = (url, key, node) =>
-  (key === "src" && node.tagName === "img" && url.startsWith("poracode-local://")) ||
-  ((key === "src" || key === "href") &&
-    isChatVideoSource(
-      url,
-      node.tagName === "video" || node.tagName === "source" ? "video/*" : undefined,
-    )) ||
-  (key === "href" && isChatDownloadSource(url))
-    ? url
+const transformMarkdownUrl: UrlTransform = (url, key, node) => {
+  const trimmed = url.trim();
+  return (key === "src" && node.tagName === "img" && trimmed.startsWith("poracode-local://")) ||
+    ((key === "src" || key === "href") &&
+      isChatVideoSource(
+        trimmed,
+        node.tagName === "video" || node.tagName === "source" ? "video/*" : undefined,
+      )) ||
+    (key === "href" && isChatDownloadSource(trimmed))
+    ? trimmed
     : defaultUrlTransform(url, key, node);
+};
+
+const STANDALONE_VIDEO_LINK = Symbol("standalone-video-link");
 
 interface MarkdownHastNode {
   type?: string;
@@ -397,6 +409,13 @@ interface MarkdownHastNode {
   tagName?: string;
   properties?: Record<string, unknown>;
   children?: MarkdownHastNode[];
+  data?: Record<PropertyKey, unknown>;
+}
+
+function meaningfulHastChildren(children: MarkdownHastNode[] | undefined): MarkdownHastNode[] {
+  return (children ?? []).filter(
+    (child) => !(child.type === "text" && !(child.value ?? "").trim()),
+  );
 }
 
 /**
@@ -405,10 +424,8 @@ interface MarkdownHastNode {
  * prose lists keep ordinary bullets.
  */
 function isFileOnlyMarkdownList(node: MarkdownHastNode | undefined): boolean {
-  const meaningful = (children: MarkdownHastNode[] | undefined) =>
-    (children ?? []).filter((child) => !(child.type === "text" && !(child.value ?? "").trim()));
   const singleArtifactAnchor = (children: MarkdownHastNode[] | undefined): boolean => {
-    const parts = meaningful(children);
+    const parts = meaningfulHastChildren(children);
     if (parts.length !== 1) return false;
     const [part] = parts;
     if (part?.tagName === "a")
@@ -418,11 +435,33 @@ function isFileOnlyMarkdownList(node: MarkdownHastNode | undefined): boolean {
     if (part?.tagName === "p") return singleArtifactAnchor(part.children);
     return false;
   };
-  const items = meaningful(node?.children);
+  const items = meaningfulHastChildren(node?.children);
   return (
     items.length > 0 &&
     items.every((li) => li.tagName === "li" && singleArtifactAnchor(li.children))
   );
+}
+
+/**
+ * Mark a top-level paragraph whose sole meaningful child is a markdown video
+ * link so `MdAnchor` renders it as an embedded `<MarkdownVideo>`. Video links
+ * used inline inside prose, lists, headings, quotes, or tables stay unmarked
+ * and render as inline file badges (or external links for web URLs).
+ */
+function rehypeStandaloneVideoLinks() {
+  return (tree: MarkdownHastNode) => {
+    for (const child of tree.children ?? []) {
+      if (child.tagName !== "p") continue;
+      const parts = meaningfulHastChildren(child.children);
+      if (parts.length !== 1) continue;
+      const [only] = parts;
+      const rawHref = only?.properties?.href;
+      const href = typeof rawHref === "string" ? rawHref.trim() : "";
+      if (only?.tagName === "a" && href && !parsePathRefUrl(href) && isChatVideoSource(href)) {
+        (only.data ??= {})[STANDALONE_VIDEO_LINK] = true;
+      }
+    }
+  };
 }
 
 function replaceRawHtmlWithText(node: MarkdownHastNode): void {
@@ -656,7 +695,7 @@ function findCodeChild(children: ReactNode): ReactElement | null {
   return null;
 }
 
-function MdAnchor(props: { href: string; children?: ReactNode }) {
+function MdAnchor(props: { href: string; standaloneVideo?: boolean; children?: ReactNode }) {
   const actions = useChatPaneActions();
   const href = props.href?.trim() ?? "";
   if (!href) return <span>{props.children}</span>;
@@ -668,13 +707,23 @@ function MdAnchor(props: { href: string; children?: ReactNode }) {
     return <span>{props.children}</span>;
   }
 
-  if (isChatVideoSource(href)) {
+  if (props.standaloneVideo) {
     return <MarkdownVideo src={href} name={flattenMdChildren(props.children)} />;
   }
 
-  // A recognized local artifact link uses the file chip before the
+  // A recognized local video link used inline in text with an owning pane
+  // action, or a local artifact link, uses the inline file badge before the
   // project path/folder chip fallback gets a chance to claim it.
-  if (isChatDownloadSource(href)) {
+  if (
+    (isChatVideoSource(href) && chatFileLocalPath(href) !== undefined) ||
+    isChatDownloadSource(href)
+  ) {
+    if (
+      isChatVideoSource(href) &&
+      !(actions?.openProjectRelativePath || actions?.mediaLocation || actions?.projectLocation)
+    ) {
+      return <span>{props.children}</span>;
+    }
     // The chip shows the real basename; the link label stays out of the name.
     return <MarkdownFile src={href} />;
   }

@@ -90,12 +90,16 @@ struct RichChatInlineLinkText: View {
 
   private static func symbol(for link: URL) -> String? {
     if RichChatProjectFileLink.isProjectReference(link) { return "doc.text" }
+    if RichChatVideoPresentation.isVideoReference(link) { return "film" }
     guard RichChatProjectFileLink.isExternal(link) else { return nil }
     return link.scheme?.lowercased() == "mailto" ? "envelope" : "globe"
   }
 
   private static func usesMeasuredTouch(_ link: URL) -> Bool {
-    if #available(iOS 27, *) { return RichChatProjectFileLink.isProjectReference(link) }
+    if #available(iOS 27, *) {
+      return RichChatProjectFileLink.isProjectReference(link)
+        || RichChatVideoPresentation.isVideoReference(link)
+    }
     return false
   }
 }

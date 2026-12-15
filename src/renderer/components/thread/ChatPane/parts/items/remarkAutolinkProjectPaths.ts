@@ -1,3 +1,4 @@
+import { isChatVideoSource } from "@/shared/chatVideo";
 import { PROJECT_PATH_TOKEN_SOURCE, type ProjectPathRef } from "./parseProjectPathRef";
 import { pathRefUrl } from "./markdownPathRefs";
 
@@ -52,7 +53,12 @@ function visit(node: MdNode, options: PluginOptions): void {
       // These destinations already carry URL identity. Filesystem normalization
       // can collapse `https://` to `https:/` and misclassify an explicit file link
       // as a folder while the project's root-name index is still unavailable.
-      if (!/^(?:https?:\/\/|poracode-local:\/\/|poracode:)/i.test(child.url)) {
+      // Video links stay on the video/badge pipeline in `ItemMarkdownInner` so
+      // standalone paragraphs still embed a player even without a project root.
+      if (
+        !/^(?:https?:\/\/|poracode-local:\/\/|poracode:)/i.test(child.url) &&
+        !isChatVideoSource(child.url)
+      ) {
         const ref = options.parsePathRef(child.url);
         if (ref) child.url = pathRefUrl(ref);
       }

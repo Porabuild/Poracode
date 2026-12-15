@@ -63,6 +63,123 @@ enum RichChatVideoPresentation {
     return result
   }
 
+  private static let linkScheme = "poracode-transcript-video"
+
+  static func isVideoReference(_ url: URL) -> Bool {
+    url.scheme == linkScheme
+  }
+
+  /// Internal link encoding for inline video references inside prose or code.
+  /// External HTTP/HTTPS URLs return nil so they keep normal web-link behavior.
+  static func inlineVideoURL(for source: String, name: String? = nil, markdown: Bool) -> URL? {
+    let trimmed = source.trimmingCharacters(in: .whitespacesAndNewlines)
+    guard !trimmed.isEmpty, markdown || !trimmed.contains(where: \.isWhitespace) else {
+      return nil
+    }
+    let resolvedSource = markdown
+      ? RichChatFilePolicy.decodedMarkdownDestination(trimmed)
+      : trimmed
+    guard let resolvedSource,
+      !resolvedSource.split(whereSeparator: { $0 == "/" || $0 == "\\" }).contains(where: {
+        $0 == ".." || $0 == "..." || $0.contains("…")
+      }),
+      let video = RichVideoPresentation.resolve(resolvedSource, name: name),
+      video.externalURL == nil
+    else { return nil }
+    var components = URLComponents()
+    components.scheme = linkScheme
+    components.host = "video"
+    components.queryItems = [
+      URLQueryItem(name: "target", value: video.target),
+      URLQueryItem(name: "name", value: video.name),
+    ]
+    return components.url
+  }
+
+  static func video(from url: URL) -> RichVideoPresentation? {
+    guard let components = URLComponents(url: url, resolvingAgainstBaseURL: false),
+      components.scheme == linkScheme,
+      components.host == "video",
+      components.path.isEmpty,
+      components.fragment == nil,
+      let items = components.queryItems,
+      let target = items.first(where: { $0.name == "target" })?.value,
+      !target.split(whereSeparator: { $0 == "/" || $0 == "\\" }).contains("..")
+    else { return nil }
+    let name = items.first(where: { $0.name == "name" })?.value
+    guard let video = RichVideoPresentation.resolve(target, name: name), video.externalURL == nil
+    else { return nil }
+    return video
+  }
+
+  /// Videos that should render as embedded players inside a Markdown paragraph
+  /// and whether surrounding visible prose remains to render above them.
+  static func inlineMarkdownParagraph(_ text: String) -> (videos: [RichVideoPresentation], showsText: Bool) {
+    let lower = text.lowercased()
+    guard text.contains("[") || lower.contains("<video") || lower.contains("<source"),
+      let parsed = try? AttributedString(markdown: text)
+    else { return ([], true) }
+    var embeddedVideos: [RichVideoPresentation] = []
+    var html = RichChatHTMLVideoCollector()
+    var hasNonMediaText = false
+    var soleLink: URL?
+    var soleLinkLabel = ""
+    var canBeStandaloneLink = true
+    var sawUnlinkedSeparatorAfterLink = false
+    for run in parsed.runs {
+      let value = String(parsed[run.range].characters)
+      let intent = run.inlinePresentationIntent ?? []
+      if intent.contains(.inlineHTML) || intent.contains(.blockHTML) {
+        embeddedVideos += html.consume(value)
+        continue
+      }
+      guard html.isVisible, !html.insideVideo else { continue }
+      if let imageURL = run.imageURL {
+        let source = RichChatFilePolicy.decodedMarkdownDestination(imageURL.absoluteString) ?? imageURL.absoluteString
+        if let video = RichVideoPresentation.resolve(source, name: value) {
+          embeddedVideos.append(video)
+        } else if !value.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+          hasNonMediaText = true
+          canBeStandaloneLink = false
+        }
+        continue
+      }
+      if value.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+        if soleLink != nil && run.link == nil { sawUnlinkedSeparatorAfterLink = true }
+        continue
+      }
+      hasNonMediaText = true
+      guard canBeStandaloneLink else { continue }
+      if let link = run.link, !sawUnlinkedSeparatorAfterLink, soleLink == nil || soleLink == link {
+        soleLink = link
+        soleLinkLabel += value
+      } else {
+        canBeStandaloneLink = false
+      }
+    }
+    if !embeddedVideos.isEmpty {
+      return (embeddedVideos, hasNonMediaText)
+    }
+    if canBeStandaloneLink, let link = soleLink {
+      let source = RichChatFilePolicy.decodedMarkdownDestination(link.absoluteString) ?? link.absoluteString
+      if let video = RichVideoPresentation.resolve(
+        source,
+        name: soleLinkLabel.trimmingCharacters(in: .whitespacesAndNewlines)
+      ) {
+        return ([video], false)
+      }
+    }
+    return ([], true)
+  }
+
+  /// Videos that should render as embedded players inside a Markdown paragraph:
+  /// explicit media embeds (`![…](…)`, `<video>`) and standalone video-link
+  /// paragraphs. Video links used inline inside prose stay badge links rather
+  /// than rendering duplicate inline video cards.
+  static func inlineMarkdownVideos(_ text: String) -> [RichVideoPresentation] {
+    inlineMarkdownParagraph(text).videos
+  }
+
   static func markdownVideos(_ text: String) -> [RichVideoPresentation] {
     let lower = text.lowercased()
     guard text.contains("[") || lower.contains("<video") || lower.contains("<source"),
@@ -89,7 +206,7 @@ enum RichChatVideoPresentation {
 private struct RichChatHTMLVideoCollector {
   private var hidden: [String] = []
   private var inComment = false
-  private var insideVideo = false
+  private(set) var insideVideo = false
   var isVisible: Bool { hidden.isEmpty && !inComment }
   private static let hiddenTags: Set<String> = ["script", "style", "template", "textarea", "title", "noscript", "iframe", "object"]
   private static let tokens = try! NSRegularExpression(pattern: #"<!--|-->|</?([A-Za-z][A-Za-z0-9:-]*)\b[^>]*>"#)

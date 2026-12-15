@@ -121,6 +121,8 @@ struct RichChatTranscriptSurface: View {
   let showsHistory: Bool
   let allowsThreadToolbar: Bool
 
+  @State private var inlineVideo: RichVideoPresentation?
+
   var body: some View {
     let showsFindBar = find.isPresented && showsHistory && !isConnectingHost
     VStack(spacing: 0) {
@@ -156,8 +158,19 @@ struct RichChatTranscriptSurface: View {
         openProjectFile(target)
         return .handled
       }
+      if projectLocation != nil, let video = RichChatVideoPresentation.video(from: url) {
+        inlineVideo = video
+        return .handled
+      }
       return RichChatProjectFileLink.isExternal(url) ? .systemAction : .discarded
     })
+    .modifier(
+      RichChatVideoSheetPresenter(
+        video: $inlineVideo,
+        controller: mediaController,
+        projectLocation: projectLocation
+      )
+    )
     .environment(
       \.richChatFileDownloads,
       projectLocation.map {
