@@ -46,12 +46,7 @@ describe("socketMatchesTrustedProxy", () => {
     expect(socketMatchesTrustedProxy("10.1.2.3", ["bogus", "10.0.0.0/8"])).toBe(true);
   });
 
-  it("empty CIDR prefix matches every address today", () => {
-    expect(socketMatchesTrustedProxy("203.0.113.9", ["10.0.0.0/"])).toBe(true);
-  });
-
-  // oxlint-disable-next-line vitest/no-disabled-tests -- red test for a reported bug; unskip when empty CIDR prefixes are rejected
-  it.skip("empty CIDR prefix should match nothing (bug: Number('') coerces to 0 → /0)", () => {
+  it("rejects empty CIDR prefixes instead of coercing to /0", () => {
     expect(socketMatchesTrustedProxy("203.0.113.9", ["10.0.0.0/"])).toBe(false);
   });
 

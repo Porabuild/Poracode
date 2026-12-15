@@ -211,24 +211,31 @@ export function useLightboxSlideSource(
 
   const hasPlaceholder = placeholderSrc !== "";
   const hasDisplay = displaySrc !== "";
+  const requestCurrentForRevision = useEffectEvent(
+    (_revision: number, placeholderPresent: boolean) => {
+      if (!resource) return;
+      // Ask for the card first when nothing paints yet; the original follows.
+      if (!placeholderPresent) resource.requestPreview?.("focus");
+      resource.request();
+    },
+  );
   useEffect(() => {
     if (!isCurrent || !resource || resolvedSrc) return;
-    // Ask for the card first when nothing paints yet; the original follows.
-    if (!hasPlaceholder) resource.requestPreview?.("focus");
-    resource.request();
-    // `revision` re-runs this when a notification lapses a failure's retry
-    // window: no value the effect reads changes then, so it is a trigger only.
-    // oxlint-disable-next-line react/exhaustive-effect-dependencies
+    // `revision` re-runs this when a notification lapses a failure's retry window.
+    requestCurrentForRevision(revision, hasPlaceholder);
   }, [isCurrent, resource, resolvedSrc, hasPlaceholder, revision]);
 
-  useEffect(() => {
-    if (isCurrent || !resource || hasDisplay) return;
+  const requestNeighborForRevision = useEffectEvent((_revision: number) => {
+    if (!resource) return;
     // Refs of 128 KiB or less have no separate card: the preview coordinate is
     // the original itself, so this small prefetch is the whole fetch the
     // neighbor ever makes. Larger refs fetch only their downscaled card.
     resource.requestPreview?.("prefetch");
-    // `revision` is a retry trigger only, as in the effect above.
-    // oxlint-disable-next-line react/exhaustive-effect-dependencies
+  });
+  useEffect(() => {
+    if (isCurrent || !resource || hasDisplay) return;
+    // `revision` is a retry trigger, as in the effect above.
+    requestNeighborForRevision(revision);
   }, [isCurrent, resource, hasDisplay, revision]);
 
   useEffect(() => {

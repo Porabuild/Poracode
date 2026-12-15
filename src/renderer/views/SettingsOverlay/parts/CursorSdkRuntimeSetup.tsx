@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useEffectEvent, useState } from "react";
 import { Button, toast } from "@heroui/react";
 import { Trans, useLingui } from "@lingui/react/macro";
 import { Download, KeyRound, RefreshCw, Trash2 } from "lucide-react";
@@ -118,36 +118,43 @@ function SdkPackageRow(props: {
   // npm for the newest release inside the supported range so the button appears
   // solely when there is something newer to install. Offline / probe failure
   // leaves it hidden.
-  useEffect(() => {
-    if (!settingsHost.isOnline) {
-      setLatestSupportedVersion(undefined);
-      return;
-    }
-    let cancelled = false;
-    const agentKind = props.agentKind;
-    settingsHost
-      .callProcedure("getLatestAgentVersion", {
-        agentKind,
-        npmPackage: {
-          name: CURSOR_SDK_PACKAGE_NAME,
-          minVersion: CURSOR_SDK_MIN_SUPPORTED_VERSION,
-          maxExclusiveMajor: CURSOR_SDK_MAX_EXCLUSIVE_MAJOR,
-        },
-      })
-      .then((result) => {
-        if (!cancelled) setLatestSupportedVersion(result.version);
-      })
-      .catch((error) => {
-        console.warn(
-          `[CursorSdkRuntimeSetup] getLatestAgentVersion(${CURSOR_SDK_PACKAGE_NAME}) failed:`,
-          error instanceof Error ? error.message : error,
-        );
+  const probeLatestSupportedVersion = useEffectEvent(
+    (_hostKey: string, isOnline: boolean, agentKind: string) => {
+      let cancelled = false;
+      void Promise.resolve().then(() => {
+        if (cancelled) return;
+        if (!isOnline) {
+          setLatestSupportedVersion(undefined);
+          return;
+        }
+        settingsHost
+          .callProcedure("getLatestAgentVersion", {
+            agentKind,
+            npmPackage: {
+              name: CURSOR_SDK_PACKAGE_NAME,
+              minVersion: CURSOR_SDK_MIN_SUPPORTED_VERSION,
+              maxExclusiveMajor: CURSOR_SDK_MAX_EXCLUSIVE_MAJOR,
+            },
+          })
+          .then((result) => {
+            if (!cancelled) setLatestSupportedVersion(result.version);
+          })
+          .catch((error) => {
+            console.warn(
+              `[CursorSdkRuntimeSetup] getLatestAgentVersion(${CURSOR_SDK_PACKAGE_NAME}) failed:`,
+              error instanceof Error ? error.message : error,
+            );
+          });
       });
-    return () => {
-      cancelled = true;
-    };
-    // eslint-disable-next-line react-hooks/exhaustive-deps -- host key identifies the target machine.
-  }, [settingsHost.key, settingsHost.isOnline, props.agentKind]);
+      return () => {
+        cancelled = true;
+      };
+    },
+  );
+  useEffect(
+    () => probeLatestSupportedVersion(settingsHost.key, settingsHost.isOnline, props.agentKind),
+    [settingsHost.key, settingsHost.isOnline, props.agentKind],
+  );
 
   const availableVersion =
     latestSupportedVersion !== undefined &&

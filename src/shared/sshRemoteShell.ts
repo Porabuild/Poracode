@@ -358,6 +358,12 @@ poracode_lock_release() {
 # distinguishes "absent" from "unknown" (corrupt, partial or future format):
 # an unknown record is preserved, never parsed as this version, never
 # overwritten, and never authority to signal.
+poracode_identity_has_nul() {
+  _pc_id_raw_bytes="$(wc -c 2>/dev/null < "$1" | tr -d '[:space:]')"
+  _pc_id_non_nul_bytes="$(LC_ALL=C tr -d '\000' 2>/dev/null < "$1" | wc -c | tr -d '[:space:]')"
+  [ -z "$_pc_id_raw_bytes" ] || [ "$_pc_id_raw_bytes" != "$_pc_id_non_nul_bytes" ]
+}
+
 poracode_identity_read() {
   PC_ID_SEEN=0
   PC_ID_STATUS="absent"
@@ -369,6 +375,10 @@ poracode_identity_read() {
   PC_ID_RUNTIME=""
   PC_ID_PORT=""
   [ -f "$1" ] || return 1
+  if poracode_identity_has_nul "$1"; then
+    PC_ID_STATUS="unknown"
+    return 1
+  fi
   _pc_id_version="$(sed -n 's/^version=//p' "$1" 2>/dev/null | head -n 1)"
   if [ "$_pc_id_version" != "${SSH_OWNER_IDENTITY_VERSION}" ]; then
     PC_ID_STATUS="unknown"
@@ -391,6 +401,9 @@ poracode_identity_write() {
   # Never replace a record this version cannot understand; an unknown record
   # belongs to a newer app and must survive an older client.
   if [ -f "$_pc_id_path" ]; then
+    if poracode_identity_has_nul "$_pc_id_path"; then
+      return 1
+    fi
     _pc_id_existing="$(sed -n 's/^version=//p' "$_pc_id_path" 2>/dev/null | head -n 1)"
     if [ "$_pc_id_existing" != "${SSH_OWNER_IDENTITY_VERSION}" ]; then
       return 1

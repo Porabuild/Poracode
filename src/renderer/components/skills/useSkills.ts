@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useEffectEvent, useRef, useState } from "react";
 import type {
   AgentSlashCommand,
   InstalledPlugins,
@@ -100,13 +100,11 @@ export function useSkills(
   const [error, setError] = useState<unknown>();
   const runRef = useRef(0);
 
-  const load = async (reusePending: boolean) => {
-    const run = ++runRef.current;
-    setLoading(true);
-    setError(undefined);
+  const runSkillScan = (reusePending: boolean, run: number, key: string) => {
+    let pending: Promise<SkillScanResult>;
     try {
-      const result = await requestSkillScan(
-        requestKey,
+      pending = requestSkillScan(
+        key,
         {
           ...(projectLocation ? { projectLocation } : {}),
           ...(wslDistro ? { wslDistro } : {}),
@@ -117,21 +115,42 @@ export function useSkills(
         reusePending,
         connectionKey,
       );
-      if (runRef.current === run) setScanState({ requestKey, result });
     } catch (nextError) {
-      if (runRef.current === run) setError(nextError);
-    } finally {
-      if (runRef.current === run) setLoading(false);
+      pending = Promise.reject(nextError);
     }
+    return pending
+      .then((result) => {
+        if (runRef.current === run) setScanState({ requestKey: key, result });
+      })
+      .catch((nextError: unknown) => {
+        if (runRef.current === run) setError(nextError);
+      })
+      .finally(() => {
+        if (runRef.current === run) setLoading(false);
+      });
   };
 
-  const reload = () => load(false);
+  const reload = () => {
+    const run = ++runRef.current;
+    setLoading(true);
+    setError(undefined);
+    return runSkillScan(false, run, requestKey);
+  };
+
+  const loadSkillsForScope = useEffectEvent((key: string) => {
+    const run = ++runRef.current;
+    const cached = scanCache.get(key);
+    void Promise.resolve().then(() => {
+      if (runRef.current !== run) return;
+      if (cached) setScanState({ requestKey: key, result: cached });
+      setLoading(true);
+      setError(undefined);
+    });
+    void runSkillScan(true, run, key);
+  });
 
   useEffect(() => {
-    const cached = scanCache.get(requestKey);
-    if (cached) setScanState({ requestKey, result: cached });
-    void load(true);
-    // eslint-disable-next-line react-hooks/exhaustive-deps -- load only when the requested skill scope changes.
+    loadSkillsForScope(requestKey);
   }, [requestKey]);
 
   return {

@@ -639,7 +639,7 @@ export async function readDetectedVersion(
   }
   // Run the resolved binary directly rather than re-resolving the bare name
   // through PATH. The supervisor's PATH is a launch-time snapshot, so a freshly
-  // installed native CLI (e.g. just-installed `grok` on Windows) is found by
+  // installed native CLI (e.g. a newly installed provider CLI on Windows) is found by
   // detection — which uses the registry-backed fallback — but its `--version`
   // would miss and the version would render blank. Matches the WSL branch above
   // and readAgentCommandOutput.

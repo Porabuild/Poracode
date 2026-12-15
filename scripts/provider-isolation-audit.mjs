@@ -24,8 +24,22 @@ const PROVIDER_TERRITORY = [
   "src/shared/agents/",
   "src/renderer/locales/",
 ];
+// Shared agent runtime layers live under src/supervisor/agents/ for colocation,
+// but MUST stay provider-agnostic (AGENTS.md "Shared code is provider-agnostic").
+const SHARED_AGENT_SUBTREES = ["src/supervisor/agents/acp/", "src/supervisor/agents/base/"];
 const SOURCE_FILE = /\.(?:ts|tsx|mts|mjs)$/u;
 const EXCLUDED_FILE = /(?:\.test\.|\.d\.ts$|\/(?:__fixtures__|fixtures|generated)\/)/u;
+
+function isProviderTerritory(path) {
+  const normalized = `${path}/`;
+  if (SHARED_AGENT_SUBTREES.some((prefix) => normalized.startsWith(prefix))) return false;
+  return PROVIDER_TERRITORY.some((prefix) => normalized.startsWith(prefix));
+}
+
+function mayContainSharedSubtree(path) {
+  const normalized = `${path}/`;
+  return SHARED_AGENT_SUBTREES.some((prefix) => prefix.startsWith(normalized));
+}
 
 export function providerIds(root) {
   const directories = (path) =>
@@ -43,9 +57,16 @@ export function providerIds(root) {
 function sourceFiles(root, directory, files = []) {
   for (const entry of readdirSync(join(root, directory), { withFileTypes: true })) {
     const path = `${directory}/${entry.name}`;
-    if (PROVIDER_TERRITORY.some((prefix) => `${path}/`.startsWith(prefix))) continue;
-    if (entry.isDirectory()) sourceFiles(root, path, files);
-    else if (SOURCE_FILE.test(entry.name) && !EXCLUDED_FILE.test(path)) files.push(path);
+    if (entry.isDirectory()) {
+      if (isProviderTerritory(path) && !mayContainSharedSubtree(path)) continue;
+      sourceFiles(root, path, files);
+    } else if (
+      !isProviderTerritory(path) &&
+      SOURCE_FILE.test(entry.name) &&
+      !EXCLUDED_FILE.test(path)
+    ) {
+      files.push(path);
+    }
   }
   return files;
 }

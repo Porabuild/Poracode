@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useEffectEvent, useState } from "react";
 import { readBridge } from "@/renderer/bridge";
 import { listThreadSessionActionsResultSchema } from "@/shared/contracts/sessionActions";
 import { friendlyError, msg } from "@/shared/messages";
@@ -26,35 +26,39 @@ export function useSessionActionInventory(
     setInventory({ kind: "loading" });
   }
 
-  useEffect(() => {
-    let cancelled = false;
-    const ticket: SessionActionTicket = { epoch: epochRef.current, tag: tagRef.current };
-    const admits = () => !cancelled && ticketAdmits(ticket, epochRef, tagRef);
-    // Missing bridge methods can throw synchronously. Response decoding can
-    // also fail; both must reach the same visible, retryable failure path.
-    Promise.resolve()
-      .then(() => readBridge().listThreadSessionActions({ threadId }))
-      .then((result) => {
-        if (!admits()) return;
-        const decoded = listThreadSessionActionsResultSchema.safeParse(result);
-        if (!decoded.success) throw new Error(msg("thread.sessionActionFailed"));
-        setInventory({ kind: "ready", actionIds: decoded.data.actions.map((action) => action.id) });
-      })
-      .catch((error: unknown) => {
-        if (!admits()) return;
-        setInventory(
-          isSessionActionSeamUnsupported(error)
-            ? { kind: "unsupported" }
-            : { kind: "failed", message: friendlyError(error) },
-        );
-      });
-    return () => {
-      cancelled = true;
-    };
-    // Owner/retry changes are explicit catalog invalidations; refs hold the
-    // corresponding live admission state rather than a render snapshot.
-    // oxlint-disable-next-line react/exhaustive-effect-dependencies
-  }, [ownerTag, threadId, retryNonce, epochRef, tagRef]);
+  const loadInventory = useEffectEvent(
+    (_ownerTag: string, currentThreadId: string, _retryNonce: number) => {
+      let cancelled = false;
+      const ticket: SessionActionTicket = { epoch: epochRef.current, tag: tagRef.current };
+      const admits = () => !cancelled && ticketAdmits(ticket, epochRef, tagRef);
+      // Missing bridge methods can throw synchronously. Response decoding can
+      // also fail; both must reach the same visible, retryable failure path.
+      Promise.resolve()
+        .then(() => readBridge().listThreadSessionActions({ threadId: currentThreadId }))
+        .then((result) => {
+          if (!admits()) return;
+          const decoded = listThreadSessionActionsResultSchema.safeParse(result);
+          if (!decoded.success) throw new Error(msg("thread.sessionActionFailed"));
+          setInventory({
+            kind: "ready",
+            actionIds: decoded.data.actions.map((action) => action.id),
+          });
+        })
+        .catch((error: unknown) => {
+          if (!admits()) return;
+          setInventory(
+            isSessionActionSeamUnsupported(error)
+              ? { kind: "unsupported" }
+              : { kind: "failed", message: friendlyError(error) },
+          );
+        });
+      return () => {
+        cancelled = true;
+      };
+    },
+  );
+
+  useEffect(() => loadInventory(ownerTag, threadId, retryNonce), [ownerTag, threadId, retryNonce]);
 
   return {
     inventory,

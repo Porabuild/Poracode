@@ -1,5 +1,5 @@
 import { remoteConnectionKey } from "@/renderer/state/remoteServers/types";
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useEffectEvent, useRef, useState } from "react";
 import { Button, Input, toast } from "@heroui/react";
 import { Trans, useLingui } from "@lingui/react/macro";
 import {
@@ -258,27 +258,50 @@ function ForwardedPortsPanel() {
       });
   }
 
-  useEffect(() => {
-    setDetected([]);
-    setForwards([]);
-    setNotice(null);
-    setLoaded(false);
-    if (canUse) load();
-    // The selected desktop and its scope are the lifecycle boundary. `load`
-    // intentionally stays local so explicit refreshes share the same race guard.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [server ? remoteConnectionKey(server) : undefined, canUse]);
+  const serverConnectionKey = server ? remoteConnectionKey(server) : undefined;
+  const resetAndLoadForServer = useEffectEvent((enabled: boolean) => {
+    let cancelled = false;
+    void Promise.resolve().then(() => {
+      if (cancelled) return;
+      setDetected([]);
+      setForwards([]);
+      setNotice(null);
+      setLoaded(false);
+      if (enabled) load();
+    });
+    return () => {
+      cancelled = true;
+      loadGeneration.current += 1;
+    };
+  });
 
   useEffect(() => {
-    if (refreshVersion === 0) return;
-    load();
-    // Header refresh only bumps the version; `load` is the local race-guarded fetch.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [refreshVersion]);
+    void serverConnectionKey;
+    return resetAndLoadForServer(canUse);
+  }, [serverConnectionKey, canUse]);
+
+  const refreshPorts = useEffectEvent((version: number) => {
+    if (version === 0) return undefined;
+    let cancelled = false;
+    void Promise.resolve().then(() => {
+      if (!cancelled) load();
+    });
+    return () => {
+      cancelled = true;
+    };
+  });
+
+  useEffect(() => refreshPorts(refreshVersion), [refreshVersion]);
 
   useEffect(() => {
-    if (manualForwardVersion === 0) return;
-    setManualOpen(true);
+    if (manualForwardVersion === 0) return undefined;
+    let cancelled = false;
+    void Promise.resolve().then(() => {
+      if (!cancelled) setManualOpen(true);
+    });
+    return () => {
+      cancelled = true;
+    };
   }, [manualForwardVersion]);
 
   useEffect(

@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type ReactNode } from "react";
+import { useEffect, useEffectEvent, useRef, useState, type ReactNode } from "react";
 import { ChevronDown, FolderOpen, Link2, Lock, Search } from "lucide-react";
 import { Button, Dropdown, Label, Modal } from "@heroui/react";
 import { Trans, useLingui } from "@lingui/react/macro";
@@ -146,56 +146,64 @@ function CloneProjectForm() {
   const lastForRuntime = lastUsedProjectDirs[runtimeKey];
   useEffect(() => {
     let active = true;
-    if (lastForRuntime) {
-      setDefaultDir(lastForRuntime);
-      return;
-    }
-    const onMachine = machineConnectionKey(runtimeKey) !== undefined;
-    if (runtimeKey !== "native" && !onMachine) {
-      setDefaultDir(wslHomeDir(runtimeKey));
-      return;
-    }
-    setDefaultDir("");
-    void (
-      onMachine ? contextLocationFor(runtimeKey, machineHomes.current) : loadHomeScopeLocation()
-    )
-      .then((location) => {
-        if (active) setDefaultDir(getProjectFsPath(location));
-      })
-      .catch(() => undefined);
+    void Promise.resolve().then(() => {
+      if (!active) return;
+      if (lastForRuntime) {
+        setDefaultDir(lastForRuntime);
+        return;
+      }
+      const onMachine = machineConnectionKey(runtimeKey) !== undefined;
+      if (runtimeKey !== "native" && !onMachine) {
+        setDefaultDir(wslHomeDir(runtimeKey));
+        return;
+      }
+      setDefaultDir("");
+      void (
+        onMachine ? contextLocationFor(runtimeKey, machineHomes.current) : loadHomeScopeLocation()
+      )
+        .then((location) => {
+          if (active) setDefaultDir(getProjectFsPath(location));
+        })
+        .catch(() => undefined);
+    });
     return () => {
       active = false;
     };
   }, [runtimeKey, lastForRuntime]);
 
   // Switching runtime clears the browsed folder and any error.
-  useEffect(() => {
+  const [prevRuntimeKey, setPrevRuntimeKey] = useState(runtimeKey);
+  if (prevRuntimeKey !== runtimeKey) {
+    setPrevRuntimeKey(runtimeKey);
     setDir("");
     setSubmitError(null);
-  }, [runtimeKey]);
+  }
 
   // Load the signed-in GitHub CLI accounts for the chosen runtime. Keyed on the
   // runtime only (not `mode`), so toggling the GitHub/Clone-URL tabs doesn't
   // re-fetch accounts or discard the user's account/repo selection.
   useEffect(() => {
     let active = true;
-    setAccounts(null);
-    setSelectedAccount(null);
-    setRepos(null);
-    setReposError(null);
-    void contextLocationFor(runtimeKey, machineHomes.current)
-      .then((runtime) => readBridge().ghListAccounts({ runtime }))
-      .then((result) => {
-        if (!active) return;
-        setAccounts(result.accounts);
-        setSelectedAccount(result.accounts.find((a) => a.active) ?? result.accounts[0] ?? null);
-        // Nothing to browse → fall back to the paste-a-URL mode unless the user
-        // has already chosen a mode themselves.
-        if (result.accounts.length === 0 && !modeTouched.current) setMode("url");
-      })
-      .catch(() => {
-        if (active) setAccounts([]);
-      });
+    void Promise.resolve().then(() => {
+      if (!active) return;
+      setAccounts(null);
+      setSelectedAccount(null);
+      setRepos(null);
+      setReposError(null);
+      void contextLocationFor(runtimeKey, machineHomes.current)
+        .then((runtime) => readBridge().ghListAccounts({ runtime }))
+        .then((result) => {
+          if (!active) return;
+          setAccounts(result.accounts);
+          setSelectedAccount(result.accounts.find((a) => a.active) ?? result.accounts[0] ?? null);
+          // Nothing to browse → fall back to the paste-a-URL mode unless the user
+          // has already chosen a mode themselves.
+          if (result.accounts.length === 0 && !modeTouched.current) setMode("url");
+        })
+        .catch(() => {
+          if (active) setAccounts([]);
+        });
+    });
     return () => {
       active = false;
     };
@@ -203,29 +211,34 @@ function CloneProjectForm() {
 
   // Load the selected account's repositories.
   const accountKey = selectedAccount ? `${selectedAccount.host}\n${selectedAccount.login}` : null;
-  useEffect(() => {
-    if (!selectedAccount) return;
-    let active = true;
-    setRepos(null);
-    setReposError(null);
-    setSelectedRepo(null);
-    setRepoSearch("");
-    const account = { host: selectedAccount.host, login: selectedAccount.login };
-    void contextLocationFor(runtimeKey, machineHomes.current)
-      .then((runtime) => readBridge().ghListRepos({ runtime, account }))
-      .then((result) => {
-        if (active) setRepos(result.repos);
-      })
-      .catch((error) => {
+  const loadAccountRepos = useEffectEvent(
+    (currentRuntimeKey: string, _accountKey: string | null) => {
+      if (!selectedAccount) return undefined;
+      let active = true;
+      const account = { host: selectedAccount.host, login: selectedAccount.login };
+      void Promise.resolve().then(() => {
         if (!active) return;
-        setRepos([]);
-        setReposError(errorMessage(error, t`Couldn't list repositories.`));
+        setRepos(null);
+        setReposError(null);
+        setSelectedRepo(null);
+        setRepoSearch("");
+        void contextLocationFor(currentRuntimeKey, machineHomes.current)
+          .then((runtime) => readBridge().ghListRepos({ runtime, account }))
+          .then((result) => {
+            if (active) setRepos(result.repos);
+          })
+          .catch((error) => {
+            if (!active) return;
+            setRepos([]);
+            setReposError(errorMessage(error, t`Couldn't list repositories.`));
+          });
       });
-    return () => {
-      active = false;
-    };
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [runtimeKey, accountKey]);
+      return () => {
+        active = false;
+      };
+    },
+  );
+  useEffect(() => loadAccountRepos(runtimeKey, accountKey), [runtimeKey, accountKey]);
 
   const query = repoSearch.trim().toLowerCase();
   const filteredRepos = (repos ?? []).filter(

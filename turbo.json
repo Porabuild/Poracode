@@ -23,6 +23,7 @@
     "//#fmt:check": { "outputs": [] },
     "//#lint": { "outputs": [] },
     "//#typecheck": { "outputs": [] },
+    "//#architecture:check": { "outputs": [] },
     "//#build:renderer": {
       "outputs": ["dist/renderer/**"],
       "env": [

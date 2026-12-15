@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useEffectEvent, useRef, useState } from "react";
 import { toast } from "@heroui/react";
 import { useLingui } from "@lingui/react/macro";
 import type { GitStatusResult, GitWorktreeInfo, Project } from "@/shared/contracts";
@@ -170,10 +170,11 @@ export function usePrCheckout(): PrCheckout {
   // A worktree removed outside the app would stay in the store's list (and in the menu)
   // until the next full git refresh, so read the branches and worktrees once per review.
   const refreshedFor = project && !unreachable ? `${scope.cacheKey}` : null;
+  const refreshForReview = useEffectEvent((reviewKey: string | null) => {
+    if (reviewKey && project) void refreshProjectRefs(project);
+  });
   useEffect(() => {
-    if (refreshedFor && project) void refreshProjectRefs(project);
-    // The project object changes with unrelated store updates; the review is the trigger.
-    // eslint-disable-next-line react-hooks/exhaustive-deps -- refresh once per review
+    refreshForReview(refreshedFor);
   }, [refreshedFor]);
   const availability = resolveCheckoutAvailability({
     headBranch,

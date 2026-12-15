@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useEffectEvent, useState } from "react";
 import { Button, Disclosure, toast } from "@heroui/react";
 import { Trans, useLingui } from "@lingui/react/macro";
 import { RotateCcw } from "lucide-react";
@@ -63,26 +63,33 @@ export function CodexAdvancedSettings(props: {
   const [configDefaults, setConfigDefaults] = useState<Record<string, string>>({});
   const [maxDraft, setMaxDraft] = useState<string | undefined>();
 
-  useEffect(() => {
-    if (!settingsHost.isOnline) {
-      setConfigDefaults({});
-      return;
-    }
+  const loadConfigDefaults = useEffectEvent((_hostKey: string, isOnline: boolean, kind: string) => {
     let cancelled = false;
-    void settingsHost
-      .callProcedure("getAgentConfigDefaults", { agentKind })
-      .then((result) => {
-        if (!cancelled) setConfigDefaults(result.defaults);
-      })
-      .catch(() => {
-        // Hints only: a failed read leaves the fields without config.toml context.
-        if (!cancelled) setConfigDefaults({});
-      });
+    void Promise.resolve().then(() => {
+      if (cancelled) return;
+      if (!isOnline) {
+        setConfigDefaults({});
+        return;
+      }
+      void settingsHost
+        .callProcedure("getAgentConfigDefaults", { agentKind: kind })
+        .then((result) => {
+          if (!cancelled) setConfigDefaults(result.defaults);
+        })
+        .catch(() => {
+          // Hints only: a failed read leaves the fields without config.toml context.
+          if (!cancelled) setConfigDefaults({});
+        });
+    });
     return () => {
       cancelled = true;
     };
-    // eslint-disable-next-line react-hooks/exhaustive-deps -- host key identifies the target machine.
-  }, [settingsHost.key, settingsHost.isOnline, agentKind]);
+  });
+
+  useEffect(
+    () => loadConfigDefaults(settingsHost.key, settingsHost.isOnline, agentKind),
+    [settingsHost.key, settingsHost.isOnline, agentKind],
+  );
 
   const valueOf = (key: string) => (typeof stored?.[key] === "string" ? stored[key] : "");
   const subagentModel = valueOf(CODEX_SUBAGENT_MODEL_SETTING_KEY);

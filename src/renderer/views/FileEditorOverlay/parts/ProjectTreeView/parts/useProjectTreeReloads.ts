@@ -1,4 +1,4 @@
-import { useEffect, useRef } from "react";
+import { useEffect, useEffectEvent, useRef } from "react";
 import { toast } from "@heroui/react";
 import type { ProjectLocation, ProjectTreeEntry } from "@/shared/contracts";
 import { readBridge } from "@/renderer/bridge";
@@ -18,9 +18,9 @@ export function useProjectTreeReloads(
     owner: symbol;
   } | null>(null);
 
-  useEffect(() => {
-    if (!visible && useProjectTreeStore.getState().rootKey !== rootKey) return;
-    useProjectTreeStore.getState().resetForRoot(rootKey);
+  const acquireRootLoader = useEffectEvent((currentRootKey: string, isVisible: boolean) => {
+    if (!isVisible && useProjectTreeStore.getState().rootKey !== currentRootKey) return undefined;
+    useProjectTreeStore.getState().resetForRoot(currentRootKey);
     const generation = useProjectTreeStore.getState().generation;
     if (!activeLoader || activeLoader.disposed || activeLoader.generation !== generation) {
       activeLoader?.invalidate();
@@ -29,18 +29,19 @@ export function useProjectTreeReloads(
     const loader = activeLoader;
     const owner = Symbol();
     loaderRef.current = { loader, owner };
-    loader.update(owner, refreshToken, visible);
+    loader.update(owner, refreshToken, isVisible);
     return () => {
       loader.release(owner);
       loaderRef.current = null;
     };
-    // eslint-disable-next-line react-hooks/exhaustive-deps -- root and visibility select ownership; token changes update the shared loader below.
-  }, [rootKey, visible]);
+  });
+
+  useEffect(() => acquireRootLoader(rootKey, visible), [rootKey, visible]);
 
   useEffect(() => {
     const subscription = loaderRef.current;
     subscription?.loader.update(subscription.owner, refreshToken, visible);
-  }, [refreshToken, rootKey, visible]);
+  }, [refreshToken, visible]);
 
   return {
     invalidatePendingLoads: () => {

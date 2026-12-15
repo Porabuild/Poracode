@@ -32,7 +32,7 @@ export function useChatScrollResizeObserver({
   }
 
   useLayoutEffect(() => {
-    if (typeof ResizeObserver === "undefined") return;
+    if (!threadId || typeof ResizeObserver === "undefined") return undefined;
     const observer = new ResizeObserver(() => handleResize());
     observerRef.current = observer;
     return () => {
@@ -40,8 +40,7 @@ export function useChatScrollResizeObserver({
       observerRef.current = null;
       observedElementsRef.current = [];
     };
-    // eslint-disable-next-line react-hooks/exhaustive-deps -- observer lifetime follows the owning thread and ref identities.
-  }, [scrollRef, contentRef, threadId]);
+  }, [threadId]);
 
   // Ref assignments do not trigger renders. Also check from the structural
   // fallback frame / height notification, after the virtualizer attaches them.

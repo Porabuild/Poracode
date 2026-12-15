@@ -1533,19 +1533,7 @@ describe.runIf(process.platform !== "win32" && existsSync("/bin/bash"))(
 poracode_identity_read "$1" || true
 printf 'STATUS=%s\\nSEEN=%s\\nPID=%s\\n' "$PC_ID_STATUS" "$PC_ID_SEEN" "$PC_ID_PID"`;
 
-    it("accepts a version value with a trailing NUL byte as the accepted version", async () => {
-      const home = createHome();
-      symlinkSync("/bin/bash", join(home, ".local", "bin", "sh"));
-      const identityPath = writeNulVersionIdentity(home);
-
-      const result = await runLibrary(READ_IDENTITY, [identityPath], homeEnv(home));
-
-      expect(result.code).toBe(0);
-      expect(result.stdout).toBe("STATUS=current\nSEEN=1\nPID=\n");
-    });
-
-    // oxlint-disable-next-line vitest/no-disabled-tests -- red test for a reported bug; unskip when the reader rejects NUL-corrupted records instead of accepting the stripped version
-    it.skip("rejects a version value with a trailing NUL byte as corrupt (bug: command substitution strips NUL so `1\\0` still reads as version 1)", async () => {
+    it("rejects a version value with a trailing NUL byte as corrupt", async () => {
       const home = createHome();
       symlinkSync("/bin/bash", join(home, ".local", "bin", "sh"));
       const identityPath = writeNulVersionIdentity(home);

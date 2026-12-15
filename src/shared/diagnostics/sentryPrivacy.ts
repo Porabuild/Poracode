@@ -122,11 +122,11 @@ function sanitizeString(value: string): string {
       "[path]",
     )
     .replace(/[A-Za-z]:\\[^\s"'<>)]*/g, "[path]")
+    .replace(/Bearer\s+[A-Za-z0-9._~+/=-]+/gi, "Bearer [redacted]")
     .replace(
-      /(token|secret|password|api[-_ ]?key|authorization)(?:\s*[:=]\s*|\s+)([^&\s]+)/gi,
+      /(token|secret|password|api[-_ ]?key|authorization)(?:\s*[:=]\s*|\s+)["']?(?:(?:bearer|basic|token)\s+)?([^&\s]+)/gi,
       "$1=[redacted]",
     )
-    .replace(/Bearer\s+[A-Za-z0-9._~+/=-]+/gi, "Bearer [redacted]")
     .replace(/\b[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}\b/giu, "[email]");
 }
 

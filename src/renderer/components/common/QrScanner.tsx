@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useEffectEvent, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { Button } from "@heroui/react";
 import type { MessageDescriptor } from "@lingui/core";
@@ -83,10 +83,9 @@ export function QrScanner(props: {
 }) {
   const { t } = useLingui();
   const videoRef = useRef<HTMLVideoElement | null>(null);
-  // Read through a ref so the camera effect never restarts on a parent re-render;
+  // Use an effect event so the camera effect never restarts on a parent re-render;
   // tearing down a live MediaStream mid-scan makes the preview flicker.
-  const onResultRef = useRef(props.onResult);
-  onResultRef.current = props.onResult;
+  const onResult = useEffectEvent(props.onResult);
   const [error, setError] = useState<ScanError | null>(null);
   const [starting, setStarting] = useState(true);
 
@@ -112,7 +111,7 @@ export function QrScanner(props: {
           const value = await decoder.decode(video, size.width, size.height);
           // An accepted code ends the session here rather than waiting for
           // unmount, so the single-use token is never handed over twice.
-          if (value && onResultRef.current(value)) {
+          if (value && onResult(value)) {
             stopped = true;
             return;
           }
@@ -167,7 +166,6 @@ export function QrScanner(props: {
       cancelAnimationFrame(frame);
       stream?.getTracks().forEach((track) => track.stop());
     };
-    // eslint-disable-next-line react-hooks/exhaustive-deps -- camera lifecycle runs once; callbacks are read through a ref
   }, []);
 
   // Portaled to <body> so the fixed overlay escapes any transformed ancestor on

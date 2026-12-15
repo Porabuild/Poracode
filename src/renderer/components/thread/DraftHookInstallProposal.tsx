@@ -1,4 +1,4 @@
-import { useEffect, useState, type RefObject } from "react";
+import { useEffect, useEffectEvent, useState, type RefObject } from "react";
 import { toast } from "@heroui/react";
 import { Download, Webhook, X } from "lucide-react";
 import { Trans, useLingui } from "@lingui/react/macro";
@@ -58,26 +58,35 @@ export function HookInstallProposal(props: {
   const [status, setStatus] = useState<AgentHookPluginStatus | undefined>(undefined);
   const [pending, setPending] = useState(false);
 
-  useEffect(() => {
-    if (props.presentationMode !== "terminal" || dismissed || !hasAnyClientBridge()) {
-      setStatus(undefined);
-      return;
-    }
-    const requestEnv = env;
-    let cancelled = false;
-    readBridge()
-      .getAgentHookPluginStatuses({ agentKind, envs: [requestEnv] })
-      .then((statuses) => {
-        if (!cancelled) setStatus(statuses[0]);
-      })
-      .catch(() => {
-        if (!cancelled) setStatus(undefined);
+  const loadHookPluginStatus = useEffectEvent(
+    (isDismissed: boolean, mode: ThreadPresentationMode, kind: string, _envKey: string) => {
+      let cancelled = false;
+      void Promise.resolve().then(() => {
+        if (cancelled) return;
+        if (mode !== "terminal" || isDismissed || !hasAnyClientBridge()) {
+          setStatus(undefined);
+          return;
+        }
+        const requestEnv = env;
+        readBridge()
+          .getAgentHookPluginStatuses({ agentKind: kind, envs: [requestEnv] })
+          .then((statuses) => {
+            if (!cancelled) setStatus(statuses[0]);
+          })
+          .catch(() => {
+            if (!cancelled) setStatus(undefined);
+          });
       });
-    return () => {
-      cancelled = true;
-    };
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [dismissed, props.presentationMode, agentKind, envKey]);
+      return () => {
+        cancelled = true;
+      };
+    },
+  );
+
+  useEffect(
+    () => loadHookPluginStatus(dismissed, props.presentationMode, agentKind, envKey),
+    [dismissed, props.presentationMode, agentKind, envKey],
+  );
 
   if (
     dismissed ||

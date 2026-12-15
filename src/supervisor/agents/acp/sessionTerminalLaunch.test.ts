@@ -116,32 +116,7 @@ it("uses Bash for WSL shell lines even when the distro's login shell is fish", (
   ]);
 });
 
-it("emits POSIX-only quoting for WSL env and argv (today: a fish login shell misparses the backslashes)", () => {
-  primeWslLaunchEnvironment("AcpFishEnvArgv", { shellPath: "/usr/bin/fish", home: "/home/demo" });
-  const launch = buildAcpTerminalLaunch(
-    { ...wslProject, distro: "AcpFishEnvArgv" },
-    "/home/demo/project",
-    "node",
-    ["-e", "a\\\\b"],
-    { TRAIL: "ends\\", PAIR: "a\\\\b" },
-  );
-
-  expect(launch.args).toEqual([
-    "-d",
-    "AcpFishEnvArgv",
-    "--cd",
-    "/home/demo/project",
-    "--exec",
-    "/usr/bin/fish",
-    "-l",
-    "-i",
-    "-c",
-    String.raw`export TERM='xterm-256color'; export TRAIL='ends\'; export PAIR='a\\b'; exec 'node' '-e' 'a\\b'`,
-  ]);
-});
-
-// oxlint-disable-next-line vitest/no-disabled-tests -- red test for a reported bug; unskip when WSL env/argv quoting is fish-safe (buildPosixExportPrefix and the args arm of buildPosixTerminalScript)
-it.skip("quotes WSL env and argv so fish login shells preserve backslashes (bug: POSIX-only single-quote wrapping breaks or corrupts the -c script)", () => {
+it("quotes WSL env and argv so fish login shells preserve backslashes", () => {
   primeWslLaunchEnvironment("AcpFishEnvArgv", { shellPath: "/usr/bin/fish", home: "/home/demo" });
   const launch = buildAcpTerminalLaunch(
     { ...wslProject, distro: "AcpFishEnvArgv" },

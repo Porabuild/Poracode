@@ -24,6 +24,7 @@ export interface SubAgentSubscription {
 
 export const SUB_AGENT_VIEWER_LEASE_MS = 90_000;
 export const MAX_LIVE_SUB_AGENT_VIEWERS = 512;
+export const MAX_CHILD_TO_PARENT_ENTRIES = 10_000;
 
 export interface BufferedSubAgentEvents {
   threadId: string;
@@ -51,6 +52,8 @@ export class SubAgentRegistry {
   private readonly buffers = new Map<string, BufferedParent>();
   /** `${threadId}\0${itemId}` → `parentItemId`. Built from `item.started` with `parentItemId`. */
   private readonly childToParent = new Map<string, string>();
+  /** Reverse index: `${threadId}\0${parentItemId}` → set of child keys in `childToParent`. */
+  private readonly childrenByParent = new Map<string, Set<string>>();
   private bytes = 0;
   private admittedEvents = 0;
 
@@ -117,13 +120,49 @@ export class SubAgentRegistry {
    * parent item id; otherwise undefined. Maintains the child→parent lookup
    * map opportunistically as events flow through:
    *  - `item.started` with `parentItemId` registers the child
-   *  - `item.completed` for a registered child evicts it from the map
+   *  - child→parent routing stays intact until `clear()` / `clearAllForThread()`
+   *    so trailing child events stay ordered behind buffered child history
    *  - any other event on a registered child is matched against the map
    */
+  private registerChild(threadId: string, itemId: string, parentItemId: string): void {
+    const ckey = childKey(threadId, itemId);
+    const pkey = subAgentKey(threadId, parentItemId);
+    const existingParent = this.childToParent.get(ckey);
+    if (existingParent !== undefined) {
+      if (existingParent === parentItemId) return;
+      const prevSet = this.childrenByParent.get(subAgentKey(threadId, existingParent));
+      prevSet?.delete(ckey);
+      if (prevSet && prevSet.size === 0) {
+        this.childrenByParent.delete(subAgentKey(threadId, existingParent));
+      }
+      this.childToParent.delete(ckey);
+    }
+    while (this.childToParent.size >= MAX_CHILD_TO_PARENT_ENTRIES) {
+      const oldest = this.childToParent.entries().next().value as [string, string] | undefined;
+      if (!oldest) break;
+      const [oldestChildKey, oldestParentId] = oldest;
+      this.childToParent.delete(oldestChildKey);
+      const sep = oldestChildKey.indexOf("\0");
+      if (sep !== -1) {
+        const oldestParentKey = subAgentKey(oldestChildKey.slice(0, sep), oldestParentId);
+        const oldestSet = this.childrenByParent.get(oldestParentKey);
+        oldestSet?.delete(oldestChildKey);
+        if (oldestSet && oldestSet.size === 0) this.childrenByParent.delete(oldestParentKey);
+      }
+    }
+    this.childToParent.set(ckey, parentItemId);
+    let children = this.childrenByParent.get(pkey);
+    if (!children) {
+      children = new Set();
+      this.childrenByParent.set(pkey, children);
+    }
+    children.add(ckey);
+  }
+
   resolveParent(threadId: string, event: RuntimeEvent): string | undefined {
     if (event.type === "item.started") {
       if (!("parentItemId" in event) || typeof event.parentItemId !== "string") return undefined;
-      this.childToParent.set(childKey(threadId, event.itemId), event.parentItemId);
+      this.registerChild(threadId, event.itemId, event.parentItemId);
       return event.parentItemId;
     }
     if (
@@ -136,10 +175,7 @@ export class SubAgentRegistry {
     const itemId = (event as { itemId?: unknown }).itemId;
     if (typeof itemId !== "string") return undefined;
     const ckey = childKey(threadId, itemId);
-    const parentItemId = this.childToParent.get(ckey);
-    if (!parentItemId) return undefined;
-    if (event.type === "item.completed") this.childToParent.delete(ckey);
-    return parentItemId;
+    return this.childToParent.get(ckey);
   }
 
   /**
@@ -302,13 +338,12 @@ export class SubAgentRegistry {
     this.subscribed.delete(key);
     this.viewers.delete(key);
     this.removeBuffer(key);
-    const childPrefix = `${threadId}\0`;
-    for (const ckey of this.childToParent.keys()) {
-      if (!ckey.startsWith(childPrefix)) continue;
-      if (this.childToParent.get(ckey) === parentItemId) {
-        this.childToParent.delete(ckey);
-      }
+    const children = this.childrenByParent.get(key);
+    if (!children) return;
+    for (const ckey of children) {
+      this.childToParent.delete(ckey);
     }
+    this.childrenByParent.delete(key);
   }
 
   /** Drop all sub-agent state for a thread (called on thread close). */
@@ -323,8 +358,10 @@ export class SubAgentRegistry {
     for (const key of this.buffers.keys()) {
       if (key.startsWith(subPrefix)) this.removeBuffer(key);
     }
-    for (const key of this.childToParent.keys()) {
-      if (key.startsWith(subPrefix)) this.childToParent.delete(key);
+    for (const [key, children] of this.childrenByParent) {
+      if (!key.startsWith(subPrefix)) continue;
+      for (const ckey of children) this.childToParent.delete(ckey);
+      this.childrenByParent.delete(key);
     }
   }
 }

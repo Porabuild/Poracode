@@ -156,6 +156,72 @@
           }
         ]
       }
+    },
+    {
+      "files": ["src/shared/**/*.ts", "src/shared/**/*.tsx"],
+      "excludeFiles": [
+        "src/shared/**/*.test.ts",
+        "src/shared/**/*.test.tsx",
+        "src/shared/**/*.spec.ts",
+        "src/shared/**/*.spec.tsx",
+        "src/shared/agentStatusCacheRegistry.ts"
+      ],
+      "rules": {
+        "no-restricted-imports": [
+          "error",
+          {
+            "patterns": [
+              {
+                "group": [
+                  "electron",
+                  "electron/*",
+                  "@/main",
+                  "@/main/**",
+                  "@/renderer",
+                  "@/renderer/**",
+                  "@/supervisor",
+                  "@/supervisor/**",
+                  "@/host",
+                  "@/host/**",
+                  "@/server",
+                  "@/server/**",
+                  "@/backend",
+                  "@/backend/**"
+                ],
+                "message": "src/shared must remain layer- and Electron-agnostic; move runtime-specific code to its owning layer."
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "files": ["src/backend/**/*.ts"],
+      "excludeFiles": [
+        "src/backend/**/*.test.ts",
+        "src/backend/**/*.spec.ts",
+        "src/backend/remote/desktopRemoteAccessControllerTypes.ts"
+      ],
+      "rules": {
+        "no-restricted-imports": [
+          "error",
+          {
+            "patterns": [
+              {
+                "group": [
+                  "electron",
+                  "electron/*",
+                  "@/main",
+                  "@/main/**",
+                  "@/renderer",
+                  "@/renderer/**"
+                ],
+                "message": "src/backend is shared between desktop and standalone hosts and must not import Electron, main, or renderer modules."
+              }
+            ]
+          }
+        ]
+      }
     }
   ],
   "ignorePatterns": [

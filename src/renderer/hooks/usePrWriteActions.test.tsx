@@ -442,13 +442,7 @@ describe("usePrWriteActions", () => {
       expect(toastDangerMock).toHaveBeenCalledExactlyOnceWith(rejectionMessage);
     });
 
-    it("currently reports a held PR 7 edit rejection after same-source PR 8 replaces it", async () => {
-      await rejectHeldWrite("edit", "number");
-      expect(toastDangerMock).toHaveBeenCalledExactlyOnceWith(rejectionMessage);
-    });
-
-    // oxlint-disable-next-line vitest/no-disabled-tests -- red test for a reported bug; unskip when the edit catch guard also checks the PR number
-    it.skip("suppresses a held PR 7 edit rejection after same-source PR 8 replaces it", async () => {
+    it("suppresses a held PR 7 edit rejection after same-source PR 8 replaces it", async () => {
       await rejectHeldWrite("edit", "number");
       expect(toastDangerMock).not.toHaveBeenCalled();
     });

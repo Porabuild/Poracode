@@ -1,5 +1,5 @@
 import { ContentSurface } from "@/renderer/components/common/ContentSurface";
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useEffectEvent, useRef, useState } from "react";
 import { Trans, useLingui } from "@lingui/react/macro";
 import { toast } from "@heroui/react";
 import { Check, Lock, Plus, RotateCcw, Search, Trash2, X } from "lucide-react";
@@ -525,14 +525,25 @@ function useActiveSection(
 ): ShortcutSection | null {
   const [activeSection, setActiveSection] = useState<ShortcutSection | null>(null);
 
-  useEffect(() => {
-    setActiveSection(sections[0]?.id ?? null);
-    if (typeof IntersectionObserver === "undefined") return;
+  const observeSections = useEffectEvent((_sectionKey: string) => {
+    let active = true;
+    void Promise.resolve().then(() => {
+      if (active) setActiveSection(sections[0]?.id ?? null);
+    });
+    if (typeof IntersectionObserver === "undefined") {
+      return () => {
+        active = false;
+      };
+    }
     const root = containerRef.current?.closest("[data-settings-scroll-area]") ?? null;
     const targets = Array.from(
       containerRef.current?.querySelectorAll<HTMLElement>("[data-section-id]") ?? [],
     );
-    if (targets.length === 0) return;
+    if (targets.length === 0) {
+      return () => {
+        active = false;
+      };
+    }
 
     const order = sections.map((section) => section.id);
     const visible = new Set<string>();
@@ -550,10 +561,13 @@ function useActiveSection(
       { root, rootMargin: "0px 0px -80% 0px", threshold: 0 },
     );
     targets.forEach((target) => observer.observe(target));
-    return () => observer.disconnect();
-    // sectionKey changes whenever the visible section set changes (e.g. search).
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [sectionKey, containerRef]);
+    return () => {
+      active = false;
+      observer.disconnect();
+    };
+  });
+
+  useEffect(() => observeSections(sectionKey), [sectionKey]);
 
   return activeSection;
 }

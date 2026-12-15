@@ -1,7 +1,7 @@
 import { RemoteClientError } from "@/shared/remote/clientErrors";
 import { DraftRecoveryNotice } from "@/renderer/components/composer/DraftRecoveryNotice";
 import { mergeDraftContent, composerSeedQueue } from "@/renderer/state/projectReferences";
-import { useEffect, useId, useLayoutEffect, useRef, useState } from "react";
+import { useEffect, useEffectEvent, useId, useLayoutEffect, useRef, useState } from "react";
 import { toast } from "@heroui/react";
 import { Monitor, Settings2, Webhook } from "lucide-react";
 import { useLingui } from "@lingui/react/macro";
@@ -1067,7 +1067,7 @@ export function ThreadDraftComposerArea(props: {
     }
   }
 
-  useLayoutEffect(() => {
+  const restoreInitialProjectDraft = useEffectEvent(() => {
     const restore = (saved: DraftContent | undefined) => {
       restoringDraftRef.current = true;
       if (saved?.segments.length) {
@@ -1081,7 +1081,7 @@ export function ThreadDraftComposerArea(props: {
     const deferred = deferredDraftRef.current;
     if (!deferred) {
       restore(initialDraft.content);
-      return;
+      return undefined;
     }
     restoringDraftRef.current = false;
     const resume = () => {
@@ -1096,8 +1096,9 @@ export function ThreadDraftComposerArea(props: {
     const unsubscribe = subscribeClientDraftSubmissions(resume);
     resume();
     return unsubscribe;
-    // eslint-disable-next-line react-hooks/exhaustive-deps -- one-time mount restore and its deferred completion
-  }, []);
+  });
+
+  useLayoutEffect(() => restoreInitialProjectDraft(), []);
 
   // A pending selection from "New thread in worktree" targets an existing
   // worktree (carries worktreePath). Apply it to the branch selection and
@@ -1108,23 +1109,30 @@ export function ThreadDraftComposerArea(props: {
   // not remount it and the lazy init never re-runs.
   const isIsolatedDraft = props.isolatedDraft !== undefined;
   const onWorktreeModeChange = props.onWorktreeModeChange;
+  const applyPendingWorktreeSelection = useEffectEvent(
+    (selection: NonNullable<typeof pendingWorktreeSelection>) => {
+      worktreeSelectionRestoreRef.current ??= {
+        branchSelection,
+        worktreeMode: props.worktreeMode,
+      };
+      let cancelled = false;
+      void Promise.resolve().then(() => {
+        if (cancelled || worktreeSelectionRestoreRef.current === null) return;
+        setBranchSelection(selection);
+        onWorktreeModeChange(!selection.worktreePath);
+        if (useAppStore.getState().pendingDraftWorktreeSelections[projectId] === selection) {
+          useAppStore.getState().clearPendingDraftWorktreeSelection(projectId);
+        }
+      });
+      return () => {
+        cancelled = true;
+      };
+    },
+  );
   useEffect(() => {
-    if (isIsolatedDraft || !pendingWorktreeSelection) return;
-    worktreeSelectionRestoreRef.current ??= {
-      branchSelection,
-      worktreeMode: props.worktreeMode,
-    };
-    setBranchSelection(pendingWorktreeSelection);
-    onWorktreeModeChange(!pendingWorktreeSelection.worktreePath);
-    useAppStore.getState().clearPendingDraftWorktreeSelection(projectId);
-  }, [
-    isIsolatedDraft,
-    pendingWorktreeSelection,
-    projectId,
-    onWorktreeModeChange,
-    branchSelection,
-    props.worktreeMode,
-  ]);
+    if (isIsolatedDraft || !pendingWorktreeSelection) return undefined;
+    return applyPendingWorktreeSelection(pendingWorktreeSelection);
+  }, [isIsolatedDraft, pendingWorktreeSelection]);
 
   // The mobile inline composer stays mounted when it collapses. Restore the
   // selection that the context-menu worktree target temporarily replaced, so
@@ -1293,26 +1301,25 @@ export function ThreadDraftComposerArea(props: {
     };
   }, [isIsolatedDraft, props.project.id]);
 
-  useEffect(() => {
+  const [prevSlashQuery, setPrevSlashQuery] = useState(slashQuery);
+  if (prevSlashQuery !== slashQuery) {
+    setPrevSlashQuery(slashQuery);
     setSlashActiveIndex(0);
-  }, [slashQuery]);
-
-  useEffect(() => {
-    if (filteredCommands.length === 0) {
-      if (slashActiveIndex !== 0) {
-        setSlashActiveIndex(0);
-      }
-      return;
-    }
-    if (slashActiveIndex >= filteredCommands.length) {
-      setSlashActiveIndex(filteredCommands.length - 1);
-    }
-  }, [filteredCommands.length, slashActiveIndex]);
-
-  useEffect(() => {
+  }
+  const slashScopeKey = `${props.project.id}\0${props.selectedAgent.kind}`;
+  const [prevSlashScopeKey, setPrevSlashScopeKey] = useState(slashScopeKey);
+  if (prevSlashScopeKey !== slashScopeKey) {
+    setPrevSlashScopeKey(slashScopeKey);
     setSlashQuery(null);
     setSlashActiveIndex(0);
-  }, [props.project.id, props.selectedAgent.kind]);
+  }
+  if (filteredCommands.length === 0) {
+    if (slashActiveIndex !== 0) {
+      setSlashActiveIndex(0);
+    }
+  } else if (slashActiveIndex >= filteredCommands.length) {
+    setSlashActiveIndex(filteredCommands.length - 1);
+  }
 
   // Everything that blocks a launch except an empty editor; dictation can
   // still fill the editor before the send runs.

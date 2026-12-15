@@ -294,20 +294,21 @@ describe("sentryPrivacy", () => {
     });
   });
 
-  it("a credential keyword followed by a Bearer token (today: the token survives redaction)", () => {
-    const event = sanitizeSentryEvent({
-      message: "Authorization: Bearer abc123.def",
-    });
-
-    expect(event.message).toBe("Authorization=[redacted] abc123.def");
-  });
-
-  // oxlint-disable-next-line vitest/no-disabled-tests -- red test for a reported bug; unskip when sanitizeString redacts the token after a credential keyword
-  it.skip("a credential keyword followed by a Bearer token (bug: the token should be redacted)", () => {
+  it("redacts a Bearer token following a credential keyword", () => {
     const event = sanitizeSentryEvent({
       message: "Authorization: Bearer abc123.def",
     });
 
     expect(event.message).not.toContain("abc123.def");
+    expect(event.message).toBe("Authorization=[redacted]");
+  });
+
+  it("redacts quoted Authorization header tokens without leaking the secret", () => {
+    const event = sanitizeSentryEvent({
+      message: `Authorization: "Bearer abc123.def" and Authorization='Basic dXNlcjpwYXNz'`,
+    });
+
+    expect(event.message).not.toContain("abc123.def");
+    expect(event.message).not.toContain("dXNlcjpwYXNz");
   });
 });
