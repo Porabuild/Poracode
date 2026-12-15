@@ -204,8 +204,8 @@ export function FileGroup(props: {
           getKey={(file) => `${file.staged ? "s" : "u"}:${file.path}`}
           scrollElement={scrollElement}
           scrollContentElement={scrollContentElement}
-          estimateSize={touch ? 44 : 26}
-          gap={1}
+          estimateSize={touch ? (inlineDiffs ? 46 : 44) : inlineDiffs ? 26 : 24}
+          gap={inlineDiffs ? 0 : 1}
           divided={false}
           persistentKeys={expandedFiles}
           renderItem={(file) =>
