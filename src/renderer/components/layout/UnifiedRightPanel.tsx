@@ -722,18 +722,19 @@ export function UnifiedRightPanel(props: {
   const subagentBar = hasSubagentTitle ? (
     <div
       key={headerMotionKey ?? "initial"}
-      className={headerMotionKey ? "poracode-right-panel-header-in" : undefined}
+      className={`pt-1.5${headerMotionKey ? " poracode-right-panel-header-in" : ""}`}
     >
       <AgentPanelTitleRow
         className="poracode-right-panel-subagent-meta"
         title={subagentTitle}
         leading={
           onBackSubagent ? (
-            // Generous ghost hit zone: ArrowLeft reads as "back to Thread Info"
-            // where a chevron would echo the panel's disclosure controls.
+            // Same round ghost control as the other panel headers. ArrowLeft
+            // reads as "back to Thread Info" where a chevron would echo the
+            // panel's disclosure controls.
             <button
               type="button"
-              className={`${dragCtl} flex size-7 shrink-0 items-center justify-center rounded-lg text-muted transition-[color,background-color,transform] duration-150 hover:bg-[var(--row-hover)] hover:text-foreground active:scale-[0.94] motion-reduce:active:scale-100`}
+              className={`${dragCtl} ${panelHeaderIconButtonClass}`}
               aria-label={t`Back to Thread Info`}
               title={t`Back to Thread Info`}
               onClick={onBackSubagent}

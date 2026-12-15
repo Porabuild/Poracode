@@ -1,5 +1,6 @@
 import { useEffect, useId, useRef, useState, type ReactNode } from "react";
 import { Trans, useLingui } from "@lingui/react/macro";
+import { Tooltip } from "@heroui/react";
 import { Bot, X } from "lucide-react";
 import {
   agentPanelTitleTextClass,
@@ -351,7 +352,7 @@ function SubAgentTranscript({
             <PixelLoader size="lg" />
           </div>
         ) : (
-          <p className="px-3 py-4 text-sm text-foreground-muted">
+          <p className="px-3 py-4 text-sm text-muted">
             <Trans>Subagent not found.</Trans>
           </p>
         )}
@@ -440,6 +441,8 @@ export function SubAgentHeaderText({
   part?: "all" | "title" | "description";
 }) {
   const { t } = useLingui();
+  const textRef = useRef<HTMLSpanElement>(null);
+  const [tooltipOpen, setTooltipOpen] = useState(false);
   const item = useThreadRuntimeItem(threadId, parentItemId);
   const payload = item ? getRuntimeItemPayload<ToolCallPayload>(item, "tool_call") : undefined;
   const isCrossagent = isCrossagentTool(payload);
@@ -466,7 +469,7 @@ export function SubAgentHeaderText({
       className={
         compact
           ? agentPanelMetaTextClass
-          : "block truncate leading-tight text-foreground-muted text-[0.6875rem]"
+          : "block truncate leading-tight text-muted text-[0.6875rem]"
       }
     >
       {header.description}
@@ -477,10 +480,34 @@ export function SubAgentHeaderText({
   if (part === "description") return description;
 
   return (
-    <span className="poracode-subagent-header-text flex min-w-0 flex-1 flex-col justify-center">
-      {title}
-      {description}
-    </span>
+    <Tooltip
+      delay={500}
+      isOpen={tooltipOpen}
+      onOpenChange={(open) => {
+        // Only a truncated line earns a tooltip; measure at open time so a
+        // retitled agent or a resized panel never needs a standing observer.
+        const lines = textRef.current?.children ?? [];
+        setTooltipOpen(
+          open && Array.from(lines).some((line) => line.scrollWidth > line.clientWidth),
+        );
+      }}
+    >
+      {/* The global trigger rule forces inline-flex + centered items, so the
+          trigger only spans the row and the column layout lives inside it. */}
+      <Tooltip.Trigger className="w-full min-w-0 flex-1" tabIndex={-1} role="none">
+        <span
+          ref={textRef}
+          className="poracode-subagent-header-text flex min-w-0 flex-1 flex-col justify-center"
+        >
+          {title}
+          {description}
+        </span>
+      </Tooltip.Trigger>
+      <Tooltip.Content placement="bottom" className="max-w-[28rem] break-words text-xs">
+        <span className="block font-medium text-foreground">{header.title}</span>
+        {header.description ? <span className="block text-muted">{header.description}</span> : null}
+      </Tooltip.Content>
+    </Tooltip>
   );
 }
 
@@ -553,7 +580,7 @@ function Shell({
               {title}
             </h2>
             {description ? (
-              <span className="truncate text-[0.6875rem] leading-tight text-foreground-muted">
+              <span className="truncate text-[0.6875rem] leading-tight text-muted">
                 {description}
               </span>
             ) : null}
