@@ -1,6 +1,6 @@
-import { useEffect, useRef, useState } from "react";
+import { Button } from "@heroui/react";
 import { ChevronDown, ChevronRight, FileEdit, Plus } from "lucide-react";
-import { DiffFile, highlighter } from "@git-diff-view/react";
+import { highlighter } from "@git-diff-view/react";
 import { Plural, Trans, useLingui } from "@lingui/react/macro";
 import type { GitFileChange, Project } from "@/shared/contracts";
 import { readBridge } from "@/renderer/bridge";
@@ -17,6 +17,7 @@ import {
 import { useGitReviewRowPadX } from "../gitReviewPadXContext";
 import { reconcileStagingStatus } from "./reconcileStagingStatus";
 import { DiffAnnotationView } from "../../DiffAnnotationView";
+import { useExpandableDiffLoad } from "../../useExpandableDiffLoad";
 
 const LARGE_DIFF_THRESHOLD = 500;
 const COMPOSER_FILE_DRAG_TYPE = "application/poracode-composer-file";
@@ -49,76 +50,45 @@ export function ConflictFileCard(props: {
   } = props;
   const { t } = useLingui();
   const rowPadX = useGitReviewRowPadX();
-  const [diffFile, setDiffFile] = useState<DiffFile | null>(null);
-  const [loading, setLoading] = useState(false);
-  const loadedKeyRef = useRef<string | null>(null);
-  // Mirror of loadedKeyRef for rendering: the "no changes" row shows once a
-  // load has settled. Refs can't be read during render, so this state is set
-  // alongside the terminal loading updates in the async callbacks below.
-  const [hasAttemptedLoad, setHasAttemptedLoad] = useState(false);
-  const tooLarge = file.insertions + file.deletions > LARGE_DIFF_THRESHOLD;
-
+  const exceedsAutoThreshold = file.insertions + file.deletions > LARGE_DIFF_THRESHOLD;
   const fetchKey = `${file.path}|${file.insertions}|${file.deletions}`;
 
-  useEffect(() => {
-    if (!isExpanded || tooLarge) return;
-    if (loadedKeyRef.current === fetchKey) return;
-    loadedKeyRef.current = fetchKey;
-    let cancelled = false;
+  const { body, retry } = useExpandableDiffLoad({
+    isExpanded,
+    exceedsAutoThreshold,
+    fetchKey,
+    load: async (isCancelled) => {
+      const result = await readBridge().getGitDiff({
+        projectLocation: project.location,
+        filePath: file.path,
+        staged: false,
+      });
+      if (isCancelled()) return null;
 
-    setLoading(true);
+      const rawDiff = result.diff;
+      if (!rawDiff.trim()) return null;
 
-    async function load() {
-      try {
-        const result = await readBridge().getGitDiff({
-          projectLocation: project.location,
-          filePath: file.path,
-          staged: false,
-        });
-        if (cancelled) return;
+      const { oldName, newName } = extractDiffNames(rawDiff);
+      const fileLang = getLang(newName || file.path);
 
-        const rawDiff = result.diff;
-        if (!rawDiff.trim()) {
-          setLoading(false);
-          setHasAttemptedLoad(true);
-          return;
-        }
+      const results = await buildInWorker(
+        [
+          {
+            key: `conflict:${file.path}`,
+            diff: rawDiff,
+            oldName,
+            newName,
+            fileLang,
+          },
+        ],
+        theme,
+      );
+      if (isCancelled()) return null;
 
-        const { oldName, newName } = extractDiffNames(rawDiff);
-        const fileLang = getLang(newName || file.path);
-
-        const results = await buildInWorker(
-          [
-            {
-              key: `conflict:${file.path}`,
-              diff: rawDiff,
-              oldName,
-              newName,
-              fileLang,
-            },
-          ],
-          theme,
-        );
-        if (cancelled) return;
-
-        const r = results[0];
-        if (r?.bundle) {
-          setDiffFile(diffFileFromBundle(r.data, r.bundle));
-        }
-      } catch {
-        // Diff unavailable
-      }
-      if (!cancelled) {
-        setLoading(false);
-        setHasAttemptedLoad(true);
-      }
-    }
-
-    void load();
-    return () => {
-      cancelled = true;
-    };
-  }, [isExpanded, tooLarge, fetchKey, file.path, project.location, theme]);
+      const r = results[0];
+      return r?.bundle ? diffFileFromBundle(r.data, r.bundle) : null;
+    },
+  });
 
   function handleOpenInEditor(e: React.MouseEvent | React.KeyboardEvent) {
     e.stopPropagation();
@@ -142,7 +112,7 @@ export function ConflictFileCard(props: {
         role="button"
         tabIndex={0}
         draggable
-        className={`${isExpanded ? "sticky top-0 z-10" : ""} group flex cursor-pointer select-none items-center gap-1.5 bg-[var(--content-background)] py-1 text-xs transition-colors hover:bg-content2 ${rowPadX}`}
+        className={`${isExpanded ? "sticky top-0 z-10" : ""} group flex cursor-pointer select-none items-center gap-1.5 bg-[var(--content-background)] py-1 text-xs transition-colors hover:bg-[linear-gradient(var(--row-hover),var(--row-hover))] ${rowPadX}`}
         onClick={() => onExpandedChange(!isExpanded)}
         onDragStart={(event) => {
           event.dataTransfer.setData(
@@ -200,14 +170,14 @@ export function ConflictFileCard(props: {
         </span>
       </div>
 
-      {isExpanded && (
+      {body !== null && (
         <div className="border-t border-border">
-          {loading && (
+          {body.kind === "loading" && (
             <div className="flex items-center justify-center py-6">
               <PixelLoader size="md" />
             </div>
           )}
-          {!loading && tooLarge && (
+          {body.kind === "too-large" && (
             <div className="px-4 py-3 text-xs text-muted">
               <Trans>
                 File too large to display (
@@ -220,14 +190,33 @@ export function ConflictFileCard(props: {
               </Trans>
             </div>
           )}
-          {!loading && !tooLarge && !diffFile && hasAttemptedLoad && (
+          {body.kind === "failed" && (
+            <div className="flex items-center justify-between gap-3 px-4 py-2.5 text-xs text-muted">
+              <Trans>Unable to load diff.</Trans>
+              <Button
+                size="sm"
+                variant="tertiary"
+                isDisabled={body.pending}
+                isPending={body.pending}
+                onPress={retry}
+              >
+                {({ isPending }) => (
+                  <>
+                    {isPending && <PixelLoader size="xs" />}
+                    <Trans>Retry</Trans>
+                  </>
+                )}
+              </Button>
+            </div>
+          )}
+          {body.kind === "empty" && (
             <div className="px-4 py-3 text-xs text-muted">
               <Trans>No changes to display</Trans>
             </div>
           )}
-          {diffFile && (
+          {body.kind === "diff" && (
             <DiffAnnotationView
-              diffFile={diffFile}
+              diffFile={body.diffFile}
               filePath={file.path}
               projectId={project.id}
               staged={false}
