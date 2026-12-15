@@ -62,6 +62,38 @@ describe("Qoder composer controls", () => {
     ).toMatchObject({ kind: "toggle", label: "Trusted", isSelected: true });
   });
 
+  it("keeps switching between Auto and Trusted from a saved Auto policy", () => {
+    const config: ThreadConfig = { model: "auto", mode: "agent", approvalPolicy: "auto" };
+    const probed: AgentCapability = {
+      ...capabilities,
+      approvalPolicies: [
+        { id: "default", label: "Default" },
+        { id: "acceptEdits", label: "Accept Edits" },
+        { id: "auto", label: "Auto" },
+        { id: "dontAsk", label: "Don't Ask" },
+        { id: "never", label: "Bypass Permissions" },
+      ],
+      defaultApprovalPolicy: "never",
+      bypassPermissions: { approvalPolicy: "never" },
+      autoApproval: { approvalPolicy: "auto" },
+    };
+    for (const label of ["Auto", "Trusted", "Auto", "Trusted"]) {
+      const controls = getComposerControls("qoder")?.({
+        capabilities: probed,
+        config,
+        isDisabled: false,
+        onConfigChange: (patch) => Object.assign(config, patch),
+        presentationMode: "gui",
+      });
+      const permission = controls?.find(
+        (control) => "iconKind" in control && control.iconKind === "permission",
+      );
+      expect(permission).toMatchObject({ kind: "toggle", label, isSelected: label === "Trusted" });
+      if (permission?.kind === "toggle") permission.onChange?.(!permission.isSelected);
+      expect(config.approvalPolicy).toBe(label === "Auto" ? "never" : "auto");
+    }
+  });
+
   it("keeps Plan as the alternate mode", () => {
     const controls = getComposerControls("qoder")?.({
       capabilities,
