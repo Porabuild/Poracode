@@ -16,16 +16,31 @@ Choose one local gate for the full diff, then add its conditional checks. Report
 
 ## Focused gate (default)
 
-Use for ordinary changes, including ready PRs and Finalize. Fetch the target base at the start. Use
-`origin/master` below or substitute the actual target. Resolve real conflicts before testing. With a
-required merge queue, leave ordinary base advancement to GitHub. Otherwise, when strict rules require
-an update before merge, integrate the base ahead of the last local check.
+Use for ordinary changes, including ready PRs and Finalize. Follow the integration rule in `AGENTS.md`
+once per task. Substitute the actual target for `origin/master` below. During a merge the planner
+includes the pending parent when finding the merge base. Resolve and stage conflicts before the
+gate. Confirm `git ls-files -u` is empty.
 
 Run `bun run checks` and `bun run test --since origin/master`. The planner selects Vitest, Node and TUI tests
 for committed changes, staged and unstaged edits and untracked files. Inspect its selection, run applicable
 separate commands and cover direct callers it cannot see. If it reports `Running the full unit suite`,
 complete the full gate below. For documentation-only changes, check formatting and run the affected
-documentation or skill tests. Use the following commands for quick feedback while editing.
+documentation or skill tests.
+
+### Reusing a pass
+
+Keep the command, output, counts and any separate suites from implementation. At Finalize use
+`bun run test --since origin/master --reuse-passed` for a successful focused run from this task.
+It checks the last pass in this worktree against the comparison base, worktree changes, selected
+tests, environment and Node/Bun versions. A miss runs the tests. Report a hit as reused with the
+original counts. Turbo already checks `bun run checks` inputs. Leave hooks enabled.
+
+Run fresh after failures, dependency installs, native rebuilds, other external input changes or
+when fresh evidence is requested. Omit `--reuse-passed` for a fresh run. Filtered runs, full
+suite fallbacks, separate commands, manual QA and hosted checks need their own evidence.
+
+The following commands are for quick feedback while editing. Avoid repeating targeted tests already
+covered by a passing branch run on the same inputs.
 
 1. Lint and format the touched files:
    ```sh

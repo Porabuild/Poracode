@@ -8,6 +8,7 @@ import { fileURLToPath } from "node:url";
 
 import {
   buildCommand,
+  changeBase,
   collectChanges,
   gitRoot,
   parseInvocation,
@@ -126,6 +127,49 @@ await test("--since uses the merge base and still includes working-tree and untr
   });
 });
 
+await test("--since excludes incoming base changes during conflict resolution", (t) => {
+  const root = initRepo(t);
+  write(root, "shared.ts", "original\n");
+  commitAll(root, "initial");
+  const initial = git(root, ["rev-parse", "HEAD"]);
+  git(root, ["checkout", "-qb", "upstream"]);
+  write(root, "shared.ts", "upstream\n");
+  write(root, "incoming.ts");
+  commitAll(root, "base changes");
+  const incoming = git(root, ["rev-parse", "HEAD"]);
+  write(root, "later.ts");
+  commitAll(root, "next base change");
+  git(root, ["checkout", "-qb", "feature", initial]);
+  write(root, "shared.ts", "branch\n");
+  write(root, "feature.ts");
+  commitAll(root, "feature");
+  assert.equal(changeBase({ root, since: "upstream" }), initial);
+  assert.throws(() => git(root, ["merge", "--no-edit", incoming]));
+  assert.equal(changeBase({ root, since: "upstream" }), incoming);
+  assert.equal(changeBase({ root, since: initial }), initial);
+  assert.deepEqual(statusByPath(collectChanges({ root, since: incoming })), {
+    "feature.ts": "added",
+    "shared.ts": "modified",
+  });
+  write(root, "shared.ts", "resolved\n");
+  git(root, ["add", "shared.ts"]);
+  write(root, "extra.ts");
+  const resolved = collectChanges({ root, since: "upstream" });
+  assert.deepEqual(statusByPath(resolved), {
+    "feature.ts": "added",
+    "shared.ts": "modified",
+    "extra.ts": "added",
+  });
+  write(root, "incoming.ts", "local edit\n");
+  assert.equal(
+    statusByPath(collectChanges({ root, since: "upstream" }))["incoming.ts"],
+    "modified",
+  );
+  git(root, ["restore", "incoming.ts"]);
+  git(root, ["commit", "--quiet", "--no-edit"]);
+  assert.deepEqual(collectChanges({ root, since: "upstream" }), resolved);
+});
+
 await test("staged and unstaged diffs are unioned when they cancel", (t) => {
   const root = initRepo(t);
   write(root, "src/unit.ts", "export const unit = 1;\n");
@@ -195,6 +239,11 @@ await test("bare, CI, selection flags, and --since invocations keep their meanin
     reason: "CI",
   });
   assert.deepEqual(parseInvocation(["--since", "main"], { CI: "true" }), {
+    mode: "full",
+    args: [],
+    reason: "CI",
+  });
+  assert.deepEqual(parseInvocation(["--since", "main", "--reuse-passed"], { CI: "true" }), {
     mode: "full",
     args: [],
     reason: "CI",
@@ -472,6 +521,72 @@ await test("CLI forwards ordinary options to a gated related run on changed path
     "src/a.ts",
     "--passWithNoTests=false",
   ]);
+});
+
+await test("Finalize can reuse only a stable passing branch run in this worktree", async (t) => {
+  const root = initRepo(t);
+  const record = join(root, "runs.log");
+  const env = { RECORD: record, FNM_MULTISHELL_PATH: join(root, "first.link") };
+  write(root, ".gitignore", "node_modules/\n*.log\n.env\n*.link\n");
+  write(root, "scripts/heavy-run-gate.mjs", 'import "../node_modules/vitest/vitest.mjs";\n');
+  write(root, "src/a.test.ts", "// initial\n");
+  write(
+    root,
+    "node_modules/vitest/vitest.mjs",
+    `
+    import fs from "node:fs";
+    fs.appendFileSync(process.env.RECORD, "ran\\n");
+    if (fs.existsSync("fail.log")) process.exit(1);
+    if (fs.existsSync("edit.log")) fs.appendFileSync("src/a.test.ts", "// edited\\n");
+  `,
+  );
+  const installation = join(root, "node_modules");
+  fs.symlinkSync(installation, env.FNM_MULTISHELL_PATH, "junction");
+  fs.symlinkSync(installation, join(root, "second.link"), "junction");
+  commitAll(root, "base");
+  git(root, ["tag", "base"]);
+  const args = ["--since", "base"];
+  const reuse = [...args, "--reuse-passed"];
+  const ran = async (options = reuse, extra = {}) => {
+    const result = await runCli(options, root, { ...env, ...extra });
+    assert.equal(result.code, 0, result.stderr);
+    assert.doesNotMatch(result.stdout, /Reusing/);
+  };
+  write(root, "src/a.test.ts", "// changed\n");
+  write(root, ".git/poracode-test-v1", "invalid previous result");
+  await ran();
+  commitAll(root, "commit without a source change");
+  env.FNM_MULTISHELL_PATH = join(root, "second.link");
+  env.CODEX_TOOL_CALL_ID = "next-call";
+  const hit = await runCli(reuse, root, env);
+  assert.equal(hit.code, 0, hit.stderr);
+  assert.match(hit.stdout, /Reusing/);
+  assert.equal(fs.readFileSync(record, "utf8"), "ran\n");
+  fs.appendFileSync(join(root, "node_modules/vitest/vitest.mjs"), "// new runner\n");
+  await ran();
+  fs.mkdirSync(join(root, "node_modules/.bun"));
+  await ran();
+  await ran(reuse, { TEST_INPUT: "other" });
+  write(root, ".env", "MODE=changed\n");
+  await ran(reuse, { TEST_INPUT: "other" });
+  write(root, "src/a.test.ts", "// updated\n");
+  await ran();
+  write(root, "src/new.test.ts", "// untracked\n");
+  await ran();
+  write(root, "src/new.test.ts", "// changed untracked\n");
+  await ran();
+  write(root, "fail.log");
+  assert.equal((await runCli(args, root, env)).code, 1);
+  fs.unlinkSync(join(root, "fail.log"));
+  await ran();
+  write(root, "edit.log");
+  await ran(args);
+  fs.unlinkSync(join(root, "edit.log"));
+  write(root, "src/a.test.ts", "// updated\n");
+  await ran();
+  await ran([...reuse, "--maxWorkers=2"]);
+  await ran(args);
+  assert.equal(fs.readFileSync(record, "utf8").trim().split("\n").length, 14);
 });
 
 await test("local plans run Node tests and Vitest plans with argument arrays", async (t) => {
