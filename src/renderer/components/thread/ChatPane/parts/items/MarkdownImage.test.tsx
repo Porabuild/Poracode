@@ -262,6 +262,31 @@ describe("live Markdown image consumer", () => {
     expect(active.fallback).not.toHaveBeenCalled();
     expect(view.getByAltText("Inline")).not.toHaveClass("opacity-0");
   });
+
+  it("loads file:// markdown images through the remote host image readiness session", async () => {
+    const active = owner("file-url-remote", "first", () => Promise.resolve(bytes));
+    const view = render(
+      fixture("![Option B](file:///Users/me/shots/proposal_b.jpg)", active.actions),
+    );
+
+    await waitFor(() => expect(active.fetch).toHaveBeenCalledOnce());
+    expect(active.fetch.mock.calls[0]?.[0]).toBe(
+      `/api/files/image?path=${encodeURIComponent("/Users/me/shots/proposal_b.jpg")}&variant=card`,
+    );
+    const img = await view.findByAltText("Option B");
+    expect(img).toHaveAttribute("src", "blob:markdown-1");
+    expect(active.fallback).not.toHaveBeenCalled();
+  });
+
+  it("drops raw file:// sources before rendering an <img>", () => {
+    const view = render(
+      <AppProvider syncWindowChrome={false}>
+        <MarkdownImage src="file:///etc/passwd" alt="Secret" />
+      </AppProvider>,
+    );
+    expect(view.queryByRole("img")).toBeNull();
+    expect(view.container.querySelector('[data-poracode-image-card="true"]')).toBeNull();
+  });
 });
 
 it("warms the full-resolution host path on pointer intent", () => {
