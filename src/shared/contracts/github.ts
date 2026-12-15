@@ -445,6 +445,20 @@ export const ghDeleteWorkflowRunPayloadSchema = z.object({
 });
 export type GhDeleteWorkflowRunPayload = z.infer<typeof ghDeleteWorkflowRunPayloadSchema>;
 
+export const GH_RUN_LOG_DEFAULT_CHARS = 40_000;
+export const GH_RUN_LOG_MAX_CHARS = 200_000;
+
+/** The log of a workflow run or one of its jobs; `failedOnly` keeps the failed steps. */
+export const ghGetWorkflowRunLogPayloadSchema = z.object({
+  projectLocation: projectLocationSchema,
+  runId: z.number().int().min(1),
+  jobId: z.number().int().min(1).optional(),
+  failedOnly: z.boolean().default(true),
+  maxChars: z.number().int().min(1_000).max(GH_RUN_LOG_MAX_CHARS).default(GH_RUN_LOG_DEFAULT_CHARS),
+  ghAccount: gitHubAccountRefSchema.optional(),
+});
+export type GhGetWorkflowRunLogPayload = z.infer<typeof ghGetWorkflowRunLogPayloadSchema>;
+
 export const ghMergePrPayloadSchema = z.object({
   projectLocation: projectLocationSchema,
   prNumber: z.number().int().min(1),

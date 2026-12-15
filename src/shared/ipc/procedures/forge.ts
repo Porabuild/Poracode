@@ -109,6 +109,19 @@ export const forgeProcedures = {
     c.forgeMergePrAtHeadPayloadSchema,
     omittedResultSchema,
   ),
+  // Host-only: App Controls calls these on its own supervisor; no remote route exists.
+  forgeAttachPrFiles: definePayloadProcedure<c.ForgeAttachPrFilesPayload, void, "supervisor">(
+    "forgeAttachPrFiles",
+    "supervisor",
+    c.forgeAttachPrFilesPayloadSchema,
+    omittedResultSchema,
+  ),
+  forgeSetPrAutoMerge: definePayloadProcedure<c.ForgeSetPrAutoMergePayload, void, "supervisor">(
+    "forgeSetPrAutoMerge",
+    "supervisor",
+    c.forgeSetPrAutoMergePayloadSchema,
+    omittedResultSchema,
+  ),
   forgeClosePr: definePayloadProcedure<c.ForgeClosePrPayload, void, "supervisor">(
     "forgeClosePr",
     "supervisor",

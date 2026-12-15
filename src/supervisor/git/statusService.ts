@@ -200,6 +200,7 @@ export class GitStatusService {
     const base: GitStatusResult = {
       isRepo: true,
       branch: parsed.branch,
+      ...(parsed.headSha ? { headSha: parsed.headSha } : {}),
       tracking: parsed.tracking,
       hasRemote,
       remoteInfo: await resolveGitRemoteInfo(location, remoteInfo, this.remoteIdentityRuntime),

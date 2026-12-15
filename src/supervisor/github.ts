@@ -1,7 +1,7 @@
 import { execFile } from "node:child_process";
-import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { realpath, stat, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { isAbsolute, relative, sep, join } from "node:path";
 import { promisify } from "node:util";
 import {
   type ProjectLocation,
@@ -20,6 +20,9 @@ import {
   type GhListAccountsResult,
   type GhListPullRequestsResult,
   type GhListReposResult,
+  type GhGetWorkflowRunLogPayload,
+  type ForgeSetPrAutoMergePayload,
+  type PrAttachment,
   type GhGetWorkflowRunResult,
   type GhGetWorkflowDefinitionResult,
   type GhListWorkflowRunsResult,
@@ -529,6 +532,20 @@ function extractStdout(error: unknown): string {
 function isPendingPrChecksResult(error: unknown): boolean {
   if (!error || typeof error !== "object" || !("code" in error)) return false;
   return (error as { code?: unknown }).code === 8 && extractStdout(error).trim().startsWith("[");
+}
+
+/**
+ * `gh pr checks` exits non-zero with "no checks reported on the '<branch>'
+ * branch" until the forge registers the first check, which is the normal state
+ * right after a pull request opens. That is an empty list, not a failure.
+ */
+function isNoPrChecksReportedResult(error: unknown): boolean {
+  const message = error instanceof Error ? error.message : "";
+  const stderr =
+    error && typeof error === "object" && "stderr" in error
+      ? String((error as { stderr: unknown }).stderr ?? "")
+      : "";
+  return /no checks reported on the '.*' branch/iu.test(`${message}\n${stderr}`);
 }
 
 /** Stable cache key for {@link GitHubService.viewerLoginCache}. */
@@ -1304,6 +1321,45 @@ export class GitHubService {
     }
   }
 
+  async attachPrFiles(location: ProjectLocation, prNumber: number, attachments: PrAttachment[]) {
+    const root = await realpath(location.kind === "wsl" ? location.uncPath : location.path);
+    const args = ["pr", "edit", String(prNumber)];
+    for (const { path, alt } of attachments) {
+      if (isAbsolute(path) || path.includes(":") || path.split(/[\\/]/u).includes(".."))
+        throw new Error("Use a checkout-relative attachment path.");
+      const file = await realpath(join(root, path));
+      const local = relative(root, file);
+      if (
+        isAbsolute(local) ||
+        local.startsWith(".." + sep) ||
+        local.includes("#") ||
+        !/\.(png|jpe?g|gif|webp|mov|mp4|webm)$/iu.test(local) ||
+        !(await stat(file)).isFile()
+      )
+        throw new Error("Attach only image or video files inside the checkout.");
+      args.push("--attach", "./" + local.split(sep).join("/") + (alt ? "#" + alt : ""));
+    }
+    try {
+      await this.runGh(location, args);
+    } catch (error) {
+      throw classifyError(error, "pr edit --attach");
+    }
+  }
+
+  async setPrAutoMerge(
+    location: ProjectLocation,
+    { prNumber, enabled, method, expectedHeadSha }: ForgeSetPrAutoMergePayload,
+  ) {
+    const args = ["pr", "merge", String(prNumber), enabled ? "--auto" : "--disable-auto"];
+    if (enabled && method) args.push("--" + method);
+    if (expectedHeadSha) args.push("--match-head-commit", expectedHeadSha);
+    try {
+      await this.runGh(location, args);
+    } catch (error) {
+      throw classifyError(error, "pr merge");
+    }
+  }
+
   async mergePr(
     location: ProjectLocation,
     prNumber: number,
@@ -1423,6 +1479,7 @@ export class GitHubService {
       try {
         stdout = await this.runGh(location, ["pr", "checks", branch, "--json", PR_CHECK_FIELDS]);
       } catch (err) {
+        if (isNoPrChecksReportedResult(err)) return { checks: [] };
         if (!isPendingPrChecksResult(err)) throw err;
         stdout = extractStdout(err);
       }
@@ -1803,6 +1860,35 @@ export class GitHubService {
       return result;
     } catch (err) {
       throw classifyError(err, "workflow view");
+    }
+  }
+
+  async getWorkflowRunLog({
+    projectLocation,
+    runId,
+    jobId,
+    failedOnly,
+    maxChars,
+    ghAccount,
+  }: GhGetWorkflowRunLogPayload) {
+    try {
+      const args = [
+        "run",
+        "view",
+        String(runId),
+        ...(jobId ? ["--job", String(jobId)] : []),
+        failedOnly ? "--log-failed" : "--log",
+      ];
+      const { result } = await this.runActions(projectLocation, ghAccount, (options) =>
+        this.runGh(projectLocation, args, { ...options, maxBufferBytes: PR_DIFF_MAX_BUFFER_BYTES }),
+      );
+      return {
+        log: result.slice(-maxChars),
+        truncated: result.length > maxChars,
+        totalChars: result.length,
+      };
+    } catch (error) {
+      throw classifyError(error, "run view");
     }
   }
 

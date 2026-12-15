@@ -2,6 +2,7 @@ import { z } from "zod";
 import {
   ghListWorkflowsPayloadSchema,
   ghListWorkflowRunsPayloadSchema,
+  ghGetWorkflowRunLogPayloadSchema,
   ghGetWorkflowRunPayloadSchema,
   ghGetWorkflowDefinitionPayloadSchema,
   ghDispatchWorkflowPayloadSchema,
@@ -21,7 +22,7 @@ export const githubActionsTools = appControlToolDomain(
   defineAppControlTool({
     name: "github_actions",
     description:
-      "List GitHub Actions workflows or runs, inspect a run or workflow definition, dispatch a workflow, rerun, cancel, or delete a run. The owning project provides the repository and default account. Run-changing actions require the user's authorization.",
+      "List GitHub Actions workflows or runs, inspect a run or workflow definition, read logs with get_log (runId, optional jobId, failedOnly defaults true, maxChars limits the tail), dispatch a workflow, rerun, cancel, or delete a run. The owning project provides the repository and default account. Run-changing actions require the user's authorization.",
     input: z.discriminatedUnion("action", [
       ghListWorkflowsPayloadSchema
         .omit({ projectLocation: true })
@@ -30,6 +31,10 @@ export const githubActionsTools = appControlToolDomain(
       ghListWorkflowRunsPayloadSchema
         .omit({ projectLocation: true })
         .extend({ ...target, action: z.literal("list_runs") })
+        .strict(),
+      ghGetWorkflowRunLogPayloadSchema
+        .omit({ projectLocation: true })
+        .extend({ ...target, action: z.literal("get_log") })
         .strict(),
       ghGetWorkflowRunPayloadSchema
         .omit({ projectLocation: true })
@@ -69,6 +74,14 @@ export const githubActionsTools = appControlToolDomain(
           return owner.call("ghListWorkflowRuns", {
             ...scope,
             ...(args.workflowId !== undefined ? { workflowId: args.workflowId } : {}),
+          });
+        case "get_log":
+          return owner.call("ghGetWorkflowRunLog", {
+            ...scope,
+            runId: args.runId,
+            ...(args.jobId ? { jobId: args.jobId } : {}),
+            failedOnly: args.failedOnly,
+            maxChars: args.maxChars,
           });
         case "get_run":
           return owner.call("ghGetWorkflowRun", { ...scope, runId: args.runId });

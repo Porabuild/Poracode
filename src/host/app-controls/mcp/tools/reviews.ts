@@ -45,6 +45,7 @@ const prSchema = scopeSchema.extend({ prNumber: z.number().int().positive() });
 const aliases = {
   review_get_pr: "gh_get_pr",
   review_create_pr: "gh_create_pr",
+  review_attach_pr_files: "gh_attach_pr_files",
   review_comment: "gh_pr_comment",
   review_merge_pr: "gh_merge_pr",
   review_update_pr: "gh_update_pr",
@@ -63,6 +64,7 @@ export function scopedReviewContext(
   const client = ctx.supervisor;
   return {
     ...ctx,
+    reviewScope: account,
     supervisor: {
       ...client,
       ghCheckAvailable: async (payload) => ({

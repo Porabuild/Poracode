@@ -41,8 +41,9 @@ If the target or ownership is genuinely ambiguous, resolve it before publication
    everything passes (for a failed test shard, run its failing files locally with `bun run vitest run <files>` before
    and after the fix; for cross-OS failures, audit sibling targets/tests locally before pushing), then push one
    consolidated follow-up commit and refresh the PR description as needed. Every push requires a fresh CI assessment.
-   Confirm suspected unrelated failures on unchanged `origin/master`; do not change unrelated code or bypass checks. Use
-   CI status/watch operations between meaningful state changes. Coordinate with an active PR Watch repair
+   Confirm suspected unrelated failures on unchanged `origin/master`; do not change unrelated code or bypass checks. Wait
+   between meaningful state changes with `gh_get_pr` and `waitForChecks: true`, which returns when no check is
+   pending or one fails. Coordinate with an active PR Watch repair
    or the owner of a shared failure before starting another fix.
 7. Read fresh exact-number PR state. Verify the PR head equals the intended pushed commit, all applicable checks
    passed, required reviews are satisfied, and GitHub permits the merge. Empty/pending/cancelled checks are not green.
@@ -53,8 +54,8 @@ If the target or ownership is genuinely ambiguous, resolve it before publication
    repairing and re-entering. Recheck the head after any new push. Read back until GitHub confirms `merged`.
    Missing screenshots that the chosen level requires also block merge.
 8. Refresh Poracode's state with `gh_get_pr` and `git_status` for the same project/worktree. Prefer its internal
-   `git_*` and `gh_*` tools throughout. Use CLI only when tools lack an operation, including PR attachment upload
-   or title/body edits; follow each with an internal read to synchronize the UI. On older hosts, inspect tool schemas
+   `git_*` and `gh_*` tools throughout, and `review_edit` for title/body edits. Use CLI only when tools lack an
+   operation. Use `gh_attach_pr_files` for uploads and `github_actions` with `get_log` for failed steps. Follow each with an internal read to synchronize the UI. On older hosts, inspect tool schemas
    and use exact-number CLI readback if the result omits core PR state.
 
 Continue autonomously through ordinary failures. Stop for a concrete external blocker, ambiguous scope, required

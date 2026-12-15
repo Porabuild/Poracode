@@ -190,6 +190,63 @@ export const gitStagePayloadSchema = z.object({
 });
 export type GitStagePayload = z.infer<typeof gitStagePayloadSchema>;
 
+/** Stages or unstages many paths in one Git process instead of one per path. */
+export const gitStagePathsPayloadSchema = z.object({
+  projectLocation: projectLocationSchema,
+  filePaths: z
+    .array(
+      z
+        .string()
+        .min(1)
+        .regex(/^[^\0]+$/u),
+    )
+    .min(1)
+    .max(5_000),
+  unstage: z.boolean().default(false),
+});
+export type GitStagePathsPayload = z.infer<typeof gitStagePathsPayloadSchema>;
+
+/** A revision Git cannot read as an option: no leading dash and no whitespace. */
+export const gitRevisionSchema = z
+  .string()
+  .min(1)
+  .max(256)
+  .regex(/^[^-\s][^\s]*$/u);
+
+const gitHistoryPaths = z.array(z.string().min(1)).max(500).default([]);
+
+/**
+ * Committed changes: one commit, or the changes from `base` to `head`. An
+ * omitted `head` compares the working tree. `mergeBase` compares from the
+ * point where `head` forked from `base`, like `base...head`.
+ */
+export const gitGetRangeDiffPayloadSchema = z
+  .object({
+    projectLocation: projectLocationSchema,
+    commit: gitRevisionSchema.optional(),
+    base: gitRevisionSchema.optional(),
+    head: gitRevisionSchema.optional(),
+    mergeBase: z.boolean().default(true),
+    format: z.enum(["patch", "stat", "names"]).default("patch"),
+    filePaths: gitHistoryPaths,
+  })
+  .refine((input) => (input.commit === undefined) !== (input.base === undefined))
+  .refine((input) => input.commit === undefined || input.head === undefined);
+export type GitGetRangeDiffPayload = z.infer<typeof gitGetRangeDiffPayloadSchema>;
+
+export const GIT_LOG_MAX_COUNT = 200;
+
+/** Commits reachable from `head` (default HEAD), excluding those reachable from `base`. */
+export const gitGetLogPayloadSchema = z.object({
+  projectLocation: projectLocationSchema,
+  base: gitRevisionSchema.optional(),
+  head: gitRevisionSchema.optional(),
+  maxCount: z.number().int().min(1).max(GIT_LOG_MAX_COUNT).default(20),
+  includeBody: z.boolean().default(false),
+  filePaths: gitHistoryPaths,
+});
+export type GitGetLogPayload = z.infer<typeof gitGetLogPayloadSchema>;
+
 export const gitUnstagePayloadSchema = z.object({
   projectLocation: projectLocationSchema,
   filePath: z.string().min(1),

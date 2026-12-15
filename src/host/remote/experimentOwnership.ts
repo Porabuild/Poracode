@@ -396,6 +396,7 @@ const CANDIDATE_WORKTREE_MUTATIONS = new Set([
   "moveProjectEntry",
   "deleteProjectEntry",
   "gitStage",
+  "gitStagePaths",
   "gitUnstage",
   "gitRevert",
   "gitStageAll",

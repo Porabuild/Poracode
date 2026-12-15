@@ -1,4 +1,5 @@
 import { CROSSAGENT_MCP_TIMEOUT_MS } from "@/supervisor/crossagentMcp/waitTiming";
+import { APP_CONTROLS_MCP_TIMEOUT_MS } from "@/shared/appControlsMcpTiming";
 import { canLeadCrew, threadCrewBinding } from "@/shared/crew";
 import {
   applyHomeScopePermissions,
@@ -230,7 +231,7 @@ export function composeResolvedMcpServers(
     http("crossagents", crossagentMcp, CROSSAGENT_MCP_TIMEOUT_MS, "approve"),
     http("computer-use", computerUseMcp),
     http("chrome", chromeMcp),
-    http("app-controls", appControlsMcp),
+    http("app-controls", appControlsMcp, APP_CONTROLS_MCP_TIMEOUT_MS),
   ].filter((server): server is ResolvedMcpServer => server !== undefined);
 }
 

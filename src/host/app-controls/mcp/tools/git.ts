@@ -1,7 +1,10 @@
+import { gitGetLogPayloadSchema, gitGetRangeDiffPayloadSchema } from "@/shared/contracts";
+import { defineAppControlTool } from "../defineTools";
 import { z } from "zod";
 import {
   capDiff,
   projectIdProp,
+  requireAppRuntime,
   requireProject,
   resolveLocation,
   worktreePathProp,
@@ -16,7 +19,36 @@ const projectArgs = {
   worktreePath: z.string().min(1).optional(),
 };
 
-const statusArgsSchema = z.object(projectArgs);
+const logTool = defineAppControlTool({
+  name: "git_log",
+  description:
+    "Read commit history from head (default HEAD), excluding base and its ancestors. Filter by filePaths, request includeBody or set maxCount (default 20, maximum 200).",
+  input: gitGetLogPayloadSchema.omit({ projectLocation: true }).extend(projectArgs).strict(),
+  run: async ({ projectId, worktreePath, ...options }, ctx) => {
+    const projectLocation = await resolveLocation(ctx, projectId, worktreePath);
+    return requireAppRuntime(ctx).call("gitGetLog", { projectLocation, ...options });
+  },
+});
+const rangeDiffTool = defineAppControlTool({
+  name: "git_range_diff",
+  description:
+    "Show one commit, or compare base with head (default working tree). With head, mergeBase defaults true for a PR diff. Choose format patch, stat or names and optional filePaths.",
+  input: z
+    .strictObject(gitGetRangeDiffPayloadSchema.shape)
+    .omit({ projectLocation: true })
+    .extend(projectArgs),
+  run: async ({ projectId, worktreePath, ...options }, ctx) => {
+    const projectLocation = await resolveLocation(ctx, projectId, worktreePath);
+    const payload = gitGetRangeDiffPayloadSchema.parse({ projectLocation, ...options });
+    const { diff } = await requireAppRuntime(ctx).call("gitGetRangeDiff", payload);
+    return capDiff(diff);
+  },
+});
+const statusSections = ["branches", "worktrees", "headFiles"] as const;
+const statusArgsSchema = z.object({
+  ...projectArgs,
+  include: z.array(z.enum(statusSections)).optional(),
+});
 const diffArgsSchema = z.object({
   ...projectArgs,
   filePath: z.string().min(1).optional(),
@@ -36,10 +68,12 @@ const discardArgsSchema = z.object({
 const listWorktreesArgsSchema = z.object({ projectId: z.string().min(1) });
 export const gitTools: ToolDomain = {
   specs: [
+    logTool.spec,
+    rangeDiffTool.spec,
     {
       name: "git_status",
       description:
-        "Read a project's git state: current branch, ahead/behind, staged and unstaged changes, branches, and worktrees. Pass worktreePath to inspect one of the project's worktrees instead of the main checkout. Read-only.",
+        "Read the calling checkout's branch, head SHA, ahead/behind and staged/unstaged changes. Use include: [] for compact status, or include: ['headFiles'] to also list files changed by that commit in one call. Omitting include adds all branches and worktrees. Read-only.",
       inputSchema: {
         type: "object",
         additionalProperties: false,
@@ -47,13 +81,17 @@ export const gitTools: ToolDomain = {
         properties: {
           projectId: projectIdProp,
           worktreePath: worktreePathProp,
+          include: {
+            type: "array",
+            items: { type: "string", enum: statusSections },
+          },
         },
       },
     },
     {
       name: "git_diff",
       description:
-        "Show uncommitted changes as a unified diff. Pass filePath for one file (set staged to diff the staged copy), or omit it for every changed file. Output is capped at 80000 characters (truncation is flagged). Read-only.",
+        "Show uncommitted changes as a unified diff. For committed changes discover git_range_diff and git_log. Pass filePath for one file (set staged to diff the staged copy), or omit it for every changed file. Output is capped at 80000 characters (truncation is flagged). Read-only.",
       inputSchema: {
         type: "object",
         additionalProperties: false,
@@ -119,14 +157,41 @@ export const gitTools: ToolDomain = {
     mergeWorktreeTool.spec,
   ],
   handlers: {
+    git_log: logTool.handler,
+    git_range_diff: rangeDiffTool.handler,
     git_status: async (args, ctx) => {
-      const { projectId, worktreePath } = statusArgsSchema.parse(args);
+      const { projectId, worktreePath, include } = statusArgsSchema.parse(args);
       const projectLocation = await resolveLocation(ctx, projectId, worktreePath);
-      const snapshot = await ctx.supervisor.gitProjectSnapshot({
-        projectLocation,
-        includeGhCheck: false,
-      });
-      return { projectId, ...(worktreePath ? { worktreePath } : {}), snapshot };
+      const scope = { projectId, ...(worktreePath ? { worktreePath } : {}) };
+      const full =
+        !include || include.includes("branches") || include.includes("worktrees")
+          ? await ctx.supervisor.gitProjectSnapshot({ projectLocation, includeGhCheck: false })
+          : undefined;
+      if (!include) return { ...scope, snapshot: full };
+      const status = full
+        ? full.status
+        : await requireAppRuntime(ctx).call("getGitStatus", { projectLocation });
+      // Pin the file list to the observed commit even if HEAD moves during the read.
+      const headFiles =
+        include.includes("headFiles") && status?.headSha && status.headSha !== "(initial)"
+          ? await requireAppRuntime(ctx).call("gitGetRangeDiff", {
+              projectLocation,
+              commit: status.headSha,
+              mergeBase: false,
+              format: "names",
+              filePaths: [],
+            })
+          : undefined;
+      return {
+        ...scope,
+        snapshot: {
+          status,
+          ghAvailable: full?.ghAvailable ?? null,
+          ...(include.includes("branches") ? { branches: full?.branches } : {}),
+          ...(include.includes("worktrees") ? { worktrees: full?.worktrees } : {}),
+          ...(headFiles ? { headFiles: capDiff(headFiles.diff) } : {}),
+        },
+      };
     },
     git_diff: async (args, ctx) => {
       const { projectId, worktreePath, filePath, staged } = diffArgsSchema.parse(args);
@@ -162,7 +227,14 @@ export const gitTools: ToolDomain = {
         else await ctx.supervisor.gitStageAll({ projectLocation });
         return { projectId, action: unstage ? "unstage" : "stage", all: true };
       }
-      for (const filePath of paths ?? []) {
+      if (paths && paths.length > 1) {
+        await requireAppRuntime(ctx).call("gitStagePaths", {
+          projectLocation,
+          filePaths: paths,
+          unstage: unstage ?? false,
+        });
+      } else if (paths) {
+        const filePath = paths[0]!;
         if (unstage) await ctx.supervisor.gitUnstage({ projectLocation, filePath });
         else await ctx.supervisor.gitStage({ projectLocation, filePath });
       }

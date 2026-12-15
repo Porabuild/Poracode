@@ -10,22 +10,22 @@ Get committed work into a draft PR that a reviewer can understand without readin
 ## Steps
 
 Prefer Poracode's `git_sync` (push) and `gh_create_pr` when available, using the current thread's project and exact
-worktree path. Read back with `gh_get_pr` to synchronize the UI. Use CLI for operations the tools do not expose,
-including title/body edits and attachment upload, then refresh with `gh_get_pr` and `git_status`. Inspect schemas on
-older hosts. Reuse an existing PR for this branch/base. A `syncWarning` requires a readback, not repeating publication.
+worktree path. Read back with `gh_get_pr` to synchronize the UI. Edit a title or body with `review_edit`. Use CLI
+for operations the tools do not expose, when needed, then refresh with `gh_get_pr` and `git_status`
+(`include: []` returns only the checkout's status). Inspect schemas on older hosts. Reuse an existing PR for this branch/base. A `syncWarning` requires a readback, not repeating publication.
 
 1. Confirm the work is committed on a non-`master` branch (see the `commit` skill) and the tree has nothing that belongs in this PR left unstaged.
 2. Follow the repository's integration rule in `AGENTS.md`. Run the `verify` skill's applicable gate for the branch, including committed changes. Reuse a completed check only for unchanged inputs, commands, environment and toolchain.
 3. If `src/renderer` strings changed, confirm they are localized and all 12 non-English catalogs are filled (`.agents/docs/i18n.md`). If persisted state, caches, manifests, protocols, or deployed helpers changed, complete the audit in `.agents/docs/versioning.md`.
 4. Choose the screenshot level and capture only what it calls for (below).
 5. Push the verified branch with `git push -u origin HEAD`. If a conflict or direct-merge rule requires integrating the base, merge `origin/<base>` and repeat invalidated checks before pushing. Leave a queue-managed branch alone when only the base has advanced.
-6. Write the body to `tmp/pr-body.md` following `.github/PULL_REQUEST_TEMPLATE.md`, then create the PR:
+6. Write the body to `tmp/pr-body.md` following `.github/PULL_REQUEST_TEMPLATE.md`, then pass its text to `gh_create_pr` with `draft: true` unless ready. For screenshots include `attachments: [{path: "tmp/pr-shots/after.png", alt: "After"}]`. Use `gh_attach_pr_files` for an existing PR. If the host lacks these tools, use the CLI:
    ```sh
    gh pr create --draft --base master --title "<title>" --body-file tmp/pr-body.md \
      --attach './tmp/pr-shots/after.png#After: <state>'
    ```
    Drop `--draft` when the user says ready or invokes `finalize` through merge. Attach each image the screenshot level calls for: add `--attach './tmp/pr-shots/before.png#Before: <state>'` for a before / after pair, and drop `--attach` at level None. Check that the installed gh advertises `--attach`; older versions may need another supported upload tool.
-7. Read it back with `gh pr view --json url,title,baseRefName,headRefName,isDraft,body` and fix anything wrong with `gh pr edit`. Check that images rendered as uploaded `user-attachments` URLs, not local paths.
+7. Read it back with `gh_get_pr` or, on older hosts, `gh pr view --json url,title,baseRefName,headRefName,isDraft,body` and fix anything wrong with `gh pr edit`. Check that images rendered as uploaded `user-attachments` URLs, not local paths.
 8. Report the PR URL, branch, draft state, and anything left unverified.
 
 ## Title
@@ -60,7 +60,7 @@ To capture:
 - Shoot the smallest region that shows the change (`shot '<selector>'`) rather than the whole window. Add a state (empty, loading, error) or the other theme only when the change alters it.
 - Only the before / after level needs "before", captured from the merge-base (`git merge-base origin/master HEAD`). The simplest "before" is one taken before you edit. Otherwise use a temporary detached worktree outside this checkout with its own `bun install --frozen-lockfile`, and remove it with `git worktree remove` afterwards. Use the same window size, theme, data, and navigation state on both sides.
 - Save captures under `tmp/pr-shots/` (gitignored). Never commit screenshots.
-- Upload with `gh pr create --attach` or `gh pr edit <n> --attach`; the `#text` suffix becomes the alt text. If the body already contains `![Before](./tmp/pr-shots/before.png)` with the same path, gh rewrites it to the uploaded URL; otherwise the image is appended to the end of the body. Present a before / after pair as below, and an after-only shot as `![After](./tmp/pr-shots/after.png)` followed by its sentence:
+- For CLI fallback, upload with `gh pr create --attach` or `gh pr edit <n> --attach`; the `#text` suffix becomes the alt text. If the body already contains `![Before](./tmp/pr-shots/before.png)` with the same path, gh rewrites it to the uploaded URL; otherwise the image is appended to the end of the body. Present a before / after pair as below, and an after-only shot as `![After](./tmp/pr-shots/after.png)` followed by its sentence:
 
   ```md
   | Before                               | After                              |

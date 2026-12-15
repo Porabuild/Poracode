@@ -45,9 +45,12 @@ unchanged base before attributing it.
 
 Use `commit`, then `create-pr` for the intended changes and their evidence. Finalize requests readiness, so create
 or mark the PR ready after local verification. Prefer Poracode's `git_*` and `gh_*` tools; use `gh_get_pr` after any
-CLI-only PR edit or attachment upload to keep its UI synchronized. Read the actual schemas on older hosts.
+CLI-only operation to keep its UI synchronized. Read the actual schemas on older hosts.
 
-Poll the PR's checks at a reasonable interval and keep the user informed while waiting. Inspect failed check logs,
+Wait for the PR's checks with `gh_get_pr` and `waitForChecks: true` where the host offers it, calling it again
+only while checks are pending and none failed. If the list is empty, inspect `checksNote` and verify the head
+and repository requirements before waiting again. On older hosts poll at a reasonable interval. Keep the user informed
+while waiting. Inspect failed check logs with `github_actions` and `action: "get_log"`,
 diagnose the cause, fix in-scope failures, verify the fix by rerunning the failing tests locally rather than the whole
 suite, add a follow-up commit, push, and update the PR description and screenshots if needed. Restart CI assessment
 for every new head SHA. Do not treat an empty check list, stale green status from an earlier SHA, a cancelled run, or
