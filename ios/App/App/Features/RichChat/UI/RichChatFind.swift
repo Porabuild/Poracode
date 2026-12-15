@@ -232,18 +232,11 @@ extension RichMessageSupplementPresentation {
 }
 
 extension RichChatMarkdownBlock {
-  func hasParagraphText(videos: [RichVideoPresentation]) -> Bool {
-    guard case .paragraph(let text) = self, !videos.isEmpty else { return true }
-    let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
-    let linkText = trimmed.hasPrefix("!") ? String(trimmed.dropFirst()) : trimmed
-    return RichChatFilePolicy.markdownLink(in: linkText) == nil && !trimmed.lowercased().hasPrefix("<video")
-  }
-
   @MainActor func findTexts(query: RichChatFindQuery, projectLocation: ProjectLocation?) -> [String] {
     switch self {
     case .heading(_, let text), .quote(let text): [RichChatAttributedText.plainText(text)]
     case .paragraph(let text):
-      hasParagraphText(videos: RichChatVideoPresentation.markdownVideos(text))
+      RichChatVideoPresentation.inlineMarkdownParagraph(text).showsText
         ? [sourceReferenceFindText(text, query: query, projectLocation: projectLocation)]
         : []
     case .orderedList(let items): items.map {

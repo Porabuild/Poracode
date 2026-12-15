@@ -37,7 +37,7 @@ function VideoDocument({ src, name, mimeType }: ChatVideoSource) {
   const unavailable = !valid || (webUrl ? failedUrl === url : failed || failedUrl === url);
   return (
     <span
-      className="not-prose my-2 inline-flex w-full max-w-xl flex-col gap-1 overflow-hidden content-surface align-top"
+      className="not-prose my-2 flex w-full max-w-xl flex-col gap-1 overflow-hidden content-surface"
       data-testid="chat-video"
     >
       {url && !unavailable ? (

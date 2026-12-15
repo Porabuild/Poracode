@@ -5,6 +5,7 @@ import "@/renderer/tailwind.css";
 import { contrastRatio, toHex } from "@/renderer/theme/colorMath";
 import { readCssRgba } from "@/renderer/testUtils/cssColor";
 import { renderWithI18n } from "@/renderer/testUtils/i18n";
+import { ChatPaneActionsContext } from "../../chatPaneActionsContext";
 import ItemMarkdownInner from "./ItemMarkdownInner";
 
 const html = document.documentElement;
@@ -492,4 +493,58 @@ it("keeps plain fences and controls on a white custom dark panel", async () => {
   expect(
     contrastRatio(colorHex(getComputedStyle(heading).color), bodyBackground),
   ).toBeGreaterThanOrEqual(4.5);
+}, 30_000);
+
+it("renders an embedded video once and keeps inline prose video links as badges on desktop and compact viewports", async () => {
+  const markdown = [
+    "![Header title swap demo](tmp/sticky-prompt-demo/header-title-swap-demo.mp4)",
+    "",
+    "Video file: [header-title-swap-demo.mp4](file:///project/tmp/sticky-prompt-demo/header-title-swap-demo.mp4) (`13.85s`, `60fps` H.264, `3,430 KiB`)",
+  ].join("\n");
+
+  for (const [viewportWidth, containerWidth] of [
+    [1000, 760],
+    [390, 358],
+  ] as const) {
+    await setViewport(viewportWidth);
+    const { container } = renderWithI18n(
+      <div
+        style={
+          {
+            width: containerWidth,
+            "--lc-chat-font-size": "14px",
+            "--prompt-chip-fill": "rgba(255, 255, 255, 0.08)",
+            "--prompt-chip-hover": "rgba(255, 255, 255, 0.14)",
+          } as CSSProperties
+        }
+      >
+        <ChatPaneActionsContext.Provider
+          value={{
+            mediaLocation: { kind: "posix", path: "/project" },
+            projectLocation: { kind: "posix", path: "/project" },
+          }}
+        >
+          <ItemMarkdownInner text={markdown} />
+        </ChatPaneActionsContext.Provider>
+      </div>,
+    );
+
+    const videoCards = container.querySelectorAll('[data-testid="chat-video"]');
+    expect(videoCards).toHaveLength(1);
+    expect(getComputedStyle(videoCards[0]!).display).toBe("flex");
+    const paragraphs = Array.from(container.querySelectorAll("p"));
+    expect(paragraphs).toHaveLength(1);
+    const proseParagraph = paragraphs[0]!;
+    expect(proseParagraph.querySelector('[data-testid="chat-video"]')).toBeNull();
+    const badge = proseParagraph.querySelector<HTMLElement>(".poracode-inline-path-chip");
+    expect(badge).not.toBeNull();
+    expect(badge!.textContent).toContain("header-title-swap-demo.mp4");
+    const paragraphRect = proseParagraph.getBoundingClientRect();
+    const badgeRect = badge!.getBoundingClientRect();
+    expect(paragraphRect.height).toBeLessThan(viewportWidth >= 1000 ? 60 : 120);
+    expect(badgeRect.left).toBeGreaterThanOrEqual(paragraphRect.left - 1);
+    expect(badgeRect.right).toBeLessThanOrEqual(paragraphRect.right + 1);
+    expect(proseParagraph.scrollWidth).toBeLessThanOrEqual(proseParagraph.clientWidth + 1);
+    cleanup();
+  }
 }, 30_000);

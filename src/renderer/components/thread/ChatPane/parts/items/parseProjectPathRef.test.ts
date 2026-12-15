@@ -52,6 +52,16 @@ describe("parseProjectPathRef", () => {
     it("lowercase token (5 chars)", () => {
       expect(parseProjectPathRef("hello")).toBeNull();
     });
+
+    it.each([
+      "javascript:demo.mp4",
+      "blob:https://example.test/clip.mp4",
+      "data:video/mp4;base64,AAAA",
+      "ftp://example.test/demo.mp4",
+      "mailto:user@example.com",
+    ])("rejects explicit URL scheme: %s", (schemeRef) => {
+      expect(parseProjectPathRef(schemeRef)).toBeNull();
+    });
   });
 
   it.each([
@@ -76,13 +86,30 @@ describe("parseProjectPathRef", () => {
     },
   );
 
+  it("recognizes Windows drive paths with line suffixes and UNC video paths", () => {
+    expect(parseProjectPathRef("C:\\dir\\demo.mp4:12")).toEqual({
+      kind: "file",
+      path: "C:\\dir\\demo.mp4",
+      line: 12,
+    });
+    expect(parseProjectPathRef("\\\\server\\share\\demo.mp4")).toEqual({
+      kind: "file",
+      path: "\\\\server\\share\\demo.mp4",
+    });
+  });
+
   it.each([
     "/tmp/report.pdf",
     "/tmp/report.csv",
     "/tmp/report.png",
     "/tmp/report.docx",
     "/tmp/report.xlsx",
-  ])("recognizes an absolute file path: %s", (path) => {
+    "/tmp/demo.mp4",
+    "tmp/clip.webm",
+    "videos/demo.mov",
+    "demo.mkv",
+    "demo.ogv",
+  ])("recognizes a file path: %s", (path) => {
     expect(parseProjectPathRef(path)).toEqual({ kind: "file", path });
   });
 

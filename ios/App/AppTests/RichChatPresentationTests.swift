@@ -231,6 +231,99 @@ final class RichChatPresentationTests: XCTestCase {
     XCTAssertEqual(RichChatVideoPresentation.markdownVideos(source).map(\.target), ["/project/demo clip.mp4", "https://example.test/recording.mp4"])
   }
 
+  func testInlineMarkdownVideosSkipsProseLinksWhileKeepingEmbedsAndStandaloneLinks() {
+    let embed = RichChatVideoPresentation.inlineMarkdownParagraph("![Header title swap demo](tmp/header-title-swap-demo.mp4)")
+    XCTAssertEqual(embed.videos.map(\.target), ["tmp/header-title-swap-demo.mp4"])
+    XCTAssertFalse(embed.showsText)
+
+    let standalone = RichChatVideoPresentation.inlineMarkdownParagraph("[Watch](/project/demo.mp4)")
+    XCTAssertEqual(standalone.videos.map(\.target), ["/project/demo.mp4"])
+    XCTAssertFalse(standalone.showsText)
+
+    let nestedBrackets = RichChatVideoPresentation.inlineMarkdownParagraph("[Watch [v2]](videos/demo.mp4)")
+    XCTAssertEqual(nestedBrackets.videos.map(\.target), ["videos/demo.mp4"])
+    XCTAssertFalse(nestedBrackets.showsText)
+
+    let commented = RichChatVideoPresentation.inlineMarkdownParagraph("[Watch](videos/demo.mp4) <!-- clip -->")
+    XCTAssertEqual(commented.videos.map(\.target), ["videos/demo.mp4"])
+    XCTAssertFalse(commented.showsText)
+
+    let html = RichChatVideoPresentation.inlineMarkdownParagraph("<video src=\"/project/demo.mp4\">Fallback</video>")
+    XCTAssertEqual(html.videos.map(\.target), ["/project/demo.mp4"])
+    XCTAssertFalse(html.showsText)
+
+    let htmlWithProse = RichChatVideoPresentation.inlineMarkdownParagraph("<video src=\"/project/demo.mp4\"></video> See [clip](videos/b.mp4)")
+    XCTAssertEqual(htmlWithProse.videos.map(\.target), ["/project/demo.mp4"])
+    XCTAssertTrue(htmlWithProse.showsText)
+
+    let mixed = RichChatVideoPresentation.inlineMarkdownParagraph("![Embed](videos/a.mp4) See [prose](videos/b.mp4)")
+    XCTAssertEqual(mixed.videos.map(\.target), ["videos/a.mp4"])
+    XCTAssertTrue(mixed.showsText)
+
+    let repeatedLinks = RichChatVideoPresentation.inlineMarkdownParagraph("[a](videos/demo.mp4) [b](videos/demo.mp4)")
+    XCTAssertEqual(repeatedLinks.videos, [])
+    XCTAssertTrue(repeatedLinks.showsText)
+
+    let prose = RichChatVideoPresentation.inlineMarkdownParagraph("Video file: [demo.mp4](file:///project/demo.mp4) (`13.85s`)")
+    XCTAssertEqual(prose.videos, [])
+    XCTAssertTrue(prose.showsText)
+
+    XCTAssertEqual(
+      RichChatVideoPresentation.markdownVideos("Video file: [demo.mp4](file:///project/demo.mp4) (`13.85s`)").map(\.target),
+      ["/project/demo.mp4"]
+    )
+  }
+
+  @MainActor
+  func testInlineVideoProseLinksAndCodeBecomeTranscriptVideoBadgesAndFindText() throws {
+    let posix = ProjectLocation.posix(path: "/project")
+    let source = [
+      "Video file: [header-title-swap-demo.mp4](file:///project/tmp/header-title-swap-demo.mp4),",
+      "[clip](videos/clip.mp4),",
+      "`tmp/code.mp4`,",
+      "[Web](https://example.test/demo.webm),",
+      "[Bad](javascript:demo.mp4),",
+      "[Traversal](../secret.mp4).",
+    ].joined(separator: " ")
+
+    for parsed in [
+      RichChatAttributedText.presentation(source, projectLocation: posix),
+      RichChatAttributedText.presentation(source, projectLocation: nil, allowsVideoLinks: true),
+    ] {
+      let videoTargets = parsed.runs.compactMap { run -> RichVideoPresentation? in
+        guard let url = run.link, RichChatVideoPresentation.isVideoReference(url) else { return nil }
+        return RichChatVideoPresentation.video(from: url)
+      }
+      XCTAssertEqual(
+        videoTargets.map(\.target),
+        ["/project/tmp/header-title-swap-demo.mp4", "videos/clip.mp4", "tmp/code.mp4"]
+      )
+      XCTAssertEqual(
+        videoTargets.map(\.name),
+        ["header-title-swap-demo.mp4", "clip.mp4", "code.mp4"]
+      )
+      let webLinks = parsed.runs.compactMap { $0.link }.filter(RichChatProjectFileLink.isExternal)
+      XCTAssertEqual(webLinks.map(\.absoluteString), ["https://example.test/demo.webm"])
+      XCTAssertFalse(parsed.runs.contains { $0.link?.scheme?.lowercased() == "javascript" })
+      XCTAssertFalse(parsed.runs.contains { $0.link?.relativeString.contains("secret.mp4") == true })
+    }
+
+    let query = RichChatFindQuery(text: "demo")
+    XCTAssertEqual(
+      RichChatMarkdownBlock.paragraph("![Header](tmp/demo.mp4)").findTexts(query: query, projectLocation: posix),
+      []
+    )
+    XCTAssertEqual(
+      RichChatMarkdownBlock.paragraph("[Watch](tmp/demo.mp4)").findTexts(query: query, projectLocation: posix),
+      []
+    )
+    XCTAssertEqual(
+      RichChatMarkdownBlock.paragraph("Video file: [demo.mp4](file:///project/demo.mp4) (`13.85s`)")
+        .findTexts(query: query, projectLocation: posix),
+      ["Video file: demo.mp4 (13.85s)"]
+    )
+  }
+
   func testInspectorPreferencesPreserveCollapseAndOrderAcrossLaunches() {
     var preferences = RichChatInspectorPreferences(stored: "")
     XCTAssertTrue(preferences.collapsed.contains(.context))

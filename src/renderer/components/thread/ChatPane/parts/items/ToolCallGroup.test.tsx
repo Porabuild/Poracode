@@ -1,10 +1,11 @@
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { setupI18n } from "@lingui/core";
 import { I18nProvider } from "@lingui/react";
 import { Disclosure } from "@heroui/react";
 import { Pencil, Terminal as TerminalIcon } from "lucide-react";
 import { AppProvider } from "@/renderer/components/ui/provider";
+import { DeferredItemMarkdownInner } from "@/renderer/deferredFeatures";
 import { useAppStore } from "@/renderer/state/appStore";
 import type { RuntimeChatItem } from "@/renderer/state/slices/runtimeEventSlice";
 import { ToolCallGroup } from "./ToolCallGroup";
@@ -23,6 +24,10 @@ vi.mock("@/renderer/state/historyItemDetails", () => ({
 }));
 
 describe("ToolCallGroup", () => {
+  beforeAll(async () => {
+    await DeferredItemMarkdownInner.preload();
+  });
+
   beforeEach(() => {
     localStorage.clear();
     useAppStore.setState({
