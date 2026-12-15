@@ -18,7 +18,16 @@ import {
   createClosedDatabaseTemplate,
   type ClosedDatabaseTemplate,
 } from "./migratedDatabase.testFixtures";
-import { dbUpsertProject, dbUpsertThread } from "./projectsThreads";
+import { dbGetProjects, dbUpsertProject, dbUpsertThread } from "./projectsThreads";
+import { AsyncDatabaseReads } from "./asyncReads";
+import { readLegacyShellCatalog } from "./legacyCatalogReads";
+import { refreshProjectIconCache } from "../projectIcons/projectIconCache";
+import { parseCatalogReadNegotiation } from "../remote/server/catalogPages";
+import {
+  buildCatalogProjectListPage,
+  captureCatalogReadProjection,
+  readCatalogShellSnapshotPage,
+} from "../remote/server/catalogPageBuilders";
 import { addRuntimeItemCommitListener } from "./runtimeItemCommitListeners";
 import { dbGetThreadRuntimeItem, dbReadThreadRuntimeItems } from "./runtimeItems";
 import { dbReadCommittedRuntimeItemImageBlob } from "./runtimeInlineImageReads";
@@ -907,5 +916,90 @@ describe("AsyncDatabaseWrites Rust writer offload", () => {
     expect(executeOp).toHaveBeenCalledWith("delete_memory_spool", {
       id: spooled.result.id,
     });
+  });
+
+  it("serves cached project iconDataUrl across all Rust catalog read operations in parity with TypeScript", async () => {
+    const projectDir = join(tempDbDir, "poracode-repo");
+    mkdirSync(join(projectDir, "public"), { recursive: true });
+    writeFileSync(
+      join(projectDir, "public", "app-icon.svg"),
+      '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16"><rect width="16" height="16" fill="#000"/></svg>',
+      "utf8",
+    );
+    dbUpsertProject(
+      {
+        id: "project-icon",
+        name: "Pora.code",
+        location:
+          process.platform === "win32"
+            ? { kind: "windows", path: projectDir }
+            : { kind: "posix", path: projectDir },
+        createdAt: "2026-11-11T00:00:00.000Z",
+      },
+      -1,
+    );
+    expect(await refreshProjectIconCache(getSqlite(), dbGetProjects())).toBe(true);
+    const expectedProjects = dbGetProjects();
+    const expectedIconProject = expectedProjects.find((p) => p.id === "project-icon");
+    expect(expectedIconProject?.iconDataUrl?.startsWith("data:image/svg+xml;base64,")).toBe(true);
+
+    await startWriteWorker();
+    const reads = new AsyncDatabaseReads(
+      dbPath,
+      join(tempDbDir, "unused-worker.cjs"),
+      false,
+      60_000,
+      getAsyncDatabaseWrites,
+    );
+    try {
+      expect(await reads.read("projects", [])).toEqual(expectedProjects);
+      expect(await reads.read("legacyShellCatalog", [{ threadListLimit: 10 }])).toEqual(
+        readLegacyShellCatalog({ threadListLimit: 10 }),
+      );
+
+      const pageNegotiation = parseCatalogReadNegotiation(
+        new URL("http://host/api/projects?reads=bounded-v1"),
+        "project-list",
+      );
+      const inventoryNegotiation = parseCatalogReadNegotiation(
+        new URL("http://host/api/projects?reads=bounded-v1&mode=inventory"),
+        "project-list",
+      );
+      const dummyCtx = { seq: 0, options: {} };
+      const rustPage = await reads.read("catalogProjectPage", [pageNegotiation, undefined]);
+      const tsPage = buildCatalogProjectListPage(dummyCtx, pageNegotiation, undefined);
+      expect(rustPage).toBe(tsPage);
+      expect(rustPage).toContain(expectedIconProject!.iconDataUrl!);
+
+      const rustInventory = await reads.read("catalogProjectPage", [
+        inventoryNegotiation,
+        undefined,
+      ]);
+      const tsInventory = buildCatalogProjectListPage(dummyCtx, inventoryNegotiation, undefined);
+      expect(rustInventory).toBe(tsInventory);
+
+      const shellNegotiation = parseCatalogReadNegotiation(
+        new URL("http://host/api/snapshot?reads=bounded-v1"),
+        "shell-snapshot",
+      );
+      const projection = captureCatalogReadProjection(
+        { seq: 4, snapshotEpoch: "epoch-test", options: { gitSummaries: () => ({}) } },
+        true,
+      );
+      const rustShell = await reads.read("catalogShell", [projection, shellNegotiation]);
+      const tsShell = readCatalogShellSnapshotPage(projection, shellNegotiation);
+      const parseShell = (body: typeof rustShell) =>
+        JSON.parse(`${body.jsonPrefix},"updatedAt":"1970-01-01T00:00:00.000Z"}`) as {
+          projects: unknown[];
+          threads: unknown[];
+        };
+      const parsedRustShell = parseShell(rustShell);
+      const parsedTsShell = parseShell(tsShell);
+      expect(parsedRustShell).toEqual(parsedTsShell);
+      expect(JSON.stringify(parsedRustShell.projects)).toBe(JSON.stringify(parsedTsShell.projects));
+      expect(rustShell.jsonPrefix).toContain(expectedIconProject!.iconDataUrl!);
+    } finally {
+      await reads.close();
+    }
   });
 });

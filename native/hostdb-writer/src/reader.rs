@@ -545,12 +545,232 @@ fn read_project_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<ProjectRow> {
     })
 }
 
-fn project_value(row: ProjectRow) -> OpResult<Value> {
+const PROJECT_ICON_CACHE_KEY: &str = "project-icon-cache:v1";
+const MAX_PROJECT_ICON_DATA_URL_BYTES: usize = 64 * 1024;
+
+const SAFE_ICON_DATA_URL_PREFIXES: [&str; 6] = [
+    "data:image/png;base64,",
+    "data:image/webp;base64,",
+    "data:image/svg+xml;base64,",
+    "data:image/jpeg;base64,",
+    "data:image/x-icon;base64,",
+    "data:image/vnd.microsoft.icon;base64,",
+];
+
+struct CachedProjectIconEntry {
+    key: String,
+    data_url: String,
+}
+
+enum ParsedProjectIcon<'a> {
+    Auto,
+    NoneSpec,
+    Lucide,
+    File(&'a str),
+}
+
+fn is_valid_project_icon_data_url(value: &str) -> bool {
+    if value.is_empty() || value.len() > MAX_PROJECT_ICON_DATA_URL_BYTES {
+        return false;
+    }
+    let Some(payload) = SAFE_ICON_DATA_URL_PREFIXES
+        .iter()
+        .find_map(|prefix| value.strip_prefix(prefix))
+    else {
+        return false;
+    };
+    !payload.is_empty()
+        && payload.bytes().all(
+            |byte| matches!(byte, b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'+' | b'/' | b'='),
+        )
+}
+
+fn read_project_icon_cache_entries(conn: &Connection) -> HashMap<String, CachedProjectIconEntry> {
+    let raw: Option<String> = conn
+        .query_row(
+            "SELECT value FROM app_state WHERE key = ?",
+            [PROJECT_ICON_CACHE_KEY],
+            |row| row.get(0),
+        )
+        .ok();
+    let Some(raw) = raw.filter(|value| !value.is_empty()) else {
+        return HashMap::new();
+    };
+    let Ok(Value::Object(root)) = serde_json::from_str::<Value>(&raw) else {
+        return HashMap::new();
+    };
+    if root.get("version").and_then(Value::as_f64) != Some(1.0) {
+        return HashMap::new();
+    }
+    let Some(Value::Object(raw_entries)) = root.get("entries") else {
+        return HashMap::new();
+    };
+    let mut entries = HashMap::new();
+    for (project_id, entry) in raw_entries {
+        let Some(entry_obj) = entry.as_object() else {
+            continue;
+        };
+        let Some(key) = entry_obj.get("key").and_then(Value::as_str) else {
+            continue;
+        };
+        if !entry_obj
+            .get("discoveryVersion")
+            .is_some_and(Value::is_number)
+        {
+            continue;
+        }
+        let Some(data_url) = entry_obj
+            .get("dataUrl")
+            .and_then(Value::as_str)
+            .filter(|url| is_valid_project_icon_data_url(url))
+        else {
+            continue;
+        };
+        entries.insert(
+            project_id.clone(),
+            CachedProjectIconEntry {
+                key: key.to_string(),
+                data_url: data_url.to_string(),
+            },
+        );
+    }
+    entries
+}
+
+fn is_project_icon_token(token: &str) -> bool {
+    !token.is_empty()
+        && token
+            .bytes()
+            .all(|byte| matches!(byte, b'a'..=b'z' | b'0'..=b'9' | b'-'))
+}
+
+fn parse_project_icon_spec(icon: Option<&str>) -> Option<ParsedProjectIcon<'_>> {
+    let icon = icon.filter(|value| !value.is_empty())?;
+    if icon == "auto" {
+        return Some(ParsedProjectIcon::Auto);
+    }
+    if icon == "none" {
+        return Some(ParsedProjectIcon::NoneSpec);
+    }
+    if let Some(rest) = icon.strip_prefix("lucide:") {
+        let mut parts = rest.split(':');
+        let name = parts.next().unwrap_or("");
+        if !is_project_icon_token(name) {
+            return None;
+        }
+        return match (parts.next(), parts.next()) {
+            (None, _) => Some(ParsedProjectIcon::Lucide),
+            (Some(color), None) if is_project_icon_token(color) => Some(ParsedProjectIcon::Lucide),
+            _ => None,
+        };
+    }
+    if let Some(path) = icon.strip_prefix("file:") {
+        if path.is_empty() || path.contains('\0') {
+            return None;
+        }
+        let mut chars = path.chars();
+        let has_drive_prefix = matches!(
+            (chars.next(), chars.next()),
+            (Some(drive), Some(':')) if drive.is_ascii_alphabetic()
+        );
+        if path.starts_with('/') || has_drive_prefix || path.contains('\\') {
+            return None;
+        }
+        if path
+            .split('/')
+            .any(|segment| segment == ".." || segment.is_empty())
+        {
+            return None;
+        }
+        return Some(ParsedProjectIcon::File(path));
+    }
+    None
+}
+
+fn wsl_drvfs_to_windows_path(linux_path: &str) -> Option<String> {
+    let after_root = linux_path.strip_prefix("/mnt/")?;
+    let mut chars = after_root.chars();
+    let drive = chars.next()?;
+    if !drive.is_ascii_lowercase() {
+        return None;
+    }
+    let remainder = match chars.next() {
+        None => "",
+        Some('/') => chars.as_str(),
+        Some(_) => return None,
+    };
+    let rest = remainder
+        .split('/')
+        .filter(|segment| !segment.is_empty())
+        .collect::<Vec<_>>()
+        .join("\\");
+    Some(format!("{}:\\{}", drive.to_ascii_uppercase(), rest))
+}
+
+fn project_fs_path(row: &ProjectRow) -> Option<String> {
+    if row.location_kind == "wsl" {
+        let linux_path = row.location_linux_path.as_deref()?;
+        if let Some(windows_path) = wsl_drvfs_to_windows_path(linux_path) {
+            return Some(windows_path);
+        }
+        return row
+            .location_unc_path
+            .as_deref()
+            .filter(|value| !value.is_empty())
+            .map(str::to_string);
+    }
+    row.location_path
+        .as_deref()
+        .filter(|value| !value.is_empty())
+        .map(str::to_string)
+}
+
+fn project_icon_cache_key(row: &ProjectRow) -> Option<String> {
+    if crate::migrations::transforms::is_home_project_id(&row.id) {
+        return None;
+    }
+    let spec = parse_project_icon_spec(row.icon.as_deref());
+    if matches!(
+        spec,
+        Some(ParsedProjectIcon::Lucide | ParsedProjectIcon::NoneSpec)
+    ) {
+        return None;
+    }
+    let root_path = project_fs_path(row)?;
+    Some(match spec {
+        Some(ParsedProjectIcon::File(path)) => format!("{root_path}|file:{path}"),
+        _ => format!("{root_path}|auto"),
+    })
+}
+
+fn cached_project_icon_data_url(
+    row: &ProjectRow,
+    entries: &HashMap<String, CachedProjectIconEntry>,
+) -> Option<String> {
+    if entries.is_empty() {
+        return None;
+    }
+    let entry = entries.get(&row.id)?;
+    let key = project_icon_cache_key(row)?;
+    if entry.key != key {
+        return None;
+    }
+    Some(entry.data_url.clone())
+}
+
+fn project_value(
+    row: ProjectRow,
+    icon_cache: &HashMap<String, CachedProjectIconEntry>,
+) -> OpResult<Value> {
+    let icon_data_url = cached_project_icon_data_url(&row, icon_cache);
     let mut project = Map::new();
     project.insert("id".into(), Value::String(row.id));
     project.insert("name".into(), Value::String(row.name));
     if let Some(icon) = non_empty(row.icon) {
         project.insert("icon".into(), Value::String(icon));
+    }
+    if let Some(url) = icon_data_url {
+        project.insert("iconDataUrl".into(), Value::String(url));
     }
     let mut location = Map::new();
     match row.location_kind.as_str() {
@@ -610,13 +830,7 @@ fn project_value(row: ProjectRow) -> OpResult<Value> {
 
 /// Full project catalog, ordered exactly like `dbGetProjects`.
 pub fn op_read_projects(conn: &Connection, _params: &Value) -> OpResult<Value> {
-    let mut stmt = conn.prepare(PROJECT_SELECT).map_err(sql_failed)?;
-    let rows = stmt.query_map([], read_project_row).map_err(sql_failed)?;
-    let mut projects = Vec::new();
-    for row in rows {
-        projects.push(project_value(row.map_err(sql_failed)?)?);
-    }
-    Ok(Value::Array(projects))
+    read_all_projects(conn).map(Value::Array)
 }
 
 const THREAD_COLUMNS: &str = "id, project_id, additional_directories, \
@@ -5249,7 +5463,18 @@ fn catalog_project_phase1(
         sum_expressions(&project_lower_cps),
     );
     bind.push(bind_int(limit + 1));
-    let (rows, more_beyond_window) = read_catalog_phase1_rows(conn, &sql, &bind, limit)?;
+    let (mut rows, more_beyond_window) = read_catalog_phase1_rows(conn, &sql, &bind, limit)?;
+    if !rows.is_empty() {
+        let icon_cache = read_project_icon_cache_entries(conn);
+        for row in &mut rows {
+            if let Some(entry) = icon_cache.get(&row.id) {
+                let extra = i64::try_from(entry.data_url.len())
+                    .unwrap_or(i64::MAX)
+                    .saturating_add(24);
+                row.bound_wire_bytes = row.bound_wire_bytes.saturating_add(extra);
+            }
+        }
+    }
     Ok(Some(CatalogPhase1Page {
         rows,
         more_beyond_window,
@@ -5328,10 +5553,11 @@ fn catalog_projects_by_ids(conn: &Connection, ids: &[String]) -> OpResult<Vec<Va
         let row = row.map_err(sql_failed)?;
         by_id.insert(row.id.clone(), row);
     }
+    let icon_cache = read_project_icon_cache_entries(conn);
     let mut projects = Vec::new();
     for id in ids {
         if let Some(row) = by_id.remove(id) {
-            projects.push(project_value(row)?);
+            projects.push(project_value(row, &icon_cache)?);
         }
     }
     Ok(projects)
@@ -5926,11 +6152,12 @@ pub fn op_read_legacy_shell_catalog(conn: &Connection, params: &Value) -> OpResu
 }
 
 fn read_all_projects(conn: &Connection) -> OpResult<Vec<Value>> {
+    let icon_cache = read_project_icon_cache_entries(conn);
     let mut stmt = conn.prepare(PROJECT_SELECT).map_err(sql_failed)?;
     let mapped = stmt.query_map([], read_project_row).map_err(sql_failed)?;
     let mut projects = Vec::new();
     for row in mapped {
-        projects.push(project_value(row.map_err(sql_failed)?)?);
+        projects.push(project_value(row.map_err(sql_failed)?, &icon_cache)?);
     }
     Ok(projects)
 }
@@ -9563,6 +9790,340 @@ mod tests {
             }),
         )?;
         assert!(overlay.get("$poracodeRustReadFallback").is_some());
+        Ok(())
+    }
+
+    #[test]
+    fn project_icon_cache_attaches_data_urls_across_all_project_reads_and_respects_exclusions()
+    -> Result<(), String> {
+        let conn = migrated_memory_db()?;
+        let svg_url = "data:image/svg+xml;base64,PHN2Zz48L3N2Zz4=";
+        let png_url = "data:image/png;base64,iVBORw0KGgo=";
+        let wsl_unc_url = "data:image/png;base64,AAAA";
+        let wsl_drvfs_url = "data:image/webp;base64,UklGRg==";
+
+        let insert_posix = |id: &str, path: &str, icon: Option<&str>, order: i64| {
+            conn.execute(
+                "INSERT INTO projects (id, name, icon, location_kind, location_path, sort_order, created_at) \
+                 VALUES (?, ?, ?, 'posix', ?, ?, '2026-01-01T00:00:00.000Z')",
+                params![id, id, icon, path, order],
+            )
+            .map_err(|e| e.to_string())
+        };
+        insert_posix("p_auto", "/repo/auto", None, 0)?;
+        conn.execute(
+            "INSERT INTO projects (id, name, icon, location_kind, location_path, sort_order, created_at) \
+             VALUES ('p_file', 'p_file', 'file:assets/icon.png', 'windows', 'C:\\repo\\win', 1, '2026-01-01T00:00:00.000Z')",
+            [],
+        )
+        .map_err(|e| e.to_string())?;
+        conn.execute(
+            "INSERT INTO projects (id, name, icon, location_kind, location_distro, location_linux_path, location_unc_path, sort_order, created_at) \
+             VALUES ('p_wsl_unc', 'p_wsl_unc', 'auto', 'wsl', 'Ubuntu', '/home/u/repo', '\\\\wsl.localhost\\Ubuntu\\home\\u\\repo', 2, '2026-01-01T00:00:00.000Z')",
+            [],
+        )
+        .map_err(|e| e.to_string())?;
+        conn.execute(
+            "INSERT INTO projects (id, name, icon, location_kind, location_distro, location_linux_path, location_unc_path, sort_order, created_at) \
+             VALUES ('p_wsl_drvfs', 'p_wsl_drvfs', NULL, 'wsl', 'Ubuntu', '/mnt/c/Users/me/repo', '\\\\wsl.localhost\\Ubuntu\\mnt\\c\\Users\\me\\repo', 3, '2026-01-01T00:00:00.000Z')",
+            [],
+        )
+        .map_err(|e| e.to_string())?;
+        insert_posix("p_none", "/repo/none", Some("none"), 4)?;
+        insert_posix("p_lucide", "/repo/lucide", Some("lucide:rocket:blue"), 5)?;
+        insert_posix("p_stale", "/repo/new", None, 6)?;
+        insert_posix("__lightcode_home__", "/home/u", None, 7)?;
+        insert_posix("p_unsafe", "/repo/unsafe", None, 8)?;
+        insert_posix("p_null", "/repo/null", None, 9)?;
+
+        conn.execute(
+            "INSERT INTO threads (id, project_id, title, agent_kind, config, status, attention, \
+             sort_order, created_at, updated_at) \
+             VALUES ('t_auto', 'p_auto', 'T', 'claude', '{}', 'idle', 'none', 0, \
+             '2026-01-01T00:00:00.000Z', '2026-01-01T00:00:00.000Z')",
+            [],
+        )
+        .map_err(|e| e.to_string())?;
+
+        let cache = json!({
+            "version": 1,
+            "entries": {
+                "p_auto": { "key": "/repo/auto|auto", "dataUrl": svg_url, "discoveryVersion": 1 },
+                "p_file": { "key": "C:\\repo\\win|file:assets/icon.png", "dataUrl": png_url, "discoveryVersion": 1 },
+                "p_wsl_unc": { "key": "\\\\wsl.localhost\\Ubuntu\\home\\u\\repo|auto", "dataUrl": wsl_unc_url, "discoveryVersion": 1 },
+                "p_wsl_drvfs": { "key": "C:\\Users\\me\\repo|auto", "dataUrl": wsl_drvfs_url, "discoveryVersion": 1 },
+                "p_none": { "key": "/repo/none|auto", "dataUrl": svg_url, "discoveryVersion": 1 },
+                "p_lucide": { "key": "/repo/lucide|auto", "dataUrl": svg_url, "discoveryVersion": 1 },
+                "p_stale": { "key": "/repo/old|auto", "dataUrl": svg_url, "discoveryVersion": 1 },
+                "__lightcode_home__": { "key": "/home/u|auto", "dataUrl": svg_url, "discoveryVersion": 1 },
+                "p_unsafe": { "key": "/repo/unsafe|auto", "dataUrl": "javascript:alert(1)", "discoveryVersion": 1 },
+                "p_null": { "key": "/repo/null|auto", "dataUrl": Value::Null, "discoveryVersion": 1 },
+            }
+        });
+        conn.execute(
+            "INSERT INTO app_state (key, value) VALUES (?, ?)",
+            params![PROJECT_ICON_CACHE_KEY, cache.to_string()],
+        )
+        .map_err(|e| e.to_string())?;
+
+        let assert_projects = |projects: &[Value]| -> Result<(), String> {
+            let by_id: HashMap<&str, &Value> = projects
+                .iter()
+                .filter_map(|p| Some((p.get("id")?.as_str()?, p)))
+                .collect();
+            assert_eq!(by_id["p_auto"]["iconDataUrl"], json!(svg_url));
+            assert_eq!(
+                object_keys(by_id["p_auto"])?,
+                vec!["id", "name", "iconDataUrl", "location", "createdAt"]
+            );
+            assert_eq!(by_id["p_file"]["iconDataUrl"], json!(png_url));
+            assert_eq!(
+                object_keys(by_id["p_file"])?,
+                vec!["id", "name", "icon", "iconDataUrl", "location", "createdAt"]
+            );
+            assert_eq!(by_id["p_wsl_unc"]["iconDataUrl"], json!(wsl_unc_url));
+            assert_eq!(by_id["p_wsl_drvfs"]["iconDataUrl"], json!(wsl_drvfs_url));
+            for omitted in [
+                "p_none",
+                "p_lucide",
+                "p_stale",
+                "__lightcode_home__",
+                "p_unsafe",
+                "p_null",
+            ] {
+                assert!(
+                    by_id[omitted].get("iconDataUrl").is_none(),
+                    "expected {omitted} to omit iconDataUrl"
+                );
+            }
+            Ok(())
+        };
+
+        let direct = read_op(&conn, "read_projects", json!({}))?;
+        assert_projects(direct.as_array().ok_or("projects array missing")?)?;
+
+        let legacy = read_op(
+            &conn,
+            "read_legacy_shell_catalog",
+            json!({"query": {"threadListLimit": 10}}),
+        )?;
+        assert_projects(
+            legacy["projects"]
+                .as_array()
+                .ok_or("legacy projects missing")?,
+        )?;
+
+        for mode in ["page", "inventory"] {
+            let project_page = parse_body(&execute(
+                &conn,
+                "read_catalog_project_page",
+                json!({"negotiation": {
+                    "declared": true,
+                    "mode": mode,
+                    "order": "manual",
+                    "limit": 20,
+                    "projectLimit": 20,
+                    "summaries": false,
+                    "caps": caps_value(),
+                }}),
+            )?)?;
+            assert_projects(
+                project_page["projects"]
+                    .as_array()
+                    .ok_or("catalog project page missing projects")?,
+            )?;
+        }
+
+        let shell = execute(
+            &conn,
+            "read_catalog_shell",
+            json!({
+                "projection": {"seq": 1, "snapshotEpoch": "e1", "gitSummaries": {}},
+                "negotiation": {
+                    "declared": true,
+                    "mode": "page",
+                    "order": "manual",
+                    "limit": 20,
+                    "projectLimit": 20,
+                    "summaries": true,
+                    "caps": caps_value(),
+                },
+            }),
+        )?;
+        let prefix = shell["jsonPrefix"].as_str().ok_or("jsonPrefix missing")?;
+        let stamped: Value = serde_json::from_str(&format!(
+            "{prefix},\"updatedAt\":\"1970-01-01T00:00:00.000Z\"}}"
+        ))
+        .map_err(|e| e.to_string())?;
+        assert_projects(
+            stamped["projects"]
+                .as_array()
+                .ok_or("shell projects missing")?,
+        )?;
+        Ok(())
+    }
+
+    #[test]
+    fn project_icon_cache_ignores_unknown_version_malformed_and_oversized_entries()
+    -> Result<(), String> {
+        let conn = migrated_memory_db()?;
+        conn.execute(
+            "INSERT INTO projects (id, name, location_kind, location_path, sort_order, created_at) \
+             VALUES ('p1', 'P1', 'posix', '/repo/p1', 0, '2026-01-01T00:00:00.000Z')",
+            [],
+        )
+        .map_err(|e| e.to_string())?;
+
+        let future_cache = json!({
+            "version": 2,
+            "entries": {
+                "p1": { "key": "/repo/p1|auto", "dataUrl": "data:image/png;base64,iVBORw0KGgo=", "discoveryVersion": 2 }
+            }
+        });
+        conn.execute(
+            "INSERT INTO app_state (key, value) VALUES (?, ?)",
+            params![PROJECT_ICON_CACHE_KEY, future_cache.to_string()],
+        )
+        .map_err(|e| e.to_string())?;
+        let projects = read_op(&conn, "read_projects", json!({}))?;
+        assert!(projects[0].get("iconDataUrl").is_none());
+
+        conn.execute(
+            "UPDATE app_state SET value = 'not-json' WHERE key = ?",
+            params![PROJECT_ICON_CACHE_KEY],
+        )
+        .map_err(|e| e.to_string())?;
+        let projects = read_op(&conn, "read_projects", json!({}))?;
+        assert!(projects[0].get("iconDataUrl").is_none());
+
+        let oversized_url = format!(
+            "data:image/png;base64,{}",
+            "A".repeat(MAX_PROJECT_ICON_DATA_URL_BYTES)
+        );
+        let oversized_cache = json!({
+            "version": 1,
+            "entries": {
+                "p1": { "key": "/repo/p1|auto", "dataUrl": oversized_url, "discoveryVersion": 1 }
+            }
+        });
+        conn.execute(
+            "UPDATE app_state SET value = ? WHERE key = ?",
+            params![oversized_cache.to_string(), PROJECT_ICON_CACHE_KEY],
+        )
+        .map_err(|e| e.to_string())?;
+        let projects = read_op(&conn, "read_projects", json!({}))?;
+        assert!(projects[0].get("iconDataUrl").is_none());
+        Ok(())
+    }
+
+    #[test]
+    fn catalog_project_phase1_counts_cached_icon_bytes_for_packing() -> Result<(), String> {
+        let conn = migrated_memory_db()?;
+        for (id, order) in [("p1", 0), ("p2", 1)] {
+            conn.execute(
+                "INSERT INTO projects (id, name, location_kind, location_path, sort_order, created_at) \
+                 VALUES (?, ?, 'posix', ?, ?, '2026-01-01T00:00:00.000Z')",
+                params![id, id, format!("/repo/{id}"), order],
+            )
+            .map_err(|e| e.to_string())?;
+        }
+        let icon_url = format!("data:image/png;base64,{}", "A".repeat(20_000));
+        let cache = json!({
+            "version": 1,
+            "entries": {
+                "p1": { "key": "/repo/p1|auto", "dataUrl": icon_url, "discoveryVersion": 1 },
+                "p2": { "key": "/repo/p2|auto", "dataUrl": icon_url, "discoveryVersion": 1 },
+            }
+        });
+        conn.execute(
+            "INSERT INTO app_state (key, value) VALUES (?, ?)",
+            params![PROJECT_ICON_CACHE_KEY, cache.to_string()],
+        )
+        .map_err(|e| e.to_string())?;
+
+        let page = parse_body(&execute(
+            &conn,
+            "read_catalog_project_page",
+            json!({"negotiation": {
+                "declared": true,
+                "mode": "page",
+                "order": "manual",
+                "limit": 10,
+                "projectLimit": 10,
+                "summaries": false,
+                "caps": {
+                    "maxWireBytes": 1_000_000,
+                    "maxDecodeBytes": 2_000_000,
+                    "softPackWireBytes": 25_000,
+                },
+            }}),
+        )?)?;
+        let projects = page["projects"].as_array().ok_or("projects missing")?;
+        assert_eq!(projects.len(), 1);
+        assert_eq!(projects[0]["id"], json!("p1"));
+        assert!(
+            page["projectsNextCursor"]
+                .as_str()
+                .is_some_and(|cursor| cursor.starts_with("pj1."))
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn catalog_thread_phase1_ignores_colliding_project_icon_cache_entries() -> Result<(), String> {
+        let conn = migrated_memory_db()?;
+        conn.execute(
+            "INSERT INTO projects (id, name, location_kind, location_path, sort_order, created_at) \
+             VALUES ('p1', 'P1', 'posix', '/repo/p1', 0, '2026-01-01T00:00:00.000Z')",
+            [],
+        )
+        .map_err(|e| e.to_string())?;
+        for (id, order) in [("shared-id", 0), ("t2", 1)] {
+            conn.execute(
+                "INSERT INTO threads (id, project_id, title, agent_kind, config, status, attention, \
+                 sort_order, created_at, updated_at) \
+                 VALUES (?, 'p1', ?, 'claude', '{}', 'idle', 'none', ?, \
+                 '2026-01-01T00:00:00.000Z', '2026-01-01T00:00:00.000Z')",
+                params![id, id, order],
+            )
+            .map_err(|e| e.to_string())?;
+        }
+        let icon_url = format!("data:image/png;base64,{}", "A".repeat(20_000));
+        let cache = json!({
+            "version": 1,
+            "entries": {
+                "shared-id": { "key": "/repo/shared|auto", "dataUrl": icon_url, "discoveryVersion": 1 },
+            }
+        });
+        conn.execute(
+            "INSERT INTO app_state (key, value) VALUES (?, ?)",
+            params![PROJECT_ICON_CACHE_KEY, cache.to_string()],
+        )
+        .map_err(|e| e.to_string())?;
+
+        let page = parse_body(&execute(
+            &conn,
+            "read_catalog_thread_page",
+            json!({
+                "projection": {"seq": 2, "gitSummaries": {}},
+                "negotiation": {
+                    "declared": true,
+                    "mode": "page",
+                    "order": "manual",
+                    "limit": 10,
+                    "projectLimit": 10,
+                    "summaries": false,
+                    "caps": {
+                        "maxWireBytes": 1_000_000,
+                        "maxDecodeBytes": 2_000_000,
+                        "softPackWireBytes": 20_000,
+                    },
+                },
+            }),
+        )?)?;
+        let threads = page["threads"].as_array().ok_or("threads missing")?;
+        assert_eq!(threads.len(), 2);
+        assert!(page["nextCursor"].is_null());
         Ok(())
     }
 
