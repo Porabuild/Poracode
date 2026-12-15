@@ -27,7 +27,10 @@ export function ThreadWindowPlaceholder(props: { threadId: string; onClose: () =
     >
       <ThreadDraftDropIndicators dropIndicator={dropIndicator} />
       {/* Same row height as a pane header, above the window drag strip. */}
-      <div className="poracode-content-over-drag-region flex min-h-8 shrink-0 items-center justify-end px-2 py-1">
+      <div
+        data-placeholder-header=""
+        className="poracode-content-over-drag-region flex min-h-8 shrink-0 items-center justify-end px-2 py-1"
+      >
         <ThreadActionIconButton
           data-poracode-thread-close=""
           aria-label={t`Close pane`}

@@ -6,12 +6,10 @@ import {
   useRef,
   useState,
 } from "react";
-import { Dropdown, Label, Tooltip } from "@heroui/react";
+import { Dropdown, Label } from "@heroui/react";
 import {
   ArrowLeft,
   Ellipsis,
-  Lock,
-  LockOpen,
   Maximize2,
   PanelRightClose,
   PictureInPicture2,
@@ -111,9 +109,6 @@ export function UnifiedRightPanel(props: {
   onOpenNotes?: () => void;
   onOpenDevices?: () => void;
   onOpenPorts?: () => void;
-  /** Whether the panel re-scopes itself to whichever thread is open. */
-  followsThread?: boolean;
-  onToggleFollowsThread?: () => void;
   /** Second tab rendered stacked with the active one (drag-and-drop split). */
   splitTab?: RightPanelTab;
   /** Which half of the panel the split tab occupies. */
@@ -172,8 +167,6 @@ export function UnifiedRightPanel(props: {
     onOpenNotes,
     onOpenDevices,
     onOpenPorts,
-    followsThread = false,
-    onToggleFollowsThread,
     splitTab,
     splitPlacement = "bottom",
     onCloseSplit,
@@ -403,11 +396,7 @@ export function UnifiedRightPanel(props: {
 
   // Trailing header controls in row order; the close button is pinned and the
   // rest fold into a "More" menu one by one as the panel narrows.
-  const headerControls: PanelHeaderControlId[] = [
-    ...visibleTabs.map((tab) => tab.id),
-    ...(onToggleFollowsThread ? (["lock"] as const) : []),
-    "close",
-  ];
+  const headerControls: PanelHeaderControlId[] = [...visibleTabs.map((tab) => tab.id), "close"];
   const twoPillOverflow = resolvePanelHeaderOverflow(headerControls, headerAvailableWidth);
   const allTabsOverflowed = visibleTabs.every((tab) => twoPillOverflow.overflowed.includes(tab.id));
   const headerOverflow =
@@ -419,16 +408,7 @@ export function UnifiedRightPanel(props: {
       : twoPillOverflow;
   const overflowed = new Set(headerOverflow.overflowed);
   const overflowedTabs = visibleTabs.filter((tab) => overflowed.has(tab.id));
-  const lockOverflowed = overflowed.has("lock");
-  const lockLabel = followsThread
-    ? t`Unlock panel from the open thread`
-    : t`Lock panel to the open thread`;
-  const lockHint = followsThread
-    ? t`Switching threads updates this panel to the focused thread's project and worktree.`
-    : t`Switching threads keeps this panel on the current project and worktree.`;
-  const overflowActive =
-    overflowedTabs.some((tab) => tab.slotTabs.some(isTabOnScreen)) ||
-    (lockOverflowed && followsThread);
+  const overflowActive = overflowedTabs.some((tab) => tab.slotTabs.some(isTabOnScreen));
 
   const visibleTabSignature = visibleTabs.map((tab) => tab.id).join(",");
   const overflowKey = headerOverflow.overflowed.join(",");
@@ -640,25 +620,6 @@ export function UnifiedRightPanel(props: {
 
   const trailingMetaControls = (
     <>
-      {onToggleFollowsThread && !lockOverflowed ? (
-        <Tooltip delay={300}>
-          <button
-            type="button"
-            className={panelHeaderTabIconButtonClass(followsThread)}
-            aria-label={lockLabel}
-            aria-pressed={followsThread}
-            onClick={onToggleFollowsThread}
-          >
-            {followsThread ? <Lock className="size-3.5" /> : <LockOpen className="size-3.5" />}
-          </button>
-          <Tooltip.Content placement="bottom" className="max-w-64">
-            <div className="flex flex-col gap-0.5 py-0.5 text-left">
-              <p className="font-medium">{lockLabel}</p>
-              <p className="text-xs text-muted">{lockHint}</p>
-            </div>
-          </Tooltip.Content>
-        </Tooltip>
-      ) : null}
       {headerOverflow.showTrigger ? (
         <Dropdown>
           <Dropdown.Trigger
@@ -673,10 +634,6 @@ export function UnifiedRightPanel(props: {
               aria-label={t`More`}
               className="poracode-menu min-w-48"
               onAction={(key) => {
-                if (key === "lock") {
-                  onToggleFollowsThread?.();
-                  return;
-                }
                 const tab = overflowedTabs.find((entry) => entry.id === String(key));
                 if (tab) pressTab(tab);
               }}
@@ -692,18 +649,6 @@ export function UnifiedRightPanel(props: {
                   </Dropdown.Item>
                 );
               })}
-              {lockOverflowed ? (
-                <Dropdown.Item key="lock" id="lock" textValue={lockLabel}>
-                  <span className="flex size-4 shrink-0 items-center justify-center text-muted">
-                    {followsThread ? (
-                      <Lock className="size-3.5" />
-                    ) : (
-                      <LockOpen className="size-3.5" />
-                    )}
-                  </span>
-                  <Label>{lockLabel}</Label>
-                </Dropdown.Item>
-              ) : null}
             </Dropdown.Menu>
           </Dropdown.Popover>
         </Dropdown>
@@ -753,10 +698,10 @@ export function UnifiedRightPanel(props: {
       className="relative flex h-full min-h-0 flex-col bg-[var(--content-background)] px-2 pb-2"
     >
       {/* Separate top navigation bar: segmented tab switcher on the left,
-          lock/overflow/close controls on the right, floating above the sheet(s). */}
+          overflow/close pill on the right, floating above the sheet(s). */}
       <div
         ref={headerRowRef}
-        className="poracode-overlay-header @container mb-1 flex h-10 shrink-0 items-center gap-1.5 px-0"
+        className="poracode-overlay-header poracode-right-panel-nav @container mb-1 flex h-10 shrink-0 items-center gap-1.5 px-0"
         data-active-tab={activeTab}
       >
         {segmentedTabs}

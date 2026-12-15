@@ -18,9 +18,11 @@ vi.mock("./parts/useSidebarOverlay", () => ({
 }));
 vi.mock("@/renderer/hooks/useTwoRafReady", () => ({ useTwoRafReady: (active: boolean) => active }));
 vi.mock("@/renderer/hooks/useGlassState", () => ({ useSidebarGlassActive: () => false }));
+const chromeMock = vi.hoisted(() => ({ rightWindowChrome: false }));
 vi.mock("@/renderer/components/layout/windowChrome", () => ({
   hasMacWindowChrome: () => false,
-  hasNativeWindowChrome: () => false,
+  hasNativeWindowChrome: () => chromeMock.rightWindowChrome,
+  hasRightWindowChrome: () => chromeMock.rightWindowChrome,
 }));
 const { handleSidebarResizeStart } = vi.hoisted(() => ({
   handleSidebarResizeStart: vi.fn<() => void>(),
@@ -39,6 +41,7 @@ vi.mock("./parts/useResizablePanels", () => ({
 }));
 
 beforeEach(() => {
+  chromeMock.rightWindowChrome = false;
   handleSidebarResizeStart.mockClear();
   usePanelStore.setState({
     deviceWorkspaceThreadId: null,
@@ -212,4 +215,79 @@ it("reveals the sidebar resize handle pill on drag without accenting the sidebar
   fireEvent.blur(window);
   expect(handle.dataset.dragging).toBeUndefined();
   expect(handle).not.toHaveAttribute("data-dragging");
+});
+
+it("tracks right-chrome ownership between docked panel, overlay drawer, and content", () => {
+  chromeMock.rightWindowChrome = true;
+  useSidebarOverlayStore.setState({ shellWidth: 1500, isCollapsed: false });
+
+  // Docked right panel owns the top-right window controls
+  const { container, rerender } = render(shell(<div>Right panel</div>));
+  const shellEl = container.querySelector(".poracode-shell");
+  expect(shellEl).toHaveAttribute("data-right-window-chrome", "true");
+  expect(shellEl).toHaveAttribute("data-right-chrome-owner", "panel");
+
+  // When the panel switches to overlay mode on narrow width, overlay sits flush at y=0
+  // and content/overlay share the top-right clearance contract cleanly
+  act(() => {
+    useSidebarOverlayStore.setState({ shellWidth: 700 });
+  });
+  expect(shellEl).toHaveAttribute("data-right-chrome-owner", "content");
+  const aside = screen.getByText("Right panel").closest("aside");
+  expect(aside).toHaveStyle({ paddingTop: "0px" });
+
+  // Without any right panel, content owns the top-right controls
+  rerender(shell());
+  expect(shellEl).toHaveAttribute("data-right-chrome-owner", "content");
+
+  // Bottom-docked panels keep content as the top-right owner
+  rerender(
+    <I18nProvider i18n={i18n}>
+      <AppShell
+        sidebar={<div>sidebar</div>}
+        content={<button type="button">Use page</button>}
+        rightPanel={<div>Bottom panel</div>}
+        rightPanelPlacement="bottom"
+      />
+    </I18nProvider>,
+  );
+  expect(shellEl).toHaveAttribute("data-right-chrome-owner", "content");
+});
+
+it("scopes reclaimed drag strip and full-height sidebar divider to reclaimed headers", () => {
+  chromeMock.rightWindowChrome = true;
+  useSidebarOverlayStore.setState({ shellWidth: 1500, isCollapsed: false });
+
+  // Unadapted overlay keeps contentHeader: no right-window-chrome marker, divider starts below header
+  const { container, rerender } = render(
+    <I18nProvider i18n={i18n}>
+      <AppShell
+        sidebarHeader={<div>sidebar header</div>}
+        contentHeader={<div>overlay header</div>}
+        sidebar={<div>sidebar</div>}
+        content={<div>overlay content</div>}
+      />
+    </I18nProvider>,
+  );
+  const shellEl = container.querySelector(".poracode-shell");
+  expect(shellEl).not.toHaveAttribute("data-right-window-chrome");
+  expect(shellEl).not.toHaveAttribute("data-right-chrome-owner");
+  expect(container.querySelector(".poracode-sidebar-body")?.className).toContain("border-r");
+  expect(container.querySelector(".poracode-content-drag-region")).toBeNull();
+
+  // Reclaimed main shell drops contentHeader: full-height divider moves to aside + drag region mounts
+  rerender(
+    <I18nProvider i18n={i18n}>
+      <AppShell
+        sidebarHeader={<div>sidebar header</div>}
+        sidebar={<div>sidebar</div>}
+        content={<div>main content</div>}
+      />
+    </I18nProvider>,
+  );
+  expect(shellEl).toHaveAttribute("data-right-window-chrome", "true");
+  expect(shellEl).toHaveAttribute("data-right-chrome-owner", "content");
+  expect(container.querySelector(".poracode-sidebar-aside")?.className).toContain("border-r");
+  expect(container.querySelector(".poracode-sidebar-body")?.className).not.toContain("border-r");
+  expect(container.querySelector(".poracode-content-drag-region")).not.toBeNull();
 });

@@ -3010,4 +3010,25 @@ describe("ThreadView", () => {
       expect(bridge.interruptThread).toHaveBeenCalledWith({ threadId: "thread-gui-starting" });
     });
   });
+
+  it("does not nest overlay-header control markers in detached thread windows", () => {
+    const { container } = renderThreadView({
+      surface: "window",
+      thread: handoffThread("detached-window-thread"),
+      agentStatus: HANDOFF_AGENTS[0],
+      projectLocation: { kind: "windows", path: "C:\\repo" },
+      projectName: "Repo",
+    });
+
+    const header = container.querySelector("[data-poracode-thread-header]");
+    expect(header?.className).toContain("poracode-overlay-header");
+    const controls = container.querySelectorAll(".poracode-overlay-header__controls");
+    expect(controls.length).toBeGreaterThan(0);
+    for (const control of controls) {
+      expect(control.querySelectorAll(".poracode-overlay-header__controls")).toHaveLength(0);
+    }
+    expect(container.querySelector("[data-poracode-thread-header-controls]")?.className).toContain(
+      "poracode-thread-header-controls",
+    );
+  });
 });

@@ -8,7 +8,12 @@ vi.mock("@/renderer/bridge", () => ({
   isWindows: () => host.windows,
 }));
 
-import { hasMacWindowChrome, hasNativeWindowChrome, hasWindowsWindowChrome } from "./windowChrome";
+import {
+  hasMacWindowChrome,
+  hasNativeWindowChrome,
+  hasRightWindowChrome,
+  hasWindowsWindowChrome,
+} from "./windowChrome";
 
 const electronHost = {} as ElectronHostBridge;
 
@@ -37,5 +42,22 @@ describe("windowChrome", () => {
 
     delete window.poracodeHost;
     expect(hasWindowsWindowChrome()).toBe(false);
+  });
+
+  it("keeps right window-controls chrome for non-macOS Electron hosts and drops it in the web client", () => {
+    host.mac = false;
+    host.windows = true;
+    window.poracodeHost = electronHost;
+    expect(hasRightWindowChrome()).toBe(true);
+
+    host.windows = false;
+    expect(hasRightWindowChrome()).toBe(true);
+
+    host.mac = true;
+    expect(hasRightWindowChrome()).toBe(false);
+
+    host.mac = false;
+    delete window.poracodeHost;
+    expect(hasRightWindowChrome()).toBe(false);
   });
 });

@@ -5,6 +5,7 @@ import { useCompactLayout } from "@/renderer/adaptiveLayout";
 import { isRemoteSession, isWindows } from "@/renderer/bridge";
 import type { AiContentLanguage, LocaleSetting } from "@/shared/locale";
 import { useSharedSettings } from "@/renderer/state/sharedSettingsStore";
+import { usePanelStore } from "@/renderer/state/panelStore";
 import { aiLanguageOptions, localeOptions } from "@/renderer/i18n/locales";
 import { Button } from "@heroui/react";
 import { MultiSelect, Select, ToggleSwitch } from "@/renderer/components/common";
@@ -37,6 +38,8 @@ export function GeneralSettings() {
   const setStartMinimized = useSharedSettings((state) => state.setStartMinimized);
   const newThreadMode = useSharedSettings((state) => state.newThreadMode);
   const setNewThreadMode = useSharedSettings((state) => state.setNewThreadMode);
+  const rightPanelFollowsThread = usePanelStore((state) => state.rightPanelFollowsThread);
+  const setRightPanelFollowsThread = usePanelStore((state) => state.setRightPanelFollowsThread);
   const homeScopeEnabled = useSharedSettings((state) => state.homeScopeEnabled);
   const setHomeScopeEnabled = useSharedSettings((state) => state.setHomeScopeEnabled);
   const newsLineEnabled = useSharedSettings((state) => state.newsLineEnabled);
@@ -143,6 +146,29 @@ export function GeneralSettings() {
             onChange={(value) => {
               startTransition(() => {
                 setNewThreadMode(value as NewThreadMode);
+              });
+            }}
+          />
+        </SettingRow>
+      )}
+
+      {!compactLayout && (
+        <SettingRow
+          anchorId="general.rightPanelFollowsThread"
+          title={t`Sync right panel to active thread`}
+          description={
+            <Trans>
+              Update the right panel to follow the focused thread's project and worktree. Turn off
+              to keep the panel detached.
+            </Trans>
+          }
+        >
+          <ToggleSwitch
+            aria-label={t`Sync right panel to active thread`}
+            isSelected={rightPanelFollowsThread}
+            onChange={(selected) => {
+              startTransition(() => {
+                setRightPanelFollowsThread(selected);
               });
             }}
           />

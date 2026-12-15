@@ -569,8 +569,9 @@ describe("ThreadPane drag registration accessibility", () => {
     expect(input.closest('[role="button"][aria-roledescription="draggable"]')).toBeNull();
     expect(queryDndActivatorArtifacts(pane)).toEqual([]);
     // Renaming also drops the native window drag region so the field can take
-    // pointer selection.
+    // pointer selection, and marks data-renaming while preserving the header.
     const header = pane.querySelector("[data-poracode-thread-header]")!;
+    expect(header).toHaveAttribute("data-renaming", "true");
     expect(header.querySelector(".poracode-content-over-drag-region--drag")).toBeNull();
 
     input.focus();

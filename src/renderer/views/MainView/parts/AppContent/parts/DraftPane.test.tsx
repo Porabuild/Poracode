@@ -124,6 +124,10 @@ describe("DraftPane drag registration accessibility", () => {
     expect(handle).toHaveAttribute("tabindex", "0");
     expect(pane.hasAttribute("role")).toBe(false);
     expect(queryDndActivatorArtifacts(pane)).toEqual([handle]);
+    const closeButton = screen.getByRole("button", { name: "Close pane" });
+    expect(closeButton.className).toContain("rounded-3xl");
+    expect(closeButton.className).toContain("poracode-overlay-header__controls");
+    expect(pane.querySelector(".poracode-top-row-drag-inner")).not.toBeNull();
   });
 
   it("keeps the draft registered as a live drop target while single", async () => {

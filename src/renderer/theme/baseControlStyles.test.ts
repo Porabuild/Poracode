@@ -448,4 +448,23 @@ describe("base control styles", () => {
       /\.poracode-header-swap-out-up,\s*\.poracode-header-swap-out-down\s*\{\s*display:\s*none;/,
     );
   });
+
+  it("defines right window-controls clearance and narrow hover-reveal rules", () => {
+    expect(styles).toContain("[data-right-window-chrome]");
+    expect(styles).toContain(
+      '[data-right-window-chrome] [data-aside-orientation="vertical"] .poracode-right-panel-nav',
+    );
+    expect(styles).toContain("padding-right: var(--poracode-right-window-controls-clearance);");
+    expect(styles).toContain(
+      '[data-right-chrome-owner="content"] .poracode-right-window-controls-pad',
+    );
+    expect(styles).toContain("[data-pane-top-row]");
+    expect(styles).toContain("[data-pane-top-right]");
+    expect(styles).toContain(".poracode-thread-pane-header:not([data-renaming])");
+    expect(styles).toContain(".poracode-thread-header-row");
+    expect(styles).toContain("z-index: 25;");
+    expect(styles).toContain(".poracode-reclaimed-page-drag-spacer");
+    expect(styles).toContain('html[data-client-host="electron"] [data-overlay-surface]');
+    expect(styles).toContain(':has([aria-expanded="true"], [data-open="true"])');
+  });
 });

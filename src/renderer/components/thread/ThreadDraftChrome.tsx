@@ -6,6 +6,7 @@ import { BrandWordmark } from "@/renderer/components/common/BrandWordmark";
 import { PaneDragHandle } from "./PaneDragAndDrop";
 import { PROJECT_CONTROL_LABEL_CLASS } from "./ProjectEnvironmentMenu";
 import { ProjectSwitchMenu } from "./ProjectSwitchMenu";
+import { ThreadActionIconButton } from "./ThreadActionIconButton";
 
 export type ThreadDraftDropIndicator =
   | false
@@ -35,7 +36,7 @@ export function ThreadDraftCompactHeader({
       className={`px-2 ${props.headerNeedsTrafficLightPad ? macosTrafficLightPadClass : ""}`}
     >
       <div
-        className={`${dragHandleRef ? "poracode-content-over-drag-region" : "poracode-content-over-drag-region--drag"} ${props.alignClass} flex w-full max-w-[920px] items-center gap-2 py-1`}
+        className={`${dragHandleRef ? "poracode-content-over-drag-region" : "poracode-content-over-drag-region--drag"} ${props.alignClass} poracode-top-row-drag-inner flex w-full max-w-[920px] items-center gap-2 py-1`}
       >
         {/* Dedicated drag element — see PaneDragHandle for why the persistent
             header strip must not be the dnd activator. */}
@@ -44,7 +45,7 @@ export function ThreadDraftCompactHeader({
         <span className="min-w-0 flex-1 truncate text-sm font-medium leading-tight text-muted">
           <Trans>New thread</Trans>
         </span>
-        <div className="flex shrink-0 items-center">
+        <div className="poracode-overlay-header__controls flex shrink-0 items-center">
           {props.scopeLabel ? (
             <span className={PROJECT_CONTROL_LABEL_CLASS}>{props.scopeLabel}</span>
           ) : (
@@ -55,17 +56,14 @@ export function ThreadDraftCompactHeader({
             />
           )}
           {props.showCloseButton && props.onClose && (
-            <button
-              type="button"
+            <ThreadActionIconButton
+              data-poracode-thread-close=""
               aria-label={t`Close pane`}
-              className="poracode-overlay-header__controls shrink-0 rounded p-1 text-muted/60 transition-colors hover:bg-[var(--row-hover)] hover:text-foreground"
-              onClick={(e) => {
-                e.stopPropagation();
-                props.onClose?.();
-              }}
+              className="text-muted/60 hover:text-foreground"
+              onPress={props.onClose}
             >
               <X className="size-3.5" />
-            </button>
+            </ThreadActionIconButton>
           )}
         </div>
       </div>

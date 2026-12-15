@@ -3,7 +3,11 @@ import type { Monaco } from "@monaco-editor/react";
 import { toast } from "@heroui/react";
 import { Trans, useLingui } from "@lingui/react/macro";
 import { useFileEditorStore } from "@/renderer/state/fileEditorStore";
-import { macosTrafficLightPadClass } from "@/renderer/components/layout/sidebarChrome";
+import {
+  macosTrafficLightPadClass,
+  nativeTitlebarHeight,
+  rightWindowControlsPadClass,
+} from "@/renderer/components/layout/sidebarChrome";
 import {
   useActiveBufferStatus,
   useIsActiveBufferDirty,
@@ -24,6 +28,7 @@ export { getLanguageFromPath } from "./parts/langMap";
 export function FileEditorPane(props: {
   showTabs: boolean;
   headerNeedsTrafficLightPad?: boolean;
+  headerNeedsWindowControlsPad?: boolean;
   onOpenFullscreen?: () => void;
   onClose?: () => void;
   mobileControls?: boolean;
@@ -115,6 +120,7 @@ export function FileEditorPane(props: {
           onTogglePreview={togglePreview}
           activePath={activePath}
           headerNeedsTrafficLightPad={props.headerNeedsTrafficLightPad ?? false}
+          headerNeedsWindowControlsPad={props.headerNeedsWindowControlsPad ?? false}
           onSave={(path) => void handleSave(path)}
           handleCloseTab={handleCloseTab}
           {...(props.onOpenFullscreen ? { onOpenFullscreen: props.onOpenFullscreen } : {})}
@@ -128,24 +134,26 @@ export function FileEditorPane(props: {
             <div
               className={`flex shrink-0 items-center gap-1.5 border-b border-[color:var(--border)] px-3 ${
                 props.headerNeedsTrafficLightPad ? macosTrafficLightPadClass : ""
-              }`}
-              style={{ height: "env(titlebar-area-height, 32px)" }}
+              } ${props.headerNeedsWindowControlsPad ? `poracode-top-row-drag ${rightWindowControlsPadClass}` : ""}`}
+              style={{ height: nativeTitlebarHeight() }}
             >
               <span className="min-w-0 truncate text-xs font-medium text-foreground">
                 {getBasename(activePath)}
                 {isDirty ? " *" : ""}
               </span>
               <div className="flex-1" />
-              <EditorToolbar
-                hasRenderedView={hasSourcePreview}
-                showPreview={showPreview}
-                onTogglePreview={togglePreview}
-                isDirty={isDirty}
-                activePath={activePath}
-                onSave={() => void handleSave(activePath)}
-                {...(props.onOpenFullscreen ? { onOpenFullscreen: props.onOpenFullscreen } : {})}
-                {...(props.onClose ? { onClose: props.onClose } : {})}
-              />
+              <div className="poracode-content-over-drag-region flex items-center gap-1.5">
+                <EditorToolbar
+                  hasRenderedView={hasSourcePreview}
+                  showPreview={showPreview}
+                  onTogglePreview={togglePreview}
+                  isDirty={isDirty}
+                  activePath={activePath}
+                  onSave={() => void handleSave(activePath)}
+                  {...(props.onOpenFullscreen ? { onOpenFullscreen: props.onOpenFullscreen } : {})}
+                  {...(props.onClose ? { onClose: props.onClose } : {})}
+                />
+              </div>
             </div>
           ) : null}
 
@@ -176,6 +184,7 @@ function TabStripHeader(props: {
   onTogglePreview: () => void;
   activePath: string | null;
   headerNeedsTrafficLightPad: boolean;
+  headerNeedsWindowControlsPad: boolean;
   onSave: (path: string) => void;
   handleCloseTab: (path: string) => void;
   onOpenFullscreen?: () => void;
@@ -189,8 +198,8 @@ function TabStripHeader(props: {
     <div
       className={`flex shrink-0 items-center gap-1.5 border-b border-[color:var(--border)] pl-1 pr-3 ${
         props.headerNeedsTrafficLightPad ? macosTrafficLightPadClass : ""
-      }`}
-      style={{ height: "env(titlebar-area-height, 32px)" }}
+      } ${props.headerNeedsWindowControlsPad ? `poracode-top-row-drag ${rightWindowControlsPadClass}` : ""}`}
+      style={{ height: nativeTitlebarHeight() }}
     >
       <div
         className="flex min-w-0 flex-1 items-center gap-0.5 overflow-x-auto"

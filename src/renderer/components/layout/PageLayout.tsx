@@ -2,11 +2,10 @@ import type { ReactNode } from "react";
 import { useLayoutEffect, useRef, useState } from "react";
 import { Button, Tooltip } from "@heroui/react";
 import { House } from "lucide-react";
-import { isMac, isWindows } from "@/renderer/bridge";
-import { isBrowserClientRuntime } from "@/renderer/clientRuntime";
+import { isWindows } from "@/renderer/bridge";
 import { useCompactLayout } from "@/renderer/adaptiveLayout";
 import { macosTrafficLightGutterClass } from "@/renderer/components/layout/sidebarChrome";
-import { hasMacWindowChrome } from "@/renderer/components/layout/windowChrome";
+import { hasMacWindowChrome, hasRightWindowChrome } from "./windowChrome";
 import {
   AppShell,
   SidebarContext,
@@ -180,6 +179,8 @@ export function PageLayout(props: {
   compactHeaderChildren?: ReactNode;
   onCompactBack?: () => void;
   mobileNavigation?: boolean;
+  /** Reclaim the empty top contentHeader strip on Windows/Linux when child headers clear window controls directly. */
+  reclaimContentHeader?: boolean;
 }) {
   const compactLayout = useCompactLayout();
   const {
@@ -204,6 +205,7 @@ export function PageLayout(props: {
     compactHeaderChildren,
     onCompactBack,
     mobileNavigation = false,
+    reclaimContentHeader = false,
   } = props;
 
   const sidebarHeader =
@@ -225,10 +227,10 @@ export function PageLayout(props: {
       </SidebarHeaderRow>
     );
 
-  // macOS and desktop browser: drop the empty center `poracode-overlay-header` when there is no
-  // content so main + the right column reclaim the titlebar row. Other native platforms keep the
-  // empty row for their titleBarOverlay controls (signalled by the empty fragment, since `null`
-  // would suppress it everywhere). Compact browser layouts retain their explicit mobile header.
+  // macOS, desktop browser, and adapted main surfaces drop the empty center
+  // `poracode-overlay-header` so main + the right column reclaim the titlebar
+  // row. Unadapted overlays on Windows/Linux keep the empty row for their
+  // titleBarOverlay controls (empty fragment, since `null` suppresses it).
   const contentHeader =
     compactLayout && !compactHome ? (
       <MobilePageHeader
@@ -242,7 +244,7 @@ export function PageLayout(props: {
         {compactHeaderChildren}
       </MobilePageHeader>
     ) : (
-      (contentHeaderChildren ?? (isMac() || isBrowserClientRuntime() ? null : <></>))
+      (contentHeaderChildren ?? (hasRightWindowChrome() && !reclaimContentHeader ? <></> : null))
     );
   const effectiveForceSidebarExpanded =
     (forceSidebarExpanded === true && !compactLayout) || (compactLayout && compactHome);
