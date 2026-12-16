@@ -4043,8 +4043,8 @@ msgid "Click a shortcut to record a new key, or ＋ to add another."
 msgstr "Clique em um atalho para gravar uma nova tecla, ou ＋ para adicionar outro."
 
 #: src/renderer/components/thread/ThreadHeaderPromptTitle.tsx
-msgid "Click to scroll to prompt"
-msgstr "Clique para rolar até o prompt"
+#~ msgid "Click to scroll to prompt"
+#~ msgstr "Clique para rolar até o prompt"
 
 #: src/renderer/views/MainView/parts/CreateProject/CloneProjectModal.tsx
 #: src/renderer/views/SettingsOverlay/parts/MobileRemoteProjectsSheet.tsx
@@ -5218,6 +5218,10 @@ msgstr "Copiar senha"
 #: src/renderer/views/FileEditorOverlay/parts/ProjectTreeView/parts/TreeEntryRow.tsx
 msgid "Copy Path"
 msgstr "Copiar caminho"
+
+#: src/renderer/components/thread/ThreadHeaderPromptTitle.tsx
+msgid "Copy prompt"
+msgstr "Copiar prompt"
 
 #: src/renderer/views/MainView/parts/RightPanel/parts/PortsPanel/PortsPanel.tsx
 msgid "Copy raw address"

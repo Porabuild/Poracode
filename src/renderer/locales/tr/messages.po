@@ -4043,8 +4043,8 @@ msgid "Click a shortcut to record a new key, or ＋ to add another."
 msgstr "Yeni bir tuş kaydetmek için bir kısayola tıklayın veya başka bir tane eklemek için ＋ simgesine tıklayın."
 
 #: src/renderer/components/thread/ThreadHeaderPromptTitle.tsx
-msgid "Click to scroll to prompt"
-msgstr "İsteme kaydırmak için tıklayın"
+#~ msgid "Click to scroll to prompt"
+#~ msgstr "İsteme kaydırmak için tıklayın"
 
 #: src/renderer/views/MainView/parts/CreateProject/CloneProjectModal.tsx
 #: src/renderer/views/SettingsOverlay/parts/MobileRemoteProjectsSheet.tsx
@@ -5218,6 +5218,10 @@ msgstr "Parolayı kopyala"
 #: src/renderer/views/FileEditorOverlay/parts/ProjectTreeView/parts/TreeEntryRow.tsx
 msgid "Copy Path"
 msgstr "Yolu Kopyala"
+
+#: src/renderer/components/thread/ThreadHeaderPromptTitle.tsx
+msgid "Copy prompt"
+msgstr "İstemi kopyala"
 
 #: src/renderer/views/MainView/parts/RightPanel/parts/PortsPanel/PortsPanel.tsx
 msgid "Copy raw address"

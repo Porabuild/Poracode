@@ -1,6 +1,7 @@
 import { Button, Surface, TextArea } from "@heroui/react";
 import { useLingui } from "@lingui/react/macro";
 import { Pencil, X } from "lucide-react";
+import { PopoverSurface } from "@/renderer/components/common/PopoverSurface";
 import { chatPromptSurfaceClass } from "../../ChatPane/parts/items/chatMessageSurface";
 
 /**
@@ -56,9 +57,9 @@ export function PlanComment(props: {
 }
 
 /**
- * Comment form floating under the selected lines. Uses the menu surface
- * (overlay fill, rounded, overlay shadow, soft hairline) so it reads as a popup
- * over the plan. Escape cancels the form without closing the review dialog.
+ * Comment form floating under the selected lines. Uses the shared borderless
+ * popover surface so it reads cleanly as a popup over the plan. Escape cancels
+ * the form without closing the review dialog.
  */
 export function PlanCommentForm(props: {
   label: string;
@@ -71,12 +72,12 @@ export function PlanCommentForm(props: {
   const { t } = useLingui();
   const canSubmit = props.value.trim().length > 0;
   return (
-    <div
+    <PopoverSurface
       // Bring the whole form into view when it opens near the bottom of the plan.
       ref={(element) => element?.scrollIntoView({ block: "nearest" })}
       role="group"
       aria-label={props.label}
-      className="flex w-[min(26rem,calc(100vw-5rem))] flex-col gap-2 rounded-3xl border border-[var(--hairline)] bg-overlay p-2 shadow-overlay"
+      className="flex w-[min(26rem,calc(100vw-5rem))] flex-col gap-2 p-2"
     >
       <div className="px-1 text-[11px] font-medium text-muted">{props.label}</div>
       <TextArea
@@ -112,6 +113,6 @@ export function PlanCommentForm(props: {
           {props.isEditing ? t`Save` : t`Comment`}
         </Button>
       </div>
-    </div>
+    </PopoverSurface>
   );
 }

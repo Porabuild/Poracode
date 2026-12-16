@@ -1,4 +1,4 @@
-import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import "@/renderer/components/providers/bootstrap";
 import { AppProvider } from "@/renderer/components/ui/provider";
@@ -10,6 +10,7 @@ import {
 } from "@/renderer/state/composerDraftStorage";
 import { useSharedSettings } from "@/renderer/state/sharedSettingsStore";
 import { useThreadTodoDockStore } from "@/renderer/state/threadTodoDockStore";
+import { useThreadStickyPromptStore } from "@/renderer/state/threadStickyPromptStore";
 import { buildPaneLayoutFromLegacy } from "@/shared/paneLayout";
 import type { Project, Thread } from "@/shared/contracts";
 import {
@@ -745,5 +746,87 @@ describe("ThreadPane drag registration accessibility", () => {
       draggables: [],
       droppables: [],
     });
+  });
+
+  it("registers and unregisters the secondary scrolled-prompt pane draggable cleanly", async () => {
+    useThreadStickyPromptStore.setState({ entries: {} });
+    const registryRef: { current: () => PaneRegistrySnapshot } = {
+      current: () => ({ draggables: [], droppables: [] }),
+    };
+
+    const { rerender } = render(
+      <AppProvider>
+        <AppDndProvider
+          onSidebarSortEnd={() => undefined}
+          onPaneDrop={() => undefined}
+          onMainPanelDrop={() => undefined}
+          onPanelDockDrop={() => undefined}
+          paneLayout={buildPaneLayoutFromLegacy([THREAD.id, "peer"])}
+        >
+          <PaneRegistrySnapshotProbe snapshotRef={registryRef} />
+          <ThreadPane
+            threadId={THREAD.id}
+            paneCount={2}
+            paneAlign="center"
+            onClose={() => undefined}
+          />
+        </AppDndProvider>
+      </AppProvider>,
+    );
+    await settleDndAttributes();
+    expect(registryRef.current().draggables.map((entry) => entry.id)).toEqual([
+      `pane:${THREAD.id}`,
+    ]);
+
+    const owner = Symbol("prompt-owner");
+    act(() => {
+      useThreadStickyPromptStore.getState().setPrompt(THREAD.id, owner, {
+        itemId: "prompt-1",
+        preview: "Scroll me",
+        pieces: [],
+        promptNumber: 1,
+        totalPrompts: 2,
+        onScrollToPrompt: () => {},
+      });
+    });
+    await settleDndAttributes();
+    expect(registryRef.current().draggables).toEqual([
+      {
+        id: `pane:${THREAD.id}`,
+        hasElement: true,
+        hasHandle: true,
+        elementConnected: true,
+      },
+      {
+        id: `pane-prompt:${THREAD.id}`,
+        hasElement: true,
+        hasHandle: true,
+        elementConnected: true,
+      },
+    ]);
+
+    act(() => {
+      useThreadStickyPromptStore.setState({ entries: {} });
+    });
+    await settleDndAttributes();
+    expect(registryRef.current().draggables.map((entry) => entry.id)).toEqual([
+      `pane:${THREAD.id}`,
+    ]);
+
+    rerender(
+      <AppProvider>
+        <AppDndProvider
+          onSidebarSortEnd={() => undefined}
+          onPaneDrop={() => undefined}
+          onMainPanelDrop={() => undefined}
+          onPanelDockDrop={() => undefined}
+          paneLayout={buildPaneLayoutFromLegacy(["peer"])}
+        >
+          <PaneRegistrySnapshotProbe snapshotRef={registryRef} />
+        </AppDndProvider>
+      </AppProvider>,
+    );
+    await settleDndAttributes();
+    expect(registryRef.current()).toEqual({ draggables: [], droppables: [] });
   });
 });

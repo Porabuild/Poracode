@@ -48,6 +48,11 @@ Panels, grouped lists, read-only output, sent messages, and the main composer sh
 
 Import `ContentSurface` from `components/common/ContentSurface`. It renders a div and forwards its DOM props, including refs. For an existing semantic element, a HeroUI Surface with a variant context, or an interactive root such as Disclosure, put `content-surface`, `content-surface-row`, or `content-surface-group` directly on that element. Set padding, overflow and layout at the call site. Keep keyboard focus rings, selection, drag feedback, and semantic status colors on their existing controls. Loading placeholders use the same frame as loaded content. Floating chrome, text fields and unframed settings rows have their own treatments.
 
+### Popovers & hover cards
+
+- Never add small-text interaction hints ("Click to scroll…", "Click to open…", "Hover to…") to popovers, hover cards, tooltips, or cards. Affordance belongs on the interactive control itself and its accessible label, not as footer micro-copy.
+- Use `PopoverSurface` (from `components/common/PopoverSurface`, or `floatingPopoverSurfaceClass` / `.poracode-popover-surface` when a semantic non-`div` element is required) for custom portaled popovers, hover cards, and detached menus — never hand-roll bespoke border, background, radius, or shadow classes on floating cards. Popovers, hover cards, dropdowns, selects, mention popovers, and tooltips all share one borderless surface (`--popover-surface`, `--popover-radius` 8px, `--overlay-shadow`, frosted backdrop blur). Reserve `floatingGlassSurfaceClass` for persistent glass controls over content (`FindBar`, composer bubbles, side tool rail).
+
 ### Radius and hairline scale
 
 `src/renderer/styles.css` sets a sharp global `--radius: 0.125rem` (2px), and HeroUI derives the Tailwind `rounded-xs`…`rounded-4xl` scale from it, so those classes render much smaller than Tailwind's defaults: `rounded-xl` = 3px, `rounded-2xl` = 4px, `rounded-3xl` = 6px, `rounded-4xl` = 8px. Pick radii by matching the existing surface, not by the class name:

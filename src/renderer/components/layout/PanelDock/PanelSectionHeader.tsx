@@ -40,6 +40,7 @@ export function PanelSectionHeader(props: {
     <div className={panelHeaderRowClass}>
       <div
         ref={elementRef}
+        data-poracode-own-drag="true"
         role="button"
         tabIndex={0}
         aria-label={t`Move panel`}

@@ -1345,6 +1345,29 @@ html[data-coarse-input] .lc-toast__title--reserve-2 {
     width: min(var(--trigger-width, 0px), calc(100svw - 2rem));
     overflow-x: hidden;
   }
+
+  .poracode-popover-surface,
+  .poracode-mention-popover,
+  .popover,
+  .dropdown__popover,
+  .select__popover,
+  .autocomplete__popover,
+  .combo-box__popover,
+  .color-picker__popover,
+  .tooltip {
+    background-color: var(--popover-surface);
+    border: none;
+    border-radius: var(--popover-radius);
+    box-shadow: var(--overlay-shadow);
+    -webkit-backdrop-filter: blur(16px) saturate(135%);
+    backdrop-filter: blur(16px) saturate(135%);
+  }
+
+  .tooltip [data-slot="overlay-arrow"],
+  .popover [data-slot="popover-overlay-arrow"] {
+    fill: var(--popover-surface);
+    stroke: none;
+  }
 }
 
 /* Buttons use neutral foregrounds across every app theme. HeroUI's stock
@@ -1870,6 +1893,8 @@ html[data-compact-layout] .tabs__list-container.form-tablist:not(.form-tablist-i
        a set, tinted like the sidebar (side chrome) rather than the pane beneath
        it. Derived, so it follows --sidebar-background in every theme. */
     --floating-chrome-surface: color-mix(in oklab, var(--sidebar-background) 82%, transparent);
+    --popover-surface: color-mix(in oklab, var(--overlay) 90%, transparent);
+    --popover-radius: var(--radius-4xl);
     --window-header-background: var(--sidebar-background);
     --window-overlay-background: rgba(0, 0, 0, 0);
     --composer-surface: var(--surface);
@@ -1977,6 +2002,7 @@ html[data-compact-layout] .tabs__list-container.form-tablist:not(.form-tablist-i
        panel surfaces. Fields/controls are lighter than this, so they read as
        raised cards on overlays instead of blending into them. */
     --overlay: #121216;
+    --popover-surface: color-mix(in oklab, var(--overlay) 84%, transparent);
     /* Neutral cool-grey for secondary text — deliberately low chroma so it
        reads as grey (not the old blue/violet cast). Kept a step below the
        bright foreground so idle/secondary rows recede clearly from active
@@ -4750,6 +4776,20 @@ html[data-native-material="on"][data-glass-overlay-visible]
   html:is(.light, [data-theme="light"]) .poracode-floating-chrome.poracode-floating-chrome--toast {
     background-color: var(--surface);
   }
+  .poracode-popover-surface,
+  .popover,
+  .dropdown__popover,
+  .select__popover,
+  .autocomplete__popover,
+  .combo-box__popover,
+  .color-picker__popover,
+  .tooltip,
+  .poracode-mention-popover {
+    --popover-surface: var(--overlay);
+    -webkit-backdrop-filter: none;
+    backdrop-filter: none;
+    background-color: var(--overlay);
+  }
 }
 
 /* Counterpart to .poracode-content-over-drag-region: used on pane and top-row
@@ -4780,16 +4820,19 @@ html[data-client-host="electron"] [data-pane-top-row] [data-placeholder-header] 
   align-items: center;
   min-height: env(titlebar-area-height, 36px);
 }
-[data-right-window-chrome]
+html[data-client-host="electron"]
   [data-pane-top-row]
   .poracode-thread-pane-header:not([data-renaming])
   .poracode-top-row-drag-inner,
-[data-right-window-chrome]
+html[data-client-host="electron"]
   [data-pane-top-row]
   [data-draft-compact-header]
   .poracode-top-row-drag-inner {
   -webkit-app-region: drag;
   app-region: drag;
+}
+html[data-poracode-window-drag="true"] {
+  user-select: none;
 }
 /* Defeat the drag region whenever the header lives inside an overlay surface
    (rendered above main content via OverlayShell). The single-pane drag
@@ -7034,10 +7077,6 @@ html[data-compact-layout] .poracode-image-lightbox__thumb--active {
 .poracode-mention-popover {
   width: min(30rem, calc(100vw - 1rem));
   max-height: 20rem;
-  border: 1px solid var(--border);
-  border-radius: 0.75rem;
-  background: var(--overlay);
-  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.25);
   overflow: hidden;
 }
 
@@ -9900,11 +9939,9 @@ html[data-compact-layout] .poracode-thread-composer-section > .m-thread-compose-
 @keyframes poracode-header-popover-in {
   from {
     opacity: 0;
-    transform: translate3d(0, -4px, 0) scale(0.985);
   }
   to {
     opacity: 1;
-    transform: translate3d(0, 0, 0) scale(1);
   }
 }
 

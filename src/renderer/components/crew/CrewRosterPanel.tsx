@@ -244,7 +244,7 @@ export function CrewRosterPanel(props: {
           onRoleChange={() => {}}
           onRemoveRole={() => {}}
         />
-        <Separator className="my-1.5 h-px w-full bg-border/70" />
+        <Separator className="my-1 h-px w-full bg-border/70" />
         {model.binding.roles.map((role) => (
           <CrewMemberRow
             key={role.id}

@@ -1,6 +1,8 @@
 import { useEffect, useEffectEvent, useRef, useState } from "react";
 import { Trans, useLingui } from "@lingui/react/macro";
 import { useGitFindStore } from "@/renderer/state/gitFindStore";
+import { PopoverSurface } from "@/renderer/components/common/PopoverSurface";
+import { floatingPopoverSurfaceClass } from "@/renderer/components/layout/floatingGlass";
 import { FindBar } from "./FindBar";
 import { useFindBarChrome } from "./useFindBarChrome";
 import {
@@ -303,17 +305,14 @@ function ActiveGitFind({ containerRef, entries, diffMode = 1, contentKey = "" }:
         placeholder={t`Find in diff`}
       />
       {searchingLargeDiffs ? (
-        <div
-          role="status"
-          className="mt-1 rounded-lg border border-border bg-overlay px-3 py-2 text-xs text-muted"
-        >
+        <PopoverSurface role="status" className="mt-1 px-3 py-2 text-xs text-muted">
           <Trans>Searching large diffs…</Trans>
-        </div>
+        </PopoverSurface>
       ) : null}
       {preview && currentLargeSearch ? (
         <aside
           aria-live="polite"
-          className="mt-1 max-w-[min(24rem,80vw)] rounded-lg border border-border bg-overlay px-3 py-2 text-xs"
+          className={`${floatingPopoverSurfaceClass} mt-1 max-w-[min(24rem,80vw)] px-3 py-2 text-xs`}
         >
           <p className="break-words font-medium">
             {preview.side === "old" ? (

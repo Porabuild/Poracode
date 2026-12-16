@@ -12,7 +12,6 @@ import { Mic, Square, X } from "lucide-react";
 import { toast, Tooltip } from "@heroui/react";
 import { Trans, useLingui } from "@lingui/react/macro";
 import { Button, PixelLoader } from "@/renderer/components/common";
-import { floatingGlassSurfaceClass } from "@/renderer/components/layout/floatingGlass";
 import { useSharedSettings } from "@/renderer/state/sharedSettingsStore";
 import { formatVoiceError, showVoiceCaptureError } from "./voiceError";
 import { prepareVoiceAudio } from "@/renderer/speech/voiceAudio";
@@ -602,7 +601,7 @@ export const VoiceInputButton = forwardRef<VoiceInputHandle, VoiceInputButtonPro
             </Tooltip.Trigger>
             <Tooltip.Content
               placement="top"
-              className={`${floatingGlassSurfaceClass} pointer-events-none rounded-4xl px-2.5 py-1.5 text-xs font-normal`}
+              className="pointer-events-none px-2.5 py-1.5 text-xs font-normal"
             >
               {tooltipContent}
             </Tooltip.Content>

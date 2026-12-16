@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { Trans, useLingui } from "@lingui/react/macro";
+import { PopoverSurface } from "@/renderer/components/common/PopoverSurface";
 import { ProviderIcon } from "@/renderer/components/providers/ProviderIcon";
 import { formatCompact, formatCost } from "../format";
 import { buildMonotoneLinePath, providerColor, type ChartPoint } from "./costBreakdown";
@@ -319,8 +320,8 @@ export function CostTrend({
           )}
 
           {activeHover && hovered ? (
-            <div
-              className="pointer-events-none absolute z-20 min-w-[164px] max-w-[240px] rounded-xl border border-[var(--hairline)] bg-background/95 px-2.5 py-2 text-xs shadow-lg backdrop-blur-md"
+            <PopoverSurface
+              className="pointer-events-none absolute z-20 min-w-[164px] max-w-[240px] px-2.5 py-2 text-xs"
               style={{ left: `${activeHover.left}px`, top: `${activeHover.top}px` }}
             >
               <div className="mb-1 text-[11px] font-medium text-muted">
@@ -366,7 +367,7 @@ export function CostTrend({
                   </span>
                 </div>
               </div>
-            </div>
+            </PopoverSurface>
           ) : null}
         </div>
       </div>

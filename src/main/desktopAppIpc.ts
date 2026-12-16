@@ -12,6 +12,7 @@ import { notifyRendererStartupReady } from "./window/deferredDevTools";
 import { requestTrackedRendererReload } from "./window/windowHardening";
 import { registerSideChatWindowIpc } from "./window/sideChatWindows";
 import { registerThreadWindowIpc } from "./window/threadWindows";
+import { registerWindowDragIpc } from "./window/windowDrag";
 import { QuickComposerShortcutManager } from "./quickComposerShortcut";
 import type { AutoUpdaterController } from "./updates/autoUpdater";
 import type { BackendHostClient } from "./backend/BackendHostClient";
@@ -115,6 +116,7 @@ export function registerDesktopIpc(deps: DesktopIpcDeps): void {
     const window = BrowserWindow.fromWebContents(event.sender);
     if (window) requestTrackedRendererReload(window);
   });
+  registerWindowDragIpc(ipcMain);
 
   registerSmokeNativeControls({
     ipcMain,

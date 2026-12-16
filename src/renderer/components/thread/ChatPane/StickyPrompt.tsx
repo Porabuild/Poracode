@@ -17,7 +17,7 @@ import {
   useThreadStickyPromptStore,
 } from "@/renderer/state/threadStickyPromptStore";
 import type { ChatTimelineEntry } from "./chatPaneSelectors";
-import { buildUserPromptPreview } from "./parts/items/userPromptText";
+import { buildUserPromptPreview, buildUserPromptText } from "./parts/items/userPromptText";
 import { buildRailPrompts, selectUserPromptIndexes } from "./promptRailTarget";
 import { findStickyPromptIndex, type VisibleRowRange } from "./stickyPromptTarget";
 import { useThreadPromptIndex } from "./useThreadPromptIndex";
@@ -54,6 +54,7 @@ export function StickyPrompt({
 }: StickyPromptProps) {
   const { t } = useLingui();
   const [owner] = useState(() => Symbol("sticky-prompt"));
+  const settledThreadIdRef = useRef<string | null>(null);
   const scrollActionRef = useRef<(() => void) | null>(null);
   const [stableScrollToPrompt] = useState(() => () => {
     scrollActionRef.current?.();
@@ -98,6 +99,16 @@ export function StickyPrompt({
     : indexedPrompt
       ? buildUserPromptPreview([{ kind: "text", text: indexedPrompt.text }])
       : null;
+  const freshCopyText = payload
+    ? (() => {
+        const raw = buildUserPromptText(payload.content);
+        return raw.trim().length > 0 ? raw : null;
+      })()
+    : indexedPrompt
+      ? indexedPrompt.text.trim().length > 0
+        ? indexedPrompt.text
+        : null
+      : null;
   const freshPieces = payload
     ? compactInlinePieces(inlinePiecesFromContent(payload.content))
     : indexedPrompt
@@ -111,7 +122,7 @@ export function StickyPrompt({
   // item: a reused component must not show another thread's preview, and
   // scrolling away and back must not lose it.
   const [lastPreviews, setLastPreviews] = useState<
-    ReadonlyMap<string, { preview: string; pieces: PromptInlinePiece[] }>
+    ReadonlyMap<string, { preview: string; pieces: PromptInlinePiece[]; copyText: string | null }>
   >(new Map());
   const retentionKey = stickyItemId === null ? null : `${threadId}:${stickyItemId}`;
   if (retentionKey !== null && freshPreview !== null) {
@@ -119,10 +130,15 @@ export function StickyPrompt({
     if (
       !current ||
       current.preview !== freshPreview ||
+      current.copyText !== freshCopyText ||
       !areInlinePiecesEqual(current.pieces, freshPieces)
     ) {
       const next = new Map(lastPreviews);
-      next.set(retentionKey, { preview: freshPreview, pieces: freshPieces });
+      next.set(retentionKey, {
+        preview: freshPreview,
+        pieces: freshPieces,
+        copyText: freshCopyText,
+      });
       while (next.size > 32) {
         const oldest = next.keys().next().value;
         if (oldest === undefined) break;
@@ -134,33 +150,62 @@ export function StickyPrompt({
   const retained = freshPreview === null ? lastPreviews.get(retentionKey ?? "") : undefined;
   const preview = freshPreview ?? retained?.preview ?? (indexedPrompt ? t`Prompt` : null);
   const previewPieces = retained ? retained.pieces : freshPieces;
+  const copyText = freshPreview !== null ? freshCopyText : (retained?.copyText ?? null);
 
   const activePosition =
     stickyItemId !== null ? railPrompts.findIndex((prompt) => prompt.id === stickyItemId) : -1;
   const promptNumber = railPrompts.length >= 2 && activePosition >= 0 ? activePosition + 1 : null;
   const totalPrompts = railPrompts.length >= 2 && activePosition >= 0 ? railPrompts.length : null;
 
+  const hasVisibleRange = visibleRange !== null;
   useLayoutEffect(() => {
-    if (!isActive || stickyItemId === null || preview === null) {
+    if (!isActive) {
+      settledThreadIdRef.current = null;
       scrollActionRef.current = null;
       useThreadStickyPromptStore.getState().clearPrompt(threadId, owner);
       return;
     }
+    if (!hasVisibleRange) {
+      scrollActionRef.current = null;
+      useThreadStickyPromptStore.getState().clearPrompt(threadId, owner);
+      return;
+    }
+    if (stickyItemId === null || preview === null) {
+      // Wait for an async prompt-index read before treating a long middle turn as settled at top.
+      if (firstVisibleIndex === 0 || hostPromptIndex !== undefined) {
+        settledThreadIdRef.current = threadId;
+      }
+      scrollActionRef.current = null;
+      useThreadStickyPromptStore.getState().clearPrompt(threadId, owner);
+      return;
+    }
+    const animate = settledThreadIdRef.current === threadId;
+    settledThreadIdRef.current = threadId;
     scrollActionRef.current = () => {
       const index = entries.findIndex((entry) => entry.id === stickyItemId);
       if (index >= 0) onScrollToEntry(index);
       else onJumpToPrompt(stickyItemId);
     };
-    useThreadStickyPromptStore.getState().setPrompt(threadId, owner, {
-      itemId: stickyItemId,
-      preview,
-      pieces: previewPieces,
-      promptNumber,
-      totalPrompts,
-      onScrollToPrompt: stableScrollToPrompt,
-    });
+    useThreadStickyPromptStore.getState().setPrompt(
+      threadId,
+      owner,
+      {
+        itemId: stickyItemId,
+        preview,
+        copyText,
+        pieces: previewPieces,
+        promptNumber,
+        totalPrompts,
+        onScrollToPrompt: stableScrollToPrompt,
+      },
+      { animate },
+    );
   }, [
+    copyText,
     entries,
+    firstVisibleIndex,
+    hasVisibleRange,
+    hostPromptIndex,
     isActive,
     onJumpToPrompt,
     onScrollToEntry,
@@ -176,6 +221,7 @@ export function StickyPrompt({
 
   useLayoutEffect(() => {
     return () => {
+      settledThreadIdRef.current = null;
       scrollActionRef.current = null;
       useThreadStickyPromptStore.getState().clearPrompt(threadId, owner);
     };

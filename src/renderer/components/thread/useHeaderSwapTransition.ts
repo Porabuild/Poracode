@@ -72,6 +72,7 @@ export function useHeaderSwapTransition(
   threadTitle: string,
   activePrompt: ThreadStickyPrompt | null,
   disabled = false,
+  animate = true,
 ) {
   const current = buildHeaderSnapshot(threadId, threadTitle, activePrompt, disabled);
   const [transition, setTransition] = useState<{
@@ -86,7 +87,7 @@ export function useHeaderSwapTransition(
     step: 0,
   });
 
-  if (transition.last.threadId !== current.threadId || disabled) {
+  if (transition.last.threadId !== current.threadId || disabled || !animate) {
     if (
       transition.outgoing !== null ||
       transition.direction !== null ||

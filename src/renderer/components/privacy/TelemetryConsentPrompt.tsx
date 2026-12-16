@@ -6,7 +6,7 @@ import { X } from "lucide-react";
 import { PORACODE_TELEMETRY_DOC_URL } from "@/shared/communityLinks";
 import { isRemoteSession, readBridge } from "@/renderer/bridge";
 import { isBrowserClientRuntime } from "@/renderer/clientRuntime";
-import { ToggleSwitch } from "@/renderer/components/common";
+import { PopoverSurface, ToggleSwitch } from "@/renderer/components/common";
 import { useAppStore } from "@/renderer/state/appStore";
 import { useSharedSettings } from "@/renderer/state/sharedSettingsStore";
 import { isWelcomeSeen, useWelcomeGateStore } from "@/renderer/state/welcomeGateStore";
@@ -160,7 +160,7 @@ export function TelemetryConsentPrompt() {
   if (!open) return null;
 
   return createPortal(
-    <div
+    <PopoverSurface
       ref={promptRef}
       role="dialog"
       aria-labelledby="telemetry-consent-heading"
@@ -173,7 +173,7 @@ export function TelemetryConsentPrompt() {
         viewHasComposer
           ? "bottom-[calc(10rem+env(safe-area-inset-bottom))]"
           : "bottom-[calc(1rem+env(safe-area-inset-bottom))]"
-      } z-40 flex w-[380px] max-w-[calc(100vw-2rem)] flex-col gap-3 rounded-4xl border border-[var(--hairline)] bg-overlay p-4 shadow-overlay`}
+      } z-40 flex w-[380px] max-w-[calc(100vw-2rem)] flex-col gap-3 p-4`}
     >
       <div className="flex items-start justify-between gap-3">
         <div className="min-w-0 space-y-1">
@@ -239,7 +239,7 @@ export function TelemetryConsentPrompt() {
           {t`Accept analytics and crash reports`}
         </Button>
       </div>
-    </div>,
+    </PopoverSurface>,
     document.body,
   );
 }

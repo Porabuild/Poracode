@@ -71,4 +71,7 @@ export const IPC_WINDOW_CHANNELS = {
   quickComposerPickFiles: createChannel("quickComposerWindowPickFiles"),
   quickComposerMainReady: createChannel("quickComposerMainReady"),
   rendererReload: createChannel("rendererReload"),
+  windowDragStart: createChannel("windowDragStart"),
+  windowDragMove: createChannel("windowDragMove"),
+  windowDragEnd: createChannel("windowDragEnd"),
 } as const;

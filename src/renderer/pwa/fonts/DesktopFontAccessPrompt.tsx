@@ -3,6 +3,7 @@ import { createPortal } from "react-dom";
 import { Button } from "@heroui/react";
 import { Trans, useLingui } from "@lingui/react/macro";
 import { Type, X } from "lucide-react";
+import { PopoverSurface } from "@/renderer/components/common/PopoverSurface";
 import { listInstalledFontFamilies } from "@/renderer/components/terminal/terminalFonts";
 import { useAppStore } from "@/renderer/state/appStore";
 import { usePanelStore } from "@/renderer/state/panelStore";
@@ -86,7 +87,7 @@ export function DesktopFontAccessPrompt({
   }
 
   return createPortal(
-    <div
+    <PopoverSurface
       ref={promptRef}
       role="dialog"
       aria-labelledby="desktop-font-access-heading"
@@ -97,7 +98,7 @@ export function DesktopFontAccessPrompt({
         viewHasComposer
           ? "bottom-[calc(10rem+env(safe-area-inset-bottom))]"
           : "bottom-[calc(1rem+env(safe-area-inset-bottom))]"
-      } z-40 flex w-[380px] max-w-[calc(100vw-2rem)] flex-col gap-3 rounded-4xl border border-[var(--hairline)] bg-overlay p-4 shadow-overlay`}
+      } z-40 flex w-[380px] max-w-[calc(100vw-2rem)] flex-col gap-3 p-4`}
     >
       <div className="flex items-start gap-3">
         <span className="flex size-9 shrink-0 items-center justify-center rounded-full bg-accent-soft text-accent-soft-foreground">
@@ -142,7 +143,7 @@ export function DesktopFontAccessPrompt({
           <Trans>Use desktop fonts</Trans>
         </Button>
       </div>
-    </div>,
+    </PopoverSurface>,
     document.body,
   );
 }

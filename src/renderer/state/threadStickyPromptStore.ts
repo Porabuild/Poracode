@@ -8,6 +8,8 @@ import type {
 export interface ThreadStickyPrompt {
   readonly itemId: string;
   readonly preview: string;
+  /** Raw un-collapsed prompt text for copying, or null when nothing copyable exists. */
+  readonly copyText?: string | null;
   readonly pieces: readonly PromptInlinePiece[];
   /** 1-based position when the thread has at least two prompts; otherwise null. */
   readonly promptNumber: number | null;
@@ -17,14 +19,20 @@ export interface ThreadStickyPrompt {
   readonly onScrollToPrompt: () => void;
 }
 
-interface StoredStickyPrompt {
+export interface StoredStickyPrompt {
   readonly owner: symbol;
   readonly prompt: ThreadStickyPrompt;
+  readonly animate: boolean;
 }
 
 interface ThreadStickyPromptState {
   entries: Readonly<Record<string, StoredStickyPrompt>>;
-  setPrompt: (threadId: string, owner: symbol, prompt: ThreadStickyPrompt) => void;
+  setPrompt: (
+    threadId: string,
+    owner: symbol,
+    prompt: ThreadStickyPrompt,
+    options?: { animate?: boolean },
+  ) => void;
   clearPrompt: (threadId: string, owner: symbol) => void;
 }
 
@@ -82,6 +90,7 @@ function arePromptsEqual(a: ThreadStickyPrompt, b: ThreadStickyPrompt): boolean 
   return (
     a.itemId === b.itemId &&
     a.preview === b.preview &&
+    a.copyText === b.copyText &&
     a.promptNumber === b.promptNumber &&
     a.totalPrompts === b.totalPrompts &&
     a.onScrollToPrompt === b.onScrollToPrompt &&
@@ -95,19 +104,26 @@ function arePromptsEqual(a: ThreadStickyPrompt, b: ThreadStickyPrompt): boolean 
  */
 export const useThreadStickyPromptStore = create<ThreadStickyPromptState>((set) => ({
   entries: {},
-  setPrompt: (threadId, owner, prompt) =>
+  setPrompt: (threadId, owner, prompt, options) => {
+    const animate = options?.animate ?? true;
     set((state) => {
       const current = state.entries[threadId];
-      if (current && current.owner === owner && arePromptsEqual(current.prompt, prompt)) {
+      if (
+        current &&
+        current.owner === owner &&
+        current.animate === animate &&
+        arePromptsEqual(current.prompt, prompt)
+      ) {
         return {};
       }
       return {
         entries: {
           ...state.entries,
-          [threadId]: { owner, prompt },
+          [threadId]: { owner, prompt, animate },
         },
       };
-    }),
+    });
+  },
   clearPrompt: (threadId, owner) =>
     set((state) => {
       const current = state.entries[threadId];
@@ -117,6 +133,10 @@ export const useThreadStickyPromptStore = create<ThreadStickyPromptState>((set) 
       return { entries };
     }),
 }));
+
+export function useThreadStickyPromptEntry(threadId: string): StoredStickyPrompt | null {
+  return useThreadStickyPromptStore((state) => state.entries[threadId] ?? null);
+}
 
 export function useThreadStickyPrompt(threadId: string): ThreadStickyPrompt | null {
   return useThreadStickyPromptStore((state) => state.entries[threadId]?.prompt ?? null);

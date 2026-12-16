@@ -22,7 +22,7 @@ export function AddCrewRoleMenu(props: {
   const { t } = useLingui();
   const hasModels = props.providers.some((provider) => provider.capabilities.models.length > 0);
   return (
-    <div className="mt-1 flex h-7 items-center px-1.5 text-xs text-muted">
+    <div className="flex min-h-6 items-center px-1 text-xs text-muted">
       <ProviderModelMenu
         triggerAppearance="label"
         triggerLabel={t`Add role`}
