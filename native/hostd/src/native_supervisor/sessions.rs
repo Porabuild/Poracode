@@ -1529,13 +1529,25 @@ impl ThreadSessionService {
             .get("sandboxMode")
             .and_then(Value::as_str)
             .map(str::to_owned);
-        let command_override = payload
+        let mut command_override = payload
             .get("commandOverride")
             .and_then(Value::as_str)
             .filter(|s| !s.is_empty())
             .map(str::to_owned);
-        let args_override = parse_string_array(payload.get("argsOverride"));
-        let mut env = parse_env_map(payload.get("env"));
+        let mut args_override = parse_string_array(payload.get("argsOverride"));
+        let mut env = BTreeMap::new();
+        if let Some(inst_id) = launch_plan.instance_id.as_deref()
+            && let Some(inst) = self.resolve_agent_instance_launch(inst_id)?
+        {
+            if command_override.is_none() {
+                command_override = inst.binary;
+            }
+            if args_override.is_empty() && !inst.args.is_empty() {
+                args_override = inst.args;
+            }
+            env.extend(inst.env);
+        }
+        env.extend(parse_env_map(payload.get("env")));
         env.insert("PORACODE_THREAD_ID".to_owned(), thread_id.clone());
 
         let (disabled_servers, disabled_tools, mcp_overrides) =
@@ -4691,6 +4703,83 @@ fn split_provider_instance_parts(agent_kind: &str) -> (&str, Option<&str>) {
     }
 }
 
+struct AgentInstanceLaunch {
+    binary: Option<String>,
+    args: Vec<String>,
+    env: BTreeMap<String, String>,
+}
+
+impl ThreadSessionService {
+    fn resolve_agent_instance_launch(
+        &self,
+        instance_id: &str,
+    ) -> Result<Option<AgentInstanceLaunch>, String> {
+        fn find_instance<'a>(root: &'a Value, instance_id: &str) -> Option<&'a Value> {
+            root.get("agentInstances")
+                .and_then(Value::as_object)
+                .and_then(|map| map.get(instance_id))
+                .or_else(|| {
+                    root.pointer("/settings/shared-settings/agentInstances")
+                        .and_then(Value::as_object)
+                        .and_then(|map| map.get(instance_id))
+                })
+                .or_else(|| {
+                    root.pointer("/shared-settings/agentInstances")
+                        .and_then(Value::as_object)
+                        .and_then(|map| map.get(instance_id))
+                })
+        }
+
+        let settings_path = self.inner.base_dir.join("settings.json");
+        let file_root = std::fs::read_to_string(&settings_path)
+            .ok()
+            .and_then(|text| serde_json::from_str::<Value>(&text).ok());
+        let db_root = self.inner.db.settings().ok();
+
+        let Some(instance) = file_root
+            .as_ref()
+            .and_then(|root| find_instance(root, instance_id))
+            .or_else(|| {
+                db_root
+                    .as_ref()
+                    .and_then(|root| find_instance(root, instance_id))
+            })
+        else {
+            return Ok(None);
+        };
+
+        if instance.get("enabled").and_then(Value::as_bool) == Some(false) {
+            return Err(format!("agent instance '{instance_id}' is disabled"));
+        }
+
+        let mut env = BTreeMap::new();
+        if let Some(vars) = instance.get("environment").and_then(Value::as_object) {
+            for (key, entry) in vars {
+                if let Some(value) = entry.get("value").and_then(Value::as_str) {
+                    env.insert(key.clone(), value.to_owned());
+                }
+            }
+        }
+        if let Some(cfg_env) = instance.pointer("/config/env").and_then(Value::as_object) {
+            for (key, val) in cfg_env {
+                if let Some(value) = val.as_str() {
+                    env.insert(key.clone(), value.to_owned());
+                }
+            }
+        }
+
+        let binary = instance
+            .pointer("/config/binary")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_owned);
+        let args = parse_string_array(instance.pointer("/config/args"));
+
+        Ok(Some(AgentInstanceLaunch { binary, args, env }))
+    }
+}
+
 fn parse_string_array(val: Option<&Value>) -> Vec<String> {
     val.and_then(Value::as_array)
         .map(|arr| {
@@ -6443,5 +6532,109 @@ mod tests {
 
         h.service.clean_shutdown();
         assert!(h.registry.is_empty());
+    }
+
+    #[test]
+    fn start_thread_resolves_persisted_acp_generic_agent_instance_config() {
+        let mut generic = fake_manifest("acp-generic");
+        generic.binary = String::new();
+        generic.acp_args = Vec::new();
+        let h = Harness::new(vec![generic]);
+
+        let settings_path = h._dir.path().join("settings.json");
+        std::fs::write(
+            &settings_path,
+            serde_json::to_string(&json!({
+                "$poracodeSettingsVersion": 5,
+                "agentInstances": {
+                    "fixture": {
+                        "id": "fixture",
+                        "driver": "acp-generic",
+                        "displayName": "Structured Fixture",
+                        "enabled": true,
+                        "environment": {
+                            "FROM_ENV": { "value": "1" },
+                            "OVERRIDE_ME": { "value": "from-settings" }
+                        },
+                        "config": {
+                            "binary": "/usr/local/bin/node",
+                            "args": ["/path/to/fixture.mjs", "--acp"],
+                            "env": {
+                                "FROM_CFG": "2"
+                            },
+                            "cwd": "project",
+                            "authMode": "none"
+                        }
+                    },
+                    "disabled-fixture": {
+                        "id": "disabled-fixture",
+                        "driver": "acp-generic",
+                        "enabled": false,
+                        "config": {
+                            "binary": "/usr/local/bin/node",
+                            "args": []
+                        }
+                    }
+                }
+            }))
+            .expect("serialize settings"),
+        )
+        .expect("write settings.json");
+
+        h.service
+            .dispatch(
+                "startThread",
+                &json!({
+                    "threadId": "t-generic",
+                    "projectLocation": { "kind": "posix", "path": "/tmp" },
+                    "agentKind": "acp-generic:fixture",
+                    "agentInstanceId": "fixture",
+                    "presentationMode": "gui",
+                    "env": { "OVERRIDE_ME": "from-payload" },
+                    "config": { "model": "structured-load-model" },
+                    "prompt": "hello",
+                    "initialSize": { "cols": 80, "rows": 24 }
+                }),
+            )
+            .expect("start acp-generic instance");
+
+        let opened = h.backend.opened_configs();
+        assert_eq!(opened.len(), 1);
+        let cfg = &opened[0];
+        assert_eq!(cfg.command_override.as_deref(), Some("/usr/local/bin/node"));
+        assert_eq!(
+            cfg.args_override.as_deref(),
+            Some(&["/path/to/fixture.mjs".to_owned(), "--acp".to_owned()][..])
+        );
+        assert_eq!(cfg.env.get("FROM_ENV").map(String::as_str), Some("1"));
+        assert_eq!(cfg.env.get("FROM_CFG").map(String::as_str), Some("2"));
+        assert_eq!(
+            cfg.env.get("OVERRIDE_ME").map(String::as_str),
+            Some("from-payload")
+        );
+        assert_eq!(
+            cfg.env.get("PORACODE_THREAD_ID").map(String::as_str),
+            Some("t-generic")
+        );
+
+        let disabled_err = h
+            .service
+            .dispatch(
+                "startThread",
+                &json!({
+                    "threadId": "t-generic-disabled",
+                    "projectLocation": { "kind": "posix", "path": "/tmp" },
+                    "agentKind": "acp-generic:disabled-fixture",
+                    "agentInstanceId": "disabled-fixture",
+                    "presentationMode": "gui",
+                    "config": { "model": "structured-load-model" },
+                    "prompt": "hello",
+                    "initialSize": { "cols": 80, "rows": 24 }
+                }),
+            )
+            .expect_err("disabled instance should fail");
+        assert!(disabled_err.contains("disabled"), "{disabled_err}");
+
+        h.service.clean_shutdown();
     }
 }
