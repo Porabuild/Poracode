@@ -372,6 +372,7 @@ void test("real repository resolves the E1 tooling inputs structurally", () => {
     "relay",
     "remoteHttpBridge",
     "server",
+    "sidecarEntry",
     "sshEnvironmentWorker",
     "sshRuntimeBundle",
     "supervisor",

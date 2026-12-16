@@ -1544,6 +1544,9 @@ fn agent_event_ingress(request: &Request, peer: SocketAddr, state: &ServerState)
         frame.insert("attention".to_owned(), json!(transition.attention.as_str()));
     }
     state.events.publish(Value::Object(frame));
+    if let Some(native) = &state.native_supervisor {
+        native.observe_hook_acceptance(&acceptance);
+    }
     match acceptance.disposition {
         AgentEventDisposition::Accepted => Response::json(202, json!({ "ok": true })),
         AgentEventDisposition::AcceptedDowngraded { supported_protocol } => Response::json(

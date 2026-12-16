@@ -1360,7 +1360,7 @@ fn build_native_supervisor(
     events: &Arc<EventBus>,
     scrollback: &Arc<TerminalScrollbackPersistence<EmbeddedDb>>,
     sessions: &Arc<SupervisorSessionRegistry>,
-    dispatcher: &Arc<ProviderRuntimeDispatcher>,
+    dispatcher: Option<&Arc<ProviderRuntimeDispatcher>>,
 ) -> Arc<NativeSupervisor> {
     let mut execd_cfg = ExecdClientConfig::new(root.join("execd-state"));
     execd_cfg.execd_binary = execd_path.or_else(|| ExecdClient::resolve_execd_binary(None));
@@ -1384,7 +1384,7 @@ fn build_native_supervisor(
         Arc::clone(scrollback),
         Arc::clone(sessions),
         execd,
-        Some(Arc::clone(dispatcher)),
+        dispatcher.map(Arc::clone),
     ))
 }
 
@@ -1544,6 +1544,10 @@ fn run_serve(options: ServeOptions) -> Result<(), String> {
         None => None,
     };
     let native_supervisor = if supervisor_attachment.is_none() {
+        let explicit_dispatcher = options
+            .acp_manifests
+            .is_some()
+            .then_some(&provider_dispatcher);
         Some(build_native_supervisor(
             &root,
             options.execd.clone(),
@@ -1551,7 +1555,7 @@ fn run_serve(options: ServeOptions) -> Result<(), String> {
             &events,
             &scrollback,
             &supervisor_sessions,
-            &provider_dispatcher,
+            explicit_dispatcher,
         ))
     } else {
         None
@@ -2424,6 +2428,10 @@ fn run_desktop_ipc(options: ServeOptions) -> Result<(), String> {
         &db,
     )));
     let _scrollback_worker = scrollback.spawn_flush_worker();
+    let explicit_dispatcher = options
+        .acp_manifests
+        .is_some()
+        .then_some(&provider_dispatcher);
     let native_supervisor = build_native_supervisor(
         &root,
         options.execd.clone(),
@@ -2431,7 +2439,7 @@ fn run_desktop_ipc(options: ServeOptions) -> Result<(), String> {
         &events,
         &scrollback,
         &supervisor_sessions,
-        &provider_dispatcher,
+        explicit_dispatcher,
     );
     let owner_generation = custody_holder.generation().to_owned();
     let mut desktop_build = HostBuildIdentity::default_for(poracode_hostd::HELPER_VERSION, &root);

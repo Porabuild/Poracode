@@ -135,6 +135,12 @@ export default defineConfig(
       ...shared,
     },
     {
+      // On-demand Class 3 provider sidecar entrypoint (performance-plan Phase 6.6).
+      entry: { sidecarEntry: "src/supervisor/sidecar/main.ts" },
+      clean: false,
+      ...shared,
+    },
+    {
       // Standalone headless remote server (no Electron). Forks the same
       // supervisor.cjs and reuses the same RemoteAccessServer as the desktop.
       // See docs/REMOTE_ARCHITECTURE.md.

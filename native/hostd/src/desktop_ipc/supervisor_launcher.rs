@@ -960,7 +960,17 @@ where
         };
     }
 
-    let client = get_client()?;
+    let dispatch_provider_revert =
+        |method: &str, payload: Value| -> Result<Value, SupervisorBridgeError> {
+            if let Some(native_sup) = native
+                && let Some(res) = native_sup.try_dispatch(method, &payload)
+            {
+                return res.map_err(SupervisorBridgeError::Reply);
+            }
+            get_client()
+                .map_err(|e| SupervisorBridgeError::Closed(e.to_string()))?
+                .request(method, payload)
+        };
     let mut target = serde_json::Map::new();
     target.insert("threadId".to_owned(), json!(thread_id));
     if let Some(config_raw) = row.get("configJson").and_then(Value::as_str)
@@ -972,7 +982,7 @@ where
     if step == "plan" {
         let mut payload = target;
         payload.insert("numTurns".to_owned(), json!(num_turns));
-        return match client.request("createRevertAnchor", Value::Object(payload)) {
+        return match dispatch_provider_revert("createRevertAnchor", Value::Object(payload)) {
             Ok(res) => {
                 if let Some(anchor) = res.get("anchor") {
                     Ok(json!({ "kind": "anchored", "anchor": anchor }))
@@ -996,7 +1006,7 @@ where
     {
         let mut payload = target;
         payload.insert("anchor".to_owned(), anchor);
-        return match client.request("restoreToRevertAnchor", Value::Object(payload)) {
+        return match dispatch_provider_revert("restoreToRevertAnchor", Value::Object(payload)) {
             Ok(_) => Ok(json!({ "kind": "providerCompleted" })),
             Err(err) => Ok(provider_failure_event(&err)),
         };
@@ -1004,7 +1014,7 @@ where
 
     let mut payload = target;
     payload.insert("numTurns".to_owned(), json!(num_turns));
-    match client.request("rollbackThreadConversation", Value::Object(payload)) {
+    match dispatch_provider_revert("rollbackThreadConversation", Value::Object(payload)) {
         Ok(_) => Ok(json!({ "kind": "providerCompleted" })),
         Err(err) => Ok(provider_failure_event(&err)),
     }

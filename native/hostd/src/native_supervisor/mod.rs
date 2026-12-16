@@ -1,23 +1,29 @@
-//! Embedded Rust Supervisor Runtime for `poracode-hostd` (Phase 6a).
+//! Embedded Rust Supervisor Runtime for `poracode-hostd` (Phase 6a & 6b).
 //!
-//! Composes the native non-provider supervisor subsystems directly inside
-//! `poracode-hostd` so desktop and standalone hosts boot and operate with zero
-//! idle Node processes (`supervisor.cjs` is not launched on start; only
-//! unmigrated Phase 6b thread/provider RPCs fall back lazily when configured):
+//! Composes every supervisor subsystem directly inside `poracode-hostd` so
+//! desktop and standalone hosts boot and operate with zero idle Node
+//! processes (`sidecarEntry.cjs` spawns strictly on demand for Class 3
+//! sessions and reaps back to zero processes when idle):
 //! - [`execd_client::ExecdClient`] & [`terminal::TerminalAndCoreService`]
 //! - [`git_workspace::GitWorkspaceService`]
 //! - [`forges::ForgeService`]
 //! - [`mcp::McpService`]
 //! - [`skills_plugins::SkillsPluginsService`]
 //! - [`detection_usage::DetectionUsageService`]
+//! - [`sidecar_host::SidecarManager`] & [`providers::ProviderExecutor`]
+//! - [`sessions::ThreadSessionService`] & [`generation::GenerationService`]
 //! - `poracode_supervisor` shared core (`SupervisorSessionRegistry`,
 //!   `RuntimeEventBuffer`, `HookCoordinator`, `ProviderRuntimeDispatcher`)
 
 pub mod detection_usage;
 pub mod execd_client;
 pub mod forges;
+pub mod generation;
 pub mod git_workspace;
 pub mod mcp;
+pub mod providers;
+pub mod sessions;
+pub mod sidecar_host;
 pub mod skills_plugins;
 pub mod terminal;
 
@@ -26,9 +32,10 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
 use poracode_supervisor::{
-    HookCoordinator, ProviderRuntimeDispatcher, RuntimeEventBuffer, SupervisorSessionRegistry,
+    AgentEventAcceptance, HookCoordinator, ProviderRuntimeDispatcher, RuntimeEventBuffer,
+    SupervisorSessionRegistry,
 };
-use serde_json::Value;
+use serde_json::{Value, json};
 
 use crate::db::EmbeddedDb;
 use crate::events::EventBus;
@@ -37,20 +44,28 @@ use crate::scrollback::TerminalScrollbackPersistence;
 use detection_usage::DetectionUsageService;
 use execd_client::{ExecdClient, ExecdClientConfig};
 use forges::ForgeService;
+use generation::GenerationService;
 use git_workspace::GitWorkspaceService;
 use mcp::McpService;
+use providers::{ProviderExecutor, default_class1_acp_manifests};
+use sessions::ThreadSessionService;
+use sidecar_host::{SidecarHostConfig, SidecarManager};
 use skills_plugins::SkillsPluginsService;
 use terminal::TerminalAndCoreService;
 
 /// Embedded native Rust supervisor runtime hosted inside `poracode-hostd`.
 pub struct NativeSupervisor {
     execd: Arc<ExecdClient>,
+    sidecar: Arc<SidecarManager>,
+    executor: Arc<ProviderExecutor>,
     terminal: TerminalAndCoreService,
     git_workspace: GitWorkspaceService,
     forges: ForgeService,
     mcp: McpService,
     skills_plugins: SkillsPluginsService,
     detection_usage: DetectionUsageService,
+    sessions_service: ThreadSessionService,
+    generation_service: GenerationService,
     sessions: Arc<SupervisorSessionRegistry>,
     event_buffer: Mutex<RuntimeEventBuffer>,
     hook_coordinator: Arc<HookCoordinator>,
@@ -86,7 +101,9 @@ impl NativeSupervisor {
                 }))
             }
         };
-        Self::build(base_dir, db, events, scrollback, sessions, execd, None)
+        Self::build(
+            base_dir, db, events, scrollback, sessions, execd, None, None,
+        )
     }
 
     /// Construct with portable direct-process execution fallback (fast path
@@ -102,7 +119,9 @@ impl NativeSupervisor {
         config.force_direct_fallback = true;
         #[allow(clippy::expect_used)]
         let execd = Arc::new(ExecdClient::new(config).expect("direct fallback cannot fail"));
-        Self::build(base_dir, db, events, scrollback, sessions, execd, None)
+        Self::build(
+            base_dir, db, events, scrollback, sessions, execd, None, None,
+        )
     }
 
     /// Construct with an explicit [`ExecdClient`] and optional [`ProviderRuntimeDispatcher`].
@@ -116,10 +135,36 @@ impl NativeSupervisor {
         dispatcher: Option<Arc<ProviderRuntimeDispatcher>>,
     ) -> Self {
         Self::build(
-            base_dir, db, events, scrollback, sessions, execd, dispatcher,
+            base_dir, db, events, scrollback, sessions, execd, dispatcher, None,
         )
     }
 
+    /// Construct with explicit [`ExecdClient`], optional [`ProviderRuntimeDispatcher`],
+    /// and optional [`SidecarHostConfig`].
+    #[allow(clippy::too_many_arguments)]
+    pub fn with_components_and_sidecar(
+        base_dir: PathBuf,
+        db: Arc<EmbeddedDb>,
+        events: Arc<EventBus>,
+        scrollback: Arc<TerminalScrollbackPersistence<EmbeddedDb>>,
+        sessions: Arc<SupervisorSessionRegistry>,
+        execd: Arc<ExecdClient>,
+        dispatcher: Option<Arc<ProviderRuntimeDispatcher>>,
+        sidecar_config: Option<SidecarHostConfig>,
+    ) -> Self {
+        Self::build(
+            base_dir,
+            db,
+            events,
+            scrollback,
+            sessions,
+            execd,
+            dispatcher,
+            sidecar_config,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
     fn build(
         base_dir: PathBuf,
         db: Arc<EmbeddedDb>,
@@ -128,6 +173,7 @@ impl NativeSupervisor {
         sessions: Arc<SupervisorSessionRegistry>,
         execd: Arc<ExecdClient>,
         dispatcher: Option<Arc<ProviderRuntimeDispatcher>>,
+        sidecar_config: Option<SidecarHostConfig>,
     ) -> Self {
         let hook_coordinator = Arc::new(HookCoordinator::new());
         let subagent_registry = Arc::new(poracode_supervisor::SubagentRegistry::default());
@@ -135,7 +181,7 @@ impl NativeSupervisor {
             Arc::clone(&execd),
             Arc::clone(&events),
             Some(Arc::clone(&db)),
-            Some(scrollback),
+            Some(Arc::clone(&scrollback)),
             subagent_registry,
             Arc::clone(&hook_coordinator),
         );
@@ -143,21 +189,55 @@ impl NativeSupervisor {
         let forges = ForgeService::new(base_dir.clone(), Arc::clone(&events));
         let mcp = McpService::new(base_dir.clone(), Arc::clone(&db), Arc::clone(&events));
         let skills_plugins = SkillsPluginsService::new(base_dir.clone(), Arc::clone(&events));
-        let detection_usage = DetectionUsageService::new(base_dir, db, events);
+        let detection_usage =
+            DetectionUsageService::new(base_dir.clone(), Arc::clone(&db), Arc::clone(&events));
+
+        let claude_spike = matches!(
+            std::env::var("PORACODE_CLAUDE_RUST_SPIKE").as_deref(),
+            Ok("1") | Ok("true")
+        );
         let dispatcher = dispatcher.unwrap_or_else(|| {
-            Arc::new(
-                ProviderRuntimeDispatcher::from_manifests(Vec::new())
-                    .unwrap_or_else(|_| unreachable_empty_dispatcher()),
-            )
+            let built = ProviderRuntimeDispatcher::from_manifests(default_class1_acp_manifests())
+                .unwrap_or_else(|_| unreachable_empty_dispatcher())
+                .with_claude_rust_spike(claude_spike);
+            Arc::new(built)
         });
+        let sidecar_cfg = sidecar_config.unwrap_or_else(|| {
+            let mut cfg = SidecarHostConfig::new();
+            if let Some(script) = SidecarManager::resolve_sidecar_script(None) {
+                cfg = cfg.with_script_path(script);
+            }
+            cfg
+        });
+        let sidecar = Arc::new(SidecarManager::new(sidecar_cfg));
+        let executor = Arc::new(ProviderExecutor::new(
+            Arc::clone(&execd),
+            Arc::clone(&sidecar),
+            Arc::clone(&dispatcher),
+        ));
+        let sessions_service = ThreadSessionService::new(
+            base_dir,
+            db,
+            events,
+            Arc::clone(&scrollback),
+            Arc::clone(&sessions),
+            Arc::clone(&hook_coordinator),
+            Arc::clone(&executor),
+        );
+        let generation_service = GenerationService::new(Arc::clone(&executor), scrollback);
+
         Self {
             execd,
+            sidecar,
+            executor,
             terminal,
             git_workspace,
             forges,
             mcp,
             skills_plugins,
             detection_usage,
+            sessions_service,
+            generation_service,
             sessions,
             event_buffer: Mutex::new(RuntimeEventBuffer::default()),
             hook_coordinator,
@@ -168,7 +248,9 @@ impl NativeSupervisor {
 
     /// Whether any embedded Rust supervisor subsystem owns `method`.
     pub fn handles_method(&self, method: &str) -> bool {
-        self.terminal.handles_method(method)
+        self.sessions_service.handles_method(method)
+            || self.generation_service.handles_method(method)
+            || self.terminal.handles_method(method)
             || self.git_workspace.handles_method(method)
             || self.forges.handles_method(method)
             || self.mcp.handles_method(method)
@@ -179,13 +261,69 @@ impl NativeSupervisor {
     /// Attempt to dispatch `method` natively.
     ///
     /// Returns `Some(result)` if `NativeSupervisor` owns `method`, or `None` if
-    /// the method still belongs to the legacy Node supervisor (Phase 6b).
+    /// the method still belongs to the legacy bridge.
     pub fn try_dispatch(&self, method: &str, payload: &Value) -> Option<Result<Value, String>> {
         if self.disposed.load(Ordering::Acquire) {
             if self.handles_method(method) {
                 return Some(Err("Native supervisor has shut down.".to_owned()));
             }
             return None;
+        }
+        if let Some(thread_id) = payload.get("threadId").and_then(Value::as_str) {
+            match method {
+                "writeTerminal" if self.sessions_service.has_terminal_or_retained(thread_id) => {
+                    return Some(
+                        self.sessions_service
+                            .write_terminal(payload)
+                            .map(|()| json!({})),
+                    );
+                }
+                "resizeTerminal" if self.sessions_service.has_terminal_or_retained(thread_id) => {
+                    return Some(
+                        self.sessions_service
+                            .resize_terminal(payload)
+                            .map(|()| json!({})),
+                    );
+                }
+                "readTerminalScrollback"
+                    if self.sessions_service.has_terminal_or_retained(thread_id) =>
+                {
+                    return Some(Ok(json!(
+                        self.sessions_service
+                            .read_terminal_scrollback(thread_id)
+                            .unwrap_or_default()
+                    )));
+                }
+                "readTerminalSize" if self.sessions_service.has_terminal_or_retained(thread_id) => {
+                    let val = self
+                        .sessions_service
+                        .read_terminal_size(thread_id)
+                        .map(|(cols, rows)| json!({ "cols": cols, "rows": rows }))
+                        .unwrap_or(Value::Null);
+                    return Some(Ok(val));
+                }
+                "readTerminalSnapshot"
+                    if self.sessions_service.has_terminal_or_retained(thread_id) =>
+                {
+                    return Some(Ok(self
+                        .sessions_service
+                        .read_terminal_snapshot(thread_id)
+                        .unwrap_or(Value::Null)));
+                }
+                "readThreadBackgroundTasks" if self.sessions_service.has_session(thread_id) => {
+                    return Some(Ok(json!(
+                        self.sessions_service
+                            .read_thread_background_tasks(thread_id)
+                    )));
+                }
+                _ => {}
+            }
+        }
+        if self.sessions_service.handles_method(method) {
+            return Some(self.sessions_service.dispatch(method, payload));
+        }
+        if self.generation_service.handles_method(method) {
+            return Some(self.generation_service.dispatch(method, payload));
         }
         if self.terminal.handles_method(method) {
             return Some(self.terminal.dispatch(method, payload));
@@ -213,9 +351,32 @@ impl NativeSupervisor {
         self.try_dispatch(method, payload)
     }
 
+    /// Forward a pre-validated CLI hook envelope to the live thread session
+    /// coordinator (updates [`SupervisorSessionRegistry`] + emits `thread-state`).
+    pub fn observe_hook_acceptance(&self, acceptance: &AgentEventAcceptance) {
+        if !self.disposed.load(Ordering::Acquire) {
+            self.sessions_service.observe_hook_acceptance(acceptance);
+        }
+    }
+
     /// Borrow the underlying [`ExecdClient`].
     pub fn execd(&self) -> &Arc<ExecdClient> {
         &self.execd
+    }
+
+    /// Borrow the on-demand Class 3 [`SidecarManager`].
+    pub fn sidecar(&self) -> &Arc<SidecarManager> {
+        &self.sidecar
+    }
+
+    /// Borrow the unified [`ProviderExecutor`].
+    pub fn provider_executor(&self) -> &Arc<ProviderExecutor> {
+        &self.executor
+    }
+
+    /// Borrow the thread session coordinator.
+    pub fn thread_sessions(&self) -> &ThreadSessionService {
+        &self.sessions_service
     }
 
     /// Borrow the terminal & core service.
@@ -243,12 +404,16 @@ impl NativeSupervisor {
         &self.dispatcher
     }
 
-    /// Cleanly shut down all native supervisor subsystems, shells, watchers,
-    /// LSP servers, MCP OAuth listeners, and execd custody connections. Idempotent.
+    /// Cleanly shut down all native supervisor subsystems, shells, sessions,
+    /// generation requests, providers, sidecar, watchers, LSP servers, MCP OAuth
+    /// listeners, and execd custody connections. Idempotent.
     pub fn clean_shutdown(&self) {
         if self.disposed.swap(true, Ordering::SeqCst) {
             return;
         }
+        self.generation_service.clean_shutdown();
+        self.sessions_service.clean_shutdown();
+        self.executor.clean_shutdown();
         self.terminal.clean_shutdown();
         self.git_workspace.clean_shutdown();
         self.forges.clean_shutdown();

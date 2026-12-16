@@ -1,0 +1,484 @@
+#![allow(clippy::expect_used, clippy::unwrap_used, clippy::panic)]
+
+use std::collections::BTreeSet;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, mpsc};
+use std::time::{Duration, Instant};
+
+use poracode_hostd::db::EmbeddedDb;
+use poracode_hostd::events::{BusMessage, EventBus};
+use poracode_hostd::native_supervisor::NativeSupervisor;
+use poracode_hostd::native_supervisor::execd_client::{ExecdClient, ExecdClientConfig};
+use poracode_hostd::native_supervisor::providers::default_class1_acp_manifests;
+use poracode_hostd::native_supervisor::sidecar_host::SidecarHostConfig;
+use poracode_hostd::scrollback::TerminalScrollbackPersistence;
+use poracode_hostd::supervisor_core::{
+    HookCoordinator, ProviderRuntimeDispatcher, SidecarLifecycleState, SidecarPolicy,
+    SupervisorSessionRegistry, ThreadAttention, ThreadStatus,
+};
+use serde_json::{Value, json};
+use tempfile::TempDir;
+
+#[cfg(unix)]
+fn write_exec_script(dir: &Path, name: &str, body: &str) -> String {
+    use std::os::unix::fs::PermissionsExt;
+    let path = dir.join(name);
+    std::fs::write(&path, body).expect("write script");
+    let mut perms = std::fs::metadata(&path).expect("meta").permissions();
+    perms.set_mode(0o755);
+    std::fs::set_permissions(&path, perms).expect("chmod");
+    path.to_string_lossy().into_owned()
+}
+
+fn drain_bus_events(rx: &mpsc::Receiver<BusMessage>) -> Vec<Value> {
+    let mut out = Vec::new();
+    while let Ok(msg) = rx.try_recv() {
+        match msg {
+            BusMessage::Shared(_, val) | BusMessage::Desktop(_, val) => out.push(val),
+            BusMessage::TerminalOutput(val) => out.push(val),
+        }
+    }
+    out
+}
+
+fn wait_for_bus_event<F>(
+    rx: &mpsc::Receiver<BusMessage>,
+    timeout: Duration,
+    mut pred: F,
+) -> Vec<Value>
+where
+    F: FnMut(&[Value]) -> bool,
+{
+    let mut collected = drain_bus_events(rx);
+    if pred(&collected) {
+        return collected;
+    }
+    let deadline = Instant::now() + timeout;
+    while Instant::now() < deadline {
+        let rem = deadline.saturating_duration_since(Instant::now());
+        match rx.recv_timeout(rem.min(Duration::from_millis(50))) {
+            Ok(msg) => {
+                match msg {
+                    BusMessage::Shared(_, val) | BusMessage::Desktop(_, val) => {
+                        collected.push(val);
+                    }
+                    BusMessage::TerminalOutput(val) => collected.push(val),
+                }
+                collected.extend(drain_bus_events(rx));
+                if pred(&collected) {
+                    return collected;
+                }
+            }
+            Err(mpsc::RecvTimeoutError::Timeout) => {}
+            Err(mpsc::RecvTimeoutError::Disconnected) => break,
+        }
+    }
+    collected
+}
+
+fn make_supervisor_with(
+    dir: &Path,
+    dispatcher: Option<ProviderRuntimeDispatcher>,
+    sidecar_config: Option<SidecarHostConfig>,
+) -> (
+    Arc<NativeSupervisor>,
+    Arc<SupervisorSessionRegistry>,
+    mpsc::Receiver<BusMessage>,
+) {
+    let db = Arc::new(EmbeddedDb::open(&dir.join("host.db")).expect("open db"));
+    let events = Arc::new(EventBus::new());
+    let (_, rx) = events.subscribe_v3(true);
+    let scrollback = Arc::new(TerminalScrollbackPersistence::with_defaults(Arc::clone(
+        &db,
+    )));
+    let sessions = Arc::new(SupervisorSessionRegistry::new());
+    let execd = Arc::new(
+        ExecdClient::new(ExecdClientConfig::direct_only(dir.join("execd-state")))
+            .expect("direct execd"),
+    );
+    let sup = Arc::new(NativeSupervisor::with_components_and_sidecar(
+        dir.to_path_buf(),
+        db,
+        events,
+        scrollback,
+        Arc::clone(&sessions),
+        execd,
+        dispatcher.map(Arc::new),
+        sidecar_config,
+    ));
+    (sup, sessions, rx)
+}
+
+#[test]
+fn native_supervisor_handles_all_250_ipc_procedures_without_bridge() {
+    let dir = TempDir::new().expect("tempdir");
+    let (sup, _, _) = make_supervisor_with(dir.path(), None, None);
+
+    let repo_root = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .parent()
+        .expect("native/")
+        .parent()
+        .expect("repo root")
+        .to_path_buf();
+    let ipc_handlers = std::fs::read_to_string(repo_root.join("src/supervisor/ipcHandlers.ts"))
+        .expect("read src/supervisor/ipcHandlers.ts");
+
+    let mut ts_methods = BTreeSet::new();
+    for line in ipc_handlers.lines() {
+        let trimmed = line.trim_start();
+        if !line.starts_with("    ") || line.starts_with("      ") {
+            continue;
+        }
+        if let Some((name, _rest)) = trimmed.split_once(':')
+            && !name.is_empty()
+            && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
+            && name != "plugins"
+            && name != "userPluginsDir"
+        {
+            ts_methods.insert(name.to_owned());
+        }
+    }
+
+    assert_eq!(
+        ts_methods.len(),
+        250,
+        "expected 250 supervisor IPC handlers in ipcHandlers.ts"
+    );
+    let unhandled: Vec<&str> = ts_methods
+        .iter()
+        .map(String::as_str)
+        .filter(|m| !sup.handles_method(m))
+        .collect();
+    assert!(
+        unhandled.is_empty(),
+        "unhandled supervisor IPC procedures in NativeSupervisor: {unhandled:?}"
+    );
+    sup.clean_shutdown();
+}
+
+#[cfg(unix)]
+#[test]
+fn class1_acp_and_class2_codex_and_claude_spike_end_to_end_via_sessions() {
+    let dir = TempDir::new().expect("tempdir");
+    let acp_script = write_exec_script(
+        dir.path(),
+        "fake-acp.sh",
+        r#"#!/bin/sh
+set -eu
+while IFS= read -r line; do
+  case "$line" in
+    *'"method":"initialize"'*)
+      printf '%s\n' '{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":1,"agentInfo":{"name":"fake-acp","version":"1.0.0"}}}'
+      ;;
+    *'"method":"session/new"'*)
+      printf '%s\n' '{"jsonrpc":"2.0","id":2,"result":{"sessionId":"acp-sess-1"}}'
+      ;;
+    *'"method":"session/prompt"'*)
+      printf '%s\n' '{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"acp-sess-1","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"acp-ok"}}}}'
+      printf '%s\n' '{"jsonrpc":"2.0","id":3,"result":{"stopReason":"end_turn"}}'
+      ;;
+  esac
+done
+"#,
+    );
+
+    let codex_script = write_exec_script(
+        dir.path(),
+        "fake-codex.sh",
+        r#"#!/bin/sh
+set -eu
+while IFS= read -r line; do
+  case "$line" in
+    *'"method":"initialize"'*)
+      printf '%s\n' '{"jsonrpc":"2.0","id":1,"result":{"userAgent":"codex-test","codexHome":"/tmp","platformFamily":"unix","platformOs":"macos"}}'
+      ;;
+    *'"method":"thread/start"'*)
+      printf '%s\n' '{"jsonrpc":"2.0","id":2,"result":{"thread":{"id":"codex-th-e2e"}}}'
+      ;;
+    *'"method":"turn/start"'*)
+      printf '%s\n' '{"jsonrpc":"2.0","id":3,"result":{"turn":{"id":"t-1","status":"inProgress"}}}'
+      printf '%s\n' '{"jsonrpc":"2.0","method":"turn/started","params":{"threadId":"codex-th-e2e","turn":{"id":"t-1","status":"inProgress"}}}'
+      printf '%s\n' '{"jsonrpc":"2.0","method":"item/agentMessage/delta","params":{"threadId":"codex-th-e2e","turnId":"t-1","itemId":"msg-1","delta":"codex-e2e-ok"}}'
+      printf '%s\n' '{"jsonrpc":"2.0","method":"turn/completed","params":{"threadId":"codex-th-e2e","turn":{"id":"t-1","status":"completed"}}}'
+      ;;
+  esac
+done
+"#,
+    );
+
+    let claude_script = write_exec_script(
+        dir.path(),
+        "fake-claude.sh",
+        r#"#!/bin/sh
+set -eu
+printf '%s\n' '{"type":"system","subtype":"init","session_id":"claude-spike-1"}'
+while IFS= read -r line; do
+  case "$line" in
+    *'"type":"user"'*)
+      printf '%s\n' '{"type":"assistant","message":{"id":"m1","model":"claude-sonnet","content":[{"type":"text","text":"claude-spike-ok"}]}}'
+      printf '%s\n' '{"type":"result","subtype":"success","is_error":false,"result":"claude-spike-ok"}'
+      ;;
+  esac
+done
+"#,
+    );
+
+    let dispatcher = ProviderRuntimeDispatcher::from_manifests(default_class1_acp_manifests())
+        .expect("manifests")
+        .with_claude_rust_spike(true);
+    let (sup, sessions, rx) = make_supervisor_with(dir.path(), Some(dispatcher), None);
+
+    // 1. Class 1 ACP (`qwen`)
+    let start_acp = sup
+        .try_dispatch(
+            "startThread",
+            &json!({
+                "threadId": "th-acp-1",
+                "projectLocation": { "kind": "posix", "path": dir.path().to_string_lossy() },
+                "agentKind": "qwen",
+                "presentationMode": "gui",
+                "config": { "model": "qwen-coder" },
+                "commandOverride": acp_script,
+                "argsOverride": [],
+                "prompt": "hello acp",
+                "initialSize": { "cols": 100, "rows": 30 },
+            }),
+        )
+        .expect("handled")
+        .expect("start ACP");
+    assert_eq!(start_acp["threadId"], json!("th-acp-1"));
+
+    let acp_events = wait_for_bus_event(&rx, Duration::from_secs(5), |evs| {
+        evs.iter().any(|ev| {
+            ev.get("type") == Some(&json!("thread-runtime-events"))
+                && ev["events"]
+                    .as_array()
+                    .is_some_and(|arr| arr.iter().any(|inner| inner["type"] == "turn.completed"))
+        })
+    });
+    assert!(
+        acp_events.iter().any(|ev| {
+            ev.get("type") == Some(&json!("thread-runtime-events"))
+                && ev["events"].as_array().is_some_and(|arr| {
+                    arr.iter()
+                        .any(|inner| inner["type"] == "content.delta" && inner["delta"] == "acp-ok")
+                })
+        }),
+        "expected ACP content.delta in {acp_events:?}"
+    );
+    assert!(sessions.get("th-acp-1").is_some());
+
+    // 2. Hook ingress updates SupervisorSessionRegistry + emits thread-state
+    let acceptance = HookCoordinator::new()
+        .accept(
+            json!({
+                "protocolVersion": 1,
+                "agentKind": "qwen",
+                "pluginVersion": "1.0.0",
+                "sessionId": "acp-sess-1",
+                "threadId": "th-acp-1",
+                "ts": 1_700_000_000_123u64,
+                "intent": "session.turn_started",
+            })
+            .to_string()
+            .as_bytes(),
+        )
+        .expect("valid hook");
+    sup.observe_hook_acceptance(&acceptance);
+    let reg = sessions.get("th-acp-1").expect("registered session");
+    assert_eq!(reg.status(), ThreadStatus::Working);
+    assert_eq!(reg.attention(), ThreadAttention::Working);
+
+    let close_acp = sup
+        .try_dispatch("closeThreadConfirmed", &json!({ "threadId": "th-acp-1" }))
+        .expect("handled")
+        .expect("close ACP");
+    assert_eq!(close_acp["confirmed"], json!(true));
+    assert!(sessions.get("th-acp-1").is_none());
+
+    // 3. Class 2 Open-Protocol (`codex`)
+    let _ = drain_bus_events(&rx);
+    sup.try_dispatch(
+        "startThread",
+        &json!({
+            "threadId": "th-codex-1",
+            "projectLocation": { "kind": "posix", "path": dir.path().to_string_lossy() },
+            "agentKind": "codex",
+            "presentationMode": "gui",
+            "config": { "model": "gpt-5" },
+            "commandOverride": codex_script,
+            "argsOverride": [],
+            "prompt": "hello codex",
+            "initialSize": { "cols": 100, "rows": 30 },
+        }),
+    )
+    .expect("handled")
+    .expect("start codex");
+    let codex_events = wait_for_bus_event(&rx, Duration::from_secs(5), |evs| {
+        evs.iter().any(|ev| {
+            ev.get("type") == Some(&json!("thread-runtime-events"))
+                && ev["events"]
+                    .as_array()
+                    .is_some_and(|arr| arr.iter().any(|inner| inner["type"] == "turn.completed"))
+        })
+    });
+    assert!(codex_events.iter().any(|ev| {
+        ev.get("type") == Some(&json!("thread-runtime-events"))
+            && ev["events"].as_array().is_some_and(|arr| {
+                arr.iter().any(|inner| {
+                    inner["type"] == "content.delta" && inner["delta"] == "codex-e2e-ok"
+                })
+            })
+    }));
+    sup.try_dispatch("closeThreadConfirmed", &json!({ "threadId": "th-codex-1" }))
+        .expect("handled")
+        .expect("close codex");
+
+    // 4. Decision 9 Opt-In Claude stream-json spike (`claude` with spike enabled)
+    let _ = drain_bus_events(&rx);
+    sup.try_dispatch(
+        "startThread",
+        &json!({
+            "threadId": "th-claude-spike",
+            "projectLocation": { "kind": "posix", "path": dir.path().to_string_lossy() },
+            "agentKind": "claude",
+            "presentationMode": "gui",
+            "config": { "model": "claude-sonnet" },
+            "commandOverride": claude_script,
+            "argsOverride": [],
+            "prompt": "hello spike",
+            "initialSize": { "cols": 100, "rows": 30 },
+        }),
+    )
+    .expect("handled")
+    .expect("start claude spike");
+    let spike_events = wait_for_bus_event(&rx, Duration::from_secs(5), |evs| {
+        evs.iter().any(|ev| {
+            ev.get("type") == Some(&json!("thread-runtime-events"))
+                && ev["events"]
+                    .as_array()
+                    .is_some_and(|arr| arr.iter().any(|inner| inner["type"] == "turn.completed"))
+        })
+    });
+    assert!(spike_events.iter().any(|ev| {
+        ev.get("type") == Some(&json!("thread-runtime-events"))
+            && ev["events"].as_array().is_some_and(|arr| {
+                arr.iter().any(|inner| {
+                    inner["type"] == "content.delta" && inner["delta"] == "claude-spike-ok"
+                })
+            })
+    }));
+
+    // 5. Generation & cancel RPCs dispatch cleanly
+    let cancel_res = sup
+        .try_dispatch(
+            "cancelExtractContext",
+            &json!({ "threadId": "th-claude-spike" }),
+        )
+        .expect("handled")
+        .expect("cancel extract context");
+    assert_eq!(cancel_res, Value::Null);
+
+    sup.clean_shutdown();
+}
+
+#[cfg(unix)]
+#[test]
+fn class3_on_demand_sidecar_spawns_lazily_and_reaps_back_to_stopped_when_idle() {
+    let dir = TempDir::new().expect("tempdir");
+    let sidecar_script = write_exec_script(
+        dir.path(),
+        "fake-sidecar.sh",
+        r#"#!/bin/sh
+set -eu
+printf '%s\n' '{"type":"hello","protocolVersion":1,"sidecarVersion":"test"}'
+while IFS= read -r line; do
+  case "$line" in
+    *'"type":"hello"'*)
+      ;;
+    *'"type":"start_session"'*)
+      sid=$(printf '%s' "$line" | sed -n 's/.*"sessionId":"\([^"]*\)".*/\1/p')
+      printf '{"type":"session_started","sessionId":"%s"}\n' "$sid"
+      ;;
+    *'"type":"send_prompt"'*)
+      sid=$(printf '%s' "$line" | sed -n 's/.*"sessionId":"\([^"]*\)".*/\1/p')
+      tid=$(printf '%s' "$line" | sed -n 's/.*"turnId":"\([^"]*\)".*/\1/p')
+      printf '{"type":"text_delta","sessionId":"%s","turnId":"%s","delta":"sidecar-e2e-ok"}\n' "$sid" "$tid"
+      printf '{"type":"turn_completed","sessionId":"%s","turnId":"%s","stopReason":"end_turn"}\n' "$sid" "$tid"
+      ;;
+    *'"type":"shutdown"'*)
+      exit 0
+      ;;
+  esac
+done
+"#,
+    );
+
+    let dispatcher = ProviderRuntimeDispatcher::from_manifests(default_class1_acp_manifests())
+        .expect("manifests"); // Decision 9 default: claude -> RuntimeLane::NodeSidecar
+    let sidecar_cfg = SidecarHostConfig::new()
+        .with_script_path(&sidecar_script)
+        .with_node_executable("/bin/sh")
+        .with_policy(SidecarPolicy::new(60, 4));
+    let (sup, _sessions, rx) =
+        make_supervisor_with(dir.path(), Some(dispatcher), Some(sidecar_cfg));
+
+    // Before any Class 3 thread launches, zero sidecar processes exist.
+    assert_eq!(sup.sidecar().state(), SidecarLifecycleState::Stopped);
+    assert_eq!(sup.sidecar().active_session_count(), 0);
+
+    sup.try_dispatch(
+        "startThread",
+        &json!({
+            "threadId": "th-claude-sidecar",
+            "projectLocation": { "kind": "posix", "path": dir.path().to_string_lossy() },
+            "agentKind": "claude",
+            "presentationMode": "gui",
+            "config": { "model": "claude-sonnet" },
+            "prompt": "hello sidecar",
+            "initialSize": { "cols": 100, "rows": 30 },
+        }),
+    )
+    .expect("handled")
+    .expect("start class 3 thread");
+
+    assert_eq!(
+        sup.sidecar().state(),
+        SidecarLifecycleState::Running { active_sessions: 1 }
+    );
+    assert_eq!(sup.sidecar().active_session_count(), 1);
+
+    let events = wait_for_bus_event(&rx, Duration::from_secs(5), |evs| {
+        evs.iter().any(|ev| {
+            ev.get("type") == Some(&json!("thread-runtime-events"))
+                && ev["events"]
+                    .as_array()
+                    .is_some_and(|arr| arr.iter().any(|inner| inner["type"] == "turn.completed"))
+        })
+    });
+    assert!(events.iter().any(|ev| {
+        ev.get("type") == Some(&json!("thread-runtime-events"))
+            && ev["events"].as_array().is_some_and(|arr| {
+                arr.iter().any(|inner| {
+                    inner["type"] == "content.delta" && inner["delta"] == "sidecar-e2e-ok"
+                })
+            })
+    }));
+
+    // Close thread -> active sessions drop to 0 -> idle reaper stops sidecar back to Stopped
+    sup.try_dispatch(
+        "closeThreadConfirmed",
+        &json!({ "threadId": "th-claude-sidecar" }),
+    )
+    .expect("handled")
+    .expect("close sidecar thread");
+    assert_eq!(sup.sidecar().active_session_count(), 0);
+
+    let deadline = Instant::now() + Duration::from_secs(3);
+    while sup.sidecar().state() != SidecarLifecycleState::Stopped && Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    assert_eq!(sup.sidecar().state(), SidecarLifecycleState::Stopped);
+
+    sup.clean_shutdown();
+}
