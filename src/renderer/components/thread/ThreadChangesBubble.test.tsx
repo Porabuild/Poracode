@@ -109,6 +109,13 @@ describe("ThreadChangesBubble", () => {
       worktreePath,
     });
     expect(usePanelStore.getState().gitReviewAsPanel).toBe(true);
+    expect(bubble).toHaveAttribute("aria-pressed", "true");
+    expect(bubble).toHaveAccessibleName("Close changes");
+    expect(bubble).toHaveClass("poracode-floating-chrome--bubble");
+    expect(bubble).not.toHaveClass(
+      "poracode-floating-chrome--active",
+      "poracode-floating-chrome--bubble-active",
+    );
   });
 
   it("opens the dedicated Git page from the compact changes chip", () => {

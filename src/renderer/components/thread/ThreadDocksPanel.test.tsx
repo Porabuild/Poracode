@@ -76,6 +76,11 @@ describe("ThreadDocksPanel", () => {
     expect(screen.getByText(taskLabel)).toBeInTheDocument();
     expect(usePanelStore.getState().threadDocksPanelOpen).toBe(true);
     expect(bubble).toHaveAttribute("aria-pressed", "true");
+    expect(bubble).toHaveClass("poracode-floating-chrome--bubble");
+    expect(bubble).not.toHaveClass(
+      "poracode-floating-chrome--active",
+      "poracode-floating-chrome--bubble-active",
+    );
   });
 
   it("keeps the Agents dock visible for a crew with no runs and edits the roster inline", () => {
