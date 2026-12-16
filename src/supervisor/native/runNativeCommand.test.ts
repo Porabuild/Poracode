@@ -70,4 +70,20 @@ describe("native command capture", () => {
     await expect(request).rejects.toMatchObject({ code: "STOP_UNCONFIRMED" });
     expect(stopTransport).toHaveBeenCalledOnce();
   });
+
+  it("drains fast-exiting command output across rapid runs without losing exit to stdin EPIPE", async () => {
+    let runIndex = 0;
+    for (let wave = 0; wave < 4; wave++) {
+      const batch = Array.from({ length: 5 }, () => {
+        const current = runIndex++;
+        return runNativeCommand(
+          process.execPath,
+          ["-e", 'process.stdout.write("ok")'],
+          current % 2 === 0 ? undefined : { input: "ignored-input\n" },
+        );
+      });
+      const results = await Promise.all(batch);
+      expect(results).toEqual(Array.from({ length: 5 }, () => ({ stdout: "ok", stderr: "" })));
+    }
+  }, 60_000);
 });

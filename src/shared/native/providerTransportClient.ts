@@ -249,6 +249,10 @@ class ProviderProcess extends EventEmitter implements ProviderTransportProcess {
         );
       },
       write: (chunk: Buffer | string, _encoding, callback) => {
+        if (this.exitEmitted || this.failed || this.exitCode !== null || this.signalCode !== null) {
+          callback(new Error("Provider already exited."));
+          return;
+        }
         if (this.capability.inputMode !== "raw") {
           callback(new Error("Raw stdin is available only for one-shot transports."));
           return;
@@ -337,14 +341,22 @@ class ProviderProcess extends EventEmitter implements ProviderTransportProcess {
     this.readyTimer.unref();
   }
 
-  attachTransport(ipcStream: Duplex, transport: FramedIpcTransport): void {
+  attachTransport(
+    ipcStream: Duplex,
+    transport: FramedIpcTransport,
+    getOutputError?: () => Error | undefined,
+  ): void {
     this.ipcStream = ipcStream;
     this.transport = transport;
     transport.onMessage((message: unknown) => this.onMessage(message as TransportMessage));
     transport.onClose((error) => {
       this.channelClosed = true;
       if (!this.exitEmitted && !this.failed)
-        this.fail(error ?? new Error("Native provider transport closed before provider exit."));
+        this.fail(
+          error ??
+            getOutputError?.() ??
+            new Error("Native provider transport closed before provider exit."),
+        );
       this.finishClose();
     });
   }
@@ -695,6 +707,98 @@ export function startOneShotTransport(
   return { child, ready: child.ready };
 }
 
+export interface HelperIpcBridge {
+  readonly stream: Duplex;
+  getOutputError(): Error | undefined;
+}
+
+/**
+ * Bridge `hostd`'s split stdout/stdin pipes onto a single Duplex for
+ * `FramedIpcTransport`. An `ipcOutput` write failure (`EPIPE` when a fast
+ * one-shot helper exits right after flushing `exit`) tears down only
+ * `ipcOutput` so buffered stdout frames finish decoding.
+ */
+export function createHelperIpcBridge(ipcInput: Readable, ipcOutput: Writable): HelperIpcBridge {
+  let outputError: Error | undefined;
+  let activeWriteDone: ((error?: Error | null) => void) | undefined;
+
+  const settleActiveWrite = (error?: Error | null): void => {
+    const done = activeWriteDone;
+    activeWriteDone = undefined;
+    done?.(error);
+  };
+
+  const recordOutputError = (error: unknown): void => {
+    const normalized = asError(error);
+    outputError ??= normalized;
+    if (!ipcOutput.destroyed) ipcOutput.destroy();
+    settleActiveWrite(normalized);
+  };
+
+  const forwardOutput = (
+    invoke: (done: (error?: Error | null) => void) => void,
+    callback: (error?: Error | null) => void,
+  ): void => {
+    if (outputError || ipcOutput.destroyed || ipcOutput.writableEnded) {
+      callback();
+      return;
+    }
+    let settled = false;
+    const done = (error?: Error | null): void => {
+      if (settled) return;
+      settled = true;
+      if (activeWriteDone === done) activeWriteDone = undefined;
+      if (error) recordOutputError(error);
+      // Never pass an output error to Duplex's write/final callback: that
+      // destroys `stream` and tears down `ipcInput` before buffered frames drain.
+      callback();
+    };
+    activeWriteDone = done;
+    try {
+      invoke(done);
+    } catch (error) {
+      done(asError(error));
+    }
+  };
+
+  const stream = new Duplex({
+    // EOF from hostd is terminal. Finishing the writable side lets the
+    // framing layer emit close once all buffered output has been decoded.
+    allowHalfOpen: false,
+    read() {
+      ipcInput.resume();
+    },
+    write(chunk, encoding, callback) {
+      forwardOutput((done) => {
+        ipcOutput.write(chunk, encoding, done);
+      }, callback);
+    },
+    final(callback) {
+      forwardOutput((done) => {
+        ipcOutput.end(() => done());
+      }, callback);
+    },
+    destroy(error, callback) {
+      ipcInput.destroy(error ?? undefined);
+      if (!ipcOutput.destroyed) ipcOutput.destroy();
+      callback(error);
+    },
+  });
+
+  ipcInput.on("data", (chunk: Buffer) => {
+    if (!stream.push(chunk)) ipcInput.pause();
+  });
+  ipcInput.once("end", () => stream.push(null));
+  ipcInput.once("error", (error) => stream.destroy(error));
+  ipcOutput.on("error", recordOutputError);
+  ipcOutput.once("close", () => settleActiveWrite());
+
+  return {
+    stream,
+    getOutputError: () => outputError,
+  };
+}
+
 async function launch(
   child: ProviderProcess,
   capability: NativeTransportCapability,
@@ -712,34 +816,7 @@ async function launch(
   try {
     if (!helper.stdin || !helper.stdout)
       throw new Error("Native provider transport did not expose its IPC pipes.");
-    const ipcInput = helper.stdout;
-    const ipcOutput = helper.stdin;
-    const bridged = new Duplex({
-      // EOF from hostd is terminal. Finishing the writable side lets the
-      // framing layer emit close once all buffered output has been decoded.
-      allowHalfOpen: false,
-      read() {
-        ipcInput.resume();
-      },
-      write(chunk, encoding, callback) {
-        ipcOutput.write(chunk, encoding, callback);
-      },
-      final(callback) {
-        if (ipcOutput.destroyed) callback();
-        else ipcOutput.end(callback);
-      },
-      destroy(error, callback) {
-        ipcInput.destroy(error ?? undefined);
-        ipcOutput.destroy(error ?? undefined);
-        callback(error);
-      },
-    });
-    ipcInput.on("data", (chunk: Buffer) => {
-      if (!bridged.push(chunk)) ipcInput.pause();
-    });
-    ipcInput.once("end", () => bridged.push(null));
-    ipcInput.once("error", (error) => bridged.destroy(error));
-    ipcOutput.once("error", (error) => bridged.destroy(error));
+    const { stream: bridged, getOutputError } = createHelperIpcBridge(helper.stdout, helper.stdin);
     ipcStream = bridged;
     const transport = new FramedIpcTransport(ipcStream, {
       role: "host",
@@ -749,7 +826,7 @@ async function launch(
         ? MAX_LARGE_MESSAGE_FRAME_BYTES
         : MAX_DEFAULT_MESSAGE_FRAME_BYTES,
     });
-    child.attachTransport(ipcStream, transport);
+    child.attachTransport(ipcStream, transport, getOutputError);
     await transport.ready;
     await new Promise<void>((resolve, reject) => {
       child.send(
