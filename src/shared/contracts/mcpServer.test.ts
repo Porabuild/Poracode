@@ -28,7 +28,22 @@ import {
   CHROME_TOOLS as chromeTools,
 } from "@/main/browser-host/external/chromeTools";
 import { TOOLS as computerUseTools } from "@/main/computer-use-host/mcp/toolRegistry";
-import { TOOLS as crossagentTools } from "@/supervisor/crossagentMcp/toolRegistry";
+
+const CROSSAGENT_TOOL_NAMES = [
+  "run_workflow",
+  "list_agents",
+  "get_agent",
+  "crew_instructions",
+  "spawn_agent",
+  "list_routing_preferences",
+  "set_routing_preference",
+  "remove_routing_preference",
+  "wait_for_agent",
+  "get_status",
+  "list_runs",
+  "steer_agent",
+  "cancel",
+] as const;
 
 const RUST_NATIVE_MEMORY_ALIAS_TOOLS = new Set(["memory_list", "memory_save", "memory_delete"]);
 const rustAppControlsSource = readFileSync("native/hostd/src/app_controls.rs", "utf8");
@@ -257,14 +272,14 @@ describe("mcpServerSchema", () => {
     expect(new Set(appControlNames).size).toBe(appControlNames.length);
     expect(BUILT_IN_MCP_SERVER_TOOL_NAMES).toEqual({
       browser: browserTools.map((tool) => tool.name),
-      crossagents: crossagentTools.map((tool) => tool.name),
+      crossagents: [...CROSSAGENT_TOOL_NAMES],
       chrome: chromeTools.map((tool) => tool.name),
       "computer-use": computerUseTools.map((tool) => tool.name),
       "app-controls": appControlNames,
     });
     expect(BUILT_IN_MCP_SERVER_TOOL_COUNTS).toEqual({
       browser: browserTools.length,
-      crossagents: crossagentTools.length,
+      crossagents: CROSSAGENT_TOOL_NAMES.length,
       chrome: chromeTools.length,
       "computer-use": computerUseTools.length,
       "app-controls": appControlNames.length,

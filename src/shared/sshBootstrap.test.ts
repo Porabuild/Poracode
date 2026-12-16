@@ -115,7 +115,7 @@ function writeRuntime(home: string, hash: string, version = "1.2.3"): string {
   const dir = join(home, ".poracode", "ssh", "runtime", hash);
   mkdirSync(dir, { recursive: true });
   writeFileSync(join(dir, "server.cjs"), fixtureServerSource);
-  writeFileSync(join(dir, "supervisor.cjs"), "// fixture supervisor\n");
+  writeFileSync(join(dir, "sidecarEntry.cjs"), "// fixture sidecar\n");
   writeFileSync(join(dir, "package.json"), `${JSON.stringify({ name: "fixture", version })}\n`);
   writeFileSync(join(dir, ".ready"), hash);
   return dir;
@@ -374,7 +374,7 @@ function writeFixtureArchive(home: string, name: string): void {
   const stage = join(home, `archive-${name}`);
   mkdirSync(stage, { recursive: true });
   writeFileSync(join(stage, "server.cjs"), "fixture runtime server\n");
-  writeFileSync(join(stage, "supervisor.cjs"), "fixture supervisor\n");
+  writeFileSync(join(stage, "sidecarEntry.cjs"), "fixture sidecar\n");
   writeFileSync(join(stage, "package.json"), '{"name":"fixture","version":"1.0.0"}\n');
   const uploads = join(home, ".poracode", "ssh", "uploads");
   mkdirSync(uploads, { recursive: true });

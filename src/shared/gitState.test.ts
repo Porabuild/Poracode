@@ -1,5 +1,4 @@
 import { describe, expect, it } from "vitest";
-import { buildGitStatusSummaryFromOutput } from "../supervisor/git/statusParsing";
 import type { GitStatusResult } from "./contracts";
 import {
   applyGitStatePatch,
@@ -185,16 +184,11 @@ describe("mergedPrBasePullRemote", () => {
     expect(mergedPrBasePullRemote(status, "main")).toEqual(null);
   });
 
-  it("a base checkout with a staged change from git status", () => {
-    const status = buildGitStatusSummaryFromOutput(
-      [
-        "# branch.head main",
-        "# branch.upstream origin/main",
-        "# branch.ab +0 -1",
-        "1 M. N... 100644 100644 100644 0123456789abcdef0123456789abcdef01234567 89abcdef0123456789abcdef0123456789abcdef a.ts",
-      ].join("\n"),
-      "",
-    );
+  it("keeps merged PR detection null for a base checkout with a staged change", () => {
+    const status: GitStatusResult = {
+      ...cleanBaseStatus,
+      staged: [{ path: "a.ts", status: "M", staged: true, insertions: 0, deletions: 0 }],
+    };
     expect(status.staged).toEqual([
       { path: "a.ts", status: "M", staged: true, insertions: 0, deletions: 0 },
     ]);

@@ -92,11 +92,11 @@ function createRuntimeFixture(): {
   mkdirSync(agentPluginsDir, { recursive: true });
   mkdirSync(wslHelpersDir, { recursive: true });
   writeFileSync(join(mainBundleDir, "server.cjs"), "server", "utf8");
-  writeFileSync(join(mainBundleDir, "supervisor.cjs"), "supervisor", "utf8");
+  writeFileSync(join(mainBundleDir, "sidecarEntry.cjs"), "sidecarEntry", "utf8");
   writeFileSync(join(mainBundleDir, "claudeSdkProbeWorker.mjs"), "worker", "utf8");
   writeFileSync(join(mainBundleDir, "cursorSdkWorker.mjs"), "worker", "utf8");
   writeRuntimeManifest(mainBundleDir, "server", ["server.cjs"]);
-  writeRuntimeManifest(mainBundleDir, "supervisor", ["supervisor.cjs"]);
+  writeRuntimeManifest(mainBundleDir, "sidecarEntry", ["sidecarEntry.cjs"]);
   writeRuntimeManifest(mainBundleDir, "claudeSdkProbeWorker", ["claudeSdkProbeWorker.mjs"]);
   writeRuntimeManifest(mainBundleDir, "cursorSdkWorker", ["cursorSdkWorker.mjs"]);
   writeFileSync(join(agentPluginsDir, "plugin.json"), "{}", "utf8");
@@ -277,7 +277,7 @@ describe("asynchronous SSH runtime bundle", () => {
 
   it("refuses future resource discriminators before cache or staging effects", async () => {
     const fixture = createRuntimeFixture();
-    const path = join(fixture.mainBundleDir, "supervisor.ssh-runtime-manifest.json");
+    const path = join(fixture.mainBundleDir, "sidecarEntry.ssh-runtime-manifest.json");
     const manifest = JSON.parse(readFileSync(path, "utf8"));
     writeFileSync(
       path,
@@ -482,7 +482,7 @@ describe("preassembled SSH runtime archive", () => {
     const result = await ensureSshRuntimeBundleAsync(fixture);
     expect(
       tarEntries(result.archivePath).some((name) =>
-        name.endsWith("supervisor.ssh-runtime-manifest.json"),
+        name.endsWith("sidecarEntry.ssh-runtime-manifest.json"),
       ),
     ).toBe(true);
   });

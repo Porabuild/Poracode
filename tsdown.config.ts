@@ -124,26 +124,24 @@ export default defineConfig(
       ...shared,
     },
     {
-      // The staging worker shares the supervisor build so it is part of the
-      // same runtime manifest (and therefore the standalone server tarball).
+      // WSL staging worker remains a Node worker until Phase 7 replaces it with
+      // static Rust helpers.
       entry: {
-        supervisor: "src/supervisor/index.ts",
         wslStagingWorker: "src/supervisor/wsl/staging/worker.ts",
       },
       clean: false,
-      plugins: [runtimeDeclaration("src/supervisor/index.ts", "supervisor")],
       ...shared,
     },
     {
       // On-demand Class 3 provider sidecar entrypoint (performance-plan Phase 6.6).
       entry: { sidecarEntry: "src/supervisor/sidecar/main.ts" },
       clean: false,
+      plugins: [runtimeDeclaration("src/supervisor/sidecar/main.ts", "sidecarEntry")],
       ...shared,
     },
     {
-      // Standalone headless remote server (no Electron). Forks the same
-      // supervisor.cjs and reuses the same RemoteAccessServer as the desktop.
-      // See docs/REMOTE_ARCHITECTURE.md.
+      // Standalone headless remote server (no Electron). Reuses the native
+      // Rust hostd owner and RemoteAccessServer. See docs/REMOTE_ARCHITECTURE.md.
       // Both hosts use the managed Rust reader shipped with their runtime.
       entry: {
         server: "src/server/cli.ts",

@@ -2,8 +2,73 @@
 
 import { describe, expect, it } from "vitest";
 import type { AgentCapability, AgentStatus } from "@/shared/contracts";
-import { claudeCapabilities } from "@/supervisor/agents/claude/detection";
 import { getComposerControls, getConfigNormalizer } from "../providerComposer";
+
+const claudeCapabilities: AgentCapability = {
+  models: [
+    { id: "claude-fable-5-1", label: "Fable 5.1" },
+    { id: "claude-fable-5", label: "Fable 5" },
+    { id: "claude-opus-5", label: "Opus 5" },
+    { id: "claude-opus-4-8", label: "Opus 4.8" },
+    { id: "claude-opus-4-7", label: "Opus 4.7" },
+    { id: "claude-opus-4-6", label: "Opus 4.6" },
+    { id: "claude-sonnet-5", label: "Sonnet 5" },
+    { id: "haiku", label: "Haiku" },
+  ],
+  efforts: ["low", "medium", "high", "xHigh", "max"],
+  defaultEffort: "medium",
+  modelEfforts: {
+    "claude-fable-5-1": ["low", "medium", "high", "xHigh", "max"],
+    "claude-fable-5": ["low", "medium", "high", "xHigh", "max"],
+    "claude-opus-5": ["low", "medium", "high", "xHigh", "max"],
+    "claude-opus-4-8": ["low", "medium", "high", "xHigh", "max"],
+    "claude-opus-4-7": ["low", "medium", "high", "xHigh", "max"],
+    "claude-opus-4-6": ["low", "medium", "high", "max"],
+    "claude-sonnet-5": ["low", "medium", "high", "xHigh", "max"],
+    haiku: [],
+  },
+  contextSizes: [
+    { id: "1m", label: "1M" },
+    { id: "400k", label: "400k" },
+    { id: "200k", label: "200k" },
+  ],
+  contextSizeChangeReloadsSession: true,
+  defaultContextSize: "200k",
+  fastModels: ["claude-opus-5", "claude-opus-4-8", "claude-opus-4-7", "claude-opus-4-6"],
+  workflowModels: [
+    "claude-fable-5-1",
+    "claude-fable-5",
+    "claude-opus-5",
+    "claude-opus-4-8",
+    "claude-opus-4-7",
+    "claude-sonnet-5",
+  ],
+  workflowLabel: "Ultracode",
+  modes: ["agent", "plan"],
+  approvalPolicies: [
+    { id: "default", label: "Default" },
+    { id: "auto", label: "Auto mode" },
+    { id: "acceptEdits", label: "Accept Edits" },
+    { id: "dontAsk", label: "Don't Ask" },
+    { id: "bypassPermissions", label: "Trusted" },
+  ],
+  sandboxModes: [],
+  supportsResume: true,
+  supportsOneShot: true,
+  utilityRank: 20,
+  supportsReadOnlyOneShotWorkspace: true,
+  supportsTextOnlyOneShot: true,
+  supportsDirectInput: true,
+  readsPdfAttachmentsFromHost: true,
+  liveInputMode: "terminal",
+  presentationMode: "terminal",
+  presentationModes: ["terminal", "gui"],
+  defaultApprovalPolicy: "auto",
+  bypassPermissions: { approvalPolicy: "bypassPermissions" },
+  autoApproval: { approvalPolicy: "auto" },
+  mcpScope: { terminal: "launch", gui: "always" },
+  settingDefs: [],
+};
 import {
   patchConfigForModelChange,
   patchConfigForPickedModel,

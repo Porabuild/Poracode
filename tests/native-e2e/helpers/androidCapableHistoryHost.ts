@@ -93,11 +93,11 @@ export function assertCapableHistoryArtifact(input: {
       `entrypoint sha256 ${entrypointSha256} != expected ${expected}`,
     );
   }
-  const supervisorPath = join(entrypoint, "..", "supervisor.cjs");
+  const supervisorPath = join(entrypoint, "..", "sidecarEntry.cjs");
   if (!existsSync(supervisorPath) || !statSync(supervisorPath).isFile()) {
     throw capableHistoryJourneyError(
       "supervisor-missing",
-      `the server resolves supervisor.cjs beside itself; ${supervisorPath} is absent`,
+      `the server resolves sidecarEntry.cjs beside itself; ${supervisorPath} is absent`,
     );
   }
   return {

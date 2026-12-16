@@ -154,7 +154,7 @@ it("owns one local task, keeps stdout parseable and joins host retirement before
       expect.objectContaining({
         baseDir: "/fixture/profile",
         localAdministrationOnly: true,
-        supervisorPath: join("/fixture/lib", "supervisor.cjs"),
+        supervisorPath: join("/fixture/lib", "sidecarEntry.cjs"),
         buildIdentity: build,
       }),
     );

@@ -5,17 +5,18 @@ import {
   runtimeDigestSchema,
 } from "./runtimeCodeManifest.ts";
 
-// v4 declares source, captured code and resource identities. Owner-control v3
-// and settings v4 are incompatible parents; their combined artifact uses v5.
-// Older v4 readers reject the execd discriminator before using its resources.
-export const SSH_RUNTIME_MANIFEST_VERSION = 4 as const;
+// v4 declares source, captured code and resource identities. v5 retires
+// `supervisor` in favor of the on-demand `sidecarEntry` runtime entry; older
+// v4 readers reject unknown entries and v5 readers reject retired `supervisor`
+// manifests before staging or capture.
+export const SSH_RUNTIME_MANIFEST_VERSION = 5 as const;
 
-/** The production supervisor has not activated the settings reverse service yet. */
+/** The production sidecar does not activate the settings reverse service. */
 export const SUPERVISOR_SETTINGS_SERVICE_VERSION = 0 as const;
 
 export const SSH_RUNTIME_ENTRY_CONFIG = {
   server: [],
-  supervisor: ["@opencode/client", "@sentry/node"],
+  sidecarEntry: ["@sentry/node"],
   claudeSdkProbeWorker: [],
   cursorSdkWorker: [],
 } as const satisfies Record<string, readonly string[]>;

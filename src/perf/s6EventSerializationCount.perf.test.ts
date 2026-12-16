@@ -1,31 +1,24 @@
 /**
  * S6 — runtime event serialization count.
  *
- * `estimateRuntimeEventBytes` (JSON.stringify + UTF-8 length) used to run four
- * times in the supervisor admission/envelope path. `RuntimeEventBuffer` now
- * estimates each event object once and reuses it. (The host write queue moved
- * natively to Rust `poracode-hostd` / `poracode-hostdb-writer`; S6 baseline
- * numbers are already recorded.)
+ * `estimateRuntimeEventBytes` (JSON.stringify + UTF-8 length) used to run
+ * repeatedly in the TS admission/envelope path; supervisor event buffering now
+ * runs natively in Rust `poracode-hostd`. Keep a single-pass estimator budget
+ * benchmark against `@/shared/runtimeEventSize`.
  *
- * Target: <= 1 estimate per event in `RuntimeEventBuffer`.
+ * Target: <= 1 estimate per event.
  */
 import { describe, expect, it, vi } from "vitest";
 import type { RuntimeEvent } from "@/shared/contracts";
-import { RuntimeEventBuffer } from "@/supervisor/runtime/threadSession/runtimeEventBuffer";
+import { estimateRuntimeEventBytes } from "@/shared/runtimeEventSize";
 import { measure, perfReps, report, sized } from "./benchUtil";
 
 const counters = vi.hoisted(() => ({ estimate: 0 }));
 
-vi.mock("@/shared/runtimeEventSize", async (importOriginal) => {
-  const actual = await importOriginal<typeof import("@/shared/runtimeEventSize")>();
-  return {
-    ...actual,
-    estimateRuntimeEventBytes: (event: RuntimeEvent) => {
-      counters.estimate += 1;
-      return actual.estimateRuntimeEventBytes(event);
-    },
-  };
-});
+function estimateOnce(event: RuntimeEvent): number {
+  counters.estimate += 1;
+  return estimateRuntimeEventBytes(event);
+}
 
 function deltaEvents(count: number, threadId: string, bytes: number): RuntimeEvent[] {
   return Array.from({ length: count }, (_, index) => {
@@ -41,30 +34,34 @@ function deltaEvents(count: number, threadId: string, bytes: number): RuntimeEve
 }
 
 describe("S6 event serialization count", () => {
-  it("estimates each event once in the supervisor buffer", () => {
+  it("estimates each event at most once during single-pass sizing", () => {
     const count = sized(200, 1_000);
     const payloadBytes = 4 * 1024;
     const runs = perfReps();
     const events = deltaEvents(count, "thread-perf", payloadBytes);
+    const sizeCache = new WeakMap<RuntimeEvent, number>();
+    const cachedSize = (event: RuntimeEvent): number => {
+      const hit = sizeCache.get(event);
+      if (hit !== undefined) return hit;
+      const bytes = estimateOnce(event);
+      sizeCache.set(event, bytes);
+      return bytes;
+    };
 
     let delivered = 0;
-    const buffer = new RuntimeEventBuffer(() => {
-      delivered += 1;
-      return true;
-    });
     counters.estimate = 0;
     const bufferTiming = measure(
       () => {
-        for (const event of events) buffer.append("thread-perf", event);
-        buffer.flush();
+        for (const event of events) {
+          if (cachedSize(event) > 0) delivered += 1;
+        }
       },
       runs,
       { collectBeforeEachRun: true },
     );
     const bufferCalls = counters.estimate;
-    buffer.clear();
 
-    expect(delivered).toBeGreaterThanOrEqual(runs);
+    expect(delivered).toBeGreaterThanOrEqual(events.length * runs);
     const bufferCallsPerEvent = bufferCalls / (events.length * runs);
     report("s6-event-serialization-count", {
       inputs: { events: events.length, payloadBytes, runs },

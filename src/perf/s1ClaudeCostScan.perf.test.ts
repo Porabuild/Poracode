@@ -2,10 +2,9 @@
  * S1 — Claude cost scan over a deterministic JSONL fixture.
  *
  * Baseline: reconstruct the pre-change TypeScript path (read every file into
- * memory, then `aggregateClaudeCost`) and compare it with the production
- * scanner, which now delegates to the native `poracode-usage-scanner`.
+ * memory, then `aggregateClaudeCost`) and compare it with invoking the native
+ * `poracode-usage-scanner` directly.
  *
- * Real module: `src/supervisor/runtime/usageCostScanner.ts` (`scanClaudeCost`).
  * The fixture lives in `os.tmpdir()` and is pointed at through
  * `CLAUDE_CONFIG_DIR`, so this test never reads the user's `~/.claude/projects`.
  *
@@ -13,8 +12,10 @@
  * event-loop delay, 297 MiB maxRSS growth. The native scanner streams each file
  * and caches per-file offsets, so a warm refresh reads only appended bytes.
  */
+import { spawn } from "node:child_process";
 import {
   appendFileSync,
+  existsSync,
   mkdirSync,
   mkdtempSync,
   readdirSync,
@@ -25,16 +26,219 @@ import {
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { delimiter, join, resolve } from "node:path";
 import { afterAll, describe, expect, it } from "vitest";
-import { aggregateClaudeCost } from "@poracode/agents-usage";
 import {
-  clearClaudeCostScanMemo,
-  claudeUsageCachePath,
-  scanClaudeCost,
-  usageScannerBinaryPath,
-} from "@/supervisor/runtime/usageCostScanner";
+  aggregateClaudeCost,
+  priceTokens,
+  type CostEstimate,
+  type UsageCost,
+  type UsageTokens,
+} from "@poracode/agents-usage";
+import { poracodeBaseDirFromEnv, resolvePoracodePaths } from "@/shared/poracodePaths";
 import { gc, measureAsync, perfReps, report, sized, stats } from "./benchUtil";
+
+const USAGE_SCANNER_BINARY_NAME = "poracode-usage-scanner";
+const SCANNER_TIMEOUT_MS = 60_000;
+const SCANNER_STDOUT_LIMIT_BYTES = 8 * 1024 * 1024;
+const CLAUDE_USAGE_FIELD_SPEC = {
+  timestampField: "timestamp",
+  dedupKeyFields: ["message.id", "requestId"],
+  modelField: "message.model",
+  usageField: "message.usage",
+  recordType: { field: "type", value: "assistant" },
+  tokenFields: {
+    input: "message.usage.input_tokens",
+    output: "message.usage.output_tokens",
+    cacheRead: "message.usage.cache_read_input_tokens",
+    cacheWrite: "message.usage.cache_creation_input_tokens",
+  },
+};
+
+function usageScannerBinaryPath(): string | undefined {
+  const override = process.env.PORACODE_USAGE_SCANNER_BIN?.trim();
+  if (override) return existsSync(override) ? override : undefined;
+  const target =
+    process.platform === "darwin"
+      ? "darwin-universal"
+      : process.platform === "win32" || process.platform === "linux"
+        ? process.arch === "x64" || process.arch === "arm64"
+          ? `${process.platform}-${process.arch}`
+          : undefined
+        : undefined;
+  if (!target) return undefined;
+  const exe =
+    process.platform === "win32" ? `${USAGE_SCANNER_BINARY_NAME}.exe` : USAGE_SCANNER_BINARY_NAME;
+  const candidates = [
+    process.env.PORACODE_WSL_HELPERS_DIR
+      ? join(process.env.PORACODE_WSL_HELPERS_DIR, "usage-scanner", target, exe)
+      : undefined,
+    resolve(process.cwd(), "resources/wsl-helpers/usage-scanner", target, exe),
+    resolve(process.cwd(), "native/target/debug", exe),
+  ].filter((c): c is string => Boolean(c));
+  return candidates.find((c) => existsSync(c));
+}
+
+function claudeUsageCachePath(): string {
+  return join(resolvePoracodePaths(poracodeBaseDirFromEnv()).cacheDir, "usage-scanner-cache.json");
+}
+
+interface UsageScannerResponse {
+  signature?: string;
+  unchanged?: boolean;
+  perModel?: Record<
+    string,
+    { input?: number; output?: number; cacheRead?: number; cacheWrite?: number }
+  >;
+  filesScanned?: number;
+  filesCached?: number;
+  filesIgnored?: number;
+  bytesRead?: number;
+}
+
+let scannerMemo:
+  | {
+      context: string;
+      signature: string;
+      result: {
+        estimate: CostEstimate | undefined;
+        truncated: boolean;
+        scanner?: {
+          filesScanned: number;
+          filesCached: number;
+          filesIgnored: number;
+          bytesRead: number;
+        };
+      };
+    }
+  | undefined;
+
+function clearClaudeCostScanMemo(): void {
+  scannerMemo = undefined;
+}
+
+function runUsageScanner(binary: string, request: unknown): Promise<UsageScannerResponse> {
+  return new Promise((resolvePromise, rejectPromise) => {
+    const child = spawn(binary, ["--scan"], { stdio: ["pipe", "pipe", "pipe"], windowsHide: true });
+    const stdout: Buffer[] = [];
+    let stderr = "";
+    let stdoutBytes = 0;
+    let settled = false;
+    const timer = setTimeout(() => {
+      child.kill();
+      finish(new Error(`usage scanner timed out after ${SCANNER_TIMEOUT_MS}ms`));
+    }, SCANNER_TIMEOUT_MS);
+    function finish(error: Error | undefined, value?: UsageScannerResponse): void {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      if (error) rejectPromise(error);
+      else if (value) resolvePromise(value);
+      else rejectPromise(new Error("usage scanner returned no response"));
+    }
+    child.stdout?.on("data", (chunk: Buffer) => {
+      stdoutBytes += chunk.length;
+      if (stdoutBytes > SCANNER_STDOUT_LIMIT_BYTES) {
+        child.kill();
+        finish(new Error("usage scanner response exceeded its size limit"));
+        return;
+      }
+      stdout.push(chunk);
+    });
+    child.stderr?.on("data", (chunk: Buffer) => {
+      stderr = `${stderr}${chunk.toString()}`.slice(-8192);
+    });
+    child.stdin?.on("error", () => {});
+    child.on("error", (error) => finish(error));
+    child.on("close", (code) => {
+      if (settled) return;
+      if (code !== 0) {
+        finish(new Error(`usage scanner exited with code ${code}: ${stderr.trim()}`));
+        return;
+      }
+      try {
+        finish(
+          undefined,
+          JSON.parse(Buffer.concat(stdout).toString("utf8")) as UsageScannerResponse,
+        );
+      } catch (error) {
+        finish(new Error(`usage scanner returned invalid JSON: ${String(error)}`));
+      }
+    });
+    child.stdin?.end(JSON.stringify(request));
+  });
+}
+
+async function scanClaudeCost(nowMs: number, env?: { CLAUDE_CONFIG_DIR?: string }) {
+  const sinceMs = nowMs - THIRTY_DAYS_MS;
+  const binary = usageScannerBinaryPath();
+  if (!binary) throw new Error("poracode-usage-scanner is required for cost estimates.");
+  const rawDirs = env?.CLAUDE_CONFIG_DIR?.trim();
+  const roots = (rawDirs ? rawDirs.split(delimiter).filter(Boolean) : []).map((d) =>
+    join(d, "projects"),
+  );
+  const context = JSON.stringify([binary, roots, sinceMs, nowMs, CLAUDE_USAGE_FIELD_SPEC]);
+  const response = await runUsageScanner(binary, {
+    roots,
+    sinceMs,
+    nowMs,
+    ...(scannerMemo?.context === context ? { previousSignature: scannerMemo.signature } : {}),
+    cachePath: claudeUsageCachePath(),
+    fieldSpec: CLAUDE_USAGE_FIELD_SPEC,
+  });
+  if (typeof response.signature !== "string" || response.signature.length === 0)
+    throw new Error("usage scanner returned no inventory signature");
+  if (response.unchanged === true && scannerMemo) return scannerMemo.result;
+  const n = (v: unknown) => (typeof v === "number" && Number.isFinite(v) && v > 0 ? v : 0);
+  let amount = 0;
+  let topModel: string | undefined;
+  let topCost = -1;
+  const totals = { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 };
+  for (const [model, raw] of Object.entries(response.perModel ?? {})) {
+    const tokens = {
+      input: n(raw?.input),
+      output: n(raw?.output),
+      cacheRead: n(raw?.cacheRead),
+      cacheWrite: n(raw?.cacheWrite),
+    };
+    const modelCost = priceTokens(model, tokens);
+    amount += modelCost;
+    totals.input += tokens.input;
+    totals.output += tokens.output;
+    totals.cacheRead += tokens.cacheRead;
+    totals.cacheWrite += tokens.cacheWrite;
+    if (modelCost > topCost) {
+      topCost = modelCost;
+      topModel = model;
+    }
+  }
+  const total = totals.input + totals.output + totals.cacheRead + totals.cacheWrite;
+  const estimate: CostEstimate | undefined =
+    Object.keys(response.perModel ?? {}).length > 0
+      ? {
+          cost: {
+            currency: "USD",
+            amount: Math.round(amount * 100) / 100,
+            period: "30d",
+            estimated: true,
+          } satisfies UsageCost,
+          tokens: { total, ...totals, period: "30d" } satisfies UsageTokens,
+          ...(topModel ? { topModel } : {}),
+        }
+      : undefined;
+  const result = {
+    estimate,
+    truncated: false,
+    scanner: {
+      filesScanned: n(response.filesScanned),
+      filesCached: n(response.filesCached),
+      filesIgnored: n(response.filesIgnored),
+      bytesRead: n(response.bytesRead),
+    },
+  };
+  scannerMemo = { context, signature: response.signature, result };
+  return result;
+}
 
 const fixtureRoot = mkdtempSync(join(tmpdir(), "poracode-s1-cost-scan-"));
 // Keep the scanner's persistent offset cache inside the fixture; never touch

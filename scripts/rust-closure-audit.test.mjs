@@ -235,6 +235,70 @@ void test("a production launcher reference closes the packaged binary gap", () =
   assert.deepEqual(report.findings, []);
 });
 
+void test("a native crate production launcher reference satisfies packaged helper checks while self-crate or cfg(test) refs block", () => {
+  const root = cleanFixture();
+  writeFixtureFile(
+    root,
+    "native/Cargo.toml",
+    `[workspace]
+members = [
+  "hostd",
+  "execd",
+]
+`,
+  );
+  writeFixtureFile(
+    root,
+    "native/hostd/Cargo.toml",
+    `[package]
+name = "hostd"
+`,
+  );
+  writeFixtureFile(
+    root,
+    "native/execd/Cargo.toml",
+    `[package]
+name = "execd"
+`,
+  );
+  writeFixtureFile(
+    root,
+    "scripts/build-desktop-artifact.mjs",
+    'const execdResources = "resources/execd";\n',
+  );
+  writeFixtureFile(
+    root,
+    "native/execd/src/main.rs",
+    'pub const SELF_NAME: &str = "poracode-execd";\n',
+  );
+  writeFixtureFile(
+    root,
+    "native/hostd/src/lib.rs",
+    `pub fn ok() {}
+#[cfg(test)]
+mod tests {
+  const TEST_ONLY: &str = "poracode-execd";
+}
+`,
+  );
+
+  const blocked = runClosureAudit({ repoRoot: root });
+  assert.equal(blocked.ok, false);
+  assert.deepEqual(
+    blocked.blocking.map((finding) => finding.id),
+    ["binary:poracode-execd"],
+  );
+
+  writeFixtureFile(
+    root,
+    "native/hostd/src/lib.rs",
+    'pub const EXECD_BIN: &str = "poracode-execd";\n',
+  );
+  const passed = runClosureAudit({ repoRoot: root });
+  assert.equal(passed.ok, true);
+  assert.deepEqual(passed.findings, []);
+});
+
 void test("CLI emits JSON and exits nonzero for an unlisted gap", () => {
   const root = cleanFixture();
   writeFixtureFile(

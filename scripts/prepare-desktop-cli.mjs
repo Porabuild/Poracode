@@ -20,9 +20,9 @@ export function prepareDesktopCli(options) {
   const closure = readRuntimeClosure(options.mainBundleDir);
   if (
     !closure.files.some((file) => file.path === "server.cjs") ||
-    !closure.files.some((file) => file.path === "supervisor.cjs")
+    !closure.files.some((file) => file.path === "sidecarEntry.cjs")
   )
-    throw new Error("Desktop CLI requires the frozen server and supervisor runtime closure.");
+    throw new Error("Desktop CLI requires the frozen server and sidecar runtime closure.");
   const files = new Map();
   const publish = (relative, bytes, expectedSha) => {
     if (!desktopCliRelativePath(relative))

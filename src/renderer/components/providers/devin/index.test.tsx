@@ -1,11 +1,37 @@
-import { primaryModelChoices } from "../modelPickerLayout";
 // @vitest-environment node
-import type { ThreadConfig } from "@/shared/contracts";
+import type { AgentCapability, ThreadConfig } from "@/shared/contracts";
 import { describe, expect, it, vi } from "vitest";
+import { primaryModelChoices } from "../modelPickerLayout";
 import { getComposerControls, getConfigNormalizer } from "../providerComposer";
 import { getTitleGenDefaults } from "../titleGen";
-import { devinDefaultCapabilities } from "@/supervisor/agents/devin/detection";
 import "./index";
+
+const devinDefaultCapabilities: AgentCapability = {
+  models: [],
+  efforts: [],
+  modelEfforts: {},
+  modes: ["agent", "plan"],
+  approvalPolicies: [
+    { id: "normal", label: "Normal" },
+    { id: "accept-edits", label: "Accept Edits" },
+    { id: "smart", label: "Smart" },
+    { id: "bypass", label: "Trusted" },
+  ],
+  sandboxModes: [],
+  supportsResume: true,
+  supportsOneShot: true,
+  utilityRank: 48,
+  supportsDirectInput: true,
+  liveInputMode: "terminal",
+  presentationMode: "terminal",
+  presentationModes: ["terminal", "gui"],
+  mcpScope: { terminal: "none", gui: "launch" },
+  defaultApprovalPolicy: "bypass",
+  presentationCapabilities: { gui: { defaultApprovalPolicy: "bypass" } },
+  bypassPermissions: { approvalPolicy: "bypass" },
+  autoApproval: { approvalPolicy: "smart" },
+  settingDefs: [],
+};
 
 describe("Devin presentation defaults", () => {
   const guiInput = (approvalPolicy?: string) => ({

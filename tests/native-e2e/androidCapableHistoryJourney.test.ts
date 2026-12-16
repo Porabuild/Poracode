@@ -67,9 +67,9 @@ function artifactFixture(root: string): { entrypoint: string; supervisor: string
   const dir = join(root, "host-main");
   mkdirSync(dir, { recursive: true });
   const entrypoint = join(dir, "server.cjs");
-  const supervisor = join(dir, "supervisor.cjs");
+  const supervisor = join(dir, "sidecarEntry.cjs");
   writeFileSync(entrypoint, "// fixture server\n");
-  writeFileSync(supervisor, "// fixture supervisor\n");
+  writeFileSync(supervisor, "// fixture sidecar\n");
   return { entrypoint, supervisor };
 }
 

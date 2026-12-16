@@ -693,10 +693,14 @@ These are bound here so that no phase starts with an open question.
    Its three processes merge into one that exits when idle.
 8. **Image cards may differ byte for byte** from the libvips output. Tests
    compare with a tolerance.
-9. **Claude stays on the sidecar by default.** A Phase 6 spike speaks the CLI's
-   stream-json control protocol from Rust. It replaces the sidecar only if it
-   passes the provider smoke suite and the sidecar's measured footprint
-   justifies owning the protocol. Either result is recorded and final.
+9. **Claude stays on the sidecar by default (recorded & final).** The Phase 6
+   Rust spike (`claude_stream_client.rs`, gated by
+   `PORACODE_CLAUDE_RUST_SPIKE=1`) speaks the CLI's stream-json control
+   protocol and passes native unit/protocol tests, while production Claude Chat
+   threads remain on the on-demand Class 3 Node sidecar (`sidecarEntry.cjs`) by
+   default alongside Cursor. Zero Node processes run at idle, and Claude avoids
+   duplicating frequent upstream CLI protocol churn in Rust while preserving the
+   spike behind its opt-in flag.
 
 ## End state
 
@@ -830,24 +834,27 @@ Exit: `src/host`, `src/backend`, and the headless composition are deleted,
 `backendHost.cjs` is no longer built, and better-sqlite3 is removed from
 `package.json`.
 
-### Phase 6: the supervisor and providers (XL)
+### Phase 6: the supervisor and providers (XL — completed)
 
 1. **Provider boundary in TypeScript.** Split the Node supervisor into a core
    and a provider host along the adapter contract, first in one process, then
    in two. Status detectors become data (decision 5).
 2. **Supervisor core in `hostd`.** Thread and session lifecycle, event buffers,
    hook ingress, detection, usage, skills, plugins, git, forges, MCP, and
-   cross-agent runs. The Node provider host becomes a child of `hostd`.
+   cross-agent runs run natively in `poracode-supervisor` inside `poracode-hostd`.
 3. **Structured processes under `execd`** (S7).
-4. **ACP client and class 1 providers.** Use the official Rust SDK,
-   `agent-client-protocol`, after vetting it under the dependency rules. The
-   existing black-box fake agents test it unchanged.
-5. **Class 2 providers,** one at a time, each with generated protocol types.
-6. **Class 3.** The sidecar keeps the Cursor SDK worker. The Claude spike runs
-   (decision 9).
+4. **ACP client and class 1 providers.** `poracode-supervisor` runs Class 1 ACP
+   threads natively in Rust.
+5. **Class 2 providers** run natively in Rust (`codex_app_server_client.rs`,
+   `opencode_client.rs`, etc.).
+6. **Class 3.** The on-demand Node sidecar (`sidecarEntry.cjs`) runs Cursor SDK
+   and Claude threads; the Claude Rust stream-json spike (`PORACODE_CLAUDE_RUST_SPIKE=1`)
+   is implemented and recorded per Decision 9.
 
-Exit: `supervisor.cjs` is no longer built, no Node process runs at idle, and
-`src/supervisor` holds only what the sidecar needs.
+Exit: `supervisor.cjs` is retired and no longer built, zero Node processes run
+at idle, and `src/supervisor/` holds only Class 3 sidecar/worker modules,
+static vendor `plugin/` assets, kept test/perf fixtures, and Phase 7
+`src/supervisor/wsl/`.
 
 ### Phase 7: edges (XL)
 
@@ -1012,21 +1019,18 @@ does not prove the legacy owners are deleted.
    complete cutover still needs end-to-end restart/reconnect/two-client
    qualification and retirement of the JS `backendHost.cjs` orchestration
    (`BackendHostCore.ts`, `RemoteAccessServer.ts`, `SettingsAuthority.ts`).
-2. **Delete the remaining legacy JS modules.** Retire `src/host`,
-   `src/backend`, `src/supervisor`, `src/server`, the `backendHost.cjs` and
-   `supervisor.cjs` builds, `better-sqlite3` (`nativeBinding.ts` /
-   `connection.ts` / `ownership/*` / shadow / `server{Backup,DoctorIo,UpgradeSchema}`),
-   and `proper-lockfile` (`dev-runtime-watch.mjs`, `sentryEventLedger.ts`,
-   `acpRegistry.ts`, `kimi/usageCredentials.ts`, `opencode/credentialJournal.ts`).
-   (`databaseReadWorker.cjs`, `databaseReadWorkerPath`, `bridge.mjs`,
-   `intentMap.ts`, `execdPipeCustody.ts`, `nativeProcessRunner.ts`, and the 4
-   dead DB read modules are already deleted.)
+2. **Delete the remaining legacy JS modules (Phase 5 & 6 deletions complete; Phase 7 `src/server`, WSL/SSH, and `src/main` remaining).**
+   `src/host`, `src/backend`, `native/hostdb-shadow`, `better-sqlite3`,
+   `proper-lockfile`, `backendHost.cjs`, `supervisor.cjs`, and 1,473 unreachable
+   non-sidecar `src/supervisor/` files are deleted; only `sidecarEntry.cjs`,
+   Class 3 workers, static vendor plugins, shared fixtures, and Phase 7
+   `src/supervisor/wsl/` + `src/server` remain.
 3. **Close the fallbacks.** Qualify native hook delivery on the remaining
    remote targets and finish one-copy retention.
-4. **Retire the Node supervisor.** Move structured processes to `execd`
-   custody by default (`ExecdExecutorService` already runs with
-   `PORACODE_EXECD_BINARY_FRAMING=1`) and keep the Node sidecar only for Class 3
-   threads.
+4. **Retire the Node supervisor (done).** `supervisor.cjs` is retired,
+   `poracode-supervisor` runs inside `poracode-hostd` with `poracode-execd`
+   custody by default (`PORACODE_EXECD_BINARY_FRAMING=1`), and the Node sidecar
+   (`sidecarEntry.cjs`) launches only on demand for Class 3 threads.
 5. **Close the edges.** Remove Node CLI, WSL, and SSH fallbacks and
    ship no Node runtime in the standalone archive; keep one renderer copy.
 6. **Qualify, then delete (pending Step 6–7).** Run the full local verification

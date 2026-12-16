@@ -1,12 +1,10 @@
 import { describe, expect, it, vi } from "vitest";
 import { createLocalIpcHandlers } from "@/main/ipc/localHandlers";
-import { createSupervisorIpcHandlers } from "@/supervisor/ipcHandlers";
 import {
   createInvokeBridge,
   createProcedureBridge,
   ipcProcedureMap,
   MAIN_LOCAL_PROCEDURE_NAMES,
-  type MainLocalProcedureName,
 } from "./ipc";
 
 describe("ipcProcedureMap", () => {
@@ -102,35 +100,5 @@ describe("ipcProcedureMap", () => {
     });
 
     expect(Object.keys(handlers).sort()).toEqual([...MAIN_LOCAL_PROCEDURE_NAMES].sort());
-  });
-
-  it("covers every supervisor procedure with a dispatcher handler", () => {
-    const runtime = new Proxy(
-      {},
-      {
-        get: () => vi.fn<(...args: never[]) => unknown>(),
-      },
-    ) as never;
-    const handlers = createSupervisorIpcHandlers(runtime);
-    const supervisorProcedureNames = Object.keys(ipcProcedureMap).filter(
-      (name) => !MAIN_LOCAL_PROCEDURE_NAMES.includes(name as MainLocalProcedureName),
-    );
-
-    expect(Object.keys(handlers).sort()).toEqual(supervisorProcedureNames.sort());
-  });
-
-  it("returns LSP request results from the supervisor dispatcher", async () => {
-    const result = { items: [{ label: "completion" }] };
-    const runtime = {
-      lspManager: {
-        sendMessage: vi.fn<() => Promise<unknown>>().mockResolvedValue(result),
-      },
-    } as never;
-
-    const handlers = createSupervisorIpcHandlers(runtime);
-
-    await expect(handlers.lspSendMessage({ sessionId: "session", message: {} })).resolves.toBe(
-      result,
-    );
   });
 });

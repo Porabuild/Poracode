@@ -189,7 +189,7 @@ export function resolveDesktopResourceDirs(): DesktopResourceDirs {
   }
   return {
     mainBundleDir: __dirname,
-    supervisorPath: join(__dirname, "supervisor.cjs"),
+    supervisorPath: join(__dirname, "sidecarEntry.cjs"),
     backendHostPath,
     remoteHttpBridgePath: join(__dirname, "remoteHttpBridge.cjs"),
     wslHelpersDir: bundledOrResourcesDir("wsl-helpers"),

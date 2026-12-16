@@ -1,9 +1,43 @@
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
-import type { RuntimeEvent, Thread } from "@/shared/contracts";
+import type { GoalItemPayload, RuntimeEvent, Thread } from "@/shared/contracts";
 import type { PersistedRuntimeItem } from "@/shared/ipc";
 import type { RemoteThreadSnapshot } from "@/shared/remote";
-import { startGoalItemEvents, updateGoalItemEvents } from "@/supervisor/agents/goalRuntime";
 import { selectThreadGoalDockState } from "../components/thread/threadGoalState";
+
+function startGoalItemEvents(
+  threadId: string,
+  itemId: string,
+  payload: GoalItemPayload,
+): RuntimeEvent[] {
+  const startedPayload =
+    payload.status === "active" &&
+    (payload.updatedAt === undefined || payload.timeUsedSeconds === undefined)
+      ? {
+          ...payload,
+          timeUsedSeconds: payload.timeUsedSeconds ?? 0,
+          updatedAt: payload.updatedAt ?? Date.now() / 1000,
+        }
+      : payload;
+  return [
+    { type: "item.started", threadId, itemId, itemType: "goal", payload: startedPayload },
+    { type: "item.completed", threadId, itemId },
+  ];
+}
+
+function updateGoalItemEvents(
+  threadId: string,
+  itemId: string,
+  payload: GoalItemPayload,
+): RuntimeEvent[] {
+  const updatedPayload =
+    payload.status === "active" && payload.updatedAt === undefined
+      ? { ...payload, updatedAt: Date.now() / 1000 }
+      : payload;
+  return [
+    { type: "item.updated", threadId, itemId, payload: updatedPayload },
+    { type: "item.completed", threadId, itemId },
+  ];
+}
 import { useAppStore } from "./appStore";
 import {
   boundVisibleThreadRuntimeWindows,

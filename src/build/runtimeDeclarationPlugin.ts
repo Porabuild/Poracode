@@ -191,10 +191,10 @@ export function runtimeDeclarationPlugin(
         entry,
         sourceHash: declaration.sourceHash,
         captureProtocolVersion: RUNTIME_CAPTURE_PROTOCOL_VERSION,
-        settingsServiceVersion: entry === "supervisor" ? SUPERVISOR_SETTINGS_SERVICE_VERSION : 0,
+        settingsServiceVersion: entry === "sidecarEntry" ? SUPERVISOR_SETTINGS_SERVICE_VERSION : 0,
         files,
         dependencies: [...dependencies].sort(),
-        resources: entry === "supervisor" ? declaration.resources : [],
+        resources: entry === "sidecarEntry" ? declaration.resources : [],
       });
       this.emitFile({
         type: "asset",

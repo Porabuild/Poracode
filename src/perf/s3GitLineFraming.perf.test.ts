@@ -10,10 +10,19 @@
  * Candidate: 2 MiB ~1.8 ms, 20 MiB ~19.5 ms.
  */
 import { describe, expect, it } from "vitest";
-import { gitExecResponseLineCap } from "@/supervisor/git/gitExecWorkerClient";
 import { measure, perfReps, report, sized } from "./benchUtil";
 
 const MAX_STDOUT_LINE_BYTES = 64 * 1024 * 1024;
+const RESPONSE_PAYLOAD_COPIES = 2;
+const JSON_ESCAPE_EXPANSION = 2;
+const RESPONSE_LINE_ENVELOPE_BYTES = 64 * 1024;
+
+function gitExecResponseLineCap(maxBuffer: number, requestLineBytes = 0): number {
+  const escapedPayload =
+    maxBuffer * RESPONSE_PAYLOAD_COPIES * JSON_ESCAPE_EXPANSION +
+    requestLineBytes * JSON_ESCAPE_EXPANSION;
+  return Math.max(MAX_STDOUT_LINE_BYTES, escapedPayload) + RESPONSE_LINE_ENVELOPE_BYTES;
+}
 
 type GitExecWorkerResponse = {
   id: number;

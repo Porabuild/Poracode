@@ -137,7 +137,7 @@ function writeFixture() {
   writeFileSync(
     join(mainBundleDir, "server.ssh-runtime-manifest.json"),
     `${JSON.stringify({
-      version: 4,
+      version: 5,
       entry: "server",
       sourceHash,
       captureProtocolVersion: 1,

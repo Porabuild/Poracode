@@ -375,10 +375,9 @@ void test("real repository resolves the E1 tooling inputs structurally", () => {
     "sidecarEntry",
     "sshEnvironmentWorker",
     "sshRuntimeBundle",
-    "supervisor",
     "wslStagingWorker",
   ]);
-  assert.ok(entries.manifestNames.includes("supervisor"));
+  assert.ok(entries.manifestNames.includes("sidecarEntry"));
   assert.ok(entries.manifestNames.includes("server"));
   const resolver = createResolver({ rootDir: repoRoot });
   const resolved = resolver.resolve(

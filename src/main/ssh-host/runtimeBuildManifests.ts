@@ -40,7 +40,7 @@ export function readRuntimeBuildManifests(mainBundleDir: string): RuntimeBuildMa
         manifest.entry !== entry ||
         manifest.sourceHash !== RUNTIME_BUILD_SOURCE_HASH ||
         manifest.settingsServiceVersion !==
-          (entry === "supervisor" ? SUPERVISOR_SETTINGS_SERVICE_VERSION : 0)
+          (entry === "sidecarEntry" ? SUPERVISOR_SETTINGS_SERVICE_VERSION : 0)
       )
         throw new Error("Runtime build declaration differs.");
       for (const file of manifest.files) {

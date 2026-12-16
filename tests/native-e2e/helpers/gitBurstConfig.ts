@@ -1,6 +1,7 @@
 import { join } from "node:path";
-import { GIT_NETWORK_TIMEOUT } from "../../../src/supervisor/git/exec.ts";
-import { GIT_SLOW_FETCH_EXECUTION_MS } from "../../../src/supervisor/git/gitProcessAdmission.ts";
+
+const GIT_NETWORK_TIMEOUT = 30_000;
+const GIT_SLOW_FETCH_EXECUTION_MS = 10_000;
 import {
   GIT_BURST_BOUND_STEER_ECHO_MS,
   GIT_BURST_BOUND_STEER_EXEC_MS,

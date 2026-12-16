@@ -22,14 +22,14 @@ async function fixture() {
   const code = "module.exports = 'synthetic runtime';\n";
   const manifest = {
     version: SSH_RUNTIME_MANIFEST_VERSION,
-    entry: "supervisor",
+    entry: "sidecarEntry",
     sourceHash,
     captureProtocolVersion: 1,
     // The fixture declares the future service. Current production does not.
     settingsServiceVersion: 1,
     files: [
       {
-        path: "supervisor.cjs",
+        path: "sidecarEntry.cjs",
         format: "commonjs",
         bytes: Buffer.byteLength(code),
         sha256: createHash("sha256").update(code).digest("hex"),
@@ -38,8 +38,8 @@ async function fixture() {
     dependencies: [],
     resources: [],
   };
-  const path = join(root, sshRuntimeManifestFileName("supervisor"));
-  await writeFile(join(root, "supervisor.cjs"), code);
+  const path = join(root, sshRuntimeManifestFileName("sidecarEntry"));
+  await writeFile(join(root, "sidecarEntry.cjs"), code);
   await writeFile(path, JSON.stringify(manifest));
   return { root, manifest, path, code };
 }
@@ -48,7 +48,7 @@ it("checks the declared source, entry and complete code before returning metadat
   const { root, manifest } = await fixture();
   const verified = await readVerifiedRuntimeManifest({
     root,
-    entry: "supervisor",
+    entry: "sidecarEntry",
     sourceHash,
     settingsServiceVersion: 1,
   });
@@ -60,6 +60,12 @@ it.each([
     label: "released v2",
     mutate: (manifest: Record<string, unknown>) => {
       manifest.version = 2;
+    },
+  },
+  {
+    label: "retired v4",
+    mutate: (manifest: Record<string, unknown>) => {
+      manifest.version = 4;
     },
   },
   {
@@ -93,7 +99,7 @@ it.each([
   await expect(
     readVerifiedRuntimeManifest({
       root,
-      entry: "supervisor",
+      entry: "sidecarEntry",
       sourceHash,
       settingsServiceVersion: 1,
     }),
@@ -102,11 +108,11 @@ it.each([
 
 it("refuses a changed chunk even when its path and byte length are unchanged", async () => {
   const { root, code } = await fixture();
-  await writeFile(join(root, "supervisor.cjs"), code.replace("synthetic", "different"));
+  await writeFile(join(root, "sidecarEntry.cjs"), code.replace("synthetic", "different"));
   await expect(
     readVerifiedRuntimeManifest({
       root,
-      entry: "supervisor",
+      entry: "sidecarEntry",
       sourceHash,
       settingsServiceVersion: 1,
     }),
@@ -119,28 +125,28 @@ it("refuses missing, duplicate, traversing and oversized closures", async () => 
   for (const files of [
     [],
     [file, file],
-    [file, { ...file, path: "Supervisor.cjs" }],
-    [{ ...file, path: "../supervisor.cjs" }],
+    [file, { ...file, path: "SidecarEntry.cjs" }],
+    [{ ...file, path: "../sidecarEntry.cjs" }],
     [file, { ...file, path: "chunks/NODE_MODULES/escape.js" }],
-    [{ ...file, path: "supervisor.cjs:stream.js" }],
+    [{ ...file, path: "sidecarEntry.cjs:stream.js" }],
     [{ ...file, bytes: RUNTIME_CODE_MAX_TOTAL_BYTES + 1 }],
   ]) {
     await writeFile(path, JSON.stringify({ ...manifest, files }));
     await expect(
       readVerifiedRuntimeManifest({
         root,
-        entry: "supervisor",
+        entry: "sidecarEntry",
         sourceHash,
         settingsServiceVersion: 1,
       }),
     ).rejects.toThrow(/runtime|too small|too big|duplicate|canonical/i);
   }
   await writeFile(path, JSON.stringify(manifest));
-  await rm(join(root, "supervisor.cjs"));
+  await rm(join(root, "sidecarEntry.cjs"));
   await expect(
     readVerifiedRuntimeManifest({
       root,
-      entry: "supervisor",
+      entry: "sidecarEntry",
       sourceHash,
       settingsServiceVersion: 1,
     }),
@@ -153,7 +159,7 @@ it("refuses canceled admission and leaves manifest/source bytes untouched", asyn
   await expect(
     readVerifiedRuntimeManifest({
       root,
-      entry: "supervisor",
+      entry: "sidecarEntry",
       sourceHash,
       settingsServiceVersion: 1,
       signal: AbortSignal.abort(),

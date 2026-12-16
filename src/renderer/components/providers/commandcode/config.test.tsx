@@ -1,12 +1,37 @@
 // @vitest-environment node
 import { describe, expect, it, vi } from "vitest";
-import type { AgentStatus } from "@/shared/contracts";
-import { defaultCommandCodeCapabilities } from "@/supervisor/agents/commandcode/detection";
+import type { AgentCapability, AgentStatus } from "@/shared/contracts";
 import { resolveModelValue, resolveProviderDraftConfig } from "../../thread/threadDraftViewHelpers";
 import { getComposerControls, getConfigNormalizer } from "../providerComposer";
 import "./index";
 
-const terminal = defaultCommandCodeCapabilities;
+const terminal: AgentCapability = {
+  models: [],
+  subProviders: [],
+  modelSubProvider: {},
+  modelEfforts: {},
+  efforts: [],
+  modes: ["agent", "plan"],
+  approvalPolicies: [
+    { id: "default", label: "Default" },
+    { id: "auto_edit", label: "Auto-accept edits" },
+    { id: "dont-ask", label: "Don't ask (deny)" },
+    { id: "yolo", label: "Trusted" },
+  ],
+  sandboxModes: [],
+  supportsResume: true,
+  supportsOneShot: true,
+  utilityRank: 60,
+  supportsDirectInput: true,
+  requiresWorkspaceLocalAttachments: true,
+  liveInputMode: "terminal",
+  presentationMode: "terminal",
+  presentationModes: ["terminal", "gui"],
+  defaultApprovalPolicy: "yolo",
+  bypassPermissions: { approvalPolicy: "yolo" },
+  mcpScope: { terminal: "launch", gui: "launch" },
+  settingDefs: [],
+};
 const gui = {
   ...terminal,
   presentationMode: "gui" as const,

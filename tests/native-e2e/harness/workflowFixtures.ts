@@ -1,12 +1,21 @@
+import type { ToolCallWorkflow } from "../../../src/shared/contracts.ts";
 import { workflowRunSchema } from "../../../src/shared/contracts/workflowTranscript.ts";
 import { runtimeEventSchema } from "../../../src/shared/contracts/runtimeEvent.ts";
 import { LabHttpError } from "./labAuth.ts";
 import { FIXTURE_THREAD_ID } from "./labFixtures.ts";
-import {
-  canonicalWorkflowPayload,
-  rejectedWorkflowPayload,
-} from "../../../src/supervisor/agents/claude/workflowRegistration.testFixtures.ts";
 import { runtimeItemPresentationSnapshot } from "../../../src/shared/runtimeItemPresentationSnapshot.ts";
+
+function canonicalWorkflowPayload(reference: ToolCallWorkflow) {
+  return { name: "Workflow", status: "success" as const, workflow: reference };
+}
+
+function rejectedWorkflowPayload(reference: ToolCallWorkflow, message: string) {
+  return {
+    ...canonicalWorkflowPayload(reference),
+    status: "error" as const,
+    result: `<tool_use_error>${message}</tool_use_error>`,
+  };
+}
 
 export const WORKFLOW_FIXTURE_RUN_ID = "wf-native-fixture";
 export const WORKFLOW_FIXTURE_REFERENCE = {

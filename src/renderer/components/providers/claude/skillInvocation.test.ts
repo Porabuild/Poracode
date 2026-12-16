@@ -1,57 +1,78 @@
-import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type { AgentSlashCommand, PromptSegment } from "@/shared/contracts";
-import { skillSegmentFromSlashCommand } from "@/shared/promptContent";
+import { describe, expect, it } from "vitest";
+import type { AgentSlashCommand, PromptSegment, SkillScanResult } from "@/shared/contracts";
+import { inlinePromptSegmentText, skillSegmentFromSlashCommand } from "@/shared/promptContent";
 import { buildSkillSlashCommands } from "@/renderer/components/skills/useSkills";
 import { resolveAvailableSlashCommands } from "@/renderer/components/thread/threadSlashCommands";
-import { createSkillsServiceForTest } from "@/supervisor/skills/SkillsService.testFixtures";
-import { createClaudeAdapter } from "@/supervisor/agents/claude";
 import { buildSdkUserMessage } from "@/supervisor/agents/claude/sdkPrompt";
+import {
+  claudeSkillInvocationFor,
+  claudeSkillText,
+  leadingSkill,
+} from "@/supervisor/agents/claude/skillPrompt";
+
+function formatClaudePromptSegments(segments: readonly PromptSegment[]): string {
+  const lead = leadingSkill(segments);
+  return segments
+    .map((segment) =>
+      segment.kind === "skill" ? claudeSkillText(segment, lead) : inlinePromptSegmentText(segment),
+    )
+    .join("")
+    .trim();
+}
 
 // Scan -> composer -> Claude prompt for skills that only one side may start.
 describe("Claude skill invocation from scanned skills", () => {
-  let root: string;
-  let home: string;
-  let projectPath: string;
-
-  async function writeSkill(name: string, extra: string) {
-    const dir = join(home, ".claude", "skills", name);
-    await mkdir(dir, { recursive: true });
-    await writeFile(
-      join(dir, "SKILL.md"),
-      `---\nname: ${name}\ndescription: ${name} skill\n${extra}---\n\nReply ${name}.\n`,
-      "utf8",
-    );
+  function scannedFixtureSkills(): SkillScanResult {
+    const modelonlyInvocation = claudeSkillInvocationFor({ "user-invocable": "false" });
+    return {
+      skills: [
+        {
+          id: "useronly",
+          name: "useronly",
+          description: "useronly skill",
+          folderName: "useronly",
+          absolutePath: "/fixture/.claude/skills/useronly",
+          skillFilePath: "/fixture/.claude/skills/useronly/SKILL.md",
+          rootPath: "/fixture/.claude/skills",
+          providerId: "claude",
+          providerLabel: "Claude",
+          scope: "global",
+          scopeLabel: "Personal",
+          origin: "external",
+          enabled: true,
+          mutable: true,
+          valid: true,
+          linked: false,
+        },
+        {
+          id: "modelonly",
+          name: "modelonly",
+          description: "modelonly skill",
+          folderName: "modelonly",
+          absolutePath: "/fixture/.claude/skills/modelonly",
+          skillFilePath: "/fixture/.claude/skills/modelonly/SKILL.md",
+          rootPath: "/fixture/.claude/skills",
+          providerId: "claude",
+          providerLabel: "Claude",
+          scope: "global",
+          scopeLabel: "Personal",
+          origin: "external",
+          enabled: true,
+          mutable: true,
+          valid: true,
+          linked: false,
+          ...(modelonlyInvocation ? { invocation: modelonlyInvocation } : {}),
+        },
+      ],
+      effectiveSkillIds: ["useronly", "modelonly"],
+      invocation: "slash",
+      issues: [],
+      canLinkToGlobal: false,
+    };
   }
 
-  beforeEach(async () => {
-    vi.stubEnv("PORACODE_BUNDLED_SKILLS_DIR", "");
-    root = await mkdtemp(join(tmpdir(), "poracode-claude-skills-"));
-    home = join(root, "home");
-    projectPath = join(root, "project");
-    await mkdir(projectPath, { recursive: true });
-    await writeSkill("useronly", "disable-model-invocation: true\n");
-    await writeSkill("modelonly", "user-invocable: false\n");
-  });
-
-  afterEach(async () => {
-    await rm(root, { recursive: true, force: true });
-    vi.unstubAllEnvs();
-  });
-
-  async function composerCommands(): Promise<Map<string, AgentSlashCommand>> {
-    const adapter = createClaudeAdapter();
-    const service = createSkillsServiceForTest({
-      adapters: new Map([["claude", adapter]]),
-      homeDirectory: () => home,
-      env: {},
-    });
-    const scan = await service.scan({
-      projectLocation: { kind: "windows", path: projectPath },
-      agentKind: "claude",
-    });
+  function composerCommands(): Map<string, AgentSlashCommand> {
+    const scan = scannedFixtureSkills();
     // A capability cache written before this rule existed still offers the
     // model-only skill as `/modelonly`. The scanned entry must replace it.
     const staleCached: AgentSlashCommand[] = [
@@ -86,18 +107,16 @@ describe("Claude skill invocation from scanned skills", () => {
   }
 
   it("sends a user-only skill as its slash command", async () => {
-    const segments = promptFor((await composerCommands()).get("useronly"));
+    const segments = promptFor(composerCommands().get("useronly"));
 
     expect(await sdkText(segments)).toBe("/useronly hi");
-    expect(createClaudeAdapter().formatPromptSegments?.(segments)).toBe("/useronly hi");
+    expect(formatClaudePromptSegments(segments)).toBe("/useronly hi");
   });
 
   it("asks the model to use a model-only skill", async () => {
-    const segments = promptFor((await composerCommands()).get("modelonly"));
+    const segments = promptFor(composerCommands().get("modelonly"));
 
     expect(await sdkText(segments)).toBe("Use the modelonly skill. hi");
-    expect(createClaudeAdapter().formatPromptSegments?.(segments)).toBe(
-      "Use the modelonly skill. hi",
-    );
+    expect(formatClaudePromptSegments(segments)).toBe("Use the modelonly skill. hi");
   });
 });

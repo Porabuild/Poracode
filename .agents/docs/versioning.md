@@ -567,7 +567,7 @@ The PWA's separate localStorage cache and the publisher's feed shape are unchang
 - **SSH runtime build manifest**
   - Version constant: `src/shared/sshRuntimeManifest.ts` `SSH_RUNTIME_MANIFEST_VERSION`
   - Mirrored copies / consumers: Source declaration, resource inventory, archive builders and packaging
-  - Old artifacts: V4 adds a closed `pty-job-owner` resource kind. Prior closed readers refuse it; existing two-resource artifacts remain valid. Native source, helper bytes and staged resource hashes must agree. Future declarations refuse before cache/staging effects.
+  - Old artifacts: V4 adds a closed `pty-job-owner` resource kind. V5 retires the `supervisor` entry (`supervisor.cjs`) in favor of the Class 3 `sidecarEntry` (`sidecarEntry.cjs`). Prior closed readers refuse newer versions; legacy v4 manifests are refused before cache/staging effects. Native source, helper bytes and staged resource hashes must agree. Future declarations refuse before cache/staging effects.
 - **Preassembled SSH runtime archive**
   - Version constant: `src/host/ssh/runtimeArchive.ts` `SSH_RUNTIME_ARCHIVE_MANIFEST_VERSION`
   - Mirrored copies / consumers: `scripts/build-ssh-runtime-archive.mjs`

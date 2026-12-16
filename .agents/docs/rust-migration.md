@@ -10,8 +10,8 @@ The current compositions are described in [architecture.md](architecture.md).
 Concrete components include [poracode-hostd](../../native/hostd/src/main.rs),
 the [host owner lease](../../src/shared/hostOwnership/hostOwnerLease.ts), the
 [data-custody fence](../../src/shared/hostOwnership/hostDataFence.ts), the
-[provider registry](../../src/supervisor/agents/registry.ts), and the
-[managed PTY runtime](../../src/supervisor/pty/managedPty.ts).
+[native provider registry](../../native/crates/poracode-supervisor/src/lib.rs) (formerly `src/supervisor/agents/registry.ts`), and the
+[managed PTY runtime](../../native/hostd/src/native_supervisor/terminal.rs).
 
 ## Ownership and scope
 

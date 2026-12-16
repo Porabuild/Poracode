@@ -27,7 +27,7 @@ import { nativeLauncherSourceFingerprint } from "./nativeLauncherIdentity";
 const taskRequire = createRequire(import.meta.url);
 const roots: string[] = [];
 const fixtureDependencies = Object.fromEntries(
-  SSH_RUNTIME_ENTRY_CONFIG.supervisor.map((name) => [name, "fixture"]),
+  SSH_RUNTIME_ENTRY_CONFIG.sidecarEntry.map((name) => [name, "fixture"]),
 );
 afterEach(async () => {
   await Promise.all(roots.splice(0).map((root) => rm(root, { recursive: true, force: true })));
@@ -114,7 +114,7 @@ function options(root: string, entryPath: string) {
 async function manifest(root: string) {
   return sshRuntimeBuildManifestSchema.parse(
     JSON.parse(
-      await readFile(join(root, "out/supervisor.ssh-runtime-manifest.json"), "utf8"),
+      await readFile(join(root, "out/sidecarEntry.ssh-runtime-manifest.json"), "utf8"),
     ) as unknown,
   );
 }
@@ -261,7 +261,7 @@ it("refuses a bundled application module outside the declared source roots", asy
     build({
       config: false,
       cwd: root,
-      entry: { supervisor: "src/supervisor/index.ts" },
+      entry: { sidecarEntry: "src/supervisor/index.ts" },
       format: "cjs",
       platform: "node",
       target: "node24",
@@ -271,7 +271,7 @@ it("refuses a bundled application module outside the declared source roots", asy
       plugins: [
         runtimeDeclarationPlugin({
           ...options(root, "src/supervisor/index.ts"),
-          manifestEntry: "supervisor",
+          manifestEntry: "sidecarEntry",
         }),
       ],
     }),
@@ -283,7 +283,7 @@ it("shares a fresh declaration across a finite batch of actual builds", async ()
   const buildBatch = () =>
     withRuntimeDeclarationBatch(root, { fixture: true }, async (batch) => {
       await Promise.all(
-        ["server", "supervisor"].map(async (name) => {
+        ["server", "sidecarEntry"].map(async (name) => {
           const entryPath = name === "server" ? "src/server/index.ts" : "src/supervisor/index.ts";
           const { bundles } = await build({
             config: false,
@@ -298,7 +298,7 @@ it("shares a fresh declaration across a finite batch of actual builds", async ()
             plugins: [
               runtimeDeclarationPlugin({
                 ...options(root, entryPath),
-                ...(name === "supervisor" ? { manifestEntry: "supervisor" as const } : {}),
+                ...(name === "sidecarEntry" ? { manifestEntry: "sidecarEntry" as const } : {}),
                 batch,
               }),
             ],
@@ -368,22 +368,21 @@ it.each(["completion.mjs", "desktopBundle.mjs", "installPaths.mjs", "artifact.mj
       const { bundles } = await build({
         config: false,
         cwd: root,
-        entry: { supervisor: "src/supervisor/index.ts" },
+        entry: { sidecarEntry: "src/supervisor/index.ts" },
         format: "cjs",
         platform: "node",
-        target: "node24",
         dts: false,
         outDir: "out",
         logLevel: "silent",
         plugins: [
           runtimeDeclarationPlugin({
             ...options(root, "src/supervisor/index.ts"),
-            manifestEntry: "supervisor",
+            manifestEntry: "sidecarEntry",
           }),
         ],
       });
       for (const bundle of bundles) await bundle[Symbol.asyncDispose]();
-      const entry = join(root, "out/supervisor.cjs");
+      const entry = join(root, "out/sidecarEntry.cjs");
       delete taskRequire.cache[taskRequire.resolve(entry)];
       return {
         declaration: await manifest(root),
@@ -409,7 +408,7 @@ it("refreshes both actual watch builds and refuses stale resource inventories", 
     join(root, "tsdown.config.ts"),
     `import {createRequire} from "node:module"; import {resolve} from "node:path"; const readyRequire=createRequire(import.meta.url);
 import {runtimeDeclarationPlugin} from ${JSON.stringify(plugin)};
-export default ['server','supervisor'].map(name=>{const entryPath=name==='server'?'src/server/index.ts':'src/supervisor/index.ts';return {onSuccess(){const file=resolve('out',name+'.cjs');delete readyRequire.cache[readyRequire.resolve(file)];const hash=readyRequire(file).__poracodeRuntimeSourceHash;console.log('[fixture-ready]',JSON.stringify({name,hash}));},entry:{[name]:entryPath},outDir:'out',format:'cjs',platform:'node',target:'node24',dts:false,clean:false,sourcemap:false,plugins:[runtimeDeclarationPlugin({root:${JSON.stringify(root)},entryPath,buildOptions:{fixture:true},dependencies:${JSON.stringify(fixtureDependencies)},...(name==='supervisor'?{manifestEntry:'supervisor'}:{})})]}});`,
+export default ['server','sidecarEntry'].map(name=>{const entryPath=name==='server'?'src/server/index.ts':'src/supervisor/index.ts';return {onSuccess(){const file=resolve('out',name+'.cjs');delete readyRequire.cache[readyRequire.resolve(file)];const hash=readyRequire(file).__poracodeRuntimeSourceHash;console.log('[fixture-ready]',JSON.stringify({name,hash}));},entry:{[name]:entryPath},outDir:'out',format:'cjs',platform:'node',target:'node24',dts:false,clean:false,sourcemap:false,plugins:[runtimeDeclarationPlugin({root:${JSON.stringify(root)},entryPath,buildOptions:{fixture:true},dependencies:${JSON.stringify(fixtureDependencies)},...(name==='sidecarEntry'?{manifestEntry:'sidecarEntry'}:{})})]}});`,
   );
   const packagePath = taskRequire.resolve("tsdown/package.json");
   const metadata = taskRequire(packagePath) as { bin: { tsdown: string } };
@@ -483,7 +482,7 @@ export default ['server','supervisor'].map(name=>{const entryPath=name==='server
       }
       return value.sourceHash === host &&
         ready.get("server") === host &&
-        ready.get("supervisor") === host
+        ready.get("sidecarEntry") === host
         ? value
         : undefined;
     };
@@ -522,7 +521,7 @@ export default ['server','supervisor'].map(name=>{const entryPath=name==='server
     // Filesystem additions require an explicit complete rebuild; do not claim
     // that an unobserved directory addition automatically wakes every entry.
     await stopWatcher();
-    for (const name of ["server", "supervisor"] as const) {
+    for (const name of ["server", "sidecarEntry"] as const) {
       const entryPath = name === "server" ? "src/server/index.ts" : "src/supervisor/index.ts";
       const { bundles } = await build({
         config: false,
@@ -538,7 +537,7 @@ export default ['server','supervisor'].map(name=>{const entryPath=name==='server
         plugins: [
           runtimeDeclarationPlugin({
             ...options(root, entryPath),
-            ...(name === "supervisor" ? { manifestEntry: "supervisor" as const } : {}),
+            ...(name === "sidecarEntry" ? { manifestEntry: "sidecarEntry" as const } : {}),
           }),
         ],
       });
@@ -561,8 +560,8 @@ export default ['server','supervisor'].map(name=>{const entryPath=name==='server
     await writeFile(join(evidence, "watcher.log"), log);
     for (const path of [
       "out/server.cjs",
-      "out/supervisor.cjs",
-      "out/supervisor.ssh-runtime-manifest.json",
+      "out/sidecarEntry.cjs",
+      "out/sidecarEntry.ssh-runtime-manifest.json",
       "tsdown.config.ts",
       "src/shared/runtimeBuildIdentity.ts",
     ]) {

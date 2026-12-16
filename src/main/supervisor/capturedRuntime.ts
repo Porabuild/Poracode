@@ -14,7 +14,7 @@ import { readVerifiedRuntimeManifest, type RuntimeManifestExpectation } from "./
 import { stopSupervisorChild } from "@/shared/host/supervisor/stopSupervisorChild";
 
 export interface CapturedRuntimeOptions extends RuntimeManifestExpectation {
-  readonly entry: "supervisor";
+  readonly entry: "sidecarEntry";
   /** Pass the final merged environment; preload options are removed afterward. */
   readonly env?: NodeJS.ProcessEnv;
   readonly execPath?: string;
@@ -83,7 +83,7 @@ export async function prepareCapturedRuntime(
     ...(options.execPath ? { execPath: options.execPath } : {}),
   };
   options.signal?.throwIfAborted();
-  const child = fork(resolve(options.root, "supervisor.cjs"), [], {
+  const child = fork(resolve(options.root, "sidecarEntry.cjs"), [], {
     ...forkOptions,
     stdio: [...forkOptions.stdio],
   });

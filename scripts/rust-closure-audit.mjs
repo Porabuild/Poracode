@@ -44,84 +44,98 @@ export const PACKAGED_RUST_BINARIES = Object.freeze([
     label: "poracode-computer-use",
     token: "poracode-computer-use",
     marker: "resources/computer-use-helper",
+    ownNativeMember: "computer-use-helper",
   },
   {
     id: "binary:poracode-execd",
     label: "poracode-execd",
     token: "poracode-execd",
     marker: "resources/execd",
+    ownNativeMember: "execd",
   },
   {
     id: "binary:pty-job-owner",
     label: "pty-job-owner",
     token: "pty-job-owner",
     marker: "resources/pty-job-owner",
+    ownNativeMember: "pty-job-owner",
   },
   {
     id: "binary:poracode-credstore",
     label: "poracode-credstore",
     token: "poracode-credstore",
     marker: "resources/credstore",
+    ownNativeMember: "credstore",
   },
   {
     id: "binary:poracode-hostdb-writer",
     label: "poracode-hostdb-writer",
     token: "poracode-hostdb-writer",
     marker: "resources/hostdb-writer",
+    ownNativeMember: "hostdb-writer",
   },
   {
     id: "binary:poracode-hostd",
     label: "poracode-hostd",
     token: "poracode-hostd",
     marker: "resources/hostd",
+    ownNativeMember: "hostd",
   },
   {
     id: "binary:poracode-mcp-relay",
     label: "poracode-mcp-relay",
     token: "poracode-mcp-relay",
     marker: "resources/wsl-helpers",
+    ownNativeMember: "mcp-relay",
   },
   {
     id: "binary:poracode-git-helper",
     label: "poracode-git-helper",
     token: "poracode-git-helper",
     marker: "resources/wsl-helpers",
+    ownNativeMember: "git-helper",
   },
   {
     id: "binary:poracode-wslfs",
     label: "poracode-wslfs",
     token: "poracode-wslfs",
     marker: "resources/wsl-helpers",
+    ownNativeMember: "wslfs",
   },
   {
     id: "binary:poracode-wslexec",
     label: "poracode-wslexec",
     token: "poracode-wslexec",
     marker: "resources/wsl-helpers",
+    ownNativeMember: "wslexec",
   },
   {
     id: "binary:poracode-usage-scanner",
     label: "poracode-usage-scanner",
     token: "poracode-usage-scanner",
     marker: "resources/wsl-helpers",
+    ownNativeMember: "usage-scanner",
   },
   {
     id: "binary:poracode-hook",
     label: "poracode-hook",
     token: "poracode-hook",
     marker: "resources/wsl-helpers",
+    ownNativeMember: "poracode-hook",
   },
   {
     id: "binary:poracode-forge-http",
     label: "poracode-forge-http",
     token: "poracode-forge-http",
     marker: "resources/wsl-helpers",
+    ownNativeMember: "crates/poracode-forge-http",
   },
   {
     id: "binary:poracode-chrome-native-host",
     label: "poracode-chrome-native-host",
     token: "poracode-chrome-native-host",
     marker: "resources/chrome-native-host",
+    ownNativeMember: "chrome-native-host",
   },
 ]);
 
@@ -158,6 +172,37 @@ function walkSourceFiles(directory, files = []) {
     else if (entry.isFile() && SOURCE_FILE_RE.test(entry.name)) files.push(fullPath);
   }
   return files;
+}
+
+function walkRustFiles(directory, files = []) {
+  if (!existsSync(directory)) return files;
+  for (const entry of readdirSync(directory, { withFileTypes: true })) {
+    if (entry.isDirectory() && (entry.name === "target" || entry.name === "tests")) continue;
+    const fullPath = join(directory, entry.name);
+    if (entry.isDirectory()) walkRustFiles(fullPath, files);
+    else if (entry.isFile() && entry.name.endsWith(".rs")) files.push(fullPath);
+  }
+  return files;
+}
+
+function loadNativeProductionSources(repoRoot) {
+  const nativeRoot = join(repoRoot, "native");
+  const cargoPath = join(nativeRoot, "Cargo.toml");
+  if (!existsSync(cargoPath)) return [];
+  const members = parseWorkspaceMembers(readFileSync(cargoPath, "utf8"));
+  const sources = [];
+  for (const rawMember of members) {
+    const member = toPosix(rawMember);
+    for (const path of walkRustFiles(join(nativeRoot, member, "src"))) {
+      const relativePath = toPosix(relative(repoRoot, path));
+      if (/(?:^|\/)bin\/fake_[^/]+\.rs$/u.test(relativePath)) continue;
+      const content = readFileSync(path, "utf8");
+      const testIdx = content.indexOf("#[cfg(test)]");
+      const prodContent = testIdx >= 0 ? content.slice(0, testIdx) : content;
+      sources.push({ member, path, relativePath, content: prodContent });
+    }
+  }
+  return sources.sort((left, right) => left.relativePath.localeCompare(right.relativePath));
 }
 
 function loadProductionSources(repoRoot) {
@@ -245,7 +290,7 @@ function collectCrateFindings(repoRoot) {
   return findings;
 }
 
-function collectBinaryFindings(repoRoot, productionSources) {
+function collectBinaryFindings(repoRoot, productionSources, nativeProductionSources = []) {
   const buildScriptPath = join(repoRoot, "scripts/build-desktop-artifact.mjs");
   if (!existsSync(buildScriptPath)) {
     throw new Error(`Closure audit requires the desktop packaging script at ${buildScriptPath}`);
@@ -254,14 +299,17 @@ function collectBinaryFindings(repoRoot, productionSources) {
   const findings = [];
   for (const binary of PACKAGED_RUST_BINARIES) {
     if (!containsToken(buildScript, binary.marker)) continue;
-    const launcher = productionSources.find((source) =>
-      containsToken(source.content, binary.token),
-    );
+    const launcher =
+      productionSources.find((source) => containsToken(source.content, binary.token)) ??
+      nativeProductionSources.find(
+        (source) =>
+          source.member !== binary.ownNativeMember && containsToken(source.content, binary.token),
+      );
     if (!launcher) {
       findings.push({
         id: binary.id,
         kind: "binary",
-        message: `Packaged Rust binary ${binary.label} has no non-test production reference under src/.`,
+        message: `Packaged Rust binary ${binary.label} has no non-test production reference under src/ or native/ (outside its own crate).`,
         reference: "scripts/build-desktop-artifact.mjs",
       });
     }
@@ -406,9 +454,10 @@ export function runClosureAudit({ repoRoot = process.cwd(), phase = null, strict
   }
   const root = resolve(repoRoot);
   const productionSources = loadProductionSources(root);
+  const nativeProductionSources = loadNativeProductionSources(root);
   const findings = [
     ...collectCrateFindings(root),
-    ...collectBinaryFindings(root, productionSources),
+    ...collectBinaryFindings(root, productionSources, nativeProductionSources),
     ...collectFlagFindings(productionSources),
     ...collectTestOnlyFindings(root, productionSources),
     ...collectDocFindings(root),

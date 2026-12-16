@@ -80,11 +80,11 @@ function createColdRuntimeFixture() {
   mkdirSync(agentPluginsDir, { recursive: true });
   mkdirSync(wslHelpersDir, { recursive: true });
   writeFileSync(join(mainBundleDir, "server.cjs"), "server", "utf8");
-  writeFileSync(join(mainBundleDir, "supervisor.cjs"), "supervisor", "utf8");
+  writeFileSync(join(mainBundleDir, "sidecarEntry.cjs"), "sidecarEntry", "utf8");
   writeFileSync(join(mainBundleDir, "claudeSdkProbeWorker.mjs"), "worker", "utf8");
   writeFileSync(join(mainBundleDir, "cursorSdkWorker.mjs"), "worker", "utf8");
   writeRuntimeManifest(mainBundleDir, "server", ["server.cjs"]);
-  writeRuntimeManifest(mainBundleDir, "supervisor", ["supervisor.cjs"]);
+  writeRuntimeManifest(mainBundleDir, "sidecarEntry", ["sidecarEntry.cjs"]);
   writeRuntimeManifest(mainBundleDir, "claudeSdkProbeWorker", ["claudeSdkProbeWorker.mjs"]);
   writeRuntimeManifest(mainBundleDir, "cursorSdkWorker", ["cursorSdkWorker.mjs"]);
   // A multi-MB resource closure so the child's copy+hash work is measurable.

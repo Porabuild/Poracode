@@ -73,7 +73,7 @@ function writeRuntime(home: string, hash: string, version: string): string {
   const dir = join(home, ".poracode", "ssh", "runtime", hash);
   mkdirSync(dir, { recursive: true });
   writeFileSync(join(dir, "server.cjs"), SSH_FIXTURE_SERVER_SOURCE);
-  writeFileSync(join(dir, "supervisor.cjs"), "// fixture supervisor\n");
+  writeFileSync(join(dir, "sidecarEntry.cjs"), "// fixture sidecar\n");
   writeFileSync(join(dir, "package.json"), `${JSON.stringify({ name: "fixture", version })}\n`);
   writeFileSync(join(dir, ".ready"), hash);
   return dir;

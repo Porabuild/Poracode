@@ -109,11 +109,11 @@ function createRuntimeFixture(): {
   mkdirSync(agentPluginsDir, { recursive: true });
   mkdirSync(wslHelpersDir, { recursive: true });
   writeFileSync(join(mainBundleDir, "server.cjs"), "server", "utf8");
-  writeFileSync(join(mainBundleDir, "supervisor.cjs"), "supervisor", "utf8");
+  writeFileSync(join(mainBundleDir, "sidecarEntry.cjs"), "sidecarEntry", "utf8");
   writeFileSync(join(mainBundleDir, "claudeSdkProbeWorker.mjs"), "worker", "utf8");
   writeFileSync(join(mainBundleDir, "cursorSdkWorker.mjs"), "worker", "utf8");
   writeRuntimeManifest(mainBundleDir, "server", ["server.cjs"]);
-  writeRuntimeManifest(mainBundleDir, "supervisor", ["supervisor.cjs"]);
+  writeRuntimeManifest(mainBundleDir, "sidecarEntry", ["sidecarEntry.cjs"]);
   writeRuntimeManifest(mainBundleDir, "claudeSdkProbeWorker", ["claudeSdkProbeWorker.mjs"]);
   writeRuntimeManifest(mainBundleDir, "cursorSdkWorker", ["cursorSdkWorker.mjs"]);
   writeFileSync(join(agentPluginsDir, "plugin.json"), "{}", "utf8");
@@ -252,7 +252,7 @@ describe("SSH runtime bundle", () => {
     const options = createRuntimeFixture();
     const { mainBundleDir, cacheDir } = options;
     writeFileSync(
-      join(mainBundleDir, "supervisor.cjs"),
+      join(mainBundleDir, "sidecarEntry.cjs"),
       `const example = "require('./not-a-runtime-file.cjs')";`,
       "utf8",
     );
@@ -263,8 +263,8 @@ describe("SSH runtime bundle", () => {
     );
     writeFileSync(join(mainBundleDir, "transcriptReader-generated.cjs"), "reader", "utf8");
     writeFileSync(join(mainBundleDir, "main.cjs"), "unrelated desktop entry", "utf8");
-    writeRuntimeManifest(mainBundleDir, "supervisor", [
-      "supervisor.cjs",
+    writeRuntimeManifest(mainBundleDir, "sidecarEntry", [
+      "sidecarEntry.cjs",
       "runtime-generated.cjs",
       "transcriptReader-generated.cjs",
     ]);
@@ -280,7 +280,7 @@ describe("SSH runtime bundle", () => {
     expect(entries).toContain("runtime-generated.cjs");
     expect(entries).toContain("transcriptReader-generated.cjs");
     expect(entries).toContain("cursorSdkWorker.mjs");
-    expect(entries).toContain("supervisor.ssh-runtime-manifest.json");
+    expect(entries).toContain("sidecarEntry.ssh-runtime-manifest.json");
     expect(entries).not.toContain("main.cjs");
     const packageEntry = execFileSync(tar, ["-xOf", archiveName, "package.json"], {
       cwd: archiveDir,
@@ -304,12 +304,12 @@ describe("SSH runtime bundle", () => {
     );
   });
 
-  it.each([2, 3])(
+  it.each([2, 3, 4])(
     "refuses a predecessor manifest v%i before a warm archive cache can hide it",
     (version) => {
       const options = createRuntimeFixture();
       ensureSshRuntimeBundle(options);
-      const path = join(options.mainBundleDir, sshRuntimeManifestFileName("supervisor"));
+      const path = join(options.mainBundleDir, sshRuntimeManifestFileName("sidecarEntry"));
       const manifest = JSON.parse(readFileSync(path, "utf8")) as Record<string, unknown>;
       writeFileSync(path, JSON.stringify({ ...manifest, version }));
       expect(() => ensureSshRuntimeBundle(options)).toThrow(
@@ -321,7 +321,7 @@ describe("SSH runtime bundle", () => {
   it("refuses a mixed source declaration before either archive cache lookup", () => {
     const options = createRuntimeFixture();
     ensureSshRuntimeBundle(options);
-    const path = join(options.mainBundleDir, sshRuntimeManifestFileName("supervisor"));
+    const path = join(options.mainBundleDir, sshRuntimeManifestFileName("sidecarEntry"));
     const manifest = JSON.parse(readFileSync(path, "utf8")) as Record<string, unknown>;
     writeFileSync(path, JSON.stringify({ ...manifest, sourceHash: "e".repeat(64) }));
     expect(() => ensureSshRuntimeBundle(options)).toThrow(
@@ -331,13 +331,13 @@ describe("SSH runtime bundle", () => {
 
   it("rebuilds a same-path archive when declared bytes change with unchanged size and mtime", () => {
     const options = createRuntimeFixture();
-    const path = join(options.mainBundleDir, "supervisor.cjs");
-    const manifestPath = join(options.mainBundleDir, sshRuntimeManifestFileName("supervisor"));
+    const path = join(options.mainBundleDir, "sidecarEntry.cjs");
+    const manifestPath = join(options.mainBundleDir, sshRuntimeManifestFileName("sidecarEntry"));
     const original = statSync(path);
     const originalManifest = statSync(manifestPath);
     const first = ensureSshRuntimeBundle(options);
-    writeFileSync(path, "SUPERvisor");
-    writeRuntimeManifest(options.mainBundleDir, "supervisor", ["supervisor.cjs"]);
+    writeFileSync(path, "SIDECARentry");
+    writeRuntimeManifest(options.mainBundleDir, "sidecarEntry", ["sidecarEntry.cjs"]);
     utimesSync(path, original.atime, original.mtime);
     utimesSync(manifestPath, originalManifest.atime, originalManifest.mtime);
     expect(statSync(path).size).toBe(original.size);
@@ -346,10 +346,10 @@ describe("SSH runtime bundle", () => {
     expect(second.hash).not.toBe(first.hash);
     const code = execFileSync(
       process.platform === "win32" ? "tar.exe" : "tar",
-      ["-xOf", basename(second.archivePath), "supervisor.cjs"],
+      ["-xOf", basename(second.archivePath), "sidecarEntry.cjs"],
       { cwd: options.cacheDir, encoding: "utf8" },
     );
-    expect(code).toBe("SUPERvisor");
+    expect(code).toBe("SIDECARentry");
   });
 
   it("does not reuse an actual predecessor archive through a legacy disk cache marker", () => {
@@ -359,10 +359,10 @@ describe("SSH runtime bundle", () => {
     const marker = JSON.parse(readFileSync(markerPath, "utf8")) as { signature: string };
     const oldStage = join(options.cacheDir, "predecessor");
     mkdirSync(oldStage);
-    writeFileSync(join(oldStage, "supervisor.cjs"), "predecessor runtime");
+    writeFileSync(join(oldStage, "sidecarEntry.cjs"), "predecessor runtime");
     writeFileSync(
-      join(oldStage, "supervisor.ssh-runtime-manifest.json"),
-      JSON.stringify({ version: 2, files: ["supervisor.cjs"], dependencies: [] }),
+      join(oldStage, "sidecarEntry.ssh-runtime-manifest.json"),
+      JSON.stringify({ version: 2, files: ["sidecarEntry.cjs"], dependencies: [] }),
     );
     const oldHash = "b".repeat(64);
     const tar = process.platform === "win32" ? "tar.exe" : "tar";
@@ -394,7 +394,7 @@ describe("SSH runtime bundle", () => {
     const packaged = JSON.parse(
       execFileSync(
         tar,
-        ["-xOf", basename(rebuilt.archivePath), "supervisor.ssh-runtime-manifest.json"],
+        ["-xOf", basename(rebuilt.archivePath), "sidecarEntry.ssh-runtime-manifest.json"],
         { cwd: options.cacheDir, encoding: "utf8" },
       ),
     ) as { version: number; sourceHash: string };
@@ -406,7 +406,7 @@ describe("SSH runtime bundle", () => {
 
   it("refuses a dependency inherited from Object.prototype", () => {
     const options = createRuntimeFixture();
-    const path = join(options.mainBundleDir, sshRuntimeManifestFileName("supervisor"));
+    const path = join(options.mainBundleDir, sshRuntimeManifestFileName("sidecarEntry"));
     const manifest = JSON.parse(readFileSync(path, "utf8")) as Record<string, unknown>;
     writeFileSync(path, JSON.stringify({ ...manifest, dependencies: ["constructor"] }));
     expect(() => ensureSshRuntimeBundle(options)).toThrow(

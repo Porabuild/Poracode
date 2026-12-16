@@ -279,7 +279,7 @@ async function serve(
       appVersion: version,
       isDev,
       baseDir: profileNamespace(),
-      supervisorPath: join(__dirname, "supervisor.cjs"),
+      supervisorPath: join(__dirname, "sidecarEntry.cjs"),
       wslHelpersDir: resources.wslHelpersDir,
       buildIdentity,
       staging,

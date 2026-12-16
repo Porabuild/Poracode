@@ -15,7 +15,7 @@ ensure_poracode_node || {
   printf 'Poracode SSH requires Node 24.10 or newer on the remote host.\n' >&2
   exit 41
 }
-if [ -f "$RUNTIME/.ready" ] && [ "$(cat "$RUNTIME/.ready")" = "$HASH" ] && [ -f "$RUNTIME/server.cjs" ] && [ -f "$RUNTIME/supervisor.cjs" ]; then
+if [ -f "$RUNTIME/.ready" ] && [ "$(cat "$RUNTIME/.ready")" = "$HASH" ] && [ -f "$RUNTIME/server.cjs" ] && [ -f "$RUNTIME/sidecarEntry.cjs" ]; then
   printf 'ready\n'
 else
   printf 'install\n'
@@ -86,7 +86,7 @@ trap 'exit 143' HUP INT TERM
 # Only staging paths are protected by the install lock. Other clients may
 # have uploaded the same hash before attempting to acquire it.
 rm -rf "$BASE/runtime/.staging-$HASH-"* "$BASE/runtime/.previous-$HASH-"*
-if [ -f "$FINAL/.ready" ] && [ "$(cat "$FINAL/.ready")" = "$HASH" ] && [ -f "$FINAL/server.cjs" ] && [ -f "$FINAL/supervisor.cjs" ]; then
+if [ -f "$FINAL/.ready" ] && [ "$(cat "$FINAL/.ready")" = "$HASH" ] && [ -f "$FINAL/server.cjs" ] && [ -f "$FINAL/sidecarEntry.cjs" ]; then
   printf 'ready\n'
   exit 0
 fi

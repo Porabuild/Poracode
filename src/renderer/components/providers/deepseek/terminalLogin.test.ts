@@ -1,7 +1,38 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type { AgentStatus, AgentStatusesResponse, Project } from "@/shared/contracts";
-import { deepSeekDefaultCapabilities } from "@/supervisor/agents/deepseek/detection";
+import type {
+  AgentCapability,
+  AgentStatus,
+  AgentStatusesResponse,
+  Project,
+} from "@/shared/contracts";
+import { DEEPSEEK_OFFICIAL_FLASH_MODEL_ID } from "@/shared/agents/deepseekModels";
 import { watchDeepSeekLogin } from "./terminalLogin";
+
+const deepSeekDefaultCapabilities: AgentCapability = {
+  models: [{ id: DEEPSEEK_OFFICIAL_FLASH_MODEL_ID, label: "DeepSeek V4.1 Flash" }],
+  efforts: [],
+  modelEfforts: {},
+  modes: ["agent"],
+  approvalPolicies: [
+    { id: "default", label: "Default" },
+    { id: "auto-review", label: "Auto Review" },
+    { id: "bypassPermissions", label: "Trusted" },
+  ],
+  defaultApprovalPolicy: "bypassPermissions",
+  bypassPermissions: { approvalPolicy: "bypassPermissions" },
+  autoApproval: { approvalPolicy: "auto-review" },
+  sandboxModes: [],
+  supportsResume: true,
+  supportsOneShot: true,
+  utilityRank: 49,
+  supportsDirectInput: true,
+  readsImageAttachmentsFromHost: false,
+  liveInputMode: "server",
+  presentationMode: "gui",
+  presentationModes: ["gui"],
+  mcpScope: { gui: "launch" },
+  settingDefs: [],
+};
 
 const refresh = vi.hoisted(() => vi.fn<() => Promise<AgentStatusesResponse>>());
 vi.mock("@/renderer/bridge", () => ({ readBridge: () => ({ refreshAgentStatuses: refresh }) }));

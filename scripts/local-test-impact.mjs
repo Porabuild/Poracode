@@ -127,7 +127,7 @@ const IMPLICIT_ENTRY_CONSUMERS = new Map([
 const RUNTIME_ENTRIES = new Set([
   "src/main/main.ts",
   "src/main/preload.ts",
-  "src/supervisor/index.ts",
+  "src/supervisor/sidecar/main.ts",
   "src/server/cli.ts",
   "src/server/relay/cli.ts",
   "src/main/remoteHttp/remoteHttpBridgeHost.ts",

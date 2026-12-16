@@ -62,7 +62,7 @@ have independent migration records and keys.
   `mcp-oauth.json`, captured usage secrets in `cache/provider-secrets.json`,
   and browser passwords in the `browser-credentials-v1` SQLite state entry.
   See [`sharedSettingsFile.ts`](../../src/shared/host/sharedSettingsFile.ts),
-  [`McpOAuthService.ts`](../../src/supervisor/mcp/McpOAuthService.ts),
+  `McpOAuthService` (migrated to `native/hostd`),
   [`usageSecretStore.ts`](../../src/shared/usageSecretStore.ts), and
   [`BrowserCredentialStore.ts`](../../src/main/browser/BrowserCredentialStore.ts).
   Inventory by store and version, never by printing values. Other providers may

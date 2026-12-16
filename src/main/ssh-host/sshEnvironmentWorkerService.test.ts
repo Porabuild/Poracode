@@ -96,12 +96,12 @@ function createWorkerConfig(options: { heavy?: boolean } = {}): SshEnvironmentWo
   mkdirSync(agentPluginsDir, { recursive: true });
   mkdirSync(wslHelpersDir, { recursive: true });
   writeFileSync(join(mainBundleDir, "server.cjs"), "server", "utf8");
-  writeFileSync(join(mainBundleDir, "supervisor.cjs"), "supervisor", "utf8");
+  writeFileSync(join(mainBundleDir, "sidecarEntry.cjs"), "sidecarEntry", "utf8");
   writeFileSync(join(mainBundleDir, "claudeSdkProbeWorker.mjs"), "worker", "utf8");
   writeFileSync(join(mainBundleDir, "cursorSdkWorker.mjs"), "worker", "utf8");
   const entries: readonly [SshRuntimeEntryName, string][] = [
     ["server", "server.cjs"],
-    ["supervisor", "supervisor.cjs"],
+    ["sidecarEntry", "sidecarEntry.cjs"],
     ["claudeSdkProbeWorker", "claudeSdkProbeWorker.mjs"],
     ["cursorSdkWorker", "cursorSdkWorker.mjs"],
   ];

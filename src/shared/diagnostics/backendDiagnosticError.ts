@@ -1,6 +1,6 @@
 import { buildErrorCauseTags, sanitizeErrorCauseTags, type ErrorCauseTags } from "./errorCause";
 
-const BUNDLES = ["backendHost.cjs", "main.cjs", "supervisor.cjs", "server.cjs"] as const;
+const BUNDLES = ["main.cjs", "sidecarEntry.cjs", "server.cjs"] as const;
 // These exact payload-free messages are inputs to main's existing operational filters.
 const FILTERED_MESSAGES = [
   "Supervisor exited with code 3221226091",
@@ -24,7 +24,7 @@ export function serializeBackendDiagnosticError(error: unknown): BackendDiagnost
       // Only shipped app bundles are source identities; never forward arbitrary
       // filenames, function names, error messages, or a raw stack across IPC.
       const match =
-        /^\s+at (?:[^\r\n]* \()?[^\r\n]*[/\\](backendHost\.cjs|main\.cjs|supervisor\.cjs|server\.cjs):(\d{1,7}):(\d{1,7})\)?$/u.exec(
+        /^\s+at (?:[^\r\n]* \()?[^\r\n]*[/\\](main\.cjs|sidecarEntry\.cjs|server\.cjs):(\d{1,7}):(\d{1,7})\)?$/u.exec(
           line,
         );
       if (!match) continue;

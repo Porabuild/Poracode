@@ -110,7 +110,7 @@ function fixture(platform = "win32", channel = "stable") {
   const source = `exports.DESKTOP_CLI_INTEGRATION_VERSION = 1; exports.runDesktopCli = () => { globalThis[Symbol.for(${JSON.stringify(marker)})] = require('./lazy.cjs').value; };\n`;
   const bodies = {
     "server.cjs": source,
-    "supervisor.cjs": "// owned supervisor\n",
+    "sidecarEntry.cjs": "// owned sidecar\n",
     "lazy.cjs": "exports.value = 'captured';\n",
   };
   const files = Object.entries(bodies).map(([path, bytes]) => {
@@ -125,7 +125,7 @@ function fixture(platform = "win32", channel = "stable") {
   writeFileSync(
     join(main, "server.ssh-runtime-manifest.json"),
     JSON.stringify({
-      version: 4,
+      version: 5,
       entry: "server",
       sourceHash: "a".repeat(64),
       captureProtocolVersion: 1,
@@ -435,7 +435,9 @@ await test("refuses a tampered declared source or ambiguous inventory before loa
   const path = join(input.resources, "desktop-cli", "manifest.json");
   for (const files of [
     [...input.manifest.files, input.manifest.files[0]],
-    input.manifest.files.filter((file) => file.path !== `${DESKTOP_CLI_PREFIX}/lib/supervisor.cjs`),
+    input.manifest.files.filter(
+      (file) => file.path !== `${DESKTOP_CLI_PREFIX}/lib/sidecarEntry.cjs`,
+    ),
     [
       ...input.manifest.files,
       { path: `${DESKTOP_CLI_PREFIX}/lib/../other.cjs`, bytes: 1, sha256: "a".repeat(64) },

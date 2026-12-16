@@ -39,7 +39,7 @@ are a different protocol.
   policy. A v2 empty baseline completion is a separate message.
 
 The supervisor counts its raw `onData` strings before OSC/title/status parsing
-([`threadOutputPipeline.ts`](../../src/supervisor/runtime/threadOutputPipeline.ts));
+(historically `src/supervisor/runtime/threadOutputPipeline.ts`, now in `native/hostd`);
 shell output follows the same rule. Snapshots and wire validators use that
 same coordinate system. The counter is a JS number, not a byte offset.
 

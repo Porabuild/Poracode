@@ -101,7 +101,7 @@ export async function runStandaloneCli(
           try {
             host = await createHeadlessRemoteHost({
               appVersion: version,
-              supervisorPath: join(libDir, "supervisor.cjs"),
+              supervisorPath: join(libDir, "sidecarEntry.cjs"),
               wslHelpersDir: resources.wslHelpersDir,
               ...(resources.bundledSkillsDir
                 ? { bundledSkillsDir: resources.bundledSkillsDir }

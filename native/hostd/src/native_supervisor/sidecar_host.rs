@@ -209,10 +209,8 @@ impl SidecarManager {
     /// 4. `dist/main/sidecarEntry.cjs`,
     /// 5. `out/main/sidecarEntry.cjs`.
     pub fn resolve_sidecar_script(explicit: Option<&Path>) -> Option<PathBuf> {
-        if let Some(path) = explicit
-            && path.is_file()
-        {
-            return Some(path.to_path_buf());
+        if let Some(path) = explicit {
+            return path.is_file().then(|| path.to_path_buf());
         }
         if let Some(val) = std::env::var_os("PORACODE_SIDECAR_PATH")
             && !val.is_empty()

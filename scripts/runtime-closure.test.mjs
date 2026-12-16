@@ -24,7 +24,7 @@ function tempDir(prefix) {
 void test("resource identities survive the closure and unknown or inconsistent resources refuse", () => {
   const root = tempDir("poracode-native-closure-");
   const manifest = (kind, sha256 = "a".repeat(64)) => ({
-    version: 4,
+    version: 5,
     entry: "server",
     sourceHash: "c".repeat(64),
     captureProtocolVersion: 1,
@@ -34,15 +34,15 @@ void test("resource identities survive the closure and unknown or inconsistent r
     resources: [{ kind, sha256 }],
   });
   const server = join(root, "server.ssh-runtime-manifest.json"),
-    supervisor = join(root, "supervisor.ssh-runtime-manifest.json");
+    sidecar = join(root, "sidecarEntry.ssh-runtime-manifest.json");
   writeFileSync(server, JSON.stringify(manifest("pty-job-owner")));
-  writeFileSync(supervisor, JSON.stringify(manifest("pty-job-owner")));
+  writeFileSync(sidecar, JSON.stringify(manifest("pty-job-owner")));
   assert.deepEqual(readRuntimeClosure(root).resources, [
     { kind: "pty-job-owner", sha256: "a".repeat(64) },
   ]);
-  writeFileSync(supervisor, JSON.stringify(manifest("pty-job-owner", "b".repeat(64))));
+  writeFileSync(sidecar, JSON.stringify(manifest("pty-job-owner", "b".repeat(64))));
   assert.throws(() => readRuntimeClosure(root), /disagree about resource/);
-  writeFileSync(supervisor, JSON.stringify(manifest("future-native-owner")));
+  writeFileSync(sidecar, JSON.stringify(manifest("future-native-owner")));
   assert.throws(() => readRuntimeClosure(root));
 });
 
@@ -52,7 +52,7 @@ void test("readRuntimeClosure unions the build manifests and rejects an empty cl
   writeFileSync(
     join(mainBundleDir, "server.ssh-runtime-manifest.json"),
     `${JSON.stringify({
-      version: 4,
+      version: 5,
       entry: "server",
       sourceHash: "c".repeat(64),
       captureProtocolVersion: 1,
@@ -63,28 +63,31 @@ void test("readRuntimeClosure unions the build manifests and rejects an empty cl
     })}\n`,
   );
   writeFileSync(
-    join(mainBundleDir, "supervisor.ssh-runtime-manifest.json"),
+    join(mainBundleDir, "sidecarEntry.ssh-runtime-manifest.json"),
     `${JSON.stringify({
-      version: 4,
-      entry: "supervisor",
+      version: 5,
+      entry: "sidecarEntry",
       sourceHash: "c".repeat(64),
       captureProtocolVersion: 1,
       settingsServiceVersion: 0,
-      files: [{ path: "supervisor.cjs", format: "commonjs", bytes: 0, sha256: "d".repeat(64) }],
+      files: [{ path: "sidecarEntry.cjs", format: "commonjs", bytes: 0, sha256: "d".repeat(64) }],
       dependencies: ["yaml"],
       resources: [],
     })}\n`,
   );
   const closure = readRuntimeClosure(mainBundleDir);
-  assert.deepEqual(closure.files.map((file) => file.path).sort(), ["server.cjs", "supervisor.cjs"]);
+  assert.deepEqual(closure.files.map((file) => file.path).sort(), [
+    "server.cjs",
+    "sidecarEntry.cjs",
+  ]);
   assert.deepEqual(closure.dependencies, ["ws", "yaml"]);
   assert.deepEqual(closure.manifestFiles, [
     "server.ssh-runtime-manifest.json",
-    "supervisor.ssh-runtime-manifest.json",
+    "sidecarEntry.ssh-runtime-manifest.json",
   ]);
-  const supervisorPath = join(mainBundleDir, "supervisor.ssh-runtime-manifest.json");
-  const supervisor = JSON.parse(readFileSync(supervisorPath, "utf8"));
-  writeFileSync(supervisorPath, JSON.stringify({ ...supervisor, sourceHash: "e".repeat(64) }));
+  const sidecarPath = join(mainBundleDir, "sidecarEntry.ssh-runtime-manifest.json");
+  const sidecar = JSON.parse(readFileSync(sidecarPath, "utf8"));
+  writeFileSync(sidecarPath, JSON.stringify({ ...sidecar, sourceHash: "e".repeat(64) }));
   assert.throws(() => readRuntimeClosure(mainBundleDir), /disagree about source hashes/u);
   assert.throws(
     () => readRuntimeClosure(tempDir("poracode-closure-empty-")),
@@ -113,7 +116,7 @@ void test("readRuntimeClosure refuses a future manifest version before packaging
 void test("readRuntimeClosure refuses an invalid second manifest or conflicting shared code", () => {
   const root = tempDir("poracode-closure-invalid-");
   const manifest = {
-    version: 4,
+    version: 5,
     entry: "server",
     sourceHash: "c".repeat(64),
     captureProtocolVersion: 1,
@@ -123,8 +126,8 @@ void test("readRuntimeClosure refuses an invalid second manifest or conflicting 
     resources: [],
   };
   writeFileSync(join(root, "server.ssh-runtime-manifest.json"), JSON.stringify(manifest));
-  const other = join(root, "supervisor.ssh-runtime-manifest.json");
-  writeFileSync(other, JSON.stringify({ ...manifest, version: 3 }));
+  const other = join(root, "sidecarEntry.ssh-runtime-manifest.json");
+  writeFileSync(other, JSON.stringify({ ...manifest, version: 4 }));
   assert.throws(() => readRuntimeClosure(root));
   writeFileSync(
     other,

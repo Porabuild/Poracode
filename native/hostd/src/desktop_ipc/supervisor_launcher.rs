@@ -666,6 +666,12 @@ impl SupervisorLauncher {
         if let Some(client) = self.current_client() {
             return Ok(client);
         }
+        if lock_unpoisoned(&self.native).is_some() {
+            return Err(SupervisorLauncherError::NotRunning(
+                "Native supervisor is active; legacy Node supervisor.cjs bridge is retired."
+                    .to_owned(),
+            ));
+        }
         if lock_unpoisoned(&self.config).is_some() {
             let _guard = lock_unpoisoned(&self.lifecycle_lock);
             if let Some(client) = self.current_client() {
@@ -681,8 +687,10 @@ impl SupervisorLauncher {
         ))
     }
 
-    /// Forward a `call-supervisor` request through [`NativeSupervisor`] first,
-    /// falling back lazily to [`SupervisorBridgeClient`] for unmigrated RPCs.
+    /// Forward a `call-supervisor` request through [`NativeSupervisor`]. If an
+    /// explicit bridge client was attached (e.g. test fixtures), unhandled
+    /// methods fall back to that attached client; otherwise returns an unknown
+    /// procedure error without ever spawning `supervisor.cjs`.
     pub fn call_supervisor(
         &self,
         request: &SupervisorRequest,
@@ -691,11 +699,23 @@ impl SupervisorLauncher {
             return Err(SupervisorLauncherError::Disposed);
         }
         let _thread_guard = self.lock_for_supervisor_method(&request.type_, &request.payload);
-        if let Some(native) = lock_unpoisoned(&self.native).clone()
-            && let Some(outcome) = native.try_dispatch(&request.type_, &request.payload)
-        {
-            return outcome
-                .map_err(|msg| SupervisorLauncherError::Bridge(SupervisorBridgeError::Reply(msg)));
+        if let Some(native) = lock_unpoisoned(&self.native).clone() {
+            if let Some(outcome) = native.try_dispatch(&request.type_, &request.payload) {
+                return outcome.map_err(|msg| {
+                    SupervisorLauncherError::Bridge(SupervisorBridgeError::Reply(msg))
+                });
+            }
+            if let Some(client) = self.current_client() {
+                return client
+                    .request(&request.type_, request.payload.clone())
+                    .map_err(SupervisorLauncherError::from);
+            }
+            return Err(SupervisorLauncherError::Bridge(
+                SupervisorBridgeError::Reply(format!(
+                    "Unknown supervisor procedure: {}",
+                    request.type_
+                )),
+            ));
         }
         let client = self.ensure_client()?;
         client
