@@ -101,13 +101,17 @@ export class AntigravityTurnHoldDetector implements AcpExternalSessionUpdateSour
   private timer: ReturnType<typeof setTimeout> | null = null;
   private turnActive = false;
   private held = false;
+  /** Preserves live background tool tracking across a background-wait hold into the next turn. */
+  private preservedAcrossHold = false;
+  /** Highest transcript `step_index` already used to trigger a hold so a later turn ignores stale steps. */
+  private lastHeldStepIndex: number | undefined;
   private waitingSince: number | undefined;
   private checkInFlight = false;
   /** Bumped whenever the detector stops, so an in-flight check cannot fire late. */
   private generation = 0;
 
   constructor(
-    private readonly hold: () => void,
+    private readonly hold: () => boolean | void,
     private readonly reader: AntigravityParentTranscriptReader,
     options: AntigravityTurnHoldOptions = {},
   ) {
@@ -131,24 +135,39 @@ export class AntigravityTurnHoldDetector implements AcpExternalSessionUpdateSour
   }
 
   onTurnStart(): void {
-    this.stop();
+    const preserve = this.preservedAcrossHold;
+    this.preservedAcrossHold = false;
+    this.stop({ preserveOpenToolCalls: preserve });
     this.turnActive = true;
+    this.syncPolling();
   }
 
-  onTurnEnd(): void {
-    this.stop();
+  onTurnEnd(
+    state?: "completed" | "cancelled" | "failed",
+    options?: { heldForBackgroundWork?: boolean },
+  ): void {
+    const preserve =
+      state !== "cancelled" &&
+      state !== "failed" &&
+      (this.held || options?.heldForBackgroundWork === true);
+    this.preservedAcrossHold = preserve;
+    this.stop({ preserveOpenToolCalls: preserve });
   }
 
   dispose(): void {
+    this.preservedAcrossHold = false;
     this.stop();
   }
 
-  private stop(): void {
+  private stop(options?: { preserveOpenToolCalls?: boolean }): void {
     this.generation += 1;
     this.turnActive = false;
     this.held = false;
     this.waitingSince = undefined;
-    this.openToolCalls.clear();
+    if (!options?.preserveOpenToolCalls) {
+      this.openToolCalls.clear();
+      this.lastHeldStepIndex = undefined;
+    }
     if (this.timer) {
       clearTimeout(this.timer);
       this.timer = null;
@@ -175,10 +194,20 @@ export class AntigravityTurnHoldDetector implements AcpExternalSessionUpdateSour
   private async check(generation: number): Promise<void> {
     if (this.checkInFlight) return;
     this.checkInFlight = true;
+    let waitingStepIndex: number | undefined;
     let waiting = false;
     try {
       const steps = await this.reader.readSteps();
-      waiting = steps ? isAntigravityBackgroundWaitTranscript(steps) : false;
+      if (steps && isAntigravityBackgroundWaitTranscript(steps)) {
+        const lastStepIndex = steps.at(-1)?.step_index;
+        if (
+          lastStepIndex !== undefined &&
+          (this.lastHeldStepIndex === undefined || lastStepIndex > this.lastHeldStepIndex)
+        ) {
+          waiting = true;
+          waitingStepIndex = lastStepIndex;
+        }
+      }
     } catch {
       waiting = false;
     }
@@ -206,8 +235,16 @@ export class AntigravityTurnHoldDetector implements AcpExternalSessionUpdateSour
       this.syncPolling();
       return;
     }
+    const previousHeldStepIndex = this.lastHeldStepIndex;
     this.held = true;
-    this.hold();
+    this.lastHeldStepIndex = waitingStepIndex;
+    if (this.hold() === false) {
+      this.held = false;
+      this.lastHeldStepIndex = previousHeldStepIndex;
+      this.waitingSince = undefined;
+      this.syncPolling();
+      return;
+    }
   }
 }
 

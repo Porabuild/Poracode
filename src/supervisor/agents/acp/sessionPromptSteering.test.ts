@@ -450,3 +450,644 @@ describe("ACP prompt usage sample identity hook", () => {
     await turn;
   });
 });
+
+describe("held-prompt supersession and non-text steering", () => {
+  const supersedingSteering: AcpPromptSteering = {
+    ...steering,
+    supersedesHeldPrompt: true,
+    supportsNonTextPrompt: true,
+  };
+
+  async function supersedingSession(
+    extraBehavior?: Record<string, unknown>,
+    extraOverrides?: { isDroppedSessionError?: (error: unknown) => boolean },
+  ) {
+    const fixture = makeConfigSyncSession({
+      promptSteering: supersedingSteering,
+      behavior: {
+        promptUsageCounterKind: "per-call",
+        promptUsageReportsContext: false,
+        ...extraBehavior,
+      },
+      ...extraOverrides,
+    });
+    fixture.connection.initialize.mockResolvedValueOnce({
+      protocolVersion: 1,
+      agentCapabilities: { _meta: { steer: true } },
+    });
+    await fixture.session.activate();
+    (fixture.session as unknown as Record<string, unknown>)["usageScopeId"] = "scope-1";
+    return fixture;
+  }
+
+  function advertiseModelOptions(session: {
+    handleSessionUpdate(params: { update: unknown }): void;
+  }) {
+    session.handleSessionUpdate({
+      sessionId: "session-1",
+      update: {
+        sessionUpdate: "config_option_update",
+        configOptions: [
+          {
+            id: "model",
+            category: "model",
+            type: "select",
+            currentValue: "model-a",
+            options: [
+              { value: "model-a", name: "Model A" },
+              { value: "model-b", name: "Model B" },
+            ],
+          },
+        ],
+      },
+    } as never);
+  }
+
+  it("sends a steer immediately during an orphan wakeup over a held background-wait prompt", async () => {
+    const { connection, listener, session } = await supersedingSession();
+    const held = deferred<{ stopReason: string; usage: { totalTokens: number } }>();
+    const steerReply = deferred<{ stopReason: string; usage: { totalTokens: number } }>();
+    connection.prompt
+      .mockReturnValueOnce(held.promise as never)
+      .mockReturnValueOnce(steerReply.promise as never);
+
+    const turn1 = session.startTurn("start background task", config);
+    await vi.waitFor(() => expect(connection.prompt).toHaveBeenCalledTimes(1));
+
+    // Background command + plan + text reply -> background hold -> idle.
+    session.handleSessionUpdate({
+      sessionId: "session-1",
+      update: {
+        sessionUpdate: "plan",
+        entries: [{ content: "Watch task", status: "in_progress" }],
+      },
+    } as never);
+    session.handleSessionUpdate({
+      sessionId: "session-1",
+      update: {
+        sessionUpdate: "tool_call",
+        toolCallId: "bg-cmd-1",
+        title: "sleep 30",
+        kind: "execute",
+        status: "in_progress",
+        rawInput: { command: "sleep 30" },
+      },
+    } as never);
+    session.handleSessionUpdate({
+      sessionId: "session-1",
+      update: {
+        sessionUpdate: "agent_message_chunk",
+        content: { type: "text", text: "Started." },
+      },
+    } as never);
+    expect(session.holdTurnForBackgroundWork()).toBe(true);
+
+    // Background task wakes the agent up inside an orphan turn (working).
+    session.handleSessionUpdate({
+      sessionId: "session-1",
+      update: {
+        sessionUpdate: "agent_thought_chunk",
+        content: { type: "text", text: "Woke up to check task..." },
+      },
+    } as never);
+    expect(listener.onUpdate.calls.at(-1)).toEqual([{ status: "working", attention: "working" }]);
+
+    // User steers while the orphan turn is working and prompt 1 is still held.
+    let submitted = false;
+    const steerTurn = session.steerTurn?.("steer immediately", config, undefined, {
+      userMessageItemId: "user-steer-1",
+      onPromptSubmitted: () => {
+        submitted = true;
+      },
+    });
+    await vi.waitFor(() => expect(connection.prompt).toHaveBeenCalledTimes(2));
+    expect(connection.cancel).not.toHaveBeenCalled();
+
+    // Server resolves the held prompt as soon as the new prompt arrives, then answers prompt 2.
+    held.resolve({ stopReason: "end_turn", usage: { totalTokens: 100 } });
+    await turn1;
+    // Turn 2 is STILL running — late resolution of Turn 1 must not paint idle or seal the plan.
+    expect(listener.onUpdate.calls.at(-1)).toEqual([{ status: "working", attention: "working" }]);
+
+    session.handleSessionUpdate({
+      sessionId: "session-1",
+      update: {
+        sessionUpdate: "agent_message_chunk",
+        content: { type: "text", text: "STEER_ACK" },
+      },
+    } as never);
+    expect(submitted).toBe(true);
+    steerReply.resolve({ stopReason: "end_turn", usage: { totalTokens: 25 } });
+    await steerTurn;
+
+    expect(listener.onUpdate.calls.at(-1)).toEqual([{ status: "idle", attention: "none" }]);
+    const spentTotals = runtimeEvents(listener)
+      .filter((event) => event.type === "usage.spent")
+      .map((event) => (event["usage"] as { counter: number }).counter);
+    expect(spentTotals).toEqual([100, 25]);
+    // Plan item was preserved across the hold and sealed cleanly once Turn 2 completed.
+    expect(
+      runtimeEvents(listener).filter(
+        (event) => event.type === "item.completed" && String(event["itemId"]).startsWith("plan-"),
+      ),
+    ).toHaveLength(1);
+  });
+
+  it("sends an idle follow-up immediately during background-wait hold without waiting for held resolution", async () => {
+    const { connection, listener, session } = await supersedingSession();
+    const held = deferred<{ stopReason: string }>();
+    const followUp = deferred<{ stopReason: string }>();
+    connection.prompt.mockReturnValueOnce(held.promise).mockReturnValueOnce(followUp.promise);
+
+    const turn1 = session.startTurn("launch timer", config);
+    await vi.waitFor(() => expect(connection.prompt).toHaveBeenCalledTimes(1));
+    expect(session.holdTurnForBackgroundWork()).toBe(true);
+
+    const turn2 = session.startTurn("idle follow-up", config);
+    await vi.waitFor(() => expect(connection.prompt).toHaveBeenCalledTimes(2));
+
+    // Held prompt rejects late after Turn 2 took ownership — must NOT fail Turn 2.
+    held.reject(new Error("superseded"));
+    await turn1;
+    expect(runtimeEvents(listener).some((event) => event.type === "error")).toBe(false);
+
+    followUp.resolve({ stopReason: "end_turn" });
+    await turn2;
+    expect(listener.onUpdate.calls.at(-1)).toEqual([{ status: "idle", attention: "none" }]);
+  });
+
+  it("supports chained background holds and wakes a queued startTurn as soon as the active turn holds", async () => {
+    const { connection, listener, session } = await supersedingSession();
+    const p1 = deferred<{ stopReason: string }>();
+    const p2 = deferred<{ stopReason: string }>();
+    const p3 = deferred<{ stopReason: string }>();
+    connection.prompt
+      .mockReturnValueOnce(p1.promise)
+      .mockReturnValueOnce(p2.promise)
+      .mockReturnValueOnce(p3.promise);
+
+    // Turn 1 starts, Turn 2 queues behind it before hold; once Turn 1 holds, Turn 2 wakes immediately.
+    const t1 = session.startTurn("turn 1", config);
+    await vi.waitFor(() => expect(connection.prompt).toHaveBeenCalledTimes(1));
+    const t2 = session.startTurn("turn 2", config);
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(connection.prompt).toHaveBeenCalledTimes(1);
+
+    expect(session.holdTurnForBackgroundWork()).toBe(true);
+    await vi.waitFor(() => expect(connection.prompt).toHaveBeenCalledTimes(2));
+    p1.resolve({ stopReason: "end_turn" });
+    await t1;
+
+    // Turn 2 also enters background-wait hold, then Turn 3 supersedes Turn 2.
+    expect(session.holdTurnForBackgroundWork()).toBe(true);
+    const t3 = session.startTurn("turn 3", config);
+    await vi.waitFor(() => expect(connection.prompt).toHaveBeenCalledTimes(3));
+
+    p2.reject(new Error("late failure on superseded turn 2"));
+    await t2;
+    expect(runtimeEvents(listener).some((event) => event.type === "error")).toBe(false);
+
+    p3.resolve({ stopReason: "end_turn" });
+    await t3;
+    expect(listener.onUpdate.calls.at(-1)).toEqual([{ status: "idle", attention: "none" }]);
+  });
+
+  it("retires a held steer inside drainPendingSteers cleanly when superseded by a newer turn", async () => {
+    const { connection, listener, session } = await supersedingSession();
+    const main = deferred<{ stopReason: string; usage: { totalTokens: number } }>();
+    const steer = deferred<{ stopReason: string; usage: { totalTokens: number } }>();
+    const nextTurn = deferred<{ stopReason: string; usage: { totalTokens: number } }>();
+    connection.prompt
+      .mockReturnValueOnce(main.promise as never)
+      .mockReturnValueOnce(steer.promise as never)
+      .mockReturnValueOnce(nextTurn.promise as never);
+
+    const t1 = session.startTurn("turn 1", config);
+    await vi.waitFor(() => expect(connection.prompt).toHaveBeenCalledTimes(1));
+    await session.steerTurn?.("steer launching bg task", config);
+    expect(connection.prompt).toHaveBeenCalledTimes(2);
+
+    // A steer sitting in pendingSteers prevents holding until drain starts it.
+    expect(session.holdTurnForBackgroundWork()).toBe(false);
+
+    // Main finishes; drainPendingSteers awaits steer. Now the steer itself enters hold.
+    main.resolve({ stopReason: "end_turn", usage: { totalTokens: 10 } });
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(session.holdTurnForBackgroundWork()).toBe(true);
+
+    // User sends Turn 2 while the steer's prompt is held.
+    const t2 = session.startTurn("turn 2", config);
+    await vi.waitFor(() => expect(connection.prompt).toHaveBeenCalledTimes(3));
+
+    // Even if the superseded steer rejects, drainPendingSteers must NOT resend it over Turn 2.
+    steer.reject(new Error("superseded"));
+    await t1;
+    expect(connection.prompt).toHaveBeenCalledTimes(3);
+
+    nextTurn.resolve({ stopReason: "end_turn", usage: { totalTokens: 30 } });
+    await t2;
+    expect(listener.onUpdate.calls.at(-1)).toEqual([{ status: "idle", attention: "none" }]);
+  });
+
+  it("sends non-text steers concurrently when supportsNonTextPrompt is true", async () => {
+    const { connection, session } = await supersedingSession();
+    const main = deferred<{ stopReason: string }>();
+    const steer = deferred<{ stopReason: string }>();
+    connection.prompt.mockReturnValueOnce(main.promise).mockReturnValueOnce(steer.promise);
+
+    const turn = session.startTurn("first prompt", config);
+    await vi.waitFor(() => expect(connection.prompt).toHaveBeenCalledTimes(1));
+
+    await session.steerTurn?.("see attachment", config, [
+      { kind: "attachment", path: "C:\\repo\\notes.txt", mimeType: "text/plain" },
+    ]);
+
+    expect(connection.prompt).toHaveBeenCalledTimes(2);
+    expect(connection.prompt.mock.calls[1]?.[0]).toEqual({
+      sessionId: "session-1",
+      prompt: [
+        {
+          type: "resource_link",
+          uri: expect.stringContaining("notes.txt"),
+          name: "notes.txt",
+          mimeType: "text/plain",
+        },
+        { type: "text", text: "see attachment" },
+      ],
+      _meta: steering.requestMeta,
+    });
+
+    main.resolve({ stopReason: "end_turn" });
+    steer.resolve({ stopReason: "end_turn" });
+    await turn;
+  });
+
+  it("keeps queuing behind held prompts when supersedesHeldPrompt is not enabled", async () => {
+    const fixture = makeConfigSyncSession({ promptSteering: steering });
+    fixture.connection.initialize.mockResolvedValueOnce({
+      protocolVersion: 1,
+      agentCapabilities: { _meta: { steer: true } },
+    });
+    await fixture.session.activate();
+    const { connection, session } = fixture;
+    const held = deferred<{ stopReason: string }>();
+    connection.prompt.mockReturnValueOnce(held.promise);
+
+    const t1 = session.startTurn("launch bg", config);
+    await vi.waitFor(() => expect(connection.prompt).toHaveBeenCalledTimes(1));
+    expect(session.holdTurnForBackgroundWork()).toBe(true);
+
+    const t2 = session.startTurn("follow-up", config);
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(connection.prompt).toHaveBeenCalledTimes(1);
+
+    held.resolve({ stopReason: "end_turn" });
+    await t2;
+    await t1;
+    expect(connection.prompt).toHaveBeenCalledTimes(2);
+  });
+
+  it("gates held-prompt supersession on initialize negotiation even when declared", async () => {
+    const fixture = makeConfigSyncSession({ promptSteering: supersedingSteering });
+    // Initialize response omits steer capability advertisement -> steerTurn stays undefined.
+    await fixture.session.activate();
+    expect(fixture.session.steerTurn).toBeUndefined();
+
+    const { connection, session } = fixture;
+    const held = deferred<{ stopReason: string }>();
+    connection.prompt.mockReturnValueOnce(held.promise);
+
+    const t1 = session.startTurn("launch bg", config);
+    await vi.waitFor(() => expect(connection.prompt).toHaveBeenCalledTimes(1));
+    expect(session.holdTurnForBackgroundWork()).toBe(true);
+
+    const t2 = session.startTurn("follow-up", config);
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(connection.prompt).toHaveBeenCalledTimes(1);
+
+    held.resolve({ stopReason: "end_turn" });
+    await t2;
+    await t1;
+    expect(connection.prompt).toHaveBeenCalledTimes(2);
+  });
+
+  it("preserves FIFO ordering when a turn queues before hold and another arrives before its microtask", async () => {
+    const { connection, session } = await supersedingSession();
+    const p1 = deferred<{ stopReason: string }>();
+    const p2 = deferred<{ stopReason: string }>();
+    const p3 = deferred<{ stopReason: string }>();
+    connection.prompt
+      .mockReturnValueOnce(p1.promise)
+      .mockReturnValueOnce(p2.promise)
+      .mockReturnValueOnce(p3.promise);
+
+    const t1 = session.startTurn("first", config);
+    await vi.waitFor(() => expect(connection.prompt).toHaveBeenCalledTimes(1));
+
+    // Turn 2 enters the serialization queue behind active Turn 1.
+    const t2 = session.startTurn("second", config);
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(connection.prompt).toHaveBeenCalledTimes(1);
+
+    // Turn 1 enters background hold (releasing Turn 2's barrier), and Turn 3
+    // arrives synchronously before Turn 2's microtask resumes.
+    expect(session.holdTurnForBackgroundWork()).toBe(true);
+    const t3 = session.startTurn("third", config);
+
+    await vi.waitFor(() => expect(connection.prompt).toHaveBeenCalledTimes(2));
+    expect(connection.prompt.mock.calls[1]?.[0]).toMatchObject({
+      prompt: [{ type: "text", text: "second" }],
+    });
+
+    p2.resolve({ stopReason: "end_turn" });
+    await vi.waitFor(() => expect(connection.prompt).toHaveBeenCalledTimes(3));
+    expect(connection.prompt.mock.calls[2]?.[0]).toMatchObject({
+      prompt: [{ type: "text", text: "third" }],
+    });
+
+    p3.resolve({ stopReason: "end_turn" });
+    p1.resolve({ stopReason: "end_turn" });
+    await Promise.all([t1, t2, t3]);
+  });
+
+  it("restores held-prompt state on pre-prompt config failure and settles late held resolution/rejection cleanly", async () => {
+    const { connection, listener, session } = await supersedingSession(
+      { strictConfigSelection: true },
+      { isDroppedSessionError: (error) => error instanceof Error && error.message === "dropped" },
+    );
+    advertiseModelOptions(session);
+
+    const held = deferred<{ stopReason: string; usage?: { totalTokens: number } }>();
+    const nextPrompt = deferred<{ stopReason: string }>();
+    connection.prompt
+      .mockReturnValueOnce(held.promise as never)
+      .mockReturnValueOnce(nextPrompt.promise as never);
+
+    const t1 = session.startTurn("start bg", config);
+    await vi.waitFor(() => expect(connection.prompt).toHaveBeenCalledTimes(1));
+    expect(session.holdTurnForBackgroundWork()).toBe(true);
+
+    // Next turn fails in config sync before issuing a prompt on the wire.
+    connection.setSessionConfigOption.mockRejectedValueOnce(new Error("transient config error"));
+    await expect(session.startTurn("switch model", { model: "model-b" })).rejects.toMatchObject({
+      name: "AcpConfigSelectionError",
+    });
+    expect(connection.prompt).toHaveBeenCalledTimes(1);
+
+    // Held-prompt state is restored: an orphan post-task report still opens cleanly
+    // and resolves cancelled when the held prompt later settles as dropped.
+    session.handleSessionUpdate({
+      sessionId: "session-1",
+      update: {
+        sessionUpdate: "agent_message_chunk",
+        content: { type: "text", text: "late failure report" },
+      },
+    } as never);
+    held.reject(new Error("dropped"));
+    await t1;
+
+    const completed = turnEvents(listener, "turn.completed");
+    expect(completed.at(-1)).toMatchObject({ state: "cancelled" });
+    expect(listener.onClose.calls.length).toBeGreaterThanOrEqual(1);
+  });
+
+  it("cancels an in-flight held prompt when interruptTurn lands during follow-up config sync", async () => {
+    const { connection, listener, session } = await supersedingSession();
+    advertiseModelOptions(session);
+
+    const held = deferred<{ stopReason: string }>();
+    const pendingConfig = deferred<{ configOptions: unknown[] }>();
+    connection.prompt.mockReturnValueOnce(held.promise);
+    connection.setSessionConfigOption.mockReturnValueOnce(pendingConfig.promise as never);
+
+    const t1 = session.startTurn("start bg", config);
+    await vi.waitFor(() => expect(connection.prompt).toHaveBeenCalledTimes(1));
+    expect(session.holdTurnForBackgroundWork()).toBe(true);
+
+    const t2 = session.startTurn("follow-up with config", { model: "model-b" });
+    await vi.waitFor(() => expect(connection.setSessionConfigOption).toHaveBeenCalledOnce());
+
+    // Stop while t2 is awaiting applyCurrentConfig must cancel the still-held wire prompt.
+    await session.interruptTurn();
+    expect(connection.cancel).toHaveBeenCalledTimes(1);
+
+    pendingConfig.resolve({
+      configOptions: [
+        {
+          id: "model",
+          category: "model",
+          type: "select",
+          currentValue: "model-b",
+          options: [
+            { value: "model-a", name: "Model A" },
+            { value: "model-b", name: "Model B" },
+          ],
+        },
+      ],
+    });
+    await t2;
+    expect(connection.prompt).toHaveBeenCalledTimes(1);
+    expect(turnEvents(listener, "turn.completed").at(-1)).toMatchObject({ state: "cancelled" });
+
+    // Late resolution of the cancelled held prompt clears heldPromptGeneration cleanly.
+    session.handleSessionUpdate({
+      sessionId: "session-1",
+      update: {
+        sessionUpdate: "agent_message_chunk",
+        content: { type: "text", text: "cancelled report" },
+      },
+    } as never);
+    held.resolve({ stopReason: "cancelled" });
+    await t1;
+
+    expect((session as unknown as { agentWorkInFlight: boolean }).agentWorkInFlight).toBe(false);
+    expect(turnEvents(listener, "turn.completed").at(-1)).toMatchObject({ state: "cancelled" });
+  });
+
+  it("falls back to startTurn from steerRunningTurn if hold fires while preparing outbound blocks", async () => {
+    const { connection, listener, session } = await supersedingSession();
+    const main = deferred<{ stopReason: string }>();
+    const followUp = deferred<{ stopReason: string }>();
+    connection.prompt.mockReturnValueOnce(main.promise).mockReturnValueOnce(followUp.promise);
+
+    const t1 = session.startTurn("launch task", config);
+    await vi.waitFor(() => expect(connection.prompt).toHaveBeenCalledTimes(1));
+
+    const prep = deferred<Array<{ type: "text"; text: string }>>();
+    const originalOutbound = (
+      session as unknown as {
+        outboundPromptBlocks: (...args: unknown[]) => Promise<unknown[]>;
+      }
+    ).outboundPromptBlocks.bind(session);
+    const spy = vi
+      .spyOn(
+        session as unknown as { outboundPromptBlocks: (...args: unknown[]) => Promise<unknown[]> },
+        "outboundPromptBlocks",
+      )
+      .mockImplementationOnce(async () => prep.promise)
+      .mockImplementation((...args: unknown[]) => originalOutbound(...args));
+
+    const steerPromise = session.steerTurn?.("follow up", config, undefined, {
+      userMessageItemId: "user-steer-row",
+    });
+    await vi.waitFor(() => expect(spy).toHaveBeenCalledOnce());
+
+    expect(session.holdTurnForBackgroundWork()).toBe(true);
+    prep.resolve([{ type: "text", text: "follow up" }]);
+
+    await vi.waitFor(() => expect(connection.prompt).toHaveBeenCalledTimes(2));
+    // Fallback sent an ordinary prompt (without steer _meta) and preserved userMessageItemId.
+    expect(connection.prompt.mock.calls[1]?.[0]).toEqual({
+      sessionId: "session-1",
+      prompt: [{ type: "text", text: "follow up" }],
+    });
+    const userMessages = runtimeEvents(listener).filter(
+      (event) => event.type === "item.started" && event.itemType === "user_message",
+    );
+    expect(userMessages.at(-1)).toMatchObject({ itemId: "user-steer-row" });
+
+    followUp.resolve({ stopReason: "end_turn" });
+    main.resolve({ stopReason: "end_turn" });
+    await Promise.all([t1, steerPromise]);
+  });
+
+  it("attributes usage for late-resolving held steers and resent steers when superseded", async () => {
+    const sampleIds = (listener: { onRuntimeEvent: { calls: unknown[][] } }) =>
+      runtimeEvents(listener)
+        .filter((event) => event.type === "usage.spent")
+        .map((event) => (event["usage"] as { sampleId?: string } | undefined)?.sampleId ?? "");
+
+    // 1. Late-resolving folded steer after held-prompt supersession.
+    const lateFixture = await supersedingSession();
+    const lateMain = deferred<{ stopReason: string; usage: { totalTokens: number } }>();
+    const lateSteer = deferred<{ stopReason: string; usage: { totalTokens: number } }>();
+    const lateNext = deferred<{ stopReason: string; usage: { totalTokens: number } }>();
+    lateFixture.connection.prompt
+      .mockReturnValueOnce(lateMain.promise as never)
+      .mockReturnValueOnce(lateSteer.promise as never)
+      .mockReturnValueOnce(lateNext.promise as never);
+
+    const lateT1 = lateFixture.session.startTurn("turn 1", config);
+    await vi.waitFor(() => expect(lateFixture.connection.prompt).toHaveBeenCalledTimes(1));
+    await lateFixture.session.steerTurn?.("steer 1", config);
+    lateMain.resolve({ stopReason: "end_turn", usage: { totalTokens: 10 } });
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(lateFixture.session.holdTurnForBackgroundWork()).toBe(true);
+
+    const lateT2 = lateFixture.session.startTurn("turn 2", config);
+    await vi.waitFor(() => expect(lateFixture.connection.prompt).toHaveBeenCalledTimes(3));
+    lateSteer.resolve({ stopReason: "end_turn", usage: { totalTokens: 12 } });
+    await lateT1;
+    expect(sampleIds(lateFixture.listener).some((id) => id.endsWith(":steer-1"))).toBe(true);
+    lateNext.resolve({ stopReason: "end_turn", usage: { totalTokens: 20 } });
+    await lateT2;
+
+    // 2. Late-resolving resent steer after rejected steer + held-prompt supersession.
+    const { connection, listener, session } = await supersedingSession();
+    const main = deferred<{ stopReason: string; usage: { totalTokens: number } }>();
+    const steer = deferred<{ stopReason: string; usage: { totalTokens: number } }>();
+    const resent = deferred<{ stopReason: string; usage: { totalTokens: number } }>();
+    const nextTurn = deferred<{ stopReason: string; usage: { totalTokens: number } }>();
+    connection.prompt
+      .mockReturnValueOnce(main.promise as never)
+      .mockReturnValueOnce(steer.promise as never)
+      .mockReturnValueOnce(resent.promise as never)
+      .mockReturnValueOnce(nextTurn.promise as never);
+
+    const t1 = session.startTurn("turn 1", config);
+    await vi.waitFor(() => expect(connection.prompt).toHaveBeenCalledTimes(1));
+    await session.steerTurn?.("steer 1", config);
+
+    main.resolve({ stopReason: "end_turn", usage: { totalTokens: 10 } });
+    // Rejected steer resends as a prompt inside drainPendingSteers.
+    steer.reject(new Error("unfolded"));
+    await vi.waitFor(() => expect(connection.prompt).toHaveBeenCalledTimes(3));
+
+    // Resent steer holds and is superseded by Turn 2.
+    expect(session.holdTurnForBackgroundWork()).toBe(true);
+    const t2 = session.startTurn("turn 2", config);
+    await vi.waitFor(() => expect(connection.prompt).toHaveBeenCalledTimes(4));
+
+    // Resent steer resolves late after supersession -> still records :steer-1 usage without clobbering Turn 2.
+    resent.resolve({ stopReason: "end_turn", usage: { totalTokens: 25 } });
+    await t1;
+    expect(listener.onUpdate.calls.at(-1)).toEqual([{ status: "working", attention: "working" }]);
+
+    nextTurn.resolve({ stopReason: "end_turn", usage: { totalTokens: 40 } });
+    await t2;
+
+    expect(sampleIds(listener).some((id) => id.endsWith(":steer-1"))).toBe(true);
+    expect(listener.onUpdate.calls.at(-1)).toEqual([{ status: "idle", attention: "none" }]);
+  });
+
+  it("retires heldPromptGeneration and orphan turns when a superseded held steer resolves after pre-prompt config failure", async () => {
+    const { connection, listener, session } = await supersedingSession({
+      strictConfigSelection: true,
+    });
+    advertiseModelOptions(session);
+
+    const main = deferred<{ stopReason: string; usage: { totalTokens: number } }>();
+    const steer = deferred<{ stopReason: string; usage: { totalTokens: number } }>();
+    connection.prompt
+      .mockReturnValueOnce(main.promise as never)
+      .mockReturnValueOnce(steer.promise as never);
+
+    const t1 = session.startTurn("turn 1", config);
+    await vi.waitFor(() => expect(connection.prompt).toHaveBeenCalledTimes(1));
+    await session.steerTurn?.("steer bg", config);
+
+    main.resolve({ stopReason: "end_turn", usage: { totalTokens: 10 } });
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(session.holdTurnForBackgroundWork()).toBe(true);
+
+    // Superseding Turn 2 aborts in applyCurrentConfig -> held state restored for Turn 1's steer.
+    connection.setSessionConfigOption.mockRejectedValueOnce(new Error("transient config error"));
+    await expect(session.startTurn("turn 2", { model: "model-b" })).rejects.toMatchObject({
+      name: "AcpConfigSelectionError",
+    });
+
+    session.handleSessionUpdate({
+      sessionId: "session-1",
+      update: {
+        sessionUpdate: "agent_message_chunk",
+        content: { type: "text", text: "post-task summary" },
+      },
+    } as never);
+    steer.resolve({ stopReason: "end_turn", usage: { totalTokens: 15 } });
+    await t1;
+
+    expect((session as unknown as { agentWorkInFlight: boolean }).agentWorkInFlight).toBe(false);
+    expect(turnEvents(listener, "turn.completed").at(-1)).toMatchObject({ state: "completed" });
+  });
+
+  it("does not resend a rejected held steer onto an idle turn and closes orphan reports as cancelled", async () => {
+    const { connection, listener, session } = await supersedingSession();
+    const main = deferred<{ stopReason: string; usage: { totalTokens: number } }>();
+    const steer = deferred<{ stopReason: string; usage: { totalTokens: number } }>();
+    connection.prompt
+      .mockReturnValueOnce(main.promise as never)
+      .mockReturnValueOnce(steer.promise as never);
+
+    const t1 = session.startTurn("turn 1", config);
+    await vi.waitFor(() => expect(connection.prompt).toHaveBeenCalledTimes(1));
+    await session.steerTurn?.("steer bg", config);
+
+    main.resolve({ stopReason: "end_turn", usage: { totalTokens: 10 } });
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(session.holdTurnForBackgroundWork()).toBe(true);
+
+    session.handleSessionUpdate({
+      sessionId: "session-1",
+      update: {
+        sessionUpdate: "agent_message_chunk",
+        content: { type: "text", text: "partial report" },
+      },
+    } as never);
+    steer.reject(new Error("held steer aborted"));
+    await t1;
+
+    expect(connection.prompt).toHaveBeenCalledTimes(2);
+    expect((session as unknown as { agentWorkInFlight: boolean }).agentWorkInFlight).toBe(false);
+    expect(turnEvents(listener, "turn.completed").at(-1)).toMatchObject({ state: "cancelled" });
+  });
+});

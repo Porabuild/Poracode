@@ -46,7 +46,22 @@ in CLI argv/capabilities/status-line sync, `XHigh`/`Max` efforts and official
 two-column model display labels (`Orchestrator (Neon/Carbon/Argon)`), user-global
 `~/.agents/skills` (added in 1.5.16, lower precedence than `~/.gemini/config/skills`),
 and WSL `.db` conversation discovery. Live multi-turn prompts and steering were
-not re-run on 1.5.21 (last live-verified on 1.5.18). The runtime is never pinned:
+not re-run on 1.5.21 (last live-verified on 1.5.18). On 2026-12-16, `agy` 1.5.32
+was live-probed across held background commands (`WaitMsBeforeAsync`),
+`IsDaemon: true`, `schedule` timers, `invoke_subagent`, background-completion
+wakeups, concurrent text and `resource_link` steering, mid-hold
+`session/set_config_option`, and `session/cancel`: `IsDaemon: true` resolves
+immediately (`end_turn`), while non-daemon background commands, `schedule`
+timers, and `invoke_subagent` keep `session/prompt` open until background
+work exits. Issuing a new `session/prompt` (text or `resource_link`) or
+`session/cancel` while a prompt is held immediately resolves the prior held
+prompt (`end_turn` or `cancelled`) and runs the new turn right away, and
+`session/set_config_option` succeeds while held. `ANTIGRAVITY_ACP_PROMPT_STEERING`
+therefore declares `supersedesHeldPrompt: true` and `supportsNonTextPrompt: true`,
+while `AntigravityTurnHoldDetector` carries active background tool tracking and a
+monotonic `lastHeldStepIndex` across held-prompt supersession so subsequent
+turns can still detect background-wait holds without re-triggering on older
+transcript steps. The runtime is never pinned:
 it is whatever `agy` version the user has installed.
 
 **Turn hold.** `agy_acp_server` keeps `session/prompt` open until every

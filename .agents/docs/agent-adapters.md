@@ -108,7 +108,12 @@ Existing extension points built on the same pattern:
   agent advertises it in `initialize`, and the `_meta` that marks the request.
   The shared session exposes `steerTurn` only when the agent advertises it;
   `repliesInNewAssistantItem` covers agents whose reply always starts a new
-  assistant item, leaving the in-flight message above the steer row.
+  assistant item, leaving the in-flight message above the steer row;
+  `supersedesHeldPrompt` covers agents where issuing a new `session/prompt`
+  during a background-wait hold resolves the held prompt immediately and
+  transfers turn ownership instead of queuing behind the background task;
+  `supportsNonTextPrompt` enables concurrent steering with non-text content
+  blocks (`resource_link`, `image`) instead of deferring them until turn end.
 - `AcpSessionBehavior.promptUsageSampleId` supplies the provider-owned
   identity of one consumption sample: the callback parses the native prompt
   reply (`_meta`) and returns a namespaced suffix the shared session embeds in

@@ -7,7 +7,7 @@
  * probing, with timing faults injected via environment variables so each
  * stress scenario is deterministic:
  *
- *   FAKE_MODELS                 comma-separated model ids for the "model" selector
+ *   FAKE_AGENT_NAME             optional agentInfo.name returned by initialize
  *   FAKE_INIT_MODELS            comma-separated model ids for initialize._meta.modelState
  *   FAKE_EFFORTS                comma-separated reasoning-effort values (default "low,high")
  *   FAKE_REASONING_EFFORT       "1" → advertise a {category:"model",id:"reasoning_effort"} selector
@@ -35,6 +35,10 @@
  *                                  resolves (after the terminal tool_call_update)
  *                                  N ms later
  *   FAKE_BACKGROUND_HOLD_NO_SIGNAL "1" -> same, but never log the stderr diagnostic (what recent server builds do at default verbosity)
+ *   FAKE_HOLD_STEER_SUPERSEDES     "1" -> when a new session/prompt arrives while a background-held
+ *                                          prompt is still open, resolve the held prompt immediately
+ *                                          and answer the new prompt before background work exits
+ *   FAKE_HOLD_STEER_REPLY          optional text streamed in reply to a superseding prompt
  *   FAKE_PROMPT_MARKER             path written when session/prompt arrives
  *   FAKE_CANCEL_MARKER             path written when session/cancel arrives
  *   FAKE_STDOUT_TEXT               non-protocol diagnostic text written once at startup
@@ -77,6 +81,8 @@ const promptEditFileBytes = Number(env.FAKE_PROMPT_EDIT_FILE_BYTES ?? 900_000);
 const promptUsageUpdates = JSON.parse(env.FAKE_PROMPT_USAGE_UPDATES ?? "[]");
 const promptResponseUsages = JSON.parse(env.FAKE_PROMPT_RESPONSE_USAGES ?? "[]");
 const backgroundHoldMs = Number(env.FAKE_BACKGROUND_HOLD_MS ?? 0);
+const holdSteerSupersedes = env.FAKE_HOLD_STEER_SUPERSEDES === "1";
+const holdSteerReply = env.FAKE_HOLD_STEER_REPLY;
 const promptMarker = env.FAKE_PROMPT_MARKER;
 const cancelMarker = env.FAKE_CANCEL_MARKER;
 const selfDestructMs = Number(env.FAKE_SELF_DESTRUCT_MS ?? 0);
@@ -98,6 +104,7 @@ if (selfDestructMs > 0) {
 
 let currentModel = models[0];
 let pendingPromptId;
+let pendingPromptCancelled = false;
 let promptTurnIndex = 0;
 
 function send(message, callback) {
@@ -179,7 +186,7 @@ rl.on("line", (line) => {
                     : {}),
           },
         },
-        agentInfo: { name: "fake-acp-agent", version: "0.0.0" },
+        agentInfo: { name: env.FAKE_AGENT_NAME ?? "fake-acp-agent", version: "0.0.0" },
         ...(env.FAKE_AUTH_METHOD
           ? { authMethods: [{ id: env.FAKE_AUTH_METHOD, name: "Fixture approval" }] }
           : {}),
@@ -308,8 +315,23 @@ rl.on("line", (line) => {
         respond(id, { stopReason: "end_turn" });
         return;
       }
+      if (holdSteerSupersedes && pendingPromptId !== undefined) {
+        const previousId = pendingPromptId;
+        pendingPromptId = undefined;
+        respond(previousId, { stopReason: "end_turn" });
+        if (holdSteerReply) {
+          notifySessionUpdate({
+            sessionUpdate: "agent_message_chunk",
+            content: { type: "text", text: holdSteerReply },
+          });
+        }
+        respond(id, { stopReason: "end_turn" });
+        return;
+      }
       if (backgroundHoldMs > 0) {
-        pendingPromptId = id;
+        const heldId = id;
+        pendingPromptId = heldId;
+        pendingPromptCancelled = false;
         notifySessionUpdate({
           sessionUpdate: "tool_call",
           toolCallId: "fake-bg-task",
@@ -333,15 +355,18 @@ rl.on("line", (line) => {
           }, 100);
         }
         setTimeout(() => {
-          if (pendingPromptId === undefined) return;
+          if (pendingPromptCancelled) return;
+          if (pendingPromptId !== heldId && !holdSteerSupersedes) return;
           notifySessionUpdate({
             sessionUpdate: "tool_call_update",
             toolCallId: "fake-bg-task",
             status: "completed",
             rawOutput: { commandLine: "node server.js", exitCode: 0, combinedOutput: "done\n" },
           });
-          respond(pendingPromptId, { stopReason: "end_turn" });
-          pendingPromptId = undefined;
+          if (pendingPromptId === heldId) {
+            respond(heldId, { stopReason: "end_turn" });
+            pendingPromptId = undefined;
+          }
         }, backgroundHoldMs);
         return;
       }
@@ -368,6 +393,7 @@ rl.on("line", (line) => {
 
     case "session/cancel":
       if (cancelMarker) writeFileSync(cancelMarker, SESSION_ID);
+      pendingPromptCancelled = true;
       if (pendingPromptId !== undefined) {
         respond(pendingPromptId, { stopReason: "cancelled" });
         pendingPromptId = undefined;

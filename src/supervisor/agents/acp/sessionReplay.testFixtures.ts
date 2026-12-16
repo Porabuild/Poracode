@@ -119,6 +119,9 @@ export function createReplaySession(method: "load" | "resume") {
     recentInterruptAckTextTail: "",
     currentTurnHadAgentActivity: false,
     startTurnChain: Promise.resolve(),
+    promptGeneration: 0,
+    heldPromptGeneration: undefined,
+    queuedStartTurns: 0,
     usageEpoch: 0,
     usageScopeFresh: false,
   }) as AcpStructuredSession;

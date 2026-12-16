@@ -18,6 +18,20 @@ export interface AcpPromptSteering {
    * in-flight message keeps streaming into its item above the row.
    */
   repliesInNewAssistantItem?: boolean;
+  /**
+   * Sending a new `session/prompt` while an earlier prompt is held open for
+   * background work (`holdTurnForBackgroundWork` / `background-wait`)
+   * immediately resolves that held prompt on the server and transfers turn
+   * ownership to the new prompt, rather than queuing behind it until all
+   * background tasks exit.
+   */
+  supersedesHeldPrompt?: boolean;
+  /**
+   * Concurrent steering `session/prompt` calls accept non-text content blocks
+   * (such as `resource_link` or `image`) as well as text. Absent or false
+   * defers non-text steers until the receiving prompt settles.
+   */
+  supportsNonTextPrompt?: boolean;
 }
 
 /** Steering prompts carry text only; other content waits for the next prompt. */

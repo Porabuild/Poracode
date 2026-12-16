@@ -323,6 +323,66 @@ describe("ACP external session update sources", () => {
       expect.objectContaining({ type: "turn.completed" }),
     ]);
   });
+
+  it("passes heldForBackgroundWork when holding a turn via explicit hold or stderr signal", async () => {
+    const onTurnEnd =
+      vi.fn<
+        (
+          state: "completed" | "cancelled" | "failed",
+          options?: { heldForBackgroundWork?: boolean },
+        ) => void
+      >();
+
+    // 1. Provider-declared hold (`holdTurnForBackgroundWork`).
+    const explicit = makeConfigSyncSession();
+    explicit.session.attachExternalSessionUpdateSource({
+      onSessionUpdate: () => undefined,
+      onTurnEnd,
+      dispose: () => {},
+    });
+    let resolveExplicit!: (result: { stopReason: string }) => void;
+    explicit.connection.prompt.mockReturnValueOnce(
+      new Promise((resolve) => {
+        resolveExplicit = resolve;
+      }),
+    );
+    const t1 = explicit.session.startTurn("bg 1", { model: "model-a" });
+    await vi.waitFor(() => expect(explicit.connection.prompt).toHaveBeenCalledOnce());
+    expect(explicit.session.holdTurnForBackgroundWork()).toBe(true);
+    expect(onTurnEnd).toHaveBeenCalledWith("completed", { heldForBackgroundWork: true });
+    resolveExplicit({ stopReason: "end_turn" });
+    await t1;
+
+    // 2. Stderr background-wait signal.
+    onTurnEnd.mockClear();
+    const stderrHarness = makeConfigSyncSession({
+      stderrTurnSignalParser: (line) => (line.trim() === "WAITING" ? "background-wait" : undefined),
+    });
+    stderrHarness.session.attachExternalSessionUpdateSource({
+      onSessionUpdate: () => undefined,
+      onTurnEnd,
+      dispose: () => {},
+    });
+    let resolveStderr!: (result: { stopReason: string }) => void;
+    stderrHarness.connection.prompt.mockReturnValueOnce(
+      new Promise((resolve) => {
+        resolveStderr = resolve;
+      }),
+    );
+    const t2 = stderrHarness.session.startTurn("bg 2", { model: "model-a" });
+    await vi.waitFor(() => expect(stderrHarness.connection.prompt).toHaveBeenCalledOnce());
+    stderrHarness.session.handleStderrTurnSignalLine("WAITING");
+    expect(onTurnEnd).toHaveBeenCalledWith("completed", { heldForBackgroundWork: true });
+    resolveStderr({ stopReason: "end_turn" });
+    await t2;
+
+    // 3. Normal non-held turn end still passes 1 argument ("completed").
+    onTurnEnd.mockClear();
+    explicit.connection.prompt.mockResolvedValueOnce({ stopReason: "end_turn" });
+    await explicit.session.startTurn("normal", { model: "model-a" });
+    expect(onTurnEnd).toHaveBeenCalledTimes(1);
+    expect(onTurnEnd.mock.calls[0]).toEqual(["completed"]);
+  });
 });
 
 describe("host service capability enforcement", () => {
@@ -4335,6 +4395,82 @@ describe("ACP turn config sync", () => {
       await turn;
       expect(completedPlansBeforeResolve()).toHaveLength(1);
     });
+
+    it("closes an active orphan report turn as cancelled when an unsuperseded held prompt settles cancelled", async () => {
+      const { connection, listener, session } = heldPromptSession();
+      const { turn, resolvePrompt } = startHeldTurn({ connection, listener, session });
+      await vi.waitFor(() => expect(connection.prompt).toHaveBeenCalledOnce());
+
+      session.holdTurnForBackgroundWork();
+      session.handleSessionUpdate({
+        update: {
+          sessionUpdate: "agent_message_chunk",
+          content: { type: "text", text: "Interrupted report chunk" },
+        },
+      });
+
+      resolvePrompt({ stopReason: "cancelled" });
+      await turn;
+
+      const completedTurns = listener.onRuntimeEvent.calls
+        .map(([event]) => event as { type?: string; state?: string })
+        .filter((event) => event.type === "turn.completed");
+      expect(completedTurns).toHaveLength(2);
+      expect(completedTurns.at(-1)?.state).toBe("cancelled");
+    });
+
+    it("emits turn.completed before status idle when completing a turn for background wait", async () => {
+      const { connection, listener, session } = heldPromptSession();
+      const { turn, resolvePrompt } = startHeldTurn({ connection, listener, session });
+      await vi.waitFor(() => expect(connection.prompt).toHaveBeenCalledOnce());
+
+      const order: string[] = [];
+      listener.onRuntimeEvent.observe((event) => {
+        if ((event as { type?: string }).type === "turn.completed") {
+          order.push("turn.completed");
+        }
+      });
+      listener.onUpdate.observe((update) => {
+        if ((update as { status?: string }).status === "idle") {
+          order.push("status.idle");
+        }
+      });
+
+      expect(session.holdTurnForBackgroundWork()).toBe(true);
+      expect(order).toEqual(["turn.completed", "status.idle"]);
+
+      resolvePrompt({ stopReason: "end_turn" });
+      await turn;
+    });
+
+    it("does not reopen a dropped session for an already-held prompt without prior activity", async () => {
+      const { connection, listener, session } = makeConfigSyncSession({
+        agentLoadSession: true,
+        isDroppedSessionError: (error) => error instanceof Error && error.message === "dropped",
+      });
+      let rejectPrompt!: (error: unknown) => void;
+      connection.prompt.mockReturnValueOnce(
+        new Promise((_resolve, reject) => {
+          rejectPrompt = reject;
+        }),
+      );
+
+      const turn = session.startTurn("bg without updates", {
+        model: "model-a",
+        effort: "low",
+        mode: "agent",
+        approvalPolicy: "default",
+      });
+      await vi.waitFor(() => expect(connection.prompt).toHaveBeenCalledOnce());
+
+      expect(session.holdTurnForBackgroundWork()).toBe(true);
+      rejectPrompt(new Error("dropped"));
+      await turn;
+
+      expect(connection.loadSession).not.toHaveBeenCalled();
+      expect(connection.prompt).toHaveBeenCalledOnce();
+      expect(listener.onClose.calls).toHaveLength(1);
+    });
   });
 
   it("stays working until all concurrently reporting detached subagents complete", () => {
@@ -4410,6 +4546,342 @@ describe("ACP turn config sync", () => {
       expect.objectContaining({ type: "turn.completed", state: "completed" }),
     ]);
     expect(listener.onUpdate.calls.at(-1)).toEqual([{ status: "idle", attention: "none" }]);
+  });
+
+  it("cancels and closes an active detached subagent turn on interruptTurn", async () => {
+    const { connection, listener, session } = makeConfigSyncSession();
+    session.handleSessionUpdate({
+      update: {
+        sessionUpdate: "tool_call",
+        toolCallId: "detached-stop",
+        title: "Agent",
+        status: "in_progress",
+        rawInput: { _toolName: "task", subagent_type: "Explore", background: true },
+      },
+    });
+    session.handleSessionUpdate({
+      update: {
+        sessionUpdate: "agent_message_chunk",
+        content: { type: "text", text: "detached-stop reporting" },
+        _meta: {
+          poracodeNewAssistantItem: true,
+          poracodeDetachedSubAgentActivity: "detached-stop",
+        },
+      },
+    });
+    expect((session as unknown as { agentWorkInFlight: boolean }).agentWorkInFlight).toBe(true);
+    listener.onRuntimeEvent.clear();
+    listener.onUpdate.clear();
+
+    await session.interruptTurn();
+
+    expect(connection.cancel).toHaveBeenCalledWith({ sessionId: "session-1" });
+    expect(listener.onRuntimeEvent.calls).toContainEqual([
+      expect.objectContaining({ type: "turn.completed", state: "cancelled" }),
+    ]);
+    expect(listener.onUpdate.calls.at(-1)).toEqual([{ status: "idle", attention: "none" }]);
+    expect((session as unknown as { agentWorkInFlight: boolean }).agentWorkInFlight).toBe(false);
+  });
+
+  it("closes an active detached subagent turn on forceCompleteTurn", () => {
+    const { listener, session } = makeConfigSyncSession();
+    session.handleSessionUpdate({
+      update: {
+        sessionUpdate: "tool_call",
+        toolCallId: "detached-force",
+        title: "Agent",
+        status: "in_progress",
+        rawInput: { _toolName: "task", subagent_type: "Explore", background: true },
+      },
+    });
+    session.handleSessionUpdate({
+      update: {
+        sessionUpdate: "agent_message_chunk",
+        content: { type: "text", text: "detached-force reporting" },
+        _meta: {
+          poracodeNewAssistantItem: true,
+          poracodeDetachedSubAgentActivity: "detached-force",
+        },
+      },
+    });
+    listener.onRuntimeEvent.clear();
+
+    session.forceCompleteTurn();
+
+    expect(listener.onRuntimeEvent.calls).toContainEqual([
+      expect.objectContaining({ type: "turn.completed", state: "cancelled" }),
+    ]);
+    expect((session as unknown as { agentWorkInFlight: boolean }).agentWorkInFlight).toBe(false);
+  });
+
+  it("silently closes an active detached subagent turn when startTurn opens a foreground turn", async () => {
+    const { connection, listener, session } = makeConfigSyncSession();
+    let resolvePrompt!: (value: { stopReason: string }) => void;
+    connection.prompt.mockReturnValueOnce(
+      new Promise((resolve) => {
+        resolvePrompt = resolve;
+      }),
+    );
+    session.handleSessionUpdate({
+      update: {
+        sessionUpdate: "tool_call",
+        toolCallId: "detached-supersede",
+        title: "Agent",
+        status: "in_progress",
+        rawInput: { _toolName: "task", subagent_type: "Explore", background: true },
+      },
+    });
+    session.handleSessionUpdate({
+      update: {
+        sessionUpdate: "agent_message_chunk",
+        content: { type: "text", text: "detached-supersede reporting" },
+        _meta: {
+          poracodeNewAssistantItem: true,
+          poracodeDetachedSubAgentActivity: "detached-supersede",
+        },
+      },
+    });
+    listener.onUpdate.clear();
+
+    const turn = session.startTurn("foreground prompt", {
+      model: "model-a",
+      effort: "low",
+      mode: "agent",
+      approvalPolicy: "default",
+    });
+    await vi.waitFor(() => expect(connection.prompt).toHaveBeenCalledOnce());
+
+    // The foreground prompt is open and working; a late completion of the old
+    // detached subagent must NOT flip the active foreground turn to idle.
+    session.handleSessionUpdate({
+      update: {
+        sessionUpdate: "tool_call_update",
+        toolCallId: "detached-supersede",
+        status: "completed",
+        rawInput: { _toolName: "task", subagent_type: "Explore", background: true },
+        _meta: { poracodeDetachedSubAgentActivity: "detached-supersede" },
+      },
+    });
+    expect(listener.onUpdate.calls.at(-1)).toEqual([{ status: "working", attention: "working" }]);
+
+    resolvePrompt({ stopReason: "end_turn" });
+    await turn;
+    expect(listener.onUpdate.calls.at(-1)).toEqual([{ status: "idle", attention: "none" }]);
+  });
+
+  it("does not open a detached turn from subagent output while foregroundTurnOpen awaits config sync", async () => {
+    const { connection, listener, session } = makeConfigSyncSession();
+    session.handleSessionUpdate({
+      update: {
+        sessionUpdate: "config_option_update",
+        configOptions: [
+          {
+            id: "model",
+            category: "model",
+            type: "select",
+            currentValue: "model-a",
+            options: [
+              { value: "model-a", name: "Model A" },
+              { value: "model-b", name: "Model B" },
+            ],
+          },
+        ],
+      },
+    });
+    session.handleSessionUpdate({
+      update: {
+        sessionUpdate: "tool_call",
+        toolCallId: "detached-during-open",
+        title: "Agent",
+        status: "in_progress",
+        rawInput: { _toolName: "task", subagent_type: "Explore", background: true },
+      },
+    });
+
+    let resolveConfig!: (value: { configOptions: unknown[] }) => void;
+    connection.setSessionConfigOption.mockReturnValueOnce(
+      new Promise((resolve) => {
+        resolveConfig = resolve;
+      }),
+    );
+    let resolvePrompt!: (value: { stopReason: string }) => void;
+    connection.prompt.mockReturnValueOnce(
+      new Promise((resolve) => {
+        resolvePrompt = resolve;
+      }),
+    );
+    listener.onRuntimeEvent.clear();
+
+    const turn = session.startTurn("foreground prompt", {
+      model: "model-b",
+      effort: "low",
+      mode: "agent",
+      approvalPolicy: "default",
+    });
+    await vi.waitFor(() => expect(connection.setSessionConfigOption).toHaveBeenCalledOnce());
+
+    // Foreground turn is opening (`foregroundTurnOpen === true`, `promptInFlight === false`):
+    // a detached-subagent notification arriving now must NOT start a competing detachedTurnId.
+    session.handleSessionUpdate({
+      update: {
+        sessionUpdate: "agent_message_chunk",
+        content: { type: "text", text: "Subagent report during config sync" },
+        _meta: {
+          poracodeNewAssistantItem: true,
+          poracodeDetachedSubAgentActivity: "detached-during-open",
+        },
+      },
+    });
+    expect((session as unknown as { detachedTurnId?: string }).detachedTurnId).toBeUndefined();
+
+    resolveConfig({
+      configOptions: [
+        {
+          id: "model",
+          category: "model",
+          type: "select",
+          currentValue: "model-b",
+          options: [
+            { value: "model-a", name: "Model A" },
+            { value: "model-b", name: "Model B" },
+          ],
+        },
+      ],
+    });
+    await vi.waitFor(() => expect(connection.prompt).toHaveBeenCalledOnce());
+    resolvePrompt({ stopReason: "end_turn" });
+    await turn;
+  });
+
+  it("does not reopen detachedTurnId on suppressed output chunks after interruptTurn", async () => {
+    const { listener, session } = makeConfigSyncSession({
+      behavior: { suppressOutputAfterInterrupt: true },
+    });
+    session.handleSessionUpdate({
+      update: {
+        sessionUpdate: "tool_call",
+        toolCallId: "detached-suppressed",
+        title: "Agent",
+        status: "in_progress",
+        rawInput: { _toolName: "task", subagent_type: "Explore", background: true },
+      },
+    });
+    session.handleSessionUpdate({
+      update: {
+        sessionUpdate: "agent_message_chunk",
+        content: { type: "text", text: "detached reporting" },
+        _meta: {
+          poracodeNewAssistantItem: true,
+          poracodeDetachedSubAgentActivity: "detached-suppressed",
+        },
+      },
+    });
+
+    await session.interruptTurn();
+    listener.onRuntimeEvent.clear();
+    listener.onUpdate.clear();
+
+    // Post-interrupt trailing chunks for the detached subagent are suppressed and must
+    // neither emit new turns/output nor reopen detachedTurnId.
+    session.handleSessionUpdate({
+      update: {
+        sessionUpdate: "agent_message_chunk",
+        content: { type: "text", text: "suppressed trailing chunk" },
+        _meta: {
+          poracodeDetachedSubAgentActivity: "detached-suppressed",
+        },
+      },
+    });
+    expect((session as unknown as { detachedTurnId?: string }).detachedTurnId).toBeUndefined();
+    expect(listener.onRuntimeEvent.calls).toEqual([]);
+    expect(listener.onUpdate.calls).toEqual([]);
+
+    session.handleSessionUpdate({
+      update: {
+        sessionUpdate: "agent_message_chunk",
+        content: { type: "text", text: "suppressed new item chunk" },
+        _meta: {
+          poracodeNewAssistantItem: true,
+          poracodeDetachedSubAgentActivity: "detached-suppressed",
+        },
+      },
+    });
+    expect((session as unknown as { detachedTurnId?: string }).detachedTurnId).toBeUndefined();
+    expect(
+      listener.onRuntimeEvent.calls.some(([event]) => {
+        const type = (event as { type?: string }).type;
+        return type === "turn.started" || type === "item.started" || type === "item.updated";
+      }),
+    ).toBe(false);
+    expect(listener.onUpdate.calls).toEqual([]);
+  });
+
+  it("allows live config writes via configControl while a prompt is held for background work", async () => {
+    const { connection, session } = makeConfigSyncSession();
+    let resolvePrompt!: (value: { stopReason: string }) => void;
+    connection.prompt.mockReturnValueOnce(
+      new Promise((resolve) => {
+        resolvePrompt = resolve;
+      }),
+    );
+    const turn = session.startTurn("run bg task", {
+      model: "model-a",
+      effort: "low",
+      mode: "agent",
+      approvalPolicy: "default",
+    });
+    await vi.waitFor(() => expect(connection.prompt).toHaveBeenCalledOnce());
+
+    const configControl = (
+      session as unknown as {
+        configControl: { setConfigOption(id: string, value: string): Promise<void> };
+      }
+    ).configControl;
+    (
+      session as unknown as {
+        sessionConfigSync: { rememberOptions(modes: string[], options: unknown[]): void };
+      }
+    ).sessionConfigSync.rememberOptions(
+      [],
+      [
+        {
+          id: "thought_level",
+          category: "thought_level",
+          type: "select",
+          currentValue: "low",
+          options: [
+            { value: "low", name: "Low" },
+            { value: "medium", name: "Medium" },
+          ],
+        },
+      ],
+    );
+
+    // While foreground prompt is active (not held), config writes conflict.
+    await expect(configControl.setConfigOption("thought_level", "medium")).rejects.toMatchObject({
+      reason: "conflict",
+    });
+
+    // Once held for background work, the session is idle and config writes succeed.
+    expect(session.holdTurnForBackgroundWork()).toBe(true);
+    connection.setSessionConfigOption.mockResolvedValueOnce({
+      configOptions: [
+        {
+          id: "thought_level",
+          category: "thought_level",
+          type: "select",
+          currentValue: "medium",
+          options: [
+            { value: "low", name: "Low" },
+            { value: "medium", name: "Medium" },
+          ],
+        },
+      ],
+    });
+    await expect(configControl.setConfigOption("thought_level", "medium")).resolves.toBeUndefined();
+
+    resolvePrompt({ stopReason: "end_turn" });
+    await turn;
   });
 
   it("keeps an in-flight turn working when its ACP tool call starts", () => {
