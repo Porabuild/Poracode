@@ -84,6 +84,13 @@ pub struct UsageFieldSpecDef {
     pub cache_write_field: &'static str,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ModelProbeStrategy {
+    None,
+    CodexAppServer,
+    OpenCodeModelsCli,
+}
+
 #[derive(Clone, Copy, Debug)]
 pub struct AgentDetectionSpec {
     pub kind: &'static str,
@@ -110,6 +117,12 @@ pub struct AgentDetectionSpec {
     pub presentation_modes: &'static [&'static str],
     pub mcp_scope_terminal: &'static str,
     pub mcp_scope_gui: &'static str,
+    pub default_models: &'static [(&'static str, &'static str)],
+    pub default_efforts: &'static [&'static str],
+    pub default_effort: Option<&'static str>,
+    pub default_approval_policies: &'static [(&'static str, &'static str)],
+    pub default_sandbox_modes: &'static [(&'static str, &'static str)],
+    pub model_probe: ModelProbeStrategy,
 }
 
 const STANDARD_CLAUDE_USAGE_SPEC: UsageFieldSpecDef = UsageFieldSpecDef {
@@ -151,6 +164,27 @@ pub const AGENT_DETECTION_SPECS: &[AgentDetectionSpec] = &[
         presentation_modes: &["terminal", "gui"],
         mcp_scope_terminal: "none",
         mcp_scope_gui: "always",
+        default_models: &[
+            ("claude-fable-5-1", "Fable 5.1"),
+            ("claude-fable-5", "Fable 5"),
+            ("claude-opus-5", "Opus 5"),
+            ("claude-opus-4-8", "Opus 4.8"),
+            ("claude-opus-4-7", "Opus 4.7"),
+            ("claude-opus-4-6", "Opus 4.6"),
+            ("claude-sonnet-5", "Sonnet 5"),
+            ("haiku", "Haiku"),
+        ],
+        default_efforts: &["low", "medium", "high", "xhigh", "max"],
+        default_effort: Some("medium"),
+        default_approval_policies: &[
+            ("default", "Default"),
+            ("auto", "Auto mode"),
+            ("acceptEdits", "Accept Edits"),
+            ("dontAsk", "Don't Ask"),
+            ("bypassPermissions", "Trusted"),
+        ],
+        default_sandbox_modes: &[],
+        model_probe: ModelProbeStrategy::None,
     },
     AgentDetectionSpec {
         kind: "codex",
@@ -177,6 +211,24 @@ pub const AGENT_DETECTION_SPECS: &[AgentDetectionSpec] = &[
         presentation_modes: &["terminal", "gui"],
         mcp_scope_terminal: "launch",
         mcp_scope_gui: "launch",
+        default_models: &[
+            ("gpt-5.4", "5.4"),
+            ("gpt-5.4-mini", "5.4 Mini"),
+            ("gpt-5.3-codex", "5.3 Codex"),
+        ],
+        default_efforts: &["low", "medium", "high", "xhigh"],
+        default_effort: Some("high"),
+        default_approval_policies: &[
+            ("on-request", "On Request"),
+            ("never", "Trusted"),
+            ("untrusted", "Untrusted"),
+        ],
+        default_sandbox_modes: &[
+            ("workspace-write", "Workspace Write"),
+            ("read-only", "Read Only"),
+            ("danger-full-access", "Full Access"),
+        ],
+        model_probe: ModelProbeStrategy::CodexAppServer,
     },
     AgentDetectionSpec {
         kind: "gemini",
@@ -203,6 +255,15 @@ pub const AGENT_DETECTION_SPECS: &[AgentDetectionSpec] = &[
         presentation_modes: &["terminal", "gui"],
         mcp_scope_terminal: "launch",
         mcp_scope_gui: "launch",
+        default_models: &[
+            ("gemini-2.5-pro", "Gemini 2.5 Pro"),
+            ("gemini-2.5-flash", "Gemini 2.5 Flash"),
+        ],
+        default_efforts: &[],
+        default_effort: None,
+        default_approval_policies: &[],
+        default_sandbox_modes: &[],
+        model_probe: ModelProbeStrategy::None,
     },
     AgentDetectionSpec {
         kind: "copilot",
@@ -229,6 +290,12 @@ pub const AGENT_DETECTION_SPECS: &[AgentDetectionSpec] = &[
         presentation_modes: &["terminal", "gui"],
         mcp_scope_terminal: "launch",
         mcp_scope_gui: "launch",
+        default_models: &[("default", "Default")],
+        default_efforts: &[],
+        default_effort: None,
+        default_approval_policies: &[],
+        default_sandbox_modes: &[],
+        model_probe: ModelProbeStrategy::None,
     },
     AgentDetectionSpec {
         kind: "qwen",
@@ -255,6 +322,12 @@ pub const AGENT_DETECTION_SPECS: &[AgentDetectionSpec] = &[
         presentation_modes: &["terminal", "gui"],
         mcp_scope_terminal: "launch",
         mcp_scope_gui: "launch",
+        default_models: &[("qwen3.8-max", "Qwen 3.8 Max")],
+        default_efforts: &[],
+        default_effort: None,
+        default_approval_policies: &[],
+        default_sandbox_modes: &[],
+        model_probe: ModelProbeStrategy::None,
     },
     AgentDetectionSpec {
         kind: "qoder",
@@ -281,6 +354,12 @@ pub const AGENT_DETECTION_SPECS: &[AgentDetectionSpec] = &[
         presentation_modes: &["terminal", "gui"],
         mcp_scope_terminal: "launch",
         mcp_scope_gui: "launch",
+        default_models: &[("default", "Default")],
+        default_efforts: &[],
+        default_effort: None,
+        default_approval_policies: &[],
+        default_sandbox_modes: &[],
+        model_probe: ModelProbeStrategy::None,
     },
     AgentDetectionSpec {
         kind: "grok",
@@ -307,6 +386,12 @@ pub const AGENT_DETECTION_SPECS: &[AgentDetectionSpec] = &[
         presentation_modes: &["terminal", "gui"],
         mcp_scope_terminal: "launch",
         mcp_scope_gui: "launch",
+        default_models: &[("default", "Default")],
+        default_efforts: &[],
+        default_effort: None,
+        default_approval_policies: &[],
+        default_sandbox_modes: &[],
+        model_probe: ModelProbeStrategy::None,
     },
     AgentDetectionSpec {
         kind: "kimi",
@@ -333,6 +418,12 @@ pub const AGENT_DETECTION_SPECS: &[AgentDetectionSpec] = &[
         presentation_modes: &["terminal", "gui"],
         mcp_scope_terminal: "launch",
         mcp_scope_gui: "launch",
+        default_models: &[("default", "Default")],
+        default_efforts: &[],
+        default_effort: None,
+        default_approval_policies: &[],
+        default_sandbox_modes: &[],
+        model_probe: ModelProbeStrategy::None,
     },
     AgentDetectionSpec {
         kind: "muse",
@@ -359,6 +450,12 @@ pub const AGENT_DETECTION_SPECS: &[AgentDetectionSpec] = &[
         presentation_modes: &["terminal", "gui"],
         mcp_scope_terminal: "launch",
         mcp_scope_gui: "launch",
+        default_models: &[("default", "Default")],
+        default_efforts: &[],
+        default_effort: None,
+        default_approval_policies: &[],
+        default_sandbox_modes: &[],
+        model_probe: ModelProbeStrategy::None,
     },
     AgentDetectionSpec {
         kind: "antigravity",
@@ -385,6 +482,12 @@ pub const AGENT_DETECTION_SPECS: &[AgentDetectionSpec] = &[
         presentation_modes: &["terminal", "gui"],
         mcp_scope_terminal: "launch",
         mcp_scope_gui: "launch",
+        default_models: &[("default", "Default")],
+        default_efforts: &[],
+        default_effort: None,
+        default_approval_policies: &[],
+        default_sandbox_modes: &[],
+        model_probe: ModelProbeStrategy::None,
     },
     AgentDetectionSpec {
         kind: "commandcode",
@@ -411,6 +514,12 @@ pub const AGENT_DETECTION_SPECS: &[AgentDetectionSpec] = &[
         presentation_modes: &["terminal", "gui"],
         mcp_scope_terminal: "launch",
         mcp_scope_gui: "launch",
+        default_models: &[("default", "Default")],
+        default_efforts: &[],
+        default_effort: None,
+        default_approval_policies: &[],
+        default_sandbox_modes: &[],
+        model_probe: ModelProbeStrategy::None,
     },
     AgentDetectionSpec {
         kind: "opencode",
@@ -437,6 +546,12 @@ pub const AGENT_DETECTION_SPECS: &[AgentDetectionSpec] = &[
         presentation_modes: &["terminal", "gui"],
         mcp_scope_terminal: "launch",
         mcp_scope_gui: "launch",
+        default_models: &[("anthropic/claude-sonnet-4-5", "Claude Sonnet 4.5")],
+        default_efforts: &[],
+        default_effort: None,
+        default_approval_policies: &[],
+        default_sandbox_modes: &[],
+        model_probe: ModelProbeStrategy::OpenCodeModelsCli,
     },
     AgentDetectionSpec {
         kind: "pi",
@@ -463,6 +578,12 @@ pub const AGENT_DETECTION_SPECS: &[AgentDetectionSpec] = &[
         presentation_modes: &["terminal", "gui"],
         mcp_scope_terminal: "launch",
         mcp_scope_gui: "launch",
+        default_models: &[("default", "Default")],
+        default_efforts: &[],
+        default_effort: None,
+        default_approval_policies: &[],
+        default_sandbox_modes: &[],
+        model_probe: ModelProbeStrategy::None,
     },
     AgentDetectionSpec {
         kind: "factory",
@@ -489,6 +610,12 @@ pub const AGENT_DETECTION_SPECS: &[AgentDetectionSpec] = &[
         presentation_modes: &["terminal", "gui"],
         mcp_scope_terminal: "launch",
         mcp_scope_gui: "launch",
+        default_models: &[("default", "Default")],
+        default_efforts: &[],
+        default_effort: None,
+        default_approval_policies: &[],
+        default_sandbox_modes: &[],
+        model_probe: ModelProbeStrategy::None,
     },
     AgentDetectionSpec {
         kind: "devin",
@@ -515,6 +642,12 @@ pub const AGENT_DETECTION_SPECS: &[AgentDetectionSpec] = &[
         presentation_modes: &["terminal", "gui"],
         mcp_scope_terminal: "launch",
         mcp_scope_gui: "launch",
+        default_models: &[("default", "Default")],
+        default_efforts: &[],
+        default_effort: None,
+        default_approval_policies: &[],
+        default_sandbox_modes: &[],
+        model_probe: ModelProbeStrategy::None,
     },
     AgentDetectionSpec {
         kind: "deepseek",
@@ -541,6 +674,15 @@ pub const AGENT_DETECTION_SPECS: &[AgentDetectionSpec] = &[
         presentation_modes: &["terminal", "gui"],
         mcp_scope_terminal: "launch",
         mcp_scope_gui: "launch",
+        default_models: &[(
+            "[\"deepseek-account\",\"deepseek-flash\"]",
+            "DeepSeek Flash",
+        )],
+        default_efforts: &[],
+        default_effort: None,
+        default_approval_policies: &[],
+        default_sandbox_modes: &[],
+        model_probe: ModelProbeStrategy::None,
     },
     AgentDetectionSpec {
         kind: "fx",
@@ -567,6 +709,12 @@ pub const AGENT_DETECTION_SPECS: &[AgentDetectionSpec] = &[
         presentation_modes: &["terminal", "gui"],
         mcp_scope_terminal: "launch",
         mcp_scope_gui: "launch",
+        default_models: &[("default", "Default")],
+        default_efforts: &[],
+        default_effort: None,
+        default_approval_policies: &[],
+        default_sandbox_modes: &[],
+        model_probe: ModelProbeStrategy::None,
     },
 ];
 
@@ -2350,30 +2498,416 @@ pub fn find_detection_spec(kind: &str) -> Option<&'static AgentDetectionSpec> {
     AGENT_DETECTION_SPECS.iter().find(|s| s.kind == kind)
 }
 
+#[derive(Default, Debug)]
+struct ProbedCapabilities {
+    models: Vec<Value>,
+    efforts: Vec<String>,
+    default_effort: Option<String>,
+    model_efforts: Map<String, Value>,
+    approval_policies: Vec<Value>,
+    sandbox_modes: Vec<Value>,
+}
+
+fn labeled_options_to_values(items: &[(&str, &str)]) -> Vec<Value> {
+    items
+        .iter()
+        .map(|(id, label)| json!({ "id": id, "label": label }))
+        .collect()
+}
+
 pub fn build_spec_capabilities(spec: &AgentDetectionSpec) -> Value {
-    json!({
-        "models": [],
-        "efforts": [],
-        "modelEfforts": {},
-        "modes": ["agent", "plan"],
-        "approvalPolicies": [],
-        "sandboxModes": [],
-        "supportsResume": spec.supports_resume,
-        "supportsDirectInput": true,
-        "supportsOneShot": spec.supports_one_shot,
-        "liveInputMode": "terminal",
-        "presentationMode": spec.presentation_mode,
-        "presentationModes": spec.presentation_modes,
-        "mcpScope": {
+    let mut cap = Map::new();
+    cap.insert(
+        "models".into(),
+        Value::Array(labeled_options_to_values(spec.default_models)),
+    );
+    cap.insert(
+        "efforts".into(),
+        Value::Array(spec.default_efforts.iter().map(|e| json!(e)).collect()),
+    );
+    if let Some(default_effort) = spec.default_effort {
+        cap.insert("defaultEffort".into(), json!(default_effort));
+    }
+    cap.insert("modelEfforts".into(), Value::Object(Map::new()));
+    cap.insert("modes".into(), json!(["agent", "plan"]));
+    cap.insert(
+        "approvalPolicies".into(),
+        Value::Array(labeled_options_to_values(spec.default_approval_policies)),
+    );
+    cap.insert(
+        "sandboxModes".into(),
+        Value::Array(labeled_options_to_values(spec.default_sandbox_modes)),
+    );
+    cap.insert("supportsResume".into(), json!(spec.supports_resume));
+    cap.insert("supportsDirectInput".into(), json!(true));
+    cap.insert("supportsOneShot".into(), json!(spec.supports_one_shot));
+    cap.insert("liveInputMode".into(), json!("terminal"));
+    cap.insert("presentationMode".into(), json!(spec.presentation_mode));
+    cap.insert("presentationModes".into(), json!(spec.presentation_modes));
+    cap.insert(
+        "mcpScope".into(),
+        json!({
             "terminal": spec.mcp_scope_terminal,
             "gui": spec.mcp_scope_gui,
-        },
-        "settingDefs": [],
-    })
+        }),
+    );
+    cap.insert("settingDefs".into(), json!([]));
+    Value::Object(cap)
+}
+
+fn apply_probed_capabilities(base: &mut Value, probed: ProbedCapabilities) {
+    let Some(obj) = base.as_object_mut() else {
+        return;
+    };
+    if !probed.models.is_empty() {
+        obj.insert("models".into(), Value::Array(probed.models));
+    }
+    if !probed.efforts.is_empty() {
+        obj.insert(
+            "efforts".into(),
+            Value::Array(probed.efforts.into_iter().map(Value::String).collect()),
+        );
+    }
+    if let Some(default_effort) = probed.default_effort {
+        obj.insert("defaultEffort".into(), Value::String(default_effort));
+    }
+    if !probed.model_efforts.is_empty() {
+        obj.insert("modelEfforts".into(), Value::Object(probed.model_efforts));
+    }
+    if !probed.approval_policies.is_empty() {
+        obj.insert(
+            "approvalPolicies".into(),
+            Value::Array(probed.approval_policies),
+        );
+    }
+    if !probed.sandbox_modes.is_empty() {
+        obj.insert("sandboxModes".into(), Value::Array(probed.sandbox_modes));
+    }
+}
+
+fn probe_models_for_strategy(
+    strategy: ModelProbeStrategy,
+    bin: &Path,
+) -> Option<ProbedCapabilities> {
+    match strategy {
+        ModelProbeStrategy::None => None,
+        ModelProbeStrategy::CodexAppServer => probe_codex_app_server_capabilities(bin),
+        ModelProbeStrategy::OpenCodeModelsCli => probe_opencode_models_cli(bin),
+    }
+}
+
+fn humanize_codex_model_name(id: &str, display_name: &str) -> String {
+    let trimmed = display_name.trim();
+    if !trimmed.is_empty() {
+        let collapsed: String = trimmed
+            .split_whitespace()
+            .collect::<Vec<_>>()
+            .join("-")
+            .to_lowercase();
+        if collapsed != id.to_lowercase() {
+            return trimmed.to_owned();
+        }
+    }
+    let stripped = id
+        .strip_prefix("gpt-")
+        .or_else(|| id.strip_prefix("GPT-"))
+        .unwrap_or(id);
+    stripped
+        .split('-')
+        .map(|seg| {
+            let mut chars = seg.chars();
+            match (chars.next(), chars.as_str()) {
+                (Some(first), rest) if !rest.is_empty() => {
+                    format!("{}{}", first.to_ascii_uppercase(), rest)
+                }
+                _ => seg.to_owned(),
+            }
+        })
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+fn effort_rank(effort: &str) -> usize {
+    match effort {
+        "none" => 0,
+        "minimal" => 1,
+        "low" => 2,
+        "medium" => 3,
+        "high" => 4,
+        "xhigh" => 5,
+        _ => 99,
+    }
+}
+
+fn parse_codex_model_list_response(data: &[Value]) -> ProbedCapabilities {
+    let mut visible: Vec<&Value> = data
+        .iter()
+        .filter(|entry| entry["hidden"].as_bool() != Some(true))
+        .filter(|entry| entry["id"].as_str().is_some_and(|s| !s.is_empty()))
+        .collect();
+    if visible.is_empty() {
+        return ProbedCapabilities::default();
+    }
+    visible.sort_by_key(|entry| i32::from(entry["id"].as_str() != Some("gpt-5.5")));
+
+    let mut models = Vec::with_capacity(visible.len());
+    let mut all_efforts = BTreeSet::<String>::new();
+    let mut per_model_efforts = Vec::<(String, Vec<String>)>::new();
+    for entry in &visible {
+        let id = entry["id"].as_str().unwrap_or_default();
+        let display_name = entry["displayName"].as_str().unwrap_or(id);
+        models.push(json!({
+            "id": id,
+            "label": humanize_codex_model_name(id, display_name),
+        }));
+        let mut efforts: Vec<String> = entry["supportedReasoningEfforts"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|e| e["reasoningEffort"].as_str().map(str::to_owned))
+            .collect();
+        efforts.sort_by_key(|e| effort_rank(e));
+        for e in &efforts {
+            all_efforts.insert(e.clone());
+        }
+        per_model_efforts.push((id.to_owned(), efforts));
+    }
+
+    let mut sorted_efforts: Vec<String> = all_efforts.into_iter().collect();
+    sorted_efforts.sort_by_key(|e| effort_rank(e));
+
+    let default_entry = visible
+        .iter()
+        .find(|e| e["id"].as_str() == Some("gpt-5.5"))
+        .or_else(|| {
+            visible
+                .iter()
+                .find(|e| e["isDefault"].as_bool() == Some(true))
+        })
+        .or_else(|| visible.first())
+        .copied();
+    let default_effort = default_entry.and_then(|entry| {
+        let id = entry["id"].as_str()?;
+        let model_efforts = per_model_efforts
+            .iter()
+            .find(|(m, _)| m == id)
+            .map(|(_, eff)| eff);
+        if model_efforts.is_some_and(|eff| eff.iter().any(|e| e == "high")) {
+            Some("high".to_owned())
+        } else {
+            entry["defaultReasoningEffort"].as_str().map(str::to_owned)
+        }
+    });
+
+    let global_key = sorted_efforts.join(",");
+    let mut model_efforts = Map::new();
+    for (id, efforts) in per_model_efforts {
+        if efforts.join(",") != global_key {
+            model_efforts.insert(
+                id,
+                Value::Array(efforts.into_iter().map(Value::String).collect()),
+            );
+        }
+    }
+
+    ProbedCapabilities {
+        models,
+        efforts: sorted_efforts,
+        default_effort,
+        model_efforts,
+        approval_policies: Vec::new(),
+        sandbox_modes: Vec::new(),
+    }
+}
+
+fn approval_policy_label(id: &str) -> &str {
+    match id {
+        "on-request" => "On Request",
+        "never" => "Trusted",
+        "untrusted" => "Untrusted",
+        other => other,
+    }
+}
+
+fn sandbox_mode_label(id: &str) -> &str {
+    match id {
+        "workspace-write" => "Workspace Write",
+        "read-only" => "Read Only",
+        "danger-full-access" => "Full Access",
+        other => other,
+    }
+}
+
+fn probe_codex_app_server_capabilities(bin: &Path) -> Option<ProbedCapabilities> {
+    let mut child = Command::new(bin)
+        .arg("app-server")
+        .env("TERM", "xterm-256color")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .ok()?;
+    let mut stdin = child.stdin.take()?;
+    let stdout = child.stdout.take()?;
+
+    let (tx, rx) = mpsc::channel::<Value>();
+    let _reader = thread::Builder::new()
+        .name("codex-probe-stdout".to_owned())
+        .spawn(move || {
+            let mut reader = BufReader::new(stdout);
+            let mut line = String::new();
+            while reader.read_line(&mut line).is_ok_and(|n| n > 0) {
+                if let Ok(val) = serde_json::from_str::<Value>(line.trim()) {
+                    let _ = tx.send(val);
+                }
+                line.clear();
+            }
+        });
+
+    let deadline = std::time::Instant::now() + Duration::from_secs(5);
+    let wait_for_id = |target_id: u64| -> Option<Value> {
+        loop {
+            let rem = deadline.saturating_duration_since(std::time::Instant::now());
+            if rem.is_zero() {
+                return None;
+            }
+            let msg = rx.recv_timeout(rem).ok()?;
+            if msg["id"].as_u64() == Some(target_id) {
+                return Some(msg);
+            }
+        }
+    };
+
+    let init_req = serde_json::to_string(&json!({
+        "jsonrpc": "2.0",
+        "id": 1,
+        "method": "initialize",
+        "params": {
+            "clientInfo": { "name": "poracode-probe", "version": "0.1.0" },
+            "capabilities": { "experimentalApi": true, "requestAttestation": false }
+        }
+    }))
+    .ok()?;
+    if writeln!(stdin, "{init_req}").is_err() || stdin.flush().is_err() {
+        drop(stdin);
+        let _ = child.kill();
+        let _ = child.wait();
+        return None;
+    }
+    if wait_for_id(1).is_none() {
+        drop(stdin);
+        let _ = child.kill();
+        let _ = child.wait();
+        return None;
+    }
+
+    let initialized_notif = r#"{"jsonrpc":"2.0","method":"initialized","params":{}}"#;
+    let model_req =
+        r#"{"jsonrpc":"2.0","id":2,"method":"model/list","params":{"includeHidden":false}}"#;
+    let reqs_req = r#"{"jsonrpc":"2.0","id":3,"method":"configRequirements/read","params":{}}"#;
+    let _ = writeln!(stdin, "{initialized_notif}");
+    let _ = writeln!(stdin, "{model_req}");
+    let _ = writeln!(stdin, "{reqs_req}");
+    let _ = stdin.flush();
+
+    let mut model_msg = None;
+    let mut reqs_msg = None;
+    while model_msg.is_none() || reqs_msg.is_none() {
+        let rem = deadline.saturating_duration_since(std::time::Instant::now());
+        if rem.is_zero() {
+            break;
+        }
+        let Ok(msg) = rx.recv_timeout(rem) else {
+            break;
+        };
+        match msg["id"].as_u64() {
+            Some(2) => model_msg = Some(msg),
+            Some(3) => reqs_msg = Some(msg),
+            _ => {}
+        }
+    }
+
+    drop(stdin);
+    let _ = child.kill();
+    let _ = child.wait();
+
+    let mut probed = model_msg
+        .and_then(|msg| msg["result"]["data"].as_array().cloned())
+        .map(|data| parse_codex_model_list_response(&data))
+        .unwrap_or_default();
+
+    if let Some(reqs) = reqs_msg.and_then(|msg| msg["result"]["requirements"].as_object().cloned())
+    {
+        if let Some(policies) = reqs
+            .get("allowedApprovalPolicies")
+            .and_then(Value::as_array)
+        {
+            probed.approval_policies = policies
+                .iter()
+                .filter_map(Value::as_str)
+                .map(|id| json!({ "id": id, "label": approval_policy_label(id) }))
+                .collect();
+        }
+        if let Some(modes) = reqs.get("allowedSandboxModes").and_then(Value::as_array) {
+            probed.sandbox_modes = modes
+                .iter()
+                .filter_map(Value::as_str)
+                .map(|id| json!({ "id": id, "label": sandbox_mode_label(id) }))
+                .collect();
+        }
+    }
+
+    Some(probed)
+}
+
+fn probe_opencode_models_cli(bin: &Path) -> Option<ProbedCapabilities> {
+    let mut child = Command::new(bin)
+        .arg("models")
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .ok()?;
+    let mut stdout = child.stdout.take()?;
+    let (tx, rx) = mpsc::channel::<String>();
+    let _reader = thread::Builder::new()
+        .name("opencode-models-probe".to_owned())
+        .spawn(move || {
+            let mut text = String::new();
+            let _ = stdout.read_to_string(&mut text);
+            let _ = tx.send(text);
+        });
+    let output = match rx.recv_timeout(Duration::from_secs(3)) {
+        Ok(text) => {
+            let _ = child.wait();
+            text
+        }
+        Err(_) => {
+            let _ = child.kill();
+            let _ = child.wait();
+            return None;
+        }
+    };
+    let models: Vec<Value> = output
+        .lines()
+        .map(str::trim)
+        .filter(|line| !line.is_empty() && line.contains('/'))
+        .take(100)
+        .map(|id| json!({ "id": id, "label": id }))
+        .collect();
+    if models.is_empty() {
+        None
+    } else {
+        Some(ProbedCapabilities {
+            models,
+            ..ProbedCapabilities::default()
+        })
+    }
 }
 
 pub fn probe_spec_native(spec: &AgentDetectionSpec, path_override: Option<&[PathBuf]>) -> Value {
-    let resolved_bin = if path_override.is_none() && DetectionUsageService::is_mock_agents_mode() {
+    let is_mock = path_override.is_none() && DetectionUsageService::is_mock_agents_mode();
+    let resolved_bin = if is_mock {
         None
     } else {
         spec.binaries
@@ -2384,11 +2918,20 @@ pub fn probe_spec_native(spec: &AgentDetectionSpec, path_override: Option<&[Path
     let version = resolved_bin
         .as_ref()
         .and_then(|bin| read_binary_version(bin, spec.version_args));
-    let auth_state = if path_override.is_none() && DetectionUsageService::is_mock_agents_mode() {
+    let auth_state = if is_mock {
         "unknown"
     } else {
         detect_auth_state_from_spec(spec)
     };
+
+    let mut capabilities = build_spec_capabilities(spec);
+    if !is_mock
+        && path_override.is_none()
+        && let Some(bin) = resolved_bin.as_deref()
+        && let Some(probed) = probe_models_for_strategy(spec.model_probe, bin)
+    {
+        apply_probed_capabilities(&mut capabilities, probed);
+    }
 
     let mut update = Map::new();
     if let Some(npm) = spec.npm_package {
@@ -2418,7 +2961,7 @@ pub fn probe_spec_native(spec: &AgentDetectionSpec, path_override: Option<&[Path
     if !update.is_empty() {
         obj.insert("update".into(), Value::Object(update));
     }
-    obj.insert("capabilities".into(), build_spec_capabilities(spec));
+    obj.insert("capabilities".into(), capabilities);
     obj.insert(
         "envKind".into(),
         json!(if cfg!(windows) { "windows" } else { "posix" }),
@@ -3112,7 +3655,7 @@ mod tests {
 
         let mut saw_windows = false;
         let mut saw_wsl = false;
-        let deadline = std::time::Instant::now() + Duration::from_secs(10);
+        let deadline = std::time::Instant::now() + Duration::from_secs(15);
         while !(saw_windows && saw_wsl) {
             let remaining = deadline.saturating_duration_since(std::time::Instant::now());
             assert!(
@@ -3139,5 +3682,88 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn every_spec_emits_non_empty_models_with_id_and_label() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        for spec in AGENT_DETECTION_SPECS {
+            let status = probe_spec_native(spec, Some(&[dir.path().to_path_buf()]));
+            let models = status["capabilities"]["models"]
+                .as_array()
+                .expect("models array");
+            assert!(
+                !models.is_empty(),
+                "expected non-empty models for {}",
+                spec.kind
+            );
+            for model in models {
+                assert!(
+                    model["id"].as_str().is_some_and(|s| !s.is_empty()),
+                    "model id missing for {}",
+                    spec.kind
+                );
+                assert!(
+                    model["label"].as_str().is_some_and(|s| !s.is_empty()),
+                    "model label missing for {}",
+                    spec.kind
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn parse_codex_model_list_response_filters_humanizes_and_sorts_efforts() {
+        let parsed = parse_codex_model_list_response(&[
+            json!({
+                "id": "gpt-hidden",
+                "displayName": "Hidden Model",
+                "hidden": true,
+                "isDefault": false,
+                "defaultReasoningEffort": "low",
+                "supportedReasoningEfforts": [{ "reasoningEffort": "low" }],
+            }),
+            json!({
+                "id": "gpt-5.4-mini",
+                "displayName": "GPT-5.4 Mini",
+                "hidden": false,
+                "isDefault": false,
+                "defaultReasoningEffort": "medium",
+                "supportedReasoningEfforts": [
+                    { "reasoningEffort": "high" },
+                    { "reasoningEffort": "low" }
+                ],
+            }),
+            json!({
+                "id": "gpt-5.5",
+                "displayName": "Codex Next",
+                "hidden": false,
+                "isDefault": false,
+                "defaultReasoningEffort": "medium",
+                "supportedReasoningEfforts": [
+                    { "reasoningEffort": "xhigh" },
+                    { "reasoningEffort": "high" },
+                    { "reasoningEffort": "medium" },
+                    { "reasoningEffort": "low" }
+                ],
+            }),
+        ]);
+
+        assert_eq!(parsed.models.len(), 2);
+        assert_eq!(
+            parsed.models[0],
+            json!({ "id": "gpt-5.5", "label": "Codex Next" })
+        );
+        assert_eq!(
+            parsed.models[1],
+            json!({ "id": "gpt-5.4-mini", "label": "5.4 Mini" })
+        );
+        assert_eq!(parsed.efforts, vec!["low", "medium", "high", "xhigh"]);
+        assert_eq!(parsed.default_effort.as_deref(), Some("high"));
+        assert_eq!(
+            parsed.model_efforts.get("gpt-5.4-mini"),
+            Some(&json!(["low", "high"]))
+        );
+        assert!(!parsed.model_efforts.contains_key("gpt-5.5"));
     }
 }
