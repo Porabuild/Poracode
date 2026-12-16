@@ -224,7 +224,8 @@ void test("pins runtime, required peers and packaging tools to installed version
     );
   }
   const stage = buildStagePackageJson(pkg, root);
-  assert.ok(Object.keys(stage.dependencies).length >= 19);
+  assert.ok(Object.keys(stage.dependencies).length >= 18);
+  assert.equal(stage.dependencies.sharp, undefined);
   for (const [name, version] of Object.entries({ ...stage.dependencies, ...stage.devDependencies }))
     assert.equal(version, installed[name]);
   assert.equal(stage.dependencies.react, "1.2.3");
@@ -255,11 +256,14 @@ void test("preserves supported Electron locales on Windows/Linux and macOS", () 
   assert.ok(config.files.includes("!node_modules/effect/src/**/*"));
   assert.ok(config.files.includes("node_modules/**/*"));
   assert.ok(config.asarUnpack.includes("dist/renderer/**/*"));
-  assert.ok(config.asarUnpack.includes("dist/main/wslStagingWorker.cjs"));
+  assert.ok(!config.asarUnpack.includes("dist/main/wslStagingWorker.cjs"));
+  assert.ok(!config.asarUnpack.includes("dist/main/remoteHttpBridge.cjs"));
   for (const platform of ["win", "mac", "linux"]) {
     const platformConfig = parse(buildElectronBuilderConfig("branded", platform));
-    assert.ok(platformConfig.asarUnpack.includes("dist/main/wslStagingWorker.cjs"));
-    assert.ok(platformConfig.asarUnpack.includes("dist/cli-runtime/lib/wslStagingWorker.cjs"));
+    assert.ok(!platformConfig.asarUnpack.includes("dist/main/wslStagingWorker.cjs"));
+    assert.ok(!platformConfig.asarUnpack.includes("dist/cli-runtime/lib/wslStagingWorker.cjs"));
+    assert.ok(!platformConfig.asarUnpack.includes("dist/main/remoteHttpBridge.cjs"));
+    assert.ok(!platformConfig.asarUnpack.includes("dist/cli-runtime/lib/remoteHttpBridge.cjs"));
   }
 });
 

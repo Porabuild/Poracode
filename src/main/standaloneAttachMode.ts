@@ -4,6 +4,7 @@ import { join } from "node:path";
 import { app, globalShortcut, ipcMain, Menu } from "electron";
 import { getAppName } from "@/shared/appName";
 import { IPC_WINDOW_CHANNELS } from "@/shared/ipc";
+import { tryResolveHostdBinary } from "@/shared/native/hostdBinary";
 import { saveWindowBounds } from "./window/createMainWindow";
 import { QuickComposerLifecycle } from "./window/quickComposerLifecycle";
 import { showAndFocusWindow } from "./window/showAndFocusWindow";
@@ -60,8 +61,12 @@ export async function startStandaloneAttachMode(): Promise<void> {
   const shellState = createEphemeralShellState();
   desktopApp.standaloneAttachShellState = shellState;
 
+  const hostdPath = tryResolveHostdBinary();
+  if (!hostdPath) {
+    throw new Error("Could not locate the poracode-hostd binary.");
+  }
   const remoteHttpBridgeSupervisor = new RemoteHttpBridgeSupervisor({
-    utilityPath: join(__dirname, "remoteHttpBridge.cjs"),
+    hostdPath,
     isPackaged: app.isPackaged,
     ...(process.env.PORACODE_REMOTE_HTTP_BRIDGE_DEBUG === "1"
       ? { log: (message: string) => console.log(message) }

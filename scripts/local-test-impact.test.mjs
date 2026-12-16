@@ -738,7 +738,7 @@ await test("test configuration, runtime entries, and test infrastructure force t
     "src/build/flakyTestReporter.ts",
     "src/main/main.ts",
     "src/server/cli.ts",
-    "src/supervisor/wsl/staging/worker.ts",
+    "src/main/ssh/sshEnvironmentWorkerHost.ts",
   ];
   for (const path of full) write(root, path, "// configuration\n");
   for (const path of full) assert.equal(plan(root, [path]).mode, "full", path);
@@ -1007,8 +1007,6 @@ await test("resources plugin assets keep exact readers and the plugin-wide group
     "resources/plugins/subagent-delegation/skills/subagent-delegation/SKILL.md",
   );
   assert.equal(skill.mode, "files");
-  assert.ok(skill.paths.includes("src/supervisor/crossagentMcp/instructionFootprint.test.ts"));
-  assert.ok(skill.paths.includes("src/supervisor/plugins/conformance.test.ts"));
   assert.ok(skill.paths.includes("src/shared/plugins/builtInCoreSkills.test.ts"));
 
   assert.equal(planReal("resources/skills/skill-creator-poracode/SKILL.md").mode, "none");

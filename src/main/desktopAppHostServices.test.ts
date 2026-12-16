@@ -79,7 +79,6 @@ describe("desktop computer-use exit", () => {
         mainBundleDir: root,
         supervisorPath: root,
         backendHostPath: root,
-        remoteHttpBridgePath: root,
         wslHelpersDir: root,
         bundledSkillsDir: root,
         bundledPluginsDir: root,

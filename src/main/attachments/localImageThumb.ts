@@ -1,11 +1,13 @@
+import { spawn } from "node:child_process";
 import { readFile, stat } from "node:fs/promises";
 import { isAnimatedPng } from "@/shared/imageDimensions";
+import { tryResolveHostdBinary } from "@/shared/native/hostdBinary";
 
-// Each thumbnail decodes a full image in the main process; a thread opening
-// with many screenshots must not occupy the whole libuv pool.
+// Each thumbnail decodes a full image in the native helper; a thread opening
+// with many screenshots must not saturate disk/CPU.
 const THUMB_CONCURRENCY = 2;
-// Matches the larger image budgets elsewhere; past it the original is served.
-const THUMB_INPUT_PIXEL_LIMIT = 64 * 1024 * 1024;
+const THUMB_INPUT_BYTE_LIMIT = 64 * 1024 * 1024;
+const MAX_TARGET_PX = 4096;
 const THUMB_CACHE_MAX_BYTES = 16 * 1024 * 1024;
 const THUMB_CACHE_MAX_ENTRIES = 128;
 
@@ -103,12 +105,66 @@ async function withThumbSlot<T>(
   }
 }
 
+function renderThumbWithHostd(
+  binaryPath: string,
+  data: Buffer,
+  px: number,
+  signal?: AbortSignal,
+): Promise<Buffer | null> {
+  if (signal?.aborted) return Promise.resolve(null);
+  return new Promise<Buffer | null>((resolve) => {
+    const child = spawn(binaryPath, ["--local-image-thumb-v1", "--px", String(px)], {
+      stdio: ["pipe", "pipe", "ignore"],
+      windowsHide: true,
+    });
+    const stdoutChunks: Buffer[] = [];
+    let settled = false;
+
+    const finish = (result: Buffer | null) => {
+      if (settled) return;
+      settled = true;
+      signal?.removeEventListener("abort", onAbort);
+      resolve(result);
+    };
+
+    const onAbort = () => {
+      try {
+        child.kill("SIGKILL");
+      } catch {
+        // Process may have already exited.
+      }
+      finish(null);
+    };
+
+    signal?.addEventListener("abort", onAbort, { once: true });
+    child.stdout.on("data", (chunk: Buffer) => {
+      stdoutChunks.push(chunk);
+    });
+    child.stdout.on("error", () => finish(null));
+    child.stdin.on("error", () => {
+      // Child may exit early on invalid/oversized input; close/error settles.
+    });
+    child.on("error", () => finish(null));
+    child.on("close", (code) => {
+      if (signal?.aborted || code !== 0 || stdoutChunks.length === 0) {
+        finish(null);
+        return;
+      }
+      const out = Buffer.concat(stdoutChunks);
+      finish(out.byteLength > 0 ? out : null);
+    });
+
+    child.stdin.end(data);
+  });
+}
+
 /**
- * Cover-sized WebP thumbnail of a local image: the shorter side lands on `px`,
+ * Cover-sized PNG thumbnail of a local image: the shorter side lands on `px`,
  * so an `object-fit: cover` tile of that size never upsamples. Caches by
  * `(filePath, px, mtimeMs, size)` and supports `AbortSignal` cancellation for
  * queued tasks. Returns null for vectors, animations, oversized inputs, and
- * anything sharp cannot decode, so the caller serves the original file instead.
+ * anything `poracode-hostd` cannot decode, so the caller serves the original
+ * file instead.
  */
 export async function createLocalImageThumb(
   filePath: string,
@@ -116,12 +172,14 @@ export async function createLocalImageThumb(
   signal?: AbortSignal,
 ): Promise<Buffer | null> {
   if (signal?.aborted) return null;
+  if (!Number.isInteger(px) || px < 1 || px > MAX_TARGET_PX) return null;
   let info;
   try {
     info = await stat(filePath);
   } catch {
     return null;
   }
+  if (info.size <= 0 || info.size > THUMB_INPUT_BYTE_LIMIT) return null;
   const cached = getCachedThumb(filePath, px, info.mtimeMs, info.size);
   if (cached) return cached;
 
@@ -130,26 +188,16 @@ export async function createLocalImageThumb(
       if (signal?.aborted) return null;
       const recheck = getCachedThumb(filePath, px, info.mtimeMs, info.size);
       if (recheck) return recheck;
-      // Loaded on first use so libvips stays out of main-process startup.
-      const { default: sharp } = await import("sharp");
-      // Decode from memory: a path-opened input can stay locked on Windows
-      // while libvips caches it, blocking attachment deletion.
+      const binaryPath = tryResolveHostdBinary();
+      if (!binaryPath) return null;
+      // Read into memory before spawning: a path-opened input in a child
+      // could otherwise linger on Windows, blocking attachment deletion.
       const data = await readFile(filePath);
       if (signal?.aborted) return null;
-      const image = sharp(data, { limitInputPixels: THUMB_INPUT_PIXEL_LIMIT });
-      const metadata = await image.metadata();
-      if (
-        metadata.format === "svg" ||
-        (metadata.pages ?? 1) > 1 ||
-        (metadata.format === "png" && isAnimatedPng(data))
-      ) {
-        return null;
-      }
-      const out = await image
-        .autoOrient()
-        .resize({ width: px, height: px, fit: "outside", withoutEnlargement: true })
-        .png()
-        .toBuffer();
+      if (data.byteLength === 0 || data.byteLength > THUMB_INPUT_BYTE_LIMIT) return null;
+      if (isAnimatedPng(data)) return null;
+      const out = await renderThumbWithHostd(binaryPath, data, px, signal);
+      if (!out || signal?.aborted) return null;
       setCachedThumb(filePath, px, info.mtimeMs, info.size, out);
       return out;
     });

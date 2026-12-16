@@ -27,6 +27,7 @@ pub mod http_v3;
 pub mod image_store;
 pub mod import_database;
 pub mod local_image;
+pub mod local_image_thumb;
 pub mod managed_audit;
 pub mod managed_auth;
 pub mod managed_listener;
@@ -49,6 +50,7 @@ pub mod provider_store;
 pub mod push_gateway;
 pub mod queue_spill;
 pub mod relay_client;
+pub mod remote_http_bridge;
 pub mod remote_profile;
 pub mod runtime_download;
 pub mod scrollback;
@@ -141,6 +143,9 @@ pub const CAPABILITIES: &[&str] = &[
     "local-image-v1",
     "plugin-digest-v1",
     "loopback-proxy-v1",
+    "wsl-staging-v1",
+    "remote-http-bridge-v1",
+    "local-image-thumb-v1",
 ];
 
 /// Node-style platform name (`darwin` | `linux` | `win32`).

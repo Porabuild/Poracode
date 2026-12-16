@@ -8,15 +8,13 @@ import { awaitProcessTermination } from "@/shared/awaitProcessTermination";
 import { terminateChildProcessTree } from "@/shared/processTree";
 import { buildAgentCommand, prepareAgentLocationEnvironment } from "../base";
 import {
+  deployFilesToWslTempBase,
   resolveNodeForDistro,
+  resolveWslHelpersDir,
   type ResolvedNode,
   type ResolveNodeOptions,
-} from "../../wsl/runtime";
-import {
-  deployFilesToWslTempBase,
-  resolveWslHelpersDir,
   type WslDeployFile,
-} from "../../wsl/wslDeploy";
+} from "../base/wslCompat";
 import {
   CURSOR_SDK_WORKER_PROTOCOL_VERSION,
   type CursorSdkWorkerAgentMessage,

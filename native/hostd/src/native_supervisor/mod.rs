@@ -26,6 +26,7 @@ pub mod sessions;
 pub mod sidecar_host;
 pub mod skills_plugins;
 pub mod terminal;
+pub mod wsl;
 
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};

@@ -1,3 +1,4 @@
+import { PassThrough } from "node:stream";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { MessagePortMain } from "electron";
 import {
@@ -10,17 +11,56 @@ import {
 import { IPC_WINDOW_CHANNELS } from "@/shared/ipc/channels";
 import {
   RemoteHttpBridgeSupervisor,
+  type RemoteHttpBridgeChildProcessLike,
   type RemoteHttpBridgeRendererTarget,
-  type RemoteHttpBridgeUtilityProcessLike,
 } from "./RemoteHttpBridgeSupervisor";
 
 vi.mock("electron", () => ({
   MessageChannelMain: class {
-    port1 = { postMessage: vi.fn<() => void>(), close: vi.fn<() => void>() };
-    port2 = { postMessage: vi.fn<() => void>(), close: vi.fn<() => void>() };
+    port1 = createMockPort();
+    port2 = createMockPort();
   },
-  utilityProcess: { fork: vi.fn<() => never>() },
 }));
+
+interface MockPort {
+  postMessage: ReturnType<typeof vi.fn<(message: unknown) => void>>;
+  close: ReturnType<typeof vi.fn<() => void>>;
+  start: ReturnType<typeof vi.fn<() => void>>;
+  on: (event: string, listener: (...args: never[]) => void) => void;
+  off: (event: string, listener: (...args: never[]) => void) => void;
+  emitMessage: (data: unknown) => void;
+  emitClose: () => void;
+}
+
+function createMockPort(): MockPort {
+  const messageListeners = new Set<(event: { data: unknown }) => void>();
+  const closeListeners = new Set<() => void>();
+  return {
+    postMessage: vi.fn<(message: unknown) => void>(),
+    close: vi.fn<() => void>(),
+    start: vi.fn<() => void>(),
+    on(event: string, listener: (...args: never[]) => void) {
+      if (event === "message") {
+        messageListeners.add(listener as unknown as (event: { data: unknown }) => void);
+      } else if (event === "close") {
+        closeListeners.add(listener as unknown as () => void);
+      }
+    },
+    off(event: string, listener: (...args: never[]) => void) {
+      if (event === "message") {
+        messageListeners.delete(listener as unknown as (event: { data: unknown }) => void);
+      } else if (event === "close") {
+        closeListeners.delete(listener as unknown as () => void);
+      }
+    },
+    emitMessage(data: unknown) {
+      for (const listener of [...messageListeners]) listener({ data });
+    },
+    emitClose() {
+      for (const listener of [...closeListeners]) listener();
+    },
+  };
+}
 
 interface PostedMessage {
   readonly channel: string;
@@ -49,28 +89,42 @@ function createTarget(id = 10): TestTarget {
   return target;
 }
 
-function postedKinds(child: FakeUtilityProcess, kind: string): unknown[] {
+function postedKinds(child: FakeHostdProcess, kind: string): unknown[] {
   return child.posted.filter((message) => (message as { kind?: string }).kind === kind);
 }
 
-class FakeUtilityProcess implements RemoteHttpBridgeUtilityProcessLike {
+class FakeHostdProcess implements RemoteHttpBridgeChildProcessLike {
   readonly pid: number | undefined;
+  readonly stdin: PassThrough;
+  readonly stdout: PassThrough;
   killed = false;
+  readonly posted: unknown[] = [];
+
   private readonly spawnListeners: Array<() => void> = [];
   private readonly exitListeners: Array<(code: number | null) => void> = [];
-  private readonly messageListeners: Array<(message: unknown) => void> = [];
+  private readonly errorListeners: Array<(error: Error) => void> = [];
+  private stdinBuffer = "";
 
   constructor(pid: number | undefined) {
     this.pid = pid;
+    this.stdin = new PassThrough();
+    this.stdout = new PassThrough();
+    this.stdin.on("data", (chunk: Buffer | string) => {
+      this.stdinBuffer += typeof chunk === "string" ? chunk : chunk.toString("utf8");
+      let newlineIndex = this.stdinBuffer.indexOf("\n");
+      while (newlineIndex !== -1) {
+        const line = this.stdinBuffer.slice(0, newlineIndex).trim();
+        this.stdinBuffer = this.stdinBuffer.slice(newlineIndex + 1);
+        if (line.length > 0) {
+          this.posted.push(JSON.parse(line));
+        }
+        newlineIndex = this.stdinBuffer.indexOf("\n");
+      }
+    });
+    if (pid !== undefined) {
+      this.emitReady();
+    }
   }
-
-  postMessage(message: unknown, transfer?: MessagePortMain[]): void {
-    this.posted.push(message);
-    (this.transfers as unknown[][]).push(transfer ?? []);
-  }
-
-  readonly posted: unknown[] = [];
-  readonly transfers: readonly unknown[][] = [];
 
   kill(): boolean {
     this.killed = true;
@@ -82,26 +136,31 @@ class FakeUtilityProcess implements RemoteHttpBridgeUtilityProcessLike {
     return this;
   }
 
-  on(event: "spawn" | "exit" | "message", listener: never): unknown {
+  on(event: "spawn" | "exit" | "error", listener: never): unknown {
     if (event === "spawn") this.spawnListeners.push(listener as () => void);
     if (event === "exit") this.exitListeners.push(listener as (code: number | null) => void);
-    if (event === "message") this.messageListeners.push(listener as (message: unknown) => void);
+    if (event === "error") this.errorListeners.push(listener as (error: Error) => void);
     return this;
   }
 
-  off(event: "spawn" | "exit" | "message", listener: (...args: never[]) => void): unknown {
+  off(event: "spawn" | "exit" | "error", listener: (...args: unknown[]) => void): unknown {
     const remove = <T>(list: T[]) => {
       const index = list.indexOf(listener as unknown as T);
       if (index >= 0) list.splice(index, 1);
     };
     if (event === "spawn") remove(this.spawnListeners);
     if (event === "exit") remove(this.exitListeners);
-    if (event === "message") remove(this.messageListeners);
+    if (event === "error") remove(this.errorListeners);
     return this;
+  }
+
+  emitReady(): void {
+    this.stdout.write(`${JSON.stringify({ v: REMOTE_HTTP_BRIDGE_VERSION, kind: "ready" })}\n`);
   }
 
   emitSpawn(): void {
     for (const listener of [...this.spawnListeners]) listener();
+    this.emitReady();
   }
 
   emitExit(code: number | null): void {
@@ -109,7 +168,7 @@ class FakeUtilityProcess implements RemoteHttpBridgeUtilityProcessLike {
   }
 
   emitMessage(message: unknown): void {
-    for (const listener of [...this.messageListeners]) listener(message);
+    this.stdout.write(`${JSON.stringify(message)}\n`);
   }
 }
 
@@ -131,19 +190,21 @@ function createHarness(
   options: {
     readonly pidForFork?: (index: number) => number | undefined;
     readonly spawnTimeoutMs?: number;
+    readonly portLingerMs?: number;
     readonly createChannel?: () => { port1: MessagePortMain; port2: MessagePortMain };
   } = {},
 ) {
-  const forks: FakeUtilityProcess[] = [];
-  const channelPorts: Array<{ port1: unknown; port2: unknown }> = [];
+  const forks: FakeHostdProcess[] = [];
+  const channelPorts: Array<{ port1: MockPort; port2: MockPort }> = [];
   const settled: unknown[] = [];
   const pidForFork = options.pidForFork ?? (() => 4242);
   let forkIndex = 0;
   const supervisor = new RemoteHttpBridgeSupervisor({
-    utilityPath: "/tmp/remoteHttpBridge.cjs",
+    hostdPath: "/tmp/poracode-hostd",
     ...(options.spawnTimeoutMs !== undefined ? { spawnTimeoutMs: options.spawnTimeoutMs } : {}),
-    forkUtility: () => {
-      const child = new FakeUtilityProcess(pidForFork(forkIndex));
+    ...(options.portLingerMs !== undefined ? { portLingerMs: options.portLingerMs } : {}),
+    spawnHostd: () => {
+      const child = new FakeHostdProcess(pidForFork(forkIndex));
       forkIndex += 1;
       forks.push(child);
       return child;
@@ -152,8 +213,8 @@ function createHarness(
       options.createChannel ??
       (() => {
         const pair = {
-          port1: { postMessage: vi.fn<() => void>(), close: vi.fn<() => void>() },
-          port2: { postMessage: vi.fn<() => void>(), close: vi.fn<() => void>() },
+          port1: createMockPort(),
+          port2: createMockPort(),
         };
         channelPorts.push(pair);
         return pair as unknown as { port1: MessagePortMain; port2: MessagePortMain };
@@ -172,7 +233,7 @@ describe("RemoteHttpBridgeSupervisor", () => {
     vi.useRealTimers();
   });
 
-  it("retires an idle utility and starts a fresh generation for the next request", async () => {
+  it("retires an idle hostd bridge and starts a fresh generation for the next request", async () => {
     vi.useFakeTimers();
     const { supervisor, forks } = createHarness();
     const target = createTarget();
@@ -236,7 +297,7 @@ describe("RemoteHttpBridgeSupervisor", () => {
     expect(supervisor.generation).toBe(0);
   });
 
-  it("lazily forks one utility, hands off both port halves, and carries no body bytes", async () => {
+  it("lazily spawns one hostd bridge, transfers renderer port2, and carries no body bytes in open", async () => {
     const { supervisor, forks, channelPorts } = createHarness();
     const target = createTarget();
 
@@ -261,13 +322,95 @@ describe("RemoteHttpBridgeSupervisor", () => {
       });
       expect(posted.transfer).toEqual([channelPorts[index]!.port2]);
     }
-    for (const [index, message] of forks[0]!.posted.entries()) {
+    for (const message of forks[0]!.posted) {
       expect(message).toMatchObject({ kind: "open", generation: 1, senderId: target.id });
       const descriptor = message as Record<string, unknown>;
       expect(descriptor).not.toHaveProperty("body");
       expect(descriptor).not.toHaveProperty("bodyBase64");
-      expect(forkTransfers(forks[0]!, index)).toEqual([channelPorts[index]!.port1]);
     }
+  });
+
+  it("relays port1 upload/credit/cancel frames and decodes base64 chunks into exact-length Uint8Arrays", async () => {
+    const { supervisor, forks, channelPorts } = createHarness({ portLingerMs: 10 });
+    const target = createTarget();
+    const open = request({
+      requestId: crypto.randomUUID(),
+      method: "POST",
+      hasBody: true,
+      bodyBytes: 4,
+    });
+    await supervisor.open(target, open);
+    const port1 = channelPorts[0]!.port1;
+
+    const uploadBytes = new Uint8Array([1, 2, 3, 4]);
+    port1.emitMessage({
+      v: REMOTE_HTTP_BRIDGE_VERSION,
+      kind: "upload-chunk",
+      requestId: open.requestId,
+      data: uploadBytes,
+    });
+    port1.emitMessage({
+      v: REMOTE_HTTP_BRIDGE_VERSION,
+      kind: "upload-end",
+      requestId: open.requestId,
+    });
+    port1.emitMessage({
+      v: REMOTE_HTTP_BRIDGE_VERSION,
+      kind: "credit",
+      requestId: open.requestId,
+      bytes: 1024,
+    });
+
+    expect(postedKinds(forks[0]!, "upload-chunk")).toEqual([
+      {
+        v: REMOTE_HTTP_BRIDGE_VERSION,
+        kind: "upload-chunk",
+        requestId: open.requestId,
+        dataBase64: Buffer.from(uploadBytes).toString("base64"),
+      },
+    ]);
+    expect(postedKinds(forks[0]!, "upload-end")).toEqual([
+      { v: REMOTE_HTTP_BRIDGE_VERSION, kind: "upload-end", requestId: open.requestId },
+    ]);
+    expect(postedKinds(forks[0]!, "credit")).toEqual([
+      { v: REMOTE_HTTP_BRIDGE_VERSION, kind: "credit", requestId: open.requestId, bytes: 1024 },
+    ]);
+
+    const responseBytes = new Uint8Array([9, 8, 7]);
+    forks[0]!.emitMessage({
+      v: REMOTE_HTTP_BRIDGE_VERSION,
+      kind: "head",
+      requestId: open.requestId,
+      generation: 1,
+      status: 200,
+      statusText: "OK",
+      headers: [["content-type", "application/octet-stream"]],
+    });
+    forks[0]!.emitMessage({
+      v: REMOTE_HTTP_BRIDGE_VERSION,
+      kind: "chunk",
+      requestId: open.requestId,
+      generation: 1,
+      dataBase64: Buffer.from(responseBytes).toString("base64"),
+    });
+    forks[0]!.emitMessage({
+      v: REMOTE_HTTP_BRIDGE_VERSION,
+      kind: "end",
+      requestId: open.requestId,
+      generation: 1,
+    });
+
+    expect(port1.postMessage).toHaveBeenCalledTimes(3);
+    const chunkCall = port1.postMessage.mock.calls[1]![0] as {
+      kind: string;
+      data: Uint8Array;
+    };
+    expect(chunkCall.kind).toBe("chunk");
+    expect([...chunkCall.data]).toEqual([9, 8, 7]);
+    expect(chunkCall.data.byteOffset).toBe(0);
+    expect(chunkCall.data.buffer.byteLength).toBe(3);
+
+    await vi.waitFor(() => expect(port1.close).toHaveBeenCalledTimes(1));
   });
 
   it("refuses duplicate request ids and per-window admission overruns", async () => {
@@ -286,14 +429,12 @@ describe("RemoteHttpBridgeSupervisor", () => {
     await expect(
       supervisor.open(target, request({ requestId: crypto.randomUUID() })),
     ).resolves.toEqual({ generation: 1 });
-    expect(
-      (channelPorts.at(-1)!.port1 as { postMessage: ReturnType<typeof vi.fn> }).postMessage,
-    ).toHaveBeenCalledWith(
+    expect(channelPorts.at(-1)!.port1.postMessage).toHaveBeenCalledWith(
       expect.objectContaining({ code: "overloaded", generation: 1, kind: "error" }),
     );
   });
 
-  it("releases capacity when the utility settles a request", async () => {
+  it("releases capacity when hostd settles a request", async () => {
     const { supervisor, forks, settled } = createHarness();
     const target = createTarget();
     const open = request({ requestId: crypto.randomUUID() });
@@ -316,7 +457,7 @@ describe("RemoteHttpBridgeSupervisor", () => {
     ]);
   });
 
-  it("fences generations across a utility crash and starts a fresh one", async () => {
+  it("fences generations across a hostd crash and starts a fresh one", async () => {
     const { supervisor, forks } = createHarness();
     const target = createTarget();
     await supervisor.open(target, request({ requestId: crypto.randomUUID() }));
@@ -330,7 +471,7 @@ describe("RemoteHttpBridgeSupervisor", () => {
     expect(forks[0]!.killed).toBe(false);
   });
 
-  it("scopes cancel to the owning window and forwards it to the utility", async () => {
+  it("scopes cancel to the owning window and forwards it to hostd", async () => {
     const { supervisor, forks } = createHarness();
     const owner = createTarget(10);
     const stranger = createTarget(11);
@@ -374,14 +515,14 @@ describe("RemoteHttpBridgeSupervisor", () => {
     expect(supervisor.localStats().activeRequests).toBe(0);
   });
 
-  it("rejects a destroyed target before forking", async () => {
+  it("rejects a destroyed target before spawning", async () => {
     const { supervisor, forks } = createHarness();
     const target = { ...createTarget(), isDestroyed: () => true };
     await expect(supervisor.open(target, request())).rejects.toThrow("window is gone");
     expect(forks).toHaveLength(0);
   });
 
-  it("queries payload-free utility stats and shuts the utility down", async () => {
+  it("queries payload-free hostd stats and shuts hostd down", async () => {
     const { supervisor, forks } = createHarness();
     await supervisor.open(createTarget(), request({ requestId: crypto.randomUUID() }));
     const query = supervisor.queryStats();
@@ -455,7 +596,7 @@ describe("RemoteHttpBridgeSupervisor", () => {
     expect(forks[1]!.killed).toBe(false);
   });
 
-  it("shares one fork attempt for concurrent opens", async () => {
+  it("shares one spawn attempt for concurrent opens", async () => {
     const { supervisor, forks } = createHarness({ pidForFork: () => undefined });
     const first = supervisor.open(createTarget(31), request({ requestId: crypto.randomUUID() }));
     const second = supervisor.open(createTarget(32), request({ requestId: crypto.randomUUID() }));
@@ -478,8 +619,6 @@ describe("RemoteHttpBridgeSupervisor", () => {
 
     // The renderer's main-side fallback for an abort before the port attaches.
     supervisor.cancel(target.id, open.requestId);
-    // The reservation is gone immediately; starting the utility must not
-    // revive it even though the shared start continues.
     expect(supervisor.localStats().activeRequests).toBe(0);
 
     forks[0]!.emitSpawn();
@@ -543,8 +682,6 @@ describe("RemoteHttpBridgeSupervisor", () => {
     );
     await vi.waitFor(() => expect(forks).toHaveLength(1));
 
-    // Over-cap requests receive the existing typed error port without
-    // reserving work or waiting for the utility's spawn event.
     const remainingGlobalSlots =
       REMOTE_HTTP_MAX_ACTIVE_REQUESTS - REMOTE_HTTP_MAX_ACTIVE_REQUESTS_PER_WINDOW;
     const overCap = [
@@ -570,7 +707,6 @@ describe("RemoteHttpBridgeSupervisor", () => {
       supervisor.open(createTarget(99), request({ requestId: crypto.randomUUID() })),
     ).resolves.toEqual({ generation: 1 });
 
-    // Free one global slot: window A is still exactly at its own cap.
     forks[0]!.emitMessage({
       v: REMOTE_HTTP_BRIDGE_VERSION,
       kind: "settled",
@@ -611,7 +747,6 @@ describe("RemoteHttpBridgeSupervisor", () => {
     });
     expect(supervisor.localStats().activeRequests).toBe(0);
 
-    // The rejected duplicate must not have leaked or double-counted a slot.
     let accepted = 0;
     for (let index = 0; index < REMOTE_HTTP_MAX_ACTIVE_REQUESTS_PER_WINDOW; index += 1) {
       await supervisor.open(target, request({ requestId: crypto.randomUUID() }));
@@ -620,16 +755,13 @@ describe("RemoteHttpBridgeSupervisor", () => {
     expect(accepted).toBe(REMOTE_HTTP_MAX_ACTIVE_REQUESTS_PER_WINDOW);
   });
 
-  it("releases capacity immediately on a utility rejection settle, even while starting", async () => {
+  it("releases capacity immediately on a hostd rejection settle, even while starting", async () => {
     const { supervisor, forks } = createHarness({ pidForFork: () => undefined });
     const target = createTarget();
     const open = request({ requestId: crypto.randomUUID() });
     const pending = supervisor.open(target, open);
     await vi.waitFor(() => expect(forks).toHaveLength(1));
 
-    // Starting records carry generation 0 and were never dispatched; a settle
-    // for an unpublished generation must not touch the reservation (message
-    // listeners are only attached once the attempt is published).
     forks[0]!.emitMessage({
       v: REMOTE_HTTP_BRIDGE_VERSION,
       kind: "settled",
@@ -643,8 +775,6 @@ describe("RemoteHttpBridgeSupervisor", () => {
 
     forks[0]!.emitSpawn();
     await expect(pending).resolves.toMatchObject({ generation: 1 });
-    // The utility's rejection notice releases the slot synchronously; no
-    // safety-timer wait is involved.
     forks[0]!.emitMessage({
       v: REMOTE_HTTP_BRIDGE_VERSION,
       kind: "settled",
@@ -673,13 +803,12 @@ describe("RemoteHttpBridgeSupervisor", () => {
 
     await expect(first).rejects.toThrow("retired before it could start");
     await expect(second).resolves.toMatchObject({ generation: 1 });
-    // The stale continuation must not have released the newer record.
     expect(supervisor.localStats().activeRequests).toBe(1);
     expect(postedKinds(forks[0]!, "open")).toHaveLength(1);
     expect(target.posted).toHaveLength(1);
   });
 
-  it("ignores a stale settle for an id reused after a utility restart", async () => {
+  it("ignores a stale settle for an id reused after a hostd restart", async () => {
     const { supervisor, forks } = createHarness();
     const target = createTarget();
     const sharedId = crypto.randomUUID();
@@ -755,8 +884,8 @@ describe("RemoteHttpBridgeSupervisor", () => {
       createChannel: () => {
         if (failChannels) throw new Error("channel unavailable");
         return {
-          port1: { postMessage: vi.fn<() => void>(), close: vi.fn<() => void>() } as never,
-          port2: { postMessage: vi.fn<() => void>(), close: vi.fn<() => void>() } as never,
+          port1: createMockPort() as unknown as MessagePortMain,
+          port2: createMockPort() as unknown as MessagePortMain,
         };
       },
     });
@@ -787,8 +916,6 @@ describe("RemoteHttpBridgeSupervisor", () => {
     supervisor.shutdown();
     expect(forks[0]!.killed).toBe(true);
 
-    // The killed start settles through its exit event; the supervisor refuses
-    // to publish the retired child.
     forks[0]!.emitExit(0);
     await expect(pending).rejects.toThrow(/shut down while starting|exited before start/);
     expect(supervisor.localStats()).toMatchObject({ generation: 0, utilityStarts: 0 });
@@ -811,7 +938,6 @@ describe("RemoteHttpBridgeSupervisor", () => {
     supervisor.shutdown();
     expect(forks[0]!.killed).toBe(true);
 
-    // A late exit/message from the killed child must not disturb a new one.
     forks[0]!.emitExit(0);
     forks[0]!.emitMessage({
       v: REMOTE_HTTP_BRIDGE_VERSION,
@@ -832,7 +958,3 @@ describe("RemoteHttpBridgeSupervisor", () => {
     expect(forks).toHaveLength(2);
   });
 });
-
-function forkTransfers(child: FakeUtilityProcess, index: number): unknown {
-  return (child.transfers as unknown[][])[index];
-}

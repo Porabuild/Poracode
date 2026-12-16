@@ -17,6 +17,8 @@ path = "src/main.rs"
 [dependencies]
 socket2 = "0.6.7"
 base64.workspace = true
+image = { version = "0.25", default-features = false, features = ["jpeg", "png"] }
+fast_image_resize = "6"
 flate2 = "1"
 brotli = "9"
 tar = "0.4"

@@ -45,6 +45,9 @@ const expectedCapabilities = [
   "local-image-v1",
   "plugin-digest-v1",
   "loopback-proxy-v1",
+  "wsl-staging-v1",
+  "remote-http-bridge-v1",
+  "local-image-thumb-v1",
 ];
 
 export const spec = {

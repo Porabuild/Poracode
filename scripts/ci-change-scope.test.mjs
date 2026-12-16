@@ -128,8 +128,8 @@ void test("native jobs include the assets, build drivers and harnesses they cons
     ["src/renderer/state/remote/runtimeRequests.ts", "nativeShared"],
     ["scripts/lib/native-helper-prepare.mjs", "gitHelper"],
     ["src/shared/contracts/mcpApps.ts", "mcpRelay"],
-    ["src/supervisor/wsl/wslDeploy.ts", "gitHelper"],
-    ["src/supervisor/wsl/wslDeploy.ts", "mcpRelay"],
+    ["native/hostd/src/native_supervisor/wsl.rs", "gitHelper"],
+    ["native/hostd/src/native_supervisor/wsl.rs", "mcpRelay"],
   ]) {
     assert.equal(classifyChanges([path])[lane], true, path);
   }

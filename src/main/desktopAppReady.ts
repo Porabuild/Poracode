@@ -227,12 +227,11 @@ export async function startDesktopApp(): Promise<void> {
     console.warn("[poracode] failed to register the quick composer shortcut", error);
   }
 
-  // Off-main remote HTTP bridge (V4 F8): one lazily forked utility process
-  // performs client outbound HTTP. Main owns admission, window/frame
-  // identity, lifecycle, and the per-request port handoff, so response
-  // bodies never cross main.
+  // Off-main remote HTTP bridge (V4 F8): one lazily spawned poracode-hostd
+  // child performs client outbound HTTP. Main owns admission, window/frame
+  // identity, lifecycle, and the per-request port relay.
   const remoteHttpBridgeSupervisor = new RemoteHttpBridgeSupervisor({
-    utilityPath: dirs.remoteHttpBridgePath,
+    hostdPath: dirs.backendHostPath,
     isPackaged: app.isPackaged,
     ...(process.env.PORACODE_REMOTE_HTTP_BRIDGE_DEBUG === "1"
       ? { log: (message: string) => console.log(message) }

@@ -168,7 +168,6 @@ export interface DesktopResourceDirs {
   readonly mainBundleDir: string;
   readonly supervisorPath: string;
   readonly backendHostPath: string;
-  readonly remoteHttpBridgePath: string;
   readonly wslHelpersDir: string;
   readonly bundledSkillsDir: string;
   readonly bundledPluginsDir: string;
@@ -191,7 +190,6 @@ export function resolveDesktopResourceDirs(): DesktopResourceDirs {
     mainBundleDir: __dirname,
     supervisorPath: join(__dirname, "sidecarEntry.cjs"),
     backendHostPath,
-    remoteHttpBridgePath: join(__dirname, "remoteHttpBridge.cjs"),
     wslHelpersDir: bundledOrResourcesDir("wsl-helpers"),
     bundledSkillsDir: bundledOrResourcesDir("skills"),
     bundledPluginsDir: bundledOrResourcesDir("plugins"),

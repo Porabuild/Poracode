@@ -370,12 +370,10 @@ void test("real repository resolves the E1 tooling inputs structurally", () => {
     "piMcpExtension",
     "preload",
     "relay",
-    "remoteHttpBridge",
     "server",
     "sidecarEntry",
     "sshEnvironmentWorker",
     "sshRuntimeBundle",
-    "wslStagingWorker",
   ]);
   assert.ok(entries.manifestNames.includes("sidecarEntry"));
   assert.ok(entries.manifestNames.includes("server"));

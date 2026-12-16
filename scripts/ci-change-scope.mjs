@@ -46,7 +46,7 @@ function classifyKnownChanges(changed) {
   const rustWorkspace = changed.some((path) => RUST_SHARED_BUILD_PATH.test(path));
   const rustHelper = rustWorkspace || changed.some((path) => RUST_HELPER_PATH.test(path));
   const helperRuntime = changed.some(
-    (path) => path === "src/supervisor/wsl/wslDeploy.ts" || JS_TOOLCHAIN_PATH.test(path),
+    (path) => path === "native/hostd/src/native_supervisor/wsl.rs" || JS_TOOLCHAIN_PATH.test(path),
   );
   const mcpRelay =
     rustWorkspace || helperRuntime || changed.some((path) => MCP_RELAY_PATH.test(path));

@@ -51,7 +51,7 @@ const deps = {
     /^@kitlangton\/hex(?:\/|$)/,
   ],
   onlyBundle: false as const,
-  neverBundle: ["electron", "sharp", "@anthropic-ai/claude-agent-sdk", "@cursor/sdk"],
+  neverBundle: ["electron", "@anthropic-ai/claude-agent-sdk", "@cursor/sdk"],
 };
 
 const shared = {
@@ -104,13 +104,6 @@ export default defineConfig(
       ...shared,
     },
     {
-      // Off-main remote HTTP bridge (V4 F8): a lazily forked utilityProcess
-      // entry that owns client outbound HTTP; main never sees body bytes.
-      entry: { remoteHttpBridge: "src/main/remoteHttp/remoteHttpBridgeHost.ts" },
-      clean: false,
-      ...shared,
-    },
-    {
       // Device-local SSH environment utility (C3/A5): owns SSH discovery,
       // runtime archive staging, remote bootstrap subprocesses and tunnels
       // outside Electron main. Main only forks it and forwards versioned frames.
@@ -120,15 +113,6 @@ export default defineConfig(
     },
     {
       entry: { preload: "src/main/preload.ts" },
-      clean: false,
-      ...shared,
-    },
-    {
-      // WSL staging worker remains a Node worker until Phase 7 replaces it with
-      // static Rust helpers.
-      entry: {
-        wslStagingWorker: "src/supervisor/wsl/staging/worker.ts",
-      },
       clean: false,
       ...shared,
     },

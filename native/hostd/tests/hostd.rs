@@ -223,7 +223,10 @@ fn hello_reports_exact_contract() {
                 "child-media-v1",
                 "local-image-v1",
                 "plugin-digest-v1",
-                "loopback-proxy-v1"
+                "loopback-proxy-v1",
+                "wsl-staging-v1",
+                "remote-http-bridge-v1",
+                "local-image-thumb-v1"
             ],
         })
     );

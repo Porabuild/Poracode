@@ -1,6 +1,5 @@
 import { wslLinuxToHostFsPath } from "@/shared/wsl";
-import { getWslStagingService } from "../../wsl/staging";
-import type { WslStagingService } from "../../wsl/staging/service";
+import { getWslStagingService, type WslStagingService } from "../base/wslCompat";
 
 /**
  * Async WSL file IO for plugin installers. Provider install code operates on

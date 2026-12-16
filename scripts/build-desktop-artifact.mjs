@@ -64,7 +64,6 @@ const RUNTIME_DEPS = [
   "jsonc-parser",
   "minimatch",
   "qrcode",
-  "sharp",
   "smol-toml",
   "undici",
   "vscode-jsonrpc",
@@ -729,13 +728,7 @@ export function buildElectronBuilderConfig(
     '\n  - from: resources/hostdb-writer\n    to: hostdb-writer\n    filter:\n      - "**/*"';
   const hostdResources = '\n  - from: resources/hostd\n    to: hostd\n    filter:\n      - "**/*"';
   const desktopCliUnpack = includeDesktopCli
-    ? [
-        "claudeSdkProbeWorker.mjs",
-        "cursorSdkWorker.mjs",
-        "remoteHttpBridge.cjs",
-        "sshEnvironmentWorker.cjs",
-        "wslStagingWorker.cjs",
-      ]
+    ? ["claudeSdkProbeWorker.mjs", "cursorSdkWorker.mjs", "sshEnvironmentWorker.cjs"]
         .map((file) => `\n  - dist/cli-runtime/lib/${file}`)
         .join("")
     : "";
@@ -847,14 +840,8 @@ asarUnpack:
   - dist/renderer/**/*
   - dist/main/claudeSdkProbeWorker.mjs
   - dist/main/cursorSdkWorker.mjs
-  # The remote HTTP bridge is the utility-process module path main forks; keep
-  # it outside the archive so packaged startup never depends on asar module
-  # resolution inside a utility child.
-  - dist/main/remoteHttpBridge.cjs
   # Same rule for the SSH environment utility: main forks this file path.
   - dist/main/sshEnvironmentWorker.cjs
-  # Same rule for the WSL staging worker: supervisor spawns ELECTRON_RUN_AS_NODE=1 on it.
-  - dist/main/wslStagingWorker.cjs
   - node_modules/@anthropic-ai/claude-agent-sdk/**/*${desktopCliUnpack}
 
 afterPack: build/after-pack.cjs

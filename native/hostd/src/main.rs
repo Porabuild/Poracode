@@ -2179,6 +2179,12 @@ fn run() -> Result<(), String> {
             "--ssh-transport" => {
                 return poracode_hostd::managed_ssh::serve().map_err(|e| e.to_string());
             }
+            "--wsl-staging-v1" => {
+                return poracode_hostd::native_supervisor::wsl::serve_wsl_staging();
+            }
+            "--remote-http-bridge-v1" => {
+                return poracode_hostd::remote_http_bridge::serve();
+            }
             "--device-hub-stdio" => return poracode_hostd::device_hub::serve(),
             "--device-preview-stdio" => return poracode_hostd::device_preview::serve(),
             "--usage-http-stdio" => return poracode_hostd::usage_http::serve(),
@@ -2240,6 +2246,12 @@ fn run() -> Result<(), String> {
             }
             _ => {}
         }
+    }
+    if args
+        .first()
+        .is_some_and(|mode| mode == "--local-image-thumb-v1")
+    {
+        return poracode_hostd::local_image_thumb::serve_cli(&args);
     }
     if let [mode, root] = args.as_slice()
         && mode == "--drain-audit-v1"
