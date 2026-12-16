@@ -145,6 +145,10 @@ export function planRuntimeFlush(
       times[events.length - 1] = item.enqueuedAt;
     }
   }
+  const outputBytes =
+    events.length === eventCount
+      ? inputBytes
+      : events.reduce((total, event) => total + estimateRuntimeEventBytes(event), 0);
   if (times) rememberUsageTimes(events, times);
   return {
     threadId,
@@ -152,7 +156,7 @@ export function planRuntimeFlush(
     events,
     eventCount,
     inputBytes,
-    outputBytes: events.reduce((total, event) => total + estimateRuntimeEventBytes(event), 0),
+    outputBytes,
     lastSeq: entry.events[eventCount - 1]!.persistSeq,
     oversizeBytes: entry.forceFlush && eventCount === 1 ? inputBytes : 0,
   };

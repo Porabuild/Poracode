@@ -971,7 +971,7 @@ export class RuntimeWriteQueue {
         events: [event],
         eventCount: 1,
         inputBytes: item.bytes,
-        outputBytes: estimateRuntimeEventBytes(event),
+        outputBytes: item.bytes,
         lastSeq: item.persistSeq,
         oversizeBytes: 0,
       };
@@ -1289,7 +1289,8 @@ export class RuntimeWriteQueue {
             continue;
           }
           const reduced = { ...item.event, delta: "" };
-          const residentBytes = estimateRuntimeEventBytes(reduced);
+          const deltaBytes = Buffer.byteLength(item.event.delta, "utf8");
+          const residentBytes = Math.max(0, item.residentBytes - deltaBytes);
           if (residentBytes < item.residentBytes) {
             (this.spill ??= new RuntimeWriteQueueSpill()).put(item.persistSeq, item.event.delta);
             const saved = item.residentBytes - residentBytes;

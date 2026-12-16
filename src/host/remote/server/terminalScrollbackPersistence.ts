@@ -29,7 +29,12 @@ function isLowSurrogate(code: number): boolean {
 }
 
 interface PendingOutput {
-  data: string;
+  chunks: string[];
+  chunkBytes: number[];
+  headIndex: number;
+  headOffset: number;
+  chars: number;
+  lastCodeUnit: number;
   bytes: number;
   outputLength: number;
   /** Terminal instance/generation id; never coalesce across this. */
@@ -295,14 +300,17 @@ export class TerminalScrollbackPersistence {
       // one corrects the two-byte overcount without re-encoding the batch.
       const joinsSurrogatePair =
         data.length > 0 &&
-        existing.data.length > 0 &&
-        // Inspect the incoming chunk first. Indexing the accumulated string
-        // can flatten the entire pending batch while a write is in flight.
+        existing.lastCodeUnit >= 0 &&
         isLowSurrogate(data.charCodeAt(0)) &&
-        isHighSurrogate(existing.data.charCodeAt(existing.data.length - 1));
+        isHighSurrogate(existing.lastCodeUnit);
       const chunkBytes = Buffer.byteLength(data, "utf8");
       const addedBytes = joinsSurrogatePair ? chunkBytes - 2 : chunkBytes;
-      existing.data += data;
+      if (data.length > 0) {
+        existing.chunks.push(data);
+        existing.chunkBytes.push(addedBytes);
+        existing.chars += data.length;
+        existing.lastCodeUnit = data.charCodeAt(data.length - 1);
+      }
       existing.outputLength = outputLength;
       existing.bytes += addedBytes;
       this.pendingBytes += addedBytes;
@@ -359,7 +367,12 @@ export class TerminalScrollbackPersistence {
   ): void {
     const bytes = Buffer.byteLength(data, "utf8");
     const pending: PendingOutput = {
-      data,
+      chunks: data.length > 0 ? [data] : [],
+      chunkBytes: data.length > 0 ? [bytes] : [],
+      headIndex: 0,
+      headOffset: 0,
+      chars: data.length,
+      lastCodeUnit: data.length > 0 ? data.charCodeAt(data.length - 1) : -1,
       bytes,
       outputLength,
       terminalInstanceId,
@@ -438,9 +451,10 @@ export class TerminalScrollbackPersistence {
     const columnChanges = this.pendingColumnChanges(output);
     const clearEpoch = this.clearEpochs.get(threadId) ?? 0;
     this.inFlightAppends.set(threadId, { output, clearEpoch });
+    const data = this.materializePendingData(output);
     const params: Record<string, unknown> = {
       threadId,
-      data: output.data,
+      data,
       outputLength: output.outputLength,
       ...(columnChanges !== undefined ? { columnChanges } : {}),
       ...(commit !== undefined ? { streamCommit: commit } : {}),
@@ -645,18 +659,91 @@ export class TerminalScrollbackPersistence {
     }
   }
 
+  private materializePendingData(output: PendingOutput): string {
+    if (output.headIndex >= output.chunks.length) return "";
+    const firstRaw = output.chunks[output.headIndex]!;
+    const first = output.headOffset > 0 ? firstRaw.slice(output.headOffset) : firstRaw;
+    if (output.headIndex === output.chunks.length - 1) return first;
+    return [first, ...output.chunks.slice(output.headIndex + 1)].join("");
+  }
+
   private trimPendingToRetention(pending: PendingOutput): void {
-    if (pending.data.length <= MAX_PERSISTED_TERMINAL_SCROLLBACK_CHARS) return;
-    let dropChars = pending.data.length - MAX_PERSISTED_TERMINAL_SCROLLBACK_CHARS;
-    if (dropChars < pending.data.length && isLowSurrogate(pending.data.charCodeAt(dropChars))) {
-      dropChars += 1;
+    if (pending.chars <= MAX_PERSISTED_TERMINAL_SCROLLBACK_CHARS) return;
+    let excess = pending.chars - MAX_PERSISTED_TERMINAL_SCROLLBACK_CHARS;
+    while (excess > 0 && pending.headIndex < pending.chunks.length) {
+      const head = pending.chunks[pending.headIndex]!;
+      const avail = head.length - pending.headOffset;
+      if (avail <= excess) {
+        const droppedBytes = pending.chunkBytes[pending.headIndex]!;
+        this.pendingBytes -= droppedBytes;
+        pending.bytes -= droppedBytes;
+        pending.chars -= avail;
+        pending.startCursor += avail;
+        excess -= avail;
+        pending.headIndex += 1;
+        pending.headOffset = 0;
+        if (pending.headIndex < pending.chunks.length) {
+          const next = pending.chunks[pending.headIndex]!;
+          if (
+            next.length > 0 &&
+            isHighSurrogate(head.charCodeAt(head.length - 1)) &&
+            isLowSurrogate(next.charCodeAt(0))
+          ) {
+            // The dropped chunk owned the high surrogate of a boundary pair, so
+            // the next chunk's leading low surrogate was counted with -2 bytes.
+            pending.chunkBytes[pending.headIndex]! += 2;
+            pending.bytes += 2;
+            this.pendingBytes += 2;
+            if (excess === 0) {
+              // Match string.slice() boundary adjustment: never split a pair.
+              const prevBytes = pending.chunkBytes[pending.headIndex]!;
+              const nextRetainedBytes = Buffer.byteLength(next.slice(1), "utf8");
+              const delta = nextRetainedBytes - prevBytes;
+              pending.chunkBytes[pending.headIndex] = nextRetainedBytes;
+              pending.bytes += delta;
+              this.pendingBytes += delta;
+              pending.headOffset = 1;
+              pending.chars -= 1;
+              pending.startCursor += 1;
+            }
+          }
+        }
+        continue;
+      }
+
+      let nextOffset = pending.headOffset + excess;
+      let drop = excess;
+      if (nextOffset < head.length && isLowSurrogate(head.charCodeAt(nextOffset))) {
+        drop += 1;
+        nextOffset += 1;
+      }
+      if (nextOffset >= head.length) {
+        excess = avail;
+        continue;
+      }
+      const prevBytes = pending.chunkBytes[pending.headIndex]!;
+      const nextRetainedBytes = Buffer.byteLength(head.slice(nextOffset), "utf8");
+      const delta = nextRetainedBytes - prevBytes;
+      pending.chunkBytes[pending.headIndex] = nextRetainedBytes;
+      pending.bytes += delta;
+      this.pendingBytes += delta;
+      pending.headOffset = nextOffset;
+      pending.chars -= drop;
+      pending.startCursor += drop;
+      excess = 0;
     }
-    const retained = pending.data.slice(dropChars);
-    const nextBytes = Buffer.byteLength(retained, "utf8");
-    this.pendingBytes += nextBytes - pending.bytes;
-    pending.data = retained;
-    pending.bytes = nextBytes;
-    pending.startCursor += dropChars;
+
+    if (pending.headIndex >= pending.chunks.length) {
+      pending.chunks.length = 0;
+      pending.chunkBytes.length = 0;
+      pending.headIndex = 0;
+      pending.headOffset = 0;
+      pending.lastCodeUnit = -1;
+    } else if (pending.headIndex >= 256 && pending.headIndex * 2 >= pending.chunks.length) {
+      pending.chunks = pending.chunks.slice(pending.headIndex);
+      pending.chunkBytes = pending.chunkBytes.slice(pending.headIndex);
+      pending.headIndex = 0;
+    }
   }
 
   private enforceGlobalCap(): void {
