@@ -28,7 +28,7 @@ struct RichChatActivitySegment: Equatable {
 
 struct RichChatActivityGroupSummary: Equatable {
   /// Segments ordered by count descending, then the shared PWA priority
-  /// (view, search, edit, command, tool, thought).
+  /// (view, search, edit, command, mcp, plan, tool, thought).
   let segments: [RichChatActivitySegment]
   var isEditOnly: Bool {
     segments.contains { $0.category == .edit }
@@ -82,6 +82,10 @@ struct RichChatActivityGroupSummary: Equatable {
     return (Int(clamping: added), Int(clamping: removed))
   }
 
+  static let planToolNames: Set<String> = [
+    "plan_handoff", "plan_review", "EnterPlanMode", "enter_plan_mode", "ExitPlanMode", "exit_plan_mode",
+  ]
+
   /// Canonical tool hints are already normalized at the provider boundary.
   /// Missing/unknown hints retain the generic tool bucket for older hosts.
   static func category(for item: RichRuntimeItem) -> RichChatStrings.RichChatActivityCategory {
@@ -94,6 +98,10 @@ struct RichChatActivityGroupSummary: Equatable {
     }
     if payload?["isSubAgent"]?.boolValue == true || payload?["isCrossagent"]?.boolValue == true {
       return .command
+    }
+    if let name = payload?["name"]?.stringValue?.trimmingCharacters(in: .whitespacesAndNewlines),
+      planToolNames.contains(name) {
+      return .plan
     }
     switch payload?["kind"]?.stringValue {
     case "read": return .view

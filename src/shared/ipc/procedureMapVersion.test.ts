@@ -158,17 +158,40 @@ import { REMOTE_PROCEDURE_SPECS, isRemoteProcedure } from "../remote/procedures"
 // (`gitReconcileTrackingRef`, outside the remote allowlist) that only the owning
 // host's git-state service calls. Older supervisors reject the unknown name before
 // any effect and the caller treats that as "no repair", so hop 19 stays compatible.
-const HOP_PIN = `${IPC_PROCEDURE_MAP_VERSION}:84f948f99b5e14674dbf4d2d95aaade77b1bfdee16038daa4f1e8b42184ee818`;
+// App-controls adds supervisor-only names. Older supervisors reject them
+// before effects, and existing procedure payloads and transports are unchanged.
+const gitTools = [
+  "gitStagePaths",
+  "gitGetLog",
+  "gitGetRangeDiff",
+  "ghGetWorkflowRunLog",
+  "forgeAttachPrFiles",
+  "forgeSetPrAutoMerge",
+] as const;
+const beforeGitTools = (line: string) => !gitTools.some((name) => line.startsWith(name + ":"));
+const HOP_PIN = `${IPC_PROCEDURE_MAP_VERSION}:4e5298e882e3fd9e5a9815294038e2f07d0c2f1ca120ffe3d11866be09fa9044`;
 
 const preWorkspaceTerminalMap = (line: string) =>
+  beforeGitTools(line) &&
   !/^(controlWorkspaceTerminal|appThreadRequests|gitWorktreeSourceBranchBatch|resolveMcpSessionIdentity|showEmojiPanel|gitReconcileTrackingRef):/u.test(
     line,
   );
 
 describe("IPC procedure map versioning", () => {
+  it("keeps the previous map intact and Git tool procedures off remote transports", () => {
+    const previous = ipcProcedureMapFingerprint().split("\n").filter(beforeGitTools).join("\n");
+    expect(createHash("sha256").update(previous).digest("hex")).toBe(
+      "84f948f99b5e14674dbf4d2d95aaade77b1bfdee16038daa4f1e8b42184ee818",
+    );
+    for (const name of gitTools) {
+      expect(ipcProcedureMap[name].transport).toBe("supervisor");
+      expect(isRemoteProcedure(name)).toBe(false);
+    }
+  });
   it("preserves earlier procedures and keeps live request reply custody on the supervisor", () => {
     const prior = ipcProcedureMapFingerprint()
       .split("\n")
+      .filter(beforeGitTools)
       .filter(
         (line) =>
           !/^(appThreadRequests|gitWorktreeSourceBranchBatch|resolveMcpSessionIdentity|showEmojiPanel|gitReconcileTrackingRef):/u.test(

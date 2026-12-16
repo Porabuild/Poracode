@@ -23,7 +23,7 @@ import type { ChatTimelineEntry } from "../../chatPaneSelectors";
 import type { RuntimeChatItem } from "@/renderer/state/slices/runtimeEventSlice";
 import { SubAgentContent, SubAgentHeaderText, SubAgentOpenController } from "./SubAgentOverlay";
 import { ActiveSubAgentRow, ActiveSubAgentTile } from "./ActiveSubAgentTile";
-import { partitionOlderAgentRows } from "../../../ThreadDockUI";
+import { partitionOlderDockRows } from "../../../ThreadDockUI";
 import { byTextContent } from "@/renderer/testUtils/text";
 import { registerProviderIcon } from "@/renderer/components/providers/ProviderIcon";
 import { CodexStatusIcon } from "@/renderer/components/providers/codex/CodexStatusIcon";
@@ -359,10 +359,50 @@ describe("SubAgentContent", () => {
       expect(screen.getByText("Crossagent: dev-spa-rework")).toHaveClass("text-sm");
       expect(screen.getByText("Codex · 5.6 Sol · High · Fast")).toHaveClass(
         "text-[0.6875rem]",
-        "text-foreground-muted",
+        "text-muted",
       );
     },
   );
+
+  function focusHeaderWithTitleWidth(scrollWidth: number) {
+    const threadId = "thread-1";
+    const parentItem: RuntimeChatItem = {
+      id: "parent-1",
+      type: "tool_call",
+      state: "started",
+      payload: {
+        name: "dev-spa-rework — Codex · 5.6 Sol · High · Fast",
+        status: "running",
+        isCrossagent: true,
+      } satisfies ToolCallPayload,
+      streams: {},
+    };
+    useAppStore.setState({
+      runtimeItemIdsByThread: { [threadId]: [parentItem.id] },
+      runtimeItemsByIdByThread: { [threadId]: { [parentItem.id]: parentItem } },
+      runtimeStructuralVersionByThread: { [threadId]: 1 },
+    });
+    render(<SubAgentHeaderText threadId={threadId} parentItemId={parentItem.id} compact />);
+    const titleLine = screen.getByText("Crossagent: dev-spa-rework");
+    vi.spyOn(titleLine, "scrollWidth", "get").mockReturnValue(scrollWidth);
+    vi.spyOn(titleLine, "clientWidth", "get").mockReturnValue(100);
+    act(() => titleLine.parentElement!.parentElement!.focus());
+  }
+
+  it("shows the full header in a tooltip when a line is truncated", async () => {
+    focusHeaderWithTitleWidth(400);
+
+    const tooltip = await screen.findByRole("tooltip", {}, { timeout: 2_000 });
+    expect(within(tooltip).getByText("Crossagent: dev-spa-rework")).toBeInTheDocument();
+    expect(within(tooltip).getByText("Codex · 5.6 Sol · High · Fast")).toHaveClass("text-muted");
+  });
+
+  it("keeps the header tooltip closed when nothing is truncated", async () => {
+    focusHeaderWithTitleWidth(100);
+
+    await new Promise((resolve) => setTimeout(resolve, 700));
+    expect(screen.queryByRole("tooltip")).toBeNull();
+  });
 
   it("keeps a localized default header until the parent arrives", () => {
     render(<SubAgentHeaderText threadId="missing-thread" parentItemId="missing-parent" />);
@@ -1454,41 +1494,38 @@ describe("SubAgentContent", () => {
   });
 
   it("partitions settled agent rows consistently across idle and active states", () => {
-    expect(partitionOlderAgentRows(false, [], [])).toEqual({
-      inlineIds: [],
-      hiddenIds: [],
+    const partition = (hasActive: boolean, ids: readonly string[], failed: readonly boolean[]) =>
+      partitionOlderDockRows(hasActive, ids, (_, index) => Boolean(failed[index]));
+
+    expect(partition(false, [], [])).toEqual({
+      inlineItems: [],
+      hiddenItems: [],
       hiddenFailedCount: 0,
       disclosureVariant: "more",
     });
-    expect(partitionOlderAgentRows(false, ["a"], [true])).toEqual({
-      inlineIds: ["a"],
-      hiddenIds: [],
+    expect(partition(false, ["a"], [true])).toEqual({
+      inlineItems: ["a"],
+      hiddenItems: [],
+      hiddenFailedCount: 0,
+      disclosureVariant: "more",
+    });
+    expect(partition(false, ["a", "b", "c", "d"], [true, false, true, false])).toEqual({
+      inlineItems: ["a", "b", "c", "d"],
+      hiddenItems: [],
       hiddenFailedCount: 0,
       disclosureVariant: "more",
     });
     expect(
-      partitionOlderAgentRows(false, ["a", "b", "c", "d"], [true, false, true, false]),
+      partition(false, ["a", "b", "c", "d", "e", "f"], [true, false, false, false, false, true]),
     ).toEqual({
-      inlineIds: ["a", "b", "c", "d"],
-      hiddenIds: [],
-      hiddenFailedCount: 0,
-      disclosureVariant: "more",
-    });
-    expect(
-      partitionOlderAgentRows(
-        false,
-        ["a", "b", "c", "d", "e", "f"],
-        [true, false, false, false, false, true],
-      ),
-    ).toEqual({
-      inlineIds: ["a", "b", "c", "d"],
-      hiddenIds: ["e", "f"],
+      inlineItems: ["a", "b", "c", "d"],
+      hiddenItems: ["e", "f"],
       hiddenFailedCount: 1,
       disclosureVariant: "more",
     });
-    expect(partitionOlderAgentRows(true, ["a", "b"], [true, false])).toEqual({
-      inlineIds: [],
-      hiddenIds: ["a", "b"],
+    expect(partition(true, ["a", "b"], [true, false])).toEqual({
+      inlineItems: [],
+      hiddenItems: ["a", "b"],
       hiddenFailedCount: 1,
       disclosureVariant: "older",
     });

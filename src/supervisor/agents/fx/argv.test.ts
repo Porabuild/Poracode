@@ -28,8 +28,8 @@ describe("fxPermissionModeFor", () => {
     expect(fxPermissionModeFor("default")).toBe("auto");
   });
 
-  it("absent policy maps to auto", () => {
-    expect(fxPermissionModeFor(undefined)).toBe("auto");
+  it("absent policy maps to full-access", () => {
+    expect(fxPermissionModeFor(undefined)).toBe("full-access");
   });
 });
 
@@ -41,7 +41,7 @@ describe("buildFxLaunchEnv", () => {
     expect(buildFxLaunchEnv({ model: "", approvalPolicy: "ask" })).toEqual({
       FX_PERMISSION_MODE: "ask",
     });
-    expect(buildFxLaunchEnv({ model: "" })).toEqual({ FX_PERMISSION_MODE: "auto" });
+    expect(buildFxLaunchEnv({ model: "" })).toEqual({ FX_PERMISSION_MODE: "full-access" });
   });
 });
 

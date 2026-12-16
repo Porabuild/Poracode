@@ -123,6 +123,11 @@ before accessing the PTY. Tab focus and layout belong to the client.
 Host-started action runs expose their terminal identity, output, exit status
 and confirmed close independently of a client window.
 
+The host-only Git tools batch explicit staging paths, read history with
+`git_log` and `git_range_diff`, and read job output with `github_actions`
+and `get_log`. GitHub PR uploads and automatic merge use the owning
+supervisor's forge selection. No renderer or native route is added.
+
 `git_sync` uses the same supervisor fetch, pull, push, and compound sync
 operations as the Git panel. `merge_worktree` accepts the panel's
 stash preservation and recovery inputs for a registered checkout.
@@ -139,6 +144,14 @@ reviewer assignments, viewed files, comment edits, reactions, and inline
 reviews. Writes use command receipts through the owning host.
 `remove_worktree` checks the selected registration and open threads before
 passing the app's force and branch-deletion choices to the Git supervisor.
+
+Agents leave these tools for a shell when a call fails for a reason unrelated
+to Git. Keep the client deadline in `src/shared/appControlsMcpTiming.ts` above
+every bounded wait and above hook-running commits. Give an agent one call for
+a step it would otherwise poll from a shell, as `gh_get_pr` does with
+`waitForChecks`. Report an empty state as data: a pull request without checks
+returns an empty list. Dispatch retries reads and staging that a busy Git queue
+refused, and tells the caller how to continue for other operations.
 
 Thread transfer uses established desktop client grants for both hosts. The
 standalone host does not own the browser's paired connections. Native clients

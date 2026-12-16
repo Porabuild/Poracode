@@ -115,9 +115,10 @@ vi.mock("@/renderer/components/common", () => ({
     label: string;
     onPress?: () => void;
     suffix?: ReactNode;
+    ariaDescribedBy?: string;
   }) => (
     <>
-      <button type="button" onClick={props.onPress}>
+      <button type="button" aria-describedby={props.ariaDescribedBy} onClick={props.onPress}>
         {props.icon}
         {props.label}
         {props.suffix}
@@ -282,11 +283,47 @@ vi.mock("./parts/AISettings", () => ({
 }));
 
 vi.mock("./parts/AcpRegistrySettings", () => ({
-  AcpRegistrySettings: () => <div>Agent Registry Settings</div>,
+  AcpRegistrySettings: (props: {
+    onOpenInstalled?: () => void;
+    onOpenAgentSettings?: (kind: string) => void;
+  }) => (
+    <div>
+      <div>Agent Registry Settings</div>
+      <div role="tablist" aria-label="Agents views">
+        <button type="button" role="tab" aria-selected="false" onClick={props.onOpenInstalled}>
+          Installed
+        </button>
+        <button type="button" role="tab" aria-selected="true">
+          Registry
+        </button>
+      </div>
+      <button type="button" onClick={() => props.onOpenAgentSettings?.("claude")}>
+        Open Claude from Registry
+      </button>
+    </div>
+  ),
 }));
 
 vi.mock("./parts/AgentsGeneralSettings", () => ({
-  AgentsGeneralSettings: () => <div>Agents General Settings</div>,
+  AgentsGeneralSettings: (props: {
+    onOpenRegistry?: () => void;
+    onOpenAgentSettings?: (kind: string) => void;
+  }) => (
+    <div>
+      <div>Agents General Settings</div>
+      <div role="tablist" aria-label="Agents views">
+        <button type="button" role="tab" aria-selected="true">
+          Installed
+        </button>
+        <button type="button" role="tab" aria-selected="false" onClick={props.onOpenRegistry}>
+          Registry
+        </button>
+      </div>
+      <button type="button" onClick={() => props.onOpenAgentSettings?.("claude")}>
+        Open Claude detail
+      </button>
+    </div>
+  ),
 }));
 
 vi.mock("./parts/SearchSettings", () => ({
@@ -330,8 +367,16 @@ vi.mock("./parts/DevSettings", () => ({
 }));
 
 vi.mock("./parts/SingleAgentSettings", () => ({
-  AgentSettingsEmpty: () => <div>No agents installed.</div>,
-  SingleAgentSettings: (props: { agentKind: string }) => <div>Agent {props.agentKind}</div>,
+  SingleAgentSettings: (props: { agentKind: string; onBackToAgents?: () => void }) => (
+    <div>
+      <div>Agent {props.agentKind}</div>
+      {props.onBackToAgents ? (
+        <button type="button" onClick={props.onBackToAgents}>
+          Back to Agents
+        </button>
+      ) : null}
+    </div>
+  ),
 }));
 
 import { SettingsOverlay, settingsSectionProductProperties } from "./SettingsOverlay";
@@ -427,6 +472,7 @@ describe("SettingsOverlay", () => {
   beforeEach(() => {
     statusesState.agentStatuses = [];
     statusesState.wslAgentStatuses = [];
+    sharedSettingsState.disabledAgents = [];
     appState.projects = [];
     appState.openSchedules.mockReset();
     bridgeState.remote = false;
@@ -745,8 +791,7 @@ describe("SettingsOverlay", () => {
       "MemoryShared notes across providers",
       "MCP ServersConfigured MCP servers",
       "PluginsSkill and MCP bundles",
-      "AgentsEnabled agents, model visibility and order",
-      "Agent RegistryInstall agents from the ACP registry",
+      "AgentsInstalled agents, registry, and model order",
       "CrewsSaved crews for the model picker",
       "Import sessions",
       "ThreadsFollow-up and archive behavior",
@@ -845,14 +890,13 @@ describe("SettingsOverlay", () => {
     expect(within(main).getByRole("button", { name: "Connections" })).toHaveTextContent("Studio");
     expect(within(main).getByRole("button", { name: /^Crews/ })).toBeInTheDocument();
     // Skills, plugins, search and thread defaults act on the paired host too.
-    for (const name of [/^Skills/, /^Plugins/, /^Agent Registry/, /^Threads/, /^Search/]) {
+    for (const name of [/^Skills/, /^Plugins/, /^Agents/, /^Threads/, /^Search/]) {
       expect(within(main).getByRole("button", { name })).toBeInTheDocument();
     }
-    // A page outside the shared shortcut catalog still gets its own title.
-    fireEvent.click(within(main).getByRole("button", { name: /^Agent Registry/ }));
+    fireEvent.click(within(main).getByRole("button", { name: /^Agents/ }));
     expect(container.querySelector("[data-compact-title]")).toHaveAttribute(
       "data-compact-title",
-      "Agent Registry",
+      "Agents",
     );
     fireEvent.click(screen.getByRole("button", { name: "Mobile back" }));
     expect(container.querySelector("[data-compact-title]")).toHaveAttribute(
@@ -1044,6 +1088,36 @@ describe("SettingsOverlay", () => {
     expect(scrollArea).not.toHaveClass("pb-8");
   });
 
+  it("reserves scope-bar room on Agent Registry inside the overlay scroll area", () => {
+    useRemoteServersStore.setState({
+      servers: [
+        {
+          desktopId: "mac",
+          label: "Studio Mac",
+          endpoint: "https://mac.example.test",
+          accessToken: "token",
+          scopes: [],
+        },
+      ],
+    });
+    appState.projects = [
+      {
+        id: "mac-project",
+        name: "Mac project",
+        location: { kind: "posix", path: "/repo", remoteServerId: "mac" },
+        createdAt: "2026-01-01T00:00:00.000Z",
+      },
+    ];
+    usePanelStore.getState().openSettingsSection("acpRegistry");
+    render(<SettingsOverlay onClose={() => undefined} />);
+
+    const scrollArea = screen
+      .getByText("Agent Registry Settings")
+      .closest("[data-settings-scroll-area]");
+    expect(scrollArea).toHaveClass("pb-20");
+    expect(scrollArea).not.toHaveClass("pb-8");
+  });
+
   it("opens Schedules from the compact Desktop Settings index", () => {
     stubCompactLayout();
     const onClose = vi.fn<() => void>();
@@ -1151,15 +1225,24 @@ describe("SettingsOverlay", () => {
     fireEvent.click(nav.getByRole("button", { name: "Shortcuts" }));
     expect(main.getByText("Shortcuts")).toBeInTheDocument();
 
-    // The Agents tree carries the registry and per-agent pages, as on the desktop.
+    // Agents opens the unified Agents overview; no individual agent tree in the sidebar.
     expect(nav.queryByRole("button", { name: "Models" })).toBeNull();
+    expect(nav.queryByRole("button", { name: "Agent Registry" })).toBeNull();
     fireEvent.click(nav.getByRole("button", { name: "Agents" }));
-    expect(main.getByText("No agents installed.")).toBeInTheDocument();
-    fireEvent.click(nav.getByRole("button", { name: "Agent Registry" }));
-    expect(main.getByText("Agent Registry Settings")).toBeInTheDocument();
+    expect(main.getByText("Agents General Settings")).toBeInTheDocument();
   });
 
-  it("keeps WSL-only installed agents reachable from the sidebar", () => {
+  it("reaches WSL-only installed agents and profiles via Settings search without sidebar clutter", () => {
+    statusesState.agentStatuses = [
+      makeStatus("claude", {
+        label: "Claude Code",
+        envKind: "posix",
+      }),
+      makeStatus("claude:home", {
+        label: "Claude Home",
+        envKind: "posix",
+      }),
+    ];
     statusesState.wslAgentStatuses = [
       makeStatus("gemini", {
         label: "Gemini",
@@ -1170,38 +1253,24 @@ describe("SettingsOverlay", () => {
 
     render(<SettingsOverlay onClose={() => undefined} />);
 
+    // Sidebar keeps a single flat Agents entry at rest (only Personal -> General exists).
     fireEvent.click(screen.getByRole("button", { name: "Agents" }));
+    expect(screen.getAllByRole("button", { name: "General" })).toHaveLength(1);
+    expect(screen.queryByRole("button", { name: "Agent Registry" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Claude Code" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Gemini" })).toBeNull();
 
-    const geminiButton = screen.getByRole("button", { name: "Gemini" });
-    expect(geminiButton).toBeInTheDocument();
-    fireEvent.click(geminiButton);
+    // Searching in Settings surfaces installed agents, WSL agents, profiles, and Registry.
+    const search = screen.getByPlaceholderText("Search settings");
+    fireEvent.change(search, { target: { value: "Gemini" } });
+    fireEvent.click(screen.getByRole("button", { name: "Gemini" }));
     expect(screen.getByText("Agent gemini")).toBeInTheDocument();
-  });
 
-  it("nests agents subsections before installed agents", () => {
-    statusesState.agentStatuses = [
-      makeStatus("claude", {
-        label: "Claude Code",
-        envKind: "posix",
-      }),
-    ];
+    fireEvent.change(search, { target: { value: "Claude Home" } });
+    fireEvent.click(screen.getByRole("button", { name: "Claude Home" }));
+    expect(screen.getByText("Agent claude:home")).toBeInTheDocument();
 
-    render(<SettingsOverlay onClose={() => undefined} />);
-
-    // Subsections are only visible once Agents is selected.
-    expect(screen.queryByRole("button", { name: "Agent Registry" })).not.toBeInTheDocument();
-
-    fireEvent.click(screen.getByRole("button", { name: "Agents" }));
-
-    const buttons = screen
-      .getAllByRole("button")
-      .map((button) => button.textContent)
-      .filter(Boolean);
-    expect(buttons.slice(buttons.indexOf("Agents") + 1, buttons.indexOf("Claude Code"))).toEqual([
-      "General",
-      "Agent Registry",
-    ]);
-
+    fireEvent.change(search, { target: { value: "Registry" } });
     fireEvent.click(screen.getByRole("button", { name: "Agent Registry" }));
     expect(screen.getByText("Agent Registry Settings")).toBeInTheDocument();
   });
@@ -1222,49 +1291,10 @@ describe("SettingsOverlay", () => {
     expect(usePanelStore.getState().activeSettingsSection).toBe(`agents:${canonicalKind}`);
   });
 
-  it("groups Claude profile providers under Claude Code in the agents sidebar", () => {
-    statusesState.agentStatuses = [
-      makeStatus("claude", {
-        label: "Claude Code",
-        envKind: "posix",
-      }),
-      makeStatus("codex", {
-        label: "Codex",
-        envKind: "posix",
-      }),
-      makeStatus("claude:home", {
-        label: "Claude Home",
-        envKind: "posix",
-      }),
-    ];
-
+  it("keeps Agents on the overview when clicked again or returned from an agent page", () => {
+    usePanelStore.getState().openSettingsSection("agents:claude");
     render(<SettingsOverlay onClose={() => undefined} />);
-
-    fireEvent.click(screen.getByRole("button", { name: "Agents" }));
-
-    const buttons = screen
-      .getAllByRole("button")
-      .map((button) => button.textContent)
-      .filter(Boolean);
-    expect(buttons.slice(buttons.indexOf("Claude Code"), buttons.indexOf("Codex") + 1)).toEqual([
-      "Claude Code",
-      "Home",
-      "Codex",
-    ]);
-
-    fireEvent.click(screen.getByRole("button", { name: "Home" }));
-    expect(screen.getByText("Agent claude:home")).toBeInTheDocument();
-  });
-
-  it("opens Agents on General and toggles closed on a second click", () => {
-    statusesState.agentStatuses = [
-      makeStatus("claude", {
-        label: "Claude Code",
-        envKind: "posix",
-      }),
-    ];
-
-    render(<SettingsOverlay onClose={() => undefined} />);
+    expect(within(screen.getByRole("main")).getByText("Agent claude")).toBeInTheDocument();
 
     const agentsButton = screen.getByRole("button", { name: "Agents" });
     fireEvent.click(agentsButton);
@@ -1273,8 +1303,112 @@ describe("SettingsOverlay", () => {
     ).toBeInTheDocument();
 
     fireEvent.click(agentsButton);
-    expect(within(screen.getByRole("main")).getByText("General")).toBeInTheDocument();
-    expect(screen.queryByRole("button", { name: "Agent Registry" })).not.toBeInTheDocument();
+    expect(
+      within(screen.getByRole("main")).getByText("Agents General Settings"),
+    ).toBeInTheDocument();
+    expect(within(screen.getByRole("main")).queryByText("General")).toBeNull();
+  });
+
+  it("returns compact back from an agent detail page to the Agents overview", () => {
+    stubCompactLayout();
+    const { container } = render(<SettingsOverlay onClose={() => undefined} />);
+    const main = screen.getByRole("main");
+
+    fireEvent.click(within(main).getByRole("button", { name: /Desktop Settings/ }));
+    fireEvent.click(within(main).getByRole("button", { name: /^Agents/ }));
+    act(() => {
+      usePanelStore.getState().openSettingsSection("agents:claude");
+    });
+    expect(within(main).getByText("Agent claude")).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole("button", { name: "Mobile back" }));
+    expect(within(main).getByText("Agents General Settings")).toBeInTheDocument();
+    expect(container.querySelector("[data-compact-title]")).toHaveAttribute(
+      "data-compact-title",
+      "Agents",
+    );
+
+    // Backing out once more returns to Desktop Settings rather than device root.
+    fireEvent.click(screen.getByRole("button", { name: "Mobile back" }));
+    expect(container.querySelector("[data-compact-title]")).toHaveAttribute(
+      "data-compact-title",
+      "Desktop Settings",
+    );
+  });
+
+  it("restores Agents scroll after viewing an agent and resets on machine switch or compact exit", () => {
+    useWslDistroListStore.setState({ distros: ["Ubuntu"], loadedFor: "local" });
+    appState.projects = [
+      {
+        id: "wsl-project",
+        name: "WSL project",
+        location: {
+          kind: "wsl",
+          distro: "Ubuntu",
+          linuxPath: "/repo",
+          uncPath: "\\\\wsl$\\Ubuntu\\repo",
+        },
+        createdAt: "2026-01-01T00:00:00.000Z",
+      },
+    ];
+    usePanelStore.getState().openSettingsSection("agentsGeneral");
+    const { container } = render(<SettingsOverlay onClose={() => undefined} />);
+    const main = screen.getByRole("main");
+
+    const initialScroller = container.querySelector<HTMLElement>("[data-settings-scroll-area]")!;
+    initialScroller.scrollTop = 180;
+    fireEvent.scroll(initialScroller);
+
+    fireEvent.click(within(main).getByRole("button", { name: "Open Claude detail" }));
+    expect(within(main).getByText("Agent claude")).toBeInTheDocument();
+
+    fireEvent.click(within(main).getByRole("button", { name: "Back to Agents" }));
+    const restoredScroller = container.querySelector<HTMLElement>("[data-settings-scroll-area]")!;
+    expect(restoredScroller.scrollTop).toBe(180);
+
+    // Switching machines clears saved scroll and resets live scrollTop.
+    act(() => useMachineSelectionStore.setState({ selectedMachineId: "local/wsl:Ubuntu" }));
+    expect(restoredScroller.scrollTop).toBe(0);
+
+    // Returning from agent detail after compact exit to Desktop Settings does not keep stale scroll.
+    cleanup();
+    stubCompactLayout();
+    const compact = render(<SettingsOverlay onClose={() => undefined} />);
+    const compactMain = screen.getByRole("main");
+    fireEvent.click(within(compactMain).getByRole("button", { name: /Desktop Settings/ }));
+    fireEvent.click(within(compactMain).getByRole("button", { name: /^Agents/ }));
+    const compactScroller = compact.container.querySelector<HTMLElement>(
+      "[data-settings-scroll-area]",
+    )!;
+    compactScroller.scrollTop = 210;
+    fireEvent.scroll(compactScroller);
+    fireEvent.click(screen.getByRole("button", { name: "Mobile back" }));
+    fireEvent.click(within(compactMain).getByRole("button", { name: /^Agents/ }));
+    expect(
+      compact.container.querySelector<HTMLElement>("[data-settings-scroll-area]")!.scrollTop,
+    ).toBe(0);
+  });
+
+  it("preserves keyboard focus across Installed and Registry tab remounts", () => {
+    usePanelStore.getState().openSettingsSection("agentsGeneral");
+    render(<SettingsOverlay onClose={() => undefined} />);
+    const main = screen.getByRole("main");
+
+    const registryTab = within(main).getByRole("tab", { name: "Registry" });
+    registryTab.focus();
+    fireEvent.click(registryTab);
+    expect(within(main).getByText("Agent Registry Settings")).toBeInTheDocument();
+    const activeRegistryTab = within(main).getByRole("tab", { name: "Registry" });
+    expect(activeRegistryTab).toHaveAttribute("aria-selected", "true");
+    expect(activeRegistryTab).toHaveFocus();
+
+    const installedTab = within(main).getByRole("tab", { name: "Installed" });
+    installedTab.focus();
+    fireEvent.click(installedTab);
+    expect(within(main).getByText("Agents General Settings")).toBeInTheDocument();
+    const activeInstalledTab = within(main).getByRole("tab", { name: "Installed" });
+    expect(activeInstalledTab).toHaveAttribute("aria-selected", "true");
+    expect(activeInstalledTab).toHaveFocus();
   });
 
   it("routes split general sections from the sidebar", () => {
@@ -1303,7 +1437,7 @@ describe("SettingsOverlay", () => {
     expect(within(screen.getByRole("main")).getByText("Provider Usage")).toBeInTheDocument();
   });
 
-  it("marks agents that need attention in the sidebar", () => {
+  it("marks the Agents entry in the sidebar when an active agent needs attention and ignores disabled or retired agents", () => {
     statusesState.agentStatuses = [
       makeStatus("acp-generic:factory-droid", {
         label: "Factory Droid",
@@ -1312,12 +1446,30 @@ describe("SettingsOverlay", () => {
       }),
     ];
 
-    render(<SettingsOverlay onClose={() => undefined} />);
+    const { rerender } = render(<SettingsOverlay onClose={() => undefined} />);
 
-    fireEvent.click(screen.getByRole("button", { name: "Agents" }));
+    const agentsButton = screen.getByRole("button", { name: "Agents" });
+    expect(agentsButton.querySelector(".bg-warning")).not.toBeNull();
+    expect(agentsButton).toHaveAccessibleDescription("Agents need attention");
 
-    const factoryButton = screen.getByRole("button", { name: "Factory Droid" });
-    expect(factoryButton.querySelector(".text-warning")).not.toBeNull();
+    // Disabled agents and retired picker entries must not trigger a phantom warning dot.
+    sharedSettingsState.disabledAgents = ["acp-generic:factory-droid"];
+    rerender(<SettingsOverlay onClose={() => undefined} />);
+    expect(screen.getByRole("button", { name: "Agents" }).querySelector(".bg-warning")).toBeNull();
+    expect(screen.getByRole("button", { name: "Agents" })).not.toHaveAccessibleDescription(
+      "Agents need attention",
+    );
+
+    sharedSettingsState.disabledAgents = [];
+    statusesState.agentStatuses = [
+      makeStatus("cursor", {
+        label: "Cursor",
+        authState: "missing",
+        envKind: "windows",
+      }),
+    ];
+    rerender(<SettingsOverlay onClose={() => undefined} />);
+    expect(screen.getByRole("button", { name: "Agents" }).querySelector(".bg-warning")).toBeNull();
   });
 
   it("keeps the refresh action out of the settings sidebar", () => {

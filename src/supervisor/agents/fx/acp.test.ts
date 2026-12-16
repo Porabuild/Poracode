@@ -45,8 +45,8 @@ describe("resolveFxAcpMode", () => {
       ).toBe("ask");
     });
 
-    it("no approval policy falls back to auto", () => {
-      expect(resolveFxAcpMode({ model: "m" }, ["auto", "ask", "full-access"])).toBe("auto");
+    it("no approval policy falls back to full-access", () => {
+      expect(resolveFxAcpMode({ model: "m" }, ["auto", "ask", "full-access"])).toBe("full-access");
     });
   });
 

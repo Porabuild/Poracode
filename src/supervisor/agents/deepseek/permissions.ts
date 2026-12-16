@@ -76,14 +76,15 @@ const DEEPSEEK_SESSION_ID = /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/;
 
 export function normalizeDeepSeekConfig(config: ThreadConfig): ThreadConfig {
   return !config.approvalPolicy || config.approvalPolicy === "never"
-    ? { ...config, approvalPolicy: "auto-review" }
+    ? { ...config, approvalPolicy: "bypassPermissions" }
     : config;
 }
 
 /** The `{sandboxMode, autoReview}` policy one session's `session-<id>.json` carries. */
 export function deepSeekSessionPolicy(location: ProjectLocation, config: ThreadConfig): string {
-  const bypass = isHomeScopeLocation(location) || config.approvalPolicy === "bypassPermissions";
-  const autoReview = !bypass && normalizeDeepSeekConfig(config).approvalPolicy === "auto-review";
+  const normalized = normalizeDeepSeekConfig(config);
+  const bypass = isHomeScopeLocation(location) || normalized.approvalPolicy === "bypassPermissions";
+  const autoReview = !bypass && normalized.approvalPolicy === "auto-review";
   return JSON.stringify({
     sandboxMode: bypass || autoReview ? "danger-full-access" : "workspace-write",
     autoReview,

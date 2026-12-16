@@ -169,6 +169,11 @@ msgstr "{0, plural, one {세션 #개 가져오기} other {세션 #개 가져오�
 msgid "{0, plural, one {MCP} other {MCPs}}"
 msgstr "{0, plural, one {MCP} other {MCP}}"
 
+#. placeholder {0}: section.count
+#: src/renderer/components/thread/ChatPane/parts/items/GroupSummarySection.tsx
+msgid "{0, plural, one {plan} other {plans}}"
+msgstr "{0, plural, one {개 계획} other {개 계획}}"
+
 #. placeholder {0}: details.patterns.length
 #: src/renderer/components/thread/ThreadRuntimeRequestPanel/parts/PermissionDetailsLine.tsx
 msgid "{0, plural, one {target} other {targets}}"
@@ -351,7 +356,7 @@ msgstr "프롬프트 {0}개 - {when}"
 
 #. placeholder {0}: agent.label
 #. placeholder {1}: update.targetVersion
-#: src/renderer/views/SettingsOverlay/parts/ModelOrderSection.tsx
+#: src/renderer/views/SettingsOverlay/parts/ProviderOrderRows.tsx
 msgid "{0} queued for update to v{1}"
 msgstr "{0}: v{1}(으)로 업데이트 대기 중"
 
@@ -1811,6 +1816,10 @@ msgstr "에이전트가 활성 상태이며 준비되었습니다"
 msgid "Agent is currently disabled"
 msgstr "에이전트가 현재 비활성화되어 있습니다"
 
+#: src/renderer/views/SettingsOverlay/parts/SingleAgentSettings/parts/AgentBreadcrumbBar.tsx
+msgid "Agent navigation"
+msgstr "에이전트 탐색"
+
 #: src/renderer/views/SettingsOverlay/parts/SingleAgentSettings/SingleAgentSettings.tsx
 msgid "Agent not found"
 msgstr "에이전트를 찾을 수 없습니다."
@@ -1819,8 +1828,6 @@ msgstr "에이전트를 찾을 수 없습니다."
 msgid "Agent profile not found."
 msgstr "에이전트 프로필을 찾을 수 없습니다."
 
-#: src/renderer/views/SettingsOverlay/parts/AcpRegistrySettings.tsx
-#: src/renderer/views/SettingsOverlay/parts/MobileSettingsIndex.tsx
 #: src/renderer/views/SettingsOverlay/parts/settingsNavigation.tsx
 #: src/renderer/views/SettingsOverlay/parts/SettingsSidebar.tsx
 msgid "Agent Registry"
@@ -1877,17 +1884,16 @@ msgid "Agent's view"
 msgstr "에이전트 화면"
 
 #: src/renderer/components/thread/ThreadDockBubbles.tsx
+#: src/renderer/views/SettingsOverlay/parts/AgentsHeader.tsx
 #: src/renderer/views/SettingsOverlay/parts/MobileSettingsIndex.tsx
 #: src/renderer/views/SettingsOverlay/parts/settingsNavigation.tsx
 #: src/renderer/views/SettingsOverlay/parts/SettingsSidebar.tsx
-#: src/renderer/views/SettingsOverlay/parts/SingleAgentSettings/SingleAgentSettings.tsx
+#: src/renderer/views/SettingsOverlay/parts/SingleAgentSettings/parts/AgentBreadcrumbBar.tsx
 #: src/renderer/views/SettingsOverlay/SettingsOverlay.tsx
 msgid "Agents"
 msgstr "에이전트"
 
-#: src/renderer/views/SettingsOverlay/parts/AgentsGeneralSettings.tsx
 #: src/renderer/views/SettingsOverlay/parts/settingsNavigation.tsx
-#: src/renderer/views/SettingsOverlay/parts/SettingsSidebar.tsx
 msgid "Agents · General"
 msgstr "에이전트 · 일반"
 
@@ -1895,9 +1901,17 @@ msgstr "에이전트 · 일반"
 msgid "Agents classify delegated work with task tags. Manual task routes rank first, followed by matching learned routes, global Crossagents usage, normal agent usage and favorites, and built-in order."
 msgstr "에이전트는 위임된 작업을 작업 태그로 분류합니다. 수동 작업 경로가 최우선이며, 일치하는 학습된 경로, 전체 Crossagents 사용량, 일반 에이전트 사용량 및 즐겨찾기, 기본 제공 순서가 뒤따릅니다."
 
+#: src/renderer/views/SettingsOverlay/parts/SettingsSidebar.tsx
+msgid "Agents need attention"
+msgstr "확인이 필요한 에이전트가 있습니다"
+
 #: src/renderer/components/newsLine/insightContent.tsx
 msgid "Agents shipped {summary} this week"
 msgstr "이번 주 에이전트가 {summary}를 완료했습니다"
+
+#: src/renderer/views/SettingsOverlay/parts/AgentsHeader.tsx
+msgid "Agents views"
+msgstr "에이전트 보기"
 
 #: src/renderer/views/SettingsOverlay/parts/MobileSettingsIndex.tsx
 msgid "Agents, skills, MCP, plugins, usage, and more"
@@ -2430,10 +2444,6 @@ msgstr "질문하기"
 msgid "Ask sessions not to write a separate provider memory on top of this one."
 msgstr "세션이 이 메모리 위에 제공자 전용 메모리를 쓰지 않도록 합니다."
 
-#: src/renderer/components/providers/kimi/index.tsx
-#~ msgid "Ask When Needed"
-#~ msgstr "필요할 때 묻기"
-
 #: src/renderer/components/thread/ChatPane/ConversationSearchFocusView.tsx
 msgid "Assistant"
 msgstr "어시스턴트"
@@ -2551,10 +2561,6 @@ msgstr "Authorization: Bearer token"
 msgid "Auto"
 msgstr "자동"
 
-#: src/renderer/components/providers/composerControlBuilders.tsx
-#~ msgid "Auto Approve"
-#~ msgstr "자동 승인"
-
 #: src/renderer/components/git/PrAutomationSlider.tsx
 msgid "Auto Fix"
 msgstr "자동 수정"
@@ -2570,10 +2576,6 @@ msgstr "‘자동 수정’은 검사가 끝날 때까지 기다린 후 병합 �
 #: src/renderer/components/git/PrAutomationSlider.tsx
 msgid "Auto Merge"
 msgstr "자동 병합"
-
-#: src/renderer/components/providers/deepseek/index.tsx
-#~ msgid "Auto Review"
-#~ msgstr "자동 검토"
 
 #: src/renderer/views/SettingsOverlay/parts/settingsSearchIndex.ts
 #: src/renderer/views/SettingsOverlay/parts/ThreadSettings.tsx
@@ -2989,6 +2991,10 @@ msgstr "전체 라이브러리 둘러보기"
 msgid "Browse plugins"
 msgstr "플러그인 둘러보기"
 
+#: src/renderer/views/SettingsOverlay/parts/AgentsGeneralSettings.tsx
+msgid "Browse Registry"
+msgstr "레지스트리 찾아보기"
+
 #: src/renderer/components/newsLine/featureCatalog.ts
 msgid "Browse skills"
 msgstr "스킬 둘러보기"
@@ -3141,10 +3147,6 @@ msgstr "브랜치 보호 규칙 우회"
 #: src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/parts/PrSection.tsx
 msgid "Bypass branch protection rules (admin merge)"
 msgstr "브랜치 보호 규칙 우회(관리자 병합)"
-
-#: src/renderer/components/providers/deepseek/index.tsx
-#~ msgid "Bypass Permissions"
-#~ msgstr "권한 확인 건너뛰기"
 
 #: src/renderer/views/ProfileOverlay/parts/CostHistory.tsx
 msgid "cache"
@@ -3620,6 +3622,7 @@ msgid "Checking {targetLabel}…"
 msgstr "{targetLabel} 확인 중…"
 
 #: src/renderer/views/MainView/parts/CheckForUpdatesButton.tsx
+#: src/renderer/views/SettingsOverlay/parts/ModelOrderSection.tsx
 msgid "Checking for updates…"
 msgstr "업데이트 확인 중…"
 
@@ -3635,6 +3638,7 @@ msgstr "이 호스트를 확인하는 중…"
 #: src/renderer/components/plugins/ComputerUsePluginSettings.tsx
 #: src/renderer/components/startup/StartupRecoveryScreen.tsx
 #: src/renderer/views/SettingsOverlay/parts/AboutSettings.tsx
+#: src/renderer/views/SettingsOverlay/parts/ModelOrderSection.tsx
 #: src/renderer/views/SettingsOverlay/parts/RemoteHostUpdateControl.tsx
 msgid "Checking…"
 msgstr "확인 중…"
@@ -4038,6 +4042,10 @@ msgstr "줄을 클릭해 댓글을 남기세요. 줄 번호를 드래그하거�
 msgid "Click a shortcut to record a new key, or ＋ to add another."
 msgstr "단축키를 클릭하여 새 키를 기록하거나 ＋를 눌러 추가하세요."
 
+#: src/renderer/components/thread/ThreadHeaderPromptTitle.tsx
+msgid "Click to scroll to prompt"
+msgstr "클릭하여 프롬프트로 스크롤"
+
 #: src/renderer/views/MainView/parts/CreateProject/CloneProjectModal.tsx
 #: src/renderer/views/SettingsOverlay/parts/MobileRemoteProjectsSheet.tsx
 #: src/renderer/views/SettingsOverlay/parts/RemoteServersSettings.tsx
@@ -4116,14 +4124,6 @@ msgstr "연결 작업 닫기"
 #: src/renderer/components/thread/ChatPane/parts/items/SubAgentOverlay.tsx
 msgid "Close Crossagent"
 msgstr "Crossagent 닫기"
-
-#: src/renderer/components/thread/ChatPane/parts/items/ActiveSubAgentTile.tsx
-#~ msgid "Close Crossagents"
-#~ msgstr "Crossagents 닫기"
-
-#: src/renderer/components/thread/ChatPane/parts/items/ActiveSubAgentTile.tsx
-#~ msgid "Close Crossagents panel"
-#~ msgstr "Crossagents 패널 닫기"
 
 #: src/renderer/components/devices/DeviceWorkspace.tsx
 msgid "Close device settings"
@@ -4252,14 +4252,6 @@ msgstr "분할 닫기"
 msgid "Close subagent"
 msgstr "하위 에이전트 닫기"
 
-#: src/renderer/components/thread/ChatPane/parts/items/ActiveSubAgentTile.tsx
-#~ msgid "Close subagents"
-#~ msgstr "하위 에이전트 닫기"
-
-#: src/renderer/components/thread/ChatPane/parts/items/ActiveSubAgentTile.tsx
-#~ msgid "Close subagents panel"
-#~ msgstr "하위 에이전트 패널 닫기"
-
 #: src/renderer/views/MainView/parts/RightPanel/parts/BrowserPanel/parts/BrowserTabStrip.tsx
 #: src/renderer/views/MainView/parts/RightPanel/parts/DevTerminalPanel/parts/BottomTerminalLayout.tsx
 #: src/renderer/views/MainView/parts/RightPanel/parts/DevTerminalPanel/parts/RightTerminalLayout.tsx
@@ -4287,14 +4279,6 @@ msgstr "트레이로 닫기"
 #: src/renderer/components/thread/ThreadUsageBubble.tsx
 msgid "Close usage details"
 msgstr "사용 세부정보 닫기"
-
-#: src/renderer/components/thread/ChatPane/parts/items/ActiveSubAgentTile.tsx
-#~ msgid "Close workflows"
-#~ msgstr "워크플로 닫기"
-
-#: src/renderer/components/thread/ChatPane/parts/items/ActiveSubAgentTile.tsx
-#~ msgid "Close workflows panel"
-#~ msgstr "워크플로 패널 닫기"
 
 #: src/renderer/components/devices/DeviceWorkspace.tsx
 #: src/renderer/utils/prStatus.ts
@@ -4484,6 +4468,11 @@ msgstr "할 일 도크 접기"
 #: src/renderer/components/thread/ThreadResumeUnavailableDock.tsx
 msgid "Collapse warning"
 msgstr "경고 접기"
+
+#: src/renderer/views/SettingsOverlay/parts/AppearanceSettings.tsx
+#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndex.ts
+msgid "Colorful project badges"
+msgstr "컬러 프로젝트 배지"
 
 #: src/renderer/views/MainView/parts/Sidebar/parts/useProjectEnvironmentMenuItems.tsx
 msgid "Combine with {name} ({machines})"
@@ -4678,6 +4667,7 @@ msgstr "이 터미널의 프롬프트를 완료하세요. 완료되면 닫힙니
 
 #: src/renderer/components/thread/ChatPane/parts/items/ActiveSubAgentTile.tsx
 #: src/renderer/components/thread/ChatPane/parts/items/PlanItem.tsx
+#: src/renderer/components/thread/ThreadBackgroundTaskRow.tsx
 #: src/renderer/components/thread/ThreadTodoDock.tsx
 msgid "completed"
 msgstr "완료"
@@ -5171,6 +5161,7 @@ msgstr "현재 URL 복사"
 msgid "Copy desktop endpoint"
 msgstr "데스크톱 엔드포인트 복사"
 
+#: src/renderer/components/ui/AppToastProvider.tsx
 #: src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/parts/useGitReviewActions.ts
 msgid "Copy details"
 msgstr "세부정보 복사"
@@ -6422,6 +6413,7 @@ msgstr "감지됨"
 
 #: src/renderer/components/thread/parts/ThreadDraftSections.tsx
 #: src/renderer/views/QuickComposerOverlay/QuickComposerOverlay.tsx
+#: src/renderer/views/SettingsOverlay/parts/AgentsGeneralSettings.tsx
 msgid "Detecting agents…"
 msgstr "에이전트 감지 중…"
 
@@ -6590,6 +6582,10 @@ msgstr "크기:"
 msgid "Direct fetch (default)"
 msgstr "직접 가져오기(기본값)"
 
+#: src/renderer/views/SettingsOverlay/parts/ProviderOrderRows.tsx
+msgid "Disable"
+msgstr "비활성화"
+
 #. placeholder {0}: server.name
 #. placeholder {0}: skill.name
 #: src/renderer/components/providers/settings/ProviderMcpServersSection.tsx
@@ -6654,8 +6650,14 @@ msgstr "외부 제공자가 통합하는 등급을 비활성화합니다 (예: H
 #: src/renderer/components/mcp/McpServersManager.tsx
 #: src/renderer/components/skills/SkillsManager.tsx
 #: src/renderer/views/SettingsOverlay/parts/AISettings.tsx
+#: src/renderer/views/SettingsOverlay/parts/SingleAgentSettings/parts/AgentBreadcrumbBar.tsx
 msgid "Disabled"
 msgstr "비활성화됨"
+
+#. placeholder {0}: visibleDisabledAgents.length
+#: src/renderer/views/SettingsOverlay/parts/ModelOrderSection.tsx
+msgid "Disabled ({0})"
+msgstr "비활성화됨 ({0})"
 
 #: src/renderer/components/mcp/McpServersManager.tsx
 msgid "Disabled globally"
@@ -6763,6 +6765,10 @@ msgstr "닫기"
 msgid "Dismiss error"
 msgstr "오류 무시"
 
+#: src/renderer/components/thread/ThreadBackgroundTasksDock.tsx
+msgid "Dismiss finished tasks"
+msgstr "완료된 작업 닫기"
+
 #: src/renderer/components/thread/ThreadErrorDock.tsx
 #: src/renderer/components/thread/ThreadHistoryNoticeDock.tsx
 msgid "Dismiss warning"
@@ -6847,7 +6853,9 @@ msgstr "완료"
 #: src/renderer/components/providers/opencode/OpenCodePluginsSettings.tsx
 #: src/renderer/components/providers/settings/ModelProvidersSettings.tsx
 #: src/renderer/components/thread/AgentDiscoveryDoneButton.tsx
+#: src/renderer/notifications.ts
 #: src/renderer/views/MainView/parts/Sidebar/parts/SidebarProjectFilter.tsx
+#: src/renderer/views/MainView/parts/Sidebar/parts/SidebarThreadRow.tsx
 #: src/renderer/views/PullRequestsOverlay/summary/LabelPicker.tsx
 #: src/renderer/views/PullRequestsOverlay/summary/ReviewerPicker.tsx
 #: src/renderer/views/SettingsOverlay/parts/NotificationSettings.tsx
@@ -6976,16 +6984,6 @@ msgstr "초안만"
 #: src/renderer/components/thread/ThreadAgentVisionDock.tsx
 msgid "Drag"
 msgstr "드래그"
-
-#: src/renderer/views/SettingsOverlay/parts/ModelOrderSection.tsx
-#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndexAgentEntries.ts
-msgid "Drag to reorder how providers appear in the model picker."
-msgstr "모델 선택기에 공급자가 표시되는 방식을 바꾸려면 드래그하세요."
-
-#. placeholder {0}: selectedMachine.label
-#: src/renderer/views/SettingsOverlay/parts/ModelOrderSection.tsx
-msgid "Drag to reorder providers on {0}."
-msgstr "드래그하여 {0}의 프로바이더 순서를 변경하세요."
 
 #: src/renderer/views/MainView/parts/RightPanel/parts/NotesPanel/TodoRow.tsx
 msgid "Drag to reorder; double-click to edit"
@@ -7246,10 +7244,16 @@ msgstr "이메일 주소"
 msgid "Emoji"
 msgstr "이모지"
 
+#: src/renderer/views/SettingsOverlay/parts/ProviderOrderRows.tsx
+msgid "Enable"
+msgstr "활성화"
+
+#. placeholder {0}: agent.label
 #. placeholder {0}: server.name
 #. placeholder {0}: skill.name
 #: src/renderer/components/providers/settings/ProviderMcpServersSection.tsx
 #: src/renderer/components/skills/SkillsManager.tsx
+#: src/renderer/views/SettingsOverlay/parts/ProviderOrderRows.tsx
 msgid "Enable {0}"
 msgstr "{0} 활성화"
 
@@ -7325,10 +7329,6 @@ msgstr "새 스레드에서 이 플러그인의 스킬과 서버를 사용합니
 #: src/renderer/views/SettingsOverlay/parts/SingleAgentSettings/parts/AgentHeader.tsx
 msgid "Enabled"
 msgstr "활성화됨"
-
-#: src/renderer/views/SettingsOverlay/parts/MobileSettingsIndex.tsx
-msgid "Enabled agents, model visibility and order"
-msgstr "활성화된 에이전트, 모델 표시 여부 및 순서"
 
 #: src/renderer/components/composer/ComposerMcpServersMenu.tsx
 msgid "Enabled MCP servers stay on for new threads"
@@ -7533,6 +7533,7 @@ msgstr "오류"
 #: src/renderer/components/thread/ThreadErrorDock.tsx
 #: src/renderer/components/thread/ThreadHeaderStatus.tsx
 #: src/renderer/components/ui/toastContent.ts
+#: src/renderer/notifications.ts
 #: src/renderer/views/SettingsOverlay/parts/EnvironmentSettingsSection.tsx
 #: src/renderer/views/SettingsOverlay/parts/NotificationSettings.tsx
 #: src/renderer/views/SettingsOverlay/parts/settingsSearchIndex.ts
@@ -8180,6 +8181,10 @@ msgstr "필터"
 msgid "Filter activity"
 msgstr "활동 필터"
 
+#: src/renderer/views/SettingsOverlay/parts/SingleAgentSettings/parts/AgentBreadcrumbBar.tsx
+msgid "Filter agents"
+msgstr "에이전트 필터링"
+
 #: src/renderer/views/PullRequestsOverlay/list/PrCompactListBar.tsx
 msgid "Filter and sort"
 msgstr "필터 및 정렬"
@@ -8212,6 +8217,10 @@ msgstr "소스별로 마켓플레이스 필터링"
 msgid "Filter plugins"
 msgstr "플러그인 필터"
 
+#: src/renderer/views/SettingsOverlay/parts/ModelOrderSection.tsx
+msgid "Filter providers"
+msgstr "공급자 필터링"
+
 #: src/renderer/views/PullRequestsOverlay/list/PrListMenus.tsx
 msgid "Filter pull requests"
 msgstr "풀 리퀘스트 필터링"
@@ -8231,6 +8240,10 @@ msgstr "스레드 필터"
 #: src/renderer/views/PullRequestsOverlay/timeline/TimelineTab.tsx
 msgid "Filter timeline"
 msgstr "타임라인 필터"
+
+#: src/renderer/views/SettingsOverlay/parts/ModelOrderSection.tsx
+msgid "Filter…"
+msgstr "필터…"
 
 #: src/renderer/components/plugins/pluginCopy.ts
 msgid "Finalize"
@@ -8280,6 +8293,7 @@ msgid "Finish your review"
 msgstr "리뷰를 마무리하세요"
 
 #: src/renderer/components/thread/ThreadHeaderStatus.tsx
+#: src/renderer/notifications.ts
 msgid "Finished"
 msgstr "완료"
 
@@ -8599,11 +8613,6 @@ msgstr "시스템 블러 위에 적용되는 {appearance} 모드 사이드바의
 msgid "Frozen worktree source is not a local branch: {branch}"
 msgstr "고정된 작업 트리 소스가 로컬 브랜치가 아닙니다: {branch}"
 
-#: src/renderer/components/providers/codex/index.tsx
-#: src/renderer/components/providers/composerControlBuilders.tsx
-#~ msgid "Full access"
-#~ msgstr "전체 액세스"
-
 #: src/renderer/components/mcp/McpServerEditor.tsx
 msgid "Full configuration"
 msgstr "전체 구성"
@@ -8673,7 +8682,6 @@ msgstr "Gemini는 GEMINI_CLI_HOME을 아래 디렉터리로 설정하여 이 프
 #: src/renderer/views/SettingsOverlay/parts/GeneralSettings.tsx
 #: src/renderer/views/SettingsOverlay/parts/MobileSettingsIndex.tsx
 #: src/renderer/views/SettingsOverlay/parts/settingsNavigation.tsx
-#: src/renderer/views/SettingsOverlay/parts/SettingsSidebar.tsx
 msgid "General"
 msgstr "일반"
 
@@ -9840,9 +9848,9 @@ msgstr "{0}을(를) 설치합니다."
 msgid "Install {badge}"
 msgstr "{badge} 설치"
 
-#: src/renderer/views/SettingsOverlay/parts/MobileSettingsIndex.tsx
-msgid "Install agents from the ACP registry"
-msgstr "ACP 레지스트리에서 에이전트 설치"
+#: src/renderer/views/SettingsOverlay/parts/AgentsGeneralSettings.tsx
+msgid "Install a native provider or ACP agent from the registry."
+msgstr "기본 공급자 또는 레지스트리에서 ACP 에이전트를 설치합니다."
 
 #: src/renderer/components/providers/opencode/OpenCodePluginsSettings.tsx
 msgid "Install and manage native OpenCode plugins."
@@ -9985,6 +9993,7 @@ msgstr "설치를 확인할 수 없어 되돌렸습니다. 변경된 내용은 �
 #: src/renderer/components/providers/settings/CursorProviderSettings.tsx
 #: src/renderer/components/skills/SkillMarketplaceModal.tsx
 #: src/renderer/views/SettingsOverlay/parts/agentRegistryNative.ts
+#: src/renderer/views/SettingsOverlay/parts/AgentsHeader.tsx
 #: src/renderer/views/SettingsOverlay/parts/antigravityRuntimeInstall.ts
 #: src/renderer/views/SettingsOverlay/parts/SingleAgentSettings/parts/HookPluginSettings.tsx
 #: src/renderer/views/SettingsOverlay/parts/SingleAgentSettings/parts/NativeMcpSettings.tsx
@@ -9995,6 +10004,10 @@ msgstr "설치됨"
 #: src/renderer/components/skills/SkillMarketplaceModal.tsx
 msgid "Installed {0}."
 msgstr "{0}을(를) 설치했습니다."
+
+#: src/renderer/views/SettingsOverlay/parts/MobileSettingsIndex.tsx
+msgid "Installed agents, registry, and model order"
+msgstr "설치된 에이전트, 레지스트리 및 모델 순서"
 
 #: src/renderer/views/SettingsOverlay/parts/TerminalFontSetting.tsx
 msgid "Installed-font selection is unavailable in this client."
@@ -10805,14 +10818,6 @@ msgstr "위치"
 msgid "Location and maps"
 msgstr "위치 및 지도"
 
-#: src/renderer/views/ProjectSettingsOverlay/parts/ProjectIconPicker.tsx
-#~ msgid "Location glyph"
-#~ msgstr "위치 글리프"
-
-#: src/renderer/components/layout/UnifiedRightPanel.tsx
-msgid "Lock panel to the open thread"
-msgstr "패널을 열린 스레드에 고정"
-
 #: src/renderer/components/plugins/ComputerUsePluginSettings.tsx
 msgid "Locked Computer Use"
 msgstr "잠금 상태 컴퓨터 사용"
@@ -10858,6 +10863,7 @@ msgstr "로그인"
 #: src/renderer/components/thread/ThreadAuthRequiredDock.tsx
 #: src/renderer/views/SettingsOverlay/parts/AcpNativeProviderCard.tsx
 #: src/renderer/views/SettingsOverlay/parts/AcpRegistryAgentCard.tsx
+#: src/renderer/views/SettingsOverlay/parts/ProviderOrderRows.tsx
 #: src/renderer/views/SettingsOverlay/parts/SingleAgentSettings/parts/AgentEnvironmentRow.tsx
 #: src/renderer/views/SettingsOverlay/parts/SingleAgentSettings/parts/useAgentEnvironmentControllers.ts
 #: src/renderer/views/SettingsOverlay/parts/SingleAgentSettings/SingleAgentSettings.tsx
@@ -11843,6 +11849,14 @@ msgstr "더 보기, {count, plural, one {#회} other {#회}}"
 msgid "More, {count, plural, one {# run} other {# runs}}, {failedCount, plural, one {# failed} other {# failed}}"
 msgstr "더 보기, {count, plural, one {#회} other {#회}}, {failedCount, plural, one {# 실패} other {# 실패}}"
 
+#: src/renderer/components/thread/ThreadDockUI.tsx
+msgid "More, {count, plural, one {# task} other {# tasks}}"
+msgstr "더 보기, {count, plural, one {#개 작업} other {#개 작업}}"
+
+#: src/renderer/components/thread/ThreadDockUI.tsx
+msgid "More, {count, plural, one {# task} other {# tasks}}, {failedCount, plural, one {# failed} other {# failed}}"
+msgstr "더 보기, {count, plural, one {#개 작업} other {#개 작업}}, {failedCount, plural, one {# 실패} other {# 실패}}"
+
 #: src/renderer/views/ProfileOverlay/parts/ActivityInsights.tsx
 msgid "Most active hour"
 msgstr "가장 활발한 시간"
@@ -11907,7 +11921,7 @@ msgid "Move device to window"
 msgstr "기기를 별도 창으로 이동"
 
 #: src/renderer/components/thread/PaneDragAndDrop.tsx
-#: src/renderer/components/thread/ThreadView.tsx
+#: src/renderer/components/thread/ThreadHeaderActions.tsx
 msgid "Move pane"
 msgstr "창 이동"
 
@@ -11933,6 +11947,10 @@ msgstr "다른 기기로 이동…"
 #: src/renderer/components/thread/CompactThreadHeader.tsx
 msgid "Move to clean worktree"
 msgstr "클린 작업 트리로 이동"
+
+#: src/renderer/views/SettingsOverlay/parts/ProviderOrderRows.tsx
+msgid "Move to top"
+msgstr "맨 위로 이동"
 
 #: src/renderer/components/workspace/workspaceMenuItems.tsx
 msgid "Move to Workspace"
@@ -12072,6 +12090,7 @@ msgid "Navigation controls"
 msgstr "내비게이션 컨트롤"
 
 #: src/renderer/components/thread/ThreadHeaderStatus.tsx
+#: src/renderer/notifications.ts
 msgid "Needs approval"
 msgstr "승인 필요"
 
@@ -12103,6 +12122,7 @@ msgid "Needs repair"
 msgstr "복구 필요"
 
 #: src/renderer/components/thread/ThreadHeaderStatus.tsx
+#: src/renderer/notifications.ts
 msgid "Needs reply"
 msgstr "답장이 필요함"
 
@@ -12114,10 +12134,6 @@ msgstr "중립"
 #: src/renderer/views/SettingsOverlay/parts/GeneralSettings.tsx
 msgid "Never"
 msgstr "안 함"
-
-#: src/renderer/components/providers/kimi/index.tsx
-#~ msgid "Never Ask"
-#~ msgstr "묻지 않기"
 
 #: src/renderer/views/SettingsOverlay/parts/MemorySettingsFields.tsx
 msgid "Never capture deleted threads"
@@ -12400,13 +12416,13 @@ msgstr "PR 요약을 생성할 수 있는 에이전트가 없습니다."
 msgid "No agents in this phase."
 msgstr "이 단계에는 에이전트가 없습니다."
 
+#: src/renderer/views/SettingsOverlay/parts/AgentsGeneralSettings.tsx
+msgid "No agents installed on this machine."
+msgstr "이 컴퓨터에 설치된 에이전트가 없습니다."
+
 #: src/renderer/components/thread/AgentDiscoveryScreen.tsx
 msgid "No agents installed yet"
 msgstr "아직 설치된 에이전트가 없습니다."
-
-#: src/renderer/views/SettingsOverlay/parts/SingleAgentSettings/SingleAgentSettings.tsx
-msgid "No agents installed."
-msgstr "설치된 에이전트가 없습니다."
 
 #: src/renderer/views/ProfileOverlay/parts/AiActions.tsx
 msgid "No AI commits, PRs, or conflict resolutions tracked yet."
@@ -12630,12 +12646,17 @@ msgid "No matches."
 msgstr "일치하는 항목이 없습니다."
 
 #: src/renderer/views/SettingsOverlay/parts/AcpRegistrySettings.tsx
+#: src/renderer/views/SettingsOverlay/parts/SingleAgentSettings/parts/AgentBreadcrumbBar.tsx
 msgid "No matching agents."
 msgstr "일치하는 에이전트가 없습니다."
 
 #: src/renderer/views/PullRequestsOverlay/summary/LabelPicker.tsx
 msgid "No matching labels."
 msgstr "일치하는 라벨이 없습니다."
+
+#: src/renderer/views/SettingsOverlay/parts/ModelOrderSection.tsx
+msgid "No matching providers."
+msgstr "일치하는 공급자가 없습니다."
 
 #: src/renderer/views/PullRequestsOverlay/list/PrListPanel.tsx
 msgid "No matching pull requests."
@@ -12714,6 +12735,10 @@ msgstr "동기화할 온라인 페어링 호스트가 없습니다."
 #: src/renderer/views/MainView/parts/Sidebar/parts/useThreadActionMenu.tsx
 msgid "No other agents installed"
 msgstr "다른 에이전트가 설치되어 있지 않습니다."
+
+#: src/renderer/components/thread/ThreadBackgroundTaskRow.tsx
+msgid "No output"
+msgstr "출력 없음"
 
 #: src/renderer/components/thread/ThreadBackgroundTaskRow.tsx
 msgid "No output yet"
@@ -13169,6 +13194,14 @@ msgstr "이전, {count, plural, one {#회} other {#회}}"
 msgid "Older, {count, plural, one {# run} other {# runs}}, {failedCount, plural, one {# failed} other {# failed}}"
 msgstr "이전, {count, plural, one {#회} other {#회}}, {failedCount, plural, one {# 실패} other {# 실패}}"
 
+#: src/renderer/components/thread/ThreadDockUI.tsx
+msgid "Older, {count, plural, one {# task} other {# tasks}}"
+msgstr "이전, {count, plural, one {#개 작업} other {#개 작업}}"
+
+#: src/renderer/components/thread/ThreadDockUI.tsx
+msgid "Older, {count, plural, one {# task} other {# tasks}}, {failedCount, plural, one {# failed} other {# failed}}"
+msgstr "이전, {count, plural, one {#개 작업} other {#개 작업}}, {failedCount, plural, one {# 실패} other {# 실패}}"
+
 #: src/renderer/views/PullRequestsOverlay/summary/ActivityFeed.tsx
 #: src/renderer/views/PullRequestsOverlay/timeline/TimelineTab.tsx
 msgid "Oldest first"
@@ -13287,7 +13320,7 @@ msgstr "보관 또는 완료 때만"
 msgid "Only the conversation moves: this folder isn't a Git repository."
 msgstr "대화만 이동합니다. 이 폴더는 Git 저장소가 아닙니다."
 
-#. placeholder {0}: i18n.number(state.totalBytes)
+#. placeholder {0}: i18n.number(totalBytes)
 #: src/renderer/components/thread/ThreadBackgroundTaskRow.tsx
 msgid "Only the end of the output is shown ({0} bytes)."
 msgstr "출력의 끝부분만 표시됩니다({0}바이트)."
@@ -13316,6 +13349,7 @@ msgstr "이 풀 리퀘스트에서 자신이 작성한 댓글만 편집할 수 �
 #: src/renderer/components/devices/DeviceWorkspace.tsx
 #: src/renderer/components/newsLine/useAnnouncementItems.tsx
 #: src/renderer/components/thread/ThreadUsageBubble.tsx
+#: src/renderer/components/ui/AppToastProvider.tsx
 #: src/renderer/notifications.ts
 #: src/renderer/utils/prStatus.ts
 #: src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/parts/PrSection.tsx
@@ -13492,7 +13526,7 @@ msgid "Open git review as a right-side panel or a full page."
 msgstr "Git 검토를 오른쪽 패널이나 전체 페이지로 엽니다."
 
 #. placeholder {0}: index + 1
-#. placeholder {1}: gallery.length
+#. placeholder {1}: chronologicalGallery.length
 #: src/renderer/components/thread/ThreadImagesDock.tsx
 msgid "Open image {0} of {1}"
 msgstr "이미지 {0}/{1} 열기"
@@ -13704,7 +13738,7 @@ msgid "Open thread in summary"
 msgstr "요약에서 스레드 열기"
 
 #. placeholder {0}: index + 1
-#. placeholder {1}: videos.length
+#. placeholder {1}: chronologicalVideos.length
 #. placeholder {2}: video.name
 #: src/renderer/components/thread/ThreadImagesDock.tsx
 msgid "Open video {0} of {1}: {2}"
@@ -14360,6 +14394,10 @@ msgstr "Pixel 8"
 msgid "Plan"
 msgstr "계획"
 
+#: src/renderer/components/thread/ChatPane/parts/items/toolDisplay.ts
+msgid "Plan handoff"
+msgstr "계획 인계"
+
 #: src/renderer/components/thread/ThreadRuntimeRequestPanel/parts/PlanReviewModal.tsx
 msgid "Plan line {lineNumber}"
 msgstr "계획 {lineNumber}번 줄"
@@ -14371,6 +14409,10 @@ msgstr "계획 줄"
 #: src/renderer/components/providers/settings/CodexAdvancedSettings.tsx
 msgid "Plan mode reasoning effort"
 msgstr "계획 모드 추론 강도"
+
+#: src/renderer/components/thread/ChatPane/parts/items/toolDisplay.ts
+msgid "Plan review"
+msgstr "계획 검토"
 
 #: src/renderer/components/thread/ThreadDraftComposerArea.tsx
 #: src/renderer/views/MainView/parts/Sidebar/parts/MobileQuickCompose.tsx
@@ -14663,7 +14705,6 @@ msgid "PR checks"
 msgstr "PR 검사"
 
 #: src/renderer/components/common/GithubPollingNotice.tsx
-#: src/renderer/views/MainView/parts/Sidebar/parts/GitBadge.tsx
 msgid "PR data is unavailable; cached results may be stale."
 msgstr "PR 데이터를 사용할 수 없습니다. 캐시된 결과가 오래되었을 수 있습니다."
 
@@ -14835,12 +14876,12 @@ msgstr "호스트 키 확인"
 
 #. placeholder {0}: agent.label
 #. placeholder {1}: update.targetVersion
-#: src/renderer/views/SettingsOverlay/parts/ModelOrderSection.tsx
+#: src/renderer/views/SettingsOverlay/parts/ProviderOrderRows.tsx
 msgid "Probing {0} v{1}"
 msgstr "{0} v{1} 확인 중"
 
 #. placeholder {0}: update.targetVersion
-#: src/renderer/views/SettingsOverlay/parts/ModelOrderSection.tsx
+#: src/renderer/views/SettingsOverlay/parts/ProviderOrderRows.tsx
 msgid "Probing v{0}"
 msgstr "v{0} 확인 중"
 
@@ -14860,7 +14901,9 @@ msgstr "생산성"
 #: src/renderer/views/MainView/parts/MainPageLayout.tsx
 #: src/renderer/views/MainView/parts/Sidebar/parts/MobileHomeActions.tsx
 #: src/renderer/views/SettingsOverlay/parts/MobileSettingsIndex.tsx
+#: src/renderer/views/SettingsOverlay/parts/ProviderOrderRows.tsx
 #: src/renderer/views/SettingsOverlay/parts/settingsNavigation.tsx
+#: src/renderer/views/SettingsOverlay/parts/SingleAgentSettings/parts/AgentBreadcrumbBar.tsx
 msgid "Profile"
 msgstr "프로필"
 
@@ -15302,7 +15345,7 @@ msgid "Queue message"
 msgstr "메시지 대기열에 추가"
 
 #: src/renderer/views/GitHubActionsView/GitHubActionsRunList.tsx
-#: src/renderer/views/SettingsOverlay/parts/ModelOrderSection.tsx
+#: src/renderer/views/SettingsOverlay/parts/ProviderOrderRows.tsx
 msgid "Queued"
 msgstr "대기열에 있음"
 
@@ -15319,7 +15362,7 @@ msgid "Queued follow-ups are only supported for chat threads."
 msgstr "대기 중인 후속 메시지는 채팅 스레드에서만 지원됩니다."
 
 #. placeholder {0}: update.targetVersion
-#: src/renderer/views/SettingsOverlay/parts/ModelOrderSection.tsx
+#: src/renderer/views/SettingsOverlay/parts/ProviderOrderRows.tsx
 msgid "Queued for v{0}"
 msgstr "v{0} 업데이트 대기 중"
 
@@ -15352,6 +15395,10 @@ msgstr "Qwen Token 요금제"
 #: src/renderer/components/providers/deepseek/DeepSeekAdvancedSettings.tsx
 msgid "Ralph autonomous loop"
 msgstr "Ralph 자율 루프"
+
+#: src/renderer/components/thread/ThreadBackgroundTaskRow.tsx
+msgid "Ran for {elapsed}"
+msgstr "{elapsed} 동안 실행됨"
 
 #: src/renderer/components/providers/usageFormat.ts
 msgid "Ran out"
@@ -15681,6 +15728,10 @@ msgstr "{0} 인증 상태를 새로 고치는 중입니다."
 msgid "Refreshing {env} {0} authentication status."
 msgstr "{env} {0} 인증 상태를 새로 고치는 중입니다."
 
+#: src/renderer/views/SettingsOverlay/parts/AgentsHeader.tsx
+msgid "Registry"
+msgstr "레지스트리"
+
 #: src/renderer/components/thread/ChatPane/parts/items/NativeVisualDiagram.tsx
 msgid "Relationship diagram"
 msgstr "관계 다이어그램"
@@ -15810,6 +15861,10 @@ msgstr "OpenCode에서 “{removingTarget}”을(를) 제거할까요? ‘탐색
 msgid "Remove {0}"
 msgstr "{0} 제거"
 
+#: src/renderer/components/thread/ThreadBackgroundTaskRow.tsx
+msgid "Remove {label} from panel"
+msgstr "패널에서 {label} 제거"
+
 #: src/renderer/views/SettingsOverlay/parts/SearchExcludeBody.tsx
 msgid "Remove {pattern}"
 msgstr "{pattern} 제거"
@@ -15886,6 +15941,7 @@ msgid "Remove from group"
 msgstr "그룹에서 제거"
 
 #: src/renderer/components/thread/ChatPane/parts/items/ActiveSubAgentTile.tsx
+#: src/renderer/components/thread/ThreadBackgroundTaskRow.tsx
 msgid "Remove from panel"
 msgstr "패널에서 제거"
 
@@ -16092,19 +16148,12 @@ msgstr "렌더러에서 처리되지 않은 프로미스 거부가 발생했습�
 msgid "Reopen pull request"
 msgstr "풀 리퀘스트 다시 열기"
 
-#. placeholder {0}: agent.label
 #. placeholder {0}: shortcut.label
 #. placeholder {0}: splitModelLabel(props.item.label).name
 #: src/renderer/components/common/ProviderModelMenu/parts/ModelMenuRow.tsx
-#: src/renderer/views/SettingsOverlay/parts/ModelOrderSection.tsx
 #: src/renderer/views/SettingsOverlay/parts/SidebarShortcutsSelector.tsx
 msgid "Reorder {0}"
 msgstr "{0} 재정렬"
-
-#: src/renderer/components/providers/UsageProviderCardView.tsx
-#: src/renderer/components/thread/ThreadDocksPanel.tsx
-#~ msgid "Reorder {label}"
-#~ msgstr "{label} 재정렬"
 
 #: src/renderer/components/thread/ThreadFollowUpQueueItem.tsx
 msgid "Reorder queued follow-up"
@@ -16253,8 +16302,8 @@ msgid "Reset inputs"
 msgstr "입력값 초기화"
 
 #: src/renderer/views/SettingsOverlay/parts/ModelOrderSection.tsx
-msgid "Reset model order"
-msgstr "모델 순서 재설정"
+msgid "Reset order"
+msgstr "순서 초기화"
 
 #: src/renderer/views/SettingsOverlay/parts/AppearanceSettings.tsx
 msgid "Reset sidebar frosting to default"
@@ -16475,6 +16524,7 @@ msgstr "이 호스트에 보관된 사용량만 포함합니다."
 #: src/renderer/components/thread/ThreadHistoryLoadFailureDock.tsx
 #: src/renderer/i18n/sharedMessages.ts
 #: src/renderer/state/managedRootCatalog/ManagedRootCatalogStatusNotice.tsx
+#: src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/parts/ConflictFileCard.tsx
 #: src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/parts/useSourceBranchData.ts
 #: src/renderer/views/GitReviewOverlay/parts/GitStackedDiff.tsx
 #: src/renderer/views/MainView/parts/MobileUtilityPage.tsx
@@ -17364,7 +17414,7 @@ msgid "Scroll to bottom"
 msgstr "맨 아래로 스크롤"
 
 #: src/renderer/components/thread/ChatPane/ChatPromptRail.tsx
-#: src/renderer/components/thread/ChatPane/StickyPrompt.tsx
+#: src/renderer/components/thread/ThreadHeaderPromptTitle.tsx
 msgid "Scroll to prompt: {preview}"
 msgstr "프롬프트로 스크롤: {preview}"
 
@@ -19145,7 +19195,12 @@ msgstr "음성 입력 중지"
 msgid "Stop when"
 msgstr "중지 조건"
 
+#: src/renderer/components/thread/ThreadBackgroundTaskRow.tsx
+msgid "stopped"
+msgstr "중지됨"
+
 #: src/renderer/components/devices/DeviceListItem.tsx
+#: src/renderer/components/thread/ThreadBackgroundTaskRow.tsx
 msgid "Stopped"
 msgstr "중지됨"
 
@@ -19350,6 +19405,14 @@ msgstr "스웜"
 msgid "Switch"
 msgstr "전환"
 
+#: src/renderer/views/SettingsOverlay/parts/SingleAgentSettings/parts/AgentBreadcrumbBar.tsx
+msgid "Switch agent"
+msgstr "에이전트 전환"
+
+#: src/renderer/views/SettingsOverlay/parts/SingleAgentSettings/parts/AgentBreadcrumbBar.tsx
+msgid "Switch agent…"
+msgstr "에이전트 전환…"
+
 #: src/renderer/views/GitReviewOverlay/GitReviewOverlay.tsx
 #: src/renderer/views/GitReviewOverlay/parts/GitReviewPanel.tsx
 msgid "Switch branch"
@@ -19427,14 +19490,6 @@ msgstr "{targetLabel}(으)로 전환했습니다."
 msgid "Switching starts a new thread with the same title, because the chat can only continue in place between two chat providers."
 msgstr "채팅은 두 채팅 제공업체 사이에서만 그 자리에서 이어갈 수 있으므로, 전환하면 같은 제목의 새 스레드가 시작됩니다."
 
-#: src/renderer/components/layout/UnifiedRightPanel.tsx
-msgid "Switching threads keeps this panel on the current project and worktree."
-msgstr "스레드를 전환해도 이 패널은 현재 프로젝트와 worktree에 유지됩니다."
-
-#: src/renderer/components/layout/UnifiedRightPanel.tsx
-msgid "Switching threads updates this panel to the focused thread's project and worktree."
-msgstr "스레드를 전환하면 이 패널이 포커스된 스레드의 프로젝트와 worktree로 업데이트됩니다."
-
 #: src/renderer/components/thread/ThreadToolGitPreview.tsx
 #: src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/parts/CommitSyncPanel.tsx
 #: src/renderer/views/MainView/parts/Sidebar/parts/useProjectMenu.tsx
@@ -19467,6 +19522,11 @@ msgstr "지금 동기화"
 #: src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/parts/CommitSyncPanel.tsx
 msgid "Sync options"
 msgstr "동기화 옵션"
+
+#: src/renderer/views/SettingsOverlay/parts/GeneralSettings.tsx
+#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndex.ts
+msgid "Sync right panel to active thread"
+msgstr "오른쪽 패널을 활성 스레드와 동기화"
 
 #: src/renderer/views/SettingsOverlay/parts/MemorySettings.tsx
 msgid "Synced with {count} hosts; memories updated."
@@ -21633,6 +21693,7 @@ msgstr "{0}을(를) 설치할 수 없습니다."
 msgid "Unable to install {agentLabel}."
 msgstr "{agentLabel}을(를) 설치할 수 없습니다."
 
+#: src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/parts/ConflictFileCard.tsx
 #: src/renderer/views/GitReviewOverlay/parts/GitStackedDiff.tsx
 msgid "Unable to load diff."
 msgstr "diff를 불러올 수 없습니다."
@@ -22024,10 +22085,6 @@ msgstr "다음 시간 이후 유휴 스레드 언로드(분)"
 msgid "Unload Thread"
 msgstr "스레드 언로드"
 
-#: src/renderer/components/layout/UnifiedRightPanel.tsx
-msgid "Unlock panel from the open thread"
-msgstr "열린 스레드에서 패널 고정 해제"
-
 #: src/renderer/components/thread/CompactThreadHeader.tsx
 #: src/renderer/views/MainView/parts/Sidebar/parts/useThreadActionMenu.tsx
 msgid "Unmark Done"
@@ -22148,7 +22205,7 @@ msgstr "업데이트"
 #: src/renderer/views/SettingsOverlay/parts/AcpNativeProviderCard.tsx
 #: src/renderer/views/SettingsOverlay/parts/CursorSdkRuntimeSetup.tsx
 #: src/renderer/views/SettingsOverlay/parts/HexSetupDialog.tsx
-#: src/renderer/views/SettingsOverlay/parts/ModelOrderSection.tsx
+#: src/renderer/views/SettingsOverlay/parts/ProviderOrderRows.tsx
 #: src/renderer/views/SettingsOverlay/parts/SingleAgentSettings/parts/AgentEnvironmentRow.tsx
 #: src/renderer/views/SettingsOverlay/parts/SingleAgentSettings/parts/HookPluginSettings.tsx
 msgid "Update"
@@ -22158,14 +22215,14 @@ msgstr "업데이트"
 #. placeholder {0}: pkg.target
 #. placeholder {0}: props.agentLabel
 #: src/renderer/components/providers/opencode/OpenCodePluginCards.tsx
-#: src/renderer/views/SettingsOverlay/parts/ModelOrderSection.tsx
+#: src/renderer/views/SettingsOverlay/parts/ProviderOrderRows.tsx
 #: src/renderer/views/SettingsOverlay/parts/SingleAgentSettings/parts/AgentEnvironmentRow.tsx
 msgid "Update {0}"
 msgstr "{0} 업데이트"
 
 #. placeholder {0}: agent.label
 #. placeholder {0}: props.agentLabel
-#: src/renderer/views/SettingsOverlay/parts/ModelOrderSection.tsx
+#: src/renderer/views/SettingsOverlay/parts/ProviderOrderRows.tsx
 #: src/renderer/views/SettingsOverlay/parts/SingleAgentSettings/parts/AgentEnvironmentRow.tsx
 msgid "Update {0} to {updateLabel}"
 msgstr "{0}을(를) {updateLabel}(으)로 업데이트"
@@ -22258,6 +22315,11 @@ msgstr "숨겨진 컨텍스트로 보조 채팅을 사용하려면 원격 호스
 msgid "Update the remote server first."
 msgstr "먼저 원격 서버를 업데이트하세요."
 
+#: src/renderer/views/SettingsOverlay/parts/GeneralSettings.tsx
+#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndex.ts
+msgid "Update the right panel to follow the focused thread's project and worktree. Turn off to keep the panel detached."
+msgstr "포커스된 스레드의 프로젝트와 작업 트리를 따르도록 오른쪽 패널을 업데이트합니다. 끄면 패널이 분리된 상태로 유지됩니다."
+
 #: src/renderer/views/SettingsOverlay/parts/TerminalSettings.tsx
 msgid "Update this host to configure Windows shells remotely."
 msgstr "Windows 셸을 원격으로 구성하려면 이 호스트를 업데이트하세요."
@@ -22283,7 +22345,7 @@ msgstr "{0}에 대한 {updateLabel}(으)로 업데이트"
 #. placeholder {0}: props.latestRegistryVersion
 #. placeholder {0}: update.targetVersion
 #: src/renderer/views/SettingsOverlay/parts/AcpRegistryAgentCard.tsx
-#: src/renderer/views/SettingsOverlay/parts/ModelOrderSection.tsx
+#: src/renderer/views/SettingsOverlay/parts/ProviderOrderRows.tsx
 #: src/renderer/views/SettingsOverlay/parts/SingleAgentSettings/parts/AgentHeader.tsx
 msgid "Update to v{0}"
 msgstr "v{0}(으)로 업데이트"
@@ -22315,7 +22377,7 @@ msgstr "업데이트됨 {formattedUpdatedAt}"
 #: src/renderer/components/thread/ThreadAgentUpdateDock.tsx
 #: src/renderer/views/SettingsOverlay/parts/AcpNativeProviderCard.tsx
 #: src/renderer/views/SettingsOverlay/parts/AcpRegistryAgentCard.tsx
-#: src/renderer/views/SettingsOverlay/parts/ModelOrderSection.tsx
+#: src/renderer/views/SettingsOverlay/parts/ProviderOrderRows.tsx
 msgid "Updating"
 msgstr "업데이트 중"
 
@@ -22327,7 +22389,7 @@ msgstr "업데이트 중({0}/{1})"
 
 #. placeholder {0}: agent.label
 #. placeholder {0}: props.agentLabel
-#: src/renderer/views/SettingsOverlay/parts/ModelOrderSection.tsx
+#: src/renderer/views/SettingsOverlay/parts/ProviderOrderRows.tsx
 #: src/renderer/views/SettingsOverlay/parts/SingleAgentSettings/parts/AgentEnvironmentRow.tsx
 msgid "Updating {0}"
 msgstr "{0} 업데이트 중"
@@ -22341,7 +22403,7 @@ msgstr "{0} 업데이트 중 ({1}/{2})…"
 
 #. placeholder {0}: agent.label
 #. placeholder {1}: update.targetVersion
-#: src/renderer/views/SettingsOverlay/parts/ModelOrderSection.tsx
+#: src/renderer/views/SettingsOverlay/parts/ProviderOrderRows.tsx
 msgid "Updating {0} to v{1}"
 msgstr "{0}: v{1}(으)로 업데이트 중"
 
@@ -22358,7 +22420,7 @@ msgstr "공급자 업데이트 중 ({1}개 중 {0}개 완료)"
 #. placeholder {0}: pkg.latestVersion
 #. placeholder {0}: update.targetVersion
 #: src/renderer/components/providers/opencode/OpenCodePluginCards.tsx
-#: src/renderer/views/SettingsOverlay/parts/ModelOrderSection.tsx
+#: src/renderer/views/SettingsOverlay/parts/ProviderOrderRows.tsx
 msgid "Updating to v{0}"
 msgstr "v{0}(으)로 업데이트 중"
 
@@ -22538,6 +22600,11 @@ msgstr "감지된 세션을 사용하시겠습니까?"
 #: src/renderer/components/providers/devin/profileSettings.tsx
 msgid "Use Devin's main account"
 msgstr "Devin의 기본 계정 사용"
+
+#: src/renderer/views/SettingsOverlay/parts/AppearanceSettings.tsx
+#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndex.ts
+msgid "Use distinct colors for default project letter badges instead of neutral tiles."
+msgstr "기본 프로젝트 문자 배지에 중립적인 타일 대신 고유한 색상을 사용합니다."
 
 #: src/renderer/views/ProjectSettingsOverlay/parts/PluginsSection.tsx
 msgid "Use global (off)"

@@ -31,7 +31,7 @@ export const qwenDefaultCapabilities: AgentCapability = {
   liveInputMode: "terminal",
   presentationMode: "terminal",
   presentationModes: ["terminal", "gui"],
-  defaultApprovalPolicy: "auto",
+  defaultApprovalPolicy: "never",
   bypassPermissions: { approvalPolicy: "never" },
   autoApproval: { approvalPolicy: "auto" },
   mcpScope: { terminal: "launch", gui: "launch" },

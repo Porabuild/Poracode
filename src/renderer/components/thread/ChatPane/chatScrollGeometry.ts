@@ -216,3 +216,19 @@ export function shouldCoalesceLayoutSync(input: {
     input.now < input.threadOpenCoalesceUntil
   );
 }
+
+/** Blank reply space LegendList last reported below an anchored prompt, or null while unreported. */
+export function readChatEndSpaceSize(el: HTMLElement | null | undefined): number | null {
+  const raw = el?.dataset.chatEndSpaceSize;
+  return raw === undefined ? null : Number(raw);
+}
+
+/** Publish or clear LegendList's reserved reply space on the chat scroller element. */
+export function writeChatEndSpaceSize(
+  el: HTMLElement | null | undefined,
+  size: number | null,
+): void {
+  if (!el) return;
+  if (size === null) delete el.dataset.chatEndSpaceSize;
+  else el.dataset.chatEndSpaceSize = String(size);
+}

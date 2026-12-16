@@ -182,6 +182,12 @@ describe("searchSettings", () => {
     expect(searchSettings("side-by-side", t, remote).map((r) => r.anchor)).toContain(
       "general.defaultNewThread",
     );
+    expect(searchSettings("lock", t).map((r) => r.anchor)).toContain(
+      "general.rightPanelFollowsThread",
+    );
+    expect(searchSettings("detached", t, remote).map((r) => r.anchor)).toContain(
+      "general.rightPanelFollowsThread",
+    );
     expect(searchSettings("home scope", t, remote).map((r) => r.anchor)).toContain(
       "general.homeScope",
     );
@@ -196,6 +202,12 @@ describe("searchSettings", () => {
     );
     expect(searchSettings("glass", t, remote).map((r) => r.anchor)).toContain(
       "appearance.translucentSidebar",
+    );
+    expect(searchSettings("colorful project badges", t, remote).map((r) => r.anchor)).toContain(
+      "appearance.colorfulProjectBadges",
+    );
+    expect(searchSettings("monogram", t, remote).map((r) => r.anchor)).toContain(
+      "appearance.colorfulProjectBadges",
     );
     expect(searchSettings("review mode", t, remote).map((r) => r.anchor)).toContain(
       "git.gitReviewMode",

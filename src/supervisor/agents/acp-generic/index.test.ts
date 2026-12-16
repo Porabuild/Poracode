@@ -250,6 +250,7 @@ describe("createAcpGenericAdapter", () => {
       { id: "never", label: "Trusted" },
     ]);
     expect(status.capabilities.defaultApprovalPolicy).toBe("never");
+    expect(status.capabilities.bypassPermissions).toEqual({ approvalPolicy: "never" });
   });
 
   it("normalizes probe-produced default-only approval policy to supervised and auto-approve", async () => {
@@ -263,6 +264,7 @@ describe("createAcpGenericAdapter", () => {
       { id: "never", label: "Trusted" },
     ]);
     expect(status.capabilities.defaultApprovalPolicy).toBe("never");
+    expect(status.capabilities.bypassPermissions).toEqual({ approvalPolicy: "never" });
   });
 
   it("does not override agent-advertised approval policies", async () => {
@@ -351,6 +353,19 @@ describe("createAcpGenericAdapter", () => {
     expect(status.capabilities.models).toEqual([
       { id: "glm-5.1", label: "GLM-5.1", description: "0.55x provider token rate" },
     ]);
+  });
+
+  it("defaults advertised ACP approval policies to Trusted when bypass is offered", async () => {
+    vi.mocked(probeAcpCapabilities).mockResolvedValue({
+      approvalPolicies: [
+        { id: "default", label: "Supervised" },
+        { id: "never", label: "Trusted" },
+      ],
+    });
+    const adapter = createAcpGenericAdapter(baseInstance);
+    const status = await adapter.detectInstall();
+    expect(status.capabilities.defaultApprovalPolicy).toBe("never");
+    expect(status.capabilities.bypassPermissions).toEqual({ approvalPolicy: "never" });
   });
 
   it("uses ACP env-var auth methods to report missing auth", async () => {

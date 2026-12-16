@@ -1,4 +1,4 @@
-import { useEffect, useRef } from "react";
+import { useEffect, useEffectEvent, useRef } from "react";
 
 export function InlineNameInput(props: {
   value: string;
@@ -9,7 +9,7 @@ export function InlineNameInput(props: {
   const { value, onChange, onCancel, onCommit } = props;
   const ref = useRef<HTMLInputElement>(null);
 
-  useEffect(() => {
+  const focusAndSelectOnMount = useEffectEvent(() => {
     const el = ref.current;
     if (!el) return;
     el.focus();
@@ -18,7 +18,10 @@ export function InlineNameInput(props: {
     const dot = value.lastIndexOf(".");
     if (dot > 0) el.setSelectionRange(0, dot);
     else el.select();
-    // eslint-disable-next-line react-hooks/exhaustive-deps
+  });
+
+  useEffect(() => {
+    focusAndSelectOnMount();
   }, []);
 
   return (

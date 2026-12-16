@@ -9,11 +9,19 @@ The user's invocation authorizes this entire workflow, including readiness and m
 Stay in the current worktree and keep its existing non-master branch. Preserve unrelated changes and staged work.
 If the target or ownership is genuinely ambiguous, resolve it before publication.
 
-1. Read repository instructions and inspect the full intended diff against `origin/master`, including committed,
+1. Read repository instructions and inspect the full intended diff from the merge base with `origin/master`, including committed,
    staged, unstaged, and untracked work. Record the starting branch, HEAD, and paths.
+   Run `bun run ci:local overlaps` up front so overlapping edits in shared contracts or `.po` catalogs with active
+   worktrees are known before review and queue entry; when reconciling conflicting locale catalogs after a merge, run
+   `node scripts/merge-po-catalogs.mjs` followed by `bun run i18n:extract`.
    Keep a compact record of completed checks, their commands/results, and the tree or affected files they covered.
-   Reuse evidence from this session when its inputs are unchanged; committing alone does not invalidate it.
-2. Run `deep-review` in fix mode. Validate findings and fix in-scope issues without unrelated cleanup.
+   Start with the implementation results and any running checks. Wait for the existing job once.
+   Follow the integration rule in `AGENTS.md` before QA. Entering Finalize never requires a base update.
+2. Run `deep-review` in bounded fix mode over the intended diff. Scale reviewers to the surfaces actually changed
+   (two reviewers for single-surface UI diffs; three or four only for multi-surface or elevated-risk diffs).
+   Validate findings and fix confirmed **Important** defects and clear low-churn Nits without launching speculative
+   multi-file redesigns of already-approved work or unrelated cleanup. When Finalize makes no code edits, reuse
+   passing implementation checks (`--reuse-passed`) and valid screenshots instead of re-running them.
 3. Use `interactive-testing` for real manual QA of affected app behavior, with an isolated managed session. Add
    `provider-chat-smoke` or `mobile-apps` when applicable. Record real interactions and outcomes; tests do not replace
    manual QA. A diff that ships no runtime code or assets (docs, agent instructions, CI workflows, tests, or tooling
@@ -23,8 +31,9 @@ If the target or ownership is genuinely ambiguous, resolve it before publication
    skip them otherwise. When that pass finishes, delete its smoke session directory, as interactive-testing requires.
    Finish heavy app builds before starting local tests; avoid overlapping baseline/branch builds and test runs.
    Reuse valid captures and managed builds while their relevant source, fixtures, and runtime inputs are unchanged.
-4. Fix confirmed QA issues. Apply the integration rule in `AGENTS.md` before final checks. Follow the
-   `verify` skill for the whole branch. Use the full gate for broad diffs or when the planner falls
+4. Fix confirmed QA issues. Follow the `verify` skill for the whole branch. For a previous focused pass
+   use `bun run test --since origin/master --reuse-passed` under that skill's reuse rules. Carry the
+   same evidence through publication. Use the full gate for broad diffs or when the planner falls
    back to the full unit suite. Run applicable conditional checks once. Use local CI for platform-specific
    diagnosis or requested reproduction. Report hosted-only checks in the PR, including macOS jobs
    skipped on Windows, and verify them before merge.
@@ -41,20 +50,23 @@ If the target or ownership is genuinely ambiguous, resolve it before publication
    everything passes (for a failed test shard, run its failing files locally with `bun run vitest run <files>` before
    and after the fix; for cross-OS failures, audit sibling targets/tests locally before pushing), then push one
    consolidated follow-up commit and refresh the PR description as needed. Every push requires a fresh CI assessment.
-   Confirm suspected unrelated failures on unchanged `origin/master`; do not change unrelated code or bypass checks. Use
-   CI status/watch operations between meaningful state changes. Coordinate with an active PR Watch repair
+   Confirm suspected unrelated failures on unchanged `origin/master`; do not change unrelated code or bypass checks. Wait
+   between meaningful state changes with `gh_get_pr` and `waitForChecks: true`, which returns when no check is
+   pending or one fails. Coordinate with an active PR Watch repair
    or the owner of a shared failure before starting another fix.
 7. Read fresh exact-number PR state. Verify the PR head equals the intended pushed commit, all applicable checks
    passed, required reviews are satisfied, and GitHub permits the merge. Empty/pending/cancelled checks are not green.
    Merge with the configured method, `expectedHeadSha` set to the verified SHA, and without admin override. If the
    internal tool lacks that field, use `gh pr merge <number> --<method> --match-head-commit <verifiedSha>`.
-   On a queue-managed base omit the CLI strategy. Submit the verified head once. While queued, watch the
-   merge group's checks without pushing base updates. If removed, inspect the group failure or conflict before
-   repairing and re-entering. Recheck the head after any new push. Read back until GitHub confirms `merged`.
+   On a queue-managed base omit the CLI strategy. Submit the verified head once. While queued (`isInMergeQueue: true`),
+   wait with `gh_get_pr` and `waitForMergeQueue: true` without pushing base updates (do not use `gh event listen`, which
+   does not emit merge-queue removal events, and avoid manual timer polling loops). If removed (`mergeQueueOutcome: "removed"`),
+   inspect the merge-group failure or conflict before repairing and re-entering. Recheck the head after any new push.
+   Read back until GitHub confirms `merged`.
    Missing screenshots that the chosen level requires also block merge.
 8. Refresh Poracode's state with `gh_get_pr` and `git_status` for the same project/worktree. Prefer its internal
-   `git_*` and `gh_*` tools throughout. Use CLI only when tools lack an operation, including PR attachment upload
-   or title/body edits; follow each with an internal read to synchronize the UI. On older hosts, inspect tool schemas
+   `git_*` and `gh_*` tools throughout, and `review_edit` for title/body edits. Use CLI only when tools lack an
+   operation. Use `gh_attach_pr_files` for uploads and `github_actions` with `get_log` for failed steps. Follow each with an internal read to synchronize the UI. On older hosts, inspect tool schemas
    and use exact-number CLI readback if the result omits core PR state.
 
 Continue autonomously through ordinary failures. Stop for a concrete external blocker, ambiguous scope, required

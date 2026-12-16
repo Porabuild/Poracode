@@ -174,7 +174,7 @@ export const NAME_ALIAS_CASES: readonly TaxonomyCase[] = [
   toolCase(
     "plan-alias:snake",
     { name: "exit_plan_mode", status: "success", args: { plan_filename: "tmp/fixture-plan.md" } },
-    "other",
+    "plan",
     { planProposal: true, groupEligible: false },
   ),
   ...["apply-patch", "APPLYPATCH"].map((name) =>
@@ -248,9 +248,10 @@ export const SUMMARY_CASES = (
     ["searched", "search", "searches", "SearchCode"],
     ["edited", "edit", "edits", "Pencil"],
     ["executed", "command", "commands", "Terminal"],
-    ["mcp", "MCP", "MCPs", "Wrench"],
+    ["mcp", "MCP", "MCPs", "Plug"],
+    ["plan", "plan", "plans", "ListChecks"],
     ["other", "tool", "tools", "Wrench"],
-    ["thought", "thought", "thoughts", "Wrench"],
+    ["thought", "thought", "thoughts", "Brain"],
   ] as const
 ).flatMap(([category, singular, plural, icon]) =>
   [singular, plural].map((label, i) =>

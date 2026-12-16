@@ -24,6 +24,7 @@ import { createProjectDirectory } from "../projectDirectory";
 import { detectProjectIconFile, listProjectIconFiles } from "../projectIconDetect";
 import { showOsNotification } from "../osNotifications";
 import { showAndFocusWindow } from "../window/showAndFocusWindow";
+import { DEFAULT_WINDOW_CHROME_HEIGHT } from "../window/windowChromeHeight";
 import { readKeybindingsFile } from "../keybindingsFile";
 import { applyKeybindingsWrite } from "../keybindingsApply";
 import type { KeybindingsFile } from "@/shared/keybindings";
@@ -85,6 +86,8 @@ interface CreateLocalIpcHandlersOptions {
   hostOffersOsNotifications?(): boolean;
   /** Composed Locked Computer Use service; null when this host has none. */
   lockedComputerUse?(): LockedComputerUseService | null;
+  /** Title bar height (px) passed to setTitleBarOverlay on Windows and Linux. */
+  windowChromeHeight?: number;
 }
 
 const LOCKED_COMPUTER_USE_UNAVAILABLE: LockedComputerUseActionResult = {
@@ -323,7 +326,7 @@ export function createLocalIpcHandlers(
         mainWindow.setTitleBarOverlay({
           color: payload.backgroundColor,
           symbolColor: payload.symbolColor,
-          height: 32,
+          height: options.windowChromeHeight ?? DEFAULT_WINDOW_CHROME_HEIGHT,
         });
       }
       // Toggle the native translucency material live. macOS vibrancy is created

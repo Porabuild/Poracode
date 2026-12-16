@@ -40,7 +40,7 @@ import {
   type NativeAgentRuntimeSlot,
 } from "./nativeAgentRuntimes";
 import { NativeAgentActionControl } from "./NativeAgentActionControl";
-import { RegistryTag } from "./AcpRegistryAgentCard";
+import { RegistryCardTitle, RegistryTag } from "./AcpRegistryAgentCard";
 
 interface AcpNativeProviderCardProps {
   agent: NativeAgentRegistryEntry;
@@ -80,6 +80,7 @@ interface AcpNativeProviderCardProps {
   selectedMachine: MachineDescriptor;
   setMachineError: (message: string, machineId?: string) => void;
   wslDistro: string | undefined;
+  onOpenAgentSettings?: ((kind: string) => void) | undefined;
 }
 
 /**
@@ -511,19 +512,36 @@ export function AcpNativeProviderCard(props: AcpNativeProviderCardProps) {
   };
 
   return (
-    <Card key={`native-${agent.id}`} className="w-full p-4">
-      <div className="flex items-start gap-4">
+    <Card key={`native-${agent.id}`} className="w-full p-3.5">
+      <div className="flex items-start gap-3">
         <ProviderIcon
           kind={agent.id}
           fallbackLabel={agentLabel}
-          className={`size-8 shrink-0 rounded-lg ${isInstalled ? "!text-foreground !opacity-100" : ""}`}
+          className={`size-6 shrink-0 rounded-md ${isInstalled ? "!text-foreground !opacity-100" : ""}`}
         />
 
-        <div className="flex min-w-0 flex-1 flex-col gap-2">
+        <div className="flex min-w-0 flex-1 flex-col gap-1.5">
           <div className="flex items-start justify-between gap-4">
             <Card.Header className="flex min-w-0 flex-1 flex-col items-start gap-1 p-0">
-              <div className="flex items-center gap-2">
-                <Card.Title className="truncate text-base font-semibold">{agentLabel}</Card.Title>
+              <div className="flex flex-wrap items-center gap-2">
+                <RegistryCardTitle
+                  label={agentLabel}
+                  {...(isInstalled && props.onOpenAgentSettings
+                    ? { onOpen: () => props.onOpenAgentSettings?.(agent.id) }
+                    : {})}
+                />
+                {!runtimeSlots || !status ? (
+                  <span className="text-xs font-normal tabular-nums text-muted">
+                    <NativeAgentVersionLabel
+                      installedVersion={status?.version}
+                      latestNpmVersion={
+                        nativeLatestVersions[
+                          hostScopedKey(agentHost.key, JSON.stringify([agent.id, wslDistro]))
+                        ]
+                      }
+                    />
+                  </span>
+                ) : null}
                 <RegistryTag label={t`Native`} />
                 {!runtimeSlots?.unifiedAgent &&
                   runtimeSlots?.runtimes.map((slot) => (
@@ -535,7 +553,7 @@ export function AcpNativeProviderCard(props: AcpNativeProviderCardProps) {
                     />
                   ))}
               </div>
-              <Card.Description className="line-clamp-2 text-sm text-foreground/85">
+              <Card.Description className="line-clamp-2 text-xs text-muted">
                 {t(agent.description)}
               </Card.Description>
             </Card.Header>
@@ -640,16 +658,7 @@ export function AcpNativeProviderCard(props: AcpNativeProviderCardProps) {
                   </span>
                 )}
               </div>
-            ) : (
-              <NativeAgentVersionLabel
-                installedVersion={status?.version}
-                latestNpmVersion={
-                  nativeLatestVersions[
-                    hostScopedKey(agentHost.key, JSON.stringify([agent.id, wslDistro]))
-                  ]
-                }
-              />
-            )}
+            ) : null}
             <button
               type="button"
               className="inline-flex items-center gap-1 text-muted transition-colors hover:text-foreground"

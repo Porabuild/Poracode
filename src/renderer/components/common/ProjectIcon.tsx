@@ -17,6 +17,7 @@ import { resolveLocalImageDisplayUrl } from "@/shared/localImageDisplay";
 import { toLocalFileUrl } from "@/shared/promptContent";
 import { getProjectFsPath } from "@/shared/wsl";
 import { isRemoteSession, readBridge } from "@/renderer/bridge";
+import { useSharedSettings } from "@/renderer/state/sharedSettingsStore";
 import { findProjectIcon } from "@/renderer/utils/projectIcons";
 import { resolveProjectIconColor } from "@/renderer/utils/projectIconColors";
 
@@ -120,7 +121,8 @@ export function projectIconImageUrl(
  */
 export function useProjectIconNode(
   project: ProjectIconSource,
-  className?: string,
+  className?: string | undefined,
+  roundedClassName?: string | undefined,
 ): ReactNode | null {
   const spec = parseProjectIcon(project.icon);
   const isMalformed = project.icon !== undefined && spec === undefined;
@@ -171,7 +173,7 @@ export function useProjectIconNode(
   if (!imageUrl || imageFailed) return null;
   return (
     <span
-      className={`${className ?? "size-4"} relative inline-flex shrink-0 items-center justify-center overflow-hidden rounded-[4px] bg-[var(--content-surface-fill)] shadow-[inset_0_0_0_0.5px_var(--hairline-strong)]`}
+      className={`${className ?? "size-4"} relative inline-flex shrink-0 items-center justify-center overflow-hidden ${roundedClassName ?? "rounded-[4px]"} bg-[var(--content-surface-fill)] shadow-[inset_0_0_0_0.5px_var(--hairline-strong)]`}
       aria-hidden="true"
     >
       <img
@@ -185,35 +187,70 @@ export function useProjectIconNode(
   );
 }
 
+const AVATAR_SIZE_DEFAULTS = {
+  md: {
+    className: "size-4",
+    roundedClassName: "rounded-[4px]",
+    textClassName: "text-[10px]",
+  },
+  xs: {
+    className: "size-2.5",
+    roundedClassName: "rounded-[3px]",
+    textClassName: "text-[7px]",
+  },
+} as const;
+
+export type ProjectAvatarSize = keyof typeof AVATAR_SIZE_DEFAULTS;
+
 /** Standalone form for surfaces that render one project's icon (or nothing). */
-export function ProjectIcon(props: { project: ProjectIconSource; className?: string }) {
-  return useProjectIconNode(props.project, props.className);
+export function ProjectIcon(props: {
+  project: ProjectIconSource;
+  className?: string | undefined;
+  roundedClassName?: string | undefined;
+}) {
+  return useProjectIconNode(props.project, props.className, props.roundedClassName);
 }
 
 /**
- * Tinted 4px-rounded monogram badge (OpenCode-style) used when a project has
- * no discovered/custom image and no Lucide glyph.
+ * 4px-rounded monogram badge used when a project has no discovered/custom image
+ * and no Lucide glyph. Renders a quiet theme-derived neutral tile by default, or
+ * a deterministic tinted badge when `colorfulProjectBadges` is enabled.
  */
 export function ProjectMonogramBadge(props: {
   seed: string;
   name: string;
-  className?: string;
-  textClassName?: string;
+  className?: string | undefined;
+  textClassName?: string | undefined;
+  roundedClassName?: string | undefined;
 }) {
+  const colorful = useSharedSettings((s) => s.colorfulProjectBadges);
   const variant = projectMonogramVariant(props.seed);
   const palette = PROJECT_MONOGRAM_PALETTE[variant];
   const initial = projectMonogramInitial(props.name);
+  const sizeClass = props.className ?? "size-4";
+  const radiusClass = props.roundedClassName ?? "rounded-[4px]";
+  const textClass = props.textClassName ?? "text-[10px]";
   return (
     <span
-      data-project-monogram={variant}
+      data-project-monogram={colorful ? variant : "neutral"}
       aria-hidden="true"
-      className={`${props.className ?? "size-4"} inline-flex shrink-0 select-none items-center justify-center rounded-[4px] font-semibold leading-none text-white ${props.textClassName ?? "text-[10px]"}`}
-      style={{
-        backgroundImage: `linear-gradient(180deg, rgba(255, 255, 255, 0.16) 0%, rgba(255, 255, 255, 0) 100%)`,
-        backgroundColor: palette.bg,
-        boxShadow: `inset 0 0 0 0.5px ${palette.border}`,
-        textShadow: "0 0 4px rgba(0, 0, 0, 0.25)",
-      }}
+      className={`${sizeClass} inline-flex shrink-0 select-none items-center justify-center ${radiusClass} font-semibold leading-none ${
+        colorful ? "text-white" : "text-foreground"
+      } ${textClass}`}
+      style={
+        colorful
+          ? {
+              backgroundImage:
+                "linear-gradient(180deg, rgba(255, 255, 255, 0.16) 0%, rgba(255, 255, 255, 0) 100%)",
+              backgroundColor: palette.bg,
+              boxShadow: `inset 0 0 0 0.5px ${palette.border}`,
+              textShadow: "0 0 4px rgba(0, 0, 0, 0.25)",
+            }
+          : {
+              backgroundColor: "color-mix(in oklab, var(--foreground) 9%, transparent)",
+              boxShadow: "inset 0 0 0 0.5px var(--hairline-strong)",
+            }
+      }
     >
       {initial}
     </span>
@@ -223,23 +260,30 @@ export function ProjectMonogramBadge(props: {
 /**
  * Always-present project avatar: renders the resolved project icon (Lucide
  * glyph or discovered/custom image tile), `<House>` for the built-in Home
- * project, or a deterministic tinted monogram badge as fallback.
+ * project, or a monogram badge as fallback (neutral by default, or tinted
+ * when enabled in Appearance settings).
  */
 export function ProjectAvatar(props: {
   project?: ProjectIconSource | undefined;
   projectId?: string | undefined;
   fallbackName?: string | undefined;
+  size?: ProjectAvatarSize | undefined;
   className?: string | undefined;
   textClassName?: string | undefined;
+  roundedClassName?: string | undefined;
 }) {
-  const { project, className = "size-4", textClassName } = props;
-  if (project) {
+  const defaults = AVATAR_SIZE_DEFAULTS[props.size ?? "md"];
+  const className = props.className ?? defaults.className;
+  const textClassName = props.textClassName ?? defaults.textClassName;
+  const roundedClassName = props.roundedClassName ?? defaults.roundedClassName;
+  if (props.project) {
     return (
       <ProjectAvatarResolved
-        project={project}
+        project={props.project}
         fallbackName={props.fallbackName}
         className={className}
         textClassName={textClassName}
+        roundedClassName={roundedClassName}
       />
     );
   }
@@ -249,18 +293,20 @@ export function ProjectAvatar(props: {
       seed={props.projectId ?? name}
       name={name}
       className={className}
-      {...(textClassName ? { textClassName } : {})}
+      textClassName={textClassName}
+      roundedClassName={roundedClassName}
     />
   );
 }
 
 function ProjectAvatarResolved(props: {
   project: ProjectIconSource;
-  fallbackName?: string | undefined;
+  fallbackName: string | undefined;
   className: string;
-  textClassName?: string | undefined;
+  textClassName: string;
+  roundedClassName: string;
 }) {
-  const resolved = useProjectIconNode(props.project, props.className);
+  const resolved = useProjectIconNode(props.project, props.className, props.roundedClassName);
   if (resolved) return resolved;
   if (isHomeProject(props.project)) {
     return <House className={`${props.className} shrink-0 text-muted`} aria-hidden="true" />;
@@ -271,7 +317,8 @@ function ProjectAvatarResolved(props: {
       seed={props.project.id}
       name={name}
       className={props.className}
-      {...(props.textClassName ? { textClassName: props.textClassName } : {})}
+      textClassName={props.textClassName}
+      roundedClassName={props.roundedClassName}
     />
   );
 }

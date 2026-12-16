@@ -11,10 +11,7 @@ import {
 } from "@/renderer/actions/panelActions";
 import { useCompactLayout } from "@/renderer/adaptiveLayout";
 import { DiffStat } from "@/renderer/components/common";
-import {
-  floatingBubbleActiveClass,
-  floatingBubblePillClass,
-} from "@/renderer/components/layout/floatingGlass";
+import { floatingBubblePillClass } from "@/renderer/components/layout/floatingGlass";
 import { useGitStore } from "@/renderer/state/gitStore";
 import { resolvePrKey } from "@/renderer/state/gitSelectors";
 import { usePanelStore } from "@/renderer/state/panelStore";
@@ -129,7 +126,7 @@ export function ThreadChangesBubble(props: {
          rail's icon buttons, so the floating chrome shares one scale. */
       className={`${floatingBubblePillClass} ${
         hasChanges || hasVisiblePr ? "px-3" : "w-7 justify-center px-0"
-      } ${isOpen ? floatingBubbleActiveClass : ""}`}
+      }`}
       onClick={() => {
         if (isOpen) {
           closeAllPanels();

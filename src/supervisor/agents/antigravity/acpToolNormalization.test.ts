@@ -204,6 +204,164 @@ describe("transformAntigravityToolCall", () => {
     });
   });
 
+  it("normalizes call_mcp_tool invocations to canonical MCP tool calls with unwrapped arguments", () => {
+    const state = createAcpMapperState("thread-mcp-call");
+    const started = mapAcpSessionUpdate(
+      transformAntigravitySessionUpdate(
+        toolNotification({
+          toolCallId: "mcp-1",
+          name: "call_mcp_tool",
+          kind: "execute",
+          title: "MCP Tool poracode_discover",
+          status: "in_progress",
+          rawInput: {
+            Arguments: { domain: "reviews" },
+            ServerName: "poracode",
+            ToolName: "poracode_discover",
+          },
+        }),
+      ),
+      state,
+    );
+    expect(started[0]).toMatchObject({
+      type: "item.started",
+      itemType: "tool_call",
+      payload: {
+        name: "mcp__poracode__poracode_discover",
+        kind: "other",
+        title: "MCP Tool poracode_discover",
+        args: { domain: "reviews" },
+      },
+    });
+
+    const completed = mapAcpSessionUpdate(
+      transformAntigravitySessionUpdate(
+        toolNotification({
+          sessionUpdate: "tool_call_update",
+          toolCallId: "mcp-1",
+          kind: "execute",
+          title: "MCP Tool poracode_discover",
+          status: "completed",
+          rawOutput: '{"count":18}',
+        }),
+      ),
+      state,
+    );
+    expect(completed).toContainEqual(
+      expect.objectContaining({
+        type: "item.completed",
+        payload: expect.objectContaining({
+          status: "success",
+          result: '{"count":18}',
+        }),
+      }),
+    );
+  });
+
+  it("keeps MCP rows as tool_call for execute kinds, edit-like summaries, and title-only updates", () => {
+    const state = createAcpMapperState("thread-mcp-cases");
+    const builtIn = mapAcpSessionUpdate(
+      transformAntigravitySessionUpdate(
+        toolNotification({
+          toolCallId: "mcp-built-in",
+          name: "mcp_poracode_git_status",
+          kind: "execute",
+          title: "Run mcp_poracode_git_status",
+          rawInput: { toolSummary: "Create status report" },
+        }),
+      ),
+      state,
+    );
+    expect(builtIn[0]).toMatchObject({
+      type: "item.started",
+      itemType: "tool_call",
+      payload: {
+        name: "mcp__poracode__git_status",
+        kind: "other",
+      },
+    });
+
+    const summary = mapAcpSessionUpdate(
+      transformAntigravitySessionUpdate(
+        toolNotification({
+          toolCallId: "mcp-summary",
+          name: "call_mcp_tool",
+          kind: "execute",
+          title: "MCP Tool create-issue",
+          status: "in_progress",
+          rawInput: {
+            Arguments: { title: "Bug" },
+            ServerName: "github",
+            ToolName: "create-issue",
+            toolSummary: "Create incident report",
+          },
+        }),
+      ),
+      state,
+    );
+    expect(summary[0]).toMatchObject({
+      type: "item.started",
+      itemType: "tool_call",
+      payload: {
+        name: "mcp__github__create-issue",
+        kind: "other",
+        title: "Create incident report",
+        args: { title: "Bug" },
+      },
+    });
+
+    const updated = mapAcpSessionUpdate(
+      transformAntigravitySessionUpdate(
+        toolNotification({
+          sessionUpdate: "tool_call_update",
+          toolCallId: "mcp-summary",
+          kind: "execute",
+          title: "MCP Tool create-issue",
+          status: "completed",
+          rawOutput: { output: "created", exit_code: 2 },
+        }),
+      ),
+      state,
+    );
+    expect(updated).toContainEqual(
+      expect.objectContaining({
+        type: "item.completed",
+        payload: expect.objectContaining({
+          status: "success",
+          kind: "other",
+          result: { output: "created", exit_code: 2 },
+        }),
+      }),
+    );
+    const completedPayload = updated.find((event) => event.type === "item.completed")?.payload;
+    expect(completedPayload).toBeDefined();
+    expect(completedPayload).not.toHaveProperty("exitCode");
+  });
+
+  it("does not treat arbitrary tools with serverName/toolName arguments as MCP wrappers", () => {
+    const state = createAcpMapperState("thread-non-mcp");
+    const events = mapAcpSessionUpdate(
+      transformAntigravitySessionUpdate(
+        toolNotification({
+          toolCallId: "custom-1",
+          name: "custom_lookup",
+          kind: "other",
+          title: "Custom lookup",
+          rawInput: { serverName: "github", toolName: "list_issues", query: "x" },
+        }),
+      ),
+      state,
+    );
+    expect(events[0]).toMatchObject({
+      type: "item.started",
+      itemType: "tool_call",
+      payload: {
+        name: "Custom lookup",
+        args: { serverName: "github", toolName: "list_issues", query: "x" },
+      },
+    });
+  });
+
   it("strips the Run prefix from generic other tools so they stay tool_call items", () => {
     const state = createAcpMapperState("thread-1");
     for (const tool of ["manage_task", "schedule", "run_workflow", "swarm", "send_message"]) {
@@ -626,5 +784,103 @@ describe("transformAntigravityToolCall", () => {
       rawOutput: { output: "Plan ok", exit_code: 0 },
       _meta: { poracodeToolName: "plan_handoff" },
     });
+  });
+});
+
+describe("MCP wrapper edge cases", () => {
+  it("keeps a title-only MCP opening as tool_call and adopts the canonical name on update", () => {
+    const state = createAcpMapperState("thread-mcp-title-only");
+    const start = mapAcpSessionUpdate(
+      transformAntigravitySessionUpdate(
+        toolNotification({
+          toolCallId: "mcp-title-only",
+          title: "MCP Tool create-issue",
+          kind: "execute",
+          status: "in_progress",
+          rawInput: {},
+        }),
+      ),
+      state,
+    );
+    expect(start[0]).toMatchObject({
+      type: "item.started",
+      itemType: "tool_call",
+      payload: { kind: "other", name: "mcp__mcp__create_issue" },
+    });
+
+    const updated = mapAcpSessionUpdate(
+      transformAntigravitySessionUpdate(
+        toolNotification({
+          sessionUpdate: "tool_call_update",
+          toolCallId: "mcp-title-only",
+          title: "MCP Tool create-issue",
+          kind: "execute",
+          status: "completed",
+          rawInput: {
+            Arguments: { title: "Bug" },
+            ServerName: "github",
+            ToolName: "create-issue",
+          },
+          rawOutput: "created",
+        }),
+      ),
+      state,
+    );
+    expect(updated).toContainEqual(
+      expect.objectContaining({
+        type: "item.completed",
+        payload: expect.objectContaining({
+          name: "mcp__github__create-issue",
+          kind: "other",
+          args: { title: "Bug" },
+          result: "created",
+        }),
+      }),
+    );
+  });
+
+  it("preserves unwrapped MCP arguments when a partial wrapper update omits Arguments", () => {
+    const state = createAcpMapperState("thread-mcp-partial-update");
+    mapAcpSessionUpdate(
+      transformAntigravitySessionUpdate(
+        toolNotification({
+          toolCallId: "mcp-partial",
+          name: "call_mcp_tool",
+          kind: "execute",
+          title: "MCP Tool create-issue",
+          status: "in_progress",
+          rawInput: {
+            Arguments: { title: "Bug" },
+            ServerName: "github",
+            ToolName: "create-issue",
+          },
+        }),
+      ),
+      state,
+    );
+    const updated = mapAcpSessionUpdate(
+      transformAntigravitySessionUpdate(
+        toolNotification({
+          sessionUpdate: "tool_call_update",
+          toolCallId: "mcp-partial",
+          kind: "execute",
+          title: "MCP Tool create-issue",
+          status: "in_progress",
+          rawInput: {
+            ServerName: "github",
+            ToolName: "create-issue",
+            toolSummary: "Create incident report",
+          },
+        }),
+      ),
+      state,
+    );
+    expect(updated).toContainEqual(
+      expect.objectContaining({
+        type: "item.updated",
+        payload: expect.objectContaining({ title: "Create incident report" }),
+      }),
+    );
+    expect(state.toolCallItems.get("mcp-partial")?.payload.args).toEqual({ title: "Bug" });
   });
 });

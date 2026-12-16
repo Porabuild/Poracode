@@ -176,6 +176,7 @@ export function selectSharedSettings(state: SharedSettings): SharedSettingsInput
     sidebarHiddenShortcuts: state.sidebarHiddenShortcuts,
     sidebarShortcutOrder: state.sidebarShortcutOrder,
     sidebarTranslucency: state.sidebarTranslucency,
+    colorfulProjectBadges: state.colorfulProjectBadges,
     newsLineEnabled: state.newsLineEnabled,
     newsLineActivity: state.newsLineActivity,
     dismissedPromotions: state.dismissedPromotions,

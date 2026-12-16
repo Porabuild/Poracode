@@ -67,6 +67,14 @@ export const SETTINGS_SEARCH_INDEX: readonly SettingsSearchEntry[] = [
   },
   {
     section: "general",
+    anchor: "general.rightPanelFollowsThread",
+    title: msg`Sync right panel to active thread`,
+    description: msg`Update the right panel to follow the focused thread's project and worktree. Turn off to keep the panel detached.`,
+    keywords: "right panel sidebar lock unlock detached follow active thread sync project worktree",
+    conditional: true,
+  },
+  {
+    section: "general",
     anchor: "general.homeScope",
     title: msg`Home scope`,
     description: msg`Show a projectless Home scope for OS-level agent sessions.`,
@@ -234,6 +242,13 @@ export const SETTINGS_SEARCH_INDEX: readonly SettingsSearchEntry[] = [
     anchor: "appearance.guiChatFontSize",
     title: msg`GUI chat font size`,
     keywords: "text size typography zoom larger smaller readability chat markdown",
+  },
+  {
+    section: "appearance",
+    anchor: "appearance.colorfulProjectBadges",
+    title: msg`Colorful project badges`,
+    description: msg`Use distinct colors for default project letter badges instead of neutral tiles.`,
+    keywords: "project icon avatar badge monogram letter color colorful tint neutral sidebar",
   },
   {
     section: "appearance",

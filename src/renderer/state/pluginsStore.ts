@@ -1,4 +1,4 @@
-import { useEffect } from "react";
+import { useEffect, useEffectEvent } from "react";
 import { create } from "zustand";
 import type { LoadedPlugin, ProjectLocation } from "@/shared/contracts";
 import { getProjectFsPath } from "@/shared/wsl";
@@ -123,9 +123,11 @@ export function useProjectPluginScope(projectLocation?: ProjectLocation): void {
   const scope = pluginScopeKey(projectLocation);
   const load = usePlugins((state) => state.load);
   const loaded = usePlugins((state) => state.loadedScopes[scope] === true);
-  useEffect(() => {
-    if (loaded) return;
+  const loadScope = useEffectEvent((_scope: string, isLoaded: boolean) => {
+    if (isLoaded) return;
     void load({ ...(projectLocation ? { projectLocation } : {}) });
-    // eslint-disable-next-line react-hooks/exhaustive-deps -- keyed by scope, not by location object identity.
-  }, [scope, loaded, load]);
+  });
+  useEffect(() => {
+    loadScope(scope, loaded);
+  }, [scope, loaded]);
 }

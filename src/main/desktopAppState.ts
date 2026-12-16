@@ -28,6 +28,7 @@ import { createScreenLockInhibitor, createSleepInhibitor } from "./sleepInhibito
 import type { TrayHandle } from "./tray";
 import type { WindowsJobObjectOwner } from "./windowsJobObject";
 import type { QuickComposerLifecycle } from "./window/quickComposerLifecycle";
+import { DEFAULT_WINDOW_CHROME_HEIGHT } from "./window/windowChromeHeight";
 
 export const isDev = Boolean(process.env.VITE_DEV_SERVER_URL);
 export const channel = resolvePoracodeChannel();
@@ -42,7 +43,7 @@ export const posthogEnableDev = process.env.POSTHOG_ENABLE_DEV === "1";
 export const defaultElectronUserDataDir = app.getPath("userData");
 export const preserveLegacySafeStorageIdentity = !isDev && process.platform !== "win32";
 
-export const WINDOW_CHROME_HEIGHT = 32;
+export const WINDOW_CHROME_HEIGHT = DEFAULT_WINDOW_CHROME_HEIGHT;
 export const PENDING_THREAD_COMMAND_LIMIT = 64;
 
 export interface DesktopAppState {

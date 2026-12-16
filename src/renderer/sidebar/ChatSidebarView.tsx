@@ -19,7 +19,11 @@ import { ChatSidebarDraft } from "./ChatSidebarDraft";
 import { ImplicitMcpServersContext } from "@/renderer/components/composer/implicitMcpServers";
 import type { BuiltInMcpServerId } from "@/shared/contracts";
 import { TurnClientContextSource } from "@/renderer/components/composer/turnClientContext";
-import { createBrowserFocusCapture } from "./browserFocusContext";
+import {
+  clearSidebarPendingFocus,
+  createBrowserFocusCapture,
+  setSidebarOpenThread,
+} from "./browserFocusContext";
 
 const BROWSER_TOOLS: readonly BuiltInMcpServerId[] = ["chrome"];
 /** Every send from this surface tells the agent which tab the user is on. */
@@ -45,7 +49,22 @@ export function ChatSidebarView() {
     state.view.kind === "thread" ? state.view.panes[0] : undefined,
   );
   const selected = threads.find((thread) => thread.id === selectedId);
+  const selectedHostThreadId = selected?.hostThreadId;
+  const selectedTitle = selected?.title ?? "";
+  useEffect(() => {
+    setSidebarOpenThread(
+      selectedHostThreadId ? { threadId: selectedHostThreadId, title: selectedTitle } : undefined,
+    );
+  }, [selectedHostThreadId, selectedTitle]);
+  useEffect(
+    () => () => {
+      setSidebarOpenThread(undefined);
+      clearSidebarPendingFocus();
+    },
+    [],
+  );
   const newChat = () => {
+    clearSidebarPendingFocus();
     if (projectId) {
       useAppStore.getState().discardDraftContent(projectId);
       setDraftEpoch((epoch) => epoch + 1);

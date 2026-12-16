@@ -12,6 +12,7 @@ import {
   extractAcpDiffResultPart,
   extractAcpResultPart,
   extractAcpResultText,
+  extractPlanToolBody,
   extractReadFileResultPart,
   formatCompactionSummary,
   formatDuration,
@@ -39,9 +40,10 @@ export type RowTitle = {
   readonly target?: string;
 };
 export type BodySection = {
-  readonly label: string;
+  readonly label?: string;
   readonly text: string;
   readonly language?: string;
+  readonly markdown?: boolean;
 };
 export type ToolBody =
   | { readonly kind: "diff"; readonly text: string; readonly path: string }
@@ -91,14 +93,18 @@ export function diffStat(summary: DiffSummary | undefined): MetaPart[] {
 const ERROR_META: MetaPart = { text: GLYPH.error, tone: "danger" };
 
 function sections(
-  ...entries: [string, { text: string; language?: string }][]
+  ...entries: readonly (readonly [
+    string | undefined,
+    { text: string; language?: string; markdown?: boolean },
+  ])[]
 ): ToolBody | undefined {
-  const list = entries
+  const list: BodySection[] = entries
     .filter(([, part]) => part.text.trim().length > 0)
     .map(([label, part]) => ({
-      label,
+      ...(label ? { label } : {}),
       text: part.text,
       ...(part.language && part.language !== "plain" ? { language: part.language } : {}),
+      ...(part.markdown ? { markdown: true } : {}),
     }));
   return list.length ? { kind: "sections", sections: list } : undefined;
 }
@@ -243,6 +249,14 @@ function toolCallRow(item: RuntimeChatItem): ToolRowModel | undefined {
       if (header.hasReadResult && isReadLikeToolPayload(payload)) {
         const part = extractReadFileResultPart(payload);
         return { kind: "code", text: part.text, language: part.language };
+      }
+      const planBody = item.type === "mcp_tool_call" ? undefined : extractPlanToolBody(payload);
+      if (planBody) {
+        return sections(
+          [undefined, { text: planBody.markdown, markdown: true }],
+          ...(planBody.extraArgs ? ([["args", planBody.extraArgs]] as const) : []),
+          ["result", extractAcpResultPart(payload)],
+        );
       }
       return sections(
         ["args", extractAcpArgsPart(payload)],

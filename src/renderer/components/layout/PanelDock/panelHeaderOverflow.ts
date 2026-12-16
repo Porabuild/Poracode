@@ -3,19 +3,18 @@ import { isPanelResizing } from "@/renderer/state/panelResizeSignal";
 import type { RightPanelTab } from "@/renderer/state/panelStore";
 
 /**
- * Trailing controls of the right-panel header: every tab icon, the thread
- * lock, and the close button. Anything not in {@link PANEL_HEADER_HIDE_ORDER}
- * is pinned and never moves into the overflow menu.
+ * Trailing controls of the right-panel header: every tab icon and the close
+ * button. Anything not in {@link PANEL_HEADER_HIDE_ORDER} is pinned and never
+ * moves into the overflow menu.
  */
-export type PanelHeaderControlId = RightPanelTab | "lock" | "close";
+export type PanelHeaderControlId = RightPanelTab | "close";
 
 /**
  * Which controls leave the row first when the panel gets narrow. Least-needed
- * first: the lock, then rarely used tabs, and the contextual tabs (subagent,
- * docks) last because they are the reason the panel is open.
+ * first: rarely used tabs first, and contextual tabs (subagent, docks) last
+ * because they are the reason the panel is open.
  */
 export const PANEL_HEADER_HIDE_ORDER: readonly PanelHeaderControlId[] = [
-  "lock",
   "browser",
   "notes",
   "ports",
@@ -108,13 +107,17 @@ export function usePanelHeaderAvailableWidth(
     const read = (): number | null => {
       const rowWidth = row.getBoundingClientRect().width;
       if (rowWidth <= 0) return null;
+      const computed = window.getComputedStyle(row);
+      const padX =
+        (Number.parseFloat(computed.paddingLeft) || 0) +
+        (Number.parseFloat(computed.paddingRight) || 0);
       const leadingWidth = leadingRef.current?.getBoundingClientRect().width ?? 0;
       const leadingPitch = leadingWidth > 0 ? leadingWidth + PANEL_HEADER_CONTROL_GAP_PX : 0;
       const accessoryWidth = accessoryRef?.current?.getBoundingClientRect().width ?? 0;
       const accessoryPitch = accessoryWidth > 0 ? accessoryWidth + PANEL_HEADER_CONTROL_GAP_PX : 0;
       return Math.max(
         0,
-        rowWidth - leadingPitch - accessoryPitch - PANEL_HEADER_TWO_PILL_OVERHEAD_PX,
+        rowWidth - padX - leadingPitch - accessoryPitch - PANEL_HEADER_TWO_PILL_OVERHEAD_PX,
       );
     };
     const apply = (_layoutKey?: string | undefined) => {

@@ -2,6 +2,7 @@ import { RequestError } from "@agentclientprotocol/sdk/unstable";
 import { describe, expect, it } from "vitest";
 import type { AgentStatus } from "@/shared/contracts";
 import { agentStatusForPresentation } from "@/shared/agentSelection";
+import { classifyApprovalPolicy } from "@/shared/agents/permissionModes";
 import { defaultAntigravityCapabilities } from "./detection";
 import {
   ANTIGRAVITY_ACP_PROMPT_STEERING,
@@ -253,7 +254,16 @@ describe("Antigravity runtime detection", () => {
       ]);
       expect(guiCapabilities?.defaultApprovalPolicy).toBe("never");
       expect(guiCapabilities?.bypassPermissions).toEqual({ approvalPolicy: "never" });
+      // The Chat runtime variant inherits nothing from the CLI status, so it
+      // must declare the Auto posture itself or pickers hide `auto`.
+      expect(guiCapabilities?.autoApproval).toEqual({ approvalPolicy: "auto" });
     }
+    const chatCapabilities = agentStatusForPresentation(status, "gui").capabilities;
+    expect(
+      chatCapabilities.approvalPolicies.map((policy) =>
+        classifyApprovalPolicy(chatCapabilities, policy.id),
+      ),
+    ).toEqual(["restricted", "restricted", "auto", "trusted"]);
     for (const fullCapabilities of [
       status.runtimeVariants?.acp?.capabilities,
       agentStatusForPresentation(status, "gui").capabilities,

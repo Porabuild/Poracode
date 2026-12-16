@@ -25,7 +25,7 @@ const capabilities: AgentCapability = {
   liveInputMode: "terminal",
   presentationMode: "terminal",
   presentationModes: ["terminal", "gui"],
-  defaultApprovalPolicy: "auto",
+  defaultApprovalPolicy: "bypassPermissions",
   settingDefs: [],
 };
 
@@ -40,7 +40,7 @@ function isModeControl(control: ComposerControl): boolean {
 }
 
 describe("fx composer controls", () => {
-  it("resolves a fresh draft to Auto", () => {
+  it("resolves a fresh draft to Trusted", () => {
     const agent = {
       kind: "fx",
       label: "fx",
@@ -48,26 +48,10 @@ describe("fx composer controls", () => {
       capabilities,
     } as AgentStatus;
 
-    expect(resolveProviderDraftConfig(agent).approvalPolicy).toBe("auto");
+    expect(resolveProviderDraftConfig(agent).approvalPolicy).toBe("bypassPermissions");
   });
 
-  it.each([
-    [
-      false,
-      [
-        { id: "auto", label: "Auto" },
-        { id: "bypassPermissions", label: "Trusted" },
-      ],
-    ],
-    [
-      true,
-      [
-        { id: "auto", label: "Auto" },
-        { id: "ask", label: "Ask" },
-        { id: "bypassPermissions", label: "Trusted" },
-      ],
-    ],
-  ])("shows no plan/mode toggle; all permission modes %s", (showAllPermissionModes, options) => {
+  it("switches Auto and Trusted with a toggle by default", () => {
     const onConfigChange = vi.fn<(patch: Partial<ThreadConfig>) => void>();
     const controls = getComposerControls("fx")?.({
       capabilities,
@@ -75,12 +59,37 @@ describe("fx composer controls", () => {
       isDisabled: false,
       onConfigChange,
       presentationMode: "gui",
-      showAllPermissionModes,
+    });
+
+    expect(controls?.find(isModeControl)).toBeUndefined();
+    const permission = controls?.find(
+      (control) => "iconKind" in control && control.iconKind === "permission",
+    );
+    expect(permission).toMatchObject({ kind: "toggle", label: "Auto", isSelected: false });
+    if (permission?.kind === "toggle") permission.onChange?.(true);
+    expect(onConfigChange).toHaveBeenLastCalledWith({ approvalPolicy: "bypassPermissions" });
+  });
+
+  it("shows every permission mode and no plan/mode toggle when all modes are on", () => {
+    const controls = getComposerControls("fx")?.({
+      capabilities,
+      config: { model: "spacexai/grok-4.7", mode: "agent", approvalPolicy: "auto" },
+      isDisabled: false,
+      onConfigChange: vi.fn<(patch: Partial<ThreadConfig>) => void>(),
+      presentationMode: "gui",
+      showAllPermissionModes: true,
     });
 
     expect(controls?.find(isModeControl)).toBeUndefined();
     expect(
       controls?.find((control) => isMenuControl(control) && control.iconKind === "permission"),
-    ).toMatchObject({ value: "auto", options });
+    ).toMatchObject({
+      value: "auto",
+      options: [
+        { id: "auto", label: "Auto" },
+        { id: "ask", label: "Ask" },
+        { id: "bypassPermissions", label: "Trusted" },
+      ],
+    });
   });
 });

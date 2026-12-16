@@ -143,7 +143,13 @@ export class PrMergeLifecycleService {
         }
       }
       for (const thread of threads) {
-        if (!thread.worktreePath || thread.done || thread.archived) continue;
+        if (
+          thread.projectId !== item.projectId ||
+          !thread.worktreePath ||
+          thread.done ||
+          thread.archived
+        )
+          continue;
         const matchesWorktree = linkedWorktrees.has(thread.worktreePath);
         const branchKey = thread.worktreeBranch
           ? pullRequestBranchKey(
@@ -153,8 +159,7 @@ export class PrMergeLifecycleService {
           : undefined;
         const matchesBranch =
           branchKey !== undefined && snapshot.pullRequestKeyByBranch[branchKey] === item.prKey;
-        const matchesNumber =
-          thread.projectId === item.projectId && thread.prNumber === item.prNumber;
+        const matchesNumber = thread.prNumber === item.prNumber;
         if (matchesWorktree || matchesBranch || matchesNumber) {
           this.settleThread(thread);
         }

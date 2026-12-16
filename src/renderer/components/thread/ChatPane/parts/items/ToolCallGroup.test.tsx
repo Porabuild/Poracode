@@ -1,10 +1,11 @@
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { setupI18n } from "@lingui/core";
 import { I18nProvider } from "@lingui/react";
 import { Disclosure } from "@heroui/react";
 import { Pencil, Terminal as TerminalIcon } from "lucide-react";
 import { AppProvider } from "@/renderer/components/ui/provider";
+import { DeferredItemMarkdownInner } from "@/renderer/deferredFeatures";
 import { useAppStore } from "@/renderer/state/appStore";
 import type { RuntimeChatItem } from "@/renderer/state/slices/runtimeEventSlice";
 import { ToolCallGroup } from "./ToolCallGroup";
@@ -23,6 +24,10 @@ vi.mock("@/renderer/state/historyItemDetails", () => ({
 }));
 
 describe("ToolCallGroup", () => {
+  beforeAll(async () => {
+    await DeferredItemMarkdownInner.preload();
+  });
+
   beforeEach(() => {
     localStorage.clear();
     useAppStore.setState({
@@ -1258,6 +1263,66 @@ describe("ToolCallGroup", () => {
     expect(screen.queryByText("Edit applied successfully.")).not.toBeInTheDocument();
     expect(screen.queryByText("args")).not.toBeInTheDocument();
     expect(screen.queryByText("result")).not.toBeInTheDocument();
+  });
+
+  it("groups canonical plan tools under plans with ListChecks and renders their markdown on expand", async () => {
+    await DeferredItemMarkdownInner.preload();
+    const threadId = "thread-1";
+    const handoff: RuntimeChatItem = {
+      id: "plan-handoff-1",
+      type: "tool_call",
+      state: "completed",
+      payload: {
+        name: "plan_handoff",
+        title: "Plan handoff",
+        kind: "other",
+        status: "success",
+        args: {
+          plan: "## Rollout Plan\n\n- Switch **icon** to `ListChecks`",
+        },
+      },
+      streams: {},
+    };
+    const review: RuntimeChatItem = {
+      id: "plan-review-1",
+      type: "tool_call",
+      state: "completed",
+      payload: {
+        name: "plan_review",
+        title: "Plan review",
+        kind: "other",
+        status: "success",
+        args: {
+          reason: "Review summary:\n- Verified **markdown** body without raw payload",
+        },
+      },
+      streams: {},
+    };
+    seedThread(threadId, [handoff, review]);
+
+    const { container } = renderToolCallGroup(threadId, [handoff.id, review.id]);
+
+    expect(screen.getByText(byTextContent("2 plans"))).toBeInTheDocument();
+    expect(screen.queryByText(byTextContent("2 tools"))).not.toBeInTheDocument();
+    expect(container.querySelectorAll("svg.lucide-list-checks").length).toBeGreaterThanOrEqual(3);
+    expect(container.querySelector("svg.lucide-wrench")).toBeNull();
+
+    fireEvent.click(screen.getByText("Plan handoff"));
+    await waitFor(() => {
+      const markdown = container.querySelector("[data-markdown-path-context]");
+      expect(markdown?.querySelector("h2")?.textContent).toBe("Rollout Plan");
+      expect(markdown?.querySelector('[data-streamdown="strong"]')?.textContent).toBe("icon");
+      expect(markdown?.querySelector("code")?.textContent).toBe("ListChecks");
+    });
+
+    fireEvent.click(screen.getByText("Plan review"));
+    await waitFor(() => {
+      expect(container.textContent).toContain("Verified markdown body without raw payload");
+    });
+
+    expect(screen.queryByText("args")).not.toBeInTheDocument();
+    expect(container.textContent).not.toContain('"plan":');
+    expect(container.textContent).not.toContain('"reason":');
   });
 });
 

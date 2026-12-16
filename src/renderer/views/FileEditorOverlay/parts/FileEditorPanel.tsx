@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useEffectEvent, useState } from "react";
 import { useLingui } from "@lingui/react/macro";
 import { useFileEditorStore } from "@/renderer/state/fileEditorStore";
 import { FileEditorPane } from "./FileEditorPane/FileEditorPane";
@@ -18,12 +18,8 @@ export function FileEditorPanel() {
   // Fade-in animation
   const [visible, setVisible] = useState(false);
   useEffect(() => {
-    if (isOpen) {
-      const raf = requestAnimationFrame(() => setVisible(true));
-      return () => cancelAnimationFrame(raf);
-    }
-    setVisible(false);
-    return undefined;
+    const raf = requestAnimationFrame(() => setVisible(isOpen));
+    return () => cancelAnimationFrame(raf);
   }, [isOpen]);
 
   const requestClose = () => {
@@ -36,18 +32,18 @@ export function FileEditorPanel() {
     setOverlayMode(null);
   };
 
+  const handleEscape = useEffectEvent((e: KeyboardEvent) => {
+    if (e.key === "Escape") {
+      e.preventDefault();
+      requestClose();
+    }
+  });
+
   // Close on Escape
   useEffect(() => {
     if (!isOpen) return;
-    function handleKeyDown(e: KeyboardEvent) {
-      if (e.key === "Escape") {
-        e.preventDefault();
-        requestClose();
-      }
-    }
-    window.addEventListener("keydown", handleKeyDown);
-    return () => window.removeEventListener("keydown", handleKeyDown);
-    // eslint-disable-next-line react-hooks/exhaustive-deps -- the listener is scoped to the open lifecycle and requestClose reads the matching render state.
+    window.addEventListener("keydown", handleEscape);
+    return () => window.removeEventListener("keydown", handleEscape);
   }, [isOpen]);
 
   if (!isOpen) return null;
@@ -58,7 +54,12 @@ export function FileEditorPanel() {
         visible ? "opacity-100" : "opacity-0"
       }`}
     >
-      <FileEditorPane showTabs headerNeedsTrafficLightPad onClose={requestClose} />
+      <FileEditorPane
+        showTabs
+        headerNeedsTrafficLightPad
+        headerNeedsWindowControlsPad
+        onClose={requestClose}
+      />
     </div>
   );
 }

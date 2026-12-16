@@ -1,7 +1,15 @@
-import type { ReactNode } from "react";
+import {
+  cloneElement,
+  isValidElement,
+  useState,
+  type MouseEvent,
+  type MouseEventHandler,
+  type ReactNode,
+} from "react";
 import type { MessageDescriptor } from "@lingui/core";
-import { act, fireEvent, screen, waitFor } from "@testing-library/react";
+import { act, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
+import type { ContextMenuEntry, ContextMenuProps } from "@/renderer/components/common";
 import type {
   AcpRegistryListResult,
   AgentStatus,
@@ -19,6 +27,7 @@ import { useMachineSelectionStore } from "@/renderer/state/machineSelectionStore
 import { useSettingsHostStore } from "@/renderer/state/settingsHostStore";
 import { __resetBrowserBridgeForTest } from "@/renderer/state/remoteServers/browserBridge";
 import { renderWithI18n as render } from "@/renderer/testUtils/i18n";
+import { pushEscapeHandler } from "@/renderer/components/layout/overlayEscapeStack";
 import { reconcileAcpRegistryInstalls } from "@/renderer/state/reconcileAcpRegistryInstalls";
 import { dynamicActivate } from "@/renderer/i18n/i18n";
 import { msg } from "@/shared/messages";
@@ -29,6 +38,7 @@ const statusesState = {
 };
 
 const settingsState = {
+  disabledAgents: [] as string[],
   providerOrder: [] as string[],
   machineScopeModes: {
     providerOrder: "synced" as const,
@@ -40,6 +50,7 @@ const settingsState = {
   setMachineScopeMode: vi.fn<(domain: string, mode: string) => void>(),
   setMachineProviderOrder: vi.fn<(machineId: string, order: string[]) => void>(),
   lockProviderOrderToMachine: vi.fn<(machineId: string) => void>(),
+  setAgentDisabled: vi.fn<(kind: string, disabled: boolean) => void>(),
   acpRegistryInstalledAgents: {} as Record<string, InstalledAcpRegistryAgent>,
   syncAcpRegistryInstalledAgents:
     vi.fn<(installed: InstalledAcpRegistryAgent[], agentIds?: readonly string[]) => void>(),
@@ -223,6 +234,8 @@ vi.mock("@heroui/react", () => ({
 
 vi.mock("@dnd-kit/react", () => ({
   DragDropProvider: (props: { children?: ReactNode }) => <div>{props.children}</div>,
+  PointerSensor: { configure: () => ({}) },
+  KeyboardSensor: { configure: () => ({}) },
 }));
 
 vi.mock("@dnd-kit/react/sortable", () => ({
@@ -230,12 +243,61 @@ vi.mock("@dnd-kit/react/sortable", () => ({
   useSortable: () => ({ ref: () => {}, handleRef: () => {}, isDragging: false }),
 }));
 
-vi.mock("@/renderer/components/common", () => ({
-  PixelLoader: () => <span data-testid="loader" role="img" aria-label="Loading" />,
-  ToggleSwitch: (props: { "aria-label"?: string; isSelected?: boolean }) => (
-    <input type="checkbox" aria-label={props["aria-label"]} checked={props.isSelected} readOnly />
-  ),
-}));
+vi.mock("@/renderer/components/common", () => {
+  function ContextMenu({ items, onAction, children }: ContextMenuProps) {
+    const [open, setOpen] = useState(false);
+    const openMenu = (event: MouseEvent) => {
+      event.preventDefault();
+      setOpen(true);
+    };
+    const trigger = isValidElement<{ onContextMenu?: MouseEventHandler }>(children) ? (
+      cloneElement(children, {
+        onContextMenu: (event) => {
+          children.props.onContextMenu?.(event);
+          if (!event.defaultPrevented) openMenu(event);
+        },
+      })
+    ) : (
+      <div onContextMenu={openMenu}>{children}</div>
+    );
+    const flatItems = items.filter(
+      (entry): entry is Exclude<ContextMenuEntry, { type: "separator" | "submenu" }> =>
+        !("type" in entry),
+    );
+
+    return (
+      <>
+        {trigger}
+        {open ? (
+          <div role="menu">
+            {flatItems.map((item) => (
+              <button
+                key={item.id}
+                type="button"
+                role="menuitem"
+                disabled={item.isDisabled}
+                onClick={() => {
+                  setOpen(false);
+                  onAction(item.id);
+                }}
+              >
+                {item.label}
+              </button>
+            ))}
+          </div>
+        ) : null}
+      </>
+    );
+  }
+
+  return {
+    ContextMenu,
+    PixelLoader: () => <span data-testid="loader" role="img" aria-label="Loading" />,
+    ToggleSwitch: (props: { "aria-label"?: string; isSelected?: boolean }) => (
+      <input type="checkbox" aria-label={props["aria-label"]} checked={props.isSelected} readOnly />
+    ),
+  };
+});
 
 vi.mock("@/renderer/components/providers/ProviderIcon", () => ({
   ProviderIcon: (props: { fallbackLabel?: string }) => <span>{props.fallbackLabel}</span>,
@@ -246,6 +308,7 @@ import { registerCombinedRuntimeUpdates } from "@/renderer/components/providers/
 import "@/renderer/components/providers/grok";
 import { reserveCursorSdkPackage } from "@/renderer/components/providers/cursor/sdkPackageOperation";
 import { resetAcpRegistryListingCache } from "@/renderer/components/providers/useCombinedProviderRuntimeUpdates";
+import { resetProviderUpdateQueueStore } from "@/renderer/components/providers/settings/providerUpdateQueueStore";
 import { ModelOrderSection as ModelOrderSectionView } from "./ModelOrderSection";
 
 function ModelOrderSection() {
@@ -307,6 +370,7 @@ function cursorWorkStatus(version = "1.4.0", installationSource = "global-inferr
 describe("ModelOrderSection provider updates", () => {
   beforeEach(() => {
     resetAcpRegistryListingCache();
+    resetProviderUpdateQueueStore();
     registerCombinedRuntimeUpdates("multi-runtime", ({ agentStatus }) => [
       {
         id: "cli",
@@ -330,6 +394,7 @@ describe("ModelOrderSection provider updates", () => {
     session.remote = false;
     statusesState.agentStatuses = [];
     statusesState.wslAgentStatuses = [];
+    settingsState.disabledAgents = [];
     settingsState.providerOrder = [];
     settingsState.acpRegistryInstalledAgents = {};
     settingsState.syncAcpRegistryInstalledAgents.mockReset();
@@ -384,12 +449,10 @@ describe("ModelOrderSection provider updates", () => {
     render(<ModelOrderSection />);
 
     const header = screen.getByText("Providers").parentElement;
-    const row = screen
-      .getByRole("button", { name: "Reorder Claude Code" })
-      .closest(".content-surface-row");
+    const row = screen.getByRole("button", { name: "Claude Code" }).closest(".content-surface-row");
     if (!header || !row) throw new Error("provider header or row missing");
-    expect(header).toHaveClass("h-6", "items-center");
-    expect(row).toHaveClass("h-9", "shrink-0", "items-center");
+    expect(header).toHaveClass("min-h-6", "items-center");
+    expect(row).toHaveClass("min-h-9", "shrink-0", "items-center");
 
     await act(async () => {
       resolveLatest({ source: "npm", version: "1.3.0" });
@@ -397,24 +460,226 @@ describe("ModelOrderSection provider updates", () => {
     expect(
       await screen.findByRole("button", { name: "Update Claude Code to v1.3.0" }),
     ).toBeTruthy();
-    expect(screen.getByText("Providers").parentElement).toHaveClass("h-6", "items-center");
+    expect(screen.getByText("Providers").parentElement).toHaveClass("min-h-6", "items-center");
     expect(
-      screen.getByRole("button", { name: "Reorder Claude Code" }).closest(".content-surface-row"),
-    ).toHaveClass("h-9", "shrink-0", "items-center");
+      screen.getByRole("button", { name: "Claude Code" }).closest(".content-surface-row"),
+    ).toHaveClass("min-h-9", "shrink-0", "items-center");
   });
 
-  it("opens the selected machine's provider profile from its name", () => {
+  it("opens the selected machine's provider profile by clicking its row button without nested buttons", () => {
     const profile = cursorWorkStatus();
     selectRemoteMachine({ ...remoteStatuses(), windows: [profile] });
     const onOpenAgentSettings = vi.fn<(kind: string) => void>();
     render(<ModelOrderSectionView onOpenAgentSettings={onOpenAgentSettings} />);
 
-    fireEvent.click(screen.getByRole("button", { name: "Reorder Grok Build Work" }));
-    expect(onOpenAgentSettings).not.toHaveBeenCalled();
+    expect(screen.queryByRole("button", { name: /^Reorder /u })).toBeNull();
 
-    fireEvent.click(screen.getByRole("button", { name: "Grok Build Work" }));
+    const rowButton = screen.getByRole("button", { name: "Grok Build Work" });
+    expect(rowButton.querySelector("button")).toBeNull();
+    expect(rowButton.closest(".content-surface-row")).not.toBeNull();
+    fireEvent.click(rowButton);
     expect(onOpenAgentSettings).toHaveBeenCalledExactlyOnceWith("grok:work");
     expect(useMachineSelectionStore.getState().selectedMachineId).toBe(REMOTE_MACHINE_ID);
+  });
+
+  it("opens row actions on right click without rendering a more-actions button", async () => {
+    statusesState.agentStatuses = [
+      makeStatus({ kind: "claude", label: "Claude Code", version: "1.2.3" }),
+      makeStatus({ kind: "codex", label: "Codex", version: "0.177.4" }),
+      makeStatus({ kind: "qoder", label: "Qoder", version: "1.1.113" }),
+    ];
+    Object.assign(settingsState, { disabledAgents: ["qoder"] });
+    settingsState.setProviderOrder.mockClear();
+    settingsState.setAgentDisabled.mockClear();
+
+    try {
+      render(<ModelOrderSection />);
+      expect(screen.queryByRole("button", { name: /^Actions for /u })).toBeNull();
+
+      const codexRow = screen
+        .getByRole("button", { name: "Codex" })
+        .closest<HTMLElement>(".content-surface-row");
+      expect(codexRow).not.toBeNull();
+      fireEvent.contextMenu(codexRow!);
+
+      const activeMenu = screen.getByRole("menu");
+      expect(within(activeMenu).getByRole("menuitem", { name: "Move to top" })).toBeInTheDocument();
+      expect(within(activeMenu).getByRole("menuitem", { name: "Disable" })).toBeInTheDocument();
+      fireEvent.click(within(activeMenu).getByRole("menuitem", { name: "Move to top" }));
+      expect(settingsState.setProviderOrder).toHaveBeenCalledWith(["codex", "claude", "qoder"]);
+
+      fireEvent.contextMenu(codexRow!);
+      fireEvent.click(within(screen.getByRole("menu")).getByRole("menuitem", { name: "Disable" }));
+      await waitFor(() =>
+        expect(settingsState.setAgentDisabled).toHaveBeenCalledWith("codex", true),
+      );
+
+      const qoderRow = screen
+        .getByRole("button", { name: "Qoder" })
+        .closest<HTMLElement>(".content-surface-row");
+      expect(qoderRow).not.toBeNull();
+      fireEvent.contextMenu(qoderRow!);
+      const disabledMenu = screen.getByRole("menu");
+      fireEvent.click(within(disabledMenu).getByRole("menuitem", { name: "Enable" }));
+      await waitFor(() =>
+        expect(settingsState.setAgentDisabled).toHaveBeenCalledWith("qoder", false),
+      );
+    } finally {
+      Object.assign(settingsState, { disabledAgents: [] });
+    }
+  });
+
+  it("shows Checking for updates while probes are pending and clears when settled", async () => {
+    statusesState.agentStatuses = [
+      makeStatus({ kind: "claude", label: "Claude Code", version: "1.2.3" }),
+    ];
+    let resolveLatest!: (value: { source: string; version?: string }) => void;
+    bridge.getLatestAgentVersion.mockImplementation(
+      () =>
+        new Promise((resolve) => {
+          resolveLatest = resolve;
+        }),
+    );
+
+    render(<ModelOrderSection />);
+    expect(screen.getByText("Checking for updates…")).toBeInTheDocument();
+
+    await act(async () => {
+      resolveLatest({ source: "npm", version: "1.3.0" });
+    });
+    await waitFor(() => expect(screen.queryByText("Checking for updates…")).toBeNull());
+    expect(
+      await screen.findByRole("button", { name: "Update Claude Code to v1.3.0" }),
+    ).toBeTruthy();
+  });
+
+  it("isolates Update all per environment when switching machines", async () => {
+    statusesState.agentStatuses = [
+      makeStatus({ kind: "claude", label: "Claude Code", version: "1.2.3", envKind: "windows" }),
+    ];
+    statusesState.wslAgentStatuses = [
+      makeStatus({
+        kind: "claude",
+        label: "Claude Code",
+        version: "1.1.0",
+        envKind: "wsl",
+        envDistro: "Ubuntu",
+      }),
+    ];
+    bridge.getLatestAgentVersion.mockResolvedValue({ source: "npm", version: "1.3.0" });
+    let resolveWindowsUpdate!: (value: { ok: boolean }) => void;
+    let resolveWslUpdate!: (value: { ok: boolean }) => void;
+    bridge.updateAgentBinary.mockImplementation(
+      ({ envKind }) =>
+        new Promise((resolve) => {
+          if (envKind === "windows") resolveWindowsUpdate = resolve;
+          else resolveWslUpdate = resolve;
+        }),
+    );
+
+    const view = render(<ModelOrderSection />);
+    fireEvent.click(await screen.findByRole("button", { name: "Update all (1)" }));
+    expect(screen.getByText("Updating (0/1)")).toBeInTheDocument();
+
+    act(() => useMachineSelectionStore.setState({ selectedMachineId: "local/wsl:Ubuntu" }));
+    view.rerender(<ModelOrderSection />);
+
+    // Switching to WSL Ubuntu allows independent Update all while Windows is updating.
+    expect(screen.queryByText("Updating (0/1)")).toBeNull();
+    const wslUpdateAll = await screen.findByRole("button", { name: "Update all (1)" });
+    expect(wslUpdateAll).not.toHaveAttribute("aria-disabled", "true");
+    fireEvent.click(wslUpdateAll);
+    expect(screen.getByText("Updating (0/1)")).toBeInTheDocument();
+    expect(bridge.updateAgentBinary).toHaveBeenCalledTimes(2);
+
+    await act(async () => {
+      resolveWindowsUpdate({ ok: true });
+      resolveWslUpdate({ ok: true });
+    });
+    await waitFor(() => expect(toastMock.success).toHaveBeenCalledTimes(2));
+  });
+
+  it("separates disabled providers with a one-click Enable button and keeps rows unfiltered by status", async () => {
+    statusesState.agentStatuses = [
+      makeStatus({ kind: "claude", label: "Claude Code", version: "1.2.3" }),
+      makeStatus({
+        kind: "gemini",
+        label: "Gemini",
+        version: "0.73.0",
+        authState: "missing",
+      }),
+      makeStatus({ kind: "qoder", label: "Qoder", version: "1.1.113" }),
+    ];
+    Object.assign(settingsState, { disabledAgents: ["qoder"] });
+    bridge.getLatestAgentVersion.mockImplementation(async ({ agentKind }) =>
+      agentKind === "claude" ? { source: "npm", version: "1.3.0" } : { source: "unknown" },
+    );
+
+    try {
+      render(<ModelOrderSection />);
+      expect(await screen.findByText("Disabled (1)")).toBeInTheDocument();
+      expect(screen.getByRole("button", { name: "Enable Qoder" })).toBeInTheDocument();
+      expect(await screen.findByRole("button", { name: "Update all (1)" })).toBeInTheDocument();
+      expect(screen.getByText("Login")).toBeInTheDocument();
+      expect(screen.queryByRole("button", { name: "Updates 1" })).toBeNull();
+      expect(screen.queryByRole("button", { name: "Login 1" })).toBeNull();
+    } finally {
+      Object.assign(settingsState, { disabledAgents: [] });
+    }
+  });
+
+  it("clears the filter on Escape before dismissing an outer overlay", () => {
+    statusesState.agentStatuses = ["claude", "codex", "gemini", "opencode", "qoder", "pi"].map(
+      (kind) => makeStatus({ kind, label: kind.toUpperCase(), version: "1.0.0" }),
+    );
+    const onClose = vi.fn<() => void>();
+    const removeEscape = pushEscapeHandler(onClose);
+    try {
+      render(<ModelOrderSection />);
+      const filterInput = screen.getByRole("searchbox", { name: "Filter providers" });
+      fireEvent.change(filterInput, { target: { value: "claude" } });
+      expect(filterInput).toHaveValue("claude");
+
+      fireEvent.keyDown(filterInput, { key: "Escape" });
+      expect(filterInput).toHaveValue("");
+      expect(onClose).not.toHaveBeenCalled();
+
+      fireEvent.keyDown(filterInput, { key: "Escape" });
+      expect(onClose).toHaveBeenCalledTimes(1);
+    } finally {
+      removeEscape();
+    }
+  });
+
+  it("excludes disabled providers from version probing and Update all", async () => {
+    statusesState.agentStatuses = [
+      makeStatus({ kind: "claude", label: "Claude Code", version: "1.2.3" }),
+      makeStatus({ kind: "qoder", label: "Qoder", version: "1.1.113" }),
+    ];
+    Object.assign(settingsState, { disabledAgents: ["qoder"] });
+    bridge.getLatestAgentVersion.mockImplementation(async ({ agentKind }) =>
+      agentKind === "claude"
+        ? { source: "npm", version: "1.3.0" }
+        : { source: "npm", version: "2.0.0" },
+    );
+    bridge.updateAgentBinary.mockResolvedValue({ ok: true });
+
+    try {
+      render(<ModelOrderSection />);
+      expect(await screen.findByRole("button", { name: "Update all (1)" })).toBeInTheDocument();
+      expect(screen.getByText("v1.1.113")).toBeInTheDocument();
+      expect(bridge.getLatestAgentVersion).toHaveBeenCalledTimes(1);
+      expect(bridge.getLatestAgentVersion).toHaveBeenCalledWith({ agentKind: "claude" });
+
+      fireEvent.click(screen.getByRole("button", { name: "Update all (1)" }));
+      await waitFor(() => expect(toastMock.success).toHaveBeenCalledTimes(1));
+      expect(bridge.updateAgentBinary).toHaveBeenCalledTimes(1);
+      expect(bridge.updateAgentBinary).toHaveBeenCalledWith(
+        expect.objectContaining({ agentKind: "claude" }),
+      );
+    } finally {
+      Object.assign(settingsState, { disabledAgents: [] });
+    }
   });
 
   it("offers and verifies the Grok Build Work SDK update on Windows without a project", async () => {
@@ -500,7 +765,7 @@ describe("ModelOrderSection provider updates", () => {
     render(<ModelOrderSection />);
 
     expect(screen.getByText("v1.4.0")).toBeVisible();
-    expect(screen.queryByRole("button", { name: "Reorder Cursor" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Cursor" })).toBeNull();
     expect(screen.queryByRole("button", { name: /^Update /u })).toBeNull();
     expect(bridge.getLatestAgentVersion).not.toHaveBeenCalled();
   });
@@ -1308,7 +1573,7 @@ describe("ModelOrderSection provider updates", () => {
     const rowStatus = await screen.findByRole("status", {
       name: "Updating Claude Code to v1.3.0",
     });
-    expect(rowStatus).toHaveClass("min-w-[6.5rem]", "max-w-[45%]", "shrink-0");
+    expect(rowStatus).toHaveClass("min-w-[6.5rem]", "max-w-[12rem]", "shrink-0");
     expect(rowStatus.querySelector("span.truncate")).toHaveTextContent("Updating to v1.3.0");
 
     await act(async () => {
@@ -1635,5 +1900,156 @@ describe("ModelOrderSection provider updates", () => {
       expect(bridge.updateAcpRegistryAgent).toHaveBeenCalledWith({ agentId: "pi-acp" }),
     );
     expect(bridge.updateAgentBinary).not.toHaveBeenCalled();
+  });
+
+  it("defers combined-runtime probing until an offline remote machine comes online", async () => {
+    const status = combinedStatus("1.4.5", "1.4.1");
+    useRemoteServersStore.setState({
+      servers: REMOTE_SERVERS,
+      runtime: {
+        "conn-1": {
+          status: "offline",
+          projects: [],
+          threads: [],
+          agentStatuses: {
+            windows: [status],
+            wsl: [],
+            updatedAt: "2026-01-01T00:00:00.000Z",
+          },
+        },
+      },
+      withClient: remoteWithClient,
+    });
+    useMachineSelectionStore.setState({ selectedMachineId: REMOTE_MACHINE_ID });
+    remoteCalls.callRemoteProcedure.mockImplementation(async (procedure) => {
+      if (procedure === "getLatestAgentVersion") return { source: "npm", version: "1.5.3" };
+      if (procedure === "listAcpRegistry") {
+        return {
+          version: "1",
+          agents: [
+            {
+              id: "runtime-acp",
+              name: "Runtime ACP",
+              version: "1.4.5",
+              description: "Runtime ACP",
+              distribution: {},
+            },
+          ],
+        };
+      }
+      return undefined;
+    });
+
+    const view = render(<ModelOrderSection />);
+    expect(remoteCalls.callRemoteProcedure).not.toHaveBeenCalled();
+
+    act(() => {
+      useRemoteServersStore.setState((prev) => ({
+        ...prev,
+        runtime: {
+          ...prev.runtime,
+          "conn-1": {
+            status: "online",
+            projects: [],
+            threads: [],
+            agentStatuses: {
+              windows: [status],
+              wsl: [],
+              updatedAt: "2026-01-01T00:00:00.000Z",
+            },
+          },
+        },
+      }));
+    });
+    view.rerender(<ModelOrderSection />);
+
+    expect(await screen.findByRole("button", { name: "Update Multi Runtime" })).toBeInTheDocument();
+    expect(remoteCalls.callRemoteProcedure).toHaveBeenCalledWith("getLatestAgentVersion", {
+      agentKind: "multi-runtime",
+    });
+    expect(remoteCalls.callRemoteProcedure).toHaveBeenCalledWith("listAcpRegistry", {
+      forceRefresh: undefined,
+    });
+  });
+
+  it("retains cached registry latest versions for the previous host when switching hosts", async () => {
+    statusesState.agentStatuses = [
+      makeStatus({ kind: "acp-generic:pi-acp", label: "Pi", version: "0.1.0" }),
+    ];
+    settingsState.acpRegistryInstalledAgents = {
+      "pi-acp": { id: "pi-acp", version: "0.1.0" } as InstalledAcpRegistryAgent,
+    };
+    bridge.listAcpRegistry.mockResolvedValue({
+      version: "1",
+      agents: [{ id: "pi-acp", version: "0.2.0" }],
+    } as unknown as AcpRegistryListResult);
+
+    const view = render(<ModelOrderSection />);
+    expect(await screen.findByRole("button", { name: "Update Pi to v0.2.0" })).toBeInTheDocument();
+
+    selectRemoteMachine(remoteStatuses());
+    view.rerender(<ModelOrderSection />);
+    expect(screen.queryByRole("button", { name: "Update Pi to v0.2.0" })).toBeNull();
+
+    act(() => useMachineSelectionStore.setState({ selectedMachineId: "local" }));
+    view.rerender(<ModelOrderSection />);
+    expect(screen.getByRole("button", { name: "Update Pi to v0.2.0" })).toBeInTheDocument();
+  });
+
+  it("does not re-probe versions when providers are reordered", async () => {
+    statusesState.agentStatuses = [
+      makeStatus({ kind: "claude", label: "Claude Code", version: "1.2.3" }),
+      makeStatus({ kind: "codex", label: "Codex", version: "0.9.0" }),
+    ];
+    bridge.getLatestAgentVersion.mockResolvedValue({ source: "npm", version: "1.3.0" });
+
+    const view = render(<ModelOrderSection />);
+    await waitFor(() => expect(bridge.getLatestAgentVersion).toHaveBeenCalledTimes(2));
+
+    settingsState.providerOrder = ["codex", "claude"];
+    view.rerender(<ModelOrderSection />);
+    await act(async () => undefined);
+    expect(bridge.getLatestAgentVersion).toHaveBeenCalledTimes(2);
+  });
+
+  it("disables Disable/Enable actions while offline or while remote host settings are not ready", () => {
+    statusesState.agentStatuses = [
+      makeStatus({ kind: "claude", label: "Claude Code", version: "1.2.3" }),
+    ];
+    settingsState.disabledAgents = [];
+    selectRemoteMachine({
+      windows: [
+        makeStatus({ kind: "claude", label: "Claude Code", version: "1.2.3", envKind: "posix" }),
+      ],
+      wsl: [],
+      updatedAt: "2026-01-01T00:00:00.000Z",
+    });
+
+    render(<ModelOrderSection />);
+    const claudeRow = screen
+      .getByRole("button", { name: "Claude Code" })
+      .closest<HTMLElement>(".content-surface-row");
+    expect(claudeRow).not.toBeNull();
+    fireEvent.contextMenu(claudeRow!);
+    expect(
+      within(screen.getByRole("menu")).getByRole("menuitem", { name: "Disable" }),
+    ).toBeDisabled();
+  });
+
+  it("resets custom order and renders an empty-filter state when no providers match", () => {
+    statusesState.agentStatuses = ["claude", "codex", "gemini", "opencode", "qoder", "pi"].map(
+      (kind) => makeStatus({ kind, label: kind.toUpperCase(), version: "1.0.0" }),
+    );
+    settingsState.providerOrder = ["pi", "qoder"];
+    settingsState.setProviderOrder.mockClear();
+
+    render(<ModelOrderSection />);
+    fireEvent.click(screen.getByRole("button", { name: "Reset order" }));
+    expect(settingsState.setProviderOrder).toHaveBeenCalledWith([]);
+
+    fireEvent.change(screen.getByRole("searchbox", { name: "Filter providers" }), {
+      target: { value: "does-not-exist" },
+    });
+    expect(screen.getByText("No matching providers.")).toBeInTheDocument();
   });
 });

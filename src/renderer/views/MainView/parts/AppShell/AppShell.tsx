@@ -11,17 +11,22 @@ import {
 } from "react";
 import { useShallow } from "zustand/shallow";
 import { useLingui } from "@lingui/react/macro";
-import { isMac, isWindows } from "@/renderer/bridge";
+import { isMac } from "@/renderer/bridge";
 import {
   hasMacWindowChrome,
   hasNativeWindowChrome,
+  hasRightWindowChrome,
 } from "@/renderer/components/layout/windowChrome";
 import { useTwoRafReady } from "@/renderer/hooks/useTwoRafReady";
 import { useGlassOverlaySidebar } from "@/renderer/hooks/useGlassOverlaySidebar";
 import { useSidebarGlassActive } from "@/renderer/hooks/useGlassState";
 import { useSharedSettings } from "@/renderer/state/sharedSettingsStore";
 import { useCompactLayout } from "@/renderer/adaptiveLayout";
-import { macosTrafficLightPadClass } from "@/renderer/components/layout/sidebarChrome";
+import {
+  macosTrafficLightPadClass,
+  nativeTitlebarHeight,
+  overlayHeaderStyle,
+} from "@/renderer/components/layout/sidebarChrome";
 import {
   collapseSidebar,
   expandSidebar,
@@ -234,9 +239,11 @@ function ShellSidebarAside(props: {
   sidebarHeader: ReactNode | undefined;
   sidebar: ReactNode;
   hasHeaders: boolean;
+  hasContentHeader: boolean;
   forceSidebarExpanded: boolean;
 }) {
-  const { sidebarRef, sidebarHeader, sidebar, hasHeaders, forceSidebarExpanded } = props;
+  const { sidebarRef, sidebarHeader, sidebar, hasHeaders, hasContentHeader, forceSidebarExpanded } =
+    props;
   const isCollapsed = useSidebarOverlayStore((s) => s.isCollapsed);
   const closingOverlay = useSidebarOverlayStore((s) => s.closingOverlay);
   const overlayReady = useSidebarOverlayStore((s) => s.overlayReady);
@@ -253,18 +260,15 @@ function ShellSidebarAside(props: {
   const sidebarDividerColorClass = glassActive
     ? "border-transparent"
     : "border-[color:var(--border)]";
-  // Windows: stop the sidebar divider below the header so it doesn't run through the title row —
-  // the opaque title row shares --content-background across sidebar + content, reading as one
-  // continuous titlebar that a line through would split. EXCEPT when the sidebar is translucent:
-  // the header turns to glass, the seam already exists, so we keep the divider full-height to
-  // preserve the seam all the way to the top.
-  // macOS keeps the full-height border because the header sits inside the hidden-inset titlebar.
-  // HOWEVER, if the sidebar is too narrow (e.g. collapsed), the full-height border would run
-  // directly through the macOS traffic light controls, so we push it below the header in that case.
+  // Windows/Linux: when an opaque contentHeader spans the center, stop the
+  // sidebar divider below the header so it doesn't slice a continuous bar. When
+  // contentHeader is reclaimed (or sidebar is translucent), keep the divider full-height
+  // to frame the sidebar all the way to y = 0, matching macOS.
+  // macOS pushes it below the header only when collapsed so it doesn't bisect traffic lights.
   const sidebarDividerBelowHeader =
     hasHeaders &&
     !effectiveIsOverlay &&
-    (hasMacWindowChrome() ? effectiveIsCollapsed : !glassActive);
+    (hasMacWindowChrome() ? effectiveIsCollapsed : hasContentHeader && !glassActive);
 
   // `width` and `min-width` are driven imperatively by `SidebarWidthDriver`
   // (raf-interpolated to match the drag path). React just owns the rest of
@@ -296,7 +300,7 @@ function ShellSidebarAside(props: {
               : "bg-[var(--sidebar-panel-background)]"
           }`}
           style={{
-            height: hasNativeWindowChrome() ? "env(titlebar-area-height, 32px)" : 32,
+            height: nativeTitlebarHeight(),
             ...(effectiveIsCollapsed && !effectiveClosingOverlay
               ? {}
               : { minWidth: SIDEBAR_MIN_WIDTH }),
@@ -354,11 +358,7 @@ function ShellSidebarResizeHandle(props: {
           ? {
               // When there is a sidebar header but no center content header, main + right start
               // at the top; align the handle to y=0 so it stays beside the top title row.
-              marginTop: props.hasContentHeader
-                ? hasNativeWindowChrome()
-                  ? "env(titlebar-area-height, 32px)"
-                  : 32
-                : 0,
+              marginTop: props.hasContentHeader ? nativeTitlebarHeight() : 0,
               marginBottom: "0.25rem",
             }
           : undefined
@@ -601,13 +601,20 @@ export function AppShell(props: {
     overlayMaxWidth !== undefined ? Math.min(panelWidth, overlayMaxWidth) : panelWidth;
   const overlayGitPanelWidth =
     overlayMaxWidth !== undefined ? Math.min(gitPanelWidth, overlayMaxWidth) : gitPanelWidth;
+  const titlebarHeight = nativeTitlebarHeight();
   const rightOverlayTop = hasContentHeader
-    ? hasNativeWindowChrome()
-      ? "env(titlebar-area-height, 32px)"
-      : "32px"
+    ? typeof titlebarHeight === "number"
+      ? `${titlebarHeight}px`
+      : titlebarHeight
     : "0px";
   const rightPanelAsOverlay = rightOverlayDisplayed && displayedRightOverlaySlot === "right";
   const gitPanelAsOverlay = rightOverlayDisplayed && displayedRightOverlaySlot === "git";
+  const rightWindowChromeActive = !compactLayout && hasRightWindowChrome() && !hasContentHeader;
+  const rightChromeOwner = rightWindowChromeActive
+    ? (dockedRightPanelOpen || gitPanelOpen) && !rightOverlayActive
+      ? "panel"
+      : "content"
+    : undefined;
 
   // Overlay panels are resizable too, but with their own bounds: capped by the
   // gutter (above) and floored just above the width at which the panel would
@@ -629,6 +636,8 @@ export function AppShell(props: {
       data-compact-layout={compactLayout || undefined}
       data-mobile-home={(compactLayout && props.compactHome) || undefined}
       data-mobile-navigation={(compactLayout && props.mobileNavigation) || undefined}
+      data-right-window-chrome={rightWindowChromeActive || undefined}
+      data-right-chrome-owner={rightChromeOwner}
       className="poracode-shell flex h-full min-h-0 overflow-hidden bg-background text-foreground"
       style={hasHeaders ? { paddingTop: 0 } : undefined}
     >
@@ -648,6 +657,7 @@ export function AppShell(props: {
         sidebarHeader={sidebarHeader}
         sidebar={sidebar}
         hasHeaders={hasHeaders}
+        hasContentHeader={hasContentHeader}
         forceSidebarExpanded={forceSidebarExpanded}
       />
       <SidebarWidthDriver
@@ -675,16 +685,7 @@ export function AppShell(props: {
         {contentHeader && (
           <div
             className={`poracode-overlay-header ${macosTrafficLightPadClass} flex shrink-0 items-center gap-3 bg-[var(--content-background)] px-2`}
-            style={
-              hasNativeWindowChrome()
-                ? {
-                    height: "env(titlebar-area-height, 32px)",
-                    paddingRight: isWindows()
-                      ? "max(calc(1rem + 4px), calc(100vw - env(titlebar-area-x, 0px) - env(titlebar-area-width, 100vw) + 4px))"
-                      : "max(1rem, calc(100vw - env(titlebar-area-x, 0px) - env(titlebar-area-width, 100vw)))",
-                  }
-                : { height: 32 }
-            }
+            style={overlayHeaderStyle()}
           >
             {contentHeader}
           </div>
@@ -711,7 +712,7 @@ export function AppShell(props: {
             className={`relative flex min-h-0 min-w-0 flex-1 overflow-hidden ${isBottom && rightPanel ? "flex-col" : ""}`}
           >
             <main ref={mainRef} className="relative h-full min-h-0 min-w-0 flex-1 overflow-hidden">
-              {hasMacWindowChrome() && !contentHeader && (
+              {hasNativeWindowChrome() && !contentHeader && (
                 <div aria-hidden="true" className="poracode-content-drag-region" />
               )}
               <div className="relative h-full min-h-0">{content}</div>

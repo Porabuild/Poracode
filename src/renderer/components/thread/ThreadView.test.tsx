@@ -408,44 +408,61 @@ describe("ThreadView", () => {
       })),
     );
 
-    const { container } = renderThreadView({
-      thread: {
-        id: "thread-mobile-header",
-        projectId: "project-1",
-        title: "Mobile thread",
-        agentKind: "codex",
-        config: { model: "gpt-5.4" },
-        status: "idle",
-        attention: "none",
-        canResumeWithConfig: true,
-        archived: false,
-        done: false,
-        starred: false,
-        createdAt: new Date().toISOString(),
-        updatedAt: new Date().toISOString(),
-      },
-      agentStatus: undefined,
-      projectLocation: { kind: "windows", path: "C:\\repo" },
-      onMarkDone: () => undefined,
+    const prevProjects = useAppStore.getState().projects;
+    useAppStore.setState({
+      projects: [
+        {
+          id: "project-1",
+          name: "Repo",
+          location: { kind: "windows", path: "C:\\repo" },
+          createdAt: "2026-07-01T00:00:00.000Z",
+          scripts: { actions: [] },
+        } as never,
+      ],
     });
+    try {
+      const { container } = renderThreadView({
+        thread: {
+          id: "thread-mobile-header",
+          projectId: "project-1",
+          title: "Mobile thread",
+          agentKind: "codex",
+          config: { model: "gpt-5.4" },
+          status: "idle",
+          attention: "none",
+          canResumeWithConfig: true,
+          archived: false,
+          done: false,
+          starred: false,
+          createdAt: new Date().toISOString(),
+          updatedAt: new Date().toISOString(),
+        },
+        agentStatus: undefined,
+        projectLocation: { kind: "windows", path: "C:\\repo" },
+        onMarkDone: () => undefined,
+      });
 
-    const header = container.querySelector("[data-poracode-thread-header]");
-    expect(header).toHaveAttribute("data-compact", "true");
-    expect(header).not.toHaveClass("hidden");
-    expect(header?.querySelector(".poracode-thread-pane-title")).not.toBeNull();
-    expect(screen.queryByRole("button", { name: "Mark done" })).toBeNull();
-    expect(screen.queryByRole("button", { name: "Thread actions" })).toBeNull();
-    expect(screen.queryByRole("button", { name: "Thread info" })).toBeNull();
-    const toolsTrigger = screen.getByRole("button", { name: "Show thread tools" });
-    expect(screen.queryByRole("menu")).toBeNull();
+      const header = container.querySelector("[data-poracode-thread-header]");
+      expect(header).toHaveAttribute("data-compact", "true");
+      expect(header).not.toHaveClass("hidden");
+      expect(header?.querySelector(".poracode-thread-pane-title")).not.toBeNull();
+      expect(header?.querySelector("[data-poracode-thread-actions]")).toBeNull();
+      expect(screen.queryByRole("button", { name: "Mark done" })).toBeNull();
+      expect(screen.queryByRole("button", { name: /^Thread actions/ })).toBeNull();
+      expect(screen.queryByRole("button", { name: "Thread info" })).toBeNull();
+      const toolsTrigger = screen.getByRole("button", { name: "Show thread tools" });
+      expect(screen.queryByRole("menu")).toBeNull();
 
-    fireEvent.click(toolsTrigger);
+      fireEvent.click(toolsTrigger);
 
-    expect(await screen.findByRole("menu")).toBeInTheDocument();
-    expect(toolsTrigger).toHaveAttribute("aria-expanded", "true");
-    expect(screen.getByRole("menuitem", { name: "Thread info" })).toBeInTheDocument();
-    fireEvent.click(await screen.findByRole("menuitem", { name: "Terminal" }));
-    await waitFor(() => expect(screen.queryByRole("menu")).toBeNull());
+      expect(await screen.findByRole("menu")).toBeInTheDocument();
+      expect(toolsTrigger).toHaveAttribute("aria-expanded", "true");
+      expect(screen.getByRole("menuitem", { name: "Thread info" })).toBeInTheDocument();
+      fireEvent.click(await screen.findByRole("menuitem", { name: "Terminal" }));
+      await waitFor(() => expect(screen.queryByRole("menu")).toBeNull());
+    } finally {
+      useAppStore.setState({ projects: prevProjects });
+    }
   });
 
   it("does not infer MCP enablement from the provider identity", () => {
@@ -2141,13 +2158,13 @@ describe("ThreadView", () => {
 
     expect(screen.queryByRole("button", { name: "Show runtime debug panel" })).toBeNull();
 
-    fireEvent.click(screen.getByRole("button", { name: "Thread actions" }));
+    fireEvent.click(screen.getByRole("button", { name: /^Thread actions:/ }));
     fireEvent.click(await screen.findByRole("menuitem", { name: "Show runtime debug panel" }));
 
     expect(screen.getByText("Runtime debug")).toBeInTheDocument();
     expect(screen.getByText("No runtime items yet for this thread.")).toBeInTheDocument();
 
-    fireEvent.click(screen.getByRole("button", { name: "Thread actions" }));
+    fireEvent.click(screen.getByRole("button", { name: /^Thread actions:/ }));
     expect(
       await screen.findByRole("menuitem", { name: "Hide runtime debug panel" }),
     ).toBeInTheDocument();
@@ -2307,7 +2324,7 @@ describe("ThreadView", () => {
 
     expect(headerRail).toHaveAttribute("data-placement", "header");
     expect(screen.queryByRole("button", { name: "Thread info" })).toBeNull();
-    expect(screen.getByRole("button", { name: "Thread actions" })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: /^Thread actions:/ })).toBeInTheDocument();
     expect(hasAncestorWithClassFragment(headerRail as HTMLElement, "@container")).toBe(true);
     expect(document.querySelector("[data-poracode-device-toggle]")).toBeNull();
     expect(screen.queryByRole("menu")).toBeNull();
@@ -2423,9 +2440,10 @@ describe("ThreadView", () => {
       projectLocation: { kind: "windows", path: "C:\\repo" },
     });
 
-    fireEvent.click(screen.getByRole("button", { name: "Thread actions" }));
+    fireEvent.click(screen.getByRole("button", { name: /^Thread actions:/ }));
     fireEvent.click(await screen.findByRole("menuitem", { name: "Rename" }));
     const input = screen.getByRole("textbox", { name: "Rename thread" });
+    expect(input.parentElement).toHaveClass("text-xs", "font-normal");
     fireEvent.change(input, { target: { value: "Renamed inline" } });
     fireEvent.keyDown(input, { key: "Enter" });
 
@@ -2474,7 +2492,7 @@ describe("ThreadView", () => {
     expect(screen.queryByRole("button", { name: "Move back to main window" })).toBeNull();
     expect(screen.getByRole("button", { name: "Thread info" })).toBeInTheDocument();
     expect(document.querySelector("[data-poracode-thread-tool-rail]")).toBeNull();
-    fireEvent.click(screen.getByRole("button", { name: "Thread actions" }));
+    fireEvent.click(screen.getByRole("button", { name: /^Thread actions:/ }));
     expect(
       await screen.findByRole("menuitem", { name: "Move back to main window" }),
     ).toBeInTheDocument();
@@ -2518,7 +2536,7 @@ describe("ThreadView", () => {
       projectLocation: { kind: "windows", path: "C:\\repo" },
     };
     const { rerender } = renderThreadView(props);
-    fireEvent.click(screen.getByRole("button", { name: "Thread actions" }));
+    fireEvent.click(screen.getByRole("button", { name: /^Thread actions:/ }));
     expect(await screen.findByRole("menu")).toBeInTheDocument();
 
     rerender(
@@ -2564,7 +2582,7 @@ describe("ThreadView", () => {
       projectLocation: { kind: "windows", path: "C:\\repo" },
     };
     const { rerender } = renderThreadView(props);
-    fireEvent.click(screen.getByRole("button", { name: "Thread actions" }));
+    fireEvent.click(screen.getByRole("button", { name: /^Thread actions:/ }));
     expect(await screen.findByRole("menu")).toBeInTheDocument();
 
     rerender(
@@ -2991,5 +3009,26 @@ describe("ThreadView", () => {
     await waitFor(() => {
       expect(bridge.interruptThread).toHaveBeenCalledWith({ threadId: "thread-gui-starting" });
     });
+  });
+
+  it("does not nest overlay-header control markers in detached thread windows", () => {
+    const { container } = renderThreadView({
+      surface: "window",
+      thread: handoffThread("detached-window-thread"),
+      agentStatus: HANDOFF_AGENTS[0],
+      projectLocation: { kind: "windows", path: "C:\\repo" },
+      projectName: "Repo",
+    });
+
+    const header = container.querySelector("[data-poracode-thread-header]");
+    expect(header?.className).toContain("poracode-overlay-header");
+    const controls = container.querySelectorAll(".poracode-overlay-header__controls");
+    expect(controls.length).toBeGreaterThan(0);
+    for (const control of controls) {
+      expect(control.querySelectorAll(".poracode-overlay-header__controls")).toHaveLength(0);
+    }
+    expect(container.querySelector("[data-poracode-thread-header-controls]")?.className).toContain(
+      "poracode-thread-header-controls",
+    );
   });
 });

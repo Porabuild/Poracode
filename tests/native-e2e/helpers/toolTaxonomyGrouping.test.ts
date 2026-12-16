@@ -40,7 +40,7 @@ describe("production grouping scenarios", () => {
     });
   }
 
-  it("counts seven categories, pluralizes, and sorts by production tie priority", () => {
+  it("counts eight categories, pluralizes, and sorts by production tie priority", () => {
     const frames = GROUPING_SCENARIOS.find((s) => s.id === "group_all_categories")!.frames;
     for (const [index, f] of frames.entries()) {
       const summary = summarizeToolCalls(f.items);
@@ -50,14 +50,15 @@ describe("production grouping scenarios", () => {
         "edited",
         "executed",
         "mcp",
+        "plan",
         "other",
         "thought",
       ]);
-      expect(summary.map((s) => s.count)).toEqual(Array(7).fill(index + 1));
+      expect(summary.map((s) => s.count)).toEqual(Array(8).fill(index + 1));
       expect(summary.map((s) => s.label)).toEqual(
         index === 0
-          ? ["view", "search", "edit", "command", "MCP", "tool", "thought"]
-          : ["views", "searches", "edits", "commands", "MCPs", "tools", "thoughts"],
+          ? ["view", "search", "edit", "command", "MCP", "plan", "tool", "thought"]
+          : ["views", "searches", "edits", "commands", "MCPs", "plans", "tools", "thoughts"],
       );
       expect(summary.find((s) => s.category === "edited")?.diffSummary).toEqual({
         added: index + 1,

@@ -1,5 +1,10 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { McpLaunchSnapshot, ProjectLocation, ThreadConfig } from "@/shared/contracts";
+import {
+  APP_CONTROLS_MCP_TIMEOUT_MS,
+  APP_CONTROLS_PR_CHECKS_WAIT_MAX_SECONDS,
+  APP_CONTROLS_THREAD_WAIT_MAX_SECONDS,
+} from "@/shared/appControlsMcpTiming";
 
 const resolveAgentProjectLocation = vi.hoisted(() =>
   vi.fn<
@@ -552,6 +557,25 @@ describe("composeResolvedMcpServers", () => {
     expect(servers[0]!.directTransport).toBeUndefined();
     for (const builtIn of servers.slice(1))
       expect(builtIn.directTransport).toEqual(builtIn.transport);
+  });
+
+  it("keeps the app-controls client deadline above its slowest bounded tool", () => {
+    const [appControls] = composeResolvedMcpServers(
+      { mcpServers: [], disabledBuiltInMcpServerIds: [] },
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      { url: "http://app/mcp", token: "p", headers: { Authorization: "Bearer p" } },
+    );
+
+    // A 30 s deadline dropped commits with slow hooks, pushes and waits that the host still finished.
+    expect(appControls).toMatchObject({ name: "poracode", timeoutMs: APP_CONTROLS_MCP_TIMEOUT_MS });
+    for (const seconds of [
+      APP_CONTROLS_THREAD_WAIT_MAX_SECONDS,
+      APP_CONTROLS_PR_CHECKS_WAIT_MAX_SECONDS,
+    ])
+      expect(APP_CONTROLS_MCP_TIMEOUT_MS).toBeGreaterThanOrEqual((seconds + 30) * 1_000);
   });
 });
 

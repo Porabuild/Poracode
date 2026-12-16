@@ -42,6 +42,10 @@ import type {
   Thread,
   ThreadRuntimeSnapshot,
 } from "@/shared/contracts";
+import {
+  GIT_ADMISSION_WAIT_TIMEOUT_CODE,
+  GitProcessAdmissionRefusalError,
+} from "@/shared/gitProcessAdmission";
 import { HOME_PROJECT_ID } from "@/shared/homeScope";
 import type { RemoteProjectCommand, RemoteProjectCommandResult } from "@/shared/remote";
 import { defaultSharedSettings, type SharedSettings } from "@/shared/settings";
@@ -3180,6 +3184,186 @@ describe("Poracode app control tools — git", () => {
     expect(result.snapshot.branches?.current).toBe("main");
   });
 
+  it("git_status with include returns the status without unrequested lists", async () => {
+    const gitSnapshot: GitProjectSnapshotResult = {
+      status: null,
+      branches: { current: "main", branches: [] },
+      worktrees: [],
+      ghAvailable: null,
+    };
+    const { ctx, supervisor } = context({ projects, gitSnapshot });
+    const call = vi.fn<NonNullable<AppControlsToolContext["runtime"]>["call"]>(
+      async () => ({ branch: "main" }) as never,
+    );
+    ctx.runtime = { call };
+    const compact = (await dispatchTool("git_status", { projectId: "p1", include: [] }, ctx)) as {
+      snapshot: Partial<GitProjectSnapshotResult>;
+    };
+    expect(call).toHaveBeenCalledWith("getGitStatus", { projectLocation: projects[0]!.location });
+    expect(supervisor.gitProjectSnapshot).not.toHaveBeenCalled();
+    const withBranches = (await dispatchTool(
+      "git_status",
+      { projectId: "p1", include: ["branches"] },
+      ctx,
+    )) as { snapshot: Partial<GitProjectSnapshotResult> };
+
+    expect(compact.snapshot).toEqual({ status: { branch: "main" }, ghAvailable: null });
+    expect(withBranches.snapshot).toEqual({
+      status: null,
+      branches: { current: "main", branches: [] },
+      ghAvailable: null,
+    });
+  });
+
+  it("lists the observed head's files without branch and worktree snapshots", async () => {
+    const { ctx, supervisor } = context({ projects });
+    const headSha = "a".repeat(40);
+    const call = vi.fn<NonNullable<AppControlsToolContext["runtime"]>["call"]>(
+      async (name) => (name === "getGitStatus" ? { headSha } : { diff: "one\ntwo\n" }) as never,
+    );
+    ctx.runtime = { call };
+    const result = await dispatchTool(
+      "git_status",
+      { projectId: "p1", include: ["headFiles"] },
+      ctx,
+    );
+    expect(result).toMatchObject({
+      snapshot: { status: { headSha }, headFiles: { diff: "one\ntwo\n" } },
+    });
+    expect(call).toHaveBeenLastCalledWith(
+      "gitGetRangeDiff",
+      expect.objectContaining({ commit: headSha, format: "names" }),
+    );
+    expect(call).toHaveBeenCalledTimes(2);
+    expect(supervisor.gitProjectSnapshot).not.toHaveBeenCalled();
+  });
+
+  it("advertises the compact status and check wait inputs to every client", () => {
+    const properties = (name: string) =>
+      TOOLS.find((tool) => tool.name === name)?.inputSchema.properties as Record<string, unknown>;
+
+    expect(properties("git_status")).toHaveProperty("include");
+    expect(properties("gh_get_pr")).toMatchObject({
+      waitForChecks: { type: "boolean" },
+      waitForMergeQueue: { type: "boolean" },
+      waitTimeoutSeconds: { maximum: 1_500 },
+    });
+  });
+
+  it("uses the caller checkout, preserves explicit project roots and batches staging", async () => {
+    const worktreePath = "/work/alpha/.poracode/worktrees/wt";
+    const { ctx } = context({
+      projects,
+      threads: [makeThread({ id: thread.id, projectId: "p1", worktreePath })],
+      worktrees: [{ path: worktreePath, branch: "feature", commit: "a".repeat(40), isMain: false }],
+    });
+    const call = vi.fn<NonNullable<AppControlsToolContext["runtime"]>["call"]>(
+      async () => ({ diff: "patch" }) as never,
+    );
+    ctx.runtime = { call };
+    await dispatchTool("git_stage", { paths: ["a", "b"], unstage: true }, ctx);
+    expect(call).toHaveBeenCalledWith("gitStagePaths", {
+      projectLocation: expect.objectContaining({ path: worktreePath }),
+      filePaths: ["a", "b"],
+      unstage: true,
+    });
+    await dispatchTool("git_log", { projectId: "p1" }, ctx);
+    expect(call).toHaveBeenCalledWith("gitGetLog", {
+      projectLocation: projects[0]!.location,
+      maxCount: 20,
+      includeBody: false,
+      filePaths: [],
+    });
+    await expect(
+      dispatchTool("git_range_diff", { base: "main", head: "HEAD" }, ctx),
+    ).resolves.toMatchObject({ diff: "patch" });
+    await expect(dispatchTool("git_range_diff", { commit: "--output=oops" }, ctx)).rejects.toThrow(
+      /commit/i,
+    );
+    await expect(
+      dispatchTool("git_range_diff", { base: "main", commit: "HEAD" }, ctx),
+    ).rejects.toThrow(/Invalid input/i);
+    ctx.identity = {};
+    await expect(dispatchTool("git_stage", { all: true }, ctx)).rejects.toThrow(/projectId/i);
+  });
+
+  it("keeps a created PR on upload failure and forwards log options", async () => {
+    const { ctx, supervisor } = context({ projects });
+    const call = vi
+      .fn<NonNullable<AppControlsToolContext["runtime"]>["call"]>()
+      .mockRejectedValueOnce(new Error("unsupported attachment"));
+    ctx.runtime = { call };
+    const attachments = [{ path: "tmp/test.png", alt: "Result" }];
+    await expect(
+      dispatchTool(
+        "gh_create_pr",
+        {
+          projectId: "p1",
+          branch: "feature",
+          baseBranch: "main",
+          body: "",
+          title: "New",
+          attachments,
+        },
+        ctx,
+      ),
+    ).resolves.toMatchObject({
+      created: true,
+      pr: { number: 7 },
+      attachmentWarning: expect.stringContaining("gh_attach_pr_files"),
+    });
+    await dispatchTool("gh_attach_pr_files", { projectId: "p1", prNumber: 7, attachments }, ctx);
+    expect(supervisor.ghCreatePr).toHaveBeenCalledOnce();
+    expect(call).toHaveBeenCalledWith("forgeAttachPrFiles", {
+      projectLocation: projects[0]!.location,
+      prNumber: 7,
+      attachments,
+    });
+    await dispatchTool(
+      "github_actions",
+      { projectId: "p1", action: "get_log", runId: 12, failedOnly: false },
+      ctx,
+    );
+    expect(call).toHaveBeenCalledWith(
+      "ghGetWorkflowRunLog",
+      expect.objectContaining({ runId: 12, failedOnly: false, maxChars: 40000 }),
+    );
+  });
+
+  it("retries a staging step that a busy Git queue refused", async () => {
+    vi.useFakeTimers();
+    try {
+      const { ctx, supervisor } = context({ projects });
+      supervisor.gitStage.mockRejectedValueOnce(
+        new GitProcessAdmissionRefusalError("Git short admission wait exceeded the deadline.", {
+          code: GIT_ADMISSION_WAIT_TIMEOUT_CODE,
+        }),
+      );
+
+      const pending = dispatchTool("git_stage", { projectId: "p1", paths: ["a.ts"] }, ctx);
+      await vi.advanceTimersByTimeAsync(1_000);
+
+      await expect(pending).resolves.toMatchObject({ action: "stage", paths: ["a.ts"] });
+      expect(supervisor.gitStage).toHaveBeenCalledTimes(2);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("does not repeat a commit that a busy Git queue refused", async () => {
+    const { ctx, supervisor } = context({ projects });
+    supervisor.gitCommit.mockRejectedValueOnce(
+      new GitProcessAdmissionRefusalError("Git short admission wait exceeded the deadline.", {
+        code: GIT_ADMISSION_WAIT_TIMEOUT_CODE,
+      }),
+    );
+
+    await expect(
+      dispatchTool("git_commit", { projectId: "p1", message: "fix: thing" }, ctx),
+    ).rejects.toThrow(/refused before it started\. Read git_status .* call git_commit again/u);
+    expect(supervisor.gitCommit).toHaveBeenCalledTimes(1);
+  });
+
   it("git_discard requires exactly one of paths or all", async () => {
     const { ctx, supervisor } = context({ projects });
     await expect(dispatchTool("git_discard", { projectId: "p1" }, ctx)).rejects.toThrow(
@@ -3733,6 +3917,44 @@ describe("Poracode app control tools — github", () => {
       },
       ctx,
     );
+    const call = vi.fn<NonNullable<AppControlsToolContext["runtime"]>["call"]>();
+    ctx.runtime = { call };
+    await dispatchTool(
+      "review_merge_pr",
+      {
+        projectId: "p1",
+        prNumber: 7,
+        auto: "enable",
+        expectedHeadSha: "a".repeat(40),
+        forgeAccount: account,
+        forgeRepository: "team/app",
+      },
+      ctx,
+    );
+    await dispatchTool(
+      "review_attach_pr_files",
+      {
+        projectId: "p1",
+        prNumber: 7,
+        attachments: [{ path: "tmp/file.png" }],
+        forgeAccount: account,
+        forgeRepository: "team/app",
+      },
+      ctx,
+    );
+    expect(call).toHaveBeenCalledWith(
+      "forgeAttachPrFiles",
+      expect.objectContaining({ forgeAccount: account, forgeRepository: "team/app" }),
+    );
+    expect(call).toHaveBeenCalledWith(
+      "forgeSetPrAutoMerge",
+      expect.objectContaining({
+        enabled: true,
+        expectedHeadSha: "a".repeat(40),
+        forgeAccount: account,
+        forgeRepository: "team/app",
+      }),
+    );
     expect(supervisor.forgeMergePrAtHead).toHaveBeenCalledWith({
       projectLocation: projects[0]!.location,
       prNumber: 7,
@@ -3816,6 +4038,312 @@ describe("Poracode app control tools — github", () => {
     });
     expect(result.diffTruncated).toBe(true);
     expect(result.diff.length).toBe(80_000);
+  });
+
+  it("gh_get_pr summarizes checks and waits until none is pending", async () => {
+    vi.useFakeTimers();
+    try {
+      const prDetails = { number: 7, headBranch: "feature/x", checks: [] } as unknown as PrDetails;
+      const { ctx, supervisor } = context({ projects, prDetails });
+      const pending = { name: "Test", state: "IN_PROGRESS", conclusion: "" };
+      const passed = { name: "Test", state: "COMPLETED", conclusion: "SUCCESS" };
+      const skipped = { name: "Docs", state: "COMPLETED", conclusion: "SKIPPED" };
+      supervisor.ghGetPrChecks
+        // A new head reports no checks until the forge registers them.
+        .mockResolvedValueOnce({ checks: [] })
+        .mockResolvedValueOnce({ checks: [pending, skipped] })
+        .mockResolvedValue({ checks: [passed, skipped] });
+
+      const waiting = dispatchTool(
+        "gh_get_pr",
+        { projectId: "p1", prNumber: 7, waitForChecks: true },
+        ctx,
+      );
+      await vi.advanceTimersByTimeAsync(30_000);
+      const result = (await waiting) as Record<string, unknown>;
+
+      expect(supervisor.ghGetPrChecks).toHaveBeenCalledTimes(3);
+      expect(result.checksSettled).toBe(true);
+      expect(result.checksSummary).toEqual({
+        total: 2,
+        passed: 1,
+        failed: 0,
+        pending: 0,
+        skipped: 1,
+        cancelled: 0,
+      });
+      // The pull request is read again so its state reflects the settled checks.
+      expect(supervisor.ghGetPrDetails).toHaveBeenCalledTimes(2);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("discards checks and changes for a superseded PR head", async () => {
+    const { ctx, supervisor } = context({ projects });
+    const { details } = await supervisor.ghGetPrDetails({
+      projectLocation: projects[0]!.location,
+      prNumber: 7,
+    });
+    const pr = await supervisor.ghCreatePr({
+      projectLocation: projects[0]!.location,
+      branch: "feature",
+      baseBranch: "main",
+      title: "PR",
+      body: "",
+      isDraft: false,
+    });
+    supervisor.ghGetPrDetails
+      .mockResolvedValueOnce({ details, pr: { ...pr, headSha: "a".repeat(40) } })
+      .mockResolvedValueOnce({ details, pr: { ...pr, headSha: "b".repeat(40) } });
+    supervisor.ghGetPrChecks.mockResolvedValue({
+      checks: [{ name: "Test", state: "COMPLETED", conclusion: "SUCCESS" }],
+    });
+    const result = await dispatchTool(
+      "gh_get_pr",
+      { projectId: "p1", prNumber: 7, waitForChecks: true, include: ["diff", "files"] },
+      ctx,
+    );
+    expect(result).toMatchObject({
+      pr: { headSha: "b".repeat(40) },
+      checks: [],
+      checksSettled: false,
+      checksNote: expect.stringContaining("head changed"),
+    });
+    expect(result).not.toHaveProperty("diff");
+    expect(result).not.toHaveProperty("files");
+  });
+
+  it("gh_get_pr stops waiting when a check fails or the budget ends", async () => {
+    vi.useFakeTimers();
+    try {
+      const prDetails = { number: 7, headBranch: "feature/x", checks: [] } as unknown as PrDetails;
+      const { ctx, supervisor } = context({ projects, prDetails });
+      const pending = { name: "Test", state: "IN_PROGRESS", conclusion: "" };
+      const failed = { name: "Lint", state: "COMPLETED", conclusion: "FAILURE" };
+      supervisor.ghGetPrChecks.mockResolvedValue({ checks: [pending] });
+
+      const timedOut = dispatchTool(
+        "gh_get_pr",
+        { projectId: "p1", prNumber: 7, waitForChecks: true, waitTimeoutSeconds: 20 },
+        ctx,
+      );
+      await vi.advanceTimersByTimeAsync(20_000);
+      expect(await timedOut).toMatchObject({
+        checksSettled: false,
+        checksNote: expect.stringContaining("still running"),
+      });
+
+      supervisor.ghGetPrChecks.mockResolvedValue({ checks: [pending, failed] });
+      expect(
+        await dispatchTool("gh_get_pr", { projectId: "p1", prNumber: 7, waitForChecks: true }, ctx),
+      ).toMatchObject({ checksSettled: false, checksSummary: { failed: 1, pending: 1 } });
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("gh_get_pr surfaces merge-queue flags and waits until merged, ejected, or timed out", async () => {
+    vi.useFakeTimers();
+    try {
+      const prDetails = { number: 7, headBranch: "feature/x", checks: [] } as unknown as PrDetails;
+      const { ctx, supervisor } = context({ projects, prDetails });
+      const basePr = {
+        number: 7,
+        title: "PR",
+        state: "open" as const,
+        url: "https://github.com/acme/app/pull/7",
+        baseBranch: "master",
+        isDraft: false,
+        headSha: "a".repeat(40),
+        updatedAt: "2026-12-16T00:00:00Z",
+      };
+
+      // Plain read preserves isMergeQueueEnabled and isInMergeQueue.
+      supervisor.ghGetPrDetails.mockResolvedValueOnce({
+        details: prDetails,
+        pr: basePr,
+        isMergeQueueEnabled: true,
+        isInMergeQueue: true,
+      });
+      expect(await dispatchTool("gh_get_pr", { projectId: "p1", prNumber: 7 }, ctx)).toMatchObject({
+        isMergeQueueEnabled: true,
+        isInMergeQueue: true,
+      });
+
+      // waitForMergeQueue polls until the PR transitions to merged.
+      supervisor.ghGetPrDetails
+        .mockResolvedValueOnce({
+          details: prDetails,
+          pr: basePr,
+          isMergeQueueEnabled: true,
+          isInMergeQueue: true,
+        })
+        .mockResolvedValueOnce({
+          details: prDetails,
+          pr: { ...basePr, state: "merged" },
+          isMergeQueueEnabled: true,
+          isInMergeQueue: false,
+        });
+      const mergeWait = dispatchTool(
+        "gh_get_pr",
+        { projectId: "p1", prNumber: 7, waitForMergeQueue: true },
+        ctx,
+      );
+      await vi.advanceTimersByTimeAsync(15_000);
+      expect(await mergeWait).toMatchObject({
+        pr: { state: "merged" },
+        isMergeQueueEnabled: true,
+        isInMergeQueue: false,
+        mergeQueueSettled: true,
+        mergeQueueOutcome: "merged",
+      });
+
+      // Ejection from the merge queue (open + isInMergeQueue: false) stops immediately.
+      supervisor.ghGetPrDetails
+        .mockResolvedValueOnce({
+          details: prDetails,
+          pr: basePr,
+          isMergeQueueEnabled: true,
+          isInMergeQueue: true,
+        })
+        .mockResolvedValueOnce({
+          details: prDetails,
+          pr: basePr,
+          isMergeQueueEnabled: true,
+          isInMergeQueue: false,
+        });
+      const ejectWait = dispatchTool(
+        "gh_get_pr",
+        { projectId: "p1", prNumber: 7, waitForMergeQueue: true },
+        ctx,
+      );
+      await vi.advanceTimersByTimeAsync(15_000);
+      expect(await ejectWait).toMatchObject({
+        pr: { state: "open" },
+        isInMergeQueue: false,
+        mergeQueueSettled: true,
+        mergeQueueOutcome: "removed",
+        mergeQueueNote: expect.stringContaining("no longer in the merge queue"),
+      });
+
+      // Head change during wait stops cleanly without returning stale diff/files.
+      supervisor.ghGetPrDetails
+        .mockResolvedValueOnce({
+          details: prDetails,
+          pr: basePr,
+          isMergeQueueEnabled: true,
+          isInMergeQueue: true,
+        })
+        .mockResolvedValueOnce({
+          details: prDetails,
+          pr: { ...basePr, headSha: "b".repeat(40) },
+          isMergeQueueEnabled: true,
+          isInMergeQueue: true,
+        });
+      const headChangeWait = dispatchTool(
+        "gh_get_pr",
+        { projectId: "p1", prNumber: 7, waitForMergeQueue: true, include: ["files", "diff"] },
+        ctx,
+      );
+      await vi.advanceTimersByTimeAsync(15_000);
+      const headChanged = await headChangeWait;
+      expect(headChanged).toMatchObject({
+        pr: { headSha: "b".repeat(40) },
+        mergeQueueSettled: false,
+        mergeQueueOutcome: "head_changed",
+      });
+      expect(headChanged).not.toHaveProperty("files");
+      expect(headChanged).not.toHaveProperty("diff");
+
+      // Timeout returns cleanly while still queued.
+      supervisor.ghGetPrDetails.mockResolvedValue({
+        details: prDetails,
+        pr: basePr,
+        isMergeQueueEnabled: true,
+        isInMergeQueue: true,
+      });
+      const timeoutWait = dispatchTool(
+        "gh_get_pr",
+        { projectId: "p1", prNumber: 7, waitForMergeQueue: true, waitTimeoutSeconds: 20 },
+        ctx,
+      );
+      await vi.advanceTimersByTimeAsync(20_000);
+      expect(await timeoutWait).toMatchObject({
+        isInMergeQueue: true,
+        mergeQueueSettled: false,
+        mergeQueueOutcome: "timeout",
+        mergeQueueNote: expect.stringContaining("still in the merge queue"),
+      });
+
+      // GitHub repo without merge queue returns not_enabled (not removed).
+      supervisor.ghGetPrDetails.mockResolvedValueOnce({
+        details: prDetails,
+        pr: basePr,
+        isMergeQueueEnabled: false,
+        isInMergeQueue: false,
+      });
+      expect(
+        await dispatchTool(
+          "gh_get_pr",
+          { projectId: "p1", prNumber: 7, waitForMergeQueue: true },
+          ctx,
+        ),
+      ).toMatchObject({
+        isMergeQueueEnabled: false,
+        isInMergeQueue: false,
+        mergeQueueSettled: true,
+        mergeQueueOutcome: "not_enabled",
+      });
+
+      // Non-GitHub forge omitting merge-queue metadata returns not_enabled immediately.
+      supervisor.ghGetPrDetails.mockResolvedValueOnce({
+        details: prDetails,
+        pr: basePr,
+      });
+      expect(
+        await dispatchTool(
+          "gh_get_pr",
+          { projectId: "p1", prNumber: 7, waitForMergeQueue: true },
+          ctx,
+        ),
+      ).toMatchObject({
+        mergeQueueSettled: true,
+        mergeQueueOutcome: "not_enabled",
+      });
+
+      // Combined waitForChecks + waitForMergeQueue skips merge-queue wait when checks time out.
+      supervisor.ghGetPrDetails.mockReset();
+      supervisor.ghGetPrDetails.mockResolvedValue({
+        details: prDetails,
+        pr: basePr,
+        isMergeQueueEnabled: true,
+        isInMergeQueue: true,
+      });
+      supervisor.ghGetPrChecks.mockResolvedValue({
+        checks: [{ name: "Test", state: "IN_PROGRESS", conclusion: "" }],
+      });
+      const combinedTimeout = dispatchTool(
+        "gh_get_pr",
+        {
+          projectId: "p1",
+          prNumber: 7,
+          waitForChecks: true,
+          waitForMergeQueue: true,
+          waitTimeoutSeconds: 20,
+        },
+        ctx,
+      );
+      await vi.advanceTimersByTimeAsync(20_000);
+      const combinedResult = (await combinedTimeout) as Record<string, unknown>;
+      expect(combinedResult).toMatchObject({
+        checksSettled: false,
+        checksNote: expect.stringContaining("still running"),
+      });
+      expect(combinedResult).not.toHaveProperty("mergeQueueOutcome");
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it("review tools fail clearly when the source integration is unavailable", async () => {

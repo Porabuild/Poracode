@@ -2526,6 +2526,66 @@ describe("useRemoteServersStore", () => {
     );
   });
 
+  it("restores pre-upgrade and icon-bearing lastKnownProjects across v2 rehydration while offline", async () => {
+    const preUpgradeProject: Project = {
+      id: "p-legacy",
+      name: "Legacy Cached",
+      location: { kind: "posix", path: "/srv/legacy", remoteServerId: "d1" },
+      createdAt: "2026-08-01T00:00:00.000Z",
+    };
+    const iconProject: Project = {
+      ...proj,
+      id: "p-icon",
+      name: "Icon Cached",
+      icon: "lucide:rocket:blue",
+    };
+    localStorage.setItem(
+      "poracode-remote-servers",
+      JSON.stringify({
+        state: {
+          servers: [
+            {
+              desktopId: "d1",
+              label: "Server One",
+              endpoint: "http://192.168.1.9:38987/",
+              accessToken: "acc-token",
+              scopes: ["session:read", "projects:manage"],
+            },
+          ],
+          excludedProjectIds: {},
+          projectWorkspaceIds: {},
+          projectNameOverrides: {},
+          lastKnownProjects: { d1: [preUpgradeProject, iconProject] },
+        },
+        version: 2,
+      }),
+    );
+
+    await useRemoteServersStore.persist.rehydrate();
+
+    const snapshot = vi.fn<RemoteDesktopClient["snapshot"]>(async () => {
+      throw new Error("offline");
+    });
+    useRemoteServersStore.getState().setClientFactory(factoryFor(makeClient({ snapshot })));
+    useRemoteServersStore.getState().setSocketFactory(() => makeSocket({ readyState: 0 }));
+
+    await useRemoteServersStore.getState().connectAll();
+
+    expect(useAppStore.getState().projects).toContainEqual(
+      expect.objectContaining({
+        id: remoteProjectId("d1", "p-legacy"),
+        remoteServerId: "d1",
+      }),
+    );
+    expect(useAppStore.getState().projects).toContainEqual(
+      expect.objectContaining({
+        id: remoteProjectId("d1", "p-icon"),
+        icon: "lucide:rocket:blue",
+        remoteServerId: "d1",
+      }),
+    );
+  });
+
   it("keeps pre-v1 remote workspace overrides when rehydrating", async () => {
     localStorage.setItem(
       "poracode-remote-servers",

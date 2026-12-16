@@ -79,6 +79,39 @@ class HomeQuickComposeCatalogTest {
         assertEquals("auto", catalog.normalize(ThreadConfig(model = "model")).approvalPolicy)
         assertEquals("default", catalog.normalize(ThreadConfig(model = "model", approvalPolicy = "default")).approvalPolicy)
     }
+
+    @Test
+    fun unsupportedSurfaceApprovalPolicyFallsBackToComposerDefaultInsteadOfFirstRestricted() {
+        val agent = status("""{
+          "kind":"fixture","label":"Fixture","installed":true,"authState":"authenticated",
+          "capabilities":{"models":[{"id":"model","label":"Model"}],
+            "approvalPolicies":[
+              {"id":"default","label":"Default"},
+              {"id":"auto","label":"Auto"},
+              {"id":"never","label":"Trusted"}
+            ],
+            "sandboxModes":[
+              {"id":"workspace-write","label":"Workspace"},
+              {"id":"danger-full-access","label":"Full Access"}
+            ],
+            "defaultApprovalPolicy":"never",
+            "defaultSandboxMode":"danger-full-access",
+            "bypassPermissions":{"approvalPolicy":"never","sandboxMode":"danger-full-access"},
+            "autoApproval":{"approvalPolicy":"auto","approvalsReviewer":"auto_review","sandboxMode":"workspace-write"}}
+        }""")
+        val catalog = HomeQuickComposeCatalog(agent, ThreadPresentationMode.Gui, ThreadConfig(model = "model"))
+        val normalized = catalog.normalize(
+            ThreadConfig(
+                model = "model",
+                approvalPolicy = "yolo",
+                approvalsReviewer = "auto_review",
+                sandboxMode = "workspace-write",
+            ),
+        )
+        assertEquals("never", normalized.approvalPolicy)
+        assertEquals("danger-full-access", normalized.sandboxMode)
+        assertNull(normalized.approvalsReviewer)
+    }
     @Test
     fun contextWindowsKeepTheModelDefaultAndSavedSelection() {
         val agent = status("""{

@@ -169,6 +169,11 @@ msgstr "{0, plural, one {Importar # sessão} other {Importar # sessões}}"
 msgid "{0, plural, one {MCP} other {MCPs}}"
 msgstr "{0, plural, one {MCP} other {MCPs}}"
 
+#. placeholder {0}: section.count
+#: src/renderer/components/thread/ChatPane/parts/items/GroupSummarySection.tsx
+msgid "{0, plural, one {plan} other {plans}}"
+msgstr "{0, plural, one {plano} many {planos} other {planos}}"
+
 #. placeholder {0}: details.patterns.length
 #: src/renderer/components/thread/ThreadRuntimeRequestPanel/parts/PermissionDetailsLine.tsx
 msgid "{0, plural, one {target} other {targets}}"
@@ -351,7 +356,7 @@ msgstr "{0} prompts - {when}"
 
 #. placeholder {0}: agent.label
 #. placeholder {1}: update.targetVersion
-#: src/renderer/views/SettingsOverlay/parts/ModelOrderSection.tsx
+#: src/renderer/views/SettingsOverlay/parts/ProviderOrderRows.tsx
 msgid "{0} queued for update to v{1}"
 msgstr "{0} na fila para atualizar para v{1}"
 
@@ -1811,6 +1816,10 @@ msgstr "O agente está ativo e pronto"
 msgid "Agent is currently disabled"
 msgstr "O agente está desativado no momento"
 
+#: src/renderer/views/SettingsOverlay/parts/SingleAgentSettings/parts/AgentBreadcrumbBar.tsx
+msgid "Agent navigation"
+msgstr "Navegação de agentes"
+
 #: src/renderer/views/SettingsOverlay/parts/SingleAgentSettings/SingleAgentSettings.tsx
 msgid "Agent not found"
 msgstr "Agente não encontrado"
@@ -1819,8 +1828,6 @@ msgstr "Agente não encontrado"
 msgid "Agent profile not found."
 msgstr "Perfil de agente não encontrado."
 
-#: src/renderer/views/SettingsOverlay/parts/AcpRegistrySettings.tsx
-#: src/renderer/views/SettingsOverlay/parts/MobileSettingsIndex.tsx
 #: src/renderer/views/SettingsOverlay/parts/settingsNavigation.tsx
 #: src/renderer/views/SettingsOverlay/parts/SettingsSidebar.tsx
 msgid "Agent Registry"
@@ -1877,17 +1884,16 @@ msgid "Agent's view"
 msgstr "Tela do agente"
 
 #: src/renderer/components/thread/ThreadDockBubbles.tsx
+#: src/renderer/views/SettingsOverlay/parts/AgentsHeader.tsx
 #: src/renderer/views/SettingsOverlay/parts/MobileSettingsIndex.tsx
 #: src/renderer/views/SettingsOverlay/parts/settingsNavigation.tsx
 #: src/renderer/views/SettingsOverlay/parts/SettingsSidebar.tsx
-#: src/renderer/views/SettingsOverlay/parts/SingleAgentSettings/SingleAgentSettings.tsx
+#: src/renderer/views/SettingsOverlay/parts/SingleAgentSettings/parts/AgentBreadcrumbBar.tsx
 #: src/renderer/views/SettingsOverlay/SettingsOverlay.tsx
 msgid "Agents"
 msgstr "Agentes"
 
-#: src/renderer/views/SettingsOverlay/parts/AgentsGeneralSettings.tsx
 #: src/renderer/views/SettingsOverlay/parts/settingsNavigation.tsx
-#: src/renderer/views/SettingsOverlay/parts/SettingsSidebar.tsx
 msgid "Agents · General"
 msgstr "Agentes · Geral"
 
@@ -1895,9 +1901,17 @@ msgstr "Agentes · Geral"
 msgid "Agents classify delegated work with task tags. Manual task routes rank first, followed by matching learned routes, global Crossagents usage, normal agent usage and favorites, and built-in order."
 msgstr "Os agentes classificam o trabalho delegado com tags de tarefa. As rotas de tarefa manuais têm prioridade, seguidas pelas rotas aprendidas correspondentes, uso global do Crossagents, uso normal do agente e favoritos, e a ordem integrada."
 
+#: src/renderer/views/SettingsOverlay/parts/SettingsSidebar.tsx
+msgid "Agents need attention"
+msgstr "Agentes precisam de atenção"
+
 #: src/renderer/components/newsLine/insightContent.tsx
 msgid "Agents shipped {summary} this week"
 msgstr "Agentes entregaram {summary} esta semana"
+
+#: src/renderer/views/SettingsOverlay/parts/AgentsHeader.tsx
+msgid "Agents views"
+msgstr "Visualizações de agentes"
 
 #: src/renderer/views/SettingsOverlay/parts/MobileSettingsIndex.tsx
 msgid "Agents, skills, MCP, plugins, usage, and more"
@@ -2430,10 +2444,6 @@ msgstr "Faça uma pergunta"
 msgid "Ask sessions not to write a separate provider memory on top of this one."
 msgstr "Pedir às sessões que não gravem outra memória do provedor por cima desta."
 
-#: src/renderer/components/providers/kimi/index.tsx
-#~ msgid "Ask When Needed"
-#~ msgstr "Perguntar quando necessário"
-
 #: src/renderer/components/thread/ChatPane/ConversationSearchFocusView.tsx
 msgid "Assistant"
 msgstr "Assistente"
@@ -2551,10 +2561,6 @@ msgstr "Authorization: Bearer token"
 msgid "Auto"
 msgstr "Automático"
 
-#: src/renderer/components/providers/composerControlBuilders.tsx
-#~ msgid "Auto Approve"
-#~ msgstr "Aprovação automática"
-
 #: src/renderer/components/git/PrAutomationSlider.tsx
 msgid "Auto Fix"
 msgstr "Correção automática"
@@ -2570,10 +2576,6 @@ msgstr "“Correção automática” aguarda as verificações e corrige bloquei
 #: src/renderer/components/git/PrAutomationSlider.tsx
 msgid "Auto Merge"
 msgstr "Mesclagem automática"
-
-#: src/renderer/components/providers/deepseek/index.tsx
-#~ msgid "Auto Review"
-#~ msgstr "Revisão automática"
 
 #: src/renderer/views/SettingsOverlay/parts/settingsSearchIndex.ts
 #: src/renderer/views/SettingsOverlay/parts/ThreadSettings.tsx
@@ -2989,6 +2991,10 @@ msgstr "Explorar toda a biblioteca"
 msgid "Browse plugins"
 msgstr "Explorar plugins"
 
+#: src/renderer/views/SettingsOverlay/parts/AgentsGeneralSettings.tsx
+msgid "Browse Registry"
+msgstr "Explorar registro"
+
 #: src/renderer/components/newsLine/featureCatalog.ts
 msgid "Browse skills"
 msgstr "Explorar skills"
@@ -3141,10 +3147,6 @@ msgstr "Ignorar regras de proteção de branch"
 #: src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/parts/PrSection.tsx
 msgid "Bypass branch protection rules (admin merge)"
 msgstr "Ignorar regras de proteção de branch (mesclagem de administrador)"
-
-#: src/renderer/components/providers/deepseek/index.tsx
-#~ msgid "Bypass Permissions"
-#~ msgstr "Ignorar permissões"
 
 #: src/renderer/views/ProfileOverlay/parts/CostHistory.tsx
 msgid "cache"
@@ -3620,6 +3622,7 @@ msgid "Checking {targetLabel}…"
 msgstr "Verificando {targetLabel}…"
 
 #: src/renderer/views/MainView/parts/CheckForUpdatesButton.tsx
+#: src/renderer/views/SettingsOverlay/parts/ModelOrderSection.tsx
 msgid "Checking for updates…"
 msgstr "Verificando se há atualizações…"
 
@@ -3635,6 +3638,7 @@ msgstr "Verificando este host…"
 #: src/renderer/components/plugins/ComputerUsePluginSettings.tsx
 #: src/renderer/components/startup/StartupRecoveryScreen.tsx
 #: src/renderer/views/SettingsOverlay/parts/AboutSettings.tsx
+#: src/renderer/views/SettingsOverlay/parts/ModelOrderSection.tsx
 #: src/renderer/views/SettingsOverlay/parts/RemoteHostUpdateControl.tsx
 msgid "Checking…"
 msgstr "Verificando…"
@@ -4038,6 +4042,10 @@ msgstr "Clique em uma linha para comentá-la. Arraste pelos números de linha ou
 msgid "Click a shortcut to record a new key, or ＋ to add another."
 msgstr "Clique em um atalho para gravar uma nova tecla, ou ＋ para adicionar outro."
 
+#: src/renderer/components/thread/ThreadHeaderPromptTitle.tsx
+msgid "Click to scroll to prompt"
+msgstr "Clique para rolar até o prompt"
+
 #: src/renderer/views/MainView/parts/CreateProject/CloneProjectModal.tsx
 #: src/renderer/views/SettingsOverlay/parts/MobileRemoteProjectsSheet.tsx
 #: src/renderer/views/SettingsOverlay/parts/RemoteServersSettings.tsx
@@ -4116,14 +4124,6 @@ msgstr "Fechar ações da conexão"
 #: src/renderer/components/thread/ChatPane/parts/items/SubAgentOverlay.tsx
 msgid "Close Crossagent"
 msgstr "Fechar Crossagent"
-
-#: src/renderer/components/thread/ChatPane/parts/items/ActiveSubAgentTile.tsx
-#~ msgid "Close Crossagents"
-#~ msgstr "Fechar Crossagents"
-
-#: src/renderer/components/thread/ChatPane/parts/items/ActiveSubAgentTile.tsx
-#~ msgid "Close Crossagents panel"
-#~ msgstr "Fechar o painel de Crossagents"
 
 #: src/renderer/components/devices/DeviceWorkspace.tsx
 msgid "Close device settings"
@@ -4252,14 +4252,6 @@ msgstr "Fechar divisão"
 msgid "Close subagent"
 msgstr "Fechar subagente"
 
-#: src/renderer/components/thread/ChatPane/parts/items/ActiveSubAgentTile.tsx
-#~ msgid "Close subagents"
-#~ msgstr "Fechar subagentes"
-
-#: src/renderer/components/thread/ChatPane/parts/items/ActiveSubAgentTile.tsx
-#~ msgid "Close subagents panel"
-#~ msgstr "Fechar painel de subagentes"
-
 #: src/renderer/views/MainView/parts/RightPanel/parts/BrowserPanel/parts/BrowserTabStrip.tsx
 #: src/renderer/views/MainView/parts/RightPanel/parts/DevTerminalPanel/parts/BottomTerminalLayout.tsx
 #: src/renderer/views/MainView/parts/RightPanel/parts/DevTerminalPanel/parts/RightTerminalLayout.tsx
@@ -4287,14 +4279,6 @@ msgstr "Minimizar para a bandeja"
 #: src/renderer/components/thread/ThreadUsageBubble.tsx
 msgid "Close usage details"
 msgstr "Fechar detalhes de uso"
-
-#: src/renderer/components/thread/ChatPane/parts/items/ActiveSubAgentTile.tsx
-#~ msgid "Close workflows"
-#~ msgstr "Fechar fluxos de trabalho"
-
-#: src/renderer/components/thread/ChatPane/parts/items/ActiveSubAgentTile.tsx
-#~ msgid "Close workflows panel"
-#~ msgstr "Fechar o painel de fluxos de trabalho"
 
 #: src/renderer/components/devices/DeviceWorkspace.tsx
 #: src/renderer/utils/prStatus.ts
@@ -4484,6 +4468,11 @@ msgstr "Recolher dock de tarefas"
 #: src/renderer/components/thread/ThreadResumeUnavailableDock.tsx
 msgid "Collapse warning"
 msgstr "Recolher aviso"
+
+#: src/renderer/views/SettingsOverlay/parts/AppearanceSettings.tsx
+#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndex.ts
+msgid "Colorful project badges"
+msgstr "Emblemas de projeto coloridos"
 
 #: src/renderer/views/MainView/parts/Sidebar/parts/useProjectEnvironmentMenuItems.tsx
 msgid "Combine with {name} ({machines})"
@@ -4678,6 +4667,7 @@ msgstr "Preencha os prompts neste terminal. Fecha quando terminar."
 
 #: src/renderer/components/thread/ChatPane/parts/items/ActiveSubAgentTile.tsx
 #: src/renderer/components/thread/ChatPane/parts/items/PlanItem.tsx
+#: src/renderer/components/thread/ThreadBackgroundTaskRow.tsx
 #: src/renderer/components/thread/ThreadTodoDock.tsx
 msgid "completed"
 msgstr "concluído"
@@ -5171,6 +5161,7 @@ msgstr "Copiar URL atual"
 msgid "Copy desktop endpoint"
 msgstr "Copiar endpoint do desktop"
 
+#: src/renderer/components/ui/AppToastProvider.tsx
 #: src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/parts/useGitReviewActions.ts
 msgid "Copy details"
 msgstr "Copiar detalhes"
@@ -6422,6 +6413,7 @@ msgstr "Detectado"
 
 #: src/renderer/components/thread/parts/ThreadDraftSections.tsx
 #: src/renderer/views/QuickComposerOverlay/QuickComposerOverlay.tsx
+#: src/renderer/views/SettingsOverlay/parts/AgentsGeneralSettings.tsx
 msgid "Detecting agents…"
 msgstr "Detectando agentes…"
 
@@ -6590,6 +6582,10 @@ msgstr "Dimensões:"
 msgid "Direct fetch (default)"
 msgstr "Busca direta (padrão)"
 
+#: src/renderer/views/SettingsOverlay/parts/ProviderOrderRows.tsx
+msgid "Disable"
+msgstr "Desativar"
+
 #. placeholder {0}: server.name
 #. placeholder {0}: skill.name
 #: src/renderer/components/providers/settings/ProviderMcpServersSection.tsx
@@ -6654,8 +6650,14 @@ msgstr "Desative níveis que um provedor externo agrupa (ex.: manter apenas High
 #: src/renderer/components/mcp/McpServersManager.tsx
 #: src/renderer/components/skills/SkillsManager.tsx
 #: src/renderer/views/SettingsOverlay/parts/AISettings.tsx
+#: src/renderer/views/SettingsOverlay/parts/SingleAgentSettings/parts/AgentBreadcrumbBar.tsx
 msgid "Disabled"
 msgstr "Desativado"
+
+#. placeholder {0}: visibleDisabledAgents.length
+#: src/renderer/views/SettingsOverlay/parts/ModelOrderSection.tsx
+msgid "Disabled ({0})"
+msgstr "Desativado ({0})"
 
 #: src/renderer/components/mcp/McpServersManager.tsx
 msgid "Disabled globally"
@@ -6763,6 +6765,10 @@ msgstr "Dispensar"
 msgid "Dismiss error"
 msgstr "Ignorar erro"
 
+#: src/renderer/components/thread/ThreadBackgroundTasksDock.tsx
+msgid "Dismiss finished tasks"
+msgstr "Dispensar tarefas concluídas"
+
 #: src/renderer/components/thread/ThreadErrorDock.tsx
 #: src/renderer/components/thread/ThreadHistoryNoticeDock.tsx
 msgid "Dismiss warning"
@@ -6847,7 +6853,9 @@ msgstr "feito"
 #: src/renderer/components/providers/opencode/OpenCodePluginsSettings.tsx
 #: src/renderer/components/providers/settings/ModelProvidersSettings.tsx
 #: src/renderer/components/thread/AgentDiscoveryDoneButton.tsx
+#: src/renderer/notifications.ts
 #: src/renderer/views/MainView/parts/Sidebar/parts/SidebarProjectFilter.tsx
+#: src/renderer/views/MainView/parts/Sidebar/parts/SidebarThreadRow.tsx
 #: src/renderer/views/PullRequestsOverlay/summary/LabelPicker.tsx
 #: src/renderer/views/PullRequestsOverlay/summary/ReviewerPicker.tsx
 #: src/renderer/views/SettingsOverlay/parts/NotificationSettings.tsx
@@ -6976,16 +6984,6 @@ msgstr "Somente rascunhos"
 #: src/renderer/components/thread/ThreadAgentVisionDock.tsx
 msgid "Drag"
 msgstr "Arrastar"
-
-#: src/renderer/views/SettingsOverlay/parts/ModelOrderSection.tsx
-#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndexAgentEntries.ts
-msgid "Drag to reorder how providers appear in the model picker."
-msgstr "Arraste para reordenar como os provedores aparecem no seletor de modelos."
-
-#. placeholder {0}: selectedMachine.label
-#: src/renderer/views/SettingsOverlay/parts/ModelOrderSection.tsx
-msgid "Drag to reorder providers on {0}."
-msgstr "Arraste para reordenar os provedores em {0}."
 
 #: src/renderer/views/MainView/parts/RightPanel/parts/NotesPanel/TodoRow.tsx
 msgid "Drag to reorder; double-click to edit"
@@ -7246,10 +7244,16 @@ msgstr "Endereço de e-mail"
 msgid "Emoji"
 msgstr "Emoji"
 
+#: src/renderer/views/SettingsOverlay/parts/ProviderOrderRows.tsx
+msgid "Enable"
+msgstr "Ativar"
+
+#. placeholder {0}: agent.label
 #. placeholder {0}: server.name
 #. placeholder {0}: skill.name
 #: src/renderer/components/providers/settings/ProviderMcpServersSection.tsx
 #: src/renderer/components/skills/SkillsManager.tsx
+#: src/renderer/views/SettingsOverlay/parts/ProviderOrderRows.tsx
 msgid "Enable {0}"
 msgstr "Ativar {0}"
 
@@ -7325,10 +7329,6 @@ msgstr "Ative as skills e servidores deste plugin para novos threads."
 #: src/renderer/views/SettingsOverlay/parts/SingleAgentSettings/parts/AgentHeader.tsx
 msgid "Enabled"
 msgstr "Habilitado"
-
-#: src/renderer/views/SettingsOverlay/parts/MobileSettingsIndex.tsx
-msgid "Enabled agents, model visibility and order"
-msgstr "Agentes ativados, visibilidade e ordem de modelos"
 
 #: src/renderer/components/composer/ComposerMcpServersMenu.tsx
 msgid "Enabled MCP servers stay on for new threads"
@@ -7533,6 +7533,7 @@ msgstr "erro"
 #: src/renderer/components/thread/ThreadErrorDock.tsx
 #: src/renderer/components/thread/ThreadHeaderStatus.tsx
 #: src/renderer/components/ui/toastContent.ts
+#: src/renderer/notifications.ts
 #: src/renderer/views/SettingsOverlay/parts/EnvironmentSettingsSection.tsx
 #: src/renderer/views/SettingsOverlay/parts/NotificationSettings.tsx
 #: src/renderer/views/SettingsOverlay/parts/settingsSearchIndex.ts
@@ -8180,6 +8181,10 @@ msgstr "Filtrar"
 msgid "Filter activity"
 msgstr "Filtrar atividade"
 
+#: src/renderer/views/SettingsOverlay/parts/SingleAgentSettings/parts/AgentBreadcrumbBar.tsx
+msgid "Filter agents"
+msgstr "Filtrar agentes"
+
 #: src/renderer/views/PullRequestsOverlay/list/PrCompactListBar.tsx
 msgid "Filter and sort"
 msgstr "Filtrar e ordenar"
@@ -8212,6 +8217,10 @@ msgstr "Filtrar o marketplace por fonte"
 msgid "Filter plugins"
 msgstr "Filtrar plugins"
 
+#: src/renderer/views/SettingsOverlay/parts/ModelOrderSection.tsx
+msgid "Filter providers"
+msgstr "Filtrar provedores"
+
 #: src/renderer/views/PullRequestsOverlay/list/PrListMenus.tsx
 msgid "Filter pull requests"
 msgstr "Filtrar pull requests"
@@ -8231,6 +8240,10 @@ msgstr "Filtrar tópicos"
 #: src/renderer/views/PullRequestsOverlay/timeline/TimelineTab.tsx
 msgid "Filter timeline"
 msgstr "Filtrar linha do tempo"
+
+#: src/renderer/views/SettingsOverlay/parts/ModelOrderSection.tsx
+msgid "Filter…"
+msgstr "Filtrar…"
 
 #: src/renderer/components/plugins/pluginCopy.ts
 msgid "Finalize"
@@ -8280,6 +8293,7 @@ msgid "Finish your review"
 msgstr "Conclua sua avaliação"
 
 #: src/renderer/components/thread/ThreadHeaderStatus.tsx
+#: src/renderer/notifications.ts
 msgid "Finished"
 msgstr "Concluído"
 
@@ -8599,11 +8613,6 @@ msgstr "Efeito fosco da barra lateral no modo {appearance} sobre o desfoque do s
 msgid "Frozen worktree source is not a local branch: {branch}"
 msgstr "A origem congelada da árvore de trabalho não é uma branch local: {branch}"
 
-#: src/renderer/components/providers/codex/index.tsx
-#: src/renderer/components/providers/composerControlBuilders.tsx
-#~ msgid "Full access"
-#~ msgstr "Acesso total"
-
 #: src/renderer/components/mcp/McpServerEditor.tsx
 msgid "Full configuration"
 msgstr "Configuração completa"
@@ -8673,7 +8682,6 @@ msgstr "O Gemini executa este perfil com GEMINI_CLI_HOME apontando para o diret�
 #: src/renderer/views/SettingsOverlay/parts/GeneralSettings.tsx
 #: src/renderer/views/SettingsOverlay/parts/MobileSettingsIndex.tsx
 #: src/renderer/views/SettingsOverlay/parts/settingsNavigation.tsx
-#: src/renderer/views/SettingsOverlay/parts/SettingsSidebar.tsx
 msgid "General"
 msgstr "Geral"
 
@@ -9840,9 +9848,9 @@ msgstr "Instale {0}."
 msgid "Install {badge}"
 msgstr "Instalar {badge}"
 
-#: src/renderer/views/SettingsOverlay/parts/MobileSettingsIndex.tsx
-msgid "Install agents from the ACP registry"
-msgstr "Instalar agentes do registro ACP"
+#: src/renderer/views/SettingsOverlay/parts/AgentsGeneralSettings.tsx
+msgid "Install a native provider or ACP agent from the registry."
+msgstr "Instale um provedor nativo ou um agente ACP do registro."
 
 #: src/renderer/components/providers/opencode/OpenCodePluginsSettings.tsx
 msgid "Install and manage native OpenCode plugins."
@@ -9985,6 +9993,7 @@ msgstr "Não foi possível verificar a instalação, então ela foi revertida. N
 #: src/renderer/components/providers/settings/CursorProviderSettings.tsx
 #: src/renderer/components/skills/SkillMarketplaceModal.tsx
 #: src/renderer/views/SettingsOverlay/parts/agentRegistryNative.ts
+#: src/renderer/views/SettingsOverlay/parts/AgentsHeader.tsx
 #: src/renderer/views/SettingsOverlay/parts/antigravityRuntimeInstall.ts
 #: src/renderer/views/SettingsOverlay/parts/SingleAgentSettings/parts/HookPluginSettings.tsx
 #: src/renderer/views/SettingsOverlay/parts/SingleAgentSettings/parts/NativeMcpSettings.tsx
@@ -9995,6 +10004,10 @@ msgstr "Instalado"
 #: src/renderer/components/skills/SkillMarketplaceModal.tsx
 msgid "Installed {0}."
 msgstr "{0} foi instalado."
+
+#: src/renderer/views/SettingsOverlay/parts/MobileSettingsIndex.tsx
+msgid "Installed agents, registry, and model order"
+msgstr "Agentes instalados, registro e ordem dos modelos"
 
 #: src/renderer/views/SettingsOverlay/parts/TerminalFontSetting.tsx
 msgid "Installed-font selection is unavailable in this client."
@@ -10805,14 +10818,6 @@ msgstr "Localização"
 msgid "Location and maps"
 msgstr "Localização e mapas"
 
-#: src/renderer/views/ProjectSettingsOverlay/parts/ProjectIconPicker.tsx
-#~ msgid "Location glyph"
-#~ msgstr "Glifo de localização"
-
-#: src/renderer/components/layout/UnifiedRightPanel.tsx
-msgid "Lock panel to the open thread"
-msgstr "Fixar o painel no tópico aberto"
-
 #: src/renderer/components/plugins/ComputerUsePluginSettings.tsx
 msgid "Locked Computer Use"
 msgstr "Uso do computador bloqueado"
@@ -10858,6 +10863,7 @@ msgstr "login"
 #: src/renderer/components/thread/ThreadAuthRequiredDock.tsx
 #: src/renderer/views/SettingsOverlay/parts/AcpNativeProviderCard.tsx
 #: src/renderer/views/SettingsOverlay/parts/AcpRegistryAgentCard.tsx
+#: src/renderer/views/SettingsOverlay/parts/ProviderOrderRows.tsx
 #: src/renderer/views/SettingsOverlay/parts/SingleAgentSettings/parts/AgentEnvironmentRow.tsx
 #: src/renderer/views/SettingsOverlay/parts/SingleAgentSettings/parts/useAgentEnvironmentControllers.ts
 #: src/renderer/views/SettingsOverlay/parts/SingleAgentSettings/SingleAgentSettings.tsx
@@ -11843,6 +11849,14 @@ msgstr "Mais, {count, plural, one {# execução} other {# execuções}}"
 msgid "More, {count, plural, one {# run} other {# runs}}, {failedCount, plural, one {# failed} other {# failed}}"
 msgstr "Mais, {count, plural, one {# execução} other {# execuções}}, {failedCount, plural, one {# falhou} other {# falhou}}"
 
+#: src/renderer/components/thread/ThreadDockUI.tsx
+msgid "More, {count, plural, one {# task} other {# tasks}}"
+msgstr "Mais, {count, plural, one {# tarefa} other {# tarefas}}"
+
+#: src/renderer/components/thread/ThreadDockUI.tsx
+msgid "More, {count, plural, one {# task} other {# tasks}}, {failedCount, plural, one {# failed} other {# failed}}"
+msgstr "Mais, {count, plural, one {# tarefa} other {# tarefas}}, {failedCount, plural, one {# falhou} other {# falhou}}"
+
 #: src/renderer/views/ProfileOverlay/parts/ActivityInsights.tsx
 msgid "Most active hour"
 msgstr "Hora mais ativa"
@@ -11907,7 +11921,7 @@ msgid "Move device to window"
 msgstr "Mover dispositivo para uma janela"
 
 #: src/renderer/components/thread/PaneDragAndDrop.tsx
-#: src/renderer/components/thread/ThreadView.tsx
+#: src/renderer/components/thread/ThreadHeaderActions.tsx
 msgid "Move pane"
 msgstr "Mover painel"
 
@@ -11933,6 +11947,10 @@ msgstr "Mover para outra máquina…"
 #: src/renderer/components/thread/CompactThreadHeader.tsx
 msgid "Move to clean worktree"
 msgstr "Mover para árvore de trabalho limpa"
+
+#: src/renderer/views/SettingsOverlay/parts/ProviderOrderRows.tsx
+msgid "Move to top"
+msgstr "Mover para o topo"
 
 #: src/renderer/components/workspace/workspaceMenuItems.tsx
 msgid "Move to Workspace"
@@ -12072,6 +12090,7 @@ msgid "Navigation controls"
 msgstr "Controles de navegação"
 
 #: src/renderer/components/thread/ThreadHeaderStatus.tsx
+#: src/renderer/notifications.ts
 msgid "Needs approval"
 msgstr "Precisa de aprovação"
 
@@ -12103,6 +12122,7 @@ msgid "Needs repair"
 msgstr "Precisa de reparo"
 
 #: src/renderer/components/thread/ThreadHeaderStatus.tsx
+#: src/renderer/notifications.ts
 msgid "Needs reply"
 msgstr "Precisa de resposta"
 
@@ -12114,10 +12134,6 @@ msgstr "Neutro"
 #: src/renderer/views/SettingsOverlay/parts/GeneralSettings.tsx
 msgid "Never"
 msgstr "Nunca"
-
-#: src/renderer/components/providers/kimi/index.tsx
-#~ msgid "Never Ask"
-#~ msgstr "Nunca perguntar"
 
 #: src/renderer/views/SettingsOverlay/parts/MemorySettingsFields.tsx
 msgid "Never capture deleted threads"
@@ -12400,13 +12416,13 @@ msgstr "Nenhum agente disponível para gerar o resumo de PR"
 msgid "No agents in this phase."
 msgstr "Nenhum agente nesta fase."
 
+#: src/renderer/views/SettingsOverlay/parts/AgentsGeneralSettings.tsx
+msgid "No agents installed on this machine."
+msgstr "Nenhum agente instalado nesta máquina."
+
 #: src/renderer/components/thread/AgentDiscoveryScreen.tsx
 msgid "No agents installed yet"
 msgstr "Nenhum agente instalado ainda"
-
-#: src/renderer/views/SettingsOverlay/parts/SingleAgentSettings/SingleAgentSettings.tsx
-msgid "No agents installed."
-msgstr "Nenhum agente instalado."
 
 #: src/renderer/views/ProfileOverlay/parts/AiActions.tsx
 msgid "No AI commits, PRs, or conflict resolutions tracked yet."
@@ -12630,12 +12646,17 @@ msgid "No matches."
 msgstr "Nenhuma correspondência."
 
 #: src/renderer/views/SettingsOverlay/parts/AcpRegistrySettings.tsx
+#: src/renderer/views/SettingsOverlay/parts/SingleAgentSettings/parts/AgentBreadcrumbBar.tsx
 msgid "No matching agents."
 msgstr "Nenhum agente correspondente."
 
 #: src/renderer/views/PullRequestsOverlay/summary/LabelPicker.tsx
 msgid "No matching labels."
 msgstr "Nenhum rótulo correspondente."
+
+#: src/renderer/views/SettingsOverlay/parts/ModelOrderSection.tsx
+msgid "No matching providers."
+msgstr "Nenhum provedor correspondente."
 
 #: src/renderer/views/PullRequestsOverlay/list/PrListPanel.tsx
 msgid "No matching pull requests."
@@ -12714,6 +12735,10 @@ msgstr "Nenhum host pareado online para sincronizar."
 #: src/renderer/views/MainView/parts/Sidebar/parts/useThreadActionMenu.tsx
 msgid "No other agents installed"
 msgstr "Nenhum outro agente instalado"
+
+#: src/renderer/components/thread/ThreadBackgroundTaskRow.tsx
+msgid "No output"
+msgstr "Sem saída"
 
 #: src/renderer/components/thread/ThreadBackgroundTaskRow.tsx
 msgid "No output yet"
@@ -13169,6 +13194,14 @@ msgstr "Anteriores, {count, plural, one {# execução} other {# execuções}}"
 msgid "Older, {count, plural, one {# run} other {# runs}}, {failedCount, plural, one {# failed} other {# failed}}"
 msgstr "Anteriores, {count, plural, one {# execução} other {# execuções}}, {failedCount, plural, one {# falhou} other {# falhou}}"
 
+#: src/renderer/components/thread/ThreadDockUI.tsx
+msgid "Older, {count, plural, one {# task} other {# tasks}}"
+msgstr "Anteriores, {count, plural, one {# tarefa} other {# tarefas}}"
+
+#: src/renderer/components/thread/ThreadDockUI.tsx
+msgid "Older, {count, plural, one {# task} other {# tasks}}, {failedCount, plural, one {# failed} other {# failed}}"
+msgstr "Anteriores, {count, plural, one {# tarefa} other {# tarefas}}, {failedCount, plural, one {# falhou} other {# falhou}}"
+
 #: src/renderer/views/PullRequestsOverlay/summary/ActivityFeed.tsx
 #: src/renderer/views/PullRequestsOverlay/timeline/TimelineTab.tsx
 msgid "Oldest first"
@@ -13287,7 +13320,7 @@ msgstr "Somente ao arquivar ou concluir"
 msgid "Only the conversation moves: this folder isn't a Git repository."
 msgstr "Somente a conversa será movida: esta pasta não é um repositório Git."
 
-#. placeholder {0}: i18n.number(state.totalBytes)
+#. placeholder {0}: i18n.number(totalBytes)
 #: src/renderer/components/thread/ThreadBackgroundTaskRow.tsx
 msgid "Only the end of the output is shown ({0} bytes)."
 msgstr "Apenas o final da saída é exibido ({0} bytes)."
@@ -13316,6 +13349,7 @@ msgstr "Você só pode editar seus próprios comentários nesta solicitação de
 #: src/renderer/components/devices/DeviceWorkspace.tsx
 #: src/renderer/components/newsLine/useAnnouncementItems.tsx
 #: src/renderer/components/thread/ThreadUsageBubble.tsx
+#: src/renderer/components/ui/AppToastProvider.tsx
 #: src/renderer/notifications.ts
 #: src/renderer/utils/prStatus.ts
 #: src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/parts/PrSection.tsx
@@ -13492,7 +13526,7 @@ msgid "Open git review as a right-side panel or a full page."
 msgstr "Abra a revisão do Git como um painel do lado direito ou uma página inteira."
 
 #. placeholder {0}: index + 1
-#. placeholder {1}: gallery.length
+#. placeholder {1}: chronologicalGallery.length
 #: src/renderer/components/thread/ThreadImagesDock.tsx
 msgid "Open image {0} of {1}"
 msgstr "Abrir imagem {0} de {1}"
@@ -13704,7 +13738,7 @@ msgid "Open thread in summary"
 msgstr "Abrir tópico no resumo"
 
 #. placeholder {0}: index + 1
-#. placeholder {1}: videos.length
+#. placeholder {1}: chronologicalVideos.length
 #. placeholder {2}: video.name
 #: src/renderer/components/thread/ThreadImagesDock.tsx
 msgid "Open video {0} of {1}: {2}"
@@ -14360,6 +14394,10 @@ msgstr "Pixel 8"
 msgid "Plan"
 msgstr "Plano"
 
+#: src/renderer/components/thread/ChatPane/parts/items/toolDisplay.ts
+msgid "Plan handoff"
+msgstr "Entrega do plano"
+
 #: src/renderer/components/thread/ThreadRuntimeRequestPanel/parts/PlanReviewModal.tsx
 msgid "Plan line {lineNumber}"
 msgstr "Linha {lineNumber} do plano"
@@ -14371,6 +14409,10 @@ msgstr "Linhas do plano"
 #: src/renderer/components/providers/settings/CodexAdvancedSettings.tsx
 msgid "Plan mode reasoning effort"
 msgstr "Esforço de raciocínio no modo de plano"
+
+#: src/renderer/components/thread/ChatPane/parts/items/toolDisplay.ts
+msgid "Plan review"
+msgstr "Revisão do plano"
 
 #: src/renderer/components/thread/ThreadDraftComposerArea.tsx
 #: src/renderer/views/MainView/parts/Sidebar/parts/MobileQuickCompose.tsx
@@ -14663,7 +14705,6 @@ msgid "PR checks"
 msgstr "Verificações do PR"
 
 #: src/renderer/components/common/GithubPollingNotice.tsx
-#: src/renderer/views/MainView/parts/Sidebar/parts/GitBadge.tsx
 msgid "PR data is unavailable; cached results may be stale."
 msgstr "Os dados das PRs estão indisponíveis; os resultados em cache podem estar desatualizados."
 
@@ -14835,12 +14876,12 @@ msgstr "Sondar chave do host"
 
 #. placeholder {0}: agent.label
 #. placeholder {1}: update.targetVersion
-#: src/renderer/views/SettingsOverlay/parts/ModelOrderSection.tsx
+#: src/renderer/views/SettingsOverlay/parts/ProviderOrderRows.tsx
 msgid "Probing {0} v{1}"
 msgstr "Verificando {0} v{1}"
 
 #. placeholder {0}: update.targetVersion
-#: src/renderer/views/SettingsOverlay/parts/ModelOrderSection.tsx
+#: src/renderer/views/SettingsOverlay/parts/ProviderOrderRows.tsx
 msgid "Probing v{0}"
 msgstr "Verificando v{0}"
 
@@ -14860,7 +14901,9 @@ msgstr "Produtividade"
 #: src/renderer/views/MainView/parts/MainPageLayout.tsx
 #: src/renderer/views/MainView/parts/Sidebar/parts/MobileHomeActions.tsx
 #: src/renderer/views/SettingsOverlay/parts/MobileSettingsIndex.tsx
+#: src/renderer/views/SettingsOverlay/parts/ProviderOrderRows.tsx
 #: src/renderer/views/SettingsOverlay/parts/settingsNavigation.tsx
+#: src/renderer/views/SettingsOverlay/parts/SingleAgentSettings/parts/AgentBreadcrumbBar.tsx
 msgid "Profile"
 msgstr "Perfil"
 
@@ -15302,7 +15345,7 @@ msgid "Queue message"
 msgstr "Enfileirar mensagem"
 
 #: src/renderer/views/GitHubActionsView/GitHubActionsRunList.tsx
-#: src/renderer/views/SettingsOverlay/parts/ModelOrderSection.tsx
+#: src/renderer/views/SettingsOverlay/parts/ProviderOrderRows.tsx
 msgid "Queued"
 msgstr "Na fila"
 
@@ -15319,7 +15362,7 @@ msgid "Queued follow-ups are only supported for chat threads."
 msgstr "Acompanhamentos enfileirados só têm suporte em tópicos de chat."
 
 #. placeholder {0}: update.targetVersion
-#: src/renderer/views/SettingsOverlay/parts/ModelOrderSection.tsx
+#: src/renderer/views/SettingsOverlay/parts/ProviderOrderRows.tsx
 msgid "Queued for v{0}"
 msgstr "Na fila para v{0}"
 
@@ -15352,6 +15395,10 @@ msgstr "Plano Token da Qwen"
 #: src/renderer/components/providers/deepseek/DeepSeekAdvancedSettings.tsx
 msgid "Ralph autonomous loop"
 msgstr "Loop autônomo Ralph"
+
+#: src/renderer/components/thread/ThreadBackgroundTaskRow.tsx
+msgid "Ran for {elapsed}"
+msgstr "Executado por {elapsed}"
 
 #: src/renderer/components/providers/usageFormat.ts
 msgid "Ran out"
@@ -15681,6 +15728,10 @@ msgstr "Atualizando o status de autenticação de {0}."
 msgid "Refreshing {env} {0} authentication status."
 msgstr "Atualizando o status de autenticação {env} {0}."
 
+#: src/renderer/views/SettingsOverlay/parts/AgentsHeader.tsx
+msgid "Registry"
+msgstr "Registro"
+
 #: src/renderer/components/thread/ChatPane/parts/items/NativeVisualDiagram.tsx
 msgid "Relationship diagram"
 msgstr "Diagrama de relações"
@@ -15810,6 +15861,10 @@ msgstr "Remover “{removingTarget}” do OpenCode? Você pode instalá-lo novam
 msgid "Remove {0}"
 msgstr "Remover {0}"
 
+#: src/renderer/components/thread/ThreadBackgroundTaskRow.tsx
+msgid "Remove {label} from panel"
+msgstr "Remover {label} do painel"
+
 #: src/renderer/views/SettingsOverlay/parts/SearchExcludeBody.tsx
 msgid "Remove {pattern}"
 msgstr "Remover {pattern}"
@@ -15886,6 +15941,7 @@ msgid "Remove from group"
 msgstr "Remover do grupo"
 
 #: src/renderer/components/thread/ChatPane/parts/items/ActiveSubAgentTile.tsx
+#: src/renderer/components/thread/ThreadBackgroundTaskRow.tsx
 msgid "Remove from panel"
 msgstr "Remover do painel"
 
@@ -16092,19 +16148,12 @@ msgstr "O renderizador atingiu uma rejeição de promessa não tratada"
 msgid "Reopen pull request"
 msgstr "Reabrir pull request"
 
-#. placeholder {0}: agent.label
 #. placeholder {0}: shortcut.label
 #. placeholder {0}: splitModelLabel(props.item.label).name
 #: src/renderer/components/common/ProviderModelMenu/parts/ModelMenuRow.tsx
-#: src/renderer/views/SettingsOverlay/parts/ModelOrderSection.tsx
 #: src/renderer/views/SettingsOverlay/parts/SidebarShortcutsSelector.tsx
 msgid "Reorder {0}"
 msgstr "Reordenar {0}"
-
-#: src/renderer/components/providers/UsageProviderCardView.tsx
-#: src/renderer/components/thread/ThreadDocksPanel.tsx
-#~ msgid "Reorder {label}"
-#~ msgstr "Reordenar {label}"
 
 #: src/renderer/components/thread/ThreadFollowUpQueueItem.tsx
 msgid "Reorder queued follow-up"
@@ -16253,8 +16302,8 @@ msgid "Reset inputs"
 msgstr "Redefinir entradas"
 
 #: src/renderer/views/SettingsOverlay/parts/ModelOrderSection.tsx
-msgid "Reset model order"
-msgstr "Redefinir ordem do modelo"
+msgid "Reset order"
+msgstr "Redefinir ordem"
 
 #: src/renderer/views/SettingsOverlay/parts/AppearanceSettings.tsx
 msgid "Reset sidebar frosting to default"
@@ -16475,6 +16524,7 @@ msgstr "Somente o uso retido neste host."
 #: src/renderer/components/thread/ThreadHistoryLoadFailureDock.tsx
 #: src/renderer/i18n/sharedMessages.ts
 #: src/renderer/state/managedRootCatalog/ManagedRootCatalogStatusNotice.tsx
+#: src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/parts/ConflictFileCard.tsx
 #: src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/parts/useSourceBranchData.ts
 #: src/renderer/views/GitReviewOverlay/parts/GitStackedDiff.tsx
 #: src/renderer/views/MainView/parts/MobileUtilityPage.tsx
@@ -17364,7 +17414,7 @@ msgid "Scroll to bottom"
 msgstr "Rolar até o fim"
 
 #: src/renderer/components/thread/ChatPane/ChatPromptRail.tsx
-#: src/renderer/components/thread/ChatPane/StickyPrompt.tsx
+#: src/renderer/components/thread/ThreadHeaderPromptTitle.tsx
 msgid "Scroll to prompt: {preview}"
 msgstr "Rolar até o prompt: {preview}"
 
@@ -19145,7 +19195,12 @@ msgstr "Parar a entrada de voz"
 msgid "Stop when"
 msgstr "Parar quando"
 
+#: src/renderer/components/thread/ThreadBackgroundTaskRow.tsx
+msgid "stopped"
+msgstr "parado"
+
 #: src/renderer/components/devices/DeviceListItem.tsx
+#: src/renderer/components/thread/ThreadBackgroundTaskRow.tsx
 msgid "Stopped"
 msgstr "Parado"
 
@@ -19350,6 +19405,14 @@ msgstr "Enxame"
 msgid "Switch"
 msgstr "Alternar"
 
+#: src/renderer/views/SettingsOverlay/parts/SingleAgentSettings/parts/AgentBreadcrumbBar.tsx
+msgid "Switch agent"
+msgstr "Alternar agente"
+
+#: src/renderer/views/SettingsOverlay/parts/SingleAgentSettings/parts/AgentBreadcrumbBar.tsx
+msgid "Switch agent…"
+msgstr "Alternar agente…"
+
 #: src/renderer/views/GitReviewOverlay/GitReviewOverlay.tsx
 #: src/renderer/views/GitReviewOverlay/parts/GitReviewPanel.tsx
 msgid "Switch branch"
@@ -19427,14 +19490,6 @@ msgstr "Alternado para {targetLabel}"
 msgid "Switching starts a new thread with the same title, because the chat can only continue in place between two chat providers."
 msgstr "Alternar inicia um novo tópico com o mesmo título, porque o chat só pode continuar no mesmo lugar entre dois provedores de chat."
 
-#: src/renderer/components/layout/UnifiedRightPanel.tsx
-msgid "Switching threads keeps this panel on the current project and worktree."
-msgstr "Ao trocar de tópico, este painel permanece no projeto e na árvore de trabalho atuais."
-
-#: src/renderer/components/layout/UnifiedRightPanel.tsx
-msgid "Switching threads updates this panel to the focused thread's project and worktree."
-msgstr "Ao trocar de tópico, este painel é atualizado para o projeto e a árvore de trabalho do tópico em foco."
-
 #: src/renderer/components/thread/ThreadToolGitPreview.tsx
 #: src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/parts/CommitSyncPanel.tsx
 #: src/renderer/views/MainView/parts/Sidebar/parts/useProjectMenu.tsx
@@ -19467,6 +19522,11 @@ msgstr "Sincronizar agora"
 #: src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/parts/CommitSyncPanel.tsx
 msgid "Sync options"
 msgstr "Opções de sincronização"
+
+#: src/renderer/views/SettingsOverlay/parts/GeneralSettings.tsx
+#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndex.ts
+msgid "Sync right panel to active thread"
+msgstr "Sincronizar o painel direito com o tópico ativo"
 
 #: src/renderer/views/SettingsOverlay/parts/MemorySettings.tsx
 msgid "Synced with {count} hosts; memories updated."
@@ -21633,6 +21693,7 @@ msgstr "Não foi possível instalar {0}."
 msgid "Unable to install {agentLabel}."
 msgstr "Não foi possível instalar {agentLabel}."
 
+#: src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/parts/ConflictFileCard.tsx
 #: src/renderer/views/GitReviewOverlay/parts/GitStackedDiff.tsx
 msgid "Unable to load diff."
 msgstr "Não foi possível carregar o diff."
@@ -22024,10 +22085,6 @@ msgstr "Descarregar tópicos inativos após (minutos)"
 msgid "Unload Thread"
 msgstr "Descarregar tópico"
 
-#: src/renderer/components/layout/UnifiedRightPanel.tsx
-msgid "Unlock panel from the open thread"
-msgstr "Desafixar o painel do tópico aberto"
-
 #: src/renderer/components/thread/CompactThreadHeader.tsx
 #: src/renderer/views/MainView/parts/Sidebar/parts/useThreadActionMenu.tsx
 msgid "Unmark Done"
@@ -22148,7 +22205,7 @@ msgstr "atualização"
 #: src/renderer/views/SettingsOverlay/parts/AcpNativeProviderCard.tsx
 #: src/renderer/views/SettingsOverlay/parts/CursorSdkRuntimeSetup.tsx
 #: src/renderer/views/SettingsOverlay/parts/HexSetupDialog.tsx
-#: src/renderer/views/SettingsOverlay/parts/ModelOrderSection.tsx
+#: src/renderer/views/SettingsOverlay/parts/ProviderOrderRows.tsx
 #: src/renderer/views/SettingsOverlay/parts/SingleAgentSettings/parts/AgentEnvironmentRow.tsx
 #: src/renderer/views/SettingsOverlay/parts/SingleAgentSettings/parts/HookPluginSettings.tsx
 msgid "Update"
@@ -22158,14 +22215,14 @@ msgstr "Atualizar"
 #. placeholder {0}: pkg.target
 #. placeholder {0}: props.agentLabel
 #: src/renderer/components/providers/opencode/OpenCodePluginCards.tsx
-#: src/renderer/views/SettingsOverlay/parts/ModelOrderSection.tsx
+#: src/renderer/views/SettingsOverlay/parts/ProviderOrderRows.tsx
 #: src/renderer/views/SettingsOverlay/parts/SingleAgentSettings/parts/AgentEnvironmentRow.tsx
 msgid "Update {0}"
 msgstr "Atualizar {0}"
 
 #. placeholder {0}: agent.label
 #. placeholder {0}: props.agentLabel
-#: src/renderer/views/SettingsOverlay/parts/ModelOrderSection.tsx
+#: src/renderer/views/SettingsOverlay/parts/ProviderOrderRows.tsx
 #: src/renderer/views/SettingsOverlay/parts/SingleAgentSettings/parts/AgentEnvironmentRow.tsx
 msgid "Update {0} to {updateLabel}"
 msgstr "Atualizar {0} para {updateLabel}"
@@ -22258,6 +22315,11 @@ msgstr "Atualize o host remoto para usar o chat paralelo com contexto oculto."
 msgid "Update the remote server first."
 msgstr "Atualize primeiro o servidor remoto."
 
+#: src/renderer/views/SettingsOverlay/parts/GeneralSettings.tsx
+#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndex.ts
+msgid "Update the right panel to follow the focused thread's project and worktree. Turn off to keep the panel detached."
+msgstr "Atualiza o painel direito para acompanhar o projeto e a árvore de trabalho do tópico em foco. Desative para manter o painel desvinculado."
+
 #: src/renderer/views/SettingsOverlay/parts/TerminalSettings.tsx
 msgid "Update this host to configure Windows shells remotely."
 msgstr "Atualize este host para configurar os shells do Windows remotamente."
@@ -22283,7 +22345,7 @@ msgstr "Atualizar para {updateLabel} para {0}"
 #. placeholder {0}: props.latestRegistryVersion
 #. placeholder {0}: update.targetVersion
 #: src/renderer/views/SettingsOverlay/parts/AcpRegistryAgentCard.tsx
-#: src/renderer/views/SettingsOverlay/parts/ModelOrderSection.tsx
+#: src/renderer/views/SettingsOverlay/parts/ProviderOrderRows.tsx
 #: src/renderer/views/SettingsOverlay/parts/SingleAgentSettings/parts/AgentHeader.tsx
 msgid "Update to v{0}"
 msgstr "Atualizar para v{0}"
@@ -22315,7 +22377,7 @@ msgstr "Atualizado {formattedUpdatedAt}"
 #: src/renderer/components/thread/ThreadAgentUpdateDock.tsx
 #: src/renderer/views/SettingsOverlay/parts/AcpNativeProviderCard.tsx
 #: src/renderer/views/SettingsOverlay/parts/AcpRegistryAgentCard.tsx
-#: src/renderer/views/SettingsOverlay/parts/ModelOrderSection.tsx
+#: src/renderer/views/SettingsOverlay/parts/ProviderOrderRows.tsx
 msgid "Updating"
 msgstr "Atualizando"
 
@@ -22327,7 +22389,7 @@ msgstr "Atualizando ({0}/{1})"
 
 #. placeholder {0}: agent.label
 #. placeholder {0}: props.agentLabel
-#: src/renderer/views/SettingsOverlay/parts/ModelOrderSection.tsx
+#: src/renderer/views/SettingsOverlay/parts/ProviderOrderRows.tsx
 #: src/renderer/views/SettingsOverlay/parts/SingleAgentSettings/parts/AgentEnvironmentRow.tsx
 msgid "Updating {0}"
 msgstr "Atualizando {0}"
@@ -22341,7 +22403,7 @@ msgstr "Atualizando {0} ({1}/{2})…"
 
 #. placeholder {0}: agent.label
 #. placeholder {1}: update.targetVersion
-#: src/renderer/views/SettingsOverlay/parts/ModelOrderSection.tsx
+#: src/renderer/views/SettingsOverlay/parts/ProviderOrderRows.tsx
 msgid "Updating {0} to v{1}"
 msgstr "Atualizando {0} para v{1}"
 
@@ -22358,7 +22420,7 @@ msgstr "Atualizando provedores ({0} de {1} concluídos)"
 #. placeholder {0}: pkg.latestVersion
 #. placeholder {0}: update.targetVersion
 #: src/renderer/components/providers/opencode/OpenCodePluginCards.tsx
-#: src/renderer/views/SettingsOverlay/parts/ModelOrderSection.tsx
+#: src/renderer/views/SettingsOverlay/parts/ProviderOrderRows.tsx
 msgid "Updating to v{0}"
 msgstr "Atualizando para v{0}"
 
@@ -22538,6 +22600,11 @@ msgstr "Usar sessão detectada?"
 #: src/renderer/components/providers/devin/profileSettings.tsx
 msgid "Use Devin's main account"
 msgstr "Usar a conta principal do Devin"
+
+#: src/renderer/views/SettingsOverlay/parts/AppearanceSettings.tsx
+#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndex.ts
+msgid "Use distinct colors for default project letter badges instead of neutral tiles."
+msgstr "Usar cores distintas nos emblemas de letra padrão dos projetos em vez de blocos neutros."
 
 #: src/renderer/views/ProjectSettingsOverlay/parts/PluginsSection.tsx
 msgid "Use global (off)"

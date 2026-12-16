@@ -45,9 +45,12 @@ unchanged base before attributing it.
 
 Use `commit`, then `create-pr` for the intended changes and their evidence. Finalize requests readiness, so create
 or mark the PR ready after local verification. Prefer Poracode's `git_*` and `gh_*` tools; use `gh_get_pr` after any
-CLI-only PR edit or attachment upload to keep its UI synchronized. Read the actual schemas on older hosts.
+CLI-only operation to keep its UI synchronized. Read the actual schemas on older hosts.
 
-Poll the PR's checks at a reasonable interval and keep the user informed while waiting. Inspect failed check logs,
+Wait for the PR's checks with `gh_get_pr` and `waitForChecks: true` where the host offers it, calling it again
+only while checks are pending and none failed. If the list is empty, inspect `checksNote` and verify the head
+and repository requirements before waiting again. On older hosts poll at a reasonable interval. Keep the user informed
+while waiting. Inspect failed check logs with `github_actions` and `action: "get_log"`,
 diagnose the cause, fix in-scope failures, verify the fix by rerunning the failing tests locally rather than the whole
 suite, add a follow-up commit, push, and update the PR description and screenshots if needed. Restart CI assessment
 for every new head SHA. Do not treat an empty check list, stale green status from an earlier SHA, a cancelled run, or
@@ -62,9 +65,11 @@ Call `poracode_run` with `operation: "gh_merge_pr"`, the configured merge method
 verified SHA to reject a concurrent push atomically (call `poracode_discover({ operations: ["gh_merge_pr"] })` if you
 need its schema). On older hosts without that
 field, use `gh pr merge <number> --<method> --match-head-commit <verifiedSha>`, then refresh internally.
-A successful command may only queue a merge. Read back with `gh_get_pr` until GitHub actually reports `pr.state: merged`
-(or use an exact-number CLI read on an older host), and
-refresh `git_status` for the same worktree. Claim completion only after observing the merged state.
+A successful command may only queue a merge. While `isInMergeQueue` is true, wait with `gh_get_pr` and
+`waitForMergeQueue: true` (do not use `gh event listen`, which omits merge-queue removal events, or manual polling
+loops) until GitHub reports `pr.state: merged` or `mergeQueueOutcome: removed` (on older hosts, read back by exact PR
+number). If removed, inspect the merge-group failure or conflict before repairing and re-entering. Refresh `git_status`
+for the same worktree and claim completion only after observing the merged state.
 
 Stop for a real blocker: missing authorization or credentials, required human approval, unavailable required QA or
 screenshots the chosen level requires,

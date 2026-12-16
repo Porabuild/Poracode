@@ -177,12 +177,26 @@ export function PaneDragActivator(props: {
    * actions into a pane drag surface and eat the native window-drag region.
    */
   grow?: boolean;
+  /**
+   * Keep the icon container unshrunk when a sibling button owns the title slot;
+   * otherwise `min-w-0` lets Flexbox compress the 24px icon box on long prompts.
+   */
+  shrink?: boolean;
   onFocus?: React.FocusEventHandler<HTMLDivElement> | undefined;
   onBlur?: React.FocusEventHandler<HTMLDivElement> | undefined;
   onKeyDown?: React.KeyboardEventHandler<HTMLDivElement> | undefined;
   children: ReactNode;
 }) {
-  const { handleRef, labelledBy, grow = false, onFocus, onBlur, onKeyDown, children } = props;
+  const {
+    handleRef,
+    labelledBy,
+    grow = false,
+    shrink = true,
+    onFocus,
+    onBlur,
+    onKeyDown,
+    children,
+  } = props;
   const draggable = handleRef !== undefined;
   return (
     // eslint-disable-next-line jsx-a11y/no-static-element-interactions -- dnd-kit registration makes this element the role=button drag activator only while draggable, and the status focus handlers are passed only then.
@@ -198,7 +212,7 @@ export function PaneDragActivator(props: {
         draggable
           ? " poracode-content-over-drag-region cursor-grab select-none rounded active:cursor-grabbing"
           : ""
-      }${grow ? " flex-1" : ""}`}
+      }${grow ? " flex-1" : ""}${shrink ? "" : " shrink-0"}`}
     >
       {children}
     </div>

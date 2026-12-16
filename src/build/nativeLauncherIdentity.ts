@@ -4,10 +4,14 @@ import { join, relative, resolve, sep } from "node:path";
 import { readBoundedRuntimeFileSync } from "../shared/readBoundedRuntimeFile.ts";
 import { hasExecdFileCustody } from "../shared/execdArtifact.ts";
 
+/** Links the Windows icon and version block into every launcher. */
+const windowsResourceSourceDirectory = "native/crates/poracode-winres";
+
 export const execdSourceDirectories = [
   "native/execd",
   "native/crates/poracode-framing",
   "native/crates/poracode-terminal",
+  windowsResourceSourceDirectory,
 ] as const;
 
 /** Inputs that determine a workspace-built launcher, including its build driver. */
@@ -50,6 +54,7 @@ export function nativeLauncherSourceFiles(
     for (const directory of execdSourceDirectories) visit(resolve(root, directory));
   } else {
     visit(resolve(root, "native", name));
+    visit(resolve(root, windowsResourceSourceDirectory));
   }
   if (name === "execd")
     for (const file of files)

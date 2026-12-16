@@ -86,6 +86,7 @@ vi.mock("@/renderer/hooks/useHostAgentStatuses", async (importOriginal) => ({
 }));
 
 vi.mock("@/renderer/components/providers/settings/agentManagementHost", () => ({
+  LOCAL_AGENT_MANAGEMENT_HOST: { key: "local", isRemote: false },
   agentManagementHostForMachine: () => ({ connectionKey: undefined }),
 }));
 
@@ -93,6 +94,7 @@ vi.mock("@/renderer/components/providers/settings/useProviderUpdates", () => ({
   useProviderUpdates: () => ({
     entryFor: () => fixture.entry,
     outdatedKinds: fixture.outdatedKinds,
+    isChecking: false,
     isUpdatingAll: false,
     updateAllProgress: undefined,
     updateKind: () => undefined,
@@ -102,6 +104,8 @@ vi.mock("@/renderer/components/providers/settings/useProviderUpdates", () => ({
 
 vi.mock("@dnd-kit/react", () => ({
   DragDropProvider: (props: { children?: ReactNode }) => <>{props.children}</>,
+  PointerSensor: { configure: () => ({}) },
+  KeyboardSensor: { configure: () => ({}) },
 }));
 
 vi.mock("@dnd-kit/react/sortable", () => ({
@@ -150,7 +154,7 @@ function expectRuntimeLines(title: string, lines: string[]): HTMLElement {
 function providerHeights() {
   const header = screen.getByText("Providers").parentElement;
   const row = screen
-    .getByRole("button", { name: "Reorder Claude Code" })
+    .getByRole("button", { name: "Claude Code" })
     .closest<HTMLElement>(".content-surface-row");
   if (!header || !row) throw new Error("provider header or row missing");
   return {
@@ -239,14 +243,18 @@ it("keeps a long update target inside the ledger at a constrained row width", ()
     ],
   );
   const row = screen
-    .getByRole("button", { name: "Reorder Claude Code" })
+    .getByRole("button", { name: "Claude Code" })
     .closest<HTMLElement>(".content-surface-row");
   if (!row) throw new Error("provider row missing");
   const rowRect = row.getBoundingClientRect();
   const ledgerRect = ledger.getBoundingClientRect();
+  const updateRect = screen
+    .getByRole("button", { name: "Update Claude Code" })
+    .getBoundingClientRect();
   expectNear(rowRect.height, 36);
   expectNear(ledgerRect.height, 26);
-  expect(ledgerRect.width).toBeLessThanOrEqual(rowRect.width * 0.45 + 1);
+  expect(ledgerRect.right).toBeLessThanOrEqual(rowRect.right + 0.5);
+  expect(updateRect.right).toBeLessThanOrEqual(rowRect.right + 0.5);
   const currents = Array.from(ledger.children).map((line) => line.children[1]);
   expect(
     currents.some((current) => current !== undefined && current.scrollWidth > current.clientWidth),
@@ -261,4 +269,26 @@ it("keeps a long update target inside the ledger at a constrained row width", ()
     expect(rect.right).toBeLessThanOrEqual(ledgerRect.right + 0.5);
     expect(rect.right).toBeLessThanOrEqual(rowRect.right);
   }
+});
+
+it("wraps header controls and preserves compact row touch heights at 360px", () => {
+  document.documentElement.setAttribute("data-compact-layout", "");
+  const [cli] = fixture.entry.runtimeUpdate.runtimes;
+  if (!cli) throw new Error("runtime fixture missing");
+  cli.latestVersion = "1.3.0";
+  cli.updateAvailable = true;
+  fixture.entry.runtimeUpdate.updateAvailable = true;
+  fixture.outdatedKinds.push("claude");
+
+  renderWithI18n(<Section width={360} />);
+
+  const header = screen.getByText("Providers").parentElement;
+  const row = screen
+    .getByRole("button", { name: "Claude Code" })
+    .closest<HTMLElement>(".content-surface-row");
+  expect(header).not.toBeNull();
+  expect(row).not.toBeNull();
+  expect(header!.scrollWidth).toBeLessThanOrEqual(header!.clientWidth + 1);
+  expect(row!.getBoundingClientRect().height).toBeGreaterThanOrEqual(44);
+  expect(screen.getByRole("button", { name: "Update all (1)" })).toBeVisible();
 });

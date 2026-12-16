@@ -24,7 +24,9 @@ export function socketMatchesTrustedProxy(
     }
     const slash = entry.lastIndexOf("/");
     const network = entry.slice(0, slash);
-    const prefix = Number(entry.slice(slash + 1));
+    const prefixText = entry.slice(slash + 1);
+    if (!/^\d+$/u.test(prefixText)) continue;
+    const prefix = Number(prefixText);
     const networkVersion = isIP(network);
     if (networkVersion === 0 || !Number.isInteger(prefix)) continue;
     const checkVersion = isIP(normalized);

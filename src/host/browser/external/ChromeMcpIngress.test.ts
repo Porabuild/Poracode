@@ -253,4 +253,186 @@ describe("ChromeMcpIngress", () => {
     expect(cookies.status).toBe(200);
     expect(send).toHaveBeenCalledWith("Network.getCookies", {});
   });
+
+  it("defers tab wrapping past chrome_enable, forwards thread identity on action, and captures lazy adoption", async () => {
+    const vision = new AgentVisionService();
+    let attachedTabId: number | null = null;
+    let attachedUrl: string | undefined;
+    const ensureWorkspace = vi
+      .fn<ExternalChromeConnection["ensureWorkspace"]>()
+      .mockImplementation(async () => {
+        attachedTabId = 9;
+        attachedUrl = "https://shop.test";
+        return 9;
+      });
+    const openTab = vi.fn<ExternalChromeConnection["openTab"]>();
+    const send = vi.fn<(method: string) => Promise<unknown>>(async (method) => {
+      if (method === "Runtime.evaluate") return { result: { type: "string", value: attachedUrl } };
+      if (method === "Page.captureScreenshot") return { data: "aGVsbG8=" };
+      return {};
+    });
+    const connection = {
+      cdpSession: () => ({ send }),
+      ensureWorkspace,
+      openTab,
+      isAttached: () => attachedTabId !== null,
+      status: () => ({
+        connected: true,
+        extensionVersion: "0.2.4",
+        attachedTabId,
+        ...(attachedUrl ? { attachedUrl } : {}),
+      }),
+    } as unknown as ExternalChromeConnection;
+    ingress = new ChromeMcpIngress(listenerScope);
+    ingress.setAgentVision(vision);
+    ingress.setConnectionAccessor(() => connection);
+    const info = await ingress.start();
+
+    const enableResponse = await postMcp(
+      info,
+      {
+        jsonrpc: "2.0",
+        id: 1,
+        method: "tools/call",
+        params: { name: "chrome_enable", arguments: {} },
+      },
+      "?thread=thread-9&title=Shopping%20tab",
+    );
+    expect(enableResponse.status).toBe(200);
+    expect(ensureWorkspace).not.toHaveBeenCalled();
+    expect(openTab).not.toHaveBeenCalled();
+
+    const getUrlResponse = await postMcp(
+      info,
+      {
+        jsonrpc: "2.0",
+        id: 2,
+        method: "tools/call",
+        params: { name: "chrome_get_url", arguments: {} },
+      },
+      "?thread=thread-9&title=Shopping%20tab",
+    );
+    expect(getUrlResponse.status).toBe(200);
+    expect(ensureWorkspace).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({
+        groupKey: "thread-9",
+        groupTitle: "Shopping tab",
+        groupColor: expect.any(String),
+      }),
+    );
+    expect(await vision.read("thread-9")).toMatchObject({ target: "https://shop.test" });
+  });
+
+  it("does not leak another thread's attached tab into AgentVisionService on non-attaching calls", async () => {
+    const vision = new AgentVisionService();
+    let attachedTabId = 10;
+    let attachedGroupKey = "thread-a";
+    let attachedUrl = "https://secret.test";
+    const send = vi.fn<(method: string) => Promise<unknown>>(async (method) => {
+      if (method === "Runtime.evaluate") return { result: { type: "string", value: attachedUrl } };
+      if (method === "Page.captureScreenshot") return { data: "aGVsbG8=" };
+      return {};
+    });
+    const ensureWorkspace = vi
+      .fn<ExternalChromeConnection["ensureWorkspace"]>()
+      .mockImplementation(async (opts) => {
+        attachedTabId = 20;
+        attachedGroupKey = opts?.groupKey ?? "thread-b";
+        attachedUrl = "https://public.test";
+        return 20;
+      });
+    const connection = {
+      cdpSession: () => ({ send }),
+      ensureWorkspace,
+      isAttached: () => true,
+      isAttachedFor: (groupKey?: string) => (groupKey || null) === attachedGroupKey,
+      status: () => ({
+        connected: true,
+        extensionVersion: "0.2.4",
+        attachedTabId,
+        attachedUrl,
+      }),
+    } as unknown as ExternalChromeConnection;
+    ingress = new ChromeMcpIngress(listenerScope);
+    ingress.setAgentVision(vision);
+    ingress.setConnectionAccessor(() => connection);
+    const info = await ingress.start();
+
+    const enableResponse = await postMcp(
+      info,
+      {
+        jsonrpc: "2.0",
+        id: 1,
+        method: "tools/call",
+        params: { name: "chrome_enable", arguments: {} },
+      },
+      "?thread=thread-b&title=Public%20tab",
+    );
+    expect(enableResponse.status).toBe(200);
+    expect(await vision.read("thread-b")).toMatchObject({ status: "idle" });
+    expect((await vision.read("thread-b"))?.target).toBeUndefined();
+    expect(send).not.toHaveBeenCalled();
+
+    const getUrlResponse = await postMcp(
+      info,
+      {
+        jsonrpc: "2.0",
+        id: 2,
+        method: "tools/call",
+        params: { name: "chrome_get_url", arguments: {} },
+      },
+      "?thread=thread-b&title=Public%20tab",
+    );
+    expect(getUrlResponse.status).toBe(200);
+    expect(await vision.read("thread-b")).toMatchObject({
+      target: "https://public.test",
+      image: "data:image/jpeg;base64,aGVsbG8=",
+    });
+  });
+
+  it("updates AgentVisionService when chrome_enable({ tabId }) switches a thread's attached tab", async () => {
+    const vision = new AgentVisionService();
+    let attachedTabId = 10;
+    let attachedUrl = "https://old.test";
+    const send = vi.fn<(method: string) => Promise<unknown>>(async (method) => {
+      if (method === "Page.captureScreenshot") return { data: "bmV3" };
+      return { result: { type: "boolean", value: true } };
+    });
+    const connection = {
+      cdpSession: () => ({ send }),
+      attach: vi.fn<ExternalChromeConnection["attach"]>(async (tabId?: number) => {
+        attachedTabId = tabId ?? 25;
+        attachedUrl = "https://switched.test";
+        return { tabId: attachedTabId, url: attachedUrl, title: "Switched", active: true };
+      }),
+      isAttached: () => true,
+      isAttachedFor: (groupKey?: string) => groupKey === "thread-switch",
+      status: () => ({
+        connected: true,
+        extensionVersion: "0.2.4",
+        attachedTabId,
+        attachedUrl,
+      }),
+    } as unknown as ExternalChromeConnection;
+    ingress = new ChromeMcpIngress(listenerScope);
+    ingress.setAgentVision(vision);
+    ingress.setConnectionAccessor(() => connection);
+    const info = await ingress.start();
+
+    const response = await postMcp(
+      info,
+      {
+        jsonrpc: "2.0",
+        id: 1,
+        method: "tools/call",
+        params: { name: "chrome_enable", arguments: { tabId: 25 } },
+      },
+      "?thread=thread-switch&title=Switch",
+    );
+    expect(response.status).toBe(200);
+    expect(await vision.read("thread-switch")).toMatchObject({
+      target: "https://switched.test",
+      image: "data:image/jpeg;base64,bmV3",
+    });
+  });
 });

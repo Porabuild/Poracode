@@ -19,7 +19,6 @@ vi.mock("@/renderer/bridge", () => ({
 }));
 
 vi.mock("@/renderer/clientRuntime", () => ({
-  isBrowserClientRuntime: () => !window.poracodeHost,
   hasAnyClientBridge: () =>
     Boolean(
       (window as { poracode?: unknown }).poracode ??
@@ -101,5 +100,28 @@ describe("PageLayout Mac window chrome", () => {
     expect(container.getElementsByClassName(macosTrafficLightGutterClass).length).toBeGreaterThan(
       0,
     );
+  });
+
+  it("drops the empty contentHeader on non-macOS Electron only when reclaimContentHeader is enabled", () => {
+    layout.compact = false;
+    host.mac = false;
+    window.poracodeHost = {} as ElectronHostBridge;
+
+    const { container: overlayContainer } = render(
+      <PageLayout title="Poracode" sidebar={<div>sidebar</div>} content={<div>overlay</div>} />,
+    );
+    // Sidebar header + empty contentHeader = 2 overlay headers
+    expect(overlayContainer.getElementsByClassName("poracode-overlay-header")).toHaveLength(2);
+
+    const { container: mainContainer } = render(
+      <PageLayout
+        title="Poracode"
+        reclaimContentHeader
+        sidebar={<div>sidebar</div>}
+        content={<div>main</div>}
+      />,
+    );
+    // Only the sidebar header renders; content area starts at y = 0
+    expect(mainContainer.getElementsByClassName("poracode-overlay-header")).toHaveLength(1);
   });
 });

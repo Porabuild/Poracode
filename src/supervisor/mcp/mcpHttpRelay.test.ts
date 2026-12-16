@@ -306,18 +306,24 @@ describe.skipIf(!relayBin)("MCP HTTP relay transport edges", () => {
   });
 
   it("forwards client notifications only after initialize completes", async () => {
+    const arrived = Promise.withResolvers<void>();
     let answerInitialize!: () => void;
     const initializeAnswered = new Promise<void>((resolve) => {
       answerInitialize = resolve;
     });
     const { url, seen } = await endpoint(async (entry, res) => {
-      if (entry.body?.method === "initialize") await initializeAnswered;
+      if (entry.body?.method === "initialize") {
+        arrived.resolve();
+        await initializeAnswered;
+      }
       standard(entry, res);
     });
     const agent = relayTo({ url, headers: {}, timeoutMs: 5000, disabledTools: [] });
 
     const initialized = agent.initialize();
     agent.send({ jsonrpc: "2.0", method: "notifications/initialized" });
+    // Observe the blocked request for the full interval even on a cold relay start.
+    await arrived.promise;
     await new Promise((resolve) => setTimeout(resolve, 30));
     expect(seen.map((entry) => entry.body?.method)).toEqual(["initialize"]);
     answerInitialize();

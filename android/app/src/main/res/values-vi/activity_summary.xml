@@ -21,4 +21,7 @@
     <plurals name="rich_chat_activity_mcp">
         <item quantity="other">%d MCP</item>
     </plurals>
+    <plurals name="rich_chat_activity_plan">
+        <item quantity="other">%1$d kế hoạch</item>
+    </plurals>
 </resources>

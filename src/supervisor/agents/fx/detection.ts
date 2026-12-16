@@ -38,7 +38,7 @@ export const fxDefaultCapabilities: AgentCapability = {
   liveInputMode: "terminal",
   presentationMode: "terminal",
   presentationModes: ["terminal", "gui"],
-  defaultApprovalPolicy: "auto",
+  defaultApprovalPolicy: "bypassPermissions",
   bypassPermissions: { approvalPolicy: "bypassPermissions" },
   autoApproval: { approvalPolicy: "auto" },
   mcpScope: { terminal: "none", gui: "launch" },

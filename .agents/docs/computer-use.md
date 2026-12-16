@@ -59,11 +59,15 @@ app's computer-use state directory, not the repository.
 The bundled `computer-use` plugin (`resources/plugins/computer-use/`) has three
 agent-facing surfaces, loaded together only on an `@Computer Use` mention.
 
-| Surface                                | When the agent sees it                                                                                    | What belongs there                                                                                                                                                                                                                                                                                                             |
-| -------------------------------------- | --------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| MCP instructions + tool schemas        | Every thread with the `computer_use` server attached (composer toggle, mention, or an always-on provider) | The result contract: background-only before takeover, reading `delivery` / `refused` / `verified`, tree conventions, browser recovery, scroll platform split, enable/disable, locked screen. Names the plugin `coreSkill` and says to load it first; must still work if the agent does not. `api` returns the same skill name. |
-| Core skill `computer-use`              | `@Computer Use` mention, a catalog pick, or after MCP initialize/`api` told the agent to load it          | When to use these tools vs Browser/API, the inspect → enable → act → verify → disable loop, boundaries, reporting. Not a second copy of the tree or verified contract.                                                                                                                                                         |
-| Supporting skill `desktop-app-testing` | Catalog pick or an explicit ask to walk an app through a flow                                             | The test plan: predict, drive, prove, report. Points at the core skill for the tool contract.                                                                                                                                                                                                                                  |
+- **MCP instructions + tool schemas**
+  - When the agent sees it: Every thread with the `computer_use` server attached (composer toggle, mention, or an always-on provider)
+  - What belongs there: The result contract: background-only before takeover, reading `delivery` / `refused` / `verified`, tree conventions, browser recovery, scroll platform split, enable/disable, locked screen. Names the plugin `coreSkill` and says to load it first; must still work if the agent does not. `api` returns the same skill name.
+- **Core skill `computer-use`**
+  - When the agent sees it: `@Computer Use` mention, a catalog pick, or after MCP initialize/`api` told the agent to load it
+  - What belongs there: When to use these tools vs Browser/API, the inspect → enable → act → verify → disable loop, boundaries, reporting. Not a second copy of the tree or verified contract.
+- **Supporting skill `desktop-app-testing`**
+  - When the agent sees it: Catalog pick or an explicit ask to walk an app through a flow
+  - What belongs there: The test plan: predict, drive, prove, report. Points at the core skill for the tool contract.
 
 Enabling the plugin in Settings only makes the skills available; it does not
 attach the MCP. The `+` menu Computer Use toggle attaches the MCP (and so the
@@ -192,12 +196,26 @@ through another driver.
 
 ## Platform notes
 
-| Platform             | Background routes                                                                        | Capture                                                                           | Accessibility | Limits                                                                                                                                                                                                                                                         |
-| -------------------- | ---------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------- | ------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Windows              | UI Automation (`AutoSetFocus=false`), then window messages; foreground uses `SendInput`  | `PrintWindow`, then Windows Graphics Capture                                      | UI Automation | Modifier chords, elevated targets, and secure desktops are refused in background. Background input to a Chromium window carries `chromium_synthetic_input_may_be_ignored`.                                                                                     |
-| macOS                | AX actions, then process-targeted CoreGraphics events; foreground uses the HID event tap | ScreenCaptureKit on current macOS, legacy CoreGraphics on older supported systems | AXUIElement   | Accessibility and Screen Recording need manually granted TCC access; capability checks never open permission prompts. Chromium/Electron coordinate gestures without a semantic AX action are refused in background. See [locked screen](#macos-locked-screen). |
-| Linux X11/XWayland   | Core X11 events; foreground uses XTEST                                                   | XComposite when redirected                                                        | AT-SPI        | Decoration coordinates and targets without the needed core-event selections are refused; XI2-only toolkits usually need element tools or foreground input.                                                                                                     |
-| Linux native Wayland | AT-SPI semantic actions; foreground coordinate input uses the portal                     | Screenshot portal cropped to AT-SPI bounds                                        | AT-SPI        | Portal permission and a shared monitor are required; raw background coordinate injection is unavailable by design.                                                                                                                                             |
+- **Windows**
+  - Background routes: UI Automation (`AutoSetFocus=false`), then window messages; foreground uses `SendInput`
+  - Capture: `PrintWindow`, then Windows Graphics Capture
+  - Accessibility: UI Automation
+  - Limits: Modifier chords, elevated targets, and secure desktops are refused in background. Background input to a Chromium window carries `chromium_synthetic_input_may_be_ignored`.
+- **macOS**
+  - Background routes: AX actions, then process-targeted CoreGraphics events; foreground uses the HID event tap
+  - Capture: ScreenCaptureKit on current macOS, legacy CoreGraphics on older supported systems
+  - Accessibility: AXUIElement
+  - Limits: Accessibility and Screen Recording need manually granted TCC access; capability checks never open permission prompts. Chromium/Electron coordinate gestures without a semantic AX action are refused in background. See [locked screen](#macos-locked-screen).
+- **Linux X11/XWayland**
+  - Background routes: Core X11 events; foreground uses XTEST
+  - Capture: XComposite when redirected
+  - Accessibility: AT-SPI
+  - Limits: Decoration coordinates and targets without the needed core-event selections are refused; XI2-only toolkits usually need element tools or foreground input.
+- **Linux native Wayland**
+  - Background routes: AT-SPI semantic actions; foreground coordinate input uses the portal
+  - Capture: Screenshot portal cropped to AT-SPI bounds
+  - Accessibility: AT-SPI
+  - Limits: Portal permission and a shared monitor are required; raw background coordinate injection is unavailable by design.
 
 ### Browser and Electron windows
 

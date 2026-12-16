@@ -1,6 +1,6 @@
-import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { realpath, stat, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { isAbsolute, relative, sep, join } from "node:path";
 import {
   type ProjectLocation,
   type PrCheck,
@@ -18,6 +18,9 @@ import {
   type GhListAccountsResult,
   type GhListPullRequestsResult,
   type GhListReposResult,
+  type GhGetWorkflowRunLogPayload,
+  type ForgeSetPrAutoMergePayload,
+  type PrAttachment,
   type GhGetWorkflowRunResult,
   type GhGetWorkflowDefinitionResult,
   type GhListWorkflowRunsResult,
@@ -52,6 +55,7 @@ export { aggregateChecksStatus, mapGitHubApiRepo, parseGhAuthAccounts } from "./
 import { buildAgentCommand, primeProjectShellEnv } from "./agents/base";
 import type { RemoteBranchHead } from "./forges/types";
 import { getLocationIdentity, resolveClonedProjectPath } from "./git/exec";
+import { isTransientProcessFailure } from "./processFailure";
 import type { WslBridgeClient, WslProcessExecResult } from "./wsl/bridge/client";
 
 const GH_TIMEOUT = 30_000;
@@ -233,10 +237,36 @@ export class GhUnavailableError extends Error {
 
 export function classifyError(error: unknown, operation: string): Error {
   if (error instanceof GhUnavailableError) return error;
-  const msg = error instanceof Error ? error.message : String(error);
-  const lower = msg.toLowerCase();
+  const topMsg = error instanceof Error ? error.message : String(error);
+
+  const seen = new Set<unknown>();
+  const textParts: string[] = [];
+  let hasEnoent = false;
+  let current: unknown = error;
+  while (current !== undefined && current !== null && !seen.has(current)) {
+    seen.add(current);
+    if (current instanceof GhUnavailableError) return current;
+    if (typeof current !== "object") {
+      textParts.push(String(current));
+      break;
+    }
+    const details = current as {
+      code?: unknown;
+      message?: unknown;
+      stderr?: unknown;
+      cause?: unknown;
+    };
+    if (details.code === "ENOENT") hasEnoent = true;
+    if (typeof details.message === "string") textParts.push(details.message);
+    if (typeof details.stderr === "string") textParts.push(details.stderr);
+    current = details.cause;
+  }
+
+  const combined = textParts.join("\n");
+  const lower = combined.toLowerCase();
 
   if (
+    hasEnoent ||
     lower.includes("command not found") ||
     // A shell's "gh: not found", not gh api's own "gh: Not Found (HTTP 404)".
     (lower.includes("gh: not found") && !lower.includes("(http 404)")) ||
@@ -251,7 +281,7 @@ export function classifyError(error: unknown, operation: string): Error {
   // Account-scoped failures name the account; keep them actionable instead of
   // collapsing into the generic "not authenticated" message below.
   if (lower.includes("couldn't access the github account")) {
-    return error instanceof Error ? error : new Error(msg);
+    return error instanceof Error ? error : new Error(topMsg);
   }
 
   if (
@@ -268,7 +298,7 @@ export function classifyError(error: unknown, operation: string): Error {
     );
   }
 
-  return new Error(`gh ${operation} failed: ${msg}`, { cause: error });
+  return new Error(`gh ${operation} failed: ${topMsg}`, { cause: error });
 }
 
 type GhScope = "project" | "runtime";
@@ -429,16 +459,14 @@ async function runGh(
   // Only a repository selected by Poracode may override the Git repository at cwd.
   if (projectEnv) delete projectEnv.GH_REPO;
   const direct = machineReadable || scopedPosix || projectEnv !== undefined;
-  const { stdout } = await runNativeCommand(
-    direct ? "gh" : spec.command,
-    direct ? args : spec.args,
-    {
-      timeout: timeoutMs,
-      ...(cwd ? { cwd } : {}),
-      ...(options?.maxBufferBytes ? { maxBuffer: options.maxBufferBytes } : {}),
-      env: { ...env, ...options?.env },
-    },
-  );
+  const directCommand =
+    direct && !/^(?:.*[\\/])?gh(?:\.(?:exe|com))?$/i.test(spec.command) ? "gh" : spec.command;
+  const { stdout } = await runNativeCommand(directCommand, direct ? args : spec.args, {
+    timeout: timeoutMs,
+    ...(cwd ? { cwd } : {}),
+    ...(options?.maxBufferBytes ? { maxBuffer: options.maxBufferBytes } : {}),
+    env: { ...env, ...options?.env },
+  });
   return stdout;
 }
 
@@ -530,6 +558,20 @@ function extractStdout(error: unknown): string {
 function isPendingPrChecksResult(error: unknown): boolean {
   if (!error || typeof error !== "object" || !("code" in error)) return false;
   return (error as { code?: unknown }).code === 8 && extractStdout(error).trim().startsWith("[");
+}
+
+/**
+ * `gh pr checks` exits non-zero with "no checks reported on the '<branch>'
+ * branch" until the forge registers the first check, which is the normal state
+ * right after a pull request opens. That is an empty list, not a failure.
+ */
+function isNoPrChecksReportedResult(error: unknown): boolean {
+  const message = error instanceof Error ? error.message : "";
+  const stderr =
+    error && typeof error === "object" && "stderr" in error
+      ? String((error as { stderr: unknown }).stderr ?? "")
+      : "";
+  return /no checks reported on the '.*' branch/iu.test(`${message}\n${stderr}`);
 }
 
 /** Stable cache key for {@link GitHubService.viewerLoginCache}. */
@@ -730,8 +772,16 @@ export class GitHubService {
     } else {
       try {
         token = (await service.runGh(location, ["auth", "token", "--hostname", url.host])).trim();
-      } catch {
-        throw new Error(sharedMsg("forge.credentials"));
+      } catch (error) {
+        const classified = classifyError(error, "auth token");
+        if (
+          classified instanceof GhUnavailableError ||
+          isTransientProcessFailure(error) ||
+          /could not (?:load|read) the project's direnv environment/i.test(classified.message)
+        ) {
+          throw classified;
+        }
+        throw new Error(sharedMsg("forge.credentials"), { cause: error });
       }
     }
     if (!token) throw new Error(sharedMsg("forge.credentials"));
@@ -743,9 +793,8 @@ export class GitHubService {
         repositoryEnvironment.GH_REPO,
       ),
     };
-    const login = await service.getViewerLogin(location, true);
+    const login = await service.readAuthenticatedViewerLogin(location);
     if (account && login !== account.login) throw new Error(sharedMsg("forge.accountMismatch"));
-    if (!login) throw new Error(sharedMsg("forge.credentials"));
     return {
       service,
       host: url.origin,
@@ -1077,6 +1126,24 @@ export class GitHubService {
     }
   }
 
+  private async readAuthenticatedViewerLogin(location: ProjectLocation): Promise<string> {
+    const key = locationKey(location);
+    let stdout: string;
+    try {
+      stdout = await this.runGh(location, ["api", "user", "--jq", ".login"]);
+    } catch (error) {
+      this.viewerLoginCache.delete(key);
+      throw classifyError(error, "api user");
+    }
+    const login = stdout.trim();
+    if (!login) {
+      this.viewerLoginCache.delete(key);
+      throw new Error(sharedMsg("forge.credentials"));
+    }
+    this.viewerLoginCache.set(key, login);
+    return login;
+  }
+
   private async getViewerLogin(
     location: ProjectLocation,
     forceRefresh = false,
@@ -1087,10 +1154,7 @@ export class GitHubService {
       if (cached !== undefined) return cached ?? undefined;
     }
     try {
-      const stdout = await this.runGh(location, ["api", "user", "--jq", ".login"]);
-      const login = stdout.trim();
-      this.viewerLoginCache.set(key, login || null);
-      return login || undefined;
+      return await this.readAuthenticatedViewerLogin(location);
     } catch {
       this.viewerLoginCache.set(key, null);
       return undefined;
@@ -1304,6 +1368,45 @@ export class GitHubService {
     }
   }
 
+  async attachPrFiles(location: ProjectLocation, prNumber: number, attachments: PrAttachment[]) {
+    const root = await realpath(location.kind === "wsl" ? location.uncPath : location.path);
+    const args = ["pr", "edit", String(prNumber)];
+    for (const { path, alt } of attachments) {
+      if (isAbsolute(path) || path.includes(":") || path.split(/[\\/]/u).includes(".."))
+        throw new Error("Use a checkout-relative attachment path.");
+      const file = await realpath(join(root, path));
+      const local = relative(root, file);
+      if (
+        isAbsolute(local) ||
+        local.startsWith(".." + sep) ||
+        local.includes("#") ||
+        !/\.(png|jpe?g|gif|webp|mov|mp4|webm)$/iu.test(local) ||
+        !(await stat(file)).isFile()
+      )
+        throw new Error("Attach only image or video files inside the checkout.");
+      args.push("--attach", "./" + local.split(sep).join("/") + (alt ? "#" + alt : ""));
+    }
+    try {
+      await this.runGh(location, args);
+    } catch (error) {
+      throw classifyError(error, "pr edit --attach");
+    }
+  }
+
+  async setPrAutoMerge(
+    location: ProjectLocation,
+    { prNumber, enabled, method, expectedHeadSha }: ForgeSetPrAutoMergePayload,
+  ) {
+    const args = ["pr", "merge", String(prNumber), enabled ? "--auto" : "--disable-auto"];
+    if (enabled && method) args.push("--" + method);
+    if (expectedHeadSha) args.push("--match-head-commit", expectedHeadSha);
+    try {
+      await this.runGh(location, args);
+    } catch (error) {
+      throw classifyError(error, "pr merge");
+    }
+  }
+
   async mergePr(
     location: ProjectLocation,
     prNumber: number,
@@ -1423,6 +1526,7 @@ export class GitHubService {
       try {
         stdout = await this.runGh(location, ["pr", "checks", branch, "--json", PR_CHECK_FIELDS]);
       } catch (err) {
+        if (isNoPrChecksReportedResult(err)) return { checks: [] };
         if (!isPendingPrChecksResult(err)) throw err;
         stdout = extractStdout(err);
       }
@@ -1803,6 +1907,35 @@ export class GitHubService {
       return result;
     } catch (err) {
       throw classifyError(err, "workflow view");
+    }
+  }
+
+  async getWorkflowRunLog({
+    projectLocation,
+    runId,
+    jobId,
+    failedOnly,
+    maxChars,
+    ghAccount,
+  }: GhGetWorkflowRunLogPayload) {
+    try {
+      const args = [
+        "run",
+        "view",
+        String(runId),
+        ...(jobId ? ["--job", String(jobId)] : []),
+        failedOnly ? "--log-failed" : "--log",
+      ];
+      const { result } = await this.runActions(projectLocation, ghAccount, (options) =>
+        this.runGh(projectLocation, args, { ...options, maxBufferBytes: PR_DIFF_MAX_BUFFER_BYTES }),
+      );
+      return {
+        log: result.slice(-maxChars),
+        truncated: result.length > maxChars,
+        totalChars: result.length,
+      };
+    } catch (error) {
+      throw classifyError(error, "run view");
     }
   }
 

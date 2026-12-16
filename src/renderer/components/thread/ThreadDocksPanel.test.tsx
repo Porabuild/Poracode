@@ -15,13 +15,20 @@ import { usePanelStore } from "@/renderer/state/panelStore";
 import { useSharedSettings } from "@/renderer/state/sharedSettingsStore";
 import { useProviderUsageStore } from "@/renderer/state/providerUsageStore";
 import { useThreadGoalDockStore } from "@/renderer/state/threadGoalDockStore";
-import { useThreadBackgroundTasksDockStore } from "@/renderer/state/threadBackgroundTasksDockStore";
+import {
+  resetThreadBackgroundTasksDockStore,
+  useThreadBackgroundTasksDockStore,
+} from "@/renderer/state/threadBackgroundTasksDockStore";
 import { useThreadSubAgentDockStore } from "@/renderer/state/threadSubAgentDockStore";
 import { useThreadComposerControlStore } from "@/renderer/state/threadComposerControlStore";
 import { useWorkflowRunStore } from "@/renderer/state/workflowRunStore";
 import { ThreadDocksPanel } from "./ThreadDocksPanel";
 import { ThreadDockBubbles } from "./ThreadDockBubbles";
-import { selectThreadHasDockContent, useThreadDocksSummary } from "./useThreadDocksSummary";
+import {
+  selectThreadHasDockContent,
+  useThreadDocksPanelAvailable,
+  useThreadDocksSummary,
+} from "./useThreadDocksSummary";
 
 // Spy-through: counts panel-triggered index loads while preserving the real
 // loader so the history-walk tests below keep working.
@@ -69,6 +76,11 @@ describe("ThreadDocksPanel", () => {
     expect(screen.getByText(taskLabel)).toBeInTheDocument();
     expect(usePanelStore.getState().threadDocksPanelOpen).toBe(true);
     expect(bubble).toHaveAttribute("aria-pressed", "true");
+    expect(bubble).toHaveClass("poracode-floating-chrome--bubble");
+    expect(bubble).not.toHaveClass(
+      "poracode-floating-chrome--active",
+      "poracode-floating-chrome--bubble-active",
+    );
   });
 
   it("keeps the Agents dock visible for a crew with no runs and edits the roster inline", () => {
@@ -139,10 +151,7 @@ describe("ThreadDocksPanel", () => {
     usePanelStore.setState({ threadDocksPanelOpen: false, threadDocksFocus: null });
     useThreadGoalDockStore.setState({ dismissedByThread: {} });
     useThreadSubAgentDockStore.setState({ dismissedByThread: {} });
-    useThreadBackgroundTasksDockStore.setState({
-      collapsed: false,
-      dismissedTasksKeyByThread: {},
-    });
+    resetThreadBackgroundTasksDockStore();
     useSharedSettings.setState({
       threadDocksPlacement: "right",
       threadDocksOrder: [
@@ -287,6 +296,76 @@ describe("ThreadDocksPanel", () => {
         undefined,
       ),
     ).toBe(false);
+    expect(
+      selectThreadHasDockContent(
+        useAppStore.getState(),
+        "thread-dismissed-agent",
+        undefined,
+        { "agent-1": true },
+        undefined,
+        undefined,
+        true,
+      ),
+    ).toBe(true);
+  });
+
+  it("keeps finished background tasks in ThreadDocksPanel while counting only active tasks in the bubble", () => {
+    usePanelStore.setState({ threadDocksPanelOpen: false, rightPanelTab: "files" });
+    const finished = Array.from({ length: 5 }, (_, i) => ({
+      id: `fin-${i + 1}:100`,
+      taskId: `fin-${i + 1}`,
+      kind: "command" as const,
+      category: "command" as const,
+      description: `Finished task ${i + 1}`,
+      startedAt: 100,
+      finishedAt: 200 + i,
+      status: "completed" as const,
+    }));
+    useThreadBackgroundTasksDockStore.setState({
+      finishedByThread: { "thread-1": finished },
+    });
+    useAppStore.setState({
+      runtimeItemIdsByThread: {},
+      runtimeItemsByIdByThread: {},
+      runtimeBackgroundTasksByThread: {},
+    });
+
+    const { container } = render(
+      <AppProvider>
+        <ThreadDocksPanel threadId="thread-1" />
+        <TaskBubbles />
+      </AppProvider>,
+    );
+
+    // Idle finished tasks surface in ThreadDocksPanel (4 inline + More · 1), with no composer bubble.
+    expect(screen.getByText("Finished task 1")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "More, 1 task" })).toBeInTheDocument();
+    expect(container.querySelector('[data-dock-bubble="backgroundTasks"]')).toBeNull();
+
+    // Mixed: 1 active + 5 finished -> bubble counts only active ("1"); closing while active hides both and recovery restores both.
+    act(() => {
+      useAppStore.setState({
+        runtimeBackgroundTasksByThread: {
+          "thread-1": [{ taskId: "active-1", kind: "command", description: "Active server" }],
+        },
+      });
+    });
+    const bubble = container.querySelector<HTMLButtonElement>(
+      '[data-dock-bubble="backgroundTasks"]',
+    )!;
+    expect(bubble).toHaveTextContent("1");
+    expect(screen.getByRole("button", { name: "Older, 5 tasks" })).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole("button", { name: "Close background tasks" }));
+    expect(screen.queryByText("Active server")).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Older, 5 tasks" })).not.toBeInTheDocument();
+    expect(container.querySelector('[data-dock-bubble="backgroundTasks"]')).toHaveTextContent("1");
+
+    fireEvent.click(
+      container.querySelector<HTMLButtonElement>('[data-dock-bubble="backgroundTasks"]')!,
+    );
+    expect(screen.getByText("Active server")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Older, 5 tasks" })).toBeInTheDocument();
   });
 
   it("shows the running agent loader without composer active-row highlighting", () => {
@@ -780,6 +859,124 @@ describe("ThreadDocksPanel", () => {
         { name: "Subagents" },
       ),
     ).toHaveClass("cursor-grab");
+  });
+
+  it("folds all settled crew runs behind More inside ThreadDocksPanel without showing them inline", () => {
+    const role = {
+      id: "sidekick",
+      label: "Sidekick",
+      selection: { agentKind: "codex", model: "gpt-5.5" },
+    };
+    const binding: ThreadCrewBinding = {
+      version: 1,
+      crewId: "crew-1",
+      name: "Work Crew 1",
+      policy: "crew-only",
+      roles: [role],
+    };
+    const thread = {
+      id: "thread-crew-settled",
+      projectId: "project-1",
+      agentKind: "codex",
+      title: "Crew settled",
+      config: { model: "gpt-5.5", crew: binding },
+      status: "idle",
+      attention: "none",
+      canResumeWithConfig: true,
+      presentationMode: "gui",
+      archived: false,
+      done: false,
+      starred: false,
+      createdAt: "2026-12-12T00:00:00.000Z",
+      updatedAt: "2026-12-12T00:00:00.000Z",
+    } as unknown as Thread;
+
+    const settledOk: RuntimeChatItem = {
+      id: "sub:settled-ok",
+      type: "tool_call",
+      state: "completed",
+      payload: {
+        name: "Codex · GPT-5.5",
+        title: "Add placement_percent dimension",
+        status: "success",
+        isCrossagent: true,
+        crossagentStatus: "completed",
+        crossagentProvider: "codex",
+        subAgentType: "Sidekick",
+      } satisfies ToolCallPayload,
+      streams: {},
+    };
+    const settledFail: RuntimeChatItem = {
+      id: "sub:settled-fail",
+      type: "tool_call",
+      state: "completed",
+      payload: {
+        name: "Codex · GPT-5.5",
+        title: "Placement text counts in the widget",
+        status: "error",
+        isCrossagent: true,
+        crossagentStatus: "failed",
+        crossagentProvider: "codex",
+      } satisfies ToolCallPayload,
+      streams: {},
+    };
+
+    useAppStore.setState({
+      threads: [thread],
+      runtimeItemIdsByThread: { [thread.id]: [settledOk.id, settledFail.id] },
+      runtimeItemsByIdByThread: {
+        [thread.id]: {
+          [settledOk.id]: settledOk,
+          [settledFail.id]: settledFail,
+        },
+      },
+      runtimeStructuralVersionByThread: { [thread.id]: 1 },
+      runtimeBackgroundTasksByThread: {},
+    });
+    useSharedSettings.setState({
+      threadDocksPlacement: "right",
+      threadDocksOrder: ["crossagents"],
+    });
+
+    const { container } = render(
+      <AppProvider>
+        <ThreadDocksPanel threadId={thread.id} />
+      </AppProvider>,
+    );
+
+    const crewSection = container.querySelector<HTMLElement>('[data-dock-kind="crossagents"]')!;
+    expect(within(crewSection).getByRole("button", { name: "Work Crew 1" })).toHaveTextContent("2");
+    expect(screen.queryByText("Add placement_percent dimension")).not.toBeInTheDocument();
+    expect(screen.queryByText("Placement text counts in the widget")).not.toBeInTheDocument();
+
+    const more = within(crewSection).getByRole("button", { name: "More, 2 runs, 1 failed" });
+    expect(more).toHaveAttribute("aria-expanded", "false");
+    fireEvent.click(more);
+
+    expect(more).toHaveAttribute("aria-expanded", "true");
+    expect(screen.getByText("Add placement_percent dimension")).toBeInTheDocument();
+    expect(screen.getByText("Placement text counts in the widget")).toBeInTheDocument();
+
+    fireEvent.click(
+      within(crewSection).getByRole("button", {
+        name: "Remove Add placement_percent dimension from panel",
+      }),
+    );
+    expect(screen.queryByText("Add placement_percent dimension")).not.toBeInTheDocument();
+    expect(screen.getByText("Placement text counts in the widget")).toBeInTheDocument();
+    expect(within(crewSection).getByRole("button", { name: "Work Crew 1" })).toHaveTextContent("1");
+    expect(
+      within(crewSection).getByRole("button", { name: "More, 1 run, 1 failed" }),
+    ).toHaveAttribute("aria-expanded", "true");
+
+    fireEvent.click(
+      within(crewSection).getByRole("button", {
+        name: "Remove Placement text counts in the widget from panel",
+      }),
+    );
+    expect(screen.queryByText("Placement text counts in the widget")).not.toBeInTheDocument();
+    expect(within(crewSection).queryByRole("button", { name: /^More/ })).toBeNull();
+    expect(within(crewSection).getByRole("button", { name: "Work Crew 1" })).toBeInTheDocument();
   });
 
   it("scrolls to Crossagents when focused on agents and no Subagents are visible", () => {
@@ -1373,5 +1570,88 @@ describe("ThreadDocksPanel history index trigger", () => {
     // section has content yet (agents rows may exist only deep in history).
     expect(ensureThreadHistoryIndexLoaded).toHaveBeenCalledTimes(1);
     expect(ensureThreadHistoryIndexLoaded).toHaveBeenCalledWith(threadId);
+  });
+
+  it("does not re-render useThreadDocksPanelAvailable on background task progress updates or extra finished tasks", () => {
+    const onRender = vi.fn<() => void>();
+    function Probe({ onProbeRender }: { onProbeRender: () => void }) {
+      const avail = useThreadDocksPanelAvailable();
+      onProbeRender();
+      return <span data-testid="avail">{String(avail)}</span>;
+    }
+
+    useAppStore.setState({
+      view: { kind: "thread", panes: ["thread-1"] },
+      runtimeItemIdsByThread: {},
+      runtimeItemsByIdByThread: {},
+      runtimeBackgroundTasksByThread: {},
+    });
+
+    render(
+      <AppProvider>
+        <Probe onProbeRender={onRender} />
+      </AppProvider>,
+    );
+    expect(screen.getByTestId("avail")).toHaveTextContent("false");
+    const closedRenders = onRender.mock.calls.length;
+
+    // Progress updates and finished tasks while panel is closed cause zero re-renders.
+    act(() => {
+      useAppStore.getState().applyRuntimeEvent("thread-1", {
+        type: "background_tasks.changed",
+        threadId: "thread-1",
+        tasks: [{ taskId: "b1", kind: "command", description: "run", progress: "10%" }],
+      });
+    });
+    act(() => {
+      useAppStore.getState().applyRuntimeEvent("thread-1", {
+        type: "background_tasks.changed",
+        threadId: "thread-1",
+        tasks: [{ taskId: "b1", kind: "command", description: "run", progress: "20%" }],
+      });
+    });
+    expect(onRender).toHaveBeenCalledTimes(closedRenders);
+
+    // Opening the panel switches availability to true once.
+    act(() => {
+      usePanelStore.getState().openThreadDocksPanel("backgroundTasks");
+    });
+    expect(screen.getByTestId("avail")).toHaveTextContent("true");
+    const openRenders = onRender.mock.calls.length;
+
+    // Streaming progress ticks do not re-render while panel is open.
+    act(() => {
+      useAppStore.getState().applyRuntimeEvent("thread-1", {
+        type: "background_tasks.changed",
+        threadId: "thread-1",
+        tasks: [{ taskId: "b1", kind: "command", description: "run", progress: "50%" }],
+      });
+    });
+    expect(onRender).toHaveBeenCalledTimes(openRenders);
+
+    // Additional finished tasks after finished tasks already exist cause zero re-renders.
+    act(() => {
+      useThreadBackgroundTasksDockStore
+        .getState()
+        .recordFinished(
+          "thread-1",
+          [{ task: { taskId: "f1", kind: "command", description: "done" }, endedBy: "completed" }],
+          100,
+        );
+    });
+    const afterFirstFinishedRenders = onRender.mock.calls.length;
+    act(() => {
+      useThreadBackgroundTasksDockStore.getState().recordFinished(
+        "thread-1",
+        [
+          {
+            task: { taskId: "f2", kind: "command", description: "done 2" },
+            endedBy: "completed",
+          },
+        ],
+        200,
+      );
+    });
+    expect(onRender).toHaveBeenCalledTimes(afterFirstFinishedRenders);
   });
 });

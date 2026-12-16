@@ -31,6 +31,7 @@
   "src/shared/remote/contract/routes/threads.ts": 3,
   "src/shared/remote/contract/routes/workspace.ts": 2,
   "src/shared/settings.ts": 3,
+  "src/supervisor/agents/acp/providerManifest.ts": 15,
   "src/supervisor/crossagentMcp/testHarness.ts": 2,
   "src/supervisor/mcp/ExternalMcpDiscoveryService.ts": 40,
   "src/supervisor/runtime/claudeCredentials.ts": 1,

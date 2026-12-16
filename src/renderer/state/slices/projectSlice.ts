@@ -1,7 +1,6 @@
 import { retainPendingThreadConfigs } from "../pendingThreadConfig";
 import { composerDraftStorage } from "../composerDraftStorage";
-import { areSelectionBindingsEqual } from "@/shared/contracts";
-import { isThreadConfigCrewEqual } from "@/shared/crew";
+import { isThreadConfigEqual } from "@/shared/contracts";
 import type {
   Project,
   ProjectDraftConfig,
@@ -21,6 +20,7 @@ import { msg } from "@/shared/messages";
 import { currentProjectIdentityOptions } from "../projectReferences";
 import { reorderIds, type ReorderPlacement } from "../reorder";
 import { useThreadFollowUpQueueStore } from "../threadFollowUpQueueStore";
+import { useThreadBackgroundTasksDockStore } from "../threadBackgroundTasksDockStore";
 import { forgetTimelineMeasurements } from "../timelineMeasurementCache";
 import { forgetThreadGalleryCache } from "../threadGalleryCache";
 import { confirmPendingThreadInput, retirePendingProviderSwitch } from "../pendingThreadInput";
@@ -33,19 +33,9 @@ function projectDraftConfigEqual(
 ): boolean {
   return (
     a !== undefined &&
-    isThreadConfigCrewEqual(a.crew, b.crew) &&
-    areSelectionBindingsEqual(a.selectionBinding, b.selectionBinding) &&
     a.agentKind === b.agentKind &&
-    a.model === b.model &&
-    a.effort === b.effort &&
-    a.contextSize === b.contextSize &&
-    a.fast === b.fast &&
-    a.thinking === b.thinking &&
-    a.mode === b.mode &&
-    a.approvalPolicy === b.approvalPolicy &&
-    a.approvalsReviewer === b.approvalsReviewer &&
-    a.sandboxMode === b.sandboxMode &&
-    a.worktreeMode === b.worktreeMode
+    a.worktreeMode === b.worktreeMode &&
+    isThreadConfigEqual(a, b)
   );
 }
 
@@ -186,7 +176,8 @@ export const createProjectSlice: SliceCreator<ProjectSlice> = (set, get) => ({
 
     return ensured!;
   },
-  deleteProject: (projectId, options) =>
+  deleteProject: (projectId, options) => {
+    let deletedThreadIds: Set<string> | undefined;
     set((state) => {
       const nextProjects = state.projects.filter((project) => project.id !== projectId);
 
@@ -197,6 +188,7 @@ export const createProjectSlice: SliceCreator<ProjectSlice> = (set, get) => ({
       const projectThreadIds = new Set(
         state.threads.filter((thread) => thread.projectId === projectId).map((thread) => thread.id),
       );
+      deletedThreadIds = projectThreadIds;
       for (const threadId of projectThreadIds) {
         useThreadFollowUpQueueStore.getState().setQueue(threadId, null);
         forgetTimelineMeasurements(threadId);
@@ -257,7 +249,14 @@ export const createProjectSlice: SliceCreator<ProjectSlice> = (set, get) => ({
         projects: nextProjects,
         threads: nextThreads,
         chatPromptAnchorIds: Object.fromEntries(
-          Object.entries(state.chatPromptAnchorIds).filter(([id]) => !projectThreadIds.has(id)),
+          Object.entries(state.chatPromptAnchorIds ?? {}).filter(
+            ([id]) => !projectThreadIds.has(id),
+          ),
+        ),
+        chatScrollToPromptRequests: Object.fromEntries(
+          Object.entries(state.chatScrollToPromptRequests ?? {}).filter(
+            ([id]) => !projectThreadIds.has(id),
+          ),
         ),
         pendingThreadConfigByThreadId: retainPendingThreadConfigs(
           state.pendingThreadConfigByThreadId,
@@ -272,7 +271,12 @@ export const createProjectSlice: SliceCreator<ProjectSlice> = (set, get) => ({
         view: nextView,
         ...(state.lastDraftProjectId === projectId ? { lastDraftProjectId: null } : {}),
       };
-    }),
+    });
+    if (deletedThreadIds && deletedThreadIds.size > 0) {
+      const dockStore = useThreadBackgroundTasksDockStore.getState();
+      for (const threadId of deletedThreadIds) dockStore.clearThread(threadId);
+    }
+  },
   updateProjectDraftConfig: (projectId, draftConfig) =>
     set((state) => {
       const project = state.projects.find((item) => item.id === projectId);

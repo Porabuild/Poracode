@@ -14,7 +14,7 @@ import { watchDeepSeekLogin } from "./terminalLogin";
 registerProviderIcon(providerManifest.kind, DeepSeekIcon);
 registerTerminalLoginCompletion(providerManifest.kind, watchDeepSeekLogin);
 registerConfigNormalizer(providerManifest.kind, ({ config }) =>
-  config.approvalPolicy === "never" ? { approvalPolicy: "auto-review" } : {},
+  config.approvalPolicy === "never" ? { approvalPolicy: "bypassPermissions" } : {},
 );
 registerComposerControls(
   providerManifest.kind,

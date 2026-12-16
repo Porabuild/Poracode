@@ -15,6 +15,7 @@ import type { CanonicalContentBlock, Project, Thread } from "@/shared/contracts"
 import { HOME_PROJECT_ID } from "@/shared/homeScope";
 import { assistantDisplayText } from "@/shared/assistantMessageText";
 import { AppProvider } from "@/renderer/components/ui/provider";
+import { DeferredItemMarkdownInner } from "@/renderer/deferredFeatures";
 import { useAppStore } from "@/renderer/state/appStore";
 import { useComposerBubbleSlotStore } from "@/renderer/state/composerBubbleSlotStore";
 import { useThreadForkStore } from "@/renderer/state/threadForkStore";
@@ -258,8 +259,9 @@ class MockResizeObserver {
   }
 }
 
-beforeAll(() => {
+beforeAll(async () => {
   globalThis.ResizeObserver = MockResizeObserver as unknown as typeof ResizeObserver;
+  await DeferredItemMarkdownInner.preload();
 });
 
 afterAll(() => {

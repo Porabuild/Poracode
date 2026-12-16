@@ -57,7 +57,7 @@ export async function writeFileAtomicAsync(
  * giving up atomic replacement. Retries stay async: the event loop keeps
  * serving timers and cancellation while the lock clears.
  */
-async function renameWithRetry(from: string, to: string): Promise<void> {
+export async function renameWithRetry(from: string, to: string): Promise<void> {
   const retryable = new Set(["EPERM", "EACCES", "EBUSY"]);
   for (let attempt = 0; ; attempt += 1) {
     try {

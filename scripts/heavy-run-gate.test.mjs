@@ -5,7 +5,14 @@ import os from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
-import { acquire, gateBypassReason, release, resolveSlots, tryAcquire } from "./heavy-run-gate.mjs";
+import {
+  acquire,
+  gateBypassReason,
+  release,
+  resolveSlots,
+  tryAcquire,
+  withHeavyGate,
+} from "./heavy-run-gate.mjs";
 
 const gate = fileURLToPath(new URL("./heavy-run-gate.mjs", import.meta.url));
 const owner = (pid = process.pid) => ({ pid, cwd: "x", command: "y" });
@@ -110,4 +117,40 @@ await test("CLI runs a nested gated command directly under a live holder", async
   });
   assert.equal(result.code, 0);
   assert.equal(result.stdout, "none");
+});
+
+await test("withHeavyGate acquires, exposes gate env, and releases even on throw", async (t) => {
+  const root = tempRoot(t);
+  let seenEnv = null;
+  const value = await withHeavyGate(
+    async (extraEnv) => {
+      seenEnv = extraEnv;
+      assert.equal(tryAcquire(root, 1, owner()).dir, undefined);
+      return "ok";
+    },
+    {
+      command: "unit-test",
+      lockRoot: root,
+      env: { PORACODE_HEAVY_GATE_SLOTS: "1" },
+    },
+  );
+  assert.equal(value, "ok");
+  assert.equal(seenEnv.PORACODE_HEAVY_GATE_HELD, String(process.pid));
+  assert.equal(seenEnv.PORACODE_HEAVY_GATE_PEERS, "1");
+  const after = tryAcquire(root, 1, owner());
+  assert.ok(after.dir);
+  release(after);
+
+  await assert.rejects(
+    withHeavyGate(
+      async () => {
+        throw new Error("boom");
+      },
+      { command: "unit-fail", lockRoot: root, env: { PORACODE_HEAVY_GATE_SLOTS: "1" } },
+    ),
+    /boom/,
+  );
+  const afterThrow = tryAcquire(root, 1, owner());
+  assert.ok(afterThrow.dir);
+  release(afterThrow);
 });

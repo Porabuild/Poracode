@@ -1,5 +1,5 @@
 import { getProviderManifest } from "@/renderer/components/providers/providerManifest";
-import { startTransition, useDeferredValue, useId, useRef, useState, type ReactNode } from "react";
+import { useId, useRef, useState, type ReactNode } from "react";
 import type { SavedCrew } from "@/shared/crew";
 import { withCrewPickerItems } from "./parts/crewPickerItems";
 import { Trans, useLingui } from "@lingui/react/macro";
@@ -169,7 +169,6 @@ export function ProviderModelMenu(props: ProviderModelMenuProps) {
   );
   const [sessionRecents, setSessionRecents] = useState<readonly ModelRef[] | undefined>(undefined);
   const [sessionCrews, setSessionCrews] = useState<{ key: string; crews: readonly SavedCrew[] }>();
-  const deferredSearch = useDeferredValue(search);
   const searchRef = useRef<HTMLInputElement>(null);
   const windowedListRef = useRef<WindowedProviderModelListHandle>(null);
   const listboxDomIdPrefix = useId();
@@ -275,8 +274,6 @@ export function ProviderModelMenu(props: ProviderModelMenuProps) {
   // Build the row model only while the popover is open. The composer can mount
   // this control twice for wrap measurement, so closed menus should stay as
   // cheap as a trigger label lookup.
-  const deferredAgentKind = useDeferredValue(currentAgentKind);
-  const deferredModel = useDeferredValue(effectiveCurrentModel);
   const activeFavorites = refsForPresentation(favorites, presentationMode);
   const sectionFavorites = refsForPresentation(
     isOpen ? (sessionFavorites ?? favorites) : favorites,
@@ -296,9 +293,9 @@ export function ProviderModelMenu(props: ProviderModelMenuProps) {
           providers,
           search: searchValue,
           ...(lockedAgentKind ? { lockedAgentKind } : {}),
-          currentAgentKind: deferredAgentKind,
+          currentAgentKind,
           currentProviderKey,
-          currentModel: deferredModel,
+          currentModel: effectiveCurrentModel,
           favorites: sectionFavorites,
           favoriteStateRefs: activeFavorites,
           recents: sectionRecents,
@@ -341,7 +338,7 @@ export function ProviderModelMenu(props: ProviderModelMenuProps) {
     );
   }
 
-  const items = isOpen ? buildItemsForSearch(deferredSearch) : [];
+  const items = isOpen ? buildItemsForSearch(search) : [];
 
   // Highlight the current model wherever it appears (provider section, favorites, recents).
   // Inside a projected family the single family row highlights for any member.
@@ -457,11 +454,17 @@ export function ProviderModelMenu(props: ProviderModelMenuProps) {
         providers.filter((provider) => providerVisibilityKey(provider) === row.hiddenModelsKey),
         {},
       )[row.hiddenModelsKey] ?? [];
+    const models =
+      providers.find(
+        (provider) =>
+          provider.kind === row.providerKind &&
+          (!row.runtimeVariant || provider.runtimeVariant === row.runtimeVariant),
+      )?.capabilities.models ?? [];
     // A family row stands for every member UID, so hide the whole list.
     const pending = addHostHiddenModels(
       connectionKey,
       row.hiddenModelsKey,
-      row.familyModelIds ?? [row.modelId],
+      row.familyModelIds ?? [canonicalProviderModelId(row.providerKind, row.modelId, models)],
       defaultHiddenIds,
     );
     if (pending) void pending.catch((error) => toast.danger(friendlyError(error)));
@@ -475,23 +478,18 @@ export function ProviderModelMenu(props: ProviderModelMenuProps) {
     // selection-binding evidence, and a family-row re-pick may clean a stale
     // record. The owner's complete-config equality check suppresses genuinely
     // unchanged persistence, so this side never second-guesses the event.
-    // Close synchronously so the popover starts unmounting immediately, then
-    // mark the upstream state cascade as a transition so the parent's effort/
-    // context/fast resolution doesn't block the close animation.
     handleOpenChange(false);
-    startTransition(() => {
-      onChange({
-        agentKind: selected.providerKind,
-        model: selected.modelId,
-        ...(selected.presentationMode ? { presentationMode: selected.presentationMode } : {}),
-        ...(selected.presentationMode === "gui" && selected.runtimeVariant
-          ? { runtimeVariant: selected.runtimeVariant }
-          : {}),
-        // Named ephemeral intent: the collapsed family row retains the
-        // family's current member, every exact row (favorites and recents
-        // included, an exact representative row included) selects its UID.
-        selectionIntent: selected.familyModelIds ? "family" : "exact",
-      });
+    onChange({
+      agentKind: selected.providerKind,
+      model: selected.modelId,
+      ...(selected.presentationMode ? { presentationMode: selected.presentationMode } : {}),
+      ...(selected.presentationMode === "gui" && selected.runtimeVariant
+        ? { runtimeVariant: selected.runtimeVariant }
+        : {}),
+      // Named ephemeral intent: the collapsed family row retains the
+      // family's current member, every exact row (favorites and recents
+      // included, an exact representative row included) selects its UID.
+      selectionIntent: selected.familyModelIds ? "family" : "exact",
     });
   }
 
@@ -596,12 +594,7 @@ export function ProviderModelMenu(props: ProviderModelMenuProps) {
           }
           if (e.key === "Enter") {
             e.preventDefault();
-            if (search !== deferredSearch) {
-              const firstSelectable = buildItemsForSearch(search).find(
-                (item) => item.type === "model" || item.type === "crew" || item.type === "new-crew",
-              );
-              selectItem(firstSelectable);
-            } else if (items.length > 0) {
+            if (items.length > 0) {
               windowedListRef.current?.selectActive();
             }
             return;
@@ -625,7 +618,7 @@ export function ProviderModelMenu(props: ProviderModelMenuProps) {
           modelRowHeight={mobile ? MODEL_MENU_ROW_HEIGHT_MOBILE : MODEL_MENU_ROW_HEIGHT}
           mobile={mobile}
           mobileExpanded={mobile && expanded}
-          isSearching={deferredSearch.trim().length > 0}
+          searchQuery={search.trim()}
           {...(optionScope ? { ariaLabel: menuLabel } : {})}
           onActiveChange={setActiveModelItemId}
           modelFastEnabled={modelFastEnabled}

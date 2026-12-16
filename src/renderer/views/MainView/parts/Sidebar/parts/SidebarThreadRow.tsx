@@ -1,10 +1,11 @@
 import { useState } from "react";
-import { useLingui } from "@lingui/react/macro";
+import { Trans, useLingui } from "@lingui/react/macro";
 import { Archive, ChevronDown, Trash2 } from "lucide-react";
 import type { Project } from "@/shared/contracts";
 import { archiveThreads, deleteThreadsAndOwnedWorktrees } from "@/renderer/actions/threadActions";
 import { Button } from "@/renderer/components/common/Button";
 import { ConfirmationPopover } from "@/renderer/components/common/ConfirmationPopover";
+import { CountBadge } from "@/renderer/components/common/CountBadge";
 import { SidebarButton } from "@/renderer/components/common/SidebarButton";
 import { chatRowRailClass } from "@/renderer/components/thread/ChatPane/parts/items/chatRow";
 import { useSharedSettings } from "@/renderer/state/sharedSettingsStore";
@@ -42,60 +43,86 @@ function DoneSectionLabel(props: { row: Extract<SidebarRow, { kind: "section-lab
   };
 
   const hasRemoveAction = row.doneThreads.length > 0;
+  if (isOpen && !hasRemoveAction) setIsOpen(false);
+  const popoverOpen = hasRemoveAction && isOpen;
+  const isHighlighted = !row.collapsed || popoverOpen;
+  const removeOpenTone = isArchive ? "bg-warning/10 text-warning" : "bg-danger/10 text-danger";
+  const removeHoverTone = isArchive
+    ? "hover:bg-warning/10 hover:text-warning"
+    : "hover:bg-danger/10 hover:text-danger";
+  const removeStateClass = popoverOpen
+    ? `pointer-events-auto opacity-100 ${removeOpenTone}`
+    : !row.collapsed
+      ? "pointer-events-auto text-muted/60 opacity-100 group-hover:text-muted"
+      : "pointer-events-none text-muted opacity-0 group-hover:pointer-events-auto group-hover:opacity-100";
 
-  // The archive/delete button is a sibling of the toggle, not a child, so it
-  // sits over a reserved slot between the rule and the chevron.
+  // The toggle button fills the full row underneath; the remove trigger sits
+  // above it so clicking Archive/Delete confirms without toggling Done, while
+  // clicking the label, badge, or chevron passes straight through to toggle.
   return (
-    <div className="group relative flex w-full items-center pb-0.5 pt-2">
+    <div
+      className={`group relative flex h-7 w-full items-center gap-1.5 rounded-3xl px-2 transition-colors ${
+        popoverOpen ? "bg-[var(--row-hover)]" : "hover:bg-[var(--row-hover)]"
+      }`}
+    >
       <button
         type="button"
         aria-expanded={!row.collapsed}
-        className="flex min-w-0 flex-1 items-center gap-2 px-1.5 text-left text-xs font-medium text-muted transition-colors hover:text-foreground"
+        aria-label={t(row.label)}
+        className="absolute inset-0 cursor-default rounded-3xl outline-none focus-visible:focus-ring"
         onClick={() => toggleWorktreeCollapsed(row.collapseKey)}
+      />
+      <span
+        aria-hidden="true"
+        className={`pointer-events-none min-w-0 flex-1 truncate text-xs font-medium transition-colors group-hover:text-foreground ${
+          isHighlighted ? "text-foreground" : "text-muted"
+        }`}
       >
-        <span className="shrink-0">{t(row.label)}</span>
-        <span aria-hidden className="h-px min-w-0 flex-1 bg-[var(--hairline)]" />
-        {hasRemoveAction ? <span aria-hidden className="w-[18px] shrink-0" /> : null}
-        <ChevronDown
-          className={`size-3.5 shrink-0 transition-transform duration-200 ease-[cubic-bezier(0.2,0.8,0.2,1)] motion-reduce:transition-none ${row.collapsed ? "" : "rotate-180"}`}
-        />
-      </button>
+        <Trans>Done</Trans>
+      </span>
       {hasRemoveAction ? (
-        <span className="absolute bottom-0.5 right-7 top-2 flex items-center">
-          <ConfirmationPopover
-            isOpen={isOpen}
-            onOpenChange={setIsOpen}
-            title={actionLabel}
-            body={
-              row.hasProtectedDoneThreads
-                ? isArchive
-                  ? t`Experiment candidates will remain; all other threads in Done will be archived.`
-                  : t`Experiment candidates will remain; all other threads in Done will be permanently deleted.`
-                : isArchive
-                  ? t`All threads in Done will be archived.`
-                  : t`All threads in Done will be permanently deleted.`
-            }
-            actions={[
-              {
-                label: isArchive ? t`Archive` : t`Delete`,
-                variant: isArchive ? "secondary" : "danger",
-                onPress: removeDoneThreads,
-              },
-            ]}
-            trigger={
-              <Button
-                isIconOnly
-                size="sm"
-                variant="ghost"
-                aria-label={actionLabel}
-                className={`size-[18px] min-w-0 p-0 opacity-0 transition-[opacity,color,background-color] group-hover:pointer-events-auto group-hover:opacity-100 focus-visible:pointer-events-auto focus-visible:opacity-100 ${isOpen ? "pointer-events-auto opacity-100" : "pointer-events-none"} ${isArchive ? "hover:bg-warning/10 hover:text-warning" : "hover:bg-danger/10 hover:text-danger"}`}
-              >
-                {isArchive ? <Archive className="size-3.5" /> : <Trash2 className="size-3.5" />}
-              </Button>
-            }
-          />
-        </span>
+        <ConfirmationPopover
+          isOpen={popoverOpen}
+          onOpenChange={setIsOpen}
+          title={actionLabel}
+          body={
+            row.hasProtectedDoneThreads
+              ? isArchive
+                ? t`Experiment candidates will remain; all other threads in Done will be archived.`
+                : t`Experiment candidates will remain; all other threads in Done will be permanently deleted.`
+              : isArchive
+                ? t`All threads in Done will be archived.`
+                : t`All threads in Done will be permanently deleted.`
+          }
+          actions={[
+            {
+              label: isArchive ? t`Archive` : t`Delete`,
+              variant: isArchive ? "secondary" : "danger",
+              onPress: removeDoneThreads,
+            },
+          ]}
+          trigger={
+            <Button
+              isIconOnly
+              size="sm"
+              variant="ghost"
+              aria-label={actionLabel}
+              className={`relative z-10 size-5 min-w-0 shrink-0 rounded-3xl p-0 transition-[opacity,color,background-color] focus-visible:pointer-events-auto focus-visible:opacity-100 ${removeStateClass} ${removeHoverTone}`}
+            >
+              {isArchive ? <Archive className="size-3.5" /> : <Trash2 className="size-3.5" />}
+            </Button>
+          }
+        />
       ) : null}
+      <CountBadge aria-hidden="true" className="pointer-events-none">
+        {row.doneCount}
+      </CountBadge>
+      <ChevronDown
+        aria-hidden="true"
+        className={`pointer-events-none size-3.5 shrink-0 transition-[transform,color] duration-200 ease-[cubic-bezier(0.2,0.8,0.2,1)] motion-reduce:transition-none group-hover:text-foreground ${
+          isHighlighted ? "text-foreground" : "text-muted/75"
+        } ${row.collapsed ? "" : "rotate-180"}`}
+      />
     </div>
   );
 }
@@ -150,7 +177,7 @@ export function SidebarThreadRow(props: {
   }
 
   return (
-    <div className="w-full pb-0.5">
+    <div className={row.kind === "section-label" ? "w-full pt-1 pb-0.5" : "w-full pb-0.5"}>
       {row.kind === "worktree-group" ? (
         <SidebarWorktreeGroup
           group={row.group}

@@ -24,6 +24,8 @@ describe("switchThreadProviderInPlace", () => {
       pendingLaunchUserMessageItemIds: {},
       pendingLaunchProviderSwitches: {},
       pendingLaunchAutomaticPrompts: {},
+      chatScrollToPromptRequests: {},
+      chatPromptAnchorIds: {},
       runtimeItemIdsByThread: {},
       runtimeItemsByIdByThread: {},
       view: { kind: "home" },
@@ -113,6 +115,8 @@ describe("switchThreadProviderInPlace without a note", () => {
       pendingLaunchUserMessageItemIds: {},
       pendingLaunchProviderSwitches: {},
       pendingLaunchAutomaticPrompts: {},
+      chatScrollToPromptRequests: {},
+      chatPromptAnchorIds: {},
       runtimeItemIdsByThread: {},
       runtimeItemsByIdByThread: {},
       view: { kind: "home" },
@@ -173,6 +177,7 @@ describe("switchThreadProviderInPlace without a note", () => {
       expect(isAutomaticUserMessage(painted)).toBe(true);
       // The mark also travels explicitly, so a launch that paints no row sends it.
       expect(state.pendingLaunchAutomaticPrompts[thread.id]).toBe(true);
+      expect(state.chatScrollToPromptRequests[thread.id]).toBeUndefined();
     },
   );
 
@@ -208,6 +213,7 @@ describe("switchThreadProviderInPlace without a note", () => {
     expect(painted.payload).not.toHaveProperty("automatic");
     expect(isAutomaticUserMessage(painted)).toBe(false);
     expect(useAppStore.getState().pendingLaunchAutomaticPrompts).not.toHaveProperty(thread.id);
+    expect(useAppStore.getState().chatScrollToPromptRequests[thread.id]).toBeDefined();
   });
 });
 

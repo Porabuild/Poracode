@@ -288,6 +288,14 @@ export const ghGetWorkflowRunResultSchema = z.object({
   run: githubActionsRunSchema,
 });
 
+export const ghGetWorkflowRunLogResultSchema = z.object({
+  /** The end of the log when it exceeds the requested size. */
+  log: z.string(),
+  truncated: z.boolean(),
+  totalChars: z.number().int().min(0),
+});
+export type GhGetWorkflowRunLogResult = z.infer<typeof ghGetWorkflowRunLogResultSchema>;
+
 export const ghGetPrChecksResultSchema = z.object({
   checks: z.array(prCheckSchema),
 });

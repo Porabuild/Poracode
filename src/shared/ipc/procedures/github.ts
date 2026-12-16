@@ -25,6 +25,8 @@ import {
   ghMarkPrReadyPayloadSchema,
   ghMergePrPayloadSchema,
   ghMergePrAtHeadPayloadSchema,
+  ghGetWorkflowRunLogPayloadSchema,
+  ghGetWorkflowRunLogResultSchema,
   ghPostPrCommentPayloadSchema,
   ghReopenPrPayloadSchema,
   ghRerunWorkflowRunPayloadSchema,
@@ -89,6 +91,8 @@ import type {
   GhMarkPrReadyPayload,
   GhMergePrPayload,
   GhMergePrAtHeadPayload,
+  GhGetWorkflowRunLogPayload,
+  GhGetWorkflowRunLogResult,
   GhPostPrCommentPayload,
   GhReopenPrPayload,
   GhRerunWorkflowRunPayload,
@@ -163,6 +167,17 @@ export const githubProcedures = {
     GhGetWorkflowRunResult,
     "supervisor"
   >("ghGetWorkflowRun", "supervisor", ghGetWorkflowRunPayloadSchema, ghGetWorkflowRunResultSchema),
+  // Host-only: App Controls reads logs on its own supervisor; no remote route exists.
+  ghGetWorkflowRunLog: definePayloadProcedure<
+    GhGetWorkflowRunLogPayload,
+    GhGetWorkflowRunLogResult,
+    "supervisor"
+  >(
+    "ghGetWorkflowRunLog",
+    "supervisor",
+    ghGetWorkflowRunLogPayloadSchema,
+    ghGetWorkflowRunLogResultSchema,
+  ),
   ghGetWorkflowDefinition: definePayloadProcedure<
     GhGetWorkflowDefinitionPayload,
     GhGetWorkflowDefinitionResult,

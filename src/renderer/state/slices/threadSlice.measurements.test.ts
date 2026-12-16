@@ -35,6 +35,7 @@ function createThread(id: string, projectId = "project") {
 
 function cache(id: string) {
   writeTimelineMeasurements(id, signature, [measurement]);
+  useAppStore.getState().requestChatScrollToPrompt(id);
   useAppStore.setState((state) => ({
     chatPromptAnchorIds: { ...state.chatPromptAnchorIds, [id]: "prompt" },
   }));
@@ -50,6 +51,7 @@ beforeEach(() => {
     runtimeItemIdsByThread: {},
     runtimeItemsByIdByThread: {},
     chatPromptAnchorIds: {},
+    chatScrollToPromptRequests: {},
   });
 });
 
@@ -66,6 +68,7 @@ describe("thread measurement snapshot retirement", () => {
     expect(useAppStore.getState().threads.map((thread) => thread.id)).toEqual(["survivor"]);
     expect(readTimelineMeasurements("removed", signature)).toEqual([]);
     expect(useAppStore.getState().chatPromptAnchorIds).toEqual({ survivor: "prompt" });
+    expect(Object.keys(useAppStore.getState().chatScrollToPromptRequests)).toEqual(["survivor"]);
     expect(readTimelineMeasurements("survivor", signature)).toEqual([measurement]);
   });
 
@@ -79,6 +82,7 @@ describe("thread measurement snapshot retirement", () => {
 
     expect(readTimelineMeasurements("already-removed", signature)).toEqual([]);
     expect(useAppStore.getState().chatPromptAnchorIds).toEqual({ survivor: "prompt" });
+    expect(Object.keys(useAppStore.getState().chatScrollToPromptRequests)).toEqual(["survivor"]);
     expect(readTimelineMeasurements("survivor", signature)).toEqual([measurement]);
   });
 
@@ -125,6 +129,10 @@ describe("thread measurement snapshot retirement", () => {
       recent: "prompt",
       active: "prompt",
     });
+    expect(Object.keys(useAppStore.getState().chatScrollToPromptRequests)).toEqual([
+      "recent",
+      "active",
+    ]);
     expect(readTimelineMeasurements("recent", signature)).toEqual([measurement]);
     expect(readTimelineMeasurements("active", signature)).toEqual([measurement]);
   });
@@ -155,6 +163,7 @@ describe("thread measurement snapshot retirement", () => {
     expect(useAppStore.getState().runtimeItemsByIdByThread["removed-a"]?.row).toBeDefined();
     expect(readTimelineMeasurements("removed-a", signature)).toEqual([]);
     expect(useAppStore.getState().chatPromptAnchorIds).toEqual({ survivor: "prompt" });
+    expect(Object.keys(useAppStore.getState().chatScrollToPromptRequests)).toEqual(["survivor"]);
     expect(readTimelineMeasurements("removed-b", signature)).toEqual([]);
     expect(readTimelineMeasurements("survivor", signature)).toEqual([measurement]);
   });

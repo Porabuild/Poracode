@@ -227,6 +227,7 @@ private fun RichActivityRow(item: RichRuntimeItem, text: String, runtime: RichCh
         null
     }
     val images = RichChatUiLogic.images(resolvedItem)
+    val planBody = RichChatUiLogic.planToolBody(resolvedItem)
     val isError = resolvedItem.type == RichItemTypes.ERROR
     val expandedByDefault = isError || resolvedItem.type == RichItemTypes.PLAN || resolvedItem.type == RichItemTypes.GOAL
     var expanded by rememberSaveable(resolvedItem.id) { mutableStateOf(expandedByDefault) }
@@ -243,7 +244,7 @@ private fun RichActivityRow(item: RichRuntimeItem, text: String, runtime: RichCh
     val typeLabel = itemTypeLabel(resolvedItem.type)
     val title = RichChatUiLogic.activityTitle(resolvedItem).ifBlank { typeLabel }
     val typePrefix = typeLabel.takeIf { resolvedItem.type in TYPE_PREFIXED_ACTIVITIES && title != typeLabel }
-    val hasDetails = needsDeferredFetch || mcpApp != null || images.isNotEmpty() || resolvedText.trim() != title.trim()
+    val hasDetails = needsDeferredFetch || mcpApp != null || images.isNotEmpty() || planBody != null || resolvedText.trim() != title.trim()
     val tint = if (isError) colors.danger else colors.muted
     val titleStyle = if (resolvedItem.type == RichItemTypes.COMMAND_EXECUTION) {
         PoracodeTextStyles.monoSummary.copy(fontSize = 12.sp)
@@ -301,6 +302,7 @@ private fun RichActivityRow(item: RichRuntimeItem, text: String, runtime: RichCh
             ) {
                 when {
                     mcpApp != null -> RichMcpAppView(mcpApp, runtime, resolvedText)
+                    planBody != null -> RichPlanToolBodyView(planBody)
                     resolvedItem.type == RichItemTypes.PLAN || resolvedItem.type == RichItemTypes.GOAL -> RichMarkdownView(resolvedText)
                     resolvedText.isNotBlank() -> SelectionContainer {
                         Text(

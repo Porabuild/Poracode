@@ -10,7 +10,8 @@
  * when no overlay is visible.
  */
 
-type Handler = () => void;
+/** Return `false` to decline consuming Escape so the focused control can handle it. */
+type Handler = () => boolean | void;
 
 const stack: Handler[] = [];
 let listenerInstalled = false;
@@ -39,16 +40,16 @@ const FOCUS_RETAINS_ESCAPE =
   '.xterm, .monaco-editor, .poracode-mention-input, [data-overlay-escape-owner], [role="dialog"], [role="alertdialog"], [data-rac][data-trigger]';
 
 function onKeyDown(event: KeyboardEvent): void {
-  if (event.key !== "Escape") return;
+  if (event.key !== "Escape" || event.isComposing || event.keyCode === 229) return;
 
-  const target = event.target as HTMLElement | null;
+  const target = event.target instanceof Element ? event.target : null;
   if (target?.closest(FOCUS_RETAINS_ESCAPE)) return;
 
   const handler = stack[stack.length - 1];
   if (!handler) return;
+  if (handler() === false) return;
   event.preventDefault();
   event.stopPropagation();
-  handler();
 }
 
 export function pushEscapeHandler(handler: Handler): () => void {

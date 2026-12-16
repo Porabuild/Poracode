@@ -10,7 +10,12 @@ import type {
 } from "@/shared/contracts";
 import type { PersistedRuntimeItem } from "@/shared/ipc";
 import type { HistoryRuntimeItem } from "@/shared/remote/historyPresentation";
+import type { ChatScrollToPromptRequest } from "./viewSlice";
 import type { SliceCreator } from "./shared";
+import {
+  collectFinishedBackgroundTasksFromEvents,
+  useThreadBackgroundTasksDockStore,
+} from "../threadBackgroundTasksDockStore";
 import { clearRuntimeStructuralChangeHint } from "../runtimeStructuralChanges";
 import { retainPendingThreadInputItems } from "../pendingThreadInput";
 import { forgetThreadGalleryCache } from "../threadGalleryCache";
@@ -39,10 +44,34 @@ import {
 } from "@/renderer/hooks/streamRevealProgress";
 import {
   getRuntimeItemPayload as readRuntimeItemPayload,
+  isVisibleUserPromptItem,
   type CheckpointRuntimeItem,
 } from "@/shared/runtimeItemVisibility";
 
 export type { RuntimeChatItem } from "./runtimeChatItem";
+
+function withHistoricalScrollPrompts(
+  requests: Record<string, ChatScrollToPromptRequest> | undefined,
+  threadId: string,
+  items: readonly RuntimeChatItem[],
+): Record<string, ChatScrollToPromptRequest> | undefined {
+  const active = requests?.[threadId];
+  if (!active || !requests) return undefined;
+  let nextExisting: Set<string> | undefined;
+  for (const item of items) {
+    if (!isVisibleUserPromptItem(item) || active.existingPromptIds.has(item.id)) continue;
+    nextExisting ??= new Set(active.existingPromptIds);
+    nextExisting.add(item.id);
+  }
+  if (!nextExisting) return undefined;
+  return {
+    ...requests,
+    [threadId]: {
+      ...active,
+      existingPromptIds: nextExisting,
+    },
+  };
+}
 
 /**
  * Frozen "Worked for X" record for a turn that has finished. Persisted so the
@@ -346,24 +375,16 @@ export const createRuntimeEventSlice: SliceCreator<RuntimeEventSlice> = (set, ge
     }),
 
   applyRuntimeEvent: (threadId, event) => {
-    markLiveCrossagentItems(threadId, [event]);
-    const prevState = get();
-    const next = applyRuntimeEventsToState(prevState, threadId, [event]);
-    if (Object.keys(next).length > 0) {
-      const nextItemsByThread = next.runtimeItemsByIdByThread ?? prevState.runtimeItemsByIdByThread;
-      recordRuntimeStreamEvents(
-        threadId,
-        [event],
-        prevState.runtimeItemsByIdByThread[threadId],
-        nextItemsByThread[threadId],
-      );
-      set(next);
-    }
+    get().applyRuntimeEvents(threadId, [event]);
   },
 
   applyRuntimeEvents: (threadId, events) => {
     markLiveCrossagentItems(threadId, events);
     const prevState = get();
+    const finished = collectFinishedBackgroundTasksFromEvents(
+      prevState.runtimeBackgroundTasksByThread[threadId],
+      events,
+    );
     const next = applyRuntimeEventsToState(prevState, threadId, events);
     if (Object.keys(next).length > 0) {
       const nextItemsByThread = next.runtimeItemsByIdByThread ?? prevState.runtimeItemsByIdByThread;
@@ -375,11 +396,24 @@ export const createRuntimeEventSlice: SliceCreator<RuntimeEventSlice> = (set, ge
       );
       set(next);
     }
+    if (finished.length > 0) {
+      useThreadBackgroundTasksDockStore.getState().recordFinished(threadId, finished);
+    }
   },
 
   applyRuntimeEventBatches: (batches) => {
     for (const batch of batches) markLiveCrossagentItems(batch.threadId, batch.events);
     const prevState = get();
+    let relevantByThread: Map<string, RuntimeEvent[]> | undefined;
+    for (const batch of batches) {
+      for (const event of batch.events) {
+        if (event.type !== "background_tasks.changed" && event.type !== "session.exited") continue;
+        if (!relevantByThread) relevantByThread = new Map();
+        const list = relevantByThread.get(batch.threadId);
+        if (list) list.push(event);
+        else relevantByThread.set(batch.threadId, [event]);
+      }
+    }
     const next = applyRuntimeEventBatchesToState(prevState, batches);
     if (Object.keys(next).length > 0) {
       const nextItemsByThread = next.runtimeItemsByIdByThread ?? prevState.runtimeItemsByIdByThread;
@@ -393,6 +427,16 @@ export const createRuntimeEventSlice: SliceCreator<RuntimeEventSlice> = (set, ge
         );
       }
       set(next);
+    }
+    if (relevantByThread) {
+      const dockStore = useThreadBackgroundTasksDockStore.getState();
+      for (const [threadId, threadEvents] of relevantByThread) {
+        const entries = collectFinishedBackgroundTasksFromEvents(
+          prevState.runtimeBackgroundTasksByThread[threadId],
+          threadEvents,
+        );
+        if (entries.length > 0) dockStore.recordFinished(threadId, entries);
+      }
     }
   },
 
@@ -522,6 +566,11 @@ export const createRuntimeEventSlice: SliceCreator<RuntimeEventSlice> = (set, ge
         items.map((item) => [item.id, retainHydratedItemStreams(item)]),
       );
       forgetThreadGalleryCache(threadId);
+      const chatScrollToPromptRequests = withHistoricalScrollPrompts(
+        state.chatScrollToPromptRequests,
+        threadId,
+        items,
+      );
       return {
         runtimeItemIdsByThread: {
           ...state.runtimeItemIdsByThread,
@@ -540,6 +589,7 @@ export const createRuntimeEventSlice: SliceCreator<RuntimeEventSlice> = (set, ge
           ...state.runtimeStructuralVersionByThread,
           [threadId]: (state.runtimeStructuralVersionByThread[threadId] ?? 0) + 1,
         },
+        ...(chatScrollToPromptRequests ? { chatScrollToPromptRequests } : {}),
       };
     }),
 
@@ -566,6 +616,11 @@ export const createRuntimeEventSlice: SliceCreator<RuntimeEventSlice> = (set, ge
         ...Object.fromEntries(incoming.map((item) => [item.id, retainHydratedItemStreams(item)])),
         ...existingItems,
       };
+      const chatScrollToPromptRequests = withHistoricalScrollPrompts(
+        state.chatScrollToPromptRequests,
+        threadId,
+        incoming,
+      );
       return {
         runtimeItemIdsByThread: {
           ...state.runtimeItemIdsByThread,
@@ -584,6 +639,7 @@ export const createRuntimeEventSlice: SliceCreator<RuntimeEventSlice> = (set, ge
           ...state.runtimeStructuralVersionByThread,
           [threadId]: (state.runtimeStructuralVersionByThread[threadId] ?? 0) + 1,
         },
+        ...(chatScrollToPromptRequests ? { chatScrollToPromptRequests } : {}),
       };
     }),
 
@@ -691,6 +747,13 @@ export const createRuntimeEventSlice: SliceCreator<RuntimeEventSlice> = (set, ge
       invalidateThreadPromptIndex(threadId);
       clearRuntimeStructuralChangeHint(threadId);
       forgetThreadGalleryCache(threadId);
+      const clearAnchor = state.chatPromptAnchorIds?.[threadId] === itemId;
+      const nextChatPromptAnchorIds = clearAnchor
+        ? (() => {
+            const { [threadId]: _clearedAnchor, ...rest } = state.chatPromptAnchorIds;
+            return rest;
+          })()
+        : undefined;
       return {
         runtimeItemIdsByThread: {
           ...state.runtimeItemIdsByThread,
@@ -709,6 +772,7 @@ export const createRuntimeEventSlice: SliceCreator<RuntimeEventSlice> = (set, ge
           ...state.runtimeStructuralVersionByThread,
           [threadId]: (state.runtimeStructuralVersionByThread[threadId] ?? 0) + 1,
         },
+        ...(nextChatPromptAnchorIds ? { chatPromptAnchorIds: nextChatPromptAnchorIds } : {}),
       };
     }),
 

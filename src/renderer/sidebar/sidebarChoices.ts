@@ -3,6 +3,7 @@ import { createArrayKeyedMap } from "@/renderer/state/derivations";
 
 export type SidebarChatChoice = {
   id: string;
+  hostThreadId: string;
   title: string;
   projectId: string;
   remoteServerId: string | undefined;
@@ -16,8 +17,15 @@ function groupGuiChoicesByRemoteServer(threads: Thread[]) {
   const byServer = new Map<string | undefined, SidebarChatChoice[]>();
   for (const thread of threads) {
     if (thread.presentationMode !== "gui" || thread.archived || thread.archivedAt) continue;
-    const { id, title, projectId, remoteServerId, updatedAt } = thread;
-    const choice = { id, title, projectId, remoteServerId, updatedAt };
+    const { id, remoteId, title, projectId, remoteServerId, updatedAt } = thread;
+    const choice = {
+      id,
+      hostThreadId: remoteId ?? id,
+      title,
+      projectId,
+      remoteServerId,
+      updatedAt,
+    };
     const choices = byServer.get(remoteServerId);
     if (choices) choices.push(choice);
     else byServer.set(remoteServerId, [choice]);

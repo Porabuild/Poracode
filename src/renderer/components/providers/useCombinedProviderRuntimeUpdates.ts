@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useEffectEvent, useRef, useState } from "react";
 import { toast } from "@heroui/react";
 import { useLingui } from "@lingui/react/macro";
 import { isNewerVersion } from "@/shared/agents/updateResolver";
@@ -147,10 +147,20 @@ export function useCombinedProviderRuntimeUpdates(
     resolveProject?: (status: AgentStatus) => Project | undefined;
     /** A detail page can own a subset of the runtimes exposed in the provider list. */
     runtimeIds?: readonly string[];
+    /** Incrementing triggers a fresh upstream version probe pass. */
+    probeRefreshToken?: number;
+    /** Gate network probing on connectivity (defaults to true). */
+    probeEnabled?: boolean;
+    /** Track settled probes to drive an `isChecking` indicator (defaults to false). */
+    trackChecking?: boolean;
   },
 ) {
   const { t } = useLingui();
   const [latestByProbe, setLatestByProbe] = useState<Readonly<Record<string, string>>>({});
+  const [settledProbes, setSettledProbes] = useState<{
+    epoch: number;
+    ids: Readonly<Record<string, true>>;
+  }>(() => ({ epoch: 0, ids: {} }));
   const [verifiedVersions, setVerifiedVersions] = useState<
     Readonly<Record<string, { version: string; snapshot?: AgentStatus }>>
   >({});
@@ -177,6 +187,10 @@ export function useCombinedProviderRuntimeUpdates(
       : runtime.installedVersion;
   }
 
+  function probeSignature(key: string, runtime: CombinedRuntimeUpdate): string {
+    return `${key}:${runtime.installed ? "installed" : "missing"}:${runtime.installedVersion ?? ""}`;
+  }
+
   const probes = new Map<string, { status: AgentStatus; runtime: CombinedRuntimeUpdate }>();
   for (const status of statuses) {
     for (const runtime of runtimesFor(status)) {
@@ -191,38 +205,61 @@ export function useCombinedProviderRuntimeUpdates(
       probes.set(probeKey(status, runtime, host.key), { status, runtime });
     }
   }
-  const probesKey = [...probes.entries()]
-    .map(
-      ([key, { runtime }]) =>
-        `${key}:${runtime.installed ? "installed" : "missing"}:${runtime.installedVersion ?? ""}`,
-    )
+  const probeEnabled = providerList?.probeEnabled ?? true;
+  const trackChecking = providerList?.trackChecking === true;
+  const refreshEpoch = providerList?.probeRefreshToken ?? 0;
+  const probeEntries = [...probes.entries()];
+  const probesKey = probeEntries
+    .map(([key, { runtime }]) => probeSignature(key, runtime))
     .toSorted()
     .join("\0");
+  const isChecking =
+    trackChecking &&
+    probeEnabled &&
+    probeEntries.some(
+      ([key, { runtime }]) =>
+        settledProbes.epoch !== refreshEpoch || !settledProbes.ids[probeSignature(key, runtime)],
+    );
 
-  useEffect(() => {
-    if (!probesKey) return;
-    let cancelled = false;
-    for (const [key, probe] of probes) {
-      void probeLatestVersion(probe.status, probe.runtime, host)
-        .then((version) => {
-          if (cancelled || !version) return;
-          setLatestByProbe((current) =>
-            current[key] === version ? current : { ...current, [key]: version },
-          );
-        })
-        .catch((error) => {
-          console.warn(
-            `[combined-runtime-updates] probe failed for ${key}:`,
-            error instanceof Error ? error.message : error,
-          );
-        });
-    }
-    return () => {
-      cancelled = true;
-    };
-    // `probesKey` is the stable identity of the provider-owned probe set.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [probesKey, host]);
+  const probeRuntimeUpdates = useEffectEvent(
+    (key: string, currentHost: typeof host, epoch: number, enabled: boolean, track: boolean) => {
+      if (!enabled || !key) return undefined;
+      let cancelled = false;
+      for (const [probeEntryKey, probe] of probes) {
+        const sig = probeSignature(probeEntryKey, probe.runtime);
+        void probeLatestVersion(probe.status, probe.runtime, currentHost)
+          .then((version) => {
+            if (cancelled || !version) return;
+            setLatestByProbe((current) =>
+              current[probeEntryKey] === version
+                ? current
+                : { ...current, [probeEntryKey]: version },
+            );
+          })
+          .catch((error) => {
+            console.warn(
+              `[combined-runtime-updates] probe failed for ${probeEntryKey}:`,
+              error instanceof Error ? error.message : error,
+            );
+          })
+          .finally(() => {
+            if (cancelled || !track) return;
+            setSettledProbes((current) => {
+              const ids = current.epoch === epoch ? current.ids : {};
+              if (ids[sig]) return current;
+              return { epoch, ids: { ...ids, [sig]: true } };
+            });
+          });
+      }
+      return () => {
+        cancelled = true;
+      };
+    },
+  );
+  useEffect(
+    () => probeRuntimeUpdates(probesKey, host, refreshEpoch, probeEnabled, trackChecking),
+    [probesKey, host, refreshEpoch, probeEnabled, trackChecking],
+  );
 
   function entryFor(status: AgentStatus): CombinedProviderRuntimeUpdateEntry {
     const resolver = resolveRuntimes(status);
@@ -460,5 +497,5 @@ export function useCombinedProviderRuntimeUpdates(
     }
   }
 
-  return { entryFor, updateStatus };
+  return { entryFor, updateStatus, isChecking };
 }

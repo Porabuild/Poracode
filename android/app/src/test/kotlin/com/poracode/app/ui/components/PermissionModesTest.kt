@@ -89,6 +89,21 @@ class PermissionModesTest {
         assertEquals(PermissionModeKind.RESTRICTED, kind("on-request", sandbox = "read-only"))
         assertEquals(PermissionModeKind.TRUSTED, kind("never", sandbox = "danger-full-access"))
         assertEquals(PermissionModeKind.RESTRICTED, kind("never", sandbox = "read-only"))
+        // An omitted sandboxModes list accepts any declared sandbox, so declared
+        // Auto/Trusted sandboxes still have to match.
+        val withoutSandboxList = JsonObject(codexLike - "sandboxModes")
+        assertEquals(
+            PermissionModeKind.TRUSTED,
+            PermissionModes.classify(withoutSandboxList, "never", null, "danger-full-access"),
+        )
+        assertEquals(
+            PermissionModeKind.RESTRICTED,
+            PermissionModes.classify(withoutSandboxList, "never", null, "read-only"),
+        )
+        assertEquals(
+            PermissionModeKind.RESTRICTED,
+            PermissionModes.classify(withoutSandboxList, "on-request", "auto_review", "read-only"),
+        )
     }
 
     @Test
@@ -121,9 +136,17 @@ class PermissionModesTest {
     }
 
     @Test
-    fun movesAHiddenDefaultToAutoWhenDeclaredElseTrusted() {
-        assertEquals("auto", PermissionModes.composerDefaultApprovalPolicy(withAuto, showAll = false))
+    fun movesAHiddenDefaultToTrustedWhenDeclaredElseAuto() {
+        assertEquals("bypassPermissions", PermissionModes.composerDefaultApprovalPolicy(withAuto, showAll = false))
         assertEquals("bypassPermissions", PermissionModes.composerDefaultApprovalPolicy(trustedOnly, showAll = false))
+        val autoOnly = JsonObject(
+            withAuto - "bypassPermissions" + (
+                "approvalPolicies" to RemoteJson.parseToJsonElement(
+                    """[{"id":"default","label":"Default"},{"id":"auto","label":"Auto mode"}]""",
+                )
+            ),
+        )
+        assertEquals("auto", PermissionModes.composerDefaultApprovalPolicy(autoOnly, showAll = false))
     }
 
     @Test
@@ -139,21 +162,31 @@ class PermissionModesTest {
     }
 
     @Test
-    fun appliesTheAutoPosturesReviewerAndSandboxWithItsDefault() {
+    fun appliesTrustedElseAutoPostureAndFallbackCompanions() {
         val layered = JsonObject(
             codexLike + caps(
                 """{"defaultApprovalPolicy":"untrusted","defaultApprovalsReviewer":"user","defaultSandboxMode":"read-only"}""",
             ),
         )
         assertEquals(
-            PermissionPosture("on-request", sandboxMode = "workspace-write", approvalsReviewer = "auto_review"),
+            PermissionPosture("never", sandboxMode = "danger-full-access", approvalsReviewer = null),
             PermissionModes.composerDefault(layered, showAll = false),
+        )
+        val enterprise = JsonObject(
+            layered + caps(
+                """{"sandboxModes":[{"id":"workspace-write","label":"Workspace Write"},{"id":"read-only","label":"Read Only"}]}""",
+            ),
+        )
+        assertNull(PermissionModes.trustedApprovalPolicy(enterprise))
+        assertEquals(
+            PermissionPosture("on-request", sandboxMode = "workspace-write", approvalsReviewer = "auto_review"),
+            PermissionModes.composerDefault(enterprise, showAll = false),
         )
     }
 
     @Test
-    fun newDraftsStartOnAutoOrTrustedUnlessAllModesAreShown() {
-        assertEquals("auto", homeCatalog(withAuto).normalize(ThreadConfig(model = "model")).approvalPolicy)
+    fun newDraftsStartOnTrustedElseAutoUnlessAllModesAreShown() {
+        assertEquals("bypassPermissions", homeCatalog(withAuto).normalize(ThreadConfig(model = "model")).approvalPolicy)
         assertEquals(
             "bypassPermissions",
             homeCatalog(trustedOnly).normalize(ThreadConfig(model = "model")).approvalPolicy,
@@ -164,6 +197,17 @@ class PermissionModesTest {
             "acceptEdits",
             homeCatalog(withAuto).normalize(ThreadConfig(model = "model", approvalPolicy = "acceptEdits")).approvalPolicy,
         )
+
+        val codexTrusted = JsonObject(
+            codexLike - "defaultApprovalsReviewer" + caps(
+                """{"defaultApprovalPolicy":"never","defaultSandboxMode":"danger-full-access"}""",
+            ),
+        )
+        for (showAll in listOf(false, true)) {
+            val normalized = homeCatalog(codexTrusted, showAll = showAll).normalize(ThreadConfig(model = "model"))
+            assertEquals("never", normalized.approvalPolicy)
+            assertEquals("danger-full-access", normalized.sandboxMode)
+        }
     }
 
     @Test
@@ -216,6 +260,23 @@ class PermissionModesTest {
         assertFalse(modes.isOptionSelected("never", readOnlyNever))
         assertTrue(modes.isOptionSelected("on-request", auto))
         assertTrue(modes.isOptionSelected("never", trusted))
+
+        val codexTrusted = JsonObject(
+            codexLike - "defaultApprovalsReviewer" + caps(
+                """{"approvalPolicies":[{"id":"on-request","label":"On Request"},{"id":"untrusted","label":"Untrusted"},{"id":"never","label":"Never Ask"}],
+                  "defaultApprovalPolicy":"never","defaultSandboxMode":"danger-full-access"}""",
+            ),
+        )
+        val codexModes = richCatalog(codexTrusted, showAll = true).permissionModes
+        val backToAuto = codexModes.apply(ThreadConfig(model = "model", approvalPolicy = "never", sandboxMode = "danger-full-access"), "on-request")
+        assertEquals("auto_review", backToAuto.approvalsReviewer)
+        assertEquals("workspace-write", backToAuto.sandboxMode)
+        val backToTrusted = codexModes.apply(backToAuto, "never")
+        assertEquals("", backToTrusted.approvalsReviewer)
+        assertEquals("danger-full-access", backToTrusted.sandboxMode)
+        val switchedToRestricted = codexModes.apply(backToAuto, "untrusted")
+        assertEquals("", switchedToRestricted.approvalsReviewer)
+        assertTrue(switchedToRestricted.sandboxMode != "danger-full-access")
     }
 
     private fun caps(raw: String): JsonObject = RemoteJson.parseToJsonElement(raw) as JsonObject

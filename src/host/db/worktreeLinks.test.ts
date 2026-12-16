@@ -227,6 +227,13 @@ describe("persisted worktree links", () => {
     ]);
     for (const path of ["/repo/old-wt", "/repo/new-wt"]) {
       await expect(
+        assertRemoteGitMutationExperimentSafe("gitStagePaths", {
+          projectLocation: { kind: "posix", path },
+          filePaths: ["one", "two"],
+          unstage: false,
+        }),
+      ).rejects.toThrow("Experiment candidates");
+      await expect(
         assertRemoteGitMutationExperimentSafe("gitRevertAll", {
           projectLocation: { kind: "posix", path },
         }),

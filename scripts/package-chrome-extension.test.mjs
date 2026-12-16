@@ -234,6 +234,9 @@ void test("extension preparation rejects invalid overrides and incomplete config
     run(resolve, { INPUT_VERSION: "12.34.56" }).stdout,
     /tag=chrome-extension-v12\.34\.56/u,
   );
+  const autoResolved = run(resolve, { INPUT_VERSION: "" });
+  assert.equal(autoResolved.status, 0);
+  assert.match(autoResolved.stdout, /version=\d+\.\d+\.\d+\ntag=chrome-extension-v\d+\.\d+\.\d+/u);
   const check = (values) =>
     run(
       stores,

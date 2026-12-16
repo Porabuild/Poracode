@@ -15,7 +15,6 @@ const controls: PanelHeaderControlId[] = [
   "usage",
   "notes",
   "browser",
-  "lock",
   "close",
 ];
 
@@ -41,27 +40,19 @@ describe("resolvePanelHeaderOverflow", () => {
     });
   });
 
-  it("folds the lock first and reserves a slot for the trigger", () => {
+  it("folds the lowest-priority tab first and reserves a slot for the trigger", () => {
     // One control short of fitting: the trigger takes a slot, so two go.
     const result = resolvePanelHeaderOverflow(controls, widthFor(controls.length - 1));
-    expect(result.overflowed).toEqual(["browser", "lock"]);
+    expect(result.overflowed).toEqual(["notes", "browser"]);
     expect(result.showTrigger).toBe(true);
-    expect(result.visible).toEqual([
-      "docks",
-      "terminal",
-      "files",
-      "git",
-      "usage",
-      "notes",
-      "close",
-    ]);
+    expect(result.visible).toEqual(["docks", "terminal", "files", "git", "usage", "close"]);
   });
 
   it("hides controls one by one in the documented order, keeping row order", () => {
     // Five slots: close and the trigger are fixed, so three tabs remain.
     const result = resolvePanelHeaderOverflow(controls, widthFor(5));
     expect(result.visible).toEqual(["docks", "files", "git", "close"]);
-    expect(result.overflowed).toEqual(["terminal", "usage", "notes", "browser", "lock"]);
+    expect(result.overflowed).toEqual(["terminal", "usage", "notes", "browser"]);
     expect(result.showTrigger).toBe(true);
   });
 
@@ -81,42 +72,48 @@ describe("resolvePanelHeaderOverflow", () => {
   });
 
   it("keeps Devices reachable through the existing overflow while close stays pinned", () => {
-    const result = resolvePanelHeaderOverflow(["notes", "devices", "lock", "close"], widthFor(2));
+    const result = resolvePanelHeaderOverflow(["notes", "devices", "close"], widthFor(2));
     expect(result.visible).toEqual(["close"]);
-    expect(result.overflowed).toEqual(["notes", "devices", "lock"]);
+    expect(result.overflowed).toEqual(["notes", "devices"]);
     expect(result.showTrigger).toBe(true);
   });
 });
 
 describe("usePanelHeaderAvailableWidth", () => {
-  it("remeasures tab-specific leading content and reserves a detached accessory", () => {
+  it("remeasures tab-specific leading content, horizontal padding, and detached accessory", () => {
     const row = document.createElement("div");
     const leading = document.createElement("div");
     const accessory = document.createElement("div");
     let leadingWidth = 80;
+    row.style.paddingRight = "144px";
+    document.body.appendChild(row);
 
-    vi.spyOn(row, "getBoundingClientRect").mockReturnValue({ width: 320 } as DOMRect);
+    vi.spyOn(row, "getBoundingClientRect").mockReturnValue({ width: 464 } as DOMRect);
     vi.spyOn(leading, "getBoundingClientRect").mockImplementation(
       () => ({ width: leadingWidth }) as DOMRect,
     );
     vi.spyOn(accessory, "getBoundingClientRect").mockReturnValue({ width: 18 } as DOMRect);
 
-    const { result, rerender } = renderHook(
-      ({ layoutKey }) =>
-        usePanelHeaderAvailableWidth(
-          { current: row },
-          { current: leading },
-          { current: accessory },
-          layoutKey,
-        ),
-      { initialProps: { layoutKey: "docks" } },
-    );
+    try {
+      const { result, rerender } = renderHook(
+        ({ layoutKey }) =>
+          usePanelHeaderAvailableWidth(
+            { current: row },
+            { current: leading },
+            { current: accessory },
+            layoutKey,
+          ),
+        { initialProps: { layoutKey: "docks" } },
+      );
 
-    // 320 - (80 + 6) - (18 + 6) - 26 = 184
-    expect(result.current).toBe(184);
-    leadingWidth = 104;
-    rerender({ layoutKey: "usage" });
-    // 320 - (104 + 6) - (18 + 6) - 26 = 160
-    expect(result.current).toBe(160);
+      // 464 - 144 - (80 + 6) - (18 + 6) - 26 = 184
+      expect(result.current).toBe(184);
+      leadingWidth = 104;
+      rerender({ layoutKey: "usage" });
+      // 464 - 144 - (104 + 6) - (18 + 6) - 26 = 160
+      expect(result.current).toBe(160);
+    } finally {
+      row.remove();
+    }
   });
 });

@@ -1,6 +1,6 @@
 import { pollBranchPr } from "@/renderer/state/githubPolling";
 import { useEffect, useId, useRef, useState } from "react";
-import { GitBranch, GitBranchMinus, GitFork, GitPullRequest, TriangleAlert } from "lucide-react";
+import { GitBranch, GitBranchMinus, GitFork, GitPullRequest } from "lucide-react";
 import { Tooltip } from "@heroui/react";
 import { Trans, useLingui } from "@lingui/react/macro";
 import { useDraggable } from "@dnd-kit/react";
@@ -75,7 +75,6 @@ export function GitBadge(props: {
   compact?: boolean;
 }) {
   const { t } = useLingui();
-  const pollingProblem = useGitStore((state) => state.githubPollingProblems[props.projectId]);
   const compactLayout = useCompactLayout();
   const elementRef = useRef<HTMLDivElement>(null);
   const dragId = useId();
@@ -106,6 +105,7 @@ export function GitBadge(props: {
     isRepo,
     branch,
     ghAvailable,
+    hasPollingProblem,
     totalInsertions,
     totalDeletions,
     prState,
@@ -129,11 +129,13 @@ export function GitBadge(props: {
       const detailsStatus = aggregatePrChecksStatus(details?.checks);
       const isWorktree = props.worktreePath !== undefined;
       const hasActivePr = isPrActive(pr?.state);
+      const hasPollingProblemForProject = Boolean(s.githubPollingProblems[props.projectId]);
       return {
         hasStatus: gitStatus !== undefined,
         isRepo: gitStatus?.isRepo ?? false,
         branch: currentBranch,
         ghAvailable: s.ghAvailable[props.projectId] ?? false,
+        hasPollingProblem: hasPollingProblemForProject,
         totalInsertions: gitStatus?.totalInsertions ?? 0,
         totalDeletions: gitStatus?.totalDeletions ?? 0,
         prState: pr?.state,
@@ -144,6 +146,7 @@ export function GitBadge(props: {
         canCreatePr:
           isWorktree &&
           (s.ghAvailable[props.projectId] ?? false) &&
+          !hasPollingProblemForProject &&
           !hasActivePr &&
           Boolean(gitStatus?.tracking) &&
           (gitStatus?.ahead ?? 0) === 0,
@@ -168,7 +171,7 @@ export function GitBadge(props: {
       return;
     }
 
-    if (pollingProblem) return;
+    if (hasPollingProblem) return;
     let isActive = true;
     const markVerified = () => {
       if (!isActive) return;
@@ -197,37 +200,11 @@ export function GitBadge(props: {
     branch,
     projectLocation,
     ghAvailable,
-    pollingProblem,
+    hasPollingProblem,
   ]);
 
   const hasChanges = totalInsertions > 0 || totalDeletions > 0;
   const isWorktree = props.worktreePath !== undefined;
-  if (pollingProblem)
-    return (
-      <Tooltip delay={150}>
-        <Tooltip.Trigger>
-          <div
-            ref={elementRef}
-            role="button"
-            tabIndex={0}
-            aria-label={t`PR data is unavailable; cached results may be stale.`}
-            className={`${gitBadgeButtonClass} ${gitBadgeIconPaddingClass} ${props.compact ? "poracode-compact-git-badge" : ""} ${props.isActive ? activeGitBadgeClass : ""}`}
-            onClick={(event) => {
-              event.stopPropagation();
-              props.onPress?.();
-            }}
-            onKeyDown={(event) =>
-              handleKeyActivate(event, () => props.onPress?.(), { stopPropagation: true })
-            }
-          >
-            <TriangleAlert className="size-3 shrink-0 text-warning" />
-          </div>
-        </Tooltip.Trigger>
-        <Tooltip.Content placement="right">
-          <Trans>PR data is unavailable; cached results may be stale.</Trans>
-        </Tooltip.Content>
-      </Tooltip>
-    );
   if (hasStatus && !isRepo) {
     if (isHome) return null;
     return (

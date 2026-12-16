@@ -81,7 +81,7 @@ registerComposerControls(PROVIDER_KIND, (input) => {
   if (capabilities.runtimeLabel === "SDK") return sdkComposerControls(input);
   if (!capabilities.approvalPolicies?.length) return [];
   const bypassPolicy = capabilities.bypassPermissions?.approvalPolicy ?? "bypassPermissions";
-  const isBypass = config.approvalPolicy === bypassPolicy;
+  const isBypass = (config.approvalPolicy ?? capabilities.defaultApprovalPolicy) === bypassPolicy;
   return [
     fullAccessToggle({
       isFullAccess: isBypass,

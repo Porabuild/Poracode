@@ -11,8 +11,13 @@ import { AgentDiscoveryOverlay } from "@/renderer/components/thread/AgentDiscove
 import { agentProfileHarnesses } from "./agentProfileHarnesses";
 import { AgentsGeneralSettings as AgentsGeneralSettingsView } from "./AgentsGeneralSettings";
 
-function AgentsGeneralSettings() {
-  return <AgentsGeneralSettingsView onOpenAgentSettings={() => undefined} />;
+function AgentsGeneralSettings(props: { onOpenRegistry?: () => void }) {
+  return (
+    <AgentsGeneralSettingsView
+      onOpenAgentSettings={() => undefined}
+      {...(props.onOpenRegistry ? { onOpenRegistry: props.onOpenRegistry } : {})}
+    />
+  );
 }
 
 const mocks = vi.hoisted(() => ({
@@ -23,7 +28,10 @@ const mocks = vi.hoisted(() => ({
   danger: vi.fn<(message: string) => void>(),
 }));
 let machine: MachineDescriptor;
-vi.mock("@/renderer/state/machines", () => ({ useSelectedMachine: () => machine }));
+vi.mock("@/renderer/state/machines", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/renderer/state/machines")>()),
+  useSelectedMachine: () => machine,
+}));
 vi.mock("@/renderer/components/providers/settings/agentManagementHost", async (importOriginal) => ({
   ...(await importOriginal<
     typeof import("@/renderer/components/providers/settings/agentManagementHost")
@@ -49,7 +57,10 @@ vi.mock("@heroui/react", async (importOriginal) => ({
   toast: { danger: mocks.danger },
 }));
 vi.mock("./ModelVisibilitySection", () => ({ ModelVisibilitySection: () => null }));
-vi.mock("./ModelOrderSection", () => ({ ModelOrderSection: () => null }));
+vi.mock("./ModelOrderSection", () => ({
+  ModelOrderSection: () => null,
+  ProviderOrderLockRow: () => null,
+}));
 
 describe("Agents General discovery", () => {
   beforeEach(() => {
@@ -78,13 +89,19 @@ describe("Agents General discovery", () => {
     useAgentStatusesStore.getState().resetDiscoveredAgents();
   });
 
-  it("keeps Refresh available when no agents are installed", async () => {
-    render(<AgentsGeneralSettings />);
+  it("keeps Refresh available when no agents are installed and offers Browse Registry", async () => {
+    const onOpenRegistry = vi.fn<() => void>();
+    render(<AgentsGeneralSettings onOpenRegistry={onOpenRegistry} />);
+    expect(screen.getByRole("heading", { name: "Agents" })).toBeInTheDocument();
+    expect(screen.getByRole("tab", { name: "Installed" })).toHaveAttribute("aria-selected", "true");
+    expect(screen.getByRole("button", { name: "Refresh detected agents" }).textContent).toBe("");
+    fireEvent.click(screen.getByRole("button", { name: "Browse Registry" }));
+    expect(onOpenRegistry).toHaveBeenCalledOnce();
+    fireEvent.click(screen.getByRole("tab", { name: "Registry" }));
+    expect(onOpenRegistry).toHaveBeenCalledTimes(2);
     fireEvent.click(screen.getByRole("button", { name: "Refresh detected agents" }));
     await waitFor(() => expect(mocks.refreshAgentStatuses).toHaveBeenCalledExactlyOnceWith([]));
     expect(mocks.host).toHaveBeenCalledWith(machine);
-    expect(screen.getByRole("heading", { name: "Agents · General" })).toBeInTheDocument();
-    expect(screen.getByRole("button", { name: "Refresh detected agents" }).textContent).toBe("");
   });
 
   it("launches the shared Add profile dialog from Agents General", () => {
@@ -232,9 +249,18 @@ describe("Agents General discovery", () => {
 
   it("disables Refresh while the selected machine is offline", () => {
     machine = { ...machine, status: "offline" };
-    render(<AgentsGeneralSettings />);
+    render(<AgentsGeneralSettings onOpenRegistry={() => undefined} />);
     expect(screen.getByRole("button", { name: "Refresh detected agents" })).toBeDisabled();
+    expect(screen.getByText("No agents installed on this machine.")).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Browse Registry" })).toBeNull();
     expect(mocks.rediscover).not.toHaveBeenCalled();
+  });
+
+  it("shows Detecting agents and hides Browse Registry while initial scan is active", () => {
+    useAgentStatusesStore.setState({ discoveryScanning: true });
+    render(<AgentsGeneralSettings onOpenRegistry={() => undefined} />);
+    expect(screen.getByText("Detecting agents…")).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Browse Registry" })).toBeNull();
   });
 
   it("keeps pending discovery on its original machine when the selection changes", async () => {

@@ -84,6 +84,19 @@ final class PermissionModesTests: XCTestCase {
     XCTAssertEqual(kind("on-request", sandbox: "read-only"), .restricted)
     XCTAssertEqual(kind("never", sandbox: "danger-full-access"), .trusted)
     XCTAssertEqual(kind("never", sandbox: "read-only"), .restricted)
+    // An omitted sandboxModes list accepts any declared sandbox, so declared
+    // Auto/Trusted sandboxes still have to match.
+    var withoutSandboxList = codexLike
+    withoutSandboxList.removeValue(forKey: "sandboxModes")
+    XCTAssertEqual(
+      PermissionModes.classify(withoutSandboxList, approvalPolicy: "never", approvalsReviewer: nil,
+        sandboxMode: "danger-full-access"), .trusted)
+    XCTAssertEqual(
+      PermissionModes.classify(withoutSandboxList, approvalPolicy: "never", approvalsReviewer: nil,
+        sandboxMode: "read-only"), .restricted)
+    XCTAssertEqual(
+      PermissionModes.classify(withoutSandboxList, approvalPolicy: "on-request", approvalsReviewer: "auto_review",
+        sandboxMode: "read-only"), .restricted)
   }
 
   // MARK: - Visible options
@@ -111,8 +124,12 @@ final class PermissionModesTests: XCTestCase {
 
   // MARK: - Composer default
 
-  func testMovesAHiddenDefaultToAutoWhenDeclared() {
-    XCTAssertEqual(PermissionModes.composerDefaultApprovalPolicy(withAuto, showAll: false), "auto")
+  func testMovesAHiddenDefaultToTrustedElseAuto() {
+    XCTAssertEqual(PermissionModes.composerDefaultApprovalPolicy(withAuto, showAll: false), "bypassPermissions")
+    var autoOnly = withAuto
+    autoOnly.removeValue(forKey: "bypassPermissions")
+    autoOnly["approvalPolicies"] = permissionPolicies([("default", "Default"), ("auto", "Auto mode")])
+    XCTAssertEqual(PermissionModes.composerDefaultApprovalPolicy(autoOnly, showAll: false), "auto")
   }
 
   func testMovesAHiddenDefaultToTrustedWhenThereIsNoAuto() {
@@ -129,21 +146,33 @@ final class PermissionModesTests: XCTestCase {
     XCTAssertEqual(PermissionModes.composerDefaultApprovalPolicy(trustedDefault, showAll: false), "bypassPermissions")
   }
 
-  func testAppliesTheAutoPosturesReviewerAndSandboxWithItsDefault() {
+  func testAppliesTrustedElseAutoCompanionsWithoutLeakingRestrictedReviewer() {
     var layered = codexLike
     layered["defaultApprovalPolicy"] = .string("untrusted")
     layered["defaultApprovalsReviewer"] = .string("user")
     layered["defaultSandboxMode"] = .string("read-only")
-    let composer = PermissionModes.composerCapabilities(layered, showAll: false)
-    XCTAssertEqual(composer["defaultApprovalPolicy"], .string("on-request"))
-    XCTAssertEqual(composer["defaultApprovalsReviewer"], .string("auto_review"))
-    XCTAssertEqual(composer["defaultSandboxMode"], .string("workspace-write"))
+    let trustedComposer = PermissionModes.composerCapabilities(layered, showAll: false)
+    XCTAssertEqual(trustedComposer["defaultApprovalPolicy"], .string("never"))
+    XCTAssertNil(trustedComposer["defaultApprovalsReviewer"])
+    XCTAssertEqual(trustedComposer["defaultSandboxMode"], .string("danger-full-access"))
     XCTAssertEqual(PermissionModes.composerCapabilities(layered, showAll: true), layered)
+
+    var enterprise = layered
+    enterprise["sandboxModes"] = permissionPolicies([
+      ("workspace-write", "Workspace Write"), ("read-only", "Read Only"),
+    ])
+    XCTAssertNil(PermissionModes.trustedApprovalPolicy(enterprise))
+    let autoComposer = PermissionModes.composerCapabilities(enterprise, showAll: false)
+    XCTAssertEqual(autoComposer["defaultApprovalPolicy"], .string("on-request"))
+    XCTAssertEqual(autoComposer["defaultApprovalsReviewer"], .string("auto_review"))
+    XCTAssertEqual(autoComposer["defaultSandboxMode"], .string("workspace-write"))
   }
 
-  func testNewDraftsStartOnAutoOrTrustedUnlessAllModesAreShown() {
+  func testNewDraftsStartOnTrustedElseAutoUnlessAllModesAreShown() {
     let base = ThreadLaunchConfiguration(model: "model")
-    XCTAssertEqual(HomeQuickComposePermissionDefaults.resolve(base, saved: false, capabilities: withAuto).approvalPolicy, "auto")
+    XCTAssertEqual(
+      HomeQuickComposePermissionDefaults.resolve(base, saved: false, capabilities: withAuto).approvalPolicy,
+      "bypassPermissions")
     XCTAssertEqual(
       HomeQuickComposePermissionDefaults.resolve(base, saved: false, capabilities: trustedOnly).approvalPolicy,
       "bypassPermissions")
@@ -213,6 +242,28 @@ final class PermissionModesTests: XCTestCase {
     // The same policy with another reviewer is a restricted posture.
     configuration.approvalsReviewer = "user"
     XCTAssertEqual(catalog.permissionSelectionLabel(configuration), "On Request · User")
+
+    // Switching Auto -> Trusted -> Restricted when defaultApprovalsReviewer is absent clears auto_review
+    // and never applies danger-full-access sandbox to restricted modes.
+    var trustedDefaultCodex = codexLike
+    trustedDefaultCodex.removeValue(forKey: "defaultApprovalsReviewer")
+    trustedDefaultCodex["approvalPolicies"] = permissionPolicies([
+      ("on-request", "On Request"), ("untrusted", "Untrusted"), ("never", "Never Ask"),
+    ])
+    trustedDefaultCodex["defaultApprovalPolicy"] = .string("never")
+    trustedDefaultCodex["defaultSandboxMode"] = .string("danger-full-access")
+    let codexCatalog = try makeCatalog(trustedDefaultCodex, showAll: true)
+    var next = ThreadConfig(model: "model", approvalPolicy: "never", sandboxMode: "danger-full-access")
+    codexCatalog.applyPermissionPolicy("on-request", to: &next)
+    XCTAssertEqual(next.approvalsReviewer, "auto_review")
+    XCTAssertEqual(next.sandboxMode, "workspace-write")
+    codexCatalog.applyPermissionPolicy("never", to: &next)
+    XCTAssertEqual(next.approvalsReviewer, "")
+    XCTAssertEqual(next.sandboxMode, "danger-full-access")
+    codexCatalog.applyPermissionPolicy("on-request", to: &next)
+    codexCatalog.applyPermissionPolicy("untrusted", to: &next)
+    XCTAssertEqual(next.approvalsReviewer, "")
+    XCTAssertNotEqual(next.sandboxMode, "danger-full-access")
   }
 
   // MARK: - Fixtures

@@ -16,10 +16,7 @@ import { ChevronDown, ChevronRight, CircleAlert } from "lucide-react";
 import { useLingui } from "@lingui/react/macro";
 import { Button } from "@/renderer/components/common";
 import { usePostDragClickGuard } from "@/renderer/components/common/usePostDragClickGuard";
-import {
-  floatingBubbleActiveClass,
-  floatingBubblePillClass,
-} from "@/renderer/components/layout/floatingGlass";
+import { floatingBubblePillClass } from "@/renderer/components/layout/floatingGlass";
 
 const ThreadDockPlacementContext = createContext<"composer" | "right">("composer");
 
@@ -212,24 +209,6 @@ export function ThreadDockHeader({
   );
 }
 
-export function ThreadDockCountBadge({
-  children,
-  className = "",
-}: {
-  children: ReactNode;
-  className?: string;
-}) {
-  return (
-    <span
-      className={`ml-auto shrink-0 rounded border border-[var(--hairline-soft)] bg-foreground/[0.04] px-1.5 py-0.5 text-[11px] leading-none tabular-nums text-muted${
-        className ? ` ${className}` : ""
-      }`}
-    >
-      {children}
-    </span>
-  );
-}
-
 export const THREAD_DOCK_SUMMARY_RING_SIZE = 18;
 
 export function ThreadDockProgressRing({
@@ -315,7 +294,7 @@ export function ThreadDockBubble({
       aria-label={active ? t`Hide ${label}` : (showLabel ?? t`Show ${label}`)}
       aria-pressed={active}
       {...dataProps}
-      className={`${floatingBubblePillClass} px-2.5 ${active ? floatingBubbleActiveClass : ""}`}
+      className={`${floatingBubblePillClass} px-2.5`}
       onClick={onPress}
     >
       {icon}
@@ -446,49 +425,51 @@ export function ThreadDockCollapseButton({
   );
 }
 
-const EMPTY_ROW_IDS: readonly string[] = Object.freeze([]);
+const EMPTY_ITEMS: readonly never[] = Object.freeze([]);
 
-const MAX_IDLE_VISIBLE_OLDER_RUNS = 4;
+export const MAX_IDLE_VISIBLE_OLDER_ROWS = 4;
 
 /**
- * Partition settled agent rows between inline visibility and a collapsed
+ * Partition settled dock rows between inline visibility and a collapsed
  * overflow disclosure. Active sections fold all settled rows under "Older";
- * idle sections surface up to the 4 newest runs inline and fold the rest
- * under "More", scoping the failure whisper to the hidden slice.
+ * idle sections surface up to the 4 newest rows inline and fold the rest
+ * under "More", scoping any failure whisper to the hidden slice.
  */
-export function partitionOlderAgentRows(
+export function partitionOlderDockRows<T>(
   hasActive: boolean,
-  olderIds: readonly string[],
-  olderFailed: readonly boolean[],
+  olderItems: readonly T[],
+  isFailed?: (item: T, index: number) => boolean,
 ): {
-  inlineIds: readonly string[];
-  hiddenIds: readonly string[];
+  inlineItems: readonly T[];
+  hiddenItems: readonly T[];
   hiddenFailedCount: number;
   disclosureVariant: "older" | "more";
 } {
   const disclosureVariant = hasActive ? "older" : "more";
-  const splitIndex = hasActive ? 0 : MAX_IDLE_VISIBLE_OLDER_RUNS;
-  const inlineIds =
+  const splitIndex = hasActive ? 0 : MAX_IDLE_VISIBLE_OLDER_ROWS;
+  const inlineItems: readonly T[] =
     splitIndex === 0
-      ? EMPTY_ROW_IDS
-      : olderIds.length <= splitIndex
-        ? olderIds
-        : olderIds.slice(0, splitIndex);
-  const hiddenIds =
+      ? EMPTY_ITEMS
+      : olderItems.length <= splitIndex
+        ? olderItems
+        : olderItems.slice(0, splitIndex);
+  const hiddenItems: readonly T[] =
     splitIndex === 0
-      ? olderIds
-      : olderIds.length <= splitIndex
-        ? EMPTY_ROW_IDS
-        : olderIds.slice(splitIndex);
+      ? olderItems
+      : olderItems.length <= splitIndex
+        ? EMPTY_ITEMS
+        : olderItems.slice(splitIndex);
   let hiddenFailedCount = 0;
-  for (let index = splitIndex; index < olderIds.length; index += 1) {
-    if (olderFailed[index]) hiddenFailedCount += 1;
+  if (isFailed) {
+    for (let index = splitIndex; index < olderItems.length; index += 1) {
+      if (isFailed(olderItems[index]!, index)) hiddenFailedCount += 1;
+    }
   }
-  return { inlineIds, hiddenIds, hiddenFailedCount, disclosureVariant };
+  return { inlineItems, hiddenItems, hiddenFailedCount, disclosureVariant };
 }
 
 /**
- * Collapsed-by-default "Older" or "More" disclosure for settled agent rows kept inline
+ * Collapsed-by-default "Older" or "More" disclosure for settled dock rows kept inline
  * inside a right-panel dock list. Shares the card's own surface with no
  * background shift or header divider; the trigger matches the card's rounded
  * ghost rows and carries a right-aligned failure whisper (icon + count,
@@ -498,13 +479,16 @@ export function ThreadDockOlderRows({
   count,
   failedCount = 0,
   variant = "older",
+  unit = "run",
   children,
 }: {
   count: number;
   /** Settled rows inside this disclosure whose outcome resolved to failed; drives the whisper. */
   failedCount?: number;
-  /** `"older"` when live runs are active; `"more"` for idle overflow beyond the recent rows. */
+  /** `"older"` when live runs are active in a run-only dock; `"more"` for idle overflow or always-collapsed settled runs. */
   variant?: "older" | "more";
+  /** Accessible unit label in `aria-label` (defaults to `"run"`). */
+  unit?: "run" | "task";
   children: ReactNode;
 }) {
   const { t } = useLingui();
@@ -518,15 +502,23 @@ export function ThreadDockOlderRows({
             context: "threadDockOverflow",
             comment: "Collapsed disclosure label for additional settled agent runs",
           }),
-          failedCount > 0
-            ? t`More, ${plural(count, { one: "# run", other: "# runs" })}, ${plural(failedCount, { one: "# failed", other: "# failed" })}`
-            : t`More, ${plural(count, { one: "# run", other: "# runs" })}`,
+          unit === "task"
+            ? failedCount > 0
+              ? t`More, ${plural(count, { one: "# task", other: "# tasks" })}, ${plural(failedCount, { one: "# failed", other: "# failed" })}`
+              : t`More, ${plural(count, { one: "# task", other: "# tasks" })}`
+            : failedCount > 0
+              ? t`More, ${plural(count, { one: "# run", other: "# runs" })}, ${plural(failedCount, { one: "# failed", other: "# failed" })}`
+              : t`More, ${plural(count, { one: "# run", other: "# runs" })}`,
         ]
       : [
           t`Older`,
-          failedCount > 0
-            ? t`Older, ${plural(count, { one: "# run", other: "# runs" })}, ${plural(failedCount, { one: "# failed", other: "# failed" })}`
-            : t`Older, ${plural(count, { one: "# run", other: "# runs" })}`,
+          unit === "task"
+            ? failedCount > 0
+              ? t`Older, ${plural(count, { one: "# task", other: "# tasks" })}, ${plural(failedCount, { one: "# failed", other: "# failed" })}`
+              : t`Older, ${plural(count, { one: "# task", other: "# tasks" })}`
+            : failedCount > 0
+              ? t`Older, ${plural(count, { one: "# run", other: "# runs" })}, ${plural(failedCount, { one: "# failed", other: "# failed" })}`
+              : t`Older, ${plural(count, { one: "# run", other: "# runs" })}`,
         ];
   return (
     <div>

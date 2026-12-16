@@ -68,6 +68,64 @@ describe("resolveMarkdownImageUrl", () => {
       }),
     ).toBe("poracode-local://local/E:/work/repo/verification-shots/01.png");
   });
+
+  describe("canonicalizes file:// image and video URLs to poracode-local://", () => {
+    it("POSIX file:// image URL", () => {
+      expect(resolveMarkdownImageUrl("file:///Users/me/shots/proposal_a.jpg")).toBe(
+        "poracode-local://local/Users/me/shots/proposal_a.jpg",
+      );
+    });
+
+    it("file:// video URL", () => {
+      expect(resolveMarkdownImageUrl("file:///tmp/clip.mp4")).toBe(
+        "poracode-local://local/tmp/clip.mp4",
+      );
+    });
+
+    it("file:// URL with spaces and literal percent encoding", () => {
+      expect(resolveMarkdownImageUrl("file:///Users/me/My%20Shots/100%25%20done.png")).toBe(
+        "poracode-local://local/Users/me/My%20Shots/100%25%20done.png",
+      );
+    });
+
+    it("Windows drive and localhost file:// image URLs", () => {
+      expect(resolveMarkdownImageUrl("file:///C:/Users/me/shot.png")).toBe(
+        "poracode-local://local/C:/Users/me/shot.png",
+      );
+      expect(resolveMarkdownImageUrl("file://localhost/tmp/shot.png")).toBe(
+        "poracode-local://local/tmp/shot.png",
+      );
+    });
+
+    it("WSL UNC file:// image URL", () => {
+      expect(resolveMarkdownImageUrl("file://wsl.localhost/Ubuntu/home/me/shot.png")).toBe(
+        "poracode-local://local//wsl.localhost/Ubuntu/home/me/shot.png",
+      );
+    });
+
+    it("query string and uppercase scheme/extension", () => {
+      expect(resolveMarkdownImageUrl("file:///tmp/shot.png?v=1")).toBe(
+        "poracode-local://local/tmp/shot.png",
+      );
+      expect(resolveMarkdownImageUrl("FILE:///tmp/shot.JPG")).toBe(
+        "poracode-local://local/tmp/shot.JPG",
+      );
+    });
+
+    it.each([
+      "file:///etc/passwd",
+      "file:///tmp/notes.md",
+      "file:///",
+      "file:///tmp/bad%ZZ.png",
+      "file:///tmp/a%00b.png",
+      "file:/Users/me/shot.png",
+      "file:shot.png",
+      "cid:shot.png",
+      "javascript:x.png",
+    ])("returns null for non-image or malformed/non-file-slash URL %s", (url) => {
+      expect(resolveMarkdownImageUrl(url, { projectRoot: "/repo" })).toBeNull();
+    });
+  });
 });
 
 describe("rewriteMarkdownLocalImageUrls", () => {
@@ -211,6 +269,94 @@ describe("rewriteMarkdownLocalImageUrls", () => {
     expect(
       rewriteMarkdownLocalImageUrls("[Watch](videos/demo.mp4)", { projectRoot: "/repo" }),
     ).toBe("[Watch](<poracode-local://local/repo/videos/demo.mp4>)");
+  });
+
+  it("rewrites file:// markdown image URLs (bare and angle-bracketed)", () => {
+    expect(
+      rewriteMarkdownLocalImageUrls(
+        "![Option B](file:///Users/me/proposal_b.jpg)\n\n![Angle](<file:///Users/me/My%20Shot.png>)",
+      ),
+    ).toBe(
+      "![Option B](<poracode-local://local/Users/me/proposal_b.jpg>)\n\n![Angle](<poracode-local://local/Users/me/My%20Shot.png>)",
+    );
+  });
+
+  it("rewrites nested linked markdown images and bracketed alt text cleanly", () => {
+    expect(
+      rewriteMarkdownLocalImageUrls("[![Option B](file:///tmp/a.png)](https://example.test)"),
+    ).toBe("[![Option B](<poracode-local://local/tmp/a.png>)](https://example.test)");
+    expect(
+      rewriteMarkdownLocalImageUrls("![Option [1]](images/a.png)", { projectRoot: "/repo" }),
+    ).toBe("![Option [1]](<poracode-local://local/repo/images/a.png>)");
+  });
+
+  it("rewrites images inside list continuations, nested lists, and lazy continuations", () => {
+    expect(
+      rewriteMarkdownLocalImageUrls("1. Option B:\n\n    ![Option B](images/proposal_b.jpg)", {
+        projectRoot: "/repo",
+      }),
+    ).toBe("1. Option B:\n\n    ![Option B](<poracode-local://local/repo/images/proposal_b.jpg>)");
+
+    expect(
+      rewriteMarkdownLocalImageUrls("- A\n  - B\n    - ![B](C:\\Users\\me\\.grok\\b.jpg)"),
+    ).toBe("- A\n  - B\n    - ![B](<poracode-local://local/C:/Users/me/.grok/b.jpg>)");
+
+    expect(
+      rewriteMarkdownLocalImageUrls("Here:\n    ![Lazy](images/b.jpg)", { projectRoot: "/repo" }),
+    ).toBe("Here:\n    ![Lazy](<poracode-local://local/repo/images/b.jpg>)");
+  });
+
+  it("skips true indented code and indented fences inside lists while keeping escaped backticks safe", () => {
+    expect(
+      rewriteMarkdownLocalImageUrls("- item\n\n      ![InListCode](images/a.png)", {
+        projectRoot: "/repo",
+      }),
+    ).toBe("- item\n\n      ![InListCode](images/a.png)");
+
+    expect(
+      rewriteMarkdownLocalImageUrls("- item\n\n  ```md\n  ![InListFence](images/a.png)\n  ```", {
+        projectRoot: "/repo",
+      }),
+    ).toBe("- item\n\n  ```md\n  ![InListFence](images/a.png)\n  ```");
+
+    expect(
+      rewriteMarkdownLocalImageUrls(
+        "Use \\` to escape.\n\n![AfterStrayBacktick](images/b.jpg)\n\nThen `bun test`.",
+        { projectRoot: "/repo" },
+      ),
+    ).toBe(
+      "Use \\` to escape.\n\n![AfterStrayBacktick](<poracode-local://local/repo/images/b.jpg>)\n\nThen `bun test`.",
+    );
+
+    expect(
+      rewriteMarkdownLocalImageUrls("Use \\` then ![SamePara](images/b.jpg) and `code`.", {
+        projectRoot: "/repo",
+      }),
+    ).toBe("Use \\` then ![SamePara](<poracode-local://local/repo/images/b.jpg>) and `code`.");
+
+    expect(
+      rewriteMarkdownLocalImageUrls("\\\\`![InsideRealSpan](images/a.png)`", {
+        projectRoot: "/repo",
+      }),
+    ).toBe("\\\\`![InsideRealSpan](images/a.png)`");
+  });
+
+  it("leaves non-slash file and custom URI schemes untouched even with a projectRoot", () => {
+    expect(
+      rewriteMarkdownLocalImageUrls("![Bad](file:/Users/me/shot.png)", { projectRoot: "/repo" }),
+    ).toBe("![Bad](file:/Users/me/shot.png)");
+  });
+
+  it("keeps file:// markdown image syntax inside inline, fenced, and indented code untouched", () => {
+    expect(rewriteMarkdownLocalImageUrls("`![Alt](file:///tmp/a.png)`")).toBe(
+      "`![Alt](file:///tmp/a.png)`",
+    );
+    expect(rewriteMarkdownLocalImageUrls("```\n![Alt](file:///tmp/a.png)\n```")).toBe(
+      "```\n![Alt](file:///tmp/a.png)\n```",
+    );
+    expect(rewriteMarkdownLocalImageUrls("    ![Alt](file:///tmp/a.png)")).toBe(
+      "    ![Alt](file:///tmp/a.png)",
+    );
   });
 });
 

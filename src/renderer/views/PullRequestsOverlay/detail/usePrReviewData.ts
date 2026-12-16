@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useEffectEvent, useRef, useState } from "react";
 import { toast } from "@heroui/react";
 import type { PrDetails, ProjectLocation } from "@/shared/contracts";
 import { friendlyError } from "@/shared/messages";
@@ -159,28 +159,53 @@ export function usePrReviewData(input: {
     }
   }
 
-  useEffect(() => {
-    if (!enabled) return;
-    const state = useGitStore.getState();
-    if (
-      state.prData[prKey] === null ||
-      reviewSourceIdentity(state.prDetails[cacheKey]?.source) !== sourceIdentity
-    )
-      state.clearPrCache(cacheKey);
-    setLoading(false);
-    setCached(false);
-    setLoadedHead(null);
-  }, [enabled, cacheKey, prKey, sourceIdentity, currentPrNumber]);
+  const resetReviewCache = useEffectEvent(
+    (
+      isEnabled: boolean,
+      currentCacheKey: string,
+      currentPrKey: string,
+      currentSourceIdentity: string | undefined,
+      _currentPrNumber: number | undefined,
+    ) => {
+      if (!isEnabled) return undefined;
+      let cancelled = false;
+      void Promise.resolve().then(() => {
+        if (cancelled) return;
+        const state = useGitStore.getState();
+        if (
+          state.prData[currentPrKey] === null ||
+          reviewSourceIdentity(state.prDetails[currentCacheKey]?.source) !== currentSourceIdentity
+        ) {
+          state.clearPrCache(currentCacheKey);
+        }
+        setLoading(false);
+        setCached(false);
+        setLoadedHead(null);
+      });
+      return () => {
+        cancelled = true;
+      };
+    },
+  );
+  useEffect(
+    () => resetReviewCache(enabled, cacheKey, prKey, sourceIdentity, currentPrNumber),
+    [enabled, cacheKey, prKey, sourceIdentity, currentPrNumber],
+  );
 
-  useEffect(() => {
+  const reloadKey = `${String(enabled)}\0${cacheKey}\0${prKey}\0${sourceIdentity ?? ""}\0${String(currentPrNumber ?? "")}\0${headSha ?? ""}\0${String(browserOnline)}`;
+  const reloadReview = useEffectEvent((_reloadKey: string) => {
+    const counter = generation;
+    let cancelled = false;
     // Always refetch on open so a stale cache never hides new comments, commits or checks.
-    void load();
+    void Promise.resolve().then(() => {
+      if (!cancelled) void load();
+    });
     return () => {
-      // eslint-disable-next-line react-hooks/exhaustive-deps -- This counter invalidates async loads; it is not a DOM ref.
-      generation.current++;
+      cancelled = true;
+      counter.current++;
     };
-    // eslint-disable-next-line react-hooks/exhaustive-deps -- reload when the review, its source, or its head changes
-  }, [enabled, cacheKey, prKey, sourceIdentity, currentPrNumber, headSha, browserOnline]);
+  });
+  useEffect(() => reloadReview(reloadKey), [reloadKey]);
 
   const cacheMatchesSource = reviewCacheMatchesSource(source, detailsSource);
   const contentReady = !loading && loadedHead === headSha && currentPrNumber === prNumber;

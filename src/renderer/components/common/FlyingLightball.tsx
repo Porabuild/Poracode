@@ -1,4 +1,11 @@
-import { useEffect, useLayoutEffect, useRef, useState, type RefObject } from "react";
+import {
+  useEffect,
+  useEffectEvent,
+  useLayoutEffect,
+  useRef,
+  useState,
+  type RefObject,
+} from "react";
 
 interface Position {
   left: number;
@@ -26,7 +33,7 @@ export function FlyingLightball(props: {
   const [animating, setAnimating] = useState(false);
   const isInitialMount = useRef(true);
 
-  function measure(): Position | null {
+  const measure = useEffectEvent((_activeKey?: string): Position | null => {
     const container = containerRef.current;
     if (!container) return null;
     const target = container.querySelector(activeSelector) as HTMLElement | null;
@@ -37,24 +44,32 @@ export function FlyingLightball(props: {
       width: target.offsetWidth,
       height: target.offsetHeight,
     };
-  }
+  });
 
   useLayoutEffect(() => {
-    // Consume the initial-mount skip as soon as the effect first runs, even if
-    // the target isn't measurable yet (e.g. tabs mounted inside a modal/panel
-    // that hasn't laid out). Otherwise a null measurement on mount leaves the
-    // flag set, and the user's first selection gets swallowed instead — the
-    // glow would only flare from the second selection onward.
-    const wasInitialMount = isInitialMount.current;
-    isInitialMount.current = false;
-    const next = measure();
-    if (!next) return;
-    setPosition(next);
-    if (wasInitialMount) return;
-    setAnimating(true);
-    const t = setTimeout(() => setAnimating(false), 80);
-    return () => clearTimeout(t);
-    // eslint-disable-next-line react-hooks/exhaustive-deps -- measure reads from refs/props
+    let animTimer: ReturnType<typeof setTimeout> | undefined;
+    const frame = requestAnimationFrame(() => {
+      // Consume the initial-mount skip as soon as the effect first runs, even if
+      // the target isn't measurable yet (e.g. tabs mounted inside a modal/panel
+      // that hasn't laid out). Otherwise a null measurement on mount leaves the
+      // flag set, and the user's first selection gets swallowed instead — the
+      // glow would only flare from the second selection onward.
+      const wasInitialMount = isInitialMount.current;
+      isInitialMount.current = false;
+      const next = measure(activeKey);
+      if (!next) {
+        setAnimating(false);
+        return;
+      }
+      setPosition(next);
+      if (wasInitialMount) return;
+      setAnimating(true);
+      animTimer = setTimeout(() => setAnimating(false), 80);
+    });
+    return () => {
+      cancelAnimationFrame(frame);
+      if (animTimer !== undefined) clearTimeout(animTimer);
+    };
   }, [activeKey]);
 
   // Track container resize so the ball reflows on font load / container width changes.
@@ -76,8 +91,7 @@ export function FlyingLightball(props: {
     });
     ro.observe(container);
     return () => ro.disconnect();
-    // eslint-disable-next-line react-hooks/exhaustive-deps -- measure reads from refs/props
-  }, []);
+  }, [containerRef]);
 
   if (!position) return null;
   return (

@@ -35,6 +35,7 @@ import {
 import { SidebarButton } from "@/renderer/components/common/SidebarButton";
 import { MobileCircleButton } from "@/renderer/components/mobileComposer/MobileCircleButton";
 import { InlineRenameInput } from "@/renderer/views/MainView/parts/Sidebar/parts/InlineRenameInput";
+import { CompactThreadHeaderTitle } from "./ThreadHeaderPromptTitle";
 import { useThreadAgentStatuses } from "@/renderer/hooks/uiSelectors";
 import { useThreadTransferAvailable } from "@/renderer/hooks/useThreadTransferAvailable";
 import { useContinueInProviderStore } from "@/renderer/state/continueInProviderStore";
@@ -196,7 +197,7 @@ export function CompactThreadHeader(props: { thread: Thread; project: Project })
   const canMove = useThreadTransferAvailable(thread);
   return (
     <div className="m-topbar__thread-row">
-      <span className="m-topbar__thread">
+      <div className="m-topbar__thread">
         {renaming ? (
           <InlineRenameInput
             initialValue={thread.title}
@@ -207,22 +208,19 @@ export function CompactThreadHeader(props: { thread: Thread; project: Project })
             onCancel={() => setRenaming(false)}
           />
         ) : (
-          <>
-            <span className="flex min-w-0 flex-1 flex-col">
-              <span className="m-topbar__title">{thread.title}</span>
+          <CompactThreadHeaderTitle
+            threadId={thread.id}
+            threadTitle={thread.title}
+            subtitle={
               <span className="flex min-w-0 items-center gap-1 text-[10px] leading-4 text-muted/70">
-                <ProjectAvatar
-                  project={props.project}
-                  className="size-3.5"
-                  textClassName="text-[8px]"
-                />
+                <ProjectAvatar project={props.project} size="xs" />
                 <span className="truncate">{props.project.name}</span>
                 <ProjectRemoteServerChip info={remote} size="xs" />
               </span>
-            </span>
-          </>
+            }
+          />
         )}
-      </span>
+      </div>
       <CompactThreadActions
         thread={thread}
         canContinue={canContinue}

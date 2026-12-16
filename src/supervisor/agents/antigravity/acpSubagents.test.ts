@@ -641,22 +641,27 @@ describe("AntigravitySubagentBridge", () => {
 
       // No title-identical planner call: the notification must render as the
       // plain row it is, never as subagent cards bound positionally.
-      expect(
-        events.filter(
-          (event) =>
-            event.type === "item.started" &&
-            (event.payload as { isSubAgent?: boolean }).isSubAgent === true,
-        ),
-      ).toHaveLength(0);
-      expect(events).toContainEqual(
-        expect.objectContaining({
-          type: "item.started",
-          itemType: "tool_call",
-          payload: expect.objectContaining({
-            title: "Unrelated MCP call",
-            status: "running",
-          }),
-        }),
+      await vi.waitFor(
+        () => {
+          expect(
+            events.filter(
+              (event) =>
+                event.type === "item.started" &&
+                (event.payload as { isSubAgent?: boolean }).isSubAgent === true,
+            ),
+          ).toHaveLength(0);
+          expect(events).toContainEqual(
+            expect.objectContaining({
+              type: "item.started",
+              itemType: "tool_call",
+              payload: expect.objectContaining({
+                title: "Unrelated MCP call",
+                status: "running",
+              }),
+            }),
+          );
+        },
+        { interval: 5 },
       );
 
       bridge.dispose();
@@ -978,17 +983,21 @@ describe("AntigravitySubagentBridge", () => {
       };
       expect(bridge.onSessionUpdate(notification)).toBe(true);
       await firstIngested;
-
       // The first ingest threw; the fail-open path must still render the row.
-      expect(events).toContainEqual(
-        expect.objectContaining({
-          type: "item.started",
-          itemType: "tool_call",
-          payload: expect.objectContaining({
-            title: "Mystery tool",
-            status: "running",
-          }),
-        }),
+      await vi.waitFor(
+        () => {
+          expect(events).toContainEqual(
+            expect.objectContaining({
+              type: "item.started",
+              itemType: "tool_call",
+              payload: expect.objectContaining({
+                title: "Mystery tool",
+                status: "running",
+              }),
+            }),
+          );
+        },
+        { interval: 5 },
       );
       expect(warn).toHaveBeenCalled();
 
@@ -1292,6 +1301,415 @@ describe("AntigravitySubagentBridge", () => {
       );
       expect(subagentStarts).toHaveLength(2);
       expect(cancelledCount()).toBe(1);
+      bridge.dispose();
+    } finally {
+      rmSync(tempRoot, { recursive: true, force: true });
+    }
+  });
+
+  it("maps agy 1.5.x GENERIC child results to child tool rows and command statuses", async () => {
+    const tempRoot = mkdtempSync(join(tmpdir(), "agy-child-generic-results-"));
+    try {
+      const { bridge, events, brainRoot, childId } = await launchSingleSubagent(tempRoot);
+      const timestamp = new Date(Date.now() - 60_000).toISOString();
+      writeJsonl(transcriptPath(brainRoot, childId), [
+        {
+          step_index: 1,
+          type: "PLANNER_RESPONSE",
+          status: "DONE",
+          created_at: timestamp,
+          tool_calls: [
+            {
+              name: "run_command",
+              args: { CommandLine: "git status --short", Cwd: "E:/repo" },
+            },
+            { name: "read_file", args: { Path: "E:/repo/src/a.ts" } },
+            { name: "read_file", args: { Path: "E:/repo/missing.ts" } },
+            {
+              name: "call_mcp_tool",
+              args: {
+                Arguments: { domain: "threads" },
+                ServerName: "poracode",
+                ToolName: "poracode_discover",
+              },
+            },
+          ],
+        },
+        {
+          step_index: 2,
+          type: "GENERIC",
+          status: "DONE",
+          created_at: timestamp,
+          exit_code: 0,
+          content:
+            "Created At: now\nCompleted At: now\nCommand exited with code 0.\n\nCommand output:\nclean",
+        },
+        {
+          step_index: 3,
+          type: "GENERIC",
+          status: "DONE",
+          created_at: timestamp,
+          content: "Created At: now\nCompleted At: now\nShowing lines 1-1 of 1\n1: export {};",
+        },
+        {
+          step_index: 4,
+          type: "GENERIC",
+          status: "ERROR",
+          created_at: timestamp,
+          content:
+            "Created At: now\nCompleted At: now\nEncountered error in step execution: file does not exist",
+        },
+        {
+          step_index: 5,
+          type: "GENERIC",
+          status: "DONE",
+          created_at: timestamp,
+          content: 'Created At: now\nCompleted At: now\n{"count":1}',
+        },
+      ]);
+      await bridge.flush();
+
+      const completedPayloads = events.flatMap((event) =>
+        event.type === "item.completed" && event.payload
+          ? [event.payload as Record<string, unknown>]
+          : [],
+      );
+
+      const commandCompleted = completedPayloads.find(
+        (payload) => payload.command === "git status --short",
+      );
+      expect(commandCompleted).toMatchObject({
+        status: "success",
+        result: "Command exited with code 0.\n\nCommand output:\nclean",
+        exitCode: 0,
+      });
+
+      const readCompleted = completedPayloads.find(
+        (payload) => payload.name === "Read E:/repo/src/a.ts",
+      );
+      expect(readCompleted).toMatchObject({
+        status: "success",
+        result: "Showing lines 1-1 of 1\n1: export {};",
+      });
+
+      const missingCompleted = completedPayloads.find(
+        (payload) => payload.name === "Read E:/repo/missing.ts",
+      );
+      expect(missingCompleted).toMatchObject({
+        status: "error",
+        result: "file does not exist",
+      });
+
+      const mcpCompleted = completedPayloads.find(
+        (payload) => payload.name === "mcp__poracode__poracode_discover",
+      );
+      expect(mcpCompleted).toMatchObject({
+        status: "success",
+        kind: "other",
+        args: { domain: "threads" },
+        result: '{"count":1}',
+      });
+      bridge.dispose();
+    } finally {
+      rmSync(tempRoot, { recursive: true, force: true });
+    }
+  });
+
+  it("updates a child tool row when its GENERIC result lands on a later poll", async () => {
+    const tempRoot = mkdtempSync(join(tmpdir(), "agy-child-late-result-"));
+    try {
+      const { bridge, events, brainRoot, childId } = await launchSingleSubagent(tempRoot);
+      const planner = {
+        step_index: 1,
+        type: "PLANNER_RESPONSE",
+        status: "DONE",
+        tool_calls: [{ name: "read_file", args: { Path: "E:/repo/src/a.ts" } }],
+      };
+      writeJsonl(transcriptPath(brainRoot, childId), [planner]);
+      await bridge.flush();
+      expect(
+        events.some(
+          (event) =>
+            event.type === "item.started" &&
+            (event.payload as Record<string, unknown>).status === "running",
+        ),
+      ).toBe(true);
+
+      writeJsonl(transcriptPath(brainRoot, childId), [
+        planner,
+        {
+          step_index: 2,
+          type: "GENERIC",
+          status: "DONE",
+          content: "Created At: now\nCompleted At: now\nShowing lines 1-1 of 1\n1: hi",
+        },
+      ]);
+      await bridge.flush();
+      expect(events).toContainEqual(
+        expect.objectContaining({
+          type: "item.completed",
+          payload: expect.objectContaining({
+            status: "success",
+            result: "Showing lines 1-1 of 1\n1: hi",
+          }),
+        }),
+      );
+      bridge.dispose();
+    } finally {
+      rmSync(tempRoot, { recursive: true, force: true });
+    }
+  });
+
+  it("applies child results incrementally when a sibling result arrives on a later poll", async () => {
+    const tempRoot = mkdtempSync(join(tmpdir(), "agy-child-partial-results-"));
+    try {
+      const { bridge, events, brainRoot, childId } = await launchSingleSubagent(tempRoot);
+      const planner = {
+        step_index: 1,
+        type: "PLANNER_RESPONSE",
+        status: "DONE",
+        tool_calls: [
+          { name: "read_file", args: { Path: "E:/repo/a.ts" } },
+          { name: "read_file", args: { Path: "E:/repo/b.ts" } },
+        ],
+      };
+      const resultA = {
+        step_index: 2,
+        type: "GENERIC",
+        status: "ERROR",
+        content:
+          "Created At: now\nCompleted At: now\nEncountered error in step execution: missing a",
+      };
+      const resultB = {
+        step_index: 3,
+        type: "GENERIC",
+        status: "DONE",
+        content: "Created At: now\nCompleted At: now\nShowing lines 1-1 of 1\n1: b",
+      };
+      writeJsonl(transcriptPath(brainRoot, childId), [planner]);
+      await bridge.flush();
+      writeJsonl(transcriptPath(brainRoot, childId), [planner, resultA]);
+      await bridge.flush();
+      writeJsonl(transcriptPath(brainRoot, childId), [planner, resultA, resultB]);
+      await bridge.flush();
+
+      const startedByName = new Map(
+        events.flatMap((event) =>
+          event.type === "item.started" && event.payload
+            ? [[(event.payload as Record<string, unknown>).name, event.itemId] as const]
+            : [],
+        ),
+      );
+      const completedFor = (name: string) =>
+        events.find(
+          (event): event is Extract<RuntimeEvent, { type: "item.completed" }> =>
+            event.type === "item.completed" && event.itemId === startedByName.get(name),
+        );
+      expect(completedFor("Read E:/repo/a.ts")?.payload).toMatchObject({
+        status: "error",
+        result: "missing a",
+      });
+      expect(completedFor("Read E:/repo/b.ts")?.payload).toMatchObject({
+        status: "success",
+        result: "Showing lines 1-1 of 1\n1: b",
+      });
+      bridge.dispose();
+    } finally {
+      rmSync(tempRoot, { recursive: true, force: true });
+    }
+  });
+
+  it("updates an emitted planner-only command row when its GENERIC result arrives later", async () => {
+    const tempRoot = mkdtempSync(join(tmpdir(), "agy-child-late-command-"));
+    try {
+      const { bridge, events, brainRoot, childId } = await launchSingleSubagent(tempRoot);
+      const past = new Date(Date.now() - 60_000).toISOString();
+      const planner = {
+        step_index: 1,
+        type: "PLANNER_RESPONSE",
+        status: "DONE",
+        created_at: past,
+        tool_calls: [{ name: "run_command", args: { CommandLine: "pwd", Cwd: "/w" } }],
+      };
+      writeJsonl(transcriptPath(brainRoot, childId), [planner]);
+      await bridge.flush();
+      const row = events.find(
+        (event): event is Extract<RuntimeEvent, { type: "item.started" }> =>
+          event.type === "item.started" &&
+          (event.payload as Record<string, unknown>).command === "pwd",
+      );
+      expect(row).toBeDefined();
+
+      writeJsonl(transcriptPath(brainRoot, childId), [
+        planner,
+        {
+          step_index: 2,
+          type: "GENERIC",
+          status: "DONE",
+          created_at: past,
+          exit_code: 0,
+          content:
+            "Created At: now\nCompleted At: now\nCommand exited with code 0.\n\nCommand output:\n/w",
+        },
+      ]);
+      await bridge.flush();
+      expect(events).toContainEqual(
+        expect.objectContaining({
+          type: "item.updated",
+          itemId: row!.itemId,
+          payload: expect.objectContaining({
+            status: "success",
+            result: "Command exited with code 0.\n\nCommand output:\n/w",
+            exitCode: 0,
+          }),
+        }),
+      );
+      expect(
+        events.filter(
+          (event) =>
+            event.type === "item.started" &&
+            (event.payload as Record<string, unknown>).command === "pwd",
+        ),
+      ).toHaveLength(1);
+      bridge.dispose();
+    } finally {
+      rmSync(tempRoot, { recursive: true, force: true });
+    }
+  });
+
+  it("updates an unplanned run_command row from its late GENERIC result", async () => {
+    const tempRoot = mkdtempSync(join(tmpdir(), "agy-child-unplanned-command-"));
+    try {
+      const { bridge, events, brainRoot, childId } = await launchSingleSubagent(tempRoot);
+      const planner = {
+        step_index: 1,
+        type: "PLANNER_RESPONSE",
+        status: "DONE",
+        tool_calls: [{ name: "run_command", args: { toolAction: "Mystery action" } }],
+      };
+      writeJsonl(transcriptPath(brainRoot, childId), [planner]);
+      await bridge.flush();
+      writeJsonl(transcriptPath(brainRoot, childId), [
+        planner,
+        {
+          step_index: 2,
+          type: "GENERIC",
+          status: "DONE",
+          content: "Created At: now\nCompleted At: now\nOK",
+        },
+      ]);
+      await bridge.flush();
+      const row = events.find(
+        (event): event is Extract<RuntimeEvent, { type: "item.started" }> =>
+          event.type === "item.started" &&
+          (event.payload as Record<string, unknown>).name === "Mystery action",
+      );
+      expect(row).toBeDefined();
+      expect(
+        events.find(
+          (event): event is Extract<RuntimeEvent, { type: "item.completed" }> =>
+            event.type === "item.completed" && event.itemId === row!.itemId,
+        )?.payload,
+      ).toMatchObject({ status: "success", result: "OK" });
+      bridge.dispose();
+    } finally {
+      rmSync(tempRoot, { recursive: true, force: true });
+    }
+  });
+
+  it("closes pending child rows as failed when their card is cancelled", async () => {
+    const tempRoot = mkdtempSync(join(tmpdir(), "agy-child-cancelled-pending-"));
+    try {
+      const { bridge, events, brainRoot, childId } = await launchSingleSubagent(tempRoot);
+      writeJsonl(transcriptPath(brainRoot, childId), [
+        {
+          step_index: 1,
+          type: "PLANNER_RESPONSE",
+          status: "DONE",
+          tool_calls: [{ name: "read_file", args: { Path: "E:/repo/c.ts" } }],
+        },
+      ]);
+      await bridge.flush();
+      bridge.onTurnEnd("cancelled");
+      const row = events.find(
+        (event): event is Extract<RuntimeEvent, { type: "item.started" }> =>
+          event.type === "item.started" &&
+          (event.payload as Record<string, unknown>).name === "Read E:/repo/c.ts",
+      );
+      expect(row).toBeDefined();
+      expect(
+        events.find(
+          (event): event is Extract<RuntimeEvent, { type: "item.completed" }> =>
+            event.type === "item.completed" && event.itemId === row!.itemId,
+        )?.payload,
+      ).toMatchObject({ status: "error" });
+      bridge.dispose();
+    } finally {
+      rmSync(tempRoot, { recursive: true, force: true });
+    }
+  });
+
+  it("decodes JSON-stringified args when reading the child transcript.jsonl fallback", async () => {
+    const tempRoot = mkdtempSync(join(tmpdir(), "agy-child-short-transcript-"));
+    try {
+      const { bridge, events, brainRoot, childId } = await launchSingleSubagent(tempRoot);
+      const past = new Date(Date.now() - 60_000).toISOString();
+      const shortTranscript = join(
+        brainRoot,
+        childId,
+        ".system_generated",
+        "logs",
+        "transcript.jsonl",
+      );
+      writeJsonl(shortTranscript, [
+        {
+          step_index: 1,
+          type: "PLANNER_RESPONSE",
+          status: "DONE",
+          created_at: past,
+          tool_calls: [
+            {
+              name: "run_command",
+              args: {
+                CommandLine: JSON.stringify("git status --short"),
+                Cwd: JSON.stringify("/w"),
+                WaitMsBeforeAsync: JSON.stringify(5000),
+              },
+            },
+            { name: "read_file", args: { Path: JSON.stringify("E:\\repo\\a.ts") } },
+          ],
+        },
+        {
+          step_index: 2,
+          type: "GENERIC",
+          status: "DONE",
+          created_at: past,
+          exit_code: 0,
+          content:
+            "Created At: now\nCompleted At: now\nCommand exited with code 0.\n\nCommand output:\nclean",
+        },
+        {
+          step_index: 3,
+          type: "GENERIC",
+          status: "DONE",
+          created_at: past,
+          content: "Created At: now\nCompleted At: now\nShowing lines 1-1 of 1\n1: a",
+        },
+      ]);
+      await bridge.flush();
+      const completed = events.flatMap((event) =>
+        event.type === "item.completed" && event.payload
+          ? [event.payload as Record<string, unknown>]
+          : [],
+      );
+      expect(completed.find((payload) => payload.command === "git status --short")).toMatchObject({
+        status: "success",
+        result: "Command exited with code 0.\n\nCommand output:\nclean",
+      });
+      expect(completed.find((payload) => payload.name === "Read E:\\repo\\a.ts")).toMatchObject({
+        status: "success",
+        result: "Showing lines 1-1 of 1\n1: a",
+      });
       bridge.dispose();
     } finally {
       rmSync(tempRoot, { recursive: true, force: true });
@@ -2791,6 +3209,7 @@ describe("agy_acp_server 1.5.x wire", () => {
         await new Promise((resolve) => setTimeout(resolve, 60));
         await bridge.flush();
         const before = ingested.mock.calls.length;
+        vi.useFakeTimers({ toFake: ["Date"] });
 
         expect(bridge.onSessionUpdate(wireExecuteStart())).toBe(true);
         await bridge.flush();
@@ -2798,6 +3217,7 @@ describe("agy_acp_server 1.5.x wire", () => {
         expect(hasSyntheticRunRow(ingested)).toBe(true);
         bridge.dispose();
       } finally {
+        vi.useRealTimers();
         rmSync(tempRoot, { recursive: true, force: true });
       }
     });
@@ -3122,6 +3542,7 @@ describe("agy_acp_server 1.5.x wire", () => {
         await new Promise((resolve) => setTimeout(resolve, 30));
         await bridge.flush();
         expect(hasSyntheticRunRow(ingested)).toBe(true);
+        vi.useFakeTimers({ toFake: ["Date"] });
 
         expect(bridge.onSessionUpdate(wireExecuteStart())).toBe(true);
         await bridge.flush();
@@ -3135,6 +3556,7 @@ describe("agy_acp_server 1.5.x wire", () => {
         });
         bridge.dispose();
       } finally {
+        vi.useRealTimers();
         rmSync(tempRoot, { recursive: true, force: true });
       }
     });

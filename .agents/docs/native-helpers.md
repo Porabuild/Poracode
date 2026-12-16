@@ -112,7 +112,11 @@ the TypeScript parity tests that need its freshly built binary.
    Reuse the workspace toolchain, formatting configuration, and lockfile. No
    `unwrap`, `expect`, or `panic!` outside tests. Prefer `std` and small,
    established crates, since every dependency ships in every install; new crate
-   versions must be at least 7 days old, and `cargo deny check` must pass.
+   versions must be at least 7 days old, and `cargo deny check` must pass. A
+   binary that runs on Windows gets a `build.rs` that calls
+   `poracode_winres::embed("Poracode <Name>")` (build-dependency on
+   `native/crates/poracode-winres`), so process lists show the Poracode icon
+   and that name.
 2. **Contract.** Add a `--hello` flag that prints the helper version and the
    protocol or config version it speaks, and fail closed on unknown versions. A
    helper that replaces a TypeScript implementation ports its behavior exactly;

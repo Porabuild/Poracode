@@ -227,7 +227,7 @@ struct HomeView: View {
           },
           dismiss: { remoteNotifications.dismiss() }
         )
-        .frame(maxWidth: 440)
+        .frame(maxWidth: 360)
         .padding(.horizontal, 12)
         .safeAreaPadding(.top, 8)
         .transition(.move(edge: .top).combined(with: .opacity))

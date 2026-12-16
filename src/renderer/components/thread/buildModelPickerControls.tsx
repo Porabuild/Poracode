@@ -24,6 +24,7 @@ import {
   composerCapabilitiesForSession,
   defaultFastEnabled,
   normalizeProviderModelConfig,
+  type NormalizableModelConfig,
 } from "@/renderer/components/providers/modelConfig";
 import type { SelectionBindingOwner } from "@/shared/selectionBinding.schemas";
 import {
@@ -45,7 +46,10 @@ import {
   getProviderManifest,
   isRetiredPickerKind,
 } from "@/renderer/components/providers/providerManifest";
-import { getComposerControls } from "@/renderer/components/providers/providerComposer";
+import {
+  getComposerControls,
+  getConfigNormalizer,
+} from "@/renderer/components/providers/providerComposer";
 import { EffortIcon } from "@/renderer/components/providers/EffortIcon";
 import {
   capabilitiesForPresentation,
@@ -59,6 +63,7 @@ import type { ComposerControl } from "./ThreadComposer";
 import {
   agentWithCapabilities,
   formatEffortLabel,
+  normalizePickedProviderModel,
   supportsUsableFastMode,
 } from "./threadDraftViewHelpers";
 import type { ProviderModelPreference } from "@/shared/settings";
@@ -71,6 +76,7 @@ export type ModelPickerConfigPatch = {
   fast?: boolean;
   thinking?: boolean;
   workflows?: boolean;
+  approvalPolicy?: string;
 };
 
 export type BuildModelPickerControlsInput = {
@@ -298,7 +304,7 @@ export function patchConfigForModelChange(
     effort?: string;
     contextSize?: string;
     fast?: boolean;
-    thinking?: boolean;
+    approvalPolicy?: string;
   },
   agentKind = "",
 ): ModelPickerConfigPatch {
@@ -313,6 +319,14 @@ export function patchConfigForModelChange(
     inheritedContext ??
     nextContextIds?.[0] ??
     (nextContextIds ? "" : (capabilities.defaultContextSize ?? ""));
+  const normalizedApproval =
+    current.approvalPolicy !== undefined && agentKind
+      ? getConfigNormalizer(agentKind)?.({
+          capabilities,
+          config: { model, approvalPolicy: current.approvalPolicy },
+          presentationMode: capabilities.presentationMode,
+        }).approvalPolicy
+      : undefined;
   return {
     model,
     effort: resolveReasoningSelection(capabilities, model, current.effort),
@@ -321,6 +335,67 @@ export function patchConfigForModelChange(
       ? (current.fast ?? defaultFastEnabled(agentKind))
       : false,
     thinking: capabilities.thinkingModels?.includes(model) ?? false,
+    ...(normalizedApproval !== undefined && normalizedApproval !== current.approvalPolicy
+      ? { approvalPolicy: normalizedApproval }
+      : {}),
+  };
+}
+
+/** Resolve a non-family picked model patch, applying bracketed hints and saved preferences. */
+export function patchConfigForPickedModel(input: {
+  capabilities: AgentCapability;
+  agentKind: string;
+  picked: NormalizableModelConfig & { model: string };
+  preference?: ProviderModelPreference;
+  fallback?: {
+    effort?: string;
+    contextSize?: string;
+    fast?: boolean;
+    workflows?: boolean;
+    approvalPolicy?: string;
+  };
+  overrides?: {
+    effort?: string;
+    contextSize?: string;
+    fast?: boolean;
+  };
+}): ModelPickerConfigPatch {
+  const { capabilities, agentKind, picked, preference, fallback, overrides } = input;
+  const effort =
+    overrides?.effort !== undefined
+      ? overrides.effort
+      : preference?.effort !== undefined
+        ? preference.effort
+        : picked.effort !== undefined
+          ? picked.effort
+          : fallback?.effort;
+  const contextSize = overrides?.contextSize || picked.contextSize || fallback?.contextSize;
+  const fast = overrides?.fast ?? preference?.fast ?? picked.fast ?? fallback?.fast;
+  const basePatch = patchConfigForModelChange(
+    capabilities,
+    picked.model,
+    {
+      ...(effort !== undefined ? { effort } : {}),
+      ...(contextSize ? { contextSize } : {}),
+      ...(fast !== undefined ? { fast } : {}),
+      ...(fallback?.approvalPolicy !== undefined
+        ? { approvalPolicy: fallback.approvalPolicy }
+        : {}),
+    },
+    agentKind,
+  );
+  return {
+    ...basePatch,
+    ...(picked.thinking !== undefined
+      ? {
+          thinking:
+            (capabilities.thinkingModels?.includes(picked.model) ?? false) && picked.thinking,
+        }
+      : {}),
+    // A model without the workflow mode must not inherit a stale request.
+    ...(fallback?.workflows && !supportsWorkflowMode(capabilities, picked.model)
+      ? { workflows: false }
+      : {}),
   };
 }
 
@@ -776,12 +851,11 @@ export function buildControls(
       thread.config,
       presentationCapabilities.models,
     );
-    const picked = normalizeProviderModelConfig(
-      thread.agentKind,
-      { model: selectedModel },
-      filteredCaps.models,
+    const picked = normalizePickedProviderModel(
+      { ...agentStatus, capabilities: filteredCaps },
+      selectedModel,
     );
-    const model = picked.model ?? selectedModel;
+    const model = picked.model;
     const crewOverride = overrides?.crew ?? null;
     if (
       (filteredCaps.modelFamilies?.length ?? 0) > 0 &&
@@ -817,40 +891,24 @@ export function buildControls(
       });
     }
     const preference = modelPreferences?.[model];
-    const fast =
-      overrides?.fast ??
-      preference?.fast ??
-      (picked.model !== selectedModel
-        ? picked.fast
-        : current.model === model
-          ? current.fast
-          : undefined);
+    const fallbackFast = current.model === model ? current.fast : undefined;
+    const currentApproval = effectiveConfig.approvalPolicy ?? filteredCaps.defaultApprovalPolicy;
     onPatch(
-      {
-        ...patchConfigForModelChange(
-          filteredCaps,
-          model,
-          {
-            ...(overrides?.effort !== undefined
-              ? { effort: overrides.effort }
-              : preference?.effort !== undefined
-                ? { effort: preference.effort }
-                : {}),
-            ...(overrides?.contextSize
-              ? { contextSize: overrides.contextSize }
-              : effectiveConfig.contextSize
-                ? { contextSize: effectiveConfig.contextSize }
-                : {}),
-            ...(fast !== undefined ? { fast } : {}),
-            ...(effectiveConfig.thinking ? { thinking: effectiveConfig.thinking } : {}),
-          },
-          thread.agentKind,
-        ),
-        // A model without the workflow mode must not inherit a stale request.
-        ...(effectiveConfig.workflows && !supportsWorkflowMode(filteredCaps, model)
-          ? { workflows: false }
-          : {}),
-      },
+      patchConfigForPickedModel({
+        capabilities: filteredCaps,
+        agentKind: thread.agentKind,
+        picked,
+        ...(preference ? { preference } : {}),
+        fallback: {
+          ...(effectiveConfig.contextSize ? { contextSize: effectiveConfig.contextSize } : {}),
+          ...(fallbackFast !== undefined ? { fast: fallbackFast } : {}),
+          ...(effectiveConfig.workflows !== undefined
+            ? { workflows: effectiveConfig.workflows }
+            : {}),
+          ...(currentApproval ? { approvalPolicy: currentApproval } : {}),
+        },
+        ...(overrides ? { overrides } : {}),
+      }),
       { kind: "raw-pick" },
       crewOverride,
     );

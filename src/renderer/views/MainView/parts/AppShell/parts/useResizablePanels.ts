@@ -2,6 +2,7 @@ import type React from "react";
 import type { RefObject } from "react";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { readStoredNumber, writeStoredString } from "@/renderer/utils/localStorage";
+import { hasRightWindowChrome } from "@/renderer/components/layout/windowChrome";
 import { beginPanelResize, endPanelResize } from "@/renderer/state/panelResizeSignal";
 
 // Wide enough to fit a Home-row suffix button (terminal icon) plus a few
@@ -9,15 +10,20 @@ import { beginPanelResize, endPanelResize } from "@/renderer/state/panelResizeSi
 export const SIDEBAR_MIN_WIDTH = 240;
 const SIDEBAR_MAX_WIDTH = 500;
 const SIDEBAR_DEFAULT_WIDTH = 350;
-const PANEL_MIN_WIDTH = 320;
+const PANEL_MIN_WIDTH_BASE = 320;
 const PANEL_MAX_WIDTH = 1100;
-const PANEL_DEFAULT_WIDTH = 480;
+const PANEL_DEFAULT_WIDTH = 520;
 const PANEL_BOTTOM_MIN_HEIGHT = 200;
 const PANEL_BOTTOM_MAX_HEIGHT = 500;
 const PANEL_BOTTOM_DEFAULT_HEIGHT = 300;
-const GIT_PANEL_MIN_WIDTH = 280;
+const GIT_PANEL_MIN_WIDTH_BASE = 280;
 const GIT_PANEL_MAX_WIDTH = 900;
-const GIT_PANEL_DEFAULT_WIDTH = 350;
+const GIT_PANEL_DEFAULT_WIDTH = 480;
+const RIGHT_CHROME_PANEL_MIN_WIDTH = 376;
+
+function resolveMinWidth(base: number): number {
+  return hasRightWindowChrome() ? RIGHT_CHROME_PANEL_MIN_WIDTH : base;
+}
 
 // Step used when a resize handle is nudged via arrow keys instead of dragged.
 const KEY_RESIZE_STEP_PX = 24;
@@ -76,13 +82,19 @@ export function useResizablePanels(
     readStoredNumber("poracode-sidebar-width", SIDEBAR_DEFAULT_WIDTH),
   );
   const [panelWidth, setPanelWidth] = useState(() =>
-    readStoredNumber("poracode-panel-width", PANEL_DEFAULT_WIDTH),
+    Math.max(
+      resolveMinWidth(PANEL_MIN_WIDTH_BASE),
+      readStoredNumber("poracode-panel-width", PANEL_DEFAULT_WIDTH),
+    ),
   );
   const [panelHeight, setPanelHeight] = useState(() =>
     readStoredNumber("poracode-panel-height", PANEL_BOTTOM_DEFAULT_HEIGHT),
   );
   const [gitPanelWidth, setGitPanelWidth] = useState(() =>
-    readStoredNumber("poracode-git-panel-width", GIT_PANEL_DEFAULT_WIDTH),
+    Math.max(
+      resolveMinWidth(GIT_PANEL_MIN_WIDTH_BASE),
+      readStoredNumber("poracode-git-panel-width", GIT_PANEL_DEFAULT_WIDTH),
+    ),
   );
   const sizeRef = useRef({
     sidebarWidth,
@@ -197,7 +209,10 @@ export function useResizablePanels(
   // the hide, so reopening it does not immediately re-trigger auto-hide.
   const updatePanelWidth = useCallback(
     (next: number) => {
-      const clamped = Math.min(PANEL_MAX_WIDTH, Math.max(PANEL_MIN_WIDTH, Math.floor(next)));
+      const clamped = Math.min(
+        PANEL_MAX_WIDTH,
+        Math.max(resolveMinWidth(PANEL_MIN_WIDTH_BASE), Math.floor(next)),
+      );
       sizeRef.current.panelWidth = clamped;
       applyPanelWidth(clamped);
       setPanelWidth(clamped);
@@ -209,7 +224,7 @@ export function useResizablePanels(
     (next: number) => {
       const clamped = Math.min(
         GIT_PANEL_MAX_WIDTH,
-        Math.max(GIT_PANEL_MIN_WIDTH, Math.floor(next)),
+        Math.max(resolveMinWidth(GIT_PANEL_MIN_WIDTH_BASE), Math.floor(next)),
       );
       sizeRef.current.gitPanelWidth = clamped;
       applyGitPanelWidth(clamped);
@@ -246,8 +261,18 @@ export function useResizablePanels(
       // Only meaningful for the "panel" / "git-panel" targets.
       const sidePanelRange =
         target === "git-panel"
-          ? resolveRange(GIT_PANEL_MIN_WIDTH, GIT_PANEL_MAX_WIDTH, limits, dockedMaxWidth)
-          : resolveRange(PANEL_MIN_WIDTH, PANEL_MAX_WIDTH, limits, dockedMaxWidth);
+          ? resolveRange(
+              resolveMinWidth(GIT_PANEL_MIN_WIDTH_BASE),
+              GIT_PANEL_MAX_WIDTH,
+              limits,
+              dockedMaxWidth,
+            )
+          : resolveRange(
+              resolveMinWidth(PANEL_MIN_WIDTH_BASE),
+              PANEL_MAX_WIDTH,
+              limits,
+              dockedMaxWidth,
+            );
 
       // The element whose CSS transition must be paused for the duration of the drag,
       // otherwise its width/height will lag behind the per-frame ref writes below.
@@ -380,7 +405,7 @@ export function useResizablePanels(
         applySidebarWidth(next);
         setSidebarWidth(next);
       } else if (target === "panel") {
-        const range = resolveRange(PANEL_MIN_WIDTH, PANEL_MAX_WIDTH, limits);
+        const range = resolveRange(resolveMinWidth(PANEL_MIN_WIDTH_BASE), PANEL_MAX_WIDTH, limits);
         const next = Math.min(range.max, Math.max(range.min, sizeRef.current.panelWidth + deltaPx));
         sizeRef.current.panelWidth = next;
         applyPanelWidth(next);
@@ -394,7 +419,11 @@ export function useResizablePanels(
         applyPanelHeight(next);
         setPanelHeight(next);
       } else {
-        const range = resolveRange(GIT_PANEL_MIN_WIDTH, GIT_PANEL_MAX_WIDTH, limits);
+        const range = resolveRange(
+          resolveMinWidth(GIT_PANEL_MIN_WIDTH_BASE),
+          GIT_PANEL_MAX_WIDTH,
+          limits,
+        );
         const next = Math.min(
           range.max,
           Math.max(range.min, sizeRef.current.gitPanelWidth + deltaPx),

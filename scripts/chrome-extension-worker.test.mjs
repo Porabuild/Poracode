@@ -80,17 +80,36 @@ const settle = async () => {
   }
 };
 
-/** Loads the service worker against a fake Chrome whose native host answers with `native()`. */
-function loadWorker(t, native, initialStorage = {}, cryptoReady = Promise.resolve(), session = {}) {
-  t.mock.timers.enable({ apis: ["setTimeout", "Date"] });
-  FakeSocket.created = [];
+function workerCrypto(cryptoReady = Promise.resolve()) {
+  const trackCrypto =
+    (operation) =>
+    (...args) => {
+      const task = cryptoReady.then(() => operation(...args));
+      pendingCrypto.add(task);
+      void task.then(
+        () => pendingCrypto.delete(task),
+        () => pendingCrypto.delete(task),
+      );
+      return task;
+    };
+  return {
+    randomUUID: () => globalThis.crypto.randomUUID(),
+    getRandomValues: (value) => globalThis.crypto.getRandomValues(value),
+    subtle: {
+      importKey: trackCrypto(globalThis.crypto.subtle.importKey.bind(globalThis.crypto.subtle)),
+      sign: trackCrypto(globalThis.crypto.subtle.sign.bind(globalThis.crypto.subtle)),
+      verify: trackCrypto(globalThis.crypto.subtle.verify.bind(globalThis.crypto.subtle)),
+    },
+  };
+}
+
+function createStorageApi(initialStorage = {}, initialSession = {}) {
   const storage = { ...initialStorage };
-  const browserCalls = [];
-  let onMessage;
-  const nativeCalls = [];
-  const listener = { addListener() {} };
-  const chrome = {
-    storage: {
+  const session = { ...initialSession };
+  return {
+    storage,
+    session,
+    storageApi: {
       local: {
         get: async (key) => ({ [key]: storage[key] }),
         set: async (values) => Object.assign(storage, values),
@@ -101,6 +120,39 @@ function loadWorker(t, native, initialStorage = {}, cryptoReady = Promise.resolv
         set: async (values) => Object.assign(session, values),
       },
     },
+  };
+}
+
+function bootWorkerVm(chrome, cryptoReady = Promise.resolve()) {
+  vm.runInNewContext(workerSource, {
+    chrome,
+    WebSocket: FakeSocket,
+    setTimeout: (...args) => setTimeout(...args),
+    clearTimeout: (...args) => clearTimeout(...args),
+    Date: { now: () => Date.now() },
+    crypto: workerCrypto(cryptoReady),
+    TextEncoder,
+    URL,
+  });
+}
+
+/** Loads the service worker against a fake Chrome whose native host answers with `native()`. */
+function loadWorker(
+  t,
+  native,
+  initialStorage = {},
+  cryptoReady = Promise.resolve(),
+  initialSession = {},
+) {
+  t.mock.timers.enable({ apis: ["setTimeout", "Date"] });
+  FakeSocket.created = [];
+  const { storage, session, storageApi } = createStorageApi(initialStorage, initialSession);
+  const browserCalls = [];
+  let onMessage;
+  const nativeCalls = [];
+  const listener = { addListener() {} };
+  const chrome = {
+    storage: storageApi,
     tabs: {
       query: async () => {
         browserCalls.push("tabs.query");
@@ -133,35 +185,7 @@ function loadWorker(t, native, initialStorage = {}, cryptoReady = Promise.resolv
     },
     sidePanel: { setPanelBehavior: async () => {} },
   };
-  const trackCrypto =
-    (operation) =>
-    (...args) => {
-      const task = cryptoReady.then(() => operation(...args));
-      pendingCrypto.add(task);
-      void task.then(
-        () => pendingCrypto.delete(task),
-        () => pendingCrypto.delete(task),
-      );
-      return task;
-    };
-  vm.runInNewContext(workerSource, {
-    chrome,
-    WebSocket: FakeSocket,
-    setTimeout: (...args) => setTimeout(...args),
-    clearTimeout: (...args) => clearTimeout(...args),
-    Date: { now: () => Date.now() },
-    crypto: {
-      randomUUID: () => globalThis.crypto.randomUUID(),
-      getRandomValues: (value) => globalThis.crypto.getRandomValues(value),
-      subtle: {
-        importKey: trackCrypto(globalThis.crypto.subtle.importKey.bind(globalThis.crypto.subtle)),
-        sign: trackCrypto(globalThis.crypto.subtle.sign.bind(globalThis.crypto.subtle)),
-        verify: trackCrypto(globalThis.crypto.subtle.verify.bind(globalThis.crypto.subtle)),
-      },
-    },
-    TextEncoder,
-    URL,
-  });
+  bootWorkerVm(chrome, cryptoReady);
   // Runtime messages are serialized, as Chrome does across contexts.
   const ask = (cmd = "getChatBootstrap", extra = {}) =>
     new Promise((resolve) => {
@@ -709,4 +733,775 @@ void test("an ordinary drop reconnects at once", async (t) => {
   t.mock.timers.tick(250);
   const second = await open(worker.sockets);
   assert.equal(second.hello.type, "hello");
+});
+
+/**
+ * Loads the service worker against an in-memory multi-window Chrome tabs/tabGroups
+ * model so sidebar focus adoption, grouping, and workspace protection can be
+ * exercised end to end.
+ */
+function loadBrowserWorker(t, initialTabs, options = {}) {
+  t.mock.timers.enable({ apis: ["setTimeout", "Date"] });
+  FakeSocket.created = [];
+  const { storage, session, storageApi } = createStorageApi(
+    options.initialStorage,
+    options.initialSession,
+  );
+  const tabs = initialTabs.map((tab) => ({ groupId: -1, title: "", ...tab }));
+  const groups = (options.initialGroups ?? []).map((group) => ({ ...group }));
+  const createdTabs = [];
+  const attachAttempts = [];
+  const detachListeners = [];
+  let nextTabId = 100;
+  let nextGroupId = 10;
+  let onMessage;
+  const listener = { addListener() {} };
+  const matchesGroupQuery = (group, query = {}) =>
+    (query.title === undefined || group.title === query.title) &&
+    (query.windowId === undefined || group.windowId === query.windowId);
+  const matchesTabQuery = (tab, query = {}) =>
+    (query.active === undefined || tab.active === query.active) &&
+    (query.windowId === undefined || tab.windowId === query.windowId) &&
+    (query.lastFocusedWindow !== true || tab.windowId === (options.lastFocusedWindowId ?? 1)) &&
+    (query.groupId === undefined || tab.groupId === query.groupId);
+  const chrome = {
+    storage: storageApi,
+    tabs: {
+      query: async (query) =>
+        tabs.filter((tab) => matchesTabQuery(tab, query)).map((tab) => ({ ...tab })),
+      get: async (tabId) => {
+        const found = tabs.find((tab) => tab.id === tabId);
+        if (!found) throw new Error(`tab ${tabId} not found`);
+        return { ...found };
+      },
+      create: async (createProps) => {
+        const created = {
+          id: nextTabId++,
+          windowId: createProps.windowId ?? options.lastFocusedWindowId ?? 1,
+          active: createProps.active !== false,
+          url: createProps.url || "about:blank",
+          title: "",
+          groupId: -1,
+        };
+        tabs.push(created);
+        createdTabs.push({ ...created });
+        return { ...created };
+      },
+      update: async (tabId, updateProps) => {
+        const target = tabs.find((tab) => tab.id === tabId);
+        if (!target) throw new Error(`tab ${tabId} not found`);
+        Object.assign(target, updateProps);
+        return { ...target };
+      },
+      group: async ({ tabIds, groupId }) => {
+        if (options.onTabsGroup) await options.onTabsGroup(tabIds, groupId);
+        let resolvedGroupId = groupId;
+        if (resolvedGroupId === undefined) {
+          const firstTab = tabs.find((tab) => tab.id === tabIds[0]);
+          resolvedGroupId = nextGroupId++;
+          groups.push({
+            id: resolvedGroupId,
+            windowId: firstTab?.windowId ?? 1,
+            title: "",
+            color: "grey",
+          });
+        }
+        for (const tabId of tabIds) {
+          const tab = tabs.find((row) => row.id === tabId);
+          if (tab) tab.groupId = resolvedGroupId;
+        }
+        return resolvedGroupId;
+      },
+    },
+    tabGroups: {
+      get: async (groupId) => {
+        if (options.onTabGroupsGet) await options.onTabGroupsGet(groupId);
+        const found = groups.find((group) => group.id === groupId);
+        if (!found) throw new Error(`group ${groupId} not found`);
+        return { ...found };
+      },
+      query: async (query) =>
+        groups.filter((group) => matchesGroupQuery(group, query)).map((g) => ({ ...g })),
+      update: async (groupId, updateProps) => {
+        const target = groups.find((group) => group.id === groupId);
+        if (!target) throw new Error(`group ${groupId} not found`);
+        Object.assign(target, updateProps);
+        return { ...target };
+      },
+    },
+    runtime: {
+      id: "poracode-ext-id",
+      getManifest: () => ({ version: "0.2.4" }),
+      sendNativeMessage: async () => bridges,
+      onMessage: { addListener: (fn) => (onMessage = fn) },
+      onStartup: listener,
+      lastError: undefined,
+    },
+    alarms: { create() {}, onAlarm: listener },
+    debugger: {
+      onEvent: listener,
+      onDetach: { addListener: (fn) => detachListeners.push(fn) },
+      attach: ({ tabId }, _version, done) => {
+        attachAttempts.push(tabId);
+        const target = tabs.find((tab) => tab.id === tabId);
+        const blocked = options.isNonDebuggable?.(target, attachAttempts.length);
+        chrome.runtime.lastError = blocked
+          ? { message: `Cannot access contents of url "${target?.url || ""}"` }
+          : undefined;
+        done();
+        chrome.runtime.lastError = undefined;
+      },
+      sendCommand: (_target, _method, _params, done) => done({}),
+      detach: (_target, done) => done(),
+    },
+    sidePanel: { setPanelBehavior: async () => {} },
+  };
+  bootWorkerVm(chrome);
+  const sendRuntimeMessage = (message, sender = { id: chrome.runtime.id }) =>
+    new Promise((resolve) => {
+      const respond = (value) => resolve(value === undefined ? value : structuredClone(value));
+      if (onMessage(message, sender, respond) !== true) {
+        resolve(false);
+      }
+    });
+  const ask = (cmd, extra = {}, sender = { id: chrome.runtime.id }) =>
+    sendRuntimeMessage({ cmd, ...extra }, sender);
+  return {
+    tabs,
+    groups,
+    storage,
+    session,
+    createdTabs,
+    attachAttempts,
+    detachListeners,
+    ask,
+    sendRuntimeMessage,
+    sockets: FakeSocket.created,
+  };
+}
+
+void test("sidebar existing thread adopts and wraps active tab without creating about:blank", async (t) => {
+  const worker = loadBrowserWorker(t, [
+    { id: 10, windowId: 1, active: true, url: "https://other.test/" },
+    {
+      id: 55,
+      windowId: 2,
+      active: true,
+      url: "https://olimpusmusic.com/headphones",
+      title: "Olimpus Music",
+    },
+  ]);
+  const proven = await open(worker.sockets);
+  proven.socket.receive(provenAck(proven.hello));
+  await settle();
+
+  await worker.ask("setSidebarThreadFocus", {
+    threadId: "t1",
+    title: "Gaming and Apple Music recommendations",
+    tabId: 55,
+    windowId: 2,
+  });
+  const res = await relay(proven.socket, {
+    type: "resolveSessionTab",
+    groupKey: "t1",
+    groupColor: "blue",
+  });
+
+  assert.equal(res?.ok, true);
+  assert.equal(res.tab?.tabId, 55);
+  assert.equal(worker.createdTabs.length, 0);
+  assert.deepEqual(worker.attachAttempts, [55]);
+  const tab55 = worker.tabs.find((tab) => tab.id === 55);
+  assert.equal(worker.groups.length, 1);
+  assert.equal(tab55.groupId, worker.groups[0].id);
+  assert.deepEqual(worker.groups[0], {
+    id: tab55.groupId,
+    windowId: 2,
+    title: "Gaming and Apple Music recommendations",
+    color: "blue",
+  });
+});
+
+void test("sidebar new-chat draft claims pending focus when the thread is created", async (t) => {
+  const worker = loadBrowserWorker(t, [
+    { id: 55, windowId: 2, active: true, url: "https://olimpusmusic.com/", title: "Olimpus" },
+  ]);
+  const proven = await open(worker.sockets);
+  proven.socket.receive(provenAck(proven.hello));
+  await settle();
+
+  await worker.ask("setSidebarThreadFocus", { tabId: 55, windowId: 2 });
+  await worker.ask("setSidebarOpenThread", {
+    threadId: "t-new",
+    title: "Headphone advice",
+    windowId: 2,
+  });
+  const res = await relay(proven.socket, {
+    type: "resolveSessionTab",
+    groupKey: "t-new",
+    groupColor: "green",
+  });
+
+  assert.equal(res?.ok, true);
+  assert.equal(res.tab?.tabId, 55);
+  assert.equal(worker.createdTabs.length, 0);
+  assert.equal(worker.groups[0]?.title, "Headphone advice");
+  assert.equal(worker.groups[0]?.color, "green");
+});
+
+void test("live thread title updates rename the existing Chrome tab group", async (t) => {
+  const worker = loadBrowserWorker(t, [
+    { id: 55, windowId: 2, active: true, url: "https://olimpusmusic.com/", title: "Olimpus" },
+  ]);
+  const proven = await open(worker.sockets);
+  proven.socket.receive(provenAck(proven.hello));
+  await settle();
+
+  await worker.ask("setSidebarThreadFocus", {
+    threadId: "t1",
+    title: "Initial title",
+    tabId: 55,
+    windowId: 2,
+  });
+  await relay(proven.socket, {
+    type: "resolveSessionTab",
+    groupKey: "t1",
+    groupTitle: "Initial title",
+    groupColor: "cyan",
+  });
+  assert.equal(worker.groups[0]?.title, "Initial title");
+
+  await worker.ask("setSidebarOpenThread", {
+    threadId: "t1",
+    title: "Gaming and Apple Music recommendations",
+    windowId: 2,
+  });
+  assert.equal(worker.groups[0]?.title, "Gaming and Apple Music recommendations");
+});
+
+void test("attach wraps target tab in thread group and respects window boundaries", async (t) => {
+  const worker = loadBrowserWorker(t, [
+    { id: 55, windowId: 2, active: true, url: "https://a.test/" },
+    { id: 88, windowId: 3, active: true, url: "https://b.test/" },
+  ]);
+  const proven = await open(worker.sockets);
+  proven.socket.receive(provenAck(proven.hello));
+  await settle();
+
+  const first = await relay(proven.socket, {
+    type: "attach",
+    tabId: 55,
+    groupKey: "t1",
+    groupTitle: "Task",
+    groupColor: "green",
+  });
+  assert.equal(first?.ok, true);
+  const groupInWin2 = worker.tabs.find((tab) => tab.id === 55).groupId;
+  assert.equal(worker.groups.find((g) => g.id === groupInWin2)?.windowId, 2);
+  assert.equal(worker.groups.find((g) => g.id === groupInWin2)?.title, "Task");
+
+  const second = await relay(proven.socket, {
+    type: "attach",
+    tabId: 88,
+    groupKey: "t1",
+    groupTitle: "Task",
+    groupColor: "green",
+  });
+  assert.equal(second?.ok, true);
+  const tab88 = worker.tabs.find((tab) => tab.id === 88);
+  assert.equal(tab88.windowId, 3);
+  assert.notEqual(tab88.groupId, groupInWin2);
+  assert.equal(worker.groups.find((g) => g.id === tab88.groupId)?.windowId, 3);
+});
+
+void test("openTab protects an adopted user tab while reusing background workspace tabs", async (t) => {
+  const worker = loadBrowserWorker(
+    t,
+    [{ id: 55, windowId: 2, active: true, url: "https://olimpusmusic.com/" }],
+    { lastFocusedWindowId: 2 },
+  );
+  const proven = await open(worker.sockets);
+  proven.socket.receive(provenAck(proven.hello));
+  await settle();
+
+  await worker.ask("setSidebarThreadFocus", { threadId: "t1", tabId: 55, windowId: 2 });
+  await relay(proven.socket, {
+    type: "resolveSessionTab",
+    groupKey: "t1",
+    groupTitle: "Headphones",
+    groupColor: "blue",
+  });
+
+  const opened = await relay(proven.socket, {
+    type: "openTab",
+    url: "https://rtings.com/",
+    reuse: true,
+    groupKey: "t1",
+    groupTitle: "Headphones",
+    groupColor: "blue",
+  });
+  assert.equal(opened?.ok, true);
+  assert.equal(opened.tab?.reused, false);
+  assert.notEqual(opened.tab?.tabId, 55);
+  assert.equal(worker.tabs.find((tab) => tab.id === 55).url, "https://olimpusmusic.com/");
+  assert.equal(
+    worker.tabs.find((tab) => tab.id === opened.tab.tabId).groupId,
+    worker.tabs.find((tab) => tab.id === 55).groupId,
+  );
+
+  const reused = await relay(proven.socket, {
+    type: "openTab",
+    url: "https://crinacle.com/",
+    reuse: true,
+    groupKey: "t1",
+    groupTitle: "Headphones",
+    groupColor: "blue",
+  });
+  assert.equal(reused?.ok, true);
+  assert.equal(reused.tab?.reused, true);
+  assert.equal(reused.tab?.tabId, opened.tab.tabId);
+  assert.equal(worker.tabs.find((tab) => tab.id === 55).url, "https://olimpusmusic.com/");
+});
+
+void test("resolveSessionTab wraps a non-debuggable New Tab and openTab navigates it in place", async (t) => {
+  const worker = loadBrowserWorker(
+    t,
+    [{ id: 56, windowId: 2, active: true, url: "edge://newtab/" }],
+    {
+      isNonDebuggable: (tab) => tab?.url?.startsWith("edge://"),
+    },
+  );
+  const proven = await open(worker.sockets);
+  proven.socket.receive(provenAck(proven.hello));
+  await settle();
+
+  await worker.ask("setSidebarThreadFocus", { threadId: "t-nt", tabId: 56, windowId: 2 });
+  const resolved = await relay(proven.socket, {
+    type: "resolveSessionTab",
+    groupKey: "t-nt",
+    groupTitle: "New search",
+    groupColor: "purple",
+  });
+  assert.equal(resolved?.ok, true);
+  assert.equal(resolved.tab, null);
+  assert.equal(resolved.groupedTabId, 56);
+  assert.equal(worker.groups[0]?.title, "New search");
+  assert.equal(worker.tabs.find((tab) => tab.id === 56).groupId, worker.groups[0].id);
+
+  const navigated = await relay(proven.socket, {
+    type: "openTab",
+    url: "https://olimpusmusic.com/",
+    reuse: true,
+    groupKey: "t-nt",
+    groupTitle: "New search",
+    groupColor: "purple",
+  });
+  assert.equal(navigated?.ok, true);
+  assert.equal(navigated.tab?.reused, true);
+  assert.equal(navigated.tab?.tabId, 56);
+  assert.equal(worker.createdTabs.length, 0);
+  assert.equal(worker.tabs.find((tab) => tab.id === 56).url, "https://olimpusmusic.com/");
+});
+
+void test("resolveSessionTab returns null without creating a tab when no sidebar focus or group exists", async (t) => {
+  const worker = loadBrowserWorker(t, [
+    { id: 10, windowId: 1, active: true, url: "https://example.test/" },
+  ]);
+  const proven = await open(worker.sockets);
+  proven.socket.receive(provenAck(proven.hello));
+  await settle();
+
+  const res = await relay(proven.socket, {
+    type: "resolveSessionTab",
+    groupKey: "desktop-thread",
+    groupTitle: "Desktop task",
+    groupColor: "red",
+  });
+  assert.equal(res?.ok, true);
+  assert.equal(res.tab, null);
+  assert.equal(worker.createdTabs.length, 0);
+  assert.equal(worker.groups.length, 0);
+  assert.equal(worker.attachAttempts.length, 0);
+});
+
+void test("opening the sidebar alone does not wrap or adopt a tab until a turn is submitted on it", async (t) => {
+  const worker = loadBrowserWorker(t, [
+    { id: 55, windowId: 2, active: true, url: "https://olimpusmusic.com/", title: "Olimpus" },
+  ]);
+  const proven = await open(worker.sockets);
+  proven.socket.receive(provenAck(proven.hello));
+  await settle();
+
+  await worker.ask("setSidebarOpenThread", {
+    threadId: "t-open",
+    title: "Shopping task",
+    windowId: 2,
+  });
+  const beforeSend = await relay(proven.socket, {
+    type: "resolveSessionTab",
+    groupKey: "t-open",
+    groupTitle: "Shopping task",
+    groupColor: "blue",
+  });
+  assert.equal(beforeSend?.ok, true);
+  assert.equal(beforeSend.tab, null);
+  assert.equal(worker.groups.length, 0);
+  assert.equal(worker.attachAttempts.length, 0);
+
+  await worker.ask("setSidebarThreadFocus", {
+    threadId: "t-open",
+    title: "Shopping task",
+    tabId: 55,
+    windowId: 2,
+  });
+  const afterSend = await relay(proven.socket, {
+    type: "resolveSessionTab",
+    groupKey: "t-open",
+    groupTitle: "Shopping task",
+    groupColor: "blue",
+  });
+  assert.equal(afterSend?.ok, true);
+  assert.equal(afterSend.tab?.tabId, 55);
+  assert.equal(worker.groups.length, 1);
+  assert.equal(worker.tabs.find((tab) => tab.id === 55).groupId, worker.groups[0].id);
+  assert.deepEqual(worker.attachAttempts, [55]);
+});
+
+void test("openTab creates workspace in thread's window even when another window has focus", async (t) => {
+  const worker = loadBrowserWorker(
+    t,
+    [
+      { id: 10, windowId: 1, active: true, url: "https://other-window.test/" },
+      { id: 55, windowId: 2, active: true, url: "https://olimpusmusic.com/" },
+    ],
+    { lastFocusedWindowId: 1 },
+  );
+  const proven = await open(worker.sockets);
+  proven.socket.receive(provenAck(proven.hello));
+  await settle();
+
+  await worker.ask("setSidebarThreadFocus", { threadId: "t-win", tabId: 55, windowId: 2 });
+  await relay(proven.socket, {
+    type: "resolveSessionTab",
+    groupKey: "t-win",
+    groupTitle: "Window 2 task",
+    groupColor: "blue",
+  });
+
+  const opened = await relay(proven.socket, {
+    type: "openTab",
+    url: "https://rtings.com/",
+    reuse: true,
+    groupKey: "t-win",
+    groupTitle: "Window 2 task",
+    groupColor: "blue",
+  });
+  assert.equal(opened?.ok, true);
+  const created = worker.tabs.find((tab) => tab.id === opened.tab.tabId);
+  assert.equal(created.windowId, 2);
+  assert.equal(created.groupId, worker.tabs.find((tab) => tab.id === 55).groupId);
+  assert.equal(worker.groups.length, 1);
+});
+
+void test("preserves legacy 0.2.4 threadGroups shape without workspaceTabId", async (t) => {
+  const worker = loadBrowserWorker(
+    t,
+    [
+      { id: 30, windowId: 2, active: false, groupId: 77, url: "https://legacy-user.test/" },
+      { id: 31, windowId: 2, active: false, groupId: 77, url: "about:blank" },
+    ],
+    {
+      lastFocusedWindowId: 2,
+      initialGroups: [{ id: 77, windowId: 2, title: "Old task", color: "purple" }],
+      initialStorage: {
+        threadGroups: { "t-old": { groupId: 77, title: "Old task" } },
+      },
+    },
+  );
+  const proven = await open(worker.sockets);
+  proven.socket.receive(provenAck(proven.hello));
+  await settle();
+
+  const opened = await relay(proven.socket, {
+    type: "openTab",
+    url: "https://next.test/",
+    reuse: true,
+    groupKey: "t-old",
+    groupTitle: "Old task",
+    groupColor: "purple",
+  });
+  assert.equal(opened?.ok, true);
+  assert.equal(opened.tab?.tabId, 31);
+  assert.equal(worker.tabs.find((tab) => tab.id === 30).url, "https://legacy-user.test/");
+  assert.equal(worker.storage.threadGroups["t-old"].workspaceTabId, 31);
+});
+
+void test("non-debuggable New Tab recovers on openTab(undefined), while chrome://settings is not wrapped and emits replaced detach", async (t) => {
+  const worker = loadBrowserWorker(
+    t,
+    [
+      { id: 10, windowId: 1, active: true, url: "https://old.test/" },
+      { id: 56, windowId: 2, active: true, url: "edge://newtab/" },
+      { id: 57, windowId: 2, active: false, url: "chrome://settings/" },
+    ],
+    {
+      lastFocusedWindowId: 2,
+      isNonDebuggable: (tab) =>
+        tab?.url?.startsWith("edge://") || tab?.url?.startsWith("chrome://"),
+    },
+  );
+  const proven = await open(worker.sockets);
+  proven.socket.receive(provenAck(proven.hello));
+  await settle();
+
+  // Attach tab 10 first, then attempt resolveSessionTab on non-debuggable chrome://settings/.
+  await relay(proven.socket, { type: "attach", tabId: 10 });
+  await worker.ask("setSidebarThreadFocus", { threadId: "t-settings", tabId: 57, windowId: 2 });
+  const settingsRes = await relay(proven.socket, {
+    type: "resolveSessionTab",
+    groupKey: "t-settings",
+    groupTitle: "Settings",
+    groupColor: "red",
+  });
+  assert.equal(settingsRes?.ok, true);
+  assert.equal(settingsRes.tab, null);
+  assert.equal(worker.tabs.find((tab) => tab.id === 57).groupId, -1);
+  assert.ok(
+    proven.socket.sent.some(
+      (msg) => msg.type === "detached" && msg.tabId === 10 && msg.reason === "replaced",
+    ),
+  );
+
+  // Now submit on edge://newtab/, wrap it, and open a blank workspace without URL: falls back to about:blank.
+  await worker.ask("setSidebarThreadFocus", { threadId: "t-nt", tabId: 56, windowId: 2 });
+  const resolved = await relay(proven.socket, {
+    type: "resolveSessionTab",
+    groupKey: "t-nt",
+    groupTitle: "New tab task",
+    groupColor: "purple",
+  });
+  assert.equal(resolved.tab, null);
+  const fallbackBlank = await relay(proven.socket, {
+    type: "openTab",
+    reuse: true,
+    groupKey: "t-nt",
+    groupTitle: "New tab task",
+    groupColor: "purple",
+  });
+  assert.equal(fallbackBlank?.ok, true);
+  assert.notEqual(fallbackBlank.tab?.tabId, 56);
+  assert.equal(fallbackBlank.tab?.url, "about:blank");
+});
+
+void test("rejects untrusted senders, prototype-pollution keys, and malformed restored session state", async (t) => {
+  const worker = loadBrowserWorker(
+    t,
+    [{ id: 55, windowId: 2, active: true, url: "https://safe.test/" }],
+    {
+      initialSession: {
+        sidebarState: JSON.parse(
+          JSON.stringify({
+            focusByThread: { bad: "not-an-object", ["__proto__"]: { tabId: 55, at: Date.now() } },
+            pendingFocus: [],
+          }),
+        ),
+      },
+    },
+  );
+  const proven = await open(worker.sockets);
+  proven.socket.receive(provenAck(proven.hello));
+  await settle();
+
+  assert.equal(
+    await worker.sendRuntimeMessage(
+      { cmd: "setSidebarThreadFocus", threadId: "t1", tabId: 55 },
+      {},
+    ),
+    false,
+  );
+  assert.equal(
+    await worker.sendRuntimeMessage(
+      { cmd: "setSidebarThreadFocus", threadId: "t1", tabId: 55 },
+      { id: "other-extension" },
+    ),
+    false,
+  );
+  assert.equal(
+    await worker.sendRuntimeMessage(
+      { cmd: "setSidebarThreadFocus", threadId: "t1", tabId: 55 },
+      { id: "poracode-ext-id", tab: { id: 55 } },
+    ),
+    false,
+  );
+
+  await worker.ask("setSidebarThreadFocus", { threadId: "toString", tabId: 55, windowId: 2 });
+  await relay(proven.socket, { type: "resolveSessionTab", groupKey: "__proto__" });
+  assert.equal({}.consumed, undefined);
+  assert.equal(Object.prototype.toString.consumed, undefined);
+  assert.equal(worker.groups.length, 0);
+});
+
+void test("handles open/clear races, per-window pendingFocus, title clearing, and stale or closed focus", async (t) => {
+  let releaseGet;
+  const gate = new Promise((resolve) => {
+    releaseGet = resolve;
+  });
+  const worker = loadBrowserWorker(
+    t,
+    [
+      { id: 11, windowId: 1, active: true, url: "https://win1.test/" },
+      { id: 55, windowId: 2, active: true, url: "https://win2-tab1.test/" },
+      { id: 56, windowId: 2, active: false, url: "https://win2-other.test/" },
+    ],
+    {
+      onTabGroupsGet: (groupId) => (groupId === 999 ? gate : undefined),
+      initialGroups: [{ id: 999, windowId: 2, title: "Old", color: "blue" }],
+      initialStorage: {
+        threadGroups: { "t-race": { groupId: 999, title: "Old" } },
+      },
+    },
+  );
+  const proven = await open(worker.sockets);
+  proven.socket.receive(provenAck(proven.hello));
+  await settle();
+
+  // Race: open with group sync pending while immediate clearSidebarOpenThread runs.
+  const openPromise = worker.ask("setSidebarOpenThread", {
+    threadId: "t-race",
+    title: "Updated",
+    windowId: 2,
+  });
+  await worker.ask("clearSidebarOpenThread", { threadId: "t-race", windowId: 2 });
+  releaseGet?.();
+  await openPromise;
+  assert.equal(worker.session.sidebarState.openByThread["t-race"], undefined);
+
+  // Per-window pendingFocus + already-focused thread does not consume pending draft.
+  await worker.ask("setSidebarThreadFocus", { tabId: 11, windowId: 1 });
+  await worker.ask("setSidebarThreadFocus", { tabId: 55, windowId: 2 });
+  await worker.ask("setSidebarThreadFocus", { threadId: "t-existing", tabId: 56, windowId: 2 });
+  await worker.ask("setSidebarOpenThread", {
+    threadId: "t-existing",
+    title: "Existing",
+    windowId: 2,
+  });
+  await worker.ask("setSidebarOpenThread", { threadId: "t-new-1", title: "Win 1", windowId: 1 });
+  await worker.ask("setSidebarOpenThread", { threadId: "t-new-2", title: "Win 2", windowId: 2 });
+
+  const r1 = await relay(proven.socket, {
+    type: "resolveSessionTab",
+    groupKey: "t-new-1",
+    groupColor: "blue",
+  });
+  const r2 = await relay(proven.socket, {
+    type: "resolveSessionTab",
+    groupKey: "t-new-2",
+    groupColor: "green",
+  });
+  assert.equal(r1.tab?.tabId, 11);
+  assert.equal(r2.tab?.tabId, 55);
+
+  // Clearing a title removes stale titlesByThread cache.
+  await worker.ask("setSidebarOpenThread", { threadId: "t-new-2", title: "", windowId: 2 });
+  assert.equal(worker.session.sidebarState.titlesByThread["t-new-2"], undefined);
+
+  // Closed focus tab does not hijack another active tab in the same window.
+  await worker.ask("setSidebarThreadFocus", { threadId: "t-closed", tabId: 55, windowId: 2 });
+  worker.tabs.splice(
+    worker.tabs.findIndex((tab) => tab.id === 55),
+    1,
+  );
+  worker.tabs.find((tab) => tab.id === 56).active = true;
+  const closedRes = await relay(proven.socket, {
+    type: "resolveSessionTab",
+    groupKey: "t-closed",
+    groupColor: "cyan",
+  });
+  assert.equal(closedRes.tab, null);
+
+  // Expired focus returns null without grouping.
+  await worker.ask("setSidebarThreadFocus", { threadId: "t-expired", tabId: 56, windowId: 2 });
+  t.mock.timers.tick(10 * 60 * 1000 + 1);
+  const expiredRes = await relay(proven.socket, {
+    type: "resolveSessionTab",
+    groupKey: "t-expired",
+    groupColor: "yellow",
+  });
+  assert.equal(expiredRes.tab, null);
+});
+
+void test("serializes tab lifecycle requests and rejects attach if detached while grouping", async (t) => {
+  let groupGate;
+  let fireGroupHook = false;
+  const worker = loadBrowserWorker(
+    t,
+    [
+      { id: 55, windowId: 2, active: true, url: "https://a.test/" },
+      { id: 56, windowId: 2, active: false, url: "https://b.test/" },
+    ],
+    {
+      onTabsGroup: () => {
+        if (fireGroupHook && groupGate) return groupGate;
+        return undefined;
+      },
+    },
+  );
+  const proven = await open(worker.sockets);
+  proven.socket.receive(provenAck(proven.hello));
+  await settle();
+
+  // Case 1: Concurrent attach(55) + detach(55) serializes via withTabLifecycleLock.
+  const sentOrder = [];
+  let releaseGate;
+  groupGate = new Promise((resolve) => {
+    releaseGate = resolve;
+  });
+  fireGroupHook = true;
+  const idAttach = 90001;
+  const idDetach = 90002;
+  proven.socket.receive({
+    id: idAttach,
+    type: "attach",
+    tabId: 55,
+    groupKey: "t-lock",
+    groupTitle: "Lock test",
+    groupColor: "blue",
+  });
+  proven.socket.receive({ id: idDetach, type: "detach", tabId: 55 });
+  await settle();
+  // Detach must wait until attach finishes addToGroup, so neither frame has replied yet.
+  assert.equal(
+    proven.socket.sent.some((f) => f.id === idAttach || f.id === idDetach),
+    false,
+  );
+  releaseGate();
+  await settle();
+  for (const frame of proven.socket.sent) {
+    if (frame.id === idAttach || frame.id === idDetach) sentOrder.push(frame.id);
+  }
+  assert.deepEqual(sentOrder, [idAttach, idDetach]);
+  assert.equal(proven.socket.sent.find((f) => f.id === idAttach)?.ok, true);
+  assert.equal(proven.socket.sent.find((f) => f.id === idDetach)?.ok, true);
+
+  // Case 2: Banner dismissed mid-grouping causes attach to reject instead of returning a detached tab.
+  let releaseGate2;
+  groupGate = new Promise((resolve) => {
+    releaseGate2 = resolve;
+  });
+  const idMidDetach = 90003;
+  proven.socket.receive({
+    id: idMidDetach,
+    type: "attach",
+    tabId: 56,
+    groupKey: "t-mid-detach",
+    groupTitle: "Mid detach",
+    groupColor: "red",
+  });
+  await settle();
+  for (const fn of worker.detachListeners) fn({ tabId: 56 }, "canceled_by_user");
+  releaseGate2();
+  await settle();
+  const failedRes = proven.socket.sent.find((f) => f.type === "result" && f.id === idMidDetach);
+  assert.equal(failedRes?.ok, false);
+  assert.match(failedRes?.error ?? "", /detached during grouping/);
 });

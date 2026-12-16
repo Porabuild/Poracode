@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useEffectEvent, useRef, useState } from "react";
 import { toast } from "@heroui/react";
 import { BookOpen, CircleAlert, FilePenLine } from "lucide-react";
 import { useLingui } from "@lingui/react/macro";
@@ -62,7 +62,6 @@ export function DevinSessionControls(props: ProviderSessionControlProps) {
   const ownerTag = sessionOwnershipTag(thread, props.presentationMode);
   // Mirrored during render on purpose: an in-flight callback must see the new
   // owner the moment it commits, not one effect-tick later.
-  // oxlint-disable-next-line react/refs
   const tagRef = useRef(ownerTag);
   // oxlint-disable-next-line react/refs
   tagRef.current = ownerTag;
@@ -92,7 +91,7 @@ export function DevinSessionControls(props: ProviderSessionControlProps) {
   const admits = (ticket: SessionActionTicket): boolean =>
     ticket.epoch === epochRef.current && ticket.tag === tagRef.current;
 
-  useEffect(() => {
+  const resetAdmissionForOwner = useEffectEvent((_ownerTag: string) => {
     // A new owner invalidates every continuation captured before it, and the
     // cleanup (owner change or unmount) invalidates everything captured under
     // this one. The previous owner's pending invoke belongs to a session that
@@ -102,10 +101,9 @@ export function DevinSessionControls(props: ProviderSessionControlProps) {
     return () => {
       epochRef.current += 1;
     };
-    // A changed owner retires the previous mutation admission even though
-    // continuations read the current owner from the refs.
-    // oxlint-disable-next-line react/exhaustive-effect-dependencies
-  }, [ownerTag]);
+  });
+
+  useEffect(() => resetAdmissionForOwner(ownerTag), [ownerTag]);
 
   const { inventory, retryInventory } = useSessionActionInventory(
     thread.id,

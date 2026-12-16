@@ -1,3 +1,4 @@
+import { ListChecks, Plug, Terminal } from "lucide-react";
 import { describe, expect, it, vi } from "vitest";
 import type { RuntimeChatItem } from "@/renderer/state/slices/runtimeEventSlice";
 import * as commandActionsDisplay from "./commandActionsDisplay";
@@ -529,6 +530,126 @@ describe("categorizeVerbPrefix", () => {
 
   it("falls back to other when no prefix matches", () => {
     expect(categorizeVerbPrefix("Unknown action")).toBe("other");
+  });
+});
+
+describe("plan tool categorization", () => {
+  it("groups canonical plan tools under plan ordered after mcp and before other and thought", () => {
+    const items: RuntimeChatItem[] = [
+      makeReasoning("r-1", "Thinking through the change"),
+      makeTool("t-1", "manage_task"),
+      {
+        id: "mcp-1",
+        type: "tool_call",
+        state: "completed",
+        payload: { name: "mcp__fixture__lookup", kind: "other", status: "success" },
+        streams: {},
+      },
+      {
+        id: "plan-1",
+        type: "tool_call",
+        state: "completed",
+        payload: { name: "plan_handoff", title: "Plan handoff", kind: "other", status: "success" },
+        streams: {},
+      },
+      {
+        id: "plan-2",
+        type: "tool_call",
+        state: "completed",
+        payload: { name: "plan_review", title: "Plan review", kind: "other", status: "success" },
+        streams: {},
+      },
+    ];
+
+    const summary = summarizeToolCalls(items);
+    expect(summary.map((section) => [section.category, section.count])).toEqual([
+      ["plan", 2],
+      ["mcp", 1],
+      ["other", 1],
+      ["thought", 1],
+    ]);
+
+    // Tie-breaker priority places plan after mcp and before other and thought.
+    const tiedSummary = summarizeToolCalls([
+      makeReasoning("r-1", "Thinking through the change"),
+      makeTool("t-1", "manage_task"),
+      items[2]!,
+      items[3]!,
+    ]);
+    expect(tiedSummary.map((section) => section.category)).toEqual([
+      "mcp",
+      "plan",
+      "other",
+      "thought",
+    ]);
+
+    const planSection = summary.find((section) => section.category === "plan");
+    expect(planSection).toMatchObject({
+      category: "plan",
+      count: 2,
+      label: "plans",
+      Icon: ListChecks,
+    });
+
+    const singleSummary = summarizeToolCalls([items[3]!]);
+    expect(singleSummary[0]).toMatchObject({
+      category: "plan",
+      count: 1,
+      label: "plan",
+      Icon: ListChecks,
+    });
+  });
+
+  it("maps canonical plan tool names and summary labels while preserving mcp and agent precedence", () => {
+    for (const name of [
+      "plan_handoff",
+      "plan_review",
+      "EnterPlanMode",
+      "enter_plan_mode",
+      "ExitPlanMode",
+      "exit_plan_mode",
+    ]) {
+      expect(categorizeToolName(name)).toBe("plan");
+    }
+
+    expect(categoryFromSummaryLabel("plan")).toBe("plan");
+    expect(categoryFromSummaryLabel("plans")).toBe("plan");
+
+    const mcpPlanItem: RuntimeChatItem = {
+      id: "mcp-plan",
+      type: "tool_call",
+      state: "completed",
+      payload: { name: "plan_review", serverId: "srv", kind: "other", status: "success" },
+      streams: {},
+    };
+    const mcpPlanWithoutServerId: RuntimeChatItem = {
+      id: "mcp-plan-bare",
+      type: "mcp_tool_call",
+      state: "completed",
+      payload: { name: "plan_review", kind: "other", status: "success" },
+      streams: {},
+    };
+    const subAgentPlanItem: RuntimeChatItem = {
+      id: "agent-plan",
+      type: "tool_call",
+      state: "completed",
+      payload: { name: "plan_review", isSubAgent: true, kind: "other", status: "success" },
+      streams: {},
+    };
+    const crossAgentPlanItem: RuntimeChatItem = {
+      id: "crossagent-plan",
+      type: "tool_call",
+      state: "completed",
+      payload: { name: "plan_handoff", isCrossagent: true, kind: "other", status: "success" },
+      streams: {},
+    };
+
+    expect(categorizeItem(mcpPlanItem)).toBe("mcp");
+    expect(categorizeItem(mcpPlanWithoutServerId)).toBe("mcp");
+    expect(summarizeToolCalls([mcpPlanItem])[0]?.Icon).toBe(Plug);
+    expect(categorizeItem(subAgentPlanItem)).toBe("executed");
+    expect(summarizeToolCalls([subAgentPlanItem])[0]?.Icon).toBe(Terminal);
+    expect(categorizeItem(crossAgentPlanItem)).toBe("executed");
   });
 });
 

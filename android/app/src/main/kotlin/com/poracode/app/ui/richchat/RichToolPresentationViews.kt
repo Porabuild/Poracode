@@ -323,3 +323,39 @@ internal fun RichTimelineAdvisoryChrome(
         }
     }
 }
+
+@Composable
+internal fun RichPlanToolBodyView(planBody: PlanToolBody) {
+    RichMarkdownView(planBody.markdown)
+    planBody.extraArgsJson?.takeIf(String::isNotBlank)?.let { argsJson ->
+        RichActivitySectionBlock("ARGS", argsJson)
+    }
+    planBody.resultText?.takeIf(String::isNotBlank)?.let { resultText ->
+        RichActivitySectionBlock("RESULT", resultText)
+    }
+}
+
+@Composable
+private fun RichActivitySectionBlock(label: String, text: String) {
+    val colors = PoracodeTheme.colors
+    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+        Text(
+            label,
+            style = PoracodeTextStyles.rowMeta.copy(fontWeight = FontWeight.SemiBold),
+            color = colors.muted,
+        )
+        SelectionContainer {
+            Text(
+                text,
+                style = PoracodeTextStyles.monoMeta,
+                color = colors.foreground.copy(alpha = 0.85f),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(PoracodeRadius.small))
+                    .background(colors.background)
+                    .horizontalScroll(rememberScrollState())
+                    .padding(8.dp),
+            )
+        }
+    }
+}

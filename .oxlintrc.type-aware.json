@@ -13,6 +13,20 @@
     "typescript/no-misused-spread": "error",
     "typescript/only-throw-error": "error"
   },
+  "overrides": [
+    {
+      "files": ["src/**/*.ts", "src/**/*.tsx", "scripts/**/*.ts"],
+      "excludeFiles": [
+        "src/**/*.test.ts",
+        "src/**/*.test.tsx",
+        "src/**/*.spec.ts",
+        "src/**/*.spec.tsx"
+      ],
+      "rules": {
+        "typescript/no-explicit-any": "error"
+      }
+    }
+  ],
   "ignorePatterns": [
     "dist",
     "node_modules",

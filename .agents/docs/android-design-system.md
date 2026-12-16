@@ -16,12 +16,30 @@ never by falling back to stock wallpaper-tinted Material You defaults.
 Use `currentWindowAdaptiveInfoV2()` + live container constraints (`BoxWithConstraints`).
 Never branch on device model names or lock orientation to portrait.
 
-| Breakpoint     | Width (dp)   | Typical Android Form Factors                                                     | Home Layout                                                                                                                                          | Thread Inspector                                                                                  | Settings / Projects / Hosts                                |
-| -------------- | ------------ | -------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------- | ---------------------------------------------------------- |
-| **Compact**    | `< 600dp`    | Portrait phones, folded outer screen                                             | Single-pane list + floating bottom action bar (`16dp` margins)                                                                                       | Compact runtime dock + bottom sheets                                                              | Single-pane push stack (`16dp` margins)                    |
-| **Medium**     | `600–839dp`  | Foldables unfolded (portrait/square), portrait tablets                           | Full-width canvas (`24dp` margins) + Material 3 modal navigation drawer (`<= 320dp`, `24dp` trailing corners); or hinge-docked split in Book posture | Toggleable Material 3 modal side sheet (`340–380dp`, `24dp` leading corners)                      | Single-pane (`< 720dp`) or two-pane (`>= 720dp`)           |
-| **Expanded**   | `840–1199dp` | Landscape tablets, wide unfolded foldables, phone landscape (if height >= 480dp) | Collapsible, draggable-resizable docked sidebar (`280–340dp`, range `240–400dp`) + flexible detail pane (`24dp` margins)                             | Docked standard side sheet (`320–400dp`) when detail width `>= 800dp`; modal side sheet otherwise | Two-pane split (`280dp` nav + `max 720dp` centered detail) |
-| **Large / XL** | `>= 1200dp`  | Large tablets (12–14"), Android desktop / DeX                                    | Docked resizable sidebar (`300–340dp`) + centered chat measure (`max 840dp`) + docked resizable inspector (`340–400dp`)                              | Docked standard side sheet with drag handle pill                                                  | Two-pane split (`300dp` nav + `max 760dp` centered detail) |
+- **Compact**
+  - Width (dp): `< 600dp`
+  - Typical Android Form Factors: Portrait phones, folded outer screen
+  - Home Layout: Single-pane list + floating bottom action bar (`16dp` margins)
+  - Thread Inspector: Compact runtime dock + bottom sheets
+  - Settings / Projects / Hosts: Single-pane push stack (`16dp` margins)
+- **Medium**
+  - Width (dp): `600–839dp`
+  - Typical Android Form Factors: Foldables unfolded (portrait/square), portrait tablets
+  - Home Layout: Full-width canvas (`24dp` margins) + Material 3 modal navigation drawer (`<= 320dp`, `24dp` trailing corners); or hinge-docked split in Book posture
+  - Thread Inspector: Toggleable Material 3 modal side sheet (`340–380dp`, `24dp` leading corners)
+  - Settings / Projects / Hosts: Single-pane (`< 720dp`) or two-pane (`>= 720dp`)
+- **Expanded**
+  - Width (dp): `840–1199dp`
+  - Typical Android Form Factors: Landscape tablets, wide unfolded foldables, phone landscape (if height >= 480dp)
+  - Home Layout: Collapsible, draggable-resizable docked sidebar (`280–340dp`, range `240–400dp`) + flexible detail pane (`24dp` margins)
+  - Thread Inspector: Docked standard side sheet (`320–400dp`) when detail width `>= 800dp`; modal side sheet otherwise
+  - Settings / Projects / Hosts: Two-pane split (`280dp` nav + `max 720dp` centered detail)
+- **Large / XL**
+  - Width (dp): `>= 1200dp`
+  - Typical Android Form Factors: Large tablets (12–14"), Android desktop / DeX
+  - Home Layout: Docked resizable sidebar (`300–340dp`) + centered chat measure (`max 840dp`) + docked resizable inspector (`340–400dp`)
+  - Thread Inspector: Docked standard side sheet with drag handle pill
+  - Settings / Projects / Hosts: Two-pane split (`300dp` nav + `max 760dp` centered detail)
 
 ### Foldable Posture Rules
 
@@ -37,18 +55,36 @@ Never branch on device model names or lock orientation to portrait.
 Every spacing, padding, radius, and height token sits strictly on the Android
 4dp/8dp grid:
 
-| Token                | Value   | Usage                                                                                                                                             |
-| -------------------- | ------- | ------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `pageInlineCompact`  | `16.dp` | Leading/trailing screen margin on Compact (`< 600dp`)                                                                                             |
-| `pageInlineExpanded` | `24.dp` | Leading/trailing canvas margin on Medium / Expanded / Large (`>= 600dp`)                                                                          |
-| `paneInline`         | `12.dp` | Horizontal inset inside narrow sidebars (`240–340dp`) and inspectors (`320–400dp`)                                                                |
-| `sectionGap`         | `16.dp` | Vertical gap between cards / sections                                                                                                             |
-| `cardPadding`        | `12.dp` | Inner padding of `PoracodeCard` (`16.dp` on spacious overview cards)                                                                              |
-| `rowGap`             | `6.dp`  | Vertical gap between sibling list rows (`8.dp` in spacious grids)                                                                                 |
-| `headerHeight`       | `52.dp` | Top app bar height (`48.dp` in compact height `<= 480dp`)                                                                                         |
-| `tapTarget`          | `48.dp` | Minimum interactive hit area (44dp minimum inside dense toolbars)                                                                                 |
-| `controlHeight`      | `36.dp` | Compact visual height for inline tonal buttons, search fields, segmented controls, and pickers (wrapped in >= 44–48dp hit target when standalone) |
-| `iconSize`           | `18.dp` | Primary toolbar / nav icon (`16.dp` inline meta/row icon, `20.dp` back chevron)                                                                   |
+- **`pageInlineCompact`**
+  - Value: `16.dp`
+  - Usage: Leading/trailing screen margin on Compact (`< 600dp`)
+- **`pageInlineExpanded`**
+  - Value: `24.dp`
+  - Usage: Leading/trailing canvas margin on Medium / Expanded / Large (`>= 600dp`)
+- **`paneInline`**
+  - Value: `12.dp`
+  - Usage: Horizontal inset inside narrow sidebars (`240–340dp`) and inspectors (`320–400dp`)
+- **`sectionGap`**
+  - Value: `16.dp`
+  - Usage: Vertical gap between cards / sections
+- **`cardPadding`**
+  - Value: `12.dp`
+  - Usage: Inner padding of `PoracodeCard` (`16.dp` on spacious overview cards)
+- **`rowGap`**
+  - Value: `6.dp`
+  - Usage: Vertical gap between sibling list rows (`8.dp` in spacious grids)
+- **`headerHeight`**
+  - Value: `52.dp`
+  - Usage: Top app bar height (`48.dp` in compact height `<= 480dp`)
+- **`tapTarget`**
+  - Value: `48.dp`
+  - Usage: Minimum interactive hit area (44dp minimum inside dense toolbars)
+- **`controlHeight`**
+  - Value: `36.dp`
+  - Usage: Compact visual height for inline tonal buttons, search fields, segmented controls, and pickers (wrapped in >= 44–48dp hit target when standalone)
+- **`iconSize`**
+  - Value: `18.dp`
+  - Usage: Primary toolbar / nav icon (`16.dp` inline meta/row icon, `20.dp` back chevron)
 
 ### Corner Radius Scale (`PoracodeRadius`)
 
@@ -85,29 +121,63 @@ reserved for semantic opt-ins.
 Every screen composes from one shared set of base layout and surface primitives
 — never hand-roll split shells, pane headers, modal side drawers, or cards twice:
 
-| Component                    | Role                                                                                                                              | Replaces / Bans                                                                |
-| ---------------------------- | --------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------ |
-| `PoracodeAdaptiveSplitShell` | Single multi-pane shell (`paneShell`, docked/overlay sidebar, resize gutter or Book-hinge gap, safe-area `PoracodePaneContainer`) | Per-screen hand-rolled split `Row` + scrim + drawer boilerplate                |
-| `PoracodePaneContainer`      | Full-height `16dp` rounded pane (`paneSurface`) inside multi-pane shells                                                          | Square cut-off detail panes & hard `1dp` dividers                              |
-| `PoracodePaneHeader`         | Unified `52dp` pane header (optional leading, semantic heading title, trailing actions)                                           | Ad-hoc top `Row` headers in sidebars, inspectors, and nested editors           |
-| `PoracodeModalSideOverlay`   | Animated M3 leading drawer / trailing side sheet (`24dp` inner corners, scrim, predictive back)                                   | Hand-rolled `AnimatedVisibility` + `Surface` overlays                          |
-| `rememberBookHingeSplit`     | Shared `currentWindowAdaptiveInfoV2()` Book-posture vertical hinge split                                                          | Per-screen `windowPosture.hingeList` math                                      |
-| `PoracodeCenteredDetail`     | Centered reading-measure wrapper (`maxWidth = 720dp`) inside detail panes                                                         | Ad-hoc `Box(Alignment.TopCenter)` + `widthIn` wrappers                         |
-| `PoracodeCard`               | Single Soft Hairline framed card (`10dp` radius, `paneCard`, `1dp hairlineSoft`, `12dp` padding)                                  | Raw `OutlinedCard`, `Card`, ad-hoc rounded boxes in Inspector & Settings       |
-| `PoracodeActionButton`       | Compact Android-proportioned button (`38dp` height, `12dp` radius, Tonal / Outlined / PrimaryNeutral / Danger)                    | Oversized full-width stadium `Button` / `OutlinedButton` / `FilledTonalButton` |
-| `PoracodeDrawerNavItem`      | Flat M3 split-sidebar navigation row (transparent at rest, `12dp` tonal active pill)                                              | Stacked boxed rows inside split sidebars                                       |
-| `PoracodeSwitch`             | Compact, cleanly proportioned theme-accent switch (`PoracodeSwitch` only)                                                         | Raw Material `Switch` (enforced by `NeutralAccentGateTest`)                    |
-| `PoracodeInlineSearchField`  | Flat tonal `38dp` search field (`12dp` radius, `fieldBackground` fill)                                                            | iOS-style floating glass capsule search fields in sidebars                     |
-| `PoracodeDockedBar`          | Divider-free docked tonal action/tab bar inside sidebars & inspectors                                                             | iOS `PoracodePanelControlStrip` floating glass pills                           |
-| `PoracodePanelResizeHandle`  | Divider-free `12dp` gutter with centered Material 3 drag pill (`3dp x 28dp`)                                                      | Hard full-height `1dp` vertical divider rules                                  |
-| `PoracodeSheet`              | Material 3 bottom sheet (`24dp` top corners, `36x4dp` drag handle, `16dp` margins)                                                | Raw `ModalBottomSheet`                                                         |
+- **`PoracodeAdaptiveSplitShell`**
+  - Role: Single multi-pane shell (`paneShell`, docked/overlay sidebar, resize gutter or Book-hinge gap, safe-area `PoracodePaneContainer`)
+  - Replaces / Bans: Per-screen hand-rolled split `Row` + scrim + drawer boilerplate
+- **`PoracodePaneContainer`**
+  - Role: Full-height `16dp` rounded pane (`paneSurface`) inside multi-pane shells
+  - Replaces / Bans: Square cut-off detail panes & hard `1dp` dividers
+- **`PoracodePaneHeader`**
+  - Role: Unified `52dp` pane header (optional leading, semantic heading title, trailing actions)
+  - Replaces / Bans: Ad-hoc top `Row` headers in sidebars, inspectors, and nested editors
+- **`PoracodeModalSideOverlay`**
+  - Role: Animated M3 leading drawer / trailing side sheet (`24dp` inner corners, scrim, predictive back)
+  - Replaces / Bans: Hand-rolled `AnimatedVisibility` + `Surface` overlays
+- **`rememberBookHingeSplit`**
+  - Role: Shared `currentWindowAdaptiveInfoV2()` Book-posture vertical hinge split
+  - Replaces / Bans: Per-screen `windowPosture.hingeList` math
+- **`PoracodeCenteredDetail`**
+  - Role: Centered reading-measure wrapper (`maxWidth = 720dp`) inside detail panes
+  - Replaces / Bans: Ad-hoc `Box(Alignment.TopCenter)` + `widthIn` wrappers
+- **`PoracodeCard`**
+  - Role: Single Soft Hairline framed card (`10dp` radius, `paneCard`, `1dp hairlineSoft`, `12dp` padding)
+  - Replaces / Bans: Raw `OutlinedCard`, `Card`, ad-hoc rounded boxes in Inspector & Settings
+- **`PoracodeActionButton`**
+  - Role: Compact Android-proportioned button (`38dp` height, `12dp` radius, Tonal / Outlined / PrimaryNeutral / Danger)
+  - Replaces / Bans: Oversized full-width stadium `Button` / `OutlinedButton` / `FilledTonalButton`
+- **`PoracodeDrawerNavItem`**
+  - Role: Flat M3 split-sidebar navigation row (transparent at rest, `12dp` tonal active pill)
+  - Replaces / Bans: Stacked boxed rows inside split sidebars
+- **`PoracodeSwitch`**
+  - Role: Compact, cleanly proportioned theme-accent switch (`PoracodeSwitch` only)
+  - Replaces / Bans: Raw Material `Switch` (enforced by `NeutralAccentGateTest`)
+- **`PoracodeInlineSearchField`**
+  - Role: Flat tonal `38dp` search field (`12dp` radius, `fieldBackground` fill)
+  - Replaces / Bans: iOS-style floating glass capsule search fields in sidebars
+- **`PoracodeDockedBar`**
+  - Role: Divider-free docked tonal action/tab bar inside sidebars & inspectors
+  - Replaces / Bans: iOS `PoracodePanelControlStrip` floating glass pills
+- **`PoracodePanelResizeHandle`**
+  - Role: Divider-free `12dp` gutter with centered Material 3 drag pill (`3dp x 28dp`)
+  - Replaces / Bans: Hard full-height `1dp` vertical divider rules
+- **`PoracodeSheet`**
+  - Role: Material 3 bottom sheet (`24dp` top corners, `36x4dp` drag handle, `16dp` margins)
+  - Replaces / Bans: Raw `ModalBottomSheet`
 
 ## 5. Side-by-Side Parity Audit (Apple iPhone/Duo/iPad vs Android)
 
-| Surface                            | Apple Reference (iPhone / Duo / iPad)                                                                                                            | Android Target (Material 3 + Poracode)                                                                                                                                                                                                                                                   |
-| ---------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| **Phone Home**                     | Wordmark + filter, flat active list, Active/Done in filter sheet, bottom glass dock (Search + Compose pill + More)                               | 52dp header (`16dp` margins), `PoracodeListRow` cards (`6dp` gap), Active/Done + project filter sheet, compact floating M3 action bar (`Search` + `Plan, ask, build…` + `More`)                                                                                                          |
-| **Foldable Inner (`Medium`)**      | Full-width Workspace Overview / Chat + toggleable overlay sidebar & overlay inspector                                                            | Full-width canvas (`24dp` margins), Material 3 modal nav drawer (`24dp` trailing corners) & modal inspector side sheet (`24dp` leading corners), hinge-aware Book split                                                                                                                  |
-| **Tablet Landscape (`Expanded+`)** | Docked resizable sidebar (Search, New, Active + Done, Usage rail, Workspace picker, Footer strip) + Overview / Chat + Docked resizable Inspector | Docked resizable sidebar (`colors.surface`, flat `12dp` search + compact tonal `+` button, Active + Done, Usage rail, `12dp` Workspace selector, docked footer bar) + balanced Overview (compact `New thread` button + 2-col Projects & Recent Threads) + 3-pane Chat + Docked Inspector |
-| **Thread Inspector**               | Collapsible Thread Info, Context, Usage, Media Gallery, Tasks, Steer, Checkpoints, Files, Git, Terminal, Notes, Browser, Ports                   | Unified `PoracodeCard` stack in Info tab (no rogue `FilterChip` or stadium `OutlinedButton`), docked Material 3 bottom tab bar with `12dp` active pill + Expand button                                                                                                                   |
-| **Settings & Themes**              | Split Settings on iPad, Custom Themes editor with live preview & contrast, Release Notes (cached), Configurable Shortcuts, Workspaces            | Two-pane Split Settings (`>= 760dp`), unified `PoracodeCard` + compact `PoracodeActionButton` + refined `PoracodeSwitch`, Custom Theme Editor (flush nested header, compact swatch hex fields, live preview, WCAG contrast), cached Release Notes, Workspace Manager                     |
+- **Phone Home**
+  - Apple Reference (iPhone / Duo / iPad): Wordmark + filter, flat active list, Active/Done in filter sheet, bottom glass dock (Search + Compose pill + More)
+  - Android Target (Material 3 + Poracode): 52dp header (`16dp` margins), `PoracodeListRow` cards (`6dp` gap), Active/Done + project filter sheet, compact floating M3 action bar (`Search` + `Plan, ask, build…` + `More`)
+- **Foldable Inner (`Medium`)**
+  - Apple Reference (iPhone / Duo / iPad): Full-width Workspace Overview / Chat + toggleable overlay sidebar & overlay inspector
+  - Android Target (Material 3 + Poracode): Full-width canvas (`24dp` margins), Material 3 modal nav drawer (`24dp` trailing corners) & modal inspector side sheet (`24dp` leading corners), hinge-aware Book split
+- **Tablet Landscape (`Expanded+`)**
+  - Apple Reference (iPhone / Duo / iPad): Docked resizable sidebar (Search, New, Active + Done, Usage rail, Workspace picker, Footer strip) + Overview / Chat + Docked resizable Inspector
+  - Android Target (Material 3 + Poracode): Docked resizable sidebar (`colors.surface`, flat `12dp` search + compact tonal `+` button, Active + Done, Usage rail, `12dp` Workspace selector, docked footer bar) + balanced Overview (compact `New thread` button + 2-col Projects & Recent Threads) + 3-pane Chat + Docked Inspector
+- **Thread Inspector**
+  - Apple Reference (iPhone / Duo / iPad): Collapsible Thread Info, Context, Usage, Media Gallery, Tasks, Steer, Checkpoints, Files, Git, Terminal, Notes, Browser, Ports
+  - Android Target (Material 3 + Poracode): Unified `PoracodeCard` stack in Info tab (no rogue `FilterChip` or stadium `OutlinedButton`), docked Material 3 bottom tab bar with `12dp` active pill + Expand button
+- **Settings & Themes**
+  - Apple Reference (iPhone / Duo / iPad): Split Settings on iPad, Custom Themes editor with live preview & contrast, Release Notes (cached), Configurable Shortcuts, Workspaces
+  - Android Target (Material 3 + Poracode): Two-pane Split Settings (`>= 760dp`), unified `PoracodeCard` + compact `PoracodeActionButton` + refined `PoracodeSwitch`, Custom Theme Editor (flush nested header, compact swatch hex fields, live preview, WCAG contrast), cached Release Notes, Workspace Manager

@@ -252,7 +252,6 @@ export const AGENT_SETTINGS_SEARCH_ENTRIES: readonly SettingsSearchEntry[] = [
     section: "agentsGeneral",
     anchor: "agentsGeneral.modelOrder",
     title: msg`Providers`,
-    description: msg`Drag to reorder how providers appear in the model picker.`,
     keywords:
       "reorder rearrange sort providers drag model picker sequence position model order version update upgrade outdated latest agents",
     conditional: true,

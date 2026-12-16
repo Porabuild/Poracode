@@ -43,6 +43,15 @@ function attachmentImage(path: string, name: string): unknown {
   };
 }
 
+const EMPTY_READINESS: RemoteImageReadiness = {
+  resolveRef: () => "",
+  subscribeRef: () => () => undefined,
+  requestRef: () => undefined,
+  resolvePath: () => "",
+  subscribePath: () => () => undefined,
+  requestPath: () => undefined,
+};
+
 describe("threadGalleryImages", () => {
   describe("collectThreadGalleryImages", () => {
     const toolRowTypes = ["image_view", "tool_call", "mcp_tool_call", "dynamic_tool_call"] as const;
@@ -894,6 +903,95 @@ describe("threadGalleryImages", () => {
         },
       ]);
     });
+
+    it("resolves file:// markdown, reference, and HTML images and excludes videos and invalid file URLs", () => {
+      expect(
+        extractMarkdownGalleryImages(
+          [
+            "![Option A](file:///Users/me/My%20Shot.jpg)",
+            "![Ref][shot]",
+            '<img src="file:///tmp/html%20shot.png" alt="HTML">',
+            "![Demo](file:///tmp/clip.mp4)",
+            "![Bad](file:///tmp/bad%ZZ.png)",
+            "![NotImage](file:///etc/passwd)",
+            "",
+            "[shot]: file:///tmp/ref%20shot.webp",
+          ].join("\n"),
+          {},
+        ),
+      ).toEqual([
+        {
+          alt: "Option A",
+          fileName: "My Shot.jpg",
+          mime: "image/jpeg",
+          src: "poracode-local://local/Users/me/My%20Shot.jpg",
+        },
+        {
+          alt: "Ref",
+          fileName: "ref shot.webp",
+          mime: "image/webp",
+          src: "poracode-local://local/tmp/ref%20shot.webp",
+        },
+        {
+          alt: "HTML",
+          fileName: "html shot.png",
+          mime: "image/png",
+          src: "poracode-local://local/tmp/html%20shot.png",
+        },
+      ]);
+    });
+
+    it("resolves file:// markdown images through remoteLocalImageUrl and lightboxReadiness", () => {
+      const images = extractMarkdownGalleryImages("![Option B](file:///Users/me/proposal_b.jpg)", {
+        remoteLocalImageUrl: () => "",
+        localImagePathForUrl: (url) => url.replace("poracode-local://local", ""),
+        lightboxReadiness: EMPTY_READINESS,
+      });
+      expect(images).toHaveLength(1);
+      expect(images[0]).toMatchObject({
+        src: "",
+        alt: "Option B",
+        fileName: "proposal_b.jpg",
+        mime: "image/jpeg",
+      });
+      expect(images[0]?.resource?.key).toBe("path:/Users/me/proposal_b.jpg");
+    });
+
+    it("matches transcript pre-parse rewriting for unencoded-space file:// and Windows dot-folder paths", () => {
+      expect(
+        extractMarkdownGalleryImages(
+          "![Spaces](file:///Users/me/My Folder/proposal_b.jpg)\n\n![Win](C:\\Users\\me\\.grok\\proposal_b.jpg)",
+          {},
+        ),
+      ).toEqual([
+        {
+          alt: "Spaces",
+          fileName: "proposal_b.jpg",
+          mime: "image/jpeg",
+          src: "poracode-local://local/Users/me/My%20Folder/proposal_b.jpg",
+        },
+        {
+          alt: "Win",
+          fileName: "proposal_b.jpg",
+          mime: "image/jpeg",
+          src: "poracode-local://local/C:/Users/me/.grok/proposal_b.jpg",
+        },
+      ]);
+    });
+
+    it("deduplicates equivalent file:// and bare POSIX paths in thread gallery collection", () => {
+      const result = collectThreadGallery([
+        assistantItem("a1", [], "![One](file:///tmp/a.png) ![Two](/tmp/a.png)"),
+      ]);
+      expect(result.images).toEqual([
+        {
+          alt: "Two",
+          fileName: "a.png",
+          mime: "image/png",
+          src: "poracode-local://local/tmp/a.png",
+        },
+      ]);
+    });
   });
 
   describe("selectRemoteGalleryRevision", () => {
@@ -957,17 +1055,9 @@ describe("threadGalleryImages", () => {
       },
       streams: {},
     };
-    const readiness: RemoteImageReadiness = {
-      resolveRef: () => "",
-      subscribeRef: () => () => undefined,
-      requestRef: () => undefined,
-      resolvePath: () => "",
-      subscribePath: () => () => undefined,
-      requestPath: () => undefined,
-    };
     const gallery = collectThreadGalleryImages([tool], {
       remoteImageRefUrl: () => "",
-      lightboxReadiness: readiness,
+      lightboxReadiness: EMPTY_READINESS,
     });
     expect(gallery).toHaveLength(1);
     expect(gallery[0]?.src).toBe("");

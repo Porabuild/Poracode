@@ -2,5 +2,6 @@
 // v71 moves ultracode from an effort tier to the `workflowModels` toggle.
 // v83 gives an external `[1m]` picker model a selectable working window.
 // v89 declares the `auto` permission mode as the Auto posture (`autoApproval`).
+// v91 corrects `bypassPermissions.approvalPolicy` to `bypassPermissions` while keeping `defaultApprovalPolicy` on `auto`.
 // Includes configured profiles, whose capabilities derive from the same adapter.
-export const claudeStatusCachePolicy = { kind: "claude", minimumVersion: 89 };
+export const claudeStatusCachePolicy = { kind: "claude", minimumVersion: 91 };

@@ -2172,12 +2172,6 @@
     "news.left": {
       "extractionState": "manual",
       "localizations": {
-        "de": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "%1$@%% übrig"
-          }
-        },
         "en": {
           "stringUnit": {
             "state": "translated",
@@ -2190,16 +2184,46 @@
             "value": "%1$@%% restante"
           }
         },
-        "fr": {
+        "ru": {
           "stringUnit": {
             "state": "translated",
-            "value": "%1$@%% restant"
+            "value": "Осталось %1$@%%"
+          }
+        },
+        "uk": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Залишилось %1$@%%"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "剩余 %1$@%%"
           }
         },
         "ja": {
           "stringUnit": {
             "state": "translated",
             "value": "残り %1$@%%"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%1$@%% restante"
+          }
+        },
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%1$@%% übrig"
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%1$@%% restant"
           }
         },
         "ko": {
@@ -2214,40 +2238,16 @@
             "value": "Pozostało %1$@%%"
           }
         },
-        "pt-BR": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "%1$@%% restante"
-          }
-        },
-        "ru": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Осталось %1$@%%"
-          }
-        },
-        "tr": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "%%%1$@ kalan"
-          }
-        },
-        "uk": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Залишилось %1$@%%"
-          }
-        },
         "vi": {
           "stringUnit": {
             "state": "translated",
             "value": "Còn %1$@%%"
           }
         },
-        "zh-Hans": {
+        "tr": {
           "stringUnit": {
             "state": "translated",
-            "value": "剩余 %1$@%%"
+            "value": "%%%1$@ kalan"
           }
         }
       }

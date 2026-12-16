@@ -73,8 +73,10 @@ import {
   createAcpMapperState,
   getDetachedSubAgentToolCallIdForNotification,
   mapAcpSessionUpdate,
+  sealOpenPlanItem,
   attributeAcpCommandTerminal,
   type AcpMapperState,
+  type ResetMapperTurnEndOptions,
 } from "./canonicalMapping";
 import { closeOpenContentItems } from "./canonicalMapping/state";
 import { isTextOnlyPrompt, type AcpPromptSteering } from "./promptSteering";
@@ -2028,8 +2030,12 @@ export class AcpStructuredSession implements StructuredSessionHandle {
         // The runtime turn was already completed when the background-wait
         // signal arrived (see `stderrTurnSignalParser`). This late resolution
         // only has to close the synthetic turn that wrapped the agent's
-        // post-task report, if the report opened one.
-        this.completeOrphanTurn();
+        // post-task report, if the report opened one, and seal any open plan.
+        if (this.orphanTurnId) {
+          this.completeOrphanTurn();
+        } else {
+          this.sealOpenPlanIfAny();
+        }
         return;
       }
 
@@ -2066,8 +2072,8 @@ export class AcpStructuredSession implements StructuredSessionHandle {
         // arrive and complete the cards while this turn stays open.
         this.notifyExternalSourcesTurnEnd("completed");
         // Close the foreground response now, while deliberately preserving
-        // detached subagent tool calls in the mapper until their reports land.
-        this.emitRuntimeEvents(closeOpenTurnItems(mapperState));
+        // detached subagent tool calls and any open plan until their reports land.
+        this.emitRuntimeEvents(closeOpenTurnItems(mapperState, { preservePlan: true }));
         if (mapperState.activeSubAgents.length === 0) {
           // `closeOpenTurnItems` purges subagent tool calls that never
           // received a terminal update (Antigravity ends turns this way), so
@@ -2090,8 +2096,12 @@ export class AcpStructuredSession implements StructuredSessionHandle {
       if (this.promptHeldForBackgroundWork) {
         // The turn already completed at the background-wait signal, so a late
         // rejection (transport loss, cancel acknowledgement) has no open turn
-        // to fail. Close any synthetic report turn and stay idle.
-        this.completeOrphanTurn({ state: "cancelled" });
+        // to fail. Close any synthetic report turn (and open plan) and stay idle.
+        if (this.orphanTurnId) {
+          this.completeOrphanTurn({ state: "cancelled" });
+        } else {
+          this.sealOpenPlanIfAny();
+        }
         if (shouldRetireDroppedSession) await this.retireDroppedSession();
         return;
       }
@@ -2466,13 +2476,18 @@ export class AcpStructuredSession implements StructuredSessionHandle {
     }
     if (this.orphanTurnId && (!this.promptInFlight || this.promptHeldForBackgroundWork)) {
       this.completeOrphanTurn({ state: "cancelled" });
+    } else if (this.promptHeldForBackgroundWork) {
+      this.sealOpenPlanIfAny();
     }
   }
 
   forceCompleteTurn(): void {
     this.pendingSteers = [];
     this.completeOrphanTurn({ silent: true, state: "cancelled" });
-    if (!this.currentTurnId) return;
+    if (!this.currentTurnId) {
+      this.sealOpenPlanIfAny();
+      return;
+    }
     this.foregroundTurnAwaitingSubagents = false;
     this.completeTurn(this.ensureMapperState(), "cancelled");
     this.clearCompletedTurnCaches();
@@ -2510,6 +2525,7 @@ export class AcpStructuredSession implements StructuredSessionHandle {
         { type: "background_tasks.changed", threadId: this.threadId, tasks: [] },
       ]);
     }
+    this.sealOpenPlanIfAny();
 
     for (const source of this.externalSessionUpdateSources ?? []) source.dispose();
     this.externalSessionUpdateSources?.clear();
@@ -2545,6 +2561,7 @@ export class AcpStructuredSession implements StructuredSessionHandle {
   private reportTransportOutcome(errorMessage: string | undefined): void {
     if (this.transportOutcomeReported) return;
     this.transportOutcomeReported = true;
+    this.sealOpenPlanIfAny();
     this.sessionRequests.cancelPending();
     this._extensionRequests?.cancelPending("ACP transport closed");
     this._sessionActionRegistry?.abortPending();
@@ -3240,7 +3257,10 @@ export class AcpStructuredSession implements StructuredSessionHandle {
     // Attributed subagent reporting is the more specific story, so it takes
     // over from a generic orphan turn rather than running alongside it. Silent:
     // the detached turn paints `working` itself just below.
-    this.completeOrphanTurn({ silent: true });
+    this.completeOrphanTurn({
+      silent: true,
+      ...(this.promptInFlight && this.promptHeldForBackgroundWork ? { preservePlan: true } : {}),
+    });
     this.detachedTurnParentToolCallIds.add(parentToolCallId);
     if (this.detachedTurnId) return;
     this.detachedTurnId = `turn-${randomUUID()}`;
@@ -3299,7 +3319,11 @@ export class AcpStructuredSession implements StructuredSessionHandle {
         this.armOrphanTurnIdleTimer();
         return;
       }
-      this.completeOrphanTurn();
+      this.completeOrphanTurn(
+        this.promptInFlight && this.promptHeldForBackgroundWork
+          ? { preservePlan: true }
+          : undefined,
+      );
     }, ORPHAN_TURN_IDLE_MS);
   }
 
@@ -3307,10 +3331,15 @@ export class AcpStructuredSession implements StructuredSessionHandle {
    * Close the orphan turn. `silent` keeps the status untouched for the
    * supersede path, where a real prompt is about to paint `working` itself.
    */
-  private completeOrphanTurn(options?: {
-    silent?: boolean;
-    state?: "completed" | "cancelled";
-  }): void {
+  private sealOpenPlanIfAny(): void {
+    const mapperState = this.mapperState;
+    if (!mapperState?.openPlanItemId) return;
+    this.emitRuntimeEvents(sealOpenPlanItem(mapperState));
+  }
+
+  private completeOrphanTurn(
+    options?: { silent?: boolean; state?: "completed" | "cancelled" } & ResetMapperTurnEndOptions,
+  ): void {
     if (this.orphanTurnIdleTimer) {
       clearTimeout(this.orphanTurnIdleTimer);
       this.orphanTurnIdleTimer = undefined;
@@ -3319,7 +3348,10 @@ export class AcpStructuredSession implements StructuredSessionHandle {
     if (!turnId) return;
     this.orphanTurnId = undefined;
     this.emitRuntimeEvents([
-      ...closeOpenTurnItems(this.ensureMapperState()),
+      ...closeOpenTurnItems(
+        this.ensureMapperState(),
+        options?.preservePlan ? { preservePlan: true } : undefined,
+      ),
       {
         type: "turn.completed",
         threadId: this.threadId,
@@ -3375,7 +3407,7 @@ export class AcpStructuredSession implements StructuredSessionHandle {
     this.promptHeldForBackgroundWork = true;
     this.foregroundTurnOpen = false;
     this.emitListenerUpdate({ status: "idle", attention: "none" });
-    this.completeTurn(mapperState, "completed");
+    this.completeTurn(mapperState, "completed", { preservePlan: true });
   }
 
   private completeForegroundTurnAfterSubagents(
@@ -3397,13 +3429,17 @@ export class AcpStructuredSession implements StructuredSessionHandle {
   private completeTurn(
     mapperState: AcpMapperState,
     turnState: "completed" | "cancelled" | "failed",
+    options?: ResetMapperTurnEndOptions,
   ): void {
     if (!this.currentTurnId) return;
     const turnId = this.currentTurnId;
     this.currentTurnId = undefined;
     this.notifyExternalSourcesTurnEnd(turnState);
     this.emitRuntimeEvents([
-      ...closeOpenTurnItems(mapperState),
+      ...closeOpenTurnItems(
+        mapperState,
+        options?.preservePlan ? { preservePlan: true } : undefined,
+      ),
       {
         type: "turn.completed",
         threadId: this.threadId,

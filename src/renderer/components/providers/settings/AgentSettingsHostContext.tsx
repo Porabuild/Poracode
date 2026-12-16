@@ -19,7 +19,11 @@ import {
   commandPairedHostProfiles,
   usePairedHostProfiles,
 } from "@/renderer/state/pairedHostProfiles";
-import { editPairedHostSettings, usePairedHostSettings } from "@/renderer/state/pairedHostSettings";
+import {
+  editPairedHostSettings,
+  setHostAgentDisabled,
+  usePairedHostSettings,
+} from "@/renderer/state/pairedHostSettings";
 import { flushSharedSettings, useSharedSettings } from "@/renderer/state/sharedSettingsStore";
 import {
   LOCAL_AGENT_MANAGEMENT_HOST,
@@ -233,6 +237,8 @@ export function createAgentSettingsHost(params: {
       host.rediscoverAgents([...distros], scope),
     setHiddenModels: (updates: ReadonlyMap<string, readonly string[]>) =>
       updateHostHiddenModels(isRemote ? connectionKey : undefined, updates),
+    setAgentDisabled: (agentKind: string, disabled: boolean) =>
+      setHostAgentDisabled(isRemote ? connectionKey : undefined, agentKind, disabled),
   };
 
   if (!isRemote) {
@@ -243,9 +249,6 @@ export function createAgentSettingsHost(params: {
       },
       saveAgentSettings: (agentKind, updates, options) =>
         saveLocalAgentSettings(agentKind, updates, options),
-      setAgentDisabled: (agentKind, disabled) => {
-        useSharedSettings.getState().setAgentDisabled(agentKind, disabled);
-      },
       createProfile: async (payload) => {
         const instance = await readBridge().createProfile(payload);
         useSharedSettings.getState().setAgentInstance(instance);
@@ -272,17 +275,6 @@ export function createAgentSettingsHost(params: {
       saveRemoteAgentSettings(connectionKey, agentKind, { [key]: value }),
     saveAgentSettings: (agentKind, updates) =>
       saveRemoteAgentSettings(connectionKey, agentKind, updates),
-    setAgentDisabled: (agentKind, disabled) =>
-      editPairedHostSettings(connectionKey, (current) => {
-        const list = current.disabledAgents ?? [];
-        const has = list.includes(agentKind);
-        if (disabled === has) return undefined;
-        return {
-          disabledAgents: disabled
-            ? [...list, agentKind]
-            : list.filter((kind) => kind !== agentKind),
-        };
-      }),
     createProfile: async (payload) =>
       requiredProfile(
         await commandPairedHostProfiles(connectionKey, { kind: "create", payload }),

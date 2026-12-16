@@ -1,4 +1,5 @@
 import { useThreadFollowUpQueueStore } from "../threadFollowUpQueueStore";
+import { useThreadBackgroundTasksDockStore } from "../threadBackgroundTasksDockStore";
 import type { Project, Thread } from "@/shared/contracts";
 import { isHomeProject } from "@/shared/homeScope";
 import { isUnconfirmedSshOrigin } from "@/shared/repoIdentity";
@@ -466,6 +467,7 @@ export function removeRemoteAppRows(desktopId: string): void {
       Object.entries(state.byThread).filter(([id]) => !id.startsWith(prefix)),
     ),
   }));
+  useThreadBackgroundTasksDockStore.getState().clearThreadsWithPrefix(prefix);
   dropProjectedThreadCache(desktopId);
   syncRemoteAppRows(desktopId, [], []);
   shownThreadIds.delete(desktopId);

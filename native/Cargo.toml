@@ -26,6 +26,7 @@ members = [
   "crates/poracode-supervisor",
   "crates/poracode-hook-contract",
   "crates/poracode-terminal",
+  "crates/poracode-winres",
 ]
 # The PTY owner links Windows system libraries and is built explicitly on
 # Windows; the default workspace selection remains usable on other hosts.
@@ -54,6 +55,7 @@ default-members = [
   "crates/poracode-supervisor",
   "crates/poracode-hook-contract",
   "crates/poracode-terminal",
+  "crates/poracode-winres",
 ]
 
 [workspace.package]

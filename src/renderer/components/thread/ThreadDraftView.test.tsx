@@ -3030,8 +3030,15 @@ describe("ThreadDraftView", () => {
       />,
     );
     await waitFor(() => {
-      const props = composerSpy.mock.lastCall?.[0] as { controls: Array<{ value?: string }> };
-      expect(props.controls.some((control) => control.value === "full-access")).toBe(true);
+      const props = composerSpy.mock.lastCall?.[0] as {
+        controls: Array<{ kind?: string; label?: string; isSelected?: boolean }>;
+      };
+      expect(
+        props.controls.some(
+          (control) =>
+            control.kind === "toggle" && control.label === "Trusted" && control.isSelected,
+        ),
+      ).toBe(true);
     });
 
     fireEvent.click(screen.getByText("set-prompt"));
@@ -3124,8 +3131,10 @@ describe("ThreadDraftView", () => {
       expect(providerModel?.currentModel).toBe("gpt-5.4");
       const effortContext = props.controls.find((c) => c.kind === "effort-context");
       expect(effortContext?.effortValue).toBe("high");
-      const permission = props.controls.find((control) => control.value === "auto-review");
-      expect(permission?.options?.some((option) => option.label === "Auto")).toBe(true);
+      const permission = props.controls.find(
+        (control) => control.kind === "toggle" && control.label === "Auto",
+      );
+      expect(permission?.isSelected).toBe(false);
     });
 
     fireEvent.click(screen.getByText("set-prompt"));
@@ -3446,6 +3455,9 @@ describe("ThreadDraftView", () => {
 
   it("submits the Codex Ask for approval reviewer override", async () => {
     const onStart = vi.fn<(input: unknown) => void>();
+    const showAllPermissionModes = useSharedSettings.getState().showAllPermissionModes;
+    useSharedSettings.setState({ showAllPermissionModes: true });
+    onTestFinished(() => useSharedSettings.setState({ showAllPermissionModes }));
 
     render(
       <ThreadDraftView project={project} agentStatuses={[dualModeCodexStatus]} onStart={onStart} />,
@@ -3556,13 +3568,16 @@ describe("ThreadDraftView", () => {
           kind?: string;
           currentAgentKind?: string;
           currentModel?: string;
+          label?: string;
           value?: string;
         }>;
       };
       const providerModel = props.controls.find((c) => c.kind === "provider-model");
       expect(providerModel?.currentAgentKind).toBe("codex");
       expect(providerModel?.currentModel).toBe("gpt-5.4");
-      expect(props.controls.some((control) => control.value === "auto-review")).toBe(true);
+      expect(
+        props.controls.some((control) => control.kind === "toggle" && control.label === "Auto"),
+      ).toBe(true);
     });
 
     fireEvent.click(screen.getByText("set-prompt"));

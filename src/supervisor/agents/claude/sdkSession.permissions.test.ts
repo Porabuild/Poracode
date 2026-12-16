@@ -2,6 +2,7 @@ import { afterEach, expect, it, vi } from "vitest";
 import type { CanUseTool, Options, query } from "@anthropic-ai/claude-agent-sdk";
 import type { RuntimeEvent, ThreadConfig, ThreadServerRequestId } from "@/shared/contracts";
 import { ClaudeSdkSession } from "./sdkSession";
+import { basePermissionModeForConfig, permissionModeForConfig } from "./sdkResponses";
 import { createKnownSessionRef } from "../base";
 import { createClaudeTestQuery } from "./sdkSessionTestHarness";
 
@@ -474,4 +475,15 @@ it("labels a directory grant relative to the session project", async () => {
     optionId: "decline",
   });
   await expect(reply).resolves.toMatchObject({ behavior: "deny" });
+});
+
+it("resolves Haiku auto or omitted permissions to bypassPermissions for SDK sessions", () => {
+  expect(permissionModeForConfig({ model: "sonnet" })).toBe("auto");
+  expect(permissionModeForConfig({ model: "haiku" })).toBe("bypassPermissions");
+  expect(permissionModeForConfig({ model: "haiku", approvalPolicy: "auto" })).toBe(
+    "bypassPermissions",
+  );
+  expect(permissionModeForConfig({ model: "haiku", approvalPolicy: "default" })).toBe("default");
+  expect(permissionModeForConfig({ model: "haiku", mode: "plan" })).toBe("plan");
+  expect(basePermissionModeForConfig({ model: "haiku", mode: "plan" })).toBe("bypassPermissions");
 });

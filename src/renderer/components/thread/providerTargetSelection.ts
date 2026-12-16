@@ -22,6 +22,7 @@ import {
 } from "@/shared/continueProviderRanking";
 import { i18n } from "@/renderer/i18n/i18n";
 import { useSharedSettings } from "@/renderer/state/sharedSettingsStore";
+import { normalizeProviderModelConfig } from "@/renderer/components/providers/modelConfig";
 import { composerMcpConfig } from "../composer/carryOverMcpConfig";
 import {
   appendProviderComposerControls,
@@ -210,24 +211,30 @@ export function useProviderTargetSelection(
       ? presentationMode
       : resolveInitialPresentationMode(agent, lastPresentationModeByAgent, sourcePresentationMode);
     const capabilities = visibleCapabilities(agent, nextPresentationMode, hiddenModelsByAgent);
+    const normalizedPreferred = preferred
+      ? normalizeProviderModelConfig(agent.kind, preferred, capabilities.models)
+      : undefined;
     let saved = savedConfigForAgent(agent, nextPresentationMode);
-    let pick = preferred;
+    let pick = normalizedPreferred;
     let relation: ReturnType<typeof modelFamilyForModel>;
-    if (preferred?.model !== undefined && modelFamilyForModel(capabilities, preferred.model)) {
+    if (
+      normalizedPreferred?.model !== undefined &&
+      modelFamilyForModel(capabilities, normalizedPreferred.model)
+    ) {
       const { effort: _savedEffort, fast: _savedFast, ...savedBase } = saved ?? {};
       const patch = resolveModelSelectionEdit(
         capabilities,
         { ...savedBase, model: "" },
         selectionIntent === "family"
-          ? { kind: "family", model: preferred.model }
-          : { kind: "model", model: preferred.model },
+          ? { kind: "family", model: normalizedPreferred.model }
+          : { kind: "model", model: normalizedPreferred.model },
       );
       if (patch === null) {
         familyTransitionFailureToast();
         return;
       }
       saved = savedBase;
-      pick = { ...patch, model: patch.model ?? preferred.model };
+      pick = { ...normalizedPreferred, ...patch, model: patch.model ?? normalizedPreferred.model };
       relation =
         selectionIntent === "family" ? modelFamilyForModel(capabilities, pick.model) : undefined;
     }
@@ -259,16 +266,21 @@ export function useProviderTargetSelection(
   }) {
     if (next.agentKind === agentKind && selectedCapabilities) {
       const capabilities = selectedCapabilities;
+      const pickedModel = normalizeProviderModelConfig(
+        next.agentKind,
+        { model: next.model },
+        capabilities.models,
+      ).model;
       if (
         (capabilities.modelFamilies?.length ?? 0) > 0 &&
-        (modelFamilyForModel(capabilities, next.model) ||
+        (modelFamilyForModel(capabilities, pickedModel) ||
           modelFamilyForModel(capabilities, config.model))
       ) {
         const family = next.selectionIntent === "family";
         const patch = resolveModelSelectionEdit(
           capabilities,
           config,
-          family ? { kind: "family", model: next.model } : { kind: "model", model: next.model },
+          family ? { kind: "family", model: pickedModel } : { kind: "model", model: pickedModel },
         );
         if (patch) {
           handleConfigPatch(patch, family ? { kind: "family-resolved" } : { kind: "raw-pick" });

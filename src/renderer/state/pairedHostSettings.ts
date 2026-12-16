@@ -205,6 +205,26 @@ export function useHostSetting<
   return connectionKey ? (remote?.settings?.[field] ?? defaultSharedSettings[field]) : local;
 }
 
+/** Enables or disables an agent kind on the local store or a paired host. */
+export function setHostAgentDisabled(
+  connectionKey: string | undefined,
+  agentKind: string,
+  disabled: boolean,
+): void | Promise<void> {
+  if (connectionKey === undefined) {
+    useSharedSettings.getState().setAgentDisabled(agentKind, disabled);
+    return;
+  }
+  return editPairedHostSettings(connectionKey, (current) => {
+    const list = current.disabledAgents ?? [];
+    const has = list.includes(agentKind);
+    if (disabled === has) return undefined;
+    return {
+      disabledAgents: disabled ? [...list, agentKind] : list.filter((kind) => kind !== agentKind),
+    };
+  });
+}
+
 /**
  * Adds exact model ids to one visibility key's hidden list on the host that
  * owns the settings: the local store, or a paired host's current document.

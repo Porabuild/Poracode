@@ -201,6 +201,12 @@ export function createSupervisorIpcHandlers(
     getGitDiffBatch: (payload) => git.getDiffBatch(payload.projectLocation, payload.untrackedPaths),
     getGitFileContent: (payload) =>
       git.getFileContent(payload.projectLocation, payload.filePath, payload.staged),
+    gitStagePaths: (payload) => git.stagePaths(payload),
+    gitGetRangeDiff: (payload) => git.getRangeDiff(payload),
+    gitGetLog: (payload) => git.getLog(payload),
+    ghGetWorkflowRunLog: (payload) => github.getWorkflowRunLog(payload),
+    forgeAttachPrFiles: (payload) => reviews.attachPrFiles(payload),
+    forgeSetPrAutoMerge: (payload) => reviews.setPrAutoMerge(payload),
     gitStage: (payload) => git.stage(payload.projectLocation, payload.filePath),
     gitUnstage: (payload) => git.unstage(payload.projectLocation, payload.filePath),
     gitRevert: (payload) => git.revert(payload.projectLocation, payload.filePath),

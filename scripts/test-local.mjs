@@ -9,9 +9,10 @@
  * interpolated.
  *
  *   node scripts/test-local.mjs
- *   node scripts/test-local.mjs --since <ref> [ordinary Vitest options]
+ *   node scripts/test-local.mjs --since <ref> [--reuse-passed] [ordinary Vitest options]
  */
 import { spawn, spawnSync } from "node:child_process";
+import { createHash } from "node:crypto";
 import fs from "node:fs";
 import { constants as osConstants } from "node:os";
 import { join } from "node:path";
@@ -104,7 +105,11 @@ function resolveCommit(root, ref) {
 }
 
 function mergeBase(root, ref) {
-  const output = runGit(root, ["merge-base", "HEAD", ref], true);
+  // Compare the target to the pending merge just as we would after committing it.
+  // Git treats all arguments after the first as parents of a hypothetical merge.
+  const pending = runGit(root, ["rev-parse", "--verify", "--quiet", "MERGE_HEAD"], true);
+  const parents = pending ? ["HEAD", trimTerminator(pending)] : ["HEAD"];
+  const output = runGit(root, ["merge-base", ref, ...parents], true);
   if (!output) throw new UsageError(`no merge base between HEAD and '${ref}'`);
   return trimTerminator(output);
 }
@@ -207,14 +212,45 @@ function needsFullRunner(args) {
   return [...FULL_SELECTION_OPTIONS].some((key) => Boolean(options[key]));
 }
 
+const REUSE_COMPATIBLE_VALUE_FLAGS = new Set(["--maxWorkers", "--minWorkers", "--reporter"]);
+const REUSE_COMPATIBLE_BOOL_FLAGS = new Set(["--silent", "--color", "--no-color"]);
+
+/**
+ * Execution-tuning and output-only Vitest flags do not change which tests run
+ * or their pass/fail criteria, so they can safely share `--reuse-passed` receipts.
+ */
+export function isReuseCompatibleArgs(args) {
+  for (let index = 0; index < args.length; index += 1) {
+    const arg = args[index];
+    if (REUSE_COMPATIBLE_BOOL_FLAGS.has(arg)) continue;
+    const eq = arg.indexOf("=");
+    if (eq > 0) {
+      const flag = arg.slice(0, eq);
+      if (flag === "--silent") continue;
+      if (REUSE_COMPATIBLE_VALUE_FLAGS.has(flag) && eq + 1 < arg.length) continue;
+      return false;
+    }
+    if (REUSE_COMPATIBLE_VALUE_FLAGS.has(arg)) {
+      if (index + 1 >= args.length || args[index + 1].startsWith("-")) return false;
+      index += 1;
+      continue;
+    }
+    return false;
+  }
+  return true;
+}
+
 /** Splits `--since` from forwarded arguments and classifies the invocation. */
 export function parseInvocation(argv, env = process.env) {
   const args = argv[0] === "--" ? argv.slice(1) : [...argv];
   let since = null;
   const forwarded = [];
+  let reuse = false;
   for (let index = 0; index < args.length; index += 1) {
     const arg = args[index];
-    if (arg === "--since" || arg.startsWith("--since=")) {
+    if (arg === "--reuse-passed") {
+      reuse = true;
+    } else if (arg === "--since" || arg.startsWith("--since=")) {
       if (since !== null) throw new UsageError("--since may be provided only once");
       const value = arg === "--since" ? args[++index] : arg.slice("--since=".length);
       if (!value || value.startsWith("-")) throw new UsageError("--since requires a git ref");
@@ -227,7 +263,7 @@ export function parseInvocation(argv, env = process.env) {
   if (needsFullRunner(forwarded)) {
     return { mode: "full", args: forwarded, reason: "explicit Vitest selection" };
   }
-  return { mode: "local", since, args: forwarded };
+  return { mode: "local", since, args: forwarded, ...(reuse && { reuse }) };
 }
 
 /** Full runs and related graph walks take a gate slot; file filters do not. */
@@ -316,7 +352,20 @@ async function runNodeTests(root, files) {
   return runCommand(process.execPath, ["--test", ...files.map(safePath)], { cwd: root, env });
 }
 
+async function ensureTuiInstalled(root) {
+  if (
+    fs.existsSync(join(root, "tui", "package.json")) &&
+    !fs.existsSync(join(root, "tui", "node_modules"))
+  ) {
+    console.log("[test-local] tui/node_modules is missing; running `bun run tui:install`.");
+    return runCommand("bun", ["run", "tui:install"], { cwd: root });
+  }
+  return 0;
+}
+
 async function runTuiTests(root, files) {
+  const installCode = await ensureTuiInstalled(root);
+  if (installCode !== 0) return installCode;
   if (files.length === 0) {
     console.log("[test-local] Running the full TUI suite.");
     return runCommand("bun", ["run", "tui:test"], { cwd: root });
@@ -327,6 +376,21 @@ async function runTuiTests(root, files) {
     return safePath(normalized.startsWith("tui/") ? normalized.slice(4) : normalized);
   });
   return runCommand("bun", ["test", ...paths], { cwd: join(root, "tui") });
+}
+
+function reportSeparateCommands(plan) {
+  let separateCount = 0;
+  const tuiFullCommands = new Set(["bun run tui:test", "bun run --cwd tui test"]);
+  if (Array.isArray(plan.separateCommands)) {
+    for (const command of plan.separateCommands) {
+      if (typeof command !== "string" || !command) continue;
+      // An empty tuiTests plan already runs the full TUI suite itself.
+      if (plan.tuiTests?.length === 0 && tuiFullCommands.has(command.trim())) continue;
+      console.log(`[test-local] Not run (separate suite): ${command}`);
+      separateCount += 1;
+    }
+  }
+  return separateCount;
 }
 
 /**
@@ -346,17 +410,7 @@ export async function runLocalPlan(root, plan, forwarded = [], { hadChanges = fa
   ) {
     throw new UsageError("planner returned invalid tuiTests");
   }
-  let separateCount = 0;
-  const tuiFullCommands = new Set(["bun run tui:test", "bun run --cwd tui test"]);
-  if (Array.isArray(plan.separateCommands)) {
-    for (const command of plan.separateCommands) {
-      if (typeof command !== "string" || !command) continue;
-      // An empty tuiTests plan already runs the full TUI suite itself.
-      if (tuiTests?.length === 0 && tuiFullCommands.has(command.trim())) continue;
-      console.log(`[test-local] Not run (separate suite): ${command}`);
-      separateCount += 1;
-    }
-  }
+  const separateCount = reportSeparateCommands(plan);
   const finish = (code) => {
     if (separateCount > 0) {
       console.log(`[test-local] ${separateCount} separate suite command(s) were not run.`);
@@ -401,6 +455,68 @@ export async function runLocalPlan(root, plan, forwarded = [], { hadChanges = fa
 
   const vitestCode = await runPlan(root, plan, forwarded, plan.reason);
   return finish(status || vitestCode);
+}
+
+// The immutable base accounts for unchanged files. Hash actual worktree bytes
+// for the delta so staging or committing it alone keeps a passing result valid.
+function testFingerprint(root, since, base, changes, plan) {
+  if (runGit(root, ["ls-files", "-u", "-z"]).length) return null;
+  const bun = spawnSync("bun", ["--revision"], { cwd: root, encoding: "utf8", windowsHide: true });
+  if (bun.status !== 0 || !bun.stdout.trim()) return null;
+  // Shell sessions get distinct IDs and fnm links to the same installation.
+  const fnm = process.env.FNM_MULTISHELL_PATH;
+  const install = fnm && fs.realpathSync.native(fnm);
+  const env = Object.keys(process.env)
+    .filter((key) => key !== "CODEX_TOOL_CALL_ID" && key !== "__MISE_SESSION")
+    .sort()
+    .map((key) => {
+      const value = process.env[key];
+      return [
+        key,
+        fnm && /^(path|node|npm_node_execpath|fnm_multishell_path)$/i.test(key)
+          ? value.replaceAll(fnm, () => install)
+          : value,
+      ];
+    });
+  const hash = createHash("sha256");
+  hash.update(
+    JSON.stringify([
+      root,
+      since,
+      base,
+      changes,
+      plan,
+      process.platform,
+      process.arch,
+      fs.realpathSync.native(process.execPath),
+      process.version,
+      bun.stdout.trim(),
+      env,
+    ]),
+  );
+  // Bun can replace the install or relink packages without changing the lockfile.
+  for (const dir of ["node_modules", "tui/node_modules"]) {
+    for (const name of ["", ".bun", ".bin"]) {
+      const stat = fs.statSync(join(root, dir, name), { throwIfNoEntry: false });
+      hash.update(JSON.stringify([dir, name, stat?.ino, stat?.birthtimeMs, name && stat?.mtimeMs]));
+    }
+  }
+  const inputs = [
+    ...changes.map(({ path }) => path),
+    join(...VITEST_ENTRY),
+    "node_modules/vitest/package.json",
+    ...fs
+      .globSync([".env", ".env.*", "packages/codex-protocol/generated/**/*.ts"], { cwd: root })
+      .sort(),
+  ];
+  for (const path of inputs) {
+    const file = join(root, path);
+    const stat = fs.lstatSync(file, { throwIfNoEntry: false });
+    if (stat && !stat.isFile()) return null;
+    hash.update(JSON.stringify([path, stat?.mode, stat?.size]));
+    if (stat) hash.update(fs.readFileSync(file));
+  }
+  return hash.digest("hex");
 }
 
 /** CLI entry. Returns the process exit code. */
@@ -460,8 +576,58 @@ export async function main(argv = process.argv.slice(2), env = process.env) {
       return 2;
     }
   }
+  // Ensure TUI dependencies exist before computing the reuse fingerprint so
+  // installing `tui/node_modules` during the first run does not invalidate its receipt.
+  if (plan.tuiTests !== undefined) {
+    const installCode = await ensureTuiInstalled(root);
+    if (installCode !== 0) return installCode;
+  }
+  // Keep one disposable result in the private Git directory of this worktree.
+  // A fresh run invalidates it before starting, including on failure or interruption.
+  let receipt;
+  let fingerprint;
+  if (
+    invocation.since &&
+    isReuseCompatibleArgs(invocation.args) &&
+    plan.mode !== "full" &&
+    (plan.mode !== "none" || plan.nodeTests?.length || plan.tuiTests)
+  ) {
+    try {
+      const gitDir = trimTerminator(runGit(root, ["rev-parse", "--absolute-git-dir"]));
+      receipt = join(gitDir, "poracode-test-v1");
+      fingerprint = testFingerprint(root, invocation.since, base, changes, plan);
+      if (
+        invocation.reuse &&
+        fingerprint &&
+        fs.existsSync(receipt) &&
+        fs.readFileSync(receipt, "utf8") === fingerprint
+      ) {
+        console.log("[test-local] Reusing the passing branch tests for identical inputs.");
+        reportSeparateCommands(plan);
+        return 0;
+      }
+      fs.rmSync(receipt, { force: true });
+    } catch {
+      fingerprint = null;
+      console.warn("[test-local] Cannot verify previous results. Running tests.");
+    }
+  }
   try {
-    return await runLocalPlan(root, plan, invocation.args, { hadChanges: changes.length > 0 });
+    const code = await runLocalPlan(root, plan, invocation.args, {
+      hadChanges: changes.length > 0,
+    });
+    if (code === 0 && fingerprint) {
+      try {
+        const current = changeBase({ root, since: invocation.since });
+        const files = collectChanges({ root, base: current });
+        if (testFingerprint(root, invocation.since, current, files, plan) === fingerprint) {
+          fs.writeFileSync(receipt, fingerprint, { flag: "wx" });
+        }
+      } catch {
+        console.warn("[test-local] Could not record passing tests for reuse.");
+      }
+    }
+    return code;
   } catch (error) {
     if (!(error instanceof UsageError)) throw error;
     console.error(`[test-local] ${error.message}`);

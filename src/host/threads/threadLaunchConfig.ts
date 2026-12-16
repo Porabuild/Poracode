@@ -15,6 +15,7 @@ import {
 } from "@/shared/agentSelection";
 import { getProjectAgentStatuses } from "@/shared/agentStatus";
 import { isSlashCommandPrompt, resolveThreadTitlePrompt } from "@/shared/threadTitle";
+import { resolveDefaultPermissionConfig } from "@/shared/agents/permissionModes";
 import { resolveUnrestrictedPermissionConfig } from "@/shared/agents/unrestrictedPermissions";
 
 /**
@@ -69,13 +70,15 @@ export async function resolveHostThreadLaunchDefaults(
   const capabilities = options.runtimeVariant
     ? agentStatusForPresentation(agent, presentationMode, undefined, options.runtimeVariant)
         .capabilities
-    : options.presentationMode || options.unattended === false
-      ? capabilitiesForPresentation(agent.capabilities, presentationMode)
-      : agent.capabilities;
+    : capabilitiesForPresentation(agent.capabilities, presentationMode);
+  const defaultPermissions =
+    options.unattended !== false
+      ? resolveUnrestrictedPermissionConfig(capabilities)
+      : resolveDefaultPermissionConfig(capabilities);
   return {
     presentationMode,
     config: {
-      ...(options.unattended !== false ? resolveUnrestrictedPermissionConfig(capabilities) : {}),
+      ...defaultPermissions,
       ...(settings
         ? resolveNewThreadMcpConfig(settings, capabilities, presentationMode, location)
         : {}),

@@ -69,10 +69,10 @@ export function readSharedSettingsFile(settingsPath: string): SharedSettings {
 }
 
 export function writeSharedSettingsFile(settingsPath: string, settings: SharedSettings): void {
-  assertAgentProfileDependencies(
-    readSharedSettingsFile(settingsPath).agentInstances,
-    settings.agentInstances,
-  );
+  const existingInstances = existsSync(settingsPath)
+    ? readNormalizedSharedSettingsFile(settingsPath).agentInstances
+    : defaultSharedSettings.agentInstances;
+  assertAgentProfileDependencies(existingInstances, settings.agentInstances);
   writeFileAtomic(settingsPath, serializeSharedSettings(settings), { encoding: "utf8" });
 }
 

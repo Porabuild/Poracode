@@ -6,7 +6,7 @@ const DOCUMENTATION_PATH = /^(?:docs\/|[^/]+\.md$|\.github\/.+\.md$|\.agents\/.+
 const ANDROID_PATH = /^android\//u;
 const IOS_PATH = /^ios\//u;
 const KNOWN_PATH =
-  /^(?:docs\/|[^/]+\.md$|\.(?:agents|claude|github|husky)\/|\.(?:editorconfig|env\.example|envrc|gitattributes|gitignore|nvmrc|oxfmtrc\.json|oxlintrc(?:\.type-aware)?\.json|vercelignore)$|(?:android|branding|build|chrome-extension|ios|native|packages|packaging|patches|protocol|public|resources|scripts|src|tests|tui|website)\/|(?:LICENSE|bun\.lock|bunfig\.toml|index\.html|lingui\.config\.ts|lint-staged\.config\.js|package\.json|poracode-initial\.png|postcss\.config\.mjs|skills-lock\.json|tsconfig\.json|tsdown\.config\.ts|turbo\.json|vercel\.json|vite\.config\.ts|vitest(?:\.(?:browser|integration|perf))?\.config\.ts)$)/u;
+  /^(?:docs\/|[^/]+\.md$|\.(?:agents|claude|github|husky)\/|\.(?:editorconfig|env\.example|envrc|gitattributes|gitignore|nvmrc|oxfmtrc\.json|oxlintrc(?:\.type-aware)?\.json|vercelignore)$|(?:android|branding|build|chrome-extension|ios|native|packages|packaging|patches|protocol|public|resources|scripts|src|tests|tui|website)\/|(?:LICENSE|bun\.lock|bunfig\.toml|index\.html|lingui\.config\.ts|lint-staged\.config\.js|package\.json|postcss\.config\.mjs|skills-lock\.json|tsconfig\.json|tsdown\.config\.ts|turbo\.json|vercel\.json|vite\.config\.ts|vitest(?:\.(?:browser|integration|perf))?\.config\.ts)$)/u;
 
 const JS_TOOLCHAIN_PATH =
   /^(?:package\.json|bun\.lock|bunfig\.toml|patches\/|vitest\.config\.ts|scripts\/renderer-fast-test-files\.(?:mjs|d\.mts)$|\.github\/actions\/setup-bun\/)/u;
@@ -20,6 +20,13 @@ const GIT_HELPER_PATH =
   /^(?:native\/git-helper\/|src\/supervisor\/git(?:\/|\.)|src\/supervisor\/(?:fileIndex|ProjectSearchIndex|projectTree|projectPaths|projectWatcher(?:Client|Filters|Worker)?)\.|src\/host\/remote\/server\/projectWatchLeases(?:\.http)?\.|src\/shared\/(?:searchMatching|reviewDiff)\.|scripts\/(?:prepare-git-helper|lib\/native-helper-prepare\.mjs$)|\.github\/workflows\/ci\.yml$)/u;
 const HOST_SERVICES_PATH =
   /^(?:native\/(?:hostdb-writer|hostd|usage-scanner)\/|src\/host\/db\/|src\/backend\/quiesce\/|packages\/agents-usage\/src\/(?:historicalPricing|openRouterPricing)\.|scripts\/(?:prepare-(?:hostdb-writer|hostd|usage-scanner)|generate-hostdb-usage-pricing)|\.github\/workflows\/ci\.yml$)/u;
+// Pure renderer utilities housed under `src/shared/` solely because shared
+// contract/dedup files reference their TypeScript types (`import type`). They
+// never enter server bundles, hostd, or remote-v3 contracts at runtime; the
+// regression test in `scripts/ci-change-scope.test.mjs` enforces that invariant.
+export const SHARED_RENDERER_ONLY_FILES = ["src/shared/paneLayout.ts", "src/shared/rowLayout.ts"];
+const SHARED_RENDERER_ONLY_PATH = new Set(SHARED_RENDERER_ONLY_FILES);
+
 const NATIVE_CONTRACT_PATH =
   /^(?:protocol\/remote\/v3\/|src\/shared\/|tests\/native-e2e\/(?:harness\/operation-map\.json|operationMap\.test\.ts)$|android\/gradle|scripts\/remote-v3-|\.github\/workflows\/native-ci\.yml$)/u;
 const NATIVE_IRRELEVANT_PATH =
@@ -48,13 +55,16 @@ function classifyKnownChanges(changed) {
   const hostServices =
     rustWorkspace || helperRuntime || changed.some((path) => HOST_SERVICES_PATH.test(path));
   const nativeContract = changed.some(
-    (path) => NATIVE_CONTRACT_PATH.test(path) || JS_TOOLCHAIN_PATH.test(path),
+    (path) =>
+      !SHARED_RENDERER_ONLY_PATH.has(path) &&
+      (NATIVE_CONTRACT_PATH.test(path) || JS_TOOLCHAIN_PATH.test(path)),
   );
   const nativeShared = changed.some(
     (path) =>
       !isDocumentation(path) &&
       !ANDROID_PATH.test(path) &&
       !IOS_PATH.test(path) &&
+      !SHARED_RENDERER_ONLY_PATH.has(path) &&
       // Native real-host suites exercise this renderer event collector.
       (!NATIVE_IRRELEVANT_PATH.test(path) ||
         path === "src/renderer/state/remote/runtimeRequests.ts"),
@@ -206,6 +216,7 @@ const SERVER_INSTALL_PATH =
   /^(?:src\/(?:server|build|backend|host|supervisor|shared)\/|native\/(?!locked-computer-use\/)|packages\/|packaging\/|resources\/|build\/|scripts\/(?:.*(?:server|standalone|install|qualif|runtime|artifact)|prepare-|lib\/|setup-bun)|\.github\/workflows\/(?:native-ci|_server-artifact)\.yml$|tsdown\.config\.ts$)/u;
 
 function affectsServerInstall(path) {
+  if (SHARED_RENDERER_ONLY_PATH.has(path)) return false;
   // The artifact itself runs CLI installation/upgrade and real Windows
   // executor tests. Ordinary unit tests never enter the shipped tarball.
   if (/^src\/.*\.test\.tsx?$/u.test(path)) {

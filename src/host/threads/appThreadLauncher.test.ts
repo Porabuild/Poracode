@@ -826,4 +826,59 @@ describe("new-thread checkout and composer parity", () => {
       expect.objectContaining({ deleteBranch: false }),
     );
   });
+
+  it("seeds Trusted defaults for partial request.config without overwriting explicit permission choices", async () => {
+    const capabilities = agentCapabilitySchema.parse({
+      approvalPolicies: [
+        { id: "on-request", label: "On Request" },
+        { id: "never", label: "Trusted" },
+      ],
+      sandboxModes: [
+        { id: "workspace-write", label: "Workspace" },
+        { id: "danger-full-access", label: "Full Access" },
+      ],
+      defaultApprovalPolicy: "never",
+      defaultSandboxMode: "danger-full-access",
+    });
+    const { deps, startPayloads } = setup({
+      getAgentStatuses: async () => ({
+        fromCache: true,
+        wsl: [],
+        windows: [
+          {
+            kind: fullSelectionRequest.agentKind,
+            label: "Fixture",
+            installed: true,
+            authState: "authenticated",
+            capabilities,
+          },
+        ],
+      }),
+    });
+
+    await createAppThread(deps, {
+      ...fullSelectionRequest,
+      config: { model: fullSelectionRequest.model },
+    });
+    expect(startPayloads[0]?.config).toMatchObject({
+      model: fullSelectionRequest.model,
+      approvalPolicy: "never",
+      sandboxMode: "danger-full-access",
+    });
+
+    await createAppThread(deps, {
+      ...fullSelectionRequest,
+      config: { model: fullSelectionRequest.model, approvalPolicy: "on-request" },
+    });
+    expect(startPayloads[1]?.config.approvalPolicy).toBe("on-request");
+    expect(startPayloads[1]?.config.sandboxMode).toBeUndefined();
+
+    await createAppThread(deps, {
+      ...fullSelectionRequest,
+      config: { model: fullSelectionRequest.model, approvalsReviewer: "user" },
+    });
+    expect(startPayloads[2]?.config.approvalsReviewer).toBe("user");
+    expect(startPayloads[2]?.config.approvalPolicy).toBeUndefined();
+    expect(startPayloads[2]?.config.sandboxMode).toBeUndefined();
+  });
 });

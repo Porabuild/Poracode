@@ -109,33 +109,42 @@ const sharedPatchDir = (callIndex: number): string => {
 };
 
 describe("DeepSeek Harness", () => {
-  it.each([undefined, "never", "auto-review"])(
-    "keeps native reviewer denials waiting for the user with saved policy %s",
-    async (approvalPolicy) => {
-      const config = normalizeDeepSeekConfig({
+  it.each([undefined, "never", "bypassPermissions"])(
+    "defaults omitted or never policies to Trusted bypassPermissions (%s)",
+    (approvalPolicy) => {
+      const normalized = normalizeDeepSeekConfig({
         model,
         ...(approvalPolicy ? { approvalPolicy } : {}),
       });
-      expect(config.approvalPolicy).toBe("auto-review");
-      const attention = vi.fn<(value: string) => void>();
-      const requests = new AcpSessionRequests({
-        threadId: "reviewed",
-        getPermissionContext: () => ({ config, availableModeIds: [] }),
-        ensureMapperState: () => createAcpMapperState("reviewed"),
-        emitRuntimeEvents: () => {},
-        setRequestAttention: attention,
-        createRequestId: () => "review-denied",
+      expect(normalized.approvalPolicy).toBe("bypassPermissions");
+      expect(JSON.parse(deepSeekSessionPolicy(location, normalized))).toEqual({
+        sandboxMode: "danger-full-access",
+        autoReview: false,
       });
-      const response = requests.requestPermission({
-        sessionId: "native",
-        toolCall: { toolCallId: "command", title: "Reviewer declined command", kind: "execute" },
-        options: [{ optionId: "approve", name: "Allow once", kind: "allow_once" }],
-      });
-      expect(attention).toHaveBeenCalledWith("needs_approval");
-      requests.resolve("review-denied", { action: "cancel" });
-      await expect(response).resolves.toEqual({ outcome: { outcome: "cancelled" } });
     },
   );
+
+  it("keeps native reviewer denials waiting for the user with auto-review", async () => {
+    const config = normalizeDeepSeekConfig({ model, approvalPolicy: "auto-review" });
+    expect(config.approvalPolicy).toBe("auto-review");
+    const attention = vi.fn<(value: string) => void>();
+    const requests = new AcpSessionRequests({
+      threadId: "reviewed",
+      getPermissionContext: () => ({ config, availableModeIds: [] }),
+      ensureMapperState: () => createAcpMapperState("reviewed"),
+      emitRuntimeEvents: () => {},
+      setRequestAttention: attention,
+      createRequestId: () => "review-denied",
+    });
+    const response = requests.requestPermission({
+      sessionId: "native",
+      toolCall: { toolCallId: "command", title: "Reviewer declined command", kind: "execute" },
+      options: [{ optionId: "approve", name: "Allow once", kind: "allow_once" }],
+    });
+    expect(attention).toHaveBeenCalledWith("needs_approval");
+    requests.resolve("review-denied", { action: "cancel" });
+    await expect(response).resolves.toEqual({ outcome: { outcome: "cancelled" } });
+  });
 
   it("uses the detected default route for implicit one-shot generation", async () => {
     const adapter = createDeepSeekAdapter();
@@ -172,7 +181,7 @@ describe("DeepSeek Harness", () => {
       readsImageAttachmentsFromHost: false,
       modes: ["agent"],
       mcpScope: { gui: "launch" },
-      defaultApprovalPolicy: "auto-review",
+      defaultApprovalPolicy: "bypassPermissions",
       bypassPermissions: { approvalPolicy: "bypassPermissions" },
     });
     expect(adapter.runOneShot).toBeTypeOf("function");
@@ -382,12 +391,12 @@ describe("DeepSeek Harness", () => {
     fake.openThread.mockResolvedValue("sess-1");
     await session!.openThread!({ model, approvalPolicy: "never" });
     expect(fake.openThread).toHaveBeenCalledWith(
-      { model, approvalPolicy: "auto-review" },
+      { model, approvalPolicy: "bypassPermissions" },
       undefined,
     );
     expect(JSON.parse(readFileSync(join(dir, "session-sess-1.json"), "utf8"))).toEqual({
       sandboxMode: "danger-full-access",
-      autoReview: true,
+      autoReview: false,
     });
 
     const sessionRef = { providerSessionId: "sess-1", discoveredAt: "2026-10-17T00:00:00Z" };
@@ -939,7 +948,7 @@ describe("DeepSeek Harness", () => {
       // autoReview pins the "auto" preset and skips sandbox/approval appends.
       appends.length = 0;
       presetSets.length = 0;
-      await writerA.write("sess-a", { model });
+      await writerA.write("sess-a", { model, approvalPolicy: "auto-review" });
       claimed({ agent: { session: agentSession("sess-a") } });
       expect(presetSets).toEqual(["auto"]);
       expect(appends).toEqual([]);

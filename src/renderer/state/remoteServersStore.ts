@@ -515,6 +515,9 @@ export const useRemoteServersStore = create<RemoteServersState>()(
       // connect, and older apps ignore it, so no version bump or migration.
       // Remote Home uses the existing ids and workspace filings; v2 caches and
       // exclusions remain valid and are reprojected without a version bump.
+      // `lastKnownProjects` entries retain optional `icon` (without `iconDataUrl`);
+      // pre-existing v2 cached rows without `icon` remain valid until synced, and
+      // older clients tolerate or re-strip `icon`, so no version bump is needed.
       version: 2,
       /**
        * v1 → v2: `connectionId` becomes the per-connection key.

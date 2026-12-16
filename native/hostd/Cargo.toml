@@ -77,5 +77,8 @@ windows = { workspace = true, features = [
   "Win32_Storage_FileSystem",
 ] }
 
+[build-dependencies]
+poracode-winres = { version = "0.1.0", path = "../crates/poracode-winres" }
+
 [lints]
 workspace = true

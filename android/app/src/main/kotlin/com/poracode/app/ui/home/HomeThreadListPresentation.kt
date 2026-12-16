@@ -166,7 +166,13 @@ internal object HomeThreadListPresentation {
         return HomeThreadLaunchDefaults(
             kind,
             latest.agentInstanceId,
-            latest.config.copy(workflows = null, runtimeVariant = if (sdk) "sdk" else latest.config.runtimeVariant),
+            latest.config.copy(
+                workflows = null,
+                approvalPolicy = null,
+                approvalsReviewer = null,
+                sandboxMode = null,
+                runtimeVariant = if (sdk) "sdk" else latest.config.runtimeVariant,
+            ),
         )
     }
 }

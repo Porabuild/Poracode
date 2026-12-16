@@ -1,4 +1,5 @@
 import type { ProjectLocation, ThreadConfig } from "@/shared/contracts";
+import { isClaudeAutoCapable } from "@/shared/agents/claudeModels";
 import { migrateClaudeUltracodeEffort } from "@/shared/agents/claudeEfforts";
 import { CLAUDE_DEFAULT_APPROVAL_POLICY } from "./detection";
 import { prepareClaudeMergedSettingsFile } from "./mergedSettings";
@@ -38,6 +39,18 @@ export function claudeEffortAndUltracode(config: Pick<ThreadConfig, "effort" | "
   return { effort: migrated.effort || undefined, ultracode: migrated.workflows === true };
 }
 
+/**
+ * Effective Claude permission mode when `mode !== "plan"`. Non-Auto-capable
+ * models (e.g. Haiku) reject `--permission-mode auto`, so implicit or saved
+ * `"auto"` falls back to `"bypassPermissions"`.
+ */
+export function resolveClaudeApprovalPolicy(
+  config: Pick<ThreadConfig, "model" | "approvalPolicy">,
+): string {
+  const policy = config.approvalPolicy ?? CLAUDE_DEFAULT_APPROVAL_POLICY;
+  return policy === "auto" && !isClaudeAutoCapable(config.model) ? "bypassPermissions" : policy;
+}
+
 export function buildClaudeArgs(
   config: ThreadConfig,
   prompt: string,
@@ -64,8 +77,7 @@ export function buildClaudeArgs(
 
   args.push("--allow-dangerously-skip-permissions");
 
-  const permissionMode =
-    config.mode === "plan" ? "plan" : (config.approvalPolicy ?? CLAUDE_DEFAULT_APPROVAL_POLICY);
+  const permissionMode = config.mode === "plan" ? "plan" : resolveClaudeApprovalPolicy(config);
   args.push("--permission-mode", permissionMode);
 
   if (prompt.trim().length > 0) {

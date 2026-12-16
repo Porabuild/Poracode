@@ -44,6 +44,7 @@ function fixture(name) {
     "native/execd/src/main.rs",
     "native/crates/poracode-framing/src/lib.rs",
     "native/crates/poracode-terminal/src/lib.rs",
+    "native/crates/poracode-winres/src/lib.rs",
     "scripts/lib/native-helper-prepare.mjs",
     "scripts/prepare-execd.mjs",
     "src/build/nativeLauncherIdentity.ts",

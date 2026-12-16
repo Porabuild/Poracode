@@ -5,11 +5,10 @@ import { agentManagementHostForMachine } from "@/renderer/components/providers/s
 import { updateHostHiddenModels } from "@/renderer/components/providers/settings/AgentSettingsHostContext";
 import { usePairedHostSettings } from "@/renderer/state/pairedHostSettings";
 import { useSharedSettings } from "@/renderer/state/sharedSettingsStore";
-import { machineIdForStatus, useSelectedMachine } from "@/renderer/state/machines";
-import { getSettingsInstalledAgents } from "@/shared/agentStatus";
-import { localMachineKey } from "@/shared/machines";
+import { useSelectedMachine } from "@/renderer/state/machines";
 import { effectiveProviderOrder } from "@/shared/machineSettings";
 import { friendlyError } from "@/shared/messages";
+import { getMachineInstalledAgents } from "./machineScope/useMachineProviders";
 import { NATIVE_AGENT_REGISTRY_ENTRIES } from "./agentRegistryNative";
 import type { NativeAgentRuntimeSlots } from "./nativeAgentRuntimes";
 import {
@@ -51,11 +50,7 @@ export function ModelVisibilitySection() {
     ? selectedMachine.status === "online" && remoteEntry?.settings !== undefined
     : selectedMachine.status === "online";
 
-  const machineEnvId = localMachineKey(selectedMachine.ref.env);
-  const installedAgents = getSettingsInstalledAgents(
-    pools.windows.filter((status) => machineIdForStatus(status) === machineEnvId),
-    pools.wsl.filter((status) => machineIdForStatus(status) === machineEnvId),
-  );
+  const installedAgents = getMachineInstalledAgents(pools, selectedMachine);
 
   const { groups, surfaceProviders } = buildProviderVisibilityCatalog({
     agents: installedAgents,
@@ -71,7 +66,7 @@ export function ModelVisibilitySection() {
     <div
       id="agentsGeneral.visibleModels"
       data-settings-anchor="agentsGeneral.visibleModels"
-      className="flex scroll-mt-4 items-center justify-between gap-4"
+      className="flex scroll-mt-4 items-center justify-between gap-4 px-3.5 py-2.5"
     >
       <div className="min-w-0">
         <p className="text-sm font-medium text-foreground">

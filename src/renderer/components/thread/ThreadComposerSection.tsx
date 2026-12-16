@@ -225,7 +225,11 @@ function ThreadComposerSectionInner(props: ThreadComposerSectionProps & { thread
   useEffect(() => {
     if (thread.status === "inactive") liveVoice.stopThread(thread.id);
   }, [thread.id, thread.status]);
-  const [isSubmitting, setIsSubmitting] = useState(false);
+  const [isSubmitting, setIsSubmitting] = useState(
+    () =>
+      (thread.presentationMode !== "terminal" || thread.status !== "launching") &&
+      Boolean(activeDraftSubmission("thread", thread.id)),
+  );
   const attachments = useAttachments({
     onDraftChange: () => checkpointDraft(),
     source: { ...(thread.remoteServerId ? { remoteServerId: thread.remoteServerId } : {}) },
@@ -885,11 +889,9 @@ function ThreadComposerSectionInner(props: ThreadComposerSectionProps & { thread
   const showContextInComposer = showContextIndicator && contextDockOpen;
   const agentFallbackLabel = t`the agent`;
 
-  useEffect(() => {
-    if (!showContextIndicator && contextDockOpen) {
-      setContextDockOpen(false);
-    }
-  }, [contextDockOpen, showContextIndicator]);
+  if (!showContextIndicator && contextDockOpen) {
+    setContextDockOpen(false);
+  }
 
   const { isInterrupting, handleInterrupt } = useThreadInterrupt({
     threadId: thread.id,
@@ -987,21 +989,18 @@ function ThreadComposerSectionInner(props: ThreadComposerSectionProps & { thread
     skillCommandsResolved,
   });
 
-  useEffect(() => {
+  const [prevSlashQuery, setPrevSlashQuery] = useState(slashQuery);
+  if (prevSlashQuery !== slashQuery) {
+    setPrevSlashQuery(slashQuery);
     setSlashActiveIndex(0);
-  }, [slashQuery]);
-
-  useEffect(() => {
-    if (filteredCommands.length === 0) {
-      if (slashActiveIndex !== 0) {
-        setSlashActiveIndex(0);
-      }
-      return;
+  }
+  if (filteredCommands.length === 0) {
+    if (slashActiveIndex !== 0) {
+      setSlashActiveIndex(0);
     }
-    if (slashActiveIndex >= filteredCommands.length) {
-      setSlashActiveIndex(filteredCommands.length - 1);
-    }
-  }, [filteredCommands.length, slashActiveIndex]);
+  } else if (slashActiveIndex >= filteredCommands.length) {
+    setSlashActiveIndex(filteredCommands.length - 1);
+  }
 
   // Restore an unsent draft saved the last time this thread's composer was
   // active. useLayoutEffect runs before paint so the previous thread's editor
@@ -1051,52 +1050,72 @@ function ThreadComposerSectionInner(props: ThreadComposerSectionProps & { thread
   const pendingFallbackComposerInputs = useComposerInputInbox(
     (s) => s.itemsByComposer[fallbackComposerInboxKey],
   );
-  useLayoutEffect(() => {
-    if (preparedThreadIdRef.current !== thread.id) {
-      preparedThreadIdRef.current = thread.id;
-      mentionRef.current?.clear();
-      latestSegmentsRef.current = [];
-      attachments.clearAll();
-      submittedRef.current = false;
-      setPrompt("");
-      setHasContent(false);
-      setIsSubmitting(false);
-      setSlashQuery(null);
-      setSlashActiveIndex(0);
-      setContextDockOpen(false);
-      setComposerCollapsed(compactLayout || collapseTerminalComposerSetting);
-      deferredSubmissionRef.current = undefined;
-    }
-    if (restoredThreadIdRef.current === thread.id || !editorMounted) return;
-    // A send from an earlier visit may still be in flight. Its retained draft
-    // is the message being delivered, so wait for the outcome before restoring.
-    const inFlight = activeDraftSubmission("thread", thread.id);
-    if (inFlight) {
-      deferredSubmissionRef.current = inFlight;
-      submittedRef.current = true;
-      setIsSubmitting(true);
-      restoredThreadIdRef.current = thread.id;
-      return;
-    }
-    restoreThreadDraft(useAppStore.getState().threadDraftContents[thread.id]);
-    // eslint-disable-next-line react-hooks/exhaustive-deps -- reset/restore is keyed to the active thread and editor mount; attachment/editor methods are read from this render
-  }, [editorMounted, thread.id]);
+  const defaultCollapsed = compactLayout || collapseTerminalComposerSetting;
+  const [prevThreadId, setPrevThreadId] = useState(thread.id);
+  const inFlightOnMountOrSwitch = activeDraftSubmission("thread", thread.id);
+  if (prevThreadId !== thread.id) {
+    setPrevThreadId(thread.id);
+    setPrompt("");
+    setHasContent(false);
+    setIsSubmitting(editorMounted && Boolean(inFlightOnMountOrSwitch));
+    setSlashQuery(null);
+    setSlashActiveIndex(0);
+    setContextDockOpen(false);
+    setComposerCollapsed(defaultCollapsed);
+  }
 
-  useEffect(() => {
-    const deferred = deferredSubmissionRef.current;
-    if (!editorMounted || deferred?.checkpoint.ownerId !== thread.id) return;
-    return whenDraftSubmissionSettles(deferred.id, (record) => {
-      if (deferredSubmissionRef.current !== deferred) return;
-      deferredSubmissionRef.current = undefined;
-      submittedRef.current = false;
-      setIsSubmitting(false);
-      // Delivery retires the checkpoint and later edits replace it. Like the
-      // composer that sent it, keep an unconfirmed outcome out of the editor.
-      if (isCurrentDraftCheckpoint(deferred.checkpoint) && (!record || record.state === "failed"))
-        restoreThreadDraft(deferred.checkpoint.content);
-    });
-    // eslint-disable-next-line react-hooks/exhaustive-deps -- keyed to the active thread and editor mount; the deferred ref and restore helper are read from this render
-  }, [editorMounted, thread.id]);
+  const prepareOrRestoreThread = useEffectEvent(
+    (isEditorMounted: boolean, currentThreadId: string) => {
+      if (preparedThreadIdRef.current !== currentThreadId) {
+        preparedThreadIdRef.current = currentThreadId;
+        mentionRef.current?.clear();
+        latestSegmentsRef.current = [];
+        attachments.clearAll();
+        submittedRef.current = false;
+        deferredSubmissionRef.current = undefined;
+      }
+      if (restoredThreadIdRef.current === currentThreadId || !isEditorMounted) return undefined;
+      let cancelled = false;
+      // A send from an earlier visit may still be in flight. Its retained draft
+      // is the message being delivered, so wait for the outcome before restoring.
+      const inFlight = activeDraftSubmission("thread", currentThreadId);
+      if (inFlight) {
+        deferredSubmissionRef.current = inFlight;
+        submittedRef.current = true;
+        restoredThreadIdRef.current = currentThreadId;
+        void Promise.resolve().then(() => {
+          if (!cancelled && deferredSubmissionRef.current === inFlight) setIsSubmitting(true);
+        });
+        return () => {
+          cancelled = true;
+        };
+      }
+      restoreThreadDraft(useAppStore.getState().threadDraftContents[currentThreadId]);
+      return undefined;
+    },
+  );
+  useLayoutEffect(
+    () => prepareOrRestoreThread(editorMounted, thread.id),
+    [editorMounted, thread.id],
+  );
+
+  const watchDeferredSubmission = useEffectEvent(
+    (isEditorMounted: boolean, currentThreadId: string) => {
+      const deferred = deferredSubmissionRef.current;
+      if (!isEditorMounted || deferred?.checkpoint.ownerId !== currentThreadId) return undefined;
+      return whenDraftSubmissionSettles(deferred.id, (record) => {
+        if (deferredSubmissionRef.current !== deferred) return;
+        deferredSubmissionRef.current = undefined;
+        submittedRef.current = false;
+        setIsSubmitting(false);
+        // Delivery retires the checkpoint and later edits replace it. Like the
+        // composer that sent it, keep an unconfirmed outcome out of the editor.
+        if (isCurrentDraftCheckpoint(deferred.checkpoint) && (!record || record.state === "failed"))
+          restoreThreadDraft(deferred.checkpoint.content);
+      });
+    },
+  );
+  useEffect(() => watchDeferredSubmission(editorMounted, thread.id), [editorMounted, thread.id]);
 
   function restoreThreadDraft(saved: DraftContent | undefined) {
     // Restoring text synchronously calls onTextChange. Keep checkpoints
@@ -1139,9 +1158,11 @@ function ThreadComposerSectionInner(props: ThreadComposerSectionProps & { thread
     restoreRevertedPrompt();
   }, [editorMounted, isSubmitting, revertedContent, skillCommandsResolved]);
 
-  useEffect(() => {
-    setComposerCollapsed(compactLayout || collapseTerminalComposerSetting);
-  }, [compactLayout, collapseTerminalComposerSetting]);
+  const [prevDefaultCollapsed, setPrevDefaultCollapsed] = useState(defaultCollapsed);
+  if (prevDefaultCollapsed !== defaultCollapsed) {
+    setPrevDefaultCollapsed(defaultCollapsed);
+    setComposerCollapsed(defaultCollapsed);
+  }
 
   function checkpointDraft() {
     if (restoredThreadIdRef.current !== thread.id) return;
@@ -1153,11 +1174,9 @@ function ThreadComposerSectionInner(props: ThreadComposerSectionProps & { thread
     else if (!submittedRef.current) clearThreadDraftContent(thread.id);
   }
 
-  useEffect(() => {
-    if (isComposerCollapsed) {
-      setSlashQuery(null);
-    }
-  }, [isComposerCollapsed]);
+  if (isComposerCollapsed && slashQuery !== null) {
+    setSlashQuery(null);
+  }
 
   useEffect(() => {
     function handlePasteToComposer(e: Event) {

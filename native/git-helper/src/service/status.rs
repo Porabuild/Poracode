@@ -179,7 +179,7 @@ pub(super) fn collect(
         detail: (!full).then(|| "summary".to_owned()),
         is_repo: true,
         branch,
-        head_sha: (!full).then_some(head_sha),
+        head_sha: Some(head_sha),
         tracking,
         has_remote,
         remote_output,

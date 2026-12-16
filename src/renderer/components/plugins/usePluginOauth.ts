@@ -1,4 +1,4 @@
-import { useEffect, useState, useRef } from "react";
+import { useEffect, useEffectEvent, useState, useRef } from "react";
 import { useLingui } from "@lingui/react/macro";
 import type { LoadedPlugin } from "@/shared/contracts";
 import type { PluginAccount } from "@/shared/contracts/pluginCatalog";
@@ -15,26 +15,39 @@ export function usePluginOauth(plugin: LoadedPlugin) {
   const [pending, setPending] = useState<{ serverName: string; kind: "connect" | "disconnect" }>();
   const pendingRef = useRef(false);
   const pendingAccount = useRef<{ serverName: string; accountId: string } | undefined>(undefined);
+  const [canCancel, setCanCancel] = useState(false);
   const cancelled = useRef(false);
   const [error, setError] = useState<string>();
   const hasRemoteServer =
     plugin.source !== "project" &&
     plugin.mcpServers.some((server) => server.entry.type !== "stdio");
 
-  const refresh = async () => {
+  const refresh = async (shouldApply?: () => boolean) => {
     try {
       const result = await host.pluginAccounts({ action: "list", pluginName: plugin.name });
-      setAccounts(result.accounts);
+      if (!shouldApply || shouldApply()) setAccounts(result.accounts);
     } catch {
-      setAccounts(undefined);
+      if (!shouldApply || shouldApply()) setAccounts(undefined);
     }
   };
 
-  useEffect(() => {
-    setAccounts(undefined);
-    if (hasRemoteServer) void refresh();
-    // eslint-disable-next-line react-hooks/exhaustive-deps -- package identity owns this account list.
-  }, [hasRemoteServer, plugin.name, plugin.root]);
+  const pluginScopeKey = `${plugin.name}\0${plugin.root}`;
+  const loadAccountsForPlugin = useEffectEvent((hasRemote: boolean, _scopeKey: string) => {
+    let active = true;
+    void Promise.resolve().then(() => {
+      if (!active) return;
+      setAccounts(undefined);
+      if (hasRemote) void refresh(() => active);
+    });
+    return () => {
+      active = false;
+    };
+  });
+
+  useEffect(
+    () => loadAccountsForPlugin(hasRemoteServer, pluginScopeKey),
+    [hasRemoteServer, pluginScopeKey],
+  );
 
   const stateFor = (serverName: string): ConnectionState => {
     if (pending?.serverName === serverName && pending.kind === "connect") return "connecting";
@@ -74,7 +87,10 @@ export function usePluginOauth(plugin: LoadedPlugin) {
         ...(selected ? { accountId: selected.id } : {}),
       });
       setAccounts(result.accounts);
-      if (result.accountId) pendingAccount.current = { serverName, accountId: result.accountId };
+      if (result.accountId) {
+        pendingAccount.current = { serverName, accountId: result.accountId };
+        setCanCancel(true);
+      }
       const begin = result.authorization;
       if (!begin || begin.status === "error") {
         setError(t`Could not sign in to ${serverName}.`);
@@ -91,6 +107,7 @@ export function usePluginOauth(plugin: LoadedPlugin) {
       if (!cancelled.current) setError(t`Could not sign in to ${serverName}.`);
     } finally {
       pendingAccount.current = undefined;
+      setCanCancel(false);
       pendingRef.current = false;
       setPending(undefined);
     }
@@ -168,7 +185,7 @@ export function usePluginOauth(plugin: LoadedPlugin) {
     isBusy: pending !== undefined,
     isPending: (serverName: string) => pending?.serverName === serverName,
     canBegin: host.canStartOauth,
-    canCancel: pendingAccount.current !== undefined,
+    canCancel,
     connect,
     disconnect,
     select,

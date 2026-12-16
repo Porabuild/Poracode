@@ -446,6 +446,9 @@ export function createPrompt(ctx: RouterContext) {
     // A model change also drops a workflow mode the new model does not offer.
     const keepsWorkflows =
       baseWorkflows !== undefined && (guiCapabilities.workflowModels ?? []).includes(selectedModel);
+    const defaultApprovalsReviewer =
+      guiCapabilities.defaultApprovalsReviewer ??
+      selectedStatus.capabilities.defaultApprovalsReviewer;
     const config: ThreadConfig = {
       ...(modelChanged
         ? { ...baseRest, ...(keepsWorkflows ? { workflows: baseWorkflows } : {}) }
@@ -464,6 +467,10 @@ export function createPrompt(ctx: RouterContext) {
         (remoteConfigMatches ? remoteThread?.config.approvalPolicy : undefined) ??
         guiCapabilities.defaultApprovalPolicy ??
         selectedStatus.capabilities.defaultApprovalPolicy,
+      ...(!("approvalsReviewer" in base && base.approvalsReviewer !== undefined) &&
+      defaultApprovalsReviewer !== undefined
+        ? { approvalsReviewer: defaultApprovalsReviewer }
+        : {}),
       sandboxMode:
         (savedConfigMatches ? raw.sandboxMode : undefined) ??
         (remoteConfigMatches ? remoteThread?.config.sandboxMode : undefined) ??

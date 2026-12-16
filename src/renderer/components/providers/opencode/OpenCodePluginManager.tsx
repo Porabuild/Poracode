@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useEffectEvent, useState } from "react";
 import { Button, Input, Label, TextField } from "@heroui/react";
 import { Trans, useLingui } from "@lingui/react/macro";
 import type { AgentPluginPackage, ManageAgentPluginsPayload } from "@/shared/contracts";
@@ -31,33 +31,42 @@ export function OpenCodePluginManager({ agentKind, env }: { agentKind: string; e
   const isPending = (action: PluginAction, packageTarget?: string) =>
     pending?.action === action && pending.target === packageTarget;
 
-  useEffect(() => {
-    if (!settingsHost.isOnline) {
-      setPending(undefined);
-      return;
-    }
-    let current = true;
-    setPending({ action: "list" });
-    void settingsHost
-      .callProcedure("manageAgentPlugins", { agentKind, env, action: "list" })
-      .then((result) => {
-        if (current) {
-          setPackages(result.packages);
-          setLoaded(true);
-          setError(undefined);
+  const loadPlugins = useEffectEvent(
+    (_hostKey: string, isOnline: boolean, kind: string, _envKey: string) => {
+      let current = true;
+      void Promise.resolve().then(() => {
+        if (!current) return;
+        if (!isOnline) {
+          setPending(undefined);
+          return;
         }
-      })
-      .catch(() => {
-        if (current) setError(t`Couldn't load plugins.`);
-      })
-      .finally(() => {
-        if (current) setPending(undefined);
+        setPending({ action: "list" });
+        void settingsHost
+          .callProcedure("manageAgentPlugins", { agentKind: kind, env, action: "list" })
+          .then((result) => {
+            if (current) {
+              setPackages(result.packages);
+              setLoaded(true);
+              setError(undefined);
+            }
+          })
+          .catch(() => {
+            if (current) setError(t`Couldn't load plugins.`);
+          })
+          .finally(() => {
+            if (current) setPending(undefined);
+          });
       });
-    return () => {
-      current = false;
-    };
-    // eslint-disable-next-line react-hooks/exhaustive-deps -- host & environment identity are stable across status refreshes.
-  }, [settingsHost.key, settingsHost.isOnline, agentKind, environmentKey]);
+      return () => {
+        current = false;
+      };
+    },
+  );
+
+  useEffect(
+    () => loadPlugins(settingsHost.key, settingsHost.isOnline, agentKind, environmentKey),
+    [settingsHost.key, settingsHost.isOnline, agentKind, environmentKey],
+  );
 
   const run = async (action: PluginAction, packageTarget?: string) => {
     if (!settingsHost.isOnline) return;
@@ -99,39 +108,60 @@ export function OpenCodePluginManager({ agentKind, env }: { agentKind: string; e
   // `updating` flag until the server finishes; poll quietly so the row's
   // spinner resolves into the new version without a manual refresh. `list`
   // carries no latestVersion, so preserve the one a `check` resolved.
-  useEffect(() => {
-    if (!anyUpdating || busy || !settingsHost.isOnline) return;
-    let active = true;
-    let inFlight = false;
-    const tick = () => {
-      if (!active || inFlight) return;
-      inFlight = true;
-      void settingsHost
-        .callProcedure("manageAgentPlugins", { agentKind, env, action: "list" })
-        .then((result) => {
-          if (!active) return;
-          setPackages((previous) =>
-            result.packages.map((pkg) => {
-              if (pkg.latestVersion) return pkg;
-              const latestVersion = previous.find(
-                (entry) => entry.target === pkg.target,
-              )?.latestVersion;
-              return latestVersion ? { ...pkg, latestVersion } : pkg;
-            }),
-          );
-        })
-        .catch(() => undefined)
-        .finally(() => {
-          inFlight = false;
-        });
-    };
-    const timer = setInterval(tick, 3000);
-    return () => {
-      active = false;
-      clearInterval(timer);
-    };
-    // eslint-disable-next-line react-hooks/exhaustive-deps -- host & environment identity are stable across status refreshes.
-  }, [anyUpdating, busy, settingsHost.key, settingsHost.isOnline, agentKind, environmentKey]);
+  const startUpdatePoll = useEffectEvent(
+    (
+      updating: boolean,
+      isBusy: boolean,
+      _hostKey: string,
+      isOnline: boolean,
+      kind: string,
+      _envKey: string,
+    ) => {
+      if (!updating || isBusy || !isOnline) return undefined;
+      let active = true;
+      let inFlight = false;
+      const tick = () => {
+        if (!active || inFlight) return;
+        inFlight = true;
+        void settingsHost
+          .callProcedure("manageAgentPlugins", { agentKind: kind, env, action: "list" })
+          .then((result) => {
+            if (!active) return;
+            setPackages((previous) =>
+              result.packages.map((pkg) => {
+                if (pkg.latestVersion) return pkg;
+                const latestVersion = previous.find(
+                  (entry) => entry.target === pkg.target,
+                )?.latestVersion;
+                return latestVersion ? { ...pkg, latestVersion } : pkg;
+              }),
+            );
+          })
+          .catch(() => undefined)
+          .finally(() => {
+            inFlight = false;
+          });
+      };
+      const timer = setInterval(tick, 3000);
+      return () => {
+        active = false;
+        clearInterval(timer);
+      };
+    },
+  );
+
+  useEffect(
+    () =>
+      startUpdatePoll(
+        anyUpdating,
+        busy,
+        settingsHost.key,
+        settingsHost.isOnline,
+        agentKind,
+        environmentKey,
+      ),
+    [anyUpdating, busy, settingsHost.key, settingsHost.isOnline, agentKind, environmentKey],
+  );
 
   return (
     <div className="space-y-4" data-plugin-manager>

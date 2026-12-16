@@ -1,12 +1,18 @@
 import { existsSync, readdirSync } from "node:fs";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
+import { capabilitiesForPresentation } from "@/shared/agentSelection";
+import {
+  classifyPermissionConfig,
+  resolveDefaultPermissionConfig,
+} from "@/shared/agents/permissionModes";
 import {
   buildAgentRegistry,
   buildAgentRegistryEntries,
   createAgentRegistry,
   normalizeAgentRuntimeStart,
 } from "./registry";
+import { probeResultToCapabilityPartial } from "./codex/detection";
 import { buildUnrestrictedChildConfig } from "@/supervisor/crossagentMcp/types";
 
 const EXPECTED_BUILT_IN_ORDER = [
@@ -53,9 +59,9 @@ const EXPECTED_SUBAGENT_APPROVAL_POLICY: Record<(typeof EXPECTED_BUILT_IN_ORDER)
 const EXPECTED_DEFAULT_APPROVAL_POLICY: Record<(typeof EXPECTED_BUILT_IN_ORDER)[number], string> = {
   claude: "auto",
   copilot: "never",
-  codex: "on-request",
+  codex: "never",
   gemini: "never",
-  qwen: "auto",
+  qwen: "never",
   qoder: "bypassPermissions",
   grok: "bypassPermissions",
   kimi: "auto",
@@ -65,9 +71,9 @@ const EXPECTED_DEFAULT_APPROVAL_POLICY: Record<(typeof EXPECTED_BUILT_IN_ORDER)[
   opencode: "yolo",
   pi: "never",
   factory: "auto-high",
-  devin: "smart",
-  deepseek: "auto-review",
-  fx: "auto",
+  devin: "bypass",
+  deepseek: "bypassPermissions",
+  fx: "bypassPermissions",
 };
 
 function detectionProviderKinds(): string[] {
@@ -101,17 +107,48 @@ describe("built-in agent registry", () => {
   });
 
   it.each(adapters.map((adapter) => [adapter.kind, adapter] as const))(
-    "uses an automatic or bypass permission default for %s",
+    "uses the expected default permission posture across all surfaces for %s",
     (kind, adapter) => {
       expect(adapter.capabilities.defaultApprovalPolicy).toBe(
         EXPECTED_DEFAULT_APPROVAL_POLICY[kind as keyof typeof EXPECTED_DEFAULT_APPROVAL_POLICY],
       );
+      const expectedPosture = kind === "claude" ? "auto" : "trusted";
+      const surfaces = adapter.capabilities.presentationModes ?? [
+        adapter.capabilities.presentationMode,
+      ];
+      for (const surface of surfaces) {
+        const caps = capabilitiesForPresentation(adapter.capabilities, surface);
+        if (caps.approvalPolicies.length === 0) continue;
+        expect(
+          classifyPermissionConfig(caps, resolveDefaultPermissionConfig(caps)),
+          `${kind} on ${surface} should classify as ${expectedPosture}`,
+        ).toBe(expectedPosture);
+      }
     },
   );
 
-  it("defaults Codex to the Auto-review UI preset", () => {
+  it("defaults Codex to Trusted and falls back to Auto under enterprise sandbox restrictions", () => {
     const codex = adapters.find((adapter) => adapter.kind === "codex");
-    expect(codex?.capabilities.defaultApprovalsReviewer).toBe("auto_review");
+    expect(codex?.capabilities.defaultApprovalPolicy).toBe("never");
+    expect(codex?.capabilities.defaultSandboxMode).toBe("danger-full-access");
+    expect(codex?.capabilities.defaultApprovalsReviewer).toBeUndefined();
+
+    expect(
+      probeResultToCapabilityPartial({
+        approvalPolicies: [
+          { id: "on-request", label: "On Request" },
+          { id: "never", label: "Trusted" },
+        ],
+        sandboxModes: [
+          { id: "read-only", label: "Read-only" },
+          { id: "workspace-write", label: "Workspace" },
+        ],
+      }),
+    ).toMatchObject({
+      defaultApprovalPolicy: "on-request",
+      defaultApprovalsReviewer: "auto_review",
+      defaultSandboxMode: "workspace-write",
+    });
   });
 
   it.each(adapters.map((adapter) => [adapter.kind, adapter] as const))(

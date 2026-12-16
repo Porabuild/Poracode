@@ -61,6 +61,7 @@ const {
   legendDomReflowMode,
   latestLegendProps,
   legendSizes,
+  positionOverrides,
   totalSizeListener,
   scrollToEndMock,
   scrollToIndexMock,
@@ -70,6 +71,7 @@ const {
   legendDomReflowMode: { current: "sync" as "sync" | "deferred" },
   latestLegendProps: { current: null as unknown },
   legendSizes: new Map<string, number>(),
+  positionOverrides: new Map<string, number | undefined>(),
   totalSizeListener: { current: null as null | (() => void) },
   scrollToEndMock: vi.fn<() => Promise<void>>(() => Promise.resolve()),
   scrollToIndexMock: vi.fn<() => Promise<void>>(() => Promise.resolve()),
@@ -120,6 +122,7 @@ vi.mock("@legendapp/list/react", async () => {
                 0,
               ),
           positionByKey: (key: string) => {
+            if (positionOverrides.has(key)) return positionOverrides.get(key);
             const index = props.data.findIndex((entry) => entry.id === key);
             return index < 0 ? undefined : index * MOCK_ROW_SIZE;
           },
@@ -254,6 +257,7 @@ describe("MessageList", () => {
     vi.clearAllMocks();
     legendDomReflowMode.current = "sync";
     legendSizes.clear();
+    positionOverrides.clear();
     totalSizeListener.current = null;
     clearTimelineMeasurementCache();
     useAppStore.setState((state) => ({
@@ -595,6 +599,561 @@ describe("MessageList", () => {
       expect(container.querySelector<HTMLElement>("[data-poracode-chat-scroller]")!.scrollTop).toBe(
         200,
       );
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("does not jump back to an older prompt when the latest user message is automatic", () => {
+    vi.useFakeTimers();
+    try {
+      seedCompletedItem("thread-1", "old-prompt", "user_message");
+      seedCompletedItem("thread-1", "long-answer", "assistant_message");
+      useAppStore.getState().applyRuntimeEvent("thread-1", {
+        type: "item.started",
+        threadId: "thread-1",
+        itemId: "auto-prompt",
+        itemType: "user_message",
+        payload: {
+          content: [{ kind: "text", text: "Continue where you left off." }],
+          automatic: true,
+        },
+      });
+      useAppStore.getState().applyRuntimeEvent("thread-1", {
+        type: "item.completed",
+        threadId: "thread-1",
+        itemId: "auto-prompt",
+      });
+      seedCompletedItem("thread-1", "post-handoff-answer", "assistant_message");
+      const visibleBeforeFollowUp = makeEntries([
+        "old-prompt",
+        "long-answer",
+        "post-handoff-answer",
+      ]);
+      const { rerender, container } = render(
+        <MessageList threadId="thread-1" entries={visibleBeforeFollowUp} />,
+      );
+      const scroller = container.querySelector<HTMLElement>("[data-poracode-chat-scroller]")!;
+      scroller.scrollTop = 250;
+
+      act(() => {
+        useAppStore.getState().requestChatScrollToPrompt("thread-1");
+      });
+      act(() => {
+        vi.advanceTimersByTime(250);
+      });
+
+      expect((latestLegendProps.current as MockLegendProps).anchoredEndSpace).toBeUndefined();
+      expect(useAppStore.getState().chatPromptAnchorIds["thread-1"]).toBeUndefined();
+      expect(useAppStore.getState().chatScrollToPromptRequests["thread-1"]).toBeDefined();
+      expect(scroller.scrollTop).toBe(250);
+
+      act(() => seedCompletedItem("thread-1", "follow-up", "user_message"));
+      rerender(
+        <MessageList
+          threadId="thread-1"
+          entries={makeEntries(["old-prompt", "long-answer", "post-handoff-answer", "follow-up"])}
+        />,
+      );
+      const props = latestLegendProps.current as MockLegendProps;
+      expect(useAppStore.getState().chatPromptAnchorIds["thread-1"]).toBe("follow-up");
+      expect(useAppStore.getState().chatScrollToPromptRequests["thread-1"]).toBeUndefined();
+      expect(props.anchoredEndSpace).toMatchObject({ anchorIndex: 3, anchorOffset: 0 });
+      act(() =>
+        props.anchoredEndSpace?.onReady?.({
+          anchorIndex: 3,
+          anchorKey: "follow-up",
+          size: 400,
+        }),
+      );
+      expect(scroller.dataset.chatEndSpaceSize).toBe("400");
+      act(() => {
+        vi.advanceTimersByTime(220);
+      });
+      expect(scroller.scrollTop).toBe(300);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("ignores older prompts when the previous prompt leaves entries before the new prompt arrives", () => {
+    vi.useFakeTimers();
+    try {
+      seedCompletedItem("thread-1", "old-prompt", "user_message");
+      seedCompletedItem("thread-1", "answer", "assistant_message");
+      seedCompletedItem("thread-1", "previous-prompt", "user_message");
+      const { rerender, container } = render(
+        <MessageList
+          threadId="thread-1"
+          entries={makeEntries(["old-prompt", "answer", "previous-prompt"])}
+        />,
+      );
+      const scroller = container.querySelector<HTMLElement>("[data-poracode-chat-scroller]")!;
+      scroller.scrollTop = 200;
+
+      act(() => {
+        useAppStore.getState().requestChatScrollToPrompt("thread-1");
+        useAppStore.getState().removeThreadRuntimeItem("thread-1", "previous-prompt");
+      });
+      rerender(<MessageList threadId="thread-1" entries={makeEntries(["old-prompt", "answer"])} />);
+      act(() => {
+        vi.advanceTimersByTime(250);
+      });
+
+      expect((latestLegendProps.current as MockLegendProps).anchoredEndSpace).toBeUndefined();
+      expect(useAppStore.getState().chatPromptAnchorIds["thread-1"]).toBeUndefined();
+      expect(scroller.scrollTop).toBe(200);
+
+      act(() => seedCompletedItem("thread-1", "replacement-prompt", "user_message"));
+      rerender(
+        <MessageList
+          threadId="thread-1"
+          entries={makeEntries(["old-prompt", "answer", "replacement-prompt"])}
+        />,
+      );
+      expect((latestLegendProps.current as MockLegendProps).anchoredEndSpace).toMatchObject({
+        anchorIndex: 2,
+      });
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("does not jump to prepended or hydrated history when awaiting a follow-up", () => {
+    vi.useFakeTimers();
+    try {
+      useAppStore.getState().applyRuntimeEvent("thread-1", {
+        type: "item.started",
+        threadId: "thread-1",
+        itemId: "auto-prompt",
+        itemType: "user_message",
+        payload: {
+          content: [{ kind: "text", text: "Continue where you left off." }],
+          automatic: true,
+        },
+      });
+      useAppStore.getState().applyRuntimeEvent("thread-1", {
+        type: "item.completed",
+        threadId: "thread-1",
+        itemId: "auto-prompt",
+      });
+      seedCompletedItem("thread-1", "post-handoff-answer", "assistant_message");
+      const { rerender, container, unmount } = render(
+        <MessageList threadId="thread-1" entries={makeEntries(["post-handoff-answer"])} />,
+      );
+      const scroller = container.querySelector<HTMLElement>("[data-poracode-chat-scroller]")!;
+      scroller.scrollTop = 250;
+
+      act(() => {
+        useAppStore.getState().requestChatScrollToPrompt("thread-1");
+        useAppStore.getState().prependThreadRuntimeItems("thread-1", [
+          {
+            id: "old-prompt",
+            type: "user_message",
+            state: "completed",
+            payload: { content: [{ kind: "text", text: "Old" }] },
+            streams: {},
+          },
+          {
+            id: "old-answer",
+            type: "assistant_message",
+            state: "completed",
+            streams: { assistant_text: "Older reply" },
+          },
+        ]);
+      });
+      rerender(
+        <MessageList
+          threadId="thread-1"
+          entries={makeEntries(["old-prompt", "old-answer", "post-handoff-answer"])}
+        />,
+      );
+      act(() => {
+        vi.advanceTimersByTime(250);
+      });
+
+      expect((latestLegendProps.current as MockLegendProps).anchoredEndSpace).toBeUndefined();
+      expect(useAppStore.getState().chatPromptAnchorIds["thread-1"]).toBeUndefined();
+      expect(useAppStore.getState().chatScrollToPromptRequests["thread-1"]).toBeDefined();
+      expect(scroller.scrollTop).toBe(250);
+
+      act(() => seedCompletedItem("thread-1", "follow-up", "user_message"));
+      rerender(
+        <MessageList
+          threadId="thread-1"
+          entries={makeEntries(["old-prompt", "old-answer", "post-handoff-answer", "follow-up"])}
+        />,
+      );
+      expect(useAppStore.getState().chatPromptAnchorIds["thread-1"]).toBe("follow-up");
+      act(() => {
+        (latestLegendProps.current as MockLegendProps).anchoredEndSpace?.onReady?.({
+          anchorIndex: 3,
+          anchorKey: "follow-up",
+          size: 400,
+        });
+        vi.advanceTimersByTime(220);
+      });
+      expect(scroller.scrollTop).toBe(300);
+      unmount();
+
+      // Empty store + hydrateThreadRuntimeItems while a request is pending.
+      useAppStore.setState({
+        runtimeItemIdsByThread: {},
+        runtimeItemsByIdByThread: {},
+        chatScrollToPromptRequests: {},
+        chatPromptAnchorIds: {},
+      });
+      const hydrated = render(<MessageList threadId="thread-1" entries={[]} />);
+      act(() => {
+        useAppStore.getState().requestChatScrollToPrompt("thread-1");
+        useAppStore.getState().hydrateThreadRuntimeItems("thread-1", [
+          {
+            id: "hydrated-old-prompt",
+            type: "user_message",
+            state: "completed",
+            payload: { content: [{ kind: "text", text: "Hydrated old" }] },
+            streams: {},
+          },
+        ]);
+      });
+      hydrated.rerender(
+        <MessageList threadId="thread-1" entries={makeEntries(["hydrated-old-prompt"])} />,
+      );
+      expect(useAppStore.getState().chatPromptAnchorIds["thread-1"]).toBeUndefined();
+      expect(useAppStore.getState().chatScrollToPromptRequests["thread-1"]).toBeDefined();
+
+      act(() => seedCompletedItem("thread-1", "hydrated-follow-up", "user_message"));
+      hydrated.rerender(
+        <MessageList
+          threadId="thread-1"
+          entries={makeEntries(["hydrated-old-prompt", "hydrated-follow-up"])}
+        />,
+      );
+      expect(useAppStore.getState().chatPromptAnchorIds["thread-1"]).toBe("hydrated-follow-up");
+      expect(useAppStore.getState().chatScrollToPromptRequests["thread-1"]).toBeUndefined();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("preserves unconsumed queued prompts and remaining count when another queued prompt arrives", () => {
+    seedCompletedItem("thread-1", "old-prompt", "user_message");
+    const { rerender } = render(
+      <MessageList threadId="thread-1" entries={makeEntries(["old-prompt"])} />,
+    );
+    act(() => {
+      useAppStore.getState().requestChatScrollToPrompt("thread-1", true);
+      seedCompletedItem("thread-1", "queued-1", "user_message");
+      useAppStore.getState().requestChatScrollToPrompt("thread-1", true);
+    });
+    rerender(<MessageList threadId="thread-1" entries={makeEntries(["old-prompt", "queued-1"])} />);
+    expect(useAppStore.getState().chatPromptAnchorIds["thread-1"]).toBe("queued-1");
+    expect((latestLegendProps.current as MockLegendProps).anchoredEndSpace?.anchorIndex).toBe(1);
+    expect(useAppStore.getState().chatScrollToPromptRequests["thread-1"]?.remaining).toBe(1);
+
+    act(() => {
+      seedCompletedItem("thread-1", "queued-2", "user_message");
+    });
+    rerender(
+      <MessageList
+        threadId="thread-1"
+        entries={makeEntries(["old-prompt", "queued-1", "queued-2"])}
+      />,
+    );
+    expect(useAppStore.getState().chatPromptAnchorIds["thread-1"]).toBe("queued-2");
+    expect((latestLegendProps.current as MockLegendProps).anchoredEndSpace?.anchorIndex).toBe(2);
+    expect(useAppStore.getState().chatScrollToPromptRequests["thread-1"]).toBeUndefined();
+  });
+
+  it("cancels a prior queued prompt animation before starting the next queued animation", () => {
+    vi.useFakeTimers();
+    try {
+      seedCompletedItem("thread-1", "old-prompt", "user_message");
+      const { rerender, container } = render(
+        <MessageList
+          threadId="thread-1"
+          entries={makeEntries(["old-prompt"])}
+          onStartReached={() => undefined}
+        />,
+      );
+      const scroller = container.querySelector<HTMLElement>("[data-poracode-chat-scroller]")!;
+      act(() => {
+        useAppStore.getState().requestChatScrollToPrompt("thread-1", true);
+        useAppStore.getState().requestChatScrollToPrompt("thread-1", true);
+        seedCompletedItem("thread-1", "queued-1", "user_message");
+      });
+      rerender(
+        <MessageList
+          threadId="thread-1"
+          entries={makeEntries(["old-prompt", "queued-1"])}
+          onStartReached={() => undefined}
+        />,
+      );
+      act(() => {
+        (latestLegendProps.current as MockLegendProps).anchoredEndSpace?.onReady?.({
+          anchorIndex: 1,
+          anchorKey: "queued-1",
+          size: 400,
+        });
+        vi.advanceTimersByTime(40);
+      });
+
+      act(() => {
+        seedCompletedItem("thread-1", "queued-2", "user_message");
+      });
+      rerender(
+        <MessageList
+          threadId="thread-1"
+          entries={makeEntries(["old-prompt", "queued-1", "queued-2"])}
+          onStartReached={() => undefined}
+        />,
+      );
+      act(() => {
+        (latestLegendProps.current as MockLegendProps).anchoredEndSpace?.onReady?.({
+          anchorIndex: 2,
+          anchorKey: "queued-2",
+          size: 400,
+        });
+        vi.advanceTimersByTime(24);
+      });
+      fireEvent.wheel(scroller, { deltaY: -40 });
+      const frozenAt = scroller.scrollTop;
+      act(() => {
+        vi.advanceTimersByTime(250);
+      });
+      expect(scroller.scrollTop).toBe(frozenAt);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("clears stale restoringAnchor when mounting with an existing anchor and a pending follow-up", () => {
+    vi.useFakeTimers();
+    try {
+      seedCompletedItem("thread-1", "old-prompt", "user_message");
+      useAppStore.setState((state) => ({
+        chatPromptAnchorIds: { ...state.chatPromptAnchorIds, "thread-1": "old-prompt" },
+      }));
+      useAppStore.getState().requestChatScrollToPrompt("thread-1");
+      seedCompletedItem("thread-1", "new-prompt", "user_message");
+
+      const { container } = render(
+        <MessageList threadId="thread-1" entries={makeEntries(["old-prompt", "new-prompt"])} />,
+      );
+      const scroller = container.querySelector<HTMLElement>("[data-poracode-chat-scroller]")!;
+      expect(useAppStore.getState().chatPromptAnchorIds["thread-1"]).toBe("new-prompt");
+
+      act(() => {
+        (latestLegendProps.current as MockLegendProps).anchoredEndSpace?.onReady?.({
+          anchorIndex: 1,
+          anchorKey: "new-prompt",
+          size: 0,
+        });
+        vi.advanceTimersByTime(220);
+      });
+
+      expect(useAppStore.getState().chatPromptAnchorIds["thread-1"]).toBe("new-prompt");
+      expect(scroller.scrollTop).toBe(100);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("preserves pendingAnimation when an existing anchor is cleared in the same commit as a new prompt", () => {
+    vi.useFakeTimers();
+    try {
+      seedCompletedItem("thread-1", "prompt-1", "user_message");
+      seedCompletedItem("thread-1", "answer-1", "assistant_message");
+      const { rerender, container } = render(
+        <MessageList threadId="thread-1" entries={makeEntries(["prompt-1", "answer-1"])} />,
+      );
+      const scroller = container.querySelector<HTMLElement>("[data-poracode-chat-scroller]")!;
+      act(() => {
+        useAppStore.setState((state) => ({
+          chatPromptAnchorIds: { ...state.chatPromptAnchorIds, "thread-1": "prompt-1" },
+        }));
+      });
+      rerender(<MessageList threadId="thread-1" entries={makeEntries(["prompt-1", "answer-1"])} />);
+
+      act(() => {
+        useAppStore.getState().clearChatPromptAnchor("thread-1");
+        useAppStore.getState().requestChatScrollToPrompt("thread-1");
+        seedCompletedItem("thread-1", "prompt-2", "user_message");
+      });
+      rerender(
+        <MessageList
+          threadId="thread-1"
+          entries={makeEntries(["prompt-1", "answer-1", "prompt-2"])}
+        />,
+      );
+      act(() => {
+        (latestLegendProps.current as MockLegendProps).anchoredEndSpace?.onReady?.({
+          anchorIndex: 2,
+          anchorKey: "prompt-2",
+          size: 400,
+        });
+        vi.advanceTimersByTime(220);
+      });
+      expect(scroller.scrollTop).toBe(200);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it.each([undefined, Number.NaN])(
+    "stops the prompt scroll animation cleanly without jumping to 0 when positionByKey returns %s",
+    (missingValue) => {
+      vi.useFakeTimers();
+      try {
+        seedCompletedItem("thread-1", "old-prompt", "user_message");
+        const { rerender, container } = render(
+          <MessageList threadId="thread-1" entries={makeEntries(["old-prompt"])} />,
+        );
+        const scroller = container.querySelector<HTMLElement>("[data-poracode-chat-scroller]")!;
+        scroller.scrollTop = 50;
+        act(() => {
+          useAppStore.getState().requestChatScrollToPrompt("thread-1");
+          seedCompletedItem("thread-1", "new-prompt", "user_message");
+        });
+        rerender(
+          <MessageList threadId="thread-1" entries={makeEntries(["old-prompt", "new-prompt"])} />,
+        );
+        act(() => {
+          (latestLegendProps.current as MockLegendProps).anchoredEndSpace?.onReady?.({
+            anchorIndex: 1,
+            anchorKey: "new-prompt",
+            size: 400,
+          });
+          vi.advanceTimersByTime(40);
+        });
+        const beforeMissing = scroller.scrollTop;
+        expect(beforeMissing).toBeGreaterThan(50);
+
+        positionOverrides.set("new-prompt", missingValue);
+        act(() => {
+          vi.advanceTimersByTime(250);
+        });
+        expect(scroller.scrollTop).toBe(beforeMissing);
+      } finally {
+        vi.useRealTimers();
+      }
+    },
+  );
+
+  it.each(["completed", "wheel-cancelled"] as const)(
+    "does not re-trigger scroll when a %s anchor transiently leaves and returns to entries",
+    (phase) => {
+      vi.useFakeTimers();
+      try {
+        seedCompletedItem("thread-1", "old-prompt", "user_message");
+        const { rerender, container } = render(
+          <MessageList
+            threadId="thread-1"
+            entries={makeEntries(["old-prompt"])}
+            onStartReached={() => undefined}
+          />,
+        );
+        const scroller = container.querySelector<HTMLElement>("[data-poracode-chat-scroller]")!;
+        act(() => {
+          useAppStore.getState().requestChatScrollToPrompt("thread-1");
+          seedCompletedItem("thread-1", "new-prompt", "user_message");
+        });
+        rerender(
+          <MessageList
+            threadId="thread-1"
+            entries={makeEntries(["old-prompt", "new-prompt"])}
+            onStartReached={() => undefined}
+          />,
+        );
+        act(() => {
+          (latestLegendProps.current as MockLegendProps).anchoredEndSpace?.onReady?.({
+            anchorIndex: 1,
+            anchorKey: "new-prompt",
+            size: 400,
+          });
+          vi.advanceTimersByTime(phase === "completed" ? 220 : 40);
+        });
+        if (phase === "wheel-cancelled") {
+          fireEvent.wheel(scroller, { deltaY: -40 });
+        }
+
+        scroller.scrollTop = 10;
+        rerender(
+          <MessageList
+            threadId="thread-1"
+            entries={makeEntries(["old-prompt"])}
+            onStartReached={() => undefined}
+          />,
+        );
+        rerender(
+          <MessageList
+            threadId="thread-1"
+            entries={makeEntries(["old-prompt", "new-prompt"])}
+            onStartReached={() => undefined}
+          />,
+        );
+        act(() => {
+          (latestLegendProps.current as MockLegendProps).anchoredEndSpace?.onReady?.({
+            anchorIndex: 1,
+            anchorKey: "new-prompt",
+            size: 400,
+          });
+          vi.advanceTimersByTime(220);
+        });
+        expect(scroller.scrollTop).toBe(10);
+      } finally {
+        vi.useRealTimers();
+      }
+    },
+  );
+
+  it("stops the prompt scroll animation cleanly without jumping to 0 when the anchor disappears", () => {
+    vi.useFakeTimers();
+    try {
+      seedCompletedItem("thread-1", "old-prompt", "user_message");
+      const { rerender, container } = render(
+        <MessageList threadId="thread-1" entries={makeEntries(["old-prompt"])} />,
+      );
+      const scroller = container.querySelector<HTMLElement>("[data-poracode-chat-scroller]")!;
+      scroller.scrollTop = 50;
+      act(() => {
+        useAppStore.getState().requestChatScrollToPrompt("thread-1");
+        seedCompletedItem("thread-1", "new-prompt", "user_message");
+      });
+      rerender(
+        <MessageList threadId="thread-1" entries={makeEntries(["old-prompt", "new-prompt"])} />,
+      );
+      act(() => {
+        (latestLegendProps.current as MockLegendProps).anchoredEndSpace?.onReady?.({
+          anchorIndex: 1,
+          anchorKey: "new-prompt",
+          size: 400,
+        });
+      });
+      act(() => {
+        vi.advanceTimersByTime(40);
+      });
+      const beforeMissing = scroller.scrollTop;
+      expect(beforeMissing).toBeGreaterThan(50);
+
+      rerender(<MessageList threadId="thread-1" entries={makeEntries(["old-prompt"])} />);
+      act(() => {
+        vi.advanceTimersByTime(300);
+      });
+      expect(scroller.scrollTop).toBe(beforeMissing);
+
+      rerender(
+        <MessageList threadId="thread-1" entries={makeEntries(["old-prompt", "new-prompt"])} />,
+      );
+      act(() => {
+        (latestLegendProps.current as MockLegendProps).anchoredEndSpace?.onReady?.({
+          anchorIndex: 1,
+          anchorKey: "new-prompt",
+          size: 400,
+        });
+        vi.advanceTimersByTime(220);
+      });
+      expect(scroller.scrollTop).toBe(100);
     } finally {
       vi.useRealTimers();
     }

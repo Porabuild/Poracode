@@ -38,7 +38,7 @@ registerComposerControls(PROVIDER_KIND, {
         ]
       : []),
     fullAccessToggle({
-      isFullAccess: config.approvalPolicy === "yolo",
+      isFullAccess: (config.approvalPolicy ?? capabilities.defaultApprovalPolicy) === "yolo",
       isDisabled,
       onChange: (isSelected) => onConfigChange({ approvalPolicy: isSelected ? "yolo" : "default" }),
     }),

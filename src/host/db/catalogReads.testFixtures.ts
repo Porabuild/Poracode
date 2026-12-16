@@ -11,6 +11,10 @@ import {
   type CatalogPaintOrder,
   type CatalogReadMode,
 } from "@/shared/remote/catalogReadContract";
+import {
+  attachCachedProjectIcons,
+  readProjectIconCacheEntries,
+} from "@/host/projectIcons/projectIconCache";
 import { getSqlite } from "./profileConnection";
 import { prepareCachedRead } from "./readStatementCache";
 import {
@@ -386,12 +390,19 @@ export function dbReadCatalogThreadPhase1(query: DbCatalogPhase1Query): DbCatalo
     ORDER BY ${orderBy}
     LIMIT ?
   `;
-  const window = prepareCachedRead(getSqlite(), sql).all(
+  const sqlite = getSqlite();
+  const window = prepareCachedRead(sqlite, sql).all(
     ...params,
     query.limit + 1,
   ) as ThreadPhase1SqlRow[];
+  const iconCache = readProjectIconCacheEntries(sqlite);
   return {
-    rows: window.slice(0, query.limit).map(toRowMeta),
+    rows: window.slice(0, query.limit).map((row) => {
+      const meta = toRowMeta(row);
+      const cachedUrl = iconCache[row.id]?.dataUrl;
+      if (!cachedUrl) return meta;
+      return { ...meta, boundWireBytes: meta.boundWireBytes + cachedUrl.length + 24 };
+    }),
     moreBeyondWindow: window.length > query.limit,
     ...(frontier !== undefined ? { frontier } : {}),
   };
@@ -444,12 +455,19 @@ export function dbReadCatalogProjectPhase1(query: DbCatalogPhase1Query): DbCatal
     ORDER BY ${orderBy}
     LIMIT ?
   `;
-  const window = prepareCachedRead(getSqlite(), sql).all(
+  const sqlite = getSqlite();
+  const window = prepareCachedRead(sqlite, sql).all(
     ...params,
     query.limit + 1,
   ) as ThreadPhase1SqlRow[];
+  const iconCache = readProjectIconCacheEntries(sqlite);
   return {
-    rows: window.slice(0, query.limit).map(toRowMeta),
+    rows: window.slice(0, query.limit).map((row) => {
+      const meta = toRowMeta(row);
+      const cachedUrl = iconCache[row.id]?.dataUrl;
+      if (!cachedUrl) return meta;
+      return { ...meta, boundWireBytes: meta.boundWireBytes + cachedUrl.length + 24 };
+    }),
     moreBeyondWindow: window.length > query.limit,
     ...(frontier !== undefined ? { frontier } : {}),
   };
@@ -474,11 +492,13 @@ export function dbReadCatalogThreadPhase2(ids: readonly string[]): Thread[] {
 export function dbReadCatalogProjectPhase2(ids: readonly string[]): Project[] {
   if (ids.length === 0) return [];
   const placeholders = ids.map(() => "?").join(", ");
+  const sqlite = getSqlite();
   const rows = prepareCachedRead(
-    getSqlite(),
+    sqlite,
     `SELECT ${PROJECT_PHASE2_COLUMNS} FROM projects WHERE id IN (${placeholders})`,
   ).all(...ids) as ProjectRow[];
-  const byId = new Map(rows.map((row) => [row.id, rowToProject(row)]));
+  const hydrated = attachCachedProjectIcons(rows.map(rowToProject), sqlite);
+  const byId = new Map(hydrated.map((project) => [project.id, project]));
   return ids.flatMap((id) => {
     const project = byId.get(id);
     return project ? [project] : [];

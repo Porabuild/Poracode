@@ -3781,6 +3781,88 @@ describe("ACP turn config sync", () => {
     expect(listener.onUpdate.calls.at(-1)).toEqual([{ status: "idle", attention: "none" }]);
   });
 
+  it("keeps an open plan in_progress while awaiting detached subagents and seals when they complete", async () => {
+    const { connection, listener, session } = makeConfigSyncSession();
+    let resolvePrompt!: (result: { stopReason: string }) => void;
+    connection.prompt.mockReturnValueOnce(
+      new Promise((resolve) => {
+        resolvePrompt = resolve;
+      }),
+    );
+
+    const turn = session.startTurn("delegate with plan", {
+      model: "model-a",
+      effort: "low",
+      mode: "agent",
+      approvalPolicy: "default",
+    });
+    await vi.waitFor(() => expect(connection.prompt).toHaveBeenCalledOnce());
+
+    session.handleSessionUpdate({
+      update: {
+        sessionUpdate: "plan",
+        entries: [
+          { content: "Delegate work", status: "in_progress" },
+          { content: "Verify", status: "pending" },
+        ],
+      },
+    });
+    session.handleSessionUpdate({
+      update: {
+        sessionUpdate: "tool_call",
+        toolCallId: "await-sub-plan",
+        title: "Agent",
+        status: "in_progress",
+        rawInput: { _toolName: "task", subagent_type: "Explore", background: true },
+      },
+    });
+    resolvePrompt({ stopReason: "end_turn" });
+    await turn;
+
+    const eventsBeforeReport = () =>
+      listener.onRuntimeEvent.calls.map(
+        ([event]) =>
+          event as {
+            type?: string;
+            itemType?: string;
+            itemId?: string;
+            payload?: { steps?: Array<{ step: string; status: string }> };
+          },
+      );
+    const planItemId = eventsBeforeReport().find(
+      (event) => event.type === "item.started" && event.itemType === "plan",
+    )?.itemId;
+    expect(planItemId).toBeDefined();
+    expect(
+      eventsBeforeReport().some(
+        (event) => event.type === "item.completed" && event.itemId === planItemId,
+      ),
+    ).toBe(false);
+
+    session.handleSessionUpdate({
+      update: {
+        sessionUpdate: "tool_call_update",
+        toolCallId: "await-sub-plan",
+        status: "completed",
+        content: [{ type: "text", text: "done" }],
+      },
+    });
+
+    const sealed = eventsBeforeReport().find(
+      (event) => event.type === "item.completed" && event.itemId === planItemId,
+    );
+    expect(sealed).toMatchObject({
+      type: "item.completed",
+      itemId: planItemId,
+      payload: {
+        steps: [
+          { step: "Delegate work", status: "pending" },
+          { step: "Verify", status: "pending" },
+        ],
+      },
+    });
+  });
+
   // Antigravity's agy_acp_server holds `session/prompt` open in
   // STATE_WAITING_FOR_TASKS until every background task exits — never, for a
   // task that doesn't. The provider's stderr parser is the only end-of-reply
@@ -4038,6 +4120,220 @@ describe("ACP turn config sync", () => {
         .map(([event]) => event as { type?: string })
         .filter((event) => event.type === "turn.completed");
       expect(completed).toHaveLength(0);
+    });
+
+    it("preserves open plan state across background hold and orphan turn idle until final settlement", async () => {
+      const { connection, listener, session } = heldPromptSession();
+      const { turn, resolvePrompt } = startHeldTurn({ connection, listener, session });
+      await vi.waitFor(() => expect(connection.prompt).toHaveBeenCalledOnce());
+
+      vi.useFakeTimers();
+      try {
+        session.handleSessionUpdate({
+          update: {
+            sessionUpdate: "tool_call",
+            toolCallId: "plan-call-1",
+            title: "todo_write",
+            kind: "other",
+            status: "completed",
+            rawInput: {
+              todos: [
+                { content: "Step 1", status: "in_progress" },
+                { content: "Step 2", status: "pending" },
+              ],
+            },
+          },
+        });
+        session.handleSessionUpdate({
+          update: {
+            sessionUpdate: "tool_call",
+            toolCallId: "bg-1",
+            title: "dev server",
+            kind: "execute",
+            status: "in_progress",
+            rawInput: { command: "bun run dev" },
+          },
+        });
+        session.handleSessionUpdate({
+          update: {
+            sessionUpdate: "agent_message_chunk",
+            content: { type: "text", text: "Waiting on task." },
+          },
+        });
+
+        session.holdTurnForBackgroundWork();
+
+        const planEvents = () =>
+          listener.onRuntimeEvent.calls
+            .map(
+              ([event]) =>
+                event as {
+                  type?: string;
+                  itemType?: string;
+                  itemId?: string;
+                  payload?: { steps?: Array<{ step: string; status: string }> };
+                },
+            )
+            .filter(
+              (event) =>
+                event.itemType === "plan" ||
+                (event.itemId !== undefined && event.itemId.startsWith("plan-")),
+            );
+        const startedPlans = planEvents().filter((event) => event.type === "item.started");
+        expect(startedPlans).toHaveLength(1);
+        const planItemId = startedPlans[0]!.itemId!;
+        expect(planEvents().some((event) => event.type === "item.completed")).toBe(false);
+
+        // Post-hold wakeup during orphan turn updates the SAME plan item ID.
+        session.handleSessionUpdate({
+          update: {
+            sessionUpdate: "agent_thought_chunk",
+            content: { type: "text", text: "Task woke up; advancing to Step 2." },
+          },
+        });
+        session.handleSessionUpdate({
+          update: {
+            sessionUpdate: "tool_call",
+            toolCallId: "plan-call-2",
+            title: "todo_write",
+            kind: "other",
+            status: "completed",
+            rawInput: {
+              todos: [
+                { content: "Step 1", status: "completed" },
+                { content: "Step 2", status: "in_progress" },
+              ],
+            },
+          },
+        });
+        expect(planEvents().filter((event) => event.type === "item.started")).toHaveLength(1);
+        expect(planEvents().at(-1)).toMatchObject({
+          type: "item.updated",
+          itemId: planItemId,
+          payload: {
+            steps: [
+              { step: "Step 1", status: "completed" },
+              { step: "Step 2", status: "in_progress" },
+            ],
+          },
+        });
+
+        // Orphan turn idles out while prompt stays held -> plan must remain open & in_progress.
+        vi.advanceTimersByTime(20_001);
+        expect(listener.onUpdate.calls.at(-1)).toEqual([{ status: "idle", attention: "none" }]);
+        expect(planEvents().some((event) => event.type === "item.completed")).toBe(false);
+
+        // Held prompt finally settles with no open orphan turn -> seals the plan once without duplicating turn.completed.
+        resolvePrompt({ stopReason: "end_turn" });
+        await turn;
+
+        expect(planEvents().filter((event) => event.type === "item.completed")).toEqual([
+          expect.objectContaining({
+            type: "item.completed",
+            itemId: planItemId,
+            payload: {
+              steps: [
+                { step: "Step 1", status: "completed" },
+                { step: "Step 2", status: "pending" },
+              ],
+            },
+          }),
+        ]);
+        const completedTurns = listener.onRuntimeEvent.calls
+          .map(([event]) => event as { type?: string })
+          .filter((event) => event.type === "turn.completed");
+        expect(completedTurns).toHaveLength(2);
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
+    it("seals a preserved open plan immediately on interruptTurn even between orphan turns", async () => {
+      const { connection, listener, session } = heldPromptSession();
+      const { turn, resolvePrompt } = startHeldTurn({ connection, listener, session });
+      await vi.waitFor(() => expect(connection.prompt).toHaveBeenCalledOnce());
+
+      session.handleSessionUpdate({
+        update: {
+          sessionUpdate: "plan",
+          entries: [{ content: "Long step", status: "in_progress" }],
+        },
+      });
+      session.handleSessionUpdate({
+        update: {
+          sessionUpdate: "agent_message_chunk",
+          content: { type: "text", text: "Waiting." },
+        },
+      });
+      session.holdTurnForBackgroundWork();
+
+      const planId = listener.onRuntimeEvent.calls
+        .map(([event]) => event as { type?: string; itemType?: string; itemId?: string })
+        .find((event) => event.type === "item.started" && event.itemType === "plan")?.itemId;
+      expect(planId).toBeDefined();
+
+      await session.interruptTurn();
+      const sealed = listener.onRuntimeEvent.calls
+        .map(
+          ([event]) =>
+            event as {
+              type?: string;
+              itemId?: string;
+              payload?: { steps?: Array<{ step: string; status: string }> };
+            },
+        )
+        .filter((event) => event.type === "item.completed" && event.itemId === planId);
+      expect(sealed).toEqual([
+        expect.objectContaining({
+          type: "item.completed",
+          itemId: planId,
+          payload: { steps: [{ step: "Long step", status: "pending" }] },
+        }),
+      ]);
+
+      resolvePrompt({ stopReason: "cancelled" });
+      await turn;
+      expect(
+        listener.onRuntimeEvent.calls
+          .map(([event]) => event as { type?: string; itemId?: string })
+          .filter((event) => event.type === "item.completed" && event.itemId === planId),
+      ).toHaveLength(1);
+    });
+
+    it("emits no extra plan completion when all steps completed before the held prompt resolves", async () => {
+      const { connection, listener, session } = heldPromptSession();
+      const { turn, resolvePrompt } = startHeldTurn({ connection, listener, session });
+      await vi.waitFor(() => expect(connection.prompt).toHaveBeenCalledOnce());
+
+      session.handleSessionUpdate({
+        update: {
+          sessionUpdate: "plan",
+          entries: [{ content: "Only step", status: "in_progress" }],
+        },
+      });
+      session.handleSessionUpdate({
+        update: {
+          sessionUpdate: "agent_message_chunk",
+          content: { type: "text", text: "Waiting." },
+        },
+      });
+      session.holdTurnForBackgroundWork();
+
+      session.handleSessionUpdate({
+        update: {
+          sessionUpdate: "plan",
+          entries: [{ content: "Only step", status: "completed" }],
+        },
+      });
+      const completedPlansBeforeResolve = () =>
+        listener.onRuntimeEvent.calls
+          .map(([event]) => event as { type?: string; itemId?: string })
+          .filter((event) => event.type === "item.completed" && event.itemId?.startsWith("plan-"));
+      expect(completedPlansBeforeResolve()).toHaveLength(1);
+
+      resolvePrompt({ stopReason: "end_turn" });
+      await turn;
+      expect(completedPlansBeforeResolve()).toHaveLength(1);
     });
   });
 

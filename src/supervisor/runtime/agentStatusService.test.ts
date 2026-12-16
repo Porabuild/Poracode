@@ -423,16 +423,21 @@ describe("AgentStatusService", () => {
       const detectInstall = vi.fn<AgentAdapter["detectInstall"]>();
       const { service } = makeService(detectInstall, undefined, version);
       await service.ready;
-      expect(STATUS_CACHE_VERSION).toBe(89);
+      expect(STATUS_CACHE_VERSION).toBe(91);
       expect(service.getCachedCapabilities("codex")).toBeUndefined();
     },
   );
 
-  it("accepts the current model catalog cache generation v89", async () => {
+  it("invalidates v90 cached codex defaults and accepts the current generation v91", async () => {
+    const staleDetect = vi.fn<AgentAdapter["detectInstall"]>();
+    const stale = makeService(staleDetect, undefined, 90);
+    await stale.service.ready;
+    expect(stale.service.getCachedCapabilities("codex")).toBeUndefined();
+
     const detectInstall = vi.fn<AgentAdapter["detectInstall"]>();
-    const { service } = makeService(detectInstall, undefined, 89);
+    const { service } = makeService(detectInstall, undefined, 91);
     await service.ready;
-    expect(STATUS_CACHE_VERSION).toBe(89);
+    expect(STATUS_CACHE_VERSION).toBe(91);
     expect(service.getCachedCapabilities("codex")).toEqual(capabilities);
   });
 

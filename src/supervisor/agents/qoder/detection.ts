@@ -1,6 +1,7 @@
 import { existsSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
+import { resolveUnrestrictedPermissionConfig } from "@/shared/agents/unrestrictedPermissions";
 import type { AgentCapability, AgentTerminalAuthMethod, ProjectLocation } from "@/shared/contracts";
 import { probeAcpCapabilities, type AcpProbeResult } from "../acp";
 import {
@@ -36,6 +37,9 @@ export const qoderDefaultCapabilities: AgentCapability = {
   presentationModes: ["terminal", "gui"],
   defaultApprovalPolicy: "bypassPermissions",
   bypassPermissions: { approvalPolicy: "bypassPermissions" },
+  // qodercli's `auto` mode hands risky actions to its classifier. Only newer
+  // CLIs advertise it, so it applies once the probe lists the mode.
+  autoApproval: { approvalPolicy: "auto" },
   mcpScope: { terminal: "launch", gui: "launch" },
   settingDefs: [],
 };
@@ -73,6 +77,30 @@ const credentialFileAuthProbe: AuthProbe = async (ctx) => {
   return result?.ok && result.stdout.trim() === "yes" ? "authenticated" : "unknown";
 };
 
+/**
+ * The probe replaces the static policy list, and qodercli names its bypass
+ * mode differently across versions (`bypassPermissions`, or `yolo` mapped to
+ * `never`). Point the default and bypass at the id the probe advertises: an
+ * unadvertised default would count as hidden and move new threads to Auto.
+ */
+function probedApprovalDefaults(
+  policies: AgentCapability["approvalPolicies"] | undefined,
+): Partial<
+  Pick<AgentCapability, "approvalPolicies" | "defaultApprovalPolicy" | "bypassPermissions">
+> {
+  if (!policies?.length) return {};
+  const bypass = resolveUnrestrictedPermissionConfig({
+    approvalPolicies: policies,
+    sandboxModes: [],
+  }).approvalPolicy;
+  return {
+    approvalPolicies: policies,
+    ...(bypass
+      ? { defaultApprovalPolicy: bypass, bypassPermissions: { approvalPolicy: bypass } }
+      : {}),
+  };
+}
+
 export function buildQoderProbeCapabilities(
   probe: AcpProbeResult | undefined,
 ): CapabilitiesProbeResult {
@@ -85,7 +113,7 @@ export function buildQoderProbeCapabilities(
     ...(probe?.modelDefaultEfforts ? { modelDefaultEfforts: probe.modelDefaultEfforts } : {}),
     ...(probe?.thinkingModels ? { thinkingModels: probe.thinkingModels } : {}),
     modes: [...new Set([...qoderDefaultCapabilities.modes, ...(probe?.modes ?? [])])],
-    ...(probe?.approvalPolicies?.length ? { approvalPolicies: probe.approvalPolicies } : {}),
+    ...probedApprovalDefaults(probe?.approvalPolicies),
     ...(probe?.slashCommands?.length ? { slashCommands: probe.slashCommands } : {}),
     authMethods: [terminalAuthMethod],
     preferTerminalLogin: true,

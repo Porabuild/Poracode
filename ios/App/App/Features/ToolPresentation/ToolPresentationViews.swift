@@ -29,14 +29,19 @@ struct RichToolActivityItemView: View {
             expansion: expansion)
         } else {
           let fallbackImages = RichChatPresentation.images(for: displayed)
+          let fallbackPlan = RichChatPresentedTool.planToolBody(for: displayed)
           RichChatActivityRow(title: RichChatPresentation.typeLabel(for: item),
-            text: item.detailsDeferred ? "" : fallbackText,
+            text: (item.detailsDeferred || fallbackPlan != nil) ? "" : fallbackText,
             icon: .init(category: RichChatActivityGroupSummary.category(for: item)), duration: nil,
             isWorking: displayed.state != .completed, disclosureID: "item:\(item.id)",
             expandedBinding: expansion,
-            detailsAvailable: item.detailsDeferred || !fallbackImages.isEmpty,
+            detailsAvailable: item.detailsDeferred || !fallbackImages.isEmpty || fallbackPlan != nil,
             accessibilityID: "native-e2e.tool-details.\(item.id)")
           if expansion.wrappedValue {
+            if let fallbackPlan, !displayed.detailsDeferred {
+              RichChatPlanToolBodyView(itemID: item.id, planBody: fallbackPlan)
+                .padding(.leading, 16)
+            }
             ForEach(fallbackImages) { image in
               RichChatImageView(source: image, controller: mediaController)
                 .accessibilityIdentifier("native-e2e.tool-image.\(item.id)")
@@ -63,6 +68,11 @@ struct RichToolActivityItemView: View {
   }
 }
 
+struct RichPlanToolBody: Equatable, Sendable {
+  let markdown: String
+  let extraArgsJSON: String?
+}
+
 struct RichChatPresentedTool: View {
   let item: RichRuntimeItem
   let presentation: RichToolPresentation
@@ -84,11 +94,48 @@ struct RichChatPresentedTool: View {
   private var expanded: Bool { expansion.wrappedValue }
 
   private var images: [RichImagePresentation] { RichToolMediaProjection.images(presentation, item: item) }
+  private static let planFirstToolNames: Set<String> = ["plan_handoff", "ExitPlanMode", "exit_plan_mode"]
+
+  nonisolated static func planToolBody(for item: RichRuntimeItem) -> RichPlanToolBody? {
+    guard ["tool_call", "dynamic_tool_call"].contains(item.type),
+      let object = item.payload?.objectValue,
+      (object["serverId"]?.stringValue ?? "").isEmpty,
+      object["isSubAgent"]?.boolValue != true,
+      object["isCrossagent"]?.boolValue != true,
+      let rawName = object["name"]?.stringValue else { return nil }
+    let name = rawName.trimmingCharacters(in: .whitespacesAndNewlines)
+    guard RichChatActivityGroupSummary.planToolNames.contains(name),
+      let args = object["args"] else { return nil }
+    if case .string(let raw) = args {
+      return raw.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        ? nil
+        : RichPlanToolBody(markdown: raw, extraArgsJSON: nil)
+    }
+    guard case .object(let argObject) = args else { return nil }
+    let candidates = planFirstToolNames.contains(name) ? ["plan", "reason"] : ["reason", "plan"]
+    var matchedKey: String?
+    var markdown: String?
+    for key in candidates {
+      if let value = argObject[key]?.stringValue,
+        !value.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+        matchedKey = key
+        markdown = value
+        break
+      }
+    }
+    guard let matchedKey, let markdown else { return nil }
+    let rest = argObject.filter { $0.key != matchedKey }
+    let extraArgsJSON = rest.isEmpty ? nil : RichToolTextProjection.json(.object(rest))
+    return RichPlanToolBody(markdown: markdown, extraArgsJSON: extraArgsJSON)
+  }
+
+  private var planToolBody: RichPlanToolBody? { Self.planToolBody(for: item) }
+
   private func detailsAvailable(for body: RichResolvedToolBody?) -> Bool {
     if item.detailsDeferred || !images.isEmpty { return true }
-    if body?.replacesCanonicalSections != true,
-      RichToolTextProjection.hasSections(presentation, item: item) {
-      return true
+    if body?.replacesCanonicalSections != true {
+      if planToolBody != nil { return true }
+      if RichToolTextProjection.hasSections(presentation, item: item) { return true }
     }
     return viewerPresenter != nil && viewerContext?.input(for: item, catalog: catalog) != nil
   }
@@ -152,8 +199,15 @@ struct RichChatPresentedTool: View {
         if expanded {
           RichWorkflowViewerAccessory(item: item)
           if resolvedBody?.replacesCanonicalSections != true {
-            ForEach(RichToolTextProjection.sections(presentation, item: item)) { section in
-              RichToolSectionView(item: item, section: section.descriptor, part: section.part, index: section.id)
+            if let planBody = planToolBody {
+              RichChatPlanToolBodyView(itemID: item.id, planBody: planBody)
+              ForEach(RichToolTextProjection.sections(presentation, item: item).filter { $0.descriptor.label != "args" }) { section in
+                RichToolSectionView(item: item, section: section.descriptor, part: section.part, index: section.id)
+              }
+            } else {
+              ForEach(RichToolTextProjection.sections(presentation, item: item)) { section in
+                RichToolSectionView(item: item, section: section.descriptor, part: section.part, index: section.id)
+              }
             }
           }
           ForEach(images) { image in RichChatImageView(source: image, controller: mediaController) }
@@ -232,5 +286,23 @@ struct RichToolDiffBlock: View {
     patch
       .frame(height: min(340, max(44, 16 + CGFloat(patch.lineCount) * (lineHeight + 6))))
       .accessibilityIdentifier(identifier)
+  }
+}
+
+private struct RichChatPlanToolBodyView: View {
+  let itemID: String
+  let planBody: RichPlanToolBody
+
+  var body: some View {
+    VStack(alignment: .leading, spacing: 4) {
+      RichChatMarkdownView(source: planBody.markdown)
+      if let extraArgs = planBody.extraArgsJSON {
+        VStack(alignment: .leading, spacing: 4) {
+          Text(ToolPresentationStrings.label("args"))
+            .font(.caption2.weight(.medium)).foregroundStyle(.secondary)
+          RichToolCodeBlock(text: extraArgs, identifier: "native-e2e.tool-section.\(itemID).plan-args")
+        }
+      }
+    }
   }
 }

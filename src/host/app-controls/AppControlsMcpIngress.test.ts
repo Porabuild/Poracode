@@ -632,8 +632,9 @@ describe("AppControlsMcpIngress", () => {
       ]);
       expect(schemas.get("git_file_content")).toMatchObject({
         type: "object",
-        required: ["filePath", "staged", "projectId"],
+        required: ["filePath", "staged"],
         properties: {
+          projectId: { type: "string" },
           staged: { type: "boolean" },
           oldOffset: { type: "integer", default: 0 },
           newOffset: { type: "integer", default: 0 },

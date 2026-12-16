@@ -75,8 +75,9 @@ private fun activitySummaryPriority(iconKey: String): Int = when (iconKey) {
     RichItemTypes.FILE_CHANGE -> 2
     RichItemTypes.COMMAND_EXECUTION -> 3
     RichItemTypes.MCP_TOOL_CALL -> 4
-    RichItemTypes.TOOL_CALL -> 5
-    else -> 6
+    RichItemTypes.PLAN -> 5
+    RichItemTypes.TOOL_CALL -> 6
+    else -> 7
 }
 
 @PluralsRes
@@ -86,6 +87,7 @@ internal fun activitySummaryPluralRes(iconKey: String): Int = when (iconKey) {
     RichItemTypes.FILE_CHANGE -> R.plurals.rich_chat_activity_edit
     RichItemTypes.COMMAND_EXECUTION -> R.plurals.rich_chat_activity_command
     RichItemTypes.MCP_TOOL_CALL -> R.plurals.rich_chat_activity_mcp
+    RichItemTypes.PLAN -> R.plurals.rich_chat_activity_plan
     RichItemTypes.REASONING -> R.plurals.rich_chat_activity_thought
     else -> R.plurals.rich_chat_activity_tool
 }

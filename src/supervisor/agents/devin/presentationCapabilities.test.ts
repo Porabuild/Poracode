@@ -51,7 +51,7 @@ describe("Devin presentation capabilities", () => {
     expect(gui.presentationMode).toBe("gui");
     expect(gui.defaultApprovalPolicy).toBe("bypass");
     expect(capabilitiesForPresentation(capabilities, "terminal").defaultApprovalPolicy).toBe(
-      "smart",
+      "bypass",
     );
   });
 

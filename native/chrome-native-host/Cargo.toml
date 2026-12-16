@@ -28,5 +28,8 @@ windows = { workspace = true, features = ["Win32_Foundation", "Win32_System_Thre
 [dev-dependencies]
 tempfile = "3"
 
+[build-dependencies]
+poracode-winres = { version = "0.1.0", path = "../crates/poracode-winres" }
+
 [lints]
 workspace = true

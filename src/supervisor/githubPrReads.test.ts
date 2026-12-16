@@ -199,6 +199,24 @@ describe("GitHubService", () => {
       expect(result).toEqual({ checks: [] });
     });
 
+    it("returns empty checks while a new pull request has none reported", async () => {
+      const runner = new ScriptedCommandRunner([
+        {
+          args: PR_CHECKS_ARGS,
+          error: Object.assign(
+            new Error(
+              "Command failed: gh pr checks feature/x --json name\nno checks reported on the 'feature/x' branch\n",
+            ),
+            { code: 1, stdout: "", stderr: "no checks reported on the 'feature/x' branch\n" },
+          ),
+        },
+      ]);
+
+      const result = await new GitHubService(runner).getPrChecks(location, "feature/x");
+
+      expect(result).toEqual({ checks: [] });
+    });
+
     it("keeps unsupported gh field failures observable", async () => {
       const failure = new Error("Unknown JSON field: futureField");
       const runner = new ScriptedCommandRunner([{ args: PR_CHECKS_ARGS, error: failure }]);

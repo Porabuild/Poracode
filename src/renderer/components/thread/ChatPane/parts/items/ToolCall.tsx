@@ -12,11 +12,9 @@ import { ContextCompaction, isContextCompactionToolCall } from "./ContextCompact
 import { detectLanguageFromPath } from "./languageDetect";
 import { PlanProposal } from "./PlanProposal";
 import { isPlanProposalToolCall } from "./planProposalToolCall";
-import { ToolCallSections, type ToolCallSection } from "./ToolCallSections";
+import { buildToolCallSections, ToolCallSections, type ToolCallSection } from "./ToolCallSections";
 import {
-  extractAcpArgsPart,
   extractAcpDiffResultPart,
-  extractAcpResultPart,
   extractReadFileResultPart,
   readAcpContentEditTexts,
   type DiffSummary,
@@ -24,7 +22,6 @@ import {
 import { getToolCallCollapsedHeader } from "./collapsedHeaderCache";
 import { formatDiffSummaryLabel } from "./FileChange";
 import { LazyInlineDiffView } from "./LazyInlineDiffView";
-import { isSkillTool } from "./toolDisplay";
 import { FileContentPlaceholder, useReadAbsoluteFile } from "./useReadAbsoluteFile";
 
 interface ToolCallProps {
@@ -65,14 +62,7 @@ export const ToolCall = memo(function ToolCall({ item }: ToolCallProps) {
   const contentEdit = isExpanded ? readAcpContentEditTexts(payload) : undefined;
   const sections: ToolCallSection[] =
     isExpanded && !header.lazyReadPath && !header.hasReadResult && !header.hasDiffText
-      ? [
-          { label: "args", part: extractAcpArgsPart(payload) },
-          {
-            label: "result",
-            part: extractAcpResultPart(payload),
-            ...(isSkillTool(payload) ? { renderAsMarkdown: true } : {}),
-          },
-        ]
+      ? buildToolCallSections(payload, item.type)
       : [];
   const hasDetails =
     header.hasAuxDetails || fetchTarget !== null || header.hasDiffText || header.hasReadResult;

@@ -29,6 +29,7 @@ describe("parseAcpAgentMessageApiError", () => {
   it("extracts Antigravity quota failures from tool-result blobs", () => {
     const text =
       'Encountered retryable error from model provider: Agent execution terminated due to error. ("request failed (code 429): Individual quota reached. Please upgrade your subscription to increase your limits. Resets in 1h33m48s.")';
+    expect(parseAcpAgentMessageApiError(`4963: '${text}',`)).toBeUndefined();
     const message = parseAcpAgentMessageApiError(text);
     expect(message).toContain("Individual quota reached");
     expect(isFatalAcpQuotaError(message ?? "")).toBe(true);

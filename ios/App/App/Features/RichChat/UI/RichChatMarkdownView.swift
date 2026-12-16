@@ -7,6 +7,7 @@ struct RichChatMarkdownView: View {
 
   @Environment(\.poracodeAccent) private var accent
   @Environment(\.richChatProjectLinkLocation) private var projectLinkLocation
+  @Environment(\.richChatFileDownloads) private var downloads
 
   private var blocks: [RichChatMarkdownBlock] {
     RichChatMarkdownParser.parse(source)
@@ -32,19 +33,22 @@ struct RichChatMarkdownView: View {
         .poracodeChatText(headingRole(level), weight: .semibold)
         .foregroundStyle(.primary)
     case .paragraph(let text):
-      let videos = RichChatVideoPresentation.markdownVideos(text)
-      let attributed = RichChatAttributedText.presentation(text, projectLocation: projectLinkLocation)
-      if videos.isEmpty, let reference = RichChatAttributedText.standaloneSourceReference(
-        in: attributed, projectLocation: projectLinkLocation
-      ) {
-        RichChatSourceReferenceChip(reference: reference, findPart: part(block: index))
+      let paragraph = RichChatVideoPresentation.inlineMarkdownParagraph(text)
+      if downloads != nil, !paragraph.showsText {
+        ForEach(Array(paragraph.videos.enumerated()), id: \.offset) { _, video in
+          RichChatInlineVideo(video: video)
+        }
       } else {
-        Group {
-          if block.hasParagraphText(videos: videos) {
-            RichChatInlineLinkText(text: attributed, part: part(block: index))
-              .poracodeChatText(.body)
-          }
-          ForEach(Array(videos.enumerated()), id: \.offset) { _, video in
+        let attributed = RichChatAttributedText.presentation(
+          text, projectLocation: projectLinkLocation, allowsVideoLinks: downloads != nil)
+        if paragraph.videos.isEmpty, let reference = RichChatAttributedText.standaloneSourceReference(
+          in: attributed, projectLocation: projectLinkLocation
+        ) {
+          RichChatSourceReferenceChip(reference: reference, findPart: part(block: index))
+        } else {
+          RichChatInlineLinkText(text: attributed, part: part(block: index))
+            .poracodeChatText(.body)
+          ForEach(Array(paragraph.videos.enumerated()), id: \.offset) { _, video in
             RichChatInlineVideo(video: video)
           }
         }
@@ -104,7 +108,8 @@ struct RichChatMarkdownView: View {
     RichChatInlineLinkText(
       text: RichChatAttributedText.presentation(
         RichChatMathFormatter.expandInlineMath(text),
-        projectLocation: projectLinkLocation
+        projectLocation: projectLinkLocation,
+        allowsVideoLinks: downloads != nil
       ),
       part: part(block: block, piece: piece)
     )
@@ -117,7 +122,8 @@ struct RichChatMarkdownView: View {
   private func listRow(marker: String, text: String, block: Int, piece: Int) -> some View {
     let parsed = RichChatMathFormatter.parseListItem(text)
     let displayText = RichChatMathFormatter.expandInlineMath(parsed.text)
-    let attributed = RichChatAttributedText.presentation(displayText, projectLocation: projectLinkLocation)
+    let attributed = RichChatAttributedText.presentation(
+      displayText, projectLocation: projectLinkLocation, allowsVideoLinks: downloads != nil)
     let reference = RichChatAttributedText.standaloneSourceReference(
       in: attributed, projectLocation: projectLinkLocation
     )
@@ -264,6 +270,7 @@ private struct RichChatMarkdownTable: View {
   let visualIndex: Int
   let blockIndex: Int
   @Environment(\.richChatProjectLinkLocation) private var projectLinkLocation
+  @Environment(\.richChatFileDownloads) private var downloads
   @Environment(\.richChatFindHighlight) private var find
   @ScaledMetric(relativeTo: .caption) private var minimumColumnWidth: CGFloat = 112
   @State private var viewportWidth: CGFloat = 0
@@ -324,7 +331,9 @@ private struct RichChatMarkdownTable: View {
     GridRow {
       ForEach(0..<columns, id: \.self) { index in
         let cell = index < cells.count ? cells[index] : ""
-        let content = RichChatInlineLinkText(text: RichChatAttributedText.presentation(cell, projectLocation: projectLinkLocation),
+        let content = RichChatInlineLinkText(
+          text: RichChatAttributedText.presentation(
+            cell, projectLocation: projectLinkLocation, allowsVideoLinks: downloads != nil),
           part: .markdown(visual: visualIndex, block: blockIndex, piece: startsAt + index))
         .poracodeChatText(.metadata, weight: isHeader ? .semibold : .regular)
         .frame(maxWidth: .infinity, alignment: .leading)

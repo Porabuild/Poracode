@@ -859,13 +859,34 @@ html[data-app-unfocused] .poracode-welcome-ring::after {
   --tw-ring-offset-shadow: 0 0 #0000;
 }
 
-/* Keep arbitrary toast content inside the viewport. HeroUI renders its Text
-   slots inline by default, so the description must be a block for max-height
-   and overflow scrolling to take effect. */
+/* Keep arbitrary toast content inside the viewport while staying compact and
+   aligned with Poracode's floating-glass surface scale. HeroUI renders Text
+   slots inline by default, so descriptions are styled as blocks for bounded
+   scrolling. */
 .lc-toast-region {
-  width: min(32rem, calc(100vw - 2rem));
+  width: var(--toast-width, min(22rem, calc(100vw - 1.5rem)));
   min-width: 0;
-  max-width: calc(100vw - 2rem);
+  max-width: calc(100vw - 1.5rem);
+}
+
+@supports (-webkit-touch-callout: none) {
+  .lc-toast-region.toast-region--bottom,
+  .lc-toast-region.toast-region--bottom-start,
+  .lc-toast-region.toast-region--bottom-end {
+    width: 0;
+    min-width: 0;
+  }
+
+  .lc-toast-region.toast-region--bottom .lc-toast,
+  .lc-toast-region.toast-region--bottom-start .lc-toast,
+  .lc-toast-region.toast-region--bottom-end .lc-toast {
+    width: min(var(--toast-width), calc(100vw - 1.5rem));
+  }
+}
+
+html[data-compact-layout] .lc-toast-region.toast-region--bottom-end {
+  inset-inline-end: 0.75rem;
+  bottom: calc(0.75rem + env(safe-area-inset-bottom));
 }
 
 .lc-toast {
@@ -873,17 +894,13 @@ html[data-app-unfocused] .poracode-welcome-ring::after {
   --lc-toast-swipe-y: 0px;
   --lc-toast-swipe-opacity: 1;
 
-  /* Our renderer wraps HeroUI's indicator/content slots in its own rows, so
-     keep a flex row instead of HeroUI 3.2.7's slot grid. */
+  /* Our renderer wraps HeroUI's indicator/content slots in its own compact rows,
+     so keep a flex container instead of HeroUI 3.2.7's padded slot grid. */
   display: flex;
+  padding: 0;
+  border-radius: 10px;
   max-height: calc(100dvh - 2rem);
-  overflow: hidden;
-  box-shadow:
-    0 0 1px rgba(0, 0, 0, 0.1),
-    0 2px 4px rgba(0, 0, 0, 0.05),
-    0 12px 24px -4px rgba(0, 0, 0, 0.2),
-    0 20px 48px -8px rgba(0, 0, 0, 0.3);
-  filter: opacity(var(--lc-toast-swipe-opacity));
+  overflow: visible;
   /* Preserve upward finger drags that scroll long descriptions down; downward
      and horizontal finger drags belong to swipe dismissal. */
   touch-action: pan-down;
@@ -896,32 +913,158 @@ html[data-app-unfocused] .poracode-welcome-ring::after {
     transform var(--toast-translate-duration, 350ms) var(--toast-ease, ease),
     height var(--toast-height-duration, 350ms) var(--toast-ease, ease),
     opacity var(--toast-opacity-duration, 150ms) var(--toast-ease, ease),
-    filter 0.2s ease,
+    border-color 0.16s ease,
     box-shadow 0.2s ease;
 }
 
 .lc-toast[data-swipe-dragging="true"] {
+  filter: opacity(var(--lc-toast-swipe-opacity));
   transition: none;
 }
 
 .lc-toast[data-swipe-dismissing="true"] {
   pointer-events: none;
+  filter: opacity(var(--lc-toast-swipe-opacity));
   transition:
     transform 0.16s ease-in,
     filter 0.16s ease-in;
 }
 
-.lc-toast:hover {
-  box-shadow:
-    0 0 1px rgba(0, 0, 0, 0.1),
-    0 4px 8px rgba(0, 0, 0, 0.1),
-    0 16px 32px -4px rgba(0, 0, 0, 0.25),
-    0 24px 64px -8px rgba(0, 0, 0, 0.35);
+.lc-toast__body {
+  display: flex;
+  width: 100%;
+  min-width: 0;
+  max-height: inherit;
+  overflow: visible;
+  border-radius: inherit;
+  padding: 0.5rem 0.625rem 0.5rem 0.75rem;
 }
 
-.toast__content {
+.lc-toast__body--inline {
+  align-items: center;
+  gap: 0.5rem;
+}
+
+.lc-toast__body--detailed {
+  flex-direction: column;
+  gap: 0.25rem;
+}
+
+.lc-toast__detailed-row {
+  position: relative;
+  display: flex;
+  width: 100%;
   min-width: 0;
-  scrollbar-gutter: stable;
+  align-items: flex-start;
+  gap: 0.5rem;
+}
+
+.lc-toast__main {
+  position: relative;
+  display: flex;
+  min-width: 0;
+  flex: 1;
+  align-items: center;
+  gap: 0.5rem;
+  text-align: left;
+}
+
+.lc-toast__body--detailed .lc-toast__main {
+  align-items: flex-start;
+}
+
+.lc-toast__main--interactive {
+  padding: 0.25rem;
+  margin: -0.25rem;
+  border-radius: var(--radius-3xl);
+  transition: background-color 140ms ease;
+}
+
+.lc-toast__hit {
+  position: absolute;
+  inset: 0;
+  z-index: 0;
+  appearance: none;
+  border: 0;
+  padding: 0;
+  background: transparent;
+  border-radius: inherit;
+  cursor: pointer;
+}
+
+.lc-toast__hit:focus-visible {
+  outline: 1px solid var(--focus);
+  outline-offset: -1px;
+}
+
+.lc-toast__main--interactive > :not(.lc-toast__hit) {
+  position: relative;
+  z-index: 1;
+  pointer-events: none;
+}
+
+/* Re-enable scroll and text selection on detailed multi-line bodies without hijacking clicks elsewhere. */
+.lc-toast__main--interactive .lc-toast__description:not(.lc-toast__description--single) {
+  pointer-events: auto;
+}
+
+@media (hover: hover) {
+  .lc-toast__main--interactive:hover {
+    background-color: var(--row-hover);
+  }
+}
+
+.lc-toast__main--interactive:has(.lc-toast__hit:active) {
+  background-color: var(--row-active);
+}
+
+.lc-toast__controls {
+  display: flex;
+  flex-shrink: 0;
+  align-items: center;
+  gap: 0.25rem;
+}
+
+.lc-toast__controls--overlay {
+  position: absolute;
+  top: 0;
+  inset-inline-end: 0;
+  z-index: 2;
+}
+
+.lc-toast__footer {
+  margin-top: 0.375rem;
+  display: flex;
+  align-items: center;
+  gap: 0.375rem;
+}
+
+.lc-toast .toast__indicator {
+  width: 0.875rem;
+  height: 1.125rem;
+  padding: 0;
+  flex-shrink: 0;
+}
+
+.lc-toast:not(.toast--success, .toast--warning, .toast--danger, .toast--accent) .toast__indicator {
+  color: var(--muted);
+}
+
+.lc-toast
+  .toast__indicator
+  :is([data-slot="toast-default-icon"], [data-slot="spinner"], [data-slot="spinner-icon"], svg) {
+  width: 0.875rem;
+  height: 0.875rem;
+}
+
+.lc-toast__content {
+  display: flex;
+  min-width: 0;
+  flex: 1;
+  flex-direction: column;
+  align-items: stretch;
+  gap: 0.125rem;
+  padding: 0;
 }
 
 .toast__title,
@@ -934,23 +1077,177 @@ html[data-app-unfocused] .poracode-welcome-ring::after {
   display: -webkit-box;
   overflow: hidden;
   -webkit-box-orient: vertical;
-  -webkit-line-clamp: 4;
+  -webkit-line-clamp: 3;
   text-overflow: ellipsis;
+  font-size: 0.8125rem;
+  line-height: 1.125rem;
+  font-weight: 500;
+  color: var(--foreground);
+}
+
+.lc-toast__title--single {
+  -webkit-line-clamp: 1;
+}
+
+.lc-toast__title--reserve-1,
+.lc-toast__title--reserve-2 {
+  min-height: 1.375rem;
+}
+
+.lc-toast__title--reserve-1 {
+  padding-inline-end: 1.75rem;
+}
+
+.lc-toast__title--reserve-2 {
+  padding-inline-end: 3.375rem;
 }
 
 .lc-toast__description {
   display: block;
-  max-height: max(4rem, min(22rem, calc(100dvh - 12rem)));
+  font-size: 0.75rem;
+  line-height: 1rem;
+  color: var(--muted);
+  max-height: max(3.5rem, min(14rem, calc(100dvh - 10rem)));
   overflow-y: auto;
+  overscroll-behavior: contain;
+  white-space: pre-wrap;
+}
+
+.lc-toast__description--single {
+  display: -webkit-box;
+  overflow: hidden;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 1;
+  text-overflow: ellipsis;
+  white-space: normal;
+  max-height: none;
+}
+
+.lc-toast__action {
+  height: 1.5rem;
+  min-height: 1.5rem;
+  min-width: 0;
+  padding-inline: 0.5rem;
+  font-size: 0.75rem;
+  line-height: 1rem;
+  border-radius: var(--radius-3xl);
+  flex-shrink: 0;
+}
+
+.lc-toast__action--icon {
+  width: 1.375rem;
+  height: 1.375rem;
+  min-width: 1.375rem;
+  min-height: 1.375rem;
+  padding: 0;
+  color: var(--muted);
+}
+
+@media (hover: hover) {
+  .lc-toast__action--icon:hover {
+    color: var(--foreground);
+  }
+}
+
+.lc-toast .toast__close-button {
+  position: static;
+  inset: auto;
+  pointer-events: auto;
+  flex-shrink: 0;
+  width: 1.375rem;
+  height: 1.375rem;
+  min-width: 1.375rem;
+  border: 0;
+  border-radius: var(--radius-3xl);
+  background: transparent;
+  color: var(--muted);
+  opacity: 1;
+  transition:
+    opacity 140ms ease,
+    background-color 140ms ease,
+    color 140ms ease;
+}
+
+.lc-toast .toast__close-button [data-slot="close-button-icon"] {
+  width: 0.75rem;
+  height: 0.75rem;
+}
+
+@media (hover: hover) {
+  .lc-toast .toast__close-button:hover,
+  .lc-toast .toast__close-button[data-hovered="true"] {
+    background-color: var(--row-hover);
+    color: var(--foreground);
+  }
+}
+
+.lc-toast .toast__close-button:focus-visible,
+.lc-toast .toast__close-button[data-focus-visible="true"] {
+  background-color: var(--row-hover);
+  color: var(--foreground);
+}
+
+.lc-toast:not([data-frontmost="true"]):not([data-expanded="true"]) .toast__close-button,
+.lc-toast[data-exiting="true"] .toast__close-button {
+  pointer-events: none;
+  opacity: 0;
+}
+
+html[data-coarse-input] .lc-toast__controls {
+  gap: 0.5rem;
+}
+
+html[data-coarse-input] .lc-toast__action {
+  height: 2.25rem;
+  min-height: 2.25rem;
+  padding-inline: 0.75rem;
+}
+
+html[data-coarse-input] .lc-toast .toast__close-button,
+html[data-coarse-input] .lc-toast__action--icon {
+  position: relative;
+  width: 2.25rem;
+  height: 2.25rem;
+  min-width: 2.25rem;
+  min-height: 2.25rem;
+}
+
+html[data-coarse-input] .lc-toast .toast__close-button::before,
+html[data-coarse-input] .lc-toast__action--icon::before {
+  content: "";
+  position: absolute;
+  inset: -0.25rem;
+}
+
+html[data-coarse-input] :is(.lc-toast__title--reserve-1, .lc-toast__title--reserve-2) {
+  min-height: 2.25rem;
+}
+
+html[data-coarse-input] .lc-toast__title--reserve-1 {
+  padding-inline-end: 2.75rem;
+}
+
+html[data-coarse-input] .lc-toast__title--reserve-2 {
+  padding-inline-end: 5.5rem;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .lc-toast,
+  .lc-toast[data-swipe-dismissing="true"],
+  .lc-toast__main--interactive,
+  .lc-toast .toast__close-button {
+    transition: none;
+    animation: none;
+  }
 }
 
 /* Keep variant icons tinted, but render the title in the default
-   overlay-foreground color rather than inheriting the variant tint. */
+   foreground color rather than inheriting the variant tint. */
 .toast--success .toast__title,
 .toast--warning .toast__title,
 .toast--danger .toast__title,
 .toast--accent .toast__title {
-  color: var(--overlay-foreground);
+  color: var(--foreground);
 }
 
 /* HeroUI component overrides */
@@ -1525,17 +1822,6 @@ html[data-compact-layout] .tabs__list-container.form-tablist:not(.form-tablist-i
        a set, tinted like the sidebar (side chrome) rather than the pane beneath
        it. Derived, so it follows --sidebar-background in every theme. */
     --floating-chrome-surface: color-mix(in oklab, var(--sidebar-background) 82%, transparent);
-    /* Selected floating chrome keeps the theme accent but steers its oklch hue
-       halfway toward violet (~300): derived from --accent per element, so it
-       reads violet-leaning on every theme without pinning a brand hex. */
-    --floating-chrome-selected-accent: oklch(from var(--accent) l c calc(h + (300 - h) / 2));
-    /* Selected floating chrome stays dark: make the glass denser with the
-       sidebar tone instead of brightening it with the foreground color. */
-    --floating-chrome-active-surface: color-mix(
-      in oklab,
-      var(--floating-chrome-surface) 84%,
-      var(--sidebar-background) 16%
-    );
     --window-header-background: var(--sidebar-background);
     --window-overlay-background: rgba(0, 0, 0, 0);
     --composer-surface: var(--surface);
@@ -3061,19 +3347,6 @@ html[data-compact-layout] .m-thread:not(.m-thread--terminal) .m-thread-content >
   padding-top: 0;
 }
 
-html[data-compact-layout] .poracode-sticky-prompt {
-  padding-top: 0;
-  padding-bottom: 0.375rem;
-}
-
-html[data-compact-layout]
-  .poracode-sticky-prompt
-  .poracode-sticky-prompt__button[data-slot="button"] {
-  min-height: 1.75rem;
-  height: 1.75rem;
-  padding-inline: 0.625rem;
-}
-
 html[data-compact-layout] .m-thread-content {
   padding-inline: var(--m-page-inline);
 }
@@ -4279,13 +4552,6 @@ html:is([data-platform="darwin"], [data-platform="win32"]) .poracode-floating-ch
   box-shadow: 0 2px 10px rgb(0 0 0 / 0.18);
 }
 
-.poracode-floating-chrome--active {
-  background-color: var(--floating-chrome-active-surface);
-}
-html:is([data-platform="darwin"], [data-platform="win32"]) .poracode-floating-chrome--active {
-  border-color: color-mix(in oklab, var(--foreground) 12%, transparent);
-}
-
 /* Composer bubbles: at rest they read as the composer surface — a translucent
    layer of it over the blurred pane (the color is a tint, not a fill) — with a
    barely-there edge that firms up on hover. The platform glass rule above is
@@ -4315,25 +4581,36 @@ html .poracode-floating-chrome.poracode-floating-chrome--bubble-elevated {
 html .poracode-floating-chrome.poracode-floating-chrome--bubble-elevated:hover {
   border-color: color-mix(in oklab, var(--foreground) 10%, transparent);
 }
-/* Bubble whose panel is open: the sidebar Git badge idiom (`bg-accent/15
-   hover:bg-accent/25`) — a violet-steered theme wash over the same translucent
-   composer layer, so the open state reads as selected, not just lit. The glyph
-   keeps its own tone; only the glass and edge take the wash. */
-html .poracode-floating-chrome.poracode-floating-chrome--bubble-active {
-  background-color: color-mix(
-    in oklab,
-    color-mix(in oklab, var(--composer-surface) 70%, transparent) 85%,
-    var(--floating-chrome-selected-accent) 15%
-  );
-  border-color: color-mix(in oklab, var(--floating-chrome-selected-accent) 18%, transparent);
+/* In-app notifications share the elevated floating-glass material: dark frosted
+   composer tint at rest, and a crisp translucent overlay card in light mode. */
+html .poracode-floating-chrome.poracode-floating-chrome--toast {
+  background-color: color-mix(in oklab, var(--composer-surface) 84%, transparent);
+  border: 1px solid color-mix(in oklab, var(--foreground) 8%, transparent);
+  backdrop-filter: blur(16px) saturate(135%);
+  -webkit-backdrop-filter: blur(16px) saturate(135%);
+  box-shadow:
+    0 1px 2px rgb(0 0 0 / 0.16),
+    0 8px 24px rgb(0 0 0 / 0.28);
 }
-html .poracode-floating-chrome.poracode-floating-chrome--bubble-active:hover {
-  background-color: color-mix(
-    in oklab,
-    color-mix(in oklab, var(--composer-surface) 70%, transparent) 75%,
-    var(--floating-chrome-selected-accent) 25%
-  );
-  border-color: color-mix(in oklab, var(--floating-chrome-selected-accent) 25%, transparent);
+html .poracode-floating-chrome.poracode-floating-chrome--toast:hover {
+  border-color: color-mix(in oklab, var(--foreground) 13%, transparent);
+  box-shadow:
+    0 2px 4px rgb(0 0 0 / 0.2),
+    0 10px 28px rgb(0 0 0 / 0.34);
+}
+html:is(.light, [data-theme="light"]) .poracode-floating-chrome.poracode-floating-chrome--toast {
+  background-color: color-mix(in oklab, var(--surface) 92%, transparent);
+  border-color: color-mix(in oklab, var(--foreground) 9%, transparent);
+  box-shadow:
+    0 1px 2px rgb(0 0 0 / 0.05),
+    0 6px 20px rgb(0 0 0 / 0.09);
+}
+html:is(.light, [data-theme="light"])
+  .poracode-floating-chrome.poracode-floating-chrome--toast:hover {
+  border-color: color-mix(in oklab, var(--foreground) 14%, transparent);
+  box-shadow:
+    0 2px 4px rgb(0 0 0 / 0.07),
+    0 8px 24px rgb(0 0 0 / 0.12);
 }
 
 /* 2. In-app fallback: opaque window, faux-translucent gradient sidebar. */
@@ -4410,32 +4687,83 @@ html[data-native-material="on"][data-glass-overlay-visible]
   /* Floating chrome leans hard on backdrop blur, so paint the pills solid when
      reduced transparency is requested. Set this on the element rather than the
      token so it wins over the platform-specific dark-theme overrides above. */
-  .poracode-floating-chrome {
-    background: var(--sidebar-background);
+  .poracode-floating-chrome,
+  html .poracode-floating-chrome.poracode-floating-chrome--toast {
     background-image: none;
     backdrop-filter: none;
     -webkit-backdrop-filter: none;
   }
+  .poracode-floating-chrome {
+    background: var(--sidebar-background);
+  }
+  html .poracode-floating-chrome.poracode-floating-chrome--toast {
+    background-color: var(--overlay);
+  }
+  html:is(.light, [data-theme="light"]) .poracode-floating-chrome.poracode-floating-chrome--toast {
+    background-color: var(--surface);
+  }
 }
 
-/* Counterpart to .poracode-content-over-drag-region: used on pane headers
-   when the pane can't be reordered (single-pane layouts), so the header
-   acts as the window drag region instead of a dnd handle. macOS-only —
-   Windows/Linux use the OS-provided titleBarOverlay for window dragging.
-   Interactive children opt out via .poracode-overlay-header__controls. */
+/* Counterpart to .poracode-content-over-drag-region: used on pane and top-row
+   headers when they act as the native window drag region instead of a dnd
+   activator on Electron. Interactive children opt out via
+   .poracode-overlay-header__controls or .poracode-thread-header-controls. */
 .poracode-content-over-drag-region--drag {
   position: relative;
   user-select: none;
   z-index: 20;
 }
-html[data-platform="darwin"][data-client-host="electron"] .poracode-content-over-drag-region--drag {
+html[data-client-host="electron"] .poracode-content-over-drag-region--drag,
+html[data-client-host="electron"] .poracode-top-row-drag,
+html[data-client-host="electron"]
+  [data-pane-top-row]
+  .poracode-thread-pane-header:not([data-renaming]),
+html[data-client-host="electron"] [data-pane-top-row] [data-draft-compact-header],
+html[data-client-host="electron"] [data-pane-top-row] [data-placeholder-header] {
+  -webkit-app-region: drag;
+  app-region: drag;
+  user-select: none;
+}
+[data-right-window-chrome] .poracode-top-row-drag,
+[data-right-window-chrome] [data-pane-top-row] .poracode-thread-pane-header,
+[data-right-window-chrome] [data-pane-top-row] [data-draft-compact-header],
+[data-right-window-chrome] [data-pane-top-row] [data-placeholder-header] {
+  display: flex;
+  align-items: center;
+  min-height: env(titlebar-area-height, 36px);
+}
+[data-right-window-chrome]
+  [data-pane-top-row]
+  .poracode-thread-pane-header:not([data-renaming])
+  .poracode-top-row-drag-inner,
+[data-right-window-chrome]
+  [data-pane-top-row]
+  [data-draft-compact-header]
+  .poracode-top-row-drag-inner {
   -webkit-app-region: drag;
   app-region: drag;
 }
 /* Defeat the drag region whenever the header lives inside an overlay surface
    (rendered above main content via OverlayShell). The single-pane drag
    handle is a main-content-only affordance. */
-[data-overlay-surface] .poracode-content-over-drag-region--drag {
+html[data-client-host="electron"] [data-overlay-surface] .poracode-content-over-drag-region--drag,
+html[data-client-host="electron"] [data-overlay-surface] .poracode-top-row-drag,
+html[data-client-host="electron"]
+  [data-overlay-surface]
+  [data-pane-top-row]
+  .poracode-thread-pane-header,
+html[data-client-host="electron"]
+  [data-overlay-surface]
+  [data-pane-top-row]
+  [data-draft-compact-header],
+html[data-client-host="electron"]
+  [data-overlay-surface]
+  [data-pane-top-row]
+  [data-placeholder-header],
+html[data-client-host="electron"]
+  [data-overlay-surface]
+  [data-pane-top-row]
+  .poracode-top-row-drag-inner {
   -webkit-app-region: no-drag;
   app-region: no-drag;
 }
@@ -6744,7 +7072,8 @@ html[data-platform="darwin"][data-client-host="electron"] .poracode-sidebar-proj
   transform: translateY(2px);
 }
 
-.poracode-overlay-header__controls {
+.poracode-overlay-header__controls,
+.poracode-thread-header-controls {
   -webkit-app-region: no-drag;
   app-region: no-drag;
 }
@@ -6761,6 +7090,131 @@ html[data-platform="darwin"][data-client-host="electron"] .poracode-sidebar-proj
    subscribes to sidebar state for this. */
 [data-mac-collapsed] .poracode-mac-traffic-light-pad {
   padding-left: calc(0.5rem + 28px);
+}
+
+/* Windows / Linux Electron top-space parity: compute right-side titleBarOverlay
+   clearance dynamically via env(titlebar-area-*). Left-side Linux CSD sets
+   titlebar-area-x > 0 and titlebar-area-width = 100vw - left_inset, so inset
+   resolves to 0px and min(inset, ...) stays 0px. Subtracting 4px pairs with each
+   top-row container's existing px-2 (8px) padding to match overlayHeaderStyle's
+   exact inset + 4px alignment. */
+[data-right-window-chrome] {
+  --poracode-right-window-controls-inset: max(
+    0px,
+    calc(100vw - env(titlebar-area-x, 0px) - env(titlebar-area-width, 100vw))
+  );
+  --poracode-right-window-controls-clearance: calc(
+    var(--poracode-right-window-controls-inset) -
+      min(var(--poracode-right-window-controls-inset), 4px)
+  );
+}
+
+/* Scoped to vertical aside panels so bottom-docked horizontal panels never reserve
+   right inset. Pairs with px-2 (8px) for 8px + (inset - 4px) = inset + 4px. */
+[data-right-window-chrome] [data-aside-orientation="vertical"] .poracode-right-panel-nav {
+  height: env(titlebar-area-height, 36px);
+  margin-bottom: 0;
+  padding-right: var(--poracode-right-window-controls-clearance);
+}
+
+/* Reserve a top drag spacer or top padding on reclaimed full-page main views
+   without built-in top strips (Schedules, Pull requests, Home) on Windows/Linux. */
+.poracode-reclaimed-page-drag-spacer {
+  display: none;
+}
+
+[data-right-window-chrome] .poracode-reclaimed-page-drag-spacer {
+  display: block;
+  height: env(titlebar-area-height, 36px);
+  flex-shrink: 0;
+  -webkit-app-region: drag;
+  app-region: drag;
+  user-select: none;
+}
+
+[data-right-window-chrome] .poracode-reclaimed-page-top {
+  padding-top: calc(env(titlebar-area-height, 36px) + 1rem);
+}
+
+[data-right-chrome-owner="content"] .poracode-right-window-controls-pad,
+[data-right-chrome-owner="content"] [data-pane-top-right] [data-draft-compact-header],
+[data-right-chrome-owner="content"] [data-pane-top-right] [data-placeholder-header] {
+  padding-right: calc(0.5rem + var(--poracode-right-window-controls-clearance));
+}
+
+/* Top-right ThreadView preserves centered max-w-[920px] alignment whenever the
+   right margin already clears OS controls, pulling inward only when narrow. */
+[data-right-chrome-owner="content"]
+  [data-pane-top-right]
+  .poracode-thread-pane-header
+  .poracode-thread-header-inner {
+  width: min(920px, calc(100% - var(--poracode-right-window-controls-clearance)));
+  flex-shrink: 0;
+  margin-right: var(--poracode-right-window-controls-clearance);
+}
+
+[data-right-chrome-owner="content"]
+  [data-pane-top-right]
+  .poracode-thread-pane-header
+  .poracode-thread-header-inner.mx-auto {
+  margin-right: max(var(--poracode-right-window-controls-clearance), calc((100% - 920px) / 2));
+  margin-left: auto;
+}
+
+/* Hover-reveal actions on narrow top-right split panes: keep the full thread
+   title readable at rest and reveal [handoff / tools / close] smoothly over a
+   soft content-background fade on hover, focus, or open action menu. */
+@media (hover: hover) {
+  @container (max-width: 280px) {
+    [data-right-chrome-owner="content"]
+      [data-pane-top-right]
+      .poracode-thread-pane-header:not([data-renaming])
+      .poracode-thread-header-row {
+      -webkit-app-region: no-drag;
+      app-region: no-drag;
+    }
+
+    [data-right-chrome-owner="content"]
+      [data-pane-top-right]
+      .poracode-thread-pane-header:not([data-renaming])
+      .poracode-thread-header-slash {
+      display: none;
+    }
+
+    [data-right-chrome-owner="content"]
+      [data-pane-top-right]
+      .poracode-thread-pane-header:not([data-renaming])
+      .poracode-thread-header-controls {
+      position: absolute;
+      right: 0;
+      top: 50%;
+      z-index: 25;
+      transform: translateY(-50%);
+      padding-left: 1.5rem;
+      border-radius: 6px;
+      background: linear-gradient(
+        90deg,
+        transparent 0%,
+        var(--content-background) 28%,
+        var(--content-background) 100%
+      );
+      opacity: 0;
+      pointer-events: none;
+      transition: opacity 140ms ease-out;
+    }
+
+    [data-right-chrome-owner="content"]
+      [data-pane-top-right]
+      .poracode-thread-pane-header:not([data-renaming]):is(
+        :hover,
+        :focus-within,
+        :has([aria-expanded="true"], [data-open="true"])
+      )
+      .poracode-thread-header-controls {
+      opacity: 1;
+      pointer-events: auto;
+    }
+  }
 }
 
 .poracode-terminal-pane .xterm .xterm-scrollable-element > .scrollbar.vertical {
@@ -9351,6 +9805,86 @@ html[data-compact-layout] .poracode-thread-composer-section > .m-thread-compose-
   animation: poracode-tab-panel-from-left 200ms cubic-bezier(0.22, 1, 0.36, 1);
 }
 
+@keyframes poracode-header-swap-in-up {
+  from {
+    opacity: 0;
+    transform: translate3d(0, 7px, 0);
+  }
+  to {
+    opacity: 1;
+    transform: translate3d(0, 0, 0);
+  }
+}
+
+@keyframes poracode-header-swap-in-down {
+  from {
+    opacity: 0;
+    transform: translate3d(0, -7px, 0);
+  }
+  to {
+    opacity: 1;
+    transform: translate3d(0, 0, 0);
+  }
+}
+
+@keyframes poracode-header-swap-out-up {
+  from {
+    opacity: 1;
+    transform: translate3d(0, 0, 0);
+  }
+  to {
+    opacity: 0;
+    transform: translate3d(0, -7px, 0);
+  }
+}
+
+@keyframes poracode-header-swap-out-down {
+  from {
+    opacity: 1;
+    transform: translate3d(0, 0, 0);
+  }
+  to {
+    opacity: 0;
+    transform: translate3d(0, 7px, 0);
+  }
+}
+
+@keyframes poracode-header-popover-in {
+  from {
+    opacity: 0;
+    transform: translate3d(0, -4px, 0) scale(0.985);
+  }
+  to {
+    opacity: 1;
+    transform: translate3d(0, 0, 0) scale(1);
+  }
+}
+
+.poracode-header-swap-in-up {
+  animation: poracode-header-swap-in-up 220ms var(--ease-out-fluid, cubic-bezier(0.32, 0.72, 0, 1))
+    both;
+}
+
+.poracode-header-swap-in-down {
+  animation: poracode-header-swap-in-down 220ms
+    var(--ease-out-fluid, cubic-bezier(0.32, 0.72, 0, 1)) both;
+}
+
+.poracode-header-swap-out-up {
+  animation: poracode-header-swap-out-up 180ms var(--ease-out-fluid, cubic-bezier(0.32, 0.72, 0, 1))
+    both;
+}
+
+.poracode-header-swap-out-down {
+  animation: poracode-header-swap-out-down 180ms
+    var(--ease-out-fluid, cubic-bezier(0.32, 0.72, 0, 1)) both;
+}
+
+.poracode-header-popover-in {
+  animation: poracode-header-popover-in 150ms var(--ease-out-fluid, cubic-bezier(0.32, 0.72, 0, 1))
+    both;
+}
+
 @media (prefers-reduced-motion: reduce) {
   .poracode-prompt-rail-card,
   .poracode-tab-panel-from-right,
@@ -9360,8 +9894,18 @@ html[data-compact-layout] .poracode-thread-composer-section > .m-thread-compose-
   .poracode-right-panel-split-in,
   .poracode-right-panel-browser-in,
   .poracode-right-panel-tab-in-right,
-  .poracode-right-panel-tab-in-left {
+  .poracode-right-panel-tab-in-left,
+  .poracode-header-swap-in-up,
+  .poracode-header-swap-in-down,
+  .poracode-header-swap-out-up,
+  .poracode-header-swap-out-down,
+  .poracode-header-popover-in {
     animation: none;
+  }
+
+  .poracode-header-swap-out-up,
+  .poracode-header-swap-out-down {
+    display: none;
   }
 
   .poracode-right-panel-tab-indicator--animate,

@@ -9,7 +9,7 @@ import { createAcpGenericAdapter } from "../acp-generic";
 import type { AcpProbeResult } from "../acp/probe";
 import type { AcpPromptSteering } from "../acp/promptSteering";
 import type { AgentAdapter } from "../base";
-import { ANTIGRAVITY_DISABLE_AUTO_UPDATE_ENV } from "./detection";
+import { ANTIGRAVITY_DISABLE_AUTO_UPDATE_ENV, defaultAntigravityCapabilities } from "./detection";
 import { buildAntigravityAcpModelCapabilities } from "./models";
 import { createAntigravityAcpExtension } from "./acpExtension";
 import { ANTIGRAVITY_GOAL_THREAD_TITLE_COMMAND, mapAntigravityGoalSlashCommand } from "./acpGoals";
@@ -270,10 +270,14 @@ function withAntigravityAcpBypassPolicy(
  * actually declares, so without declaring these two the CLI's `yolo` default
  * leaks onto a surface that never advertised it — the composer then renders
  * the raw id and drafts open with no valid selection.
+ *
+ * The Auto posture is declared here too. The Chat runtime variant is built
+ * from the `agy acp` probe alone and inherits nothing from the CLI status, so
+ * without it pickers classify `auto` as a restricted mode and hide it.
  */
 function acpApprovalDefaults(
   policies: AgentCapability["approvalPolicies"],
-): Pick<AgentCapability, "defaultApprovalPolicy" | "bypassPermissions"> {
+): Pick<AgentCapability, "defaultApprovalPolicy" | "bypassPermissions" | "autoApproval"> {
   // Empty means the GUI inherits the root's policy list, so its default and
   // bypass posture must be inherited with it.
   if (policies.length === 0) return {};
@@ -281,9 +285,13 @@ function acpApprovalDefaults(
     approvalPolicies: policies,
     sandboxModes: [],
   }).approvalPolicy;
+  const auto = defaultAntigravityCapabilities.autoApproval;
   return {
     defaultApprovalPolicy: bypass ?? policies[0]!.id,
     ...(bypass ? { bypassPermissions: { approvalPolicy: bypass } } : {}),
+    ...(auto && policies.some((policy) => policy.id === auto.approvalPolicy)
+      ? { autoApproval: auto }
+      : {}),
   };
 }
 

@@ -37,7 +37,7 @@ describe("MobileSettingsIndex Crews entry", () => {
     fireEvent.click(screen.getByRole("button", { name: /Crews/ }));
     expect(onOpenSection).toHaveBeenCalledWith("crews");
   });
-  it("routes the host-backed Skills, Plugins, Search, Threads and registry rows", () => {
+  it("routes the host-backed Skills, Plugins, Search, Threads and unified Agents rows", () => {
     // These act on the host that runs the agents, so they sit with its pages.
     const onOpenSection = vi.fn<(section: SettingsSection) => void>();
     renderWithI18n(
@@ -58,8 +58,9 @@ describe("MobileSettingsIndex Crews entry", () => {
     expect(onOpenSection).toHaveBeenLastCalledWith("search");
     fireEvent.click(screen.getByRole("button", { name: /^Threads/ }));
     expect(onOpenSection).toHaveBeenLastCalledWith("threads");
-    fireEvent.click(screen.getByRole("button", { name: /^Agent Registry/ }));
-    expect(onOpenSection).toHaveBeenLastCalledWith("acpRegistry");
+    expect(screen.queryByRole("button", { name: /^Agent Registry/ })).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: /^Agents/ }));
+    expect(onOpenSection).toHaveBeenLastCalledWith("agentsGeneral");
   });
   it("keeps Shortcuts on the device page because keybindings are local to it", () => {
     const onOpenSection = vi.fn<(section: SettingsSection) => void>();

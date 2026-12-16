@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useEffectEvent, useState } from "react";
 import { Button, toast } from "@heroui/react";
 import { Trans, useLingui } from "@lingui/react/macro";
 import { Download, Trash2 } from "lucide-react";
@@ -110,35 +110,43 @@ export function HookPluginSettings(props: {
     .sort()
     .join("|");
 
-  useEffect(() => {
-    if (!settingsHost.isOnline) {
-      setPluginStatuses([]);
-      return;
-    }
-    const envs = new Map<string, AgentHookPluginEnv>();
-    for (const status of props.statuses) {
-      const env = hookEnvForAgentStatus(status);
-      envs.set(hookEnvKey(env), env);
-    }
-    const envList = [...envs.values()];
-    if (envList.length === 0) {
-      setPluginStatuses([]);
-      return;
-    }
-    let cancelled = false;
-    settingsHost
-      .callProcedure("getAgentHookPluginStatuses", { agentKind: props.agentKind, envs: envList })
-      .then((statuses) => {
-        if (!cancelled) setPluginStatuses(statuses);
-      })
-      .catch(() => {
-        if (!cancelled) setPluginStatuses([]);
+  const loadPluginStatuses = useEffectEvent(
+    (_hostKey: string, isOnline: boolean, agentKind: string, _envsKey: string) => {
+      let cancelled = false;
+      void Promise.resolve().then(() => {
+        if (cancelled) return;
+        if (!isOnline) {
+          setPluginStatuses([]);
+          return;
+        }
+        const envs = new Map<string, AgentHookPluginEnv>();
+        for (const status of props.statuses) {
+          const env = hookEnvForAgentStatus(status);
+          envs.set(hookEnvKey(env), env);
+        }
+        const envList = [...envs.values()];
+        if (envList.length === 0) {
+          setPluginStatuses([]);
+          return;
+        }
+        settingsHost
+          .callProcedure("getAgentHookPluginStatuses", { agentKind, envs: envList })
+          .then((statuses) => {
+            if (!cancelled) setPluginStatuses(statuses);
+          })
+          .catch(() => {
+            if (!cancelled) setPluginStatuses([]);
+          });
       });
-    return () => {
-      cancelled = true;
-    };
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [settingsHost.key, settingsHost.isOnline, props.agentKind, envsKey]);
+      return () => {
+        cancelled = true;
+      };
+    },
+  );
+  useEffect(
+    () => loadPluginStatuses(settingsHost.key, settingsHost.isOnline, props.agentKind, envsKey),
+    [settingsHost.key, settingsHost.isOnline, props.agentKind, envsKey],
+  );
 
   if (pluginStatuses.length === 0 || pluginStatuses.every((status) => !status.supported)) {
     return null;

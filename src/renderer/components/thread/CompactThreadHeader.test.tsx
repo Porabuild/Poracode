@@ -1,9 +1,11 @@
 import type { ReactNode } from "react";
-import { act, fireEvent } from "@testing-library/react";
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { act, cleanup, fireEvent } from "@testing-library/react";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { agentStatusSchema, type Project, type Thread } from "@/shared/contracts";
 import { useContinueInProviderStore } from "@/renderer/state/continueInProviderStore";
 import { useRemoteServersStore } from "@/renderer/state/remoteServersStore";
+import { useSharedSettings } from "@/renderer/state/sharedSettingsStore";
+import { useThreadStickyPromptStore } from "@/renderer/state/threadStickyPromptStore";
 import { useThreadTransferStore } from "@/renderer/state/threadTransferStore";
 import type { RemoteServerRecord } from "@/renderer/state/remoteServers/types";
 import { setConfirmThreadDelete } from "@/renderer/state/threadDeletePreference";
@@ -71,8 +73,10 @@ const project = {
 describe("CompactThreadHeader", () => {
   beforeEach(() => {
     deleteThread.mockClear();
+    useSharedSettings.setState({ colorfulProjectBadges: false });
     useContinueInProviderStore.setState({ requestedThreadId: null });
     useThreadTransferStore.setState({ sourceThreadId: null });
+    useThreadStickyPromptStore.setState({ entries: {} });
     transferCandidates.mockReset();
     transferCandidates.mockReturnValue([]);
     useRemoteServersStore.setState({
@@ -81,8 +85,14 @@ describe("CompactThreadHeader", () => {
     } as never);
   });
 
+  afterEach(() => {
+    cleanup();
+    useSharedSettings.setState({ colorfulProjectBadges: false });
+    useThreadStickyPromptStore.setState({ entries: {} });
+  });
+
   it("shows the project and hosting machine beneath the thread title", () => {
-    const { getByText, queryByTestId } = render(
+    const { container, getByText, queryByTestId, rerender } = render(
       <CompactThreadHeader thread={thread} project={project} />,
     );
 
@@ -90,6 +100,22 @@ describe("CompactThreadHeader", () => {
     const projectLine = getByText("Lightcode").parentElement;
     expect(projectLine).toHaveTextContent("LightcodeMacBook 16");
     expect(queryByTestId("thread-status")).not.toBeInTheDocument();
+
+    const neutralBadge = container.querySelector("[data-project-monogram]");
+    expect(neutralBadge).toHaveAttribute("data-project-monogram", "neutral");
+    expect(neutralBadge).toHaveTextContent("L");
+    expect(neutralBadge?.className).toContain("size-2.5");
+    expect(neutralBadge?.className).toContain("rounded-[3px]");
+    expect(neutralBadge?.className).toContain("text-[7px]");
+    expect(neutralBadge?.className).not.toContain("rounded-[4px]");
+
+    act(() => {
+      useSharedSettings.setState({ colorfulProjectBadges: true });
+    });
+    rerender(<CompactThreadHeader thread={thread} project={project} />);
+    const colorfulBadge = container.querySelector("[data-project-monogram]");
+    expect(colorfulBadge?.getAttribute("data-project-monogram")).not.toBe("neutral");
+    expect(colorfulBadge?.className).toContain("text-white");
   });
 
   it("asks for confirmation before deleting from the thread header", () => {
@@ -219,5 +245,57 @@ describe("CompactThreadHeader", () => {
     fireEvent.click(getByRole("button", { name: "Move to another machine" }));
     expect(useThreadTransferStore.getState().sourceThreadId).toBe(chat.id);
     expect(queryByRole("dialog", { name: "Thread actions" })).not.toBeInTheDocument();
+  });
+
+  it("swaps the compact header title to a full-row tap target and jumps back on press", () => {
+    const onScrollToPrompt = vi.fn<() => void>();
+    const { container, getByRole, queryByRole } = render(
+      <CompactThreadHeader thread={thread} project={project} />,
+    );
+    expect(container.querySelector("span div")).toBeNull();
+
+    act(() => {
+      useThreadStickyPromptStore.getState().setPrompt(thread.id, Symbol("compact"), {
+        itemId: "prompt-1",
+        preview: "Compact prompt preview",
+        pieces: [],
+        promptNumber: 1,
+        totalPrompts: 5,
+        onScrollToPrompt,
+      });
+    });
+
+    const button = getByRole("button", { name: "Scroll to prompt: Compact prompt preview" });
+    expect(button).toHaveTextContent("Compact prompt preview1/5");
+    expect(button).toHaveClass("min-h-[var(--m-tap-min)]");
+    expect(button.querySelector("div")).toBeNull();
+
+    // Swapping to prompt-2 keeps the interactive button mounted instead of dropping focus/press.
+    act(() => {
+      useThreadStickyPromptStore.getState().setPrompt(thread.id, Symbol("compact"), {
+        itemId: "prompt-2",
+        preview: "Second compact prompt",
+        pieces: [],
+        promptNumber: 2,
+        totalPrompts: 5,
+        onScrollToPrompt,
+      });
+    });
+    const updatedButton = getByRole("button", { name: "Scroll to prompt: Second compact prompt" });
+    expect(updatedButton).toBe(button);
+    expect(updatedButton).toHaveTextContent("Second compact prompt2/5");
+
+    fireEvent.click(updatedButton);
+    expect(onScrollToPrompt).toHaveBeenCalledOnce();
+
+    // Opening Rename while scrolled past a prompt still opens the rename input cleanly.
+    fireEvent.click(getByRole("button", { name: "Thread actions" }));
+    fireEvent.click(getByRole("button", { name: "Rename" }));
+    expect(getByRole("textbox", { name: "Rename thread" })).toBeInTheDocument();
+
+    act(() => {
+      useThreadStickyPromptStore.setState({ entries: {} });
+    });
+    expect(queryByRole("button", { name: "Scroll to prompt: Second compact prompt" })).toBeNull();
   });
 });

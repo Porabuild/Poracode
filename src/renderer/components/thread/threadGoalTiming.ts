@@ -34,7 +34,7 @@ export function resolveGoalElapsedSeconds(
  * the local timer keeps ticking between server updates without jumping.
  */
 export function resolveLocalGoalAnchorSeconds(
-  state: ThreadGoalDockState,
+  state: Pick<ThreadGoalDockState, "status" | "timeUsedSeconds" | "updatedAt" | "sourceItemId">,
   nowSeconds: number,
 ): number {
   if (state.status !== "active" || state.updatedAt !== undefined) return nowSeconds;
@@ -65,10 +65,26 @@ export function useGoalElapsedSeconds(state: ThreadGoalDockState): number {
   const isActive = status === "active";
 
   useEffect(() => {
-    const now = Date.now() / 1000;
-    setLocalAnchorSeconds(resolveLocalGoalAnchorSeconds(state, now));
-    setNowSeconds(now);
-    // eslint-disable-next-line react-hooks/exhaustive-deps -- keyed by goal-timing primitives, not `state` identity (rebuilt on every streamed message).
+    let active = true;
+    void Promise.resolve().then(() => {
+      if (!active) return;
+      const now = Date.now() / 1000;
+      setLocalAnchorSeconds(
+        resolveLocalGoalAnchorSeconds(
+          {
+            status,
+            sourceItemId,
+            ...(timeUsedSeconds !== undefined ? { timeUsedSeconds } : {}),
+            ...(updatedAt !== undefined ? { updatedAt } : {}),
+          },
+          now,
+        ),
+      );
+      setNowSeconds(now);
+    });
+    return () => {
+      active = false;
+    };
   }, [status, timeUsedSeconds, updatedAt, sourceItemId]);
 
   useEffect(() => {

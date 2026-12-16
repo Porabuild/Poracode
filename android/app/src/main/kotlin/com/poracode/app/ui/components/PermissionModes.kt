@@ -64,8 +64,15 @@ internal object PermissionModes {
     private fun advertises(capabilities: JsonObject, id: String?): Boolean =
         id != null && id in optionIds(capabilities["approvalPolicies"])
 
+    private fun supportsSandbox(capabilities: JsonObject, mode: String?): Boolean {
+        if (mode.isNullOrEmpty()) return true
+        val modes = optionIds(capabilities["sandboxModes"])
+        return modes.isEmpty() || mode in modes
+    }
+
     /** The advertised full-bypass ("Trusted") approval-policy id, if any. */
     fun trustedApprovalPolicy(capabilities: JsonObject): String? {
+        if (!supportsSandbox(capabilities, trustedSandboxMode(capabilities))) return null
         val policies = optionIds(capabilities["approvalPolicies"])
         if (policies.isEmpty()) return null
         val bypass = capabilities["bypassPermissions"] as? JsonObject
@@ -116,13 +123,12 @@ internal object PermissionModes {
         approvalsReviewer: String?,
         sandboxMode: String?,
     ): PermissionModeKind {
-        val sandboxes = optionIds(capabilities["sandboxModes"])
         val effectiveSandbox = sandboxMode?.takeIf(String::isNotEmpty)
             ?: capabilities.stringValue("defaultSandboxMode")
         val trusted = trustedApprovalPolicy(capabilities)
         if (trusted != null && approvalPolicy == trusted) {
             val sandbox = trustedSandboxMode(capabilities)
-            if (sandbox == null || sandboxes.isEmpty() || effectiveSandbox == sandbox) {
+            if (sandbox == null || effectiveSandbox == sandbox) {
                 return PermissionModeKind.TRUSTED
             }
         }
@@ -131,7 +137,7 @@ internal object PermissionModes {
             val reviewer = approvalsReviewer?.takeIf(String::isNotEmpty)
                 ?: capabilities.stringValue("defaultApprovalsReviewer")
             val reviewerMatches = auto.approvalsReviewer == null || reviewer == auto.approvalsReviewer
-            val sandboxMatches = auto.sandboxMode == null || sandboxes.isEmpty() || effectiveSandbox == auto.sandboxMode
+            val sandboxMatches = auto.sandboxMode == null || effectiveSandbox == auto.sandboxMode
             if (reviewerMatches && sandboxMatches) return PermissionModeKind.AUTO
         }
         return PermissionModeKind.RESTRICTED
@@ -162,13 +168,13 @@ internal object PermissionModes {
 
     /**
      * The approval policy a new composer starts with: with the setting off, a
-     * provider default the picker would hide becomes Auto, else Trusted.
+     * provider default the picker would hide becomes Trusted, else Auto.
      */
     fun composerDefaultApprovalPolicy(capabilities: JsonObject, showAll: Boolean): String? {
         val declared = capabilities.stringValue("defaultApprovalPolicy")
         if (showAll || optionIds(capabilities["approvalPolicies"]).isEmpty()) return declared
         if (declared != null && classify(capabilities, declared) != PermissionModeKind.RESTRICTED) return declared
-        return autoApproval(capabilities)?.approvalPolicy ?: trustedApprovalPolicy(capabilities) ?: declared
+        return trustedApprovalPolicy(capabilities) ?: autoApproval(capabilities)?.approvalPolicy ?: declared
     }
 
     /**
@@ -195,21 +201,24 @@ internal object PermissionModes {
 
     /**
      * The policy a new draft starts with plus the reviewer/sandbox it pins,
-     * mirroring `composerPermissionCapabilities`: Auto brings its declared
-     * reviewer and sandbox, Trusted its declared sandbox. Null when the
-     * provider default stays in charge.
+     * mirroring `composerPermissionCapabilities`: Auto and Trusted always emit
+     * their full posture; a restricted declared default returns null so the
+     * provider default stays untouched.
      */
     fun composerDefault(capabilities: JsonObject, showAll: Boolean): PermissionPosture? {
         val policy = composerDefaultApprovalPolicy(capabilities, showAll) ?: return null
-        if (policy == capabilities.stringValue("defaultApprovalPolicy")) return null
-        val sandboxes = optionIds(capabilities["sandboxModes"])
-        fun supported(value: String?) = value?.takeIf { sandboxes.isEmpty() || it in sandboxes }
         val auto = autoApproval(capabilities)
         return when {
-            auto != null && policy == auto.approvalPolicy ->
-                PermissionPosture(policy, supported(auto.sandboxMode), auto.approvalsReviewer)
-            policy == trustedApprovalPolicy(capabilities) ->
-                PermissionPosture(policy, supported(trustedSandboxMode(capabilities)))
+            auto != null && policy == auto.approvalPolicy -> PermissionPosture(
+                policy,
+                auto.sandboxMode?.takeIf { supportsSandbox(capabilities, it) },
+                auto.approvalsReviewer,
+            )
+            policy == trustedApprovalPolicy(capabilities) -> PermissionPosture(
+                policy,
+                trustedSandboxMode(capabilities),
+            )
+            policy == capabilities.stringValue("defaultApprovalPolicy") -> null
             else -> PermissionPosture(policy)
         }
     }
@@ -224,25 +233,29 @@ internal object PermissionModes {
         fun supported(value: String?) = value?.takeIf { sandboxes.isEmpty() || it in sandboxes }
         val defaultSandbox = capabilities.stringValue("defaultSandboxMode")
         val defaultReviewer = capabilities.stringValue("defaultApprovalsReviewer")
+        val auto = autoApproval(capabilities)
+        val trustedSandbox = trustedSandboxMode(capabilities)
         return when (classify(capabilities, policy)) {
             PermissionModeKind.TRUSTED -> PermissionPosture(
                 approvalPolicy = policy,
-                sandboxMode = supported(trustedSandboxMode(capabilities)),
-                approvalsReviewer = defaultReviewer?.let { "" },
+                sandboxMode = supported(trustedSandbox),
+                approvalsReviewer = if (defaultReviewer != null || auto?.approvalsReviewer != null) "" else null,
             )
-            PermissionModeKind.AUTO -> {
-                val auto = autoApproval(capabilities)
+            PermissionModeKind.AUTO -> PermissionPosture(
+                approvalPolicy = policy,
+                sandboxMode = supported(auto?.sandboxMode ?: defaultSandbox),
+                approvalsReviewer = auto?.approvalsReviewer ?: defaultReviewer,
+            )
+            PermissionModeKind.RESTRICTED -> {
+                val restrictedSandbox = defaultSandbox?.takeIf { it != trustedSandbox }
+                    ?: auto?.sandboxMode?.takeIf { it != trustedSandbox }
+                    ?: sandboxes.firstOrNull { it != trustedSandbox }
                 PermissionPosture(
                     approvalPolicy = policy,
-                    sandboxMode = supported(auto?.sandboxMode ?: defaultSandbox),
-                    approvalsReviewer = auto?.approvalsReviewer ?: defaultReviewer,
+                    sandboxMode = supported(restrictedSandbox),
+                    approvalsReviewer = defaultReviewer ?: auto?.approvalsReviewer?.let { "" },
                 )
             }
-            PermissionModeKind.RESTRICTED -> PermissionPosture(
-                approvalPolicy = policy,
-                sandboxMode = supported(defaultSandbox),
-                approvalsReviewer = defaultReviewer,
-            )
         }
     }
 }

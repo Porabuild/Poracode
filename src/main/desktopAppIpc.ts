@@ -18,7 +18,7 @@ import type { BackendHostClient } from "./backend/BackendHostClient";
 import type { SshEnvironmentController } from "@/host/ssh/sshEnvironmentController";
 import type { QuickComposerLifecycle } from "./window/quickComposerLifecycle";
 import { updatePowerSaveBlocker } from "./desktopAppShell";
-import { desktopApp, isDev, requirePoracodePaths } from "./desktopAppState";
+import { desktopApp, isDev, requirePoracodePaths, WINDOW_CHROME_HEIGHT } from "./desktopAppState";
 import {
   extractBrowserToWindow,
   finishQuickComposerDismiss,
@@ -68,6 +68,7 @@ export function registerDesktopIpc(deps: DesktopIpcDeps): void {
       hostOffersOsNotifications: () =>
         desktopApp.hostServices?.capabilities.osNotifications === true,
       lockedComputerUse: () => desktopApp.hostServices?.lockedComputerUse ?? null,
+      windowChromeHeight: WINDOW_CHROME_HEIGHT,
     }),
     callSupervisor: (name, payload) => deps.backendHost.call(name, payload),
   });

@@ -61,15 +61,22 @@ import {
 import { readSessionFileText, resolveWslHomeDirectoryAsync, statSessionPaths } from "../base";
 import {
   asRecord,
+  formatTranscriptToolResultContent,
   hasInvokeSubagentArray,
+  isTranscriptResultStep,
   mapChildTranscriptToolCall,
+  pairTranscriptToolCallResults,
   parseCreatedSubagents,
   parseInvokeSubagentSpecs,
   parseTranscriptSteps,
+  parseTranscriptTimestamp,
   readNonEmptyString,
+  transcriptToolCallKey,
+  type PairedTranscriptToolCallResult,
   type SubagentSpec,
   type TranscriptStep,
   type TranscriptToolCall,
+  type TranscriptToolCallResults,
 } from "./acpSubagentTranscripts";
 import { isAntigravityBackgroundWaitTranscript } from "./acpTurnHold";
 
@@ -143,6 +150,13 @@ interface BufferedChildExecute {
 
 type RunCommandPlanState = "staged" | "claimed" | "emitted";
 
+interface RunCommandExecution {
+  createdAt?: number;
+  exitCode?: number;
+  output?: string;
+  failed?: boolean;
+}
+
 /** One `run_command` planner step in a child transcript. */
 interface RunCommandPlan {
   key: string;
@@ -159,11 +173,9 @@ interface RunCommandPlan {
   counted: boolean;
   /** The transcript sync already processed this plan's planner step. */
   stepSeen: boolean;
-  execution?: {
-    createdAt?: number;
-    exitCode?: number;
-    output?: string;
-  };
+  execution?: RunCommandExecution;
+  /** Signature of the last result emitted for this plan's child row. */
+  emittedResultSignature?: string;
   /** Wire row already reconciled with this plan (at most one). */
   consumedWireCallId?: string;
   /** Reservation was released by ambiguity; keep its independent child row. */
@@ -200,6 +212,8 @@ interface TrackedAntigravitySubagent {
   errorText?: string;
   sendMessageSeen: boolean;
   messageSentConfirmed: boolean;
+  /** Child tool call keys opened before their transcript result step landed. */
+  pendingChildToolCalls: Set<string>;
   completed: boolean;
 }
 
@@ -273,6 +287,17 @@ export function antigravityRunningTitleFor(name: string): string {
 /** `agy` 1.5.18+ titles generic tool calls `Run <tool name>` (without a trailing `?`). */
 export function antigravityRunTitleFor(name: string): string {
   return `Run ${name}`;
+}
+
+export function isAntigravityUpdateStepsTitle(value: string | null | undefined): boolean {
+  const normalized = typeof value === "string" ? value.trim().toLowerCase() : "";
+  const runTitle = antigravityRunTitleFor("update_steps").toLowerCase();
+  return (
+    normalized === "update_steps" ||
+    normalized === runTitle ||
+    normalized === `${runTitle}?` ||
+    normalized === antigravityRunningTitleFor("update_steps").toLowerCase()
+  );
 }
 
 /** Title the server gives `invoke_subagent` while it waits for the client's approval. */
@@ -996,6 +1021,7 @@ export class AntigravitySubagentBridge implements AcpExternalSessionUpdateSource
         stepCount: 0,
         sendMessageSeen: false,
         messageSentConfirmed: false,
+        pendingChildToolCalls: new Set(),
         completed: false,
       };
       this.trackedSubagents.set(toolCallId, entry);
@@ -1086,11 +1112,11 @@ export class AntigravitySubagentBridge implements AcpExternalSessionUpdateSource
           const command = readRunCommandText(tc.args);
           if (!command) continue;
           const key = runCommandPlanKey(conversationId, step.step_index, callIndex);
-          const createdAt = parseTimestamp(step.created_at);
+          const createdAt = parseTranscriptTimestamp(step.created_at);
           const cwd = readRunCommandCwd(tc.args);
           const execution = executions.get(key);
           const existing = this.runCommandPlans.get(key);
-          this.runCommandPlans.set(key, {
+          const nextPlan: RunCommandPlan = {
             key,
             conversationId,
             stepIndex: step.step_index,
@@ -1102,13 +1128,24 @@ export class AntigravitySubagentBridge implements AcpExternalSessionUpdateSource
             toolCall: tc,
             counted: existing?.counted ?? false,
             stepSeen: existing?.stepSeen ?? entry.seenStepIndices.has(step.step_index),
+            ...(existing?.emittedResultSignature
+              ? { emittedResultSignature: existing.emittedResultSignature }
+              : {}),
             ...(existing?.consumedWireCallId
               ? { consumedWireCallId: existing.consumedWireCallId }
               : {}),
             ...(existing?.protectOnFallback ? { protectOnFallback: true } : {}),
             ...(execution ? { execution } : {}),
             state: existing?.state ?? "staged",
-          });
+          };
+          this.runCommandPlans.set(key, nextPlan);
+          if (existing?.state === "emitted" && execution) {
+            const signature = runCommandExecutionSignature(execution);
+            if (existing.emittedResultSignature !== signature) {
+              this.emitRunCommandPlanResultUpdate(entry, nextPlan, execution);
+              nextPlan.emittedResultSignature = signature;
+            }
+          }
         }
       }
     }
@@ -1257,7 +1294,7 @@ export class AntigravitySubagentBridge implements AcpExternalSessionUpdateSource
         if (readRunCommandText(tc.args) !== identity.command) continue;
         const cwd = readRunCommandCwd(tc.args);
         if (!cwd || cwd !== identity.cwd) continue;
-        const createdAt = parseTimestamp(step.created_at);
+        const createdAt = parseTranscriptTimestamp(step.created_at);
         if (createdAt !== undefined && createdAt < turnStartAt - CHILD_EXECUTE_MATCH_SKEW_MS) {
           continue;
         }
@@ -1418,14 +1455,8 @@ export class AntigravitySubagentBridge implements AcpExternalSessionUpdateSource
     const exitCode = execution?.exitCode;
     // Planner-only rows have no corroborated exit status; a non-zero exit is a
     // real failure. Neither may be reported as success.
-    const status =
-      execution === undefined
-        ? "failed"
-        : exitCode === undefined
-          ? "completed"
-          : exitCode === 0
-            ? "completed"
-            : "failed";
+    const status = runCommandExecutionStatus(execution);
+    plan.emittedResultSignature = runCommandExecutionSignature(execution);
     const output = execution?.output;
     this.ingest({
       sessionId: this.sessionId,
@@ -1442,8 +1473,38 @@ export class AntigravitySubagentBridge implements AcpExternalSessionUpdateSource
           : {}),
         ...(mapped.locations ? { locations: mapped.locations } : {}),
         _meta: {
-          [PORACODE_ACP_PARENT_TOOL_CALL_ID_META_KEY]: entry.toolCallId,
-          [PORACODE_ACP_DETACHED_SUBAGENT_ACTIVITY_META_KEY]: entry.toolCallId,
+          ...childActivityMeta(entry.toolCallId),
+          ...(exitCode !== undefined
+            ? { [PORACODE_ACP_COMMAND_STATUS_META_KEY]: { exitCode } }
+            : {}),
+        },
+      },
+    });
+    if (!entry.completed) this.emitProgressUpdate(entry);
+  }
+
+  private emitRunCommandPlanResultUpdate(
+    entry: TrackedAntigravitySubagent,
+    plan: RunCommandPlan,
+    execution: RunCommandExecution,
+  ): void {
+    const mapped = mapChildTranscriptToolCall(plan.toolCall);
+    const exitCode = execution.exitCode;
+    const output = execution.output;
+    this.ingest({
+      sessionId: this.sessionId,
+      update: {
+        sessionUpdate: "tool_call_update",
+        toolCallId: `${entry.toolCallId}:step:${plan.stepIndex}:${plan.callIndex}`,
+        title: mapped.title,
+        kind: mapped.kind,
+        status: runCommandExecutionStatus(execution),
+        ...(output ? { rawOutput: output } : {}),
+        ...(output
+          ? { content: [{ type: "content", content: { type: "text", text: output } }] }
+          : {}),
+        _meta: {
+          ...childActivityMeta(entry.toolCallId),
           ...(exitCode !== undefined
             ? { [PORACODE_ACP_COMMAND_STATUS_META_KEY]: { exitCode } }
             : {}),
@@ -1725,15 +1786,19 @@ export class AntigravitySubagentBridge implements AcpExternalSessionUpdateSource
     if (!entry.conversationId) return false;
     if (!steps || steps.length === 0) return false;
     const conversationId = entry.conversationId;
+    const pairedResults = pairTranscriptToolCallResults(steps);
 
     const unseen = steps
       .filter(
         (step) =>
-          !entry.seenStepIndices.has(step.step_index) && (!step.status || step.status === "DONE"),
+          !entry.seenStepIndices.has(step.step_index) &&
+          (!step.status || step.status === "DONE" || isTranscriptResultStep(step)),
       )
       .sort((a, b) => a.step_index - b.step_index);
 
-    if (unseen.length === 0) return false;
+    if (unseen.length === 0) {
+      return this.applyPendingChildToolResults(entry, pairedResults);
+    }
 
     let progressDirty = false;
     for (const step of unseen) {
@@ -1774,7 +1839,8 @@ export class AntigravitySubagentBridge implements AcpExternalSessionUpdateSource
           }
           if (entry.completed) continue;
           const mapped = mapChildTranscriptToolCall(tc);
-          const childToolCallId = `${entry.toolCallId}:step:${step.step_index}:${callIndex}`;
+          const callKey = transcriptToolCallKey(step.step_index, callIndex);
+          const childToolCallId = childTranscriptToolCallId(entry, callKey);
 
           if (tc.name === "run_command") {
             const plan = this.runCommandPlans.get(
@@ -1798,6 +1864,10 @@ export class AntigravitySubagentBridge implements AcpExternalSessionUpdateSource
           entry.lastDescription = mapped.description;
           progressDirty = true;
 
+          const result = pairedResults.byCallKey.get(callKey);
+          const resultContent = result
+            ? formatTranscriptToolResultContent(result.content, result.failed)
+            : undefined;
           this.ingest({
             sessionId: this.sessionId,
             update: {
@@ -1805,15 +1875,16 @@ export class AntigravitySubagentBridge implements AcpExternalSessionUpdateSource
               toolCallId: childToolCallId,
               title: mapped.title,
               kind: mapped.kind,
-              status: "completed",
+              status: result === undefined ? "in_progress" : result.failed ? "failed" : "completed",
               rawInput: mapped.rawInput,
+              ...(resultContent !== undefined ? { rawOutput: resultContent } : {}),
               ...(mapped.locations ? { locations: mapped.locations } : {}),
-              _meta: {
-                [PORACODE_ACP_PARENT_TOOL_CALL_ID_META_KEY]: entry.toolCallId,
-                [PORACODE_ACP_DETACHED_SUBAGENT_ACTIVITY_META_KEY]: entry.toolCallId,
-              },
+              _meta: childActivityMeta(entry.toolCallId),
             },
           });
+          if (result === undefined) {
+            entry.pendingChildToolCalls.add(callKey);
+          }
         }
 
         if (typeof step.content === "string" && step.content.trim() && toolCalls.length === 0) {
@@ -1822,21 +1893,32 @@ export class AntigravitySubagentBridge implements AcpExternalSessionUpdateSource
         continue;
       }
 
-      if (step.type === "GENERIC" && typeof step.content === "string") {
-        if (step.content.includes("Message sent to ")) {
+      if (step.type === "GENERIC") {
+        if (typeof step.content === "string" && step.content.includes("Message sent to ")) {
           entry.messageSentConfirmed = true;
         }
+        this.applyPendingChildToolResult(
+          entry,
+          pairedResults.byResultStepIndex.get(step.step_index),
+        );
         continue;
       }
 
-      if (step.type === "ERROR_MESSAGE" && typeof step.content === "string") {
-        const err = step.content.trim();
-        if (err) {
-          entry.errorText = err;
+      if (step.type === "ERROR_MESSAGE") {
+        if (typeof step.content === "string") {
+          const err = step.content.trim();
+          if (err) {
+            entry.errorText = err;
+          }
         }
+        this.applyPendingChildToolResult(
+          entry,
+          pairedResults.byResultStepIndex.get(step.step_index),
+        );
       }
     }
 
+    this.applyPendingChildToolResults(entry, pairedResults);
     if (!entry.completed && entry.sendMessageSeen && entry.messageSentConfirmed) {
       this.completeSubagent(entry, "completed");
       return true;
@@ -1846,6 +1928,61 @@ export class AntigravitySubagentBridge implements AcpExternalSessionUpdateSource
       this.emitProgressUpdate(entry);
     }
     return true;
+  }
+
+  private applyPendingChildToolResults(
+    entry: TrackedAntigravitySubagent,
+    pairedResults: TranscriptToolCallResults,
+  ): boolean {
+    if (entry.pendingChildToolCalls.size === 0) return false;
+    let applied = false;
+    for (const pair of pairedResults.byResultStepIndex.values()) {
+      if (this.applyPendingChildToolResult(entry, pair)) applied = true;
+    }
+    return applied;
+  }
+
+  private applyPendingChildToolResult(
+    entry: TrackedAntigravitySubagent,
+    pair: PairedTranscriptToolCallResult | undefined,
+  ): boolean {
+    if (!pair) return false;
+    const key = transcriptToolCallKey(pair.plannerStepIndex, pair.callIndex);
+    if (!entry.pendingChildToolCalls.delete(key)) return false;
+    const childToolCallId = childTranscriptToolCallId(entry, key);
+    const content = formatTranscriptToolResultContent(pair.result.content, pair.result.failed);
+    this.ingest({
+      sessionId: this.sessionId,
+      update: {
+        sessionUpdate: "tool_call_update",
+        toolCallId: childToolCallId,
+        status: pair.result.failed ? "failed" : "completed",
+        ...(content !== undefined ? { rawOutput: content } : {}),
+        _meta: childActivityMeta(entry.toolCallId),
+      },
+    });
+    return true;
+  }
+
+  private closePendingChildToolCalls(
+    entry: TrackedAntigravitySubagent,
+    cardStatus: "completed" | "failed" | "cancelled",
+  ): void {
+    if (entry.pendingChildToolCalls.size === 0) return;
+    const callKeys = [...entry.pendingChildToolCalls];
+    entry.pendingChildToolCalls.clear();
+    const status = cardStatus === "completed" ? "completed" : "failed";
+    for (const callKey of callKeys) {
+      this.ingest({
+        sessionId: this.sessionId,
+        update: {
+          sessionUpdate: "tool_call_update",
+          toolCallId: childTranscriptToolCallId(entry, callKey),
+          status,
+          _meta: childActivityMeta(entry.toolCallId),
+        },
+      });
+    }
   }
 
   private emitProgressUpdate(entry: TrackedAntigravitySubagent): void {
@@ -1874,6 +2011,7 @@ export class AntigravitySubagentBridge implements AcpExternalSessionUpdateSource
     this.settleBufferedChildExecutesForCard(entry.toolCallId);
     // Corroborated planner rows must land before the card's completion row.
     this.drainRunCommandPlansForCard(entry);
+    this.closePendingChildToolCalls(entry, status);
     entry.completed = true;
 
     const finalText = entry.reportText ?? entry.lastAssistantText ?? entry.errorText;
@@ -1958,7 +2096,7 @@ export class AntigravitySubagentBridge implements AcpExternalSessionUpdateSource
       MAX_TRANSCRIPT_BYTES,
     );
     if (fallbackText !== undefined) {
-      return parseTranscriptSteps(fallbackText);
+      return parseTranscriptSteps(fallbackText, { decodeStringifiedArgs: true });
     }
     return undefined;
   }
@@ -1985,7 +2123,11 @@ export class AntigravitySubagentBridge implements AcpExternalSessionUpdateSource
       if (fullText !== undefined) return parseTranscriptSteps(fullText);
     }
     const text = await readSessionFileText(this.location, filePath, MAX_TRANSCRIPT_BYTES);
-    return text !== undefined ? parseTranscriptSteps(text) : undefined;
+    if (text === undefined) return undefined;
+    const shortTranscript = /transcript\.jsonl$/i.test(filePath);
+    return parseTranscriptSteps(text, {
+      ...(shortTranscript ? { decodeStringifiedArgs: true } : {}),
+    });
   }
 }
 
@@ -2020,13 +2162,7 @@ function isCandidateGenericToolCall(notification: SessionNotification): boolean 
   if (update.title === NOTIFY_USER_TITLE) return false;
   const rawName = readNonEmptyString(update as Record<string, unknown>, "name")?.toLowerCase();
   if (rawName && rawName !== "invoke_subagent") return false;
-  const normalizedTitle = typeof update.title === "string" ? update.title.trim().toLowerCase() : "";
-  if (
-    normalizedTitle === "update_steps" ||
-    normalizedTitle === antigravityRunTitleFor("update_steps").toLowerCase()
-  ) {
-    return false;
-  }
+  if (isAntigravityUpdateStepsTitle(update.title)) return false;
   const meta = asRecord(update._meta);
   if (
     meta &&
@@ -2143,19 +2279,13 @@ function readRunCommandCwd(args: Record<string, unknown>): string | undefined {
   );
 }
 
-function parseTimestamp(value: string | undefined): number | undefined {
-  if (!value) return undefined;
-  const parsed = Date.parse(value);
-  return Number.isFinite(parsed) ? parsed : undefined;
-}
-
 function readCurrentParentTurnStart(steps: readonly TranscriptStep[]): number | undefined {
   let latestIndex = -1;
   let latest: number | undefined;
   for (const step of steps) {
     if (step.type !== "USER_INPUT" || step.step_index <= latestIndex) continue;
     latestIndex = step.step_index;
-    latest = parseTimestamp(step.created_at);
+    latest = parseTranscriptTimestamp(step.created_at);
   }
   return latest;
 }
@@ -2203,8 +2333,32 @@ function sameWireExecuteIdentity(left: BufferedChildExecute, right: BufferedChil
 function associateRunCommandExecutions(
   steps: readonly TranscriptStep[],
   conversationId: string,
-): Map<string, { createdAt?: number; exitCode?: number; output?: string }> {
-  const executions = new Map<string, { createdAt?: number; exitCode?: number; output?: string }>();
+): Map<string, RunCommandExecution> {
+  const executions = new Map<string, RunCommandExecution>();
+  const paired = pairTranscriptToolCallResults(steps);
+  for (const pairedResult of paired.byResultStepIndex.values()) {
+    if (pairedResult.toolCall.name !== "run_command") continue;
+    if (!readRunCommandText(pairedResult.toolCall.args)) continue;
+    const output = formatTranscriptToolResultContent(
+      pairedResult.result.content,
+      pairedResult.result.failed,
+    );
+    executions.set(
+      runCommandPlanKey(conversationId, pairedResult.plannerStepIndex, pairedResult.callIndex),
+      {
+        ...(pairedResult.result.createdAt !== undefined
+          ? { createdAt: pairedResult.result.createdAt }
+          : {}),
+        ...(pairedResult.result.exitCode !== undefined
+          ? { exitCode: pairedResult.result.exitCode }
+          : {}),
+        ...(output ? { output } : {}),
+        ...(pairedResult.result.failed ? { failed: true } : {}),
+      },
+    );
+  }
+  // Legacy recordings used a dedicated RUN_COMMAND step instead of a paired
+  // GENERIC result step; keep supporting that shape.
   const sorted = [...steps].sort((left, right) => left.step_index - right.step_index);
   let precedingPlans: string[] = [];
   for (const step of sorted) {
@@ -2218,8 +2372,8 @@ function associateRunCommandExecutions(
     }
     if (step.type !== "RUN_COMMAND") continue;
     if (step.status && step.status !== "DONE") continue;
-    if (precedingPlans.length === 1 && precedingPlans[0]) {
-      const createdAt = parseTimestamp(step.created_at);
+    if (precedingPlans.length === 1 && precedingPlans[0] && !executions.has(precedingPlans[0])) {
+      const createdAt = parseTranscriptTimestamp(step.created_at);
       executions.set(precedingPlans[0], {
         ...(createdAt !== undefined ? { createdAt } : {}),
         ...(step.exit_code !== undefined ? { exitCode: step.exit_code } : {}),
@@ -2251,6 +2405,35 @@ function withSubagentActivityMeta(
       },
     },
   };
+}
+
+function runCommandExecutionStatus(
+  execution: RunCommandExecution | undefined,
+): "completed" | "failed" {
+  return execution === undefined ||
+    execution.failed === true ||
+    (execution.exitCode !== undefined && execution.exitCode !== 0)
+    ? "failed"
+    : "completed";
+}
+
+function runCommandExecutionSignature(execution: RunCommandExecution | undefined): string {
+  return JSON.stringify([
+    execution?.failed === true,
+    execution?.exitCode ?? null,
+    execution?.output ?? null,
+  ]);
+}
+
+function childActivityMeta(parentToolCallId: string): Record<string, string> {
+  return {
+    [PORACODE_ACP_PARENT_TOOL_CALL_ID_META_KEY]: parentToolCallId,
+    [PORACODE_ACP_DETACHED_SUBAGENT_ACTIVITY_META_KEY]: parentToolCallId,
+  };
+}
+
+function childTranscriptToolCallId(entry: TrackedAntigravitySubagent, callKey: string): string {
+  return `${entry.toolCallId}:step:${callKey}`;
 }
 
 function appendBrainPath(root: string, ...parts: string[]): string {

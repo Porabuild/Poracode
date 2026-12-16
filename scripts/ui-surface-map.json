@@ -1,0 +1,121 @@
+{
+  "version": 1,
+  "viewports": {
+    "desktop": { "width": 1440, "height": 900, "isMobile": false, "hasTouch": false },
+    "mobile": { "width": 390, "height": 844, "isMobile": true, "hasTouch": true }
+  },
+  "surfaces": [
+    {
+      "id": "base",
+      "description": "Paired workspace baseline: project sidebar, thread list, composer controls, and welcome/new-thread news line.",
+      "wireLabStages": ["base"],
+      "openAction": "open-fixture-thread",
+      "sourcePrefixes": [
+        "src/renderer/styles.css",
+        "src/renderer/sidebar/",
+        "src/renderer/components/thread/ThreadComposer",
+        "src/renderer/components/mobileComposer/",
+        "src/renderer/browser/"
+      ]
+    },
+    {
+      "id": "tools",
+      "description": "Rich transcript tool presentation cards: commands, diffs, file changes, and disclosure sections.",
+      "wireLabStages": ["base", "tools"],
+      "openAction": "open-fixture-thread",
+      "expectedText": "Tool presentation review is ready",
+      "sourcePrefixes": [
+        "src/renderer/components/thread/ChatPane/",
+        "src/renderer/components/thread/ChatPane/parts/items/"
+      ]
+    },
+    {
+      "id": "live",
+      "description": "Active streaming turn, live tool activity, and pending steer banner.",
+      "wireLabStages": ["base", "live"],
+      "openAction": "open-fixture-thread",
+      "sourcePrefixes": [
+        "src/renderer/components/thread/ChatPane/",
+        "src/renderer/state/remote/",
+        "src/supervisor/runtime/threadSession/"
+      ]
+    },
+    {
+      "id": "approval",
+      "description": "Scrollable tool-permission approval dock on an active thread.",
+      "wireLabStages": ["base", "approval"],
+      "openAction": "open-fixture-thread",
+      "expectedText": "Allow",
+      "sourcePrefixes": [
+        "src/renderer/components/thread/ThreadRuntimeRequestPanel/",
+        "src/shared/agents/permissionModes"
+      ]
+    },
+    {
+      "id": "question",
+      "description": "Structured multi-question user-input dock on an active thread.",
+      "wireLabStages": ["base", "question"],
+      "openAction": "open-fixture-thread",
+      "sourcePrefixes": ["src/renderer/components/thread/ThreadRuntimeRequestPanel/"]
+    },
+    {
+      "id": "elicitation",
+      "description": "MCP structured elicitation form dock on an active thread.",
+      "wireLabStages": ["base", "elicitation"],
+      "openAction": "open-fixture-thread",
+      "sourcePrefixes": ["src/renderer/components/thread/", "src/supervisor/mcp/"]
+    },
+    {
+      "id": "sidechat",
+      "description": "Side Chat drawer/sheet alongside the active parent thread.",
+      "wireLabStages": ["base", "sidechat"],
+      "openAction": "open-fixture-thread",
+      "sourcePrefixes": ["src/renderer/components/thread/SideChat/"]
+    },
+    {
+      "id": "terminal",
+      "description": "Terminal presentation mode with live PTY output stream.",
+      "wireLabStages": ["base", "terminal"],
+      "openAction": "open-fixture-thread",
+      "sourcePrefixes": [
+        "src/renderer/components/terminal/",
+        "src/shared/remote/contract/terminalCursor"
+      ]
+    },
+    {
+      "id": "pr",
+      "description": "Pull Request review metadata, actions, and AI PR guide.",
+      "wireLabStages": ["base", "pr"],
+      "openAction": "open-fixture-thread",
+      "sourcePrefixes": [
+        "src/renderer/views/PullRequestsOverlay/",
+        "src/renderer/hooks/usePrWriteActions"
+      ]
+    },
+    {
+      "id": "workflow",
+      "description": "GitHub Actions / workflow run viewer surface.",
+      "wireLabStages": ["base", "workflow"],
+      "openAction": "open-fixture-thread",
+      "sourcePrefixes": ["src/renderer/views/GitHubActionsView/", "src/renderer/components/git/"]
+    },
+    {
+      "id": "settings",
+      "description": "Settings overlay across desktop modal and compact mobile viewport.",
+      "wireLabStages": ["base"],
+      "openAction": "open-settings",
+      "expectedText": "General",
+      "sourcePrefixes": [
+        "src/renderer/views/SettingsOverlay/",
+        "src/renderer/components/common/mobileModals.css"
+      ]
+    },
+    {
+      "id": "fault-offline",
+      "description": "Offline/reconnecting banner and recovery resilience after socket drop.",
+      "wireLabStages": ["base", "fault-offline"],
+      "openAction": "open-fixture-thread",
+      "sourcePrefixes": ["src/renderer/state/remoteServers/", "src/host/remote/"]
+    }
+  ]
+}

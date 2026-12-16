@@ -66,6 +66,8 @@ export interface ThreadImageAuthorityOptions {
   readonly managedSession?: ManagedLoopbackImageSession | null | undefined;
   /** Defaults to the live browser bridge image readiness. */
   readonly browserReadiness?: RemoteImageReadiness | undefined;
+  /** Optional reactive server record; defaults to looking up `remoteServerId` in the store. */
+  readonly server?: RemoteServerRecord | undefined;
 }
 
 const unavailableImageUrl = () => "";
@@ -130,7 +132,10 @@ export function resolveThreadImageAuthority(
     };
   }
   if (remoteServerId !== undefined) {
-    const server = findRemoteImageServer(useRemoteServersStore.getState().servers, remoteServerId);
+    const server =
+      "server" in options
+        ? options.server
+        : findRemoteImageServer(useRemoteServersStore.getState().servers, remoteServerId);
     // A present but malformed or unknown connection never becomes an own-host image.
     if (!server) return UNAVAILABLE_AUTHORITY;
     return {
@@ -172,11 +177,8 @@ export function useThreadImageAuthority(
         threadId === undefined
           ? undefined
           : { id: threadId, ...(remoteServerId !== undefined ? { remoteServerId } : {}) },
-        { managedSession, browserReadiness },
+        { managedSession, browserReadiness, server },
       ),
-    // `server` is re-read from the store inside the resolver; it is a dependency
-    // so a connection record change recomputes the owner.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
     [threadId, remoteServerId, managedSession, browserReadiness, server],
   );
 }

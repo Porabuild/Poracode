@@ -5,6 +5,11 @@ import type { Project, ProjectLocation, Thread } from "@/shared/contracts";
 import { projectIdentityKey } from "@/shared/projectIdentity";
 import { getSqlite } from "./connection";
 import { getAsyncDatabaseWrites } from "./asyncWrites";
+import {
+  attachCachedProjectIcon,
+  attachCachedProjectIcons,
+  readProjectIconCacheEntries,
+} from "@/host/projectIcons/projectIconCache";
 import { notifyProjectThreadDataChanged } from "./projectThreadChanges";
 import { rowToThread, type ProjectRow, type ThreadRow } from "./rowMappers";
 
@@ -20,10 +25,13 @@ function activity() {
 }
 
 export function dbGetProjects(): Project[] {
-  return activity().projects();
+  return attachCachedProjectIcons(activity().projects(), getSqlite());
 }
 export function dbGetProject(id: string): Project | null {
-  return activity().project(id);
+  const project = activity().project(id);
+  return project
+    ? attachCachedProjectIcon(project, readProjectIconCacheEntries(getSqlite()))
+    : null;
 }
 export function dbFindProjectByLocation(
   location: ProjectLocation,

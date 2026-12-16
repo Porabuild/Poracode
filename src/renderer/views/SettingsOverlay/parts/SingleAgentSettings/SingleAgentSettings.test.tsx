@@ -10,6 +10,7 @@ import type {
   Project,
 } from "@/shared/contracts";
 import { renderWithI18n as render } from "@/renderer/testUtils/i18n";
+import { pushEscapeHandler } from "@/renderer/components/layout/overlayEscapeStack";
 
 const statusesState = {
   agentStatuses: [] as AgentStatus[],
@@ -22,6 +23,15 @@ const sharedSettingsState = {
   agentSettings: {} as Record<string, Record<string, unknown>>,
   agentInstances: {} as Record<string, AgentInstanceConfig>,
   acpRegistryInstalledAgents: {} as Record<string, unknown>,
+  providerOrder: [] as string[],
+  machineScopeModes: {
+    providerOrder: "synced" as const,
+    hiddenModels: "synced" as const,
+    disabledAgents: "synced" as const,
+  },
+  machineSettings: {} as Record<string, { providerOrder?: string[] }>,
+  setProviderOrder: vi.fn<(order: string[]) => void>(),
+  setMachineProviderOrder: vi.fn<(machineId: string, order: string[]) => void>(),
   syncAcpRegistryInstalledAgents: vi.fn<(installed: InstalledAcpRegistryAgent[]) => void>(),
   setAgentDisabled: vi.fn<(kind: string, disabled: boolean) => void>(),
   setHiddenModels: vi.fn<(kind: string, hidden: string[]) => void>(),
@@ -2909,5 +2919,87 @@ describe("SingleAgentSettings", () => {
     );
     expect(refreshAgentStatusesMock).not.toHaveBeenCalled();
     expect(installAcpRegistryAgentMock).not.toHaveBeenCalled();
+  });
+
+  it("renders breadcrumb navigation and quick-switcher without prev/next buttons", () => {
+    statusesState.agentStatuses = [
+      makeStatus("claude", { label: "Claude Code", version: "2.1.347" }),
+      makeStatus("claude:zai", { label: "Claude Z.AI", version: "2.1.347" }),
+      makeStatus("codex", { label: "Codex", version: "0.177.4" }),
+      makeStatus("qoder", { label: "Qoder", version: "1.1.113" }),
+    ];
+    sharedSettingsState.disabledAgents = ["qoder"];
+    const onBackToAgents = vi.fn<() => void>();
+    const onSelectAgent = vi.fn<(kind: string) => void>();
+
+    render(
+      <SingleAgentSettings
+        agentKind="claude:zai"
+        onBackToAgents={onBackToAgents}
+        onSelectAgent={onSelectAgent}
+      />,
+    );
+
+    const nav = screen.getByRole("navigation", { name: "Agent navigation" });
+    expect(within(nav).getByRole("button", { name: "Agents" })).toBeInTheDocument();
+    const claudeButtons = within(nav).getAllByRole("button", { name: "Claude Code" });
+    expect(claudeButtons.length).toBeGreaterThanOrEqual(1);
+    expect(within(nav).getByRole("button", { name: "Switch agent" })).toHaveTextContent("Z.AI");
+    expect(within(nav).queryByRole("button", { name: /Previous|Next/i })).toBeNull();
+
+    // Quick-switcher lists active agents and separated Disabled section.
+    expect(within(nav).getByText("Disabled")).toBeInTheDocument();
+    fireEvent.click(within(nav).getByRole("button", { name: "Codex" }));
+    expect(onSelectAgent).toHaveBeenCalledWith("codex");
+
+    // Clicking parent in profile breadcrumb navigates to parent provider.
+    fireEvent.click(claudeButtons[0]!);
+    expect(onSelectAgent).toHaveBeenCalledWith("claude");
+
+    // Escape (outside inputs/dialogs) and "<- Agents" navigate back to Agents overview.
+    fireEvent.keyDown(window, { key: "Escape" });
+    expect(onBackToAgents).toHaveBeenCalledTimes(1);
+    fireEvent.click(within(nav).getByRole("button", { name: "Agents" }));
+    expect(onBackToAgents).toHaveBeenCalledTimes(2);
+  });
+
+  it("routes Escape to onBackToAgents without dismissing an outer overlay", () => {
+    statusesState.agentStatuses = [
+      makeStatus("claude", { label: "Claude Code", version: "2.1.347" }),
+    ];
+    const onBackToAgents = vi.fn<() => void>();
+    const onClose = vi.fn<() => void>();
+    const removeEscape = pushEscapeHandler(onClose);
+    try {
+      render(<SingleAgentSettings agentKind="claude" onBackToAgents={onBackToAgents} />);
+      fireEvent.keyDown(window, { key: "Escape" });
+      expect(onBackToAgents).toHaveBeenCalledTimes(1);
+      expect(onClose).not.toHaveBeenCalled();
+
+      // IME composition or focused input must not trigger back navigation, while an
+      // empty settings sidebar search input still backs out.
+      const regularInput = document.createElement("input");
+      document.body.append(regularInput);
+      regularInput.focus();
+      fireEvent.keyDown(regularInput, { key: "Escape" });
+      expect(onBackToAgents).toHaveBeenCalledTimes(1);
+
+      fireEvent.keyDown(window, { key: "Escape", isComposing: true });
+      expect(onBackToAgents).toHaveBeenCalledTimes(1);
+
+      const searchScope = document.createElement("div");
+      searchScope.setAttribute("data-poracode-find-scope", "settings");
+      const emptySearchInput = document.createElement("input");
+      searchScope.append(emptySearchInput);
+      document.body.append(searchScope);
+      emptySearchInput.focus();
+      fireEvent.keyDown(emptySearchInput, { key: "Escape" });
+      expect(onBackToAgents).toHaveBeenCalledTimes(2);
+
+      regularInput.remove();
+      searchScope.remove();
+    } finally {
+      removeEscape();
+    }
   });
 });

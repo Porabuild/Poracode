@@ -1,21 +1,15 @@
-import {
-  ArrowLeft,
-  AlertTriangle,
-  Bot,
-  Boxes,
-  PanelLeft,
-  PanelLeftClose,
-  Search,
-  Settings2,
-} from "lucide-react";
-import { useEffect, useRef, useState, type ReactNode } from "react";
+import { ArrowLeft, Bot, Boxes, PanelLeft, PanelLeftClose, Search } from "lucide-react";
+import { useEffect, useId, useRef, useState, type ReactNode } from "react";
 import { useLingui } from "@lingui/react/macro";
-import { baseAgentKind, type AgentStatus } from "@/shared/contracts";
 import { useFindFocusStore } from "@/renderer/state/findFocusStore";
-import { agentManagementHostForMachine } from "@/renderer/components/providers/settings/agentManagementHost";
+import { useRemoteServersStore } from "@/renderer/state/remoteServersStore";
 import { useSelectedMachine } from "@/renderer/state/machines";
 import { useHostSetting } from "@/renderer/state/pairedHostSettings";
-import { useRemoteServersStore } from "@/renderer/state/remoteServersStore";
+import { useHostAgentStatusPools } from "@/renderer/hooks/useHostAgentStatuses";
+import { agentManagementHostForMachine } from "@/renderer/components/providers/settings/agentManagementHost";
+import { isRetiredPickerKind } from "@/renderer/components/providers/providerManifest";
+import { agentStatusNeedsAuthAttention } from "@/shared/agentSelection";
+import { getSettingsInstalledAgents } from "@/shared/agentStatus";
 import {
   overlaySidebarColumnClass,
   overlaySidebarSurfaceClass,
@@ -23,37 +17,13 @@ import {
   sidebarFooterNavClass,
   sidebarIconRailFooterClass,
 } from "@/renderer/components/layout/sidebarChrome";
-import { providerProfileDisplayName } from "@/renderer/components/providers/providerManifest";
 import { ProviderIcon } from "@/renderer/components/providers/ProviderIcon";
 import { SidebarButton } from "@/renderer/components/common";
 import { useSidebar } from "@/renderer/views/MainView/parts/AppShell/AppShell";
 import { isDevApp, isRemoteSession, isWindows } from "@/renderer/bridge";
 import { useSettingsNavigation } from "./settingsNavigation";
 import { searchSettings } from "./settingsSearchIndex";
-import type { SettingsSection } from "./types";
-
-function profileSidebarLabel(agent: AgentStatus): string {
-  return providerProfileDisplayName(agent.label, agent.kind);
-}
-
-function renderAgentIcon(
-  agent: AgentStatus,
-  options: {
-    disabled: boolean;
-    className?: string;
-  },
-) {
-  return (
-    <ProviderIcon
-      kind={agent.kind}
-      icon={agent.icon}
-      fallbackLabel={
-        baseAgentKind(agent.kind) !== agent.kind ? profileSidebarLabel(agent) : agent.label
-      }
-      className={`${options.className ?? "size-4"} ${options.disabled ? "opacity-35" : ""}`}
-    />
-  );
-}
+import { isAgentsSection, type SettingsSection } from "./types";
 
 type SearchRow =
   | { kind: "section"; key: string; section: SettingsSection; icon: ReactNode; label: string }
@@ -70,9 +40,9 @@ type SearchRow =
 type SectionMeta = { id: SettingsSection; icon: ReactNode; label: string };
 
 /**
- * Settings navigation row. The section list is long (5 groups, ~25 rows plus the
- * expandable agents tree), so every row here uses the compact density to keep the
- * whole list reachable without scrolling.
+ * Settings navigation row. The section list is long (5 groups, ~25 rows), so
+ * every row here uses the compact density to keep the whole list reachable
+ * without scrolling.
  */
 function SettingsNavButton(props: React.ComponentProps<typeof SidebarButton>) {
   return <SidebarButton density="compact" {...props} />;
@@ -109,40 +79,28 @@ export function SettingsSidebar(props: {
   activeSection: SettingsSection;
   onSectionChange: (section: SettingsSection, anchor?: string) => void;
   onClose: () => void;
-  installedAgents: AgentStatus[];
-  attentionAgentKinds: ReadonlySet<AgentStatus["kind"]>;
 }) {
-  const { activeSection, onSectionChange, onClose, installedAgents, attentionAgentKinds } = props;
+  const { activeSection, onSectionChange, onClose } = props;
   const { t } = useLingui();
   const { isCollapsed, collapse, expand } = useSidebar();
-  const isAgentsActive =
-    activeSection === "agents" ||
-    activeSection === "acpRegistry" ||
-    activeSection === "agentsGeneral" ||
-    activeSection.startsWith("agents:");
+  const isAgentsActive = isAgentsSection(activeSection);
   const selectedMachine = useSelectedMachine();
-  const agentsConnectionKey = isAgentsActive
-    ? agentManagementHostForMachine(selectedMachine).connectionKey
-    : undefined;
-  const disabledAgents = useHostSetting(agentsConnectionKey, "disabledAgents");
-  // Instance-scoped kinds (e.g. Claude profiles "claude:<id>") nest under
-  // their base agent's sidebar entry when the base itself is installed;
-  // instance kinds without an installed base (ACP registry agents) stay
-  // top-level.
-  const installedKinds = new Set(installedAgents.map((agent) => agent.kind));
-  const nestsUnderBase = (agent: AgentStatus) => {
-    const base = baseAgentKind(agent.kind);
-    return base !== agent.kind && installedKinds.has(base);
-  };
-  const primaryAgents = installedAgents.filter((agent) => !nestsUnderBase(agent));
-  const instanceAgentsFor = (baseKind: string) =>
-    installedAgents.filter(
-      (agent) => nestsUnderBase(agent) && baseAgentKind(agent.kind) === baseKind,
-    );
+  const agentsConnectionKey = agentManagementHostForMachine(selectedMachine).connectionKey;
+  const { windows: agentStatuses, wsl: wslAgentStatuses } =
+    useHostAgentStatusPools(agentsConnectionKey);
+  const disabledAgents = useHostSetting(agentsConnectionKey, "disabledAgents") ?? [];
+  const disabledSet = new Set(disabledAgents);
+  const attentionDescriptionId = useId();
+  const hasAttention = [...agentStatuses, ...wslAgentStatuses].some(
+    (status) =>
+      !isRetiredPickerKind(status.kind) &&
+      !disabledSet.has(status.kind) &&
+      agentStatusNeedsAuthAttention(status),
+  );
   const devMode = isDevApp();
   // A remote (PWA) session reaches its host through the bridge, so it lists the
-  // same host-backed pages as the desktop: the Agents tree, Skills, MCP servers
-  // and plugins act on the paired host. Only the pages that change the desktop
+  // same host-backed pages as the desktop: Agents, Skills, MCP servers, and
+  // plugins act on the paired host. Only the pages that change the desktop
   // machine itself stay hidden (see DESKTOP_ONLY_SECTIONS).
   const remoteSession = isRemoteSession();
   const hasRemoteWindowsHost = useRemoteServersStore((state) =>
@@ -151,11 +109,7 @@ export function SettingsSidebar(props: {
   const hasWindowsHost = (!remoteSession && isWindows()) || hasRemoteWindowsHost;
 
   const openAgents = () => {
-    if (isAgentsActive) {
-      onSectionChange("general");
-      return;
-    }
-    onSectionChange(installedAgents.length > 0 ? "agentsGeneral" : "agents");
+    onSectionChange("agentsGeneral");
   };
 
   // Section filter for the expanded sidebar (driven by the global Find command).
@@ -170,11 +124,6 @@ export function SettingsSidebar(props: {
     sectionFilterRef.current?.focus();
     sectionFilterRef.current?.select();
   }, [settingsFocusToken, isCollapsed, expand]);
-  const matchesFilter = (label: string) => {
-    const needle = sectionFilter.trim().toLowerCase();
-    return needle === "" || label.toLowerCase().includes(needle);
-  };
-
   const { sectionGroups, isSectionVisible } = useSettingsNavigation();
 
   // Desktop-only sections drop out of their group on remote sessions; a group
@@ -182,147 +131,107 @@ export function SettingsSidebar(props: {
   const visibleGroups = sectionGroups
     .map((group) => ({
       ...group,
-      hasTree: group.id === "agents",
+      hasAgentsLink: group.id === "agents",
       sections: group.sections.filter((section) => isSectionVisible(section.id)),
     }))
-    .filter((group) => group.hasTree || group.sections.length > 0);
+    .filter((group) => group.hasAgentsLink || group.sections.length > 0);
 
   // When the filter has a query, the section list is replaced by a flat results
-  // list that also surfaces individual settings (see ./settingsSearchIndex). Each
-  // section's label hit and its setting hits are grouped together, in sidebar
-  // group order, with the section icon/label reused as the result "eyebrow".
+  // list that also surfaces individual settings and installed agents/profiles.
   const query = sectionFilter.trim();
-  const sectionMetaList: SectionMeta[] = sectionGroups.flatMap((group) =>
-    group.id === "agents"
-      ? [
-          { id: "agents" as SettingsSection, icon: <Bot className="size-4" />, label: t`Agents` },
-          {
-            id: "agentsGeneral" as SettingsSection,
-            icon: <Bot className="size-4" />,
-            label: t`Agents · General`,
-          },
-          ...group.sections,
-        ]
-      : group.sections,
-  );
-  const settingMatches =
-    query === ""
-      ? []
-      : searchSettings(query, t, { devMode, remoteSession, windows: hasWindowsHost });
-  const matchesBySection = new Map<string, typeof settingMatches>();
-  for (const match of settingMatches) {
-    const list = matchesBySection.get(match.section) ?? [];
-    list.push(match);
-    matchesBySection.set(match.section, list);
-  }
+  const needle = query.toLowerCase();
   const searchRows: SearchRow[] = [];
-  for (const meta of sectionMetaList) {
-    if (!isSectionVisible(meta.id)) continue;
-    if (matchesFilter(meta.label)) {
-      searchRows.push({
-        kind: "section",
-        key: `s:${meta.id}`,
-        section: meta.id,
-        icon: meta.icon,
-        label: meta.label,
-      });
+  if (query !== "") {
+    const installedAgents = getSettingsInstalledAgents(agentStatuses, wslAgentStatuses).filter(
+      (agent) => !isRetiredPickerKind(agent.kind),
+    );
+    const agentSearchMeta: SectionMeta[] = [
+      { id: "agentsGeneral", icon: <Bot className="size-4" />, label: t`Agents` },
+      { id: "acpRegistry", icon: <Boxes className="size-4" />, label: t`Agent Registry` },
+      ...installedAgents.map((agent) => ({
+        id: `agents:${agent.kind}` as SettingsSection,
+        icon: (
+          <ProviderIcon
+            kind={agent.kind}
+            icon={agent.icon}
+            fallbackLabel={agent.label}
+            className="size-4"
+          />
+        ),
+        label: agent.label,
+      })),
+    ];
+    const sectionMetaList: SectionMeta[] = sectionGroups.flatMap((group) =>
+      group.id === "agents" ? [...agentSearchMeta, ...group.sections] : group.sections,
+    );
+    const settingMatches = searchSettings(query, t, {
+      devMode,
+      remoteSession,
+      windows: hasWindowsHost,
+    });
+    const matchesBySection = new Map<string, typeof settingMatches>();
+    for (const match of settingMatches) {
+      const list = matchesBySection.get(match.section) ?? [];
+      list.push(match);
+      matchesBySection.set(match.section, list);
     }
-    for (const match of matchesBySection.get(meta.id) ?? []) {
-      searchRows.push({
-        kind: "setting",
-        key: `a:${match.anchor}`,
-        section: meta.id,
-        anchor: match.anchor,
-        icon: meta.icon,
-        sectionLabel: meta.label,
-        primary: match.snippet ?? match.title,
-      });
+    for (const meta of sectionMetaList) {
+      if (!isSectionVisible(meta.id)) continue;
+      if (meta.label.toLowerCase().includes(needle)) {
+        searchRows.push({
+          kind: "section",
+          key: `s:${meta.id}`,
+          section: meta.id,
+          icon: meta.icon,
+          label: meta.label,
+        });
+      }
+      for (const match of matchesBySection.get(meta.id) ?? []) {
+        searchRows.push({
+          kind: "setting",
+          key: `a:${match.anchor}`,
+          section: meta.id,
+          anchor: match.anchor,
+          icon: meta.icon,
+          sectionLabel: meta.label,
+          primary: match.snippet ?? match.title,
+        });
+      }
     }
   }
 
   return (
     <div className={`relative h-full ${overlaySidebarSurfaceClass}`}>
+      {hasAttention ? (
+        <span id={attentionDescriptionId} className="sr-only">
+          {t`Agents need attention`}
+        </span>
+      ) : null}
       {isCollapsed && (
         <div className="absolute inset-0 z-10 flex h-full min-h-0 flex-col items-start gap-3 pl-2 pb-1 pt-0">
           <div className="min-h-0 flex-1 space-y-0.5 overflow-y-auto">
             {visibleGroups.map((group, groupIndex) => (
               <div key={group.id} className={groupIndex > 0 ? "space-y-0.5 pt-2" : "space-y-0.5"}>
-                {group.hasTree && (
-                  <>
-                    <SettingsNavButton
-                      iconOnly
-                      icon={<Bot className="size-4" />}
-                      label={t`Agents`}
-                      isActive={isAgentsActive}
-                      onPress={openAgents}
-                    />
-                    {isAgentsActive && (
-                      <SettingsNavButton
-                        iconOnly
-                        icon={<Settings2 className="size-4" />}
-                        label={t`Agents · General`}
-                        isActive={activeSection === "agentsGeneral"}
-                        onPress={() => onSectionChange("agentsGeneral")}
-                      />
-                    )}
-                    {isAgentsActive && (
-                      <SettingsNavButton
-                        iconOnly
-                        icon={<Boxes className="size-4" />}
-                        label={t`Agent Registry`}
-                        isActive={activeSection === "acpRegistry"}
-                        onPress={() => onSectionChange("acpRegistry")}
-                      />
-                    )}
-                    {isAgentsActive &&
-                      primaryAgents.map((agent) => {
-                        const needsAttention = attentionAgentKinds.has(agent.kind);
-                        return (
-                          <div key={agent.kind} className="space-y-0.5">
-                            <SettingsNavButton
-                              iconOnly
-                              icon={
-                                <span className="relative flex size-4 items-center justify-center">
-                                  {renderAgentIcon(agent, {
-                                    disabled: disabledAgents.includes(agent.kind),
-                                  })}
-                                  {needsAttention ? (
-                                    <AlertTriangle className="absolute -right-1 -top-1 size-2.5 text-warning" />
-                                  ) : null}
-                                </span>
-                              }
-                              label={agent.label}
-                              isActive={activeSection === `agents:${agent.kind}`}
-                              onPress={() => onSectionChange(`agents:${agent.kind}`)}
-                            />
-                            {instanceAgentsFor(agent.kind).map((profile) => {
-                              const profileNeedsAttention = attentionAgentKinds.has(profile.kind);
-                              return (
-                                <SettingsNavButton
-                                  key={profile.kind}
-                                  iconOnly
-                                  className="ml-3"
-                                  icon={
-                                    <span className="relative flex size-3.5 items-center justify-center">
-                                      {renderAgentIcon(profile, {
-                                        disabled: disabledAgents.includes(profile.kind),
-                                        className: "size-3.5",
-                                      })}
-                                      {profileNeedsAttention ? (
-                                        <AlertTriangle className="absolute -right-1 -top-1 size-2.5 text-warning" />
-                                      ) : null}
-                                    </span>
-                                  }
-                                  label={profile.label}
-                                  isActive={activeSection === `agents:${profile.kind}`}
-                                  onPress={() => onSectionChange(`agents:${profile.kind}`)}
-                                />
-                              );
-                            })}
-                          </div>
-                        );
-                      })}
-                  </>
+                {group.hasAgentsLink && (
+                  <SettingsNavButton
+                    iconOnly
+                    icon={
+                      <span className="relative flex size-4 items-center justify-center">
+                        <Bot className="size-4" />
+                        {hasAttention ? (
+                          <span
+                            aria-hidden="true"
+                            className="absolute -right-0.5 -top-0.5 size-2 rounded-full bg-warning"
+                          />
+                        ) : null}
+                      </span>
+                    }
+                    label={t`Agents`}
+                    tooltip={hasAttention ? t`Agents need attention` : undefined}
+                    ariaDescribedBy={hasAttention ? attentionDescriptionId : undefined}
+                    isActive={isAgentsActive}
+                    onPress={openAgents}
+                  />
                 )}
                 {group.sections.map((section) => (
                   <SettingsNavButton
@@ -373,9 +282,11 @@ export function SettingsSidebar(props: {
               placeholder={t`Search settings`}
               value={sectionFilter}
               onChange={(event) => setSectionFilter(event.target.value)}
+              {...(sectionFilter ? { "data-overlay-escape-owner": "" } : {})}
               onKeyDown={(event) => {
                 if (event.key === "Escape" && sectionFilter) {
                   event.preventDefault();
+                  event.stopPropagation();
                   setSectionFilter("");
                 }
               }}
@@ -417,87 +328,22 @@ export function SettingsSidebar(props: {
                   <p className="px-2 pb-1 text-[10px] font-semibold uppercase tracking-wider text-muted/70">
                     {group.label}
                   </p>
-                  {group.hasTree && (
-                    <>
-                      <SettingsNavButton
-                        icon={<Bot className="size-4" />}
-                        label={t`Agents`}
-                        isActive={activeSection === "agents"}
-                        onPress={openAgents}
-                      />
-                      {isAgentsActive && (
-                        <div className="space-y-0.5 pl-4">
-                          <SettingsNavButton
-                            icon={<Settings2 className="size-4" />}
-                            label={t`General`}
-                            isActive={activeSection === "agentsGeneral"}
-                            onPress={() => onSectionChange("agentsGeneral")}
+                  {group.hasAgentsLink && (
+                    <SettingsNavButton
+                      icon={<Bot className="size-4" />}
+                      label={t`Agents`}
+                      ariaDescribedBy={hasAttention ? attentionDescriptionId : undefined}
+                      suffix={
+                        hasAttention ? (
+                          <span
+                            aria-hidden="true"
+                            className="size-2 shrink-0 rounded-full bg-warning"
                           />
-                          <SettingsNavButton
-                            icon={<Boxes className="size-4" />}
-                            label={t`Agent Registry`}
-                            isActive={activeSection === "acpRegistry"}
-                            onPress={() => onSectionChange("acpRegistry")}
-                          />
-                          {primaryAgents.map((agent) => {
-                            const agentDisabled = disabledAgents.includes(agent.kind);
-                            const needsAttention = attentionAgentKinds.has(agent.kind);
-                            return (
-                              <div key={agent.kind} className="space-y-0.5">
-                                <SettingsNavButton
-                                  icon={renderAgentIcon(agent, {
-                                    disabled: agentDisabled,
-                                  })}
-                                  label={agent.label}
-                                  suffix={
-                                    needsAttention ? (
-                                      <AlertTriangle
-                                        aria-hidden="true"
-                                        className="size-3.5 text-warning"
-                                      />
-                                    ) : null
-                                  }
-                                  className={agentDisabled ? "opacity-50" : ""}
-                                  isActive={activeSection === `agents:${agent.kind}`}
-                                  onPress={() => onSectionChange(`agents:${agent.kind}`)}
-                                />
-                                {instanceAgentsFor(agent.kind).length > 0 ? (
-                                  <div className="space-y-0.5 pl-5">
-                                    {instanceAgentsFor(agent.kind).map((profile) => {
-                                      const profileDisabled = disabledAgents.includes(profile.kind);
-                                      const profileNeedsAttention = attentionAgentKinds.has(
-                                        profile.kind,
-                                      );
-                                      return (
-                                        <SettingsNavButton
-                                          key={profile.kind}
-                                          icon={renderAgentIcon(profile, {
-                                            disabled: profileDisabled,
-                                            className: "size-3.5",
-                                          })}
-                                          label={profileSidebarLabel(profile)}
-                                          suffix={
-                                            profileNeedsAttention ? (
-                                              <AlertTriangle
-                                                aria-hidden="true"
-                                                className="size-3.5 text-warning"
-                                              />
-                                            ) : null
-                                          }
-                                          className={`text-xs ${profileDisabled ? "opacity-50" : ""}`}
-                                          isActive={activeSection === `agents:${profile.kind}`}
-                                          onPress={() => onSectionChange(`agents:${profile.kind}`)}
-                                        />
-                                      );
-                                    })}
-                                  </div>
-                                ) : null}
-                              </div>
-                            );
-                          })}
-                        </div>
-                      )}
-                    </>
+                        ) : null
+                      }
+                      isActive={isAgentsActive}
+                      onPress={openAgents}
+                    />
                   )}
                   {group.sections.map((section) => (
                     <SettingsNavButton

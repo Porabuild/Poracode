@@ -111,6 +111,18 @@ export const NON_ROUTER_PROJECT_PROCEDURES = {
     "local-shell: App Controls binds replies to the owning supervisor's live requests",
   ghMergePrAtHead:
     "local-shell: app-controls invokes this host's guarded merge directly; older supervisors reject its distinct name and no remote route exists",
+  gitStagePaths:
+    "local-shell: app-controls stages many paths in one Git process on its own supervisor; renderers use the per-path routes",
+  gitGetRangeDiff:
+    "local-shell: app-controls reads committed changes on its own supervisor; the renderer never issues it and no remote route exists",
+  gitGetLog:
+    "local-shell: app-controls reads commit history on its own supervisor; the renderer never issues it and no remote route exists",
+  ghGetWorkflowRunLog:
+    "local-shell: app-controls reads a workflow run log on its own supervisor; the renderer never issues it and no remote route exists",
+  forgeAttachPrFiles:
+    "local-shell: app-controls uploads review attachments from a checkout on its own supervisor; the renderer never issues it and no remote route exists",
+  forgeSetPrAutoMerge:
+    "local-shell: app-controls toggles merge-when-ready on its own supervisor; the renderer never issues it and no remote route exists",
 
   // The schedule coordinator invokes these helpers on its own supervisor.
   // Remote clients control schedules through the schedule registry routes.

@@ -291,6 +291,7 @@ struct RichChatComposerSelectors: View {
           get: { catalog.isTrustedPermissionSelected(configuration) },
           set: { catalog.applyTrustedPermission($0, to: &configuration) }
         ))
+        .poracodeSwitchStyle()
       case .picker:
         ForEach(catalog.visiblePermissionOptions(configuration)) { option in
           Button { catalog.applyPermissionPolicy(option.id, to: &configuration) } label: {

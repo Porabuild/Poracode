@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useEffectEvent, useState } from "react";
 import { Button, Checkbox, Disclosure, toast } from "@heroui/react";
 import { Trans, useLingui } from "@lingui/react/macro";
 import type { AgentStatus, NativeMcpSetupPayload, NativeMcpSetupStatus } from "@/shared/contracts";
@@ -15,29 +15,43 @@ function NativeMcpEnvironment({ input }: { input: NativeMcpSetupPayload }) {
   const [refresh, setRefresh] = useState(0);
   const [isExpanded, setIsExpanded] = useState(false);
   const envKey = hookEnvKey(input.env);
-  useEffect(() => {
-    if (!settingsHost.isOnline) {
-      setStatus(undefined);
-      setFailed(false);
-      return;
-    }
-    let cancelled = false;
-    setSelected([]);
-    setFailed(false);
-    settingsHost
-      .callProcedure("getNativeMcpSetup", input)
-      .then((next) => {
-        if (!cancelled) setStatus(next);
-      })
-      .catch(() => {
-        if (!cancelled) setFailed(true);
+  const loadNativeMcpSetup = useEffectEvent(
+    (
+      _hostKey: string,
+      isOnline: boolean,
+      _agentKind: string,
+      _envKey: string,
+      _refresh: number,
+    ) => {
+      let cancelled = false;
+      void Promise.resolve().then(() => {
+        if (cancelled) return;
+        if (!isOnline) {
+          setStatus(undefined);
+          setFailed(false);
+          return;
+        }
+        setSelected([]);
+        setFailed(false);
+        settingsHost
+          .callProcedure("getNativeMcpSetup", input)
+          .then((next) => {
+            if (!cancelled) setStatus(next);
+          })
+          .catch(() => {
+            if (!cancelled) setFailed(true);
+          });
       });
-    return () => {
-      cancelled = true;
-    };
-    // The parent keys this component by host, provider, and environment.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [settingsHost.key, settingsHost.isOnline, input.agentKind, envKey, refresh]);
+      return () => {
+        cancelled = true;
+      };
+    },
+  );
+  useEffect(
+    () =>
+      loadNativeMcpSetup(settingsHost.key, settingsHost.isOnline, input.agentKind, envKey, refresh),
+    [settingsHost.key, settingsHost.isOnline, input.agentKind, envKey, refresh],
+  );
 
   if (!failed && !status?.supported) return null;
   const disabled = pending || !settingsHost.isOnline;

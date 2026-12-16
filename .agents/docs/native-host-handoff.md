@@ -1,10 +1,9 @@
-# Rust cutover checkpoint, 2026-12-14
+# Rust cutover checkpoint, 2026-12-16
 
 ## Start here
 
 Branch `poracode/native-host-default`, merged with `origin/master`
-(`d0d38d390374c22e5a093edb7fd298e370300241`) at merge commit
-`4356dc00aa7d38c550861225f4a7cd2e0598ccbb`.
+(`2b8bc12e490`, `#1650`–`#1686`).
 Read `AGENTS.md`, [performance-plan.md](performance-plan.md),
 [architecture.md](architecture.md), [native-helpers.md](native-helpers.md),
 [versioning.md](versioning.md), and [rust-migration-endgame.md](rust-migration-endgame.md).
@@ -36,12 +35,29 @@ or automatic real-user profile migrations.
   `#1642` `queueEnabled` PR watch signal evaluation (`native/hostd/src/managed_pr_watch.rs`),
   and `#1649` `terminal-input` scope/size validation (`native/hostd/src/managed_listener/ws.rs`)
   alongside pre-ticket Origin + Host policy enforcement.
-- **Post-merge `#1635` & Chromium import:** `project-icon-cache:v1` uses
+- **Post-merge `#1635` / `#1674` & Chromium import:** `project-icon-cache:v1` uses
   `poracode-hostdb-writer` `app_state` RPCs (`src/host/projectIcons/projectIconCache.ts`)
-  and native hydration (`native/hostdb-writer/src/reader.rs`), leaving zero
-  `getSqlite()` calls in production `BackendDesktopServices.ts`,
-  `headlessRemoteComposition.ts`, `catalogReads.ts`, and `projectsThreads.ts`.
+  and native hydration across `read_projects`, `read_project`,
+  `read_legacy_shell_catalog`, `read_catalog_project_page`, and
+  `read_catalog_shell` (with `catalog_project_phase1` wire-byte accounting in
+  `native/hostdb-writer/src/reader.rs`), leaving zero `getSqlite()` calls in
+  production `BackendDesktopServices.ts`, `headlessRemoteComposition.ts`,
+  `catalogReads.ts`, and `projectsThreads.ts`.
   `src/main/browser/ChromiumImportService.ts` uses `poracode-hostdb-writer --chromium-import-stdio`.
+- **Adopted from `master` (`#1650`–`#1686`):** `#1654` generalized
+  `darwin-*` binary exclusion in `scripts/build-ssh-runtime-archive.mjs`;
+  `#1659` Antigravity ACP subagent/plan progress tests; `#1666` SDLC gates
+  (`typescript/no-explicit-any`, `provider-isolation-audit`, `agent-docs-integrity`
+  unpadded lists, 9 unskipped regression fixes including CIDR / Bearer redaction /
+  `prMergeLifecycle` / `sharedSettingsFile`); `#1670` `poracode-winres` Windows
+  icon/version resource embedding; `#1671`/`#1675` `github.ts` native-command
+  and PR/workflow extensions; `#1674` Rust icon parity; `#1685` CI workflow
+  scoping & fast `.po` / catalog generators.
+- **Scrollback backpressure fix (`cea3b7c0347`):**
+  `src/host/remote/server/terminalScrollbackPersistence.ts` trims pending queued
+  PTY output to `MAX_PERSISTED_TERMINAL_SCROLLBACK_CHARS` before cap checks so
+  8 concurrent multi-MB agent streams never trigger spurious global
+  `resync-required` broadcasts.
 - **Retired shims and flags:** `databaseReadWorker.cjs`, `databaseReadWorkerPath`,
   `bridge.mjs`, `intentMap.ts`, `execdPipeCustody.ts`, `nativeProcessRunner.ts`,
   `completedTurnPages.ts`, `historyReads.ts`, `legacyReadCharge.ts`,
@@ -60,7 +76,19 @@ or automatic real-user profile migrations.
 
 ## Verification status
 
-### Post-merge macOS (`4356dc00aa7`, 2026-12-14)
+### Post-merge `2b8bc12e490` macOS (2026-12-16)
+
+- `cargo fmt --manifest-path native/Cargo.toml --check`: exit 0.
+- `cargo clippy --manifest-path native/Cargo.toml --locked --all-targets --all-features -p poracode-hostd -p poracode-hostdb-writer -p poracode-git-helper -p poracode-forge-http -p poracode-terminal -p poracode-winres -- -D warnings`: exit 0.
+- `cargo test --manifest-path native/Cargo.toml --locked -p poracode-hostd -p poracode-hostdb-writer -p poracode-git-helper -p poracode-forge-http -p poracode-terminal -p poracode-winres`:
+  `poracode-hostdb-writer` (`211 passed`), `poracode-hostd` (`365+3+38 passed`),
+  `poracode-terminal` (`31+3 passed`), `poracode-winres` (`6 passed`),
+  `poracode-git-helper`, `poracode-forge-http` — all passed (`0 failed`).
+- `bun run checks --force` (`fmt:check` 9,096 files, `lint`, `typecheck` 9,938 files, `architecture:check` 9,447 files / 54,963 edges / 0 findings): exit 0.
+- `bun run closure:audit && node scripts/rust-closure-audit.mjs --strict`: exit 0 (`0` findings, `11/11` audit tests passed).
+- Targeted Vitest (`--maxWorkers=3`, freshly staged `hostd`, `hostdb-writer`, `git-helper`): `11 passed (11 files)`, `368 passed (368)` (`asyncWrites.test.ts`, `projectsThreads.test.ts`, `worktreeLinks.test.ts`, `runtimeBundleAsync.test.ts`, `github.test.ts`, `acpSubagents.test.ts`, `trustedProxy.test.ts`, `prMergeLifecycle.test.ts`, `sharedSettingsFile.test.ts`, `terminalScrollbackPersistence.test.ts`, `ChromeMcpIngress.test.ts`).
+
+### Prior macOS baseline (`4356dc00aa7`, 2026-12-14)
 
 - `cargo fmt --manifest-path native/Cargo.toml --check`: exit 0.
 - `cargo clippy --manifest-path native/Cargo.toml --locked --all-targets --all-features -p poracode-hostd -- -D warnings`: exit 0.

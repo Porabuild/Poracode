@@ -1,5 +1,6 @@
 package com.poracode.app.ui.richchat
 
+import com.poracode.app.chat.RichContentDecoder
 import com.poracode.app.chat.RichItemState
 import com.poracode.app.chat.RichItemTypes
 import com.poracode.app.chat.RichOpenRequest
@@ -7,16 +8,21 @@ import com.poracode.app.chat.RichRequestPayload
 import com.poracode.app.chat.RichRequestType
 import com.poracode.app.chat.RichRuntimeItem
 import com.poracode.app.chat.RichWireRequestId
+import com.poracode.app.chat.readRichFixture
 import com.poracode.app.model.PosixProjectLocation
+import com.poracode.app.model.RemoteJson
 import com.poracode.app.model.RemoteThread
 import com.poracode.app.model.ThreadConfig
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.add
 import kotlinx.serialization.json.buildJsonArray
-import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.jsonArray
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.put
 import kotlinx.serialization.json.putJsonArray
 import org.junit.Assert.assertEquals
@@ -453,5 +459,95 @@ class RichChatUiLogicTest {
         assertFalse(RichChatUiLogic.canTruncate(" item-1 ", "item-1"))
         assertTrue(RichChatUiLogic.canTruncate("item-1", "item-2"))
         assertTrue(RichChatUiLogic.canTruncate("item-1", null))
+    }
+
+    @Test
+    fun planToolMarkdownAndIconExtractCanonicalPlanCalls() {
+        val handoff = RichRuntimeItem(
+            id = "p-1",
+            type = RichItemTypes.TOOL_CALL,
+            state = RichItemState.COMPLETED,
+            payload = buildJsonObject {
+                put("name", "plan_handoff")
+                put("title", "Plan handoff")
+                put("kind", "other")
+                put("args", buildJsonObject { put("plan", "## Plan\n- Step 1") })
+            },
+        )
+        val review = RichRuntimeItem(
+            id = "p-2",
+            type = RichItemTypes.TOOL_CALL,
+            state = RichItemState.COMPLETED,
+            payload = buildJsonObject {
+                put("name", "plan_review")
+                put("title", "Plan review")
+                put("kind", "other")
+                put("args", buildJsonObject { put("reason", "Status:\n- **Done**"); put("checkpoint", 2) })
+                put("result", "Plan mode is on.")
+            },
+        )
+        val mcpPlan = RichRuntimeItem(
+            id = "p-3",
+            type = RichItemTypes.TOOL_CALL,
+            state = RichItemState.COMPLETED,
+            payload = buildJsonObject {
+                put("name", "plan_review")
+                put("serverId", "fixture")
+                put("args", buildJsonObject { put("reason", "MCP") })
+            },
+        )
+        val blankPlan = RichRuntimeItem(
+            id = "p-4",
+            type = RichItemTypes.TOOL_CALL,
+            state = RichItemState.COMPLETED,
+            payload = buildJsonObject {
+                put("name", "plan_handoff")
+                put("args", buildJsonObject { put("plan", "   ") })
+            },
+        )
+
+        assertEquals("## Plan\n- Step 1", RichChatUiLogic.planToolMarkdown(handoff))
+        val reviewBody = RichChatUiLogic.planToolBody(review)
+        assertEquals("Status:\n- **Done**", reviewBody?.markdown)
+        assertNotNull(reviewBody?.extraArgsJson)
+        assertEquals(buildJsonObject { put("checkpoint", 2) }, RemoteJson.parseToJsonElement(reviewBody!!.extraArgsJson!!))
+        assertEquals("Plan mode is on.", reviewBody.resultText)
+        assertNull(RichChatUiLogic.planToolMarkdown(mcpPlan))
+        assertNull(RichChatUiLogic.planToolMarkdown(blankPlan))
+        assertEquals(RichItemTypes.PLAN, activityIconKey(handoff))
+        assertEquals(RichItemTypes.PLAN, activityIconKey(review))
+        assertEquals(RichItemTypes.MCP_TOOL_CALL, activityIconKey(mcpPlan))
+
+        val fixture = readRichFixture("rich-plan-tool-body.json")
+        assertEquals("1", fixture.getValue("version").jsonPrimitive.content)
+        for (value in fixture.getValue("cases").jsonArray) {
+            val row = value.jsonObject
+            val caseName = row.getValue("name").jsonPrimitive.content
+            val item = RichContentDecoder.decodePersistedItems(JsonArray(listOf(row.getValue("item"))))!!.single()
+            val body = RichChatUiLogic.planToolBody(item)
+            val expectedMarkdown = (row["markdown"] as? JsonPrimitive)?.takeIf { it.isString }?.content
+            if (expectedMarkdown == null) {
+                assertNull(caseName, body)
+            } else {
+                assertEquals(caseName, expectedMarkdown, body?.markdown)
+                val expectedExtra = row["extraArgs"] as? JsonObject
+                if (expectedExtra == null) {
+                    assertNull(caseName, body?.extraArgsJson)
+                } else {
+                    assertNotNull(caseName, body?.extraArgsJson)
+                    assertEquals(caseName, expectedExtra, RemoteJson.parseToJsonElement(body!!.extraArgsJson!!))
+                }
+            }
+        }
+
+        val segments = activitySummarySegments(
+            listOf(
+                com.poracode.app.chat.RichVisibleTimelineNode(handoff, emptyList()),
+                com.poracode.app.chat.RichVisibleTimelineNode(review, emptyList()),
+            ),
+        )
+        assertEquals(1, segments.size)
+        assertEquals(RichItemTypes.PLAN, segments.single().iconKey)
+        assertEquals(2, segments.single().count)
     }
 }

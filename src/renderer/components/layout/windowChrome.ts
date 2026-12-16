@@ -19,3 +19,8 @@ export function hasMacWindowChrome(): boolean {
 export function hasWindowsWindowChrome(): boolean {
   return isWindows() && hasNativeWindowChrome();
 }
+
+/** titleBarOverlay window buttons exist on non-macOS Electron windows (Windows and Linux). */
+export function hasRightWindowChrome(): boolean {
+  return !isMac() && hasNativeWindowChrome();
+}
