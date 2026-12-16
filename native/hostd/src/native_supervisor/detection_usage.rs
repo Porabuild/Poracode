@@ -105,8 +105,11 @@ pub struct AgentDetectionSpec {
     pub usage_roots: &'static [&'static str],
     pub usage_field_spec: Option<UsageFieldSpecDef>,
     pub supports_one_shot: bool,
-    pub supports_acp: bool,
-    pub mcp_scope: &'static str,
+    pub supports_resume: bool,
+    pub presentation_mode: &'static str,
+    pub presentation_modes: &'static [&'static str],
+    pub mcp_scope_terminal: &'static str,
+    pub mcp_scope_gui: &'static str,
 }
 
 const STANDARD_CLAUDE_USAGE_SPEC: UsageFieldSpecDef = UsageFieldSpecDef {
@@ -143,8 +146,11 @@ pub const AGENT_DETECTION_SPECS: &[AgentDetectionSpec] = &[
         usage_roots: &[".claude/projects"],
         usage_field_spec: Some(STANDARD_CLAUDE_USAGE_SPEC),
         supports_one_shot: true,
-        supports_acp: true,
-        mcp_scope: "both",
+        supports_resume: true,
+        presentation_mode: "terminal",
+        presentation_modes: &["terminal", "gui"],
+        mcp_scope_terminal: "none",
+        mcp_scope_gui: "always",
     },
     AgentDetectionSpec {
         kind: "codex",
@@ -166,8 +172,11 @@ pub const AGENT_DETECTION_SPECS: &[AgentDetectionSpec] = &[
         usage_roots: &[".codex/sessions"],
         usage_field_spec: None,
         supports_one_shot: true,
-        supports_acp: true,
-        mcp_scope: "both",
+        supports_resume: true,
+        presentation_mode: "terminal",
+        presentation_modes: &["terminal", "gui"],
+        mcp_scope_terminal: "launch",
+        mcp_scope_gui: "launch",
     },
     AgentDetectionSpec {
         kind: "gemini",
@@ -189,8 +198,11 @@ pub const AGENT_DETECTION_SPECS: &[AgentDetectionSpec] = &[
         usage_roots: &[],
         usage_field_spec: None,
         supports_one_shot: true,
-        supports_acp: true,
-        mcp_scope: "both",
+        supports_resume: true,
+        presentation_mode: "terminal",
+        presentation_modes: &["terminal", "gui"],
+        mcp_scope_terminal: "launch",
+        mcp_scope_gui: "launch",
     },
     AgentDetectionSpec {
         kind: "copilot",
@@ -212,8 +224,11 @@ pub const AGENT_DETECTION_SPECS: &[AgentDetectionSpec] = &[
         usage_roots: &[],
         usage_field_spec: None,
         supports_one_shot: true,
-        supports_acp: true,
-        mcp_scope: "both",
+        supports_resume: true,
+        presentation_mode: "terminal",
+        presentation_modes: &["terminal", "gui"],
+        mcp_scope_terminal: "launch",
+        mcp_scope_gui: "launch",
     },
     AgentDetectionSpec {
         kind: "qwen",
@@ -235,8 +250,11 @@ pub const AGENT_DETECTION_SPECS: &[AgentDetectionSpec] = &[
         usage_roots: &[],
         usage_field_spec: None,
         supports_one_shot: true,
-        supports_acp: true,
-        mcp_scope: "both",
+        supports_resume: true,
+        presentation_mode: "terminal",
+        presentation_modes: &["terminal", "gui"],
+        mcp_scope_terminal: "launch",
+        mcp_scope_gui: "launch",
     },
     AgentDetectionSpec {
         kind: "qoder",
@@ -258,8 +276,11 @@ pub const AGENT_DETECTION_SPECS: &[AgentDetectionSpec] = &[
         usage_roots: &[],
         usage_field_spec: None,
         supports_one_shot: true,
-        supports_acp: true,
-        mcp_scope: "both",
+        supports_resume: true,
+        presentation_mode: "terminal",
+        presentation_modes: &["terminal", "gui"],
+        mcp_scope_terminal: "launch",
+        mcp_scope_gui: "launch",
     },
     AgentDetectionSpec {
         kind: "grok",
@@ -281,8 +302,11 @@ pub const AGENT_DETECTION_SPECS: &[AgentDetectionSpec] = &[
         usage_roots: &[],
         usage_field_spec: None,
         supports_one_shot: true,
-        supports_acp: true,
-        mcp_scope: "both",
+        supports_resume: true,
+        presentation_mode: "terminal",
+        presentation_modes: &["terminal", "gui"],
+        mcp_scope_terminal: "launch",
+        mcp_scope_gui: "launch",
     },
     AgentDetectionSpec {
         kind: "kimi",
@@ -304,8 +328,11 @@ pub const AGENT_DETECTION_SPECS: &[AgentDetectionSpec] = &[
         usage_roots: &[],
         usage_field_spec: None,
         supports_one_shot: true,
-        supports_acp: true,
-        mcp_scope: "both",
+        supports_resume: true,
+        presentation_mode: "terminal",
+        presentation_modes: &["terminal", "gui"],
+        mcp_scope_terminal: "launch",
+        mcp_scope_gui: "launch",
     },
     AgentDetectionSpec {
         kind: "muse",
@@ -327,8 +354,11 @@ pub const AGENT_DETECTION_SPECS: &[AgentDetectionSpec] = &[
         usage_roots: &[],
         usage_field_spec: None,
         supports_one_shot: true,
-        supports_acp: true,
-        mcp_scope: "both",
+        supports_resume: true,
+        presentation_mode: "terminal",
+        presentation_modes: &["terminal", "gui"],
+        mcp_scope_terminal: "launch",
+        mcp_scope_gui: "launch",
     },
     AgentDetectionSpec {
         kind: "antigravity",
@@ -350,8 +380,11 @@ pub const AGENT_DETECTION_SPECS: &[AgentDetectionSpec] = &[
         usage_roots: &[],
         usage_field_spec: None,
         supports_one_shot: true,
-        supports_acp: true,
-        mcp_scope: "both",
+        supports_resume: true,
+        presentation_mode: "terminal",
+        presentation_modes: &["terminal", "gui"],
+        mcp_scope_terminal: "launch",
+        mcp_scope_gui: "launch",
     },
     AgentDetectionSpec {
         kind: "commandcode",
@@ -373,8 +406,11 @@ pub const AGENT_DETECTION_SPECS: &[AgentDetectionSpec] = &[
         usage_roots: &[],
         usage_field_spec: None,
         supports_one_shot: true,
-        supports_acp: true,
-        mcp_scope: "both",
+        supports_resume: true,
+        presentation_mode: "terminal",
+        presentation_modes: &["terminal", "gui"],
+        mcp_scope_terminal: "launch",
+        mcp_scope_gui: "launch",
     },
     AgentDetectionSpec {
         kind: "opencode",
@@ -396,8 +432,11 @@ pub const AGENT_DETECTION_SPECS: &[AgentDetectionSpec] = &[
         usage_roots: &[],
         usage_field_spec: None,
         supports_one_shot: true,
-        supports_acp: true,
-        mcp_scope: "both",
+        supports_resume: true,
+        presentation_mode: "terminal",
+        presentation_modes: &["terminal", "gui"],
+        mcp_scope_terminal: "launch",
+        mcp_scope_gui: "launch",
     },
     AgentDetectionSpec {
         kind: "pi",
@@ -419,8 +458,11 @@ pub const AGENT_DETECTION_SPECS: &[AgentDetectionSpec] = &[
         usage_roots: &[],
         usage_field_spec: None,
         supports_one_shot: true,
-        supports_acp: true,
-        mcp_scope: "both",
+        supports_resume: true,
+        presentation_mode: "terminal",
+        presentation_modes: &["terminal", "gui"],
+        mcp_scope_terminal: "launch",
+        mcp_scope_gui: "launch",
     },
     AgentDetectionSpec {
         kind: "factory",
@@ -442,8 +484,11 @@ pub const AGENT_DETECTION_SPECS: &[AgentDetectionSpec] = &[
         usage_roots: &[],
         usage_field_spec: None,
         supports_one_shot: true,
-        supports_acp: true,
-        mcp_scope: "both",
+        supports_resume: true,
+        presentation_mode: "terminal",
+        presentation_modes: &["terminal", "gui"],
+        mcp_scope_terminal: "launch",
+        mcp_scope_gui: "launch",
     },
     AgentDetectionSpec {
         kind: "devin",
@@ -465,8 +510,11 @@ pub const AGENT_DETECTION_SPECS: &[AgentDetectionSpec] = &[
         usage_roots: &[],
         usage_field_spec: None,
         supports_one_shot: true,
-        supports_acp: true,
-        mcp_scope: "both",
+        supports_resume: true,
+        presentation_mode: "terminal",
+        presentation_modes: &["terminal", "gui"],
+        mcp_scope_terminal: "launch",
+        mcp_scope_gui: "launch",
     },
     AgentDetectionSpec {
         kind: "deepseek",
@@ -488,8 +536,11 @@ pub const AGENT_DETECTION_SPECS: &[AgentDetectionSpec] = &[
         usage_roots: &[],
         usage_field_spec: None,
         supports_one_shot: true,
-        supports_acp: true,
-        mcp_scope: "both",
+        supports_resume: true,
+        presentation_mode: "terminal",
+        presentation_modes: &["terminal", "gui"],
+        mcp_scope_terminal: "launch",
+        mcp_scope_gui: "launch",
     },
     AgentDetectionSpec {
         kind: "fx",
@@ -511,8 +562,11 @@ pub const AGENT_DETECTION_SPECS: &[AgentDetectionSpec] = &[
         usage_roots: &[],
         usage_field_spec: None,
         supports_one_shot: true,
-        supports_acp: true,
-        mcp_scope: "both",
+        supports_resume: true,
+        presentation_mode: "terminal",
+        presentation_modes: &["terminal", "gui"],
+        mcp_scope_terminal: "launch",
+        mcp_scope_gui: "launch",
     },
 ];
 
@@ -629,7 +683,8 @@ pub struct DetectionUsageService {
     acp_registry_url: String,
     discovery_cancelled: Arc<AtomicBool>,
     discovery_epoch: Arc<AtomicU64>,
-    accepted_statuses: Mutex<(Vec<Value>, Vec<Value>)>,
+    startup_discovery_started: Arc<AtomicBool>,
+    accepted_statuses: Arc<Mutex<(Vec<Value>, Vec<Value>)>>,
     usage_snapshots: Mutex<Vec<Value>>,
     acp_auth_ops: Mutex<HashMap<String, Arc<AtomicBool>>>,
     lsp_sessions: Mutex<HashMap<String, LspSession>>,
@@ -662,7 +717,8 @@ impl DetectionUsageService {
             acp_registry_url: ACP_REGISTRY_URL.to_owned(),
             discovery_cancelled: Arc::new(AtomicBool::new(false)),
             discovery_epoch: Arc::new(AtomicU64::new(0)),
-            accepted_statuses: Mutex::new((Vec::new(), Vec::new())),
+            startup_discovery_started: Arc::new(AtomicBool::new(false)),
+            accepted_statuses: Arc::new(Mutex::new((Vec::new(), Vec::new()))),
             usage_snapshots: Mutex::new(Vec::new()),
             acp_auth_ops: Mutex::new(HashMap::new()),
             lsp_sessions: Mutex::new(HashMap::new()),
@@ -747,7 +803,7 @@ impl DetectionUsageService {
     // ── Agent Detection & Status Cache ─────────────────────────────────
 
     fn status_cache_path(&self) -> PathBuf {
-        self.base_dir.join("cache").join("agent-status-cache.json")
+        status_cache_path_for(&self.base_dir)
     }
 
     fn read_status_cache_from_disk(&self) -> Option<(Vec<Value>, Vec<Value>)> {
@@ -759,41 +815,56 @@ impl DetectionUsageService {
         Some((cache.windows, cache.wsl))
     }
 
-    fn write_status_cache_to_disk(&self, windows: &[Value], wsl: &[Value]) {
-        let path = self.status_cache_path();
-        if let Some(parent) = path.parent() {
-            let _ = fs::create_dir_all(parent);
-        }
-        let payload = StatusCacheFile {
-            version: STATUS_CACHE_VERSION,
-            windows: windows.to_vec(),
-            wsl: wsl.to_vec(),
-        };
-        if let Ok(encoded) = serde_json::to_string(&payload) {
-            let _ = fs::write(&path, encoded);
-        }
-    }
-
     fn get_agent_statuses(&self, _params: &Value) -> Result<Value, String> {
-        if let Some((w, l)) = self.read_status_cache_from_disk() {
+        let result = if let Some((w, l)) = self.read_status_cache_from_disk() {
             if let Ok(mut guard) = self.accepted_statuses.lock() {
                 *guard = (w.clone(), l.clone());
             }
-            return Ok(json!({
+            json!({
                 "windows": w,
                 "wsl": l,
                 "fromCache": true,
-            }));
+            })
+        } else {
+            let guard = self
+                .accepted_statuses
+                .lock()
+                .unwrap_or_else(|p| p.into_inner());
+            json!({
+                "windows": guard.0,
+                "wsl": guard.1,
+                "fromCache": !guard.0.is_empty() || !guard.1.is_empty(),
+            })
+        };
+
+        if !self.discovery_cancelled.load(Ordering::Acquire)
+            && !self.startup_discovery_started.swap(true, Ordering::AcqRel)
+        {
+            let epoch = self.discovery_epoch.fetch_add(1, Ordering::SeqCst) + 1;
+            let base_dir = self.base_dir.clone();
+            let db = Arc::clone(&self.db);
+            let events = Arc::clone(&self.events);
+            let discovery_cancelled = Arc::clone(&self.discovery_cancelled);
+            let discovery_epoch = Arc::clone(&self.discovery_epoch);
+            let accepted_statuses = Arc::clone(&self.accepted_statuses);
+            let _ = thread::Builder::new()
+                .name("poracode-agent-discovery".to_owned())
+                .spawn(move || {
+                    let _ = run_native_discovery_sweep(
+                        &base_dir,
+                        &db,
+                        &events,
+                        &discovery_cancelled,
+                        &discovery_epoch,
+                        &accepted_statuses,
+                        None,
+                        epoch,
+                        "agent-detected",
+                    );
+                });
         }
-        let guard = self
-            .accepted_statuses
-            .lock()
-            .unwrap_or_else(|p| p.into_inner());
-        Ok(json!({
-            "windows": guard.0,
-            "wsl": guard.1,
-            "fromCache": !guard.0.is_empty() || !guard.1.is_empty(),
-        }))
+
+        Ok(result)
     }
 
     fn probe_selected_agent(&self, params: &Value) -> Result<Value, String> {
@@ -815,6 +886,8 @@ impl DetectionUsageService {
 
     fn cancel_agent_discovery(&self) -> Result<Value, String> {
         self.discovery_cancelled.store(true, Ordering::Release);
+        self.startup_discovery_started
+            .store(false, Ordering::Release);
         self.discovery_epoch.fetch_add(1, Ordering::SeqCst);
         let guard = self
             .accepted_statuses
@@ -838,88 +911,17 @@ impl DetectionUsageService {
                     .collect()
             });
 
-        let disabled_agents: BTreeSet<String> = self
-            .db
-            .settings()
-            .ok()
-            .and_then(|s| {
-                s["settings"]["shared-settings"]["disabledAgents"]
-                    .as_array()
-                    .cloned()
-            })
-            .map(|arr| {
-                arr.into_iter()
-                    .filter_map(|v| v.as_str().map(str::to_owned))
-                    .collect()
-            })
-            .unwrap_or_default();
-
-        let mut windows_out: Vec<Value> = Vec::new();
-        for spec in AGENT_DETECTION_SPECS {
-            if self.discovery_cancelled.load(Ordering::Acquire)
-                || self.discovery_epoch.load(Ordering::Acquire) != epoch
-            {
-                break;
-            }
-            if let Some(filter) = &scope_kinds
-                && !filter.contains(spec.kind)
-            {
-                continue;
-            }
-            let status = if disabled_agents.contains(spec.kind) {
-                json!({
-                    "kind": spec.kind,
-                    "label": spec.label,
-                    "installed": true,
-                    "authState": "unknown",
-                    "capabilities": {
-                        "supportsOneShot": spec.supports_one_shot,
-                        "supportsAcp": spec.supports_acp,
-                        "mcpScope": spec.mcp_scope,
-                        "modes": ["agent", "plan"],
-                        "approvalPolicies": [],
-                    },
-                    "envKind": if cfg!(windows) { "windows" } else { "posix" },
-                })
-            } else {
-                probe_spec_native(spec, None)
-            };
-            self.events.publish(json!({
-                "type": "agent-status-updated",
-                "status": status,
-            }));
-            windows_out.push(status);
-        }
-
-        if let Some(filter) = &scope_kinds {
-            let mut guard = self
-                .accepted_statuses
-                .lock()
-                .unwrap_or_else(|p| p.into_inner());
-            guard
-                .0
-                .retain(|s| s["kind"].as_str().is_none_or(|k| !filter.contains(k)));
-            guard.0.extend(windows_out.clone());
-            windows_out = guard.0.clone();
-        } else if let Ok(mut guard) = self.accepted_statuses.lock() {
-            guard.0 = windows_out.clone();
-        }
-
-        let wsl_out = self
-            .accepted_statuses
-            .lock()
-            .map(|g| g.1.clone())
-            .unwrap_or_default();
-
-        self.write_status_cache_to_disk(&windows_out, &wsl_out);
-        self.events.publish(json!({
-            "type": "windows-agent-statuses",
-            "statuses": windows_out,
-        }));
-        self.events.publish(json!({
-            "type": "wsl-agent-statuses",
-            "statuses": wsl_out,
-        }));
+        let (windows_out, wsl_out) = run_native_discovery_sweep(
+            &self.base_dir,
+            &self.db,
+            &self.events,
+            &self.discovery_cancelled,
+            &self.discovery_epoch,
+            &self.accepted_statuses,
+            scope_kinds,
+            epoch,
+            "agent-status-updated",
+        );
 
         Ok(json!({
             "windows": windows_out,
@@ -2238,20 +2240,155 @@ impl DetectionUsageService {
 
 // ── Generic Spec-Driven Probing & Helpers ──────────────────────────────────
 
+fn status_cache_path_for(base_dir: &Path) -> PathBuf {
+    base_dir.join("cache").join("agent-status-cache.json")
+}
+
+fn write_status_cache_to_disk_at(base_dir: &Path, windows: &[Value], wsl: &[Value]) {
+    let path = status_cache_path_for(base_dir);
+    if let Some(parent) = path.parent() {
+        let _ = fs::create_dir_all(parent);
+    }
+    let payload = StatusCacheFile {
+        version: STATUS_CACHE_VERSION,
+        windows: windows.to_vec(),
+        wsl: wsl.to_vec(),
+    };
+    if let Ok(encoded) = serde_json::to_string(&payload) {
+        let _ = fs::write(&path, encoded);
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn run_native_discovery_sweep(
+    base_dir: &Path,
+    db: &EmbeddedDb,
+    events: &EventBus,
+    discovery_cancelled: &AtomicBool,
+    discovery_epoch: &AtomicU64,
+    accepted_statuses: &Mutex<(Vec<Value>, Vec<Value>)>,
+    scope_kinds: Option<BTreeSet<String>>,
+    epoch: u64,
+    incremental_event_type: &str,
+) -> (Vec<Value>, Vec<Value>) {
+    let disabled_agents: BTreeSet<String> = db
+        .settings()
+        .ok()
+        .and_then(|s| {
+            s["settings"]["shared-settings"]["disabledAgents"]
+                .as_array()
+                .cloned()
+        })
+        .map(|arr| {
+            arr.into_iter()
+                .filter_map(|v| v.as_str().map(str::to_owned))
+                .collect()
+        })
+        .unwrap_or_default();
+
+    let mut windows_out: Vec<Value> = Vec::new();
+    for spec in AGENT_DETECTION_SPECS {
+        if discovery_cancelled.load(Ordering::Acquire)
+            || discovery_epoch.load(Ordering::Acquire) != epoch
+        {
+            break;
+        }
+        if let Some(filter) = &scope_kinds
+            && !filter.contains(spec.kind)
+        {
+            continue;
+        }
+        let status = if disabled_agents.contains(spec.kind) {
+            json!({
+                "kind": spec.kind,
+                "label": spec.label,
+                "installed": true,
+                "authState": "unknown",
+                "capabilities": build_spec_capabilities(spec),
+                "envKind": if cfg!(windows) { "windows" } else { "posix" },
+            })
+        } else {
+            probe_spec_native(spec, None)
+        };
+        events.publish(json!({
+            "type": incremental_event_type,
+            "status": status,
+        }));
+        windows_out.push(status);
+    }
+
+    if let Some(filter) = &scope_kinds {
+        let mut guard = accepted_statuses.lock().unwrap_or_else(|p| p.into_inner());
+        guard
+            .0
+            .retain(|s| s["kind"].as_str().is_none_or(|k| !filter.contains(k)));
+        guard.0.extend(windows_out);
+        windows_out = guard.0.clone();
+    } else if let Ok(mut guard) = accepted_statuses.lock() {
+        guard.0 = windows_out.clone();
+    }
+
+    let wsl_out = accepted_statuses
+        .lock()
+        .map(|g| g.1.clone())
+        .unwrap_or_default();
+
+    write_status_cache_to_disk_at(base_dir, &windows_out, &wsl_out);
+    events.publish(json!({
+        "type": "windows-agent-statuses",
+        "statuses": windows_out,
+    }));
+    events.publish(json!({
+        "type": "wsl-agent-statuses",
+        "statuses": wsl_out,
+    }));
+
+    (windows_out, wsl_out)
+}
+
 pub fn find_detection_spec(kind: &str) -> Option<&'static AgentDetectionSpec> {
     AGENT_DETECTION_SPECS.iter().find(|s| s.kind == kind)
 }
 
+pub fn build_spec_capabilities(spec: &AgentDetectionSpec) -> Value {
+    json!({
+        "models": [],
+        "efforts": [],
+        "modelEfforts": {},
+        "modes": ["agent", "plan"],
+        "approvalPolicies": [],
+        "sandboxModes": [],
+        "supportsResume": spec.supports_resume,
+        "supportsDirectInput": true,
+        "supportsOneShot": spec.supports_one_shot,
+        "liveInputMode": "terminal",
+        "presentationMode": spec.presentation_mode,
+        "presentationModes": spec.presentation_modes,
+        "mcpScope": {
+            "terminal": spec.mcp_scope_terminal,
+            "gui": spec.mcp_scope_gui,
+        },
+        "settingDefs": [],
+    })
+}
+
 pub fn probe_spec_native(spec: &AgentDetectionSpec, path_override: Option<&[PathBuf]>) -> Value {
-    let resolved_bin = spec
-        .binaries
-        .iter()
-        .find_map(|b| resolve_binary_with_search(b, path_override));
+    let resolved_bin = if path_override.is_none() && DetectionUsageService::is_mock_agents_mode() {
+        None
+    } else {
+        spec.binaries
+            .iter()
+            .find_map(|b| resolve_binary_with_search(b, path_override))
+    };
     let installed = resolved_bin.is_some();
     let version = resolved_bin
         .as_ref()
         .and_then(|bin| read_binary_version(bin, spec.version_args));
-    let auth_state = detect_auth_state_from_spec(spec);
+    let auth_state = if path_override.is_none() && DetectionUsageService::is_mock_agents_mode() {
+        "unknown"
+    } else {
+        detect_auth_state_from_spec(spec)
+    };
 
     let mut update = Map::new();
     if let Some(npm) = spec.npm_package {
@@ -2268,6 +2405,9 @@ pub fn probe_spec_native(spec: &AgentDetectionSpec, path_override: Option<&[Path
     obj.insert("kind".into(), json!(spec.kind));
     obj.insert("label".into(), json!(spec.label));
     obj.insert("installed".into(), json!(installed));
+    if let Some(bin) = &resolved_bin {
+        obj.insert("executablePath".into(), json!(bin.to_string_lossy()));
+    }
     if let Some(ver) = version {
         obj.insert("version".into(), json!(ver));
     }
@@ -2278,16 +2418,7 @@ pub fn probe_spec_native(spec: &AgentDetectionSpec, path_override: Option<&[Path
     if !update.is_empty() {
         obj.insert("update".into(), Value::Object(update));
     }
-    obj.insert(
-        "capabilities".into(),
-        json!({
-            "supportsOneShot": spec.supports_one_shot,
-            "supportsAcp": spec.supports_acp,
-            "mcpScope": spec.mcp_scope,
-            "modes": ["agent", "plan"],
-            "approvalPolicies": [],
-        }),
-    );
+    obj.insert("capabilities".into(), build_spec_capabilities(spec));
     obj.insert(
         "envKind".into(),
         json!(if cfg!(windows) { "windows" } else { "posix" }),
@@ -2712,6 +2843,14 @@ fn resolve_binary(name: &str) -> Option<PathBuf> {
             return Some(full);
         }
     }
+    if let Some(home) = user_home_dir() {
+        for rel in [".local/bin", ".bun/bin", ".cargo/bin", ".npm-global/bin"] {
+            let full = home.join(rel).join(&exe_name);
+            if full.is_file() {
+                return Some(full);
+            }
+        }
+    }
     None
 }
 
@@ -2923,5 +3062,82 @@ mod tests {
         assert_eq!(mock_status["supported"], json!(false));
         assert_eq!(mock_status["installed"], json!(false));
         assert_eq!(mock_status["canUninstall"], json!(false));
+    }
+
+    #[test]
+    fn probe_spec_native_emits_structured_mcp_scope_object() {
+        for spec in AGENT_DETECTION_SPECS {
+            let dir = tempfile::tempdir().expect("tempdir");
+            let status = probe_spec_native(spec, Some(&[dir.path().to_path_buf()]));
+            let mcp_scope = &status["capabilities"]["mcpScope"];
+            assert!(
+                mcp_scope.is_object(),
+                "mcpScope must be an object for {}",
+                spec.kind
+            );
+            let term = mcp_scope["terminal"]
+                .as_str()
+                .expect("mcpScope.terminal string");
+            let gui = mcp_scope["gui"].as_str().expect("mcpScope.gui string");
+            assert!(
+                matches!(term, "none" | "launch" | "always"),
+                "invalid mcpScope.terminal={term} for {}",
+                spec.kind
+            );
+            assert!(
+                matches!(gui, "none" | "launch" | "always"),
+                "invalid mcpScope.gui={gui} for {}",
+                spec.kind
+            );
+            assert!(
+                status["capabilities"].get("supportsAcp").is_none(),
+                "must not emit unknown supportsAcp key"
+            );
+            let modes = status["capabilities"]["presentationModes"]
+                .as_array()
+                .expect("presentationModes array");
+            assert!(modes.iter().any(|v| v == "gui"));
+        }
+    }
+
+    #[test]
+    fn get_agent_statuses_triggers_background_discovery_and_publishes_events() {
+        let (_dir, svc) = test_service();
+        let (_sub_id, rx) = svc.events.subscribe_v3(true);
+        let initial = svc
+            .dispatch("getAgentStatuses", &json!({ "wslDistros": [] }))
+            .expect("getAgentStatuses");
+        assert!(initial["windows"].is_array());
+        assert!(initial["wsl"].is_array());
+
+        let mut saw_windows = false;
+        let mut saw_wsl = false;
+        let deadline = std::time::Instant::now() + Duration::from_secs(10);
+        while !(saw_windows && saw_wsl) {
+            let remaining = deadline.saturating_duration_since(std::time::Instant::now());
+            assert!(
+                !remaining.is_zero(),
+                "timed out waiting for background discovery events"
+            );
+            if let Ok(msg) = rx.recv_timeout(remaining) {
+                let val = match msg {
+                    crate::events::BusMessage::Shared(_, v)
+                    | crate::events::BusMessage::Desktop(_, v) => v,
+                    crate::events::BusMessage::TerminalOutput(_) => continue,
+                };
+                match val["type"].as_str() {
+                    Some("windows-agent-statuses") => {
+                        let statuses = val["statuses"].as_array().expect("windows statuses array");
+                        assert_eq!(statuses.len(), AGENT_DETECTION_SPECS.len());
+                        saw_windows = true;
+                    }
+                    Some("wsl-agent-statuses") => {
+                        assert!(val["statuses"].is_array());
+                        saw_wsl = true;
+                    }
+                    _ => {}
+                }
+            }
+        }
     }
 }
