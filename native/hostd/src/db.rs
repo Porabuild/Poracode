@@ -1043,6 +1043,55 @@ impl EmbeddedDb {
         Ok(existed)
     }
 
+    /// Update `agent_kind` and `config` across every PR watch belonging to
+    /// `project_id`, publishing `pr-watch-upserted` for each modified row.
+    pub fn sync_pr_watch_agent(
+        &self,
+        project_id: &str,
+        agent_kind: &str,
+        config: &Value,
+        events: &EventBus,
+    ) -> Result<usize, String> {
+        let project_id = project_id.trim();
+        let agent_kind = agent_kind.trim();
+        if project_id.is_empty() || agent_kind.is_empty() {
+            return Err("pr watch agent sync requires projectId and agentKind".to_owned());
+        }
+        if !config.is_object() {
+            return Err("pr watch agent sync config must be an object".to_owned());
+        }
+        let config_json = serde_json::to_string(config)
+            .map_err(|error| format!("failed to serialize pr watch config: {error}"))?;
+        let conn = self.lock();
+        let changed = conn
+            .execute(
+                "UPDATE pr_watches SET agent_kind = ?1, config = ?2 WHERE project_id = ?3",
+                rusqlite::params![agent_kind, config_json, project_id],
+            )
+            .map_err(|error| format!("failed to update pr watch agent config: {error}"))?;
+        if changed > 0 {
+            let mut stmt = conn
+                .prepare(
+                    "SELECT pr_number FROM pr_watches WHERE project_id = ?1 ORDER BY pr_number ASC",
+                )
+                .map_err(|error| format!("failed to query updated pr watches: {error}"))?;
+            let pr_numbers: Vec<i64> = stmt
+                .query_map(rusqlite::params![project_id], |row| row.get(0))
+                .map_err(|error| format!("failed to read updated pr watches: {error}"))?
+                .collect::<Result<Vec<i64>, _>>()
+                .map_err(|error| format!("failed to collect updated pr watches: {error}"))?;
+            for pr_number in pr_numbers {
+                let stored = pr_watch_row_locked(&conn, project_id, pr_number);
+                events.publish(json!({
+                    "type": "pr-watch-upserted",
+                    "kind": "pr-watch-upserted",
+                    "watch": stored,
+                }));
+            }
+        }
+        Ok(changed)
+    }
+
     /// Upsert one project through the writer's `upsert_project` op, then
     /// publish `project-upserted` with the stored row under the same lock
     /// (commit order = event order).
@@ -2746,6 +2795,78 @@ mod tests {
             .find(|s| s["id"] == "sched-proj")
             .expect("proj row");
         assert_eq!(proj_listed["projectId"], json!("p1"));
+        db.clean_shutdown();
+    }
+
+    #[test]
+    fn sync_pr_watch_agent_updates_project_watches_and_allows_zero_matches() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let db = EmbeddedDb::open(&dir.path().join("state.sqlite")).expect("open db");
+        let bus = EventBus::new();
+        let (_, rx) = bus.subscribe_v3(true);
+
+        db.upsert_project(
+            &json!({
+                "id": "p1",
+                "name": "Proj 1",
+                "location": { "kind": "posix", "path": "/tmp/p1" },
+                "createdAt": "2026-01-01T00:00:00.000Z"
+            }),
+            0,
+            &bus,
+        )
+        .expect("project");
+
+        let zero = db
+            .sync_pr_watch_agent("p1", "claude", &json!({ "model": "claude-sonnet" }), &bus)
+            .expect("sync with zero watches succeeds");
+        assert_eq!(zero, 0);
+
+        db.upsert_pr_watch(
+            &json!({
+                "projectId": "p1",
+                "prNumber": 7,
+                "headBranch": "feat/test",
+                "watchEnabled": true,
+                "autoMerge": false,
+                "agentKind": "codex",
+                "config": { "model": "gpt-5" }
+            }),
+            &bus,
+        )
+        .expect("upsert pr watch");
+
+        let updated = db
+            .sync_pr_watch_agent(
+                "p1",
+                "claude",
+                &json!({ "model": "claude-sonnet", "reasoningEffort": "high" }),
+                &bus,
+            )
+            .expect("sync existing watch");
+        assert_eq!(updated, 1);
+
+        let watches = db.pr_watches().expect("pr_watches");
+        let row = &watches["prWatches"][0];
+        assert_eq!(row["agentKind"], json!("claude"));
+        assert!(
+            row["config"] == json!({ "model": "claude-sonnet", "reasoningEffort": "high" })
+                || row["config"]
+                    .as_str()
+                    .and_then(|s| serde_json::from_str::<Value>(s).ok())
+                    == Some(json!({ "model": "claude-sonnet", "reasoningEffort": "high" }))
+        );
+
+        let mut saw_upserted = false;
+        while let Ok(msg) = rx.try_recv() {
+            if let crate::events::BusMessage::Shared(_, ev) = msg
+                && ev["type"] == "pr-watch-upserted"
+                && ev["watch"]["agentKind"] == "claude"
+            {
+                saw_upserted = true;
+            }
+        }
+        assert!(saw_upserted);
         db.clean_shutdown();
     }
 }

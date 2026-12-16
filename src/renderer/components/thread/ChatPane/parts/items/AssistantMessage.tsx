@@ -15,8 +15,14 @@ import { PixelLoader } from "@/renderer/components/common/PixelLoader";
 import { useAppStore } from "@/renderer/state/appStore";
 import { useShallow } from "zustand/react/shallow";
 import { formatMessageTimestamp } from "@/renderer/utils/formatTime";
-import type { RuntimeStreamRetention } from "@/renderer/state/slices/runtimeStreamRetention";
-import { HYDRATED_STREAM_HEAD_CHARS } from "@/renderer/state/slices/runtimeStreamRetention";
+import type {
+  LiveStreamTailCache,
+  RuntimeStreamRetention,
+} from "@/renderer/state/slices/runtimeStreamRetention";
+import {
+  getAssistantStreamTailCache,
+  HYDRATED_STREAM_HEAD_CHARS,
+} from "@/renderer/state/slices/runtimeStreamRetention";
 import {
   getRuntimeItemPayload,
   type RuntimeChatItem,
@@ -77,6 +83,9 @@ export const AssistantMessage = memo(function AssistantMessage({
   const rawText = assistantDisplayText(item);
   const isStreamText = rawText === item.streams.assistant_text;
   const retention = isStreamText ? item.streamRetention?.assistant_text : undefined;
+  const liveTailCache = isStreamText
+    ? getAssistantStreamTailCache(item, rawText.length)
+    : undefined;
   // Agents (e.g. ACP providers) can embed images directly in a message as image
   // content blocks; render them inline beneath any text.
   const imageSources = useMemo(
@@ -128,6 +137,7 @@ export const AssistantMessage = memo(function AssistantMessage({
             : undefined
         }
         {...(retention ? { retention } : {})}
+        {...(liveTailCache ? { liveTailCache } : {})}
       />
     ) : null;
   return (
@@ -207,6 +217,7 @@ function AssistantTextBody({
   text,
   isStreaming,
   retention,
+  liveTailCache,
   threadId,
   itemId,
   isTurnActive,
@@ -215,6 +226,7 @@ function AssistantTextBody({
   text: string;
   isStreaming: boolean;
   retention?: RuntimeStreamRetention;
+  liveTailCache?: LiveStreamTailCache;
   threadId: string;
   itemId: string;
   isTurnActive: boolean;
@@ -225,10 +237,16 @@ function AssistantTextBody({
   // Hydrated history has no local offsets, so also recognize its prefix notice.
   const elided =
     (retention?.elidedChars ?? 0) > 0 ||
-    text.slice(0, HYDRATED_STREAM_HEAD_CHARS).includes(RUNTIME_STREAM_ELISION_NOTICE_PREFIX);
+    (liveTailCache
+      ? liveTailCache.hasHydratedElisionNotice
+      : text.slice(0, HYDRATED_STREAM_HEAD_CHARS).includes(RUNTIME_STREAM_ELISION_NOTICE_PREFIX));
   const parts = elided
     ? undefined
-    : splitAssistantVisuals(text, isStreaming ? undefined : splitHtmlVisualFileReferences);
+    : splitAssistantVisuals(
+        text,
+        isStreaming ? undefined : splitHtmlVisualFileReferences,
+        liveTailCache,
+      );
   let nativeCount = 0;
   let htmlCount = 0;
   if (parts?.some((part) => part.kind !== "markdown")) {
@@ -281,6 +299,7 @@ function AssistantTextBody({
       isStreaming={isStreaming}
       initialRevealKey={initialRevealKey}
       {...(retention ? { retention } : {})}
+      {...(liveTailCache ? { liveTailCache } : {})}
     />
   );
 }
@@ -288,7 +307,11 @@ function AssistantTextBody({
 function splitAssistantVisuals(
   text: string,
   splitFileReferences: SplitHtmlVisualFileReferences | undefined,
+  liveTailCache?: LiveStreamTailCache,
 ): (InlineVisualPart | HtmlVisualFilePart)[] | undefined {
+  if (liveTailCache && !liveTailCache.hasInlineVisualMarker) {
+    return splitFileReferences?.(text);
+  }
   if (!text.includes("poracode-html-v") && !text.includes("poracode-visual-v")) {
     return splitFileReferences?.(text);
   }
@@ -304,15 +327,17 @@ function AssistantProseTextBody({
   text,
   isStreaming,
   retention,
+  liveTailCache,
   initialRevealKey,
 }: {
   text: string;
   isStreaming: boolean;
   retention?: RuntimeStreamRetention;
+  liveTailCache?: LiveStreamTailCache;
   initialRevealKey: string | undefined;
 }) {
   const readerFollow = useContext(ChatReaderFollowContext);
-  const body = useWindowedAssistantText(text, isStreaming, retention, readerFollow);
+  const body = useWindowedAssistantText(text, isStreaming, retention, readerFollow, liveTailCache);
   return body.window ? (
     <WindowedPlainText
       text={body.window.text}

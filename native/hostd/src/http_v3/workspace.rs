@@ -1605,9 +1605,38 @@ fn handle_pr_watch_agent_sync(req: &V3Request<'_>, ctx: &V3DispatchContext<'_>) 
         Ok(v) => v,
         Err(resp) => return resp,
     };
-    match db.execute_op("patch_pr_watch_runtime", &body) {
+    let Some(project_id) = body
+        .get("projectId")
+        .and_then(Value::as_str)
+        .filter(|s| !s.trim().is_empty())
+    else {
+        return V3Response::error(
+            400,
+            "invalid_pr_watch",
+            "pr watch agent sync requires projectId",
+        );
+    };
+    let Some(agent_kind) = body
+        .get("agentKind")
+        .and_then(Value::as_str)
+        .filter(|s| !s.trim().is_empty())
+    else {
+        return V3Response::error(
+            400,
+            "invalid_pr_watch",
+            "pr watch agent sync requires agentKind",
+        );
+    };
+    let Some(config) = body.get("config").filter(|v| v.is_object()) else {
+        return V3Response::error(
+            400,
+            "invalid_pr_watch",
+            "pr watch agent sync requires config object",
+        );
+    };
+    match db.sync_pr_watch_agent(project_id, agent_kind, config, ctx.events) {
         Ok(_) => V3Response::json(200, json!({ "ok": true })),
-        Err(err) => V3Response::error(400, &err.code, &err.message),
+        Err(message) => V3Response::error(400, "invalid_pr_watch", &message),
     }
 }
 

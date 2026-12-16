@@ -94,7 +94,7 @@ function itemArtifacts(
   if (item.type === "assistant_message") {
     const rawText = assistantDisplayText(item);
     const text = formatter ? formatter(rawText) : rawText;
-    if (text.includes("[")) {
+    if (text.includes("](") || text.includes("]:")) {
       const tree = parser.parse(text) as MarkdownNode;
       const definitions = new Map<string, string>();
       function collectDefinitions(node: MarkdownNode) {

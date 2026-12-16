@@ -205,4 +205,14 @@ describe("selectThreadVideos with history index", () => {
       "Newer",
     ]);
   });
+
+  it("skips markdown parsing on thousands of bracketed non-link markers while keeping link and html video matches", () => {
+    const bracketLoad = Array.from(
+      { length: 10_000 },
+      (_, idx) => `[slw-t1-text-${idx}] xxxxxxxxxx`,
+    ).join(" ");
+    expect(collectThreadVideos([message("brackets", bracketLoad)])).toEqual([]);
+    const refMsg = message("ref", "Watch [Clip][v]\n\n[v]: demo.mp4");
+    expect(collectThreadVideos([refMsg]).map((v) => v.name)).toEqual(["Clip"]);
+  });
 });

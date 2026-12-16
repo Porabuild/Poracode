@@ -43,7 +43,12 @@ export function extractMarkdownGalleryImages(
   resolvers: ThreadGalleryResolvers = {},
   recordLocalUrl?: (url: string, src: string) => void,
 ): ThreadGalleryImage[] {
-  if (!text || (!text.includes("![") && !text.toLowerCase().includes("<img"))) return [];
+  if (
+    !text ||
+    (!text.includes("![") && !(text.includes("<") && text.toLowerCase().includes("<img")))
+  ) {
+    return [];
+  }
   type Candidate = { index: number; alt: string; rawUrl: string; fromHtml: boolean };
   const candidates: Candidate[] = [];
   const rewriteOptions: MarkdownLocalImageOptions = {

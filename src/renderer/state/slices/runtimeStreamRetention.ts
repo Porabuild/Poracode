@@ -1,4 +1,9 @@
-import { HEAD_CHARS, TAIL_CHARS, elisionNotice } from "@/shared/runtimeStreamRetentionPolicy";
+import {
+  HEAD_CHARS,
+  RUNTIME_STREAM_ELISION_NOTICE_PREFIX,
+  TAIL_CHARS,
+  elisionNotice,
+} from "@/shared/runtimeStreamRetentionPolicy";
 
 /**
  * Host history is an opaque string. Its one generated elision notice lies
@@ -257,6 +262,81 @@ export function readRetainedStreamTail(stream: RetainedRuntimeStream, maxChars: 
   const tail = pending.length === 0 ? retention.tailText : retention.tailText + pending;
   const limit = Math.max(0, maxChars);
   return tail.slice(Math.max(0, tail.length - limit));
+}
+
+export interface LiveStreamTailCache {
+  readonly length: number;
+  readonly tailText: string;
+  readonly hasHydratedElisionNotice: boolean;
+  readonly hasInlineVisualMarker: boolean;
+}
+
+const LIVE_TAIL_CACHE_MIN_CHARS = 65_536;
+const LIVE_TAIL_RETAIN_CHARS = 16_384;
+const LIVE_TAIL_MAX_CHARS = 24_576;
+const LIVE_TAIL_MARKER_OVERLAP_CHARS = 32;
+
+const assistantStreamTailCache = new WeakMap<object, LiveStreamTailCache>();
+
+function hasInlineVisualMarkerText(text: string): boolean {
+  return text.includes("poracode-html-v") || text.includes("poracode-visual-v");
+}
+
+/**
+ * Maintain a small flat tail window and scan flags for large live
+ * `assistant_text` streams so renders never flatten multi-megabyte `ConsString`
+ * chains on each incoming delta.
+ */
+export function recordAssistantStreamTailCache(
+  prevItem: object,
+  nextItem: object,
+  prevText: string,
+  delta: string,
+  nextText: string,
+  replace: boolean,
+): void {
+  if (nextText.length < LIVE_TAIL_CACHE_MIN_CHARS) return;
+  if (!replace) {
+    const prev = assistantStreamTailCache.get(prevItem);
+    if (prev && prev.length === prevText.length) {
+      const overlap = prev.tailText.slice(
+        Math.max(0, prev.tailText.length - LIVE_TAIL_MARKER_OVERLAP_CHARS),
+      );
+      const hasInlineVisualMarker =
+        prev.hasInlineVisualMarker || hasInlineVisualMarkerText(overlap + delta);
+      let tailText = prev.tailText + delta;
+      if (tailText.length > LIVE_TAIL_MAX_CHARS) {
+        tailText = flatten(tailText.slice(tailText.length - LIVE_TAIL_RETAIN_CHARS));
+      }
+      assistantStreamTailCache.set(nextItem, {
+        length: nextText.length,
+        tailText,
+        hasHydratedElisionNotice: prev.hasHydratedElisionNotice,
+        hasInlineVisualMarker,
+      });
+      return;
+    }
+  }
+  const tailText = flatten(nextText.slice(Math.max(0, nextText.length - LIVE_TAIL_RETAIN_CHARS)));
+  const hasHydratedElisionNotice = nextText
+    .slice(0, HYDRATED_STREAM_HEAD_CHARS)
+    .includes(RUNTIME_STREAM_ELISION_NOTICE_PREFIX);
+  const hasInlineVisualMarker = hasInlineVisualMarkerText(nextText);
+  assistantStreamTailCache.set(nextItem, {
+    length: nextText.length,
+    tailText,
+    hasHydratedElisionNotice,
+    hasInlineVisualMarker,
+  });
+}
+
+/** Return cached live tail metadata when it matches the item's active text length. */
+export function getAssistantStreamTailCache(
+  item: object,
+  textLength: number,
+): LiveStreamTailCache | undefined {
+  const entry = assistantStreamTailCache.get(item);
+  return entry && entry.length === textLength ? entry : undefined;
 }
 
 /**
