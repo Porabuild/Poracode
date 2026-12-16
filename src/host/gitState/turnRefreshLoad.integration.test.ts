@@ -57,20 +57,25 @@ const UNREACHABLE_FORGE_URL = "https://127.0.0.1:1/owner/repo.git";
 const MISSING_COMMIT = "1".repeat(40);
 
 function git(cwd: string, ...args: string[]): string {
-  return execFileSync("git", ["-c", "commit.gpgsign=false", ...args], {
-    cwd,
-    // Read per call: the isolation stubs are installed in `beforeAll`.
-    env: {
-      ...process.env,
-      GIT_TERMINAL_PROMPT: "0",
-      GIT_AUTHOR_NAME: "Load Test",
-      GIT_AUTHOR_EMAIL: "load@test.invalid",
-      GIT_COMMITTER_NAME: "Load Test",
-      GIT_COMMITTER_EMAIL: "load@test.invalid",
+  // Prevent detached `git maintenance` / `gc --auto` (`worktree prune`) from racing worktree setup.
+  return execFileSync(
+    "git",
+    ["-c", "commit.gpgsign=false", "-c", "maintenance.auto=false", "-c", "gc.auto=0", ...args],
+    {
+      cwd,
+      // Read per call: the isolation stubs are installed in `beforeAll`.
+      env: {
+        ...process.env,
+        GIT_TERMINAL_PROMPT: "0",
+        GIT_AUTHOR_NAME: "Load Test",
+        GIT_AUTHOR_EMAIL: "load@test.invalid",
+        GIT_COMMITTER_NAME: "Load Test",
+        GIT_COMMITTER_EMAIL: "load@test.invalid",
+      },
+      encoding: "utf8",
+      stdio: ["ignore", "pipe", "pipe"],
     },
-    encoding: "utf8",
-    stdio: ["ignore", "pipe", "pipe"],
-  }).trim();
+  ).trim();
 }
 
 interface Meter {
@@ -379,10 +384,14 @@ describe("post-turn git refresh under load (real git)", () => {
       bareRemote = join(root, "worktrees-remote.git");
       mainRepo = join(root, "worktrees-main");
       git(root, "init", "--bare", "-b", "main", bareRemote);
+      git(bareRemote, "config", "maintenance.auto", "false");
+      git(bareRemote, "config", "gc.auto", "0");
       mkdirSync(mainRepo);
       git(mainRepo, "init", "-b", "main");
       // Exercise competing config writers even on Git versions that wait for a lock.
       git(mainRepo, "config", "core.configLockTimeout", "0");
+      git(mainRepo, "config", "maintenance.auto", "false");
+      git(mainRepo, "config", "gc.auto", "0");
       git(mainRepo, "remote", "add", "origin", bareRemote);
       git(mainRepo, "commit", "--allow-empty", "-m", "initial");
       git(mainRepo, "push", "-u", "origin", "main");
@@ -800,8 +809,12 @@ describe("post-turn git refresh under load (real git)", () => {
       const seed = join(root, "seed.git");
       const seedWork = join(root, "seed-work");
       git(root, "init", "--bare", "-b", "main", seed);
+      git(seed, "config", "maintenance.auto", "false");
+      git(seed, "config", "gc.auto", "0");
       mkdirSync(seedWork);
       git(seedWork, "init", "-b", "main");
+      git(seedWork, "config", "maintenance.auto", "false");
+      git(seedWork, "config", "gc.auto", "0");
       git(seedWork, "remote", "add", "origin", seed);
       git(seedWork, "commit", "--allow-empty", "-m", "initial");
       git(seedWork, "push", "origin", "main");
@@ -809,7 +822,11 @@ describe("post-turn git refresh under load (real git)", () => {
         const remote = join(root, `proj-${i}-remote.git`);
         const repo = join(root, `proj-${i}`);
         git(root, "clone", "--bare", "--quiet", seed, remote);
+        git(remote, "config", "maintenance.auto", "false");
+        git(remote, "config", "gc.auto", "0");
         git(root, "clone", "--quiet", remote, repo);
+        git(repo, "config", "maintenance.auto", "false");
+        git(repo, "config", "gc.auto", "0");
         git(repo, "commit", "--allow-empty", "-m", "local commit");
         projectPaths.push(repo);
       }
