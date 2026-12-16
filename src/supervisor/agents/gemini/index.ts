@@ -32,7 +32,7 @@ import {
 } from "../base";
 import { resolveNativeTildePath } from "../base/sessionFs";
 import { resolveAgentBinaryPath } from "../binaryResolver";
-import { resolveInstallNodePath, warnIfPluginManifestMissing } from "../plugin/installerBase";
+import { warnIfPluginManifestMissing } from "../plugin/installerBase";
 import { resolveGeminiEmptyResponseError, resolveGeminiPromptErrorReason } from "./acpErrors";
 import { createGeminiAcpSessionTransform, normalizeGeminiPermissionRequest } from "./acpTransform";
 import { buildGeminiArgs } from "./argv";
@@ -174,10 +174,7 @@ export function createGeminiAdapter(options: GeminiAdapterOptions = {}): AgentAd
     minProtocolVersion: 1,
 
     async isPluginSupported(ctx) {
-      // Native: forward.mjs runs under Electron-as-Node via a wrapper.
-      // WSL: hooks always supported; the runtime resolver probes the distro
-      // for an existing node and falls back to installing the pinned LTS if
-      // none is available. The actual install happens in `installPlugin`.
+      // The installer checks the target-specific Rust binary before publishing commands.
       void ctx;
       return true;
     },
@@ -185,9 +182,7 @@ export function createGeminiAdapter(options: GeminiAdapterOptions = {}): AgentAd
       return isGeminiPluginInstalled(ctx);
     },
     async installPlugin(ctx) {
-      const node = await resolveInstallNodePath(ctx);
-      if (!node.ok) return node;
-      const result = await installGeminiPlugin(ctx, { resolvedNodePath: node.nodePath });
+      const result = await installGeminiPlugin(ctx);
       if (!result.ok) return result;
       return { ok: true, version: result.version };
     },

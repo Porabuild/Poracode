@@ -56,6 +56,10 @@ pub struct DevinInitialize {
     pub agent_name: Option<String>,
     /// Agent version, when reported.
     pub agent_version: Option<String>,
+    /// Whether `session/load` is advertised.
+    pub load_session: bool,
+    /// Whether `session/resume` is advertised.
+    pub supports_resume: bool,
     /// Raw result object.
     pub raw: Value,
 }
@@ -339,6 +343,16 @@ impl<R: Read, W: Write> DevinClient<R, W> {
             });
         }
         let agent = result.get("agentInfo").and_then(Value::as_object);
+        let capabilities = result.get("agentCapabilities").and_then(Value::as_object);
+        let load_session = capabilities
+            .and_then(|caps| caps.get("loadSession"))
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
+        let supports_resume = capabilities
+            .and_then(|caps| caps.get("sessionCapabilities"))
+            .and_then(Value::as_object)
+            .and_then(|session_caps| session_caps.get("resume"))
+            .is_some_and(|resume| !resume.is_null());
         Ok(DevinInitialize {
             protocol_version,
             agent_name: agent
@@ -349,6 +363,8 @@ impl<R: Read, W: Write> DevinClient<R, W> {
                 .and_then(|agent| agent.get("version"))
                 .and_then(Value::as_str)
                 .map(str::to_owned),
+            load_session,
+            supports_resume,
             raw: result,
         })
     }
@@ -376,6 +392,147 @@ impl<R: Read, W: Write> DevinClient<R, W> {
             .ok_or_else(|| invalid("Devin session/new did not return a session id"))?;
         Ok(DevinSession {
             session_id: session_id.to_owned(),
+            meta: result.get("_meta").cloned(),
+            raw: result,
+        })
+    }
+
+    /// Load an existing Devin ACP session (`session/load`).
+    pub fn load_session(
+        &mut self,
+        session_id: &str,
+        request: &DevinStartSession,
+    ) -> Result<DevinSession, DevinClientError> {
+        self.load_session_with_updates(session_id, request, &mut |_| {})
+    }
+
+    /// Load an existing Devin ACP session (`session/load`) while streaming
+    /// historical `session/update` replay notifications to `on_event`.
+    pub fn load_session_with_updates(
+        &mut self,
+        session_id: &str,
+        request: &DevinStartSession,
+        on_event: &mut dyn FnMut(&DevinEvent),
+    ) -> Result<DevinSession, DevinClientError> {
+        self.open_existing_session("session/load", session_id, request, on_event)
+    }
+
+    /// Resume an existing Devin ACP session (`session/resume`).
+    pub fn resume_session(
+        &mut self,
+        session_id: &str,
+        request: &DevinStartSession,
+    ) -> Result<DevinSession, DevinClientError> {
+        self.resume_session_with_updates(session_id, request, &mut |_| {})
+    }
+
+    /// Resume an existing Devin ACP session (`session/resume`) while
+    /// streaming `session/update` notifications to `on_event`.
+    pub fn resume_session_with_updates(
+        &mut self,
+        session_id: &str,
+        request: &DevinStartSession,
+        on_event: &mut dyn FnMut(&DevinEvent),
+    ) -> Result<DevinSession, DevinClientError> {
+        self.open_existing_session("session/resume", session_id, request, on_event)
+    }
+
+    /// Close an open Devin ACP session (`session/close`).
+    pub fn close_session(&mut self, session_id: &str) -> Result<(), DevinClientError> {
+        ensure_session_id(session_id)?;
+        self.request("session/close", json!({ "sessionId": session_id }))?;
+        Ok(())
+    }
+
+    fn open_existing_session(
+        &mut self,
+        method: &str,
+        session_id: &str,
+        request: &DevinStartSession,
+        on_event: &mut dyn FnMut(&DevinEvent),
+    ) -> Result<DevinSession, DevinClientError> {
+        ensure_session_id(session_id)?;
+        if request.cwd.trim().is_empty() {
+            return Err(invalid("Devin session cwd must not be empty"));
+        }
+        let mut params = json!({
+            "sessionId": session_id,
+            "cwd": request.cwd,
+            "mcpServers": request.mcp_servers
+        });
+        if let Some(meta) = &request.meta {
+            params["_meta"] = meta.clone();
+        }
+        let id = self.reserve_id()?;
+        self.send_message(&json!({
+            "jsonrpc": "2.0",
+            "id": id,
+            "method": method,
+            "params": params
+        }))?;
+        let result = loop {
+            let raw = self.read_message()?;
+            match classify_frame(&raw)? {
+                DevinFrame::Response {
+                    id: response_id,
+                    result,
+                    error,
+                } => {
+                    if !response_matches(response_id, id) {
+                        return Err(invalid(format!(
+                            "unexpected Devin response id {response_id}, expected {id}"
+                        )));
+                    }
+                    if let Some(error) = error {
+                        return Err(parse_rpc_error(method, error));
+                    }
+                    break result
+                        .cloned()
+                        .ok_or_else(|| invalid(format!("{method} response carries no result")))?;
+                }
+                DevinFrame::Notification {
+                    method: notif_method,
+                    params: notif_params,
+                } => {
+                    if notif_method == "session/update" {
+                        if belongs_to_session(&notif_params, session_id) {
+                            for event in parse_session_update(&notif_params)? {
+                                on_event(&event);
+                            }
+                        }
+                        continue;
+                    }
+                    on_event(&DevinEvent::Notification {
+                        method: notif_method.to_owned(),
+                        params: notif_params,
+                    });
+                }
+                DevinFrame::ServerRequest {
+                    id: request_id,
+                    method: request_method,
+                    params: request_params,
+                } => {
+                    self.answer_agent_request(&request_id, request_method)?;
+                    on_event(&DevinEvent::ServerRequest {
+                        id: request_id,
+                        method: request_method.to_owned(),
+                        params: request_params,
+                        raw: raw.clone(),
+                    });
+                }
+                DevinFrame::Unknown => {}
+            }
+        };
+        let resolved_id = match result.get("sessionId") {
+            Some(value) => value
+                .as_str()
+                .filter(|resolved| !resolved.is_empty())
+                .ok_or_else(|| invalid(format!("Devin {method} returned an empty sessionId")))?
+                .to_owned(),
+            None => session_id.to_owned(),
+        };
+        Ok(DevinSession {
+            session_id: resolved_id,
             meta: result.get("_meta").cloned(),
             raw: result,
         })
@@ -1272,5 +1429,60 @@ mod tests {
             }
             other => panic!("expected a tool call, got {other:?}"),
         }
+    }
+
+    #[test]
+    fn initialize_capabilities_and_session_load_resume_close_work() {
+        let mut client = scripted(&[
+            response(
+                1,
+                json!({
+                    "protocolVersion": 1,
+                    "agentCapabilities": {
+                        "loadSession": true,
+                        "sessionCapabilities": { "resume": {} }
+                    }
+                }),
+            ),
+            update(json!({
+                "sessionUpdate": "agent_message_chunk",
+                "content": { "type": "text", "text": "replayed" }
+            })),
+            response(2, json!({ "_meta": { "restored": true } })),
+            response(3, json!({ "sessionId": "session-resumed" })),
+            response(4, json!({})),
+        ]);
+        let init = client.initialize("poracode", "0.1.0").expect("initialize");
+        assert!(init.load_session);
+        assert!(init.supports_resume);
+
+        let mut replayed = Vec::new();
+        let loaded = client
+            .load_session_with_updates(
+                "session-1",
+                &DevinStartSession::new("/work/project"),
+                &mut |event| replayed.push(event.clone()),
+            )
+            .expect("session/load");
+        assert_eq!(loaded.session_id, "session-1");
+        assert!(matches!(
+            replayed.first(),
+            Some(DevinEvent::TextDelta { text, .. }) if text == "replayed"
+        ));
+
+        let resumed = client
+            .resume_session("session-1", &DevinStartSession::new("/work/project"))
+            .expect("session/resume");
+        assert_eq!(resumed.session_id, "session-resumed");
+
+        client
+            .close_session("session-resumed")
+            .expect("session/close");
+
+        let messages = written_messages(client.writer());
+        assert_eq!(messages[1]["method"], "session/load");
+        assert_eq!(messages[1]["params"]["sessionId"], "session-1");
+        assert_eq!(messages[2]["method"], "session/resume");
+        assert_eq!(messages[3]["method"], "session/close");
     }
 }

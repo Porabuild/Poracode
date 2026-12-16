@@ -13,11 +13,14 @@ import { RemoteHttpError } from "../auth";
 
 // writeProjectFile passes the experiment-ownership gate before reaching the
 // supervisor; give it a readable (experiment-free) durable state.
-vi.mock("@/host/db", async (importOriginal) => ({
-  ...(await importOriginal<Record<string, unknown>>()),
-  dbGetState: vi.fn<() => string | null>(() => null),
-  dbGetProjects: () => [{ id: "project-1", location: { kind: "posix", path: "/repo" } }],
-  dbGetThreads: () => [],
+vi.mock("@/host/db/asyncReads", async (original) => ({
+  ...(await original<Record<string, unknown>>()),
+  readDatabaseAsync: async (op: string) => {
+    const projects = [{ id: "project-1", location: { kind: "posix", path: "/repo" } }];
+    if (op === "experimentAuthority") return { raw: null, projects, threads: [], thread: null };
+    if (op === "locationRegistry") return { projects, worktrees: [] };
+    throw new Error("Unexpected read " + op);
+  },
 }));
 
 const LOCATION = { kind: "posix", path: "/repo" } as const;
@@ -67,9 +70,12 @@ function createContext(
     },
   });
   return {
-    options: { callSupervisor } as RemoteServerContext["options"],
+    options: {
+      callSupervisor,
+      managedRouteDispatch: async () => ({ sessionId: "session-1" }),
+    },
     security: { requireBearer, requireBearerSession },
-  } as RemoteServerContext;
+  } as unknown as RemoteServerContext;
 }
 
 function writeConflictError(): Error {

@@ -9,7 +9,7 @@ import {
   RemoteAccessServer,
   type RemoteAccessServerInfo,
   type RemoteAccessServerOptions,
-} from "../RemoteAccessServer";
+} from "../RemoteAccessServer.testFixtures";
 
 vi.mock("@/host/db", () => {
   const appState = new Map<string, string>();

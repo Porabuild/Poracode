@@ -228,6 +228,29 @@ describe("one-shot banner fencing", () => {
       spawnAgent({ command: process.execPath, args: ["-e", script] }, "", 30_000),
     ).resolves.toBe("Fix WSL cold-boot thread titles");
   });
+
+  it("transfers unterminated Unicode stdin and applies an exact, string-only environment", async () => {
+    vi.stubEnv("ONE_SHOT_INHERITED_ENV", "remove-me");
+    const input = "final prompt: café 雪";
+    const script = [
+      "let value = ''",
+      "process.stdin.setEncoding('utf8')",
+      "process.stdin.on('data', chunk => value += chunk)",
+      "process.stdin.on('end', () => process.stdout.write(JSON.stringify({ value, override: process.env.ONE_SHOT_OVERRIDE, inherited: process.env.ONE_SHOT_INHERITED_ENV })))",
+    ].join(";");
+    const env = {
+      ONE_SHOT_OVERRIDE: "set",
+      ONE_SHOT_INHERITED_ENV: undefined,
+    } as unknown as Record<string, string>;
+
+    try {
+      await expect(
+        spawnAgent({ command: process.execPath, args: ["-e", script], env }, input, 30_000),
+      ).resolves.toBe(JSON.stringify({ value: input, override: "set" }));
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
 });
 
 describe("spawnAgent stdin teardown", () => {
@@ -244,5 +267,20 @@ describe("spawnAgent stdin teardown", () => {
         30_000,
       ),
     ).rejects.toThrow("Agent exited with code 3");
+  });
+
+  it("escalates a timed out command that ignores SIGTERM", async () => {
+    const startedAt = performance.now();
+    await expect(
+      spawnAgent(
+        {
+          command: process.execPath,
+          args: ["-e", "process.on('SIGTERM', () => {}); setInterval(() => {}, 1000)"],
+        },
+        "",
+        50,
+      ),
+    ).rejects.toThrow("Agent timed out");
+    expect(performance.now() - startedAt).toBeLessThan(6_000);
   });
 });

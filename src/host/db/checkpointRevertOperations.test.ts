@@ -11,7 +11,8 @@ import {
   dbClaimCheckpointRevertOperation,
   dbGetCheckpointRevertOperation,
   dbUpdateCheckpointRevertPhases,
-} from "./checkpointRevertOperations";
+} from "@/host/db/checkpointRevert.testFixtures";
+
 import { nativeBindingEnv, sqliteAvailable } from "./runtimeItems.testFixtures";
 
 describe.skipIf(!sqliteAvailable)("checkpoint revert phase updates", () => {

@@ -10,9 +10,13 @@ import {
   type AppThreadTransferResult,
 } from "@/shared/contracts/appThreadTransfer";
 import { canTransferThread } from "@/shared/threadTransfer";
-import { dbAssertNoRunningCheckpointRevert, dbGetThread, dbUpdateThreadMetadata } from "@/host/db";
+import { dbAssertNoRunningCheckpointRevert, dbUpdateThreadMetadata } from "@/host/db";
 import type { SupervisorClient } from "@/host/supervisor/SupervisorClient";
-import { applyThreadMetadataCommand } from "@/host/remote/server/threadMetadataCommands";
+import { z } from "zod";
+import { threadSchema } from "@/shared/contracts/thread";
+import { readDatabaseAsync } from "@/host/db/asyncReads";
+import { bindNativeStorage } from "@/host/db/nativeStorage";
+import { ownerSchema } from "@/host/db/threadWorkspaceGrants";
 import { assertRemoteThreadStartExperimentSafe } from "@/host/remote/experimentOwnership";
 import {
   commandOutcomeUncertainAfterEffect,
@@ -20,11 +24,16 @@ import {
 } from "@/host/remote/server/remoteCommandIdempotency";
 
 /** The desktop client already holds the applicable pairing grants for both hosts. */
+const sourceSchema = z.strictObject({ thread: threadSchema, owner: ownerSchema }).nullable();
+async function transferSource(id: string) {
+  return sourceSchema.parse(await bindNativeStorage().request("read_transfer_source", { id }));
+}
+
 export async function runDesktopAppThreadTransfer(
   sourceHostId: string,
   input: AppThreadTransferInput,
   requestNative: (request: BackendNativeRequest) => Promise<unknown>,
-  archiveSource: (source: Thread) => Promise<boolean>,
+  archiveSource: (source: Thread, owner: string) => Promise<boolean>,
 ): Promise<AppThreadTransferResult> {
   let reconciling = false;
   const call = async (ids?: {
@@ -59,7 +68,8 @@ export async function runDesktopAppThreadTransfer(
     return result;
   };
   if (input.action !== "move") {
-    if (!dbGetThread(input.threadId)) throw new Error("The source thread does not exist.");
+    if (!(await readDatabaseAsync("thread", [input.threadId])))
+      throw new Error("The source thread does not exist.");
     const result = await call();
     if ("type" in result) throw new Error(result.message);
     return result;
@@ -83,10 +93,11 @@ export async function runDesktopAppThreadTransfer(
     },
     isRetryableResult: (response) => !reconciling && "type" in response,
     operation: async (markDispatched) => {
-      const source = dbGetThread(input.threadId);
+      const receipt = reconciling ? null : await transferSource(input.threadId);
+      const source = receipt?.thread;
       if (!reconciling && (!source || source.archived))
         throw new Error("Choose a saved, non-archived source thread.");
-      if (!reconciling) assertRemoteThreadStartExperimentSafe(input.threadId);
+      if (!reconciling) await assertRemoteThreadStartExperimentSafe(input.threadId);
       markDispatched();
       try {
         const moved = await call(ids);
@@ -96,16 +107,22 @@ export async function runDesktopAppThreadTransfer(
         }
         if (moved.action !== "move") throw new Error("The desktop did not confirm the move.");
         if (reconciling) {
-          return { ...moved, sourceArchived: dbGetThread(input.threadId)?.archived === true };
+          return {
+            ...moved,
+            sourceArchived:
+              (await readDatabaseAsync("thread", [input.threadId]))?.archived === true,
+          };
         }
-        if (!source) throw new Error("The source thread was removed.");
-        const sourceArchived = await archiveSource(source).catch((error: unknown) => {
-          console.warn(
-            "[app-controls] transfer destination saved but source archive failed:",
-            error,
-          );
-          return dbGetThread(source.id)?.archived === true;
-        });
+        if (!source || !receipt) throw new Error("The source thread was removed.");
+        const sourceArchived = await archiveSource(source, receipt.owner).catch(
+          async (error: unknown) => {
+            console.warn(
+              "[app-controls] transfer destination saved but source archive failed:",
+              error,
+            );
+            return (await readDatabaseAsync("thread", [source.id]))?.archived === true;
+          },
+        );
         return { ...moved, sourceArchived };
       } catch (error) {
         const detail = error instanceof Error ? error.message : "The desktop disconnected.";
@@ -124,6 +141,7 @@ export function archiveTransferredThread(
   supervisor: Pick<SupervisorClient, "runThreadMutation" | "call">,
   source: Thread,
   publish: (threadId: string) => void,
+  expectedOwner?: string,
 ): Promise<boolean> {
   return supervisor.runThreadMutation(source.id, async () => {
     const sameThread = (current: Thread | null): current is Thread =>
@@ -137,11 +155,18 @@ export function archiveTransferredThread(
       current.agentInstanceId === source.agentInstanceId &&
       current.updatedAt === source.updatedAt &&
       isDeepStrictEqual(current.sessionRef, source.sessionRef);
-    const current = dbGetThread(source.id);
+    const original = await transferSource(source.id);
+    if (!original || (expectedOwner !== undefined && original.owner !== expectedOwner))
+      return false;
+    const current = original.thread;
+    async function readCurrent() {
+      const row = await transferSource(source.id);
+      return row?.owner === original?.owner ? (row?.thread ?? null) : null;
+    }
     if (sameThread(current) && current.archived) return true;
     if (!matches(current) || !canTransferThread(current)) return false;
-    assertRemoteThreadStartExperimentSafe(source.id);
-    dbAssertNoRunningCheckpointRevert([source.id]);
+    await assertRemoteThreadStartExperimentSafe(source.id);
+    await dbAssertNoRunningCheckpointRevert([source.id]);
     const snapshots = await supervisor.call("getThreadSnapshots", {});
     const live = snapshots.find((snapshot) => snapshot.threadId === source.id);
     if (
@@ -150,12 +175,14 @@ export function archiveTransferredThread(
     ) {
       return false;
     }
-    const beforeClose = dbGetThread(source.id);
+    const beforeClose = await readCurrent();
     if (!matches(beforeClose) || !canTransferThread(beforeClose)) return false;
     const { confirmed } = await supervisor.call("closeThreadConfirmed", { threadId: source.id });
-    if (!confirmed || !matches(dbGetThread(source.id))) return false;
-    const archived = dbUpdateThreadMetadata(source.id, (thread) =>
-      applyThreadMetadataCommand(thread, { kind: "archive", threadId: source.id }),
+    if (!confirmed || !matches(await readCurrent())) return false;
+    const archived = await dbUpdateThreadMetadata(
+      { kind: "archive", threadId: source.id },
+      original.owner,
+      source,
     );
     if (!archived) return false;
     publish(source.id);

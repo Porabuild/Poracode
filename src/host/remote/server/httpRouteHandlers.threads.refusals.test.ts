@@ -1,3 +1,5 @@
+import { startNativeTestWriter } from "@/host/db/nativeWriter.testFixtures";
+import { closeAsyncDatabaseWrites } from "@/host/db/asyncWrites";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -7,9 +9,10 @@ import {
   REMOTE_PROTOCOL_VERSION_HEADER_VALUE,
 } from "@/shared/remote";
 import type { RuntimeEvent } from "@/shared/contracts";
-import { closeDatabase, initDatabase } from "@/host/db";
-import { getSqlite } from "@/host/db/connection";
-import { dbUpsertProject, dbUpsertThread } from "@/host/db/projectsThreads";
+import { closeDatabase } from "@/host/db";
+import { initDatabase, getSqlite } from "@/host/db/connection";
+import { dbUpsertThread } from "@/host/db/threadWrites.testFixtures";
+import { dbUpsertProject } from "@/host/db/projectWrites.testFixtures";
 import { nativeBindingEnv, sqliteAvailable, testThread } from "@/host/db/runtimeItems.testFixtures";
 import { dbApplyThreadRuntimeEvents } from "@/host/db/runtimeItems";
 import {
@@ -27,7 +30,7 @@ import {
   RemoteAccessServer,
   type RemoteAccessServerInfo,
   type RemoteAccessServerOptions,
-} from "../RemoteAccessServer";
+} from "../RemoteAccessServer.testFixtures";
 
 /**
  * These routes expose retryable persistence refusals as HTTP 503. Checkpoint
@@ -87,6 +90,7 @@ describe.skipIf(!sqliteAvailable)("thread route persistence-refusal mapping", ()
     if (nativeBindingEnv) process.env.PORACODE_BETTER_SQLITE3_NATIVE_BINDING = nativeBindingEnv;
     dir = mkdtempSync(join(tmpdir(), "poracode-route-refusals-"));
     initDatabase(join(dir, "state.sqlite"));
+    await startNativeTestWriter(join(dir, "state.sqlite"));
     dbUpsertProject(
       {
         id: "project-1",
@@ -127,6 +131,7 @@ describe.skipIf(!sqliteAvailable)("thread route persistence-refusal mapping", ()
 
   afterEach(async () => {
     await server.dispose();
+    await closeAsyncDatabaseWrites();
     closeDatabase();
     rmSync(dir, { recursive: true, force: true });
     delete process.env.PORACODE_BETTER_SQLITE3_NATIVE_BINDING;
@@ -218,7 +223,7 @@ describe.skipIf(!sqliteAvailable)("thread route persistence-refusal mapping", ()
     markRuntimeRebaseDropped(THREAD);
     markRuntimeRebaseDropped(otherThread);
     const secondToken = await exchangePairingUrl(
-      server.issueIndependentPairingUrl("Second client"),
+      await server.issueIndependentPairingUrl("Second client"),
     );
 
     for (const clientToken of [token, secondToken]) {
@@ -239,6 +244,26 @@ describe.skipIf(!sqliteAvailable)("thread route persistence-refusal mapping", ()
         expect(body.error.message).not.toContain(otherThread);
       }
     }
+  });
+
+  it("replays a checkpoint receipt over HTTP and rejects a retargeted retry before dispatch", async () => {
+    const path = "/api/threads/" + THREAD + "/checkpoint-revert";
+    const body = { checkpointItemId: "cut", operationKey: "op-http-1" };
+    const extra = { "x-poracode-command-id": "checkpoint-revert:op-http-1" };
+    const first = await post(path, body, extra);
+    expect(first.status).toBe(200);
+    await expect(first.json()).resolves.toMatchObject({ outcome: "completed", replayed: false });
+    const retry = await post(path, body, extra);
+    expect(retry.status).toBe(200);
+    await expect(retry.json()).resolves.toMatchObject({ outcome: "completed", replayed: true });
+    for (const change of [{ checkpointItemId: "other" }, { operationKey: "op-http-2" }]) {
+      const conflict = await post(path, { ...body, ...change }, extra);
+      expect(conflict.status).toBe(409);
+      await expect(conflict.json()).resolves.toMatchObject({
+        error: { code: "command_id_conflict" },
+      });
+    }
+    expect(revertCalls).toBe(1);
   });
 
   it("maps a typed checkpoint-revert refusal to 503 and preserves the uncertain receipt", async () => {

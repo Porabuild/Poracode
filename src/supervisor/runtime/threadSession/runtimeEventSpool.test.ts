@@ -1,11 +1,9 @@
 import { spawn } from "node:child_process";
-import { existsSync, mkdtempSync, readdirSync, rmSync } from "node:fs";
-import { createRequire } from "node:module";
+import { mkdtempSync, readdirSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { dirname, join, resolve } from "node:path";
+import { join, resolve } from "node:path";
 import { once } from "node:events";
-import { expect, it } from "vitest";
-import type Database from "better-sqlite3";
+import { expect, it, vi } from "vitest";
 import type { RuntimeEvent } from "@/shared/contracts";
 import {
   captureRuntimePayloadOrigin,
@@ -42,6 +40,40 @@ it("keeps FIFO order and accounting across repeated peeks and consumption", () =
   }
 });
 
+it("appends a bounded batch atomically and preserves FIFO metadata", () => {
+  const spool = new RuntimeEventSpool();
+  try {
+    const records = [
+      { threadId: "t", event: delta("first"), bytes: 17 },
+      { threadId: "t", event: delta("second"), bytes: 23 },
+    ];
+    spool.appendBatch(records);
+    expect([spool.records, spool.bytes]).toEqual([2, 40]);
+    expect(spool.peek()).toEqual({ event: records[0]!.event, bytes: 17 });
+    expect(spool.shift()).toEqual({ event: records[0]!.event, bytes: 17 });
+    expect(spool.shift()).toEqual({ event: records[1]!.event, bytes: 23 });
+    expect([spool.records, spool.bytes]).toEqual([0, 0]);
+  } finally {
+    spool.close();
+  }
+});
+
+it("rejects over-budget batches before sending them to native storage", () => {
+  const spool = new RuntimeEventSpool();
+  const request = vi.spyOn(
+    spool as unknown as { request: (...args: unknown[]) => unknown },
+    "request",
+  );
+  try {
+    expect(() =>
+      spool.appendBatch([{ threadId: "t", event: delta("oversize"), bytes: 16 * 1024 * 1024 + 1 }]),
+    ).toThrow("byte limit");
+    expect(request).not.toHaveBeenCalled();
+  } finally {
+    spool.close();
+  }
+});
+
 it("preserves trusted origin and does not trust forged event metadata", () => {
   const spool = new RuntimeEventSpool();
   try {
@@ -70,53 +102,20 @@ it("preserves trusted origin and does not trust forged event metadata", () => {
   }
 });
 
-it("reclaims pages during steady traffic and after a large backlog drains", () => {
+it("keeps FIFO storage bounded under repeated append and consume", () => {
   const spool = new RuntimeEventSpool();
-  const db = (spool as unknown as { db: Database.Database }).db;
-  const pages = () => db.pragma("page_count", { simple: true }) as number;
   try {
-    expect(db.pragma("database_list")).toMatchObject([{ file: "" }]);
-    expect(db.pragma("auto_vacuum", { simple: true })).toBe(1);
     for (let i = 0; i < 3; i++) spool.append("t", delta("x".repeat(96_000)), 96_000);
-    const initial = pages();
     for (let i = 0; i < 128; i++) {
-      spool.shift();
+      expect(spool.shift().event).toEqual(delta("x".repeat(96_000)));
       spool.append("t", delta("x".repeat(96_000)), 96_000);
     }
-    expect(pages()).toBeLessThanOrEqual(initial + 3);
     spool.append("t", delta("x".repeat(2_000_000)), 2_000_000);
-    const expanded = pages();
+    expect(spool.records).toBe(4);
     while (spool.records > 0) spool.consume();
-    expect(pages()).toBeLessThan(initial);
-    expect(pages()).toBeLessThan(expanded / 10);
-    expect(db.pragma("freelist_count", { simple: true })).toBe(0);
+    expect([spool.records, spool.bytes]).toEqual([0, 0]);
   } finally {
     spool.close();
-  }
-});
-
-it("loads the supported native binding override when a spool is created", () => {
-  const previous = process.env.PORACODE_BETTER_SQLITE3_NATIVE_BINDING;
-  const require = createRequire(import.meta.url);
-  const root = dirname(require.resolve("better-sqlite3/package.json"));
-  // Ask the installed driver to select its own platform-specific prebuild.
-  const driverRequire = createRequire(require.resolve("better-sqlite3"));
-  const { getPrebuildPath } = driverRequire("./binding.js") as {
-    getPrebuildPath(): string | null;
-  };
-  const debug = join(root, "build", "Debug", "better_sqlite3.node");
-  const binding =
-    getPrebuildPath() ??
-    (existsSync(debug) ? debug : join(root, "build", "Release", "better_sqlite3.node"));
-  try {
-    process.env.PORACODE_BETTER_SQLITE3_NATIVE_BINDING = binding;
-    const spool = new RuntimeEventSpool();
-    spool.append("t", delta("binding"), 7);
-    expect(spool.shift().event).toEqual(delta("binding"));
-    spool.close();
-  } finally {
-    if (previous === undefined) delete process.env.PORACODE_BETTER_SQLITE3_NATIVE_BINDING;
-    else process.env.PORACODE_BETTER_SQLITE3_NATIVE_BINDING = previous;
   }
 });
 
@@ -145,6 +144,9 @@ it("leaves no named transcript after a process is killed with a large backlog", 
     expect(ready).toContain("ready");
     child.kill("SIGKILL");
     await once(child, "exit");
+    const deadline = Date.now() + 2_000;
+    while (readdirSync(directory).length > 0 && Date.now() < deadline)
+      await new Promise<void>((done) => setTimeout(done, 10));
     expect(readdirSync(directory)).toEqual([]);
   } finally {
     if (child.exitCode === null && child.signalCode === null) child.kill("SIGKILL");

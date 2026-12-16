@@ -177,7 +177,7 @@ describe("createGeminiAdapter hook plugin support", () => {
     expect(adapter.capabilities.presentationModes).toEqual(["terminal", "gui"]);
     expect(adapter.createStructuredSession).toBeTypeOf("function");
     expect(adapter.pluginId).toBe("poracode-status@gemini");
-    expect(adapter.pluginVersion).toBe("1.2.3");
+    expect(adapter.pluginVersion).toBe("1.2.4");
     expect(adapter.minProtocolVersion).toBe(1);
   });
 

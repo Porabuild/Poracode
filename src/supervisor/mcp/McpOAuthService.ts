@@ -1,6 +1,6 @@
 import { randomBytes, randomUUID } from "node:crypto";
 import { readFileSync } from "node:fs";
-import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
+import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
 import { join } from "node:path";
 import {
   auth,
@@ -15,6 +15,7 @@ import type {
   StoredOAuthTokens,
   OAuthDiscoveryState,
 } from "@modelcontextprotocol/client";
+import { NativeHttpListener } from "@/supervisor/native/nativeHttpListener";
 import {
   mcpOauthBeginPayloadSchema,
   isValidMcpServerUrl,
@@ -66,7 +67,7 @@ interface ActiveFlow {
   discoveryState?: OAuthDiscoveryState;
   exchanging?: boolean;
   authorizationUrl?: string;
-  listener?: Server | undefined;
+  listener?: NativeHttpListener | undefined;
   port?: number;
   timeout?: NodeJS.Timeout;
   settled: boolean;
@@ -569,22 +570,21 @@ export class McpOAuthService {
     };
   }
 
-  private openLoopbackListener(flow: ActiveFlow): Promise<Server> {
-    return new Promise((resolve, reject) => {
-      const listener = createServer((req, res) => this.handleCallback(flow, req, res));
-      listener.on("error", reject);
-      listener.listen(0, "127.0.0.1", () => {
-        const address = listener.address();
-        if (address === null || typeof address === "string") {
-          listener.close();
-          reject(new Error("Could not open the sign-in callback listener."));
-          return;
-        }
-        flow.port = address.port;
-        listener.removeListener("error", reject);
-        resolve(listener);
-      });
-    });
+  private async openLoopbackListener(flow: ActiveFlow): Promise<NativeHttpListener> {
+    const listener = new NativeHttpListener(
+      createServer((req, res) => this.handleCallback(flow, req, res)),
+    );
+    flow.listener = listener;
+    try {
+      flow.port = await listener.listen(0, "127.0.0.1");
+      return listener;
+    } catch (error) {
+      if (flow.listener === listener) {
+        flow.listener = undefined;
+        await listener.close().catch(() => undefined);
+      }
+      throw error;
+    }
   }
 
   private handleCallback(flow: ActiveFlow, req: IncomingMessage, res: ServerResponse): void {
@@ -705,22 +705,10 @@ export class McpOAuthService {
     flow.unlinkCancellation?.();
     if (flow.timeout) clearTimeout(flow.timeout);
     const listener = flow.listener;
-    if (listener) {
-      flow.closing = this.trackFlow(
-        flow,
-        new Promise<void>((resolve, reject) => {
-          listener.close((error) => {
-            if (error && !("code" in error && error.code === "ERR_SERVER_NOT_RUNNING"))
-              reject(error);
-            else resolve();
-          });
-        }),
-      );
-      // This listener only accepts the OAuth callback; no request may retain
-      // supervisor custody after cancellation, including partial HTTP headers.
-      listener.closeAllConnections();
-    }
     flow.listener = undefined;
+    if (listener) {
+      flow.closing = this.trackFlow(flow, listener.close());
+    }
     if (retainResult && !this.disposed) {
       flow.timeout = setTimeout(() => this.flows.delete(flow.id), FLOW_TIMEOUT_MS);
       flow.timeout.unref?.();

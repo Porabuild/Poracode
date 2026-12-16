@@ -1,5 +1,5 @@
 /**
- * Shared dark liquid-glass material for controls floating over app content.
+ * Shared frosted floating-glass material for controls floating over app content.
  *
  * The marker classes resolve platform-specific tint, blur, edge, and shadow
  * treatment in styles.css. Keep shape and placement classes on each consumer so
@@ -7,7 +7,7 @@
  * geometry.
  */
 export const floatingGlassSurfaceClass =
-  "poracode-floating-chrome border border-[var(--hairline-soft)] bg-[var(--floating-chrome-surface)] shadow-lg backdrop-blur-md";
+  "poracode-floating-chrome border border-[var(--hairline-soft)] bg-[var(--floating-chrome-surface)] shadow-lg backdrop-blur-xl";
 
 /**
  * Composer bubbles (docks, changes): a quieter edge at rest that only firms up

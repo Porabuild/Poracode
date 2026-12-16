@@ -1,10 +1,14 @@
-import { spawn, type ChildProcess } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { mkdtemp, readFile, rm } from "node:fs/promises";
 import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
+import { StringDecoder } from "node:string_decoder";
 import { z } from "zod";
-import { ChildProcessLifetime } from "@/shared/childProcessLifetime";
+import {
+  startOneShotTransport,
+  type ProviderTransportProcess,
+} from "@/shared/native/providerTransportClient";
+import { stopProviderTransport } from "@/shared/native/stopProviderTransport";
 import type {
   DeviceInput,
   DeviceControl,
@@ -22,6 +26,7 @@ import {
   launchDeviceProcess,
   runDeviceCommand,
 } from "./deviceProcess";
+import type { DeviceProcessHandle } from "./deviceProcess";
 
 export interface DeviceCapture {
   png: Buffer;
@@ -123,10 +128,16 @@ export class NativeDeviceDriver implements DeviceDriver {
   private companion: string | null = null;
   private readonly companions = new Map<
     string,
-    { process: ChildProcess; lifetime: ChildProcessLifetime; path: string; root: string }
+    {
+      process: ProviderTransportProcess;
+      path: string;
+      root: string;
+      closed: Promise<void>;
+      stopping?: Promise<void> | undefined;
+    }
   >();
   private disposed = false;
-  private readonly starting = new Map<string, ChildProcess>();
+  private readonly starting = new Map<string, DeviceProcessHandle>();
   private readonly startFailures = new Map<string, string>();
   // iOS has no boot-id source, so a foldable's control boot identity is
   // minted per observed boot and dropped once the device is seen stopped.
@@ -852,55 +863,97 @@ export class NativeDeviceDriver implements DeviceDriver {
     if (!helper) {
       const root = await mkdtemp(join(tmpdir(), "pora-idb-"));
       const path = join(root, "device.sock");
-      const process = spawn(
-        this.companion,
-        ["--udid", this.target(id).nativeId, "--grpc-domain-sock", path],
-        { stdio: ["ignore", "pipe", "pipe"] },
-      );
-      helper = { process, lifetime: new ChildProcessLifetime(process), path, root };
+      let started: ReturnType<typeof startOneShotTransport>;
+      try {
+        started = startOneShotTransport({
+          command: this.companion,
+          args: ["--udid", this.target(id).nativeId, "--grpc-domain-sock", path],
+          env: {},
+        });
+      } catch (error) {
+        await rm(root, { recursive: true, force: true });
+        throw error;
+      }
+      const process = started.child;
+      let resolveClosed!: () => void;
+      const closed = new Promise<void>((resolve) => {
+        resolveClosed = resolve;
+      });
+      process.once("close", resolveClosed);
+      helper = { process, path, root, closed };
       this.companions.set(id, helper);
       try {
         await new Promise<void>((resolve, reject) => {
           let output = "";
+          let outputBytes = 0;
+          let nativeReady = false;
+          let handshakeReady = false;
           let settled = false;
+          const decoder = new StringDecoder("utf8");
           const timer = setTimeout(
             () => finish(new Error("Simulator helper startup timed out.")),
             15_000,
           );
           const abort = () => finish(new Error("Simulator helper startup cancelled."));
           const exited = () => finish(new Error("Simulator helper exited."));
+          const failed = () => finish(new Error("Simulator helper failed to start."));
           const finish = (error?: Error) => {
             if (settled) return;
             settled = true;
             clearTimeout(timer);
             signal.removeEventListener("abort", abort);
-            process.removeListener("error", finish);
+            process.removeListener("error", failed);
             process.removeListener("exit", exited);
-            process.stdout?.removeListener("data", data);
-            process.stdout?.resume();
+            process.messages.removeListener("data", data);
+            process.messages.resume();
+            process.stderr.resume();
             if (error) reject(error);
             else resolve();
           };
-          const data = (chunk: Buffer) => {
-            output += chunk.toString();
-            if (output.length > 64_000) {
+          const maybeReady = () => {
+            if (nativeReady && handshakeReady) finish();
+          };
+          const data = (message: unknown) => {
+            if (!message || typeof message !== "object") return;
+            const frame = message as { kind?: unknown; stream?: unknown; data?: unknown };
+            if (
+              frame.kind !== "terminalOutput" ||
+              frame.stream !== "stdout" ||
+              typeof frame.data !== "string"
+            )
+              return;
+            const bytes = Buffer.from(frame.data, "base64");
+            outputBytes += bytes.length;
+            if (outputBytes > 64_000) {
               finish(new Error("Simulator helper handshake exceeds the limit."));
               return;
             }
-            if (output.includes("\n")) {
-              try {
-                if (JSON.parse(output.split("\n")[0]!).grpc_path === path) finish();
-                else finish(new Error("Unexpected simulator helper handshake."));
-              } catch {
-                finish(new Error("Invalid simulator helper handshake."));
-              }
+            output += decoder.write(bytes);
+            if (!output.includes("\n")) return;
+            try {
+              if (JSON.parse(output.split("\n")[0]!).grpc_path === path) {
+                handshakeReady = true;
+                maybeReady();
+              } else finish(new Error("Unexpected simulator helper handshake."));
+            } catch {
+              finish(new Error("Invalid simulator helper handshake."));
             }
           };
           signal.addEventListener("abort", abort, { once: true });
-          process.once("error", finish);
+          process.once("error", failed);
           process.once("exit", exited);
-          process.stderr?.resume();
-          process.stdout?.on("data", data);
+          process.messages.on("data", data);
+          process.stderr.resume();
+          void started.ready.then(
+            () => {
+              // The old direct spawn used stdin: "ignore"; preserve EOF for
+              // companion versions that wait for their unused input pipe.
+              process.stdin.end();
+              nativeReady = true;
+              maybeReady();
+            },
+            () => finish(new Error("Simulator helper failed to start.")),
+          );
           if (signal.aborted) abort();
         });
       } catch (error) {
@@ -914,10 +967,21 @@ export class NativeDeviceDriver implements DeviceDriver {
   async release(id: string): Promise<void> {
     const helper = this.companions.get(id);
     if (!helper) return;
-    await helper.lifetime.stop();
+    const stopping = (helper.stopping ??= (async () => {
+      if (helper.process.exitCode === null && helper.process.signalCode === null)
+        await stopProviderTransport(helper.process);
+      await helper.closed;
+      await rm(helper.root, { recursive: true, force: true });
+    })());
+    try {
+      await stopping;
+    } catch (error) {
+      if (helper.stopping === stopping) helper.stopping = undefined;
+      throw error;
+    }
     if (this.companions.get(id) === helper) this.companions.delete(id);
-    await rm(helper.root, { recursive: true, force: true });
   }
+
   async dispose(): Promise<void> {
     this.disposed = true;
     await Promise.all([...this.companions.keys()].map((id) => this.release(id)));

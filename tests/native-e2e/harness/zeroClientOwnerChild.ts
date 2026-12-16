@@ -21,8 +21,11 @@ import { HostControlServer } from "@/backend/ownership/HostControlServer";
 import { HostOwnerController } from "@/backend/ownership/HostOwnerController";
 import { SettingsAuthority } from "@/backend/settings/SettingsAuthority";
 import { SettingsCompatWriter } from "@/backend/settings/settingsCompatWrites";
+import { closeAsyncDatabaseWrites, startManagedDatabase } from "@/host/db/asyncWrites";
 import { closeDatabase, initDatabase } from "@/host/db/connection";
+import { computeDatabaseRegistryDigest, LATEST_SCHEMA_VERSION } from "@/host/db/databaseRegistry";
 import { capturePreparedDatabaseWriteAdmission } from "@/host/db/preparedDatabaseWriteAdmission";
+import { tryResolveHostdBinary } from "@/host/hostd/HostdClient";
 import { ScheduleService, type ScheduleStore } from "@/host/schedules/ScheduleService";
 import { installShutdown } from "@/server/cliRuntime";
 import type { ScheduledTask } from "@/shared/contracts";
@@ -56,13 +59,28 @@ const store: ScheduleStore = {
 };
 
 async function serve(): Promise<void> {
-  const owner = HostOwnerController.acquire(profileNamespace, "headless");
+  const owner = await HostOwnerController.acquireHeadless(profileNamespace);
   const runtime = await owner.initialize({
     mode: "headless",
     environmentKey: REAL_HOST_FIXTURE_KEY,
   });
   configureSecretStorageKey(runtime.secretStorageKey);
-  const database = initDatabase(runtime.paths.dbPath);
+  const binary = tryResolveHostdBinary();
+  if (!binary) throw new Error("poracode-hostd is required for the zero-client drill.");
+  await startManagedDatabase(
+    runtime.paths.dbPath,
+    binary,
+    [
+      "--managed-stdio-v2",
+      runtime.paths.baseDir,
+      owner.lease.generation,
+      String(LATEST_SCHEMA_VERSION),
+      computeDatabaseRegistryDigest(),
+    ],
+    false,
+    owner.lease.nativeProfile?.attach(owner.lease.generation),
+  );
+  const database = initDatabase(runtime.paths.dbPath, { schemaMode: "validate" });
   const assertPreparedDatabaseForWrite = capturePreparedDatabaseWriteAdmission(
     database,
     runtime.paths.baseDir,
@@ -141,6 +159,7 @@ async function serve(): Promise<void> {
     schedules.dispose();
     await authority.close();
     await control.dispose();
+    await closeAsyncDatabaseWrites();
     closeDatabase();
     await owner.close();
   });

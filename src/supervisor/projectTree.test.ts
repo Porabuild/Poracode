@@ -62,23 +62,17 @@ describe("ProjectTreeService", () => {
     ]);
   });
 
-  it("resolves the root only once per root listing", async () => {
+  it("refreshes native listings without resolving paths in Node", async () => {
     mkdirSync(join(tempDir, "src"));
     vi.mocked(realpath).mockClear();
     const payload = { projectLocation: location, directoryPath: "" };
-    await service.listProjectTree(payload);
-    await service.listProjectTree(payload);
-    expect(vi.mocked(realpath).mock.calls.map(([path]) => path)).toEqual([
-      resolve(tempDir),
-      resolve(tempDir),
+    expect((await service.listProjectTree(payload)).entries[0]?.hasChildren).toBe(false);
+    writeFileSync(join(tempDir, "src", "file.txt"), "");
+    expect((await service.listProjectTree(payload)).entries[0]?.hasChildren).toBe(true);
+    expect((await service.listProjectTree({ ...payload, directoryPath: "src" })).entries).toEqual([
+      { path: "src/file.txt", name: "file.txt", type: "file" },
     ]);
-    await service.listProjectTree({ ...payload, directoryPath: "src" });
-    expect(vi.mocked(realpath).mock.calls.map(([path]) => path)).toEqual([
-      resolve(tempDir),
-      resolve(tempDir),
-      resolve(tempDir),
-      join(tempDir, "src"),
-    ]);
+    expect(realpath).not.toHaveBeenCalled();
   });
 
   it("follows a retargeted symlink root and still refuses escaping directory links", async () => {
@@ -149,45 +143,22 @@ describe("ProjectTreeService", () => {
     ]);
   });
 
-  it("bounds open child directories across concurrent client listings", async () => {
+  it("handles concurrent wide listings without Node child probes", async () => {
     for (let index = 0; index < 96; index += 1) mkdirSync(join(tempDir, `dir-${index}`));
-    const actual = await vi.importActual<typeof import("node:fs/promises")>("node:fs/promises");
-    let active = 0;
-    let peak = 0;
-    vi.mocked(opendir).mockImplementation(async (...args) => {
-      const dir = await actual.opendir(...args);
-      peak = Math.max(peak, ++active);
-      const close = dir.close.bind(dir);
-      Object.defineProperty(dir, "close", {
-        value: async () => {
-          try {
-            await close();
-          } finally {
-            active -= 1;
-          }
-        },
-      });
-      return dir;
-    });
-    try {
-      const results = await Promise.all(
-        Array.from({ length: 3 }, () =>
-          service.listProjectTree({ projectLocation: location, directoryPath: "" }),
-        ),
-      );
-      expect(
-        results.every(
-          (result) =>
-            result.entries.length === 96 &&
-            result.entries.every((entry) => entry.type === "directory" && !entry.hasChildren),
-        ),
-      ).toBe(true);
-      expect(peak).toBeGreaterThan(0);
-      expect(peak).toBeLessThanOrEqual(32);
-      expect(active).toBe(0);
-    } finally {
-      vi.mocked(opendir).mockImplementation(actual.opendir);
-    }
+    vi.mocked(opendir).mockClear();
+    const results = await Promise.all(
+      Array.from({ length: 3 }, () =>
+        service.listProjectTree({ projectLocation: location, directoryPath: "" }),
+      ),
+    );
+    expect(
+      results.every(
+        (result) =>
+          result.entries.length === 96 &&
+          result.entries.every((entry) => entry.type === "directory" && !entry.hasChildren),
+      ),
+    ).toBe(true);
+    expect(opendir).not.toHaveBeenCalled();
   });
 
   it("reads utf-8 text files and preserves CRLF on write", async () => {
@@ -593,8 +564,7 @@ describe("ProjectTreeService", () => {
 });
 
 /**
- * Faithful stand-in for the WSL bridge: it applies the SAME project-root
- * containment check as the in-distro `resolveSafePath` (bridge.mjs), so a
+ * Model the project-root boundary enforced by native wslfs. A
  * request whose target escapes the declared `projectRoot` fails with `ESCAPE`
  * exactly as the real bridge would. The supervisor never confines external
  * reads/writes to the project root, so anchoring the bridge's `projectRoot`

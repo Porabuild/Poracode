@@ -27,8 +27,26 @@ import {
   type SettingsMutation,
 } from "@/shared/settingsTransactions";
 import { createBackendSettingsAccess } from "./BackendSettingsService";
-import * as persistence from "./settings/persistSettingsDocument";
+import { configureSettingsTestManagedHost } from "./settings/settingsAuthority.testFixtures";
 import { observeRoutingSettingsEvent } from "./BackendRoutingSettings";
+
+vi.mock("@/host/db/asyncWrites", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/host/db/asyncWrites")>();
+  const fixture = await import("./settings/settingsTestManagedHost");
+  return {
+    ...actual,
+    getAsyncDatabaseWrites: () =>
+      fixture.getSettingsTestAsyncDatabaseWrites(
+        actual.getAsyncDatabaseWrites() as never,
+      ) as ReturnType<typeof actual.getAsyncDatabaseWrites>,
+  };
+});
+
+vi.mock("@/host/managedHost", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/host/managedHost")>();
+  const fixture = await import("./settings/settingsTestManagedHost");
+  return { ...actual, bindManagedHost: fixture.bindSettingsTestManagedHost };
+});
 
 vi.mock("@/shared/agentSecrets", () => ({
   isSensitiveAgentSetting: (agent: string, key: string) =>
@@ -42,6 +60,7 @@ describe("backend settings authority access", () => {
   beforeEach(() => {
     root = mkdtempSync(join(tmpdir(), "backend-settings-"));
     path = join(root, "settings.json");
+    configureSettingsTestManagedHost(root);
     configureSecretStorageKey(Buffer.alloc(32, 29).toString("base64"));
   });
   afterEach(() => rmSync(root, { recursive: true, force: true }));
@@ -581,14 +600,12 @@ describe("backend settings authority access", () => {
     const service = access();
     const ready = Promise.withResolvers<void>();
     const release = Promise.withResolvers<void>();
-    const actual = persistence.persistSettingsDocument;
-    const persist = vi
-      .spyOn(persistence, "persistSettingsDocument")
-      .mockImplementationOnce(async (...args) => {
+    configureSettingsTestManagedHost(root, {
+      beforeReplace: async () => {
         ready.resolve();
         await release.promise;
-        await actual(...args);
-      });
+      },
+    });
     try {
       const first = service.editSettingsField("themeMode", () => "light");
       await ready.promise;
@@ -608,7 +625,6 @@ describe("backend settings authority access", () => {
     } finally {
       release.resolve();
       await service.dispose();
-      persist.mockRestore();
     }
   });
 

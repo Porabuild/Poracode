@@ -45,14 +45,7 @@ export const spec = {
   extraFlags: { dev: true },
   cargoProfile: (options) => (options.dev ? "dev" : "release"),
   resourcesRoot: () => join(repoRoot, "resources", "chrome-native-host"),
-  missingToolMessage: () =>
-    "Rust cargo/rustup is unavailable; the Chrome bridge falls back to the generated Node native host",
-  allowMissing: () =>
-    /^(1|true|yes)$/i.test(process.env.PORACODE_ALLOW_MISSING_CHROME_NATIVE_HOST ?? ""),
   expectedVersion: () => expectedProtocolVersion,
-  // A host with no target for --host-only (e.g. linux-riscv64) warns and exits
-  // 0 so the generated Node native host keeps serving the bridge.
-  unsupportedHostArch: "warn",
   validateHello(parsed, path, expectedVersion) {
     if (
       parsed?.helper !== "poracode-chrome-native-host" ||

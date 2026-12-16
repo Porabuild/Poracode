@@ -4,21 +4,34 @@ import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 const spawnSyncMock = vi.hoisted(() => vi.fn<(...args: unknown[]) => unknown>());
-const execFileAsyncMock = vi.hoisted(() =>
-  vi.fn<(...args: unknown[]) => Promise<{ stdout: string; stderr?: string }>>(),
+const hostdBinaryMock = vi.hoisted(() => vi.fn<() => string | undefined>());
+const runNativeCommandMock = vi.hoisted(() =>
+  vi.fn<typeof import("@/shared/native/runNativeCommand").runNativeCommand>(),
+);
+const runNativeCommandSyncMock = vi.hoisted(() =>
+  vi.fn<typeof import("@/shared/native/runNativeCommandSync").runNativeCommandSync>(),
 );
 
 vi.mock("node:child_process", async () => {
   const actual = await vi.importActual<typeof import("node:child_process")>("node:child_process");
-  const { promisify } = require("node:util") as typeof import("node:util");
   return {
     ...actual,
     spawnSync: spawnSyncMock,
-    execFile: Object.assign(vi.fn(), {
-      [promisify.custom]: execFileAsyncMock,
-    }),
   };
 });
+
+vi.mock("@/shared/native/runNativeCommand", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/shared/native/runNativeCommand")>()),
+  runNativeCommand: runNativeCommandMock,
+}));
+vi.mock("@/shared/native/runNativeCommandSync", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/shared/native/runNativeCommandSync")>()),
+  runNativeCommandSync: runNativeCommandSyncMock,
+}));
+vi.mock("@/shared/native/hostdBinary", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/shared/native/hostdBinary")>()),
+  tryResolveHostdBinary: hostdBinaryMock,
+}));
 
 import {
   buildAgentCommand,
@@ -30,15 +43,12 @@ import {
   resolveExecutablePathAsync,
 } from "./base";
 
-const USER_REG_QUERY = [
-  "HKEY_CURRENT_USER\\Environment",
-  "    Path    REG_EXPAND_SZ    %USERPROFILE%\\.local\\bin;C:\\Users\\demo\\scoop\\shims",
-].join("\r\n");
-
-const MACHINE_REG_QUERY = [
-  "HKEY_LOCAL_MACHINE\\SYSTEM\\CurrentControlSet\\Control\\Session Manager\\Environment",
-  "    Path    REG_EXPAND_SZ    C:\\Windows\\System32;C:\\Program Files\\Git\\cmd",
-].join("\r\n");
+const USER_REGISTRY_PATH = "%USERPROFILE%\\.local\\bin;C:\\Users\\demo\\scoop\\shims";
+const MACHINE_REGISTRY_PATH = "C:\\Windows\\System32;C:\\Program Files\\Git\\cmd";
+const REGISTRY_PATH_RESPONSE = JSON.stringify({
+  userPath: USER_REGISTRY_PATH,
+  machinePath: MACHINE_REGISTRY_PATH,
+});
 
 describe.skipIf(process.platform !== "win32")("Windows executable path fallback", () => {
   const originalPlatform = process.platform;
@@ -52,7 +62,23 @@ describe.skipIf(process.platform !== "win32")("Windows executable path fallback"
     Object.defineProperty(process, "platform", { value: "win32", configurable: true });
     clearExecutablePathCache();
     spawnSyncMock.mockReset();
-    execFileAsyncMock.mockReset();
+    spawnSyncMock.mockReturnValue({ error: new Error("not found"), status: null, stdout: "" });
+    hostdBinaryMock.mockReset().mockReturnValue("C:\\Program Files\\Poracode\\poracode-hostd.exe");
+    runNativeCommandMock.mockReset();
+    runNativeCommandSyncMock.mockReset().mockImplementation((command, args, options) => {
+      const result = spawnSyncMock(command, args, options) as {
+        status?: number | null;
+        stdout?: string | Buffer;
+        stderr?: string | Buffer;
+        error?: Error;
+      };
+      return {
+        status: result.status ?? null,
+        stdout: String(result.stdout ?? ""),
+        stderr: String(result.stderr ?? ""),
+        ...(result.error ? { error: result.error } : {}),
+      };
+    });
     tempDirs = [];
     process.env.SystemRoot = "C:\\Windows";
     process.env.USERPROFILE = "C:\\Users\\demo";
@@ -108,8 +134,12 @@ describe.skipIf(process.platform !== "win32")("Windows executable path fallback"
   it("falls back to the registry-backed Windows Path when ambient lookup misses", () => {
     spawnSyncMock
       .mockReturnValueOnce({ error: undefined, status: 1, stdout: "", stderr: "" })
-      .mockReturnValueOnce({ error: undefined, status: 0, stdout: USER_REG_QUERY, stderr: "" })
-      .mockReturnValueOnce({ error: undefined, status: 0, stdout: MACHINE_REG_QUERY, stderr: "" })
+      .mockReturnValueOnce({
+        error: undefined,
+        status: 0,
+        stdout: REGISTRY_PATH_RESPONSE,
+        stderr: "",
+      })
       .mockReturnValueOnce({
         error: undefined,
         status: 0,
@@ -120,7 +150,14 @@ describe.skipIf(process.platform !== "win32")("Windows executable path fallback"
     expect(resolveExecutablePath("opencode")).toBe("C:\\Users\\demo\\.local\\bin\\opencode.exe");
 
     expect(spawnSyncMock).toHaveBeenNthCalledWith(
-      4,
+      2,
+      "C:\\Program Files\\Poracode\\poracode-hostd.exe",
+      ["--windows-registry-path-stdio"],
+      expect.objectContaining({ timeout: 5_000, maxBuffer: 64 * 1024, shell: false }),
+    );
+
+    expect(spawnSyncMock).toHaveBeenNthCalledWith(
+      3,
       "C:\\Windows\\System32\\where.exe",
       ["opencode"],
       expect.objectContaining({
@@ -129,6 +166,9 @@ describe.skipIf(process.platform !== "win32")("Windows executable path fallback"
           PATH: expect.stringContaining("C:\\Users\\demo\\.local\\bin"),
         }),
       }),
+    );
+    expect(spawnSyncMock.mock.calls.some(([binary]) => String(binary).endsWith("reg.exe"))).toBe(
+      false,
     );
   });
 
@@ -150,11 +190,13 @@ describe.skipIf(process.platform !== "win32")("Windows executable path fallback"
 
   it("does not repeat a failed lookup when the registry adds no PATH entries", () => {
     process.env.Path = "C:\\Windows\\System32";
-    const registryPath = "    Path    REG_SZ    C:\\Windows\\System32";
-    spawnSyncMock
-      .mockReturnValueOnce({ status: 1, stdout: "" })
-      .mockReturnValueOnce({ status: 0, stdout: registryPath })
-      .mockReturnValueOnce({ status: 0, stdout: registryPath });
+    spawnSyncMock.mockReturnValueOnce({ status: 1, stdout: "" }).mockReturnValueOnce({
+      status: 0,
+      stdout: JSON.stringify({
+        userPath: "C:\\Windows\\System32",
+        machinePath: "C:\\Windows\\System32",
+      }),
+    });
 
     expect(resolveExecutablePath("missing-agent")).toBeUndefined();
     expect(
@@ -467,19 +509,22 @@ describe.skipIf(process.platform !== "win32")("Windows executable path fallback"
   });
 
   it("applies the same fallback to async resolution", async () => {
-    execFileAsyncMock.mockRejectedValueOnce(new Error("not found")).mockResolvedValueOnce({
+    runNativeCommandMock.mockRejectedValueOnce(new Error("not found")).mockResolvedValueOnce({
       stdout: "C:\\Users\\demo\\scoop\\shims\\opencode.exe\r\n",
       stderr: "",
     });
-    spawnSyncMock
-      .mockReturnValueOnce({ error: undefined, status: 0, stdout: USER_REG_QUERY, stderr: "" })
-      .mockReturnValueOnce({ error: undefined, status: 0, stdout: MACHINE_REG_QUERY, stderr: "" });
+    spawnSyncMock.mockReturnValueOnce({
+      error: undefined,
+      status: 0,
+      stdout: REGISTRY_PATH_RESPONSE,
+      stderr: "",
+    });
 
     await expect(resolveExecutablePathAsync("opencode")).resolves.toBe(
       "C:\\Users\\demo\\scoop\\shims\\opencode.exe",
     );
 
-    expect(execFileAsyncMock).toHaveBeenLastCalledWith(
+    expect(runNativeCommandMock).toHaveBeenLastCalledWith(
       "C:\\Windows\\System32\\where.exe",
       ["opencode"],
       expect.objectContaining({
@@ -488,13 +533,12 @@ describe.skipIf(process.platform !== "win32")("Windows executable path fallback"
           PATH: expect.stringContaining("C:\\Users\\demo\\scoop\\shims"),
         }),
         timeout: 5_000,
-        windowsHide: true,
       }),
     );
   });
 
   it("prefers npm .cmd shims during async resolution", async () => {
-    execFileAsyncMock.mockResolvedValueOnce({
+    runNativeCommandMock.mockResolvedValueOnce({
       stdout: [
         "C:\\Users\\demo\\AppData\\Roaming\\npm\\gemini",
         "C:\\Users\\demo\\AppData\\Roaming\\npm\\gemini.cmd",
@@ -508,9 +552,12 @@ describe.skipIf(process.platform !== "win32")("Windows executable path fallback"
   });
 
   it("getRefreshedWindowsPath merges registry PATH beyond the live process Path", () => {
-    spawnSyncMock
-      .mockReturnValueOnce({ error: undefined, status: 0, stdout: USER_REG_QUERY, stderr: "" })
-      .mockReturnValueOnce({ error: undefined, status: 0, stdout: MACHINE_REG_QUERY, stderr: "" });
+    spawnSyncMock.mockReturnValueOnce({
+      error: undefined,
+      status: 0,
+      stdout: REGISTRY_PATH_RESPONSE,
+      stderr: "",
+    });
 
     const refreshed = getRefreshedWindowsPath();
     expect(refreshed).toContain("C:\\Windows\\System32");
@@ -522,13 +569,16 @@ describe.skipIf(process.platform !== "win32")("Windows executable path fallback"
     // A live process always has a PATH; assert against it (the case-insensitive
     // delete in beforeEach drops it, so set it explicitly here).
     process.env.Path = "C:\\Windows\\System32";
-    const onlySystem32 = [
-      "HKEY_CURRENT_USER\\Environment",
-      "    Path    REG_EXPAND_SZ    C:\\Windows\\System32",
-    ].join("\r\n");
-    spawnSyncMock
-      .mockReturnValueOnce({ error: undefined, status: 0, stdout: onlySystem32, stderr: "" })
-      .mockReturnValueOnce({ error: undefined, status: 0, stdout: onlySystem32, stderr: "" });
+    const onlySystem32 = JSON.stringify({
+      userPath: "C:\\Windows\\System32",
+      machinePath: "C:\\Windows\\System32",
+    });
+    spawnSyncMock.mockReturnValueOnce({
+      error: undefined,
+      status: 0,
+      stdout: onlySystem32,
+      stderr: "",
+    });
 
     expect(getRefreshedWindowsPath()).toBeUndefined();
   });
@@ -537,21 +587,27 @@ describe.skipIf(process.platform !== "win32")("Windows executable path fallback"
     process.env.Path = "C:\\Windows\\System32";
     // Before install: the registry PATH matches the process PATH, so a spawned
     // shell would only see System32 — the just-installed CLI is absent.
-    const beforeInstall = [
-      "HKEY_CURRENT_USER\\Environment",
-      "    Path    REG_EXPAND_SZ    C:\\Windows\\System32",
-    ].join("\r\n");
-    spawnSyncMock
-      .mockReturnValueOnce({ error: undefined, status: 0, stdout: beforeInstall, stderr: "" })
-      .mockReturnValueOnce({ error: undefined, status: 0, stdout: beforeInstall, stderr: "" });
+    const beforeInstall = JSON.stringify({
+      userPath: "C:\\Windows\\System32",
+      machinePath: "C:\\Windows\\System32",
+    });
+    spawnSyncMock.mockReturnValueOnce({
+      error: undefined,
+      status: 0,
+      stdout: beforeInstall,
+      stderr: "",
+    });
     expect(getRefreshedWindowsPath()).toBeUndefined();
 
     // The installer added a new dir to the user registry PATH; the post-install
     // refresh invalidates the cache, so the next read picks it up immediately.
     invalidateExecutablePathCache();
-    spawnSyncMock
-      .mockReturnValueOnce({ error: undefined, status: 0, stdout: USER_REG_QUERY, stderr: "" })
-      .mockReturnValueOnce({ error: undefined, status: 0, stdout: MACHINE_REG_QUERY, stderr: "" });
+    spawnSyncMock.mockReturnValueOnce({
+      error: undefined,
+      status: 0,
+      stdout: REGISTRY_PATH_RESPONSE,
+      stderr: "",
+    });
     expect(getRefreshedWindowsPath()).toContain("C:\\Users\\demo\\.local\\bin");
   });
 });

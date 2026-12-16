@@ -12,12 +12,21 @@ const mocks = vi.hoisted(() => ({
   execInWsl:
     vi.fn<(distro: string, cwd: string, command: string, args: string[]) => Promise<string>>(),
   getWslCommand: vi.fn<() => string>(() => "wsl.exe"),
+  runNativeCommand:
+    vi.fn<
+      (
+        command: string,
+        args: readonly string[],
+        options?: { timeout?: number; signal?: AbortSignal },
+      ) => Promise<{ stdout: string; stderr: string }>
+    >(),
 }));
 
 vi.mock("../../agents/base", () => ({
   execInWsl: mocks.execInWsl,
   getWslCommand: mocks.getWslCommand,
 }));
+vi.mock("@/shared/native/runNativeCommand", () => ({ runNativeCommand: mocks.runNativeCommand }));
 
 import { PORACODE_PINNED_NODE_VERSION } from "../../runtime/pinnedNode";
 import type { WslStagingService } from "../staging";
@@ -89,6 +98,7 @@ function createStaging(options: {
 beforeEach(() => {
   mocks.execInWsl.mockReset();
   mocks.getWslCommand.mockReset().mockReturnValue("wsl.exe");
+  mocks.runNativeCommand.mockReset();
 });
 
 describe("parseManagedRuntimeMarker", () => {
@@ -224,7 +234,7 @@ describe("managedRuntimeIsUsable", () => {
   it("trusts a valid marker without running the binary", async () => {
     const stub = createStaging({ marker: markerJson(), nodeExists: true });
     await expect(
-      managedRuntimeIsUsable(stub.service, identity, { useBridge: true, signal: undefined }),
+      managedRuntimeIsUsable(stub.service, identity, { signal: undefined }),
     ).resolves.toBe(true);
     expect(mocks.execInWsl).not.toHaveBeenCalled();
     expect(stub.stageFile).not.toHaveBeenCalled();
@@ -233,35 +243,85 @@ describe("managedRuntimeIsUsable", () => {
   it("does not trust a valid marker when the binary is missing", async () => {
     const stub = createStaging({ marker: markerJson(), nodeExists: false });
     await expect(
-      managedRuntimeIsUsable(stub.service, identity, { useBridge: true, signal: undefined }),
+      managedRuntimeIsUsable(stub.service, identity, { signal: undefined }),
     ).resolves.toBe(false);
     expect(mocks.execInWsl).not.toHaveBeenCalled();
   });
 
   it("revalidates and stamps a pre-marker install", async () => {
     const stub = createStaging({ nodeExists: true });
-    mocks.execInWsl.mockResolvedValue(`v${PORACODE_PINNED_NODE_VERSION}\n`);
+    mocks.runNativeCommand.mockResolvedValue({
+      stdout: `v${PORACODE_PINNED_NODE_VERSION}\n`,
+      stderr: "",
+    });
     await expect(
-      managedRuntimeIsUsable(stub.service, identity, { useBridge: true, signal: undefined }),
+      managedRuntimeIsUsable(stub.service, identity, { signal: undefined }),
     ).resolves.toBe(true);
-    expect(mocks.execInWsl).toHaveBeenCalledTimes(1);
+    expect(mocks.runNativeCommand).toHaveBeenCalledTimes(1);
     expect(stub.staged).toBe(markerJson());
+  });
+
+  it("proves a pre-marker runtime through the native WSL command adapter", async () => {
+    const stub = createStaging({ nodeExists: true });
+    mocks.runNativeCommand.mockResolvedValue({
+      stdout: `v${PORACODE_PINNED_NODE_VERSION}\n`,
+      stderr: "",
+    });
+    await expect(
+      managedRuntimeIsUsable(stub.service, identity, { signal: undefined }),
+    ).resolves.toBe(true);
+    expect(mocks.runNativeCommand).toHaveBeenCalledWith(
+      "wsl.exe",
+      ["-d", identity.distro, "--", identity.linuxNodePath, "--version"],
+      { timeout: 15_000 },
+    );
+    expect(mocks.execInWsl).not.toHaveBeenCalled();
+    expect(stub.staged).toBe(markerJson());
+  });
+
+  it("treats native WSL launch and nonzero-exit failures as an unproven runtime", async () => {
+    const stub = createStaging({ nodeExists: true });
+    mocks.runNativeCommand.mockRejectedValue(new Error("native WSL command failed"));
+    await expect(
+      managedRuntimeIsUsable(stub.service, identity, { signal: undefined }),
+    ).resolves.toBe(false);
+    expect(stub.stageFile).not.toHaveBeenCalled();
+  });
+
+  it("propagates cancellation from the native WSL command adapter", async () => {
+    const stub = createStaging({ nodeExists: true });
+    const controller = new AbortController();
+    const cancelled = new Error("native WSL validation cancelled");
+    mocks.runNativeCommand.mockImplementation(async (_command, _args, options) => {
+      controller.abort(cancelled);
+      options?.signal?.throwIfAborted();
+      return { stdout: `v${PORACODE_PINNED_NODE_VERSION}\n`, stderr: "" };
+    });
+    await expect(
+      managedRuntimeIsUsable(stub.service, identity, {
+        signal: controller.signal,
+      }),
+    ).rejects.toThrow("native WSL validation cancelled");
+    expect(stub.stageFile).not.toHaveBeenCalled();
   });
 
   it("repairs a corrupt marker only after the binary proves itself", async () => {
     const stub = createStaging({ marker: "{ nope", nodeExists: true });
-    mocks.execInWsl.mockResolvedValue(`v${PORACODE_PINNED_NODE_VERSION}\n`);
+    mocks.runNativeCommand.mockResolvedValue({
+      stdout: `v${PORACODE_PINNED_NODE_VERSION}\n`,
+      stderr: "",
+    });
     await expect(
-      managedRuntimeIsUsable(stub.service, identity, { useBridge: true, signal: undefined }),
+      managedRuntimeIsUsable(stub.service, identity, { signal: undefined }),
     ).resolves.toBe(true);
     expect(stub.staged).toBe(markerJson());
   });
 
   it("does not stamp when the binary reports another version", async () => {
     const stub = createStaging({ nodeExists: true });
-    mocks.execInWsl.mockResolvedValue("v18.20.0\n");
+    mocks.runNativeCommand.mockResolvedValue({ stdout: "v18.20.0\n", stderr: "" });
     await expect(
-      managedRuntimeIsUsable(stub.service, identity, { useBridge: true, signal: undefined }),
+      managedRuntimeIsUsable(stub.service, identity, { signal: undefined }),
     ).resolves.toBe(false);
     expect(stub.stageFile).not.toHaveBeenCalled();
   });
@@ -273,9 +333,9 @@ describe("managedRuntimeIsUsable", () => {
       markerJson({ nodeVersion: "18.20.0" }),
     ]) {
       const stub = createStaging({ marker, nodeExists: true });
-      mocks.execInWsl.mockResolvedValue("v18.20.0\n");
+      mocks.runNativeCommand.mockResolvedValue({ stdout: "v18.20.0\n", stderr: "" });
       await expect(
-        managedRuntimeIsUsable(stub.service, identity, { useBridge: true, signal: undefined }),
+        managedRuntimeIsUsable(stub.service, identity, { signal: undefined }),
       ).resolves.toBe(false);
       expect(stub.stageFile).not.toHaveBeenCalled();
     }
@@ -284,7 +344,7 @@ describe("managedRuntimeIsUsable", () => {
   it("returns false without executing a binary when the runtime is absent", async () => {
     const stub = createStaging({ nodeExists: false });
     await expect(
-      managedRuntimeIsUsable(stub.service, identity, { useBridge: true, signal: undefined }),
+      managedRuntimeIsUsable(stub.service, identity, { signal: undefined }),
     ).resolves.toBe(false);
     expect(mocks.execInWsl).not.toHaveBeenCalled();
   });
@@ -293,7 +353,7 @@ describe("managedRuntimeIsUsable", () => {
     for (const nodeExists of [true, false]) {
       const stub = createStaging({ marker: markerJson({ markerVersion: 2 }), nodeExists });
       await expect(
-        managedRuntimeIsUsable(stub.service, identity, { useBridge: true, signal: undefined }),
+        managedRuntimeIsUsable(stub.service, identity, { signal: undefined }),
       ).rejects.toThrow(/has version 2/);
       expect(stub.stageFile).not.toHaveBeenCalled();
       expect(mocks.execInWsl).not.toHaveBeenCalled();
@@ -303,7 +363,7 @@ describe("managedRuntimeIsUsable", () => {
   it("propagates a marker read failure without staging or reinstalling", async () => {
     const stub = createStaging({ readError: new Error("staging worker transport failed") });
     await expect(
-      managedRuntimeIsUsable(stub.service, identity, { useBridge: true, signal: undefined }),
+      managedRuntimeIsUsable(stub.service, identity, { signal: undefined }),
     ).rejects.toThrow("staging worker transport failed");
     expect(stub.stageFile).not.toHaveBeenCalled();
     expect(mocks.execInWsl).not.toHaveBeenCalled();
@@ -312,16 +372,16 @@ describe("managedRuntimeIsUsable", () => {
   it("treats an abort after a successful proof as cancellation, not failure", async () => {
     const stub = createStaging({ nodeExists: true });
     const controller = new AbortController();
-    mocks.execInWsl.mockImplementation(async () => {
-      controller.abort(new Error("legacy validation cancelled"));
-      return `v${PORACODE_PINNED_NODE_VERSION}\n`;
+    mocks.runNativeCommand.mockImplementation(async (_command, _args, options) => {
+      controller.abort(new Error("native validation cancelled"));
+      options?.signal?.throwIfAborted();
+      return { stdout: `v${PORACODE_PINNED_NODE_VERSION}\n`, stderr: "" };
     });
     await expect(
       managedRuntimeIsUsable(stub.service, identity, {
-        useBridge: true,
         signal: controller.signal,
       }),
-    ).rejects.toThrow("legacy validation cancelled");
+    ).rejects.toThrow("native validation cancelled");
     expect(stub.stageFile).not.toHaveBeenCalled();
   });
 });

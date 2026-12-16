@@ -6,6 +6,18 @@ import type { AgentKind, PromptSegment, StartThreadPayload } from "@/shared/cont
 import type { SupervisorEvent } from "@/shared/ipc";
 import type { AgentAdapter, StructuredSessionHandle } from "../agents/base";
 
+vi.mock("../agents/base/processRuntime", async (importActual) => {
+  const actual = await importActual<typeof import("../agents/base/processRuntime")>();
+  return {
+    ...actual,
+    getRefreshedWindowsPath: vi.fn<() => string | undefined>(() => undefined),
+    primeProjectShellEnv: vi.fn<(cwd: string) => Promise<Record<string, string> | undefined>>(() =>
+      Promise.resolve(undefined),
+    ),
+    resolveExecutablePath: vi.fn<() => string | undefined>(() => undefined),
+  };
+});
+
 vi.mock("../agents/base", async (importActual) => {
   const actual = await importActual<typeof import("../agents/base")>();
   return {
@@ -14,6 +26,7 @@ vi.mock("../agents/base", async (importActual) => {
     primeProjectShellEnv: vi.fn<(cwd: string) => Promise<Record<string, string> | undefined>>(() =>
       Promise.resolve(undefined),
     ),
+    resolveExecutablePath: vi.fn<() => string | undefined>(() => undefined),
   };
 });
 

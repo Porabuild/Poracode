@@ -92,11 +92,13 @@ describe.skipIf(!sqliteAvailable)("headless failed-startup custody handoff", () 
 
     vi.resetModules();
     const journalModule = await import("@/backend/executionCustody/ExecutionCustodyJournal");
-    const openJournal = journalModule.ExecutionCustodyJournal.open;
-    vi.spyOn(journalModule.ExecutionCustodyJournal, "open").mockImplementation((options) => {
-      custody = openJournal(options);
-      return custody;
-    });
+    const openJournal = journalModule.ExecutionCustodyJournal.openManaged;
+    vi.spyOn(journalModule.ExecutionCustodyJournal, "openManaged").mockImplementation(
+      async (options, writer) => {
+        custody = await openJournal(options, writer);
+        return custody;
+      },
+    );
     connection = await import("@/host/db/connection");
     ({ createHeadlessRemoteHost } = await import("./createHeadlessRemoteHost"));
     ({ HostOwnerController } = await import("@/backend/ownership/HostOwnerController"));
@@ -104,9 +106,9 @@ describe.skipIf(!sqliteAvailable)("headless failed-startup custody handoff", () 
     ({ HeadlessCompositionShutdownError } = await import("./headlessRemoteComposition"));
     connection.registerBeforeDatabaseClose(refuseCloseHook);
 
-    const acquire = HostOwnerController.acquire;
-    vi.spyOn(HostOwnerController, "acquire").mockImplementation((...args) => {
-      const owner = acquire(...args);
+    const acquire = HostOwnerController.acquireHeadless;
+    vi.spyOn(HostOwnerController, "acquireHeadless").mockImplementation(async (...args) => {
+      const owner = await acquire(...args);
       owners.push(owner);
       return owner;
     });
@@ -144,7 +146,7 @@ describe.skipIf(!sqliteAvailable)("headless failed-startup custody handoff", () 
     // namespace owner was released because shutdown confirmed.
     expect(failure).toBe(state.supervisorError);
     expect(state.closeAttempts).toBe(2);
-    expect(() => connection.getSqlite()).toThrow("Database not initialized");
+    expect(() => connection.getProfileConnection()).toThrow("Database not initialized");
     const successor = HostOwnerController.acquire(baseDir, "desktop");
     await successor.close();
   });
@@ -165,7 +167,7 @@ describe.skipIf(!sqliteAvailable)("headless failed-startup custody handoff", () 
     expect(failure).toBeInstanceOf(HeadlessCompositionShutdownError);
     expect((failure as ShutdownErrorInstance).errors[0]).toBe(state.supervisorError);
     expect(state.closeAttempts).toBe(2); // constructor attempt + barrier retry
-    expect(() => connection.getSqlite()).not.toThrow();
+    expect(() => connection.getProfileConnection()).not.toThrow();
     expect(() => HostOwnerController.acquire(baseDir, "desktop")).toThrow(HostRootInUseError);
   });
 });

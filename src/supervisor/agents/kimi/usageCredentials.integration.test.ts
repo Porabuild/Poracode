@@ -23,7 +23,7 @@ vi.mock("node:fs/promises", () => ({
 vi.mock("proper-lockfile", () => ({ default: { lock: fixture.lock } }));
 vi.mock("@/shared/atomicFile", () => ({ writeFileAtomic: fixture.write }));
 vi.mock("../../runtime/usageHttpClient", () => ({
-  createNodeHttpClient: () => ({ request: fixture.request }),
+  createNativeUsageHttpClient: () => ({ request: fixture.request }),
 }));
 
 const HOME = join("fixture", "kimi-home");

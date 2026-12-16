@@ -6,12 +6,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { SshConnectionConfig } from "@/shared/ssh";
 import * as sshBootstrap from "@/shared/sshBootstrap";
 import * as sshRuntimeInstall from "./sshRuntimeInstall";
-import {
-  buildScpArgs,
-  buildSshBaseArgs,
-  SshConnectionManager,
-  sshTunnelConfigKey,
-} from "./SshConnectionManager";
+import { buildSshBaseArgs, SshConnectionManager, sshTunnelConfigKey } from "./SshConnectionManager";
 
 const roots: string[] = [];
 
@@ -43,14 +38,21 @@ const knownHosts = {
   userKnownHostsFile: "/data/environments/env.known_hosts",
   strict: true,
 } as const;
-const bundle = { archivePath: "/cache/runtime.tar.gz", hash: "a".repeat(64), version: "1.0.0" };
+const bundle = {
+  archivePath: "/cache/runtime.tar.gz",
+  archiveSha256: "b".repeat(64),
+  hash: "a".repeat(64),
+  version: "1.0.0",
+};
 
 function fakeTunnelChild() {
   const child = new EventEmitter() as EventEmitter & {
     exitCode: number | null;
+    signalCode: NodeJS.Signals | null;
     kill: ReturnType<typeof vi.fn>;
   };
   child.exitCode = null;
+  child.signalCode = null;
   child.kill = vi.fn<() => boolean>(() => {
     child.exitCode = 0;
     child.emit("exit", 0, null);
@@ -72,7 +74,7 @@ function createManager(): SshConnectionManager {
 }
 
 describe("known-hosts policy plumbing", () => {
-  it("pins strict checking to the per-environment file for ssh and scp", () => {
+  it("pins strict checking to the per-environment file for the tunnel", () => {
     const base = buildSshBaseArgs(connection(), undefined, knownHosts);
     expect(base).toEqual([
       "-T",
@@ -95,19 +97,6 @@ describe("known-hosts policy plumbing", () => {
       "-i",
       identityFile,
     ]);
-    const scp = buildScpArgs(
-      connection(),
-      "/tmp/a.tar.gz",
-      ".poracode/a.tar.gz",
-      undefined,
-      knownHosts,
-    );
-    expect(scp).toContain("StrictHostKeyChecking=yes");
-    expect(scp).toContain(`UserKnownHostsFile=${knownHosts.userKnownHostsFile}`);
-    expect(scp).toContain(
-      `GlobalKnownHostsFile=${process.platform === "win32" ? "NUL" : "/dev/null"}`,
-    );
-    expect(scp).toContain("UpdateHostKeys=no");
     // Absent policy keeps the device-local default exactly as before.
     expect(buildSshBaseArgs(connection())).not.toContain("StrictHostKeyChecking=yes");
   });
@@ -204,7 +193,9 @@ describe("explicit upgrade", () => {
 
     const result = await manager.upgrade({ connection: connection() }, { knownHosts });
     expect(result.remotePort).toBe(49155);
-    expect(install).toHaveBeenCalledWith(expect.anything(), bundle.hash, expect.anything());
+    expect(install).toHaveBeenCalledWith(
+      expect.objectContaining({ connection: connection(), hash: bundle.hash, knownHosts }),
+    );
     expect(upgrade).toHaveBeenCalledWith(
       expect.anything(),
       connection().id,

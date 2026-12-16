@@ -15,12 +15,21 @@ import { ServerInstance } from "./serverInstance";
 
 const fakeServerSource = `
 let input = Buffer.alloc(0);
+let openedText = "";
 
 function send(id, result) {
   const body = JSON.stringify({ jsonrpc: "2.0", id, result });
-  process.stdout.write(
+  const frame = Buffer.from(
     "Content-Length: " + Buffer.byteLength(body, "utf8") + "\\r\\n\\r\\n" + body,
+    "utf8",
   );
+  const splitAt = frame.indexOf(Buffer.from("😀")) + 2;
+  if (splitAt >= 2) {
+    process.stdout.write(frame.subarray(0, splitAt));
+    setImmediate(() => process.stdout.write(frame.subarray(splitAt)));
+  } else {
+    process.stdout.write(frame);
+  }
 }
 
 function handle(message) {
@@ -29,7 +38,15 @@ function handle(message) {
     return;
   }
   if (message.method === "textDocument/completion") {
-    send(message.id, { items: [{ label: "from-fake-server", kind: 6 }] });
+    send(message.id, { items: [{ label: "from-fake-😀-server", kind: 6 }] });
+    return;
+  }
+  if (message.method === "textDocument/didOpen") {
+    openedText = message.params.textDocument.text;
+    return;
+  }
+  if (message.method === "test/echoDocument") {
+    send(message.id, { text: openedText });
     return;
   }
   if (message.method === "shutdown") {
@@ -90,7 +107,10 @@ describe("ServerInstance", () => {
       "test:lsp",
       {
         languageId: "fake",
-        commands: [{ command: process.execPath, args: [serverPath] }],
+        commands: [
+          { command: join(projectDir, "missing-language-server"), args: [] },
+          { command: process.execPath, args: [serverPath] },
+        ],
         fileExtensions: [".fake"],
       },
       location,
@@ -110,7 +130,17 @@ describe("ServerInstance", () => {
     });
 
     expect(statuses).toContain("ready");
-    expect(result).toEqual({ items: [{ label: "from-fake-server", kind: 6 }] });
+    expect(result).toEqual({ items: [{ label: "from-fake-😀-server", kind: 6 }] });
+
+    const openedText = `${"a".repeat(1024 * 1024 - 1)}😀z`;
+    await instance.sendMessage({
+      jsonrpc: "2.0",
+      method: "textDocument/didOpen",
+      params: { textDocument: { text: openedText } },
+    });
+    await expect(
+      instance.sendMessage({ jsonrpc: "2.0", id: "echo", method: "test/echoDocument" }),
+    ).resolves.toEqual({ text: openedText });
     instance.dispose();
     expect(instance.isReady()).toBe(false);
   });

@@ -1,52 +1,38 @@
+import { readDatabaseAsync } from "@/host/db/asyncReads";
+import { bindCheckpointStore, type CheckpointStore } from "@/host/db/nativeCheckpointStore";
+import { notifyProjectThreadDataChanged } from "@/host/db/projectThreadChanges";
+import { computeDatabaseRegistryDigest, LATEST_SCHEMA_VERSION } from "@/host/db/databaseRegistry";
 import { resolveProviderRuntimeStart } from "@/shared/providerRuntimeSelection";
 import { join, resolve } from "node:path";
-import { randomUUID } from "node:crypto";
 import {
   pendingInterruptedTurn,
+  pendingThreadStopRequested,
   pendingThreadActivity,
   retirePendingThreadState,
 } from "@/host/remote/server/pendingInterruptedTurns";
 import {
-  closeAsyncDatabaseReads,
-  enableAsyncDatabaseReads,
-  warmAsyncDatabaseReads,
-} from "@/host/db/asyncReads";
-import {
   closeAsyncDatabaseWrites,
-  enableAsyncDatabaseWrites,
+  startManagedDatabase,
   getAsyncDatabaseWrites,
-  isAsyncDatabaseWritesReady,
 } from "@/host/db/asyncWrites";
 import {
   closeDatabase,
-  dbAppendUsageEvents,
   dbGetThread,
-  dbFindProjectByLocation,
-  dbGetProject,
-  dbTruncateThreadRuntimeAfter,
-  initDatabase,
-  dbClaimCheckpointRevertOperation,
-  dbGetCheckpointRevertOperation,
-  assertCheckpointRevertOperationTargetMatches,
-  dbHasThreadRuntimeItem,
-  dbUpdateCheckpointRevertPhases,
+  dbRecoverLiveThreads,
   acknowledgeRuntimeThreadGap,
-  attachRuntimePersistenceDurableGapFromCurrentConnection,
   armRuntimeThreadForLaunch,
   getRuntimeThreadGapDescriptor,
   type CheckpointRevertFilesPhase,
   type CheckpointRevertOperationRow,
-  type CheckpointRevertOutcome,
   type CheckpointRevertProviderPhase,
   type CheckpointRevertTruncatePhase,
-  type CheckpointRevertClaim,
   getRuntimePersistenceShutdownReport,
   type RuntimeProducerSignal,
   type RuntimeShutdownReport,
 } from "@/host/db";
 import {
-  commitRuntimeThreadPrefixAsync,
-  waitForAsyncRuntimeWrites,
+  drainManagedRuntimeWrites,
+  runtimePersistenceController,
 } from "@/host/db/runtimePersistenceRuntime";
 import {
   capturePreparedDatabaseWriteAdmission,
@@ -56,90 +42,37 @@ import type {
   RuntimeHistoryGapAcknowledgeResult,
   RuntimeHistoryGapDescriptor,
 } from "@/shared/runtimeHistoryNotice";
-import { HostdClient, tryResolveHostdBinary } from "@/host/hostd/HostdClient";
+import { tryResolveHostdBinary } from "@/host/hostd/HostdClient";
 import { SupervisorClient, type SupervisorClientOptions } from "@/host/supervisor/SupervisorClient";
 import { ensureHomeProjectRow } from "@/host/schedules/homeProject";
 import { readWorkspaceLaunchSelection } from "@/host/threads/workspaceLaunchScope";
 import { msg } from "@/shared/messages";
-import {
-  acknowledgeThreadForkInitialInstructions,
-  isInheritedThreadForkItem,
-  readThreadForkInitialInstructions,
-} from "@/host/db/threadForks";
+import { acknowledgeThreadForkInitialInstructions, readThreadLaunch } from "@/host/db/threadForks";
 import { prepareLaunchMemory, recordMemoryUsage } from "@/host/memory/runtime";
-import { HostDataFence } from "@/backend/ownership/hostDataFence";
-import { HOST_ROOT_SUFFIX } from "@/backend/ownership/hostRootPaths";
+import { acquireNativeWriter } from "./ownership/nativeProfile";
+import { HOST_ROOT_SUFFIX, resolveDesktopHostRootPaths } from "@/backend/ownership/hostRootPaths";
 import { ExecutionCustodyJournal } from "@/backend/executionCustody/ExecutionCustodyJournal";
-import { inactivateLiveThreads, refreshExecutionCustody } from "@/backend/inactivateLiveThreads";
+import { nativeHostStorage, type HostStorageSession } from "./hostStorageSession";
 import { EXECUTION_CUSTODY_ERROR } from "@/host/db/projectsThreads";
 import {
   persistSupervisorEvent,
   persistAdmittedSupervisorEvent,
 } from "@/host/remote/server/runtimePersistence";
 import { TerminalScrollbackPersistence } from "@/host/remote/server/terminalScrollbackPersistence";
-import { dbGetThreadTerminalScrollbackRecord } from "@/host/db/terminalScrollback";
-import { getSqlite } from "@/host/db/connection";
-import { terminalStreamLedgerStore } from "@/host/db/terminalStreamLedgerStore";
+import { assertWriterHandoffFence } from "@/host/db/profileConnection";
 import { RuntimeUsageRecorder } from "@/host/profile/runtimeUsageRecorder";
 import { HostPersistenceProducerControl } from "@/backend/hostPersistenceProducerControl";
+import { NativeRuntimeEpoch } from "@/host/db/nativeRuntimeEpoch";
+import { HostRuntimeIngress } from "./HostRuntimeIngress";
 import { HostCanonicalAdmissionControl } from "@/backend/HostCanonicalAdmissionControl";
 import { WriterQuiesceController, type WriterQuiesceResult } from "@/backend/quiesce/writerQuiesce";
-import { settleOrphanedDelegatedAgentRuns } from "@/backend/delegatedAgentBootSettle";
+import { type DelegatedAgentBootSettleReport } from "@/backend/delegatedAgentBootSettle";
 import { DelegatedAgentSettlementRecovery } from "@/backend/delegatedAgentSettlementRecovery";
 import type { SupervisorEvent } from "@/shared/ipc";
 import { stripRuntimePayloadOriginMetadata } from "@/shared/runtimePayloadOriginProtocol";
 import type { ProjectLocation } from "@/shared/contracts/common";
 import { resolveProjectLocation } from "@/shared/worktree";
-import type { ThreadConfig } from "@/shared/contracts/config";
-import type { ProviderRevertAnchor } from "@/shared/contracts";
-
-function isTimedOutError(error: unknown): boolean {
-  return error instanceof Error && error.message.includes("timed out");
-}
-
-/** Anchor absence is the capability declaration of the ACP-style structured
- * sessions; the supervisor surfaces it as a plain IPC error message. */
-function isAnchorUnsupportedError(error: unknown): boolean {
-  return error instanceof Error && error.message.includes("does not support revert anchors");
-}
-
-/**
- * Cluster 5 journal writes run on the Rust writer when a writer child owns the
- * database. The `{ kind: "claimed" | "resume" | "replay", row }` shape matches
- * `native/hostdb-writer/src/writer/cluster5.rs` exactly; without a writer the
- * synchronous owner-connection implementation stays authoritative.
- */
-async function claimCheckpointRevertOperation(
-  input: Parameters<typeof dbClaimCheckpointRevertOperation>[0],
-): Promise<CheckpointRevertClaim> {
-  const writer = getAsyncDatabaseWrites();
-  if (!writer) return dbClaimCheckpointRevertOperation(input);
-  return writer.executeOp<CheckpointRevertClaim>("claim_checkpoint_revert_operation", {
-    operationKey: input.operationKey,
-    threadId: input.threadId,
-    checkpointItemId: input.checkpointItemId,
-    projectLocationJson: input.projectLocationJson,
-    configJson: input.configJson,
-    ...(input.explicitProjectLocationJson !== undefined
-      ? { explicitProjectLocationJson: input.explicitProjectLocationJson }
-      : {}),
-  });
-}
-
-async function updateCheckpointRevertPhases(
-  operationKey: string,
-  update: Parameters<typeof dbUpdateCheckpointRevertPhases>[1],
-): Promise<void> {
-  const writer = getAsyncDatabaseWrites();
-  if (!writer) {
-    dbUpdateCheckpointRevertPhases(operationKey, update);
-    return;
-  }
-  await writer.executeOp("update_checkpoint_revert_phases", {
-    operationKey,
-    update,
-  });
-}
+import { runCheckpointEffect } from "./checkpointEffects";
 
 export type RevertCheckpointRefusalReason = "THREAD_TURN_ACTIVE" | "INHERITED_FORK_HISTORY";
 
@@ -201,9 +134,8 @@ export interface BackendHostCoreOptions {
   dbPath: string;
   /** The owning host lease generation; direct database harnesses may omit it. */
   ownerGeneration?: string;
+  nativeProfile?: import("./ownership/nativeProfile").NativeProfile | undefined;
   assertOwnerActive?(): void;
-  /** Packaged read-only worker; direct/offline database harnesses omit it. */
-  databaseReadWorkerPath?: string;
   databaseReadImagePreviews?: boolean;
   databaseSchemaMode?: "migrate" | "validate";
   markLiveThreadsInactiveOnOpen?: boolean;
@@ -216,6 +148,7 @@ export interface BackendHostCoreOptions {
    * omit it: the owner process holds the lease directly.
    */
   dataFencePath?: string;
+  onWriterLost?: () => void;
   /**
    * Failed-startup custody handoff. When the constructor's cleanup close is
    * refused (its drain hook threw; the handle stays open and the fence, if
@@ -235,9 +168,12 @@ export interface BackendHostCoreOptions {
     | "onReset"
     | "onOutputShed"
     | "onExecutionCustodyChanged"
+    | "prepareRuntimeLaunch"
+    | "pendingRuntimeIngress"
+    | "confirmThreadStop"
   >;
   onEvent(event: SupervisorEvent): void;
-  onReset(): void;
+  onReset(): void | Promise<void>;
   /**
    * The supervisor shed queued terminal-output batches for these threads
    * under backend-IPC backpressure. Compositions ask their clients to
@@ -254,13 +190,6 @@ export interface BackendHostCoreOptions {
    * `applied`, and a throwing hook never fails the acknowledgement.
    */
   onRuntimeGapAcknowledged?(threadId: string): void;
-  /**
-   * Phase-5.2 hostd bridge injection. Compositions omit it and the bridge
-   * starts only when `PORACODE_HOSTD_FRAMED_IPC=1` and a staged
-   * `poracode-hostd` binary resolves; tests inject a fake so startup and
-   * teardown are proven without spawning the real process owner.
-   */
-  hostdClientFactory?(dataDir: string): Promise<HostdClient>;
 }
 
 /**
@@ -274,6 +203,12 @@ export interface BackendHostQuiesceOptions {
   stopBackgroundServices?(): void | Promise<void>;
   /** Additional producer joins after the supervisor has been disposed. */
   retireProducers?(): void | Promise<void>;
+}
+
+interface WriterFence {
+  readonly generation: string;
+  assertActive(expected?: string): void;
+  release(): void | Promise<void>;
 }
 
 /**
@@ -290,101 +225,190 @@ export class BackendHostCore {
   private persistenceProducerControl: HostPersistenceProducerControl | null = null;
   private canonicalAdmissionControl: HostCanonicalAdmissionControl | null = null;
   private databaseOpen = false;
-  private preparedDatabaseWriteAdmission: ((settingsRoot: string) => void) | null = null;
+  private preparedDatabaseWriteAdmission: ReturnType<
+    typeof capturePreparedDatabaseWriteAdmission
+  > | null = null;
   private closing = false;
   private supervisorJoined = false;
+  private readonly ingress: HostRuntimeIngress;
+  private supervisorRetirement: Promise<void> | null = null;
   private supervisorDisposal: Promise<void> | null = null;
-  private hostdClient: HostdClient | null = null;
-  private hostdBridgeStart: Promise<void> | null = null;
+
   private disposal: Promise<void> | null = null;
-  /** Serializes checkpoint reverts per thread: two clients reverting the same
-   * thread run one after the other, and the second recount happens only after
-   * the first compound fully settles. */
-  private readonly revertLocks = new Map<string, Promise<unknown>>();
-  private dataFence: HostDataFence | null = null;
+  /** Shutdown joins accepted reverts, including those still queued by the supervisor. */
+  private readonly pendingReverts = new Set<Promise<void>>();
+  private dataFence: WriterFence | null = null;
+  private fenceReleased: Promise<void> | undefined;
+
+  private releaseFence() {
+    const releaseJoin = this.dataFence?.release();
+    if (releaseJoin) this.fenceReleased = releaseJoin;
+    this.dataFence = null;
+  }
   private executionCustody: ExecutionCustodyJournal | null = null;
   private readonly delegatedAgentRecovery: DelegatedAgentSettlementRecovery | null = null;
 
-  constructor(private readonly options: BackendHostCoreOptions) {
-    // Custody order: the fence is taken before SQLite opens and released only
-    // after it closes, so the database is never writable without the fence.
-    if (options.dataFencePath) {
-      this.dataFence = HostDataFence.acquire(options.dataFencePath);
-    }
+  /** Production entry point. No listeners or supervisor until the native
+   * owner has proved custody and committed any pending migrations. */
+  static async open(options: BackendHostCoreOptions): Promise<BackendHostCore> {
+    const { baseDir, dbPath, ownerGeneration, dataFencePath } = options;
+    if (
+      !ownerGeneration ||
+      !baseDir.endsWith(HOST_ROOT_SUFFIX) ||
+      dbPath !== join(baseDir, "state.sqlite") ||
+      options.databaseSchemaMode === "validate"
+    )
+      throw new Error("Native host requires an owned profile and its state.sqlite.");
+    const binary = tryResolveHostdBinary();
+    if (!binary)
+      throw new Error(
+        "poracode-hostd is required. Run bun run prepare:hostd or reinstall Poracode.",
+      );
+    options.assertOwnerActive?.();
+    const paths = dataFencePath
+      ? resolveDesktopHostRootPaths(baseDir.slice(0, -HOST_ROOT_SUFFIX.length))
+      : undefined;
+    if (
+      paths &&
+      (paths.dataFencePath !== dataFencePath || paths.dataRoot !== baseDir || options.nativeProfile)
+    )
+      throw new Error("The native writer requires the matching desktop profile.");
+    const fence = paths
+      ? await acquireNativeWriter(paths, ownerGeneration, options.onWriterLost)
+      : null;
     try {
-      const ownerGeneration = options.ownerGeneration ?? randomUUID();
-      const fence = this.dataFence;
+      assertWriterHandoffFence(dbPath);
+      await startManagedDatabase(
+        dbPath,
+        binary,
+        [
+          "--managed-stdio-v2",
+          baseDir,
+          ownerGeneration,
+          String(LATEST_SCHEMA_VERSION),
+          computeDatabaseRegistryDigest(),
+        ],
+        options.databaseReadImagePreviews,
+        fence?.attach() ?? options.nativeProfile?.attach(ownerGeneration),
+      );
+    } catch (error) {
+      await fence?.release();
+      throw error;
+    }
+    let storage: ReturnType<typeof nativeHostStorage>;
+    let core: BackendHostCore;
+    let failedCore: BackendHostCore | undefined;
+    try {
+      const writer = getAsyncDatabaseWrites();
+      if (!writer?.required) throw new Error("Missing managed database owner.");
+      storage = nativeHostStorage(dbPath, writer, await NativeRuntimeEpoch.arm(writer));
       const writerGeneration = fence?.generation ?? ownerGeneration;
-      this.executionCustody = ExecutionCustodyJournal.open({
-        path: join(options.baseDir, "execution-custody.sqlite"),
+      const custodyOptions = {
+        path: join(baseDir, "execution-custody.sqlite"),
         ownerGeneration,
         writerGeneration,
         assertActive: () => {
           fence?.assertActive(writerGeneration);
           options.assertOwnerActive?.();
         },
-      });
+      };
+      const executionCustody = await ExecutionCustodyJournal.openManaged(custodyOptions, writer);
+      core = new BackendHostCore(
+        options,
+        ownerGeneration,
+        fence,
+        storage,
+        executionCustody,
+        (partial) => {
+          failedCore = partial;
+        },
+      );
+    } catch (error) {
+      // The managed child also holds the namespace lease. Join storage before
+      // any synchronous database close hook can tear down that child.
+      await closeAsyncDatabaseWrites();
+      if (failedCore) {
+        failedCore.closeFailedConstruction();
+        await failedCore.fenceReleased;
+      } else {
+        await fence?.release();
+      }
+      throw error;
+    }
+    try {
+      await storage.boot((report) => core.publishSettledRuns("boot", report));
+      if (options.markLiveThreadsInactiveOnOpen) {
+        if (!core.executionCustody) throw new Error("Execution custody is unavailable.");
+        await dbRecoverLiveThreads([], await core.executionCustody.recoveryBlockedThreadIds());
+        options.assertOwnerActive?.();
+      }
+      await ensureHomeProjectRow();
+      options.assertOwnerActive?.();
+      return core;
+    } catch (error) {
+      try {
+        await core.dispose();
+      } catch (closeError) {
+        options.onStartupCustodyRetained?.({ retryCloseDatabase: () => core.closeDatabase() });
+        throw new AggregateError([error, closeError], "Managed recovery and cleanup failed.", {
+          cause: closeError,
+        });
+      }
+      throw error;
+    }
+  }
+
+  async readTerminalBaseline(threadId: string) {
+    const assertOpen = () => {
+      if (this.closing || !this.databaseOpen) throw new Error("Terminal storage is closed.");
+    };
+    assertOpen();
+    await this.terminalScrollbackPersistence.drain(threadId);
+    assertOpen();
+    const result = await this.storage.readTerminalBaseline(threadId);
+    assertOpen();
+    return result;
+  }
+
+  /** Applications enter through open(). A session is mandatory, including
+   * for the isolated subclass used by synchronous database fixtures. */
+  protected constructor(
+    private readonly options: BackendHostCoreOptions,
+    ownerGeneration: string,
+    fence: WriterFence | null,
+    private readonly storage: HostStorageSession,
+    executionCustody: ExecutionCustodyJournal,
+    deferFailedClose?: (partial: BackendHostCore) => void,
+  ) {
+    if (!storage || !ownerGeneration)
+      throw new Error("Use BackendHostCore.open with an owned native profile.");
+    const { epoch } = storage;
+    this.ingress = new HostRuntimeIngress(epoch);
+    this.dataFence = fence;
+    this.executionCustody = executionCustody;
+    try {
+      if (epoch) options.assertOwnerActive?.();
       this.databaseOpen = true;
-      const database = options.databaseSchemaMode
-        ? initDatabase(options.dbPath, {
-            schemaMode: options.databaseSchemaMode,
-          })
-        : initDatabase(options.dbPath);
-      if (options.databaseReadWorkerPath) {
-        enableAsyncDatabaseReads(
-          options.dbPath,
-          options.databaseReadWorkerPath,
-          options.databaseReadImagePreviews,
-        );
-        // Clients load projects and threads right after the host starts.
-        warmAsyncDatabaseReads();
-      }
-      if (options.databaseSchemaMode !== "validate") {
-        // The Rust hostdb writer serves runtime-event batches when its binary
-        // resolves; without one the controller falls back to the sync writer.
-        // Unit tests construct hosts over fake paths with a mocked database
-        // layer and must not spawn the real writer process.
-        if (!process.env.VITEST) {
-          enableAsyncDatabaseWrites(options.dbPath);
-        }
-      }
+      const database = storage.open();
       this.preparedDatabaseWriteAdmission = capturePreparedDatabaseWriteAdmission(
         database,
         options.baseDir,
         options.dbPath,
       );
-      this.delegatedAgentRecovery = new DelegatedAgentSettlementRecovery((threadId, events) =>
-        options.onEvent({ type: "thread-runtime-events", threadId, events }),
+      this.delegatedAgentRecovery = new DelegatedAgentSettlementRecovery(
+        (threadId, events) => options.onEvent({ type: "thread-runtime-events", threadId, events }),
+        storage.settleDeferred,
       );
-      if (options.databaseSchemaMode !== "validate") {
-        // Eager runtime-owned durable-gap arm: one write per boot, committed
-        // before any canonical event can be admitted. Storage failure is
-        // classified into the typed degraded state (every canonical batch is
-        // then refused) instead of silently succeeding unarmed. A validate-only
-        // open never arms; offline imports and validate/seed opens never call
-        // this entry point.
-        attachRuntimePersistenceDurableGapFromCurrentConnection();
-        // Settle delegated-agent rows orphaned by the previous supervisor
-        // process before any supervisor exists: a fresh supervisor tracks
-        // nothing, so a row still reading "running" belonged to a run that
-        // died without a settle tile. Keeping the database honest here is
-        // what lets renderer hydration treat a running Crossagent row as
-        // alive instead of force-failing it.
-        this.settleOrphanedDelegatedAgentRuns("boot");
-      }
-      if (options.markLiveThreadsInactiveOnOpen)
-        inactivateLiveThreads((threadId) => this.isExecutionScopeBlocked(threadId));
-      if (options.databaseSchemaMode !== "validate") {
-        // Canonical Home row before this host can serve its first catalog or
-        // launch: a managed root launches Home threads against
-        // `startRemoteThread`, which refuses HOME_PROJECT_ID while the row is
-        // absent. The existing helper reuses any row a renderer already
-        // created (same fixed id/shape) and never mints a renderer-random id;
-        // a validate-only/offline open writes nothing.
-        ensureHomeProjectRow();
-      }
+      const blocked = (id: string) => this.isExecutionScopeBlocked(id);
+      storage.attach(blocked, (report) => this.publishSettledRuns("boot", report));
+      const refreshCustody = storage.custody(
+        blocked,
+        () => this.recoveryBlockedThreadIds(),
+        (event) => options.onEvent(event),
+      );
 
       this.terminalScrollbackPersistence = new TerminalScrollbackPersistence({
+        writer: storage.terminalWriter,
         onOverflow: (threadIds) => options.onSupervisorOutputShed?.(threadIds),
         // Lazy client reference: the persistence service is constructed before
         // the supervisor client, but commits only exist after both are live.
@@ -398,10 +422,9 @@ export class BackendHostCore {
         },
       });
       this.runtimeUsageRecorder = new RuntimeUsageRecorder({
-        getThread: dbGetThread,
         appendUsageEvents: (events) => {
           if (!this.databaseOpen) return;
-          dbAppendUsageEvents(events);
+          storage.appendUsage(events);
         },
         onError: (error) => {
           console.error("[backend] runtime usage persistence failed:", error);
@@ -413,83 +436,48 @@ export class BackendHostCore {
         : dataRoot;
       this.supervisorClient = new SupervisorClient({
         ...options.supervisor,
+        ...(epoch
+          ? {
+              prepareRuntimeLaunch: (id: string) => epoch.prepareLaunch(id),
+              pendingRuntimeIngress: () => this.ingress.pending,
+            }
+          : {}),
         baseDir: options.baseDir,
         executorStateDir: options.executorStateDir ?? `${namespace}.host-executor-v1`,
         executionCustody: this.executionCustody,
-        recoverExecutorSession: (threadId) => {
-          const thread = dbGetThread(threadId);
-          const project = thread && dbGetProject(thread.projectId);
-          if (!thread || !project?.location || thread.presentationMode === "gui") return undefined;
-          const projectLocation = resolveProjectLocation(project.location, thread.worktreePath);
-          if (
-            projectLocation.kind !== "windows" &&
-            projectLocation.kind !== "wsl" &&
-            projectLocation.kind !== "posix"
-          )
-            return undefined;
-          // A Windows project pinned to a WSL execution environment is not a
-          // controlled WSL pty today (the pty factory requires a WSL location),
-          // so it stays outside host-restart recovery instead of being handed
-          // to the wrong executor transport.
-          if (
-            projectLocation.kind === "windows" &&
-            thread.config.executionEnvironment?.kind === "wsl"
-          )
-            return undefined;
-          this.terminalScrollbackPersistence.flush();
-          const history = dbGetThreadTerminalScrollbackRecord(threadId);
-          const fenced = thread.errorMessage === EXECUTION_CUSTODY_ERROR;
-          const wasActive =
-            thread.activeTurnStartedAt !== undefined || thread.interruptedTurn === "restart";
-          return {
-            threadId,
-            agentKind: thread.agentKind,
-            projectLocation,
-            config: thread.config,
-            status: fenced ? (wasActive ? "working" : "idle") : thread.status,
-            attention: fenced ? (wasActive ? "working" : "none") : thread.attention,
-            canResumeWithConfig: thread.canResumeWithConfig,
-            scrollback: history?.transcript ?? "",
-            outputLength: history?.outputLength ?? 0,
-            ...(history?.generationBoundaries
-              ? { generationBoundaries: history.generationBoundaries }
-              : {}),
-            ...(thread.sessionRef ? { sessionRef: thread.sessionRef } : {}),
-          };
+        recoverExecutorSession: async (threadId, executionId) => {
+          if (this.closing || !this.databaseOpen) return undefined;
+          await this.terminalScrollbackPersistence.drain(threadId);
+          if (this.closing) return undefined;
+          return storage.recoverTerminal(threadId, executionId);
+        },
+        confirmThreadStop: async (threadId) => {
+          if (!epoch) return;
+          if (this.ingress.pending) await this.ingress.drain();
+          await runtimePersistenceController.drainControlOperations("thread-state:" + threadId);
+          const thread = await readDatabaseAsync("thread", [threadId]);
+          if (thread && pendingThreadStopRequested(thread)) {
+            throw new Error("The native host did not confirm the Stop marker.");
+          }
         },
         onExecutionCustodyChanged: (scopes) => {
-          for (const event of refreshExecutionCustody(
-            (threadId) => this.isExecutionScopeBlocked(threadId),
-            scopes,
-          ))
-            options.onEvent(event);
+          refreshCustody(scopes);
         },
-        // Durable write-back truth for re-adoption. recoverExecutorSession's
-        // scrollback flush runs first in the re-adoption sequence, so pending
-        // batches are already committed (with their ledger rows) when this
-        // read happens; anything still uncommitted is correctly replayed.
-        readStreamHighWater: (executionGenerationId) => {
-          if (!this.databaseOpen) return undefined;
-          const row =
-            terminalStreamLedgerStore(getSqlite()).readLatestByExecution(executionGenerationId);
-          if (!row) return undefined;
-          return {
-            highWaterByte: row.committedHighWaterByte,
-            streamGenerationId: row.streamGenerationId,
-          };
-        },
-        // B1 pre-launch bridge: every host launch funnels through
-        // `SupervisorClient.call` for `startThread`/`ensureThreadRunning`, and
-        // this hook runs before the request is built and sent. It composes any
-        // existing preparation callback and then commits the durable per-thread
-        // touch; an unknown thread or storage failure rejects the call before
-        // `child.send`, so no provider process can run without a durable
-        // marker.
-        prepareStartThread: (payload) => {
+        // SupervisorClient waits for durable launch admission and checks the
+        // launch epoch again after the native profile read.
+        prepareStartThread: async (payload, assertCurrent) => {
+          if (this.closing) throw new Error("Backend host is shutting down.");
           const requested = options.supervisor.prepareStartThread
-            ? options.supervisor.prepareStartThread(payload)
+            ? await options.supervisor.prepareStartThread(payload)
             : payload;
-          const saved = requested.threadId ? dbGetThread(requested.threadId) : undefined;
+          assertCurrent?.();
+          if (this.closing) throw new Error("Backend host is shutting down.");
+          const launch = requested.threadId
+            ? await readThreadLaunch(requested.threadId)
+            : undefined;
+          assertCurrent?.();
+          if (this.closing) throw new Error("Backend host is shutting down.");
+          const saved = launch?.thread;
           const selected = saved
             ? resolveProviderRuntimeStart(requested, saved, requested.providerSwitch !== undefined)
             : undefined;
@@ -499,36 +487,35 @@ export class BackendHostCore {
           // cannot be touched before dispatch; its first canonical event still
           // arms and touches before acceptance through admission.
           const threadId = prepared.threadId;
-          if (typeof threadId === "string" && threadId.length > 0) {
-            armRuntimeThreadForLaunch(threadId);
-          }
-          try {
-            this.runtimeUsageRecorder.observeThreadLaunch(prepared);
-          } catch (error) {
-            console.error("[backend] thread launch usage capture failed:", error);
-          }
-          const forkInstructions = threadId
-            ? readThreadForkInitialInstructions(threadId)
-            : undefined;
-          let memoryInstructions: string | undefined;
+          const forkInstructions = launch?.instructions;
+          let preparedMemory: Awaited<ReturnType<typeof prepareLaunchMemory>>;
           try {
             if (prepared.presentationMode !== "terminal") {
-              const projectId =
-                (threadId ? dbGetThread(threadId)?.projectId : undefined) ??
-                dbFindProjectByLocation(prepared.projectLocation)?.id;
-              const preparedMemory = prepareLaunchMemory(threadId, projectId);
-              memoryInstructions = preparedMemory?.instructions;
-              if (threadId && preparedMemory && preparedMemory.entryIds.length > 0) {
-                this.pendingMemoryEntryIdsByThread.set(threadId, preparedMemory.entryIds);
-              } else if (threadId) {
-                this.pendingMemoryEntryIdsByThread.delete(threadId);
-              }
-            } else if (threadId) {
-              this.pendingMemoryEntryIdsByThread.delete(threadId);
+              preparedMemory = await prepareLaunchMemory(
+                threadId,
+                saved?.projectId,
+                prepared.projectLocation,
+              );
             }
           } catch (error) {
             console.error("[memory] launch instructions skipped:", error);
           }
+          assertCurrent?.();
+          if (this.closing) throw new Error("Backend host is shutting down.");
+          if (typeof threadId === "string" && threadId.length > 0) {
+            armRuntimeThreadForLaunch(threadId);
+          }
+          try {
+            this.runtimeUsageRecorder.observeThreadLaunch(prepared, saved);
+          } catch (error) {
+            console.error("[backend] thread launch usage capture failed:", error);
+          }
+          if (threadId) {
+            if (preparedMemory?.entryIds.length)
+              this.pendingMemoryEntryIdsByThread.set(threadId, preparedMemory.entryIds);
+            else this.pendingMemoryEntryIdsByThread.delete(threadId);
+          }
+          const memoryInstructions = preparedMemory?.instructions;
           const initialInstructions = [forkInstructions, memoryInstructions]
             .filter((part): part is string => typeof part === "string" && part.length > 0)
             .join("\n\n");
@@ -537,17 +524,22 @@ export class BackendHostCore {
         // Only the owning host database supplies grant-bearing launch intent.
         // A composition-provided callback or replica cannot replace this authority.
         prepareWorkspaceLaunch: readWorkspaceLaunchSelection,
-        onEvent: (event, custody) => {
+        onEvent: this.ingress.events((event, custody) => {
           // Persistence must never throw into the supervisor IPC handler: the
           // bounded controller classifies storage failures and raises producer
           // backpressure instead. This try/catch is the last line of defense.
           try {
             if (event.type === "thread-state" && event.initialInstructionsApplied) {
-              acknowledgeThreadForkInitialInstructions(event.threadId);
+              const delivery = acknowledgeThreadForkInitialInstructions(event.threadId);
+              void delivery?.catch((error: unknown) =>
+                console.error("[backend] fork instruction receipt failed:", error),
+              );
               const entryIds = this.pendingMemoryEntryIdsByThread.get(event.threadId);
               if (entryIds) {
                 this.pendingMemoryEntryIdsByThread.delete(event.threadId);
-                recordMemoryUsage(entryIds);
+                void recordMemoryUsage(entryIds).catch((error: unknown) =>
+                  console.error("[memory] usage persistence failed:", error),
+                );
               }
             } else if (event.type === "thread-reset" || event.type === "thread-exited") {
               this.pendingMemoryEntryIdsByThread.delete(event.threadId);
@@ -582,16 +574,10 @@ export class BackendHostCore {
               : persistSupervisorEvent(projectedEvent, persistOptions);
             // The original envelope's credit is resolved even on an explicit
             // refusal. Publication uses only the accepted envelope/prefix.
-            this.persistenceProducerControl?.acknowledgeCanonicalFlow(event);
+            this.ingress.acknowledge(event, () =>
+              this.persistenceProducerControl?.acknowledgeCanonicalFlow(event),
+            );
             if (outcome.kind !== "withhold") {
-              // Usage capture is best-effort telemetry: a database read failure
-              // inside it must never withhold an already-persisted event from
-              // every client.
-              try {
-                this.runtimeUsageRecorder.observeSupervisorEvent(outcome.event);
-              } catch (error) {
-                console.error("[backend] runtime usage capture failed:", error);
-              }
               if (outcome.event.type === "thread-reset")
                 this.delegatedAgentRecovery?.forget(outcome.event.threadId);
               options.onEvent(outcome.event);
@@ -601,14 +587,8 @@ export class BackendHostCore {
               ) {
                 // Clients use the exit to close terminal resources; publish the
                 // still-blocked state after it so their catalog stays fenced.
-                const updates = refreshExecutionCustody(
-                  (threadId) => this.isExecutionScopeBlocked(threadId),
-                  [outcome.event.threadId],
-                );
-                if (updates.length > 0) {
-                  for (const update of updates) options.onEvent(update);
-                } else {
-                  const thread = dbGetThread(outcome.event.threadId);
+                if (!refreshCustody([outcome.event.threadId])) {
+                  const thread = dbGetThread(outcome.event.threadId, "activity");
                   if (thread) {
                     const activity = pendingThreadActivity(thread);
                     const interruptedTurn = pendingInterruptedTurn(thread);
@@ -633,20 +613,28 @@ export class BackendHostCore {
           } catch (error) {
             console.error("[backend] supervisor event persistence failed:", error);
           }
-        },
+        }),
         onOutputShed: (threadIds) => options.onSupervisorOutputShed?.(threadIds),
-        onCanonicalAdmission: (message) => this.canonicalAdmissionControl?.handle(message),
+        onCanonicalAdmission: this.ingress.admission((message) =>
+          this.canonicalAdmissionControl?.handle(message),
+        ),
         onReset: () => {
-          this.pendingMemoryEntryIdsByThread.clear();
-          // SupervisorClient reset follows positive close/termination join.
-          this.canonicalAdmissionControl?.retireOwner();
-          // The supervisor process that owned every delegated-agent run just died;
-          // its replacement spawns with an empty run tracker. Settle the
-          // orphaned running rows now — before the respawn accepts a
-          // startThread, with every pending prefix committed so the dying
-          // generation's last admitted events cannot land after the sweep.
-          this.settleOrphanedDelegatedAgentRuns("supervisor-reset");
-          options.onReset();
+          if (!this.databaseOpen) return;
+          const reset = () => {
+            this.pendingMemoryEntryIdsByThread.clear();
+            // SupervisorClient reset follows positive close/termination join.
+            this.canonicalAdmissionControl?.retireOwner();
+            // The supervisor process that owned every delegated-agent run just died;
+            // its replacement spawns with an empty run tracker. Settle the
+            // orphaned running rows now — before the respawn accepts a
+            // startThread, with every pending prefix committed so the dying
+            // generation's last admitted events cannot land after the sweep.
+            return storage.reset(
+              (report) => this.publishSettledRuns("supervisor-reset", report),
+              () => options.onReset(),
+            );
+          };
+          return this.ingress.pending ? this.ingress.drain().then(reset) : reset();
         },
         // Reserve the advertised in-flight headroom before granting credit,
         // and re-raise current storage pressure for each supervisor generation.
@@ -660,75 +648,49 @@ export class BackendHostCore {
       // advertised the capability, so a legacy supervisor is never misread.
       this.persistenceProducerControl = new HostPersistenceProducerControl(this.supervisorClient);
       this.canonicalAdmissionControl = new HostCanonicalAdmissionControl(
-        this.supervisorClient,
+        this.ingress.admissionClient(this.supervisorClient),
         // Admission2 stays events-only/UNKNOWN. Its alternate publication
         // path must obey the same private-field erasure as flow1 persistence.
         (event) => {
           const sanitized = stripRuntimePayloadOriginMetadata(event);
-          try {
-            this.runtimeUsageRecorder.observeSupervisorEvent(sanitized);
-          } catch (error) {
-            console.error("[backend] runtime usage capture failed:", error);
-          }
           options.onEvent(sanitized);
         },
       );
     } catch (error) {
       void this.delegatedAgentRecovery?.dispose();
-      // A refused close (its drain hook threw; see `closeDatabase`) keeps the
-      // SQLite handle open and writable, so this failed construction must keep
-      // custody: `databaseOpen` stays true and the fence stays held, exactly
-      // like the instance `closeDatabase()` below. The composition that owns a
-      // failed backend child retires it with the bounded SIGTERM -> SIGKILL ->
-      // confirmed-exit join (`BackendHostClient.retireChild`) and admits a
-      // successor only after that exit; process death releases the fence. Until
-      // then a successor acquisition must be refused instead of writing the
-      // still-open root.
-      try {
-        if (this.databaseOpen) {
-          closeDatabase();
-          this.databaseOpen = false;
-        }
-        this.executionCustody?.close();
-        this.executionCustody = null;
-      } catch (closeError) {
-        console.error(
-          this.databaseOpen
-            ? "[backend] database close refused during failed startup; custody retained:"
-            : "[backend] execution custody close refused during failed startup; custody retained:",
-          getRuntimePersistenceShutdownReport() ?? closeError,
-        );
-        // Hand the composition the only retryable path to the still-open
-        // handle. A thrown handoff registration must never replace the
-        // original construction failure.
-        let retained = true;
-        const custody: RetainedStartupCustody = {
-          retryCloseDatabase: () => {
-            if (!retained) return;
-            if (this.databaseOpen) {
-              closeDatabase();
-              this.databaseOpen = false;
-            }
-            this.executionCustody?.close();
-            this.executionCustody = null;
-            this.preparedDatabaseWriteAdmission = null;
-            this.dataFence?.release();
-            this.dataFence = null;
-            retained = false;
-          },
-        };
-        try {
-          options.onStartupCustodyRetained?.(custody);
-        } catch (handoffError) {
-          console.error("[backend] failed-startup custody handoff failed:", handoffError);
-        }
-        throw error;
-      }
-      this.databaseOpen = false;
-      this.preparedDatabaseWriteAdmission = null;
-      this.dataFence?.release();
-      this.dataFence = null;
+      if (deferFailedClose) deferFailedClose(this);
+      else this.closeFailedConstruction();
       throw error;
+    }
+  }
+
+  private closeFailedConstruction(): void {
+    // A refused close leaves the database open. Keep the fence and journal
+    // until the composition retries the close or the owner process exits.
+    const retryCloseDatabase = () => {
+      if (this.databaseOpen) {
+        closeDatabase();
+        this.databaseOpen = false;
+      }
+      this.executionCustody?.close();
+      this.executionCustody = null;
+      this.preparedDatabaseWriteAdmission = null;
+      this.releaseFence();
+    };
+    try {
+      retryCloseDatabase();
+    } catch (closeError) {
+      console.error(
+        this.databaseOpen
+          ? "[backend] database close refused during failed startup; custody retained:"
+          : "[backend] execution custody close refused during failed startup; custody retained:",
+        getRuntimePersistenceShutdownReport() ?? closeError,
+      );
+      try {
+        this.options.onStartupCustodyRetained?.({ retryCloseDatabase });
+      } catch (handoffError) {
+        console.error("[backend] failed-startup custody handoff failed:", handoffError);
+      }
     }
   }
 
@@ -737,46 +699,36 @@ export class BackendHostCore {
     return this.persistenceProducerControl?.getLastSignal() ?? null;
   }
 
-  /**
-   * Run the orphaned-delegated-agent settle pass. Called at boot (after the
-   * durable-gap arm, before the first supervisor spawn) and on every
-   * supervisor reset (after the old process is gone, before the respawn
-   * accepts requests) — the only two moments when "running in the database"
-   * provably means "owned by a dead supervisor generation". The pass commits
-   * each pending thread's accepted prefix first, so the dying generation's
-   * last admitted events cannot resurrect a running row after the sweep. The
-   * settle events are forwarded like any canonical event (the durable effect
-   * is the settle write itself, so like the truncate control path they
-   * deliberately bypass persistSupervisorEvent) so attached local and remote
-   * clients converge without waiting for a snapshot. A failure must never
-   * take the host down: the rows stay running, which is the pre-sweep status
-   * quo, and the next pass retries.
-   */
-  private settleOrphanedDelegatedAgentRuns(when: "boot" | "supervisor-reset"): void {
-    try {
-      if (this.closing) return;
-      const report = settleOrphanedDelegatedAgentRuns(when === "boot");
-      this.delegatedAgentRecovery?.capture(report);
-      if (report.items > 0) {
-        console.info(
-          `[backend] settled ${report.items} orphaned delegated-agent row(s) across ${report.threads} thread(s) on ${when}`,
-        );
-        for (const batch of report.settledBatches) {
-          this.options.onEvent({
-            type: "thread-runtime-events",
-            threadId: batch.threadId,
-            events: batch.events,
-          });
-        }
+  /** Settlement commits before publication. Never forward a late report
+   * to clients once this host has begun shutting down. */
+  private publishSettledRuns(
+    when: "boot" | "supervisor-reset",
+    report: DelegatedAgentBootSettleReport,
+  ): void {
+    if (this.closing) return;
+    this.delegatedAgentRecovery?.capture(report);
+    if (report.items > 0) {
+      console.info(
+        `[backend] settled ${report.items} orphaned delegated-agent row(s) across ${report.threads} thread(s) on ${when}`,
+      );
+      for (const batch of report.settledBatches) {
+        this.options.onEvent({
+          type: "thread-runtime-events",
+          threadId: batch.threadId,
+          events: batch.events,
+        });
       }
-    } catch (error) {
-      console.warn(`[backend] Delegated-agent orphan settle failed on ${when}:`, error);
     }
   }
 
   /** Read-only custody capability for services sharing this backend's root.
    * The core remains the sole owner of acquisition and release. */
-  getDataCustody(): Pick<HostDataFence, "generation" | "assertActive"> | null {
+  assertDesktopOwnerActive(): void {
+    if (!this.options.assertOwnerActive) throw new Error("Missing desktop control authority.");
+    this.options.assertOwnerActive();
+  }
+
+  getDataCustody(): Pick<WriterFence, "generation" | "assertActive"> | null {
     const fence = this.dataFence;
     return fence
       ? {
@@ -786,32 +738,40 @@ export class BackendHostCore {
       : null;
   }
 
+  recoveryBlockedThreadIds() {
+    if (!this.executionCustody) throw new Error("Execution custody is unavailable.");
+    return this.executionCustody.recoveryBlockedThreadIds();
+  }
+
   isExecutionScopeBlocked(threadId: string): boolean {
     if (!this.executionCustody) throw new Error("Execution custody is unavailable.");
     return this.executionCustody.isScopeRecoveryBlocked(threadId);
   }
 
-  executionRetirementStatus(
+  async executionRetirementStatus(
     threadId: string,
     operationId: string,
-  ): "untracked" | "confirmed" | "unresolved" {
+  ): Promise<"untracked" | "confirmed" | "unresolved"> {
     if (!this.executionCustody) throw new Error("Execution custody is unavailable.");
-    const operation = this.executionCustody.getOperation(operationId);
-    if (!operation) return "untracked";
-    if (operation.kind !== "launch" || operation.scopeKey !== threadId) return "unresolved";
-    return !this.executionCustody.hasUnresolvedScopeEvidence(threadId) &&
-      this.executionCustody.hasExactRetirementEvidence(operationId)
+    const evidence = await this.executionCustody.getLaunchEvidence(operationId);
+    if (!evidence) return "untracked";
+    return evidence.kind === "launch" &&
+      evidence.scopeKey === threadId &&
+      evidence.claimScopeKey === threadId &&
+      evidence.claimScopeKind === evidence.scopeKind &&
+      !evidence.quarantined &&
+      evidence.outcome
       ? "confirmed"
       : "unresolved";
   }
 
   /** Revalidate the successfully prepared connection and root at every write checkpoint.
    * Headless callers additionally hold their outer kernel lease. */
-  assertPreparedDatabaseForWrite(dataRoot: string): void {
+  assertPreparedDatabaseForWrite(dataRoot: string): void | Promise<void> {
     this.dataFence?.assertActive();
     if (!this.preparedDatabaseWriteAdmission)
       throw new PreparedDatabaseUnavailableError("connection");
-    this.preparedDatabaseWriteAdmission(dataRoot);
+    return this.preparedDatabaseWriteAdmission(dataRoot);
   }
 
   /** Shutdown drain outcome from the last close attempt, if any. */
@@ -890,7 +850,7 @@ export class BackendHostCore {
    * bypasses `persistSupervisorEvent` — the durable effect IS the
    * transactional delete above, and routing a truncate back through
    * `dbApplyThreadRuntimeEvents` would re-enter the runtime write queue that
-   * `dbTruncateThreadRuntimeAfter` just flushed.
+   * the native truncate gate just flushed.
    *
    * Publication is gated on an actual truncation: a missing checkpoint or an
    * already-last checkpoint touches no rows at all, so no event is emitted —
@@ -899,40 +859,62 @@ export class BackendHostCore {
    * even when no completed turns were anchored on the removed items (an empty
    * `removedCompletedTurnAnchors`).
    */
-  truncateThreadRuntime(
-    threadId: string,
-    itemId: string,
-  ): {
-    truncated: boolean;
-    removedCompletedTurnAnchors: string[];
-  } {
-    if (this.closing) throw new Error("Backend host is shutting down.");
-    this.assertRevertAllowed(threadId, itemId);
-    return this.truncateThreadRuntimeOwned(threadId, itemId);
+  async truncateThreadRuntime(threadId: string, itemId: string) {
+    const store = bindCheckpointStore();
+    return this.serializeRevert(threadId, async () => {
+      store.assertOwner();
+      const context = await this.readRevertContext(store, threadId, itemId);
+      const guard = () => this.assertRevertAllowed(context);
+      const receipt = await store.truncate(threadId, itemId, guard);
+      store.assertOwner();
+      if ("inherited" in receipt) this.refuseInheritedRevert();
+      if ("activeStatus" in receipt) this.refuseActiveRevert(threadId, receipt.activeStatus);
+      this.publishTruncation(threadId, itemId, receipt, receipt.removedCompletedTurnAnchors);
+      return {
+        truncated: receipt.truncated,
+        removedCompletedTurnAnchors: receipt.removedCompletedTurnAnchors,
+      };
+    });
   }
 
   /** Guard for entry points that mutate a thread's checkpointed history: a
    * turn-active thread can append items mid-operation, so a truncate here
    * would delete a live turn's items or land under late provider events. */
-  private assertRevertAllowed(threadId: string, itemId: string): void {
-    const thread = dbGetThread(threadId);
-    if (!thread) {
-      // A missing thread row cascades to missing runtime items, so the
-      // truncate below is already a natural no-op; keep that contract.
-      return;
+  private async readRevertContext(store: CheckpointStore, threadId: string, itemId: string) {
+    const context = await store.context(threadId, itemId);
+    store.assertOwner();
+    this.assertRevertAllowed(context);
+    return context;
+  }
+
+  private refuseInheritedRevert(): never {
+    throw new RevertCheckpointRefusedError(
+      "INHERITED_FORK_HISTORY",
+      msg("thread.forkRevertUnavailable"),
+    );
+  }
+
+  private assertRevertAllowed({
+    thread,
+    inherited,
+  }: Awaited<ReturnType<CheckpointStore["context"]>>) {
+    if (!thread) return;
+    if (inherited) this.refuseInheritedRevert();
+    const threadId = thread.id;
+    // Admission may have published the new turn before its native row write.
+    // A stale idle row must not allow a destructive revert through that gap.
+    const pendingStatus = pendingThreadActivity(thread)?.status;
+    for (const status of [thread.status, pendingStatus]) {
+      if (status === "working" || status === "launching") this.refuseActiveRevert(threadId, status);
     }
-    if (thread.forkedFrom && isInheritedThreadForkItem(threadId, itemId)) {
-      throw new RevertCheckpointRefusedError(
-        "INHERITED_FORK_HISTORY",
-        msg("thread.forkRevertUnavailable"),
-      );
-    }
-    if (thread.status === "working" || thread.status === "launching") {
-      throw new RevertCheckpointRefusedError(
-        "THREAD_TURN_ACTIVE",
-        `Thread "${threadId}" is ${thread.status}; checkpoint reverts are refused until the turn settles.`,
-      );
-    }
+    return thread;
+  }
+
+  private refuseActiveRevert(threadId: string, status: string): never {
+    throw new RevertCheckpointRefusedError(
+      "THREAD_TURN_ACTIVE",
+      `Thread "${threadId}" is ${status}; checkpoint reverts are refused until the turn settles.`,
+    );
   }
 
   /**
@@ -944,10 +926,11 @@ export class BackendHostCore {
    * removed; the frozen plan is compared through the same serialization the
    * claim froze, so any drift refuses the restore.
    */
-  private isRevertFileTargetIntact(threadId: string, frozenLocation: ProjectLocation): boolean {
-    const thread = dbGetThread(threadId);
+  private isRevertFileTargetIntact(
+    { thread, project }: Awaited<ReturnType<CheckpointStore["context"]>>,
+    frozenLocation: ProjectLocation,
+  ): boolean {
     if (!thread) return false;
-    const project = dbGetProject(thread.projectId);
     if (!project?.location) return false;
     return (
       JSON.stringify(resolveProjectLocation(project.location, thread.worktreePath)) ===
@@ -955,18 +938,14 @@ export class BackendHostCore {
     );
   }
 
-  /** Single DB mutation + canonical event; callers own the entry guards. */
-  private truncateThreadRuntimeOwned(
+  private publishTruncation(
     threadId: string,
     itemId: string,
-  ): {
-    truncated: boolean;
-    removedCompletedTurnAnchors: string[];
-  } {
-    const result = dbTruncateThreadRuntimeAfter(threadId, itemId);
-    if (!result.truncated) {
-      return result;
-    }
+    receipt: { truncated: boolean; clearedInterruptedTurn: boolean },
+    removedAnchors: string[],
+  ) {
+    if (!receipt.truncated) return;
+    if (receipt.clearedInterruptedTurn) notifyProjectThreadDataChanged();
     retirePendingThreadState(threadId);
     this.options.onEvent({
       type: "thread-runtime-event",
@@ -975,10 +954,9 @@ export class BackendHostCore {
         type: "runtime.truncated",
         threadId,
         itemId,
-        removedCompletedTurnAnchors: [...result.removedCompletedTurnAnchors],
+        removedCompletedTurnAnchors: [...removedAnchors],
       },
     });
-    return result;
   }
 
   /**
@@ -998,8 +976,8 @@ export class BackendHostCore {
    *   created.
    * - Same-ID reuse for a different target (or a different explicit project
    *   location) conflicts before any side effect.
-   * - Every phase write precedes its side effect, so the journal always
-   *   describes what a resumed attempt must not redo.
+   * - Rust records an absolute anchor or reserves a relative rollback before
+   *   dispatch. Its next instruction follows the durable phase receipt.
    * - The whole operation is serialized per thread; a concurrent second
    *   revert waits, then finds its checkpoint already removed (noop).
    * - Provider failure on a capability-less provider keeps the established
@@ -1008,93 +986,57 @@ export class BackendHostCore {
    *   retries deliberately do not re-issue it.
    */
   async revertCheckpoint(input: RevertCheckpointInput): Promise<RevertCheckpointResult> {
-    if (this.closing) throw new Error("Backend host is shutting down.");
-    const previous = this.revertLocks.get(input.threadId) ?? Promise.resolve();
-    const accepted = Promise.withResolvers<RevertCheckpointResult>();
-    // Register accepted work before handing it to the supervisor coordinator;
-    // an immediate shutdown must join a queued revert even if its callback has
-    // not started yet.
-    const tracked = accepted.promise.then(
-      () => undefined,
-      () => undefined,
-    );
-    this.revertLocks.set(input.threadId, tracked);
-    void tracked.then(() => {
-      if (this.revertLocks.get(input.threadId) === tracked) {
-        this.revertLocks.delete(input.threadId);
-      }
-    });
-    const run = async (): Promise<RevertCheckpointResult> => {
-      await previous.catch(() => {});
-      if (this.closing) throw new Error("Backend host is shutting down.");
-      return this.runRevertCheckpoint(input);
-    };
-    // SupervisorClient owns the cross-composition per-thread coordinator. The
-    // optional fallback keeps the lightweight core unit-test double compatible
-    // while production clients hold the lock across every compound phase.
-    const operation =
-      typeof this.supervisorClient.runThreadMutation === "function"
-        ? this.supervisorClient.runThreadMutation(input.threadId, run)
-        : run();
-    void operation.then(accepted.resolve, accepted.reject);
-    return operation;
+    const store = bindCheckpointStore();
+    return this.serializeRevert(input.threadId, () => this.runRevertCheckpoint(input, store));
   }
 
-  private async runRevertCheckpoint(input: RevertCheckpointInput): Promise<RevertCheckpointResult> {
-    this.assertRevertAllowed(input.threadId, input.checkpointItemId);
-    if (isAsyncDatabaseWritesReady()) {
-      await commitRuntimeThreadPrefixAsync(input.threadId);
-    } else {
-      await waitForAsyncRuntimeWrites(input.threadId);
+  private async serializeRevert<T>(threadId: string, body: () => Promise<T>): Promise<T> {
+    if (this.closing) throw new Error("Backend host is shutting down.");
+    // The supervisor serializes all mutations per thread. Track every admission
+    // separately: a rejection before queuing must not hide an older restore.
+    const done = Promise.withResolvers<void>();
+    this.pendingReverts.add(done.promise);
+    try {
+      return await this.supervisorClient.runThreadMutation(threadId, async () => {
+        if (this.closing) throw new Error("Backend host is shutting down.");
+        return body();
+      });
+    } finally {
+      this.pendingReverts.delete(done.promise);
+      done.resolve();
     }
-    if (!dbHasThreadRuntimeItem(input.threadId, input.checkpointItemId)) {
-      // Nothing addressable to revert: no journal row, no side effects, and a
-      // concurrent second client converges on this noop after the first
-      // operation truncated the tail. A journal row left `running`/`failed` by
-      // a crash after its truncate landed settles here, so the operation never
-      // blocks a later thread deletion while nothing is left to do. Settled
-      // rows replay their stored outcome; a missing row is a true noop.
-      const existing = dbGetCheckpointRevertOperation(input.operationKey);
-      if (!existing) {
-        return {
-          outcome: "noop",
-          replayed: false,
-          numTurns: 0,
-          providerPhase: "skipped_missing_checkpoint",
-          filesPhase: "skipped_missing_checkpoint",
-          truncatePhase: "noop",
-          removedCompletedTurnAnchors: [],
-        };
-      }
-      assertCheckpointRevertOperationTargetMatches(existing, {
-        threadId: input.threadId,
-        checkpointItemId: input.checkpointItemId,
-        ...(input.projectLocation !== undefined
-          ? {
-              explicitProjectLocationJson: JSON.stringify(input.projectLocation),
-            }
-          : {}),
-      });
-      if (
-        existing.outcome === "completed" ||
-        existing.outcome === "completed_local_only" ||
-        existing.outcome === "ambiguous"
-      ) {
-        return {
-          outcome: existing.outcome,
-          replayed: true,
-          numTurns: existing.numTurns,
-          providerPhase: existing.providerPhase,
-          filesPhase: existing.filesPhase,
-          truncatePhase: existing.truncatePhase,
-          removedCompletedTurnAnchors: existing.removedAnchors,
-        };
-      }
-      await updateCheckpointRevertPhases(input.operationKey, {
-        outcome: "completed",
-        truncatePhase: "noop",
-        removedAnchors: [],
-      });
+  }
+
+  private async runRevertCheckpoint(
+    input: RevertCheckpointInput,
+    store: CheckpointStore,
+  ): Promise<RevertCheckpointResult> {
+    const read = () => this.readRevertContext(store, input.threadId, input.checkpointItemId);
+    store.assertOwner();
+    await read();
+    await store.flush(input.threadId);
+    let context = await read();
+    const { thread, project } = context;
+    // The project location is resolved SERVER-SIDE from durable state when the
+    // caller omits it (the compound wire route never trusts a client-supplied
+    // path) and frozen into the journal at claim time either way. Only an
+    // explicitly supplied location participates in same-ID conflict detection;
+    // server-resolved drift never invalidates a legitimate replay.
+    const resolvedLocation =
+      input.projectLocation ??
+      (project ? resolveProjectLocation(project.location, thread?.worktreePath) : undefined);
+    const claim = await store.begin({
+      operationKey: input.operationKey,
+      threadId: input.threadId,
+      checkpointItemId: input.checkpointItemId,
+      projectLocationJson: resolvedLocation ? JSON.stringify(resolvedLocation) : null,
+      configJson: thread?.config ? JSON.stringify(thread.config) : null,
+      ...(input.projectLocation !== undefined
+        ? { explicitProjectLocationJson: JSON.stringify(input.projectLocation) }
+        : {}),
+    });
+    store.assertOwner();
+    if (!claim) {
       return {
         outcome: "noop",
         replayed: false,
@@ -1105,207 +1047,37 @@ export class BackendHostCore {
         removedCompletedTurnAnchors: [],
       };
     }
-
-    const thread = dbGetThread(input.threadId);
-    // The project location is resolved SERVER-SIDE from durable state when the
-    // caller omits it (the compound wire route never trusts a client-supplied
-    // path) and frozen into the journal at claim time either way. Only an
-    // explicitly supplied location participates in same-ID conflict detection;
-    // server-resolved drift never invalidates a legitimate replay.
-    const project = thread ? dbGetProject(thread.projectId) : null;
-    const resolvedLocation =
-      input.projectLocation ??
-      (project ? resolveProjectLocation(project.location, thread?.worktreePath) : undefined);
-    const claim = await claimCheckpointRevertOperation({
-      operationKey: input.operationKey,
-      threadId: input.threadId,
-      checkpointItemId: input.checkpointItemId,
-      projectLocationJson: resolvedLocation ? JSON.stringify(resolvedLocation) : null,
-      configJson: thread?.config ? JSON.stringify(thread.config) : null,
-      ...(input.projectLocation !== undefined
-        ? { explicitProjectLocationJson: JSON.stringify(input.projectLocation) }
-        : {}),
-    });
-    let row: CheckpointRevertOperationRow = claim.row;
-    // Phase updates target the claimed row's exact key: settled rows replay,
-    // running/failed rows resume, and no versioned `key#N` row is ever
-    // created.
-    const journalKey = claim.row.operationKey;
-    const replayed = claim.kind === "replay";
-    if (replayed) {
-      return {
-        outcome: row.outcome as RevertCheckpointResult["outcome"],
-        replayed: true,
-        numTurns: row.numTurns,
-        providerPhase: row.providerPhase,
-        filesPhase: row.filesPhase,
-        truncatePhase: row.truncatePhase,
-        removedCompletedTurnAnchors: row.removedAnchors,
-      };
-    }
-
-    // Provider phase — at most once per operation key. WS2 stage 3: prefer an
-    // absolute revert anchor, journalled BEFORE the restore side effect, so a
-    // resumed attempt re-restores to the SAME provider position instead of
-    // re-rolling a relative turn count against an already-mutated
-    // conversation. Sessions without anchor support fall back to the legacy
-    // relative rollback, whose failure keeps the established `local_only`
-    // contract (files + transcript still revert).
-    //
-    // Re-attempt policy: a FAILED restore with a journalled anchor is retried
-    // on an explicit retry (the absolute restore is idempotent, so the retry
-    // cannot over-roll); a failed RELATIVE fallback is terminal (it is not
-    // idempotent), and `ambiguous` is always terminal — the provider state is
-    // unknown, so retries deliberately do not re-issue it.
-    if (
-      row.providerPhase === "pending" ||
-      (row.providerPhase === "failed" && row.providerAnchorJson !== null)
-    ) {
-      if (row.numTurns === 0) {
-        row = await this.bumpPhase(journalKey, row, {
-          providerPhase: "skipped_no_turns",
-        });
-      } else {
-        const config = row.configJson ? (JSON.parse(row.configJson) as ThreadConfig) : undefined;
-        let anchorJson = row.providerAnchorJson;
-        // Plan phase (fresh attempts only): create and journal the anchor.
-        if (!anchorJson && row.providerPhase === "pending") {
-          try {
-            const created = await this.supervisorClient.call(
-              "createRevertAnchor",
-              {
-                threadId: input.threadId,
-                numTurns: row.numTurns,
-                ...(config ? { config } : {}),
-              },
-              { skipThreadMutation: true },
-            );
-            anchorJson = JSON.stringify(created.anchor);
-            // Freeze the absolute target durably before any restore runs.
-            row = await this.bumpPhase(journalKey, row, {
-              providerAnchorJson: anchorJson,
-            });
-          } catch (error) {
-            if (!isAnchorUnsupportedError(error)) {
-              row = await this.bumpPhase(journalKey, row, {
-                providerPhase: isTimedOutError(error) ? "ambiguous" : "failed",
-              });
-            }
-          }
-        }
-        // Restore phase.
-        if (anchorJson && (row.providerPhase === "pending" || row.providerPhase === "failed")) {
-          try {
-            await this.supervisorClient.call(
-              "restoreToRevertAnchor",
-              {
-                threadId: input.threadId,
-                anchor: JSON.parse(anchorJson) as ProviderRevertAnchor,
-                ...(config ? { config } : {}),
-              },
-              { skipThreadMutation: true },
-            );
-            row = await this.bumpPhase(journalKey, row, {
-              providerPhase: "completed",
-            });
-          } catch (error) {
-            row = await this.bumpPhase(journalKey, row, {
-              providerPhase: isTimedOutError(error) ? "ambiguous" : "failed",
-            });
-          }
-        } else if (!anchorJson && row.providerPhase === "pending") {
-          // Anchor-unsupported fallback: the legacy relative rollback.
-          row = await this.bumpPhase(journalKey, row, {
-            providerPhase: "ambiguous",
-          });
-          try {
-            await this.supervisorClient.call(
-              "rollbackThreadConversation",
-              {
-                threadId: input.threadId,
-                numTurns: row.numTurns,
-                ...(config ? { config } : {}),
-              },
-              { skipThreadMutation: true },
-            );
-            row = await this.bumpPhase(journalKey, row, {
-              providerPhase: "completed",
-            });
-          } catch (error) {
-            row = await this.bumpPhase(journalKey, row, {
-              providerPhase: isTimedOutError(error) ? "ambiguous" : "failed",
-            });
-          }
-        }
+    let { step, row } = claim;
+    while (step !== "finish") {
+      if (step === "replay" || step === "failed") return this.resultFromRow(row, step === "replay");
+      try {
+        context = await read();
+      } catch (error) {
+        // Rust reserved the relative dispatch before returning it. No
+        // provider call has happened yet, so this refusal is retryable.
+        if (step === "rollback") await store.advance(row, { kind: "rollbackRefused" });
+        throw error;
       }
+      const event = await runCheckpointEffect(this.supervisorClient, step, row, (location) =>
+        this.isRevertFileTargetIntact(context, location),
+      );
+      ({ step, row } = await store.advance(row, event));
+      store.assertOwner();
     }
 
-    // File restore phase — idempotent (git reset to a fixed checkpoint ref),
-    // so unlike the provider phase a `failed` attempt is re-attempted on an
-    // explicit retry. The target is re-validated between phases: a thread or
-    // project deleted while this compound was in flight must not receive a
-    // git restore into a path the user already removed, and a project whose
-    // location no longer matches the frozen plan must not be restored from a
-    // stale anchor.
-    if (row.filesPhase === "pending" || row.filesPhase === "failed") {
-      const projectLocation = row.projectLocationJson
-        ? (JSON.parse(row.projectLocationJson) as ProjectLocation)
-        : null;
-      if (!projectLocation || !this.isRevertFileTargetIntact(input.threadId, projectLocation)) {
-        row = await this.bumpPhase(journalKey, row, {
-          filesPhase: "skipped_no_location",
-        });
-      } else {
-        try {
-          await this.supervisorClient.call("restoreFileCheckpoint", {
-            threadId: input.threadId,
-            checkpointItemId: input.checkpointItemId,
-            projectLocation,
-          });
-          row = await this.bumpPhase(journalKey, row, {
-            filesPhase: "completed",
-          });
-        } catch {
-          // Preserve the established contract: a failing file restore aborts
-          // the compound before the transcript is truncated.
-          row = await this.bumpPhase(journalKey, row, {
-            filesPhase: "failed",
-            outcome: "failed",
-          });
-          return this.resultFromRow(row, replayed);
-        }
-      }
-    }
-
-    // Transcript truncation — the single-mutation owner publishes the one
-    // canonical `runtime.truncated` event; a replayed/resumed operation whose
-    // truncate already landed skips straight to settle.
-    let removedCompletedTurnAnchors = row.removedAnchors;
-    if (row.truncatePhase === "pending") {
-      const truncated = this.truncateThreadRuntimeOwned(input.threadId, input.checkpointItemId);
-      removedCompletedTurnAnchors = [...truncated.removedCompletedTurnAnchors];
-      row = await this.bumpPhase(journalKey, row, {
-        truncatePhase: truncated.truncated ? "completed" : "noop",
-        removedAnchors: truncated.removedCompletedTurnAnchors,
-      });
-    }
-
-    const outcome: RevertCheckpointResult["outcome"] =
-      row.providerPhase === "ambiguous"
-        ? "ambiguous"
-        : row.providerPhase === "failed"
-          ? "completed_local_only"
-          : "completed";
-    await this.bumpPhase(journalKey, row, { outcome });
-    return {
-      outcome,
-      replayed,
-      numTurns: row.numTurns,
-      providerPhase: row.providerPhase,
-      filesPhase: row.filesPhase,
-      truncatePhase: row.truncatePhase,
-      removedCompletedTurnAnchors,
-    };
+    // The journal and the tail are one SQLite transaction. Publication is
+    // downstream of its receipt, so loss of a reply cannot replay a rewind.
+    const receipt = await store.finish(row, () => this.assertRevertAllowed(context));
+    store.assertOwner();
+    if ("inherited" in receipt) this.refuseInheritedRevert();
+    if ("activeStatus" in receipt) this.refuseActiveRevert(input.threadId, receipt.activeStatus);
+    this.publishTruncation(
+      input.threadId,
+      input.checkpointItemId,
+      receipt,
+      receipt.row.removedAnchors,
+    );
+    return this.resultFromRow(receipt.row, false);
   }
 
   private resultFromRow(
@@ -1323,94 +1095,9 @@ export class BackendHostCore {
     };
   }
 
-  private async bumpPhase(
-    operationKey: string,
-    current: CheckpointRevertOperationRow,
-    update: {
-      providerPhase?: CheckpointRevertProviderPhase;
-      providerAnchorJson?: string;
-      filesPhase?: CheckpointRevertFilesPhase;
-      truncatePhase?: CheckpointRevertTruncatePhase;
-      removedAnchors?: string[];
-      outcome?: CheckpointRevertOutcome;
-    },
-  ): Promise<CheckpointRevertOperationRow> {
-    await updateCheckpointRevertPhases(operationKey, update);
-    return {
-      ...current,
-      providerPhase: update.providerPhase ?? current.providerPhase,
-      providerAnchorJson: update.providerAnchorJson ?? current.providerAnchorJson,
-      filesPhase: update.filesPhase ?? current.filesPhase,
-      truncatePhase: update.truncatePhase ?? current.truncatePhase,
-      removedAnchors: update.removedAnchors ?? current.removedAnchors,
-      outcome: update.outcome ?? current.outcome,
-    };
-  }
-
   startSupervisor(): Promise<void> {
     if (this.closing) throw new Error("Backend host is shutting down.");
     return this.supervisorClient.start();
-  }
-
-  /**
-   * Phase-5.2 opt-in: launch the Rust `poracode-hostd` owner for this host's
-   * data root. Disabled unless `PORACODE_HOSTD_FRAMED_IPC=1` or the
-   * composition injected `hostdClientFactory`; the environment path also
-   * requires a resolvable staged binary, so an install without the helper
-   * stays on the in-process owner. Idempotent: a second call joins the first.
-   * `dispose()` and every quiesce path own the matching close.
-   */
-  startHostdBridge(): Promise<void> {
-    if (this.closing) return Promise.reject(new Error("Backend host is shutting down."));
-    if (this.hostdBridgeStart) return this.hostdBridgeStart;
-    const factory = this.options.hostdClientFactory;
-    const envOptIn = process.env.PORACODE_HOSTD_FRAMED_IPC === "1";
-    if (!factory && !envOptIn) return Promise.resolve();
-    // Only the environment path resolves a real binary; an injected factory
-    // supplies its own client (tests) and must not require a staged artifact.
-    if (!factory && !tryResolveHostdBinary()) return Promise.resolve();
-    const dataDir = resolve(this.options.baseDir);
-    const start = (async () => {
-      const client = factory ? await factory(dataDir) : await HostdClient.launch({ dataDir });
-      this.hostdClient = client;
-      if (this.closing) {
-        // Shutdown raced the launch: never retain a child the owner already
-        // stopped waiting for.
-        if (this.hostdClient === client) this.hostdClient = null;
-        await client.close();
-        throw new Error("Backend host is shutting down.");
-      }
-    })();
-    this.hostdBridgeStart = start;
-    void start.catch(() => {
-      if (this.hostdBridgeStart === start) this.hostdBridgeStart = null;
-    });
-    return start;
-  }
-
-  /** The launched hostd owner, or null while the bridge is off/not started. */
-  getHostdClient(): HostdClient | null {
-    return this.hostdClient;
-  }
-
-  /**
-   * Close the hostd child cleanly (stdin EOF, then bounded escalation inside
-   * the client). Idempotent, and joins an in-flight launch first so a child
-   * that was just spawned cannot outlive the host that owns it.
-   */
-  async closeHostdBridge(): Promise<void> {
-    const start = this.hostdBridgeStart;
-    if (start) {
-      try {
-        await start;
-      } catch {
-        // A failed or shutdown-refused launch retains no live client.
-      }
-    }
-    const client = this.hostdClient;
-    this.hostdClient = null;
-    this.hostdBridgeStart = null;
-    if (client) await client.close();
   }
 
   /**
@@ -1427,25 +1114,34 @@ export class BackendHostCore {
     return this.supervisorClient.restart();
   }
 
-  disposeSupervisor(): Promise<void> {
-    if (this.supervisorDisposal) return this.supervisorDisposal;
-    // Close admission before taking the continuation snapshot. The last lock
-    // for each thread includes every previously queued compound operation.
+  /** The managed writer also owns network admission and authentication.
+   * Keep it alive while sibling services drain their accepted work. */
+  retireSupervisor(): Promise<void> {
+    if (this.supervisorRetirement) return this.supervisorRetirement;
+    // Snapshot every accepted continuation after closing admission.
     this.closing = true;
     const delegatedRecoveryDisposal = this.delegatedAgentRecovery?.dispose();
-    const continuations = [...this.revertLocks.values()];
-    this.supervisorDisposal = (async () => {
+    const continuations = [...this.pendingReverts];
+    this.supervisorRetirement = (async () => {
       await this.supervisorClient.dispose();
-      // hostd is an owner of the same data root: stop it before the database
-      // writers/readers and the fence retire, and before `closeDatabase()`.
-      await this.closeHostdBridge();
+      await this.ingress.retire();
       this.canonicalAdmissionControl?.retireOwner();
       await Promise.all(continuations);
       await delegatedRecoveryDisposal;
-      await closeAsyncDatabaseWrites();
-      await closeAsyncDatabaseReads();
-      this.supervisorJoined = true;
     })();
+    return this.supervisorRetirement;
+  }
+
+  disposeSupervisor(): Promise<void> {
+    this.supervisorDisposal ??= this.retireSupervisor().then(async () => {
+      await runtimePersistenceController.drainControlOperations();
+      const writer = getAsyncDatabaseWrites();
+      if (writer) this.runtimeUsageRecorder.flush();
+      await this.terminalScrollbackPersistence.drain();
+      if (writer) await drainManagedRuntimeWrites();
+      await closeAsyncDatabaseWrites();
+      this.supervisorJoined = true;
+    });
     return this.supervisorDisposal;
   }
 
@@ -1467,15 +1163,14 @@ export class BackendHostCore {
           await options.stopBackgroundServices?.();
         },
         retireProducers: async () => {
-          await this.disposeSupervisor();
+          await this.retireSupervisor();
           await options.retireProducers?.();
         },
         flushPersistence: () => {
           this.terminalScrollbackPersistence.flush();
           this.runtimeUsageRecorder.flush();
         },
-        closeAsyncWriters: closeAsyncDatabaseWrites,
-        closeAsyncReaders: closeAsyncDatabaseReads,
+        closeAsyncWriters: () => this.disposeSupervisor(),
         closeDatabase: () => this.closeDatabase(),
       },
       { databasePath: this.options.dbPath },
@@ -1494,8 +1189,7 @@ export class BackendHostCore {
     if (!this.databaseOpen) {
       this.executionCustody?.close();
       this.executionCustody = null;
-      this.dataFence?.release();
-      this.dataFence = null;
+      this.releaseFence();
       return;
     }
     this.terminalScrollbackPersistence.flush();
@@ -1528,12 +1222,16 @@ export class BackendHostCore {
     this.executionCustody = null;
     // The fence outlives the database handle on purpose: custody ends only
     // when nothing can write anymore. Process death also releases it.
-    this.dataFence?.release();
-    this.dataFence = null;
+    this.releaseFence();
+  }
+
+  async closeDatabaseAndJoin(): Promise<void> {
+    this.closeDatabase();
+    await this.fenceReleased;
   }
 
   dispose(): Promise<void> {
-    this.disposal ??= this.disposeSupervisor().then(() => this.closeDatabase());
+    this.disposal ??= this.disposeSupervisor().then(() => this.closeDatabaseAndJoin());
     return this.disposal;
   }
 }

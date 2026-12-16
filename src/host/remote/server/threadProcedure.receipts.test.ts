@@ -1,3 +1,5 @@
+import { startNativeTestWriter } from "@/host/db/nativeWriter.testFixtures";
+import { closeAsyncDatabaseWrites } from "@/host/db/asyncWrites";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -6,8 +8,9 @@ import {
   REMOTE_PROTOCOL_VERSION_HEADER,
   REMOTE_PROTOCOL_VERSION_HEADER_VALUE,
 } from "@/shared/remote";
-import { closeDatabase, dbUpsertProject, initDatabase } from "@/host/db";
-import { getSqlite } from "@/host/db/connection";
+import { closeDatabase } from "@/host/db";
+import { dbUpsertProject } from "@/host/db/projectWrites.testFixtures";
+import { initDatabase, getSqlite } from "@/host/db/connection";
 import {
   createClosedDatabaseTemplate,
   type ClosedDatabaseTemplate,
@@ -23,7 +26,7 @@ import {
   RemoteAccessServer,
   type RemoteAccessServerInfo,
   type RemoteAccessServerOptions,
-} from "../RemoteAccessServer";
+} from "../RemoteAccessServer.testFixtures";
 
 const servers: RemoteAccessServer[] = [];
 
@@ -93,6 +96,7 @@ describe.skipIf(!sqliteAvailable)("startThread procedure receipt wiring", () => 
     if (nativeBindingEnv) process.env.PORACODE_BETTER_SQLITE3_NATIVE_BINDING = nativeBindingEnv;
     dir = mkdtempSync(join(tmpdir(), "poracode-procedure-receipts-"));
     initDatabase(template.copyInto(dir));
+    await startNativeTestWriter(join(dir, "state.sqlite"));
     dbUpsertProject(
       {
         id: "project-1",
@@ -122,6 +126,7 @@ describe.skipIf(!sqliteAvailable)("startThread procedure receipt wiring", () => 
 
   afterEach(async () => {
     await Promise.all(servers.splice(0).map((server) => server.dispose()));
+    await closeAsyncDatabaseWrites();
     closeDatabase();
     rmSync(dir, { recursive: true, force: true });
     delete process.env.PORACODE_BETTER_SQLITE3_NATIVE_BINDING;
@@ -169,7 +174,7 @@ describe.skipIf(!sqliteAvailable)("startThread procedure receipt wiring", () => 
     });
     expect(callSupervisor).toHaveBeenCalledTimes(1);
 
-    const otherPairing = servers[0]!.issueIndependentPairingUrl("Second device", {
+    const otherPairing = await servers[0]!.issueIndependentPairingUrl("Second device", {
       preset: "operator",
     });
     const otherToken = await exchangePairingUrl(otherPairing);

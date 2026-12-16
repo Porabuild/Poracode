@@ -1,3 +1,4 @@
+import { useNativeShellListeners as createNativeShellListeners } from "@/host/nativeShellListeners.testFixtures";
 import { once } from "node:events";
 import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { createServer } from "node:http";
@@ -11,6 +12,7 @@ import { callNativeHost } from "./chromeNativeHost.fixture";
 import {
   chromeNativeHostDir,
   registerChromeNativeHost,
+  tryResolveChromeNativeHostBinary,
   writeChromeBridgeEntry,
 } from "./chromeNativeHost";
 import {
@@ -18,9 +20,10 @@ import {
   CHROME_SIDEBAR_PROTOCOL_VERSION,
 } from "@/shared/chromeSidebarProtocol";
 
+const listenerScope = createNativeShellListeners();
+
 /**
- * The shipped service worker, the generated native host (spawned through its
- * launcher with Chrome's framing) and the bridge, wired together. Everything
+ * The shipped service worker, the Rust native host (spawned directly with Chrome's framing) and the bridge, wired together. Everything
  * lives in a temp home; no browser profile, registry or global entry is used.
  */
 const workerSource = readFileSync(join(process.cwd(), "chrome-extension", "background.js"), "utf8");
@@ -40,14 +43,13 @@ async function installNativeHost() {
     homeDir: home,
     platform: process.platform,
     env: {},
-    runtime: { path: process.execPath, electron: false },
     extensionIds: CHROME_SIDEBAR_EXTENSION_IDS,
   });
-  return { home, hostDir, launcher: join(hostDir, "native-host.sh") };
+  return { home, hostDir, launcher: { binary: tryResolveChromeNativeHostBinary()!, hostDir } };
 }
 
 /** Runs the worker against `port` until the test ends; Chrome APIs are minimal fakes. */
-function runWorker(port: number, launcher: string) {
+function runWorker(port: number, launcher: Parameters<typeof callNativeHost>[0]) {
   let stopped = false;
   const timers = new Set<ReturnType<typeof setTimeout>>();
   const sockets = new Set<WebSocket>();
@@ -130,6 +132,7 @@ describe("extension ↔ native host ↔ bridge handshake", () => {
       const { home, hostDir, launcher } = await installNativeHost();
       const getChatBootstrap = vi.fn<() => Promise<typeof bootstrap>>(async () => bootstrap);
       const bridge = new ChromeBridgeServer({
+        listenerScope,
         pairingFilePath: join(home, "bridge.json"),
         ports: [0],
         getChatBootstrap,
@@ -168,6 +171,7 @@ describe("extension ↔ native host ↔ bridge handshake", () => {
       // The real bridge publishes its entry, then an impostor answers on that
       // port (e.g. it outlived a crashed app and the pid was reused).
       const bridge = new ChromeBridgeServer({
+        listenerScope,
         pairingFilePath: join(home, "bridge.json"),
         ports: [0],
         getChatBootstrap: async () => bootstrap,
@@ -237,6 +241,7 @@ describe("extension ↔ native host ↔ bridge handshake", () => {
 
       const getChatBootstrap = vi.fn<() => Promise<typeof bootstrap>>(async () => bootstrap);
       const bridge = new ChromeBridgeServer({
+        listenerScope,
         pairingFilePath: join(home, "bridge.json"),
         ports: [0],
         getChatBootstrap,

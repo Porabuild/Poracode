@@ -1,30 +1,40 @@
-//! Cluster 4 write operations: schedules, schedule runs, and PR watches,
-//! mirroring `src/host/db/schedules.ts`, `scheduleRuns.ts`, and `prWatches.ts`.
-//!
-//! The TypeScript guarded full-save checks (`assertSelectionJsonReplaceable`,
-//! unsupported review-scope refusal) are not reproduced: the standalone writer
-//! stores caller-validated payloads verbatim, as Cluster 1 does for threads.
+//! Schedule and PR watch persistence. Full saves from the managed host
+//! compare the bytes it validated inside the write transaction. Runtime
+//! patches never replace selections or review scopes.
 
-use rusqlite::{Connection, params};
+use rusqlite::{Connection, OptionalExtension, Transaction, TransactionBehavior, params};
 use serde_json::{Map, Value};
 
 use super::{
-    OpResult, bool_to_int, failed, json_string, now_iso, opt_str_value, req_str, sql_failed,
-    str_field,
+    OpResult, bool_to_int, failed, json_string, opt_str_value, req_str, sql_failed, str_field,
 };
 
-const MAX_READ_RUNS: i64 = 20;
+mod runs;
+use crate::reader::schedule_runs;
 
 pub fn execute(conn: &Connection, op: &str, params: &Value) -> Option<OpResult<Value>> {
     match op {
+        "read_review_watches" => Some(crate::reader::timers::watches(conn)),
+        "change_review_watch" => Some(crate::reader::timers::change_watch(conn, params)),
+        "read_schedule_timer" => Some(crate::reader::timers::list(conn)),
+        "admit_schedule_execution" => Some(crate::reader::timers::admit(conn, params)),
+        "change_schedule_timer" => Some(crate::reader::timers::change(conn, params)),
+        "upsert_schedule_reviewed" => Some(reviewed_schedule(conn, params)),
         "upsert_schedule" => Some(op_upsert_schedule(conn, params)),
         "delete_schedule" => Some(op_delete_schedule(conn, params)),
         "patch_schedule_runtime" => Some(op_patch_schedule_runtime(conn, params)),
-        "insert_schedule_run" => Some(op_insert_run(conn, params)),
+        "read_schedule_run" => {
+            Some(req_str(params, "id").and_then(|id| schedule_runs::get(conn, &id)))
+        }
+        "read_schedule_inbox" => Some(schedule_runs::inbox(conn, params, false)),
+        "read_automations_snapshot" => Some(schedule_runs::inbox(conn, params, true)),
+        "insert_schedule_run" => Some(runs::insert(conn, params)),
         "update_schedule_run" => Some(op_update_run(conn, params)),
-        "update_schedule_run_state" => Some(op_update_run_state(conn, params)),
+        "update_schedule_run_state" => Some(runs::update_state(conn, params)),
+        "transition_schedule_retry" => Some(runs::retry(conn, params)),
         "delete_schedule_runs" => Some(op_delete_runs(conn, params)),
         "interrupt_schedule_runs" => Some(op_interrupt_runs(conn, params)),
+        "upsert_pr_watch_reviewed" => Some(reviewed_watch(conn, params)),
         "upsert_pr_watch" => Some(op_upsert_pr_watch(conn, params)),
         "delete_pr_watch" => Some(op_delete_pr_watch(conn, params)),
         "patch_pr_watch_runtime" => Some(op_patch_pr_watch_runtime(conn, params)),
@@ -72,6 +82,31 @@ fn id_param(params: &Value) -> OpResult<String> {
         Some(id) => Ok(id.to_string()),
         None => req_str(params, "scheduleId"),
     }
+}
+
+/// The launcher validates the raw selection binding. Compare those same
+/// bytes under the writer lock before replacing them or inserting a new row.
+fn reviewed_schedule(conn: &Connection, params: &Value) -> OpResult<Value> {
+    let id = req_str(&params["task"], "id")?;
+    let expected = match params.get("expectedConfig") {
+        Some(Value::String(raw)) => Some(raw.as_str()),
+        Some(Value::Null) => None,
+        _ => return Err(failed("Missing schedule configuration review")),
+    };
+    let tx =
+        Transaction::new_unchecked(conn, TransactionBehavior::Immediate).map_err(sql_failed)?;
+    let actual: Option<String> = tx
+        .query_row("SELECT config FROM scheduled_tasks WHERE id=?", [id], |r| {
+            r.get(0)
+        })
+        .optional()
+        .map_err(sql_failed)?;
+    if actual.as_deref() != expected {
+        return Err(failed("Schedule configuration changed during save"));
+    }
+    op_upsert_schedule(&tx, params)?;
+    tx.commit().map_err(sql_failed)?;
+    Ok(Value::Null)
 }
 
 fn op_upsert_schedule(conn: &Connection, params: &Value) -> OpResult<Value> {
@@ -177,73 +212,6 @@ fn op_patch_schedule_runtime(conn: &Connection, params: &Value) -> OpResult<Valu
     Ok(Value::Null)
 }
 
-fn prune_schedule_runs(conn: &Connection, schedule_id: &str) -> OpResult<()> {
-    conn.execute(
-        "DELETE FROM scheduled_task_runs \
-         WHERE schedule_id = ? AND unread = 0 \
-           AND status NOT IN ('running', 'waiting-for-approval') \
-           AND COALESCE(json_extract(result, '$.stopReason'), '') != 'retry-pending' \
-           AND id NOT IN (\
-             SELECT id FROM scheduled_task_runs \
-             WHERE schedule_id = ? AND unread = 0 \
-               AND status NOT IN ('running', 'waiting-for-approval') \
-               AND COALESCE(json_extract(result, '$.stopReason'), '') != 'retry-pending' \
-             ORDER BY started_at DESC, rowid DESC LIMIT ?)",
-        params![schedule_id, schedule_id, MAX_READ_RUNS],
-    )
-    .map_err(sql_failed)?;
-    Ok(())
-}
-
-fn op_insert_run(conn: &Connection, params: &Value) -> OpResult<Value> {
-    let run = nested(params, "run")?;
-    let result = run.get("result").filter(|value| !value.is_null());
-    let unread = result
-        .and_then(|value| value.get("unread"))
-        .and_then(Value::as_bool)
-        .unwrap_or(false);
-    let archived_at = result
-        .and_then(|value| value.get("archivedAt"))
-        .and_then(Value::as_str)
-        .map(str::to_string);
-    let started_at = text_field(run, "startedAt");
-    let scheduled_for =
-        opt_str_value(run.get("scheduledFor")).unwrap_or_else(|| started_at.to_string());
-    let trigger = opt_str_value(run.get("trigger")).unwrap_or_else(|| "scheduled".to_string());
-    let automation_snapshot = match run.get("automationSnapshot") {
-        Some(value) if !value.is_null() => json_string(value),
-        _ => default_automation_json(),
-    };
-    conn.execute(
-        "INSERT INTO scheduled_task_runs (\
-           id, schedule_id, thread_id, scheduled_for, trigger, attempt, iteration, \
-           started_at, completed_at, status, summary, error, result, \
-           automation_snapshot, unread, archived_at) \
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-        params![
-            text_field(run, "id"),
-            text_field(run, "scheduleId"),
-            text_field(run, "threadId"),
-            scheduled_for,
-            trigger,
-            run.get("attempt").and_then(Value::as_i64).unwrap_or(1),
-            run.get("iteration").and_then(Value::as_i64).unwrap_or(1),
-            started_at,
-            opt_str_value(run.get("completedAt")),
-            text_field(run, "status"),
-            opt_str_value(run.get("summary")),
-            opt_str_value(run.get("error")),
-            result.map(json_string),
-            automation_snapshot,
-            i64::from(unread),
-            archived_at,
-        ],
-    )
-    .map_err(sql_failed)?;
-    prune_schedule_runs(conn, text_field(run, "scheduleId"))?;
-    Ok(Value::Null)
-}
-
 fn op_update_run(conn: &Connection, params: &Value) -> OpResult<Value> {
     let id = req_str(params, "id")?;
     let patch = nested(params, "patch")?;
@@ -300,6 +268,9 @@ fn op_update_run(conn: &Connection, params: &Value) -> OpResult<Value> {
         sets.join(", ")
     );
     execute_mixed(&sql, conn, &values)?;
+    if conn.changes() != 1 {
+        return Err(failed("Scheduled run no longer exists"));
+    }
     Ok(Value::Null)
 }
 
@@ -329,169 +300,6 @@ fn execute_mixed(sql: &str, conn: &Connection, values: &[Value]) -> OpResult<()>
     Ok(())
 }
 
-struct RunRow {
-    id: String,
-    schedule_id: String,
-    thread_id: String,
-    scheduled_for: Option<String>,
-    trigger: Option<String>,
-    attempt: Option<i64>,
-    iteration: Option<i64>,
-    started_at: String,
-    completed_at: Option<String>,
-    status: String,
-    summary: Option<String>,
-    error: Option<String>,
-    result: Option<String>,
-    automation_snapshot: Option<String>,
-    unread: Option<i64>,
-    archived_at: Option<String>,
-}
-
-fn read_run(conn: &Connection, id: &str) -> OpResult<Option<RunRow>> {
-    let found = conn
-        .query_row(
-            "SELECT id, schedule_id, thread_id, scheduled_for, trigger, attempt, iteration, \
-         started_at, completed_at, status, summary, error, result, \
-         automation_snapshot, unread, archived_at FROM scheduled_task_runs WHERE id = ?",
-            [id],
-            |row| {
-                Ok(RunRow {
-                    id: row.get(0)?,
-                    schedule_id: row.get(1)?,
-                    thread_id: row.get(2)?,
-                    scheduled_for: row.get(3)?,
-                    trigger: row.get(4)?,
-                    attempt: row.get(5)?,
-                    iteration: row.get(6)?,
-                    started_at: row.get(7)?,
-                    completed_at: row.get(8)?,
-                    status: row.get(9)?,
-                    summary: row.get(10)?,
-                    error: row.get(11)?,
-                    result: row.get(12)?,
-                    automation_snapshot: row.get(13)?,
-                    unread: row.get(14)?,
-                    archived_at: row.get(15)?,
-                })
-            },
-        )
-        .ok();
-    Ok(found)
-}
-
-fn parse_result(row: &RunRow) -> Option<Map<String, Value>> {
-    let raw = row.result.as_deref()?;
-    let mut parsed = serde_json::from_str::<Value>(raw)
-        .ok()?
-        .as_object()?
-        .clone();
-    parsed.insert(
-        "unread".to_string(),
-        Value::Bool(row.unread.unwrap_or(0) == 1),
-    );
-    parsed.insert(
-        "archivedAt".to_string(),
-        row.archived_at.clone().map_or(Value::Null, Value::String),
-    );
-    Some(parsed)
-}
-
-fn run_to_json(row: &RunRow) -> Value {
-    let result = parse_result(row);
-    let default_result = || {
-        serde_json::json!({
-            "outcome": "unknown",
-            "summary": row.summary,
-            "severity": if row.error.is_some() { "error" } else { "info" },
-            "unread": false,
-            "archivedAt": null,
-            "changedFiles": [],
-            "stopReason": null,
-        })
-    };
-    let automation_snapshot: Value = row
-        .automation_snapshot
-        .as_deref()
-        .and_then(|raw| serde_json::from_str(raw).ok())
-        .unwrap_or_else(|| serde_json::from_str(&default_automation_json()).unwrap_or(Value::Null));
-    serde_json::json!({
-        "id": row.id,
-        "scheduleId": row.schedule_id,
-        "threadId": row.thread_id,
-        "scheduledFor": row.scheduled_for.clone().filter(|v| !v.is_empty()).unwrap_or_else(|| row.started_at.clone()),
-        "trigger": row.trigger.clone().unwrap_or_else(|| "scheduled".to_string()),
-        "attempt": row.attempt.unwrap_or(1),
-        "iteration": row.iteration.unwrap_or(1),
-        "startedAt": row.started_at,
-        "completedAt": row.completed_at,
-        "status": row.status,
-        "summary": row.summary,
-        "error": row.error,
-        "result": result.map_or_else(default_result, Value::Object),
-        "automationSnapshot": automation_snapshot,
-    })
-}
-
-fn op_update_run_state(conn: &Connection, params: &Value) -> OpResult<Value> {
-    let id = req_str(params, "id")?;
-    let archived_at_param = params
-        .get("archivedAt")
-        .and_then(Value::as_str)
-        .map(str::to_string)
-        .unwrap_or_else(now_iso);
-    let Some(row) = read_run(conn, &id)? else {
-        return Ok(Value::Null);
-    };
-    let mut current_result = parse_result(&row).unwrap_or_else(|| {
-        serde_json::json!({
-            "outcome": "unknown",
-            "summary": row.summary,
-            "severity": if row.error.is_some() { "error" } else { "info" },
-            "unread": false,
-            "archivedAt": null,
-            "changedFiles": [],
-            "stopReason": null,
-        })
-        .as_object()
-        .cloned()
-        .unwrap_or_default()
-    });
-    let archived_flag = params.get("archived").and_then(Value::as_bool);
-    let unread_flag = params.get("unread").and_then(Value::as_bool);
-    let current_unread = current_result
-        .get("unread")
-        .and_then(Value::as_bool)
-        .unwrap_or(false);
-    let next_unread = if archived_flag == Some(true) {
-        false
-    } else {
-        unread_flag.unwrap_or(current_unread)
-    };
-    let next_archived: Value = match archived_flag {
-        None => current_result
-            .get("archivedAt")
-            .cloned()
-            .unwrap_or(Value::Null),
-        Some(true) => Value::String(archived_at_param),
-        Some(false) => Value::Null,
-    };
-    current_result.insert("unread".to_string(), Value::Bool(next_unread));
-    current_result.insert("archivedAt".to_string(), next_archived.clone());
-    conn.execute(
-        "UPDATE scheduled_task_runs SET result = ?, unread = ?, archived_at = ? WHERE id = ?",
-        params![
-            json_string(&Value::Object(current_result)),
-            i64::from(next_unread),
-            next_archived.as_str(),
-            id
-        ],
-    )
-    .map_err(sql_failed)?;
-    let updated = read_run(conn, &id)?;
-    Ok(updated.map_or(Value::Null, |row| run_to_json(&row)))
-}
-
 fn op_delete_runs(conn: &Connection, params: &Value) -> OpResult<Value> {
     let schedule_id = match params.get("scheduleId").and_then(Value::as_str) {
         Some(id) => id.to_string(),
@@ -508,7 +316,9 @@ fn op_delete_runs(conn: &Connection, params: &Value) -> OpResult<Value> {
 fn op_interrupt_runs(conn: &Connection, params: &Value) -> OpResult<Value> {
     let schedule_id = req_str(params, "scheduleId")?;
     let completed_at = req_str(params, "completedAt")?;
-    let mut stmt = conn
+    let tx = rusqlite::Transaction::new_unchecked(conn, rusqlite::TransactionBehavior::Immediate)
+        .map_err(sql_failed)?;
+    let mut stmt = tx
         .prepare(
             "SELECT id, summary FROM scheduled_task_runs \
              WHERE schedule_id = ? AND (status IN ('running', 'waiting-for-approval') \
@@ -525,7 +335,6 @@ fn op_interrupt_runs(conn: &Connection, params: &Value) -> OpResult<Value> {
         rows.push(row.map_err(sql_failed)?);
     }
     drop(stmt);
-    let tx = conn.unchecked_transaction().map_err(sql_failed)?;
     for (id, summary) in rows {
         let result = serde_json::json!({
             "outcome": "needs-attention",
@@ -544,6 +353,40 @@ fn op_interrupt_runs(conn: &Connection, params: &Value) -> OpResult<Value> {
         )
         .map_err(sql_failed)?;
     }
+    tx.commit().map_err(sql_failed)?;
+    Ok(Value::Null)
+}
+
+fn reviewed_watch(conn: &Connection, input: &Value) -> OpResult<Value> {
+    let watch = &input["watch"];
+    let project = req_str(watch, "projectId")?;
+    let number = watch["prNumber"]
+        .as_i64()
+        .ok_or_else(|| failed("Missing PR number"))?;
+    let expected = input
+        .get("expected")
+        .ok_or_else(|| failed("Missing PR watch review"))?;
+    let tx =
+        Transaction::new_unchecked(conn, TransactionBehavior::Immediate).map_err(sql_failed)?;
+    // An absent row differs from a legacy watch with both columns NULL.
+    let actual = tx
+        .query_row(
+            "SELECT config, review_scope FROM pr_watches WHERE project_id=? AND pr_number=?",
+            params![project, number],
+            |row| {
+                let config: Option<String> = row.get(0)?;
+                let scope: Option<String> = row.get(1)?;
+                Ok(serde_json::json!({"config":config,"reviewScope":scope}))
+            },
+        )
+        .optional()
+        .map_err(sql_failed)?;
+    if actual.as_ref().unwrap_or(&Value::Null) != expected {
+        return Err(failed(
+            "PR watch selection or review scope changed during save",
+        ));
+    }
+    op_upsert_pr_watch(&tx, input)?;
     tx.commit().map_err(sql_failed)?;
     Ok(Value::Null)
 }
@@ -669,6 +512,38 @@ mod tests {
 
     fn op(conn: &Connection, name: &str, params: Value) -> Result<Value, String> {
         super::super::execute_op(conn, name, &params).map_err(|e| e.message)
+    }
+
+    #[test]
+    fn watch_save_checks_existence_selection_and_scope_in_one_transaction() -> Result<(), String> {
+        use serde_json::json;
+        let conn = migrated_memory_db()?;
+        conn.execute(
+            "INSERT INTO projects (id, name, location_kind, location_path, created_at) VALUES ('p1','P','posix','/tmp/p','2026-01-01T00:00:00.000Z')",
+            [],
+        ).map_err(|e|e.to_string())?;
+        let watch = json!({"projectId":"p1","prNumber":7,"headBranch":"topic","autoMerge":false,"watchEnabled":false});
+        let save = |expected: Value| {
+            op(
+                &conn,
+                "upsert_pr_watch_reviewed",
+                json!({"watch":watch,"expected":expected}),
+            )
+        };
+        let legacy = json!({"config":null,"reviewScope":null});
+        save(Value::Null)?;
+        assert!(save(Value::Null).is_err());
+        save(legacy.clone())?;
+        for sql in [
+            "UPDATE pr_watches SET config='future'",
+            "UPDATE pr_watches SET config=NULL, review_scope='future'",
+            "DELETE FROM pr_watches",
+        ] {
+            conn.execute(sql, []).map_err(|e| e.to_string())?;
+            assert!(save(legacy.clone()).is_err());
+        }
+        save(Value::Null)?;
+        Ok(())
     }
 
     #[test]

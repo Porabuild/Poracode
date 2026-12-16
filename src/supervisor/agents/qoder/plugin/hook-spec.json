@@ -1,7 +1,7 @@
 {
   "version": 1,
   "agentKind": "qoder",
-  "pluginVersion": "1.0.0",
+  "pluginVersion": "1.0.1",
   "sessionId": ["session_id"],
   "extra": [
     { "from": "matcher", "to": "matcher", "maxLength": 500 },

@@ -1,3 +1,7 @@
+import {
+  attachEvidenceFixture,
+  clearThreadDurableGapRowsInTransaction,
+} from "./runtimeGapWrites.testFixtures";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -8,13 +12,10 @@ import {
   createClosedDatabaseTemplate,
   type ClosedDatabaseTemplate,
 } from "./migratedDatabase.testFixtures";
-import { dbUpsertProject, dbUpsertThread } from "./projectsThreads";
+import { dbUpsertThread } from "./threadWrites.testFixtures";
+import { dbUpsertProject } from "./projectWrites.testFixtures";
 import { nativeBindingEnv, sqliteAvailable, testThread } from "./runtimeItems.testFixtures";
-import {
-  RuntimeDurableGapStore,
-  clearThreadDurableGapRowsInTransaction,
-  identityOfRuntimeDatabase,
-} from "./runtimeDurableGap";
+import { RuntimeDurableGapStore, identityOfRuntimeDatabase } from "./runtimeDurableGap";
 import {
   RuntimeDurableGapCoordinator,
   type RuntimeDurableGapCoordinatorOptions,
@@ -259,6 +260,7 @@ describe.skipIf(!sqliteAvailable)("runtime durable-gap store (production schema)
     }) as Sqlite;
     try {
       const store = new RuntimeDurableGapStore();
+      attachEvidenceFixture(readonly);
       const bind = store.bind(readonly);
       expect(bind.boot).toMatchObject({ epoch: 1, priorArmed: true });
       expect(store.resolve(A)).toMatchObject({ kind: "clean" });

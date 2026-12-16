@@ -1869,7 +1869,7 @@ html[data-compact-layout] .tabs__list-container.form-tablist:not(.form-tablist-i
        changes bubble, scroll-to-bottom. One shared surface so the three read as
        a set, tinted like the sidebar (side chrome) rather than the pane beneath
        it. Derived, so it follows --sidebar-background in every theme. */
-    --floating-chrome-surface: color-mix(in oklab, var(--sidebar-background) 82%, transparent);
+    --floating-chrome-surface: color-mix(in oklab, var(--sidebar-background) 90%, transparent);
     --window-header-background: var(--sidebar-background);
     --window-overlay-background: rgba(0, 0, 0, 0);
     --composer-surface: var(--surface);
@@ -2409,7 +2409,7 @@ html[data-compact-layout] {
   );
   --m-floating-control-radius: 999px;
   --m-floating-control-inner-size: calc(var(--m-floating-control-height) - 0.5rem);
-  --m-glass-alpha: 74%;
+  --m-glass-alpha: 86%;
   --m-glass-surface: color-mix(
     in oklab,
     var(--composer-surface, var(--surface, var(--content-background))) var(--m-glass-alpha),
@@ -2421,7 +2421,7 @@ html[data-compact-layout] {
     var(--composer-surface, var(--surface, var(--content-background)))
   );
   --m-glass-border: var(--hairline, var(--border));
-  --m-glass-blur: blur(12px);
+  --m-glass-blur: blur(20px);
   --m-floating-control-shadow: 0 8px 24px rgb(0 0 0 / 0.35);
   overscroll-behavior-y: none;
 }
@@ -2631,7 +2631,7 @@ html[data-compact-layout][data-theme="light"]
 }
 
 html[data-compact-layout]:not([data-mobile-platform="ios"]) {
-  --m-glass-alpha: 80%;
+  --m-glass-alpha: 88%;
 }
 
 html[data-compact-layout][data-mobile-platform="windows"] {
@@ -3013,8 +3013,8 @@ html[data-compact-layout] .m-home-compose-action {
   color: var(--foreground);
   pointer-events: auto;
   box-shadow: var(--m-floating-control-shadow);
-  backdrop-filter: var(--m-glass-blur);
   -webkit-backdrop-filter: var(--m-glass-blur);
+  backdrop-filter: var(--m-glass-blur);
   transition:
     background-color 0.15s ease,
     transform 0.15s cubic-bezier(0.32, 0.72, 0, 1);
@@ -3032,8 +3032,8 @@ html[data-compact-layout] .m-floating-selector {
   border-radius: var(--m-floating-control-radius);
   background: var(--m-glass-surface);
   box-shadow: var(--m-floating-control-shadow);
-  backdrop-filter: var(--m-glass-blur);
   -webkit-backdrop-filter: var(--m-glass-blur);
+  backdrop-filter: var(--m-glass-blur);
 }
 
 html[data-compact-layout] .m-floating-selector:active,
@@ -3064,8 +3064,8 @@ html[data-compact-layout]
   margin-bottom: var(--m-header-content-gap);
   border-bottom: 0;
   background: var(--m-glass-surface) !important;
-  backdrop-filter: var(--m-glass-blur);
   -webkit-backdrop-filter: var(--m-glass-blur);
+  backdrop-filter: var(--m-glass-blur);
 }
 
 html[data-compact-layout][data-theme="dark"]
@@ -3442,8 +3442,8 @@ html[data-compact-layout]
   box-shadow:
     0 2px 8px rgb(0 0 0 / 0.28),
     0 12px 32px rgb(0 0 0 / 0.24);
-  backdrop-filter: blur(16px);
   -webkit-backdrop-filter: blur(16px);
+  backdrop-filter: blur(16px);
 }
 
 html[data-compact-layout]
@@ -4093,8 +4093,8 @@ html[data-compact-layout] .poracode-mobile-browser-chrome {
   border-radius: 1.5rem;
   background: var(--m-glass-surface);
   box-shadow: var(--m-floating-control-shadow);
-  backdrop-filter: var(--m-glass-blur);
   -webkit-backdrop-filter: var(--m-glass-blur);
+  backdrop-filter: var(--m-glass-blur);
 }
 
 html[data-compact-layout] .poracode-browser-tab-strip {
@@ -4561,51 +4561,50 @@ html[data-platform="win32"][data-native-material="on"][data-theme="dark"] {
    conversation pane, not over the OS window material, so their glass is
    entirely ours to author.
 
-   The dark treatment stays low-alpha with a short blur — but lifted with a
-   touch of foreground so the pills read against the dark pane instead of
-   vanishing into it, while underlying transcript shapes remain perceptible.
+   Keep the glass distinctly frosted (higher surface alpha with a stronger
+   backdrop blur) so floating controls and notifications stay readable over
+   dense panes and unblurred embedded webviews while keeping subtle depth.
    A faint edge and shallow shadow separate the control without the specular
-   gradients or inset highlights of a raised glossy button. Windows remains
-   slightly denser because Chromium's blur is visually weaker. */
+   gradients or inset highlights of a raised glossy button. */
 html[data-platform="darwin"] {
-  --floating-chrome-surface: color-mix(in oklab, var(--sidebar-background) 38%, transparent);
-  --floating-chrome-backdrop: blur(12px) saturate(140%);
+  --floating-chrome-surface: color-mix(in oklab, var(--sidebar-background) 80%, transparent);
+  --floating-chrome-backdrop: blur(20px) saturate(145%);
 }
 html[data-platform="darwin"].dark,
 html[data-platform="darwin"][data-theme="dark"] {
   --floating-chrome-surface: color-mix(
     in oklab,
-    color-mix(in oklab, var(--sidebar-background) 91%, var(--foreground) 9%) 34%,
+    color-mix(in oklab, var(--sidebar-background) 91%, var(--foreground) 9%) 78%,
     transparent
   );
-  --floating-chrome-backdrop: blur(10px) saturate(135%);
+  --floating-chrome-backdrop: blur(20px) saturate(140%);
 }
 html[data-platform="win32"] {
-  --floating-chrome-surface: color-mix(in oklab, var(--sidebar-background) 44%, transparent);
-  --floating-chrome-backdrop: blur(12px) saturate(135%);
+  --floating-chrome-surface: color-mix(in oklab, var(--sidebar-background) 86%, transparent);
+  --floating-chrome-backdrop: blur(20px) saturate(140%);
 }
 html[data-platform="win32"].dark,
 html[data-platform="win32"][data-theme="dark"] {
   --floating-chrome-surface: color-mix(
     in oklab,
-    color-mix(in oklab, var(--sidebar-background) 91%, var(--foreground) 9%) 40%,
+    color-mix(in oklab, var(--sidebar-background) 91%, var(--foreground) 9%) 84%,
     transparent
   );
-  --floating-chrome-backdrop: blur(10px) saturate(130%);
+  --floating-chrome-backdrop: blur(20px) saturate(135%);
 }
 html:is([data-platform="darwin"], [data-platform="win32"]) .poracode-floating-chrome {
   background-image: none;
-  backdrop-filter: var(--floating-chrome-backdrop);
   -webkit-backdrop-filter: var(--floating-chrome-backdrop);
+  backdrop-filter: var(--floating-chrome-backdrop);
   box-shadow: 0 2px 10px rgb(0 0 0 / 0.18);
 }
 
-/* Composer bubbles: at rest they read as the composer surface — a translucent
-   layer of it over the blurred pane (the color is a tint, not a fill) — with a
-   barely-there edge that firms up on hover. The platform glass rule above is
-   matched in specificity so this wins by order on every platform. */
+/* Composer bubbles: at rest they read as a denser frosted composer surface over
+   the blurred pane with a barely-there edge that firms up on hover. The
+   platform glass rule above is matched in specificity so this wins by order on
+   every platform. */
 html .poracode-floating-chrome.poracode-floating-chrome--bubble {
-  background-color: color-mix(in oklab, var(--composer-surface) 70%, transparent);
+  background-color: color-mix(in oklab, var(--composer-surface) 84%, transparent);
   border-color: color-mix(in oklab, var(--foreground) 2%, transparent);
   box-shadow:
     0 1px 2px rgb(0 0 0 / 0.1),
@@ -4620,7 +4619,7 @@ html .poracode-floating-chrome.poracode-floating-chrome--bubble:hover {
    deeper ambient shadow. The blur itself stays inherited from the platform
    floating-chrome rule above. */
 html .poracode-floating-chrome.poracode-floating-chrome--bubble-elevated {
-  background-color: color-mix(in oklab, var(--composer-surface) 76%, transparent);
+  background-color: color-mix(in oklab, var(--composer-surface) 88%, transparent);
   border-color: color-mix(in oklab, var(--foreground) 7%, transparent);
   box-shadow:
     0 1px 2px rgb(0 0 0 / 0.16),
@@ -4629,33 +4628,33 @@ html .poracode-floating-chrome.poracode-floating-chrome--bubble-elevated {
 html .poracode-floating-chrome.poracode-floating-chrome--bubble-elevated:hover {
   border-color: color-mix(in oklab, var(--foreground) 10%, transparent);
 }
-/* In-app notifications share the elevated floating-glass material: dark frosted
-   composer tint at rest, and a crisp translucent overlay card in light mode. */
+/* In-app notifications share the elevated floating-glass material: denser
+   frosted composer tint at rest, and a crisp frosted overlay card in light mode. */
 html .poracode-floating-chrome.poracode-floating-chrome--toast {
-  background-color: color-mix(in oklab, var(--composer-surface) 84%, transparent);
-  border: 1px solid color-mix(in oklab, var(--foreground) 8%, transparent);
-  backdrop-filter: blur(16px) saturate(135%);
-  -webkit-backdrop-filter: blur(16px) saturate(135%);
+  background-color: color-mix(in oklab, var(--composer-surface) 94%, transparent);
+  border: 1px solid color-mix(in oklab, var(--foreground) 10%, transparent);
+  -webkit-backdrop-filter: blur(24px) saturate(145%);
+  backdrop-filter: blur(24px) saturate(145%);
   box-shadow:
     0 1px 2px rgb(0 0 0 / 0.16),
     0 8px 24px rgb(0 0 0 / 0.28);
 }
 html .poracode-floating-chrome.poracode-floating-chrome--toast:hover {
-  border-color: color-mix(in oklab, var(--foreground) 13%, transparent);
+  border-color: color-mix(in oklab, var(--foreground) 15%, transparent);
   box-shadow:
     0 2px 4px rgb(0 0 0 / 0.2),
     0 10px 28px rgb(0 0 0 / 0.34);
 }
 html:is(.light, [data-theme="light"]) .poracode-floating-chrome.poracode-floating-chrome--toast {
-  background-color: color-mix(in oklab, var(--surface) 92%, transparent);
-  border-color: color-mix(in oklab, var(--foreground) 9%, transparent);
+  background-color: color-mix(in oklab, var(--surface) 96%, transparent);
+  border-color: color-mix(in oklab, var(--foreground) 10%, transparent);
   box-shadow:
     0 1px 2px rgb(0 0 0 / 0.05),
     0 6px 20px rgb(0 0 0 / 0.09);
 }
 html:is(.light, [data-theme="light"])
   .poracode-floating-chrome.poracode-floating-chrome--toast:hover {
-  border-color: color-mix(in oklab, var(--foreground) 14%, transparent);
+  border-color: color-mix(in oklab, var(--foreground) 15%, transparent);
   box-shadow:
     0 2px 4px rgb(0 0 0 / 0.07),
     0 8px 24px rgb(0 0 0 / 0.12);
@@ -4736,13 +4735,18 @@ html[data-native-material="on"][data-glass-overlay-visible]
      reduced transparency is requested. Set this on the element rather than the
      token so it wins over the platform-specific dark-theme overrides above. */
   .poracode-floating-chrome,
+  html:is([data-platform="darwin"], [data-platform="win32"]) .poracode-floating-chrome,
   html .poracode-floating-chrome.poracode-floating-chrome--toast {
     background-image: none;
-    backdrop-filter: none;
     -webkit-backdrop-filter: none;
+    backdrop-filter: none;
   }
   .poracode-floating-chrome {
     background: var(--sidebar-background);
+  }
+  html .poracode-floating-chrome.poracode-floating-chrome--bubble,
+  html .poracode-floating-chrome.poracode-floating-chrome--bubble-elevated {
+    background-color: var(--composer-surface);
   }
   html .poracode-floating-chrome.poracode-floating-chrome--toast {
     background-color: var(--overlay);
@@ -8312,8 +8316,8 @@ html[data-compact-layout] .m-chip-row__scroll-slot [data-slot="button"].button--
   border: 1px solid var(--hairline, var(--border));
   border-radius: 9999px;
   background: var(--m-glass-surface);
-  backdrop-filter: blur(12px);
-  -webkit-backdrop-filter: blur(12px);
+  -webkit-backdrop-filter: var(--m-glass-blur);
+  backdrop-filter: var(--m-glass-blur);
   box-shadow: 0 4px 12px rgb(0 0 0 / 0.25);
   color: var(--foreground);
 }
@@ -8352,8 +8356,8 @@ html[data-compact-layout] .m-chip-row__scroll-slot [data-slot="button"].button--
   border: 1px solid var(--hairline, var(--border));
   border-radius: 9999px;
   background: var(--m-glass-surface);
-  backdrop-filter: blur(12px);
-  -webkit-backdrop-filter: blur(12px);
+  -webkit-backdrop-filter: var(--m-glass-blur);
+  backdrop-filter: var(--m-glass-blur);
   box-shadow: 0 4px 12px rgb(0 0 0 / 0.25);
   color: var(--muted);
   font-size: 0.6875rem;
@@ -8447,8 +8451,8 @@ html[data-compact-layout] .m-chip-row__scroll-slot [data-slot="button"].button--
   border: 1px solid var(--hairline, var(--border));
   border-radius: 1rem;
   background: var(--m-glass-card-surface);
-  backdrop-filter: blur(12px);
-  -webkit-backdrop-filter: blur(12px);
+  -webkit-backdrop-filter: var(--m-glass-blur);
+  backdrop-filter: var(--m-glass-blur);
   box-shadow: 0 8px 24px rgb(0 0 0 / 0.35);
   padding: 0.25rem;
   transform-origin: bottom right;
@@ -8510,8 +8514,8 @@ html[data-compact-layout] .m-chip-row__scroll-slot [data-slot="button"].button--
   /* Same glass as the composer bubble it sits on, one step less translucent —
      the shared floating-card material. */
   background: var(--m-glass-card-surface);
-  backdrop-filter: blur(12px);
-  -webkit-backdrop-filter: blur(12px);
+  -webkit-backdrop-filter: var(--m-glass-blur);
+  backdrop-filter: var(--m-glass-blur);
   box-shadow: 0 8px 24px rgb(0 0 0 / 0.35);
   padding: 0.25rem;
   /* Approvals quote commands and paths worth copying; the surrounding dock
@@ -8623,8 +8627,8 @@ html:not([data-touch-device]) .m-compose-scrim {
   border: 1px solid var(--hairline-soft);
   border-radius: var(--m-floating-control-radius);
   background: var(--m-glass-surface);
-  backdrop-filter: blur(12px);
-  -webkit-backdrop-filter: blur(12px);
+  -webkit-backdrop-filter: var(--m-glass-blur);
+  backdrop-filter: var(--m-glass-blur);
   box-shadow: 0 8px 24px rgb(0 0 0 / 0.35);
   transition:
     max-height 0.2s cubic-bezier(0.32, 0.72, 0, 1),
@@ -8672,8 +8676,8 @@ html:not([data-touch-device]) .m-compose-scrim {
   /* The expanded surface is opaque, so the blur is invisible — but it still
      forces a full backdrop repaint on every animation frame (the main source
      of expand/collapse stutter on large desktop windows). */
-  backdrop-filter: none;
   -webkit-backdrop-filter: none;
+  backdrop-filter: none;
 }
 
 /* iOS keeps the layout viewport full-height while the keyboard reduces the
@@ -9183,8 +9187,8 @@ html[data-compact-layout]
   border-color: var(--m-glass-border);
   border-radius: var(--m-floating-control-radius);
   background: var(--m-glass-surface);
-  backdrop-filter: var(--m-glass-blur);
   -webkit-backdrop-filter: var(--m-glass-blur);
+  backdrop-filter: var(--m-glass-blur);
   box-shadow: var(--m-floating-control-shadow);
 }
 

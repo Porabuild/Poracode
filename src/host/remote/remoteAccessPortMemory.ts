@@ -1,7 +1,4 @@
-import { readFileSync } from "node:fs";
-import { join } from "node:path";
-import { z } from "zod";
-import { writeFileAtomic } from "@/shared/atomicFile";
+import { bindManagedHost } from "@/host/managedHost";
 import { DEFAULT_REMOTE_ACCESS_PORT } from "./config";
 
 /**
@@ -18,55 +15,15 @@ import { DEFAULT_REMOTE_ACCESS_PORT } from "./config";
 export const REMOTE_ACCESS_PORT_MEMORY_VERSION = 1;
 export const REMOTE_ACCESS_PORT_MEMORY_FILE = "remote-access-port.json";
 
-const memorySchema = z.object({
-  version: z.literal(REMOTE_ACCESS_PORT_MEMORY_VERSION),
-  ports: z.record(z.string(), z.number().int().min(1).max(65_535)),
-});
-
-interface PortMemory {
-  readonly writable: boolean;
-  readonly ports: Readonly<Record<string, number>>;
+export async function preferredRemoteAccessPort(baseDir: string, host: string) {
+  return (
+    (await bindManagedHost(baseDir)<number | null>("host.remote.preferredPort", { host })) ??
+    DEFAULT_REMOTE_ACCESS_PORT
+  );
 }
-
-function memoryPath(baseDir: string): string {
-  return join(baseDir, REMOTE_ACCESS_PORT_MEMORY_FILE);
-}
-
-function readMemory(baseDir: string): PortMemory {
-  let raw: unknown;
+export async function rememberRemoteAccessPort(baseDir: string, host: string, port: number) {
   try {
-    raw = JSON.parse(readFileSync(memoryPath(baseDir), "utf8"));
-  } catch {
-    return { writable: true, ports: {} };
-  }
-  const version = (raw as { readonly version?: unknown } | null)?.version;
-  if (typeof version === "number" && version > REMOTE_ACCESS_PORT_MEMORY_VERSION) {
-    return { writable: false, ports: {} };
-  }
-  const parsed = memorySchema.safeParse(raw);
-  return { writable: true, ports: parsed.success ? parsed.data.ports : {} };
-}
-
-/** The port to try first for `bindHost`: its remembered port, else the default. */
-export function preferredRemoteAccessPort(baseDir: string, bindHost: string): number {
-  return readMemory(baseDir).ports[bindHost] ?? DEFAULT_REMOTE_ACCESS_PORT;
-}
-
-/**
- * Records the port `bindHost` is serving on. Best effort: a failed write only
- * costs the next restart its preference, so it never fails startup.
- */
-export function rememberRemoteAccessPort(baseDir: string, bindHost: string, port: number): void {
-  try {
-    const memory = readMemory(baseDir);
-    if (!memory.writable || memory.ports[bindHost] === port) return;
-    const next = {
-      version: REMOTE_ACCESS_PORT_MEMORY_VERSION,
-      ports: { ...memory.ports, [bindHost]: port },
-    };
-    writeFileAtomic(memoryPath(baseDir), `${JSON.stringify(next, null, 2)}\n`, {
-      encoding: "utf8",
-    });
+    await bindManagedHost(baseDir)("host.remote.rememberPort", { host, port });
   } catch (error) {
     console.warn("[poracode] could not remember the remote access port:", error);
   }

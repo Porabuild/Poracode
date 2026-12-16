@@ -1,14 +1,23 @@
 // Real process fault fixture. Never imported by a production entry point.
 import fs from "node:fs/promises";
+import { readFileSync } from "node:fs";
 import { syncBuiltinESMExports } from "node:module";
 import { randomUUID } from "node:crypto";
 import { join } from "node:path";
+import { configureSettingsTestManagedHost } from "./settingsTestManagedHost";
 
 const [root, mode] = process.argv.slice(2);
 if (!root || !mode) throw new Error("Missing settings process fixture arguments.");
 let resume: (() => void) | undefined;
 let active = true;
 let prepared = true;
+configureSettingsTestManagedHost(root, {
+  platform: "linux",
+  onReplaceCheckpoint: () => {
+    if (!prepared) throw new Error("Fixture prepared database lost");
+    if (!active) throw new Error("Fixture lease lost");
+  },
+});
 let authority: import("./SettingsAuthority").SettingsAuthority | undefined;
 process.on("message", (message) => {
   if (message === "continue") resume?.();
@@ -17,6 +26,7 @@ process.on("message", (message) => {
       type: "read",
       theme: authority?.readSettings().themeMode,
       sequence: authority?.snapshot().sequence,
+      diskTheme: JSON.parse(readFileSync(join(root, "settings.json"), "utf8")).themeMode,
     });
 });
 async function pause(stage: string): Promise<void> {
@@ -91,9 +101,6 @@ authority = await SettingsAuthority.open({
   reportError: (error) => {
     reported.push(String(error));
   },
-  // Exercise the POSIX directory-fsync seam; the fs.open interception above
-  // returns the injected directory handle only on Windows.
-  platform: "linux",
 });
 const snapshot = authority.snapshot();
 const subject = { kind: "field", field: "themeMode" } as const;

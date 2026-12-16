@@ -1,26 +1,67 @@
-import { Agent, createServer, type ServerResponse } from "node:http";
+import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { useNativeManagedHostFixture as createNativeManagedHostFixture } from "@/host/managedHost.testFixtures";
 import { readChildMediaLease } from "./environmentMediaLease";
 
+const state = vi.hoisted(() => ({ root: "" }));
+
+vi.mock("@/host/db/asyncWrites", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/host/db/asyncWrites")>();
+  const fixture = await import("@/host/managedHost.testFixtures");
+  const writer = {
+    executeOp: <T>(op: string, params: Record<string, unknown>) =>
+      fixture.executeNativeManagedHostTestOperation<T>(state.root, op, params),
+  };
+  return {
+    ...actual,
+    getAsyncDatabaseWrites: () => (state.root ? writer : null),
+  };
+});
+
+const managedHost = createNativeManagedHostFixture();
 const cleanups: (() => Promise<void>)[] = [];
 afterEach(async () => {
+  state.root = "";
   for (const clean of cleanups.splice(0).reverse()) await clean();
 });
-async function child(handler: (res: ServerResponse) => void) {
-  const server = createServer((_req, res) => handler(res));
+
+async function child(handler: (req: IncomingMessage, res: ServerResponse) => void) {
+  const requests: IncomingMessage[] = [];
+  const responses: ServerResponse[] = [];
+  const server = createServer((req, res) => {
+    requests.push(req);
+    responses.push(res);
+    handler(req, res);
+  });
   await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
-  const agent = new Agent({ keepAlive: true, maxSockets: 1 });
   cleanups.push(async () => {
-    agent.destroy();
     server.closeAllConnections();
     await new Promise<void>((resolve) => server.close(() => resolve()));
   });
   return {
     port: (server.address() as import("node:net").AddressInfo).port,
-    agent,
     ticket: `pc_media_${"x".repeat(43)}`,
     signal: new AbortController().signal,
+    requests,
+    responses,
   };
+}
+
+function managedRoot(): void {
+  const { root } = managedHost();
+  state.root = root;
+}
+
+async function waitForRequest(
+  requests: readonly IncomingMessage[],
+  index: number,
+  timeoutMs: number,
+): Promise<void> {
+  const deadline = Date.now() + timeoutMs;
+  while (requests.length <= index && Date.now() < deadline) {
+    await new Promise((resolve) => setImmediate(resolve));
+  }
+  if (requests.length <= index) throw new Error(`Child media request ${index + 1} did not arrive.`);
 }
 
 describe("bounded child media lease verification", () => {
@@ -33,7 +74,8 @@ describe("bounded child media lease verification", () => {
       "short",
       "disconnect",
     ] as const) {
-      const input = await child((res) => {
+      managedRoot();
+      const input = await child((_, res) => {
         res.writeHead(variant === "redirect" ? 302 : 206, {
           location: "http://untrusted.invalid/secret",
           ...(variant === "missing"
@@ -50,21 +92,35 @@ describe("bounded child media lease verification", () => {
           res.destroy();
         } else res.end(variant === "oversized" ? "too large" : variant === "short" ? "" : "x");
       });
-      await expect(readChildMediaLease(input)).rejects.toMatchObject({
-        code: "invalid_media_ticket",
-      });
+      await expect(
+        readChildMediaLease({
+          port: input.port,
+          ticket: input.ticket,
+          signal: input.signal,
+        }),
+      ).rejects.toMatchObject({ code: "invalid_media_ticket" });
+      expect(input.requests).toHaveLength(1);
+      expect(input.requests[0]?.url).toBe(
+        `/api/files/media?ticket=${encodeURIComponent(input.ticket)}`,
+      );
+      expect(input.requests[0]?.headers.range).toBe("bytes=0-0");
     }
   });
   it("deadlines a stalled child socket and responds to owned abort without retaining the agent socket", async () => {
     const REAL_WAIT_TIMEOUT_MS = 3_000;
     const CLEANUP_JOIN_TIMEOUT_MS = 5_000;
+    managedRoot();
     const firstRequestReached = Promise.withResolvers<true>();
     const secondRequestReached = Promise.withResolvers<true>();
     let requests = 0;
-    const input = await child(() => {
+    const input = await child((_req, res) => {
       requests += 1;
       if (requests === 1) firstRequestReached.resolve(true);
       if (requests === 2) secondRequestReached.resolve(true);
+      res.writeHead(206, {
+        "x-poracode-media-expires-at": new Date(Date.now() + 120_000).toISOString(),
+      });
+      res.flushHeaders();
     });
     const realSetTimeout = globalThis.setTimeout;
     const realClearTimeout = globalThis.clearTimeout;
@@ -96,14 +152,11 @@ describe("bounded child media lease verification", () => {
           return { status: "rejected" as const, error };
         },
       );
-    const agentSocketCount = () =>
-      [...Object.values(input.agent.sockets), ...Object.values(input.agent.freeSockets)].reduce(
-        (count, sockets) => count + (sockets?.length ?? 0),
-        0,
-      );
-    const waitForAgentSocketRelease = async () => {
+    const pendingChildResponses = () =>
+      input.responses.filter((response) => !response.destroyed && !response.writableEnded).length;
+    const waitForChildRequestRelease = async () => {
       const attempts = Math.ceil(REAL_WAIT_TIMEOUT_MS / 10);
-      for (let attempt = 0; attempt < attempts && agentSocketCount() > 0; attempt += 1) {
+      for (let attempt = 0; attempt < attempts && pendingChildResponses() > 0; attempt += 1) {
         await realDelay(10);
         if (cleaningUp) return;
       }
@@ -132,7 +185,7 @@ describe("bounded child media lease verification", () => {
     vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
     let deadlineSettled = false;
     const deadlineOutcome = outcome(
-      readChildMediaLease({ ...input, signal: deadlineOwner.signal }),
+      readChildMediaLease({ port: input.port, ticket: input.ticket, signal: deadlineOwner.signal }),
       () => {
         deadlineSettled = true;
       },
@@ -145,6 +198,7 @@ describe("bounded child media lease verification", () => {
         `first media lease request did not reach the child within ${REAL_WAIT_TIMEOUT_MS}ms`,
       );
     }
+    await waitForRequest(input.requests, 0, REAL_WAIT_TIMEOUT_MS);
     await vi.advanceTimersByTimeAsync(4_999);
     if (cleaningUp) return;
     expect(deadlineSettled).toBe(false);
@@ -157,7 +211,9 @@ describe("bounded child media lease verification", () => {
       error: { code: "invalid_media_ticket" },
     });
 
-    const abortOutcome = outcome(readChildMediaLease({ ...input, signal: abortOwner.signal }));
+    const abortOutcome = outcome(
+      readChildMediaLease({ port: input.port, ticket: input.ticket, signal: abortOwner.signal }),
+    );
     outcomes.add(abortOutcome);
     const secondArrived = await boundedReal(secondRequestReached.promise);
     if (cleaningUp) return;
@@ -166,6 +222,7 @@ describe("bounded child media lease verification", () => {
         `second media lease request did not reach the child within ${REAL_WAIT_TIMEOUT_MS}ms`,
       );
     }
+    await waitForRequest(input.requests, 1, REAL_WAIT_TIMEOUT_MS);
     abortOwner.abort();
     const abortResult = await abortOutcome;
     if (cleaningUp) return;
@@ -173,8 +230,8 @@ describe("bounded child media lease verification", () => {
       status: "rejected",
       error: { code: "invalid_media_ticket" },
     });
-    await waitForAgentSocketRelease();
+    await waitForChildRequestRelease();
     if (cleaningUp) return;
-    expect(agentSocketCount()).toBe(0);
+    expect(pendingChildResponses()).toBe(0);
   });
 });

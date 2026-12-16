@@ -1,3 +1,6 @@
+import { startNativeTestWriter } from "@/host/db/nativeWriter.testFixtures";
+import { closeAsyncDatabaseWrites } from "@/host/db/asyncWrites";
+import { useNativeManagedHostFixture as createNativeManagedHostFixture } from "@/host/managedHost.testFixtures";
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -12,24 +15,46 @@ import { threadHandoffInputSchema } from "@/shared/contracts/threadHandoff";
 import { ThreadLaunchFailedRefusalError } from "@/shared/threadLaunchRefusal";
 import { WorkspaceLaunchUnavailableError } from "@/shared/threadWorkspaceRefusal";
 import { closeDatabase, initDatabase } from "@/host/db/connection";
-import { dbGetThread, dbUpsertProject, dbUpsertThread } from "@/host/db/projectsThreads";
+import { dbGetThread } from "@/host/db/projectsThreads.testFixtures";
+import { dbUpsertThread } from "@/host/db/threadWrites.testFixtures";
+import { dbUpsertProject } from "@/host/db/projectWrites.testFixtures";
 import { dbGetThreadRuntimeItems, dbReplaceThreadRuntimeSnapshot } from "@/host/db/runtimeItems";
 import { nativeBindingEnv, testThread } from "@/host/db/runtimeItems.testFixtures";
 import type { RemoteServerContext } from "./context";
 import { handoffHostThread } from "./threadHandoff";
 
+const managedRoot = vi.hoisted(() => ({ value: "" }));
+vi.mock("@/host/managedHost", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/host/managedHost")>();
+  const fixtureModule = await import("@/host/managedHost.testFixtures");
+  return {
+    ...actual,
+    bindManagedHost: (root: string) =>
+      managedRoot.value === root
+        ? <T>(op: string, params: Record<string, unknown>) =>
+            fixtureModule.executeNativeManagedHostTestOperation<T>(root, op, params)
+        : actual.bindManagedHost(root),
+  };
+});
+
 const sourceThreadId = "thread-1";
 const sourceKind = "fixture-source";
 const targetKind = "fixture-target";
+const managedHost = createNativeManagedHostFixture();
 let directory: string;
+let attachmentsDir: string;
 let project: Project;
 let source: Thread;
 
 beforeEach(async () => {
   if (nativeBindingEnv) process.env.PORACODE_BETTER_SQLITE3_NATIVE_BINDING = nativeBindingEnv;
-  initDatabase(":memory:");
   mkdirSync("tmp", { recursive: true });
   directory = mkdtempSync(resolve("tmp/app-thread-handoff-"));
+  const managed = managedHost();
+  managedRoot.value = managed.root;
+  attachmentsDir = managed.paths.attachmentsDir;
+  const path = join(directory, "state.sqlite");
+  initDatabase(path);
   project = {
     id: "project-1",
     name: "Project",
@@ -60,9 +85,12 @@ beforeEach(async () => {
     [],
     null,
   );
+  await startNativeTestWriter(path);
 });
 
-afterEach(() => {
+afterEach(async () => {
+  managedRoot.value = "";
+  await closeAsyncDatabaseWrites();
   closeDatabase();
   delete process.env.PORACODE_BETTER_SQLITE3_NATIVE_BINDING;
   rmSync(directory, { recursive: true, force: true });
@@ -113,6 +141,7 @@ function fixture(input?: {
         case "startThread": {
           const payload = raw as StartThreadPayload;
           input?.beforeLaunch?.(payload);
+          await options?.reviewLaunch?.();
           options?.assertLaunchCurrent?.();
           if (input?.failLaunch) throw new Error("Supervisor connection lost");
           if (input?.workspaceLaunchUnavailable) {
@@ -262,7 +291,7 @@ describe("host-owned provider handoff", () => {
 
   it("stores actual Chat history for a fork when transcript access is disabled", async () => {
     const f = fixture({ disableReadThread: true });
-    const result = await handoffHostThread(f.ctx, directory, request({ intent: "fork" }));
+    const result = await handoffHostThread(f.ctx, attachmentsDir, request({ intent: "fork" }));
     expect(result).toMatchObject({
       mode: "fork",
       context: "context-file",

@@ -1,6 +1,21 @@
 # `poracode-hostd`
 
-Standalone host control plane for Poracode. One process owns a host data root
+The headless server starts hostd with `--own-headless-v1` before profile
+initialization. Rust reserves both namespace locks before replying with the
+generation. Only the matching reply from the launcher authorizes opening the
+prepared profile. The same process holds both locks through SQLite checkpoint
+and final service cleanup. Closing stdin cancels preparation or ends custody.
+
+Desktop starts a native namespace owner with `--own-desktop-v2` before
+profile promotion. The backend uses `--own-writer-v1` to acquire an independent
+writer lock after checking the shell generation. The writer retains that lock
+through SQLite shutdown and the final service cleanup. Both modes validate the migration registry, publish
+activity on the first ping, and require a prepare_runtime_epoch receipt.
+The private pipe also carries route matching, authentication, session rotation,
+revocation, and WebSocket tickets. The network listener, socket upgrades and
+supervisor connection still run in the application backend.
+
+The separate `--serve` mode provides a standalone host control plane. One process owns a host data root
 at a time: it takes the exclusive owner lease and data fence, opens and
 migrates the embedded `state.sqlite` through `poracode-hostdb-writer`, mints
 and verifies remote-access credentials (`remote-access-auth.json`), and serves

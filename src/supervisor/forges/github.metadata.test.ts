@@ -7,12 +7,7 @@ const execFileAsyncMock = vi.hoisted(() =>
 );
 const files = vi.hoisted(() => new Map<string, string>());
 
-vi.mock("node:child_process", () => {
-  const { promisify } = require("node:util") as typeof import("node:util");
-  return {
-    execFile: Object.assign(() => undefined, { [promisify.custom]: execFileAsyncMock }),
-  };
-});
+vi.mock("@/shared/native/runNativeCommand", () => ({ runNativeCommand: execFileAsyncMock }));
 vi.mock("node:fs/promises", () => ({
   mkdtemp: async (prefix: string) => `${prefix}fixture`,
   writeFile: async (path: string, body: string) => void files.set(path, body),

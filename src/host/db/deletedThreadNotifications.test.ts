@@ -1,3 +1,6 @@
+import { applyIdleExperiment } from "@/host/db/experimentIntents.testFixtures";
+import { startNativeTestWriter } from "@/host/db/nativeWriter.testFixtures";
+import { closeAsyncDatabaseWrites } from "@/host/db/asyncWrites";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -14,15 +17,11 @@ import {
   type ClosedDatabaseTemplate,
 } from "./migratedDatabase.testFixtures";
 import { onThreadsDeleted } from "./deletedThreadNotifications";
-import { dbApplyExperimentIntent, type DbExperimentIntentCommand } from "./experimentIntents";
+import { type DbExperimentIntentCommand } from "./experimentIntents";
 import { resetProjectLifecycleGuardForTests } from "./projectLifecycleGuard";
-import {
-  dbDeleteProject,
-  dbDeleteThread,
-  dbUpsertProject,
-  dbUpsertThread,
-} from "./projectsThreads";
-import { dbSyncAll, dbSyncChanges } from "./sync";
+import { dbDeleteThread, dbUpsertThread } from "./threadWrites.testFixtures";
+import { dbDeleteProject, dbUpsertProject } from "./projectWrites.testFixtures";
+import { dbSyncAll, dbSyncChanges } from "./sync.testFixtures";
 import { nativeBindingEnv, sqliteAvailable, testThread } from "./runtimeItems.testFixtures";
 import { resetRuntimePersistenceForTests } from "./runtimePersistenceRuntime";
 
@@ -108,7 +107,8 @@ describe.skipIf(!sqliteAvailable)("deleted-thread notification seam (real sqlite
     resetRuntimePersistenceForTests();
   });
 
-  afterEach(() => {
+  afterEach(async () => {
+    await closeAsyncDatabaseWrites();
     resetProjectLifecycleGuardForTests();
     resetRuntimePersistenceForTests();
     closeDatabase();
@@ -262,16 +262,17 @@ describe.skipIf(!sqliteAvailable)("deleted-thread notification seam (real sqlite
     expect(seen).toEqual([["thread-1"]]);
   });
 
-  it("announces experiment retirement deletions after the intent commits", () => {
+  it("announces experiment retirement deletions after the intent commits", async () => {
+    await startNativeTestWriter(join(directory, "state.sqlite"));
     dbUpsertProject(testProject("p1"), 0);
     const record = experimentRecord("E1");
-    const created = dbApplyExperimentIntent(createCommand(record));
+    const created = await applyIdleExperiment(createCommand(record));
     expect(created).toMatchObject({ status: "applied" });
     if (created.status !== "applied") return;
     const seen: string[][] = [];
     const unsubscribe = onThreadsDeleted((ids) => seen.push([...ids]));
     try {
-      const outcome = dbApplyExperimentIntent(removeCommand("E1", created.revision, "delete"));
+      const outcome = await applyIdleExperiment(removeCommand("E1", created.revision, "delete"));
       expect(outcome).toMatchObject({ status: "applied", deletedThreadIds: ["c1", "c2"] });
     } finally {
       unsubscribe();

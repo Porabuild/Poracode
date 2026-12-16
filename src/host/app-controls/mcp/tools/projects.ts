@@ -137,11 +137,11 @@ export const projectTools: ToolDomain = {
   ],
   handlers: {
     [listProjectsTool.spec.name]: listProjectsTool.handler,
-    get_project: (args, ctx) => {
+    get_project: async (args, ctx) => {
       const { projectId } = projectIdArgsSchema.parse(args);
       const project = requireProject(ctx, projectId);
-      const threads = ctx.getThreads().filter((thread) => thread.projectId === projectId);
-      const notes = ctx.getProjectNotes(projectId);
+      const threads = (await ctx.readThreads()).filter((thread) => thread.projectId === projectId);
+      const notes = await ctx.getProjectNotes(projectId);
       return {
         ...projectView(project, threads),
         createdAt: project.createdAt,
@@ -255,7 +255,7 @@ export const projectTools: ToolDomain = {
             : { ...rest, workspaceId: requireWorkspace(ctx, workspaceId).id };
       }
       if (plugins !== undefined) next = withPluginOverrides(next, plugins);
-      ctx.updateProject(next);
+      await ctx.updateProject(next, current);
       return {
         updated: true,
         project: {
@@ -314,7 +314,10 @@ export function locationPath(location: ProjectLocation): string {
   return location.kind === "wsl" ? location.linuxPath : location.path;
 }
 
-function projectView(project: Project, projectThreads: readonly Thread[]) {
+function projectView(
+  project: Project,
+  projectThreads: readonly Pick<Thread, "archived" | "done">[],
+) {
   const openThreads = projectThreads.filter((thread) => !thread.archived && !thread.done);
   return {
     id: project.id,

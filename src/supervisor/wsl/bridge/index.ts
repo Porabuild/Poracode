@@ -1,56 +1,36 @@
-import { existsSync } from "node:fs";
-import { join } from "node:path";
 import type { ChildProcess } from "node:child_process";
 import { terminateChildProcessTree } from "@/shared/processTree";
-import { type AgentEventEnvelope, agentEventEnvelopeSchema } from "@/shared/contracts/agentEvent";
-import { isPoracodeHookDebug } from "../../runtime/hookDebug";
 import {
-  deployFilesToWslTempBase,
-  readBundledHelperVersion,
-  resolveWslHelpersDir,
-} from "../wslDeploy";
-import { resolveNodeForDistro, type ResolvedNode } from "../runtime";
-import { attachLineSplitter, spawnWslLineChild, type WslLineChildOpts } from "../wslChild";
+  agentEventEnvelopeSchema,
+  agentEventStateChangeSchema,
+  type AgentEventDelivery,
+} from "@/shared/contracts/agentEvent";
+import { isPoracodeHookDebug } from "../../runtime/hookDebug";
+import { attachLineSplitter } from "../wslChild";
+import {
+  launchNativeBridge,
+  NATIVE_BRIDGE_VERSION,
+  type NativeBridgeLaunchOptions,
+} from "./nativeLaunch";
 
-export type HookEventReceiver = (event: AgentEventEnvelope) => void;
+export type HookEventReceiver = (event: AgentEventDelivery) => void;
 
 export interface WslBridgeServerOptions {
   /** Same callback shape as `HookIngress` so dispatcher logic stays unified. */
   onEvent: HookEventReceiver;
   /** Optional logger; defaults to no-op. */
   onError?: (message: string, error?: unknown) => void;
-  /** Called when a booted bridge child exits and callers should recreate subscriptions. */
-  onBridgeExit?: (distro: string) => void;
-  /** Restore project subscriptions after an idle bridge wakes on demand. */
-  onBridgeResume?: (distro: string) => void;
   /** Loaded sessions own hook/browser endpoints even between turns. */
   hasLiveSession?: (distro: string) => boolean;
   /** Bearer secret shared with the Windows-side `HookIngress`. */
   secret: string;
   /** Supervisor's max protocol version, exposed to the in-WSL bridge. */
   protocolVersion: number;
-  /**
-   * Test seam: replace the underlying `wsl.exe` spawner. Defaults to
-   * `spawnWslLineChild`. The test stub can synthesise boot + event lines
-   * without touching real `wsl.exe`.
-   */
-  spawn?: (opts: WslLineChildOpts) => ChildProcess;
-  /**
-   * Test seam: replace the in-WSL Node resolver. Defaults to
-   * `resolveNodeForDistro` from `../runtime`. Returns null when no usable
-   * node is available (and no install fallback succeeded), in which case
-   * the bridge declines to start.
-   */
-  resolveNode?: (distro: string) => Promise<ResolvedNode | null>;
-  /**
-   * Test seam: replace the deploy step. Defaults to `deployFilesToWslTempBase`.
-   * Results may be sync (test stubs) or async (the real staging service).
-   */
-  deploy?: (
-    distro: string,
-    files: { src: string; relDest: string }[],
-  ) => { linuxBaseDir: string } | null | Promise<{ linuxBaseDir: string } | null>;
-  /** Optional override for the resources dir (defaults to `resolveWslHelpersDir`). */
+  /** Test seams shared with the static wslexec helper launch. */
+  spawn?: NativeBridgeLaunchOptions["spawn"];
+  probeArch?: NativeBridgeLaunchOptions["probeArch"];
+  deploy?: NativeBridgeLaunchOptions["deploy"];
+  /** Optional override for the static wslexec resource directory. */
   helpersDir?: string;
   /**
    * Maximum time to wait for the bridge to write its `boot` line. Defaults
@@ -77,30 +57,14 @@ interface BridgeState {
 
 const DEFAULT_BOOT_TIMEOUT_MS = 10_000;
 
-export type WatchScope = "git" | "worktree" | "unknown";
-
-export type WatchEventListener = (event: WatchEvent) => void;
-interface WatchListenerEntry {
-  distro: string;
-  listener: WatchEventListener;
-}
-
-export interface WatchEvent {
-  subscriptionId: string;
-  scope: WatchScope;
-  paths: string[];
-}
-
 /**
- * Owns one in-WSL bridge per distro. The bridge is `node bridge.mjs`
- * staged under `~/.poracode/bridge/bridge.mjs` and spawned via `wsl.exe`.
+ * Owns one native in-WSL hook bridge per distro. The static wslexec binary is
+ * staged under `~/.poracode/wslexec/` and spawned via `wsl.exe`.
  * Its stdout JSONL stream is parsed here:
  *
  *   {"type":"boot","port":<n>,...}        → resolves the per-distro `ready`
  *                                            promise with the loopback URL
  *   {"type":"event","payload":<envelope>} → forwarded to `options.onEvent`
- *   {"type":"watch","subscriptionId":…}   → routed to the registered watch
- *                                            listener for that id
  *   {"type":"error","message":"…"}        → logged via `options.onError`
  *
  * Lazy: nothing happens until `ensureBridge(distro)` is called the first
@@ -111,12 +75,11 @@ export class WslBridgeServer {
   private readonly bridges = new Map<string, BridgeState>();
   private readonly inFlight = new Map<string, Promise<BridgeHandle | undefined>>();
   private readonly disposed = new WeakSet<ChildProcess>();
+  private readonly startGeneration = new Map<string, number>();
+  private readonly startingChildren = new Map<string, ChildProcess>();
   private readonly bootTimeoutMs: number;
-  private readonly watchListeners = new Map<string, WatchListenerEntry>();
   private isDisposed = false;
   private readonly lastActivity = new Map<string, number>();
-  private readonly requests = new Map<string, number>();
-  private readonly sleeping = new Set<string>();
   private readonly idleTimer: ReturnType<typeof setInterval>;
 
   constructor(private readonly options: WslBridgeServerOptions) {
@@ -124,53 +87,15 @@ export class WslBridgeServer {
     const idleTimeoutMs = 5 * 60_000;
     this.idleTimer = setInterval(() => {
       for (const distro of this.bridges.keys()) {
-        if (this.options.hasLiveSession?.(distro) || this.requests.get(distro)) {
+        if (this.options.hasLiveSession?.(distro)) {
           this.lastActivity.set(distro, Date.now());
           continue;
         }
         if (Date.now() - (this.lastActivity.get(distro) ?? Date.now()) < idleTimeoutMs) continue;
-        this.sleeping.add(distro);
         this.releaseBridge(distro);
       }
     }, 30_000);
     this.idleTimer.unref();
-  }
-
-  /** Keep long requests alive until their response body has been consumed. */
-  beginRequest(distro: string): () => void {
-    this.requests.set(distro, (this.requests.get(distro) ?? 0) + 1);
-    return () => {
-      const remaining = (this.requests.get(distro) ?? 1) - 1;
-      if (remaining) this.requests.set(distro, remaining);
-      else this.requests.delete(distro);
-      this.lastActivity.set(distro, Date.now());
-    };
-  }
-
-  hasWatchListener(subscriptionId: string): boolean {
-    return this.watchListeners.has(subscriptionId);
-  }
-
-  /**
-   * Register a listener for a future `subscriptionId`. Must be called
-   * BEFORE the HTTP subscribe call so the first event cannot race in.
-   */
-  registerWatchListener(
-    subscriptionId: string,
-    distro: string,
-    listener: WatchEventListener,
-  ): void {
-    this.watchListeners.set(subscriptionId, { distro, listener });
-  }
-
-  unregisterWatchListener(subscriptionId: string): void {
-    this.watchListeners.delete(subscriptionId);
-  }
-
-  private unregisterWatchListenersForDistro(distro: string): void {
-    for (const [subscriptionId, entry] of this.watchListeners) {
-      if (entry.distro === distro) this.watchListeners.delete(subscriptionId);
-    }
   }
 
   /**
@@ -183,15 +108,11 @@ export class WslBridgeServer {
     this.lastActivity.set(distro, Date.now());
     const existing = this.bridges.get(distro);
     if (existing) {
-      const helpersDir = this.options.helpersDir ?? resolveWslHelpersDir();
-      const expectedVersion = helpersDir
-        ? readBundledHelperVersion("bridge.mjs", "BRIDGE_VERSION", helpersDir)
-        : undefined;
-      if (expectedVersion && existing.version && existing.version !== expectedVersion) {
+      if (existing.version && existing.version !== NATIVE_BRIDGE_VERSION) {
         if (isPoracodeHookDebug()) {
           console.log("[supervisor] hook-debug: WSL bridge cached version mismatch, restarting", {
             distro,
-            expected: expectedVersion,
+            expected: NATIVE_BRIDGE_VERSION,
             actual: existing.version,
           });
         }
@@ -214,7 +135,8 @@ export class WslBridgeServer {
     }
     const inFlight = this.inFlight.get(distro);
     if (inFlight) return inFlight;
-    const task = this.startBridge(distro).catch((error) => {
+    const generation = this.startGeneration.get(distro) ?? 0;
+    const task = this.startBridge(distro, 0, generation).catch((error) => {
       this.options.onError?.(`wsl hook bridge failed for ${distro}`, error);
       return undefined;
     });
@@ -223,22 +145,22 @@ export class WslBridgeServer {
       return await task;
     } finally {
       this.inFlight.delete(distro);
-      if (this.bridges.has(distro) && this.sleeping.delete(distro)) {
-        this.options.onBridgeResume?.(distro);
-      }
     }
   }
 
   async dispose(): Promise<void> {
     this.isDisposed = true;
     clearInterval(this.idleTimer);
+    for (const [distro, child] of this.startingChildren) {
+      this.startGeneration.set(distro, (this.startGeneration.get(distro) ?? 0) + 1);
+      this.stopChild(child);
+    }
     const distros = [...this.bridges.keys()];
     for (const distro of distros) {
       const state = this.bridges.get(distro);
       if (!state) continue;
       this.bridges.delete(distro);
       this.disposed.add(state.child);
-      this.unregisterWatchListenersForDistro(distro);
       try {
         this.stopChild(state.child);
       } catch {
@@ -249,7 +171,9 @@ export class WslBridgeServer {
 
   /** Stop Poracode's bridge process without terminating the WSL distro itself. */
   releaseBridge(distro: string): void {
-    this.unregisterWatchListenersForDistro(distro);
+    this.startGeneration.set(distro, (this.startGeneration.get(distro) ?? 0) + 1);
+    const startingChild = this.startingChildren.get(distro);
+    if (startingChild) this.stopChild(startingChild);
     const releaseStartedBridge = (): void => {
       const state = this.bridges.get(distro);
       if (!state) return;
@@ -277,81 +201,12 @@ export class WslBridgeServer {
     child.once("exit", () => clearTimeout(timer));
   }
 
-  /**
-   * Spawn + wait-for-boot, with a one-shot retry when the booted bridge
-   * reports a version different from the one we just staged. The retry
-   * handles the (rare but real) case where a previous supervisor left a
-   * running bridge inside WSL and our new deploy overwrote the file on
-   * disk — the in-memory child is stale, so we kill it and respawn from
-   * the fresh file. Capped at one retry to prevent infinite loops if the
-   * version regex ever disagrees with reality.
-   */
-  private async startBridge(distro: string, attempt = 0): Promise<BridgeHandle | undefined> {
-    const helpersDir = this.options.helpersDir ?? resolveWslHelpersDir();
-    if (!helpersDir) {
-      if (isPoracodeHookDebug()) {
-        console.log("[supervisor] hook-debug: WSL bridge not started", {
-          distro,
-          reason: "no helpers dir (bundle PORACODE_WSL_HELPERS_DIR / resources)",
-        });
-      }
-      return undefined;
-    }
-    const bridgeSrc = join(helpersDir, "bridge.mjs");
-    if (!existsSync(bridgeSrc)) {
-      if (isPoracodeHookDebug()) {
-        console.log("[supervisor] hook-debug: WSL bridge not started", {
-          distro,
-          reason: `missing ${bridgeSrc}`,
-        });
-      }
-      return undefined;
-    }
-
-    const resolveNode = this.options.resolveNode ?? defaultResolveNode;
-    const resolved = await resolveNode(distro).catch((error) => {
-      if (isPoracodeHookDebug()) {
-        console.log("[supervisor] hook-debug: WSL node resolve failed", {
-          distro,
-          error: error instanceof Error ? error.message : String(error),
-        });
-      }
-      return null;
-    });
-    if (!resolved) {
-      if (isPoracodeHookDebug()) {
-        console.log("[supervisor] hook-debug: WSL bridge not started", {
-          distro,
-          reason: "no usable node in distro and runtime install failed",
-        });
-      }
-      return undefined;
-    }
-
-    const deploy =
-      this.options.deploy ??
-      ((targetDistro, files) =>
-        deployFilesToWslTempBase(targetDistro, `poracode-bridge-${process.pid}`, files));
-    const watcherBinding = join(helpersDir, "watcher.node");
-    const deployedFiles: { src: string; relDest: string }[] = [
-      { src: bridgeSrc, relDest: "bridge/bridge.mjs" },
-    ];
-    if (existsSync(watcherBinding)) {
-      deployedFiles.push({ src: watcherBinding, relDest: "bridge/watcher.node" });
-    }
-    const result = await deploy(distro, deployedFiles);
-    if (!result) {
-      if (isPoracodeHookDebug()) {
-        console.log("[supervisor] hook-debug: WSL bridge not started", {
-          distro,
-          reason: "deployFilesToWslTempBase failed (UNC path / permissions)",
-        });
-      }
-      return undefined;
-    }
-
-    const linuxScriptPath = `${result.linuxBaseDir}/bridge/bridge.mjs`;
-
+  /** Spawn and wait for the native helper's versioned boot line. */
+  private async startBridge(
+    distro: string,
+    attempt = 0,
+    generation = this.startGeneration.get(distro) ?? 0,
+  ): Promise<BridgeHandle | undefined> {
     let resolveBoot: (handle: BridgeHandle) => void = () => undefined;
     let rejectBoot: (error: Error) => void = () => undefined;
     const ready = new Promise<BridgeHandle>((resolve, reject) => {
@@ -360,6 +215,7 @@ export class WslBridgeServer {
     });
 
     let booted = false;
+    let versionAccepted = false;
     let reportedVersion: string | undefined;
     const onLine = (line: string): void => {
       let parsed: unknown;
@@ -371,11 +227,17 @@ export class WslBridgeServer {
       if (!parsed || typeof parsed !== "object") return;
       const message = parsed as Record<string, unknown>;
       const type = message.type;
-      if (type === "boot" && typeof message.port === "number") {
+      if (
+        type === "boot" &&
+        Number.isInteger(message.port) &&
+        (message.port as number) > 0 &&
+        (message.port as number) <= 65_535
+      ) {
         booted = true;
         if (typeof message.version === "string" && message.version.length > 0) {
           reportedVersion = message.version;
         }
+        versionAccepted = reportedVersion === NATIVE_BRIDGE_VERSION;
         const baseUrl = `http://127.0.0.1:${message.port}`;
         if (isPoracodeHookDebug()) {
           console.log("[supervisor] hook-debug: WSL bridge booted in distro", {
@@ -392,36 +254,34 @@ export class WslBridgeServer {
         });
         return;
       }
-      if (type === "event" && message.payload && typeof message.payload === "object") {
+      if (
+        !this.startWasReleased(distro, generation) &&
+        versionAccepted &&
+        type === "event" &&
+        message.payload &&
+        typeof message.payload === "object"
+      ) {
         const candidate = message.payload as Record<string, unknown>;
         const envelope = agentEventEnvelopeSchema.safeParse(candidate);
-        if (envelope.success) {
+        const change = agentEventStateChangeSchema.nullable().safeParse(message.change);
+        if (envelope.success && change.success) {
           try {
-            this.options.onEvent(envelope.data);
+            this.options.onEvent({ envelope: envelope.data, change: change.data });
           } catch (error) {
             this.options.onError?.("wsl hook bridge: receiver threw", error);
           }
         } else {
+          const issue = !envelope.success
+            ? envelope.error.issues[0]?.message
+            : !change.success
+              ? change.error.issues[0]?.message
+              : undefined;
           this.options.onError?.(
-            "wsl hook bridge: dropped malformed envelope",
-            envelope.error.issues[0]?.message,
+            !envelope.success
+              ? "wsl hook bridge: dropped malformed envelope"
+              : "wsl hook bridge: dropped malformed state change",
+            issue,
           );
-        }
-        return;
-      }
-      if (type === "watch" && typeof message.subscriptionId === "string") {
-        const entry = this.watchListeners.get(message.subscriptionId);
-        if (entry) {
-          const scope: WatchScope =
-            message.scope === "git" || message.scope === "worktree" ? message.scope : "unknown";
-          const paths = Array.isArray(message.paths)
-            ? (message.paths.filter((v): v is string => typeof v === "string") as string[])
-            : [];
-          try {
-            entry.listener({ subscriptionId: message.subscriptionId, scope, paths });
-          } catch (error) {
-            this.options.onError?.("wsl bridge watch: listener threw", error);
-          }
         }
         return;
       }
@@ -430,27 +290,20 @@ export class WslBridgeServer {
       }
     };
 
-    // Use the resolved absolute node path directly — no shell wrapping
-    // needed because we don't depend on PATH lookup. This sidesteps the
-    // `/bin/sh: node: not found` failure mode when the user has nvm-only
-    // node and Claude (or wsl.exe under a sanitized env) doesn't source
-    // their shell init files.
-    const childOpts: WslLineChildOpts = {
-      distro,
-      argv: [resolved.nodePath, linuxScriptPath],
-      env: {
-        PORACODE_BRIDGE_PARENT_STDIN: "1",
-        PORACODE_HOOK_SECRET: this.options.secret,
-        PORACODE_HOOK_PROTOCOL_VERSION: String(this.options.protocolVersion),
-        ...(process.env.PORACODE_BROWSER_MCP_URL
-          ? { PORACODE_BROWSER_MCP_URL: process.env.PORACODE_BROWSER_MCP_URL }
-          : {}),
-        ...(process.env.PORACODE_BROWSER_MCP_TOKEN
-          ? { PORACODE_BROWSER_MCP_TOKEN: process.env.PORACODE_BROWSER_MCP_TOKEN }
-          : {}),
-      },
-      stderr: "ignore",
-      stdin: "pipe",
+    const child = await launchNativeBridge(distro, {
+      secret: this.options.secret,
+      protocolVersion: this.options.protocolVersion,
+      ...(this.options.helpersDir ? { helpersDir: this.options.helpersDir } : {}),
+      ...(this.options.probeArch ? { probeArch: this.options.probeArch } : {}),
+      ...(this.options.deploy ? { deploy: this.options.deploy } : {}),
+      ...(this.options.spawn ? { spawn: this.options.spawn } : {}),
+      ...(process.env.PORACODE_BROWSER_MCP_URL
+        ? { browserMcpUrl: process.env.PORACODE_BROWSER_MCP_URL }
+        : {}),
+      ...(process.env.PORACODE_BROWSER_MCP_TOKEN
+        ? { browserMcpToken: process.env.PORACODE_BROWSER_MCP_TOKEN }
+        : {}),
+      shouldCancel: () => this.startWasReleased(distro, generation),
       onLine,
       onError: (error) => {
         if (!booted) {
@@ -458,10 +311,18 @@ export class WslBridgeServer {
         }
         this.options.onError?.(`wsl hook bridge[${distro}] child error`, error);
       },
-    };
-
-    const spawnFn = this.options.spawn ?? spawnWslLineChild;
-    const child = spawnFn(childOpts);
+    });
+    if (!child) {
+      if (isPoracodeHookDebug()) {
+        console.log("[supervisor] hook-debug: native WSL bridge not started", { distro });
+      }
+      return undefined;
+    }
+    if (this.startWasReleased(distro, generation)) {
+      this.stopChild(child);
+      return undefined;
+    }
+    this.startingChildren.set(distro, child);
     // A wsl.exe relay that dies before a teardown end() flushes surfaces as
     // EPIPE on stdin; the exit handler owns the verdict, so it must not
     // become an unhandled error. Other stdin errors go to onError.
@@ -471,13 +332,9 @@ export class WslBridgeServer {
     });
 
     // For test stubs that don't wire stdout via spawnWslLineChild, attach
-    // the splitter ourselves. Real `spawnWslLineChild` already attaches it
-    // before returning, so the second attach is a no-op for production.
+    // the line splitter ourselves. Production spawnWslLineChild wires it.
     if (this.options.spawn) {
-      const splitterOpts: Pick<WslLineChildOpts, "onLine" | "onError"> = childOpts.onError
-        ? { onLine, onError: childOpts.onError }
-        : { onLine };
-      attachLineSplitter(child, splitterOpts);
+      attachLineSplitter(child, { onLine });
     }
 
     const onExit = (): void => {
@@ -485,7 +342,7 @@ export class WslBridgeServer {
       if (state && state.child === child) {
         this.bridges.delete(distro);
       }
-      if (!this.disposed.has(child)) this.unregisterWatchListenersForDistro(distro);
+      if (this.startingChildren.get(distro) === child) this.startingChildren.delete(distro);
       if (booted && isPoracodeHookDebug()) {
         console.log(
           "[supervisor] hook-debug: WSL bridge child exited (will respawn on next ensure)",
@@ -496,8 +353,6 @@ export class WslBridgeServer {
       }
       if (!booted) {
         rejectBoot(new Error(`wsl hook bridge[${distro}] exited before boot`));
-      } else if (!this.isDisposed && !this.disposed.has(child)) {
-        this.options.onBridgeExit?.(distro);
       }
     };
     child.once("exit", onExit);
@@ -522,6 +377,11 @@ export class WslBridgeServer {
     }
 
     if (!handle) return undefined;
+    if (this.startWasReleased(distro, generation)) {
+      this.startingChildren.delete(distro);
+      this.stopChild(child);
+      return undefined;
+    }
     if (this.isDisposed) {
       try {
         terminateChildProcessTree(child);
@@ -531,17 +391,11 @@ export class WslBridgeServer {
       return undefined;
     }
 
-    const expectedVersion = readBundledHelperVersion("bridge.mjs", "BRIDGE_VERSION", helpersDir);
-    if (
-      expectedVersion &&
-      reportedVersion &&
-      reportedVersion !== expectedVersion &&
-      attempt === 0
-    ) {
+    if (reportedVersion !== NATIVE_BRIDGE_VERSION && attempt === 0) {
       if (isPoracodeHookDebug()) {
         console.log("[supervisor] hook-debug: WSL bridge version mismatch, restarting", {
           distro,
-          expected: expectedVersion,
+          expected: NATIVE_BRIDGE_VERSION,
           actual: reportedVersion,
         });
       }
@@ -551,42 +405,30 @@ export class WslBridgeServer {
       } catch {
         // best effort
       }
-      return this.startBridge(distro, attempt + 1);
+      return this.startBridge(distro, attempt + 1, generation);
     }
-    if (
-      expectedVersion &&
-      reportedVersion &&
-      reportedVersion !== expectedVersion &&
-      attempt > 0 &&
-      isPoracodeHookDebug()
-    ) {
-      // We already restaged + respawned once; accept what the distro
-      // reports and surface the divergence so it's visible in logs.
-      console.log("[supervisor] hook-debug: WSL bridge version still mismatched after restart", {
-        distro,
-        expected: expectedVersion,
-        actual: reportedVersion,
-      });
+    if (reportedVersion !== NATIVE_BRIDGE_VERSION) {
+      this.startingChildren.delete(distro);
+      this.stopChild(child);
+      this.options.onError?.(
+        `native WSL bridge version mismatch in ${distro}`,
+        new Error(
+          `Expected ${NATIVE_BRIDGE_VERSION}, received ${reportedVersion ?? "no version"}.`,
+        ),
+      );
+      return undefined;
     }
     const bridgeState = {
       child,
       handle,
       ...(reportedVersion ? { version: reportedVersion } : {}),
     };
+    this.startingChildren.delete(distro);
     this.bridges.set(distro, bridgeState);
     return handle;
   }
-}
 
-/**
- * Default Node resolver: probes the distro for the user's nvm/system node,
- * downloading the pinned LTS as a fallback. See `../runtime` for details.
- * Returns null when both probe and install fail.
- */
-async function defaultResolveNode(distro: string): Promise<ResolvedNode | null> {
-  try {
-    return await resolveNodeForDistro(distro, { useBridge: false });
-  } catch {
-    return null;
+  private startWasReleased(distro: string, generation: number): boolean {
+    return this.isDisposed || (this.startGeneration.get(distro) ?? 0) !== generation;
   }
 }

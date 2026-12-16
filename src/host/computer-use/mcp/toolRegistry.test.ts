@@ -86,13 +86,13 @@ describe("computer-use toolRegistry", () => {
 
   it("appends degraded backend notes without changing the structured result", () => {
     const formatted = formatToolResult("list_windows", [{ app: "calc", id: 1 }], {
-      notes: ["Native helper unavailable; using the legacy driver."],
+      notes: ["Native helper reports limited capture permissions."],
     });
 
     expect(formatted.content).toEqual([
       {
         type: "text",
-        text: `${JSON.stringify([{ app: "calc", id: 1 }])}\n\nComputer Use backend notes:\n- Native helper unavailable; using the legacy driver.`,
+        text: `${JSON.stringify([{ app: "calc", id: 1 }])}\n\nComputer Use backend notes:\n- Native helper reports limited capture permissions.`,
       },
     ]);
   });

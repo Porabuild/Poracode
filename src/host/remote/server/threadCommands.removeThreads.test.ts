@@ -5,9 +5,8 @@ import {
   dbAssertNoRunningCheckpointRevert,
   dbDeleteThread,
   dbGetProject,
-  dbGetState,
   dbGetThreads,
-  dbUpsertThread,
+  dbArchiveThreads,
 } from "../../db";
 import { assertRemoteThreadCommandExperimentSafe } from "../experimentOwnership";
 import type { RemoteServerContext } from "./context";
@@ -15,13 +14,41 @@ import { removeHostWorktree } from "./hostWorktreeLifecycle";
 import { applyRemoteThreadCommand } from "./threadCommands";
 import { ThreadLiveReadState } from "./threadLiveReadState";
 
+const mockedState = vi.hoisted(() => vi.fn<(key: string) => string | null>(() => null));
+const mockedFixtureReads = vi.hoisted(() => ({
+  projects: vi.fn<() => Project[]>(() => []),
+  project: vi.fn<(projectId: string) => Project | null>(() => null),
+  thread: vi.fn<(threadId: string) => Thread | null>(() => null),
+  threads: vi.fn<() => Thread[]>(() => []),
+}));
+const getThreads = dbGetThreads as unknown as () => Thread[];
+
+vi.mock("@/host/db/asyncReads", async (original) => ({
+  ...(await original<typeof import("@/host/db/asyncReads")>()),
+  readDatabaseAsync: (await import("./snapshotReads.testFixtures")).readFixtureDatabaseAsync,
+}));
 vi.mock("../../db", () => ({
   dbAssertNoRunningCheckpointRevert: vi.fn<(threadIds: readonly string[]) => void>(),
   dbDeleteThread: vi.fn<(threadId: string) => void>(),
   dbGetProject: vi.fn<(projectId: string) => Project | null>(() => null),
-  dbGetState: vi.fn<(key: string) => string | null>(() => null),
+  dbGetState: mockedState,
   dbGetThreads: vi.fn<() => Thread[]>(() => []),
-  dbUpsertThread: vi.fn<typeof dbUpsertThread>(),
+  dbArchiveThreads: vi.fn<typeof dbArchiveThreads>(),
+}));
+
+// The async read fixture bypasses `../../db` and imports this module directly.
+// Keep those reads on the same per-test thread model as the mocked writes.
+vi.mock("@/host/db/projectsThreads.testFixtures", () => ({
+  dbGetProjects: mockedFixtureReads.projects,
+  dbGetProject: mockedFixtureReads.project,
+  dbGetState: mockedState,
+  dbFindProjectByLocation: vi.fn<() => null>(() => null),
+  dbGetThread: mockedFixtureReads.thread,
+  dbGetThreads: mockedFixtureReads.threads,
+  dbGetThreadsPage: vi.fn<() => { threads: Thread[]; nextCursor: null }>(() => ({
+    threads: [],
+    nextCursor: null,
+  })),
 }));
 
 vi.mock("./hostWorktreeLifecycle", async (importOriginal) => {
@@ -60,15 +87,23 @@ function makeThread(id: string, overrides: Partial<Thread> = {}): Thread {
 
 function setup(initialThreads: Thread[]) {
   const threads = [...initialThreads];
-  vi.mocked(dbGetThreads).mockImplementation(() => threads);
+  vi.mocked(getThreads).mockImplementation(() => threads);
+  vi.mocked(mockedFixtureReads.threads).mockImplementation(() => threads);
+  vi.mocked(mockedFixtureReads.thread).mockImplementation(
+    (threadId) => threads.find((thread) => thread.id === threadId) ?? null,
+  );
+  vi.mocked(mockedFixtureReads.project).mockImplementation((projectId) =>
+    projectId === PROJECT.id ? PROJECT : null,
+  );
   vi.mocked(dbGetProject).mockImplementation((projectId) =>
     projectId === PROJECT.id ? PROJECT : null,
   );
-  vi.mocked(dbUpsertThread).mockImplementation((row) => {
-    const idx = threads.findIndex((entry) => entry.id === row.id);
-    if (idx >= 0) threads[idx] = row;
+  vi.mocked(dbArchiveThreads).mockImplementation(async (ids) => {
+    const archived = threads.filter((row) => ids.includes(row.id));
+    for (const row of archived) row.archived = true;
+    return archived.map((row) => row.id);
   });
-  vi.mocked(dbDeleteThread).mockImplementation((threadId) => {
+  vi.mocked(dbDeleteThread).mockImplementation(async (threadId) => {
     const idx = threads.findIndex((entry) => entry.id === threadId);
     if (idx >= 0) threads.splice(idx, 1);
   });
@@ -86,7 +121,7 @@ function setup(initialThreads: Thread[]) {
 
 beforeEach(() => {
   vi.clearAllMocks();
-  vi.mocked(dbGetState).mockReturnValue(null);
+  vi.mocked(mockedState).mockReturnValue(null);
   vi.mocked(removeHostWorktree).mockResolvedValue(undefined);
 });
 
@@ -218,20 +253,20 @@ describe("remove-threads host command", () => {
       }),
     ).rejects.toThrow(/duplicate/i);
 
-    expect(dbUpsertThread).not.toHaveBeenCalled();
+    expect(dbArchiveThreads).not.toHaveBeenCalled();
     expect(dbDeleteThread).not.toHaveBeenCalled();
     expect(dbAssertNoRunningCheckpointRevert).not.toHaveBeenCalled();
   });
 
-  it("blocks bulk removal when any thread is an experiment candidate", () => {
-    vi.mocked(dbGetState).mockReturnValue(persistedGroupExperiment());
-    expect(() =>
+  it("blocks bulk removal when any thread is an experiment candidate", async () => {
+    vi.mocked(mockedState).mockReturnValue(persistedGroupExperiment());
+    await expect(
       assertRemoteThreadCommandExperimentSafe({
         kind: "remove-threads",
         threadId: "ordinary",
         threadIds: ["ordinary", "a"],
         action: "delete",
       }),
-    ).toThrow(/Experiment candidates/);
+    ).rejects.toThrow(/Experiment candidates/);
   });
 });

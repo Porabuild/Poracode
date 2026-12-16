@@ -10,6 +10,7 @@ import { fileURLToPath } from "node:url";
 import { isMain, runScript } from "./lib/native-helper-prepare.mjs";
 
 const repoRoot = resolve(dirname(fileURLToPath(import.meta.url)), "..");
+const MACOS_WRITE_CAPABILITY = "macos-keychain-write-v1";
 
 export const spec = {
   scriptName: "prepare-credstore",
@@ -21,9 +22,6 @@ export const spec = {
   repoRoot,
   cargoProfile: () => "release",
   resourcesRoot: (options) => options?.outDir ?? join(repoRoot, "resources", "credstore"),
-  missingToolMessage: () =>
-    "Rust cargo/rustup is unavailable; OS-native credential custody will fail closed (poracode-credstore is required)",
-  allowMissing: () => /^(1|true|yes)$/i.test(process.env.PORACODE_ALLOW_MISSING_CREDSTORE ?? ""),
   expectedVersion: () => 1,
   validateHello(parsed, path, expectedVersion) {
     if (
@@ -33,7 +31,10 @@ export const spec = {
       parsed?.protocolVersion !== expectedVersion ||
       !["darwin", "win32", "linux"].includes(parsed?.platform) ||
       !["x64", "arm64"].includes(parsed?.arch) ||
-      !["macos-keychain", "windows-dpapi", "linux-secret-service"].includes(parsed?.backend)
+      !["macos-keychain", "windows-dpapi", "linux-secret-service"].includes(parsed?.backend) ||
+      (parsed.platform === "darwin" &&
+        (!Array.isArray(parsed.capabilities) ||
+          !parsed.capabilities.includes(MACOS_WRITE_CAPABILITY)))
     ) {
       throw new Error(
         `Credential store returned an invalid or incompatible --hello payload (expected protocol version ${expectedVersion}): ${path}`,
@@ -48,12 +49,16 @@ export const spec = {
     platform: hello.platform,
     arch: hello.arch,
     backend: hello.backend,
+    capabilities: Array.isArray(hello.capabilities) ? hello.capabilities : [],
   }),
   verifyManifest(manifest, expectedVersion) {
     if (
       manifest.helper !== "poracode-credstore" ||
       manifest.protocolVersion !== expectedVersion ||
-      manifest.clientProtocolVersion !== expectedVersion
+      manifest.clientProtocolVersion !== expectedVersion ||
+      (manifest.platform === "darwin" &&
+        (!Array.isArray(manifest.capabilities) ||
+          !manifest.capabilities.includes(MACOS_WRITE_CAPABILITY)))
     ) {
       throw new Error(
         `Credential store manifest is incompatible with protocol version ${expectedVersion}`,
@@ -62,7 +67,9 @@ export const spec = {
   },
   manifestMatchesHello: (manifest, hello) =>
     manifest.helperVersion === hello.helperVersion &&
-    manifest.protocolVersion === hello.protocolVersion,
+    manifest.protocolVersion === hello.protocolVersion &&
+    JSON.stringify(manifest.capabilities ?? []) ===
+      JSON.stringify(Array.isArray(hello.capabilities) ? hello.capabilities : []),
 };
 
 if (isMain(import.meta.url)) runScript(spec);

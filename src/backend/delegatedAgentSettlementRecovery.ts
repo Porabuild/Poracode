@@ -1,7 +1,6 @@
 import type { RuntimeEvent } from "@/shared/contracts";
 import { addRuntimePersistenceHealthListener } from "@/host/db/runtimePersistenceRuntime";
 import {
-  settleDeferredDelegatedAgentRuns,
   delegatedAgentSettlementRefusal,
   type DelegatedAgentSettlementRefusal,
   type DelegatedAgentBootSettleReport,
@@ -21,7 +20,14 @@ export class DelegatedAgentSettlementRecovery {
   private readonly unsubscribe: () => void;
   private disposed = false;
 
-  constructor(private readonly publish: (threadId: string, events: RuntimeEvent[]) => void) {
+  constructor(
+    private readonly publish: (threadId: string, events: RuntimeEvent[]) => void,
+    private readonly settle: (
+      threadId: string,
+      ids: ReadonlySet<string>,
+      isActive: () => boolean,
+    ) => Promise<RuntimeEvent[]>,
+  ) {
     this.unsubscribe = addRuntimePersistenceHealthListener({
       onThreadAccessAvailable: () => {
         // Release on another thread can free the scheduler's global slots.
@@ -102,7 +108,7 @@ export class DelegatedAgentSettlementRecovery {
     // already-committed gap acknowledgement must still publish its reset.
     const attempt = Promise.resolve()
       .then(() =>
-        settleDeferredDelegatedAgentRuns(
+        this.settle(
           threadId,
           captured,
           () => !this.disposed && this.candidates.get(threadId) === ids,

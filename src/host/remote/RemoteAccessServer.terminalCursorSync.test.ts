@@ -1,12 +1,13 @@
+import "@/host/remote/server/commandReceiptStore.testFixtures";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { WebSocket } from "ws";
 import { remoteWebSocketServerMessageSchema } from "@/shared/remote";
-import { dbGetThread, dbGetThreadTerminalScrollbackRecord } from "@/host/db";
+
 import {
   RemoteAccessServer,
   type RemoteAccessServerInfo,
   type RemoteAccessServerOptions,
-} from "./RemoteAccessServer";
+} from "./RemoteAccessServer.testFixtures";
 
 vi.mock("@/host/db", () => {
   const appState = new Map<string, string>();
@@ -14,9 +15,6 @@ vi.mock("@/host/db", () => {
   return {
     dbAppendThreadCompletedTurn: vi.fn<(...args: unknown[]) => void>(),
     dbApplyThreadRuntimeEvents: vi.fn<(...args: unknown[]) => void>(),
-    dbClaimRemoteCommand: vi.fn<() => { state: "claimed" }>(() => ({ state: "claimed" })),
-    dbCompleteRemoteCommand: vi.fn<(...args: unknown[]) => void>(),
-    dbFailRemoteCommand: vi.fn<(...args: unknown[]) => void>(),
     dbDeleteThread: vi.fn<(threadId: string) => void>(),
     dbGetProject: vi.fn<(projectId: string) => unknown>(() => null),
     dbGetProjectNotes: vi.fn<(projectId: string) => unknown>(() => null),
@@ -30,9 +28,6 @@ vi.mock("@/host/db", () => {
     ),
     dbGetThreadRuntimeSummaries: vi.fn<() => Record<string, unknown>>(() => ({})),
     dbGetThreadTerminalScrollback: vi.fn<() => string>(() => ""),
-    dbGetThreadTerminalScrollbackRecord: vi.fn<
-      () => { transcript: string; outputLength: number } | null
-    >(() => null),
     dbGetThread: vi.fn<(threadId: string) => unknown>(() => null),
     dbGetThreads: vi.fn<() => unknown[]>(() => []),
     dbReplaceThreadRuntimeSnapshot: vi.fn<(...args: unknown[]) => void>(),
@@ -58,8 +53,6 @@ const servers: RemoteAccessServer[] = [];
 
 afterEach(async () => {
   await Promise.all(servers.splice(0).map((server) => server.dispose()));
-  vi.mocked(dbGetThread).mockReset().mockReturnValue(null);
-  vi.mocked(dbGetThreadTerminalScrollbackRecord).mockReset().mockReturnValue(null);
 });
 
 async function waitWsClose(ws: WebSocket): Promise<{ code: number; reason: string }> {
@@ -174,6 +167,7 @@ function createCursorSyncServer(
     host: "127.0.0.1",
     port: 0,
     ownsSupervisorPersistence: false,
+    readTerminalBaseline: async () => null,
     ...overrides,
     // Terminal scenarios have no structured sessions to seed at listener startup.
     callSupervisor: (name, params) =>
@@ -894,17 +888,67 @@ describe("RemoteAccessServer terminal cursor-sync", () => {
     ws.close();
   });
 
+  it("ignores a stale native baseline after a simultaneous rewatch", async () => {
+    const entered = Promise.withResolvers<void>();
+    const release = Promise.withResolvers<void>();
+    let reads = 0;
+    const server = createCursorSyncServer({
+      callSupervisor: async () => null as never,
+      readTerminalBaseline: async () => {
+        const first = ++reads === 1;
+        if (first) {
+          entered.resolve();
+          await release.promise;
+        }
+        const data = first ? "old" : "current";
+        return {
+          generation: null,
+          data,
+          fromCursor: 0,
+          toCursor: data.length,
+          processState: "exited",
+          terminalSize: null,
+        };
+      },
+    });
+    const { ws, next } = await openTerminalWatchSocket(await server.start());
+    const watch = (watchId: string) =>
+      ws.send(
+        JSON.stringify({ type: "terminal-watch", id: "term", cursorSync: { version: 1, watchId } }),
+      );
+    try {
+      watch("old");
+      await entered.promise;
+      watch("current");
+      await expect(next()).resolves.toMatchObject({
+        cursorSync: { watchId: "current", result: { status: "ready", data: "current" } },
+      });
+      release.resolve();
+      await new Promise<void>((resolve) => setImmediate(resolve));
+      ws.send(JSON.stringify({ type: "ping", id: "after-old" }));
+      await expect(next()).resolves.toMatchObject({ type: "pong", id: "after-old" });
+    } finally {
+      release.resolve();
+      ws.close();
+    }
+  });
+
   it("falls back to persisted SQLite scrollback with exact non-negative cursor range", async () => {
     const callSupervisor = vi.fn<RemoteAccessServerOptions["callSupervisor"]>(async (name) => {
       if (name === "readTerminalSnapshot") return null as never;
       return "" as never;
     });
-    vi.mocked(dbGetThreadTerminalScrollbackRecord).mockReturnValue({
-      transcript: "persisted\n",
-      outputLength: 110,
-    });
+    const data = "persisted\n";
     const server = createCursorSyncServer({
       callSupervisor,
+      readTerminalBaseline: async () => ({
+        generation: null,
+        data,
+        fromCursor: 100,
+        toCursor: 100 + data.length,
+        processState: "exited",
+        terminalSize: null,
+      }),
     });
     const info = await server.start();
     const token = await issueAccessToken(info, ["terminal:read", "session:read"]);
@@ -1208,12 +1252,17 @@ describe("RemoteAccessServer terminal cursor-sync", () => {
       if (name === "readTerminalSnapshot") return null as never;
       return "" as never;
     });
-    vi.mocked(dbGetThreadTerminalScrollbackRecord).mockReturnValue({
-      transcript: "old-gui-scrollback",
-      outputLength: 100 + "old-gui-scrollback".length,
-    });
+    const data = "old-gui-scrollback";
     const server = createCursorSyncServer({
       callSupervisor,
+      readTerminalBaseline: async () => ({
+        generation: null,
+        data,
+        fromCursor: 100,
+        toCursor: 100 + data.length,
+        processState: "exited",
+        terminalSize: null,
+      }),
     });
     const info = await server.start();
     const token = await issueAccessToken(info, ["terminal:read", "session:read"]);

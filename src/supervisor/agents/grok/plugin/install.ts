@@ -4,12 +4,9 @@ import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { getCachedWslHomeDirectory, type AgentEnvContext } from "../../base";
 import {
-  FORWARD_RUNTIME_FILE,
+  HOOK_SPEC_FILE,
   buildNativeHookBinaryCommandHeads,
-  buildNativeHookCommandHeads,
   buildWslHookBinaryCommandHead,
-  buildWslHookCommandHead,
-  copyForwardRuntimeFile,
   copyPluginAssetsIfStale,
   createPluginSourceResolver,
   ctxCacheKey,
@@ -28,7 +25,6 @@ import {
   stageWslHookBinary,
   writeWslTextFile,
   verifyStagedPluginAt,
-  writeNativeHookWrapper,
   type PluginManifest,
 } from "../../plugin/installerBase";
 
@@ -37,8 +33,7 @@ import {
  *
  * Two writes per install:
  *   1. **Plugin staging** under `~/.poracode/agent-plugins/grok/` — copies
- *      `forward.mjs` + `plugin.json` + the shared forwarder runtime + the
- *      native wrapper script. Same shape as Claude/Codex/Gemini/Copilot.
+ *      the native executable, hook-spec.json and plugin.json.
  *   2. **Global hook config** at `~/.grok/hooks/poracode-status.json`. Grok
  *      loads global hooks at every session and always trusts them — no
  *      `/hooks-trust` prompt is required. Done at install time, not per-spawn.
@@ -49,7 +44,7 @@ import {
 
 export interface GrokPluginPaths {
   /**
-   * Directory containing forward.mjs, plugin.json, and the native wrapper.
+   * Directory containing the native hook, hook-spec.json, plugin.json, and its settings.
    * For WSL contexts this is a Linux path inside the distro; native fs APIs
    * must use `toWslUncPath(distro, ...)` instead.
    */
@@ -126,15 +121,6 @@ export function getGrokPluginPaths(ctx?: AgentEnvContext): GrokPluginPaths {
 
 export interface InstallGrokPluginOptions {
   /**
-   * Absolute path to the Node binary the staged hook command should use.
-   *
-   * - **WSL contexts:** required. Comes from `resolveNodeForDistro`.
-   * - **Native contexts:** optional. When provided (preferred), the wrapper
-   *   exec's the bare Node binary directly; otherwise it falls back to
-   *   `ELECTRON_RUN_AS_NODE=1` against the bundled Electron binary.
-   */
-  resolvedNodePath?: string | undefined;
-  /**
    * Override `~/.grok` (or the WSL distro equivalent) when writing the global
    * hook file. Tests pass a temp dir to avoid touching the user's real Grok
    * config; production calls leave this undefined.
@@ -163,41 +149,28 @@ export async function installGrokPlugin(
   }
 
   if (isWslPluginContext(ctx)) {
-    if (!options?.resolvedNodePath) {
-      return {
-        ok: false,
-        reason:
-          "WSL Grok plugin install requires a resolved node path; the adapter must call resolveNodeForDistro before installing.",
-      };
-    }
     return installGrokPluginWsl(
       ctx.wslDistro,
       sourceDir,
       manifest,
-      options.resolvedNodePath,
-      options.globalGrokDirOverride,
-      options.stagingName,
+      options?.globalGrokDirOverride,
+      options?.stagingName,
     );
   }
 
   const pluginDir = getNativePluginBaseDir(options?.stagingName ?? "grok", ctx?.baseDir);
   mkdirSync(pluginDir, { recursive: true });
   copyPluginAssetsIfStale(sourceDir, pluginDir);
-  copyForwardRuntimeFile(pluginDir);
   const hookBinaryPath = stageNativeHookBinary(pluginDir);
+  if (!hookBinaryPath)
+    return { ok: false, reason: "Could not stage the native poracode-hook executable." };
 
   const globalGrokDir = options?.globalGrokDirOverride
     ? resolve(options.globalGrokDirOverride)
     : nativeGlobalGrokDir();
   const hookFilePath = join(globalGrokDir, GLOBAL_HOOK_DIR_NAME, GLOBAL_HOOK_FILENAME);
 
-  const nativeCommands = hookBinaryPath
-    ? buildNativeHookBinaryCommandHeads(hookBinaryPath)
-    : buildNativeHookCommandHeads(
-        writeNativeHookWrapper(pluginDir, {
-          ...(options?.resolvedNodePath ? { nodePath: options.resolvedNodePath } : {}),
-        }),
-      );
+  const nativeCommands = buildNativeHookBinaryCommandHeads(hookBinaryPath);
 
   const writeResult = writeGrokHookFileIfChanged(hookFilePath, {
     command: nativeCommands.command,
@@ -224,23 +197,19 @@ async function installGrokPluginWsl(
   distro: string,
   sourceDir: string,
   manifest: PluginManifest,
-  resolvedNodePath: string,
   globalGrokDirOverride: string | undefined,
   stagingName = "grok",
 ): Promise<{ ok: true; paths: GrokPluginPaths; version: string } | { ok: false; reason: string }> {
-  const staged = await stagePluginAssetsToWsl(distro, sourceDir, stagingName, {
-    includeForwardRuntime: true,
-  });
+  const staged = await stagePluginAssetsToWsl(distro, sourceDir, stagingName);
   if (!staged.ok) return staged;
 
-  const linuxForward = `${staged.linuxPluginDir}/forward.mjs`;
   const linuxGrokDir = globalGrokDirOverride ?? `${staged.deploy.home}/${GLOBAL_GROK_DIR_NAME}`;
   const linuxHookFilePath = `${linuxGrokDir}/${GLOBAL_HOOK_DIR_NAME}/${GLOBAL_HOOK_FILENAME}`;
 
   const linuxHookBinary = await stageWslHookBinary(distro, stagingName, staged.linuxPluginDir);
-  const command = linuxHookBinary
-    ? buildWslHookBinaryCommandHead(linuxHookBinary)
-    : buildWslHookCommandHead(resolvedNodePath, linuxForward);
+  if (!linuxHookBinary)
+    return { ok: false, reason: "Could not stage the native poracode-hook executable in WSL." };
+  const command = buildWslHookBinaryCommandHead(linuxHookBinary);
 
   const writeResult = await writeGrokHookFileIfChangedWsl(distro, linuxHookFilePath, { command });
   if (!writeResult.ok) {
@@ -273,7 +242,7 @@ async function installGrokPluginWsl(
   };
 }
 
-const GROK_VERIFY_ASSETS = ["plugin.json", "forward.mjs", FORWARD_RUNTIME_FILE] as const;
+const GROK_VERIFY_ASSETS = ["plugin.json", HOOK_SPEC_FILE] as const;
 
 export async function isGrokPluginInstalled(
   ctx?: AgentEnvContext,

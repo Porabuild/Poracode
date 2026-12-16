@@ -1,11 +1,19 @@
+import { WebSocket } from "ws";
+import { ManagedRemoteAuth } from "../managedAuth";
+import { ManagedListener } from "../managedListener";
+import { useNativeRemoteProfile as createNativeRemoteProfile } from "../nativeRemoteProfile.testFixtures";
+import { bindRemoteManagedRoutes } from "../managedRoutes";
 import { once } from "node:events";
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { connect } from "node:net";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
-import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
-import { RemoteAccessServer, type RemoteAccessServerOptions } from "../RemoteAccessServer";
-import { LOCAL_CLIENT_HTML_HEAD_BYTES } from "../localClientHtml";
+import { afterAll, afterEach, beforeEach, beforeAll, describe, expect, it, vi } from "vitest";
+import {
+  RemoteAccessServer,
+  type RemoteAccessServerOptions,
+} from "../RemoteAccessServer.testFixtures";
+import { LOCAL_CLIENT_HTML_HEAD_BYTES } from "../localClientHtml.testFixtures";
 
 /**
  * Route-precedence and deep-link-refresh coverage for the bundled web client
@@ -18,6 +26,11 @@ import { LOCAL_CLIENT_HTML_HEAD_BYTES } from "../localClientHtml";
  */
 
 let bundledRoot = "";
+const root = createNativeRemoteProfile();
+let dispatch: Awaited<ReturnType<typeof bindRemoteManagedRoutes>>;
+beforeEach(async () => {
+  dispatch = await bindRemoteManagedRoutes(root());
+});
 
 vi.mock("../bundledWebClient", async (importOriginal) => {
   const actual = await importOriginal<typeof import("../bundledWebClient")>();
@@ -117,6 +130,8 @@ afterEach(async () => {
 
 function createServer(overrides: Partial<RemoteAccessServerOptions> = {}): RemoteAccessServer {
   const server = new RemoteAccessServer({
+    managedRouteDispatch: dispatch,
+    listener: new ManagedListener(root()),
     truncateThreadRuntime: () => {},
     appVersion: "1.0.0",
     identity: { desktopId: "desktop-static-test", label: "Static Assets Test" },
@@ -195,6 +210,110 @@ describe("bundled web client route precedence", () => {
     const runtime = await request(new URL("/poracode-ssh-runtime/manifest.json", info.httpBaseUrl));
     expect(runtime.status).toBe(200);
     expect(await runtime.json()).toEqual({ archive: "bundled" });
+  });
+
+  it("limits sockets on the live native listener and frees its slot after close", async () => {
+    const authStore = await ManagedRemoteAuth.open(root());
+    const info = await createServer({
+      authStore,
+      maxSocketsPerPrincipal: 1,
+      maxTotalSockets: 2,
+    }).start();
+    const credential = new URLSearchParams(new URL(info.pairingUrl).hash.slice(1)).get("token")!;
+    const { accessToken } = await authStore.exchangePairingCredential({ credential });
+    const sockets: WebSocket[] = [];
+    const connectOnce = async () => {
+      const { ticket } = await authStore.issueWebSocketTicket({ accessToken });
+      const url = new URL("/ws", info.wsBaseUrl);
+      url.searchParams.set("ticket", ticket);
+      const socket = new WebSocket(url);
+      sockets.push(socket);
+      return new Promise<number>((resolveStatus, reject) => {
+        socket.once("open", () => resolveStatus(101));
+        socket.on("error", reject);
+        socket.once("unexpected-response", (_request, response) => {
+          response.resume();
+          resolveStatus(response.statusCode ?? 0);
+          socket.terminate();
+        });
+      });
+    };
+    try {
+      expect(await connectOnce()).toBe(101);
+      expect(await connectOnce()).toBe(429);
+      const first = sockets[0]!;
+      const closed = once(first, "close");
+      first.close();
+      await closed;
+      await expect.poll(connectOnce).toBe(101);
+    } finally {
+      for (const socket of sockets) socket.terminate();
+    }
+  });
+
+  it("checks reconnect epochs on the native listener before delivering queued control traffic", async () => {
+    const authStore = await ManagedRemoteAuth.open(root());
+    const info = await createServer({ authStore }).start();
+    const credential = new URLSearchParams(new URL(info.pairingUrl).hash.slice(1)).get("token")!;
+    const { accessToken } = await authStore.exchangePairingCredential({ credential });
+    const response = await request(new URL("/api/auth/websocket-ticket", info.httpBaseUrl), {
+      method: "POST",
+      headers: { authorization: "Bearer " + accessToken },
+    });
+    expect(response.status).toBe(200);
+    const { ticket } = (await response.json()) as { ticket: string };
+    const url = new URL("/ws", info.wsBaseUrl);
+    url.searchParams.set("ticket", ticket);
+    url.searchParams.set("eventEpoch", "v1");
+    const socket = new WebSocket(url);
+    const frames: Record<string, unknown>[] = [];
+    socket.on("message", (data) => frames.push(JSON.parse(String(data))));
+    try {
+      await once(socket, "open");
+      expect(socket.extensions).toContain("permessage-deflate");
+      const pong = once(socket, "pong");
+      socket.ping("control");
+      socket.send(" ".repeat(4096), { fin: false, compress: true });
+      socket.send(JSON.stringify({ type: "ping", id: "queued" }), { fin: true, compress: true });
+      expect((await pong)[0]).toEqual(Buffer.from("control"));
+      await expect.poll(() => frames.length).toBeGreaterThanOrEqual(2);
+      expect(frames[0]).toMatchObject({
+        type: "ready",
+        epoch: expect.stringMatching(/^[a-f0-9-]{36}$/),
+      });
+      expect(frames[1]).toMatchObject({ type: "pong", id: "queued" });
+    } finally {
+      socket.terminate();
+    }
+  });
+
+  it("streams compressed native HTML and ranges spanning the rewritten head", async () => {
+    const head = '<html><head><link href="./assets/app.css"></head>';
+    const body = "<body>" + "ü".repeat(140000) + "</body></html>";
+    const file = join(fixtureRoot, "index.html");
+    const original = readFileSync(file);
+    try {
+      writeFileSync(file, head + body);
+      const info = await createServer().start();
+      const url = new URL("/", info.httpBaseUrl);
+      const full = await request(url, { headers: { "accept-encoding": "gzip" } });
+      expect(full.headers.get("content-encoding")).toBe("gzip");
+      const html = await full.text();
+      expect(html).toContain('href="/assets/app.css"');
+      expect(html.endsWith(body)).toBe(true);
+      const edge = Buffer.byteLength(html.slice(0, html.indexOf("<body>")));
+      const range = await request(url, {
+        headers: { range: "bytes=" + (edge - 4) + "-" + (edge + 5), "accept-encoding": "gzip" },
+      });
+      expect(range.status).toBe(206);
+      expect(range.headers.get("content-encoding")).toBeNull();
+      expect(await range.text()).toBe("ead><body>");
+      const invalid = await request(url, { headers: { range: "bytes=999999-" } });
+      expect(invalid.status).toBe(416);
+      expect(invalid.headers.get("content-range")).toBe("bytes */" + Buffer.byteLength(html));
+    } finally {
+      writeFileSync(file, original);
+    }
   });
 
   it("answers HEAD for bundled files without a body", async () => {
@@ -357,6 +476,15 @@ describe("bundled web client route precedence", () => {
     expect(worker.status).toBe(200);
     expect(worker.headers.get("cache-control")).toBe("no-cache, no-store, must-revalidate");
     expect(await worker.text()).toContain("poracode-remote-local-1.0.0");
+
+    const manifest = await request(new URL("/manifest.webmanifest", info.httpBaseUrl));
+    expect(manifest.status).toBe(200);
+    expect(await manifest.text()).not.toContain(MANIFEST_MARKER);
+
+    const icon = await request(new URL("/app-icon.svg", info.httpBaseUrl));
+    expect(icon.status).toBe(200);
+    expect(icon.headers.get("content-type")).toContain("image/svg+xml");
+    expect(await icon.text()).toContain("<svg");
   });
 
   it("keeps the pairing entry when the install layout ships no web client", async () => {

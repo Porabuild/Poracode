@@ -1,4 +1,3 @@
-import { Agent } from "node:http";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   DEFAULT_MAX_CONCURRENT_PRINCIPAL_WORK,
@@ -10,12 +9,14 @@ import {
   PrincipalOverloadError,
   type PrincipalAdmissionLimits,
 } from "../server/principalAdmission";
+import { createSocketAuthority } from "../server/socketAdmission.testFixtures";
+import { NativeLoopbackPool } from "../server/nativeLoopbackPool";
 import { EnvironmentProxyLegs, resolveEnvironmentProxyBudget } from "./environmentProxyLegs";
 import type { EnvironmentProxyTarget } from "./types";
 
 /**
  * Focused unit coverage for the E2 Cut E owner (leg registry, admission
- * leases, per-generation agent pool). These are the invariants the HTTP-level
+ * leases, per-generation native pool). These are the invariants the HTTP-level
  * proxy suites cannot pin deterministically: the already-invalidated fast
  * path, pool identity across generations, abort filtering, and
  * partial-admission rollback.
@@ -50,7 +51,11 @@ function admissionLimits(
 function makeAdmission(
   overrides: Partial<PrincipalAdmissionLimits> = {},
 ): PrincipalAdmissionController {
-  return new PrincipalAdmissionController(admissionLimits(overrides), { evictSocket: () => {} });
+  const limits = admissionLimits(overrides);
+  return new PrincipalAdmissionController(limits, {
+    evictSocket: () => {},
+    sockets: createSocketAuthority(limits),
+  });
 }
 
 function makeTarget(overrides: Partial<EnvironmentProxyTarget> = {}): {
@@ -74,12 +79,12 @@ function makeTarget(overrides: Partial<EnvironmentProxyTarget> = {}): {
 }
 
 describe("EnvironmentProxyLegs", () => {
-  it("retains leases through a logical revoke and releases them only when the leg ends", () => {
+  it("retains leases through a logical revoke and releases them only when the leg ends", async () => {
     const admission = makeAdmission();
     const legs = new EnvironmentProxyLegs(admission);
     const { target } = makeTarget();
     const leg = legs.begin("session-1", "env-1", target);
-    const leases = legs.admit("session-1", "bulk", leg);
+    const leases = await legs.admit("session-1", "bulk", leg);
     expect(legs.activeLegCount()).toBe(1);
     expect(admission.usage("session-1")).toMatchObject({
       work: { bulk: 1, control: 0 },
@@ -147,56 +152,56 @@ describe("EnvironmentProxyLegs", () => {
     expect(leg.controller.signal.aborted).toBe(false);
   });
 
-  it("keys the agent pool per environment generation and destroys it with the tunnel", () => {
+  it("keys native pools per environment generation and destroys them with the tunnel", () => {
     const legs = new EnvironmentProxyLegs(makeAdmission());
     const first = makeTarget();
     const second = makeTarget({ generation: 2 });
 
-    const firstAgent = legs.agentFor(first.target);
-    expect(legs.agentFor(first.target)).toBe(firstAgent);
-    const secondAgent = legs.agentFor(second.target);
-    expect(secondAgent).not.toBe(firstAgent);
+    const firstPool = legs.poolFor(first.target);
+    expect(legs.poolFor(first.target)).toBe(firstPool);
+    const secondPool = legs.poolFor(second.target);
+    expect(secondPool).not.toBe(firstPool);
 
-    const firstDestroy = vi.spyOn(firstAgent, "destroy");
-    const secondDestroy = vi.spyOn(secondAgent, "destroy");
+    const firstDestroy = vi.spyOn(firstPool, "destroy");
+    const secondDestroy = vi.spyOn(secondPool, "destroy");
     first.invalidation.abort();
     expect(firstDestroy).toHaveBeenCalledTimes(1);
     expect(secondDestroy).not.toHaveBeenCalled();
 
-    // An invalidated generation never re-registers its unusable pool: the
-    // handed-out agent is destroyed immediately instead of being cached.
-    const prototypeDestroy = vi.spyOn(Agent.prototype, "destroy");
-    const orphan = legs.agentFor(first.target);
-    expect(orphan).not.toBe(firstAgent);
-    expect(prototypeDestroy.mock.instances).toContain(orphan);
+    // An invalidated generation never re-registers its unusable pool.
+    const destroyPool = vi.spyOn(NativeLoopbackPool.prototype, "destroy");
+    const orphan = legs.poolFor(first.target);
+    expect(orphan).not.toBe(firstPool);
+    expect(destroyPool).toHaveBeenCalledTimes(1);
 
     legs.dispose();
     expect(secondDestroy).toHaveBeenCalledTimes(1);
+    legs.dispose();
   });
 
-  it("keeps a separate agent pool per environment at the same generation", () => {
+  it("keeps a separate native pool per environment at the same generation", () => {
     const legs = new EnvironmentProxyLegs(makeAdmission());
     const first = makeTarget();
     const second = makeTarget({ environmentId: "env-2" });
 
     try {
-      const firstAgent = legs.agentFor(first.target);
-      const secondAgent = legs.agentFor(second.target);
-      expect(secondAgent).not.toBe(firstAgent);
+      const firstPool = legs.poolFor(first.target);
+      const secondPool = legs.poolFor(second.target);
+      expect(secondPool).not.toBe(firstPool);
 
-      const firstDestroy = vi.spyOn(firstAgent, "destroy");
-      const secondDestroy = vi.spyOn(secondAgent, "destroy");
+      const firstDestroy = vi.spyOn(firstPool, "destroy");
+      const secondDestroy = vi.spyOn(secondPool, "destroy");
       first.invalidation.abort();
       expect(firstDestroy).toHaveBeenCalledTimes(1);
       expect(secondDestroy).not.toHaveBeenCalled();
       // The surviving environment's pool is still the cached one.
-      expect(legs.agentFor(second.target)).toBe(secondAgent);
+      expect(legs.poolFor(second.target)).toBe(secondPool);
     } finally {
       legs.dispose();
     }
   });
 
-  it("ends the leg before throwing when work admission is refused", () => {
+  it("ends the leg before throwing when work admission is refused", async () => {
     const admission = makeAdmission({
       maxConcurrentPrincipalWork: 2,
       reservedPrincipalControlCapacity: 1,
@@ -206,7 +211,9 @@ describe("EnvironmentProxyLegs", () => {
     const local = admission.tryAdmitWork("session-1", "bulk");
 
     const refused = legs.begin("session-1", "env-1", makeTarget().target);
-    expect(() => legs.admit("session-1", "bulk", refused)).toThrow("too much work in flight");
+    await expect(legs.admit("session-1", "bulk", refused)).rejects.toThrow(
+      "too much work in flight",
+    );
     expect(legs.activeLegCount()).toBe(0);
     expect(legs.usage("session-1")).toEqual({ legs: 0, bulkLegs: 0 });
     expect(admission.usage("session-1")).toMatchObject({
@@ -221,14 +228,34 @@ describe("EnvironmentProxyLegs", () => {
     });
   });
 
-  it("releases the work lease and ends the leg when socket admission is refused", () => {
+  it("returns both shares and the native lease when revoked during admission", async () => {
+    const limits = admissionLimits();
+    const sockets = createSocketAuthority(limits);
+    const release = vi.spyOn(sockets, "releaseSocket");
+    const admission = new PrincipalAdmissionController(limits, { sockets, evictSocket: () => {} });
+    const legs = new EnvironmentProxyLegs(admission);
+    const leg = legs.begin("session-1", "env-1", makeTarget().target);
+    const pending = legs.admit("session-1", "bulk", leg);
+    expect(legs.usage("session-1", "env-1")).toEqual({ legs: 1, bulkLegs: 1 });
+    legs.revokeSession("session-1");
+    await expect(pending).rejects.toMatchObject({ name: "AbortError" });
+    expect(release).toHaveBeenCalledTimes(1);
+    expect(legs.activeLegCount()).toBe(0);
+    expect(legs.usage("session-1")).toEqual({ legs: 0, bulkLegs: 0 });
+    expect(legs.usage("session-1", "env-1")).toEqual({ legs: 0, bulkLegs: 0 });
+    expect(admission.totals()).toMatchObject({ sockets: 0, work: { bulk: 0, control: 0 } });
+  });
+
+  it("releases the work lease and ends the leg when socket admission is refused", async () => {
     const admission = makeAdmission({ maxSocketsPerPrincipal: 1 });
     const legs = new EnvironmentProxyLegs(admission);
     // The parent's own event socket holds the principal's only socket.
-    const events = admission.tryAdmitSocket("session-1");
+    const events = await admission.tryAdmitSocket("session-1");
 
     const refused = legs.begin("session-1", "env-1", makeTarget().target);
-    expect(() => legs.admit("session-1", "control", refused)).toThrow("too many open connections");
+    await expect(legs.admit("session-1", "control", refused)).rejects.toThrow(
+      "too many open connections",
+    );
     // The partial work admission rolled back with the leg.
     expect(legs.activeLegCount()).toBe(0);
     expect(legs.usage("session-1")).toEqual({ legs: 0, bulkLegs: 0 });
@@ -244,15 +271,15 @@ describe("EnvironmentProxyLegs", () => {
     });
   });
 
-  it("dispose aborts every leg and frees each permit only when the leg ends", () => {
+  it("dispose aborts every leg and frees each permit only when the leg ends", async () => {
     const admission = makeAdmission();
     const legs = new EnvironmentProxyLegs(admission);
     const bulk = legs.begin("session-1", "env-1", makeTarget().target);
-    const bulkLeases = legs.admit("session-1", "bulk", bulk);
+    const bulkLeases = await legs.admit("session-1", "bulk", bulk);
     const control = legs.begin("session-1", "env-2", makeTarget({ environmentId: "env-2" }).target);
-    const controlLeases = legs.admit("session-1", "control", control);
+    const controlLeases = await legs.admit("session-1", "control", control);
     const foreign = legs.begin("session-2", "env-1", makeTarget().target);
-    const foreignLeases = legs.admit("session-2", "bulk", foreign);
+    const foreignLeases = await legs.admit("session-2", "bulk", foreign);
 
     legs.dispose();
 
@@ -294,10 +321,14 @@ describe("EnvironmentProxyLegs nested parent/environment budget (D2)", () => {
   const PARENT_BUSY = "too many environment requests in flight";
   const ENVIRONMENT_BUSY = "This environment has too many requests in flight";
 
-  function expectBusy(admit: () => unknown, message: string, limit: "work" | "sockets"): void {
+  async function expectBusy(
+    admit: () => Promise<unknown>,
+    message: string,
+    limit: "work" | "sockets",
+  ): Promise<void> {
     let caught: unknown;
     try {
-      admit();
+      await admit();
     } catch (error) {
       caught = error;
     }
@@ -311,7 +342,7 @@ describe("EnvironmentProxyLegs nested parent/environment budget (D2)", () => {
     expect((caught as Error).message).toContain(message);
   }
 
-  function admitLeg(
+  async function admitLeg(
     legs: EnvironmentProxyLegs,
     sessionId: string,
     environmentId: string,
@@ -319,19 +350,19 @@ describe("EnvironmentProxyLegs nested parent/environment budget (D2)", () => {
     target = makeTarget({ environmentId }).target,
   ) {
     const leg = legs.begin(sessionId, environmentId, target);
-    return { leg, leases: legs.admit(sessionId, workClass, leg) };
+    return { leg, leases: await legs.admit(sessionId, workClass, leg) };
   }
 
-  function refuseLeg(
+  async function refuseLeg(
     legs: EnvironmentProxyLegs,
     sessionId: string,
     environmentId: string,
     workClass: "bulk" | "control",
     message: string,
     limit: "work" | "sockets",
-  ): void {
+  ): Promise<void> {
     const leg = legs.begin(sessionId, environmentId, makeTarget({ environmentId }).target);
-    expectBusy(() => legs.admit(sessionId, workClass, leg), message, limit);
+    await expectBusy(() => legs.admit(sessionId, workClass, leg), message, limit);
   }
 
   it("derives both tiers from the principal limits and never resolves an unusable proxy", () => {
@@ -379,38 +410,38 @@ describe("EnvironmentProxyLegs nested parent/environment budget (D2)", () => {
     ).toEqual({ parent: { legs: 3, bulkLegs: 1 }, environment: { legs: 3, bulkLegs: 1 } });
   });
 
-  it("bounds one environment to its share while siblings, the parent, and other principals stay admissible", () => {
+  it("bounds one environment to its share while siblings, the parent, and other principals stay admissible", async () => {
     const admission = makeAdmission(defaultLimits);
     const legs = new EnvironmentProxyLegs(admission);
     const { environment } = legs.budget;
     // A stalled child fills its own bulk share…
-    const stalled = Array.from({ length: environment.bulkLegs }, () =>
-      admitLeg(legs, "session-1", "env-1"),
+    const stalled = await Promise.all(
+      Array.from({ length: environment.bulkLegs }, () => admitLeg(legs, "session-1", "env-1")),
     );
     expect(legs.usage("session-1", "env-1")).toEqual({
       legs: environment.bulkLegs,
       bulkLegs: environment.bulkLegs,
     });
-    refuseLeg(legs, "session-1", "env-1", "bulk", ENVIRONMENT_BUSY, "work");
+    await refuseLeg(legs, "session-1", "env-1", "bulk", ENVIRONMENT_BUSY, "work");
     // …keeps its control slice for a Stop, and then its whole share is held.
-    const stop = admitLeg(legs, "session-1", "env-1", "control");
+    const stop = await admitLeg(legs, "session-1", "env-1", "control");
     expect(legs.usage("session-1", "env-1")).toEqual({
       legs: environment.legs,
       bulkLegs: environment.bulkLegs,
     });
-    refuseLeg(legs, "session-1", "env-1", "control", ENVIRONMENT_BUSY, "sockets");
+    await refuseLeg(legs, "session-1", "env-1", "control", ENVIRONMENT_BUSY, "sockets");
 
     // A healthy sibling of the same parent still gets a socket, a request,
     // and a Stop; the parent's own bulk route and event socket still get in.
-    const sibling = [
+    const sibling = await Promise.all([
       admitLeg(legs, "session-1", "env-2"),
       admitLeg(legs, "session-1", "env-2"),
       admitLeg(legs, "session-1", "env-2", "control"),
-    ];
+    ]);
     const local = admission.tryAdmitWork("session-1", "bulk");
-    const events = admission.tryAdmitSocket("session-1");
+    const events = await admission.tryAdmitSocket("session-1");
     // Another principal has its own tiers, even on the stalled child.
-    const other = admitLeg(legs, "session-2", "env-1");
+    const other = await admitLeg(legs, "session-2", "env-1");
 
     // Refused legs left nothing behind.
     expect(legs.activeLegCount()).toBe(stalled.length + 1 + sibling.length + 1);
@@ -434,13 +465,15 @@ describe("EnvironmentProxyLegs nested parent/environment budget (D2)", () => {
     expect(admission.totals()).toMatchObject({ work: { bulk: 0, control: 0 }, sockets: 0 });
   });
 
-  it("bounds all of a parent's environments together by its aggregate budget", () => {
+  it("bounds all of a parent's environments together by its aggregate budget", async () => {
     const admission = makeAdmission(defaultLimits);
     const legs = new EnvironmentProxyLegs(admission);
     const { parent, environment } = legs.budget;
     // Three children, none at its own share, together reach the parent's.
-    const held = Array.from({ length: parent.bulkLegs }, (_, index) =>
-      admitLeg(legs, "session-1", `env-${(index % 3) + 1}`),
+    const held = await Promise.all(
+      Array.from({ length: parent.bulkLegs }, (_, index) =>
+        admitLeg(legs, "session-1", `env-${(index % 3) + 1}`),
+      ),
     );
     for (const environmentId of ["env-1", "env-2", "env-3"]) {
       expect(legs.usage("session-1", environmentId).bulkLegs).toBeLessThan(environment.bulkLegs);
@@ -448,8 +481,8 @@ describe("EnvironmentProxyLegs nested parent/environment budget (D2)", () => {
     expect(legs.usage("session-1")).toEqual({ legs: parent.bulkLegs, bulkLegs: parent.bulkLegs });
 
     // Any child, held or fresh, is refused before it takes a principal lease.
-    refuseLeg(legs, "session-1", "env-1", "bulk", PARENT_BUSY, "work");
-    refuseLeg(legs, "session-1", "env-4", "bulk", PARENT_BUSY, "work");
+    await refuseLeg(legs, "session-1", "env-1", "bulk", PARENT_BUSY, "work");
+    await refuseLeg(legs, "session-1", "env-4", "bulk", PARENT_BUSY, "work");
     expect(legs.activeLegCount()).toBe(parent.bulkLegs);
     expect(admission.usage("session-1")).toMatchObject({
       work: { bulk: parent.bulkLegs, control: 0 },
@@ -460,11 +493,11 @@ describe("EnvironmentProxyLegs nested parent/environment budget (D2)", () => {
     // Stop keeps the parent's control slice, and another principal is
     // untouched.
     const local = admission.tryAdmitWork("session-1", "bulk");
-    const events = admission.tryAdmitSocket("session-1");
-    const stop = admitLeg(legs, "session-1", "env-4", "control");
+    const events = await admission.tryAdmitSocket("session-1");
+    const stop = await admitLeg(legs, "session-1", "env-4", "control");
     expect(legs.usage("session-1")).toEqual({ legs: parent.legs, bulkLegs: parent.bulkLegs });
-    refuseLeg(legs, "session-1", "env-4", "control", PARENT_BUSY, "sockets");
-    const other = admitLeg(legs, "session-2", "env-1");
+    await refuseLeg(legs, "session-1", "env-4", "control", PARENT_BUSY, "sockets");
+    const other = await admitLeg(legs, "session-2", "env-1");
 
     for (const { leg, leases } of [...held, stop, other]) legs.end(leg, leases);
     local.release();
@@ -473,21 +506,23 @@ describe("EnvironmentProxyLegs nested parent/environment budget (D2)", () => {
     expect(admission.totals()).toMatchObject({ work: { bulk: 0, control: 0 }, sockets: 0 });
   });
 
-  it("returns budget slots exactly once, when legs settle after a revoke or a restart", () => {
+  it("returns budget slots exactly once, when legs settle after a revoke or a restart", async () => {
     const admission = makeAdmission(defaultLimits);
     const legs = new EnvironmentProxyLegs(admission);
     const { environment } = legs.budget;
     const restarting = makeTarget();
     const fill = (target: EnvironmentProxyTarget) =>
-      Array.from({ length: environment.bulkLegs }, () =>
-        admitLeg(legs, "session-1", "env-1", "bulk", target),
+      Promise.all(
+        Array.from({ length: environment.bulkLegs }, () =>
+          admitLeg(legs, "session-1", "env-1", "bulk", target),
+        ),
       );
 
     // Revocation aborts the legs but frees nothing until they settle.
-    const revoked = fill(restarting.target);
+    const revoked = await fill(restarting.target);
     legs.revokeSession("session-1");
     expect(revoked.every(({ leg }) => leg.controller.signal.aborted)).toBe(true);
-    refuseLeg(legs, "session-1", "env-1", "bulk", ENVIRONMENT_BUSY, "work");
+    await refuseLeg(legs, "session-1", "env-1", "bulk", ENVIRONMENT_BUSY, "work");
     for (const { leg, leases } of revoked) {
       legs.end(leg, leases);
       // A duplicate settlement never double-frees.
@@ -504,16 +539,16 @@ describe("EnvironmentProxyLegs nested parent/environment budget (D2)", () => {
 
     // An environment restart (generation invalidation) behaves the same, and
     // the next generation gets exactly its full share back.
-    const beforeRestart = fill(restarting.target);
+    const beforeRestart = await fill(restarting.target);
     restarting.invalidation.abort();
     expect(beforeRestart.every(({ leg }) => leg.controller.signal.aborted)).toBe(true);
     for (const { leg, leases } of beforeRestart) legs.end(leg, leases);
-    const refilled = fill(makeTarget({ generation: 2 }).target);
+    const refilled = await fill(makeTarget({ generation: 2 }).target);
     expect(legs.usage("session-1", "env-1")).toEqual({
       legs: environment.bulkLegs,
       bulkLegs: environment.bulkLegs,
     });
-    refuseLeg(legs, "session-1", "env-1", "bulk", ENVIRONMENT_BUSY, "work");
+    await refuseLeg(legs, "session-1", "env-1", "bulk", ENVIRONMENT_BUSY, "work");
     for (const { leg, leases } of refilled) legs.end(leg, leases);
     expect(legs.usage("session-1")).toEqual({ legs: 0, bulkLegs: 0 });
     expect(admission.totals()).toMatchObject({ work: { bulk: 0, control: 0 }, sockets: 0 });

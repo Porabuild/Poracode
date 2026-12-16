@@ -84,7 +84,7 @@ export const createThreadTool = defineAppControlTool({
         : inheritCallerWorkspaceId(ctx)
       : undefined;
 
-    const caller = ctx.identity.threadId ? ctx.getThread(ctx.identity.threadId) : null;
+    const caller = ctx.identity.threadId ? await ctx.readThread(ctx.identity.threadId) : null;
     const agentKind = input.agentKind ?? caller?.agentKind;
     const effectiveModel = config?.model ?? caller?.config.model;
     if (!agentKind || !effectiveModel)

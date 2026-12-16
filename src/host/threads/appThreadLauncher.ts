@@ -1,3 +1,4 @@
+import { UnconfirmedDatabaseWrite } from "@/host/db/unconfirmedDatabaseWrite";
 import { randomUUID } from "node:crypto";
 import {
   DEFAULT_TERMINAL_SIZE,
@@ -70,14 +71,14 @@ export interface AppThreadLauncherDeps {
   /** Mirror the new thread to the renderer store; false when no window is up. */
   sendThreadCommand(command: RemoteThreadCommand): boolean;
   /** Resolve (creating if absent) the persisted home-scope project row. */
-  ensureHomeProject(): Project;
+  ensureHomeProject(): Project | Promise<Project>;
   /** Resolve a persisted project row by id, or null when it no longer exists. */
-  getProject(projectId: string): Project | null;
+  getProject(projectId: string): Project | null | Promise<Project | null>;
   /** Current global MCP/worktree settings. */
   getSharedSettings(): SharedSettings;
-  upsertThread(thread: Thread, sortOrder: number): void;
-  deleteThread(threadId: string): void;
-  threadExists(threadId: string): boolean;
+  upsertThread(thread: Thread, sortOrder: number): void | Promise<void>;
+  deleteThread(threadId: string): void | Promise<void>;
+  threadExists(threadId: string): boolean | Promise<boolean>;
   onUncertainLaunch?(threadId: string): void;
   now?: () => number;
   newId?: () => string;
@@ -166,7 +167,9 @@ export async function createAppThread(
   // binding is refused instead of stripped and launched. The canonical
   // schema is strict on purpose and keeps empty/false carriers exact.
   const selection = parseLaunchSelection(request.config ?? request);
-  const project = resolveProject(deps, request.projectId);
+  const resolved = resolveProject(deps, request.projectId);
+  const project = resolved instanceof Promise ? await resolved : resolved;
+  if (resolved instanceof Promise) options.admitLaunch?.();
   const threadId = (deps.newId ?? randomUUID)();
   const nowIso = new Date((deps.now ?? Date.now)()).toISOString();
   // Read shared settings once and flow the value to every consumer below
@@ -212,11 +215,14 @@ export async function createAppThread(
   // checkpoint below re-reads it and compares the real location and remote
   // identity — never the id, which stays stable across a same-id relocation
   // (and the Home id is synthetic, hiding its location entirely).
+  const verifyScope = (fresh: Project | null) => {
+    if (!fresh || !hasSameProjectExecutionScope(fresh, scope))
+      throw new Error(msg("thread.projectLaunchStale"));
+  };
   const assertProjectScope = () => {
     const fresh = deps.getProject(request.projectId);
-    if (!fresh || !hasSameProjectExecutionScope(fresh, scope)) {
-      throw new Error(msg("thread.projectLaunchStale"));
-    }
+    if (fresh instanceof Promise) return fresh.then(verifyScope);
+    return verifyScope(fresh);
   };
 
   // A worktree is created up front so the row and launch both target it.
@@ -225,7 +231,9 @@ export async function createAppThread(
   let createdWorktree = false;
   let changesTransferred: boolean | undefined;
   let createdBranch = false;
-  const existed = deps.threadExists(threadId);
+  const lookup = deps.threadExists(threadId);
+  const existed = lookup instanceof Promise ? await lookup : lookup;
+  if (lookup instanceof Promise) options.admitLaunch?.();
   let persistedRow = false;
   let startDispatched = false;
 
@@ -268,7 +276,11 @@ export async function createAppThread(
         startPoint = await deps.resolveWorktreeBase(project);
         options.admitLaunch?.();
       }
-      assertProjectScope();
+      const recheck = assertProjectScope();
+      if (recheck) {
+        await recheck;
+        options.admitLaunch?.();
+      }
       const created = await deps.addWorktree(
         resolveAddWorktreeArgs(settings, project, {
           ...optionsForCheckout,
@@ -280,7 +292,7 @@ export async function createAppThread(
       changesTransferred = created.changesTransferred;
       createdWorktree = true;
     }
-    assertProjectScope();
+    await assertProjectScope();
     options.admitLaunch?.();
 
     const threadLocation = worktreePath
@@ -321,7 +333,7 @@ export async function createAppThread(
       ...(request.chromeMcp === false ? { chromeMcp: false } : {}),
       ...(request.computerUse === false ? { computerUse: false } : {}),
     };
-    assertProjectScope();
+    await assertProjectScope();
     options.admitLaunch?.();
 
     const customTitle = request.title?.trim();
@@ -336,7 +348,7 @@ export async function createAppThread(
         ),
       ) ||
       "New thread";
-    assertProjectScope();
+    await assertProjectScope();
     options.admitLaunch?.();
 
     const homeWorkspaceId =
@@ -367,8 +379,10 @@ export async function createAppThread(
 
     // New rows sort to the top via a descending timestamp (same convention as
     // the orchestrator bridge, schedules, and the remote-access server).
-    deps.upsertThread(thread, -Date.now());
+    await deps.upsertThread(thread, -Date.now());
     persistedRow = true;
+    await assertProjectScope();
+    options.admitLaunch?.();
 
     deps.sendThreadCommand({
       kind: "start",
@@ -418,6 +432,12 @@ export async function createAppThread(
       ...(changesTransferred !== undefined ? { changesTransferred } : {}),
     };
   } catch (error) {
+    if (error instanceof UnconfirmedDatabaseWrite) {
+      // The committed row may already reference this checkout. Leave it
+      // intact until the caller can reconcile the missing receipt.
+      deps.onUncertainLaunch?.(threadId);
+      throw error;
+    }
     if (
       startDispatched &&
       !isThreadLaunchFailedRefusal(error) &&
@@ -437,7 +457,7 @@ export async function createAppThread(
     // retry isn't poisoned. A refusal raised by the admission gate lands here
     // with exactly the effects it already made.
     if (persistedRow && !existed) {
-      deps.deleteThread(threadId);
+      await deps.deleteThread(threadId);
       deps.sendThreadCommand({ kind: "delete", threadId });
     }
     if (createdWorktree && worktreePath) {
@@ -474,11 +494,17 @@ function resolveAddWorktreeArgs(
  * Resolve the project the new thread lives in. The built-in Home scope resolves
  * to the persisted Home row; any other id must reference an existing project.
  */
-function resolveProject(deps: AppThreadLauncherDeps, projectId: string): Project {
+function resolveProject(
+  deps: AppThreadLauncherDeps,
+  projectId: string,
+): Project | Promise<Project> {
   if (isHomeProjectId(projectId)) return deps.ensureHomeProject();
-  const project = deps.getProject(projectId);
-  if (!project) throw new Error(`Project not found: ${projectId}`);
-  return project;
+  const lookup = deps.getProject(projectId);
+  function requireFound(project: Project | null) {
+    if (!project) throw new Error(`Project not found: ${projectId}`);
+    return project;
+  }
+  return lookup instanceof Promise ? lookup.then(requireFound) : requireFound(lookup);
 }
 
 /**

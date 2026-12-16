@@ -1,3 +1,11 @@
+vi.mock(
+  "@/shared/ipc/transport/framedChild",
+  async () => import("@/shared/ipc/transport/framedChild.testFixtures"),
+);
+vi.mock(
+  "@/host/supervisor/nativeSupervisor",
+  async () => import("@/host/supervisor/nativeSupervisor.testFixtures"),
+);
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { RuntimeEvent } from "@/shared/contracts";
 import { getSqlite } from "@/host/db/connection";

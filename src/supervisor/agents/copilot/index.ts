@@ -23,7 +23,7 @@ import {
   type CreateStructuredSessionInput,
 } from "../base";
 import { resolveAgentBinaryPath } from "../binaryResolver";
-import { resolveInstallNodePath, warnIfPluginManifestMissing } from "../plugin/installerBase";
+import { warnIfPluginManifestMissing } from "../plugin/installerBase";
 import { buildCopilotArgs } from "./argv";
 import { buildCopilotCommand, copilotDefaultCapabilities, copilotDetectionSpec } from "./detection";
 import { writeCopilotMcpConfig } from "./mcp";
@@ -116,9 +116,7 @@ export function createCopilotAdapter(): AgentAdapter {
       return isCopilotPluginInstalled(ctx);
     },
     async installPlugin(ctx) {
-      const node = await resolveInstallNodePath(ctx);
-      if (!node.ok) return node;
-      const result = await installCopilotPlugin(ctx, { resolvedNodePath: node.nodePath });
+      const result = await installCopilotPlugin(ctx);
       if (!result.ok) return result;
       return { ok: true, version: result.version };
     },

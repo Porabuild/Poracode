@@ -1,23 +1,32 @@
+import "@/host/db/nativeReads.testFixtures";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import type { RuntimeEvent } from "@/shared/contracts";
 import type { RuntimeHistoryGapAcknowledgeResult } from "@/shared/runtimeHistoryNotice";
+import {
+  startManagedDatabase,
+  closeAsyncDatabaseWrites,
+  getAsyncDatabaseWrites,
+} from "./asyncWrites";
+import { resolveHostDbWriterBinary } from "./rustWriter";
 import { closeDatabase, getSqlite, initDatabase } from "./connection";
 import {
   createClosedDatabaseTemplate,
   type ClosedDatabaseTemplate,
 } from "./migratedDatabase.testFixtures";
-import { dbUpsertProject, dbUpsertThread } from "./projectsThreads";
+import { dbUpsertThread } from "./threadWrites.testFixtures";
+import { dbUpsertProject } from "./projectWrites.testFixtures";
+import { dbTruncateThreadRuntimeAfter } from "@/host/db/runtimeTruncation.testFixtures";
 import {
   dbApplyThreadRuntimeEvents,
   dbFlushThreadRuntimeWrites,
   dbGetThreadRuntimeItems,
-  dbTruncateThreadRuntimeAfter,
 } from "./runtimeItems";
 import { nativeBindingEnv, sqliteAvailable, testThread } from "./runtimeItems.testFixtures";
 import {
+  acknowledgeRuntimeThreadGap,
   attachRuntimePersistenceDurableGapFromCurrentConnection,
   resetRuntimePersistenceForTests,
   runtimePersistenceController,
@@ -138,7 +147,8 @@ describe.skipIf(!sqliteAvailable)(
       attachRuntimePersistenceDurableGapFromCurrentConnection();
     });
 
-    afterEach(() => {
+    afterEach(async () => {
+      await closeAsyncDatabaseWrites();
       resetRuntimePersistenceForTests();
       closeDatabase();
       rmSync(dir, { recursive: true, force: true });
@@ -169,6 +179,89 @@ describe.skipIf(!sqliteAvailable)(
       expect(descriptor).toMatchObject({ threadId, source: "exact", reason: "oversize" });
       return { descriptorToken: descriptor!.token, acceptedEvents: 2 };
     }
+
+    async function openManagedWriter() {
+      await startManagedDatabase(dbPath, resolveHostDbWriterBinary(), [
+        "--serve",
+        "--database",
+        dbPath,
+      ]);
+      return getAsyncDatabaseWrites()!;
+    }
+
+    it("acknowledges loss exactly once through Rust with the Node connection read-only", async () => {
+      const { descriptorToken, acceptedEvents } = createExactGapWithPendingPrefix(A);
+      const before = gapRow(A)!;
+      const digest = itemDigest(A);
+      await openManagedWriter();
+      expect(runtimePersistenceController.lookupRuntimeNotice(A)).toEqual({ kind: "clean" });
+      getSqlite().pragma("query_only=ON");
+      try {
+        expect(dbApplyThreadRuntimeEvents(A, [delta(A, "item-1", "refused")]).kind).toBe("refused");
+        const result = appliedOf(await acknowledgeRuntimeThreadGap(A, descriptorToken));
+        expect(result.supersededAcceptedEvents).toBe(acceptedEvents);
+        expect(result.notice).toMatchObject({
+          acknowledgedCount: 1,
+          refusedEvents: before.refused_events + 1 + acceptedEvents,
+        });
+        expect(result.notice.refusedBytes).toBeGreaterThan(before.refused_bytes);
+        expect(runtimePersistenceController.getThreadRuntimeGapNotice(A)).toEqual(result.notice);
+        expect(runtimePersistenceController.lookupRuntimeNotice(A)).toEqual({ kind: "notice" });
+        expect(runtimePersistenceController.hasPending(A)).toBe(false);
+        expect(gapRow(A)).toBeUndefined();
+        expect(itemDigest(A)).toBe(digest);
+        const retry = "gap2:e" + descriptorToken.slice(6).toUpperCase();
+        await expect(acknowledgeRuntimeThreadGap(A, retry)).resolves.toEqual({
+          outcome: "already",
+          notice: result.notice,
+        });
+      } finally {
+        getSqlite().pragma("query_only=OFF");
+      }
+    });
+
+    it("keeps a dropped reset that arrives after posting a history acknowledgement", async () => {
+      const { descriptorToken } = createExactGapWithPendingPrefix(A);
+      const writer = await openManagedWriter();
+      const result = await runtimePersistenceController.acknowledgeThreadRuntimeGap(
+        A,
+        descriptorToken,
+        async (params) => {
+          expect(runtimePersistenceController.lookupRuntimeNotice(A)).toEqual({ kind: "notice" });
+          runtimePersistenceController.markDroppedRebase(A);
+          return writer.executeOp("acknowledge_runtime_gap", params);
+        },
+      );
+      const current = runtimePersistenceController.getThreadRuntimeGapDescriptor(A);
+      expect(current).not.toBeNull();
+      expect(current?.token).not.toBe(descriptorToken);
+      expect(result).toEqual({ outcome: "stale", current });
+      expect(runtimePersistenceController.hasPending(A)).toBe(true);
+      expect(runtimePersistenceController.lookupRuntimeNotice(A)).toEqual({ kind: "clean" });
+      await expect(acknowledgeRuntimeThreadGap(A, current!.token)).resolves.toMatchObject({
+        outcome: "applied",
+        supersededAcceptedEvents: 2,
+      });
+    });
+
+    it("retains the pending prefix after a failed native notice write", async () => {
+      const { descriptorToken } = createExactGapWithPendingPrefix(A);
+      await openManagedWriter();
+      getSqlite().exec(
+        "CREATE TRIGGER deny_notice BEFORE INSERT ON thread_runtime_gap_notices BEGIN SELECT RAISE(ABORT,'native notice refused'); END;",
+      );
+      await expect(acknowledgeRuntimeThreadGap(A, descriptorToken)).rejects.toThrow(
+        "native notice refused",
+      );
+      expect(runtimePersistenceController.hasPending(A)).toBe(true);
+      expect(gapRow(A)?.episode_id).toBe(descriptorToken.slice(6));
+      expect(noticeRow(A)).toBeUndefined();
+      getSqlite().exec("DROP TRIGGER deny_notice");
+      await expect(acknowledgeRuntimeThreadGap(A, descriptorToken)).resolves.toMatchObject({
+        outcome: "applied",
+        supersededAcceptedEvents: 2,
+      });
+    });
 
     it("an applied ack folds the accepted prefix into the notice, supersedes the queue, and keeps committed bytes", async () => {
       await dbFlushThreadRuntimeWrites(A);

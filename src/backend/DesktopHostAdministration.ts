@@ -72,8 +72,7 @@ export class DesktopHostAdministration {
         this.administration = create({
           ...this.options,
           server: {
-            issueIndependentPairingGrant: (...args) =>
-              server().issueIndependentPairingGrant(...args),
+            mintIndependentPairingGrant: (...args) => server().mintIndependentPairingGrant(...args),
             listAccessSessions: () => server().listAccessSessions(),
             listPairingCredentials: () => server().listPairingCredentials(),
             publishCatalogChanged: () => server().publishCatalogChanged(),

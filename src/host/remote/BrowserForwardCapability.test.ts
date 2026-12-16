@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { RemoteEnvironmentDescriptor } from "@/shared/remote";
-import { RemoteAccessServer } from "./RemoteAccessServer";
+import { RemoteAccessServer } from "./RemoteAccessServer.testFixtures";
 import { RemotePortForwardGateway } from "./RemotePortForwardGateway";
 import { PortProxy } from "./portForward/portProxy";
 
@@ -26,7 +26,7 @@ async function environment(withBrowserEntry: boolean) {
       availability: server.forwardOriginAvailability(),
     };
   } finally {
-    gateway.dispose();
+    await gateway.dispose();
     proxy?.dispose();
     await server.dispose();
   }

@@ -1,7 +1,6 @@
 import { RemoteHttpError } from "../auth";
 import { writeJson } from "./httpResponses";
 import type { HttpRouteHandlerTable } from "./httpRouteHandlers.shared";
-import { isDirectLoopbackPeer, resolvedTrustedProxies } from "./security";
 
 /** Operability HTTP route handlers (contract `opsRoutes`). */
 export const OPS_ROUTE_HANDLERS: Pick<HttpRouteHandlerTable, "healthz" | "metrics"> = {
@@ -17,8 +16,8 @@ export const OPS_ROUTE_HANDLERS: Pick<HttpRouteHandlerTable, "healthz" | "metric
   // configured trusted-proxy socket, and no proxy-forwarding headers, since a
   // proxied dial arrives from loopback too). Anything not a direct local peer
   // is a flat 403 before any metric value is computed.
-  metrics: async ({ ctx, req, res }) => {
-    if (!isDirectLoopbackPeer(req, resolvedTrustedProxies(ctx.options))) {
+  metrics: async ({ ctx, directLoopbackPeer, res }) => {
+    if (!directLoopbackPeer) {
       throw new RemoteHttpError(
         "metrics_loopback_only",
         "Metrics are only served to loopback clients.",

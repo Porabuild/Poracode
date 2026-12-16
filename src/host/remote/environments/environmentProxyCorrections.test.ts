@@ -246,7 +246,7 @@ describe("D2: nested proxy budgets per parent principal and per environment", ()
 
     // Revocation aborts every leg; the leases come back exactly once the
     // transports settle, and the next parent gets the same budget back.
-    host.server.revokeAccessSession(sessionId);
+    await host.server.revokeAccessSession(sessionId);
     await Promise.all(stalled.map((leg) => leg.closed));
     await vi.waitFor(() => {
       expect(host.gateway.activeLegCount()).toBe(0);
@@ -267,7 +267,7 @@ describe("F2: parentTicket never reaches the child", () => {
     const host = await startParentHost(cleanup);
     const upstream = await startUpstream(cleanup);
     host.targets.connect("env-1", upstream.port);
-    const ticket = host.gateway.mintWebSocketTicket({
+    const ticket = await host.gateway.mintWebSocketTicket({
       parentAccessToken: host.parentAccessToken,
       environmentId: "env-1",
     });
@@ -300,7 +300,7 @@ describe("F2: parentTicket never reaches the child", () => {
       await new Promise<void>((resolve) => rejecting.close(() => resolve()));
     });
     host.targets.connect("env-1", (rejecting.address() as AddressInfo).port);
-    const ticket = host.gateway.mintWebSocketTicket({
+    const ticket = await host.gateway.mintWebSocketTicket({
       parentAccessToken: host.parentAccessToken,
       environmentId: "env-1",
     });
@@ -421,7 +421,7 @@ describe("F5: the parent CORS decision is authoritative on WS rejections", () =>
       await new Promise<void>((resolve) => rejecting.close(() => resolve()));
     });
     host.targets.connect("env-1", (rejecting.address() as AddressInfo).port);
-    const ticket = host.gateway.mintWebSocketTicket({
+    const ticket = await host.gateway.mintWebSocketTicket({
       parentAccessToken: host.parentAccessToken,
       environmentId: "env-1",
     });
@@ -551,7 +551,7 @@ describe("R1: parent auth-authority marker is trusted, child reserved headers ar
       await new Promise<void>((resolve) => rejecting.close(() => resolve()));
     });
     host.targets.connect("env-1", (rejecting.address() as AddressInfo).port);
-    const ticket = host.gateway.mintWebSocketTicket({
+    const ticket = await host.gateway.mintWebSocketTicket({
       parentAccessToken: host.parentAccessToken,
       environmentId: "env-1",
     });

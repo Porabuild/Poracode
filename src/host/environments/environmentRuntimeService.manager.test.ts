@@ -11,12 +11,12 @@ import { EnvironmentStore, type EnvironmentStoreLease } from "./EnvironmentStore
 import { environmentsFilePath } from "./environmentStoreFile";
 import type { EnvironmentTrustAuthority } from "./environmentTrustAuthority";
 import { EnvironmentRuntimeService } from "./environmentRuntimeService";
-import {
-  sshKeyFingerprint,
-  type SshHostKeyObservation,
-  type SshHostKeyProbe,
-  type SshResolvedTarget,
+import type {
+  SshHostKeyObservation,
+  SshHostKeyProbe,
+  SshResolvedTarget,
 } from "@/host/ssh/sshHostKeyTrust";
+import { sshKeyFingerprint } from "@/host/ssh/sshHostKeyTrust.testFixtures";
 
 /**
  * Service lifecycle against the real SshConnectionManager. The remote side is
@@ -120,9 +120,11 @@ function descriptorFetch(desktopId: string): typeof fetch {
 function fakeTunnelChild() {
   const child = new EventEmitter() as EventEmitter & {
     exitCode: number | null;
+    signalCode: NodeJS.Signals | null;
     kill: ReturnType<typeof vi.fn>;
   };
   child.exitCode = null;
+  child.signalCode = null;
   child.kill = vi.fn<() => boolean>(() => {
     child.exitCode = 0;
     child.emit("exit", 0, null);

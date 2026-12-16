@@ -11,10 +11,11 @@
 //! mirror the TypeScript writers row-for-row. Historical list-price estimation
 //! is shared with Cluster 6 from `usage_pricing`.
 
+mod runtime_usage;
 use std::collections::HashMap;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use rusqlite::{Connection, params};
+use rusqlite::{Connection, OptionalExtension, Transaction, TransactionBehavior, params};
 use serde_json::{Map, Value};
 
 use super::usage_ledger::{account_sample, finalize_sample, parse_money, parse_tokens};
@@ -680,8 +681,11 @@ fn clear_gap_rows(conn: &Connection, thread_id: &str) -> OpResult<()> {
     Ok(())
 }
 
-fn replace_items_in_tx(conn: &Connection, thread_id: &str, items: &[Value]) -> OpResult<()> {
-    clear_gap_rows(conn, thread_id)?;
+pub(super) fn replace_items_in_tx(
+    conn: &Connection,
+    thread_id: &str,
+    items: &[Value],
+) -> OpResult<()> {
     conn.execute(
         "DELETE FROM thread_runtime_item_stream_heads WHERE thread_id = ?",
         [thread_id],
@@ -697,10 +701,22 @@ fn replace_items_in_tx(conn: &Connection, thread_id: &str, items: &[Value]) -> O
         )
         .map_err(sql_failed)?;
     }
-    let mut incoming = std::collections::HashSet::new();
+    if items.is_empty() {
+        conn.execute(
+            "DELETE FROM thread_runtime_items WHERE thread_id = ?",
+            [thread_id],
+        )
+        .map_err(sql_failed)?;
+        return Ok(());
+    }
+    let mut incoming = std::collections::HashSet::with_capacity(items.len());
     for item in items {
-        if let Some(id) = item.get("id").and_then(Value::as_str) {
-            incoming.insert(id.to_string());
+        let id = item["id"]
+            .as_str()
+            .filter(|id| !id.is_empty())
+            .ok_or_else(|| failed("Missing snapshot item id"))?;
+        if !incoming.insert(id) {
+            return Err(failed("Duplicate snapshot item id"));
         }
     }
     let mut stmt = conn
@@ -715,7 +731,7 @@ fn replace_items_in_tx(conn: &Connection, thread_id: &str, items: &[Value]) -> O
     }
     drop(stmt);
     for item_id in &existing {
-        if !incoming.contains(item_id) {
+        if !incoming.contains(item_id.as_str()) {
             conn.execute(
                 "DELETE FROM thread_runtime_items WHERE thread_id = ? AND item_id = ?",
                 params![thread_id, item_id],
@@ -724,11 +740,12 @@ fn replace_items_in_tx(conn: &Connection, thread_id: &str, items: &[Value]) -> O
         }
     }
     for (index, item) in items.iter().enumerate() {
-        let Some(item_map) = item.as_object() else {
-            continue;
-        };
-        let item_id = str_field(item_map, "id").unwrap_or("");
-        let payload_json: Option<String> = item_map.get("payload").map(json_string);
+        let item_map = super::obj(item)?;
+        let item_id = item["id"]
+            .as_str()
+            .ok_or_else(|| failed("Invalid item id"))?;
+        let existing_refs = read_item_refs(conn, thread_id, item_id).map_err(failed)?;
+        let (payload_json, refs) = externalize_payload(conn, item_map.get("payload"), None)?;
         conn.execute(
             "INSERT INTO thread_runtime_items \
              (thread_id, item_id, position, type, state, payload, streams, parent_item_id) \
@@ -741,13 +758,14 @@ fn replace_items_in_tx(conn: &Connection, thread_id: &str, items: &[Value]) -> O
                 thread_id,
                 item_id,
                 index as i64,
-                str_field(item_map, "type").unwrap_or(""),
-                str_field(item_map, "state").unwrap_or(""),
+                req_str(item, "type")?,
+                req_str(item, "state")?,
                 payload_json,
                 opt_str_value(item_map.get("parentItemId")),
             ],
         )
         .map_err(sql_failed)?;
+        sync_item_refs(conn, thread_id, item_id, &refs, &existing_refs)?;
         let empty = Map::new();
         let streams = item_map
             .get("streams")
@@ -760,11 +778,13 @@ fn replace_items_in_tx(conn: &Connection, thread_id: &str, items: &[Value]) -> O
 
 fn op_replace_items(conn: &Connection, params: &Value) -> OpResult<Value> {
     let thread_id = req_str(params, "threadId")?;
-    let items_value = req_value(params, "items")?;
-    let items: Vec<Value> = items_value.as_array().cloned().unwrap_or_default();
+    let items = req_value(params, "items")?
+        .as_array()
+        .ok_or_else(|| failed("items must be an array"))?;
     let tx = conn.unchecked_transaction().map_err(sql_failed)?;
     if thread_exists(&tx, &thread_id) {
-        replace_items_in_tx(&tx, &thread_id, &items)?;
+        clear_gap_rows(&tx, &thread_id)?;
+        replace_items_in_tx(&tx, &thread_id, items)?;
     }
     tx.commit().map_err(sql_failed)?;
     Ok(Value::Null)
@@ -786,16 +806,46 @@ fn op_clear_items(conn: &Connection, params: &Value) -> OpResult<Value> {
 fn op_truncate_after(conn: &Connection, params: &Value) -> OpResult<Value> {
     let thread_id = req_str(params, "threadId")?;
     let item_id = req_str(params, "itemId")?;
-    let tx = conn.unchecked_transaction().map_err(sql_failed)?;
+    // Serialize the final activity check with the destructive write. A turn
+    // can start while the host is waiting for the accepted prefix to flush.
+    let tx =
+        Transaction::new_unchecked(conn, TransactionBehavior::Immediate).map_err(sql_failed)?;
+    let receipt = truncate_in_transaction(&tx, &thread_id, &item_id)?;
+    tx.commit().map_err(sql_failed)?;
+    Ok(receipt)
+}
+
+pub(super) fn truncate_in_transaction(
+    tx: &Transaction<'_>,
+    thread_id: &str,
+    item_id: &str,
+) -> OpResult<Value> {
+    let active: Option<String> = tx
+        .query_row(
+            "SELECT status FROM threads WHERE id = ? AND status IN ('working', 'launching')",
+            [&thread_id],
+            |row| row.get(0),
+        )
+        .optional()
+        .map_err(sql_failed)?;
+    if let Some(status) = active {
+        return Ok(serde_json::json!({"activeStatus": status}));
+    }
+    if crate::reader::fork::inherited(tx, thread_id, item_id)? {
+        return Ok(serde_json::json!({"inherited":true}));
+    }
     let checkpoint: Option<i64> = tx
         .query_row(
             "SELECT position FROM thread_runtime_items WHERE thread_id = ? AND item_id = ?",
             params![thread_id, item_id],
             |row| row.get(0),
         )
-        .ok();
+        .optional()
+        .map_err(sql_failed)?;
     let Some(position) = checkpoint else {
-        return Ok(serde_json::json!({"truncated": false, "removedCompletedTurnAnchors": []}));
+        return Ok(
+            serde_json::json!({"truncated": false, "clearedInterruptedTurn": false, "removedCompletedTurnAnchors": []}),
+        );
     };
     let mut stmt = tx
         .prepare(
@@ -828,14 +878,11 @@ fn op_truncate_after(conn: &Connection, params: &Value) -> OpResult<Value> {
         )
         .map_err(sql_failed)?;
     let truncated = deleted > 0;
-    if truncated {
-        tx.execute(
+    let cleared_interrupted_turn = truncated && tx.execute(
             "UPDATE threads SET interrupted_turn = NULL WHERE id = ? AND interrupted_turn IS NOT NULL",
             [&thread_id],
         )
-        .map_err(sql_failed)?;
-    }
-    tx.commit().map_err(sql_failed)?;
+        .map_err(sql_failed)? > 0;
     let mut deduped: Vec<Value> = Vec::new();
     let mut seen = std::collections::HashSet::new();
     for anchor in anchors {
@@ -845,6 +892,7 @@ fn op_truncate_after(conn: &Connection, params: &Value) -> OpResult<Value> {
     }
     Ok(serde_json::json!({
         "truncated": truncated,
+        "clearedInterruptedTurn": cleared_interrupted_turn,
         "removedCompletedTurnAnchors": deduped,
     }))
 }
@@ -903,15 +951,22 @@ fn op_append_turn(conn: &Connection, params: &Value) -> OpResult<Value> {
 
 fn op_replace_turns(conn: &Connection, params: &Value) -> OpResult<Value> {
     let thread_id = req_str(params, "threadId")?;
-    let turns_value = match params.get("turns") {
-        Some(value) => value.clone(),
-        None => req_value(params, "turns")?.clone(),
-    };
-    let turns: Vec<Value> = turns_value.as_array().cloned().unwrap_or_default();
+    let turns = req_value(params, "turns")?
+        .as_array()
+        .ok_or_else(|| failed("turns must be an array"))?;
     let tx = conn.unchecked_transaction().map_err(sql_failed)?;
-    if !thread_exists(&tx, &thread_id) {
-        return Ok(Value::Null);
+    if thread_exists(&tx, &thread_id) {
+        replace_turns_in_tx(&tx, &thread_id, turns)?;
     }
+    tx.commit().map_err(sql_failed)?;
+    Ok(Value::Null)
+}
+
+pub(super) fn replace_turns_in_tx(
+    tx: &Connection,
+    thread_id: &str,
+    turns: &[Value],
+) -> OpResult<()> {
     tx.execute(
         "DELETE FROM thread_completed_turns WHERE thread_id = ? AND idx >= ?",
         params![thread_id, turns.len() as i64],
@@ -929,18 +984,25 @@ fn op_replace_turns(conn: &Connection, params: &Value) -> OpResult<Value> {
         )
         .map_err(sql_failed)?;
     }
-    tx.commit().map_err(sql_failed)?;
-    Ok(Value::Null)
+    Ok(())
 }
 
 fn op_replace_context_usage(conn: &Connection, params: &Value) -> OpResult<Value> {
     let thread_id = req_str(params, "threadId")?;
-    let usage = params.get("usage");
+    replace_usage_in_tx(conn, &thread_id, params.get("usage"))?;
+    Ok(Value::Null)
+}
+
+pub(super) fn replace_usage_in_tx(
+    conn: &Connection,
+    thread_id: &str,
+    usage: Option<&Value>,
+) -> OpResult<()> {
     match usage {
         None | Some(Value::Null) => {
             conn.execute(
                 "DELETE FROM thread_context_usage WHERE thread_id = ?",
-                [&thread_id],
+                [thread_id],
             )
             .map_err(sql_failed)?;
         }
@@ -953,7 +1015,7 @@ fn op_replace_context_usage(conn: &Connection, params: &Value) -> OpResult<Value
             .map_err(sql_failed)?;
         }
     }
-    Ok(Value::Null)
+    Ok(())
 }
 
 fn prune_trailing_reasoning(conn: &Connection, thread_id: &str) -> OpResult<()> {
@@ -2166,6 +2228,14 @@ fn append_runtime_item(
     Ok(())
 }
 
+pub(super) fn apply_unattributed_events(
+    conn: &Connection,
+    thread_id: &str,
+    events: &[Value],
+) -> OpResult<()> {
+    apply_thread_events(conn, thread_id, events, 0, &HashMap::new())
+}
+
 fn apply_thread_events(
     conn: &Connection,
     thread_id: &str,
@@ -2462,8 +2532,19 @@ fn apply_batches_inner(
 fn op_apply_runtime_event_batches(conn: &Connection, params: &Value) -> OpResult<Value> {
     let batches = parse_batches(params)?;
     let origins = build_origin_map(&batches, params.get("origins"));
+    let mut stats = Some(false);
     Ok(
-        match run_immediate(conn, |tx| apply_batches_inner(tx, &batches, &origins)) {
+        match run_immediate(conn, |tx| {
+            apply_batches_inner(tx, &batches, &origins)?;
+            stats = runtime_usage::capture(tx, &batches, &params["usageTimes"])?;
+            Ok(())
+        }) {
+            ImmediateOutcome::Committed if stats == Some(true) => {
+                serde_json::json!({"outcome":"committed","usageRecorded":true})
+            }
+            ImmediateOutcome::Committed if stats.is_none() => {
+                serde_json::json!({"outcome":"committed","usageFailed":true})
+            }
             ImmediateOutcome::Committed => serde_json::json!({"outcome": "committed"}),
             ImmediateOutcome::RolledBack(error) => {
                 serde_json::json!({"outcome": "rolled-back", "error": error_json(&error)})
@@ -2488,8 +2569,19 @@ fn op_apply_thread_runtime_events(conn: &Connection, params: &Value) -> OpResult
         events: events.clone(),
     }];
     let origins = build_origin_map(&batches, params.get("origins"));
+    let mut stats = Some(false);
     Ok(
-        match run_immediate(conn, |tx| apply_batches_inner(tx, &batches, &origins)) {
+        match run_immediate(conn, |tx| {
+            apply_batches_inner(tx, &batches, &origins)?;
+            stats = runtime_usage::capture(tx, &batches, &params["usageTimes"])?;
+            Ok(())
+        }) {
+            ImmediateOutcome::Committed if stats == Some(true) => {
+                serde_json::json!({"outcome":"committed","usageRecorded":true})
+            }
+            ImmediateOutcome::Committed if stats.is_none() => {
+                serde_json::json!({"outcome":"committed","usageFailed":true})
+            }
             ImmediateOutcome::Committed => serde_json::json!({"outcome": "committed"}),
             ImmediateOutcome::RolledBack(error) | ImmediateOutcome::Thrown(error) => {
                 serde_json::json!({"outcome": "failed", "error": error_json(&error)})
@@ -2577,11 +2669,24 @@ mod tests {
             )
             .map_err(|e| e.to_string())?;
         assert_eq!(turns, 1);
-        let truncated = op(
-            &conn,
-            "truncate_thread_runtime_after",
-            serde_json::json!({"threadId": "t1", "itemId": "i1"}),
-        )?;
+        let truncate = || {
+            op(
+                &conn,
+                "truncate_thread_runtime_after",
+                serde_json::json!({"threadId": "t1", "itemId": "i1"}),
+            )
+        };
+        conn.execute("UPDATE threads SET status = 'working' WHERE id = 't1'", [])
+            .map_err(|e| e.to_string())?;
+        assert_eq!(truncate()?["activeStatus"], "working");
+        conn.execute(
+            "UPDATE threads SET status = 'inactive', interrupted_turn = '{}' WHERE id = 't1'",
+            [],
+        )
+        .map_err(|e| e.to_string())?;
+        let truncated = truncate()?;
+        assert_eq!(truncated["clearedInterruptedTurn"], true);
+        assert_eq!(truncate()?["clearedInterruptedTurn"], false);
         assert_eq!(
             truncated
                 .get("removedCompletedTurnAnchors")
@@ -2606,6 +2711,48 @@ mod tests {
         Ok(())
     }
 
+    #[test]
+    fn runtime_usage_is_transactional_and_never_rejects_a_transcript_on_stat_failure()
+    -> Result<(), String> {
+        let conn = migrated_memory_db()?;
+        seed_thread(&conn)?;
+        let send = |time: i64, event: Value| {
+            op_apply_thread_runtime_events(
+                &conn,
+                &serde_json::json!({"threadId":"t1","events":[event],"usageTimes":[[time]]}),
+            )
+            .map_err(|_| "writer failed".to_string())
+        };
+        let start = serde_json::json!({"type":"turn.started","turnId":"one"});
+        let end = serde_json::json!({"type":"turn.completed","turnId":"one","state":"completed"});
+        assert_eq!(send(100, start)?["outcome"], "committed");
+        for _ in 0..2 {
+            assert_eq!(send(3600, end.clone())?["outcome"], "committed");
+        }
+        assert_eq!(
+            conn.query_row("SELECT COUNT(*),SUM(value) FROM usage_events", [], |r| Ok(
+                (r.get::<_, i64>(0)?, r.get::<_, f64>(1)?)
+            ))
+            .map_err(|error| error.to_string())?,
+            (1, 3500.0)
+        );
+        conn.execute_batch("CREATE TRIGGER fail_stats BEFORE INSERT ON usage_events BEGIN SELECT RAISE(ABORT,'stats rejected');END;").map_err(|error| error.to_string())?;
+        let msg = serde_json::json!({"type":"item.started","itemId":"message","itemType":"user_message","payload":{"text":"saved"}});
+        let result = send(4000, msg)?;
+        assert_eq!(result["outcome"], "committed");
+        assert_eq!(result["usageFailed"], true);
+        assert_eq!(
+            conn.query_row(
+                "SELECT count(*) FROM thread_runtime_items WHERE thread_id='t1'",
+                [],
+                |r| r.get::<_, i64>(0)
+            )
+            .map_err(|error| error.to_string())?,
+            1
+        );
+        Ok(())
+    }
+
     fn seed_thread(conn: &Connection) -> Result<(), String> {
         conn.execute(
             "INSERT INTO projects (id, name, location_kind, location_path, created_at) \
@@ -2625,6 +2772,142 @@ mod tests {
     fn scalar_i64(conn: &Connection, sql: &str) -> Result<i64, String> {
         conn.query_row(sql, [], |row| row.get(0))
             .map_err(|e| e.to_string())
+    }
+
+    #[test]
+    fn rebase_rolls_back_and_preserves_newer_refusals_and_current_touch() -> Result<(), String> {
+        use serde_json::json;
+        let conn = migrated_memory_db()?;
+        seed_thread(&conn)?;
+        let operation = "replace_thread_runtime_snapshot";
+        let mut request = json!({"threadId":"t1","currentEpoch":2,"gap":null,
+            "items":[{"id":"a","type":"assistant_message","state":"completed","streams":{"assistant_text":"text"}}],
+            "turns":[{"startedAt":"2026-01-01","endedAt":"2026-01-02","anchorItemId":"a"}],"contextUsage":{"used":9}});
+        op(&conn, operation, request.clone())?;
+        conn.execute_batch("INSERT INTO thread_runtime_epoch_touches VALUES ('t1',1,1),('t1',2,2);
+          INSERT INTO thread_runtime_gaps(thread_id,reason,refused_events,refused_bytes,epoch,created_at,episode_id)
+             VALUES ('t1','thread-events',3,6,2,2,'gap');
+          CREATE TRIGGER reject_reset BEFORE DELETE ON thread_context_usage BEGIN SELECT RAISE(ABORT,'blocked reset'); END;").map_err(|e|e.to_string())?;
+        request["items"] = json!([]);
+        request["turns"] = json!([]);
+        request["contextUsage"] = Value::Null;
+        request["gap"] = json!({"episodeId":"gap","refusedEvents":3,"refusedBytes":6});
+        assert!(op(&conn, operation, request.clone()).is_err());
+        for table in [
+            "thread_runtime_items",
+            "thread_completed_turns",
+            "thread_runtime_gaps",
+            "thread_context_usage",
+        ] {
+            assert_eq!(
+                scalar_i64(&conn, &format!("SELECT count(*) FROM {table}"))?,
+                1
+            );
+        }
+        assert_eq!(
+            scalar_i64(&conn, "SELECT count(*) FROM thread_runtime_epoch_touches")?,
+            2
+        );
+        conn.execute_batch(
+            "DROP TRIGGER reject_reset; UPDATE thread_runtime_gaps SET refused_events=4",
+        )
+        .map_err(|e| e.to_string())?;
+        op(&conn, operation, request.clone())?;
+        assert_eq!(
+            scalar_i64(&conn, "SELECT refused_events FROM thread_runtime_gaps")?,
+            4
+        );
+        assert_eq!(
+            scalar_i64(&conn, "SELECT sum(epoch) FROM thread_runtime_epoch_touches")?,
+            2
+        );
+        request["gap"]["refusedEvents"] = json!(4);
+        op(&conn, operation, request)?;
+        for table in [
+            "thread_runtime_items",
+            "thread_completed_turns",
+            "thread_runtime_gaps",
+            "thread_context_usage",
+            "thread_runtime_item_stream_heads",
+        ] {
+            assert_eq!(
+                scalar_i64(&conn, &format!("SELECT count(*) FROM {table}"))?,
+                0
+            );
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn fork_rechecks_source_and_commits_context_with_image_refs_and_owner() -> Result<(), String> {
+        use serde_json::json;
+        let conn = migrated_memory_db()?;
+        seed_thread(&conn)?;
+        let diagram = format!(
+            "<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 120 80'>{}</svg>",
+            "<rect width='10' height='10' />".repeat(400)
+        );
+        let item = json!({"type":"command_execution","id":"a","state":"completed","payload":{"diagram":diagram}});
+        op(
+            &conn,
+            "apply_runtime_event_batches",
+            json!({"batches":[{"threadId":"t1","events":[{"type":"item.started","threadId":"t1","itemId":"a","itemType":"command_execution","payload":item["payload"]}]}],"origins":[[0,0,"codex"]]}),
+        )?;
+        conn.execute_batch("UPDATE threads SET presentation_mode='gui',status='idle';
+        INSERT INTO thread_completed_turns(thread_id,idx,started_at,ended_at,anchor_item_id) VALUES ('t1',0,'s','e','a');")
+            .map_err(|e| e.to_string())?;
+        let mut request = json!({"threadId":"copy","sourceThreadId":"t1","copies":[],"currentEpoch":null,"gap":null,"sortOrder":-2,"title":"fork","createdAt":"2026-01-01"});
+        let stale = op(&conn, "plan_thread_fork", request.clone())?;
+        request["proof"] = stale["proof"].clone();
+        conn.execute_batch(
+            "UPDATE thread_runtime_items SET state='completed' WHERE thread_id='t1'",
+        )
+        .map_err(|e| e.to_string())?;
+        assert_eq!(
+            op(&conn, "fork_thread_snapshot", request.clone())?,
+            json!("forkSourceUnavailable")
+        );
+        request["proof"] = op(&conn, "plan_thread_fork", request.clone())?["proof"].clone();
+        conn.execute_batch("UPDATE threads SET status='working'")
+            .map_err(|e| e.to_string())?;
+        let fork = || op(&conn, "fork_thread_snapshot", request.clone());
+        assert_eq!(fork()?, json!("forkSourceActive"));
+        conn.execute_batch("UPDATE threads SET status='idle';
+          CREATE TRIGGER reject_fork BEFORE INSERT ON thread_fork_contexts BEGIN SELECT RAISE(ABORT,'blocked fork'); END;").map_err(|e|e.to_string())?;
+        assert!(fork().is_err());
+        assert_eq!(scalar_i64(&conn, "SELECT count(*) FROM threads")?, 1);
+        assert_eq!(
+            scalar_i64(&conn, "SELECT count(*) FROM main_created_threads")?,
+            0
+        );
+        conn.execute_batch("DROP TRIGGER reject_fork")
+            .map_err(|e| e.to_string())?;
+        assert_eq!(fork()?, json!("applied"));
+        assert_eq!(fork()?, json!("alreadyExists"));
+        assert_eq!(
+            op(
+                &conn,
+                "truncate_thread_runtime_after",
+                json!({"threadId":"copy","itemId":"a"})
+            )?,
+            json!({"inherited":true})
+        );
+        for table in [
+            "thread_fork_contexts",
+            "main_created_threads",
+            "thread_runtime_item_image_refs",
+            "thread_runtime_item_payload_origins",
+        ] {
+            assert_eq!(
+                scalar_i64(
+                    &conn,
+                    &format!("SELECT count(*) FROM {table} WHERE thread_id='copy'")
+                )?,
+                1,
+                "{table}"
+            );
+        }
+        Ok(())
     }
 
     #[test]

@@ -125,7 +125,7 @@ pub fn is_valid_jsonrpc_message(value: &Value) -> bool {
 }
 
 /// Incremental decoder supporting either strict line-delimited JSON-RPC or
-/// auto-detected `line` + `Content-Length` framing (`McpFramedTransport`).
+/// auto-detected `line` + `Content-Length` framing.
 pub struct FramedDecoder {
     buf: Vec<u8>,
     auto_detect: bool,

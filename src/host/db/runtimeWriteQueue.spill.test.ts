@@ -488,7 +488,6 @@ describe("private runtime stream spill", () => {
     queue.enqueue("t", [delta("a".repeat(1000)), delta("b".repeat(1000))]);
     expect(queue.spillQueuedText("t", 100)).toBe(true);
     const store = queue["spill"]!;
-    const db = store["db"];
     expect(store.records).toBe(1);
     expect(store.bytes).toBe(2000);
     gate.resolve();
@@ -496,7 +495,7 @@ describe("private runtime stream spill", () => {
     expect(queue.flushThread("t").kind).toBe("committed");
     expect(store.records).toBe(0);
     expect(store.bytes).toBe(0);
-    expect(db.open).toBe(false);
+    expect(store["closed"]).toBe(true);
     expect(queue["spill"]).toBeNull();
   });
 
@@ -558,12 +557,11 @@ describe("private runtime stream spill", () => {
     queue.enqueue("t", [delta("parked")]);
     queue.spillQueuedText("t");
     const store = queue["spill"]!;
-    const db = store["db"];
     expect(store.records).toBe(1);
     queue.discard("t");
     expect(store.records).toBe(0);
     expect(store.bytes).toBe(0);
-    expect(db.open).toBe(false);
+    expect(store["closed"]).toBe(true);
     gate.resolve();
     await flight;
     queue.clear();
@@ -711,7 +709,7 @@ describe("private runtime stream spill", () => {
       queue.spillQueuedText("a");
       gate.resolve();
       await held;
-      queue["spill"]!["db"].prepare("DELETE FROM stream_text WHERE seq = ?").run(parked.persistSeq);
+      queue["spill"]!["request"]("delete", parked.persistSeq);
       const budget = { maxThreads: 4, maxBytes: 100_000, maxMs: 1000 };
       const result =
         mode === "sync"
@@ -800,7 +798,7 @@ describe("private runtime stream spill", () => {
       ]);
       gate.resolve();
       await flight;
-      queue["spill"]!["db"].prepare("DELETE FROM stream_text WHERE seq = ?").run(broken.persistSeq);
+      queue["spill"]!["request"]("delete", broken.persistSeq);
       const budget = { maxThreads: 4, maxBytes: 100_000, maxMs: 1000 };
       const result =
         mode === "sync"
@@ -852,7 +850,7 @@ describe("private runtime stream spill", () => {
       queue.enqueue("b", [delta("healthy")]);
       gate.resolve();
       await flight;
-      queue["spill"]!["db"].prepare("DELETE FROM stream_text WHERE seq = ?").run(broken.persistSeq);
+      queue["spill"]!["request"]("delete", broken.persistSeq);
       controller["runFlushCycle"]();
       await new Promise<void>((resolve) => setImmediate(resolve));
       const size = estimateRuntimeEventBytes(delta("new"));
@@ -908,7 +906,7 @@ describe("private runtime stream spill", () => {
     }
   });
 
-  it("closes an empty scratch store when its first actual insert hits SQLITE_FULL", async () => {
+  it("closes an empty scratch store when its first native insert fails", async () => {
     const gate = Promise.withResolvers<void>();
     const queue = new RuntimeWriteQueue(() => {});
     queue.enqueue("t", [delta("held")]);
@@ -923,8 +921,9 @@ describe("private runtime stream spill", () => {
       text,
     ) {
       store = this;
-      const db = this["db"];
-      db.pragma(`max_page_count = ${db.pragma("page_count", { simple: true })}`);
+      this["request"] = () => {
+        throw Object.assign(new Error("disk full"), { code: "SQLITE_FULL" });
+      };
       try {
         return original.call(this, seq, text);
       } catch (error) {
@@ -935,7 +934,7 @@ describe("private runtime stream spill", () => {
     try {
       expect(queue.spillQueuedText("t")).toBe(false);
       expect(code).toBe("SQLITE_FULL");
-      expect(store?.["db"].open).toBe(false);
+      expect(store?.["closed"]).toBe(true);
       expect(queue["spill"]).toBeNull();
       gate.resolve();
       await flight;
@@ -947,13 +946,15 @@ describe("private runtime stream spill", () => {
     }
   });
 
-  it("preserves existing parked rows when a later insert hits SQLITE_FULL", () => {
+  it("preserves existing parked rows when a later native insert fails", () => {
     const store = new RuntimeWriteQueueSpill();
     try {
       store.put(1, "saved".repeat(100));
-      const db = store["db"];
-      expect(db.pragma("journal_mode", { simple: true })).not.toBe("off");
-      db.pragma(`max_page_count = ${db.pragma("page_count", { simple: true })}`);
+      const request = store["request"].bind(store);
+      store["request"] = (op, seq, text) => {
+        if (op === "put") throw new Error("disk full");
+        return request(op, seq, text);
+      };
       expect(() => store.put(2, "x".repeat(1_000_000))).toThrow(/full/i);
       expect(store.records).toBe(1);
       expect(store.get(1)).toBe("saved".repeat(100));

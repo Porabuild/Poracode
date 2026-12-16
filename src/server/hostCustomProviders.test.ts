@@ -3,6 +3,7 @@ import { join, resolve } from "node:path";
 import { afterEach, expect, it, vi } from "vitest";
 import { HostOwnerController } from "@/backend/ownership/HostOwnerController";
 import { SettingsAuthority } from "@/backend/settings/SettingsAuthority";
+import { configureSettingsTestManagedHost } from "@/backend/settings/settingsAuthority.testFixtures";
 import { SettingsCompatWriter } from "@/backend/settings/settingsCompatWrites";
 import { configureSecretStorageKey, decryptSecret } from "@/shared/secretStorage";
 import {
@@ -11,6 +12,23 @@ import {
 } from "@/shared/contracts/agentInstance";
 import { customAcpAgentResultSchema } from "@/shared/contracts/customAcpAgents";
 import { HostCustomProviders } from "./hostCustomProviders";
+
+vi.mock("@/host/db/asyncWrites", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/host/db/asyncWrites")>();
+  const testFixture = await import("@/backend/settings/settingsTestManagedHost");
+  return {
+    ...actual,
+    getAsyncDatabaseWrites: () =>
+      testFixture.getSettingsTestAsyncDatabaseWrites(
+        actual.getAsyncDatabaseWrites() as never,
+      ) as ReturnType<typeof actual.getAsyncDatabaseWrites>,
+  };
+});
+vi.mock("@/host/managedHost", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/host/managedHost")>();
+  const testFixture = await import("@/backend/settings/settingsTestManagedHost");
+  return { ...actual, bindManagedHost: testFixture.bindSettingsTestManagedHost };
+});
 
 const cleanup: Array<() => Promise<void>> = [];
 afterEach(async () => {
@@ -22,6 +40,7 @@ async function fixture() {
   const root = mkdtempSync(resolve("tmp/cli-custom-acp-20261021/test-"));
   const owner = HostOwnerController.acquire(join(root, "profile"), "headless");
   const runtime = await owner.initialize({ mode: "headless" });
+  configureSettingsTestManagedHost(runtime.lease.paths.dataRoot);
   configureSecretStorageKey(runtime.secretStorageKey);
   const authority = await SettingsAuthority.open({
     lease: runtime.lease,

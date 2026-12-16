@@ -21,7 +21,13 @@ import { dbGetLatestThreadGoalItem } from "@/host/db";
 import { resolveThreadInputSegments } from "@/host/threads/threadInputSegments";
 import { resolveProjectLocation } from "@/shared/worktree";
 import { appControlToolDomain, defineAppControlTool } from "../defineTools";
-import { assertNotSelf, requireAppRuntime, requireProject, requireThread } from "./types";
+import {
+  assertNotSelf,
+  requireAppRuntime,
+  requireProject,
+  readRequiredThread,
+  requireThread,
+} from "./types";
 
 const threadIdInput = getThreadFollowUpQueuePayloadSchema.strict();
 const followUpTarget = removeQueuedThreadFollowUpPayloadSchema;
@@ -45,7 +51,7 @@ export const threadRuntimeTools = appControlToolDomain(
       threadIdInput.extend({ action: z.literal("resume") }),
     ]),
     run: async (args, ctx) => {
-      const thread = requireThread(ctx, args.threadId);
+      const thread = await readRequiredThread(ctx, args.threadId);
       const { threadId } = args;
       const owner = requireAppRuntime(ctx);
       switch (args.action) {

@@ -7,13 +7,13 @@ import { type EnvironmentRuntime, type EnvironmentPublicProjection } from "@/sha
 import { PORACODE_REMOTE_PROTOCOL_VERSION } from "@/shared/remote/protocol";
 import type { SshConnectPayload, SshConnectResult, SshConnectionConfig } from "@/shared/ssh";
 import type { SshConnectOptions } from "@/host/ssh/sshEnvironmentController";
-import {
-  sshKeyFingerprint,
-  type SshHostKeyObservation,
-  type SshHostKeyProbe,
-  type SshKnownHostsPolicy,
-  type SshResolvedTarget,
+import type {
+  SshHostKeyObservation,
+  SshHostKeyProbe,
+  SshKnownHostsPolicy,
+  SshResolvedTarget,
 } from "@/host/ssh/sshHostKeyTrust";
+import { sshKeyFingerprint } from "@/host/ssh/sshHostKeyTrust.testFixtures";
 import {
   EnvironmentStore,
   type EnvironmentStoreLease,

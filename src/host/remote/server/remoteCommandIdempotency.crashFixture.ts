@@ -5,7 +5,10 @@
 // effect is recorded in a separate fsynced file so an effect that survived the
 // kill is provably distinct from a receipt that did not.
 import { closeSync, fsyncSync, openSync, readFileSync, writeSync } from "node:fs";
-import { initDatabase } from "@/host/db";
+import { startNativeTestWriter } from "@/host/db/nativeWriter.testFixtures";
+import { closeAsyncDatabaseWrites } from "@/host/db/asyncWrites";
+import { initDatabase } from "@/host/db/connection";
+import { closeDatabase } from "@/host/db";
 import { runRemoteCommand } from "./remoteCommandIdempotency";
 
 const FIXTURE_ROUTE = "/api/threads/t-crash/send";
@@ -30,6 +33,7 @@ function requiredArgument(index: number, name: string): string {
 const dbPath = requiredArgument(2, "database path");
 const effectPath = requiredArgument(3, "effect log path");
 initDatabase(dbPath);
+await startNativeTestWriter(dbPath);
 
 let continueRun: (() => void) | undefined;
 
@@ -110,6 +114,8 @@ async function run(message: StartRunMessage): Promise<void> {
     });
     process.send?.({ type: "done", operationCalls });
   }
+  await closeAsyncDatabaseWrites();
+  closeDatabase();
   process.disconnect?.();
 }
 

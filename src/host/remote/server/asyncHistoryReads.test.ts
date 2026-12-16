@@ -1,3 +1,4 @@
+import { databaseReadOperations } from "@/host/db/databaseReadOperations.testFixtures";
 import { EventEmitter } from "node:events";
 import { mkdtempSync, rmSync } from "node:fs";
 import { resolve as resolvePath, join } from "node:path";
@@ -7,7 +8,8 @@ const controls = vi.hoisted(() => ({
   completeTurns: null as ((value: string) => void) | null,
 }));
 vi.mock("@/host/db/asyncReads", () => ({
-  readDatabaseAsync(operation: string, _args: unknown, direct: () => unknown) {
+  readDatabaseAsync(operation: keyof typeof databaseReadOperations, args: unknown[]) {
+    const direct = () => Reflect.apply(databaseReadOperations[operation], undefined, args);
     if (operation === "completedTurnPage")
       return new Promise<string>((resolve) => {
         controls.completeTurns = resolve;
@@ -33,14 +35,15 @@ vi.mock("@/shared/remote/legacyReadContract", async (original) => ({
   LEGACY_READ_RESERVATION_MAX_BYTES: 4096,
 }));
 import { initDatabase, closeDatabase, getSqlite } from "@/host/db/connection";
-import { dbUpsertProject, dbUpsertThread } from "@/host/db/projectsThreads";
+import { dbUpsertThread } from "@/host/db/threadWrites.testFixtures";
+import { dbUpsertProject } from "@/host/db/projectWrites.testFixtures";
 import { testThread } from "@/host/db/runtimeItems.testFixtures";
 import { SessionConfigInventory } from "@/host/remote/server/sessionConfigInventory";
 import { ThreadLiveReadState } from "@/host/remote/server/threadLiveReadState";
 import { LegacyBulkReadAdmission } from "@/host/remote/server/legacyBulkReadAdmission";
 import { handleLegacyAdmittedShellSnapshot } from "@/host/remote/server/legacyAdmittedReads";
 import { handleBoundedThreadTurns } from "@/host/remote/server/historyReadHandlers";
-import { legacySnapshotReservationBytes } from "@/host/remote/server/legacyReadPrecheck";
+import { legacySnapshotReservationBytes } from "@/host/remote/server/legacyReadPrecheck.testFixtures";
 class Response extends EventEmitter {
   statusCode = 0;
   body = "";

@@ -1,3 +1,4 @@
+import { readDatabaseAsync } from "@/host/db/asyncReads";
 import {
   DEFAULT_TERMINAL_SIZE,
   type Project,
@@ -10,9 +11,8 @@ import type {
 } from "@/shared/contracts/threadWorktreeMove";
 import { isHomeProjectId } from "@/shared/homeScope";
 import { generateWorktreeBranch } from "@/shared/worktreeBranch";
-import { dbAssertNoRunningCheckpointRevert, dbGetProject, dbGetThread } from "@/host/db";
-import { dbAssignMainThreadWorktree } from "@/host/db/projectsThreads";
-import { dbGetUnresolvedThreadWorkspaceGrantOperation } from "@/host/db/threadWorkspaceGrants";
+import { dbAssertNoRunningCheckpointRevert } from "@/host/db";
+import { dbAssignMainThreadWorktree } from "@/host/db/threadEdits";
 import { hasSameProjectExecutionScope } from "@/host/threads/projectExecutionScope";
 import { assertRemoteThreadStartExperimentSafe } from "../experimentOwnership";
 import type { RemoteServerContext } from "./context";
@@ -20,19 +20,14 @@ import { prepareHostWorktree } from "./hostWorktreeLifecycle";
 import { commandOutcomeUncertainAfterEffect, runRemoteCommand } from "./remoteCommandIdempotency";
 import { ensureRemoteThreadRunning } from "./threadCommands";
 
-function requireMoveSource(threadId: string): { thread: Thread; project: Project } {
-  const thread = dbGetThread(threadId);
+async function requireMoveSource(threadId: string): Promise<{ thread: Thread; project: Project }> {
+  const { thread, project } = await readDatabaseAsync("threadContext", [threadId]);
   if (!thread || thread.archived || thread.worktreePath || isHomeProjectId(thread.projectId)) {
     throw new Error("Choose a non-archived thread in a Git project's main checkout.");
   }
   if (thread.status === "launching") throw new Error("Wait for the thread to finish starting.");
-  const project = dbGetProject(thread.projectId);
   if (!project) throw new Error("The thread's project no longer exists.");
-  assertRemoteThreadStartExperimentSafe(threadId);
-  dbAssertNoRunningCheckpointRevert([threadId]);
-  if (dbGetUnresolvedThreadWorkspaceGrantOperation(threadId)) {
-    throw new Error("Reconcile the thread's pending workspace access change before moving it.");
-  }
+  await assertRemoteThreadStartExperimentSafe(threadId);
   return { thread, project };
 }
 
@@ -40,12 +35,15 @@ async function reopenAtCurrentCheckout(
   ctx: RemoteServerContext,
   threadId: string,
   assertLaunchCurrent: () => void,
+  reviewLaunch: () => Promise<void>,
 ): Promise<boolean> {
   try {
+    await reviewLaunch();
     assertLaunchCurrent();
     await ensureRemoteThreadRunning(ctx, threadId, DEFAULT_TERMINAL_SIZE, {
       skipThreadMutation: true,
       assertLaunchCurrent,
+      reviewLaunch,
     });
     return true;
   } catch (error) {
@@ -71,13 +69,19 @@ export function moveHostThreadToWorktree(
     requestPayload: input,
     operation: (markDispatched) =>
       runThreadMutation(threadId, async () => {
-        const source = requireMoveSource(threadId);
+        const checkAdmission = () =>
+          dbAssertNoRunningCheckpointRevert(
+            [threadId],
+            "Reconcile the thread's pending workspace access change before moving it.",
+          );
+        await checkAdmission();
+        const source = await requireMoveSource(threadId);
         const { project } = source;
         // Our confirmed close advances the control epoch once. Any additional
         // advance since admission cancels the move's automatic reopen.
         const controlIsCurrent = captureThreadControlState(threadId, 1);
-        const assertSourceCurrent = () => {
-          const current = requireMoveSource(threadId);
+        const assertSourceCurrent = async () => {
+          const current = await requireMoveSource(threadId);
           if (
             current.project.id !== project.id ||
             current.thread.createdAt !== source.thread.createdAt ||
@@ -94,7 +98,8 @@ export function moveHostThreadToWorktree(
           projectLocation: project.location,
         });
         if (!git.isRepo) throw new Error("The thread's project is outside a Git repository.");
-        assertSourceCurrent();
+        await checkAdmission();
+        await assertSourceCurrent();
         markDispatched();
         const { confirmed } = await ctx.options.callSupervisor("closeThreadConfirmed", {
           threadId,
@@ -103,7 +108,8 @@ export function moveHostThreadToWorktree(
           if (!controlIsCurrent()) throw new Error("A newer thread control cancelled reopening.");
         };
         if (!confirmed) throw new Error("The original runtime's exit could not be confirmed.");
-        assertSourceCurrent();
+        await checkAdmission();
+        await assertSourceCurrent();
         const created = await ctx.options
           .callSupervisor("gitAddWorktree", {
             projectLocation: project.location,
@@ -122,10 +128,12 @@ export function moveHostThreadToWorktree(
               !withChanges &&
               wantsReopen &&
               controlIsCurrent() &&
-              (await reopenAtCurrentCheckout(ctx, threadId, () => {
-                assertReopenAllowed();
-                assertSourceCurrent();
-              }));
+              (await reopenAtCurrentCheckout(
+                ctx,
+                threadId,
+                assertReopenAllowed,
+                assertSourceCurrent,
+              ));
             console.warn("[app-controls] worktree creation was not confirmed:", error);
             const recovery = recovered
               ? "The thread was reopened in its source checkout."
@@ -144,14 +152,15 @@ export function moveHostThreadToWorktree(
             : {}),
         };
         try {
-          assertSourceCurrent();
+          await checkAdmission();
+          await assertSourceCurrent();
           if (
-            !dbAssignMainThreadWorktree({
+            !(await dbAssignMainThreadWorktree({
               threadId,
               projectId: project.id,
               worktreePath,
               worktreeBranch: branch,
-            })
+            }))
           ) {
             throw new Error("The thread is no longer in its original checkout.");
           }
@@ -183,22 +192,28 @@ export function moveHostThreadToWorktree(
         }
         let runtime: MoveThreadToWorktreeResult["runtime"] = "not_reopened";
         if (wantsReopen && controlIsCurrent()) {
-          const reopened = await reopenAtCurrentCheckout(ctx, threadId, () => {
-            assertReopenAllowed();
-            assertRemoteThreadStartExperimentSafe(threadId);
-            const latest = dbGetThread(threadId);
-            const latestProject =
-              latest?.projectId === project.id ? dbGetProject(project.id) : null;
-            if (
-              !latestProject ||
-              !hasSameProjectExecutionScope(latestProject, project) ||
-              latest?.createdAt !== source.thread.createdAt ||
-              latest?.worktreePath !== worktreePath ||
-              latest.archived
-            ) {
-              throw new Error("The thread's checkout changed before it could be reopened.");
-            }
-          });
+          const reopened = await reopenAtCurrentCheckout(
+            ctx,
+            threadId,
+            assertReopenAllowed,
+            async () => {
+              const { thread: latest, project: latestProject } = await readDatabaseAsync(
+                "threadContext",
+                [threadId],
+              );
+              await assertRemoteThreadStartExperimentSafe(threadId);
+              if (
+                !latestProject ||
+                latestProject.id !== project.id ||
+                !hasSameProjectExecutionScope(latestProject, project) ||
+                latest?.createdAt !== source.thread.createdAt ||
+                latest?.worktreePath !== worktreePath ||
+                latest.archived
+              ) {
+                throw new Error("The thread's checkout changed before it could be reopened.");
+              }
+            },
+          );
           runtime = reopened ? "reopened" : "reopen_unconfirmed";
         }
         return { ...checkout, outcome: "moved", runtime };

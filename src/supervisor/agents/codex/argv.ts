@@ -168,12 +168,12 @@ export async function buildCodexArgvFor(
   const mcpArgs = [...skillConflictArgs, ...mcp.args];
   const mcpEnv = { ...mcp.env, ...env };
   const hasMcpEnv = Object.keys(mcpEnv).length > 0;
-  const enableGoals = isCodexGoalsSupported(location);
+  const enableGoals = await isCodexGoalsSupported(location);
   const baseArgsOptions: BuildCodexArgsOptions = {
     config,
     prompt: "",
     enableGoals,
-    supportsAgentsConfig: isCodexAgentsConfigSupported(location),
+    supportsAgentsConfig: await isCodexAgentsConfigSupported(location),
     ...(launchOptions ? { launchOptions } : {}),
     mcpArgs,
     bundledSidecarArgs,
@@ -246,12 +246,14 @@ export async function buildCodexAppServerCommand(
   const mcpEnv = { ...mcp.env, ...(options?.env ?? {}) };
   const hasMcpEnv = Object.keys(mcpEnv).length > 0;
   const args = [
-    ...(isCodexGoalsSupported(location, wslExecPath) ? ["--enable", CODEX_GOALS_FEATURE_FLAG] : []),
+    ...((await isCodexGoalsSupported(location, wslExecPath))
+      ? ["--enable", CODEX_GOALS_FEATURE_FLAG]
+      : []),
     ...mcpSkillConflictArgs,
     ...(includeMcpConfig ? mcp.args : []),
     ...codexAgentSettingOverrideArgs(
       options?.agentSettings,
-      isCodexAgentsConfigSupported(location),
+      await isCodexAgentsConfigSupported(location),
     ),
     ...(options?.local ? codexLocalProfileArgs(options.local) : []),
     // Older CLIs tolerate config overrides; no global config mutation.
@@ -290,7 +292,10 @@ export async function buildCodexAppServerCommand(
   );
 }
 
-function isCodexGoalsSupported(location: ProjectLocation, executablePath?: string): boolean {
+async function isCodexGoalsSupported(
+  location: ProjectLocation,
+  executablePath?: string,
+): Promise<boolean> {
   if (location.kind === "wsl") {
     return codexGoalsSupportCache.get(codexGoalsSupportKey(location, executablePath)) ?? false;
   }
@@ -299,7 +304,7 @@ function isCodexGoalsSupported(location: ProjectLocation, executablePath?: strin
   const cached = codexGoalsSupportCache.get(key);
   if (cached !== undefined) return cached;
 
-  const supported = isCodexSemverKnownSupportedForGoals(probeCodexCliSemver());
+  const supported = isCodexSemverKnownSupportedForGoals(await probeCodexCliSemver());
   codexGoalsSupportCache.set(key, supported);
   return supported;
 }

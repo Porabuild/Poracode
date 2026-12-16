@@ -4,6 +4,10 @@ import { rm, stat } from "node:fs/promises";
 import { PassThrough } from "node:stream";
 import { fileURLToPath } from "node:url";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import {
+  startOneShotTransport,
+  type ProviderTransportProcess,
+} from "@/shared/native/providerTransportClient";
 import { DeviceHubRuntime, deviceHubChildEnvironment } from "./DeviceHubRuntime";
 import { readDeviceHubArtifact } from "./deviceHubArtifact";
 
@@ -14,6 +18,10 @@ vi.mock("node:child_process", async (original) => ({
 vi.mock("./deviceHubArtifact", () => ({
   readDeviceHubArtifact: vi.fn<typeof readDeviceHubArtifact>(),
 }));
+vi.mock("@/shared/native/providerTransportClient", async (original) => ({
+  ...(await original<typeof import("@/shared/native/providerTransportClient")>()),
+  startOneShotTransport: vi.fn<typeof startOneShotTransport>(),
+}));
 vi.mock("node:fs/promises", async (original) => {
   const actual = await original<typeof import("node:fs/promises")>();
   return { ...actual, rm: vi.fn<typeof rm>(actual.rm) };
@@ -21,7 +29,20 @@ vi.mock("node:fs/promises", async (original) => {
 
 const runtimes: DeviceHubRuntime[] = [];
 const target = { clientDeviceId: "emulator-5554", bootId: "13455f6b-3b94-40c8-8913-a6839f2dfd1b" };
-beforeEach(() => vi.mocked(spawn).mockReset());
+beforeEach(() => {
+  vi.mocked(spawn).mockReset();
+  vi.mocked(startOneShotTransport).mockReset();
+  vi.mocked(startOneShotTransport).mockImplementation((spec) => ({
+    child: vi.mocked(spawn)(spec.command, [...spec.args], {
+      cwd: spec.cwd,
+      env: spec.env,
+      shell: false,
+      windowsHide: true,
+      stdio: ["pipe", "pipe", "pipe"],
+    }) as unknown as ProviderTransportProcess,
+    ready: Promise.resolve(),
+  }));
+});
 afterEach(async () => {
   await Promise.all(runtimes.splice(0).map((runtime) => runtime.dispose()));
   vi.clearAllMocks();
@@ -33,10 +54,15 @@ function childFixture(ready = true) {
     pid: 1234,
     exitCode: null as number | null,
     signalCode: null as NodeJS.Signals | null,
+    killed: false,
     connected: true,
+    stdin: new PassThrough(),
+    messages: new PassThrough({ objectMode: true }),
     stdout: new PassThrough(),
     stderr: new PassThrough(),
-    kill: vi.fn<() => boolean>(() => {
+    ref: vi.fn<() => EventEmitter>(),
+    unref: vi.fn<() => EventEmitter>(),
+    kill: vi.fn<(_signal?: NodeJS.Signals | number) => boolean>(() => {
       close();
       return true;
     }),
@@ -48,17 +74,36 @@ function childFixture(ready = true) {
       },
     ),
   });
+  child.ref.mockReturnValue(child);
+  child.unref.mockReturnValue(child);
   function close() {
     if (child.exitCode === null) {
       child.exitCode = 0;
       child.emit("exit", 0, null);
     }
+    child.messages.end();
     child.stdout.end();
     child.stderr.end();
     child.stdout.destroy();
     child.stderr.destroy();
     child.emit("close", 0, null);
   }
+  child.stdout.on("data", (chunk: Buffer) => {
+    child.messages.write({
+      kind: "terminalOutput",
+      stream: "stdout",
+      data: chunk.toString("base64"),
+    });
+  });
+  child.stdin.on("data", (chunk: Buffer) => {
+    let request: unknown;
+    try {
+      request = JSON.parse(chunk.toString("utf8").trim());
+    } catch {
+      return;
+    }
+    child.send(request, () => {});
+  });
   if (ready)
     queueMicrotask(() => {
       child.stdout.write(
@@ -119,7 +164,7 @@ describe("owned Expo Hub generation", () => {
       vi.useFakeTimers();
       try {
         const failed = handle.release().catch((error: unknown) => error);
-        await vi.advanceTimersByTimeAsync(18_001);
+        await vi.advanceTimersByTimeAsync(22_001);
         expect(await failed).toMatchObject({
           message: "Owned child exit and pipe closure remain unconfirmed.",
         });
@@ -223,6 +268,13 @@ describe("owned Expo Hub generation", () => {
     expect(args).toContain("--require-token");
     expect(args).toContain("scrcpy");
     expect(options).toMatchObject({ shell: false, windowsHide: true });
+    expect(startOneShotTransport).toHaveBeenCalledWith(
+      expect.objectContaining({
+        command: process.execPath,
+        cwd: "/fixture/hub",
+        gracefulStdinEof: true,
+      }),
+    );
     const root = (options as { env: NodeJS.ProcessEnv }).env.TEMP!;
     expect(first.origin).toBe("http://127.0.0.1:43210");
     await first.release();

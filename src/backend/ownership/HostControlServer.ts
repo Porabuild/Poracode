@@ -7,7 +7,6 @@ import {
   type HostAdminResult,
 } from "@/shared/hostAdminProtocol";
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
-import type { Socket } from "node:net";
 import {
   HOST_CONTROL_MAX_REQUEST_BYTES,
   HOST_CONTROL_MAX_RESPONSE_BYTES,
@@ -23,7 +22,7 @@ import {
   type HostDescription,
 } from "@/shared/hostControlProtocol";
 import { AsyncWorkTracker } from "@/shared/asyncWorkTracker";
-import { HttpServerConnections } from "@/shared/httpServerConnections";
+import { LocalOwnerListener } from "./localOwnerListener";
 import { readBoundedNodeRequestBody } from "@/shared/http";
 import { joinRuntimeShutdown } from "../joinRuntimeShutdown";
 import type { HostOwnerLease } from "./hostOwnerLease";
@@ -36,7 +35,6 @@ export type HostControlAuthority = Pick<
   "paths" | "generation" | "kind" | "assertActive"
 >;
 
-const MAX_CONNECTIONS = 8;
 const MAX_REQUESTS = 16;
 const MAX_RECEIPTS = 64;
 const RECEIPT_WINDOW_MS = 60_000;
@@ -102,11 +100,10 @@ export class HostControlServer {
   private readonly secret = randomBytes(32).toString("base64url");
   private readonly cancellation = new AbortController();
   private readonly work = new AsyncWorkTracker();
-  private readonly headerTimers = new WeakMap<Socket, ReturnType<typeof setTimeout>>();
   private readonly server = createServer({ maxHeaderSize: 4_096 }, (request, response) =>
     this.admit(request, response),
   );
-  private readonly connections = new HttpServerConnections(this.server);
+  private readonly connections = new LocalOwnerListener(this.server, "control");
   private readonly receipts = new Map<
     string,
     { expiresAt: number | null; result: Promise<Outcome> }
@@ -123,18 +120,6 @@ export class HostControlServer {
       throw new Error("This owner already has a local control service.");
     this.generation = options.lease.generation;
     HostControlServer.active.set(options.lease, this);
-    this.server.maxConnections = MAX_CONNECTIONS;
-    this.server.maxRequestsPerSocket = 1;
-    this.server.on("connection", (socket) => {
-      const timer = setTimeout(() => socket.destroy(), INPUT_DEADLINE_MS);
-      this.headerTimers.set(socket, timer);
-      socket.once("close", () => {
-        clearTimeout(timer);
-        this.headerTimers.delete(socket);
-      });
-    });
-    this.server.on("upgrade", (_, socket) => socket.destroy());
-    this.server.on("clientError", (_, socket) => socket.destroy());
   }
 
   start(): Promise<void> {
@@ -142,25 +127,14 @@ export class HostControlServer {
     if (this.starting) return this.starting;
     const barrier = Promise.withResolvers<void>();
     this.starting = barrier.promise;
-    this.server.once("error", barrier.reject);
-    try {
-      this.options.lease.assertActive(this.generation);
-      this.server.listen(0, "127.0.0.1", () => {
-        try {
-          this.assertActive();
-          const address = this.server.address();
-          if (!address || typeof address === "string")
-            throw new Error("Host control listen failed.");
-          this.port = address.port;
-          publishHostControlDiscovery(this.options.lease, this.port, this.secret);
-          barrier.resolve();
-        } catch (error) {
-          barrier.reject(error);
-        }
-      });
-    } catch (error) {
-      barrier.reject(error);
-    }
+    void Promise.resolve()
+      .then(async () => {
+        this.assertActive();
+        this.port = await this.connections.listen();
+        this.assertActive();
+        publishHostControlDiscovery(this.options.lease, this.port, this.secret);
+      })
+      .then(barrier.resolve, barrier.reject);
     return this.starting;
   }
 
@@ -206,8 +180,6 @@ export class HostControlServer {
   }
 
   private admit(request: IncomingMessage, response: ServerResponse): void {
-    clearTimeout(this.headerTimers.get(request.socket));
-    this.headerTimers.delete(request.socket);
     if (this.stopping || this.requests >= MAX_REQUESTS) {
       response.writeHead(503, { connection: "close" });
       response.end();

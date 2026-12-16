@@ -1,11 +1,8 @@
-import { execFile } from "node:child_process";
 import { realpathSync } from "node:fs";
-import { promisify } from "node:util";
+import { runNativeCommand } from "@/shared/native/runNativeCommand";
 import type { ProjectLocation } from "@/shared/contracts";
 import { toWslUncPath } from "@/shared/wsl";
 import { getWslCommand } from "../agents/base/shellBasics";
-
-const execFileAsync = promisify(execFile);
 
 type WindowsProjectLocation = Extract<ProjectLocation, { kind: "windows" }>;
 type WslProjectLocation = Extract<ProjectLocation, { kind: "wsl" }>;
@@ -13,9 +10,7 @@ type WslProjectLocation = Extract<ProjectLocation, { kind: "wsl" }>;
 export type WslCommandRunner = (args: string[], signal?: AbortSignal) => Promise<string>;
 
 async function runWsl(args: string[], signal?: AbortSignal): Promise<string> {
-  const { stdout } = await execFileAsync(getWslCommand(), args, {
-    encoding: "utf8",
-    windowsHide: true,
+  const { stdout } = await runNativeCommand(getWslCommand(), args, {
     timeout: 10_000,
     ...(signal ? { signal } : {}),
   });

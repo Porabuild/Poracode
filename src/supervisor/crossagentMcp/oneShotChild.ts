@@ -1,6 +1,7 @@
-import { spawn as spawnChild } from "node:child_process";
+import { StringDecoder } from "node:string_decoder";
 import { stripAnsi } from "@/shared/ansi";
 import type { ProjectLocation } from "@/shared/contracts";
+import { startOneShotTransport } from "@/shared/native/providerTransportClient";
 import { withCommandBaseSpawnEnv, type AgentAdapter } from "@/supervisor/agents/base";
 import { assertAgentLaunchAllowed } from "@/supervisor/agentLaunchGuard";
 import { buildOneShotSpec } from "@/supervisor/oneShotSpawn";
@@ -61,8 +62,8 @@ interface SettleResult {
 }
 
 /**
- * The minimal per-lane surface the shared driver needs. Each lane (child_process
- * vs execd bridge) adapts its own spawn/stream/exit/kill primitives to this shape so
+ * The minimal per-lane surface the shared driver needs. Each lane (native pipe
+ * vs execd PTY) adapts its spawn/stream/exit/kill primitives to this shape so
  * the settle / lifetime / cancel / kill-grace state machine lives in one place.
  */
 interface ChildTransport {
@@ -213,19 +214,25 @@ function driveChild(
   return { closed, cancel };
 }
 
-/** child_process lane: pipe stdio, retain stderr diagnostic tail, settle from close/error. */
+/** Native one-shot lane: retain bounded stderr diagnostics and settle after output drains. */
 function spawnProcessTransport(spec: SpawnSpec): ChildTransport {
-  const child = spawnChild(spec.command, spec.args, {
-    stdio: ["pipe", "pipe", "pipe"],
-    windowsHide: true,
-    ...(spec.cwd ? { cwd: spec.cwd } : {}),
-    ...(spec.env ? { env: { ...processEnvRecord(), ...spec.env } } : {}),
+  const { child, ready } = startOneShotTransport({
+    command: spec.command,
+    args: spec.args,
+    cwd: spec.cwd ?? process.cwd(),
+    env: { ...processEnvRecord(), ...spec.env },
   });
 
   const stderrTail = new OneShotStderrTail();
+  const stdoutDecoder = new StringDecoder("utf8");
+  const stderrDecoder = new StringDecoder("utf8");
   let processError: Error | undefined;
-  child.stderr?.on("data", (data: Buffer) => {
+  let onStdout: ((chunk: string) => void) | undefined;
+  child.stderr.on("data", (data: Buffer) => {
     stderrTail.append(data);
+  });
+  void ready.catch((error: unknown) => {
+    processError = error instanceof Error ? error : new Error(String(error));
   });
 
   return {
@@ -237,14 +244,36 @@ function spawnProcessTransport(spec: SpawnSpec): ChildTransport {
       }
     },
     onData(cb) {
-      child.stdout?.on("data", (data: Buffer) => cb(data.toString()));
+      onStdout = cb;
+      child.messages.on("data", (message: unknown) => {
+        if (!message || typeof message !== "object") return;
+        const output = message as { kind?: unknown; stream?: unknown; data?: unknown };
+        if (
+          output.kind !== "terminalOutput" ||
+          (output.stream !== "stdout" && output.stream !== "stderr") ||
+          typeof output.data !== "string"
+        )
+          return;
+        const bytes = Buffer.from(output.data, "base64");
+        if (output.stream === "stdout") {
+          const text = stdoutDecoder.write(bytes);
+          if (text) cb(text);
+        } else {
+          const text = stderrDecoder.write(bytes);
+          if (text) stderrTail.append(Buffer.from(text));
+        }
+      });
     },
     onExit(cb) {
       // An error can describe a failed signal or write while the process still runs.
       child.on("error", (err) => {
         processError = err;
       });
-      child.on("close", (code) => {
+      child.on("close", (code: number | null) => {
+        const finalStdout = stdoutDecoder.end();
+        if (finalStdout) onStdout?.(finalStdout);
+        const finalStderr = stderrDecoder.end();
+        if (finalStderr) stderrTail.append(Buffer.from(finalStderr));
         const tail = stderrTail.consume();
         if (processError) {
           cb({ status: "failed", errorMessage: processError.message });

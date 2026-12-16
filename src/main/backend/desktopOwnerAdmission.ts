@@ -1,19 +1,5 @@
-// Desktop managed admission: every lock decision that must pass before the
-// desktop owner exists and its backend child is forked, in one small module so
-// `main.ts` keeps only orchestration.
-//
-// Order matters and is load-bearing:
-// 1. Kernel lease — the existing HostOwnerLease, with a bounded wait-and-
-//    reprobe so a concurrently quitting owner (discovery already removed,
-//    lease about to be released) does not turn a normal launch into a loud
-//    failure.
-// 2. Data-custody fence probe — proves no orphaned backend of a killed owner
-//    still writes the root, BEFORE the fork hands the fence to the new child.
-//    The probe releases immediately: the handoff gap is closed by the lease
-//    this process already holds (any competing Poracode owner needs it, and an
-//    orphan writer either held the fence during the wait or already exited).
-
-import { acquireHostDataFenceWithWait } from "@/backend/ownership/hostDataFence";
+// Rust holds the namespace across backend restarts and probes data custody
+// before admitting the shell. Retry only contention with a quitting owner.
 import {
   HostOwnerLease,
   HostRootInUseError,
@@ -44,7 +30,7 @@ export async function acquireDesktopOwnerLeaseWithReprobe(
   const paths = resolveDesktopHostRootPaths(baseDir);
   for (let attempt = 0; ; attempt++) {
     try {
-      return HostOwnerLease.acquire(paths, "desktop");
+      return await HostOwnerLease.acquireNative(paths, "desktop");
     } catch (error) {
       if (!(error instanceof HostRootInUseError) || attempt >= attempts) throw error;
       const owner = readHostOwnerRecord(paths);
@@ -57,22 +43,4 @@ export async function acquireDesktopOwnerLeaseWithReprobe(
   }
 }
 
-/**
- * Full managed admission for the desktop mapping: lease with
- * reprobe, then the bounded data-custody fence probe. The fence is released
- * before returning — the forked backend child re-acquires it for its lifetime
- * (see `BackendHostCore`).
- */
-export async function admitDesktopManagedOwner(baseDir: string): Promise<HostOwnerLease> {
-  const lease = await acquireDesktopOwnerLeaseWithReprobe(baseDir);
-  try {
-    const fence = await acquireHostDataFenceWithWait(
-      resolveDesktopHostRootPaths(baseDir).dataFencePath,
-    );
-    fence.release();
-  } catch (error) {
-    lease.release();
-    throw error;
-  }
-  return lease;
-}
+export const admitDesktopManagedOwner = acquireDesktopOwnerLeaseWithReprobe;

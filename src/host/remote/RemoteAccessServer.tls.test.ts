@@ -1,7 +1,10 @@
 import { request as httpRequest, type RequestOptions } from "node:http";
 import { request as httpsRequest } from "node:https";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { RemoteAccessServer, type RemoteAccessServerOptions } from "./RemoteAccessServer";
+import {
+  RemoteAccessServer,
+  type RemoteAccessServerOptions,
+} from "./RemoteAccessServer.testFixtures";
 import { RemoteDesktopClient } from "@/shared/remote/client";
 import { parsePairingCertFingerprint } from "@/shared/remote/pairingUrl";
 import { generateSelfSignedTlsMaterial } from "./server/tlsMaterial";
@@ -108,7 +111,7 @@ describe("RemoteAccessServer TLS (Gate 6 item 4.2)", () => {
       expect(info.httpBaseUrl.startsWith("https://")).toBe(true);
       expect(server.tlsFingerprint()).toBe(material.fingerprint);
 
-      const pairingUrl = server.issuePairingUrl("TLS acceptance");
+      const pairingUrl = await server.issuePairingUrl("TLS acceptance");
       const parts = pairingParts(pairingUrl);
       // The QR carries the exact sha256 hex the server serves.
       expect(parts.fingerprint).toBe(material.fingerprint);
@@ -130,7 +133,9 @@ describe("RemoteAccessServer TLS (Gate 6 item 4.2)", () => {
     const material = generateSelfSignedTlsMaterial();
     const server = createServer({ tls: material });
     const info = await server.start();
-    const { credential, fingerprint } = pairingParts(server.issuePairingUrl("Pin acceptance"));
+    const { credential, fingerprint } = pairingParts(
+      await server.issuePairingUrl("Pin acceptance"),
+    );
     expect(fingerprint).toBe(material.fingerprint);
 
     const onCertFingerprintValidated = vi.fn<(fingerprint: string) => void>();
@@ -165,7 +170,7 @@ describe("RemoteAccessServer TLS (Gate 6 item 4.2)", () => {
     const imposter = generateSelfSignedTlsMaterial();
     const server = createServer({ tls: material });
     const info = await server.start();
-    const { credential } = pairingParts(server.issuePairingUrl("Mismatch acceptance"));
+    const { credential } = pairingParts(await server.issuePairingUrl("Mismatch acceptance"));
 
     const client = new RemoteDesktopClient(info.httpBaseUrl, undefined, insecureTlsFetch, {
       // The probe sees the REAL server certificate…

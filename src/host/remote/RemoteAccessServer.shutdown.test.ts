@@ -11,10 +11,16 @@ import {
   REMOTE_PROTOCOL_VERSION_HEADER,
   REMOTE_PROTOCOL_VERSION_HEADER_VALUE,
 } from "@/shared/remote";
-import { closeDatabase, dbGetState, dbSetState, initDatabase } from "@/host/db";
+import { initDatabase } from "@/host/db/connection";
+import { closeDatabase } from "@/host/db";
+import { dbGetState } from "@/host/db/projectsThreads.testFixtures";
+import { dbSetState } from "@/host/db/appState.testFixtures";
 import { sqliteAvailable } from "@/host/db/runtimeItems.testFixtures";
-import { RemoteAuthStore } from "./auth";
-import { RemoteAccessServer, type RemoteAccessServerOptions } from "./RemoteAccessServer";
+import { RemoteAuthStore } from "./auth.testFixtures";
+import {
+  RemoteAccessServer,
+  type RemoteAccessServerOptions,
+} from "./RemoteAccessServer.testFixtures";
 
 function createServerOptions(overrides: Partial<RemoteAccessServerOptions> = {}) {
   return {
@@ -168,7 +174,7 @@ it("returns a usable current pairing credential after the original startup token
   const server = new RemoteAccessServer(createServerOptions());
   try {
     await server.start();
-    server.issuePairingUrl("Synthetic rotation");
+    await server.issuePairingUrl("Synthetic rotation");
     const info = await server.start();
     const credential = new URLSearchParams(new URL(info.pairingUrl).hash.slice(1)).get("token");
     const response = await fetch(new URL("/oauth/token", info.httpBaseUrl), {

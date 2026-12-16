@@ -12,16 +12,17 @@ import {
   dbMeasureHistoryStreamHeadEscaped,
   dbReadThreadHistoryPagePhase1,
   dbReadThreadHistoryPhase2,
-} from "./historyReads";
-import { dbMeasureLegacyHistoryCharge } from "./legacyReadCharge";
-import { dbGetThreadRuntimeItemCommitted } from "./runtimeItemRead";
-import { dbUpsertProject, dbUpsertThread } from "./projectsThreads";
+} from "./historyReads.testFixtures";
+import { dbMeasureLegacyHistoryCharge } from "./legacyReadCharge.testFixtures";
+import { dbGetThreadRuntimeItemCommitted } from "./runtimeItemRead.testFixtures";
+import { dbUpsertThread } from "./threadWrites.testFixtures";
+import { dbUpsertProject } from "./projectWrites.testFixtures";
 import {
   dbReadLatestThreadGoalItem,
   dbReadThreadConversationItemsPage,
   dbReadThreadRuntimeItems,
   dbReadThreadRuntimeItemsPage,
-} from "./runtimeItems";
+} from "./runtimeReferenceReads.testFixtures";
 import { nativeBindingEnv, sqliteAvailable, testThread } from "./runtimeItems.testFixtures";
 import { runtimeStreamHasContent, runtimeWriterStreamHasContent } from "./runtimeStreamHeadProbes";
 import { measureRuntimeStreamHeadStorage } from "./runtimeStreamHeadRead";

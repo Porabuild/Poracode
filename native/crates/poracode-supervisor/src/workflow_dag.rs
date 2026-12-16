@@ -15,6 +15,9 @@ use std::fmt;
 
 use serde::{Deserialize, Serialize};
 
+/// Maximum number of stages admitted by the cross-agent workflow tool.
+pub const MAX_WORKFLOW_STAGES: usize = 128;
+
 /// One stage of a cross-agent workflow.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 pub struct WorkflowStageSpec {
@@ -78,6 +81,16 @@ pub enum WorkflowDagError {
         /// Position of the offending stage in the input.
         index: usize,
     },
+    /// A stage ID does not match the cross-agent workflow identifier format.
+    InvalidStageId {
+        /// Position of the offending stage in the input.
+        index: usize,
+    },
+    /// The workflow exceeds the cross-agent stage limit.
+    TooManyStages {
+        /// Maximum number of stages.
+        max: usize,
+    },
     /// Two stages share an ID.
     DuplicateStageId(String),
     /// A stage lists the same dependency more than once.
@@ -121,6 +134,12 @@ impl fmt::Display for WorkflowDagError {
             Self::EmptyStages => f.write_str("a workflow requires at least one stage"),
             Self::EmptyStageId { index } => {
                 write!(f, "workflow stage at index {index} has an empty id")
+            }
+            Self::InvalidStageId { index } => {
+                write!(f, "workflow stage at index {index} has an invalid id")
+            }
+            Self::TooManyStages { max } => {
+                write!(f, "workflow has more than {max} stages")
             }
             Self::DuplicateStageId(stage) => write!(f, "workflow stage id {stage} is duplicated"),
             Self::DuplicateDependency { stage, dependency } => {
@@ -172,11 +191,19 @@ impl WorkflowDag {
         if stages.is_empty() {
             return Err(WorkflowDagError::EmptyStages);
         }
+        if stages.len() > MAX_WORKFLOW_STAGES {
+            return Err(WorkflowDagError::TooManyStages {
+                max: MAX_WORKFLOW_STAGES,
+            });
+        }
 
         let mut index_by_id = HashMap::with_capacity(stages.len());
         for (index, stage) in stages.iter().enumerate() {
             if stage.id.trim().is_empty() {
                 return Err(WorkflowDagError::EmptyStageId { index });
+            }
+            if !valid_stage_id(&stage.id) {
+                return Err(WorkflowDagError::InvalidStageId { index });
             }
             if index_by_id.insert(stage.id.clone(), index).is_some() {
                 return Err(WorkflowDagError::DuplicateStageId(stage.id.clone()));
@@ -284,6 +311,66 @@ impl WorkflowDag {
     /// Number of stages in the workflow.
     pub fn stage_count(&self) -> usize {
         self.stages.len()
+    }
+}
+
+/// Validate the same public invariants as the TypeScript workflow manager.
+/// Runtime scheduling remains host-owned; this native entry is only the
+/// authoritative preflight for graph structure, write scopes and retries.
+pub fn validate_workflow_definition(
+    stages: Vec<WorkflowStageSpec>,
+    retry_modes: &[String],
+) -> Result<(), String> {
+    if stages.is_empty() || stages.len() > MAX_WORKFLOW_STAGES {
+        return Err(format!("A workflow requires 1–{MAX_WORKFLOW_STAGES} tasks"));
+    }
+    if retry_modes.len() != stages.len()
+        || retry_modes
+            .iter()
+            .any(|mode| mode != "startup" && mode != "any-failure")
+    {
+        return Err("Invalid workflow validation request".to_owned());
+    }
+    WorkflowDag::new(stages).map_err(workflow_error_for_typescript)?;
+    if retry_modes.iter().any(|mode| mode == "any-failure") {
+        return Err("Workflows allow only startup retries".to_owned());
+    }
+    Ok(())
+}
+
+fn valid_stage_id(id: &str) -> bool {
+    (1..=64).contains(&id.len())
+        && id
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || byte == b'_' || byte == b'-')
+}
+
+fn workflow_error_for_typescript(error: WorkflowDagError) -> String {
+    match error {
+        WorkflowDagError::EmptyStages | WorkflowDagError::TooManyStages { .. } => {
+            format!("A workflow requires 1–{MAX_WORKFLOW_STAGES} tasks")
+        }
+        WorkflowDagError::EmptyStageId { .. }
+        | WorkflowDagError::InvalidStageId { .. }
+        | WorkflowDagError::DuplicateStageId(_) => {
+            "Workflow task IDs must be unique, with 1–64 letters, digits, underscores or hyphens"
+                .to_owned()
+        }
+        WorkflowDagError::DuplicateDependency { stage, .. } => {
+            format!("Duplicate dependency for {stage}")
+        }
+        WorkflowDagError::UnknownDependency { dependency, .. } => {
+            format!("Unknown workflow dependency: {dependency}")
+        }
+        WorkflowDagError::DependencyCycle { .. } => {
+            "Workflow dependencies must not contain cycles".to_owned()
+        }
+        WorkflowDagError::InvalidWriteScope { .. } => {
+            "Write scopes must be literal project-relative file or directory paths".to_owned()
+        }
+        WorkflowDagError::OverlappingWriteScopes { first, second } => {
+            format!("Concurrent tasks {first} and {second} have overlapping write scopes")
+        }
     }
 }
 
@@ -610,6 +697,45 @@ mod tests {
                 stage: "a".to_owned(),
                 dependency: "a".to_owned(),
             }
+        );
+    }
+
+    #[test]
+    fn native_preflight_matches_public_workflow_validation_errors() {
+        assert_eq!(
+            validate_workflow_definition(
+                vec![
+                    stage("build", &[], &["src"]),
+                    stage("test", &["build"], &["tests"]),
+                ],
+                &["startup".to_owned(), "startup".to_owned()],
+            ),
+            Ok(())
+        );
+        assert_eq!(
+            validate_workflow_definition(
+                vec![stage("bad.id", &[], &[])],
+                &["startup".to_owned()],
+            ),
+            Err(
+                "Workflow task IDs must be unique, with 1–64 letters, digits, underscores or hyphens"
+                    .to_owned()
+            )
+        );
+        assert_eq!(
+            validate_workflow_definition(
+                vec![
+                    stage("a", &[], &[]),
+                    stage("b", &[], &["src"]),
+                    stage("c", &[], &["src/file"]),
+                ],
+                &["startup"; 3].map(str::to_owned),
+            ),
+            Err("Concurrent tasks b and c have overlapping write scopes".to_owned())
+        );
+        assert_eq!(
+            validate_workflow_definition(vec![stage("a", &[], &[])], &["any-failure".to_owned()],),
+            Err("Workflows allow only startup retries".to_owned())
         );
     }
 

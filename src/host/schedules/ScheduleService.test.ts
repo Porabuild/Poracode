@@ -142,7 +142,7 @@ describe("ScheduleService", () => {
     });
     const task = service.create(input);
     // Simulate a prior process that died mid-run.
-    store.upsert({ ...service.list()[0]!, lastStatus: "running" });
+    store.upsert({ ...task, lastStatus: "running" });
 
     const onStartupInterrupted = vi.fn<(scheduleId: string) => void>();
     const restarted = new ScheduleService({

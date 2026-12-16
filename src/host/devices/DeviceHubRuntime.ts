@@ -1,12 +1,15 @@
-import { spawn, type ChildProcess } from "node:child_process";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { delimiter, dirname, join } from "node:path";
 import { pathToFileURL } from "node:url";
-import { ChildProcessLifetime } from "@/shared/childProcessLifetime";
 import { DEVICE_HUB_BOOTSTRAP } from "@/shared/deviceHubArtifact";
+import {
+  startOneShotTransport,
+  type ProviderTransportProcess,
+} from "@/shared/native/providerTransportClient";
+import { stopProviderTransport } from "@/shared/native/stopProviderTransport";
 import type { DeviceTarget } from "@/shared/deviceWorkspace";
-import { readBoundedResponseBody } from "@/shared/http";
+import { deviceHubHttpRequest } from "./deviceHubHttp";
 import { readDeviceHubArtifact, type DeviceHubArtifact } from "./deviceHubArtifact";
 import { DeviceWorkspaceError } from "./deviceProcess";
 import type { DeviceStreamTarget } from "./NativeDeviceDriver";
@@ -119,14 +122,15 @@ export class DeviceHubRuntime {
     let started = this.startedIosHelpers.get(key);
     if (!started) {
       started = (async () => {
-        const response = await fetch(`${hub.origin}/vendor/serve-sim/grid/api/start`, {
+        const response = await deviceHubHttpRequest({
+          origin: hub.origin,
+          path: "/vendor/serve-sim/grid/api/start",
           method: "POST",
-          headers: { authorization: `Bearer ${hub.token}`, "content-type": "application/json" },
+          token: hub.token,
           body: JSON.stringify({ udid }),
+          timeoutMs: 30_000,
           signal: AbortSignal.any([hub.signal, this.lifetime.signal, AbortSignal.timeout(30_000)]),
-          redirect: "error",
         });
-        await readBoundedResponseBody(response, 128 * 1024);
         if (!response.ok)
           throw new DeviceWorkspaceError(
             "device_preview_unavailable",
@@ -286,7 +290,8 @@ export class DeviceHubRuntime {
   ): Promise<HubProcess> {
     signal.throwIfAborted();
     const root = await mkdtemp(join(tmpdir(), "poracode-device-hub-"));
-    let child: ChildProcess;
+    let child: ProviderTransportProcess;
+    let nativeReady: Promise<void> = Promise.resolve();
     try {
       signal.throwIfAborted();
       const args = [
@@ -314,18 +319,22 @@ export class DeviceHubRuntime {
       ];
       const env = deviceHubChildEnvironment(process.env, root);
       if (adbPath) env.PATH = `${dirname(adbPath)}${delimiter}${env.PATH ?? env.Path ?? ""}`;
-      child = spawn(process.execPath, args, {
+      const envOverrides: Record<string, string> = {};
+      for (const [key, value] of Object.entries(env))
+        if (value !== undefined) envOverrides[key] = value;
+      const started = startOneShotTransport({
+        command: process.execPath,
+        args,
         cwd: artifact.root,
-        env,
-        shell: false,
-        windowsHide: true,
-        stdio: ["ignore", "pipe", "pipe", "ipc"],
+        env: envOverrides,
+        gracefulStdinEof: true,
       });
+      child = started.child;
+      nativeReady = started.ready;
     } catch (error) {
       await rm(root, { recursive: true, force: true });
       throw error;
     }
-    const lifetime = new ChildProcessLifetime(child);
     const live = new AbortController();
     const ready = Promise.withResolvers<{ origin: string; token: string }>();
     const unavailable = () =>
@@ -335,22 +344,67 @@ export class DeviceHubRuntime {
         503,
       );
     let stopping: Promise<void> | undefined;
+    let transportClosed = false;
+    let transportFailed = false;
+    const closed = new Promise<void>((resolve) =>
+      child.once("close", () => {
+        transportClosed = true;
+        resolve();
+      }),
+    );
+    const waitForClose = async (timeoutMs: number): Promise<boolean> => {
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      try {
+        return await Promise.race([
+          closed.then(() => true),
+          new Promise<boolean>((resolve) => {
+            timer = setTimeout(() => resolve(false), timeoutMs);
+          }),
+        ]);
+      } finally {
+        if (timer !== undefined) clearTimeout(timer);
+      }
+    };
     const stop = () => {
       stopping ??= (async () => {
         live.abort();
-        if (child.connected && child.exitCode === null && child.signalCode === null) {
-          child.send({ type: "device-hub-stop", version: 1 }, () => {});
-          let timer: ReturnType<typeof setTimeout> | undefined;
-          await Promise.race([
-            lifetime.closed,
-            // Upstream scrcpy joins process exit, owned ADB forwards and its
-            // unique working JAR cleanup. Give those bounded steps time to run.
-            new Promise<void>((resolve) => {
-              timer = setTimeout(resolve, 15_000);
-            }),
-          ]).finally(() => clearTimeout(timer));
+        if (
+          !transportClosed &&
+          !transportFailed &&
+          child.exitCode === null &&
+          child.signalCode === null
+        ) {
+          let sent = false;
+          try {
+            sent = await new Promise<boolean>((resolve) => {
+              child.stdin.write(
+                `${JSON.stringify({ type: "device-hub-stop", version: 1 })}\n`,
+                (error) => resolve(error == null),
+              );
+            });
+          } catch {
+            sent = false;
+          }
+          // Upstream scrcpy joins process exit, owned ADB forwards and its
+          // unique working JAR cleanup. Preserve that bounded cleanup window.
+          const stopped = sent && (await waitForClose(15_000));
+          if (
+            !stopped &&
+            !transportClosed &&
+            !transportFailed &&
+            child.exitCode === null &&
+            child.signalCode === null
+          ) {
+            try {
+              await stopProviderTransport(child);
+            } catch (error) {
+              throw new Error("Owned child exit and pipe closure remain unconfirmed.", {
+                cause: error,
+              });
+            }
+          }
         }
-        await lifetime.stop();
+        await closed;
         await rm(root, { recursive: true, force: true });
       })();
       void stopping.catch(() => {
@@ -367,18 +421,30 @@ export class DeviceHubRuntime {
       live.abort();
       ready.reject(unavailable());
     });
-    child.once("error", () => ready.reject(unavailable()));
+    child.once("error", () => {
+      transportFailed = true;
+      ready.reject(unavailable());
+    });
     // Consume output without retaining/logging the CLI's full-control link or
     // arbitrary helper stderr. Only its fixed readiness grammar is interpreted.
     let output = "";
     let discovered = false;
-    child.stdout!.on("data", (chunk: Buffer) => {
+    child.messages.on("data", (message: unknown) => {
       if (discovered) return;
-      if (chunk.length > 16_384 || output.length + chunk.length > 16_384) {
+      if (!message || typeof message !== "object") return;
+      const frame = message as { kind?: unknown; stream?: unknown; data?: unknown };
+      if (
+        frame.kind !== "terminalOutput" ||
+        frame.stream !== "stdout" ||
+        typeof frame.data !== "string"
+      )
+        return;
+      const bytes = Buffer.from(frame.data, "base64");
+      if (bytes.length > 16_384 || output.length + bytes.length > 16_384) {
         ready.reject(unavailable());
         return;
       }
-      output += chunk.toString("utf8");
+      output += bytes.toString("utf8");
       const match =
         /Local:\s+http:\/\/localhost:(\d{1,5})\/\?token=([A-Za-z0-9_-]{43})(?:\s|$)/u.exec(output);
       if (match && Number(match[1]) > 0 && Number(match[1]) <= 65_535) {
@@ -387,11 +453,11 @@ export class DeviceHubRuntime {
         output = "";
       }
     });
-    child.stderr!.resume();
     const timer = setTimeout(() => ready.reject(unavailable()), 30_000);
     signal.addEventListener("abort", cancel, { once: true });
     if (signal.aborted) cancel();
     try {
+      await nativeReady;
       const endpoint = await ready.promise;
       signal.throwIfAborted();
       live.signal.throwIfAborted();

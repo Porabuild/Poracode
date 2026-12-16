@@ -13,14 +13,18 @@ import {
   type HttpRouteHandlerTable,
 } from "./httpRouteHandlers.shared";
 import { readJsonBody } from "./requestBody";
-import { isDirectLoopbackPeer, resolvedTrustedProxies } from "./security";
 
 type ExperimentRouteId = "experiment-state" | "experiment-command";
 
 /** Experiment authority route handlers (contract `experimentsRoutes`). */
 export const EXPERIMENT_ROUTE_HANDLERS: Pick<HttpRouteHandlerTable, ExperimentRouteId> = {
   "experiment-state": async (call) => {
-    await writeCompressedJsonResponse(call.req, call.res, 200, readRemoteExperimentState(call.ctx));
+    await writeCompressedJsonResponse(
+      call.req,
+      call.res,
+      200,
+      await readRemoteExperimentState(call.ctx),
+    );
   },
 
   "experiment-command": async (call) => {
@@ -36,7 +40,7 @@ export const EXPERIMENT_ROUTE_HANDLERS: Pick<HttpRouteHandlerTable, ExperimentRo
     // guarantee — and every custody/validation rule below holds for any
     // admitted caller.
     requireExperimentAuthority(ctx);
-    if (!isDirectLoopbackPeer(req, resolvedTrustedProxies(ctx.options))) {
+    if (!call.directLoopbackPeer) {
       throw new RemoteHttpError(
         "experiments_desktop_local",
         "Experiment mutations are only accepted from a local client.",

@@ -42,7 +42,8 @@ export interface EnvironmentProxyTargetRegistry {
   getVerifiedTarget(environmentId: string): EnvironmentProxyTarget;
 }
 
-export interface EnvironmentProxySessionAuthority {
+import type { PlaybackAuthority } from "../server/playbackGrants";
+export interface EnvironmentProxySessionAuthority extends PlaybackAuthority {
   authenticateSession?(
     sessionId: string,
     scopes: readonly RemoteAccessScope[],
@@ -56,11 +57,11 @@ export interface EnvironmentProxySessionAuthority {
     readonly environmentId: string;
     readonly scopes: readonly RemoteAccessScope[];
     readonly ttlMs?: number;
-  }): RemoteWebSocketTicketResult;
+  }): RemoteWebSocketTicketResult | Promise<RemoteWebSocketTicketResult>;
   consumeEnvironmentWebSocketTicket(input: {
     readonly ticket: string;
     readonly environmentId: string;
-  }): AuthenticatedRemoteSession;
+  }): AuthenticatedRemoteSession | Promise<AuthenticatedRemoteSession>;
 }
 
 /** The two existing request gates the proxy must run before credentials
@@ -132,7 +133,7 @@ export interface EnvironmentProxyGatewayLike {
   mintWebSocketTicket(input: {
     readonly parentAccessToken: string;
     readonly environmentId: string;
-  }): RemoteWebSocketTicketResult;
+  }): RemoteWebSocketTicketResult | Promise<RemoteWebSocketTicketResult>;
   /** Parent session revocation: closes every leg that session owns. */
   revokeSession(sessionId: string): void;
   dispose(): void;

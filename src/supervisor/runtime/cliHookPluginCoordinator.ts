@@ -46,7 +46,7 @@ export interface CliHookPluginCoordinatorOptions {
   envContext?: (agentKind: AgentKind, projectLocation?: ProjectLocation) => AgentEnvContext;
   /**
    * Optional WSL hook bridge manager. When provided, WSL spawns are routed
-   * through a per-distro `bridge.mjs` (see `WslBridgeServer`) instead
+   * through a per-distro native hook bridge (see `WslBridgeServer`) instead
    * of the Windows-host `HookIngress`, which a WSL2 NAT loopback would not
    * reach.
    */
@@ -73,7 +73,7 @@ const PLUGIN_VERSION_UNKNOWN = "0.0.0";
  *   1. It owns the singleton `HookIngress` (HTTP server on 127.0.0.1) used
  *      by Windows / macOS / Linux agent processes.
  *   2. It optionally owns a `WslBridgeServer` for routing WSL spawns
- *      through an in-distro `bridge.mjs` (WSL2 loopback can't reach the
+ *      through an in-distro hook bridge (WSL2 loopback can't reach the
  *      Windows-host ingress).
  *   3. It iterates installed adapters and asks any that implement
  *      `AgentCliHookPluginSupport` to install/refresh their plugin.

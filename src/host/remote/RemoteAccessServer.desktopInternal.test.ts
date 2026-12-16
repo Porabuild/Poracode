@@ -1,3 +1,4 @@
+import "@/host/remote/server/commandReceiptStore.testFixtures";
 import { WebSocket } from "ws";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { remoteWebSocketServerMessageSchema } from "@/shared/remote/protocol";
@@ -5,8 +6,9 @@ import {
   RemoteAccessServer,
   type RemoteAccessServerInfo,
   type RemoteAccessServerOptions,
-} from "./RemoteAccessServer";
-import { isLoopbackSocketAddress, RELAY_LOOPBACK_HOP_HEADER } from "./server/security";
+} from "./RemoteAccessServer.testFixtures";
+import { isLoopbackSocketAddress } from "./server/security.testFixtures";
+import { RELAY_LOOPBACK_HOP_HEADER } from "./server/security";
 import { relayLoopbackHopSecret } from "./server/relayHopSecret";
 
 vi.mock("@/host/db", () => {
@@ -15,9 +17,6 @@ vi.mock("@/host/db", () => {
   return {
     dbAppendThreadCompletedTurn: vi.fn<(...args: unknown[]) => void>(),
     dbApplyThreadRuntimeEvents: vi.fn<(...args: unknown[]) => void>(),
-    dbClaimRemoteCommand: vi.fn<() => { state: "claimed" }>(() => ({ state: "claimed" })),
-    dbCompleteRemoteCommand: vi.fn<(...args: unknown[]) => void>(),
-    dbFailRemoteCommand: vi.fn<(...args: unknown[]) => void>(),
     dbDeleteThread: vi.fn<(threadId: string) => void>(),
     dbGetProject: vi.fn<(projectId: string) => unknown>(() => null),
     dbGetProjectNotes: vi.fn<(projectId: string) => unknown>(() => null),
@@ -111,7 +110,7 @@ async function issueAccessToken(
   info: RemoteAccessServerInfo,
   scopes: readonly string[],
 ): Promise<string> {
-  const pairing = new URL(server.issueIndependentPairingUrl("Desktop internal test"));
+  const pairing = new URL(await server.issueIndependentPairingUrl("Desktop internal test"));
   const credential = new URLSearchParams(pairing.hash.slice(1)).get("token");
   expect(credential).toBeTruthy();
   const response = await fetch(new URL("/oauth/token", info.httpBaseUrl), {
@@ -194,6 +193,41 @@ async function expectOrdinarySession(
 }
 
 describe("RemoteAccessServer desktop-internal sessions (V5 plan 2.5)", () => {
+  it("checks host and origin before consuming a WebSocket ticket", async () => {
+    const server = buildServer();
+    const info = await server.start();
+    const accessToken = await issueAccessToken(server, info, ["session:read"]);
+    const ticket = await issueWsTicket(info, accessToken);
+    const url = new URL("/ws", info.wsBaseUrl);
+    url.searchParams.set("ticket", ticket);
+
+    async function rejectedStatus(headers: Record<string, string>): Promise<number> {
+      const ws = new WebSocket(url, { headers });
+      return new Promise((resolve, reject) => {
+        ws.once("unexpected-response", (_request, response) => {
+          const status = response.statusCode ?? 0;
+          response.resume();
+          resolve(status);
+        });
+        ws.once("error", reject);
+      });
+    }
+
+    await expect(rejectedStatus({ origin: "https://evil.example" })).resolves.toBe(403);
+    await expect(rejectedStatus({ origin: info.httpBaseUrl, host: "evil.example" })).resolves.toBe(
+      403,
+    );
+
+    const accepted = new WebSocket(url, { headers: { origin: info.httpBaseUrl } });
+    const next = createWsReader(accepted);
+    await new Promise<void>((resolve, reject) => {
+      accepted.once("open", resolve);
+      accepted.once("error", reject);
+    });
+    await expect(next()).resolves.toMatchObject({ type: "ready" });
+    accepted.close();
+  });
+
   it("delivers a terminal resync once to both legacy remote and desktop sessions", async () => {
     const server = buildServer();
     const info = await server.start();

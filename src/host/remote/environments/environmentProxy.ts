@@ -140,7 +140,7 @@ export class EnvironmentProxyGateway implements EnvironmentProxyGatewayLike {
   mintWebSocketTicket(input: {
     readonly parentAccessToken: string;
     readonly environmentId: string;
-  }): RemoteWebSocketTicketResult {
+  }): RemoteWebSocketTicketResult | Promise<RemoteWebSocketTicketResult> {
     if (this.disposed) {
       throw new RemoteHttpError(
         "environment_proxy_unavailable",
@@ -236,7 +236,7 @@ export class EnvironmentProxyGateway implements EnvironmentProxyGatewayLike {
               401,
             );
           }
-          const grant = this.mediaGrants.read(query.get("parentMediaTicket")!);
+          const grant = await this.mediaGrants.read(query.get("parentMediaTicket")!);
           const target = this.resolveTarget(input.environmentId);
           target.assertCurrent();
           if (
@@ -258,7 +258,7 @@ export class EnvironmentProxyGateway implements EnvironmentProxyGatewayLike {
           // treatment as the child's: the validated child lease declared the
           // disposition at mint time.
           if (grant.value.attachment)
-            releaseMediaHold = this.mediaGrants.hold(query.get("parentMediaTicket")!);
+            releaseMediaHold = await this.mediaGrants.hold(query.get("parentMediaTicket")!);
         } else session = this.authenticateParentRequest(req);
       } catch (error) {
         // Mark ONLY the authentication step's own 401/403 (missing or invalid
@@ -331,7 +331,7 @@ export class EnvironmentProxyGateway implements EnvironmentProxyGatewayLike {
     const workClass = environmentProxyChildWorkClass(req.method ?? "GET", input.rawChildPath);
     const leg = this.legs.begin(sessionId, input.environmentId, target);
     const abortPlayback = () => leg.controller.abort();
-    const leases = this.legs.admit(sessionId, workClass, leg);
+    const leases = await this.legs.admit(sessionId, workClass, leg);
     const childQuery = stripParentTicket(input.rawQuery)
       .split("&")
       .filter((part) => {
@@ -351,7 +351,7 @@ export class EnvironmentProxyGateway implements EnvironmentProxyGatewayLike {
         {
           targetPort: target.remotePort,
           signal: leg.controller.signal,
-          agent: this.legs.agentFor(target),
+          pool: this.legs.poolFor(target),
         },
         {
           httpPath: () =>
@@ -408,7 +408,7 @@ export class EnvironmentProxyGateway implements EnvironmentProxyGatewayLike {
           401,
         );
       }
-      const session = this.authority.consumeEnvironmentWebSocketTicket({
+      const session = await this.authority.consumeEnvironmentWebSocketTicket({
         ticket: parentTicket,
         environmentId: input.environmentId,
       });
@@ -416,7 +416,7 @@ export class EnvironmentProxyGateway implements EnvironmentProxyGatewayLike {
       const leg = this.legs.begin(session.sessionId, input.environmentId, target);
       // Upgrades stay bulk, matching the transport classifier (the control
       // class is the stop/approval POST routes; a WS handshake is not one).
-      const leases = this.legs.admit(session.sessionId, "bulk", leg);
+      const leases = await this.legs.admit(session.sessionId, "bulk", leg);
       try {
         const childQuery = stripParentTicket(input.rawQuery);
         await proxyLoopbackWebSocketUpgrade(
@@ -426,7 +426,7 @@ export class EnvironmentProxyGateway implements EnvironmentProxyGatewayLike {
           {
             targetPort: target.remotePort,
             signal: leg.controller.signal,
-            agent: this.legs.agentFor(target),
+            pool: this.legs.poolFor(target),
           },
           {
             upgradePath: () =>

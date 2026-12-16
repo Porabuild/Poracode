@@ -3,6 +3,20 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+
+const { usageRequestMock } = vi.hoisted(() => ({
+  usageRequestMock: vi.fn<
+    (...args: unknown[]) => Promise<{
+      status: number;
+      headers: Record<string, string>;
+      body: string;
+      bodyBytes: Buffer;
+    }>
+  >(),
+}));
+vi.mock("./usageHttpClient", () => ({
+  createNativeUsageHttpClient: () => ({ request: usageRequestMock }),
+}));
 import {
   extractGeminiOAuthClientFromSource,
   parseGeminiFileKeychain,
@@ -70,10 +84,10 @@ describe("geminiCredentials", () => {
   beforeEach(() => {
     rootDir = mkdtempSync(join(tmpdir(), "poracode-gemini-creds-"));
     resetGeminiOAuthClientCacheForTests();
+    usageRequestMock.mockReset();
   });
 
   afterEach(() => {
-    vi.unstubAllGlobals();
     rmSync(rootDir, { recursive: true, force: true });
   });
 
@@ -234,8 +248,7 @@ describe("geminiCredentials", () => {
       }),
       "utf8",
     );
-    const fetchMock = vi.fn<typeof fetch>();
-    vi.stubGlobal("fetch", fetchMock);
+    const requestMock = usageRequestMock;
 
     const token = await resolveGeminiToken({
       homeDir: profileHome,
@@ -249,20 +262,20 @@ describe("geminiCredentials", () => {
       refreshToken: "valid-refresh",
       expiresAt: 1000,
     });
-    expect(fetchMock).not.toHaveBeenCalled();
+    expect(requestMock).not.toHaveBeenCalled();
   });
 
   it("refreshes an expired token through the installed OAuth client", async () => {
     writeExpiredOAuthCreds(rootDir);
     const fakeBinDir = installFakeGeminiCli(rootDir);
-    const fetchMock = vi.fn<typeof fetch>(
-      async () =>
-        ({
-          ok: true,
-          json: async () => ({ access_token: "fresh-access-token", expires_in: 3600 }),
-        }) as unknown as Response,
-    );
-    vi.stubGlobal("fetch", fetchMock);
+    const requestMock = usageRequestMock.mockResolvedValue({
+      status: 200,
+      headers: {},
+      body: JSON.stringify({ access_token: "fresh-access-token", expires_in: 3600 }),
+      bodyBytes: Buffer.from(
+        JSON.stringify({ access_token: "fresh-access-token", expires_in: 3600 }),
+      ),
+    });
 
     const token = await resolveGeminiToken({
       homeDir: rootDir,
@@ -276,9 +289,17 @@ describe("geminiCredentials", () => {
       refreshToken: "valid-refresh-token",
       expiresAt: expect.any(Number),
     });
-    const [requestUrl, requestInit] = fetchMock.mock.calls[0] ?? [];
-    expect(requestUrl).toBe("https://oauth2.googleapis.com/token");
-    expect(Object.fromEntries(new URLSearchParams(requestInit?.body as string))).toEqual({
+    expect(requestMock).toHaveBeenCalledWith(
+      expect.objectContaining({
+        url: "https://oauth2.googleapis.com/token",
+        method: "POST",
+        timeoutMs: 10_000,
+        redirect: "error",
+        headers: { "Content-Type": "application/x-www-form-urlencoded" },
+      }),
+    );
+    const request = requestMock.mock.calls[0]?.[0] as { body: string } | undefined;
+    expect(Object.fromEntries(new URLSearchParams(request?.body))).toEqual({
       client_id: "cli-id",
       client_secret: "cli-secret",
       refresh_token: "valid-refresh-token",
@@ -289,14 +310,12 @@ describe("geminiCredentials", () => {
   it("returns the expired token when the refresh request fails", async () => {
     writeExpiredOAuthCreds(rootDir);
     const fakeBinDir = installFakeGeminiCli(rootDir);
-    const fetchMock = vi.fn<typeof fetch>(
-      async () =>
-        ({
-          ok: false,
-          json: async () => ({ error: "invalid_grant" }),
-        }) as unknown as Response,
-    );
-    vi.stubGlobal("fetch", fetchMock);
+    const requestMock = usageRequestMock.mockResolvedValue({
+      status: 400,
+      headers: {},
+      body: JSON.stringify({ error: "invalid_grant" }),
+      bodyBytes: Buffer.from(JSON.stringify({ error: "invalid_grant" })),
+    });
 
     const token = await resolveGeminiToken({
       homeDir: rootDir,
@@ -310,7 +329,7 @@ describe("geminiCredentials", () => {
       refreshToken: "valid-refresh-token",
       expiresAt: 1000,
     });
-    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(requestMock).toHaveBeenCalledTimes(1);
   });
 
   it("refreshes a rejected access token without poisoning cache on an earlier missing-PATH call", async () => {
@@ -334,13 +353,14 @@ describe("geminiCredentials", () => {
       "utf8",
     );
 
-    const fetchMock = vi.fn<() => Promise<{ ok: boolean; json: () => Promise<unknown> }>>(
-      async () => ({
-        ok: true,
-        json: async () => ({ access_token: "fresh-access-token", expires_in: 3600 }),
-      }),
-    );
-    vi.stubGlobal("fetch", fetchMock);
+    const requestMock = usageRequestMock.mockResolvedValue({
+      status: 200,
+      headers: {},
+      body: JSON.stringify({ access_token: "fresh-access-token", expires_in: 3600 }),
+      bodyBytes: Buffer.from(
+        JSON.stringify({ access_token: "fresh-access-token", expires_in: 3600 }),
+      ),
+    });
 
     const missed = await refreshRejectedGeminiToken(
       {
@@ -372,7 +392,7 @@ describe("geminiCredentials", () => {
     );
 
     expect(refreshed?.accessToken).toBe("fresh-access-token");
-    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(requestMock).toHaveBeenCalledTimes(1);
   });
 
   it("returns rotated on-disk credentials before making a refresh request", async () => {
@@ -387,8 +407,7 @@ describe("geminiCredentials", () => {
       }),
       "utf8",
     );
-    const fetchMock = vi.fn<typeof fetch>();
-    vi.stubGlobal("fetch", fetchMock);
+    const requestMock = usageRequestMock;
 
     const resolved = await refreshRejectedGeminiToken(
       {
@@ -404,6 +423,6 @@ describe("geminiCredentials", () => {
     );
 
     expect(resolved?.accessToken).toBe("already-rotated-access");
-    expect(fetchMock).not.toHaveBeenCalled();
+    expect(requestMock).not.toHaveBeenCalled();
   });
 });

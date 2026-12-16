@@ -217,7 +217,7 @@ jobs:
         run: node --test scripts/native-e2e.test.mjs scripts/native-e2e-signals.test.mjs
 
       - name: Nightly qualification regression tests
-        run: node --test scripts/ci-server-artifact-meta.test.mjs scripts/qualification-http.test.mjs scripts/server-n1-qualification.test.mjs scripts/package-chrome-extension.test.mjs scripts/chrome-extension-worker.test.mjs scripts/ci-change-*.test.mjs scripts/qualify-nightly-pwa.test.mjs scripts/nightly-pwa-workflows.test.mjs scripts/deploy-website-workflow.test.mjs scripts/native-ci-workflows.test.mjs scripts/qualify-release-pwa.test.mjs scripts/server-gate-workflows.test.mjs scripts/verify-server-tarball-contents.test.mjs scripts/prepare-server-native.test.mjs scripts/server-release-install.test.mjs scripts/runtime-closure.test.mjs scripts/generate-runtime-manifest.test.mjs scripts/set-release-version.test.mjs scripts/build-ssh-runtime-archive.test.mjs scripts/poracode-cli-qualification.test.mjs scripts/publish-npm-package.test.mjs packages/poracode-cli/test/launcher.test.mjs scripts/update-test-durations.test.mjs scripts/wait-for-run-artifact.test.mjs scripts/dispatch-npm-publish.test.mjs scripts/build-standalone-archive.test.mjs scripts/install-script.test.mjs scripts/package-managers.test.mjs scripts/installer-qualification.test.mjs
+        run: node --test scripts/ci-server-artifact-meta.test.mjs scripts/qualification-http.test.mjs scripts/server-n1-qualification.test.mjs scripts/package-chrome-extension.test.mjs scripts/chrome-extension-worker.test.mjs scripts/ci-change-*.test.mjs scripts/qualify-nightly-pwa.test.mjs scripts/nightly-pwa-workflows.test.mjs scripts/deploy-website-workflow.test.mjs scripts/native-ci-workflows.test.mjs scripts/qualify-release-pwa.test.mjs scripts/server-gate-workflows.test.mjs scripts/prepare-forge-http.test.mjs scripts/verify-server-tarball-contents.test.mjs scripts/prepare-server-native.test.mjs scripts/server-release-install.test.mjs scripts/runtime-closure.test.mjs scripts/generate-runtime-manifest.test.mjs scripts/set-release-version.test.mjs scripts/build-ssh-runtime-archive.test.mjs scripts/poracode-cli-qualification.test.mjs scripts/publish-npm-package.test.mjs packages/poracode-cli/test/launcher.test.mjs scripts/update-test-durations.test.mjs scripts/wait-for-run-artifact.test.mjs scripts/dispatch-npm-publish.test.mjs scripts/build-standalone-archive.test.mjs scripts/install-script.test.mjs scripts/package-managers.test.mjs scripts/installer-qualification.test.mjs
 
       - name: Desktop CLI packaging and bootstrap regressions
         run: node --test scripts/prepare-desktop-cli.test.mjs
@@ -327,6 +327,10 @@ jobs:
           cargo test --locked -p poracode-framing -p poracode-hello
           -p poracode-custody -p poracode-paths -p poracode-terminal
           -p poracode-winres
+
+      - name: Test WSL native helpers
+        if: runner.os == 'Linux'
+        run: cargo test --locked -p poracode-wslfs -p poracode-wslexec
 
       - name: Lint foundational crates and service launcher
         run: >-
@@ -438,10 +442,15 @@ jobs:
         working-directory: .
         run: bun install --frozen-lockfile --ignore-scripts && node node_modules/bun/install.js
 
+      - name: Build hostd for transport tests (native)
+        if: runner.os == 'Linux'
+        run: cargo build --locked -p poracode-hostd
+
       - name: MCP relay transport tests (native)
         if: runner.os == 'Linux'
         working-directory: .
         env:
+          PORACODE_HOSTD_BIN: ${{ github.workspace }}/native/target/debug/poracode-hostd
           PORACODE_MCP_RELAY_BIN: ${{ github.workspace }}/native/target/debug/poracode-mcp-relay
         run: >-
           bun run vitest run
@@ -519,10 +528,16 @@ jobs:
         working-directory: .
         run: bun install --frozen-lockfile --ignore-scripts && node node_modules/bun/install.js
 
+      - name: Build hostd and hostdb-writer for parity tests (native)
+        if: runner.os == 'Linux'
+        run: cargo build --locked -p poracode-hostd -p poracode-hostdb-writer
+
       - name: Git helper parity tests (native)
         if: runner.os == 'Linux'
         working-directory: .
         env:
+          PORACODE_HOSTD_BIN: ${{ github.workspace }}/native/target/debug/poracode-hostd
+          PORACODE_HOSTDB_WRITER_BIN: ${{ github.workspace }}/native/target/debug/poracode-hostdb-writer
           PORACODE_GIT_HELPER_BIN: ${{ github.workspace }}/native/target/debug/poracode-git-helper
         run: >-
           bun run vitest run
@@ -655,9 +670,18 @@ jobs:
           -p poracode-execd
           -p poracode-git-helper
           -p poracode-hostdb-writer
+          -p poracode-hostd
+          -p poracode-usage-scanner
+          -p poracode-chrome-native-host
           -p poracode-hostdb-shadow
           -p poracode-hostd
           -p poracode-credstore
+          -p poracode-wslfs
+          -p poracode-wslexec
+          -p poracode-hook
+          -p poracode-mcp-relay
+          -p poracode-relay
+          -p poracode-forge-http
 
       - name: Upload debug native helpers
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -667,10 +691,19 @@ jobs:
             native/target/debug/poracode-execd
             native/target/debug/poracode-git-helper
             native/target/debug/poracode-hostdb-writer
+            native/target/debug/poracode-hostd
+            native/target/debug/poracode-usage-scanner
+            native/target/debug/poracode-chrome-native-host
             native/target/debug/poracode-hostdb-shadow
             native/target/debug/poracode-hostdb-writer-probe
             native/target/debug/poracode-hostd
             native/target/debug/poracode-credstore
+            native/target/debug/poracode-wslfs
+            native/target/debug/poracode-wslexec
+            native/target/debug/poracode-hook
+            native/target/debug/poracode-mcp-relay
+            native/target/debug/poracode-relay
+            native/target/debug/poracode-forge-http
           if-no-files-found: error
           overwrite: true
           compression-level: 1
@@ -717,8 +750,11 @@ jobs:
       - name: Prepare debug native helpers
         run: |
           chmod +x native/target/debug/poracode-*
+          test -x native/target/debug/poracode-git-helper
           test -x native/target/debug/poracode-hostdb-writer-probe
           test -x native/target/debug/poracode-hostd
+          mkdir -p resources/wsl-helpers/git-helper/linux-x64
+          cp native/target/debug/poracode-git-helper resources/wsl-helpers/git-helper/linux-x64/poracode-git-helper
           touch native/target/debug/poracode-*
 
       - name: Test shard
@@ -735,7 +771,7 @@ jobs:
 
   test_perf:
     name: Perf suites (uncontended)
-    needs: changes
+    needs: [changes, test_native_helpers]
     if: ${{ needs.changes.outputs.test_perf == 'true' }}
     runs-on: ubuntu-latest
     timeout-minutes: 20
@@ -758,13 +794,35 @@ jobs:
       - name: Install dependencies
         run: bun install --frozen-lockfile --ignore-scripts && node node_modules/bun/install.js
 
+      - name: Download debug native helpers
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: ci-test-native-helpers
+          path: native/target/debug
+
+      - name: Prepare debug native helpers
+        run: |
+          chmod +x native/target/debug/poracode-*
+          test -x native/target/debug/poracode-git-helper
+          test -x native/target/debug/poracode-hostd
+          touch native/target/debug/poracode-*
+
       - name: CLI hook perf suite
+        env:
+          PORACODE_GIT_HELPER_BIN: ${{ github.workspace }}/native/target/debug/poracode-git-helper
+          PORACODE_HOSTD_BIN: ${{ github.workspace }}/native/target/debug/poracode-hostd
         run: bun run test:perf:cli-hook
 
       - name: Remote protocol perf suite
+        env:
+          PORACODE_GIT_HELPER_BIN: ${{ github.workspace }}/native/target/debug/poracode-git-helper
+          PORACODE_HOSTD_BIN: ${{ github.workspace }}/native/target/debug/poracode-hostd
         run: bun run test:perf:remote
 
       - name: Project tree perf suite
+        env:
+          PORACODE_GIT_HELPER_BIN: ${{ github.workspace }}/native/target/debug/poracode-git-helper
+          PORACODE_HOSTD_BIN: ${{ github.workspace }}/native/target/debug/poracode-hostd
         run: bun run test:perf:project-tree
 
       - name: Dev server startup guards

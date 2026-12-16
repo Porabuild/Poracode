@@ -6,6 +6,7 @@ import type { OAuthToken } from "@poracode/agents-usage";
 import { resolveGeminiConfigDir } from "../agents/gemini/session";
 import { readMacKeychainPassword } from "./macKeychain";
 import { readGeminiCredsFromWsl } from "./wslCredentials";
+import { createNativeUsageHttpClient } from "./usageHttpClient";
 
 /**
  * Gemini (Google) credential resolution across:
@@ -302,10 +303,9 @@ async function refreshGeminiToken(
 ): Promise<OAuthToken | undefined> {
   const client = readGeminiOAuthClient(env);
   if (!client) return undefined;
-  const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), 10_000);
   try {
-    const res = await fetch(GEMINI_TOKEN_ENDPOINT, {
+    const res = await createNativeUsageHttpClient().request({
+      url: GEMINI_TOKEN_ENDPOINT,
       method: "POST",
       headers: { "Content-Type": "application/x-www-form-urlencoded" },
       body: new URLSearchParams({
@@ -314,20 +314,25 @@ async function refreshGeminiToken(
         refresh_token: refreshToken,
         grant_type: "refresh_token",
       }).toString(),
-      signal: controller.signal,
+      timeoutMs: 10_000,
+      // OAuth client credentials must never be forwarded to a redirect target.
+      redirect: "error",
     });
-    if (!res.ok) return undefined;
-    const json = (await res.json()) as { access_token?: string; expires_in?: number };
-    if (!json.access_token) return undefined;
+    if (res.status < 200 || res.status >= 300) return undefined;
+    const json = JSON.parse(res.body) as { access_token?: unknown; expires_in?: unknown };
+    if (typeof json.access_token !== "string" || !json.access_token) return undefined;
     return {
       accessToken: json.access_token,
       refreshToken,
-      expiresAt: Date.now() + (json.expires_in ?? 3600) * 1000,
+      expiresAt:
+        Date.now() +
+        (typeof json.expires_in === "number" && Number.isFinite(json.expires_in)
+          ? json.expires_in
+          : 3600) *
+          1000,
     };
   } catch {
     return undefined;
-  } finally {
-    clearTimeout(timer);
   }
 }
 

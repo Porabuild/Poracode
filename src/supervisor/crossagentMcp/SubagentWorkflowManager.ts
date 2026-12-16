@@ -13,6 +13,13 @@ export interface WorkflowTask {
   request: SpawnAgentRequest;
 }
 
+export interface WorkflowDagValidationStage {
+  id: string;
+  dependsOn: string[];
+  writeScope: string[];
+  retryMode: "startup" | "any-failure";
+}
+
 export interface SubagentWorkflowHost {
   validate(parentId: string, requests: readonly SpawnAgentRequest[]): void;
   spawn(parentId: string, request: SpawnAgentRequest): { runId: string };
@@ -156,9 +163,13 @@ export class SubagentWorkflowManager {
 
   constructor(private readonly host: SubagentWorkflowHost) {}
 
-  start(parentId: string, tasks: readonly WorkflowTask[]): { workflowId: string } {
+  start(
+    parentId: string,
+    tasks: readonly WorkflowTask[],
+    dagValidatedNatively = false,
+  ): { workflowId: string } {
     const definitions = structuredClone(tasks);
-    validateGraph(definitions);
+    if (!dagValidatedNatively) validateGraph(definitions);
     const active = [...this.workflows.values()].filter(
       (workflow) =>
         workflow.parentId === parentId &&

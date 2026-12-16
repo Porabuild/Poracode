@@ -1,43 +1,19 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-const { execFileMock, batchWslCommandsAsyncMock } = vi.hoisted(() => ({
-  execFileMock:
-    vi.fn<
-      (
-        cmd: string,
-        args: string[],
-        opts: object,
-        cb: (err: Error | null, result: { stdout: string; stderr: string }) => void,
-      ) => void
-    >(),
+const { batchWslCommandsAsyncMock } = vi.hoisted(() => ({
   batchWslCommandsAsyncMock:
     vi.fn<(distro: string, commands: string[]) => Promise<{ ok: boolean; stdout: string }[]>>(),
 }));
 
-vi.mock("node:child_process", () => ({
-  execFile: (
-    cmd: string,
-    args: string[],
-    opts: object,
-    cb: (err: Error | null, result: { stdout: string; stderr: string }) => void,
-  ) => execFileMock(cmd, args, opts, cb),
-}));
-
 vi.mock("../agents/base", () => ({
-  getWslCommand: () => "wsl.exe",
   batchWslCommandsAsync: (distro: string, commands: string[]) =>
     batchWslCommandsAsyncMock(distro, commands),
 }));
 
 import { readClaudeCredsFromWsl, setWslCredentialProjectScope } from "./wslCredentials";
 
-type ExecFileCallback = (err: Error | null, result: { stdout: string; stderr: string }) => void;
-
-function distrosListed(names: string[]): void {
-  execFileMock.mockImplementation(
-    (_cmd: string, _args: string[], _opts: object, cb: ExecFileCallback) =>
-      cb(null, { stdout: `${names.join("\n")}\n`, stderr: "" }),
-  );
+function listNativeDistros(names: string[]) {
+  return vi.fn<() => Promise<unknown>>().mockResolvedValue(names);
 }
 
 describe("wslCredentials project-scope gate", () => {
@@ -50,25 +26,26 @@ describe("wslCredentials project-scope gate", () => {
   afterEach(() => {
     Object.defineProperty(process, "platform", { value: originalPlatform, configurable: true });
     setWslCredentialProjectScope(undefined);
-    execFileMock.mockReset();
     batchWslCommandsAsyncMock.mockReset();
   });
 
   it("skips all distro reads when no WSL project or session is active", async () => {
-    const dispose = setWslCredentialProjectScope(() => false);
+    const listWslDistros = listNativeDistros(["Ubuntu"]);
+    const dispose = setWslCredentialProjectScope(() => false, listWslDistros);
     await expect(readClaudeCredsFromWsl()).resolves.toBeUndefined();
-    expect(execFileMock).not.toHaveBeenCalled();
+    expect(listWslDistros).not.toHaveBeenCalled();
     expect(batchWslCommandsAsyncMock).not.toHaveBeenCalled();
 
     dispose();
-    distrosListed(["Ubuntu"]);
+    setWslCredentialProjectScope(() => true, listWslDistros);
     batchWslCommandsAsyncMock.mockResolvedValue([{ ok: true, stdout: "token-json" }]);
     await expect(readClaudeCredsFromWsl()).resolves.toBe("token-json");
+    expect(listWslDistros).toHaveBeenCalledOnce();
   });
 
   it("reads across distros and returns the first non-empty result when WSL is active", async () => {
-    setWslCredentialProjectScope(() => true);
-    distrosListed(["Ubuntu", "Debian"]);
+    const listWslDistros = listNativeDistros(["Ubuntu", "Debian"]);
+    setWslCredentialProjectScope(() => true, listWslDistros);
     batchWslCommandsAsyncMock
       .mockResolvedValueOnce([{ ok: true, stdout: "" }])
       .mockResolvedValueOnce([{ ok: true, stdout: "  token-json  " }]);
@@ -79,10 +56,12 @@ describe("wslCredentials project-scope gate", () => {
     expect(batchWslCommandsAsyncMock).toHaveBeenNthCalledWith(2, "Debian", [
       "cat $HOME/.claude/.credentials.json 2>/dev/null",
     ]);
+    expect(listWslDistros).toHaveBeenCalledOnce();
   });
 
   it("stays unconstrained when no scope predicate is wired", async () => {
-    distrosListed(["Ubuntu"]);
+    const listWslDistros = listNativeDistros(["Ubuntu"]);
+    setWslCredentialProjectScope(undefined, listWslDistros);
     batchWslCommandsAsyncMock.mockResolvedValue([{ ok: true, stdout: "token-json" }]);
     await expect(readClaudeCredsFromWsl()).resolves.toBe("token-json");
   });

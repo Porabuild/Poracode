@@ -1,10 +1,7 @@
 import { createHash } from "node:crypto";
 import { lstatSync, readdirSync } from "node:fs";
 import { join, relative, sep } from "node:path";
-import {
-  discoverAgentPluginSources,
-  resolveSharedForwardRuntime,
-} from "./agentPluginAssetSources.ts";
+import { discoverAgentPluginSources } from "./agentPluginAssetSources.ts";
 import type { RuntimeResourceIdentity } from "./sshRuntimeManifest";
 import { readBoundedRuntimeFileSync } from "./readBoundedRuntimeFile.ts";
 import { ptyJobOwnerManifestSchema, type PtyJobOwnerTarget } from "./contracts/ptyJobOwner.ts";
@@ -24,7 +21,6 @@ export interface RuntimeResourceFile {
 /** The source layout and packaged layout share the same logical asset names. */
 export function sourceAgentPluginFiles(sourceAgentsDir: string): RuntimeResourceFile[] {
   const plugins = discoverAgentPluginSources(sourceAgentsDir);
-  const shared = resolveSharedForwardRuntime(sourceAgentsDir);
   return [
     ...plugins.flatMap((plugin) =>
       plugin.assets.map((asset) => ({
@@ -32,7 +28,6 @@ export function sourceAgentPluginFiles(sourceAgentsDir: string): RuntimeResource
         source: join(plugin.srcDir, asset),
       })),
     ),
-    { path: shared.destRel.split(sep).join("/"), source: shared.src },
   ];
 }
 

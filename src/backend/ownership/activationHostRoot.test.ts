@@ -15,7 +15,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { HostOwnerController } from "./HostOwnerController";
-import { ExecutionCustodyJournal } from "../executionCustody/ExecutionCustodyJournal";
+import { ExecutionCustodyJournal } from "../executionCustody/ExecutionCustodyJournal.testFixtures";
 import { readAndValidateSchema } from "../executionCustody/schema";
 import { createSchema as createV1Schema } from "../executionCustody/schema.v1.fixture";
 import { HostOwnerLease } from "./hostOwnerLease";

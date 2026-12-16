@@ -12,6 +12,7 @@ import {
   PrincipalOverloadError,
   resolvePrincipalAdmissionLimits,
 } from "./principalAdmission";
+import { createSocketAuthority } from "./socketAdmission.testFixtures";
 
 function limits(overrides: Record<string, number> = {}) {
   return resolvePrincipalAdmissionLimits({
@@ -47,7 +48,11 @@ function fakeSocket(name: string): FakeSocket {
  * outbound bytes, so a no-op evict hook keeps the controller construction
  * explicit without needing a transport. */
 function createController(options: Record<string, number> = {}): PrincipalAdmissionController {
-  return new PrincipalAdmissionController(limits(options), { evictSocket: () => {} });
+  const resolved = limits(options);
+  return new PrincipalAdmissionController(resolved, {
+    evictSocket: () => {},
+    sockets: createSocketAuthority(resolved),
+  });
 }
 
 /**
@@ -157,22 +162,18 @@ describe("principal work admission", () => {
 });
 
 describe("principal socket admission", () => {
-  it("caps sockets per principal and in total, and releases once", () => {
+  it("caps sockets per principal and in total, and releases once", async () => {
     const controller = createController({ maxSocketsPerPrincipal: 2, maxTotalSockets: 3 });
-    const a1 = controller.tryAdmitSocket("a");
-    const a2 = controller.tryAdmitSocket("a");
-    expect(captureOverload(() => controller.tryAdmitSocket("a"))).toMatchObject(
-      overloadContract("sockets"),
-    );
-    const b1 = controller.tryAdmitSocket("b");
-    expect(captureOverload(() => controller.tryAdmitSocket("b"))).toMatchObject(
-      overloadContract("sockets"),
-    );
+    const a1 = await controller.tryAdmitSocket("a");
+    const a2 = await controller.tryAdmitSocket("a");
+    await expect(controller.tryAdmitSocket("a")).rejects.toMatchObject(overloadContract("sockets"));
+    const b1 = await controller.tryAdmitSocket("b");
+    await expect(controller.tryAdmitSocket("b")).rejects.toMatchObject(overloadContract("sockets"));
     a1.release();
     a1.release();
     expect(controller.usage("a").sockets).toBe(1);
     // The freed slot is reusable.
-    const a3 = controller.tryAdmitSocket("a");
+    const a3 = await controller.tryAdmitSocket("a");
     a2.release();
     a3.release();
     b1.release();
@@ -270,10 +271,11 @@ describe("principal baseline admission", () => {
 describe("principal outbound byte admission", () => {
   it("retains an evicted socket's reservation until the transport closes, then frees it once", () => {
     const evicted: WebSocket[] = [];
-    const admission = new PrincipalAdmissionController(
-      limits({ maxQueuedBytesPerPrincipal: 100, maxTotalQueuedBytes: 1_000 }),
-      { evictSocket: (ws) => evicted.push(ws) },
-    );
+    const resolved = limits({ maxQueuedBytesPerPrincipal: 100, maxTotalQueuedBytes: 1_000 });
+    const admission = new PrincipalAdmissionController(resolved, {
+      evictSocket: (ws) => evicted.push(ws),
+      sockets: createSocketAuthority(resolved),
+    });
     const congested = fakeSocket("ws-a");
     const recipient = fakeSocket("ws-a2");
     const first = admission.tryReserveOutboundBytes(congested, "a", 60);
@@ -309,20 +311,15 @@ describe("principal outbound byte admission", () => {
 });
 
 describe("typed overload", () => {
-  it("carries a retry hint and a machine reason", () => {
+  it("carries a retry hint and a machine reason", async () => {
     const controller = createController({ maxSocketsPerPrincipal: 1, overloadRetryAfterMs: 2_500 });
-    controller.tryAdmitSocket("a");
-    let captured: unknown;
-    try {
-      controller.tryAdmitSocket("a");
-    } catch (error) {
-      captured = error;
-    }
-    expect(captured).toBeInstanceOf(PrincipalOverloadError);
-    const overload = captured as PrincipalOverloadError;
-    expect(overload.status).toBe(429);
-    expect(overload.code).toBe("principal_busy");
-    expect(overload.retryAfterMs).toBe(2_500);
-    expect(overload.watchReason).toBe("principal-sockets-capacity");
+    await controller.tryAdmitSocket("a");
+    const overload = await controller.tryAdmitSocket("a").catch((error: unknown) => error);
+    expect(overload).toBeInstanceOf(PrincipalOverloadError);
+    const typedOverload = overload as PrincipalOverloadError;
+    expect(typedOverload.status).toBe(429);
+    expect(typedOverload.code).toBe("principal_busy");
+    expect(typedOverload.retryAfterMs).toBe(2_500);
+    expect(typedOverload.watchReason).toBe("principal-sockets-capacity");
   });
 });

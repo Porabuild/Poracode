@@ -74,16 +74,13 @@ struct LiveTerminal {
 }
 
 impl LiveTerminal {
-    fn new(rules: crate::protocol::StartRules) -> Option<Self> {
-        if rules.is_empty() && !crate::protocol::terminal_osc_enabled() {
-            return None;
-        }
-        Some(Self {
+    fn new(rules: crate::protocol::StartRules) -> Self {
+        Self {
             decoder: poracode_terminal::Utf8StreamDecoder::new(),
             osc: TerminalOsc::new(),
             rules: TerminalRules::new(rules),
             next: 0,
-        })
+        }
     }
 
     fn queue(
@@ -1854,7 +1851,7 @@ mod tests {
                 "condition":"needs_reply","kind":"substring","pattern":"prompt"}]
         });
         let rules = crate::protocol::take_start_rules(fields.as_object_mut().unwrap()).unwrap();
-        let mut terminal = LiveTerminal::new(rules).unwrap();
+        let mut terminal = LiveTerminal::new(rules);
         let mut pending = VecDeque::new();
         terminal
             .queue(

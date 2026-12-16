@@ -53,6 +53,7 @@ import type {
   SpawnableAgentSummary,
   ToolSpec,
 } from "./types";
+import type { WorkflowDagValidationStage } from "./SubagentWorkflowManager";
 
 export type { ToolSpec } from "./types";
 
@@ -697,6 +698,7 @@ export interface SubagentToolContext {
   listRoutingOverrides?: () => readonly CrossagentRoutingOverride[];
   setRoutingOverride?: (override: CrossagentRoutingOverride) => void | Promise<void>;
   removeRoutingOverride?: (tags: readonly string[]) => void | Promise<void>;
+  validateWorkflowDag?: (stages: WorkflowDagValidationStage[]) => Promise<void>;
 }
 
 async function setRoutingPreference(

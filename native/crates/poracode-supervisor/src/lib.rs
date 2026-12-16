@@ -22,6 +22,8 @@
 
 pub mod acp_client;
 pub mod acp_manifest;
+pub mod acp_rpc;
+pub mod acp_terminal;
 pub mod admission;
 pub mod antigravity_client;
 pub mod claude_stream_client;
@@ -33,8 +35,11 @@ pub mod grok_client;
 pub mod hook_coordinator;
 mod json_lines;
 pub mod muse_client;
+mod muse_rpc;
 pub mod opencode_client;
 pub mod pi_client;
+mod pi_rpc;
+pub mod provider_transport;
 pub mod session_registry;
 pub mod sidecar;
 pub mod skills_scanner;
@@ -47,8 +52,8 @@ pub use acp_client::PROTOCOL_VERSION as ACP_PROTOCOL_VERSION;
 pub use acp_client::{
     AcpClient, AcpClientCapabilities, AcpClientError, AcpClientHandler, AcpProcess,
     AgentCapabilities, AgentInfo, ClientInfo, ContentBlock, InitializeResponse, McpCapabilities,
-    McpServer, NoopHandler, PromptCapabilities, PromptResponse, RpcError, SessionUpdate,
-    SessionUpdateKind,
+    McpServer, NoopHandler, PromptCapabilities, PromptResponse, RpcError, SessionCapabilities,
+    SessionOpenOutcome, SessionUpdate, SessionUpdateKind,
 };
 pub use acp_manifest::{AcpProviderManifest, ManifestError};
 pub use admission::{
@@ -68,9 +73,9 @@ pub use claude_stream_client::{
 pub use codex_client::{
     CodexClient, CodexClientCapabilities, CodexClientError, CodexClientInfo,
     CodexInitializeResponse, CodexInput, CodexItem, CodexItemKind, CodexNotification,
-    CodexServerRequestError, CodexServerRequestHandler, CodexThreadStartOutcome,
-    CodexThreadStartParams, CodexTurn, CodexTurnOutcome, CodexTurnStartParams,
-    NoopServerRequestHandler,
+    CodexServerRequestError, CodexServerRequestHandler, CodexThreadResumeParams,
+    CodexThreadStartOutcome, CodexThreadStartParams, CodexTurn, CodexTurnOutcome,
+    CodexTurnStartParams, NoopServerRequestHandler, serve_codex_transport,
 };
 pub use devin_client::{
     DEVIN_PROTOCOL_VERSION, DevinClient, DevinClientError, DevinEvent, DevinInitialize,
@@ -100,10 +105,10 @@ pub use hook_coordinator::{
 pub use muse_client::{
     MSP_SCHEMA_FINGERPRINT, MSP_SCHEMA_VERSION, MUSE_CONTRIBUTOR_MODE_ENV, MuseApprovalMode,
     MuseClient, MuseClientError, MuseContentDelta, MuseDeltaStream, MuseEvent, MuseInitialize,
-    MuseItem, MuseItemPhase, MuseMode, MuseModelAccessFailure, MuseRpcError, MuseServerRequest,
-    MuseSession, MuseStartSession, MuseToolCallUpdate, MuseToolStatus, MuseTurnCompletion,
-    MuseTurnError, MuseTurnStatus, classify_model_access_failure, mint_command_id,
-    muse_standard_base_model_id,
+    MuseItem, MuseItemPhase, MuseMode, MuseModelAccessFailure, MuseResumeSession, MuseRpcError,
+    MuseServerRequest, MuseSession, MuseStartSession, MuseToolCallUpdate, MuseToolStatus,
+    MuseTurnCompletion, MuseTurnError, MuseTurnStatus, classify_model_access_failure,
+    mint_command_id, muse_standard_base_model_id,
 };
 pub use opencode_client::{
     ChunkedReader, OpenCodeClient, OpenCodeClientError, OpenCodeCreateSession, OpenCodeEventStream,

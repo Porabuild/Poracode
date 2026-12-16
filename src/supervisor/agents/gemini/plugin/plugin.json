@@ -1,5 +1,5 @@
 {
   "name": "poracode-status-gemini",
-  "version": "1.2.3",
+  "version": "1.2.4",
   "description": "Gemini CLI lifecycle hook forwarder for Poracode thread status"
 }

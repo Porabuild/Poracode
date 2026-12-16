@@ -19,6 +19,24 @@ import {
 } from "@/shared/settingsTransactions";
 import { SettingsAuthority } from "./SettingsAuthority";
 import { SettingsCompatWriter } from "./settingsCompatWrites";
+import { configureSettingsTestManagedHost } from "./settingsAuthority.testFixtures";
+
+vi.mock("@/host/db/asyncWrites", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/host/db/asyncWrites")>();
+  const fixture = await import("./settingsTestManagedHost");
+  return {
+    ...actual,
+    getAsyncDatabaseWrites: () =>
+      fixture.getSettingsTestAsyncDatabaseWrites(
+        actual.getAsyncDatabaseWrites() as never,
+      ) as ReturnType<typeof actual.getAsyncDatabaseWrites>,
+  };
+});
+vi.mock("@/host/managedHost", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/host/managedHost")>();
+  const fixture = await import("./settingsTestManagedHost");
+  return { ...actual, bindManagedHost: fixture.bindSettingsTestManagedHost };
+});
 
 describe("settings compat and trusted writes", () => {
   let root: string;
@@ -30,6 +48,7 @@ describe("settings compat and trusted writes", () => {
   beforeEach(async () => {
     root = await mkdtemp(join(tmpdir(), "settings-compat-"));
     settingsPath = join(root, "settings.json");
+    configureSettingsTestManagedHost(root);
     active = true;
     generation = randomUUID();
   });

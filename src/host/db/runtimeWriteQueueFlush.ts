@@ -1,5 +1,6 @@
+import { countsRuntimeUsage, rememberUsageTimes } from "./runtimeUsageClock";
 import type { RuntimeEvent } from "@/shared/contracts";
-import { coalesceRuntimeEvents } from "@/shared/coalesce";
+import { appendCoalescedRuntimeEvent } from "@/shared/coalesce";
 import { estimateRuntimeEventBytes } from "@/shared/runtimeEventSize";
 import { RuntimeScratchReadError } from "./runtimeWriteQueueSpill";
 
@@ -133,9 +134,18 @@ export function planRuntimeFlush(
     inputBytes -= entry.events[eventCount]!.bytes;
   }
   if (eventCount === 0) return null;
-  const events = coalesceRuntimeEvents(
-    entry.events.slice(0, eventCount).map((item) => materialize(item, entry)),
-  );
+  const events: RuntimeEvent[] = [];
+  let times: (number | null)[] | undefined;
+  for (let index = 0; index < eventCount; index++) {
+    const item = entry.events[index]!;
+    const event = materialize(item, entry);
+    appendCoalescedRuntimeEvent(events, event);
+    if (countsRuntimeUsage(event)) {
+      times ??= [];
+      times[events.length - 1] = item.enqueuedAt;
+    }
+  }
+  if (times) rememberUsageTimes(events, times);
   return {
     threadId,
     entry,
@@ -148,10 +158,10 @@ export function planRuntimeFlush(
   };
 }
 
-/** Called only after storage success; does no event parsing or external work. */
+/** Retire only the prefix committed or superseded by a successful transaction. */
 export function acknowledgeRuntimeFlush(
   pending: Map<string, PendingRuntimeThread>,
-  plan: RuntimeFlushPlan,
+  plan: Pick<RuntimeFlushPlan, "threadId" | "eventCount" | "entry">,
 ): void {
   const entry = plan.entry;
   entry.estimatedBytes -= entry.events

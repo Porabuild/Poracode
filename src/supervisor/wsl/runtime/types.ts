@@ -3,8 +3,7 @@ import type { WslStagingService } from "../staging";
 
 /**
  * Subset of `NodeTargetTriple` that this WSL resolver actually downloads —
- * always glibc Linux tarballs. The wider native targets (darwin-*, win-*)
- * are handled by `src/supervisor/native/runtime`.
+ * always glibc Linux tarballs.
  */
 export type NodeTargetTriple = Extract<SharedNodeTargetTriple, "linux-x64" | "linux-arm64">;
 
@@ -40,7 +39,6 @@ export interface ResolveNodeOptions {
    */
   minimumVersion?: string;
   onProgress?: RuntimeProgressListener;
-  useBridge?: boolean;
   /** Cancels probe/install and any staging request in flight. */
   signal?: AbortSignal;
   /** Test seam: replace the shared staging service used for UNC copies. */

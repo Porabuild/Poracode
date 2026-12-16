@@ -6,15 +6,51 @@
 
 pub mod attachments;
 pub mod auth;
+pub mod child_media;
 pub mod db;
+pub mod dev_servers;
+pub mod device_hub;
+pub mod device_launch;
+pub mod device_preview;
 pub mod events;
+pub mod forward_gateway;
 pub mod framed_ipc;
 pub mod helpers;
 pub mod http;
+#[cfg(test)]
+mod http_fixture;
+pub mod image_store;
+pub mod import_database;
+pub mod local_image;
+pub mod managed_audit;
+pub mod managed_auth;
+pub mod managed_listener;
+pub mod managed_pr_watch;
+pub mod managed_routes;
+pub mod managed_secret;
+pub mod managed_settings;
+pub mod managed_ssh;
+pub mod managed_static;
+pub mod managed_supervisor;
+pub mod managed_tls;
+pub mod managed_upload;
+pub mod mcp_private_temp;
+pub mod mdns;
 pub mod ownership;
+pub mod promotion;
+pub mod provider_registry;
+pub mod provider_store;
+pub mod push_gateway;
+pub mod queue_spill;
 pub mod relay_client;
+pub mod remote_profile;
+pub mod runtime_download;
 pub mod static_web;
 pub mod supervisor_bridge;
+pub mod usage_http;
+#[cfg(windows)]
+mod windows_file;
+pub mod windows_path;
 pub mod ws;
 
 use poracode_hello::Hello;
@@ -60,7 +96,7 @@ pub const MIN_AGENT_EVENT_PROTOCOL_VERSION: u64 = 1;
 pub const REMOTE_PROTOCOL_VERSION: u64 = 17;
 
 /// Capabilities reported in the `--hello` handshake, in wire order.
-pub const CAPABILITIES: [&str; 10] = [
+pub const CAPABILITIES: &[&str] = &[
     "owner-lease-v1",
     "data-fence-v1",
     "http-ops-v1",
@@ -70,7 +106,31 @@ pub const CAPABILITIES: [&str; 10] = [
     "remote-ws-v1",
     "static-web-v1",
     "remote-env-v1",
+    "managed-stdio-v2",
     "remote-ws-replay-v1",
+    "ssh-transport-v1",
+    "provider-registry-v1",
+    "supervisor-requests-v1",
+    "forge-http-v1",
+    "pr-watch-v1",
+    "push-gateway-v1",
+    "device-hub-v1",
+    "windows-setup-v1",
+    "runtime-download-v1",
+    "device-preview-v1",
+    "usage-http-v1",
+    "acp-rpc-v1",
+    "dev-servers-v1",
+    "image-preview-store-v1",
+    "muse-rpc-v1",
+    "mdns-v1",
+    "pi-rpc-v1",
+    "plugin-artwork-v1",
+    "image-variant-store-v1",
+    "child-media-v1",
+    "local-image-v1",
+    "plugin-digest-v1",
+    "loopback-proxy-v1",
 ];
 
 /// Node-style platform name (`darwin` | `linux` | `win32`).
@@ -140,6 +200,14 @@ mod tests {
             Some(u64::from(PROTOCOL_VERSION)),
             "{payload}"
         );
+        assert!(
+            payload["capabilities"]
+                .as_array()
+                .is_some_and(|capabilities| {
+                    capabilities.iter().any(|value| value == "ssh-transport-v1")
+                }),
+            "SSH transport capability missing from {payload}"
+        );
     }
 
     #[test]
@@ -163,3 +231,7 @@ mod tests {
         assert!(guard.is_current(spec.execution_generation()));
     }
 }
+
+mod private_file;
+
+pub mod managed_push;

@@ -16,7 +16,7 @@ import {
   pickGrokRaw,
   resolveGrokToken,
 } from "./grokCredentials";
-import { createNodeHttpClient } from "./usageHttpClient";
+import { createNativeUsageHttpClient } from "./usageHttpClient";
 
 /**
  * Renews the Grok CLI's short-lived access token (the grant openusage runs) so
@@ -44,7 +44,7 @@ export interface GrokRefreshDeps {
 }
 
 function defaultGrokRefreshDeps(): GrokRefreshDeps {
-  const http = createNodeHttpClient();
+  const http = createNativeUsageHttpClient();
   return {
     now: () => Date.now(),
     refresh: (input, nowMs) => refreshGrokOAuthToken(http, input, nowMs),

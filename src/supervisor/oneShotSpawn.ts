@@ -1,8 +1,10 @@
-import { spawn as spawnChild } from "node:child_process";
 import { tmpdir } from "node:os";
+import { StringDecoder } from "node:string_decoder";
 import { stripAnsiPreservingLayout } from "@/shared/ansi";
 import type { ProjectLocation } from "@/shared/contracts";
 import { assertAgentLaunchAllowed } from "@/supervisor/agentLaunchGuard";
+import { startOneShotTransport } from "@/shared/native/providerTransportClient";
+import { stopProviderTransport } from "@/shared/native/stopProviderTransport";
 import {
   buildAgentCommand,
   prepareAgentLocationEnvironment,
@@ -99,54 +101,110 @@ export function spawnAgent(
     // with real credentials, so mock sessions refuse them like thread launches
     // (a throw here rejects the promise).
     assertAgentLaunchAllowed("one-shot");
-
-    const child = spawnChild(spec.command, spec.args, {
-      stdio: ["pipe", "pipe", "pipe"],
-      windowsHide: true,
-      timeout: timeoutMs,
+    const env = processEnvRecord();
+    for (const [key, value] of Object.entries(spec.env ?? {})) {
+      if (typeof value === "string") env[key] = value;
+      else delete env[key];
+    }
+    const { child, ready } = startOneShotTransport({
+      command: spec.command,
+      args: spec.args,
       ...(spec.cwd ? { cwd: spec.cwd } : {}),
-      ...(spec.env ? { env: { ...process.env, ...spec.env } } : {}),
+      env,
     });
-
-    const onAbort = () => {
-      child.kill();
-    };
-    signal?.addEventListener("abort", onAbort, { once: true });
 
     let stdout = "";
     let stderr = "";
-
-    child.stdout.on("data", (data: Buffer) => {
-      stdout += data.toString();
+    let timedOut = false;
+    let aborted = false;
+    let settled = false;
+    let launchError: Error | undefined;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    let stopPromise: Promise<void> | undefined;
+    const decoders = { stdout: new StringDecoder("utf8"), stderr: new StringDecoder("utf8") };
+    const clearTimeoutTimer = () => {
+      if (timer) clearTimeout(timer);
+      timer = undefined;
+    };
+    const clearLifetime = () => {
+      clearTimeoutTimer();
+      signal?.removeEventListener("abort", onAbort);
+    };
+    const finishFailure = (error: Error) => {
+      if (settled) return;
+      settled = true;
+      clearLifetime();
+      reject(error);
+    };
+    const stop = () => {
+      stopPromise ??= stopProviderTransport(child).catch((error: unknown) => {
+        finishFailure(
+          aborted
+            ? new Error("Aborted")
+            : timedOut
+              ? new Error("Agent timed out")
+              : error instanceof Error
+                ? error
+                : new Error(String(error)),
+        );
+      });
+    };
+    const onAbort = () => {
+      aborted = true;
+      stop();
+    };
+    child.messages.on("data", (message: unknown) => {
+      if (!message || typeof message !== "object") return;
+      const output = message as { kind?: unknown; stream?: unknown; data?: unknown };
+      if (
+        output.kind !== "terminalOutput" ||
+        (output.stream !== "stdout" && output.stream !== "stderr") ||
+        typeof output.data !== "string"
+      )
+        return;
+      const decoded = decoders[output.stream].write(Buffer.from(output.data, "base64"));
+      if (output.stream === "stdout") stdout += decoded;
+      else stderr += decoded;
     });
-    child.stderr.on("data", (data: Buffer) => {
-      stderr += data.toString();
-    });
-
     child.on("error", (err) => {
-      signal?.removeEventListener("abort", onAbort);
-      reject(err);
+      launchError = err;
     });
-    child.stdin.on?.("error", (err) => {
-      // A child that dies before stdin flushes surfaces as EPIPE or Windows EOF; the
-      // close handler below is the authoritative outcome for the one-shot.
-      const code = (err as NodeJS.ErrnoException).code;
-      if (code !== "EPIPE" && code !== "EOF") reject(err);
+    child.once("spawn", () => {
+      if (timeoutMs > 0) {
+        timer = setTimeout(() => {
+          timedOut = true;
+          stop();
+        }, timeoutMs);
+        timer.unref?.();
+      }
     });
-    child.on("close", (code) => {
-      signal?.removeEventListener("abort", onAbort);
+    // ChildProcess timeout is tied to the leader's lifetime, not inherited
+    // pipes that may remain open for a short drain after the command exits.
+    child.once("exit", clearTimeoutTimer);
+    child.once("close", (code) => {
+      if (settled) return;
+      settled = true;
+      clearLifetime();
+      stdout += decoders.stdout.end();
+      stderr += decoders.stderr.end();
       const output = stripOneShotBanner(stdout).trim();
-      if (signal?.aborted) {
+      if (aborted || signal?.aborted) {
         reject(new Error("Aborted"));
+      } else if (timedOut) {
+        reject(new Error("Agent timed out"));
+      } else if (launchError) {
+        reject(launchError);
       } else if (code === 0 && output) {
         resolve(output);
-      } else if (code === null && child.killed) {
-        reject(new Error("Agent timed out"));
       } else {
         reject(new Error(stderr.trim() || `Agent exited with code ${code}`));
       }
     });
-
+    signal?.addEventListener("abort", onAbort, { once: true });
+    if (signal?.aborted) onAbort();
+    void ready.catch((error: unknown) => {
+      launchError = error instanceof Error ? error : new Error(String(error));
+    });
     child.stdin.end(input);
   });
 }

@@ -149,59 +149,45 @@ describe.skipIf(!helperSuiteAvailable)("native filesystem watcher", () => {
     expect(unrelated).toEqual(["worktree"]);
   });
 
-  it("retains every Git scope when the native watcher receives an ignored-tree flood", async () => {
+  it("retains every Git scope when the native watcher receives an ignored-tree flood", async ({
+    signal,
+  }) => {
     const parent = fixture();
-    const roots = Array.from({ length: 8 }, (_, index) => join(parent, `repo-${index}`));
-    for (const root of roots) {
-      for (const path of [
-        "src",
-        "node_modules/a",
-        "native/a/target/debug",
-        ".poracode/worktrees/topic/src",
-        ".git",
-      ]) {
-        mkdirSync(join(root, path), { recursive: true });
+    const roots = Array.from({ length: 8 }, (_, index) => join(parent, "repo-" + index));
+    // Run independent repositories concurrently. Each still receives all 600
+    // writes per path family and its HEAD change comes after the flood.
+    const run = async (phase: "seed" | "flood") => {
+      const group = new AbortController();
+      try {
+        await Promise.all(
+          Array.from(
+            { length: 4 },
+            (_, index) =>
+              new Promise<void>((done, reject) => {
+                execFile(
+                  process.execPath,
+                  [
+                    resolve("src/supervisor/projectWatcherFlood.fixture.mjs"),
+                    phase,
+                    ...roots.slice(index * 2, index * 2 + 2),
+                  ],
+                  { windowsHide: true, signal: AbortSignal.any([signal, group.signal]) },
+                  (error) => (error ? reject(error) : done()),
+                );
+              }),
+          ),
+        );
+      } finally {
+        group.abort();
       }
-      for (let slot = 0; slot < 128; slot++) {
-        for (const [path, extension] of [
-          ["src", "ts"],
-          ["node_modules/a", "js"],
-          ["native/a/target/debug", "rmeta"],
-          [".poracode/worktrees/topic/src", "ts"],
-        ]) {
-          writeFileSync(join(root, path!, `${slot}.${extension}`), "base\n");
-        }
-      }
-      writeFileSync(join(root, ".git/HEAD"), "ref: refs/heads/main\n");
-      writeFileSync(join(root, ".git/index.lock"), "");
-    }
+    };
+    await run("seed");
     const instance = client();
     const changes = roots.map(() => new Set<ProjectWatchScope>());
     await Promise.all(
       roots.map((root, index) => instance.watch(root, (scope) => changes[index]!.add(scope)).ready),
     );
-    await new Promise<void>((done, reject) => {
-      execFile(
-        process.execPath,
-        [
-          "-e",
-          `
-        const { appendFileSync, writeFileSync } = require('node:fs');
-        const { join } = require('node:path');
-        const roots = Array.from({length:8}, (_, index) => join(process.argv[1], 'repo-' + index));
-        for (let iteration=0; iteration<600; iteration++) for (const root of roots) {
-          const slot=iteration%128;
-          for (const [path, ext] of [['src','ts'],['node_modules/a','js'],['native/a/target/debug','rmeta'],['.poracode/worktrees/topic/src','ts']]) appendFileSync(join(root,path,slot+'.'+ext),'x\\n');
-          writeFileSync(join(root,'.git/index.lock'),String(iteration));
-        }
-        for(const root of roots) writeFileSync(join(root,'.git/HEAD'),'ref: refs/heads/changed\\n');
-      `,
-          parent,
-        ],
-        { windowsHide: true },
-        (error) => (error ? reject(error) : done()),
-      );
-    });
+    await run("flood");
     await expect
       .poll(() => changes.map((scopes) => [...scopes].sort()))
       .toEqual(roots.map(() => ["git", "worktree"]));

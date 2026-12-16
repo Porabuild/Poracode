@@ -1,5 +1,5 @@
 import { afterEach, expect, it } from "vitest";
-import { RemoteAuthStore, RemoteHttpError } from "@/host/remote/auth";
+import { RemoteAuthStore, RemoteHttpError } from "@/host/remote/auth.testFixtures";
 import {
   startParentHost,
   startUpstream,

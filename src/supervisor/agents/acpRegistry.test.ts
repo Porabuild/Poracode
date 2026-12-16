@@ -33,19 +33,32 @@ const probeAcpGenericInstanceMock = vi.hoisted(() =>
 );
 
 const execFileMock = vi.hoisted(() =>
-  vi.fn<(...args: unknown[]) => void>((...args) => {
-    const callback = args.at(-1);
-    if (typeof callback !== "function") {
-      throw new Error("Expected execFile callback");
-    }
-    (callback as (error: Error | null, stdout: string, stderr: string) => void)(null, "", "");
-  }),
+  vi
+    .fn<(...args: unknown[]) => Promise<{ stdout: string; stderr: string }>>()
+    .mockResolvedValue({ stdout: "", stderr: "" }),
+);
+const downloadToFileMock = vi.hoisted(() =>
+  vi.fn<(url: string, dest: string, options?: { sha256?: string }) => Promise<void>>(),
 );
 
-vi.mock("node:child_process", async (importOriginal) => {
-  const actual = await importOriginal<typeof import("node:child_process")>();
-  return { ...actual, execFile: execFileMock };
-});
+vi.mock("@/shared/native/runNativeCommand", () => ({ runNativeCommand: execFileMock }));
+vi.mock("../runtime/download", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../runtime/download")>()),
+  downloadToFile: downloadToFileMock,
+}));
+
+vi.mock("./publicRegistryTransport", () => ({
+  fetchPublicRegistry: async (): Promise<{ status: number; body: Buffer }> => {
+    const response = (await fetch(
+      "https://cdn.agentclientprotocol.com/registry/v1/latest/registry.json",
+    )) as Response & { json?: () => Promise<unknown> };
+    const body =
+      typeof response.arrayBuffer === "function"
+        ? Buffer.from(await response.arrayBuffer())
+        : Buffer.from(JSON.stringify(await response.json?.()) ?? "null");
+    return { status: response.status ?? (response.ok ? 200 : 500), body };
+  },
+}));
 
 const resolveWslHomeDirectoryAsyncMock = vi.hoisted(() =>
   vi.fn<(distro: string) => Promise<string | undefined>>().mockResolvedValue(undefined),
@@ -133,6 +146,20 @@ afterEach(async () => {
 describe("ACP registry installs", () => {
   beforeEach(() => {
     execFileMock.mockClear();
+    downloadToFileMock.mockReset().mockImplementation(async (url, dest, options) => {
+      const response = await fetch(url);
+      if (!response.ok) throw new Error(`HTTP ${response.status} fetching runtime download.`);
+      const body = Buffer.from(await response.arrayBuffer());
+      if (options?.sha256) {
+        const actual = createHash("sha256").update(body).digest("hex");
+        if (actual.toLowerCase() !== options.sha256.toLowerCase()) {
+          throw Object.assign(new Error("SHA256 mismatch for runtime download."), {
+            code: "sha256-mismatch",
+          });
+        }
+      }
+      writeFileSync(dest, body);
+    });
     probeAcpGenericInstanceMock.mockClear();
     batchWslCommandsAsyncMock.mockClear();
     toWslUncPathMock.mockClear();
@@ -682,6 +709,9 @@ describe("ACP registry installs", () => {
     const dir = makeTestDir("poracode-codex-acp-sha-after-retired-");
     const settingsPath = join(dir, "settings.json");
     const codex = codexBinaryRegistry("1.0.0").agents[0]!;
+    const codexArchiveSha256 = createHash("sha256")
+      .update(new Uint8Array([1]))
+      .digest("hex");
     const raw = {
       version: "1.0.0",
       agents: [
@@ -707,9 +737,7 @@ describe("ACP registry installs", () => {
               [nativeTarget]: {
                 ...codex.distribution.binary![nativeTarget]!,
                 // SHA-256 of Uint8Array([1]) — must match codex-acp, not antigravity-acp's "f".repeat(64).
-                sha256: createHash("sha256")
-                  .update(new Uint8Array([1]))
-                  .digest("hex"),
+                sha256: codexArchiveSha256,
               },
             },
           },
@@ -737,6 +765,10 @@ describe("ACP registry installs", () => {
         installKind: "first-class",
       });
       expect(installed).toMatchObject([{ id: "codex-acp", version: "1.0.0" }]);
+      const archiveDownload = downloadToFileMock.mock.calls.find(([url]) =>
+        String(url).includes("codex-acp"),
+      );
+      expect(archiveDownload?.[2]).toEqual({ sha256: codexArchiveSha256 });
     } finally {
       vi.unstubAllGlobals();
     }
@@ -1222,7 +1254,7 @@ describe("ACP registry installs", () => {
           adapterKind: "codex",
           installKind: "first-class",
         }),
-      ).rejects.toThrow(/HTTP 503.*example\.com/u);
+      ).rejects.toThrow("HTTP 503 fetching runtime download.");
       expect(readAcpRegistrySettings(settingsPath).acpRegistryInstalledAgents).toEqual({});
       expect(readAcpRegistrySettings(settingsPath).agentInstances).toEqual({});
     } finally {
@@ -1332,7 +1364,7 @@ describe("ACP registry installs", () => {
       expect(invocation).toContain("npx");
       expect(invocation).toContain("codex-acp@1.0.0");
       expect(invocation).toContain("--help");
-      expect(options).toMatchObject({ timeout: 120_000, windowsHide: true });
+      expect(options).toMatchObject({ timeout: 120_000 });
     } finally {
       vi.unstubAllGlobals();
     }
@@ -1388,7 +1420,6 @@ describe("ACP registry installs", () => {
         const env = (options as { env: NodeJS.ProcessEnv }).env;
         expect(Object.keys(env).some((name) => name.toUpperCase() === "PSMODULEPATH")).toBe(false);
         expect(options).toMatchObject({
-          windowsHide: true,
           env: {
             PORACODE_ACP_ARCHIVE_PATH: join(
               dir,

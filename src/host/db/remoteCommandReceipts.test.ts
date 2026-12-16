@@ -14,7 +14,7 @@ import {
   dbMarkRemoteCommandUncertain,
   dbResetRemoteCommand,
   type RemoteCommandReceiptIdentity,
-} from "./remoteCommandReceipts";
+} from "./remoteCommandReceipts.testFixtures";
 import { nativeBindingEnv, sqliteAvailable } from "./runtimeItems.testFixtures";
 
 const ROUTE = "/api/threads/t1/start";

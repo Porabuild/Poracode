@@ -1,3 +1,6 @@
+import { startNativeTestWriter } from "../db/nativeWriter.testFixtures";
+import { closeAsyncDatabaseWrites } from "../db/asyncWrites";
+import "@/host/db/nativeReads.testFixtures";
 import { execFileSync } from "node:child_process";
 import { existsSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -9,8 +12,8 @@ import {
   createClosedDatabaseTemplate,
   type ClosedDatabaseTemplate,
 } from "../db/migratedDatabase.testFixtures";
-import { dbAppendUsageEvents, dbQueryUsageEventsBounds } from "../db/usageEvents";
-import { computeProfileCoreStats } from "./coreStats";
+import { dbAppendUsageEvents, dbQueryUsageEventsBounds } from "../db/usageEvents.testFixtures";
+import { computeProfileCoreStats } from "./rollup.testFixtures";
 import { setProfileIdentity } from "./identity";
 import { getProfileCoreStats, getProfileTokenStats } from "./index";
 
@@ -48,16 +51,19 @@ describe("computeProfileCoreStats (real sqlite)", () => {
 
   afterAll(() => databaseTemplate?.cleanup());
 
-  beforeEach(() => {
+  beforeEach(async () => {
     if (nativeBindingEnv) {
       process.env.PORACODE_BETTER_SQLITE3_NATIVE_BINDING = nativeBindingEnv;
     }
     dir = mkdtempSync(join(tmpdir(), "lc-corestats-test-"));
     databaseTemplate ??= createClosedDatabaseTemplate(nativeBindingEnv);
-    initDatabase(databaseTemplate.copyInto(dir), { schemaMode: "validate" });
+    const path = databaseTemplate.copyInto(dir);
+    initDatabase(path, { schemaMode: "validate" });
+    await startNativeTestWriter(path);
   });
 
-  afterEach(() => {
+  afterEach(async () => {
+    await closeAsyncDatabaseWrites();
     closeDatabase();
     rmSync(dir, { recursive: true, force: true });
     vi.restoreAllMocks();
@@ -90,7 +96,7 @@ describe("computeProfileCoreStats (real sqlite)", () => {
     );
   });
 
-  it("streams core activity without reading cost_details or scanning token payloads", () => {
+  it("streams core activity without reading cost_details or scanning token payloads", async () => {
     const now = Date.parse("2026-10-17T14:30:00Z");
     vi.spyOn(Date, "now").mockReturnValue(now);
     const day = 86_400_000;
@@ -156,6 +162,8 @@ describe("computeProfileCoreStats (real sqlite)", () => {
     expect(prepare.mock.calls.some(([sql]) => String(sql).includes("cost_details"))).toBe(false);
     expect(parseSpy).not.toHaveBeenCalled();
 
+    const nativeStats = await getProfileCoreStats({ utcOffsetMinutes: 0, window: "7d" });
+
     expect(stats.totals).toEqual({
       totalThreads: 2,
       totalPrompts: 3,
@@ -191,9 +199,28 @@ describe("computeProfileCoreStats (real sqlite)", () => {
       "codex:personal",
       "token-only:acct",
     ]);
+    expect(nativeStats).toMatchObject({
+      totals: stats.totals,
+      promptHeatmap: stats.promptHeatmap,
+      insights: stats.insights,
+      providers: stats.providers,
+      accounts: stats.accounts,
+      models: stats.models,
+      modes: stats.modes,
+      skills: stats.skills,
+      mcps: stats.mcps,
+      aiActions: stats.aiActions,
+      availableAccounts: stats.availableAccounts,
+      recent: stats.recent,
+    });
 
     // Account filter scopes totals without collapsing availableAccounts.
     const filtered = computeProfileCoreStats({
+      utcOffsetMinutes: 0,
+      provider: "codex:personal",
+      window: "7d",
+    });
+    const nativeFiltered = await getProfileCoreStats({
       utcOffsetMinutes: 0,
       provider: "codex:personal",
       window: "7d",
@@ -205,6 +232,20 @@ describe("computeProfileCoreStats (real sqlite)", () => {
       "codex:personal",
       "token-only:acct",
     ]);
+    expect(nativeFiltered).toMatchObject({
+      totals: filtered.totals,
+      promptHeatmap: filtered.promptHeatmap,
+      insights: filtered.insights,
+      providers: filtered.providers,
+      accounts: filtered.accounts,
+      models: filtered.models,
+      modes: filtered.modes,
+      skills: filtered.skills,
+      mcps: filtered.mcps,
+      aiActions: filtered.aiActions,
+      availableAccounts: filtered.availableAccounts,
+      recent: filtered.recent,
+    });
   });
 
   it("updates incrementally on new usage_events without rescanning historical rows or on identity edits", async () => {
@@ -230,7 +271,7 @@ describe("computeProfileCoreStats (real sqlite)", () => {
 
     // Edit identity — must update without re-scanning usage_events.
     const prepare = vi.spyOn(getSqlite(), "prepare");
-    setProfileIdentity({
+    await setProfileIdentity({
       name: "Grace Hopper",
       handle: "grace",
       avatarColor: "oklch(0.6 0.14 295)",
@@ -260,13 +301,12 @@ describe("computeProfileCoreStats (real sqlite)", () => {
     expect(second.totals.totalPrompts).toBe(2);
     expect(second.availableAccounts.map((a) => a.key)).toEqual(["claude:work", "codex:personal"]);
     expect(secondTokens.lifetimeTokens).toBe(1200);
-    expect(
-      prepare.mock.calls.some(([sql]) => String(sql).includes("WHERE id > ? AND id <= ?")),
-    ).toBe(true);
-    expect(prepare.mock.calls.some(([sql]) => String(sql).includes("WHERE id <= ?"))).toBe(false);
+    expect(prepare.mock.calls.some(([sql]) => String(sql).includes("FROM usage_events"))).toBe(
+      false,
+    );
   });
 
-  it("populates yesterday, last7d, prev7d, last30d, prev30d and windowHours in recent", () => {
+  it("populates yesterday, last7d, prev7d, last30d, prev30d and windowHours in recent", async () => {
     // 2026-10-17 is a Saturday (weekend).
     const now = Date.parse("2026-10-17T15:00:00Z");
     vi.spyOn(Date, "now").mockReturnValue(now);
@@ -296,6 +336,14 @@ describe("computeProfileCoreStats (real sqlite)", () => {
     ]);
 
     const stats = computeProfileCoreStats({ utcOffsetMinutes: 0, window: "all" });
+    const nativeStats = await getProfileCoreStats({ utcOffsetMinutes: 0, window: "all" });
+    expect(nativeStats.recent).toEqual(stats.recent);
+    // An ai_commit from Claude sorts before thread_started in the kind index.
+    // Equal prompt counts must still follow event ID order.
+    expect(nativeStats.recent?.last30d.providers.map(({ key }) => key)).toEqual([
+      "codex",
+      "claude",
+    ]);
     expect(stats.recent?.today).toMatchObject({
       prompts: 1,
       weekendPrompts: 1,
@@ -338,7 +386,13 @@ describe("computeProfileCoreStats (real sqlite)", () => {
       provider: "codex",
       window: "7d",
     });
+    const nativeFiltered = await getProfileCoreStats({
+      utcOffsetMinutes: 0,
+      provider: "codex",
+      window: "7d",
+    });
     expect(filtered.recent?.last7d.prompts).toBe(0);
     expect(filtered.recent?.prev7d.prompts).toBe(2);
+    expect(nativeFiltered.recent).toEqual(filtered.recent);
   });
 });

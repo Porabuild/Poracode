@@ -1,17 +1,17 @@
+import { dbAppendThreadCompletedTurn } from "../../host/db/runtimeMutations.testFixtures.ts";
+import { startNativeTestWriter } from "../../host/db/nativeWriter.testFixtures.ts";
 import { appendFileSync, existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
-import { BackendHostCore } from "../BackendHostCore.ts";
-import { dbUpsertProject, dbUpsertThread } from "../../host/db/projectsThreads.ts";
-import {
-  dbApplyThreadRuntimeEvents,
-  dbAppendThreadCompletedTurn,
-} from "../../host/db/runtimeItems.ts";
+import { OfflineBackendHostCore } from "../BackendHostCore.testFixtures.ts";
+import { dbUpsertThread } from "../../host/db/threadWrites.testFixtures.ts";
+import { dbUpsertProject } from "../../host/db/projectWrites.testFixtures.ts";
+import { dbApplyThreadRuntimeEvents } from "../../host/db/runtimeItems.ts";
 
 const directory = process.argv[2];
 const crash = process.argv[3] === "crash";
 const fresh = !existsSync(join(directory, "state.sqlite"));
 const thread = JSON.parse(readFileSync(join(directory, "thread.json"), "utf8"));
-const host = new BackendHostCore({
+const host = new OfflineBackendHostCore({
   baseDir: directory,
   dbPath: join(directory, "state.sqlite"),
   supervisor: {
@@ -33,6 +33,7 @@ host.supervisorClient.call = async (procedure) => {
   }
 };
 try {
+  await startNativeTestWriter(join(directory, "state.sqlite"));
   if (fresh) {
     dbUpsertProject(
       {

@@ -4,7 +4,7 @@ import {
   RemoteAccessServer,
   type RemoteAccessServerInfo,
   type RemoteAccessServerOptions,
-} from "./RemoteAccessServer";
+} from "./RemoteAccessServer.testFixtures";
 
 vi.mock("@/host/db", () => ({
   dbGetThreadRuntimeItem: vi.fn<(...args: unknown[]) => unknown>(() => null),
@@ -51,7 +51,7 @@ async function issueToken(
   server: RemoteAccessServer,
   info: RemoteAccessServerInfo,
 ): Promise<string> {
-  const pairingUrl = server.issueIndependentPairingUrl("Describe grant");
+  const pairingUrl = await server.issueIndependentPairingUrl("Describe grant");
   const credential = new URLSearchParams(new URL(pairingUrl).hash.slice(1)).get("token");
   const response = await fetch(new URL("/oauth/token", info.httpBaseUrl), {
     method: "POST",

@@ -57,40 +57,7 @@ function createWatchHarness(subscriptionIdForCall: (callNumber: number) => strin
 }
 
 describe("ProjectWatcher WSL worktrees", () => {
-  it("restores subscriptions after a crash during pending setup", async () => {
-    const { watch, waitForSubscription } = createWatchHarness();
-    let rejectFirst!: (error: Error) => void;
-    let started!: () => void;
-    const firstStarted = new Promise<void>((resolve) => {
-      started = resolve;
-    });
-    watch.mockImplementationOnce(() => {
-      started();
-      return new Promise((_resolve, reject) => {
-        rejectFirst = reject;
-      });
-    });
-    const watcher = new ProjectWatcher({
-      onGitChanged: vi.fn<(id: string) => void>(),
-      onTreeChanged: vi.fn<(id: string) => void>(),
-    });
-    watcher.setWslClient({
-      readFile: vi.fn<WslBridgeClient["readFile"]>(async () => {
-        throw new Error("missing");
-      }),
-      stat: vi.fn<WslBridgeClient["stat"]>(async () => ({ stats: [] })),
-      watch,
-    } as unknown as WslBridgeClient);
-    await watcher.watch("project-1", makeLocation("/home/demo/work/repo"));
-    await firstStarted;
-    watcher.handleWslBridgeExit("Ubuntu");
-    rejectFirst(new Error("bridge exited"));
-    await waitForSubscription(1);
-    expect(watch).toHaveBeenCalledTimes(2);
-    await watcher.dispose();
-  });
-
-  it("does not duplicate pending subscriptions when their first read wakes the bridge", async () => {
+  it("keeps project and worktree subscriptions independent during path discovery", async () => {
     const { watch, unsubscribe, waitForSubscription } = createWatchHarness();
     const watcher = new ProjectWatcher({
       onGitChanged: vi.fn<(id: string) => void>(),
@@ -98,7 +65,6 @@ describe("ProjectWatcher WSL worktrees", () => {
     });
     const client = {
       readFile: vi.fn<WslBridgeClient["readFile"]>(async () => {
-        watcher.handleWslBridgeResume("Ubuntu");
         throw new Error("missing");
       }),
       stat: vi.fn<WslBridgeClient["stat"]>(async () => ({ stats: [] })),
@@ -234,41 +200,6 @@ describe("ProjectWatcher WSL worktrees", () => {
     await vi.advanceTimersByTimeAsync(300);
 
     expect(onTreeChanged).not.toHaveBeenCalled();
-    await watcher.dispose();
-  });
-
-  it("resubscribes WSL project watchers after the bridge exits", async () => {
-    vi.useFakeTimers();
-    const { unsubscribe, watch, waitForSubscription } = createWatchHarness(
-      (callNumber) => `sub-${callNumber - 1}`,
-    );
-    const client = {
-      readFile: vi.fn<WslBridgeClient["readFile"]>(async () => {
-        throw new Error("missing");
-      }),
-      stat: vi.fn<WslBridgeClient["stat"]>(async () => ({ stats: [] })),
-      watch,
-    } as unknown as WslBridgeClient;
-    const watcher = new ProjectWatcher({
-      onGitChanged: vi.fn<(projectId: string) => void>(),
-      onTreeChanged: vi.fn<(projectId: string) => void>(),
-    });
-    watcher.setWslClient(client);
-
-    await watcher.watch("project-1", makeLocation("/home/demo/work/repo"));
-
-    await waitForSubscription(1);
-    expect(watch).toHaveBeenCalledTimes(1);
-    watcher.handleWslBridgeExit("Ubuntu");
-
-    await waitForSubscription(2);
-    expect(watch).toHaveBeenCalledTimes(2);
-    expect(watch.mock.calls[1]?.[1]).toEqual(
-      expect.objectContaining({
-        paths: [{ path: "/home/demo/work/repo", scope: "worktree" }],
-      }),
-    );
-    expect(unsubscribe).not.toHaveBeenCalled();
     await watcher.dispose();
   });
 

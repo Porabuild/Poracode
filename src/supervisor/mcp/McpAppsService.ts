@@ -19,7 +19,7 @@ import {
 import { mcpToolResourceUri, readMcpAppResource } from "@/shared/mcpAppResources";
 import { AsyncWorkTracker } from "@/shared/asyncWorkTracker";
 import { isLocalhostOrigin, readBoundedNodeRequestBody, writeJsonResponse } from "@/shared/http";
-import { HttpServerConnections } from "@/shared/httpServerConnections";
+import { NativeHttpListener } from "@/supervisor/native/nativeHttpListener";
 import { getWslCommand } from "../agents/base/shellBasics";
 import type { WslHostAccessResolver } from "../wsl/hostAccess";
 import { wslEnvironment } from "../wsl/wslChild";
@@ -75,7 +75,7 @@ export class McpAppsService {
         else writeJsonResponse(res, 502, { error: "MCP App connection failed." });
       });
   });
-  private readonly sockets = new HttpServerConnections(this.server);
+  private readonly listener = new NativeHttpListener(this.server);
   private starting: Promise<number> | undefined;
   private closing: Promise<void> | undefined;
   private stopping = false;
@@ -272,7 +272,7 @@ export class McpAppsService {
       await this.starting?.catch(() => undefined);
       await Promise.allSettled([...this.sessions.values()].map((entry) => this.retire(entry)));
       this.routes.clear();
-      await this.sockets.close(0);
+      await this.listener.close();
       await this.work.drain();
     })();
     return this.closing;
@@ -288,16 +288,10 @@ export class McpAppsService {
   }
 
   private start(): Promise<number> {
-    this.starting ??= new Promise<number>((resolve, reject) => {
-      this.server.once("error", reject);
-      this.server.listen(0, process.platform === "win32" ? "0.0.0.0" : "127.0.0.1", () => {
-        this.server.off("error", reject);
-        const address = this.server.address();
-        if (!address || typeof address === "string")
-          return reject(new Error("MCP Apps listener unavailable."));
-        resolve(address.port);
-      });
-    });
+    this.starting ??= this.listener.listen(
+      0,
+      process.platform === "win32" ? "0.0.0.0" : "127.0.0.1",
+    );
     return this.starting;
   }
 
@@ -388,7 +382,8 @@ export class McpAppsService {
       res.writeHead(503).end();
       return;
     }
-    const address = this.server.address();
+    // The authenticated application channel carries the native listener's bound port.
+    const localPort = req.socket.localPort;
     let url: URL;
     try {
       url = new URL(req.url ?? "/", `http://${req.headers.host ?? "invalid"}`);
@@ -397,9 +392,8 @@ export class McpAppsService {
       return;
     }
     if (
-      !address ||
-      typeof address === "string" ||
-      Number(url.port) !== address.port ||
+      !localPort ||
+      Number(url.port) !== localPort ||
       (url.hostname !== "localhost" && !isIP(url.hostname.replace(/^\[|\]$/gu, ""))) ||
       (req.headers.origin && !isLocalhostOrigin(req.headers.origin))
     ) {

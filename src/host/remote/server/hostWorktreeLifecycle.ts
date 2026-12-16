@@ -10,7 +10,7 @@ import {
   resolveRegisteredWorktree,
 } from "@/shared/worktree";
 import { msg } from "@/shared/messages";
-import { dbGetProjects, dbGetThreads } from "@/host/db";
+import { readDatabaseAsync } from "@/host/db/asyncReads";
 import { assertRemoteGitMutationExperimentSafe } from "../experimentOwnership";
 import { RemoteHttpError } from "../auth";
 import type { RemoteBroadcastEvent, RemoteServerContext } from "./context";
@@ -49,8 +49,8 @@ export function worktreeHasUnmergedPullRequest(
   return pullRequest !== undefined && pullRequest.data.state !== "merged";
 }
 
-function requireProject(projectId: string) {
-  const project = dbGetProjects().find((entry) => entry.id === projectId);
+async function requireProject(projectId: string) {
+  const project = await readDatabaseAsync("project", [projectId]);
   if (!project) {
     throw new RemoteHttpError("project_not_found", "Project not found.", 404);
   }
@@ -178,7 +178,7 @@ export async function prepareHostWorktree(
   ctx: RemoteServerContext,
   input: { readonly projectId: string; readonly worktreePath: string },
 ): Promise<void> {
-  const project = requireProject(input.projectId);
+  const project = await requireProject(input.projectId);
   const watches = ctx.options.projectWatches;
   if (watches) {
     // A host-owned pin joins the union of every client's worktree set, so it
@@ -187,9 +187,9 @@ export async function prepareHostWorktree(
   } else {
     const worktreePaths = [
       ...new Set([
-        ...dbGetThreads()
-          .filter((thread) => thread.projectId === input.projectId && thread.worktreePath)
-          .map((thread) => thread.worktreePath!),
+        ...(await readDatabaseAsync("worktreeThreads", [input.projectId])).map(
+          (thread) => thread.worktreePath,
+        ),
         input.worktreePath,
       ]),
     ].sort();
@@ -215,7 +215,7 @@ export async function prepareHostWorktree(
 }
 
 /** Compare the full approved membership against the current host rows. */
-export function requireHostWorktreeGroup(
+export async function requireHostWorktreeGroup(
   project: Project,
   paths: Iterable<string>,
   threadIds: readonly string[],
@@ -224,7 +224,7 @@ export function requireHostWorktreeGroup(
     normalizeWorktreePathForComparison(path, project.location.kind === "windows");
   const pathKeys = new Set(Array.from(paths, pathKey));
   const expected = new Set(threadIds);
-  const linked = dbGetThreads().filter(
+  const linked = (await readDatabaseAsync("worktreeThreads", [project.id])).filter(
     (thread) =>
       thread.projectId === project.id &&
       thread.worktreePath &&
@@ -253,7 +253,7 @@ export async function removeHostWorktree(
     readonly expectedThreadIds?: readonly string[];
   },
 ): Promise<void> {
-  const project = requireProject(input.projectId);
+  const project = await requireProject(input.projectId);
   const pathKey = (value: string) =>
     normalizeWorktreePathForComparison(value, project.location.kind === "windows");
   const observedPaths = new Map([[pathKey(input.worktreePath), input.worktreePath]]);
@@ -272,16 +272,16 @@ export async function removeHostWorktree(
     }
     return worktree;
   };
-  const assertRemovalSafe = (path: string, branch: string | undefined) => {
+  const assertRemovalSafe = async (path: string, branch: string | undefined) => {
     observedPaths.set(pathKey(path), path);
     if (input.expectedThreadIds)
-      requireHostWorktreeGroup(project, observedPaths.values(), input.expectedThreadIds);
-    assertRemoteGitMutationExperimentSafe("gitRemoveWorktree", {
+      await requireHostWorktreeGroup(project, observedPaths.values(), input.expectedThreadIds);
+    await assertRemoteGitMutationExperimentSafe("gitRemoveWorktree", {
       projectLocation: project.location,
       path,
     });
     if (branch)
-      assertRemoteGitMutationExperimentSafe("gitDeleteBranch", {
+      await assertRemoteGitMutationExperimentSafe("gitDeleteBranch", {
         projectLocation: project.location,
         branch,
       });
@@ -289,7 +289,7 @@ export async function removeHostWorktree(
   let worktree = await readWorktree(input.worktreePath, input.worktreeBranch);
   let worktreePath = worktree?.path ?? input.worktreePath;
   let worktreeBranch = worktree?.branch === "detached" ? undefined : worktree?.branch;
-  assertRemovalSafe(worktreePath, worktreeBranch);
+  await assertRemovalSafe(worktreePath, worktreeBranch);
   const cleanupScript = project.scripts?.cleanupScript;
   if (cleanupScript && worktree) {
     await runHostWorktreeScript(ctx, project.location, worktreePath, cleanupScript, {
@@ -305,7 +305,7 @@ export async function removeHostWorktree(
       worktreePath = worktree?.path ?? worktreePath;
       worktreeBranch = worktree?.branch === "detached" ? undefined : worktree?.branch;
     }
-    assertRemovalSafe(worktreePath, worktreeBranch);
+    await assertRemovalSafe(worktreePath, worktreeBranch);
     // An absent old link is already removed; never target a new registration
     // that might appear at that path after this observation.
     if (!worktree) break;

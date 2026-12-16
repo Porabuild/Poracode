@@ -34,7 +34,7 @@ import { buildCodexArgvFor, codexExtraArgsPosition, primeCodexGoalsSupport } fro
 import { codexDefaultCapabilities, codexDetectionSpec } from "./detection";
 import { detectRateLimitPrompt } from "./rateLimitPrompt";
 import { shutdownSpawnedCodexAppServers } from "./serverPool";
-import { resolveInstallNodePath, warnIfPluginManifestMissing } from "../plugin/installerBase";
+import { warnIfPluginManifestMissing } from "../plugin/installerBase";
 import {
   codexHooksFeatureFlagForSemver,
   getCodexPluginPaths,
@@ -117,7 +117,7 @@ async function resolveCodexHooksFeatureFlag(ctx: {
         .find((line) => line.length > 0) ?? "";
     return codexHooksFeatureFlagForSemver(parseCodexVersionLine(versionLine));
   }
-  return codexHooksFeatureFlagForSemver(probeCodexCliSemver());
+  return codexHooksFeatureFlagForSemver(await probeCodexCliSemver());
 }
 
 /**
@@ -238,10 +238,7 @@ export function createCodexAdapter(options: CodexAdapterOptions = {}): AgentAdap
       return isCodexPluginInstalled(ctx, await overlayFor(ctx));
     },
     async installPlugin(ctx) {
-      const node = await resolveInstallNodePath(ctx);
-      if (!node.ok) return node;
       const result = await installCodexPlugin(ctx, {
-        resolvedNodePath: node.nodePath,
         overlay: await overlayFor(ctx),
       });
       if (!result.ok) return result;

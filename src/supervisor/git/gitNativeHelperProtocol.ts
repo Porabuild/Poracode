@@ -1,6 +1,7 @@
 import type {
   FileEntry,
   GitFileChange,
+  HostDirectoryEntry,
   GitStatusDetail,
   ProjectTreeEntry,
 } from "@/shared/contracts";
@@ -9,10 +10,10 @@ import type {
  * Must match `GIT_HELPER_PROTOCOL_VERSION` in `native/git-helper/src/protocol.rs`;
  * `scripts/prepare-git-helper.mjs` verifies `--hello` against this constant.
  */
-// v4 adds listTree; v5 adds the in-process checkpoint snapshot. Older helpers
-// fail closed and use the TypeScript fallback. Launch modes remain --serve-v3 /
-// --watch-v3; envelopes negotiate this version.
-export const GIT_HELPER_PROTOCOL_VERSION = 5;
+// v4 adds listTree; v5 adds the in-process checkpoint snapshot; v6 adds host
+// directory browsing. Launch modes remain --serve-v3 / --watch-v3; envelopes
+// negotiate this version.
+export const GIT_HELPER_PROTOCOL_VERSION = 6;
 
 export const GIT_HELPER_BINARY_NAME = "poracode-git-helper";
 
@@ -21,7 +22,7 @@ export const GIT_HELPER_BINARY_NAME = "poracode-git-helper";
  * supports. Staging and runtime preflight reject anything older even when the
  * wire protocol matches, because behavior changes ship without a protocol bump.
  */
-export const GIT_HELPER_MINIMUM_HELPER_VERSION = "0.7.0";
+export const GIT_HELPER_MINIMUM_HELPER_VERSION = "0.8.0";
 
 export interface GitHelperHello {
   helper: string;
@@ -116,6 +117,14 @@ export interface GitHelperListTreeRequest {
   timeoutMs: number;
 }
 
+export interface GitHelperBrowseHostDirectoryRequest {
+  protocolVersion: typeof GIT_HELPER_PROTOCOL_VERSION;
+  id: number;
+  kind: "browseHostDirectory";
+  rootPath: string;
+  timeoutMs: number;
+}
+
 export interface GitHelperSearchFilesRequest {
   protocolVersion: typeof GIT_HELPER_PROTOCOL_VERSION;
   id: number;
@@ -158,6 +167,7 @@ export interface GitHelperCheckpointRequest {
 export type GitHelperRequest =
   | GitHelperStatusBatchRequest
   | GitHelperListTreeRequest
+  | GitHelperBrowseHostDirectoryRequest
   | GitHelperSearchTreeRequest
   | GitHelperSearchFilesRequest
   | GitHelperInvalidateSearchRequest
@@ -170,6 +180,8 @@ export interface GitHelperResponse {
   ok: boolean;
   statuses?: Record<string, NativeGitStatusEntry>;
   treeEntries?: ProjectTreeEntry[];
+  hostEntries?: HostDirectoryEntry[];
+  truncated?: boolean;
   fileEntries?: FileEntry[];
   totalIndexed?: number;
   commit?: string;

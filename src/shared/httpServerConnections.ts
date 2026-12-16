@@ -9,14 +9,18 @@ export class HttpServerConnections {
   private checkClosed: (() => void) | undefined;
 
   constructor(private readonly server: Server) {
-    server.on("connection", (socket) => {
+    const track = (socket: Socket) => {
       this.sockets.add(socket);
       socket.once("close", () => {
         this.sockets.delete(socket);
         this.checkClosed?.();
       });
       if (this.stopping) socket.destroy();
-    });
+    };
+    server.on("connection", track);
+    // Rust already parsed the public request. Never attach the Node HTTP
+    // parser to a channel carrying private length-prefixed messages.
+    server.on("applicationChannel", track);
   }
 
   /** Join any pending listen operation before calling this method. */

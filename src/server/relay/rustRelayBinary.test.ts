@@ -1,6 +1,6 @@
-import { existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { dirname, join, resolve } from "node:path";
+import { dirname, join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { tryResolveRelayBinary } from "./rustRelayBinary";
 
@@ -60,12 +60,15 @@ describe("tryResolveRelayBinary", () => {
     expect(tryResolveRelayBinary()).toBeUndefined();
   });
 
-  it("resolves the cargo debug build from the working directory", () => {
+  it("resolves the cargo debug build only from the source tree", () => {
     const root = temporaryDirectory();
     useWorkingDirectory(root);
     const binary = stageBinary(root, "native", "target", "debug");
+    expect(tryResolveRelayBinary(join(temporaryDirectory(), "lib"))).toBeUndefined();
+    mkdirSync(join(root, "native", "relay-server"));
+    writeFileSync(join(root, "native", "relay-server", "Cargo.toml"), "");
 
-    expect(tryResolveRelayBinary()).toBe(binary);
+    expect(tryResolveRelayBinary(join(root, "dist", "main"))).toBe(binary);
   });
 
   it("resolves a staged resources/relay artifact", () => {
@@ -73,7 +76,7 @@ describe("tryResolveRelayBinary", () => {
     useWorkingDirectory(root);
     const binary = stageBinary(root, "resources", "relay", stagedTargetId());
 
-    expect(tryResolveRelayBinary()).toBe(binary);
+    expect(tryResolveRelayBinary(join(root, "dist", "main"))).toBe(binary);
   });
 
   it("resolves a packaged relay under process.resourcesPath", () => {
@@ -88,17 +91,13 @@ describe("tryResolveRelayBinary", () => {
     });
     cleanups.push(() => Reflect.deleteProperty(process, "resourcesPath"));
 
-    expect(tryResolveRelayBinary()).toBe(binary);
+    expect(tryResolveRelayBinary(join(root, "dist", "main"))).toBe(binary);
   });
 
   it("returns undefined when no relay binary is available", () => {
     const root = temporaryDirectory();
     useWorkingDirectory(root);
-    // The install-root candidates still include this source checkout, so a
-    // staged repo artifact would legitimately win from any working directory.
-    const repoRoot = resolve(import.meta.dirname, "..", "..", "..");
-    const repoStaged = join(repoRoot, "resources", "relay", stagedTargetId(), binaryName());
 
-    expect(tryResolveRelayBinary()).toBe(existsSync(repoStaged) ? repoStaged : undefined);
+    expect(tryResolveRelayBinary(join(root, "dist", "main"))).toBeUndefined();
   });
 });

@@ -45,7 +45,7 @@ const manageExperiment = defineAppControlTool({
         throw new Error("Experiment workflows require the owning desktop client.");
       return ctx.experiments.run(args, ctx.identity.threadId);
     }
-    const { revision, experiments } = ctx.experiments.read();
+    const { revision, experiments } = await ctx.experiments.read();
     if (args.action === "list") {
       if (args.projectId) requireProject(ctx, args.projectId);
       const matches = Object.values(experiments)

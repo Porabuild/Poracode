@@ -1,12 +1,11 @@
 //! Versioned NDJSON wire surface for the WSL filesystem service.
 //!
-//! Request field names mirror the bridge's /v1/fs/* bodies so the Windows
-//! client translation is mechanical; error codes preserve the bridge's
-//! vocabulary because callers branch on them.
+//! Paths are relative to a distro-local root. The Windows client preserves
+//! filesystem error codes because callers branch on them.
 
 use serde::{Deserialize, Serialize};
 
-pub const WSLFS_PROTOCOL_VERSION: u32 = 1;
+pub const WSLFS_PROTOCOL_VERSION: u32 = 2;
 pub const HELLO_HELPER: &str = "poracode-wslfs";
 
 #[derive(Debug, Deserialize)]
@@ -37,6 +36,11 @@ pub struct FsRequest {
     pub follow: Option<bool>,
     #[serde(default)]
     pub include_child_count: Option<bool>,
+    pub max_entries: Option<usize>,
+    #[serde(default)]
+    pub ignore: Vec<String>,
+    pub file_name: Option<String>,
+    pub newest_first: Option<bool>,
 }
 
 #[derive(Debug, Serialize)]

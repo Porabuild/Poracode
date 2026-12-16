@@ -505,7 +505,7 @@ function updateSessionConfigInventory(
   event: RemoteBroadcastEvent,
 ): void {
   if (event.type === "thread-state") {
-    const thread = dbGetThread(event.threadId);
+    const thread = dbGetThread(event.threadId, "activity");
     if (!thread || (event.agentKind !== undefined && event.agentKind !== thread.agentKind)) return;
     host.sessionConfigInventory.observeThreadState({
       threadId: event.threadId,

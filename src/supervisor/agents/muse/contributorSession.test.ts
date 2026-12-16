@@ -19,13 +19,11 @@ const initialize = vi.hoisted(() =>
 );
 const spawnMuseServeHost = vi.hoisted(() => vi.fn<() => Promise<unknown>>());
 const disposeClient = vi.hoisted(() => vi.fn<() => void>());
-const terminate = vi.hoisted(() => vi.fn<() => Promise<void>>());
 const stopMuseServeHost = vi.hoisted(() => vi.fn<() => Promise<void>>());
 const resolveAgentBinaryPathMock = vi.hoisted(() => vi.fn<() => string | undefined>());
 
 let notificationHandler: ((method: string, params: Record<string, unknown>) => void) | undefined;
 
-vi.mock("@/shared/awaitProcessTermination", () => ({ awaitProcessTermination: terminate }));
 vi.mock("../binaryResolver", () => ({ resolveAgentBinaryPath: resolveAgentBinaryPathMock }));
 vi.mock("./msp/client", () => ({
   spawnMuseServeHost,
@@ -200,7 +198,6 @@ function rejectTurn(turnId = "turn-1", model = "muse-ember-2.0"): void {
 beforeEach(() => {
   vi.clearAllMocks();
   notificationHandler = undefined;
-  terminate.mockResolvedValue(undefined);
   stopMuseServeHost.mockResolvedValue(undefined);
   resolveAgentBinaryPathMock.mockReturnValue("/usr/bin/muse");
 });

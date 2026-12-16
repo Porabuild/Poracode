@@ -5,7 +5,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import type { ResolvedMcpServer } from "@/shared/contracts";
 import { createCommandCodeAdapter } from "./index";
 import { commandCodeMcpLaunch } from "./mcp";
-import { SkillsService } from "../../skills/SkillsService";
+import { createSkillsServiceForTest } from "../../skills/SkillsService.testFixtures";
 import { deployFilesToWslTempBase, removeWslStagedPath } from "../../wsl/wslDeploy";
 import { toWslUncPath } from "@/shared/wsl";
 
@@ -115,7 +115,7 @@ describe("Command Code launch integrations", () => {
     const project = join(root, "project");
     mkdirSync(project);
     const adapter = createCommandCodeAdapter();
-    const service = new SkillsService({
+    const service = createSkillsServiceForTest({
       adapters: new Map([["commandcode", adapter]]),
       homeDirectory: () => root,
       env: {},

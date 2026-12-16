@@ -3,10 +3,8 @@ import {
   type PrWatch,
   type ScheduledTaskConfig,
 } from "@/shared/contracts";
-import {
-  PrWatchExecutionAdmissionError,
-  type PrWatchExecutionSnapshot,
-} from "@/host/db/prWatchExecutionAdmission";
+import { type PrWatchExecutionSnapshot } from "@/host/db/watchAdmission";
+import { PrWatchExecutionAdmissionError } from "@/host/db/watchAdmission";
 import { hasUnsupportedSelectionBinding } from "@/shared/persistedSelectionBinding";
 import { sameReviewScope } from "@/shared/forgeRemote";
 import type { PrWatchStore } from "./PrWatchService";

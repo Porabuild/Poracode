@@ -119,6 +119,9 @@ describe("computer-use helper contract", () => {
     const originalOverride = process.env.PORACODE_COMPUTER_USE_HELPER_PATH;
     delete process.env.PORACODE_COMPUTER_USE_HELPER_PATH;
     try {
+      for (const platform of ["darwin", "win32", "linux"] as const) {
+        expect(isComputerUseBackendAvailable(helperRoot, platform, "arm64")).toBe(false);
+      }
       const targets = [
         { platform: "win32" as const, arch: "x64", id: "win32-x64", executable: true },
         { platform: "win32" as const, arch: "arm64", id: "win32-arm64", executable: true },
@@ -179,12 +182,9 @@ describe("computer-use helper contract", () => {
       expect(sharedPrepareSource).toContain(
         '{ arch: "arm64", id: "linux-arm64", triple: "aarch64-unknown-linux-musl" }',
       );
-      expect(prepareSource).toContain(
-        "Rust cargo/rustup is unavailable; computer use will be unavailable on Linux",
-      );
-      expect(prepareSource).toContain(
-        "Rust cargo/rustup is unavailable; computer use will use the legacy foreground driver",
-      );
+      expect(sharedPrepareSource).toContain("Rust cargo/rustup is required to build ");
+      expect(prepareSource).toContain('binaryName: "poracode-computer-use"');
+      expect(prepareSource).not.toContain("legacy foreground driver");
       expect(afterPackSource).toContain('if (archName !== "x64" && archName !== "arm64")');
       expect(artifactSource).toContain('linux: ["x64", "arm64"]');
     } finally {

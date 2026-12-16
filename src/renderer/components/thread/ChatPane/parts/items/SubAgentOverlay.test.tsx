@@ -2641,11 +2641,13 @@ describe("SubAgentContent", () => {
       render(content);
 
       expect(await screen.findByText("Cached response")).toBeInTheDocument();
-      const scroller = document.querySelector("[data-poracode-chat-scroller]")!;
-      // Give the virtual list a measurable viewport so reveal can settle before the watchdog.
-      Object.defineProperties(scroller, {
-        clientHeight: { configurable: true, value: 200 },
-        scrollHeight: { configurable: true, value: 200 },
+      // jsdom has no layout. Give the remounted viewport a stable measurement
+      // so reveal follows the normal frame path without the watchdog.
+      const scroller = document.querySelector<HTMLElement>("[data-poracode-chat-scroller]");
+      expect(scroller).not.toBeNull();
+      Object.defineProperties(scroller!, {
+        clientHeight: { configurable: true, value: 400 },
+        scrollHeight: { configurable: true, value: 400 },
       });
       await waitFor(() => expect(scroller).toHaveClass("opacity-100"));
       expect(screen.queryByRole("status")).not.toBeInTheDocument();

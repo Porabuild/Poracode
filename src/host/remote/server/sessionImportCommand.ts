@@ -1,25 +1,12 @@
 import { randomUUID } from "node:crypto";
 import type { ImportSessionThreadCommand, Thread } from "@/shared/contracts";
 import {
-  matchesImportedSession,
   type AppSessionImportInput,
   type AppSessionImportResult,
 } from "@/shared/contracts/sessionImport";
 import { msg } from "@/shared/messages";
-import {
-  dbDeleteThread,
-  dbGetProject,
-  dbGetThread,
-  dbGetThreads,
-  dbFlushThreadRuntimeWrites,
-  dbUpsertThread,
-  type CatalogIntentCommittedSignal,
-} from "@/host/db";
-import {
-  clearPendingSessionImport,
-  isSessionImportPending,
-  markSessionImportPending,
-} from "@/host/db/sessionImportJournal";
+import { dbFlushThreadRuntimeWrites, type CatalogIntentCommittedSignal } from "@/host/db";
+import { beginSessionImport, inspectSessionImport } from "@/host/db/sessionImportJournal";
 import { RemoteHttpError } from "../auth";
 import type { RemoteServerContext } from "./context";
 
@@ -51,10 +38,15 @@ function findPendingImport(
   );
 }
 
-function requireImportProject(projectId: string): void {
-  if (!dbGetProject(projectId)) {
+async function inspect(input: AppSessionImportInput, threadId?: string) {
+  const { projectExists, threadExists, existing } = await inspectSessionImport(input, threadId);
+  if (!projectExists)
     throw new RemoteHttpError("project_not_found", msg("remote.project.notFound"), 404);
-  }
+  if (threadExists)
+    throw new RemoteHttpError("thread_already_exists", msg("thread.alreadyExists"), 409);
+  if (existing?.pending)
+    throw new RemoteHttpError("session_import_in_progress", msg("sessionImport.inProgress"), 409);
+  return existing;
 }
 
 /**
@@ -70,20 +62,20 @@ export async function importRemoteSession(
   command: ImportSessionThreadCommand,
   onCatalogCommitted?: CatalogIntentCommittedSignal,
 ): Promise<void> {
-  requireImportProject(command.projectId);
   const pending = pendingImports(ctx);
-  if (pending.has(command.threadId) || dbGetThread(command.threadId)) {
+  if (pending.has(command.threadId)) {
     throw new RemoteHttpError("thread_already_exists", msg("thread.alreadyExists"), 409);
   }
   if (findPendingImport(ctx, command)) {
     throw new RemoteHttpError("session_import_in_progress", msg("sessionImport.inProgress"), 409);
   }
-  if (dbGetThreads().some((thread) => matchesImportedSession(command, thread))) {
-    throw new RemoteHttpError("session_already_imported", msg("thread.alreadyExists"), 409);
-  }
-  const completion = Promise.resolve().then(() =>
-    replayImportedSession(ctx, command, onCatalogCommitted),
-  );
+  // Reserve the source synchronously before yielding to the database.
+  const completion = Promise.resolve().then(async () => {
+    if (await inspect(command, command.threadId)) {
+      throw new RemoteHttpError("session_already_imported", msg("thread.alreadyExists"), 409);
+    }
+    await replayImportedSession(ctx, command, onCatalogCommitted);
+  });
   pending.set(command.threadId, { command, completion });
   try {
     await completion;
@@ -97,14 +89,10 @@ export async function importAppSession(
   ctx: RemoteServerContext,
   input: AppSessionImportInput,
 ): Promise<AppSessionImportResult> {
-  requireImportProject(input.projectId);
   const pending = findPendingImport(ctx, input);
   if (pending) await pending.completion;
-  const existing = dbGetThreads().find((thread) => matchesImportedSession(input, thread));
+  const existing = await inspect(input);
   if (existing) {
-    if (isSessionImportPending(existing.id)) {
-      throw new RemoteHttpError("session_import_in_progress", msg("sessionImport.inProgress"), 409);
-    }
     return { threadId: existing.id, projectId: existing.projectId, outcome: "existing" };
   }
   const threadId = randomUUID();
@@ -141,9 +129,8 @@ async function replayImportedSession(
     createdAt: now,
     updatedAt: now,
   };
-  markSessionImportPending(command.threadId, now);
+  const settle = await beginSessionImport(thread);
   try {
-    dbUpsertThread(thread, -Date.now());
     await ctx.options.callSupervisor("importSessionTranscript", {
       threadId: command.threadId,
       agentKind: command.agentKind,
@@ -151,13 +138,12 @@ async function replayImportedSession(
       providerSessionId: command.providerSessionId,
     });
     await dbFlushThreadRuntimeWrites(command.threadId);
-    clearPendingSessionImport(command.threadId);
   } catch (error) {
-    if (dbGetThread(command.threadId)?.config.importedFrom?.importedAt === now) {
-      dbDeleteThread(command.threadId);
-    }
-    clearPendingSessionImport(command.threadId);
+    await settle("abort");
     throw error;
   }
+  // A lost completion receipt may already have made this import permanent.
+  // Never compensate it by deleting the completed conversation.
+  await settle("complete");
   onCatalogCommitted?.();
 }

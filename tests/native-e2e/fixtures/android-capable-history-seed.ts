@@ -24,7 +24,8 @@
  */
 
 import { closeDatabase, getSqlite, initDatabase } from "@/host/db/connection";
-import { dbUpsertProject, dbUpsertThread } from "@/host/db/projectsThreads";
+import { dbUpsertThread } from "@/host/db/threadWrites.testFixtures";
+import { dbUpsertProject } from "@/host/db/projectWrites.testFixtures";
 import { dbApplyThreadRuntimeEvents, dbFlushThreadRuntimeWrites } from "@/host/db/runtimeItems";
 import {
   getRuntimeContamination,

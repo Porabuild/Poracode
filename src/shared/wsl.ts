@@ -9,18 +9,8 @@ const INTERNAL_WSL_DISTROS = new Set(["docker-desktop", "docker-desktop-data"]);
  * provider credentials.
  */
 export function isInternalWslDistro(name: string): boolean {
-  return INTERNAL_WSL_DISTROS.has(name.trim().toLowerCase());
-}
-
-export function stripNulChars(value: string): string {
-  return value.split("\0").join("");
-}
-
-export function normalizeWslListOutput(raw: string): string[] {
-  return stripNulChars(raw)
-    .split(/\r?\n/g)
-    .map((line) => line.trim())
-    .filter((line) => line.length > 0 && !isInternalWslDistro(line));
+  const normalized = name.trim().toLowerCase();
+  return INTERNAL_WSL_DISTROS.has(normalized);
 }
 
 export function toWslUncPath(distro: string, linuxPath: string): string {

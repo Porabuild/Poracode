@@ -8,6 +8,20 @@ For the longer-term ownership and migration contract, see
 [Rust migration](rust-migration.md). This guide remains the procedure for
 individual helpers.
 
+## Terminal bridge shutdown
+
+Desktop and standalone terminal panels use `poracode-execd --pty`. A
+`kill` frame with no signal retires the session, as does losing the
+owner's input stream. On POSIX the bridge sends a hangup, allows 400 ms
+for shell cleanup and escalates if the group leader remains. It reserves
+the PID until the last group signal, then reaps the leader and drains
+output. An explicit signal such as `SIGINT` only forwards that signal.
+The supervisor waits for the exit frame. A closed pipe alone cannot
+confirm exit. Windows retains native Job Object termination.
+
+After `bun run prepare:execd`, exercise both POSIX paths with
+`bun run vitest run --configLoader runner --config vitest.perf.config.ts src/perf/terminalRetirement.perf.test.ts`.
+
 ## When to write Rust
 
 - **New code is Rust by default** when it is a standalone executable (helper,
@@ -38,26 +52,43 @@ workload and again after an idle minute, because V8 heaps shrink late.
 
 ## Existing helpers
 
-| Crate                        | Binary                        | Role                                                                                             | Staged at                                       | Without a binary                                                                                             |
-| ---------------------------- | ----------------------------- | ------------------------------------------------------------------------------------------------ | ----------------------------------------------- | ------------------------------------------------------------------------------------------------------------ |
-| `native/computer-use-helper` | `poracode-computer-use`       | `computer_use` backends ([computer-use.md](computer-use.md))                                     | `resources/computer-use-helper/<target>/`       | legacy foreground driver (Windows, macOS)                                                                    |
-| `native/mcp-relay`           | `poracode-mcp-relay`          | MCP HTTP/HTTPS/SSE relay, stdio cwd launcher, and tool-filter/schema proxy                       | `resources/wsl-helpers/mcp-relay/<target>/`     | MCP relay action fails closed; the app still launches                                                        |
-| `native/chrome-native-host`  | `poracode-chrome-native-host` | Chrome native-messaging host returning live bridge tokens to the pinned extension ID             | `resources/chrome-native-host/<target>/`        | generated Node native host script and launcher                                                               |
-| `native/git-helper`          | `poracode-git-helper`         | local Git status/search/listing, command execution (`--exec-v1`), and scoped filesystem watching | `resources/wsl-helpers/git-helper/<target>/`    | status/search/listing/exec use TypeScript fallbacks; local filesystem watching is unavailable (fails closed) |
-| `native/poracode-hook`       | `poracode-hook`               | provider-neutral hook envelope forwarder: stdin JSONL to HTTP intent                             | `resources/wsl-helpers/hook/<target>/`          | provider hooks use the Node `forward.mjs` runtime                                                            |
-| `native/usage-scanner`       | `poracode-usage-scanner`      | provider-neutral streaming JSONL usage and cost scanner (`--scan`)                               | `resources/wsl-helpers/usage-scanner/<target>/` | estimated cost falls back to the TypeScript scanner                                                          |
-| `native/hostdb-writer`       | `poracode-hostdb-writer`      | SQLite migration engine and live runtime-event writer (`--migrate`, `--serve`)                   | `resources/hostdb-writer/<target>/`             | TypeScript migrations and synchronous writes remain the fallback                                             |
-| `native/hostd`               | `poracode-hostd`              | experimental standalone host daemon: auth/HTTP/WebSocket/static web plus embedded hostdb reads   | `resources/hostd/<target>/`                     | TypeScript host remains the control plane                                                                    |
-| `native/relay-server`        | `poracode-relay`              | self-hostable relay: host control socket plus visitor HTTP/WebSocket tunneling                   | `resources/relay/<target>/`                     | Node relay (`src/server/relay/cli.ts`) remains available                                                     |
-| `native/poracode-cli`        | `poracode-cli`                | standalone `poracode` CLI entrypoint: command parsing and server lifecycle                       | `resources/cli/<target>/`                       | Node CLI (`packages/poracode-cli`) remains the entrypoint                                                    |
+| Crate                               | Binary                                                      | Role                                                                                                                                                                 | Staged at                                        | Without a binary                                                                                              |
+| ----------------------------------- | ----------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------ | ------------------------------------------------------------------------------------------------------------- |
+| `native/computer-use-helper`        | `poracode-computer-use`                                     | `computer_use` backends ([computer-use.md](computer-use.md))                                                                                                         | `resources/computer-use-helper/<target>/`        | Computer Use is unavailable                                                                                   |
+| `native/locked-computer-use`        | `PoracodeLockedUse.bundle`, `locked-computer-use-installer` | macOS SecurityAgent authorization plug-in and root installer for Locked Computer Use                                                                                 | `resources/locked-computer-use/`                 | Locked Computer Use macOS plug-in is unavailable                                                              |
+| `native/execd`                      | `execd-v1` / `execd-v1.exe`                                 | Managed process and PTY executor (`--pty`, `--serve`, `PORACODE_EXECD_BINARY_FRAMING=1` binary frames with NDJSON fallback)                                          | `resources/execd/<target>/`                      | Terminal and controlled process custody fail closed                                                           |
+| `native/pty-job-owner`              | `pty-job-owner-v1.exe`                                      | Windows kernel Job Object owner for terminal PTYs (`--pty-job-v1`)                                                                                                   | `resources/pty-job-owner/win32-<arch>/`          | Required on Windows desktop and standalone builds                                                             |
+| `native/server-service-launcher`    | `service-launcher-v1.exe`                                   | Windows standalone server service launcher (`--run-v1`)                                                                                                              | `resources/service-launcher/win32-<arch>/`       | Windows standalone service mode is unavailable                                                                |
+| `native/credstore`                  | `poracode-credstore`                                        | OS-native credential custody (macOS Keychain, Windows DPAPI, Linux Secret Service)                                                                                   | `resources/credstore/<target>/`                  | Credential migration and native secret storage fail closed                                                    |
+| `native/mcp-relay`                  | `poracode-mcp-relay`                                        | MCP HTTP/HTTPS/SSE relay, stdio cwd launcher, probe (`--probe`), and tool-filter/schema proxy                                                                        | `resources/wsl-helpers/mcp-relay/<target>/`      | MCP relay action fails closed; the app still launches                                                         |
+| `native/chrome-native-host`         | `poracode-chrome-native-host`                               | Chrome native-messaging host returning live bridge tokens to the pinned extension ID                                                                                 | `resources/chrome-native-host/<target>/`         | registration fails without writing a launcher                                                                 |
+| `native/git-helper`                 | `poracode-git-helper`                                       | local Git status/search/listing/checkpoint (`--serve-v3`, protocol `6` / `0.8.0`), command execution (`--exec-v1`), and scoped watcher (`--watch-v3`)                | `resources/wsl-helpers/git-helper/<target>/`     | status/search/listing/exec use TypeScript fallbacks; local filesystem watching is unavailable (fails closed)  |
+| `native/poracode-hook`              | `poracode-hook`                                             | provider-neutral hook envelope forwarder: stdin JSONL to HTTP intent                                                                                                 | `resources/wsl-helpers/hook/<target>/`           | required for command-based provider hooks                                                                     |
+| `native/usage-scanner`              | `poracode-usage-scanner`                                    | provider-neutral streaming JSONL usage and cost scanner (`--scan`, `USAGE_SCANNER_PROTOCOL_VERSION = 2`)                                                             | `resources/wsl-helpers/usage-scanner/<target>/`  | cost estimate throws / unavailable (no JS scan fallback); provider API usage still available                  |
+| `native/wslfs`                      | `poracode-wslfs`                                            | WSL distro filesystem service (`--serve-v2`, `WSLFS_PROTOCOL_VERSION = 2`)                                                                                           | `resources/wsl-helpers/wslfs/linux-<arch>/`      | Distro pinned unsupported; filesystem verbs fall back to the `poracode-wslexec` bridge                        |
+| `native/wslexec`                    | `poracode-wslexec`                                          | WSL command execution custody and bridge (`--serve-v1`, `--serve-v2`, replacing retired `bridge.mjs`)                                                                | `resources/wsl-helpers/wslexec/linux-<arch>/`    | Distro pinned unsupported; controlled WSL terminal execution refuses cleanly                                  |
+| `native/crates/poracode-forge-http` | `poracode-forge-http`                                       | bounded no-redirect HTTPS transport for WSL forge calls (`--forge-http-stdio`) and shared TLS/HTTP crate linked by `poracode-hostd`                                  | `resources/wsl-helpers/forge-http/linux-<arch>/` | WSL forge HTTP requests fail closed                                                                           |
+| `native/hostdb-writer`              | `poracode-hostdb-writer`                                    | SQLite migration engine, live runtime-event writer, Chromium import (`--chromium-import-stdio`), session export, and transfer import (`--migrate`, `--serve`)        | `resources/hostdb-writer/<target>/`              | embedded in `poracode-hostd` for managed host DB; Chromium import, native transfer, and export require helper |
+| `native/hostd`                      | `poracode-hostd`                                            | managed profile owner (`--own-desktop-v2`, `--own-headless-v1`), `--managed-stdio-v2` DB/host ops, `--tls-probe-stdio`, `--shell-listeners-v1`, standalone `--serve` | `resources/hostd/<target>/`                      | desktop and server startup fail                                                                               |
+| `native/relay-server`               | `poracode-relay`                                            | self-hostable relay: host control socket plus visitor HTTP/WebSocket tunneling                                                                                       | `resources/relay/<target>/`                      | relay startup fails                                                                                           |
+| `native/poracode-cli`               | `poracode-cli`                                              | standalone `poracode` CLI entrypoint: command parsing and server lifecycle                                                                                           | `resources/cli/<target>/`                        | Node CLI (`packages/poracode-cli`) remains the entrypoint                                                     |
 
 Targets are `darwin-universal` (lipo of x86_64 and aarch64), `win32-x64`,
-`win32-arm64`, `linux-x64`, and `linux-arm64` (static musl). The Linux x64 MCP
-relay is also packaged into Windows desktop builds for x64 WSL distros and
-Linux SSH runtime archives. Standalone server tarballs currently bundle the
-`linux-x64` helpers. MCP relay modes have no JavaScript fallback: a missing or
-incompatible relay fails that MCP operation closed without preventing app
-launch. Git operations in WSL continue through the existing bridge.
+`win32-arm64`, `linux-x64`, and `linux-arm64` (static musl; `execd` uses glibc
+`*-unknown-linux-gnu` builds). Windows desktop builds stage both `linux-x64`
+and `linux-arm64` binaries for WSL helpers (`wslfs`, `wslexec`, `mcp-relay`,
+`hook`, and `forge-http`), and Linux SSH runtime archives exclude `darwin-*`
+WSL helper directories while keeping Linux helpers. Standalone server tarballs
+(`scripts/verify-server-tarball-contents.mjs`) stage and verify per-target
+binaries across `darwin-*` (`darwin-universal`), `win32-{x64,arm64}`,
+`linux-{x64,arm64}`, and `linuxmusl-{x64,arm64}` (reusing `linux-<arch>`),
+covering `execd`, `credstore`, `hostd`, `hostdb-writer`, `usage-scanner`,
+`hook`, `mcp-relay`, `git-helper`, and `chrome-native-host` (plus
+`service-launcher` and `pty-job-owner` on Windows). MCP relay and usage scanner
+modes have no JavaScript fallback: a missing or incompatible binary fails that
+operation closed without preventing app launch. WSL filesystem and command
+bridges run natively via `poracode-wslfs` and `poracode-wslexec` (`bridge.mjs`
+is deleted), while WSL Git commands continue through the WSL bridge transport.
 
 The crates share `native/Cargo.toml`, `native/Cargo.lock`, the pinned Rust
 toolchain, and the default `native/target` build directory. Git history retains
@@ -109,11 +140,15 @@ the TypeScript parity tests that need its freshly built binary.
    --check`, `clippy -D warnings`, `test`, `doc`, and `cargo deny` on Linux,
    Windows, and macOS, and add it to `ci_gate`. Packaging workflows run only for
    nightly and release builds, so run the prepare script locally before pushing.
-6. **Runtime.** Resolve the staged binary for the host target, and define the
-   no-binary behavior explicitly. A missing binary must never fail application
-   launch. Prefer a qualified fallback for core behavior; where no fallback can
-   preserve the same correctness or custody contract, fail only that feature
-   closed and document the refusal in the helper table and versioning inventory.
+6. **Runtime.** Require native helpers at build time. A missing or incompatible
+   host daemon must stop startup before database work begins. For independent
+   features, report unavailability and avoid retrying through an older driver.
+   `ExecdExecutorService` enables binary PTY framing via
+   `PORACODE_EXECD_BINARY_FRAMING=1` (`native/execd/src/protocol.rs` keeps
+   NDJSON fallback only for older peers); retired rollout flags
+   (`PORACODE_RUST_MIGRATE`, `PORACODE_CONTROLLED_*`, etc.) are prohibited and
+   enforced by `scripts/rust-closure-audit.mjs`. Document each behavior in the
+   helper table and versioning inventory.
 7. **Versioning.** Add the helper to the deployed-helper inventory in
    [versioning.md](versioning.md).
 8. **Tests.** Write Rust unit tests and integration tests that run the built

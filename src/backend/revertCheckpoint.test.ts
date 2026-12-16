@@ -1,36 +1,21 @@
+import { dbAppendThreadCompletedTurn } from "@/host/db/runtimeMutations.testFixtures";
+import { OfflineBackendHostCore } from "./BackendHostCore.testFixtures";
+import { startNativeTestWriter } from "@/host/db/nativeWriter.testFixtures";
+import { initDatabase, getSqlite } from "@/host/db/connection";
+import {
+  notePendingThreadActivity,
+  retirePendingThreadState,
+} from "@/host/remote/server/pendingInterruptedTurns";
+import { closeAsyncDatabaseWrites, getAsyncDatabaseWrites } from "@/host/db/asyncWrites";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import type { SupervisorEvent } from "@/shared/ipc";
 
-type SupervisorCall = { type: string; payload: Record<string, unknown> };
-
-const supervisorHarness = vi.hoisted(() => {
-  const state = {
-    calls: [] as SupervisorCall[],
-    /** Scripted behavior per procedure name; defaults to resolved success. */
-    handlers: new Map<string, (payload: Record<string, unknown>) => Promise<unknown>>(),
-  };
-  return state;
-});
-
-vi.mock("@/host/supervisor/SupervisorClient", () => ({
-  SupervisorClient: class {
-    start = vi.fn<() => void>();
-    dispose = vi.fn<() => void>();
-    async call(type: string, payload: Record<string, unknown>): Promise<unknown> {
-      supervisorHarness.calls.push({ type, payload });
-      const handler = supervisorHarness.handlers.get(type);
-      if (!handler) return undefined;
-      return handler(payload);
-    }
-  },
-}));
-
-import { closeDatabase, dbClaimCheckpointRevertOperation, initDatabase } from "@/host/db";
+import { closeDatabase } from "@/host/db";
 import {
-  BackendHostCore,
+  type BackendHostCore,
   RevertCheckpointRefusedError,
   type RevertCheckpointResult,
 } from "./BackendHostCore";
@@ -39,14 +24,19 @@ import {
   createClosedDatabaseTemplate,
   type ClosedDatabaseTemplate,
 } from "@/host/db/migratedDatabase.testFixtures";
-import {
-  dbAppendThreadCompletedTurn,
-  dbApplyThreadRuntimeEvents,
-  dbGetThreadRuntimeItems,
-} from "@/host/db/runtimeItems";
-import { dbUpsertProject, dbUpsertThread, dbGetThread } from "@/host/db/projectsThreads";
+import { dbApplyThreadRuntimeEvents, dbGetThreadRuntimeItems } from "@/host/db/runtimeItems";
+import { dbGetThread } from "@/host/db/projectsThreads.testFixtures";
+import { dbUpsertThread } from "@/host/db/threadWrites.testFixtures";
+import { dbUpsertProject } from "@/host/db/projectWrites.testFixtures";
 import type { ProviderRevertAnchor, Thread } from "@/shared/contracts";
 import type { ProjectLocation } from "@/shared/contracts/common";
+
+type SupervisorCall = { type: string; payload: Record<string, unknown> };
+
+const supervisorHarness = {
+  calls: [] as SupervisorCall[],
+  handlers: new Map<string, (payload: Record<string, unknown>) => Promise<unknown>>(),
+};
 
 const location: ProjectLocation = { kind: "posix", path: "/tmp/revert-project" };
 
@@ -62,8 +52,8 @@ const CLAUDE_ANCHOR: ProviderRevertAnchor = {
   data: { resumeSessionAt: "assistant-uuid-1", remainingTurns: 1 },
 };
 
-const makeHost = (onEvent: (event: SupervisorEvent) => void): BackendHostCore =>
-  new BackendHostCore({
+const makeHost = async (onEvent: (event: SupervisorEvent) => void) => {
+  const instance = new OfflineBackendHostCore({
     baseDir: dir,
     dbPath: join(dir, "state.sqlite"),
     supervisor: {
@@ -76,6 +66,15 @@ const makeHost = (onEvent: (event: SupervisorEvent) => void): BackendHostCore =>
     onEvent,
     onReset: vi.fn<() => void>(),
   });
+  // Keep the real per-thread queue and shutdown behavior. Only stub the provider boundary.
+  vi.spyOn(instance.supervisorClient, "call").mockImplementation(async (type, raw) => {
+    const payload = raw as Record<string, unknown>;
+    supervisorHarness.calls.push({ type, payload });
+    return (await supervisorHarness.handlers.get(type)?.(payload)) as never;
+  });
+  await startNativeTestWriter(join(dir, "state.sqlite"));
+  return instance;
+};
 
 const anchorCalls = () => supervisorHarness.calls.filter((c) => c.type === "createRevertAnchor");
 const restoreCalls = () =>
@@ -95,18 +94,13 @@ let dir = "";
 let events: SupervisorEvent[] = [];
 let host: BackendHostCore | null = null;
 
-const reopenDatabase = (): void => {
-  closeDatabase();
-  initDatabase(join(dir, "state.sqlite"));
-};
-
 describe.skipIf(!sqliteAvailable)("BackendHostCore.revertCheckpoint", () => {
   let template: ClosedDatabaseTemplate;
   beforeAll(() => {
     template = createClosedDatabaseTemplate(nativeBindingEnv);
     return () => template.cleanup();
   });
-  beforeEach(() => {
+  beforeEach(async () => {
     if (nativeBindingEnv) {
       process.env.PORACODE_BETTER_SQLITE3_NATIVE_BINDING = nativeBindingEnv;
     }
@@ -126,7 +120,7 @@ describe.skipIf(!sqliteAvailable)("BackendHostCore.revertCheckpoint", () => {
     supervisorHarness.handlers.clear();
     installAnchorProvider();
     closeDatabase();
-    host = makeHost((event) => events.push(event));
+    host = await makeHost((event) => events.push(event));
   });
 
   afterEach(async () => {
@@ -164,6 +158,114 @@ describe.skipIf(!sqliteAvailable)("BackendHostCore.revertCheckpoint", () => {
       });
     }
   };
+
+  it.each(["anchored", "providerCompleted", "filesCompleted"])(
+    "stops after losing the %s receipt and resumes at the durable phase",
+    async (field) => {
+      seedThread({ status: "idle" });
+      seedTranscript(1);
+      const input = revertInput("lost-" + field);
+      const writer = getAsyncDatabaseWrites()!;
+      const execute = writer.executeOp.bind(writer);
+      const spy = vi.spyOn(writer, "executeOp").mockImplementation(async (op, params) => {
+        const result = await execute(op, params);
+        if (op === "advance_checkpoint_revert" && (params.event as { kind: string }).kind === field)
+          throw new Error("lost phase receipt");
+        return result;
+      });
+      try {
+        await expect(host!.revertCheckpoint(input)).rejects.toThrow("lost phase receipt");
+      } finally {
+        spy.mockRestore();
+      }
+      const fileCalls = () =>
+        supervisorHarness.calls.filter((c) => c.type === "restoreFileCheckpoint");
+      expect(restoreCalls()).toHaveLength(field === "anchored" ? 0 : 1);
+      expect(fileCalls()).toHaveLength(field === "filesCompleted" ? 1 : 0);
+      expect(truncateEvents()).toHaveLength(0);
+      expect((await host!.revertCheckpoint(input)).outcome).toBe("completed");
+      expect(anchorCalls()).toHaveLength(1);
+      expect(restoreCalls()).toHaveLength(1);
+      expect(fileCalls()).toHaveLength(1);
+      expect(truncateEvents()).toHaveLength(1);
+    },
+  );
+
+  it("never re-truncates work appended after a lost settlement reply", async () => {
+    seedThread({ status: "idle" });
+    seedTranscript(1);
+    const input = revertInput("lost-confirmation");
+    const writer = getAsyncDatabaseWrites()!;
+    const execute = writer.executeOp.bind(writer);
+    const spy = vi.spyOn(writer, "executeOp").mockImplementation(async (op, params) => {
+      const result = await execute(op, params);
+      if (op === "finish_checkpoint_revert") throw new Error("lost settlement reply");
+      return result;
+    });
+    await expect(host!.revertCheckpoint(input)).rejects.toThrow("lost settlement reply");
+    spy.mockRestore();
+    expect(truncateEvents()).toHaveLength(0);
+    dbApplyThreadRuntimeEvents("thread-1", [
+      {
+        type: "item.started",
+        threadId: "thread-1",
+        itemId: "new-work",
+        itemType: "assistant_message",
+      },
+    ]);
+    const replay = await host!.revertCheckpoint(input);
+    expect(replay).toMatchObject({
+      outcome: "completed",
+      replayed: true,
+      removedCompletedTurnAnchors: ["item-1"],
+    });
+    expect(restoreCalls()).toHaveLength(1);
+    expect(truncateEvents()).toHaveLength(0);
+    expect((await dbGetThreadRuntimeItems("thread-1")).map((item) => item.id)).toEqual([
+      "root",
+      "checkpoint",
+      "new-work",
+    ]);
+  });
+
+  it("refuses a missing owner before provider effects or local truncation", async () => {
+    seedThread({ status: "idle" });
+    seedTranscript(1);
+    await dbGetThreadRuntimeItems("thread-1");
+    await closeAsyncDatabaseWrites();
+    await expect(host!.revertCheckpoint(revertInput("no-owner"))).rejects.toThrow(
+      "Native host unavailable",
+    );
+    await expect(host!.truncateThreadRuntime("thread-1", "checkpoint")).rejects.toThrow(
+      "Native host unavailable",
+    );
+    expect(supervisorHarness.calls).toHaveLength(0);
+    expect(getSqlite().prepare("SELECT count(*) AS n FROM thread_runtime_items").get()).toEqual({
+      n: 4,
+    });
+  });
+
+  it("waits for the native receipt and publishes exactly once across queued truncates", async () => {
+    seedThread({ status: "idle" });
+    seedTranscript(2);
+    const execute = vi.spyOn(getAsyncDatabaseWrites()!, "executeOp");
+    const [first, second] = await Promise.all([
+      host!.truncateThreadRuntime("thread-1", "checkpoint"),
+      host!.truncateThreadRuntime("thread-1", "checkpoint"),
+    ]);
+    expect(execute).toHaveBeenCalledWith("truncate_thread_runtime_after", {
+      threadId: "thread-1",
+      itemId: "checkpoint",
+    });
+    expect(first.truncated).toBe(true);
+    expect(first.removedCompletedTurnAnchors.sort()).toEqual(["item-1", "item-3"]);
+    expect(second.truncated).toBe(false);
+    expect(truncateEvents()).toHaveLength(1);
+    expect((await dbGetThreadRuntimeItems("thread-1")).map((item) => item.id)).toEqual([
+      "root",
+      "checkpoint",
+    ]);
+  });
 
   it("restores files in the persisted worktree when no path is supplied by the caller", async () => {
     const worktreePath = "/tmp/revert-worktree";
@@ -224,17 +326,26 @@ describe.skipIf(!sqliteAvailable)("BackendHostCore.revertCheckpoint", () => {
     const operation = host!.revertCheckpoint(revertInput("shutdown-held-restore"));
     await vi.waitFor(() => expect(finishRestore).toBeTypeOf("function"));
 
+    // A synchronous admission failure cannot orphan the earlier restore.
+    vi.spyOn(host!.supervisorClient, "runThreadMutation").mockImplementationOnce(() => {
+      throw new Error("coordinator closed");
+    });
+    await expect(host!.revertCheckpoint(revertInput("rejected"))).rejects.toThrow(
+      "coordinator closed",
+    );
     let disposed = false;
     const disposal = host!.dispose().then(() => {
       disposed = true;
     });
-    await Promise.resolve();
+    await new Promise<void>((resolve) => setImmediate(resolve));
     expect(disposed).toBe(false);
     expect(dbGetThread("thread-1")?.id).toBe("thread-1");
     await expect(host!.revertCheckpoint(revertInput("late-after-shutdown"))).rejects.toThrow(
       "shutting down",
     );
-    expect(() => host!.truncateThreadRuntime("thread-1", "checkpoint")).toThrow("shutting down");
+    await expect(host!.truncateThreadRuntime("thread-1", "checkpoint")).rejects.toThrow(
+      "shutting down",
+    );
 
     finishRestore();
     await expect(operation).resolves.toMatchObject({
@@ -246,6 +357,67 @@ describe.skipIf(!sqliteAvailable)("BackendHostCore.revertCheckpoint", () => {
     expect(() => dbGetThread("thread-1")).toThrow(/Database not initialized/i);
   });
 
+  it("protects newly admitted work before the state write is durable", async () => {
+    const thread = seedThread({ status: "idle" });
+    seedTranscript(1);
+    notePendingThreadActivity(thread.id, {
+      agentKind: thread.agentKind,
+      status: "working",
+      attention: "working",
+    });
+    try {
+      await expect(host!.truncateThreadRuntime(thread.id, "checkpoint")).rejects.toMatchObject({
+        reason: "THREAD_TURN_ACTIVE",
+      });
+      await expect(host!.revertCheckpoint(revertInput("pending-owner"))).rejects.toMatchObject({
+        reason: "THREAD_TURN_ACTIVE",
+      });
+      expect(supervisorHarness.calls).toHaveLength(0);
+      expect(truncateEvents()).toHaveLength(0);
+      expect(await dbGetThreadRuntimeItems(thread.id)).toHaveLength(4);
+    } finally {
+      retirePendingThreadState(thread.id);
+    }
+  });
+
+  it.each(["createRevertAnchor", "restoreToRevertAnchor"])(
+    "stops before the next effect when work starts during %s",
+    async (procedure) => {
+      const thread = seedThread({ status: "idle" });
+      seedTranscript(1);
+      supervisorHarness.handlers.set(procedure, async () => {
+        notePendingThreadActivity(thread.id, {
+          agentKind: thread.agentKind,
+          status: "working",
+          attention: "working",
+        });
+        return { anchor: CLAUDE_ANCHOR };
+      });
+      try {
+        await expect(host!.revertCheckpoint(revertInput("busy-restore"))).rejects.toMatchObject({
+          reason: "THREAD_TURN_ACTIVE",
+        });
+        expect(restoreCalls()).toHaveLength(procedure === "createRevertAnchor" ? 0 : 1);
+        expect(supervisorHarness.calls.some((c) => c.type === "restoreFileCheckpoint")).toBe(false);
+        expect(truncateEvents()).toHaveLength(0);
+        expect(await dbGetThreadRuntimeItems(thread.id)).toHaveLength(4);
+      } finally {
+        retirePendingThreadState(thread.id);
+      }
+    },
+  );
+
+  it("refuses a malformed anchor without issuing relative rollback or changing the transcript", async () => {
+    seedThread({ status: "idle" });
+    seedTranscript(1);
+    supervisorHarness.handlers.set("createRevertAnchor", async () => ({}));
+    await expect(host!.revertCheckpoint(revertInput("missing-anchor"))).rejects.toMatchObject({
+      name: "ZodError",
+    });
+    expect(supervisorHarness.calls.map((c) => c.type)).toEqual(["createRevertAnchor"]);
+    expect(await dbGetThreadRuntimeItems("thread-1")).toHaveLength(4);
+  });
+
   it("refuses a revert while the thread is working without touching the journal", async () => {
     seedThread({ status: "working" });
     await expect(host!.revertCheckpoint(revertInput("op-busy"))).rejects.toMatchObject({
@@ -255,17 +427,19 @@ describe.skipIf(!sqliteAvailable)("BackendHostCore.revertCheckpoint", () => {
     expect(events).toHaveLength(0);
     const refused = host!.revertCheckpoint(revertInput("op-busy"));
     await expect(refused).rejects.toBeInstanceOf(RevertCheckpointRefusedError);
-    void dbClaimCheckpointRevertOperation; // type-surface parity with the journal module
+    expect(
+      getSqlite().prepare("SELECT count(*) AS n FROM checkpoint_revert_operations").get(),
+    ).toEqual({ n: 0 });
   });
 
   it("journals the anchor before the restore side effect, and a resumed attempt re-restores the SAME anchor without re-creating it", async () => {
     seedThread({ status: "idle" });
     seedTranscript(1);
     let restoreFail = true;
-    let filesFail = true;
     supervisorHarness.handlers.set("restoreToRevertAnchor", async () => {
       if (restoreFail) {
         // Recycle the DB handle like a crash after the anchor was journalled.
+        await closeAsyncDatabaseWrites();
         closeDatabase();
         initDatabase(join(dir, "state.sqlite"));
         restoreFail = false;
@@ -273,25 +447,29 @@ describe.skipIf(!sqliteAvailable)("BackendHostCore.revertCheckpoint", () => {
       }
       return undefined;
     });
-    supervisorHarness.handlers.set("restoreFileCheckpoint", async () => {
-      if (filesFail) {
-        filesFail = false;
-        throw new Error("git restore failed");
-      }
-      return undefined;
+    await expect(host!.revertCheckpoint(revertInput("op-anchor-crash"))).rejects.toThrow(
+      "Native host unavailable",
+    );
+    expect(
+      getSqlite()
+        .prepare(
+          "SELECT provider_anchor_json, provider_phase, files_phase, outcome FROM checkpoint_revert_operations WHERE operation_key = ?",
+        )
+        .get("op-anchor-crash"),
+    ).toEqual({
+      provider_anchor_json: JSON.stringify(CLAUDE_ANCHOR),
+      provider_phase: "pending",
+      files_phase: "pending",
+      outcome: "running",
     });
-    // Restore failed (anchor already journalled) AND files failed, so the
-    // compound settles `failed` and the journal row stays resumable.
-    const first = await host!.revertCheckpoint(revertInput("op-anchor-crash"));
-    expect(first.outcome).toBe("failed");
-    expect(first.providerPhase).toBe("failed");
-    expect(first.filesPhase).toBe("failed");
+    expect(supervisorHarness.calls.some((c) => c.type === "restoreFileCheckpoint")).toBe(false);
     expect(anchorCalls()).toHaveLength(1);
     expect(truncateEvents()).toHaveLength(0);
 
-    reopenDatabase();
+    await host!.dispose();
+    host = null;
     closeDatabase();
-    const restarted = makeHost((event) => events.push(event));
+    const restarted = await makeHost((event) => events.push(event));
     try {
       const resumed = await restarted.revertCheckpoint(revertInput("op-anchor-crash"));
       expect(resumed.replayed).toBe(false);
@@ -305,6 +483,45 @@ describe.skipIf(!sqliteAvailable)("BackendHostCore.revertCheckpoint", () => {
     } finally {
       await restarted.dispose();
     }
+  });
+
+  it("releases a relative reservation only when admission refused it before dispatch", async () => {
+    const thread = seedThread({ status: "idle" });
+    seedTranscript(1);
+    supervisorHarness.handlers.set("createRevertAnchor", async () => {
+      throw new Error("Provider does not support revert anchors.");
+    });
+    const input = revertInput("relative-refused");
+    const writer = getAsyncDatabaseWrites()!;
+    const execute = writer.executeOp.bind(writer);
+    const spy = vi.spyOn(writer, "executeOp").mockImplementation(async (op, params) => {
+      const result = await execute(op, params);
+      if (
+        op === "advance_checkpoint_revert" &&
+        (params.event as { kind: string }).kind === "unsupported"
+      ) {
+        notePendingThreadActivity(thread.id, {
+          agentKind: thread.agentKind,
+          status: "working",
+          attention: "working",
+        });
+      }
+      return result;
+    });
+    try {
+      await expect(host!.revertCheckpoint(input)).rejects.toMatchObject({
+        reason: "THREAD_TURN_ACTIVE",
+      });
+      expect(providerCalls()).toHaveLength(0);
+      expect(truncateEvents()).toHaveLength(0);
+    } finally {
+      spy.mockRestore();
+      retirePendingThreadState(thread.id);
+    }
+    const resumed = await host!.revertCheckpoint(input);
+    expect(resumed.providerPhase).toBe("completed");
+    expect(providerCalls()).toHaveLength(1);
+    expect(truncateEvents()).toHaveLength(1);
   });
 
   it("falls back to the legacy relative rollback when the provider declares no anchor support", async () => {
@@ -389,21 +606,34 @@ describe.skipIf(!sqliteAvailable)("BackendHostCore.revertCheckpoint", () => {
       if (filesFail) {
         // Recycle the database handle like a crash would, leaving the journal
         // row (with its frozen plan and provider receipt) on disk.
+        await closeAsyncDatabaseWrites();
         closeDatabase();
         initDatabase(join(dir, "state.sqlite"));
         throw new Error("interrupted after provider phase");
       }
       return undefined;
     });
-    const first = await host!.revertCheckpoint(revertInput("op-crash"));
-    expect(first.outcome).toBe("failed");
-    expect(first.providerPhase).toBe("completed");
+    await expect(host!.revertCheckpoint(revertInput("op-crash"))).rejects.toThrow(
+      "Native host unavailable",
+    );
+    expect(
+      getSqlite()
+        .prepare(
+          "SELECT provider_phase, files_phase, outcome FROM checkpoint_revert_operations WHERE operation_key = ?",
+        )
+        .get("op-crash"),
+    ).toEqual({
+      provider_phase: "completed",
+      files_phase: "pending",
+      outcome: "running",
+    });
     filesFail = false;
-    reopenDatabase();
+    await host!.dispose();
+    host = null;
 
     // A restarted host picks the operation back up from the journal.
     closeDatabase();
-    const restarted = makeHost((event) => events.push(event));
+    const restarted = await makeHost((event) => events.push(event));
     try {
       const resumed = await restarted.revertCheckpoint(revertInput("op-crash"));
       expect(resumed.replayed).toBe(false);
@@ -438,9 +668,10 @@ describe.skipIf(!sqliteAvailable)("BackendHostCore.revertCheckpoint", () => {
     expect(first.outcome).toBe("completed");
     const callsAfterFirst = supervisorHarness.calls.length;
 
-    reopenDatabase();
+    await host!.dispose();
+    host = null;
     closeDatabase();
-    const restarted = makeHost((event) => events.push(event));
+    const restarted = await makeHost((event) => events.push(event));
     try {
       // A retry with an unchanged transcript serves the stored receipt: no
       // provider round-trip and no second truncation event.
@@ -599,7 +830,7 @@ describe.skipIf(!sqliteAvailable)("BackendHostCore.revertCheckpoint", () => {
     });
     const first = host!.revertCheckpoint(revertInput("op-first"));
     const second = host!.revertCheckpoint(revertInput("op-second"));
-    await new Promise((r) => setTimeout(r, 50));
+    await vi.waitFor(() => expect(releaseFirst).toBeTypeOf("function"));
     expect(restoreCalls()).toHaveLength(1);
     releaseFirst?.();
     const [firstResult, secondResult] = await Promise.all([first, second]);

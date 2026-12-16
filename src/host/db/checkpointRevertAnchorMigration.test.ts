@@ -7,7 +7,7 @@ import { closeDatabase, initDatabase } from "./connection";
 import {
   dbGetCheckpointRevertOperation,
   dbUpdateCheckpointRevertPhases,
-} from "./checkpointRevertOperations";
+} from "@/host/db/checkpointRevert.testFixtures";
 
 const serverNativeBinding = join(process.cwd(), "dist", "server-native", "better_sqlite3.node");
 let nativeBindingEnv: string | undefined;

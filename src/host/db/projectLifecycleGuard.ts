@@ -21,7 +21,7 @@
  * writing the same database is an explicit non-goal.
  */
 
-/** Thrown by {@link beginProjectExperimentWorktreePreparation} while a removal holds the guard. */
+/** Thrown by {@link beginProjectExperimentOperation} while a removal holds the guard. */
 export class ProjectRemovingError extends Error {
   readonly code = "project_removing";
 
@@ -33,7 +33,7 @@ export class ProjectRemovingError extends Error {
 
 interface ProjectGuardState {
   removals: number;
-  preparations: number;
+  operations: number;
   waiters: Array<() => void>;
 }
 
@@ -42,14 +42,14 @@ const states = new Map<string, ProjectGuardState>();
 function stateFor(projectId: string): ProjectGuardState {
   let state = states.get(projectId);
   if (!state) {
-    state = { removals: 0, preparations: 0, waiters: [] };
+    state = { removals: 0, operations: 0, waiters: [] };
     states.set(projectId, state);
   }
   return state;
 }
 
 function collectIfIdle(projectId: string, state: ProjectGuardState): void {
-  if (state.removals > 0 || state.preparations > 0 || state.waiters.length > 0) return;
+  if (state.removals > 0 || state.operations > 0 || state.waiters.length > 0) return;
   if (states.get(projectId) === state) states.delete(projectId);
 }
 
@@ -75,21 +75,21 @@ export function isProjectRemoving(projectId: string): boolean {
 }
 
 /**
- * Register one in-flight experiment worktree preparation for a project. Throws
+ * Register an in-flight experiment commit or worktree preparation for a project. Throws
  * {@link ProjectRemovingError} when the project is already being removed, so a
  * delayed preparation is refused before it can queue a repository mutation
  * behind the removal. The returned release function is idempotent.
  */
-export function beginProjectExperimentWorktreePreparation(projectId: string): () => void {
+export function beginProjectExperimentOperation(projectId: string): () => void {
   if (isProjectRemoving(projectId)) throw new ProjectRemovingError(projectId);
   const state = stateFor(projectId);
-  state.preparations += 1;
+  state.operations += 1;
   let released = false;
   return () => {
     if (released) return;
     released = true;
-    state.preparations -= 1;
-    if (state.preparations === 0) {
+    state.operations -= 1;
+    if (state.operations === 0) {
       const waiters = state.waiters.splice(0);
       for (const resolve of waiters) resolve();
     }
@@ -98,13 +98,13 @@ export function beginProjectExperimentWorktreePreparation(projectId: string): ()
 }
 
 /**
- * Resolve when no experiment worktree preparation is in flight for the
+ * Resolve when no experiment commit or worktree preparation is in flight for the
  * project. Called by the removal while it holds the guard: registrations are
  * refused from that point on, so once this resolves the set stays empty.
  */
-export function awaitProjectExperimentWorktreePreparations(projectId: string): Promise<void> {
+export function awaitProjectExperimentOperations(projectId: string): Promise<void> {
   const state = states.get(projectId);
-  if (!state || state.preparations === 0) return Promise.resolve();
+  if (!state || state.operations === 0) return Promise.resolve();
   return new Promise<void>((resolve) => {
     state.waiters.push(resolve);
   });

@@ -1,8 +1,12 @@
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { closeDatabase, getSqlite, initDatabase } from "./connection";
 import { nativeBindingEnv } from "./runtimeItems.testFixtures";
-import { dbUpsertProject } from "./projectsThreads";
-import { dbCompareAndSetProjectNotes, dbGetProjectNotes, dbSetProjectNotes } from "./notes";
+import { dbUpsertProject } from "./projectWrites.testFixtures";
+import {
+  dbCompareAndSetProjectNotes,
+  dbGetProjectNotes,
+  dbSetProjectNotes,
+} from "./notes.testFixtures";
 import { runDatabaseMigrations } from "./migrations";
 import { rehomeProjectReferences } from "./projectDeduplication";
 import {

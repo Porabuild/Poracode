@@ -4,7 +4,7 @@ import type { ProjectLocation } from "@/shared/contracts";
 import type { ModelSelection } from "@/shared/selectionBinding.schemas.ts";
 import type { AgentAdapter } from "./agents/base";
 
-const spawnMock = vi.hoisted(() => vi.fn<(...args: unknown[]) => unknown>());
+const startOneShotTransportMock = vi.hoisted(() => vi.fn<(...args: unknown[]) => unknown>());
 const buildAgentCommandMock = vi.hoisted(() =>
   vi.fn<
     (
@@ -24,9 +24,9 @@ const resolveAgentProjectLocationMock = vi.hoisted(() =>
   >(),
 );
 
-vi.mock("node:child_process", async (importOriginal) => ({
-  ...(await importOriginal<typeof import("node:child_process")>()),
-  spawn: spawnMock,
+vi.mock("@/shared/native/providerTransportClient", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/shared/native/providerTransportClient")>()),
+  startOneShotTransport: startOneShotTransportMock,
 }));
 vi.mock("./agents/base", async (importOriginal) => ({
   ...(await importOriginal<typeof import("./agents/base")>()),
@@ -43,19 +43,51 @@ import {
 import { UnsupportedOneShotControlError } from "./agents/base";
 
 type MockChildProcess = EventEmitter & {
-  stdout: EventEmitter;
+  messages: EventEmitter;
   stderr: EventEmitter;
   stdin: { end: ReturnType<typeof vi.fn<(input?: string) => void>> };
+  exitCode: number | null;
+  signalCode: NodeJS.Signals | null;
   killed: boolean;
+  kill: ReturnType<typeof vi.fn<(signal?: NodeJS.Signals | number) => boolean>>;
+  emitStdout(text: string): void;
+  emitError(error: Error): void;
+  emitClose(code: number | null): void;
 };
 
 function createMockChildProcess(): MockChildProcess {
   const child = new EventEmitter() as MockChildProcess;
-  child.stdout = new EventEmitter();
+  child.messages = new EventEmitter();
   child.stderr = new EventEmitter();
   child.stdin = { end: vi.fn<(input?: string) => void>() };
+  child.exitCode = null;
+  child.signalCode = null;
   child.killed = false;
+  child.kill = vi.fn<(signal?: NodeJS.Signals | number) => boolean>(() => {
+    child.killed = true;
+    return true;
+  });
+  child.emitStdout = (text: string) => {
+    child.messages.emit("data", {
+      kind: "terminalOutput",
+      stream: "stdout",
+      data: Buffer.from(text).toString("base64"),
+    });
+  };
+  child.emitError = (error: Error) => {
+    child.emit("error", error);
+    child.emitClose(null);
+  };
+  child.emitClose = (code: number | null) => {
+    child.exitCode = code;
+    child.emit("exit", code, null);
+    child.emit("close", code, null);
+  };
   return child;
+}
+
+function startedTransport(child: MockChildProcess) {
+  return { child, ready: Promise.resolve() };
 }
 
 async function flushPromises(): Promise<void> {
@@ -187,7 +219,7 @@ describe("runOneShotPromptWithFallback", () => {
 
   it("uses the full attempt when within the budget and spawn succeeds", async () => {
     const child = createMockChildProcess();
-    spawnMock.mockReturnValueOnce(child);
+    startOneShotTransportMock.mockReturnValueOnce(startedTransport(child));
 
     const pending = runOneShotPromptWithFallback({
       location: windowsProject,
@@ -202,18 +234,19 @@ describe("runOneShotPromptWithFallback", () => {
     });
     await flushPromises();
 
-    child.stdout.emit("data", Buffer.from("ok"));
-    child.emit("close", 0);
+    child.emitStdout("ok");
+    child.emitClose(0);
 
     await expect(pending).resolves.toBe("ok");
-    expect(spawnMock).toHaveBeenCalledTimes(1);
-    const args = spawnMock.mock.calls[0]?.[1] as string[];
+    expect(startOneShotTransportMock).toHaveBeenCalledTimes(1);
+    const args = (startOneShotTransportMock.mock.calls[0]?.[0] as { args: string[] } | undefined)
+      ?.args;
     expect(args).toEqual(["-p", "hello world", "--model", "haiku"]);
   });
 
   it("keeps CLI judges in the isolated artifact workspace", async () => {
     const child = createMockChildProcess();
-    spawnMock.mockReturnValueOnce(child);
+    startOneShotTransportMock.mockReturnValueOnce(startedTransport(child));
     const adapter = {
       label: "IsolatedByDefault",
       buildOneShotCommand: (_model: string, _effort?: string, prompt?: string) => ({
@@ -233,8 +266,8 @@ describe("runOneShotPromptWithFallback", () => {
       attempts: [{ level: "artifacts", buildPrompt: () => "read solution-1.patch" }],
     });
     await flushPromises();
-    child.stdout.emit("data", Buffer.from("ok"));
-    child.emit("close", 0);
+    child.emitStdout("ok");
+    child.emitClose(0);
 
     await expect(pending).resolves.toBe("ok");
     expect(buildAgentCommandMock).toHaveBeenCalledWith(
@@ -248,7 +281,7 @@ describe("runOneShotPromptWithFallback", () => {
 
   it("applies adapter baseSpawnEnv under the one-shot command env", async () => {
     const child = createMockChildProcess();
-    spawnMock.mockReturnValueOnce(child);
+    startOneShotTransportMock.mockReturnValueOnce(startedTransport(child));
     const adapter = {
       label: "FactoryLike",
       baseSpawnEnv: { DROID_DISABLE_AUTO_UPDATE: "true" },
@@ -268,8 +301,8 @@ describe("runOneShotPromptWithFallback", () => {
       attempts: [{ level: "full", buildPrompt: () => "summarize" }],
     });
     await flushPromises();
-    child.stdout.emit("data", Buffer.from("ok"));
-    child.emit("close", 0);
+    child.emitStdout("ok");
+    child.emitClose(0);
 
     await expect(pending).resolves.toBe("ok");
     expect(buildAgentCommandMock).toHaveBeenCalledWith(
@@ -283,7 +316,7 @@ describe("runOneShotPromptWithFallback", () => {
 
   it("proactively skips an attempt whose built argv exceeds the platform budget", async () => {
     const child = createMockChildProcess();
-    spawnMock.mockReturnValueOnce(child);
+    startOneShotTransportMock.mockReturnValueOnce(startedTransport(child));
 
     // 300 KiB prompt — over per-arg budget on every platform.
     const fullPrompt = "p".repeat(300_000);
@@ -301,20 +334,23 @@ describe("runOneShotPromptWithFallback", () => {
     });
     await flushPromises();
 
-    child.stdout.emit("data", Buffer.from("trimmed"));
-    child.emit("close", 0);
+    child.emitStdout("trimmed");
+    child.emitClose(0);
 
     await expect(pending).resolves.toBe("trimmed");
     // Only the slim attempt should have spawned.
-    expect(spawnMock).toHaveBeenCalledTimes(1);
-    const args = spawnMock.mock.calls[0]?.[1] as string[];
-    expect(args[1]).toBe("slim prompt");
+    expect(startOneShotTransportMock).toHaveBeenCalledTimes(1);
+    const args = (startOneShotTransportMock.mock.calls[0]?.[0] as { args: string[] } | undefined)
+      ?.args;
+    expect(args?.[1]).toBe("slim prompt");
   });
 
   it("retries with the next attempt when spawn fails with ENAMETOOLONG", async () => {
     const first = createMockChildProcess();
     const second = createMockChildProcess();
-    spawnMock.mockReturnValueOnce(first).mockReturnValueOnce(second);
+    startOneShotTransportMock
+      .mockReturnValueOnce(startedTransport(first))
+      .mockReturnValueOnce(startedTransport(second));
 
     const pending = runOneShotPromptWithFallback({
       location: windowsProject,
@@ -329,24 +365,30 @@ describe("runOneShotPromptWithFallback", () => {
     });
     await flushPromises();
 
-    first.emit("error", Object.assign(new Error("spawn ENAMETOOLONG"), { code: "ENAMETOOLONG" }));
+    first.emitError(Object.assign(new Error("spawn ENAMETOOLONG"), { code: "ENAMETOOLONG" }));
     await flushPromises();
 
-    second.stdout.emit("data", Buffer.from("recovered"));
-    second.emit("close", 0);
+    second.emitStdout("recovered");
+    second.emitClose(0);
 
     await expect(pending).resolves.toBe("recovered");
-    expect(spawnMock).toHaveBeenCalledTimes(2);
-    const firstArgs = spawnMock.mock.calls[0]?.[1] as string[];
-    expect(firstArgs[1]).toBe("would-be-huge");
-    const secondArgs = spawnMock.mock.calls[1]?.[1] as string[];
-    expect(secondArgs[1]).toBe("slim");
+    expect(startOneShotTransportMock).toHaveBeenCalledTimes(2);
+    const firstArgs = (
+      startOneShotTransportMock.mock.calls[0]?.[0] as { args: string[] } | undefined
+    )?.args;
+    expect(firstArgs?.[1]).toBe("would-be-huge");
+    const secondArgs = (
+      startOneShotTransportMock.mock.calls[1]?.[0] as { args: string[] } | undefined
+    )?.args;
+    expect(secondArgs?.[1]).toBe("slim");
   });
 
   it("throws when the final attempt also fails with ENAMETOOLONG", async () => {
     const first = createMockChildProcess();
     const second = createMockChildProcess();
-    spawnMock.mockReturnValueOnce(first).mockReturnValueOnce(second);
+    startOneShotTransportMock
+      .mockReturnValueOnce(startedTransport(first))
+      .mockReturnValueOnce(startedTransport(second));
 
     const pending = runOneShotPromptWithFallback({
       location: windowsProject,
@@ -361,17 +403,17 @@ describe("runOneShotPromptWithFallback", () => {
     });
     await flushPromises();
 
-    first.emit("error", Object.assign(new Error("spawn ENAMETOOLONG"), { code: "ENAMETOOLONG" }));
+    first.emitError(Object.assign(new Error("spawn ENAMETOOLONG"), { code: "ENAMETOOLONG" }));
     await flushPromises();
-    second.emit("error", Object.assign(new Error("spawn ENAMETOOLONG"), { code: "ENAMETOOLONG" }));
+    second.emitError(Object.assign(new Error("spawn ENAMETOOLONG"), { code: "ENAMETOOLONG" }));
 
     await expect(pending).rejects.toThrow("ENAMETOOLONG");
-    expect(spawnMock).toHaveBeenCalledTimes(2);
+    expect(startOneShotTransportMock).toHaveBeenCalledTimes(2);
   });
 
   it("does not retry on unrelated spawn errors", async () => {
     const child = createMockChildProcess();
-    spawnMock.mockReturnValueOnce(child);
+    startOneShotTransportMock.mockReturnValueOnce(startedTransport(child));
 
     const pending = runOneShotPromptWithFallback({
       location: windowsProject,
@@ -386,10 +428,10 @@ describe("runOneShotPromptWithFallback", () => {
     });
     await flushPromises();
 
-    child.emit("error", Object.assign(new Error("spawn ENOENT"), { code: "ENOENT" }));
+    child.emitError(Object.assign(new Error("spawn ENOENT"), { code: "ENOENT" }));
 
     await expect(pending).rejects.toThrow("spawn ENOENT");
-    expect(spawnMock).toHaveBeenCalledTimes(1);
+    expect(startOneShotTransportMock).toHaveBeenCalledTimes(1);
   });
 
   it("throws when the adapter has no buildOneShotCommand", async () => {
@@ -550,7 +592,7 @@ describe("runOneShotPromptWithFallback selection transport", () => {
 
   it("derives the legacy positionals once and passes the full selection as argument 6 on every retry", async () => {
     const child = createMockChildProcess();
-    spawnMock.mockReturnValueOnce(child);
+    startOneShotTransportMock.mockReturnValueOnce(startedTransport(child));
     const buildOneShotCommand = vi
       .fn<NonNullable<AgentAdapter["buildOneShotCommand"]>>()
       .mockResolvedValue({ command: "cli", args: ["-p", "x"], stdin: "" });
@@ -571,8 +613,8 @@ describe("runOneShotPromptWithFallback selection transport", () => {
       ],
     });
     await flushPromises();
-    child.stdout.emit("data", Buffer.from("ok"));
-    child.emit("close", 0);
+    child.emitStdout("ok");
+    child.emitClose(0);
     await expect(pending).resolves.toBe("ok");
 
     expect(buildOneShotCommand).toHaveBeenCalledTimes(1);
@@ -620,7 +662,7 @@ describe("runOneShotPromptWithFallback selection transport", () => {
     const first = createMockChildProcess();
     // Only the slim attempt spawns (the oversized one is skipped
     // proactively), so exactly one queued child is consumed.
-    spawnMock.mockReturnValueOnce(first);
+    startOneShotTransportMock.mockReturnValueOnce(startedTransport(first));
     // The prompt rides argv so the oversized first attempt is skipped
     // proactively and the slim attempt actually spawns.
     const buildOneShotCommand = vi.fn<NonNullable<AgentAdapter["buildOneShotCommand"]>>(
@@ -645,13 +687,13 @@ describe("runOneShotPromptWithFallback selection transport", () => {
       ],
     });
     await flushPromises();
-    first.stdout.emit("data", Buffer.from("ok"));
-    first.emit("close", 0);
+    first.emitStdout("ok");
+    first.emitClose(0);
     await expect(pending).resolves.toBe("ok");
 
     // The oversized attempt was skipped before spawning; the slim attempt
     // spawned with the identical selection in argument 6.
-    expect(spawnMock).toHaveBeenCalledTimes(1);
+    expect(startOneShotTransportMock).toHaveBeenCalledTimes(1);
     expect(buildOneShotCommand).toHaveBeenCalledTimes(2);
     const optionArgs = buildOneShotCommand.mock.calls.map((call) => call[5]);
     for (const options of optionArgs) {
@@ -686,7 +728,7 @@ describe("runTextOnlyOneShotPromptWithFallback selection transport", () => {
     const tuple = selection({ effort: "", fast: false, contextSize: "" });
     // Builder lane: buildTextOnlyOneShotCommand takes the SAME argument 6.
     const child = createMockChildProcess();
-    spawnMock.mockReturnValueOnce(child);
+    startOneShotTransportMock.mockReturnValueOnce(startedTransport(child));
     const buildTextOnlyOneShotCommand = vi
       .fn<NonNullable<AgentAdapter["buildTextOnlyOneShotCommand"]>>()
       .mockResolvedValue({ command: "cli", args: ["-p", "x"], stdin: "" });
@@ -700,8 +742,8 @@ describe("runTextOnlyOneShotPromptWithFallback selection transport", () => {
       attempts: [{ level: "full", buildPrompt: () => "hello" }],
     });
     await flushPromises();
-    child.stdout.emit("data", Buffer.from("ok"));
-    child.emit("close", 0);
+    child.emitStdout("ok");
+    child.emitClose(0);
     await expect(pending).resolves.toBe("ok");
 
     const [model, effort, , , fast, options] = buildTextOnlyOneShotCommand.mock.calls[0]!;

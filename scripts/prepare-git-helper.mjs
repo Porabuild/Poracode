@@ -44,13 +44,7 @@ export const spec = {
   repoRoot,
   cargoProfile: () => "release",
   resourcesRoot: () => join(repoRoot, "resources", "wsl-helpers", "git-helper"),
-  missingToolMessage: () =>
-    "Rust cargo/rustup is unavailable; Git status batches will use the TypeScript worker fallback",
-  allowMissing: () => /^(1|true|yes)$/i.test(process.env.PORACODE_ALLOW_MISSING_GIT_HELPER ?? ""),
   expectedVersion: () => expectedProtocolVersion,
-  // A host with no target for --host-only (e.g. linux-riscv64) warns and
-  // exits 0 so Git status queries keep using the TypeScript fallback.
-  unsupportedHostArch: "warn",
   validateHello(parsed, path, expectedVersion) {
     if (
       parsed?.helper !== "poracode-git-helper" ||

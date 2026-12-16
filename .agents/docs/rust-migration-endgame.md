@@ -144,18 +144,96 @@ accepted writes exist** — the journal's generation marker is the evidence for
 
 ### Q3 + the architecture of the endgame — the product-owner gate
 
-Whether a real write transfer is ever commissioned is not an engineering
-decision. The honest analysis:
+Desktop and standalone hosts require managed-stdio-v2 for inner profile
+ownership, migrations and asynchronous storage. The outer namespace lease
+remains in the launcher so older installations cannot take over. Rust also
+creates or reuses the canonical Home row before readiness. The native writer
+commits Stop intent, boot recovery and execution custody changes. A replacement
+supervisor waits for recovery, and a blocked execution retains its Stop intent
+until custody clears. Managed transcript resets, replacements, forks and
+delivery acknowledgements commit through hostd. History-gap acknowledgement
+checks the armed epoch, episode and counters before recording loss in the same
+transaction that clears the evidence. A newer refusal survives. The managed
+writer inserts provisional imports with their markers, settles them after
+replay and removes only interrupted imports still owned by that marker.
+New markers identify the immutable thread incarnation. Startup can also
+recover timestamp markers left by older versions.
+Startup clears pending cross-host read grants in the owner transaction.
+Active grants survive. The host checks grant and caller identity again after
+mediation. The synchronous transcript writer and snapshot replacement SQL
+are only compiled into fixture and benchmark code.
 
-**Phases 1-4 delivered their value independently of phase 5.** Custody,
-continuity, containment, and parity evidence all stood before the Phase 5
-authority handoff. After #1593/#1594/#1596, Rust `hostdb-writer` runs
-migrations and two runtime-event `--serve` operations, `git-helper`
-(`--exec-v1`/`--watch-v3`) is live, and `hostd` is packaged but not yet
-launched. Every other write still uses the in-process better-sqlite3 handle;
-`writerHandoffExecutor.ts` has no production importer, and phase 3 of
-[performance-plan.md](performance-plan.md) owns the remaining storage
-handoff.
+Experiment reads, preflight, reconciliation and application use the native
+writer. Rust checks the validated store revision and candidate identities
+again under the write lock after retirement. Record changes, candidate rows
+and memory captures commit together. Project removal drains dispatched
+commits before collecting experiment IDs for worktree teardown.
+The managed writer expires old receipts and usage, and
+marks interrupted commands uncertain when arming the epoch. Secondary
+connections validate the prepared schema. Desktop and headless hosts open
+their application SQLite handle read-only, with file creation disabled.
+The launcher checks the registry digest and schema using read-only
+modules. Standalone migration, startup pruning, workspace grant writes,
+runtime gap writes and usage append SQL remain available to offline tests
+only. The native writer
+repairs Git links when the observed project location still matches.
+Paths take precedence over unique branch matches. An older listing or a
+previous database owner cannot displace a newer observation. The writer batches first touches
+before launch or delivery. Clean close commits outstanding loss and disarms that epoch
+atomically. Process death leaves the evidence armed. The writer captures delegated
+runs at boot and supervisor reset, rechecks their IDs in the completion
+transaction, and returns the committed events for publication. Archive and
+purge transactions recheck the validated experiment revision and derive
+protected candidate IDs from the locked document. Purges also
+require confirmed retirement, unchanged thread identity and no running
+checkpoint revert. Transfer exports pin a read-only WAL snapshot before releasing the source thread and stream gzip from Rust.
+Project Notes reads and writes from desktop, HTTP and MCP use the same Rust
+revision check. An unreadable row aborts the operation. The former Node
+implementation is a test fixture for parity checks.
+The native writer owns schedule edits, runtime patches and the run ledger.
+The coordinator waits for a durable attempt and rechecks execution inputs
+before launching work. History, inbox and retry transitions use the same
+owner. The automations snapshot reads tasks, filtered results and the
+unread count in one transaction. The timer still reads tasks synchronously
+and overlays pending writes. It checks the stored selection before a full
+save and Rust compares those bytes again in the transaction. Client
+schedule lists come from the committed native rows. PR watch edits use
+the same native owner, checking both config and review scope before
+replacement. Polling waits for pending writes before inspecting the forge.
+The native owner commits memory edits, sync, learning cursors, capture,
+Dream and undo. Reviewed thread deletion queues memory in the deletion
+transaction. Each capture consumes a queued transcript or advances a
+learning cursor in the same transaction as its observations. Dream reads a
+bounded snapshot for inference and checks its revision before applying
+results. The undo record and last-run timestamp commit with the changes.
+Rust checks catalog scope in the edit transaction, serves status and
+suggestions, selects eligible capture threads and reads at most 500 rows
+per pass. It skips pre-opt-in bodies and omits individual messages above
+the 2 MiB limit so a single paste cannot stall the queue. Suppressed
+assistant text stays out of capture and deletion spools. Node retains
+synchronous launch and pre-delete reads, settings, redaction, provider
+coordination and approved skill file creation.
+The native catalog writer registers projects under the write lock and
+merges settings edits only if the edited fields still match. A rename leaves
+account, draft and sort data intact. New thread creation and its protection
+from stale renderer snapshots commit together. Launch and provider-switch
+writes compare the admitted thread with the saved projection and retain
+its sort slot. Reviewed deletions check the revert journal, recheck membership
+after memory capture and publish the committed cascade.
+
+The native catalog writer also owns relative reordering, workspace assignment,
+drafts, thread metadata, bulk archive, activity timestamps, PR completion
+and checkout assignment. Decisions about sort slots, stored model settings,
+execution ownership and group dissolution occur inside the write transaction.
+App-controls edits commit together before publication. An unconfirmed
+catalog receipt prevents automatic replay. SQLite reference implementations
+for these edits live in test fixtures only.
+The profile service obtains the current device, ordered registry and saved
+identity in a single native transaction. First-use calls share the committed
+device ID. The UI layer supplies machine labels and presentation defaults.
+Other synchronous storage operations still use better-sqlite3. The provider supervisor and public
+remote API still run in TypeScript. The offline writer-handoff rehearsal
+remains separate from this managed protocol.
 
 ## Part 3 — The remaining path
 
@@ -193,19 +271,16 @@ sidecar cleanliness).
 With Slice 5a's classification and Slice 5b's measurement + harness in hand,
 the selected long-term Rust architecture is the **child-process Rust writer
 owning `state.sqlite` + migration semantics** (Q2 + Q4, no engine shim, no
-partial-table authority split). Rust `hostdb-writer` runs migrations and two
-runtime-event `--serve` operations, and `git-helper`
-(`--exec-v1`/`--watch-v3`) is live. `hostd` is packaged but not launched, and
-every other write still uses the in-process better-sqlite3 handle.
-`writerHandoffExecutor.ts` has no production importer; phase 3 of
-[performance-plan.md](performance-plan.md) owns the remaining storage handoff.
+partial-table authority split). The managed daemon runs the migration engine
+and storage RPC in one process. Direct SQLite calls still need to move out
+of the launcher before the better-sqlite3 dependency can be removed.
 
 ### Slices 5c-5e — infrastructure landed (#1593/#1594/#1596)
 
 - **5c–5e**: Rust `hostdb-writer` migration engine, two runtime-event `--serve`
   operations behind the single-writer fence, packaged (not launched) `hostd`,
   and `git-helper` (`--exec-v1`/`--watch-v3`) landed in #1593/#1594/#1596.
-  Every other SQLite write still uses the in-process better-sqlite3 handle, and
+  At that point other SQLite writes used the in-process better-sqlite3 handle, and
   `writerHandoffExecutor.ts` has no production importer. Phase 3 of
   [performance-plan.md](performance-plan.md) owns the remaining storage handoff.
 - **Credential custody migration** ([credential-migration.md](credential-migration.md)):
@@ -239,12 +314,6 @@ to any production profile before 5e's full evidence chain exists.
   Slice 5a baseline (`baseSchema.ts` + `migration-engine-spike.md`), and Slice
   5b (`inventory-write-surface.md` + `writeParityHarness.ts`) are complete and
   verified. **Phase 6 (Rust UI) is excluded from this PR.**
-- **For the overall program:** Rust `hostdb-writer` (migrations and two
-  runtime-event `--serve` operations; every other write still on the
-  better-sqlite3 handle), `git-helper` (`--exec-v1`/`--watch-v3`), and
-  `credstore`/`credentialMigration` desktop auto-cutover are live
-  (#1593/#1594/#1596). `hostd` is packaged but not launched, and
-  `writerHandoffExecutor.ts` has no production importer; phase 3 of
-  [performance-plan.md](performance-plan.md) owns the remaining storage
-  handoff. Remaining credential close-out items are existing headless installs
+- **For the overall program:** The managed daemon is required. The
+  TypeScript supervisor and direct SQLite reads remain. Remaining credential close-out items are existing headless installs
   and native-only backup/import.

@@ -394,7 +394,15 @@ export class RuntimePersistenceAdmission {
       }
     }
     const firstReason = existing?.reason ?? reason;
-    this.durableGap?.recordGap(threadId, firstReason, refusedEvents, refusedBytes);
+    // A dropped reset adds no events or bytes. Give it a new identity
+    // if an older transaction could otherwise remove the identical row.
+    this.durableGap?.recordGap(
+      threadId,
+      firstReason,
+      refusedEvents,
+      refusedBytes,
+      refusedEvents === 0 && this.queue.isRebasing(threadId),
+    );
     this.contaminatedThreads.set(threadId, {
       reason: firstReason,
       refusedEvents: (existing?.refusedEvents ?? 0) + refusedEvents,
@@ -469,20 +477,30 @@ export class RuntimePersistenceAdmission {
     });
   }
 
+  // Each refusal replaces the record, including a zero-count dropped reset.
+  captureGap(threadId: string): () => boolean {
+    const captured = this.contaminatedThreads.get(threadId);
+    return () => this.contaminatedThreads.get(threadId) === captured;
+  }
+
   /**
    * Record that an authoritative rebase (reset/replace/delete) was applied and
    * explicitly superseded `supersededEvents` accepted-but-uncommitted events,
    * then clear the thread's contamination. An applied gap acknowledgement
    * also clears this derived record through the controller.
    */
-  clearContaminationForRebase(threadId: string, supersededEvents: number): void {
+  clearContaminationForRebase(
+    threadId: string,
+    supersededEvents: number,
+    preserveNewGap = false,
+  ): void {
     this.supersededAcceptedEvents += supersededEvents;
     if (supersededEvents > 0) {
       console.error(
         `[db] runtime rebase for thread ${threadId} explicitly superseded ${supersededEvents} accepted-but-uncommitted event(s).`,
       );
     }
-    this.contaminatedThreads.delete(threadId);
+    if (!preserveNewGap) this.contaminatedThreads.delete(threadId);
   }
 
   clearAll(): void {

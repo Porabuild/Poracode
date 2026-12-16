@@ -1,32 +1,34 @@
 //! Cluster 5 write operations: checkpoint-revert journal, conversation-search
 //! pending rebuild, remote-command receipts, thread fork contexts, and thread
-//! workspace-grant operations, mirroring the TypeScript writers in
-//! `checkpointRevertOperations.ts`, `conversationSearch.ts` (+ schema/reads),
-//! `remoteCommandReceipts.ts`, `threadForks.ts`, and `threadWorkspaceGrants.ts`.
-//!
-//! Deviations: the search batch builder does not rehydrate externalized inline
-//! images (payload stubs are read as stored) and does not run inline-visual
-//! fence splitting; plain assistant/user text is indexed identically.
+//! workspace-grant operations.
 
-use rusqlite::{Connection, params};
-use serde_json::{Map, Value};
+use crate::reader::SearchDocument;
+use rusqlite::{Connection, OptionalExtension, params};
+use serde_json::Value;
 
-use super::{
-    OpResult, failed, json_string, opt_str_value, req_str, req_value, sql_failed, str_field,
-};
+use super::{OpResult, failed, json_string, opt_str_value, req_str, req_value, sql_failed};
 
 pub fn execute(conn: &Connection, op: &str, params: &Value) -> Option<OpResult<Value>> {
     match op {
-        "claim_checkpoint_revert_operation" => Some(op_claim_checkpoint(conn, params)),
-        "update_checkpoint_revert_phases" => Some(op_update_checkpoint_phases(conn, params)),
-        "rebuild_conversation_search_pending" => Some(op_rebuild_search(conn, params)),
-        "claim_remote_command" => Some(op_claim_remote(conn, params)),
+        "begin_checkpoint_revert" => Some(super::checkpoint::claim(conn, params, true)),
+        "claim_checkpoint_revert_operation" => Some(super::checkpoint::claim(conn, params, false)),
+        "update_checkpoint_revert_phases" => Some(super::checkpoint::update(conn, params)),
+        "advance_checkpoint_revert" => Some(super::checkpoint::advance(conn, params)),
+        "finish_checkpoint_revert" => Some(super::checkpoint::finish(conn, params)),
+        "index_pending_conversations" => Some(op_rebuild_search(conn)),
+        "claim_remote_command" | "claim_remote_command_v2" => {
+            Some(op_claim_remote(conn, params, false))
+        }
+        "claim_remote_checkpoint_revert" => Some(op_claim_remote(conn, params, true)),
         "complete_remote_command" => Some(op_complete_remote(conn, params)),
         "fail_remote_command" => Some(op_fail_remote(conn, params)),
         "mark_remote_command_uncertain" => Some(op_mark_remote_uncertain(conn, params)),
         "reset_remote_command" => Some(op_reset_remote(conn, params)),
         "create_thread_fork_context" => Some(op_create_fork_context(conn, params)),
         "acknowledge_thread_fork_initial_instructions" => Some(op_ack_fork_context(conn, params)),
+        "read_transfer_source" => Some(read_transfer_source(conn, params)),
+        "read_saved_session" => Some(read_saved_session(conn, params)),
+        "read_workspace_launch" => Some(read_workspace_launch(conn, params)),
         "begin_thread_workspace_grant_operation" => Some(op_begin_grant(conn, params)),
         "mark_thread_workspace_grant_dispatched" => Some(op_mark_grant_dispatched(conn, params)),
         "commit_thread_workspace_grants" => Some(op_commit_grants(conn, params)),
@@ -35,7 +37,7 @@ pub fn execute(conn: &Connection, op: &str, params: &Value) -> Option<OpResult<V
     }
 }
 
-fn now_ms(params: &Value) -> i64 {
+pub(super) fn now_ms(params: &Value) -> i64 {
     if let Some(value) = params.get("now").and_then(Value::as_i64) {
         return value;
     }
@@ -43,44 +45,6 @@ fn now_ms(params: &Value) -> i64 {
         .duration_since(std::time::UNIX_EPOCH)
         .map(|d| d.as_millis() as i64)
         .unwrap_or(0)
-}
-
-fn text_field(map: &Map<String, Value>, key: &str) -> String {
-    str_field(map, key).unwrap_or("").to_string()
-}
-
-// ── Checkpoint revert operations ─────────────────────────────────────
-
-const PROVIDER_PHASES: &[&str] = &[
-    "pending",
-    "completed",
-    "failed",
-    "ambiguous",
-    "skipped_no_turns",
-    "skipped_missing_checkpoint",
-];
-const FILES_PHASES: &[&str] = &[
-    "pending",
-    "completed",
-    "failed",
-    "skipped_no_location",
-    "skipped_missing_checkpoint",
-];
-const TRUNCATE_PHASES: &[&str] = &["pending", "completed", "noop"];
-const OUTCOMES: &[&str] = &[
-    "running",
-    "completed",
-    "completed_local_only",
-    "ambiguous",
-    "failed",
-];
-
-fn parse_enum<'a>(value: &str, allowed: &[&'a str]) -> &'a str {
-    allowed
-        .iter()
-        .find(|candidate| **candidate == value)
-        .copied()
-        .unwrap_or_else(|| allowed.first().copied().unwrap_or("pending"))
 }
 
 type TextRowTuple = (
@@ -91,806 +55,36 @@ type TextRowTuple = (
     Option<String>,
 );
 
-type CheckpointRowTuple = (
-    String,
-    String,
-    String,
-    i64,
-    Option<String>,
-    Option<String>,
-    Option<String>,
-    String,
-    String,
-    String,
-    Option<String>,
-    String,
-    i64,
-    i64,
-);
-
-fn checkpoint_row_to_json(conn: &Connection, operation_key: &str) -> OpResult<Option<Value>> {
-    let row: Option<CheckpointRowTuple> = conn
-        .query_row(
-            "SELECT operation_key, thread_id, checkpoint_item_id, num_turns, \
-             project_location_json, config_json, provider_anchor_json, provider_phase, \
-             files_phase, truncate_phase, removed_anchors_json, outcome, created_at, updated_at \
-             FROM checkpoint_revert_operations WHERE operation_key = ?",
-            [operation_key],
-            |row| {
-                Ok((
-                    row.get(0)?,
-                    row.get(1)?,
-                    row.get(2)?,
-                    row.get(3)?,
-                    row.get(4)?,
-                    row.get(5)?,
-                    row.get(6)?,
-                    row.get(7)?,
-                    row.get(8)?,
-                    row.get(9)?,
-                    row.get(10)?,
-                    row.get(11)?,
-                    row.get(12)?,
-                    row.get(13)?,
-                ))
-            },
-        )
-        .ok();
-    let Some(row) = row else {
-        return Ok(None);
-    };
-    let removed_anchors: Vec<Value> = row
-        .10
-        .as_deref()
-        .and_then(|raw| serde_json::from_str::<Value>(raw).ok())
-        .and_then(|value| value.as_array().cloned())
-        .unwrap_or_default()
-        .into_iter()
-        .filter(|value| value.is_string())
-        .collect();
-    Ok(Some(serde_json::json!({
-        "operationKey": row.0,
-        "threadId": row.1,
-        "checkpointItemId": row.2,
-        "numTurns": row.3,
-        "projectLocationJson": row.4,
-        "configJson": row.5,
-        "providerAnchorJson": row.6,
-        "providerPhase": parse_enum(&row.7, PROVIDER_PHASES),
-        "filesPhase": parse_enum(&row.8, FILES_PHASES),
-        "truncatePhase": parse_enum(&row.9, TRUNCATE_PHASES),
-        "removedAnchors": removed_anchors,
-        "outcome": parse_enum(&row.11, OUTCOMES),
-        "createdAt": row.12,
-        "updatedAt": row.13,
-    })))
-}
-
-fn count_rollback_turns(
-    conn: &Connection,
-    thread_id: &str,
-    checkpoint_item_id: &str,
-) -> OpResult<i64> {
-    let checkpoint: Option<i64> = conn
-        .query_row(
-            "SELECT position FROM thread_runtime_items WHERE thread_id = ? AND item_id = ?",
-            params![thread_id, checkpoint_item_id],
-            |row| row.get(0),
-        )
-        .ok();
-    let Some(position) = checkpoint else {
-        return Ok(0);
-    };
-    let completed: i64 = conn
-        .query_row(
-            "SELECT COUNT(*) FROM thread_completed_turns WHERE thread_id = ?",
-            [thread_id],
-            |row| row.get(0),
-        )
-        .map_err(sql_failed)?;
-    if completed > 0 {
-        return conn
-            .query_row(
-                "SELECT COUNT(DISTINCT c.anchor_item_id) FROM thread_completed_turns c \
-                 JOIN thread_runtime_items i \
-                   ON i.thread_id = c.thread_id AND i.item_id = c.anchor_item_id \
-                 WHERE c.thread_id = ? AND i.position > ?",
-                params![thread_id, position],
-                |row| row.get(0),
-            )
-            .map_err(sql_failed);
-    }
-    conn.query_row(
-        "SELECT COUNT(*) FROM thread_runtime_items \
-         WHERE thread_id = ? AND position > ? AND type = 'assistant_message'",
-        params![thread_id, position],
-        |row| row.get(0),
-    )
-    .map_err(sql_failed)
-}
-
-fn op_claim_checkpoint(conn: &Connection, params: &Value) -> OpResult<Value> {
-    let operation_key = req_str(params, "operationKey")?;
-    let thread_id = req_str(params, "threadId")?;
-    let checkpoint_item_id = req_str(params, "checkpointItemId")?;
-    let explicit_location: Option<Option<String>> = match params.get("explicitProjectLocationJson")
-    {
-        None => None,
-        Some(Value::Null) => Some(None),
-        Some(Value::String(text)) => Some(Some(text.clone())),
-        Some(_) => None,
-    };
-    let now = now_ms(params);
-    let tx = conn.unchecked_transaction().map_err(sql_failed)?;
-    if let Some(existing) = checkpoint_row_to_json(&tx, &operation_key)? {
-        let stored_thread = existing
-            .get("threadId")
-            .and_then(Value::as_str)
-            .unwrap_or("");
-        let stored_checkpoint = existing
-            .get("checkpointItemId")
-            .and_then(Value::as_str)
-            .unwrap_or("");
-        if stored_thread != thread_id || stored_checkpoint != checkpoint_item_id {
-            return Err(failed(format!(
-                "Checkpoint revert operation key \"{operation_key}\" was already used for a different target."
-            )));
-        }
-        if let Some(explicit) = &explicit_location {
-            let stored_location = existing
-                .get("projectLocationJson")
-                .and_then(Value::as_str)
-                .map(str::to_string);
-            if explicit != &stored_location {
-                return Err(failed(format!(
-                    "Checkpoint revert operation key \"{operation_key}\" was already used with a different project location."
-                )));
-            }
-        }
-        let outcome = existing
-            .get("outcome")
-            .and_then(Value::as_str)
-            .unwrap_or("");
-        let kind = if matches!(outcome, "completed" | "completed_local_only" | "ambiguous") {
-            "replay"
-        } else {
-            "resume"
-        };
-        return Ok(serde_json::json!({"kind": kind, "row": existing}));
-    }
-    let num_turns = count_rollback_turns(&tx, &thread_id, &checkpoint_item_id)?;
-    tx.execute(
-        "INSERT INTO checkpoint_revert_operations \
-           (operation_key, thread_id, checkpoint_item_id, num_turns, \
-            project_location_json, config_json, provider_phase, files_phase, \
-            truncate_phase, removed_anchors_json, outcome, created_at, updated_at) \
-         VALUES (?, ?, ?, ?, ?, ?, 'pending', 'pending', 'pending', NULL, 'running', ?, ?)",
-        params![
-            operation_key,
-            thread_id,
-            checkpoint_item_id,
-            num_turns,
-            opt_str_value(params.get("projectLocationJson")),
-            opt_str_value(params.get("configJson")),
-            now,
-            now,
-        ],
-    )
-    .map_err(sql_failed)?;
-    let row = checkpoint_row_to_json(&tx, &operation_key)?
-        .ok_or_else(|| failed("Failed to read back the claimed checkpoint revert operation."))?;
-    tx.commit().map_err(sql_failed)?;
-    Ok(serde_json::json!({"kind": "claimed", "row": row}))
-}
-
-fn op_update_checkpoint_phases(conn: &Connection, params: &Value) -> OpResult<Value> {
-    let operation_key = req_str(params, "operationKey")?;
-    let update = params
-        .get("update")
-        .and_then(Value::as_object)
-        .ok_or_else(|| failed("params.update must be an object"))?
-        .clone();
-    let now = now_ms(params);
-    let mut sets: Vec<String> = vec!["updated_at = ?".to_string()];
-    let mut values: Vec<Value> = vec![Value::Number(now.into())];
-    for (field, column) in [
-        ("providerPhase", "provider_phase"),
-        ("providerAnchorJson", "provider_anchor_json"),
-        ("filesPhase", "files_phase"),
-        ("truncatePhase", "truncate_phase"),
-        ("outcome", "outcome"),
-    ] {
-        if let Some(value) = update.get(field) {
-            sets.push(format!("{column} = ?"));
-            values.push(value.clone());
-        }
-    }
-    if let Some(anchors) = update.get("removedAnchors") {
-        sets.push("removed_anchors_json = ?".to_string());
-        values.push(Value::String(json_string(anchors)));
-    }
-    values.push(Value::String(operation_key.clone()));
-    // Rebuild in TS field order: the sets above append outcome before
-    // removedAnchors; column order in the UPDATE does not affect row values.
-    let sql = format!(
-        "UPDATE checkpoint_revert_operations SET {} \
-         WHERE operation_key = ? AND outcome IN ('running', 'failed')",
-        sets.join(", ")
-    );
-    let mut refs: Vec<rusqlite::types::Value> = Vec::new();
-    for value in &values {
-        refs.push(match value {
-            Value::Null => rusqlite::types::Value::Null,
-            Value::String(text) => rusqlite::types::Value::Text(text.clone()),
-            Value::Bool(flag) => rusqlite::types::Value::Integer(i64::from(*flag)),
-            Value::Number(number) => {
-                if let Some(int) = number.as_i64() {
-                    rusqlite::types::Value::Integer(int)
-                } else if let Some(float) = number.as_f64() {
-                    rusqlite::types::Value::Real(float)
-                } else {
-                    rusqlite::types::Value::Null
-                }
-            }
-            other => rusqlite::types::Value::Text(json_string(other)),
-        });
-    }
-    let mut statement = conn.prepare(&sql).map_err(sql_failed)?;
-    let changes = statement
-        .execute(rusqlite::params_from_iter(refs.iter()))
-        .map_err(sql_failed)?;
-    if changes == 0 {
-        return Err(failed(format!(
-            "Cannot update checkpoint revert operation \"{operation_key}\": missing or already settled."
-        )));
-    }
-    Ok(Value::Null)
-}
-
 // ── Conversation search pending rebuild ──────────────────────────────
 
-const SEARCH_GENERATION: &str = "4.visual2";
-const KEY_MOVE_TRIGGERS: &[&str] = &[
-    "search_runtime_item_key_move",
-    "search_thread_runtime_item_stream_chunks_owner_move",
-    "search_thread_runtime_item_stream_heads_owner_move",
-    "search_head_block_owner_move",
-];
-
-fn dirty_sql(thread: &str, item: &str) -> String {
-    format!(
-        "DELETE FROM conversation_search_documents WHERE thread_id = {thread} AND item_id = {item}; \
-         INSERT INTO conversation_search_pending(thread_id, item_id) \
-           SELECT thread_id, item_id FROM thread_runtime_items \
-           WHERE thread_id = {thread} AND item_id = {item} \
-             AND parent_item_id IS NULL AND type IN ('user_message', 'assistant_message') \
-           ON CONFLICT(thread_id, item_id) DO UPDATE SET revision = excluded.revision;"
-    )
+fn op_rebuild_search(conn: &Connection) -> OpResult<Value> {
+    crate::migrations::sql::ensure_conversation_search_generation(conn).map_err(failed)?;
+    // Project one bounded snapshot outside the write lock. A concurrent
+    // stream append, replacement or deletion wins via the revision check.
+    apply_search_documents(conn, crate::reader::pending_search_documents(conn)?)
 }
 
-fn install_key_move_triggers(conn: &Connection) -> OpResult<()> {
-    conn.execute_batch(
-        "CREATE TRIGGER IF NOT EXISTS search_runtime_item_key_move \
-          BEFORE UPDATE OF thread_id, item_id ON thread_runtime_items \
-          WHEN OLD.thread_id != NEW.thread_id OR OLD.item_id != NEW.item_id BEGIN \
-            DELETE FROM conversation_search_documents WHERE thread_id = OLD.thread_id AND item_id = OLD.item_id; \
-            DELETE FROM conversation_search_pending WHERE thread_id = OLD.thread_id AND item_id = OLD.item_id; \
-          END;"
-    )
-    .map_err(sql_failed)?;
-    for table in [
-        "thread_runtime_item_stream_chunks",
-        "thread_runtime_item_stream_heads",
-    ] {
-        conn.execute_batch(&format!(
-            "CREATE TRIGGER IF NOT EXISTS search_{table}_owner_move \
-              BEFORE UPDATE OF thread_id, item_id ON {table} \
-              WHEN OLD.thread_id != NEW.thread_id OR OLD.item_id != NEW.item_id BEGIN \
-                {} END;",
-            dirty_sql("OLD.thread_id", "OLD.item_id")
-        ))
+fn apply_search_documents(conn: &Connection, documents: Vec<SearchDocument>) -> OpResult<Value> {
+    if documents.is_empty() {
+        return Ok(Value::Null);
+    }
+    let tx = rusqlite::Transaction::new_unchecked(conn, rusqlite::TransactionBehavior::Immediate)
         .map_err(sql_failed)?;
-    }
-    let owner = |column: &str| {
-        format!(
-            "(SELECT {column} FROM thread_runtime_item_stream_heads WHERE head_id = OLD.head_id)"
-        )
-    };
-    conn.execute_batch(&format!(
-        "CREATE TRIGGER IF NOT EXISTS search_head_block_owner_move \
-          BEFORE UPDATE OF head_id ON thread_runtime_item_stream_head_blocks \
-          WHEN OLD.head_id != NEW.head_id BEGIN {} END;",
-        dirty_sql(&owner("thread_id"), &owner("item_id"))
-    ))
-    .map_err(sql_failed)?;
-    Ok(())
-}
-
-fn search_generation(conn: &Connection) -> OpResult<String> {
-    let exists: bool = conn
-        .query_row(
-            "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'conversation_search_meta'",
-            [],
-            |row| row.get::<_, i64>(0),
-        )
-        .is_ok();
-    if !exists {
-        return Err(failed("Conversation search index metadata is missing."));
-    }
-    let generation: Option<String> = conn
-        .query_row(
-            "SELECT generation FROM conversation_search_meta WHERE id = 1",
-            [],
-            |row| row.get::<_, Option<String>>(0),
-        )
-        .ok()
-        .flatten();
-    let Some(generation) = generation else {
-        return Err(failed(
-            "Conversation search index metadata is incomplete or malformed.",
-        ));
-    };
-    if !generation.is_empty() {
-        let valid = generation
-            .split_once(".visual")
-            .and_then(|(policy, visual)| {
-                let policy_ok: i64 = policy.parse().ok()?;
-                let visual_ok: i64 = visual.parse().ok()?;
-                let canonical = policy.chars().all(|c| c.is_ascii_digit())
-                    && visual.chars().all(|c| c.is_ascii_digit())
-                    && !policy.starts_with('0')
-                    && !visual.starts_with('0');
-                canonical.then_some((policy_ok, visual_ok))
-            })
-            .is_some_and(|(policy, visual)| policy <= 4 && visual <= 2);
-        if !valid {
-            return Err(failed(
-                "Conversation search index has a newer or unknown generation.",
-            ));
-        }
-    }
-    Ok(generation)
-}
-
-fn ensure_search_generation(conn: &Connection) -> OpResult<()> {
-    let generation = search_generation(conn)?;
-    if generation == SEARCH_GENERATION {
-        for trigger in KEY_MOVE_TRIGGERS {
-            let present: bool = conn
-                .query_row(
-                    "SELECT 1 FROM sqlite_master WHERE type = 'trigger' AND name = ?",
-                    [trigger],
-                    |row| row.get::<_, i64>(0),
-                )
-                .is_ok();
-            if !present {
-                return Err(failed(format!(
-                    "Conversation search projection is missing {trigger}."
-                )));
-            }
-        }
-        return Ok(());
-    }
-    let tx = conn.unchecked_transaction().map_err(sql_failed)?;
-    install_key_move_triggers(&tx)?;
-    tx.execute_batch(
-        "DELETE FROM conversation_search_documents; DELETE FROM conversation_search_pending;",
-    )
-    .map_err(sql_failed)?;
-    tx.execute_batch(
-        "INSERT INTO conversation_search_pending(thread_id, item_id) \
-         SELECT thread_id, item_id FROM thread_runtime_items \
-         WHERE parent_item_id IS NULL AND type IN ('user_message', 'assistant_message') \
-         ORDER BY rowid ASC",
-    )
-    .map_err(sql_failed)?;
-    tx.execute(
-        "UPDATE conversation_search_meta SET generation = ? WHERE id = 1",
-        [SEARCH_GENERATION],
-    )
-    .map_err(sql_failed)?;
-    tx.commit().map_err(sql_failed)?;
-    Ok(())
-}
-
-fn js_trim(text: &str) -> &str {
-    text.trim_matches(|ch: char| {
-        matches!(
-            ch,
-            '\t' | '\n' | '\x0b' | '\x0c' | '\r' | ' ' | '\u{a0}' | '\u{1680}' | '\u{2000}'
-                ..='\u{200a}'
-                    | '\u{2028}'
-                    | '\u{2029}'
-                    | '\u{202f}'
-                    | '\u{205f}'
-                    | '\u{3000}'
-                    | '\u{feff}'
-        )
-    })
-}
-
-fn payload_texts(payload: Option<&Value>) -> Option<(Vec<String>, bool)> {
-    let object = payload?.as_object()?;
-    let content = object.get("content")?.as_array()?;
-    let mut texts = Vec::new();
-    for block in content {
-        if block
-            .get("kind")
-            .and_then(Value::as_str)
-            .is_some_and(|kind| kind == "text")
-            && let Some(text) = block.get("text").and_then(Value::as_str)
-        {
-            texts.push(text.to_string());
-        }
-    }
-    if texts.is_empty() {
-        return None;
-    }
-    let authoritative = object
-        .get("displayAuthoritative")
-        .and_then(Value::as_bool)
-        .unwrap_or(false);
-    Some((texts, authoritative))
-}
-
-fn joined_payload_text(texts: &[String], authoritative: bool) -> String {
-    let joined = texts
-        .iter()
-        .filter(|text| !text.is_empty())
-        .cloned()
-        .collect::<Vec<_>>()
-        .join("\n");
-    if authoritative && js_trim(&joined).is_empty() {
-        String::new()
-    } else {
-        joined
-    }
-}
-
-fn reply_form_text(form: &Value) -> String {
-    let Some(questions) = form.get("questions").and_then(Value::as_array) else {
-        return String::new();
-    };
-    let rendered: Vec<String> = questions
-        .iter()
-        .map(|question| {
-            let mut parts = vec![
-                question
-                    .get("question")
-                    .and_then(Value::as_str)
-                    .unwrap_or("")
-                    .to_string(),
-            ];
-            if let Some(options) = question.get("options").and_then(Value::as_array) {
-                for option in options {
-                    parts.push(format!(
-                        "- {}",
-                        option.get("label").and_then(Value::as_str).unwrap_or("")
-                    ));
-                }
-            }
-            parts.join("\n")
-        })
-        .collect();
-    rendered.join("\n\n")
-}
-
-fn without_trailing_partial_line(text: &str) -> &str {
-    if text.is_empty() || text.ends_with('\n') {
-        return text;
-    }
-    match text.rfind('\n') {
-        Some(index) => &text[..=index],
-        None => "",
-    }
-}
-
-fn without_leading_partial_line(text: &str) -> &str {
-    if text.is_empty() {
-        return text;
-    }
-    match text.find('\n') {
-        Some(index) => &text[index + 1..],
-        None => text,
-    }
-}
-
-/// Assemble one item's streams from seed JSON + head blocks + tail chunks.
-fn assembled_streams(
-    conn: &Connection,
-    thread_id: &str,
-    item_id: &str,
-    seed_raw: Option<&str>,
-) -> OpResult<Map<String, Value>> {
-    let seed: Map<String, Value> = seed_raw
-        .and_then(|raw| serde_json::from_str::<Value>(raw).ok())
-        .and_then(|value| value.as_object().cloned())
-        .unwrap_or_default();
-    let mut heads: Vec<(i64, String, i64)> = Vec::new();
+    crate::migrations::sql::assert_conversation_search_ready(&tx).map_err(failed)?;
+    for SearchDocument {
+        thread_id,
+        item_id,
+        revision,
+        text,
+    } in documents
     {
-        let mut stmt = conn
-            .prepare(
-                "SELECT head_id, stream_key, seed_chars FROM thread_runtime_item_stream_heads \
-                 WHERE thread_id = ? AND item_id = ? ORDER BY stream_order",
-            )
-            .map_err(sql_failed)?;
-        let mapped = stmt
-            .query_map(params![thread_id, item_id], |row| {
-                Ok((
-                    row.get::<_, i64>(0)?,
-                    row.get::<_, String>(1)?,
-                    row.get::<_, i64>(2)?,
-                ))
-            })
-            .map_err(sql_failed)?;
-        for row in mapped {
-            heads.push(row.map_err(sql_failed)?);
-        }
-    }
-    let mut result: Map<String, Value> = Map::new();
-    if heads.is_empty() {
-        return Ok(seed);
-    }
-    let mut head_texts: std::collections::HashMap<String, String> =
-        std::collections::HashMap::new();
-    for (head_id, stream_key, seed_chars) in &heads {
-        let stream: String = serde_json::from_str(stream_key)
-            .ok()
-            .and_then(|value: Value| value.as_str().map(str::to_string))
-            .unwrap_or_else(|| stream_key.clone());
-        let visible_seed = if *seed_chars > 0 {
-            seed.get(&stream)
-                .and_then(Value::as_str)
-                .unwrap_or("")
-                .to_string()
-        } else {
-            String::new()
-        };
-        let mut units: Vec<u16> = visible_seed.encode_utf16().collect();
-        let mut stmt = conn
-            .prepare(
-                "SELECT data FROM thread_runtime_item_stream_head_blocks \
-                 WHERE head_id = ? ORDER BY seq",
-            )
-            .map_err(sql_failed)?;
-        let mapped = stmt
-            .query_map([head_id], |row| row.get::<_, Vec<u8>>(0))
-            .map_err(sql_failed)?;
-        for row in mapped {
-            let data = row.map_err(sql_failed)?;
-            units.extend(
-                data.as_chunks::<2>()
-                    .0
-                    .iter()
-                    .map(|pair| u16::from_le_bytes([pair[0], pair[1]])),
-            );
-        }
-        head_texts.insert(stream, String::from_utf16_lossy(&units));
-    }
-    // Elided counts per stream from tail state.
-    let mut elided: std::collections::HashMap<String, i64> = std::collections::HashMap::new();
-    {
-        let mut stmt = conn
-            .prepare(
-                "SELECT stream, elided_chars FROM thread_runtime_item_stream_state \
-                 WHERE thread_id = ? AND item_id = ?",
-            )
-            .map_err(sql_failed)?;
-        let mapped = stmt
-            .query_map(params![thread_id, item_id], |row| {
-                Ok((row.get::<_, String>(0)?, row.get::<_, i64>(1)?))
-            })
-            .map_err(sql_failed)?;
-        for row in mapped {
-            let (stream, chars) = row.map_err(sql_failed)?;
-            elided.insert(stream, chars);
-        }
-    }
-    let mut tail_texts: std::collections::HashMap<String, String> =
-        std::collections::HashMap::new();
-    {
-        let mut stmt = conn
-            .prepare(
-                "SELECT stream, text FROM thread_runtime_item_stream_chunks \
-                 WHERE thread_id = ? AND item_id = ? ORDER BY stream, seq",
-            )
-            .map_err(sql_failed)?;
-        let mapped = stmt
-            .query_map(params![thread_id, item_id], |row| {
-                Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
-            })
-            .map_err(sql_failed)?;
-        for row in mapped {
-            let (stream, text) = row.map_err(sql_failed)?;
-            let entry = tail_texts.entry(stream).or_default();
-            entry.push_str(&text);
-        }
-    }
-    let mut streams: Vec<String> = Vec::new();
-    for key in head_texts.keys() {
-        if !streams.contains(key) {
-            streams.push(key.clone());
-        }
-    }
-    for key in tail_texts.keys() {
-        if !streams.contains(key) {
-            streams.push(key.clone());
-        }
-    }
-    for key in elided.keys() {
-        if !streams.contains(key) {
-            streams.push(key.clone());
-        }
-    }
-    for stream in streams {
-        let head = head_texts.get(&stream).cloned().unwrap_or_default();
-        let tail = tail_texts.get(&stream).cloned().unwrap_or_default();
-        let elided_chars = elided.get(&stream).copied().unwrap_or(0);
-        let assembled = if elided_chars <= 0 {
-            format!("{head}{tail}")
-        } else {
-            let aligned_head = without_trailing_partial_line(&head);
-            let aligned_tail = without_leading_partial_line(&tail);
-            let lead = if aligned_head.is_empty() || aligned_head.ends_with('\n') {
-                ""
-            } else {
-                "\n"
-            };
-            format!(
-                "{aligned_head}{lead}[... poracode elided {elided_chars} characters of earlier output ...]\n{aligned_tail}"
-            )
-        };
-        result.insert(stream, Value::String(assembled));
-    }
-    Ok(result)
-}
-
-fn build_search_documents(conn: &Connection) -> OpResult<Vec<Value>> {
-    let mut stmt = conn
-        .prepare(
-            "SELECT thread_id, item_id, revision FROM conversation_search_pending \
-             ORDER BY rowid DESC LIMIT 32",
-        )
-        .map_err(sql_failed)?;
-    let mapped = stmt
-        .query_map([], |row| {
-            Ok((
-                row.get::<_, String>(0)?,
-                row.get::<_, String>(1)?,
-                row.get::<_, i64>(2)?,
-            ))
-        })
-        .map_err(sql_failed)?;
-    let mut pending = Vec::new();
-    for row in mapped {
-        pending.push(row.map_err(sql_failed)?);
-    }
-    drop(stmt);
-    let mut documents = Vec::new();
-    let mut chars: i64 = 0;
-    for (thread_id, item_id, revision) in pending {
-        let item: Option<TextRowTuple> = conn
-            .query_row(
-                "SELECT type, state, payload, streams, parent_item_id FROM thread_runtime_items \
-                 WHERE thread_id = ? AND item_id = ?",
-                params![thread_id, item_id],
-                |row| {
-                    Ok((
-                        row.get(0)?,
-                        row.get(1)?,
-                        row.get(2)?,
-                        row.get(3)?,
-                        row.get(4)?,
-                    ))
-                },
-            )
-            .ok();
-        let mut text = String::new();
-        if let Some((item_type, state, payload_raw, streams_raw, parent)) = item
-            && parent.is_none()
-            && state == "completed"
-        {
-            let payload: Option<Value> = payload_raw
-                .as_deref()
-                .and_then(|raw| serde_json::from_str(raw).ok());
-            if item_type == "assistant_message" {
-                let streams =
-                    assembled_streams(conn, &thread_id, &item_id, streams_raw.as_deref())?;
-                let stream_text = streams
-                    .get("assistant_text")
-                    .and_then(Value::as_str)
-                    .unwrap_or("")
-                    .to_string();
-                let payload_info = payload_texts(payload.as_ref());
-                let mut displayed = if state == "completed"
-                    && payload_info
-                        .as_ref()
-                        .is_some_and(|(_, authoritative)| *authoritative)
-                {
-                    let (texts, _) = payload_info.clone().unwrap_or_default();
-                    joined_payload_text(&texts, true)
-                } else if !stream_text.is_empty() {
-                    stream_text.clone()
-                } else if let Some((texts, authoritative)) = &payload_info {
-                    joined_payload_text(texts, *authoritative)
-                } else {
-                    String::new()
-                };
-                if let Some(form) = payload.as_ref().and_then(|value| value.get("replyForm"))
-                    && !form.is_null()
-                    && (js_trim(&displayed).is_empty()
-                        || js_trim(&displayed) == js_trim(&reply_form_text(form)))
-                {
-                    displayed = String::new();
-                }
-                const ELISION_PREFIX: &str = "[... poracode elided ";
-                if let Some(gap) = displayed.find(ELISION_PREFIX) {
-                    displayed.truncate(gap);
-                } else if displayed == stream_text {
-                    let elided: Option<i64> = conn
-                        .query_row(
-                            "SELECT elided_chars FROM thread_runtime_item_stream_state \
-                             WHERE thread_id = ? AND item_id = ? AND stream = 'assistant_text'",
-                            params![thread_id, item_id],
-                            |row| row.get(0),
-                        )
-                        .ok();
-                    if elided.unwrap_or(0) > 0 {
-                        displayed = String::new();
-                    }
-                }
-                text = displayed;
-            } else if item_type == "user_message"
-                && let Some(content) = payload
-                    .as_ref()
-                    .and_then(|value| value.get("content"))
-                    .and_then(Value::as_array)
-            {
-                let parts: Vec<String> = content
-                    .iter()
-                    .filter(|block| block.get("kind").and_then(Value::as_str) == Some("text"))
-                    .filter_map(|block| block.get("text").and_then(Value::as_str))
-                    .map(str::to_string)
-                    .collect();
-                text = parts.join("\n");
-            }
-        }
-        chars += text.encode_utf16().count() as i64;
-        documents.push(serde_json::json!({
-            "threadId": thread_id,
-            "itemId": item_id,
-            "revision": revision,
-            "text": text,
-        }));
-        if chars >= 512 * 1024 {
-            break;
-        }
-    }
-    Ok(documents)
-}
-
-fn op_rebuild_search(conn: &Connection, params: &Value) -> OpResult<Value> {
-    ensure_search_generation(conn)?;
-    let documents: Vec<Value> = match params.get("documents") {
-        Some(value) => value.as_array().cloned().unwrap_or_default(),
-        None => build_search_documents(conn)?,
-    };
-    let tx = conn.unchecked_transaction().map_err(sql_failed)?;
-    for document in &documents {
-        let Some(map) = document.as_object() else {
-            continue;
-        };
-        let thread_id = text_field(map, "threadId");
-        let item_id = text_field(map, "itemId");
-        let revision = map.get("revision").and_then(Value::as_i64).unwrap_or(0);
-        let text = text_field(map, "text");
         let current: Option<i64> = tx
             .query_row(
                 "SELECT revision FROM conversation_search_pending WHERE thread_id = ? AND item_id = ?",
                 params![thread_id, item_id],
                 |row| row.get(0),
             )
-            .ok();
+            .optional().map_err(sql_failed)?;
         if current != Some(revision) {
             continue;
         }
@@ -899,7 +93,7 @@ fn op_rebuild_search(conn: &Connection, params: &Value) -> OpResult<Value> {
             params![thread_id, item_id],
         )
         .map_err(sql_failed)?;
-        if !js_trim(&text).is_empty() {
+        if !crate::reader::js_trimmed(&text).is_empty() {
             tx.execute(
                 "INSERT INTO conversation_search_documents(id, thread_id, item_id, text) \
                  SELECT rowid, thread_id, item_id, ? FROM thread_runtime_items \
@@ -927,21 +121,21 @@ fn read_response(raw: &Option<String>) -> Value {
     }
 }
 
-fn op_claim_remote(conn: &Connection, params: &Value) -> OpResult<Value> {
+fn op_claim_remote(conn: &Connection, params: &Value, checkpoint: bool) -> OpResult<Value> {
     let command_id = req_str(params, "commandId")?;
     let route = req_str(params, "route")?;
     let principal_id = opt_str_value(params.get("principalId"));
     let request_digest = opt_str_value(params.get("requestDigest"));
-    let retryable_flag = params
-        .get("isCompletedResponseRetryable")
-        .and_then(Value::as_bool)
-        .unwrap_or(false);
-    let legacy_replayable_flag = params
-        .get("isLegacyCompletedResponseReplayable")
-        .and_then(Value::as_bool)
-        .unwrap_or(false);
+    let reviewed = params.get("reviewToken").and_then(Value::as_str);
     let now = now_ms(params);
     let tx = conn.unchecked_transaction().map_err(sql_failed)?;
+    // A frozen HTTP receipt can outlive its journal. If both survive, the
+    // checkpoint must match in this same snapshot, including before a retry.
+    if checkpoint
+        && !super::checkpoint::matches_remote_target(&tx, &command_id, &params["checkpointTarget"])?
+    {
+        return Ok(serde_json::json!({"state":"conflict"}));
+    }
     let existing: Option<TextRowTuple> = tx
         .query_row(
             "SELECT route, state, response, principal_id, request_digest \
@@ -957,9 +151,13 @@ fn op_claim_remote(conn: &Connection, params: &Value) -> OpResult<Value> {
                 ))
             },
         )
-        .ok();
+        .optional()
+        .map_err(sql_failed)?;
     let Some((stored_route, state, response_raw, stored_principal, stored_digest)) = existing
     else {
+        if reviewed.is_some() {
+            return Ok(serde_json::json!({"state":"conflict"}));
+        }
         tx.execute(
             "INSERT INTO remote_command_receipts \
                (command_id, route, state, response, principal_id, request_digest, created_at, updated_at) \
@@ -973,54 +171,80 @@ fn op_claim_remote(conn: &Connection, params: &Value) -> OpResult<Value> {
     if stored_route != route {
         return Ok(serde_json::json!({"state": "conflict"}));
     }
-    let response = read_response(&response_raw);
-    if stored_principal.is_some() {
-        let matches = principal_id.is_some()
-            && principal_id == stored_principal
-            && request_digest.is_some()
-            && stored_digest == request_digest;
-        if !matches {
-            return Ok(serde_json::json!({"state": "conflict"}));
-        }
-    } else if principal_id.is_some() {
-        match state.as_str() {
-            "completed" => {
-                if retryable_flag {
-                    return Ok(serde_json::json!({"state": "claimed"}));
-                }
-                if legacy_replayable_flag {
-                    return Ok(serde_json::json!({"state": "completed", "response": response}));
-                }
-                return Ok(serde_json::json!({"state": "uncertain", "bound": false}));
+    let bound = stored_principal.is_some();
+    if bound
+        && (principal_id != stored_principal
+            || request_digest.is_none()
+            || request_digest != stored_digest)
+    {
+        return Ok(serde_json::json!({"state":"conflict"}));
+    }
+    let legacy = !bound && principal_id.is_some();
+    // Route-specific retry/replay predicates execute outside SQLite. Recheck
+    // the identity, state and exact frozen response before consuming a verdict.
+    // A delayed verdict can never release a newer, different receipt.
+    let mut retryable = false;
+    let mut replayable = false;
+    if checkpoint && state == "completed" {
+        let mut response = read_response(&response_raw);
+        if response["outcome"] != "failed" {
+            if response.get("replayed").is_some() {
+                response["replayed"] = Value::Bool(true);
             }
-            "retryable" => return Ok(serde_json::json!({"state": "claimed"})),
-            "failed" => return Ok(serde_json::json!({"state": "failed"})),
-            _ => return Ok(serde_json::json!({"state": "uncertain", "bound": false})),
+            return Ok(serde_json::json!({"state":"completed","response":response}));
         }
+        retryable = true;
+    } else if state == "completed"
+        && params.get("reviewCompleted").and_then(Value::as_bool) == Some(true)
+    {
+        use sha2::{Digest, Sha256};
+        let token = hex::encode(Sha256::digest(
+            serde_json::to_vec(&(
+                &command_id,
+                &route,
+                &stored_principal,
+                &stored_digest,
+                &response_raw,
+            ))
+            .map_err(|e| failed(e.to_string()))?,
+        ));
+        match reviewed {
+            None => {
+                return Ok(
+                    serde_json::json!({"state":"review","token":token,"legacy":legacy,"response":read_response(&response_raw)}),
+                );
+            }
+            Some(previous) if previous != token => {
+                return Ok(serde_json::json!({"state":"conflict"}));
+            }
+            Some(_) => {
+                retryable = params["isCompletedResponseRetryable"] == true;
+                replayable = params["isLegacyCompletedResponseReplayable"] == true;
+            }
+        }
+    } else if reviewed.is_some() && state != "in_progress" {
+        return Ok(serde_json::json!({"state":"conflict"}));
+    }
+    // A released legacy operation may be resumed but stays unbound. Move it
+    // to in_progress in this transaction so two concurrent callers cannot win.
+    if legacy && state != "retryable" && !(state == "completed" && retryable) {
+        return Ok(match state.as_str() {
+            "completed" if replayable => {
+                serde_json::json!({"state":"completed","response":read_response(&response_raw)})
+            }
+            "failed" => serde_json::json!({"state":"failed"}),
+            _ => serde_json::json!({"state":"uncertain","bound":false}),
+        });
     }
     match state.as_str() {
-        "completed" => {
-            if retryable_flag {
-                tx.execute(
-                    "UPDATE remote_command_receipts \
-                     SET state = 'in_progress', response = NULL, updated_at = ? WHERE command_id = ?",
-                    params![now, command_id],
-                )
-                .map_err(sql_failed)?;
-                tx.commit().map_err(sql_failed)?;
-                return Ok(serde_json::json!({"state": "claimed"}));
-            }
-            Ok(serde_json::json!({"state": "completed", "response": response}))
+        "completed" if !retryable => {
+            Ok(serde_json::json!({"state":"completed","response":read_response(&response_raw)}))
         }
-        "retryable" => {
-            tx.execute(
-                "UPDATE remote_command_receipts \
-                 SET state = 'in_progress', response = NULL, updated_at = ? WHERE command_id = ?",
-                params![now, command_id],
-            )
-            .map_err(sql_failed)?;
+        "completed" | "retryable" => {
+            tx.execute("UPDATE remote_command_receipts SET state='in_progress',response=NULL,updated_at=? WHERE command_id=?",
+                params![now,command_id]).map_err(sql_failed)?;
             tx.commit().map_err(sql_failed)?;
-            Ok(serde_json::json!({"state": "claimed"}))
+            Ok(serde_json::json!({"state":"claimed"}))
         }
         "failed" => Ok(serde_json::json!({"state": "failed"})),
         "uncertain" => Ok(serde_json::json!({
@@ -1111,7 +335,65 @@ fn op_ack_fork_context(conn: &Connection, params: &Value) -> OpResult<Value> {
 
 // ── Thread workspace grants ──────────────────────────────────────────
 
-fn read_grant_owner(conn: &Connection, thread_id: &str) -> OpResult<(String, i64)> {
+/// Pair the row with its incarnation before handing a move to the desktop.
+/// The archived source must still own that same workspace after every wait.
+fn read_transfer_source(conn: &Connection, params: &Value) -> OpResult<Value> {
+    let tx = conn.unchecked_transaction().map_err(sql_failed)?;
+    let thread = crate::reader::lookup::thread(&tx, params)?;
+    let result = if thread.is_null() {
+        Value::Null
+    } else {
+        let (owner, _) = read_grant_owner(&tx, &req_str(params, "id")?)?;
+        serde_json::json!({"thread":thread,"owner":owner})
+    };
+    tx.commit().map_err(sql_failed)?;
+    Ok(result)
+}
+
+/// Resume checks must see the original binding, even when the public
+/// thread projection hides a newer selection format.
+fn read_saved_session(conn: &Connection, params: &Value) -> OpResult<Value> {
+    let id = req_str(params, "id")?;
+    let tx = conn.unchecked_transaction().map_err(sql_failed)?;
+    let thread = crate::reader::lookup::thread(&tx, params)?;
+    if thread.is_null() {
+        return Ok(Value::Null);
+    }
+    let (owner, revision) = read_grant_owner(&tx, &id)?;
+    let (initialized,directories,config) = tx.query_row(
+      "SELECT workspace_grants_initialized,additional_directories,config FROM threads WHERE id=?1",
+      [&id], |row| Ok((row.get::<_,bool>(0)?,row.get::<_,String>(1)?,row.get::<_,String>(2)?)),
+    ).map_err(sql_failed)?;
+    let config: Value =
+        serde_json::from_str(&config).map_err(|_| failed("Invalid saved session configuration"))?;
+    let unsupported = config
+        .get("selectionBinding")
+        .is_some_and(|binding| !crate::reader::is_recognized_selection_binding(binding));
+    tx.commit().map_err(sql_failed)?;
+    Ok(
+        serde_json::json!({"thread":thread,"owner":owner,"revision":revision,"initialized":initialized,
+        "directories":directories,"unsupported":unsupported}),
+    )
+}
+
+fn read_workspace_launch(conn: &Connection, params: &Value) -> OpResult<Value> {
+    let id = req_str(params, "id")?;
+    let tx = conn.unchecked_transaction().map_err(sql_failed)?;
+    let (owner, revision) = read_grant_owner(&tx, &id)?;
+    let (initialized,unresolved,raw)=tx.query_row(
+        "SELECT workspace_grants_initialized,EXISTS(SELECT 1 FROM thread_workspace_grant_operations WHERE thread_id=?1 AND state IN ('pending','dispatched','ambiguous')),additional_directories FROM threads WHERE id=?1",
+        [&id],|row|Ok((row.get::<_,bool>(0)?,row.get::<_,bool>(1)?,row.get::<_,String>(2)?))).map_err(sql_failed)?;
+    let thread = crate::reader::lookup::thread(&tx, params)?;
+    let project =
+        crate::reader::lookup::project(&tx, &serde_json::json!({"id":thread["projectId"]}))?;
+    tx.commit().map_err(sql_failed)?;
+    Ok(
+        serde_json::json!({"owner":owner,"revision":revision,"initialized":initialized,
+        "unresolved":unresolved,"thread":thread,"project":project,"directories":raw}),
+    )
+}
+
+pub(super) fn read_grant_owner(conn: &Connection, thread_id: &str) -> OpResult<(String, i64)> {
     let row: Option<(String, i64, String, i64)> = conn
         .query_row(
             "SELECT t.workspace_owner_incarnation, t.workspace_grant_revision, \
@@ -1125,14 +407,15 @@ fn read_grant_owner(conn: &Connection, thread_id: &str) -> OpResult<(String, i64
             [thread_id],
             |row| {
                 Ok((
-                    row.get::<_, String>(0).unwrap_or_default(),
-                    row.get::<_, i64>(1).unwrap_or(0),
-                    row.get::<_, String>(2).unwrap_or_default(),
-                    row.get::<_, i64>(3).unwrap_or(0),
+                    row.get::<_, String>(0)?,
+                    row.get::<_, i64>(1)?,
+                    row.get::<_, String>(2)?,
+                    row.get::<_, i64>(3)?,
                 ))
             },
         )
-        .ok();
+        .optional()
+        .map_err(sql_failed)?;
     let Some((incarnation, revision, owner, initialized)) = row else {
         return Err(failed("Workspace grant owner does not exist"));
     };
@@ -1373,6 +656,290 @@ mod tests {
 
     fn op(conn: &Connection, name: &str, params: Value) -> Result<Value, String> {
         super::super::execute_op(conn, name, &params).map_err(|e| e.message)
+    }
+
+    #[test]
+    fn search_rebuild_is_atomic_and_ignores_stale_revisions() -> Result<(), String> {
+        use serde_json::json;
+        let conn = migrated_memory_db()?;
+        conn.execute_batch(r#"
+        INSERT INTO projects(id,name,location_kind,created_at) VALUES('p','project','posix','2026-01-01');
+        INSERT INTO threads(id,project_id,title,agent_kind,config,status,attention,created_at,updated_at,done) VALUES('t','p','Title','test','{}','idle','none','2026-01-01','2026-01-01',1);
+        INSERT INTO thread_runtime_items(thread_id,item_id,position,type,state,payload,streams)
+        VALUES ('t','a',1,'assistant_message','completed','{}','{"assistant_text":"first"}'),
+               ('t','b',2,'assistant_message','completed','{}','{"assistant_text":"second"}');
+        CREATE TRIGGER refuse_search BEFORE INSERT ON conversation_search_documents
+        WHEN (SELECT count(*) FROM conversation_search_documents)>0
+        BEGIN SELECT RAISE(ABORT,'index failure'); END;
+        "#).map_err(|e|e.to_string())?;
+        crate::migrations::sql::ensure_conversation_search_generation(&conn)?;
+        let rebuild = "index_pending_conversations";
+        let counts = || {
+            conn.query_row("SELECT (SELECT count(*) FROM conversation_search_documents), (SELECT count(*) FROM conversation_search_pending)", [], |r| Ok((r.get::<_,i64>(0)?,r.get::<_,i64>(1)?))).map_err(|e|e.to_string())
+        };
+        let snapshot = crate::reader::pending_search_documents(&conn).map_err(|e| e.message)?;
+        assert!(op(&conn, rebuild, json!({})).is_err_and(|e| e.contains("index failure")));
+        assert_eq!(counts()?, (0, 2));
+        conn.execute_batch(r#"DROP TRIGGER refuse_search;
+        UPDATE thread_runtime_items SET streams='{"assistant_text":"replacement"}' WHERE item_id='a';"#).map_err(|e|e.to_string())?;
+        apply_search_documents(&conn, snapshot).map_err(|e| e.message)?;
+        assert_eq!(counts()?, (1, 1));
+        op(&conn, rebuild, json!({}))?;
+        assert_eq!(counts()?, (2, 0));
+        let text: String = conn
+            .query_row(
+                "SELECT text FROM conversation_search_documents WHERE item_id='a'",
+                [],
+                |row| row.get(0),
+            )
+            .map_err(|e| e.to_string())?;
+        assert_eq!(text, "replacement");
+        Ok(())
+    }
+
+    #[test]
+    fn legacy_retry_has_one_winner_and_stays_unbound() -> Result<(), String> {
+        use serde_json::json;
+        let conn = migrated_memory_db()?;
+        let id = json!({"commandId":"pre-upgrade","route":"send"});
+        op(&conn, "claim_remote_command", id.clone())?;
+        op(&conn, "reset_remote_command", id)?;
+        let claim = json!({"commandId":"pre-upgrade","route":"send","principalId":"alice","requestDigest":"d"});
+        assert_eq!(
+            op(&conn, "claim_remote_command_v2", claim.clone())?["state"],
+            "claimed"
+        );
+        assert_eq!(
+            op(&conn, "claim_remote_command_v2", claim)?,
+            json!({"state":"uncertain","bound":false})
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn stale_review_cannot_release_a_different_remote_receipt() -> Result<(), String> {
+        use serde_json::json;
+        let conn = migrated_memory_db()?;
+        let mut claim = json!({"commandId":"c","route":"send","principalId":"alice","requestDigest":"d","reviewCompleted":true});
+        assert_eq!(
+            op(&conn, "claim_remote_command", claim.clone())?["state"],
+            "claimed"
+        );
+        op(
+            &conn,
+            "complete_remote_command",
+            json!({"commandId":"c","response":"retry"}),
+        )?;
+        let mut other = claim.clone();
+        other["principalId"] = json!("bob");
+        assert_eq!(
+            op(&conn, "claim_remote_command", other)?,
+            json!({"state":"conflict"})
+        );
+        let review = op(&conn, "claim_remote_command", claim.clone())?;
+        assert_eq!(review["state"], "review");
+        claim["reviewToken"] = review["token"].clone();
+        claim["isCompletedResponseRetryable"] = json!(true);
+        assert_eq!(
+            op(&conn, "claim_remote_command", claim.clone())?["state"],
+            "claimed"
+        );
+        assert_eq!(
+            op(&conn, "claim_remote_command", claim.clone())?["state"],
+            "in_progress"
+        );
+        op(
+            &conn,
+            "complete_remote_command",
+            json!({"commandId":"c","response":"finished"}),
+        )?;
+        assert_eq!(
+            op(&conn, "claim_remote_command", claim)?["state"],
+            "conflict"
+        );
+        let replay = op(
+            &conn,
+            "claim_remote_command",
+            json!({"commandId":"c","route":"send","principalId":"alice","requestDigest":"d"}),
+        )?;
+        assert_eq!(replay["response"], "finished");
+        Ok(())
+    }
+
+    #[test]
+    fn checkpoint_finish_rolls_back_or_replays_the_exact_cut() -> Result<(), String> {
+        use serde_json::json;
+        let conn = migrated_memory_db()?;
+        conn.execute_batch("
+            INSERT INTO projects(id,name,location_kind,created_at) VALUES('p','P','posix','2026-01-01');
+            INSERT INTO threads(id,project_id,title,agent_kind,config,status,attention,created_at,updated_at,interrupted_turn)
+            VALUES('t','p','T','test','{}','idle','none','2026-01-01','2026-01-01','error');
+            INSERT INTO thread_runtime_items(thread_id,item_id,position,type,state)
+            VALUES ('t','cut',0,'user_message','completed'),('t','reply',1,'assistant_message','completed');
+            INSERT INTO thread_completed_turns(thread_id,idx,started_at,ended_at,anchor_item_id)
+            VALUES ('t',0,'2026-01-01','2026-01-02','reply');
+        ").map_err(|e|e.to_string())?;
+        let begin = |key: &str, item: &str| {
+            op(
+                &conn,
+                "begin_checkpoint_revert",
+                json!({"operationKey":key,"threadId":"t","checkpointItemId":item}),
+            )
+        };
+        let finish = |item: &str| {
+            op(
+                &conn,
+                "finish_checkpoint_revert",
+                json!({"operationKey":"key","threadId":"t","itemId":item}),
+            )
+        };
+        assert_eq!(begin("key", "missing")?["kind"], "missing");
+        assert_eq!(begin("key", "cut")?["kind"], "claimed");
+        assert!(begin("key", "missing").is_err());
+        assert!(finish("other").is_err());
+        assert!(finish("cut").is_err());
+        for update in [
+            json!({"providerPhase":"unknown"}),
+            json!({"removedAnchors":[42]}),
+        ] {
+            assert!(
+                op(
+                    &conn,
+                    "update_checkpoint_revert_phases",
+                    json!({"operationKey":"key","update":update})
+                )
+                .is_err()
+            );
+        }
+        op(
+            &conn,
+            "update_checkpoint_revert_phases",
+            json!({"operationKey":"key","update":{"providerPhase":"completed","filesPhase":"completed"}}),
+        )?;
+        conn.execute_batch("UPDATE threads SET status='working';")
+            .map_err(|e| e.to_string())?;
+        assert_eq!(finish("cut")?["activeStatus"], "working");
+        conn.execute_batch("UPDATE threads SET status='idle';
+            CREATE TRIGGER refuse_settlement BEFORE UPDATE OF truncate_phase ON checkpoint_revert_operations
+            BEGIN SELECT RAISE(ABORT,'settlement rejected'); END;").map_err(|e|e.to_string())?;
+        assert!(finish("cut").is_err_and(|e| e.contains("settlement rejected")));
+        assert_eq!(begin("key", "cut")?["row"]["truncatePhase"], "pending");
+        conn.execute_batch("DROP TRIGGER refuse_settlement;")
+            .map_err(|e| e.to_string())?;
+        let cut = finish("cut")?;
+        assert!(cut.get("removedCompletedTurnAnchors").is_none());
+        assert_eq!(cut["truncated"], true);
+        assert_eq!(cut["clearedInterruptedTurn"], true);
+        assert_eq!(cut["row"]["removedAnchors"], json!(["reply"]));
+        assert_eq!(cut["row"]["outcome"], "completed");
+        conn.execute_batch(
+            "INSERT INTO thread_runtime_items(thread_id,item_id,position,type,state)
+            VALUES('t','new',1,'assistant_message','completed');",
+        )
+        .map_err(|e| e.to_string())?;
+        let replay = finish("cut")?;
+        assert_eq!(replay["truncated"], false);
+        assert_eq!(replay["row"], cut["row"]);
+        assert_eq!(begin("key", "cut")?["kind"], "replay");
+        assert_eq!(begin("next", "new")?["kind"], "claimed");
+        conn.execute_batch("DELETE FROM thread_runtime_items WHERE item_id='new';")
+            .map_err(|e| e.to_string())?;
+        assert_eq!(begin("next", "new")?["kind"], "missing");
+        assert_eq!(begin("next", "new")?["row"]["truncatePhase"], "noop");
+        conn.execute_batch("UPDATE checkpoint_revert_operations SET removed_anchors_json='[1]' WHERE operation_key='key';")
+            .map_err(|e|e.to_string())?;
+        assert!(begin("key", "cut").is_err());
+        assert!(finish("cut").is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn checkpoint_plan_resumes_only_safe_effects() -> Result<(), String> {
+        use serde_json::json;
+        let conn = migrated_memory_db()?;
+        conn.execute_batch("
+            INSERT INTO projects(id,name,location_kind,created_at) VALUES('p','P','posix','2026-01-01');
+            INSERT INTO threads(id,project_id,title,agent_kind,config,status,attention,created_at,updated_at)
+            VALUES('t','p','T','test','{}','idle','none','2026-01-01','2026-01-01');
+            INSERT INTO thread_runtime_items(thread_id,item_id,position,type,state)
+            VALUES ('t','cut',0,'user_message','completed'),('t','reply',1,'assistant_message','completed');
+        ").map_err(|e|e.to_string())?;
+        let begin = |key: &str, item: &str| {
+            op(
+                &conn,
+                "begin_checkpoint_revert",
+                json!({"operationKey":key,"threadId":"t","checkpointItemId":item}),
+            )
+        };
+        let record = |key: &str, kind: &str| {
+            op(
+                &conn,
+                "advance_checkpoint_revert",
+                json!({"operationKey":key,"threadId":"t","checkpointItemId":"cut",
+            "event":{"kind":kind,"anchor":{"version":1,"data":"a"}}}),
+            )
+        };
+        assert_eq!(begin("zero", "reply")?["step"], "files");
+        assert_eq!(begin("rel", "cut")?["step"], "plan");
+        assert!(record("rel", "filesCompleted").is_err());
+        assert!(record("rel", "providerCompleted").is_err());
+        assert_eq!(record("rel", "unsupported")?["step"], "rollback");
+        assert_eq!(record("rel", "rollbackRefused")?["step"], "plan");
+        assert_eq!(record("rel", "unsupported")?["step"], "rollback");
+        assert_eq!(begin("rel", "cut")?["step"], "files");
+        assert!(record("rel", "unsupported").is_err());
+        assert_eq!(begin("abs", "cut")?["step"], "plan");
+        assert_eq!(record("abs", "anchored")?["step"], "restore");
+        assert!(record("abs", "anchored").is_err());
+        assert_eq!(record("abs", "providerFailed")?["step"], "files");
+        assert_eq!(record("abs", "filesFailed")?["step"], "failed");
+        assert!(record("abs", "filesCompleted").is_err());
+        let resumed = begin("abs", "cut")?;
+        assert_eq!(resumed["step"], "restore");
+        assert_eq!(resumed["row"]["outcome"], "running");
+        assert_eq!(record("abs", "providerCompleted")?["step"], "files");
+        assert!(record("abs", "providerFailed").is_err());
+        assert_eq!(record("abs", "filesCompleted")?["step"], "finish");
+        assert_eq!(begin("abs", "cut")?["step"], "finish");
+        assert!(record("abs", "filesFailed").is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn checkpoint_remote_replay_validates_legacy_target_before_retry() -> Result<(), String> {
+        use serde_json::json;
+        let conn = migrated_memory_db()?;
+        let command = json!({"commandId":"checkpoint-revert:key","route":"revert"});
+        op(&conn, "claim_remote_command", command.clone())?;
+        op(
+            &conn,
+            "complete_remote_command",
+            json!({"commandId":command["commandId"],"response":{"outcome":"completed","replayed":false}}),
+        )?;
+        let replay = |key: &str, item: &str| {
+            op(
+                &conn,
+                "claim_remote_checkpoint_revert",
+                json!({"commandId":command["commandId"],"route":"revert","principalId":"user","requestDigest":"digest",
+            "checkpointTarget":{"operationKey":key,"threadId":"t","checkpointItemId":item}}),
+            )
+        };
+        assert_eq!(replay("other", "cut")?["state"], "conflict");
+        assert_eq!(replay("key", "cut")?["response"]["replayed"], true);
+        op(
+            &conn,
+            "claim_checkpoint_revert_operation",
+            json!({"threadId":"t","checkpointItemId":"cut","operationKey":"key"}),
+        )?;
+        assert_eq!(replay("key", "other")?["state"], "conflict");
+        conn.execute(
+            "UPDATE remote_command_receipts SET response = ?",
+            [r#"{"outcome":"failed"}"#],
+        )
+        .map_err(|e| e.to_string())?;
+        assert_eq!(replay("key", "other")?["state"], "conflict");
+        assert_eq!(replay("key", "cut")?["state"], "claimed");
+        Ok(())
     }
 
     #[test]

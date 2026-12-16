@@ -1,48 +1,36 @@
 import { describe, expect, it, vi, beforeEach } from "vitest";
-import type { ChildProcess } from "node:child_process";
 
-// Mock child_process.execFile (used by execGit internally)
-const mockExecFile =
-  vi.fn<
-    (
-      cmd: string,
-      args: string[],
-      opts: unknown,
-      callback: (error: Error | null, result: { stdout: string; stderr: string }) => void,
-    ) => void
-  >();
-vi.mock("node:child_process", async () => {
-  const actual = await vi.importActual<typeof import("node:child_process")>("node:child_process");
+// Mock runNativeCommand (used by execGit internally)
+const { runNativeCommandMock } = vi.hoisted(() => ({
+  runNativeCommandMock:
+    vi.fn<
+      (
+        command: string,
+        args: readonly string[],
+        options?: unknown,
+      ) => Promise<{ stdout: string; stderr: string }>
+    >(),
+}));
+vi.mock("@/shared/native/runNativeCommand", async () => {
+  const actual = await vi.importActual<typeof import("@/shared/native/runNativeCommand")>(
+    "@/shared/native/runNativeCommand",
+  );
   return {
     ...actual,
-    execFile: mockExecFile,
+    runNativeCommand: runNativeCommandMock,
   };
 });
-
-vi.mock("@/shared/processTree", () => ({
-  attachChildProcessTreeCleanup: vi.fn<(child: ChildProcess) => void>(),
-}));
 
 // Must import after mock
 const { FileIndexService } = await import("./fileIndex");
 
-/** Helper to set up execFile mock responses based on git command args. */
+/** Helper to set up runNativeCommand mock responses based on git command args. */
 function mockGit(handler: (args: string[]) => string | Error) {
-  mockExecFile.mockImplementation(
-    (
-      _cmd: string,
-      args: string[],
-      _opts: unknown,
-      callback: (error: Error | null, result: { stdout: string; stderr: string }) => void,
-    ) => {
-      const result = handler(args);
-      if (result instanceof Error) {
-        callback(result, { stdout: "", stderr: result.message });
-      } else {
-        callback(null, { stdout: result, stderr: "" });
-      }
-    },
-  );
+  runNativeCommandMock.mockImplementation(async (_cmd, args) => {
+    const result = handler([...args]);
+    if (result instanceof Error) throw result;
+    return { stdout: result, stderr: "" };
+  });
 }
 
 describe("FileIndexService", () => {
@@ -170,17 +158,10 @@ describe("FileIndexService", () => {
 
     it("drops --exclude-standard when useIgnoreFiles is false", async () => {
       let observedArgs: string[] = [];
-      mockExecFile.mockImplementation(
-        (
-          _cmd: string,
-          args: string[],
-          _opts: unknown,
-          callback: (error: Error | null, result: { stdout: string; stderr: string }) => void,
-        ) => {
-          observedArgs = args;
-          callback(null, { stdout: "src/main.ts\n", stderr: "" });
-        },
-      );
+      runNativeCommandMock.mockImplementation(async (_cmd, args) => {
+        observedArgs = [...args];
+        return { stdout: "src/main.ts\n", stderr: "" };
+      });
 
       await service.searchProjectFiles({
         projectLocation: location,
@@ -260,7 +241,7 @@ describe("FileIndexService", () => {
       await service.searchProjectFiles({ projectLocation: location, query: "", limit: 10 });
       await service.searchProjectFiles({ projectLocation: location, query: "", limit: 10 });
 
-      expect(mockExecFile).toHaveBeenCalledTimes(1);
+      expect(runNativeCommandMock).toHaveBeenCalledTimes(1);
     });
 
     it("rebuilds after cache TTL expires", async () => {
@@ -274,7 +255,7 @@ describe("FileIndexService", () => {
       await service.searchProjectFiles({ projectLocation: location, query: "", limit: 10 });
       vi.useRealTimers();
 
-      expect(mockExecFile).toHaveBeenCalledTimes(2);
+      expect(runNativeCommandMock).toHaveBeenCalledTimes(2);
     });
 
     it("rebuilds when search config changes", async () => {
@@ -293,7 +274,7 @@ describe("FileIndexService", () => {
         searchConfig: { useIgnoreFiles: false, excludePatterns: [] },
       });
 
-      expect(mockExecFile).toHaveBeenCalledTimes(2);
+      expect(runNativeCommandMock).toHaveBeenCalledTimes(2);
     });
 
     it("invalidateCacheForLocation forces a rebuild", async () => {
@@ -303,7 +284,7 @@ describe("FileIndexService", () => {
       service.invalidateCacheForLocation(location);
       await service.searchProjectFiles({ projectLocation: location, query: "", limit: 10 });
 
-      expect(mockExecFile).toHaveBeenCalledTimes(2);
+      expect(runNativeCommandMock).toHaveBeenCalledTimes(2);
     });
   });
 });

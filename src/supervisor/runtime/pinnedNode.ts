@@ -1,8 +1,7 @@
 /**
  * Single source of truth for the pinned Node.js LTS that poracode downloads
- * when the user doesn't have an acceptable Node available. Both the WSL
- * runtime resolver (`src/supervisor/wsl/runtime/index.ts`) and the native
- * runtime resolver (`src/supervisor/native/runtime/index.ts`) read these
+ * for WSL tools when the distro has no suitable Node. The WSL resolver
+ * in src/supervisor/wsl/runtime/index.ts reads these
  * constants. The release-prep script `scripts/refresh-node-checksums.mjs`
  * walks this file's `NODE_TARBALL_CHECKSUMS` table and replaces it with
  * fresh values from nodejs.org's official SHASUMS256.txt.

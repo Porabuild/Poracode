@@ -6,6 +6,7 @@ import type {
 import type { ThreadStatus as CodexProtocolThreadStatus } from "./protocol";
 
 export type CodexThreadStatus = CodexProtocolThreadStatus;
+export type CodexRpcClassification = "response" | "request" | "notification";
 
 export type CodexSocketMessage =
   | {
@@ -114,45 +115,37 @@ export function deriveCodexStructuredState(status: CodexThreadStatus): {
   };
 }
 
-export function parseCodexSocketMessage(payload: unknown): CodexSocketMessage {
-  if (!payload || typeof payload !== "object") {
-    return { kind: "unknown" };
-  }
-
+export function parseCodexSocketMessage(
+  payload: unknown,
+  classification: CodexRpcClassification,
+): CodexSocketMessage {
+  if (!payload || typeof payload !== "object") return { kind: "unknown" };
   const message = payload as Record<string, unknown>;
+  if (classification === "response") {
+    if (!("id" in message)) return { kind: "unknown" };
+    return {
+      kind: "response",
+      id: String(message.id),
+      ...(Object.hasOwn(message, "result") ? { result: message.result } : {}),
+      ...(Object.hasOwn(message, "error") ? { error: message.error } : {}),
+    };
+  }
   const method = typeof message.method === "string" ? message.method : undefined;
+  if (!method) return { kind: "unknown" };
   const params =
     typeof message.params === "object" && message.params !== null
       ? (message.params as Record<string, unknown>)
       : undefined;
-
-  if (method) {
-    if ("id" in message) {
-      return {
-        kind: "request",
-        id: message.id as ThreadServerRequestId,
-        method,
-        ...(params ? { params } : {}),
-      };
-    }
-
+  if (classification === "request") {
+    if (!("id" in message)) return { kind: "unknown" };
     return {
-      kind: "notification",
+      kind: "request",
+      id: message.id as ThreadServerRequestId,
       method,
       ...(params ? { params } : {}),
     };
   }
-
-  if ("id" in message) {
-    return {
-      kind: "response",
-      id: String(message.id),
-      ...("result" in message ? { result: message.result } : {}),
-      ...("error" in message ? { error: message.error } : {}),
-    };
-  }
-
-  return { kind: "unknown" };
+  return { kind: "notification", method, ...(params ? { params } : {}) };
 }
 
 /**

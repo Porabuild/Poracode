@@ -114,7 +114,7 @@ impl WsRevocation {
         }
     }
 
-    fn is_revoked(&self) -> bool {
+    pub(crate) fn is_revoked(&self) -> bool {
         self.flag.load(Ordering::SeqCst)
     }
 }

@@ -41,6 +41,11 @@ async function waitForFile(path: string): Promise<void> {
 }
 
 describe("probeAcpCapabilities live-process paths", () => {
+  it("uses native ACP classification to ignore startup stdout diagnostics", async ({ expect }) => {
+    const result = await probeWith({ FAKE_STDOUT_TEXT: "fixture startup diagnostic\n" }, 5_000);
+    expect(result?.sessionEstablished).toBe(true);
+  });
+
   // These two catalog orderings both require the per-model config sweep to
   // finish inside the caller's real 3000ms budget. Under full-suite load the
   // production 2s slash-command grace plus the handshake can consume that

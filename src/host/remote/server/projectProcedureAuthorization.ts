@@ -4,48 +4,47 @@ import { REMOTE_PROCEDURE_SPECS, type RemoteProcedureName } from "@/shared/remot
 import { buildWorktreeLocation } from "@/shared/worktree";
 import { isHomeProject } from "@/shared/homeScope";
 import { getProjectFsPath } from "@/shared/wsl";
-import { dbGetProjects, dbGetThreads } from "@/host/db";
+import { readDatabaseAsync } from "@/host/db/asyncReads";
 import { RemoteHttpError } from "../auth";
 
-function collectRegisteredLocations(
-  includeHomeProject: boolean,
-): { location: ProjectLocation; projectId: string }[] {
-  try {
-    const projects = dbGetProjects().filter(
-      (project) => includeHomeProject || !isHomeProject(project),
-    );
-    const projectById = new Map(projects.map((project) => [project.id, project]));
-    const locations = projects.map((project) => ({
-      location: project.location,
-      projectId: project.id,
-    }));
-    for (const thread of dbGetThreads()) {
-      const project = projectById.get(thread.projectId);
-      if (project && thread.worktreePath) {
-        locations.push({
-          location: buildWorktreeLocation(project.location, thread.worktreePath),
-          projectId: project.id,
-        });
-      }
-    }
-    return locations;
-  } catch {
+async function collectRegisteredLocations(
+  includeHomeProject: () => boolean,
+  kind?: ProjectLocation["kind"],
+): Promise<{ location: ProjectLocation; projectId: string }[]> {
+  const registry = await readDatabaseAsync("locationRegistry", [kind]).catch(() => {
     throw new RemoteHttpError(
       "project_registry_unavailable",
       "Project ownership could not be verified.",
       503,
     );
+  });
+  const allowHome = includeHomeProject();
+  const projects = registry.projects.filter((project) => allowHome || !isHomeProject(project));
+  const projectById = new Map(projects.map((project) => [project.id, project]));
+  const locations = projects.map((project) => ({
+    location: project.location,
+    projectId: project.id,
+  }));
+  for (const thread of registry.worktrees) {
+    const project = projectById.get(thread.projectId);
+    if (project && thread.worktreePath) {
+      locations.push({
+        location: buildWorktreeLocation(project.location, thread.worktreePath),
+        projectId: project.id,
+      });
+    }
   }
+  return locations;
 }
 
 function canonicalFsPath(fsPath: string, windowsStyle: boolean): string {
   return windowsStyle ? win32.resolve(fsPath).toLowerCase() : posix.resolve(fsPath);
 }
 
-function authorizePluginCatalogPayload(
+async function authorizePluginCatalogPayload(
   record: Record<string, unknown>,
   canManageHostFiles: () => boolean,
-): void {
+): Promise<void> {
   if (record.action === "add") {
     const source = record.source as { type?: unknown } | undefined;
     if (source?.type === "local" && !canManageHostFiles()) {
@@ -65,7 +64,7 @@ function authorizePluginCatalogPayload(
       !canManageHostFiles()
     ) {
       const requested = target.projectFsPath;
-      const locations = collectRegisteredLocations(false);
+      const locations = await collectRegisteredLocations(() => false);
       const matched = locations.find(({ location }) => {
         const storedFsPath = getProjectFsPath(location);
         const windowsStyle = location.kind !== "posix";
@@ -91,15 +90,15 @@ function authorizePluginCatalogPayload(
  * Returns the matched registry owner identities for volatile file-grant binding.
  * Project-management procedures deliberately permit broader host access.
  */
-export function authorizeProjectProcedurePayload(
+export async function authorizeProjectProcedurePayload(
   procedure: RemoteProcedureName,
   payload: unknown,
   canManageHostFiles: () => boolean = () => false,
-): Readonly<Record<string, string>> | undefined {
+): Promise<Readonly<Record<string, string>> | undefined> {
   const spec = REMOTE_PROCEDURE_SPECS[procedure];
   if (spec.scope === "projects:manage") return;
   if (procedure === "pluginCatalog") {
-    authorizePluginCatalogPayload(payload as Record<string, unknown>, canManageHostFiles);
+    await authorizePluginCatalogPayload(payload as Record<string, unknown>, canManageHostFiles);
     return;
   }
   const fields =
@@ -113,8 +112,9 @@ export function authorizeProjectProcedurePayload(
   if (fields.length === 0) return;
   const record = payload as Record<string, unknown>;
   if (spec.owner === "optionalProjectLocation" && record.projectLocation === undefined) return;
-  const locations = collectRegisteredLocations(
-    spec.scope !== "session:read" || spec.owner !== "projectLocation" || canManageHostFiles(),
+  const locations = await collectRegisteredLocations(
+    () => spec.scope !== "session:read" || spec.owner !== "projectLocation" || canManageHostFiles(),
+    (record[fields[0]!] as ProjectLocation | undefined)?.kind,
   );
   const owners: Record<string, string> = {};
   for (const field of fields) {

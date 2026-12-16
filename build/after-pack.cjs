@@ -11,7 +11,7 @@ const {
   writeFileSync,
   rmSync,
 } = require("node:fs");
-const { spawnSync } = require("node:child_process");
+const childProcess = require("node:child_process");
 const { join } = require("node:path");
 
 // electron-builder's Arch enum is numeric: ia32=0, x64=1, armv7l=2, arm64=3,
@@ -161,10 +161,6 @@ function computerUseTarget(electronPlatformName, archName) {
   throw new Error(`[afterPack] FATAL: unsupported computer-use platform ${electronPlatformName}`);
 }
 
-function allowMissingComputerUseHelper() {
-  return /^(1|true|yes)$/i.test(process.env.PORACODE_ALLOW_MISSING_COMPUTER_USE_HELPER ?? "");
-}
-
 function pruneForeignComputerUseHelpers(resourcesDir, electronPlatformName, archName) {
   const root = join(resourcesDir, "computer-use-helper");
   if (!existsSync(root)) return [];
@@ -258,7 +254,7 @@ function assertComputerUseHelper(resourcesDir, electronPlatformName, archName) {
 
   if (electronPlatformName !== "win32") ensureExecutable(executable);
   if (target.directory === "darwin-universal") {
-    const lipo = spawnSync("lipo", ["-archs", executable], { encoding: "utf8" });
+    const lipo = childProcess.spawnSync("lipo", ["-archs", executable], { encoding: "utf8" });
     if (lipo.error || lipo.status !== 0) {
       throw new Error(
         `[afterPack] FATAL: could not inspect macOS computer-use helper: ${lipo.error?.message ?? lipo.stderr}`,
@@ -329,11 +325,5 @@ module.exports = async function afterPack(context) {
   if (context.electronPlatformName === "win32") {
     stageWindowsCrashHelper(context.appOutDir, context.packager.appInfo.productFilename);
   }
-  if (allowMissingComputerUseHelper()) {
-    console.warn(
-      "[afterPack] PORACODE_ALLOW_MISSING_COMPUTER_USE_HELPER is set; skipping the computer-use helper assertion",
-    );
-  } else {
-    assertComputerUseHelper(resourcesDir, context.electronPlatformName, archName);
-  }
+  assertComputerUseHelper(resourcesDir, context.electronPlatformName, archName);
 };

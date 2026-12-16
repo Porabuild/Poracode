@@ -1,5 +1,12 @@
+import { createRequire } from "node:module";
 import { existsSync } from "node:fs";
 import type Database from "better-sqlite3";
+
+/** Only synchronous offline and fixture opens need the Node SQLite addon.
+ * Live profiles use the managed Rust database owner. */
+export function loadBetterSqlite(): typeof Database {
+  return createRequire(import.meta.url)("better-sqlite3") as typeof Database;
+}
 
 const BETTER_SQLITE_NATIVE_BINDING_ENV = "PORACODE_BETTER_SQLITE3_NATIVE_BINDING";
 

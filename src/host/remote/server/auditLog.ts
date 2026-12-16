@@ -1,6 +1,6 @@
-import { rotateServerLogFilesAsync } from "@/server/serverLogFile";
-import { appendFile, mkdir } from "node:fs/promises";
-import { appendFileSync, statSync } from "node:fs";
+import { spawnSync } from "node:child_process";
+import { tryResolveHostdBinary } from "@/host/hostd/HostdClient";
+import { bindManagedHost } from "@/host/managedHost";
 import { dirname, join } from "node:path";
 import type { RemoteAuditEventKind } from "@/shared/remote/auditKinds";
 
@@ -15,13 +15,8 @@ export type { RemoteAuditEventKind } from "@/shared/remote/auditKinds";
  * credentials, and ticket values are recorded only as their server-side ids or
  * scope names.
  *
- * V6 A.8: `record` enqueues; a single async writer drains the queue so audited
- * requests (including image reads) never `appendFileSync`/`statSync` on the
- * event loop. Rotation is byte-counted, seeded from the live file's size at
- * construction so a restart cannot silently write past the cap. `flush`/`stop`
- * drain the queue for SIGTERM and tests. The queue is bounded (drop-oldest);
- * drops are counted and re-audited on the next flush under their own
- * `audit_queue_dropped` kind.
+ * One bounded queue coalesces bursts into private host requests. Rust owns
+ * permissions, byte accounting, append and rotation across listener changes.
  */
 
 export const REMOTE_AUDIT_LOG_VERSION = 1 as const;
@@ -65,49 +60,28 @@ export function remoteAuditLogPath(hostRoot: string): string {
   return join(hostRoot, "remote-audit.jsonl");
 }
 
-/** Writer seam for the file-backed sink. Production resolves to `appendFile`. */
-export type RemoteAuditLogWrite = (path: string, chunk: string) => Promise<void>;
-
-export interface RemoteAuditLogOptions {
-  /** Replace the file writer (tests inject a throttled drain). */
-  readonly write?: RemoteAuditLogWrite;
-}
-
-/**
- * File-backed audit sink. `record` never blocks the caller: lines are queued
- * and written by one async drain. Write failures are contained so the audit
- * trail never takes the remote server's request path down.
- */
+export type AuditRotation = { readonly maxBytes: number; readonly maxFiles: number };
+export type RemoteAuditLogWrite = (
+  path: string,
+  chunk: string,
+  rotation: AuditRotation,
+) => Promise<void>;
+type RemoteAuditBatchWrite = (
+  path: string,
+  events: readonly RemoteAuditEvent[],
+  rotation: AuditRotation,
+) => Promise<void>;
 export class RemoteAuditLog implements RemoteAuditSink {
-  private queue: string[] = [];
-  private writing: Promise<void> = Promise.resolve();
-  private bytesWritten = 0;
+  private queue: RemoteAuditEvent[] = [];
+  private writing: Promise<void> | undefined;
   private stopped = false;
-  private dirReady = false;
   private dropped = 0;
-  private readonly writeChunk: RemoteAuditLogWrite;
-
   constructor(
     private readonly path: string,
-    private readonly rotation: { readonly maxBytes: number; readonly maxFiles: number } = {
-      maxBytes: 10 * 1024 * 1024,
-      maxFiles: 5,
-    },
-    options: RemoteAuditLogOptions = {},
-  ) {
-    this.writeChunk =
-      options.write ??
-      ((target, chunk) => appendFile(target, chunk, { encoding: "utf8", mode: 0o600 }));
-    // Rotation must account for a log that already exists after a restart: a
-    // fresh sink inherits the live file's size (one stat at construction, off
-    // the write path) so the threshold reflects bytes actually on disk.
-    try {
-      const stats = statSync(this.path);
-      if (stats.isFile()) this.bytesWritten = stats.size;
-    } catch {
-      // No pre-existing log; the counter starts from zero.
-    }
-  }
+    private readonly rotation: AuditRotation = { maxBytes: 10 * 1024 * 1024, maxFiles: 5 },
+    private readonly writeChunk: RemoteAuditLogWrite,
+    private readonly writeBatch?: RemoteAuditBatchWrite,
+  ) {}
 
   /** Lines dropped because the bounded queue was full (audited on flush). */
   droppedCount(): number {
@@ -125,17 +99,29 @@ export class RemoteAuditLog implements RemoteAuditSink {
       this.queue.shift();
       this.dropped += 1;
     }
-    this.queue.push(`${JSON.stringify(event)}\n`);
-    this.writing = this.writing.then(() => this.drain());
+    // Snapshot the record at admission, as the former JSONL queue did.
+    this.queue.push(JSON.parse(JSON.stringify(event)) as RemoteAuditEvent);
+    void this.scheduleDrain();
   }
 
   rotate(): void {
     // Rotation is driven by the async writer via the byte counter.
   }
 
-  flush(): Promise<void> {
+  private scheduleDrain() {
+    this.writing ??= Promise.resolve().then(async () => {
+      try {
+        while (this.queue.length) await this.drain();
+      } finally {
+        this.writing = undefined;
+      }
+    });
+    return this.writing;
+  }
+
+  flush() {
     this.enqueueDroppedCounter();
-    return this.writing.then(() => this.drain());
+    return this.scheduleDrain();
   }
 
   async stop(): Promise<void> {
@@ -149,7 +135,18 @@ export class RemoteAuditLog implements RemoteAuditSink {
     const leftover = this.queue.splice(0);
     if (leftover.length === 0) return;
     try {
-      appendFileSync(this.path, leftover.join(""), { encoding: "utf8", mode: 0o600 });
+      // The CLI fatal handler exits synchronously. A separate native drain
+      // takes the same audit lock without waiting on the JS event loop.
+      const binary = tryResolveHostdBinary();
+      if (!binary) throw new Error("Missing native audit writer");
+      const result = spawnSync(binary, ["--drain-audit-v1", dirname(this.path)], {
+        windowsHide: true,
+        timeout: 5000,
+        encoding: "utf8",
+        input: JSON.stringify({ ...this.rotation, chunk: encodeEvents(leftover) }),
+      });
+      if (result.error) throw result.error;
+      if (result.status !== 0) throw new Error(result.stderr || "Audit drain failed");
     } catch (error) {
       console.warn("[poracode] failed to flush remote audit entry:", error);
     }
@@ -159,32 +156,22 @@ export class RemoteAuditLog implements RemoteAuditSink {
     if (this.dropped === 0) return;
     const count = this.dropped;
     this.dropped = 0;
-    this.queue.push(
-      `${JSON.stringify({
-        v: REMOTE_AUDIT_LOG_VERSION,
-        at: new Date().toISOString(),
-        kind: "audit_queue_dropped",
-        detail: { dropped: count },
-      })}\n`,
-    );
+    this.queue.push({
+      v: REMOTE_AUDIT_LOG_VERSION,
+      at: new Date().toISOString(),
+      kind: "audit_queue_dropped",
+      detail: { dropped: count },
+    });
   }
 
   private async drain(): Promise<void> {
     if (this.queue.length === 0) return;
-    const batch = this.queue.splice(0);
-    const chunk = batch.join("");
+    // A full native queue can also contain the drop-counter record.
+    // Bound each IPC call and let the drain loop send the rest in order.
+    const batch = this.writeBatch ? this.queue.splice(0, 512) : this.queue.splice(0);
     try {
-      if (!this.dirReady) {
-        await mkdir(dirname(this.path), { recursive: true });
-        this.dirReady = true;
-      }
-      await this.writeChunk(this.path, chunk);
-      this.bytesWritten += Buffer.byteLength(chunk);
-      if (this.bytesWritten > this.rotation.maxBytes) {
-        await rotateServerLogFilesAsync(this.path, this.rotation.maxFiles);
-        this.bytesWritten = 0;
-        await appendFile(this.path, "", { encoding: "utf8", mode: 0o600 });
-      }
+      if (this.writeBatch) await this.writeBatch(this.path, batch, this.rotation);
+      else await this.writeChunk(this.path, encodeEvents(batch), this.rotation);
     } catch (error) {
       console.warn("[poracode] failed to append remote audit entry:", error);
     }
@@ -192,9 +179,16 @@ export class RemoteAuditLog implements RemoteAuditSink {
 }
 
 /** Creates the file-backed sink at the host data root. */
-export function createRemoteAuditLog(
-  hostRoot: string,
-  options: RemoteAuditLogOptions = {},
-): RemoteAuditLog {
-  return new RemoteAuditLog(remoteAuditLogPath(hostRoot), undefined, options);
+export function createRemoteAuditLog(hostRoot: string): RemoteAuditLog {
+  const invoke = bindManagedHost(hostRoot);
+  return new RemoteAuditLog(
+    remoteAuditLogPath(hostRoot),
+    undefined,
+    async () => {},
+    async (_path, events, rotation) => invoke("host.audit.append", { ...rotation, events }),
+  );
+}
+
+function encodeEvents(events: readonly RemoteAuditEvent[]): string {
+  return events.map((event) => `${JSON.stringify(event)}\n`).join("");
 }

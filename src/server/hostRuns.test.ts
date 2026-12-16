@@ -1,3 +1,8 @@
+import { useNativeManagedHostFixture } from "@/host/managedHost.testFixtures";
+import { attachRuntimeFixture } from "@/host/db/runtimeMutations.testFixtures";
+import { startNativeTestWriter } from "@/host/db/nativeWriter.testFixtures";
+import { closeAsyncDatabaseWrites } from "@/host/db/asyncWrites";
+import "@/host/remote/server/threadControls.testFixtures";
 import { randomUUID } from "node:crypto";
 import {
   existsSync,
@@ -10,12 +15,14 @@ import {
 } from "node:fs";
 import * as fs from "node:fs/promises";
 import { dirname, join, resolve } from "node:path";
-import { afterEach, beforeAll, expect, it, vi } from "vitest";
+import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { HostOwnerController } from "@/backend/ownership/HostOwnerController";
-import { ExecutionCustodyJournal } from "@/backend/executionCustody/ExecutionCustodyJournal";
+import { ExecutionCustodyJournal } from "@/backend/executionCustody/ExecutionCustodyJournal.testFixtures";
 import { initDatabase, closeDatabase, getSqlite } from "@/host/db/connection";
-import { dbGetThread, dbUpsertThread, dbUpsertProject } from "@/host/db";
-import { dbReadThreadRuntimeItems } from "@/host/db/runtimeItems";
+import { dbGetThread } from "@/host/db/projectsThreads.testFixtures";
+import { dbUpsertThread } from "@/host/db/threadWrites.testFixtures";
+import { dbUpsertProject } from "@/host/db/projectWrites.testFixtures";
+import { dbReadThreadRuntimeItems } from "@/host/db/runtimeReferenceReads.testFixtures";
 import { nativeBindingEnv } from "@/host/db/runtimeItems.testFixtures";
 import {
   createClosedDatabaseTemplate,
@@ -55,6 +62,20 @@ import type { AdminSupervisorCall } from "./hostProviderAuth";
 import { AttachmentReclaimService } from "@/host/attachments/attachmentReclaim";
 import { saveUploadedAttachmentFile } from "@/host/attachments/attachmentStorage";
 
+// Direct fixture writes bypass the managed projection. Use this profile's
+// offline reader for selection, retaining the real native persistence writer.
+vi.mock("@/host/db/projectsThreads", async () => import("@/host/db/projectsThreads.testFixtures"));
+
+vi.mock("@/host/managedHost", async () => {
+  const hostFixture = await import("@/host/managedHost.testFixtures");
+  return {
+    bindManagedHost:
+      (root: string) =>
+      <T>(op: string, params: Record<string, unknown>) =>
+        hostFixture.executeNativeManagedHostTestOperation<T>(root, op, params),
+  };
+});
+
 vi.mock("node:fs/promises", async (importOriginal) => {
   const actual = await importOriginal<typeof import("node:fs/promises")>();
   return { ...actual, open: vi.fn<typeof actual.open>(actual.open) };
@@ -87,12 +108,23 @@ beforeAll(() => {
   return () => template.cleanup();
 });
 
-async function fixture(resume = false, withFiles = false) {
+async function fixture(
+  resume = false,
+  withFiles = false,
+  attachmentPaths?: Parameters<typeof saveUploadedAttachmentFile>[0],
+) {
   mkdirSync(resolve("tmp/cli-run-workflow-20261021"), { recursive: true });
   const root = mkdtempSync(resolve("tmp/cli-run-workflow-20261021/test-"));
   const owner = HostOwnerController.acquire(join(root, "profile"), "headless");
+  let writerStopped = false;
+  const stopWriter = async () => {
+    if (writerStopped) return;
+    writerStopped = true;
+    await closeAsyncDatabaseWrites();
+  };
   close.push(async () => {
     try {
+      await stopWriter();
       closeDatabase();
     } finally {
       try {
@@ -104,7 +136,8 @@ async function fixture(resume = false, withFiles = false) {
   });
   const owned = await owner.initialize({ mode: "headless" });
   if (!existsSync(owned.paths.dbPath)) template.copyInto(dirname(owned.paths.dbPath));
-  initDatabase(owned.paths.dbPath);
+  attachRuntimeFixture(initDatabase(owned.paths.dbPath));
+  await startNativeTestWriter(owned.paths.dbPath);
   dbUpsertProject(
     {
       id: "project",
@@ -209,7 +242,7 @@ async function fixture(resume = false, withFiles = false) {
   close.push(async () => journal.close());
   const changed = vi.fn<() => void>();
   const save = vi.fn<(input: Parameters<typeof saveUploadedAttachmentFile>[1]) => Promise<string>>(
-    (input) => saveUploadedAttachmentFile(owned.paths, input),
+    (input) => saveUploadedAttachmentFile(attachmentPaths ?? owned.paths, input),
   );
   const executionRetirementStatus = vi.fn<
     (threadId: string, operationId: string) => "untracked" | "confirmed" | "unresolved"
@@ -384,6 +417,7 @@ async function fixture(resume = false, withFiles = false) {
     saved,
     resumeCommand,
     controller,
+    stopWriter,
     source,
     save,
     fresh: {
@@ -401,30 +435,94 @@ async function fixture(resume = false, withFiles = false) {
   };
 }
 
-it.each([false, true])(
-  "copies files into the exact owned storage for a saved=%s run and forwards canonical segments",
-  async (resume) => {
-    const f = await fixture(resume, true);
-    const settings = structuredClone(f.settings);
+describe("native attachment persistence", () => {
+  const nativeHost = useNativeManagedHostFixture();
+  it.each([false, true])(
+    "copies files into the exact owned storage for a saved=%s run and forwards canonical segments",
+    async (resume) => {
+      const f = await fixture(resume, true, nativeHost().paths);
+      const settings = structuredClone(f.settings);
+      const starting = f.runs.execute({ action: "run-start", runId: f.prepared.runId }, f.context);
+      await Promise.race([
+        f.launched.promise,
+        starting.then(() => {
+          throw new Error("Run ended before launching with attachments");
+        }),
+      ]);
+      const payload = f.launchPort.mock.calls[0]![0];
+      const savedPath = await f.save.mock.results[0]!.value;
+      expect(payload.segments).toEqual([
+        { kind: "text", content: resume ? f.resumeCommand.prompt : f.command.prompt },
+        { kind: "attachment", path: savedPath, mimeType: "text/plain" },
+      ]);
+      expect(savedPath).not.toBe(f.source);
+      expect(f.save.mock.calls[0]![0].threadId).toBe(f.prepared.threadId);
+      unlinkSync(f.source);
+      expect(readFileSync(savedPath, "utf8")).toBe("File contents 世界");
+      expect(payload.sessionRef).toEqual(resume ? f.saved.sessionRef : undefined);
+      f.completed();
+      expect(hostRunResultSchema.parse(await starting).result.state).toBe("completed");
+      expect(f.settings).toEqual(settings);
+      expect(dbGetThread(f.prepared.threadId)?.title).toBe(
+        resume ? f.saved.title : f.command.prompt,
+      );
+    },
+  );
+
+  it("keeps unpublished attachment copies owned across a reclaim scan", async () => {
+    const f = await fixture(false, true, nativeHost().paths);
+    const save = f.save.getMockImplementation()!;
+    let scannedCopy: { path: string; contents: string; rowBeforeScan: Thread | null } | undefined;
+    let firstPublication: { copy: typeof scannedCopy } | undefined;
+    f.changed.mockImplementation(() => {
+      if (!firstPublication && dbGetThread(f.prepared.threadId)) {
+        firstPublication = { copy: scannedCopy };
+      }
+    });
+    f.save.mockImplementation(async (input) => {
+      const path = await save(input);
+      const rowBeforeScan = dbGetThread(input.threadId);
+      const scanned = Promise.withResolvers<void>();
+      const reclaim = new AttachmentReclaimService({
+        attachmentsDir: dirname(dirname(path)),
+        listLiveThreadIds: () => {
+          scanned.resolve();
+          return [];
+        },
+        startupScanDelayMs: 0,
+      });
+      try {
+        reclaim.start();
+        await scanned.promise;
+      } finally {
+        await reclaim.dispose();
+      }
+      scannedCopy = { path, contents: readFileSync(path, "utf8"), rowBeforeScan };
+      return path;
+    });
     const starting = f.runs.execute({ action: "run-start", runId: f.prepared.runId }, f.context);
-    await f.launched.promise;
-    const payload = f.launchPort.mock.calls[0]![0];
-    const savedPath = await f.save.mock.results[0]!.value;
-    expect(payload.segments).toEqual([
-      { kind: "text", content: resume ? f.resumeCommand.prompt : f.command.prompt },
-      { kind: "attachment", path: savedPath, mimeType: "text/plain" },
+    await Promise.race([
+      f.launched.promise,
+      starting.then(() => {
+        throw new Error("Run ended before launching with attachments");
+      }),
     ]);
-    expect(savedPath).not.toBe(f.source);
-    expect(f.save.mock.calls[0]![0].threadId).toBe(f.prepared.threadId);
-    unlinkSync(f.source);
-    expect(readFileSync(savedPath, "utf8")).toBe("File contents 世界");
-    expect(payload.sessionRef).toEqual(resume ? f.saved.sessionRef : undefined);
+    const publishedRow = dbGetThread(f.prepared.threadId);
     f.completed();
-    expect(hostRunResultSchema.parse(await starting).result.state).toBe("completed");
-    expect(f.settings).toEqual(settings);
-    expect(dbGetThread(f.prepared.threadId)?.title).toBe(resume ? f.saved.title : f.command.prompt);
-  },
-);
+    await starting;
+    expect(publishedRow).not.toBeNull();
+    expect(f.save).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({ threadId: f.prepared.threadId }),
+    );
+    expect(firstPublication).toEqual({
+      copy: {
+        path: await f.save.mock.results[0]!.value,
+        contents: "File contents 世界",
+        rowBeforeScan: null,
+      },
+    });
+  });
+});
 
 it("reports blocked retirement after owner loss when the exact controlled claim is unresolved", async () => {
   const f = await fixture();
@@ -704,55 +802,6 @@ it("does not accept a supervisor retirement reply after controlled custody becom
     kernelEmpty: true,
     resourcesJoined: true,
     launchEffectsFenced: true,
-  });
-});
-
-it("keeps unpublished attachment copies owned across a reclaim scan", async () => {
-  const f = await fixture(false, true);
-  const save = f.save.getMockImplementation()!;
-  let scannedCopy: { path: string; contents: string; rowBeforeScan: Thread | null } | undefined;
-  let firstPublication: { copy: typeof scannedCopy } | undefined;
-  f.changed.mockImplementation(() => {
-    if (!firstPublication && dbGetThread(f.prepared.threadId)) {
-      firstPublication = { copy: scannedCopy };
-    }
-  });
-  f.save.mockImplementation(async (input) => {
-    const path = await save(input);
-    const rowBeforeScan = dbGetThread(input.threadId);
-    const scanned = Promise.withResolvers<void>();
-    const reclaim = new AttachmentReclaimService({
-      attachmentsDir: dirname(dirname(path)),
-      listLiveThreadIds: () => {
-        scanned.resolve();
-        return [];
-      },
-      startupScanDelayMs: 0,
-    });
-    try {
-      reclaim.start();
-      await scanned.promise;
-    } finally {
-      await reclaim.dispose();
-    }
-    scannedCopy = { path, contents: readFileSync(path, "utf8"), rowBeforeScan };
-    return path;
-  });
-  const starting = f.runs.execute({ action: "run-start", runId: f.prepared.runId }, f.context);
-  await f.launched.promise;
-  const publishedRow = dbGetThread(f.prepared.threadId);
-  f.completed();
-  await starting;
-  expect(publishedRow).not.toBeNull();
-  expect(f.save).toHaveBeenCalledExactlyOnceWith(
-    expect.objectContaining({ threadId: f.prepared.threadId }),
-  );
-  expect(firstPublication).toEqual({
-    copy: {
-      path: await f.save.mock.results[0]!.value,
-      contents: "File contents 世界",
-      rowBeforeScan: null,
-    },
   });
 });
 
@@ -1921,6 +1970,7 @@ it("run-prepare honors disabled crossagents settings", async () => {
   const second = await prepareHostRunSelection(f1.command, f1.context, f1.call, () => f1.settings);
   expect(second.config.crossagentMcp).toBeUndefined();
 
+  await f1.stopWriter();
   closeDatabase();
   const f2 = await fixture();
   f2.settings.disabledBuiltInMcpServers = { crossagents: true };

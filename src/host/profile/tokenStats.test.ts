@@ -9,9 +9,11 @@ import {
   createClosedDatabaseTemplate,
   type ClosedDatabaseTemplate,
 } from "../db/migratedDatabase.testFixtures";
-import { dbAppendUsageEvents } from "../db/usageEvents";
+import { dbAppendUsageEvents } from "../db/usageEvents.testFixtures";
 import { modelKey } from "./labels";
-import { computeProfileTokenStats } from "./tokenStats";
+import { getProfileTokenStats } from "./index";
+import { startNativeTestWriter } from "../db/nativeWriter.testFixtures";
+import { getAsyncDatabaseWrites, closeAsyncDatabaseWrites } from "../db/asyncWrites";
 import { historicalTokenEstimate } from "@poracode/agents-usage";
 
 // node_modules/better-sqlite3 may be compiled for Electron's ABI. Fall back to
@@ -53,15 +55,17 @@ describe("computeProfileTokenStats (real sqlite)", () => {
     return () => template.cleanup();
   });
 
-  beforeEach(() => {
+  beforeEach(async () => {
     if (nativeBindingEnv) {
       process.env.PORACODE_BETTER_SQLITE3_NATIVE_BINDING = nativeBindingEnv;
     }
     dir = mkdtempSync(join(tmpdir(), "lc-tokenstats-test-"));
     initDatabase(template.copyInto(dir));
+    await startNativeTestWriter(getSqlite().name);
   });
 
-  afterEach(() => {
+  afterEach(async () => {
+    await closeAsyncDatabaseWrites();
     closeDatabase();
     rmSync(dir, { recursive: true, force: true });
     vi.restoreAllMocks();
@@ -69,7 +73,7 @@ describe("computeProfileTokenStats (real sqlite)", () => {
 
   it.each([0, 1.25])(
     "keeps zero-token reported cost %s distinct from missing observations",
-    (amount) => {
+    async (amount) => {
       dbAppendUsageEvents([
         { ts: Date.now(), kind: "tokens", provider: "fixture:deleted", value: 0 },
         {
@@ -80,7 +84,7 @@ describe("computeProfileTokenStats (real sqlite)", () => {
           costDetails: { version: 1, observed: { amount, currency: "USD" } },
         },
       ]);
-      const stats = computeProfileTokenStats({
+      const stats = await getProfileTokenStats({
         utcOffsetMinutes: 0,
         provider: "fixture:deleted",
         window: "7d",
@@ -103,7 +107,7 @@ describe("computeProfileTokenStats (real sqlite)", () => {
 
   it.each([0, 100])(
     "admits a future %s-token cost row at its timestamp without another SQL scan",
-    (value) => {
+    async (value) => {
       const now = Date.parse("2026-10-17T12:00:00Z");
       const clock = vi.spyOn(Date, "now").mockReturnValue(now);
       dbAppendUsageEvents([
@@ -117,15 +121,15 @@ describe("computeProfileTokenStats (real sqlite)", () => {
         { ts: now + 30_000, kind: "tokens_v2", provider: "fixture:other", value: 10 },
         { ts: now + 86_400_000, kind: "tokens_v2", provider: "fixture:selected", value: 1000 },
       ]);
-      const prepare = vi.spyOn(getSqlite(), "prepare");
+      const prepare = vi.spyOn(getAsyncDatabaseWrites()!, "executeOp");
       const req = { utcOffsetMinutes: 0, provider: "fixture:selected", window: "7d" as const };
-      const early = computeProfileTokenStats(req);
+      const early = await getProfileTokenStats(req);
       const generation = getProfileDataGeneration();
       expect(early.costs?.totals.observedSamples).toBe(0);
       clock.mockReturnValue(now + 59_999);
-      expect(computeProfileTokenStats(req)).toBe(early);
+      expect(await getProfileTokenStats(req)).toBe(early);
       clock.mockReturnValue(now + 60_000);
-      const current = computeProfileTokenStats(req);
+      const current = await getProfileTokenStats(req);
       expect(current.costs?.totals).toMatchObject({
         tokens: value,
         observedSamples: 1,
@@ -133,28 +137,30 @@ describe("computeProfileTokenStats (real sqlite)", () => {
       });
       expect(getProfileDataGeneration()).toBe(generation);
       clock.mockReturnValue(now + 60_001);
-      expect(computeProfileTokenStats(req)).toBe(current);
-      expect(
-        prepare.mock.calls.filter(([sql]) => sql.startsWith("SELECT ts, kind, provider")),
-      ).toHaveLength(1);
+      expect(await getProfileTokenStats(req)).toBe(current);
+      // Crossing the future row timestamp requires a fresh native projection;
+      // the Rust owner reuses its already folded token rollup.
+      expect(prepare.mock.calls.filter(([op]) => op === "read_profile_token_stats")).toHaveLength(
+        2,
+      );
     },
   );
 
-  it("excludes newly future rows after the clock moves backwards within a day", () => {
+  it("excludes newly future rows after the clock moves backwards within a day", async () => {
     const now = Date.parse("2026-10-17T12:00:00Z");
     const clock = vi.spyOn(Date, "now").mockReturnValue(now);
     dbAppendUsageEvents([{ ts: now, kind: "tokens_v2", provider: "fixture", value: 100 }]);
     const req = { utcOffsetMinutes: 0, window: "7d" as const };
-    expect(computeProfileTokenStats(req).lifetimeTokens).toBe(100);
+    expect((await getProfileTokenStats(req)).lifetimeTokens).toBe(100);
     const generation = getProfileDataGeneration();
     clock.mockReturnValue(now - 1);
-    expect(computeProfileTokenStats(req).lifetimeTokens).toBe(0);
+    expect((await getProfileTokenStats(req)).lifetimeTokens).toBe(0);
     expect(getProfileDataGeneration()).toBe(generation);
     clock.mockReturnValue(now);
-    expect(computeProfileTokenStats(req).lifetimeTokens).toBe(100);
+    expect((await getProfileTokenStats(req)).lifetimeTokens).toBe(100);
   });
 
-  it("keeps observed currencies, API equivalents and unknown legacy history separate without thread joins", () => {
+  it("keeps observed currencies, API equivalents and unknown legacy history separate without thread joins", async () => {
     const ts = Date.now();
     const tokens = { input: 100, output: 10, cacheRead: 50, cacheWrite: 0 };
     const estimate = historicalTokenEstimate("claude-sonnet-4-6", tokens, ts)!;
@@ -177,7 +183,7 @@ describe("computeProfileTokenStats (real sqlite)", () => {
       },
       { ts, kind: "tokens", provider: "claude:deleted", model: "claude-sonnet-4-6", value: 500 },
     ]);
-    const stats = computeProfileTokenStats({ utcOffsetMinutes: 0 });
+    const stats = await getProfileTokenStats({ utcOffsetMinutes: 0 });
     expect(stats.costs?.totals).toMatchObject({
       tokens: 760,
       unpricedTokens: 500,
@@ -195,7 +201,7 @@ describe("computeProfileTokenStats (real sqlite)", () => {
     expect(stats.costs?.providers).toHaveLength(1);
     expect(stats.costs?.accounts).toHaveLength(2);
     expect(stats.costs?.pricing).toEqual([estimate.pricing]);
-    const account = computeProfileTokenStats({
+    const account = await getProfileTokenStats({
       utcOffsetMinutes: 0,
       provider: "claude:deleted",
       window: "7d",
@@ -203,11 +209,14 @@ describe("computeProfileTokenStats (real sqlite)", () => {
     expect(account.costs?.totals.tokens).toBe(660);
     expect(account.costs?.totals.observed).toEqual([{ amount: 2, currency: "EUR" }]);
     expect(account.costs?.days).toHaveLength(7);
-    const otherDevice = computeProfileTokenStats({ utcOffsetMinutes: 0, deviceId: "another-host" });
+    const otherDevice = await getProfileTokenStats({
+      utcOffsetMinutes: 0,
+      deviceId: "another-host",
+    });
     expect(otherDevice.costs?.totals.tokens).toBe(0);
   });
 
-  it("buckets cost by the requested timezone and rejects future and out-of-range usage", () => {
+  it("buckets cost by the requested timezone and rejects future and out-of-range usage", async () => {
     const ts = Date.now();
     dbAppendUsageEvents([
       {
@@ -220,7 +229,7 @@ describe("computeProfileTokenStats (real sqlite)", () => {
       { ts: ts - 10 * 86_400_000, kind: "tokens", provider: "fixture", value: 500 },
       { ts: ts + 86_400_000, kind: "tokens_v2", provider: "fixture", value: 1000 },
     ]);
-    const stats = computeProfileTokenStats({ utcOffsetMinutes: 840, window: "7d" });
+    const stats = await getProfileTokenStats({ utcOffsetMinutes: 840, window: "7d" });
     const day = new Date(ts + 840 * 60_000).toISOString().slice(0, 10);
     expect(stats.costs?.totals).toMatchObject({
       tokens: 100,
@@ -233,7 +242,7 @@ describe("computeProfileTokenStats (real sqlite)", () => {
     expect(stats.costs?.days).toHaveLength(7);
   });
 
-  it("conserves disjoint tokens and separate money across every cost breakdown", () => {
+  it("conserves disjoint tokens and separate money across every cost breakdown", async () => {
     const now = Date.parse("2026-10-17T12:00:00Z");
     vi.spyOn(Date, "now").mockReturnValue(now);
     const claude = {
@@ -281,7 +290,7 @@ describe("computeProfileTokenStats (real sqlite)", () => {
         costDetails: { version: 1, observed: { amount: 0, currency: "USD" } },
       },
     ]);
-    const stats = computeProfileTokenStats({ utcOffsetMinutes: 0, window: "7d" });
+    const stats = await getProfileTokenStats({ utcOffsetMinutes: 0, window: "7d" });
     const costs = stats.costs!;
     expect(stats.lifetimeTokens).toBe(2_760_500);
     expect(costs.totals).toMatchObject({
@@ -333,12 +342,17 @@ describe("computeProfileTokenStats (real sqlite)", () => {
       }
     }
     expect(
-      computeProfileTokenStats({ utcOffsetMinutes: 0, provider: "claude:deleted", window: "7d" })
-        .costs?.totals.tokens,
+      (
+        await getProfileTokenStats({
+          utcOffsetMinutes: 0,
+          provider: "claude:deleted",
+          window: "7d",
+        })
+      ).costs?.totals.tokens,
     ).toBe(2_600_500);
   });
 
-  it("sums legacy tokens and exact tokens_v2 rows together", () => {
+  it("sums legacy tokens and exact tokens_v2 rows together", async () => {
     const now = Date.now();
     dbAppendUsageEvents([
       { ts: now, kind: "tokens", provider: "claude", value: 100 },
@@ -349,14 +363,14 @@ describe("computeProfileTokenStats (real sqlite)", () => {
       { ts: now, kind: "turn", provider: "codex", value: 4000 },
     ]);
 
-    const stats = computeProfileTokenStats({ utcOffsetMinutes: 0 });
+    const stats = await getProfileTokenStats({ utcOffsetMinutes: 0 });
     expect(stats.available).toBe(true);
     expect(stats.lifetimeTokens).toBe(175);
     expect(stats.providers.find((p) => p.provider === "claude")?.tokens).toBe(125);
     expect(stats.providers.find((p) => p.provider === "codex")?.tokens).toBe(50);
   });
 
-  it("lists base providers with activity but no tokens_v2 rows as unavailable", () => {
+  it("lists base providers with activity but no tokens_v2 rows as unavailable", async () => {
     const now = Date.now();
     dbAppendUsageEvents([
       { ts: now, kind: "tokens_v2", provider: "claude", value: 10 },
@@ -370,20 +384,20 @@ describe("computeProfileTokenStats (real sqlite)", () => {
       { ts: now, kind: "tokens_v2", provider: "codex", value: 0 },
     ]);
 
-    const stats = computeProfileTokenStats({ utcOffsetMinutes: 0 });
+    const stats = await getProfileTokenStats({ utcOffsetMinutes: 0 });
     expect(stats.unavailableProviders).toEqual(["kimi", "qwen"]);
   });
 
-  it("reports no unavailable providers when the log has no token rows", () => {
+  it("reports no unavailable providers when the log has no token rows", async () => {
     dbAppendUsageEvents([{ ts: Date.now(), kind: "message", provider: "claude" }]);
 
-    const stats = computeProfileTokenStats({ utcOffsetMinutes: 0 });
+    const stats = await getProfileTokenStats({ utcOffsetMinutes: 0 });
     expect(stats.available).toBe(false);
     expect(stats.lifetimeTokens).toBe(0);
     expect(stats.unavailableProviders).toEqual([]);
   });
 
-  it("ignores activity from before the first exact (tokens_v2) row", () => {
+  it("ignores activity from before the first exact (tokens_v2) row", async () => {
     const now = Date.now();
     const day = 86_400_000;
     dbAppendUsageEvents([
@@ -397,11 +411,28 @@ describe("computeProfileTokenStats (real sqlite)", () => {
       { ts: now, kind: "thread_started", provider: "kimi" },
     ]);
 
-    const stats = computeProfileTokenStats({ utcOffsetMinutes: 0 });
+    const stats = await getProfileTokenStats({ utcOffsetMinutes: 0 });
     expect(stats.unavailableProviders).toEqual(["kimi"]);
   });
 
-  it("folds historical days into compact buckets and serves multiple windows/accounts from one SQL scan", () => {
+  it("keeps the request timestamp when an in-flight read crosses midnight", async () => {
+    const start = Date.parse("2026-10-17T23:59:59.999Z");
+    const clock = vi.spyOn(Date, "now").mockReturnValue(start);
+    dbAppendUsageEvents([
+      { ts: start, kind: "tokens_v2", provider: "codex", model: "model", value: 12 },
+    ]);
+    const req = { utcOffsetMinutes: 0, window: "7d" as const };
+    const pending = getProfileTokenStats(req);
+    clock.mockReturnValue(start + 1);
+    const before = await pending;
+    expect(before.generatedAt).toBe(start);
+    expect(before.recent?.today.tokens).toBe(12);
+    const after = await getProfileTokenStats(req);
+    expect(after.recent?.today.tokens).toBe(0);
+    expect(after.recent?.yesterday.tokens).toBe(12);
+  });
+
+  it("folds historical days into compact buckets and serves multiple windows/accounts from one SQL scan", async () => {
     const now = Date.parse("2026-10-17T12:00:00Z");
     vi.spyOn(Date, "now").mockReturnValue(now);
     const day = 86_400_000;
@@ -453,11 +484,11 @@ describe("computeProfileTokenStats (real sqlite)", () => {
       },
     ]);
 
-    const prepare = vi.spyOn(getSqlite(), "prepare");
-    const allStats = computeProfileTokenStats({ utcOffsetMinutes: 0 });
-    const monthStats = computeProfileTokenStats({ utcOffsetMinutes: 0, window: "30d" });
-    const weekStats = computeProfileTokenStats({ utcOffsetMinutes: 0, window: "7d" });
-    const accountWeekStats = computeProfileTokenStats({
+    const prepare = vi.spyOn(getAsyncDatabaseWrites()!, "executeOp");
+    const allStats = await getProfileTokenStats({ utcOffsetMinutes: 0 });
+    const monthStats = await getProfileTokenStats({ utcOffsetMinutes: 0, window: "30d" });
+    const weekStats = await getProfileTokenStats({ utcOffsetMinutes: 0, window: "7d" });
+    const accountWeekStats = await getProfileTokenStats({
       utcOffsetMinutes: 0,
       provider: "claude:work",
       window: "7d",
@@ -475,12 +506,12 @@ describe("computeProfileTokenStats (real sqlite)", () => {
     });
     expect(weekStats.lifetimeTokens).toBe(15_000);
     expect(accountWeekStats.lifetimeTokens).toBe(5_000);
-    expect(
-      prepare.mock.calls.filter(([sql]) => sql.startsWith("SELECT ts, kind, provider")),
-    ).toHaveLength(1);
+    // Each request needs its own native projection. The Rust owner shares one
+    // incremental rollup across these filters and windows.
+    expect(prepare.mock.calls.filter(([op]) => op === "read_profile_token_stats")).toHaveLength(4);
   });
 
-  it("keeps unknown future cost_details versions and malformed JSON unpriced on downgrade", () => {
+  it("keeps unknown future cost_details versions and malformed JSON unpriced on downgrade", async () => {
     const now = Date.parse("2026-10-17T12:00:00Z");
     vi.spyOn(Date, "now").mockReturnValue(now);
     const sqlite = getSqlite();
@@ -501,7 +532,7 @@ describe("computeProfileTokenStats (real sqlite)", () => {
     );
     insert.run(now, "tokens_v2", "claude:work", "claude-sonnet-4-6", 250, "{not-valid-json");
 
-    const stats = computeProfileTokenStats({ utcOffsetMinutes: 0, window: "7d" });
+    const stats = await getProfileTokenStats({ utcOffsetMinutes: 0, window: "7d" });
     expect(stats.lifetimeTokens).toBe(650);
     expect(stats.costs?.totals).toMatchObject({
       tokens: 650,
@@ -516,7 +547,7 @@ describe("computeProfileTokenStats (real sqlite)", () => {
     ]);
   });
 
-  it("populates recent token and cost period snapshots regardless of requested window", () => {
+  it("populates recent token and cost period snapshots regardless of requested window", async () => {
     const now = Date.parse("2026-10-17T12:00:00Z");
     vi.spyOn(Date, "now").mockReturnValue(now);
     const day = 86_400_000;
@@ -544,7 +575,7 @@ describe("computeProfileTokenStats (real sqlite)", () => {
       { ts: now, kind: "tokens_v2", provider: "claude", model: "claude-sonnet-4-6", value: 2_000 },
     ]);
 
-    const weekStats = computeProfileTokenStats({ utcOffsetMinutes: 0, window: "7d" });
+    const weekStats = await getProfileTokenStats({ utcOffsetMinutes: 0, window: "7d" });
     expect(weekStats.recent?.today.tokens).toBe(2_000);
     expect(weekStats.recent?.yesterday).toMatchObject({
       tokens: 4_000,
@@ -569,7 +600,7 @@ describe("computeProfileTokenStats (real sqlite)", () => {
     );
   });
 
-  it("fills a missing list-rate estimate from the adapter model without replacing a stored one or using the row model", () => {
+  it("fills a missing list-rate estimate from the adapter model without replacing a stored one or using the row model", async () => {
     const now = Date.parse("2026-11-21T12:00:00Z");
     vi.spyOn(Date, "now").mockReturnValue(now);
     const tokens = { input: 1_000_000, output: 0, cacheRead: 0, cacheWrite: 0 };
@@ -630,7 +661,7 @@ describe("computeProfileTokenStats (real sqlite)", () => {
       },
     ]);
 
-    const stats = computeProfileTokenStats({ utcOffsetMinutes: 0, window: "30d" });
+    const stats = await getProfileTokenStats({ utcOffsetMinutes: 0, window: "30d" });
     const codex = stats.costs?.providers.find((entry) => entry.key === "codex");
     expect(codex?.totals.estimatedUsd).toBeCloseTo(6, 12);
     expect(codex?.totals.estimatedTokens).toBe(3_000_000);

@@ -13,6 +13,7 @@ interface FixtureMessage {
   cachedTheme?: string;
   theme?: string;
   sequence?: number;
+  diskTheme?: string;
   result?: { status: string };
   message?: string;
   reported?: string[];
@@ -34,7 +35,11 @@ describe("settings commit process boundaries", () => {
       bundle: true,
       platform: "node",
       format: "esm",
-      alias: { "@": resolve("src") },
+      alias: {
+        "@/host/db/asyncWrites": resolve("src/backend/settings/settingsTestManagedHost.ts"),
+        "@/host/managedHost": resolve("src/backend/settings/settingsTestManagedHost.ts"),
+        "@": resolve("src"),
+      },
       target: "node26",
       logLevel: "silent",
     });
@@ -153,14 +158,19 @@ describe("settings commit process boundaries", () => {
     });
   });
 
-  it("publishes the committed cache before waiting for directory durability", async () => {
+  it("keeps the cache unchanged until hostd confirms the committed replacement", async () => {
     const fixture = launch("during-directory-sync");
     await fixture.next("stage");
     fixture.child.send("read");
-    await expect(fixture.next("read")).resolves.toMatchObject({ theme: "light", sequence: 1 });
+    await expect(fixture.next("read")).resolves.toMatchObject({
+      theme: "dark",
+      sequence: 0,
+      diskTheme: "light",
+    });
     fixture.child.send("continue");
     await expect(fixture.next("result")).resolves.toMatchObject({
       result: { status: "committed" },
+      cachedTheme: "light",
     });
     await fixture.completion;
   });

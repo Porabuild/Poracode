@@ -4,7 +4,10 @@ import { join } from "node:path";
 import Database from "better-sqlite3";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { closeDatabase, getSqlite, initDatabase } from "./connection";
-import { dbClaimRemoteCommand, type RemoteCommandReceiptIdentity } from "./remoteCommandReceipts";
+import {
+  dbClaimRemoteCommand,
+  type RemoteCommandReceiptIdentity,
+} from "./remoteCommandReceipts.testFixtures";
 import { LATEST_SCHEMA_VERSION } from "./migrations";
 import { nativeBindingEnv, sqliteAvailable } from "./runtimeItems.testFixtures";
 
