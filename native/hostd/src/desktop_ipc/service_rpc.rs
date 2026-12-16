@@ -690,35 +690,82 @@ impl HostdServiceContext {
         }
     }
 
+    fn mint_remote_access_pairing(
+        &self,
+        preset: Option<&str>,
+    ) -> Result<(String, String), ServiceRpcError> {
+        let scopes = if preset == Some("viewer") {
+            vec!["session:read".to_owned()]
+        } else {
+            crate::auth::OPERATOR_SCOPES
+                .iter()
+                .map(|s| (*s).to_owned())
+                .collect()
+        };
+        let (token, expires_at, _) = self
+            .support
+            .auth
+            .mint_pairing_with_options(
+                crate::auth::PairingOptions {
+                    scopes,
+                    label: Some("Remote Access".to_owned()),
+                    ttl_ms: crate::auth::PAIRING_TTL_MS,
+                    ephemeral: false,
+                    session_ttl_ms: None,
+                },
+                false,
+            )
+            .map_err(|e| ServiceRpcError::Failed(e.message))?;
+        *self
+            .pairing
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) =
+            Some((token.clone(), expires_at.clone()));
+        Ok((token, expires_at))
+    }
+
     fn pairing_info_json(&self) -> Result<Value, ServiceRpcError> {
-        let (http_base_url, ws_base_url) = self.base_urls();
+        if !self.remote_enabled.load(Ordering::SeqCst) {
+            return Ok(json!({ "status": "disabled" }));
+        }
+        let (http_opt, ws_opt) = self.base_urls();
+        let (Some(local_http_base_url), Some(local_ws_base_url)) = (http_opt, ws_opt) else {
+            return Ok(json!({ "status": "starting" }));
+        };
         let advertised = self
             .advertised_url
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .clone();
-        let pairing = self
+        let existing_pairing = self
             .pairing
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .clone();
+        let (token, expires_at) = match existing_pairing {
+            Some(pair) => pair,
+            None => self.mint_remote_access_pairing(None)?,
+        };
+        let http_base_url = advertised.unwrap_or_else(|| local_http_base_url.clone());
+        let ws_base_url = if let Some(rest) = http_base_url.strip_prefix("https://") {
+            format!("wss://{}", rest.trim_end_matches('/'))
+        } else if let Some(rest) = http_base_url.strip_prefix("http://") {
+            format!("ws://{}", rest.trim_end_matches('/'))
+        } else {
+            local_ws_base_url
+        };
+        let encoded = crate::durable::encode_pairing_token_component(&token);
+        let pairing_url = format!("{}/#token={encoded}", http_base_url.trim_end_matches('/'));
         let sessions = self.support.auth.list_sessions(|_| false);
-        let active_terminal_count = self
-            .active_thread_ids
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .len();
         Ok(json!({
-            "enabled": self.remote_enabled.load(Ordering::SeqCst),
-            "lanEnabled": self.lan_enabled.load(Ordering::SeqCst),
-            "tailscaleHttps": self.tailscale_https_enabled.load(Ordering::SeqCst),
+            "status": "ready",
             "httpBaseUrl": http_base_url,
+            "localHttpBaseUrl": local_http_base_url,
+            "loopbackHttpBaseUrl": local_http_base_url,
             "wsBaseUrl": ws_base_url,
-            "advertisedUrl": advertised,
-            "pairingToken": pairing.as_ref().map(|(t, _)| t.as_str()),
-            "pairingExpiresAt": pairing.as_ref().map(|(_, e)| e.as_str()),
+            "pairingUrl": pairing_url,
+            "pairingExpiresAt": expires_at,
             "sessions": sessions,
-            "activeTerminalCount": active_terminal_count,
         }))
     }
 }
@@ -937,37 +984,18 @@ impl DesktopHostContext for HostdServiceContext {
         &self,
         preset: Option<&str>,
     ) -> Result<Value, ServiceRpcError> {
-        let scopes = if preset == Some("viewer") {
-            vec!["session:read".to_owned()]
-        } else {
-            crate::auth::OPERATOR_SCOPES
-                .iter()
-                .map(|s| (*s).to_owned())
-                .collect()
-        };
-        let (token, expires_at, _) = self
-            .support
-            .auth
-            .mint_pairing_with_options(
-                crate::auth::PairingOptions {
-                    scopes,
-                    label: Some("Remote Access".to_owned()),
-                    ttl_ms: crate::auth::PAIRING_TTL_MS,
-                    ephemeral: false,
-                    session_ttl_ms: None,
-                },
-                false,
-            )
-            .map_err(|e| ServiceRpcError::Failed(e.message))?;
-        *self
-            .pairing
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner) = Some((token, expires_at));
+        self.mint_remote_access_pairing(preset)?;
         self.pairing_info_json()
     }
 
     fn set_remote_access_enabled(&self, enabled: bool) -> Result<Value, ServiceRpcError> {
         self.remote_enabled.store(enabled, Ordering::SeqCst);
+        if !enabled {
+            *self
+                .pairing
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner) = None;
+        }
         self.pairing_info_json()
     }
 
@@ -1629,6 +1657,87 @@ mod tests {
             .exchange_pairing(token, None, None)
             .expect("pairing token must remain unconsumed for renderer exchange");
         assert!(exchanged["accessToken"].as_str().is_some());
+        drop(ctx);
+        let mut lease = lease;
+        lease.release();
+    }
+
+    #[test]
+    fn remote_access_pairing_transitions_disabled_starting_ready_with_wire_schema() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let root = dir.path().join("profile.host-v1");
+        std::fs::create_dir_all(&root).expect("create host-v1 dir");
+        let lease = crate::ownership::OwnerLease::acquire(&root).expect("acquire lease");
+        let custody = lease.custody();
+        let db_path = root.join("state.sqlite");
+        let db = Arc::new(EmbeddedDb::open(&db_path).expect("db"));
+        let auth = Arc::new(AuthStore::open(&root.join("remote-access-auth.json")));
+        let events = Arc::new(EventBus::new());
+        let support = Arc::new(EmbeddedServiceSupport::new(
+            root.clone(),
+            Arc::clone(&db),
+            Arc::clone(&auth),
+            Arc::clone(&events),
+        ));
+        let settings =
+            Arc::new(crate::settings_authority::SettingsAuthority::open(&root).expect("settings"));
+        let durable = Arc::new(crate::durable::DurableServices::new(
+            crate::durable::DurableConfig {
+                base_dir: root.clone(),
+                database_path: db_path,
+                host_id: "host-1".to_owned(),
+                owner_generation: lease.generation().to_owned(),
+                profile_namespace: "profile".to_owned(),
+                mode: "desktop".to_owned(),
+                app_version: "1.0.0".to_owned(),
+                http_base_url: None,
+                ws_base_url: None,
+                build: crate::durable::HostBuildIdentity {
+                    version: "1.0.0".to_owned(),
+                    source_revision: None,
+                    entrypoint_sha256: None,
+                    root: root.to_string_lossy().into_owned(),
+                    layout_kind: "prefix".to_owned(),
+                },
+                staging: false,
+            },
+            custody,
+            db,
+            events,
+        ));
+        let ctx = HostdServiceContext::new(support, settings, durable);
+
+        assert_eq!(
+            ctx.get_remote_access_pairing().expect("disabled pairing"),
+            json!({ "status": "disabled" })
+        );
+        assert_eq!(
+            ctx.set_remote_access_enabled(true)
+                .expect("starting pairing without listener"),
+            json!({ "status": "starting" })
+        );
+
+        let addr: std::net::SocketAddr = "127.0.0.1:49216".parse().expect("loopback addr");
+        ctx.set_listen_addr(addr);
+        let ready = ctx
+            .refresh_remote_access_pairing(None)
+            .expect("ready pairing with listener");
+        assert_eq!(ready["status"], "ready");
+        assert_eq!(ready["httpBaseUrl"], "http://127.0.0.1:49216");
+        assert_eq!(ready["localHttpBaseUrl"], "http://127.0.0.1:49216");
+        assert_eq!(ready["loopbackHttpBaseUrl"], "http://127.0.0.1:49216");
+        assert_eq!(ready["wsBaseUrl"], "ws://127.0.0.1:49216");
+        let pairing_url = ready["pairingUrl"].as_str().expect("pairingUrl string");
+        assert!(pairing_url.starts_with("http://127.0.0.1:49216/#token="));
+        assert!(ready["pairingExpiresAt"].as_str().is_some());
+        assert!(ready["sessions"].is_array());
+
+        assert_eq!(
+            ctx.set_remote_access_enabled(false)
+                .expect("disable pairing"),
+            json!({ "status": "disabled" })
+        );
+
         drop(ctx);
         let mut lease = lease;
         lease.release();

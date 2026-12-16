@@ -404,7 +404,43 @@ fn desktop_ipc_end_to_end_and_restart_recovery() {
         },
     )
     .expect("get pairing");
-    assert!(pairing["httpBaseUrl"].as_str().is_some(), "{pairing}");
+    assert_eq!(pairing["status"], "disabled", "{pairing}");
+
+    let enabled_pairing = desktop_request_reply(
+        &mut client,
+        &BackendHostRequest::CallService {
+            id: "svc-2b".into(),
+            call: BackendServiceCall {
+                name: "setRemoteAccessEnabled".into(),
+                payload: json!({ "enabled": true }),
+            },
+        },
+    )
+    .expect("enable pairing");
+    assert_eq!(enabled_pairing["status"], "ready", "{enabled_pairing}");
+    assert!(
+        enabled_pairing["httpBaseUrl"].as_str().is_some(),
+        "{enabled_pairing}"
+    );
+    assert!(
+        enabled_pairing["localHttpBaseUrl"].as_str().is_some(),
+        "{enabled_pairing}"
+    );
+    assert!(
+        enabled_pairing["wsBaseUrl"].as_str().is_some(),
+        "{enabled_pairing}"
+    );
+    assert!(
+        enabled_pairing["pairingUrl"]
+            .as_str()
+            .is_some_and(|u| u.contains("#token=")),
+        "{enabled_pairing}"
+    );
+    assert!(
+        enabled_pairing["pairingExpiresAt"].as_str().is_some(),
+        "{enabled_pairing}"
+    );
+    assert!(enabled_pairing["sessions"].is_array(), "{enabled_pairing}");
 
     let bootstrap = desktop_request_reply(
         &mut client,
