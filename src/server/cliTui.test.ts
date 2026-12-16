@@ -1,5 +1,7 @@
+import { randomBytes } from "node:crypto";
 import { EventEmitter } from "node:events";
 import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
@@ -24,7 +26,23 @@ import {
   TUI_SWITCH_SERVER_EXIT_CODE,
   writeTuiServerSwitch,
 } from "@/shared/tuiServers";
-import type { HostDescription } from "@/shared/hostControlProtocol";
+import {
+  HOST_CONTROL_MAX_REQUEST_BYTES,
+  HOST_CONTROL_PROTOCOL_VERSION,
+  hostControlRequestSchema,
+  type HostControlReply,
+  type HostDescription,
+} from "@/shared/hostControlProtocol";
+import type { HostAdminRequest, HostAdminResult } from "@/shared/hostAdminProtocol";
+import {
+  authenticateHostControlRequest,
+  createHostControlResponseProof,
+} from "@/shared/hostOwnership/hostControlAuth";
+import {
+  publishHostControlDiscovery,
+  removeHostControlDiscovery,
+} from "@/shared/hostOwnership/hostControlDiscovery";
+import { readBoundedNodeRequestBody } from "@/shared/http";
 import type {
   HostStatusResponse,
   PairingControlResponse,
@@ -33,10 +51,123 @@ import type {
 import { ensureCliOwner } from "./cliOwner";
 import type { TuiCliOptions } from "./cliParse";
 import { expectOwned } from "./cliTestHelpers";
-import { HostControlServer } from "@/backend/ownership/HostControlServer";
-import { HostOwnerLease } from "@/backend/ownership/hostOwnerLease";
-import { resolveHostRootPaths } from "@/backend/ownership/hostRootPaths";
-import { prepareOwnedHostRoot } from "@/backend/ownership/hostRootManifest";
+import { HostOwnerLease } from "@/shared/hostOwnership/hostOwnerLease";
+import { resolveHostRootPaths } from "@/shared/hostOwnership/hostRootPaths";
+import { prepareOwnedHostRoot } from "@/shared/hostOwnership/hostRootManifest";
+
+class FixtureControlServer {
+  private readonly secret = randomBytes(32).toString("base64url");
+  private readonly server: Server;
+  private disposed = false;
+
+  constructor(
+    private readonly options: {
+      lease: HostOwnerLease;
+      describe: () => Omit<
+        HostDescription,
+        "profileNamespace" | "dataRoot" | "mode" | "operations"
+      >;
+      issuePairing: () => string | Promise<string>;
+      administer: (input: HostAdminRequest) => Promise<HostAdminResult>;
+    },
+  ) {
+    this.server = createServer((req, res) => {
+      void this.handleRequest(req, res);
+    });
+  }
+
+  private async handleRequest(req: IncomingMessage, res: ServerResponse): Promise<void> {
+    if (req.method !== "POST" || req.url !== "/control") {
+      res.writeHead(404, { connection: "close" });
+      res.end();
+      return;
+    }
+    const body = await readBoundedNodeRequestBody(
+      req,
+      HOST_CONTROL_MAX_REQUEST_BYTES,
+      () => new Error("Host control request too large."),
+    );
+    const authorization = req.headers.authorization;
+    if (
+      !authorization ||
+      !authenticateHostControlRequest(this.secret, {
+        authorization,
+        method: req.method,
+        path: req.url,
+        authority: req.headers.host ?? "",
+        body,
+      })
+    ) {
+      res.writeHead(401, { connection: "close" });
+      res.end();
+      return;
+    }
+    const input = hostControlRequestSchema.parse(JSON.parse(body.toString("utf8")));
+    const outcome:
+      | { ok: true; result: HostDescription | HostAdminResult | { pairingUrl: string } }
+      | { ok: false; error: { code: "generation-mismatch" } } =
+      input.ownerGeneration !== this.options.lease.generation
+        ? { ok: false, error: { code: "generation-mismatch" } }
+        : input.operation === "describe"
+          ? {
+              ok: true,
+              result: {
+                profileNamespace: this.options.lease.paths.profileNamespace,
+                dataRoot: this.options.lease.paths.dataRoot,
+                mode: this.options.lease.kind,
+                operations: ["describe", "issue-pairing"],
+                ...this.options.describe(),
+              },
+            }
+          : input.operation === "admin"
+            ? {
+                ok: true,
+                result: await this.options.administer(input.payload),
+              }
+            : {
+                ok: true,
+                result: { pairingUrl: await this.options.issuePairing() },
+              };
+    const reply: HostControlReply = {
+      version: HOST_CONTROL_PROTOCOL_VERSION,
+      requestId: input.requestId,
+      ownerGeneration: this.options.lease.generation,
+      ...outcome,
+    };
+    const bytes = Buffer.from(JSON.stringify(reply));
+    res.writeHead(200, {
+      "content-type": "application/json; charset=utf-8",
+      "cache-control": "no-store",
+      connection: "close",
+      "x-poracode-control-proof": createHostControlResponseProof(
+        this.secret,
+        authorization,
+        200,
+        bytes,
+      ),
+    });
+    res.end(bytes);
+  }
+
+  async start(): Promise<void> {
+    await new Promise<void>((resolveListen) => this.server.listen(0, "127.0.0.1", resolveListen));
+    const address = this.server.address();
+    if (!address || typeof address === "string") throw new Error("Control fixture listen failed.");
+    publishHostControlDiscovery(this.options.lease, address.port, this.secret);
+  }
+
+  async dispose(): Promise<void> {
+    if (this.disposed) return;
+    this.disposed = true;
+    try {
+      removeHostControlDiscovery(this.options.lease);
+    } catch {
+      // Ignore if lease was already released.
+    }
+    this.server.closeAllConnections();
+    await new Promise<void>((resolveClose) => this.server.close(() => resolveClose()));
+  }
+}
 
 const directory = resolve("tmp/cli-tui-project");
 const bootstrapInput = {
@@ -334,7 +465,7 @@ it.each([
   const commands: string[] = [];
   // Mirrors the desktop composition: attach pairings are refused, while local
   // administration (projects, independent pairings) is served.
-  const control = new HostControlServer({
+  const control = new FixtureControlServer({
     lease,
     describe: () => ({
       state: "ready",

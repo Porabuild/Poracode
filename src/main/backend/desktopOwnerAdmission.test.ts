@@ -2,9 +2,9 @@ import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSy
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
-import { HostDataFence, HostDataFenceInUseError } from "@/backend/ownership/hostDataFence";
-import { HostOwnerLease, HostRootInUseError } from "@/backend/ownership/hostOwnerLease";
-import { resolveDesktopHostRootPaths } from "@/backend/ownership/hostRootPaths";
+import { HostDataFence, HostDataFenceInUseError } from "@/shared/hostOwnership/hostDataFence";
+import { HostOwnerLease, HostRootInUseError } from "@/shared/hostOwnership/hostOwnerLease";
+import { resolveDesktopHostRootPaths } from "@/shared/hostOwnership/hostRootPaths";
 import {
   acquireDesktopOwnerLeaseWithReprobe,
   admitDesktopManagedOwner,

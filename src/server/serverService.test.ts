@@ -12,8 +12,8 @@ import {
 import { join, sep } from "node:path";
 import { createHash, randomUUID } from "node:crypto";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { resolveHostRootPaths } from "@/backend/ownership/hostRootPaths";
-import type { HostOwnerRecord } from "@/backend/ownership/hostOwnerLease";
+import { resolveHostRootPaths } from "@/shared/hostOwnership/hostRootPaths";
+import type { HostOwnerRecord } from "@/shared/hostOwnership/hostOwnerLease";
 import { hostServiceCapabilities } from "@/shared/hostControlProtocol";
 import {
   parseServiceCliOptions,

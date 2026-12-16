@@ -17,8 +17,8 @@ import type { PoracodeChannel } from "@/shared/channel";
 import { resolvePoracodeBaseDir } from "@/shared/poracodePaths";
 import { PORACODE_REMOTE_PROTOCOL_VERSION } from "@/shared/remote/protocol";
 import { standaloneAttachInfoSchema, type StandaloneAttachInfo } from "@/shared/standaloneAttach";
-import { callHostControl } from "@/backend/ownership/hostControlClient";
-import type { HostRootPaths } from "@/backend/ownership/hostRootPaths";
+import { callHostControl } from "@/shared/hostOwnership/hostControlClient";
+import type { HostRootPaths } from "@/shared/hostOwnership/hostRootPaths";
 import type { HostDescription, HostServiceCapabilities } from "@/shared/hostControlProtocol";
 import type { ShellStateStore } from "./BackendStateStore";
 import {

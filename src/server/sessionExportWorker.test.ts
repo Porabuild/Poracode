@@ -4,28 +4,22 @@ import { once } from "node:events";
 import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { afterEach, beforeAll, beforeEach, describe, expect, it } from "vitest";
-import { closeDatabase, getSqlite, initDatabase } from "@/host/db/connection";
-import { dbUpsertThread } from "@/host/db/threadWrites.testFixtures";
-import { dbUpsertProject } from "@/host/db/projectWrites.testFixtures";
-import { dbReplaceThreadRuntimeSnapshot } from "@/host/db/runtimeItems";
-import { dbGetThreadRuntimeItemCommitted } from "@/host/db/runtimeItemRead.testFixtures";
-import { resolveHostDbWriterBinary } from "@/host/db/rustWriter";
-import {
-  dbGetThreadTerminalScrollbackRecord,
-  dbAppendThreadTerminalOutput,
-} from "@/host/db/terminalScrollback.testFixtures";
-import { testThread } from "@/host/db/runtimeItems.testFixtures";
+import { resolveHostDbWriterBinary } from "@/shared/host/db/rustWriter";
+import { callHostControl } from "@/shared/hostOwnership/hostControlClient";
+import { resolveHostRootPaths } from "@/shared/hostOwnership/hostRootPaths";
+import type SqliteDatabase from "@/shared/sqliteCompat";
+import { createMigratedTestDb, startTestHostd } from "../../tests/fixtures/hostdTestFixture";
 import {
   sessionExportStderrSchema,
   type SessionExportStderrMessage,
 } from "./sessionExportProtocol";
-import { HostSessionExports } from "./hostSessionExport";
 import {
   sessionExportStartSchema,
   sessionExportReadSchema,
 } from "@/shared/contracts/sessionExport";
 
-let directory: string, dbPath: string, binary: string;
+let directory: string, profileNamespace: string, dataRoot: string, dbPath: string, binary: string;
+let db: SqliteDatabase | undefined;
 const children: Array<{
   child: ChildProcess;
   closed: Promise<[number | null, NodeJS.Signals | null]>;
@@ -37,24 +31,26 @@ beforeAll(() => {
 beforeEach(() => {
   mkdirSync("tmp", { recursive: true });
   directory = mkdtempSync(resolve("tmp/session-export-data-"));
-  dbPath = join(directory, "state.sqlite");
-  initDatabase(dbPath);
-  dbUpsertProject(
-    {
-      id: "project-1",
-      name: "Export fixture",
-      location: { kind: "posix", path: directory },
-      createdAt: "2026-01-01T00:00:00Z",
-    },
-    0,
-  );
-  dbUpsertThread(
-    {
-      ...testThread(),
-      sessionRef: { providerSessionId: "private-session", discoveredAt: "2026-10-21T00:00:00Z" },
-      config: { model: "private-profile-model" },
-    },
-    0,
+  profileNamespace = join(directory, "profile");
+  dataRoot = resolveHostRootPaths(profileNamespace).dataRoot;
+  mkdirSync(dataRoot, { recursive: true });
+  dbPath = join(dataRoot, "state.sqlite");
+  db = createMigratedTestDb(dbPath);
+  db.pragma("journal_mode = WAL");
+  db.pragma("busy_timeout = 5000");
+  db.prepare(
+    "INSERT INTO projects (id, name, location_kind, location_path, created_at) VALUES (?, ?, 'posix', ?, ?)",
+  ).run("project-1", "Export fixture", directory, "2026-01-01T00:00:00Z");
+  db.prepare(
+    "INSERT INTO threads (id, project_id, title, agent_kind, config, status, attention, session_ref, created_at, updated_at) VALUES (?, ?, ?, 'codex', ?, 'idle', 'none', ?, ?, ?)",
+  ).run(
+    "thread-1",
+    "project-1",
+    "Runtime persistence",
+    JSON.stringify({ model: "private-profile-model" }),
+    JSON.stringify({ providerSessionId: "private-session", discoveredAt: "2026-10-21T00:00:00Z" }),
+    "2026-01-01T00:00:00Z",
+    "2026-01-01T00:00:00Z",
   );
 });
 afterEach(async () => {
@@ -62,7 +58,8 @@ afterEach(async () => {
     if (child.exitCode === null && child.signalCode === null) child.kill("SIGKILL");
     await closed;
   }
-  closeDatabase();
+  if (db?.open) db.close();
+  db = undefined;
   rmSync(directory, { recursive: true, force: true });
 });
 interface ExportRun {
@@ -130,6 +127,7 @@ function spawnExport(threadId: string, holdStdout = false): ExportRun {
 describe("real read-only Rust session export", () => {
   it("pins one snapshot across a concurrent rebase and streams complete canonical items, turns and saved Unicode terminal tail", async () => {
     const payload = { name: "fixture-tool", text: "Ω🦉猫".repeat(180_000), raw: { kept: true } };
+    const streams = { command_output: "retained\n🧪".repeat(5000) };
     const turns = [
       {
         startedAt: "2026-10-21T00:00:00Z",
@@ -137,35 +135,55 @@ describe("real read-only Rust session export", () => {
         anchorItemId: "item-🧪",
       },
     ];
-    await dbReplaceThreadRuntimeSnapshot(
-      "thread-1",
-      [
-        {
-          id: "item-🧪",
-          type: "tool_call",
-          state: "completed",
-          payload,
-          streams: { command_output: "retained\n🧪".repeat(5000) },
-        },
-      ],
-      turns,
-      null,
-    );
-    const canonical = dbGetThreadRuntimeItemCommitted("thread-1", "item-🧪");
+    db!
+      .prepare(
+        "INSERT INTO thread_runtime_items (thread_id, item_id, position, type, state, payload, streams) VALUES (?, ?, 0, 'tool_call', 'completed', ?, ?)",
+      )
+      .run("thread-1", "item-🧪", JSON.stringify(payload), JSON.stringify(streams));
+    db!
+      .prepare(
+        "INSERT INTO thread_completed_turns (thread_id, idx, started_at, ended_at, anchor_item_id) VALUES (?, 0, ?, ?, ?)",
+      )
+      .run("thread-1", turns[0]!.startedAt, turns[0]!.endedAt, turns[0]!.anchorItemId);
+    const canonical = {
+      id: "item-🧪",
+      type: "tool_call",
+      state: "completed",
+      payload,
+      streams,
+    };
     const terminal = "x".repeat(8191) + "🧪" + "y".repeat(8191) + "\ud800";
-    dbAppendThreadTerminalOutput("thread-1", terminal, terminal.length);
-    const scrollback = dbGetThreadTerminalScrollbackRecord("thread-1");
-    getSqlite()
+    const chunkSize = 8192;
+    const chunks: string[] = [];
+    for (let offset = 0; offset < terminal.length; offset += chunkSize) {
+      chunks.push(terminal.slice(offset, offset + chunkSize));
+    }
+    db!
+      .prepare(
+        "INSERT INTO thread_terminal_scrollback (thread_id, transcript, output_length, chunked, stored_chars, next_seq) VALUES (?, '', ?, 1, ?, ?)",
+      )
+      .run("thread-1", terminal.length, terminal.length, chunks.length);
+    const insertChunk = db!.prepare(
+      "INSERT INTO thread_terminal_scrollback_chunks (thread_id, seq, chars, data) VALUES (?, ?, ?, ?)",
+    );
+    chunks.forEach((chunk, seq) => {
+      insertChunk.run("thread-1", seq, chunk.length, Buffer.from(chunk, "utf16le"));
+    });
+    db!
       .prepare("INSERT INTO app_state(key, value) VALUES (?, ?)")
       .run("private-fixture-secret", "never-export-profile");
     const run = spawnExport("thread-1", true);
     await run.ready;
-    await dbReplaceThreadRuntimeSnapshot("thread-1", [], [], null);
-    dbUpsertThread({ ...testThread(), title: "Changed after snapshot" }, 0);
+    db!.prepare("DELETE FROM thread_runtime_items WHERE thread_id = ?").run("thread-1");
+    db!
+      .prepare("UPDATE threads SET title = ? WHERE id = ?")
+      .run("Changed after snapshot", "thread-1");
     run.startCollecting();
     expect(await run.closed).toEqual([0, null]);
     const bytes = run.stdout();
-    const json = JSON.parse(bytes.toString());
+    const json = JSON.parse(bytes.toString()) as {
+      terminalScrollback?: { transcript?: string; outputLength?: number };
+    };
     expect(bytes.length).toBeGreaterThan(1_048_576);
     expect(json).toMatchObject({
       kind: "poracode-session",
@@ -175,10 +193,13 @@ describe("real read-only Rust session export", () => {
       runtimeItems: [canonical],
       completedTurns: turns,
       contextUsage: null,
-      terminalScrollback: scrollback,
+      terminalScrollback: {
+        transcript: terminal,
+        outputLength: terminal.length,
+      },
     });
-    expect(json.runtimeItems).toHaveLength(1);
-    expect(Object.keys(json.session).sort()).toEqual([
+    expect((json as { runtimeItems: unknown[] }).runtimeItems).toHaveLength(1);
+    expect(Object.keys((json as { session: Record<string, unknown> }).session).sort()).toEqual([
       "agentKind",
       "archived",
       "createdAt",
@@ -198,7 +219,7 @@ describe("real read-only Rust session export", () => {
       sha256: createHash("sha256").update(bytes).digest("hex"),
     });
     expect(run.child.stdout!.readableEnded).toBe(true);
-    expect(getSqlite().prepare("SELECT title FROM threads WHERE id = ?").get("thread-1")).toEqual({
+    expect(db!.prepare("SELECT title FROM threads WHERE id = ?").get("thread-1")).toEqual({
       title: "Changed after snapshot",
     });
   });
@@ -233,40 +254,44 @@ describe("real read-only Rust session export", () => {
   });
 
   it("composes the real persistence fence, registry, native binary and checksummed chunk reader without a provider", async () => {
-    await dbReplaceThreadRuntimeSnapshot(
-      "thread-1",
-      [
-        {
-          id: "message",
-          type: "agent_message",
-          state: "completed",
-          payload: { text: "Hello 🧪" },
-          streams: {},
-        },
-      ],
-      [],
-      { usedTokens: 17, maxTokens: 1000 },
-    );
-    const host = new HostSessionExports({ writerBinary: binary, dbPath });
-    const signal = new AbortController().signal;
-    const context = { signal, assertActive: () => signal.throwIfAborted() };
+    db!
+      .prepare(
+        "INSERT INTO thread_runtime_items (thread_id, item_id, position, type, state, payload, streams) VALUES (?, ?, 0, 'agent_message', 'completed', ?, '{}')",
+      )
+      .run("thread-1", "message", JSON.stringify({ text: "Hello 🧪" }));
+    db!
+      .prepare("INSERT INTO thread_context_usage (thread_id, usage) VALUES (?, ?)")
+      .run("thread-1", JSON.stringify({ usedTokens: 17, maxTokens: 1000 }));
+    db!.close();
+    const paths = resolveHostRootPaths(profileNamespace);
+    const hostd = await startTestHostd({
+      dataRoot,
+      dbPath,
+      hostControl: true,
+      extraArgs: ["--profile-namespace", profileNamespace],
+    });
     try {
+      const execute = async (command: Record<string, unknown>) => {
+        const reply = await callHostControl(paths, "admin", {
+          expectedGeneration: hostd.ownerGeneration,
+          payload: { adminVersion: 13, command } as never,
+        });
+        if (!reply.result.outcome.ok) throw new Error(reply.result.outcome.error);
+        return reply.result.outcome.data;
+      };
       const started = sessionExportStartSchema.parse(
-        await host.execute({ action: "sessions-export-start", threadId: "thread-1" }, context),
+        await execute({ action: "sessions-export-start", threadId: "thread-1" }),
       );
       const chunks: Buffer[] = [];
       let offset = 0;
       for (;;) {
         const result = sessionExportReadSchema.parse(
-          await host.execute(
-            {
-              action: "sessions-export-read",
-              threadId: "thread-1",
-              exportId: started.exportId,
-              offset,
-            },
-            context,
-          ),
+          await execute({
+            action: "sessions-export-read",
+            threadId: "thread-1",
+            exportId: started.exportId,
+            offset,
+          }),
         );
         if (result.finished) break;
         chunks.push(Buffer.from(result.data, "base64"));
@@ -277,7 +302,7 @@ describe("real read-only Rust session export", () => {
         contextUsage: { usedTokens: 17, maxTokens: 1000 },
       });
     } finally {
-      await host.dispose();
+      await hostd.dispose();
     }
   });
 });

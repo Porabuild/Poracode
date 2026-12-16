@@ -1,12 +1,4 @@
 {
-  "src/host/db/migrations.ts": 6,
-  "src/host/db/runtimeDurableGap.crashFixture.ts": 1,
-  "src/host/db/runtimeItems.testFixtures.ts": 1,
-  "src/host/profile/labels.ts": 1,
-  "src/host/remote/server/catalogPages.ts": 4,
-  "src/host/remote/server/forwardOriginDispatch.ts": 1,
-  "src/host/remote/server/historyReadHandlers.ts": 1,
-  "src/host/remote/server/httpRouteHandlers.workspace.ts": 1,
   "src/renderer/actions/agentLoginActions.ts": 1,
   "src/renderer/components/common/ProviderModelMenu/parts/modelShortcutLabel.ts": 2,
   "src/renderer/components/common/ProviderModelMenu/ProviderModelMenu.tsx": 1,

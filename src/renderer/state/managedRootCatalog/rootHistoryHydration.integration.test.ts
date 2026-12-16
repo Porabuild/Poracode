@@ -1,6 +1,4 @@
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
-import { getSqlite } from "@/host/db/connection";
-import { dbGetThread } from "@/host/db/projectsThreads.testFixtures";
 import { RemoteClientError, RemoteDesktopClient } from "@/shared/remote/client";
 import { readBridge } from "@/renderer/bridge";
 import {
@@ -10,6 +8,7 @@ import {
 } from "@/renderer/clientRuntime";
 import { readManagedLoopbackActivation } from "@/renderer/hostTransport/loopbackHttpWsTransport";
 import { readThreadHistoryNotice } from "@/renderer/state/remote/historyNoticeStore";
+import { getManagedParentAuthorityState } from "@/renderer/state/remoteServers/managedLoopbackOwner";
 import { useAppStore } from "@/renderer/state/appStore";
 import {
   hasHydratedThreadRuntimeItems,
@@ -19,7 +18,9 @@ import {
 import {
   activate,
   bootstrapPayloadFor,
+  dbGetThread,
   electronHost,
+  getSqlite,
   preloadCalls,
   seedRuntimeItems,
   seedThread,
@@ -266,6 +267,7 @@ it.each([
     seedThread(threadId);
     seedRuntimeItems(threadId, 2);
     await activate({ withNotices: true });
+    await vi.waitFor(() => expect(getManagedParentAuthorityState().status).toBe("ready"));
     const client = readManagedLoopbackActivation()!.client;
     const read = vi
       .spyOn(client, "boundedThreadHistory")

@@ -2,8 +2,8 @@ import {
   SSH_ENVIRONMENT_PROTOCOL_VERSION,
   SSH_ENVIRONMENT_WORKER_CONFIG_ENV,
   sshEnvironmentWorkerConfigSchema,
-} from "@/host/ssh/sshEnvironmentProtocol";
-import { createSshEnvironmentWorkerService } from "@/host/ssh/sshEnvironmentWorkerService";
+} from "@/main/ssh-host/sshEnvironmentProtocol";
+import { createSshEnvironmentWorkerService } from "@/main/ssh-host/sshEnvironmentWorkerService";
 
 /**
  * Utility-process entry for the device-local SSH environment (C3/A5).

@@ -1,7 +1,7 @@
 import { execFileSync } from "node:child_process";
 import { existsSync } from "node:fs";
 import { join } from "node:path";
-import type { HostRootPaths } from "@/backend/ownership/hostRootPaths";
+import type { HostRootPaths } from "@/shared/hostOwnership/hostRootPaths";
 import { tryResolveHostdBinary } from "@/shared/native/hostdBinary";
 import { UpgradeRefusedError } from "./serverUpgradeContract";
 

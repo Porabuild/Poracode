@@ -12,7 +12,7 @@
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
-use rusqlite::Connection;
+use rusqlite::{Connection, OptionalExtension};
 use serde_json::{Map, Value, json};
 
 use poracode_hostdb_writer::migrations::transforms::sqlite_value_to_json;
@@ -60,6 +60,16 @@ pub enum SingleHistoryItem {
     Found(Value),
 }
 
+/// Row data needed by `acknowledge_runtime_gap`.
+#[derive(Debug, Clone)]
+pub struct RuntimeGapAckInputs {
+    pub episode_id: String,
+    pub reason: String,
+    pub refused_events: i64,
+    pub refused_bytes: i64,
+    pub current_epoch: i64,
+}
+
 /// The embedded host database: one migrated SQLite connection behind a mutex.
 pub struct EmbeddedDb {
     conn: Mutex<Connection>,
@@ -70,6 +80,7 @@ impl EmbeddedDb {
     /// Open (creating if needed) and migrate the database at `path`.
     pub fn open(path: &Path) -> Result<Self, String> {
         let conn = poracode_hostdb_writer::migrations::open_and_migrate(path)?;
+        let _ = conn.busy_timeout(std::time::Duration::from_millis(5000));
         Ok(EmbeddedDb {
             conn: Mutex::new(conn),
             profile: Mutex::default(),
@@ -221,6 +232,494 @@ impl EmbeddedDb {
             "turns": turns.clone(),
             "completedTurns": turns,
         })))
+    }
+
+    /// Read current unacknowledged gap descriptor and acknowledged notice for a
+    /// thread from `thread_runtime_gaps` / `thread_runtime_gap_notices`, along
+    /// with raw ack inputs (`episode_id`, `reason`, `refused_events`,
+    /// `refused_bytes`, `current_epoch`).
+    pub fn read_runtime_gap_and_notice(
+        &self,
+        thread_id: &str,
+    ) -> Result<(Option<Value>, Option<Value>), String> {
+        let conn = self.lock();
+        let current_epoch: i64 = conn
+            .query_row(
+                "SELECT epoch FROM runtime_persistence_epoch WHERE id = 1",
+                [],
+                |row| row.get(0),
+            )
+            .optional()
+            .map_err(|e| format!("sqlite error: {e}"))?
+            .unwrap_or(0);
+        let gap_row: Option<(Option<String>, String, i64, i64, i64, i64)> = conn
+            .query_row(
+                "SELECT episode_id, reason, refused_events, refused_bytes, epoch, created_at \
+                 FROM thread_runtime_gaps WHERE thread_id = ?",
+                [thread_id],
+                |row| {
+                    Ok((
+                        row.get(0)?,
+                        row.get(1)?,
+                        row.get(2)?,
+                        row.get(3)?,
+                        row.get(4)?,
+                        row.get(5)?,
+                    ))
+                },
+            )
+            .optional()
+            .map_err(|e| format!("sqlite error: {e}"))?;
+        let gap = gap_row.map(
+            |(episode_id, reason, refused_events, refused_bytes, epoch, created_at)| {
+                let is_exact = episode_id.is_some() && epoch == current_epoch;
+                let token = match episode_id {
+                    Some(ep) => format!("gap2:e{ep}"),
+                    None => format!("gap2:s{epoch}"),
+                };
+                json!({
+                    "token": token,
+                    "source": if is_exact { "exact" } else { "suspect" },
+                    "reason": reason,
+                    "refusedEvents": refused_events,
+                    "refusedBytes": refused_bytes,
+                    "createdAt": created_at,
+                })
+            },
+        );
+        let notice_row: Option<(String, String, i64, i64, i64, i64, i64)> = conn
+            .query_row(
+                "SELECT source, reason, refused_events, refused_bytes, acknowledged_count, \
+                        first_acknowledged_at, last_acknowledged_at \
+                 FROM thread_runtime_gap_notices WHERE thread_id = ?",
+                [thread_id],
+                |row| {
+                    Ok((
+                        row.get(0)?,
+                        row.get(1)?,
+                        row.get(2)?,
+                        row.get(3)?,
+                        row.get(4)?,
+                        row.get(5)?,
+                        row.get(6)?,
+                    ))
+                },
+            )
+            .optional()
+            .map_err(|e| format!("sqlite error: {e}"))?;
+        let notice = notice_row.map(
+            |(source, reason, refused_events, refused_bytes, ack_count, first_at, last_at)| {
+                json!({
+                    "kind": "history-incomplete",
+                    "source": source,
+                    "reason": reason,
+                    "refusedEvents": refused_events,
+                    "refusedBytes": refused_bytes,
+                    "acknowledgedCount": ack_count,
+                    "firstAcknowledgedAt": first_at,
+                    "lastAcknowledgedAt": last_at,
+                })
+            },
+        );
+        Ok((gap, notice))
+    }
+
+    /// Read raw parameters needed by `acknowledge_runtime_gap` when matching the
+    /// open gap row in `thread_runtime_gaps`. Arms `runtime_persistence_epoch`
+    /// if currently unarmed so durable acknowledgement can succeed.
+    pub fn read_runtime_gap_ack_inputs(
+        &self,
+        thread_id: &str,
+    ) -> Result<Option<RuntimeGapAckInputs>, String> {
+        let conn = self.lock();
+        let row: Option<(Option<String>, String, i64, i64, i64)> = conn
+            .query_row(
+                "SELECT episode_id, reason, refused_events, refused_bytes, epoch \
+                 FROM thread_runtime_gaps WHERE thread_id = ?",
+                [thread_id],
+                |row| {
+                    Ok((
+                        row.get(0)?,
+                        row.get(1)?,
+                        row.get(2)?,
+                        row.get(3)?,
+                        row.get(4)?,
+                    ))
+                },
+            )
+            .optional()
+            .map_err(|e| format!("sqlite error: {e}"))?;
+        let Some((Some(episode_id), reason, refused_events, refused_bytes, gap_epoch)) = row else {
+            return Ok(None);
+        };
+        let (mut current_epoch, armed): (i64, i64) = conn
+            .query_row(
+                "SELECT epoch, armed FROM runtime_persistence_epoch WHERE id = 1",
+                [],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .optional()
+            .map_err(|e| format!("sqlite error: {e}"))?
+            .unwrap_or((0, 0));
+        if armed == 0 {
+            let next_epoch = current_epoch.max(gap_epoch).max(1);
+            let now_ms = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| i64::try_from(d.as_millis()).unwrap_or(0))
+                .unwrap_or(0);
+            let _ = conn.execute(
+                "UPDATE runtime_persistence_epoch SET epoch = ?, armed = 1, armed_at = ? WHERE id = 1",
+                rusqlite::params![next_epoch, now_ms],
+            );
+            current_epoch = next_epoch;
+        }
+        Ok(Some(RuntimeGapAckInputs {
+            episode_id,
+            reason,
+            refused_events,
+            refused_bytes,
+            current_epoch,
+        }))
+    }
+
+    /// Update `group_id` / `group_name` on one or more threads.
+    pub fn set_thread_group(
+        &self,
+        thread_ids: &[String],
+        group_id: Option<&str>,
+        group_name: Option<&str>,
+    ) -> Result<(), String> {
+        let conn = self.lock();
+        for id in thread_ids {
+            conn.execute(
+                "UPDATE threads SET group_id = ?, group_name = ? WHERE id = ?",
+                rusqlite::params![group_id, group_name, id],
+            )
+            .map_err(|e| format!("sqlite error: {e}"))?;
+        }
+        Ok(())
+    }
+
+    /// Update `worktree_path` / `worktree_branch` on one thread.
+    pub fn set_thread_worktree(
+        &self,
+        thread_id: &str,
+        worktree_path: Option<&str>,
+        worktree_branch: Option<&str>,
+    ) -> Result<bool, String> {
+        let conn = self.lock();
+        let affected = conn
+            .execute(
+                "UPDATE threads SET worktree_path = ?, worktree_branch = ? WHERE id = ?",
+                rusqlite::params![worktree_path, worktree_branch, thread_id],
+            )
+            .map_err(|e| format!("sqlite error: {e}"))?;
+        Ok(affected > 0)
+    }
+
+    /// Return `(id, worktree_branch)` for every thread linked to `(project_id, worktree_path)`.
+    pub fn worktree_group_threads(
+        &self,
+        project_id: &str,
+        worktree_path: &str,
+    ) -> Result<Vec<(String, Option<String>)>, String> {
+        let conn = self.lock();
+        let mut stmt = conn
+            .prepare("SELECT id, worktree_branch FROM threads WHERE project_id = ? AND worktree_path = ?")
+            .map_err(|e| format!("sqlite error: {e}"))?;
+        let rows = stmt
+            .query_map(rusqlite::params![project_id, worktree_path], |row| {
+                Ok((row.get::<_, String>(0)?, row.get::<_, Option<String>>(1)?))
+            })
+            .map_err(|e| format!("sqlite error: {e}"))?;
+        let mut out = Vec::new();
+        for row in rows {
+            out.push(row.map_err(|e| format!("sqlite error: {e}"))?);
+        }
+        Ok(out)
+    }
+
+    /// Return `(project_id, worktree_path, worktree_branch)` for one thread if present.
+    #[allow(clippy::type_complexity)]
+    pub fn thread_worktree_info(
+        &self,
+        thread_id: &str,
+    ) -> Result<Option<(String, Option<String>, Option<String>)>, String> {
+        let conn = self.lock();
+        conn.query_row(
+            "SELECT project_id, worktree_path, worktree_branch FROM threads WHERE id = ?",
+            [thread_id],
+            |row| {
+                Ok((
+                    row.get::<_, String>(0)?,
+                    row.get::<_, Option<String>>(1)?,
+                    row.get::<_, Option<String>>(2)?,
+                ))
+            },
+        )
+        .optional()
+        .map_err(|e| format!("sqlite error: {e}"))
+    }
+
+    /// Sync optional metadata fields (`presentationMode`, `threadStatusSource`, `groupId`, etc.)
+    /// onto a thread row created by an external supervisor fixture.
+    pub fn sync_created_thread_fields(&self, thread_id: &str, body: &Value) -> Result<(), String> {
+        let conn = self.lock();
+        let mode = body
+            .get("presentationMode")
+            .and_then(Value::as_str)
+            .unwrap_or("terminal");
+        let status_source = if mode != "terminal" {
+            Some("server")
+        } else {
+            None
+        };
+        conn.execute(
+            "UPDATE threads SET presentation_mode = ?, \
+             thread_status_source = COALESCE(?, thread_status_source), \
+             group_id = COALESCE(?, group_id), \
+             group_name = COALESCE(?, group_name), \
+             parent_thread_id = COALESCE(?, parent_thread_id), \
+             forked_from = COALESCE(?, forked_from) \
+             WHERE id = ?",
+            rusqlite::params![
+                mode,
+                status_source,
+                body.get("groupId").and_then(Value::as_str),
+                body.get("groupName").and_then(Value::as_str),
+                body.get("parentThreadId").and_then(Value::as_str),
+                body.get("forkedFrom").and_then(Value::as_str),
+                thread_id,
+            ],
+        )
+        .map_err(|e| format!("sqlite error: {e}"))?;
+        Ok(())
+    }
+
+    /// Thread-scoped stamp combining rowid and history revision (`rowid:inc.rev`),
+    /// changing whenever durable history mutates or the thread row is recreated.
+    pub fn thread_history_replay_stamp(&self, thread_id: &str) -> Result<Option<String>, String> {
+        let conn = self.lock();
+        conn.query_row(
+            "SELECT CAST(t.rowid AS TEXT) || ':' || COALESCE(r.incarnation || '.' || r.revision, '') \
+             FROM threads t LEFT JOIN thread_history_revisions r ON r.thread_id = t.id WHERE t.id = ?",
+            [thread_id],
+            |row| row.get::<_, String>(0),
+        )
+        .optional()
+        .map_err(|e| format!("sqlite error: {e}"))
+    }
+
+    /// Read thread row, completed turns slice (`idx` descending -> returns ascending turns + `more` + `oldestIdx`), and contextUsage for bounded history replay.
+    pub fn thread_history_resume_data(
+        &self,
+        thread_id: &str,
+        completed_turns_limit: i64,
+    ) -> Result<Option<Value>, String> {
+        let conn = self.lock();
+        let thread = execute_op(&conn, "read_thread", &json!({ "id": thread_id }))
+            .map_err(|error| error.message)?;
+        if thread.is_null() {
+            return Ok(None);
+        }
+        let limit = completed_turns_limit.clamp(1, 500);
+        let mut stmt = conn
+            .prepare(
+                "SELECT idx, started_at, ended_at, anchor_item_id \
+                 FROM thread_completed_turns WHERE thread_id = ? \
+                 ORDER BY idx DESC LIMIT ?",
+            )
+            .map_err(|e| format!("sqlite error: {e}"))?;
+        let mut desc_rows: Vec<(i64, String, String, Option<String>)> = Vec::new();
+        let mapped = stmt
+            .query_map(rusqlite::params![thread_id, limit + 1], |row| {
+                Ok((
+                    row.get::<_, i64>(0)?,
+                    row.get::<_, Option<String>>(1)?.unwrap_or_default(),
+                    row.get::<_, Option<String>>(2)?.unwrap_or_default(),
+                    row.get::<_, Option<String>>(3)?,
+                ))
+            })
+            .map_err(|e| format!("sqlite error: {e}"))?;
+        for r in mapped {
+            desc_rows.push(r.map_err(|e| format!("sqlite error: {e}"))?);
+        }
+        let more = i64::try_from(desc_rows.len()).unwrap_or(0) > limit;
+        desc_rows.truncate(usize::try_from(limit).unwrap_or(500));
+        let oldest_idx = desc_rows.last().map(|r| r.0);
+        let turns: Vec<Value> = desc_rows
+            .into_iter()
+            .rev()
+            .map(|(_, started_at, ended_at, anchor_item_id)| {
+                json!({
+                    "startedAt": started_at,
+                    "endedAt": ended_at,
+                    "anchorItemId": anchor_item_id,
+                })
+            })
+            .collect();
+        let context_usage = execute_op(
+            &conn,
+            "read_context_usage",
+            &json!({ "threadId": thread_id }),
+        )
+        .unwrap_or(Value::Null);
+        Ok(Some(json!({
+            "thread": thread,
+            "turns": turns,
+            "more": more,
+            "oldestIdx": oldest_idx,
+            "contextUsage": context_usage,
+        })))
+    }
+
+    /// Persist a supervisor `thread-state` event into the durable `threads` row.
+    pub fn persist_thread_state_event(&self, event: &Value) -> Result<bool, String> {
+        let Some(thread_id) = event.get("threadId").and_then(Value::as_str) else {
+            return Ok(false);
+        };
+        let Some(status) = event.get("status").and_then(Value::as_str) else {
+            return Ok(false);
+        };
+        let Some(attention) = event.get("attention").and_then(Value::as_str) else {
+            return Ok(false);
+        };
+        let conn = self.lock();
+        struct ExistingThreadStateRow {
+            agent_kind: String,
+            status: String,
+            updated_at: String,
+            can_resume: i64,
+            config: String,
+            session_ref: Option<String>,
+            status_source: Option<String>,
+            error_message: Option<String>,
+            active_turn_started_at: Option<String>,
+            last_turn_started_at: Option<String>,
+            last_turn_ended_at: Option<String>,
+        }
+        let existing = conn
+            .query_row(
+                "SELECT agent_kind, status, updated_at, can_resume_with_config, config, session_ref, \
+                 thread_status_source, error_message, active_turn_started_at, last_turn_started_at, last_turn_ended_at \
+                 FROM threads WHERE id = ?",
+                [thread_id],
+                |row| {
+                    Ok(ExistingThreadStateRow {
+                        agent_kind: row.get(0)?,
+                        status: row.get(1)?,
+                        updated_at: row.get(2)?,
+                        can_resume: row.get(3)?,
+                        config: row.get(4)?,
+                        session_ref: row.get(5)?,
+                        status_source: row.get(6)?,
+                        error_message: row.get(7)?,
+                        active_turn_started_at: row.get(8)?,
+                        last_turn_started_at: row.get(9)?,
+                        last_turn_ended_at: row.get(10)?,
+                    })
+                },
+            )
+            .optional()
+            .map_err(|e| format!("sqlite error: {e}"))?;
+        let Some(ExistingThreadStateRow {
+            agent_kind: existing_agent,
+            status: existing_status,
+            updated_at: existing_updated_at,
+            can_resume: existing_resume,
+            config: existing_config,
+            session_ref: existing_session_ref,
+            status_source: existing_source,
+            error_message: existing_error,
+            active_turn_started_at: existing_active_start,
+            last_turn_started_at: existing_last_start,
+            last_turn_ended_at: existing_last_end,
+        }) = existing
+        else {
+            return Ok(false);
+        };
+        if let Some(event_agent) = event.get("agentKind").and_then(Value::as_str)
+            && event_agent != existing_agent
+        {
+            return Ok(false);
+        }
+        let now = poracode_hostdb_writer::writer::now_iso();
+        let next_updated_at = match event.get("updatedAt").and_then(Value::as_str) {
+            Some(ts) if ts > existing_updated_at.as_str() => ts.to_owned(),
+            _ if status == "working"
+                && existing_status != "working"
+                && now.as_str() > existing_updated_at.as_str() =>
+            {
+                now.clone()
+            }
+            _ => existing_updated_at,
+        };
+        let next_resume = match event.get("canResumeWithConfig").and_then(Value::as_bool) {
+            Some(true) => 1i64,
+            Some(false) => 0i64,
+            None => existing_resume,
+        };
+        let next_config = match event.get("config").filter(|v| v.is_object()) {
+            Some(cfg) => serde_json::to_string(cfg).unwrap_or(existing_config),
+            None => existing_config,
+        };
+        let next_session_ref = match event.get("sessionRef").filter(|v| v.is_object()) {
+            Some(sr) => Some(serde_json::to_string(sr).unwrap_or_default()),
+            None => existing_session_ref,
+        };
+        let next_source = match event.get("threadStatusSource") {
+            Some(Value::String(s)) => Some(s.clone()),
+            Some(Value::Null) => None,
+            _ => existing_source,
+        };
+        let next_error = match event.get("errorMessage") {
+            Some(Value::String(s)) => Some(s.clone()),
+            Some(Value::Null) => None,
+            _ if status != "error" => None,
+            _ => existing_error,
+        };
+        let is_active = matches!(status, "launching" | "working");
+        let (next_active_start, next_last_start, next_last_end) = if is_active {
+            if existing_active_start.is_none() {
+                (Some(now.clone()), Some(now.clone()), existing_last_end)
+            } else {
+                (
+                    existing_active_start,
+                    existing_last_start,
+                    existing_last_end,
+                )
+            }
+        } else if existing_active_start.is_some() {
+            (None, existing_last_start, Some(now.clone()))
+        } else {
+            (
+                existing_active_start,
+                existing_last_start,
+                existing_last_end,
+            )
+        };
+        conn.execute(
+            "UPDATE threads SET status = ?, attention = ?, can_resume_with_config = ?, updated_at = ?, \
+             config = ?, session_ref = ?, thread_status_source = ?, error_message = ?, \
+             active_turn_started_at = ?, last_turn_started_at = ?, last_turn_ended_at = ? \
+             WHERE id = ?",
+            rusqlite::params![
+                status,
+                attention,
+                next_resume,
+                next_updated_at,
+                next_config,
+                next_session_ref,
+                next_source,
+                next_error,
+                next_active_start,
+                next_last_start,
+                next_last_end,
+                thread_id,
+            ],
+        )
+        .map_err(|e| format!("sqlite error: {e}"))?;
+        Ok(true)
     }
 
     /// Shared settings read from `app_state`: every key maps to its parsed

@@ -1,23 +1,36 @@
-import { startNativeTestWriter } from "@/host/db/nativeWriter.testFixtures";
-import { closeAsyncDatabaseWrites } from "@/host/db/asyncWrites";
 import { entityHost } from "@/renderer/state/entityHost";
 import { readHostThreadExistence } from "@/renderer/state/hostThreadLaunch";
 import "fake-indexeddb/auto";
-import { WebSocket as NodeWebSocket } from "ws";
+// oxlint-disable-next-line no-restricted-imports
+import { randomUUID } from "node:crypto";
+// oxlint-disable-next-line no-restricted-imports
+import { readFileSync } from "node:fs";
+// oxlint-disable-next-line no-restricted-imports
 import { mkdtemp, rm } from "node:fs/promises";
+// oxlint-disable-next-line no-restricted-imports
+import net from "node:net";
+// oxlint-disable-next-line no-restricted-imports
 import { tmpdir } from "node:os";
+// oxlint-disable-next-line no-restricted-imports
 import { join } from "node:path";
+// oxlint-disable-next-line no-restricted-imports
 import { setImmediate } from "node:timers/promises";
+import { WebSocket as NodeWebSocket } from "ws";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { ElectronHostBridge } from "@/shared/clientRuntime";
 import { PORACODE_CLIENT_RUNTIME_VERSION } from "@/shared/clientRuntime";
+import { HOST_CONTROL_PROTOCOL_VERSION } from "@/shared/hostControlProtocol";
+import { createHostControlRequestProof } from "@/shared/hostOwnership/hostControlAuth";
 import type { SupervisorEvent } from "@/shared/ipc";
 import { IPC_PROCEDURE_MAP_VERSION, parseIpcProcedureArgs } from "@/shared/ipc";
+import { FramedIpcTransport } from "@/shared/ipc/transport/framedIpcTransport";
 import { RemoteDesktopClient } from "@/shared/remote/client";
-import type { RemoteAccessServerOptions } from "@/host/remote/RemoteAccessServer.testFixtures";
-import { RemoteAccessServer } from "@/host/remote/RemoteAccessServer.testFixtures";
-import { closeDatabase } from "@/host/db";
-import { initDatabase, getSqlite } from "@/host/db/connection";
+import type SqliteDatabase from "@/shared/sqliteCompat";
+import {
+  createMigratedTestDb,
+  startTestHostd,
+  type StartedTestHostd,
+} from "../../../../tests/fixtures/hostdTestFixture";
 import { useAppStore } from "@/renderer/state/appStore";
 import {
   installElectronClientRuntime,
@@ -59,11 +72,30 @@ vi.mock("@heroui/react", () => import("./catalogToast.testFixtures"));
 const THREAD_COUNT = 10_000;
 const PROJECT_COUNT = 2_000;
 
-const servers: RemoteAccessServer[] = [];
+interface TestHostdServer {
+  readonly hostd: StartedTestHostd;
+  getInfo(): {
+    localHttpBaseUrl: string;
+    httpBaseUrl: string;
+    wsBaseUrl: string;
+    pairingUrl: string;
+  };
+  issuePairingUrl(label?: string): Promise<string>;
+  dispose(): Promise<void>;
+}
+
+const servers: TestHostdServer[] = [];
 const dataRoots: string[] = [];
 const preloadCalls: string[] = [];
+let activeDataRoot = "";
 let databasePath: string | null = null;
+let activeSqlite: SqliteDatabase | undefined;
 let restoreBoundedReadHolds: (() => void) | null = null;
+
+function getSqlite(): SqliteDatabase {
+  if (!activeSqlite) throw new Error("Fixture SQLite database is not initialized.");
+  return activeSqlite;
+}
 
 function threadId(index: number): string {
   return `t-${index.toString(16).padStart(8, "0")}`;
@@ -93,50 +125,106 @@ function seed(threadCount: number, projectCount: number): void {
   })();
 }
 
-async function startFixtureServer(): Promise<RemoteAccessServer> {
-  const server = new RemoteAccessServer({
-    truncateThreadRuntime: () => {},
-    appVersion: "1.0.0",
-    identity: { desktopId: "root-catalog-fixture", label: "Fixture" },
-    host: "127.0.0.1",
-    port: 0,
-    tls: null,
-    shutdownConnectionGraceMs: 250,
-    ownsSupervisorPersistence: false,
-    onEventInterestsChanged: vi.fn<() => void>(),
-    callSupervisor: (async (procedure: string) => {
-      if (procedure === "readTerminalScrollback") return "";
-      if (procedure === "readTerminalSize") return { cols: 80, rows: 24 };
-      if (procedure === "readThreadBackgroundTasks") return [];
-      if (procedure === "getThreadFollowUpQueue") return null;
-      return { ok: true };
-    }) as unknown as RemoteAccessServerOptions["callSupervisor"],
-    schedules: {
-      list: () => [],
-      runs: () => [],
-      create: () => {
-        throw new Error("not used");
-      },
-      update: () => {
-        throw new Error("not used");
-      },
-      delete: () => {},
-      runNow: () => {
-        throw new Error("not used");
-      },
-    },
+async function startFixtureServer(): Promise<TestHostdServer> {
+  const bridgeToken = randomUUID();
+  let supervisorTransport: FramedIpcTransport | undefined;
+  let resolveBridge!: () => void;
+  const bridgeReady = new Promise<void>((resolve) => {
+    resolveBridge = resolve;
   });
+
+  const tcpServer = net.createServer((socket) => {
+    const transport = new FramedIpcTransport(socket, {
+      role: "supervisor",
+      expectedToken: bridgeToken,
+    });
+    supervisorTransport = transport;
+    void transport.ready.then(() => resolveBridge());
+    transport.onMessage((raw) => {
+      const msg = raw as { id?: string; type?: string };
+      if (!msg.id || !msg.type) return;
+      let data: unknown = { ok: true };
+      if (msg.type === "readTerminalScrollback") data = "";
+      else if (msg.type === "readTerminalSize") data = { cols: 80, rows: 24 };
+      else if (msg.type === "readThreadBackgroundTasks") data = [];
+      else if (msg.type === "getThreadFollowUpQueue") data = null;
+      else if (msg.type === "getAgentStatuses") data = { windows: [], wsl: [], fromCache: false };
+      transport.send({ replyTo: msg.id, ok: true, data });
+    });
+  });
+  await new Promise<void>((resolve) => tcpServer.listen(0, "127.0.0.1", resolve));
+  const bridgePort = (tcpServer.address() as net.AddressInfo).port;
+
+  const hostd = await startTestHostd({
+    dataRoot: activeDataRoot,
+    dbPath: databasePath!,
+    mintPairingToken: true,
+    hostControl: true,
+    extraArgs: [
+      "--supervisor-framed-addr",
+      `127.0.0.1:${bridgePort}`,
+      "--supervisor-framed-token",
+      bridgeToken,
+    ],
+  });
+  await bridgeReady;
+
+  const pairingUrl = `${hostd.localHttpBaseUrl}/#token=${encodeURIComponent(hostd.pairingToken!)}`;
+  const server: TestHostdServer = {
+    hostd,
+    getInfo: () => ({
+      localHttpBaseUrl: hostd.localHttpBaseUrl,
+      httpBaseUrl: hostd.httpBaseUrl,
+      wsBaseUrl: hostd.wsBaseUrl,
+      pairingUrl,
+    }),
+    async issuePairingUrl() {
+      const disc = JSON.parse(readFileSync(join(activeDataRoot, "host-control.json"), "utf8")) as {
+        transport: { port: number };
+        token: string;
+        ownerGeneration: string;
+      };
+      const body = JSON.stringify({
+        version: HOST_CONTROL_PROTOCOL_VERSION,
+        requestId: randomUUID(),
+        ownerGeneration: disc.ownerGeneration,
+        operation: "issue-pairing",
+        payload: {},
+      });
+      const authority = `127.0.0.1:${disc.transport.port}`;
+      const proof = createHostControlRequestProof(disc.token, {
+        method: "POST",
+        path: "/control",
+        authority,
+        body: Buffer.from(body),
+      });
+      const res = await fetch(`http://${authority}/control`, {
+        method: "POST",
+        headers: { "content-type": "application/json", authorization: proof },
+        body,
+      });
+      if (!res.ok) throw new Error(`issue-pairing failed: ${res.status}`);
+      const json = (await res.json()) as { result: { pairingUrl: string } };
+      const parsed = new URL(json.result.pairingUrl);
+      const token = new URLSearchParams(parsed.hash.replace(/^#(?:\/pair\?)?/, "")).get("token");
+      if (!token) throw new Error(`Missing pairing token in ${json.result.pairingUrl}`);
+      return `${hostd.localHttpBaseUrl}/#token=${encodeURIComponent(token)}`;
+    },
+    async dispose() {
+      supervisorTransport?.close();
+      await new Promise<void>((resolve) => tcpServer.close(() => resolve()));
+      await hostd.dispose();
+    },
+  };
   servers.push(server);
-  await server.start();
   return server;
 }
 
-function bootstrapPayloadFor(server: RemoteAccessServer): {
+function bootstrapPayloadFor(server: TestHostdServer): {
   endpoint: string;
   pairingUrl: string;
 } {
   const info = server.getInfo();
-  if (!info) throw new Error("fixture server not started");
   const pairingToken = new URLSearchParams(new URL(info.pairingUrl).hash.slice(1)).get("token");
   if (!pairingToken) throw new Error("fixture server has no startup credential");
   return {
@@ -242,9 +330,10 @@ beforeEach(async () => {
   useAppStore.setState({ threads: [], projects: [] });
   const dir = await mkdtemp(join(tmpdir(), "poracode-root-catalog-"));
   dataRoots.push(dir);
-  databasePath = join(dir, "poracode.db");
-  initDatabase(databasePath);
-  await startNativeTestWriter(databasePath);
+  activeDataRoot = dir;
+  databasePath = join(dir, "poracode.sqlite");
+  activeSqlite?.close();
+  activeSqlite = createMigratedTestDb(databasePath);
 });
 
 afterEach(async () => {
@@ -256,8 +345,9 @@ afterEach(async () => {
   Reflect.deleteProperty(window, "poracode");
   Reflect.deleteProperty(window, "poracodeHost");
   await Promise.all(servers.splice(0).map((server) => server.dispose()));
-  await closeAsyncDatabaseWrites();
-  closeDatabase();
+  activeSqlite?.close();
+  activeSqlite = undefined;
+  activeDataRoot = "";
   await Promise.all(dataRoots.splice(0).map((root) => rm(root, { recursive: true, force: true })));
   databasePath = null;
   useAppStore.setState({ threads: [], projects: [] });

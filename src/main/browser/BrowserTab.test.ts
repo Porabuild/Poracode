@@ -23,14 +23,14 @@ vi.mock("./cdp/cdpClient", () => ({
   },
 }));
 
-vi.mock("@/host/browser/cdp/dialogController", () => ({
+vi.mock("@/main/browser-host/cdp/dialogController", () => ({
   DialogController: class DialogController {
     enable = dialogEnable;
     dispose = vi.fn<() => void>();
   },
 }));
 
-vi.mock("@/host/browser/cdp/networkCapture", () => ({
+vi.mock("@/main/browser-host/cdp/networkCapture", () => ({
   NetworkCapture: class NetworkCapture {
     dispose = vi.fn<() => void>();
   },

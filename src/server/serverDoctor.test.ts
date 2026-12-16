@@ -9,10 +9,10 @@ import {
   HOST_CONTROL_DISCOVERY_VERSION,
   hostServiceCapabilities,
 } from "@/shared/hostControlProtocol";
-import * as control from "@/backend/ownership/hostControlClient";
+import * as control from "@/shared/hostOwnership/hostControlClient";
 import * as pairing from "./pairingControl";
-import { LATEST_SCHEMA_VERSION } from "@/host/db/migrations";
-import { resolveHostRootPaths, type HostRootPaths } from "@/backend/ownership/hostRootPaths";
+import { LATEST_SCHEMA_VERSION } from "@/shared/host/db/databaseRegistry";
+import { resolveHostRootPaths, type HostRootPaths } from "@/shared/hostOwnership/hostRootPaths";
 import {
   collectServerDoctorReport,
   probeLeaseKernelLock,

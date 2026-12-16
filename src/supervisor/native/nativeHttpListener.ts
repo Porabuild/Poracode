@@ -1,7 +1,7 @@
 import type { Socket } from "node:net";
 import type { Server } from "node:http";
-import { ManagedListener } from "@/host/remote/managedListener";
-import { NativeShellListeners } from "@/host/nativeShellListeners";
+import { ManagedListener } from "@/shared/host/remote/managedListener";
+import { NativeShellListeners } from "@/shared/host/nativeShellListeners";
 
 // A profile-independent native listener owner accepts up to eight services.
 // Release it after its final service drains, including after a failed bind.

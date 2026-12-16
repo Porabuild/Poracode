@@ -84,7 +84,7 @@ const KNOWN_PREFIX_CONSUMERS = [
       "protocol/remote/v3/docs-counts.test.ts",
     ],
   ],
-  ["native/computer-use-helper/", ["src/host/computer-use/helper/contract.test.ts"]],
+  ["native/computer-use-helper/", ["src/main/computer-use-host/helper/contract.test.ts"]],
   [
     "android/",
     [
@@ -113,35 +113,13 @@ const KNOWN_PREFIX_CONSUMERS = [
 // Entries bundled, forked, or executed by path. Their transitive import
 // closure is computed below; the static Vitest graph cannot see these edges.
 const IMPLICIT_ENTRY_CONSUMERS = new Map([
-  [
-    // Compare the offline reader against native search whenever its projection changes.
-    "src/host/db/databaseReadParityWorker.testFixtures.ts",
-    ["src/host/db/asyncReads.test.ts", "src/host/db/conversationSearch.test.ts"],
-  ],
-  ["src/host/db/databaseReadWorker.testFixtures.ts", ["src/host/db/asyncReads.test.ts"]],
   ["src/supervisor/mcp/mcpStdioWorker.ts", ["src/supervisor/mcp/mcpStdioWorker.test.ts"]],
   [
-    "src/backend/settings/SettingsAuthority.processFixture.ts",
-    ["src/backend/settings/SettingsAuthority.process.test.ts"],
-  ],
-  [
-    "src/server/headlessDataFenceAdmission.processFixture.ts",
-    ["src/server/headlessDataFenceAdmission.process.test.ts"],
-  ],
-  [
-    "src/host/ssh/runtimeBundleColdWork.processFixture.ts",
+    "src/main/ssh-host/runtimeBundleColdWork.processFixture.ts",
     [
-      "src/host/ssh/runtimeBundleColdWork.process.test.ts",
+      "src/main/ssh-host/runtimeBundleColdWork.process.test.ts",
       "src/main/ssh/sshEnvironmentSupervisor.test.ts",
-      "src/host/ssh/sshEnvironmentWorkerService.test.ts",
-    ],
-  ],
-  [
-    "src/backend/backendChildProcessRegister.mjs",
-    [
-      "src/backend/backendChildDataFence.process.test.ts",
-      "src/backend/backendChildNativeActivity.process.test.ts",
-      "src/server/headlessDataFenceAdmission.process.test.ts",
+      "src/main/ssh-host/sshEnvironmentWorkerService.test.ts",
     ],
   ],
 ]);
@@ -149,7 +127,6 @@ const IMPLICIT_ENTRY_CONSUMERS = new Map([
 const RUNTIME_ENTRIES = new Set([
   "src/main/main.ts",
   "src/main/preload.ts",
-  "src/backend/index.ts",
   "src/supervisor/index.ts",
   "src/server/cli.ts",
   "src/server/relay/cli.ts",

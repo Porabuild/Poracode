@@ -1,3 +1,4 @@
+import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 import {
   BUILT_IN_MCP_SERVER_TOOL_COUNTS,
@@ -21,17 +22,21 @@ import {
 import {
   ADVERTISED_TOOLS as advertisedBrowserTools,
   TOOLS as browserTools,
-} from "@/host/browser/mcp/tools/specs";
+} from "@/main/browser-host/mcp/tools/specs";
 import {
   ADVERTISED_CHROME_TOOLS as advertisedChromeTools,
   CHROME_TOOLS as chromeTools,
-} from "@/host/browser/external/chromeTools";
-import { TOOLS as computerUseTools } from "@/host/computer-use/mcp/toolRegistry";
-import {
-  APP_CONTROL_CATALOG_NAMES,
-  TOOLS as advertisedAppControlsTools,
-} from "@/host/app-controls/mcp/toolRegistry";
+} from "@/main/browser-host/external/chromeTools";
+import { TOOLS as computerUseTools } from "@/main/computer-use-host/mcp/toolRegistry";
 import { TOOLS as crossagentTools } from "@/supervisor/crossagentMcp/toolRegistry";
+
+const RUST_NATIVE_MEMORY_ALIAS_TOOLS = new Set(["memory_list", "memory_save", "memory_delete"]);
+const rustAppControlsSource = readFileSync("native/hostd/src/app_controls.rs", "utf8");
+const rustAdvertisedAppControlsTools = [
+  ...rustAppControlsSource.matchAll(/tool\(\s*\n\s*"([^"]+)"/g),
+]
+  .map((match) => match[1]!)
+  .filter((name) => !RUST_NATIVE_MEMORY_ALIAS_TOOLS.has(name));
 
 function server(id: string, name: string, enabled = true): McpServer {
   return {
@@ -247,19 +252,22 @@ describe("mcpServerSchema", () => {
   });
 
   it("keeps built-in tool counts aligned with full permission catalogs and advertised subsets", () => {
+    const appControlNames = BUILT_IN_MCP_SERVER_TOOL_NAMES["app-controls"];
+    expect(appControlNames.length).toBeGreaterThan(0);
+    expect(new Set(appControlNames).size).toBe(appControlNames.length);
     expect(BUILT_IN_MCP_SERVER_TOOL_NAMES).toEqual({
       browser: browserTools.map((tool) => tool.name),
       crossagents: crossagentTools.map((tool) => tool.name),
       chrome: chromeTools.map((tool) => tool.name),
       "computer-use": computerUseTools.map((tool) => tool.name),
-      "app-controls": APP_CONTROL_CATALOG_NAMES,
+      "app-controls": appControlNames,
     });
     expect(BUILT_IN_MCP_SERVER_TOOL_COUNTS).toEqual({
       browser: browserTools.length,
       crossagents: crossagentTools.length,
       chrome: chromeTools.length,
       "computer-use": computerUseTools.length,
-      "app-controls": APP_CONTROL_CATALOG_NAMES.length,
+      "app-controls": appControlNames.length,
     });
     expect(BUILT_IN_MCP_SERVER_TOOL_NAMES.browser).toEqual(
       expect.arrayContaining(advertisedBrowserTools.map((tool) => tool.name)),
@@ -267,9 +275,8 @@ describe("mcpServerSchema", () => {
     expect(BUILT_IN_MCP_SERVER_TOOL_NAMES.chrome).toEqual(
       expect.arrayContaining(advertisedChromeTools.map((tool) => tool.name)),
     );
-    expect(BUILT_IN_MCP_SERVER_TOOL_NAMES["app-controls"]).toEqual(
-      expect.arrayContaining(advertisedAppControlsTools.map((tool) => tool.name)),
-    );
+    expect(rustAdvertisedAppControlsTools.length).toBeGreaterThan(0);
+    expect(appControlNames).toEqual(expect.arrayContaining(rustAdvertisedAppControlsTools));
   });
 });
 

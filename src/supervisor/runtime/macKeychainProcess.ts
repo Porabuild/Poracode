@@ -1,5 +1,5 @@
 import { NativeCommandError, runNativeCommand } from "@/shared/native/runNativeCommand";
-import { resolveCredStoreBinary } from "@/backend/ownership/rustCredStore";
+import { resolveCredStoreBinary } from "@/shared/hostOwnership/rustCredStore";
 import { joinRuntimeShutdown } from "@/shared/joinRuntimeShutdown";
 
 interface ActiveCommand {

@@ -9,14 +9,14 @@ import { showAndFocusWindow } from "./window/showAndFocusWindow";
 import { shouldStartMinimized } from "./startupSettings";
 import { handleStartupFailure } from "./startupFailureDialog";
 import { reportSingleInstanceRefusal } from "./singleInstanceRefusal";
-import { readSharedSettingsFile } from "@/host/sharedSettingsFile";
+import { readSharedSettingsFile } from "@/shared/host/sharedSettingsFile";
 import { captureMainException, initializeMainSentry } from "./diagnostics/sentry";
 import { legacyProductNameFor } from "@/shared/legacyProductPaths";
 import { shouldUseMockKeychain } from "./mockKeychain";
 import { configureLinuxDesktopSwitches } from "./linuxDesktopEnv";
 import { resolveElectronUserDataPath } from "./userDataPath";
 import { installProcessStdioErrorHandlers } from "./processStdio";
-import { resolveDesktopHostRootPaths } from "@/backend/ownership/hostRootPaths";
+import { resolveDesktopHostRootPaths } from "@/shared/hostOwnership/hostRootPaths";
 import {
   resolveDesktopBaseDir,
   shouldDeferLeaseForAttachProbe,

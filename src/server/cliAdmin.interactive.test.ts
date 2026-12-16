@@ -10,13 +10,15 @@ const mocks = vi.hoisted(() => ({
   request:
     vi.fn<
       (
-        ...args: Parameters<typeof import("@/backend/ownership/hostControlClient").callHostControl>
+        ...args: Parameters<
+          typeof import("@/shared/hostOwnership/hostControlClient").callHostControl
+        >
       ) => Promise<unknown>
     >(),
   prompt: vi.fn<typeof import("./cliPrompts").promptCli>(),
 }));
-vi.mock("@/backend/ownership/hostControlClient", async (original) => ({
-  ...(await original<typeof import("@/backend/ownership/hostControlClient")>()),
+vi.mock("@/shared/hostOwnership/hostControlClient", async (original) => ({
+  ...(await original<typeof import("@/shared/hostOwnership/hostControlClient")>()),
   callHostControl: mocks.request,
 }));
 vi.mock("./cliPrompts", async (original) => ({

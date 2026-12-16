@@ -374,7 +374,6 @@ void test("Rust helper jobs run for their own helper or parity surfaces", () => 
     "src/supervisor/projectWatcher.ts",
     "src/supervisor/projectWatcherClient.ts",
     "src/supervisor/projectWatcherWorker.test.ts",
-    "src/host/remote/server/projectWatchLeases.http.test.ts",
   ]) {
     const scope = classifyChanges([path]);
     assert.equal(scope.gitHelper, true, path);
@@ -389,10 +388,7 @@ void test("host service source and preparation changes run only the host service
     "native/hostd/src/http.rs",
     "native/usage-scanner/src/lib.rs",
     "scripts/prepare-usage-scanner.mjs",
-    "src/host/db/asyncWrites.ts",
-    "src/host/db/rustWriter.ts",
-    "src/host/db/writerHandoffExecutor.test.ts",
-    "src/backend/quiesce/writerQuiesce.ts",
+    "src/shared/host/db/rustWriter.ts",
     "packages/agents-usage/src/openRouterPricing.ts",
     "scripts/prepare-hostdb-writer.mjs",
     "scripts/prepare-hostdb-writer.test.mjs",

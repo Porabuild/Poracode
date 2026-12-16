@@ -67,7 +67,7 @@ export function prepareDesktopCli(options) {
     publish(`${DESKTOP_CLI_PREFIX}/resources/tui/manifest.json`, tuiManifest);
   }
   // The desktop CLI serves the Electron app's existing `dist/renderer` at
-  // runtime (see `resolveBundledWebClientDir` in src/host/remote). Staging a
+  // runtime (see `resolveBundledWebClientDir` in src/shared/host/remote). Staging a
   // second copy here added about 68 MB to every desktop package for identical
   // bytes, so only require that the shared build the app already ships exists.
   if (!existsSync(join(options.rendererDir, "index.html")))

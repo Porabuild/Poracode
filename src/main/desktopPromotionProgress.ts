@@ -1,5 +1,5 @@
 import { BrowserWindow } from "electron";
-import { PROMOTION_PROGRESS_THRESHOLD_BYTES } from "@/backend/ownership/hostImportFiles";
+import { PROMOTION_PROGRESS_THRESHOLD_BYTES } from "@/shared/hostOwnership/hostImportFiles";
 import { SOURCE_LOCALE } from "@/shared/locale";
 import {
   promotionProgressStringsFor,

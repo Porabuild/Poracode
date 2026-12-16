@@ -1,9 +1,9 @@
 import { randomBytes } from "node:crypto";
 import { existsSync, mkdirSync, realpathSync, unlinkSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
-import { callHostControl } from "@/backend/ownership/hostControlClient";
-import { readHostOwnerRecord } from "@/backend/ownership/hostOwnerLease";
-import { resolveHostRootPaths } from "@/backend/ownership/hostRootPaths";
+import { callHostControl } from "@/shared/hostOwnership/hostControlClient";
+import { readHostOwnerRecord } from "@/shared/hostOwnership/hostOwnerLease";
+import { resolveHostRootPaths } from "@/shared/hostOwnership/hostRootPaths";
 import { requestOwnerShutdown } from "./ownerShutdown";
 import { probeLeaseKernelLock, redactDiagnosticLine } from "./serverDoctorIo";
 import { serviceNodeExecutable } from "./serverStandaloneRuntime";

@@ -26,8 +26,8 @@ vi.mock("@/shared/native/runNativeCommand", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/shared/native/runNativeCommand")>()),
   runNativeCommand: runNative,
 }));
-vi.mock("@/backend/ownership/rustCredStore", async (importOriginal) => ({
-  ...(await importOriginal<typeof import("@/backend/ownership/rustCredStore")>()),
+vi.mock("@/shared/hostOwnership/rustCredStore", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/shared/hostOwnership/rustCredStore")>()),
   resolveCredStoreBinary,
 }));
 

@@ -1194,6 +1194,20 @@ impl AuthStore {
             && !Self::is_managed_denied(&state, session_id)
     }
 
+    /// Scopes held by an active session, or empty if absent/expired.
+    pub fn session_scopes(&self, session_id: &str) -> Vec<String> {
+        let now = now_ms();
+        let mut state = self.lock();
+        Self::prune(&mut state, now);
+        state
+            .file
+            .access_sessions
+            .iter()
+            .find(|session| session.id == session_id && session.expires_at_ms > now)
+            .map(|session| session.scopes.clone())
+            .unwrap_or_default()
+    }
+
     /// Issue a 30-second single-use WebSocket ticket (`lc_ws_<hex>`) for a
     /// bearer holding `session:read`. Returns `(ticket, expiresAt ISO)`.
     pub fn issue_ws_ticket(&self, access_token: &str) -> Result<(String, String), AuthError> {

@@ -221,7 +221,7 @@ export class ProfileClient {
    * signal form live AND in replay. Undeclared (legacy) sockets keep receiving
    * the truthful full list live, but the replay buffer retains only the signal,
    * so an undeclared RECONNECT is per-socket resync-required instead (the
-   * bounded-catalog contract in `src/host/remote/server/eventReplay.ts`).
+   * bounded-catalog contract in `src/shared/remote/catalogReadContract.ts`).
    * Suites reconnecting through `lastSeenSeq` across project mutations must
    * declare, exactly like the shipped clients do. */
   static async create(input: {

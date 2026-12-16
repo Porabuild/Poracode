@@ -3,7 +3,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { buildDesktopBackendInitialize } from "./desktopBackendInitialize";
-import { resolveDesktopHostRootPaths } from "@/backend/ownership/hostRootPaths";
+import { resolveDesktopHostRootPaths } from "@/shared/hostOwnership/hostRootPaths";
 
 describe("buildDesktopBackendInitialize", () => {
   const cleanup: Promise<unknown>[] = [];

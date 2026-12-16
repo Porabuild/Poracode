@@ -3,7 +3,7 @@ import { mkdtemp, mkdir, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import Database from "@/shared/sqliteCompat";
-import { resolveHostDbWriterBinary } from "@/host/db/rustWriter";
+import { resolveHostDbWriterBinary } from "@/shared/host/db/rustWriter";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { BrowserCredentialStore } from "./BrowserCredentialStore";
 import { ChromiumImportService, type BrowserImportCookieDetails } from "./ChromiumImportService";

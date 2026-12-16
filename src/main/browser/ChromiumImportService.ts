@@ -5,7 +5,7 @@ import { copyFile, lstat, mkdtemp, readFile, readdir, realpath, rm } from "node:
 import { basename, dirname, join, resolve } from "node:path";
 import { homedir, tmpdir } from "node:os";
 import type { BrowserImportResult, BrowserImportSourceInfo } from "@/shared/ipc";
-import { tryResolveHostDbWriterBinary } from "@/host/db/rustWriter";
+import { tryResolveHostDbWriterBinary } from "@/shared/host/db/rustWriter";
 import { relativePathInside } from "@/shared/pathContainment";
 import type { BrowserCredentialInput, BrowserCredentialStore } from "./BrowserCredentialStore";
 

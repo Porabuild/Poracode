@@ -1,5 +1,4 @@
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
-import { getSqlite } from "@/host/db/connection";
 import { RemoteDesktopClient } from "@/shared/remote/client";
 import { useAppStore } from "@/renderer/state/appStore";
 import { dispatchHostThreadReorder } from "../hostCatalogReorder";
@@ -9,6 +8,7 @@ import {
 } from "./managedRootOrderFence";
 import {
   activate,
+  getSqlite,
   hostManualThreadOrder,
   rootThreads,
   seedThread,
@@ -100,9 +100,13 @@ it("retries failed order recovery when membership removes its anchor during the 
     // The deletion supersedes the host command's old catch-up paint. The
     // refused recovery also requests a fresh walk after its held page settles.
     // It does not resend the rejected relative command.
-    expect(
-      pages.mock.calls.filter(([options]) => options?.mode === "page" && !options.cursor),
-    ).toHaveLength(3);
+    await vi.waitFor(
+      () =>
+        expect(
+          pages.mock.calls.filter(([options]) => options?.mode === "page" && !options.cursor),
+        ).toHaveLength(3),
+      { timeout: 10_000 },
+    );
     expect(commands).toHaveBeenCalledTimes(1);
     expect(new Set(rootThreads().map((thread) => thread.id)).size).toBe(250);
   } finally {

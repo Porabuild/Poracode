@@ -3,13 +3,30 @@
 // ephemeral shell state isolation, attach-mode database guards, and the S1.4
 // attach-session generation re-verification.
 
+import { randomBytes } from "node:crypto";
 import { mkdtempSync, realpathSync, rmSync } from "node:fs";
+import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
-import { HostControlServer } from "@/backend/ownership/HostControlServer";
-import { HostOwnerLease } from "@/backend/ownership/hostOwnerLease";
-import { resolveDesktopHostRootPaths } from "@/backend/ownership/hostRootPaths";
+import {
+  authenticateHostControlRequest,
+  createHostControlResponseProof,
+} from "@/shared/hostOwnership/hostControlAuth";
+import {
+  publishHostControlDiscovery,
+  removeHostControlDiscovery,
+} from "@/shared/hostOwnership/hostControlDiscovery";
+import { HostOwnerLease } from "@/shared/hostOwnership/hostOwnerLease";
+import { resolveDesktopHostRootPaths } from "@/shared/hostOwnership/hostRootPaths";
+import {
+  HOST_CONTROL_MAX_REQUEST_BYTES,
+  HOST_CONTROL_PROTOCOL_VERSION,
+  hostControlRequestSchema,
+  type HostControlReply,
+  type HostDescription,
+} from "@/shared/hostControlProtocol";
+import { readBoundedNodeRequestBody } from "@/shared/http";
 import { PORACODE_REMOTE_PROTOCOL_VERSION } from "@/shared/remote/protocol";
 import {
   createEphemeralShellState,
@@ -20,6 +37,115 @@ import {
   shouldDeferLeaseForAttachProbe,
 } from "./standaloneAttachBootstrap";
 
+class FixtureControlServer {
+  private readonly secret = randomBytes(32).toString("base64url");
+  private readonly server: Server;
+  private disposed = false;
+
+  constructor(
+    private readonly options: {
+      lease: HostOwnerLease;
+      describe: () => Omit<
+        HostDescription,
+        "profileNamespace" | "dataRoot" | "mode" | "operations"
+      >;
+      issuePairing: () => string | Promise<string>;
+    },
+  ) {
+    this.server = createServer((req, res) => {
+      void this.handleRequest(req, res);
+    });
+  }
+
+  private async handleRequest(req: IncomingMessage, res: ServerResponse): Promise<void> {
+    if (req.method !== "POST" || req.url !== "/control") {
+      res.writeHead(404, { connection: "close" });
+      res.end();
+      return;
+    }
+    const body = await readBoundedNodeRequestBody(
+      req,
+      HOST_CONTROL_MAX_REQUEST_BYTES,
+      () => new Error("Host control request too large."),
+    );
+    const authorization = req.headers.authorization;
+    const authority = req.headers.host ?? "";
+    if (
+      !authorization ||
+      !authenticateHostControlRequest(this.secret, {
+        authorization,
+        method: req.method,
+        path: req.url,
+        authority,
+        body,
+      })
+    ) {
+      res.writeHead(401, { connection: "close" });
+      res.end();
+      return;
+    }
+    const input = hostControlRequestSchema.parse(JSON.parse(body.toString("utf8")));
+    const outcome:
+      | { ok: true; result: HostDescription | { pairingUrl: string } }
+      | { ok: false; error: { code: "generation-mismatch" } } =
+      input.ownerGeneration !== this.options.lease.generation
+        ? { ok: false, error: { code: "generation-mismatch" } }
+        : input.operation === "describe"
+          ? {
+              ok: true,
+              result: {
+                profileNamespace: this.options.lease.paths.profileNamespace,
+                dataRoot: this.options.lease.paths.dataRoot,
+                mode: this.options.lease.kind,
+                operations: ["describe", "issue-pairing"],
+                ...this.options.describe(),
+              },
+            }
+          : {
+              ok: true,
+              result: { pairingUrl: await this.options.issuePairing() },
+            };
+    const reply: HostControlReply = {
+      version: HOST_CONTROL_PROTOCOL_VERSION,
+      requestId: input.requestId,
+      ownerGeneration: this.options.lease.generation,
+      ...outcome,
+    };
+    const bytes = Buffer.from(JSON.stringify(reply));
+    res.writeHead(200, {
+      "content-type": "application/json; charset=utf-8",
+      "cache-control": "no-store",
+      connection: "close",
+      "x-poracode-control-proof": createHostControlResponseProof(
+        this.secret,
+        authorization,
+        200,
+        bytes,
+      ),
+    });
+    res.end(bytes);
+  }
+
+  async start(): Promise<void> {
+    await new Promise<void>((resolve) => this.server.listen(0, "127.0.0.1", resolve));
+    const address = this.server.address();
+    if (!address || typeof address === "string") throw new Error("Control fixture listen failed.");
+    publishHostControlDiscovery(this.options.lease, address.port, this.secret);
+  }
+
+  async dispose(): Promise<void> {
+    if (this.disposed) return;
+    this.disposed = true;
+    try {
+      removeHostControlDiscovery(this.options.lease);
+    } catch {
+      // Ignore if lease was already released during a crash/restart simulation.
+    }
+    this.server.closeAllConnections();
+    await new Promise<void>((resolve) => this.server.close(() => resolve()));
+  }
+}
+
 const cleanups: Array<() => Promise<void>> = [];
 
 /** Real fixture owner on the desktop mapping: lease + published control. */
@@ -27,13 +153,13 @@ async function startFixtureOwner(): Promise<{
   profileNamespace: string;
   controlPaths: ReturnType<typeof resolveDesktopHostRootPaths>;
   lease: HostOwnerLease;
-  control: HostControlServer;
+  control: FixtureControlServer;
 }> {
   const root = realpathSync.native(mkdtempSync(join(tmpdir(), "poracode-attach-session-")));
   const profileNamespace = join(root, "profile");
   const controlPaths = resolveDesktopHostRootPaths(profileNamespace);
   const lease = HostOwnerLease.acquire(controlPaths, "desktop");
-  const control = new HostControlServer({
+  const control = new FixtureControlServer({
     lease,
     describe: () => ({
       state: "ready",
@@ -178,7 +304,7 @@ describe("standalone attach session re-verification (S1.4)", () => {
     await owner.control.dispose();
     owner.lease.release();
     const successor = HostOwnerLease.acquire(owner.controlPaths, "desktop");
-    const control = new HostControlServer({
+    const control = new FixtureControlServer({
       lease: successor,
       describe: () => ({
         state: "ready",

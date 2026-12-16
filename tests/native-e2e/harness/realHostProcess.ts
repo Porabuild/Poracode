@@ -7,8 +7,8 @@ import { detectServerNativeBinding } from "./paths.ts";
 import { ProcessCleanup } from "./processCleanup.ts";
 import { createLineRedactor, redactLogLine } from "./secrets.ts";
 import type { HarnessBlocker, PairingControlResponse } from "./types.ts";
-import { readHostControlDiscovery } from "@/backend/ownership/hostControlDiscovery";
-import { resolveHostRootPaths, type HostRootPaths } from "@/backend/ownership/hostRootPaths";
+import { readHostControlDiscovery } from "@/shared/hostOwnership/hostControlDiscovery";
+import { resolveHostRootPaths, type HostRootPaths } from "@/shared/hostOwnership/hostRootPaths";
 import { REAL_HOST_FIXTURE_KEY } from "./realHostRoot";
 
 export interface HeadlessLaunch {

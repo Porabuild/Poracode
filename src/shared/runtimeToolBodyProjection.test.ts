@@ -12,7 +12,7 @@ vi.mock("poracode:tool-presentation-adapters", () => ({
 }));
 
 import { presentRuntimeToolBody } from "./runtimeToolBodyProjection";
-import { presentRuntimeToolBody as persistedRead } from "@/host/remote/server/runtimeItemPresentationProjection";
+import { presentRuntimeToolBody as persistedRead } from "./remote/runtimeItemPresentationProjection";
 import { runtimePresentationDigest } from "./runtimeItemPresentationProjection";
 import { runtimeItemPresentationResponseSchema } from "./contracts/runtimeItemPresentation";
 import { runtimeItemPresentationSnapshot } from "./runtimeItemPresentationSnapshot";

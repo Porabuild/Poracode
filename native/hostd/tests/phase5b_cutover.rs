@@ -499,7 +499,7 @@ fn desktop_ipc_end_to_end_and_restart_recovery() {
 #[test]
 fn standalone_v3_two_client_ws_and_n_minus_1_upgrade() {
     let fixture_db = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("../../src/backend/ownership/fixtures/released-1.8.2/state.sqlite");
+        .join("../../tests/fixtures/released-1.8.2/state.sqlite");
     assert!(
         fixture_db.is_file(),
         "expected N-1 schema-42 fixture at {}",

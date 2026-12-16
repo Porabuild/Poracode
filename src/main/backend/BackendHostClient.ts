@@ -169,13 +169,43 @@ export class BackendHostClient {
     return this.sender?.getQueueDiagnostics();
   }
 
+  private buildHostdArgs(): string[] {
+    const init = this.options.initialize;
+    const args = [
+      "--desktop-ipc",
+      "--delegated-owner",
+      "--root",
+      init.baseDir,
+      "--database",
+      init.dbPath,
+    ];
+    if (init.desktop?.dataFencePath) {
+      args.push("--data-fence", init.desktop.dataFencePath);
+    }
+    if (init.desktop?.localControl?.ownerGeneration) {
+      args.push("--owner-generation", init.desktop.localControl.ownerGeneration);
+    }
+    if (init.desktop?.localControl) {
+      args.push("--host-control");
+    }
+    args.push("--supervisor-executable", process.execPath);
+    if (process.versions.electron) {
+      args.push("--electron-run-as-node");
+    }
+    args.push("--exit-on-stdin-eof");
+    if (process.platform !== "win32") {
+      args.push("--fd3");
+    }
+    return args;
+  }
+
   private spawn(): void {
     // A successor may never replace a generation that has not confirmed its
     // exit: a live predecessor still holds its custody (data fence/port).
     if (this.disposed || this.child || this.retiringChild) return;
     let child: ChildProcess | null;
     try {
-      child = launchFramedChild(this.options.backendHostPath, process.env);
+      child = launchFramedChild(this.options.backendHostPath, process.env, this.buildHostdArgs());
     } catch (error) {
       this.handleSpawnFailure(
         error instanceof Error ? error : new Error("Failed to spawn backend host."),

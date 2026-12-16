@@ -2,8 +2,8 @@ import {
   callHostControl,
   HostControlUnsupportedOperationError,
   type HostControlCallOptions,
-} from "@/backend/ownership/hostControlClient";
-import { resolveHostRootPaths } from "@/backend/ownership/hostRootPaths";
+} from "@/shared/hostOwnership/hostControlClient";
+import { resolveHostRootPaths } from "@/shared/hostOwnership/hostRootPaths";
 import type { HostControlStatusResult, HostDescription } from "@/shared/hostControlProtocol";
 
 export interface PairingControlResponse {

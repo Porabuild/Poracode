@@ -9,13 +9,13 @@ import { hostAdminCatalogCommandSchema } from "@/shared/contracts/hostPluginCata
 const control = vi.hoisted(() =>
   vi.fn<
     (
-      ...args: Parameters<typeof import("@/backend/ownership/hostControlClient").callHostControl>
+      ...args: Parameters<typeof import("@/shared/hostOwnership/hostControlClient").callHostControl>
     ) => Promise<unknown>
   >(),
 );
 const prompt = vi.hoisted(() => vi.fn<typeof import("./cliPrompts").promptCli>());
-vi.mock("@/backend/ownership/hostControlClient", async (original) => ({
-  ...(await original<typeof import("@/backend/ownership/hostControlClient")>()),
+vi.mock("@/shared/hostOwnership/hostControlClient", async (original) => ({
+  ...(await original<typeof import("@/shared/hostOwnership/hostControlClient")>()),
   callHostControl: control,
 }));
 vi.mock("./cliPrompts", async (original) => ({

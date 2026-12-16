@@ -1,7 +1,7 @@
 import { lstatSync, realpathSync } from "node:fs";
 import { basename, dirname, join, resolve } from "node:path";
 import { readStandaloneRuntimeMarker } from "../../scripts/server-release-install.mjs";
-import { canonicalHostPath } from "@/backend/ownership/hostRootPaths";
+import { canonicalHostPath } from "@/shared/hostOwnership/hostRootPaths";
 import { acquireServerUpgradeLock } from "./serverUpgradeLock";
 import { refusePendingCliInstallMigration } from "./cliInstallMigrationJournal";
 import { writeCurrentSymlink } from "./serverNativeOverlay";

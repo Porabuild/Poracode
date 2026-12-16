@@ -20,7 +20,7 @@ import type { UsageLoginConfirmationAction, UsageLoginDeviceCode } from "@/share
 import type { PoracodePaths } from "@/shared/poracodePaths";
 import type { BrowserLinkOpenTarget, BrowserLinkPresentationMode } from "@/shared/settings";
 import type { ShellStateStore } from "../backend/BackendStateStore";
-import { readSharedSettingsFile } from "@/host/sharedSettingsFile";
+import { readSharedSettingsFile } from "@/shared/host/sharedSettingsFile";
 import { saveClipboardImageFile } from "../attachments/localFiles";
 import { BrowserLoginCaptureCoordinator } from "./BrowserLoginCaptureCoordinator";
 import { BrowserCredentialStore } from "./BrowserCredentialStore";

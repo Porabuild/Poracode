@@ -11,6 +11,7 @@ use base64::{
     engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD},
 };
 use poracode_hostdb_writer::stdio::HostReply;
+use poracode_hostdb_writer::writer::now_iso;
 use serde_json::{Map, Value, json};
 use sha2::{Digest, Sha256};
 
@@ -18,6 +19,7 @@ use crate::app_controls::redact_mcp_server;
 use crate::attachments::AttachmentStore;
 use crate::auth::AuthenticatedSession;
 
+use super::session::sanitize_remote_project;
 use super::{V3DispatchContext, V3Request, V3Response};
 
 const IMAGE_TICKET_TTL_MS: u64 = 30_000;
@@ -145,7 +147,7 @@ pub fn handle(
         "port-forward" => handle_port_forward(req, ctx),
         "port-enter" => handle_port_enter(req, ctx),
         "port-unforward" => handle_port_unforward(req, ctx),
-        "procedure-call" | "thread-runtime-procedure" => handle_procedure_call(req, ctx),
+        "procedure-call" | "thread-runtime-procedure" => handle_procedure_call(req, ctx, session),
         "project-command" => handle_project_command(req, ctx),
         "project-settings" => handle_project_settings(ctx, params),
         "push-config" => handle_push_config(ctx),
@@ -929,7 +931,50 @@ fn handle_port_unforward(req: &V3Request<'_>, ctx: &V3DispatchContext<'_>) -> V3
     }
 }
 
-fn handle_procedure_call(req: &V3Request<'_>, ctx: &V3DispatchContext<'_>) -> V3Response {
+const MAX_LOCAL_PROJECT_FILE_BYTES: u64 = 64 * 1024 * 1024;
+
+fn try_read_local_project_file(payload: &Value) -> Option<Value> {
+    let loc = payload.get("projectLocation")?;
+    if loc.get("kind").and_then(Value::as_str) != Some("posix") {
+        return None;
+    }
+    let root_raw = loc.get("path").and_then(Value::as_str)?;
+    let req_path = payload.get("path").and_then(Value::as_str)?;
+    let root = std::fs::canonicalize(root_raw).ok()?;
+    let candidate = Path::new(req_path);
+    let resolved = if candidate.is_absolute() {
+        std::fs::canonicalize(candidate).ok()?
+    } else {
+        std::fs::canonicalize(root.join(candidate)).ok()?
+    };
+    if !resolved.starts_with(&root) {
+        return None;
+    }
+    let meta = std::fs::metadata(&resolved).ok()?;
+    if !meta.is_file() || meta.len() > MAX_LOCAL_PROJECT_FILE_BYTES {
+        return None;
+    }
+    let bytes = std::fs::read(&resolved).ok()?;
+    let content = String::from_utf8(bytes).ok()?;
+    let modified_ms = meta
+        .modified()
+        .ok()
+        .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+        .map(|d| u64::try_from(d.as_millis()).unwrap_or(0))
+        .unwrap_or(0);
+    Some(json!({
+        "path": req_path,
+        "status": "ready",
+        "modifiedAtMs": modified_ms,
+        "content": content,
+    }))
+}
+
+fn handle_procedure_call(
+    req: &V3Request<'_>,
+    ctx: &V3DispatchContext<'_>,
+    session: Option<&AuthenticatedSession>,
+) -> V3Response {
     let body = match req.json_body() {
         Ok(v) => v,
         Err(resp) => return resp,
@@ -956,10 +1001,108 @@ fn handle_procedure_call(req: &V3Request<'_>, ctx: &V3DispatchContext<'_>) -> V3
     {
         return resp;
     }
+    let cmd_id = match req.command_id() {
+        Ok(id) => id,
+        Err(resp) => return resp,
+    };
     let payload = body.get("payload").cloned().unwrap_or_else(|| json!({}));
+    if let (Some(cid), Some(db)) = (cmd_id.as_deref(), ctx.db) {
+        let digest: String = Sha256::digest(payload.to_string().as_bytes())
+            .iter()
+            .map(|b| format!("{b:02x}"))
+            .collect();
+        let principal_id = session.map(|s| json!(s.session_id)).unwrap_or(Value::Null);
+        match db.execute_op(
+            "claim_remote_command",
+            &json!({
+                "commandId": cid,
+                "route": format!("procedure:{procedure}"),
+                "principalId": principal_id,
+                "requestDigest": digest,
+            }),
+        ) {
+            Ok(val) => match val.get("state").and_then(Value::as_str) {
+                Some("claimed") => {}
+                Some("completed") => {
+                    return V3Response::json(
+                        200,
+                        val.get("response")
+                            .cloned()
+                            .unwrap_or_else(|| json!({ "result": Value::Null })),
+                    );
+                }
+                Some("in_progress") => {
+                    return V3Response::error(
+                        409,
+                        "command_in_progress",
+                        "This command is already running.",
+                    );
+                }
+                Some("conflict") => {
+                    return V3Response::error(
+                        409,
+                        "command_id_conflict",
+                        "Command ID already used for a different request.",
+                    );
+                }
+                Some("uncertain") => {
+                    return V3Response::error(
+                        409,
+                        "command_outcome_uncertain",
+                        "Previous attempt outcome is uncertain.",
+                    );
+                }
+                Some("failed") => {
+                    return V3Response::error(
+                        409,
+                        "command_failed",
+                        "Previous command execution failed.",
+                    );
+                }
+                _ => {}
+            },
+            Err(err) => return V3Response::error(500, "database_error", &err.message),
+        }
+    }
+    if procedure == "readProjectFile"
+        && let Some(local) = try_read_local_project_file(&payload)
+    {
+        let out = json!({ "result": local });
+        if let (Some(cid), Some(db)) = (cmd_id.as_deref(), ctx.db) {
+            let _ = db.execute_op(
+                "complete_remote_command",
+                &json!({ "commandId": cid, "response": out }),
+            );
+        }
+        return V3Response::json(200, out);
+    }
     match ctx.call_supervisor(procedure, payload) {
-        Ok(result) => V3Response::json(200, json!({ "result": result })),
-        Err(resp) => resp,
+        Ok(result) => {
+            let out = json!({ "result": result });
+            if let (Some(cid), Some(db)) = (cmd_id.as_deref(), ctx.db) {
+                let _ = db.execute_op(
+                    "complete_remote_command",
+                    &json!({ "commandId": cid, "response": out }),
+                );
+            }
+            V3Response::json(200, out)
+        }
+        Err(resp) => {
+            if let (Some(cid), Some(db)) = (cmd_id.as_deref(), ctx.db) {
+                if procedure == "startThread" && resp.status >= 500 {
+                    let _ = db.execute_op(
+                        "mark_remote_command_uncertain",
+                        &json!({ "commandId": cid }),
+                    );
+                } else {
+                    let _ = db.execute_op(
+                        "fail_remote_command",
+                        &json!({ "commandId": cid, "response": json!({ "status": resp.status }) }),
+                    );
+                }
+            }
+            resp
+        }
     }
 }
 
@@ -1170,6 +1313,462 @@ fn remote_procedure_scope(name: &str) -> Option<&'static str> {
     }
 }
 
+fn derive_project_location(path: &str) -> Value {
+    if let Some(rest) = path
+        .strip_prefix("\\\\wsl.localhost\\")
+        .or_else(|| path.strip_prefix("\\\\wsl$\\"))
+    {
+        let mut parts = rest.splitn(2, '\\');
+        if let (Some(distro), Some(tail)) = (parts.next(), parts.next())
+            && !distro.is_empty()
+        {
+            let linux_path = format!("/{}", tail.replace('\\', "/"));
+            return json!({
+                "kind": "wsl",
+                "distro": distro,
+                "linuxPath": linux_path,
+                "uncPath": path,
+            });
+        }
+    }
+    let is_windows = (path.len() >= 3
+        && path.as_bytes()[0].is_ascii_alphabetic()
+        && path.as_bytes()[1] == b':'
+        && matches!(path.as_bytes()[2], b'\\' | b'/'))
+        || path.starts_with("\\\\");
+    if is_windows {
+        json!({ "kind": "windows", "path": path })
+    } else {
+        json!({ "kind": "posix", "path": path })
+    }
+}
+
+fn default_project_name_from_path(path: &str) -> String {
+    Path::new(path)
+        .file_name()
+        .and_then(|s| s.to_str())
+        .filter(|s| !s.is_empty())
+        .unwrap_or(path)
+        .to_owned()
+}
+
+fn read_sanitized_projects(db: &crate::db::EmbeddedDb) -> Result<Vec<Value>, String> {
+    let val = db
+        .execute_op("read_projects", &json!({}))
+        .map_err(|e| e.message)?;
+    let mut projects = val.as_array().cloned().unwrap_or_default();
+    for project in &mut projects {
+        sanitize_remote_project(project);
+    }
+    Ok(projects)
+}
+
+fn read_sanitized_project(db: &crate::db::EmbeddedDb, id: &str) -> Result<Option<Value>, String> {
+    let mut val = db
+        .execute_op("read_project", &json!({ "id": id }))
+        .map_err(|e| e.message)?;
+    if val.is_null() {
+        return Ok(None);
+    }
+    sanitize_remote_project(&mut val);
+    Ok(Some(val))
+}
+
+type ProjectCommandOutcome = Result<(Option<Value>, Option<bool>), (u16, &'static str, String)>;
+
+fn execute_project_command(
+    db: &crate::db::EmbeddedDb,
+    ctx: &V3DispatchContext<'_>,
+    kind: &str,
+    body: &Value,
+) -> ProjectCommandOutcome {
+    match kind {
+        "add-existing" => {
+            let path = body
+                .get("path")
+                .and_then(Value::as_str)
+                .filter(|s| !s.is_empty())
+                .ok_or_else(|| {
+                    (
+                        400,
+                        "invalid_project",
+                        "Project path is required.".to_owned(),
+                    )
+                })?;
+            let location = derive_project_location(path);
+            let existing = db
+                .execute_op("read_project_by_location", &json!({ "location": location }))
+                .map_err(|e| (400, "invalid_project", e.message))?;
+            if !existing.is_null() {
+                let mut proj = existing;
+                sanitize_remote_project(&mut proj);
+                return Ok((Some(proj), Some(false)));
+            }
+            let id = uuid::Uuid::new_v4().to_string();
+            let name = body
+                .get("name")
+                .and_then(Value::as_str)
+                .filter(|s| !s.trim().is_empty())
+                .map(str::to_owned)
+                .unwrap_or_else(|| default_project_name_from_path(path));
+            let existing_count = read_sanitized_projects(db).map(|v| v.len()).unwrap_or(0);
+            let sort_order = i64::try_from(existing_count).unwrap_or(0);
+            let mut project_obj = Map::new();
+            project_obj.insert("id".to_owned(), json!(id));
+            project_obj.insert("name".to_owned(), json!(name));
+            project_obj.insert("location".to_owned(), location);
+            if let Some(ws) = body.get("workspaceId").and_then(Value::as_str) {
+                project_obj.insert("workspaceId".to_owned(), json!(ws));
+            }
+            project_obj.insert("mcpServers".to_owned(), json!([]));
+            project_obj.insert("disabled".to_owned(), json!(false));
+            project_obj.insert("createdAt".to_owned(), json!(now_iso()));
+            db.execute_op(
+                "upsert_project",
+                &json!({ "project": Value::Object(project_obj), "sortOrder": sort_order }),
+            )
+            .map_err(|e| (400, "invalid_project", e.message))?;
+            let stored = read_sanitized_project(db, &id).map_err(|m| (500, "database_error", m))?;
+            Ok((stored, Some(true)))
+        }
+        "create" => {
+            if let Some(project) = body.get("project") {
+                let sort_order = body.get("sortOrder").and_then(Value::as_i64).unwrap_or(0);
+                let id = project
+                    .get("id")
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+                    .to_owned();
+                db.execute_op(
+                    "upsert_project",
+                    &json!({ "project": project, "sortOrder": sort_order }),
+                )
+                .map_err(|e| (400, "invalid_project", e.message))?;
+                let stored = if id.is_empty() {
+                    None
+                } else {
+                    read_sanitized_project(db, &id).map_err(|m| (500, "database_error", m))?
+                };
+                return Ok((stored, Some(true)));
+            }
+            let parent = body
+                .get("parentPath")
+                .and_then(Value::as_str)
+                .filter(|s| !s.is_empty())
+                .ok_or_else(|| (400, "invalid_project", "parentPath is required.".to_owned()))?;
+            let name = body
+                .get("name")
+                .and_then(Value::as_str)
+                .filter(|s| !s.trim().is_empty())
+                .ok_or_else(|| {
+                    (
+                        400,
+                        "invalid_project",
+                        "Project name is required.".to_owned(),
+                    )
+                })?;
+            let target = Path::new(parent).join(name);
+            if let Err(err) = std::fs::create_dir(&target) {
+                return Err((
+                    400,
+                    "invalid_project",
+                    format!("Cannot create project folder: {err}"),
+                ));
+            }
+            let path_str = target.to_string_lossy().into_owned();
+            let id = uuid::Uuid::new_v4().to_string();
+            let existing_count = read_sanitized_projects(db).map(|v| v.len()).unwrap_or(0);
+            let sort_order = i64::try_from(existing_count).unwrap_or(0);
+            let project_val = json!({
+                "id": id,
+                "name": name,
+                "location": derive_project_location(&path_str),
+                "mcpServers": [],
+                "disabled": false,
+                "createdAt": now_iso(),
+            });
+            db.execute_op(
+                "upsert_project",
+                &json!({ "project": project_val, "sortOrder": sort_order }),
+            )
+            .map_err(|e| (400, "invalid_project", e.message))?;
+            let stored = read_sanitized_project(db, &id).map_err(|m| (500, "database_error", m))?;
+            Ok((stored, Some(true)))
+        }
+        "upsert" => {
+            let project = body.get("project").unwrap_or(body);
+            let sort_order = body.get("sortOrder").and_then(Value::as_i64).unwrap_or(0);
+            let id = project
+                .get("id")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .to_owned();
+            db.execute_op(
+                "upsert_project",
+                &json!({ "project": project, "sortOrder": sort_order }),
+            )
+            .map_err(|e| (400, "invalid_project", e.message))?;
+            let stored = if id.is_empty() {
+                None
+            } else {
+                read_sanitized_project(db, &id).map_err(|m| (500, "database_error", m))?
+            };
+            Ok((stored, None))
+        }
+        "clone" => {
+            let parent = body
+                .get("parentPath")
+                .and_then(Value::as_str)
+                .filter(|s| !s.is_empty())
+                .ok_or_else(|| (400, "invalid_project", "parentPath is required.".to_owned()))?;
+            let name = body
+                .get("name")
+                .and_then(Value::as_str)
+                .filter(|s| !s.trim().is_empty())
+                .ok_or_else(|| {
+                    (
+                        400,
+                        "invalid_project",
+                        "Project name is required.".to_owned(),
+                    )
+                })?;
+            let source = body
+                .get("source")
+                .ok_or_else(|| (400, "invalid_project", "source is required.".to_owned()))?;
+            let cloned = ctx
+                .call_supervisor(
+                    "cloneRepo",
+                    json!({
+                        "parentLocation": derive_project_location(parent),
+                        "name": name,
+                        "source": source,
+                    }),
+                )
+                .map_err(|resp| (resp.status, "invalid_project", "Clone failed.".to_owned()))?;
+            let cloned_path = cloned
+                .get("path")
+                .and_then(Value::as_str)
+                .map(str::to_owned)
+                .unwrap_or_else(|| Path::new(parent).join(name).to_string_lossy().into_owned());
+            let id = uuid::Uuid::new_v4().to_string();
+            let existing_count = read_sanitized_projects(db).map(|v| v.len()).unwrap_or(0);
+            let sort_order = i64::try_from(existing_count).unwrap_or(0);
+            let project_val = json!({
+                "id": id,
+                "name": name,
+                "location": derive_project_location(&cloned_path),
+                "mcpServers": [],
+                "disabled": false,
+                "createdAt": now_iso(),
+            });
+            db.execute_op(
+                "upsert_project",
+                &json!({ "project": project_val, "sortOrder": sort_order }),
+            )
+            .map_err(|e| (400, "invalid_project", e.message))?;
+            let stored = read_sanitized_project(db, &id).map_err(|m| (500, "database_error", m))?;
+            Ok((stored, Some(true)))
+        }
+        "update" => {
+            let project_id = body
+                .get("projectId")
+                .and_then(Value::as_str)
+                .ok_or_else(|| (400, "invalid_project", "projectId is required.".to_owned()))?;
+            let existing = db
+                .execute_op("read_project", &json!({ "id": project_id }))
+                .map_err(|e| (400, "invalid_project", e.message))?;
+            if existing.is_null() {
+                return Err((404, "project_not_found", "Project not found.".to_owned()));
+            }
+            let mut updated = existing.clone();
+            if let (Some(target), Some(patch)) = (
+                updated.as_object_mut(),
+                body.get("patch").and_then(Value::as_object),
+            ) {
+                for (k, v) in patch {
+                    if v.is_null() {
+                        target.remove(k);
+                    } else {
+                        target.insert(k.clone(), v.clone());
+                    }
+                }
+            }
+            let sort_order = updated
+                .get("sortOrder")
+                .and_then(Value::as_i64)
+                .unwrap_or(0);
+            db.execute_op(
+                "upsert_project",
+                &json!({ "project": updated, "sortOrder": sort_order }),
+            )
+            .map_err(|e| (400, "invalid_project", e.message))?;
+            let stored =
+                read_sanitized_project(db, project_id).map_err(|m| (500, "database_error", m))?;
+            Ok((stored, None))
+        }
+        "relocate" => {
+            let project_id = body
+                .get("projectId")
+                .and_then(Value::as_str)
+                .ok_or_else(|| (400, "invalid_project", "projectId is required.".to_owned()))?;
+            let path = body
+                .get("path")
+                .and_then(Value::as_str)
+                .filter(|s| !s.is_empty())
+                .ok_or_else(|| {
+                    (
+                        400,
+                        "invalid_project",
+                        "Project path is required.".to_owned(),
+                    )
+                })?;
+            let existing = db
+                .execute_op("read_project", &json!({ "id": project_id }))
+                .map_err(|e| (400, "invalid_project", e.message))?;
+            if existing.is_null() {
+                return Err((404, "project_not_found", "Project not found.".to_owned()));
+            }
+            let new_loc = derive_project_location(path);
+            if let Some(bridge) = ctx.supervisor_bridge {
+                bridge
+                    .request(
+                        "relocateProjectRuntime",
+                        json!({ "projectId": project_id, "location": new_loc }),
+                    )
+                    .map_err(|e| (400, "invalid_project", e.to_string()))?;
+            }
+            let mut updated = existing.clone();
+            if let Some(obj) = updated.as_object_mut() {
+                obj.insert("location".to_owned(), new_loc);
+            }
+            let sort_order = updated
+                .get("sortOrder")
+                .and_then(Value::as_i64)
+                .unwrap_or(0);
+            db.execute_op(
+                "upsert_project",
+                &json!({ "project": updated, "sortOrder": sort_order }),
+            )
+            .map_err(|e| (400, "invalid_project", e.message))?;
+            let stored =
+                read_sanitized_project(db, project_id).map_err(|m| (500, "database_error", m))?;
+            Ok((stored, None))
+        }
+        "remove" | "delete" => {
+            let project_id = body
+                .get("projectId")
+                .and_then(Value::as_str)
+                .ok_or_else(|| (400, "invalid_project", "projectId is required.".to_owned()))?;
+            let existing = db
+                .execute_op("read_project", &json!({ "id": project_id }))
+                .map_err(|e| (400, "invalid_project", e.message))?;
+            if existing.is_null() {
+                return Err((404, "project_not_found", "Project not found.".to_owned()));
+            }
+            let op_name = if body.get("reviewToken").is_some() {
+                "delete_project_reviewed"
+            } else {
+                "delete_project"
+            };
+            db.execute_op(op_name, &json!({ "projectId": project_id }))
+                .map_err(|e| (400, "invalid_project", e.message))?;
+            Ok((None, None))
+        }
+        "reorder" => {
+            let project_id = body
+                .get("projectId")
+                .and_then(Value::as_str)
+                .ok_or_else(|| (400, "invalid_project", "projectId is required.".to_owned()))?;
+            let target_id = body
+                .get("targetProjectId")
+                .and_then(Value::as_str)
+                .ok_or_else(|| {
+                    (
+                        400,
+                        "invalid_project",
+                        "targetProjectId is required.".to_owned(),
+                    )
+                })?;
+            let placement = body
+                .get("placement")
+                .and_then(Value::as_str)
+                .ok_or_else(|| (400, "invalid_project", "placement is required.".to_owned()))?;
+            let res = db
+                .execute_op(
+                    "catalog_intent_v2",
+                    &json!({
+                        "kind": "reorder-project",
+                        "projectId": project_id,
+                        "targetProjectId": target_id,
+                        "placement": placement,
+                    }),
+                )
+                .map_err(|e| (400, "invalid_project", e.message))?;
+            let status = res.get("status").and_then(Value::as_str).unwrap_or("");
+            if status.ends_with("_missing") {
+                Err((
+                    404,
+                    "project_not_found",
+                    "Project or target not found.".to_owned(),
+                ))
+            } else {
+                Ok((None, None))
+            }
+        }
+        "set-workspace" => {
+            let project_id = body
+                .get("projectId")
+                .and_then(Value::as_str)
+                .ok_or_else(|| (400, "invalid_project", "projectId is required.".to_owned()))?;
+            let workspace_id = body.get("workspaceId").cloned().unwrap_or(Value::Null);
+            let res = db
+                .execute_op(
+                    "catalog_intent_v2",
+                    &json!({
+                        "kind": "project-workspace",
+                        "projectId": project_id,
+                        "workspaceId": workspace_id,
+                    }),
+                )
+                .map_err(|e| (400, "invalid_project", e.message))?;
+            if res.get("status").and_then(Value::as_str) == Some("missing") {
+                return Err((404, "project_not_found", "Project not found.".to_owned()));
+            }
+            let stored =
+                read_sanitized_project(db, project_id).map_err(|m| (500, "database_error", m))?;
+            Ok((stored, None))
+        }
+        "set-draft-config" => {
+            let project_id = body
+                .get("projectId")
+                .and_then(Value::as_str)
+                .ok_or_else(|| (400, "invalid_project", "projectId is required.".to_owned()))?;
+            let last_draft = body.get("lastDraftConfig").cloned().unwrap_or(Value::Null);
+            let res = db
+                .execute_op(
+                    "catalog_intent_v2",
+                    &json!({
+                        "kind": "project-draft",
+                        "projectId": project_id,
+                        "lastDraftConfig": last_draft,
+                    }),
+                )
+                .map_err(|e| (400, "invalid_project", e.message))?;
+            if res.get("status").and_then(Value::as_str) == Some("missing") {
+                return Err((404, "project_not_found", "Project not found.".to_owned()));
+            }
+            let stored =
+                read_sanitized_project(db, project_id).map_err(|m| (500, "database_error", m))?;
+            Ok((stored, None))
+        }
+        _ => Err((
+            400,
+            "invalid_project",
+            format!("Unsupported project command kind: {kind}"),
+        )),
+    }
+}
+
 fn handle_project_command(req: &V3Request<'_>, ctx: &V3DispatchContext<'_>) -> V3Response {
     let db = match ctx.require_db() {
         Ok(d) => d,
@@ -1182,48 +1781,119 @@ fn handle_project_command(req: &V3Request<'_>, ctx: &V3DispatchContext<'_>) -> V
     let Some(kind) = body.get("kind").and_then(Value::as_str) else {
         return V3Response::error(400, "invalid_project", "Project command kind is required.");
     };
-    let is_catalog = matches!(kind, "reorder" | "set-draft-config");
-    let bounded = req.project_command_result_is_bounded();
-    if (is_catalog || bounded)
-        && let Err(resp) = req.require_command_id(kind)
-    {
-        return resp;
+    let is_catalog = matches!(kind, "reorder" | "set-workspace" | "set-draft-config");
+    let bounded = is_catalog || req.project_command_result_is_bounded();
+    let cmd_id = match req.command_id() {
+        Ok(Some(id)) => Some(id),
+        Ok(None) if bounded => {
+            return match req.require_command_id(kind) {
+                Ok(_) => V3Response::error(400, "command_id_required", "Command ID is required."),
+                Err(resp) => resp,
+            };
+        }
+        Ok(None) => None,
+        Err(resp) => return resp,
+    };
+    if let Some(ref cid) = cmd_id {
+        let digest: String = Sha256::digest(body.to_string().as_bytes())
+            .iter()
+            .map(|b| format!("{b:02x}"))
+            .collect();
+        match db.execute_op(
+            "claim_remote_command",
+            &json!({
+                "commandId": cid,
+                "route": req.path,
+                "requestDigest": digest,
+            }),
+        ) {
+            Ok(claim) => match claim.get("state").and_then(Value::as_str) {
+                Some("claimed") => {}
+                Some("completed") => {
+                    return V3Response::json(
+                        200,
+                        claim
+                            .get("response")
+                            .cloned()
+                            .unwrap_or_else(|| json!({ "ok": true })),
+                    );
+                }
+                Some("in_progress") => {
+                    return V3Response::error(
+                        409,
+                        "command_in_progress",
+                        "This command is already running.",
+                    );
+                }
+                Some("conflict") => {
+                    return V3Response::error(
+                        409,
+                        "command_id_conflict",
+                        "Command ID already used for a different request.",
+                    );
+                }
+                Some("uncertain") => {
+                    return V3Response::error(
+                        409,
+                        "command_outcome_uncertain",
+                        "Previous attempt outcome is uncertain.",
+                    );
+                }
+                Some("failed") => {
+                    return V3Response::error(
+                        409,
+                        "command_failed",
+                        "Previous command execution failed.",
+                    );
+                }
+                _ => {}
+            },
+            Err(err) => return V3Response::error(500, "database_error", &err.message),
+        }
     }
 
-    let result = match kind {
-        "create" | "upsert" => {
-            let project = body.get("project").unwrap_or(&body);
-            let sort_order = body.get("sortOrder").and_then(Value::as_i64).unwrap_or(0);
-            db.upsert_project(project, sort_order, ctx.events)
-                .map(|p| json!({ "ok": true, "project": p }))
-        }
-        "delete" => {
-            let id = body.get("projectId").and_then(Value::as_str).unwrap_or("");
-            db.delete_project(id, ctx.events)
-                .map(|deleted| json!({ "ok": true, "deleted": deleted }))
-        }
-        "reorder" => db
-            .execute_op("reorder_projects", &body)
-            .map(|_| json!({ "ok": true }))
-            .map_err(|e| e.message),
-        "set-draft-config" => db
-            .execute_op("set_project_draft_config", &body)
-            .map(|_| json!({ "ok": true }))
-            .map_err(|e| e.message),
-        _ => db
-            .execute_op("catalog_project_command", &body)
-            .map(|_| json!({ "ok": true }))
-            .map_err(|e| e.message),
-    };
-    match result {
-        Ok(val) => {
+    let op_res = execute_project_command(db, ctx, kind, &body);
+
+    match op_res {
+        Ok((project, created)) => {
+            let all_projects = read_sanitized_projects(db).unwrap_or_default();
+            let mut out = Map::new();
+            if bounded {
+                out.insert("ok".to_owned(), json!(true));
+            } else {
+                out.insert("projects".to_owned(), Value::Array(all_projects.clone()));
+            }
+            if let Some(proj) = project {
+                out.insert("project".to_owned(), proj);
+            }
+            if let Some(flag) = created {
+                out.insert("created".to_owned(), json!(flag));
+            }
+            let response = Value::Object(out);
+            if let Some(ref cid) = cmd_id {
+                let _ = db.execute_op(
+                    "complete_remote_command",
+                    &json!({ "commandId": cid, "response": response }),
+                );
+            }
             ctx.events.publish(json!({
-                "type": "remote-catalog-changed",
-                "kind": "remote-catalog-changed",
+                "type": "remote-projects-changed",
+                "projects": all_projects,
             }));
-            V3Response::json(200, val)
+            V3Response::json(200, response)
         }
-        Err(msg) => V3Response::error(400, "invalid_project", &msg),
+        Err((status, code, msg)) => {
+            if let Some(ref cid) = cmd_id {
+                let _ = db.execute_op(
+                    "fail_remote_command",
+                    &json!({
+                        "commandId": cid,
+                        "response": json!({ "error": { "code": code, "message": msg } }),
+                    }),
+                );
+            }
+            V3Response::error(status, code, &msg)
+        }
     }
 }
 
@@ -1362,4 +2032,173 @@ fn format_iso_ms(epoch_ms: u64) -> String {
         (secs_of_day % 3600) / 60,
         secs_of_day % 60
     )
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::expect_used, clippy::unwrap_used)]
+
+    use super::*;
+    use crate::auth::{AuthStore, OPERATOR_SCOPES};
+    use crate::db::EmbeddedDb;
+    use crate::events::EventBus;
+    use crate::http_v3::{
+        REMOTE_COMMAND_ID_HEADER, REMOTE_PROTOCOL_VERSION_HEADER, dispatch_v3_api,
+    };
+
+    #[test]
+    fn project_commands_reorder_via_catalog_intent_and_read_local_large_file() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let db = EmbeddedDb::open(&tmp.path().join("state.sqlite")).expect("db");
+        let auth = AuthStore::open(&tmp.path().join("auth.json"));
+        let events = EventBus::new();
+
+        let (pairing, _, _) = auth
+            .mint_pairing_with_options(
+                crate::auth::PairingOptions {
+                    scopes: OPERATOR_SCOPES.iter().map(|s| (*s).to_owned()).collect(),
+                    label: None,
+                    ttl_ms: crate::auth::PAIRING_TTL_MS,
+                    ephemeral: false,
+                    session_ttl_ms: None,
+                },
+                false,
+            )
+            .expect("mint");
+        let token = auth
+            .exchange_pairing(&pairing, None, None)
+            .expect("exchange")["accessToken"]
+            .as_str()
+            .expect("token")
+            .to_owned();
+
+        let repo_a = tmp.path().join("repo-a");
+        let repo_b = tmp.path().join("repo-b");
+        std::fs::create_dir_all(&repo_a).expect("mkdir a");
+        std::fs::create_dir_all(&repo_b).expect("mkdir b");
+        let large_bytes = vec![b'x'; 20 * 1024 * 1024];
+        std::fs::write(repo_a.join("big.txt"), &large_bytes).expect("write big file");
+
+        db.upsert_project(
+            &json!({
+                "id": "p1",
+                "name": "A",
+                "location": { "kind": "posix", "path": repo_a.to_string_lossy() },
+                "createdAt": "2026-01-01T00:00:00.000Z"
+            }),
+            0,
+            &events,
+        )
+        .expect("p1");
+        db.upsert_project(
+            &json!({
+                "id": "p2",
+                "name": "B",
+                "location": { "kind": "posix", "path": repo_b.to_string_lossy() },
+                "createdAt": "2026-01-01T00:00:00.000Z"
+            }),
+            1,
+            &events,
+        )
+        .expect("p2");
+
+        let ctx = V3DispatchContext {
+            owner_generation: "gen-1",
+            desktop_id: "desk-1",
+            host_label: "Host",
+            host_mode: "desktop",
+            app_version: "1.0.0",
+            http_base_url: "http://127.0.0.1:8080",
+            ws_base_url: "ws://127.0.0.1:8080/ws",
+            direct_loopback_peer: true,
+            db: Some(&db),
+            auth: Some(&auth),
+            events: &events,
+            supervisor_bridge: None,
+            supervisor_sessions: None,
+            provider_dispatcher: None,
+            base_dir: None,
+            durable: None,
+            uploads: None,
+            local_images: None,
+            image_store: None,
+            child_media: None,
+            uptime_ms: 0,
+            requests_total: 0,
+            ws_active: 0,
+            helpers: None,
+        };
+
+        let (_, rx) = events.subscribe();
+        let headers = vec![
+            ("authorization".to_owned(), format!("Bearer {token}")),
+            (
+                REMOTE_PROTOCOL_VERSION_HEADER.to_owned(),
+                crate::REMOTE_PROTOCOL_VERSION.to_string(),
+            ),
+            (REMOTE_COMMAND_ID_HEADER.to_owned(), "reorder-1".to_owned()),
+        ];
+        let reorder_body = serde_json::to_vec(&json!({
+            "kind": "reorder",
+            "projectId": "p2",
+            "targetProjectId": "p1",
+            "placement": "before"
+        }))
+        .expect("body");
+        let resp = dispatch_v3_api(
+            &V3Request {
+                method: "POST",
+                path: "/api/projects/command",
+                query: &[],
+                headers: &headers,
+                body: &reorder_body,
+            },
+            &ctx,
+        )
+        .expect("matched reorder");
+        assert_eq!(resp.status, 200);
+        let parsed: Value = serde_json::from_slice(&resp.body).expect("json");
+        assert_eq!(parsed["ok"], json!(true));
+        let mut saw_projects_changed = false;
+        while let Ok((_, raw)) = rx.try_recv() {
+            if raw.contains("remote-projects-changed") {
+                saw_projects_changed = true;
+            }
+        }
+        assert!(saw_projects_changed);
+
+        // Local 20 MiB readProjectFile succeeds directly without supervisor bridge.
+        let proc_headers = vec![
+            ("authorization".to_owned(), format!("Bearer {token}")),
+            (
+                REMOTE_PROTOCOL_VERSION_HEADER.to_owned(),
+                crate::REMOTE_PROTOCOL_VERSION.to_string(),
+            ),
+        ];
+        let proc_body = serde_json::to_vec(&json!({
+            "procedure": "readProjectFile",
+            "payload": {
+                "projectLocation": { "kind": "posix", "path": repo_a.to_string_lossy() },
+                "path": "big.txt"
+            }
+        }))
+        .expect("proc body");
+        let file_resp = dispatch_v3_api(
+            &V3Request {
+                method: "POST",
+                path: "/api/git/call",
+                query: &[],
+                headers: &proc_headers,
+                body: &proc_body,
+            },
+            &ctx,
+        )
+        .expect("matched proc");
+        assert_eq!(file_resp.status, 200);
+        let file_json: Value = serde_json::from_slice(&file_resp.body).expect("file json");
+        assert_eq!(
+            file_json["result"]["content"].as_str().map(str::len),
+            Some(20 * 1024 * 1024)
+        );
+    }
 }

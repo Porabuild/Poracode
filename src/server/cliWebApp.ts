@@ -1,6 +1,5 @@
 import { spawn } from "node:child_process";
 import { win32 } from "node:path";
-import type { RemoteAccessServer, RemoteAccessServerInfo } from "@/host/remote/RemoteAccessServer";
 
 const BROWSER_ENVIRONMENT = new Set([
   "PATH",
@@ -98,11 +97,20 @@ async function openBrowser(
 }
 
 export async function openServerWebApp(input: {
-  readonly server: Pick<
-    RemoteAccessServer,
-    "issueIndependentPairingGrant" | "revokePairingCredentialById"
-  >;
-  readonly info: Pick<RemoteAccessServerInfo, "localHttpBaseUrl" | "loopbackHttpBaseUrl">;
+  readonly server: {
+    issueIndependentPairingGrant(input: {
+      readonly preset: "operator";
+      readonly label: string;
+      readonly ttlMs: number;
+    }):
+      | Promise<{ readonly id: string; readonly pairingUrl: string }>
+      | { readonly id: string; readonly pairingUrl: string };
+    revokePairingCredentialById(id: string): Promise<unknown> | unknown;
+  };
+  readonly info: {
+    readonly localHttpBaseUrl: string;
+    readonly loopbackHttpBaseUrl?: string;
+  };
   readonly signal: AbortSignal;
   readonly explicit: boolean;
   readonly platform?: NodeJS.Platform;
@@ -121,9 +129,9 @@ export async function openServerWebApp(input: {
     return "Browser opening skipped in this headless session. Use pair --json with the same --base-dir and a secured reachable endpoint or SSH tunnel.";
   }
   input.signal.throwIfAborted();
-  let grant: ReturnType<typeof input.server.issueIndependentPairingGrant> | undefined;
+  let grant: { readonly id: string; readonly pairingUrl: string } | undefined;
   try {
-    grant = input.server.issueIndependentPairingGrant({
+    grant = await input.server.issueIndependentPairingGrant({
       preset: "operator",
       label: "Local web app",
       ttlMs: 60_000,
@@ -142,7 +150,7 @@ export async function openServerWebApp(input: {
   } catch {
     let cleanupUnconfirmed = false;
     try {
-      if (grant) input.server.revokePairingCredentialById(grant.id);
+      if (grant) await input.server.revokePairingCredentialById(grant.id);
     } catch {
       cleanupUnconfirmed = true;
     }

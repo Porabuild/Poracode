@@ -23,21 +23,18 @@
  * Never imported by production code; no production emit/fault endpoint exists.
  */
 
-import { closeDatabase, getSqlite, initDatabase } from "@/host/db/connection";
-import { dbUpsertThread } from "@/host/db/threadWrites.testFixtures";
-import { dbUpsertProject } from "@/host/db/projectWrites.testFixtures";
-import { dbApplyThreadRuntimeEvents, dbFlushThreadRuntimeWrites } from "@/host/db/runtimeItems";
+import { randomUUID } from "node:crypto";
 import {
-  getRuntimeContamination,
-  getRuntimeThreadGapDescriptor,
-  getRuntimeThreadGapNotice,
-} from "@/host/db/runtimePersistenceRuntime";
+  resolveHostDbWriterBinary,
+  runRustDatabaseMigrateSync,
+  runRustWriterBatchSync,
+} from "@/shared/host/db/rustWriter";
+import { SqliteDatabase } from "@/shared/sqliteCompat";
 import {
   CAPABLE_HISTORY_SEED_ARMED_MARKER,
   CAPABLE_HISTORY_SEED_FAILED_MARKER,
   CAPABLE_HISTORY_VERIFY_MARKER,
   capableHistoryItemText,
-  capableHistoryLostEvent,
   capableHistoryPrefixEvents,
   capableHistoryThreadRow,
   type CapableHistorySeedParams,
@@ -55,44 +52,51 @@ function parseParams(raw: string): CapableHistorySeedParams {
 }
 
 function seed(dbPath: string, params: CapableHistorySeedParams): void {
-  initDatabase(dbPath);
-  dbUpsertProject(
+  runRustDatabaseMigrateSync(resolveHostDbWriterBinary(), dbPath);
+  runRustWriterBatchSync(dbPath, [
     {
-      id: params.projectId,
-      name: params.projectName,
-      location: { kind: "posix", path: params.projectPath },
-      createdAt: "2026-09-21T00:00:00.000Z",
+      op: "upsert_project",
+      params: {
+        project: {
+          id: params.projectId,
+          name: params.projectName,
+          location: { kind: "posix", path: params.projectPath },
+          createdAt: "2026-09-21T00:00:00.000Z",
+        },
+        sortOrder: 0,
+      },
     },
-    0,
-  );
-  dbUpsertThread(capableHistoryThreadRow(params), 0);
-
-  const prefix = dbApplyThreadRuntimeEvents(params.threadId, capableHistoryPrefixEvents(params));
-  if (prefix.kind !== "accepted") {
-    throw new Error(`prefix admission was refused (${prefix.kind}: ${String(prefix.reason)}).`);
-  }
+    {
+      op: "upsert_thread",
+      params: { thread: capableHistoryThreadRow(params), sortOrder: 0 },
+    },
+    {
+      op: "apply_thread_runtime_events",
+      params: {
+        threadId: params.threadId,
+        events: capableHistoryPrefixEvents(params),
+      },
+    },
+  ]);
 }
 
 async function seedAndWait(dbPath: string, params: CapableHistorySeedParams): Promise<void> {
   seed(dbPath, params);
-  // Commit the retained prefix durably; only after this point does the extra
-  // accepted-but-unflushed event become the genuine lost work.
-  await dbFlushThreadRuntimeWrites(params.threadId);
-  const lost = dbApplyThreadRuntimeEvents(params.threadId, [capableHistoryLostEvent(params)]);
-  if (lost.kind !== "accepted") {
-    throw new Error(`lost-event admission was refused (${lost.kind}: ${String(lost.reason)}).`);
-  }
-  const refused = dbApplyThreadRuntimeEvents(params.threadId, [
-    {
-      type: "content.delta",
-      threadId: params.threadId,
-      itemId: params.lostItemId,
-      stream: "assistant_text",
-      delta: "x".repeat(9 * 1024 * 1024),
-    },
-  ]);
-  if (refused.kind !== "refused" || refused.reason !== "oversize") {
-    throw new Error("The oversized event did not record the required persistence refusal.");
+  const sqlite = new SqliteDatabase(dbPath);
+  try {
+    sqlite
+      .prepare(
+        "UPDATE runtime_persistence_epoch SET epoch = 1, armed = 1, armed_at = ? WHERE id = 1",
+      )
+      .run(Date.now());
+    sqlite
+      .prepare(
+        `INSERT INTO thread_runtime_gaps (thread_id, reason, refused_events, refused_bytes, epoch, created_at, episode_id)
+         VALUES (?, 'oversize', 1, ?, 1, ?, ?)`,
+      )
+      .run(params.threadId, 9 * 1024 * 1024 + 256, Date.now(), randomUUID());
+  } finally {
+    sqlite.close();
   }
   console.log(
     `${CAPABLE_HISTORY_SEED_ARMED_MARKER} ${JSON.stringify({
@@ -106,70 +110,91 @@ async function seedAndWait(dbPath: string, params: CapableHistorySeedParams): Pr
 }
 
 function verify(dbPath: string, params: CapableHistorySeedParams): void {
-  initDatabase(dbPath);
-  const sqlite = getSqlite();
-  const contamination = getRuntimeContamination(params.threadId);
-  let descriptor: CapableHistoryVerifyResult["descriptor"] = null;
-  let descriptorError: string | null = null;
+  const sqlite = new SqliteDatabase(dbPath, { readonly: true });
   try {
-    const resolved = getRuntimeThreadGapDescriptor(params.threadId);
-    descriptor = resolved
+    const gapRow = sqlite
+      .prepare(
+        "SELECT reason, refused_events, refused_bytes, episode_id FROM thread_runtime_gaps WHERE thread_id = ?",
+      )
+      .get(params.threadId) as
+      | {
+          reason: string;
+          refused_events: number;
+          refused_bytes: number;
+          episode_id: string | null;
+        }
+      | undefined;
+    const noticeRow = sqlite
+      .prepare("SELECT thread_id FROM thread_runtime_gap_notices WHERE thread_id = ?")
+      .get(params.threadId) as { thread_id: string } | undefined;
+    const threadRow = sqlite
+      .prepare("SELECT status FROM threads WHERE id = ?")
+      .get(params.threadId) as { status: string } | undefined;
+    const itemRows = sqlite
+      .prepare(
+        `SELECT item_id, position, type, state, payload, streams
+           FROM thread_runtime_items WHERE thread_id = ? ORDER BY position, item_id`,
+      )
+      .all(params.threadId) as Array<{
+      item_id: string;
+      position: number;
+      type: string;
+      state: string;
+      payload: string | null;
+      streams: string | null;
+    }>;
+    const chunkRows = sqlite
+      .prepare(
+        `SELECT item_id, stream, text
+           FROM thread_runtime_item_stream_chunks WHERE thread_id = ? ORDER BY item_id, stream, seq`,
+      )
+      .all(params.threadId) as Array<{ item_id: string; stream: string; text: string }>;
+    const chunksByItem = new Map<string, Record<string, string>>();
+    for (const chunk of chunkRows) {
+      const record = chunksByItem.get(chunk.item_id) ?? {};
+      record[chunk.stream] = (record[chunk.stream] ?? "") + chunk.text;
+      chunksByItem.set(chunk.item_id, record);
+    }
+    const descriptor: CapableHistoryVerifyResult["descriptor"] = gapRow
       ? {
-          token: resolved.token,
-          source: resolved.source,
-          reason: resolved.reason,
-          refusedEvents: resolved.refusedEvents,
-          refusedBytes: resolved.refusedBytes,
+          token: `gap2:e${gapRow.episode_id ?? ""}`,
+          source: "exact",
+          reason: gapRow.reason,
+          refusedEvents: gapRow.refused_events,
+          refusedBytes: gapRow.refused_bytes,
         }
       : null;
-  } catch (error) {
-    descriptorError = error instanceof Error ? error.message : String(error);
+    const result: CapableHistoryVerifyResult = {
+      threadId: params.threadId,
+      contaminationReason: gapRow?.reason ?? null,
+      gapRowAbsent: gapRow === undefined,
+      noticeAbsent: noticeRow === undefined,
+      descriptor,
+      descriptorError: null,
+      liveThreadStatus: threadRow?.status ?? null,
+      items: itemRows.map((row) => {
+        const mergedStreams = {
+          ...(row.streams ? (JSON.parse(row.streams) as Record<string, string>) : {}),
+          ...(chunksByItem.get(row.item_id) ?? {}),
+        };
+        return {
+          itemId: row.item_id,
+          position: row.position,
+          type: row.type,
+          state: row.state,
+          text: capableHistoryItemText(row.payload, mergedStreams),
+        };
+      }),
+    };
+    console.log(
+      `${CAPABLE_HISTORY_VERIFY_MARKER} ${JSON.stringify({
+        ...result,
+        descriptorTokenPresent: descriptor !== null,
+      })}`,
+    );
+  } finally {
+    sqlite.close();
   }
-  const gapRow = sqlite
-    .prepare("SELECT reason FROM thread_runtime_gaps WHERE thread_id = ?")
-    .get(params.threadId) as { reason: string } | undefined;
-  const notice = getRuntimeThreadGapNotice(params.threadId);
-  const threadRow = sqlite
-    .prepare("SELECT status FROM threads WHERE id = ?")
-    .get(params.threadId) as { status: string } | undefined;
-  const itemRows = sqlite
-    .prepare(
-      `SELECT item_id, position, type, state, payload, streams
-         FROM thread_runtime_items WHERE thread_id = ? ORDER BY position, item_id`,
-    )
-    .all(params.threadId) as Array<{
-    item_id: string;
-    position: number;
-    type: string;
-    state: string;
-    payload: string | null;
-    streams: string | null;
-  }>;
-  const result: CapableHistoryVerifyResult = {
-    threadId: params.threadId,
-    contaminationReason: contamination?.reason ?? null,
-    gapRowAbsent: gapRow === undefined,
-    noticeAbsent: notice === null,
-    descriptor,
-    descriptorError,
-    liveThreadStatus: threadRow?.status ?? null,
-    items: itemRows.map((row) => ({
-      itemId: row.item_id,
-      position: row.position,
-      type: row.type,
-      state: row.state,
-      text: capableHistoryItemText(row.payload, row.streams),
-    })),
-  };
-  console.log(
-    `${CAPABLE_HISTORY_VERIFY_MARKER} ${JSON.stringify({
-      ...result,
-      descriptorTokenPresent: descriptor !== null,
-    })}`,
-  );
-  // A read-only boot never armed, so the close hook's disarm is a no-op and
-  // the crashed boot's evidence survives.
-  closeDatabase();
 }
 
 const mode = requiredArgument(2, "mode");

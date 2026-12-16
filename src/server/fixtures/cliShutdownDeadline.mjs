@@ -1,6 +1,6 @@
 import { createServer } from "node:net";
-import { HostOwnerLease } from "../../backend/ownership/hostOwnerLease.ts";
-import { resolveHostRootPaths } from "../../backend/ownership/hostRootPaths.ts";
+import { HostOwnerLease } from "../../shared/hostOwnership/hostOwnerLease.ts";
+import { resolveHostRootPaths } from "../../shared/hostOwnership/hostRootPaths.ts";
 import { installShutdown } from "../cliRuntime.ts";
 
 // This owned child holds a real profile lease plus retained handles (an open

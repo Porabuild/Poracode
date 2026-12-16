@@ -513,7 +513,55 @@ pub struct OwnerLease {
     writer_fence: Option<Connection>,
     root: PathBuf,
     generation: String,
+    started_at: Option<String>,
     custody: CustodyGuard,
+}
+
+fn sibling_owner_record_path(root: &Path) -> Result<Option<(PathBuf, String)>, OwnershipError> {
+    let Some(path) = namespace_file(root, OWNER_JSON_FILE)? else {
+        return Ok(None);
+    };
+    let Some(ns) = root
+        .to_str()
+        .and_then(|s| s.strip_suffix(HOST_V1_SUFFIX))
+        .map(str::to_owned)
+    else {
+        return Ok(None);
+    };
+    Ok(Some((path, ns)))
+}
+
+fn write_sibling_owner_record(
+    root: &Path,
+    generation: &str,
+    started_at: &str,
+    phase: &str,
+) -> Result<(), OwnershipError> {
+    let Some((record_path, profile_namespace)) = sibling_owner_record_path(root)? else {
+        return Ok(());
+    };
+    let Some(data_root) = root.to_str() else {
+        return Ok(());
+    };
+    let payload = json!({
+        "formatVersion": OWNER_JSON_FORMAT_VERSION,
+        "profileNamespace": profile_namespace,
+        "dataRoot": data_root,
+        "generation": generation,
+        "pid": std::process::id(),
+        "kind": "headless",
+        "phase": phase,
+        "startedAt": started_at,
+        "managedHostProtocol": 1,
+    });
+    crate::private_file::replace(
+        &record_path,
+        &format!(
+            "{}\n",
+            serde_json::to_string_pretty(&payload).unwrap_or_else(|_| payload.to_string())
+        ),
+    )
+    .map_err(OwnershipError::Io)
 }
 
 impl OwnerLease {
@@ -529,6 +577,13 @@ impl OwnerLease {
         let mut lease = Self::lock(root)?;
         lease.writer_fence = publish_epoch(writer_fence, "fence_epoch", &lease.generation)?;
         lease.namespace = publish_epoch(namespace, "owner_epoch", &lease.generation)?;
+        let started_at = poracode_hostdb_writer::writer::now_iso();
+        if let Err(err) = write_sibling_owner_record(root, &lease.generation, &started_at, "ready")
+        {
+            lease.release();
+            return Err(err);
+        }
+        lease.started_at = Some(started_at);
         Ok(lease)
     }
 
@@ -577,6 +632,7 @@ impl OwnerLease {
             writer_fence: None,
             root: root.to_path_buf(),
             generation,
+            started_at: None,
             custody,
         })
     }
@@ -594,6 +650,14 @@ impl OwnerLease {
     /// Release the lease now rather than at drop. Safe to call twice.
     pub fn release(&mut self) {
         if let Some(conn) = self.conn.take() {
+            if let Some(started_at) = self.started_at.take() {
+                let _ = write_sibling_owner_record(
+                    &self.root,
+                    &self.generation,
+                    &started_at,
+                    "stopped",
+                );
+            }
             let _ = std::fs::remove_file(self.root.join(OWNER_JSON_FILE));
             rollback_quietly(&conn);
             drop(conn);
@@ -965,5 +1029,30 @@ mod tests {
 
         let mut lease = OwnerLease::acquire(&root).expect("unlocked sibling does not block");
         lease.release();
+    }
+
+    #[test]
+    fn acquire_and_release_publish_sibling_host_owner_record() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let ns = dir.path().join("demo");
+        let root = dir.path().join("demo.host-v1");
+        let record_path = dir.path().join("demo.host-owner.json");
+        let mut lease = OwnerLease::acquire(&root).expect("acquire");
+        let ready: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(&record_path).expect("read owner record"))
+                .expect("json");
+        assert_eq!(ready["formatVersion"], 1);
+        assert_eq!(ready["profileNamespace"], ns.to_string_lossy().as_ref());
+        assert_eq!(ready["dataRoot"], root.to_string_lossy().as_ref());
+        assert_eq!(ready["generation"], lease.generation());
+        assert_eq!(ready["kind"], "headless");
+        assert_eq!(ready["phase"], "ready");
+
+        lease.release();
+        let stopped: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(&record_path).expect("read stopped record"))
+                .expect("json");
+        assert_eq!(stopped["phase"], "stopped");
+        assert_eq!(stopped["generation"], lease.generation());
     }
 }

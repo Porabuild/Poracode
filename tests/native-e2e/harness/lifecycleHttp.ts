@@ -14,7 +14,7 @@ import {
   presentRuntimeWorkflow,
   presentRuntimeWorkflowView,
   presentRuntimeToolBody,
-} from "../../../src/host/remote/server/runtimeItemPresentationProjection.ts";
+} from "../../../src/shared/remote/runtimeItemPresentationProjection.ts";
 import { runtimeItemPresentationRequestSchema } from "../../../src/shared/contracts/runtimeItemPresentation.ts";
 import { historyRuntimeItemSchema } from "../../../src/shared/remote/historyPresentation.ts";
 

@@ -5,10 +5,10 @@ import Database from "@/shared/sqliteCompat";
 import { describe, expect, it, vi } from "vitest";
 import { assertServiceProfileAvailable } from "./cliServiceProfileAdmission";
 import { serviceRegistrationId } from "./serverServiceRegistration";
-import { HostOwnerLease } from "@/backend/ownership/hostOwnerLease";
-import { resolveHostRootPaths } from "@/backend/ownership/hostRootPaths";
-import { prepareOwnedHostRoot } from "@/backend/ownership/hostRootManifest";
-import { writeHostCredentialState } from "@/backend/ownership/hostCredentialState";
+import { HostOwnerLease } from "@/shared/hostOwnership/hostOwnerLease";
+import { resolveHostRootPaths } from "@/shared/hostOwnership/hostRootPaths";
+import { prepareOwnedHostRoot } from "@/shared/hostOwnership/hostRootManifest";
+import { writeHostCredentialState } from "@/shared/hostOwnership/hostCredentialState";
 
 function fakeDoctor(
   home: string,

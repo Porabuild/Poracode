@@ -2,7 +2,7 @@
 /**
  * Build the immutable preassembled SSH runtime archive the desktop ships
  * (`resources/ssh-runtime-archive/{manifest.json,<archive>}`), consumed by
- * `src/host/ssh/runtimeArchive.ts`.
+ * `src/main/ssh-host/runtimeArchive.ts`.
  *
  * This is release packaging, not a second installer or dependency resolver:
  * it stages the same runtime closure the server tarball ships
@@ -45,13 +45,13 @@ import { verifyRuntimeResources } from "../src/shared/runtimeResourceInventory.t
 
 const repoRoot = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 
-/** Matches `SSH_RUNTIME_ARCHIVE_MANIFEST_VERSION` in src/host/ssh/runtimeArchive.ts. */
+/** Matches `SSH_RUNTIME_ARCHIVE_MANIFEST_VERSION` in src/main/ssh-host/runtimeArchive.ts. */
 export const SSH_RUNTIME_ARCHIVE_FORMAT_VERSION = 1;
 const MAX_ARCHIVE_DEPTH = 64;
 
 /**
  * Mirror of `runtimeDirectoryFiles`/`hashRuntimeDirectory` from
- * `src/host/ssh/runtimeBundleFiles.ts` (sorted per-directory traversal,
+ * `src/main/ssh-host/runtimeBundleFiles.ts` (sorted per-directory traversal,
  * posix-relative paths, `path\0bytes\0`). A parity test pins the two
  * implementations together; the loader cannot recompute this hash, so the
  * packaging side must be the one that matches.

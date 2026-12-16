@@ -8,11 +8,11 @@ import {
   hostAdminRequest,
   type HostAdminCommand,
 } from "@/shared/hostAdminProtocol";
-import { resolveHostRootPaths } from "@/backend/ownership/hostRootPaths";
+import { resolveHostRootPaths } from "@/shared/hostOwnership/hostRootPaths";
 import {
   callHostControl,
   type HostControlCallOptions,
-} from "@/backend/ownership/hostControlClient";
+} from "@/shared/hostOwnership/hostControlClient";
 import {
   TUI_BOOTSTRAP_VERSION,
   TUI_HOME_DIRECTORY,

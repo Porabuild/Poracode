@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
-import { HostControlUnsupportedOperationError } from "@/backend/ownership/hostControlClient";
-import type { HostOwnerRecord } from "@/backend/ownership/hostOwnerLease";
-import type { HostRootPaths } from "@/backend/ownership/hostRootPaths";
+import { HostControlUnsupportedOperationError } from "@/shared/hostOwnership/hostControlClient";
+import type { HostOwnerRecord } from "@/shared/hostOwnership/hostOwnerLease";
+import type { HostRootPaths } from "@/shared/hostOwnership/hostRootPaths";
 import { requestOwnerShutdown, waitForOwnerStopped } from "./ownerShutdown";
 
 const paths = { profileNamespace: "/p", dataRoot: "/p.host-v1" } as HostRootPaths;

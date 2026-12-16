@@ -50,7 +50,7 @@ describe("stopRunningServer", () => {
 
   it("fails on an owner that predates shutdown instead of signalling", async () => {
     const { HostControlUnsupportedOperationError } =
-      await import("@/backend/ownership/hostControlClient");
+      await import("@/shared/hostOwnership/hostControlClient");
     await expect(
       stopRunningServer("/tmp/poracode-stop-old", {
         probe: async () => probe,

@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { generateSelfSignedTlsMaterial } from "@/host/remote/server/tlsMaterial";
+import { generateSelfSignedTlsMaterial } from "@/shared/host/remote/server/tlsMaterial";
 import { buildPairingUrl } from "@/shared/remote/pairingUrl";
 import { installManagedLoopbackCertificatePin } from "./managedLoopbackCertificatePin";
 import { hasRemoteCertificatePin, matchesRemoteCertificatePin } from "./remoteCertificatePins";

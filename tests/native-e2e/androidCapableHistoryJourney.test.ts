@@ -3,7 +3,6 @@ import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
-import { nativeBindingEnv, sqliteAvailable } from "@/host/db/runtimeItems.testFixtures";
 import { PORACODE_REMOTE_PROTOCOL_VERSION } from "@/shared/remote";
 import {
   assertCapableHistoryArtifact,
@@ -336,9 +335,8 @@ describe("capable-history seed specification", () => {
   });
 });
 
-describe.skipIf(!sqliteAvailable)("capable-history crash seed fixture", () => {
+describe("capable-history crash seed fixture", () => {
   it("forks the seeder, SIGKILLs it, and reopens to an exact gap with the committed prefix", async () => {
-    if (nativeBindingEnv) process.env.PORACODE_BETTER_SQLITE3_NATIVE_BINDING = nativeBindingEnv;
     const repoRoot = findRepoRoot();
     const dir = tempDir();
     const dbPath = join(dir, "state.sqlite");

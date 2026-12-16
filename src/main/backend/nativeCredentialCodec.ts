@@ -1,6 +1,6 @@
 import { safeStorage } from "electron";
 import type { NativeCredentialMode, NativeSecretValue } from "@/shared/hostCredentialProtocol";
-import type { HostOwnerLease } from "@/backend/ownership/hostOwnerLease";
+import type { HostOwnerLease } from "@/shared/hostOwnership/hostOwnerLease";
 import { safeStorageHealth } from "../safeStorageHealth";
 
 /**

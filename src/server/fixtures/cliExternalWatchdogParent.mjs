@@ -1,8 +1,8 @@
 import { fork } from "node:child_process";
 import { createServer } from "node:net";
 import { fileURLToPath } from "node:url";
-import { HostOwnerLease } from "../../backend/ownership/hostOwnerLease.ts";
-import { resolveHostRootPaths } from "../../backend/ownership/hostRootPaths.ts";
+import { HostOwnerLease } from "../../shared/hostOwnership/hostOwnerLease.ts";
+import { resolveHostRootPaths } from "../../shared/hostOwnership/hostRootPaths.ts";
 
 // Plan D5 external-watchdog fixture. This process is the parent bound that a
 // synchronously wedged child cannot affect: its wall-clock timer lives in a

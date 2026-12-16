@@ -3,7 +3,10 @@ import { connect as netConnect, type AddressInfo, type Socket } from "node:net";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { WebSocket } from "ws";
 import { headersToRecord } from "@/shared/http";
-import { deriveForwardOwner, ForwardOriginPolicy } from "@/host/remote/portForward/forwardOrigin";
+import {
+  deriveForwardOwner,
+  ForwardOriginPolicy,
+} from "@/shared/host/remote/portForward/forwardOrigin";
 import { relayHostFrameSchema, relayServerFrameSchema } from "@/shared/remote/relayProtocol";
 import { startRelayHost, type RelayHostHandle, type RelaySocket } from "./relayHost";
 import { RelayServer } from "./relayServer";

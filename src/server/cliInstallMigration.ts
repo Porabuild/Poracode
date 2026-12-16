@@ -1,7 +1,7 @@
 import { randomBytes } from "node:crypto";
 import { existsSync, lstatSync, readlinkSync, renameSync, symlinkSync, unlinkSync } from "node:fs";
 import { isAbsolute, join, relative, sep } from "node:path";
-import { canonicalHostPath } from "@/backend/ownership/hostRootPaths";
+import { canonicalHostPath } from "@/shared/hostOwnership/hostRootPaths";
 import { resolveInstallerPrefix } from "./installerPrefix";
 import { launcherTargetsPrefix } from "./cliSelfUninstall";
 import { acquireServerUpgradeLock, type ServerUpgradeLock } from "./serverUpgradeLock";

@@ -104,14 +104,6 @@ export default defineConfig(
       ...shared,
     },
     {
-      // Desktop-local backend host: owns supervisor event durability and the
-      // agent process tree outside Electron's latency-sensitive main process.
-      entry: { backendHost: "src/backend/index.ts" },
-      plugins: [runtimeDeclaration("src/backend/index.ts")],
-      clean: false,
-      ...loggedShared,
-    },
-    {
       // Off-main remote HTTP bridge (V4 F8): a lazily forked utilityProcess
       // entry that owns client outbound HTTP; main never sees body bytes.
       entry: { remoteHttpBridge: "src/main/remoteHttp/remoteHttpBridgeHost.ts" },

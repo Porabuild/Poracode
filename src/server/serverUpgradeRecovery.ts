@@ -5,7 +5,7 @@ import {
   canonicalHostPath,
   resolveHostRootPaths,
   type HostRootPaths,
-} from "@/backend/ownership/hostRootPaths";
+} from "@/shared/hostOwnership/hostRootPaths";
 import {
   describeUpgradeJournalRemediation,
   isTerminalUpgradePhase,

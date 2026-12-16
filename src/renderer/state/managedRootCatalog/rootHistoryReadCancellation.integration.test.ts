@@ -1,7 +1,6 @@
 import "fake-indexeddb/auto";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { readBridge } from "@/renderer/bridge";
-import { getSqlite } from "@/host/db/connection";
 import { readManagedLoopbackActivation } from "@/renderer/hostTransport/loopbackHttpWsTransport";
 import { useAppStore } from "@/renderer/state/appStore";
 import {
@@ -30,6 +29,7 @@ import {
 } from "@/renderer/state/runtimeInterestHydration";
 import {
   activate,
+  getSqlite,
   liveSockets,
   seedCompletedTurns,
   seedGap,

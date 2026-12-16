@@ -20,9 +20,10 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use serde_json::{Value, json};
+use serde_json::{Map, Value, json};
 
-use crate::events::{EventBus, ReplayPlan};
+use crate::events::{BusMessage, EventBus, ReplayPlan};
+use crate::supervisor_bridge::{SupervisorBridgeClient, SupervisorBridgeError};
 
 const WS_GUID: &str = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11";
 
@@ -45,8 +46,8 @@ const CLOSE_GOING_AWAY: u16 = 1001;
 const CLOSE_POLICY_VIOLATION: u16 = 1008;
 /// Cumulative cap on one (possibly fragmented) client message.
 const MAX_MESSAGE_BYTES: usize = 16 * 1024 * 1024;
-/// Read poll interval while checking the shutdown flag.
-const READ_POLL_MS: u64 = 250;
+/// Read poll interval while checking the shutdown flag and flushing bus events.
+const READ_POLL_MS: u64 = 25;
 /// RSV1..RSV3 bits in the first frame byte (no extension is negotiated).
 const RSV_MASK: u8 = 0x70;
 
@@ -190,10 +191,62 @@ pub fn compute_accept(key: &str) -> String {
 pub(crate) struct ReplayCursor {
     pub after_seq: Option<u64>,
     pub declared_epoch: Option<String>,
+    pub last_desktop_seq: Option<u64>,
+}
+
+/// Per-connection Remote-v3 capability & runtime options negotiated at WS upgrade.
+#[derive(Clone, Default)]
+pub(crate) struct WsConnectionOptions {
+    pub desktop_internal: bool,
+    pub catalog_changes_bounded: bool,
+    pub initial_thread_interests: Option<Vec<String>>,
+    pub scopes: HashSet<String>,
+    pub supervisor_bridge: Option<Arc<SupervisorBridgeClient>>,
+}
+
+#[derive(Clone, Debug)]
+enum TerminalWatchMode {
+    Legacy,
+    Reliable {
+        watch_id: String,
+        generation: Option<String>,
+    },
+}
+
+#[cfg_attr(not(test), allow(dead_code))]
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn serve_connection(
+    stream: TcpStream,
+    leftover: Vec<u8>,
+    key: &str,
+    reservation: WsReservation,
+    shutdown: &AtomicBool,
+    bus: &Arc<EventBus>,
+    cursor: ReplayCursor,
+    revocation: WsRevocation,
+) {
+    let default_scopes: HashSet<String> = crate::auth::OPERATOR_SCOPES
+        .iter()
+        .map(|s| (*s).to_owned())
+        .collect();
+    serve_connection_v3(
+        stream,
+        leftover,
+        key,
+        reservation,
+        shutdown,
+        bus,
+        cursor,
+        revocation,
+        WsConnectionOptions {
+            scopes: default_scopes,
+            ..Default::default()
+        },
+    );
 }
 
 #[allow(clippy::too_many_arguments)]
-pub(crate) fn serve_connection(
+pub(crate) fn serve_connection_v3(
     mut stream: TcpStream,
     leftover: Vec<u8>,
     key: &str,
@@ -202,6 +255,7 @@ pub(crate) fn serve_connection(
     bus: &Arc<EventBus>,
     cursor: ReplayCursor,
     revocation: WsRevocation,
+    options: WsConnectionOptions,
 ) {
     let accept = compute_accept(key);
     let handshake = format!(
@@ -218,36 +272,58 @@ pub(crate) fn serve_connection(
     let _ = stream.set_nonblocking(false);
     let _ = stream.set_read_timeout(Some(std::time::Duration::from_millis(READ_POLL_MS)));
     let _ = stream.set_write_timeout(Some(std::time::Duration::from_secs(30)));
+
+    let (connection_id, events_rx) = bus.subscribe_v3(options.desktop_internal);
+    if let Some(initial) = &options.initial_thread_interests {
+        bus.record_thread_interests(&connection_id, initial.clone());
+    }
+    let mut terminal_watches: HashMap<String, TerminalWatchMode> = HashMap::new();
     let mut reader = FrameReader {
         stream,
         buffer: leftover,
         pos: 0,
-        events_rx: None,
+        events_rx: Some(events_rx),
         events_sent_seq: 0,
+        desktop_sent_seq: 0,
         revoked: Arc::clone(&revocation.flag),
         bus: Some(Arc::clone(bus)),
-        connection_id: String::new(),
+        connection_id: connection_id.clone(),
+        desktop_internal: options.desktop_internal,
+        catalog_changes_bounded: options.catalog_changes_bounded,
+        terminal_watches: HashMap::new(),
     };
-    // Subscribe before taking the replay snapshot so a live publish racing
-    // the replay is either in the snapshot or queued on the channel (the
-    // handler dedups by seq), never lost between the two.
-    let (connection_id, events_rx) = bus.subscribe();
-    reader.connection_id = connection_id.clone();
-    reader.events_rx = Some(events_rx);
     let current_seq = bus.current_seq();
+    let current_desktop_seq = bus.desktop_seq();
     let epoch = bus.epoch();
-    let _ = write_text_frame(
-        &mut reader.stream,
-        &json!({"type": "ready", "seq": current_seq, "epoch": epoch}).to_string(),
-    );
+    let mut ready = json!({ "type": "ready", "seq": current_seq, "epoch": epoch });
+    if options.desktop_internal
+        && let Some(obj) = ready.as_object_mut()
+    {
+        obj.insert("desktopSeq".to_owned(), json!(current_desktop_seq));
+    }
+    let _ = write_text_frame(&mut reader.stream, &ready.to_string());
     match bus.replay_plan(cursor.after_seq, cursor.declared_epoch.as_deref()) {
         ReplayPlan::Replay(missed) => {
             for (seq, event) in &missed {
-                if let Some(filtered) = filter_outbound_event(bus, &connection_id, event) {
-                    let frame = json!({ "type": "event", "seq": seq, "event": filtered });
+                if let Some((filtered, omitted)) = filter_outbound_event_v3(
+                    bus,
+                    &connection_id,
+                    event,
+                    options.desktop_internal,
+                    options.catalog_changes_bounded,
+                ) {
+                    let mut frame = json!({
+                        "type": "event",
+                        "seq": seq,
+                        "space": "loopback",
+                        "event": filtered,
+                    });
+                    if !omitted.is_empty()
+                        && let Some(obj) = frame.as_object_mut()
+                    {
+                        obj.insert("omittedRuntimeThreadIds".to_owned(), json!(omitted));
+                    }
                     if write_text_frame(&mut reader.stream, &frame.to_string()).is_err() {
-                        // Reader is gone; fall through to the loop, which will
-                        // observe the closed socket and exit (unsubscribing).
                         break;
                     }
                 }
@@ -265,6 +341,34 @@ pub(crate) fn serve_connection(
             reader.events_sent_seq = current_seq;
         }
     }
+    if options.desktop_internal {
+        match bus.desktop_replay_plan(cursor.last_desktop_seq, cursor.declared_epoch.as_deref()) {
+            ReplayPlan::Replay(missed) => {
+                for (dseq, event) in &missed {
+                    let frame = json!({
+                        "type": "desktop-event",
+                        "seq": dseq,
+                        "space": "ipc",
+                        "event": event,
+                    });
+                    if write_text_frame(&mut reader.stream, &frame.to_string()).is_err() {
+                        break;
+                    }
+                    reader.desktop_sent_seq = *dseq;
+                }
+            }
+            ReplayPlan::ResyncRequired { reason } => {
+                let frame = json!({
+                    "type": "resync-required",
+                    "seq": current_desktop_seq,
+                    "epoch": epoch,
+                    "reason": reason,
+                });
+                let _ = write_text_frame(&mut reader.stream, &frame.to_string());
+                reader.desktop_sent_seq = current_desktop_seq;
+            }
+        }
+    }
     let mut fragment_opcode: Option<u8> = None;
     let mut fragment_data: Vec<u8> = Vec::new();
     'outer: loop {
@@ -276,6 +380,7 @@ pub(crate) fn serve_connection(
             let _ = write_close(&mut reader.stream, CLOSE_POLICY_VIOLATION);
             break;
         }
+        reader.terminal_watches = terminal_watches.clone();
         let frame = match read_frame(&mut reader, shutdown) {
             FrameRead::Frame(frame) => frame,
             FrameRead::Shutdown => {
@@ -314,8 +419,15 @@ pub(crate) fn serve_connection(
                         break 'outer;
                     }
                     if frame.opcode == OP_TEXT
-                        && handle_text(&mut reader.stream, &frame.payload, bus, &connection_id)
-                            .is_err()
+                        && handle_text(
+                            &mut reader.stream,
+                            &frame.payload,
+                            bus,
+                            &connection_id,
+                            &options,
+                            &mut terminal_watches,
+                        )
+                        .is_err()
                     {
                         break 'outer;
                     }
@@ -344,8 +456,15 @@ pub(crate) fn serve_connection(
                         break 'outer;
                     }
                     if opcode == OP_TEXT
-                        && handle_text(&mut reader.stream, &fragment_data, bus, &connection_id)
-                            .is_err()
+                        && handle_text(
+                            &mut reader.stream,
+                            &fragment_data,
+                            bus,
+                            &connection_id,
+                            &options,
+                            &mut terminal_watches,
+                        )
+                        .is_err()
                     {
                         break 'outer;
                     }
@@ -368,15 +487,45 @@ fn write_close(stream: &mut TcpStream, code: u16) -> std::io::Result<()> {
     write_frame(stream, OP_CLOSE, &code.to_be_bytes())
 }
 
-fn filter_outbound_event(bus: &EventBus, connection_id: &str, event: &Value) -> Option<Value> {
+fn is_empty_runtime_event_envelope(event: &Value) -> bool {
+    match event.get("type").and_then(Value::as_str) {
+        Some("thread-runtime-events") => event
+            .get("events")
+            .and_then(Value::as_array)
+            .is_some_and(Vec::is_empty),
+        Some("thread-runtime-events-multi") => event
+            .get("batches")
+            .and_then(Value::as_array)
+            .is_some_and(|batches| {
+                batches.iter().all(|b| {
+                    b.get("events")
+                        .and_then(Value::as_array)
+                        .is_some_and(Vec::is_empty)
+                })
+            }),
+        _ => false,
+    }
+}
+
+fn filter_outbound_event_v3(
+    bus: &EventBus,
+    connection_id: &str,
+    event: &Value,
+    desktop_internal: bool,
+    catalog_changes_bounded: bool,
+) -> Option<(Value, Vec<String>)> {
     let event_type = event.get("type").and_then(Value::as_str);
     if event_type.is_some_and(crate::ws_scoping::is_desktop_internal_event_type) {
         return None;
     }
-    let Some((thread_ids, git_interests)) = bus.interests_for(connection_id) else {
-        return Some(event.clone());
-    };
-    if !git_interests.is_empty()
+    if catalog_changes_bounded && event_type == Some("remote-projects-changed") {
+        return Some((
+            json!({ "type": "remote-projects-changed", "mode": "signal" }),
+            Vec::new(),
+        ));
+    }
+    if let Some(git_interests) = bus.git_interests_for(connection_id)
+        && !git_interests.is_empty()
         && matches!(
             event_type,
             Some("git-state-updated" | "git-state-patch" | "remote-git-state-updated")
@@ -387,23 +536,194 @@ fn filter_outbound_event(bus: &EventBus, connection_id: &str, event: &Value) -> 
             .filter_map(|v| serde_json::from_value(v.clone()).ok())
             .collect();
         if !mapped.is_empty() {
-            return Some(crate::ws_scoping::project_git_event_for_interests(
-                event, &mapped,
+            return Some((
+                crate::ws_scoping::project_git_event_for_interests(event, &mapped),
+                Vec::new(),
             ));
         }
     }
-    if !thread_ids.is_empty()
+    if let Some(thread_ids) = bus.thread_interests_for(connection_id)
         && matches!(
             event_type,
             Some("thread-runtime-event" | "thread-runtime-events" | "thread-runtime-events-multi")
         )
     {
         let interested: HashSet<String> = thread_ids.into_iter().collect();
-        return Some(
-            crate::ws_scoping::filter_event_for_item_interests(event, Some(&interested)).event,
+        let scoped = crate::ws_scoping::filter_event_for_item_interests(event, Some(&interested));
+        if desktop_internal && is_empty_runtime_event_envelope(&scoped.event) {
+            return None;
+        }
+        return Some((scoped.event, scoped.omitted_runtime_thread_ids));
+    }
+    Some((event.clone(), Vec::new()))
+}
+
+fn send_watch_error(
+    stream: &mut TcpStream,
+    terminal_id: &str,
+    watch_id: &str,
+    code: &str,
+    retryable: bool,
+    reason: Option<&str>,
+) -> std::io::Result<()> {
+    let mut res = Map::new();
+    res.insert("status".to_owned(), json!("error"));
+    res.insert("code".to_owned(), json!(code));
+    res.insert("retryable".to_owned(), json!(retryable));
+    if let Some(r) = reason {
+        res.insert("reason".to_owned(), json!(r));
+    }
+    let msg = json!({
+        "type": "terminal-watch-result",
+        "id": terminal_id,
+        "cursorSync": {
+            "version": 1,
+            "watchId": watch_id,
+            "result": Value::Object(res),
+        },
+    });
+    write_text_frame(stream, &msg.to_string())
+}
+
+fn handle_terminal_watch_msg(
+    stream: &mut TcpStream,
+    terminal_id: &str,
+    cursor_sync: Option<crate::ws_scoping::TerminalCursorSyncRequest>,
+    options: &WsConnectionOptions,
+    terminal_watches: &mut HashMap<String, TerminalWatchMode>,
+) -> std::io::Result<()> {
+    let Some(sync) = cursor_sync else {
+        terminal_watches.insert(terminal_id.to_owned(), TerminalWatchMode::Legacy);
+        return Ok(());
+    };
+    if sync.version != 1 && sync.version != 2 {
+        terminal_watches.remove(terminal_id);
+        return send_watch_error(
+            stream,
+            terminal_id,
+            &sync.watch_id,
+            "unavailable",
+            false,
+            Some("unsupported-version"),
         );
     }
-    Some(event.clone())
+    let Some(bridge) = &options.supervisor_bridge else {
+        terminal_watches.remove(terminal_id);
+        return send_watch_error(
+            stream,
+            terminal_id,
+            &sync.watch_id,
+            "unavailable",
+            true,
+            None,
+        );
+    };
+    let snap = match bridge.request("readTerminalSnapshot", json!({ "threadId": terminal_id })) {
+        Ok(val) => val,
+        Err(SupervisorBridgeError::Reply(msg))
+            if msg.to_ascii_lowercase().contains("not-found")
+                || msg.to_ascii_lowercase().contains("not found") =>
+        {
+            terminal_watches.remove(terminal_id);
+            return send_watch_error(
+                stream,
+                terminal_id,
+                &sync.watch_id,
+                "not-found",
+                false,
+                None,
+            );
+        }
+        Err(_) => {
+            terminal_watches.remove(terminal_id);
+            return send_watch_error(
+                stream,
+                terminal_id,
+                &sync.watch_id,
+                "unavailable",
+                true,
+                None,
+            );
+        }
+    };
+    let generation = snap
+        .get("generation")
+        .and_then(Value::as_str)
+        .map(str::to_owned);
+    let from_cursor = snap.get("fromCursor").and_then(Value::as_u64).unwrap_or(0);
+    let to_cursor = snap.get("toCursor").and_then(Value::as_u64).unwrap_or(0);
+    let data = snap.get("data").and_then(Value::as_str).unwrap_or("");
+    let process_state = snap
+        .get("processState")
+        .and_then(Value::as_str)
+        .unwrap_or("exited");
+    let terminal_size = snap
+        .get("terminalSize")
+        .cloned()
+        .unwrap_or_else(|| json!({ "cols": 80, "rows": 24 }));
+
+    terminal_watches.insert(
+        terminal_id.to_owned(),
+        TerminalWatchMode::Reliable {
+            watch_id: sync.watch_id.clone(),
+            generation: generation.clone(),
+        },
+    );
+
+    if sync.version == 2 {
+        let resume_served = sync.resume.as_ref().is_some_and(|resume| {
+            generation.as_deref() == Some(resume.generation.as_str())
+                && resume.cursor >= from_cursor
+                && resume.cursor <= to_cursor
+        });
+        let (slice_from, slice_data): (u64, String) =
+            if resume_served && let Some(resume) = &sync.resume {
+                let skip_units = usize::try_from(resume.cursor - from_cursor).unwrap_or(0);
+                let utf16: Vec<u16> = data.encode_utf16().collect();
+                let tail = String::from_utf16_lossy(utf16.get(skip_units..).unwrap_or(&[]));
+                (resume.cursor, tail)
+            } else {
+                (from_cursor, data.to_owned())
+            };
+        let chunk_msg = json!({
+            "type": "terminal-watch-baseline-chunk",
+            "id": terminal_id,
+            "cursorSync": {
+                "version": 2,
+                "watchId": sync.watch_id,
+                "generation": generation,
+                "chunkIndex": 0,
+                "chunkCount": 1,
+                "fromCursor": slice_from,
+                "toCursor": to_cursor,
+                "data": slice_data,
+                "processState": process_state,
+                "terminalSize": terminal_size,
+                "resumeServed": resume_served,
+                "isFinal": true,
+            }
+        });
+        return write_text_frame(stream, &chunk_msg.to_string());
+    }
+
+    let result_msg = json!({
+        "type": "terminal-watch-result",
+        "id": terminal_id,
+        "cursorSync": {
+            "version": 1,
+            "watchId": sync.watch_id,
+            "result": {
+                "status": "ready",
+                "generation": generation,
+                "fromCursor": from_cursor,
+                "toCursor": to_cursor,
+                "data": data,
+                "processState": process_state,
+                "terminalSize": terminal_size,
+            }
+        }
+    });
+    write_text_frame(stream, &result_msg.to_string())
 }
 
 fn handle_text(
@@ -411,14 +731,16 @@ fn handle_text(
     payload: &[u8],
     bus: &EventBus,
     connection_id: &str,
+    options: &WsConnectionOptions,
+    terminal_watches: &mut HashMap<String, TerminalWatchMode>,
 ) -> std::io::Result<()> {
     let text = String::from_utf8_lossy(payload);
     let parsed: serde_json::Value = match serde_json::from_str(&text) {
         Ok(value) => value,
         Err(_) => return Ok(()),
     };
-    let empty_scopes: HashSet<String> = HashSet::new();
-    if let Ok(validated) = crate::ws_scoping::validate_inbound_ws_message(payload, &empty_scopes) {
+    if let Ok(validated) = crate::ws_scoping::validate_inbound_ws_message(payload, &options.scopes)
+    {
         match validated {
             crate::ws_scoping::InboundWsMessage::ThreadItemInterests { thread_ids } => {
                 bus.record_thread_interests(connection_id, thread_ids);
@@ -432,18 +754,37 @@ fn handle_text(
                 bus.record_git_interests(connection_id, raw);
                 return Ok(());
             }
-            crate::ws_scoping::InboundWsMessage::TerminalWatch { .. }
-            | crate::ws_scoping::InboundWsMessage::TerminalUnwatch { .. }
-            | crate::ws_scoping::InboundWsMessage::TerminalWatchBaselineAck { .. } => {
+            crate::ws_scoping::InboundWsMessage::TerminalWatch { id, cursor_sync } => {
+                return handle_terminal_watch_msg(
+                    stream,
+                    &id,
+                    cursor_sync,
+                    options,
+                    terminal_watches,
+                );
+            }
+            crate::ws_scoping::InboundWsMessage::TerminalUnwatch { id } => {
+                terminal_watches.remove(&id);
+                return Ok(());
+            }
+            crate::ws_scoping::InboundWsMessage::TerminalWatchBaselineAck { .. } => {
+                return Ok(());
+            }
+            crate::ws_scoping::InboundWsMessage::TerminalInput { id, data } => {
+                if let Some(bridge) = &options.supervisor_bridge {
+                    let _ =
+                        bridge.request("writeTerminal", json!({ "threadId": id, "data": data }));
+                }
                 return Ok(());
             }
             _ => {}
         }
     }
     match parsed.get("type").and_then(serde_json::Value::as_str) {
-        Some("thread-item-interests") => {
+        Some("thread-item-interests") | Some("set-interests") => {
             let thread_ids: Vec<String> = parsed
                 .get("threadIds")
+                .or_else(|| parsed.get("threadItemInterests"))
                 .and_then(Value::as_array)
                 .map(|items| {
                     items
@@ -463,6 +804,34 @@ fn handle_text(
                 .cloned()
                 .unwrap_or_default();
             bus.record_git_interests(connection_id, interests);
+            return Ok(());
+        }
+        Some("terminal-watch") => {
+            if let Some(id) = parsed.get("id").and_then(Value::as_str) {
+                let sync: Option<crate::ws_scoping::TerminalCursorSyncRequest> = parsed
+                    .get("cursorSync")
+                    .and_then(|v| serde_json::from_value(v.clone()).ok());
+                return handle_terminal_watch_msg(stream, id, sync, options, terminal_watches);
+            }
+            return Ok(());
+        }
+        Some("terminal-unwatch") => {
+            if let Some(id) = parsed.get("id").and_then(Value::as_str) {
+                terminal_watches.remove(id);
+            }
+            return Ok(());
+        }
+        Some("terminal-watch-baseline-ack") => {
+            return Ok(());
+        }
+        Some("terminal-input") => {
+            if let (Some(id), Some(data), Some(bridge)) = (
+                parsed.get("id").and_then(Value::as_str),
+                parsed.get("data").and_then(Value::as_str),
+                &options.supervisor_bridge,
+            ) {
+                let _ = bridge.request("writeTerminal", json!({ "threadId": id, "data": data }));
+            }
             return Ok(());
         }
         _ => {}
@@ -495,14 +864,19 @@ struct FrameReader {
     pos: usize,
     /// Live event-bus subscription: `(seq, frame JSON)` pairs published
     /// while this connection is open, flushed between client frames.
-    events_rx: Option<std::sync::mpsc::Receiver<(u64, String)>>,
-    /// Highest event seq already written to this socket (replay + live).
+    events_rx: Option<std::sync::mpsc::Receiver<BusMessage>>,
+    /// Highest shared event seq already written to this socket (replay + live).
     events_sent_seq: u64,
+    /// Highest desktop-internal event seq already written to this socket.
+    desktop_sent_seq: u64,
     /// Session-revocation latch; once set, no further event frames may be
     /// written and the loop closes with a 1008.
     revoked: Arc<AtomicBool>,
     bus: Option<Arc<EventBus>>,
     connection_id: String,
+    desktop_internal: bool,
+    catalog_changes_bounded: bool,
+    terminal_watches: HashMap<String, TerminalWatchMode>,
 }
 
 enum ReadOutcome {
@@ -517,37 +891,118 @@ impl FrameReader {
     /// Write any queued live event frames (seq above `events_sent_seq`).
     /// Returns `false` when the socket write fails (connection is done).
     fn flush_pending_events(&mut self) -> bool {
-        let mut pending: Vec<(u64, String)> = Vec::new();
+        let mut pending: Vec<BusMessage> = Vec::new();
         if let Some(receiver) = &self.events_rx {
             while let Ok(item) = receiver.try_recv() {
                 pending.push(item);
             }
         }
-        for (seq, frame) in pending {
-            if seq <= self.events_sent_seq {
-                continue;
-            }
-            // Revocation wins over any broadcast already queued on the
-            // channel: the revoked client must not receive it.
+        for msg in pending {
             if self.revoked.load(Ordering::SeqCst) {
                 return false;
             }
-            let out_frame = if let Some(bus) = &self.bus
-                && let Ok(parsed) = serde_json::from_str::<Value>(&frame)
-                && let Some(event) = parsed.get("event")
-            {
-                let Some(filtered) = filter_outbound_event(bus, &self.connection_id, event) else {
+            match msg {
+                BusMessage::Shared(seq, event) => {
+                    if seq <= self.events_sent_seq {
+                        continue;
+                    }
+                    if let Some(bus) = &self.bus {
+                        let Some((filtered, omitted)) = filter_outbound_event_v3(
+                            bus,
+                            &self.connection_id,
+                            &event,
+                            self.desktop_internal,
+                            self.catalog_changes_bounded,
+                        ) else {
+                            self.events_sent_seq = seq;
+                            continue;
+                        };
+                        let mut frame = json!({
+                            "type": "event",
+                            "seq": seq,
+                            "space": "loopback",
+                            "event": filtered,
+                        });
+                        if !omitted.is_empty()
+                            && let Some(obj) = frame.as_object_mut()
+                        {
+                            obj.insert("omittedRuntimeThreadIds".to_owned(), json!(omitted));
+                        }
+                        if write_text_frame(&mut self.stream, &frame.to_string()).is_err() {
+                            return false;
+                        }
+                    }
                     self.events_sent_seq = seq;
-                    continue;
-                };
-                json!({ "type": "event", "seq": seq, "event": filtered }).to_string()
-            } else {
-                frame
-            };
-            if write_text_frame(&mut self.stream, &out_frame).is_err() {
-                return false;
+                }
+                BusMessage::Desktop(dseq, event) => {
+                    if !self.desktop_internal || dseq <= self.desktop_sent_seq {
+                        continue;
+                    }
+                    let frame = json!({
+                        "type": "desktop-event",
+                        "seq": dseq,
+                        "space": "ipc",
+                        "event": event,
+                    })
+                    .to_string();
+                    if write_text_frame(&mut self.stream, &frame).is_err() {
+                        return false;
+                    }
+                    self.desktop_sent_seq = dseq;
+                }
+                BusMessage::TerminalOutput(event) => {
+                    let Some(thread_id) = event.get("threadId").and_then(Value::as_str) else {
+                        continue;
+                    };
+                    let Some(mode) = self.terminal_watches.get(thread_id) else {
+                        continue;
+                    };
+                    let data = event.get("data").and_then(Value::as_str).unwrap_or("");
+                    let out = match mode {
+                        TerminalWatchMode::Legacy => json!({
+                            "type": "terminal-output",
+                            "id": thread_id,
+                            "data": data,
+                        }),
+                        TerminalWatchMode::Reliable {
+                            watch_id,
+                            generation,
+                        } => {
+                            let to_cursor = event
+                                .get("outputLength")
+                                .and_then(Value::as_u64)
+                                .unwrap_or(0);
+                            let utf16_len = u64::try_from(data.encode_utf16().count()).unwrap_or(0);
+                            let from_cursor = to_cursor.saturating_sub(utf16_len);
+                            let gen_str = event
+                                .get("terminalInstanceId")
+                                .and_then(Value::as_str)
+                                .or(generation.as_deref())
+                                .unwrap_or("");
+                            let mut cs = Map::new();
+                            cs.insert("version".to_owned(), json!(1));
+                            cs.insert("watchId".to_owned(), json!(watch_id));
+                            cs.insert("generation".to_owned(), json!(gen_str));
+                            cs.insert("fromCursor".to_owned(), json!(from_cursor));
+                            cs.insert("toCursor".to_owned(), json!(to_cursor));
+                            if let Some(cols) = event.get("terminalColumns")
+                                && !cols.is_null()
+                            {
+                                cs.insert("terminalColumns".to_owned(), cols.clone());
+                            }
+                            json!({
+                                "type": "terminal-output",
+                                "id": thread_id,
+                                "data": data,
+                                "cursorSync": Value::Object(cs),
+                            })
+                        }
+                    };
+                    if write_text_frame(&mut self.stream, &out.to_string()).is_err() {
+                        return false;
+                    }
+                }
             }
-            self.events_sent_seq = seq;
         }
         true
     }
@@ -911,6 +1366,7 @@ mod tests {
                 ReplayCursor {
                     after_seq,
                     declared_epoch,
+                    last_desktop_seq: None,
                 },
                 revocation,
             );

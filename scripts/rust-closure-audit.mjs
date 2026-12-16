@@ -29,7 +29,7 @@ const TEST_FILE_RE =
  * Pre-migration gaps that are expected on the current master and the phase
  * that closes each one. Keep this list honest: an entry disappears when the
  * phase lands, not when the audit becomes inconvenient. Phase 5 closed the
- * last entry: `src/host/hostd/HostdClient.ts` launches `poracode-hostd`.
+ * last entry: `src/shared/host/hostd/HostdClient.ts` launches `poracode-hostd`.
  */
 export const PHASE_ALLOWLIST = Object.freeze({});
 
@@ -138,7 +138,7 @@ export const ROLLOUT_FLAGS = Object.freeze([
 ]);
 
 /** TypeScript modules that are part of the migration surface but not shipped. */
-export const MIGRATION_SURFACE_MODULES = Object.freeze(["src/host/db/writerHandoffExecutor.ts"]);
+export const MIGRATION_SURFACE_MODULES = Object.freeze([]);
 
 const ENDGAME_DOC = ".agents/docs/rust-migration-endgame.md";
 

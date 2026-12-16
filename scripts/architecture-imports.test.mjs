@@ -123,81 +123,81 @@ void test("scanner ignores member calls, method signatures, regex bodies and tem
 
 void test("type-erasure evidence separates import type queries from runtime dynamic imports", () => {
   const { graph } = fixtureGraph({
-    "src/host/runtime.ts": 'export const value = await import("@/host/target");\n',
-    "src/host/query.ts":
-      'export type Query = import("@/host/target").Target;\nexport type Also = typeof import("@/host/target");\n',
-    "src/host/target.ts": "export interface Target { x: number }\n",
+    "src/server/runtime.ts": 'export const value = await import("@/server/target");\n',
+    "src/server/query.ts":
+      'export type Query = import("@/server/target").Target;\nexport type Also = typeof import("@/server/target");\n',
+    "src/server/target.ts": "export interface Target { x: number }\n",
   });
-  assert.equal(findEdge(graph, "src/host/runtime.ts", "src/host/target.ts").typeOnly, false);
-  assert.equal(findEdge(graph, "src/host/query.ts", "src/host/target.ts").typeOnly, true);
+  assert.equal(findEdge(graph, "src/server/runtime.ts", "src/server/target.ts").typeOnly, false);
+  assert.equal(findEdge(graph, "src/server/query.ts", "src/server/target.ts").typeOnly, true);
 });
 
 void test("resolver handles alias, extensions, barrels, workspace and builtins", () => {
   const root = writeFixture(tempDir(), {
-    "src/host/db.ts": "export const db = 1;\n",
-    "src/host/db/connection.ts": "export const connection = 1;\n",
-    "src/host/db/index.ts": 'export * from "./connection";\n',
-    "src/host/data.json": '{"ok":true}\n',
-    "src/host/importer.ts": "",
+    "src/server/db.ts": "export const db = 1;\n",
+    "src/server/db/connection.ts": "export const connection = 1;\n",
+    "src/server/db/index.ts": 'export * from "./connection";\n',
+    "src/server/data.json": '{"ok":true}\n',
+    "src/server/importer.ts": "",
   });
   const resolver = createResolver({ rootDir: root });
-  const from = join(root, "src/host/importer.ts");
-  assert.equal(resolver.resolve("@/host/db", from).path, join(root, "src/host/db.ts"));
+  const from = join(root, "src/server/importer.ts");
+  assert.equal(resolver.resolve("@/server/db", from).path, join(root, "src/server/db.ts"));
   assert.equal(
-    resolver.resolve("@/host/db/connection", from).path,
-    join(root, "src/host/db/connection.ts"),
+    resolver.resolve("@/server/db/connection", from).path,
+    join(root, "src/server/db/connection.ts"),
   );
-  assert.equal(resolver.resolve("./db", from).path, join(root, "src/host/db.ts"));
-  assert.equal(resolver.resolve("./data.json", from).path, join(root, "src/host/data.json"));
+  assert.equal(resolver.resolve("./db", from).path, join(root, "src/server/db.ts"));
+  assert.equal(resolver.resolve("./data.json", from).path, join(root, "src/server/data.json"));
   assert.equal(resolver.resolve("node:fs", from).kind, "builtin");
   assert.equal(resolver.resolve("electron", from).kind, "external");
   assert.equal(resolver.resolve("./missing", from).reason, "unresolved-relative");
   // Absolute alias targets use the platform form, such as a Windows drive path.
   assert.equal(
-    resolver.resolve(join(root, "src/host/db.ts"), from).path,
-    join(root, "src/host/db.ts"),
+    resolver.resolve(join(root, "src/server/db.ts"), from).path,
+    join(root, "src/server/db.ts"),
   );
 });
 
 void test("resolver maps .js specifiers onto .ts sources", () => {
   const root = writeFixture(tempDir(), {
-    "src/host/mod.ts": "export const mod = 1;\n",
-    "src/host/importer.ts": "",
+    "src/server/mod.ts": "export const mod = 1;\n",
+    "src/server/importer.ts": "",
   });
   const resolver = createResolver({ rootDir: root });
-  const resolved = resolver.resolve("./mod.js", join(root, "src/host/importer.ts"));
+  const resolved = resolver.resolve("./mod.js", join(root, "src/server/importer.ts"));
   assert.equal(resolved.kind, "file");
-  assert.equal(resolved.path, join(root, "src/host/mod.ts"));
+  assert.equal(resolved.path, join(root, "src/server/mod.ts"));
 });
 
 void test("forbidden electron edge is a hard violation with a file:line chain", () => {
   const { graph } = fixtureGraph({
-    "src/host/bad.ts": 'import { app } from "electron";\nexport const a = app;\n',
+    "src/server/bad.ts": 'import { app } from "electron";\nexport const a = app;\n',
   });
   const audit = auditBoundaries(graph);
   assert.equal(audit.hardViolations, 1);
   const violation = audit.violations[0];
   assert.equal(violation.severity, "violation");
-  assert.equal(violation.from, "src/host/bad.ts");
+  assert.equal(violation.from, "src/server/bad.ts");
   assert.equal(violation.line, 1);
   assert.equal(violation.chain[0].to, "external:electron");
 });
 
 void test("type-only electron and src/main imports stay allowed", () => {
   const { graph } = fixtureGraph({
-    "src/host/typed.ts":
+    "src/server/typed.ts":
       'import type { WebContents } from "electron";\nimport type { MainThing } from "@/main/thing";\nexport type Both = [WebContents, MainThing];\n',
     "src/main/thing.ts": "export interface MainThing { x: number }\n",
   });
   const audit = auditBoundaries(graph);
   assert.equal(audit.violations.length, 0);
-  assert.equal(findEdge(graph, "src/host/typed.ts", "external:electron").typeOnly, true);
-  assert.equal(findEdge(graph, "src/host/typed.ts", "src/main/thing.ts").typeOnly, true);
+  assert.equal(findEdge(graph, "src/server/typed.ts", "external:electron").typeOnly, true);
+  assert.equal(findEdge(graph, "src/server/typed.ts", "src/main/thing.ts").typeOnly, true);
 });
 
 void test("lazy import of electron from a shared root is a hard violation", () => {
   const { graph } = fixtureGraph({
-    "src/host/lazy.ts": 'export async function load() {\n  return await import("electron");\n}\n',
+    "src/server/lazy.ts": 'export async function load() {\n  return await import("electron");\n}\n',
   });
   const audit = auditBoundaries(graph);
   assert.equal(audit.hardViolations, 1);
@@ -206,28 +206,28 @@ void test("lazy import of electron from a shared root is a hard violation", () =
 
 void test("worker URL entries and their electron dependency are reported", () => {
   const { graph } = fixtureGraph({
-    "src/host/entry.ts":
+    "src/server/entry.ts":
       'export const worker = new Worker(new URL("./worker.ts", import.meta.url));\n',
-    "src/host/worker.ts": 'import { ipcMain } from "electron";\nexport const x = ipcMain;\n',
+    "src/server/worker.ts": 'import { ipcMain } from "electron";\nexport const x = ipcMain;\n',
   });
-  const urlEdge = findEdge(graph, "src/host/entry.ts", "src/host/worker.ts");
+  const urlEdge = findEdge(graph, "src/server/entry.ts", "src/server/worker.ts");
   assert.equal(urlEdge.kind, "url-asset");
   assert.equal(urlEdge.occurrences[0].worker, true);
   const audit = auditBoundaries(graph);
   assert.equal(audit.hardViolations, 1);
-  assert.equal(audit.violations[0].from, "src/host/worker.ts");
+  assert.equal(audit.violations[0].from, "src/server/worker.ts");
 });
 
 void test("transitive host -> main implementation -> electron yields a chain", () => {
   const { graph } = fixtureGraph({
-    "src/backend/consumer.ts": 'import { z } from "@/main/impl";\nexport const v = z;\n',
+    "src/server/consumer.ts": 'import { z } from "@/main/impl";\nexport const v = z;\n',
     "src/main/impl.ts": 'import { app } from "electron";\nexport const z = app;\n',
   });
   const audit = auditBoundaries(graph);
-  const migration = audit.violations.find((entry) => entry.from === "src/backend/consumer.ts");
+  const migration = audit.violations.find((entry) => entry.from === "src/server/consumer.ts");
   assert.equal(migration.severity, "migration");
   assert.equal(migration.targetClass, "implementation");
-  const chains = findElectronChains(graph, ["src/backend/consumer.ts"]);
+  const chains = findElectronChains(graph, ["src/server/consumer.ts"]);
   assert.equal(chains.length, 1);
   assert.deepEqual(
     chains[0].path.map((hop) => hop.to),
@@ -237,41 +237,41 @@ void test("transitive host -> main implementation -> electron yields a chain", (
 
 void test("compatibility re-exports are classified apart from real implementation ownership", () => {
   const { graph } = fixtureGraph({
-    "src/main/db.ts": 'export * from "@/host/db";\n',
-    "src/host/db.ts": "export const db = 1;\n",
-    "src/backend/uses-barrel.ts": 'import { db } from "@/main/db";\nexport const v = db;\n',
-    "src/backend/uses-impl.ts": 'import { v } from "@/main/thing";\nexport const w = v;\n',
+    "src/main/db.ts": 'export * from "@/shared/db";\n',
+    "src/shared/db.ts": "export const db = 1;\n",
+    "src/server/uses-barrel.ts": 'import { db } from "@/main/db";\nexport const v = db;\n',
+    "src/server/uses-impl.ts": 'import { v } from "@/main/thing";\nexport const w = v;\n',
     "src/main/thing.ts": "export const v = 1;\n",
   });
   assert.equal(graph.nodes.get("src/main/db.ts").compatibilityReexport, true);
   assert.equal(graph.nodes.get("src/main/db.ts").barrel, true);
   assert.equal(graph.nodes.get("src/main/thing.ts").barrel, false);
   const audit = auditBoundaries(graph);
-  const barrelEdge = audit.violations.find((entry) => entry.from === "src/backend/uses-barrel.ts");
+  const barrelEdge = audit.violations.find((entry) => entry.from === "src/server/uses-barrel.ts");
   assert.equal(barrelEdge.severity, "compat-reexport");
-  assert.equal(barrelEdge.finalOwner, "src/host/db.ts");
+  assert.equal(barrelEdge.finalOwner, "src/shared/db.ts");
   assert.deepEqual(
     barrelEdge.chain.map((hop) => hop.to),
-    ["src/main/db.ts", "src/host/db.ts"],
+    ["src/main/db.ts", "src/shared/db.ts"],
   );
-  const implEdge = audit.violations.find((entry) => entry.from === "src/backend/uses-impl.ts");
+  const implEdge = audit.violations.find((entry) => entry.from === "src/server/uses-impl.ts");
   assert.equal(implEdge.severity, "migration");
   assert.equal(implEdge.targetClass, "implementation");
 });
 
 void test("computed specifiers are unresolved dynamic ambiguity, never proof of absence", () => {
   const { graph } = fixtureGraph({
-    "src/host/dynamic.ts": 'const name = "target";\nexport const mod = await import(name);\n',
-    "src/host/only-computed-target.ts": "export const orphan = 1;\n",
+    "src/server/dynamic.ts": 'const name = "target";\nexport const mod = await import(name);\n',
+    "src/server/only-computed-target.ts": "export const orphan = 1;\n",
   });
   const computed = graph.unresolved.filter((entry) => entry.reason === "computed-specifier");
   assert.equal(computed.length, 1);
-  assert.equal(computed[0].from, "src/host/dynamic.ts");
+  assert.equal(computed[0].from, "src/server/dynamic.ts");
   assert.equal(computed[0].ambiguous, true);
   assert.equal(computed[0].specifier, undefined);
   const inventory = buildInventory(graph);
   const orphan = inventory.deletionCandidates.find(
-    (entry) => entry.module === "src/host/only-computed-target.ts",
+    (entry) => entry.module === "src/server/only-computed-target.ts",
   );
   if (orphan) {
     assert.equal(orphan.requiresManualConfirmation, true);
@@ -282,26 +282,26 @@ void test("computed specifiers are unresolved dynamic ambiguity, never proof of 
 
 void test("consumers list includes runtime, type-only and mocked test references", () => {
   const { graph } = fixtureGraph({
-    "src/host/service.ts": "export const service = 1;\n",
-    "src/backend/consumer.ts":
-      'import { service } from "@/host/service";\nexport const v = service;\n',
-    "src/backend/typed.ts":
-      'import type { Service } from "@/host/service";\nexport type S = Service;\n',
-    "src/backend/consumer.test.ts":
-      'vi.mock("@/host/service", () => ({}));\nimport "@/host/service";\n',
+    "src/shared/service.ts": "export const service = 1;\n",
+    "src/server/consumer.ts":
+      'import { service } from "@/shared/service";\nexport const v = service;\n',
+    "src/server/typed.ts":
+      'import type { Service } from "@/shared/service";\nexport type S = Service;\n',
+    "src/server/consumer.test.ts":
+      'vi.mock("@/shared/service", () => ({}));\nimport "@/shared/service";\n',
   });
-  const consumers = findConsumers(graph, "src/host/service.ts");
+  const consumers = findConsumers(graph, "src/shared/service.ts");
   assert.deepEqual(
     consumers.map((consumer) => `${consumer.from}:${consumer.typeOnly}:${consumer.kind}`),
     [
-      "src/backend/consumer.test.ts:false:test-mock",
-      "src/backend/consumer.test.ts:false:side-effect",
-      "src/backend/consumer.ts:false:static",
-      "src/backend/typed.ts:true:static",
+      "src/server/consumer.test.ts:false:test-mock",
+      "src/server/consumer.test.ts:false:side-effect",
+      "src/server/consumer.ts:false:static",
+      "src/server/typed.ts:true:static",
     ],
   );
   const mocked = consumers.find((consumer) => consumer.kind === "test-mock");
-  assert.equal(mocked.from, "src/backend/consumer.test.ts");
+  assert.equal(mocked.from, "src/server/consumer.test.ts");
   assert.equal(mocked.test, true);
 });
 
@@ -363,7 +363,6 @@ void test("real repository resolves the E1 tooling inputs structurally", () => {
   // The managed host serves database reads. Catch both missing entry
   // points and accidental reintroduction of the Node database worker.
   assert.deepEqual(entries.entries.map(({ name }) => name).sort(), [
-    "backendHost",
     "claudeSdkProbeWorker",
     "commandCodeMcpMod",
     "cursorSdkWorker",
@@ -382,11 +381,11 @@ void test("real repository resolves the E1 tooling inputs structurally", () => {
   assert.ok(entries.manifestNames.includes("server"));
   const resolver = createResolver({ rootDir: repoRoot });
   const resolved = resolver.resolve(
-    "@/host/supervisor/SupervisorClient",
-    join(repoRoot, "src/backend/BackendHostCore.ts"),
+    "@/shared/host/hostd/HostdClient",
+    join(repoRoot, "src/server/createHeadlessRemoteHost.ts"),
   );
   assert.equal(resolved.kind, "file");
-  assert.equal(resolved.path, join(repoRoot, "src/host/supervisor/SupervisorClient.ts"));
+  assert.equal(resolved.path, join(repoRoot, "src/shared/host/hostd/HostdClient.ts"));
 });
 
 void test("public analyzer API and constant contract survive the support-module split", async () => {
@@ -437,17 +436,17 @@ void test("public analyzer API and constant contract survive the support-module 
 
 void test("literal source paths to process entry points are reference roots, not dead files", () => {
   const { graph } = fixtureGraph({
-    "src/backend/register.mjs": "export const registered = true;\n",
-    "src/backend/consumer.test.ts":
-      'import { resolve } from "node:path";\nconst entry = resolve("src/backend/register.mjs");\nexport const e = entry;\n',
+    "src/server/register.mjs": "export const registered = true;\n",
+    "src/server/consumer.test.ts":
+      'import { resolve } from "node:path";\nconst entry = resolve("src/server/register.mjs");\nexport const e = entry;\n',
   });
   const inventory = buildInventory(graph);
   assert.deepEqual(
     inventory.roots.reference.map((entry) => `${entry.source} -> ${entry.path}`),
-    ["src/backend/consumer.test.ts -> src/backend/register.mjs"],
+    ["src/server/consumer.test.ts -> src/server/register.mjs"],
   );
   assert.equal(
-    inventory.deletionCandidates.find((entry) => entry.module === "src/backend/register.mjs"),
+    inventory.deletionCandidates.find((entry) => entry.module === "src/server/register.mjs"),
     undefined,
   );
 });

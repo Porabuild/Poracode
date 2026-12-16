@@ -4,7 +4,7 @@ import { createServer as createTlsServer, type TLSSocket } from "node:tls";
 import { once } from "node:events";
 import { gzipSync } from "node:zlib";
 import { afterEach, describe, it, expect } from "vitest";
-import { generateSelfSignedTlsMaterial } from "@/host/remote/server/tlsMaterial";
+import { generateSelfSignedTlsMaterial } from "@/shared/host/remote/server/tlsMaterial";
 import { closePinnedHttpsAgents, pinnedHttpsFetch } from "./pinnedHttpsFetch";
 
 /**

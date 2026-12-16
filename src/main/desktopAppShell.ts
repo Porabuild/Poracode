@@ -15,34 +15,35 @@ import { defaultSharedSettings, type SharedSettings } from "@/shared/settings";
 import { configureSecretStorageKey } from "@/shared/secretStorage";
 import { createWindowsJobObjectOwner } from "./windowsNativeJobObject";
 import { captureMainException } from "./diagnostics/sentry";
+import { tryResolveHostdBinary } from "@/shared/native/hostdBinary";
 import { installLocalFileProtocolHandler } from "./attachments/localFiles";
 import { installPickerProtocolHandler } from "./browser";
 import { startUsageLoginCookieMirror } from "./usageLogin/UsageLoginCookieMirror";
-import { readSharedSettingsFile } from "@/host/sharedSettingsFile";
+import { readSharedSettingsFile } from "@/shared/host/sharedSettingsFile";
 import { shouldStartMinimized, syncWindowsStartupRegistration } from "./startupSettings";
 import { shouldPreventScreenLock, shouldPreventSystemSleep } from "./sleepPolicy";
 import { safeStorageHealth } from "./safeStorageHealth";
 import { transformNativeCredentialKey } from "./backend/nativeCredentialCodec";
 import { desktopApp, isDev, requirePoracodePaths } from "./desktopAppState";
-import type { HostOwnerLease } from "@/backend/ownership/hostOwnerLease";
+import type { HostOwnerLease } from "@/shared/hostOwnership/hostOwnerLease";
 import {
   getOwnedSecretStorageKey,
   type NativeSecretCodec,
-} from "@/backend/ownership/ownedSecretKey";
+} from "@/shared/hostOwnership/ownedSecretKey";
 import {
   credStoreStatus,
   tryResolveCredStoreBinary,
   type CredStoreCallOptions,
-} from "@/backend/ownership/rustCredStore";
+} from "@/shared/hostOwnership/rustCredStore";
 import {
   cutoverCredentialsToNativeOnly,
   migrateCredentialsToDualReady,
-} from "@/backend/ownership/credentialMigration";
-import { readCredentialMigrationJournal } from "@/backend/ownership/credentialMigrationJournal";
+} from "@/shared/hostOwnership/credentialMigration";
+import { readCredentialMigrationJournal } from "@/shared/hostOwnership/credentialMigrationJournal";
 import {
   readHostCredentialState,
   writeHostCredentialState,
-} from "@/backend/ownership/hostCredentialState";
+} from "@/shared/hostOwnership/hostCredentialState";
 import type { NativeThreadActivityChange } from "@/shared/backendHostProtocol";
 
 // setLoginItemSettings writes the HKCU Run registry key on Windows; skip it
@@ -182,10 +183,14 @@ function bundledOrResourcesDir(resource: string): string {
 }
 
 export function resolveDesktopResourceDirs(): DesktopResourceDirs {
+  const backendHostPath = tryResolveHostdBinary();
+  if (!backendHostPath) {
+    throw new Error("Could not locate the poracode-hostd binary.");
+  }
   return {
     mainBundleDir: __dirname,
     supervisorPath: join(__dirname, "supervisor.cjs"),
-    backendHostPath: join(__dirname, "backendHost.cjs"),
+    backendHostPath,
     remoteHttpBridgePath: join(__dirname, "remoteHttpBridge.cjs"),
     wslHelpersDir: bundledOrResourcesDir("wsl-helpers"),
     bundledSkillsDir: bundledOrResourcesDir("skills"),

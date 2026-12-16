@@ -1,7 +1,7 @@
 import { once } from "node:events";
 import type { Readable } from "node:stream";
 import { describe, expect, it } from "vitest";
-import { tryResolveHostdBinary } from "@/host/hostd/HostdClient";
+import { tryResolveHostdBinary } from "@/shared/host/hostd/HostdClient";
 import { startProviderTransport } from "@/shared/native/providerTransportClient";
 import { PI_TRANSPORT } from "@/supervisor/agents/pi/rpcClient";
 

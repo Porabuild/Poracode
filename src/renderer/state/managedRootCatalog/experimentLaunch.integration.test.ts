@@ -1,7 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { RemoteClientError, RemoteDesktopClient } from "@/shared/remote/client";
-import type { RemoteExperimentAuthority } from "@/host/remote/remoteAccessServerTypes";
-import { getSqlite } from "@/host/db/connection";
 import { useAppStore } from "@/renderer/state/appStore";
 import { useExperimentStore } from "@/renderer/state/experimentStore";
 import { useSharedSettings } from "@/renderer/state/sharedSettingsStore";
@@ -14,11 +12,13 @@ import {
 import { __resetManagedRootLaunchMetadataCapabilityForTest } from "@/renderer/state/managedRootCatalog/rootLaunchMetadataCapability";
 import {
   activate,
+  getSqlite,
   hostThreadRow,
   setupManagedRootFixture,
   supervisorTrace,
   teardownManagedRootFixture,
   type FixtureOverrides,
+  type RemoteExperimentAuthority,
 } from "./managedRootFixture";
 
 /**

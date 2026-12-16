@@ -8,7 +8,7 @@ import { relayBinaryMessageLimit } from "@/shared/remote/relayLimits";
 import {
   ForwardOriginPolicy,
   isForwardOriginAuthority,
-} from "@/host/remote/portForward/forwardOrigin";
+} from "@/shared/host/remote/portForward/forwardOrigin";
 import {
   DEFAULT_RELAY_MAX_BODY_BYTES,
   isRelayThreadRemovalRequest,

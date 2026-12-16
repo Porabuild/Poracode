@@ -3,12 +3,12 @@ export { BrowserMcpIngress, type BrowserMcpIngressInfo } from "./BrowserMcpIngre
 export {
   ChromeBridgeServer,
   type ChromeBridgeInfo,
-} from "@/host/browser/external/ChromeBridgeServer";
+} from "@/main/browser-host/external/ChromeBridgeServer";
 export {
   ChromeMcpIngress,
   type ChromeMcpIngressInfo,
-} from "@/host/browser/external/ChromeMcpIngress";
-export type { ExternalChromeConnection } from "@/host/browser/external/ExternalChromeConnection";
+} from "@/main/browser-host/external/ChromeMcpIngress";
+export type { ExternalChromeConnection } from "@/main/browser-host/external/ExternalChromeConnection";
 export {
   installPickerProtocolHandler,
   registerPickerProtocolScheme,

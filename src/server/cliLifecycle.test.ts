@@ -2,10 +2,13 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { HeadlessCompositionShutdownError } from "./headlessRemoteComposition";
 import { runCli } from "./cli";
 import { ensureDeclaredAssetsDir } from "./testDeclaredAssets";
-import type { HeadlessRemoteHost, HeadlessRemoteHostOptions } from "./createHeadlessRemoteHost";
+import {
+  HeadlessCompositionShutdownError,
+  type HeadlessRemoteHost,
+  type HeadlessRemoteHostOptions,
+} from "./createHeadlessRemoteHost";
 
 const fixture = vi.hoisted(() => ({
   createHost:
@@ -17,9 +20,13 @@ const fixture = vi.hoisted(() => ({
   stopDiagnostics: vi.fn<() => Promise<void>>(async () => undefined),
 }));
 
-vi.mock("./createHeadlessRemoteHost", () => ({
-  createHeadlessRemoteHost: fixture.createHost,
-}));
+vi.mock("./createHeadlessRemoteHost", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("./createHeadlessRemoteHost")>();
+  return {
+    ...actual,
+    createHeadlessRemoteHost: fixture.createHost,
+  };
+});
 vi.mock("@/shared/diagnostics/nodePerformanceDiagnostics", () => ({
   startNodePerformanceDiagnostics: () => ({ stop: fixture.stopDiagnostics }),
 }));

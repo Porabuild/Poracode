@@ -18,7 +18,7 @@ import {
   createProfileClients,
   type DeviceCredential,
 } from "./helpers/profileClientFactory.ts";
-import { DEFAULT_MAX_SOCKETS_PER_PRINCIPAL } from "../../src/host/remote/server/principalAdmission.ts";
+const DEFAULT_MAX_SOCKETS_PER_PRINCIPAL = 16;
 import { HostLoadSampler } from "./helpers/hostLoadSampler.ts";
 import { buildMetricsArtifact } from "./helpers/profileMetrics.ts";
 import {
@@ -380,14 +380,14 @@ describe.skipIf(!entrypoint)(
           "credentials the budget requires. N measures connection concurrency, " +
           "not provisioned devices.",
         connectionAdmission: {
-          source: "src/host/remote/server/principalAdmission.ts DEFAULT_MAX_SOCKETS_PER_PRINCIPAL",
+          source: "native/hostd per-principal socket admission DEFAULT_MAX_SOCKETS_PER_PRINCIPAL",
           maxSocketsPerPrincipal: DEFAULT_MAX_SOCKETS_PER_PRINCIPAL,
           behavior:
             "Intentional overload guard: the 17th concurrent socket on one device " +
             "credential is a typed 429 (principal_busy) with a Retry-After hint.",
         },
         tokenExchangeRateLimit: {
-          source: "src/host/remote/server/security.ts DEFAULT_TOKEN_EXCHANGE_RATE_LIMIT",
+          source: "native/hostd token exchange rate limit",
           maxAttempts: 20,
           windowMs: 300_000,
         },

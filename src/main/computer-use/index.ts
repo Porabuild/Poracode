@@ -2,6 +2,6 @@ export {
   ComputerUseMcpIngress,
   type ComputerUseActivityEvent,
   type ComputerUseMcpIngressInfo,
-} from "@/host/computer-use/ComputerUseMcpIngress";
+} from "@/main/computer-use-host/ComputerUseMcpIngress";
 export { ComputerUseDesktopOverlay } from "./ComputerUseDesktopOverlay";
-export { resolveComputerUseHelperBinaryPath } from "@/host/computer-use/drivers";
+export { resolveComputerUseHelperBinaryPath } from "@/shared/host/computer-use/drivers";

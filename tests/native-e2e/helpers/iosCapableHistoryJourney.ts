@@ -111,7 +111,7 @@ import {
   portsForSlot,
 } from "../harness/runDirectory.ts";
 import { ProcessCleanup } from "../harness/processCleanup.ts";
-import { resolveHostRootPaths } from "@/backend/ownership/hostRootPaths";
+import { resolveHostRootPaths } from "@/shared/hostOwnership/hostRootPaths";
 import { resolvePoracodePaths } from "@/shared/poracodePaths";
 import { acpGenericKind } from "@/shared/contracts/agentInstance";
 import {

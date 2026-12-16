@@ -13,7 +13,7 @@ import {
   classifyRendererProcessGone,
   type RendererProcessGoneIntent,
 } from "./diagnostics/processGone";
-import { readSharedSettingsFile } from "@/host/sharedSettingsFile";
+import { readSharedSettingsFile } from "@/shared/host/sharedSettingsFile";
 import { createMainWindow } from "./window/createMainWindow";
 import type { SideChatBootstrap } from "@/shared/ipc/sideChat";
 import type { ThreadWindowBootstrap, ThreadWindowNavigation } from "@/shared/ipc/threadWindow";

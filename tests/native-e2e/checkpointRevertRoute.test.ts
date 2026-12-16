@@ -1,12 +1,8 @@
-import { dbAppendThreadCompletedTurn } from "../../src/host/db/runtimeMutations.testFixtures";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import type { Thread } from "../../src/shared/contracts";
-import { applyThreadRuntimeEventsNow } from "../../src/host/db/runtimeItemsWriter.testFixtures";
-import { executeDatabaseRead } from "../../src/host/db/databaseReadOperations.testFixtures";
-import { closeDatabase, initDatabase } from "../../src/host/db/connection";
-import { dbGetProjects } from "../../src/host/db/projectsThreads.testFixtures";
-import { dbUpsertThread } from "../../src/host/db/threadWrites.testFixtures";
+import { runRustWriterBatchSync } from "../../src/shared/host/db/rustWriter.ts";
+import { SqliteDatabase } from "../../src/shared/sqliteCompat.ts";
 import { ProcessCleanup } from "./harness/processCleanup";
 import { startRealHost, type RealHostHandle } from "./harness/realHost";
 import { findRepoRoot } from "./harness/paths";
@@ -49,18 +45,18 @@ describe("compound checkpoint revert route (real host)", () => {
     host = undefined;
     await cleanup?.shutdown("test-end");
     cleanup = undefined;
-    closeDatabase();
   });
 
   function seedGuiThread(dbPath: string): void {
-    // A fixture connection must not migrate the live database or arm a
-    // competing persistence epoch. Seed committed rows directly.
-    const fixture = initDatabase(dbPath, { schemaMode: "validate" });
+    const fixture = new SqliteDatabase(dbPath);
     try {
       const owner = fixture.prepare("SELECT epoch,armed FROM runtime_persistence_epoch WHERE id=1");
       const original = owner.get();
       expect(original).toMatchObject({ armed: 1 });
-      const projectId = dbGetProjects()[0]!.id;
+      const [catalog] = runRustWriterBatchSync(dbPath, [
+        { op: "read_legacy_shell_catalog", params: {} },
+      ]) as [{ projects: Array<{ id: string }> }];
+      const projectId = catalog.projects[0]!.id;
       const now = new Date().toISOString();
       const thread: Thread = {
         id: THREAD_ID,
@@ -78,38 +74,55 @@ describe("compound checkpoint revert route (real host)", () => {
         createdAt: now,
         updatedAt: now,
       };
-      dbUpsertThread(thread, 0);
       const itemIds = ["revert-item-1", "revert-item-2", "revert-item-3", "revert-item-4"];
-      for (const [index, itemId] of itemIds.entries()) {
-        applyThreadRuntimeEventsNow(THREAD_ID, [
-          {
-            type: "item.started",
+      runRustWriterBatchSync(dbPath, [
+        { op: "upsert_thread", params: { thread, sortOrder: 0 } },
+        ...itemIds.map((itemId, index) => ({
+          op: "apply_thread_runtime_events",
+          params: {
             threadId: THREAD_ID,
-            itemId,
-            itemType: index % 2 === 0 ? "user_message" : "assistant_message",
+            events: [
+              {
+                type: "item.started",
+                threadId: THREAD_ID,
+                itemId,
+                itemType: index % 2 === 0 ? "user_message" : "assistant_message",
+              },
+              {
+                type: "item.completed",
+                threadId: THREAD_ID,
+                itemId,
+                payload: { content: [{ kind: "text", text: `${itemId} body` }] },
+              },
+            ],
           },
-          {
-            type: "item.completed",
+        })),
+        {
+          op: "append_thread_completed_turn",
+          params: {
             threadId: THREAD_ID,
-            itemId,
-            payload: { content: [{ kind: "text", text: `${itemId} body` }] },
+            turn: {
+              startedAt: "2026-09-10T00:00:00.000Z",
+              endedAt: "2026-09-10T00:00:30.000Z",
+              anchorItemId: "revert-item-2",
+            },
           },
-        ]);
-      }
-      // Two completed turns anchored after the checkpoint item.
-      dbAppendThreadCompletedTurn(THREAD_ID, {
-        startedAt: "2026-09-10T00:00:00.000Z",
-        endedAt: "2026-09-10T00:00:30.000Z",
-        anchorItemId: "revert-item-2",
-      });
-      dbAppendThreadCompletedTurn(THREAD_ID, {
-        startedAt: "2026-09-10T00:01:00.000Z",
-        endedAt: "2026-09-10T00:01:30.000Z",
-        anchorItemId: "revert-item-4",
-      });
+        },
+        {
+          op: "append_thread_completed_turn",
+          params: {
+            threadId: THREAD_ID,
+            turn: {
+              startedAt: "2026-09-10T00:01:00.000Z",
+              endedAt: "2026-09-10T00:01:30.000Z",
+              anchorItemId: "revert-item-4",
+            },
+          },
+        },
+      ]);
       expect(owner.get()).toEqual(original);
     } finally {
-      closeDatabase();
+      fixture.close();
     }
   }
 
@@ -176,18 +189,10 @@ describe("compound checkpoint revert route (real host)", () => {
     expect(servedIds).toHaveLength(4);
 
     // The host database agrees with the served history.
-    initDatabase(dbPath, { schemaMode: "validate" });
-    try {
-      const dbIds = executeDatabaseRead("runtimePage", [
-        THREAD_ID,
-        undefined,
-        500,
-        undefined,
-      ]).items.map((item) => item.id);
-      expect(dbIds).toEqual(servedIds);
-    } finally {
-      closeDatabase();
-    }
+    const [page] = runRustWriterBatchSync(dbPath, [
+      { op: "read_thread_runtime_page", params: { threadId: THREAD_ID, limit: 500 } },
+    ]) as [{ items: Array<{ id: string }> }];
+    expect(page.items.map((item) => item.id)).toEqual(servedIds);
 
     // A different operation key on the same checkpoint resumes the compound:
     // the phases re-attempt (files restore still fails without a checkpoint),

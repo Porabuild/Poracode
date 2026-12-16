@@ -15,5 +15,5 @@ export {
   isKnownToolName,
   normalizeToolName,
   TOOLS,
-} from "@/host/browser/mcp/tools/specs";
+} from "@/main/browser-host/mcp/tools/specs";
 export type { McpToolResult, ToolContext, ToolSpec } from "./tools/types";

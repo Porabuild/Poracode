@@ -1,217 +1,185 @@
+import { spawn, type ChildProcess } from "node:child_process";
+import { randomUUID } from "node:crypto";
 import { existsSync } from "node:fs";
 import { join } from "node:path";
-import { HostOwnerController } from "@/backend/ownership/HostOwnerController";
-import { readHostCredentialState } from "@/backend/ownership/hostCredentialState";
-import { migrateHeadlessCredentialsToNativeOnly } from "@/backend/ownership/credentialMigration";
+import { awaitProcessTermination } from "@/shared/awaitProcessTermination";
+import { resolveBundledWebClientDir } from "@/shared/host/remote/bundledWebClient";
 import {
-  credStoreStatus,
-  tryResolveCredStoreBinary,
-  type CredStoreCallOptions,
-} from "@/backend/ownership/rustCredStore";
-import { resolvePoracodeBaseDir } from "@/shared/poracodePaths";
-import { configureSecretStorageKey } from "@/shared/secretStorage";
-import type { HostBuildIdentity } from "@/shared/hostControlProtocol";
+  HOST_ADMIN_PAIRING_DEFAULT_TTL_MS,
+  hostAdminRequest,
+  type HostAdminCommand,
+} from "@/shared/hostAdminProtocol";
+import { callHostControl } from "@/shared/hostOwnership/hostControlClient";
+import { readHostOwnerRecord } from "@/shared/hostOwnership/hostOwnerLease";
+import { resolveHostRootPaths, type HostRootPaths } from "@/shared/hostOwnership/hostRootPaths";
 import type { SupervisorEvent } from "@/shared/ipc";
-import type { ComposedHostServices } from "@/host/hostServices/composeHostServices";
-import type { RemoteAccessServer, RemoteAccessServerInfo } from "@/host/remote/RemoteAccessServer";
-import {
-  composeHeadlessRemoteHost,
-  HeadlessCompositionShutdownError,
-} from "./headlessRemoteComposition";
-export { resolveLocalProxyBase } from "./headlessProxyBase";
+import type { HostBuildIdentity } from "@/shared/hostControlProtocol";
+import { tryResolveHostdBinary } from "@/shared/native/hostdBinary";
+import { resolvePoracodeBaseDir } from "@/shared/poracodePaths";
+import { resolveLocalProxyBase } from "./headlessProxyBase";
 
-/**
- * Boots the remote-access server outside Electron.
- *
- * This is the headless counterpart to the desktop-managed backend: it owns
- * the profile lease, SQLite database and a lazily forked supervisor, then constructs the
- * **same** {@link RemoteAccessServer} the desktop uses. The desktop injects a browser
- * gateway and a renderer-dispatch callback; the headless host injects neither.
- * Both authorities compose the SAME host services
- * ({@link ../../host/hostServices/composeHostServices.ts}): SSH environments,
- * the Chrome bridge and the computer-use ingress are Electron-free, so a
- * standalone server constructs them whenever its install ships the inputs;
- * only the WebContentsView browser panel and overlays stay desktop-only.
- *
- * Without a renderer, the SQLite DB is the source of truth — remote thread
- * commands take the DB-backed path inside `RemoteAccessServer`
- * (`applyRemoteThreadCommand`), and renderer-only side effects are simply
- * unavailable (see {@link ../../docs/REMOTE_ARCHITECTURE.md}, Phase 2).
- */
+export { resolveLocalProxyBase };
+
+/** Partial construction failed and its runtime could not confirm shutdown. */
+export class HeadlessCompositionShutdownError extends AggregateError {
+  constructor(errors: unknown[]) {
+    super(
+      errors,
+      "Headless startup failed and runtime shutdown is unconfirmed; ownership is retained.",
+    );
+  }
+}
+
+export interface HeadlessServerInfo {
+  readonly host: string;
+  readonly port: number;
+  readonly httpBaseUrl: string;
+  readonly wsBaseUrl: string;
+  readonly localHttpBaseUrl: string;
+  readonly loopbackHttpBaseUrl: string;
+  readonly tlsEnabled: boolean;
+}
+
 export interface HeadlessRemoteHostOptions {
   readonly appVersion: string;
   readonly isDev?: boolean;
-  /** Path to the bundled `supervisor.cjs` the host should fork. */
   readonly supervisorPath: string;
   readonly sessionExportWorkerPath?: string;
-  /** Directory of in-WSL helper assets; forwarded to the supervisor for parity. */
   readonly wslHelpersDir: string;
-  /** Directory of app-bundled read-only skills; forwarded to the supervisor. */
   readonly bundledSkillsDir?: string;
-  /** Directory of app-bundled plugins; forwarded to the supervisor. */
   readonly bundledPluginsDir?: string;
-  /**
-   * Staged SSH agent-plugins directory (V5 plan 1.1). When present, the host
-   * composes the SAME `SshConnectionManager` the desktop uses (SSH
-   * capability `true`); runtime staging failures surface loudly on the first
-   * connect. Absence declares no SSH environments.
-   */
   readonly agentPluginsDir?: string;
-  /**
-   * Root of the staged computer-use helper binaries (V5 plan 1.1). When
-   * present and a binary resolves for this platform/arch, the host composes
-   * the computer-use MCP ingress; otherwise the capability stays `false`.
-   */
   readonly computerUseHelperRoot?: string;
-  /**
-   * Register the per-user Chrome native messaging host and publish this
-   * host's bridge token through it. The CLI sets it for production runs (or
-   * `PORACODE_CHROME_NATIVE_HOST=1`, see `chromeNativeHostEnabled`); fixtures
-   * leave it unset so they never write into the user's browser profiles.
-   */
   readonly registerChromeNativeHost?: boolean;
-  /** Explicit base64 32-byte key injection; absence uses the owned key file. */
   readonly environmentKey?: string;
-  /**
-   * D4: immutable build identity published on the authenticated status call.
-   * Absent computes it from the running bundle's layout.
-   */
   readonly buildIdentity?: HostBuildIdentity;
-  /**
-   * D4: start with remote admission held. The process opens its database (and
-   * runs pending migrations) and serves the local authenticated control
-   * surface, but does not start the remote listener until an authenticated
-   * `admit` proves the exact expected build. An upgrade candidate is started
-   * this way so a failed qualification can never have accepted user writes.
-   */
   readonly staging?: boolean;
-  /** In-process task owner: local authenticated administration without paired access or background jobs. */
   readonly localAdministrationOnly?: boolean;
-  /**
-   * Begin the process's bounded graceful drain. When provided, the owner
-   * answers the authenticated host-control `shutdown` operation with it
-   * (Windows cannot signal a drain); absent, that operation is unsupported.
-   */
   readonly requestShutdown?: () => void;
-  /** Bounded staging admission deadline; defaults to 15 minutes. */
   readonly stagingDeadlineMs?: number;
-  /** Profile namespace; the owned server root is its versioned sibling. */
   readonly baseDir?: string;
   readonly host?: string;
   readonly port?: number;
   readonly advertisedHost?: string;
   readonly pairingAppUrl?: string;
-  /**
-   * Ports a paired client may forward (Gate 6 shared allowlist; defaults to
-   * the curated dev-port list). Tests use this to admit ephemeral fixture
-   * ports; operators use it to scope the surface.
-   */
   readonly forwardablePorts?: readonly number[];
-  /** Close startup admission on cancellation; disposal still joins owned work. */
   readonly signal?: AbortSignal;
-  /**
-   * Optional relay (docs/REMOTE_ARCHITECTURE.md, Phase 5). When set, the host
-   * dials this relay's `/host` control endpoint and registers under its
-   * identity's desktopId, so devices can reach it across networks at
-   * `<relay>/s/<desktopId>/` without inbound ports. `relaySecret` proves
-   * ownership of the id to the relay.
-   */
   readonly relayUrl?: string;
   readonly relaySecret?: string;
-  /** Notified with the public relay URL once registered. */
   onRelayRegistered?(publicUrl: string): void;
-  /** Sink for supervisor-side errors (Sentry, structured logs). */
   reportError?(error: unknown): void;
-  /** Optional observer of the supervisor event stream (e.g. logging/metrics). */
   onSupervisorEvent?(event: SupervisorEvent): void;
+}
+
+export interface HeadlessServerHandle {
+  issueIndependentPairingGrant(options: {
+    preset?: "operator" | "viewer";
+    label?: string;
+    ttlMs?: number;
+  }): Promise<{ id: string; pairingUrl: string }>;
+  mintIndependentPairingGrant(options: {
+    preset?: "operator" | "viewer";
+    label?: string;
+    ttlMs?: number;
+  }): Promise<{ id: string; pairingUrl: string }>;
+  revokePairingCredentialById(pairingId: string): Promise<void>;
+  listAccessSessions(): Promise<unknown[]>;
+  revokeAccessSession(sessionId: string): Promise<void>;
+  listPairingCredentials(): Promise<unknown[]>;
+  flushAuditSync(): void;
 }
 
 export interface HeadlessRemoteHost {
   readonly profileNamespace: string;
   readonly dataRoot: string;
   readonly ownerGeneration: string;
-  /** The server instance, for session inspection (listAccessSessions, …). */
-  readonly server: RemoteAccessServer;
-  /**
-   * The host's dedicated persistent forward origin secret (canonical base64url
-   * of 32 random bytes). Exposed for the relay v2 composition integration —
-   * relay registration will carry it so the relay can derive/validate the
-   * forward owner label. Never logged; same trust boundary as the data dir.
-   */
-  readonly forwardOriginSecret: string;
-  /**
-   * The composed host services (V5 plan 1.1): the same SSH manager, Chrome
-   * bridge and computer-use ingress the desktop constructs, plus the
-   * host-declared capabilities the describe publishes.
-   */
-  readonly hostServices: ComposedHostServices;
-  /** Starts the HTTP/WS server. The supervisor starts on its first call. Idempotent. */
-  start(): Promise<RemoteAccessServerInfo>;
+  readonly server: HeadlessServerHandle;
+  start(): Promise<HeadlessServerInfo>;
   startLocalAdministration(): Promise<void>;
-  /** Stops the server, kills the supervisor, and closes the database. */
   dispose(): Promise<void>;
 }
 
-// SQLite and the configured credential key are process-owned singletons.
-let activeOwner: HostOwnerController | undefined;
-let acquiringOwner = false;
+let activeHeadlessHost = false;
 
-/**
- * Decide whether this installation starts in OS-native custody
- * (`poracode-credstore`), migrating an existing headless-file installation
- * first when the OS credential store is available (the headless counterpart
- * of the desktop shell's dual-ready → native-only flow: the existing key is
- * sealed into native custody, verified, journaled to `native-only`, and only
- * then is `secret-key.headless` retired). Migration fails soft whenever the
- * store is unavailable or the native record cannot be verified: the legacy
- * headless key and recorded headless mode are preserved and startup proceeds
- * with the previous `headless` initialization. An injected environment key
- * and environment/session-only recorded modes are never migrated. Unit tests
- * are skipped unless a test vault is explicitly selected, so they never
- * touch the developer's real OS store.
- */
-async function resolveHeadlessOsNativeCustody(
-  owner: HostOwnerController,
-  options: HeadlessRemoteHostOptions,
-): Promise<CredStoreCallOptions | undefined> {
-  if (options.environmentKey !== undefined) return undefined;
-  if (process.env.PORACODE_SECRET_STORAGE_KEY?.trim()) return undefined;
-  const inUnitTest = Boolean(process.env.VITEST) || process.env.NODE_ENV === "test";
-  const testVaultDir = process.env.PORACODE_CREDSTORE_TEST_VAULT_DIR;
-  if (inUnitTest && !testVaultDir) return undefined;
-  const dataRoot = owner.lease.paths.dataRoot;
-  const binaryPath = tryResolveCredStoreBinary();
-  if (!binaryPath) return undefined;
-  const credStore: CredStoreCallOptions = {
-    binaryPath,
-    ...(testVaultDir ? { env: { PORACODE_CREDSTORE_TEST_VAULT_DIR: testVaultDir } } : {}),
-  };
-  try {
-    const status = await credStoreStatus({ ...credStore, rootDir: dataRoot });
-    if (!status.available) return undefined;
-  } catch {
-    return undefined;
+function buildHostdServeArgs(paths: HostRootPaths, options: HeadlessRemoteHostOptions): string[] {
+  const args = [
+    "--serve",
+    "--root",
+    paths.dataRoot,
+    "--profile-namespace",
+    paths.profileNamespace,
+    "--database",
+    join(paths.dataRoot, "state.sqlite"),
+    "--host",
+    options.localAdministrationOnly ? "127.0.0.1" : (options.host ?? "127.0.0.1"),
+    "--port",
+    String(options.localAdministrationOnly ? 0 : (options.port ?? 0)),
+    "--host-control",
+    "--exit-on-stdin-eof",
+    "--supervisor-executable",
+    process.execPath,
+  ];
+  const webRoot = resolveBundledWebClientDir();
+  if (webRoot && existsSync(webRoot)) {
+    args.push("--web-root", webRoot);
   }
-  try {
-    const migrated = await migrateHeadlessCredentialsToNativeOnly(owner.lease, credStore);
-    if (migrated) return credStore;
-  } catch {
-    // Fail soft before any retirement: the legacy headless key file and its
-    // recorded mode stay authoritative for this boot.
-    return undefined;
+  if (options.staging) args.push("--staging");
+  if (options.buildIdentity) {
+    args.push("--build-version", options.buildIdentity.version);
+    if (options.buildIdentity.sourceRevision) {
+      args.push("--build-revision", options.buildIdentity.sourceRevision);
+    }
+    if (options.buildIdentity.entrypointSha256) {
+      args.push("--build-entrypoint-sha256", options.buildIdentity.entrypointSha256);
+    }
+    args.push("--build-root", options.buildIdentity.root);
+    args.push("--build-layout-kind", options.buildIdentity.layoutKind);
   }
-  if (existsSync(join(dataRoot, "secret-key.headless"))) return undefined;
-  const state = readHostCredentialState(owner.lease);
-  if (
-    state?.mode === "headless-file" ||
-    state?.mode === "headless-environment" ||
-    state?.mode === "session-only"
-  ) {
-    return undefined;
+  if (options.relayUrl) {
+    args.push("--relay-addr", options.relayUrl);
+    if (options.relaySecret) args.push("--relay-secret", options.relaySecret);
   }
-  return credStore;
+  return args;
 }
 
+function buildInfo(
+  host: string,
+  port: number,
+  options: HeadlessRemoteHostOptions,
+): HeadlessServerInfo {
+  const hostPart = host.includes(":") ? `[${host}]` : host;
+  const loopbackHost =
+    host === "0.0.0.0" || host === "::" || host === "::0" ? "127.0.0.1" : hostPart;
+  const localHttpBaseUrl = `http://${loopbackHost}:${port}`;
+  const advertised = options.advertisedHost
+    ? `http://${options.advertisedHost.includes(":") ? `[${options.advertisedHost}]` : options.advertisedHost}:${port}`
+    : `http://${hostPart}:${port}`;
+  const wsBaseUrl = advertised.replace(/^http/u, "ws");
+  return {
+    host,
+    port,
+    httpBaseUrl: advertised,
+    wsBaseUrl,
+    localHttpBaseUrl,
+    loopbackHttpBaseUrl: localHttpBaseUrl,
+    tlsEnabled: false,
+  };
+}
+
+async function runHostAdmin(paths: HostRootPaths, command: HostAdminCommand) {
+  const owner = readHostOwnerRecord(paths);
+  if (!owner) throw new Error("Headless host owner record is unavailable.");
+  const reply = await callHostControl(paths, "admin", {
+    expectedGeneration: owner.generation,
+    payload: hostAdminRequest(command),
+  });
+  if (!reply.result.outcome.ok) throw new Error(`Host admin failed: ${reply.result.outcome.error}`);
+  return reply.result.outcome.data as Record<string, unknown>;
+}
+
+/**
+ * Boot the headless Poracode host natively via `poracode-hostd --serve`.
+ */
 export async function createHeadlessRemoteHost(
   options: HeadlessRemoteHostOptions,
 ): Promise<HeadlessRemoteHost> {
@@ -219,80 +187,214 @@ export async function createHeadlessRemoteHost(
   if (
     options.localAdministrationOnly &&
     (options.staging || options.relayUrl !== undefined || options.registerChromeNativeHost)
-  )
+  ) {
     throw new Error(
       "Local task ownership cannot stage an upgrade, register a browser host or use a relay.",
     );
-  if (activeOwner || acquiringOwner) throw new Error("This process already owns a headless host.");
-  acquiringOwner = true;
-  let owner: HostOwnerController;
-  try {
-    owner = await HostOwnerController.acquireHeadless(options.baseDir ?? resolvePoracodeBaseDir());
-  } finally {
-    acquiringOwner = false;
   }
-  activeOwner = owner;
-  const cancelStartup = () => owner.cancelStartup();
-  options.signal?.addEventListener("abort", cancelStartup, { once: true });
-  const closeOwner = async () => {
-    await owner.close();
-    options.signal?.removeEventListener("abort", cancelStartup);
-    if (activeOwner === owner) activeOwner = undefined;
+  if (activeHeadlessHost) throw new Error("This process already owns a headless host.");
+  const binary = tryResolveHostdBinary();
+  if (!binary) {
+    throw new Error("Could not locate the poracode-hostd binary.");
+  }
+
+  const paths = resolveHostRootPaths(options.baseDir ?? resolvePoracodeBaseDir());
+  activeHeadlessHost = true;
+
+  let child: ChildProcess | null = null;
+  let disposed = false;
+  let readyInfo: HeadlessServerInfo | null = null;
+  const readyPromise = Promise.withResolvers<HeadlessServerInfo>();
+  void readyPromise.promise.catch(() => undefined);
+
+  const env: NodeJS.ProcessEnv = {
+    ...process.env,
+    ...(options.environmentKey !== undefined
+      ? { PORACODE_SECRET_STORAGE_KEY: options.environmentKey }
+      : {}),
   };
+
+  const cleanupChild = async (): Promise<void> => {
+    const proc = child;
+    child = null;
+    try {
+      if (proc) {
+        try {
+          proc.stdin?.end();
+        } catch {
+          // Ignore closed stdin during shutdown.
+        }
+        await awaitProcessTermination(proc, {
+          graceMs: 8_000,
+        });
+      }
+    } finally {
+      activeHeadlessHost = false;
+    }
+  };
+
   try {
-    // The native owner already holds both locks before any root or key work.
-    options.signal?.throwIfAborted();
-    const osNativeCustody = await resolveHeadlessOsNativeCustody(owner, options);
-    options.signal?.throwIfAborted();
-    const runtime = await owner.initialize(
-      osNativeCustody
-        ? { mode: "os-native", credStore: osNativeCustody }
-        : {
-            mode: "headless",
-            ...(options.environmentKey !== undefined
-              ? { environmentKey: options.environmentKey }
-              : {}),
-          },
+    const args = buildHostdServeArgs(paths, options);
+    const proc = spawn(binary, args, {
+      stdio: ["pipe", "pipe", "pipe"],
+      env,
+      windowsHide: true,
+    });
+    child = proc;
+
+    const stderrChunks: string[] = [];
+    proc.stderr?.on("data", (chunk: Buffer | string) => {
+      stderrChunks.push(chunk.toString("utf8"));
+    });
+
+    let stdoutBuffer = "";
+    const startupResult = await new Promise<{ ownerGeneration: string; staging: boolean }>(
+      (resolve, reject) => {
+        let settled = false;
+        const onAbort = () => {
+          finishReject(new Error("Headless startup was aborted."));
+        };
+        const timeout = setTimeout(() => {
+          finishReject(
+            new Error(`poracode-hostd --serve startup timed out: ${stderrChunks.join("")}`),
+          );
+        }, 20_000);
+        timeout.unref();
+
+        const cleanupListeners = () => {
+          clearTimeout(timeout);
+          options.signal?.removeEventListener("abort", onAbort);
+        };
+        const finishResolve = (val: { ownerGeneration: string; staging: boolean }) => {
+          if (settled) return;
+          settled = true;
+          cleanupListeners();
+          resolve(val);
+        };
+        const finishReject = (err: Error) => {
+          if (settled) return;
+          settled = true;
+          cleanupListeners();
+          readyPromise.reject(err);
+          reject(err);
+        };
+
+        options.signal?.addEventListener("abort", onAbort, { once: true });
+
+        proc.stdout?.on("data", (chunk: Buffer | string) => {
+          stdoutBuffer += chunk.toString("utf8");
+          const lines = stdoutBuffer.split("\n");
+          stdoutBuffer = lines.pop() ?? "";
+          for (const raw of lines) {
+            const line = raw.trim();
+            if (!line) continue;
+            try {
+              const msg = JSON.parse(line) as {
+                type?: string;
+                host?: string;
+                port?: number;
+                ownerGeneration?: string;
+              };
+              if (msg.type === "staging") {
+                finishResolve({
+                  ownerGeneration: msg.ownerGeneration ?? randomUUID(),
+                  staging: true,
+                });
+              } else if (msg.type === "ready" && msg.host && typeof msg.port === "number") {
+                readyInfo = buildInfo(msg.host, msg.port, options);
+                readyPromise.resolve(readyInfo);
+                finishResolve({
+                  ownerGeneration: msg.ownerGeneration ?? randomUUID(),
+                  staging: false,
+                });
+              }
+            } catch {
+              // Non-JSON log output is ignored by the ready parser.
+            }
+          }
+        });
+
+        proc.once("error", (err) => finishReject(err));
+        proc.once("exit", (code, signal) => {
+          const err = new Error(
+            `poracode-hostd --serve exited (code=${code}, signal=${signal}): ${stderrChunks.join("")}`,
+          );
+          readyPromise.reject(err);
+          finishReject(err);
+        });
+      },
     );
-    options.signal?.throwIfAborted();
-    configureSecretStorageKey(runtime.secretStorageKey);
-    const composition = await composeHeadlessRemoteHost(options, runtime);
-    let ready = false;
+
+    const serverHandle: HeadlessServerHandle = {
+      async issueIndependentPairingGrant(input) {
+        const res = await runHostAdmin(paths, {
+          action: "pairings-create",
+          ...(input.preset ? { preset: input.preset } : {}),
+          ...(input.label ? { label: input.label } : {}),
+          ttlMs: input.ttlMs ?? HOST_ADMIN_PAIRING_DEFAULT_TTL_MS,
+        });
+        return {
+          id: String(res.id ?? ""),
+          pairingUrl: String(res.pairingUrl ?? ""),
+        };
+      },
+      async mintIndependentPairingGrant(input) {
+        return serverHandle.issueIndependentPairingGrant(input);
+      },
+      async revokePairingCredentialById(pairingId) {
+        await runHostAdmin(paths, { action: "pairings-revoke", pairingId });
+      },
+      async listAccessSessions() {
+        const res = await runHostAdmin(paths, { action: "clients-list" });
+        return Array.isArray(res.clients) ? res.clients : [];
+      },
+      async revokeAccessSession(sessionId) {
+        await runHostAdmin(paths, { action: "clients-revoke", sessionId });
+      },
+      async listPairingCredentials() {
+        const res = await runHostAdmin(paths, { action: "pairings-list" });
+        return Array.isArray(res.pairings) ? res.pairings : [];
+      },
+      flushAuditSync() {
+        // Handled natively by poracode-hostd.
+      },
+    };
+
+    const onAbortAfterStart = () => {
+      void dispose();
+    };
+    options.signal?.addEventListener("abort", onAbortAfterStart, { once: true });
+
+    const dispose = async (): Promise<void> => {
+      if (disposed) return;
+      disposed = true;
+      options.signal?.removeEventListener("abort", onAbortAfterStart);
+      await cleanupChild();
+    };
+
     return {
-      ...composition,
-      profileNamespace: owner.lease.paths.profileNamespace,
-      dataRoot: runtime.paths.baseDir,
-      ownerGeneration: owner.lease.generation,
-      hostServices: composition.hostServices,
+      profileNamespace: paths.profileNamespace,
+      dataRoot: paths.dataRoot,
+      ownerGeneration: startupResult.ownerGeneration,
+      server: serverHandle,
       async start() {
         options.signal?.throwIfAborted();
-        const info = await composition.start();
-        options.signal?.throwIfAborted();
-        if (!ready) {
-          owner.markReady();
-          ready = true;
-        }
-        return info;
+        return readyInfo ?? (await readyPromise.promise);
       },
       async startLocalAdministration() {
         options.signal?.throwIfAborted();
-        await composition.startLocalAdministration();
-        options.signal?.throwIfAborted();
-        if (!ready) {
-          owner.markReady();
-          ready = true;
+        if (!startupResult.staging) {
+          await (readyInfo ?? readyPromise.promise);
         }
       },
-      async dispose() {
-        owner.cancelStartup();
-        await composition.dispose();
-        await closeOwner();
-      },
+      dispose,
     };
   } catch (error) {
-    // A partial runtime must confirm its joins before ownership can be released.
-    // Active leases are retained even when the caller abandons this failure.
-    if (!(error instanceof HeadlessCompositionShutdownError)) await closeOwner();
+    try {
+      await cleanupChild();
+    } catch (shutdownError) {
+      throw new HeadlessCompositionShutdownError([error, shutdownError]);
+    }
     throw error;
   }
 }

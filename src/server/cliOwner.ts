@@ -1,10 +1,10 @@
 import { spawn as spawnProcess, type ChildProcess } from "node:child_process";
 import { basename, dirname, resolve } from "node:path";
-import { resolveHostRootPaths } from "@/backend/ownership/hostRootPaths";
+import { resolveHostRootPaths } from "@/shared/hostOwnership/hostRootPaths";
 import {
   HostControlRefusedError,
   HostControlUnsupportedOperationError,
-} from "@/backend/ownership/hostControlClient";
+} from "@/shared/hostOwnership/hostControlClient";
 import type { HostBuildIdentity } from "@/shared/hostControlProtocol";
 import {
   desktopAppImageLaunchArguments,

@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
-import type { HostRootPaths } from "@/backend/ownership/hostRootPaths";
+import type { HostRootPaths } from "@/shared/hostOwnership/hostRootPaths";
 import { stopUpgradeCandidate } from "./serverUpgradeCandidateStop";
 import type { UpgradeCandidateHandle } from "./serverUpgradeContract";
 import type { RunningOwnerProbe } from "./serverUpgradeIdentity";

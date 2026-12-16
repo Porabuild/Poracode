@@ -9,12 +9,22 @@ import {
 } from "node:fs";
 import { join, sep } from "node:path";
 import { afterEach, expect, it } from "vitest";
-import { LATEST_SCHEMA_VERSION } from "@/host/db/migrations";
 import {
   HOSTDB_WRITER_LATEST_SCHEMA_VERSION,
   hostDbWriterTargetFilename,
 } from "./contracts/hostdbWriterArtifact";
 import { readHostDbWriterArtifact } from "./hostdbWriterArtifact";
+
+const migrationsRs = readFileSync("native/hostdb-writer/src/migrations.rs", "utf8");
+const rustLatestSchemaVersionMatch = /pub const LATEST_SCHEMA_VERSION:\s*i64\s*=\s*(\d+);/.exec(
+  migrationsRs,
+);
+if (!rustLatestSchemaVersionMatch) {
+  throw new Error(
+    "Could not locate LATEST_SCHEMA_VERSION in native/hostdb-writer/src/migrations.rs",
+  );
+}
+const LATEST_SCHEMA_VERSION = Number(rustLatestSchemaVersionMatch[1]);
 
 mkdirSync("tmp", { recursive: true });
 const scratch = realpathSync.native("tmp");

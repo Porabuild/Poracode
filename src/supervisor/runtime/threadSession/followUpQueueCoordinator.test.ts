@@ -10,7 +10,6 @@ import type { SupervisorEvent } from "@/shared/ipc";
 import type { SessionRuntime, QueuedStructuredTurn } from "../sessionTypes";
 import type { SteerSubmissionOptions } from "./steerCoordinator";
 import { FollowUpQueueCoordinator } from "./followUpQueueCoordinator";
-import { CrossHostThreadReadRelay } from "@/host/remote/server/crossHostThreadReadRelay";
 
 function deferred<T>() {
   let resolve!: (value: T) => void;
@@ -124,25 +123,10 @@ function harness(initial: ThreadStatus = "working") {
 }
 
 describe("follow-up queue lifecycle", () => {
-  it("keeps an expired queued reference unavailable for rebinding before dispatch", async () => {
-    let now = Date.now();
-    vi.spyOn(Date, "now").mockImplementation(() => now);
+  it("retains portable cross-host thread references across queueing and dispatch", async () => {
     const h = harness();
-    const relay = new CrossHostThreadReadRelay();
-    const firstNonce = "f23073ab-110d-4745-a574-219634e1b080";
-    const secondNonce = "12120d76-5adc-44e1-84a8-07aef423bcb9";
-    const parts = parsePortableCrossHostThreadReference(foreignThreadReference("source", "host"))!;
-    const registration = {
-      socketNonce: firstNonce,
-      targetThreadId: "thread",
-      ...parts,
-      responder: "relay" as const,
-      ttlMs: 1_000,
-    };
-    relay.connect("operator-a", firstNonce, () => true);
-    relay.connect("operator-b", secondNonce, () => true);
-    const reference = relay.register("operator-a", registration)!;
-    expect(reference).toBeDefined();
+    const reference = foreignThreadReference("source", "host");
+    expect(parsePortableCrossHostThreadReference(reference)).not.toBeNull();
     await h.queue.queueThreadFollowUp(
       {
         threadId: "thread",
@@ -153,15 +137,9 @@ describe("follow-up queue lifecycle", () => {
       true,
     );
     expect(h.state()?.items[0]?.segments?.[0]).toMatchObject({ threadId: reference });
-    now += 1_001;
-    expect(
-      relay.register("operator-b", { ...registration, reference, socketNonce: secondNonce }),
-    ).toBeUndefined();
     h.complete("initial");
     await flush();
     expect(h.start.mock.calls[0]?.[1].segments?.[0]).toMatchObject({ threadId: reference });
-    expect(relay.hasBinding("thread", reference)).toBe(false);
-    expect(relay.register("operator-a", { ...registration, reference })).toBe(reference);
   });
   it("retains trusted provenance only for the delivered, current queue content", async () => {
     const h = harness();

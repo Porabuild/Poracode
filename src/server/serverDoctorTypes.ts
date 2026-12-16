@@ -1,4 +1,4 @@
-import type { RemoteAccessBindMode } from "@/host/remote/config";
+import type { RemoteAccessBindMode } from "@/shared/host/remote/config";
 import type { HostBuildIdentity } from "@/shared/hostControlProtocol";
 import type { ServerUpgradePhase } from "./serverUpgradeJournal";
 

@@ -6,7 +6,7 @@ import {
   safeJsonParse,
   type RelayWsOpenFrame,
 } from "@/shared/remote/relayProtocol";
-import { ForwardOriginPolicy } from "@/host/remote/portForward/forwardOrigin";
+import { ForwardOriginPolicy } from "@/shared/host/remote/portForward/forwardOrigin";
 import { relayDialOriginHeaders } from "./relayDialOrigin";
 import type { RelaySocket } from "./relayHost";
 import {

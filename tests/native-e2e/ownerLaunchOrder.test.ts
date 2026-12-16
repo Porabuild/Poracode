@@ -21,29 +21,24 @@
 //   releases its lease (pre-batch: no fence existed at all);
 // - a concurrently quitting owner is waited out by the bounded reprobe
 //   instead of failing the launch immediately.
-import { existsSync, mkdtempSync, realpathSync, rmSync } from "node:fs";
+import { spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
+import { existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { resolvePoracodePaths } from "@/shared/poracodePaths";
 import { afterEach, describe, expect, it } from "vitest";
-import { HostControlServer } from "@/backend/ownership/HostControlServer";
-import { callHostControl, HostControlRefusedError } from "@/backend/ownership/hostControlClient";
-import { readHostControlDiscovery } from "@/backend/ownership/hostControlDiscovery";
+import { awaitProcessTermination } from "@/shared/awaitProcessTermination";
+import { callHostControl, HostControlRefusedError } from "@/shared/hostOwnership/hostControlClient";
+import { readHostControlDiscovery } from "@/shared/hostOwnership/hostControlDiscovery";
 import {
   acquireHostDataFenceWithWait,
-  HostDataFence,
   HostDataFenceInUseError,
-} from "@/backend/ownership/hostDataFence";
-import { HostOwnerLease, HostRootInUseError } from "@/backend/ownership/hostOwnerLease";
-import { prepareOwnedHostRoot } from "@/backend/ownership/hostRootManifest";
+} from "@/shared/hostOwnership/hostDataFence";
+import { HostOwnerLease, HostRootInUseError } from "@/shared/hostOwnership/hostOwnerLease";
 import {
   resolveDesktopHostRootPaths,
   resolveHostRootPaths,
   type HostRootPaths,
-} from "@/backend/ownership/hostRootPaths";
-import { DesktopHostAdministration } from "@/backend/DesktopHostAdministration";
-import { delegatedDesktopControl } from "@/backend/ownership/delegatedHostControl";
-import { defaultSharedSettings } from "@/shared/settings";
+} from "@/shared/hostOwnership/hostRootPaths";
 import {
   acquireDesktopOwnerLeaseWithReprobe,
   admitDesktopManagedOwner,
@@ -52,13 +47,97 @@ import {
   decideStandaloneAttach,
   peekStandaloneOwnerDiscovery,
 } from "@/main/backend/standaloneAttach";
-import { PORACODE_REMOTE_PROTOCOL_VERSION } from "@/shared/remote/protocol";
+import {
+  createMigratedTestDb,
+  requireTestHostdBinary,
+  startTestHostd,
+} from "../fixtures/hostdTestFixture";
 
-const cleanups: Array<() => void> = [];
+const cleanups: Array<() => Promise<void> | void> = [];
 
-afterEach(() => {
-  for (const cleanup of cleanups.splice(0)) cleanup();
+afterEach(async () => {
+  for (const cleanup of cleanups.splice(0)) await cleanup();
 });
+
+async function startDesktopHostd(
+  paths: HostRootPaths,
+  lease: HostOwnerLease,
+): Promise<{
+  child: ChildProcessWithoutNullStreams;
+  dispose: () => Promise<void>;
+}> {
+  const binary = requireTestHostdBinary();
+  mkdirSync(paths.dataRoot, { recursive: true, mode: 0o700 });
+  const dbPath = join(paths.dataRoot, "state.sqlite");
+  createMigratedTestDb(dbPath).close();
+  const child = spawn(
+    binary,
+    [
+      "--desktop-ipc",
+      "--root",
+      paths.dataRoot,
+      "--database",
+      dbPath,
+      "--host-control",
+      "--profile-namespace",
+      paths.profileNamespace,
+      "--delegated-owner",
+      "--data-fence",
+      paths.dataFencePath,
+      "--owner-generation",
+      lease.generation,
+    ],
+    { stdio: ["pipe", "pipe", "pipe"], windowsHide: true },
+  );
+  const stderrChunks: string[] = [];
+  child.stderr.on("data", (chunk: Buffer | string) => stderrChunks.push(chunk.toString("utf8")));
+  await new Promise<void>((resolve, reject) => {
+    let buffer = "";
+    const timeout = setTimeout(() => {
+      cleanup();
+      child.kill("SIGKILL");
+      reject(new Error(`poracode-hostd --desktop-ipc startup timed out: ${stderrChunks.join("")}`));
+    }, 15_000);
+    const onData = (chunk: Buffer | string) => {
+      buffer += chunk.toString("utf8");
+      for (const line of buffer.split("\n")) {
+        const trimmed = line.trim();
+        if (!trimmed) continue;
+        try {
+          if ((JSON.parse(trimmed) as { type?: string }).type === "ready") {
+            cleanup();
+            resolve();
+            return;
+          }
+        } catch {
+          // ignore non-JSON lines
+        }
+      }
+    };
+    const onExit = (code: number | null) => {
+      cleanup();
+      reject(
+        new Error(`poracode-hostd --desktop-ipc exited early (${code}): ${stderrChunks.join("")}`),
+      );
+    };
+    const cleanup = () => {
+      clearTimeout(timeout);
+      child.stdout.off("data", onData);
+      child.off("exit", onExit);
+    };
+    child.stdout.on("data", onData);
+    child.once("exit", onExit);
+  });
+  return {
+    child,
+    async dispose() {
+      child.kill("SIGTERM");
+      await awaitProcessTermination(child, {
+        graceMs: 5_000,
+      });
+    },
+  };
+}
 
 interface OwnerFixture {
   readonly namespace: string;
@@ -92,44 +171,8 @@ describe("owner launch-order drill (Gate 2.1 freeze matrix, native seam)", () =>
   it("desktop owner first: the latecomer discovers it, attach admission refuses with the batch reason, and the lease refusal carries desktop guidance", async () => {
     const { namespace, paths } = fixture("desktop");
     const lease = HostOwnerLease.acquire(paths, "desktop");
-    // Desktop admission deliberately does not write the owned-root manifest:
-    // the manifest would make the namespace resolvers refuse the profile, and
-    // the desktop mapping is not on HostOwnerController yet (Gate 2.5).
     lease.setPhase("ready");
-    const fence = HostDataFence.acquire(paths.dataFencePath);
-    const control = new DesktopHostAdministration({
-      authority: delegatedDesktopControl({
-        grant: { version: 1, profileNamespace: namespace, ownerGeneration: lease.generation },
-        dataRoot: paths.dataRoot,
-        dataFencePath: paths.dataFencePath,
-        custody: fence,
-        ownerPid: process.pid,
-        assertParentActive() {}, // In-process drill; actual IPC is exercised by managed Electron.
-      }),
-      call: async () => undefined as never,
-      server: () => {
-        throw new Error("No administration requested in this attach-admission drill");
-      },
-      settings: {} as never,
-      readSettings: () => defaultSharedSettings,
-      statusCachePath: resolvePoracodePaths(paths.dataRoot).statusCachePath,
-      assertCanPersistSecrets: () => fence.assertActive(),
-      sessions: {
-        readThread: () => null,
-        readPage: async () => ({ threads: [], nextCursor: null }),
-      },
-      capabilities: {
-        ssh: true,
-        browserPanel: true,
-        chromeBridge: true,
-        computerUse: true,
-        nativeSecrets: true,
-        portForward: true,
-        autoUpdate: false,
-        osNotifications: false,
-      },
-    });
-    await control.start();
+    const hostd = await startDesktopHostd(paths, lease);
 
     try {
       await waitForDiscovery(paths);
@@ -168,8 +211,7 @@ describe("owner launch-order drill (Gate 2.1 freeze matrix, native seam)", () =>
       expect(pairingError).toBeInstanceOf(HostControlRefusedError);
       expect((pairingError as HostControlRefusedError).code).toBe("unavailable");
     } finally {
-      await control?.dispose();
-      fence.release();
+      await hostd.dispose();
       lease.release();
     }
   });
@@ -228,41 +270,28 @@ describe("owner launch-order drill (Gate 2.1 freeze matrix, native seam)", () =>
 
   it("headless owner first: the latecomer attaches through the authenticated describe instead of starting a second authority", async () => {
     const { namespace, paths } = fixture("headless");
-    const lease = HostOwnerLease.acquire(paths, "headless");
-    prepareOwnedHostRoot(lease);
-    lease.setPhase("ready");
-    const control = new HostControlServer({
-      lease,
-      describe: () => ({
-        state: "ready",
-        remoteProtocolVersion: PORACODE_REMOTE_PROTOCOL_VERSION,
-        endpoint: "http://127.0.0.1:46511/",
-        capabilities: {
-          ssh: true,
-          browserPanel: false,
-          chromeBridge: true,
-          computerUse: true,
-          nativeSecrets: false,
-          portForward: true,
-          autoUpdate: false,
-          osNotifications: false,
-        },
-      }),
-      issuePairing: () => "http://127.0.0.1:46511/pair#token=drill",
+    mkdirSync(paths.dataRoot, { recursive: true, mode: 0o700 });
+    const dbPath = join(paths.dataRoot, "state.sqlite");
+    createMigratedTestDb(dbPath).close();
+    const hostd = await startTestHostd({
+      dataRoot: paths.dataRoot,
+      dbPath,
+      hostControl: true,
+      mintPairingToken: false,
+      extraArgs: ["--profile-namespace", namespace],
     });
-    await control.start();
 
     try {
+      await waitForDiscovery(paths);
       const decision = await decideStandaloneAttach(namespace);
       expect(decision).toMatchObject({
         kind: "attach",
-        endpoint: "http://127.0.0.1:46511/",
-        ownerGeneration: lease.generation,
+        endpoint: hostd.httpBaseUrl,
+        ownerGeneration: hostd.ownerGeneration,
         description: { mode: "headless" },
       });
     } finally {
-      await control.dispose();
-      lease.release();
+      await hostd.dispose();
     }
   });
 });

@@ -196,7 +196,7 @@ void test("a successful PR preflight requires exact, successful merge-group evid
 });
 
 void test("queued PRs scope fast feedback while integration checks cover the combined tree", () => {
-  for (const path of ["src/renderer/App.tsx", "src/host/prWatch/PrWatchService.ts"]) {
+  for (const path of ["src/renderer/App.tsx", "src/server/createHeadlessRemoteHost.ts"]) {
     assert.partialDeepStrictEqual(pullRequestScope([path], true), {
       core: true,
       testProjects: path.startsWith("src/renderer/") ? "renderer" : "node",
@@ -232,13 +232,13 @@ void test("queued PRs scope fast feedback while integration checks cover the com
     testPerf: true,
   });
   assert.equal(
-    pullRequestScope(["src/host/app.ts", "src/renderer/App.tsx"], true).testProjects,
+    pullRequestScope(["src/server/cli.ts", "src/renderer/App.tsx"], true).testProjects,
     "all",
   );
   assert.equal(pullRequestScope(["src/shared/settings.ts"], true).testProjects, "all");
   assert.equal(pullRequestScope(["unknown/path"], true).preflight, false);
   assert.equal(
-    pullRequestScope(["src/host/attachments/attachmentUploadSessions.test.ts"]).nativeServerInstall,
+    pullRequestScope(["src/shared/host/attachments/attachmentStorage.test.ts"]).nativeServerInstall,
     false,
   );
   assert.equal(
@@ -272,7 +272,7 @@ void test("packaging PRs exercise the release recipe without starting unrelated 
   for (const path of [
     "android/app/build.gradle.kts",
     "scripts/ci-android-api37.sh",
-    "src/host/remote/server/index.ts",
+    "src/server/createHeadlessRemoteHost.ts",
   ]) {
     assert.partialDeepStrictEqual(pullRequestScope([path]), {
       nativeAndroid: true,

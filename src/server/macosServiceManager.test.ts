@@ -12,7 +12,7 @@ import {
 } from "node:fs";
 import { dirname, join, sep } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { resolveHostRootPaths } from "@/backend/ownership/hostRootPaths";
+import { resolveHostRootPaths } from "@/shared/hostOwnership/hostRootPaths";
 import { hostServiceCapabilities } from "@/shared/hostControlProtocol";
 import {
   parseServiceCliOptions,

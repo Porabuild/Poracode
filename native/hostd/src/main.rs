@@ -15,11 +15,13 @@ use std::path::PathBuf;
 use std::process::ExitCode;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::RecvTimeoutError;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Condvar, Mutex};
 use std::thread::JoinHandle;
 use std::time::Duration;
 
-use poracode_hostd::auth::AuthStore;
+use poracode_hostd::auth::{
+    ACCESS_TTL_MS, AuthStore, OPERATOR_SCOPES, PAIRING_TTL_MS, PairingOptions,
+};
 use poracode_hostd::child_media::ChildMedia;
 use poracode_hostd::db::EmbeddedDb;
 use poracode_hostd::desktop_ipc::protocol::{
@@ -30,7 +32,7 @@ use poracode_hostd::desktop_ipc::supervisor_launcher::SupervisorLauncher;
 use poracode_hostd::desktop_ipc::{
     DesktopHostRouter, DesktopRouterOptions, bind_desktop_tcp_listener, serve_desktop_channel,
 };
-use poracode_hostd::durable::{DurableConfig, DurableServices};
+use poracode_hostd::durable::{DurableConfig, DurableServices, HostBuildIdentity};
 use poracode_hostd::events::EventBus;
 use poracode_hostd::framed_ipc::{
     FramedIpcHandler, FramedIpcListener, dispatch_supervisor_operation,
@@ -197,6 +199,7 @@ struct ServeOptions {
     web_root: Option<PathBuf>,
     acp_manifests: Option<PathBuf>,
     mint_pairing_token: bool,
+    session_ttl_ms: Option<u64>,
     framed_ipc: bool,
     framed_ipc_token: Option<String>,
     supervisor_framed_addr: Option<String>,
@@ -215,6 +218,14 @@ struct ServeOptions {
     supervisor_executable: Option<PathBuf>,
     electron_run_as_node: bool,
     host_control: bool,
+    profile_namespace: String,
+    staging: bool,
+    host_mode: String,
+    build_version: Option<String>,
+    build_revision: Option<String>,
+    build_entrypoint_sha256: Option<String>,
+    build_root: Option<String>,
+    build_layout_kind: Option<String>,
 }
 
 fn flag_value(
@@ -251,6 +262,7 @@ fn parse_serve_args(args: &[String]) -> Result<ServeOptions, String> {
         web_root: None,
         acp_manifests: None,
         mint_pairing_token: false,
+        session_ttl_ms: None,
         framed_ipc: false,
         framed_ipc_token: None,
         supervisor_framed_addr: None,
@@ -269,6 +281,14 @@ fn parse_serve_args(args: &[String]) -> Result<ServeOptions, String> {
         supervisor_executable: None,
         electron_run_as_node: false,
         host_control: false,
+        profile_namespace: "default".to_owned(),
+        staging: false,
+        host_mode: "helper".to_owned(),
+        build_version: None,
+        build_revision: None,
+        build_entrypoint_sha256: None,
+        build_root: None,
+        build_layout_kind: None,
     };
     let mut index = 0;
     while index < args.len() {
@@ -412,6 +432,18 @@ fn parse_serve_args(args: &[String]) -> Result<ServeOptions, String> {
                 }
                 options.mint_pairing_token = true;
             }
+            "--session-ttl-ms" => {
+                let raw = flag_value(args, &mut index, inline, "--session-ttl-ms")?;
+                let parsed: u64 = raw
+                    .parse()
+                    .map_err(|_| format!("invalid --session-ttl-ms value: {raw}"))?;
+                if parsed == 0 || parsed > ACCESS_TTL_MS {
+                    return Err(format!(
+                        "--session-ttl-ms must be between 1 and {ACCESS_TTL_MS}"
+                    ));
+                }
+                options.session_ttl_ms = Some(parsed);
+            }
             "--framed-ipc" => {
                 if inline.is_some() {
                     return Err("--framed-ipc does not take a value".to_owned());
@@ -471,6 +503,51 @@ fn parse_serve_args(args: &[String]) -> Result<ServeOptions, String> {
                     return Err("--exit-on-stdin-eof does not take a value".to_owned());
                 }
                 options.exit_on_stdin_eof = true;
+            }
+            "--profile-namespace" => {
+                options.profile_namespace =
+                    flag_value(args, &mut index, inline, "--profile-namespace")?;
+            }
+            "--staging" => {
+                if inline.is_some() {
+                    return Err("--staging does not take a value".to_owned());
+                }
+                options.staging = true;
+                options.host_control = true;
+            }
+            "--host-mode" => {
+                let mode = flag_value(args, &mut index, inline, "--host-mode")?;
+                if !matches!(mode.as_str(), "desktop" | "helper" | "cli") {
+                    return Err("--host-mode must be 'desktop', 'helper', or 'cli'".to_owned());
+                }
+                options.host_mode = mode;
+            }
+            "--build-version" => {
+                options.build_version =
+                    Some(flag_value(args, &mut index, inline, "--build-version")?);
+            }
+            "--build-revision" => {
+                options.build_revision =
+                    Some(flag_value(args, &mut index, inline, "--build-revision")?);
+            }
+            "--build-entrypoint-sha256" => {
+                let sha = flag_value(args, &mut index, inline, "--build-entrypoint-sha256")?;
+                if sha.len() != 64 || !sha.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f')) {
+                    return Err(
+                        "--build-entrypoint-sha256 must be 64 lowercase hex characters".to_owned(),
+                    );
+                }
+                options.build_entrypoint_sha256 = Some(sha);
+            }
+            "--build-root" => {
+                options.build_root = Some(flag_value(args, &mut index, inline, "--build-root")?);
+            }
+            "--build-layout-kind" => {
+                let kind = flag_value(args, &mut index, inline, "--build-layout-kind")?;
+                if kind != "prefix" && kind != "checkout" {
+                    return Err("--build-layout-kind must be 'prefix' or 'checkout'".to_owned());
+                }
+                options.build_layout_kind = Some(kind);
             }
             _ => return Err(format!("unknown argument: {argument}")),
         }
@@ -1174,6 +1251,7 @@ impl SupervisorAttachment {
         options: &SupervisorBridgeOptions,
         events: Arc<EventBus>,
         scrollback: Option<Arc<TerminalScrollbackPersistence<EmbeddedDb>>>,
+        db: Option<Arc<EmbeddedDb>>,
     ) -> Result<Self, String> {
         let client =
             SupervisorBridgeClient::connect(options.address.clone(), options.token.clone())
@@ -1194,6 +1272,11 @@ impl SupervisorAttachment {
                                 && let Some(mapped) = map_scrollback_event(&event)
                             {
                                 let _ = sb.handle_event(mapped);
+                            }
+                            if event.get("type").and_then(Value::as_str) == Some("thread-state")
+                                && let Some(ref embedded_db) = db
+                            {
+                                let _ = embedded_db.persist_thread_state_event(&event);
                             }
                             events.publish(event);
                         }
@@ -1391,6 +1474,7 @@ fn run_serve(options: ServeOptions) -> Result<(), String> {
     }
 
     let mut state = ServerState::new(lease.generation().to_owned(), supervisor.infos_json())
+        .with_host_mode(options.host_mode.clone())
         .with_db(Arc::clone(&db))
         .with_auth(Arc::clone(&auth))
         .with_base_dir(root.clone())
@@ -1415,6 +1499,7 @@ fn run_serve(options: ServeOptions) -> Result<(), String> {
                 options,
                 Arc::clone(&events),
                 Some(Arc::clone(&scrollback)),
+                Some(Arc::clone(&db)),
             ) {
                 Ok(attachment) => Some(attachment),
                 Err(error) => {
@@ -1428,20 +1513,42 @@ fn run_serve(options: ServeOptions) -> Result<(), String> {
         }
         None => None,
     };
+    let mut build_identity = HostBuildIdentity::default_for(poracode_hostd::HELPER_VERSION, &root);
+    if let Some(ver) = &options.build_version {
+        build_identity.version = ver.clone();
+    }
+    if let Some(rev) = &options.build_revision {
+        build_identity.source_revision = Some(rev.clone());
+    }
+    if let Some(sha) = &options.build_entrypoint_sha256 {
+        build_identity.entrypoint_sha256 = Some(sha.clone());
+    }
+    if let Some(broot) = &options.build_root {
+        build_identity.root = broot.clone();
+    }
+    if let Some(kind) = &options.build_layout_kind {
+        build_identity.layout_kind = kind.clone();
+    }
+
     let mut durable_builder = DurableServices::new(
         DurableConfig {
             base_dir: root.clone(),
+            database_path: database_path.clone(),
             host_id: lease.generation().to_owned(),
             owner_generation: lease.generation().to_owned(),
-            profile_namespace: "default".to_owned(),
-            app_version: poracode_hostd::HELPER_VERSION.to_owned(),
+            profile_namespace: options.profile_namespace.clone(),
+            mode: "headless".to_owned(),
+            app_version: build_identity.version.clone(),
             http_base_url: None,
             ws_base_url: None,
+            build: build_identity,
+            staging: options.staging,
         },
         lease.custody(),
         Arc::clone(&db),
         Arc::clone(&events),
     )
+    .with_settings(Arc::clone(&settings))
     .with_auth(Arc::clone(&auth));
     if let Some(attachment) = &supervisor_attachment {
         state = state.with_supervisor_bridge(Arc::clone(&attachment.client));
@@ -1449,16 +1556,60 @@ fn run_serve(options: ServeOptions) -> Result<(), String> {
     }
     let durable = Arc::new(durable_builder);
     state = state.with_durable(Arc::clone(&durable));
+    let staging_barrier = if options.staging {
+        Some(Arc::new((Mutex::new(false), Condvar::new())))
+    } else {
+        None
+    };
     if options.host_control {
         let shutdown_cb = Arc::new(|| {
             SHUTDOWN_REQUESTED.store(true, Ordering::SeqCst);
         });
-        let _ = durable.start_host_control(Some(shutdown_cb));
+        let admit_cb = staging_barrier.as_ref().map(|barrier| {
+            let b = Arc::clone(barrier);
+            Arc::new(move || -> Result<(), String> {
+                let (lock, cv) = &*b;
+                let mut admitted = lock.lock().unwrap_or_else(|p| p.into_inner());
+                *admitted = true;
+                cv.notify_all();
+                Ok(())
+            }) as poracode_hostd::durable::AdmitCallback
+        });
+        durable.start_host_control_with_admit(Some(shutdown_cb), admit_cb)?;
+    }
+    if let Some(barrier) = &staging_barrier {
+        println!(
+            "{}",
+            json!({
+                "type": "staging",
+                "ownerGeneration": lease.generation(),
+                "schemaVersion": db.schema_version(),
+            })
+        );
+        let _ = std::io::stdout().flush();
+        let (lock, cv) = &**barrier;
+        loop {
+            if SHUTDOWN_REQUESTED.load(Ordering::SeqCst) {
+                durable.shutdown();
+                db.clean_shutdown();
+                fence.release();
+                lease.release();
+                return Ok(());
+            }
+            let admitted = lock.lock().unwrap_or_else(|p| p.into_inner());
+            if *admitted {
+                break;
+            }
+            let (_guard, _) = cv
+                .wait_timeout(admitted, Duration::from_millis(200))
+                .unwrap_or_else(|p| p.into_inner());
+        }
     }
     let _ = durable.start_background_loops();
     let server = match HttpServer::bind(&options.host, options.port, state) {
         Ok(server) => server,
         Err(error) => {
+            durable.shutdown();
             db.clean_shutdown();
             fence.release();
             lease.release();
@@ -1471,12 +1622,14 @@ fn run_serve(options: ServeOptions) -> Result<(), String> {
     let addr = match server.local_addr() {
         Ok(addr) => addr,
         Err(error) => {
+            durable.shutdown();
             db.clean_shutdown();
             fence.release();
             lease.release();
             return Err(format!("failed to read bound address: {error}"));
         }
     };
+    durable.set_control_ready(Some(format!("http://{}:{}", addr.ip(), addr.port())));
 
     let custody = lease.custody();
     let mut framed_ipc = None;
@@ -1507,7 +1660,20 @@ fn run_serve(options: ServeOptions) -> Result<(), String> {
     // Mint the pairing credential before the relay registration: a failed
     // startup must not leave a live relay registration behind.
     let pairing = if options.mint_pairing_token {
-        match auth.mint_pairing() {
+        let mint_result = match options.session_ttl_ms {
+            Some(ttl_ms) => auth.mint_pairing_with_options(
+                PairingOptions {
+                    scopes: OPERATOR_SCOPES.iter().map(|s| (*s).to_owned()).collect(),
+                    label: None,
+                    ttl_ms: PAIRING_TTL_MS,
+                    ephemeral: false,
+                    session_ttl_ms: Some(ttl_ms),
+                },
+                false,
+            ),
+            None => auth.mint_pairing(),
+        };
+        match mint_result {
             Ok((pairing_token, pairing_expires_at, _id)) => {
                 Some((pairing_token, pairing_expires_at))
             }
@@ -2200,27 +2366,49 @@ fn run_desktop_ipc(options: ServeOptions) -> Result<(), String> {
     )));
     let _scrollback_worker = scrollback.spawn_flush_worker();
     let owner_generation = custody_holder.generation().to_owned();
+    let mut desktop_build = HostBuildIdentity::default_for(poracode_hostd::HELPER_VERSION, &root);
+    if let Some(ver) = &options.build_version {
+        desktop_build.version = ver.clone();
+    }
+    if let Some(rev) = &options.build_revision {
+        desktop_build.source_revision = Some(rev.clone());
+    }
+    if let Some(sha) = &options.build_entrypoint_sha256 {
+        desktop_build.entrypoint_sha256 = Some(sha.clone());
+    }
+    if let Some(broot) = &options.build_root {
+        desktop_build.root = broot.clone();
+    }
+    if let Some(kind) = &options.build_layout_kind {
+        desktop_build.layout_kind = kind.clone();
+    }
     let durable = Arc::new(
         DurableServices::new(
             DurableConfig {
                 base_dir: root.clone(),
+                database_path,
                 host_id: owner_generation.clone(),
                 owner_generation: owner_generation.clone(),
-                profile_namespace: "default".to_owned(),
-                app_version: poracode_hostd::HELPER_VERSION.to_owned(),
+                profile_namespace: options.profile_namespace.clone(),
+                mode: "desktop".to_owned(),
+                app_version: desktop_build.version.clone(),
                 http_base_url: None,
                 ws_base_url: None,
+                build: desktop_build,
+                staging: false,
             },
             custody_holder.custody(),
             Arc::clone(&db),
             Arc::clone(&events),
         )
+        .with_settings(Arc::clone(&settings))
         .with_auth(Arc::clone(&auth)),
     );
     let _ = durable.start_background_loops();
     if options.host_control {
         let _ = durable.start_host_control(None);
     }
+    durable.set_control_ready(None);
 
     let support = Arc::new(EmbeddedServiceSupport::new(
         root.clone(),
@@ -2239,6 +2427,7 @@ fn run_desktop_ipc(options: ServeOptions) -> Result<(), String> {
         None => None,
     };
     let mut state = ServerState::new(owner_generation.clone(), json!([]))
+        .with_host_mode("desktop")
         .with_db(Arc::clone(&db))
         .with_auth(Arc::clone(&auth))
         .with_base_dir(root.clone())

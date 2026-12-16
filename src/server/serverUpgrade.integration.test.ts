@@ -12,17 +12,31 @@ import {
 import { join, resolve } from "node:path";
 import Database from "@/shared/sqliteCompat";
 import { afterEach, describe, expect, it } from "vitest";
-import { callHostControl } from "@/backend/ownership/hostControlClient";
-import { readHostOwnerRecord } from "@/backend/ownership/hostOwnerLease";
-import { canonicalHostPath, resolveHostRootPaths } from "@/backend/ownership/hostRootPaths";
+import { callHostControl } from "@/shared/hostOwnership/hostControlClient";
+import { readHostOwnerRecord } from "@/shared/hostOwnership/hostOwnerLease";
+import { canonicalHostPath, resolveHostRootPaths } from "@/shared/hostOwnership/hostRootPaths";
 import { installServerPrefix } from "../../scripts/install-server-prefix.mjs";
 import { releaseScratchRoot } from "../../scripts/server-host-tools.mjs";
-import { resolveBetterSqliteNativeBindingOptions } from "@/host/db/nativeBinding";
-import {
-  removeConversationSearchFixtureSchema,
-  removeCostSchemaForDowngrade,
-} from "@/host/db/runtimeItems.testFixtures";
 import { stopRunningServer } from "./serverStop";
+
+function removeCostSchemaForDowngrade(sqlite: InstanceType<typeof Database>): void {
+  sqlite.exec("DROP INDEX idx_usage_token_ledger_scope");
+  sqlite.exec("ALTER TABLE usage_events DROP COLUMN cost_details");
+  sqlite.exec("ALTER TABLE usage_token_ledger DROP COLUMN cost_details");
+}
+
+function removeConversationSearchFixtureSchema(sqlite: InstanceType<typeof Database>): void {
+  const triggers = sqlite
+    .prepare(
+      "SELECT name FROM sqlite_master WHERE type = 'trigger' AND (name GLOB 'search_*' OR name GLOB 'conversation_search_*')",
+    )
+    .all() as { name: string }[];
+  for (const { name } of triggers) sqlite.exec(`DROP TRIGGER "${name}"`);
+  sqlite.exec(`DROP TABLE conversation_search_fts;
+    DROP TABLE conversation_search_pending;
+    DROP TABLE conversation_search_documents;
+    DROP TABLE conversation_search_meta;`);
+}
 import { findTarball, runTar, tarballSupportsD4 } from "./serverUpgradeArtifact";
 import { readReleaseBuildIdentity } from "./serverUpgradeIdentity";
 import { upgradeServerPrefix } from "./serverUpgrade";
@@ -434,7 +448,6 @@ const INTERRUPTED_RECEIPT_ID = "receipt-interrupted-before-upgrade";
 function revertProfileToPre47Shape(profile: string): void {
   const paths = resolveHostRootPaths(profile);
   const database = new Database(join(paths.dataRoot, "state.sqlite"), {
-    ...resolveBetterSqliteNativeBindingOptions(),
     timeout: 5_000,
   });
   try {
@@ -668,7 +681,6 @@ describe.runIf(runnable)("serverUpgrade real-install integration (V6 D.4)", () =
         // The candidate's own registry advanced the recorded schema.
         const paths = resolveHostRootPaths(profile);
         const database = new Database(join(paths.dataRoot, "state.sqlite"), {
-          ...resolveBetterSqliteNativeBindingOptions(),
           readonly: true,
           fileMustExist: true,
         });

@@ -1,4 +1,4 @@
-import type { ForwardOriginPolicy } from "@/host/remote/portForward/forwardOrigin";
+import type { ForwardOriginPolicy } from "@/shared/host/remote/portForward/forwardOrigin";
 import { safeJsonParse, type RelayForwardContext } from "@/shared/remote/relayProtocol";
 import type { RelayChannelBinding } from "./relayChannelBinding";
 import type { RelayHostOptions, RelaySocket } from "./relayHost";

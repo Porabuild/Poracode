@@ -353,16 +353,34 @@ fn handle_env_ws_ticket(
 }
 
 fn handle_experiment_state(ctx: &V3DispatchContext<'_>) -> V3Response {
-    let Some(bridge) = ctx.supervisor_bridge else {
+    let Some(db) = ctx.db else {
         return V3Response::error(
             503,
             "experiments_unavailable",
             "Experiments are not available on this host.",
         );
     };
-    match bridge.request("readExperimentState", json!({})) {
-        Ok(val) => V3Response::json(200, val),
-        Err(err) => V3Response::error(502, "supervisor_bridge_error", &err.to_string()),
+    if ctx.supervisor_bridge.is_none() {
+        return V3Response::error(
+            503,
+            "experiments_unavailable",
+            "Experiments are not available on this host.",
+        );
+    }
+    match db.execute_op("experiment_snapshot", &json!({})) {
+        Ok(val) => {
+            let revision = val
+                .get("revision")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .to_owned();
+            let experiments = val.get("records").cloned().unwrap_or_else(|| json!({}));
+            V3Response::json(
+                200,
+                json!({ "revision": revision, "experiments": experiments }),
+            )
+        }
+        Err(err) => V3Response::error(500, &err.code, &err.message),
     }
 }
 
@@ -399,11 +417,228 @@ fn handle_experiment_command(
     };
     if let Some(obj) = body.as_object_mut() {
         obj.insert("experimentId".to_owned(), json!(exp_id));
-        obj.insert("commandId".to_owned(), json!(cmd_id));
+        if obj.get("kind").and_then(Value::as_str) == Some("replace") && !obj.contains_key("rows") {
+            obj.insert("rows".to_owned(), json!([]));
+        }
     }
-    match ctx.call_supervisor("applyExperimentCommand", body) {
-        Ok(val) => V3Response::json(200, val),
-        Err(resp) => resp,
+    let Some(db) = ctx.db else {
+        return V3Response::error(500, "database_not_configured", "Database not configured.");
+    };
+    let digest: String = {
+        use sha2::{Digest, Sha256};
+        Sha256::digest(body.to_string().as_bytes())
+            .iter()
+            .map(|b| format!("{b:02x}"))
+            .collect()
+    };
+    if let Ok(claim) = db.execute_op(
+        "claim_remote_command",
+        &json!({
+            "commandId": cmd_id,
+            "route": req.path,
+            "requestDigest": digest,
+        }),
+    ) {
+        match claim.get("state").and_then(Value::as_str) {
+            Some("completed") => {
+                return V3Response::json(
+                    200,
+                    claim
+                        .get("response")
+                        .cloned()
+                        .unwrap_or_else(|| json!({ "ok": true })),
+                );
+            }
+            Some("in_progress") => {
+                return V3Response::error(
+                    409,
+                    "command_in_progress",
+                    "This command is already running.",
+                );
+            }
+            Some("conflict") => {
+                return V3Response::error(
+                    409,
+                    "command_id_conflict",
+                    "Command ID already used for a different request.",
+                );
+            }
+            Some("uncertain") => {
+                return V3Response::error(
+                    409,
+                    "command_outcome_uncertain",
+                    "Previous attempt outcome is uncertain.",
+                );
+            }
+            Some("failed") => {
+                return V3Response::error(
+                    409,
+                    "command_failed",
+                    "Previous command execution failed.",
+                );
+            }
+            _ => {}
+        }
+    }
+    let baseline = match db.execute_op("experiment_snapshot", &json!({})) {
+        Ok(val) => val
+            .get("revision")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .to_owned(),
+        Err(err) => {
+            let _ = db.execute_op(
+                "fail_remote_command",
+                &json!({ "commandId": cmd_id, "response": json!({ "error": err.message }) }),
+            );
+            return V3Response::error(503, "experiment_state_unavailable", &err.message);
+        }
+    };
+    let now = poracode_hostdb_writer::writer::now_iso();
+    let plan = match db.execute_op(
+        "experiment_intent",
+        &json!({
+            "phase": "preflight",
+            "baseline": baseline,
+            "now": now,
+            "command": body,
+        }),
+    ) {
+        Ok(val) => val,
+        Err(err) => {
+            let _ = db.execute_op(
+                "fail_remote_command",
+                &json!({ "commandId": cmd_id, "response": json!({ "error": err.message }) }),
+            );
+            return V3Response::error(400, "invalid_request", &err.message);
+        }
+    };
+    if plan.get("status").and_then(Value::as_str) != Some("plan") {
+        let status = plan
+            .get("status")
+            .and_then(Value::as_str)
+            .unwrap_or("experiment_conflict");
+        let _ = db.execute_op(
+            "fail_remote_command",
+            &json!({ "commandId": cmd_id, "response": json!({ "status": status }) }),
+        );
+        return map_experiment_refusal(status);
+    }
+    let proof = plan
+        .get("proof")
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .to_owned();
+    let retiring: Vec<String> = plan
+        .get("retiringThreadIds")
+        .and_then(Value::as_array)
+        .map(|arr| {
+            arr.iter()
+                .filter_map(Value::as_str)
+                .map(str::to_owned)
+                .collect()
+        })
+        .unwrap_or_default();
+    if !retiring.is_empty()
+        && let Some(bridge) = ctx.supervisor_bridge
+    {
+        for tid in &retiring {
+            if bridge
+                .request("closeThread", json!({ "threadId": tid }))
+                .is_err()
+            {
+                let _ = db.execute_op(
+                    "mark_remote_command_uncertain",
+                    &json!({ "commandId": cmd_id }),
+                );
+                return V3Response::error(
+                    409,
+                    "candidate_retirement_unconfirmed",
+                    "A candidate runtime could not be confirmed retired; nothing was deleted.",
+                );
+            }
+        }
+    }
+    let res = match db.execute_op(
+        "experiment_intent",
+        &json!({
+            "phase": "apply",
+            "baseline": baseline,
+            "proof": proof,
+            "now": now,
+            "command": body,
+        }),
+    ) {
+        Ok(val) => val,
+        Err(err) => {
+            let _ = db.execute_op(
+                "fail_remote_command",
+                &json!({ "commandId": cmd_id, "response": json!({ "error": err.message }) }),
+            );
+            return V3Response::error(400, "invalid_request", &err.message);
+        }
+    };
+    if res.get("status").and_then(Value::as_str) == Some("applied") {
+        let revision = res.get("revision").and_then(Value::as_str).unwrap_or("");
+        if let Some(touched) = res.get("touchedThreadIds").and_then(Value::as_array)
+            && !touched.is_empty()
+        {
+            ctx.events.publish(json!({
+                "type": "remote-threads-changed",
+                "threadIds": touched,
+            }));
+        }
+        if res.get("stage").and_then(Value::as_str) != Some("unchanged") {
+            ctx.events.publish(json!({ "type": "catalog-changed" }));
+        }
+        let out = json!({ "ok": true, "revision": revision });
+        let _ = db.execute_op(
+            "complete_remote_command",
+            &json!({ "commandId": cmd_id, "response": out }),
+        );
+        return V3Response::json(200, out);
+    }
+    let status = res
+        .get("status")
+        .and_then(Value::as_str)
+        .unwrap_or("experiment_conflict");
+    let _ = db.execute_op(
+        "fail_remote_command",
+        &json!({ "commandId": cmd_id, "response": json!({ "status": status }) }),
+    );
+    map_experiment_refusal(status)
+}
+
+fn map_experiment_refusal(status: &str) -> V3Response {
+    match status {
+        "state_unavailable" => V3Response::error(
+            503,
+            "experiment_state_unavailable",
+            "The experiment state could not be verified.",
+        ),
+        "already_exists" => V3Response::error(
+            409,
+            "experiment_exists",
+            "An experiment with this id already exists.",
+        ),
+        "not_found" => V3Response::error(404, "experiment_not_found", "Experiment not found."),
+        "project_missing" => V3Response::error(404, "project_not_found", "Project not found."),
+        "project_mismatch" => V3Response::error(
+            409,
+            "experiment_project_mismatch",
+            "The experiment record's project cannot change.",
+        ),
+        "experiment_state_too_large" => V3Response::error(
+            413,
+            "experiments_too_large",
+            "The experiment state would exceed the accepted byte budget.",
+        ),
+        "revision_conflict" => V3Response::error(
+            409,
+            "experiment_revision_conflict",
+            "The experiment state changed; re-read and rebase the intended change.",
+        ),
+        other => V3Response::error(409, other, &format!("Experiment command refused: {other}")),
     }
 }
 
@@ -448,6 +683,7 @@ mod tests {
             owner_generation: "gen-1",
             desktop_id: "desk-1",
             host_label: "Host",
+            host_mode: "helper",
             app_version: "1.0.0",
             http_base_url: "http://127.0.0.1:8080",
             ws_base_url: "ws://127.0.0.1:8080/ws",

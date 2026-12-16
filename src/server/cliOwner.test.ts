@@ -4,7 +4,7 @@ import { mkdir, mkdtemp, realpath, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it, vi } from "vitest";
-import { resolveHostRootPaths } from "@/backend/ownership/hostRootPaths";
+import { resolveHostRootPaths } from "@/shared/hostOwnership/hostRootPaths";
 import type { HostBuildIdentity, HostDescription } from "@/shared/hostControlProtocol";
 import { RunningOwnerRefusedError } from "./serverUpgradeIdentity";
 import { ensureCliOwner, type EnsureCliOwnerOptions } from "./cliOwner";

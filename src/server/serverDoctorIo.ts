@@ -7,9 +7,9 @@ import {
   HOST_CONTROL_MAX_RESPONSE_BYTES,
   hostControlDiscoverySchema,
 } from "@/shared/hostControlProtocol";
-import { readPrivateHostFile } from "@/backend/ownership/privateHostFile";
-import { readHostOwnerRecord } from "@/backend/ownership/hostOwnerLease";
-import { HOST_ROOT_MANIFEST_FILE, type HostRootPaths } from "@/backend/ownership/hostRootPaths";
+import { readPrivateHostFile } from "@/shared/hostOwnership/privateHostFile";
+import { readHostOwnerRecord } from "@/shared/hostOwnership/hostOwnerLease";
+import { HOST_ROOT_MANIFEST_FILE, type HostRootPaths } from "@/shared/hostOwnership/hostRootPaths";
 import type { CredentialSnapshot, LeaseKernelLockProbe, TextFileTail } from "./serverDoctorTypes";
 
 const CREDENTIAL_STATE_FILE = "host-credentials.json";

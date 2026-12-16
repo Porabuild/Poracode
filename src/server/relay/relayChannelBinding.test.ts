@@ -1,8 +1,11 @@
+import { writeFileSync } from "node:fs";
+import { mkdtemp, rm } from "node:fs/promises";
 import { createServer as createHttpServer } from "node:http";
-import { AddressInfo } from "node:net";
+import type { AddressInfo } from "node:net";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
-import { RemoteAuthStore } from "@/host/remote/auth.testFixtures";
-import { RemoteAccessServer } from "@/host/remote/RemoteAccessServer.testFixtures";
+import { createMigratedTestDb, startTestHostd } from "../../../tests/fixtures/hostdTestFixture";
 import {
   deriveRelayChannelBindingKey,
   isRelayBoundCredential,
@@ -68,28 +71,27 @@ describe("relay channel binding end-to-end", () => {
     readonly relayBase: string;
     readonly directBase: string;
     readonly pairing: { readonly credential: string };
-    readonly mintPairing: () => { readonly credential: string };
-    readonly authStore: RemoteAuthStore;
   }
 
   async function startStack(serverId: string): Promise<Stack> {
     const relay = new RelayServer({ host: "127.0.0.1", port: 0 });
     const relayInfo: RelayServerInfo = await relay.start();
     cleanups.push(() => relay.dispose());
-    const authStore = new RemoteAuthStore();
-    const pairing = authStore.issuePairingCredential({});
-    const server = new RemoteAccessServer({
-      truncateThreadRuntime: () => {},
-      appVersion: "9.9.9",
-      identity: { desktopId: serverId, label: "Binding Test Server" },
-      authStore,
-      host: "127.0.0.1",
-      advertisedHost: "127.0.0.1",
-      port: 0,
-      callSupervisor: (async () => ({})) as never,
+    const dataRoot = await mkdtemp(join(tmpdir(), "poracode-relay-binding-"));
+    cleanups.push(() => rm(dataRoot, { recursive: true, force: true }));
+    writeFileSync(
+      join(dataRoot, "remote-access-identity.json"),
+      JSON.stringify({ desktopId: serverId, label: "Binding Test Server" }),
+      { encoding: "utf8", mode: 0o600 },
+    );
+    const dbPath = join(dataRoot, "poracode.sqlite");
+    createMigratedTestDb(dbPath).close();
+    const hostd = await startTestHostd({
+      dataRoot,
+      dbPath,
+      mintPairingToken: true,
     });
-    const serverInfo = await server.start();
-    cleanups.push(() => server.dispose());
+    cleanups.push(() => hostd.dispose());
     let handle: RelayHostHandle | null = null;
     await new Promise<void>((resolve, reject) => {
       const timer = setTimeout(() => reject(new Error("relay registration timed out")), 5_000);
@@ -97,7 +99,7 @@ describe("relay channel binding end-to-end", () => {
         relayUrl: `ws://127.0.0.1:${relayInfo.port}/host`,
         serverId,
         secret: `binding-${serverId}`,
-        localHttpUrl: serverInfo.httpBaseUrl,
+        localHttpUrl: hostd.localHttpBaseUrl,
         onRegistered: () => {
           clearTimeout(timer);
           resolve();
@@ -107,10 +109,8 @@ describe("relay channel binding end-to-end", () => {
     cleanups.push(() => handle?.dispose());
     return {
       relayBase: `http://127.0.0.1:${relayInfo.port}/s/${encodeURIComponent(serverId)}`,
-      directBase: serverInfo.httpBaseUrl,
-      pairing,
-      mintPairing: () => authStore.issuePairingCredential({}),
-      authStore,
+      directBase: hostd.localHttpBaseUrl,
+      pairing: { credential: hostd.pairingToken! },
     };
   }
 
@@ -143,12 +143,6 @@ describe("relay channel binding end-to-end", () => {
     // token never crosses the relay link.
     const relayIssued = await exchangeCredential(stack.relayBase, stack.pairing.credential);
     expect(relayIssued.accessToken.startsWith(RELAY_BOUND_TOKEN_PREFIX)).toBe(true);
-
-    // The server-side auth store (the direct path's own validator) rejects the
-    // bound credential: it is not a stored token.
-    expect(() =>
-      stack.authStore.authenticateBearerToken(relayIssued.accessToken, ["session:read"]),
-    ).toThrow(/Invalid access token/u);
 
     // Direct HTTP replay of the relay-issued bearer fails.
     const directReplay = await ticketRequest(stack.directBase, relayIssued.accessToken);

@@ -15,7 +15,7 @@ import { registerThreadWindowIpc } from "./window/threadWindows";
 import { QuickComposerShortcutManager } from "./quickComposerShortcut";
 import type { AutoUpdaterController } from "./updates/autoUpdater";
 import type { BackendHostClient } from "./backend/BackendHostClient";
-import type { SshEnvironmentController } from "@/host/ssh/sshEnvironmentController";
+import type { SshEnvironmentController } from "@/main/ssh-host/sshEnvironmentController";
 import type { QuickComposerLifecycle } from "./window/quickComposerLifecycle";
 import { updatePowerSaveBlocker } from "./desktopAppShell";
 import { desktopApp, isDev, requirePoracodePaths, WINDOW_CHROME_HEIGHT } from "./desktopAppState";

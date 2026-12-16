@@ -3,7 +3,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import { IPC_EVENT_CHANNELS } from "@/shared/ipc";
 import type { RemoteThreadCommand } from "@/shared/contracts";
 import type { BackendNativeEvent, BackendNativeRequest } from "@/shared/backendHostProtocol";
-import type { closeLocalPort, listLocalPorts } from "@/host/localPorts";
+import type { closeLocalPort, listLocalPorts } from "@/shared/host/localPorts";
 
 const hoisted = vi.hoisted(() => ({
   clientOptions: null as Record<string, unknown> | null,
@@ -43,11 +43,11 @@ vi.mock("electron", () => ({
   ipcMain: { handle: vi.fn<() => void>() },
   shell: { openExternal: hoisted.openExternal },
 }));
-vi.mock("@/host/localPorts", () => ({
+vi.mock("@/shared/host/localPorts", () => ({
   listLocalPorts: hoisted.listLocalPorts,
   closeLocalPort: hoisted.closeLocalPort,
 }));
-vi.mock("@/host/sharedSettingsFile", () => ({
+vi.mock("@/shared/host/sharedSettingsFile", () => ({
   readSharedSettingsFile: hoisted.readSharedSettingsFile,
 }));
 

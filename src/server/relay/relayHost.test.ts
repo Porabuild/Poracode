@@ -1,8 +1,11 @@
-import { deriveForwardOwner, ForwardOriginPolicy } from "@/host/remote/portForward/forwardOrigin";
+import {
+  deriveForwardOwner,
+  ForwardOriginPolicy,
+} from "@/shared/host/remote/portForward/forwardOrigin";
 import { PORACODE_RELAY_PROTOCOL_VERSION } from "@/shared/remote/relayProtocol";
 import { describe, expect, it, vi } from "vitest";
 import { startRelayHost, type RelaySocket } from "./relayHost";
-import { relayLoopbackHopSecret } from "@/host/remote/server/relayHopSecret";
+import { relayLoopbackHopSecret } from "@/shared/host/remote/server/relayHopSecret";
 
 interface FakeRelaySocket extends RelaySocket {
   readonly sent: string[];

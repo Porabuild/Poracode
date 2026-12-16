@@ -363,7 +363,7 @@ export class SqliteDatabase {
     try {
       this.inner = new DatabaseSync(filename, {
         readOnly: this._readonly,
-        ...(options.timeout !== undefined ? { timeout: options.timeout } : {}),
+        timeout: options.timeout ?? 5000,
         allowUnknownNamedParameters: true,
       });
     } catch (error) {

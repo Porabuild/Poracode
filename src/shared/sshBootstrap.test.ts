@@ -15,13 +15,13 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { afterEach, assert, describe, expect, it } from "vitest";
 import { PORACODE_REMOTE_PROTOCOL_VERSION } from "./remote/protocol";
-import { SSH_FIXTURE_SERVER_SOURCE } from "@/host/ssh/sshBootstrapFixtureServer";
+import { SSH_FIXTURE_SERVER_SOURCE } from "@/main/ssh-host/sshBootstrapFixtureServer";
 import {
   createSshFixtureLifecycle,
   FIXTURE_CLOSED_REGISTRATION_DIR,
   FIXTURE_REGISTRATION_DIR,
   waitForFixtureExit as waitForExit,
-} from "@/host/ssh/sshFixtureLifecycle.testFixtures";
+} from "@/main/ssh-host/sshFixtureLifecycle.testFixtures";
 import { INSTALL_REMOTE_RUNTIME_SCRIPT, LAUNCH_REMOTE_SERVER_SCRIPT } from "./sshRemoteScripts";
 import { REMOTE_OWNER_SHELL_LIBRARY } from "./sshRemoteShell";
 import {

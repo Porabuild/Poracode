@@ -10,17 +10,16 @@ import {
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
-import { HostOwnerController } from "@/backend/ownership/HostOwnerController";
-import { resolveHostRootPaths } from "@/backend/ownership/hostRootPaths";
-import { initDatabase } from "@/host/db/connection";
-import { closeDatabase } from "@/host/db";
-import { dbGetThreads } from "@/host/db/projectsThreads.testFixtures";
-import { seedLoadWorkload } from "./helpers/loadWorkloadSeed";
 import {
-  prepareRealHostFixture,
-  REAL_HOST_FIXTURE_KEY,
-  trackRealHostPaths,
-} from "./harness/realHostRoot";
+  resolveHostDbWriterBinary,
+  runRustDatabaseMigrateSync,
+  runRustWriterBatchSync,
+} from "@/shared/host/db/rustWriter";
+import { HostOwnerLease } from "@/shared/hostOwnership/hostOwnerLease";
+import { prepareOwnedHostRoot } from "@/shared/hostOwnership/hostRootManifest";
+import { resolveHostRootPaths } from "@/shared/hostOwnership/hostRootPaths";
+import { seedLoadWorkload } from "./helpers/loadWorkloadSeed";
+import { prepareRealHostFixture, trackRealHostPaths } from "./harness/realHostRoot";
 import { ProcessCleanup } from "./harness/processCleanup";
 
 const roots: string[] = [];
@@ -36,24 +35,22 @@ describe("production host fixture root preparation", () => {
     const paths = resolveHostRootPaths(namespace);
     const seeded = await seedLoadWorkload(namespace);
     expect(existsSync(namespace) ? readdirSync(namespace) : []).toEqual([]);
-    expect(existsSync(join(paths.dataRoot, "state.sqlite"))).toBe(true);
-    const owner = HostOwnerController.acquire(namespace, "headless");
+    const dbPath = join(paths.dataRoot, "state.sqlite");
+    expect(existsSync(dbPath)).toBe(true);
+    const lease = HostOwnerLease.acquire(paths, "headless");
     try {
-      const runtime = await owner.initialize({
-        mode: "headless",
-        environmentKey: REAL_HOST_FIXTURE_KEY,
-      });
-      initDatabase(runtime.paths.dbPath);
-      try {
-        expect(dbGetThreads()).toHaveLength(seeded.threadCount);
-        expect(seeded.threadCount).toBe(60);
-        expect(seeded.longThreads).toHaveLength(10);
-        expect(seeded.longThreads.every((thread) => thread.itemCount === 40)).toBe(true);
-      } finally {
-        closeDatabase();
-      }
+      prepareOwnedHostRoot(lease);
+      lease.setPhase("ready");
+      runRustDatabaseMigrateSync(resolveHostDbWriterBinary(), dbPath);
+      const [catalog] = runRustWriterBatchSync(dbPath, [
+        { op: "read_legacy_shell_catalog", params: {} },
+      ]) as [{ threads: unknown[] }];
+      expect(catalog.threads).toHaveLength(seeded.threadCount);
+      expect(seeded.threadCount).toBe(60);
+      expect(seeded.longThreads).toHaveLength(10);
+      expect(seeded.longThreads.every((thread) => thread.itemCount === 40)).toBe(true);
     } finally {
-      await owner.close();
+      lease.release();
     }
   });
 
@@ -68,15 +65,13 @@ describe("production host fixture root preparation", () => {
     expect(project).toBe(join(paths.dataRoot, "fixture-repo"));
     expect(existsSync(join(project, ".git"))).toBe(true);
     expect(existsSync(namespace) ? readdirSync(namespace) : []).toEqual([]);
-    const owner = HostOwnerController.acquire(namespace, "headless");
+    const lease = HostOwnerLease.acquire(paths, "headless");
     try {
-      await expect(
-        owner.initialize({ mode: "headless", environmentKey: REAL_HOST_FIXTURE_KEY }),
-      ).resolves.toMatchObject({
-        paths: { baseDir: paths.dataRoot },
-      });
+      prepareOwnedHostRoot(lease);
+      lease.setPhase("ready");
+      expect(paths.dataRoot).toBe(`${namespace}.host-v1`);
     } finally {
-      await owner.close();
+      lease.release();
     }
     writeFileSync(paths.dataFencePath, "");
     await cleanup.shutdown();

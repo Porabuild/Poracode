@@ -9,18 +9,35 @@
 // no secret-key init runs on any path — by construction (see the
 // side-effect-free assertions) and by fixture mtime/record checks.
 
+import { randomBytes } from "node:crypto";
 import { mkdtempSync, realpathSync, readdirSync, readFileSync, rmSync, statSync } from "node:fs";
+import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { HostControlServer, type HostControlContext } from "@/backend/ownership/HostControlServer";
-import { HostOwnerLease, HostRootInUseError } from "@/backend/ownership/hostOwnerLease";
+import {
+  authenticateHostControlRequest,
+  createHostControlResponseProof,
+} from "@/shared/hostOwnership/hostControlAuth";
+import {
+  publishHostControlDiscovery,
+  removeHostControlDiscovery,
+} from "@/shared/hostOwnership/hostControlDiscovery";
+import { HostOwnerLease, HostRootInUseError } from "@/shared/hostOwnership/hostOwnerLease";
 import {
   resolveDesktopHostRootPaths,
   resolveHostRootPaths,
-} from "@/backend/ownership/hostRootPaths";
-import { prepareOwnedHostRoot } from "@/backend/ownership/hostRootManifest";
-import { callHostControl } from "@/backend/ownership/hostControlClient";
+} from "@/shared/hostOwnership/hostRootPaths";
+import { prepareOwnedHostRoot } from "@/shared/hostOwnership/hostRootManifest";
+import { callHostControl } from "@/shared/hostOwnership/hostControlClient";
+import {
+  HOST_CONTROL_MAX_REQUEST_BYTES,
+  HOST_CONTROL_PROTOCOL_VERSION,
+  hostControlRequestSchema,
+  type HostControlReply,
+  type HostDescription,
+} from "@/shared/hostControlProtocol";
+import { readBoundedNodeRequestBody } from "@/shared/http";
 import { PORACODE_REMOTE_PROTOCOL_VERSION } from "@/shared/remote/protocol";
 import {
   decideStandaloneAttach,
@@ -28,11 +45,129 @@ import {
   requestStandalonePairing,
 } from "./standaloneAttach";
 
+interface HostControlContext {
+  signal: AbortSignal;
+  assertActive: () => void;
+}
+
+class FixtureControlServer {
+  private readonly secret = randomBytes(32).toString("base64url");
+  private readonly server: Server;
+  private disposed = false;
+
+  constructor(
+    private readonly options: {
+      lease: HostOwnerLease;
+      describe: () => Omit<
+        HostDescription,
+        "profileNamespace" | "dataRoot" | "mode" | "operations"
+      >;
+      issuePairing: (context: HostControlContext) => string | Promise<string>;
+    },
+  ) {
+    this.server = createServer((req, res) => {
+      void this.handleRequest(req, res);
+    });
+  }
+
+  private async handleRequest(req: IncomingMessage, res: ServerResponse): Promise<void> {
+    if (req.method !== "POST" || req.url !== "/control") {
+      res.writeHead(404, { connection: "close" });
+      res.end();
+      return;
+    }
+    const body = await readBoundedNodeRequestBody(
+      req,
+      HOST_CONTROL_MAX_REQUEST_BYTES,
+      () => new Error("Host control request too large."),
+    );
+    const authorization = req.headers.authorization;
+    const authority = req.headers.host ?? "";
+    if (
+      !authorization ||
+      !authenticateHostControlRequest(this.secret, {
+        authorization,
+        method: req.method,
+        path: req.url,
+        authority,
+        body,
+      })
+    ) {
+      res.writeHead(401, { connection: "close" });
+      res.end();
+      return;
+    }
+    const input = hostControlRequestSchema.parse(JSON.parse(body.toString("utf8")));
+    const context: HostControlContext = {
+      signal: new AbortController().signal,
+      assertActive: () => this.options.lease.assertActive(),
+    };
+    const outcome:
+      | { ok: true; result: HostDescription | { pairingUrl: string } }
+      | { ok: false; error: { code: "generation-mismatch" } } =
+      input.ownerGeneration !== this.options.lease.generation
+        ? { ok: false, error: { code: "generation-mismatch" } }
+        : input.operation === "describe"
+          ? {
+              ok: true,
+              result: {
+                profileNamespace: this.options.lease.paths.profileNamespace,
+                dataRoot: this.options.lease.paths.dataRoot,
+                mode: this.options.lease.kind,
+                operations: ["describe", "issue-pairing"],
+                ...this.options.describe(),
+              },
+            }
+          : {
+              ok: true,
+              result: { pairingUrl: await this.options.issuePairing(context) },
+            };
+    const reply: HostControlReply = {
+      version: HOST_CONTROL_PROTOCOL_VERSION,
+      requestId: input.requestId,
+      ownerGeneration: this.options.lease.generation,
+      ...outcome,
+    };
+    const bytes = Buffer.from(JSON.stringify(reply));
+    res.writeHead(200, {
+      "content-type": "application/json; charset=utf-8",
+      "cache-control": "no-store",
+      connection: "close",
+      "x-poracode-control-proof": createHostControlResponseProof(
+        this.secret,
+        authorization,
+        200,
+        bytes,
+      ),
+    });
+    res.end(bytes);
+  }
+
+  async start(): Promise<void> {
+    await new Promise<void>((resolve) => this.server.listen(0, "127.0.0.1", resolve));
+    const address = this.server.address();
+    if (!address || typeof address === "string") throw new Error("Control fixture listen failed.");
+    publishHostControlDiscovery(this.options.lease, address.port, this.secret);
+  }
+
+  async dispose(): Promise<void> {
+    if (this.disposed) return;
+    this.disposed = true;
+    try {
+      removeHostControlDiscovery(this.options.lease);
+    } catch {
+      // Ignore if lease was already released during a crash/restart simulation.
+    }
+    this.server.closeAllConnections();
+    await new Promise<void>((resolve) => this.server.close(() => resolve()));
+  }
+}
+
 interface OwnerFixture {
   root: string;
   profileNamespace: string;
   lease: HostOwnerLease;
-  control: HostControlServer;
+  control: FixtureControlServer;
   endpoint: string;
   issuePairing: ReturnType<typeof vi.fn>;
 }
@@ -57,7 +192,7 @@ async function startOwner(
   const issuePairing = vi.fn<(context: HostControlContext) => string | Promise<string>>(
     () => "https://fixture.test/pair#token=fixture-pairing-credential",
   );
-  const control = new HostControlServer({
+  const control = new FixtureControlServer({
     lease,
     issuePairing,
     describe: () => ({
@@ -93,7 +228,7 @@ async function startDesktopOwner(): Promise<OwnerFixture> {
   const issuePairing = vi.fn<(context: HostControlContext) => string | Promise<string>>(
     () => "https://fixture.test/pair#token=fixture-pairing-credential",
   );
-  const control = new HostControlServer({
+  const control = new FixtureControlServer({
     lease,
     issuePairing,
     describe: () => ({

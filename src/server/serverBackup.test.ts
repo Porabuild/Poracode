@@ -18,9 +18,8 @@ import { createHash, randomUUID } from "node:crypto";
 import Database from "@/shared/sqliteCompat";
 import { afterAll, describe, expect, it, vi } from "vitest";
 import { restrictToOwner } from "@/shared/restrictToOwner";
-import { LATEST_SCHEMA_VERSION } from "@/host/db/migrations";
-import { resolveHostRootPaths } from "@/backend/ownership/hostRootPaths";
-import { ExecutionCustodyJournal } from "@/backend/executionCustody/ExecutionCustodyJournal.testFixtures";
+import { LATEST_SCHEMA_VERSION } from "@/shared/host/db/databaseRegistry";
+import { resolveHostRootPaths } from "@/shared/hostOwnership/hostRootPaths";
 import {
   SERVER_BACKUP_RECEIPT_FILE,
   SERVER_BACKUP_RECEIPT_VERSION,
@@ -32,10 +31,78 @@ vi.mock("@/shared/restrictToOwner", () => ({ restrictToOwner: vi.fn<(path: strin
 
 const fixtures: string[] = [];
 const writers: InstanceType<typeof Database>[] = [];
-const custodyWriters: ExecutionCustodyJournal[] = [];
+
+function openFixtureCustodyDatabase(dbPath: string) {
+  const rootId = randomUUID();
+  const authorityId = randomUUID();
+  const ownerGen = randomUUID();
+  const writerGen = randomUUID();
+  const claimId = randomUUID();
+  const digest = "a".repeat(64);
+  const db = new Database(dbPath);
+  writers.push(db);
+  db.exec(`
+    PRAGMA journal_mode = WAL;
+    CREATE TABLE execution_authority (
+      id INTEGER PRIMARY KEY CHECK (id = 1), root_id TEXT NOT NULL UNIQUE,
+      root_epoch INTEGER NOT NULL CHECK (root_epoch > 0), authority_instance_id TEXT NOT NULL,
+      owner_generation TEXT NOT NULL, writer_generation TEXT NOT NULL,
+      created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL) STRICT;
+    CREATE TABLE execution_epochs (
+      root_epoch INTEGER PRIMARY KEY CHECK (root_epoch > 0),
+      root_id TEXT NOT NULL REFERENCES execution_authority(root_id), authority_instance_id TEXT NOT NULL,
+      owner_generation TEXT NOT NULL, writer_generation TEXT NOT NULL, created_at INTEGER NOT NULL) STRICT;
+    CREATE TRIGGER execution_epochs_no_update BEFORE UPDATE ON execution_epochs
+      BEGIN SELECT RAISE(ABORT, 'epochs are append-only'); END;
+    CREATE TRIGGER execution_epochs_no_delete BEFORE DELETE ON execution_epochs
+      BEGIN SELECT RAISE(ABORT, 'epochs are append-only'); END;
+    CREATE TABLE execution_claims (
+      execution_generation_id TEXT PRIMARY KEY NOT NULL,
+      root_id TEXT NOT NULL REFERENCES execution_authority(root_id),
+      scope_kind TEXT NOT NULL CHECK (scope_kind = 'controlled-windows-terminal'),
+      scope_key TEXT NOT NULL, launch_digest TEXT NOT NULL CHECK (length(launch_digest) = 64),
+      launch_schema_version INTEGER NOT NULL CHECK (launch_schema_version = 1), lease_id TEXT,
+      executor_instance_id TEXT, os_pid INTEGER, os_creation_time TEXT,
+      state TEXT NOT NULL CHECK (state IN ('prepared', 'dispatching', 'running', 'exit_observed', 'retiring', 'retired', 'reconciling', 'unresolved')),
+      desired_state TEXT NOT NULL CHECK (desired_state IN ('run', 'retire')),
+      stream_generation_id TEXT, output_byte_high_water INTEGER NOT NULL DEFAULT 0 CHECK (output_byte_high_water >= 0),
+      created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL) STRICT;
+    CREATE UNIQUE INDEX execution_claims_live_scope ON execution_claims(scope_kind, scope_key) WHERE state <> 'retired';
+    CREATE TABLE execution_operations (
+      operation_id TEXT PRIMARY KEY NOT NULL,
+      execution_generation_id TEXT NOT NULL REFERENCES execution_claims(execution_generation_id),
+      scope_kind TEXT NOT NULL CHECK (scope_kind = 'controlled-windows-terminal'), scope_key TEXT NOT NULL,
+      kind TEXT NOT NULL CHECK (kind IN ('launch', 'cancel', 'retire', 're-adopt')),
+      request_digest TEXT NOT NULL CHECK (length(request_digest) = 64),
+      state TEXT NOT NULL CHECK (state IN ('prepared', 'dispatching', 'acknowledged', 'ambiguous', 'completed', 'failed', 'rejected')),
+      outcome TEXT CHECK (outcome IS NULL OR length(outcome) <= 256), created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL) STRICT;
+    CREATE UNIQUE INDEX execution_operations_launch ON execution_operations(execution_generation_id) WHERE kind = 'launch';
+    PRAGMA user_version = 1;
+  `);
+  db.prepare("INSERT INTO execution_authority VALUES (1, ?, 1, ?, ?, ?, 1, 1)").run(
+    rootId,
+    authorityId,
+    ownerGen,
+    writerGen,
+  );
+  db.prepare("INSERT INTO execution_epochs VALUES (1, ?, ?, ?, ?, 1)").run(
+    rootId,
+    authorityId,
+    ownerGen,
+    writerGen,
+  );
+  db.prepare(
+    "INSERT INTO execution_claims (execution_generation_id, root_id, scope_kind, scope_key, launch_digest, launch_schema_version, state, desired_state, created_at, updated_at) VALUES (?, ?, 'controlled-windows-terminal', ?, ?, 1, 'prepared', 'run', 1, 1)",
+  ).run(claimId, rootId, "live-thread", digest);
+  return {
+    rootId,
+    close: () => {
+      if (db.open) db.close();
+    },
+  };
+}
 
 afterAll(() => {
-  for (const writer of custodyWriters) writer.close();
   for (const writer of writers) if (writer.open) writer.close();
   for (const path of fixtures) rmSync(path, { recursive: true, force: true });
 });
@@ -113,16 +180,7 @@ function buildBackupFixture(): BackupFixture {
 describe("createHostDataBackup", () => {
   it("snapshots live WAL execution custody and records a v2 digest", async () => {
     const fixture = buildBackupFixture();
-    const custody = ExecutionCustodyJournal.open({
-      path: join(fixture.dataRoot, "execution-custody.sqlite"),
-      ownerGeneration: randomUUID(),
-      writerGeneration: randomUUID(),
-    });
-    custodyWriters.push(custody);
-    custody.prepareControlledLaunch({
-      operationId: randomUUID(),
-      launch: { threadId: "live-thread" },
-    });
+    const custody = openFixtureCustodyDatabase(join(fixture.dataRoot, "execution-custody.sqlite"));
     expect(existsSync(join(fixture.dataRoot, "execution-custody.sqlite-wal"))).toBe(true);
     const destination = join(fixture.root, "backup-custody");
     const receipt = await createHostDataBackup({
@@ -141,7 +199,7 @@ describe("createHostDataBackup", () => {
     const snapshot = new Database(snapshotPath, { readonly: true });
     try {
       expect(snapshot.prepare("SELECT root_id FROM execution_authority").pluck().get()).toBe(
-        custody.authority.rootId,
+        custody.rootId,
       );
       expect(snapshot.prepare("SELECT root_epoch FROM execution_authority").pluck().get()).toBe(1);
       expect(snapshot.prepare("SELECT scope_key FROM execution_claims").pluck().get()).toBe(

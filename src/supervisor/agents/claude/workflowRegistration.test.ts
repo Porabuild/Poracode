@@ -3,7 +3,7 @@ import { recoverWorkflowRegistration } from "./workflowRegistration";
 import {
   presentRuntimeWorkflow,
   runtimePresentationDigest,
-} from "@/host/remote/server/runtimeItemPresentationProjection";
+} from "@/shared/remote/runtimeItemPresentationProjection";
 
 const result =
   "Workflow launched in background.\nSummary: Review the workspace\nTranscript dir: /session/subagents/workflows/run-legacy\nRun ID: run-legacy";

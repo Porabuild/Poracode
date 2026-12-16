@@ -5,13 +5,13 @@ import {
   callHostControl,
   HostControlRefusedError,
   HostControlUnsupportedOperationError,
-} from "@/backend/ownership/hostControlClient";
+} from "@/shared/hostOwnership/hostControlClient";
 import {
   readHostOwnerRecord,
   type HostOwnerKind,
   type HostOwnerPhase,
-} from "@/backend/ownership/hostOwnerLease";
-import type { HostRootPaths } from "@/backend/ownership/hostRootPaths";
+} from "@/shared/hostOwnership/hostOwnerLease";
+import type { HostRootPaths } from "@/shared/hostOwnership/hostRootPaths";
 import type {
   HostBuildIdentity,
   HostControlStatusResult,

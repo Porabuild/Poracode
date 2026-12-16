@@ -1,6 +1,6 @@
-import { resolveRemoteAccessBind } from "@/host/remote/config";
-import { isComputerUseBackendAvailable } from "@/host/computer-use/drivers";
-import { readHostOwnerRecord } from "@/backend/ownership/hostOwnerLease";
+import { resolveRemoteAccessBind } from "@/shared/host/remote/config";
+import { isComputerUseBackendAvailable } from "@/shared/host/computer-use/drivers";
+import { readHostOwnerRecord } from "@/shared/hostOwnership/hostOwnerLease";
 import { resolveServerResourceDirs, type ServerInstallLayout } from "./serverInstallLayout";
 import { describeUpgradeJournalRemediation } from "./serverUpgradeJournal";
 import type {

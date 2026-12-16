@@ -60,9 +60,10 @@ export function seedReceipt({ database, shellId, receiptId }) {
 }
 
 /**
- * Read-only scrollback marker fingerprint. Schema 52+ ("chunked", see
- * src/host/db/terminalScrollbackStore.ts) empties the legacy transcript column
- * and stores UTF-16LE chunks ordered by seq; older schemas keep plaintext.
+ * Read-only scrollback marker fingerprint. Schema 52+ ("chunked", written by
+ * `native/hostdb-writer` via `thread_terminal_scrollback_chunks`) empties the
+ * legacy transcript column and stores UTF-16LE chunks ordered by seq; older
+ * schemas keep plaintext.
  * Recognise both, join chunks before searching (so a marker split across a
  * boundary is found), and return null when nothing is readable.
  */

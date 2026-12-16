@@ -1,6 +1,5 @@
 import "fake-indexeddb/auto";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
-import { getSqlite } from "@/host/db/connection";
 import {
   deleteThread,
   deleteThreadsAndOwnedWorktrees,
@@ -12,6 +11,7 @@ import { invalidateThreadRuntimeHydration } from "@/renderer/state/chatRuntimePe
 import { getManagedParentAuthorityState } from "@/renderer/state/remoteServers/managedLoopbackOwner";
 import {
   activate,
+  getSqlite,
   rootThreads,
   seedRuntimeItems,
   seedThread,

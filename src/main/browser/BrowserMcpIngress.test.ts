@@ -1,7 +1,7 @@
-import { useNativeShellListeners as createNativeShellListeners } from "@/host/nativeShellListeners.testFixtures";
+import { useNativeShellListeners as createNativeShellListeners } from "@/shared/host/nativeShellListeners.testFixtures";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { BrowserMcpIngress } from "./BrowserMcpIngress";
-import { AgentVisionService } from "@/host/AgentVisionService";
+import { AgentVisionService } from "@/main/hostServices/AgentVisionService";
 import type { BrowserPanelManager } from "./BrowserPanelManager";
 
 const listenerScope = createNativeShellListeners();

@@ -19,6 +19,7 @@ import type {
   PrWatch,
   PrWatchAgentSync,
   PrWatchInput,
+  Project,
   ForgePrWatchInput,
   RemoteThreadCommand,
   ScheduledTask,
@@ -26,6 +27,7 @@ import type {
   AutomationsSnapshot,
   ScheduleRunInboxQuery,
   ScheduledTaskRun,
+  Thread,
   UpdateScheduleRunStatePayload,
 } from "./contracts";
 import type { GitStatePatch } from "./gitState";
@@ -118,6 +120,18 @@ import type { ManagedLoopbackBootstrap } from "./managedLoopback";
 // Old message-only events remain valid; old readers ignore the new detail.
 // Public remote/native contracts and persisted state do not change.
 export const BACKEND_HOST_PROTOCOL_VERSION = CLIENT_HOST_HOP_VERSION;
+
+export type TrayProjectProjection = Pick<Project, "id" | "name">;
+/** The only thread fields the desktop tray menu reads. */
+export type TrayThreadProjection = Pick<
+  Thread,
+  "id" | "projectId" | "title" | "status" | "updatedAt" | "archived" | "done" | "worktreeBranch"
+>;
+
+export interface DbTraySnapshot {
+  projects: TrayProjectProjection[];
+  threads: TrayThreadProjection[];
+}
 
 export const BACKEND_DATABASE_PROCEDURE_NAMES = [
   "dbGetProjects",

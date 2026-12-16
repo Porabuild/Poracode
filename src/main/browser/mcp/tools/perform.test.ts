@@ -3,13 +3,13 @@ import {
   performPageActions,
   readPerformSteps,
   PERFORM_TOOL,
-} from "@/host/browser/mcp/tools/perform";
-import * as page from "@/host/browser/mcp/tools/page";
+} from "@/main/browser-host/mcp/tools/perform";
+import * as page from "@/main/browser-host/mcp/tools/page";
 import { formatToolResult } from "./formatResult";
-import { CHROME_TOOLS, normalizeChromeToolName } from "@/host/browser/external/chromeTools";
-import { TOOLS } from "@/host/browser/mcp/tools/specs";
+import { CHROME_TOOLS, normalizeChromeToolName } from "@/main/browser-host/external/chromeTools";
+import { TOOLS } from "@/main/browser-host/mcp/tools/specs";
 
-vi.mock("@/host/browser/mcp/tools/page", async (importOriginal) => ({
+vi.mock("@/main/browser-host/mcp/tools/page", async (importOriginal) => ({
   ...(await importOriginal<typeof page>()),
   dispatchPageTool: vi.fn<typeof page.dispatchPageTool>(),
 }));

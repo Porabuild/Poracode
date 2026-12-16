@@ -1,6 +1,6 @@
-import { readHostOwnerRecord } from "@/backend/ownership/hostOwnerLease";
-import { callHostControl } from "@/backend/ownership/hostControlClient";
-import { resolveHostRootPaths } from "@/backend/ownership/hostRootPaths";
+import { readHostOwnerRecord } from "@/shared/hostOwnership/hostOwnerLease";
+import { callHostControl } from "@/shared/hostOwnership/hostControlClient";
+import { resolveHostRootPaths } from "@/shared/hostOwnership/hostRootPaths";
 import { probeLeaseKernelLock } from "./serverDoctorIo";
 import {
   qualifyRegisteredOwner,

@@ -2,10 +2,12 @@ import { spawnSync } from "node:child_process";
 import { join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import { afterEach, describe, expect, it } from "vitest";
+import {
+  runRustDatabaseMigrateSync,
+  resolveHostDbWriterBinary,
+  runRustWriterBatchSync,
+} from "../../src/shared/host/db/rustWriter.ts";
 import type { Thread } from "../../src/shared/contracts";
-import { closeDatabase, initDatabase } from "../../src/host/db/connection";
-import { dbGetProjects } from "../../src/host/db/projectsThreads.testFixtures";
-import { dbUpsertThread } from "../../src/host/db/threadWrites.testFixtures";
 import { ProcessCleanup } from "./harness/processCleanup";
 import { startRealHost, type RealHostHandle } from "./harness/realHost";
 import { findRepoRoot } from "./harness/paths";
@@ -55,30 +57,29 @@ function providerProbe(): boolean {
 const providerAvailable = providerProbe();
 
 function seedGuiThread(dbPath: string): void {
-  initDatabase(dbPath);
-  try {
-    const projectId = dbGetProjects()[0]!.id;
-    const now = new Date().toISOString();
-    const thread: Thread = {
-      id: THREAD_ID,
-      projectId,
-      title: "Provider-backed revert proof",
-      agentKind: "claude",
-      config: { model: MODEL },
-      status: "idle",
-      attention: "none",
-      canResumeWithConfig: false,
-      archived: false,
-      done: false,
-      starred: false,
-      presentationMode: "gui",
-      createdAt: now,
-      updatedAt: now,
-    };
-    dbUpsertThread(thread, 0);
-  } finally {
-    closeDatabase();
-  }
+  runRustDatabaseMigrateSync(resolveHostDbWriterBinary(), dbPath);
+  const [catalog] = runRustWriterBatchSync(dbPath, [
+    { op: "read_legacy_shell_catalog", params: {} },
+  ]) as [{ projects: Array<{ id: string }> }];
+  const projectId = catalog.projects[0]!.id;
+  const now = new Date().toISOString();
+  const thread: Thread = {
+    id: THREAD_ID,
+    projectId,
+    title: "Provider-backed revert proof",
+    agentKind: "claude",
+    config: { model: MODEL },
+    status: "idle",
+    attention: "none",
+    canResumeWithConfig: false,
+    archived: false,
+    done: false,
+    starred: false,
+    presentationMode: "gui",
+    createdAt: now,
+    updatedAt: now,
+  };
+  runRustWriterBatchSync(dbPath, [{ op: "upsert_thread", params: { thread, sortOrder: 0 } }]);
 }
 
 interface TurnOutcome {
@@ -100,7 +101,6 @@ describe.skipIf(!providerAvailable)("provider-backed checkpoint revert (real hos
     host = undefined;
     await cleanup?.shutdown("test-end");
     cleanup = undefined;
-    closeDatabase();
   });
 
   function itemText(item: { payload?: unknown; streams?: Record<string, string> }): string {

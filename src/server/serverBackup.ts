@@ -5,7 +5,7 @@ import { promisify } from "node:util";
 import { writeFileAtomic } from "@/shared/atomicFile";
 import { tryResolveHostdBinary } from "@/shared/native/hostdBinary";
 import { restrictToOwner } from "@/shared/restrictToOwner";
-import { LATEST_SCHEMA_VERSION } from "@/host/db/databaseRegistry";
+import { LATEST_SCHEMA_VERSION } from "@/shared/host/db/databaseRegistry";
 import { resolvePoracodeBaseDir } from "@/shared/poracodePaths";
 import {
   copyImportFiles,
@@ -13,18 +13,18 @@ import {
   EXECUTION_CUSTODY_DATABASE_FILES,
   hashImportFile,
   inventoryImportFiles,
-} from "@/backend/ownership/hostImportFiles";
+} from "@/shared/hostOwnership/hostImportFiles";
 import {
   assertNoExecutionCustodyJournals,
   executionCustodyFilePresent,
-} from "@/backend/ownership/hostImportDatabase";
-import { readHostOwnerRecord } from "@/backend/ownership/hostOwnerLease";
+} from "@/shared/hostOwnership/hostImportDatabase";
+import { readHostOwnerRecord } from "@/shared/hostOwnership/hostOwnerLease";
 import {
   canonicalHostPath,
   HOST_ROOT_LAYOUT_VERSION_CREDENTIAL_FENCE,
   HOST_ROOT_MANIFEST_FILE,
   resolveHostRootPaths,
-} from "@/backend/ownership/hostRootPaths";
+} from "@/shared/hostOwnership/hostRootPaths";
 
 /**
  * `backup`: a consistent, restorable copy of one owned server data root.

@@ -1,28 +1,26 @@
 import { mkdirSync } from "node:fs";
 import { join } from "node:path";
-import { initDatabase } from "@/host/db/connection";
 import {
-  closeDatabase,
-  dbReplaceThreadRuntimeSnapshot,
-  type PersistedCompletedTurn,
-  type PersistedRuntimeItem,
-} from "@/host/db";
-import { dbUpsertThread } from "@/host/db/threadWrites.testFixtures";
-import { dbUpsertProject } from "@/host/db/projectWrites.testFixtures";
+  resolveHostDbWriterBinary,
+  runRustDatabaseMigrateSync,
+  runRustWriterBatchSync,
+  type RustWriterBatchOperation,
+} from "@/shared/host/db/rustWriter";
 import type { Thread } from "@/shared/contracts";
+import type { PersistedRuntimeItem } from "@/shared/ipc/schemas";
 import { acquireRealHostFixtureRoot } from "../harness/realHostRoot";
+
+interface PersistedCompletedTurn {
+  readonly startedAt: string;
+  readonly endedAt: string;
+  readonly anchorItemId?: string | null;
+}
 
 /**
  * Deterministic many-thread/long-history host workload for payload baselines
- * (M2-4). Seeds the host's own SQLite database — through the application's DB
- * layer (`@/host/db`), before the headless server boots — with one fixture
- * project plus 60 `inactive` threads, 10 of which carry 40-item runtime
- * histories. Real threads require real agent spawns, so a durable pre-seed is
- * the only way to measure the production snapshot/history serialization path
- * without model calls. The headless host opens the same WAL database and its
- * `markLiveThreadsInactiveOnOpen` sweep leaves `inactive` rows untouched, so
- * `/api/snapshot` and `/api/threads/:id/history` serve the seeded rows through
- * the real zod-parsed remote pipeline.
+ * (M2-4). Seeds the host's own SQLite database — through `poracode-hostdb-writer`,
+ * before the headless server boots — with one fixture project plus 60 `inactive`
+ * threads, 10 of which carry 40-item runtime histories.
  */
 
 const LOAD_PROJECT_ID = "proj-native-e2e-load";
@@ -60,7 +58,7 @@ const FILLER_WORDS = [
   "profile",
 ];
 
-/** Deterministic pseudo-text: same seed → same bytes, so evidence runs are
+/** Deterministic pseudo-text: same seed -> same bytes, so evidence runs are
  * reproducible and byte deltas are attributable to code, not fixtures. */
 function fillerText(seed: number, targetChars: number): string {
   const words: string[] = [];
@@ -145,17 +143,22 @@ export async function seedLoadWorkload(profileNamespace: string): Promise<LoadWo
   try {
     const projectPath = join(runtime.paths.baseDir, "load-fixture");
     mkdirSync(projectPath, { recursive: true, mode: 0o700 });
-    initDatabase(runtime.paths.dbPath);
+    runRustDatabaseMigrateSync(resolveHostDbWriterBinary(), runtime.paths.dbPath);
     const createdAt = new Date(SEED_EPOCH_MS).toISOString();
-    dbUpsertProject(
+    const operations: RustWriterBatchOperation[] = [
       {
-        id: LOAD_PROJECT_ID,
-        name: LOAD_PROJECT_NAME,
-        location: { kind: "posix", path: projectPath },
-        createdAt,
+        op: "upsert_project",
+        params: {
+          project: {
+            id: LOAD_PROJECT_ID,
+            name: LOAD_PROJECT_NAME,
+            location: { kind: "posix", path: projectPath },
+            createdAt,
+          },
+          sortOrder: LOAD_PROJECT_SORT_ORDER,
+        },
       },
-      LOAD_PROJECT_SORT_ORDER,
-    );
+    ];
 
     const longThreads: LoadThreadSpec[] = [];
     for (let threadIndex = 0; threadIndex < LOAD_THREAD_COUNT; threadIndex += 1) {
@@ -178,15 +181,28 @@ export async function seedLoadWorkload(profileNamespace: string): Promise<LoadWo
         createdAt,
         updatedAt: createdAt,
       };
-      dbUpsertThread(thread, LOAD_THREAD_SORT_ORDER_BASE + threadIndex);
-      await dbReplaceThreadRuntimeSnapshot(
-        threadId,
-        buildItems(threadIndex, itemCount),
-        buildTurns(threadIndex, itemCount, isLong ? 4 : 1),
-        isLong ? { usedTokens: 12_000 + threadIndex * 37, maxTokens: 200_000 } : undefined,
+      operations.push(
+        {
+          op: "upsert_thread",
+          params: { thread, sortOrder: LOAD_THREAD_SORT_ORDER_BASE + threadIndex },
+        },
+        {
+          op: "replace_thread_runtime_snapshot",
+          params: {
+            threadId,
+            items: buildItems(threadIndex, itemCount),
+            turns: buildTurns(threadIndex, itemCount, isLong ? 4 : 1),
+            contextUsage: isLong
+              ? { usedTokens: 12_000 + threadIndex * 37, maxTokens: 200_000 }
+              : null,
+            currentEpoch: null,
+            gap: null,
+          },
+        },
       );
       if (isLong) longThreads.push({ threadId, itemCount });
     }
+    runRustWriterBatchSync(runtime.paths.dbPath, operations);
 
     return {
       threadCount: LOAD_THREAD_COUNT,
@@ -194,7 +210,6 @@ export async function seedLoadWorkload(profileNamespace: string): Promise<LoadWo
       itemsPerShortThread: LOAD_SHORT_ITEMS_PER_THREAD,
     };
   } finally {
-    closeDatabase();
     await owner.close();
   }
 }

@@ -8,7 +8,7 @@ import {
   applyCreateProfile,
   readSharedSettingsFile,
   writeSharedSettingsFile,
-} from "@/host/sharedSettingsFile";
+} from "@/shared/host/sharedSettingsFile";
 import { CLAUDE_LOCAL_AUTH_TOKEN_PLACEHOLDER } from "@/shared/agents/claude/localProfile";
 import { UnsupportedOneShotControlError, resolveOneShotSelection } from "../base";
 import { createClaudeProfileAdapter } from "./index";

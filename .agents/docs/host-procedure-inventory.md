@@ -102,7 +102,7 @@ remote target: for example `browseHostDirectory` declares owner `none`.
   on the local machine and are also exposed as owning-desktop app-controls.
   Remote HTTP port discovery and forwarding use an allowlisted forwarding
   gateway; they are not the same process-identity listing or close operation.
-  See [local ports](../../src/host/localPorts.ts), [app-controls](../../src/host/app-controls/mcp/tools/localPorts.ts),
+  See [local ports](../../src/shared/host/localPorts.ts), [app-controls](../../native/hostd/src/app_controls.rs),
   and [HTTP routes](../../src/shared/remote/contract/routes/workspace.ts).
 - **LSP.** `lspStart` is a generated passthrough, but `lspStop` and
   `lspSendMessage` are non-router operations. The renderer refuses to start a

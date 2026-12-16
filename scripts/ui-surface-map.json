@@ -115,7 +115,7 @@
       "description": "Offline/reconnecting banner and recovery resilience after socket drop.",
       "wireLabStages": ["base", "fault-offline"],
       "openAction": "open-fixture-thread",
-      "sourcePrefixes": ["src/renderer/state/remoteServers/", "src/host/remote/"]
+      "sourcePrefixes": ["src/renderer/state/remoteServers/"]
     }
   ]
 }

@@ -2,13 +2,13 @@ import { execFileSync } from "node:child_process";
 import { existsSync, lstatSync, readFileSync, readdirSync } from "node:fs";
 import { join } from "node:path";
 import { createSecureContext } from "node:tls";
-import { resolveHostRootPaths } from "@/backend/ownership/hostRootPaths";
-import { HostOwnerLease } from "@/backend/ownership/hostOwnerLease";
-import { inspectOwnedHostRootAdmission } from "@/backend/ownership/hostRootManifest";
+import { resolveHostRootPaths } from "@/shared/hostOwnership/hostRootPaths";
+import { HostOwnerLease } from "@/shared/hostOwnership/hostOwnerLease";
+import { inspectOwnedHostRootAdmission } from "@/shared/hostOwnership/hostRootManifest";
 import {
   readHostCredentialState,
   secretKeyFingerprint,
-} from "@/backend/ownership/hostCredentialState";
+} from "@/shared/hostOwnership/hostCredentialState";
 import { probeLeaseKernelLock } from "./serverDoctorIo";
 import { probeRunningOwner } from "./serverUpgradeIdentity";
 import { macosServiceDefinitionPath } from "./macosServiceManager";
@@ -29,8 +29,8 @@ import {
   defaultServerConfigPath,
   resolveServeSettings,
 } from "./serverConfig";
-import { resolveRemoteAccessBind } from "@/host/remote/config";
-import { loadRemoteAccessTlsMaterial } from "@/host/remote/server/tlsMaterial";
+import { resolveRemoteAccessBind } from "@/shared/host/remote/config";
+import { loadRemoteAccessTlsMaterial } from "@/shared/host/remote/server/tlsMaterial";
 
 function relevantServiceEnvironment(key: string): boolean {
   return (

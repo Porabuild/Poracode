@@ -6,8 +6,8 @@ import { StringDecoder } from "node:string_decoder";
 import {
   callHostControl,
   HostControlUnsupportedOperationError,
-} from "@/backend/ownership/hostControlClient";
-import { resolveHostRootPaths } from "@/backend/ownership/hostRootPaths";
+} from "@/shared/hostOwnership/hostControlClient";
+import { resolveHostRootPaths } from "@/shared/hostOwnership/hostRootPaths";
 import {
   hostAdminRequest,
   hostAdminV2CommandSchema,

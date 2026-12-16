@@ -9,8 +9,6 @@ import { HOME_PROJECT_ID } from "@/shared/homeScope";
 import { DEFAULT_TERMINAL_SIZE, type Project } from "@/shared/contracts";
 import { RemoteDesktopClient } from "@/shared/remote/client";
 import { readManagedLoopbackActivation } from "@/renderer/hostTransport/loopbackHttpWsTransport";
-import { dbUpsertProject } from "@/host/db/projectWrites.testFixtures";
-import { getSqlite } from "@/host/db/connection";
 import { useAppStore } from "@/renderer/state/appStore";
 import { resetDesktopLoopbackIntakeForTest } from "@/renderer/clientRuntime";
 import {
@@ -56,8 +54,10 @@ import {
 import { getManagedRootCatalogStatus } from "@/renderer/state/managedRootCatalog/rootCatalogStore";
 import {
   activate,
+  dbUpsertProject,
   externalClientFor,
   forwardedCommands,
+  getSqlite,
   hostManualProjectOrder,
   hostManualThreadOrder,
   hostSortOrder,

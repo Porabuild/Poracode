@@ -18,7 +18,7 @@ import { fileURLToPath } from "node:url";
 import { after, test } from "node:test";
 import { prepareDesktopCli } from "./prepare-desktop-cli.mjs";
 import { transformRuntimeClosure } from "./runtime-closure.mjs";
-import { resolveBundledWebClientDir } from "../src/host/remote/bundledWebClient.ts";
+import { resolveBundledWebClientDir } from "../src/shared/host/remote/bundledWebClient.ts";
 import { buildElectronBuilderConfig, verifyDesktopPtyTargets } from "./build-desktop-artifact.mjs";
 import { parse as parseYaml } from "yaml";
 import { PLATFORM_PATTERNS } from "../website/src/lib/releases.ts";

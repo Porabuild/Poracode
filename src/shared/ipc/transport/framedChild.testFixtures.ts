@@ -3,7 +3,11 @@ import { fork, type ChildProcess } from "node:child_process";
 import { EventEmitter } from "node:events";
 import type { FramedIpcChannel, FramedIpcSendCallback } from "./framedIpcTransport";
 
-export function launchFramedChild(entry: string, env: NodeJS.ProcessEnv) {
+export function launchFramedChild(
+  entry: string,
+  env: NodeJS.ProcessEnv,
+  _args?: readonly string[],
+) {
   return fork(entry, [], { env, stdio: ["ignore", "pipe", "pipe", "ipc"] });
 }
 export const childChannel = createNodeIpcTransport;

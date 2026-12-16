@@ -8,7 +8,7 @@ import {
   relayWebSocketPayloadLimit,
   type RelayForwardOrigin,
 } from "@/shared/remote/relayProtocol";
-import { deriveForwardOwner } from "@/host/remote/portForward/forwardOrigin";
+import { deriveForwardOwner } from "@/shared/host/remote/portForward/forwardOrigin";
 import { makeRelayChannelBinding } from "./relayChannelBinding";
 import {
   DEFAULT_REQUEST_TIMEOUT_MS,

@@ -40,7 +40,7 @@ describe("tarballSupportsD4", () => {
       join(root, "stage"),
       {
         "lib/server.cjs": ENTRY_BENIGN,
-        "lib/backendHost.cjs": CHUNK_D4,
+        "lib/chunk-d4.cjs": CHUNK_D4,
         "scripts/server-release-install.mjs": INSTALL_RECIPE,
       },
       join(root, "poracode-server-2.0.0-nightly.tar.gz"),
@@ -67,7 +67,7 @@ describe("tarballSupportsD4", () => {
       join(root, "stage"),
       {
         "lib/server.cjs": ENTRY_BENIGN,
-        "lib/backendHost.cjs": "console.log('no markers here');",
+        "lib/chunk-d4.cjs": "console.log('no markers here');",
         "scripts/server-release-install.mjs": INSTALL_RECIPE,
       },
       join(root, "poracode-server-1.0.0.tar.gz"),
@@ -80,7 +80,7 @@ describe("tarballSupportsD4", () => {
     const tarball = packTarball(
       join(root, "stage"),
       {
-        "lib/backendHost.cjs": CHUNK_D4,
+        "lib/chunk-d4.cjs": CHUNK_D4,
         "scripts/server-release-install.mjs": INSTALL_RECIPE,
       },
       join(root, "poracode-server-2.0.0.tar.gz"),

@@ -1,18 +1,31 @@
 import { randomBytes, randomUUID } from "node:crypto";
 import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
-import { createServer } from "node:http";
+import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import { tmpdir } from "node:os";
 import { dirname, join, toNamespacedPath } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { HostControlServer } from "@/backend/ownership/HostControlServer";
-import * as hostControlClient from "@/backend/ownership/hostControlClient";
-import { publishHostControlDiscovery } from "@/backend/ownership/hostControlDiscovery";
-import { createHostControlResponseProof } from "@/backend/ownership/hostControlAuth";
-import { HostOwnerLease } from "@/backend/ownership/hostOwnerLease";
-import { prepareOwnedHostRoot } from "@/backend/ownership/hostRootManifest";
-import { resolveHostRootPaths, type HostRootPaths } from "@/backend/ownership/hostRootPaths";
+import * as hostControlClient from "@/shared/hostOwnership/hostControlClient";
+import {
+  publishHostControlDiscovery,
+  removeHostControlDiscovery,
+} from "@/shared/hostOwnership/hostControlDiscovery";
+import {
+  authenticateHostControlRequest,
+  createHostControlResponseProof,
+} from "@/shared/hostOwnership/hostControlAuth";
+import { HostOwnerLease } from "@/shared/hostOwnership/hostOwnerLease";
+import { prepareOwnedHostRoot } from "@/shared/hostOwnership/hostRootManifest";
+import { resolveHostRootPaths, type HostRootPaths } from "@/shared/hostOwnership/hostRootPaths";
 import { readBoundedNodeRequestBody } from "@/shared/http";
-import { hostControlRequestSchema } from "@/shared/hostControlProtocol";
+import {
+  HOST_CONTROL_MAX_REQUEST_BYTES,
+  HOST_CONTROL_PROTOCOL_VERSION,
+  hostControlRequestSchema,
+  type HostBuildIdentity,
+  type HostControlReply,
+  type HostDescription,
+  type HostControlStatusResult,
+} from "@/shared/hostControlProtocol";
 import { requestOwnerShutdown } from "./ownerShutdown";
 import {
   probeRunningOwner,
@@ -25,6 +38,152 @@ import {
   type ExpectedCandidateBuild,
   type RunningOwnerProbe,
 } from "./serverUpgradeIdentity";
+
+class FixtureControlServer {
+  private readonly secret = randomBytes(32).toString("base64url");
+  private readonly server: Server;
+  private disposed = false;
+
+  constructor(
+    private readonly options: {
+      lease: HostOwnerLease;
+      describe: () => Omit<
+        HostDescription,
+        "profileNamespace" | "dataRoot" | "mode" | "operations"
+      >;
+      status?: () => {
+        state: "ready" | "starting" | "stopping";
+        admission: "held" | "open";
+        endpoint: string | null;
+        build: HostBuildIdentity;
+      };
+      issuePairing: () => string | Promise<string>;
+      shutdown?: () => void;
+    },
+  ) {
+    this.server = createServer((req, res) => {
+      void this.handleRequest(req, res);
+    });
+  }
+
+  private async handleRequest(req: IncomingMessage, res: ServerResponse): Promise<void> {
+    if (req.method !== "POST" || req.url !== "/control") {
+      res.writeHead(404, { connection: "close" });
+      res.end();
+      return;
+    }
+    const body = await readBoundedNodeRequestBody(
+      req,
+      HOST_CONTROL_MAX_REQUEST_BYTES,
+      () => new Error("Host control request too large."),
+    );
+    const authorization = req.headers.authorization;
+    if (
+      !authorization ||
+      !authenticateHostControlRequest(this.secret, {
+        authorization,
+        method: req.method,
+        path: req.url,
+        authority: req.headers.host ?? "",
+        body,
+      })
+    ) {
+      res.writeHead(401, { connection: "close" });
+      res.end();
+      return;
+    }
+    const input = hostControlRequestSchema.parse(JSON.parse(body.toString("utf8")));
+    if (input.operation === "status" && !this.options.status) {
+      res.writeHead(400, { connection: "close" });
+      res.end();
+      return;
+    }
+    if (input.operation === "shutdown" && !this.options.shutdown) {
+      res.writeHead(400, { connection: "close" });
+      res.end();
+      return;
+    }
+    const operations: HostDescription["operations"] = ["describe", "issue-pairing"];
+    const outcome:
+      | {
+          ok: true;
+          result:
+            | HostDescription
+            | HostControlStatusResult
+            | { pairingUrl: string }
+            | { accepted: true };
+        }
+      | { ok: false; error: { code: "generation-mismatch" } } =
+      input.ownerGeneration !== this.options.lease.generation
+        ? { ok: false, error: { code: "generation-mismatch" } }
+        : input.operation === "describe"
+          ? {
+              ok: true,
+              result: {
+                profileNamespace: this.options.lease.paths.profileNamespace,
+                dataRoot: this.options.lease.paths.dataRoot,
+                mode: this.options.lease.kind,
+                operations,
+                ...this.options.describe(),
+              },
+            }
+          : input.operation === "status"
+            ? {
+                ok: true,
+                result: {
+                  profileNamespace: this.options.lease.paths.profileNamespace,
+                  dataRoot: this.options.lease.paths.dataRoot,
+                  mode: this.options.lease.kind,
+                  ...this.options.status!(),
+                },
+              }
+            : input.operation === "shutdown"
+              ? { ok: true, result: { accepted: true } }
+              : { ok: true, result: { pairingUrl: await this.options.issuePairing() } };
+    const reply: HostControlReply = {
+      version: HOST_CONTROL_PROTOCOL_VERSION,
+      requestId: input.requestId,
+      ownerGeneration: this.options.lease.generation,
+      ...outcome,
+    };
+    const bytes = Buffer.from(JSON.stringify(reply));
+    res.writeHead(200, {
+      "content-type": "application/json; charset=utf-8",
+      "cache-control": "no-store",
+      connection: "close",
+      "x-poracode-control-proof": createHostControlResponseProof(
+        this.secret,
+        authorization,
+        200,
+        bytes,
+      ),
+    });
+    res.end(bytes, () => {
+      if (input.operation === "shutdown" && outcome.ok && this.options.shutdown) {
+        setImmediate(this.options.shutdown);
+      }
+    });
+  }
+
+  async start(): Promise<void> {
+    await new Promise<void>((resolve) => this.server.listen(0, "127.0.0.1", resolve));
+    const address = this.server.address();
+    if (!address || typeof address === "string") throw new Error("Control fixture listen failed.");
+    publishHostControlDiscovery(this.options.lease, address.port, this.secret);
+  }
+
+  async dispose(): Promise<void> {
+    if (this.disposed) return;
+    this.disposed = true;
+    try {
+      removeHostControlDiscovery(this.options.lease);
+    } catch {
+      // Ignore if lease was already released.
+    }
+    this.server.closeAllConnections();
+    await new Promise<void>((resolve) => this.server.close(() => resolve()));
+  }
+}
 
 const cleanups: Array<() => Promise<void>> = [];
 
@@ -51,7 +210,7 @@ async function ownerFixture(
   const paths = resolveHostRootPaths(join(root, "profile"));
   const lease = HostOwnerLease.acquire(paths, options.kind ?? "headless");
   prepareOwnedHostRoot(lease);
-  const control = new HostControlServer({
+  const control = new FixtureControlServer({
     lease,
     describe: () => ({
       state: "ready",

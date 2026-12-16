@@ -1,5 +1,5 @@
 import type { WebContents } from "electron";
-import type { CdpEventHandler, CdpSession } from "@/host/browser/cdp/session";
+import type { CdpEventHandler, CdpSession } from "@/main/browser-host/cdp/session";
 
 /**
  * Native Electron adapter for the host-owned {@link CdpSession} contract: the

@@ -2,12 +2,12 @@ import { execFileSync } from "node:child_process";
 import { existsSync } from "node:fs";
 import { homedir, userInfo } from "node:os";
 import { join, resolve } from "node:path";
-import { resolveHostRootPaths } from "@/backend/ownership/hostRootPaths";
-import { detectLanIpv4Address, detectTailnetIpv4Address } from "@/host/remote/config";
+import { resolveHostRootPaths } from "@/shared/hostOwnership/hostRootPaths";
+import { detectLanIpv4Address, detectTailnetIpv4Address } from "@/shared/host/remote/config";
 import {
   defaultTlsSubjectNames,
   generateSelfSignedTlsMaterial,
-} from "@/host/remote/server/tlsMaterial";
+} from "@/shared/host/remote/server/tlsMaterial";
 import { runAdminCli } from "./cliAdmin";
 import { promptCli } from "./cliPrompts";
 import {

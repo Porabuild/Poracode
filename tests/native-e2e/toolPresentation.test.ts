@@ -1,6 +1,6 @@
 import { afterEach, expect, it } from "vitest";
 import { canonicalToolPresentationCatalog } from "../../src/shared/canonicalToolPresentation.ts";
-import { runtimePresentationDigest } from "../../src/host/remote/server/runtimeItemPresentationProjection.ts";
+import { runtimePresentationDigest } from "../../src/shared/remote/runtimeItemPresentationProjection.ts";
 import { runtimeItemPresentationResponseSchema } from "../../src/shared/contracts/runtimeItemPresentation.ts";
 import { controlRequest, pairAndAuth, startLab } from "./helpers/testClient.ts";
 import {

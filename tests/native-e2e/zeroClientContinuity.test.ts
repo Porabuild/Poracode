@@ -19,13 +19,11 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
-import { callHostControl } from "@/backend/ownership/hostControlClient";
-import { readHostControlDiscovery } from "@/backend/ownership/hostControlDiscovery";
-import { acquireHostDataFenceWithWait } from "@/backend/ownership/hostDataFence";
-import { HostOwnerLease } from "@/backend/ownership/hostOwnerLease";
-import { resolveHostRootPaths } from "@/backend/ownership/hostRootPaths";
-import { defaultSharedSettings } from "@/shared/settings";
-import { nativeBindingEnv } from "@/host/db/runtimeItems.testFixtures";
+import { callHostControl } from "@/shared/hostOwnership/hostControlClient";
+import { readHostControlDiscovery } from "@/shared/hostOwnership/hostControlDiscovery";
+import { acquireHostDataFenceWithWait } from "@/shared/hostOwnership/hostDataFence";
+import { HostOwnerLease } from "@/shared/hostOwnership/hostOwnerLease";
+import { resolveHostRootPaths } from "@/shared/hostOwnership/hostRootPaths";
 import { REAL_HOST_FIXTURE_KEY } from "./harness/realHostRoot";
 
 const CHILD_ENTRY = fileURLToPath(new URL("./harness/zeroClientOwnerChild.ts", import.meta.url));
@@ -58,7 +56,6 @@ function forkOwner(): ChildFixture {
     env: {
       ...process.env,
       PORACODE_SECRET_STORAGE_KEY: REAL_HOST_FIXTURE_KEY,
-      ...(nativeBindingEnv ? { PORACODE_BETTER_SQLITE3_NATIVE_BINDING: nativeBindingEnv } : {}),
     },
     stdio: ["ignore", "pipe", "pipe", "ipc"],
   });
@@ -141,10 +138,12 @@ describe("zero-client continuity drill (Gate 2.2 freeze matrix, native seam)", (
       expect(existsSync(settingsPath)).toBe(true);
       const committed = JSON.parse(readFileSync(settingsPath, "utf8")) as {
         $poracodeSettingsVersion?: number;
-        guiChatFontSize?: number;
+        customAcpAgents?: Array<{ id?: string }>;
       };
       expect(committed.$poracodeSettingsVersion).toBe(3);
-      expect(committed.guiChatFontSize).toBe(defaultSharedSettings.guiChatFontSize + 1);
+      expect(committed.customAcpAgents?.some((agent) => agent.id === "zero-client-probe")).toBe(
+        true,
+      );
 
       // Still ready, still the SAME generation: continuity held across the
       // client-less window.

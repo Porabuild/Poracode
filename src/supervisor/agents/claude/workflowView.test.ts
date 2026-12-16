@@ -4,7 +4,7 @@ import { legacyWorkflowPayload } from "./workflowRegistration.testFixtures";
 import {
   presentRuntimeWorkflowView,
   runtimePresentationDigest,
-} from "@/host/remote/server/runtimeItemPresentationProjection";
+} from "@/shared/remote/runtimeItemPresentationProjection";
 
 const payload = {
   ...legacyWorkflowPayload({

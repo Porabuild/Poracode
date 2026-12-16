@@ -15,12 +15,12 @@ import {
 } from "./backend/standaloneAttachBootstrap";
 import { startStandaloneAttachMode } from "./standaloneAttachMode";
 import { safeStorageHealth } from "./safeStorageHealth";
-import { readHostOwnerRecord } from "@/backend/ownership/hostOwnerLease";
-import { resolveDesktopHostRootPaths } from "@/backend/ownership/hostRootPaths";
+import { readHostOwnerRecord } from "@/shared/hostOwnership/hostOwnerLease";
+import { resolveDesktopHostRootPaths } from "@/shared/hostOwnership/hostRootPaths";
 import {
   ensureDesktopOwnedRoot,
   type DesktopOsSealedKeyCodec,
-} from "@/backend/ownership/promoteDesktopRoot";
+} from "@/shared/hostOwnership/promoteDesktopRoot";
 import { openDesktopPromotionProgress } from "./desktopPromotionProgress";
 import { resolvePromotionProgressStrings } from "./i18n/promotionProgressLocale";
 import { desktopApp } from "./desktopAppState";

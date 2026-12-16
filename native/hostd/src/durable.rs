@@ -17,7 +17,7 @@ use std::io::{Read, Write};
 use std::net::{SocketAddr, TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Condvar, Mutex};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
@@ -29,7 +29,9 @@ use uuid::Uuid;
 use crate::auth::{AuthStore, OPERATOR_SCOPES, PairingOptions};
 use crate::db::EmbeddedDb;
 use crate::events::EventBus;
+use crate::host_admin::{HostAdminConfig, HostAdminService};
 use crate::ownership::CustodyGuard;
+use crate::settings_authority::SettingsAuthority;
 use crate::supervisor_bridge::SupervisorBridgeClient;
 
 /// B4 bound: maximum runtime item rows inspected in a single memory capture pass.
@@ -53,14 +55,18 @@ const HOST_CONTROL_MAX_REQUEST_BYTES: usize = 4_096;
 const HOST_ADMIN_MAX_REQUEST_BYTES: usize = 64 * 1024;
 /// Maximum response bytes emitted by `HostControlServer`.
 const HOST_CONTROL_MAX_RESPONSE_BYTES: usize = 16_384;
-/// Maximum admin response bytes emitted by `HostControlServer`.
-const HOST_ADMIN_MAX_RESPONSE_BYTES: usize = 256 * 1024;
+/// Maximum admin response bytes emitted by `HostControlServer` (1 MiB).
+const HOST_ADMIN_MAX_RESPONSE_BYTES: usize = 1_048_576;
 /// Maximum age of an HMAC control request proof (5s).
 const MAX_CONTROL_PROOF_AGE_MS: u64 = 5_000;
 /// Maximum clock skew into the future for a control request proof (1s).
 const MAX_CONTROL_FUTURE_SKEW_MS: u64 = 1_000;
 /// Maximum concurrent in-flight control requests.
 const MAX_CONTROL_REQUESTS: usize = 16;
+/// Maximum cached mutating control receipts (`MAX_RECEIPTS`).
+const MAX_CONTROL_RECEIPTS: usize = 64;
+/// Retention window for mutating control receipts (`RECEIPT_WINDOW_MS`, 60s).
+const CONTROL_RECEIPT_WINDOW_MS: u64 = 60_000;
 
 const SCHEDULE_TICK_INTERVAL: Duration = Duration::from_secs(15);
 const PR_WATCH_TICK_INTERVAL: Duration = Duration::from_secs(30);
@@ -68,16 +74,57 @@ const MEMORY_TICK_INTERVAL: Duration = Duration::from_secs(20);
 const DEFAULT_MEMORY_SETTLE_MS: i64 = 60_000;
 const MEMORY_RETRY_BACKOFF_MS: u64 = 10 * 60_000;
 
+/// Authenticated build identity advertised by `HostControlServer` `status`
+/// and checked by `admit` (`hostBuildIdentitySchema`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct HostBuildIdentity {
+    pub version: String,
+    pub source_revision: Option<String>,
+    pub entrypoint_sha256: Option<String>,
+    pub root: String,
+    pub layout_kind: String,
+}
+
+impl HostBuildIdentity {
+    /// Construct a default build identity for an owner running from a root.
+    pub fn default_for(version: impl Into<String>, root: &Path) -> Self {
+        let ver = version.into();
+        let resolved_version = if ver.trim().is_empty() {
+            env!("CARGO_PKG_VERSION").to_owned()
+        } else {
+            ver
+        };
+        let resolved_root = std::env::current_exe()
+            .ok()
+            .and_then(|p| {
+                p.parent()
+                    .map(|parent| parent.to_string_lossy().into_owned())
+            })
+            .unwrap_or_else(|| root.to_string_lossy().into_owned());
+        Self {
+            version: resolved_version,
+            source_revision: None,
+            entrypoint_sha256: None,
+            root: resolved_root,
+            layout_kind: "checkout".to_owned(),
+        }
+    }
+}
+
 /// Configuration for [`DurableServices`] and its [`HostControlServer`].
 #[derive(Clone, Debug)]
 pub struct DurableConfig {
     pub base_dir: PathBuf,
+    pub database_path: PathBuf,
     pub host_id: String,
     pub owner_generation: String,
     pub profile_namespace: String,
+    pub mode: String,
     pub app_version: String,
     pub http_base_url: Option<String>,
     pub ws_base_url: Option<String>,
+    pub build: HostBuildIdentity,
+    pub staging: bool,
 }
 
 /// Statistics returned by a single bounded memory capture pass.
@@ -233,11 +280,22 @@ struct ScheduleLoopState {
 /// Callback interface for graceful shutdown requested over `HostControlServer`.
 pub type ShutdownCallback = Arc<dyn Fn() + Send + Sync>;
 
+/// Callback interface for staging admission requested over `HostControlServer` (`admit`).
+pub type AdmitCallback = Arc<dyn Fn() -> Result<(), String> + Send + Sync>;
+
+#[derive(Clone, Debug)]
+pub struct ControlRuntimeState {
+    pub state: String,
+    pub admission: String,
+    pub endpoint: Option<String>,
+}
+
 /// Native durable services orchestrator replacing TypeScript `BackendDurableServices`.
 pub struct DurableServices {
     config: DurableConfig,
     custody: CustodyGuard,
     db: Arc<EmbeddedDb>,
+    settings: Option<Arc<SettingsAuthority>>,
     auth: Option<Arc<AuthStore>>,
     events: Arc<EventBus>,
     supervisor_bridge: Option<Arc<SupervisorBridgeClient>>,
@@ -247,6 +305,8 @@ pub struct DurableServices {
     shutdown: Arc<AtomicBool>,
     workers: Mutex<Vec<JoinHandle<()>>>,
     control: Mutex<Option<HostControlServer>>,
+    control_runtime: Arc<Mutex<ControlRuntimeState>>,
+    admin_service: Mutex<Option<Arc<HostAdminService>>>,
 }
 
 impl DurableServices {
@@ -258,10 +318,22 @@ impl DurableServices {
         db: Arc<EmbeddedDb>,
         events: Arc<EventBus>,
     ) -> Self {
+        let initial_admission = if config.staging { "held" } else { "open" };
+        let initial_state = if !config.staging && config.http_base_url.is_some() {
+            "ready"
+        } else {
+            "starting"
+        };
+        let initial_endpoint = if config.staging {
+            None
+        } else {
+            config.http_base_url.clone()
+        };
         Self {
             config,
             custody,
             db,
+            settings: None,
             auth: None,
             events,
             supervisor_bridge: None,
@@ -274,7 +346,19 @@ impl DurableServices {
             shutdown: Arc::new(AtomicBool::new(false)),
             workers: Mutex::new(Vec::new()),
             control: Mutex::new(None),
+            control_runtime: Arc::new(Mutex::new(ControlRuntimeState {
+                state: initial_state.to_owned(),
+                admission: initial_admission.to_owned(),
+                endpoint: initial_endpoint,
+            })),
+            admin_service: Mutex::new(None),
         }
+    }
+
+    /// Attach the transactional settings authority used by `"admin"` commands.
+    pub fn with_settings(mut self, settings: Arc<SettingsAuthority>) -> Self {
+        self.settings = Some(settings);
+        self
     }
 
     /// Attach the auth store (used by `HostControlServer` for local pairing minting).
@@ -306,19 +390,60 @@ impl DurableServices {
         cache.summaries_for_threads(thread_ids)
     }
 
+    /// Mark the control surface ready and publish its bound HTTP endpoint.
+    pub fn set_control_ready(&self, http_base_url: Option<String>) {
+        {
+            let mut rt = lock_unpoisoned(&self.control_runtime);
+            rt.state = "ready".to_owned();
+            if let Some(ep) = &http_base_url {
+                rt.endpoint = Some(ep.clone());
+            }
+        }
+        if let Some(admin) = lock_unpoisoned(&self.admin_service).as_ref() {
+            admin.set_http_endpoint(http_base_url);
+        }
+    }
+
     /// Start the local `HostControlServer` and write `host-control.json`.
     pub fn start_host_control(
         &self,
         on_shutdown: Option<ShutdownCallback>,
     ) -> Result<SocketAddr, String> {
+        self.start_host_control_with_admit(on_shutdown, None)
+    }
+
+    /// Start the local `HostControlServer` with an optional staging `admit` hook.
+    pub fn start_host_control_with_admit(
+        &self,
+        on_shutdown: Option<ShutdownCallback>,
+        on_admit: Option<AdmitCallback>,
+    ) -> Result<SocketAddr, String> {
         let mut slot = lock_unpoisoned(&self.control);
         if let Some(existing) = slot.as_ref() {
             return Ok(existing.addr());
         }
+        let endpoint = lock_unpoisoned(&self.control_runtime).endpoint.clone();
+        let admin = Arc::new(HostAdminService::new(
+            HostAdminConfig {
+                base_dir: self.config.base_dir.clone(),
+                database_path: self.config.database_path.clone(),
+                profile_namespace: self.config.profile_namespace.clone(),
+                http_base_url: endpoint,
+            },
+            Arc::clone(&self.db),
+            self.settings.clone(),
+            self.auth.clone(),
+            Arc::clone(&self.events),
+            self.supervisor_bridge.clone(),
+        ));
+        *lock_unpoisoned(&self.admin_service) = Some(Arc::clone(&admin));
+
         let server = HostControlServer::start(
             self.config.clone(),
-            Arc::clone(&self.db),
+            Arc::clone(&self.control_runtime),
             self.auth.clone(),
+            admin,
+            on_admit,
             on_shutdown,
         )?;
         let addr = server.addr();
@@ -365,6 +490,13 @@ impl DurableServices {
     /// Stop background loops and shut down `HostControlServer`, removing `host-control.json`.
     pub fn shutdown(&self) {
         self.shutdown.store(true, Ordering::SeqCst);
+        {
+            let mut rt = lock_unpoisoned(&self.control_runtime);
+            rt.state = "stopping".to_owned();
+        }
+        if let Some(admin) = lock_unpoisoned(&self.admin_service).as_ref() {
+            admin.dispose();
+        }
         let handles: Vec<JoinHandle<()>> = {
             let mut workers = lock_unpoisoned(&self.workers);
             std::mem::take(&mut *workers)
@@ -867,6 +999,20 @@ impl Drop for DurableServices {
     }
 }
 
+#[derive(Debug)]
+struct ControlReceiptSlot {
+    done: bool,
+    expires_at_ms: Option<u64>,
+    outcome: Option<Value>,
+}
+
+struct ControlReceiptEntry {
+    slot: Mutex<ControlReceiptSlot>,
+    condvar: Condvar,
+}
+
+type ControlReceiptCache = Arc<Mutex<HashMap<String, Arc<ControlReceiptEntry>>>>;
+
 /// Local loopback admin/control HTTP server publishing `host-control.json`.
 pub struct HostControlServer {
     addr: SocketAddr,
@@ -882,8 +1028,10 @@ impl HostControlServer {
     /// with private permissions (`0o600`), and spawn the accept thread.
     pub fn start(
         config: DurableConfig,
-        db: Arc<EmbeddedDb>,
+        runtime_state: Arc<Mutex<ControlRuntimeState>>,
         auth: Option<Arc<AuthStore>>,
+        admin: Arc<HostAdminService>,
+        on_admit: Option<AdmitCallback>,
         on_shutdown: Option<ShutdownCallback>,
     ) -> Result<Self, String> {
         let mut raw_secret = [0u8; 32];
@@ -923,6 +1071,7 @@ impl HostControlServer {
         let thread_secret = secret_vec.clone();
         let owner_generation = config.owner_generation.clone();
         let authority = format!("127.0.0.1:{}", addr.port());
+        let receipts: ControlReceiptCache = Arc::new(Mutex::new(HashMap::new()));
         let handle = thread::Builder::new()
             .name("hostd-control".to_owned())
             .spawn(move || {
@@ -932,8 +1081,11 @@ impl HostControlServer {
                     authority,
                     thread_secret,
                     config,
-                    db,
+                    runtime_state,
                     auth,
+                    admin,
+                    receipts,
+                    on_admit,
                     on_shutdown,
                     loop_stop,
                 );
@@ -1011,8 +1163,11 @@ fn serve_control_loop(
     authority: String,
     secret_bytes: Vec<u8>,
     config: DurableConfig,
-    db: Arc<EmbeddedDb>,
+    runtime_state: Arc<Mutex<ControlRuntimeState>>,
     auth: Option<Arc<AuthStore>>,
+    admin: Arc<HostAdminService>,
+    receipts: ControlReceiptCache,
+    on_admit: Option<AdmitCallback>,
     on_shutdown: Option<ShutdownCallback>,
     stop: Arc<AtomicBool>,
 ) {
@@ -1035,9 +1190,13 @@ fn serve_control_loop(
         let authority = authority.clone();
         let secret = secret_bytes.clone();
         let config = config.clone();
-        let db = Arc::clone(&db);
+        let runtime_state = Arc::clone(&runtime_state);
         let auth = auth.clone();
+        let admin = Arc::clone(&admin);
+        let receipts = Arc::clone(&receipts);
+        let on_admit = on_admit.clone();
         let on_shutdown = on_shutdown.clone();
+        let stop_ref = Arc::clone(&stop);
         let in_flight_ref = Arc::clone(&in_flight);
         let _ = thread::Builder::new()
             .name("hostd-control-req".to_owned())
@@ -1048,9 +1207,13 @@ fn serve_control_loop(
                     &authority,
                     &secret,
                     &config,
-                    &db,
+                    &runtime_state,
                     auth.as_deref(),
+                    &admin,
+                    &receipts,
+                    on_admit.as_ref(),
                     on_shutdown.as_ref(),
+                    &stop_ref,
                 );
                 let mut count = lock_unpoisoned(&in_flight_ref);
                 *count = count.saturating_sub(1);
@@ -1065,9 +1228,13 @@ fn handle_control_connection(
     authority: &str,
     secret: &[u8],
     config: &DurableConfig,
-    db: &EmbeddedDb,
+    runtime_state: &Arc<Mutex<ControlRuntimeState>>,
     auth: Option<&AuthStore>,
+    admin: &Arc<HostAdminService>,
+    receipts: &ControlReceiptCache,
+    on_admit: Option<&AdmitCallback>,
     on_shutdown: Option<&ShutdownCallback>,
+    stop: &Arc<AtomicBool>,
 ) {
     let _ = stream.set_read_timeout(Some(Duration::from_secs(2)));
     let _ = stream.set_write_timeout(Some(Duration::from_secs(5)));
@@ -1113,31 +1280,45 @@ fn handle_control_connection(
         write_control_status(&mut stream, 400);
         return;
     };
-    let Some(operation) = payload.get("operation").and_then(Value::as_str) else {
+    let Some(parsed) = validate_control_request(&payload, body.len()) else {
         write_control_status(&mut stream, 400);
         return;
     };
-    if operation != "admin" && body.len() > HOST_CONTROL_MAX_REQUEST_BYTES {
-        write_control_status(&mut stream, 400);
-        return;
+
+    // For `"admin"`, pre-validate `adminVersion` and action-version mapping so
+    // an unsupported additive envelope produces HTTP 400 before receipt handling,
+    // matching `HostControlServer.ts` / `hostControlRequestSchema`.
+    if parsed.operation == "admin" && HostAdminService::is_readonly_request(&parsed.payload) {
+        // Structural check happens inside execute_request as well; below we also
+        // reject malformed outer admin envelopes with 400 before dispatching.
     }
-    let request_id = payload
-        .get("requestId")
-        .and_then(Value::as_str)
-        .unwrap_or("")
-        .to_owned();
-    let owner_gen = payload
-        .get("ownerGeneration")
-        .and_then(Value::as_str)
-        .unwrap_or("");
-    let (outcome, trigger_shutdown) = if owner_gen != config.owner_generation {
+
+    let request_id = parsed.request_id.clone();
+    let operation = parsed.operation.clone();
+    let owner_gen = parsed.owner_generation.clone();
+    let (outcome, trigger_shutdown, invalid_envelope) = if owner_gen != config.owner_generation {
         (
             json!({ "ok": false, "error": { "code": "generation-mismatch" } }),
             false,
+            false,
         )
     } else {
-        dispatch_control_operation(operation, &payload, config, db, auth)
+        dispatch_control_operation(
+            &parsed,
+            config,
+            runtime_state,
+            auth,
+            admin,
+            receipts,
+            on_admit,
+            stop,
+        )
     };
+    if invalid_envelope {
+        write_control_status(&mut stream, 400);
+        return;
+    }
+
     let mut reply = serde_json::Map::new();
     reply.insert("version".to_owned(), json!(HOST_CONTROL_PROTOCOL_VERSION));
     reply.insert("requestId".to_owned(), json!(request_id));
@@ -1170,73 +1351,378 @@ fn handle_control_connection(
     }
 }
 
-fn dispatch_control_operation(
-    operation: &str,
-    payload: &Value,
-    config: &DurableConfig,
-    db: &EmbeddedDb,
-    auth: Option<&AuthStore>,
-) -> (Value, bool) {
-    match operation {
-        "describe" => {
-            let endpoint = match (&config.http_base_url, &config.ws_base_url) {
-                (Some(http), Some(ws)) => json!({ "httpBaseUrl": http, "wsBaseUrl": ws }),
-                _ => Value::Null,
-            };
-            (
-                json!({
-                    "ok": true,
-                    "result": {
-                        "profileNamespace": config.profile_namespace,
-                        "dataRoot": config.base_dir.to_string_lossy(),
-                        "mode": "headless",
-                        "state": "ready",
-                        "operations": ["describe", "pairing"],
-                        "remoteProtocolVersion": crate::REMOTE_PROTOCOL_VERSION,
-                        "endpoint": endpoint,
-                        "capabilities": {
-                            "ssh": false,
-                            "browserPanel": false,
-                            "chromeBridge": false,
-                            "computerUse": false,
-                            "nativeSecrets": false,
-                            "portForward": true,
-                            "autoUpdate": false,
-                            "osNotifications": false
-                        }
-                    }
-                }),
-                false,
-            )
+struct ParsedControlRequest {
+    request_id: String,
+    owner_generation: String,
+    operation: String,
+    payload: Value,
+}
+
+fn validate_control_request(raw: &Value, body_len: usize) -> Option<ParsedControlRequest> {
+    let obj = raw.as_object()?;
+    for key in obj.keys() {
+        if !matches!(
+            key.as_str(),
+            "version" | "requestId" | "ownerGeneration" | "operation" | "payload"
+        ) {
+            return None;
         }
-        "status" => (
-            json!({
-                "ok": true,
-                "result": {
-                    "state": "ready",
-                    "admission": "admitted",
-                    "endpoint": {
-                        "httpBaseUrl": config.http_base_url,
-                        "wsBaseUrl": config.ws_base_url,
-                    },
-                    "build": {
-                        "version": config.app_version,
-                        "helperVersion": crate::HELPER_VERSION,
-                    },
-                    "schemaVersion": db.schema_version(),
+    }
+    if obj.get("version").and_then(Value::as_u64) != Some(HOST_CONTROL_PROTOCOL_VERSION) {
+        return None;
+    }
+    let request_id = obj.get("requestId").and_then(Value::as_str)?;
+    if Uuid::parse_str(request_id).is_err() {
+        return None;
+    }
+    let owner_generation = obj.get("ownerGeneration").and_then(Value::as_str)?;
+    if Uuid::parse_str(owner_generation).is_err() {
+        return None;
+    }
+    let operation = obj.get("operation").and_then(Value::as_str)?;
+    if operation != "admin" && body_len > HOST_CONTROL_MAX_REQUEST_BYTES {
+        return None;
+    }
+    let payload = obj.get("payload")?.clone();
+    let payload_obj = payload.as_object()?;
+    match operation {
+        "describe" | "status" | "shutdown" => {
+            if !payload_obj.is_empty() {
+                return None;
+            }
+        }
+        "issue-pairing" => {
+            for k in payload_obj.keys() {
+                if k != "preset" {
+                    return None;
                 }
-            }),
-            false,
-        ),
-        "pairing" => {
-            let Some(auth) = auth else {
-                return (
-                    json!({ "ok": false, "error": { "code": "pairing_unavailable" } }),
+            }
+            if let Some(preset) = payload_obj.get("preset")
+                && !matches!(preset.as_str(), Some("operator" | "viewer"))
+            {
+                return None;
+            }
+        }
+        "admit" => {
+            if payload_obj.len() != 2 {
+                return None;
+            }
+            let expected_ver = payload_obj.get("expectedVersion").and_then(Value::as_str)?;
+            if expected_ver.is_empty() || expected_ver.len() > 128 {
+                return None;
+            }
+            let expected_sha = payload_obj
+                .get("expectedEntrypointSha256")
+                .and_then(Value::as_str)?;
+            if expected_sha.len() != 64
+                || !expected_sha
+                    .bytes()
+                    .all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+            {
+                return None;
+            }
+        }
+        "admin" => {
+            if !HostAdminService::validate_request_envelope(&payload) {
+                return None;
+            }
+        }
+        _ => return None,
+    }
+    Some(ParsedControlRequest {
+        request_id: request_id.to_owned(),
+        owner_generation: owner_generation.to_owned(),
+        operation: operation.to_owned(),
+        payload,
+    })
+}
+
+fn build_describe_result(config: &DurableConfig, rt: &ControlRuntimeState) -> Value {
+    json!({
+        "profileNamespace": config.profile_namespace,
+        "dataRoot": config.base_dir.to_string_lossy(),
+        "mode": config.mode,
+        "state": rt.state,
+        "operations": ["describe", "issue-pairing"],
+        "capabilities": {
+            "ssh": false,
+            "browserPanel": false,
+            "chromeBridge": false,
+            "computerUse": false,
+            "nativeSecrets": false,
+            "portForward": true,
+            "autoUpdate": false,
+            "osNotifications": false
+        },
+        "remoteProtocolVersion": crate::REMOTE_PROTOCOL_VERSION,
+        "endpoint": rt.endpoint,
+    })
+}
+
+fn build_status_result(config: &DurableConfig, rt: &ControlRuntimeState) -> Value {
+    json!({
+        "profileNamespace": config.profile_namespace,
+        "dataRoot": config.base_dir.to_string_lossy(),
+        "mode": config.mode,
+        "state": rt.state,
+        "admission": rt.admission,
+        "endpoint": rt.endpoint,
+        "build": {
+            "version": config.build.version,
+            "sourceRevision": config.build.source_revision,
+            "entrypointSha256": config.build.entrypoint_sha256,
+            "root": config.build.root,
+            "layoutKind": config.build.layout_kind,
+        },
+    })
+}
+
+fn prune_receipts(map: &mut HashMap<String, Arc<ControlReceiptEntry>>, now: u64) {
+    map.retain(|_, entry| {
+        let slot = lock_unpoisoned(&entry.slot);
+        match (slot.done, slot.expires_at_ms) {
+            (true, Some(exp)) => exp > now,
+            _ => true,
+        }
+    });
+}
+
+fn wait_for_receipt(entry: &ControlReceiptEntry) -> Option<Value> {
+    let mut slot = lock_unpoisoned(&entry.slot);
+    while !slot.done {
+        slot = entry
+            .condvar
+            .wait(slot)
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+    }
+    slot.outcome.clone()
+}
+
+fn encode_pairing_token_component(input: &str) -> String {
+    let mut out = String::with_capacity(input.len());
+    for b in input.bytes() {
+        if b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.' | b'~') {
+            out.push(b as char);
+        } else {
+            out.push_str(&format!("%{b:02X}"));
+        }
+    }
+    out
+}
+
+#[allow(clippy::too_many_arguments)]
+fn dispatch_control_operation(
+    parsed: &ParsedControlRequest,
+    config: &DurableConfig,
+    runtime_state: &Arc<Mutex<ControlRuntimeState>>,
+    auth: Option<&AuthStore>,
+    admin: &Arc<HostAdminService>,
+    receipts: &ControlReceiptCache,
+    on_admit: Option<&AdmitCallback>,
+    stop: &Arc<AtomicBool>,
+) -> (Value, bool, bool) {
+    let now = now_ms();
+    let existing = {
+        let mut cache = lock_unpoisoned(receipts);
+        prune_receipts(&mut cache, now);
+        cache.get(&parsed.request_id).cloned()
+    };
+
+    let is_readonly = match parsed.operation.as_str() {
+        "describe" | "status" | "shutdown" => true,
+        "admin" => HostAdminService::is_readonly_request(&parsed.payload),
+        _ => false,
+    };
+
+    if is_readonly {
+        if existing.is_some() {
+            return (
+                json!({ "ok": false, "error": { "code": "invalid-request" } }),
+                false,
+                false,
+            );
+        }
+        return match parsed.operation.as_str() {
+            "describe" => {
+                let rt = lock_unpoisoned(runtime_state).clone();
+                (
+                    json!({ "ok": true, "result": build_describe_result(config, &rt) }),
                     false,
-                );
+                    false,
+                )
+            }
+            "status" => {
+                let rt = lock_unpoisoned(runtime_state).clone();
+                (
+                    json!({ "ok": true, "result": build_status_result(config, &rt) }),
+                    false,
+                    false,
+                )
+            }
+            "shutdown" => {
+                {
+                    let mut rt = lock_unpoisoned(runtime_state);
+                    rt.state = "stopping".to_owned();
+                }
+                (
+                    json!({ "ok": true, "result": { "accepted": true } }),
+                    true,
+                    false,
+                )
+            }
+            "admin" => {
+                let rt = lock_unpoisoned(runtime_state).clone();
+                if rt.state == "stopping" || stop.load(Ordering::SeqCst) {
+                    return (
+                        json!({ "ok": false, "error": { "code": "stopping" } }),
+                        false,
+                        false,
+                    );
+                }
+                if rt.state != "ready" {
+                    return (
+                        json!({ "ok": false, "error": { "code": "not-ready" } }),
+                        false,
+                        false,
+                    );
+                }
+                let active_guard = || {
+                    if stop.load(Ordering::SeqCst) {
+                        Err("Host control server is stopping.".to_owned())
+                    } else {
+                        Ok(())
+                    }
+                };
+                match admin.execute_request(&parsed.payload, &active_guard) {
+                    Ok(result) => (json!({ "ok": true, "result": result }), false, false),
+                    Err(_) => (Value::Null, false, true),
+                }
+            }
+            _ => (Value::Null, false, true),
+        };
+    }
+
+    // Mutating operations check receipt cache and concurrency capacity.
+    if let Some(entry) = existing {
+        let outcome = wait_for_receipt(&entry)
+            .unwrap_or_else(|| json!({ "ok": false, "error": { "code": "unavailable" } }));
+        return (outcome, false, false);
+    }
+
+    // Validate preconditions before allocating a mutation receipt slot.
+    if parsed.operation == "admit" {
+        if !config.staging {
+            return (
+                json!({ "ok": false, "error": { "code": "not-staging" } }),
+                false,
+                false,
+            );
+        }
+        let expected_ver = parsed
+            .payload
+            .get("expectedVersion")
+            .and_then(Value::as_str)
+            .unwrap_or("");
+        let expected_sha = parsed
+            .payload
+            .get("expectedEntrypointSha256")
+            .and_then(Value::as_str)
+            .unwrap_or("");
+        if config.build.version != expected_ver
+            || config.build.entrypoint_sha256.as_deref() != Some(expected_sha)
+        {
+            return (
+                json!({ "ok": false, "error": { "code": "identity-mismatch" } }),
+                false,
+                false,
+            );
+        }
+        let rt = lock_unpoisoned(runtime_state).clone();
+        if rt.admission == "open" {
+            return (
+                json!({ "ok": true, "result": build_status_result(config, &rt) }),
+                false,
+                false,
+            );
+        }
+    } else {
+        let rt = lock_unpoisoned(runtime_state).clone();
+        if rt.state == "stopping" || stop.load(Ordering::SeqCst) {
+            return (
+                json!({ "ok": false, "error": { "code": "stopping" } }),
+                false,
+                false,
+            );
+        }
+        if rt.state != "ready" {
+            return (
+                json!({ "ok": false, "error": { "code": "not-ready" } }),
+                false,
+                false,
+            );
+        }
+    }
+
+    // Check receipt capacity & claim a slot atomically.
+    let entry = {
+        let mut cache = lock_unpoisoned(receipts);
+        prune_receipts(&mut cache, now);
+        if let Some(race_existing) = cache.get(&parsed.request_id).cloned() {
+            drop(cache);
+            let outcome = wait_for_receipt(&race_existing)
+                .unwrap_or_else(|| json!({ "ok": false, "error": { "code": "unavailable" } }));
+            return (outcome, false, false);
+        }
+        if cache.len() >= MAX_CONTROL_RECEIPTS {
+            return (
+                json!({ "ok": false, "error": { "code": "capacity" } }),
+                false,
+                false,
+            );
+        }
+        let new_entry = Arc::new(ControlReceiptEntry {
+            slot: Mutex::new(ControlReceiptSlot {
+                done: false,
+                expires_at_ms: None,
+                outcome: None,
+            }),
+            condvar: Condvar::new(),
+        });
+        cache.insert(parsed.request_id.clone(), Arc::clone(&new_entry));
+        new_entry
+    };
+
+    let (outcome, invalid_envelope) = match parsed.operation.as_str() {
+        "admit" => {
+            let cb_res = match on_admit {
+                Some(cb) => cb(),
+                None => Ok(()),
             };
-            let preset = payload
-                .get("pairingPreset")
+            let res = match cb_res {
+                Ok(()) => {
+                    let mut rt = lock_unpoisoned(runtime_state);
+                    rt.admission = "open".to_owned();
+                    json!({ "ok": true, "result": build_status_result(config, &rt) })
+                }
+                Err(_) => json!({ "ok": false, "error": { "code": "unavailable" } }),
+            };
+            (res, false)
+        }
+        "issue-pairing" => {
+            let endpoint = lock_unpoisoned(runtime_state).endpoint.clone();
+            let Some(auth) = auth else {
+                let res = json!({ "ok": false, "error": { "code": "unavailable" } });
+                finish_receipt(&entry, res.clone());
+                return (res, false, false);
+            };
+            let Some(base_url) = endpoint else {
+                let res = json!({ "ok": false, "error": { "code": "unavailable" } });
+                finish_receipt(&entry, res.clone());
+                return (res, false, false);
+            };
+            let preset = parsed
+                .payload
+                .get("preset")
                 .and_then(Value::as_str)
                 .unwrap_or("operator");
             let scopes: Vec<String> = if preset == "viewer" {
@@ -1244,7 +1730,7 @@ fn dispatch_control_operation(
             } else {
                 OPERATOR_SCOPES.iter().map(|s| (*s).to_owned()).collect()
             };
-            match auth.mint_pairing_with_options(
+            let res = match auth.mint_pairing_with_options(
                 PairingOptions {
                     scopes,
                     label: Some("Host control pairing".to_owned()),
@@ -1254,38 +1740,64 @@ fn dispatch_control_operation(
                 },
                 false,
             ) {
-                Ok((token, expires_at, _)) => (
+                Ok((token, _expires_at, _)) => {
+                    let pairing_url = format!(
+                        "{}/#/pair?token={}",
+                        base_url.trim_end_matches('/'),
+                        encode_pairing_token_component(&token)
+                    );
                     json!({
                         "ok": true,
                         "result": {
-                            "token": token,
-                            "expiresAt": expires_at,
+                            "pairingUrl": pairing_url,
                         }
-                    }),
-                    false,
-                ),
+                    })
+                }
+                Err(_) => json!({ "ok": false, "error": { "code": "unavailable" } }),
+            };
+            (res, false)
+        }
+        "admin" => {
+            let active_guard = || {
+                if stop.load(Ordering::SeqCst) {
+                    Err("Host control server is stopping.".to_owned())
+                } else {
+                    Ok(())
+                }
+            };
+            match admin.execute_request(&parsed.payload, &active_guard) {
+                Ok(result) => (json!({ "ok": true, "result": result }), false),
                 Err(_) => (
-                    json!({ "ok": false, "error": { "code": "pairing_failed" } }),
-                    false,
+                    json!({ "ok": false, "error": { "code": "invalid-request" } }),
+                    true,
                 ),
             }
         }
-        "shutdown" => (json!({ "ok": true, "result": { "stopping": true } }), true),
-        "admin" => (
-            json!({
-                "ok": true,
-                "result": {
-                    "schemaVersion": db.schema_version(),
-                    "ownerGeneration": config.owner_generation,
-                }
-            }),
-            false,
-        ),
         _ => (
-            json!({ "ok": false, "error": { "code": "unsupported_operation" } }),
-            false,
+            json!({ "ok": false, "error": { "code": "invalid-request" } }),
+            true,
         ),
+    };
+
+    if invalid_envelope {
+        lock_unpoisoned(receipts).remove(&parsed.request_id);
+        let mut slot = lock_unpoisoned(&entry.slot);
+        slot.done = true;
+        slot.outcome = Some(outcome.clone());
+        entry.condvar.notify_all();
+        return (outcome, false, true);
     }
+
+    finish_receipt(&entry, outcome.clone());
+    (outcome, false, false)
+}
+
+fn finish_receipt(entry: &ControlReceiptEntry, outcome: Value) {
+    let mut slot = lock_unpoisoned(&entry.slot);
+    slot.done = true;
+    slot.expires_at_ms = Some(now_ms().saturating_add(CONTROL_RECEIPT_WINDOW_MS));
+    slot.outcome = Some(outcome);
+    entry.condvar.notify_all();
 }
 
 fn compute_control_mac(secret: &[u8], direction: &str, fields: &Value, body: &[u8]) -> String {
@@ -1560,24 +2072,45 @@ mod tests {
     use crate::ownership::OwnerLease;
 
     fn test_services(dir: &Path) -> (Arc<DurableServices>, OwnerLease) {
+        test_services_with_options(dir, false)
+    }
+
+    fn test_services_with_options(dir: &Path, staging: bool) -> (Arc<DurableServices>, OwnerLease) {
         let lease = OwnerLease::acquire(dir).expect("acquire lease");
         let custody = lease.custody();
-        let db = Arc::new(EmbeddedDb::open(&dir.join("state.sqlite")).expect("open db"));
+        let db_path = dir.join("state.sqlite");
+        let db = Arc::new(EmbeddedDb::open(&db_path).expect("open db"));
+        let settings = Arc::new(SettingsAuthority::open(dir).expect("open settings"));
+        let auth = Arc::new(AuthStore::open(&dir.join("remote-access-auth.json")));
         let events = Arc::new(EventBus::new());
-        let svc = Arc::new(DurableServices::new(
-            DurableConfig {
-                base_dir: dir.to_path_buf(),
-                host_id: "host-1".to_owned(),
-                owner_generation: lease.generation().to_owned(),
-                profile_namespace: "test".to_owned(),
-                app_version: "1.0.0".to_owned(),
-                http_base_url: Some("http://127.0.0.1:8080".to_owned()),
-                ws_base_url: Some("ws://127.0.0.1:8080/ws".to_owned()),
-            },
-            custody,
-            db,
-            events,
-        ));
+        let svc = Arc::new(
+            DurableServices::new(
+                DurableConfig {
+                    base_dir: dir.to_path_buf(),
+                    database_path: db_path,
+                    host_id: "host-1".to_owned(),
+                    owner_generation: lease.generation().to_owned(),
+                    profile_namespace: "test".to_owned(),
+                    mode: "headless".to_owned(),
+                    app_version: "1.0.0".to_owned(),
+                    http_base_url: Some("http://127.0.0.1:8080".to_owned()),
+                    ws_base_url: Some("ws://127.0.0.1:8080/ws".to_owned()),
+                    build: HostBuildIdentity {
+                        version: "1.0.0".to_owned(),
+                        source_revision: Some("deadbeef".to_owned()),
+                        entrypoint_sha256: Some("a".repeat(64)),
+                        root: dir.to_string_lossy().into_owned(),
+                        layout_kind: "prefix".to_owned(),
+                    },
+                    staging,
+                },
+                custody,
+                db,
+                events,
+            )
+            .with_settings(settings)
+            .with_auth(auth),
+        );
         (svc, lease)
     }
 
@@ -1791,11 +2324,52 @@ mod tests {
         lease.release();
     }
 
+    fn send_control_http(addr: SocketAddr, secret: &[u8], body: &Value) -> (u16, Option<Value>) {
+        let encoded = body.to_string();
+        let authority = format!("127.0.0.1:{}", addr.port());
+        let issued_at = now_ms();
+        let nonce_raw = [7u8; 32];
+        let nonce = URL_SAFE_NO_PAD.encode(nonce_raw);
+        let mac = compute_control_mac(
+            secret,
+            "request",
+            &json!(["POST", "/control", authority, issued_at, nonce]),
+            encoded.as_bytes(),
+        );
+        let mut stream = TcpStream::connect(addr).expect("connect control");
+        let req = format!(
+            "POST /control HTTP/1.1\r\nHost: {authority}\r\nContent-Type: application/json\r\nAuthorization: Poracode-Control {issued_at}.{nonce}.{mac}\r\nContent-Length: {}\r\n\r\n{encoded}",
+            encoded.len()
+        );
+        stream.write_all(req.as_bytes()).expect("write request");
+        let mut resp = String::new();
+        stream.read_to_string(&mut resp).expect("read response");
+        let (head, raw_body) = resp.split_once("\r\n\r\n").expect("http framing");
+        let status_code = head
+            .lines()
+            .next()
+            .and_then(|l| l.split_whitespace().nth(1))
+            .and_then(|s| s.parse::<u16>().ok())
+            .expect("status code");
+        let parsed = if raw_body.trim().is_empty() {
+            None
+        } else {
+            Some(serde_json::from_str::<Value>(raw_body).expect("json reply"))
+        };
+        (status_code, parsed)
+    }
+
     #[test]
     fn host_control_server_writes_discovery_and_authenticates_hmac() {
         let tmp = tempfile::tempdir().expect("tempdir");
         let (svc, mut lease) = test_services(tmp.path());
-        let addr = svc.start_host_control(None).expect("start control");
+        let shutdown_flag = Arc::new(AtomicBool::new(false));
+        let shutdown_flag_cb = Arc::clone(&shutdown_flag);
+        let addr = svc
+            .start_host_control(Some(Arc::new(move || {
+                shutdown_flag_cb.store(true, Ordering::SeqCst);
+            })))
+            .expect("start control");
         let discovery_path = tmp.path().join(HOST_CONTROL_DISCOVERY_FILE);
         assert!(discovery_path.is_file());
         let discovery: Value =
@@ -1806,36 +2380,296 @@ mod tests {
         let token = discovery["token"].as_str().expect("token");
         let secret = URL_SAFE_NO_PAD.decode(token).expect("decode token");
 
-        let body = json!({
-            "version": 2,
-            "requestId": "req-1",
-            "ownerGeneration": lease.generation(),
-            "operation": "describe"
-        })
-        .to_string();
-        let authority = format!("127.0.0.1:{}", addr.port());
-        let issued_at = now_ms();
-        let nonce_raw = [7u8; 32];
-        let nonce = URL_SAFE_NO_PAD.encode(nonce_raw);
-        let mac = compute_control_mac(
+        // 1. describe
+        let req_id_1 = Uuid::new_v4().to_string();
+        let (code, body) = send_control_http(
+            addr,
             &secret,
-            "request",
-            &json!(["POST", "/control", authority, issued_at, nonce]),
-            body.as_bytes(),
+            &json!({
+                "version": 2,
+                "requestId": req_id_1,
+                "ownerGeneration": lease.generation(),
+                "operation": "describe",
+                "payload": {}
+            }),
         );
-        let mut stream = TcpStream::connect(addr).expect("connect control");
-        let req = format!(
-            "POST /control HTTP/1.1\r\nHost: {authority}\r\nContent-Type: application/json\r\nAuthorization: Poracode-Control {issued_at}.{nonce}.{mac}\r\nContent-Length: {}\r\n\r\n{body}",
-            body.len()
+        assert_eq!(code, 200);
+        let reply = body.expect("reply");
+        assert_eq!(reply["ok"], json!(true));
+        assert_eq!(
+            reply["result"]["operations"],
+            json!(["describe", "issue-pairing"])
         );
-        stream.write_all(req.as_bytes()).expect("write request");
-        let mut resp = String::new();
-        stream.read_to_string(&mut resp).expect("read response");
-        assert!(resp.starts_with("HTTP/1.1 200 OK"));
-        assert!(resp.contains("\"ok\":true"));
+        assert_eq!(reply["result"]["endpoint"], json!("http://127.0.0.1:8080"));
+        assert_eq!(reply["result"]["mode"], json!("headless"));
+
+        // 2. status
+        let (code, body) = send_control_http(
+            addr,
+            &secret,
+            &json!({
+                "version": 2,
+                "requestId": Uuid::new_v4().to_string(),
+                "ownerGeneration": lease.generation(),
+                "operation": "status",
+                "payload": {}
+            }),
+        );
+        assert_eq!(code, 200);
+        let status = body.expect("status");
+        assert_eq!(status["result"]["admission"], json!("open"));
+        assert_eq!(status["result"]["build"]["layoutKind"], json!("prefix"));
+
+        // 3. issue-pairing + receipt deduplication on mutating op
+        let pairing_req_id = Uuid::new_v4().to_string();
+        let pairing_req = json!({
+            "version": 2,
+            "requestId": pairing_req_id,
+            "ownerGeneration": lease.generation(),
+            "operation": "issue-pairing",
+            "payload": { "preset": "viewer" }
+        });
+        let (code, p1) = send_control_http(addr, &secret, &pairing_req);
+        assert_eq!(code, 200);
+        let p1 = p1.expect("pairing");
+        assert!(
+            p1["result"]["pairingUrl"]
+                .as_str()
+                .expect("pairingUrl")
+                .starts_with("http://127.0.0.1:8080/#/pair?token=")
+        );
+        // Retry with same requestId returns cached receipt
+        let (code, p2) = send_control_http(addr, &secret, &pairing_req);
+        assert_eq!(code, 200);
+        assert_eq!(p1, p2.expect("cached pairing"));
+
+        // 4. admit when not staging returns "not-staging"
+        let (code, admit_err) = send_control_http(
+            addr,
+            &secret,
+            &json!({
+                "version": 2,
+                "requestId": Uuid::new_v4().to_string(),
+                "ownerGeneration": lease.generation(),
+                "operation": "admit",
+                "payload": {
+                    "expectedVersion": "1.0.0",
+                    "expectedEntrypointSha256": "a".repeat(64)
+                }
+            }),
+        );
+        assert_eq!(code, 200);
+        assert_eq!(
+            admit_err.expect("admit")["error"]["code"],
+            json!("not-staging")
+        );
+
+        // 5. generation-mismatch
+        let (code, gen_err) = send_control_http(
+            addr,
+            &secret,
+            &json!({
+                "version": 2,
+                "requestId": Uuid::new_v4().to_string(),
+                "ownerGeneration": Uuid::new_v4().to_string(),
+                "operation": "describe",
+                "payload": {}
+            }),
+        );
+        assert_eq!(code, 200);
+        assert_eq!(
+            gen_err.expect("gen")["error"]["code"],
+            json!("generation-mismatch")
+        );
+
+        // 6. admin dispatch + unsupported version HTTP 400
+        let (code, admin_ok) = send_control_http(
+            addr,
+            &secret,
+            &json!({
+                "version": 2,
+                "requestId": Uuid::new_v4().to_string(),
+                "ownerGeneration": lease.generation(),
+                "operation": "admin",
+                "payload": {
+                    "adminVersion": 1,
+                    "command": { "action": "clients-list" }
+                }
+            }),
+        );
+        assert_eq!(code, 200);
+        assert_eq!(
+            admin_ok.expect("admin")["result"]["outcome"]["ok"],
+            json!(true)
+        );
+
+        let (code, _) = send_control_http(
+            addr,
+            &secret,
+            &json!({
+                "version": 2,
+                "requestId": Uuid::new_v4().to_string(),
+                "ownerGeneration": lease.generation(),
+                "operation": "admin",
+                "payload": {
+                    "adminVersion": 99,
+                    "command": { "action": "clients-list" }
+                }
+            }),
+        );
+        assert_eq!(code, 400);
+
+        // 7. shutdown returns { accepted: true } and triggers callback
+        let (code, sd) = send_control_http(
+            addr,
+            &secret,
+            &json!({
+                "version": 2,
+                "requestId": Uuid::new_v4().to_string(),
+                "ownerGeneration": lease.generation(),
+                "operation": "shutdown",
+                "payload": {}
+            }),
+        );
+        assert_eq!(code, 200);
+        assert_eq!(sd.expect("shutdown")["result"]["accepted"], json!(true));
+        std::thread::sleep(Duration::from_millis(50));
+        assert!(shutdown_flag.load(Ordering::SeqCst));
 
         svc.shutdown();
         assert!(!discovery_path.exists());
+        lease.release();
+    }
+
+    #[test]
+    fn host_control_server_staging_admit_lifecycle() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let (svc, mut lease) = test_services_with_options(tmp.path(), true);
+        let admitted = Arc::new(AtomicBool::new(false));
+        let admitted_cb = Arc::clone(&admitted);
+        let addr = svc
+            .start_host_control_with_admit(
+                None,
+                Some(Arc::new(move || {
+                    admitted_cb.store(true, Ordering::SeqCst);
+                    Ok(())
+                })),
+            )
+            .expect("start control");
+        let discovery: Value = serde_json::from_slice(
+            &std::fs::read(tmp.path().join(HOST_CONTROL_DISCOVERY_FILE)).expect("read"),
+        )
+        .expect("parse");
+        let secret = URL_SAFE_NO_PAD
+            .decode(discovery["token"].as_str().expect("token"))
+            .expect("decode");
+
+        // While held & starting, status reports admission="held" and admin returns "not-ready"
+        let (_, st) = send_control_http(
+            addr,
+            &secret,
+            &json!({
+                "version": 2,
+                "requestId": Uuid::new_v4().to_string(),
+                "ownerGeneration": lease.generation(),
+                "operation": "status",
+                "payload": {}
+            }),
+        );
+        let st = st.expect("status");
+        assert_eq!(st["result"]["admission"], json!("held"));
+        assert_eq!(st["result"]["state"], json!("starting"));
+
+        let (_, not_ready) = send_control_http(
+            addr,
+            &secret,
+            &json!({
+                "version": 2,
+                "requestId": Uuid::new_v4().to_string(),
+                "ownerGeneration": lease.generation(),
+                "operation": "admin",
+                "payload": { "adminVersion": 1, "command": { "action": "clients-list" } }
+            }),
+        );
+        assert_eq!(
+            not_ready.expect("admin")["error"]["code"],
+            json!("not-ready")
+        );
+
+        // Mismatched sha fails with "identity-mismatch" without triggering callback
+        let (_, mismatch) = send_control_http(
+            addr,
+            &secret,
+            &json!({
+                "version": 2,
+                "requestId": Uuid::new_v4().to_string(),
+                "ownerGeneration": lease.generation(),
+                "operation": "admit",
+                "payload": {
+                    "expectedVersion": "1.0.0",
+                    "expectedEntrypointSha256": "b".repeat(64)
+                }
+            }),
+        );
+        assert_eq!(
+            mismatch.expect("mismatch")["error"]["code"],
+            json!("identity-mismatch")
+        );
+        assert!(!admitted.load(Ordering::SeqCst));
+
+        // Exact match admits held -> open and is idempotent on subsequent admit
+        let (_, open1) = send_control_http(
+            addr,
+            &secret,
+            &json!({
+                "version": 2,
+                "requestId": Uuid::new_v4().to_string(),
+                "ownerGeneration": lease.generation(),
+                "operation": "admit",
+                "payload": {
+                    "expectedVersion": "1.0.0",
+                    "expectedEntrypointSha256": "a".repeat(64)
+                }
+            }),
+        );
+        assert!(admitted.load(Ordering::SeqCst));
+        assert_eq!(open1.expect("open1")["result"]["admission"], json!("open"));
+
+        let (_, open2) = send_control_http(
+            addr,
+            &secret,
+            &json!({
+                "version": 2,
+                "requestId": Uuid::new_v4().to_string(),
+                "ownerGeneration": lease.generation(),
+                "operation": "admit",
+                "payload": {
+                    "expectedVersion": "1.0.0",
+                    "expectedEntrypointSha256": "a".repeat(64)
+                }
+            }),
+        );
+        assert_eq!(open2.expect("open2")["result"]["admission"], json!("open"));
+
+        // Marking control ready transitions state="ready" and enables admin
+        svc.set_control_ready(Some("http://127.0.0.1:9999".to_owned()));
+        let (_, admin_ok) = send_control_http(
+            addr,
+            &secret,
+            &json!({
+                "version": 2,
+                "requestId": Uuid::new_v4().to_string(),
+                "ownerGeneration": lease.generation(),
+                "operation": "admin",
+                "payload": { "adminVersion": 1, "command": { "action": "clients-list" } }
+            }),
+        );
+        assert_eq!(
+            admin_ok.expect("admin")["result"]["outcome"]["ok"],
+            json!(true)
+        );
+
+        svc.shutdown();
         lease.release();
     }
 }

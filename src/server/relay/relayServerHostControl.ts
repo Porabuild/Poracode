@@ -1,7 +1,7 @@
 import { WebSocket, type RawData } from "ws";
 import { decodeRelayBinaryFrame } from "@/shared/remote/relayBinaryFrame";
 import { RELAY_WS_PAYLOAD_TOO_LARGE_REASON } from "@/shared/remote/relayLimits";
-import { deriveForwardOwner } from "@/host/remote/portForward/forwardOrigin";
+import { deriveForwardOwner } from "@/shared/host/remote/portForward/forwardOrigin";
 import { relayHostFrameSchema, safeJsonParse } from "@/shared/remote/relayProtocol";
 import {
   DEFAULT_HOST_REGISTRATION_TIMEOUT_MS,

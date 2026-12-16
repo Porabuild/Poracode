@@ -226,7 +226,7 @@ void test("a production launcher reference closes the packaged binary gap", () =
   );
   writeFixtureFile(
     root,
-    "src/host/hostd/HostdClient.ts",
+    "src/shared/host/hostd/HostdClient.ts",
     'export const HOSTD_BINARY = "poracode-hostd";\n',
   );
 

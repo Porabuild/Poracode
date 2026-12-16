@@ -7,7 +7,7 @@ use serde_json::{Map, Value, json};
 use crate::app_controls::{redact_mcp_server, redact_shared_settings};
 use crate::auth::{AuthenticatedSession, OPERATOR_SCOPES};
 use crate::db::{ProjectNotesSave, SettingsUpdateError, find_forbidden_setting_key};
-use crate::http::{launch_plan_json, supervisor_session_json};
+use crate::http::launch_plan_json;
 use crate::remote_profile;
 use poracode_hostdb_writer::writer::now_iso;
 
@@ -97,47 +97,93 @@ fn handle_metrics(ctx: &V3DispatchContext<'_>) -> V3Response {
     )
 }
 
-fn handle_environment(ctx: &V3DispatchContext<'_>) -> V3Response {
+pub(crate) fn build_environment_descriptor(ctx: &V3DispatchContext<'_>) -> Value {
     let schema_version = ctx.db.map_or(0, |db| db.schema_version());
-    V3Response::json(
-        200,
-        json!({
-            "protocolVersion": crate::REMOTE_PROTOCOL_VERSION,
-            "kind": crate::HELPER_NAME,
-            "runtime": crate::HELPER_NAME,
-            "hostMode": "helper",
-            "desktopId": ctx.desktop_id,
-            "label": ctx.host_label,
-            "appVersion": ctx.app_version,
-            "helperVersion": crate::HELPER_VERSION,
-            "platform": crate::platform_name(),
-            "arch": crate::arch_name(),
-            "auth": {
-                "policy": "remote-reachable",
-                "bootstrapMethods": ["one-time-token"],
-                "sessionMethods": ["bearer-access-token"],
-                "scopes": OPERATOR_SCOPES,
-            },
-            "endpoints": {
-                "httpBaseUrl": ctx.http_base_url,
-                "wsBaseUrl": ctx.ws_base_url,
-            },
-            "capabilities": {
-                "boundedReads": { "versions": [1] },
-                "catalogMutations": { "versions": [1] },
-                "projectCommandResults": { "versions": [1] },
-                "threadConversationReads": { "versions": [1] },
-                "threadTransfer": { "versions": [1] },
-                "runtimeHistoryNotices": { "versions": [1] },
-                "memoryCatalog": { "versions": [1] },
-                "threadRuntimeSelection": { "versions": [1] },
-            },
-            "hostdCapabilities": crate::CAPABILITIES,
-            "eventEpoch": ctx.events.epoch(),
-            "eventSeq": ctx.events.current_seq(),
-            "schemaVersion": schema_version,
-        }),
-    )
+    let mut capabilities = Map::new();
+    capabilities.insert("boundedReads".to_owned(), json!({ "versions": [1] }));
+    capabilities.insert(
+        "threadConversationReads".to_owned(),
+        json!({ "versions": [1] }),
+    );
+    capabilities.insert("conversationSearch".to_owned(), json!({ "versions": [1] }));
+    capabilities.insert("historyDetails".to_owned(), json!({ "versions": [1] }));
+    capabilities.insert("threadHistoryResume".to_owned(), json!({ "versions": [1] }));
+    capabilities.insert(
+        "conversationSnapshots".to_owned(),
+        json!({ "versions": [1] }),
+    );
+    capabilities.insert("threadForks".to_owned(), json!({ "versions": [1] }));
+    capabilities.insert("sessionImport".to_owned(), json!({ "versions": [1] }));
+    capabilities.insert("memoryCatalog".to_owned(), json!({ "versions": [1] }));
+    capabilities.insert(
+        "threadTransfer".to_owned(),
+        json!({ "versions": [1], "carriesCrew": true }),
+    );
+    capabilities.insert(
+        "terminalCursorSync".to_owned(),
+        json!({ "versions": [1, 2] }),
+    );
+    capabilities.insert("terminalInput".to_owned(), json!({ "versions": [1] }));
+    capabilities.insert("catalogMutations".to_owned(), json!({ "versions": [1] }));
+    capabilities.insert("flatThreadReorder".to_owned(), json!({ "versions": [1] }));
+    capabilities.insert(
+        "boundedCatalogChanges".to_owned(),
+        json!({ "versions": [1] }),
+    );
+    capabilities.insert(
+        "threadLaunchMetadata".to_owned(),
+        json!({ "versions": [1] }),
+    );
+    capabilities.insert(
+        "threadRuntimeSelection".to_owned(),
+        json!({ "versions": [1] }),
+    );
+    capabilities.insert(
+        "projectCommandResults".to_owned(),
+        json!({ "versions": [1] }),
+    );
+    capabilities.insert("bulkThreadRemoval".to_owned(), json!({ "versions": [1] }));
+    if ctx.db.is_some() {
+        capabilities.insert(
+            "runtimeHistoryNotices".to_owned(),
+            json!({ "versions": [1] }),
+        );
+        capabilities.insert("pushRouting".to_owned(), json!({ "versions": [1] }));
+    }
+    if ctx.supervisor_bridge.is_some() {
+        capabilities.insert("experiments".to_owned(), json!({ "versions": [1] }));
+    }
+    json!({
+        "protocolVersion": crate::REMOTE_PROTOCOL_VERSION,
+        "kind": crate::HELPER_NAME,
+        "runtime": crate::HELPER_NAME,
+        "hostMode": ctx.host_mode,
+        "desktopId": ctx.desktop_id,
+        "label": ctx.host_label,
+        "appVersion": ctx.app_version,
+        "helperVersion": crate::HELPER_VERSION,
+        "platform": crate::platform_name(),
+        "arch": crate::arch_name(),
+        "auth": {
+            "policy": "remote-reachable",
+            "bootstrapMethods": ["one-time-token"],
+            "sessionMethods": ["bearer-access-token"],
+            "scopes": OPERATOR_SCOPES,
+        },
+        "endpoints": {
+            "httpBaseUrl": ctx.http_base_url,
+            "wsBaseUrl": ctx.ws_base_url,
+        },
+        "capabilities": Value::Object(capabilities),
+        "hostdCapabilities": crate::CAPABILITIES,
+        "eventEpoch": ctx.events.epoch(),
+        "eventSeq": ctx.events.current_seq(),
+        "schemaVersion": schema_version,
+    })
+}
+
+fn handle_environment(ctx: &V3DispatchContext<'_>) -> V3Response {
+    V3Response::json(200, build_environment_descriptor(ctx))
 }
 
 fn handle_forward_enter(
@@ -435,12 +481,51 @@ pub(crate) fn map_catalog_read_result(
     V3Response::json(200, val)
 }
 
+pub(crate) fn strip_null_keys(value: &mut Value) {
+    match value {
+        Value::Object(map) => {
+            map.retain(|_, v| !v.is_null());
+            for v in map.values_mut() {
+                strip_null_keys(v);
+            }
+        }
+        Value::Array(items) => {
+            for item in items.iter_mut() {
+                strip_null_keys(item);
+            }
+        }
+        _ => {}
+    }
+}
+
+pub(crate) fn sanitize_remote_project(project: &mut Value) {
+    if let Some(obj) = project.as_object_mut() {
+        obj.remove("mcpServers");
+        obj.remove("mcp_servers");
+    }
+    strip_null_keys(project);
+}
+
+pub(crate) fn handle_shell_snapshot_response(
+    req: &V3Request<'_>,
+    ctx: &V3DispatchContext<'_>,
+) -> V3Response {
+    handle_shell_snapshot(req, ctx)
+}
+
 fn handle_shell_snapshot(req: &V3Request<'_>, ctx: &V3DispatchContext<'_>) -> V3Response {
     let db = match ctx.require_db() {
         Ok(d) => d,
         Err(resp) => return resp,
     };
-    if req.query_param("reads") == Some(REMOTE_BOUNDED_READS_DECLARATION) {
+    if let Some(reads) = req.query_param("reads") {
+        if reads != REMOTE_BOUNDED_READS_DECLARATION {
+            return V3Response::error(
+                400,
+                "invalid_bounded_read",
+                "reads must be \"bounded-v1\" when present.",
+            );
+        }
         let order = req.query_param("order").unwrap_or("manual");
         let limit = req.query_i64("threadLimit").unwrap_or(100);
         let project_limit = req.query_i64("projectLimit").unwrap_or(50);
@@ -473,33 +558,84 @@ fn handle_shell_snapshot(req: &V3Request<'_>, ctx: &V3DispatchContext<'_>) -> V3
         };
     }
 
-    match db.snapshot() {
-        Ok(mut val) => {
-            attach_git_summaries(&mut val, ctx);
-            V3Response::json(200, val)
-        }
-        Err(_) => V3Response::error(500, "database_error", "The host database read failed."),
-    }
-}
-
-fn attach_git_summaries(snapshot: &mut Value, ctx: &V3DispatchContext<'_>) {
-    let Some(durable) = ctx.durable else {
-        return;
+    let thread_list_limit = match req.query_param("threadLimit") {
+        None => None,
+        Some(raw) => match raw.parse::<i64>() {
+            Ok(n) if (1..=200).contains(&n) => Some(n),
+            _ => {
+                return V3Response::error(
+                    400,
+                    "invalid_thread_limit",
+                    "threadLimit must be an integer between 1 and 200.",
+                );
+            }
+        },
     };
-    let Some(threads) = snapshot.get("threads").and_then(Value::as_array) else {
-        return;
+    let snapshot_seq = ctx.events.current_seq();
+    let snapshot_epoch = ctx.events.epoch();
+    let query = match thread_list_limit {
+        Some(limit) => json!({ "threadListLimit": limit }),
+        None => json!({}),
     };
-    let ids: Vec<&str> = threads
-        .iter()
-        .filter_map(|t| t.get("id").and_then(Value::as_str))
-        .collect();
-    if ids.is_empty() {
-        return;
+    let legacy = match db.execute_op("read_legacy_shell_catalog", &json!({ "query": query })) {
+        Ok(val) => val,
+        Err(err) => return V3Response::error(400, &err.code, &err.message),
+    };
+    if legacy.get("$poracodeReadFailure").is_some() {
+        return map_catalog_read_result(legacy, false, None);
     }
-    let summaries = durable.git_summaries_for(&ids);
-    if let Some(obj) = snapshot.as_object_mut() {
-        obj.insert("gitSummariesByThread".to_owned(), summaries);
+    let mut projects = legacy
+        .get("projects")
+        .and_then(Value::as_array)
+        .cloned()
+        .unwrap_or_default();
+    for project in &mut projects {
+        sanitize_remote_project(project);
     }
+    let mut threads = legacy
+        .get("threads")
+        .and_then(Value::as_array)
+        .cloned()
+        .unwrap_or_default();
+    for thread in &mut threads {
+        strip_null_keys(thread);
+    }
+    let summaries = legacy
+        .get("summaries")
+        .filter(|v| v.is_object())
+        .cloned()
+        .unwrap_or_else(|| json!({}));
+    let mut out = Map::new();
+    out.insert("snapshotSeq".to_owned(), json!(snapshot_seq));
+    out.insert("snapshotEpoch".to_owned(), json!(snapshot_epoch));
+    out.insert("projects".to_owned(), Value::Array(projects));
+    out.insert("threads".to_owned(), Value::Array(threads.clone()));
+    if let Some(cursor) = legacy
+        .get("nextCursor")
+        .and_then(Value::as_str)
+        .filter(|s| !s.is_empty())
+    {
+        out.insert("threadsNextCursor".to_owned(), json!(cursor));
+    }
+    out.insert("runtimeSummariesByThread".to_owned(), summaries);
+    if let Some(durable) = ctx.durable {
+        let ids: Vec<&str> = threads
+            .iter()
+            .filter_map(|t| t.get("id").and_then(Value::as_str))
+            .collect();
+        out.insert(
+            "gitSummariesByThread".to_owned(),
+            if ids.is_empty() {
+                json!({})
+            } else {
+                durable.git_summaries_for(&ids)
+            },
+        );
+    } else {
+        out.insert("gitSummariesByThread".to_owned(), json!({}));
+    }
+    out.insert("updatedAt".to_owned(), json!(now_iso()));
+    V3Response::json(200, Value::Object(out))
 }
 
 fn handle_project_list(req: &V3Request<'_>, ctx: &V3DispatchContext<'_>) -> V3Response {
@@ -560,6 +696,42 @@ fn handle_catalog_membership(req: &V3Request<'_>, ctx: &V3DispatchContext<'_>) -
     }
 }
 
+fn normalize_agent_statuses_response(val: Value, omit_slash: bool) -> Value {
+    let obj = val.as_object().cloned().unwrap_or_default();
+    let normalize_list = |entry: Option<&Value>| -> Vec<Value> {
+        let mut items = entry.and_then(Value::as_array).cloned().unwrap_or_default();
+        if omit_slash {
+            for item in &mut items {
+                if let Some(item_obj) = item.as_object_mut() {
+                    item_obj.remove("slashCommands");
+                }
+            }
+        }
+        items
+    };
+    let windows = normalize_list(obj.get("windows"));
+    let wsl = normalize_list(obj.get("wsl"));
+    let detecting = obj.get("detecting").and_then(Value::as_bool).or_else(|| {
+        obj.get("fromCache")
+            .and_then(Value::as_bool)
+            .map(|cached| !cached)
+    });
+    let updated_at = obj
+        .get("updatedAt")
+        .and_then(Value::as_str)
+        .filter(|s| !s.is_empty())
+        .map(str::to_owned)
+        .unwrap_or_else(now_iso);
+    let mut out = Map::new();
+    out.insert("windows".to_owned(), Value::Array(windows));
+    out.insert("wsl".to_owned(), Value::Array(wsl));
+    if let Some(detecting) = detecting {
+        out.insert("detecting".to_owned(), json!(detecting));
+    }
+    out.insert("updatedAt".to_owned(), json!(updated_at));
+    Value::Object(out)
+}
+
 fn handle_agent_statuses(req: &V3Request<'_>, ctx: &V3DispatchContext<'_>) -> V3Response {
     let omit_slash = req
         .query_param("slashCommands")
@@ -569,7 +741,7 @@ fn handle_agent_statuses(req: &V3Request<'_>, ctx: &V3DispatchContext<'_>) -> V3
             "getAgentStatuses",
             json!({ "omitSlashCommands": omit_slash }),
         ) {
-            Ok(val) => V3Response::json(200, val),
+            Ok(val) => V3Response::json(200, normalize_agent_statuses_response(val, omit_slash)),
             Err(err) => V3Response::error(
                 502,
                 "supervisor_bridge_error",
@@ -577,16 +749,12 @@ fn handle_agent_statuses(req: &V3Request<'_>, ctx: &V3DispatchContext<'_>) -> V3
             ),
         };
     }
-    let sessions: Vec<Value> = ctx
-        .supervisor_sessions
-        .map(|reg| reg.list().iter().map(supervisor_session_json).collect())
-        .unwrap_or_default();
     V3Response::json(
         200,
         json!({
-            "statuses": [],
-            "sessions": sessions,
-            "slashCommandsOmitted": omit_slash,
+            "windows": [],
+            "wsl": [],
+            "updatedAt": now_iso(),
         }),
     )
 }
@@ -1008,5 +1176,152 @@ fn handle_memory_sync(req: &V3Request<'_>, ctx: &V3DispatchContext<'_>) -> V3Res
     match db.execute_op("merge_memory_sync_state", &json!({ "state": body })) {
         Ok(val) => V3Response::json(200, val),
         Err(err) => V3Response::error(400, &err.code, &err.message),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::expect_used, clippy::unwrap_used)]
+
+    use super::*;
+    use crate::auth::{AuthStore, OPERATOR_SCOPES};
+    use crate::db::EmbeddedDb;
+    use crate::events::EventBus;
+    use crate::http_v3::{REMOTE_PROTOCOL_VERSION_HEADER, dispatch_v3_api};
+
+    fn test_ctx<'a>(
+        db: &'a EmbeddedDb,
+        auth: &'a AuthStore,
+        events: &'a EventBus,
+        host_mode: &'a str,
+    ) -> (V3DispatchContext<'a>, String) {
+        let (pairing, _, _) = auth
+            .mint_pairing_with_options(
+                crate::auth::PairingOptions {
+                    scopes: OPERATOR_SCOPES.iter().map(|s| (*s).to_owned()).collect(),
+                    label: None,
+                    ttl_ms: crate::auth::PAIRING_TTL_MS,
+                    ephemeral: false,
+                    session_ttl_ms: None,
+                },
+                false,
+            )
+            .expect("mint");
+        let token = auth
+            .exchange_pairing(&pairing, None, None)
+            .expect("exchange")["accessToken"]
+            .as_str()
+            .expect("token")
+            .to_owned();
+        let ctx = V3DispatchContext {
+            owner_generation: "gen-1",
+            desktop_id: "desk-1",
+            host_label: "Host",
+            host_mode,
+            app_version: "1.0.0",
+            http_base_url: "http://127.0.0.1:8080",
+            ws_base_url: "ws://127.0.0.1:8080/ws",
+            direct_loopback_peer: true,
+            db: Some(db),
+            auth: Some(auth),
+            events,
+            supervisor_bridge: None,
+            supervisor_sessions: None,
+            provider_dispatcher: None,
+            base_dir: None,
+            durable: None,
+            uploads: None,
+            local_images: None,
+            image_store: None,
+            child_media: None,
+            uptime_ms: 0,
+            requests_total: 0,
+            ws_active: 0,
+            helpers: None,
+        };
+        (ctx, token)
+    }
+
+    #[test]
+    fn environment_descriptor_and_bounded_or_legacy_snapshots_omit_nulls() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let db = EmbeddedDb::open(&tmp.path().join("state.sqlite")).expect("db");
+        let auth = AuthStore::open(&tmp.path().join("auth.json"));
+        let events = EventBus::new();
+
+        db.upsert_project(
+            &json!({
+                "id": "p1",
+                "name": "Repo",
+                "location": { "kind": "posix", "path": "/tmp/repo" },
+                "icon": Value::Null,
+                "createdAt": "2026-01-01T00:00:00.000Z"
+            }),
+            0,
+            &events,
+        )
+        .expect("project");
+
+        let (ctx_helper, token) = test_ctx(&db, &auth, &events, "helper");
+        let env_helper = build_environment_descriptor(&ctx_helper);
+        assert!(env_helper["capabilities"]["boundedReads"].is_object());
+        assert!(env_helper["capabilities"]["runtimeHistoryNotices"].is_object());
+        assert!(env_helper["capabilities"]["catalogMutations"].is_object());
+        assert!(env_helper["capabilities"]["flatThreadReorder"].is_object());
+        assert!(env_helper["capabilities"]["threadHistoryResume"].is_object());
+        assert!(env_helper["capabilities"]["experiments"].is_null());
+
+        let (ctx_desktop, _) = test_ctx(&db, &auth, &events, "desktop");
+        let env_desktop = build_environment_descriptor(&ctx_desktop);
+        assert_eq!(env_desktop["hostMode"], json!("desktop"));
+        assert_eq!(env_helper["hostMode"], json!("helper"));
+        assert!(env_desktop["capabilities"]["experiments"].is_null());
+
+        let headers = vec![
+            ("authorization".to_owned(), format!("Bearer {token}")),
+            (
+                REMOTE_PROTOCOL_VERSION_HEADER.to_owned(),
+                crate::REMOTE_PROTOCOL_VERSION.to_string(),
+            ),
+        ];
+
+        for query in [vec![], vec![("reads".to_owned(), "bounded-v1".to_owned())]] {
+            let resp = dispatch_v3_api(
+                &V3Request {
+                    method: "GET",
+                    path: "/api/snapshot",
+                    query: &query,
+                    headers: &headers,
+                    body: &[],
+                },
+                &ctx_desktop,
+            )
+            .expect("matched snapshot");
+            assert_eq!(resp.status, 200);
+            let body: Value = serde_json::from_slice(&resp.body).expect("json");
+            assert!(body["snapshotSeq"].is_u64());
+            assert!(body["snapshotEpoch"].is_string());
+            assert!(body["runtimeSummariesByThread"].is_object());
+            assert!(body["gitSummariesByThread"].is_object());
+            assert!(body["updatedAt"].is_string());
+            assert!(body["projects"][0].get("icon").is_none());
+        }
+
+        let statuses = dispatch_v3_api(
+            &V3Request {
+                method: "GET",
+                path: "/api/agent-statuses",
+                query: &[],
+                headers: &headers,
+                body: &[],
+            },
+            &ctx_desktop,
+        )
+        .expect("matched agent statuses");
+        assert_eq!(statuses.status, 200);
+        let status_body: Value = serde_json::from_slice(&statuses.body).expect("status json");
+        assert!(status_body["windows"].is_array());
+        assert!(status_body["wsl"].is_array());
+        assert!(status_body["updatedAt"].is_string());
     }
 }

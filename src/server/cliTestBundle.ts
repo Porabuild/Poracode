@@ -69,7 +69,7 @@ export async function buildSyntheticCliEntry(
           builder.onResolve(
             {
               filter: new RegExp(
-                "(createHeadlessRemoteHost|headlessRemoteComposition|pairingControl|nodePerformanceDiagnostics|runtimePersistenceRuntime)$",
+                "(createHeadlessRemoteHost|pairingControl|nodePerformanceDiagnostics|runtimePersistenceRuntime)$",
               ),
             },
             (args) => ({ path: args.path, namespace: "synthetic" }),
@@ -79,16 +79,14 @@ export async function buildSyntheticCliEntry(
               ? (compositionImportProbe
                   ? `import {writeFileSync} from 'node:fs'; writeFileSync(${importProbeBase}, 'loaded'); globalThis.__cliFixture.onImport?.();\n`
                   : "") +
-                "export const createHeadlessRemoteHost = (options) => globalThis.__cliFixture.create(options);"
+                "export class HeadlessCompositionShutdownError extends AggregateError {}; export const createHeadlessRemoteHost = (options) => globalThis.__cliFixture.create(options);"
               : args.path.endsWith("runtimePersistenceRuntime")
                 ? (compositionImportProbe
                     ? `import {writeFileSync} from 'node:fs'; writeFileSync(${importProbeBase} + ".persistence", 'loaded'); globalThis.__cliFixture.onPersistenceImport?.();\n`
                     : "") + "export const getRuntimePersistenceSample = () => null;"
                 : args.path.endsWith("nodePerformanceDiagnostics")
                   ? "export const startNodePerformanceDiagnostics = () => ({stop: () => globalThis.__cliFixture.stopDiagnostics()});"
-                  : args.path.endsWith("headlessRemoteComposition")
-                    ? "export class HeadlessCompositionShutdownError extends AggregateError {}"
-                    : "export const requestPairingFromRunningServer = () => { throw new Error('Pairing is outside this fixture.'); }; export const requestHostStatusFromRunningServer = () => { throw new Error('Status is outside this fixture.'); }; export const requestHostStatusDetailsFromRunningServer = () => { throw new Error('Detailed status is outside this fixture.'); };";
+                  : "export const requestPairingFromRunningServer = () => { throw new Error('Pairing is outside this fixture.'); }; export const requestHostStatusFromRunningServer = () => { throw new Error('Status is outside this fixture.'); }; export const requestHostStatusDetailsFromRunningServer = () => { throw new Error('Detailed status is outside this fixture.'); };";
             return { contents, loader: "js" };
           });
         },

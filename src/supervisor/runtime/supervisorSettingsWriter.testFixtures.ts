@@ -1,5 +1,5 @@
 import { readFileSync, writeFileSync } from "node:fs";
-import { replaceSettingsSubject } from "@/backend/settings/settingsSubjects";
+import { replaceSettingsSubject } from "@/shared/hostOwnership/settingsSubjects";
 import type { SupervisorSettingsWriter } from "./supervisorSettingsWriter";
 
 /**

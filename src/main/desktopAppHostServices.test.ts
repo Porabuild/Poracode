@@ -18,7 +18,7 @@ vi.mock("./browser", () => ({
   BrowserMcpIngress: class {},
 }));
 
-vi.mock("@/host/remote/RemoteBrowserGateway", () => ({
+vi.mock("@/main/hostServices/RemoteBrowserGateway", () => ({
   RemoteBrowserGateway: class {},
 }));
 
@@ -30,7 +30,7 @@ vi.mock("./computer-use", () => ({
   },
 }));
 
-vi.mock("@/host/hostServices/composeHostServices", () => ({
+vi.mock("@/main/hostServices/composeHostServices", () => ({
   composeHostServices: () => ({
     computerUseMcpIngress: {
       interruptActiveActions: hoisted.interruptActiveActions,
@@ -48,10 +48,10 @@ vi.mock("./desktopAppState", () => ({
   desktopApp: {},
   requirePoracodePaths: () => ({ baseDir: "/tmp/poracode-host-services-test" }),
 }));
-vi.mock("@/host/sharedSettingsFile", () => ({
+vi.mock("@/shared/host/sharedSettingsFile", () => ({
   readSharedSettingsFile: vi.fn<() => void>(),
 }));
-vi.mock("@/host/browser/external/chromeNativeHost", () => ({
+vi.mock("@/shared/host/browser/external/chromeNativeHost", () => ({
   chromeNativeHostEnabled: () => false,
 }));
 vi.mock("./desktopAppWindows", () => ({

@@ -1,6 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { NativeSecretValue } from "@/shared/hostCredentialProtocol";
-import type { HostOwnerLease } from "@/backend/ownership/hostOwnerLease";
+import type { HostOwnerLease } from "@/shared/hostOwnership/hostOwnerLease";
 import { resetSafeStorageHealthForTests } from "../safeStorageHealth";
 import {
   createNativeCredentialUnsealer,

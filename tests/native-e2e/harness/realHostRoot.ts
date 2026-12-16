@@ -1,8 +1,9 @@
 import { spawnSync } from "node:child_process";
 import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { HostOwnerController } from "@/backend/ownership/HostOwnerController";
-import { resolveHostRootPaths } from "@/backend/ownership/hostRootPaths";
+import { HostOwnerLease } from "@/shared/hostOwnership/hostOwnerLease";
+import { prepareOwnedHostRoot } from "@/shared/hostOwnership/hostRootManifest";
+import { resolveHostRootPaths } from "@/shared/hostOwnership/hostRootPaths";
 import type { ProcessCleanup } from "./processCleanup";
 
 /** Synthetic fixture key only; never inherit the operator's storage key. */
@@ -22,15 +23,29 @@ export function trackRealHostPaths(profileNamespace: string, cleanup?: ProcessCl
 }
 
 export async function acquireRealHostFixtureRoot(profileNamespace: string) {
-  const owner = HostOwnerController.acquire(profileNamespace, "headless");
+  const paths = resolveHostRootPaths(profileNamespace);
+  const lease = HostOwnerLease.acquire(paths, "headless");
   try {
-    const runtime = await owner.initialize({
-      mode: "headless",
-      environmentKey: REAL_HOST_FIXTURE_KEY,
-    });
-    return { owner, runtime };
+    prepareOwnedHostRoot(lease);
+    lease.setPhase("ready");
+    const baseDir = paths.dataRoot;
+    const dbPath = join(baseDir, "state.sqlite");
+    return {
+      owner: {
+        close: async () => {
+          lease.release();
+        },
+      },
+      runtime: {
+        paths: {
+          ...paths,
+          baseDir,
+          dbPath,
+        },
+      },
+    };
   } catch (error) {
-    await owner.close();
+    lease.release();
     throw error;
   }
 }

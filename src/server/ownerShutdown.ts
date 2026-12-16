@@ -1,10 +1,10 @@
 import {
   callHostControl,
   HostControlUnsupportedOperationError,
-} from "@/backend/ownership/hostControlClient";
-import { readHostControlDiscovery } from "@/backend/ownership/hostControlDiscovery";
-import { readHostOwnerRecord } from "@/backend/ownership/hostOwnerLease";
-import type { HostRootPaths } from "@/backend/ownership/hostRootPaths";
+} from "@/shared/hostOwnership/hostControlClient";
+import { readHostControlDiscovery } from "@/shared/hostOwnership/hostControlDiscovery";
+import { readHostOwnerRecord } from "@/shared/hostOwnership/hostOwnerLease";
+import type { HostRootPaths } from "@/shared/hostOwnership/hostRootPaths";
 
 /**
  * Authenticated graceful stop of a running owner. Windows `kill("SIGTERM")` is

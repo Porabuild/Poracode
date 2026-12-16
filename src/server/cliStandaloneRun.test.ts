@@ -16,7 +16,10 @@ const h = vi.hoisted(() => ({
   resources: vi.fn<() => { wslHelpersDir: string }>(),
   layout: vi.fn<() => { libDir: string }>(),
 }));
-vi.mock("./createHeadlessRemoteHost", () => ({ createHeadlessRemoteHost: h.create }));
+vi.mock("./createHeadlessRemoteHost", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("./createHeadlessRemoteHost")>();
+  return { ...actual, createHeadlessRemoteHost: h.create };
+});
 vi.mock("./cliAdmin", () => ({ connectHostAdministration: h.connect }));
 vi.mock("./serverInstallLayout", () => ({
   resolveServerInstallLayout: h.layout,

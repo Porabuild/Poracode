@@ -1530,7 +1530,11 @@ fn pairing_refresh_and_authenticated_reads_return_seeded_data() {
 
     let (status, body) = http_json(&addr, "GET", "/api/snapshot", Some(&access), None);
     assert_eq!(status, 200, "{body}");
-    assert_eq!(body["schemaVersion"], 84, "{body}");
+    assert!(body["snapshotSeq"].is_u64(), "{body}");
+    assert!(body["snapshotEpoch"].is_string(), "{body}");
+    assert!(body["runtimeSummariesByThread"].is_object(), "{body}");
+    assert!(body["gitSummariesByThread"].is_object(), "{body}");
+    assert!(body["updatedAt"].is_string(), "{body}");
     assert_eq!(body["projects"].as_array().expect("projects").len(), 1);
     assert_eq!(body["threads"].as_array().expect("threads").len(), 1);
 

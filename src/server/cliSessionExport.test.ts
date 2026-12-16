@@ -4,16 +4,12 @@ import { resolve, join } from "node:path";
 import { Writable } from "node:stream";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { SESSION_EXPORT_CHUNK_BYTES } from "@/shared/contracts/sessionExport";
-import type { HostAdminCommand } from "@/shared/hostAdminProtocol";
-import { closeDatabase, initDatabase } from "@/host/db/connection";
-import { dbUpsertThread } from "@/host/db/threadWrites.testFixtures";
-import { dbUpsertProject } from "@/host/db/projectWrites.testFixtures";
-import { dbReplaceThreadRuntimeSnapshot } from "@/host/db/runtimeItems";
-import { resolveHostDbWriterBinary } from "@/host/db/rustWriter";
-import { testThread } from "@/host/db/runtimeItems.testFixtures";
+import { hostAdminRequest, type HostAdminCommand } from "@/shared/hostAdminProtocol";
+import { callHostControl } from "@/shared/hostOwnership/hostControlClient";
+import { resolveHostRootPaths } from "@/shared/hostOwnership/hostRootPaths";
+import { createMigratedTestDb, startTestHostd } from "../../tests/fixtures/hostdTestFixture";
 import { cliCommandHelp } from "./cliHelp";
 import { parseSessionExportCli, runSessionExportCli } from "./cliSessionExport";
-import { HostSessionExports } from "./hostSessionExport";
 
 const directories: string[] = [];
 async function directory() {
@@ -282,43 +278,51 @@ describe("CLI complete session export", () => {
 
   it("publishes a real Rust --export-session snapshot end to end through the owner", async () => {
     const dir = await directory();
-    const dbPath = join(dir, "state.sqlite");
+    const profileNamespace = join(dir, "profile");
+    const paths = resolveHostRootPaths(profileNamespace);
+    const dbPath = join(paths.dataRoot, "state.sqlite");
     const target = join(dir, "export.json");
-    initDatabase(dbPath);
-    let host: HostSessionExports | undefined;
+    await mkdir(paths.dataRoot, { recursive: true });
+    const db = createMigratedTestDb(dbPath);
     try {
-      dbUpsertProject(
-        {
-          id: "project-1",
-          name: "CLI export fixture",
-          location: { kind: "posix", path: dir },
-          createdAt: "2026-01-01T00:00:00Z",
-        },
-        0,
-      );
-      dbUpsertThread({ ...testThread(), config: { model: "private-model" } }, 0);
-      await dbReplaceThreadRuntimeSnapshot(
+      db.prepare(
+        "INSERT INTO projects (id, name, location_kind, location_path, created_at) VALUES (?, ?, 'posix', ?, ?)",
+      ).run("project-1", "CLI export fixture", dir, "2026-01-01T00:00:00Z");
+      db.prepare(
+        "INSERT INTO threads (id, project_id, title, agent_kind, config, status, attention, created_at, updated_at) VALUES (?, ?, ?, 'codex', ?, 'idle', 'none', ?, ?)",
+      ).run(
         "thread-1",
-        [
-          {
-            id: "message",
-            type: "agent_message",
-            state: "completed",
-            payload: { text: "Hello 🧪" },
-            streams: {},
-          },
-        ],
-        [],
-        null,
+        "project-1",
+        "Runtime persistence",
+        JSON.stringify({ model: "private-model" }),
+        "2026-01-01T00:00:00Z",
+        "2026-01-01T00:00:00Z",
       );
-      host = new HostSessionExports({ writerBinary: resolveHostDbWriterBinary(), dbPath });
-      const controller = new AbortController();
-      const context = {
-        signal: controller.signal,
-        assertActive: () => controller.signal.throwIfAborted(),
+      db.prepare(
+        "INSERT INTO thread_runtime_items (thread_id, item_id, position, type, state, payload, streams) VALUES (?, ?, 0, 'agent_message', 'completed', ?, '{}')",
+      ).run("thread-1", "message", JSON.stringify({ text: "Hello 🧪" }));
+    } finally {
+      db.close();
+    }
+
+    const hostd = await startTestHostd({
+      dataRoot: paths.dataRoot,
+      dbPath,
+      hostControl: true,
+      extraArgs: ["--profile-namespace", profileNamespace],
+    });
+    try {
+      const connect = async (signal: AbortSignal) => async (command: HostAdminCommand) => {
+        const reply = await callHostControl(paths, "admin", {
+          expectedGeneration: hostd.ownerGeneration,
+          signal,
+          payload: hostAdminRequest(command),
+        });
+        if (!reply.result.outcome.ok) {
+          throw new Error(reply.result.outcome.error);
+        }
+        return reply.result.outcome.data;
       };
-      const connect = async () => (command: HostAdminCommand) =>
-        host!.execute(command as Parameters<HostSessionExports["execute"]>[0], context as never);
       await runSessionExportCli({ threadId: "thread-1", output: target }, connect);
       const exported = JSON.parse(await readFile(target, "utf8")) as {
         session: { id: string };
@@ -328,8 +332,7 @@ describe("CLI complete session export", () => {
       expect(exported.runtimeItems[0]!.payload.text).toBe("Hello 🧪");
       expect(await readdir(dir)).toContain("export.json");
     } finally {
-      await host?.dispose();
-      closeDatabase();
+      await hostd.dispose();
     }
   });
 });

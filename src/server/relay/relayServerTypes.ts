@@ -4,7 +4,7 @@ import type { WebSocket, WebSocketServer, RawData } from "ws";
 import {
   isForwardOriginAuthority,
   type ForwardOriginPolicy,
-} from "@/host/remote/portForward/forwardOrigin";
+} from "@/shared/host/remote/portForward/forwardOrigin";
 import { relayPublicUrl } from "@/shared/remote/relayProtocol";
 
 /**

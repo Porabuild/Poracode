@@ -19,6 +19,7 @@ pub mod events;
 pub mod forward_gateway;
 pub mod framed_ipc;
 pub mod helpers;
+pub mod host_admin;
 pub mod http;
 #[cfg(test)]
 mod http_fixture;

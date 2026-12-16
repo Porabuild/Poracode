@@ -9,7 +9,7 @@ import type { SshConnectionConfig } from "@/shared/ssh";
 import {
   SSH_ENVIRONMENT_PROTOCOL_VERSION,
   SSH_ENVIRONMENT_WORKER_CONFIG_ENV,
-} from "@/host/ssh/sshEnvironmentProtocol";
+} from "@/main/ssh-host/sshEnvironmentProtocol";
 import {
   SshEnvironmentSupervisor,
   type SshEnvironmentSupervisorOptions,
@@ -707,7 +707,7 @@ describe("SSH environment supervisor", () => {
     const root = mkdtempSync(join(tmpdir(), "poracode-ssh-supervisor-real-"));
     tempDirs.push(root);
     const supervisor = new SshEnvironmentSupervisor({
-      utilityPath: resolve("src/host/ssh/runtimeBundleColdWork.processFixture.ts"),
+      utilityPath: resolve("src/main/ssh-host/runtimeBundleColdWork.processFixture.ts"),
       config: {
         mainBundleDir: join(root, "main"),
         agentPluginsDir: join(root, "agent-plugins"),
@@ -724,7 +724,7 @@ describe("SSH environment supervisor", () => {
           SSH_ENVIRONMENT_WORKER_CONFIG_ENV
         ];
         const child = fork(
-          resolve("src/host/ssh/runtimeBundleColdWork.processFixture.ts"),
+          resolve("src/main/ssh-host/runtimeBundleColdWork.processFixture.ts"),
           [String(rawConfig)],
           {
             execArgv: [
@@ -732,7 +732,7 @@ describe("SSH environment supervisor", () => {
               "--import",
               pathToFileURL(resolve("scripts/remote-v3-ts-register.mjs")).href,
               "--import",
-              pathToFileURL(resolve("src/host/ssh/sshColdWorkTestRegister.mjs")).href,
+              pathToFileURL(resolve("src/main/ssh-host/sshColdWorkTestRegister.mjs")).href,
             ],
             env: forkOptions.env as NodeJS.ProcessEnv,
             stdio: ["ignore", "ignore", "inherit", "ipc"],

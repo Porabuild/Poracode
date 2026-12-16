@@ -5,7 +5,7 @@ import {
   hostAdminMcpCreationCheckSchema,
   type HostAdminCommand,
 } from "@/shared/hostAdminProtocol";
-import { containsMcpRedaction } from "@/host/mcpSettings";
+import { containsMcpRedaction } from "@/shared/host/mcpSettings";
 import { isValidMcpServerName, type McpServer } from "@/shared/contracts/mcpServer";
 import { environmentNameSchema } from "./cliProfileSetup";
 import { promptCli, terminalText } from "./cliPrompts";

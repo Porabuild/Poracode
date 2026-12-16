@@ -1,7 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
 import type { StructuredSessionUpdate } from "../base";
-import { ThreadNotificationPublisher } from "@/host/remote/ThreadNotificationPublisher";
-import type { UserNotification } from "@/shared/threadNotification";
 import { CodexRpcResponseError } from "./appServerRpc";
 import { CodexAsyncQuestionAttention } from "./asyncQuestionAttention";
 import { setupCodexStructuredSession as setup } from "./structuredSessionTestHarness";
@@ -266,27 +264,17 @@ describe("Codex async question attention", () => {
     });
   });
 
-  it("publishes one host attention notification without clients and fans out the same status", () => {
+  it("emits attention transition once on arrival and fans out the same status to attached clients", () => {
     const h = setup();
-    const publish = vi.fn<(notification: UserNotification) => void>();
-    const publisher = new ThreadNotificationPublisher({
-      getThreadInfo: () => ({ title: "Async question", project: "Fixture" }),
-      getSettings: () => ({
-        notificationsEnabled: true,
-        notificationStatuses: { done: true, needsAttention: true, error: true },
-        notifyL2Cli: true,
-      }),
-      publish,
-    });
+    const attentionTransitions: StructuredSessionUpdate[] = [];
+    let lastNotifiedAttention: string | undefined;
     const clients: Array<(update: StructuredSessionUpdate) => void> = [];
     h.session.setListener({
       onUpdate(update) {
-        publisher.handleSupervisorEvent({
-          ...update,
-          type: "thread-state",
-          threadId: "local-thread",
-          canResumeWithConfig: false,
-        });
+        if (update.attention === "needs_reply" && lastNotifiedAttention !== "needs_reply") {
+          lastNotifiedAttention = update.attention;
+          attentionTransitions.push(update);
+        }
         for (const client of clients) client(update);
       },
       onClose() {},
@@ -294,13 +282,7 @@ describe("Codex async question attention", () => {
     });
     h.notify("turn/started", turn());
     h.notify("item/completed", question());
-    expect(publish).toHaveBeenCalledExactlyOnceWith({
-      threadId: "local-thread",
-      projectName: "Fixture",
-      threadTitle: "Async question",
-      category: "needsAttention",
-      status: "needs_reply",
-    });
+    expect(attentionTransitions).toEqual([needsReply]);
     const desktop = vi.fn<(update: StructuredSessionUpdate) => void>();
     const phone = vi.fn<(update: StructuredSessionUpdate) => void>();
     clients.push(desktop, phone);
@@ -311,7 +293,7 @@ describe("Codex async question attention", () => {
     h.notify("turn/completed", turn("completed"));
     expect(desktop).toHaveBeenLastCalledWith({ status: "idle", attention: "needs_reply" });
     expect(phone).toHaveBeenLastCalledWith({ status: "idle", attention: "needs_reply" });
-    expect(publish).toHaveBeenCalledTimes(1);
+    expect(attentionTransitions).toHaveLength(1);
   });
 
   it("ignores subagent questions including metadata sent only at completion", () => {

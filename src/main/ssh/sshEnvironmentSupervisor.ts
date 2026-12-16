@@ -10,12 +10,12 @@ import {
   type SshEnvironmentPreparedRuntime,
   type SshEnvironmentRequest,
   type SshEnvironmentWorkerConfig,
-} from "@/host/ssh/sshEnvironmentProtocol";
+} from "@/main/ssh-host/sshEnvironmentProtocol";
 import {
   sshOperationAbortError,
   type SshConnectOptions,
   type SshEnvironmentController,
-} from "@/host/ssh/sshEnvironmentController";
+} from "@/main/ssh-host/sshEnvironmentController";
 import { SshUtilityChildLiveness, type SshUtilityExitInfo } from "./sshUtilityProcessLiveness";
 
 /** Structural slice of `UtilityProcess` the supervisor needs (test-injectable). */

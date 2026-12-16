@@ -1,5 +1,5 @@
 import { resolve } from "node:path";
-import { classifyBindHostExposure } from "@/host/remote/config";
+import { classifyBindHostExposure } from "@/shared/host/remote/config";
 import {
   defaultServerConfigPath,
   loadServerConfigFile,
