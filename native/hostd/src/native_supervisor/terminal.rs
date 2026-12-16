@@ -828,6 +828,7 @@ impl TerminalAndCoreService {
         let state_out = Arc::clone(&self.state);
         let events_out = Arc::clone(&self.events);
         let sb_out = self.scrollback_persistence.clone();
+        let execd_out = Arc::clone(&self.execd);
         let session_out = Arc::clone(&session);
         let id_out = thread_id.clone();
         let inst_out = instance_id.clone();
@@ -856,6 +857,13 @@ impl TerminalAndCoreService {
                 let (from, to) = s.scrollback.append(&text, col_opt);
                 (text, to, from, col_opt)
             };
+            let ack_target = if sb_out.is_none() || id_out.starts_with("shell:") {
+                chunk
+                    .stream_commit
+                    .map(|c| (c.execution_generation_id.to_owned(), c.high_water_byte))
+            } else {
+                None
+            };
             publish_terminal_output_chunk(
                 &events_out,
                 sb_out.as_deref(),
@@ -869,6 +877,9 @@ impl TerminalAndCoreService {
                     stream_commit: chunk.stream_commit,
                 },
             );
+            if let Some((exec_gen_id, high_water_byte)) = ack_target {
+                let _ = execd_out.send_output_ack(&exec_gen_id, high_water_byte);
+            }
         });
 
         let events_osc = Arc::clone(&self.events);

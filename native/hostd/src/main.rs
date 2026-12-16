@@ -48,7 +48,9 @@ use poracode_hostd::ownership::{CustodyGuard, DataFence, DelegatedCustody, Owner
 use poracode_hostd::relay_client::{
     RelayClientConfig, RelayHostClient, RelayRequest, RelayResponse,
 };
-use poracode_hostd::scrollback::{ScrollbackEvent, StreamCommitRef, TerminalScrollbackPersistence};
+use poracode_hostd::scrollback::{
+    ScrollbackEvent, StreamCommitRef, TerminalScrollbackOptions, TerminalScrollbackPersistence,
+};
 use poracode_hostd::settings_authority::SettingsAuthority;
 use poracode_hostd::static_web::StaticWeb;
 use poracode_hostd::supervisor_bridge::{SupervisorBridgeAddress, SupervisorBridgeClient};
@@ -1353,18 +1355,10 @@ fn read_bounded_manifests(path: &std::path::Path) -> Result<String, String> {
         .map_err(|_| format!("--acp-manifests {} is not valid UTF-8", path.display()))
 }
 
-fn build_native_supervisor(
-    root: &std::path::Path,
-    execd_path: Option<PathBuf>,
-    db: &Arc<EmbeddedDb>,
-    events: &Arc<EventBus>,
-    scrollback: &Arc<TerminalScrollbackPersistence<EmbeddedDb>>,
-    sessions: &Arc<SupervisorSessionRegistry>,
-    dispatcher: Option<&Arc<ProviderRuntimeDispatcher>>,
-) -> Arc<NativeSupervisor> {
+fn build_execd_client(root: &std::path::Path, execd_path: Option<PathBuf>) -> Arc<ExecdClient> {
     let mut execd_cfg = ExecdClientConfig::new(root.join("execd-state"));
     execd_cfg.execd_binary = execd_path.or_else(|| ExecdClient::resolve_execd_binary(None));
-    let execd = match ExecdClient::new(execd_cfg.clone()) {
+    match ExecdClient::new(execd_cfg.clone()) {
         Ok(client) => Arc::new(client),
         Err(_) => {
             let mut fb = execd_cfg;
@@ -1376,7 +1370,42 @@ fn build_native_supervisor(
                 ExecdClient::new(last).expect("direct fallback cannot fail")
             }))
         }
-    };
+    }
+}
+
+fn build_scrollback_with_execd_acks(
+    db: &Arc<EmbeddedDb>,
+    execd: Option<&Arc<ExecdClient>>,
+) -> Arc<TerminalScrollbackPersistence<EmbeddedDb>> {
+    match execd {
+        Some(client) => {
+            let execd_for_ack = Arc::downgrade(client);
+            Arc::new(TerminalScrollbackPersistence::new(
+                Arc::clone(db),
+                TerminalScrollbackOptions {
+                    on_stream_committed: Some(Arc::new(move |ack| {
+                        if let Some(execd) = execd_for_ack.upgrade() {
+                            let _ = execd
+                                .send_output_ack(&ack.execution_generation_id, ack.high_water_byte);
+                        }
+                    })),
+                    ..Default::default()
+                },
+            ))
+        }
+        None => Arc::new(TerminalScrollbackPersistence::with_defaults(Arc::clone(db))),
+    }
+}
+
+fn build_native_supervisor(
+    root: &std::path::Path,
+    execd: Arc<ExecdClient>,
+    db: &Arc<EmbeddedDb>,
+    events: &Arc<EventBus>,
+    scrollback: &Arc<TerminalScrollbackPersistence<EmbeddedDb>>,
+    sessions: &Arc<SupervisorSessionRegistry>,
+    dispatcher: Option<&Arc<ProviderRuntimeDispatcher>>,
+) -> Arc<NativeSupervisor> {
     Arc::new(NativeSupervisor::with_components(
         root.to_path_buf(),
         Arc::clone(db),
@@ -1456,9 +1485,10 @@ fn run_serve(options: ServeOptions) -> Result<(), String> {
             return Err(format!("settings authority refused: {error}"));
         }
     };
-    let scrollback = Arc::new(TerminalScrollbackPersistence::with_defaults(Arc::clone(
-        &db,
-    )));
+    let serve_execd = supervisor_options
+        .is_none()
+        .then(|| build_execd_client(&root, options.execd.clone()));
+    let scrollback = build_scrollback_with_execd_acks(&db, serve_execd.as_ref());
     let _scrollback_worker = scrollback.spawn_flush_worker();
     let uploads = Arc::new(Mutex::new(Uploads::default()));
     let local_images = Arc::new(Mutex::new(LocalImages::default()));
@@ -1548,9 +1578,10 @@ fn run_serve(options: ServeOptions) -> Result<(), String> {
             .acp_manifests
             .is_some()
             .then_some(&provider_dispatcher);
+        let execd = serve_execd.unwrap_or_else(|| build_execd_client(&root, options.execd.clone()));
         Some(build_native_supervisor(
             &root,
-            options.execd.clone(),
+            execd,
             &db,
             &events,
             &scrollback,
@@ -2461,9 +2492,8 @@ fn run_desktop_ipc(options: ServeOptions) -> Result<(), String> {
     };
     let events = Arc::new(EventBus::new());
     let _ = db.ensure_home_project(&events);
-    let scrollback = Arc::new(TerminalScrollbackPersistence::with_defaults(Arc::clone(
-        &db,
-    )));
+    let execd = build_execd_client(&root, options.execd.clone());
+    let scrollback = build_scrollback_with_execd_acks(&db, Some(&execd));
     let _scrollback_worker = scrollback.spawn_flush_worker();
     let explicit_dispatcher = options
         .acp_manifests
@@ -2471,7 +2501,7 @@ fn run_desktop_ipc(options: ServeOptions) -> Result<(), String> {
         .then_some(&provider_dispatcher);
     let native_supervisor = build_native_supervisor(
         &root,
-        options.execd.clone(),
+        execd,
         &db,
         &events,
         &scrollback,

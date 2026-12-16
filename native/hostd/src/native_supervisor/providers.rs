@@ -199,12 +199,16 @@ pub fn default_class1_acp_manifests() -> Vec<AcpProviderManifest> {
 // ExecdPipeIo: synchronized Read + Write adapter over ExecdClient StartMode::Pipe
 // ---------------------------------------------------------------------------
 
+const PIPE_ACK_BATCH_BYTES: u64 = 64 * 1024;
+
 struct PipeBufferState {
     buf: VecDeque<u8>,
     eof: bool,
     reader_dropped: bool,
     exit_code: Option<i32>,
     error: Option<String>,
+    latest_to_byte: u64,
+    acked_bytes: u64,
 }
 
 struct PipeStreamCore {
@@ -216,12 +220,20 @@ struct PipeStreamCore {
     max_buffer_bytes: usize,
 }
 
+fn mark_pipe_eof(core: &PipeStreamCore) {
+    core.eof_flag.store(true, Ordering::Release);
+    let mut guard = lock_unpoisoned(&core.state);
+    guard.eof = true;
+    core.data_cv.notify_all();
+    core.space_cv.notify_all();
+}
+
 /// Adapts an [`ExecdClient`] `StartMode::Pipe` execution into synchronized
 /// [`ExecdPipeReader`] (`std::io::Read`) and [`ExecdPipeWriter`] (`std::io::Write`)
 /// halves.
 pub struct ExecdPipeIo {
     core: Arc<PipeStreamCore>,
-    handle: Arc<Mutex<Arc<ExecdExecutionHandle>>>,
+    handle: Arc<ExecdExecutionHandle>,
 }
 
 impl ExecdPipeIo {
@@ -236,6 +248,8 @@ impl ExecdPipeIo {
                 reader_dropped: false,
                 exit_code: None,
                 error: None,
+                latest_to_byte: 0,
+                acked_bytes: 0,
             }),
             data_cv: Condvar::new(),
             space_cv: Condvar::new(),
@@ -268,6 +282,7 @@ impl ExecdPipeIo {
                     }
                 }
                 guard.buf.extend(chunk.data);
+                guard.latest_to_byte = guard.latest_to_byte.max(chunk.to_byte);
                 out_core.data_cv.notify_all();
             },
             move |code| {
@@ -286,10 +301,7 @@ impl ExecdPipeIo {
         }));
 
         let handle = execd.open_execution(params, callbacks)?;
-        Ok(Self {
-            core,
-            handle: Arc::new(Mutex::new(handle)),
-        })
+        Ok(Self { core, handle })
     }
 
     /// Split into synchronized [`ExecdPipeReader`] and [`ExecdPipeWriter`] halves.
@@ -307,6 +319,7 @@ impl ExecdPipeIo {
         drop(guard);
         ExecdPipeReader {
             core: Arc::clone(&self.core),
+            handle: Arc::clone(&self.handle),
         }
     }
 
@@ -321,23 +334,25 @@ impl ExecdPipeIo {
 
     /// Write raw bytes to the child's stdin.
     pub fn write_input(&self, data: &[u8]) -> Result<(), String> {
-        lock_unpoisoned(&self.handle).write_input(data)
+        self.handle.write_input(data)
     }
 
     /// Send an OS signal (or close on execd) to the child process.
     pub fn signal(&self, sig: i32) -> Result<(), String> {
-        lock_unpoisoned(&self.handle).signal(sig)
+        self.handle.signal(sig)
     }
 
     /// Terminate and close the child execution.
     pub fn close(&self) -> Result<bool, String> {
-        lock_unpoisoned(&self.handle).close()
+        let res = self.handle.close();
+        mark_pipe_eof(&self.core);
+        res
     }
 
     /// Process id of the child, when known.
     #[must_use]
     pub fn pid(&self) -> Option<u32> {
-        lock_unpoisoned(&self.handle).pid()
+        self.handle.pid()
     }
 
     /// Whether the execution has exited and reached EOF.
@@ -356,6 +371,7 @@ impl ExecdPipeIo {
 /// Synchronized `std::io::Read` half of an [`ExecdPipeIo`].
 pub struct ExecdPipeReader {
     core: Arc<PipeStreamCore>,
+    handle: Arc<ExecdExecutionHandle>,
 }
 
 impl Read for ExecdPipeReader {
@@ -377,6 +393,17 @@ impl Read for ExecdPipeReader {
                 *dst = src;
             }
             self.core.space_cv.notify_all();
+            let target_ack = guard.latest_to_byte.saturating_sub(guard.buf.len() as u64);
+            let pending_ack = target_ack.saturating_sub(guard.acked_bytes);
+            let should_ack =
+                pending_ack > 0 && (guard.buf.is_empty() || pending_ack >= PIPE_ACK_BATCH_BYTES);
+            if should_ack {
+                guard.acked_bytes = target_ack;
+            }
+            drop(guard);
+            if should_ack {
+                let _ = self.handle.send_output_ack(target_ack);
+            }
             return Ok(count);
         }
         if guard.exit_code.is_none()
@@ -393,7 +420,15 @@ impl Drop for ExecdPipeReader {
         if self.core.reader_count.fetch_sub(1, Ordering::AcqRel) == 1 {
             let mut guard = lock_unpoisoned(&self.core.state);
             guard.reader_dropped = true;
+            let target = (guard.latest_to_byte > guard.acked_bytes).then(|| {
+                guard.acked_bytes = guard.latest_to_byte;
+                guard.latest_to_byte
+            });
             self.core.space_cv.notify_all();
+            drop(guard);
+            if let Some(target) = target {
+                let _ = self.handle.send_output_ack(target);
+            }
         }
     }
 }
@@ -402,13 +437,13 @@ impl Drop for ExecdPipeReader {
 #[derive(Clone)]
 pub struct ExecdPipeWriter {
     core: Arc<PipeStreamCore>,
-    handle: Arc<Mutex<Arc<ExecdExecutionHandle>>>,
+    handle: Arc<ExecdExecutionHandle>,
 }
 
 impl ExecdPipeWriter {
-    /// Write raw bytes to the child's stdin under the handle lock.
+    /// Write raw bytes to the child's stdin.
     pub fn write_input(&self, data: &[u8]) -> Result<(), String> {
-        lock_unpoisoned(&self.handle).write_input(data)
+        self.handle.write_input(data)
     }
 
     /// Atomically write one NDJSON line (appending `\n`).
@@ -416,23 +451,25 @@ impl ExecdPipeWriter {
         let mut bytes = Vec::with_capacity(line.len().saturating_add(1));
         bytes.extend_from_slice(line.as_bytes());
         bytes.push(b'\n');
-        lock_unpoisoned(&self.handle).write_input(&bytes)
+        self.handle.write_input(&bytes)
     }
 
     /// Send an OS signal (or close on execd) to the child process.
     pub fn signal(&self, sig: i32) -> Result<(), String> {
-        lock_unpoisoned(&self.handle).signal(sig)
+        self.handle.signal(sig)
     }
 
-    /// Terminate and close the child execution.
+    /// Terminate and close the child execution and wake any blocked readers.
     pub fn close(&self) -> Result<bool, String> {
-        lock_unpoisoned(&self.handle).close()
+        let res = self.handle.close();
+        mark_pipe_eof(&self.core);
+        res
     }
 
     /// Process id of the child, when known.
     #[must_use]
     pub fn pid(&self) -> Option<u32> {
-        lock_unpoisoned(&self.handle).pid()
+        self.handle.pid()
     }
 
     /// Whether the execution has exited and reached EOF.
@@ -4223,6 +4260,56 @@ mod tests {
         assert!(writer.close().expect("close"));
         let mut rest = String::new();
         buf_reader.read_to_string(&mut rest).expect("read eof");
+        assert!(writer.is_eof());
+    }
+
+    #[test]
+    fn execd_pipe_io_wakes_blocked_reader_on_close_and_tracks_acked_bytes() {
+        let dir = TempDir::new().expect("tempdir");
+        let execd =
+            ExecdClient::new(ExecdClientConfig::direct_only(dir.path())).expect("direct execd");
+        let mut params = ExecdStartParams::new(
+            "test:pipe-close-wake",
+            "/bin/sh",
+            dir.path().to_string_lossy().as_ref(),
+        );
+        // Emit >64 KiB of stdout so batch ack accounting advances, then stay open until close().
+        params.args = vec![
+            "-c".to_owned(),
+            "head -c 81920 /dev/zero | tr '\\0' 'x'; sleep 30".to_owned(),
+        ];
+
+        let pipe = ExecdPipeIo::open(&execd, params).expect("open pipe");
+        let (mut reader, writer) = pipe.split();
+
+        let mut total = 0usize;
+        let mut chunk = [0u8; 8192];
+        while total < 81_920 {
+            let n = reader.read(&mut chunk).expect("read chunk");
+            assert!(n > 0, "unexpected early eof at {total} bytes");
+            total += n;
+        }
+        {
+            let guard = lock_unpoisoned(&writer.core.state);
+            assert!(
+                guard.acked_bytes >= PIPE_ACK_BATCH_BYTES,
+                "expected acked_bytes >= {}, got {}",
+                PIPE_ACK_BATCH_BYTES,
+                guard.acked_bytes
+            );
+        }
+
+        let reader_thread = thread::spawn(move || {
+            let mut buf = [0u8; 64];
+            reader.read(&mut buf)
+        });
+        thread::sleep(Duration::from_millis(50));
+        assert!(writer.close().expect("close"));
+        let eof_read = reader_thread
+            .join()
+            .expect("reader thread join")
+            .expect("reader eof");
+        assert_eq!(eof_read, 0);
         assert!(writer.is_eof());
     }
 

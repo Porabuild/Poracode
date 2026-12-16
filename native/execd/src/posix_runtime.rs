@@ -778,6 +778,7 @@ struct Controller {
     rules: TerminalRules,
     retained_len: Arc<AtomicU64>,
     paused: Arc<AtomicBool>,
+    closing_flag: Arc<AtomicBool>,
     reader_stop: Arc<AtomicBool>,
     orphaned: bool,
     owner_connection: u64,
@@ -1047,6 +1048,7 @@ impl Daemon {
         controller.closing = true;
         controller.closing_since = Some(Instant::now());
         controller.paused.store(false, Ordering::Release);
+        controller.closing_flag.store(true, Ordering::Release);
         kill_group(controller.pid, libc::SIGTERM);
         if self
             .store
@@ -1252,6 +1254,7 @@ impl Daemon {
         if !controller.closing {
             controller.closing = true;
             controller.closing_since = Some(Instant::now());
+            controller.closing_flag.store(true, Ordering::Release);
             kill_group(controller.pid, libc::SIGTERM);
         }
         if controller.reader_eof {
@@ -2124,12 +2127,14 @@ fn start_controller(
     let reader_master = reader.try_clone().map_err(|_| ())?;
     let write_master = writer;
     let paused = Arc::new(AtomicBool::new(false));
+    let closing_flag = Arc::new(AtomicBool::new(false));
     let reader_stop = Arc::new(AtomicBool::new(false));
     let retained_len = Arc::new(AtomicU64::new(0));
 
     let reader_events = events.clone();
     let reader_generation = generation.clone();
     let reader_paused = paused.clone();
+    let reader_closing = closing_flag.clone();
     let reader_stop_thread = reader_stop.clone();
     let reader_retained_len = retained_len.clone();
     let reader_thread = thread::spawn(move || {
@@ -2137,8 +2142,9 @@ fn start_controller(
         let mut buffer = vec![0u8; OUTPUT_CHUNK];
         let mut cursor: u64 = 0;
         loop {
-            while (reader_paused.load(Ordering::Acquire)
-                || reader_retained_len.load(Ordering::Acquire) >= MAX_RETAINED as u64)
+            while !reader_closing.load(Ordering::Acquire)
+                && (reader_paused.load(Ordering::Acquire)
+                    || reader_retained_len.load(Ordering::Acquire) >= MAX_RETAINED as u64)
                 && !reader_stop_thread.load(Ordering::Acquire)
             {
                 thread::sleep(POLL);
@@ -2213,6 +2219,7 @@ fn start_controller(
         rules: TerminalRules::new(rules),
         retained_len,
         paused,
+        closing_flag,
         reader_stop,
         orphaned: false,
         owner_connection,
@@ -2990,6 +2997,106 @@ mod tests {
         }
         assert_eq!(exited, Some(128 + libc::SIGTERM as u32));
         assert!(eof, "pipe stdout must reach EOF after close");
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while !group_empty(pid) && Instant::now() < deadline {
+            thread::sleep(Duration::from_millis(5));
+        }
+        assert!(group_empty(pid), "close must leave no live process group");
+    }
+
+    #[test]
+    fn closing_pipe_drains_eof_even_when_retained_reaches_max_retained_and_output_ack_unblocks() {
+        let start = Start {
+            command: "/bin/sh".into(),
+            args: vec![
+                "-c".into(),
+                // Write slightly more than MAX_RETAINED (4 MiB) + newline marker, then block.
+                "dd if=/dev/zero bs=65536 count=66 2>/dev/null | tr '\\0' 'a'; sleep 30".into(),
+            ],
+            cwd: std::env::temp_dir().to_string_lossy().into_owned(),
+            env: std::collections::BTreeMap::new(),
+            cols: 80,
+            rows: 24,
+            mode: StartMode::Pipe,
+        };
+        let execution = Execution {
+            operation_id: "3b241101-e2bb-4255-8caf-4136c566a973".into(),
+            operation_seq: 1,
+            generation_id: "3b241101-e2bb-4255-8caf-4136c566a973".into(),
+            lease_id: "3b241101-e2bb-4255-8caf-4136c566a974".into(),
+            stream_id: "3b241101-e2bb-4255-8caf-4136c566a975".into(),
+        };
+        let spawned = spawn_stdio(&start).unwrap();
+        let pid = spawned.pid();
+        let (events, event_rx) = mpsc::channel();
+        let mut controller = start_controller(
+            execution,
+            spawned,
+            1,
+            80,
+            24,
+            StartRules::default(),
+            &events,
+        )
+        .unwrap();
+
+        let mut retained = Retained::new();
+        let mut osc = TerminalOsc::new();
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while (retained.len() as u64) < MAX_RETAINED as u64 && Instant::now() < deadline {
+            match event_rx.recv_timeout(Duration::from_millis(50)) {
+                Ok(MainEvent::Output { from, data, .. }) => {
+                    let _ = append_and_scan(&mut retained, &mut osc, from, &data);
+                    controller
+                        .retained_len
+                        .store(retained.len() as u64, Ordering::Release);
+                }
+                Ok(_) => {}
+                Err(mpsc::RecvTimeoutError::Timeout) => {}
+                Err(mpsc::RecvTimeoutError::Disconnected) => break,
+            }
+        }
+        assert!(
+            retained.len() >= MAX_RETAINED,
+            "expected retained bytes >= {}, got {}",
+            MAX_RETAINED,
+            retained.len()
+        );
+
+        // Acknowledging output drains `retained_len` below `MAX_RETAINED`.
+        let ack_through = retained.to;
+        retained.acknowledge(ack_through);
+        controller
+            .retained_len
+            .store(retained.len() as u64, Ordering::Release);
+        assert!(retained.len() < MAX_RETAINED);
+
+        // Re-saturate `retained_len >= MAX_RETAINED` without any acks, then close:
+        // setting `closing_flag` must unblock `reader_thread` so EOF + group cleanup finish.
+        controller
+            .retained_len
+            .store(MAX_RETAINED as u64, Ordering::Release);
+        controller.closing = true;
+        controller.closing_flag.store(true, Ordering::Release);
+        kill_group(pid, libc::SIGTERM);
+
+        let mut exited = None;
+        let mut eof = false;
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while (exited.is_none() || !eof) && Instant::now() < deadline {
+            match event_rx.recv_timeout(Duration::from_millis(50)) {
+                Ok(MainEvent::Exited { code, .. }) => exited = Some(code),
+                Ok(MainEvent::Eof { .. }) => eof = true,
+                Ok(_) => {}
+                Err(mpsc::RecvTimeoutError::Timeout) => {}
+                Err(mpsc::RecvTimeoutError::Disconnected) => break,
+            }
+        }
+        assert!(exited.is_some(), "child must exit on SIGTERM");
+        assert!(
+            eof,
+            "closing_flag must unblock reader past MAX_RETAINED so pipe reaches EOF"
+        );
         let deadline = Instant::now() + Duration::from_secs(5);
         while !group_empty(pid) && Instant::now() < deadline {
             thread::sleep(Duration::from_millis(5));

@@ -1985,6 +1985,13 @@ impl ThreadSessionService {
             if let Some(ev) = state_event {
                 inner.publish_thread_state(&ev);
             }
+            let ack_target = if tid_out.starts_with("shell:") {
+                chunk
+                    .stream_commit
+                    .map(|c| (c.execution_generation_id.to_owned(), c.high_water_byte))
+            } else {
+                None
+            };
             publish_terminal_output_chunk(
                 &inner.events,
                 Some(inner.scrollback.as_ref()),
@@ -2005,6 +2012,12 @@ impl ThreadSessionService {
                     seq: None,
                 }),
             );
+            if let Some((exec_gen_id, high_water_byte)) = ack_target {
+                let _ = inner
+                    .backend
+                    .execd()
+                    .send_output_ack(&exec_gen_id, high_water_byte);
+            }
         });
 
         let inner_osc = Arc::downgrade(&self.inner);
