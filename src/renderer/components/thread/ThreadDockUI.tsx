@@ -16,10 +16,7 @@ import { ChevronDown, ChevronRight, CircleAlert } from "lucide-react";
 import { useLingui } from "@lingui/react/macro";
 import { Button } from "@/renderer/components/common";
 import { usePostDragClickGuard } from "@/renderer/components/common/usePostDragClickGuard";
-import {
-  floatingBubbleActiveClass,
-  floatingBubblePillClass,
-} from "@/renderer/components/layout/floatingGlass";
+import { floatingBubblePillClass } from "@/renderer/components/layout/floatingGlass";
 
 const ThreadDockPlacementContext = createContext<"composer" | "right">("composer");
 
@@ -297,7 +294,7 @@ export function ThreadDockBubble({
       aria-label={active ? t`Hide ${label}` : (showLabel ?? t`Show ${label}`)}
       aria-pressed={active}
       {...dataProps}
-      className={`${floatingBubblePillClass} px-2.5 ${active ? floatingBubbleActiveClass : ""}`}
+      className={`${floatingBubblePillClass} px-2.5`}
       onClick={onPress}
     >
       {icon}

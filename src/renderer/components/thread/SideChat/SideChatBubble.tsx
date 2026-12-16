@@ -2,10 +2,7 @@ import { Button, toast, Tooltip } from "@heroui/react";
 import { useLingui } from "@lingui/react/macro";
 import { MessagesSquare } from "lucide-react";
 import { friendlyError } from "@/shared/messages";
-import {
-  floatingBubbleActiveClass,
-  floatingBubbleIconClass,
-} from "@/renderer/components/layout/floatingGlass";
+import { floatingBubbleIconClass } from "@/renderer/components/layout/floatingGlass";
 import { usePanelStore } from "@/renderer/state/panelStore";
 import { useSideChatPanelStore } from "./sideChatPanelStore";
 import { showSideChat } from "./sideChatActions";
@@ -24,7 +21,8 @@ export function SideChatBubble({ threadId }: { threadId: string }) {
           size="sm"
           variant="ghost"
           aria-label={t`Side chat`}
-          className={`${floatingBubbleIconClass} ${selected && open ? floatingBubbleActiveClass : ""} text-muted`}
+          aria-pressed={selected && open}
+          className={`${floatingBubbleIconClass} text-muted`}
           onPress={() => {
             if (selected && open) usePanelStore.setState({ sideChatPanelOpen: false });
             else

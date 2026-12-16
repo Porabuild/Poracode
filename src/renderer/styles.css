@@ -1822,17 +1822,6 @@ html[data-compact-layout] .tabs__list-container.form-tablist:not(.form-tablist-i
        a set, tinted like the sidebar (side chrome) rather than the pane beneath
        it. Derived, so it follows --sidebar-background in every theme. */
     --floating-chrome-surface: color-mix(in oklab, var(--sidebar-background) 82%, transparent);
-    /* Selected floating chrome keeps the theme accent but steers its oklch hue
-       halfway toward violet (~300): derived from --accent per element, so it
-       reads violet-leaning on every theme without pinning a brand hex. */
-    --floating-chrome-selected-accent: oklch(from var(--accent) l c calc(h + (300 - h) / 2));
-    /* Selected floating chrome stays dark: make the glass denser with the
-       sidebar tone instead of brightening it with the foreground color. */
-    --floating-chrome-active-surface: color-mix(
-      in oklab,
-      var(--floating-chrome-surface) 84%,
-      var(--sidebar-background) 16%
-    );
     --window-header-background: var(--sidebar-background);
     --window-overlay-background: rgba(0, 0, 0, 0);
     --composer-surface: var(--surface);
@@ -4563,13 +4552,6 @@ html:is([data-platform="darwin"], [data-platform="win32"]) .poracode-floating-ch
   box-shadow: 0 2px 10px rgb(0 0 0 / 0.18);
 }
 
-.poracode-floating-chrome--active {
-  background-color: var(--floating-chrome-active-surface);
-}
-html:is([data-platform="darwin"], [data-platform="win32"]) .poracode-floating-chrome--active {
-  border-color: color-mix(in oklab, var(--foreground) 12%, transparent);
-}
-
 /* Composer bubbles: at rest they read as the composer surface — a translucent
    layer of it over the blurred pane (the color is a tint, not a fill) — with a
    barely-there edge that firms up on hover. The platform glass rule above is
@@ -4598,26 +4580,6 @@ html .poracode-floating-chrome.poracode-floating-chrome--bubble-elevated {
 }
 html .poracode-floating-chrome.poracode-floating-chrome--bubble-elevated:hover {
   border-color: color-mix(in oklab, var(--foreground) 10%, transparent);
-}
-/* Bubble whose panel is open: the sidebar Git badge idiom (`bg-accent/15
-   hover:bg-accent/25`) — a violet-steered theme wash over the same translucent
-   composer layer, so the open state reads as selected, not just lit. The glyph
-   keeps its own tone; only the glass and edge take the wash. */
-html .poracode-floating-chrome.poracode-floating-chrome--bubble-active {
-  background-color: color-mix(
-    in oklab,
-    color-mix(in oklab, var(--composer-surface) 70%, transparent) 85%,
-    var(--floating-chrome-selected-accent) 15%
-  );
-  border-color: color-mix(in oklab, var(--floating-chrome-selected-accent) 18%, transparent);
-}
-html .poracode-floating-chrome.poracode-floating-chrome--bubble-active:hover {
-  background-color: color-mix(
-    in oklab,
-    color-mix(in oklab, var(--composer-surface) 70%, transparent) 75%,
-    var(--floating-chrome-selected-accent) 25%
-  );
-  border-color: color-mix(in oklab, var(--floating-chrome-selected-accent) 25%, transparent);
 }
 /* In-app notifications share the elevated floating-glass material: dark frosted
    composer tint at rest, and a crisp translucent overlay card in light mode. */
