@@ -32,7 +32,7 @@ import {
 const repoRoot = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const crateRoot = join(repoRoot, "native");
 const resourcesRoot = join(repoRoot, "resources", "wsl-helpers", "wslexec");
-const protocolPath = join(repoRoot, "src", "supervisor", "wsl", "wslexec", "protocol.ts");
+const protocolPath = join(repoRoot, "native", "wslexec", "src", "protocol.rs");
 
 const TARGETS = [
   {
@@ -66,7 +66,7 @@ function sourceFingerprint() {
 
 function wslexecProtocolVersion() {
   const source = readFileSync(protocolPath, "utf8");
-  const match = /export const WSLEXEC_PROTOCOL_VERSION = (\d+);/u.exec(source);
+  const match = /^pub const WSLEXEC_PROTOCOL_VERSION:\s*u32\s*=\s*(\d+);/mu.exec(source);
   if (!match) {
     throw new Error(`could not read WSLEXEC_PROTOCOL_VERSION from ${protocolPath}`);
   }

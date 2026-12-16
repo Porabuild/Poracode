@@ -1512,7 +1512,7 @@ fn wait_for_receipt(entry: &ControlReceiptEntry) -> Option<Value> {
     slot.outcome.clone()
 }
 
-fn encode_pairing_token_component(input: &str) -> String {
+pub(crate) fn encode_pairing_token_component(input: &str) -> String {
     let mut out = String::with_capacity(input.len());
     for b in input.bytes() {
         if b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.' | b'~') {

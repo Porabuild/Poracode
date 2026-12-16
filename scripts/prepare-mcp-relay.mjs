@@ -10,11 +10,11 @@ import { fileURLToPath } from "node:url";
 import { isMain, runScript } from "./lib/native-helper-prepare.mjs";
 
 const repoRoot = resolve(dirname(fileURLToPath(import.meta.url)), "..");
-const configPath = join(repoRoot, "src", "supervisor", "mcp", "mcpToolFilterConfig.ts");
+const configPath = join(repoRoot, "native", "mcp-relay", "src", "main.rs");
 
 function relayConfigVersion() {
   const source = readFileSync(configPath, "utf8");
-  const match = /export const MCP_HTTP_RELAY_CONFIG_VERSION = (\d+);/u.exec(source);
+  const match = /^const RELAY_CONFIG_VERSION:\s*u64\s*=\s*(\d+);/mu.exec(source);
   if (!match) {
     throw new Error(`Could not read the relay config version from ${configPath}`);
   }

@@ -1589,6 +1589,12 @@ impl DetectionUsageService {
     }
 
     fn install_agent_hook_plugin(&self, params: &Value) -> Result<Value, String> {
+        if Self::is_mock_agents_mode() {
+            return Err(
+                "CLI hook plugin installation is disabled when PORACODE_MOCK_AGENTS is enabled."
+                    .to_owned(),
+            );
+        }
         let agent_kind = params["agentKind"]
             .as_str()
             .ok_or_else(|| "agentKind is required".to_owned())?;
@@ -1635,7 +1641,16 @@ impl DetectionUsageService {
     }
 
     fn hook_plugin_status_for_spec(&self, spec: &AgentDetectionSpec, env_val: &Value) -> Value {
-        let Some(dir_name) = spec.hook_plugin_dir_name else {
+        self.hook_plugin_status_for_spec_with_mock_flag(spec, env_val, Self::is_mock_agents_mode())
+    }
+
+    fn hook_plugin_status_for_spec_with_mock_flag(
+        &self,
+        spec: &AgentDetectionSpec,
+        env_val: &Value,
+        mock_agents: bool,
+    ) -> Value {
+        let Some(dir_name) = spec.hook_plugin_dir_name.filter(|_| !mock_agents) else {
             return json!({
                 "agentKind": spec.kind,
                 "env": env_val,
@@ -1669,6 +1684,11 @@ impl DetectionUsageService {
         );
         obj.insert("canUninstall".into(), json!(installed));
         Value::Object(obj)
+    }
+
+    fn is_mock_agents_mode() -> bool {
+        std::env::var("PORACODE_MOCK_AGENTS")
+            .is_ok_and(|v| matches!(v.trim().to_ascii_lowercase().as_str(), "1" | "true"))
     }
 
     // ── Session Import ─────────────────────────────────────────────────
@@ -2888,5 +2908,20 @@ mod tests {
             .dispatch("removeAcpRegistryAgent", &json!({ "agentId": "demo-acp" }))
             .expect("removeAcpRegistryAgent");
         assert_eq!(removed["installed"].as_array().unwrap().len(), 0);
+    }
+
+    #[test]
+    fn hook_plugin_status_marks_unsupported_when_mock_agents_enabled() {
+        let (_dir, svc) = test_service();
+        let spec = find_detection_spec("codex").expect("codex spec");
+        let env_val = json!({ "kind": "native" });
+
+        let real_status = svc.hook_plugin_status_for_spec_with_mock_flag(spec, &env_val, false);
+        assert_eq!(real_status["supported"], json!(true));
+
+        let mock_status = svc.hook_plugin_status_for_spec_with_mock_flag(spec, &env_val, true);
+        assert_eq!(mock_status["supported"], json!(false));
+        assert_eq!(mock_status["installed"], json!(false));
+        assert_eq!(mock_status["canUninstall"], json!(false));
     }
 }

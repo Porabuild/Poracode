@@ -9,6 +9,7 @@
 //! removes the sidecars itself on the true last close — before the owner lease
 //! is released, mirroring the standalone writer's clean close.
 
+use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
@@ -50,6 +51,27 @@ pub enum ProjectNotesSave {
     ProjectMissing,
     Conflict,
     Saved(Value),
+}
+
+/// Built-in project id reserved for the host's Home scope (`src/shared/homeScope.ts`).
+pub const HOME_PROJECT_ID: &str = "__lightcode_home__";
+
+/// Outcome of an in-process thread fork operation.
+#[derive(Debug, Clone)]
+pub enum ForkThreadError {
+    AlreadyExists,
+    SourceNotFound,
+    ItemNotFound,
+    Invalid(String),
+    Db(String),
+}
+
+/// Outcome of an atomic `projects.mcp_servers` read-modify-write operation.
+#[derive(Debug, Clone)]
+pub enum ProjectMcpEditError<E> {
+    NotFound,
+    Database(String),
+    Caller(E),
 }
 
 /// Outcome of a single-history-item lookup.
@@ -474,6 +496,11 @@ impl EmbeddedDb {
         } else {
             None
         };
+        let forked_from_json: Option<String> = match body.get("forkedFrom") {
+            Some(Value::String(text)) => Some(text.clone()),
+            Some(other) if !other.is_null() => serde_json::to_string(other).ok(),
+            _ => None,
+        };
         conn.execute(
             "UPDATE threads SET presentation_mode = ?, \
              thread_status_source = COALESCE(?, thread_status_source), \
@@ -488,7 +515,7 @@ impl EmbeddedDb {
                 body.get("groupId").and_then(Value::as_str),
                 body.get("groupName").and_then(Value::as_str),
                 body.get("parentThreadId").and_then(Value::as_str),
-                body.get("forkedFrom").and_then(Value::as_str),
+                forked_from_json,
                 thread_id,
             ],
         )
@@ -1046,6 +1073,36 @@ impl EmbeddedDb {
         Ok(stored)
     }
 
+    /// Ensure the built-in Home project (`__lightcode_home__`) exists without
+    /// overwriting user-saved metadata or re-ordering user projects ahead of it.
+    pub fn ensure_home_project(&self, events: &EventBus) -> Result<Value, String> {
+        {
+            let conn = self.lock();
+            if let Ok(existing) =
+                execute_op(&conn, "read_project", &json!({ "id": HOME_PROJECT_ID }))
+                && !existing.is_null()
+            {
+                return Ok(existing);
+            }
+        }
+        let home_dir = resolve_home_dir().ok_or_else(|| {
+            "cannot determine user home directory from HOME/USERPROFILE".to_owned()
+        })?;
+        let kind = if cfg!(windows) { "windows" } else { "posix" };
+        let now = poracode_hostdb_writer::writer::now_iso();
+        let project = json!({
+            "id": HOME_PROJECT_ID,
+            "name": "Home",
+            "location": { "kind": kind, "path": home_dir },
+            "disabled": true,
+            "createdAt": now,
+        });
+        self.upsert_project(&project, i64::from(i32::MAX), events)?;
+        let conn = self.lock();
+        execute_op(&conn, "read_project", &json!({ "id": HOME_PROJECT_ID }))
+            .map_err(|error| error.message)
+    }
+
     /// Delete one project and publish `project-deleted` when a row was
     /// actually removed. Returns whether the project existed.
     pub fn delete_project(&self, project_id: &str, events: &EventBus) -> Result<bool, String> {
@@ -1091,6 +1148,198 @@ impl EmbeddedDb {
             "type": "thread-upserted",
             "kind": "thread-upserted",
             "thread": stored,
+        }));
+        Ok(stored)
+    }
+
+    /// Fork an existing thread's metadata, runtime items (optionally truncated
+    /// inclusively at `through_item_id`), completed turns, and fork context into
+    /// a new inactive thread row, returning the stored `read_thread` record.
+    pub fn fork_thread(
+        &self,
+        thread_id: &str,
+        source_thread_id: &str,
+        title: &str,
+        through_item_id: Option<&str>,
+        sort_order: i64,
+        events: &EventBus,
+    ) -> Result<Value, ForkThreadError> {
+        if thread_id.trim().is_empty()
+            || source_thread_id.trim().is_empty()
+            || title.trim().is_empty()
+        {
+            return Err(ForkThreadError::Invalid(
+                "threadId, sourceThreadId, and title must be non-empty strings".to_owned(),
+            ));
+        }
+        let conn = self.lock();
+        if thread_row_locked(&conn, thread_id)
+            .map_err(ForkThreadError::Db)?
+            .is_some()
+        {
+            return Err(ForkThreadError::AlreadyExists);
+        }
+        let source = execute_op(&conn, "read_thread", &json!({ "id": source_thread_id }))
+            .map_err(|e| ForkThreadError::Db(e.message))?;
+        if source.is_null() {
+            return Err(ForkThreadError::SourceNotFound);
+        }
+        let source_items_val = execute_op(
+            &conn,
+            "read_thread_runtime_items",
+            &json!({ "threadId": source_thread_id }),
+        )
+        .map_err(|e| ForkThreadError::Db(e.message))?;
+        let mut kept_items = source_items_val.as_array().cloned().unwrap_or_default();
+        if let Some(target_id) = through_item_id {
+            let Some(pos) = kept_items
+                .iter()
+                .position(|item| item.get("id").and_then(Value::as_str) == Some(target_id))
+            else {
+                return Err(ForkThreadError::ItemNotFound);
+            };
+            kept_items.truncate(pos + 1);
+        }
+        for item in &mut kept_items {
+            if let Some(obj) = item.as_object_mut() {
+                obj.insert("state".to_owned(), json!("completed"));
+            }
+        }
+        let kept_ids: HashSet<String> = kept_items
+            .iter()
+            .filter_map(|item| item.get("id").and_then(Value::as_str).map(str::to_owned))
+            .collect();
+
+        let source_turns_val = execute_op(
+            &conn,
+            "read_completed_turns",
+            &json!({ "threadId": source_thread_id }),
+        )
+        .map_err(|e| ForkThreadError::Db(e.message))?;
+        let mut kept_turns = source_turns_val.as_array().cloned().unwrap_or_default();
+        if through_item_id.is_some() {
+            kept_turns.retain(|turn| {
+                turn.get("anchorItemId")
+                    .and_then(Value::as_str)
+                    .is_some_and(|anchor| kept_ids.contains(anchor))
+            });
+        }
+
+        let now = poracode_hostdb_writer::writer::now_iso();
+        let source_title = source
+            .get("title")
+            .and_then(Value::as_str)
+            .filter(|s| !s.is_empty())
+            .unwrap_or("Untitled");
+        let resolved_through_item_id = through_item_id
+            .map(str::to_owned)
+            .or_else(|| {
+                kept_items
+                    .last()
+                    .and_then(|item| item.get("id").and_then(Value::as_str))
+                    .filter(|s| !s.is_empty())
+                    .map(str::to_owned)
+            })
+            .unwrap_or_else(|| source_thread_id.to_owned());
+        let inherited_turn_count = i64::try_from(kept_turns.len()).unwrap_or(1).max(1);
+        let forked_from = json!({
+            "version": 1,
+            "threadId": source_thread_id,
+            "title": source_title,
+            "throughItemId": resolved_through_item_id,
+            "inheritedTurnCount": inherited_turn_count,
+            "contextStrategy": "transcript",
+            "forkedAt": now,
+        });
+
+        let presentation_mode = source
+            .get("presentationMode")
+            .and_then(Value::as_str)
+            .unwrap_or("gui");
+        let mut thread_obj = Map::new();
+        thread_obj.insert("id".to_owned(), json!(thread_id));
+        thread_obj.insert(
+            "projectId".to_owned(),
+            source.get("projectId").cloned().unwrap_or(Value::Null),
+        );
+        thread_obj.insert("title".to_owned(), json!(title));
+        thread_obj.insert(
+            "agentKind".to_owned(),
+            source
+                .get("agentKind")
+                .cloned()
+                .unwrap_or_else(|| json!("claude")),
+        );
+        thread_obj.insert(
+            "config".to_owned(),
+            source.get("config").cloned().unwrap_or_else(|| json!({})),
+        );
+        thread_obj.insert("status".to_owned(), json!("inactive"));
+        thread_obj.insert("attention".to_owned(), json!("none"));
+        thread_obj.insert("canResumeWithConfig".to_owned(), json!(true));
+        thread_obj.insert("archived".to_owned(), json!(false));
+        thread_obj.insert("done".to_owned(), json!(false));
+        thread_obj.insert("starred".to_owned(), json!(false));
+        thread_obj.insert("presentationMode".to_owned(), json!(presentation_mode));
+        if presentation_mode != "terminal" {
+            thread_obj.insert("threadStatusSource".to_owned(), json!("server"));
+        }
+        for key in [
+            "agentInstanceId",
+            "workspaceId",
+            "worktreePath",
+            "worktreeBranch",
+        ] {
+            if let Some(val) = source.get(key).filter(|v| !v.is_null()) {
+                thread_obj.insert(key.to_owned(), val.clone());
+            }
+        }
+        thread_obj.insert("createdAt".to_owned(), json!(now));
+        thread_obj.insert("updatedAt".to_owned(), json!(now));
+        thread_obj.insert("forkedFrom".to_owned(), forked_from);
+
+        execute_op(
+            &conn,
+            "upsert_thread",
+            &json!({ "thread": Value::Object(thread_obj), "sortOrder": sort_order }),
+        )
+        .map_err(|e| ForkThreadError::Invalid(e.message))?;
+
+        let persist_children = || -> Result<(), ForkThreadError> {
+            execute_op(
+                &conn,
+                "replace_thread_runtime_items",
+                &json!({ "threadId": thread_id, "items": kept_items }),
+            )
+            .map_err(|e| ForkThreadError::Db(e.message))?;
+            execute_op(
+                &conn,
+                "replace_thread_completed_turns",
+                &json!({ "threadId": thread_id, "turns": kept_turns }),
+            )
+            .map_err(|e| ForkThreadError::Db(e.message))?;
+            execute_op(
+                &conn,
+                "create_thread_fork_context",
+                &json!({ "threadId": thread_id, "version": 1, "content": kept_items }),
+            )
+            .map_err(|e| ForkThreadError::Db(e.message))?;
+            Ok(())
+        };
+        if let Err(err) = persist_children() {
+            let _ = execute_op(&conn, "delete_thread", &json!({ "threadId": thread_id }));
+            return Err(err);
+        }
+
+        let stored = execute_op(&conn, "read_thread", &json!({ "id": thread_id }))
+            .map_err(|e| ForkThreadError::Db(e.message))?;
+        let row_for_event = thread_row_locked(&conn, thread_id)
+            .map_err(ForkThreadError::Db)?
+            .unwrap_or_else(|| stored.clone());
+        events.publish(json!({
+            "type": "thread-upserted",
+            "kind": "thread-upserted",
+            "thread": row_for_event,
         }));
         Ok(stored)
     }
@@ -1211,13 +1460,60 @@ impl EmbeddedDb {
         project_notes_locked(&conn, project_id).map(Some)
     }
 
-    /// Scheduled tasks (`scheduled_tasks`, id order).
+    /// Scheduled tasks (`scheduled_tasks`, canonical `hostdb-writer` `read_schedules` shape).
     pub fn schedules(&self) -> Result<Value, String> {
         let conn = self.lock();
-        let rows = query_rows_opt(&conn, "SELECT * FROM scheduled_tasks ORDER BY id ASC", &[]);
-        Ok(json!({
-            "schedules": rows.iter().cloned().map(with_camel_aliases).collect::<Vec<_>>(),
-        }))
+        let rows =
+            execute_op(&conn, "read_schedules", &json!({})).map_err(|error| error.message)?;
+        let normalized = match rows {
+            Value::Array(items) => {
+                Value::Array(items.into_iter().map(normalize_schedule_for_wire).collect())
+            }
+            other => other,
+        };
+        Ok(json!({ "schedules": normalized }))
+    }
+
+    /// Atomically read-modify-write `projects.mcp_servers` under the DB mutex
+    /// without mutating ordering, draft config, or unrelated columns.
+    pub fn edit_project_mcp_servers<E, F>(
+        &self,
+        project_id: &str,
+        edit: F,
+    ) -> Result<bool, ProjectMcpEditError<E>>
+    where
+        F: FnOnce(&[Value]) -> Result<Vec<Value>, E>,
+    {
+        let conn = self.lock();
+        let existing_raw: Option<Option<String>> = conn
+            .query_row(
+                "SELECT mcp_servers FROM projects WHERE id = ?",
+                [project_id],
+                |row| row.get::<_, Option<String>>(0),
+            )
+            .optional()
+            .map_err(|e| ProjectMcpEditError::Database(e.to_string()))?;
+        let Some(col_raw) = existing_raw else {
+            return Err(ProjectMcpEditError::NotFound);
+        };
+        let had_array = col_raw.is_some();
+        let before: Vec<Value> = match col_raw.as_deref() {
+            Some(raw) if !raw.trim().is_empty() => serde_json::from_str::<Vec<Value>>(raw)
+                .map_err(|e| ProjectMcpEditError::Database(e.to_string()))?,
+            _ => Vec::new(),
+        };
+        let next = edit(&before).map_err(ProjectMcpEditError::Caller)?;
+        if next == before && had_array {
+            return Ok(false);
+        }
+        let encoded = serde_json::to_string(&next)
+            .map_err(|e| ProjectMcpEditError::Database(e.to_string()))?;
+        conn.execute(
+            "UPDATE projects SET mcp_servers = ? WHERE id = ?",
+            rusqlite::params![encoded, project_id],
+        )
+        .map_err(|e| ProjectMcpEditError::Database(e.to_string()))?;
+        Ok(true)
     }
 
     /// PR watches (`pr_watches`, project/pr order).
@@ -1648,6 +1944,22 @@ impl EmbeddedDb {
     }
 }
 
+fn resolve_home_dir() -> Option<String> {
+    resolve_home_dir_from(|key| std::env::var(key).ok())
+}
+
+fn resolve_home_dir_from<F>(get_env: F) -> Option<String>
+where
+    F: Fn(&str) -> Option<String>,
+{
+    let non_empty = |key: &str| get_env(key).filter(|val| !val.trim().is_empty());
+    if cfg!(windows) {
+        non_empty("USERPROFILE").or_else(|| non_empty("HOME"))
+    } else {
+        non_empty("HOME").or_else(|| non_empty("USERPROFILE"))
+    }
+}
+
 /// `app_state.schema_version` read on the caller's locked connection.
 fn schema_version_locked(conn: &Connection) -> i64 {
     poracode_hostdb_writer::migrations::read_stored_schema_version(conn)
@@ -1805,17 +2117,32 @@ fn schedule_exists_locked(conn: &Connection, schedule_id: &str) -> Result<bool, 
     Ok(count > 0)
 }
 
-/// The stored scheduled task row (camelCase aliases), or `Null` when absent.
+/// Omit optional `"projectId": null` when normalizing a schedule row for wire responses,
+/// keeping project-scoped string IDs intact.
+pub(crate) fn normalize_schedule_for_wire(mut row: Value) -> Value {
+    if let Some(obj) = row.as_object_mut()
+        && obj.get("projectId").is_some_and(Value::is_null)
+    {
+        obj.remove("projectId");
+    }
+    row
+}
+
+/// The stored scheduled task row (canonical `hostdb-writer` `read_schedules` shape),
+/// or `Null` when absent.
 fn schedule_row_locked(conn: &Connection, schedule_id: &str) -> Value {
-    query_rows(
-        conn,
-        "SELECT * FROM scheduled_tasks WHERE id = ?",
-        &[schedule_id],
-    )
-    .ok()
-    .and_then(|rows| rows.into_iter().next())
-    .map(with_camel_aliases)
-    .unwrap_or(Value::Null)
+    execute_op(conn, "read_schedules", &json!({}))
+        .ok()
+        .and_then(|rows| {
+            rows.as_array().and_then(|items| {
+                items
+                    .iter()
+                    .find(|item| item.get("id").and_then(Value::as_str) == Some(schedule_id))
+                    .cloned()
+                    .map(normalize_schedule_for_wire)
+            })
+        })
+        .unwrap_or(Value::Null)
 }
 
 /// Whether one PR watch exists on the caller's locked connection.
@@ -2298,5 +2625,127 @@ mod tests {
             find_forbidden_setting_key(&json!({ "theme": "dark", " nested": [{ "fontSize": 1 }] }))
                 .is_none()
         );
+    }
+
+    #[test]
+    fn ensure_home_project_creates_once_and_preserves_existing_row() {
+        let bus = crate::events::EventBus::new();
+        let dir = tempfile::tempdir().expect("tempdir");
+        let db = EmbeddedDb::open(&dir.path().join("state.sqlite")).expect("open embedded db");
+
+        let created = db.ensure_home_project(&bus).expect("ensure home project");
+        assert_eq!(created["id"], json!(HOME_PROJECT_ID));
+        assert_eq!(created["name"], json!("Home"));
+        assert_eq!(created["disabled"], json!(true));
+        assert!(
+            created["location"]["path"]
+                .as_str()
+                .is_some_and(|p| !p.is_empty())
+        );
+
+        // Existing row is preserved across subsequent calls and stays ordered after user projects.
+        db.upsert_project(
+            &json!({
+                "id": "p-user",
+                "name": "User Project",
+                "location": { "kind": "posix", "path": "/tmp/user-proj" },
+                "createdAt": "2026-01-01T00:00:00.000Z"
+            }),
+            0,
+            &bus,
+        )
+        .expect("upsert user project");
+        let again = db.ensure_home_project(&bus).expect("ensure home again");
+        assert_eq!(again["id"], json!(HOME_PROJECT_ID));
+        assert_eq!(again["location"], created["location"]);
+
+        let projects = db
+            .execute_op("read_projects", &json!({}))
+            .expect("read_projects");
+        let arr = projects.as_array().expect("projects array");
+        assert_eq!(arr.len(), 2);
+        assert_eq!(arr[0]["id"], json!("p-user"));
+        assert_eq!(arr[1]["id"], json!(HOME_PROJECT_ID));
+        assert_eq!(arr[1]["disabled"], json!(true));
+        db.clean_shutdown();
+    }
+
+    #[test]
+    fn device_schedule_omits_null_project_id_and_project_schedule_keeps_it() {
+        let bus = crate::events::EventBus::new();
+        let dir = tempfile::tempdir().expect("tempdir");
+        let db = EmbeddedDb::open(&dir.path().join("state.sqlite")).expect("open embedded db");
+        db.upsert_project(
+            &json!({
+                "id": "p1",
+                "name": "Project 1",
+                "location": { "kind": "posix", "path": "/tmp/p1" },
+                "createdAt": "2026-01-01T00:00:00.000Z"
+            }),
+            0,
+            &bus,
+        )
+        .expect("upsert project");
+
+        let device_sched = db
+            .upsert_schedule(
+                &json!({
+                    "id": "sched-device",
+                    "name": "Device schedule",
+                    "prompt": "Check status",
+                    "agentKind": "codex",
+                    "config": { "model": "gpt-5" },
+                    "recurrence": { "kind": "once", "runAt": "2026-02-01T00:00:00.000Z" },
+                    "enabled": true,
+                    "createdAt": "2026-01-01T00:00:00.000Z",
+                    "updatedAt": "2026-01-01T00:00:00.000Z"
+                }),
+                &bus,
+            )
+            .expect("upsert device schedule");
+        assert!(
+            !device_sched
+                .as_object()
+                .expect("obj")
+                .contains_key("projectId")
+        );
+
+        let proj_sched = db
+            .upsert_schedule(
+                &json!({
+                    "id": "sched-proj",
+                    "name": "Project schedule",
+                    "prompt": "Check repo",
+                    "agentKind": "codex",
+                    "config": { "model": "gpt-5" },
+                    "recurrence": { "kind": "once", "runAt": "2026-02-01T00:00:00.000Z" },
+                    "enabled": true,
+                    "projectId": "p1",
+                    "createdAt": "2026-01-01T00:00:00.000Z",
+                    "updatedAt": "2026-01-01T00:00:00.000Z"
+                }),
+                &bus,
+            )
+            .expect("upsert project schedule");
+        assert_eq!(proj_sched["projectId"], json!("p1"));
+
+        let listed = db.schedules().expect("list schedules");
+        let arr = listed["schedules"].as_array().expect("schedules array");
+        let dev_listed = arr
+            .iter()
+            .find(|s| s["id"] == "sched-device")
+            .expect("device row");
+        assert!(
+            !dev_listed
+                .as_object()
+                .expect("obj")
+                .contains_key("projectId")
+        );
+        let proj_listed = arr
+            .iter()
+            .find(|s| s["id"] == "sched-proj")
+            .expect("proj row");
+        assert_eq!(proj_listed["projectId"], json!("p1"));
+        db.clean_shutdown();
     }
 }

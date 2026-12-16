@@ -1,8 +1,9 @@
 //! Remote-v3 workspace, files, media, images, schedules, PR watches, ports,
 //! procedures, project commands, and push route handlers.
 
-use std::collections::{BTreeMap, VecDeque};
-use std::path::Path;
+use std::collections::{BTreeMap, HashMap, VecDeque};
+use std::io::{Read, Seek, SeekFrom};
+use std::path::{Component, Path, PathBuf};
 use std::sync::{Mutex, OnceLock};
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -24,8 +25,25 @@ use super::{V3DispatchContext, V3Request, V3Response};
 
 const IMAGE_TICKET_TTL_MS: u64 = 30_000;
 const MAX_IMAGE_TICKETS: usize = 256;
+const FILE_MEDIA_TICKET_TTL_MS: u64 = 120_000;
+const MAX_FILE_MEDIA_TICKETS: usize = 512;
 const MAX_LOCAL_IMAGE_BYTES: u64 = 20 * 1024 * 1024;
 const MAX_CHUNK_BYTES: usize = 4 * 1024 * 1024;
+
+#[derive(Clone)]
+struct FileMediaTicket {
+    canonical_path: PathBuf,
+    content_type: String,
+    attachment: bool,
+    session_id: String,
+    expires_ms: u64,
+}
+
+static FILE_MEDIA_TICKETS: OnceLock<Mutex<HashMap<String, FileMediaTicket>>> = OnceLock::new();
+
+fn file_media_tickets() -> &'static Mutex<HashMap<String, FileMediaTicket>> {
+    FILE_MEDIA_TICKETS.get_or_init(|| Mutex::new(HashMap::new()))
+}
 
 #[derive(Clone)]
 struct ImageTicketEntry {
@@ -110,9 +128,9 @@ pub fn handle(
     session: Option<&AuthenticatedSession>,
 ) -> V3Response {
     match route_id {
-        "file-media-renew" => forward_media_or_unavailable(req, ctx, "renewFileMediaTicket"),
-        "file-media-ticket" => forward_media_or_unavailable(req, ctx, "issueFileMediaTicket"),
-        "file-media-release" => forward_media_or_unavailable(req, ctx, "releaseFileMediaTicket"),
+        "file-media-renew" => handle_file_media_renew(req, ctx, session),
+        "file-media-ticket" => handle_file_media_ticket(req, session),
+        "file-media-release" => handle_file_media_release(req, session),
         "file-media" => handle_file_media(req, ctx, session),
         "environment-media-renew" => {
             forward_env_media(req, ctx, params, "renewEnvironmentMediaTicket")
@@ -157,26 +175,495 @@ pub fn handle(
     }
 }
 
-fn forward_media_or_unavailable(
+fn media_content_type_for_path(path: &Path) -> Option<&'static str> {
+    let ext = path
+        .extension()
+        .and_then(|e| e.to_str())?
+        .to_ascii_lowercase();
+    match ext.as_str() {
+        "png" => Some("image/png"),
+        "jpg" | "jpeg" => Some("image/jpeg"),
+        "gif" => Some("image/gif"),
+        "webp" => Some("image/webp"),
+        "bmp" => Some("image/bmp"),
+        "avif" => Some("image/avif"),
+        "svg" => Some("image/svg+xml"),
+        "wav" => Some("audio/wav"),
+        "mp3" => Some("audio/mpeg"),
+        "ogg" => Some("audio/ogg"),
+        "m4a" => Some("audio/mp4"),
+        "flac" => Some("audio/flac"),
+        "aac" => Some("audio/aac"),
+        "webm" => Some("video/webm"),
+        "mp4" => Some("video/mp4"),
+        "mov" => Some("video/quicktime"),
+        _ => None,
+    }
+}
+
+fn extract_project_location_path(loc: &Value) -> Result<&str, V3Response> {
+    let Some(obj) = loc.as_object() else {
+        return Err(V3Response::error(
+            400,
+            "invalid_project_location",
+            "A valid projectLocation object is required.",
+        ));
+    };
+    let path = match obj.get("kind").and_then(Value::as_str) {
+        Some("posix" | "windows") => obj.get("path").and_then(Value::as_str),
+        Some("wsl") => {
+            if cfg!(windows) {
+                obj.get("uncPath").and_then(Value::as_str)
+            } else {
+                obj.get("linuxPath").and_then(Value::as_str)
+            }
+        }
+        _ => None,
+    };
+    path.filter(|s| !s.trim().is_empty() && !s.contains('\0'))
+        .ok_or_else(|| {
+            V3Response::error(
+                400,
+                "invalid_project_location",
+                "A valid projectLocation path is required.",
+            )
+        })
+}
+
+fn validate_regular_media_file(path: &Path) -> Result<(u64, u64), V3Response> {
+    let sym_meta = std::fs::symlink_metadata(path)
+        .map_err(|_| V3Response::error(404, "file_not_found", "File not found."))?;
+    if sym_meta.file_type().is_symlink() {
+        return Err(V3Response::error(
+            403,
+            "invalid_path",
+            "Symlinks are not allowed.",
+        ));
+    }
+    if sym_meta.is_dir() {
+        return Err(V3Response::error(
+            400,
+            "invalid_path",
+            "Directories cannot be served as media.",
+        ));
+    }
+    if !sym_meta.file_type().is_file() {
+        return Err(V3Response::error(
+            403,
+            "invalid_path",
+            "Only regular files can be served as media.",
+        ));
+    }
+    let size_bytes = sym_meta.len();
+    if size_bytes > MAX_LOCAL_PROJECT_FILE_BYTES {
+        return Err(V3Response::error(
+            413,
+            "file_too_large",
+            "File exceeds the maximum supported media size.",
+        ));
+    }
+    let modified_at_ms = sym_meta
+        .modified()
+        .ok()
+        .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+        .map(|d| u64::try_from(d.as_millis()).unwrap_or(0))
+        .unwrap_or(0);
+    Ok((size_bytes, modified_at_ms))
+}
+
+fn resolve_media_file_target(
+    body: &Value,
+) -> Result<(PathBuf, String, bool, u64, u64), V3Response> {
+    let access = match body.get("access") {
+        None => "project",
+        Some(v) => match v.as_str() {
+            Some("project") => "project",
+            Some("external") => "external",
+            _ => {
+                return Err(V3Response::error(
+                    400,
+                    "invalid_request",
+                    "Media access mode must be \"project\" or \"external\".",
+                ));
+            }
+        },
+    };
+    let attachment = match body.get("disposition") {
+        None | Some(Value::Null) => false,
+        Some(v) if v.as_str() == Some("attachment") => true,
+        Some(_) => {
+            return Err(V3Response::error(
+                400,
+                "invalid_request",
+                "Unsupported media disposition.",
+            ));
+        }
+    };
+    let raw_path = body
+        .get("path")
+        .and_then(Value::as_str)
+        .or_else(|| body.get("relativePath").and_then(Value::as_str))
+        .unwrap_or("");
+    if raw_path.is_empty() || raw_path.len() > 4096 || raw_path.contains('\0') {
+        return Err(V3Response::error(
+            400,
+            "invalid_path",
+            "A valid file path is required.",
+        ));
+    }
+    if raw_path.split(['/', '\\']).any(|seg| seg == "..")
+        || Path::new(raw_path)
+            .components()
+            .any(|c| matches!(c, Component::ParentDir))
+    {
+        return Err(V3Response::error(
+            403,
+            "path_outside_root",
+            "The file path is outside the project root.",
+        ));
+    }
+
+    let canonical_target = if access == "external" {
+        if let Some(loc) = body.get("projectLocation") {
+            let _ = extract_project_location_path(loc)?;
+        }
+        let target_path = Path::new(raw_path);
+        if !target_path.is_absolute() {
+            return Err(V3Response::error(
+                400,
+                "invalid_path",
+                "External media path must be absolute.",
+            ));
+        }
+        let sym_meta = std::fs::symlink_metadata(target_path)
+            .map_err(|_| V3Response::error(404, "file_not_found", "File not found."))?;
+        if sym_meta.file_type().is_symlink() {
+            return Err(V3Response::error(
+                403,
+                "invalid_path",
+                "Symlinks are not allowed.",
+            ));
+        }
+        std::fs::canonicalize(target_path)
+            .map_err(|_| V3Response::error(404, "file_not_found", "File not found."))?
+    } else {
+        let loc = body.get("projectLocation").ok_or_else(|| {
+            V3Response::error(
+                400,
+                "invalid_project_location",
+                "projectLocation is required.",
+            )
+        })?;
+        let root_raw = extract_project_location_path(loc)?;
+        let canonical_root = std::fs::canonicalize(root_raw).map_err(|_| {
+            V3Response::error(404, "project_not_found", "Project directory not found.")
+        })?;
+        if !canonical_root.is_dir() {
+            return Err(V3Response::error(
+                400,
+                "invalid_project_location",
+                "Project location is not a directory.",
+            ));
+        }
+        let candidate = Path::new(raw_path);
+        let canonical_target = if candidate.is_absolute() {
+            let sym_meta = std::fs::symlink_metadata(candidate)
+                .map_err(|_| V3Response::error(404, "file_not_found", "File not found."))?;
+            if sym_meta.file_type().is_symlink() {
+                return Err(V3Response::error(
+                    403,
+                    "invalid_path",
+                    "Symlinks are not allowed.",
+                ));
+            }
+            std::fs::canonicalize(candidate)
+                .map_err(|_| V3Response::error(404, "file_not_found", "File not found."))?
+        } else {
+            let rel = raw_path.trim_start_matches(['/', '\\']);
+            if rel.is_empty() {
+                return Err(V3Response::error(
+                    400,
+                    "invalid_path",
+                    "A valid file path is required.",
+                ));
+            }
+            let mut cur = canonical_root.clone();
+            for comp in Path::new(rel).components() {
+                match comp {
+                    Component::Normal(seg) => {
+                        cur.push(seg);
+                        let step_meta = std::fs::symlink_metadata(&cur).map_err(|_| {
+                            V3Response::error(404, "file_not_found", "File not found.")
+                        })?;
+                        if step_meta.file_type().is_symlink() {
+                            return Err(V3Response::error(
+                                403,
+                                "invalid_path",
+                                "Symlinks are not allowed.",
+                            ));
+                        }
+                    }
+                    Component::CurDir => {}
+                    _ => {
+                        return Err(V3Response::error(
+                            403,
+                            "path_outside_root",
+                            "The file path is outside the project root.",
+                        ));
+                    }
+                }
+            }
+            std::fs::canonicalize(&cur)
+                .map_err(|_| V3Response::error(404, "file_not_found", "File not found."))?
+        };
+        if !canonical_target.starts_with(&canonical_root) || canonical_target == canonical_root {
+            return Err(V3Response::error(
+                403,
+                "path_outside_root",
+                "The file path is outside the project root.",
+            ));
+        }
+        canonical_target
+    };
+
+    let (size_bytes, modified_at_ms) = validate_regular_media_file(&canonical_target)?;
+    let content_type = if attachment {
+        "application/octet-stream".to_owned()
+    } else {
+        let Some(mime) = media_content_type_for_path(&canonical_target) else {
+            return Err(V3Response::error(
+                415,
+                "unsupported_media_type",
+                "Unsupported media file type.",
+            ));
+        };
+        mime.to_owned()
+    };
+    Ok((
+        canonical_target,
+        content_type,
+        attachment,
+        size_bytes,
+        modified_at_ms,
+    ))
+}
+
+fn handle_file_media_ticket(
     req: &V3Request<'_>,
-    ctx: &V3DispatchContext<'_>,
-    method: &str,
+    session: Option<&AuthenticatedSession>,
 ) -> V3Response {
     let body = match req.json_body() {
         Ok(v) => v,
         Err(resp) => return resp,
     };
-    let Some(bridge) = ctx.supervisor_bridge else {
-        return V3Response::error(
-            503,
-            "media_unavailable",
-            "Media playback is not available on this host.",
-        );
-    };
-    match bridge.request(method, body) {
-        Ok(val) => V3Response::json(200, val),
-        Err(err) => V3Response::error(502, "supervisor_bridge_error", &err.to_string()),
+    let (canonical_path, content_type, attachment, size_bytes, modified_at_ms) =
+        match resolve_media_file_target(&body) {
+            Ok(resolved) => resolved,
+            Err(resp) => return resp,
+        };
+    let mut bytes = [0u8; 32];
+    if getrandom::fill(&mut bytes).is_err() {
+        return V3Response::error(500, "internal_error", "Media ticket generation failed.");
     }
+    let ticket = format!("pc_media_{}", URL_SAFE_NO_PAD.encode(bytes));
+    let now = now_ms();
+    let expires_ms = now.saturating_add(FILE_MEDIA_TICKET_TTL_MS);
+    let session_id = session.map(|s| s.session_id.clone()).unwrap_or_default();
+
+    let mut guard = file_media_tickets()
+        .lock()
+        .unwrap_or_else(|p| p.into_inner());
+    guard.retain(|_, entry| entry.expires_ms > now);
+    if guard.len() >= MAX_FILE_MEDIA_TICKETS
+        && let Some(oldest_key) = guard
+            .iter()
+            .min_by_key(|(_, entry)| entry.expires_ms)
+            .map(|(k, _)| k.clone())
+    {
+        guard.remove(&oldest_key);
+    }
+    guard.insert(
+        ticket.clone(),
+        FileMediaTicket {
+            canonical_path,
+            content_type: content_type.clone(),
+            attachment,
+            session_id,
+            expires_ms,
+        },
+    );
+
+    V3Response::json(
+        200,
+        json!({
+            "ticket": ticket,
+            "expiresAt": format_iso_ms(expires_ms),
+            "sizeBytes": size_bytes,
+            "modifiedAtMs": modified_at_ms,
+            "contentType": content_type,
+        }),
+    )
+}
+
+fn handle_file_media_renew(
+    req: &V3Request<'_>,
+    ctx: &V3DispatchContext<'_>,
+    session: Option<&AuthenticatedSession>,
+) -> V3Response {
+    let body = match req.json_body() {
+        Ok(v) => v,
+        Err(resp) => return resp,
+    };
+    let Some(ticket) = body
+        .get("ticket")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    else {
+        return V3Response::error(400, "invalid_media_ticket", "A media ticket is required.");
+    };
+    let now = now_ms();
+    let entry_snapshot = {
+        let mut guard = file_media_tickets()
+            .lock()
+            .unwrap_or_else(|p| p.into_inner());
+        let Some(existing) = guard.get(ticket).cloned() else {
+            guard.retain(|_, entry| entry.expires_ms > now);
+            return V3Response::error(404, "invalid_media_ticket", "Media ticket not found.");
+        };
+        if existing.expires_ms <= now
+            || (!existing.session_id.is_empty()
+                && ctx
+                    .auth
+                    .is_some_and(|auth| !auth.session_exists(&existing.session_id)))
+        {
+            guard.remove(ticket);
+            guard.retain(|_, entry| entry.expires_ms > now);
+            return V3Response::error(410, "media_ticket_expired", "Media ticket has expired.");
+        }
+        if let Some(sess) = session
+            && !existing.session_id.is_empty()
+            && existing.session_id != sess.session_id
+        {
+            return V3Response::error(404, "invalid_media_ticket", "Media ticket not found.");
+        }
+        guard.retain(|_, entry| entry.expires_ms > now);
+        existing
+    };
+
+    let (size_bytes, modified_at_ms) =
+        match validate_regular_media_file(&entry_snapshot.canonical_path) {
+            Ok(meta) => meta,
+            Err(resp) => {
+                let mut guard = file_media_tickets()
+                    .lock()
+                    .unwrap_or_else(|p| p.into_inner());
+                guard.remove(ticket);
+                return resp;
+            }
+        };
+
+    let expires_ms = now.saturating_add(FILE_MEDIA_TICKET_TTL_MS);
+    {
+        let mut guard = file_media_tickets()
+            .lock()
+            .unwrap_or_else(|p| p.into_inner());
+        if let Some(entry) = guard.get_mut(ticket) {
+            entry.expires_ms = expires_ms;
+        } else {
+            return V3Response::error(404, "invalid_media_ticket", "Media ticket not found.");
+        }
+    }
+
+    V3Response::json(
+        200,
+        json!({
+            "ticket": ticket,
+            "expiresAt": format_iso_ms(expires_ms),
+            "sizeBytes": size_bytes,
+            "modifiedAtMs": modified_at_ms,
+            "contentType": entry_snapshot.content_type,
+        }),
+    )
+}
+
+fn handle_file_media_release(
+    req: &V3Request<'_>,
+    session: Option<&AuthenticatedSession>,
+) -> V3Response {
+    let body = match req.json_body() {
+        Ok(v) => v,
+        Err(resp) => return resp,
+    };
+    let Some(ticket) = body
+        .get("ticket")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    else {
+        return V3Response::error(400, "invalid_media_ticket", "A media ticket is required.");
+    };
+    let now = now_ms();
+    let mut guard = file_media_tickets()
+        .lock()
+        .unwrap_or_else(|p| p.into_inner());
+    guard.retain(|_, entry| entry.expires_ms > now);
+    if let Some(existing) = guard.get(ticket)
+        && session
+            .is_none_or(|s| existing.session_id.is_empty() || existing.session_id == s.session_id)
+    {
+        guard.remove(ticket);
+    }
+    V3Response::json(200, json!({ "ok": true }))
+}
+
+fn parse_media_byte_range(header: &str, total_len: u64) -> Result<(u64, u64), ()> {
+    let value = header.trim();
+    let Some(prefix) = value.get(..6) else {
+        return Err(());
+    };
+    if !prefix.eq_ignore_ascii_case("bytes=") {
+        return Err(());
+    }
+    let spec = &value[6..];
+    if spec.contains(',') {
+        return Err(());
+    }
+    let Some((raw_start, raw_end)) = spec.split_once('-') else {
+        return Err(());
+    };
+    if raw_start.is_empty() && raw_end.is_empty() {
+        return Err(());
+    }
+    if !raw_start.bytes().all(|b| b.is_ascii_digit())
+        || !raw_end.bytes().all(|b| b.is_ascii_digit())
+    {
+        return Err(());
+    }
+    if total_len == 0 {
+        return Err(());
+    }
+    if raw_start.is_empty() {
+        let suffix = raw_end.parse::<u64>().map_err(|_| ())?;
+        if suffix == 0 {
+            return Err(());
+        }
+        return Ok((total_len.saturating_sub(suffix), total_len - 1));
+    }
+    let start = raw_start.parse::<u64>().map_err(|_| ())?;
+    if start >= total_len {
+        return Err(());
+    }
+    let end = if raw_end.is_empty() {
+        total_len - 1
+    } else {
+        let end = raw_end.parse::<u64>().map_err(|_| ())?;
+        if end < start {
+            return Err(());
+        }
+        end.min(total_len - 1)
+    };
+    Ok((start, end))
 }
 
 fn forward_env_media(
@@ -235,10 +722,141 @@ fn handle_file_media(
             return V3Response::json(200, val);
         }
     }
-    V3Response::error(
-        503,
-        "media_unavailable",
-        "Media playback is not available on this host.",
+    if ticket.is_empty() {
+        return V3Response::error(400, "invalid_media_ticket", "A media ticket is required.");
+    }
+    let now = now_ms();
+    let entry = {
+        let mut guard = file_media_tickets()
+            .lock()
+            .unwrap_or_else(|p| p.into_inner());
+        let Some(existing) = guard.get(ticket).cloned() else {
+            guard.retain(|_, entry| entry.expires_ms > now);
+            return V3Response::error(
+                401,
+                "invalid_media_ticket",
+                "Invalid or expired media ticket.",
+            );
+        };
+        if existing.expires_ms <= now
+            || (!existing.session_id.is_empty()
+                && ctx
+                    .auth
+                    .is_some_and(|auth| !auth.session_exists(&existing.session_id)))
+        {
+            guard.remove(ticket);
+            guard.retain(|_, entry| entry.expires_ms > now);
+            return V3Response::error(
+                401,
+                "invalid_media_ticket",
+                "Invalid or expired media ticket.",
+            );
+        }
+        guard.retain(|_, entry| entry.expires_ms > now);
+        if let Some(sess) = session
+            && !existing.session_id.is_empty()
+            && existing.session_id != sess.session_id
+        {
+            return V3Response::error(
+                403,
+                "invalid_media_ticket",
+                "Media ticket belongs to another session.",
+            );
+        }
+        existing
+    };
+
+    if let Err(resp) = validate_regular_media_file(&entry.canonical_path) {
+        return resp;
+    }
+    if std::fs::canonicalize(&entry.canonical_path).ok().as_ref() != Some(&entry.canonical_path) {
+        return V3Response::error(403, "invalid_path", "Symlinks are not allowed.");
+    }
+
+    let mut file = match std::fs::File::open(&entry.canonical_path) {
+        Ok(f) => f,
+        Err(_) => return V3Response::error(404, "file_not_found", "File not found."),
+    };
+    let meta = match file.metadata() {
+        Ok(m) => m,
+        Err(_) => return V3Response::error(404, "file_not_found", "File not found."),
+    };
+    if !meta.is_file() {
+        return V3Response::error(404, "file_not_found", "File not found.");
+    }
+    let total_len = meta.len();
+    if total_len > MAX_LOCAL_PROJECT_FILE_BYTES {
+        return V3Response::error(
+            413,
+            "file_too_large",
+            "File exceeds the maximum supported media size.",
+        );
+    }
+
+    let mut base_headers = vec![
+        ("accept-ranges".to_owned(), "bytes".to_owned()),
+        ("x-content-type-options".to_owned(), "nosniff".to_owned()),
+    ];
+    if entry.attachment || entry.content_type.eq_ignore_ascii_case("image/svg+xml") {
+        base_headers.push(("content-disposition".to_owned(), "attachment".to_owned()));
+    }
+
+    if let Some(range_header) = req.header("range") {
+        let Ok((start, end)) = parse_media_byte_range(range_header, total_len) else {
+            return V3Response::binary(
+                416,
+                "text/plain; charset=utf-8",
+                Vec::new(),
+                Some("no-store"),
+                vec![
+                    ("accept-ranges".to_owned(), "bytes".to_owned()),
+                    ("content-range".to_owned(), format!("bytes */{total_len}")),
+                    ("x-content-type-options".to_owned(), "nosniff".to_owned()),
+                ],
+            );
+        };
+        let count = end - start + 1;
+        if file.seek(SeekFrom::Start(start)).is_err() {
+            return V3Response::error(500, "internal_error", "Media file read failed.");
+        }
+        let mut bytes = Vec::with_capacity(usize::try_from(count).unwrap_or(0));
+        if file.take(count).read_to_end(&mut bytes).is_err() {
+            return V3Response::error(500, "internal_error", "Media file read failed.");
+        }
+        base_headers.push((
+            "content-range".to_owned(),
+            format!("bytes {start}-{end}/{total_len}"),
+        ));
+        return V3Response::binary(
+            206,
+            &entry.content_type,
+            bytes,
+            Some("no-store"),
+            base_headers,
+        );
+    }
+
+    let mut bytes = Vec::with_capacity(usize::try_from(total_len).unwrap_or(0));
+    if file
+        .take(MAX_LOCAL_PROJECT_FILE_BYTES + 1)
+        .read_to_end(&mut bytes)
+        .is_err()
+    {
+        return V3Response::error(500, "internal_error", "Media file read failed.");
+    }
+    if bytes.len() as u64 > MAX_LOCAL_PROJECT_FILE_BYTES {
+        return V3Response::error(
+            413,
+            "file_too_large",
+            "File exceeds the maximum supported media size.",
+        );
+    }
+    V3Response::binary(
+        200,
+        &entry.content_type,
+        bytes,
+        Some("no-store"),
+        base_headers,
     )
 }
 
@@ -629,6 +1247,42 @@ fn handle_schedules_read(ctx: &V3DispatchContext<'_>) -> V3Response {
     }
 }
 
+fn compute_next_schedule_run_at(task: &Map<String, Value>, now: u64) -> Value {
+    let enabled = task.get("enabled").and_then(Value::as_bool).unwrap_or(true);
+    if !enabled {
+        return Value::Null;
+    }
+    let Some(rec) = task.get("recurrence").and_then(Value::as_object) else {
+        return Value::Null;
+    };
+    match rec.get("kind").and_then(Value::as_str) {
+        Some("once") => rec
+            .get("runAt")
+            .filter(|v| v.as_str().is_some_and(|s| !s.trim().is_empty()))
+            .cloned()
+            .unwrap_or(Value::Null),
+        Some("interval") => {
+            let interval_ms = if let Some(mins) = rec.get("everyMinutes").and_then(Value::as_u64) {
+                mins.max(1).saturating_mul(60_000)
+            } else if let Some(every) = rec.get("every").and_then(Value::as_u64) {
+                let unit_ms = match rec.get("unit").and_then(Value::as_str) {
+                    Some("hours") => 3_600_000,
+                    Some("days") => 86_400_000,
+                    _ => 60_000,
+                };
+                every.max(1).saturating_mul(unit_ms)
+            } else {
+                60_000
+            };
+            json!(format_iso_ms(now.saturating_add(interval_ms)))
+        }
+        Some("daily") => json!(format_iso_ms(now.saturating_add(86_400_000))),
+        Some("weekly") => json!(format_iso_ms(now.saturating_add(7 * 86_400_000))),
+        Some("hourly") | Some("cron") => json!(format_iso_ms(now.saturating_add(3_600_000))),
+        _ => Value::Null,
+    }
+}
+
 fn handle_schedules_command(req: &V3Request<'_>, ctx: &V3DispatchContext<'_>) -> V3Response {
     let db = match ctx.require_db() {
         Ok(d) => d,
@@ -660,11 +1314,131 @@ fn handle_schedules_command(req: &V3Request<'_>, ctx: &V3DispatchContext<'_>) ->
                 }
             }
         }
-        "create" | "update" => {
-            let Some(task) = body.get("task").filter(|v| v.is_object()) else {
+        "create" => {
+            let Some(task) = body.get("task").and_then(Value::as_object) else {
                 return V3Response::error(400, "invalid_schedule", "Schedule task is required.");
             };
-            let stored = match db.upsert_schedule(task, ctx.events) {
+            let mut task_obj = task.clone();
+            let has_id = task_obj
+                .get("id")
+                .and_then(Value::as_str)
+                .is_some_and(|s| !s.trim().is_empty());
+            if !has_id {
+                task_obj.insert("id".to_owned(), json!(uuid::Uuid::new_v4().to_string()));
+            }
+            let now = now_ms();
+            let now_iso_str = format_iso_ms(now);
+            if task_obj.get("createdAt").is_none_or(Value::is_null) {
+                task_obj.insert("createdAt".to_owned(), json!(now_iso_str));
+            }
+            if task_obj.get("updatedAt").is_none_or(Value::is_null) {
+                task_obj.insert("updatedAt".to_owned(), json!(now_iso_str));
+            }
+            if task_obj.get("lastStatus").is_none_or(Value::is_null) {
+                task_obj.insert("lastStatus".to_owned(), json!("never"));
+            }
+            if task_obj.get("nextRunAt").is_none_or(Value::is_null) {
+                let next_run_at = compute_next_schedule_run_at(&task_obj, now);
+                task_obj.insert("nextRunAt".to_owned(), next_run_at);
+            }
+            let task_val = Value::Object(task_obj);
+            let stored = match db.upsert_schedule(&task_val, ctx.events) {
+                Ok(s) => s,
+                Err(msg) => return V3Response::error(400, "invalid_schedule", &msg),
+            };
+            let list = db
+                .schedules()
+                .unwrap_or_else(|_| json!({ "schedules": [] }));
+            let schedules = list.get("schedules").cloned().unwrap_or_else(|| json!([]));
+            V3Response::json(200, json!({ "schedule": stored, "schedules": schedules }))
+        }
+        "update" => {
+            let Some(task) = body.get("task").and_then(Value::as_object) else {
+                return V3Response::error(400, "invalid_schedule", "Schedule task is required.");
+            };
+            let mut task_obj = task.clone();
+            let id = task_obj
+                .get("id")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .or_else(|| {
+                    body.get("id")
+                        .and_then(Value::as_str)
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                })
+                .map(str::to_owned);
+            let Some(id) = id else {
+                return V3Response::error(400, "invalid_schedule", "Schedule id is required.");
+            };
+            task_obj.insert("id".to_owned(), json!(id));
+
+            let existing = db.schedules().ok().and_then(|val| {
+                val.get("schedules")
+                    .and_then(Value::as_array)
+                    .and_then(|arr| {
+                        arr.iter()
+                            .find(|s| s.get("id").and_then(Value::as_str) == Some(id.as_str()))
+                            .cloned()
+                    })
+            });
+
+            let now = now_ms();
+            let now_iso_str = format_iso_ms(now);
+            if task_obj.get("createdAt").is_none_or(Value::is_null) {
+                let created_at = existing
+                    .as_ref()
+                    .and_then(|e| e.get("createdAt"))
+                    .filter(|v| !v.is_null())
+                    .cloned()
+                    .unwrap_or_else(|| json!(now_iso_str));
+                task_obj.insert("createdAt".to_owned(), created_at);
+            }
+            task_obj.insert("updatedAt".to_owned(), json!(now_iso_str));
+
+            if task_obj.get("lastStatus").is_none_or(Value::is_null) {
+                let last_status = existing
+                    .as_ref()
+                    .and_then(|e| e.get("lastStatus"))
+                    .filter(|v| v.as_str().is_some_and(|s| !s.is_empty()))
+                    .cloned()
+                    .unwrap_or_else(|| json!("never"));
+                task_obj.insert("lastStatus".to_owned(), last_status);
+            }
+            for field in [
+                "lastRunAt",
+                "lastCompletedAt",
+                "lastResult",
+                "lastError",
+                "iterationCount",
+            ] {
+                if !task_obj.contains_key(field)
+                    && let Some(val) = existing.as_ref().and_then(|e| e.get(field))
+                {
+                    task_obj.insert(field.to_owned(), val.clone());
+                }
+            }
+            if task_obj.get("nextRunAt").is_none_or(Value::is_null) {
+                let enabled = task_obj
+                    .get("enabled")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(true);
+                let next_run_at = if !enabled {
+                    Value::Null
+                } else {
+                    existing
+                        .as_ref()
+                        .and_then(|e| e.get("nextRunAt"))
+                        .filter(|v| !v.is_null())
+                        .cloned()
+                        .unwrap_or_else(|| compute_next_schedule_run_at(&task_obj, now))
+                };
+                task_obj.insert("nextRunAt".to_owned(), next_run_at);
+            }
+
+            let task_val = Value::Object(task_obj);
+            let stored = match db.upsert_schedule(&task_val, ctx.events) {
                 Ok(s) => s,
                 Err(msg) => return V3Response::error(400, "invalid_schedule", &msg),
             };
@@ -1026,9 +1800,13 @@ fn handle_procedure_call(
                 Some("completed") => {
                     return V3Response::json(
                         200,
-                        val.get("response")
-                            .cloned()
-                            .unwrap_or_else(|| json!({ "result": Value::Null })),
+                        val.get("response").cloned().unwrap_or_else(|| {
+                            if is_void_remote_procedure(procedure) {
+                                json!({})
+                            } else {
+                                json!({ "result": Value::Null })
+                            }
+                        }),
                     );
                 }
                 Some("in_progress") => {
@@ -1078,7 +1856,11 @@ fn handle_procedure_call(
     }
     match ctx.call_supervisor(procedure, payload) {
         Ok(result) => {
-            let out = json!({ "result": result });
+            let out = if is_void_remote_procedure(procedure) {
+                json!({})
+            } else {
+                json!({ "result": result })
+            };
             if let (Some(cid), Some(db)) = (cmd_id.as_deref(), ctx.db) {
                 let _ = db.execute_op(
                     "complete_remote_command",
@@ -1104,6 +1886,86 @@ fn handle_procedure_call(
             resp
         }
     }
+}
+
+fn is_void_remote_procedure(name: &str) -> bool {
+    matches!(
+        name,
+        "cancelJudgeExperiment"
+            | "forgeEditPrComment"
+            | "forgeEditPr"
+            | "forgeMergePr"
+            | "forgeMergePrAtHead"
+            | "forgeAttachPrFiles"
+            | "forgeSetPrAutoMerge"
+            | "forgeClosePr"
+            | "forgeReopenPr"
+            | "forgeMarkPrReady"
+            | "forgeUpdatePrBranch"
+            | "forgeSubmitPrReview"
+            | "forgeSetPrLabels"
+            | "forgeRequestPrReviewers"
+            | "forgeConvertPrToDraft"
+            | "forgeSetPrReaction"
+            | "forgeSubmitPrReviewDraft"
+            | "restoreFileCheckpoint"
+            | "gitStage"
+            | "gitStagePaths"
+            | "gitUnstage"
+            | "gitRevert"
+            | "gitStageAll"
+            | "gitUnstageAll"
+            | "gitRevertAll"
+            | "gitInit"
+            | "gitAddRemote"
+            | "gitFetch"
+            | "gitRemoveWorktree"
+            | "gitPruneWorktrees"
+            | "gitDeleteBranch"
+            | "gitPull"
+            | "gitPullRebase"
+            | "gitPush"
+            | "gitWatchProject"
+            | "gitWatchWorktrees"
+            | "gitUnwatchProject"
+            | "ghDispatchWorkflow"
+            | "ghRerunWorkflowRun"
+            | "ghCancelWorkflowRun"
+            | "ghDeleteWorkflowRun"
+            | "ghMergePr"
+            | "ghMergePrAtHead"
+            | "ghClosePr"
+            | "ghReopenPr"
+            | "ghMarkPrReady"
+            | "ghSubmitPrReview"
+            | "ghUpdatePrBranch"
+            | "disconnectThreadVoice"
+            | "lspStart"
+            | "reloadAgentMcpServers"
+            | "clearMcpServerOauth"
+            | "createProjectEntry"
+            | "renameProjectEntry"
+            | "moveProjectEntry"
+            | "deleteProjectEntry"
+            | "revealProjectEntry"
+            | "setSkillEnabled"
+            | "deleteSkill"
+            | "authenticateAcpAgent"
+            | "logoutAcpAgent"
+            | "rollbackThreadConversation"
+            | "restoreToRevertAnchor"
+            | "queueThreadFollowUp"
+            | "removeQueuedThreadFollowUp"
+            | "reorderQueuedThreadFollowUp"
+            | "editQueuedThreadFollowUp"
+            | "steerQueuedThreadFollowUp"
+            | "pauseThreadFollowUps"
+            | "resumeThreadFollowUps"
+            | "stageThreadInput"
+            | "cancelExtractContext"
+            | "cancelCrossagentRun"
+            | "subagentUnsubscribe"
+    )
 }
 
 fn remote_procedure_scope(name: &str) -> Option<&'static str> {
@@ -2201,5 +3063,559 @@ mod tests {
             file_json["result"]["content"].as_str().map(str::len),
             Some(20 * 1024 * 1024)
         );
+    }
+
+    #[test]
+    fn schedules_command_create_without_id_update_and_delete() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let db = EmbeddedDb::open(&tmp.path().join("state.sqlite")).expect("db");
+        let auth = AuthStore::open(&tmp.path().join("auth.json"));
+        let events = EventBus::new();
+
+        let (pairing, _, _) = auth
+            .mint_pairing_with_options(
+                crate::auth::PairingOptions {
+                    scopes: OPERATOR_SCOPES.iter().map(|s| (*s).to_owned()).collect(),
+                    label: None,
+                    ttl_ms: crate::auth::PAIRING_TTL_MS,
+                    ephemeral: false,
+                    session_ttl_ms: None,
+                },
+                false,
+            )
+            .expect("mint");
+        let token = auth
+            .exchange_pairing(&pairing, None, None)
+            .expect("exchange")["accessToken"]
+            .as_str()
+            .expect("token")
+            .to_owned();
+
+        let ctx = V3DispatchContext {
+            owner_generation: "gen-1",
+            desktop_id: "desk-1",
+            host_label: "Host",
+            host_mode: "desktop",
+            app_version: "1.0.0",
+            http_base_url: "http://127.0.0.1:8080",
+            ws_base_url: "ws://127.0.0.1:8080/ws",
+            direct_loopback_peer: true,
+            db: Some(&db),
+            auth: Some(&auth),
+            events: &events,
+            native_supervisor: None,
+            supervisor_bridge: None,
+            supervisor_sessions: None,
+            provider_dispatcher: None,
+            base_dir: None,
+            durable: None,
+            uploads: None,
+            local_images: None,
+            image_store: None,
+            child_media: None,
+            uptime_ms: 0,
+            requests_total: 0,
+            ws_active: 0,
+            helpers: None,
+        };
+
+        let headers = vec![
+            ("authorization".to_owned(), format!("Bearer {token}")),
+            (
+                REMOTE_PROTOCOL_VERSION_HEADER.to_owned(),
+                crate::REMOTE_PROTOCOL_VERSION.to_string(),
+            ),
+        ];
+
+        // 1. Create schedule with no id -> server assigns UUID, timestamps, nextRunAt
+        let create_body = serde_json::to_vec(&json!({
+            "kind": "create",
+            "task": {
+                "name": "Morning check",
+                "prompt": "Summarize overnight changes",
+                "agentKind": "codex",
+                "config": { "model": "gpt-5" },
+                "recurrence": { "kind": "interval", "everyMinutes": 30 },
+                "enabled": true
+            }
+        }))
+        .expect("create body");
+        let create_resp = dispatch_v3_api(
+            &V3Request {
+                method: "POST",
+                path: "/api/schedules/command",
+                query: &[],
+                headers: &headers,
+                body: &create_body,
+            },
+            &ctx,
+        )
+        .expect("matched create");
+        assert_eq!(create_resp.status, 200);
+        let created_json: Value = serde_json::from_slice(&create_resp.body).expect("create json");
+        let created_id = created_json["schedule"]["id"]
+            .as_str()
+            .expect("created id")
+            .to_owned();
+        assert!(!created_id.is_empty());
+        assert!(uuid::Uuid::parse_str(&created_id).is_ok());
+        let created_at = created_json["schedule"]["createdAt"]
+            .as_str()
+            .expect("createdAt")
+            .to_owned();
+        assert!(!created_at.is_empty());
+        assert!(created_json["schedule"]["nextRunAt"].is_string());
+        assert_eq!(created_json["schedule"]["lastStatus"], "never");
+        assert!(
+            !created_json["schedule"]
+                .as_object()
+                .expect("schedule obj")
+                .contains_key("projectId"),
+            "device schedule must omit projectId when unset"
+        );
+        assert_eq!(created_json["schedules"].as_array().map(Vec::len), Some(1));
+
+        // 2. Update schedule with id at top level and enabled: false -> preserves createdAt
+        let update_body = serde_json::to_vec(&json!({
+            "kind": "update",
+            "id": created_id,
+            "task": {
+                "name": "Morning check",
+                "prompt": "Summarize overnight changes",
+                "agentKind": "codex",
+                "config": { "model": "gpt-5" },
+                "recurrence": { "kind": "interval", "everyMinutes": 30 },
+                "enabled": false
+            }
+        }))
+        .expect("update body");
+        let update_resp = dispatch_v3_api(
+            &V3Request {
+                method: "POST",
+                path: "/api/schedules/command",
+                query: &[],
+                headers: &headers,
+                body: &update_body,
+            },
+            &ctx,
+        )
+        .expect("matched update");
+        assert_eq!(update_resp.status, 200);
+        let updated_json: Value = serde_json::from_slice(&update_resp.body).expect("update json");
+        assert_eq!(updated_json["schedule"]["id"], created_id);
+        assert_eq!(updated_json["schedule"]["enabled"], false);
+        assert_eq!(updated_json["schedule"]["createdAt"], created_at);
+        assert_eq!(updated_json["schedule"]["lastStatus"], "never");
+
+        // 3. Delete schedule
+        let delete_body = serde_json::to_vec(&json!({
+            "kind": "delete",
+            "id": created_id
+        }))
+        .expect("delete body");
+        let delete_resp = dispatch_v3_api(
+            &V3Request {
+                method: "POST",
+                path: "/api/schedules/command",
+                query: &[],
+                headers: &headers,
+                body: &delete_body,
+            },
+            &ctx,
+        )
+        .expect("matched delete");
+        assert_eq!(delete_resp.status, 200);
+        let deleted_json: Value = serde_json::from_slice(&delete_resp.body).expect("delete json");
+        assert_eq!(deleted_json["schedules"].as_array().map(Vec::len), Some(0));
+    }
+
+    #[test]
+    fn file_media_ticket_range_renew_release_lifecycle() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let db = EmbeddedDb::open(&tmp.path().join("state.sqlite")).expect("db");
+        let auth = AuthStore::open(&tmp.path().join("auth.json"));
+        let events = EventBus::new();
+
+        let (pairing, _, _) = auth
+            .mint_pairing_with_options(
+                crate::auth::PairingOptions {
+                    scopes: OPERATOR_SCOPES.iter().map(|s| (*s).to_owned()).collect(),
+                    label: None,
+                    ttl_ms: crate::auth::PAIRING_TTL_MS,
+                    ephemeral: false,
+                    session_ttl_ms: None,
+                },
+                false,
+            )
+            .expect("mint");
+        let token = auth
+            .exchange_pairing(&pairing, None, None)
+            .expect("exchange")["accessToken"]
+            .as_str()
+            .expect("token")
+            .to_owned();
+
+        let media_dir = tmp.path().join("media-proj");
+        std::fs::create_dir_all(&media_dir).expect("mkdir media-proj");
+        let wav_bytes: Vec<u8> = (0u8..64).collect();
+        std::fs::write(media_dir.join("tone.wav"), &wav_bytes).expect("write wav");
+
+        let ctx = V3DispatchContext {
+            owner_generation: "gen-1",
+            desktop_id: "desk-1",
+            host_label: "Host",
+            host_mode: "desktop",
+            app_version: "1.0.0",
+            http_base_url: "http://127.0.0.1:8080",
+            ws_base_url: "ws://127.0.0.1:8080/ws",
+            direct_loopback_peer: true,
+            db: Some(&db),
+            auth: Some(&auth),
+            events: &events,
+            native_supervisor: None,
+            supervisor_bridge: None,
+            supervisor_sessions: None,
+            provider_dispatcher: None,
+            base_dir: None,
+            durable: None,
+            uploads: None,
+            local_images: None,
+            image_store: None,
+            child_media: None,
+            uptime_ms: 0,
+            requests_total: 0,
+            ws_active: 0,
+            helpers: None,
+        };
+
+        let auth_headers = vec![("authorization".to_owned(), format!("Bearer {token}"))];
+
+        // Escape attempt with .. must be rejected.
+        let escape_body = serde_json::to_vec(&json!({
+            "access": "project",
+            "projectLocation": { "kind": "posix", "path": media_dir.to_string_lossy() },
+            "path": "../secret.wav"
+        }))
+        .expect("escape body");
+        let escape_resp = dispatch_v3_api(
+            &V3Request {
+                method: "POST",
+                path: "/api/files/media-ticket",
+                query: &[],
+                headers: &auth_headers,
+                body: &escape_body,
+            },
+            &ctx,
+        )
+        .expect("matched escape");
+        assert_eq!(escape_resp.status, 403);
+
+        // 1. Issue media ticket
+        let ticket_body = serde_json::to_vec(&json!({
+            "access": "project",
+            "projectLocation": { "kind": "posix", "path": media_dir.to_string_lossy() },
+            "path": "tone.wav"
+        }))
+        .expect("ticket body");
+        let ticket_resp = dispatch_v3_api(
+            &V3Request {
+                method: "POST",
+                path: "/api/files/media-ticket",
+                query: &[],
+                headers: &auth_headers,
+                body: &ticket_body,
+            },
+            &ctx,
+        )
+        .expect("matched media-ticket");
+        assert_eq!(ticket_resp.status, 200);
+        let ticket_json: Value = serde_json::from_slice(&ticket_resp.body).expect("ticket json");
+        let ticket = ticket_json["ticket"].as_str().expect("ticket").to_owned();
+        assert!(ticket.starts_with("pc_media_"));
+        assert_eq!(ticket.len(), 52);
+        assert_eq!(ticket_json["sizeBytes"], 64);
+        assert_eq!(ticket_json["contentType"], "audio/wav");
+        assert!(ticket_json["expiresAt"].is_string());
+        assert!(ticket_json["modifiedAtMs"].is_number());
+
+        // 2. GET /api/files/media?ticket=... WITHOUT Authorization header -> 200 full body
+        let query = vec![("ticket".to_owned(), ticket.clone())];
+        let full_resp = dispatch_v3_api(
+            &V3Request {
+                method: "GET",
+                path: "/api/files/media",
+                query: &query,
+                headers: &[],
+                body: &[],
+            },
+            &ctx,
+        )
+        .expect("matched media full");
+        assert_eq!(full_resp.status, 200);
+        assert_eq!(full_resp.content_type, "audio/wav");
+        assert_eq!(full_resp.body, wav_bytes);
+        assert_eq!(full_resp.cache_control.as_deref(), Some("no-store"));
+        assert!(
+            full_resp
+                .headers
+                .iter()
+                .any(|(k, v)| k == "accept-ranges" && v == "bytes")
+        );
+        assert!(
+            full_resp
+                .headers
+                .iter()
+                .any(|(k, v)| k == "x-content-type-options" && v == "nosniff")
+        );
+
+        // 3. GET /api/files/media?ticket=... with Range: bytes=8-15 -> 206 Partial Content
+        let range_headers = vec![("range".to_owned(), "bytes=8-15".to_owned())];
+        let range_resp = dispatch_v3_api(
+            &V3Request {
+                method: "GET",
+                path: "/api/files/media",
+                query: &query,
+                headers: &range_headers,
+                body: &[],
+            },
+            &ctx,
+        )
+        .expect("matched media range");
+        assert_eq!(range_resp.status, 206);
+        assert_eq!(range_resp.content_type, "audio/wav");
+        assert_eq!(range_resp.body, wav_bytes[8..=15]);
+        assert!(
+            range_resp
+                .headers
+                .iter()
+                .any(|(k, v)| k == "content-range" && v == "bytes 8-15/64")
+        );
+        assert!(
+            range_resp
+                .headers
+                .iter()
+                .any(|(k, v)| k == "accept-ranges" && v == "bytes")
+        );
+
+        // 4. Bad range -> 416 Range Not Satisfiable
+        let bad_range_headers = vec![("range".to_owned(), "bytes=100-200".to_owned())];
+        let bad_range_resp = dispatch_v3_api(
+            &V3Request {
+                method: "GET",
+                path: "/api/files/media",
+                query: &query,
+                headers: &bad_range_headers,
+                body: &[],
+            },
+            &ctx,
+        )
+        .expect("matched media bad range");
+        assert_eq!(bad_range_resp.status, 416);
+        assert!(
+            bad_range_resp
+                .headers
+                .iter()
+                .any(|(k, v)| k == "content-range" && v == "bytes */64")
+        );
+
+        // 5. Renew media ticket
+        let renew_body = serde_json::to_vec(&json!({ "ticket": ticket })).expect("renew body");
+        let renew_resp = dispatch_v3_api(
+            &V3Request {
+                method: "POST",
+                path: "/api/files/media-renew",
+                query: &[],
+                headers: &auth_headers,
+                body: &renew_body,
+            },
+            &ctx,
+        )
+        .expect("matched media-renew");
+        assert_eq!(renew_resp.status, 200);
+        let renew_json: Value = serde_json::from_slice(&renew_resp.body).expect("renew json");
+        assert_eq!(renew_json["ticket"], ticket);
+        assert_eq!(renew_json["sizeBytes"], 64);
+        assert_eq!(renew_json["contentType"], "audio/wav");
+
+        // 6. Release media ticket
+        let release_resp = dispatch_v3_api(
+            &V3Request {
+                method: "POST",
+                path: "/api/files/media-release",
+                query: &[],
+                headers: &auth_headers,
+                body: &renew_body,
+            },
+            &ctx,
+        )
+        .expect("matched media-release");
+        assert_eq!(release_resp.status, 200);
+        let release_json: Value = serde_json::from_slice(&release_resp.body).expect("release json");
+        assert_eq!(release_json["ok"], true);
+
+        // 7. Rejected after release
+        let after_release_resp = dispatch_v3_api(
+            &V3Request {
+                method: "GET",
+                path: "/api/files/media",
+                query: &query,
+                headers: &[],
+                body: &[],
+            },
+            &ctx,
+        )
+        .expect("matched media after release");
+        assert_eq!(after_release_resp.status, 401);
+
+        let renew_after_release = dispatch_v3_api(
+            &V3Request {
+                method: "POST",
+                path: "/api/files/media-renew",
+                query: &[],
+                headers: &auth_headers,
+                body: &renew_body,
+            },
+            &ctx,
+        )
+        .expect("matched renew after release");
+        assert_eq!(renew_after_release.status, 404);
+    }
+
+    #[test]
+    fn void_remote_procedures_omit_result_field_on_wire() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let skills_root = tmp.path().join("home").join(".claude").join("skills");
+        let skill_dir = skills_root.join("sample-skill");
+        std::fs::create_dir_all(&skill_dir).expect("mkdir skill");
+        std::fs::write(
+            skill_dir.join("SKILL.md"),
+            "---\nname: sample-skill\ndescription: demo\n---\nBody\n",
+        )
+        .expect("write skill");
+
+        let db = std::sync::Arc::new(
+            EmbeddedDb::open(&tmp.path().join("state.sqlite")).expect("open db"),
+        );
+        let auth = AuthStore::open(&tmp.path().join("auth.json"));
+        let events = std::sync::Arc::new(EventBus::new());
+        let scrollback = std::sync::Arc::new(
+            crate::scrollback::TerminalScrollbackPersistence::with_defaults(std::sync::Arc::clone(
+                &db,
+            )),
+        );
+        let sessions = std::sync::Arc::new(poracode_supervisor::SupervisorSessionRegistry::new());
+        let supervisor =
+            std::sync::Arc::new(crate::native_supervisor::NativeSupervisor::new_direct(
+                tmp.path().join("home"),
+                std::sync::Arc::clone(&db),
+                std::sync::Arc::clone(&events),
+                scrollback,
+                sessions,
+            ));
+
+        let (pairing, _, _) = auth
+            .mint_pairing_with_options(
+                crate::auth::PairingOptions {
+                    scopes: OPERATOR_SCOPES.iter().map(|s| (*s).to_owned()).collect(),
+                    label: None,
+                    ttl_ms: crate::auth::PAIRING_TTL_MS,
+                    ephemeral: false,
+                    session_ttl_ms: None,
+                },
+                false,
+            )
+            .expect("mint");
+        let token = auth
+            .exchange_pairing(&pairing, None, None)
+            .expect("exchange")["accessToken"]
+            .as_str()
+            .expect("token")
+            .to_owned();
+
+        let ctx = V3DispatchContext {
+            owner_generation: "gen-1",
+            desktop_id: "desk-1",
+            host_label: "Host",
+            host_mode: "desktop",
+            app_version: "1.0.0",
+            http_base_url: "http://127.0.0.1:8080",
+            ws_base_url: "ws://127.0.0.1:8080/ws",
+            direct_loopback_peer: true,
+            db: Some(db.as_ref()),
+            auth: Some(&auth),
+            events: events.as_ref(),
+            native_supervisor: Some(&supervisor),
+            supervisor_bridge: None,
+            supervisor_sessions: None,
+            provider_dispatcher: None,
+            base_dir: None,
+            durable: None,
+            uploads: None,
+            local_images: None,
+            image_store: None,
+            child_media: None,
+            uptime_ms: 0,
+            requests_total: 0,
+            ws_active: 0,
+            helpers: None,
+        };
+
+        let headers = vec![
+            ("authorization".to_owned(), format!("Bearer {token}")),
+            (
+                REMOTE_PROTOCOL_VERSION_HEADER.to_owned(),
+                crate::REMOTE_PROTOCOL_VERSION.to_string(),
+            ),
+        ];
+
+        assert!(is_void_remote_procedure("setSkillEnabled"));
+        assert!(is_void_remote_procedure("deleteSkill"));
+        assert!(!is_void_remote_procedure("scanSkills"));
+
+        // Non-void procedure returns { result: ... }
+        let scan_body = serde_json::to_vec(&json!({
+            "procedure": "scanSkills",
+            "payload": {}
+        }))
+        .expect("scan body");
+        let scan_resp = dispatch_v3_api(
+            &V3Request {
+                method: "POST",
+                path: "/api/git/call",
+                query: &[],
+                headers: &headers,
+                body: &scan_body,
+            },
+            &ctx,
+        )
+        .expect("matched scan");
+        assert_eq!(scan_resp.status, 200);
+        let scan_json: Value = serde_json::from_slice(&scan_resp.body).expect("scan json");
+        assert!(scan_json.as_object().expect("obj").contains_key("result"));
+
+        // Void procedure `setSkillEnabled` returns {} without "result" key
+        let toggle_body = serde_json::to_vec(&json!({
+            "procedure": "setSkillEnabled",
+            "payload": {
+                "absolutePath": skill_dir.to_string_lossy(),
+                "enabled": false
+            }
+        }))
+        .expect("toggle body");
+        let toggle_resp = dispatch_v3_api(
+            &V3Request {
+                method: "POST",
+                path: "/api/git/call",
+                query: &[],
+                headers: &headers,
+                body: &toggle_body,
+            },
+            &ctx,
+        )
+        .expect("matched setSkillEnabled");
+        assert_eq!(toggle_resp.status, 200);
+        let toggle_json: Value = serde_json::from_slice(&toggle_resp.body).expect("toggle json");
+        assert_eq!(toggle_json, json!({}));
+        assert!(!toggle_json.as_object().expect("obj").contains_key("result"));
     }
 }

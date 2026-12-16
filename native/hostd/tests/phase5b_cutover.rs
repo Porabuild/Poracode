@@ -417,7 +417,18 @@ fn desktop_ipc_end_to_end_and_restart_recovery() {
         },
     )
     .expect("get bootstrap");
-    assert!(bootstrap["accessToken"].as_str().is_some(), "{bootstrap}");
+    let endpoint = bootstrap["endpoint"].as_str().expect("bootstrap endpoint");
+    let pairing_url = bootstrap["pairingUrl"]
+        .as_str()
+        .expect("bootstrap pairingUrl");
+    assert!(
+        endpoint.starts_with("http://127.0.0.1:") && endpoint.ends_with('/'),
+        "{bootstrap}"
+    );
+    assert!(
+        pairing_url.starts_with(endpoint) && pairing_url.contains("#token="),
+        "{bootstrap}"
+    );
 
     // Dispose triggers clean exit and releases owner lease + data fence.
     desktop_request_reply(

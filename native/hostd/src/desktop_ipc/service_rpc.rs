@@ -281,9 +281,19 @@ impl EmbeddedServiceSupport {
 
     /// Read all scheduled tasks via `read_schedules`.
     pub fn get_schedules(&self) -> Result<Value, ServiceRpcError> {
-        self.db
+        let rows = self
+            .db
             .execute_op("read_schedules", &json!({}))
-            .map_err(|e| ServiceRpcError::Failed(e.message))
+            .map_err(|e| ServiceRpcError::Failed(e.message))?;
+        Ok(match rows {
+            Value::Array(items) => Value::Array(
+                items
+                    .into_iter()
+                    .map(crate::db::normalize_schedule_for_wire)
+                    .collect(),
+            ),
+            other => other,
+        })
     }
 
     /// Read automations snapshot via `read_automations_snapshot`.
@@ -889,18 +899,23 @@ impl DesktopHostContext for HostdServiceContext {
 
     fn get_managed_loopback_bootstrap(
         &self,
-        _browser_extension: bool,
+        browser_extension: bool,
     ) -> Result<Value, ServiceRpcError> {
-        let (http_base_url, ws_base_url) = self.base_urls();
-        let (Some(http_base_url), Some(ws_base_url)) = (http_base_url, ws_base_url) else {
+        let (http_base_url, _ws_base_url) = self.base_urls();
+        let Some(http_base_url) = http_base_url else {
             return Ok(Value::Null);
+        };
+        let label = if browser_extension {
+            "Chrome Extension Sidebar"
+        } else {
+            "Desktop Loopback"
         };
         let options = crate::auth::PairingOptions {
             scopes: crate::auth::OPERATOR_SCOPES
                 .iter()
                 .map(|s| (*s).to_owned())
                 .collect(),
-            label: Some("Desktop Loopback".to_owned()),
+            label: Some(label.to_owned()),
             ttl_ms: 60_000,
             ephemeral: true,
             session_ttl_ms: None,
@@ -910,19 +925,11 @@ impl DesktopHostContext for HostdServiceContext {
             .auth
             .mint_pairing_with_options(options, true)
             .map_err(|e| ServiceRpcError::Failed(e.message))?;
-        let exchanged = self
-            .support
-            .auth
-            .exchange_pairing(&pairing_token, None, None)
-            .map_err(|e| ServiceRpcError::Failed(e.message))?;
+        let base = http_base_url.trim_end_matches('/');
+        let encoded = crate::durable::encode_pairing_token_component(&pairing_token);
         Ok(json!({
-            "httpBaseUrl": http_base_url,
-            "wsBaseUrl": ws_base_url,
-            "accessToken": exchanged.get("accessToken").cloned().unwrap_or(Value::Null),
-            "refreshToken": exchanged.get("refreshToken").cloned().unwrap_or(Value::Null),
-            "desktopId": crate::remote_profile::identity(&self.support.base_dir, "Poracode Desktop")
-                .ok()
-                .and_then(|v| v.get("desktopId").and_then(Value::as_str).map(str::to_owned)),
+            "endpoint": format!("{base}/"),
+            "pairingUrl": format!("{base}/#token={encoded}"),
         }))
     }
 
@@ -1554,5 +1561,76 @@ mod tests {
             .revoke_remote_access_session("missing-session")
             .expect("revoke");
         assert_eq!(revoked["revoked"], false);
+    }
+
+    #[test]
+    fn get_managed_loopback_bootstrap_returns_unconsumed_pairing_url() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let root = dir.path().join("profile.host-v1");
+        std::fs::create_dir_all(&root).expect("create host-v1 dir");
+        let lease = crate::ownership::OwnerLease::acquire(&root).expect("acquire lease");
+        let custody = lease.custody();
+        let db_path = root.join("state.sqlite");
+        let db = Arc::new(EmbeddedDb::open(&db_path).expect("db"));
+        let auth = Arc::new(AuthStore::open(&root.join("remote-access-auth.json")));
+        let events = Arc::new(EventBus::new());
+        let support = Arc::new(EmbeddedServiceSupport::new(
+            root.clone(),
+            Arc::clone(&db),
+            Arc::clone(&auth),
+            Arc::clone(&events),
+        ));
+        let settings =
+            Arc::new(crate::settings_authority::SettingsAuthority::open(&root).expect("settings"));
+        let durable = Arc::new(crate::durable::DurableServices::new(
+            crate::durable::DurableConfig {
+                base_dir: root.clone(),
+                database_path: db_path,
+                host_id: "host-1".to_owned(),
+                owner_generation: lease.generation().to_owned(),
+                profile_namespace: "profile".to_owned(),
+                mode: "desktop".to_owned(),
+                app_version: "1.0.0".to_owned(),
+                http_base_url: None,
+                ws_base_url: None,
+                build: crate::durable::HostBuildIdentity {
+                    version: "1.0.0".to_owned(),
+                    source_revision: None,
+                    entrypoint_sha256: None,
+                    root: root.to_string_lossy().into_owned(),
+                    layout_kind: "prefix".to_owned(),
+                },
+                staging: false,
+            },
+            custody,
+            db,
+            events,
+        ));
+        let ctx = HostdServiceContext::new(support, settings, durable);
+
+        // Without a bound listener address, bootstrap returns null.
+        assert_eq!(
+            ctx.get_managed_loopback_bootstrap(false)
+                .expect("bootstrap without listener"),
+            Value::Null
+        );
+
+        let addr: std::net::SocketAddr = "127.0.0.1:49215".parse().expect("loopback addr");
+        ctx.set_listen_addr(addr);
+        let bootstrap = ctx
+            .get_managed_loopback_bootstrap(false)
+            .expect("bootstrap with listener");
+        assert_eq!(bootstrap["endpoint"], "http://127.0.0.1:49215/");
+        let pairing_url = bootstrap["pairingUrl"].as_str().expect("pairingUrl string");
+        let token = pairing_url
+            .strip_prefix("http://127.0.0.1:49215/#token=")
+            .expect("canonical #token= fragment");
+        let exchanged = auth
+            .exchange_pairing(token, None, None)
+            .expect("pairing token must remain unconsumed for renderer exchange");
+        assert!(exchanged["accessToken"].as_str().is_some());
+        drop(ctx);
+        let mut lease = lease;
+        lease.release();
     }
 }

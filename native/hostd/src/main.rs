@@ -2460,6 +2460,7 @@ fn run_desktop_ipc(options: ServeOptions) -> Result<(), String> {
         }
     };
     let events = Arc::new(EventBus::new());
+    let _ = db.ensure_home_project(&events);
     let scrollback = Arc::new(TerminalScrollbackPersistence::with_defaults(Arc::clone(
         &db,
     )));

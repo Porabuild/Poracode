@@ -373,39 +373,9 @@ impl McpService {
                 return Some(p);
             }
         }
-        let bin_name = if cfg!(windows) {
-            "poracode-mcp-relay.exe"
-        } else {
-            "poracode-mcp-relay"
-        };
-        if let Ok(exe) = env::current_exe()
-            && let Some(dir) = exe.parent()
-        {
-            let sibling = dir.join(bin_name);
-            if sibling.is_file() {
-                return Some(sibling);
-            }
-        }
-        let target = if cfg!(target_os = "macos") {
-            "darwin-universal"
-        } else if cfg!(target_os = "windows") {
-            if cfg!(target_arch = "aarch64") {
-                "win32-arm64"
-            } else {
-                "win32-x64"
-            }
-        } else if cfg!(target_arch = "aarch64") {
-            "linux-arm64"
-        } else {
-            "linux-x64"
-        };
-        let staged = self
-            .base_dir
-            .join("helpers")
-            .join("mcp-relay")
-            .join(target)
-            .join(bin_name);
-        staged.is_file().then_some(staged)
+        let exe = env::current_exe().ok();
+        let cwd = env::current_dir().ok();
+        find_mcp_relay_binary_from(exe.as_deref(), cwd.as_deref(), &self.base_dir)
     }
 
     fn probe_http_server(
@@ -488,6 +458,11 @@ impl McpService {
                 environment,
             ));
         }
+        let session_id = response
+            .headers()
+            .get("mcp-session-id")
+            .and_then(|v| v.to_str().ok())
+            .map(str::to_owned);
         let mut raw = Vec::new();
         let _ = response
             .into_body()
@@ -505,11 +480,61 @@ impl McpService {
             }
             Value::Object(m)
         });
+
+        let notif_body = serde_json::to_vec(&json!({
+            "jsonrpc": "2.0",
+            "method": "notifications/initialized"
+        }))
+        .map_err(|e| e.to_string())?;
+        if let Ok(notif_req) =
+            build_http_mcp_request(url, headers_val, session_id.as_deref(), notif_body)
+        {
+            let _ = self.http_agent.run(notif_req);
+        }
+
+        let mut tool_count = 0usize;
+        let mut tool_summaries: Vec<Value> = Vec::new();
+        if let Ok(list_body) = serde_json::to_vec(&json!({
+            "jsonrpc": "2.0",
+            "id": 2,
+            "method": "tools/list",
+            "params": {}
+        })) && let Ok(list_req) =
+            build_http_mcp_request(url, headers_val, session_id.as_deref(), list_body)
+            && let Ok(list_resp) = self.http_agent.run(list_req)
+            && list_resp.status().as_u16() < 400
+        {
+            let mut list_raw = Vec::new();
+            let _ = list_resp
+                .into_body()
+                .as_reader()
+                .take(4 * 1024 * 1024)
+                .read_to_end(&mut list_raw);
+            if let Ok(list_parsed) = serde_json::from_slice::<Value>(&list_raw)
+                && let Some(tools) = list_parsed["result"]["tools"].as_array()
+            {
+                tool_count = tools.len();
+                for tool in tools.iter().take(100) {
+                    if let Some(name) = tool.get("name").and_then(|v| v.as_str()) {
+                        let mut entry = Map::new();
+                        entry.insert("name".into(), json!(name));
+                        if let Some(desc) = tool.get("description").and_then(|v| v.as_str()) {
+                            entry.insert("description".into(), json!(desc));
+                        }
+                        tool_summaries.push(Value::Object(entry));
+                    }
+                }
+            }
+        }
+
         let mut res = Map::new();
         res.insert("status".into(), json!("available"));
         res.insert("latencyMs".into(), json!(latency));
         res.insert("environment".into(), environment.clone());
-        res.insert("toolCount".into(), json!(0));
+        res.insert("toolCount".into(), json!(tool_count));
+        if !tool_summaries.is_empty() {
+            res.insert("tools".into(), Value::Array(tool_summaries));
+        }
         if let Some(si) = server_info {
             res.insert("serverInfo".into(), si);
         }
@@ -1573,6 +1598,114 @@ pub fn pkce_s256_challenge(verifier: &str) -> String {
     hasher.update(verifier.as_bytes());
     let digest = hasher.finalize();
     base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(digest)
+}
+
+fn mcp_relay_target_triple() -> &'static str {
+    if cfg!(target_os = "macos") {
+        "darwin-universal"
+    } else if cfg!(target_os = "windows") {
+        if cfg!(target_arch = "aarch64") {
+            "win32-arm64"
+        } else {
+            "win32-x64"
+        }
+    } else if cfg!(target_arch = "aarch64") {
+        "linux-arm64"
+    } else {
+        "linux-x64"
+    }
+}
+
+fn find_mcp_relay_binary_from(
+    exe: Option<&Path>,
+    cwd: Option<&Path>,
+    base_dir: &Path,
+) -> Option<PathBuf> {
+    let bin_name = if cfg!(windows) {
+        "poracode-mcp-relay.exe"
+    } else {
+        "poracode-mcp-relay"
+    };
+    let target = mcp_relay_target_triple();
+    let mut candidates: Vec<PathBuf> = Vec::new();
+    if let Some(exe_path) = exe
+        && let Some(exe_dir) = exe_path.parent()
+    {
+        candidates.push(exe_dir.join(bin_name));
+        for ancestor in exe_dir.ancestors().take(6) {
+            candidates.push(
+                ancestor
+                    .join("wsl-helpers")
+                    .join("mcp-relay")
+                    .join(target)
+                    .join(bin_name),
+            );
+            candidates.push(
+                ancestor
+                    .join("resources")
+                    .join("wsl-helpers")
+                    .join("mcp-relay")
+                    .join(target)
+                    .join(bin_name),
+            );
+            candidates.push(
+                ancestor
+                    .join("helpers")
+                    .join("mcp-relay")
+                    .join(target)
+                    .join(bin_name),
+            );
+        }
+    }
+    if let Some(cwd_path) = cwd {
+        candidates.push(
+            cwd_path
+                .join("resources")
+                .join("wsl-helpers")
+                .join("mcp-relay")
+                .join(target)
+                .join(bin_name),
+        );
+    }
+    candidates.push(
+        base_dir
+            .join("wsl-helpers")
+            .join("mcp-relay")
+            .join(target)
+            .join(bin_name),
+    );
+    candidates.push(
+        base_dir
+            .join("helpers")
+            .join("mcp-relay")
+            .join(target)
+            .join(bin_name),
+    );
+    candidates.into_iter().find(|p| p.is_file())
+}
+
+fn build_http_mcp_request(
+    url: &str,
+    headers_val: &Value,
+    session_id: Option<&str>,
+    body: Vec<u8>,
+) -> Result<ureq::http::Request<Vec<u8>>, String> {
+    let mut req = ureq::http::Request::builder()
+        .method("POST")
+        .uri(url)
+        .header("Content-Type", "application/json")
+        .header("Accept", "application/json, text/event-stream");
+    if let Some(sid) = session_id {
+        req = req.header("Mcp-Session-Id", sid);
+    }
+    if let Some(obj) = headers_val.as_object() {
+        for (k, v) in obj {
+            if let Some(s) = v.as_str() {
+                req = req.header(k.as_str(), s);
+            }
+        }
+    }
+    req.body(body).map_err(|e| e.to_string())
 }
 
 // ── Probe Helpers ──────────────────────────────────────────────────────────
@@ -2995,5 +3128,124 @@ args = ["docs-mcp"]
             )
             .is_err()
         );
+    }
+
+    #[test]
+    fn find_mcp_relay_binary_from_resolves_staged_resources_tree() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let target = mcp_relay_target_triple();
+        let bin_name = if cfg!(windows) {
+            "poracode-mcp-relay.exe"
+        } else {
+            "poracode-mcp-relay"
+        };
+        let relay_bin = dir
+            .path()
+            .join("resources")
+            .join("wsl-helpers")
+            .join("mcp-relay")
+            .join(target)
+            .join(bin_name);
+        fs::create_dir_all(relay_bin.parent().unwrap()).expect("mkdir relay");
+        fs::write(&relay_bin, b"stub").expect("write relay");
+
+        // Staged desktop exe under resources/hostd/<target>/poracode-hostd
+        let hostd_exe = dir
+            .path()
+            .join("resources")
+            .join("hostd")
+            .join(target)
+            .join("poracode-hostd");
+        fs::create_dir_all(hostd_exe.parent().unwrap()).expect("mkdir hostd");
+        fs::write(&hostd_exe, b"exe").expect("write exe");
+
+        assert_eq!(
+            find_mcp_relay_binary_from(Some(&hostd_exe), None, dir.path()).as_deref(),
+            Some(relay_bin.as_path())
+        );
+        assert_eq!(
+            find_mcp_relay_binary_from(None, Some(dir.path()), dir.path()).as_deref(),
+            Some(relay_bin.as_path())
+        );
+    }
+
+    #[test]
+    fn probe_http_server_fetches_tools_list_count() {
+        let listener = TcpListener::bind("127.0.0.1:0").expect("bind mock mcp");
+        let port = listener.local_addr().expect("local_addr").port();
+        let handle = thread::spawn(move || {
+            for _ in 0..3 {
+                let (mut stream, _) = listener.accept().expect("accept");
+                let mut reader = BufReader::new(stream.try_clone().expect("clone"));
+                let mut content_len = 0usize;
+                let mut header_line = String::new();
+                while reader.read_line(&mut header_line).unwrap_or(0) > 0 {
+                    if header_line == "\r\n" || header_line == "\n" {
+                        break;
+                    }
+                    if let Some((k, v)) = header_line.split_once(':')
+                        && k.trim().eq_ignore_ascii_case("content-length")
+                    {
+                        content_len = v.trim().parse().unwrap_or(0);
+                    }
+                    header_line.clear();
+                }
+                let mut body = vec![0u8; content_len];
+                if content_len > 0 {
+                    reader.read_exact(&mut body).expect("read body");
+                }
+                let msg: Value = serde_json::from_slice(&body).unwrap_or(Value::Null);
+                let method = msg["method"].as_str().unwrap_or("");
+                let (status, resp_body) = match method {
+                    "initialize" => (
+                        "200 OK",
+                        json!({
+                            "jsonrpc": "2.0",
+                            "id": msg["id"],
+                            "result": {
+                                "protocolVersion": "2024-11-05",
+                                "capabilities": { "tools": {} },
+                                "serverInfo": { "name": "mock-mcp", "version": "1.0.0" }
+                            }
+                        })
+                        .to_string(),
+                    ),
+                    "notifications/initialized" => ("202 Accepted", String::new()),
+                    "tools/list" => (
+                        "200 OK",
+                        json!({
+                            "jsonrpc": "2.0",
+                            "id": msg["id"],
+                            "result": {
+                                "tools": [{ "name": "smoke_read", "description": "Read-only tool" }]
+                            }
+                        })
+                        .to_string(),
+                    ),
+                    _ => ("404 Not Found", String::new()),
+                };
+                let resp = format!(
+                    "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{resp_body}",
+                    resp_body.len()
+                );
+                let _ = stream.write_all(resp.as_bytes());
+                let _ = stream.flush();
+                let _ = stream.shutdown(Shutdown::Both);
+            }
+        });
+
+        let (_dir, svc) = test_service();
+        let res = svc
+            .probe_http_server(
+                &format!("http://127.0.0.1:{port}/mcp"),
+                &json!({}),
+                Instant::now(),
+                &json!({ "runtime": "host", "projectScoped": false }),
+            )
+            .expect("probe_http_server");
+        let _ = handle.join();
+        assert_eq!(res["status"], json!("available"));
+        assert_eq!(res["toolCount"], json!(1));
+        assert_eq!(res["tools"][0]["name"], json!("smoke_read"));
     }
 }

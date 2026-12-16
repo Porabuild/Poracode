@@ -766,7 +766,7 @@ fn security_admission(params: &Value) -> Result<Value, String> {
         "hostAllowed":host_allowed,"corsOrigin":cors_origin,"directLoopbackPeer":direct_loopback}),
     )
 }
-fn normalize_origin(raw: &str) -> Option<String> {
+pub(crate) fn normalize_origin(raw: &str) -> Option<String> {
     let raw = raw.trim().trim_end_matches('/');
     if raw.is_empty() || raw == "null" {
         return None;
@@ -790,7 +790,7 @@ fn normalize_origin(raw: &str) -> Option<String> {
     }
     Some(format!("{scheme}://{authority}"))
 }
-fn is_loopback_origin_host(host: &str) -> bool {
+pub(crate) fn is_loopback_origin_host(host: &str) -> bool {
     if matches!(host, "localhost" | "127.0.0.1" | "::1") {
         return true;
     }
@@ -806,7 +806,7 @@ fn is_loopback_origin_host(host: &str) -> bool {
         })
 }
 
-fn origin_host(origin: &str) -> Option<&str> {
+pub(crate) fn origin_host(origin: &str) -> Option<&str> {
     authority_host(origin.split_once("://")?.1).map(|x| x.0)
 }
 fn parse_port(port: &str) -> Option<u16> {

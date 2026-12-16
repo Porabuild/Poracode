@@ -29,8 +29,8 @@ use crate::supervisor_bridge::SupervisorBridgeClient;
 
 /// MCP Streamable HTTP protocol version supported by this ingress.
 pub const MCP_PROTOCOL_VERSION: &str = "2025-03-26";
-/// Redacted sentinel matching `REDACTED_VALUE` in `src/host/mcpSettings.ts`.
-pub const REDACTED_VALUE: &str = "__PORACODE_REDACTED__";
+/// Redacted sentinel matching `REDACTED_SECRET_VALUE` in `src/shared/secretFormat.ts`.
+pub const REDACTED_VALUE: &str = "«redacted»";
 /// Maximum `/mcp` request body size (1 MiB).
 const MAX_MCP_BODY_BYTES: usize = 1024 * 1024;
 /// Maximum `/mcp` request head size (32 KiB).
@@ -322,19 +322,191 @@ pub fn redact_shared_settings(settings: &Value) -> Value {
     Value::Object(out)
 }
 
-/// Mask transport `headers` and `env` values inside an MCP server definition.
+/// Whether an MCP transport JSON value still contains the redaction marker.
+pub fn contains_mcp_redaction(transport: &Value) -> bool {
+    transport.to_string().contains(REDACTED_VALUE)
+}
+
+/// Mask transport secret values inside an MCP server definition.
 pub fn redact_mcp_server(server: &Value) -> Value {
     let mut cloned = server.clone();
-    if let Some(transport) = cloned.get_mut("transport").and_then(Value::as_object_mut) {
-        for field in ["headers", "env"] {
-            if let Some(map) = transport.get_mut(field).and_then(Value::as_object_mut) {
-                for val in map.values_mut() {
-                    *val = Value::String(REDACTED_VALUE.to_owned());
+    let Some(transport) = cloned.get_mut("transport").and_then(Value::as_object_mut) else {
+        return cloned;
+    };
+    let is_stdio = transport.get("type").and_then(Value::as_str) == Some("stdio");
+    if is_stdio {
+        if let Some(args) = transport.get_mut("args").and_then(Value::as_array_mut) {
+            for arg in args.iter_mut() {
+                if let Some(raw) = arg.as_str() {
+                    *arg = Value::String(redact_secret_arg(raw));
                 }
+            }
+        }
+        if let Some(env) = transport.get_mut("env").and_then(Value::as_object_mut) {
+            for val in env.values_mut() {
+                *val = Value::String(REDACTED_VALUE.to_owned());
+            }
+        }
+    } else {
+        if let Some(url) = transport.get("url").and_then(Value::as_str) {
+            transport.insert("url".to_owned(), Value::String(redact_url_query(url)));
+        }
+        if let Some(headers) = transport.get_mut("headers").and_then(Value::as_object_mut) {
+            for val in headers.values_mut() {
+                *val = Value::String(REDACTED_VALUE.to_owned());
             }
         }
     }
     cloned
+}
+
+/// Restore any redaction-marked values in an incoming transport from the stored one
+/// when both transports share compatible (`stdio` vs URL) shape.
+pub fn restore_redacted_mcp_transport(next: &Value, existing: &Value) -> Value {
+    let Some(next_obj) = next.as_object() else {
+        return next.clone();
+    };
+    let Some(existing_obj) = existing.as_object() else {
+        return next.clone();
+    };
+    let next_type = next_obj.get("type").and_then(Value::as_str).unwrap_or("");
+    let existing_type = existing_obj
+        .get("type")
+        .and_then(Value::as_str)
+        .unwrap_or("");
+    let mut out = next_obj.clone();
+    if next_type == "stdio" {
+        if existing_type != "stdio" {
+            return Value::Object(out);
+        }
+        let existing_args: Vec<&str> = existing_obj
+            .get("args")
+            .and_then(Value::as_array)
+            .map(|items| items.iter().filter_map(Value::as_str).collect())
+            .unwrap_or_default();
+        if let Some(args) = out.get_mut("args").and_then(Value::as_array_mut) {
+            for arg in args.iter_mut() {
+                if let Some(raw) = arg.as_str() {
+                    *arg = Value::String(restore_redacted_arg(raw, &existing_args));
+                }
+            }
+        }
+        if let Some(env_map) = out.get_mut("env").and_then(Value::as_object_mut) {
+            let existing_env = existing_obj.get("env").and_then(Value::as_object);
+            restore_redacted_string_map(env_map, existing_env);
+        }
+        return Value::Object(out);
+    }
+    if existing_type == "stdio" {
+        return Value::Object(out);
+    }
+    if let (Some(next_url), Some(existing_url)) = (
+        out.get("url").and_then(Value::as_str),
+        existing_obj.get("url").and_then(Value::as_str),
+    ) {
+        out.insert(
+            "url".to_owned(),
+            Value::String(restore_redacted_url(next_url, existing_url)),
+        );
+    }
+    if let Some(headers_map) = out.get_mut("headers").and_then(Value::as_object_mut) {
+        let existing_headers = existing_obj.get("headers").and_then(Value::as_object);
+        restore_redacted_string_map(headers_map, existing_headers);
+    }
+    Value::Object(out)
+}
+
+fn redact_secret_arg(arg: &str) -> String {
+    if let Some((flag, val)) = arg.split_once('=')
+        && !val.is_empty()
+        && let Some(rest) = flag.strip_prefix("--").or_else(|| flag.strip_prefix('-'))
+        && !rest.starts_with('-')
+    {
+        let lower = rest.to_ascii_lowercase();
+        if ["key", "token", "secret", "password", "auth", "credential"]
+            .iter()
+            .any(|needle| lower.contains(needle))
+        {
+            return format!("{flag}={REDACTED_VALUE}");
+        }
+    }
+    arg.to_owned()
+}
+
+fn redact_url_query(raw: &str) -> String {
+    let Ok(mut parsed) = url::Url::parse(raw) else {
+        return REDACTED_VALUE.to_owned();
+    };
+    let _ = parsed.set_username("");
+    let _ = parsed.set_password(None);
+    parsed.set_fragment(None);
+    let keys: Vec<String> = parsed.query_pairs().map(|(k, _)| k.into_owned()).collect();
+    if !keys.is_empty() {
+        let mut qp = parsed.query_pairs_mut();
+        qp.clear();
+        for key in &keys {
+            qp.append_pair(key, REDACTED_VALUE);
+        }
+    }
+    parsed
+        .to_string()
+        .replace("%C2%ABredacted%C2%BB", REDACTED_VALUE)
+}
+
+fn restore_redacted_string_map(
+    target: &mut Map<String, Value>,
+    existing: Option<&Map<String, Value>>,
+) {
+    let Some(existing_map) = existing else {
+        return;
+    };
+    for (k, v) in target.iter_mut() {
+        if v.as_str() == Some(REDACTED_VALUE)
+            && let Some(orig) = existing_map.get(k).and_then(Value::as_str)
+        {
+            *v = Value::String(orig.to_owned());
+        }
+    }
+}
+
+fn restore_redacted_arg(arg: &str, existing_args: &[&str]) -> String {
+    let marker = format!("={REDACTED_VALUE}");
+    let Some(prefix_without_eq) = arg.strip_suffix(&marker) else {
+        return arg.to_owned();
+    };
+    let prefix = format!("{prefix_without_eq}=");
+    existing_args
+        .iter()
+        .find(|candidate| candidate.starts_with(&prefix))
+        .map_or_else(|| arg.to_owned(), |found| (*found).to_owned())
+}
+
+fn restore_redacted_url(next: &str, existing: &str) -> String {
+    let Some((next_base, next_query)) = next.split_once('?') else {
+        return next.to_owned();
+    };
+    let mut existing_query: HashMap<&str, &str> = HashMap::new();
+    if let Some((_, ex_q_with_frag)) = existing.split_once('?') {
+        let ex_q = ex_q_with_frag.split('#').next().unwrap_or(ex_q_with_frag);
+        for pair in ex_q.split('&') {
+            if let Some((k, v)) = pair.split_once('=') {
+                existing_query.entry(k).or_insert(v);
+            }
+        }
+    }
+    let restored: Vec<String> = next_query
+        .split('&')
+        .map(|pair| {
+            if let Some((k, v)) = pair.split_once('=')
+                && v == REDACTED_VALUE
+                && let Some(orig) = existing_query.get(k)
+            {
+                return format!("{k}={orig}");
+            }
+            pair.to_owned()
+        })
+        .collect();
+    format!("{next_base}?{}", restored.join("&"))
 }
 
 /// Identity decoded from the `/mcp` request URL query string (`?thread=&title=`).
@@ -1788,5 +1960,59 @@ mod tests {
         );
         let bad_json: Value = serde_json::from_slice(&bad_read.body).expect("bad read json");
         assert_eq!(bad_json["result"]["isError"], true);
+    }
+
+    #[test]
+    fn mcp_redaction_and_restoration_preserve_secrets_across_round_trip() {
+        let stdio = json!({
+            "id": "s1",
+            "name": "LocalTool",
+            "transport": {
+                "type": "stdio",
+                "command": "npx",
+                "args": ["-y", "demo", "--api-key=secret-arg", "--verbose=1"],
+                "env": { "OPENAI_API_KEY": "sk-secret" }
+            }
+        });
+        let redacted_stdio = redact_mcp_server(&stdio);
+        assert_eq!(
+            redacted_stdio["transport"]["args"],
+            json!(["-y", "demo", "--api-key=«redacted»", "--verbose=1"])
+        );
+        assert_eq!(
+            redacted_stdio["transport"]["env"]["OPENAI_API_KEY"],
+            json!("«redacted»")
+        );
+        assert!(contains_mcp_redaction(&redacted_stdio["transport"]));
+        let restored_stdio =
+            restore_redacted_mcp_transport(&redacted_stdio["transport"], &stdio["transport"]);
+        assert_eq!(restored_stdio, stdio["transport"]);
+        assert!(!contains_mcp_redaction(&restored_stdio));
+
+        let http = json!({
+            "id": "s2",
+            "name": "RemoteTool",
+            "transport": {
+                "type": "http",
+                "url": "https://user:pass@mcp.example.com/mcp?token=abc123&mode=read#frag",
+                "headers": { "Authorization": "Bearer secret-hdr" }
+            }
+        });
+        let redacted_http = redact_mcp_server(&http);
+        assert_eq!(
+            redacted_http["transport"]["url"],
+            json!("https://mcp.example.com/mcp?token=«redacted»&mode=«redacted»")
+        );
+        assert_eq!(
+            redacted_http["transport"]["headers"]["Authorization"],
+            json!("«redacted»")
+        );
+        let restored_http =
+            restore_redacted_mcp_transport(&redacted_http["transport"], &http["transport"]);
+        assert_eq!(restored_http["headers"], http["transport"]["headers"]);
+        assert_eq!(
+            restored_http["url"],
+            json!("https://mcp.example.com/mcp?token=abc123&mode=read")
+        );
     }
 }

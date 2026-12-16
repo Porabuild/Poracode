@@ -10,12 +10,12 @@ import { fileURLToPath } from "node:url";
 import { isMain, runScript } from "./lib/native-helper-prepare.mjs";
 
 const repoRoot = resolve(dirname(fileURLToPath(import.meta.url)), "..");
-const scannerSourcePath = join(repoRoot, "src", "supervisor", "runtime", "usageCostScanner.ts");
+const scannerSourcePath = join(repoRoot, "native", "usage-scanner", "src", "lib.rs");
 const crateManifestPath = join(repoRoot, "native", "usage-scanner", "Cargo.toml");
 
 function scannerProtocolVersion() {
   const source = readFileSync(scannerSourcePath, "utf8");
-  const match = /export const USAGE_SCANNER_PROTOCOL_VERSION = (\d+);/u.exec(source);
+  const match = /^pub const SCANNER_PROTOCOL_VERSION:\s*u64\s*=\s*(\d+);/mu.exec(source);
   if (!match) {
     throw new Error(`Could not read the usage scanner protocol version from ${scannerSourcePath}`);
   }

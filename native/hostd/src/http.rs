@@ -855,9 +855,19 @@ fn write_response(stream: &mut TcpStream, response: &Response, method: &str) {
             head.push_str(&format!("{safe_name}: {safe_val}\r\n"));
         }
     }
-    head.push_str(&format!(
-        "X-Content-Type-Options: nosniff\r\nContent-Length: {content_length}\r\nConnection: close\r\n\r\n"
-    ));
+    let has_nosniff = response
+        .headers
+        .iter()
+        .any(|(name, _)| name.eq_ignore_ascii_case("x-content-type-options"));
+    if has_nosniff {
+        head.push_str(&format!(
+            "Content-Length: {content_length}\r\nConnection: close\r\n\r\n"
+        ));
+    } else {
+        head.push_str(&format!(
+            "X-Content-Type-Options: nosniff\r\nContent-Length: {content_length}\r\nConnection: close\r\n\r\n"
+        ));
+    }
     if stream.write_all(head.as_bytes()).is_err() {
         return;
     }
@@ -872,6 +882,8 @@ fn reason_for(status: u16) -> &'static str {
         200 => "OK",
         201 => "Created",
         202 => "Accepted",
+        204 => "No Content",
+        206 => "Partial Content",
         400 => "Bad Request",
         401 => "Unauthorized",
         403 => "Forbidden",
@@ -880,6 +892,7 @@ fn reason_for(status: u16) -> &'static str {
         409 => "Conflict",
         408 => "Request Timeout",
         413 => "Payload Too Large",
+        416 => "Range Not Satisfiable",
         426 => "Upgrade Required",
         431 => "Request Header Fields Too Large",
         500 => "Internal Server Error",
@@ -1124,7 +1137,116 @@ fn hex_value(byte: u8) -> Option<u8> {
     }
 }
 
+const CORS_ALLOW_HEADERS: &str = "authorization, content-type, x-poracode-command-id, x-poracode-environment-authorization, x-poracode-project-command-result, x-poracode-protocol-version";
+const CORS_ALLOW_METHODS: &str = "GET, POST, OPTIONS";
+const CORS_EXPOSE_HEADERS: &str = "x-poracode-environment-auth-authority";
+
+fn push_header_if_absent(headers: &mut Vec<(String, String)>, name: &str, value: &str) {
+    if !headers
+        .iter()
+        .any(|(existing, _)| existing.eq_ignore_ascii_case(name))
+    {
+        headers.push((name.to_owned(), value.to_owned()));
+    }
+}
+
+fn evaluate_cors_origin(request: &Request, peer: SocketAddr) -> (bool, Option<String>) {
+    let raw_origin = request.header("origin").unwrap_or("").trim();
+    if raw_origin.is_empty() {
+        return (true, None);
+    }
+    let Some(origin) = crate::managed_routes::normalize_origin(raw_origin) else {
+        return (false, None);
+    };
+    let chrome_extension = peer.ip().is_loopback() && origin.starts_with("chrome-extension://");
+    let is_http = origin.starts_with("http://") || origin.starts_with("https://");
+    let loopback = is_http
+        && crate::managed_routes::origin_host(&origin)
+            .is_some_and(crate::managed_routes::is_loopback_origin_host);
+    let native_webview = matches!(
+        origin.as_str(),
+        "capacitor://localhost" | "ionic://localhost" | "http://localhost" | "https://localhost"
+    );
+    let same_host = is_http
+        && request.header("host").is_some_and(|host| {
+            let host_norm = host.trim().to_ascii_lowercase();
+            !host_norm.is_empty()
+                && (origin == format!("http://{host_norm}")
+                    || origin == format!("https://{host_norm}"))
+        });
+    if chrome_extension || loopback || native_webview || same_host {
+        (true, Some(origin))
+    } else {
+        (false, None)
+    }
+}
+
+fn apply_cors_headers(
+    response: &mut Response,
+    cors_origin: Option<&str>,
+    is_options_preflight: bool,
+) {
+    push_header_if_absent(&mut response.headers, "Vary", "Origin");
+    push_header_if_absent(
+        &mut response.headers,
+        "Access-Control-Allow-Headers",
+        CORS_ALLOW_HEADERS,
+    );
+    push_header_if_absent(
+        &mut response.headers,
+        "Access-Control-Allow-Methods",
+        CORS_ALLOW_METHODS,
+    );
+    push_header_if_absent(
+        &mut response.headers,
+        "Access-Control-Expose-Headers",
+        CORS_EXPOSE_HEADERS,
+    );
+    if let Some(origin) = cors_origin {
+        push_header_if_absent(&mut response.headers, "Access-Control-Allow-Origin", origin);
+        if is_options_preflight {
+            push_header_if_absent(&mut response.headers, "Access-Control-Max-Age", "600");
+        }
+    }
+}
+
 fn dispatch(request: &Request, peer: SocketAddr, state: &ServerState) -> Dispatch {
+    let method = request.method.as_str();
+    let route_path = normalized_path(request.path.as_str());
+    if method == "GET" && route_path == "/ws" {
+        return ws_dispatch(request, peer, state);
+    }
+
+    let (origin_allowed, cors_origin) = evaluate_cors_origin(request, peer);
+    if !origin_allowed {
+        let mut response =
+            Response::error_with_message(403, "origin_not_allowed", "Origin is not allowed.");
+        apply_cors_headers(&mut response, None, false);
+        return Dispatch::Respond(response);
+    }
+    if method == "OPTIONS" {
+        let mut response = Response {
+            status: 204,
+            content_type: "text/plain; charset=utf-8".to_owned(),
+            body: Vec::new(),
+            content_length: Some(0),
+            cache_control: Some("no-store".to_owned()),
+            headers: Vec::new(),
+        };
+        apply_cors_headers(&mut response, cors_origin.as_deref(), true);
+        return Dispatch::Respond(response);
+    }
+
+    match dispatch_inner(request, peer, state) {
+        Dispatch::Respond(mut response) => {
+            apply_cors_headers(&mut response, cors_origin.as_deref(), false);
+            Dispatch::Respond(response)
+        }
+        upgrade @ Dispatch::Upgrade { .. } => upgrade,
+    }
+}
+
+fn dispatch_inner(request: &Request, peer: SocketAddr, state: &ServerState) -> Dispatch {
     let method = request.method.as_str();
     let path = request.path.as_str();
     // Reserved namespaces match with or without a trailing slash; the SPA
@@ -4404,5 +4526,79 @@ mod tests {
         };
         assert_eq!(blocked_resp.status, 429, "{}", body_text(&blocked_resp));
         assert_eq!(error_code(&blocked_resp), "rate_limited");
+    }
+
+    #[test]
+    fn cors_preflight_and_origin_policy() {
+        let state = ServerState::new("owner-gen".to_owned(), json!({}));
+        let header_value = |resp: &Response, name: &str| -> Option<String> {
+            resp.headers
+                .iter()
+                .find(|(k, _)| k.eq_ignore_ascii_case(name))
+                .map(|(_, v)| v.clone())
+        };
+
+        let preflight = Request {
+            method: "OPTIONS".to_owned(),
+            path: "/oauth/token".to_owned(),
+            query: Vec::new(),
+            headers: vec![
+                ("origin".to_owned(), "http://127.0.0.1:64145".to_owned()),
+                ("host".to_owned(), "127.0.0.1:49200".to_owned()),
+            ],
+            body: Vec::new(),
+        };
+        let Dispatch::Respond(preflight_resp) = dispatch(&preflight, loopback_peer(), &state)
+        else {
+            panic!("unexpected upgrade");
+        };
+        assert_eq!(preflight_resp.status, 204);
+        assert_eq!(
+            header_value(&preflight_resp, "access-control-allow-origin").as_deref(),
+            Some("http://127.0.0.1:64145")
+        );
+        assert_eq!(
+            header_value(&preflight_resp, "access-control-max-age").as_deref(),
+            Some("600")
+        );
+        let allow_headers =
+            header_value(&preflight_resp, "access-control-allow-headers").expect("allow-headers");
+        assert!(allow_headers.contains("authorization"));
+        assert!(allow_headers.contains("x-poracode-protocol-version"));
+        assert!(allow_headers.contains("x-poracode-command-id"));
+
+        let get_req = Request {
+            method: "GET".to_owned(),
+            path: "/healthz".to_owned(),
+            query: Vec::new(),
+            headers: vec![("origin".to_owned(), "http://127.0.0.1:64145".to_owned())],
+            body: Vec::new(),
+        };
+        let Dispatch::Respond(get_resp) = dispatch(&get_req, loopback_peer(), &state) else {
+            panic!("unexpected upgrade");
+        };
+        assert_eq!(get_resp.status, 200);
+        assert_eq!(
+            header_value(&get_resp, "access-control-allow-origin").as_deref(),
+            Some("http://127.0.0.1:64145")
+        );
+        assert_eq!(header_value(&get_resp, "vary").as_deref(), Some("Origin"));
+
+        let evil_req = Request {
+            method: "GET".to_owned(),
+            path: "/healthz".to_owned(),
+            query: Vec::new(),
+            headers: vec![("origin".to_owned(), "https://evil.example".to_owned())],
+            body: Vec::new(),
+        };
+        let Dispatch::Respond(evil_resp) = dispatch(&evil_req, loopback_peer(), &state) else {
+            panic!("unexpected upgrade");
+        };
+        assert_eq!(evil_resp.status, 403);
+        assert_eq!(error_code(&evil_resp), "origin_not_allowed");
+        assert_eq!(
+            header_value(&evil_resp, "access-control-allow-origin"),
+            None
+        );
     }
 }

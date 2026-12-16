@@ -29,7 +29,7 @@ import { spawnSync } from "node:child_process";
 const repoRoot = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const crateRoot = join(repoRoot, "native");
 const resourcesRoot = join(repoRoot, "resources", "wsl-helpers", "wslfs");
-const protocolPath = join(repoRoot, "src", "supervisor", "wsl", "wslfs", "protocol.ts");
+const protocolPath = join(repoRoot, "native", "wslfs", "src", "protocol.rs");
 
 const TARGETS = [
   {
@@ -48,7 +48,7 @@ const requireBuild = process.platform === "win32" || process.argv.includes("--re
 
 function wslfsProtocolVersion() {
   const source = readFileSync(protocolPath, "utf8");
-  const match = /export const WSLFS_PROTOCOL_VERSION = (\d+);/u.exec(source);
+  const match = /^pub const WSLFS_PROTOCOL_VERSION:\s*u32\s*=\s*(\d+);/mu.exec(source);
   if (!match) {
     throw new Error(`could not read WSLFS_PROTOCOL_VERSION from ${protocolPath}`);
   }

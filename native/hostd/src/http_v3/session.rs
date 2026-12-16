@@ -1,12 +1,19 @@
 //! Remote-v3 session, ops, profile, settings, and memory route handlers.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
+use std::sync::{Mutex, OnceLock};
 
 use serde_json::{Map, Value, json};
 
-use crate::app_controls::{redact_mcp_server, redact_shared_settings};
+use crate::app_controls::{
+    contains_mcp_redaction, redact_mcp_server, redact_shared_settings,
+    restore_redacted_mcp_transport,
+};
 use crate::auth::{AuthenticatedSession, OPERATOR_SCOPES};
-use crate::db::{ProjectNotesSave, SettingsUpdateError, find_forbidden_setting_key};
+use crate::db::{
+    EmbeddedDb, ProjectMcpEditError, ProjectNotesSave, SettingsUpdateError,
+    find_forbidden_setting_key,
+};
 use crate::http::launch_plan_json;
 use crate::remote_profile;
 use poracode_hostdb_writer::writer::now_iso;
@@ -113,6 +120,7 @@ pub(crate) fn build_environment_descriptor(ctx: &V3DispatchContext<'_>) -> Value
         json!({ "versions": [1] }),
     );
     capabilities.insert("threadForks".to_owned(), json!({ "versions": [1] }));
+    capabilities.insert("deviceWorkspace".to_owned(), json!({ "versions": [1] }));
     capabilities.insert("sessionImport".to_owned(), json!({ "versions": [1] }));
     capabilities.insert("memoryCatalog".to_owned(), json!({ "versions": [1] }));
     capabilities.insert(
@@ -1032,21 +1040,332 @@ fn handle_settings_write(req: &V3Request<'_>, ctx: &V3DispatchContext<'_>) -> V3
     }
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum McpScope {
+    Global,
+    Project(String),
+}
+
+fn mcp_command_lock() -> &'static Mutex<()> {
+    static LOCK: OnceLock<Mutex<()>> = OnceLock::new();
+    LOCK.get_or_init(|| Mutex::new(()))
+}
+
+fn parse_mcp_scope(val: Option<&Value>, require_project: bool) -> Result<McpScope, V3Response> {
+    let Some(obj) = val.and_then(Value::as_object) else {
+        return Err(V3Response::error(
+            400,
+            "invalid_request",
+            "MCP settings scope is required.",
+        ));
+    };
+    match obj.get("kind").and_then(Value::as_str) {
+        Some("global") if !require_project => Ok(McpScope::Global),
+        Some("project") => {
+            let Some(pid) = obj
+                .get("projectId")
+                .and_then(Value::as_str)
+                .filter(|s| !s.is_empty())
+            else {
+                return Err(V3Response::error(
+                    400,
+                    "invalid_request",
+                    "MCP project scope requires projectId.",
+                ));
+            };
+            Ok(McpScope::Project(pid.to_owned()))
+        }
+        _ => Err(V3Response::error(
+            400,
+            "invalid_request",
+            "Invalid MCP settings scope.",
+        )),
+    }
+}
+
+fn read_global_mcp_servers(db: &EmbeddedDb) -> Result<Vec<Value>, V3Response> {
+    let doc = db
+        .settings()
+        .map_err(|_| V3Response::error(500, "database_error", "The host database read failed."))?;
+    Ok(doc
+        .pointer("/settings/shared-settings/mcpServers")
+        .or_else(|| doc.pointer("/settings/mcpServers"))
+        .and_then(Value::as_array)
+        .cloned()
+        .unwrap_or_default())
+}
+
+fn read_project_raw(db: &EmbeddedDb, project_id: &str) -> Result<Value, V3Response> {
+    match db.execute_op("read_project", &json!({ "id": project_id })) {
+        Ok(val) if !val.is_null() => Ok(val),
+        Ok(_) => Err(V3Response::error(
+            404,
+            "mcp_project_not_found",
+            "Project not found.",
+        )),
+        Err(_) => Err(V3Response::error(
+            500,
+            "database_error",
+            "The host database read failed.",
+        )),
+    }
+}
+
+fn read_mcp_scope(
+    db: &EmbeddedDb,
+    scope: &McpScope,
+) -> Result<(Vec<Value>, Option<Value>), V3Response> {
+    match scope {
+        McpScope::Global => Ok((read_global_mcp_servers(db)?, None)),
+        McpScope::Project(pid) => {
+            let project = read_project_raw(db, pid)?;
+            let servers = project
+                .get("mcpServers")
+                .and_then(Value::as_array)
+                .cloned()
+                .unwrap_or_default();
+            let loc = project.get("location").filter(|v| !v.is_null()).cloned();
+            Ok((servers, loc))
+        }
+    }
+}
+
+fn publish_remote_projects_changed(db: &EmbeddedDb, events: &crate::events::EventBus) {
+    let projects = db
+        .execute_op("read_projects", &json!({}))
+        .ok()
+        .and_then(|v| v.as_array().cloned())
+        .map(|mut arr| {
+            for p in &mut arr {
+                sanitize_remote_project(p);
+            }
+            arr
+        })
+        .unwrap_or_default();
+    events.publish(json!({
+        "type": "remote-projects-changed",
+        "projects": projects,
+    }));
+}
+
+fn same_mcp_server_name(left: &str, right: &str) -> bool {
+    left.trim().eq_ignore_ascii_case(right.trim())
+}
+
+fn mcp_endpoint_url(server: &Value) -> Option<&str> {
+    let t = server.get("transport")?.as_object()?;
+    match t.get("type").and_then(Value::as_str) {
+        Some("http" | "sse") => t
+            .get("url")
+            .and_then(Value::as_str)
+            .filter(|s| !s.is_empty()),
+        _ => None,
+    }
+}
+
+fn upsert_mcp_server_definition(
+    servers: &[Value],
+    incoming: &Value,
+) -> Result<Vec<Value>, V3Response> {
+    let Some(incoming_obj) = incoming.as_object() else {
+        return Err(V3Response::error(
+            400,
+            "invalid_request",
+            "The MCP server change is invalid.",
+        ));
+    };
+    let Some(server_id) = incoming_obj
+        .get("id")
+        .and_then(Value::as_str)
+        .filter(|s| !s.is_empty())
+    else {
+        return Err(V3Response::error(
+            400,
+            "invalid_request",
+            "The MCP server change is invalid.",
+        ));
+    };
+    let Some(server_name) = incoming_obj
+        .get("name")
+        .and_then(Value::as_str)
+        .filter(|s| !s.trim().is_empty())
+    else {
+        return Err(V3Response::error(
+            400,
+            "invalid_request",
+            "The MCP server change is invalid.",
+        ));
+    };
+    let Some(incoming_transport) = incoming_obj.get("transport") else {
+        return Err(V3Response::error(
+            400,
+            "invalid_request",
+            "The MCP server change is invalid.",
+        ));
+    };
+
+    let existing = servers
+        .iter()
+        .find(|s| s.get("id").and_then(Value::as_str) == Some(server_id));
+    let resolved_transport = match existing.and_then(|e| e.get("transport")) {
+        Some(existing_transport) => {
+            restore_redacted_mcp_transport(incoming_transport, existing_transport)
+        }
+        None => incoming_transport.clone(),
+    };
+    if contains_mcp_redaction(&resolved_transport) {
+        return Err(V3Response::error(
+            400,
+            "mcp_redaction_without_existing_secret",
+            "The MCP server change is invalid.",
+        ));
+    }
+
+    let mut next_server = incoming_obj.clone();
+    next_server.insert("transport".to_owned(), resolved_transport);
+    let next_val = Value::Object(next_server);
+
+    if servers.iter().any(|candidate| {
+        candidate.get("id").and_then(Value::as_str) != Some(server_id)
+            && candidate
+                .get("name")
+                .and_then(Value::as_str)
+                .is_some_and(|n| same_mcp_server_name(n, server_name))
+    }) {
+        return Err(V3Response::error(
+            400,
+            "mcp_duplicate_name",
+            "The MCP server change is invalid.",
+        ));
+    }
+
+    let mut out = Vec::with_capacity(servers.len() + 1);
+    let mut replaced = false;
+    for candidate in servers {
+        if candidate.get("id").and_then(Value::as_str) == Some(server_id) {
+            out.push(next_val.clone());
+            replaced = true;
+        } else {
+            out.push(candidate.clone());
+        }
+    }
+    if !replaced {
+        out.push(next_val);
+    }
+    Ok(out)
+}
+
+fn remove_mcp_server_definition(
+    servers: &[Value],
+    server_id: &str,
+) -> Result<Vec<Value>, V3Response> {
+    let next: Vec<Value> = servers
+        .iter()
+        .filter(|s| s.get("id").and_then(Value::as_str) != Some(server_id))
+        .cloned()
+        .collect();
+    if next.len() == servers.len() {
+        return Err(V3Response::error(
+            404,
+            "mcp_server_not_found",
+            "MCP server not found.",
+        ));
+    }
+    Ok(next)
+}
+
+fn apply_conditional_project_mcp_edit(
+    servers: &[Value],
+    server_id: &str,
+    expected: &Value,
+    desired: &Value,
+) -> Result<Vec<Value>, V3Response> {
+    let invalid_id =
+        |val: &Value| !val.is_null() && val.get("id").and_then(Value::as_str) != Some(server_id);
+    if (expected.is_null() && desired.is_null()) || invalid_id(expected) || invalid_id(desired) {
+        return Err(V3Response::error(
+            400,
+            "mcp_invalid_conditional_edit",
+            "The MCP server change is invalid.",
+        ));
+    }
+    let current = servers
+        .iter()
+        .find(|s| s.get("id").and_then(Value::as_str) == Some(server_id));
+    let public_current = current.map(redact_mcp_server).unwrap_or(Value::Null);
+    if &public_current != expected {
+        return Err(V3Response::error(
+            409,
+            "mcp_project_edit_conflict",
+            "The project MCP server changed. Reload before saving.",
+        ));
+    }
+    if desired.is_null() {
+        remove_mcp_server_definition(servers, server_id)
+    } else {
+        upsert_mcp_server_definition(servers, desired)
+    }
+}
+
+fn edit_mcp_scope<F>(
+    db: &EmbeddedDb,
+    events: &crate::events::EventBus,
+    scope: &McpScope,
+    edit: F,
+) -> Result<(), V3Response>
+where
+    F: FnOnce(&[Value]) -> Result<Vec<Value>, V3Response>,
+{
+    match scope {
+        McpScope::Global => {
+            let before = read_global_mcp_servers(db)?;
+            let next = edit(&before)?;
+            if next == before {
+                return Ok(());
+            }
+            match db.update_shared_settings(&json!({ "mcpServers": next }), None, events) {
+                Ok(_) => Ok(()),
+                Err(SettingsUpdateError::Conflict { .. }) => Err(V3Response::error(
+                    409,
+                    "settings_conflict",
+                    "Settings version conflict.",
+                )),
+                Err(SettingsUpdateError::Invalid(msg)) => {
+                    Err(V3Response::error(400, "invalid_request", &msg))
+                }
+            }
+        }
+        McpScope::Project(pid) => match db.edit_project_mcp_servers(pid, edit) {
+            Ok(changed) => {
+                if changed {
+                    publish_remote_projects_changed(db, events);
+                }
+                Ok(())
+            }
+            Err(ProjectMcpEditError::NotFound) => Err(V3Response::error(
+                404,
+                "mcp_project_not_found",
+                "Project not found.",
+            )),
+            Err(ProjectMcpEditError::Database(msg)) => {
+                Err(V3Response::error(500, "database_error", &msg))
+            }
+            Err(ProjectMcpEditError::Caller(resp)) => Err(resp),
+        },
+    }
+}
+
 fn handle_mcp_settings_read(ctx: &V3DispatchContext<'_>) -> V3Response {
     let db = match ctx.require_db() {
         Ok(d) => d,
         Err(resp) => return resp,
     };
-    match db.settings() {
-        Ok(doc) => {
-            let servers = doc
-                .pointer("/settings/mcpServers")
-                .and_then(Value::as_array)
-                .map(|arr| arr.iter().map(redact_mcp_server).collect::<Vec<_>>())
-                .unwrap_or_default();
-            V3Response::json(200, json!({ "globalServers": servers, "projects": [] }))
+    match read_global_mcp_servers(db) {
+        Ok(servers) => {
+            let redacted: Vec<Value> = servers.iter().map(redact_mcp_server).collect();
+            V3Response::json(200, json!({ "servers": redacted }))
         }
-        Err(_) => V3Response::error(500, "database_error", "The host database read failed."),
+        Err(resp) => resp,
     }
 }
 
@@ -1059,24 +1378,170 @@ fn handle_mcp_settings_command(req: &V3Request<'_>, ctx: &V3DispatchContext<'_>)
         Ok(v) => v,
         Err(resp) => return resp,
     };
-    let servers = body.get("servers").cloned().unwrap_or_else(|| json!([]));
-    match db.update_shared_settings(&json!({ "mcpServers": servers }), None, ctx.events) {
-        Ok((merged, _)) => {
-            let redacted = merged
-                .get("mcpServers")
-                .and_then(Value::as_array)
-                .map(|arr| arr.iter().map(redact_mcp_server).collect::<Vec<_>>())
-                .unwrap_or_default();
-            V3Response::json(200, json!({ "globalServers": redacted, "projects": [] }))
+    let _guard = mcp_command_lock().lock().unwrap_or_else(|p| p.into_inner());
+    let Some(kind) = body.get("kind").and_then(Value::as_str) else {
+        return V3Response::error(400, "invalid_request", "kind is required.");
+    };
+
+    let op_res = match kind {
+        "upsert" => {
+            let scope = match parse_mcp_scope(body.get("scope"), false) {
+                Ok(s) => s,
+                Err(resp) => return resp,
+            };
+            let Some(server) = body.get("server").filter(|v| v.is_object()) else {
+                return V3Response::error(400, "invalid_request", "server is required.");
+            };
+            edit_mcp_scope(db, ctx.events, &scope, |servers| {
+                upsert_mcp_server_definition(servers, server)
+            })
         }
-        Err(SettingsUpdateError::Conflict { .. }) => {
-            V3Response::error(409, "settings_conflict", "Settings version conflict.")
+        "remove" => {
+            let scope = match parse_mcp_scope(body.get("scope"), false) {
+                Ok(s) => s,
+                Err(resp) => return resp,
+            };
+            let Some(server_id) = body
+                .get("serverId")
+                .and_then(Value::as_str)
+                .filter(|s| !s.is_empty())
+            else {
+                return V3Response::error(400, "invalid_request", "serverId is required.");
+            };
+            edit_mcp_scope(db, ctx.events, &scope, |servers| {
+                remove_mcp_server_definition(servers, server_id)
+            })
         }
-        Err(SettingsUpdateError::Invalid(msg)) => V3Response::error(400, "invalid_request", &msg),
+        "move" => {
+            let source = match parse_mcp_scope(body.get("source"), false) {
+                Ok(s) => s,
+                Err(resp) => return resp,
+            };
+            let destination = match parse_mcp_scope(body.get("destination"), false) {
+                Ok(s) => s,
+                Err(resp) => return resp,
+            };
+            if source == destination {
+                return V3Response::error(
+                    400,
+                    "mcp_same_scope",
+                    "The MCP server change is invalid.",
+                );
+            }
+            let Some(server_id) = body
+                .get("serverId")
+                .and_then(Value::as_str)
+                .filter(|s| !s.is_empty())
+            else {
+                return V3Response::error(400, "invalid_request", "serverId is required.");
+            };
+            let (source_servers, _) = match read_mcp_scope(db, &source) {
+                Ok(s) => s,
+                Err(resp) => return resp,
+            };
+            let Some(server) = source_servers
+                .iter()
+                .find(|s| s.get("id").and_then(Value::as_str) == Some(server_id))
+                .cloned()
+            else {
+                return V3Response::error(404, "mcp_server_not_found", "MCP server not found.");
+            };
+            if server.get("transport").is_some_and(contains_mcp_redaction) {
+                return V3Response::error(
+                    400,
+                    "mcp_redaction_without_existing_secret",
+                    "The MCP server change is invalid.",
+                );
+            }
+            let server_name = server.get("name").and_then(Value::as_str).unwrap_or("");
+            if let Err(resp) = edit_mcp_scope(db, ctx.events, &destination, |dest_servers| {
+                if let Some(same_id) = dest_servers
+                    .iter()
+                    .find(|c| c.get("id").and_then(Value::as_str) == Some(server_id))
+                {
+                    if same_id != &server {
+                        return Err(V3Response::error(
+                            400,
+                            "mcp_duplicate_id",
+                            "The MCP server change is invalid.",
+                        ));
+                    }
+                    return Ok(dest_servers.to_vec());
+                }
+                if dest_servers.iter().any(|c| {
+                    c.get("id").and_then(Value::as_str) != Some(server_id)
+                        && c.get("name")
+                            .and_then(Value::as_str)
+                            .is_some_and(|n| same_mcp_server_name(n, server_name))
+                }) {
+                    return Err(V3Response::error(
+                        400,
+                        "mcp_duplicate_name",
+                        "The MCP server change is invalid.",
+                    ));
+                }
+                let mut next = dest_servers.to_vec();
+                next.push(server.clone());
+                Ok(next)
+            }) {
+                return resp;
+            }
+            edit_mcp_scope(db, ctx.events, &source, |src_servers| {
+                let Some(current) = src_servers
+                    .iter()
+                    .find(|c| c.get("id").and_then(Value::as_str) == Some(server_id))
+                else {
+                    return Ok(src_servers.to_vec());
+                };
+                if current != &server {
+                    return Err(V3Response::error(
+                        409,
+                        "mcp_move_conflict",
+                        "The source MCP server changed during the move.",
+                    ));
+                }
+                remove_mcp_server_definition(src_servers, server_id)
+            })
+        }
+        "compare-and-set-project" => {
+            let scope = match parse_mcp_scope(body.get("scope"), true) {
+                Ok(s) => s,
+                Err(resp) => return resp,
+            };
+            let Some(server_id) = body
+                .get("serverId")
+                .and_then(Value::as_str)
+                .filter(|s| !s.is_empty())
+            else {
+                return V3Response::error(400, "invalid_request", "serverId is required.");
+            };
+            let expected = body.get("expected").cloned().unwrap_or(Value::Null);
+            let desired = body.get("desired").cloned().unwrap_or(Value::Null);
+            edit_mcp_scope(db, ctx.events, &scope, |servers| {
+                apply_conditional_project_mcp_edit(servers, server_id, &expected, &desired)
+            })
+        }
+        _ => {
+            return V3Response::error(400, "invalid_request", "Unknown MCP settings command kind.");
+        }
+    };
+    if let Err(resp) = op_res {
+        return resp;
+    }
+    match read_global_mcp_servers(db) {
+        Ok(servers) => {
+            let redacted: Vec<Value> = servers.iter().map(redact_mcp_server).collect();
+            V3Response::json(200, json!({ "servers": redacted }))
+        }
+        Err(resp) => resp,
     }
 }
 
 fn handle_mcp_settings_operation(req: &V3Request<'_>, ctx: &V3DispatchContext<'_>) -> V3Response {
+    let db = match ctx.require_db() {
+        Ok(d) => d,
+        Err(resp) => return resp,
+    };
     let body = match req.json_body() {
         Ok(v) => v,
         Err(resp) => return resp,
@@ -1084,17 +1549,170 @@ fn handle_mcp_settings_operation(req: &V3Request<'_>, ctx: &V3DispatchContext<'_
     let Some(kind) = body.get("kind").and_then(Value::as_str) else {
         return V3Response::error(400, "invalid_request", "kind is required.");
     };
-    let method = match kind {
-        "probe" => "probeMcpServer",
-        "oauth-status" => "getMcpOauthStatus",
-        "oauth-begin" => "beginMcpServerOauth",
-        "oauth-wait" | "oauth-complete" => "waitMcpServerOauth",
-        "oauth-clear" => "clearMcpServerOauth",
-        _ => return V3Response::error(400, "invalid_request", "Unknown MCP settings operation."),
+    let scope = match parse_mcp_scope(body.get("scope"), false) {
+        Ok(s) => s,
+        Err(resp) => return resp,
     };
-    match ctx.call_supervisor(method, body.clone()) {
-        Ok(result) => V3Response::json(200, json!({ "kind": kind, "result": result })),
-        Err(resp) => resp,
+    let resolve_server = |servers: &[Value], sid: &str| -> Result<Value, V3Response> {
+        servers
+            .iter()
+            .find(|s| s.get("id").and_then(Value::as_str) == Some(sid))
+            .cloned()
+            .ok_or_else(|| V3Response::error(404, "mcp_server_not_found", "MCP server not found."))
+    };
+    let (servers, project_location) = match read_mcp_scope(db, &scope) {
+        Ok(res) => res,
+        Err(resp) => return resp,
+    };
+
+    match kind {
+        "probe" => {
+            let Some(server_id) = body.get("serverId").and_then(Value::as_str) else {
+                return V3Response::error(400, "invalid_request", "serverId is required.");
+            };
+            let server = match resolve_server(&servers, server_id) {
+                Ok(s) => s,
+                Err(resp) => return resp,
+            };
+            let mut params = Map::new();
+            params.insert("server".to_owned(), server);
+            if let Some(loc) = project_location {
+                params.insert("projectLocation".to_owned(), loc);
+            }
+            match ctx.call_supervisor("probeMcpServer", Value::Object(params)) {
+                Ok(result) => V3Response::json(200, json!({ "kind": "probe", "result": result })),
+                Err(resp) => resp,
+            }
+        }
+        "oauth-status" => {
+            let mut params = Map::new();
+            if let Some(loc) = project_location {
+                params.insert("projectLocation".to_owned(), loc);
+            }
+            let status = match ctx.call_supervisor("getMcpOauthStatus", Value::Object(params)) {
+                Ok(v) => v,
+                Err(resp) => return resp,
+            };
+            let authenticated: HashSet<&str> = status
+                .get("authenticatedUrls")
+                .and_then(Value::as_array)
+                .map(|arr| arr.iter().filter_map(Value::as_str).collect())
+                .unwrap_or_default();
+            let ids: Vec<Value> = servers
+                .iter()
+                .filter_map(|server| {
+                    let endpoint = mcp_endpoint_url(server)?;
+                    if authenticated.contains(endpoint) {
+                        server.get("id").cloned()
+                    } else {
+                        None
+                    }
+                })
+                .collect();
+            V3Response::json(
+                200,
+                json!({ "kind": "oauth-status", "authenticatedServerIds": ids }),
+            )
+        }
+        "oauth-begin" => {
+            let Some(server_id) = body.get("serverId").and_then(Value::as_str) else {
+                return V3Response::error(400, "invalid_request", "serverId is required.");
+            };
+            let server = match resolve_server(&servers, server_id) {
+                Ok(s) => s,
+                Err(resp) => return resp,
+            };
+            let mut params = Map::new();
+            params.insert("server".to_owned(), server);
+            if let Some(loc) = project_location {
+                params.insert("projectLocation".to_owned(), loc);
+            }
+            match ctx.call_supervisor("beginMcpServerOauth", Value::Object(params)) {
+                Ok(result) => {
+                    V3Response::json(200, json!({ "kind": "oauth-begin", "result": result }))
+                }
+                Err(resp) => resp,
+            }
+        }
+        "oauth-wait" => {
+            let Some(flow_id) = body.get("flowId").and_then(Value::as_str) else {
+                return V3Response::error(400, "invalid_request", "flowId is required.");
+            };
+            let mut params = Map::new();
+            params.insert("flowId".to_owned(), json!(flow_id));
+            if let Some(loc) = project_location {
+                params.insert("projectLocation".to_owned(), loc);
+            }
+            match ctx.call_supervisor("waitMcpServerOauth", Value::Object(params)) {
+                Ok(result) => {
+                    V3Response::json(200, json!({ "kind": "oauth-wait", "result": result }))
+                }
+                Err(resp) => resp,
+            }
+        }
+        "oauth-complete" => {
+            let Some(server_id) = body.get("serverId").and_then(Value::as_str) else {
+                return V3Response::error(400, "invalid_request", "serverId is required.");
+            };
+            let Some(flow_id) = body.get("flowId").and_then(Value::as_str) else {
+                return V3Response::error(400, "invalid_request", "flowId is required.");
+            };
+            let Some(callback_url) = body.get("callbackUrl").and_then(Value::as_str) else {
+                return V3Response::error(400, "invalid_request", "callbackUrl is required.");
+            };
+            let server = match resolve_server(&servers, server_id) {
+                Ok(s) => s,
+                Err(resp) => return resp,
+            };
+            let Some(server_url) = mcp_endpoint_url(&server) else {
+                return V3Response::error(
+                    400,
+                    "mcp_oauth_transport_unsupported",
+                    "This MCP server does not support OAuth.",
+                );
+            };
+            let mut params = Map::new();
+            params.insert("flowId".to_owned(), json!(flow_id));
+            params.insert(
+                "callback".to_owned(),
+                json!({ "url": callback_url, "serverUrl": server_url }),
+            );
+            if let Some(loc) = project_location {
+                params.insert("projectLocation".to_owned(), loc);
+            }
+            match ctx.call_supervisor("waitMcpServerOauth", Value::Object(params)) {
+                Ok(result) => {
+                    V3Response::json(200, json!({ "kind": "oauth-complete", "result": result }))
+                }
+                Err(resp) => resp,
+            }
+        }
+        "oauth-clear" => {
+            let Some(server_id) = body.get("serverId").and_then(Value::as_str) else {
+                return V3Response::error(400, "invalid_request", "serverId is required.");
+            };
+            let server = match resolve_server(&servers, server_id) {
+                Ok(s) => s,
+                Err(resp) => return resp,
+            };
+            let Some(endpoint) = mcp_endpoint_url(&server) else {
+                return V3Response::error(
+                    400,
+                    "mcp_oauth_transport_unsupported",
+                    "This MCP server does not support OAuth.",
+                );
+            };
+            let mut params = Map::new();
+            params.insert("url".to_owned(), json!(endpoint));
+            if let Some(loc) = project_location {
+                params.insert("projectLocation".to_owned(), loc);
+            }
+            match ctx.call_supervisor("clearMcpServerOauth", Value::Object(params)) {
+                Ok(_) => V3Response::json(200, json!({ "kind": "oauth-clear" })),
+                Err(resp) => resp,
+            }
+        }
+        _ => V3Response::error(400, "invalid_request", "Unknown MCP settings operation."),
     }
 }
 
@@ -1266,11 +1884,19 @@ mod tests {
         assert!(env_helper["capabilities"]["catalogMutations"].is_object());
         assert!(env_helper["capabilities"]["flatThreadReorder"].is_object());
         assert!(env_helper["capabilities"]["threadHistoryResume"].is_object());
+        assert_eq!(
+            env_helper["capabilities"]["deviceWorkspace"],
+            json!({ "versions": [1] })
+        );
         assert!(env_helper["capabilities"]["experiments"].is_null());
 
         let (ctx_desktop, _) = test_ctx(&db, &auth, &events, "desktop");
         let env_desktop = build_environment_descriptor(&ctx_desktop);
         assert_eq!(env_desktop["hostMode"], json!("desktop"));
+        assert_eq!(
+            env_desktop["capabilities"]["deviceWorkspace"],
+            json!({ "versions": [1] })
+        );
         assert_eq!(env_helper["hostMode"], json!("helper"));
         assert!(env_desktop["capabilities"]["experiments"].is_null());
 
@@ -1320,5 +1946,236 @@ mod tests {
         assert!(status_body["windows"].is_array());
         assert!(status_body["wsl"].is_array());
         assert!(status_body["updatedAt"].is_string());
+    }
+
+    #[test]
+    fn mcp_settings_read_command_compare_and_set_project_and_move_round_trip() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let db = EmbeddedDb::open(&tmp.path().join("state.sqlite")).expect("db");
+        let auth = AuthStore::open(&tmp.path().join("auth.json"));
+        let events = EventBus::new();
+
+        db.upsert_project(
+            &json!({
+                "id": "smoke-project",
+                "name": "project",
+                "location": { "kind": "posix", "path": "/tmp/project" },
+                "createdAt": "2026-01-01T00:00:00.000Z"
+            }),
+            0,
+            &events,
+        )
+        .expect("project");
+
+        let (ctx, token) = test_ctx(&db, &auth, &events, "desktop");
+        let headers = vec![
+            ("authorization".to_owned(), format!("Bearer {token}")),
+            (
+                REMOTE_PROTOCOL_VERSION_HEADER.to_owned(),
+                crate::REMOTE_PROTOCOL_VERSION.to_string(),
+            ),
+        ];
+
+        // 1. compare-and-set-project adds smoke_external to project settings
+        let external_srv = json!({
+            "id": "srv-ext",
+            "name": "smoke_external",
+            "transport": {
+                "type": "stdio",
+                "command": "npx",
+                "args": ["-y", "smoke-ext"],
+                "env": { "API_KEY": "real-secret" }
+            }
+        });
+        let cas_add = serde_json::to_vec(&json!({
+            "kind": "compare-and-set-project",
+            "scope": { "kind": "project", "projectId": "smoke-project" },
+            "serverId": "srv-ext",
+            "expected": Value::Null,
+            "desired": external_srv,
+        }))
+        .expect("cas add body");
+        let cas_resp = dispatch_v3_api(
+            &V3Request {
+                method: "POST",
+                path: "/api/settings/mcp-servers/command",
+                query: &[],
+                headers: &headers,
+                body: &cas_add,
+            },
+            &ctx,
+        )
+        .expect("matched cas add");
+        assert_eq!(cas_resp.status, 200);
+        let cas_json: Value = serde_json::from_slice(&cas_resp.body).expect("cas json");
+        assert_eq!(cas_json, json!({ "servers": [] }));
+
+        // 2. GET /api/projects/smoke-project/settings returns smoke_external redacted
+        let proj_settings = dispatch_v3_api(
+            &V3Request {
+                method: "GET",
+                path: "/api/projects/smoke-project/settings",
+                query: &[],
+                headers: &headers,
+                body: &[],
+            },
+            &ctx,
+        )
+        .expect("matched project settings");
+        assert_eq!(proj_settings.status, 200);
+        let proj_json: Value = serde_json::from_slice(&proj_settings.body).expect("proj json");
+        assert_eq!(proj_json["mcpServers"][0]["name"], json!("smoke_external"));
+        assert_eq!(
+            proj_json["mcpServers"][0]["transport"]["env"]["API_KEY"],
+            json!("«redacted»")
+        );
+
+        // 3. Stale expected conflicts with 409 mcp_project_edit_conflict
+        let cas_conflict = serde_json::to_vec(&json!({
+            "kind": "compare-and-set-project",
+            "scope": { "kind": "project", "projectId": "smoke-project" },
+            "serverId": "srv-ext",
+            "expected": Value::Null,
+            "desired": external_srv,
+        }))
+        .expect("cas conflict body");
+        let conflict_resp = dispatch_v3_api(
+            &V3Request {
+                method: "POST",
+                path: "/api/settings/mcp-servers/command",
+                query: &[],
+                headers: &headers,
+                body: &cas_conflict,
+            },
+            &ctx,
+        )
+        .expect("matched cas conflict");
+        assert_eq!(conflict_resp.status, 409);
+
+        // 4. move project -> global, then GET /api/settings/mcp-servers, then upsert with «redacted» secret preserved
+        let move_body = serde_json::to_vec(&json!({
+            "kind": "move",
+            "source": { "kind": "project", "projectId": "smoke-project" },
+            "destination": { "kind": "global" },
+            "serverId": "srv-ext",
+        }))
+        .expect("move body");
+        let move_resp = dispatch_v3_api(
+            &V3Request {
+                method: "POST",
+                path: "/api/settings/mcp-servers/command",
+                query: &[],
+                headers: &headers,
+                body: &move_body,
+            },
+            &ctx,
+        )
+        .expect("matched move");
+        assert_eq!(move_resp.status, 200);
+        let move_json: Value = serde_json::from_slice(&move_resp.body).expect("move json");
+        assert_eq!(move_json["servers"][0]["name"], json!("smoke_external"));
+        assert_eq!(
+            move_json["servers"][0]["transport"]["env"]["API_KEY"],
+            json!("«redacted»")
+        );
+
+        let read_resp = dispatch_v3_api(
+            &V3Request {
+                method: "GET",
+                path: "/api/settings/mcp-servers",
+                query: &[],
+                headers: &headers,
+                body: &[],
+            },
+            &ctx,
+        )
+        .expect("matched read");
+        assert_eq!(read_resp.status, 200);
+        let read_json: Value = serde_json::from_slice(&read_resp.body).expect("read json");
+        assert_eq!(read_json["servers"][0]["id"], json!("srv-ext"));
+
+        let mut edited = read_json["servers"][0].clone();
+        edited["name"] = json!("smoke_external_renamed");
+        let upsert_body = serde_json::to_vec(&json!({
+            "kind": "upsert",
+            "scope": { "kind": "global" },
+            "server": edited,
+        }))
+        .expect("upsert body");
+        let upsert_resp = dispatch_v3_api(
+            &V3Request {
+                method: "POST",
+                path: "/api/settings/mcp-servers/command",
+                query: &[],
+                headers: &headers,
+                body: &upsert_body,
+            },
+            &ctx,
+        )
+        .expect("matched upsert");
+        assert_eq!(upsert_resp.status, 200);
+        let stored_global = read_global_mcp_servers(&db).expect("stored global");
+        assert_eq!(stored_global[0]["name"], json!("smoke_external_renamed"));
+        assert_eq!(
+            stored_global[0]["transport"]["env"]["API_KEY"],
+            json!("real-secret")
+        );
+
+        // 5. Move back to project, then delete via compare-and-set-project desired: null
+        let move_back = serde_json::to_vec(&json!({
+            "kind": "move",
+            "source": { "kind": "global" },
+            "destination": { "kind": "project", "projectId": "smoke-project" },
+            "serverId": "srv-ext",
+        }))
+        .expect("move back body");
+        let move_back_resp = dispatch_v3_api(
+            &V3Request {
+                method: "POST",
+                path: "/api/settings/mcp-servers/command",
+                query: &[],
+                headers: &headers,
+                body: &move_back,
+            },
+            &ctx,
+        )
+        .expect("matched move back");
+        assert_eq!(move_back_resp.status, 200);
+
+        let proj_settings_after = dispatch_v3_api(
+            &V3Request {
+                method: "GET",
+                path: "/api/projects/smoke-project/settings",
+                query: &[],
+                headers: &headers,
+                body: &[],
+            },
+            &ctx,
+        )
+        .expect("matched proj settings after");
+        let proj_after_json: Value =
+            serde_json::from_slice(&proj_settings_after.body).expect("proj after json");
+        let cas_del = serde_json::to_vec(&json!({
+            "kind": "compare-and-set-project",
+            "scope": { "kind": "project", "projectId": "smoke-project" },
+            "serverId": "srv-ext",
+            "expected": proj_after_json["mcpServers"][0],
+            "desired": Value::Null,
+        }))
+        .expect("cas del");
+        let del_resp = dispatch_v3_api(
+            &V3Request {
+                method: "POST",
+                path: "/api/settings/mcp-servers/command",
+                query: &[],
+                headers: &headers,
+                body: &cas_del,
+            },
+            &ctx,
+        )
+        .expect("matched cas del");
+        assert_eq!(del_resp.status, 200);
+        let proj_raw_final = read_project_raw(&db, "smoke-project").expect("final project");
+        assert_eq!(proj_raw_final["mcpServers"], json!([]));
     }
 }

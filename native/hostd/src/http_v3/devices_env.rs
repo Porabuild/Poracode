@@ -223,9 +223,22 @@ fn handle_device_session_call(
     method: &str,
     body: Option<Value>,
 ) -> V3Response {
-    let bridge = match require_device_bridge(ctx) {
-        Ok(b) => b,
-        Err(resp) => return resp,
+    let bridge = match ctx.supervisor_bridge {
+        Some(bridge) => bridge,
+        None if matches!(method, "deviceFrame" | "deviceInspect" | "deviceAction") => {
+            return V3Response::error(
+                410,
+                "device_session_expired",
+                "Device session has expired or is not attached.",
+            );
+        }
+        None => {
+            return V3Response::error(
+                501,
+                "device_workspace_unavailable",
+                "This host does not provide a device workspace.",
+            );
+        }
     };
     let thread_id = match V3DispatchContext::path_param(params, "threadId") {
         Ok(id) => id,
@@ -727,5 +740,110 @@ mod tests {
         )
         .expect("matched");
         assert_eq!(r.status, 501);
+    }
+
+    #[test]
+    fn device_workspace_v1_advertised_and_unattached_leases_return_410_session_expired() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let db = EmbeddedDb::open(&tmp.path().join("state.sqlite")).expect("db");
+        let auth = AuthStore::open(&tmp.path().join("auth.json"));
+        let events = EventBus::new();
+        let (pairing, _, _) = auth
+            .mint_pairing_with_options(
+                crate::auth::PairingOptions {
+                    scopes: OPERATOR_SCOPES.iter().map(|s| (*s).to_owned()).collect(),
+                    label: None,
+                    ttl_ms: crate::auth::PAIRING_TTL_MS,
+                    ephemeral: false,
+                    session_ttl_ms: None,
+                },
+                false,
+            )
+            .expect("mint");
+        let token = auth
+            .exchange_pairing(&pairing, None, None)
+            .expect("exchange")["accessToken"]
+            .as_str()
+            .expect("tok")
+            .to_owned();
+
+        let ctx = V3DispatchContext {
+            owner_generation: "gen-1",
+            desktop_id: "desk-1",
+            host_label: "Host",
+            host_mode: "desktop",
+            app_version: "1.0.0",
+            http_base_url: "http://127.0.0.1:8080",
+            ws_base_url: "ws://127.0.0.1:8080/ws",
+            direct_loopback_peer: true,
+            db: Some(&db),
+            auth: Some(&auth),
+            events: &events,
+            native_supervisor: None,
+            supervisor_bridge: None,
+            supervisor_sessions: None,
+            provider_dispatcher: None,
+            base_dir: None,
+            durable: None,
+            uploads: None,
+            local_images: None,
+            image_store: None,
+            child_media: None,
+            uptime_ms: 0,
+            requests_total: 0,
+            ws_active: 0,
+            helpers: None,
+        };
+
+        let env = super::super::session::build_environment_descriptor(&ctx);
+        assert_eq!(
+            env["capabilities"]["deviceWorkspace"]["versions"],
+            json!([1])
+        );
+
+        let headers = vec![
+            ("authorization".to_owned(), format!("Bearer {token}")),
+            (
+                REMOTE_PROTOCOL_VERSION_HEADER.to_owned(),
+                crate::REMOTE_PROTOCOL_VERSION.to_string(),
+            ),
+        ];
+
+        for (method, path, body) in [
+            (
+                "GET",
+                "/api/threads/smoke-unattached-thread/devices/smoke-unattached-session/frame",
+                b"".as_slice(),
+            ),
+            (
+                "GET",
+                "/api/threads/smoke-unattached-thread/devices/smoke-unattached-session/accessibility",
+                b"".as_slice(),
+            ),
+            (
+                "POST",
+                "/api/threads/smoke-unattached-thread/devices/smoke-unattached-session/actions",
+                br#"{"kind":"key","key":"home"}"#.as_slice(),
+            ),
+        ] {
+            let resp = dispatch_v3_api(
+                &V3Request {
+                    method,
+                    path,
+                    query: &[],
+                    headers: &headers,
+                    body,
+                },
+                &ctx,
+            )
+            .expect("matched device route");
+            assert_eq!(resp.status, 410, "{method} {path}");
+            let parsed: Value = serde_json::from_slice(&resp.body).expect("json");
+            assert_eq!(
+                parsed["error"]["code"],
+                json!("device_session_expired"),
+                "{method} {path}: {parsed}"
+            );
+        }
     }
 }

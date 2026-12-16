@@ -1392,6 +1392,29 @@ fn persist_and_prepare_thread_start(
     Ok(Value::Object(launch))
 }
 
+fn parse_fork_command_params(
+    body: &Value,
+) -> Result<(&str, &str, Option<&str>), (&'static str, &'static str)> {
+    let source_thread_id = body
+        .get("sourceThreadId")
+        .and_then(Value::as_str)
+        .filter(|s| !s.trim().is_empty())
+        .ok_or(("invalid_request", "sourceThreadId is required."))?;
+    let title = body
+        .get("title")
+        .and_then(Value::as_str)
+        .filter(|s| !s.trim().is_empty())
+        .ok_or(("invalid_request", "title is required."))?;
+    let through_item_id = match body.get("throughItemId").filter(|v| !v.is_null()) {
+        Some(v) => Some(v.as_str().filter(|s| !s.trim().is_empty()).ok_or((
+            "invalid_request",
+            "throughItemId must be a non-empty string.",
+        ))?),
+        None => None,
+    };
+    Ok((source_thread_id, title, through_item_id))
+}
+
 fn handle_thread_command(
     req: &V3Request<'_>,
     ctx: &V3DispatchContext<'_>,
@@ -2038,37 +2061,50 @@ fn handle_thread_command(
                     Err(err) => return V3Response::error(500, "database_error", &err.message),
                 }
             }
+            let fail_cmd = |status: u16| {
+                if let Some(ref cid) = cmd_id {
+                    let _ = db.execute_op(
+                        "fail_remote_command",
+                        &json!({ "commandId": cid, "response": json!({ "status": status }) }),
+                    );
+                }
+            };
             if kind == "create" {
                 let Some(project_id) = body.get("projectId").and_then(Value::as_str) else {
-                    if let Some(ref cid) = cmd_id {
-                        let _ = db.execute_op(
-                            "fail_remote_command",
-                            &json!({ "commandId": cid, "response": json!({ "status": 400 }) }),
-                        );
-                    }
+                    fail_cmd(400);
                     return V3Response::error(400, "invalid_request", "projectId is required.");
                 };
                 if !db.project_exists(project_id) {
-                    if let Some(ref cid) = cmd_id {
-                        let _ = db.execute_op(
-                            "fail_remote_command",
-                            &json!({ "commandId": cid, "response": json!({ "status": 404 }) }),
-                        );
-                    }
+                    fail_cmd(404);
                     return V3Response::error(404, "project_not_found", "Project not found.");
                 }
                 if db.thread_exists(thread_id) {
-                    if let Some(ref cid) = cmd_id {
-                        let _ = db.execute_op(
-                            "fail_remote_command",
-                            &json!({ "commandId": cid, "response": json!({ "status": 409 }) }),
-                        );
-                    }
+                    fail_cmd(409);
                     return V3Response::error(
                         409,
                         "thread_already_exists",
                         "A thread with this id already exists.",
                     );
+                }
+            } else if kind == "fork" {
+                let (source_thread_id, _, _) = match parse_fork_command_params(&body) {
+                    Ok(parsed) => parsed,
+                    Err((code, msg)) => {
+                        fail_cmd(400);
+                        return V3Response::error(400, code, msg);
+                    }
+                };
+                if db.thread_exists(thread_id) {
+                    fail_cmd(409);
+                    return V3Response::error(
+                        409,
+                        "thread_already_exists",
+                        "A thread with this id already exists.",
+                    );
+                }
+                if !db.thread_exists(source_thread_id) {
+                    fail_cmd(404);
+                    return V3Response::error(404, "thread_not_found", "Source thread not found.");
                 }
             }
             if let Some(bridge) = ctx.supervisor_bridge {
@@ -2199,13 +2235,77 @@ fn handle_thread_command(
                         return V3Response::json(200, out);
                     }
                     Err(msg) => {
+                        fail_cmd(400);
+                        return V3Response::error(400, "invalid_thread", &msg);
+                    }
+                }
+            }
+            if kind == "fork" {
+                let (source_thread_id, title, through_item_id) =
+                    match parse_fork_command_params(&body) {
+                        Ok(parsed) => parsed,
+                        Err((code, msg)) => {
+                            fail_cmd(400);
+                            return V3Response::error(400, code, msg);
+                        }
+                    };
+                let now_ms = std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .map(|d| i64::try_from(d.as_millis()).unwrap_or(0))
+                    .unwrap_or(0);
+                match db.fork_thread(
+                    thread_id,
+                    source_thread_id,
+                    title,
+                    through_item_id,
+                    -now_ms,
+                    ctx.events,
+                ) {
+                    Ok(stored) => {
+                        let out = json!({ "ok": true, "thread": stored });
                         if let Some(ref cid) = cmd_id {
                             let _ = db.execute_op(
-                                "fail_remote_command",
-                                &json!({ "commandId": cid, "response": json!({ "status": 400 }) }),
+                                "complete_remote_command",
+                                &json!({ "commandId": cid, "response": out }),
                             );
                         }
+                        ctx.events.publish(json!({
+                            "type": "remote-threads-changed",
+                            "threadIds": [thread_id],
+                        }));
+                        return V3Response::json(200, out);
+                    }
+                    Err(crate::db::ForkThreadError::AlreadyExists) => {
+                        fail_cmd(409);
+                        return V3Response::error(
+                            409,
+                            "thread_already_exists",
+                            "A thread with this id already exists.",
+                        );
+                    }
+                    Err(crate::db::ForkThreadError::SourceNotFound) => {
+                        fail_cmd(404);
+                        return V3Response::error(
+                            404,
+                            "thread_not_found",
+                            "Source thread not found.",
+                        );
+                    }
+                    Err(crate::db::ForkThreadError::ItemNotFound) => {
+                        fail_cmd(404);
+                        return V3Response::error(
+                            404,
+                            "item_not_found",
+                            "Target fork item was not found in source thread.",
+                        );
+                    }
+                    Err(crate::db::ForkThreadError::Invalid(msg)) => {
+                        fail_cmd(400);
                         return V3Response::error(400, "invalid_thread", &msg);
+                    }
+                    Err(crate::db::ForkThreadError::Db(msg)) => {
+                        fail_cmd(500);
+                        return V3Response::error(500, "database_error", &msg);
                     }
                 }
             }
@@ -3037,5 +3137,307 @@ mod tests {
         assert_eq!(decode_completed_turn_cursor(&encoded), Some(250));
         assert_eq!(decode_completed_turn_cursor("ct1.42"), Some(42));
         assert_eq!(decode_completed_turn_cursor("bad"), None);
+    }
+
+    #[test]
+    fn thread_command_fork_truncates_items_and_turns_and_preserves_source() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let db = EmbeddedDb::open(&tmp.path().join("state.sqlite")).expect("db");
+        let auth = AuthStore::open(&tmp.path().join("auth.json"));
+        let events = EventBus::new();
+
+        let (pairing, _, _) = auth
+            .mint_pairing_with_options(
+                crate::auth::PairingOptions {
+                    scopes: OPERATOR_SCOPES.iter().map(|s| (*s).to_owned()).collect(),
+                    label: None,
+                    ttl_ms: crate::auth::PAIRING_TTL_MS,
+                    ephemeral: false,
+                    session_ttl_ms: None,
+                },
+                false,
+            )
+            .expect("mint");
+        let token = auth
+            .exchange_pairing(&pairing, None, None)
+            .expect("exchange")["accessToken"]
+            .as_str()
+            .expect("token")
+            .to_owned();
+
+        db.upsert_project(
+            &json!({
+                "id": "p1",
+                "name": "Repo",
+                "location": { "kind": "posix", "path": "/tmp/repo" },
+                "createdAt": "2026-01-01T00:00:00.000Z"
+            }),
+            0,
+            &events,
+        )
+        .expect("project");
+        db.upsert_thread(
+            &json!({
+                "id": "smoke-fork-source",
+                "projectId": "p1",
+                "title": "Fork smoke source",
+                "agentKind": "codex",
+                "config": { "model": "smoke-model" },
+                "status": "inactive",
+                "attention": "none",
+                "canResumeWithConfig": true,
+                "sessionRef": { "providerSessionId": "sess-src" },
+                "archived": false,
+                "done": false,
+                "starred": false,
+                "presentationMode": "gui",
+                "createdAt": "2026-01-01T00:00:00.000Z",
+                "updatedAt": "2026-01-01T00:00:00.000Z"
+            }),
+            0,
+            &events,
+        )
+        .expect("source thread");
+        db.execute_op(
+            "replace_thread_runtime_items",
+            &json!({
+                "threadId": "smoke-fork-source",
+                "items": [
+                    {
+                        "id": "fork-user-1",
+                        "type": "user_message",
+                        "state": "completed",
+                        "payload": { "content": [{ "kind": "text", "text": "First source prompt" }] },
+                        "streams": {}
+                    },
+                    {
+                        "id": "fork-answer-1",
+                        "type": "assistant_message",
+                        "state": "completed",
+                        "streams": { "assistant_text": "First source answer" }
+                    },
+                    {
+                        "id": "fork-user-2",
+                        "type": "user_message",
+                        "state": "completed",
+                        "payload": { "content": [{ "kind": "text", "text": "Later source prompt" }] },
+                        "streams": {}
+                    },
+                    {
+                        "id": "fork-answer-2",
+                        "type": "assistant_message",
+                        "state": "completed",
+                        "streams": { "assistant_text": "Later source answer" }
+                    }
+                ]
+            }),
+        )
+        .expect("seed items");
+        db.execute_op(
+            "replace_thread_completed_turns",
+            &json!({
+                "threadId": "smoke-fork-source",
+                "turns": [
+                    {
+                        "startedAt": "2026-10-20T10:01:00.000Z",
+                        "endedAt": "2026-10-20T10:01:02.000Z",
+                        "anchorItemId": "fork-answer-1"
+                    },
+                    {
+                        "startedAt": "2026-10-20T10:02:00.000Z",
+                        "endedAt": "2026-10-20T10:02:02.000Z",
+                        "anchorItemId": "fork-answer-2"
+                    }
+                ]
+            }),
+        )
+        .expect("seed turns");
+
+        let ctx = V3DispatchContext {
+            owner_generation: "gen-1",
+            desktop_id: "desk-1",
+            host_label: "Host",
+            host_mode: "desktop",
+            app_version: "1.0.0",
+            http_base_url: "http://127.0.0.1:8080",
+            ws_base_url: "ws://127.0.0.1:8080/ws",
+            direct_loopback_peer: true,
+            db: Some(&db),
+            auth: Some(&auth),
+            events: &events,
+            native_supervisor: None,
+            supervisor_bridge: None,
+            supervisor_sessions: None,
+            provider_dispatcher: None,
+            base_dir: None,
+            durable: None,
+            uploads: None,
+            local_images: None,
+            image_store: None,
+            child_media: None,
+            uptime_ms: 0,
+            requests_total: 0,
+            ws_active: 0,
+            helpers: None,
+        };
+
+        let headers = vec![
+            ("authorization".to_owned(), format!("Bearer {token}")),
+            (
+                REMOTE_PROTOCOL_VERSION_HEADER.to_owned(),
+                crate::REMOTE_PROTOCOL_VERSION.to_string(),
+            ),
+            (REMOTE_COMMAND_ID_HEADER.to_owned(), "cmd-fork-1".to_owned()),
+        ];
+        let fork_body = serde_json::to_vec(&json!({
+            "kind": "fork",
+            "sourceThreadId": "smoke-fork-source",
+            "throughItemId": "fork-answer-1",
+            "title": "Forked from answer 1"
+        }))
+        .expect("fork json");
+        let fork_resp = dispatch_v3_api(
+            &V3Request {
+                method: "POST",
+                path: "/api/threads/fork-thread-1/command",
+                query: &[],
+                headers: &headers,
+                body: &fork_body,
+            },
+            &ctx,
+        )
+        .expect("fork matched");
+        assert_eq!(
+            fork_resp.status,
+            200,
+            "{}",
+            String::from_utf8_lossy(&fork_resp.body)
+        );
+        let fork_json: Value = serde_json::from_slice(&fork_resp.body).expect("fork resp json");
+        assert_eq!(fork_json["ok"], json!(true));
+        assert_eq!(
+            fork_json["thread"]["forkedFrom"]["threadId"],
+            json!("smoke-fork-source")
+        );
+        assert_eq!(
+            fork_json["thread"]["forkedFrom"]["throughItemId"],
+            json!("fork-answer-1")
+        );
+        assert_eq!(
+            fork_json["thread"]["forkedFrom"]["inheritedTurnCount"],
+            json!(1)
+        );
+        assert_eq!(fork_json["thread"]["canResumeWithConfig"], json!(true));
+        assert!(fork_json["thread"].get("sessionRef").is_none());
+
+        // Idempotent replay returns the same 200 response.
+        let replay_resp = dispatch_v3_api(
+            &V3Request {
+                method: "POST",
+                path: "/api/threads/fork-thread-1/command",
+                query: &[],
+                headers: &headers,
+                body: &fork_body,
+            },
+            &ctx,
+        )
+        .expect("replay matched");
+        assert_eq!(replay_resp.status, 200);
+        assert_eq!(replay_resp.body, fork_resp.body);
+
+        // Verify forked history has only the kept prefix and source history is unchanged.
+        let hist_headers = vec![
+            ("authorization".to_owned(), format!("Bearer {token}")),
+            (
+                REMOTE_PROTOCOL_VERSION_HEADER.to_owned(),
+                crate::REMOTE_PROTOCOL_VERSION.to_string(),
+            ),
+        ];
+        let hist_query = vec![
+            ("reads".to_owned(), "bounded-v1".to_owned()),
+            ("notices".to_owned(), "v1".to_owned()),
+        ];
+        let fork_hist = dispatch_v3_api(
+            &V3Request {
+                method: "GET",
+                path: "/api/threads/fork-thread-1/history",
+                query: &hist_query,
+                headers: &hist_headers,
+                body: &[],
+            },
+            &ctx,
+        )
+        .expect("fork hist matched");
+        assert_eq!(fork_hist.status, 200);
+        let fork_hist_json: Value = serde_json::from_slice(&fork_hist.body).expect("fork hist");
+        let fork_item_ids: Vec<&str> = fork_hist_json["runtimeItems"]
+            .as_array()
+            .expect("fork items")
+            .iter()
+            .filter_map(|i| i.get("id").and_then(Value::as_str))
+            .collect();
+        assert_eq!(fork_item_ids, vec!["fork-user-1", "fork-answer-1"]);
+        assert_eq!(
+            fork_hist_json["completedTurns"]
+                .as_array()
+                .expect("fork turns")
+                .len(),
+            1
+        );
+
+        let src_hist = dispatch_v3_api(
+            &V3Request {
+                method: "GET",
+                path: "/api/threads/smoke-fork-source/history",
+                query: &hist_query,
+                headers: &hist_headers,
+                body: &[],
+            },
+            &ctx,
+        )
+        .expect("src hist matched");
+        assert_eq!(src_hist.status, 200);
+        let src_hist_json: Value = serde_json::from_slice(&src_hist.body).expect("src hist");
+        let src_item_ids: Vec<&str> = src_hist_json["runtimeItems"]
+            .as_array()
+            .expect("src items")
+            .iter()
+            .filter_map(|i| i.get("id").and_then(Value::as_str))
+            .collect();
+        assert_eq!(
+            src_item_ids,
+            vec![
+                "fork-user-1",
+                "fork-answer-1",
+                "fork-user-2",
+                "fork-answer-2"
+            ]
+        );
+
+        // Missing throughItemId returns 404 item_not_found.
+        let mut missing_headers = hist_headers;
+        missing_headers.push((
+            REMOTE_COMMAND_ID_HEADER.to_owned(),
+            "cmd-fork-missing-item".to_owned(),
+        ));
+        let missing_body = serde_json::to_vec(&json!({
+            "kind": "fork",
+            "sourceThreadId": "smoke-fork-source",
+            "throughItemId": "no-such-item",
+            "title": "Bad fork"
+        }))
+        .expect("missing json");
+        let missing_resp = dispatch_v3_api(
+            &V3Request {
+                method: "POST",
+                path: "/api/threads/fork-thread-missing/command",
+                query: &[],
+                headers: &missing_headers,
+                body: &missing_body,
+            },
+            &ctx,
+        )
+        .expect("missing matched");
+        assert_eq!(missing_resp.status, 404);
     }
 }

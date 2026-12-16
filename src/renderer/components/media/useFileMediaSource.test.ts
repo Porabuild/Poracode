@@ -154,4 +154,58 @@ describe("editor media source ownership", () => {
     expect(refreshed.release).toHaveBeenCalledOnce();
     expect(vi.getTimerCount()).toBe(0);
   });
+
+  it("keeps the active source mounted during same-file reload and skips redundant watcher catch-up", async () => {
+    vi.useFakeTimers();
+    const first = { ...source("first"), modifiedAtMs: 100 };
+    const second = { ...source("second"), modifiedAtMs: 200 };
+    const third = { ...source("third"), modifiedAtMs: 300 };
+    let resolveSecond!: (value: EditorMediaSource) => void;
+    let resolveThird!: (value: EditorMediaSource) => void;
+    vi.mocked(createEditorMediaSource)
+      .mockResolvedValueOnce(first)
+      .mockImplementationOnce(
+        () =>
+          new Promise((resolve) => {
+            resolveSecond = resolve;
+          }),
+      )
+      .mockImplementationOnce(
+        () =>
+          new Promise((resolve) => {
+            resolveThird = resolve;
+          }),
+      );
+    const screen = renderHook(
+      ({ version, reload }) => useFileMediaSource(location, "tone.wav", version, reload),
+      { initialProps: { version: 1, reload: 0 } },
+    );
+    await act(async () => {});
+    expect(screen.result.current.source).toBe(first);
+
+    screen.rerender({ version: 1, reload: 1 });
+    expect(screen.result.current.source).toBe(first);
+    expect(first.release).not.toHaveBeenCalled();
+
+    await act(async () => resolveSecond(second));
+    expect(screen.result.current.source).toBe(second);
+    expect(first.release).toHaveBeenCalledOnce();
+
+    screen.rerender({ version: 200, reload: 1 });
+    expect(screen.result.current.source).toBe(second);
+    expect(createEditorMediaSource).toHaveBeenCalledTimes(2);
+    expect(second.release).not.toHaveBeenCalled();
+
+    screen.rerender({ version: 300, reload: 1 });
+    expect(screen.result.current.source).toBe(second);
+    expect(second.release).not.toHaveBeenCalled();
+
+    await act(async () => resolveThird(third));
+    expect(screen.result.current.source).toBe(third);
+    expect(second.release).toHaveBeenCalledOnce();
+
+    screen.unmount();
+    expect(third.release).toHaveBeenCalledOnce();
+    expect(vi.getTimerCount()).toBe(0);
+  });
 });
