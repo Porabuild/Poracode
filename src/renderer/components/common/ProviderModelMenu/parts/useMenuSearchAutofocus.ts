@@ -15,6 +15,15 @@ export function useMenuSearchAutofocus(
   useEffect(() => {
     const opened = isOpen && !wasMenuOpenRef.current;
     wasMenuOpenRef.current = isOpen;
-    if (opened && !mobile) setTimeout(() => searchRef.current?.focus(), 50);
+    if (!opened || mobile) return;
+    let fired = false;
+    const timer = setTimeout(() => {
+      fired = true;
+      searchRef.current?.focus();
+    }, 50);
+    return () => {
+      clearTimeout(timer);
+      if (!fired) wasMenuOpenRef.current = false;
+    };
   }, [isOpen, mobile, searchRef]);
 }
