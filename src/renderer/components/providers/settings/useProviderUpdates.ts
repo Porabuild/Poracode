@@ -7,7 +7,7 @@ import {
   type AgentStatus,
 } from "@/shared/contracts";
 import { isNewerVersion } from "@/shared/agents/updateResolver";
-import { machineKey } from "@/shared/machines";
+import { localMachineKey } from "@/shared/machines";
 import { localizeCatalogMessage } from "@/shared/messages";
 import { isWindows } from "@/renderer/bridge";
 import {
@@ -69,6 +69,8 @@ export interface ProviderUpdatesModel {
   entryFor: (kind: string) => ProviderUpdateEntry;
   /** Kinds with an available update, in the order they were passed in. */
   outdatedKinds: readonly string[];
+  /** True while upstream version checks for the selected environment are in flight. */
+  isChecking: boolean;
   isUpdatingAll: boolean;
   updateAllProgress: ProviderUpdateAllProgress | undefined;
   updateKind: (kind: string) => void;
@@ -107,6 +109,14 @@ function hasCombinedRuntimes(kind: string): boolean {
   return getCombinedRuntimeUpdates(kind, "provider-list") !== undefined;
 }
 
+function isBinaryProbeKind(kind: string): boolean {
+  return (
+    !isAgentProfileKind(kind) &&
+    extractAcpGenericInstanceId(kind) === undefined &&
+    !hasCombinedRuntimes(kind)
+  );
+}
+
 /**
  * Version and update state for a list of provider kinds, so the agents list can
  * offer per-provider and "update all" upgrades in one place instead of one
@@ -120,13 +130,23 @@ export function useProviderUpdates(
   agents: readonly AgentStatus[],
   /** The machine whose providers the list shows; updates run on that machine's host. */
   machine: MachineDescriptor,
+  options?: {
+    /** Incrementing triggers a fresh upstream check across all update channels. */
+    refreshToken?: number;
+  },
 ): ProviderUpdatesModel {
   const { t } = useLingui();
+  const refreshToken = options?.refreshToken ?? 0;
   const host = agentManagementHostForMachine(machine);
   const pools = useHostAgentStatusPools(host.connectionKey);
-  const machineEnvId = machineKey({ host: "local", env: machine.ref.env });
+  const machineEnvId = localMachineKey(machine.ref.env);
+  const queueScopeKey = hostScopedKey(host.key, machineEnvId);
+  const isMachineOnline = machine.status === "online";
   const registryInstalled = useHostRegistryInstalledAgents(host);
   const combinedUpdates = useCombinedProviderRuntimeUpdates(agents, {}, host, {
+    probeRefreshToken: refreshToken,
+    probeEnabled: isMachineOnline,
+    trackChecking: true,
     resolveProject: (status) =>
       findProjectForMachine(
         host.connectionKey
@@ -148,27 +168,42 @@ export function useProviderUpdates(
   const [registryLatestById, setRegistryLatestById] = useState<Readonly<Record<string, string>>>(
     {},
   );
-  const queue = useProviderUpdateQueue(runUpdate, (error, { agent }) => {
-    toast.danger(error instanceof Error ? error.message : t`Unable to update ${agent.label}.`);
-  });
+  const [settledProbes, setSettledProbes] = useState<{
+    scope: string;
+    ids: Readonly<Record<string, true>>;
+  }>(() => ({ scope: "", ids: {} }));
+  const queue = useProviderUpdateQueue(
+    runUpdate,
+    (error, { agent }) => {
+      toast.danger(error instanceof Error ? error.message : t`Unable to update ${agent.label}.`);
+    },
+    queueScopeKey,
+  );
 
-  const kindsKey = agents.map((agent) => agent.kind).join("\0");
-  const kinds = splitKinds(kindsKey);
+  const kinds = agents.map((agent) => agent.kind);
+  const probeKindsKey = kinds.filter(isBinaryProbeKind).toSorted().join("\0");
+  const probeKinds = splitKinds(probeKindsKey);
   const hasRegistryKinds = kinds.some((kind) => extractAcpGenericInstanceId(kind) !== undefined);
+  const probeScope = hostScopedKey(host.key, `${machineEnvId}\0${refreshToken}`);
+  const isChecking =
+    isMachineOnline &&
+    (probeKinds.some(
+      (kind) => settledProbes.scope !== probeScope || !settledProbes.ids[`b:${kind}`],
+    ) ||
+      (hasRegistryKinds && (settledProbes.scope !== probeScope || !settledProbes.ids.r)) ||
+      combinedUpdates.isChecking);
 
   // One upstream probe per selected binary installation. The supervisor caches latest
   // versions for 30 minutes, so reopening the page does not re-hit registries.
   useEffect(() => {
-    const probeKinds = splitKinds(kindsKey).filter(
-      (kind) =>
-        !isAgentProfileKind(kind) &&
-        extractAcpGenericInstanceId(kind) === undefined &&
-        !hasCombinedRuntimes(kind),
-    );
-    if (probeKinds.length === 0) return;
+    if (!isMachineOnline) return;
+    const targetKinds = splitKinds(probeKindsKey);
+    if (targetKinds.length === 0) return;
     let cancelled = false;
-    for (const kind of probeKinds) {
+    const targetScope = hostScopedKey(host.key, `${machineEnvId}\0${refreshToken}`);
+    for (const kind of targetKinds) {
       const cacheKey = hostScopedKey(host.key, JSON.stringify([kind, machineEnvId]));
+      const probeId = `b:${kind}`;
       host
         .getLatestAgentVersion({ agentKind: kind, ...(wslDistro ? { wslDistro } : {}) })
         .then((result) => {
@@ -183,41 +218,77 @@ export function useProviderUpdates(
             `[useProviderUpdates] getLatestAgentVersion(${kind}) failed:`,
             error instanceof Error ? error.message : error,
           );
+        })
+        .finally(() => {
+          if (cancelled) return;
+          setSettledProbes((current) => {
+            const ids = current.scope === targetScope ? current.ids : {};
+            if (ids[probeId]) return current;
+            return { scope: targetScope, ids: { ...ids, [probeId]: true } };
+          });
         });
     }
     return () => {
       cancelled = true;
     };
-  }, [kindsKey, host, machineEnvId, wslDistro]);
+  }, [probeKindsKey, host, machineEnvId, wslDistro, refreshToken, isMachineOnline]);
 
   useEffect(() => {
-    if (!hasRegistryKinds) return;
+    if (!isMachineOnline || !hasRegistryKinds) return;
     let cancelled = false;
+    const targetScope = hostScopedKey(host.key, `${machineEnvId}\0${refreshToken}`);
     loadAcpRegistryListing(host)
       .then((result) => {
         if (cancelled) return;
-        setRegistryLatestById(
-          Object.fromEntries(
-            result.agents.map((entry) => [hostScopedKey(host.key, entry.id), entry.version]),
-          ),
-        );
+        const hostPrefix = `${host.key}\0`;
+        setRegistryLatestById((current) => {
+          const next: Record<string, string> = {};
+          for (const [key, version] of Object.entries(current)) {
+            if (!key.startsWith(hostPrefix)) next[key] = version;
+          }
+          for (const entry of result.agents) {
+            next[hostScopedKey(host.key, entry.id)] = entry.version;
+          }
+          return next;
+        });
       })
       .catch((error) => {
         console.warn(
           "[useProviderUpdates] listAcpRegistry failed:",
           error instanceof Error ? error.message : error,
         );
+      })
+      .finally(() => {
+        if (cancelled) return;
+        setSettledProbes((current) => {
+          const ids = current.scope === targetScope ? current.ids : {};
+          if (ids.r) return current;
+          return { scope: targetScope, ids: { ...ids, r: true } };
+        });
       });
     return () => {
       cancelled = true;
     };
-  }, [hasRegistryKinds, host]);
+  }, [hasRegistryKinds, host, machineEnvId, refreshToken, isMachineOnline]);
+
+  const installedStatusesByKind = new Map<string, AgentStatus[]>();
+  for (const status of pools.windows) {
+    if (status.installed && machineIdForStatus(status) === machineEnvId) {
+      const list = installedStatusesByKind.get(status.kind) ?? [];
+      list.push(status);
+      installedStatusesByKind.set(status.kind, list);
+    }
+  }
+  for (const status of pools.wsl) {
+    if (status.installed && machineIdForStatus(status) === machineEnvId) {
+      const list = installedStatusesByKind.get(status.kind) ?? [];
+      list.push(status);
+      installedStatusesByKind.set(status.kind, list);
+    }
+  }
 
   function installedStatusesFor(kind: string): AgentStatus[] {
-    return [...pools.windows, ...pools.wsl].filter(
-      (status) =>
-        status.kind === kind && status.installed && machineIdForStatus(status) === machineEnvId,
-    );
+    return installedStatusesByKind.get(kind) ?? [];
   }
 
   function newestVersionOf(statuses: readonly AgentStatus[]): string | undefined {
@@ -257,7 +328,7 @@ export function useProviderUpdates(
     }));
   }
 
-  function entryFor(kind: string): ProviderUpdateEntry {
+  function buildEntry(kind: string): ProviderUpdateEntry {
     const statuses = installedStatusesFor(kind);
     if (statuses.length === 0) return EMPTY_ENTRY;
     const pendingUpdate = queue.pendingUpdates.get(hostScopedKey(host.key, kind));
@@ -299,11 +370,16 @@ export function useProviderUpdates(
       };
     }
     const installedVersion = newestVersionOf(statuses);
-    const hasOutdatedEnv = outdatedStatusesFor(kind).length > 0;
+    const latest = latestFor(kind);
+    const hasOutdatedEnv =
+      latest !== undefined &&
+      statuses.some(
+        (status) => status.version !== undefined && isNewerVersion(latest, status.version),
+      );
     return {
       installedVersion,
       environments: environmentsOf(statuses),
-      targetVersion: pendingTargetVersion ?? (hasOutdatedEnv ? latestFor(kind) : undefined),
+      targetVersion: pendingTargetVersion ?? (hasOutdatedEnv ? latest : undefined),
       updatePhase: pendingUpdate?.phase,
     };
   }
@@ -312,7 +388,15 @@ export function useProviderUpdates(
     return entry.targetVersion !== undefined || entry.runtimeUpdate?.updateAvailable === true;
   }
 
-  const outdatedKinds = kinds.filter((kind) => hasUpdate(entryFor(kind)));
+  const entriesByKind = new Map<string, ProviderUpdateEntry>();
+  for (const kind of kinds) {
+    entriesByKind.set(kind, buildEntry(kind));
+  }
+  const outdatedKinds = kinds.filter((kind) => hasUpdate(entriesByKind.get(kind) ?? EMPTY_ENTRY));
+
+  function entryFor(kind: string): ProviderUpdateEntry {
+    return entriesByKind.get(kind) ?? buildEntry(kind);
+  }
 
   function binaryUpdateError(agent: AgentStatus, output: string | undefined): Error {
     const detail = localizeCatalogMessage(output?.trim() ?? "");
@@ -418,6 +502,7 @@ export function useProviderUpdates(
   return {
     entryFor,
     outdatedKinds,
+    isChecking,
     isUpdatingAll: queue.isUpdatingAll,
     updateAllProgress: queue.updateAllProgress,
     updateKind,

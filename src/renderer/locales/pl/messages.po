@@ -356,7 +356,7 @@ msgstr "{0} promptów - {when}"
 
 #. placeholder {0}: agent.label
 #. placeholder {1}: update.targetVersion
-#: src/renderer/views/SettingsOverlay/parts/ModelOrderSection.tsx
+#: src/renderer/views/SettingsOverlay/parts/ProviderOrderRows.tsx
 msgid "{0} queued for update to v{1}"
 msgstr "{0} oczekuje na aktualizację do wersji v{1}"
 
@@ -1816,6 +1816,10 @@ msgstr "Agent jest aktywny i gotowy"
 msgid "Agent is currently disabled"
 msgstr "Agent jest aktualnie wyłączony"
 
+#: src/renderer/views/SettingsOverlay/parts/SingleAgentSettings/parts/AgentBreadcrumbBar.tsx
+msgid "Agent navigation"
+msgstr "Nawigacja po agentach"
+
 #: src/renderer/views/SettingsOverlay/parts/SingleAgentSettings/SingleAgentSettings.tsx
 msgid "Agent not found"
 msgstr "Nie znaleziono agenta"
@@ -1824,8 +1828,6 @@ msgstr "Nie znaleziono agenta"
 msgid "Agent profile not found."
 msgstr "Nie znaleziono profilu agenta."
 
-#: src/renderer/views/SettingsOverlay/parts/AcpRegistrySettings.tsx
-#: src/renderer/views/SettingsOverlay/parts/MobileSettingsIndex.tsx
 #: src/renderer/views/SettingsOverlay/parts/settingsNavigation.tsx
 #: src/renderer/views/SettingsOverlay/parts/SettingsSidebar.tsx
 msgid "Agent Registry"
@@ -1882,17 +1884,16 @@ msgid "Agent's view"
 msgstr "Widok agenta"
 
 #: src/renderer/components/thread/ThreadDockBubbles.tsx
+#: src/renderer/views/SettingsOverlay/parts/AgentsHeader.tsx
 #: src/renderer/views/SettingsOverlay/parts/MobileSettingsIndex.tsx
 #: src/renderer/views/SettingsOverlay/parts/settingsNavigation.tsx
 #: src/renderer/views/SettingsOverlay/parts/SettingsSidebar.tsx
-#: src/renderer/views/SettingsOverlay/parts/SingleAgentSettings/SingleAgentSettings.tsx
+#: src/renderer/views/SettingsOverlay/parts/SingleAgentSettings/parts/AgentBreadcrumbBar.tsx
 #: src/renderer/views/SettingsOverlay/SettingsOverlay.tsx
 msgid "Agents"
 msgstr "Agenci"
 
-#: src/renderer/views/SettingsOverlay/parts/AgentsGeneralSettings.tsx
 #: src/renderer/views/SettingsOverlay/parts/settingsNavigation.tsx
-#: src/renderer/views/SettingsOverlay/parts/SettingsSidebar.tsx
 msgid "Agents · General"
 msgstr "Agenci · Ogólne"
 
@@ -1900,9 +1901,17 @@ msgstr "Agenci · Ogólne"
 msgid "Agents classify delegated work with task tags. Manual task routes rank first, followed by matching learned routes, global Crossagents usage, normal agent usage and favorites, and built-in order."
 msgstr "Agenci klasyfikują delegowaną pracę za pomocą tagów zadań. Ręczne trasy zadań mają najwyższy priorytet, następnie pasujące wyuczone trasy, globalne użycie Crossagents, normalne użycie agenta i ulubione oraz kolejność wbudowana."
 
+#: src/renderer/views/SettingsOverlay/parts/SettingsSidebar.tsx
+msgid "Agents need attention"
+msgstr "Agenci wymagają uwagi"
+
 #: src/renderer/components/newsLine/insightContent.tsx
 msgid "Agents shipped {summary} this week"
 msgstr "Agenci zrealizowali {summary} w tym tygodniu"
+
+#: src/renderer/views/SettingsOverlay/parts/AgentsHeader.tsx
+msgid "Agents views"
+msgstr "Widoki agentów"
 
 #: src/renderer/views/SettingsOverlay/parts/MobileSettingsIndex.tsx
 msgid "Agents, skills, MCP, plugins, usage, and more"
@@ -2982,6 +2991,10 @@ msgstr "Przeglądaj całą bibliotekę"
 msgid "Browse plugins"
 msgstr "Przeglądaj wtyczki"
 
+#: src/renderer/views/SettingsOverlay/parts/AgentsGeneralSettings.tsx
+msgid "Browse Registry"
+msgstr "Przeglądaj rejestr"
+
 #: src/renderer/components/newsLine/featureCatalog.ts
 msgid "Browse skills"
 msgstr "Przeglądaj umiejętności"
@@ -3609,6 +3622,7 @@ msgid "Checking {targetLabel}…"
 msgstr "Sprawdzanie {targetLabel}…"
 
 #: src/renderer/views/MainView/parts/CheckForUpdatesButton.tsx
+#: src/renderer/views/SettingsOverlay/parts/ModelOrderSection.tsx
 msgid "Checking for updates…"
 msgstr "Sprawdzanie aktualizacji…"
 
@@ -3624,6 +3638,7 @@ msgstr "Sprawdzanie tego hosta…"
 #: src/renderer/components/plugins/ComputerUsePluginSettings.tsx
 #: src/renderer/components/startup/StartupRecoveryScreen.tsx
 #: src/renderer/views/SettingsOverlay/parts/AboutSettings.tsx
+#: src/renderer/views/SettingsOverlay/parts/ModelOrderSection.tsx
 #: src/renderer/views/SettingsOverlay/parts/RemoteHostUpdateControl.tsx
 msgid "Checking…"
 msgstr "Sprawdzam…"
@@ -6398,6 +6413,7 @@ msgstr "Wykryto"
 
 #: src/renderer/components/thread/parts/ThreadDraftSections.tsx
 #: src/renderer/views/QuickComposerOverlay/QuickComposerOverlay.tsx
+#: src/renderer/views/SettingsOverlay/parts/AgentsGeneralSettings.tsx
 msgid "Detecting agents…"
 msgstr "Wykrywanie agentów…"
 
@@ -6566,6 +6582,10 @@ msgstr "Wymiary:"
 msgid "Direct fetch (default)"
 msgstr "Bezpośrednie pobieranie (domyślne)"
 
+#: src/renderer/views/SettingsOverlay/parts/ProviderOrderRows.tsx
+msgid "Disable"
+msgstr "Wyłącz"
+
 #. placeholder {0}: server.name
 #. placeholder {0}: skill.name
 #: src/renderer/components/providers/settings/ProviderMcpServersSection.tsx
@@ -6630,8 +6650,14 @@ msgstr "Wyłącz poziomy, które zewnętrzny dostawca scala (np. zostaw tylko Hi
 #: src/renderer/components/mcp/McpServersManager.tsx
 #: src/renderer/components/skills/SkillsManager.tsx
 #: src/renderer/views/SettingsOverlay/parts/AISettings.tsx
+#: src/renderer/views/SettingsOverlay/parts/SingleAgentSettings/parts/AgentBreadcrumbBar.tsx
 msgid "Disabled"
 msgstr "Wyłączone"
+
+#. placeholder {0}: visibleDisabledAgents.length
+#: src/renderer/views/SettingsOverlay/parts/ModelOrderSection.tsx
+msgid "Disabled ({0})"
+msgstr "Wyłączone ({0})"
 
 #: src/renderer/components/mcp/McpServersManager.tsx
 msgid "Disabled globally"
@@ -6829,6 +6855,7 @@ msgstr "zrobione"
 #: src/renderer/components/thread/AgentDiscoveryDoneButton.tsx
 #: src/renderer/notifications.ts
 #: src/renderer/views/MainView/parts/Sidebar/parts/SidebarProjectFilter.tsx
+#: src/renderer/views/MainView/parts/Sidebar/parts/SidebarThreadRow.tsx
 #: src/renderer/views/PullRequestsOverlay/summary/LabelPicker.tsx
 #: src/renderer/views/PullRequestsOverlay/summary/ReviewerPicker.tsx
 #: src/renderer/views/SettingsOverlay/parts/NotificationSettings.tsx
@@ -6957,16 +6984,6 @@ msgstr "Tylko wersje robocze"
 #: src/renderer/components/thread/ThreadAgentVisionDock.tsx
 msgid "Drag"
 msgstr "Przeciąganie"
-
-#: src/renderer/views/SettingsOverlay/parts/ModelOrderSection.tsx
-#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndexAgentEntries.ts
-msgid "Drag to reorder how providers appear in the model picker."
-msgstr "Przeciągnij, aby zmienić kolejność dostawców w selektorze modeli."
-
-#. placeholder {0}: selectedMachine.label
-#: src/renderer/views/SettingsOverlay/parts/ModelOrderSection.tsx
-msgid "Drag to reorder providers on {0}."
-msgstr "Przeciągnij, aby zmienić kolejność dostawców na {0}."
 
 #: src/renderer/views/MainView/parts/RightPanel/parts/NotesPanel/TodoRow.tsx
 msgid "Drag to reorder; double-click to edit"
@@ -7227,10 +7244,16 @@ msgstr "Adres e-mail"
 msgid "Emoji"
 msgstr "Emoji"
 
+#: src/renderer/views/SettingsOverlay/parts/ProviderOrderRows.tsx
+msgid "Enable"
+msgstr "Włącz"
+
+#. placeholder {0}: agent.label
 #. placeholder {0}: server.name
 #. placeholder {0}: skill.name
 #: src/renderer/components/providers/settings/ProviderMcpServersSection.tsx
 #: src/renderer/components/skills/SkillsManager.tsx
+#: src/renderer/views/SettingsOverlay/parts/ProviderOrderRows.tsx
 msgid "Enable {0}"
 msgstr "Włącz {0}"
 
@@ -7306,10 +7329,6 @@ msgstr "Włącz umiejętności i serwery tej wtyczki dla nowych wątków."
 #: src/renderer/views/SettingsOverlay/parts/SingleAgentSettings/parts/AgentHeader.tsx
 msgid "Enabled"
 msgstr "Włączone"
-
-#: src/renderer/views/SettingsOverlay/parts/MobileSettingsIndex.tsx
-msgid "Enabled agents, model visibility and order"
-msgstr "Włączeni agenci, widoczność i kolejność modeli"
 
 #: src/renderer/components/composer/ComposerMcpServersMenu.tsx
 msgid "Enabled MCP servers stay on for new threads"
@@ -8162,6 +8181,10 @@ msgstr "Filtruj"
 msgid "Filter activity"
 msgstr "Filtruj aktywność"
 
+#: src/renderer/views/SettingsOverlay/parts/SingleAgentSettings/parts/AgentBreadcrumbBar.tsx
+msgid "Filter agents"
+msgstr "Filtruj agentów"
+
 #: src/renderer/views/PullRequestsOverlay/list/PrCompactListBar.tsx
 msgid "Filter and sort"
 msgstr "Filtruj i sortuj"
@@ -8194,6 +8217,10 @@ msgstr "Filtruj marketplace według źródła"
 msgid "Filter plugins"
 msgstr "Filtruj pluginy"
 
+#: src/renderer/views/SettingsOverlay/parts/ModelOrderSection.tsx
+msgid "Filter providers"
+msgstr "Filtruj dostawców"
+
 #: src/renderer/views/PullRequestsOverlay/list/PrListMenus.tsx
 msgid "Filter pull requests"
 msgstr "Filtruj żądania ściągnięcia"
@@ -8213,6 +8240,10 @@ msgstr "Filtruj wątki"
 #: src/renderer/views/PullRequestsOverlay/timeline/TimelineTab.tsx
 msgid "Filter timeline"
 msgstr "Filtruj oś czasu"
+
+#: src/renderer/views/SettingsOverlay/parts/ModelOrderSection.tsx
+msgid "Filter…"
+msgstr "Filtruj…"
 
 #: src/renderer/components/plugins/pluginCopy.ts
 msgid "Finalize"
@@ -8651,7 +8682,6 @@ msgstr "Gemini uruchamia ten profil z GEMINI_CLI_HOME wskazującym na katalog po
 #: src/renderer/views/SettingsOverlay/parts/GeneralSettings.tsx
 #: src/renderer/views/SettingsOverlay/parts/MobileSettingsIndex.tsx
 #: src/renderer/views/SettingsOverlay/parts/settingsNavigation.tsx
-#: src/renderer/views/SettingsOverlay/parts/SettingsSidebar.tsx
 msgid "General"
 msgstr "Ogólne"
 
@@ -9818,9 +9848,9 @@ msgstr "Zainstaluj {0}."
 msgid "Install {badge}"
 msgstr "Zainstaluj {badge}"
 
-#: src/renderer/views/SettingsOverlay/parts/MobileSettingsIndex.tsx
-msgid "Install agents from the ACP registry"
-msgstr "Instalowanie agentów z rejestru ACP"
+#: src/renderer/views/SettingsOverlay/parts/AgentsGeneralSettings.tsx
+msgid "Install a native provider or ACP agent from the registry."
+msgstr "Zainstaluj natywnego dostawcę lub agenta ACP z rejestru."
 
 #: src/renderer/components/providers/opencode/OpenCodePluginsSettings.tsx
 msgid "Install and manage native OpenCode plugins."
@@ -9963,6 +9993,7 @@ msgstr "Nie udało się zweryfikować instalacji, więc została wycofana. Nic n
 #: src/renderer/components/providers/settings/CursorProviderSettings.tsx
 #: src/renderer/components/skills/SkillMarketplaceModal.tsx
 #: src/renderer/views/SettingsOverlay/parts/agentRegistryNative.ts
+#: src/renderer/views/SettingsOverlay/parts/AgentsHeader.tsx
 #: src/renderer/views/SettingsOverlay/parts/antigravityRuntimeInstall.ts
 #: src/renderer/views/SettingsOverlay/parts/SingleAgentSettings/parts/HookPluginSettings.tsx
 #: src/renderer/views/SettingsOverlay/parts/SingleAgentSettings/parts/NativeMcpSettings.tsx
@@ -9973,6 +10004,10 @@ msgstr "Zainstalowano"
 #: src/renderer/components/skills/SkillMarketplaceModal.tsx
 msgid "Installed {0}."
 msgstr "Zainstalowano {0}."
+
+#: src/renderer/views/SettingsOverlay/parts/MobileSettingsIndex.tsx
+msgid "Installed agents, registry, and model order"
+msgstr "Zainstalowani agenci, rejestr i kolejność modeli"
 
 #: src/renderer/views/SettingsOverlay/parts/TerminalFontSetting.tsx
 msgid "Installed-font selection is unavailable in this client."
@@ -10828,6 +10863,7 @@ msgstr "login"
 #: src/renderer/components/thread/ThreadAuthRequiredDock.tsx
 #: src/renderer/views/SettingsOverlay/parts/AcpNativeProviderCard.tsx
 #: src/renderer/views/SettingsOverlay/parts/AcpRegistryAgentCard.tsx
+#: src/renderer/views/SettingsOverlay/parts/ProviderOrderRows.tsx
 #: src/renderer/views/SettingsOverlay/parts/SingleAgentSettings/parts/AgentEnvironmentRow.tsx
 #: src/renderer/views/SettingsOverlay/parts/SingleAgentSettings/parts/useAgentEnvironmentControllers.ts
 #: src/renderer/views/SettingsOverlay/parts/SingleAgentSettings/SingleAgentSettings.tsx
@@ -11912,6 +11948,10 @@ msgstr "Przenieś na inny komputer…"
 msgid "Move to clean worktree"
 msgstr "Przenieś do czystego drzewa roboczego"
 
+#: src/renderer/views/SettingsOverlay/parts/ProviderOrderRows.tsx
+msgid "Move to top"
+msgstr "Przenieś na górę"
+
 #: src/renderer/components/workspace/workspaceMenuItems.tsx
 msgid "Move to Workspace"
 msgstr "Przenieś do obszaru roboczego"
@@ -12376,13 +12416,13 @@ msgstr "Brak agenta, który mógłby wygenerować podsumowanie PR"
 msgid "No agents in this phase."
 msgstr "Brak agentów na tym etapie."
 
+#: src/renderer/views/SettingsOverlay/parts/AgentsGeneralSettings.tsx
+msgid "No agents installed on this machine."
+msgstr "Na tej maszynie nie ma zainstalowanych agentów."
+
 #: src/renderer/components/thread/AgentDiscoveryScreen.tsx
 msgid "No agents installed yet"
 msgstr "Nie zainstalowano jeszcze żadnych agentów"
-
-#: src/renderer/views/SettingsOverlay/parts/SingleAgentSettings/SingleAgentSettings.tsx
-msgid "No agents installed."
-msgstr "Brak zainstalowanych agentów."
 
 #: src/renderer/views/ProfileOverlay/parts/AiActions.tsx
 msgid "No AI commits, PRs, or conflict resolutions tracked yet."
@@ -12606,12 +12646,17 @@ msgid "No matches."
 msgstr "Brak dopasowań."
 
 #: src/renderer/views/SettingsOverlay/parts/AcpRegistrySettings.tsx
+#: src/renderer/views/SettingsOverlay/parts/SingleAgentSettings/parts/AgentBreadcrumbBar.tsx
 msgid "No matching agents."
 msgstr "Brak pasujących agentów."
 
 #: src/renderer/views/PullRequestsOverlay/summary/LabelPicker.tsx
 msgid "No matching labels."
 msgstr "Brak pasujących etykiet."
+
+#: src/renderer/views/SettingsOverlay/parts/ModelOrderSection.tsx
+msgid "No matching providers."
+msgstr "Brak pasujących dostawców."
 
 #: src/renderer/views/PullRequestsOverlay/list/PrListPanel.tsx
 msgid "No matching pull requests."
@@ -14831,12 +14876,12 @@ msgstr "Sprawdź klucz hosta"
 
 #. placeholder {0}: agent.label
 #. placeholder {1}: update.targetVersion
-#: src/renderer/views/SettingsOverlay/parts/ModelOrderSection.tsx
+#: src/renderer/views/SettingsOverlay/parts/ProviderOrderRows.tsx
 msgid "Probing {0} v{1}"
 msgstr "Sprawdzanie {0} v{1}"
 
 #. placeholder {0}: update.targetVersion
-#: src/renderer/views/SettingsOverlay/parts/ModelOrderSection.tsx
+#: src/renderer/views/SettingsOverlay/parts/ProviderOrderRows.tsx
 msgid "Probing v{0}"
 msgstr "Sprawdzanie v{0}"
 
@@ -14856,7 +14901,9 @@ msgstr "Produktywność"
 #: src/renderer/views/MainView/parts/MainPageLayout.tsx
 #: src/renderer/views/MainView/parts/Sidebar/parts/MobileHomeActions.tsx
 #: src/renderer/views/SettingsOverlay/parts/MobileSettingsIndex.tsx
+#: src/renderer/views/SettingsOverlay/parts/ProviderOrderRows.tsx
 #: src/renderer/views/SettingsOverlay/parts/settingsNavigation.tsx
+#: src/renderer/views/SettingsOverlay/parts/SingleAgentSettings/parts/AgentBreadcrumbBar.tsx
 msgid "Profile"
 msgstr "Profil"
 
@@ -15298,7 +15345,7 @@ msgid "Queue message"
 msgstr "Dodaj wiadomość do kolejki"
 
 #: src/renderer/views/GitHubActionsView/GitHubActionsRunList.tsx
-#: src/renderer/views/SettingsOverlay/parts/ModelOrderSection.tsx
+#: src/renderer/views/SettingsOverlay/parts/ProviderOrderRows.tsx
 msgid "Queued"
 msgstr "W kolejce"
 
@@ -15315,7 +15362,7 @@ msgid "Queued follow-ups are only supported for chat threads."
 msgstr "Wiadomości uzupełniające w kolejce są obsługiwane tylko w wątkach czatu."
 
 #. placeholder {0}: update.targetVersion
-#: src/renderer/views/SettingsOverlay/parts/ModelOrderSection.tsx
+#: src/renderer/views/SettingsOverlay/parts/ProviderOrderRows.tsx
 msgid "Queued for v{0}"
 msgstr "Oczekiwanie na aktualizację do v{0}"
 
@@ -15680,6 +15727,10 @@ msgstr "Odświeżanie statusu uwierzytelnienia {0}."
 #: src/renderer/views/SettingsOverlay/parts/SingleAgentSettings/parts/useAgentEnvironmentControllers.ts
 msgid "Refreshing {env} {0} authentication status."
 msgstr "Odświeżanie stanu uwierzytelnienia {env} {0}."
+
+#: src/renderer/views/SettingsOverlay/parts/AgentsHeader.tsx
+msgid "Registry"
+msgstr "Rejestr"
 
 #: src/renderer/components/thread/ChatPane/parts/items/NativeVisualDiagram.tsx
 msgid "Relationship diagram"
@@ -16097,11 +16148,9 @@ msgstr "Moduł renderujący napotkał nieobsłużone odrzucenie obietnicy"
 msgid "Reopen pull request"
 msgstr "Otwórz pull request ponownie"
 
-#. placeholder {0}: agent.label
 #. placeholder {0}: shortcut.label
 #. placeholder {0}: splitModelLabel(props.item.label).name
 #: src/renderer/components/common/ProviderModelMenu/parts/ModelMenuRow.tsx
-#: src/renderer/views/SettingsOverlay/parts/ModelOrderSection.tsx
 #: src/renderer/views/SettingsOverlay/parts/SidebarShortcutsSelector.tsx
 msgid "Reorder {0}"
 msgstr "Zmień kolejność {0}"
@@ -16253,8 +16302,8 @@ msgid "Reset inputs"
 msgstr "Resetuj dane wejściowe"
 
 #: src/renderer/views/SettingsOverlay/parts/ModelOrderSection.tsx
-msgid "Reset model order"
-msgstr "Zresetuj kolejność modeli"
+msgid "Reset order"
+msgstr "Resetuj kolejność"
 
 #: src/renderer/views/SettingsOverlay/parts/AppearanceSettings.tsx
 msgid "Reset sidebar frosting to default"
@@ -19356,6 +19405,14 @@ msgstr "Rój"
 msgid "Switch"
 msgstr "Przełącz"
 
+#: src/renderer/views/SettingsOverlay/parts/SingleAgentSettings/parts/AgentBreadcrumbBar.tsx
+msgid "Switch agent"
+msgstr "Przełącz agenta"
+
+#: src/renderer/views/SettingsOverlay/parts/SingleAgentSettings/parts/AgentBreadcrumbBar.tsx
+msgid "Switch agent…"
+msgstr "Przełącz agenta…"
+
 #: src/renderer/views/GitReviewOverlay/GitReviewOverlay.tsx
 #: src/renderer/views/GitReviewOverlay/parts/GitReviewPanel.tsx
 msgid "Switch branch"
@@ -22148,7 +22205,7 @@ msgstr "aktualizacja"
 #: src/renderer/views/SettingsOverlay/parts/AcpNativeProviderCard.tsx
 #: src/renderer/views/SettingsOverlay/parts/CursorSdkRuntimeSetup.tsx
 #: src/renderer/views/SettingsOverlay/parts/HexSetupDialog.tsx
-#: src/renderer/views/SettingsOverlay/parts/ModelOrderSection.tsx
+#: src/renderer/views/SettingsOverlay/parts/ProviderOrderRows.tsx
 #: src/renderer/views/SettingsOverlay/parts/SingleAgentSettings/parts/AgentEnvironmentRow.tsx
 #: src/renderer/views/SettingsOverlay/parts/SingleAgentSettings/parts/HookPluginSettings.tsx
 msgid "Update"
@@ -22158,14 +22215,14 @@ msgstr "Aktualizacja"
 #. placeholder {0}: pkg.target
 #. placeholder {0}: props.agentLabel
 #: src/renderer/components/providers/opencode/OpenCodePluginCards.tsx
-#: src/renderer/views/SettingsOverlay/parts/ModelOrderSection.tsx
+#: src/renderer/views/SettingsOverlay/parts/ProviderOrderRows.tsx
 #: src/renderer/views/SettingsOverlay/parts/SingleAgentSettings/parts/AgentEnvironmentRow.tsx
 msgid "Update {0}"
 msgstr "Zaktualizuj {0}"
 
 #. placeholder {0}: agent.label
 #. placeholder {0}: props.agentLabel
-#: src/renderer/views/SettingsOverlay/parts/ModelOrderSection.tsx
+#: src/renderer/views/SettingsOverlay/parts/ProviderOrderRows.tsx
 #: src/renderer/views/SettingsOverlay/parts/SingleAgentSettings/parts/AgentEnvironmentRow.tsx
 msgid "Update {0} to {updateLabel}"
 msgstr "Zaktualizuj {0} do {updateLabel}"
@@ -22288,7 +22345,7 @@ msgstr "Zaktualizuj do {updateLabel} dla {0}"
 #. placeholder {0}: props.latestRegistryVersion
 #. placeholder {0}: update.targetVersion
 #: src/renderer/views/SettingsOverlay/parts/AcpRegistryAgentCard.tsx
-#: src/renderer/views/SettingsOverlay/parts/ModelOrderSection.tsx
+#: src/renderer/views/SettingsOverlay/parts/ProviderOrderRows.tsx
 #: src/renderer/views/SettingsOverlay/parts/SingleAgentSettings/parts/AgentHeader.tsx
 msgid "Update to v{0}"
 msgstr "Aktualizacja do wersji {0}"
@@ -22320,7 +22377,7 @@ msgstr "Zaktualizowano {formattedUpdatedAt}"
 #: src/renderer/components/thread/ThreadAgentUpdateDock.tsx
 #: src/renderer/views/SettingsOverlay/parts/AcpNativeProviderCard.tsx
 #: src/renderer/views/SettingsOverlay/parts/AcpRegistryAgentCard.tsx
-#: src/renderer/views/SettingsOverlay/parts/ModelOrderSection.tsx
+#: src/renderer/views/SettingsOverlay/parts/ProviderOrderRows.tsx
 msgid "Updating"
 msgstr "Aktualizowanie"
 
@@ -22332,7 +22389,7 @@ msgstr "Aktualizowanie ({0}/{1})"
 
 #. placeholder {0}: agent.label
 #. placeholder {0}: props.agentLabel
-#: src/renderer/views/SettingsOverlay/parts/ModelOrderSection.tsx
+#: src/renderer/views/SettingsOverlay/parts/ProviderOrderRows.tsx
 #: src/renderer/views/SettingsOverlay/parts/SingleAgentSettings/parts/AgentEnvironmentRow.tsx
 msgid "Updating {0}"
 msgstr "Aktualizowanie {0}"
@@ -22346,7 +22403,7 @@ msgstr "Aktualizowanie {0} ({1}/{2})…"
 
 #. placeholder {0}: agent.label
 #. placeholder {1}: update.targetVersion
-#: src/renderer/views/SettingsOverlay/parts/ModelOrderSection.tsx
+#: src/renderer/views/SettingsOverlay/parts/ProviderOrderRows.tsx
 msgid "Updating {0} to v{1}"
 msgstr "Aktualizowanie {0} do wersji v{1}"
 
@@ -22363,7 +22420,7 @@ msgstr "Aktualizowanie dostawców (ukończono {0} z {1})"
 #. placeholder {0}: pkg.latestVersion
 #. placeholder {0}: update.targetVersion
 #: src/renderer/components/providers/opencode/OpenCodePluginCards.tsx
-#: src/renderer/views/SettingsOverlay/parts/ModelOrderSection.tsx
+#: src/renderer/views/SettingsOverlay/parts/ProviderOrderRows.tsx
 msgid "Updating to v{0}"
 msgstr "Aktualizowanie do wersji v{0}"
 

@@ -34,3 +34,12 @@ export const SETTINGS_SECTIONS = [
 ] as const;
 
 export type SettingsSection = (typeof SETTINGS_SECTIONS)[number] | `agents:${string}`;
+
+export function isAgentsSection(section: SettingsSection): boolean {
+  return (
+    section === "agents" ||
+    section === "acpRegistry" ||
+    section === "agentsGeneral" ||
+    section.startsWith("agents:")
+  );
+}

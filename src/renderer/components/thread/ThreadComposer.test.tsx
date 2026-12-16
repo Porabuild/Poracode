@@ -13,6 +13,7 @@ import {
   ThreadComposer,
   type ComposerControl,
 } from "./ThreadComposer";
+import type { ProviderModelMenuProvider } from "../common/ProviderModelMenu/ProviderModelMenu";
 
 const { getDroppedFilePaths, isCompactClientSurfaceMock } = vi.hoisted(() => ({
   getDroppedFilePaths: vi.fn<(files: File[]) => string[]>(),
@@ -1099,6 +1100,165 @@ describe("ThreadComposer detached CSS transition cleanup", () => {
       expect(afterUnmountProbe).toHaveBeenCalledOnce();
     } finally {
       globalThis.requestAnimationFrame = originalRaf;
+    }
+  });
+});
+
+function installManualAnimationFrames() {
+  const originalRaf = globalThis.requestAnimationFrame;
+  const originalCancelRaf = globalThis.cancelAnimationFrame;
+  const queue = new Map<number, FrameRequestCallback>();
+  let nextId = 1;
+
+  globalThis.requestAnimationFrame = ((callback: FrameRequestCallback) => {
+    const id = nextId++;
+    queue.set(id, callback);
+    return id;
+  }) as typeof requestAnimationFrame;
+
+  globalThis.cancelAnimationFrame = ((id: number) => {
+    queue.delete(id);
+  }) as typeof cancelAnimationFrame;
+
+  const flush = () => {
+    while (queue.size > 0) {
+      const entries = [...queue.entries()];
+      queue.clear();
+      for (const [, callback] of entries) {
+        callback(performance.now());
+      }
+    }
+  };
+
+  return {
+    flush,
+    restore: () => {
+      globalThis.requestAnimationFrame = originalRaf;
+      globalThis.cancelAnimationFrame = originalCancelRaf;
+    },
+  };
+}
+
+function modelProviderFixture(): ProviderModelMenuProvider {
+  return {
+    kind: "codex",
+    label: "Codex",
+    presentationMode: "gui",
+    capabilities: {
+      models: [{ id: "gpt-5.4", label: "GPT-5.4" }],
+      efforts: [],
+      modelEfforts: {},
+      modes: ["agent"],
+      approvalPolicies: [],
+      sandboxModes: [],
+      supportsResume: true,
+      supportsDirectInput: true,
+      liveInputMode: "server",
+      presentationMode: "gui",
+      settingDefs: [],
+    },
+  };
+}
+
+describe("ThreadComposer menu focus-return cancellation", () => {
+  beforeEach(() => {
+    isCompactClientSurfaceMock.mockReturnValue(false);
+    MockResizeObserver.reset();
+    globalThis.ResizeObserver = MockResizeObserver as unknown as typeof ResizeObserver;
+  });
+
+  afterEach(() => {
+    globalThis.ResizeObserver = originalResizeObserver;
+  });
+
+  it("does not dismiss a reopened toolbar menu when a prior close focus-return rAF flushes", async () => {
+    const raf = installManualAnimationFrames();
+    try {
+      renderComposer([
+        {
+          kind: "provider-model",
+          providers: [modelProviderFixture()],
+          currentAgentKind: "codex",
+          currentModel: "gpt-5.4",
+          presentationMode: "gui",
+          onChange: vi.fn<(next: unknown) => void>(),
+        },
+      ]);
+
+      const trigger = screen.getByRole("button", { name: "Select model" });
+      fireEvent.pointerDown(trigger);
+      fireEvent.click(trigger, { detail: 1 });
+      const search = await screen.findByPlaceholderText("Search models...");
+      expect(screen.getByRole("listbox", { name: "Models" })).toBeInTheDocument();
+
+      // Close via Escape, queuing `returnFocusToInput`, and reopen before that frame runs.
+      fireEvent.keyDown(search, { key: "Escape" });
+      expect(screen.queryByRole("listbox")).toBeNull();
+
+      fireEvent.pointerDown(trigger);
+      fireEvent.click(trigger, { detail: 1 });
+      expect(await screen.findByPlaceholderText("Search models...")).toBeInTheDocument();
+      expect(screen.getByRole("listbox", { name: "Models" })).toBeInTheDocument();
+      expect(document.activeElement?.closest('[role="dialog"]')).not.toBeNull();
+
+      act(() => {
+        raf.flush();
+      });
+
+      expect(screen.getByRole("listbox", { name: "Models" })).toBeInTheDocument();
+      expect(screen.getByPlaceholderText("Search models...")).toBeInTheDocument();
+    } finally {
+      raf.restore();
+    }
+  });
+
+  it("does not steal focus from another overlay opened before the close rAF flushes, while still refocusing on normal close", async () => {
+    const raf = installManualAnimationFrames();
+    const externalDialog = document.createElement("div");
+    externalDialog.setAttribute("role", "dialog");
+    externalDialog.tabIndex = -1;
+    try {
+      renderComposer([
+        {
+          value: "auto",
+          options: [
+            { id: "auto", label: "Auto" },
+            { id: "ask", label: "Ask" },
+          ],
+          hideLabelOnWrap: true,
+          onChange: vi.fn<(value: string) => void>(),
+        },
+      ]);
+
+      const trigger = screen.getByRole("button", { name: "Select" });
+      fireEvent.click(trigger);
+      fireEvent.click(await screen.findByRole("option", { name: "Ask" }));
+      expect(screen.queryByRole("listbox")).toBeNull();
+
+      document.body.appendChild(externalDialog);
+      act(() => {
+        externalDialog.focus();
+      });
+      expect(externalDialog).toHaveFocus();
+
+      act(() => {
+        raf.flush();
+      });
+      expect(externalDialog).toHaveFocus();
+
+      externalDialog.remove();
+
+      fireEvent.click(trigger);
+      fireEvent.click(await screen.findByRole("option", { name: "Ask" }));
+      expect(screen.queryByRole("listbox")).toBeNull();
+
+      act(() => {
+        raf.flush();
+      });
+      expect(screen.getByRole("textbox")).toHaveFocus();
+    } finally {
+      externalDialog.remove();
+      raf.restore();
     }
   });
 });

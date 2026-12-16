@@ -32,9 +32,26 @@ import { APP_SUPPORTED_ACP_AGENT_IDS, REGISTRY_AGENT_FAMILY_KIND } from "./agent
 /** Small metadata pill shared by the native and ACP registry cards. */
 export function RegistryTag(props: { label: string }) {
   return (
-    <span className="rounded border border-border px-1.5 py-0.5 text-[11px] font-medium text-muted">
+    <span className="rounded border border-[var(--hairline)] bg-[var(--surface-hover)]/40 px-1.5 py-0.5 text-[10px] font-medium text-muted">
       {props.label}
     </span>
+  );
+}
+
+export function RegistryCardTitle(props: { label: string; onOpen?: () => void }) {
+  if (!props.onOpen) {
+    return <Card.Title className="truncate text-sm font-medium">{props.label}</Card.Title>;
+  }
+  return (
+    <Card.Title className="truncate text-sm font-medium">
+      <button
+        type="button"
+        className="truncate text-left text-foreground hover:underline"
+        onClick={props.onOpen}
+      >
+        {props.label}
+      </button>
+    </Card.Title>
   );
 }
 
@@ -100,7 +117,7 @@ function AgentIcon(props: {
       kind={props.installedKind ?? `acp-registry:${props.agent.id}`}
       icon={props.agent.icon}
       fallbackLabel={props.agent.name}
-      className={`size-8 shrink-0 rounded-lg ${props.isInstalled ? "!text-foreground !opacity-100" : ""}`}
+      className={`size-6 shrink-0 rounded-md ${props.isInstalled ? "!text-foreground !opacity-100" : ""}`}
     />
   );
 }
@@ -127,6 +144,7 @@ export function AcpRegistryAgentCard(props: {
     env?: Record<string, string>;
     project?: Project;
   }) => void;
+  onOpenAgentSettings?: ((kind: string) => void) | undefined;
 }) {
   const { t } = useLingui();
   const { agent, detectedInstalledByKind } = props;
@@ -166,20 +184,25 @@ export function AcpRegistryAgentCard(props: {
   const loginProject = props.loginProject;
 
   return (
-    <Card className="w-full p-4">
-      <div className="flex items-start gap-4">
+    <Card className="w-full p-3.5">
+      <div className="flex items-start gap-3">
         <AgentIcon
           agent={agent}
           {...(rowInstalledKind ? { installedKind: rowInstalledKind } : {})}
           isInstalled={isAvailable}
         />
 
-        <div className="flex min-w-0 flex-1 flex-col gap-2">
+        <div className="flex min-w-0 flex-1 flex-col gap-1.5">
           <div className="flex items-start justify-between gap-4">
             <Card.Header className="flex min-w-0 flex-1 flex-col items-start gap-1 p-0">
-              <div className="flex items-center gap-2">
-                <Card.Title className="truncate text-base font-semibold">{agent.name}</Card.Title>
-                <span className="text-sm font-medium tabular-nums text-muted">
+              <div className="flex flex-wrap items-center gap-2">
+                <RegistryCardTitle
+                  label={agent.name}
+                  {...(isAvailable && props.onOpenAgentSettings
+                    ? { onOpen: () => props.onOpenAgentSettings?.(rowInstalledKind ?? adapterKind) }
+                    : {})}
+                />
+                <span className="text-xs font-normal tabular-nums text-muted">
                   v{installedVersion ?? agent.version}
                 </span>
                 <RegistryTag label={t`ACP`} />
@@ -187,7 +210,7 @@ export function AcpRegistryAgentCard(props: {
                   <RegistryTag label={t`Native support`} />
                 ) : null}
               </div>
-              <Card.Description className="line-clamp-2 text-xs text-foreground/85">
+              <Card.Description className="line-clamp-2 text-xs text-muted">
                 {agent.description}
               </Card.Description>
             </Card.Header>
