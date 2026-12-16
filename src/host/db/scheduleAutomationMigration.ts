@@ -1,4 +1,4 @@
-import type Database from "better-sqlite3";
+import type Database from "@/shared/sqliteCompat";
 
 /** Schema 59 preserves schedule configuration and makes historical failures reviewable. */
 export function migrateScheduleAutomation(sqlite: InstanceType<typeof Database>): void {

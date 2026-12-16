@@ -1,4 +1,4 @@
-import type Database from "better-sqlite3";
+import type Database from "@/shared/sqliteCompat";
 import { assertThreadWorkspaceGrantsSchema } from "./threadWorkspaceGrantsSchema";
 import { assertRuntimeInlineImageSchema } from "./runtimeInlineImagesSchema";
 import { assertRuntimePayloadOriginSchema } from "./runtimePayloadOriginsSchema";

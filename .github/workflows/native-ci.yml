@@ -474,7 +474,7 @@ jobs:
           bun run prepare:server-native
           bun run prepare:package-assets
           test -f dist/main/server.cjs
-          test -f dist/server-native/better_sqlite3.node
+          test -f dist/server-native/overlay.json
           test -d resources/wsl-helpers
 
       - name: Select Xcode 26.6
@@ -653,7 +653,7 @@ jobs:
           bun run prepare:server-native
           bun run prepare:package-assets
           test -f dist/main/server.cjs
-          test -f dist/server-native/better_sqlite3.node
+          test -f dist/server-native/overlay.json
           test -d resources/wsl-helpers
 
       - name: Setup Android SDK

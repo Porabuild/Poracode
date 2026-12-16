@@ -159,17 +159,6 @@ function assertArtifactIntegrity({ tarball, artifactPath, prefix }) {
       throw new Error(`artifact integrity failed: release is missing ${shippedPath}`);
     }
   }
-  for (const moduleName of ["better-sqlite3"]) {
-    const overlayPath = join(current, "native-overlay", moduleName, "overlay.json");
-    if (!existsSync(overlayPath)) continue;
-    const overlay = JSON.parse(readFileSync(overlayPath, "utf8"));
-    const pinned = releasePackage.dependencies?.[moduleName];
-    if (typeof overlay.version === "string" && pinned !== undefined && overlay.version !== pinned) {
-      throw new Error(
-        `artifact integrity failed: ${moduleName} overlay ${overlay.version} != package pin ${pinned}`,
-      );
-    }
-  }
   return metadata;
 }
 

@@ -1,5 +1,5 @@
 // Test-only SQL oracle retained for parity fixtures.
-import type Database from "better-sqlite3";
+import type Database from "@/shared/sqliteCompat";
 import { getSqlite } from "./profileConnection";
 import { readRuntimeSnapshot } from "./runtimeReadSnapshot";
 import { THREAD_PAGE_ORDER_SQL } from "./projectsThreads";

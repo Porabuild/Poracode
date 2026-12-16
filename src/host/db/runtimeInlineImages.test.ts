@@ -2,7 +2,7 @@ import "@/host/db/nativeReads.testFixtures";
 import { createHash } from "node:crypto";
 import { mkdirSync, mkdtempSync, rmSync, statSync } from "node:fs";
 import { join } from "node:path";
-import Database from "better-sqlite3";
+import Database from "@/shared/sqliteCompat";
 import sharp from "sharp";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { isRemoteImageRef } from "@/shared/remote";

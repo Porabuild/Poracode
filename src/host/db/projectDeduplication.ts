@@ -1,4 +1,4 @@
-import type Database from "better-sqlite3";
+import type Database from "@/shared/sqliteCompat";
 import type { AppView, NotesTodoItem } from "@/shared/contracts";
 import { dedupeProjects } from "@/shared/projectIdentity";
 import { remapProjectGroupLayouts, remapProjectView } from "@/shared/projectReferences";

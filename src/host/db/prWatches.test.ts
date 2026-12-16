@@ -1,7 +1,7 @@
 import { existsSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import Database from "better-sqlite3";
+import Database from "@/shared/sqliteCompat";
 import { afterEach, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import type { ForgeReviewScope, PrWatch } from "@/shared/contracts";
 import type { PrWatchStore } from "@/host/prWatch/PrWatchService";

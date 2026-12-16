@@ -9,8 +9,7 @@ name: Server artifact (reusable)
 # Matrix (plan D3): Linux glibc x64+arm64 (cross-built arm64), macOS arm64+x64
 # (the arm64 runner stages the published x64 prebuilds), native linux-arm64 and
 # native darwin-x64 qualification of the SAME uploaded bytes, and Windows x64
-# (built and qualified natively on a Windows runner; better-sqlite3 publishes
-# win32-x64 prebuilds, so there is no cross build). The linux-arm64 host
+# (built and qualified natively on a Windows runner). The linux-arm64 host
 # helpers (credstore, hostdb-writer, hostd) build natively on an arm runner and are
 # staged into the Linux leg before it assembles the tarball. A
 # target is only published when its leg produced and verified it.

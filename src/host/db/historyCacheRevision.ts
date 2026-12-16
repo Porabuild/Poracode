@@ -1,4 +1,4 @@
-import type Database from "better-sqlite3";
+import type Database from "@/shared/sqliteCompat";
 
 // The revision covers the persisted history payload, not live thread controls.
 // SQL triggers also cover asynchronous writers and rollback/reset paths, in the

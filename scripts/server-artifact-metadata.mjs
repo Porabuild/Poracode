@@ -64,7 +64,9 @@ export function assertServerArtifactMetadata(value) {
   if (!value.runtime || typeof value.runtime !== "object") {
     throw new Error("server-artifact metadata: runtime is required");
   }
-  assertString(value.runtime.betterSqlite3, "runtime.betterSqlite3");
+  if (value.runtime.betterSqlite3 !== undefined) {
+    assertString(value.runtime.betterSqlite3, "runtime.betterSqlite3");
+  }
   // Additive since Windows support: absent in older artifacts, so never required.
   if (value.longestMemberPath !== undefined) {
     assertString(value.longestMemberPath, "longestMemberPath");

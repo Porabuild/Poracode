@@ -1,5 +1,5 @@
 import { rm } from "node:fs/promises";
-import { lock } from "proper-lockfile";
+import { lock } from "@/shared/atomicDirLock";
 import { randomUUID } from "node:crypto";
 import { homedir } from "node:os";
 import {
@@ -877,7 +877,7 @@ async function binaryInstance(
     }
   } finally {
     await releaseInstallLock().catch(() => {
-      // A stale lock is reclaimed by proper-lockfile on the next install.
+      // A stale lock is reclaimed on the next install.
     });
   }
 

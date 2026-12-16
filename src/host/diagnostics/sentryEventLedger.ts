@@ -1,6 +1,6 @@
 import { mkdirSync, readFileSync, statSync } from "node:fs";
 import { dirname, resolve } from "node:path";
-import { lockSync } from "proper-lockfile";
+import { lockSync } from "@/shared/atomicDirLock";
 import { writeFileAtomic } from "@/shared/atomicFile";
 import {
   createSentryEventLimiter,

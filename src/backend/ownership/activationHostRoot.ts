@@ -325,7 +325,7 @@ export async function activateStagedHostRoot(
       throw error;
     }
   } finally {
-    lease.release();
+    await lease.close();
   }
 }
 
@@ -564,7 +564,7 @@ async function completeInterruptedActivation(
       throw error;
     }
   } finally {
-    lease.release();
+    await lease.close();
   }
 }
 
@@ -630,7 +630,7 @@ async function acquireActivationLease(
   let notified = false;
   for (;;) {
     try {
-      return HostOwnerLease.acquire(paths, "headless");
+      return await HostOwnerLease.acquireNative(paths, "headless");
     } catch (error) {
       if (!(error instanceof HostRootInUseError) || Date.now() >= deadline) throw error;
       if (!notified) {

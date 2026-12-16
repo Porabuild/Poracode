@@ -2,15 +2,12 @@ import assert from "node:assert/strict";
 import { fork } from "node:child_process";
 import { existsSync } from "node:fs";
 import { copyFile, mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
-import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { pathToFileURL } from "node:url";
-import { lock } from "proper-lockfile";
 import test from "node:test";
-
-const taskRequire = createRequire(import.meta.url);
+import { lock } from "../src/shared/atomicDirLock.ts";
 
 async function waitFor(condition) {
   const deadline = Date.now() + 10_000;
@@ -91,7 +88,7 @@ async function fixture(t, holdAcquisition = false, failExecd = false) {
   await writeFile(
     join(root, "scripts/dev-runtime-watch.mjs"),
     `import {existsSync} from 'node:fs';import {writeFile} from 'node:fs/promises';
-import {lock} from ${JSON.stringify(pathToFileURL(taskRequire.resolve("proper-lockfile")).href)};
+import {lock} from ${JSON.stringify(pathToFileURL(resolve("src/shared/atomicDirLock.ts")).href)};
 export async function watchRuntime({root,onPublished}){
 if(!existsSync(root+'/.tmp/pty-owner-ready'))throw Error('PTY owner was not prepared before building');
 if(!existsSync(root+'/.tmp/execd-ready'))throw Error('Executor was not prepared before building');

@@ -2,7 +2,7 @@ import "@/host/db/nativeReads.testFixtures";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import Database from "better-sqlite3";
+import Database from "@/shared/sqliteCompat";
 import { afterEach, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import type { RuntimeEvent } from "@/shared/contracts";
 import { nativeBindingEnv, sqliteAvailable, testThread } from "./runtimeItems.testFixtures";

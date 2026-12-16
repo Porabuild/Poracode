@@ -1,8 +1,6 @@
-import { execFileSync } from "node:child_process";
-import { existsSync, mkdtempSync, rmSync } from "node:fs";
+import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import Database from "better-sqlite3";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { closeDatabase, getProfileDataGeneration, getSqlite, initDatabase } from "../db/connection";
 import {
@@ -16,35 +14,7 @@ import { startNativeTestWriter } from "../db/nativeWriter.testFixtures";
 import { getAsyncDatabaseWrites, closeAsyncDatabaseWrites } from "../db/asyncWrites";
 import { historicalTokenEstimate } from "@poracode/agents-usage";
 
-// node_modules/better-sqlite3 may be compiled for Electron's ABI. Fall back to
-// the Node-ABI binding used by the headless server (mirrors src/main/db tests).
-const serverNativeBinding = join(process.cwd(), "dist", "server-native", "better_sqlite3.node");
-let nativeBindingEnv: string | undefined;
-
-function databaseOpens(nativeBinding?: string): boolean {
-  if (nativeBinding && !existsSync(nativeBinding)) return false;
-  try {
-    const database = nativeBinding
-      ? new Database(":memory:", { nativeBinding })
-      : new Database(":memory:");
-    database.close();
-    return true;
-  } catch {
-    return false;
-  }
-}
-
-if (!databaseOpens()) {
-  if (!databaseOpens(serverNativeBinding)) {
-    execFileSync(process.execPath, [join(process.cwd(), "scripts", "prepare-server-native.mjs")], {
-      stdio: "inherit",
-    });
-  }
-  if (!databaseOpens(serverNativeBinding)) {
-    throw new Error("Unable to prepare a Node-compatible better-sqlite3 binding for tests.");
-  }
-  nativeBindingEnv = serverNativeBinding;
-}
+const nativeBindingEnv: string | undefined = undefined;
 
 describe("computeProfileTokenStats (real sqlite)", () => {
   let dir: string;

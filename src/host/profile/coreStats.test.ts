@@ -1,11 +1,9 @@
 import { startNativeTestWriter } from "../db/nativeWriter.testFixtures";
 import { closeAsyncDatabaseWrites } from "../db/asyncWrites";
 import "@/host/db/nativeReads.testFixtures";
-import { execFileSync } from "node:child_process";
-import { existsSync, mkdtempSync, rmSync } from "node:fs";
+import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import Database from "better-sqlite3";
 import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { closeDatabase, getSqlite, initDatabase } from "../db/connection";
 import {
@@ -17,33 +15,7 @@ import { computeProfileCoreStats } from "./rollup.testFixtures";
 import { setProfileIdentity } from "./identity";
 import { getProfileCoreStats, getProfileTokenStats } from "./index";
 
-const serverNativeBinding = join(process.cwd(), "dist", "server-native", "better_sqlite3.node");
-let nativeBindingEnv: string | undefined;
-
-function databaseOpens(nativeBinding?: string): boolean {
-  if (nativeBinding && !existsSync(nativeBinding)) return false;
-  try {
-    const database = nativeBinding
-      ? new Database(":memory:", { nativeBinding })
-      : new Database(":memory:");
-    database.close();
-    return true;
-  } catch {
-    return false;
-  }
-}
-
-if (!databaseOpens()) {
-  if (!databaseOpens(serverNativeBinding)) {
-    execFileSync(process.execPath, [join(process.cwd(), "scripts", "prepare-server-native.mjs")], {
-      stdio: "inherit",
-    });
-  }
-  if (!databaseOpens(serverNativeBinding)) {
-    throw new Error("Unable to prepare a Node-compatible better-sqlite3 binding for tests.");
-  }
-  nativeBindingEnv = serverNativeBinding;
-}
+const nativeBindingEnv: string | undefined = undefined;
 
 describe("computeProfileCoreStats (real sqlite)", () => {
   let dir: string;

@@ -1,4 +1,4 @@
-import Database from "better-sqlite3";
+import Database from "@/shared/sqliteCompat";
 import type { ThreadContextUsage } from "@/shared/contracts";
 import type { ThreadTokenUsage } from "@/shared/contracts/threadTokenUsage";
 import { RUNTIME_REQUEST_ITEM_TYPE } from "@/shared/contracts";

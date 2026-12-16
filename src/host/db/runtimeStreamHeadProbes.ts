@@ -1,4 +1,4 @@
-import type Database from "better-sqlite3";
+import type Database from "@/shared/sqliteCompat";
 import { escapedUnitsLowerBound } from "@/shared/remote/catalogReadContract";
 import { safeParse } from "./rowMappers";
 import { readRuntimeSnapshot } from "./runtimeReadSnapshot";

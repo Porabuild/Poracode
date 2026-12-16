@@ -20,7 +20,7 @@ vi.mock("node:fs/promises", () => ({
   mkdir: vi.fn<() => Promise<void>>(async () => undefined),
   writeFile: vi.fn<() => Promise<void>>(async () => undefined),
 }));
-vi.mock("proper-lockfile", () => ({ default: { lock: fixture.lock } }));
+vi.mock("@/shared/atomicDirLock", () => ({ lock: fixture.lock }));
 vi.mock("@/shared/atomicFile", () => ({ writeFileAtomic: fixture.write }));
 vi.mock("../../runtime/usageHttpClient", () => ({
   createNativeUsageHttpClient: () => ({ request: fixture.request }),

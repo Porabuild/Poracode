@@ -1,7 +1,6 @@
-import type Database from "better-sqlite3";
 import { randomUUID } from "node:crypto";
 import { closeSync, lstatSync, openSync } from "node:fs";
-import { loadBetterSqlite, resolveBetterSqliteNativeBindingOptions } from "@/host/db/nativeBinding";
+import { SqliteDatabase } from "@/shared/sqliteCompat";
 
 export const HOST_DATA_FENCE_DATABASE_VERSION = 1;
 // Same brief concurrent first-open allowance as the kernel lease.
@@ -48,7 +47,7 @@ export class HostDataFence {
 
   private constructor(
     readonly dataFencePath: string,
-    private readonly database: InstanceType<typeof Database>,
+    private readonly database: SqliteDatabase,
   ) {
     this.generation = randomUUID();
   }
@@ -86,11 +85,9 @@ export class HostDataFence {
       }
     }
     if (!lstatSync(dataFencePath).isFile()) throw new Error("Invalid Poracode data fence file.");
-    let database: InstanceType<typeof Database> | undefined;
+    let database: SqliteDatabase | undefined;
     try {
-      const Database = loadBetterSqlite();
-      database = new Database(dataFencePath, {
-        ...resolveBetterSqliteNativeBindingOptions(),
+      database = new SqliteDatabase(dataFencePath, {
         timeout: FENCE_BUSY_TIMEOUT_MS,
       });
       // Acquire while first-open reads still release shared locks, then retain

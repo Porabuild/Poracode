@@ -1,7 +1,7 @@
 import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import Database from "better-sqlite3";
+import Database from "@/shared/sqliteCompat";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import * as asyncReads from "@/host/db/asyncReads";
 import * as asyncWrites from "@/host/db/asyncWrites";

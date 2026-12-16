@@ -1,4 +1,4 @@
-import Database from "better-sqlite3";
+import Database from "@/shared/sqliteCompat";
 import { resolveBetterSqliteNativeBindingOptions } from "@/host/db/nativeBinding";
 import { createSchema as createV1Custody } from "@/backend/executionCustody/schema.v1.fixture";
 import {

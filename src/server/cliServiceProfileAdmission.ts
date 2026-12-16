@@ -79,7 +79,7 @@ export async function assertServiceProfileAvailable(
       throw new Error(`A service already exists for ${profile}; nothing was changed.`);
     }
   }
-  const lease = HostOwnerLease.acquire(paths, "headless");
+  const lease = await HostOwnerLease.acquireNative(paths, "headless");
   try {
     const existing = inspectOwnedHostRootAdmission(paths);
     const serviceEnv: NodeJS.ProcessEnv = {
@@ -217,7 +217,7 @@ export async function assertServiceProfileAvailable(
     lease.assertActive();
     return lease;
   } catch (error) {
-    lease.release();
+    await lease.close();
     throw error;
   }
 }

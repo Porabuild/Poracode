@@ -1,20 +1,21 @@
-import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
+import {
+  copyFileSync,
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
 import { createHash } from "node:crypto";
 import { join, resolve } from "node:path";
-import Database from "better-sqlite3";
-import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
-import { closeDatabase, initDatabase } from "@/host/db/connection";
-import { computeDatabaseRegistryDigest, databaseRegistryDigestText } from "@/host/db/migrations";
-import { nativeBindingEnv, sqliteAvailable } from "@/host/db/runtimeItems.testFixtures";
-import { resetRuntimePersistenceForTests } from "@/host/db/runtimePersistenceRuntime";
-import {
-  readWriterProbeRegistry,
-  resolveWriterProbeBinary,
-  runWriterProbe,
-} from "./rustWriterProbe";
+import { DatabaseSync } from "node:sqlite";
+import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { computeDatabaseRegistryDigest, LATEST_SCHEMA_VERSION } from "@/host/db/databaseRegistry";
+import { readWriterProbeHello, resolveWriterProbeBinary, runWriterProbe } from "./rustWriterProbe";
 
-// Shards supply a prebuilt probe. A focused local run may need a cold Cargo
-// build, so resolve it during collection, outside the timed registry check.
+// Shards supply a prebuilt binary. A focused local run may need a cold Cargo
+// build, so resolve it during collection, outside the timed handshake check.
 resolveWriterProbeBinary();
 
 let root: string;
@@ -25,34 +26,29 @@ function sha256(path: string): string {
   return createHash("sha256").update(readFileSync(path)).digest("hex");
 }
 
-function createFullProfile(schemaVersion = 84): string {
-  const directory = mkdtempSync(join(root, "profile-"));
+function createMigratedCopy(name: string): string {
+  const directory = mkdtempSync(join(root, `profile-${name}-`));
   const databasePath = join(directory, "state.sqlite");
-  initDatabase(databasePath);
-  closeDatabase();
-  resetRuntimePersistenceForTests();
-  if (schemaVersion !== 84) {
-    const db = new Database(databasePath);
-    try {
-      db.prepare("UPDATE app_state SET value = ? WHERE key = 'schema_version'").run(
-        String(schemaVersion),
-      );
-    } finally {
-      db.close();
-    }
-  }
+  writeFileSync(databasePath, Buffer.alloc(0));
+  const result = runWriterProbe({
+    database: databasePath,
+    schemaVersion: LATEST_SCHEMA_VERSION,
+    registryDigest,
+  });
+  expect(result.kind).toBe("ok");
   return databasePath;
 }
 
-function copyForProbe(source: string, name: string): { database: string; fence: string } {
-  const directory = mkdtempSync(join(root, `probe-${name}-`));
-  const database = join(directory, "state.sqlite");
-  copyFileSync(source, database);
-  return { database, fence: join(directory, "state.host-data.sqlite") };
-}
-
-function probe(database: string, fence: string) {
-  return runWriterProbe({ database, fence, schemaVersion: 84, registryDigest });
+function readSchemaVersion(databasePath: string): string | undefined {
+  const db = new DatabaseSync(databasePath, { readOnly: true });
+  try {
+    const row = db.prepare("SELECT value FROM app_state WHERE key = 'schema_version'").get() as
+      | { value?: string }
+      | undefined;
+    return row?.value;
+  } finally {
+    db.close();
+  }
 }
 
 function expectNoSidecars(database: string): void {
@@ -62,94 +58,129 @@ function expectNoSidecars(database: string): void {
 }
 
 beforeAll(() => {
-  if (nativeBindingEnv) process.env.PORACODE_BETTER_SQLITE3_NATIVE_BINDING = nativeBindingEnv;
   mkdirSync(resolve("tmp"), { recursive: true });
   root = mkdtempSync(resolve("tmp/writer-probe-"));
 });
 
-afterEach(() => {
-  closeDatabase();
-  resetRuntimePersistenceForTests();
-});
-
 afterAll(() => {
-  closeDatabase();
-  resetRuntimePersistenceForTests();
-  delete process.env.PORACODE_BETTER_SQLITE3_NATIVE_BINDING;
   rmSync(root, { recursive: true, force: true });
 });
 
-describe("Rust writer probe registry", () => {
-  it("reproduces the TypeScript registry text and digest byte-for-byte", () => {
-    const rust = readWriterProbeRegistry();
-    expect(rust.registryFormatVersion).toBe(1);
-    expect(rust.latestSchemaVersion).toBe(84);
-    expect(rust.registryDigest).toBe(registryDigest);
-    expect(rust.canonicalText).toBe(databaseRegistryDigestText());
+describe("Rust writer probe handshake", () => {
+  it("reports the TypeScript latest schema version and registry digest from --hello", () => {
+    const hello = readWriterProbeHello();
+    expect(hello.helper).toBe("poracode-hostdb-writer");
+    expect(hello.protocolVersion).toBe(1);
+    expect(hello.latestSchemaVersion).toBe(LATEST_SCHEMA_VERSION);
+    expect(hello.registryDigest).toBe(registryDigest);
   });
 });
 
-describe.skipIf(!sqliteAvailable)("Rust writer probe refusal matrix", () => {
-  it("accepts a full v84 profile copy and writes nothing", () => {
-    const source = createFullProfile(84);
-    const { database, fence } = copyForProbe(source, "real");
+describe("Rust writer probe migration and refusal matrix", () => {
+  it("migrates a fresh copy to the latest schema and leaves no sidecars", () => {
+    const database = createMigratedCopy("fresh");
+    expect(readSchemaVersion(database)).toBe(String(LATEST_SCHEMA_VERSION));
+    expectNoSidecars(database);
+
     const before = sha256(database);
-    const result = probe(database, fence);
+    const repeat = runWriterProbe({
+      database,
+      schemaVersion: LATEST_SCHEMA_VERSION,
+      registryDigest,
+    });
+    expect(repeat).toMatchObject({
+      kind: "ok",
+      helper: "poracode-hostdb-writer",
+      protocolVersion: 1,
+      schemaVersion: LATEST_SCHEMA_VERSION,
+      registryDigest,
+    });
+    expect(sha256(database)).toBe(before);
+    expectNoSidecars(database);
+  });
+
+  it("migrates the released schema-42 fixture copy cleanly", () => {
+    const directory = mkdtempSync(join(root, "probe-released-42-"));
+    const database = join(directory, "state.sqlite");
+    copyFileSync(releasedFixture, database);
+    expect(readSchemaVersion(database)).toBe("42");
+
+    const result = runWriterProbe({
+      database,
+      schemaVersion: LATEST_SCHEMA_VERSION,
+      registryDigest,
+    });
     expect(result).toMatchObject({
       kind: "ok",
-      schemaVersion: 84,
-      registryFormatVersion: 1,
+      schemaVersion: LATEST_SCHEMA_VERSION,
       registryDigest,
-      quickCheck: "ok",
     });
-    expect(sha256(database)).toBe(before);
-    expectNoSidecars(database);
+    expect(readSchemaVersion(database)).toBe(String(LATEST_SCHEMA_VERSION));
+
+    // Released 1.8.2 fixture is WAL-mode; repeat migration stays idempotent.
+    const repeat = runWriterProbe({
+      database,
+      schemaVersion: LATEST_SCHEMA_VERSION,
+      registryDigest,
+    });
+    expect(repeat).toMatchObject({
+      kind: "ok",
+      schemaVersion: LATEST_SCHEMA_VERSION,
+      registryDigest,
+    });
   });
 
-  it("refuses the released schema-42 fixture as an older schema", () => {
-    const { database, fence } = copyForProbe(releasedFixture, "released-42");
+  it("refuses a mismatched schema version or registry digest without opening the copy", () => {
+    const database = createMigratedCopy("mismatch");
     const before = sha256(database);
-    expect(probe(database, fence)).toMatchObject({
+
+    expect(
+      runWriterProbe({
+        database,
+        schemaVersion: LATEST_SCHEMA_VERSION + 1,
+        registryDigest,
+      }),
+    ).toMatchObject({
       kind: "refused",
       code: "schema-version-mismatch",
     });
+
+    expect(
+      runWriterProbe({
+        database,
+        schemaVersion: LATEST_SCHEMA_VERSION,
+        registryDigest: "0".repeat(64),
+      }),
+    ).toMatchObject({
+      kind: "refused",
+      code: "registry-digest-mismatch",
+    });
+
     expect(sha256(database)).toBe(before);
     expectNoSidecars(database);
   });
 
-  it("refuses a pre-84 profile as an older schema", () => {
-    const source = createFullProfile(83);
-    const { database, fence } = copyForProbe(source, "pre-84");
-    expect(probe(database, fence)).toMatchObject({
-      kind: "refused",
-      code: "schema-version-mismatch",
-    });
-    expectNoSidecars(database);
-  });
-
-  it("refuses a drifted v84 profile with a missing required object", () => {
-    const source = createFullProfile(84);
-    const drifted = new Database(source);
+  it("refuses a future schema without mutating the database", () => {
+    const database = createMigratedCopy("future");
+    const futureDb = new DatabaseSync(database);
     try {
-      drifted.exec("DROP TABLE memory_tombstones");
+      futureDb
+        .prepare("UPDATE app_state SET value = ? WHERE key = 'schema_version'")
+        .run(String(LATEST_SCHEMA_VERSION + 1));
     } finally {
-      drifted.close();
+      futureDb.close();
     }
-    const { database, fence } = copyForProbe(source, "drifted");
-    expect(probe(database, fence)).toMatchObject({
-      kind: "refused",
-      code: "required-object-missing",
-    });
-    expectNoSidecars(database);
-  });
-
-  it("refuses a future schema before any object or write work", () => {
-    const source = createFullProfile(85);
-    const { database, fence } = copyForProbe(source, "future");
     const before = sha256(database);
-    expect(probe(database, fence)).toMatchObject({
+
+    const result = runWriterProbe({
+      database,
+      schemaVersion: LATEST_SCHEMA_VERSION,
+      registryDigest,
+    });
+    expect(result).toMatchObject({
       kind: "refused",
-      code: "future-schema",
+      code: "migration-failed",
+      detail: expect.stringContaining(`newer than supported schema ${LATEST_SCHEMA_VERSION}`),
     });
     expect(sha256(database)).toBe(before);
     expectNoSidecars(database);

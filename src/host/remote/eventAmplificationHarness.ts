@@ -1,7 +1,7 @@
-import { existsSync, mkdirSync, mkdtempSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
-import Database from "better-sqlite3";
+import Database from "@/shared/sqliteCompat";
 import { WebSocket } from "ws";
 import type { RuntimeEvent, Thread } from "@/shared/contracts";
 import { runtimeEventSchema } from "@/shared/contracts/runtimeEvent";
@@ -149,15 +149,12 @@ export function writeEventAmplificationSummary(summary: EventAmplificationSummar
 // better-sqlite3 driver availability (mirrors the other host-db suites)
 // ---------------------------------------------------------------------------
 
-const serverNativeBinding = join(process.cwd(), "dist", "server-native", "better_sqlite3.node");
-
 export const sqliteDriver: { available: boolean; nativeBindingEnv?: string } = (() => {
   try {
     new Database(":memory:").close();
     return { available: true };
   } catch {
-    if (!existsSync(serverNativeBinding)) return { available: false };
-    return { available: true, nativeBindingEnv: serverNativeBinding };
+    return { available: false };
   }
 })();
 

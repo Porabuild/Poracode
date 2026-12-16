@@ -51,13 +51,7 @@ const deps = {
     /^@kitlangton\/hex(?:\/|$)/,
   ],
   onlyBundle: false as const,
-  neverBundle: [
-    "electron",
-    "better-sqlite3",
-    "sharp",
-    "@anthropic-ai/claude-agent-sdk",
-    "@cursor/sdk",
-  ],
+  neverBundle: ["electron", "sharp", "@anthropic-ai/claude-agent-sdk", "@cursor/sdk"],
 };
 
 const shared = {

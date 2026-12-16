@@ -1,6 +1,6 @@
 import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
-import lockfile from "proper-lockfile";
+import { lock } from "@/shared/atomicDirLock";
 import { parse as parseToml } from "smol-toml";
 import type { OAuthToken } from "@poracode/agents-usage";
 import { writeFileAtomic } from "@/shared/atomicFile";
@@ -228,7 +228,7 @@ async function renew(identity: CliIdentity, rejected?: string): Promise<OAuthTok
   const target = join(identity.home, "oauth", identity.name);
   await mkdir(join(identity.home, "oauth"), { recursive: true, mode: 0o700 });
   await writeFile(target, "", { flag: "a", mode: 0o600 });
-  const release = await lockfile.lock(target, {
+  const release = await lock(target, {
     realpath: false,
     stale: 5_000,
     retries: { retries: 10, minTimeout: 100, maxTimeout: 500 },

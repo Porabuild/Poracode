@@ -1,4 +1,4 @@
-import type Database from "better-sqlite3";
+import type Database from "@/shared/sqliteCompat";
 import type { Project, Thread } from "@/shared/contracts";
 import { rowToProject, rowToThread, type ProjectRow, type ThreadRow } from "./rowMappers";
 import { getSqlite } from "./connection";

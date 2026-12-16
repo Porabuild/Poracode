@@ -11,7 +11,7 @@ import {
 import { join } from "node:path";
 import { promisify } from "node:util";
 import { buildSync } from "esbuild";
-import { lockSync } from "proper-lockfile";
+import { lockSync } from "@/shared/atomicDirLock";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { writeFileAtomic } from "@/shared/atomicFile";
 import { createPersistentSentryEventLimiter } from "./sentryEventLedger";
@@ -24,8 +24,8 @@ vi.mock("@/shared/atomicFile", async (importOriginal) => {
   };
 });
 
-vi.mock("proper-lockfile", async (importOriginal) => {
-  const actual = await importOriginal<typeof import("proper-lockfile")>();
+vi.mock("@/shared/atomicDirLock", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/shared/atomicDirLock")>();
   return { ...actual, lockSync: vi.fn<typeof actual.lockSync>(actual.lockSync) };
 });
 

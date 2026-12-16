@@ -2,7 +2,7 @@ import { getAsyncDatabaseWrites, closeAsyncDatabaseWrites } from "@/host/db/asyn
 import { startNativeTestWriter } from "@/host/db/nativeWriter.testFixtures";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
-import Database from "better-sqlite3";
+import Database from "@/shared/sqliteCompat";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { resolveBetterSqliteNativeBindingOptions } from "@/host/db/nativeBinding";
 import { nativeBindingEnv } from "@/host/db/runtimeItems.testFixtures";

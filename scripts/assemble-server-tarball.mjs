@@ -49,7 +49,7 @@ import {
   listStagedMembers,
   longestMemberPath,
 } from "./server-tarball-members.mjs";
-import { readBetterSqlite3Overlay, runtimePlatformKey } from "./server-native-overlay.mjs";
+import { readServerNativeOverlay, runtimePlatformKey } from "./server-native-overlay.mjs";
 
 const repoRoot = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 
@@ -101,18 +101,18 @@ function parseArgs(argv) {
 }
 
 /**
- * Every advertised target must be covered by the staged native module. The
- * overlay records its own targets; a missing shape fails the build instead of
- * publishing an artifact that cannot install there.
+ * Every advertised target must be covered by the staged server-native overlay.
  */
 export function assertTargetCoverage(overlayRoot, targets) {
-  const sqliteOverlay = readBetterSqlite3Overlay(overlayRoot);
-  const sqliteDirs = sqliteOverlay
-    ? (sqliteOverlay.targets ?? []).map((target) => target.dir)
-    : legacyBetterSqlite3Targets(overlayRoot);
+  const overlay = readServerNativeOverlay(overlayRoot);
+  const coveredTargets = Array.isArray(overlay?.targets)
+    ? overlay.targets
+        .map((target) => (typeof target === "string" ? target : target.dir))
+        .filter(Boolean)
+    : [];
   const missing = [];
   for (const target of targets) {
-    if (!sqliteDirs.includes(target)) missing.push(`better-sqlite3/${target}`);
+    if (!coveredTargets.includes(target)) missing.push(target);
   }
   if (missing.length > 0) {
     throw new Error(
@@ -120,21 +120,7 @@ export function assertTargetCoverage(overlayRoot, targets) {
         "Run `bun run prepare:server-native --require-target <target>` for every advertised shape.",
     );
   }
-  return { sqliteDirs };
-}
-
-function legacyBetterSqlite3Targets(overlayRoot) {
-  const targets = [];
-  if (existsSync(join(overlayRoot, "better_sqlite3.node"))) {
-    targets.push(`${runtimePlatformKey()}-${process.arch}`);
-  }
-  const crossDir = join(overlayRoot, "better-sqlite3");
-  if (existsSync(crossDir)) {
-    for (const name of readdirSync(crossDir)) {
-      if (name.endsWith(".node")) targets.push(name.slice(0, -".node".length));
-    }
-  }
-  return targets;
+  return { targets: coveredTargets };
 }
 
 function copyResourceDir(resourceRoot, stageResources, name, required) {
@@ -270,9 +256,10 @@ export function assertNoLinkEntries(root) {
 
 /** Copy only the native-overlay layout the installers consume. */
 export function copyNativeOverlay(overlaySource, destination) {
-  for (const entry of ["better-sqlite3", "better_sqlite3.node"]) {
-    const source = join(overlaySource, entry);
-    if (existsSync(source)) cpSync(source, join(destination, entry), { recursive: true });
+  const manifest = join(overlaySource, "overlay.json");
+  if (existsSync(manifest)) {
+    mkdirSync(destination, { recursive: true });
+    cpSync(manifest, join(destination, "overlay.json"));
   }
 }
 
@@ -451,8 +438,7 @@ export function assembleServerTarball(options = {}) {
 
   const webClient = copyWebClient(stage, webDir, apiOnly);
 
-  const extra = ["better-sqlite3"].filter((name) => !closure.dependencies.includes(name));
-  const dependencies = pinInstalledVersions([...closure.dependencies, ...extra], {
+  const dependencies = pinInstalledVersions(closure.dependencies, {
     rootPackage,
     nodeModulesDir: join(repoRoot, "node_modules"),
   });
@@ -489,7 +475,7 @@ export function assembleServerTarball(options = {}) {
     "lib/server.cjs",
     "THIRD_PARTY_NOTICES/@kitlangton-hex-MIT.txt",
     "renderer/index.html",
-    "native-overlay/better-sqlite3/overlay.json",
+    "native-overlay/overlay.json",
     "scripts/install-server-prefix.mjs",
     "scripts/server-release-install.mjs",
     "scripts/server-host-tools.mjs",
@@ -512,9 +498,8 @@ export function assembleServerTarball(options = {}) {
       packaging: process.versions.node,
     },
     runtime: {
-      betterSqlite3: dependencies["better-sqlite3"],
       dependencies,
-      overlayTargets: { betterSqlite3: coverage.sqliteDirs },
+      overlayTargets: { serverNative: coverage.targets },
     },
     webClient,
     tarball: { name: tarballName, sha256, bytes: tarballBytes.length },

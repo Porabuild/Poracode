@@ -1,6 +1,6 @@
 import { constants, copyFileSync, mkdtempSync, mkdirSync, readdirSync, rmSync } from "node:fs";
 import { join } from "node:path";
-import Database from "better-sqlite3";
+import Database from "@/shared/sqliteCompat";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { assertRequiredDatabaseSchema, runDatabaseMigrations } from "./migrations";
 import { nativeBindingEnv, sqliteAvailable } from "./runtimeItems.testFixtures";

@@ -1,4 +1,4 @@
-import Database from "better-sqlite3";
+import Database from "@/shared/sqliteCompat";
 import { resolveBetterSqliteNativeBindingOptions } from "./nativeBinding";
 import { NativeRuntimeEpoch } from "./nativeRuntimeEpoch";
 import {

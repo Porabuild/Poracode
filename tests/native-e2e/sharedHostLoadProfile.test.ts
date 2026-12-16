@@ -1,8 +1,6 @@
-import { existsSync } from "node:fs";
 import { join } from "node:path";
 import assert from "node:assert/strict";
 import { WebSocket } from "ws";
-import Database from "better-sqlite3";
 import { beforeAll, afterAll, describe, expect, it } from "vitest";
 import { PORACODE_REMOTE_PROTOCOL_VERSION } from "../../src/shared/remote/protocol.ts";
 import type { RuntimeEvent, Thread } from "../../src/shared/contracts.ts";
@@ -191,33 +189,6 @@ async function waitForTerminalFragment(
     if (performance.now() >= deadline) return null;
     await new Promise((resolve) => setTimeout(resolve, 25));
   }
-}
-
-/** Same server-native binding fallback as sharedHostRuntimeTruncate.test.ts —
- * node_modules may be compiled for Electron's ABI while the host runs on Node. */
-const serverNativeBinding = join(process.cwd(), "dist", "server-native", "better_sqlite3.node");
-
-function databaseOpens(nativeBinding?: string): boolean {
-  if (nativeBinding && !existsSync(nativeBinding)) return false;
-  try {
-    const database = nativeBinding
-      ? new Database(":memory:", { nativeBinding })
-      : new Database(":memory:");
-    database.close();
-    return true;
-  } catch {
-    return false;
-  }
-}
-
-function prepareTestProcessBinding(): void {
-  if (databaseOpens()) return;
-  if (!databaseOpens(serverNativeBinding)) {
-    throw new Error(
-      "No Node-compatible better-sqlite3 binding available to open the host database.",
-    );
-  }
-  process.env.PORACODE_BETTER_SQLITE3_NATIVE_BINDING = serverNativeBinding;
 }
 
 interface GuiThreadFixture {
@@ -450,7 +421,6 @@ describe.skipIf(!entrypoint)(
 
       // Bootstrap: discover the auto-seeded fixture project for terminal and
       // notes workload locations.
-      prepareTestProcessBinding();
       const bootstrapCredential = await acquireDeviceCredential(host, "ws5lp-bootstrap");
       const bootstrap = await ProfileClient.create({
         handle: host,

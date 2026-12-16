@@ -1,4 +1,4 @@
-import type Database from "better-sqlite3";
+import type Database from "@/shared/sqliteCompat";
 import type { RuntimePayloadProjectionSpec } from "@/shared/runtimePayloadProjection";
 import { runtimePayloadProjectionRegistry } from "./runtimePayloadProjectionRegistry";
 

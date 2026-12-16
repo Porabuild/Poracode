@@ -8,7 +8,7 @@ import { dirname, join, resolve } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { pathToFileURL } from "node:url";
 import test from "node:test";
-import { lock } from "proper-lockfile";
+import { lock } from "../src/shared/atomicDirLock.ts";
 import { watchRuntime } from "./dev-runtime-watch.mjs";
 import {
   runtimeConfigurationFiles,

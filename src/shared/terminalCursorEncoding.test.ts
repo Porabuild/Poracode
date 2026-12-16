@@ -1,5 +1,5 @@
 import { StringDecoder } from "node:string_decoder";
-import Database from "better-sqlite3";
+import Database from "@/shared/sqliteCompat";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { nativeBindingEnv, sqliteAvailable } from "@/host/db/runtimeItems.testFixtures";
 import { terminalScrollbackStore } from "@/host/db/terminalScrollbackStore.testFixtures";

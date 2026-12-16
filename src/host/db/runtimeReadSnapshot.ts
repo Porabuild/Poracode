@@ -1,4 +1,4 @@
-import type Database from "better-sqlite3";
+import type Database from "@/shared/sqliteCompat";
 
 /**
  * Keep seed selection, canonical head blocks and tails on one SQLite snapshot.

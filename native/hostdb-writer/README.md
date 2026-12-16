@@ -25,8 +25,8 @@ and the Slice 5c write-path experiment that mirrors the TypeScript oracle in
 
 The migration registry digest and schema version are pinned by tests in
 `src/migrations.rs`; the TypeScript parity suites in
-`src/host/db/shadow/slice5cParity.test.ts` and `src/host/db/asyncWrites.test.ts`
-compare both engines against disposable databases.
+`src/host/db/asyncWrites.test.ts` and `src/backend/quiesce/rustWriterProbe.test.ts`
+verify the writer against disposable databases.
 
 Build: `cargo build -p poracode-hostdb-writer`. Stage for packaging:
 `bun run prepare:hostdb-writer`.

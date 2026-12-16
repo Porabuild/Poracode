@@ -42,106 +42,6 @@ function findResourcesDir(appOutDir, electronPlatformName) {
   return null;
 }
 
-// Walk an @electron/asar raw header to a nested file entry, or null if absent.
-function lookupAsarEntry(header, segments) {
-  let node = header;
-  for (const seg of segments) {
-    node = node && node.files && node.files[seg];
-    if (!node) return null;
-  }
-  return node;
-}
-
-function platformTag(electronPlatformName) {
-  if (electronPlatformName === "darwin" || electronPlatformName === "mas") return "darwin";
-  if (electronPlatformName === "win32") return "win32";
-  return "linux";
-}
-
-// electron-builder preserves every prebuild under app.asar.unpacked,
-// including foreign architectures. Remove all foreign prebuilds from each
-// thin package before signing. SQLite 13 ships one N-API prebuild per target.
-function pruneForeignNativePrebuilds(resourcesDir, electronPlatformName, archName) {
-  const expectedPrefix = `${platformTag(electronPlatformName)}-${archName}`;
-  const roots = [
-    {
-      path: join(resourcesDir, "app.asar.unpacked", "node_modules", "better-sqlite3", "prebuilds"),
-      keep: (entry) => entry === `${expectedPrefix}.node`,
-    },
-  ];
-
-  const removed = [];
-  for (const root of roots) {
-    if (!existsSync(root.path)) continue;
-    for (const entry of readdirSync(root.path)) {
-      if (root.keep(entry)) continue;
-      const foreignPath = join(root.path, entry);
-      rmSync(foreignPath, { recursive: true, force: true });
-      removed.push(foreignPath);
-    }
-  }
-  return removed;
-}
-
-// Abort packaging when a required native binary or unpacked SQLite module is missing.
-function assertNativeBinaries(resourcesDir, electronPlatformName, arch) {
-  const archName = ARCH_NAME[arch];
-  if (!archName) {
-    throw new Error(`[afterPack] FATAL: unknown electron-builder Arch enum value ${arch}`);
-  }
-  const platTag = platformTag(electronPlatformName);
-
-  const unpacked = join(resourcesDir, "app.asar.unpacked", "node_modules");
-
-  // 1. SQLite 13 loads the bundled N-API prebuild for the target architecture.
-  const betterSqliteBinary = join(
-    unpacked,
-    "better-sqlite3",
-    "prebuilds",
-    `${platTag}-${archName}.node`,
-  );
-  if (!existsSync(betterSqliteBinary)) {
-    throw new Error(
-      `[afterPack] FATAL: better-sqlite3 native binary missing — refusing to publish a broken app:\n  ${betterSqliteBinary}`,
-    );
-  }
-
-  // 2. better-sqlite3 must be asar-UNPACKED, not packed inside app.asar. Inspect
-  //    the asar header: an unpacked file carries `unpacked: true`; a packed file
-  //    carries an `offset`. If its JS sits inside the archive, the runtime
-  //    bindings search resolves inside app.asar and the app crashes on launch.
-  const asarPath = join(resourcesDir, "app.asar");
-  if (existsSync(asarPath)) {
-    let asar;
-    try {
-      asar = require("@electron/asar");
-    } catch {
-      console.warn("[afterPack] @electron/asar unavailable; skipping in-asar packing check");
-      asar = null;
-    }
-    if (asar) {
-      const { header } = asar.getRawHeader(asarPath);
-      const dbEntry = lookupAsarEntry(header, [
-        "node_modules",
-        "better-sqlite3",
-        "lib",
-        "database.js",
-      ]);
-      if (dbEntry && dbEntry.unpacked !== true && dbEntry.offset !== undefined) {
-        throw new Error(
-          "[afterPack] FATAL: better-sqlite3 is packed INSIDE app.asar (not unpacked); " +
-            "its native bindings would resolve inside the archive and crash on launch. " +
-            "Refusing to publish.",
-        );
-      }
-    }
-  }
-
-  console.log(
-    `[afterPack] verified native binaries for ${platTag}-${archName}: better-sqlite3 (unpacked)`,
-  );
-}
-
 function computerUseTarget(electronPlatformName, archName) {
   if (electronPlatformName === "darwin" || electronPlatformName === "mas") {
     return { directory: "darwin-universal", executable: "poracode-computer-use" };
@@ -299,9 +199,8 @@ module.exports = async function afterPack(context) {
     require("./linux-cli.cjs").writeLinuxAppRun(resourcesDir, context.appOutDir);
   }
   const archName = ARCH_NAME[context.arch];
-  const removed = pruneForeignNativePrebuilds(resourcesDir, context.electronPlatformName, archName);
-  for (const path of removed) {
-    console.log(`[afterPack] pruned foreign native prebuild ${path}`);
+  if (!archName) {
+    throw new Error(`[afterPack] FATAL: unknown electron-builder Arch enum value ${context.arch}`);
   }
   const removedHelpers = pruneForeignComputerUseHelpers(
     resourcesDir,
@@ -321,7 +220,6 @@ module.exports = async function afterPack(context) {
   }
   // Throws if a required native binary is missing or mis-packed, so a broken
   // app can never be packaged or published.
-  assertNativeBinaries(resourcesDir, context.electronPlatformName, context.arch);
   if (context.electronPlatformName === "win32") {
     stageWindowsCrashHelper(context.appOutDir, context.packager.appInfo.productFilename);
   }

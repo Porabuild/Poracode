@@ -214,7 +214,7 @@ void test("test shards receive their prebuilt native helpers on a clean runner",
   assert.equal(shards.length, 6);
   for (const [variable, binary] of Object.entries({
     PORACODE_CREDSTORE_BIN: "poracode-credstore",
-    PORACODE_HOSTDB_WRITER_PROBE_BIN: "poracode-hostdb-writer-probe",
+    PORACODE_HOSTDB_WRITER_BIN: "poracode-hostdb-writer",
     PORACODE_HOSTD_BIN: "poracode-hostd",
   })) {
     assert.ok(paths.includes("native/target/debug/" + binary), "missing artifact for " + binary);

@@ -1,4 +1,4 @@
-import type Database from "better-sqlite3";
+import type Database from "@/shared/sqliteCompat";
 import { assertThreadWorkspaceGrantsSchema as assertSchema55 } from "./threadWorkspaceGrantsSchema55";
 
 // These predicates match the owner fingerprint, including nullable values. Revision

@@ -184,8 +184,7 @@ jobs:
           # electron-builder in a clean staging dir that fetches its own Electron
           # dist. The root postinstall's enforced Chromium download is therefore
           # dead weight here, and its flaky/partial extractions (which exit 0 yet
-          # leave no usable binary) intermittently fail the build. Skip it; the
-          # the other native dep (better-sqlite3) is still verified.
+          # leave no usable binary) intermittently fail the build. Skip it.
           ELECTRON_SKIP_BINARY_DOWNLOAD: "1"
 
       # Keep signing credentials out of Cargo. Publish signed bytes before

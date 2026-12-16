@@ -1,4 +1,4 @@
-import type Database from "better-sqlite3";
+import type Database from "@/shared/sqliteCompat";
 import {
   RUNTIME_PAYLOAD_ORIGIN_FORMAT_VERSION,
   isRuntimePayloadFormatOwnerKey,

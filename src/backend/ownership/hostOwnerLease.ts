@@ -1,10 +1,9 @@
 import type { NativeProfile } from "./nativeProfile";
-import type Database from "better-sqlite3";
 import { randomUUID } from "node:crypto";
 import { closeSync, lstatSync, mkdirSync, openSync, readFileSync } from "node:fs";
 import { dirname } from "node:path";
 import { writeFileAtomic } from "@/shared/atomicFile";
-import { loadBetterSqlite, resolveBetterSqliteNativeBindingOptions } from "@/host/db/nativeBinding";
+import { SqliteDatabase } from "@/shared/sqliteCompat";
 import { assertHostRootDirectories, type HostRootPaths } from "./hostRootPaths";
 
 export const HOST_OWNER_RECORD_VERSION = 1;
@@ -106,7 +105,7 @@ export class HostOwnerLease {
 
   private constructor(
     readonly paths: HostRootPaths,
-    private readonly database: InstanceType<typeof Database> | NativeProfile,
+    private readonly database: SqliteDatabase | NativeProfile,
     kind: HostOwnerKind,
     generation = randomUUID() as string,
   ) {
@@ -146,6 +145,7 @@ export class HostOwnerLease {
     return "attach" in this.database ? this.database : undefined;
   }
 
+  /** Synchronous offline/test-fixture lease acquisition. Production uses `acquireNative`. */
   static acquire(paths: HostRootPaths, kind: HostOwnerKind): HostOwnerLease {
     assertHostRootDirectories(paths);
     mkdirSync(dirname(paths.leasePath), { recursive: true, mode: 0o700 });
@@ -169,11 +169,9 @@ export class HostOwnerLease {
       }
     }
     if (!lstatSync(paths.leasePath).isFile()) throw new Error("Invalid Poracode owner lease file.");
-    let database: InstanceType<typeof Database> | undefined;
+    let database: SqliteDatabase | undefined;
     try {
-      const Database = loadBetterSqlite();
-      database = new Database(paths.leasePath, {
-        ...resolveBetterSqliteNativeBindingOptions(),
+      database = new SqliteDatabase(paths.leasePath, {
         timeout: LEASE_BUSY_TIMEOUT_MS,
       });
       // Acquire while reads still release their shared locks. Enabling retained
@@ -244,6 +242,11 @@ export class HostOwnerLease {
       void this.database.close();
       HostOwnerLease.activeLeases.delete(this);
     }
+  }
+
+  async close(): Promise<void> {
+    this.release();
+    await this.nativeProfile?.close();
   }
 
   private writeRecord(): void {

@@ -98,7 +98,7 @@ vi.mock("./acp-generic", async (importOriginal) => {
   };
 });
 
-import { lock } from "proper-lockfile";
+import { lock } from "@/shared/atomicDirLock";
 import {
   ACP_REGISTRY_RECOVERY_PREFIX,
   ACP_REGISTRY_STAGING_PREFIX,

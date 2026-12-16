@@ -2,7 +2,6 @@ import { dbAppendThreadCompletedTurn } from "../../src/host/db/runtimeMutations.
 import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import Database from "better-sqlite3";
 import { expect, it } from "vitest";
 import { applyThreadRuntimeEventsNow } from "../../src/host/db/runtimeItemsWriter.testFixtures.ts";
 import { executeDatabaseRead } from "../../src/host/db/databaseReadOperations.testFixtures";
@@ -49,33 +48,6 @@ const ARTIFACT_DIR = join("tmp", "v2-production-review", "gui-priority", "trunca
 /** Same guard as helpers/experimentArtifacts.ts — never persist credential material. */
 const SECRET_PATTERN = /lc_(pair|access|ws)_[A-Za-z0-9_-]+/u;
 
-// node_modules/better-sqlite3 may be compiled for Electron's ABI; fall back to
-// the Node-ABI binding the headless server uses (mirrors projectsThreads.test.ts).
-const serverNativeBinding = join(process.cwd(), "dist", "server-native", "better_sqlite3.node");
-
-function databaseOpens(nativeBinding?: string): boolean {
-  if (nativeBinding && !existsSync(nativeBinding)) return false;
-  try {
-    const database = nativeBinding
-      ? new Database(":memory:", { nativeBinding })
-      : new Database(":memory:");
-    database.close();
-    return true;
-  } catch {
-    return false;
-  }
-}
-
-function prepareTestProcessBinding(): void {
-  if (databaseOpens()) return;
-  if (!databaseOpens(serverNativeBinding)) {
-    throw new Error(
-      "No Node-compatible better-sqlite3 binding available to open the host database.",
-    );
-  }
-  process.env.PORACODE_BETTER_SQLITE3_NATIVE_BINDING = serverNativeBinding;
-}
-
 function writeTruncateArtifact(repoRoot: string, fileName: string, payload: unknown): string {
   const serialized = JSON.stringify(payload, null, 2);
   if (SECRET_PATTERN.test(serialized)) {
@@ -111,7 +83,6 @@ async function servedItemIds(client: ProfileClient, label: string): Promise<stri
 
 it("a runtime truncate on one client reaches a second connected client as runtime.truncated", async () => {
   const repoRoot = findRepoRoot();
-  prepareTestProcessBinding();
   const cleanup = new ProcessCleanup();
   const clients: ProfileClient[] = [];
   let host: RealHostHandle | undefined;

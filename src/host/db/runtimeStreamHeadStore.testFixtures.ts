@@ -1,4 +1,4 @@
-import Database from "better-sqlite3";
+import Database from "@/shared/sqliteCompat";
 import { HEAD_CHARS } from "./runtimeStreamCap";
 import { nativeBindingEnv, sqliteAvailable } from "./runtimeItems.testFixtures";
 import { createRuntimeStreamHeadSchema } from "./runtimeStreamHeadSchema";

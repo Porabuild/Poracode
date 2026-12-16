@@ -1,4 +1,4 @@
-import type Database from "better-sqlite3";
+import type Database from "@/shared/sqliteCompat";
 
 // First release of this separate custody store; no earlier custody artifacts exist.
 export const EXECUTION_CUSTODY_SCHEMA_VERSION = 1;

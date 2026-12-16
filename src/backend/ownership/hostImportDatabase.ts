@@ -1,11 +1,8 @@
-import { spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
+import { execFileSync, spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
 import { createInterface } from "node:readline";
-import type Database from "better-sqlite3";
-import { chmodSync, lstatSync } from "node:fs";
+import { lstatSync } from "node:fs";
 import { join } from "node:path";
-import { loadBetterSqlite, resolveBetterSqliteNativeBindingOptions } from "@/host/db/nativeBinding";
 import { tryResolveHostdBinary } from "@/shared/native/hostdBinary";
-import { readAndValidateSchema } from "../executionCustody/schema";
 import {
   EXECUTION_CUSTODY_DATABASE_FILE,
   EXECUTION_CUSTODY_DATABASE_FILES,
@@ -13,46 +10,37 @@ import {
 
 const HELPER_MODE = "--offline-import-stdio";
 
-function validateExecutionCustody(database: InstanceType<typeof Database>): void {
-  if (readAndValidateSchema(database) === 0) {
-    throw new Error("Execution custody database uses an unsupported schema version.");
+function runHostdSnapshotOp(flag: string, path: string): void {
+  const binary = tryResolveHostdBinary();
+  if (!binary) {
+    throw new Error("poracode-hostd is required for offline database import.");
+  }
+  try {
+    execFileSync(binary, [flag, "--database", path], {
+      encoding: "utf8",
+      windowsHide: true,
+      timeout: 30_000,
+    });
+  } catch (error) {
+    const stderr =
+      error && typeof error === "object" && "stderr" in error && typeof error.stderr === "string"
+        ? error.stderr.replace(/^poracode-hostd:\s*/u, "").trim()
+        : "";
+    if (stderr) {
+      throw new Error(stderr, { cause: error });
+    }
+    throw error;
   }
 }
 
 /** Close a delivered server snapshot in rollback-journal mode. */
 export function checkpointImportSnapshot(path: string): void {
-  const Database = loadBetterSqlite();
-  const database = new Database(path, {
-    ...resolveBetterSqliteNativeBindingOptions(),
-    fileMustExist: true,
-    timeout: 5_000,
-  });
-  try {
-    if (database.pragma("journal_mode = DELETE", { simple: true }) !== "delete") {
-      throw new Error("SQLite snapshot could not be checkpointed.");
-    }
-  } finally {
-    database.close();
-  }
+  runHostdSnapshotOp("--checkpoint-snapshot", path);
 }
 
 /** Validate and close a delivered execution-custody snapshot. */
 export function finalizeExecutionCustodySnapshot(path: string): void {
-  const Database = loadBetterSqlite();
-  const database = new Database(path, {
-    ...resolveBetterSqliteNativeBindingOptions(),
-    fileMustExist: true,
-    timeout: 5_000,
-  });
-  try {
-    validateExecutionCustody(database);
-    if (database.pragma("journal_mode = DELETE", { simple: true }) !== "delete") {
-      throw new Error("Execution custody snapshot could not be checkpointed.");
-    }
-  } finally {
-    database.close();
-  }
-  chmodSync(path, 0o600);
+  runHostdSnapshotOp("--finalize-custody-snapshot", path);
 }
 
 export function executionCustodyFilePresent(source: string): boolean {

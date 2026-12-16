@@ -1,4 +1,4 @@
-import type Database from "better-sqlite3";
+import type Database from "@/shared/sqliteCompat";
 import {
   collectInlineImageLocationsDeep,
   INLINE_IMAGE_REF_MIN_BYTES,

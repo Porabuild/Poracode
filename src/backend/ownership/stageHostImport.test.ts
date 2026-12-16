@@ -1,4 +1,4 @@
-import Database from "better-sqlite3";
+import Database from "@/shared/sqliteCompat";
 import { spawnSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import {

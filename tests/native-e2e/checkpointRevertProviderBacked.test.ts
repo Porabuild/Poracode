@@ -1,9 +1,7 @@
 import { spawnSync } from "node:child_process";
-import { existsSync } from "node:fs";
 import { join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
-import Database from "better-sqlite3";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it } from "vitest";
 import type { Thread } from "../../src/shared/contracts";
 import { closeDatabase, initDatabase } from "../../src/host/db/connection";
 import { dbGetProjects } from "../../src/host/db/projectsThreads.testFixtures";
@@ -20,33 +18,9 @@ import {
 import { expectOk } from "./helpers/sharedHostWorkload";
 import { writeExperimentArtifact } from "./helpers/experimentArtifacts";
 
-const serverNativeBinding = join(process.cwd(), "dist", "server-native", "better_sqlite3.node");
 const THREAD_ID = "4f1c0a92-6b5d-4e3a-9c8f-2d7e5a1b0c33";
 const MODEL = "claude-haiku-4-5";
 const SECRET = "BLUE-7741";
-
-function databaseOpens(nativeBinding?: string): boolean {
-  if (nativeBinding && !existsSync(nativeBinding)) return false;
-  try {
-    const database = nativeBinding
-      ? new Database(":memory:", { nativeBinding })
-      : new Database(":memory:");
-    database.close();
-    return true;
-  } catch {
-    return false;
-  }
-}
-
-function prepareTestProcessBinding(): void {
-  if (databaseOpens()) return;
-  if (!databaseOpens(serverNativeBinding)) {
-    throw new Error(
-      "No Node-compatible better-sqlite3 binding available to open the host database.",
-    );
-  }
-  process.env.PORACODE_BETTER_SQLITE3_NATIVE_BINDING = serverNativeBinding;
-}
 
 /**
  * The WS9 sign-off blocker: provider-backed anchor reverts with REAL model
@@ -118,10 +92,6 @@ describe.skipIf(!providerAvailable)("provider-backed checkpoint revert (real hos
   let cleanup: ProcessCleanup | undefined;
   let host: RealHostHandle | undefined;
   const clients: ProfileClient[] = [];
-
-  beforeEach(() => {
-    prepareTestProcessBinding();
-  });
 
   afterEach(async () => {
     await closeProfileClients(clients);

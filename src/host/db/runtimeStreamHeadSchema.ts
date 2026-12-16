@@ -1,4 +1,4 @@
-import type Database from "better-sqlite3";
+import type Database from "@/shared/sqliteCompat";
 import { HEAD_CHARS } from "./runtimeStreamCap";
 
 /** One mutable UTF-16LE head block; closed blocks remain immutable. */

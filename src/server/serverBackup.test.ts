@@ -15,7 +15,7 @@ import {
 import { tmpdir } from "node:os";
 import { join, sep } from "node:path";
 import { createHash, randomUUID } from "node:crypto";
-import Database from "better-sqlite3";
+import Database from "@/shared/sqliteCompat";
 import { afterAll, describe, expect, it, vi } from "vitest";
 import { restrictToOwner } from "@/shared/restrictToOwner";
 import { LATEST_SCHEMA_VERSION } from "@/host/db/migrations";

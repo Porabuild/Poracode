@@ -45,6 +45,7 @@ pub mod queue_spill;
 pub mod relay_client;
 pub mod remote_profile;
 pub mod runtime_download;
+pub mod sqlite_ops;
 pub mod static_web;
 pub mod supervisor_bridge;
 pub mod usage_http;

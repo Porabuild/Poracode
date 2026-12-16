@@ -1,4 +1,4 @@
-import Database from "better-sqlite3";
+import Database from "@/shared/sqliteCompat";
 import type { RuntimeEvent, ThreadContextUsage } from "@/shared/contracts";
 import { readThreadContextUsageInSqlite } from "./runtimeUsageReads.testFixtures";
 export {

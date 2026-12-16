@@ -10,7 +10,6 @@ import {
   statSync,
   writeFileSync,
 } from "node:fs";
-import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
 import { delimiter, join } from "node:path";
 import { test } from "node:test";
@@ -383,10 +382,9 @@ void test("readRunningStatus fails closed on any basic, legacy or malformed stat
 
 // ── Persisted terminal scrollback fingerprint (real layout, chunked bytes) ─
 
-void test("fingerprintPayloads finds the marker in legacy and chunked scrollback", () => {
-  const require = createRequire(import.meta.url);
-  const Database = require("better-sqlite3");
-  const db = new Database(":memory:");
+void test("fingerprintPayloads finds the marker in legacy and chunked scrollback", async () => {
+  const { DatabaseSync } = await import("node:sqlite");
+  const db = new DatabaseSync(":memory:");
   const MARKER = "n1q-86-turn";
   const THREAD = "n1-qual-shell";
   try {

@@ -6,7 +6,7 @@ import {
 import { migrateScheduleAutomation } from "./scheduleAutomationMigration";
 import { createConversationSearchSchema } from "./conversationSearchSchema";
 import { randomUUID } from "node:crypto";
-import type Database from "better-sqlite3";
+import type Database from "@/shared/sqliteCompat";
 import {
   isAntigravityAgentKind,
   normalizePersistedAntigravityModelSelection,

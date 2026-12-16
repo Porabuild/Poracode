@@ -62,7 +62,7 @@ function tunnelConnection(): SshConnectionConfig {
   };
 }
 
-const runtimeDependencies = ["better-sqlite3", "ws", "yaml"] as const;
+const runtimeDependencies = ["ws", "yaml", "zod"] as const;
 
 function writeRuntimeManifest(
   mainBundleDir: string,
@@ -287,9 +287,9 @@ describe("SSH runtime bundle", () => {
     }).toString("utf8");
     const packageJson = JSON.parse(packageEntry) as { dependencies: Record<string, string> };
     expect(packageJson.dependencies).toMatchObject({
-      "better-sqlite3": expect.any(String),
       ws: expect.any(String),
       yaml: expect.any(String),
+      zod: expect.any(String),
     });
     expect(readFileSync(bundle.archivePath).byteLength).toBeGreaterThan(0);
   });

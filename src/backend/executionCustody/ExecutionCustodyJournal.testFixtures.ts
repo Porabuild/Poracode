@@ -26,7 +26,7 @@ import {
   operationSelect,
 } from "./journalQueries.testFixtures";
 import { randomUUID } from "node:crypto";
-import Database from "better-sqlite3";
+import Database from "@/shared/sqliteCompat";
 import { resolveBetterSqliteNativeBindingOptions } from "@/host/db/nativeBinding";
 import {
   ExecutionCustodyJournal as Journal,

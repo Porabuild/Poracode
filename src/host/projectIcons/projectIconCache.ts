@@ -1,4 +1,4 @@
-import type Database from "better-sqlite3";
+import type Database from "@/shared/sqliteCompat";
 import type { Project } from "@/shared/contracts";
 import { readDatabaseAsync } from "@/host/db/asyncReads";
 import { getAsyncDatabaseWrites } from "@/host/db/asyncWrites";

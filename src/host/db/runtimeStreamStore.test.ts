@@ -1,6 +1,6 @@
 import { existsSync } from "node:fs";
 import { join } from "node:path";
-import Database from "better-sqlite3";
+import Database from "@/shared/sqliteCompat";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { HEAD_CHARS, TAIL_CHARS } from "./runtimeStreamCap";
 import {

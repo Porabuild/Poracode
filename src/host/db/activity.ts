@@ -1,6 +1,6 @@
 import type { EvidenceReads, GapRow, NoticeRow } from "./runtimeGapBinding";
 import type { Project, Thread } from "@/shared/contracts";
-import type Database from "better-sqlite3";
+import type Database from "@/shared/sqliteCompat";
 
 /** The fields required before the host can admit or publish a supervisor event.
  * Only plugin switches from config. No provider session, workspace grants or runtime payload. */

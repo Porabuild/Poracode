@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
-import Database from "better-sqlite3";
+import Database from "@/shared/sqliteCompat";
 import type { RuntimeEvent } from "@/shared/contracts";
 import { closeDatabase, getSqlite, initDatabase } from "./connection";
 import { join } from "node:path";

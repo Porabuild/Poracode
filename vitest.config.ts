@@ -18,7 +18,6 @@ const coreShardExcludes =
         "src/supervisor/git/gitExecWorker.test.ts",
         "src/supervisor/projectWatcherWorker.test.ts",
         "src/host/remote/server/projectWatchLeases.http.test.ts",
-        "src/host/db/shadow/slice5cParity.test.ts",
         "src/host/db/asyncWrites.test.ts",
         "src/backend/quiesce/writerQuiesce.test.ts",
       ]

@@ -1,4 +1,4 @@
-import type Database from "better-sqlite3";
+import type Database from "@/shared/sqliteCompat";
 
 /** Schema 52 keeps schema-51 transcripts readable until their first append.
  * New writes use bounded UTF-16 chunks; old code cannot read that layout. */

@@ -1,6 +1,5 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { createHash } from "node:crypto";
 import {
   existsSync,
   mkdirSync,
@@ -126,29 +125,18 @@ void test("installServerRelease installs with --ignore-scripts before applying t
   const hostTarget = `${runtimePlatformKey()}-${process.arch}`;
   const stage = join(root, "stage");
   mkdirSync(join(stage, "lib"), { recursive: true });
-  mkdirSync(join(stage, "native-overlay", "better-sqlite3"), { recursive: true });
+  mkdirSync(join(stage, "native-overlay"), { recursive: true });
   writeFileSync(
     join(stage, "package.json"),
-    '{"name":"poracode-server","version":"1.0.0","dependencies":{"better-sqlite3":"13.0.3"}}\n',
+    '{"name":"poracode-server","version":"1.0.0","dependencies":{"zod":"4.0.0"}}\n',
   );
   writeFileSync(join(stage, "lib", "server.cjs"), "module.exports = {};\n");
-  writeFileSync(join(stage, "native-overlay", "better-sqlite3", `${hostTarget}.node`), "sqlite");
   writeFileSync(
-    join(stage, "native-overlay", "better-sqlite3", "overlay.json"),
+    join(stage, "native-overlay", "overlay.json"),
     `${JSON.stringify({
       formatVersion: 1,
-      package: "better-sqlite3",
-      version: "13.0.3",
       hostTarget,
-      targets: [
-        {
-          platform: runtimePlatformKey(),
-          arch: process.arch,
-          dir: hostTarget,
-          file: `better-sqlite3/${hostTarget}.node`,
-          sha256: createHash("sha256").update("sqlite").digest("hex"),
-        },
-      ],
+      targets: [hostTarget],
     })}\n`,
   );
   const tarball = join(root, "runtime.tar.gz");

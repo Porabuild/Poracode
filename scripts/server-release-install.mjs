@@ -248,7 +248,10 @@ export function installServerRelease(options) {
   }
   const overlayRoot = join(options.releaseDir, "native-overlay");
   let overlayApplied = false;
-  if (existsSync(join(overlayRoot, "better-sqlite3", "overlay.json"))) {
+  if (
+    existsSync(join(overlayRoot, "overlay.json")) ||
+    existsSync(join(overlayRoot, "better-sqlite3", "overlay.json"))
+  ) {
     applyServerNativeOverlay({ prefix: options.releaseDir, overlayRoot });
     overlayApplied = true;
   }

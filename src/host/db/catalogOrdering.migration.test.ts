@@ -1,6 +1,6 @@
 import { mkdtempSync, rmSync } from "node:fs";
 import { join } from "node:path";
-import type Database from "better-sqlite3";
+import type Database from "@/shared/sqliteCompat";
 import { expect, it } from "vitest";
 import { closeDatabase, initDatabase } from "./connection";
 import { LATEST_SCHEMA_VERSION, runDatabaseMigrations } from "./migrations";

@@ -1,19 +1,12 @@
-import { existsSync } from "node:fs";
-import { join } from "node:path";
-import Database from "better-sqlite3";
+import Database from "@/shared/sqliteCompat";
 import type { Thread } from "@/shared/contracts";
 
-const serverNativeBinding = join(process.cwd(), "dist", "server-native", "better_sqlite3.node");
 const { nativeBindingEnv, sqliteAvailable } = (() => {
   try {
     new Database(":memory:").close();
     return { nativeBindingEnv: undefined, sqliteAvailable: true };
   } catch {
-    const available = existsSync(serverNativeBinding);
-    return {
-      nativeBindingEnv: available ? serverNativeBinding : undefined,
-      sqliteAvailable: available,
-    };
+    return { nativeBindingEnv: undefined, sqliteAvailable: false };
   }
 })();
 

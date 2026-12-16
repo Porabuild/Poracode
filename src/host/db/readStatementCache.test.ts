@@ -1,4 +1,4 @@
-import Database from "better-sqlite3";
+import Database from "@/shared/sqliteCompat";
 import { afterEach, expect, it } from "vitest";
 import { resolveBetterSqliteNativeBindingOptions } from "./nativeBinding";
 import { prepareCachedRead } from "./readStatementCache";

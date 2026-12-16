@@ -1,4 +1,4 @@
-import type Database from "better-sqlite3";
+import type Database from "@/shared/sqliteCompat";
 
 type SqliteDatabase = InstanceType<typeof Database>;
 type Statement = Database.Statement<unknown[], unknown>;

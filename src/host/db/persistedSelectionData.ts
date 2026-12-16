@@ -1,5 +1,5 @@
 import { savedProviderRuntimeRefusal } from "@/shared/providerRuntimeSelection";
-import type Database from "better-sqlite3";
+import type Database from "@/shared/sqliteCompat";
 import type { SessionRef } from "@/shared/contracts/common";
 import type { ProjectDraftConfig, ThreadConfig } from "@/shared/contracts/config";
 import { msg } from "@/shared/messages";

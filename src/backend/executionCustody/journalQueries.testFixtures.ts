@@ -1,4 +1,4 @@
-import Database from "better-sqlite3";
+import Database from "@/shared/sqliteCompat";
 import { LEGACY_UNVERIFIED_PREDISPATCH, RETIREMENT_OUTCOME } from "./schema";
 import type { ExecutionClaim, ExecutionOperation } from "./journalTypes";
 import { uuid } from "./journalValidation";

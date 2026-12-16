@@ -304,7 +304,10 @@ export async function buildStandaloneArchive(options) {
       ...(npm.shell ? { shell: true } : {}),
     });
     const overlayRoot = join(stage, "native-overlay");
-    if (existsSync(join(overlayRoot, "better-sqlite3", "overlay.json"))) {
+    if (
+      existsSync(join(overlayRoot, "overlay.json")) ||
+      existsSync(join(overlayRoot, "better-sqlite3", "overlay.json"))
+    ) {
       applyServerNativeOverlay({ prefix: stage, overlayRoot });
     }
     const prunedPackages = prunePlatformPacks(stage);

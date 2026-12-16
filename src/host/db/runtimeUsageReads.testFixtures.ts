@@ -1,4 +1,4 @@
-import type Database from "better-sqlite3";
+import type Database from "@/shared/sqliteCompat";
 import type { ThreadContextUsage } from "@/shared/contracts";
 import type { ThreadTokenUsage } from "@/shared/contracts/threadTokenUsage";
 import { safeParse } from "./rowMappers";

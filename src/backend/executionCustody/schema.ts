@@ -1,4 +1,4 @@
-import type Database from "better-sqlite3";
+import type Database from "@/shared/sqliteCompat";
 
 // V2 adds executor evidence. V1 dispatch epochs remain unknown after migration.
 // Authenticated v2 identities and retirement outcomes use existing fields and states.

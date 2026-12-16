@@ -1,4 +1,4 @@
-import type Database from "better-sqlite3";
+import type Database from "@/shared/sqliteCompat";
 import { HEAD_CHARS, joinWithElision, TAIL_CHARS, utf16SafeSliceEnd } from "./runtimeStreamCap";
 import { isRuntimeStreamHeadKeyEligible } from "./runtimeStreamHeadCodec";
 import { appendRuntimeStreamHead, prepareRuntimeStreamHead } from "./runtimeStreamHeadStore";

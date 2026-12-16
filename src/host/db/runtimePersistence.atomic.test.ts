@@ -1,7 +1,7 @@
 import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
-import Database from "better-sqlite3";
+import Database from "@/shared/sqliteCompat";
 import { closeDatabase, getSqlite, initDatabase } from "./connection";
 import {
   createClosedDatabaseTemplate,
@@ -38,27 +38,22 @@ import {
 } from "./runtimePersistence.atomic.testFixtures";
 
 const { sqlTrace } = vi.hoisted(() => ({ sqlTrace: [] as string[] }));
-vi.mock("better-sqlite3", async (importOriginal) => {
-  const original = await importOriginal<{ default: typeof Database }>();
-  return {
-    default: class extends original.default {
-      constructor(...args: ConstructorParameters<typeof original.default>) {
-        super(args[0], {
-          ...args[1],
-          verbose: (sql) => {
-            sqlTrace.push(String(sql));
-          },
-        });
-      }
-    },
-  };
-});
-vi.mock("./nativeBinding", async (importOriginal) => {
-  const original = await importOriginal<typeof import("./nativeBinding")>();
-  const TracedDatabase = (await import("better-sqlite3")).default;
+vi.mock("@/shared/sqliteCompat", async (importOriginal) => {
+  const original = await importOriginal<typeof import("@/shared/sqliteCompat")>();
+  class TracedDatabase extends original.SqliteDatabase {
+    constructor(...args: ConstructorParameters<typeof original.SqliteDatabase>) {
+      super(args[0], {
+        ...args[1],
+        verbose: (sql) => {
+          sqlTrace.push(String(sql));
+        },
+      });
+    }
+  }
   return {
     ...original,
-    loadBetterSqlite: () => TracedDatabase,
+    SqliteDatabase: TracedDatabase,
+    default: TracedDatabase,
   };
 });
 

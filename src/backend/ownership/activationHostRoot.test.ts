@@ -1,4 +1,4 @@
-import Database from "better-sqlite3";
+import Database from "@/shared/sqliteCompat";
 import { createHash, randomUUID } from "node:crypto";
 import {
   existsSync,

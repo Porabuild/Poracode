@@ -1,4 +1,4 @@
-import type Database from "better-sqlite3";
+import type Database from "@/shared/sqliteCompat";
 import { MAX_WORKSPACE_DIRECTORY_SERIALIZED_CHARS } from "@/shared/workspaceDirectorySelection";
 
 /** No automatic eviction: bounded history must never make an old token executable again. */

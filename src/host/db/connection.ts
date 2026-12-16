@@ -9,10 +9,10 @@ import {
   configureProfileReads,
   readStoredSchemaVersion,
 } from "./profileConnection";
-import type BetterSqliteDatabase from "better-sqlite3";
+import type BetterSqliteDatabase from "@/shared/sqliteCompat";
 import { readFileSync, statSync, writeFileSync } from "node:fs";
 import { BASE_SCHEMA_DDL } from "./baseSchema";
-import { loadBetterSqlite, resolveBetterSqliteNativeBindingOptions } from "./nativeBinding";
+import { SqliteDatabase } from "@/shared/sqliteCompat";
 import {
   assertRequiredDatabaseSchema,
   assertSupportedDatabaseSchemaVersion,
@@ -38,9 +38,7 @@ const USAGE_EVENTS_RETENTION_DAYS = 730;
 const REMOTE_COMMAND_RECEIPTS_RETENTION_DAYS = 30;
 
 function openDatabase(dbPath: string): InstanceType<typeof BetterSqliteDatabase> {
-  const options = resolveBetterSqliteNativeBindingOptions();
-  const Database = loadBetterSqlite();
-  return new Database(dbPath, options);
+  return new SqliteDatabase(dbPath);
 }
 
 /**
@@ -188,9 +186,7 @@ function runRustDatabaseMigrateIfAvailable(dbPath: string): void {
 
 /** Workers validate the existing schema; they never migrate, prune, or arm it. */
 export function initReadOnlyDatabase(dbPath: string): void {
-  const Database = loadBetterSqlite();
-  const sqlite = new Database(dbPath, {
-    ...resolveBetterSqliteNativeBindingOptions(),
+  const sqlite = new SqliteDatabase(dbPath, {
     readonly: true,
     fileMustExist: true,
   });

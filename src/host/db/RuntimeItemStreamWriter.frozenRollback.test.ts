@@ -1,4 +1,4 @@
-import Database from "better-sqlite3";
+import Database from "@/shared/sqliteCompat";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import { closeDatabase, getSqlite, initDatabase } from "./connection";

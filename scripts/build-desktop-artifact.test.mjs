@@ -255,7 +255,6 @@ void test("preserves supported Electron locales on Windows/Linux and macOS", () 
   assert.ok(config.files.includes("!node_modules/effect/src/**/*"));
   assert.ok(config.files.includes("node_modules/**/*"));
   assert.ok(config.asarUnpack.includes("dist/renderer/**/*"));
-  assert.ok(config.asarUnpack.includes("node_modules/better-sqlite3/**/*"));
   assert.ok(config.asarUnpack.includes("dist/main/wslStagingWorker.cjs"));
   for (const platform of ["win", "mac", "linux"]) {
     const platformConfig = parse(buildElectronBuilderConfig("branded", platform));

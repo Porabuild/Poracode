@@ -176,7 +176,7 @@ fn classify_sqlite(error: rusqlite::Error, label: &str, path: &Path) -> Ownershi
 
 // SQLite NOFOLLOW rejects even system aliases such as /var on macOS.
 // Resolve ancestors only. Never resolve the lease itself or the owned root.
-fn lease_path(path: &Path, inside_root: bool) -> std::io::Result<PathBuf> {
+pub(crate) fn lease_path(path: &Path, inside_root: bool) -> std::io::Result<PathBuf> {
     #[cfg(unix)]
     {
         let parent = if inside_root {
@@ -215,7 +215,7 @@ fn rollback_quietly(conn: &Connection) {
     let _ = conn.execute_batch("ROLLBACK");
 }
 
-fn is_busy_or_locked(error: &rusqlite::Error) -> bool {
+pub(crate) fn is_busy_or_locked(error: &rusqlite::Error) -> bool {
     match error {
         rusqlite::Error::SqliteFailure(failure, _) => {
             let primary_code = failure.extended_code.get() & 0xff;

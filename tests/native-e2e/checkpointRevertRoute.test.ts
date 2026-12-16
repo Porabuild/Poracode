@@ -1,8 +1,6 @@
 import { dbAppendThreadCompletedTurn } from "../../src/host/db/runtimeMutations.testFixtures";
-import { existsSync } from "node:fs";
 import { join } from "node:path";
-import Database from "better-sqlite3";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it } from "vitest";
 import type { Thread } from "../../src/shared/contracts";
 import { applyThreadRuntimeEventsNow } from "../../src/host/db/runtimeItemsWriter.testFixtures";
 import { executeDatabaseRead } from "../../src/host/db/databaseReadOperations.testFixtures";
@@ -20,31 +18,6 @@ import {
 } from "./helpers/profileClientFactory";
 import { expectOk } from "./helpers/sharedHostWorkload";
 import { writeExperimentArtifact } from "./helpers/experimentArtifacts";
-
-const serverNativeBinding = join(process.cwd(), "dist", "server-native", "better_sqlite3.node");
-
-function databaseOpens(nativeBinding?: string): boolean {
-  if (nativeBinding && !existsSync(nativeBinding)) return false;
-  try {
-    const database = nativeBinding
-      ? new Database(":memory:", { nativeBinding })
-      : new Database(":memory:");
-    database.close();
-    return true;
-  } catch {
-    return false;
-  }
-}
-
-function prepareTestProcessBinding(): void {
-  if (databaseOpens()) return;
-  if (!databaseOpens(serverNativeBinding)) {
-    throw new Error(
-      "No Node-compatible better-sqlite3 binding available to open the host database.",
-    );
-  }
-  process.env.PORACODE_BETTER_SQLITE3_NATIVE_BINDING = serverNativeBinding;
-}
 
 const THREAD_ID = "native-e2e-checkpoint-revert";
 
@@ -68,10 +41,6 @@ describe("compound checkpoint revert route (real host)", () => {
   let cleanup: ProcessCleanup | undefined;
   let host: RealHostHandle | undefined;
   const clients: ProfileClient[] = [];
-
-  beforeEach(() => {
-    prepareTestProcessBinding();
-  });
 
   afterEach(async () => {
     await closeProfileClients(clients);

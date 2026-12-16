@@ -1,4 +1,4 @@
-import Database from "better-sqlite3";
+import Database from "@/shared/sqliteCompat";
 import { DATABASE_MIGRATIONS } from "./migrations";
 import { nativeBindingEnv } from "./runtimeItems.testFixtures";
 import { HEAD_CHARS } from "./runtimeStreamCap";

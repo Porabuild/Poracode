@@ -1655,6 +1655,102 @@ fn wait_for_owner_close() -> Result<(), String> {
     Ok(())
 }
 
+fn run_sqlite_op(args: &[String]) -> Result<(), String> {
+    let mode = args.first().map(String::as_str).unwrap_or_default();
+    let mut database: Option<PathBuf> = None;
+    let mut destination: Option<PathBuf> = None;
+    let mut lease_path: Option<PathBuf> = None;
+    let mut custody = false;
+    let mut index = 1;
+    while index < args.len() {
+        let arg = args[index].as_str();
+        let (name, inline) = match arg.split_once('=') {
+            Some((name, value)) => (name, Some(value.to_owned())),
+            None => (arg, None),
+        };
+        match name {
+            "--database" => {
+                database = Some(PathBuf::from(flag_value(
+                    args,
+                    &mut index,
+                    inline,
+                    "--database",
+                )?));
+            }
+            "--destination" => {
+                destination = Some(PathBuf::from(flag_value(
+                    args,
+                    &mut index,
+                    inline,
+                    "--destination",
+                )?));
+            }
+            "--lease-path" => {
+                lease_path = Some(PathBuf::from(flag_value(
+                    args,
+                    &mut index,
+                    inline,
+                    "--lease-path",
+                )?));
+            }
+            "--custody" => {
+                if inline.is_some() {
+                    return Err("--custody does not take a value".to_owned());
+                }
+                custody = true;
+            }
+            other => return Err(format!("unknown argument for {mode}: {other}")),
+        }
+        index += 1;
+    }
+    match mode {
+        "--read-schema-version" => {
+            let db = database
+                .as_deref()
+                .ok_or_else(|| "--read-schema-version requires --database <path>".to_owned())?;
+            let version = poracode_hostd::sqlite_ops::read_schema_version(db)
+                .map_err(|error| error.to_string())?;
+            println!("{}", json!({ "schemaVersion": version }));
+            Ok(())
+        }
+        "--backup-database" => {
+            let db = database
+                .as_deref()
+                .ok_or_else(|| "--backup-database requires --database <path>".to_owned())?;
+            let dest = destination
+                .as_deref()
+                .ok_or_else(|| "--backup-database requires --destination <path>".to_owned())?;
+            let version = poracode_hostd::sqlite_ops::backup_database(db, dest, custody)?;
+            println!("{}", json!({ "schemaVersion": version }));
+            Ok(())
+        }
+        "--checkpoint-snapshot" => {
+            let db = database
+                .as_deref()
+                .ok_or_else(|| "--checkpoint-snapshot requires --database <path>".to_owned())?;
+            poracode_hostd::sqlite_ops::checkpoint_snapshot(db)?;
+            println!("{}", json!({ "ok": true }));
+            Ok(())
+        }
+        "--finalize-custody-snapshot" => {
+            let db = database.as_deref().ok_or_else(|| {
+                "--finalize-custody-snapshot requires --database <path>".to_owned()
+            })?;
+            let version = poracode_hostd::sqlite_ops::finalize_custody_snapshot(db)?;
+            println!("{}", json!({ "schemaVersion": version }));
+            Ok(())
+        }
+        "--probe-lease" => {
+            let path = lease_path
+                .as_deref()
+                .ok_or_else(|| "--probe-lease requires --lease-path <path>".to_owned())?;
+            println!("{}", poracode_hostd::sqlite_ops::probe_lease(path));
+            Ok(())
+        }
+        _ => Err(format!("unsupported sqlite operation: {mode}")),
+    }
+}
+
 fn run() -> Result<(), String> {
     let args: Vec<String> = std::env::args().skip(1).collect();
     #[cfg(windows)]
@@ -1786,6 +1882,18 @@ fn run() -> Result<(), String> {
             return Ok(());
         }
         return serve_managed(root, generation, &lease);
+    }
+    if args.first().is_some_and(|mode| {
+        matches!(
+            mode.as_str(),
+            "--read-schema-version"
+                | "--backup-database"
+                | "--checkpoint-snapshot"
+                | "--finalize-custody-snapshot"
+                | "--probe-lease"
+        )
+    }) {
+        return run_sqlite_op(&args);
     }
     if args.iter().any(|arg| arg == "--hello") {
         println!("{}", poracode_hostd::hello_line());

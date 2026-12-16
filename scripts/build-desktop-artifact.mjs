@@ -59,12 +59,10 @@ const RUNTIME_DEPS = [
   "@opencode/client",
   "@sentry/electron",
   "@sentry/node",
-  "better-sqlite3",
   "cron-parser",
   "json5",
   "jsonc-parser",
   "minimatch",
-  "proper-lockfile",
   "qrcode",
   "sharp",
   "smol-toml",
@@ -781,11 +779,6 @@ ${packagedDistFilesYaml}${desktopCliFiles}
   # The SDK's optionalDependencies include a 200+MB precompiled \`claude\` SEA
   # binary per platform. We ship without it; users provide \`claude\` via PATH.
   - "!node_modules/@anthropic-ai/claude-agent-sdk-*/**/*"
-  # Native modules load their compiled binaries; compiler inputs and link/debug
-  # outputs are only needed while building the stage.
-  - "!node_modules/better-sqlite3/{src,deps}/**/*"
-  - "!node_modules/better-sqlite3/build/**/obj/**/*"
-  - "!node_modules/better-sqlite3/build/**/*.{iobj,ipdb,lib,pdb,exp}"
 
 extraResources:${desktopCliResources}${ptyOwnerResources}${execdResources}${credstoreResources}${hostdbWriterResources}${hostdResources}
   - from: resources/third-party
@@ -852,7 +845,6 @@ asar: true
 asarUnpack:
   # Electron resolves these through app.asar, hostd needs their physical paths.
   - dist/renderer/**/*
-  - node_modules/better-sqlite3/**/*
   - dist/main/claudeSdkProbeWorker.mjs
   - dist/main/cursorSdkWorker.mjs
   # The remote HTTP bridge is the utility-process module path main forks; keep

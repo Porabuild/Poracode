@@ -4,11 +4,10 @@ import { closeAsyncDatabaseWrites } from "./asyncWrites";
 import { dbUpdateThreadMetadata, dbEditThread } from "./threadEdits";
 import { dbReadThreadWorkspaceGrantOwner } from "./workspaceGrantReads.testFixtures";
 import { dbMarkLiveThreadsInactive } from "@/host/db/liveThreads.testFixtures";
-import { execFileSync } from "node:child_process";
-import { existsSync, mkdtempSync, rmSync } from "node:fs";
+import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import Database from "better-sqlite3";
+import Database from "@/shared/sqliteCompat";
 import { afterEach, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import {
   EXPERIMENT_STORE_KEY,
@@ -55,36 +54,7 @@ import {
   dbClearThreadTerminalScrollback,
 } from "@/host/db/terminalScrollback.testFixtures";
 
-// node_modules/better-sqlite3 may be compiled for Electron's ABI. Fall back to
-// the Node-ABI binding used by the headless server, preparing it on demand so
-// these real-database tests never silently skip on Electron development installs.
-const serverNativeBinding = join(process.cwd(), "dist", "server-native", "better_sqlite3.node");
-let nativeBindingEnv: string | undefined;
-
-function databaseOpens(nativeBinding?: string): boolean {
-  if (nativeBinding && !existsSync(nativeBinding)) return false;
-  try {
-    const database = nativeBinding
-      ? new Database(":memory:", { nativeBinding })
-      : new Database(":memory:");
-    database.close();
-    return true;
-  } catch {
-    return false;
-  }
-}
-
-if (!databaseOpens()) {
-  if (!databaseOpens(serverNativeBinding)) {
-    execFileSync(process.execPath, [join(process.cwd(), "scripts", "prepare-server-native.mjs")], {
-      stdio: "inherit",
-    });
-  }
-  if (!databaseOpens(serverNativeBinding)) {
-    throw new Error("Unable to prepare a Node-compatible better-sqlite3 binding for tests.");
-  }
-  nativeBindingEnv = serverNativeBinding;
-}
+const nativeBindingEnv: string | undefined = undefined;
 
 function testThread(overrides: Partial<Thread> = {}): Thread {
   return {

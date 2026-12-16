@@ -1,6 +1,6 @@
 import { readFile } from "node:fs/promises";
 import { isAbsolute, join, posix } from "node:path";
-import { lock } from "proper-lockfile";
+import { lock } from "@/shared/atomicDirLock";
 import type { ProjectLocation } from "@/shared/contracts";
 import { writeFileAtomicAsync } from "@/shared/atomicFileAsync";
 import { wslLinuxToHostFsPath } from "@/shared/wsl";

@@ -1,6 +1,6 @@
 import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
 import { join } from "node:path";
-import Database from "better-sqlite3";
+import Database from "@/shared/sqliteCompat";
 import { expect, it, vi } from "vitest";
 import { closeDatabase, initDatabase } from "./connection";
 import { ensureConversationSearchGeneration } from "./conversationSearchSchema";

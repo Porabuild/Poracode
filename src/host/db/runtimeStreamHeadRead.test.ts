@@ -1,4 +1,4 @@
-import type Database from "better-sqlite3";
+import type Database from "@/shared/sqliteCompat";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { HEAD_CHARS } from "./runtimeStreamCap";
 import { encodeRuntimeStreamKey } from "./runtimeStreamHeadCodec";

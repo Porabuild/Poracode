@@ -44,7 +44,7 @@ afterEach(() => {
   }
 });
 
-const runtimeDependencies = ["better-sqlite3", "ws", "yaml"] as const;
+const runtimeDependencies = ["ws", "yaml", "zod"] as const;
 
 function writeRuntimeManifest(
   mainBundleDir: string,

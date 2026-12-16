@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import type Database from "better-sqlite3";
+import type Database from "@/shared/sqliteCompat";
 import { DATABASE_MIGRATIONS } from "./migrations";
 import {
   captureLegacyRuntimeStreamEvidence,

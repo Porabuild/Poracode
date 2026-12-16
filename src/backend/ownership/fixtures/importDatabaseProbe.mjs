@@ -1,12 +1,18 @@
-import Database from "better-sqlite3";
+import { DatabaseSync } from "node:sqlite";
 
 let database;
 try {
-  database = new Database(process.argv[2], { timeout: 0, fileMustExist: true });
-  database.pragma("quick_check");
+  database = new DatabaseSync(process.argv[2], { timeout: 0 });
+  database.prepare("PRAGMA quick_check").all();
   console.log(JSON.stringify({ status: "readable" }));
 } catch (error) {
-  console.log(JSON.stringify({ status: "refused", code: error.code }));
+  const code =
+    error && typeof error === "object" && "errcode" in error && (error.errcode & 0xff) === 5
+      ? "SQLITE_BUSY"
+      : error && typeof error === "object" && "code" in error
+        ? error.code
+        : undefined;
+  console.log(JSON.stringify({ status: "refused", code }));
 } finally {
   database?.close();
 }

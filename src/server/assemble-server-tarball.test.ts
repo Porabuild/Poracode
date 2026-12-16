@@ -73,29 +73,16 @@ function writeOverlay(
   options: {
     targets: string[];
     withSqlite: boolean;
-    betterSqlite3Version?: string;
   },
 ) {
   if (options.withSqlite) {
-    const sqliteTargets = options.targets.map((dir) => ({
-      platform: dir.split("-")[0],
-      arch: dir.split("-")[1],
-      dir,
-      file: `better-sqlite3/${dir}.node`,
-      sha256: sha(`sqlite-${dir}`),
-    }));
-    mkdirSync(join(overlaySource, "better-sqlite3"), { recursive: true });
-    for (const target of options.targets) {
-      writeFileSync(join(overlaySource, "better-sqlite3", `${target}.node`), `sqlite-${target}`);
-    }
+    mkdirSync(overlaySource, { recursive: true });
     writeFileSync(
-      join(overlaySource, "better-sqlite3", "overlay.json"),
+      join(overlaySource, "overlay.json"),
       `${JSON.stringify({
         formatVersion: 1,
-        package: "better-sqlite3",
-        version: options.betterSqlite3Version ?? "13.0.3",
         hostTarget: options.targets[0],
-        targets: sqliteTargets,
+        targets: options.targets,
       })}\n`,
     );
   }
@@ -438,7 +425,7 @@ describe("assembleServerTarball (V6 D.2, plan D2/D3)", () => {
 
     const bundleBytes = Buffer.from("module.exports = {};\n");
     writeFileSync(join(mainBundleDir, "server.cjs"), bundleBytes);
-    writeServerManifest(mainBundleDir, ["better-sqlite3"]);
+    writeServerManifest(mainBundleDir, ["zod"]);
     writeOverlay(overlaySource, { targets: ["linux-x64", "linux-arm64"], withSqlite: true });
 
     const result = assembleServerTarball({
@@ -458,15 +445,9 @@ describe("assembleServerTarball (V6 D.2, plan D2/D3)", () => {
     expect(existsSync(join(result.stageDir, "resources/wsl-helpers/watcher.node"))).toBe(false);
 
     const shippedOverlay = JSON.parse(
-      readFileSync(
-        join(result.stageDir, "native-overlay", "better-sqlite3", "overlay.json"),
-        "utf8",
-      ),
+      readFileSync(join(result.stageDir, "native-overlay", "overlay.json"), "utf8"),
     );
-    expect(shippedOverlay.targets.map((target: { dir: string }) => target.dir)).toEqual([
-      "linux-x64",
-      "linux-arm64",
-    ]);
+    expect(shippedOverlay.targets).toEqual(["linux-x64", "linux-arm64"]);
     expect(readFileSync(join(result.stageDir, "renderer", "index.html"), "utf8")).toContain("web");
     expect(existsSync(join(result.stageDir, "renderer", "assets", "app.js"))).toBe(true);
     expect(existsSync(join(result.stageDir, "LICENSE"))).toBe(true);
@@ -483,7 +464,7 @@ describe("assembleServerTarball (V6 D.2, plan D2/D3)", () => {
     expect(existsSync(join(result.stageDir, "npm-shrinkwrap.json"))).toBe(true);
     expect(existsSync(join(result.stageDir, "package-lock.json"))).toBe(false);
     const shippedPackage = JSON.parse(readFileSync(join(result.stageDir, "package.json"), "utf8"));
-    expect(shippedPackage.dependencies["better-sqlite3"]).toBe(installedVersion("better-sqlite3"));
+    expect(shippedPackage.dependencies["zod"]).toBe(installedVersion("zod"));
     for (const script of [
       "server-native-overlay.mjs",
       "server-release-install.mjs",
@@ -535,7 +516,7 @@ describe("assembleServerTarball (V6 D.2, plan D2/D3)", () => {
     expect(metadata.sourceRevision).toBe("test-revision");
     expect(metadata.webClient).toMatchObject({ present: true, buildVersion: "web-build-1" });
     expect(metadata.runtime.overlayTargets).toEqual({
-      betterSqlite3: ["linux-x64", "linux-arm64"],
+      serverNative: ["linux-x64", "linux-arm64"],
     });
     for (const shippedPath of [
       "scripts/install-server-prefix.mjs",
@@ -609,7 +590,7 @@ describe("assembleServerTarball (V6 D.2, plan D2/D3)", () => {
     const overlaySource = tempDir("poracode-tarball-coverage-");
     writeOverlay(overlaySource, { targets: ["linux-x64"], withSqlite: true });
     expect(() => assertTargetCoverage(overlaySource, ["linux-x64", "linux-arm64"])).toThrow(
-      /better-sqlite3\/linux-arm64/u,
+      /linux-arm64/u,
     );
     expect(() => assertTargetCoverage(overlaySource, ["linux-x64"])).not.toThrow();
   });
@@ -667,7 +648,10 @@ describe("assembleServerTarball (V6 D.2, plan D2/D3)", () => {
     expect(existsSync(join(result.stageDir, "native-overlay", "build"))).toBe(false);
 
     // A link inside the layout the installers consume is a hard failure.
-    symlinkSync(`${target}.node`, join(overlaySource, "better-sqlite3", `${target}-link.node`));
+    const realManifest = join(overlaySource, "build", "real-overlay.json");
+    writeFileSync(realManifest, readFileSync(join(overlaySource, "overlay.json")));
+    rmSync(join(overlaySource, "overlay.json"));
+    symlinkSync(realManifest, join(overlaySource, "overlay.json"));
     expect(() =>
       assembleServerTarball({
         outDir: tempDir("poracode-tarball-links-out-"),
@@ -693,7 +677,6 @@ describe("assembleServerTarball (V6 D.2, plan D2/D3)", () => {
     writeOverlay(overlaySource, {
       targets: [target],
       withSqlite: true,
-      betterSqlite3Version: installedVersion("better-sqlite3"),
     });
     declareExecdForWindowsHost(mainBundleDir, resourceRoot);
     const result = assembleServerTarball({
@@ -751,9 +734,7 @@ describe("assembleServerTarball (V6 D.2, plan D2/D3)", () => {
       existsSync(join(prefix, "current", "packaging", "systemd", "poracode-server.service")),
     ).toBe(true);
     expect(existsSync(join(prefix, "current", "scripts", "install-server-prefix.mjs"))).toBe(true);
-    expect(
-      existsSync(join(prefix, "current", "native-overlay", "better-sqlite3", "overlay.json")),
-    ).toBe(true);
+    expect(existsSync(join(prefix, "current", "native-overlay", "overlay.json"))).toBe(true);
   });
 
   it("refuses an unknown server-artifact metadata generation", () => {
@@ -767,7 +748,7 @@ describe("assembleServerTarball (V6 D.2, plan D2/D3)", () => {
         version: "1.8.1",
         targets: ["linux-x64"],
         tarball: { name: "x.tar.gz", sha256: "a".repeat(64), bytes: 1 },
-        runtime: { betterSqlite3: "13.0.3" },
+        runtime: { dependencies: {} },
       })}\n`,
     );
     expect(() => readServerArtifactMetadata(path)).toThrow(/unsupported formatVersion/u);

@@ -5,7 +5,7 @@
 // first open, future-format refusal), the admission probe -> child handoff,
 // and the bounded admission wait.
 
-import Database from "better-sqlite3";
+import Database from "@/shared/sqliteCompat";
 import { randomUUID } from "node:crypto";
 import { mkdtempSync, realpathSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";

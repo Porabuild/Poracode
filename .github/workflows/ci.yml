@@ -637,7 +637,6 @@ jobs:
           PORACODE_HOSTDB_WRITER_BIN: ${{ github.workspace }}/native/target/debug/poracode-hostdb-writer
         run: >-
           bun run vitest run
-          src/host/db/shadow/slice5cParity.test.ts
           src/host/db/asyncWrites.test.ts
           src/host/db/asyncWrites.lifecycle.test.ts
           src/backend/quiesce/writerQuiesce.test.ts
@@ -673,7 +672,6 @@ jobs:
           -p poracode-hostd
           -p poracode-usage-scanner
           -p poracode-chrome-native-host
-          -p poracode-hostdb-shadow
           -p poracode-hostd
           -p poracode-credstore
           -p poracode-wslfs
@@ -694,8 +692,6 @@ jobs:
             native/target/debug/poracode-hostd
             native/target/debug/poracode-usage-scanner
             native/target/debug/poracode-chrome-native-host
-            native/target/debug/poracode-hostdb-shadow
-            native/target/debug/poracode-hostdb-writer-probe
             native/target/debug/poracode-hostd
             native/target/debug/poracode-credstore
             native/target/debug/poracode-wslfs
@@ -751,7 +747,7 @@ jobs:
         run: |
           chmod +x native/target/debug/poracode-*
           test -x native/target/debug/poracode-git-helper
-          test -x native/target/debug/poracode-hostdb-writer-probe
+          test -x native/target/debug/poracode-hostdb-writer
           test -x native/target/debug/poracode-hostd
           mkdir -p resources/wsl-helpers/git-helper/linux-x64
           cp native/target/debug/poracode-git-helper resources/wsl-helpers/git-helper/linux-x64/poracode-git-helper
@@ -766,7 +762,7 @@ jobs:
           PORACODE_TEST_PROJECTS: ${{ needs.changes.outputs.test_projects }}
           PORACODE_CREDSTORE_BIN: ${{ github.workspace }}/native/target/debug/poracode-credstore
           PORACODE_HOSTD_BIN: ${{ github.workspace }}/native/target/debug/poracode-hostd
-          PORACODE_HOSTDB_WRITER_PROBE_BIN: ${{ github.workspace }}/native/target/debug/poracode-hostdb-writer-probe
+          PORACODE_HOSTDB_WRITER_BIN: ${{ github.workspace }}/native/target/debug/poracode-hostdb-writer
         run: bun run test --shard=${{ matrix.shard }}/6
 
   test_perf:

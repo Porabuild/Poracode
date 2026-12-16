@@ -1,4 +1,4 @@
-import type Database from "better-sqlite3";
+import type Database from "@/shared/sqliteCompat";
 import { assertSelectionJsonReplaceable } from "./persistedSelectionData";
 
 interface WatchIdentity {

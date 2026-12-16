@@ -1,6 +1,6 @@
 import { toError } from "@/shared/errorMessage";
 import { requireGapFixture, requireEvidence } from "./runtimeGapBinding";
-import type Database from "better-sqlite3";
+import type Database from "@/shared/sqliteCompat";
 import { isManagedProfileConnection, type ProfileConnection } from "./profileConnection";
 import { RUNTIME_HISTORY_NOTICE_REASONS } from "@/shared/runtimeHistoryNotice";
 import {

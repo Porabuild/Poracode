@@ -1,4 +1,4 @@
-import type Database from "better-sqlite3";
+import type Database from "@/shared/sqliteCompat";
 import { INLINE_VISUAL_SEARCH_VERSION } from "@/shared/inlineVisuals";
 
 // v4 installs key-move invalidation before any owning host exposes canonical writers.

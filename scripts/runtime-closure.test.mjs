@@ -152,9 +152,9 @@ void test("pinInstalledVersions freezes the installed version, not the range", (
   assert.deepEqual(dependencies, { yaml: "1.1.0" });
   assert.throws(
     () =>
-      pinInstalledVersions(["better-sqlite3"], {
+      pinInstalledVersions(["missing-runtime-dep"], {
         nodeModulesDir,
-        rootPackage: { dependencies: { "better-sqlite3": "13.0.3" } },
+        rootPackage: { dependencies: { "missing-runtime-dep": "1.0.0" } },
       }),
     /is not installed/u,
   );

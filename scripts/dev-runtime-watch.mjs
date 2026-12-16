@@ -3,7 +3,7 @@ import { existsSync, watch } from "node:fs";
 import { copyFile, mkdir, mkdtemp, realpath, rm, unlink } from "node:fs/promises";
 import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { pathToFileURL } from "node:url";
-import { lock } from "proper-lockfile";
+import { lock } from "../src/shared/atomicDirLock.ts";
 import { execdSourceDirectories } from "../src/build/nativeLauncherIdentity.ts";
 import { NativeReloadQueue } from "./native-dev-lib.mjs";
 import {

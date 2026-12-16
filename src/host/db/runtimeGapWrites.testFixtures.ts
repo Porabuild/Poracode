@@ -1,4 +1,4 @@
-import type Database from "better-sqlite3";
+import type Database from "@/shared/sqliteCompat";
 import { randomUUID } from "node:crypto";
 import { bindGapFixture, bindEvidence, type NoticeRow, type GapRow } from "./runtimeGapBinding";
 

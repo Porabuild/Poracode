@@ -1,4 +1,4 @@
-import Database from "better-sqlite3";
+import Database from "@/shared/sqliteCompat";
 import { fork, type ChildProcess } from "node:child_process";
 import { once } from "node:events";
 import {

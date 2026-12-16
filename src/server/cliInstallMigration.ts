@@ -95,7 +95,7 @@ export async function migrateLegacyService(input: {
     releaseDir: string,
     deps?: ServiceLifecycleDeps,
     options?: { readonly allowRegistered?: boolean; readonly configPath?: string },
-  ) => Promise<{ assertActive(): void; release(): void }>;
+  ) => Promise<{ assertActive(): void; release(): void; close?(): Promise<void> }>;
 }): Promise<{ readonly profile: string | null; readonly wasRunning: boolean }> {
   const oldPrefix = canonicalHostPath(input.oldPrefix);
   const newPrefix = canonicalHostPath(input.newPrefix);
@@ -115,7 +115,9 @@ export async function migrateLegacyService(input: {
       releaseId: "legacy-install",
     });
   const prefixLocks = new Map<string, ServerUpgradeLock>();
-  let destinationLease: { assertActive(): void; release(): void } | undefined;
+  let destinationLease:
+    | { assertActive(): void; release(): void; close?(): Promise<void> }
+    | undefined;
   try {
     let journal = readCliInstallMigration(newPrefix, kind);
     if (journal && (journal.oldPrefix !== oldPrefix || journal.newPrefix !== newPrefix)) {
@@ -418,7 +420,10 @@ export async function migrateLegacyService(input: {
       if (!target || !matches(target, journal, "new") || target.state !== "installed")
         throw new Error("The migrated service registration changed; no start was attempted.");
       const releasedDestinationLease = destinationLease !== undefined;
-      destinationLease?.release();
+      if (destinationLease) {
+        if (destinationLease.close) await destinationLease.close();
+        else destinationLease.release();
+      }
       destinationLease = undefined;
       if (journal.wasRunning) {
         try {
@@ -463,7 +468,10 @@ export async function migrateLegacyService(input: {
     }
     return { profile: journal.newProfile, wasRunning: journal.wasRunning };
   } finally {
-    destinationLease?.release();
+    if (destinationLease) {
+      if (destinationLease.close) await destinationLease.close();
+      else destinationLease.release();
+    }
     for (const held of [...prefixLocks.values()].reverse())
       if (held !== input.targetLock) held.release();
     if (!input.migrationLock) lock.release();
