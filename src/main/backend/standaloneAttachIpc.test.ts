@@ -11,9 +11,11 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 const electron = vi.hoisted(() => {
   const handlers = new Map<string, (event: unknown, ...args: unknown[]) => unknown>();
+  const events = new Map<string, (event: unknown, ...args: unknown[]) => unknown>();
   const senderToWindow = new Map<unknown, unknown>();
   return {
     handlers,
+    events,
     senderToWindow,
     ipcMain: {
       handle: vi.fn<
@@ -21,6 +23,14 @@ const electron = vi.hoisted(() => {
       >((channel: string, listener: (event: unknown, ...args: unknown[]) => unknown) => {
         handlers.set(channel, listener);
       }),
+      on: vi.fn<
+        (channel: string, listener: (event: unknown, ...args: unknown[]) => unknown) => void
+      >((channel, listener: (event: unknown, ...args: unknown[]) => unknown) => {
+        events.set(channel, listener);
+      }),
+    },
+    screen: {
+      getCursorScreenPoint: vi.fn<() => { x: number; y: number }>(() => ({ x: 0, y: 0 })),
     },
     app: {
       isEmojiPanelSupported: vi.fn<() => boolean>(() => true),
@@ -37,6 +47,7 @@ vi.mock("electron", () => ({
   app: electron.app,
   ipcMain: electron.ipcMain,
   BrowserWindow: electron.BrowserWindow,
+  screen: electron.screen,
 }));
 
 const updater = vi.hoisted(() => ({
@@ -390,6 +401,9 @@ describe("standalone attach device IPC", () => {
     const pick = electron.handlers.get(IPC_WINDOW_CHANNELS.quickComposerPickFiles);
     await expect(pick?.({ sender: composer.sender })).resolves.toEqual(["picked.ts"]);
     expect(electron.handlers.get(IPC_WINDOW_CHANNELS.rendererReload)).toBeTypeOf("function");
+    expect(electron.events.get(IPC_WINDOW_CHANNELS.windowDragStart)).toBeTypeOf("function");
+    expect(electron.events.get(IPC_WINDOW_CHANNELS.windowDragMove)).toBeTypeOf("function");
+    expect(electron.events.get(IPC_WINDOW_CHANNELS.windowDragEnd)).toBeTypeOf("function");
   });
 
   it("queues a thread returned from its window and delivers it on main's ready ping", async () => {

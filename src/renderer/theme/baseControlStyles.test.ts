@@ -493,4 +493,24 @@ describe("base control styles", () => {
       "padding-inline: var(--poracode-menu-item-px) var(--poracode-menu-item-pe);",
     );
   });
+
+  it("unifies popover, dropdown, tooltip, and custom popover surfaces on borderless frosted overlay", () => {
+    expect(styles).toContain(
+      "--popover-surface: color-mix(in oklab, var(--overlay) 90%, transparent);",
+    );
+    expect(styles).toContain(
+      "--popover-surface: color-mix(in oklab, var(--overlay) 84%, transparent);",
+    );
+    expect(styles).toContain("--popover-radius: var(--radius-4xl);");
+    // Keep `-webkit-backdrop-filter` before `backdrop-filter` so LightningCSS preserves the standard property.
+    expect(styles).toMatch(
+      /\.poracode-popover-surface,\s*\.poracode-mention-popover,\s*\.popover,\s*\.dropdown__popover,[\s\S]*?\.tooltip\s*\{\s*background-color:\s*var\(--popover-surface\);\s*border:\s*none;\s*border-radius:\s*var\(--popover-radius\);\s*box-shadow:\s*var\(--overlay-shadow\);\s*-webkit-backdrop-filter:\s*blur\(16px\) saturate\(135%\);\s*backdrop-filter:\s*blur\(16px\) saturate\(135%\);/s,
+    );
+    expect(ruleFor(".poracode-mention-popover")).not.toContain("border:");
+    expect(ruleFor(".poracode-mention-popover")).not.toContain("border-radius:");
+    expect(ruleFor(".poracode-mention-popover")).not.toContain("box-shadow:");
+    expect(styles).toMatch(
+      /@media \(prefers-reduced-transparency: reduce\)[\s\S]*?\.poracode-popover-surface,[\s\S]*?\.poracode-mention-popover\s*\{[^}]*--popover-surface:\s*var\(--overlay\);[^}]*-webkit-backdrop-filter:\s*none;\s*backdrop-filter:\s*none;\s*background-color:\s*var\(--overlay\);/s,
+    );
+  });
 });

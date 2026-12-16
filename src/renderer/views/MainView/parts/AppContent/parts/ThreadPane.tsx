@@ -89,7 +89,7 @@ export function ThreadPane(props: {
   const handleRendered =
     (props.paneCount > 1 || singlePaneDrag) && !(experiment && !thread?.worktreePath);
 
-  const { paneElementRef, dragHandleRef } = usePaneDragAndDrop({
+  const { paneElementRef, dragHandleRef, secondaryDragHandleRef } = usePaneDragAndDrop({
     paneId: props.threadId,
     // The unavailable-worktree placeholder below renders no pane header, so it
     // has no drag target to attach.
@@ -138,7 +138,7 @@ export function ThreadPane(props: {
       dropIndicator={dropIndicator}
       paneCount={props.paneCount}
       headerNeedsTrafficLightPad={props.headerNeedsTrafficLightPad}
-      {...(handleRendered ? { dragHandleRef } : {})}
+      {...(handleRendered ? { dragHandleRef, secondaryDragHandleRef } : {})}
       droppableRef={paneElementRef}
       onClose={props.onClose}
       {...(!experiment

@@ -1,4 +1,12 @@
-import { useEffect, useId, useRef, useState, type ReactNode } from "react";
+import {
+  forwardRef,
+  useEffect,
+  useId,
+  useImperativeHandle,
+  useRef,
+  useState,
+  type ReactNode,
+} from "react";
 import { Tooltip } from "@heroui/react";
 import { useLingui } from "@lingui/react/macro";
 import type { Project, Thread } from "@/shared/contracts";
@@ -15,10 +23,11 @@ import { ThreadHeaderStatusButton } from "./ThreadHeaderStatus";
 type MenuPlacement = {
   position: { x: number; y: number };
   trigger: HTMLElement;
+  onBeforeRestoreFocus?: (() => (() => void) | void) | undefined;
 };
 
 const THREAD_BREADCRUMB_BASE_CLASS =
-  "flex h-6 min-h-6 min-w-0 max-w-full shrink items-center justify-start gap-1.5 rounded-[5px] px-1.5 text-xs font-normal leading-tight text-foreground @max-[360px]:text-[11px]";
+  "flex h-6 min-h-6 min-w-0 max-w-full shrink items-center justify-start gap-2 rounded-[5px] pl-1 pr-1.5 text-xs font-normal leading-tight text-foreground @max-[360px]:text-[11px]";
 const THREAD_ICON_ONLY_BASE_CLASS =
   "flex h-6 min-h-6 w-6 shrink-0 items-center justify-center rounded-[5px] text-xs font-normal leading-tight text-foreground";
 
@@ -26,8 +35,20 @@ const THREAD_ICON_ONLY_BASE_CLASS =
  * Restore focus to the menu trigger after dismissal, unless focus moved to
  * another control outside the trigger.
  */
-function restoreMenuFocus(target: HTMLElement, restoringFocusRef: React.RefObject<boolean>): void {
+function restoreMenuFocus(
+  target: HTMLElement,
+  restoringFocusRef: React.RefObject<boolean>,
+  onBeforeRestoreFocus?: () => (() => void) | void,
+): void {
   restoringFocusRef.current = true;
+  const afterRestore = onBeforeRestoreFocus?.();
+  let released = false;
+  const release = () => {
+    if (released) return;
+    released = true;
+    afterRestore?.();
+    restoringFocusRef.current = false;
+  };
   window.setTimeout(() => {
     try {
       if (!target.isConnected) return;
@@ -39,7 +60,13 @@ function restoreMenuFocus(target: HTMLElement, restoringFocusRef: React.RefObjec
         target.focus({ preventScroll: true });
       }
     } finally {
-      restoringFocusRef.current = false;
+      // React Aria FocusScope's useRestoreFocus cleanup restores focus in requestAnimationFrame
+      // when activeElement falls back to body; keep suppression across that frame.
+      if (typeof window.requestAnimationFrame === "function") {
+        window.requestAnimationFrame(release);
+      } else {
+        release();
+      }
     }
   }, 0);
 }
@@ -93,6 +120,14 @@ function ThreadTitleTooltip(props: {
   );
 }
 
+export interface ThreadHeaderActionsHandle {
+  openContextMenu: (
+    trigger: HTMLElement,
+    position: { x: number; y: number },
+    onBeforeRestoreFocus?: () => (() => void) | void,
+  ) => void;
+}
+
 /**
  * The desktop pane header's Thread breadcrumb button and actions menu.
  *
@@ -102,29 +137,32 @@ function ThreadTitleTooltip(props: {
  * draggable) opens the Thread actions menu; dragging the button reorders or
  * detaches the pane via dnd-kit without triggering the menu.
  */
-export function ThreadHeaderActions(props: {
-  thread: Thread;
-  surface?: "main" | "window";
-  agentLabel?: string | undefined;
-  agentIcon?: string | undefined;
-  /** False when the desktop header is hidden (compact layout or hidden keep-alive pane). */
-  menuEnabled?: boolean;
-  /** Attached to the breadcrumb button while this pane can be dragged or torn off. */
-  dragHandleRef?: ((element: Element | null) => void) | undefined;
-  isDragging?: boolean | undefined;
-  /** Collapses the title text to an sr-only label and keeps an icon-only pill while a scrolled prompt owns the header slot. */
-  hideTitle?: boolean | undefined;
-  titleEnterClass?: string | undefined;
-  titleSwapStep?: number | undefined;
-  titleSwapGhost?: ReactNode | undefined;
-  onRename: () => void;
-  onMarkDone?: (() => void) | undefined;
-  canContinueInProvider: boolean;
-  /** Opens this pane's existing Continue-in dialog instead of the sidebar navigation path. */
-  onOpenContinueDialog?: (() => void) | undefined;
-  /** DEV GUI only: the pane's runtime debug panel toggle. */
-  runtimeDebug?: { isOpen: boolean; onToggle: () => void } | undefined;
-}) {
+export const ThreadHeaderActions = forwardRef<
+  ThreadHeaderActionsHandle,
+  {
+    thread: Thread;
+    surface?: "main" | "window";
+    agentLabel?: string | undefined;
+    agentIcon?: string | undefined;
+    /** False when the desktop header is hidden (compact layout or hidden keep-alive pane). */
+    menuEnabled?: boolean;
+    /** Attached to the breadcrumb button while this pane can be dragged or torn off. */
+    dragHandleRef?: ((element: Element | null) => void) | undefined;
+    isDragging?: boolean | undefined;
+    /** Collapses the title text to an sr-only label and keeps an icon-only pill while a scrolled prompt owns the header slot. */
+    hideTitle?: boolean | undefined;
+    titleEnterClass?: string | undefined;
+    titleSwapStep?: number | undefined;
+    titleSwapGhost?: ReactNode | undefined;
+    onRename: () => void;
+    onMarkDone?: (() => void) | undefined;
+    canContinueInProvider: boolean;
+    /** Opens this pane's existing Continue-in dialog instead of the sidebar navigation path. */
+    onOpenContinueDialog?: (() => void) | undefined;
+    /** DEV GUI only: the pane's runtime debug panel toggle. */
+    runtimeDebug?: { isOpen: boolean; onToggle: () => void } | undefined;
+  }
+>(function ThreadHeaderActions(props, ref) {
   const { t } = useLingui();
   const identityId = useId();
   const actionsLabelId = `${identityId}-actions`;
@@ -208,10 +246,14 @@ export function ThreadHeaderActions(props: {
     const closing = menu;
     setMenu(null);
     if (!closing) return;
-    restoreMenuFocus(closing.trigger, restoringFocusRef);
+    restoreMenuFocus(closing.trigger, restoringFocusRef, closing.onBeforeRestoreFocus);
   };
 
-  const openMenu = (trigger: HTMLElement, explicitPosition?: { x: number; y: number }) => {
+  const openMenu = (
+    trigger: HTMLElement,
+    explicitPosition?: { x: number; y: number },
+    onBeforeRestoreFocus?: () => (() => void) | void,
+  ) => {
     wasOpenOnPointerDownRef.current = false;
     setStatusTooltipOpen(false);
     setIsTitleTooltipOpen(false);
@@ -221,8 +263,24 @@ export function ThreadHeaderActions(props: {
         const rect = trigger.getBoundingClientRect();
         return { x: rect.left, y: rect.bottom };
       })();
-    setMenu({ position, trigger });
+    setMenu({ position, trigger, onBeforeRestoreFocus });
   };
+
+  const openContextMenuAt = (
+    trigger: HTMLElement,
+    position: { x: number; y: number },
+    onBeforeRestoreFocus?: () => (() => void) | void,
+  ) => {
+    if (!menuOpen) dismissOpenContextMenus();
+    openMenu(trigger, position, onBeforeRestoreFocus);
+  };
+
+  useImperativeHandle(ref, () => ({
+    openContextMenu: (trigger, position, onBeforeRestoreFocus) => {
+      if (!interactive || !project) return;
+      openContextMenuAt(trigger, position, onBeforeRestoreFocus);
+    },
+  }));
 
   const statusProps = {
     threadId: props.thread.id,
@@ -364,9 +422,7 @@ export function ThreadHeaderActions(props: {
         }}
         onContextMenu={(event) => {
           event.preventDefault();
-          wasOpenOnPointerDownRef.current = false;
-          if (!menuOpen) dismissOpenContextMenus();
-          openMenu(event.currentTarget, { x: event.clientX, y: event.clientY });
+          openContextMenuAt(event.currentTarget, { x: event.clientX, y: event.clientY });
         }}
         onFocus={() => {
           setIsTitleTooltipOpen(false);
@@ -440,7 +496,7 @@ export function ThreadHeaderActions(props: {
       ) : null}
     </>
   );
-}
+});
 
 function ThreadHeaderMenu(props: {
   thread: Thread;

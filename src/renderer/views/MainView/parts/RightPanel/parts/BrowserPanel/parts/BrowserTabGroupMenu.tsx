@@ -3,6 +3,7 @@ import { createPortal } from "react-dom";
 import { useLingui } from "@lingui/react/macro";
 import { ChevronsDownUp, ChevronsUpDown, Plus, Ungroup, X } from "lucide-react";
 import { readBridge } from "@/renderer/bridge";
+import { PopoverSurface } from "@/renderer/components/common";
 import type { BrowserTabGroupColor, BrowserTabGroupInfo } from "@/shared/ipc";
 import { GROUP_COLOR_ORDER, groupColor } from "./groupColors";
 
@@ -66,14 +67,14 @@ export function BrowserTabGroupMenu(props: {
     "flex w-full items-center gap-2 rounded px-2 py-1.5 text-left text-[12px] text-foreground hover:bg-[var(--surface-secondary)]";
 
   return createPortal(
-    <div
+    <PopoverSurface
       ref={ref}
       role="menu"
       // Focus lands on the natively-focusable input/buttons inside (see the
       // focus-on-open effect above); the menu container itself is never the
       // direct focus target, so it stays out of the tab order.
       tabIndex={-1}
-      className="fixed z-[200] w-52 rounded-lg border border-border bg-[var(--content-background)] p-1.5 shadow-xl"
+      className="fixed z-[200] w-52 p-1.5"
       style={{ left, top }}
       onContextMenu={(e) => e.preventDefault()}
     >
@@ -98,7 +99,7 @@ export function BrowserTabGroupMenu(props: {
             key={c}
             type="button"
             aria-label={t`Set group color`}
-            className={`size-4 rounded-full ring-offset-1 ring-offset-[var(--content-background)] ${
+            className={`size-4 rounded-full ring-offset-1 ring-offset-[var(--overlay)] ${
               group.color === c
                 ? "ring-2 ring-foreground/60"
                 : "hover:ring-2 hover:ring-foreground/25"
@@ -110,7 +111,7 @@ export function BrowserTabGroupMenu(props: {
           />
         ))}
       </div>
-      <div className="my-1 h-px bg-border" />
+      <div className="my-1 h-px bg-[var(--hairline-soft)]" />
       <button
         type="button"
         className={item}
@@ -146,7 +147,7 @@ export function BrowserTabGroupMenu(props: {
         <Ungroup className="size-3.5 shrink-0" />
         {t`Ungroup`}
       </button>
-      <div className="my-1 h-px bg-border" />
+      <div className="my-1 h-px bg-[var(--hairline-soft)]" />
       <button
         type="button"
         className={`${item} text-danger hover:bg-danger/10`}
@@ -155,7 +156,7 @@ export function BrowserTabGroupMenu(props: {
         <X className="size-3.5 shrink-0" />
         {t`Close group`}
       </button>
-    </div>,
+    </PopoverSurface>,
     document.body,
   );
 }

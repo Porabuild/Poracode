@@ -180,7 +180,7 @@ export function EffortContextMenu(props: EffortContextMenuProps) {
         triggerAppearance === "field"
           ? "w-full min-w-0 justify-between px-2"
           : triggerAppearance === "label"
-            ? "h-4 min-w-0 max-w-full gap-0 rounded px-1 leading-4 text-muted hover:bg-foreground/5 hover:text-foreground"
+            ? "h-3.5 min-w-0 max-w-full gap-0 rounded px-1 font-normal leading-[14px] text-muted hover:bg-foreground/5 hover:text-foreground"
             : "poracode-composer-menu poracode-composer-effort-control min-w-0 px-2.5"
       }
       {...(mobile ? { onPress: () => handleOpenChange(true) } : {})}

@@ -104,6 +104,7 @@ function areThreadViewPropsEqual(prev: ThreadViewProps, next: ThreadViewProps): 
     prev.paneCount === next.paneCount &&
     prev.headerNeedsTrafficLightPad === next.headerNeedsTrafficLightPad &&
     prev.dragHandleRef === next.dragHandleRef &&
+    prev.secondaryDragHandleRef === next.secondaryDragHandleRef &&
     prev.droppableRef === next.droppableRef &&
     prev.installedAgents === next.installedAgents &&
     prev.onContinueInProvider === next.onContinueInProvider &&
@@ -153,6 +154,7 @@ export type ThreadViewProps = {
    */
   headerNeedsTrafficLightPad?: boolean | undefined;
   dragHandleRef?: (element: Element | null) => void;
+  secondaryDragHandleRef?: (element: Element | null) => void;
   droppableRef?: React.RefObject<HTMLDivElement | null>;
   onClose?: (() => void) | undefined;
   onMarkDone?: (() => void) | undefined;
@@ -200,6 +202,7 @@ export const ThreadView = memo(function ThreadView(props: ThreadViewProps) {
     paneCount = 1,
     headerNeedsTrafficLightPad = false,
     dragHandleRef,
+    secondaryDragHandleRef,
     droppableRef,
     onClose,
     onMarkDone,
@@ -449,6 +452,7 @@ export const ThreadView = memo(function ThreadView(props: ThreadViewProps) {
                   menuEnabled={showThreadActionsMenu}
                   paneDraggable={paneDraggable}
                   dragHandleRef={dragHandleRef}
+                  secondaryDragHandleRef={secondaryDragHandleRef}
                   isDragging={isDragging}
                   renaming={renaming}
                   headerVisible={!compactLayout && !hidden}

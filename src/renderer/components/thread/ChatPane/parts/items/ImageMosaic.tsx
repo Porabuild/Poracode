@@ -8,6 +8,7 @@ import {
 } from "react";
 import { createPortal } from "react-dom";
 import { useLingui } from "@lingui/react/macro";
+import { PopoverSurface } from "@/renderer/components/common/PopoverSurface";
 import { RemoteImageCard } from "./RemoteImageCard";
 import type { ImageViewSource } from "./imageViewSource";
 
@@ -310,11 +311,11 @@ function OverflowTileWithPopover({
       />
       {popoverCoords !== null && typeof document !== "undefined"
         ? createPortal(
-            <div
+            <PopoverSurface
               data-poracode-mosaic-overflow-popover="true"
               role="region"
               aria-label={t`Open image preview (+${overflowCount} more)`}
-              className="fixed z-50 rounded-4xl border border-[var(--hairline)] bg-[var(--overlay)] p-2 shadow-xl"
+              className="fixed z-50 p-2"
               style={{
                 top: popoverCoords.top,
                 left: popoverCoords.left,
@@ -357,7 +358,7 @@ function OverflowTileWithPopover({
                   );
                 })}
               </div>
-            </div>,
+            </PopoverSurface>,
             document.body,
           )
         : null}

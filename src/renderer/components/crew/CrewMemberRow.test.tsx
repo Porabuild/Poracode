@@ -257,11 +257,14 @@ describe("CrewMemberRow trailing controls", () => {
     expect(trigger.compareDocumentPosition(dot) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
   });
 
-  it("keeps the desktop controls centered across both text lines", () => {
+  it("keeps the desktop controls centered across both text lines without oversized row gaps", () => {
     layout.compact = false;
     renderWithI18n(<Roster />);
 
     for (const member of ["Lead", "Builder", "Scout"]) {
+      const row = memberRow(member);
+      expect(row.className).not.toContain("min-h-12");
+      expect(row.className).not.toContain("gap-y-1");
       const classes = controlsOf(member).className;
       expect(classes).toContain("col-start-3");
       expect(classes).toContain("row-span-2");

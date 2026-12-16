@@ -10,6 +10,7 @@ import { createPortal } from "react-dom";
 import { Globe, History, Search } from "lucide-react";
 import { useLingui } from "@lingui/react/macro";
 import { readBridge } from "@/renderer/bridge";
+import { PopoverSurface } from "@/renderer/components/common";
 import { runBrowserNavigation } from "@/renderer/actions/browserActions";
 import { stripScheme } from "@/shared/url";
 
@@ -265,8 +266,8 @@ export function BrowserOmnibox(props: {
       />
       {open && rect
         ? createPortal(
-            <div
-              className="fixed z-[1000] overflow-hidden rounded-xl border border-[color-mix(in_oklab,var(--foreground)_10%,transparent)] bg-[var(--content-background)] py-1 shadow-2xl"
+            <PopoverSurface
+              className="fixed z-[1000] overflow-hidden py-1"
               style={{ left: rect.left, top: rect.top, width: rect.width }}
             >
               {items.map((item, index) => (
@@ -296,7 +297,7 @@ export function BrowserOmnibox(props: {
                   ) : null}
                 </button>
               ))}
-            </div>,
+            </PopoverSurface>,
             document.body,
           )
         : null}

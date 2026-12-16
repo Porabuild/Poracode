@@ -7,6 +7,7 @@ import type { CrewRosterModel } from "./crewComposerModel";
 import type { CrewHelperOptions } from "./crewHelperOptions";
 import type { CrewMemberSelection, CrewRole, SavedCrew } from "@/shared/crew";
 import { CrewMemberRow } from "./CrewMemberRow";
+import { AddCrewRoleMenu } from "./AddCrewRoleMenu";
 
 /** The width the crew editor gives a member row on a 390px phone. */
 const ROW_WIDTH = 324;
@@ -303,4 +304,43 @@ it("keeps the two 16px lines of the desktop row", async () => {
   expect(near(builder.icon.centerY, (builder.name.top + builder.reasoning.bottom) / 2)).toBe(true);
   // The lead, a reasoning-label helper and a plain helper share one controls column.
   expectControlsInOneColumn([memberRow("Lead"), builder, scoutRow]);
+});
+
+it("grows the Add role wrapper to the 44px button target in compact layout without overlapping the row above", async () => {
+  await useViewport(390, 800);
+  renderWithI18n(
+    <div style={{ width: ROW_WIDTH, padding: "0 6px" }} className="flex flex-col gap-0.5">
+      <CrewMemberRow
+        model={model}
+        role={scout}
+        selection={scout.selection}
+        isLead={false}
+        isEdited={false}
+        isEditing={false}
+        onEditToggle={noop}
+        onSelectionChange={noop}
+        onRoleChange={noop}
+        onRemoveRole={noop}
+      />
+      <AddCrewRoleMenu
+        providers={helperOptions.providers}
+        isDisabled={false}
+        selectionFor={helperOptions.selectionFor}
+        onAdd={noop}
+      />
+    </div>,
+  );
+  await waitFor(() => expect(document.documentElement).toHaveAttribute("data-compact-layout"));
+
+  const scoutRow = memberRow("Scout");
+  const addButton = screen.getByRole("button", { name: "Model for the new role" });
+  const addWrapper = addButton.parentElement?.parentElement;
+  if (!addWrapper) throw new Error("AddCrewRoleMenu wrapper missing");
+  const addButtonBox = box(addButton);
+  const addWrapperBox = box(addWrapper);
+
+  expect(addButtonBox.height).toBeGreaterThanOrEqual(44);
+  expect(addWrapperBox.height).toBeGreaterThanOrEqual(addButtonBox.height - 1);
+  expect(addButtonBox.top).toBeGreaterThanOrEqual(addWrapperBox.top - 1);
+  expect(addWrapperBox.top).toBeGreaterThanOrEqual(scoutRow.name.bottom - 1);
 });

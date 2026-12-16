@@ -46,6 +46,7 @@ export function SortableTab(props: {
         nodeRef.current = node;
         setSortableRef(node);
       }}
+      data-poracode-own-drag="true"
       role="tab"
       aria-selected={isActive}
       // Roving tabindex: only the active tab sits in the tab order, matching

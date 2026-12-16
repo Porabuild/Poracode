@@ -10,6 +10,14 @@ export const floatingGlassSurfaceClass =
   "poracode-floating-chrome border border-[var(--hairline-soft)] bg-[var(--floating-chrome-surface)] shadow-lg backdrop-blur-xl";
 
 /**
+ * Shared borderless frosted popover / hover card surface matching HeroUI's
+ * `.popover`, `.dropdown__popover`, and `.tooltip` (high-opacity `--overlay`,
+ * unified 8px radius, `--overlay-shadow`). Prefer `<PopoverSurface>` for new
+ * popovers and hover cards.
+ */
+export const floatingPopoverSurfaceClass = "poracode-popover-surface";
+
+/**
  * Composer bubbles (docks, changes): a quieter edge at rest that only firms up
  * on hover, so a row of pills does not read as a row of outlined buttons.
  */

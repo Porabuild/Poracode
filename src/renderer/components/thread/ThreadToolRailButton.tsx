@@ -32,9 +32,12 @@ export const RAIL_PREVIEW_OFFSET = 13;
 export const HOVER_OPEN_DELAY_MS = 150;
 export const HOVER_CLOSE_DELAY_MS = 200;
 
-/** True while an app-wide drag (sidebar, tabs, files) is in progress. */
+/** True while an app-wide drag (sidebar, tabs, files, or header window) is in progress. */
 export function isAppDragActive(): boolean {
-  return document.documentElement.dataset.poracodeDragActive === "true";
+  return (
+    document.documentElement.dataset.poracodeDragActive === "true" ||
+    document.documentElement.dataset.poracodeWindowDrag === "true"
+  );
 }
 
 const toolActiveClass = "bg-[var(--row-active)] text-foreground";
@@ -50,14 +53,14 @@ function isTabbableElement(el: HTMLElement): boolean {
   return style.display !== "none" && style.visibility !== "hidden";
 }
 
-function getTabbableElements(root: HTMLElement | null): HTMLElement[] {
+export function getTabbableElements(root: HTMLElement | null): HTMLElement[] {
   if (!root) return [];
   return Array.from(root.querySelectorAll<HTMLElement>(FOCUSABLE_SELECTOR)).filter(
     isTabbableElement,
   );
 }
 
-function findNextTabbableAfter(
+export function findNextTabbableAfter(
   anchor: HTMLElement | null,
   skipRoot: HTMLElement | null,
 ): HTMLElement | null {
