@@ -312,12 +312,9 @@ export function scanSourceReferences(text, filePath = "unknown.ts", options = {}
         const clauseIsType =
           next?.kind === K.TypeKeyword && tokens[index + 2]?.kind !== K.FromKeyword;
         let namedTypeOnly = false;
-        for (let cursor = index + 1; cursor < fromIndex; cursor++) {
-          if (tokens[cursor].kind === K.OpenBraceToken) {
-            const closeIndex = skipBalanced(tokens, cursor, K.OpenBraceToken, K.CloseBraceToken);
-            namedTypeOnly = classifyTypeOnlyClause(tokens, cursor, closeIndex);
-            break;
-          }
+        if (next?.kind === K.OpenBraceToken) {
+          const closeIndex = skipBalanced(tokens, index + 1, K.OpenBraceToken, K.CloseBraceToken);
+          namedTypeOnly = classifyTypeOnlyClause(tokens, index + 1, closeIndex);
         }
         add({ kind: "static", typeOnly: clauseIsType || namedTypeOnly }, fromIndex + 1);
       }

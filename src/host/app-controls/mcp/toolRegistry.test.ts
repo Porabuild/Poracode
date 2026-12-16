@@ -4264,6 +4264,72 @@ describe("Poracode app control tools — github", () => {
         mergeQueueOutcome: "timeout",
         mergeQueueNote: expect.stringContaining("still in the merge queue"),
       });
+
+      // GitHub repo without merge queue returns not_enabled (not removed).
+      supervisor.ghGetPrDetails.mockResolvedValueOnce({
+        details: prDetails,
+        pr: basePr,
+        isMergeQueueEnabled: false,
+        isInMergeQueue: false,
+      });
+      expect(
+        await dispatchTool(
+          "gh_get_pr",
+          { projectId: "p1", prNumber: 7, waitForMergeQueue: true },
+          ctx,
+        ),
+      ).toMatchObject({
+        isMergeQueueEnabled: false,
+        isInMergeQueue: false,
+        mergeQueueSettled: true,
+        mergeQueueOutcome: "not_enabled",
+      });
+
+      // Non-GitHub forge omitting merge-queue metadata returns not_enabled immediately.
+      supervisor.ghGetPrDetails.mockResolvedValueOnce({
+        details: prDetails,
+        pr: basePr,
+      });
+      expect(
+        await dispatchTool(
+          "gh_get_pr",
+          { projectId: "p1", prNumber: 7, waitForMergeQueue: true },
+          ctx,
+        ),
+      ).toMatchObject({
+        mergeQueueSettled: true,
+        mergeQueueOutcome: "not_enabled",
+      });
+
+      // Combined waitForChecks + waitForMergeQueue skips merge-queue wait when checks time out.
+      supervisor.ghGetPrDetails.mockReset();
+      supervisor.ghGetPrDetails.mockResolvedValue({
+        details: prDetails,
+        pr: basePr,
+        isMergeQueueEnabled: true,
+        isInMergeQueue: true,
+      });
+      supervisor.ghGetPrChecks.mockResolvedValue({
+        checks: [{ name: "Test", state: "IN_PROGRESS", conclusion: "" }],
+      });
+      const combinedTimeout = dispatchTool(
+        "gh_get_pr",
+        {
+          projectId: "p1",
+          prNumber: 7,
+          waitForChecks: true,
+          waitForMergeQueue: true,
+          waitTimeoutSeconds: 20,
+        },
+        ctx,
+      );
+      await vi.advanceTimersByTimeAsync(20_000);
+      const combinedResult = (await combinedTimeout) as Record<string, unknown>;
+      expect(combinedResult).toMatchObject({
+        checksSettled: false,
+        checksNote: expect.stringContaining("still running"),
+      });
+      expect(combinedResult).not.toHaveProperty("mergeQueueOutcome");
     } finally {
       vi.useRealTimers();
     }

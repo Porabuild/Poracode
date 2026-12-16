@@ -591,8 +591,9 @@ await test("Finalize can reuse only a stable passing branch run in this worktree
   assert.equal(plainReuseHit.code, 0, plainReuseHit.stderr);
   assert.match(plainReuseHit.stdout, /Reusing/);
   await ran([...reuse, "--bail=1"]);
+  await ran([...reuse, "--maxWorkers="]);
   await ran(args);
-  assert.equal(fs.readFileSync(record, "utf8").trim().split("\n").length, 14);
+  assert.equal(fs.readFileSync(record, "utf8").trim().split("\n").length, 15);
 });
 
 await test("local plans run Node tests and Vitest plans with argument arrays", async (t) => {

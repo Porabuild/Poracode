@@ -125,6 +125,7 @@ function classifyMergeQueueState(
   current: GhGetPrDetailsResult,
   observedHead: string | undefined,
   observedBranch: string,
+  wasInitiallyQueued: boolean,
 ): { settled: boolean; outcome: MergeQueueWaitOutcome; note?: string } | null {
   if (current.pr?.headSha !== observedHead || current.details.headBranch !== observedBranch) {
     return {
@@ -135,6 +136,13 @@ function classifyMergeQueueState(
   }
   if (current.pr?.state === "merged") return { settled: true, outcome: "merged" };
   if (current.pr?.state === "closed") return { settled: true, outcome: "closed" };
+  if (current.isMergeQueueEnabled === false) {
+    return {
+      settled: true,
+      outcome: "not_enabled",
+      note: "This pull request's base branch does not report an active merge queue.",
+    };
+  }
   if (current.isInMergeQueue === false) {
     return {
       settled: true,
@@ -142,11 +150,11 @@ function classifyMergeQueueState(
       note: "PR is no longer in the merge queue and remains open (ejected due to failed merge-group checks, a merge conflict, or manual removal). Inspect merge-group runs and PR mergeability before re-queueing.",
     };
   }
-  if (current.isMergeQueueEnabled === false && current.isInMergeQueue === undefined) {
+  if (!wasInitiallyQueued && current.isInMergeQueue === undefined) {
     return {
       settled: true,
       outcome: "not_enabled",
-      note: "This pull request's base branch does not report an active merge queue.",
+      note: "This pull request does not report merge-queue membership on the current forge.",
     };
   }
   return null;
@@ -170,17 +178,34 @@ async function waitForPrMergeQueue(
   note?: string;
 }> {
   const startedAt = Date.now();
+  const wasInitiallyQueued = initial.isInMergeQueue === true;
   let current = initial;
   for (;;) {
-    const decision = classifyMergeQueueState(current, observedHead, observedBranch);
+    const decision = classifyMergeQueueState(
+      current,
+      observedHead,
+      observedBranch,
+      wasInitiallyQueued,
+    );
     if (decision) return { result: current, ...decision };
+    if (ctx.requestSignal?.aborted) {
+      return {
+        result: current,
+        settled: false,
+        outcome: "cancelled",
+        note: "The merge queue wait was cancelled.",
+      };
+    }
     const remaining = timeoutMs - (Date.now() - startedAt);
     if (remaining <= 0) {
       return {
         result: current,
         settled: false,
         outcome: "timeout",
-        note: "PR is still in the merge queue. Call gh_get_pr with waitForMergeQueue again to keep waiting.",
+        note:
+          current.isInMergeQueue === true
+            ? "PR is still in the merge queue. Call gh_get_pr with waitForMergeQueue again to keep waiting."
+            : "Merge queue state could not be confirmed before the wait budget ended. Call gh_get_pr again to inspect the pull request.",
       };
     }
     await abortableDelay(Math.min(PR_CHECKS_POLL_MS, remaining), ctx.requestSignal);
@@ -385,6 +410,8 @@ export const githubTools: ToolDomain = {
       const observedHead = observed.pr?.headSha;
       const observedBranch = observed.details.headBranch;
       const timeoutMs = (waitTimeoutSeconds ?? APP_CONTROLS_PR_CHECKS_WAIT_DEFAULT_SECONDS) * 1_000;
+      const deadline = Date.now() + timeoutMs;
+      const waiting = Boolean(waitForChecks || waitForMergeQueue);
       const readChecks = async () =>
         (
           await ctx.supervisor.ghGetPrChecks({
@@ -392,37 +419,43 @@ export const githubTools: ToolDomain = {
             branch: observed.details.headBranch,
           })
         ).checks;
-      // Details land the head branch checks need; the rest run concurrently.
-      const [checks, files, diff] = await Promise.all([
+      // Details land the head branch checks need; non-waiting includes run concurrently.
+      const [checks, prefetchedFiles, prefetchedDiff] = await Promise.all([
         waitForChecks
           ? waitForPrChecks(ctx, readChecks, timeoutMs)
           : want.has("checks")
             ? readChecks().then((list) => ({ checks: list, note: undefined }))
             : undefined,
-        !waitForMergeQueue && want.has("files")
+        !waiting && want.has("files")
           ? ctx.supervisor.ghGetPrFiles({ projectLocation, prNumber })
           : undefined,
-        !waitForMergeQueue && want.has("diff")
+        !waiting && want.has("diff")
           ? ctx.supervisor.ghGetPrDiff({ projectLocation, prNumber })
           : undefined,
       ]);
       // The pull request state read before a wait is stale once the checks settle.
-      if (waitForChecks) observed = await observe();
+      if (waitForChecks && !ctx.requestSignal?.aborted) observed = await observe();
       const checksSummary = checks ? summarizePrChecks(checks.checks) : undefined;
-      const queueWait =
-        waitForMergeQueue &&
-        observedHead === observed.pr?.headSha &&
-        observedBranch === observed.details.headBranch &&
-        (!checksSummary || checksSummary.failed === 0)
-          ? await waitForPrMergeQueue(
-              ctx,
-              observe,
-              observed,
-              observedHead,
-              observedBranch,
-              timeoutMs,
-            )
-          : undefined;
+      const checksSettled = Boolean(
+        checksSummary && checksSummary.total > 0 && checksSummary.pending === 0,
+      );
+      const headUnchanged =
+        observedHead === observed.pr?.headSha && observedBranch === observed.details.headBranch;
+      const shouldWaitForMergeQueue =
+        Boolean(waitForMergeQueue) &&
+        !ctx.requestSignal?.aborted &&
+        headUnchanged &&
+        (!waitForChecks || (checksSettled && checksSummary?.failed === 0));
+      const queueWait = shouldWaitForMergeQueue
+        ? await waitForPrMergeQueue(
+            ctx,
+            observe,
+            observed,
+            observedHead,
+            observedBranch,
+            Math.max(0, deadline - Date.now()),
+          )
+        : undefined;
       if (queueWait) observed = queueWait.result;
       const { details, pr, isMergeQueueEnabled, isInMergeQueue } = observed;
       const out: Record<string, unknown> = {
@@ -433,10 +466,7 @@ export const githubTools: ToolDomain = {
         ...(typeof isMergeQueueEnabled === "boolean" ? { isMergeQueueEnabled } : {}),
         ...(typeof isInMergeQueue === "boolean" ? { isInMergeQueue } : {}),
       };
-      if (
-        (waitForChecks || waitForMergeQueue) &&
-        (observedHead !== pr?.headSha || observedBranch !== details.headBranch)
-      ) {
+      if (waiting && (observedHead !== pr?.headSha || observedBranch !== details.headBranch)) {
         return {
           ...out,
           ...(waitForChecks
@@ -461,7 +491,7 @@ export const githubTools: ToolDomain = {
         out.checks = checks.checks;
         out.checksSummary = checksSummary;
         if (waitForChecks) {
-          out.checksSettled = checksSummary.total > 0 && checksSummary.pending === 0;
+          out.checksSettled = checksSettled;
           if (checks.note) out.checksNote = checks.note;
         }
       }
@@ -470,7 +500,7 @@ export const githubTools: ToolDomain = {
         out.mergeQueueOutcome = queueWait.outcome;
         if (queueWait.note) out.mergeQueueNote = queueWait.note;
       }
-      const [postFiles, postDiff] = waitForMergeQueue
+      const [files, diff] = waiting
         ? await Promise.all([
             want.has("files")
               ? ctx.supervisor.ghGetPrFiles({ projectLocation, prNumber })
@@ -479,10 +509,10 @@ export const githubTools: ToolDomain = {
               ? ctx.supervisor.ghGetPrDiff({ projectLocation, prNumber })
               : undefined,
           ])
-        : [files, diff];
-      if (postFiles) out.files = postFiles.files;
-      if (postDiff) {
-        const capped = capDiff(postDiff.diff);
+        : [prefetchedFiles, prefetchedDiff];
+      if (files) out.files = files.files;
+      if (diff) {
+        const capped = capDiff(diff.diff);
         out.diff = capped.diff;
         if (capped.truncated) {
           out.diffTruncated = true;

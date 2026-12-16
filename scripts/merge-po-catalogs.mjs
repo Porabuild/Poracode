@@ -47,10 +47,8 @@ export function parsePoCatalog(text) {
     const fields = new Map();
     const lines = block.split("\n");
     let currentField = null;
-    let isObsolete = true;
 
     for (const line of lines) {
-      if (!line.startsWith("#~")) isObsolete = false;
       if (line.startsWith("#")) continue;
       const start = /^(msgctxt|msgid|msgid_plural|msgstr(?:\[\d+\])?)\s+(".*")$/u.exec(line);
       if (start) {
@@ -61,7 +59,7 @@ export function parsePoCatalog(text) {
       }
     }
 
-    if (isObsolete || !fields.has("msgid")) continue;
+    if (!fields.has("msgid")) continue;
     const msgctxt = fields.has("msgctxt") ? unquotePoString(fields.get("msgctxt")) : "";
     const msgid = unquotePoString(fields.get("msgid"));
     if (msgctxt === "" && msgid === "") {
@@ -220,8 +218,10 @@ export function main(argv = process.argv.slice(2), cwd = process.cwd()) {
     const baseText = readGitStage(cwd, 1, path);
     const oursText = readGitStage(cwd, 2, path);
     const theirsText = readGitStage(cwd, 3, path);
-    if (!oursText && !theirsText) {
-      console.error(`[merge-po-catalogs] ${path}: no unmerged :2:/:3: Git stages found.`);
+    if (!oursText || !theirsText) {
+      console.error(
+        `[merge-po-catalogs] ${path}: missing :2: (ours) or :3: (theirs) Git stage (cannot auto-resolve modify/delete conflict).`,
+      );
       failed.push(path);
       continue;
     }
@@ -232,7 +232,7 @@ export function main(argv = process.argv.slice(2), cwd = process.cwd()) {
       );
       for (const conflict of merged.conflicts) {
         console.error(
-          `  - ${conflict.msgctxt ? `[${conflict.msgctxt}] ` : ""}${JSON.stringify(conflict.msgid)}`,
+          `  - ${conflict.msgctxt ? `[${conflict.msgctxt}] ` : ""}${JSON.stringify(conflict.msgid)} (ours=${JSON.stringify(conflict.ours)}, theirs=${JSON.stringify(conflict.theirs)})`,
         );
       }
       failed.push(path);
@@ -246,7 +246,7 @@ export function main(argv = process.argv.slice(2), cwd = process.cwd()) {
 
   if (failed.length > 0) return 1;
   console.log(
-    "[merge-po-catalogs] Merged all catalogs cleanly. Run `bun run i18n:extract` to normalize order and verify 0 missing strings.",
+    "[merge-po-catalogs] Merged all catalogs cleanly. Run `bun run i18n:extract` to normalize order and verify 0 missing strings, then `git add` the resolved catalogs.",
   );
   return 0;
 }

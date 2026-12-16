@@ -226,7 +226,8 @@ export function isReuseCompatibleArgs(args) {
     const eq = arg.indexOf("=");
     if (eq > 0) {
       const flag = arg.slice(0, eq);
-      if (REUSE_COMPATIBLE_VALUE_FLAGS.has(flag) || flag === "--silent") continue;
+      if (flag === "--silent") continue;
+      if (REUSE_COMPATIBLE_VALUE_FLAGS.has(flag) && eq + 1 < arg.length) continue;
       return false;
     }
     if (REUSE_COMPATIBLE_VALUE_FLAGS.has(arg)) {
@@ -351,15 +352,20 @@ async function runNodeTests(root, files) {
   return runCommand(process.execPath, ["--test", ...files.map(safePath)], { cwd: root, env });
 }
 
-async function runTuiTests(root, files) {
+async function ensureTuiInstalled(root) {
   if (
     fs.existsSync(join(root, "tui", "package.json")) &&
     !fs.existsSync(join(root, "tui", "node_modules"))
   ) {
     console.log("[test-local] tui/node_modules is missing; running `bun run tui:install`.");
-    const installCode = await runCommand("bun", ["run", "tui:install"], { cwd: root });
-    if (installCode !== 0) return installCode;
+    return runCommand("bun", ["run", "tui:install"], { cwd: root });
   }
+  return 0;
+}
+
+async function runTuiTests(root, files) {
+  const installCode = await ensureTuiInstalled(root);
+  if (installCode !== 0) return installCode;
   if (files.length === 0) {
     console.log("[test-local] Running the full TUI suite.");
     return runCommand("bun", ["run", "tui:test"], { cwd: root });
@@ -569,6 +575,12 @@ export async function main(argv = process.argv.slice(2), env = process.env) {
       console.error(`[test-local] planner returned ${plan.mode} without paths`);
       return 2;
     }
+  }
+  // Ensure TUI dependencies exist before computing the reuse fingerprint so
+  // installing `tui/node_modules` during the first run does not invalidate its receipt.
+  if (plan.tuiTests !== undefined) {
+    const installCode = await ensureTuiInstalled(root);
+    if (installCode !== 0) return installCode;
   }
   // Keep one disposable result in the private Git directory of this worktree.
   // A fresh run invalidates it before starting, including on failure or interruption.

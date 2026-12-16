@@ -261,9 +261,7 @@ function checkScope(changed, preflight) {
   const quick = preflight && Boolean(changed);
   if (quick && scope.core) {
     const sources = changed.filter((path) => !isDocumentation(path));
-    const renderer = sources.every(
-      (path) => path.startsWith("src/renderer/") || SHARED_RENDERER_ONLY_PATH.has(path),
-    );
+    const renderer = sources.every((path) => path.startsWith("src/renderer/"));
     const host = sources.every((path) =>
       /^src\/(?:main|host|backend|server|supervisor)\//u.test(path),
     );

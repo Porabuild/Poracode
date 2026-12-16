@@ -458,7 +458,7 @@ const TUI_MODULE_SHIMS = new Map([["src/renderer/i18n/i18n.ts", "tui/src/desktop
 function stripTypeOnlyImports(text) {
   return text
     .replace(
-      /(?:^|[;\n])\s*(?:import|export)\s+type\s+(?:(?:\*\s+as\s+[A-Za-z_$][\w$]*|\{[^}]*\}|[A-Za-z_$][\w$]*)\s+from\s+)?(["'])[^"']+\1\s*;?/gu,
+      /(?:^|[;\n])\s*(?:import|export)\s+type\s+(?:(?:\*(?:\s+as\s+[A-Za-z_$][\w$]*)?|\{[^}]*\}|[A-Za-z_$][\w$]*)\s+from\s+)?(["'])[^"']+\1\s*;?/gu,
       "\n",
     )
     .replace(
@@ -468,7 +468,9 @@ function stripTypeOnlyImports(text) {
           .split(",")
           .map((item) => item.trim())
           .filter(Boolean);
-        return items.length > 0 && items.every((item) => /^type\s+/u.test(item)) ? "\n" : match;
+        return items.length > 0 && items.every((item) => /^type\s+(?!as\b)/u.test(item))
+          ? "\n"
+          : match;
       },
     );
 }
@@ -651,9 +653,11 @@ function suffixMatches(changedPath, suffix) {
   return [...alternatives].some((candidate) => changedPath.endsWith(candidate));
 }
 
-function dynamicBoundMatches(root, importerPath, changedPath, bound, aliases) {
+function dynamicBoundMatches(root, importerPath, changedPath, bound, aliases, redirects = null) {
   if (bound.exact !== null) {
-    return importCandidates(root, importerPath, bound.exact, aliases).includes(changedPath);
+    return importCandidates(root, importerPath, bound.exact, aliases, redirects).includes(
+      changedPath,
+    );
   }
   if (bound.prefix) {
     const prefixBase = aliasBase(root, importerPath, bound.prefix, aliases);
@@ -760,7 +764,7 @@ function dynamicImportReaches(root, starts, changedPath, aliases, importGraphFor
     if (!graph.unresolved) continue;
     if (graph.bounds === null || graph.bounds.unknown) return true;
     for (const bound of graph.bounds.bounds) {
-      if (dynamicBoundMatches(root, current, changedPath, bound, aliases)) return true;
+      if (dynamicBoundMatches(root, current, changedPath, bound, aliases, redirects)) return true;
       if (bound.exact !== null) {
         pending.push(...importCandidates(root, current, bound.exact, aliases, redirects));
         continue;
@@ -768,7 +772,7 @@ function dynamicImportReaches(root, starts, changedPath, aliases, importGraphFor
       if (dataOnlyDynamicBound(bound)) continue;
       const candidates = dynamicBoundCandidates(root, current, bound, aliases);
       if (candidates === null) return true;
-      pending.push(...candidates);
+      pending.push(...candidates.map((candidate) => applyRedirect(root, candidate, redirects)));
     }
   }
   return false;
@@ -1133,7 +1137,7 @@ function createContext(root) {
         }
         let reached = false;
         for (const bound of bounds.bounds) {
-          if (dynamicBoundMatches(root, file, path, bound, aliases)) {
+          if (dynamicBoundMatches(root, file, path, bound, aliases, TUI_MODULE_SHIMS)) {
             reached = true;
             break;
           }
@@ -1161,7 +1165,14 @@ function createContext(root) {
           }
           if (
             candidates.length > 0 &&
-            dynamicImportReaches(root, candidates, path, aliases, importGraphFor, TUI_MODULE_SHIMS)
+            dynamicImportReaches(
+              root,
+              candidates.map((candidate) => applyRedirect(root, candidate, TUI_MODULE_SHIMS)),
+              path,
+              aliases,
+              importGraphFor,
+              TUI_MODULE_SHIMS,
+            )
           ) {
             reached = true;
             break;

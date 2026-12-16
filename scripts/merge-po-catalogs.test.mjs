@@ -116,3 +116,35 @@ await test("CLI resolves real Git merge conflicts in src/renderer/locales/*/mess
   assert.equal(resolved.entries.get("\u0004Feature A")?.translations.msgstr, "Funcion A");
   assert.equal(resolved.entries.get("\u0004Feature B")?.translations.msgstr, "Funcion B");
 });
+
+await test("CLI fails closed on modify/delete catalog conflicts", (t) => {
+  const root = mkdtempSync(join(tmpdir(), "poracode-merge-po-moddel-"));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const git = (...args) =>
+    execFileSync("git", args, { cwd: root, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] });
+  const write = (rel, content) => {
+    const file = join(root, rel);
+    mkdirSync(dirname(file), { recursive: true });
+    writeFileSync(file, content, "utf8");
+  };
+
+  git("init", "-q", "-b", "main");
+  git("config", "user.name", "Test");
+  git("config", "user.email", "test@example.com");
+  const poPath = ["src", "renderer", "locales", "es", "messages.po"].join("/");
+  write(poPath, catalog(['msgid "Base"\nmsgstr "Base"']));
+  git("add", "-A");
+  git("commit", "-qm", "base");
+
+  git("checkout", "-qb", "delete-branch");
+  git("rm", "-q", poPath);
+  git("commit", "-qm", "delete");
+
+  git("checkout", "-q", "main");
+  write(poPath, catalog(['msgid "Base"\nmsgstr "Base"', 'msgid "Keep"\nmsgstr "Conservar"']));
+  git("add", "-A");
+  git("commit", "-qm", "modify");
+
+  assert.throws(() => git("merge", "delete-branch"));
+  assert.equal(main([], root), 1);
+});

@@ -1,10 +1,4 @@
-import {
-  acquire,
-  gateBypassReason,
-  release,
-  resolveLockRoot,
-  resolveSlots,
-} from "../../../../scripts/heavy-run-gate.mjs";
+import { withHeavyGate } from "../../../../scripts/heavy-run-gate.mjs";
 import { prepareSmokeRuntime } from "./poracode-smoke-runtime.mjs";
 import { SMOKE_RENDERER_MODES } from "./smoke-runner-cli.mjs";
 
@@ -24,45 +18,29 @@ if (rendererMode !== undefined && !(rendererMode in RENDERER_MODES_BY_ARG)) {
   throw new Error(`Unknown renderer mode: ${rendererMode}`);
 }
 
-let slot = null;
-const dropSlot = () => {
-  if (slot) release(slot);
-  slot = null;
-};
-const abort = (code) => () => {
-  dropSlot();
-  process.exit(code);
-};
-const onInt = abort(130);
-const onTerm = abort(143);
-
-if (!gateBypassReason(process.env)) {
-  const slots = resolveSlots(process.env);
-  process.on("SIGINT", onInt);
-  process.on("SIGTERM", onTerm);
-  process.on("exit", dropSlot);
-  slot = await acquire(resolveLockRoot(repoRoot), slots, {
-    pid: process.pid,
-    cwd: repoRoot,
-    command: "prepare-smoke-runtime.mjs",
-    startedAt: new Date().toISOString(),
-  });
-  process.env.PORACODE_HEAVY_GATE_HELD = String(process.pid);
-  process.env.PORACODE_HEAVY_GATE_SLOTS = String(slots);
-  process.env.PORACODE_HEAVY_GATE_PEERS = String(slot.peers);
-}
-
-try {
-  await prepareSmokeRuntime({
-    repoRoot,
-    root,
-    ownerToken,
-    rendererViteHMR: rendererMode === "hmr",
-    ...(rendererMode === undefined ? {} : { rendererMode: RENDERER_MODES_BY_ARG[rendererMode] }),
-  });
-} finally {
-  dropSlot();
-  process.off("SIGINT", onInt);
-  process.off("SIGTERM", onTerm);
-  process.off("exit", dropSlot);
-}
+await withHeavyGate(
+  async (gateEnv) => {
+    const previous = {};
+    for (const [key, value] of Object.entries(gateEnv)) {
+      previous[key] = process.env[key];
+      process.env[key] = value;
+    }
+    try {
+      await prepareSmokeRuntime({
+        repoRoot,
+        root,
+        ownerToken,
+        rendererViteHMR: rendererMode === "hmr",
+        ...(rendererMode === undefined
+          ? {}
+          : { rendererMode: RENDERER_MODES_BY_ARG[rendererMode] }),
+      });
+    } finally {
+      for (const [key, value] of Object.entries(previous)) {
+        if (value === undefined) delete process.env[key];
+        else process.env[key] = value;
+      }
+    }
+  },
+  { command: "prepare-smoke-runtime.mjs", cwd: repoRoot },
+);
