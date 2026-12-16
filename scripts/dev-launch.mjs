@@ -78,14 +78,21 @@ for (const signal of ["SIGINT", "SIGTERM", "SIGHUP"])
 try {
   sweepStaleSupervisors();
   await run("scripts/ensure-native-deps.mjs", ["--electron-native"]);
+  await run("scripts/prepare-hostd.mjs", ["--host-only", "--require"]);
+  await run("scripts/prepare-hostdb-writer.mjs", ["--host-only", "--require"]);
   await run("scripts/prepare-pty-job-owner.mjs", ["--if-supported", "--host-only"]);
   await run("scripts/prepare-execd.mjs", ["--if-supported", "--host-only"]);
+  if (process.platform === "win32") {
+    await run("scripts/prepare-wslfs.mjs", ["--require"]);
+    await run("scripts/prepare-wslexec.mjs", ["--require"]);
+    await run("scripts/prepare-forge-http.mjs", ["--build-in-wsl"]);
+  }
   await run("scripts/prepare-computer-use-helper.mjs", ["--host-only", "--dev"]);
   await run("scripts/prepare-mcp-relay.mjs", ["--host-only"]);
-  await run("scripts/prepare-chrome-native-host.mjs", ["--host-only", "--dev"]);
+  await run("scripts/prepare-chrome-native-host.mjs", ["--host-only", "--dev", "--require"]);
   await run("scripts/prepare-git-helper.mjs", ["--host-only"]);
-  await run("scripts/prepare-hook.mjs", ["--host-only", "--dev"]);
-  await run("scripts/prepare-usage-scanner.mjs", ["--host-only", "--dev"]);
+  await run("scripts/prepare-hook.mjs", ["--host-only", "--dev", "--require"]);
+  await run("scripts/prepare-usage-scanner.mjs", ["--host-only", "--dev", "--require"]);
   if (!closed) {
     runtime = await watchRuntime({
       root,

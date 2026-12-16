@@ -1,15 +1,13 @@
 import { createHash } from "node:crypto";
-import { execFile } from "node:child_process";
 import { homedir } from "node:os";
 import { dirname, join, normalize, posix, win32 } from "node:path";
-import { promisify } from "node:util";
 import type { GitRemoteInfo, ProjectLocation, RemoteHostPlatform } from "@/shared/contracts";
 import { parseForgeRemote } from "@/shared/forgeRemote";
 import { resolvePoracodePaths } from "@/shared/poracodePaths";
 import { attachErrorDetails, errorDetail, msg } from "@/shared/messages";
+import { NativeCommandError, runNativeCommand } from "@/shared/native/runNativeCommand";
 import { getProjectName } from "@/shared/wsl";
 import { sanitizeWorktreeBranchName, sanitizeWorktreePathSegment } from "@/shared/worktree";
-import { attachChildProcessTreeCleanup } from "@/shared/processTree";
 import type { WslBridgeClient, WslGitExecResult } from "../wsl/bridge/client";
 import {
   getPrimedPosixEnv,
@@ -29,50 +27,6 @@ import { disposeNativeGitHelper } from "./gitNativeHelperClient";
 import { mkdir } from "node:fs/promises";
 
 export { disposeGitExecWorker, disposeNativeGitHelper };
-
-const execFileAsync = promisify(execFile);
-
-function execFileWithInput(
-  command: string,
-  args: string[],
-  options: Parameters<typeof execFile>[2],
-  input: string,
-): Promise<{ stdout: string; stderr: string }> {
-  return new Promise((resolve, reject) => {
-    let stdinError: Error | undefined;
-    let settled = false;
-    const settle = (error: Error | null, result?: { stdout: string; stderr: string }): void => {
-      if (settled) return;
-      settled = true;
-      if (error) reject(error);
-      else resolve(result!);
-    };
-    const child = execFile(command, args, options, (error, stdout, stderr) => {
-      const stdoutText = typeof stdout === "string" ? stdout : stdout.toString("utf8");
-      const stderrText = typeof stderr === "string" ? stderr : stderr.toString("utf8");
-      if (error) {
-        Object.assign(error, { stdout: stdoutText, stderr: stderrText });
-        settle(error);
-        return;
-      }
-      settle(stdinError ?? null, { stdout: stdoutText, stderr: stderrText });
-    });
-    attachChildProcessTreeCleanup(child);
-    if (!child.stdin) {
-      child.kill();
-      settle(new Error(`Unable to write stdin for ${command}.`));
-      return;
-    }
-    // A child may reject its argv and exit before consuming stdin. Without an
-    // error listener the resulting EPIPE becomes an uncaught supervisor error.
-    // Save it for the command callback, whose stderr remains the authoritative
-    // diagnostic when the child itself failed.
-    child.stdin.once("error", (error) => {
-      stdinError = error;
-    });
-    child.stdin.end(input);
-  });
-}
 
 export const GIT_STATUS_TIMEOUT = 10_000;
 export const GIT_DIFF_TIMEOUT = 15_000;
@@ -213,7 +167,7 @@ export async function execGit(
   // Admission runs outside the command try/catch: queue overflow, admission
   // wait timeout and queued cancellation stay typed admission refusals and are
   // never re-wrapped as Git command failures. The permit is released exactly
-  // once when the awaited command settles — the exec callback/reap boundary
+  // once when the awaited command settles — the native command/reap boundary
   // for local children, the bridge call settling for WSL. The admit site is
   // the only place that knows the execution environment and subcommand, so it
   // declares both for the diagnostics gauges (no subcommand tag on batch
@@ -336,26 +290,33 @@ async function execGitAdmitted(
       return stdout;
     }
 
-    const execOptions = {
+    const { stdout } = await runNativeCommand("git", fullArgs, {
       cwd: location.path,
       env,
       timeout,
       maxBuffer,
-      windowsHide: true,
+      ...(options?.input !== undefined ? { input: options.input } : {}),
       ...(options?.signal ? { signal: options.signal } : {}),
-    };
-    if (options?.input !== undefined) {
-      return (await execFileWithInput("git", fullArgs, execOptions, options.input)).stdout;
-    }
-    const pending = execFileAsync("git", fullArgs, execOptions);
-    attachChildProcessTreeCleanup(pending.child);
-    return (await pending).stdout;
+    });
+    return stdout;
   } catch (error: unknown) {
     if (
       options?.signal?.aborted &&
       error instanceof Error &&
       (error.name === "AbortError" || (error as Error & { code?: string }).code === "ABORT_ERR")
     ) {
+      if (error.name !== "AbortError") {
+        const abortError = new Error(error.message, { cause: error }) as Error & {
+          code?: string;
+          stdout?: unknown;
+          stderr?: unknown;
+        };
+        abortError.name = "AbortError";
+        abortError.code = "ABORT_ERR";
+        if ("stdout" in error) abortError.stdout = error.stdout;
+        if ("stderr" in error) abortError.stderr = error.stderr;
+        throw abortError;
+      }
       throw error;
     }
     if (
@@ -416,15 +377,14 @@ function gitBridgeResultToError(result: WslGitExecResult): Error {
 }
 
 /**
- * Wrap a child_process error into a user-facing message that preserves the
- * original stderr as a separate detail block. Node's promisified `execFile`
- * truncates stderr inside `error.message`, so we read the full `error.stderr`
- * field and attach it via the {@link DETAILS_SENTINEL} so the renderer can
- * disclose it without parsing the truncated message tail.
+ * Wrap a native command failure into a user-facing message that preserves the
+ * bounded stderr as a separate detail block. The renderer can disclose it via
+ * the {@link DETAILS_SENTINEL} without parsing diagnostic text from the message.
  */
 function buildGitCommandError(command: string, error: unknown): Error {
   const stderr = extractStderr(error);
-  const summary = msg("git.commandFailed", { command, detail: errorDetail(error) });
+  const detail = error instanceof NativeCommandError && stderr ? stderr : errorDetail(error);
+  const summary = msg("git.commandFailed", { command, detail });
   const message = stderr ? attachErrorDetails(summary, stderr) : summary;
   return new Error(message, { cause: error });
 }

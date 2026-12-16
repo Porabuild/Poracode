@@ -52,10 +52,6 @@ export const spec = {
   repoRoot,
   resourcesRoot: () => join(repoRoot, "resources", "cli"),
   cargoProfile: () => "release",
-  missingToolMessage: () => "Rust cargo/rustup is unavailable; the Node CLI remains the entrypoint",
-  // A host without a CLI target (e.g. linux-riscv64) warns and exits 0 so the
-  // Node CLI can still run on that machine.
-  unsupportedHostArch: "warn",
   expectedVersion: () => expectedProtocolVersion,
   validateHello(parsed, path, expectedVersion) {
     if (

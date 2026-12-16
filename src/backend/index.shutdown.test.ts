@@ -9,6 +9,7 @@ import {
 } from "@/shared/backendHostProtocol";
 import type { ServerLogFileHandle } from "@/server/serverLogFile";
 import { LATE_SHUTDOWN_EXIT_MS } from "./shutdownEscalation";
+import { BACKEND_HOST_FORCE_KILL_GRACE_MS } from "@/main/backend/backendShutdownBudget";
 
 const state = vi.hoisted(() => ({
   closed: false,
@@ -60,6 +61,9 @@ vi.mock("@/server/serverLogFile", async (importOriginal) => {
   };
 });
 vi.mock("@/host/db/databaseRpc", () => ({ callDatabaseRpc: () => null }));
+vi.mock("@/host/remote/identity", () => ({
+  readOrCreateRemoteAccessIdentity: async () => ({ desktopId: "fixture", label: "Test host" }),
+}));
 vi.mock("./BackendHostCore", () => ({
   BackendEventRouter: class {
     dispose() {}
@@ -69,6 +73,9 @@ vi.mock("./BackendHostCore", () => ({
     }
   },
   BackendHostCore: class {
+    static async open(options: never) {
+      return new this(options);
+    }
     supervisorClient = { call: state.supervisor };
     constructor(options: {
       assertOwnerActive?: () => void;
@@ -91,9 +98,14 @@ vi.mock("./BackendHostCore", () => ({
     }
     // Mirrors the real contract: the supervisor joins first, and only then
     // can the database close.
-    async disposeSupervisor() {
+    async retireSupervisor() {
       await state.stopSupervisor();
+    }
+    async disposeSupervisor() {
       state.supervisorJoined = true;
+    }
+    async closeDatabaseAndJoin() {
+      this.closeDatabase();
     }
     closeDatabase() {
       if (!state.supervisorJoined)
@@ -118,15 +130,14 @@ vi.mock("./BackendDesktopServices", () => ({
     }
   },
 }));
-// Exercise the real fork adapter without taking over Vitest's own process IPC.
 let parent: EventEmitter;
 let connected: boolean;
-vi.mock("@/shared/ipc/transport/framedIpcTransport", async (importOriginal) => {
-  const actual = await importOriginal<typeof import("@/shared/ipc/transport/framedIpcTransport")>();
+vi.mock("@/shared/ipc/transport/framedChild", async () => {
+  const { createProcessIpcTransport } =
+    await import("@/shared/ipc/transport/framedChild.testFixtures");
   return {
-    ...actual,
-    createProcessIpcTransport: () =>
-      actual.createProcessIpcTransport({
+    parentChannel: () =>
+      createProcessIpcTransport({
         get connected() {
           return connected;
         },
@@ -739,5 +750,32 @@ it("ends a stop that already committed once its remaining teardown is all that i
     vi.useRealTimers();
   }
   expect(error).not.toHaveBeenCalled();
+  expect(process.exit).toHaveBeenCalledExactlyOnceWith(0);
+});
+
+it("keeps late shutdown escalation strictly inside the owner's force-kill grace and lets slow supervisor joins commit cleanly", async () => {
+  expect(LATE_SHUTDOWN_EXIT_MS).toBeLessThan(BACKEND_HOST_FORCE_KILL_GRACE_MS);
+  const error = vi.spyOn(console, "error").mockImplementation(() => {});
+  const supervisorStopped = Promise.withResolvers<void>();
+  state.stopSupervisor.mockImplementation(() => supervisorStopped.promise);
+  initialize();
+  await reply("initialize");
+  dispose();
+
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+  try {
+    // Supervisor takes 7s total (within managed_supervisor's exit wait), while
+    // desktop quit sends SIGTERM after its 6s drain window.
+    await vi.advanceTimersByTimeAsync(6_000);
+    signal("SIGTERM");
+    await vi.advanceTimersByTimeAsync(1_000);
+    supervisorStopped.resolve();
+    await vi.advanceTimersByTimeAsync(0);
+    await vi.advanceTimersByTimeAsync(0);
+  } finally {
+    vi.useRealTimers();
+  }
+  expect(error).not.toHaveBeenCalled();
+  expect(state.closed).toBe(true);
   expect(process.exit).toHaveBeenCalledExactlyOnceWith(0);
 });

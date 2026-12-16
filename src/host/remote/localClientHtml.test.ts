@@ -10,7 +10,7 @@ import {
   LOCAL_CLIENT_HTML_HEAD_BYTES,
   normalizeLocalClientHtmlHead,
   readLocalClientHtml,
-} from "./localClientHtml";
+} from "./localClientHtml.testFixtures";
 
 const reads = {
   limit: Number.MAX_SAFE_INTEGER,

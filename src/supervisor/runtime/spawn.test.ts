@@ -1,4 +1,4 @@
-import { describe, expect, it, vi } from "vitest";
+import { describe, expect, it } from "vitest";
 import { spawnAndAwaitExit } from "./spawn";
 
 const sleeper = "setTimeout(() => process.exit(0), 30_000);";
@@ -19,7 +19,6 @@ describe("spawnAndAwaitExit", () => {
   });
 
   it("kills and joins the child on timeout instead of leaving it running", async () => {
-    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
     const controller = new AbortController();
     const readiness = childReadiness();
     const script = `process.stdout.write(String(process.pid)); ${sleeper}`;
@@ -40,13 +39,11 @@ describe("spawnAndAwaitExit", () => {
     );
     try {
       const pid = await Promise.race([readiness.ready, prematureExit]);
-      await vi.advanceTimersByTimeAsync(300);
       await expect(pending).rejects.toThrow(/test sleeper timed out after 300ms/);
       expect(Date.now() - started).toBeLessThan(5_000);
       expect(() => process.kill(pid, 0)).toThrow(/ESRCH|no such process/u);
     } finally {
       controller.abort();
-      vi.useRealTimers();
     }
   });
 
@@ -61,7 +58,6 @@ describe("spawnAndAwaitExit", () => {
   });
 
   it("escalates to SIGKILL and joins when the child ignores SIGTERM", async () => {
-    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
     const controller = new AbortController();
     const readiness = childReadiness();
     const script = [
@@ -73,8 +69,6 @@ describe("spawnAndAwaitExit", () => {
     const pending = spawnAndAwaitExit(process.execPath, ["-e", script], {
       timeoutMs: 200,
       label: "stubborn extraction",
-      terminateGraceMs: 150,
-      reapTimeoutMs: 3_000,
       signal: controller.signal,
       onStdout: readiness.onStdout,
     });
@@ -88,14 +82,11 @@ describe("spawnAndAwaitExit", () => {
     );
     try {
       const pid = await Promise.race([readiness.ready, prematureExit]);
-      await vi.advanceTimersByTimeAsync(200);
-      await vi.advanceTimersByTimeAsync(150);
       await expect(pending).rejects.toThrow(/stubborn extraction timed out after 200ms/);
       expect(Date.now() - started).toBeLessThan(5_000);
       expect(() => process.kill(pid, 0)).toThrow(/ESRCH|no such process/u);
     } finally {
       controller.abort();
-      vi.useRealTimers();
     }
   });
 
@@ -105,8 +96,6 @@ describe("spawnAndAwaitExit", () => {
     const pending = spawnAndAwaitExit(process.execPath, ["-e", script], {
       signal: controller.signal,
       label: "stubborn abort",
-      terminateGraceMs: 150,
-      reapTimeoutMs: 3_000,
     });
     controller.abort(new Error("caller cancelled"));
     await expect(pending).rejects.toThrow("caller cancelled");

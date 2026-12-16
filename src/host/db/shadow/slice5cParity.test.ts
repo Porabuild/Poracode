@@ -1,3 +1,10 @@
+import {
+  dbAppendThreadCompletedTurn,
+  dbReplaceThreadCompletedTurns,
+  replaceThreadRuntimeSnapshotUnchecked,
+} from "@/host/db/runtimeMutations.testFixtures";
+import { dbMarkLiveThreadsInactive } from "@/host/db/liveThreads.testFixtures";
+import { readConversationSearchBatch } from "../conversationSearchReads.testFixtures";
 /**
  * Slice 5c parity suite: the Rust `poracode-hostdb-writer` migration engine
  * and Cluster 1 writer must produce byte-identical logical state to the
@@ -27,50 +34,42 @@ import type {
   Thread,
 } from "@/shared/contracts";
 import type { MemoryEntry, MemorySkillSuggestion, MemoryTombstone } from "@/shared/memory";
-import { recordUsageSpentFromRuntimeEvents } from "@/host/profile/usageLedger";
+import { recordUsageSpentFromRuntimeEvents } from "@/host/profile/usageLedger.testFixtures";
 import { closeDatabase, getSqlite, initDatabase } from "../connection";
+import { dbGetThread } from "../projectsThreads.testFixtures";
+import { dbSetState } from "../appState.testFixtures";
+import { dbDeleteThread, dbRetargetThread, dbUpsertThread } from "../threadWrites.testFixtures";
+import { dbDeleteProject, dbUpdateProject, dbUpsertProject } from "../projectWrites.testFixtures";
 import {
-  dbDeleteProject,
-  dbDeleteThread,
-  dbMarkLiveThreadsInactive,
-  dbRetargetThread,
-  dbSetState,
+  dbCompareAndSetProjectNotes,
+  dbGetProjectNotes,
+  dbSetProjectNotes,
+} from "../notes.testFixtures";
+import {
+  dbUpdateThreadMetadata,
   dbSetThreadGroup,
   dbSetThreadsDone,
   dbTouchThreadUpdatedAt,
-  dbUpdateProject,
-  dbUpdateThreadMetadata,
-  dbUpsertProject,
-  dbUpsertThread,
-} from "../projectsThreads";
-import { dbCompareAndSetProjectNotes, dbGetProjectNotes, dbSetProjectNotes } from "../notes";
-import {
   dbReorderProjectRelative,
   dbReorderThreadBlockRelative,
   dbSetProjectLastDraftConfig,
   dbSetProjectWorkspace,
   dbSetThreadWorkspace,
-} from "../catalogIntents";
-import { dbArchiveDoneThreads } from "../threadHousekeeping";
+} from "../catalogIntents.testFixtures";
+import { dbArchiveDoneThreads } from "../threadHousekeeping.testFixtures";
 import {
   dbAppendThreadTerminalOutput,
   dbClearThreadTerminalScrollback,
   dbMarkThreadTerminalGeneration,
-} from "../terminalScrollback";
+} from "@/host/db/terminalScrollback.testFixtures";
 import { computeDatabaseRegistryDigest } from "../migrations";
-import {
-  dbAppendThreadCompletedTurn,
-  dbReplaceThreadCompletedTurns,
-  dbTruncateThreadRuntimeAfter,
-  replaceThreadRuntimeSnapshotUnchecked,
-  type PersistedCompletedTurn,
-  type PersistedRuntimeItem,
-} from "../runtimeItems";
+import { dbTruncateThreadRuntimeAfter } from "@/host/db/runtimeTruncation.testFixtures";
+import { type PersistedCompletedTurn, type PersistedRuntimeItem } from "../runtimeItems";
 import {
   applyThreadRuntimeEventsNow,
   pruneTrailingInterruptedReasoningItems,
   replaceThreadContextUsageInSqlite,
-} from "../runtimeItemsWriter";
+} from "../runtimeItemsWriter.testFixtures";
 import {
   dbDeleteMemoryEntry,
   dbDeleteMemorySpool,
@@ -87,21 +86,26 @@ import {
   dbUpsertMemoryEntry,
   dbUpsertMemorySuggestion,
   dbUpsertMemoryTombstone,
-  type MemoryCandidateRow,
-} from "../memoryStore";
-import { dbDeleteSchedule, dbPatchScheduleRuntime, dbUpsertSchedule } from "../schedules";
+} from "../memoryStore.testFixtures";
+import type { MemoryCandidateRow } from "../memoryReference.testFixtures";
+import {
+  dbDeleteSchedule,
+  dbPatchScheduleRuntime,
+  dbUpsertSchedule,
+} from "../schedules.testFixtures";
 import {
   dbDeleteScheduleRuns,
   dbInsertScheduleRun,
   dbInterruptScheduleRuns,
   dbUpdateScheduleRun,
   dbUpdateScheduleRunState,
-} from "../scheduleRuns";
-import { dbDeletePrWatch, dbPatchPrWatchRuntime, dbUpsertPrWatch } from "../prWatches";
+} from "../scheduleRuns.testFixtures";
+import { dbDeletePrWatch, dbPatchPrWatchRuntime, dbUpsertPrWatch } from "../prWatches.testFixtures";
 import {
   dbClaimCheckpointRevertOperation,
   dbUpdateCheckpointRevertPhases,
-} from "../checkpointRevertOperations";
+} from "@/host/db/checkpointRevert.testFixtures";
+
 import { ensureConversationSearchGeneration } from "../conversationSearchSchema";
 import {
   dbClaimRemoteCommand,
@@ -109,16 +113,16 @@ import {
   dbFailRemoteCommand,
   dbMarkRemoteCommandUncertain,
   dbResetRemoteCommand,
-} from "../remoteCommandReceipts";
-import { acknowledgeThreadForkInitialInstructions } from "../threadForks";
+} from "../remoteCommandReceipts.testFixtures";
+import { dbReadThreadWorkspaceGrantOwner } from "../workspaceGrantReads.testFixtures";
 import {
   dbBeginThreadWorkspaceGrantOperation,
   dbCommitThreadWorkspaceGrants,
   dbMarkThreadWorkspaceGrantDispatched,
-  dbReadThreadWorkspaceGrantOwner,
   dbSettleThreadWorkspaceGrantFailure,
-} from "../threadWorkspaceGrants";
-import { dbAppendUsageEvents, type UsageEventInput } from "../usageEvents";
+} from "../workspaceGrantWrites.testFixtures";
+import { type UsageEventInput } from "../usageEvents.testFixtures";
+import { dbAppendUsageEvents } from "../usageEvents.testFixtures";
 import {
   nativeBindingEnv,
   removeConversationSearchFixtureSchema,
@@ -135,6 +139,16 @@ import {
   RustHostDbWriterClient,
   type RustWriterBatchOperation,
 } from "../rustWriter";
+import { databaseReadOperations } from "../databaseReadOperations.testFixtures";
+import { parseCatalogReadNegotiation } from "../../remote/server/catalogPages";
+import { encodeDatabaseReadFailure } from "../databaseReadErrors";
+import {
+  readBoundedCompletedTurnPage,
+  readBoundedHistoryItems,
+  readBoundedHistorySnapshotData,
+} from "../../remote/server/boundedHistoryDatabaseReads.testFixtures";
+import { resolveCatalogEffectiveCaps } from "../../remote/server/catalogPageBudget";
+import { dbSyncAll, dbSyncChanges } from "../sync.testFixtures";
 import { runDualWriteParity, type WriteParityResult } from "./writeParityHarness";
 
 type SqliteDatabase = InstanceType<typeof Database>;
@@ -287,6 +301,31 @@ function expectMigrationParity(seedDir: string): WriteParityResult {
   return result;
 }
 
+function nativeReadComparison(dbPath: string) {
+  const ops: { op: string; params: Record<string, unknown> }[] = [];
+  const expected: unknown[] = [];
+  const compare = (op: string, params: Record<string, unknown>, read: () => unknown) => {
+    ops.push({ op, params });
+    try {
+      expected.push(read());
+    } catch (error) {
+      expected.push({ $poracodeReadFailure: encodeDatabaseReadFailure(error) });
+    }
+  };
+
+  return {
+    compare,
+    verify() {
+      const actual = runRustWriterBatchSync(dbPath, ops);
+      expect(actual).toHaveLength(expected.length);
+      for (const [i, request] of ops.entries()) {
+        expect({ request, result: actual[i] }).toEqual({ request, result: expected[i] });
+      }
+      return actual.length;
+    },
+  };
+}
+
 function seedProjectThread(db: SqliteDatabase, suffix: string): void {
   db.prepare(
     "INSERT INTO projects (id, name, location_kind, location_path, created_at) VALUES (?, ?, 'posix', ?, '2026-01-01T00:00:00.000Z')",
@@ -310,6 +349,323 @@ afterEach(() => {
 });
 
 describe.skipIf(!sqliteAvailable)("slice 5c Rust writer parity", { timeout: 180_000 }, () => {
+  it("native history matches the wire contract for snapshots, compact tools, live files and older pages", () => {
+    const dbPath = join(makeTempDir("poracode-history-"), "state.sqlite");
+    initDatabase(dbPath);
+    const db = getSqlite();
+    seedProjectThread(db, "history");
+    const threadId = "thread-history";
+    const insert = db.prepare(
+      "INSERT INTO thread_runtime_items (thread_id,item_id,position,type,state,payload,streams,parent_item_id) VALUES (?,?,?,?,?,?,?,?)",
+    );
+    const changes = {
+      changeKind: "create",
+      path: "a",
+      diffSummary: { added: 0, removed: 7 },
+      result: { changes: [{ path: "a", kind: { type: "add" }, diff: "answer\n".repeat(500) }] },
+    };
+    for (const [position, type] of [
+      "user_message",
+      "assistant_message",
+      "command_execution",
+      "tool_call",
+      "file_change",
+      "user_message",
+      "reasoning",
+      "command_execution",
+      "file_change",
+      "assistant_message",
+    ].entries()) {
+      const payload =
+        type === "file_change" ? changes : type === "tool_call" ? { name: "Read" } : {};
+      const streams =
+        type === "assistant_message"
+          ? { assistant_text: "café\n🌐" }
+          : type === "command_execution"
+            ? { stdout: "body\n".repeat(600) }
+            : {};
+      insert.run(
+        threadId,
+        "i" + position,
+        position,
+        type,
+        position === 8 ? "updated" : "completed",
+        JSON.stringify(payload),
+        JSON.stringify(streams),
+        null,
+      );
+    }
+    db.prepare(
+      "INSERT INTO thread_runtime_item_payload_origins(thread_id,item_id,format_owner_key,origin_format_version) VALUES (?,?,'codex.file-change/v1',1)",
+    ).run(threadId, "i4");
+    const caps = resolveCatalogEffectiveCaps({});
+    const ops: { op: string; params: Record<string, unknown> }[] = [];
+    const expected: unknown[] = [];
+    db.transaction(() => {
+      for (const compactDetails of [true, false]) {
+        for (const targetTimelineEntryCount of [2, 40]) {
+          const input = {
+            compactDetails,
+            deferFileChangeBodies: true,
+            deferUnsettledFileChanges: false,
+            includeTerminalScrollback: false,
+            completedTurnsLimit: 10,
+            targetTimelineEntryCount,
+            caps,
+          };
+          ops.push({ op: "read_bounded_snapshot", params: { threadId, input } });
+          expected.push(readBoundedHistorySnapshotData(threadId, input));
+        }
+        for (const query of [
+          { limit: 3 },
+          { limit: 10, conversationOnly: true },
+          { limit: 5, beforePosition: 7 },
+          { limit: 10, targetTimelineEntryCount: 2 },
+          { limit: 10 },
+        ]) {
+          for (const threadTurnActive of [true, false]) {
+            const input = { threadId, ...query };
+            ops.push({
+              op: "read_bounded_history_items",
+              params: {
+                input,
+                caps,
+                compactDetails,
+                deferFileChangeBodies: true,
+                threadTurnActive,
+              },
+            });
+            expected.push(
+              readBoundedHistoryItems(
+                input,
+                caps,
+                undefined,
+                compactDetails,
+                true,
+                threadTurnActive,
+              ),
+            );
+          }
+        }
+      }
+    })();
+    const actual = runRustWriterBatchSync(dbPath, ops);
+    expect(actual).toHaveLength(expected.length);
+    expect(actual).toEqual(expected);
+  });
+
+  it("matches native history when a tool run or a single row exceeds the conservative bound", () => {
+    const dbPath = join(makeTempDir("poracode-large-history-"), "state.sqlite");
+    initDatabase(dbPath);
+    const db = getSqlite();
+    seedProjectThread(db, "large");
+    const threadId = "thread-large";
+    const caps = resolveCatalogEffectiveCaps({});
+    const insert = db.prepare(
+      "INSERT INTO thread_runtime_items(thread_id,item_id,position,type,state,payload,streams) VALUES (?,?,?,?,'completed',?,'{}')",
+    );
+    const { compare, verify } = nativeReadComparison(dbPath);
+    db.transaction(() => {
+      insert.run(
+        threadId,
+        "large",
+        0,
+        "user_message",
+        JSON.stringify({ text: "x".repeat(6 * 1024 * 1024) }),
+      );
+      const tool = JSON.stringify({ name: "Read", text: "y".repeat(380 * 1024) });
+      for (let i = 1; i <= 16; i++) insert.run(threadId, "t" + i, i, "tool_call", tool);
+      for (const beforePosition of [1, 17]) {
+        const input = { threadId, limit: 40, beforePosition };
+        compare("read_bounded_history_items", { input, caps, compactDetails: false }, () =>
+          readBoundedHistoryItems(input, caps, undefined, false),
+        );
+      }
+    })();
+    expect(verify()).toBe(2);
+  });
+
+  it("matches native image history with authorized paths, missing refs and read tools", () => {
+    const dbPath = join(makeTempDir("poracode-history-images-"), "state.sqlite");
+    initDatabase(dbPath);
+    const db = getSqlite();
+    seedProjectThread(db, "images");
+    const threadId = "thread-images";
+    const hash = "a".repeat(64);
+    const stub = {
+      $poracodeInlineImageBlob: 1,
+      hash,
+      mime: "image/png",
+      bytes: 9201,
+      width: 21,
+      height: 17,
+      oriented: 1,
+    };
+    const inline = "data:image/png;base64," + "A".repeat(8400);
+    const insert = db.prepare(
+      "INSERT INTO thread_runtime_items (thread_id,item_id,position,type,state,payload,streams) VALUES (?,?,?,'tool_call','completed',?,'{}')",
+    );
+    for (const [position, payload] of [
+      { name: "Read", images: [stub] },
+      { name: "View", result: { images: [stub] } },
+      { name: "Create", result: { content: [{ data: inline }] } },
+      { name: "Read", args: { path: "/tmp/.poracode/attachments/abc.png" }, images: [inline] },
+      { name: "Read", status: "error", images: [inline] },
+      { name: "Read", result: { text: "not an image" } },
+    ].entries())
+      insert.run(threadId, "i" + position, position, JSON.stringify(payload));
+    db.prepare(
+      "INSERT INTO runtime_inline_image_blobs (blob_hash,encoding,header,mime,raw_bytes,inline_utf8_bytes,width,height) VALUES (?,'raw_base64','','image/png',X'00',9201,21,17)",
+    ).run(hash);
+    db.prepare(
+      "INSERT INTO thread_runtime_item_image_refs(thread_id,item_id,path_json,blob_hash) VALUES (?,'i0',?,?)",
+    ).run(threadId, JSON.stringify(["images", 0]), hash);
+    const { compare, verify } = nativeReadComparison(dbPath);
+    const caps = resolveCatalogEffectiveCaps({});
+    db.transaction(() => {
+      for (const targetTimelineEntryCount of [1, 2, 40]) {
+        const input = {
+          compactDetails: true,
+          includeTerminalScrollback: false,
+          completedTurnsLimit: 10,
+          targetTimelineEntryCount,
+          caps,
+        };
+        compare("read_bounded_snapshot", { threadId, input }, () =>
+          readBoundedHistorySnapshotData(threadId, input),
+        );
+        const page = { threadId, limit: 20, targetTimelineEntryCount };
+        compare("read_bounded_history_items", { input: page, caps, compactDetails: true }, () =>
+          readBoundedHistoryItems(page, caps, undefined, true),
+        );
+      }
+    })();
+    expect(verify()).toBe(6);
+  });
+
+  it("matches native cursors and typed refusals for empty, missing and oversized history", () => {
+    const dbPath = join(makeTempDir("poracode-history-caps-"), "state.sqlite");
+    initDatabase(dbPath);
+    const db = getSqlite();
+    seedProjectThread(db, "caps");
+    dbReplaceThreadCompletedTurns(
+      "thread-caps",
+      [1, 2, 3].map((i) => ({
+        startedAt: "2026-01-01T00:00:00.000Z",
+        endedAt: "2026-01-02T00:00:00.000Z",
+        anchorItemId: "item-" + i,
+      })),
+    );
+    db.prepare(
+      "INSERT INTO thread_runtime_items (thread_id,item_id,position,type,state,payload) VALUES ('thread-caps','item-1',1,'user_message','completed',?)",
+    ).run(JSON.stringify({ text: "Hello 🌎" }));
+    const normal = resolveCatalogEffectiveCaps({});
+    const { compare, verify } = nativeReadComparison(dbPath);
+    db.transaction(() => {
+      for (const threadId of ["thread-caps", "missing"]) {
+        for (const caps of [
+          normal,
+          { ...normal, maxWireBytes: 1 },
+          { ...normal, maxDecodeBytes: 1 },
+        ]) {
+          for (const cursorIdx of [undefined, 0, 2]) {
+            const input = {
+              threadId,
+              caps,
+              limit: 2,
+              ...(cursorIdx === undefined ? {} : { cursorIdx }),
+            };
+            compare("read_completed_turn_page", { input }, () =>
+              readBoundedCompletedTurnPage(input),
+            );
+            const page = {
+              threadId,
+              limit: 2,
+              ...(cursorIdx === undefined ? {} : { beforePosition: cursorIdx }),
+            };
+            compare(
+              "read_bounded_history_items",
+              { input: page, caps, compactDetails: false },
+              () => readBoundedHistoryItems(page, caps, undefined, false),
+            );
+          }
+          const snapshot = {
+            compactDetails: false,
+            includeTerminalScrollback: false,
+            completedTurnsLimit: 2,
+            targetTimelineEntryCount: 40,
+            caps,
+          };
+          compare("read_bounded_snapshot", { threadId, input: snapshot }, () =>
+            readBoundedHistorySnapshotData(threadId, snapshot),
+          );
+        }
+      }
+    })();
+    expect(verify()).toBe(42);
+  });
+
+  it("matches native catalog cursors, prefix trimming, shell hashes and size errors", () => {
+    const dbPath = join(makeTempDir("poracode-catalog-"), "state.sqlite");
+    initDatabase(dbPath);
+    const db = getSqlite();
+    for (const suffix of ["a", "b", "c", "d"]) seedProjectThread(db, suffix);
+    const { compare, verify } = nativeReadComparison(dbPath);
+    const projection = { seq: 9, snapshotEpoch: "sample", gitSummaries: {} };
+    const base = parseCatalogReadNegotiation(
+      new URL("http://host/api/threads?reads=bounded-v1"),
+      "thread-list",
+    );
+    db.transaction(() => {
+      for (const caps of [
+        base.caps,
+        ...[1, 220, 680, 1250, 2050].map((maxWireBytes) => ({ ...base.caps, maxWireBytes })),
+        { ...base.caps, maxDecodeBytes: 1700 },
+      ]) {
+        const negotiation = { ...base, caps, summaries: true };
+        compare("read_catalog_thread_page", { projection, negotiation }, () =>
+          databaseReadOperations.catalogThreadPage(projection, negotiation, undefined),
+        );
+        compare("read_catalog_project_page", { negotiation }, () =>
+          databaseReadOperations.catalogProjectPage(negotiation, undefined),
+        );
+        compare("read_catalog_shell", { projection, negotiation }, () =>
+          databaseReadOperations.catalogShell(projection, negotiation),
+        );
+      }
+      for (const mode of ["inventory", "page"] as const) {
+        const negotiation = { ...base, mode, limit: 2 };
+        for (const cursor of [undefined, "invalid"]) {
+          compare("read_catalog_thread_page", { projection, negotiation, cursor }, () =>
+            databaseReadOperations.catalogThreadPage(projection, negotiation, cursor),
+          );
+          compare("read_catalog_project_page", { negotiation, cursor }, () =>
+            databaseReadOperations.catalogProjectPage(negotiation, cursor),
+          );
+          const phase1Query = { mode, limit: 2, ...(cursor ? { cursor } : {}) };
+          compare("read_catalog_project_phase1", { query: phase1Query }, () =>
+            databaseReadOperations.catalogProjectPhase1(phase1Query),
+          );
+        }
+      }
+      compare(
+        "read_catalog_project_summaries",
+        { ids: ["project-c", "missing", "project-a", "project-c"] },
+        () =>
+          databaseReadOperations.catalogProjectSummaries([
+            "project-c",
+            "missing",
+            "project-a",
+            "project-c",
+          ]),
+      );
+      compare("read_catalog_project_summaries", { ids: [] }, () =>
+        databaseReadOperations.catalogProjectSummaries([]),
+      );
+    })();
+    expect(verify()).toBe(35);
+  });
+
   it("advertises the pinned registry digest in --hello", () => {
     const hello = readHostDbWriterHello();
     expect(hello.helper).toBe("poracode-hostdb-writer");
@@ -637,6 +993,7 @@ describe.skipIf(!sqliteAvailable)("slice 5c Rust writer parity", { timeout: 180_
   function clusterSeed(): string {
     return createLatestSeedDir((db) => {
       db.exec(`
+        UPDATE runtime_persistence_epoch SET epoch=1, armed=1 WHERE id=1;
         INSERT INTO projects (id, name, location_kind, location_path, sort_order, created_at) VALUES
           ('p1', 'P1', 'posix', '/tmp/cluster-p1', 0, '${TS_SEED}'),
           ('p2', 'P2', 'posix', '/tmp/cluster-p2', 1, '${TS_SEED}'),
@@ -684,6 +1041,68 @@ describe.skipIf(!sqliteAvailable)("slice 5c Rust writer parity", { timeout: 180_
     return createHash("sha256").update(payload, "utf8").digest("hex");
   }
 
+  it("mirrors renderer snapshots and incremental saves with identical logical rows", () => {
+    const project: Project = {
+      id: "p",
+      name: "Project",
+      location: { kind: "posix", path: "/tmp/mirror" },
+      createdAt: TS_SEED,
+    };
+    const thread: Thread = {
+      id: "t",
+      projectId: "p",
+      title: "Original",
+      agentKind: "claude",
+      config: { model: "original" },
+      status: "inactive",
+      attention: "none",
+      canResumeWithConfig: true,
+      archived: false,
+      done: false,
+      starred: false,
+      presentationMode: "gui",
+      createdAt: TS_SEED,
+      updatedAt: TS_SEED,
+    };
+    const initial = {
+      projects: [project],
+      threads: [thread, { ...thread, id: "removed" }],
+      viewJson: '{"kind":"home"}',
+    };
+    const change = {
+      projects: [{ project: { ...project, name: "Renamed" }, sortOrder: 1 }],
+      threads: [
+        { thread: { ...thread, title: "Updated", config: { model: "stale" } }, sortOrder: 1 },
+      ],
+      deletedProjectIds: [],
+      deletedThreadIds: ["removed"],
+      projectOrder: ["p"],
+      threadOrder: ["t"],
+      viewJson: '{"kind":"draft","projectId":"p"}',
+    };
+    const result = runDualWriteParity(createLatestSeedDir(), {
+      applyOracle: (_dir, dbPath) => {
+        initDatabase(dbPath);
+        try {
+          dbSyncAll(initial.projects, initial.threads, initial.viewJson);
+          dbSyncChanges(change);
+        } finally {
+          closeDatabase();
+        }
+        normalizeMintedColumns(dbPath);
+      },
+      applyCandidate: (_dir, dbPath) => {
+        runRustWriterBatchSync(dbPath, [
+          { op: "sync_all", params: initial },
+          { op: "sync_changes", params: { ...change } },
+        ]);
+        normalizeMintedColumns(dbPath);
+      },
+    });
+    expect(result.mismatches).toEqual([]);
+    expect(result.ok).toBe(true);
+  });
+
   it("matches on the Cluster 1 child-process write sequence", () => {
     const seedDir = clusterSeed();
     const p4: Project = {
@@ -708,6 +1127,7 @@ describe.skipIf(!sqliteAvailable)("slice 5c Rust writer parity", { timeout: 180_
       createdAt: TS_SEED,
       updatedAt: "2026-02-01T00:00:00.000Z",
     };
+    let beforeRetarget: Thread | null = null;
     const t4Retargeted: Thread = {
       id: "t4",
       projectId: "p2",
@@ -812,6 +1232,7 @@ describe.skipIf(!sqliteAvailable)("slice 5c Rust writer parity", { timeout: 180_
               canResumeWithConfig: true,
             },
           ]);
+          beforeRetarget = dbGetThread("t4");
           dbRetargetThread("t4", () => t4Retargeted);
           dbDeleteThread("t3");
           dbDeleteProject("pdel");
@@ -826,31 +1247,26 @@ describe.skipIf(!sqliteAvailable)("slice 5c Rust writer parity", { timeout: 180_
           { op: "set_state", params: { key: "slice5c", value: "yes" } },
           { op: "upsert_project", params: { project: p4, sortOrder: 3 } },
           {
-            op: "update_project",
+            op: "patch_project",
             params: {
-              project: {
-                id: "p1",
-                name: "P1 renamed",
-                icon: "lucide:star",
-                location: { kind: "posix", path: "/tmp/cluster-p1" },
-                createdAt: TS_SEED,
+              id: "p1",
+              createdAt: TS_SEED,
+              changes: {
+                name: { before: "P1", after: "P1 renamed" },
+                icon: { before: null, after: "lucide:star" },
               },
             },
           },
           { op: "upsert_thread", params: { thread: t1Updated, sortOrder: 0 } },
-          {
-            op: "update_thread_metadata",
-            params: {
-              threadId: "t3",
-              title: "T3 starred",
-              done: true,
-              doneAt: "2026-02-03T00:00:00.000Z",
-              starred: true,
-              archived: false,
-              archivedAt: null,
-              updatedAt: "2026-02-03T00:00:00.000Z",
-            },
-          },
+          ...[
+            { kind: "rename", title: "T3 starred" },
+            { kind: "set-done", done: true },
+            { kind: "set-starred", starred: true },
+            { kind: "unarchive" },
+          ].map((change) => ({
+            op: "catalog_thread_edit",
+            params: { threadId: "t3", changes: [change], now: "2026-02-03T00:00:00.000Z" },
+          })),
           {
             op: "set_threads_done",
             params: { threadIds: ["t1"], doneAt: "2026-02-01T00:00:00.000Z" },
@@ -868,24 +1284,30 @@ describe.skipIf(!sqliteAvailable)("slice 5c Rust writer parity", { timeout: 180_
             params: { threadId: "t2", groupId: "g1", groupName: "Group 1" },
           },
           {
-            op: "set_project_workspace",
-            params: { projectId: "p2", workspaceId: "ws-1" },
+            op: "catalog_intent_v2",
+            params: { kind: "project-workspace", projectId: "p2", workspaceId: "ws-1" },
           },
           {
-            op: "set_thread_workspace",
-            params: { threadId: "t3", workspaceId: "ws-1" },
+            op: "catalog_intent_v2",
+            params: { kind: "thread-workspace", threadId: "t3", workspaceId: "ws-1" },
           },
           {
-            op: "set_project_last_draft_config",
-            params: { projectId: "p1", lastDraftConfig: draft },
+            op: "catalog_intent_v2",
+            params: { kind: "project-draft", projectId: "p1", lastDraftConfig: draft },
           },
           {
-            op: "reorder_project_relative",
-            params: { projectId: "p3", targetProjectId: "p1", placement: "before" },
-          },
-          {
-            op: "reorder_thread_block_relative",
+            op: "catalog_intent_v2",
             params: {
+              kind: "reorder-project",
+              projectId: "p3",
+              targetProjectId: "p1",
+              placement: "before",
+            },
+          },
+          {
+            op: "catalog_intent_v2",
+            params: {
+              kind: "reorder-threads",
               projectId: "p1",
               anchorThreadId: "t2",
               threadIds: ["t2"],
@@ -933,7 +1355,8 @@ describe.skipIf(!sqliteAvailable)("slice 5c Rust writer parity", { timeout: 180_
             params: {
               now: "2026-03-02T00:00:00.000Z",
               cutoff: "2026-03-01T00:00:00.000Z",
-              excludeThreadIds: [],
+              currentEpoch: 1,
+              revision: "xh1:" + createHash("sha256").digest("hex"),
             },
           },
           {
@@ -952,13 +1375,13 @@ describe.skipIf(!sqliteAvailable)("slice 5c Rust writer parity", { timeout: 180_
             },
           },
           {
-            op: "retarget_thread",
-            params: { threadId: "t4", thread: t4Retargeted },
+            op: "catalog_save_thread",
+            params: { kind: "retarget", expected: beforeRetarget, thread: t4Retargeted },
           },
           { op: "delete_thread", params: { threadId: "t3" } },
           { op: "delete_project", params: { projectId: "pdel" } },
           {
-            op: "clear_thread_terminal_scrollback",
+            op: "clear_thread_terminal_scrollback_v2",
             params: { threadId: "t1" },
           },
         ];
@@ -1039,7 +1462,7 @@ describe.skipIf(!sqliteAvailable)("slice 5c Rust writer parity", { timeout: 180_
         });
         runRustWriterBatchSync(dbPath, [
           {
-            op: "append_thread_terminal_output",
+            op: "append_thread_terminal_output_v2",
             params: {
               threadId: "t1",
               data: "hello",
@@ -1048,7 +1471,7 @@ describe.skipIf(!sqliteAvailable)("slice 5c Rust writer parity", { timeout: 180_
             },
           },
           {
-            op: "append_thread_terminal_output",
+            op: "append_thread_terminal_output_v2",
             params: {
               threadId: "t1",
               data: " world",
@@ -1057,7 +1480,7 @@ describe.skipIf(!sqliteAvailable)("slice 5c Rust writer parity", { timeout: 180_
             },
           },
           {
-            op: "append_thread_terminal_output",
+            op: "append_thread_terminal_output_v2",
             params: {
               threadId: "t1",
               data: "β日本語",
@@ -1070,7 +1493,7 @@ describe.skipIf(!sqliteAvailable)("slice 5c Rust writer parity", { timeout: 180_
             params: { threadId: "t1", boundary: { fromCursor: 5, generation: "gen-2" } },
           },
           {
-            op: "append_thread_terminal_output",
+            op: "append_thread_terminal_output_v2",
             params: {
               threadId: "t1",
               data: "!",
@@ -1079,7 +1502,7 @@ describe.skipIf(!sqliteAvailable)("slice 5c Rust writer parity", { timeout: 180_
             },
           },
           {
-            op: "append_thread_terminal_output",
+            op: "append_thread_terminal_output_v2",
             params: {
               threadId: "t1",
               data: "ab",
@@ -1092,7 +1515,7 @@ describe.skipIf(!sqliteAvailable)("slice 5c Rust writer parity", { timeout: 180_
             },
           },
           {
-            op: "append_thread_terminal_output",
+            op: "append_thread_terminal_output_v2",
             params: {
               threadId: "t1",
               data: "NEW",
@@ -1101,10 +1524,10 @@ describe.skipIf(!sqliteAvailable)("slice 5c Rust writer parity", { timeout: 180_
             },
           },
           {
-            op: "append_thread_terminal_output",
+            op: "append_thread_terminal_output_v2",
             params: { threadId: "t2", data: "to-clear", outputLength: 8 },
           },
-          { op: "clear_thread_terminal_scrollback", params: { threadId: "t2" } },
+          { op: "clear_thread_terminal_scrollback_v2", params: { threadId: "t2" } },
         ] as RustWriterBatchOperation[]);
         normalizeLedger(dbPath);
       },
@@ -1130,13 +1553,13 @@ describe.skipIf(!sqliteAvailable)("slice 5c Rust writer parity", { timeout: 180_
     const client = new RustHostDbWriterClient(liveDbPath);
     try {
       expect(await client.exec("ping")).toEqual({ pong: true });
-      await client.exec("append_thread_terminal_output", {
+      await client.exec("append_thread_terminal_output_v2", {
         threadId: "t1",
         data: "hello",
         outputLength: 5,
         streamCommit: { ...commit("e1", "s1", 5), committedAt: "2026-01-01T00:00:00.000Z" },
       });
-      await client.exec("append_thread_terminal_output", {
+      await client.exec("append_thread_terminal_output_v2", {
         threadId: "t1",
         data: " world",
         outputLength: 11,
@@ -1945,23 +2368,13 @@ describe.skipIf(!sqliteAvailable)("slice 5c Rust writer parity", { timeout: 180_
           });
           dbUpdateCheckpointRevertPhases("op-c5-b", { filesPhase: "failed" });
 
-          // Conversation-search batch completion, mirroring the production
-          // transaction in dbSearchConversations with a fixed document.
+          // Compare the native index to the former SQL projection on the
+          // same canonical rows, including both sides of the conversation.
           ensureConversationSearchGeneration(sqlite);
+          const documents = readConversationSearchBatch();
+          expect(documents).toHaveLength(3);
           sqlite
             .transaction(() => {
-              const pending = sqlite
-                .prepare(
-                  "SELECT revision FROM conversation_search_pending WHERE thread_id = 'thread-c5' AND item_id = 'ci2'",
-                )
-                .get() as { revision: number } | undefined;
-              if (!pending) throw new Error("seed pending row missing");
-              const document = {
-                threadId: "thread-c5",
-                itemId: "ci2",
-                revision: pending.revision,
-                text: "searchable assistant words",
-              };
               const current = sqlite.prepare(
                 "SELECT revision FROM conversation_search_pending WHERE thread_id = ? AND item_id = ?",
               );
@@ -1975,10 +2388,11 @@ describe.skipIf(!sqliteAvailable)("slice 5c Rust writer parity", { timeout: 180_
               const complete = sqlite.prepare(
                 "DELETE FROM conversation_search_pending WHERE thread_id = ? AND item_id = ?",
               );
-              const row = current.get(document.threadId, document.itemId) as
-                | { revision: number }
-                | undefined;
-              if (row?.revision === document.revision) {
+              for (const document of documents) {
+                const row = current.get(document.threadId, document.itemId) as
+                  | { revision: number }
+                  | undefined;
+                if (row?.revision !== document.revision) continue;
                 remove.run(document.threadId, document.itemId);
                 if (document.text.trim())
                   insert.run(document.text, document.threadId, document.itemId);
@@ -2033,7 +2447,9 @@ describe.skipIf(!sqliteAvailable)("slice 5c Rust writer parity", { timeout: 180_
               "INSERT INTO thread_fork_contexts (thread_id, version, content) VALUES (?, 1, ?)",
             )
             .run("thread-c5", JSON.stringify(forkItems));
-          acknowledgeThreadForkInitialInstructions("thread-c5");
+          getSqlite()
+            .prepare("UPDATE thread_fork_contexts SET delivered = 1 WHERE thread_id = ?")
+            .run("thread-c5");
 
           const firstOwner = dbReadThreadWorkspaceGrantOwner("thread-c5");
           dbBeginThreadWorkspaceGrantOperation({
@@ -2069,19 +2485,6 @@ describe.skipIf(!sqliteAvailable)("slice 5c Rust writer parity", { timeout: 180_
           projectLocationJson: null,
           configJson: null,
         };
-        const searchDb = new Database(dbPath, { readonly: true, fileMustExist: true });
-        let searchRevision: number;
-        try {
-          const pending = searchDb
-            .prepare(
-              "SELECT revision FROM conversation_search_pending WHERE thread_id = 'thread-c5' AND item_id = 'ci2'",
-            )
-            .get() as { revision: number } | undefined;
-          if (!pending) throw new Error("seed pending row missing");
-          searchRevision = pending.revision;
-        } finally {
-          searchDb.close();
-        }
         const firstOwner = readGrantOwner(dbPath);
         runRustWriterBatchSync(dbPath, [
           {
@@ -2109,17 +2512,8 @@ describe.skipIf(!sqliteAvailable)("slice 5c Rust writer parity", { timeout: 180_
             params: { operationKey: "op-c5-b", update: { filesPhase: "failed" }, now: 2000 },
           },
           {
-            op: "rebuild_conversation_search_pending",
-            params: {
-              documents: [
-                {
-                  threadId: "thread-c5",
-                  itemId: "ci2",
-                  revision: searchRevision,
-                  text: "searchable assistant words",
-                },
-              ],
-            },
+            op: "index_pending_conversations",
+            params: {},
           },
           {
             op: "claim_remote_command",

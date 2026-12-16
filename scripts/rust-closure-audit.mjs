@@ -99,9 +99,39 @@ export const PACKAGED_RUST_BINARIES = Object.freeze([
     token: "poracode-wslexec",
     marker: "resources/wsl-helpers",
   },
+  {
+    id: "binary:poracode-usage-scanner",
+    label: "poracode-usage-scanner",
+    token: "poracode-usage-scanner",
+    marker: "resources/wsl-helpers",
+  },
+  {
+    id: "binary:poracode-hook",
+    label: "poracode-hook",
+    token: "poracode-hook",
+    marker: "resources/wsl-helpers",
+  },
+  {
+    id: "binary:poracode-forge-http",
+    label: "poracode-forge-http",
+    token: "poracode-forge-http",
+    marker: "resources/wsl-helpers",
+  },
+  {
+    id: "binary:poracode-chrome-native-host",
+    label: "poracode-chrome-native-host",
+    token: "poracode-chrome-native-host",
+    marker: "resources/chrome-native-host",
+  },
 ]);
 
 export const ROLLOUT_FLAGS = Object.freeze([
+  "PORACODE_HOSTD_FRAMED_IPC",
+  "PORACODE_EXECD_TERMINAL_OSC",
+  "PORACODE_EXECD_NDJSON",
+  "PORACODE_DISABLE_GIT_HELPER",
+  "PORACODE_DISABLE_USAGE_SCANNER",
+  "PORACODE_RELAY_USE_NODE",
   "PORACODE_RUST_MIGRATE",
   "PORACODE_CONTROLLED_POSIX_EXECD",
   "PORACODE_CONTROLLED_WINDOWS_EXECD",
@@ -319,11 +349,13 @@ function collectDocFindings(repoRoot) {
     if (
       /\bhostd\b/iu.test(text) &&
       /\blive\b/iu.test(text) &&
-      !/packaged but not|not yet launched|not launched/iu.test(text)
+      !/managed-stdio-v2|managed storage|packaged but not|not yet launched|not launched/iu.test(
+        text,
+      )
     ) {
       add(
         "doc:hostd-live-unqualified",
-        "The endgame document claims hostd is live; it is packaged but not launched.",
+        "Qualify live hostd claims with the managed storage scope.",
       );
     }
     if (

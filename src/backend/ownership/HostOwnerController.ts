@@ -45,6 +45,12 @@ export class HostOwnerController {
 
   private constructor(readonly lease: HostOwnerLease) {}
 
+  static async acquireHeadless(profileNamespace: string): Promise<HostOwnerController> {
+    return new HostOwnerController(
+      await HostOwnerLease.acquireNative(resolveHostRootPaths(profileNamespace), "headless"),
+    );
+  }
+
   static acquire(profileNamespace: string, kind: HostOwnerKind): HostOwnerController {
     return new HostOwnerController(
       HostOwnerLease.acquire(resolveHostRootPaths(profileNamespace), kind),
@@ -109,8 +115,9 @@ export class HostOwnerController {
     this.cancelStartup();
     this.closing = Promise.resolve(this.activeWork)
       .catch(() => undefined)
-      .then(() => {
+      .then(async () => {
         this.lease.release();
+        await this.lease.nativeProfile?.close();
         this.phase = "closed";
       });
     return this.closing;

@@ -14,12 +14,12 @@ const supportCache = new Map<string, boolean>();
 const supportKey = (location: ProjectLocation) =>
   location.kind === "wsl" ? `wsl:${location.distro}` : "native";
 
-export function isCodexAgentsConfigSupported(location: ProjectLocation): boolean {
+export async function isCodexAgentsConfigSupported(location: ProjectLocation): Promise<boolean> {
   const key = supportKey(location);
   const cached = supportCache.get(key);
   if (cached !== undefined) return cached;
   if (location.kind === "wsl") return false;
-  const supported = codexVersionSupportsAgentsConfig(probeCodexCliSemver()?.join("."));
+  const supported = codexVersionSupportsAgentsConfig((await probeCodexCliSemver())?.join("."));
   supportCache.set(key, supported);
   return supported;
 }

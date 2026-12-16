@@ -1,8 +1,9 @@
+import { FORWARD_RUNTIME_FILE, renderNativeHookWrapper } from "@/perf/legacyHookFixture";
 /**
  * P1 — hook forwarder end to end (PostToolUse, 2 KiB stdin, local 204 sink).
  *
- * Real assets: `forward.mjs` + `plugin.json` from the Claude plugin folder,
- * the shared hook runtime, and `renderNativeHookWrapper` from `installerBase`.
+ * Real assets: `forward.mjs` + `plugin.json` for the Claude reference implementation,
+ * the shared hook runtime, and `renderNativeHookWrapper` from the benchmark fixture.
  * Each invocation is spawn-to-exit time including the POST.
  *
  * Baseline (RESULTS.md): node forward.mjs 64.9 ms, sh wrapper -> node 76.3 ms.
@@ -25,19 +26,13 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, describe, expect, it } from "vitest";
 import {
-  FORWARD_RUNTIME_FILE,
   PLUGIN_ASSET_FILES,
   getNativeHookBinaryFilename,
-  renderNativeHookWrapper,
 } from "@/supervisor/agents/plugin/installerBase";
 import { report, sized, stats } from "./benchUtil";
 
 const CLAUDE_PLUGIN_SRC = join(import.meta.dirname, "../supervisor/agents/claude/plugin");
-const RUNTIME_SRC = join(
-  import.meta.dirname,
-  "../supervisor/agents/plugin/forward-runtime",
-  FORWARD_RUNTIME_FILE,
-);
+const RUNTIME_SRC = join(import.meta.dirname, "fixtures/legacy-hook", FORWARD_RUNTIME_FILE);
 const REPO_ROOT = join(import.meta.dirname, "../..");
 const SECRET = "perf-secret";
 const workRoot = mkdtempSync(join(tmpdir(), "poracode-p1-hook-"));
@@ -75,6 +70,10 @@ function stagePlugin(name: string, wrapperBody: string): string {
   mkdirSync(dir, { recursive: true });
   for (const file of PLUGIN_ASSET_FILES)
     copyFileSync(join(CLAUDE_PLUGIN_SRC, file), join(dir, file));
+  copyFileSync(
+    join(import.meta.dirname, "fixtures/legacy-hook/forward.mjs"),
+    join(dir, "forward.mjs"),
+  );
   copyFileSync(RUNTIME_SRC, join(dir, FORWARD_RUNTIME_FILE));
   const wrapper = join(dir, "poracode-hook.sh");
   writeFileSync(wrapper, wrapperBody, "utf8");

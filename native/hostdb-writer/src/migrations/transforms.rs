@@ -1545,7 +1545,10 @@ fn project_location_key(location: &Value, case_insensitive_posix: bool) -> Strin
     )
 }
 
-fn project_identity_key(project: &Map<String, Value>, case_insensitive_posix: bool) -> String {
+pub(crate) fn project_identity_key(
+    project: &Map<String, Value>,
+    case_insensitive_posix: bool,
+) -> String {
     let id = project.get("id").and_then(Value::as_str).unwrap_or("");
     if is_home_project_id(id) {
         return format!("home:{id}");
@@ -1554,9 +1557,14 @@ fn project_identity_key(project: &Map<String, Value>, case_insensitive_posix: bo
         .get("location")
         .cloned()
         .unwrap_or(Value::Object(Map::new()));
+    let remote = project
+        .get("remoteServerId")
+        .or_else(|| location.get("remoteServerId"))
+        .and_then(Value::as_str);
     format!(
-        "local:{}",
-        project_location_key(&location, case_insensitive_posix)
+        "{}:{}",
+        remote.unwrap_or("local"),
+        project_location_key(&location, case_insensitive_posix && remote.is_none())
     )
 }
 
@@ -1908,7 +1916,7 @@ fn merge_entries(
 }
 
 /// `rowToProject` equivalent over a `SELECT *` row map (column -> Value).
-fn row_to_project_value(row: &Map<String, Value>) -> Map<String, Value> {
+pub(crate) fn row_to_project_value(row: &Map<String, Value>) -> Map<String, Value> {
     let get_str = |name: &str| -> Option<String> {
         row.get(name).and_then(Value::as_str).map(str::to_string)
     };
@@ -2019,7 +2027,10 @@ pub fn sqlite_value_to_json(value: &rusqlite::types::Value) -> Value {
     }
 }
 
-fn select_star_rows(conn: &Connection, sql: &str) -> Result<Vec<Map<String, Value>>, String> {
+pub(crate) fn select_star_rows(
+    conn: &Connection,
+    sql: &str,
+) -> Result<Vec<Map<String, Value>>, String> {
     select_star_rows_params(conn, sql, &[])
 }
 
@@ -2061,10 +2072,32 @@ fn repair_duplicate_projects(conn: &Connection) -> Result<(), String> {
         "SELECT * FROM projects ORDER BY sort_order ASC, rowid ASC",
     )?;
     let projects: Vec<Map<String, Value>> = rows.iter().map(row_to_project_value).collect();
+    let (unique, duplicate_ids) = dedupe_projects(&projects, case_insensitive_posix);
+    if duplicate_ids.is_empty() {
+        return Ok(());
+    }
+    for (index, project) in unique.iter().enumerate() {
+        crate::writer::run_project_upsert(conn, &Value::Object(project.clone()), index as i64)
+            .map_err(|error| error.message)?;
+    }
+    rehome_project_references(conn, &duplicate_ids)?;
+    for (duplicate_id, _canonical) in &duplicate_ids {
+        conn.execute("DELETE FROM projects WHERE id = ?", [duplicate_id])
+            .map_err(|e| e.to_string())?;
+    }
+    Ok(())
+}
+
+type ProjectGroups = (Vec<Map<String, Value>>, Vec<(String, String)>);
+
+pub(crate) fn dedupe_projects(
+    projects: &[Map<String, Value>],
+    case_insensitive_posix: bool,
+) -> ProjectGroups {
     // Group by identity in first-appearance order.
     let mut group_order: Vec<String> = Vec::new();
     let mut groups: HashMap<String, Vec<Map<String, Value>>> = HashMap::new();
-    for project in &projects {
+    for project in projects {
         let identity = project_identity_key(project, case_insensitive_posix);
         if !groups.contains_key(&identity) {
             group_order.push(identity.clone());
@@ -2101,22 +2134,10 @@ fn repair_duplicate_projects(conn: &Connection) -> Result<(), String> {
         }
         unique.push(canonical);
     }
-    if duplicate_ids.is_empty() {
-        return Ok(());
-    }
-    for (index, project) in unique.iter().enumerate() {
-        crate::writer::run_project_upsert(conn, &Value::Object(project.clone()), index as i64)
-            .map_err(|error| error.message)?;
-    }
-    rehome_project_references(conn, &duplicate_ids)?;
-    for (duplicate_id, _canonical) in &duplicate_ids {
-        conn.execute("DELETE FROM projects WHERE id = ?", [duplicate_id])
-            .map_err(|e| e.to_string())?;
-    }
-    Ok(())
+    (unique, duplicate_ids)
 }
 
-fn rehome_project_references(
+pub(crate) fn rehome_project_references(
     conn: &Connection,
     duplicate_ids: &[(String, String)],
 ) -> Result<(), String> {
@@ -2561,7 +2582,7 @@ fn remap_project_panes(state: &Value, dup_map: &HashMap<String, String>) -> Valu
     Value::Object(next)
 }
 
-fn remap_project_view(view: &Value, dup_map: &HashMap<String, String>) -> Value {
+pub(crate) fn remap_project_view(view: &Value, dup_map: &HashMap<String, String>) -> Value {
     let Some(obj) = view.as_object() else {
         return view.clone();
     };
@@ -2714,7 +2735,7 @@ fn decode_base64_lenient(text: &str) -> Option<Vec<u8>> {
     base64::engine::general_purpose::STANDARD.decode(text).ok()
 }
 
-fn reconstruct_inline_image(encoding: &str, header: &str, raw: &[u8]) -> String {
+pub(crate) fn reconstruct_inline_image(encoding: &str, header: &str, raw: &[u8]) -> String {
     match encoding {
         "data_url" => format!(
             "{header}{}",
@@ -3633,7 +3654,20 @@ fn percent_decode(body: &str) -> Option<String> {
     Some(String::from_utf8_lossy(&out).to_string())
 }
 
-fn read_image_dimensions(value: &str, classification: &ImageClassification) -> Option<(i64, i64)> {
+pub(crate) fn stored_image_dimensions(
+    bytes: &[u8],
+    mime: &str,
+    truncated: bool,
+) -> Option<(i64, i64)> {
+    match probe_dimensions(bytes, mime, truncated) {
+        Probe::Settled(size) | Probe::NeedMore(size) => size,
+    }
+}
+
+pub(crate) fn read_image_dimensions(
+    value: &str,
+    classification: &ImageClassification,
+) -> Option<(i64, i64)> {
     if classification.mime == "image/svg+xml" {
         return read_svg_dimensions(value, classification);
     }

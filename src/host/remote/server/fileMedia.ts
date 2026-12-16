@@ -5,9 +5,14 @@ import type { IncomingMessage, ServerResponse } from "node:http";
 import { getProjectFsPath, wslLinuxToHostFsPath } from "@/shared/wsl";
 import { fileMediaType } from "@/shared/fileMedia";
 import type { MediaFileRequest, MediaTicketResult } from "@/shared/remote/media";
-import { RemoteHttpError, type AuthenticatedRemoteSession, type RemoteAuthStore } from "../auth";
+import {
+  RemoteHttpError,
+  type AuthenticatedRemoteSession,
+  type RemoteAuthAuthority,
+} from "../auth";
 import { authorizeProjectProcedurePayload } from "./projectProcedureAuthorization";
-import { parseByteRange, pipeOwnedFileResponse } from "../fileResponseStream";
+import { parseByteRange } from "../fileResponseStream";
+import { requestNativeFilePlayback } from "../nativeFilePlaybackDirective";
 import { getBasename } from "@/shared/pathUtils";
 import { inlineContentDisposition } from "./httpResponses";
 import type { RemoteServerContext } from "./context";
@@ -25,20 +30,20 @@ interface FileMediaGrant {
   readonly contentType: string;
 }
 
-const stores = new WeakMap<RemoteAuthStore, PlaybackGrants<FileMediaGrant>>();
-export function fileMediaGrants(auth: RemoteAuthStore): PlaybackGrants<FileMediaGrant> {
+const stores = new WeakMap<RemoteAuthAuthority, PlaybackGrants<FileMediaGrant>>();
+export function fileMediaGrants(auth: RemoteAuthAuthority): PlaybackGrants<FileMediaGrant> {
   let store = stores.get(auth);
   if (!store) {
-    store = new PlaybackGrants();
+    store = new PlaybackGrants(auth);
     stores.set(auth, store);
   }
   return store;
 }
 
-/** Pure registry/scope check, also repeated after filesystem awaits without a WSL read. */
-function authorizeMediaLocation(request: MediaFileRequest, canManage: boolean) {
+/** Native registry/scope check, also repeated after filesystem awaits without a WSL read. */
+async function authorizeMediaLocation(request: MediaFileRequest, canManage: () => boolean) {
   const payload = { projectLocation: { ...request.projectLocation } };
-  if (request.access === "external" && !canManage)
+  if (request.access === "external" && !canManage())
     throw new RemoteHttpError(
       "missing_scope",
       "External media requires project management access.",
@@ -46,7 +51,7 @@ function authorizeMediaLocation(request: MediaFileRequest, canManage: boolean) {
     );
   const owners =
     request.access === "project"
-      ? authorizeProjectProcedurePayload("readProjectFile", payload, () => canManage)
+      ? await authorizeProjectProcedurePayload("readProjectFile", payload, canManage)
       : undefined;
   const location = payload.projectLocation;
   if (location.remoteServerId)
@@ -63,7 +68,7 @@ async function resolveMediaPath(
   canManage: boolean,
   ctx: RemoteServerContext,
 ) {
-  const { location, projectOwner } = authorizeMediaLocation(request, canManage);
+  const { location, projectOwner } = await authorizeMediaLocation(request, () => canManage);
   if (request.path.includes("\0"))
     throw new RemoteHttpError("invalid_path", "Invalid media path.", 400);
   let requestFsPath: string;
@@ -157,25 +162,31 @@ export async function issueFileMediaTicket(
     modifiedAtMs: info.mtimeMs,
     contentType: media.mime,
   };
-  const currentSession = auth.authenticateSession(
-    session.sessionId,
-    request.access === "external" ? ["projects:manage"] : ["session:read"],
+  const authenticate = () =>
+    auth.authenticateSession(
+      session.sessionId,
+      request.access === "external" ? ["projects:manage"] : ["session:read"],
+    );
+  const checked = await authorizeMediaLocation(request, () =>
+    authenticate().scopes.includes("projects:manage"),
   );
-  assertMediaOwner(
-    projectOwner,
-    authorizeMediaLocation(request, currentSession.scopes.includes("projects:manage")).projectOwner,
-  );
+  const currentSession = authenticate();
+  assertMediaOwner(projectOwner, checked.projectOwner);
   return {
-    ...fileMediaGrants(auth).issue(value, currentSession.sessionId, currentSession.expiresAtMs),
+    ...(await fileMediaGrants(auth).issue(
+      value,
+      currentSession.sessionId,
+      currentSession.expiresAtMs,
+    )),
     sizeBytes: info.size,
     modifiedAtMs: info.mtimeMs,
     contentType: media.mime,
   };
 }
 
-async function openValidatedMedia(ctx: RemoteServerContext, ticket: string) {
+type AdmittedFileMedia = Awaited<ReturnType<PlaybackGrants<FileMediaGrant>["read"]>>;
+async function openValidatedMedia(ctx: RemoteServerContext, grant: AdmittedFileMedia) {
   const { auth } = ctx;
-  const grant = fileMediaGrants(auth).read(ticket);
   const value = grant.value;
   const session = auth.authenticateSession(
     grant.sessionId,
@@ -220,17 +231,17 @@ async function openValidatedMedia(ctx: RemoteServerContext, ticket: string) {
         409,
       );
     }
-    const currentSession = auth.authenticateSession(
-      grant.sessionId,
-      value.request.access === "external" ? ["projects:manage"] : ["session:read"],
+    // Recheck the grant after both the filesystem and native registry reads.
+    const authenticate = () =>
+      auth.authenticateSession(
+        grant.sessionId,
+        value.request.access === "external" ? ["projects:manage"] : ["session:read"],
+      );
+    const checked = await authorizeMediaLocation(value.request, () =>
+      authenticate().scopes.includes("projects:manage"),
     );
-    // Filesystem/WSL operations can take arbitrarily long. Recheck current registry
-    // identity and scopes after the final await, without repeating the supervisor read.
-    const currentOwner = authorizeMediaLocation(
-      value.request,
-      currentSession.scopes.includes("projects:manage"),
-    ).projectOwner;
-    assertMediaOwner(value.projectOwner, currentOwner);
+    authenticate();
+    assertMediaOwner(value.projectOwner, checked.projectOwner);
     if (grant.signal.aborted)
       throw new RemoteHttpError("invalid_media_ticket", "The media preview has expired.", 401);
     return { file, info, grant };
@@ -247,9 +258,10 @@ export async function renewFileMediaTicket(
   ticket: string,
 ) {
   const store = fileMediaGrants(ctx.auth);
-  if (store.read(ticket).sessionId !== session.sessionId)
+  const grant = await store.read(ticket);
+  if (grant.sessionId !== session.sessionId)
     throw new RemoteHttpError("invalid_media_ticket", "The media preview has expired.", 401);
-  const validated = await openValidatedMedia(ctx, ticket);
+  const validated = await openValidatedMedia(ctx, grant);
   try {
     const current = ctx.auth.authenticateSession(
       session.sessionId,
@@ -266,8 +278,9 @@ export async function writeFileMedia(
   req: IncomingMessage,
   res: ServerResponse,
   ticket: string,
+  admitted: AdmittedFileMedia,
 ): Promise<void> {
-  const validated = await openValidatedMedia(ctx, ticket);
+  const validated = await openValidatedMedia(ctx, admitted);
   let file: FileHandle | undefined = validated.file;
   const { info, grant } = validated;
   const value = grant.value;
@@ -277,7 +290,7 @@ export async function writeFileMedia(
     // already owns (the browser hands it to the OS once); admission still
     // denies every new read/renew, and release/revocation still interrupts.
     if (value.request.disposition === "attachment")
-      releaseHold = fileMediaGrants(ctx.auth).hold(ticket);
+      releaseHold = await fileMediaGrants(ctx.auth).hold(ticket);
     const range = parseByteRange(req.headers.range, info.size);
     const headers = {
       "content-type": value.contentType,
@@ -306,19 +319,79 @@ export async function writeFileMedia(
     }
     const start = range?.start ?? 0;
     const end = range?.end ?? info.size - 1;
-    res.writeHead(range ? 206 : 200, {
-      ...headers,
-      "content-length": String(info.size === 0 ? 0 : end - start + 1),
-      ...(range ? { "content-range": `bytes ${start}-${end}/${info.size}` } : {}),
-    });
     if (info.size === 0) {
+      res.writeHead(200, { ...headers, "content-length": "0" });
       res.end();
       return;
     }
-    // This stream owns the exact descriptor that passed the identity check.
-    const stream = file.createReadStream({ start, end, autoClose: true });
+    if (grant.signal.aborted)
+      throw new RemoteHttpError("invalid_media_ticket", "The media preview has expired.", 401);
+    const channel = res.socket;
+    if (!channel)
+      throw new RemoteHttpError(
+        "media_unavailable",
+        "Native media playback is unavailable on this host.",
+        503,
+      );
+    // Preserve file IDs and timestamps that exceed JavaScript number precision.
+    const exact = await validated.file.stat({ bigint: true });
+    if (
+      Number(exact.size) !== info.size ||
+      Number(exact.ino) !== info.ino ||
+      Number(exact.dev) !== info.dev ||
+      Math.abs(Number(exact.mtimeNs) / 1_000_000 - info.mtimeMs) > 0.0005
+    )
+      throw new RemoteHttpError("media_changed", "The file changed; reopen its preview.", 409);
+    const directive = {
+      path: value.hostPath,
+      projectRoot: value.projectRoot,
+      dev: exact.dev.toString(),
+      ino: exact.ino.toString(),
+      size: info.size,
+      mtimeNs: exact.mtimeNs.toString(),
+      ...(range ? { start, end } : {}),
+    };
+    // The open descriptor above is a final Node-side identity check. Rust
+    // reopens the same canonical path with no-follow and verifies this identity
+    // before streaming, so no Node byte-stream fallback is needed.
+    await validated.file.close();
     file = undefined;
-    await pipeOwnedFileResponse(stream, res, undefined, grant.signal);
+    if (channel.destroyed || grant.signal.aborted) {
+      channel.destroy();
+      return;
+    }
+    const { promise: channelClosed, resolve: resolveClosed } = Promise.withResolvers<void>();
+    channel.once("close", resolveClosed);
+    const abortPlayback = () => {
+      if (!channel.destroyed) channel.destroy();
+    };
+    const removeAbortListener = () => grant.signal.removeEventListener("abort", abortPlayback);
+    grant.signal.addEventListener("abort", abortPlayback, { once: true });
+    if (grant.signal.aborted) abortPlayback();
+    if (!requestNativeFilePlayback(res, directive)) {
+      channel.removeListener("close", resolveClosed);
+      removeAbortListener();
+      throw new RemoteHttpError(
+        "media_unavailable",
+        "Native media playback is unavailable on this host.",
+        503,
+      );
+    }
+    try {
+      res.writeHead(range ? 206 : 200, {
+        ...headers,
+        "content-length": String(end - start + 1),
+        ...(range ? { "content-range": `bytes ${start}-${end}/${info.size}` } : {}),
+      });
+      res.end();
+      await channelClosed;
+    } catch (error) {
+      abortPlayback();
+      throw error;
+    } finally {
+      removeAbortListener();
+      channel.removeListener("close", resolveClosed);
+    }
   } finally {
     releaseHold?.();
     await file?.close();

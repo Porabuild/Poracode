@@ -15,7 +15,10 @@ import {
   startStreamUpstream,
   type CleanupRegistry,
 } from "./portForward/testFixtures";
-import { RemoteAccessServer, type RemoteAccessServerOptions } from "./RemoteAccessServer";
+import {
+  RemoteAccessServer,
+  type RemoteAccessServerOptions,
+} from "./RemoteAccessServer.testFixtures";
 import { RemotePortForwardGateway } from "./RemotePortForwardGateway";
 
 const cleanup: CleanupRegistry = [];
@@ -55,7 +58,7 @@ async function startHost(forwardablePorts: readonly number[] = []) {
     callSupervisor: vi.fn<RemoteAccessServerOptions["callSupervisor"]>(async () => "" as never),
   });
   cleanup.push(async () => {
-    gateway.dispose();
+    await gateway.dispose();
     proxy.dispose();
     await host.dispose();
   });
@@ -241,7 +244,7 @@ describe("forwarded response lifetime", () => {
       })
       .catch(() => {});
     if (action === "stop") await host.stop(a.id);
-    else host.gateway.dispose();
+    else await host.gateway.dispose();
     await vi.waitFor(
       () => {
         expect(aClosed).toBe(true);

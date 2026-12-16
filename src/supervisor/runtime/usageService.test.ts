@@ -19,7 +19,6 @@ import type { LocalUsageCollector } from "./localUsageCollectors";
 import type { UsageProfileSource } from "./usageProfileTypes";
 import { createUsageProfileSourceReader } from "./usageProfileRegistry";
 import { UsageService } from "./usageService";
-import { createNodeHttpClient } from "./usageHttpClient";
 
 const NOW = 1_700_000_000_000;
 
@@ -150,12 +149,12 @@ describe("UsageService", () => {
     }
   });
 
-  it("publishes successful startup usage after a transient connection failure", async () => {
-    const fetchMock = vi
-      .fn<typeof fetch>()
-      .mockRejectedValueOnce(new TypeError("fetch failed", { cause: { code: "ECONNRESET" } }))
-      .mockResolvedValueOnce(new Response(CLAUDE_BODY, { status: 200 }));
-    vi.stubGlobal("fetch", fetchMock);
+  it("publishes successful startup usage through its injected HTTP port", async () => {
+    const request = vi.fn<HostPort["http"]["request"]>().mockResolvedValue({
+      status: 200,
+      headers: {},
+      body: CLAUDE_BODY,
+    });
     const events: SupervisorEvent[] = [];
     let collected!: () => void;
     const ready = new Promise<void>((resolve) => {
@@ -167,7 +166,10 @@ describe("UsageService", () => {
         if (event.type === "provider-usage-all") collected();
       },
       cachePath: tempCachePath(),
-      host: { ...makeHost({ claude: { accessToken: "fixture" } }), http: createNodeHttpClient() },
+      host: {
+        ...makeHost({ claude: { accessToken: "fixture" } }),
+        http: { request },
+      },
       providerIds: ["claude"],
       profileSources: () => [],
       localCollectors: [],
@@ -181,10 +183,9 @@ describe("UsageService", () => {
       expect(events.filter((event) => event.type === "provider-usage")).toMatchObject([
         { snapshot: { providerId: "claude", status: "ok" } },
       ]);
-      expect(fetchMock).toHaveBeenCalledTimes(2);
+      expect(request).toHaveBeenCalledOnce();
     } finally {
       service.stop();
-      vi.unstubAllGlobals();
     }
   });
 

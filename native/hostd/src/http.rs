@@ -93,69 +93,12 @@ const MAX_BODY_BYTES: usize = 1024 * 1024;
 /// socket timeouts alone let a slow-drip peer keep a handler forever.
 const REQUEST_READ_DEADLINE: Duration = Duration::from_secs(15);
 
-/// Read-or-create the persisted remote identity at
-/// `<base_dir>/remote-access-identity.json` (`{ "desktopId": "<uuid>" }`),
-/// mirroring `readOrCreateRemoteAccessIdentity` in
-/// `src/host/remote/identity.ts`: an existing parseable identity is reused
-/// verbatim; corrupt or missing data is rewritten atomically (0o600 on
-/// Unix). A failed write still yields the in-memory id for this process.
+/// Standalone control servers may run without writable profile storage.
 fn read_or_create_desktop_id(base_dir: &Path) -> String {
-    let path = base_dir.join("remote-access-identity.json");
-    if let Ok(text) = std::fs::read_to_string(&path)
-        && let Ok(parsed) = serde_json::from_str::<Value>(&text)
-        && let Some(id) = parsed
-            .get("desktopId")
-            .and_then(Value::as_str)
-            .filter(|id| !id.trim().is_empty())
-    {
-        return id.to_owned();
-    }
-    let id = uuid::Uuid::new_v4().to_string();
-    persist_desktop_id(&path, &id);
-    id
-}
-
-/// Atomically replace the identity file (same-directory temp + rename,
-/// `0o600` on Unix like the auth store). Best-effort: callers keep the id
-/// even when the write fails.
-fn persist_desktop_id(path: &Path, desktop_id: &str) {
-    let write = || -> Result<(), String> {
-        if let Some(parent) = path.parent()
-            && !parent.as_os_str().is_empty()
-        {
-            std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
-        }
-        let mut tmp_os = path.as_os_str().to_owned();
-        tmp_os.push(format!(".tmp-{}", uuid::Uuid::new_v4()));
-        let tmp_path = PathBuf::from(tmp_os);
-        let text = format!("{}\n", json!({ "desktopId": desktop_id }));
-        let result = (|| -> Result<(), String> {
-            let mut options = std::fs::OpenOptions::new();
-            options.write(true).create_new(true);
-            #[cfg(unix)]
-            {
-                use std::os::unix::fs::OpenOptionsExt;
-                options.mode(0o600);
-            }
-            let mut file = options.open(&tmp_path).map_err(|e| e.to_string())?;
-            file.write_all(text.as_bytes()).map_err(|e| e.to_string())?;
-            file.flush().map_err(|e| e.to_string())
-        })();
-        if let Err(error) = result {
-            let _ = std::fs::remove_file(&tmp_path);
-            return Err(error);
-        }
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            let _ = std::fs::set_permissions(&tmp_path, std::fs::Permissions::from_mode(0o600));
-        }
-        std::fs::rename(&tmp_path, path).map_err(|e| {
-            let _ = std::fs::remove_file(&tmp_path);
-            e.to_string()
-        })
-    };
-    let _ = write();
+    crate::remote_profile::identity(base_dir, "Poracode Desktop")
+        .ok()
+        .and_then(|v| v["desktopId"].as_str().map(str::to_owned))
+        .unwrap_or_else(|| uuid::Uuid::new_v4().to_string())
 }
 
 /// State advertised by `/metrics` and shared by the HTTP handlers.
@@ -2745,6 +2688,33 @@ mod tests {
             "{frame}"
         );
 
+        // Reject a mixed invalid patch atomically, without publishing.
+        let invalid = api_dispatch(
+            &request_with_body(
+                "PATCH",
+                "/api/v1/threads/t1",
+                &access,
+                json!({"title":"Rejected","starred":"false"}),
+            ),
+            &state,
+        );
+        assert_eq!(invalid.status, 400);
+        let rename = api_dispatch(
+            &request_with_body(
+                "PATCH",
+                "/api/v1/threads/t1",
+                &access,
+                json!({"update":{"title":"Only the title"}}),
+            ),
+            &state,
+        );
+        assert_eq!(rename.status, 200);
+        let frame = next_event(&events);
+        let saved = &frame["event"]["thread"];
+        assert_eq!(saved["title"], "Only the title");
+        assert_eq!(saved["starred"], 1);
+        assert_eq!(saved["updatedAt"], "2026-01-02T00:00:00.000Z");
+
         let response = api_dispatch(
             &request_with_body("DELETE", "/api/v1/threads/t1", &access, json!({})),
             &state,
@@ -3510,6 +3480,68 @@ mod tests {
                     response.status,
                     body_text(&response)
                 );
+            }
+        }
+    }
+
+    #[test]
+    fn ws_bearer_without_ticket_is_rejected() {
+        let (state, _, access) = state_with_auth();
+        let head = format!(
+            "GET /ws HTTP/1.1\r\nHost: localhost\r\nAuthorization: Bearer {access}\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nSec-WebSocket-Version: 13\r\n\r\n"
+        );
+        let request = parse_request(head.as_bytes(), Vec::new());
+        match dispatch_ws(&state, &request) {
+            Dispatch::Respond(response) => {
+                assert_eq!(response.status, 401);
+                assert_eq!(error_code(&response), "invalid_websocket_ticket");
+            }
+            Dispatch::Upgrade { .. } => {
+                assert!(false, "bearer token alone must not authorize /ws upgrade")
+            }
+        }
+    }
+
+    #[test]
+    fn ws_revoked_session_invalidates_ticket_and_sets_ws_revocation_latch() {
+        let (state, auth, access) = state_with_auth();
+        let session_id = auth
+            .authenticate(&access, &["session:read"])
+            .expect("session")
+            .session_id;
+        let (live_ticket, _) = auth.issue_ws_ticket(&access).expect("live ticket");
+        let (pending_ticket, _) = auth.issue_ws_ticket(&access).expect("pending ticket");
+
+        let revocation = match dispatch_ws(&state, &ws_request(&live_ticket, &[])) {
+            Dispatch::Upgrade { revocation, .. } => revocation,
+            Dispatch::Respond(response) => {
+                assert!(
+                    false,
+                    "expected upgrade, got {} {}",
+                    response.status,
+                    body_text(&response)
+                );
+                return;
+            }
+        };
+        assert!(!revocation.is_revoked());
+
+        let revoke_req = v1_request(
+            "DELETE",
+            &format!("/api/v1/auth/sessions/{session_id}"),
+            &access,
+        );
+        let revoke_res = api_dispatch(&revoke_req, &state);
+        assert_eq!(revoke_res.status, 200);
+        assert!(revocation.is_revoked());
+
+        match dispatch_ws(&state, &ws_request(&pending_ticket, &[])) {
+            Dispatch::Respond(response) => {
+                assert_eq!(response.status, 401);
+                assert_eq!(error_code(&response), "invalid_websocket_ticket");
+            }
+            Dispatch::Upgrade { .. } => {
+                assert!(false, "revoked session ticket must not upgrade")
             }
         }
     }

@@ -1,11 +1,7 @@
 /**
  * Launch the staged Rust `poracode-relay` binary for the standalone relay CLI.
  *
- * The native binary replaces the Node relay when `tryResolveRelayBinary()`
- * finds a staged/debug build: `--serve --host <ip> --port <n>` prints one
- * ready JSON line and serves until a termination signal. The Node relay stays
- * the fallback when no binary is staged, and `PORACODE_RELAY_USE_NODE=1`
- * forces it so the relay parity tests can pin the reference implementation.
+ * Only the native relay serves traffic. A missing artifact is a packaging error.
  */
 import { spawn, type ChildProcessByStdio } from "node:child_process";
 import type { Readable } from "node:stream";
@@ -36,23 +32,12 @@ export interface RustRelayServerExit {
   readonly signal: NodeJS.Signals | null;
 }
 
-/** Which relay implementation this launch should run. */
-export type RelayLaunchPlan =
-  | { readonly kind: "rust"; readonly binaryPath: string }
-  | { readonly kind: "node" };
-
-/**
- * Pick the Rust relay only when a staged binary exists and parity tests have
- * not forced the Node reference implementation. `resolveBinary` is a test
- * seam; production uses the non-throwing staged resolver.
- */
-export function resolveRelayLaunchPlan(
-  env: NodeJS.ProcessEnv = process.env,
+export function requireRelayBinary(
   resolveBinary: () => string | undefined = tryResolveRelayBinary,
-): RelayLaunchPlan {
-  if (env.PORACODE_RELAY_USE_NODE?.trim() === "1") return { kind: "node" };
-  const binaryPath = resolveBinary();
-  return binaryPath === undefined ? { kind: "node" } : { kind: "rust", binaryPath };
+): string {
+  const binary = resolveBinary();
+  if (!binary) throw new Error("poracode-relay is required. Run bun run prepare:relay.");
+  return binary;
 }
 
 /**

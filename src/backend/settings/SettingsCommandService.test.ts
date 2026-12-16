@@ -10,6 +10,26 @@ import { settingsSubjectId, type SettingsSubject } from "@/shared/settingsTransa
 import { HostOwnerController } from "../ownership/HostOwnerController";
 import { SettingsAuthority } from "./SettingsAuthority";
 import { SettingsCommandService } from "./SettingsCommandService";
+import { configureSettingsTestManagedHost } from "./settingsAuthority.testFixtures";
+
+// Vitest does not hoist vi.mock calls from an imported fixture module. Keep
+// these authority-boundary mocks in this test module so they are installed
+// before SettingsAuthority and HostOwnerController are evaluated.
+vi.mock("@/host/db/asyncWrites", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/host/db/asyncWrites")>();
+  const testManagedHost = await import("./settingsTestManagedHost");
+  return {
+    ...actual,
+    getAsyncDatabaseWrites: () =>
+      testManagedHost.getSettingsTestAsyncDatabaseWrites(actual.getAsyncDatabaseWrites() as never),
+  };
+});
+
+vi.mock("@/host/managedHost", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/host/managedHost")>();
+  const testManagedHost = await import("./settingsTestManagedHost");
+  return { ...actual, bindManagedHost: testManagedHost.bindSettingsTestManagedHost };
+});
 
 const freeEnvironmentDriver = AGENT_PROFILE_DRIVERS.find(
   (entry) => !entry.credentialEnvVar,
@@ -22,6 +42,7 @@ async function fixture(mode: "headless" | "session-only" = "headless") {
   const root = realpathSync.native(mkdtempSync(join(tmpdir(), "poracode-settings-command-")));
   const owner = HostOwnerController.acquire(join(root, "profile"), "headless");
   const runtime = await owner.initialize({ mode });
+  configureSettingsTestManagedHost(runtime.lease.paths.dataRoot);
   secretStorage.configureSecretStorageKey(runtime.secretStorageKey);
   const settings: SharedSettings = {
     ...structuredClone(defaultSharedSettings),

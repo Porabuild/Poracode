@@ -1,3 +1,5 @@
+import { readBoundedCompletedTurnPage as buildBoundedCompletedTurnPage } from "./boundedHistoryDatabaseReads.testFixtures";
+import "@/host/db/nativeReads.testFixtures";
 import { constants, copyFileSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -26,8 +28,8 @@ import {
   buildCatalogProjectListPage,
   buildCatalogThreadListPage,
   type CatalogReadNegotiation,
-} from "./catalogPageBuilders";
-import { buildBoundedCompletedTurnPage, buildBoundedThreadHistoryItems } from "./historyRead";
+} from "./catalogPageBuilders.testFixtures";
+import { buildBoundedThreadHistoryItems } from "./historyRead";
 import { parseCatalogReadNegotiation } from "./catalogPages";
 import { parseHistoryReadNegotiation } from "./historyReadNegotiation";
 
@@ -220,7 +222,7 @@ describe.skipIf(!sqliteAvailable)("B4 real-scale catalog and history reads", () 
     expect(seen).toBe(THREADS);
   });
 
-  it("walks the 10k inventory to a bounded frontier and confirms membership exactly", () => {
+  it("walks the 10k inventory to a bounded frontier and confirms membership exactly", async () => {
     const seen = new Set<string>();
     let cursor: string | undefined;
     const frontiers: (string | undefined)[] = [];
@@ -244,14 +246,14 @@ describe.skipIf(!sqliteAvailable)("B4 real-scale catalog and history reads", () 
     expect(seen.size).toBe(THREADS);
 
     const candidates = ["thread-00000", "thread-09999", "thread-missing"];
-    expect(dbReadCatalogMembership({ threadIds: candidates })).toEqual({
+    expect(await dbReadCatalogMembership({ threadIds: candidates })).toEqual({
       existingThreadIds: ["thread-00000", "thread-09999"],
       existingProjectIds: [],
     });
     const batch = Array.from({ length: 200 }, (_, index) =>
       index % 2 === 0 ? `thread-${String(index).padStart(5, "0")}` : `missing-${index}`,
     );
-    const confirmation = dbReadCatalogMembership({ threadIds: batch });
+    const confirmation = await dbReadCatalogMembership({ threadIds: batch });
     expect(confirmation.existingThreadIds).toHaveLength(100);
     expect(confirmation.existingThreadIds[0]).toBe("thread-00000");
   });

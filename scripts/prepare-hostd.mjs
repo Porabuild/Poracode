@@ -20,7 +20,31 @@ const expectedCapabilities = [
   "remote-ws-v1",
   "static-web-v1",
   "remote-env-v1",
+  "managed-stdio-v2",
   "remote-ws-replay-v1",
+  "ssh-transport-v1",
+  "provider-registry-v1",
+  "supervisor-requests-v1",
+  "forge-http-v1",
+  "pr-watch-v1",
+  "push-gateway-v1",
+  "device-hub-v1",
+  "windows-setup-v1",
+  "runtime-download-v1",
+  "device-preview-v1",
+  "usage-http-v1",
+  "acp-rpc-v1",
+  "dev-servers-v1",
+  "image-preview-store-v1",
+  "muse-rpc-v1",
+  "mdns-v1",
+  "pi-rpc-v1",
+  "plugin-artwork-v1",
+  "image-variant-store-v1",
+  "child-media-v1",
+  "local-image-v1",
+  "plugin-digest-v1",
+  "loopback-proxy-v1",
 ];
 
 export const spec = {
@@ -33,13 +57,7 @@ export const spec = {
   repoRoot,
   cargoProfile: () => "release",
   resourcesRoot: () => join(repoRoot, "resources", "hostd"),
-  missingToolMessage: () =>
-    "Rust cargo/rustup is unavailable; poracode-hostd will not be staged and the TypeScript host remains the control plane",
-  allowMissing: () => /^(1|true|yes)$/i.test(process.env.PORACODE_ALLOW_MISSING_HOSTD ?? ""),
   expectedVersion: () => expectedProtocolVersion,
-  // A host with no target for --host-only (e.g. linux-riscv64) warns and
-  // exits 0 so the TypeScript host remains in charge.
-  unsupportedHostArch: "warn",
   validateHello(parsed, path, expectedVersion) {
     if (
       parsed?.helper !== "poracode-hostd" ||
@@ -61,16 +79,24 @@ export const spec = {
     helperVersion: hello.helperVersion,
     protocolVersion: hello.protocolVersion,
     clientProtocolVersion: expectedVersion,
+    capabilities: hello.capabilities,
   }),
   verifyManifest(manifest, expectedVersion) {
     if (
       manifest.protocolVersion !== expectedVersion ||
-      manifest.clientProtocolVersion !== expectedVersion
+      manifest.clientProtocolVersion !== expectedVersion ||
+      !Array.isArray(manifest.capabilities) ||
+      !expectedCapabilities.every((capability) => manifest.capabilities.includes(capability))
     ) {
-      throw new Error(`Hostd manifest is incompatible with protocol version ${expectedVersion}`);
+      throw new Error(
+        `Hostd manifest is incompatible with protocol version ${expectedVersion} or missing required capabilities`,
+      );
     }
   },
-  manifestMatchesHello: (manifest, hello) => manifest.helperVersion === hello.helperVersion,
+  manifestMatchesHello: (manifest, hello) =>
+    manifest.helperVersion === hello.helperVersion &&
+    expectedCapabilities.every((capability) => hello.capabilities.includes(capability)) &&
+    JSON.stringify(manifest.capabilities) === JSON.stringify(hello.capabilities),
 };
 
 if (isMain(import.meta.url)) runScript(spec);

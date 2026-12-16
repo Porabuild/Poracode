@@ -1,14 +1,14 @@
 import { mkdirSync } from "node:fs";
 import { join } from "node:path";
+import { initDatabase } from "@/host/db/connection";
 import {
   closeDatabase,
   dbReplaceThreadRuntimeSnapshot,
-  dbUpsertProject,
-  dbUpsertThread,
-  initDatabase,
   type PersistedCompletedTurn,
   type PersistedRuntimeItem,
 } from "@/host/db";
+import { dbUpsertThread } from "@/host/db/threadWrites.testFixtures";
+import { dbUpsertProject } from "@/host/db/projectWrites.testFixtures";
 import type { Thread } from "@/shared/contracts";
 import { acquireRealHostFixtureRoot } from "../harness/realHostRoot";
 

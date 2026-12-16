@@ -285,6 +285,8 @@ void test("Rust helper jobs run for their own helper or parity surfaces", () => 
     "native/pty-job-owner/main.rs",
     "native/server-service-launcher/main.rs",
     "native/execd/src/windows_runtime.rs",
+    "native/wslfs/src/main.rs",
+    "native/wslexec/src/main.rs",
     "scripts/prepare-execd.mjs",
     "scripts/prepare-execd.test.mjs",
     "src/build/nativeLauncherIdentity.ts",

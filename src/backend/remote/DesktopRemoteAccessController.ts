@@ -1,6 +1,6 @@
+import { readNotificationInfo } from "@/host/remote/notificationInfo";
 import { joinRuntimeShutdown } from "@/backend/joinRuntimeShutdown";
-import { dbGetProject, dbGetProjects, dbGetThread, dbGetThreads, dbUpdateProject } from "@/host/db";
-import { readSharedSettingsFile } from "@/host/sharedSettingsFile";
+import { dbGetProject, dbGetProjects, dbGetThreads, dbUpdateProject } from "@/host/db";
 import { ensureHomeProjectRow } from "@/host/schedules/homeProject";
 import type { RemoteAccessTailscaleStatus, StartTailscaleResult } from "@/shared/ipc";
 import { createGitStatePrewarm } from "@/host/gitState/gitStatePrewarm";
@@ -73,11 +73,12 @@ export function createDesktopRemoteAccessController(
       allRuntimeEvents: false,
     });
   };
+  const awaitSettingsSnapshot = (): Promise<void> =>
+    options.settingsWrites.ready?.() ?? Promise.resolve();
   const threadNotifications = new ThreadNotificationPublisher({
-    getThread: dbGetThread,
-    getProjectName: (projectId) => dbGetProject(projectId)?.name ?? "Project",
+    getThreadInfo: readNotificationInfo,
     getSettings: () => {
-      const settings = readSharedSettingsFile(options.paths.settingsPath);
+      const settings = options.settingsWrites.readSettings();
       return {
         notificationsEnabled: settings.notificationsEnabled,
         notificationStatuses: settings.notificationStatuses,
@@ -93,7 +94,9 @@ export function createDesktopRemoteAccessController(
     },
   });
 
-  const prewarmGitStateOnce = createGitStatePrewarm(options.gitStateService, dbGetThreads);
+  const prewarmGitStateOnce = createGitStatePrewarm(options.gitStateService, () =>
+    dbGetThreads("activity"),
+  );
 
   /** Compat partial patch through the composition's settings authority. The
    * committed broadcast happens in the authority's `onCommitted` hook. */
@@ -129,7 +132,7 @@ export function createDesktopRemoteAccessController(
     commitSettingsPatch({ remoteAccessEnabled: enabled });
 
   const mcpSettings = createRemoteMcpSettingsGateway({
-    readSettings: () => readSharedSettingsFile(options.paths.settingsPath),
+    readSettings: options.settingsWrites.readSettings,
     editGlobalServers: async (edit) => {
       const result = await options.settingsWrites.editSettingsField("mcpServers", (current) =>
         edit(current.mcpServers),
@@ -144,7 +147,7 @@ export function createDesktopRemoteAccessController(
   });
 
   const agentProfiles = createRemoteAgentProfilesGateway({
-    readSettings: () => readSharedSettingsFile(options.paths.settingsPath),
+    readSettings: options.settingsWrites.readSettings,
     editSettingsFields: (fields, compute) =>
       options.settingsWrites.editSettingsFields(fields, compute),
   });
@@ -189,7 +192,7 @@ export function createDesktopRemoteAccessController(
     const envAdvertisedHost = process.env.PORACODE_REMOTE_ACCESS_ADVERTISED_HOST?.trim();
     if (envAdvertisedHost) return {};
 
-    const settings = readSharedSettingsFile(options.paths.settingsPath);
+    const settings = options.settingsWrites.readSettings();
     if (settings.remoteAccessTailscaleHttps) {
       const tailscaleUrl = await setUpTailscaleServe(port);
       if (tailscaleUrl) {
@@ -205,7 +208,7 @@ export function createDesktopRemoteAccessController(
   const resolveInitialAdvertisedBaseUrl = (): string | undefined => {
     if (process.env.PORACODE_REMOTE_ACCESS_ADVERTISED_HOST?.trim()) return undefined;
     return normalizeAdvertisedUrlSetting(
-      readSharedSettingsFile(options.paths.settingsPath).remoteAccessAdvertisedUrl,
+      options.settingsWrites.readSettings().remoteAccessAdvertisedUrl,
     );
   };
 
@@ -361,13 +364,15 @@ export function createDesktopRemoteAccessController(
   };
 
   const getTailscaleStatus = async (): Promise<RemoteAccessTailscaleStatus> => {
-    const enabled = readSharedSettingsFile(options.paths.settingsPath).remoteAccessTailscaleHttps;
+    await awaitSettingsSnapshot();
+    const enabled = options.settingsWrites.readSettings().remoteAccessTailscaleHttps;
     const status = await probeTailscaleStatus();
     return buildTailscaleStatusResponse(enabled, status);
   };
 
   const setTailscaleHttps = async (enabled: boolean) => {
-    const previous = readSharedSettingsFile(options.paths.settingsPath).remoteAccessTailscaleHttps;
+    await awaitSettingsSnapshot();
+    const previous = options.settingsWrites.readSettings().remoteAccessTailscaleHttps;
     await commitSettingsPatch({ remoteAccessTailscaleHttps: enabled });
     try {
       await restartRemoteAccessServer(false);
@@ -384,6 +389,7 @@ export function createDesktopRemoteAccessController(
   };
 
   const setAdvertisedUrl = async (rawUrl: string) => {
+    await awaitSettingsSnapshot();
     const trimmed = rawUrl.trim();
     let normalized = "";
     if (trimmed) {
@@ -401,7 +407,7 @@ export function createDesktopRemoteAccessController(
       }
       normalized = url.origin;
     }
-    const previous = readSharedSettingsFile(options.paths.settingsPath).remoteAccessAdvertisedUrl;
+    const previous = options.settingsWrites.readSettings().remoteAccessAdvertisedUrl;
     await commitSettingsPatch({ remoteAccessAdvertisedUrl: normalized });
     try {
       await restartRemoteAccessServer(false);
@@ -413,6 +419,7 @@ export function createDesktopRemoteAccessController(
   };
 
   const setEnabled = async (enabled: boolean) => {
+    await awaitSettingsSnapshot();
     if (!enabled) {
       // Persist the disable before downgrading: a settings conflict rejects the
       // call with the server (and the enabled flag) untouched.
@@ -455,7 +462,8 @@ export function createDesktopRemoteAccessController(
    * call) — the desktop-IPC relay stays the fallback leg.
    */
   const startIfEnabled = async (): Promise<void> => {
-    const enabled = readSharedSettingsFile(options.paths.settingsPath).remoteAccessEnabled === true;
+    await awaitSettingsSnapshot();
+    const enabled = options.settingsWrites.readSettings().remoteAccessEnabled === true;
     try {
       await startRemoteAccessServer(!enabled);
     } catch (error) {
@@ -466,13 +474,14 @@ export function createDesktopRemoteAccessController(
   const getManagedLoopbackBootstrap = async (bootstrapOptions?: {
     readonly browserExtension?: boolean;
   }) => {
+    await awaitSettingsSnapshot();
     if (refs.disposed) return null;
     // Serialize behind readiness: the renderer may ask while the always-on
     // start is still in flight. The credential mint below happens only once
     // the server is actually serving.
     try {
       await startRemoteAccessServer(
-        readSharedSettingsFile(options.paths.settingsPath).remoteAccessEnabled !== true,
+        options.settingsWrites.readSettings().remoteAccessEnabled !== true,
       );
     } catch {
       return null;
@@ -480,9 +489,10 @@ export function createDesktopRemoteAccessController(
     if (refs.disposed) return null;
     const server = refs.remoteAccessServer;
     if (!server) return null;
-    const credential = server.mintLoopbackRendererCredential(bootstrapOptions);
-    if (!credential) return null;
-    ensureHomeProjectRow();
+    await ensureHomeProjectRow();
+    if (refs.disposed || refs.remoteAccessServer !== server) return null;
+    const credential = await server.mintLoopbackRendererCredential(bootstrapOptions);
+    if (refs.disposed || refs.remoteAccessServer !== server || !credential) return null;
     return {
       endpoint: credential.endpoint,
       pairingUrl: credential.pairingUrl,
@@ -507,7 +517,7 @@ export function createDesktopRemoteAccessController(
       // Follow-up queues are supervisor-owned memory. Clear the remote
       // renderer's rows when that process disappears; otherwise a phone can
       // keep stale items whose next action only fails with item-not-found.
-      for (const thread of dbGetThreads()) {
+      for (const thread of dbGetThreads("activity")) {
         refs.remoteAccessServer?.publishSupervisorEvent({
           type: "thread-follow-up-queue",
           threadId: thread.id,

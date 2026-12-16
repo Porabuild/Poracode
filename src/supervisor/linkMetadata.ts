@@ -1,7 +1,5 @@
-import { execFile } from "node:child_process";
-import { lookup } from "node:dns/promises";
-import { get } from "node:https";
-import { BlockList, isIP } from "node:net";
+import { runNativeCommand } from "@/shared/native/runNativeCommand";
+import { isIP } from "node:net";
 import { stripAnsi } from "@/shared/ansi";
 import type { McpServer } from "@/shared/contracts";
 import { createMcpLinkMetadataResolvers } from "./mcpLinkMetadata";
@@ -22,26 +20,24 @@ export interface LinkMetadataResolutionOptions {
   resolvers?: readonly LinkMetadataResolver[];
 }
 
-const MAX_HTML_BYTES = 256 * 1024;
-const MAX_REDIRECTS = 2;
 const REQUEST_TIMEOUT_MS = 5_000;
-const blocked = new BlockList();
-for (const [address, prefix] of [
-  ["0.0.0.0", 8],
-  ["10.0.0.0", 8],
-  ["100.64.0.0", 10],
-  ["127.0.0.0", 8],
-  ["169.254.0.0", 16],
-  ["172.16.0.0", 12],
-  ["192.0.0.0", 24],
-  ["192.0.2.0", 24],
-  ["192.168.0.0", 16],
-  ["198.18.0.0", 15],
-  ["198.51.100.0", 24],
-  ["203.0.113.0", 24],
-  ["224.0.0.0", 3],
-] as const) {
-  blocked.addSubnet(address, prefix);
+const MAX_JIRA_OUTPUT_BYTES = 256 * 1024;
+
+export type NativeLinkPreviewFetch = (url: string) => Promise<string>;
+
+const nativeLinkPreviewFetchBindings: Array<{
+  readonly id: symbol;
+  readonly fetch: NativeLinkPreviewFetch;
+}> = [];
+
+/** Bind the supervisor's native public-HTML transport for chat link previews. */
+export function bindNativeLinkPreview(fetch: NativeLinkPreviewFetch): () => void {
+  const binding = { id: Symbol("native-link-preview"), fetch };
+  nativeLinkPreviewFetchBindings.push(binding);
+  return () => {
+    const index = nativeLinkPreviewFetchBindings.findIndex((entry) => entry.id === binding.id);
+    if (index >= 0) nativeLinkPreviewFetchBindings.splice(index, 1);
+  };
 }
 
 export async function resolveLinkMetadata(
@@ -99,21 +95,11 @@ export function parseJiraCliOutput(output: string, value: string): LinkMetadata 
 }
 
 async function readJiraMetadata(value: string, key: string): Promise<LinkMetadata> {
-  return new Promise((resolve, reject) => {
-    execFile(
-      "jira",
-      ["issue", "view", key, "--plain"],
-      {
-        timeout: REQUEST_TIMEOUT_MS,
-        windowsHide: true,
-        maxBuffer: MAX_HTML_BYTES,
-      },
-      (error, stdout) => {
-        if (error) reject(error);
-        else resolve(parseJiraCliOutput(stdout, value));
-      },
-    );
+  const { stdout } = await runNativeCommand("jira", ["issue", "view", key, "--plain"], {
+    timeout: REQUEST_TIMEOUT_MS,
+    maxBuffer: MAX_JIRA_OUTPUT_BYTES,
   });
+  return parseJiraCliOutput(stdout, value);
 }
 
 export function parseLinkMetadata(html: string): LinkMetadata {
@@ -125,83 +111,21 @@ export function parseLinkMetadata(html: string): LinkMetadata {
   };
 }
 
-async function fetchPublicHtml(value: string, redirectCount = 0): Promise<string> {
+async function fetchPublicHtml(value: string): Promise<string> {
   const url = new URL(value);
   if (
     url.protocol !== "https:" ||
     url.username ||
     url.password ||
     url.port ||
-    isIP(url.hostname) ||
+    isIP(url.hostname) !== 0 ||
     url.hostname.startsWith("[")
   ) {
     throw new Error("Unsupported link metadata URL.");
   }
-
-  return new Promise((resolveHtml, reject) => {
-    const request = get(
-      url,
-      {
-        agent: false,
-        family: 4,
-        signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
-        headers: {
-          accept: "text/html,application/xhtml+xml",
-          "accept-encoding": "identity",
-          "user-agent": "Poracode-Link-Preview/1.0",
-        },
-        lookup: (hostname, _options, callback) => {
-          void lookup(hostname, { family: 4 }).then(
-            ({ address }) => {
-              if (blocked.check(address)) {
-                callback(new Error("Non-public link metadata address."), "", 4);
-              } else {
-                callback(null, address, 4);
-              }
-            },
-            (error: Error) => callback(error, "", 4),
-          );
-        },
-      },
-      (response) => {
-        const status = response.statusCode ?? 0;
-        const location = response.headers.location;
-        if (status >= 300 && status < 400 && location && redirectCount < MAX_REDIRECTS) {
-          response.resume();
-          void fetchPublicHtml(new URL(location, url).href, redirectCount + 1).then(
-            resolveHtml,
-            reject,
-          );
-          return;
-        }
-        const contentType = response.headers["content-type"] ?? "";
-        if (status !== 200 || !/^text\/html|application\/xhtml\+xml/iu.test(contentType)) {
-          response.resume();
-          resolveHtml("");
-          return;
-        }
-
-        const chunks: Buffer[] = [];
-        let length = 0;
-        response.on("data", (chunk: Buffer) => {
-          length += chunk.length;
-          if (length > MAX_HTML_BYTES) {
-            response.destroy();
-            resolveHtml(Buffer.concat(chunks).toString("utf8"));
-            return;
-          }
-          chunks.push(chunk);
-          if (/<\/head\s*>/iu.test(chunk.toString("utf8"))) {
-            response.destroy();
-            resolveHtml(Buffer.concat(chunks).toString("utf8"));
-          }
-        });
-        response.on("end", () => resolveHtml(Buffer.concat(chunks).toString("utf8")));
-        response.on("error", reject);
-      },
-    );
-    request.on("error", reject);
-  });
+  const fetch = nativeLinkPreviewFetchBindings.at(-1)?.fetch;
+  if (!fetch) throw new Error("Native link preview transport is unavailable.");
+  return fetch(url.href);
 }
 
 function readMetaContent(html: string): ReadonlyMap<string, string> {

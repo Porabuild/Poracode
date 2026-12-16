@@ -291,6 +291,17 @@ fn handle_request(service: &GitHelperService, req: HelperRequest) -> HelperRespo
                 Err(error) => HelperResponse::err(req.id, error),
             }
         }
+        "browseHostDirectory" => {
+            let Some(ref root_path) = req.root_path else {
+                return HelperResponse::err(req.id, "browseHostDirectory requires rootPath");
+            };
+            match service.browse_host_directory(root_path, req.timeout_ms) {
+                Ok((entries, truncated)) => {
+                    HelperResponse::ok_host_directory(req.id, entries, truncated)
+                }
+                Err(error) => HelperResponse::err(req.id, error),
+            }
+        }
         "statusBatch" => {
             match service.status_batch(&req.paths, req.detail, req.timeout_ms, req.max_concurrency)
             {

@@ -114,7 +114,8 @@ const KNOWN_PREFIX_CONSUMERS = [
 // closure is computed below; the static Vitest graph cannot see these edges.
 const IMPLICIT_ENTRY_CONSUMERS = new Map([
   [
-    "src/host/db/databaseReadWorker.ts",
+    // Compare the offline reader against native search whenever its projection changes.
+    "src/host/db/databaseReadParityWorker.testFixtures.ts",
     ["src/host/db/asyncReads.test.ts", "src/host/db/conversationSearch.test.ts"],
   ],
   ["src/host/db/databaseReadWorker.testFixtures.ts", ["src/host/db/asyncReads.test.ts"]],

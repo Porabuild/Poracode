@@ -1,7 +1,6 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { WINDOWS_SHELL_AUTO } from "@/shared/settings";
 import type { SessionRuntime } from "./runtime/sessionTypes";
-import * as shellPreference from "./shellPreference";
 import {
   createWindowsPowerShellLaunchResolver,
   type WindowsShellPreference,
@@ -285,9 +284,7 @@ describe("SupervisorRuntime Windows launch shells", () => {
       { path: "C:\\older\\pwsh.exe", kind: "pwsh" as const, version: "7.4.6" },
       { path: "C:\\Windows\\System32\\cmd.exe", kind: "cmd" as const },
     ];
-    const detectCatalog = vi
-      .spyOn(shellPreference, "detectWindowsShells")
-      .mockResolvedValue(shells);
+    const listShells = vi.fn<() => Promise<typeof shells>>().mockResolvedValue(shells);
     const previousResolver = createWindowsPowerShellLaunchResolver(
       () => undefined,
       (path) => path === "C:\\older\\pwsh.exe",
@@ -296,18 +293,20 @@ describe("SupervisorRuntime Windows launch shells", () => {
     const runtime = Object.create(SupervisorRuntime.prototype) as {
       availableWindowsShellsCache: { shells: typeof shells; ts: number };
       resolveLaunchWindowsPowerShell: ReturnType<typeof createWindowsPowerShellLaunchResolver>;
+      listAvailableWindowsShells: typeof listShells;
       getAvailableWindowsShells(): Promise<typeof shells>;
     };
     runtime.availableWindowsShellsCache = { shells: [], ts: 0 };
     runtime.resolveLaunchWindowsPowerShell = previousResolver;
+    runtime.listAvailableWindowsShells = listShells;
 
     expect(await runtime.getAvailableWindowsShells()).toEqual(shells);
-    expect(detectCatalog).toHaveBeenCalledOnce();
+    expect(listShells).toHaveBeenCalledOnce();
     const refreshedResolver = runtime.resolveLaunchWindowsPowerShell;
     expect(refreshedResolver).not.toBe(previousResolver);
     expect(await runtime.getAvailableWindowsShells()).toEqual(shells);
     expect(runtime.resolveLaunchWindowsPowerShell).toBe(refreshedResolver);
-    expect(detectCatalog).toHaveBeenCalledOnce();
+    expect(listShells).toHaveBeenCalledOnce();
   });
 });
 

@@ -1,69 +1,58 @@
 import * as acp from "@agentclientprotocol/sdk/unstable";
-import type { AnyMessage, Stream } from "@agentclientprotocol/sdk/unstable";
+import type { AnyMessage, JsonRpcId, Stream } from "@agentclientprotocol/sdk/unstable";
+import { dispatchAcpClientNotification, dispatchAcpClientRequest } from "./clientHandlers";
 
-/**
- * Poracode's client side of an ACP connection.
- *
- * `@agentclientprotocol/sdk` 2.0 removed the `ClientSideConnection` class this
- * stack was built on. That class was a thin wrapper that gave every agent the
- * same wire behaviour, and that behaviour is worth keeping exactly: it is what
- * agents in the wild, old or current, have been talking to. This module
- * rebuilds it on the 2.x app API:
- *
- * - Known client methods are typed handlers, so params are validated against
- *   the SDK schema before our handlers run and unknown fields are stripped, as
- *   they always were. A known method without an implementation answers `{}` or
- *   an empty result and is never routed to the extension handlers.
- * - Any other request goes to `extMethod`, or is answered "method not found";
- *   any other notification goes to `extNotification`, or is ignored.
- * - Responses come back as sent.
- *
- * Three things differ in 2.x and are handled here so the wire behaviour stays
- * the same; each is documented at its rule:
- * - `DELIVERED_SESSION_UPDATE_KINDS`: six update kinds the 1.x schema dropped.
- * - `relaxLegacyClientRequest`: seven optional params the 1.x schema tolerated.
- * - The legacy file-type `plan_update` is rejected by 2.x. The 1.x SDK
- *   delivered it and the canonical mapper never rendered it, so it is allowed
- *   to disappear.
- *
- * One difference is accepted: `session/close` and `session/delete` that the
- * agent answers with `-32002` (session not found) now resolve instead of
- * rejecting. The 2.x SDK applies this and offers no way to opt out.
- *
- * `clientWireCompat.test.ts` holds this to a recording made against the 1.x SDK.
- */
+export { DELIVERED_SESSION_UPDATE_KINDS } from "./clientHandlers";
 
-/** The handler surface Poracode implements for an agent: the SDK 1.x `Client` interface, removed in 2.0. */
+/** The handler surface Poracode implements for an agent (the SDK 1.x Client interface). */
 export interface AcpClientHandlers {
   requestPermission(
     params: acp.RequestPermissionRequest,
+    signal?: AbortSignal,
   ): acp.MaybePromise<acp.RequestPermissionResponse>;
   sessionUpdate(params: acp.SessionNotification): acp.MaybePromise<void>;
   writeTextFile?(
     params: acp.WriteTextFileRequest,
+    signal?: AbortSignal,
   ): acp.MaybePromise<acp.WriteTextFileResponse | void>;
-  readTextFile?(params: acp.ReadTextFileRequest): acp.MaybePromise<acp.ReadTextFileResponse>;
-  createTerminal?(params: acp.CreateTerminalRequest): acp.MaybePromise<acp.CreateTerminalResponse>;
-  terminalOutput?(params: acp.TerminalOutputRequest): acp.MaybePromise<acp.TerminalOutputResponse>;
+  readTextFile?(
+    params: acp.ReadTextFileRequest,
+    signal?: AbortSignal,
+  ): acp.MaybePromise<acp.ReadTextFileResponse>;
+  createTerminal?(
+    params: acp.CreateTerminalRequest,
+    signal?: AbortSignal,
+  ): acp.MaybePromise<acp.CreateTerminalResponse>;
+  terminalOutput?(
+    params: acp.TerminalOutputRequest,
+    signal?: AbortSignal,
+  ): acp.MaybePromise<acp.TerminalOutputResponse>;
   releaseTerminal?(
     params: acp.ReleaseTerminalRequest,
+    signal?: AbortSignal,
   ): acp.MaybePromise<acp.ReleaseTerminalResponse | void>;
   waitForTerminalExit?(
     params: acp.WaitForTerminalExitRequest,
+    signal?: AbortSignal,
   ): acp.MaybePromise<acp.WaitForTerminalExitResponse>;
-  killTerminal?(params: acp.KillTerminalRequest): acp.MaybePromise<acp.KillTerminalResponse | void>;
+  killTerminal?(
+    params: acp.KillTerminalRequest,
+    signal?: AbortSignal,
+  ): acp.MaybePromise<acp.KillTerminalResponse | void>;
   createElicitation?(
     params: acp.CreateElicitationRequest,
+    signal?: AbortSignal,
   ): acp.MaybePromise<acp.CreateElicitationResponse>;
   completeElicitation?(params: acp.CompleteElicitationNotification): acp.MaybePromise<void>;
   extMethod?(
     method: string,
     params: Record<string, unknown>,
+    signal?: AbortSignal,
   ): acp.MaybePromise<Record<string, unknown>>;
   extNotification?(method: string, params: Record<string, unknown>): acp.MaybePromise<void>;
 }
 
-/** The agent-facing side: the calls Poracode makes on a connected agent (the 1.x `ClientSideConnection` surface in use). */
+/** The agent-facing side: calls Poracode makes on a connected agent. */
 export interface AcpClientConnection {
   initialize(params: acp.InitializeRequest): Promise<acp.InitializeResponse>;
   newSession(params: acp.NewSessionRequest): Promise<acp.NewSessionResponse>;
@@ -87,227 +76,377 @@ export interface AcpClientConnection {
   readonly closed: Promise<void>;
 }
 
-/** Client methods the 1.x wrapper owned. Never routed to the extension handlers. */
-const KNOWN_CLIENT_REQUEST_METHODS = new Set<string>([
-  acp.methods.client.session.requestPermission,
-  acp.methods.client.fs.writeTextFile,
-  acp.methods.client.fs.readTextFile,
-  acp.methods.client.terminal.create,
-  acp.methods.client.terminal.output,
-  acp.methods.client.terminal.release,
-  acp.methods.client.terminal.waitForExit,
-  acp.methods.client.terminal.kill,
-  acp.methods.client.elicitation.create,
-]);
-const KNOWN_CLIENT_NOTIFICATION_METHODS = new Set<string>([
-  acp.methods.client.session.update,
-  acp.methods.client.elicitation.complete,
-]);
-
-/**
- * The `session/update` kinds the 1.x schema delivered. The 2.x schema also
- * accepts `notice`, `cursor_update`, `prompt_suggestions_update`,
- * `session_message`, `session_message_chunk` and `subagent_update`; the 1.x SDK
- * dropped those before Poracode ever saw them, and some arrive outside a prompt
- * turn, where an unexpected update can open a stray turn. They are still
- * dropped here. Delivering one is a product decision: add it here together
- * with its mapping.
- */
-export const DELIVERED_SESSION_UPDATE_KINDS: ReadonlySet<string> = new Set([
-  "agent_message_chunk",
-  "agent_thought_chunk",
-  "available_commands_update",
-  "compaction_summary_chunk",
-  "compaction_update",
-  "config_option_update",
-  "current_mode_update",
-  "plan",
-  "plan_removed",
-  "plan_update",
-  "session_info_update",
-  "tool_call",
-  "tool_call_update",
-  "usage_update",
-  "user_message_chunk",
-]);
-
-const isUint32 = (value: unknown): boolean =>
-  typeof value === "number" && Number.isInteger(value) && value >= 0 && value <= 4294967295;
-const isNonNegativeInteger = (value: unknown): boolean =>
-  typeof value === "number" && Number.isInteger(value) && value >= 0;
-const isEnvVariable = (value: unknown): boolean => {
-  if (typeof value !== "object" || value === null) return false;
-  const { name, value: envValue } = value as { name?: unknown; value?: unknown };
-  return typeof name === "string" && typeof envValue === "string";
-};
-
-/**
- * Restore, for exactly the fields where the 1.x schema had it, the tolerance
- * the protocol later removed ("reject malformed values receivers act on"):
- * a wrong-typed optional field was defaulted and invalid array elements were
- * skipped instead of failing the whole request. Derived field by field from a
- * differential of the two generated schemas; no other inbound field changed.
- * A number 1.x accepted for `outputByteLimit` but 2.x rejects (negative or
- * fractional) is dropped rather than passed on.
- */
-export function relaxLegacyClientRequest(params: unknown, method: string): unknown {
-  if (typeof params !== "object" || params === null || Array.isArray(params)) return params;
-  const next: Record<string, unknown> = { ...(params as Record<string, unknown>) };
-  if (method === acp.methods.client.fs.readTextFile) {
-    for (const key of ["line", "limit"]) {
-      const value = next[key];
-      if (value !== undefined && value !== null && !isUint32(value)) delete next[key];
-    }
-    return next;
-  }
-  if (method === acp.methods.client.terminal.create) {
-    if (next.args !== undefined && !Array.isArray(next.args)) next.args = [];
-    if (Array.isArray(next.args)) next.args = next.args.filter((arg) => typeof arg === "string");
-    if (next.env !== undefined && !Array.isArray(next.env)) next.env = [];
-    if (Array.isArray(next.env)) next.env = next.env.filter(isEnvVariable);
-    if (next.cwd !== undefined && next.cwd !== null && typeof next.cwd !== "string")
-      delete next.cwd;
-    if (
-      next.outputByteLimit !== undefined &&
-      next.outputByteLimit !== null &&
-      !isNonNegativeInteger(next.outputByteLimit)
-    ) {
-      delete next.outputByteLimit;
-    }
-    return next;
-  }
-  return params;
+interface JsonRpcNotification {
+  readonly jsonrpc: "2.0";
+  readonly method: string;
+  readonly params?: unknown;
 }
 
-function withLegacyParamTolerance(stream: Stream): Stream {
-  return {
-    writable: stream.writable,
-    readable: stream.readable.pipeThrough(
-      new TransformStream<AnyMessage, AnyMessage>({
-        transform(message, controller) {
-          if (
-            typeof message === "object" &&
-            message !== null &&
-            "id" in message &&
-            typeof (message as { method?: unknown }).method === "string" &&
-            "params" in message
-          ) {
-            const method = (message as { method: string }).method;
-            const relaxed = relaxLegacyClientRequest(
-              (message as { params?: unknown }).params,
-              method,
-            );
-            if (relaxed !== (message as { params?: unknown }).params) {
-              controller.enqueue({ ...message, params: relaxed });
-              return;
-            }
-          }
-          controller.enqueue(message);
-        },
-      }),
-    ),
-  };
+interface JsonRpcResponse {
+  readonly jsonrpc: "2.0";
+  readonly id: JsonRpcId;
+  readonly result?: unknown;
+  readonly error?: { readonly code: number; readonly message: string; readonly data?: unknown };
 }
 
-/**
- * A request that its caller does not await must not surface as an unhandled
- * rejection when the connection closes. Dropping a request was always safe
- * with the 1.x SDK and callers rely on it: the shared process issues a close
- * it may stop waiting for. 2.x guards only its own response promise, hands
- * back a derived promise for `session/close` and `session/delete`, and rejects
- * pending requests on every close, so an abandoned request would otherwise be
- * reported as unhandled. A caller that awaits still sees the rejection.
- */
 function observed<T>(promise: Promise<T>): Promise<T> {
   void promise.catch(() => undefined);
   return promise;
 }
 
-/** Connect Poracode's client side to an agent over `stream`. */
-export function connectAcpClient(stream: Stream, handlers: AcpClientHandlers): AcpClientConnection {
-  const app = acp.client({ name: "poracode" });
-  const client = acp.methods.client;
-  const agent = acp.methods.agent;
-  app
-    .onRequest(client.session.requestPermission, (ctx) => handlers.requestPermission(ctx.params))
-    .onRequest(
-      client.fs.writeTextFile,
-      async (ctx) => (await handlers.writeTextFile?.(ctx.params)) ?? {},
-    )
-    .onRequest(
-      client.fs.readTextFile,
-      async (ctx) => (await handlers.readTextFile?.(ctx.params)) as acp.ReadTextFileResponse,
-    )
-    .onRequest(
-      client.terminal.create,
-      async (ctx) => (await handlers.createTerminal?.(ctx.params)) as acp.CreateTerminalResponse,
-    )
-    .onRequest(
-      client.terminal.output,
-      async (ctx) => (await handlers.terminalOutput?.(ctx.params)) as acp.TerminalOutputResponse,
-    )
-    .onRequest(
-      client.terminal.release,
-      async (ctx) => (await handlers.releaseTerminal?.(ctx.params)) ?? {},
-    )
-    .onRequest(
-      client.terminal.waitForExit,
-      async (ctx) =>
-        (await handlers.waitForTerminalExit?.(ctx.params)) as acp.WaitForTerminalExitResponse,
-    )
-    .onRequest(
-      client.terminal.kill,
-      async (ctx) => (await handlers.killTerminal?.(ctx.params)) ?? {},
-    );
-  if (handlers.createElicitation) {
-    app.onRequest(client.elicitation.create, (ctx) => handlers.createElicitation!(ctx.params));
-  }
-  app.onNotification(client.session.update, (ctx) =>
-    DELIVERED_SESSION_UPDATE_KINDS.has(ctx.params.update.sessionUpdate)
-      ? handlers.sessionUpdate(ctx.params)
-      : undefined,
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+function isJsonRpcId(value: unknown): value is JsonRpcId {
+  return (
+    value === null ||
+    typeof value === "string" ||
+    (typeof value === "number" && Number.isFinite(value))
   );
-  if (handlers.completeElicitation) {
-    app.onNotification(client.elicitation.complete, (ctx) =>
-      handlers.completeElicitation!(ctx.params),
-    );
-  }
-  app.onRequest("*", ({ method, params }) => {
-    if (KNOWN_CLIENT_REQUEST_METHODS.has(method) || !handlers.extMethod) {
-      throw acp.RequestError.methodNotFound(method);
+}
+
+function requestError(error: unknown): acp.RequestError {
+  if (error instanceof acp.RequestError) return error;
+  const candidate = error as { message?: unknown; name?: unknown } | null;
+  const details =
+    error instanceof Error
+      ? error.message
+      : typeof candidate?.message === "string"
+        ? candidate.message
+        : undefined;
+  if (details) {
+    try {
+      return acp.RequestError.internalError(JSON.parse(details));
+    } catch {
+      return acp.RequestError.internalError({ details });
     }
-    return handlers.extMethod(method, params as Record<string, unknown>);
-  });
-  app.onNotification("*", ({ method, params }) =>
-    KNOWN_CLIENT_NOTIFICATION_METHODS.has(method)
-      ? undefined
-      : handlers.extNotification?.(method, params as Record<string, unknown>),
-  );
-  const connection = app.connect(withLegacyParamTolerance(stream));
-  const peer = connection.agent;
+  }
+  return acp.RequestError.internalError({});
+}
+
+function responseError(error: unknown): JsonRpcResponse["error"] {
+  const normalized = requestError(error);
   return {
-    initialize: (params) => observed(peer.request(agent.initialize, params)),
-    authenticate: (params) => observed(peer.request(agent.authenticate, params)),
-    logout: (params) => observed(peer.request(agent.logout, params)),
-    newSession: (params) => observed(peer.request(agent.session.new, params)),
-    loadSession: (params) => observed(peer.request(agent.session.load, params)),
-    resumeSession: (params) => observed(peer.request(agent.session.resume, params)),
-    closeSession: (params) => observed(peer.request(agent.session.close, params)),
-    deleteSession: (params) => observed(peer.request(agent.session.delete, params)),
-    setSessionMode: (params) => observed(peer.request(agent.session.setMode, params)),
+    code: normalized.code,
+    message: normalized.message,
+    ...(normalized.data === undefined ? {} : { data: normalized.data }),
+  };
+}
+
+function errorFromResponse(error: NonNullable<JsonRpcResponse["error"]>): acp.RequestError {
+  return new acp.RequestError(error.code, error.message, error.data);
+}
+
+function emptyObjectResponse<Response>(
+  response: Response | void,
+): Response | Record<string, never> {
+  return (response ?? {}) as Response | Record<string, never>;
+}
+
+function nextTask(): Promise<void> {
+  return new Promise((resolve) => setImmediate(resolve));
+}
+
+const MAX_PENDING_RESPONSES = 4_096;
+const MAX_INCOMING_REQUESTS = 1_024;
+
+/** Connect Poracode's client side to an agent over an ACP message stream. */
+export function connectAcpClient(stream: Stream, handlers: AcpClientHandlers): AcpClientConnection {
+  let nextRequestId = 0;
+  let writeQueue = Promise.resolve();
+  let shutdownError: Error | undefined;
+  const abortController = new AbortController();
+  const pendingResponses = new Map<
+    JsonRpcId,
+    { method: string; resolve(value: unknown): void; reject(error: unknown): void }
+  >();
+  const incomingRequests = new Map<JsonRpcId, AbortController>();
+  const reader = stream.readable.getReader();
+  const closed = new Promise<void>((resolve) => {
+    abortController.signal.addEventListener("abort", () => resolve(), { once: true });
+  });
+
+  const closedReason = () => shutdownError ?? new Error("ACP connection closed");
+
+  const shutdown = (error?: unknown) => {
+    if (abortController.signal.aborted) return;
+    shutdownError = error instanceof Error ? error : new Error("ACP connection closed");
+    abortController.abort(shutdownError);
+    for (const pending of pendingResponses.values()) pending.reject(shutdownError);
+    pendingResponses.clear();
+    for (const request of incomingRequests.values()) request.abort(shutdownError);
+    incomingRequests.clear();
+    void reader.cancel(shutdownError).catch(() => undefined);
+  };
+
+  const sendMessage = (message: AnyMessage): Promise<void> => {
+    if (abortController.signal.aborted) return Promise.reject(closedReason());
+    writeQueue = writeQueue
+      .then(async () => {
+        if (abortController.signal.aborted) throw closedReason();
+        const writer = stream.writable.getWriter();
+        try {
+          await writer.write(message);
+        } finally {
+          writer.releaseLock();
+        }
+      })
+      .catch((error: unknown) => {
+        shutdown(error);
+        throw error;
+      });
+    return writeQueue;
+  };
+
+  const sendRequest = <Response = unknown, Params = unknown>(
+    method: string,
+    params?: Params,
+    mapResponse?: (value: unknown) => unknown,
+  ): Promise<Response> => {
+    if (abortController.signal.aborted) return observed(Promise.reject(closedReason()));
+    if (pendingResponses.size >= MAX_PENDING_RESPONSES) {
+      return observed(
+        Promise.reject(
+          acp.RequestError.internalError({
+            message: "Too many pending ACP requests",
+          }),
+        ),
+      );
+    }
+    const id = nextRequestId++;
+    const response = new Promise<Response>((resolve, reject) => {
+      pendingResponses.set(id, {
+        method,
+        resolve: (value) => {
+          try {
+            resolve((mapResponse ? mapResponse(value) : value) as Response);
+          } catch (error) {
+            reject(error);
+          }
+        },
+        reject,
+      });
+    });
+    void sendMessage({ jsonrpc: "2.0", id, method, params } as AnyMessage).catch(
+      (error: unknown) => {
+        const pending = pendingResponses.get(id);
+        if (!pending) return;
+        pendingResponses.delete(id);
+        pending.reject(error);
+      },
+    );
+    return observed(response);
+  };
+
+  const sendNotification = (method: string, params?: unknown): Promise<void> =>
+    sendMessage({ jsonrpc: "2.0", method, params } as JsonRpcNotification as AnyMessage);
+
+  const sendProtocolError = (error: acp.RequestError): void => {
+    void sendMessage({
+      jsonrpc: "2.0",
+      id: null,
+      error: responseError(error),
+    } as AnyMessage).catch(() => undefined);
+  };
+
+  const handleResponse = (message: Record<string, unknown>): void => {
+    if (!isJsonRpcId(message.id)) {
+      console.error("Invalid ACP response");
+      return;
+    }
+    const pending = pendingResponses.get(message.id);
+    if (!pending) {
+      console.error("Got response to unknown request");
+      return;
+    }
+    pendingResponses.delete(message.id);
+    const hasResult = Object.hasOwn(message, "result");
+    const hasError = Object.hasOwn(message, "error");
+    if (message.jsonrpc !== "2.0" || hasResult === hasError) {
+      pending.reject(acp.RequestError.invalidRequest(message));
+    } else if (hasResult) {
+      pending.resolve(message.result);
+    } else if (
+      isRecord(message.error) &&
+      typeof message.error.code === "number" &&
+      Number.isInteger(message.error.code) &&
+      typeof message.error.message === "string"
+    ) {
+      if (
+        message.error.code === -32002 &&
+        (pending.method === acp.methods.agent.session.close ||
+          pending.method === acp.methods.agent.session.delete)
+      ) {
+        pending.resolve({});
+      } else {
+        pending.reject(errorFromResponse(message.error as NonNullable<JsonRpcResponse["error"]>));
+      }
+    } else {
+      pending.reject(acp.RequestError.invalidRequest(message));
+    }
+  };
+
+  const handleRequest = (message: Record<string, unknown>): void => {
+    const id = message.id as JsonRpcId;
+    if (incomingRequests.has(id)) {
+      void sendMessage({
+        jsonrpc: "2.0",
+        id,
+        error: responseError(acp.RequestError.invalidRequest(undefined, "Duplicate request id")),
+      } as AnyMessage).catch(() => undefined);
+      return;
+    }
+    if (incomingRequests.size >= MAX_INCOMING_REQUESTS) {
+      void sendMessage({
+        jsonrpc: "2.0",
+        id,
+        error: responseError(
+          acp.RequestError.internalError({
+            message: "Too many active ACP requests",
+          }),
+        ),
+      } as AnyMessage).catch(() => undefined);
+      return;
+    }
+    const requestController = new AbortController();
+    incomingRequests.set(id, requestController);
+    void dispatchAcpClientRequest(
+      message.method as string,
+      message.params,
+      handlers,
+      requestController.signal,
+    )
+      .then((result) => sendMessage({ jsonrpc: "2.0", id, result: result ?? null } as AnyMessage))
+      .catch((error: unknown) =>
+        sendMessage({
+          jsonrpc: "2.0",
+          id,
+          error: responseError(
+            requestController.signal.aborted
+              ? acp.RequestError.requestCancelled({ requestId: id })
+              : error,
+          ),
+        } as AnyMessage),
+      )
+      .catch(() => undefined)
+      .finally(() => {
+        if (incomingRequests.get(id) === requestController) incomingRequests.delete(id);
+      });
+  };
+
+  const handleNotification = (message: Record<string, unknown>): void => {
+    if (message.method === acp.methods.protocol.cancelRequest) {
+      const params = message.params;
+      if (isRecord(params) && isJsonRpcId(params.requestId)) {
+        incomingRequests
+          .get(params.requestId)
+          ?.abort(acp.RequestError.requestCancelled({ requestId: params.requestId }));
+      }
+      return;
+    }
+    void dispatchAcpClientNotification(message.method as string, message.params, handlers).catch(
+      (error: unknown) => {
+        const normalized = requestError(error);
+        console.error("Error handling ACP notification", { code: normalized.code });
+      },
+    );
+  };
+
+  const receiveMessage = (message: unknown): void => {
+    if (Array.isArray(message)) {
+      sendProtocolError(
+        acp.RequestError.invalidRequest(undefined, "JSON-RPC batches are not supported"),
+      );
+      return;
+    }
+    if (!isRecord(message)) {
+      console.error("Invalid message", { type: message === null ? "null" : typeof message });
+      return;
+    }
+    if (typeof message.method === "string") {
+      if (message.jsonrpc !== "2.0") {
+        sendProtocolError(acp.RequestError.invalidRequest(message));
+      } else if (Object.hasOwn(message, "id")) {
+        if (isJsonRpcId(message.id)) handleRequest(message);
+        else sendProtocolError(acp.RequestError.invalidRequest(message));
+      } else {
+        handleNotification(message);
+      }
+      return;
+    }
+    if (Object.hasOwn(message, "id")) {
+      handleResponse(message);
+      return;
+    }
+    sendProtocolError(acp.RequestError.invalidRequest(message));
+  };
+
+  const receive = async () => {
+    let error: unknown;
+    try {
+      while (!abortController.signal.aborted) {
+        const next = await reader.read();
+        if (abortController.signal.aborted || next.done) break;
+        receiveMessage(next.value);
+        await nextTask();
+      }
+    } catch (cause) {
+      error = cause;
+    } finally {
+      reader.releaseLock();
+      shutdown(error);
+    }
+  };
+  void receive();
+
+  return {
+    initialize: (params) =>
+      sendRequest<acp.InitializeResponse>(acp.methods.agent.initialize, params),
+    authenticate: (params) =>
+      sendRequest<acp.AuthenticateResponse>(acp.methods.agent.authenticate, params, (value) =>
+        emptyObjectResponse(value as acp.AuthenticateResponse),
+      ),
+    logout: (params) =>
+      sendRequest<acp.LogoutResponse>(acp.methods.agent.logout, params, (value) =>
+        emptyObjectResponse(value as acp.LogoutResponse),
+      ),
+    newSession: (params) =>
+      sendRequest<acp.NewSessionResponse>(acp.methods.agent.session.new, params),
+    loadSession: (params) =>
+      sendRequest<acp.LoadSessionResponse>(acp.methods.agent.session.load, params, (value) =>
+        emptyObjectResponse(value as acp.LoadSessionResponse),
+      ),
+    resumeSession: (params) =>
+      sendRequest<acp.ResumeSessionResponse>(acp.methods.agent.session.resume, params),
+    closeSession: (params) =>
+      sendRequest<acp.CloseSessionResponse>(acp.methods.agent.session.close, params, (value) =>
+        emptyObjectResponse(value as acp.CloseSessionResponse),
+      ),
+    deleteSession: (params) =>
+      sendRequest<acp.DeleteSessionResponse>(acp.methods.agent.session.delete, params, (value) =>
+        emptyObjectResponse(value as acp.DeleteSessionResponse),
+      ),
+    setSessionMode: (params) =>
+      sendRequest<acp.SetSessionModeResponse>(acp.methods.agent.session.setMode, params, (value) =>
+        emptyObjectResponse(value as acp.SetSessionModeResponse),
+      ),
     setSessionConfigOption: (params) =>
-      observed(peer.request(agent.session.setConfigOption, params)),
-    prompt: (params) => observed(peer.request(agent.session.prompt, params)),
-    cancel: (params) => observed(peer.notify(agent.session.cancel, params)),
-    extMethod: (method, params) => observed(peer.request<Record<string, unknown>>(method, params)),
-    extNotification: (method, params) => observed(peer.notify(method, params)),
+      sendRequest<acp.SetSessionConfigOptionResponse>(
+        acp.methods.agent.session.setConfigOption,
+        params,
+      ),
+    prompt: (params) => sendRequest<acp.PromptResponse>(acp.methods.agent.session.prompt, params),
+    cancel: (params) => sendNotification(acp.methods.agent.session.cancel, params),
+    extMethod: (method, params) => sendRequest<Record<string, unknown>>(method, params),
+    extNotification: (method, params) => sendNotification(method, params),
     request: <Response, Params>(method: string, params?: Params) =>
-      observed(peer.request<Response>(method, params)),
+      sendRequest<Response, Params>(method, params),
     get closed() {
-      return connection.closed;
+      return closed;
     },
     get signal() {
-      return connection.signal;
+      return abortController.signal;
     },
   };
 }

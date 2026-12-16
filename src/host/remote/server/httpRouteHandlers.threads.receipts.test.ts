@@ -1,3 +1,5 @@
+import { startNativeTestWriter } from "@/host/db/nativeWriter.testFixtures";
+import { closeAsyncDatabaseWrites } from "@/host/db/asyncWrites";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -21,16 +23,12 @@ import {
 } from "@/shared/threadLaunchRefusal";
 import { ThreadSessionAbsenceRefusalError } from "@/shared/threadSessionRefusal";
 import { isUnknownThreadSessionError } from "@/shared/threadRelaunch";
-import {
-  closeDatabase,
-  dbGetThread,
-  dbGetState,
-  dbSetState,
-  dbUpsertProject,
-  dbUpsertThread,
-  initDatabase,
-} from "@/host/db";
-import { getSqlite } from "@/host/db/connection";
+import { closeDatabase } from "@/host/db";
+import { dbGetState, dbGetThread } from "@/host/db/projectsThreads.testFixtures";
+import { dbSetState } from "@/host/db/appState.testFixtures";
+import { dbUpsertThread } from "@/host/db/threadWrites.testFixtures";
+import { dbUpsertProject } from "@/host/db/projectWrites.testFixtures";
+import { initDatabase, getSqlite } from "@/host/db/connection";
 import {
   createClosedDatabaseTemplate,
   type ClosedDatabaseTemplate,
@@ -40,7 +38,7 @@ import {
   RemoteAccessServer,
   type RemoteAccessServerInfo,
   type RemoteAccessServerOptions,
-} from "../RemoteAccessServer";
+} from "../RemoteAccessServer.testFixtures";
 
 const servers: RemoteAccessServer[] = [];
 
@@ -102,6 +100,7 @@ describe.skipIf(!sqliteAvailable)("thread route receipt wiring", () => {
     if (nativeBindingEnv) process.env.PORACODE_BETTER_SQLITE3_NATIVE_BINDING = nativeBindingEnv;
     dir = mkdtempSync(join(tmpdir(), "poracode-route-receipts-"));
     initDatabase(template.copyInto(dir));
+    await startNativeTestWriter(join(dir, "state.sqlite"));
     dispatchThreadCommand.mockReset();
     callSupervisor = vi.fn<RemoteAccessServerOptions["callSupervisor"]>(async () => "" as never);
     const server = new RemoteAccessServer({
@@ -121,6 +120,7 @@ describe.skipIf(!sqliteAvailable)("thread route receipt wiring", () => {
 
   afterEach(async () => {
     await Promise.all(servers.splice(0).map((server) => server.dispose()));
+    await closeAsyncDatabaseWrites();
     closeDatabase();
     rmSync(dir, { recursive: true, force: true });
     delete process.env.PORACODE_BETTER_SQLITE3_NATIVE_BINDING;
@@ -225,7 +225,7 @@ describe.skipIf(!sqliteAvailable)("thread route receipt wiring", () => {
     expect(callSupervisor).toHaveBeenCalledTimes(1);
 
     // A different paired principal never replays another session's result.
-    const otherPairing = servers[0]!.issueIndependentPairingUrl("Second device", {
+    const otherPairing = await servers[0]!.issueIndependentPairingUrl("Second device", {
       preset: "operator",
     });
     const otherToken = await exchangePairingUrl(otherPairing);

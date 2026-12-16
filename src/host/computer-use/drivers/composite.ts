@@ -17,19 +17,17 @@ import type {
 import { HelperUnavailableError } from "./helper";
 import { NativeActionLifetime } from "./nativeActionLifetime";
 
-// The helper is what provides every background and element route, so when it
-// is gone foreground really is all that is left. Say that as a degraded state
-// that needs the user's decision, not as a retry an agent should just take.
-const BACKGROUND_HINT =
-  'The bundled native helper is unavailable, so this host has no background or element route at all. mode:"foreground" is the only one left and it takes over the user\'s real mouse and keyboard: tell the user Computer Use is running degraded and ask before using it.';
-
 function refusal(
   window: ComputerUseWindow,
   code: ComputerUseRefusal["code"],
   reason: string,
-  hint = BACKGROUND_HINT,
 ): ComputerUseInteractiveResult {
-  return { ok: false, mode: "interactive", window, refused: { code, reason, hint } };
+  return {
+    ok: false,
+    mode: "interactive",
+    window,
+    refused: { code, reason, hint: "Restore the bundled native helper and restart the host." },
+  };
 }
 
 /**
@@ -48,7 +46,6 @@ const UNAVAILABLE_LOCKED_USE_STATUS: ComputerUseLockedUseStatus = {
 };
 
 export interface CompositeComputerUseDriverOptions {
-  fallback: ComputerUseDriver | null;
   primary: ComputerUseDriver | null;
   warn?: (message: string) => void;
 }
@@ -65,14 +62,10 @@ export class CompositeComputerUseDriver implements ComputerUseDriver {
   dispose(): void {
     this.actions.interrupt();
     this.options.primary?.dispose();
-    this.options.fallback?.dispose();
   }
 
   close(): Promise<void> {
-    return this.actions.close([
-      () => this.options.primary?.close(),
-      () => this.options.fallback?.close(),
-    ]);
+    return this.actions.close([() => this.options.primary?.close()]);
   }
 
   describeStatus(): Promise<ComputerUseDriverStatus> {
@@ -80,13 +73,6 @@ export class CompositeComputerUseDriver implements ComputerUseDriver {
       const primary = await this.tryPrimary((driver) => driver.describeStatus(), signal);
       if (primary.available) return primary.value;
       signal.throwIfAborted();
-      if (this.options.fallback) {
-        const status = await this.options.fallback.describeStatus();
-        return {
-          ...status,
-          notes: [...status.notes, this.degradedNote()],
-        };
-      }
       return {
         backend: "unavailable",
         helper: null,
@@ -186,7 +172,7 @@ export class CompositeComputerUseDriver implements ComputerUseDriver {
   /**
    * Locked Computer Use exists only in the native helper. Without it (missing
    * binary, failed handshake, or a helper that predates the action) the
-   * session is `unavailable` and nothing falls back to the legacy driver.
+   * session is `unavailable`.
    */
   lockedUseBegin(input: ComputerUseLockedUseBeginInput): Promise<ComputerUseLockedUseBeginResult> {
     return this.actions.run(async (signal) => {
@@ -237,8 +223,7 @@ export class CompositeComputerUseDriver implements ComputerUseDriver {
       const primary = await this.tryPrimary(call, signal);
       if (primary.available) return primary.value;
       signal.throwIfAborted();
-      if (!this.options.fallback) throw new Error(this.degradedNote());
-      return await call(this.options.fallback);
+      throw new Error(this.degradedNote());
     });
   }
 
@@ -258,14 +243,10 @@ export class CompositeComputerUseDriver implements ComputerUseDriver {
           "Background input is unavailable because the bundled native helper could not start.",
         );
       }
-      if (!this.options.fallback) {
-        return refusal(window, "capability_unavailable", this.degradedNote());
-      }
-      return await call(this.options.fallback);
+      return refusal(window, "capability_unavailable", this.degradedNote());
     });
   }
 
-  /** Element work has no legacy fallback: it refuses when the helper is gone. */
   private elementCall<T>(
     window: ComputerUseWindow,
     call: (driver: ComputerUseDriver) => Promise<T>,
@@ -301,7 +282,6 @@ export class CompositeComputerUseDriver implements ComputerUseDriver {
       window,
       "capability_unavailable",
       "Accessibility element actions require the bundled native helper.",
-      "Use get_window_state and coordinate input, or restore the bundled helper.",
     );
   }
 
@@ -311,9 +291,7 @@ export class CompositeComputerUseDriver implements ComputerUseDriver {
     if (firstFailure) this.options.primary?.dispose();
     if (this.warned) return;
     this.warned = true;
-    this.options.warn?.(
-      `Computer Use native helper unavailable${this.options.fallback ? "; using legacy fallback." : "."} ${this.degradedReason}`,
-    );
+    this.options.warn?.("Computer Use native helper unavailable. " + this.degradedReason);
   }
 
   private degradedNote(): string {

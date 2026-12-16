@@ -50,10 +50,18 @@ function scratch(): string {
   return realpathSync.native(created);
 }
 
-function acquireDesktopLease(namespace: string): HostOwnerLease {
-  const lease = HostOwnerLease.acquire(resolveDesktopHostRootPaths(namespace), "desktop");
+async function acquireDesktopLease(namespace: string): Promise<HostOwnerLease> {
+  const lease = await HostOwnerLease.acquireNative(
+    resolveDesktopHostRootPaths(namespace),
+    "desktop",
+  );
   leases.push(lease);
   return lease;
+}
+
+async function releaseDesktopLease(lease: HostOwnerLease): Promise<void> {
+  lease.release();
+  await lease.nativeProfile?.close();
 }
 
 /** A plain pre-unification desktop root: database, settings, OS-sealed key. */
@@ -120,13 +128,44 @@ function promotionRecords(namespace: string): readonly { phase: string; operatio
   }));
 }
 
-afterEach(() => {
+afterEach(async () => {
   vi.restoreAllMocks();
-  for (const lease of leases.splice(0)) lease.release();
+  for (const lease of leases.splice(0)) await releaseDesktopLease(lease);
   for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true });
 });
 
 describe("desktop data-root promotion (V5 plan 1.3)", () => {
+  it("refuses promotion while a WAL reader pins the source and preserves every committed thread on retry", async () => {
+    const seed = seedPlainRoot(scratch());
+    const owner = await acquireDesktopLease(seed.namespace);
+    const source = join(seed.namespace, "state.sqlite");
+    const writer = new Database(source);
+    try {
+      writer.pragma("journal_mode = WAL");
+      writer.pragma("wal_autocheckpoint = 0");
+      const reader = new Database(source, { readonly: true });
+      try {
+        reader.exec("BEGIN");
+        expect(reader.prepare("SELECT count(*) FROM threads").pluck().get()).toBe(2);
+        writer.prepare("INSERT INTO threads VALUES (?, ?)").run("new-thread", "durable WAL row");
+        await expect(
+          ensureDesktopOwnedRoot(owner, { osSealedKey: fixtureCodec(seed) }),
+        ).rejects.toThrow(/checkpoint|busy|locked/i);
+        expect(existsSync(join(owner.paths.dataRoot, "state.sqlite"))).toBe(false);
+        expect(writer.prepare("SELECT count(*) FROM threads").pluck().get()).toBe(3);
+      } finally {
+        reader.close();
+      }
+    } finally {
+      writer.close();
+    }
+    await releaseDesktopLease(owner);
+    const retry = await acquireDesktopLease(seed.namespace);
+    await ensureDesktopOwnedRoot(retry, { osSealedKey: fixtureCodec(seed) });
+    expect(threadCount(join(retry.paths.dataRoot, "state.sqlite"))).toBe(3);
+    expect(threadCount(source)).toBe(3);
+  });
+
   it("promotes a seeded plain-root profile on the first managed launch and is a no-op on the second", async () => {
     const root = scratch();
     const seed = seedPlainRoot(root);
@@ -135,7 +174,7 @@ describe("desktop data-root promotion (V5 plan 1.3)", () => {
 
     // First launch: the lease the admission holds is on the NEW root, and
     // the promotion makes every seeded thread visible from it.
-    const firstLease = acquireDesktopLease(seed.namespace);
+    const firstLease = await acquireDesktopLease(seed.namespace);
     expect(firstLease.paths.dataRoot).toBe(`${seed.namespace}.host-v1`);
     const prepared = await ensureDesktopOwnedRoot(firstLease, { osSealedKey: codec });
     expect(prepared.baseDir).toBe(`${seed.namespace}.host-v1`);
@@ -172,8 +211,8 @@ describe("desktop data-root promotion (V5 plan 1.3)", () => {
 
     // Second launch: re-acquire under a fresh generation and ensure again —
     // no re-staging, no second journal record, no duplicated data.
-    firstLease.release();
-    const secondLease = acquireDesktopLease(seed.namespace);
+    await releaseDesktopLease(firstLease);
+    const secondLease = await acquireDesktopLease(seed.namespace);
     await expect(ensureDesktopOwnedRoot(secondLease, { osSealedKey: codec })).resolves.toEqual(
       prepared,
     );
@@ -189,7 +228,7 @@ describe("desktop data-root promotion (V5 plan 1.3)", () => {
     const root = scratch();
     const seed = seedPlainRoot(root);
     const paths = resolveDesktopHostRootPaths(seed.namespace);
-    const lease = acquireDesktopLease(seed.namespace);
+    const lease = await acquireDesktopLease(seed.namespace);
     await stageHostImport(lease, {
       sourceBackupPath: seed.namespace,
       sourceDeclaredOffline: true,
@@ -211,9 +250,9 @@ describe("desktop data-root promotion (V5 plan 1.3)", () => {
       plan,
     });
     writeHostCredentialState(lease, "os-sealed", seed.key);
-    lease.release();
+    await releaseDesktopLease(lease);
 
-    const resumedLease = acquireDesktopLease(seed.namespace);
+    const resumedLease = await acquireDesktopLease(seed.namespace);
     await expect(
       ensureDesktopOwnedRoot(resumedLease, { osSealedKey: fixtureCodec(seed) }),
     ).resolves.toMatchObject({ baseDir: paths.dataRoot });
@@ -234,7 +273,7 @@ describe("desktop data-root promotion (V5 plan 1.3)", () => {
     const root = scratch();
     const seed = seedPlainRoot(root);
     const paths = resolveDesktopHostRootPaths(seed.namespace);
-    const lease = acquireDesktopLease(seed.namespace);
+    const lease = await acquireDesktopLease(seed.namespace);
     await stageHostImport(lease, {
       sourceBackupPath: seed.namespace,
       sourceDeclaredOffline: true,
@@ -265,9 +304,9 @@ describe("desktop data-root promotion (V5 plan 1.3)", () => {
         activatedAt: new Date().toISOString(),
       },
     });
-    lease.release();
+    await releaseDesktopLease(lease);
 
-    const resumedLease = acquireDesktopLease(seed.namespace);
+    const resumedLease = await acquireDesktopLease(seed.namespace);
     await ensureDesktopOwnedRoot(resumedLease, { osSealedKey: fixtureCodec(seed) });
 
     expect(threadCount(join(paths.dataRoot, "state.sqlite"))).toBe(2);
@@ -283,7 +322,7 @@ describe("desktop data-root promotion (V5 plan 1.3)", () => {
     const paths = resolveDesktopHostRootPaths(namespace);
     // An independent, already-activated owned root (for example created by
     // the standalone server), and only then a database in the plain root.
-    const lease = acquireDesktopLease(namespace);
+    const lease = await acquireDesktopLease(namespace);
     prepareOwnedHostRoot(lease);
     const seed = seedPlainRoot(root);
 
@@ -305,7 +344,7 @@ describe("desktop data-root promotion (V5 plan 1.3)", () => {
     const foreignDatabase = new Database(join(foreign, "state.sqlite"));
     foreignDatabase.exec("CREATE TABLE app_state (key TEXT PRIMARY KEY, value TEXT NOT NULL)");
     foreignDatabase.close();
-    const lease = acquireDesktopLease(seed.namespace);
+    const lease = await acquireDesktopLease(seed.namespace);
     await stageHostImport(lease, { sourceBackupPath: foreign, sourceDeclaredOffline: true });
 
     expect(inspectDesktopRootPromotion(paths).kind).toBe("refuse");
@@ -316,7 +355,7 @@ describe("desktop data-root promotion (V5 plan 1.3)", () => {
     const root = scratch();
     const seed = seedPlainRoot(root);
     const paths = resolveDesktopHostRootPaths(seed.namespace);
-    const lease = acquireDesktopLease(seed.namespace);
+    const lease = await acquireDesktopLease(seed.namespace);
 
     await expect(ensureDesktopOwnedRoot(lease)).resolves.toMatchObject({
       baseDir: paths.dataRoot,
@@ -335,7 +374,7 @@ describe("desktop data-root promotion (V5 plan 1.3)", () => {
   it("starts a fresh owned root for a namespace without promotable data and copies no key", async () => {
     const root = scratch();
     const namespace = join(root, "profile");
-    const lease = acquireDesktopLease(namespace);
+    const lease = await acquireDesktopLease(namespace);
 
     const prepared = await ensureDesktopOwnedRoot(lease);
 
@@ -372,7 +411,7 @@ describe("desktop data-root promotion (V5 plan 1.3)", () => {
     const paths = resolveDesktopHostRootPaths(namespace);
     expect(inspectDesktopRootPromotion(paths)).toEqual({ kind: "fresh" });
 
-    const lease = acquireDesktopLease(namespace);
+    const lease = await acquireDesktopLease(namespace);
     const prepared = await ensureDesktopOwnedRoot(lease);
     expect(prepared.baseDir).toBe(paths.dataRoot);
     expect(readHostRootManifest(paths)?.source).toMatchObject({
@@ -414,7 +453,7 @@ describe("desktop data-root promotion (V5 plan 1.3)", () => {
     const progress: Array<[number, number]> = [];
     const paths = resolveDesktopHostRootPaths(seed.namespace);
 
-    const lease = acquireDesktopLease(seed.namespace);
+    const lease = await acquireDesktopLease(seed.namespace);
     await ensureDesktopOwnedRoot(lease, {
       osSealedKey: fixtureCodec(seed),
       onSizePreflight: (bytes) => sizes.push(bytes),
@@ -454,7 +493,7 @@ describe("desktop data-root promotion (V5 plan 1.3)", () => {
     symlinkSync("poracode-1000.sock", join(seed.namespace, "userData", "SingletonSocket"));
     const paths = resolveDesktopHostRootPaths(seed.namespace);
 
-    const lease = acquireDesktopLease(seed.namespace);
+    const lease = await acquireDesktopLease(seed.namespace);
     const prepared = await ensureDesktopOwnedRoot(lease, { osSealedKey: fixtureCodec(seed) });
     expect(prepared.baseDir).toBe(paths.dataRoot);
     expect(threadCount(join(paths.dataRoot, "state.sqlite"))).toBe(2);
@@ -492,7 +531,7 @@ describe("desktop data-root promotion (V5 plan 1.3)", () => {
     symlinkSync("../lib/node_modules/corepack/dist/corepack.js", join(runtimeBin, "corepack"));
     const paths = resolveDesktopHostRootPaths(seed.namespace);
 
-    const lease = acquireDesktopLease(seed.namespace);
+    const lease = await acquireDesktopLease(seed.namespace);
     const prepared = await ensureDesktopOwnedRoot(lease, { osSealedKey: fixtureCodec(seed) });
     expect(prepared.baseDir).toBe(paths.dataRoot);
     expect(threadCount(join(paths.dataRoot, "state.sqlite"))).toBe(2);

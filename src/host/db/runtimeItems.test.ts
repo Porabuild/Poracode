@@ -1,3 +1,4 @@
+import "@/host/db/nativeReads.testFixtures";
 import {
   nativeBindingEnv,
   sqliteAvailable,
@@ -16,21 +17,24 @@ import {
   type ClosedDatabaseTemplate,
 } from "./migratedDatabase.testFixtures";
 import { LATEST_SCHEMA_VERSION } from "./migrations";
-import { dbDeleteThread, dbUpsertProject, dbUpsertThread } from "./projectsThreads";
+import { dbDeleteThread, dbUpsertThread } from "./threadWrites.testFixtures";
+import { dbUpsertProject } from "./projectWrites.testFixtures";
+import { dbTruncateThreadRuntimeAfter } from "@/host/db/runtimeTruncation.testFixtures";
 import {
   dbApplyThreadRuntimeEvents,
   dbFlushThreadRuntimeWrites,
   dbGetLatestThreadGoalItem,
-  dbGetThreadContextUsage,
-  dbGetLatestThreadRuntimeAnchorItemId,
   dbGetThreadConversationItemsPage,
   dbGetThreadPromptIndex,
-  dbReadThreadPromptIndex,
   dbGetThreadRuntimeItems,
   dbGetThreadRuntimeItemsPage,
   dbReplaceThreadRuntimeItems,
-  dbTruncateThreadRuntimeAfter,
 } from "./runtimeItems";
+import {
+  dbGetThreadContextUsage,
+  dbGetLatestThreadRuntimeAnchorItemId,
+  dbReadThreadPromptIndex,
+} from "./runtimeReferenceReads.testFixtures";
 import { HEAD_CHARS, TAIL_CHARS } from "./runtimeStreamCap";
 import { inlineVisualSearchText, splitInlineVisuals } from "@/shared/inlineVisuals";
 import { readMcpAppResource, MCP_APP_MIME_TYPE } from "@/shared/mcpAppResources";

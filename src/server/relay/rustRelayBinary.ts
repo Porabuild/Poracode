@@ -37,63 +37,21 @@ function packagedBinaryPaths(): string[] {
   return stagedTargetIds().map((id) => join(resourcesPath, "relay", id, executableName()));
 }
 
-/**
- * Install roots that can carry a staged `resources/relay` tree. A standalone
- * server runs `<root>/lib/server.cjs` (or `<prefix>/current/lib`), the source
- * tree lives three ancestors below the repo root, and the bundled Node sits
- * at `<root>/runtime/node`. `process.cwd()` stays first so a launch from the
- * repo still prefers the checkout's staged artifact.
- */
-function installRoots(): string[] {
-  const roots = new Set<string>([resolve()]);
-  const addAncestors = (start: string, depth: number): void => {
-    let current = resolve(start);
-    for (let index = 0; index <= depth; index += 1) {
-      roots.add(current);
-      const parent = dirname(current);
-      if (parent === current) break;
-      current = parent;
-    }
-  };
-  addAncestors(thisDirectory, 4);
-  addAncestors(dirname(process.execPath), 2);
-  return [...roots];
-}
-
-function stagedResourceBinaryPaths(): string[] {
-  const paths: string[] = [];
-  for (const root of installRoots()) {
-    for (const id of stagedTargetIds()) {
-      paths.push(join(root, "resources", "relay", id, executableName()));
-    }
-  }
-  return paths;
-}
-
-function repoDebugBinaryPath(): string {
-  return join(resolve("native"), "target", "debug", executableName());
-}
-
-function candidateBinaryPaths(): string[] {
-  // Dev cargo build first (freshest while iterating), then the staged
-  // resources/relay/<target>/ artifact (resolved from the working directory,
-  // the module install root, or the bundled Node's install root), then the
-  // packaged Electron resources copy.
-  return [repoDebugBinaryPath(), ...stagedResourceBinaryPaths(), ...packagedBinaryPaths()];
-}
-
-/**
- * Non-throwing resolution for production startup: env override, then the dev
- * `native/target/debug` build, then the staged `resources/relay/` artifact,
- * then the packaged Electron resources copy. Returns `undefined` when no
- * binary has been built/staged yet — unlike a build-on-demand resolver it
- * NEVER invokes cargo at runtime.
- */
-export function tryResolveRelayBinary(): string | undefined {
+/** Only look beside the installed code. The caller's cwd can be a foreign repository. */
+export function tryResolveRelayBinary(moduleDir = thisDirectory): string | undefined {
   const override = process.env.PORACODE_RELAY_BIN?.trim();
   if (override) return existsSync(override) ? override : undefined;
-  for (const candidate of candidateBinaryPaths()) {
-    if (existsSync(candidate)) return candidate;
-  }
-  return undefined;
+  const roots = [
+    resolve(moduleDir, ".."),
+    resolve(moduleDir, "../.."),
+    resolve(moduleDir, "../../.."),
+  ];
+  const staged = roots.flatMap((root) =>
+    stagedTargetIds().map((id) => join(root, "resources", "relay", id, executableName())),
+  );
+  const source = roots.find((root) =>
+    existsSync(join(root, "native", "relay-server", "Cargo.toml")),
+  );
+  const debug = source ? [join(source, "native", "target", "debug", executableName())] : [];
+  return [...packagedBinaryPaths(), ...staged, ...debug].find((path) => existsSync(path));
 }

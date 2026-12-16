@@ -1,34 +1,23 @@
 import { EventEmitter } from "node:events";
+import { PassThrough } from "node:stream";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { ProjectLocation } from "@/shared/contracts";
-import { terminateChildProcessTree } from "@/shared/processTree";
 import { MuseMspClient, spawnMuseServeHost } from "./client";
-import { MspRpcError } from "./protocol";
-import type { MuseMspTransport, MuseMspTransportListener } from "./stdioTransport";
-import { MuseMspStdioTransport } from "./stdioTransport";
+import { MspRpcError, parseMspFrame } from "./protocol";
 import type {
-  MspRpcErrorFrame,
-  MspRpcNotification,
-  MspRpcRequest,
-  MspRpcSuccess,
-} from "./protocol";
+  MuseMspTransport,
+  MuseMspTransportCommand,
+  MuseMspTransportListener,
+} from "./stdioTransport";
+import { MUSE_TRANSPORT, MuseMspStdioTransport } from "./stdioTransport";
 
-const spawnMock = vi.hoisted(() =>
-  vi.fn<(command: string, args: string[], options?: Record<string, unknown>) => unknown>(),
-);
-
-vi.mock("node:child_process", async () => {
-  const actual = await vi.importActual<typeof import("node:child_process")>("node:child_process");
-  return { ...actual, spawn: spawnMock };
-});
-
-vi.mock("@/shared/processTree", () => ({
-  terminateChildProcessTree: vi.fn<(child: unknown) => void>(),
+const startMock = vi.hoisted(() => vi.fn<(...args: unknown[]) => unknown>());
+vi.mock("@/shared/native/providerTransportClient", () => ({
+  startProviderTransport: startMock,
 }));
 
 class FakeTransport implements MuseMspTransport {
-  readonly written: Array<MspRpcRequest | MspRpcNotification | MspRpcSuccess | MspRpcErrorFrame> =
-    [];
+  readonly written: MuseMspTransportCommand[] = [];
   listener: MuseMspTransportListener | undefined;
   disposed = false;
   writeBehavior: "ok" | "throw" = "ok";
@@ -37,7 +26,7 @@ class FakeTransport implements MuseMspTransport {
     this.listener = listener;
   }
 
-  write(message: MspRpcRequest | MspRpcNotification | MspRpcSuccess | MspRpcErrorFrame): void {
+  write(message: MuseMspTransportCommand): void {
     if (this.writeBehavior === "throw") throw new Error("stdin gone");
     this.written.push(message);
   }
@@ -47,7 +36,7 @@ class FakeTransport implements MuseMspTransport {
   }
 
   deliver(message: unknown): void {
-    this.listener?.onMessage(message);
+    this.listener?.onMessage({ classification: parseMspFrame(message).kind, raw: message });
   }
 }
 
@@ -64,22 +53,23 @@ describe("MuseMspClient", () => {
     const pending = client.initialize("poracode_probe", "1.0.0");
     expect(transport.written).toEqual([
       {
-        jsonrpc: "2.0",
-        id: 1,
+        msp: "request",
+        requestId: "msp-1",
         method: "initialize",
         params: { clientInfo: { name: "poracode_probe", version: "1.0.0" } },
+        timeoutMs: 1_000,
       },
     ]);
     transport.deliver({
       jsonrpc: "2.0",
-      id: 1,
+      id: "msp-1",
       result: {
         serverInfo: { name: "muse", version: "1.0.2" },
         schema: { fingerprint: "fp", version: 1 },
       },
     });
     await expect(pending).resolves.toMatchObject({ serverInfo: { name: "muse" } });
-    expect(transport.written.at(-1)).toEqual({ jsonrpc: "2.0", method: "initialized" });
+    expect(transport.written.at(-1)).toEqual({ msp: "notification", method: "initialized" });
     client.dispose();
   });
 
@@ -89,18 +79,19 @@ describe("MuseMspClient", () => {
     const pending = client.initialize("poracode_probe", "1.0.0", ["sessionMcp"]);
     expect(transport.written).toEqual([
       {
-        jsonrpc: "2.0",
-        id: 1,
+        msp: "request",
+        requestId: "msp-1",
         method: "initialize",
         params: {
           clientInfo: { name: "poracode_probe", version: "1.0.0" },
           capabilities: { requestedCapabilities: ["sessionMcp"] },
         },
+        timeoutMs: 1_000,
       },
     ]);
     transport.deliver({
       jsonrpc: "2.0",
-      id: 1,
+      id: "msp-1",
       result: {
         serverInfo: { name: "muse", version: "1.0.2" },
         schema: { fingerprint: "fp", version: 1 },
@@ -116,12 +107,14 @@ describe("MuseMspClient", () => {
     const client = new MuseMspClient(transport, 1_000);
     const pending = client.initialize("poracode", "1.0.0", undefined, { experimentalApi: true });
     expect(transport.written[0]).toMatchObject({
+      msp: "request",
+      requestId: "msp-1",
       method: "initialize",
       params: { capabilities: { experimentalApi: true } },
     });
     transport.deliver({
       jsonrpc: "2.0",
-      id: 1,
+      id: "msp-1",
       result: {
         serverInfo: { name: "muse", version: "1.4.25" },
         schema: { fingerprint: "fp", version: 1 },
@@ -137,10 +130,10 @@ describe("MuseMspClient", () => {
     const client = new MuseMspClient(transport, 1_000);
     const first = client.request("model/list");
     const second = client.request("session/list", { limit: 1 });
-    transport.deliver({ jsonrpc: "2.0", id: 2, result: { sessions: [] } });
+    transport.deliver({ jsonrpc: "2.0", id: "msp-2", result: { sessions: [] } });
     transport.deliver({
       jsonrpc: "2.0",
-      id: 1,
+      id: "msp-1",
       error: { code: -32600, message: "Not initialized", data: { kind: "notInitialized" } },
     });
     await expect(second).resolves.toEqual({ sessions: [] });
@@ -149,7 +142,7 @@ describe("MuseMspClient", () => {
     expect(failure as MspRpcError).toMatchObject({
       code: -32600,
       kind: "notInitialized",
-      requestId: 1,
+      requestId: "msp-1",
     });
     client.dispose();
   });
@@ -158,6 +151,7 @@ describe("MuseMspClient", () => {
     const transport = new FakeTransport();
     const client = new MuseMspClient(transport, 5);
     await expect(client.request("model/list")).rejects.toThrow(/timed out: model\/list/);
+    expect(transport.written).toContainEqual({ msp: "cancel", requestId: "msp-1" });
 
     const hanging = client.request("model/list");
     client.dispose();
@@ -230,7 +224,7 @@ describe("MuseMspClient", () => {
     });
     await vi.waitFor(() => {
       expect(transport.written).toContainEqual({
-        jsonrpc: "2.0",
+        msp: "respond",
         id: 41,
         result: { acknowledged: "approval/request" },
       });
@@ -245,7 +239,7 @@ describe("MuseMspClient", () => {
     transport.deliver({ jsonrpc: "2.0", id: 7, method: "userInput/request", params: {} });
     await vi.waitFor(() => {
       expect(transport.written).toContainEqual({
-        jsonrpc: "2.0",
+        msp: "respond",
         id: 7,
         error: { code: -32601, message: "Unknown method: userInput/request" },
       });
@@ -264,7 +258,7 @@ describe("MuseMspClient", () => {
       transport.deliver({ jsonrpc: "2.0", id: 9, method: "approval/request", params: {} });
       await vi.waitFor(() => {
         expect(transport.written).toContainEqual({
-          jsonrpc: "2.0",
+          msp: "respond",
           id: 9,
           error: { code: -32603, message: "Handler failed for approval/request" },
         });
@@ -296,9 +290,10 @@ class FakeStdin extends EventEmitter {
 }
 
 class FakeChildProcess extends EventEmitter {
-  stdout = new FakeStdio();
+  messages = new FakeStdio();
   stderr = new FakeStdio();
   stdin = new FakeStdin();
+  requestMessages = new PassThrough({ objectMode: true });
   exitCode: number | null = null;
   killed = false;
 }
@@ -309,63 +304,61 @@ describe("spawnMuseServeHost", () => {
 
   it("spawns the serve host with piped stdio on posix", async () => {
     const child = new FakeChildProcess();
-    spawnMock.mockReturnValue(child);
+    startMock.mockResolvedValue({ child, ready: Promise.resolve() });
     const hosted = await spawnMuseServeHost(posix, {
       executablePath: "/usr/bin/muse",
       serveArgs: ["serve", "--no-session-log", "--trust-workspace"],
       label: "[test]",
     });
-    expect(spawnMock).toHaveBeenCalledWith(
-      // The resolved executable path wins over the bare binary name.
-      "/usr/bin/muse",
-      ["serve", "--no-session-log", "--trust-workspace"],
-      expect.objectContaining({ stdio: ["pipe", "pipe", "pipe"], shell: false, windowsHide: true }),
+    expect(startMock).toHaveBeenCalledWith(
+      MUSE_TRANSPORT,
+      expect.objectContaining({
+        command: "/usr/bin/muse",
+        args: ["serve", "--no-session-log", "--trust-workspace"],
+      }),
     );
     expect(hosted.transport).toBeInstanceOf(MuseMspStdioTransport);
   });
 
   it("keeps durable hosts in the project while probes stay isolated", async () => {
     const child = new FakeChildProcess();
-    spawnMock.mockReturnValue(child);
+    startMock.mockResolvedValue({ child, ready: Promise.resolve() });
     await spawnMuseServeHost(posix, {
       executablePath: "/usr/bin/muse",
       serveArgs: ["serve"],
       isolateCwd: false,
     });
-    expect(spawnMock).toHaveBeenLastCalledWith(
-      "/usr/bin/muse",
-      ["serve"],
-      expect.objectContaining({ cwd: "/tmp/proj" }),
+    expect(startMock).toHaveBeenLastCalledWith(
+      MUSE_TRANSPORT,
+      expect.objectContaining({ command: "/usr/bin/muse", args: ["serve"], cwd: "/tmp/proj" }),
     );
 
     await spawnMuseServeHost(posix, {
       executablePath: "/usr/bin/muse",
       serveArgs: ["serve", "--no-session-log"],
     });
-    const options = spawnMock.mock.calls.at(-1)?.[2] as { cwd?: string };
-    expect(options.cwd).not.toBe("/tmp/proj");
+    const launch = startMock.mock.calls.at(-1)?.[1] as { cwd?: string };
+    expect(launch.cwd).not.toBe("/tmp/proj");
   });
 
   it("routes through the WSL login shell on wsl locations", async () => {
     const child = new FakeChildProcess();
-    spawnMock.mockReturnValue(child);
+    startMock.mockResolvedValue({ child, ready: Promise.resolve() });
     await spawnMuseServeHost(wsl, {
       executablePath: "/home/demo/.local/bin/muse",
       serveArgs: ["serve", "--no-session-log", "--trust-workspace"],
       label: "[test]",
     });
-    const [command, args] = spawnMock.mock.calls.at(-1) as [string, string[]];
-    expect(command).toMatch(/wsl\.exe$/i);
-    expect(args.join(" ")).toContain("muse");
-    expect(args.join(" ")).toContain("serve");
+    const launch = startMock.mock.calls.at(-1)?.[1] as { command: string; args: string[] };
+    expect(launch.command).toMatch(/wsl\.exe$/i);
+    expect(launch.args.join(" ")).toContain("muse");
+    expect(launch.args.join(" ")).toContain("serve");
   });
 
   it("rejects when the host exits immediately", async () => {
     const child = new FakeChildProcess();
     child.exitCode = 1;
-    spawnMock.mockReturnValue(child);
-    const terminate = vi.mocked(terminateChildProcessTree);
-    terminate.mockClear();
+    startMock.mockResolvedValue({ child, ready: Promise.resolve() });
     await expect(
       spawnMuseServeHost(posix, {
         executablePath: "/usr/bin/muse",
@@ -373,6 +366,5 @@ describe("spawnMuseServeHost", () => {
         label: "[test]",
       }),
     ).rejects.toThrow(/exited before handshake/);
-    expect(terminate).toHaveBeenCalled();
   });
 });

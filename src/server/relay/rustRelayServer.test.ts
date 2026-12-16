@@ -5,7 +5,7 @@ import { afterEach, describe, expect, it } from "vitest";
 import {
   parseRelayReadyLine,
   relayServerArguments,
-  resolveRelayLaunchPlan,
+  requireRelayBinary,
   spawnRustRelayServer,
 } from "./rustRelayServer";
 
@@ -97,28 +97,13 @@ describe("parseRelayReadyLine", () => {
   });
 });
 
-describe("resolveRelayLaunchPlan", () => {
-  it("falls back to the Node relay when no binary is staged", () => {
-    expect(resolveRelayLaunchPlan({}, () => undefined)).toEqual({ kind: "node" });
+describe("requireRelayBinary", () => {
+  it("refuses a missing native relay", () => {
+    expect(() => requireRelayBinary(() => undefined)).toThrow("poracode-relay is required");
   });
 
-  it("uses the resolved Rust binary when one is staged", () => {
-    expect(resolveRelayLaunchPlan({}, () => "/staged/poracode-relay")).toEqual({
-      kind: "rust",
-      binaryPath: "/staged/poracode-relay",
-    });
-  });
-
-  it("forces the Node relay when PORACODE_RELAY_USE_NODE=1", () => {
-    expect(
-      resolveRelayLaunchPlan({ PORACODE_RELAY_USE_NODE: "1" }, () => "/staged/poracode-relay"),
-    ).toEqual({ kind: "node" });
-  });
-
-  it("ignores other PORACODE_RELAY_USE_NODE values", () => {
-    expect(
-      resolveRelayLaunchPlan({ PORACODE_RELAY_USE_NODE: "0" }, () => "/staged/poracode-relay"),
-    ).toEqual({ kind: "rust", binaryPath: "/staged/poracode-relay" });
+  it("launches only the resolved Rust binary", () => {
+    expect(requireRelayBinary(() => "/staged/poracode-relay")).toBe("/staged/poracode-relay");
   });
 });
 

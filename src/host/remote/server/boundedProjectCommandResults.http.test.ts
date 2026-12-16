@@ -1,3 +1,5 @@
+import { startManagedTestWriter } from "@/host/db/nativeWriter.testFixtures";
+import { closeAsyncDatabaseWrites } from "@/host/db/asyncWrites";
 import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -11,8 +13,9 @@ import {
   remoteProjectSchema,
 } from "@/shared/remote";
 import type { Project, RemoteThreadCommand } from "@/shared/contracts";
-import { closeDatabase, dbGetProject, dbUpsertProject, initDatabase } from "@/host/db";
-import { getSqlite } from "@/host/db/connection";
+import { closeDatabase, dbGetProject, dbSetProjectLastDraftConfig } from "@/host/db";
+import { dbUpsertProject } from "@/host/db/projectWrites.testFixtures";
+import { initDatabase, getSqlite } from "@/host/db/connection";
 import {
   createClosedDatabaseTemplate,
   type ClosedDatabaseTemplate,
@@ -22,7 +25,7 @@ import {
   RemoteAccessServer,
   type RemoteAccessServerInfo,
   type RemoteAccessServerOptions,
-} from "../RemoteAccessServer";
+} from "../RemoteAccessServer.testFixtures";
 import type { BufferedSupervisorEvent } from "./context";
 
 /**
@@ -172,6 +175,7 @@ describe.skipIf(!sqliteAvailable)("bounded project-command results over real HTT
   });
 
   async function startServer(options: Partial<RemoteAccessServerOptions> = {}): Promise<void> {
+    await startManagedTestWriter(join(dir, "state.sqlite"));
     server = new RemoteAccessServer({
       truncateThreadRuntime: () => {},
       appVersion: "1.0.0",
@@ -229,6 +233,7 @@ describe.skipIf(!sqliteAvailable)("bounded project-command results over real HTT
 
   afterEach(async () => {
     await Promise.all(servers.splice(0).map((instance) => instance.dispose()));
+    await closeAsyncDatabaseWrites();
     closeDatabase();
     rmSync(dir, { recursive: true, force: true });
     delete process.env.PORACODE_BETTER_SQLITE3_NATIVE_BINDING;
@@ -498,9 +503,7 @@ describe.skipIf(!sqliteAvailable)("bounded project-command results over real HTT
 
     // Restore the unrelated row: the same declared mutation now succeeds and
     // the undeclared socket receives the truthful full event.
-    getSqlite()
-      .prepare("UPDATE projects SET last_draft_config = NULL WHERE id = 'project-2'")
-      .run();
+    await dbSetProjectLastDraftConfig("project-2", null);
     const ok = await postCommand(
       { kind: "update", projectId: "project-1", patch: { name: "Committed name 2" } },
       { commandId: "bounded-project-fault-2", bounded: true },

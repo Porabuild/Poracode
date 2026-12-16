@@ -1,35 +1,16 @@
 import { homedir, tmpdir } from "node:os";
-import { EventEmitter } from "node:events";
-import { PassThrough } from "node:stream";
 import { chmodSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { afterAll, beforeEach, describe, expect, it, vi } from "vitest";
 import type { ProjectLocation } from "@/shared/contracts";
 
-const execFileAsyncMock = vi.hoisted(() =>
-  vi.fn<(...args: unknown[]) => Promise<{ stdout: string; stderr?: string }>>(),
+const runNativeCommandMock = vi.hoisted(() =>
+  vi.fn<typeof import("@/shared/native/runNativeCommand").runNativeCommand>(),
 );
-const spawnMock = vi.hoisted(() =>
-  vi.fn<
-    (
-      command: string,
-      args: string[],
-      options: Record<string, unknown>,
-    ) => import("node:child_process").ChildProcess
-  >(),
-);
-
-vi.mock("node:child_process", async () => {
-  const actual = await vi.importActual<typeof import("node:child_process")>("node:child_process");
-  const { promisify } = require("node:util") as typeof import("node:util");
-  return {
-    ...actual,
-    spawn: spawnMock,
-    execFile: Object.assign(vi.fn(), {
-      [promisify.custom]: execFileAsyncMock,
-    }),
-  };
-});
+vi.mock("@/shared/native/runNativeCommand", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/shared/native/runNativeCommand")>()),
+  runNativeCommand: runNativeCommandMock,
+}));
 
 import {
   buildAgentCommand,
@@ -55,7 +36,7 @@ describe.skipIf(process.platform === "win32")("POSIX login shell wrappers", () =
 
   beforeEach(() => {
     vi.clearAllMocks();
-    spawnMock.mockReset();
+    runNativeCommandMock.mockReset();
     clearExecutablePathCache();
     process.env.SHELL = "/bin/zsh";
   });
@@ -69,7 +50,7 @@ describe.skipIf(process.platform === "win32")("POSIX login shell wrappers", () =
   });
 
   it("resolves binaries through the user's login shell on POSIX", async () => {
-    execFileAsyncMock.mockResolvedValue({
+    runNativeCommandMock.mockResolvedValue({
       stdout: "direnv: loading ~/.envrc\n/Users/demo/.local/bin/claude\n",
       stderr: "",
     });
@@ -78,13 +59,12 @@ describe.skipIf(process.platform === "win32")("POSIX login shell wrappers", () =
       "/Users/demo/.local/bin/claude",
     );
 
-    expect(execFileAsyncMock).toHaveBeenCalledWith(
+    expect(runNativeCommandMock).toHaveBeenCalledWith(
       "/bin/zsh",
       expectedShellArgs("command -v 'claude'"),
       expect.objectContaining({
         cwd: homedir(),
         timeout: 5_000,
-        windowsHide: true,
       }),
     );
   });
@@ -98,7 +78,7 @@ describe.skipIf(process.platform === "win32")("POSIX login shell wrappers", () =
   });
 
   it("spawns absolute binary paths directly with the user's captured shell env", async () => {
-    execFileAsyncMock.mockResolvedValue({
+    runNativeCommandMock.mockResolvedValue({
       stdout: [
         "claude\t/Users/demo/.local/bin/claude",
         "__PORACODE_ENV_BEGIN__",
@@ -138,12 +118,14 @@ describe.skipIf(process.platform === "win32")("POSIX login shell wrappers", () =
     const now = Date.now();
     const clock = vi.spyOn(Date, "now").mockReturnValue(now);
     try {
-      execFileAsyncMock.mockResolvedValueOnce({
+      runNativeCommandMock.mockResolvedValueOnce({
         stdout: `${binary}\t${executable}\n__PORACODE_ENV_BEGIN__\nPATH=${root}:/usr/bin:/bin\n`,
+        stderr: "",
       });
       await primeExecutablePathCache([binary]);
-      execFileAsyncMock.mockResolvedValueOnce({
+      runNativeCommandMock.mockResolvedValueOnce({
         stdout: "__PORACODE_ENV_BEGIN__\nPATH=/project-node/bin:/usr/bin:/bin\n",
+        stderr: "",
       });
       await primeProjectShellEnv(posixProject.path);
       clock.mockReturnValue(now + 61_000);
@@ -166,7 +148,7 @@ describe.skipIf(process.platform === "win32")("POSIX login shell wrappers", () =
   });
 
   it("shell-wraps launches that opt out of absolute binary direct spawn", async () => {
-    execFileAsyncMock.mockResolvedValue({
+    runNativeCommandMock.mockResolvedValue({
       stdout: [
         "opencode\t/Users/demo/.opencode/bin/opencode",
         "__PORACODE_ENV_BEGIN__",
@@ -197,7 +179,7 @@ describe.skipIf(process.platform === "win32")("POSIX login shell wrappers", () =
     const project = "/Users/demo/project";
 
     // First call: homedir-scoped prime. PATH carries the user's *default* node.
-    execFileAsyncMock.mockResolvedValueOnce({
+    runNativeCommandMock.mockResolvedValueOnce({
       stdout: [
         "claude\t/Users/demo/.local/bin/claude",
         "__PORACODE_ENV_BEGIN__",
@@ -209,7 +191,7 @@ describe.skipIf(process.platform === "win32")("POSIX login shell wrappers", () =
 
     // Second call: project-scoped prime. The shell stood in the project root,
     // so the user's version manager swapped to the project-pinned node (24).
-    execFileAsyncMock.mockResolvedValueOnce({
+    runNativeCommandMock.mockResolvedValueOnce({
       stdout: [
         "__PORACODE_ENV_BEGIN__",
         "PATH=/Users/demo/.local/share/fnm/node-versions/v24.13.1/installation/bin:/usr/bin:/bin",
@@ -237,14 +219,14 @@ describe.skipIf(process.platform === "win32")("POSIX login shell wrappers", () =
     });
 
     // The project-scoped probe must have been invoked with cwd=project.
-    const projectCall = execFileAsyncMock.mock.calls.find(
+    const projectCall = runNativeCommandMock.mock.calls.find(
       (call) => (call[2] as { cwd?: string })?.cwd === project,
     );
     expect(projectCall).toBeDefined();
   });
 
   it("falls back to the homedir-scoped prime when the project has not been primed", async () => {
-    execFileAsyncMock.mockResolvedValueOnce({
+    runNativeCommandMock.mockResolvedValueOnce({
       stdout: [
         "claude\t/Users/demo/.local/bin/claude",
         "__PORACODE_ENV_BEGIN__",
@@ -264,23 +246,8 @@ describe.skipIf(process.platform === "win32")("POSIX login shell wrappers", () =
     expect(spec.env?.PATH).toBe("/opt/homebrew/bin:/usr/bin:/bin");
   });
 
-  it("runs CLI auth probes via direct spawn", async () => {
-    spawnMock.mockImplementationOnce(() => {
-      const stdout = new PassThrough();
-      const stderr = new PassThrough();
-      const child = Object.assign(new EventEmitter(), {
-        stdout,
-        stderr,
-        pid: undefined,
-        killed: false,
-      }) as unknown as import("node:child_process").ChildProcess;
-      queueMicrotask(() => {
-        stdout.end("Authenticated\n");
-        stderr.end();
-        child.emit("close", 0);
-      });
-      return child;
-    });
+  it("runs CLI auth probes through the native command helper", async () => {
+    runNativeCommandMock.mockResolvedValue({ stdout: "Authenticated\n", stderr: "" });
 
     const probe = cliSubcommandAuthProbe(["auth", "status"]);
 
@@ -291,15 +258,11 @@ describe.skipIf(process.platform === "win32")("POSIX login shell wrappers", () =
       }),
     ).resolves.toBe("authenticated");
 
-    expect(spawnMock).toHaveBeenCalledWith(
+    expect(runNativeCommandMock).toHaveBeenCalledWith(
       "/Users/demo/.nvm/versions/node/v24/bin/claude",
       ["auth", "status"],
       expect.objectContaining({
         cwd: "/Users/demo/project",
-        detached: true,
-        shell: false,
-        stdio: ["ignore", "pipe", "pipe"],
-        windowsHide: true,
       }),
     );
   });

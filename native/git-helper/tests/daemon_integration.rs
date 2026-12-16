@@ -182,7 +182,7 @@ fn lists_directories_without_git_and_refuses_traversal() {
     let mut stdin = child.stdin.take().expect("stdin");
     let mut stdout = BufReader::new(child.stdout.take().expect("stdout"));
     for (id, path) in ["", "dir2", "..", "dir2/../empty"].iter().enumerate() {
-        writeln!(stdin, "{}", serde_json::json!({"protocolVersion":5,"id":id,"kind":"listTree","rootPath":fixture.path,"directoryPath":path,"timeoutMs":10_000})).expect("request");
+        writeln!(stdin, "{}", serde_json::json!({"protocolVersion": GIT_HELPER_PROTOCOL_VERSION,"id":id,"kind":"listTree","rootPath":fixture.path,"directoryPath":path,"timeoutMs":10_000})).expect("request");
         stdin.flush().expect("flush");
         let mut line = String::new();
         stdout.read_line(&mut line).expect("line");
@@ -251,7 +251,7 @@ fn concurrent_tree_requests_keep_ids_and_child_presence_isolated() {
                 stdin,
                 "{}",
                 serde_json::json!({
-                    "protocolVersion": 5, "id": id, "kind": "listTree",
+                    "protocolVersion": GIT_HELPER_PROTOCOL_VERSION, "id": id, "kind": "listTree",
                     "rootPath": root, "directoryPath": "", "timeoutMs": 10_000,
                 })
             )
@@ -400,7 +400,7 @@ fn native_status_succeeds_without_git_in_path() {
     let mut stdin = child.stdin.take().expect("stdin");
     let mut stdout = BufReader::new(child.stdout.take().expect("stdout"));
     for detail in ["full", "summary"] {
-        writeln!(stdin, "{}", serde_json::json!({"protocolVersion":5,"id":1,"kind":"statusBatch","paths":[repo],"detail":detail})).expect("write");
+        writeln!(stdin, "{}", serde_json::json!({"protocolVersion": GIT_HELPER_PROTOCOL_VERSION,"id":1,"kind":"statusBatch","paths":[repo],"detail":detail})).expect("write");
         stdin.flush().expect("flush");
         let mut line = String::new();
         stdout.read_line(&mut line).expect("response");
@@ -449,7 +449,7 @@ fn walk_lists_symlinks_as_files_without_traversing_targets() {
         .expect("spawn daemon");
     let mut stdin = child.stdin.take().expect("stdin");
     let request = serde_json::json!({
-        "protocolVersion": 5,
+        "protocolVersion": GIT_HELPER_PROTOCOL_VERSION,
         "id": 1,
         "kind": "searchTree",
         "rootPath": root,
@@ -535,7 +535,7 @@ fn serves_parallel_worktree_batches_and_search_indexes() {
 
     // 1. Summary batch
     let summary_req = serde_json::json!({
-        "protocolVersion": 5,
+        "protocolVersion": GIT_HELPER_PROTOCOL_VERSION,
         "id": 1,
         "kind": "statusBatch",
         "paths": paths,
@@ -559,7 +559,7 @@ fn serves_parallel_worktree_batches_and_search_indexes() {
 
     // 2. Full batch
     let full_req = serde_json::json!({
-        "protocolVersion": 5,
+        "protocolVersion": GIT_HELPER_PROTOCOL_VERSION,
         "id": 2,
         "kind": "statusBatch",
         "paths": paths,
@@ -580,7 +580,7 @@ fn serves_parallel_worktree_batches_and_search_indexes() {
 
     // 3. searchTree (fuzzy + literal ranking)
     let search_tree_req = serde_json::json!({
-        "protocolVersion": 5,
+        "protocolVersion": GIT_HELPER_PROTOCOL_VERSION,
         "id": 3,
         "kind": "searchTree",
         "rootPath": paths[0],
@@ -607,7 +607,7 @@ fn serves_parallel_worktree_batches_and_search_indexes() {
 
     // 4. searchFiles
     let search_files_req = serde_json::json!({
-        "protocolVersion": 5,
+        "protocolVersion": GIT_HELPER_PROTOCOL_VERSION,
         "id": 4,
         "kind": "searchFiles",
         "rootPath": paths[0],
@@ -633,7 +633,7 @@ fn serves_parallel_worktree_batches_and_search_indexes() {
     // rather than falsely reporting `isRepo: false`!
     fs::write(repo_b.join(".git/index"), b"corrupt-index-bytes").expect("corrupt index");
     let corrupt_req = serde_json::json!({
-        "protocolVersion": 5,
+        "protocolVersion": GIT_HELPER_PROTOCOL_VERSION,
         "id": 6,
         "kind": "statusBatch",
         "paths": [paths[1], paths[2]],

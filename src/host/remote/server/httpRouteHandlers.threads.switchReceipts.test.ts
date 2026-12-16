@@ -1,3 +1,5 @@
+import { startNativeTestWriter } from "@/host/db/nativeWriter.testFixtures";
+import { closeAsyncDatabaseWrites } from "@/host/db/asyncWrites";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -15,10 +17,12 @@ import {
   REMOTE_RUNTIME_PROCEDURE_PATH,
   REMOTE_RUNTIME_START_PATH,
 } from "@/shared/remote/protocol";
-import { closeDatabase, initDatabase } from "@/host/db";
-import { getSqlite } from "@/host/db/connection";
-import { dbGetThread, dbUpsertProject, dbUpsertThread } from "@/host/db/projectsThreads";
-import { persistThreadStateEvent } from "./threadStatePersistence";
+import { closeDatabase } from "@/host/db";
+import { initDatabase, getSqlite } from "@/host/db/connection";
+import { dbGetThread } from "@/host/db/projectsThreads.testFixtures";
+import { dbUpsertThread } from "@/host/db/threadWrites.testFixtures";
+import { dbUpsertProject } from "@/host/db/projectWrites.testFixtures";
+import { persistThreadStateEvent } from "./threadStatePersistence.testFixtures";
 import {
   createClosedDatabaseTemplate,
   type ClosedDatabaseTemplate,
@@ -28,7 +32,7 @@ import {
   RemoteAccessServer,
   type RemoteAccessServerInfo,
   type RemoteAccessServerOptions,
-} from "../RemoteAccessServer";
+} from "../RemoteAccessServer.testFixtures";
 import { SupervisorClient } from "@/host/supervisor/SupervisorClient";
 
 /**
@@ -100,6 +104,7 @@ describe.skipIf(!sqliteAvailable).each(["/api/threads/start", "/api/git/call"])(
       dir = mkdtempSync(join(tmpdir(), "poracode-switch-receipts-"));
       template ??= createClosedDatabaseTemplate(nativeBindingEnv);
       initDatabase(template.copyInto(dir));
+      await startNativeTestWriter(join(dir, "state.sqlite"));
       dbUpsertProject(
         {
           id: "project-1",
@@ -133,6 +138,7 @@ describe.skipIf(!sqliteAvailable).each(["/api/threads/start", "/api/git/call"])(
 
     afterEach(async () => {
       await server.dispose();
+      await closeAsyncDatabaseWrites();
       closeDatabase();
       rmSync(dir, { recursive: true, force: true });
       delete process.env.PORACODE_BETTER_SQLITE3_NATIVE_BINDING;
@@ -239,8 +245,10 @@ describe.skipIf(!sqliteAvailable).each(["/api/threads/start", "/api/git/call"])(
           return { threadId: GUI } as never;
         });
         expect((await post("switch-retired", body)).status).toBe(200);
+        await closeAsyncDatabaseWrites();
         closeDatabase();
         initDatabase(join(dir, "state.sqlite"));
+        await startNativeTestWriter(join(dir, "state.sqlite"));
         expect(dbGetThread(GUI)).toMatchObject({ agentKind, config, sessionRef });
         const reopen = await fetch(
           new URL(
@@ -426,8 +434,10 @@ describe.skipIf(!sqliteAvailable).each(["/api/threads/start", "/api/git/call"])(
       });
       expect(catalog.status).toBe(200);
       expect(JSON.stringify(await catalog.json())).toContain("target-session");
+      await closeAsyncDatabaseWrites();
       closeDatabase();
       initDatabase(join(dir, "state.sqlite"));
+      await startNativeTestWriter(join(dir, "state.sqlite"));
       expect(dbGetThread(GUI)).toMatchObject({
         id: GUI,
         agentKind: "target-fixture",
@@ -491,6 +501,7 @@ describe.skipIf(!sqliteAvailable)(
       dir = mkdtempSync(join(tmpdir(), "poracode-switch-deadlock-"));
       template ??= createClosedDatabaseTemplate(nativeBindingEnv);
       initDatabase(template.copyInto(dir));
+      await startNativeTestWriter(join(dir, "state.sqlite"));
       dbUpsertProject(
         {
           id: "project-1",
@@ -551,6 +562,7 @@ describe.skipIf(!sqliteAvailable)(
     afterEach(async () => {
       await server.dispose();
       await coordinator.dispose();
+      await closeAsyncDatabaseWrites();
       closeDatabase();
       rmSync(dir, { recursive: true, force: true });
       delete process.env.PORACODE_BETTER_SQLITE3_NATIVE_BINDING;

@@ -8,18 +8,20 @@ import type { EnvironmentProxyLegs } from "./environmentProxyLegs";
 
 /** Owns parent file-grant authority and lifetime; data-plane proxy legs remain in the gateway. */
 export class EnvironmentMediaGrants {
-  private readonly grants = new PlaybackGrants<{
+  private readonly grants: PlaybackGrants<{
     environmentId: string;
     generation: number;
     childDesktopId: string;
     childTicket: string;
     attachment: boolean;
-  }>();
+  }>;
   constructor(
     private readonly authority: EnvironmentProxySessionAuthority,
     private readonly targetFor: (environmentId: string) => EnvironmentProxyTarget,
     private readonly legs: EnvironmentProxyLegs,
-  ) {}
+  ) {
+    this.grants = new PlaybackGrants(authority);
+  }
   read(ticket: string) {
     return this.grants.read(ticket);
   }
@@ -54,7 +56,7 @@ export class EnvironmentMediaGrants {
     if (current.sessionId !== session.sessionId) throw this.invalidMediaTicket();
     let ticket = "";
     const onInvalidation = () => this.grants.release(ticket, session.sessionId);
-    const result = this.grants.issue(
+    const result = await this.grants.issue(
       {
         environmentId: input.environmentId,
         generation: target.generation,
@@ -87,7 +89,7 @@ export class EnvironmentMediaGrants {
       input.parentAccessToken,
       ENVIRONMENT_USE_SCOPES,
     );
-    const grant = this.grants.read(input.ticket);
+    const grant = await this.grants.read(input.ticket);
     if (grant.sessionId !== session.sessionId || grant.value.environmentId !== input.environmentId)
       throw this.invalidMediaTicket();
     const target = this.targetFor(input.environmentId);
@@ -129,7 +131,7 @@ export class EnvironmentMediaGrants {
     grantSignal?: AbortSignal,
   ) {
     const leg = this.legs.begin(sessionId, target.environmentId, target);
-    const leases = this.legs.admit(sessionId, "bulk", leg);
+    const leases = await this.legs.admit(sessionId, "bulk", leg);
     const abort = () => leg.controller.abort();
     grantSignal?.addEventListener("abort", abort, { once: true });
     if (grantSignal?.aborted) abort();
@@ -138,7 +140,6 @@ export class EnvironmentMediaGrants {
       return await readChildMediaLease({
         port: target.remotePort,
         ticket: mediaTicketSchema.parse(ticket),
-        agent: this.legs.agentFor(target),
         signal: leg.controller.signal,
       });
     } finally {

@@ -1,10 +1,18 @@
-import { fork, type ChildProcess } from "node:child_process";
+import {
+  launchFramedFixture,
+  sendFramedFixture,
+  managedSupervisorPrelude,
+} from "@/shared/ipc/transport/framedProcess.testFixtures";
+import { hostServiceCapabilities } from "@/shared/hostControlProtocol";
+import { HostOwnerController } from "./ownership/HostOwnerController";
+import { DESKTOP_HOST_CONTROL_VERSION } from "@/shared/desktopHostControl";
+import type { ChildProcess } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import { existsSync } from "node:fs";
 import { once } from "node:events";
 import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join, resolve } from "node:path";
+import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import {
   BACKEND_HOST_PROTOCOL_VERSION,
@@ -20,6 +28,7 @@ import { sqliteAvailable } from "@/host/db/runtimeItems.testFixtures";
  * release it only when its runtime disposes. */
 describe("backend child data custody fence (forked entry)", () => {
   let root: string;
+  let owner: HostOwnerController | undefined;
   let children: ChildProcess[] = [];
 
   beforeEach(async () => {
@@ -33,18 +42,13 @@ describe("backend child data custody fence (forked entry)", () => {
         await once(child, "exit");
       }
     }
+    await owner?.close();
+    owner = undefined;
     await rm(root, { recursive: true, force: true });
   });
 
   function launch(): ChildProcess {
-    const child = fork(resolve("src/backend/index.ts"), [], {
-      execArgv: [
-        "--disable-warning=ExperimentalWarning",
-        "--import",
-        resolve("src/backend/backendChildProcessRegister.mjs"),
-      ],
-      stdio: ["ignore", "pipe", "pipe", "ipc"],
-    });
+    const child = launchFramedFixture("src/backend/index.ts");
     children.push(child);
     child.stderr?.on("data", (chunk) => {
       process.stderr.write(`[backend-child] ${String(chunk)}`);
@@ -53,7 +57,7 @@ describe("backend child data custody fence (forked entry)", () => {
   }
 
   function send(child: ChildProcess, request: BackendHostRequest): Promise<BackendHostReply> {
-    child.send(request);
+    sendFramedFixture(child, request);
     return new Promise<BackendHostReply>((resolveReply, rejectReply) => {
       const onMessage = (message: unknown): void => {
         const reply = message as BackendHostReply;
@@ -70,11 +74,14 @@ describe("backend child data custody fence (forked entry)", () => {
   it.skipIf(!sqliteAvailable || process.platform === "win32")(
     "holds the data fence while initialized and releases it on dispose",
     async () => {
-      const fencePath = `${root}.host-data.sqlite`;
+      owner = HostOwnerController.acquire(join(root, "profile"), "desktop");
+      const { paths, lease } = await owner.initialize({ mode: "session-only" });
+      const fencePath = lease.paths.dataFencePath;
       const supervisorPath = join(root, "supervisor.cjs");
       await writeFile(
         supervisorPath,
-        'process.on("message",request=>process.send({replyTo:request.id,ok:true,data:process.pid}));setInterval(()=>{},1000);',
+        managedSupervisorPrelude +
+          "channel.onMessage(request=>channel.send({replyTo:request.id,ok:true,data:process.pid}));setInterval(()=>{},1000);",
       );
       const child = launch();
       const initializeReply = await send(child, {
@@ -82,11 +89,17 @@ describe("backend child data custody fence (forked entry)", () => {
         id: "init-1",
         operation: "initialize",
         payload: {
-          baseDir: root,
-          dbPath: join(root, "state.sqlite"),
+          baseDir: paths.baseDir,
+          dbPath: paths.dbPath,
           desktop: {
             channel: "stable",
-            settingsPath: join(root, "settings.json"),
+            settingsPath: paths.settingsPath,
+            hostCapabilities: hostServiceCapabilities(),
+            localControl: {
+              version: DESKTOP_HOST_CONTROL_VERSION,
+              profileNamespace: lease.paths.profileNamespace,
+              ownerGeneration: lease.generation,
+            },
             dataFencePath: fencePath,
           },
           supervisor: {
@@ -99,7 +112,7 @@ describe("backend child data custody fence (forked entry)", () => {
           },
         },
       });
-      expect(initializeReply.ok).toBe(true);
+      expect(initializeReply).toMatchObject({ ok: true });
       expect(existsSync(fencePath)).toBe(true);
 
       // The child holds the fence for its lifetime: a second acquirer is refused.

@@ -1,3 +1,4 @@
+import type { NotificationLookup, NotificationInfo } from "../notificationInfo";
 import type { ThreadAttention, ThreadStatus } from "@/shared/contracts";
 import { threadAttentionStatus } from "@/shared/threadAttention";
 import type { SupervisorEvent } from "@/shared/ipc";
@@ -26,7 +27,7 @@ import { PushWorkScope, type PushScheduler } from "./PushWorkScope";
 export type { PushScheduler } from "./PushWorkScope";
 import {
   pushRegistrationIdentity,
-  type PushRegistrationStore,
+  type PushTokenRef,
   type StoredPushRegistration,
 } from "./PushRegistrationStore";
 import { pushCollapseId, pushPayloadRouting } from "./pushRouting";
@@ -64,14 +65,13 @@ function alertCategory(status: ThreadStatus): "done" | "needsAttention" | "error
 const DEBOUNCE_MS = 3_000;
 
 export interface PushCoordinatorOptions {
-  readonly store: PushRegistrationStore;
+  readonly store: {
+    list(): StoredPushRegistration[];
+    getExact(sent: StoredPushRegistration): StoredPushRegistration | undefined;
+    removeToken(sent: StoredPushRegistration, ref: PushTokenRef): void | Promise<void>;
+  };
   readonly sendPush: SendPush;
-  readonly getThreads: () => ReadonlyArray<{
-    readonly id: string;
-    readonly title: string;
-    readonly projectId: string;
-  }>;
-  readonly getProjects: () => ReadonlyArray<{ readonly id: string; readonly name: string }>;
+  readonly getThreadInfo: NotificationLookup;
   readonly getSettings: () => { readonly redactContent: boolean; readonly enabled: boolean };
   /** Fixed Live Activity attributes for push-to-start. */
   readonly getAttributes?: () => DesktopSessionAttributes;
@@ -105,6 +105,7 @@ export class PushCoordinator {
   private readonly liveState = new Map<string, DeviceLiveState>();
   private readonly work: PushWorkScope;
   private readonly now: () => number;
+  private labelsTail: Promise<void> | undefined;
 
   constructor(private readonly options: PushCoordinatorOptions) {
     this.work = new PushWorkScope(options.sendPush, options.scheduler);
@@ -123,11 +124,38 @@ export class PushCoordinator {
     if (this.work.closed) return;
     if (event.type !== "thread-state") return;
     if (!this.options.getSettings().enabled) return;
-    if (!this.work.closed) this.handleThreadState(event);
+    const now = this.now();
+    const lookup = this.options.getSettings().redactContent
+      ? null
+      : this.options.getThreadInfo(event.threadId);
+    if (!this.labelsTail && !(lookup instanceof Promise)) {
+      this.handleThreadState(event, lookup, now);
+      return;
+    }
+    // Apply state transitions in admission order even when a later title
+    // resolves first. Revocation or redaction during a read takes effect here.
+    const previous = this.labelsTail;
+    const dispatch = Promise.all([previous, Promise.resolve(lookup).catch(() => null)])
+      .then(([, info]) => {
+        if (this.work.closed) return;
+        const settings = this.options.getSettings();
+        if (settings.enabled)
+          this.handleThreadState(event, settings.redactContent ? null : info, now);
+      })
+      .catch((error) => console.error("[push] transition failed", error));
+    this.labelsTail = dispatch;
+    this.work.run(async () => {
+      await dispatch;
+      if (this.labelsTail === dispatch) this.labelsTail = undefined;
+    });
   }
 
-  private handleThreadState(event: Extract<SupervisorEvent, { type: "thread-state" }>): void {
-    const now = this.now();
+  private handleThreadState(
+    event: Extract<SupervisorEvent, { type: "thread-state" }>,
+    info: NotificationInfo,
+    now: number,
+  ): void {
+    const title = info?.title ?? GENERIC_ALERT_TITLE;
     const status = threadAttentionStatus(event.status, event.attention);
     const previous = this.lastStateByThread.get(event.threadId);
     const prevStatus = previous
@@ -141,11 +169,10 @@ export class PushCoordinator {
     const hadAnyActive = this.activeThreads.size > 0;
     const existing = this.activeThreads.get(event.threadId);
     if (ACTIVE_STATUSES.has(event.status)) {
-      const info = this.threadInfo(event.threadId);
       this.activeThreads.set(event.threadId, {
         threadId: event.threadId,
-        title: info.title,
-        project: info.project,
+        title,
+        project: info?.project ?? "",
         status,
         startedAt: existing?.startedAt ?? now,
         lastActiveAt: now,
@@ -180,12 +207,12 @@ export class PushCoordinator {
 
     // iOS: ordinary alert pushes on attention / terminal transitions.
     if (changed && !suppressNotification && ALERT_STATUSES.has(status)) {
-      this.work.run(() => this.sendAlertPushes(event.threadId, status));
+      this.work.run(() => this.sendAlertPushes(event.threadId, status, title));
     }
 
     // Android: per-thread replaceable status notification (no Live Activity).
     if (changed) {
-      this.handleAndroidTransition(event.threadId, status, suppressNotification);
+      this.handleAndroidTransition(event.threadId, status, suppressNotification, title);
     }
   }
 
@@ -195,6 +222,7 @@ export class PushCoordinator {
     threadId: string,
     status: ThreadStatus,
     suppressNotification: boolean,
+    title: string,
   ): void {
     const spec = androidStatusFor(status);
     if (suppressNotification || !spec) {
@@ -207,10 +235,7 @@ export class PushCoordinator {
       if (category && reg.alertPreferences?.statuses[category] === false) continue;
       const routing = pushPayloadRouting(reg.routing, threadId);
       const payload = buildAndroidStatusPayload({
-        title: pushAlertTitle(
-          this.threadInfo(threadId).title,
-          this.options.getSettings().redactContent,
-        ),
+        title: pushAlertTitle(title, this.options.getSettings().redactContent),
         body: spec.body,
         threadId,
         ...(spec.silent || reg.alertPreferences?.sound === false ? { silent: true } : {}),
@@ -277,7 +302,7 @@ export class PushCoordinator {
       ),
     });
     if (!this.work.closed && result.unregistered) {
-      this.options.store.removeToken(registration, { kind: "device" });
+      await this.options.store.removeToken(registration, { kind: "device" });
     }
   }
 
@@ -337,7 +362,7 @@ export class PushCoordinator {
               priority,
             });
             if (!this.work.closed && result.unregistered) {
-              this.options.store.removeToken(reg, { kind: "activity", activityId });
+              await this.options.store.removeToken(reg, { kind: "activity", activityId });
             }
           }),
         );
@@ -365,7 +390,7 @@ export class PushCoordinator {
           priority,
         });
         if (!this.work.closed && result.unregistered) {
-          this.options.store.removeToken(reg, { kind: "pushToStart" });
+          await this.options.store.removeToken(reg, { kind: "pushToStart" });
         } else if (!this.work.closed && result.ok) {
           liveState.startSent = true;
         }
@@ -390,7 +415,7 @@ export class PushCoordinator {
               priority,
             });
             if (!this.work.closed && result.unregistered) {
-              this.options.store.removeToken(reg, { kind: "activity", activityId });
+              await this.options.store.removeToken(reg, { kind: "activity", activityId });
             }
           }),
         );
@@ -400,12 +425,12 @@ export class PushCoordinator {
     if (!this.work.closed) this.liveState.set(registrationId, liveState);
   }
 
-  private async sendAlertPushes(threadId: string, status: ThreadStatus): Promise<void> {
-    const content = webAlertContent(
-      this.threadInfo(threadId).title,
-      status,
-      this.options.getSettings().redactContent,
-    );
+  private async sendAlertPushes(
+    threadId: string,
+    status: ThreadStatus,
+    title: string,
+  ): Promise<void> {
+    const content = webAlertContent(title, status, this.options.getSettings().redactContent);
     await this.work.join(
       this.options.store.list().map(async (reg) => {
         // Android devices get their own status notifications (handleAndroidTransition).
@@ -427,7 +452,7 @@ export class PushCoordinator {
             collapseId: pushCollapseId(reg, this.attributes().desktopId, threadId),
           });
           if (!this.work.closed && result.unregistered) {
-            this.options.store.removeToken(reg, { kind: "web" });
+            await this.options.store.removeToken(reg, { kind: "web" });
           }
           return;
         }
@@ -452,17 +477,10 @@ export class PushCoordinator {
           ),
         });
         if (!this.work.closed && result.unregistered) {
-          this.options.store.removeToken(reg, { kind: "device" });
+          await this.options.store.removeToken(reg, { kind: "device" });
         }
       }),
     );
-  }
-
-  private threadInfo(threadId: string): { title: string; project: string } {
-    const thread = this.options.getThreads().find((entry) => entry.id === threadId);
-    if (!thread) return { title: GENERIC_ALERT_TITLE, project: "" };
-    const project = this.options.getProjects().find((entry) => entry.id === thread.projectId);
-    return { title: thread.title, project: project?.name ?? "" };
   }
 
   private attributes(): DesktopSessionAttributes {

@@ -14,12 +14,30 @@ import {
 import type { AcpRegistryListResult, AgentKind } from "@/shared/contracts";
 import { decryptSecret, encryptSecret } from "@/shared/secretStorage";
 import type { SharedSettings } from "@/shared/settings";
+import { configureSettingsTestManagedHost } from "@/backend/settings/settingsAuthority.testFixtures";
 import { AgentRegistryService } from "../runtime/agentRegistryService";
 import type { SupervisorSharedSettingsCache } from "../runtime/supervisorSharedSettings";
 import {
   settingsOwnerEdits,
   SupervisorSettingsEditsChannel,
 } from "../runtime/supervisorSettingsWriter";
+
+vi.mock("@/host/db/asyncWrites", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/host/db/asyncWrites")>();
+  const fixture = await import("@/backend/settings/settingsTestManagedHost");
+  return {
+    ...actual,
+    getAsyncDatabaseWrites: () =>
+      fixture.getSettingsTestAsyncDatabaseWrites(
+        actual.getAsyncDatabaseWrites() as never,
+      ) as ReturnType<typeof actual.getAsyncDatabaseWrites>,
+  };
+});
+vi.mock("@/host/managedHost", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/host/managedHost")>();
+  const fixture = await import("@/backend/settings/settingsTestManagedHost");
+  return { ...actual, bindManagedHost: fixture.bindSettingsTestManagedHost };
+});
 
 const probeAcpGenericInstanceMock = vi.hoisted(() =>
   vi.fn<(...args: unknown[]) => Promise<unknown>>(async () => ({
@@ -122,6 +140,7 @@ describe("ACP registry persistence through the settings owner", () => {
   let root: string;
   beforeEach(() => {
     root = mkdtempSync(join(tmpdir(), "acp-registry-owner-"));
+    configureSettingsTestManagedHost(root);
     probeAcpGenericInstanceMock.mockClear();
     batchWslCommandsAsyncMock.mockClear();
     cacheAcpRegistryIconMock.mockClear();

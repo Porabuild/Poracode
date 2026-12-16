@@ -151,6 +151,13 @@ export class RuntimeAdmissionReservations {
     this.reservedBytes -= lease.eventBytes;
     return lease.threadId;
   }
+  /** A rebase invalidates only leases already outstanding at posting. */
+  captureThreadLeases(threadId: string): () => void {
+    const captured = [...this.leases.values()].filter((lease) => lease.threadId === threadId);
+    return () => {
+      for (const lease of captured) if (this.leases.get(lease.id) === lease) this.release(lease.id);
+    };
+  }
   discardThread(threadId: string): boolean {
     if (!this.byThread.has(threadId)) return false;
     for (const [id, lease] of this.leases) if (lease.threadId === threadId) this.release(id);

@@ -62,16 +62,16 @@ export async function applyRemoteThreadSwitch(
   supervisorPayload: StartThreadPayload & { threadId: string },
   markDispatched: () => void,
   prepared?: {
-    admit: () => void;
-    assertCheckoutCurrent: () => void;
+    admit: () => Promise<void>;
+    assertCheckoutCurrent: () => Promise<unknown>;
   },
   trustedUserPrompt = false,
 ): Promise<StartThreadResult> {
   const { threadId } = supervisorPayload;
   const run = async () => {
-    prepared?.admit();
+    if (prepared) await prepared.admit();
     const controlIsCurrent = ctx.options.captureThreadControlState?.(threadId, 0);
-    const { previous, switched } = retargetRemoteThreadForSwitch(
+    const { previous, switched } = await retargetRemoteThreadForSwitch(
       supervisorPayload,
       markDispatched,
       prepared !== undefined,
@@ -91,9 +91,18 @@ export async function applyRemoteThreadSwitch(
       });
     let result: StartThreadResult;
     let refusedBeforeLaunch = false;
+    const reviewLaunch = prepared
+      ? async () => {
+          try {
+            await prepared.assertCheckoutCurrent();
+          } catch (error) {
+            refusedBeforeLaunch = true;
+            throw error;
+          }
+        }
+      : undefined;
     const admitLaunch = () => {
       try {
-        prepared?.assertCheckoutCurrent();
         if (controlIsCurrent && !controlIsCurrent()) {
           throw new Error("A newer thread control cancelled the switch.");
         }
@@ -116,9 +125,11 @@ export async function applyRemoteThreadSwitch(
         result = await ctx.options.callSupervisor("startThread", launch, {
           skipThreadMutation: true,
           assertLaunchCurrent: admitLaunch,
+          ...(reviewLaunch ? { reviewLaunch } : {}),
           ...(trustedUserPrompt ? { trustedUserPrompt: true } : {}),
         });
       } else {
+        await reviewLaunch?.();
         admitLaunch();
         result = await ctx.options.callSupervisor(
           "startThread",
@@ -177,7 +188,7 @@ async function restoreFailedSwitch(
   prompt: string,
   launchRefused: boolean,
 ): Promise<void> {
-  const restored = dbRetargetThread(switched.id, (current) => {
+  const restored = await dbRetargetThread(switched.id, (current) => {
     if (
       current.createdAt !== switched.createdAt ||
       current.agentKind !== switched.agentKind ||
@@ -259,13 +270,13 @@ function switchRetargetCommand(
 }
 
 /** Validate and replace the saved owner within the same database transaction. */
-export function retargetRemoteThreadForSwitch(
+export async function retargetRemoteThreadForSwitch(
   payload: StartThreadPayload & { threadId: string },
   markDispatched: () => void,
   prepared: boolean,
-): { previous: Thread; switched: Thread } {
+): Promise<{ previous: Thread; switched: Thread }> {
   let previous: Thread | undefined;
-  const switched = dbRetargetThread(payload.threadId, (current) => {
+  const switched = await dbRetargetThread(payload.threadId, (current) => {
     if (
       current.presentationMode !== "gui" &&
       !(prepared && current.presentationMode === undefined)

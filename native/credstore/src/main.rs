@@ -6,14 +6,15 @@
 //! from argv or written to stderr.
 
 use poracode_credstore::{handle_op_line, hello_json};
-use std::io::{self, BufRead, Write};
+use std::io::{self, BufRead, Read, Write};
 use std::process::ExitCode;
 
 fn run_op() -> ExitCode {
     let stdin = io::stdin();
-    let mut lines = stdin.lock().lines();
+    const MAX_REQUEST: u64 = 4 * 1024 * 1024;
+    let mut lines = stdin.lock().take(MAX_REQUEST + 1).lines();
     let line = match lines.next() {
-        Some(Ok(line)) => line,
+        Some(Ok(line)) if line.len() < MAX_REQUEST as usize => line,
         _ => String::new(),
     };
     let response = handle_op_line(&line);

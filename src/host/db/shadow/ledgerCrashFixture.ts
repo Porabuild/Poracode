@@ -13,7 +13,7 @@
  */
 import { closeSync, fsyncSync, openSync, writeSync } from "node:fs";
 import { initDatabase } from "@/host/db/connection";
-import { dbAppendThreadTerminalOutput } from "@/host/db/terminalScrollback";
+import { dbAppendThreadTerminalOutput } from "@/host/db/terminalScrollback.testFixtures";
 
 const THREAD_ID = "thread-ledger-crash";
 const PROJECT_ID = "project-ledger-crash";

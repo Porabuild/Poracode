@@ -1,13 +1,11 @@
-import { describe, expect, it, vi } from "vitest";
+import { describe, expect, it } from "vitest";
 import {
   buildCursorTaggedTerminalOutput,
   buildTerminalWatchResultMessage,
   canAppendTerminalCursorRange,
-  composeTerminalWatchReadyResult,
   isStaleTerminalWatchId,
   isSupportedTerminalCursorSyncVersion,
   readyResultFromSnapshot,
-  sanitizePersistedOutputLength,
   TerminalCursorSyncRegistry,
   TERMINAL_CURSOR_SYNC_SUPPORTED_VERSIONS,
   unsupportedCursorSyncVersionResult,
@@ -19,15 +17,16 @@ import {
   TERMINAL_CURSOR_SYNC_V2_VERSION,
 } from "@/shared/remote";
 
-vi.mock("@/host/db", () => ({
-  dbGetThread: vi.fn<() => null>(() => null),
-  dbGetThreadTerminalScrollbackRecord: vi.fn<() => null>(() => null),
-}));
+import { decodeTerminalBaseline } from "@/host/db/nativeTerminalRecovery";
 
-import { dbGetThread, dbGetThreadTerminalScrollbackRecord } from "@/host/db";
-
-const dbGetThreadMock = vi.mocked(dbGetThread);
-const dbGetRecordMock = vi.mocked(dbGetThreadTerminalScrollbackRecord);
+function baseline(data: string, fromCursor = 0) {
+  return {
+    threadId: "thread",
+    utf16le: Buffer.from(data, "utf16le").toString("base64"),
+    fromCursor,
+    toCursor: fromCursor + data.length,
+  };
+}
 
 describe("TerminalCursorSyncRegistry", () => {
   it("replaces rewatch state and treats prior watchId as stale", () => {
@@ -314,8 +313,8 @@ describe("terminal cursor helpers", () => {
     expect(annotated.columnChanges).toEqual(columnChanges);
     expect(remoteTerminalWatchResultReadySchema.parse(annotated)).toEqual(annotated);
 
-    dbGetRecordMock.mockReturnValueOnce({ transcript: "tail", outputLength: 14 });
-    expect(composeTerminalWatchReadyResult(null, "thread-1")).toEqual({
+    const persisted = decodeTerminalBaseline("thread", baseline("tail", 10))!;
+    expect(readyResultFromSnapshot(persisted)).toEqual({
       status: "ready",
       generation: null,
       fromCursor: 10,
@@ -324,226 +323,74 @@ describe("terminal cursor helpers", () => {
       processState: "exited",
       terminalSize: null,
     });
-
-    dbGetRecordMock.mockReturnValueOnce(null);
-    dbGetThreadMock.mockReturnValueOnce({ id: "thread-1" } as never);
-    expect(composeTerminalWatchReadyResult(null, "thread-1")).toMatchObject({
-      status: "ready",
-      generation: null,
+    expect(decodeTerminalBaseline("thread", null)).toBeNull();
+    expect(decodeTerminalBaseline("thread", baseline(""))).toMatchObject({
       data: "",
-      processState: "exited",
+      fromCursor: 0,
+      toCursor: 0,
     });
-
-    dbGetRecordMock.mockReturnValueOnce(null);
-    dbGetThreadMock.mockReturnValueOnce(null as never);
-    expect(composeTerminalWatchReadyResult(null, "missing")).toBeNull();
   });
 
-  it("includes only the recorded widths within the persisted output window", () => {
-    dbGetRecordMock.mockReturnValueOnce({
-      transcript: "🌐ok",
-      outputLength: 100,
-      columnChanges: [
-        { fromCursor: 92, columns: 48 },
-        { fromCursor: 98, columns: 100 },
-      ],
+  it("keeps clipped widths and generation changes on the public wire", () => {
+    const columnChanges = [
+      { fromCursor: 96, columns: 48 },
+      { fromCursor: 98, columns: 100 },
+    ];
+    const generationBoundaries = [{ fromCursor: 100, generation: "new" }];
+    const decoded = decodeTerminalBaseline("thread", {
+      ...baseline("🌐ok", 96),
+      columnChanges,
+      generationBoundaries,
     });
-    const fallback = composeTerminalWatchReadyResult(null, "thread-1");
-    expect(fallback).toEqual({
-      status: "ready",
-      generation: null,
+    const ready = readyResultFromSnapshot(decoded!);
+    expect(ready).toMatchObject({
       fromCursor: 96,
       toCursor: 100,
-      data: "🌐ok",
-      processState: "exited",
-      terminalSize: null,
-      columnChanges: [
-        { fromCursor: 96, columns: 48 },
-        { fromCursor: 98, columns: 100 },
-      ],
+      columnChanges,
+      generationBoundaries,
     });
-    expect(remoteTerminalWatchResultReadySchema.parse(fallback)).toEqual(fallback);
+    expect(remoteTerminalWatchResultReadySchema.parse(ready)).toEqual(ready);
   });
 
-  it("enforces toCursor - fromCursor === data.length for malformed persisted rows", () => {
-    // outputLength shorter than transcript: trim data so the range stays exact.
-    dbGetRecordMock.mockReturnValueOnce({
-      transcript: "too-long-transcript",
-      outputLength: 5,
-    });
-    const malformed = composeTerminalWatchReadyResult(null, "thread-malformed");
-    expect(malformed).not.toBeNull();
-    expect(malformed!.toCursor - malformed!.fromCursor).toBe(malformed!.data.length);
-    expect(malformed!.toCursor).toBe(5);
-    expect(malformed!.data).toBe("cript"); // tail of length 5 of "too-long-transcript"
-    expect(malformed!.fromCursor).toBe(0);
-    expect(malformed!.generation).toBeNull();
-
-    // Empty transcript with positive outputLength still yields a valid empty range.
-    dbGetRecordMock.mockReturnValueOnce({
-      transcript: "",
-      outputLength: 42,
-      columnChanges: [{ fromCursor: 40, columns: 48 }],
-    });
-    const emptyTail = composeTerminalWatchReadyResult(null, "thread-empty");
-    expect(emptyTail).toEqual({
-      status: "ready",
-      generation: null,
-      fromCursor: 42,
-      toCursor: 42,
-      data: "",
-      processState: "exited",
-      terminalSize: null,
-    });
-    expect(emptyTail!.toCursor - emptyTail!.fromCursor).toBe(emptyTail!.data.length);
+  it("rejects malformed helper replies before publishing a cursor", () => {
+    const raw = baseline("hello", 10);
+    for (const error of [
+      { threadId: "other" },
+      { utf16le: "AA==" },
+      { utf16le: "!!!!!!!!" },
+      { utf16le: "AA==".repeat(140000) },
+      { fromCursor: 11 },
+      { toCursor: 0 },
+      { toCursor: -1 },
+      { toCursor: 4.7 },
+      { toCursor: NaN },
+      { toCursor: Infinity },
+      { toCursor: -Infinity },
+      { toCursor: Number.MAX_SAFE_INTEGER + 1 },
+      { columnChanges: [{ fromCursor: 9, columns: 48 }] },
+      {
+        columnChanges: [
+          { fromCursor: 14, columns: 48 },
+          { fromCursor: 13, columns: 52 },
+        ],
+      },
+      { generationBoundaries: [{ fromCursor: 16, generation: "future" }] },
+    ])
+      expect(() => decodeTerminalBaseline("thread", { ...raw, ...error })).toThrow(
+        /Invalid (?:persisted )?terminal/,
+      );
+    expect(
+      decodeTerminalBaseline("thread", baseline("x", Number.MAX_SAFE_INTEGER - 1))?.toCursor,
+    ).toBe(Number.MAX_SAFE_INTEGER);
   });
 
-  it("treats zero and negative outputLength as an empty origin range (slice(-0) trap)", () => {
-    // JS gotcha: "abc".slice(-0) === "abc", so a naive trim would yield fromCursor=-3.
-    dbGetRecordMock.mockReturnValueOnce({
-      transcript: "nonempty-transcript",
-      outputLength: 0,
-    });
-    const zeroLen = composeTerminalWatchReadyResult(null, "thread-zero");
-    expect(zeroLen).toEqual({
-      status: "ready",
-      generation: null,
-      fromCursor: 0,
-      toCursor: 0,
-      data: "",
-      processState: "exited",
-      terminalSize: null,
-    });
-    expect(zeroLen!.toCursor - zeroLen!.fromCursor).toBe(zeroLen!.data.length);
-    expect(zeroLen!.fromCursor).toBeGreaterThanOrEqual(0);
-
-    // Negative lengths clamp to the same empty origin range.
-    dbGetRecordMock.mockReturnValueOnce({
-      transcript: "still-here",
-      outputLength: -7,
-    });
-    const negativeLen = composeTerminalWatchReadyResult(null, "thread-negative");
-    expect(negativeLen).toEqual({
-      status: "ready",
-      generation: null,
-      fromCursor: 0,
-      toCursor: 0,
-      data: "",
-      processState: "exited",
-      terminalSize: null,
-    });
-    expect(negativeLen!.toCursor - negativeLen!.fromCursor).toBe(negativeLen!.data.length);
-
-    // Positive cursor still trims the tail (regression guard for the zero branch).
-    dbGetRecordMock.mockReturnValueOnce({
-      transcript: "abcdefghij",
-      outputLength: 4,
-    });
-    const positiveTrim = composeTerminalWatchReadyResult(null, "thread-positive");
-    expect(positiveTrim).toEqual({
-      status: "ready",
-      generation: null,
-      fromCursor: 0,
-      toCursor: 4,
-      data: "ghij",
-      processState: "exited",
-      terminalSize: null,
-    });
-  });
-
-  it("sanitizes corrupt persisted outputLength to a schema-safe empty origin baseline", () => {
-    // Helper contract: only finite safe nonnegative integers pass through.
-    expect(sanitizePersistedOutputLength(0)).toBe(0);
-    expect(sanitizePersistedOutputLength(14)).toBe(14);
-    expect(sanitizePersistedOutputLength(Number.MAX_SAFE_INTEGER)).toBe(Number.MAX_SAFE_INTEGER);
-    expect(sanitizePersistedOutputLength(-1)).toBe(0);
-    expect(sanitizePersistedOutputLength(4.7)).toBe(0);
-    expect(sanitizePersistedOutputLength(Number.NaN)).toBe(0);
-    expect(sanitizePersistedOutputLength(Number.POSITIVE_INFINITY)).toBe(0);
-    expect(sanitizePersistedOutputLength(Number.NEGATIVE_INFINITY)).toBe(0);
-    expect(sanitizePersistedOutputLength(Number.MAX_SAFE_INTEGER + 1)).toBe(0);
-
-    const emptyOrigin = {
-      status: "ready" as const,
-      generation: null,
-      fromCursor: 0,
-      toCursor: 0,
-      data: "",
-      processState: "exited" as const,
-      terminalSize: null,
-    };
-
-    for (const [label, outputLength] of [
-      ["fractional", 4.7],
-      ["NaN", Number.NaN],
-      ["Infinity", Number.POSITIVE_INFINITY],
-      [">MAX_SAFE", Number.MAX_SAFE_INTEGER + 1],
-    ] as const) {
-      dbGetRecordMock.mockReturnValueOnce({
-        transcript: `corrupt-${label}-transcript`,
-        outputLength,
-      });
-      const ready = composeTerminalWatchReadyResult(null, `thread-${label}`);
-      expect(ready).toEqual(emptyOrigin);
-      expect(ready!.toCursor - ready!.fromCursor).toBe(ready!.data.length);
-      // Must parse as a public ready result (client schema rejects non-safe cursors).
-      expect(remoteTerminalWatchResultReadySchema.parse(ready)).toEqual(ready);
-      const envelope = buildTerminalWatchResultMessage(`t-${label}`, `w-${label}`, ready!);
-      expect(remoteWebSocketServerMessageSchema.parse(envelope)).toEqual(envelope);
+  it("uses UTF-16 code units for Unicode and split surrogate tails", () => {
+    const unicode = "é🌐e\u0301";
+    for (const data of [unicode, "\udf10ok"]) {
+      const result = decodeTerminalBaseline("thread", baseline(data, 50))!;
+      expect(result.data).toBe(data);
+      expect(result.toCursor - result.fromCursor).toBe(data.length);
     }
-
-    // Valid existing behavior is unchanged: absolute length + UTF-16 range identity.
-    const unicode = "a\u{1F600}e\u0301";
-    expect(unicode.length).toBe(5);
-    dbGetRecordMock.mockReturnValueOnce({
-      transcript: unicode,
-      outputLength: 100 + unicode.length,
-    });
-    const valid = composeTerminalWatchReadyResult(null, "thread-valid-safe");
-    expect(valid).toEqual({
-      status: "ready",
-      generation: null,
-      fromCursor: 100,
-      toCursor: 100 + unicode.length,
-      data: unicode,
-      processState: "exited",
-      terminalSize: null,
-    });
-    expect(valid!.toCursor - valid!.fromCursor).toBe(valid!.data.length);
-    expect(remoteTerminalWatchResultReadySchema.parse(valid)).toEqual(valid);
-  });
-
-  it("uses JS code-unit (UTF-16) arithmetic for Unicode and surrogate-pair data", () => {
-    // Astral emoji = surrogate pair (2 units) + combining mark (1 unit).
-    const unicode = "a\u{1F600}e\u0301";
-    expect(unicode.length).toBe(5);
-
-    dbGetRecordMock.mockReturnValueOnce({
-      transcript: unicode,
-      outputLength: 100 + unicode.length,
-    });
-    const ready = composeTerminalWatchReadyResult(null, "thread-unicode");
-    expect(ready).not.toBeNull();
-    expect(ready!.data).toBe(unicode);
-    expect(ready!.toCursor - ready!.fromCursor).toBe(ready!.data.length);
-    expect(ready!.fromCursor).toBe(100);
-    expect(ready!.toCursor).toBe(100 + unicode.length);
-
-    // Surrogate-tail trim: toCursor cuts inside the astral pair space still by
-    // code units — slice keeps structural length equality even if it yields a
-    // lone surrogate (unit space is intentional; do not switch to code points).
-    const withAstral = "x\u{1F600}y"; // lengths: 1 + 2 + 1 = 4
-    expect(withAstral.length).toBe(4);
-    dbGetRecordMock.mockReturnValueOnce({
-      transcript: withAstral,
-      outputLength: 3,
-    });
-    const trimmed = composeTerminalWatchReadyResult(null, "thread-surrogate-tail");
-    expect(trimmed).not.toBeNull();
-    expect(trimmed!.data.length).toBe(3);
-    expect(trimmed!.toCursor - trimmed!.fromCursor).toBe(trimmed!.data.length);
-    expect(trimmed!.data).toBe(withAstral.slice(-3));
-
     // Live frame tagging uses the same unit space.
     const frame = buildCursorTaggedTerminalOutput("t", unicode, "w", "g", 50 + unicode.length);
     expect(frame.cursorSync!.toCursor - frame.cursorSync!.fromCursor).toBe(frame.data.length);
@@ -586,13 +433,9 @@ describe("terminal cursor helpers", () => {
   });
 
   it("round-trips real ready/error results and tagged output through the public schema", () => {
-    dbGetRecordMock.mockReturnValueOnce({
-      transcript: "nonempty",
-      outputLength: 0,
-    });
-    const zeroReady = composeTerminalWatchReadyResult(null, "thread-schema-zero");
+    const zeroReady = readyResultFromSnapshot(decodeTerminalBaseline("thread", baseline(""))!);
     expect(zeroReady).not.toBeNull();
-    const readyEnvelope = buildTerminalWatchResultMessage("t-ready", "w-ready", zeroReady!);
+    const readyEnvelope = buildTerminalWatchResultMessage("t-ready", "w-ready", zeroReady);
     expect(remoteWebSocketServerMessageSchema.parse(readyEnvelope)).toEqual(readyEnvelope);
 
     const errorEnvelope = buildTerminalWatchResultMessage(

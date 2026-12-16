@@ -12,7 +12,14 @@ serde_json = "1"
 
 [target.'cfg(target_os = "linux")'.dependencies]
 base64.workspace = true
+poracode-paths = { path = "../crates/poracode-paths" }
+poracode-hook-contract = { path = "../crates/poracode-hook-contract" }
 libc = "0.2"
+notify = "=9.0.0"
+hyper = { version = "1", features = ["http1", "server", "client"] }
+hyper-util = { version = "0.1", features = ["tokio"] }
+http-body-util = "0.1"
+tokio = { version = "1", features = ["io-util", "net", "rt", "sync", "time", "macros", "process"] }
 
 [lints]
 workspace = true

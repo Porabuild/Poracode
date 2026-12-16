@@ -1,7 +1,7 @@
 {
   "version": 1,
   "agentKind": "claude",
-  "pluginVersion": "1.1.4",
+  "pluginVersion": "1.1.5",
   "sessionId": ["session_id"],
   "extra": [
     { "from": "matcher", "to": "matcher" },

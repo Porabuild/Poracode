@@ -1,3 +1,4 @@
+import "@/host/db/nativeReads.testFixtures";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -7,13 +8,14 @@ import {
   createClosedDatabaseTemplate,
   type ClosedDatabaseTemplate,
 } from "./migratedDatabase.testFixtures";
-import { dbReadThreadHistoryPagePhase1, dbReadThreadHistoryPhase2 } from "./historyReads";
-import { dbUpsertProject, dbUpsertThread } from "./projectsThreads";
 import {
-  dbGetThreadRuntimeItemsPage,
-  dbReadThreadRuntimeItems,
-  dbReplaceThreadRuntimeItems,
-} from "./runtimeItems";
+  dbReadThreadHistoryPagePhase1,
+  dbReadThreadHistoryPhase2,
+} from "./historyReads.testFixtures";
+import { dbUpsertThread } from "./threadWrites.testFixtures";
+import { dbUpsertProject } from "./projectWrites.testFixtures";
+import { dbGetThreadRuntimeItemsPage, dbReplaceThreadRuntimeItems } from "./runtimeItems";
+import { dbReadThreadRuntimeItems } from "./runtimeReferenceReads.testFixtures";
 import { classifyRuntimeTimelineEntry, selectRuntimePageRows } from "./runtimeTimelineReads";
 import { nativeBindingEnv, sqliteAvailable, testThread } from "./runtimeItems.testFixtures";
 

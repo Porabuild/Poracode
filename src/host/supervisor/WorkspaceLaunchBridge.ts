@@ -41,7 +41,10 @@ export class WorkspaceLaunchBridge {
       child: object;
       launch: StartThreadPayload;
       selection: WorkspaceLaunchSelection;
-      readSelection(): WorkspaceLaunchSelection | undefined;
+      readSelection():
+        | WorkspaceLaunchSelection
+        | undefined
+        | Promise<WorkspaceLaunchSelection | undefined>;
       isCurrent(): boolean;
       requestSupport(
         payload: ThreadWorkspaceRuntimePayload | ControlledWorkspaceRuntimePayload,
@@ -79,7 +82,10 @@ export class WorkspaceLaunchBridge {
     if (!input.isCurrent())
       throw new WorkspaceLaunchUnavailableError("Workspace supervisor changed before launch.");
     // No external effect has happened. Re-read authoritative ownership after the await.
-    const fresh = input.readSelection();
+    const pending = input.readSelection();
+    const fresh = pending instanceof Promise ? await pending : pending;
+    if (!input.isCurrent())
+      throw new WorkspaceLaunchUnavailableError("Workspace supervisor changed before launch.");
     if (!fresh || JSON.stringify(snapshot(fresh)) !== JSON.stringify(selection)) {
       throw new WorkspaceLaunchUnavailableError(
         "Workspace launch owner or revision changed during support negotiation.",

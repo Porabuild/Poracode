@@ -7,7 +7,8 @@ import {
   createClosedDatabaseTemplate,
   type ClosedDatabaseTemplate,
 } from "./migratedDatabase.testFixtures";
-import { dbUpsertProject, dbUpsertThread } from "./projectsThreads";
+import { dbUpsertThread } from "./threadWrites.testFixtures";
+import { dbUpsertProject } from "./projectWrites.testFixtures";
 import { dbReplaceThreadRuntimeItems } from "./runtimeItems";
 import { nativeBindingEnv, sqliteAvailable, testThread } from "./runtimeItems.testFixtures";
 import { readHistoryCacheRevision } from "./historyCacheRevision";

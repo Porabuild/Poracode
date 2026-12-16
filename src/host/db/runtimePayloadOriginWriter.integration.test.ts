@@ -1,3 +1,11 @@
+vi.mock(
+  "@/shared/ipc/transport/framedChild",
+  async () => import("@/shared/ipc/transport/framedChild.testFixtures"),
+);
+vi.mock(
+  "@/host/supervisor/nativeSupervisor",
+  async () => import("@/host/supervisor/nativeSupervisor.testFixtures"),
+);
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { RuntimeEvent } from "@/shared/contracts";
 import { makeRuntimePayloadCustodyHarness } from "@/backend/runtimePayloadCustody.testFixtures";
@@ -19,7 +27,7 @@ import {
   admittedRuntimePayloadBatch,
   serializeRuntimePayloadOrigins,
 } from "@/shared/runtimePayloadOriginProtocol";
-import { applyThreadRuntimeEventsNow } from "./runtimeItemsWriter";
+import { applyThreadRuntimeEventsNow } from "./runtimeItemsWriter.testFixtures";
 import { installFixtureOrigin } from "./runtimePayloadOrigins.testFixtures";
 import { reserveRuntimeAdmission, applyReservedRuntimeEvents } from "./runtimePersistenceRuntime";
 import { estimateRuntimeEventBytes } from "@/shared/runtimeEventSize";

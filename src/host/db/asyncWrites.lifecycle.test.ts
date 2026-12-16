@@ -1,5 +1,11 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { AsyncDatabaseWrites } from "./asyncWrites";
+import {
+  AsyncDatabaseWrites,
+  startManagedDatabase,
+  closeAsyncDatabaseWrites,
+  getAsyncDatabaseWrites,
+  isAsyncDatabaseWritesReady,
+} from "./asyncWrites";
 import { RuntimeWriteQueue, type RuntimeWriteFlush } from "./runtimeWriteQueue";
 
 interface FakeWriterRequest {
@@ -12,6 +18,7 @@ const state = vi.hoisted(() => ({
   children: [] as Array<{
     requests: FakeWriterRequest[];
     respond: (id: number, result: unknown) => void;
+    respondRaw: (line: string) => void;
     stdinWrite: ReturnType<
       typeof vi.fn<(chunk: string, callback?: (error?: Error) => void) => boolean>
     >;
@@ -22,7 +29,7 @@ const state = vi.hoisted(() => ({
   }>,
 }));
 
-vi.mock("./connection", () => ({ bumpProfileDataGeneration: vi.fn<() => void>() }));
+vi.mock("./profileConnection", () => ({ bumpProfileDataGeneration: vi.fn<() => void>() }));
 const resolverState = vi.hoisted(() => ({
   binary: "/fixture/poracode-hostdb-writer" as string | undefined,
 }));
@@ -45,7 +52,15 @@ vi.mock("node:child_process", async () => {
         this.requests.push(request);
         callback?.();
         if (request.op === "ping") {
-          queueMicrotask(() => this.respond(request.id, { pong: true }));
+          queueMicrotask(() =>
+            this.respond(
+              request.id,
+              { pong: true },
+              request.params.activityVersion === 2
+                ? { activity: { version: 2, evidence: [], projects: [], threads: [] } }
+                : undefined,
+            ),
+          );
         } else if (request.op === "shutdown") {
           queueMicrotask(() => {
             this.respond(request.id, null);
@@ -61,8 +76,8 @@ vi.mock("node:child_process", async () => {
     });
     stdout = Object.assign(new EventEmitter(), { setEncoding: vi.fn<() => void>() });
     stderr = Object.assign(new EventEmitter(), { setEncoding: vi.fn<() => void>() });
-    respond(id: number, result: unknown): void {
-      this.stdout.emit("data", `${JSON.stringify({ id, ok: true, result })}\n`);
+    respond(id: number, result: unknown, extra?: Record<string, unknown>): void {
+      this.stdout.emit("data", `${JSON.stringify({ id, ok: true, result, ...extra })}\n`);
     }
     respondRaw(line: string): void {
       this.stdout.emit("data", `${line}\n`);
@@ -266,4 +281,68 @@ describe("async database write custody", () => {
     expect(queue.flushThreadThrough("t", 1).kind).toBe("committed");
     await writer.close();
   });
+});
+
+it("keeps compression in the shutdown drain after the read snapshot is ready", async () => {
+  await startManagedDatabase("fixture.sqlite", "/fixture/hostd", ["--managed-stdio-v2"]);
+  const child = state.children.at(-1)!;
+  const writer = getAsyncDatabaseWrites()!;
+  const pinned = Promise.withResolvers<void>();
+  const staging = writer.stageThreadTransfer("t", "items.json.gz", pinned.resolve);
+  const id = child.requests.find((request) => request.op === "stage_thread_transfer")!.id;
+  child.respondRaw(JSON.stringify({ id, snapshotReady: true }));
+  await pinned.promise;
+  const closing = closeAsyncDatabaseWrites();
+  try {
+    await new Promise<void>((resolve) => setImmediate(resolve));
+    expect(child.requests.some((request) => request.op === "shutdown")).toBe(false);
+  } finally {
+    child.respond(id, { itemCount: 1 });
+    await closing;
+  }
+  await expect(staging).resolves.toEqual({ itemCount: 1 });
+});
+
+it("keeps a closing managed owner fenced until the last native receipt", async () => {
+  await startManagedDatabase("fixture.sqlite", "/fixture/hostd", ["--managed-stdio-v2"]);
+  const child = state.children.at(-1)!;
+  const writer = getAsyncDatabaseWrites()!;
+  const { flushing, syncWrite, queue } = startWrite(writer);
+  const closing = closeAsyncDatabaseWrites();
+  try {
+    expect(() => getAsyncDatabaseWrites()).toThrow("Refusing to switch database writers");
+    expect(child.requests.some((request) => request.op === "shutdown")).toBe(false);
+  } finally {
+    child.respond(writeRequestOf(child).id, { outcome: "committed" });
+    await flushing;
+    await closing;
+  }
+  expect(queue.pendingEvents("t")).toBe(0);
+  expect(syncWrite).not.toHaveBeenCalled();
+  expect(getAsyncDatabaseWrites()).toBeNull();
+});
+
+it("surfaces an unconfirmed drain without releasing the outstanding native batch", async () => {
+  const { writer, child } = await createReadyWriter();
+  const { flushing, syncWrite, queue } = startWrite(writer, true);
+  const drain = writer.joinDrain(flushing);
+  child.emit("exit", 1, null);
+  await expect(drain).rejects.toThrow("write outcomes are unconfirmed");
+  expect(queue.hasAsyncWriteInFlight("t")).toBe(true);
+  expect(queue.hasAsyncWriteInFlight("u")).toBe(true);
+  expect(syncWrite).not.toHaveBeenCalled();
+  await expect(writer.close()).rejects.toThrow("write outcomes are unconfirmed");
+});
+
+it("refuses synchronous failover after a managed host dies", async () => {
+  await startManagedDatabase("fixture.sqlite", "/fixture/hostd", ["--managed-stdio-v2"]);
+  try {
+    expect(isAsyncDatabaseWritesReady()).toBe(true);
+    state.children.at(-1)!.emit("exit", 1, null);
+    expect(() => getAsyncDatabaseWrites()).toThrow("Refusing to switch database writers");
+    expect(() => isAsyncDatabaseWritesReady()).toThrow("Refusing to switch database writers");
+  } finally {
+    await closeAsyncDatabaseWrites();
+  }
+  expect(getAsyncDatabaseWrites()).toBeNull();
 });

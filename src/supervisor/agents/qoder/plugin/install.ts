@@ -3,19 +3,16 @@ import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import type { AgentEnvContext } from "../../base";
 import {
-  FORWARD_RUNTIME_FILE,
+  HOOK_SPEC_FILE,
   buildNativeHookBinaryCommandHeads,
-  buildNativeHookCommandHeads,
   buildWslHookBinaryCommandHead,
-  buildWslHookCommandHead,
-  copyForwardRuntimeFile,
   copyPluginAssetsIfStale,
   createPluginSourceResolver,
   ctxCacheKey,
-  getNativeHookWrapperFilename,
+  getNativeHookBinaryFilename,
   getNativePluginBaseDir,
   getWslPluginBaseDirs,
-  hasNativeHookCommand,
+  hasStagedHookCommand,
   isWslPluginContext,
   memoByCtx,
   readBundledPluginVersion,
@@ -27,7 +24,6 @@ import {
   stagePluginAssetsToWsl,
   stageWslHookBinary,
   writeWslTextFile,
-  writeNativeHookWrapper,
   type PluginManifest,
   type PluginVerificationTarget,
 } from "../../plugin/installerBase";
@@ -35,28 +31,18 @@ import {
 /**
  * Qoder CLI plugin installer.
  *
- * "Install" here just means: stage the plugin assets at a stable location
- * outside the Electron asar/source tree so that:
- *   1. Qoder CLI can read `forward.mjs` as a regular file (asar reads fail
- *      from child Node processes), and
- *   2. We can render a Qoder `--settings <path>` JSON file that points
- *      `command` at the staged forwarder.
- *
- * The flow is idempotent: every call copies `plugin.json` + `forward.mjs`
- * from source and regenerates `settings.json`. That keeps the staging dir in
- * sync with the current build even if a previous version left stale files
- * behind.
+ * Stage the Rust forwarder and its declarative spec outside the asar
+ * and render the provider settings with the executable's absolute path.
  *
  * For WSL projects the plugin must live INSIDE the distro because Qoder runs
  * there and can't read `\\wsl.localhost\` paths reliably from inside a login
- * shell. We reuse the shared `deployFilesToWslHome` primitive (the same one
- * the bridge uses for `bridge.mjs`) and emit a settings file with Linux-side
- * paths.
+ * shell. We reuse the shared `deployFilesToWslHome` primitive and emit
+ * settings with Linux-side paths.
  */
 
 export interface QoderPluginPaths {
   /**
-   * Directory containing forward.mjs, plugin.json. For WSL contexts this is a
+   * Directory containing the native hook, hook-spec.json, plugin.json. For WSL contexts this is a
    * Linux path inside the distro (e.g. `/home/user/.poracode/agent-plugins/qoder`);
    * the caller must NOT pass it to native fs APIs.
    */
@@ -81,8 +67,7 @@ const resolveSourceDir = createPluginSourceResolver({
 /**
  * Single source of truth for the plugin semver: `plugin.json` next to this
  * package in the repo / resources tree. Used by the Qoder adapter for install
- * cache keys; `forward.mjs` reads the same file from disk next to itself at
- * runtime after staging.
+ * cache keys. The native forwarder reads its version from the spec.
  */
 export function readBundledQoderPluginVersion(): string {
   return readBundledPluginVersion(resolveSourceDir);
@@ -126,26 +111,13 @@ export function getQoderPluginPaths(ctx?: AgentEnvContext): QoderPluginPaths {
 
 /**
  * Stage the Qoder plugin assets and write a `settings.json` that wires
- * Qoder's hook system to invoke the staged `forward.mjs`. Idempotent — safe
+ * Qoder's hook system to invoke the staged binary. Idempotent — safe
  * to call from every supervisor boot. For WSL contexts, assets are staged
  * into the distro's `~/.poracode/agent-plugins/qoder/` via the shared
  * `deployFilesToWslHome` helper.
  */
-export interface InstallQoderPluginOptions {
-  /**
-   * Absolute path to the Node binary the staged hook command should use.
-   *
-   * - **WSL contexts:** required. Comes from `resolveNodeForDistro`.
-   * - **Native contexts:** optional. When provided (preferred), the wrapper
-   *   exec's the bare Node binary directly; otherwise it falls back to
-   *   `ELECTRON_RUN_AS_NODE=1` against the bundled Electron binary.
-   */
-  resolvedNodePath?: string | undefined;
-}
-
 export async function installQoderPlugin(
   ctx?: AgentEnvContext,
-  options?: InstallQoderPluginOptions,
 ): Promise<{ ok: true; paths: QoderPluginPaths; version: string } | { ok: false; reason: string }> {
   let sourceDir: string;
   try {
@@ -162,35 +134,23 @@ export async function installQoderPlugin(
   }
 
   if (isWslPluginContext(ctx)) {
-    if (!options?.resolvedNodePath) {
-      return {
-        ok: false,
-        reason:
-          "WSL Qoder plugin install requires a resolved node path; the adapter must call resolveNodeForDistro before installing.",
-      };
-    }
-    return installQoderPluginWsl(ctx.wslDistro, sourceDir, manifest, options.resolvedNodePath);
+    return installQoderPluginWsl(ctx.wslDistro, sourceDir, manifest);
   }
 
   const pluginDir = getNativePluginBaseDir("qoder", ctx?.baseDir);
   mkdirSync(pluginDir, { recursive: true });
   copyPluginAssetsIfStale(sourceDir, pluginDir);
-  copyForwardRuntimeFile(pluginDir);
   const hookBinaryPath = stageNativeHookBinary(pluginDir);
+  if (!hookBinaryPath)
+    return { ok: false, reason: "Could not stage the native poracode-hook executable." };
 
   const settingsPath = join(pluginDir, "settings.json");
-  const nativeCommands = hookBinaryPath
-    ? buildNativeHookBinaryCommandHeads(hookBinaryPath)
-    : buildNativeHookCommandHeads(
-        writeNativeHookWrapper(pluginDir, {
-          ...(options?.resolvedNodePath ? { nodePath: options.resolvedNodePath } : {}),
-        }),
-      );
+  const nativeCommands = buildNativeHookBinaryCommandHeads(hookBinaryPath);
   const settings = renderQoderSettings(nativeCommands.command);
   writeFileSync(settingsPath, JSON.stringify(settings, null, 2), "utf8");
 
   console.log(
-    `[supervisor] Qoder hook plugin staged v${manifest.version} at ${pluginDir} (forward.mjs, ${getNativeHookWrapperFilename()}, settings.json)`,
+    `[supervisor] Qoder hook plugin staged v${manifest.version} at ${pluginDir} (hook-spec.json, ${getNativeHookBinaryFilename()}, settings.json)`,
   );
 
   return {
@@ -204,20 +164,16 @@ async function installQoderPluginWsl(
   distro: string,
   sourceDir: string,
   manifest: PluginManifest,
-  resolvedNodePath: string,
 ): Promise<{ ok: true; paths: QoderPluginPaths; version: string } | { ok: false; reason: string }> {
-  const staged = await stagePluginAssetsToWsl(distro, sourceDir, "qoder", {
-    includeForwardRuntime: true,
-  });
+  const staged = await stagePluginAssetsToWsl(distro, sourceDir, "qoder");
   if (!staged.ok) return staged;
 
   const linuxPluginDir = staged.linuxPluginDir;
   const linuxSettingsPath = `${linuxPluginDir}/settings.json`;
-  const linuxForwardPath = `${linuxPluginDir}/forward.mjs`;
   const linuxHookBinary = await stageWslHookBinary(distro, "qoder", linuxPluginDir);
-  const headExpression = linuxHookBinary
-    ? buildWslHookBinaryCommandHead(linuxHookBinary)
-    : buildWslHookCommandHead(resolvedNodePath, linuxForwardPath);
+  if (!linuxHookBinary)
+    return { ok: false, reason: "Could not stage the native poracode-hook executable in WSL." };
+  const headExpression = buildWslHookBinaryCommandHead(linuxHookBinary);
 
   try {
     const settings = renderQoderSettings(headExpression);
@@ -232,7 +188,7 @@ async function installQoderPluginWsl(
   }
 
   console.log(
-    `[supervisor] Qoder hook plugin staged v${manifest.version} in WSL distro ${distro} at ${linuxPluginDir} (forward.mjs, settings.json) using node=${resolvedNodePath}`,
+    `[supervisor] Qoder hook plugin staged v${manifest.version} in WSL distro ${distro} at ${linuxPluginDir} (hook-spec.json, settings.json)`,
   );
 
   return {
@@ -265,12 +221,7 @@ export async function uninstallQoderPlugin(ctx?: AgentEnvContext): Promise<void>
   await removeStagedPluginDir("qoder", ctx);
 }
 
-const QODER_VERIFY_ASSETS = [
-  "plugin.json",
-  "forward.mjs",
-  FORWARD_RUNTIME_FILE,
-  "settings.json",
-] as const;
+const QODER_VERIFY_ASSETS = ["plugin.json", HOOK_SPEC_FILE, "settings.json"] as const;
 
 async function verifyQoderInstallAt(
   readableDir: string,
@@ -281,7 +232,7 @@ async function verifyQoderInstallAt(
   for (const asset of QODER_VERIFY_ASSETS) {
     if (!(await io.pathExists(io.joinPath(readableDir, asset)))) return { installed: false };
   }
-  if (target === "native" && !hasNativeHookCommand(readableDir)) {
+  if (!(await hasStagedHookCommand(io, readableDir, target))) {
     return { installed: false };
   }
   try {
@@ -321,8 +272,7 @@ const QODER_HOOK_EVENTS: readonly string[] = [
 /**
  * Build the Qoder `--settings` document. `headExpression` is the fully
  * quoted command prefix to which we append ` <event>` per hook — caller
- * decides whether that's a native wrapper path or a WSL `<node> <fwd>`
- * pair.
+ * selects the native or WSL executable.
  */
 function renderQoderSettings(headExpression: string): QoderSettings {
   const hooks: Record<string, QoderHookEntry[]> = {};

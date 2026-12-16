@@ -1,27 +1,23 @@
-//! Read operations served by the Rust writer (`read_bounded_transcript`,
+//! Read operations served by the Rust writer (`read_handoff_transcript`,
 //! `read_projects`, `read_threads`, `read_threads_page`, `read_tray_snapshot`,
 //! `read_state_keys`, `read_schedules`, `read_thread_runtime_cursor`,
 //! `read_completed_turns`, `read_context_usage`, `read_token_usage`,
 //! `read_project_notes`, `read_prompt_index`, `read_schedule_runs`,
+//! `read_thread_open_request_items`,
 //! `read_thread_runtime_items`, `read_thread_runtime_items_after`,
 //! `read_thread_runtime_item`, `read_latest_thread_goal`,
 //! `read_thread_conversation_page`, `read_legacy_thread_catalog`,
 //! `read_thread_runtime_page`, `read_committed_runtime_snapshot`,
-//! `read_conversation_search`, `read_conversation_search_batch`,
-//! `read_profile_core_rollup`, `read_profile_token_rollup`,
+//! `read_conversation_search`,
+//! `read_profile_core_stats`, `read_profile_token_stats`,
 //! `read_legacy_shell_catalog`, `read_catalog_thread_page`,
-//! `read_catalog_project_page`, `read_catalog_shell`,
+//! `read_catalog_project_page`, `read_catalog_project_phase1`,
+//! `read_catalog_project_summaries`, `read_catalog_shell`,
 //! `read_bounded_snapshot`, `read_bounded_history_items`,
 //! `read_completed_turn_page`).
 //!
-//! Bounded transcript reads price every item from stored lengths (payload JSON
-//! plus assembled stream head and retained tail), walk the thread newest-first,
-//! and materialize only the contiguous slice whose formatted-text estimate fits
-//! `maxChars`. A multi-megabyte transcript never crosses the child-process
-//! boundary and never lands in the host's Node heap. Returned rows use the
-//! persisted wire shape (`id`, `type`, `state`, `parentItemId`, `payload`,
-//! `streams`) the renderer expects from `formatTranscriptItems`, in
-//! chronological (oldest-first) order.
+//! Handoff returns a budgeted plain-text transcript. Only the rows selected
+//! for display cross the process boundary, without their raw payloads.
 //!
 //! The catalog/state/tray/schedule reads mirror the TypeScript row mappers in
 //! `src/host/db/rowMappers.ts`, `projectsThreads.ts`, `schedules.ts`, and
@@ -30,7 +26,7 @@
 //! projects/threads, `created_at ASC` for schedules) and the JS truthiness
 //! rules for optional fields (an empty string is absent).
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::HashMap;
 
 use base64::Engine as _;
 use rusqlite::{Connection, OptionalExtension, params, params_from_iter};
@@ -41,155 +37,10 @@ use unicode_normalization::UnicodeNormalization;
 use crate::js_json::json_string;
 use crate::writer::{OpResult, failed, req_str, sql_failed};
 
-/// Fixed per-item allowance for the formatted row label, separators, and the
-/// elision notice when a stream's middle was dropped.
-const ITEM_OVERHEAD_CHARS: i64 = 96;
-
-const CANDIDATE_SQL: &str = "SELECT i.item_id, i.position, i.type, i.state, i.parent_item_id, \
-     length(COALESCE(i.payload, '')), length(COALESCE(i.streams, '')), \
-     COALESCE((SELECT SUM(h.head_chars) FROM thread_runtime_item_stream_heads h \
-               WHERE h.thread_id = i.thread_id AND h.item_id = i.item_id), 0), \
-     COALESCE((SELECT SUM(length(c.text)) FROM thread_runtime_item_stream_chunks c \
-               WHERE c.thread_id = i.thread_id AND c.item_id = i.item_id), 0) \
-     FROM thread_runtime_items i \
-     WHERE i.thread_id = ? \
-     ORDER BY i.position DESC \
-     LIMIT ?";
-
-/// Indexed metadata plus estimated text size for one candidate row. No text
-/// column is selected here: only the rows that fit the budget are loaded.
-struct Candidate {
-    item_id: String,
-    position: i64,
-    item_type: String,
-    state: String,
-    parent_item_id: Option<String>,
-    payload_chars: i64,
-    seed_chars: i64,
-    head_chars: i64,
-    tail_chars: i64,
-}
-
-impl Candidate {
-    /// Rough formatted cost: payload text, the effective stream head (indexed
-    /// head blocks replace the legacy seed), the retained tail, and overhead.
-    fn cost(&self) -> i64 {
-        let stream_chars = if self.head_chars > 0 {
-            self.head_chars
-        } else {
-            self.seed_chars
-        };
-        self.payload_chars + stream_chars + self.tail_chars + ITEM_OVERHEAD_CHARS
-    }
-}
-
-fn required_chars(params: &Value, key: &str) -> OpResult<i64> {
-    params
-        .get(key)
-        .and_then(Value::as_i64)
-        .filter(|value| *value >= 0)
-        .ok_or_else(|| failed(format!("params.{key} must be a non-negative integer")))
-}
-
-/// Read the newest transcript slice whose estimated formatted size fits
-/// `maxChars`, capped at `maxItems` rows. The slice is returned in
-/// chronological order; items older than the slice are dropped, not trimmed.
-pub fn op_read_bounded_transcript(conn: &Connection, params: &Value) -> OpResult<Value> {
-    let thread_id = req_str(params, "threadId")?;
-    let max_chars = required_chars(params, "maxChars")?;
-    let max_items = match params.get("maxItems") {
-        None | Some(Value::Null) => None,
-        Some(_) => Some(required_chars(params, "maxItems")?),
-    };
-
-    let total_items: i64 = conn
-        .query_row(
-            "SELECT COUNT(*) FROM thread_runtime_items WHERE thread_id = ?",
-            [thread_id.as_str()],
-            |row| row.get(0),
-        )
-        .map_err(sql_failed)?;
-
-    if total_items == 0 || max_items == Some(0) {
-        return Ok(serde_json::json!({
-            "items": [],
-            "totalItems": total_items,
-            "truncated": total_items > 0,
-            "totalChars": 0,
-        }));
-    }
-
-    let limit = max_items.unwrap_or(-1);
-    let mut stmt = conn.prepare(CANDIDATE_SQL).map_err(sql_failed)?;
-    let mapped = stmt
-        .query_map(params![thread_id.as_str(), limit], |row| {
-            Ok(Candidate {
-                item_id: row.get(0)?,
-                position: row.get(1)?,
-                item_type: row.get(2)?,
-                state: row.get(3)?,
-                parent_item_id: row.get(4)?,
-                payload_chars: row.get(5)?,
-                seed_chars: row.get(6)?,
-                head_chars: row.get(7)?,
-                tail_chars: row.get(8)?,
-            })
-        })
-        .map_err(sql_failed)?;
-
-    // Newest first: keep the tail until the next item would cross the budget.
-    let mut selected: Vec<Candidate> = Vec::new();
-    let mut used: i64 = 0;
-    for row in mapped {
-        let candidate = row.map_err(sql_failed)?;
-        let cost = candidate.cost();
-        if used.saturating_add(cost) > max_chars {
-            break;
-        }
-        used += cost;
-        selected.push(candidate);
-    }
-    drop(stmt);
-
-    // Reverse the newest-first selection back into thread order and load only
-    // the chosen rows' text.
-    selected.reverse();
-    selected.sort_by_key(|candidate| candidate.position);
-    let mut items = Vec::with_capacity(selected.len());
-    for candidate in &selected {
-        let (payload_raw, streams_raw): (Option<String>, Option<String>) = conn
-            .query_row(
-                "SELECT payload, streams FROM thread_runtime_items \
-                 WHERE thread_id = ? AND item_id = ?",
-                params![thread_id.as_str(), candidate.item_id.as_str()],
-                |row| Ok((row.get(0)?, row.get(1)?)),
-            )
-            .map_err(sql_failed)?;
-        let streams =
-            assemble_streams(conn, &thread_id, &candidate.item_id, streams_raw.as_deref())?;
-        let mut item = Map::new();
-        item.insert("id".into(), Value::String(candidate.item_id.clone()));
-        item.insert("type".into(), Value::String(candidate.item_type.clone()));
-        item.insert("state".into(), Value::String(candidate.state.clone()));
-        if let Some(parent) = &candidate.parent_item_id {
-            item.insert("parentItemId".into(), Value::String(parent.clone()));
-        }
-        if let Some(raw) = payload_raw
-            && let Ok(payload) = serde_json::from_str::<Value>(&raw)
-        {
-            item.insert("payload".into(), payload);
-        }
-        item.insert("streams".into(), Value::Object(streams));
-        items.push(Value::Object(item));
-    }
-
-    Ok(serde_json::json!({
-        "items": items,
-        "totalItems": total_items,
-        "truncated": (selected.len() as i64) < total_items,
-        "totalChars": used,
-    }))
-}
+pub(crate) mod fork;
+pub(crate) mod handoff;
+pub(crate) mod lookup;
+pub(crate) mod timers;
 
 /// Elision marker shared with the TypeScript retention policy; it is stored
 /// history content, so the wording is a compatibility contract.
@@ -240,7 +91,7 @@ fn join_with_elision(head: &str, tail: &str, elided_chars: i64) -> String {
 /// Rebuild one item's streams from the legacy seed JSON, the indexed head
 /// blocks (UTF-16LE), and the retained tail chunks. Mirrors
 /// `assembleItemStreams` in `src/host/db/runtimeStreamStore.ts`.
-fn assemble_streams(
+pub(crate) fn assemble_streams(
     conn: &Connection,
     thread_id: &str,
     item_id: &str,
@@ -409,7 +260,7 @@ fn required_json_column(raw: &str, column: &str) -> OpResult<Value> {
 /// closely enough for the read projection: strict keys, literal
 /// version/kind, owner shape, nonempty model, and a nonempty carrier map with
 /// exact value types.
-fn is_recognized_selection_binding(value: &Value) -> bool {
+pub(crate) fn is_recognized_selection_binding(value: &Value) -> bool {
     let Some(record) = value.as_object() else {
         return false;
     };
@@ -465,7 +316,7 @@ fn is_recognized_selection_binding(value: &Value) -> bool {
 }
 
 /// `projectPersistedSelectionBinding`: remove only an unrecognized stamp.
-fn project_selection_binding(mut value: Value) -> Value {
+pub(crate) fn project_selection_binding(mut value: Value) -> Value {
     if let Some(record) = value.as_object_mut() {
         let unrecognized = record
             .get("selectionBinding")
@@ -491,13 +342,12 @@ fn plugin_overrides_value(raw: Option<String>) -> Option<Value> {
     Some(parsed)
 }
 
-const PROJECT_SELECT: &str = "SELECT id, name, icon, location_kind, location_path, \
+const PROJECT_COLUMNS: &str = "id, name, icon, location_kind, location_path, \
      location_distro, location_linux_path, location_unc_path, last_draft_config, scripts, \
      search_settings, worktree_location, mcp_servers, gh_account, worktree_base_branch, \
-     pinned_branches, plugin_overrides, workspace_id, disabled, created_at \
-     FROM projects ORDER BY sort_order ASC, rowid ASC";
+     pinned_branches, plugin_overrides, workspace_id, disabled, created_at";
 
-struct ProjectRow {
+pub(crate) struct ProjectRow {
     id: String,
     name: String,
     icon: Option<String>,
@@ -545,252 +395,286 @@ fn read_project_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<ProjectRow> {
     })
 }
 
-const PROJECT_ICON_CACHE_KEY: &str = "project-icon-cache:v1";
-const MAX_PROJECT_ICON_DATA_URL_BYTES: usize = 64 * 1024;
-
-const SAFE_ICON_DATA_URL_PREFIXES: [&str; 6] = [
-    "data:image/png;base64,",
-    "data:image/webp;base64,",
-    "data:image/svg+xml;base64,",
-    "data:image/jpeg;base64,",
-    "data:image/x-icon;base64,",
-    "data:image/vnd.microsoft.icon;base64,",
-];
-
-struct CachedProjectIconEntry {
-    key: String,
-    data_url: String,
+pub(crate) fn project_location(
+    kind: &str,
+    path: Option<String>,
+    distro: Option<String>,
+    linux_path: Option<String>,
+    unc_path: Option<String>,
+) -> Value {
+    let mut location = Map::new();
+    match kind {
+        "wsl" => {
+            location.insert("kind".into(), Value::String("wsl".into()));
+            location.insert("distro".into(), text_or_null(distro));
+            location.insert("linuxPath".into(), text_or_null(linux_path));
+            location.insert("uncPath".into(), text_or_null(unc_path));
+        }
+        "posix" => {
+            location.insert("kind".into(), Value::String("posix".into()));
+            location.insert("path".into(), text_or_null(path));
+        }
+        // The TypeScript mapper treats every other persisted kind as Windows.
+        _ => {
+            location.insert("kind".into(), Value::String("windows".into()));
+            location.insert("path".into(), text_or_null(path));
+        }
+    }
+    Value::Object(location)
 }
 
-enum ParsedProjectIcon<'a> {
-    Auto,
-    NoneSpec,
-    Lucide,
-    File(&'a str),
+const PROJECT_ICON_CACHE_KEY: &str = "project-icon-cache:v1";
+const MAX_PROJECT_ICON_DATA_URL_BYTES: usize = 64 * 1024;
+const WSL_DRVFS_MOUNT_PREFIX: &str = "/mnt/";
+
+#[derive(Clone)]
+pub(crate) struct CachedProjectIconEntry {
+    key: String,
+    data_url: Option<String>,
 }
 
 fn is_valid_project_icon_data_url(value: &str) -> bool {
     if value.is_empty() || value.len() > MAX_PROJECT_ICON_DATA_URL_BYTES {
         return false;
     }
-    let Some(payload) = SAFE_ICON_DATA_URL_PREFIXES
-        .iter()
-        .find_map(|prefix| value.strip_prefix(prefix))
-    else {
+    let Some(rest) = value.strip_prefix("data:image/") else {
         return false;
     };
+    let Some((mime, payload)) = rest.split_once(";base64,") else {
+        return false;
+    };
+    if !matches!(
+        mime,
+        "png" | "webp" | "svg+xml" | "jpeg" | "x-icon" | "vnd.microsoft.icon"
+    ) {
+        return false;
+    }
     !payload.is_empty()
-        && payload.bytes().all(
-            |byte| matches!(byte, b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'+' | b'/' | b'='),
-        )
+        && payload
+            .bytes()
+            .all(|b| matches!(b, b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'+' | b'/' | b'='))
 }
 
-fn read_project_icon_cache_entries(conn: &Connection) -> HashMap<String, CachedProjectIconEntry> {
-    let raw: Option<String> = conn
-        .query_row(
-            "SELECT value FROM app_state WHERE key = ?",
-            [PROJECT_ICON_CACHE_KEY],
-            |row| row.get(0),
-        )
-        .ok();
-    let Some(raw) = raw.filter(|value| !value.is_empty()) else {
+fn parse_project_icon_cache(raw: &str) -> HashMap<String, CachedProjectIconEntry> {
+    let Ok(parsed) = serde_json::from_str::<Value>(raw) else {
         return HashMap::new();
     };
-    let Ok(Value::Object(root)) = serde_json::from_str::<Value>(&raw) else {
+    let Some(obj) = parsed.as_object() else {
         return HashMap::new();
     };
-    if root.get("version").and_then(Value::as_f64) != Some(1.0) {
+    if obj.get("version").and_then(Value::as_f64) != Some(1.0) {
         return HashMap::new();
     }
-    let Some(Value::Object(raw_entries)) = root.get("entries") else {
+    let Some(entries_obj) = obj.get("entries").and_then(Value::as_object) else {
         return HashMap::new();
     };
-    let mut entries = HashMap::new();
-    for (project_id, entry) in raw_entries {
-        let Some(entry_obj) = entry.as_object() else {
+    let mut out = HashMap::new();
+    for (project_id, entry_val) in entries_obj {
+        let Some(entry) = entry_val.as_object() else {
             continue;
         };
-        let Some(key) = entry_obj.get("key").and_then(Value::as_str) else {
+        let Some(key) = entry.get("key").and_then(Value::as_str) else {
             continue;
         };
-        if !entry_obj
-            .get("discoveryVersion")
-            .is_some_and(Value::is_number)
-        {
+        let Some(version) = entry.get("discoveryVersion") else {
+            continue;
+        };
+        if !version.is_number() {
             continue;
         }
-        let Some(data_url) = entry_obj
-            .get("dataUrl")
-            .and_then(Value::as_str)
-            .filter(|url| is_valid_project_icon_data_url(url))
-        else {
-            continue;
+        let data_url = match entry.get("dataUrl") {
+            Some(Value::Null) => None,
+            Some(Value::String(url)) if is_valid_project_icon_data_url(url) => Some(url.clone()),
+            _ => continue,
         };
-        entries.insert(
+        out.insert(
             project_id.clone(),
             CachedProjectIconEntry {
                 key: key.to_string(),
-                data_url: data_url.to_string(),
+                data_url,
             },
         );
     }
-    entries
+    out
 }
 
-fn is_project_icon_token(token: &str) -> bool {
-    !token.is_empty()
-        && token
+pub(crate) fn read_project_icon_cache_entries(
+    conn: &Connection,
+) -> HashMap<String, CachedProjectIconEntry> {
+    let Ok(Some(raw)) = conn
+        .prepare_cached("SELECT value FROM app_state WHERE key = ?")
+        .and_then(|mut stmt| {
+            stmt.query_row([PROJECT_ICON_CACHE_KEY], |row| row.get::<_, String>(0))
+                .optional()
+        })
+    else {
+        return HashMap::new();
+    };
+    parse_project_icon_cache(&raw)
+}
+
+fn is_project_icon_token(value: &str) -> bool {
+    !value.is_empty()
+        && value
             .bytes()
-            .all(|byte| matches!(byte, b'a'..=b'z' | b'0'..=b'9' | b'-'))
+            .all(|b| matches!(b, b'a'..=b'z' | b'0'..=b'9' | b'-'))
 }
 
-fn parse_project_icon_spec(icon: Option<&str>) -> Option<ParsedProjectIcon<'_>> {
-    let icon = icon.filter(|value| !value.is_empty())?;
+enum ParsedProjectIconSpec<'a> {
+    Disabled,
+    File(&'a str),
+    Auto,
+}
+
+fn parse_project_icon_spec(icon: Option<&str>) -> ParsedProjectIconSpec<'_> {
+    let Some(icon) = icon.filter(|value| !value.is_empty()) else {
+        return ParsedProjectIconSpec::Auto;
+    };
     if icon == "auto" {
-        return Some(ParsedProjectIcon::Auto);
+        return ParsedProjectIconSpec::Auto;
     }
     if icon == "none" {
-        return Some(ParsedProjectIcon::NoneSpec);
+        return ParsedProjectIconSpec::Disabled;
     }
     if let Some(rest) = icon.strip_prefix("lucide:") {
         let mut parts = rest.split(':');
-        let name = parts.next().unwrap_or("");
-        if !is_project_icon_token(name) {
-            return None;
-        }
-        return match (parts.next(), parts.next()) {
-            (None, _) => Some(ParsedProjectIcon::Lucide),
-            (Some(color), None) if is_project_icon_token(color) => Some(ParsedProjectIcon::Lucide),
-            _ => None,
+        let Some(name) = parts.next() else {
+            return ParsedProjectIconSpec::Auto;
         };
+        let color = parts.next();
+        if parts.next().is_some() || !is_project_icon_token(name) {
+            return ParsedProjectIconSpec::Auto;
+        }
+        if color.is_some_and(|c| !is_project_icon_token(c)) {
+            return ParsedProjectIconSpec::Auto;
+        }
+        return ParsedProjectIconSpec::Disabled;
     }
     if let Some(path) = icon.strip_prefix("file:") {
-        if path.is_empty() || path.contains('\0') {
-            return None;
-        }
-        let mut chars = path.chars();
-        let has_drive_prefix = matches!(
-            (chars.next(), chars.next()),
-            (Some(drive), Some(':')) if drive.is_ascii_alphabetic()
-        );
-        if path.starts_with('/') || has_drive_prefix || path.contains('\\') {
-            return None;
-        }
-        if path
-            .split('/')
-            .any(|segment| segment == ".." || segment.is_empty())
+        let bytes = path.as_bytes();
+        let has_drive = bytes.len() >= 2 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':';
+        if path.is_empty()
+            || path.contains('\0')
+            || path.starts_with('/')
+            || has_drive
+            || path.contains('\\')
+            || path.split('/').any(|seg| seg.is_empty() || seg == "..")
         {
-            return None;
+            return ParsedProjectIconSpec::Auto;
         }
-        return Some(ParsedProjectIcon::File(path));
+        return ParsedProjectIconSpec::File(path);
     }
-    None
+    ParsedProjectIconSpec::Auto
 }
 
 fn wsl_drvfs_to_windows_path(linux_path: &str) -> Option<String> {
-    let after_root = linux_path.strip_prefix("/mnt/")?;
-    let mut chars = after_root.chars();
-    let drive = chars.next()?;
+    let after_mnt = linux_path.strip_prefix(WSL_DRVFS_MOUNT_PREFIX)?;
+    let mut bytes = after_mnt.bytes();
+    let drive = bytes.next()?;
     if !drive.is_ascii_lowercase() {
         return None;
     }
-    let remainder = match chars.next() {
+    let rest = match bytes.next() {
         None => "",
-        Some('/') => chars.as_str(),
+        Some(b'/') => &after_mnt[2..],
         Some(_) => return None,
     };
-    let rest = remainder
-        .split('/')
-        .filter(|segment| !segment.is_empty())
-        .collect::<Vec<_>>()
-        .join("\\");
-    Some(format!("{}:\\{}", drive.to_ascii_uppercase(), rest))
+    let windows_rest: Vec<&str> = rest.split('/').filter(|seg| !seg.is_empty()).collect();
+    Some(format!(
+        "{}:\\{}",
+        (drive as char).to_ascii_uppercase(),
+        windows_rest.join("\\")
+    ))
 }
 
-fn project_fs_path(row: &ProjectRow) -> Option<String> {
-    if row.location_kind == "wsl" {
-        let linux_path = row.location_linux_path.as_deref()?;
-        if let Some(windows_path) = wsl_drvfs_to_windows_path(linux_path) {
-            return Some(windows_path);
-        }
-        return row
-            .location_unc_path
-            .as_deref()
-            .filter(|value| !value.is_empty())
-            .map(str::to_string);
-    }
-    row.location_path
-        .as_deref()
-        .filter(|value| !value.is_empty())
-        .map(str::to_string)
-}
-
-fn project_icon_cache_key(row: &ProjectRow) -> Option<String> {
-    if crate::migrations::transforms::is_home_project_id(&row.id) {
-        return None;
-    }
-    let spec = parse_project_icon_spec(row.icon.as_deref());
-    if matches!(
-        spec,
-        Some(ParsedProjectIcon::Lucide | ParsedProjectIcon::NoneSpec)
-    ) {
-        return None;
-    }
-    let root_path = project_fs_path(row)?;
-    Some(match spec {
-        Some(ParsedProjectIcon::File(path)) => format!("{root_path}|file:{path}"),
-        _ => format!("{root_path}|auto"),
-    })
-}
-
-fn cached_project_icon_data_url(
-    row: &ProjectRow,
-    entries: &HashMap<String, CachedProjectIconEntry>,
+fn project_icon_cache_key(
+    id: &str,
+    icon: Option<&str>,
+    location_kind: &str,
+    location_path: Option<&str>,
+    location_linux_path: Option<&str>,
+    location_unc_path: Option<&str>,
 ) -> Option<String> {
-    if entries.is_empty() {
+    if crate::migrations::transforms::is_home_project_id(id) {
         return None;
     }
-    let entry = entries.get(&row.id)?;
-    let key = project_icon_cache_key(row)?;
+    let spec_key = match parse_project_icon_spec(icon) {
+        ParsedProjectIconSpec::Disabled => return None,
+        ParsedProjectIconSpec::File(path) => format!("file:{path}"),
+        ParsedProjectIconSpec::Auto => "auto".to_string(),
+    };
+    let root_path = if location_kind == "wsl" {
+        location_linux_path
+            .and_then(wsl_drvfs_to_windows_path)
+            .or_else(|| location_unc_path.map(str::to_string))
+    } else {
+        location_path.map(str::to_string)
+    }?;
+    if root_path.is_empty() {
+        return None;
+    }
+    Some(format!("{root_path}|{spec_key}"))
+}
+
+fn cached_project_icon_url<'a>(
+    icon_cache: &'a HashMap<String, CachedProjectIconEntry>,
+    id: &str,
+    icon: Option<&str>,
+    location_kind: &str,
+    location_path: Option<&str>,
+    location_linux_path: Option<&str>,
+    location_unc_path: Option<&str>,
+) -> Option<&'a str> {
+    let entry = icon_cache.get(id)?;
+    let key = project_icon_cache_key(
+        id,
+        icon,
+        location_kind,
+        location_path,
+        location_linux_path,
+        location_unc_path,
+    )?;
     if entry.key != key {
         return None;
     }
-    Some(entry.data_url.clone())
+    entry.data_url.as_deref()
 }
 
-fn project_value(
+pub(crate) fn project_value_with_icon_cache(
     row: ProjectRow,
-    icon_cache: &HashMap<String, CachedProjectIconEntry>,
+    icon_cache: Option<&HashMap<String, CachedProjectIconEntry>>,
 ) -> OpResult<Value> {
-    let icon_data_url = cached_project_icon_data_url(&row, icon_cache);
+    let cached_icon_url = icon_cache.and_then(|cache| {
+        cached_project_icon_url(
+            cache,
+            &row.id,
+            row.icon.as_deref(),
+            &row.location_kind,
+            row.location_path.as_deref(),
+            row.location_linux_path.as_deref(),
+            row.location_unc_path.as_deref(),
+        )
+        .map(str::to_string)
+    });
     let mut project = Map::new();
     project.insert("id".into(), Value::String(row.id));
     project.insert("name".into(), Value::String(row.name));
     if let Some(icon) = non_empty(row.icon) {
         project.insert("icon".into(), Value::String(icon));
     }
-    if let Some(url) = icon_data_url {
-        project.insert("iconDataUrl".into(), Value::String(url));
+    if let Some(icon_data_url) = cached_icon_url {
+        project.insert("iconDataUrl".into(), Value::String(icon_data_url));
     }
-    let mut location = Map::new();
-    match row.location_kind.as_str() {
-        "wsl" => {
-            location.insert("kind".into(), Value::String("wsl".into()));
-            location.insert("distro".into(), text_or_null(row.location_distro));
-            location.insert("linuxPath".into(), text_or_null(row.location_linux_path));
-            location.insert("uncPath".into(), text_or_null(row.location_unc_path));
-        }
-        "posix" => {
-            location.insert("kind".into(), Value::String("posix".into()));
-            location.insert("path".into(), text_or_null(row.location_path));
-        }
-        // The TypeScript mapper treats every other persisted kind as Windows.
-        _ => {
-            location.insert("kind".into(), Value::String("windows".into()));
-            location.insert("path".into(), text_or_null(row.location_path));
-        }
-    }
-    project.insert("location".into(), Value::Object(location));
+    project.insert(
+        "location".into(),
+        project_location(
+            &row.location_kind,
+            row.location_path,
+            row.location_distro,
+            row.location_linux_path,
+            row.location_unc_path,
+        ),
+    );
     if let Some(value) = parse_json_column(row.last_draft_config, "projects.last_draft_config")? {
         project.insert("lastDraftConfig".into(), project_selection_binding(value));
     }
@@ -829,8 +713,31 @@ fn project_value(
 }
 
 /// Full project catalog, ordered exactly like `dbGetProjects`.
-pub fn op_read_projects(conn: &Connection, _params: &Value) -> OpResult<Value> {
-    read_all_projects(conn).map(Value::Array)
+pub fn op_read_projects(conn: &Connection, params: &Value) -> OpResult<Value> {
+    let limit = match params.get("limit") {
+        Some(value) => value
+            .as_i64()
+            .filter(|n| *n > 0)
+            .ok_or_else(|| crate::writer::failed("invalid project limit"))?,
+        None => -1,
+    };
+    let icon_cache = read_project_icon_cache_entries(conn);
+    let mut stmt = conn
+        .prepare(&format!(
+            "SELECT {PROJECT_COLUMNS} FROM projects ORDER BY sort_order ASC, rowid ASC LIMIT ?"
+        ))
+        .map_err(sql_failed)?;
+    let rows = stmt
+        .query_map([limit], read_project_row)
+        .map_err(sql_failed)?;
+    let mut projects = Vec::new();
+    for row in rows {
+        projects.push(project_value_with_icon_cache(
+            row.map_err(sql_failed)?,
+            Some(&icon_cache),
+        )?);
+    }
+    Ok(Value::Array(projects))
 }
 
 const THREAD_COLUMNS: &str = "id, project_id, additional_directories, \
@@ -1013,6 +920,15 @@ fn thread_value(row: ThreadRow) -> OpResult<Value> {
     Ok(Value::Object(thread))
 }
 
+/// Read the admin response before releasing the edit transaction.
+pub(crate) fn edited_thread(conn: &Connection, id: &str) -> OpResult<Value> {
+    let sql = format!("SELECT {THREAD_COLUMNS} FROM threads WHERE id=?");
+    thread_value(
+        conn.query_row(&sql, [id], read_thread_row)
+            .map_err(sql_failed)?,
+    )
+}
+
 /// Full thread catalog, ordered exactly like `dbGetThreads`.
 pub fn op_read_threads(conn: &Connection, _params: &Value) -> OpResult<Value> {
     let sql = format!("SELECT {THREAD_COLUMNS} FROM threads ORDER BY sort_order ASC, rowid ASC");
@@ -1120,7 +1036,7 @@ fn default_schedule_automation() -> Value {
 const SCHEDULE_SELECT: &str = "SELECT id, name, prompt, agent_kind, config, recurrence, \
      automation, iteration_count, enabled, project_id, next_run_at, last_run_at, \
      last_completed_at, last_status, last_result, last_error, created_at, updated_at \
-     FROM scheduled_tasks ORDER BY created_at ASC";
+     FROM scheduled_tasks";
 
 struct ScheduleRow {
     id: String,
@@ -1227,7 +1143,9 @@ fn normalize_schedule_recurrence(mut recurrence: Value) -> Value {
 
 /// All schedules, ordered exactly like `dbGetSchedules`.
 pub fn op_read_schedules(conn: &Connection, _params: &Value) -> OpResult<Value> {
-    let mut stmt = conn.prepare(SCHEDULE_SELECT).map_err(sql_failed)?;
+    let mut stmt = conn
+        .prepare(&format!("{SCHEDULE_SELECT} ORDER BY created_at ASC"))
+        .map_err(sql_failed)?;
     let rows = stmt.query_map([], read_schedule_row).map_err(sql_failed)?;
     let mut schedules = Vec::new();
     for row in rows {
@@ -1383,44 +1301,7 @@ pub fn op_read_token_usage(conn: &Connection, params: &Value) -> OpResult<Value>
 /// `dbGetProjectNotes`: the parsed doc/todos plus the SHA-256 revision over
 /// the raw stored tuple, matching `rowRevision` byte-for-byte.
 pub fn op_read_project_notes(conn: &Connection, params: &Value) -> OpResult<Value> {
-    let project_id = req_str(params, "projectId")?;
-    type ProjectNotesRow = (Option<String>, Option<String>, String, Option<String>);
-    let row: Option<ProjectNotesRow> = conn
-        .query_row(
-            "SELECT doc, todos, updated_at, revision FROM project_notes WHERE project_id = ?",
-            [project_id.as_str()],
-            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
-        )
-        .optional()
-        .map_err(sql_failed)?;
-    let Some((doc_raw, todos_raw, updated_at, revision)) = row else {
-        return Ok(Value::Null);
-    };
-    let doc = match doc_raw.as_deref().filter(|text| !text.is_empty()) {
-        Some(text) => serde_json::from_str::<Value>(text).unwrap_or(Value::Null),
-        None => Value::Null,
-    };
-    let todos = match todos_raw.as_deref().filter(|text| !text.is_empty()) {
-        Some(text) => match serde_json::from_str::<Value>(text) {
-            Ok(Value::Array(items)) => Value::Array(items),
-            _ => Value::Array(Vec::new()),
-        },
-        None => Value::Array(Vec::new()),
-    };
-    let revision_input = json_string(&Value::Array(vec![
-        revision.map_or(Value::Null, Value::String),
-        Value::String(updated_at.clone()),
-        doc_raw.map_or(Value::Null, Value::String),
-        todos_raw.map_or(Value::Null, Value::String),
-    ]));
-    let revision = crate::migrations::transforms::sha256_hex(revision_input.as_bytes());
-    Ok(serde_json::json!({
-        "projectId": project_id,
-        "doc": doc,
-        "todos": todos,
-        "updatedAt": updated_at,
-        "revision": revision,
-    }))
+    crate::writer::notes::read(conn, params)
 }
 
 /// `dbReadThreadPromptIndex`: the newest top-level user prompts, oldest-first
@@ -1524,134 +1405,20 @@ WHERE thread_id = ? AND type = 'user_message' AND parent_item_id IS NULL
 ORDER BY position DESC
 LIMIT ?"#;
 
-const SCHEDULE_RUN_SELECT: &str = "SELECT id, schedule_id, thread_id, scheduled_for, trigger, \
-     attempt, iteration, started_at, completed_at, status, summary, error, result, \
-     automation_snapshot, unread, archived_at FROM scheduled_task_runs \
-     WHERE schedule_id = ? ORDER BY started_at DESC, rowid DESC LIMIT ?";
-
-struct ScheduleRunRow {
-    id: String,
-    schedule_id: String,
-    thread_id: String,
-    scheduled_for: Option<String>,
-    trigger: Option<String>,
-    attempt: Option<i64>,
-    iteration: Option<i64>,
-    started_at: String,
-    completed_at: Option<String>,
-    status: String,
-    summary: Option<String>,
-    error: Option<String>,
-    result: Option<String>,
-    automation_snapshot: Option<String>,
-    unread: i64,
-    archived_at: Option<String>,
-}
-
-fn read_schedule_run_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<ScheduleRunRow> {
-    Ok(ScheduleRunRow {
-        id: row.get(0)?,
-        schedule_id: row.get(1)?,
-        thread_id: row.get(2)?,
-        scheduled_for: row.get(3)?,
-        trigger: row.get(4)?,
-        attempt: row.get(5)?,
-        iteration: row.get(6)?,
-        started_at: row.get(7)?,
-        completed_at: row.get(8)?,
-        status: row.get(9)?,
-        summary: row.get(10)?,
-        error: row.get(11)?,
-        result: row.get(12)?,
-        automation_snapshot: row.get(13)?,
-        unread: row.get(14)?,
-        archived_at: row.get(15)?,
-    })
-}
-
-fn schedule_run_value(row: ScheduleRunRow) -> OpResult<Value> {
-    let scheduled_for = non_empty(row.scheduled_for).unwrap_or_else(|| row.started_at.clone());
-    let trigger = row.trigger.unwrap_or_else(|| "scheduled".to_string());
-    let attempt = row.attempt.unwrap_or(1);
-    let iteration = row.iteration.unwrap_or(1);
-    let result = match parse_json_column(row.result, "scheduled_task_runs.result")? {
-        None => Value::Null,
-        Some(value) => {
-            let Some(mut result) = value.as_object().cloned() else {
-                return Err(failed("scheduled_task_runs.result must be an object"));
-            };
-            // The ledger columns win over the persisted copy.
-            result.insert("unread".into(), Value::Bool(row.unread == 1));
-            result.insert("archivedAt".into(), text_or_null(row.archived_at));
-            Value::Object(result)
-        }
-    };
-    let automation_snapshot = match parse_json_column(
-        row.automation_snapshot,
-        "scheduled_task_runs.automation_snapshot",
-    )? {
-        Some(value) if value.is_object() => value,
-        Some(_) => {
-            return Err(failed(
-                "scheduled_task_runs.automation_snapshot must be an object",
-            ));
-        }
-        None => default_schedule_automation(),
-    };
-    let mut run = Map::new();
-    run.insert("id".into(), Value::String(row.id));
-    run.insert("scheduleId".into(), Value::String(row.schedule_id));
-    run.insert("threadId".into(), Value::String(row.thread_id));
-    run.insert("scheduledFor".into(), Value::String(scheduled_for));
-    run.insert("trigger".into(), Value::String(trigger));
-    run.insert("attempt".into(), Value::from(attempt));
-    run.insert("iteration".into(), Value::from(iteration));
-    run.insert("startedAt".into(), Value::String(row.started_at));
-    run.insert("completedAt".into(), text_or_null(row.completed_at));
-    run.insert("status".into(), Value::String(row.status));
-    run.insert("summary".into(), text_or_null(row.summary));
-    run.insert("error".into(), text_or_null(row.error));
-    run.insert("result".into(), result);
-    run.insert("automationSnapshot".into(), automation_snapshot);
-    Ok(Value::Object(run))
-}
-
-/// `dbListScheduleRuns`: one schedule's run history, newest first, capped by
-/// `limit` (20 by default).
-pub fn op_read_schedule_runs(conn: &Connection, params: &Value) -> OpResult<Value> {
-    let schedule_id = req_str(params, "scheduleId")?;
-    let limit = optional_non_negative_int(params, "limit", DEFAULT_SCHEDULE_RUN_LIMIT)?;
-    let mut stmt = conn.prepare(SCHEDULE_RUN_SELECT).map_err(sql_failed)?;
-    let rows = stmt
-        .query_map(params![schedule_id, limit], read_schedule_run_row)
-        .map_err(sql_failed)?;
-    let mut runs = Vec::new();
-    for row in rows {
-        runs.push(schedule_run_value(row.map_err(sql_failed)?)?);
-    }
-    Ok(Value::Array(runs))
-}
+pub(crate) mod schedule_runs;
+pub use schedule_runs::op_read_schedule_runs;
 
 // ── Thread pages, runtime history, and legacy thread catalog ─────────
 
 const THREAD_PAGE_CURSOR_PREFIX: &str = "tp1.";
-const RUST_READ_FALLBACK_KEY: &str = "$poracodeRustReadFallback";
+// Full-image reads cross the hostdb writer bridge. Its batch capture budget
+// is 256 MiB (rustWriter.ts). This is separate from the legacy stored-byte
+// reservation: base64 and multiple placements can expand a valid selection.
+pub(crate) const INLINE_IMAGE_RESPONSE_BUDGET: i64 = 256 * 1024 * 1024;
 const RUNTIME_ITEM_COLUMNS: &str =
     "item_id, position, type, state, payload, streams, parent_item_id";
 const TOP_LEVEL_CONVERSATION_PREDICATE: &str =
     "parent_item_id IS NULL AND type IN ('user_message', 'assistant_message')";
-
-/// Marker result the host turns back into a Node read-worker request. Payload
-/// origins and externalized inline images are provider-owned projections this
-/// reader cannot reproduce, so it refuses rather than return a wrong payload.
-fn rust_read_fallback(reason: &str) -> Value {
-    let mut marker = Map::new();
-    marker.insert(
-        RUST_READ_FALLBACK_KEY.to_string(),
-        Value::String(reason.to_string()),
-    );
-    Value::Object(marker)
-}
 
 /// `encodeDbThreadPageCursor`: `tp1.` + base64url of `{s,i}`.
 fn encode_thread_page_cursor(sort_order: i64, id: &str) -> String {
@@ -2028,31 +1795,6 @@ fn parsed_payload(raw: Option<&str>) -> Option<Value> {
     serde_json::from_str(text).ok()
 }
 
-fn selected_has_payload_origins(
-    conn: &Connection,
-    thread_id: &str,
-    rows: &[RuntimeItemRow],
-) -> OpResult<bool> {
-    if rows.is_empty() {
-        return Ok(false);
-    }
-    let placeholders = vec!["?"; rows.len()].join(", ");
-    let sql = format!(
-        "SELECT 1 FROM thread_runtime_item_payload_origins \
-         WHERE thread_id = ? AND origin_format_version = 1 \
-           AND item_id IN ({placeholders}) LIMIT 1"
-    );
-    let mut bind = vec![bind_text(thread_id)];
-    bind.extend(rows.iter().map(|row| bind_text(&row.item_id)));
-    Ok(conn
-        .query_row(&sql, params_from_iter(bind.iter()), |row| {
-            row.get::<_, i64>(0)
-        })
-        .optional()
-        .map_err(sql_failed)?
-        .is_some())
-}
-
 fn thread_has_inline_image_refs(conn: &Connection, thread_id: &str) -> OpResult<bool> {
     Ok(conn
         .query_row(
@@ -2065,187 +1807,6 @@ fn thread_has_inline_image_refs(conn: &Connection, thread_id: &str) -> OpResult<
         .is_some())
 }
 
-/// Refuse reads whose payload/stream projection needs provider-owned code.
-fn special_payload_fallback(
-    conn: &Connection,
-    thread_id: &str,
-    rows: &[RuntimeItemRow],
-    rehydrate_inline_images: bool,
-) -> OpResult<Option<Value>> {
-    if rows.is_empty() {
-        return Ok(None);
-    }
-    if selected_has_payload_origins(conn, thread_id, rows)? {
-        return Ok(Some(rust_read_fallback("payload-origin")));
-    }
-    let has_stub = rows.iter().any(|row| {
-        row.payload
-            .as_deref()
-            .is_some_and(|payload| payload.contains("$poracodeInlineImageBlob"))
-    });
-    if rehydrate_inline_images && has_stub && thread_has_inline_image_refs(conn, thread_id)? {
-        return Ok(Some(rust_read_fallback("inline-image")));
-    }
-    for row in rows {
-        let Some(raw) = row.streams.as_deref().filter(|text| !text.is_empty()) else {
-            continue;
-        };
-        let parsed = serde_json::from_str::<Value>(raw);
-        let Ok(Value::Object(seed)) = parsed else {
-            return Ok(Some(rust_read_fallback("runtime-stream-seed")));
-        };
-        if seed.values().any(|value| !value.is_string()) {
-            return Ok(Some(rust_read_fallback("runtime-stream-seed")));
-        }
-    }
-    Ok(None)
-}
-
-/// Rebuild one item's streams exactly like `readRuntimeStreamHeads` plus
-/// `assembleItemStreams`, including legacy seeds without an indexed head.
-fn assemble_streams_exact(
-    conn: &Connection,
-    thread_id: &str,
-    item_id: &str,
-    seed_raw: Option<&str>,
-    include_tails: bool,
-) -> OpResult<Map<String, Value>> {
-    let mut head: Map<String, Value> = match seed_raw.filter(|text| !text.is_empty()) {
-        Some(raw) => match serde_json::from_str::<Value>(raw) {
-            Ok(Value::Object(seed)) => seed,
-            _ => Map::new(),
-        },
-        None => Map::new(),
-    };
-
-    let mut heads: Vec<(i64, String, i64)> = Vec::new();
-    {
-        let mut stmt = conn
-            .prepare(
-                "SELECT head_id, stream_key, seed_chars FROM thread_runtime_item_stream_heads \
-                 WHERE thread_id = ? AND item_id = ? ORDER BY stream_order",
-            )
-            .map_err(sql_failed)?;
-        let mapped = stmt
-            .query_map(params![thread_id, item_id], |row| {
-                Ok((
-                    row.get::<_, i64>(0)?,
-                    row.get::<_, String>(1)?,
-                    row.get::<_, i64>(2)?,
-                ))
-            })
-            .map_err(sql_failed)?;
-        for row in mapped {
-            heads.push(row.map_err(sql_failed)?);
-        }
-    }
-    if !heads.is_empty() {
-        let mut indexed: Map<String, Value> = Map::new();
-        for (head_id, stream_key, seed_chars) in heads {
-            let stream: String = serde_json::from_str(&stream_key)
-                .ok()
-                .and_then(|value: Value| value.as_str().map(str::to_string))
-                .ok_or_else(|| failed("Invalid runtime stream head key."))?;
-            let mut units: Vec<u16> = if seed_chars > 0 {
-                let visible = head.get(&stream).and_then(Value::as_str).unwrap_or("");
-                if i64::try_from(visible.encode_utf16().count()).unwrap_or(-1) != seed_chars {
-                    return Err(failed("Invalid runtime stream head seed length."));
-                }
-                visible.encode_utf16().collect()
-            } else {
-                Vec::new()
-            };
-            let mut stmt = conn
-                .prepare(
-                    "SELECT data FROM thread_runtime_item_stream_head_blocks \
-                     WHERE head_id = ? ORDER BY seq",
-                )
-                .map_err(sql_failed)?;
-            let mapped = stmt
-                .query_map([head_id], |row| row.get::<_, Vec<u8>>(0))
-                .map_err(sql_failed)?;
-            for row in mapped {
-                let data = row.map_err(sql_failed)?;
-                units.extend(
-                    data.as_chunks::<2>()
-                        .0
-                        .iter()
-                        .map(|pair| u16::from_le_bytes([pair[0], pair[1]])),
-                );
-            }
-            indexed.insert(stream, Value::String(String::from_utf16_lossy(&units)));
-        }
-        head = indexed;
-    }
-
-    if !include_tails {
-        return Ok(head);
-    }
-
-    let mut elided: BTreeMap<String, i64> = BTreeMap::new();
-    {
-        let mut stmt = conn
-            .prepare(
-                "SELECT stream, elided_chars FROM thread_runtime_item_stream_state \
-                 WHERE thread_id = ? AND item_id = ? AND elided_chars > 0",
-            )
-            .map_err(sql_failed)?;
-        let mapped = stmt
-            .query_map(params![thread_id, item_id], |row| {
-                Ok((row.get::<_, String>(0)?, row.get::<_, i64>(1)?))
-            })
-            .map_err(sql_failed)?;
-        for row in mapped {
-            let (stream, chars) = row.map_err(sql_failed)?;
-            elided.insert(stream, chars);
-        }
-    }
-    let mut texts: BTreeMap<String, String> = BTreeMap::new();
-    {
-        let mut stmt = conn
-            .prepare(
-                "SELECT stream, text FROM thread_runtime_item_stream_chunks \
-                 WHERE thread_id = ? AND item_id = ? ORDER BY stream, seq",
-            )
-            .map_err(sql_failed)?;
-        let mapped = stmt
-            .query_map(params![thread_id, item_id], |row| {
-                Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
-            })
-            .map_err(sql_failed)?;
-        for row in mapped {
-            let (stream, text) = row.map_err(sql_failed)?;
-            texts.entry(stream).or_default().push_str(&text);
-        }
-    }
-    if texts.is_empty() && elided.is_empty() {
-        return Ok(head);
-    }
-
-    let mut streams: Vec<String> = head.keys().cloned().collect();
-    for key in texts.keys() {
-        if !streams.contains(key) {
-            streams.push(key.clone());
-        }
-    }
-    for key in elided.keys() {
-        if !streams.contains(key) {
-            streams.push(key.clone());
-        }
-    }
-    let mut assembled = Map::new();
-    for stream in streams {
-        let head_text = head.get(&stream).and_then(Value::as_str).unwrap_or("");
-        let tail_text = texts.get(&stream).map(String::as_str).unwrap_or("");
-        let elided_chars = elided.get(&stream).copied().unwrap_or(0);
-        assembled.insert(
-            stream,
-            Value::String(join_with_elision(head_text, tail_text, elided_chars)),
-        );
-    }
-    Ok(assembled)
-}
-
 fn runtime_item_value(
     conn: &Connection,
     thread_id: &str,
@@ -2254,15 +1815,16 @@ fn runtime_item_value(
     include_tails: bool,
 ) -> OpResult<Value> {
     let streams = if include_streams {
-        assemble_streams_exact(
+        crate::export_session::live_streams(
             conn,
             thread_id,
             &row.item_id,
             row.streams.as_deref(),
             include_tails,
-        )?
+        )
+        .map_err(|e| failed(e.message))?
     } else {
-        Map::new()
+        Some(Value::Object(Map::new()))
     };
     let mut item = Map::new();
     item.insert("id".into(), Value::String(row.item_id.clone()));
@@ -2274,7 +1836,9 @@ fn runtime_item_value(
     if let Some(payload) = parsed_payload(row.payload.as_deref()) {
         item.insert("payload".into(), payload);
     }
-    item.insert("streams".into(), Value::Object(streams));
+    if let Some(streams) = streams {
+        item.insert("streams".into(), streams);
+    }
     if let Some(parent) = row
         .parent_item_id
         .as_deref()
@@ -2285,8 +1849,13 @@ fn runtime_item_value(
     Ok(Value::Object(item))
 }
 
-/// Map rows to the persisted wire shape. A special payload projection returns
-/// the fallback marker instead of a wrong item array.
+#[path = "reader/transfer.rs"]
+pub(crate) mod transfer;
+
+#[path = "reader/inline_images.rs"]
+pub(crate) mod inline_images;
+
+/// Map rows to the persisted wire shape in one database snapshot.
 fn materialize_runtime_items(
     conn: &Connection,
     thread_id: &str,
@@ -2295,27 +1864,37 @@ fn materialize_runtime_items(
     include_tails: bool,
     rehydrate_inline_images: bool,
 ) -> OpResult<Value> {
-    if let Some(marker) = special_payload_fallback(conn, thread_id, rows, rehydrate_inline_images)?
-    {
-        return Ok(marker);
-    }
+    let mut budget = INLINE_IMAGE_RESPONSE_BUDGET;
     let mut items = Vec::with_capacity(rows.len());
     for row in rows {
-        items.push(runtime_item_value(
-            conn,
-            thread_id,
-            row,
-            include_streams,
-            include_tails,
-        )?);
+        let mut item = runtime_item_value(conn, thread_id, row, include_streams, include_tails)?;
+        if let (Some(raw), Some(payload)) = (row.payload.as_deref(), item.get_mut("payload")) {
+            let delta = if rehydrate_inline_images && raw.contains(INLINE_IMAGE_STUB_MARKER) {
+                let Some(delta) =
+                    inline_images::rehydrate(conn, thread_id, &row.item_id, payload, &mut budget)?
+                else {
+                    return Err(failed(
+                        "Expanded image data exceeds the native response limit. Read a smaller page or request image references.",
+                    ));
+                };
+                delta
+            } else {
+                0
+            };
+            crate::export_session::projections::project_for_read(
+                conn,
+                thread_id,
+                &row.item_id,
+                &row.item_type,
+                payload,
+                raw,
+                delta,
+            )
+            .map_err(|e| failed(e.message))?;
+        }
+        items.push(item);
     }
     Ok(Value::Array(items))
-}
-
-fn is_rust_read_fallback(value: &Value) -> bool {
-    value
-        .as_object()
-        .is_some_and(|record| record.contains_key(RUST_READ_FALLBACK_KEY))
 }
 
 fn require_cursor(params: &Value) -> OpResult<i64> {
@@ -2330,6 +1909,21 @@ pub fn op_read_thread_runtime_items(conn: &Connection, params: &Value) -> OpResu
     let thread_id = req_str(params, "threadId")?;
     let tx = conn.unchecked_transaction().map_err(sql_failed)?;
     let rows = runtime_items_for_thread(&tx, &thread_id)?;
+    let result = materialize_runtime_items(&tx, &thread_id, &rows, true, true, true)?;
+    tx.commit().map_err(sql_failed)?;
+    Ok(result)
+}
+
+/// MCP request previews should never materialize the surrounding transcript.
+pub fn op_read_thread_open_request_items(conn: &Connection, params: &Value) -> OpResult<Value> {
+    let thread_id = req_str(params, "threadId")?;
+    let tx = conn.unchecked_transaction().map_err(sql_failed)?;
+    let sql = format!(
+        "SELECT {RUNTIME_ITEM_COLUMNS} FROM thread_runtime_items \
+         WHERE thread_id = ? AND type GLOB '*request*' AND state <> 'completed' \
+         ORDER BY position ASC"
+    );
+    let rows = query_runtime_items(&tx, &sql, &[bind_text(&thread_id)])?;
     let result = materialize_runtime_items(&tx, &thread_id, &rows, true, true, true)?;
     tx.commit().map_err(sql_failed)?;
     Ok(result)
@@ -2360,10 +1954,29 @@ pub fn op_read_thread_runtime_item(conn: &Connection, params: &Value) -> OpResul
         Some(Value::Bool(false))
     );
     let tx = conn.unchecked_transaction().map_err(sql_failed)?;
+    if let Some(request) = params.get("previewSource") {
+        let result = inline_images::preview_source(&tx, &thread_id, &item_id, request)?;
+        tx.commit().map_err(sql_failed)?;
+        return Ok(result);
+    }
     let Some(row) = runtime_item_by_id(&tx, &thread_id, &item_id)? else {
         tx.commit().map_err(sql_failed)?;
         return Ok(Value::Null);
     };
+    // Return verified metadata separately from the untrusted item payload.
+    if rehydrate_inline_images
+        && options.and_then(|map| map.get("preserveExternalizedImageStubs"))
+            == Some(&Value::Bool(true))
+        && row
+            .payload
+            .as_deref()
+            .is_some_and(|raw| raw.contains(INLINE_IMAGE_STUB_MARKER))
+        && thread_has_inline_image_refs(&tx, &thread_id)?
+    {
+        let result = inline_images::preserved_item(&tx, &thread_id, &row, include_streams)?;
+        tx.commit().map_err(sql_failed)?;
+        return Ok(result);
+    }
     let result = materialize_runtime_items(
         &tx,
         &thread_id,
@@ -2372,13 +1985,10 @@ pub fn op_read_thread_runtime_item(conn: &Connection, params: &Value) -> OpResul
         true,
         rehydrate_inline_images,
     )?;
-    if is_rust_read_fallback(&result) {
-        return Ok(result);
-    }
-    Ok(result
-        .as_array()
-        .and_then(|items| items.first().cloned())
-        .unwrap_or(Value::Null))
+    Ok(match result {
+        Value::Array(mut items) => items.pop().unwrap_or(Value::Null),
+        _ => Value::Null,
+    })
 }
 
 /// `dbReadLatestThreadGoalItem`: newest goal row with its stored head but no
@@ -2386,26 +1996,28 @@ pub fn op_read_thread_runtime_item(conn: &Connection, params: &Value) -> OpResul
 pub fn op_read_latest_thread_goal(conn: &Connection, params: &Value) -> OpResult<Value> {
     let thread_id = req_str(params, "threadId")?;
     let tx = conn.unchecked_transaction().map_err(sql_failed)?;
-    let Some(row) = latest_goal_item(&tx, &thread_id)? else {
-        tx.commit().map_err(sql_failed)?;
+    let result = read_goal_in_snapshot(&tx, &thread_id)?;
+    tx.commit().map_err(sql_failed)?;
+    Ok(result)
+}
+
+fn read_goal_in_snapshot(conn: &Connection, thread_id: &str) -> OpResult<Value> {
+    let Some(row) = latest_goal_item(conn, thread_id)? else {
         return Ok(Value::Null);
     };
     let result = materialize_runtime_items(
-        &tx,
-        &thread_id,
+        conn,
+        thread_id,
         std::slice::from_ref(&row),
         true,
         false,
         true,
     )?;
-    tx.commit().map_err(sql_failed)?;
-    if is_rust_read_fallback(&result) {
-        return Ok(result);
-    }
-    Ok(result
-        .as_array()
-        .and_then(|items| items.first().cloned())
-        .unwrap_or(Value::Null))
+
+    Ok(match result {
+        Value::Array(mut items) => items.pop().unwrap_or(Value::Null),
+        _ => Value::Null,
+    })
 }
 
 /// `dbGetThreadConversationItemsPage`: newest-first user/assistant page,
@@ -2440,9 +2052,6 @@ pub fn op_read_thread_conversation_page(conn: &Connection, params: &Value) -> Op
     };
     let result = materialize_runtime_items(&tx, &thread_id, &page, true, true, true)?;
     tx.commit().map_err(sql_failed)?;
-    if is_rust_read_fallback(&result) {
-        return Ok(result);
-    }
     Ok(serde_json::json!({
         "items": result,
         "nextCursor": next_cursor.map_or(Value::Null, Value::from),
@@ -2481,19 +2090,7 @@ const GROUP_TIMELINE_TYPES: [&str; 8] = [
     "web_search",
     "reasoning",
 ];
-/// Signatures `classifyInlineImageCandidate` recognizes in a payload string.
-/// Any of these in a stored payload means the timeline classification needs the
-/// provider-owned inline-image walk, so the page read refuses and falls back.
-const INLINE_IMAGE_PAYLOAD_MARKERS: [&str; 6] = [
-    "iVBORw0KGgo",
-    "/9j/",
-    "R0lGOD",
-    "UklGR",
-    "PHN2Zw",
-    "PD94bWwg",
-];
-const INLINE_IMAGE_TEXT_MARKERS: [&str; 3] = ["data:image", "<svg", "<?xml"];
-const INLINE_IMAGE_STUB_MARKER: &str = "$poracodeInlineImageBlob";
+pub(crate) const INLINE_IMAGE_STUB_MARKER: &str = "$poracodeInlineImageBlob";
 const RUST_READ_CURSOR_ERROR_KEY: &str = "$poracodeCursorError";
 const LEGACY_READ_RESERVATION_MAX_BYTES: i64 = 64 * 1024 * 1024;
 const MAX_PERSISTED_SCROLLBACK_CHARS: usize = 200_000;
@@ -2505,7 +2102,7 @@ const DAY_MS: i64 = 86_400_000;
 
 /// `String.prototype.trim`: Unicode whitespace plus the zero-width no-break
 /// space that JavaScript trims and `char::is_whitespace` does not.
-fn js_trimmed(text: &str) -> &str {
+pub(crate) fn js_trimmed(text: &str) -> &str {
     text.trim_matches(|ch: char| ch.is_whitespace() || ch == '\u{FEFF}')
 }
 
@@ -2789,7 +2386,11 @@ pub fn op_read_conversation_search(conn: &Connection, params: &Value) -> OpResul
 /// `assistantDisplayText`: a completed authoritative payload overrides the
 /// stream (including an intentional empty text); otherwise the stream wins and
 /// the payload is the fallback.
-fn assistant_display_text(payload: Option<&Value>, streams: &Map<String, Value>) -> String {
+pub(crate) fn assistant_display_text(
+    payload: Option<&Value>,
+    streams: &Map<String, Value>,
+    completed: bool,
+) -> String {
     let stream = streams
         .get("assistant_text")
         .and_then(Value::as_str)
@@ -2819,7 +2420,7 @@ fn assistant_display_text(payload: Option<&Value>, streams: &Map<String, Value>)
         ))
     });
     if let Some((texts, true)) = &texts
-        && payload.is_some()
+        && completed
     {
         // Authoritative payload: joined non-empty blocks, suppressed when blank.
         let text = texts
@@ -2981,9 +2582,16 @@ fn parse_inline_visual_header(info: &str) -> Option<String> {
     Some(utf16_prefix(js_trimmed(after), 200))
 }
 
-/// `readConversationSearchBatch`: the next pending index documents. A payload
-/// projection this reader cannot reproduce falls back to the Node worker.
-pub fn op_read_conversation_search_batch(conn: &Connection, _params: &Value) -> OpResult<Value> {
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) struct SearchDocument {
+    pub thread_id: String,
+    pub item_id: String,
+    pub revision: i64,
+    pub text: String,
+}
+
+/// Keep complete message bodies inside Rust. Only search excerpts go over IPC.
+pub(crate) fn pending_search_documents(conn: &Connection) -> OpResult<Vec<SearchDocument>> {
     let tx = conn.unchecked_transaction().map_err(sql_failed)?;
     let pending: Vec<(String, String, i64)> = {
         let mut stmt = tx
@@ -3007,30 +2615,36 @@ pub fn op_read_conversation_search_batch(conn: &Connection, _params: &Value) -> 
         }
         pending
     };
-    let mut documents: Vec<Value> = Vec::new();
+    let mut documents = Vec::with_capacity(pending.len());
     let mut chars: usize = 0;
     for (thread_id, item_id, revision) in pending {
         let Some(row) = runtime_item_by_id(&tx, &thread_id, &item_id)? else {
-            documents.push(serde_json::json!({
-                "threadId": thread_id,
-                "itemId": item_id,
-                "revision": revision,
-                "text": "",
-            }));
+            documents.push(SearchDocument {
+                thread_id,
+                item_id,
+                revision,
+                text: String::new(),
+            });
             continue;
         };
-        if let Some(marker) =
-            special_payload_fallback(&tx, &thread_id, std::slice::from_ref(&row), false)?
-        {
-            return Ok(marker);
-        }
         let payload = parsed_payload(row.payload.as_deref());
-        let streams =
-            assemble_streams_exact(&tx, &thread_id, &item_id, row.streams.as_deref(), true)?;
+        let stream_value = crate::export_session::live_streams(
+            &tx,
+            &thread_id,
+            &item_id,
+            row.streams.as_deref(),
+            true,
+        )
+        .map_err(|e| failed(e.message))?;
+        let empty = Map::new();
+        let streams = stream_value
+            .as_ref()
+            .and_then(Value::as_object)
+            .unwrap_or(&empty);
         let mut text = String::new();
         if row.parent_item_id.is_none() && row.state == "completed" {
             if row.item_type == "assistant_message" {
-                let mut displayed = assistant_display_text(payload.as_ref(), &streams);
+                let mut displayed = assistant_display_text(payload.as_ref(), streams, true);
                 let form = payload
                     .as_ref()
                     .and_then(|value| value.as_object())
@@ -3083,18 +2697,18 @@ pub fn op_read_conversation_search_batch(conn: &Connection, _params: &Value) -> 
             }
         }
         chars += crate::migrations::transforms::js_len(&text);
-        documents.push(serde_json::json!({
-            "threadId": thread_id,
-            "itemId": item_id,
-            "revision": revision,
-            "text": text,
-        }));
+        documents.push(SearchDocument {
+            thread_id,
+            item_id,
+            revision,
+            text,
+        });
         if chars >= SEARCH_INDEX_BATCH_TEXT_TARGET {
             break;
         }
     }
     tx.commit().map_err(sql_failed)?;
-    Ok(Value::Array(documents))
+    Ok(documents)
 }
 
 // ── Runtime page and legacy committed snapshot ──────────────────────
@@ -3195,31 +2809,32 @@ fn runtime_stream_has_content(
 }
 
 /// `parseMcpName` in boolean form: any recognized MCP tool name or server id.
-fn payload_is_mcp_tool(payload: &Map<String, Value>) -> bool {
+pub(crate) fn payload_is_mcp_tool(payload: &Map<String, Value>) -> bool {
+    if payload
+        .get("serverId")
+        .and_then(Value::as_str)
+        .is_some_and(|s| !s.is_empty())
+    {
+        return true;
+    }
     let Some(name) = payload.get("name").and_then(Value::as_str) else {
         return false;
     };
-    if let Some(rest) = name.strip_prefix("mcp__")
-        && let Some((server, tool)) = rest.split_once("__")
-        && !server.is_empty()
-        && !tool.is_empty()
-    {
-        return true;
-    }
-    if let Some((server, tool)) = name.split_once("-mcp-server-")
-        && !server.is_empty()
-        && !tool.is_empty()
-    {
-        return true;
-    }
-    payload
-        .get("serverId")
-        .and_then(Value::as_str)
-        .is_some_and(|server| !server.is_empty())
+    // Both segments must be nonempty, including names with leading underscores.
+    let matches = |value: &str, separator: &str| {
+        value.chars().next().is_some_and(|first| {
+            value[first.len_utf8()..]
+                .split_once(separator)
+                .is_some_and(|(_, tool)| !tool.is_empty())
+        })
+    };
+    name.strip_prefix("mcp__")
+        .is_some_and(|rest| matches(rest, "__"))
+        || matches(name, "-mcp-server-")
 }
 
 /// `isSubAgentTool`.
-fn payload_is_sub_agent_tool(payload: &Map<String, Value>) -> bool {
+pub(crate) fn payload_is_sub_agent_tool(payload: &Map<String, Value>) -> bool {
     if payload_is_mcp_tool(payload) {
         return false;
     }
@@ -3243,33 +2858,6 @@ fn payload_is_sub_agent_tool(payload: &Map<String, Value>) -> bool {
         })
 }
 
-/// Conservative probe for `inlineImagePayloadRenders`: every renderable inline
-/// image carries one of these signatures, so a stored payload without any of
-/// them is provably not an inline-image row. Allocation-free so a multi-megabyte
-/// tool result is only scanned, never copied.
-fn payload_may_render_inline_image(raw: Option<&str>) -> bool {
-    let Some(raw) = raw else {
-        return false;
-    };
-    INLINE_IMAGE_TEXT_MARKERS
-        .iter()
-        .any(|marker| contains_ascii_case_insensitive(raw, marker))
-        || INLINE_IMAGE_PAYLOAD_MARKERS
-            .iter()
-            .any(|marker| raw.contains(marker))
-}
-
-fn contains_ascii_case_insensitive(haystack: &str, needle: &str) -> bool {
-    let haystack = haystack.as_bytes();
-    let needle = needle.as_bytes();
-    if needle.is_empty() || haystack.len() < needle.len() {
-        return false;
-    }
-    haystack
-        .windows(needle.len())
-        .any(|window| window.eq_ignore_ascii_case(needle))
-}
-
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum TimelineKind {
     Hidden,
@@ -3277,17 +2865,15 @@ enum TimelineKind {
     Item,
 }
 
-/// `classifyRuntimeTimelineEntry`. `None` means the row needs a provider-owned
-/// inline-image projection this reader cannot reproduce.
 fn classify_runtime_row(
     conn: &Connection,
     thread_id: &str,
     row: &RuntimeItemRow,
     child_ids: &HashMap<String, ()>,
     has_image_refs: bool,
-) -> OpResult<Option<TimelineKind>> {
+) -> OpResult<TimelineKind> {
     if row.parent_item_id.is_some() || HIDDEN_TIMELINE_TYPES.contains(&row.item_type.as_str()) {
-        return Ok(Some(TimelineKind::Hidden));
+        return Ok(TimelineKind::Hidden);
     }
     if row.item_type == "reasoning"
         && row.state == "completed"
@@ -3299,13 +2885,9 @@ fn classify_runtime_row(
             row.streams.as_deref(),
         )?
     {
-        return Ok(Some(TimelineKind::Hidden));
+        return Ok(TimelineKind::Hidden);
     }
-    // Only named-tool and group rows consult the parsed payload; a plain
-    // message body (often the largest payload) is never decoded here.
-    let wants_payload = NAMED_TOOL_TIMELINE_TYPES.contains(&row.item_type.as_str())
-        || GROUP_TIMELINE_TYPES.contains(&row.item_type.as_str());
-    let payload = if wants_payload {
+    let payload = if NAMED_TOOL_TIMELINE_TYPES.contains(&row.item_type.as_str()) {
         parsed_payload(row.payload.as_deref())
     } else {
         None
@@ -3318,32 +2900,32 @@ fn classify_runtime_row(
             .and_then(Value::as_str)
             .is_some_and(|name| !js_trimmed(name).is_empty());
         if !named {
-            return Ok(Some(TimelineKind::Hidden));
+            return Ok(TimelineKind::Hidden);
         }
     }
     if !GROUP_TIMELINE_TYPES.contains(&row.item_type.as_str()) {
-        return Ok(Some(TimelineKind::Item));
+        return Ok(TimelineKind::Item);
     }
     if child_ids.contains_key(&row.item_id) {
-        return Ok(Some(TimelineKind::Item));
+        return Ok(TimelineKind::Item);
     }
-    if let Some(payload) = payload.as_ref().and_then(Value::as_object) {
-        if payload_is_sub_agent_tool(payload) {
-            return Ok(Some(TimelineKind::Item));
-        }
-        if payload_may_render_inline_image(row.payload.as_deref()) {
-            return Ok(None);
-        }
-    }
-    if has_image_refs
-        && row
-            .payload
-            .as_deref()
-            .is_some_and(|payload| payload.contains(INLINE_IMAGE_STUB_MARKER))
+    if let Some(payload) = payload.as_ref()
+        && (payload.as_object().is_some_and(payload_is_sub_agent_tool)
+            || inline_images::renders(
+                conn,
+                thread_id,
+                &row.item_id,
+                payload,
+                has_image_refs
+                    && row
+                        .payload
+                        .as_deref()
+                        .is_some_and(|s| s.contains(INLINE_IMAGE_STUB_MARKER)),
+            )?)
     {
-        return Ok(None);
+        return Ok(TimelineKind::Item);
     }
-    Ok(Some(TimelineKind::Group))
+    Ok(TimelineKind::Group)
 }
 
 fn is_timeline_group(kind: TimelineKind) -> bool {
@@ -3389,35 +2971,45 @@ fn select_runtime_page_rows(
     before_position: Option<i64>,
     limit: i64,
     target_timeline_entry_count: Option<i64>,
-) -> OpResult<Option<RuntimePageSelection>> {
+) -> OpResult<RuntimePageSelection> {
     let classify = |row: &RuntimeItemRow| {
         classify_runtime_row(conn, thread_id, row, child_ids, has_image_refs)
     };
+    select_page(
+        before_position,
+        limit,
+        target_timeline_entry_count,
+        |cursor, size| runtime_page_rows(conn, thread_id, cursor, size),
+        classify,
+    )
+}
+
+fn select_page(
+    before_position: Option<i64>,
+    limit: i64,
+    target_timeline_entry_count: Option<i64>,
+    mut read_rows: impl FnMut(Option<i64>, i64) -> OpResult<Vec<RuntimeItemRow>>,
+    classify: impl Fn(&RuntimeItemRow) -> OpResult<TimelineKind>,
+) -> OpResult<RuntimePageSelection> {
     let Some(target) = target_timeline_entry_count else {
-        let mut rows = runtime_page_rows(conn, thread_id, before_position, limit + 1)?;
+        let mut rows = read_rows(before_position, limit + 1)?;
         let take = usize::try_from(limit).unwrap_or(usize::MAX).min(rows.len());
         let mut lookahead = rows.split_off(take);
         while let Some(last) = rows.last() {
-            let Some(last_kind) = classify(last)? else {
-                return Ok(None);
-            };
+            let last_kind = classify(last)?;
             if !is_timeline_group(last_kind) {
                 break;
             }
             let Some(first) = lookahead.first() else {
                 break;
             };
-            let Some(first_kind) = classify(first)? else {
-                return Ok(None);
-            };
+            let first_kind = classify(first)?;
             if !is_timeline_group(first_kind) {
                 break;
             }
             let mut boundary: Option<usize> = None;
             for (index, row) in lookahead.iter().enumerate() {
-                let Some(kind) = classify(row)? else {
-                    return Ok(None);
-                };
+                let kind = classify(row)?;
                 if !is_timeline_group(kind) {
                     boundary = Some(index);
                     break;
@@ -3429,13 +3021,13 @@ fn select_runtime_page_rows(
             }
             rows.append(&mut lookahead);
             let cursor = rows.last().map(|row| row.position);
-            lookahead =
-                runtime_page_rows(conn, thread_id, cursor, RUNTIME_PAGE_BOUNDARY_SCAN_SIZE)?;
+            let next = read_rows(cursor, RUNTIME_PAGE_BOUNDARY_SCAN_SIZE)?;
+            lookahead = next;
         }
-        return Ok(Some(RuntimePageSelection {
+        return Ok(RuntimePageSelection {
             rows,
             has_more: !lookahead.is_empty(),
-        }));
+        });
     };
 
     let mut page_rows: Vec<RuntimeItemRow> = Vec::new();
@@ -3450,7 +3042,7 @@ fn select_runtime_page_rows(
         } else {
             limit
         };
-        let mut rows = runtime_page_rows(conn, thread_id, cursor, scan_limit + 1)?;
+        let mut rows = read_rows(cursor, scan_limit + 1)?;
         let has_lookahead = rows.len() as i64 > scan_limit;
         let scan_rows: Vec<RuntimeItemRow> = rows
             .drain(..)
@@ -3461,9 +3053,7 @@ fn select_runtime_page_rows(
         }
         for (index, row) in scan_rows.iter().enumerate() {
             if completing_target_group {
-                let Some(kind) = classify(row)? else {
-                    return Ok(None);
-                };
+                let kind = classify(row)?;
                 if !is_timeline_group(kind) {
                     has_more = true;
                     break 'page_scan;
@@ -3474,9 +3064,7 @@ fn select_runtime_page_rows(
             if completing_target_group {
                 continue;
             }
-            let Some(kind) = classify(row)? else {
-                return Ok(None);
-            };
+            let kind = classify(row)?;
             match kind {
                 TimelineKind::Hidden => {}
                 TimelineKind::Group => {
@@ -3506,10 +3094,10 @@ fn select_runtime_page_rows(
             break;
         }
     }
-    Ok(Some(RuntimePageSelection {
+    Ok(RuntimePageSelection {
         rows: page_rows,
         has_more,
-    }))
+    })
 }
 
 /// `projectSavedCrossagentRoute`: drop a duplicated provider/group/model label
@@ -3564,23 +3152,19 @@ fn project_saved_crossagent_route(item: &mut Value) {
     payload.insert("name".into(), Value::String(projected));
 }
 
-/// Map rows (in output order) into wire items, or return the fallback marker
-/// when a provider-owned payload projection is present.
+/// Project saved routes after reading complete items in output order.
 fn materialize_runtime_rows(
     conn: &Connection,
     thread_id: &str,
     rows: &[RuntimeItemRow],
-) -> OpResult<Option<Value>> {
-    if let Some(marker) = special_payload_fallback(conn, thread_id, rows, true)? {
-        return Ok(Some(marker));
+) -> OpResult<Value> {
+    let mut result = materialize_runtime_items(conn, thread_id, rows, true, true, true)?;
+    if let Some(items) = result.as_array_mut() {
+        for item in items {
+            project_saved_crossagent_route(item);
+        }
     }
-    let mut items = Vec::with_capacity(rows.len());
-    for row in rows {
-        let mut item = runtime_item_value(conn, thread_id, row, true, true)?;
-        project_saved_crossagent_route(&mut item);
-        items.push(item);
-    }
-    Ok(Some(Value::Array(items)))
+    Ok(result)
 }
 
 /// `dbReadThreadRuntimeItemsPage`: a fenced committed-prefix transcript page.
@@ -3602,7 +3186,7 @@ pub fn op_read_thread_runtime_page(conn: &Connection, params: &Value) -> OpResul
     let tx = conn.unchecked_transaction().map_err(sql_failed)?;
     let child_ids = child_parent_ids(&tx, &thread_id)?;
     let has_image_refs = thread_has_inline_image_refs(&tx, &thread_id)?;
-    let Some(selection) = select_runtime_page_rows(
+    let mut selection = select_runtime_page_rows(
         &tx,
         &thread_id,
         &child_ids,
@@ -3610,22 +3194,14 @@ pub fn op_read_thread_runtime_page(conn: &Connection, params: &Value) -> OpResul
         before_position,
         limit,
         target,
-    )?
-    else {
-        return Ok(rust_read_fallback("inline-image"));
-    };
-    let ascending: Vec<RuntimeItemRow> = selection.rows.iter().rev().cloned().collect();
-    let Some(items) = materialize_runtime_rows(&tx, &thread_id, &ascending)? else {
-        return Ok(rust_read_fallback("inline-image"));
-    };
+    )?;
+    selection.rows.reverse();
+    let items = materialize_runtime_rows(&tx, &thread_id, &selection.rows)?;
     tx.commit().map_err(sql_failed)?;
-    if is_rust_read_fallback(&items) {
-        return Ok(items);
-    }
     let next_cursor = if selection.has_more {
         selection
             .rows
-            .last()
+            .first()
             .map_or(Value::Null, |row| Value::from(row.position))
     } else {
         Value::Null
@@ -3636,93 +3212,83 @@ pub fn op_read_thread_runtime_page(conn: &Connection, params: &Value) -> OpResul
     }))
 }
 
-/// Conservative legacy history reservation: the same stored-byte terms as
-/// `dbMeasureLegacyHistoryCharge`, widened to every row of the thread so the
-/// number never under-counts. Over-counting only sends the read to the Node
-/// worker, which owns the exact refusal.
-fn legacy_history_reservation_exceeds(
+/// Exact stored-byte reservation, including only guaranteed materializations
+/// of a paginated read. Keep the measurement and read in the same transaction.
+fn legacy_history_reservation(
     conn: &Connection,
     thread_id: &str,
     runtime_page: bool,
     target_timeline_entry_count: Option<i64>,
     omit_scrollback: bool,
-) -> OpResult<bool> {
-    const ITEM_BYTES: &str = "CASE WHEN typeof(item_id) IN ('integer', 'real') THEN 0 \
-         ELSE length(CAST(COALESCE(item_id, '') AS BLOB)) END + \
-         CASE WHEN typeof(type) IN ('integer', 'real') THEN 0 \
-         ELSE length(CAST(COALESCE(type, '') AS BLOB)) END + \
-         CASE WHEN typeof(state) IN ('integer', 'real') THEN 0 \
-         ELSE length(CAST(COALESCE(state, '') AS BLOB)) END + \
-         CASE WHEN typeof(payload) IN ('integer', 'real') THEN 0 \
-         ELSE length(CAST(COALESCE(payload, '') AS BLOB)) END + \
-         CASE WHEN typeof(streams) IN ('integer', 'real') THEN 0 \
-         ELSE length(CAST(COALESCE(streams, '') AS BLOB)) END + \
-         CASE WHEN typeof(parent_item_id) IN ('integer', 'real') THEN 0 \
-         ELSE length(CAST(COALESCE(parent_item_id, '') AS BLOB)) END";
+) -> OpResult<i64> {
     let scalar = |sql: &str, bind: &[rusqlite::types::Value]| -> OpResult<i64> {
-        conn.query_row(sql, params_from_iter(bind.iter()), |row| {
-            row.get::<_, Option<i64>>(0)
-        })
-        .map_err(sql_failed)
-        .map(|value| value.unwrap_or(0))
+        conn.query_row(sql, params_from_iter(bind.iter()), |row| row.get(0))
+            .map_err(sql_failed)
     };
-    let mut total: i64 = 0;
+    let selection = runtime_page.then(|| {
+        target_timeline_entry_count
+            .unwrap_or(LEGACY_RUNTIME_PAGE_TARGET_ENTRIES)
+            .max(0)
+    });
+    let mut total = crate::export_session::projections::metadata_bytes(conn, thread_id, selection)
+        .map_err(sql_failed)?;
+    let item_bytes = sum_expressions(
+        &[
+            "item_id",
+            "type",
+            "state",
+            "payload",
+            "streams",
+            "parent_item_id",
+        ]
+        .map(stored_byte_term),
+    );
     total += if runtime_page {
-        let target = target_timeline_entry_count
-            .filter(|value| *value > 0)
-            .unwrap_or(LEGACY_RUNTIME_PAGE_TARGET_ENTRIES);
         scalar(
             &format!(
-                "SELECT COALESCE(SUM({ITEM_BYTES}), 0) AS bytes FROM (\
-                   SELECT item_id, type, state, payload, streams, parent_item_id \
-                   FROM thread_runtime_items WHERE thread_id = ? \
-                   ORDER BY position DESC LIMIT ?)"
+                "SELECT COALESCE(SUM({item_bytes}),0) FROM (
+          SELECT item_id,type,state,payload,streams,parent_item_id FROM thread_runtime_items
+          WHERE thread_id=? ORDER BY position DESC LIMIT ?)"
             ),
             &[
                 bind_text(thread_id),
                 bind_int(LEGACY_RUNTIME_PAGE_LIMIT + 1),
             ],
-        )? + scalar(
-            "SELECT COALESCE(SUM(length(CAST(thread_id AS BLOB)) + \
-                   length(CAST(item_id AS BLOB)) + length(CAST(stream_key AS BLOB)) + \
-                   (SELECT COALESCE(SUM(length(b.data)), 0) \
-                      FROM thread_runtime_item_stream_head_blocks b \
-                      WHERE b.head_id = h.head_id)), 0) AS bytes \
-                 FROM thread_runtime_item_stream_heads h WHERE h.thread_id = ? \
-                 AND h.item_id IN (SELECT item_id FROM thread_runtime_items \
-                   WHERE thread_id = ? ORDER BY position DESC LIMIT ?)",
-            &[bind_text(thread_id), bind_text(thread_id), bind_int(target)],
         )?
     } else {
         scalar(
             &format!(
-                "SELECT COALESCE(SUM({ITEM_BYTES}), 0) AS bytes \
-                 FROM thread_runtime_items WHERE thread_id = ?"
+                "SELECT COALESCE(SUM({item_bytes}),0) FROM thread_runtime_items WHERE thread_id=?"
             ),
-            &[bind_text(thread_id)],
-        )? + scalar(
-            "SELECT COALESCE(SUM(length(CAST(thread_id AS BLOB)) + \
-               length(CAST(item_id AS BLOB)) + length(CAST(stream_key AS BLOB)) + \
-               (SELECT COALESCE(SUM(length(b.data)), 0) \
-                  FROM thread_runtime_item_stream_head_blocks b \
-                  WHERE b.head_id = h.head_id)), 0) AS bytes \
-             FROM thread_runtime_item_stream_heads h WHERE h.thread_id = ?",
             &[bind_text(thread_id)],
         )?
     };
-    // Stream tails: counted for every row (an over-count of the target window).
-    total += scalar(
-        "SELECT COALESCE(SUM(length(CAST(item_id AS BLOB)) + \
-           length(CAST(stream AS BLOB)) + length(CAST(text AS BLOB))), 0) AS bytes \
-         FROM thread_runtime_item_stream_chunks WHERE thread_id = ?",
-        &[bind_text(thread_id)],
+
+    let selected_bytes = |query: &str| -> OpResult<i64> {
+        match selection {
+            Some(0) => Ok(0),
+            Some(limit) => scalar(
+                &format!(
+                    "{query} AND r.item_id IN (SELECT item_id FROM thread_runtime_items WHERE thread_id=?1 ORDER BY position DESC LIMIT ?2)"
+                ),
+                &[bind_text(thread_id), bind_int(limit)],
+            ),
+            None => scalar(query, &[bind_text(thread_id)]),
+        }
+    };
+    total += selected_bytes(
+        "SELECT COALESCE(SUM(length(CAST(r.thread_id AS BLOB)) + length(CAST(r.item_id AS BLOB)) +
+        length(CAST(r.stream_key AS BLOB)) + (SELECT COALESCE(SUM(length(b.data)),0)
+        FROM thread_runtime_item_stream_head_blocks b WHERE b.head_id=r.head_id)),0)
+        FROM thread_runtime_item_stream_heads r WHERE r.thread_id=?1",
     )?;
-    total += scalar(
-        "SELECT COALESCE(SUM(length(CAST(item_id AS BLOB)) + \
-           length(CAST(stream AS BLOB))), 0) AS bytes \
-         FROM thread_runtime_item_stream_state \
-         WHERE thread_id = ? AND elided_chars > 0",
-        &[bind_text(thread_id)],
+    total+=selected_bytes("SELECT COALESCE(SUM(length(b.raw_bytes) + length(CAST(b.header AS BLOB))),0)
+        FROM thread_runtime_item_image_refs r JOIN runtime_inline_image_blobs b ON b.blob_hash=r.blob_hash WHERE r.thread_id=?1")?;
+    total+=selected_bytes("SELECT COALESCE(SUM(length(CAST(item_id AS BLOB)) + length(CAST(stream AS BLOB)) + length(CAST(text AS BLOB))),0)
+        FROM thread_runtime_item_stream_chunks r WHERE thread_id=?1")?;
+    total += selected_bytes(
+        "SELECT COALESCE(SUM(length(CAST(item_id AS BLOB)) + length(CAST(stream AS BLOB))),0)
+        FROM thread_runtime_item_stream_state r WHERE thread_id=?1 AND elided_chars>0",
     )?;
     total += scalar(
         "SELECT COALESCE(SUM(length(CAST(started_at AS BLOB)) + \
@@ -3750,7 +3316,7 @@ fn legacy_history_reservation_exceeds(
          FROM thread_context_usage WHERE thread_id = ?",
         &[bind_text(thread_id)],
     )?;
-    Ok(total > LEGACY_READ_RESERVATION_MAX_BYTES)
+    Ok(total)
 }
 
 /// `dbGetThreadTerminalScrollback`: the retained transcript, including the
@@ -3812,14 +3378,16 @@ pub fn op_read_committed_runtime_snapshot(conn: &Connection, params: &Value) -> 
         .and_then(Value::as_i64);
     let target = target.filter(|value| *value >= 0);
     let tx = conn.unchecked_transaction().map_err(sql_failed)?;
-    if legacy_history_reservation_exceeds(&tx, &thread_id, runtime_page, target, omit_scrollback)? {
-        return Ok(rust_read_fallback("legacy-reservation"));
+    let reservation =
+        legacy_history_reservation(&tx, &thread_id, runtime_page, target, omit_scrollback)?;
+    if reservation > LEGACY_READ_RESERVATION_MAX_BYTES {
+        return Ok(refusal::legacy("thread-history", reservation));
     }
     let page_target = Some(target.unwrap_or(LEGACY_RUNTIME_PAGE_TARGET_ENTRIES));
     let runtime_page_value = if runtime_page {
         let child_ids = child_parent_ids(&tx, &thread_id)?;
         let has_image_refs = thread_has_inline_image_refs(&tx, &thread_id)?;
-        let Some(selection) = select_runtime_page_rows(
+        let mut selection = select_runtime_page_rows(
             &tx,
             &thread_id,
             &child_ids,
@@ -3827,21 +3395,13 @@ pub fn op_read_committed_runtime_snapshot(conn: &Connection, params: &Value) -> 
             None,
             LEGACY_RUNTIME_PAGE_LIMIT,
             page_target,
-        )?
-        else {
-            return Ok(rust_read_fallback("inline-image"));
-        };
-        let ascending: Vec<RuntimeItemRow> = selection.rows.iter().rev().cloned().collect();
-        let Some(items) = materialize_runtime_rows(&tx, &thread_id, &ascending)? else {
-            return Ok(rust_read_fallback("inline-image"));
-        };
-        if is_rust_read_fallback(&items) {
-            return Ok(items);
-        }
+        )?;
+        selection.rows.reverse();
+        let items = materialize_runtime_rows(&tx, &thread_id, &selection.rows)?;
         let next_cursor = if selection.has_more {
             selection
                 .rows
-                .last()
+                .first()
                 .map_or(Value::Null, |row| Value::from(row.position))
         } else {
             Value::Null
@@ -3855,36 +3415,11 @@ pub fn op_read_committed_runtime_snapshot(conn: &Connection, params: &Value) -> 
         Some((items, _)) => items.clone(),
         None => {
             let rows = runtime_items_for_thread(&tx, &thread_id)?;
-            let Some(items) = materialize_runtime_rows(&tx, &thread_id, &rows)? else {
-                return Ok(rust_read_fallback("inline-image"));
-            };
-            if is_rust_read_fallback(&items) {
-                return Ok(items);
-            }
-            items
+            materialize_runtime_rows(&tx, &thread_id, &rows)?
         }
     };
     let latest_goal = if runtime_page_value.is_some() {
-        match latest_goal_item(&tx, &thread_id)? {
-            Some(row) => {
-                let result = materialize_runtime_items(
-                    &tx,
-                    &thread_id,
-                    std::slice::from_ref(&row),
-                    true,
-                    false,
-                    true,
-                )?;
-                if is_rust_read_fallback(&result) {
-                    return Ok(result);
-                }
-                result
-                    .as_array()
-                    .and_then(|items| items.first().cloned())
-                    .unwrap_or(Value::Null)
-            }
-            None => Value::Null,
-        }
+        read_goal_in_snapshot(&tx, &thread_id)?
     } else {
         Value::Null
     };
@@ -4214,105 +3749,8 @@ fn apply_core_event_row(bucket: &mut CoreBucket, row: &CoreEventRow, offset: i64
     }
 }
 
-/// `buildCoreRollupSnapshot`: the full rebuild used by a cold profile reader.
-pub fn op_read_profile_core_rollup(conn: &Connection, params: &Value) -> OpResult<Value> {
-    let offset = required_int(params, "offset")?;
-    let bounds: (i64, i64) = conn
-        .query_row(
-            "SELECT COALESCE((SELECT MIN(id) FROM usage_events), 0) AS minId, \
-             COALESCE((SELECT MAX(id) FROM usage_events), 0) AS maxId",
-            [],
-            |row| Ok((row.get(0)?, row.get(1)?)),
-        )
-        .map_err(sql_failed)?;
-    let (min_id, max_id) = bounds;
-    let mut account_stats: Vec<Value> = Vec::new();
-    {
-        let mut stmt = conn
-            .prepare(
-                "SELECT provider, COUNT(*) AS count, MIN(id) AS firstId FROM usage_events \
-                 WHERE id <= ? AND provider IS NOT NULL AND provider != '' GROUP BY provider",
-            )
-            .map_err(sql_failed)?;
-        let rows = stmt
-            .query_map([max_id], |row| {
-                Ok((
-                    row.get::<_, String>(0)?,
-                    row.get::<_, i64>(1)?,
-                    row.get::<_, i64>(2)?,
-                ))
-            })
-            .map_err(sql_failed)?;
-        for row in rows {
-            let (provider, count, first_id) = row.map_err(sql_failed)?;
-            account_stats.push(Value::Array(vec![
-                Value::String(provider),
-                serde_json::json!({"count": count, "firstId": first_id}),
-            ]));
-        }
-    }
-    let mut buckets: Vec<CoreBucket> = Vec::new();
-    {
-        let sql = format!(
-            "SELECT ts, kind, provider, model, mode, fast, effort, name, value \
-             FROM usage_events WHERE kind IN ({CORE_USAGE_EVENT_KINDS_SQL}) AND id <= ?"
-        );
-        let mut stmt = conn.prepare(&sql).map_err(sql_failed)?;
-        let rows = stmt
-            .query_map([max_id], |row| {
-                Ok(CoreEventRow {
-                    ts: row.get(0)?,
-                    kind: row.get(1)?,
-                    provider: row.get(2)?,
-                    model: row.get(3)?,
-                    mode: row.get(4)?,
-                    fast: row.get::<_, i64>(5)? == 1,
-                    effort: row.get(6)?,
-                    name: row.get(7)?,
-                    value: row.get(8)?,
-                })
-            })
-            .map_err(sql_failed)?;
-        for row in rows {
-            let row = row.map_err(sql_failed)?;
-            let day_index = local_day_index(row.ts, offset);
-            let key = format!(
-                "{}\u{0}{}\u{0}{}",
-                day_index,
-                row.provider.as_deref().unwrap_or(""),
-                if row.provider.is_none() { "0" } else { "1" }
-            );
-            let index = match buckets
-                .iter()
-                .position(|bucket| bucket_key_matches(bucket, &key))
-            {
-                Some(index) => index,
-                None => {
-                    buckets.push(CoreBucket::new(day_index, row.provider.clone()));
-                    buckets.len() - 1
-                }
-            };
-            apply_core_event_row(&mut buckets[index], &row, offset);
-        }
-    }
-    Ok(serde_json::json!({
-        "offset": offset,
-        "firstRowId": min_id,
-        "lastRowId": max_id,
-        "accountStats": account_stats,
-        "buckets": buckets.iter().map(CoreBucket::to_value).collect::<Vec<_>>(),
-    }))
-}
-
-fn bucket_key_matches(bucket: &CoreBucket, key: &str) -> bool {
-    let candidate = format!(
-        "{}\u{0}{}\u{0}{}",
-        bucket.day_index,
-        bucket.provider.as_deref().unwrap_or(""),
-        if bucket.provider.is_none() { "0" } else { "1" }
-    );
-    candidate == key
-}
+/// Connection-scoped incremental usage statistics.
+pub mod profile;
 
 struct CostTotals {
     tokens: i64,
@@ -4500,24 +3938,8 @@ fn add_cost_sample(totals: &mut CostTotals, value: i64, details: Option<&Value>)
     }
 }
 
-fn bucket_key_for(
-    day_index: i64,
-    provider: Option<&str>,
-    token_model_key: &str,
-    cost_model_key: &str,
-) -> String {
-    format!(
-        "{}\u{0}{}\u{0}{}\u{0}{}\u{0}{}",
-        day_index,
-        provider.unwrap_or(""),
-        if provider.is_none() { "0" } else { "1" },
-        token_model_key,
-        cost_model_key
-    )
-}
-
 fn fold_bucket_sample(
-    buckets: &mut Vec<HistoricalBucket>,
+    buckets: &mut profile::TokenBuckets,
     day_index: i64,
     provider: Option<&str>,
     token_model_key: &str,
@@ -4525,29 +3947,22 @@ fn fold_bucket_sample(
     value: i64,
     cost_details: Option<&Value>,
 ) {
-    let key = bucket_key_for(day_index, provider, token_model_key, cost_model_key);
-    let index = match buckets.iter().position(|bucket| {
-        bucket_key_for(
-            bucket.day_index,
-            bucket.provider.as_deref(),
-            &bucket.token_model_key,
-            &bucket.cost_model_key,
-        ) == key
-    }) {
-        Some(index) => index,
-        None => {
-            buckets.push(HistoricalBucket {
-                day_index,
-                provider: provider.map(str::to_string),
-                token_model_key: token_model_key.to_string(),
-                cost_model_key: cost_model_key.to_string(),
-                totals: CostTotals::empty(),
-                pricing: Vec::new(),
-            });
-            buckets.len() - 1
-        }
-    };
-    let bucket = &mut buckets[index];
+    let key = (
+        day_index,
+        provider.map(str::to_owned),
+        token_model_key.to_owned(),
+        cost_model_key.to_owned(),
+    );
+    let bucket = buckets
+        .entry(key)
+        .or_insert_with_key(|(day, agent, token, cost)| HistoricalBucket {
+            day_index: *day,
+            provider: agent.clone(),
+            token_model_key: token.clone(),
+            cost_model_key: cost.clone(),
+            totals: CostTotals::empty(),
+            pricing: Vec::new(),
+        });
     add_cost_sample(&mut bucket.totals, value, cost_details);
     if let Some(pricing) = cost_details
         .and_then(|record| record.get("estimate"))
@@ -4721,178 +4136,17 @@ fn cost_details_with_dated_estimate(
     Some(details)
 }
 
-/// `buildTokenRollupSnapshot`: the full cold scan of the durable usage log.
-pub fn op_read_profile_token_rollup(conn: &Connection, params: &Value) -> OpResult<Value> {
-    let offset = required_int(params, "offset")?;
-    let today_index = required_int(params, "todayIndex")?;
-    let bounds: (i64, i64) = conn
-        .query_row(
-            "SELECT COALESCE((SELECT MIN(id) FROM usage_events), 0) AS minId, \
-             COALESCE((SELECT MAX(id) FROM usage_events), 0) AS maxId",
-            [],
-            |row| Ok((row.get(0)?, row.get(1)?)),
-        )
-        .map_err(sql_failed)?;
-    let (min_id, max_id) = bounds;
-    let mut first_exact_ts: Option<i64> = None;
-    let mut activity_first_ts: Vec<(String, i64)> = Vec::new();
-    let mut exact_token_providers: Vec<String> = Vec::new();
-    let mut buckets: Vec<HistoricalBucket> = Vec::new();
-    let mut recent_samples: Vec<Value> = Vec::new();
-    let mut stmt = conn
-        .prepare(
-            "SELECT ts, kind, provider, model, value, cost_details FROM usage_events WHERE id <= ?",
-        )
-        .map_err(sql_failed)?;
-    let rows = stmt
-        .query_map([max_id], |row| {
-            Ok((
-                row.get::<_, i64>(0)?,
-                row.get::<_, String>(1)?,
-                row.get::<_, Option<String>>(2)?,
-                row.get::<_, Option<String>>(3)?,
-                row.get::<_, i64>(4)?,
-                row.get::<_, Option<String>>(5)?,
-            ))
-        })
-        .map_err(sql_failed)?;
-    for row in rows {
-        let (ts, kind, provider, model, value, cost_details) = row.map_err(sql_failed)?;
-        if let Some(provider) = provider.as_deref().filter(|text| !text.is_empty()) {
-            let base = base_agent_kind(provider);
-            if kind == "tokens_v2" {
-                if !exact_token_providers
-                    .iter()
-                    .any(|existing| existing == &base)
-                {
-                    exact_token_providers.push(base.clone());
-                }
-                if first_exact_ts.is_none_or(|first| ts < first) {
-                    first_exact_ts = Some(ts);
-                }
-            } else if kind == "thread_started" || kind == "turn" {
-                match activity_first_ts
-                    .iter_mut()
-                    .find(|(existing, _)| existing == &base)
-                {
-                    Some(entry) => {
-                        if ts < entry.1 {
-                            entry.1 = ts;
-                        }
-                    }
-                    None => activity_first_ts.push((base, ts)),
-                }
-            }
-        }
-        if (kind != "tokens" && kind != "tokens_v2") || value < 0 {
-            continue;
-        }
-        let stored_cost = parse_usage_cost_record(cost_details.as_deref());
-        let cost_details = cost_details_with_dated_estimate(stored_cost, ts, model.as_deref());
-        let has_observed = cost_details
-            .as_ref()
-            .and_then(|record| record.get("observed"))
-            .is_some();
-        if value == 0 && !has_observed {
-            continue;
-        }
-        let day_index = local_day_index(ts, offset);
-        let token_model_key = match model.as_deref().filter(|text| !text.is_empty()) {
-            Some(model) => model_key(provider.as_deref(), model),
-            None => String::new(),
-        };
-        let attributed_model = cost_details
-            .as_ref()
-            .and_then(|record| record.get("model"))
-            .and_then(Value::as_str)
-            .filter(|text| !text.is_empty())
-            .or(model.as_deref().filter(|text| !text.is_empty()));
-        let cost_model_key = match attributed_model {
-            Some(model) => model_key(provider.as_deref(), model),
-            None => String::new(),
-        };
-        if day_index < today_index {
-            fold_bucket_sample(
-                &mut buckets,
-                day_index,
-                provider.as_deref(),
-                &token_model_key,
-                &cost_model_key,
-                value,
-                cost_details.as_ref(),
-            );
-        } else {
-            let mut sample = Map::new();
-            sample.insert("ts".into(), Value::from(ts));
-            sample.insert("dayIndex".into(), Value::from(day_index));
-            sample.insert(
-                "provider".into(),
-                provider.clone().map_or(Value::Null, Value::String),
-            );
-            sample.insert("tokenModelKey".into(), Value::String(token_model_key));
-            sample.insert("costModelKey".into(), Value::String(cost_model_key));
-            sample.insert("value".into(), Value::from(value));
-            if let Some(cost_details) = cost_details {
-                sample.insert("costDetails".into(), cost_details);
-            }
-            recent_samples.push(Value::Object(sample));
-        }
-    }
-    let historical_buckets: Vec<Value> = buckets
-        .iter()
-        .map(|bucket| {
-            serde_json::json!({
-                "dayIndex": bucket.day_index,
-                "provider": bucket.provider.clone().map_or(Value::Null, Value::String),
-                "tokenModelKey": bucket.token_model_key,
-                "costModelKey": bucket.cost_model_key,
-                "totals": bucket.totals.to_value(),
-                "pricing": bucket.pricing,
-            })
-        })
-        .collect();
-    let mut result = Map::new();
-    result.insert("offset".into(), Value::from(offset));
-    result.insert("scanTodayIndex".into(), Value::from(today_index));
-    result.insert("firstRowId".into(), Value::from(min_id));
-    result.insert("lastRowId".into(), Value::from(max_id));
-    if let Some(first_exact_ts) = first_exact_ts {
-        result.insert("firstExactTs".into(), Value::from(first_exact_ts));
-    }
-    result.insert(
-        "activityFirstTs".into(),
-        Value::Array(
-            activity_first_ts
-                .into_iter()
-                .map(|(provider, ts)| Value::Array(vec![Value::String(provider), Value::from(ts)]))
-                .collect(),
-        ),
-    );
-    result.insert(
-        "exactTokenProviders".into(),
-        Value::Array(
-            exact_token_providers
-                .into_iter()
-                .map(Value::String)
-                .collect(),
-        ),
-    );
-    result.insert("historicalBuckets".into(), Value::Array(historical_buckets));
-    result.insert("recentSamples".into(), Value::Array(recent_samples));
-    Ok(Value::Object(result))
-}
-
 // ── B4 bounded catalog and history reads ─────────────────────────────
 //
 // These readers mirror the TypeScript page builders in
 // `src/host/remote/server/{catalogPageBuilders,boundedHistoryDatabaseReads,
 // historyReadBudget,catalogShellBody}.ts` and the DB slices in
 // `src/host/db/{catalogReads,completedTurnPages,legacyCatalogReads}.ts`.
-// Host-live row overlays (session-config inventory, pending interrupted turns,
-// pending activities, pending removals) and exact-cap refusals cannot be
-// reproduced here; those reads return the fallback marker and the Node read
-// worker serves the unchanged TypeScript implementation. A returned page is
-// therefore always schema-valid, cap-compliant and overlay-free.
+// Live overlays are supplied by the host as a frozen snapshot.
+#[path = "reader/catalog.rs"]
+mod catalog;
+#[path = "reader/refusal.rs"]
+mod refusal;
 
 const CATALOG_HOST_WIRE_MAX_BYTES: i64 = 32 * 1024 * 1024;
 const CATALOG_HOST_DECODE_MAX_BYTES: i64 = 64 * 1024 * 1024;
@@ -5338,7 +4592,61 @@ fn catalog_thread_phase1(
         ),
     );
     bind.push(bind_int(limit + 1));
-    let (rows, more_beyond_window) = read_catalog_phase1_rows(conn, &sql, &bind, limit)?;
+    let (mut rows, more_beyond_window) = read_catalog_phase1_rows(conn, &sql, &bind, limit)?;
+    let icon_cache = read_project_icon_cache_entries(conn);
+    if !rows.is_empty() && icon_cache.values().any(|entry| entry.data_url.is_some()) {
+        let candidate_ids: Vec<&str> = rows
+            .iter()
+            .filter(|row| {
+                icon_cache
+                    .get(&row.id)
+                    .and_then(|entry| entry.data_url.as_ref())
+                    .is_some()
+            })
+            .map(|row| row.id.as_str())
+            .collect();
+        if !candidate_ids.is_empty() {
+            let placeholders = vec!["?"; candidate_ids.len()].join(", ");
+            let meta_sql = format!(
+                "SELECT id, icon, location_kind, location_path, location_linux_path, location_unc_path \
+                 FROM projects WHERE id IN ({placeholders})"
+            );
+            let mut meta_stmt = conn.prepare(&meta_sql).map_err(sql_failed)?;
+            let mapped = meta_stmt
+                .query_map(params_from_iter(candidate_ids.iter()), |row| {
+                    Ok((
+                        row.get::<_, String>(0)?,
+                        row.get::<_, Option<String>>(1)?,
+                        row.get::<_, String>(2)?,
+                        row.get::<_, Option<String>>(3)?,
+                        row.get::<_, Option<String>>(4)?,
+                        row.get::<_, Option<String>>(5)?,
+                    ))
+                })
+                .map_err(sql_failed)?;
+            let mut extras: HashMap<String, i64> = HashMap::with_capacity(candidate_ids.len());
+            for item in mapped {
+                let (id, icon, kind, path, linux_path, unc_path) = item.map_err(sql_failed)?;
+                if let Some(url) = cached_project_icon_url(
+                    &icon_cache,
+                    &id,
+                    icon.as_deref(),
+                    &kind,
+                    path.as_deref(),
+                    linux_path.as_deref(),
+                    unc_path.as_deref(),
+                ) {
+                    // Add upper bound for `"iconDataUrl":"..."` (pure ASCII base64, +24 bytes key/quotes/comma).
+                    extras.insert(id, (url.len() + 24) as i64);
+                }
+            }
+            for row in &mut rows {
+                if let Some(extra) = extras.get(&row.id) {
+                    row.bound_wire_bytes += *extra;
+                }
+            }
+        }
+    }
     Ok(Some(CatalogPhase1Page {
         rows,
         more_beyond_window,
@@ -5464,14 +4772,57 @@ fn catalog_project_phase1(
     );
     bind.push(bind_int(limit + 1));
     let (mut rows, more_beyond_window) = read_catalog_phase1_rows(conn, &sql, &bind, limit)?;
-    if !rows.is_empty() {
-        let icon_cache = read_project_icon_cache_entries(conn);
-        for row in &mut rows {
-            if let Some(entry) = icon_cache.get(&row.id) {
-                let extra = i64::try_from(entry.data_url.len())
-                    .unwrap_or(i64::MAX)
-                    .saturating_add(24);
-                row.bound_wire_bytes = row.bound_wire_bytes.saturating_add(extra);
+    let icon_cache = read_project_icon_cache_entries(conn);
+    if !rows.is_empty() && icon_cache.values().any(|entry| entry.data_url.is_some()) {
+        let candidate_ids: Vec<&str> = rows
+            .iter()
+            .filter(|row| {
+                icon_cache
+                    .get(&row.id)
+                    .and_then(|entry| entry.data_url.as_ref())
+                    .is_some()
+            })
+            .map(|row| row.id.as_str())
+            .collect();
+        if !candidate_ids.is_empty() {
+            let placeholders = vec!["?"; candidate_ids.len()].join(", ");
+            let meta_sql = format!(
+                "SELECT id, icon, location_kind, location_path, location_linux_path, location_unc_path \
+                 FROM projects WHERE id IN ({placeholders})"
+            );
+            let mut meta_stmt = conn.prepare(&meta_sql).map_err(sql_failed)?;
+            let mapped = meta_stmt
+                .query_map(params_from_iter(candidate_ids.iter()), |row| {
+                    Ok((
+                        row.get::<_, String>(0)?,
+                        row.get::<_, Option<String>>(1)?,
+                        row.get::<_, String>(2)?,
+                        row.get::<_, Option<String>>(3)?,
+                        row.get::<_, Option<String>>(4)?,
+                        row.get::<_, Option<String>>(5)?,
+                    ))
+                })
+                .map_err(sql_failed)?;
+            let mut extras: HashMap<String, i64> = HashMap::with_capacity(candidate_ids.len());
+            for item in mapped {
+                let (id, icon, kind, path, linux_path, unc_path) = item.map_err(sql_failed)?;
+                if let Some(url) = cached_project_icon_url(
+                    &icon_cache,
+                    &id,
+                    icon.as_deref(),
+                    &kind,
+                    path.as_deref(),
+                    linux_path.as_deref(),
+                    unc_path.as_deref(),
+                ) {
+                    // Add upper bound for `"iconDataUrl":"..."` (pure ASCII base64, +24 bytes key/quotes/comma).
+                    extras.insert(id, (url.len() + 24) as i64);
+                }
+            }
+            for row in &mut rows {
+                if let Some(extra) = extras.get(&row.id) {
+                    row.bound_wire_bytes += *extra;
+                }
             }
         }
     }
@@ -5536,7 +4887,7 @@ const CATALOG_PROJECT_PHASE2_COLUMNS: &str = "id, name, icon, location_kind, loc
      search_settings, worktree_location, NULL AS mcp_servers, gh_account, worktree_base_branch, \
      pinned_branches, plugin_overrides, workspace_id, disabled, created_at";
 
-fn catalog_projects_by_ids(conn: &Connection, ids: &[String]) -> OpResult<Vec<Value>> {
+pub(crate) fn catalog_projects_by_ids(conn: &Connection, ids: &[String]) -> OpResult<Vec<Value>> {
     if ids.is_empty() {
         return Ok(Vec::new());
     }
@@ -5557,7 +4908,7 @@ fn catalog_projects_by_ids(conn: &Connection, ids: &[String]) -> OpResult<Vec<Va
     let mut projects = Vec::new();
     for id in ids {
         if let Some(row) = by_id.remove(id) {
-            projects.push(project_value(row, &icon_cache)?);
+            projects.push(project_value_with_icon_cache(row, Some(&icon_cache))?);
         }
     }
     Ok(projects)
@@ -5644,33 +4995,83 @@ fn catalog_project_continuation_cursor(
     ))
 }
 
-/// Host-live row overlays the reader cannot reproduce.
-fn catalog_projection_has_live_overlays(projection: &Value) -> bool {
-    let Some(projection) = projection.as_object() else {
-        return true;
+/// Apply the host's frozen projection after selecting the page but before
+/// measuring its wire size and hashing the shell. Cursor order belongs to
+/// the persisted rows, even when live activity advances updatedAt.
+fn overlay_catalog_threads(threads: &mut [Value], projection: &Map<String, Value>) -> Option<()> {
+    let removals = match projection.get("pendingRemovalIds") {
+        None | Some(Value::Null) => std::collections::HashSet::new(),
+        Some(ids) => ids
+            .as_array()?
+            .iter()
+            .map(Value::as_str)
+            .collect::<Option<std::collections::HashSet<_>>>()?,
     };
-    let non_empty_object = |key: &str| match projection.get(key) {
-        None | Some(Value::Null) => false,
-        Some(Value::Object(entries)) => !entries.is_empty(),
-        Some(_) => true,
-    };
-    let pending_removals = match projection.get("pendingRemovalIds") {
-        None | Some(Value::Null) => false,
-        Some(Value::Array(ids)) => !ids.is_empty(),
-        Some(_) => true,
-    };
-    non_empty_object("sessionConfigEntries")
-        || non_empty_object("pendingInterruptedTurns")
-        || non_empty_object("pendingThreadActivities")
-        || pending_removals
+    for key in [
+        "sessionConfigEntries",
+        "pendingInterruptedTurns",
+        "pendingThreadActivities",
+    ] {
+        if projection
+            .get(key)
+            .is_some_and(|value| !value.is_null() && !value.is_object())
+        {
+            return None;
+        }
+    }
+    for thread in threads {
+        let row = thread.as_object_mut()?;
+        let id = row.get("id")?.as_str()?;
+        let entry = |key: &str| projection.get(key).and_then(|map| map.get(id));
+        let config = entry("sessionConfigEntries");
+        let turn = entry("pendingInterruptedTurns");
+        let activity = entry("pendingThreadActivities");
+        if removals.contains(id) && row.get("archived") != Some(&Value::Bool(true)) {
+            row.insert("archived".into(), Value::Bool(true));
+            row.insert("archivedAt".into(), row.get("updatedAt")?.clone());
+        }
+        if let Some(entry) = config
+            && entry.get("agentKind") == row.get("agentKind")
+        {
+            row.insert("sessionConfigOptions".into(), entry.get("options")?.clone());
+        }
+        if let Some(entry) = turn
+            && entry.get("agentKind") == row.get("agentKind")
+        {
+            match entry.get("interruptedTurn")? {
+                Value::Null => {
+                    row.shift_remove("interruptedTurn");
+                }
+                pending => {
+                    row.insert("interruptedTurn".into(), pending.clone());
+                }
+            }
+        }
+        if let Some(entry) = activity
+            && (entry.get("agentKind").is_none() || entry.get("agentKind") == row.get("agentKind"))
+        {
+            for key in ["status", "attention"] {
+                row.insert(
+                    key.into(),
+                    Value::String(entry.get(key)?.as_str()?.to_string()),
+                );
+            }
+            if let Some(updated) = entry.get("updatedAt")
+                && updated.as_str()? > row.get("updatedAt")?.as_str()?
+            {
+                row.insert("updatedAt".into(), updated.clone());
+            }
+        }
+    }
+    Some(())
 }
 
 fn catalog_thread_page(
     conn: &Connection,
     negotiation: &Map<String, Value>,
     cursor: Option<&str>,
-    git_summaries: Option<&Value>,
-) -> OpResult<Option<String>> {
+    projection: &Map<String, Value>,
+) -> OpResult<Option<Value>> {
     let Some(caps) = catalog_caps(negotiation.get("caps")) else {
         return Ok(None);
     };
@@ -5687,18 +5088,19 @@ fn catalog_thread_page(
         return Ok(None);
     };
     let Some(phase1) = catalog_thread_phase1(conn, mode, order, limit, cursor)? else {
-        return Ok(None);
+        return Ok(cursor.map(|_| catalog::cursor_error("thread")));
     };
     let (packed, pack_has_more) = pack_catalog_rows(&phase1.rows, limit, caps.soft_pack_wire);
     let has_more = pack_has_more || phase1.more_beyond_window;
-    if packed
-        .first()
-        .is_some_and(|first| catalog_row_lower_proves_oversized(first, &caps))
-    {
-        return Ok(None);
+    if let Some(error) = catalog::bound_error("thread", &packed, &caps) {
+        return Ok(Some(error));
     }
     let ids: Vec<String> = packed.iter().map(|row| row.id.clone()).collect();
-    let threads = catalog_threads_by_ids(conn, &ids)?;
+    let mut threads = catalog_threads_by_ids(conn, &ids)?;
+    if overlay_catalog_threads(&mut threads, projection).is_none() {
+        return Ok(None);
+    }
+    catalog::order_rows(&mut threads, false);
     let next_cursor = if has_more {
         match packed.last() {
             Some(last) => {
@@ -5718,22 +5120,6 @@ fn catalog_thread_page(
         None
     };
     let mut page = Map::new();
-    page.insert(
-        "reads".into(),
-        Value::String(CATALOG_READS_CAPABILITY.into()),
-    );
-    page.insert(
-        "nextCursor".into(),
-        next_cursor.map_or(Value::Null, Value::String),
-    );
-    let inventory_frontier = if mode == "inventory" && cursor.is_none() {
-        phase1.frontier
-    } else {
-        None
-    };
-    if let Some(frontier) = inventory_frontier {
-        page.insert("inventoryFrontier".into(), Value::String(frontier));
-    }
     page.insert("threads".into(), Value::Array(threads.clone()));
     page.insert(
         "runtimeSummariesByThread".into(),
@@ -5745,21 +5131,32 @@ fn catalog_thread_page(
     );
     page.insert(
         "gitSummariesByThread".into(),
-        catalog_git_summaries_for(git_summaries, &threads),
+        catalog_git_summaries_for(projection.get("gitSummaries"), &threads),
     );
-    let body = format!("{}\n", json_string(&Value::Object(page)));
-    if catalog_body_fits(&body, &caps) {
-        Ok(Some(body))
+    page.insert(
+        "nextCursor".into(),
+        next_cursor.map_or(Value::Null, Value::String),
+    );
+    page.insert(
+        "reads".into(),
+        Value::String(CATALOG_READS_CAPABILITY.into()),
+    );
+    let inventory_frontier = if mode == "inventory" && cursor.is_none() {
+        phase1.frontier
     } else {
-        Ok(None)
+        None
+    };
+    if let Some(frontier) = inventory_frontier {
+        page.insert("inventoryFrontier".into(), Value::String(frontier));
     }
+    Ok(Some(catalog::list(page, "thread", &caps)))
 }
 
 fn catalog_project_page(
     conn: &Connection,
     negotiation: &Map<String, Value>,
     cursor: Option<&str>,
-) -> OpResult<Option<String>> {
+) -> OpResult<Option<Value>> {
     let Some(caps) = catalog_caps(negotiation.get("caps")) else {
         return Ok(None);
     };
@@ -5770,18 +5167,15 @@ fn catalog_project_page(
         return Ok(None);
     };
     let Some(phase1) = catalog_project_phase1(conn, mode, limit, cursor)? else {
-        return Ok(None);
+        return Ok(cursor.map(|_| catalog::cursor_error("project")));
     };
     let (packed, pack_has_more) = pack_catalog_rows(&phase1.rows, limit, caps.soft_pack_wire);
     let has_more = pack_has_more || phase1.more_beyond_window;
-    if packed
-        .first()
-        .is_some_and(|first| catalog_row_lower_proves_oversized(first, &caps))
-    {
-        return Ok(None);
+    if let Some(error) = catalog::bound_error("project", &packed, &caps) {
+        return Ok(Some(error));
     }
     let ids: Vec<String> = packed.iter().map(|row| row.id.clone()).collect();
-    let projects = catalog_projects_by_ids(conn, &ids)?;
+    let mut projects = catalog_projects_by_ids(conn, &ids)?;
     let next_cursor = if has_more {
         match packed.last() {
             Some(last) => {
@@ -5797,6 +5191,7 @@ fn catalog_project_page(
     } else {
         None
     };
+    catalog::order_rows(&mut projects, true);
     let mut page = Map::new();
     page.insert("projects".into(), Value::Array(projects));
     page.insert(
@@ -5815,12 +5210,7 @@ fn catalog_project_page(
     if let Some(frontier) = inventory_frontier {
         page.insert("inventoryFrontier".into(), Value::String(frontier));
     }
-    let body = format!("{}\n", json_string(&Value::Object(page)));
-    if catalog_body_fits(&body, &caps) {
-        Ok(Some(body))
-    } else {
-        Ok(None)
-    }
+    Ok(Some(catalog::list(page, "project", &caps)))
 }
 
 /// `createCatalogShellPageBody` + the exact-cap measurement of
@@ -5862,27 +5252,26 @@ fn catalog_shell_page_body(
     };
     let (thread_pack, thread_pack_more) =
         pack_catalog_rows(&thread_phase1.rows, limit, caps.soft_pack_wire);
-    if thread_pack
-        .first()
-        .is_some_and(|first| catalog_row_lower_proves_oversized(first, &caps))
-    {
-        return Ok(None);
+    if let Some(error) = catalog::bound_error("thread", &thread_pack, &caps) {
+        return Ok(Some(error));
     }
     let Some(project_phase1) = catalog_project_phase1(conn, "page", project_limit, None)? else {
         return Ok(None);
     };
     let (project_pack, project_pack_more) =
         pack_catalog_rows(&project_phase1.rows, project_limit, caps.soft_pack_wire);
-    if project_pack
-        .first()
-        .is_some_and(|first| catalog_row_lower_proves_oversized(first, &caps))
-    {
-        return Ok(None);
+    if let Some(error) = catalog::bound_error("project", &project_pack, &caps) {
+        return Ok(Some(error));
     }
     let thread_ids: Vec<String> = thread_pack.iter().map(|row| row.id.clone()).collect();
     let project_ids: Vec<String> = project_pack.iter().map(|row| row.id.clone()).collect();
-    let threads = catalog_threads_by_ids(conn, &thread_ids)?;
-    let projects = catalog_projects_by_ids(conn, &project_ids)?;
+    let mut threads = catalog_threads_by_ids(conn, &thread_ids)?;
+    if overlay_catalog_threads(&mut threads, projection).is_none() {
+        return Ok(None);
+    }
+    let mut projects = catalog_projects_by_ids(conn, &project_ids)?;
+    catalog::order_rows(&mut threads, false);
+    catalog::order_rows(&mut projects, true);
     let threads_more = thread_pack_more || thread_phase1.more_beyond_window;
     let projects_more = project_pack_more || project_phase1.more_beyond_window;
     let threads_next_cursor = if !threads.is_empty() && threads_more {
@@ -5951,85 +5340,201 @@ fn catalog_shell_page_body(
     if let Some(workspaces) = projection.get("workspaces") {
         content.insert("workspaces".into(), workspaces.clone());
     }
-    let json = json_string(&Value::Object(content));
-    let prefix = if json.ends_with('}') {
-        json[..json.len() - 1].to_string()
-    } else {
-        json.clone()
-    };
-    let serialized =
-        format!("{prefix},\"updatedAt\":\"{CATALOG_SHELL_TIMESTAMP_PLACEHOLDER}\"}}\n");
-    if !catalog_body_fits(&serialized, &caps) {
-        return Ok(None);
-    }
-    Ok(Some(serde_json::json!({
-        "jsonPrefix": prefix,
-        "contentHash": sha1_base64url(json.as_bytes()),
-    })))
+    Ok(Some(
+        catalog::Shell {
+            content,
+            threads: &thread_pack,
+            projects: &project_pack,
+            order,
+            caps: &caps,
+        }
+        .build(),
+    ))
 }
 
-/// `buildCatalogThreadListPage`; overlay-bearing projections and cap
-/// refusals fall back to the worker.
-pub fn op_read_catalog_thread_page(conn: &Connection, params: &Value) -> OpResult<Value> {
-    let Some(negotiation) = params.get("negotiation").and_then(Value::as_object) else {
-        return Err(failed("params.negotiation must be an object"));
-    };
-    let projection = params.get("projection").cloned().unwrap_or(Value::Null);
-    if catalog_projection_has_live_overlays(&projection) {
-        return Ok(rust_read_fallback("catalog-live-overlay"));
-    }
-    let cursor = match params.get("cursor") {
-        None | Some(Value::Null) => None,
-        Some(Value::String(cursor)) => Some(cursor.clone()),
-        Some(_) => return Ok(rust_read_fallback("catalog-cursor")),
-    };
-    match catalog_thread_page(
-        conn,
-        negotiation,
-        cursor.as_deref(),
-        projection.get("gitSummaries"),
-    )? {
-        Some(body) => Ok(Value::String(body)),
-        None => Ok(rust_read_fallback("catalog-page")),
-    }
-}
-
-/// `buildCatalogProjectListPage`.
-pub fn op_read_catalog_project_page(conn: &Connection, params: &Value) -> OpResult<Value> {
-    let Some(negotiation) = params.get("negotiation").and_then(Value::as_object) else {
-        return Err(failed("params.negotiation must be an object"));
-    };
-    let cursor = match params.get("cursor") {
-        None | Some(Value::Null) => None,
-        Some(Value::String(cursor)) => Some(cursor.clone()),
-        Some(_) => return Ok(rust_read_fallback("catalog-cursor")),
-    };
-    match catalog_project_page(conn, negotiation, cursor.as_deref())? {
-        Some(body) => Ok(Value::String(body)),
-        None => Ok(rust_read_fallback("catalog-page")),
-    }
-}
-
-/// `readCatalogShellSnapshotPage`; the host stamps the final timestamp.
-pub fn op_read_catalog_shell(conn: &Connection, params: &Value) -> OpResult<Value> {
-    let projection = params.get("projection").cloned().unwrap_or(Value::Null);
-    if catalog_projection_has_live_overlays(&projection) {
-        return Ok(rust_read_fallback("catalog-live-overlay"));
-    }
-    let negotiation = params.get("negotiation").cloned().unwrap_or(Value::Null);
-    match catalog_shell_page_body(conn, &projection, &negotiation)? {
-        Some(body) => Ok(body),
-        None => Ok(rust_read_fallback("catalog-shell")),
-    }
-}
-
-/// `assertLegacySnapshotWithinReservation` as an upper-bound pre-check: when
-/// the stored-byte reservation can exceed the contract cap, let the Node worker
-/// own the exact refusal.
-fn legacy_snapshot_reservation_exceeds(
+fn catalog_snapshot(
     conn: &Connection,
-    thread_list_limit: Option<i64>,
-) -> OpResult<bool> {
+    read: impl FnOnce(&Connection) -> OpResult<Option<Value>>,
+) -> OpResult<Value> {
+    let tx = conn.unchecked_transaction().map_err(sql_failed)?;
+    let body = read(&tx)?.ok_or_else(|| failed("Invalid catalog negotiation or projection."))?;
+    tx.commit().map_err(sql_failed)?;
+    Ok(body)
+}
+
+pub fn op_read_catalog_thread_page(conn: &Connection, params: &Value) -> OpResult<Value> {
+    let negotiation = params["negotiation"]
+        .as_object()
+        .ok_or_else(|| failed("params.negotiation must be an object"))?;
+    let projection = params["projection"]
+        .as_object()
+        .ok_or_else(|| failed("params.projection must be an object"))?;
+    let cursor = match params.get("cursor") {
+        None | Some(Value::Null) => None,
+        Some(Value::String(cursor)) => Some(cursor.as_str()),
+        _ => return Ok(catalog::cursor_error("thread")),
+    };
+    catalog_snapshot(conn, |tx| {
+        catalog_thread_page(tx, negotiation, cursor, projection)
+    })
+}
+
+pub fn op_read_catalog_project_phase1(conn: &Connection, params: &Value) -> OpResult<Value> {
+    let query = params
+        .get("query")
+        .and_then(Value::as_object)
+        .ok_or_else(|| failed("params.query must be an object"))?;
+    let mode = query
+        .get("mode")
+        .and_then(Value::as_str)
+        .filter(|m| *m == "inventory" || *m == "page")
+        .ok_or_else(|| failed("params.query.mode must be 'inventory' or 'page'"))?;
+    let limit = query
+        .get("limit")
+        .and_then(Value::as_i64)
+        .filter(|l| (1..=CATALOG_PAGE_MAX_LIMIT).contains(l))
+        .ok_or_else(|| {
+            failed(format!(
+                "Catalog page limit must be an integer between 1 and {CATALOG_PAGE_MAX_LIMIT}."
+            ))
+        })?;
+    let cursor = match query.get("cursor") {
+        None | Some(Value::Null) => None,
+        Some(Value::String(cursor)) => Some(cursor.as_str()),
+        _ => return Ok(catalog::cursor_error("project")),
+    };
+    let Some(phase1) = catalog_project_phase1(conn, mode, limit, cursor)? else {
+        return Ok(catalog::cursor_error("project"));
+    };
+    let rows: Vec<Value> = phase1
+        .rows
+        .into_iter()
+        .map(|row| {
+            serde_json::json!({
+                "id": row.id,
+                "sortOrder": row.sort_order,
+                "updatedAt": row.updated_at,
+                "createdAt": row.created_at,
+                "boundWireBytes": row.bound_wire_bytes,
+                "lowerBoundWireBytes": row.lower_bound_wire_bytes,
+                "lowerBoundDecodeBytes": row.lower_bound_decode_bytes,
+            })
+        })
+        .collect();
+    let mut page = Map::new();
+    page.insert("rows".into(), Value::Array(rows));
+    page.insert(
+        "moreBeyondWindow".into(),
+        Value::Bool(phase1.more_beyond_window),
+    );
+    if let Some(frontier) = phase1.frontier {
+        page.insert("frontier".into(), Value::String(frontier));
+    }
+    Ok(Value::Object(page))
+}
+
+pub fn op_read_catalog_project_summaries(conn: &Connection, params: &Value) -> OpResult<Value> {
+    let raw_ids = params
+        .get("ids")
+        .and_then(Value::as_array)
+        .ok_or_else(|| failed("params.ids must be an array"))?;
+    let mut ids = Vec::with_capacity(raw_ids.len());
+    for entry in raw_ids {
+        let Some(id) = entry.as_str() else {
+            return Err(failed("params.ids entries must be strings"));
+        };
+        ids.push(id.to_owned());
+    }
+    if ids.is_empty() {
+        return Ok(Value::Array(Vec::new()));
+    }
+    let mut unique_ids = Vec::with_capacity(ids.len());
+    let mut seen = std::collections::HashSet::with_capacity(ids.len());
+    for id in &ids {
+        if seen.insert(id.as_str()) {
+            unique_ids.push(id.as_str());
+        }
+    }
+    let mut by_id: HashMap<String, Value> = HashMap::with_capacity(unique_ids.len());
+    for chunk in unique_ids.chunks(500) {
+        let placeholders = vec!["?"; chunk.len()].join(", ");
+        let sql = format!(
+            "SELECT id, name, location_kind, location_path, \
+             location_distro, location_linux_path, location_unc_path, disabled, created_at \
+             FROM projects WHERE id IN ({placeholders})"
+        );
+        let mut stmt = conn.prepare(&sql).map_err(sql_failed)?;
+        let mapped = stmt
+            .query_map(params_from_iter(chunk.iter()), |row| {
+                Ok((
+                    row.get::<_, String>(0)?,
+                    row.get::<_, String>(1)?,
+                    row.get::<_, String>(2)?,
+                    row.get::<_, Option<String>>(3)?,
+                    row.get::<_, Option<String>>(4)?,
+                    row.get::<_, Option<String>>(5)?,
+                    row.get::<_, Option<String>>(6)?,
+                    row.get::<_, i64>(7)?,
+                    row.get::<_, String>(8)?,
+                ))
+            })
+            .map_err(sql_failed)?;
+        for row in mapped {
+            let (
+                id,
+                name,
+                location_kind,
+                location_path,
+                location_distro,
+                location_linux_path,
+                location_unc_path,
+                disabled,
+                created_at,
+            ) = row.map_err(sql_failed)?;
+            let summary = serde_json::json!({
+                "id": id.clone(),
+                "name": name,
+                "location": project_location(
+                    &location_kind,
+                    location_path,
+                    location_distro,
+                    location_linux_path,
+                    location_unc_path,
+                ),
+                "disabled": disabled != 0,
+                "createdAt": created_at,
+            });
+            by_id.insert(id, summary);
+        }
+    }
+    let mut out = Vec::with_capacity(ids.len());
+    for id in &ids {
+        if let Some(summary) = by_id.get(id.as_str()) {
+            out.push(summary.clone());
+        }
+    }
+    Ok(Value::Array(out))
+}
+
+pub fn op_read_catalog_project_page(conn: &Connection, params: &Value) -> OpResult<Value> {
+    let negotiation = params["negotiation"]
+        .as_object()
+        .ok_or_else(|| failed("params.negotiation must be an object"))?;
+    let cursor = match params.get("cursor") {
+        None | Some(Value::Null) => None,
+        Some(Value::String(cursor)) => Some(cursor.as_str()),
+        _ => return Ok(catalog::cursor_error("project")),
+    };
+    catalog_snapshot(conn, |tx| catalog_project_page(tx, negotiation, cursor))
+}
+
+pub fn op_read_catalog_shell(conn: &Connection, params: &Value) -> OpResult<Value> {
+    catalog_snapshot(conn, |tx| {
+        catalog_shell_page_body(tx, &params["projection"], &params["negotiation"])
+    })
+}
+
+fn legacy_snapshot_reservation(conn: &Connection, thread_list_limit: Option<i64>) -> OpResult<i64> {
     let thread_columns = table_columns(conn, "threads")?;
     let project_columns = table_columns(conn, "projects")?;
     let thread_bytes = sum_expressions(
@@ -6066,7 +5571,7 @@ fn legacy_snapshot_reservation_exceeds(
             |row| row.get(0),
         )
         .map_err(sql_failed)?;
-    Ok(threads.saturating_add(projects) > LEGACY_READ_RESERVATION_MAX_BYTES)
+    Ok(threads.saturating_add(projects))
 }
 
 fn table_columns(conn: &Connection, table: &str) -> OpResult<Vec<String>> {
@@ -6100,16 +5605,18 @@ pub fn op_read_legacy_shell_catalog(conn: &Connection, params: &Value) -> OpResu
     let query = params.get("query").and_then(Value::as_object);
     let thread_list_limit = match query.and_then(|query| query.get("threadListLimit")) {
         None | Some(Value::Null) => None,
-        Some(Value::Number(number)) => match number.as_i64() {
-            Some(limit) if (1..=200).contains(&limit) => Some(limit),
-            _ => return Ok(rust_read_fallback("legacy-snapshot-limit")),
-        },
-        Some(_) => return Ok(rust_read_fallback("legacy-snapshot-limit")),
+        Some(number) => Some(
+            number
+                .as_i64()
+                .filter(|limit| (1..=200).contains(limit))
+                .ok_or_else(|| failed("Thread page limit must be an integer between 1 and 200."))?,
+        ),
     };
-    if legacy_snapshot_reservation_exceeds(conn, thread_list_limit)? {
-        return Ok(rust_read_fallback("legacy-read-reservation"));
-    }
     let tx = conn.unchecked_transaction().map_err(sql_failed)?;
+    let reservation = legacy_snapshot_reservation(&tx, thread_list_limit)?;
+    if reservation > LEGACY_READ_RESERVATION_MAX_BYTES {
+        return Ok(refusal::legacy("catalog", reservation));
+    }
     let (project_rows, (threads, next_cursor)) = if let Some(limit) = thread_list_limit {
         let page_query = ThreadPageQuery {
             limit,
@@ -6153,11 +5660,18 @@ pub fn op_read_legacy_shell_catalog(conn: &Connection, params: &Value) -> OpResu
 
 fn read_all_projects(conn: &Connection) -> OpResult<Vec<Value>> {
     let icon_cache = read_project_icon_cache_entries(conn);
-    let mut stmt = conn.prepare(PROJECT_SELECT).map_err(sql_failed)?;
+    let mut stmt = conn
+        .prepare(&format!(
+            "SELECT {PROJECT_COLUMNS} FROM projects ORDER BY sort_order ASC, rowid ASC"
+        ))
+        .map_err(sql_failed)?;
     let mapped = stmt.query_map([], read_project_row).map_err(sql_failed)?;
     let mut projects = Vec::new();
     for row in mapped {
-        projects.push(project_value(row.map_err(sql_failed)?, &icon_cache)?);
+        projects.push(project_value_with_icon_cache(
+            row.map_err(sql_failed)?,
+            Some(&icon_cache),
+        )?);
     }
     Ok(projects)
 }
@@ -6165,11 +5679,16 @@ fn read_all_projects(conn: &Connection) -> OpResult<Vec<Value>> {
 // ── Bounded history reads ────────────────────────────────────────────
 
 #[derive(Clone)]
-struct CompletedTurnMeta {
+struct CompletedTurn {
     idx: i64,
     started_at: String,
     ended_at: String,
     anchor_item_id: Option<String>,
+}
+
+#[derive(Clone)]
+struct CompletedTurnMeta {
+    idx: i64,
     bound_wire_bytes: i64,
     lower_bound_wire_bytes: i64,
     lower_bound_decode_bytes: i64,
@@ -6207,7 +5726,7 @@ fn read_completed_turn_phase1(
          length(CAST(COALESCE(ended_at, '') AS BLOB)) + \
          length(CAST(COALESCE(anchor_item_id, '') AS BLOB))";
     let sql = format!(
-        "SELECT idx, started_at, ended_at, anchor_item_id, {text_byte_sum} AS text_bytes, \
+        "SELECT idx, {text_byte_sum} AS text_bytes, \
          {} AS lower_wire, {} AS lower_cps \
          FROM thread_completed_turns WHERE thread_id = ?{} \
          ORDER BY idx DESC LIMIT ?",
@@ -6229,19 +5748,15 @@ fn read_completed_turn_phase1(
         .query_map(params_from_iter(bind.iter()), |row| {
             Ok((
                 row.get::<_, i64>(0)?,
-                row.get::<_, Option<String>>(1)?,
-                row.get::<_, Option<String>>(2)?,
-                row.get::<_, Option<String>>(3)?,
-                row.get::<_, i64>(4)?,
-                row.get::<_, Option<i64>>(5)?,
-                row.get::<_, Option<i64>>(6)?,
+                row.get::<_, i64>(1)?,
+                row.get::<_, Option<i64>>(2)?,
+                row.get::<_, Option<i64>>(3)?,
             ))
         })
         .map_err(sql_failed)?;
     let mut window = Vec::new();
     for row in mapped {
-        let (idx, started_at, ended_at, anchor_item_id, text_bytes, lower_wire, lower_cps) =
-            row.map_err(sql_failed)?;
+        let (idx, text_bytes, lower_wire, lower_cps) = row.map_err(sql_failed)?;
         let lower_bound_wire_bytes = lower_wire.unwrap_or(0).max(0);
         let lower_units = lower_cps
             .unwrap_or(0)
@@ -6249,9 +5764,6 @@ fn read_completed_turn_phase1(
             .max((lower_bound_wire_bytes + 2) / 3);
         window.push(CompletedTurnMeta {
             idx,
-            started_at: started_at.unwrap_or_default(),
-            ended_at: ended_at.unwrap_or_default(),
-            anchor_item_id,
             bound_wire_bytes: HISTORY_TURN_ROW_ENVELOPE_BYTES
                 + CATALOG_JSON_BOUND_FACTOR * text_bytes.max(0),
             lower_bound_wire_bytes,
@@ -6296,7 +5808,7 @@ fn completed_turns_by_indices(
     conn: &Connection,
     thread_id: &str,
     indices: &[i64],
-) -> OpResult<Vec<CompletedTurnMeta>> {
+) -> OpResult<Vec<CompletedTurn>> {
     if indices.is_empty() {
         return Ok(Vec::new());
     }
@@ -6333,14 +5845,11 @@ fn completed_turns_by_indices(
     let mut turns = Vec::new();
     for idx in indices {
         if let Some((started_at, ended_at, anchor_item_id)) = by_idx.remove(idx) {
-            turns.push(CompletedTurnMeta {
+            turns.push(CompletedTurn {
                 idx: *idx,
                 started_at,
                 ended_at,
                 anchor_item_id,
-                bound_wire_bytes: 0,
-                lower_bound_wire_bytes: 0,
-                lower_bound_decode_bytes: 0,
             });
         }
     }
@@ -6355,7 +5864,7 @@ fn encode_completed_turn_cursor(idx: i64) -> String {
     )
 }
 
-fn completed_turn_value(turn: &CompletedTurnMeta) -> Value {
+fn completed_turn_value(turn: &CompletedTurn) -> Value {
     serde_json::json!({
         "idx": turn.idx,
         "startedAt": turn.started_at,
@@ -6364,56 +5873,46 @@ fn completed_turn_value(turn: &CompletedTurnMeta) -> Value {
     })
 }
 
-/// `readBoundedCompletedTurnPage` for the fast path; exact-cap refusals and
-/// malformed cursors fall back to the worker, which owns the typed errors.
-fn bounded_completed_turn_body(
-    conn: &Connection,
-    input: &Map<String, Value>,
-) -> OpResult<Option<String>> {
-    let Some(caps) = catalog_caps(input.get("caps")) else {
-        return Ok(None);
-    };
-    let Some(thread_id) = input.get("threadId").and_then(Value::as_str) else {
-        return Ok(None);
-    };
-    let Some(limit) = input.get("limit").and_then(Value::as_i64) else {
-        return Ok(None);
-    };
-    let cursor_idx = match input.get("cursorIdx") {
-        None | Some(Value::Null) => None,
-        Some(Value::Number(number)) => match number.as_i64() {
-            Some(value) if value >= 0 => Some(value),
-            _ => return Ok(None),
-        },
-        Some(_) => return Ok(None),
-    };
+/// Read and budget the whole turn page in the original committed snapshot.
+fn bounded_completed_turn_body(conn: &Connection, input: &Map<String, Value>) -> OpResult<Value> {
+    let caps = catalog_caps(input.get("caps")).ok_or_else(|| failed("Invalid history caps."))?;
+    let thread_id = input
+        .get("threadId")
+        .and_then(Value::as_str)
+        .ok_or_else(|| failed("Missing thread id."))?;
     if !thread_exists(conn, thread_id)? {
-        return Ok(None);
+        return Ok(history::missing_thread());
     }
-    let Some((phase1_rows, more_beyond_window)) =
-        read_completed_turn_phase1(conn, thread_id, limit, cursor_idx)?
-    else {
-        return Ok(None);
+    let limit = input.get("limit").and_then(Value::as_i64).unwrap_or(0);
+    let cursor_idx = match input.get("cursorIdx") {
+        None => None,
+        Some(number) => Some(
+            number
+                .as_i64()
+                .filter(|n| (0..=9_007_199_254_740_991).contains(n))
+                .ok_or_else(|| {
+                    failed("Completed-turn cursor index must be a nonnegative integer.")
+                })?,
+        ),
     };
+    let (phase1_rows, more_beyond_window) =
+        read_completed_turn_phase1(conn, thread_id, limit, cursor_idx)?.ok_or_else(|| {
+            failed(format!(
+                "Completed-turn page limit must be an integer between 1 and {HISTORY_COMPLETED_TURNS_MAX_LIMIT}."
+            ))
+        })?;
     let soft = HISTORY_TURNS_SOFT_PACK_WIRE_BYTES.min(caps.max_wire);
     let (packed, _pack_has_more) = pack_completed_turns(&phase1_rows, soft);
-    if packed.first().is_some_and(completed_turn_bound_refused) {
-        return Ok(None);
+    if let Some(first) = packed.first().filter(|t| completed_turn_bound_refused(t)) {
+        return Ok(history::turn_bound(first, &caps));
     }
     let packed_indices: Vec<i64> = packed.iter().map(|turn| turn.idx).collect();
     let materialized = completed_turns_by_indices(conn, thread_id, &packed_indices)?;
-    let materialized_ids: Vec<i64> = materialized.iter().map(|turn| turn.idx).collect();
-    let kept: Vec<CompletedTurnMeta> = packed
-        .iter()
-        .filter(|turn| materialized_ids.contains(&turn.idx))
-        .cloned()
-        .collect();
-    let mut turns_asc = materialized;
-    turns_asc.reverse();
+    let kept = materialized;
     let omitted = kept.len() < phase1_rows.len() || more_beyond_window;
     let newest_idx = phase1_rows.first().map(|turn| turn.idx);
     let next_cursor = |count: usize| -> Value {
-        if !omitted && count >= turns_asc.len() {
+        if !omitted && count >= kept.len() {
             return Value::Null;
         }
         if count > 0 {
@@ -6427,9 +5926,10 @@ fn bounded_completed_turn_body(
         })
     };
     let serialize = |count: usize| -> String {
-        let start = turns_asc.len().saturating_sub(count);
-        let turns: Vec<Value> = turns_asc[start..]
+        let turns: Vec<Value> = kept
             .iter()
+            .take(count)
+            .rev()
             .map(|turn| {
                 serde_json::json!({
                     "startedAt": turn.started_at,
@@ -6441,27 +5941,31 @@ fn bounded_completed_turn_body(
         format!(
             "{}\n",
             json_string(&serde_json::json!({
-                "reads": CATALOG_READS_CAPABILITY,
                 "turns": turns,
                 "completedTurnsNextCursor": next_cursor(count),
+                "reads": CATALOG_READS_CAPABILITY,
             }))
         )
     };
-    trim_history_page(&kept, serialize, &caps).map_or(Ok(None), |body| Ok(Some(body)))
+    if let Some(body) = trim_history_page(kept.len(), serialize, &caps) {
+        return Ok(Value::String(body));
+    }
+    let id = kept.first().map(|t| t.idx.to_string());
+    Ok(refusal::exact_refusal(
+        "turn",
+        id.as_deref(),
+        &serialize(kept.len().min(1)),
+        &caps,
+    ))
 }
 
 /// `trimHistoryPrefixToCaps` without timeline groups: binary-search the newest
 /// prefix that fits, then extend while the next row still fits. `None` is the
-/// typed-refusal path (the worker raises it).
-fn trim_history_page<F>(
-    rows: &[CompletedTurnMeta],
-    serialize: F,
-    caps: &CatalogCaps,
-) -> Option<String>
+/// typed-refusal path measured against the smallest page.
+fn trim_history_page<F>(n: usize, serialize: F, caps: &CatalogCaps) -> Option<String>
 where
     F: Fn(usize) -> String,
 {
-    let n = rows.len();
     if n == 0 {
         let body = serialize(0);
         return catalog_body_fits(&body, caps).then_some(body);
@@ -6513,60 +6017,128 @@ pub fn op_read_completed_turn_page(conn: &Connection, params: &Value) -> OpResul
     let Some(input) = params.get("input").and_then(Value::as_object) else {
         return Err(failed("params.input must be an object"));
     };
-    match bounded_completed_turn_body(conn, input)? {
-        Some(body) => Ok(Value::String(body)),
-        None => Ok(rust_read_fallback("bounded-history-refusal")),
-    }
+    let tx = conn.unchecked_transaction().map_err(sql_failed)?;
+    let result = bounded_completed_turn_body(&tx, input)?;
+    tx.commit().map_err(sql_failed)?;
+    Ok(result)
 }
 
-/// `readBoundedHistorySnapshotData` for a thread with no runtime items. The
-/// projected item window and detail deferral are provider-owned projections, so
-/// a non-empty thread returns the fallback marker.
+#[path = "reader/history.rs"]
+pub(crate) mod history;
+
+fn history_turns(
+    conn: &Connection,
+    thread_id: &str,
+    completed_turns_limit: i64,
+    caps: &CatalogCaps,
+    soft_limit: i64,
+) -> OpResult<Result<(Vec<CompletedTurn>, bool), Value>> {
+    let Some((turn_rows, turns_more)) =
+        read_completed_turn_phase1(conn, thread_id, completed_turns_limit, None)?
+    else {
+        return Err(failed("Invalid history page limit or cursor."));
+    };
+    let turns_soft = soft_limit;
+    let (packed_turns, packed_more) = pack_completed_turns(&turn_rows, turns_soft);
+    if let Some(first) = packed_turns
+        .first()
+        .filter(|t| completed_turn_bound_refused(t))
+    {
+        return Ok(Err(history::turn_bound(first, caps)));
+    }
+    let packed_indices: Vec<i64> = packed_turns.iter().map(|turn| turn.idx).collect();
+    let turns_meta = completed_turns_by_indices(conn, thread_id, &packed_indices)?;
+    let turns_omitted = turns_meta.len() < turn_rows.len() || packed_more || turns_more;
+    Ok(Ok((turns_meta, turns_omitted)))
+}
+
+pub(crate) fn op_read_history_resume(conn: &Connection, params: &Value) -> OpResult<Value> {
+    let thread_id = req_str(params, "threadId")?;
+    let caps = catalog_caps(params.get("caps")).ok_or_else(|| failed("Invalid history caps."))?;
+    let limit = params["limit"]
+        .as_i64()
+        .ok_or_else(|| failed("Invalid history limit."))?;
+    let tx = conn.unchecked_transaction().map_err(sql_failed)?;
+    let thread = lookup::thread(&tx, &serde_json::json!({"id":thread_id}))?;
+    if thread.is_null() {
+        return Ok(history::missing_thread());
+    }
+    let (turns, more) = match history_turns(
+        &tx,
+        &thread_id,
+        limit,
+        &caps,
+        HISTORY_TURNS_SOFT_PACK_WIRE_BYTES,
+    )? {
+        Ok(turns) => turns,
+        Err(refusal) => return Ok(refusal),
+    };
+    let usage = op_read_context_usage(&tx, params)?;
+    tx.commit().map_err(sql_failed)?;
+    Ok(
+        serde_json::json!({"thread":thread,"turns":turns.iter().map(completed_turn_value).collect::<Vec<_>>(),"more":more,"contextUsage":usage}),
+    )
+}
+
+pub(crate) fn op_read_image_reference(conn: &Connection, params: &Value) -> OpResult<Value> {
+    let tx = conn.unchecked_transaction().map_err(sql_failed)?;
+    let result = inline_images::resolve_reference(&tx, params)?;
+    tx.commit().map_err(sql_failed)?;
+    Ok(result)
+}
+
 pub fn op_read_bounded_snapshot(conn: &Connection, params: &Value) -> OpResult<Value> {
+    let tx = conn.unchecked_transaction().map_err(sql_failed)?;
+    let mut previews = inline_images::Previews::new(params);
+    let result = bounded_snapshot(&tx, params, &mut previews)?;
+    tx.commit().map_err(sql_failed)?;
+    Ok(previews.finish(result))
+}
+
+fn bounded_snapshot(
+    conn: &Connection,
+    params: &Value,
+    previews: &mut inline_images::Previews,
+) -> OpResult<Value> {
     let thread_id = req_str(params, "threadId")?;
     let Some(input) = params.get("input").and_then(Value::as_object) else {
         return Err(failed("params.input must be an object"));
     };
     let Some(caps) = catalog_caps(input.get("caps")) else {
-        return Ok(rust_read_fallback("bounded-history-caps"));
+        return Err(failed("Invalid history caps."));
     };
-    if !thread_exists(conn, &thread_id)? {
-        return Ok(rust_read_fallback("history-thread-missing"));
-    }
-    let item_count: i64 = conn
-        .query_row(
-            "SELECT COUNT(*) FROM thread_runtime_items WHERE thread_id = ?",
-            [thread_id.as_str()],
-            |row| row.get(0),
-        )
-        .map_err(sql_failed)?;
-    if item_count > 0 {
-        return Ok(rust_read_fallback("history-projection"));
-    }
+    let flag = |name: &str| input.get(name).and_then(Value::as_bool) == Some(true);
+    let window = match (history::Request {
+        thread_id: &thread_id,
+        before: None,
+        limit: RUNTIME_PAGE_BOUNDARY_SCAN_SIZE,
+        target: history::target(input)?,
+        conversation: false,
+        compact: flag("compactDetails"),
+        defer_files: flag("deferFileChangeBodies"),
+        defer_unsettled: flag("deferUnsettledFileChanges"),
+        caps: &caps,
+    })
+    .read(conn, previews)?
+    {
+        Ok(window) => window,
+        Err(refusal) => return Ok(refusal),
+    };
     let Some(completed_turns_limit) = input.get("completedTurnsLimit").and_then(Value::as_i64)
     else {
-        return Ok(rust_read_fallback("bounded-history-limit"));
+        return Err(failed("Invalid history page limit or cursor."));
     };
-    let Some((turn_rows, turns_more)) =
-        read_completed_turn_phase1(conn, &thread_id, completed_turns_limit, None)?
-    else {
-        return Ok(rust_read_fallback("bounded-history-limit"));
+    let (turns_meta, turns_omitted) = match history_turns(
+        conn,
+        &thread_id,
+        completed_turns_limit,
+        &caps,
+        HISTORY_TURNS_SOFT_PACK_WIRE_BYTES.min(caps.max_wire),
+    )? {
+        Ok(turns) => turns,
+        Err(refusal) => return Ok(refusal),
     };
-    let turns_soft = HISTORY_TURNS_SOFT_PACK_WIRE_BYTES.min(caps.max_wire);
-    let (packed_turns, packed_more) = pack_completed_turns(&turn_rows, turns_soft);
-    if packed_turns
-        .first()
-        .is_some_and(completed_turn_bound_refused)
-    {
-        return Ok(rust_read_fallback("bounded-history-refusal"));
-    }
-    let packed_indices: Vec<i64> = packed_turns.iter().map(|turn| turn.idx).collect();
-    let turns_meta = completed_turns_by_indices(conn, &thread_id, &packed_indices)?;
-    let turns_omitted = turns_meta.len() < turn_rows.len() || packed_more || turns_more;
-    let goal = op_read_latest_thread_goal(conn, &serde_json::json!({"threadId": thread_id}))?;
-    if is_rust_read_fallback(&goal) {
-        return Ok(goal);
-    }
+    let goal = read_goal_in_snapshot(conn, &thread_id)?;
     let context_usage = op_read_context_usage(conn, &serde_json::json!({"threadId": thread_id}))?;
     let terminal_scrollback = if input
         .get("includeTerminalScrollback")
@@ -6577,102 +6149,103 @@ pub fn op_read_bounded_snapshot(conn: &Connection, params: &Value) -> OpResult<V
     } else {
         String::new()
     };
-    Ok(serde_json::json!({
-        "keptMeta": [],
-        "projectedDesc": [],
-        "itemsOmitted": false,
+    let mut result = serde_json::json!({
+        "keptMeta": window.meta,
+        "projectedDesc": window.items,
+        "itemsOmitted": window.omitted,
         "turnsMeta": turns_meta.iter().map(completed_turn_value).collect::<Vec<_>>(),
         "turnsOmitted": turns_omitted,
         "goal": goal,
         "contextUsage": context_usage,
         "terminalScrollback": terminal_scrollback,
-    }))
+    });
+    if let Some(first) = window.meta.first() {
+        result["newestCandidatePosition"] = first["position"].clone();
+    }
+    Ok(result)
 }
 
-/// `readBoundedHistoryItems` for a thread with no applicable runtime rows. Any
-/// non-empty page needs the projected item window, so it falls back.
 pub fn op_read_bounded_history_items(conn: &Connection, params: &Value) -> OpResult<Value> {
+    let tx = conn.unchecked_transaction().map_err(sql_failed)?;
+    let mut previews = inline_images::Previews::new(params);
+    let result = bounded_items(&tx, params, &mut previews)?;
+    tx.commit().map_err(sql_failed)?;
+    Ok(previews.finish(result))
+}
+
+fn bounded_items(
+    conn: &Connection,
+    params: &Value,
+    previews: &mut inline_images::Previews,
+) -> OpResult<Value> {
     let Some(input) = params.get("input").and_then(Value::as_object) else {
         return Err(failed("params.input must be an object"));
     };
     let Some(caps) = catalog_caps(params.get("caps")) else {
-        return Ok(rust_read_fallback("bounded-history-caps"));
+        return Err(failed("Invalid history caps."));
     };
     let Some(thread_id) = input.get("threadId").and_then(Value::as_str) else {
-        return Ok(rust_read_fallback("bounded-history-input"));
+        return Err(failed("Invalid history input."));
     };
     let Some(limit) = input.get("limit").and_then(Value::as_i64) else {
-        return Ok(rust_read_fallback("bounded-history-limit"));
+        return Err(failed("Invalid history page limit or cursor."));
     };
     if !(1..=HISTORY_ITEMS_MAX_LIMIT).contains(&limit) {
-        return Ok(rust_read_fallback("bounded-history-limit"));
+        return Err(failed("Invalid history page limit or cursor."));
     }
     let before_position = match input.get("beforePosition") {
         None | Some(Value::Null) => None,
         Some(Value::Number(number)) => match number.as_i64() {
             Some(value) if value >= 0 => Some(value),
-            _ => return Ok(rust_read_fallback("bounded-history-limit")),
+            _ => return Err(failed("Invalid history page limit or cursor.")),
         },
-        Some(_) => return Ok(rust_read_fallback("bounded-history-limit")),
+        Some(_) => return Err(failed("Invalid history page limit or cursor.")),
     };
     let conversation_only = input
         .get("conversationOnly")
         .and_then(Value::as_bool)
         .unwrap_or(false);
     if !thread_exists(conn, thread_id)? {
-        return Ok(rust_read_fallback("history-thread-missing"));
+        return Ok(history::missing_thread());
     }
-    let mut sql = String::from("SELECT 1 FROM thread_runtime_items WHERE thread_id = ?");
-    let mut bind: Vec<rusqlite::types::Value> = vec![bind_text(thread_id)];
-    if conversation_only {
-        sql.push_str(
-            " AND parent_item_id IS NULL AND type IN ('user_message', 'assistant_message')",
-        );
-    }
-    if let Some(before_position) = before_position {
-        sql.push_str(" AND position < ?");
-        bind.push(bind_int(before_position));
-    }
-    sql.push_str(" LIMIT 1");
-    let has_rows = conn
-        .query_row(&sql, params_from_iter(bind.iter()), |row| {
-            row.get::<_, i64>(0)
-        })
-        .optional()
-        .map_err(sql_failed)?
-        .is_some();
-    if has_rows {
-        return Ok(rust_read_fallback("history-projection"));
-    }
-    let compact_details = params
-        .get("compactDetails")
-        .and_then(Value::as_bool)
-        .unwrap_or(false);
-    let mut page = Map::new();
-    page.insert(
-        "reads".into(),
-        Value::String(CATALOG_READS_CAPABILITY.into()),
-    );
-    if compact_details {
-        page.insert(
-            "historyProjection".into(),
-            Value::String("details-v1".into()),
-        );
-    }
-    page.insert("items".into(), Value::Array(Vec::new()));
-    page.insert("nextCursor".into(), Value::Null);
-    if let Some(notice) = params
-        .get("runtimeNotice")
-        .filter(|value| value.is_object())
-    {
-        page.insert("runtimeNotice".into(), notice.clone());
-    }
-    let body = format!("{}\n", json_string(&Value::Object(page)));
-    if catalog_body_fits(&body, &caps) {
-        Ok(Value::String(body))
+    let flag = |name: &str| params.get(name).and_then(Value::as_bool) == Some(true);
+    let compact = flag("compactDetails");
+    let defer_files = flag("deferFileChangeBodies");
+    let defer_unsettled = if compact && defer_files {
+        let active=match params.get("threadTurnActive").and_then(Value::as_bool) {
+            Some(active)=>active,
+            None=>conn.query_row("SELECT status IN ('launching','working','needs_approval','needs_reply') FROM threads WHERE id=?",[thread_id],|r|r.get::<_,bool>(0)).map_err(sql_failed)?,
+        };
+        !active || match before_position{
+            Some(before)=>conn.query_row("SELECT EXISTS(SELECT 1 FROM thread_runtime_items WHERE thread_id=? AND type='user_message' AND parent_item_id IS NULL AND position>=?)",params![thread_id,before],|r|r.get::<_,bool>(0)).map_err(sql_failed)?,
+            None=>false
+        }
     } else {
-        Ok(rust_read_fallback("bounded-history-refusal"))
+        false
+    };
+    let window = match (history::Request {
+        thread_id,
+        before: before_position,
+        limit,
+        target: history::target(input)?,
+        conversation: conversation_only,
+        compact,
+        defer_files,
+        defer_unsettled,
+        caps: &caps,
+    })
+    .read(conn, previews)?
+    {
+        Ok(window) => window,
+        Err(refusal) => return Ok(refusal),
+    };
+    let notice = params.get("runtimeNotice");
+    if let Some(body) = window.page(compact, notice, &caps) {
+        return Ok(Value::String(body));
     }
+    let id = window.meta.first().and_then(|row| row["itemId"].as_str());
+    let smallest = window.body(window.items.len().min(1), compact, notice);
+    Ok(refusal::exact_refusal("runtime_item", id, &smallest, &caps))
 }
 
 // ── SHA-1 for the catalog shell content hash ─────────────────────────
@@ -6799,145 +6372,214 @@ mod tests {
     }
 
     fn op(conn: &Connection, params: Value) -> Result<Value, String> {
-        crate::writer::execute_op(conn, "read_bounded_transcript", &params).map_err(|e| e.message)
+        crate::writer::execute_op(conn, "read_handoff_transcript", &params).map_err(|e| e.message)
     }
 
     #[test]
-    fn empty_thread_reads_nothing() -> Result<(), String> {
-        let conn = migrated_memory_db()?;
-        seed_thread(&conn)?;
-        let result = op(&conn, json!({"threadId": "t1", "maxChars": 1000}))?;
-        assert_eq!(result["items"].as_array().map(Vec::len), Some(0));
-        assert_eq!(result["totalItems"].as_i64(), Some(0));
-        assert_eq!(result["truncated"].as_bool(), Some(false));
-        assert_eq!(result["totalChars"].as_i64(), Some(0));
-        Ok(())
-    }
-
-    #[test]
-    fn small_transcript_returns_every_item_in_thread_order() -> Result<(), String> {
-        let conn = migrated_memory_db()?;
+    fn transfer_anchors_snapshot_before_late_writes_and_filters_descendants() -> Result<(), String>
+    {
+        use std::io::Read;
+        let root = tempfile::tempdir().map_err(|e| e.to_string())?;
+        let database = root.path().join("state.sqlite");
+        let dir = root.path().join("cache/thread-transfers/owner/exports/job");
+        std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+        let path = dir.join("items.json.gz");
+        let conn = crate::migrations::open_and_migrate(&database)?;
         seed_thread(&conn)?;
         insert_item(
             &conn,
-            "u1",
+            "u",
             0,
             "user_message",
-            Some(r#"{"content":[{"kind":"text","text":"hello"}]}"#),
+            Some(
+                r#"{"content":[{"kind":"file","path":"/tmp/a"},{"kind":"file","path":"/tmp/a"},{"kind":"image","path":"bad"}]}"#,
+            ),
+            "{}",
+        )?;
+        insert_item(&conn, "x", 1, "goal", None, "{}")?;
+        insert_item(&conn, "child", 2, "assistant_message", None, "{}")?;
+        insert_item(
+            &conn,
+            "run",
+            3,
+            "command_execution",
+            Some(r#"{"status":"running"}"#),
             "{}",
         )?;
         insert_item(
             &conn,
-            "a1",
-            1,
+            "a",
+            4,
             "assistant_message",
-            Some(r#"{"model":"m"}"#),
-            r#"{"assistant_text":"hi there"}"#,
+            None,
+            r#"{"assistant_text":"😊"}"#,
+        )?;
+        conn.execute_batch("UPDATE thread_runtime_items SET parent_item_id='x' WHERE item_id='child';
+            INSERT INTO thread_completed_turns(thread_id,idx,started_at,ended_at,anchor_item_id) VALUES('t1',0,'s','e','run'),('t1',1,'s','e','a');").map_err(|e|e.to_string())?;
+        let request = json!({"threadId":"t1","itemsGzipPath":path});
+        let export = transfer::Export::pin(&database, &request).map_err(|e| e.message)?;
+        insert_item(&conn, "late", 5, "assistant_message", None, "{}")?;
+        let summary = export.stage().map_err(|e| e.message)?;
+        assert_eq!(
+            summary,
+            json!({"throughItemId":"a","turns":[{"startedAt":"s","endedAt":"e","anchorItemId":"a"}],"itemCount":2,"attachmentCandidatePaths":["/tmp/a"]})
+        );
+        let file = std::fs::File::open(&path).map_err(|e| e.to_string())?;
+        let mut body = String::new();
+        flate2::read::GzDecoder::new(file)
+            .read_to_string(&mut body)
+            .map_err(|e| e.to_string())?;
+        let items: Value = serde_json::from_str(&body).map_err(|e| e.to_string())?;
+        assert_eq!(items[0]["id"], "u");
+        assert_eq!(items[1]["streams"]["assistant_text"], "😊");
+        assert!(
+            transfer::Export::pin(&database, &request)
+                .and_then(transfer::Export::stage)
+                .is_err()
+        );
+        assert!(path.exists());
+        assert!(
+            transfer::Export::pin(
+                &database,
+                &json!({"threadId":"t1","itemsGzipPath":root.path().join("items.json.gz")})
+            )
+            .is_err()
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn empty_or_excluded_thread_has_no_handoff() -> Result<(), String> {
+        let conn = migrated_memory_db()?;
+        seed_thread(&conn)?;
+        let read = || op(&conn, json!({"threadId":"t1","maxChars":10000}));
+        assert_eq!(read()?, Value::Null);
+        insert_item(
+            &conn,
+            "secret",
+            0,
+            "assistant_message",
+            Some(r#"{"displayAuthoritative":true,"content":[{"kind":"text","text":""}]}"#),
+            r#"{"assistant_text":"hidden"}"#,
         )?;
         insert_item(
             &conn,
-            "c1",
+            "ignored",
+            1,
+            "command_execution",
+            None,
+            r#"{"stdout":"noise"}"#,
+        )?;
+        insert_item(
+            &conn,
+            "child",
+            2,
+            "assistant_message",
+            None,
+            r#"{"assistant_text":"private"}"#,
+        )?;
+        conn.execute(
+            "UPDATE thread_runtime_items SET parent_item_id='ignored' WHERE item_id='child'",
+            [],
+        )
+        .map_err(|e| e.to_string())?;
+        assert_eq!(read()?, Value::Null);
+        Ok(())
+    }
+
+    #[test]
+    fn transcript_includes_only_visible_content_in_order() -> Result<(), String> {
+        let conn = migrated_memory_db()?;
+        seed_thread(&conn)?;
+        insert_item(
+            &conn,
+            "u",
+            0,
+            "user_message",
+            Some(
+                r#"{"content":[{"kind":"file","path":"src/a"},{"kind":"image","name":"x","data":"raw"}]}"#,
+            ),
+            "{}",
+        )?;
+        insert_item(
+            &conn,
+            "a",
+            1,
+            "assistant_message",
+            Some(
+                r#"{"displayAuthoritative":true,"content":[{"kind":"text","text":"shown"},{"kind":"thread","title":"","threadId":"t2"}]}"#,
+            ),
+            r#"{"assistant_text":"replaced"}"#,
+        )?;
+        insert_item(
+            &conn,
+            "c",
             2,
             "command_execution",
             Some(r#"{"command":"bun test"}"#),
+            r#"{"stdout":"private"}"#,
+        )?;
+        let result = op(&conn, json!({"threadId":"t1","maxChars":1000}))?;
+        assert_eq!(
+            result,
+            "User:\n@src/a\n[image: x]\n\nAssistant:\nshown\n@t2\n\nCommand: bun test"
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn preserves_task_and_recent_conversation_ahead_of_large_tools() -> Result<(), String> {
+        let conn = migrated_memory_db()?;
+        seed_thread(&conn)?;
+        insert_item(
+            &conn,
+            "u",
+            0,
+            "user_message",
+            Some(r#"{"content":[{"kind":"text","text":"ask"}]}"#),
             "{}",
         )?;
-
-        let result = op(&conn, json!({"threadId": "t1", "maxChars": 10_000}))?;
-        let items = result["items"].as_array().ok_or("items must be an array")?;
-        let ids: Vec<&str> = items
-            .iter()
-            .map(|item| item["id"].as_str().unwrap_or(""))
-            .collect();
-        assert_eq!(ids, vec!["u1", "a1", "c1"]);
-        assert_eq!(items[0]["type"].as_str(), Some("user_message"));
-        assert_eq!(items[1]["state"].as_str(), Some("completed"));
-        assert_eq!(
-            items[1]["streams"]["assistant_text"].as_str(),
-            Some("hi there")
+        for pos in 1..=500 {
+            insert_item(
+                &conn,
+                &format!("c{pos}"),
+                pos,
+                "command_execution",
+                Some(r#"{"command":"check"}"#),
+                "{}",
+            )?;
+        }
+        let streams = json!({"assistant_text":format!("{}final","a".repeat(20000))}).to_string();
+        insert_item(&conn, "a", 501, "assistant_message", None, &streams)?;
+        let result = op(&conn, json!({"threadId":"t1","maxChars":600}))?;
+        let text = result.as_str().ok_or("missing transcript")?;
+        assert!(
+            text.starts_with("User:\nask\n\n[turns omitted]\n\nAssistant:\n[message truncated]\n")
         );
-        assert_eq!(
-            items[0]["payload"]["content"][0]["text"].as_str(),
-            Some("hello")
-        );
-        assert!(items.iter().all(|item| item.get("parentItemId").is_none()));
-        assert_eq!(result["totalItems"].as_i64(), Some(3));
-        assert_eq!(result["truncated"].as_bool(), Some(false));
-        let total_chars = result["totalChars"].as_i64().ok_or("totalChars missing")?;
-        assert!(total_chars > 0);
-        assert!(total_chars <= 10_000);
+        assert!(text.ends_with("final"));
+        assert!(text.len() <= 600);
         Ok(())
     }
 
     #[test]
-    fn large_transcript_keeps_the_newest_slice_inside_the_budget() -> Result<(), String> {
+    fn activity_keeps_a_contiguous_suffix_with_gaps_for_omissions() -> Result<(), String> {
         let conn = migrated_memory_db()?;
         seed_thread(&conn)?;
-        for index in 0..10 {
-            let payload = format!(r#"{{"n":{index}}}"#);
-            let streams = format!(r#"{{"assistant_text":"{}"}}"#, "x".repeat(200));
+        for pos in 0..10 {
             insert_item(
                 &conn,
-                &format!("item-{index:02}"),
-                index,
-                "assistant_message",
-                Some(&payload),
-                &streams,
+                &format!("c{pos}"),
+                pos,
+                "command_execution",
+                Some(&json!({"command":pos.to_string()}).to_string()),
+                "{}",
             )?;
         }
-        let (payload_chars, seed_chars): (i64, i64) = conn
-            .query_row(
-                "SELECT length(payload), length(streams) FROM thread_runtime_items \
-                 WHERE thread_id = 't1' AND item_id = 'item-09'",
-                [],
-                |row| Ok((row.get(0)?, row.get(1)?)),
-            )
-            .map_err(|e| e.to_string())?;
-        let item_cost = payload_chars + seed_chars + ITEM_OVERHEAD_CHARS;
-        // Room for exactly two newest items; the third would cross the budget.
-        let budget = item_cost * 2 + item_cost / 2;
-
-        let result = op(&conn, json!({"threadId": "t1", "maxChars": budget}))?;
-        let items = result["items"].as_array().ok_or("items must be an array")?;
-        let ids: Vec<&str> = items
-            .iter()
-            .map(|item| item["id"].as_str().unwrap_or(""))
-            .collect();
-        assert_eq!(ids, vec!["item-08", "item-09"]);
-        assert_eq!(result["totalItems"].as_i64(), Some(10));
-        assert_eq!(result["truncated"].as_bool(), Some(true));
-        let total_chars = result["totalChars"].as_i64().ok_or("totalChars missing")?;
-        assert!(total_chars <= budget, "{total_chars} must fit {budget}");
-        assert_eq!(total_chars, item_cost * 2);
-        Ok(())
-    }
-
-    #[test]
-    fn max_items_bounds_the_newest_slice() -> Result<(), String> {
-        let conn = migrated_memory_db()?;
-        seed_thread(&conn)?;
-        for index in 0..5 {
-            insert_item(
-                &conn,
-                &format!("item-{index}"),
-                index,
-                "assistant_message",
-                Some("{}"),
-                r#"{"assistant_text":"hello"}"#,
-            )?;
-        }
-        let result = op(
-            &conn,
-            json!({"threadId": "t1", "maxChars": 1_000_000, "maxItems": 2}),
-        )?;
-        let items = result["items"].as_array().ok_or("items must be an array")?;
-        let ids: Vec<&str> = items
-            .iter()
-            .map(|item| item["id"].as_str().unwrap_or(""))
-            .collect();
-        assert_eq!(ids, vec!["item-3", "item-4"]);
-        assert_eq!(result["totalItems"].as_i64(), Some(5));
-        assert_eq!(result["truncated"].as_bool(), Some(true));
+        let result = op(&conn, json!({"threadId":"t1","maxChars":80}))?;
+        assert_eq!(
+            result,
+            "[earlier turns omitted]\n\nCommand: 8\n\nCommand: 9"
+        );
         Ok(())
     }
 
@@ -6989,35 +6631,32 @@ mod tests {
         .map_err(|e| e.to_string())?;
 
         let result = op(&conn, json!({"threadId": "t1", "maxChars": 10_000}))?;
-        let items = result["items"].as_array().ok_or("items must be an array")?;
-        assert_eq!(items.len(), 1);
         assert_eq!(
-            items[0]["streams"]["assistant_text"].as_str(),
-            Some(
-                "seed-block!\n[... poracode elided 42 characters of earlier output ...]\ntail-end"
-            )
+            result,
+            "Assistant:\nseed-block!\n[... poracode elided 42 characters of earlier output ...]\ntail-end"
         );
         Ok(())
     }
 
     #[test]
-    fn rejects_invalid_parameters() -> Result<(), String> {
+    fn rejects_invalid_handoff_parameters() -> Result<(), String> {
         let conn = migrated_memory_db()?;
-        seed_thread(&conn)?;
-        assert!(op(&conn, json!({"maxChars": 10})).is_err());
-        assert!(op(&conn, json!({"threadId": "t1", "maxChars": -1})).is_err());
-        assert!(op(&conn, json!({"threadId": "t1", "maxChars": 1.5})).is_err());
-        assert!(
-            op(
-                &conn,
-                json!({"threadId": "t1", "maxChars": 10, "maxItems": -1})
-            )
-            .is_err()
-        );
+        assert!(op(&conn, json!({"maxChars":10})).is_err());
+        for budget in [json!(-1), json!(1.5), json!(4000001), Value::Null] {
+            assert!(op(&conn, json!({"threadId":"t1","maxChars":budget})).is_err());
+        }
         Ok(())
     }
 
     fn read_op(conn: &Connection, name: &str, params: Value) -> Result<Value, String> {
+        if matches!(
+            name,
+            "read_profile_core_rollup" | "read_profile_token_rollup"
+        ) {
+            return profile::Rollups::default()
+                .read(conn, name, &params)
+                .map_err(|e| e.message);
+        }
         crate::writer::execute_op(conn, name, &params).map_err(|e| e.message)
     }
 
@@ -7111,6 +6750,22 @@ mod tests {
             .map(|project| project["id"].as_str().unwrap_or(""))
             .collect();
         assert_eq!(ids, vec!["p2", "p1"]);
+        assert_eq!(
+            read_op(&conn, "read_projects", json!({"limit":1}))?,
+            json!([projects[0]])
+        );
+        assert_eq!(
+            read_op(
+                &conn,
+                "read_project_by_location",
+                json!({"location":projects[0]["location"]})
+            )?,
+            projects[0]
+        );
+        assert_eq!(
+            read_op(&conn, "read_location_registry", json!({"kind":"wsl"}))?,
+            json!({"projects":[{"id":"p2","location":projects[0]["location"]}],"worktrees":[]})
+        );
 
         assert_eq!(
             object_keys(&projects[0])?,
@@ -8179,6 +7834,72 @@ mod tests {
     }
 
     #[test]
+    fn legacy_stream_shapes_preserved_and_indexed_corruption_rejected() -> Result<(), String> {
+        let conn = migrated_memory_db()?;
+        seed_thread(&conn)?;
+        for (i, seed) in [r#"{"text":42}"#, r#"["a",null]"#, "null", "bad"]
+            .iter()
+            .enumerate()
+        {
+            insert_item(
+                &conn,
+                &format!("s{i}"),
+                i as i64,
+                "assistant_message",
+                None,
+                seed,
+            )?;
+        }
+        let get = || read_op(&conn, "read_thread_runtime_items", json!({"threadId":"t1"}));
+        let rows = get()?;
+        assert_eq!(rows[0]["streams"], json!({"text":42}));
+        assert_eq!(rows[1]["streams"], json!(["a", null]));
+        assert!(rows[2]["streams"].is_null());
+        assert!(rows[3].get("streams").is_none());
+        conn.execute(r#"INSERT INTO thread_runtime_item_stream_heads (head_id,thread_id,item_id,stream_key,stream_order,seed_chars,head_chars,next_seq,open_seq,open_chars,head_wire_bytes,head_json_units,head_has_content,head_last_unit)
+        VALUES (1,'t1','s0','"text"',0,0,0,0,NULL,0,0,0,0,-1)"#,[]).map_err(|e| e.to_string())?;
+        assert!(get().is_err());
+        let metadata = read_op(
+            &conn,
+            "read_thread_runtime_item",
+            json!({"threadId":"t1","itemId":"s0","options":{"includeStreams":false}}),
+        )?;
+        assert_eq!(metadata["streams"], json!({}));
+        Ok(())
+    }
+
+    #[test]
+    fn request_previews_exclude_completed_and_non_request_rows() -> Result<(), String> {
+        let conn = migrated_memory_db()?;
+        seed_thread(&conn)?;
+        for (i, kind, state) in [
+            (3, "input_request", "updated"),
+            (2, "tool_request", "completed"),
+            (1, "assistant_message", "started"),
+            (0, "request_permission", "started"),
+        ] {
+            insert_runtime_item(&conn, &format!("r{i}"), i, kind, state, None, "{}", None)?;
+        }
+        let items = read_op(
+            &conn,
+            "read_thread_open_request_items",
+            json!({"threadId":"t1"}),
+        )?;
+        assert_eq!(items.as_array().ok_or("expected array")?.len(), 2);
+        assert_eq!(items[0]["id"], "r0");
+        assert_eq!(items[1]["id"], "r3");
+        assert_eq!(
+            read_op(
+                &conn,
+                "read_thread_open_request_items",
+                json!({"threadId":"t2"})
+            )?,
+            json!([])
+        );
+        Ok(())
+    }
+
+    #[test]
     fn read_thread_runtime_items_after_returns_newer_evidence_ascending() -> Result<(), String> {
         let conn = migrated_memory_db()?;
         seed_thread(&conn)?;
@@ -8301,7 +8022,72 @@ mod tests {
     }
 
     #[test]
-    fn runtime_reads_fall_back_for_payload_origins_and_externalized_images() -> Result<(), String> {
+    fn runtime_reads_apply_only_proved_complete_payloads() -> Result<(), String> {
+        let conn = migrated_memory_db()?;
+        seed_thread(&conn)?;
+        let raw = r#"{"changeKind":"create","path":"a","diffSummary":{"added":0,"removed":5},"result":{"changes":[{"path":"a","kind":{"type":"add"},"diff":"one\ntwo\n"}]}}"#;
+        insert_runtime_item(
+            &conn,
+            "f1",
+            0,
+            "file_change",
+            "completed",
+            Some(raw),
+            "{}",
+            None,
+        )?;
+        let read = || {
+            read_op(
+                &conn,
+                "read_thread_runtime_item",
+                json!({"threadId":"t1","itemId":"f1","options":{"includeStreams":false}}),
+            )
+        };
+        assert_eq!(read()?["payload"]["diffSummary"]["removed"], 5);
+        conn.execute("INSERT INTO thread_runtime_item_payload_origins (thread_id,item_id,format_owner_key,origin_format_version) VALUES ('t1','f1','codex.file-change/v1',1)",[]).map_err(|e|e.to_string())?;
+        let projected = read()?;
+        assert_eq!(
+            projected["payload"]["diffSummary"],
+            json!({"added":2,"removed":0})
+        );
+        assert_eq!(
+            read_op(
+                &conn,
+                "read_thread_runtime_page",
+                json!({"threadId":"t1","limit":10})
+            )?["items"][0],
+            projected
+        );
+        let charge = |limit| {
+            crate::export_session::projections::metadata_bytes(&conn, "t1", limit)
+                .map_err(|e| e.to_string())
+        };
+        assert_eq!(
+            charge(None)?,
+            ("f1".len() + "codex.file-change/v1".len()) as i64
+        );
+        assert_eq!(charge(Some(1))?, charge(None)?);
+        assert_eq!(charge(Some(0))?, 0);
+        conn.execute("INSERT INTO thread_runtime_item_stream_state (thread_id,item_id,stream,next_seq,tail_chars,elided_chars) VALUES ('t1','f1','text',0,0,10)",[]).map_err(|e|e.to_string())?;
+        assert_eq!(charge(None)?, 0);
+        assert_eq!(
+            read()?["payload"]["diffSummary"],
+            json!({"added":0,"removed":5})
+        );
+        let original: String = conn
+            .query_row(
+                "SELECT payload FROM thread_runtime_items WHERE item_id='f1'",
+                [],
+                |r| r.get(0),
+            )
+            .map_err(|e| e.to_string())?;
+        assert_eq!(original, raw);
+        Ok(())
+    }
+
+    #[test]
+    fn runtime_reads_preserve_unknown_origins_and_rehydrate_verified_images() -> Result<(), String>
+    {
         let conn = migrated_memory_db()?;
         seed_thread(&conn)?;
         insert_runtime_item(
@@ -8326,18 +8112,17 @@ mod tests {
             "read_thread_runtime_item",
             json!({"threadId": "t1", "itemId": "f1"}),
         )?;
-        assert_eq!(origins["$poracodeRustReadFallback"], "payload-origin");
+        assert_eq!(origins["payload"], json!({}));
         assert_eq!(
             read_op(
                 &conn,
                 "read_thread_runtime_items",
                 json!({"threadId": "t1"})
-            )?["$poracodeRustReadFallback"],
-            "payload-origin"
+            )?,
+            json!([origins])
         );
 
-        // Replacing the item clears its origins; an externalized image stub now
-        // needs the Node rehydration path.
+        // Replacing the item clears its origins. Only a verified path may expand.
         let stub = r#"{"images":[{"$poracodeInlineImageBlob":1,"hash":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","mime":"image/png","bytes":8}]}"#;
         conn.execute(
             "UPDATE thread_runtime_items SET payload = ? WHERE item_id = 'f1'",
@@ -8364,7 +8149,42 @@ mod tests {
             "read_thread_runtime_item",
             json!({"threadId": "t1", "itemId": "f1"}),
         )?;
-        assert_eq!(images["$poracodeRustReadFallback"], "inline-image");
+        assert_eq!(
+            images["payload"]["images"][0]["$poracodeInlineImageBlob"], 1,
+            "a malformed stored path cannot authorize expansion"
+        );
+        conn.execute(
+            r#"UPDATE thread_runtime_item_image_refs SET path_json = '["images",0]' WHERE item_id = 'f1'"#,
+            [],
+        ).map_err(|e| e.to_string())?;
+        let read = |options: Value| {
+            read_op(
+                &conn,
+                "read_thread_runtime_item",
+                json!({"threadId": "t1", "itemId": "f1", "options": options}),
+            )
+        };
+        assert_eq!(read(json!({}))?["payload"]["images"][0], "AA==");
+        assert_eq!(
+            read(json!({"preserveExternalizedImageStubs": true}))?["$poracodeVerifiedImages"][0]["path"],
+            json!(["images", 0])
+        );
+        let mut payload: Value = serde_json::from_str(stub).map_err(|e| e.to_string())?;
+        assert!(
+            super::inline_images::rehydrate(&conn, "t1", "f1", &mut payload, &mut 3)
+                .map_err(|e| e.message)?
+                .is_none()
+        );
+        payload["images"][0]["hash"] = json!("b".repeat(64));
+        assert!(
+            super::inline_images::rehydrate(&conn, "t1", "f1", &mut payload, &mut 4)
+                .map_err(|e| e.message)?
+                == Some(0)
+        );
+        assert!(
+            payload["images"][0].is_object(),
+            "the hash must match the item reference"
+        );
 
         let stubs = read_op(
             &conn,
@@ -8654,21 +8474,6 @@ mod tests {
         Ok(())
     }
 
-    fn document_texts(documents: &Value) -> Result<Vec<(String, String)>, String> {
-        let documents = documents.as_array().ok_or("documents must be an array")?;
-        documents
-            .iter()
-            .map(|document| {
-                let item_id = document["itemId"]
-                    .as_str()
-                    .ok_or("itemId missing")?
-                    .to_string();
-                let text = document["text"].as_str().ok_or("text missing")?.to_string();
-                Ok((item_id, text))
-            })
-            .collect()
-    }
-
     fn tagged_entries(value: &Value) -> Result<Vec<(Value, Value)>, String> {
         let pairs = value["$map"].as_array().ok_or("$map marker missing")?;
         pairs
@@ -8789,14 +8594,14 @@ mod tests {
             [],
         )
         .map_err(|error| error.to_string())?;
-        let refused = read_op(
+        let unproved = read_op(
             &conn,
             "read_thread_runtime_page",
             json!({"threadId": "t1", "limit": 100}),
         )?;
         assert_eq!(
-            refused["$poracodeRustReadFallback"],
-            json!("payload-origin")
+            unproved["items"].as_array().ok_or("expected items")?.len(),
+            7
         );
         Ok(())
     }
@@ -9033,9 +8838,11 @@ mod tests {
             Some("a1"),
         )?;
 
-        let documents = read_op(&conn, "read_conversation_search_batch", json!({}))?;
-        let texts: std::collections::HashMap<String, String> =
-            document_texts(&documents)?.into_iter().collect();
+        let documents = pending_search_documents(&conn).map_err(|e| e.message)?;
+        let texts: std::collections::HashMap<String, String> = documents
+            .iter()
+            .map(|doc| (doc.item_id.clone(), doc.text.clone()))
+            .collect();
         assert_eq!(
             texts.get("u1").map(String::as_str),
             Some("first line\nsecond line")
@@ -9070,11 +8877,8 @@ mod tests {
             [],
         )
         .map_err(|error| error.to_string())?;
-        let refused = read_op(&conn, "read_conversation_search_batch", json!({}))?;
-        assert_eq!(
-            refused["$poracodeRustReadFallback"],
-            json!("payload-origin")
-        );
+        let unproved = pending_search_documents(&conn).map_err(|e| e.message)?;
+        assert_eq!(unproved, documents);
         Ok(())
     }
 
@@ -9694,7 +9498,10 @@ mod tests {
                 "cursor": "pj1.abcd",
             }),
         )?;
-        assert!(wrong_cursor.get("$poracodeRustReadFallback").is_some());
+        assert_eq!(
+            wrong_cursor["$poracodeReadFailure"]["kind"],
+            "catalog-cursor"
+        );
 
         let overlay = execute(
             &conn,
@@ -9704,7 +9511,11 @@ mod tests {
                 "negotiation": inventory,
             }),
         )?;
-        assert!(overlay.get("$poracodeRustReadFallback").is_some());
+        let page = parse_body(&overlay)?;
+        let rows = page["threads"].as_array().ok_or("no rows")?;
+        let removed = rows.iter().find(|t| t["id"] == "t2").ok_or("no t2")?;
+        assert_eq!(removed["archived"], true);
+        assert_eq!(removed["archivedAt"], removed["updatedAt"]);
         Ok(())
     }
 
@@ -9743,7 +9554,36 @@ mod tests {
     }
 
     #[test]
-    fn catalog_shell_page_returns_prefix_hash_and_overlay_fallback() -> Result<(), String> {
+    fn legacy_reservation_excludes_unselected_stream_tails() -> Result<(), String> {
+        let conn = migrated_memory_db()?;
+        seed_thread(&conn)?;
+        for (id, pos) in [("old", 1), ("new", 2)] {
+            insert_runtime_item(
+                &conn,
+                id,
+                pos,
+                "assistant_message",
+                "completed",
+                None,
+                "{}",
+                None,
+            )?;
+        }
+        let measure = |limit: Option<i64>| {
+            super::legacy_history_reservation(&conn, "t1", limit.is_some(), limit, false)
+                .map_err(|e| e.message)
+        };
+        let base = measure(None)?;
+        conn.execute("INSERT INTO thread_runtime_item_stream_chunks(thread_id,item_id,stream,seq,chars,text) VALUES ('t1','old','text',0,3,'abc'), ('t1','new','text',0,2,'é!')",[]).map_err(|e|e.to_string())?;
+        assert_eq!(measure(Some(0))?, base);
+        assert_eq!(measure(Some(1))?, base + 10);
+        assert_eq!(measure(None)?, base + 20);
+        Ok(())
+    }
+
+    #[test]
+    fn catalog_shell_page_returns_prefix_hash_and_rejects_malformed_overlay() -> Result<(), String>
+    {
         let conn = migrated_memory_db()?;
         seed_thread(&conn)?;
         let negotiation = json!({
@@ -9755,7 +9595,12 @@ mod tests {
             "summaries": true,
             "caps": caps_value(),
         });
-        let projection = json!({"seq": 9, "snapshotEpoch": "epoch-1", "gitSummaries": {}});
+        let projection = json!({"seq": 9, "snapshotEpoch": "epoch-1", "gitSummaries": {},
+            "sessionConfigEntries":{"t1":{"agentKind":"claude","options":[]}},
+            "pendingInterruptedTurns":{"t1":{"agentKind":"codex","interruptedTurn":{"stale":true}}},
+            "pendingThreadActivities":{"t1":{"status":"running","attention":"none","updatedAt":"2026-02-01T00:00:00.000Z"}},
+            "pendingRemovalIds":["t1"],
+        });
         let body = execute(
             &conn,
             "read_catalog_shell",
@@ -9770,6 +9615,12 @@ mod tests {
         let stamped = format!("{prefix},\"updatedAt\":\"1970-01-01T00:00:00.000Z\"}}\n");
         let snapshot: Value =
             serde_json::from_str(stamped.trim_end()).map_err(|e| e.to_string())?;
+        let thread = &snapshot["threads"][0];
+        assert_eq!(thread["status"], "running");
+        assert_eq!(thread["updatedAt"], "2026-02-01T00:00:00.000Z");
+        assert_eq!(thread["archivedAt"], "2026-01-01T00:00:00.000Z");
+        assert_eq!(thread["sessionConfigOptions"], json!([]));
+        assert!(thread.get("interruptedTurn").is_none());
         assert_eq!(snapshot["snapshotSeq"], json!(9));
         assert_eq!(snapshot["snapshotEpoch"], json!("epoch-1"));
         assert_eq!(snapshot["reads"], json!("bounded-v1"));
@@ -9788,8 +9639,8 @@ mod tests {
                 },
                 "negotiation": negotiation,
             }),
-        )?;
-        assert!(overlay.get("$poracodeRustReadFallback").is_some());
+        );
+        assert!(overlay.is_err());
         Ok(())
     }
 
@@ -10179,7 +10030,7 @@ mod tests {
             "read_completed_turn_page",
             json!({"input": {"threadId": "missing", "limit": 2, "caps": caps}}),
         )?;
-        assert!(missing.get("$poracodeRustReadFallback").is_some());
+        assert_eq!(missing["$poracodeReadFailure"]["code"], "thread_not_found");
         Ok(())
     }
 
@@ -10226,7 +10077,10 @@ mod tests {
                 "caps": caps_value(),
             }}),
         )?;
-        assert!(with_items.get("$poracodeRustReadFallback").is_some());
+        assert_eq!(with_items["projectedDesc"][0]["id"], "u1");
+        assert_eq!(with_items["keptMeta"][0]["position"], 1);
+        assert_eq!(with_items["newestCandidatePosition"], 1);
+        assert_eq!(with_items["itemsOmitted"], false);
         Ok(())
     }
 
@@ -10261,7 +10115,10 @@ mod tests {
                 "compactDetails": true,
             }),
         )?;
-        assert!(with_items.get("$poracodeRustReadFallback").is_some());
+        let nonempty = parse_body(&with_items)?;
+        assert_eq!(nonempty["items"][0]["id"], "u1");
+        assert_eq!(nonempty["items"][0]["streams"], json!({}));
+        assert!(nonempty["nextCursor"].is_null());
 
         let missing = execute(
             &conn,
@@ -10272,7 +10129,249 @@ mod tests {
                 "compactDetails": false,
             }),
         )?;
-        assert!(missing.get("$poracodeRustReadFallback").is_some());
+        assert_eq!(missing["$poracodeReadFailure"]["code"], "thread_not_found");
+        Ok(())
+    }
+
+    #[test]
+    fn catalog_project_phase1_and_summaries_preserve_bounds_and_ignore_private_json()
+    -> Result<(), String> {
+        let conn = migrated_memory_db()?;
+        let empty = execute(
+            &conn,
+            "read_catalog_project_phase1",
+            json!({"query": {"mode": "inventory", "limit": 10}}),
+        )?;
+        assert_eq!(empty, json!({"rows": [], "moreBeyondWindow": false}));
+
+        for (id, sort_order) in [("p2", 2), ("p1", 1)] {
+            conn.execute(
+                "INSERT INTO projects (id, name, location_kind, location_path, sort_order, \
+                 disabled, created_at, mcp_servers, scripts, last_draft_config, gh_account) \
+                 VALUES (?1, ?2, 'posix', ?3, ?4, ?5, '2026-01-01T00:00:00.000Z', \
+                 'invalid-json', 'invalid-scripts', 'invalid-draft', 'invalid-gh')",
+                params![
+                    id,
+                    format!("Project {id}"),
+                    format!("/tmp/{id}"),
+                    sort_order,
+                    i64::from(id == "p1")
+                ],
+            )
+            .map_err(|error| error.to_string())?;
+        }
+
+        let page = execute(
+            &conn,
+            "read_catalog_project_phase1",
+            json!({"query": {"mode": "page", "limit": 1}}),
+        )?;
+        assert_eq!(page["moreBeyondWindow"], true);
+        assert_eq!(page["rows"][0]["id"], "p1");
+        assert!(page.get("frontier").is_none());
+
+        let inventory = execute(
+            &conn,
+            "read_catalog_project_phase1",
+            json!({"query": {"mode": "inventory", "limit": 1}}),
+        )?;
+        assert_eq!(inventory["moreBeyondWindow"], true);
+        assert_eq!(inventory["rows"][0]["id"], "p1");
+        assert_eq!(inventory["frontier"], "p2");
+
+        let bad_cursor = execute(
+            &conn,
+            "read_catalog_project_phase1",
+            json!({"query": {"mode": "inventory", "limit": 1, "cursor": "bad"}}),
+        )?;
+        assert_eq!(bad_cursor["$poracodeReadFailure"]["kind"], "catalog-cursor");
+        assert_eq!(bad_cursor["$poracodeReadFailure"]["resource"], "project");
+
+        let summaries = execute(
+            &conn,
+            "read_catalog_project_summaries",
+            json!({"ids": ["p2", "missing", "p1", "p2"]}),
+        )?;
+        assert_eq!(
+            summaries,
+            json!([
+                {
+                    "id": "p2",
+                    "name": "Project p2",
+                    "location": {"kind": "posix", "path": "/tmp/p2"},
+                    "disabled": false,
+                    "createdAt": "2026-01-01T00:00:00.000Z"
+                },
+                {
+                    "id": "p1",
+                    "name": "Project p1",
+                    "location": {"kind": "posix", "path": "/tmp/p1"},
+                    "disabled": true,
+                    "createdAt": "2026-01-01T00:00:00.000Z"
+                },
+                {
+                    "id": "p2",
+                    "name": "Project p2",
+                    "location": {"kind": "posix", "path": "/tmp/p2"},
+                    "disabled": false,
+                    "createdAt": "2026-01-01T00:00:00.000Z"
+                }
+            ])
+        );
+        assert_eq!(
+            execute(&conn, "read_catalog_project_summaries", json!({"ids": []}))?,
+            json!([])
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn project_icon_cache_hydrates_reads_and_catalog_wire_bounds() -> Result<(), String> {
+        let conn = migrated_memory_db()?;
+        conn.execute(
+            "INSERT INTO projects (id, name, location_kind, location_path, sort_order, created_at) \
+             VALUES ('p1', 'Auto', 'posix', '/tmp/p1', 1, '2026-01-01T00:00:00.000Z')",
+            [],
+        )
+        .map_err(|e| e.to_string())?;
+        conn.execute(
+            "INSERT INTO projects (id, name, icon, location_kind, location_path, sort_order, created_at) \
+             VALUES ('p2', 'None', 'none', 'posix', '/tmp/p2', 2, '2026-01-01T00:00:00.000Z')",
+            [],
+        )
+        .map_err(|e| e.to_string())?;
+        conn.execute(
+            "INSERT INTO projects (id, name, icon, location_kind, location_linux_path, location_unc_path, sort_order, created_at) \
+             VALUES ('p3', 'DrvFs', 'file:assets/icon.png', 'wsl', '/mnt/c/Users/me/repo', '\\\\wsl.localhost\\Ubuntu\\mnt\\c\\Users\\me\\repo', 3, '2026-01-01T00:00:00.000Z')",
+            [],
+        )
+        .map_err(|e| e.to_string())?;
+
+        let before_phase1 = execute(
+            &conn,
+            "read_catalog_project_phase1",
+            json!({"query": {"mode": "page", "limit": 10}}),
+        )?;
+
+        let png_url = "data:image/png;base64,iVBORw0KGgo=";
+        let svg_url = "data:image/svg+xml;base64,PHN2Zz48L3N2Zz4=";
+        conn.execute(
+            "INSERT INTO app_state (key, value) VALUES (?1, ?2)",
+            params![
+                PROJECT_ICON_CACHE_KEY,
+                json!({
+                    "version": 1,
+                    "entries": {
+                        "p1": { "key": "/tmp/p1|auto", "dataUrl": png_url, "discoveryVersion": 1 },
+                        "p2": { "key": "/tmp/p2|auto", "dataUrl": png_url, "discoveryVersion": 1 },
+                        "p3": { "key": "C:\\Users\\me\\repo|file:assets/icon.png", "dataUrl": svg_url, "discoveryVersion": 1 }
+                    }
+                })
+                .to_string()
+            ],
+        )
+        .map_err(|e| e.to_string())?;
+
+        let after_phase1 = execute(
+            &conn,
+            "read_catalog_project_phase1",
+            json!({"query": {"mode": "page", "limit": 10}}),
+        )?;
+        assert_eq!(
+            after_phase1["rows"][0]["boundWireBytes"]
+                .as_i64()
+                .ok_or("missing after p1 boundWireBytes")?,
+            before_phase1["rows"][0]["boundWireBytes"]
+                .as_i64()
+                .ok_or("missing before p1 boundWireBytes")?
+                + (png_url.len() + 24) as i64
+        );
+        // `p2` has explicit `icon = "none"`, so its cached entry is ignored.
+        assert_eq!(
+            after_phase1["rows"][1]["boundWireBytes"],
+            before_phase1["rows"][1]["boundWireBytes"]
+        );
+        assert_eq!(
+            after_phase1["rows"][2]["boundWireBytes"]
+                .as_i64()
+                .ok_or("missing after p3 boundWireBytes")?,
+            before_phase1["rows"][2]["boundWireBytes"]
+                .as_i64()
+                .ok_or("missing before p3 boundWireBytes")?
+                + (svg_url.len() + 24) as i64
+        );
+
+        let projects = execute(&conn, "read_projects", json!({}))?;
+        assert_eq!(projects[0]["iconDataUrl"], png_url);
+        assert!(projects[1].get("iconDataUrl").is_none());
+        assert_eq!(projects[2]["iconDataUrl"], svg_url);
+
+        let single_p1 = execute(&conn, "read_project", json!({"id": "p1"}))?;
+        assert_eq!(single_p1["iconDataUrl"], png_url);
+        let single_p2 = execute(&conn, "read_project", json!({"id": "p2"}))?;
+        assert!(single_p2.get("iconDataUrl").is_none());
+        let single_p3 = execute(&conn, "read_project", json!({"id": "p3"}))?;
+        assert_eq!(single_p3["iconDataUrl"], svg_url);
+
+        let page = parse_body(&execute(
+            &conn,
+            "read_catalog_project_page",
+            json!({
+                "negotiation": {
+                    "declared": true,
+                    "mode": "page",
+                    "order": "manual",
+                    "limit": 10,
+                    "projectLimit": 10,
+                    "summaries": false,
+                    "caps": caps_value(),
+                }
+            }),
+        )?)?;
+        assert_eq!(page["projects"][0]["iconDataUrl"], png_url);
+        assert!(page["projects"][1].get("iconDataUrl").is_none());
+        assert_eq!(page["projects"][2]["iconDataUrl"], svg_url);
+
+        let shell_body = execute(
+            &conn,
+            "read_catalog_shell",
+            json!({
+                "projection": { "seq": 1, "gitSummaries": {} },
+                "negotiation": {
+                    "declared": true,
+                    "mode": "page",
+                    "order": "manual",
+                    "limit": 10,
+                    "projectLimit": 10,
+                    "summaries": false,
+                    "caps": caps_value(),
+                }
+            }),
+        )?;
+        let prefix = shell_body["jsonPrefix"]
+            .as_str()
+            .ok_or("jsonPrefix missing")?;
+        let shell_json: Value = serde_json::from_str(&format!(
+            "{prefix},\"updatedAt\":\"1970-01-01T00:00:00.000Z\"}}\n"
+        ))
+        .map_err(|e| e.to_string())?;
+        assert_eq!(shell_json["projects"][0]["iconDataUrl"], png_url);
+        assert!(shell_json["projects"][1].get("iconDataUrl").is_none());
+        assert_eq!(shell_json["projects"][2]["iconDataUrl"], svg_url);
+
+        let legacy = execute(&conn, "read_legacy_shell_catalog", json!({}))?;
+        assert_eq!(legacy["projects"][0]["iconDataUrl"], png_url);
+        assert!(legacy["projects"][1].get("iconDataUrl").is_none());
+        assert_eq!(legacy["projects"][2]["iconDataUrl"], svg_url);
+
+        // Strict HostProjectSummary omits iconDataUrl.
+        let summaries = execute(
+            &conn,
+            "read_catalog_project_summaries",
+            json!({"ids": ["p1", "p3"]}),
+        )?;
+        assert!(summaries[0].get("iconDataUrl").is_none());
+        assert!(summaries[1].get("iconDataUrl").is_none());
         Ok(())
     }
 }

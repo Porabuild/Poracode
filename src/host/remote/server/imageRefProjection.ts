@@ -9,13 +9,8 @@ import {
 import { readImageDimensions } from "@/shared/imageDimensions";
 import { remoteImageRef, type RemoteImageRefValue } from "@/shared/remote";
 import type { PersistedRuntimeItem } from "@/shared/ipc";
-import {
-  dbGetThreadRuntimeItem,
-  dbGetThreadRuntimeItemCommitted,
-  dbReadCommittedRuntimeItemImageBlob,
-  dbReadCommittedRuntimeItemImageRefMeta,
-  dbReadInlineImageBlobPreviewSource,
-} from "@/host/db";
+import { dbGetThreadRuntimeItem } from "@/host/db";
+import { readDatabaseAsync } from "@/host/db/asyncReads";
 import { readVerifiedInlineImageRefs } from "@/host/db/runtimeInlineImages";
 import { canReadCommittedRuntimeItem } from "@/host/db/runtimePersistenceRuntime";
 import {
@@ -24,7 +19,7 @@ import {
   scheduleImageCardVariant,
 } from "./imageCardVariant";
 import { getCachedImagePreview, imagePreviewKey, scheduleImagePreview } from "./imagePreview";
-import { getCachedImageBytes, putCachedImageBytes } from "./imageBytesCache";
+import { pinImageRead, getCachedImageBytes, putCachedImageBytes } from "./imageBytesCache";
 
 /**
  * Replaces inline image bytes in remote-bound payloads with host-minted
@@ -91,10 +86,9 @@ export function projectPayloadImageRefs(
     for (const vRef of verifiedRefs.values()) {
       const previewKey = `${imagePreviewKey(threadId, itemId, vRef.path)}\0${vRef.hash}`;
       const preview = getCachedImagePreview(previewKey);
-      if (preview === undefined) {
-        scheduleExternalizedImagePreview(previewKey, vRef.bytes, vRef.hash);
-      }
-      scheduleExternalizedImageCardVariant(vRef.bytes, vRef.hash);
+      const load = previewLoader(threadId, itemId, vRef.path, vRef.hash, vRef.bytes);
+      if (preview === undefined) scheduleImagePreview(previewKey, vRef.bytes, load);
+      scheduleImageCardVariant("blob:" + vRef.hash, vRef.bytes, load);
       const ref: RemoteImageRefValue = {
         threadId,
         itemId,
@@ -174,30 +168,17 @@ export interface ResolvedRefImage {
  * payload, and a location holding anything other than inline image bytes (a
  * file path, an `http(s)://` URL, arbitrary text) resolves to nothing.
  */
-export function resolveImageRef(
+export async function resolveImageRef(
   threadId: string,
   itemId: string,
   path: InlineImagePath,
-): ResolvedRefImage | null {
-  // The coordinates come from a client, so a failed lookup must degrade to "no
-  // such image" (404) rather than surfacing an internal error. This also keeps
-  // the endpoint quiet on a host whose database is unavailable or mid-recovery.
-  try {
-    const direct = dbReadCommittedRuntimeItemImageBlob(threadId, itemId, path);
-    if (direct) return direct;
-  } catch {
-    return null;
-  }
-  let item;
-  try {
-    item = dbGetThreadRuntimeItemCommitted(threadId, itemId, {
-      includeStreams: false,
-      rehydrateInlineImages: false,
-    });
-  } catch {
-    return null;
-  }
-  return resolveImagePayload(item?.payload, path);
+): Promise<ResolvedRefImage | null> {
+  const source = await readDatabaseAsync("imageReference", [
+    { threadId, itemId, path, mode: "full" },
+  ]);
+  if (source?.kind === "blob")
+    return { mime: source.mime, data: Buffer.from(source.data, "base64") };
+  return source?.kind === "inline" ? resolveImagePayload(source.value, []) : null;
 }
 
 /**
@@ -217,8 +198,9 @@ export async function resolveImageRefAfterFence(
     // post-commit listener drops the entry when that write lands.
     const cached = getCachedImageBytes(threadId, itemId, path);
     if (cached) return cached;
-    const committed = resolveImageRef(threadId, itemId, path);
-    if (committed) {
+    const current = pinImageRead(threadId);
+    const committed = await resolveImageRef(threadId, itemId, path);
+    if (committed && current() && canReadCommittedRuntimeItem(threadId, itemId)) {
       putCachedImageBytes(threadId, itemId, path, committed);
       return committed;
     }
@@ -236,22 +218,24 @@ export async function resolveImageRefCardVariantAfterFence(
   itemId: string,
   path: InlineImagePath,
 ): Promise<ResolvedRefImage | null> {
-  let blobVariantKey: string | undefined;
+  const current = pinImageRead(threadId);
+  let key: string | undefined;
   if (canReadCommittedRuntimeItem(threadId, itemId)) {
-    try {
-      const meta = dbReadCommittedRuntimeItemImageRefMeta(threadId, itemId, path);
-      if (meta) {
-        blobVariantKey = `blob:${meta.blobHash}`;
-        const fast = await readCachedOrStoredCardVariant(blobVariantKey);
-        if (fast) return fast;
-      }
-    } catch {
-      blobVariantKey = undefined;
+    const meta = await readDatabaseAsync("imageReference", [
+      { threadId, itemId, path, mode: "metadata" },
+    ]);
+    if (meta?.kind === "metadata") {
+      key = "blob:" + meta.hash;
+      const fast = await readCachedOrStoredCardVariant(key);
+      if (fast && current() && canReadCommittedRuntimeItem(threadId, itemId)) return fast;
     }
   }
   const full = await resolveImageRefAfterFence(threadId, itemId, path);
   if (!full) return null;
-  return resolveCardVariant(full, blobVariantKey);
+  return resolveCardVariant(
+    full,
+    current() && canReadCommittedRuntimeItem(threadId, itemId) ? key : undefined,
+  );
 }
 
 function resolveImagePayload(payload: unknown, path: InlineImagePath): ResolvedRefImage | null {
@@ -282,18 +266,21 @@ function scheduleInlineImagePreview(
   scheduleImagePreview(key, sourceBytes, () => decodeInlineImage(value, classification));
 }
 
-function scheduleExternalizedImagePreview(
-  key: string,
-  sourceBytes: number,
-  blobHash: string,
-): void {
-  scheduleImagePreview(key, sourceBytes, () => dbReadInlineImageBlobPreviewSource(blobHash));
-}
-
-function scheduleExternalizedImageCardVariant(sourceBytes: number, blobHash: string): void {
-  scheduleImageCardVariant(`blob:${blobHash}`, sourceBytes, () =>
-    dbReadInlineImageBlobPreviewSource(blobHash),
-  );
+function previewLoader(
+  threadId: string,
+  itemId: string,
+  path: InlineImagePath,
+  hash: string,
+  bytes: number,
+) {
+  return async () => {
+    const source = await readDatabaseAsync("imageReference", [
+      { threadId, itemId, path, mode: "preview", hash, bytes },
+    ]);
+    return source?.kind === "blob"
+      ? { mime: source.mime, data: Buffer.from(source.data, "base64") }
+      : null;
+  };
 }
 
 /** Decodes an inline image string to raw bytes, or null when it is not one. */

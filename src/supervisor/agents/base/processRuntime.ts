@@ -1,10 +1,11 @@
-import { execFile, spawn, spawnSync } from "node:child_process";
+import { NativeCommandError, runNativeCommand } from "@/shared/native/runNativeCommand";
+import { runNativeCommandSync } from "@/shared/native/runNativeCommandSync";
+import { spawnSync } from "node:child_process";
 import { existsSync, readFileSync, statSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, join, posix as posixPath } from "node:path";
-import { promisify } from "node:util";
 import type { ProjectLocation } from "@/shared/contracts";
-import { terminateChildProcessTree } from "@/shared/processTree";
+import { tryResolveHostdBinary } from "@/shared/native/hostdBinary";
 import {
   getPosixLoginShellArgs,
   getPosixUserShell,
@@ -16,11 +17,8 @@ import {
 import type { WslBridgeClient, WslLocation, WslProcessExecResult } from "../../wsl/bridge/client";
 import { detectPowerShell, isWindowsAppExecutionAlias } from "../../shellPreference";
 
-const execFileAsync = promisify(execFile);
-
 /** Default exec timeout for agent CLI probes and commands without an explicit `timeout`. */
 export const DEFAULT_COMMAND_OUTPUT_TIMEOUT_MS = 30_000;
-const DEFAULT_COMMAND_OUTPUT_MAX_BUFFER = 1024 * 1024;
 
 let cachedWindowsSearchPath: string | undefined | null = null;
 
@@ -40,27 +38,40 @@ function expandWindowsEnvVariables(value: string): string {
   });
 }
 
-function parseWindowsRegistryPath(stdout: string): string | undefined {
-  const match = stdout.match(/^\s*Path\s+REG_\w+\s+(.*)$/im);
-  const raw = match?.[1]?.trim();
-  if (!raw) return undefined;
-  return expandWindowsEnvVariables(raw);
-}
-
-function readWindowsRegistryPath(scope: "user" | "machine"): string | undefined {
-  const key =
-    scope === "user"
-      ? "HKCU\\Environment"
-      : "HKLM\\SYSTEM\\CurrentControlSet\\Control\\Session Manager\\Environment";
-  const result = spawnSync(getWindowsSystemCommand("reg.exe"), ["query", key, "/v", "Path"], {
+function readWindowsRegistryPaths(): { user?: string; machine?: string } | undefined {
+  const hostd = tryResolveHostdBinary();
+  if (!hostd) return undefined;
+  const result = spawnSync(hostd, ["--windows-registry-path-stdio"], {
     encoding: "utf8",
     shell: false,
     windowsHide: true,
+    timeout: 5_000,
+    maxBuffer: 64 * 1024,
   });
   if (result.error || result.status !== 0) {
     return undefined;
   }
-  return parseWindowsRegistryPath(`${result.stdout ?? ""}`);
+  try {
+    const parsed: unknown = JSON.parse(`${result.stdout ?? ""}`);
+    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return undefined;
+    const paths = parsed as Record<string, unknown>;
+    if (
+      !(paths.userPath === null || typeof paths.userPath === "string") ||
+      !(paths.machinePath === null || typeof paths.machinePath === "string")
+    ) {
+      return undefined;
+    }
+    return {
+      ...(typeof paths.userPath === "string" && paths.userPath.trim()
+        ? { user: expandWindowsEnvVariables(paths.userPath.trim()) }
+        : {}),
+      ...(typeof paths.machinePath === "string" && paths.machinePath.trim()
+        ? { machine: expandWindowsEnvVariables(paths.machinePath.trim()) }
+        : {}),
+    };
+  } catch {
+    return undefined;
+  }
 }
 
 function splitWindowsPathSegments(pathValue: string | undefined): string[] {
@@ -85,10 +96,11 @@ function buildWindowsFallbackPath(): string | undefined {
 
   const merged: string[] = [];
   const seen = new Set<string>();
+  const registryPaths = readWindowsRegistryPaths();
   for (const segment of [
     ...splitWindowsPathSegments(getWindowsEnvValue("Path")),
-    ...splitWindowsPathSegments(readWindowsRegistryPath("user")),
-    ...splitWindowsPathSegments(readWindowsRegistryPath("machine")),
+    ...splitWindowsPathSegments(registryPaths?.user),
+    ...splitWindowsPathSegments(registryPaths?.machine),
   ]) {
     const key = normalizeWindowsPathSegment(segment);
     if (key.length === 0 || seen.has(key)) continue;
@@ -157,11 +169,9 @@ function resolveWindowsExecutablePath(
   command: string,
   env?: NodeJS.ProcessEnv,
 ): string | undefined {
-  const result = spawnSync(getWindowsSystemCommand("where.exe"), [command], {
-    encoding: "utf8",
-    shell: false,
-    windowsHide: true,
+  const result = runNativeCommandSync(getWindowsSystemCommand("where.exe"), [command], {
     ...(env ? { env } : {}),
+    timeout: 5_000,
   });
   if (result.error || result.status !== 0) {
     return undefined;
@@ -242,14 +252,12 @@ export function resolveExecutablePath(command: string): string | undefined {
     return env ? resolveWindowsExecutablePath(command, env) : undefined;
   }
 
-  const result = spawnSync(
+  const result = runNativeCommandSync(
     getPosixUserShell(),
     getPosixLoginShellArgs(`command -v ${quotePosixShellArg(command)}`),
     {
       cwd: homedir(),
-      encoding: "utf8",
-      shell: false,
-      windowsHide: true,
+      timeout: 5_000,
     },
   );
   const resolved =
@@ -257,22 +265,6 @@ export function resolveExecutablePath(command: string): string | undefined {
       ? undefined
       : parseCommandOutputLine(`${result.stdout ?? ""}`);
   return resolved ?? findPosixExecutableInWellKnownDirs(command);
-}
-
-export function readCommandOutput(
-  command: string,
-  args: string[],
-): { ok: boolean; stdout: string; stderr: string } {
-  const result = spawnSync(command, args, {
-    encoding: "utf8",
-    shell: process.platform === "win32",
-    windowsHide: true,
-  });
-  return {
-    ok: result.status === 0,
-    stdout: `${result.stdout ?? ""}`.trim(),
-    stderr: `${result.stderr ?? ""}`.trim(),
-  };
 }
 
 const wslShellPathCache = new Map<string, string>();
@@ -826,7 +818,7 @@ function primeWindowsProjectShellEnv(cwd: string): Promise<Record<string, string
     const env = getWindowsPathOverrideEnv();
     const shell = resolveWindowsProfileShellPath();
     try {
-      const { stdout } = await execFileAsync(
+      const { stdout } = await runNativeCommand(
         shell,
         [
           "-NoLogo",
@@ -838,7 +830,6 @@ function primeWindowsProjectShellEnv(cwd: string): Promise<Record<string, string
         ],
         {
           ...(env ? { env } : {}),
-          windowsHide: true,
           timeout: 15_000,
         },
       );
@@ -892,12 +883,10 @@ async function runPrimedEnvProbe(
   options: { cwd?: string } = {},
 ): Promise<Record<string, string> | undefined> {
   try {
-    const execution = execFileAsync(command, args, {
+    const execution = runNativeCommand(command, args, {
       ...(options.cwd !== undefined ? { cwd: options.cwd } : {}),
-      windowsHide: true,
       timeout: 15_000,
     });
-    execution.child?.stdin?.end();
     const { stdout } = await execution;
     return parsePrimedEnvProbeOutput(stdout ?? "");
   } catch {
@@ -958,9 +947,8 @@ export async function primeExecutablePathCache(commands: readonly string[]): Pro
   ];
   const script = probeLines.join("; ");
   try {
-    const { stdout } = await execFileAsync(getPosixUserShell(), getPosixLoginShellArgs(script), {
+    const { stdout } = await runNativeCommand(getPosixUserShell(), getPosixLoginShellArgs(script), {
       cwd: homedir(),
-      windowsHide: true,
       timeout: 15_000,
     });
     const ts = Date.now();
@@ -1007,8 +995,7 @@ export async function resolveExecutablePathAsync(command: string): Promise<strin
             try {
               const ambient = parseWindowsExecutablePath(
                 (
-                  await execFileAsync(getWindowsSystemCommand("where.exe"), [command], {
-                    windowsHide: true,
+                  await runNativeCommand(getWindowsSystemCommand("where.exe"), [command], {
                     timeout: 5_000,
                   })
                 ).stdout ?? "",
@@ -1022,9 +1009,8 @@ export async function resolveExecutablePathAsync(command: string): Promise<strin
             try {
               return parseWindowsExecutablePath(
                 (
-                  await execFileAsync(getWindowsSystemCommand("where.exe"), [command], {
+                  await runNativeCommand(getWindowsSystemCommand("where.exe"), [command], {
                     env,
-                    windowsHide: true,
                     timeout: 5_000,
                   })
                 ).stdout ?? "",
@@ -1035,12 +1021,11 @@ export async function resolveExecutablePathAsync(command: string): Promise<strin
           })()) ?? undefined)
         : parseCommandOutputLine(
             (
-              await execFileAsync(
+              await runNativeCommand(
                 getPosixUserShell(),
                 getPosixLoginShellArgs(`command -v ${quotePosixShellArg(command)}`),
                 {
                   cwd: homedir(),
-                  windowsHide: true,
                   timeout: 5_000,
                 },
               )
@@ -1064,59 +1049,18 @@ export async function readCommandOutputAsync(
     signal?: AbortSignal;
   },
 ): Promise<{ ok: boolean; stdout: string; stderr: string }> {
-  if (options?.signal?.aborted) {
+  try {
+    const { stdout, stderr } = await runNativeCommand(command, args, {
+      ...options,
+      timeout: options?.timeout ?? DEFAULT_COMMAND_OUTPUT_TIMEOUT_MS,
+      env: { ...process.env, ...options?.env },
+    });
+    return { ok: true, stdout: stdout.trim(), stderr: stderr.trim() };
+  } catch (error) {
+    if (error instanceof NativeCommandError)
+      return { ok: false, stdout: error.stdout.trim(), stderr: error.stderr.trim() };
     return { ok: false, stdout: "", stderr: "" };
   }
-
-  return new Promise((resolve) => {
-    let stdout = "";
-    let stderr = "";
-    let settled = false;
-    const ownedProcessGroup = process.platform !== "win32";
-    const child = spawn(command, args, {
-      windowsHide: true,
-      stdio: ["ignore", "pipe", "pipe"],
-      shell: false,
-      detached: ownedProcessGroup,
-      ...(options?.cwd ? { cwd: options.cwd } : {}),
-      ...(options?.env ? { env: { ...process.env, ...options.env } } : {}),
-    });
-
-    const finish = (ok: boolean) => {
-      if (settled) return;
-      settled = true;
-      clearTimeout(timer);
-      options?.signal?.removeEventListener("abort", stop);
-      terminateChildProcessTree(child, { ownedProcessGroup });
-      resolve({ ok, stdout: stdout.trim(), stderr: stderr.trim() });
-    };
-    const stop = () => {
-      finish(false);
-    };
-    const timer = setTimeout(stop, options?.timeout ?? DEFAULT_COMMAND_OUTPUT_TIMEOUT_MS);
-    if (typeof timer.unref === "function") timer.unref();
-
-    child.stdout?.setEncoding("utf8");
-    child.stderr?.setEncoding("utf8");
-    child.stdout?.on("data", (chunk: string) => {
-      if (stdout.length + chunk.length > DEFAULT_COMMAND_OUTPUT_MAX_BUFFER) {
-        stop();
-        return;
-      }
-      stdout += chunk;
-    });
-    child.stderr?.on("data", (chunk: string) => {
-      if (stderr.length + chunk.length > DEFAULT_COMMAND_OUTPUT_MAX_BUFFER) {
-        stop();
-        return;
-      }
-      stderr += chunk;
-    });
-    child.once("error", () => finish(false));
-    child.once("close", (code) => finish(code === 0));
-    options?.signal?.addEventListener("abort", stop, { once: true });
-    if (options?.signal?.aborted) stop();
-  });
 }
 
 export async function batchWslCommandsAsync(

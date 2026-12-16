@@ -1,3 +1,7 @@
+import {
+  dbAppendThreadCompletedTurn,
+  dbReplaceThreadCompletedTurns,
+} from "@/host/db/runtimeMutations.testFixtures";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -6,20 +10,16 @@ import {
   dbReadCompletedTurnPhase1,
   dbReadCompletedTurnPhase2,
   type MaterializedCompletedTurn,
-} from "./completedTurnPages";
+} from "./completedTurnPages.testFixtures";
 import { closeDatabase, initDatabase } from "./connection";
 import {
   createClosedDatabaseTemplate,
   type ClosedDatabaseTemplate,
 } from "./migratedDatabase.testFixtures";
-import { dbUpsertProject, dbUpsertThread } from "./projectsThreads";
-import {
-  dbAppendThreadCompletedTurn,
-  dbReplaceThreadCompletedTurns,
-  dbReplaceThreadRuntimeItems,
-  dbTruncateThreadRuntimeAfter,
-  type PersistedCompletedTurn,
-} from "./runtimeItems";
+import { dbUpsertThread } from "./threadWrites.testFixtures";
+import { dbUpsertProject } from "./projectWrites.testFixtures";
+import { dbTruncateThreadRuntimeAfter } from "@/host/db/runtimeTruncation.testFixtures";
+import { dbReplaceThreadRuntimeItems, type PersistedCompletedTurn } from "./runtimeItems";
 import { nativeBindingEnv, sqliteAvailable, testThread } from "./runtimeItems.testFixtures";
 
 function turn(index: number, anchor: string | null = `item-${index}`): PersistedCompletedTurn {

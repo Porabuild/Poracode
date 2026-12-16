@@ -16,6 +16,46 @@ async function processDue(queue: RuntimeControlOperationQueue, maxPerCycle = 8):
 }
 
 describe("RuntimeControlOperationQueue bounded retry semantics", () => {
+  it("does not move a later state ahead of a custody transition for that thread", async () => {
+    const calls: string[] = [];
+    const queue = new RuntimeControlOperationQueue({
+      execute: async (operation) => {
+        calls.push(operation.describe);
+        return { ok: true };
+      },
+    });
+    const entry = (label: string, key: string) => ({ key, describe: label, run: () => {} });
+    queue.enqueue(entry("working", "t"));
+    queue.enqueue(entry("old", "u"));
+    queue.enqueue({ ...entry("blocked", "b"), separatesKeys: new Set(["t"]) });
+    queue.enqueue(entry("new", "u"));
+    queue.enqueue(entry("first", "t"));
+    queue.enqueue(entry("latest", "t"));
+    await queue.drain("t");
+    expect(calls).toEqual(["working", "new", "blocked", "latest"]);
+  });
+
+  it("joins an in-flight write and the replacement admitted before shutdown", async () => {
+    const first = Promise.withResolvers<void>();
+    const calls: string[] = [];
+    const queue = new RuntimeControlOperationQueue({
+      execute: async (operation) => {
+        calls.push(operation.describe);
+        await operation.run();
+        return { ok: true };
+      },
+    });
+    queue.enqueue({ key: "t", describe: "first", run: () => first.promise });
+    queue.processDue();
+    queue.enqueue({ key: "t", describe: "second", run: () => {} });
+    const drain = queue.drain();
+    expect(calls).toEqual(["first"]);
+    first.resolve();
+    await drain;
+    expect(calls).toEqual(["first", "second"]);
+    expect(queue.pendingCount()).toBe(0);
+  });
+
   it("runs a successful operation once and reports the completed result", async () => {
     const completed: RuntimeControlWriteResult[] = [];
     let runs = 0;

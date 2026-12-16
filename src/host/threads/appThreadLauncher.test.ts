@@ -1,3 +1,4 @@
+import { UnconfirmedDatabaseWrite } from "@/host/db/unconfirmedDatabaseWrite";
 // @vitest-environment node
 
 import { describe, expect, it, vi } from "vitest";
@@ -433,6 +434,7 @@ describe("createAppThread launch admission", () => {
       "admit",
       "admit",
       "upsertThread",
+      "admit",
       "startThread",
     ]);
   });
@@ -499,6 +501,22 @@ describe("createAppThread launch admission", () => {
     ]);
     expect(threads.size).toBe(0);
     expect(commands.map((command) => command.kind)).toEqual(["start", "delete"]);
+  });
+
+  it("retains the checkout if the native insert reply is lost before launch", async () => {
+    const onUncertainLaunch = vi.fn<(id: string) => void>();
+    const { deps, commands, events } = setup({
+      onUncertainLaunch,
+      upsertThread: async () => {
+        throw new UnconfirmedDatabaseWrite(new Error("lost receipt"));
+      },
+    });
+    await expect(
+      createAppThread(deps, { ...fullSelectionRequest, worktree: { branch: "pr-42" } }),
+    ).rejects.toBeInstanceOf(UnconfirmedDatabaseWrite);
+    expect(onUncertainLaunch).toHaveBeenCalledOnce();
+    expect(events).toEqual(["addWorktree"]);
+    expect(commands).toEqual([]);
   });
 
   it("preserves and publishes the thread and checkout when launch acknowledgement is lost", async () => {

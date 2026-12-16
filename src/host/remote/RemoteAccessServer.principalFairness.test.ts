@@ -10,7 +10,7 @@ import {
   RemoteAccessServer,
   type RemoteAccessServerInfo,
   type RemoteAccessServerOptions,
-} from "./RemoteAccessServer";
+} from "./RemoteAccessServer.testFixtures";
 import type { RemoteAccessServerHost } from "./remoteAccessServerTypes";
 import { classifyIngressRequest } from "./remoteAccessServerIngress";
 
@@ -297,7 +297,7 @@ describe("principal fairness: HTTP work budgets", () => {
       ["session:operate"],
       "alice",
     );
-    const bobPairing = server.issueIndependentPairingUrl("bob");
+    const bobPairing = await server.issueIndependentPairingUrl("bob");
     const bob = await exchangePairingCredential(info, bobPairing, ["session:operate"], "bob");
 
     // Alice's bulk ceiling is 3 - 1 reserved = 2. Two hung sends saturate it
@@ -474,7 +474,7 @@ describe("principal fairness: WebSocket socket budgets", () => {
     const alice = await exchangePairingCredential(info, info.pairingUrl, ["session:read"], "alice");
     const bob = await exchangePairingCredential(
       info,
-      server.issueIndependentPairingUrl("bob"),
+      await server.issueIndependentPairingUrl("bob"),
       ["session:read"],
       "bob",
     );
@@ -565,7 +565,7 @@ describe("principal fairness: aggregate queued output", () => {
     const alice = await exchangePairingCredential(info, info.pairingUrl, ["session:read"], "alice");
     const bob = await exchangePairingCredential(
       info,
-      server.issueIndependentPairingUrl("bob"),
+      await server.issueIndependentPairingUrl("bob"),
       ["session:read"],
       "bob",
     );
@@ -635,7 +635,7 @@ describe("principal fairness: aggregate queued output", () => {
     const alice = await exchangePairingCredential(info, info.pairingUrl, ["session:read"], "alice");
     const bob = await exchangePairingCredential(
       info,
-      server.issueIndependentPairingUrl("bob"),
+      await server.issueIndependentPairingUrl("bob"),
       ["session:read"],
       "bob",
     );
@@ -698,7 +698,7 @@ describe("principal fairness: aggregate queued output", () => {
     const alice = await exchangePairingCredential(info, info.pairingUrl, ["session:read"], "alice");
     const bob = await exchangePairingCredential(
       info,
-      server.issueIndependentPairingUrl("bob"),
+      await server.issueIndependentPairingUrl("bob"),
       ["session:read"],
       "bob",
     );
@@ -749,7 +749,7 @@ describe("principal fairness: aggregate queued output", () => {
     );
     const bob = await exchangePairingCredential(
       info,
-      server.issueIndependentPairingUrl("bob"),
+      await server.issueIndependentPairingUrl("bob"),
       ["session:read", "session:operate"],
       "bob",
     );
@@ -803,8 +803,8 @@ describe("principal fairness: aggregate queued output", () => {
     const heartbeat = new WebSocketHeartbeat({
       intervalMs: 10,
       clients: new Map(),
-      clientLiveness: new Map(),
       sendPing: () => {},
+      nativeSweep: async () => ({ ping: [], terminate: [] }),
       onSweep,
     });
     heartbeat.start();
@@ -859,7 +859,7 @@ describe("principal fairness: watch and baseline budgets", () => {
     );
     const bob = await exchangePairingCredential(
       info,
-      server.issueIndependentPairingUrl("bob"),
+      await server.issueIndependentPairingUrl("bob"),
       ["session:read", "terminal:read"],
       "bob",
     );

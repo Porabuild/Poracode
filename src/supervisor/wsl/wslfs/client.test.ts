@@ -136,7 +136,34 @@ describe("WslfsClient", () => {
     client.dispose();
   });
 
-  it("returns undefined when staging fails, signaling fallback", async () => {
+  it("only accepts a receipt from the distro that received the request", async () => {
+    const { client, fakes } = makeClientHarness();
+    try {
+      const first = client.request("Ubuntu", "home", {});
+      await vi.waitFor(() => expect(fakes[0]?.requests.length).toBe(1));
+      const second = client.request("Debian", "home", {});
+      await vi.waitFor(() => expect(fakes[1]?.requests.length).toBe(1));
+      const ubuntu = JSON.parse(fakes[0]!.requests[0]!);
+      const debian = JSON.parse(fakes[1]!.requests[0]!);
+      fakes[0]!.child.stdout.write("null\n");
+      fakes[0]!.respond({ id: debian.id, result: { home: "wrong" } });
+      fakes[0]!.respond({ id: ubuntu.id, result: { home: "/home/u" } });
+      fakes[1]!.respond({ id: debian.id, result: { home: "/home/d" } });
+      expect((await first)?.result?.home).toBe("/home/u");
+      expect((await second)?.result?.home).toBe("/home/d");
+    } finally {
+      client.dispose();
+    }
+  });
+
+  it("does not start a daemon after disposal during staging", async () => {
+    const { client, fakes } = makeClientHarness();
+    const pending = client.request("Ubuntu", "home", {});
+    client.dispose();
+    await expect(pending).resolves.toBeUndefined();
+    expect(fakes).toHaveLength(0);
+  });
+  it("returns undefined when staging fails before dispatch", async () => {
     const { client } = makeClientHarness({ deployFails: true });
     const response = await client.request("Ubuntu", "home", {});
     expect(response).toBeUndefined();

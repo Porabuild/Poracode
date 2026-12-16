@@ -18,24 +18,7 @@ vi.mock("../git/exec", async (importOriginal) => {
   };
 });
 
-vi.mock("node:child_process", async (importOriginal) => {
-  const actual = await importOriginal<typeof import("node:child_process")>();
-  return {
-    ...actual,
-    execFile: (
-      file: string,
-      args: readonly string[],
-      optionsOrCb: unknown,
-      maybeCb?: (err: Error | null, res: { stdout: string; stderr: string }) => void,
-    ) => {
-      const cb = typeof optionsOrCb === "function" ? (optionsOrCb as typeof maybeCb) : maybeCb;
-      execFileAsyncMock(file, args)
-        .then((res: { stdout: string; stderr: string }) => cb?.(null, res))
-        .catch((err: Error) => cb?.(err, { stdout: "", stderr: "" }));
-      return {} as ReturnType<typeof actual.execFile>;
-    },
-  };
-});
+vi.mock("@/shared/native/runNativeCommand", () => ({ runNativeCommand: execFileAsyncMock }));
 
 import { ForgeConnections } from "./connection";
 import { ForgeRuntime } from "./runtime";
@@ -173,8 +156,7 @@ describe("forge and git poller coalescing", () => {
 
   it("coalesces concurrent GitStatusService.getStatus and getStatusSummary calls into single git batches", async () => {
     // This case measures calls to the mocked Git CLI, not the native helper.
-    vi.stubEnv("PORACODE_GIT_HELPER_BIN", "");
-    vi.stubEnv("PORACODE_DISABLE_GIT_HELPER", "1");
+    vi.stubEnv("PORACODE_GIT_HELPER_BIN", process.execPath + "/missing-git-helper");
     let statusCalls = 0;
     let summaryCalls = 0;
     execGitMock.mockImplementation(async (_loc: ProjectLocation, args: readonly string[]) => {

@@ -4,22 +4,24 @@ import { join } from "node:path";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import type { RuntimeEvent, ToolCallPayload } from "@/shared/contracts";
 import { msg } from "@/shared/messages";
-import { settleOrphanedDelegatedAgentRuns } from "./delegatedAgentBootSettle";
+import { runRustWriterBatchSync } from "@/host/db/rustWriter";
+import { settleOrphanedDelegatedAgentRuns } from "./delegatedAgentBootSettle.testFixtures";
 import { nativeBindingEnv, sqliteAvailable, testThread } from "@/host/db/runtimeItems.testFixtures";
 import {
   createClosedDatabaseTemplate,
   type ClosedDatabaseTemplate,
 } from "@/host/db/migratedDatabase.testFixtures";
 import { closeDatabase, getSqlite, initDatabase } from "@/host/db/connection";
-import { dbGetThread, dbUpsertProject, dbUpsertThread } from "@/host/db/projectsThreads";
+import { dbGetThread } from "@/host/db/projectsThreads.testFixtures";
+import { dbUpsertThread } from "@/host/db/threadWrites.testFixtures";
+import { dbUpsertProject } from "@/host/db/projectWrites.testFixtures";
 import {
   dbApplyThreadRuntimeEvents,
   dbHasPendingThreadRuntimeWrites,
-  dbReadRunningToolCallItems,
-  dbReadThreadRuntimeItems,
 } from "@/host/db/runtimeItems";
+import { dbReadThreadRuntimeItems } from "@/host/db/runtimeReferenceReads.testFixtures";
 import { reclaimOrphanInlineImageBlobs } from "@/host/db/runtimeInlineImages";
-import { applyThreadRuntimeEventsNow } from "@/host/db/runtimeItemsWriter";
+import { applyThreadRuntimeEventsNow } from "@/host/db/runtimeItemsWriter.testFixtures";
 import {
   beginRuntimeFence,
   markRuntimeRebaseDropped,
@@ -54,6 +56,12 @@ function items(threadId: string) {
 describe.skipIf(!sqliteAvailable)("delegated-agent boot settle (real SQLite)", () => {
   let dir: string;
   let dbPath: string;
+
+  function committedCandidates(includeLegacyCompleted = true) {
+    return runRustWriterBatchSync(dbPath, [
+      { op: "capture_delegated_runs", params: { includeLegacyCompleted, pending: [] } },
+    ])[0];
+  }
 
   let template: ClosedDatabaseTemplate;
   beforeAll(() => {
@@ -241,7 +249,10 @@ describe.skipIf(!sqliteAvailable)("delegated-agent boot settle (real SQLite)", (
     const thread = dbGetThread(THREAD_A);
     closeDatabase();
     initDatabase(dbPath);
-    expect(dbReadRunningToolCallItems(THREAD_A)).toHaveLength(2);
+    expect(committedCandidates(false)).toEqual([]);
+    expect(committedCandidates()).toEqual([
+      { threadId: THREAD_A, itemIds: ["legacy-native", "legacy-cross"] },
+    ]);
     expect(settleOrphanedDelegatedAgentRuns()).toMatchObject({ threads: 1, items: 2 });
     expect(getSqlite().pragma("user_version", { simple: true })).toBe(schema);
     expect(dbGetThread(THREAD_A)).toEqual(thread);
@@ -309,10 +320,10 @@ describe.skipIf(!sqliteAvailable)("delegated-agent boot settle (real SQLite)", (
         crossagentStarted(THREAD_A, "pending-cross"),
       ]).kind,
     ).toBe("accepted");
-    expect(dbReadRunningToolCallItems()).toEqual([]);
+    expect(committedCandidates()).toEqual([]);
     expect(settleOrphanedDelegatedAgentRuns()).toMatchObject({ threads: 1, items: 2 });
     expect(dbHasPendingThreadRuntimeWrites(THREAD_A)).toBe(false);
-    expect(dbReadRunningToolCallItems()).toEqual([]);
+    expect(committedCandidates()).toEqual([]);
   });
 
   it("commits a pending terminal event before classifying its row", () => {
@@ -443,9 +454,7 @@ describe.skipIf(!sqliteAvailable)("delegated-agent boot settle (real SQLite)", (
         1,
         '{"name":"Delegate","status":"r\\u0075nning","isSubAgent":true}',
       );
-    expect(dbReadRunningToolCallItems(undefined, true).map((row) => row.itemId)).toEqual([
-      "escaped-running",
-    ]);
+    expect(committedCandidates()).toEqual([{ threadId: THREAD_A, itemIds: ["escaped-running"] }]);
     expect(settleOrphanedDelegatedAgentRuns(true)).toMatchObject({ threads: 1, items: 1 });
   });
 });

@@ -2,10 +2,10 @@
  * Wire surface of the distro-local `poracode-wslfs` binary. The Rust side
  * (`native/wslfs/src/protocol.rs`) is the authoritative shape; these types
  * mirror it field-for-field. Bump together — the binary fails closed on a
- * protocolVersion mismatch and the client falls back to the bridge.
+ * protocolVersion mismatch.
  */
 
-export const WSLFS_PROTOCOL_VERSION = 1;
+export const WSLFS_PROTOCOL_VERSION = 2;
 
 export const WSLFS_BINARY_NAME = "poracode-wslfs";
 
@@ -17,7 +17,7 @@ export interface WslfsHello {
   arch: string;
 }
 
-/** Verbs implemented by protocol v1. Others route to the bridge. */
+/** Filesystem verbs implemented by protocol v2. */
 export type WslfsVerb =
   | "read"
   | "write"
@@ -27,15 +27,14 @@ export type WslfsVerb =
   | "rename"
   | "stat"
   | "readdir"
+  | "find"
+  | "moveNoReplace"
   | "home";
-
-/** Verbs the binary explicitly refuses in v1 — the client never sends them. */
-export const WSLFS_UNIMPLEMENTED_VERBS = new Set(["find", "moveNoReplace"]);
 
 export interface WslfsRequest {
   protocolVersion: number;
   id: number;
-  kind: string;
+  kind: WslfsVerb;
   projectRoot?: string;
   path?: string;
   from?: string;
@@ -46,6 +45,11 @@ export interface WslfsRequest {
   recursive?: boolean;
   force?: boolean;
   follow?: boolean;
+  includeChildCount?: boolean;
+  maxEntries?: number;
+  ignore?: string[];
+  fileName?: string;
+  newestFirst?: boolean;
 }
 
 export interface WslfsResponse {

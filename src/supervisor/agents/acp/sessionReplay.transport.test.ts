@@ -1,11 +1,14 @@
-import { type ChildProcess } from "node:child_process";
 import { EventEmitter } from "node:events";
-import { PassThrough, Readable, Writable } from "node:stream";
+import { PassThrough, Writable } from "node:stream";
 import { PROTOCOL_VERSION, type AnyMessage } from "@agentclientprotocol/sdk/unstable";
 import type { AcpClientConnection } from "./clientConnection";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { RuntimeEvent } from "@/shared/contracts";
 import type { StructuredSessionUpdate } from "../base";
+import type {
+  NativeProviderMessage,
+  ProviderTransportProcess,
+} from "@/shared/native/providerTransportClient";
 import { AcpStructuredSession } from "./session";
 import {
   replayActivityUpdates,
@@ -15,10 +18,13 @@ import {
   REPLAY_SESSION_REF,
 } from "./sessionReplay.testFixtures";
 
-const { spawn } = vi.hoisted(() => ({ spawn: vi.fn<typeof import("node:child_process").spawn>() }));
-vi.mock("node:child_process", async (importOriginal) => ({
-  ...(await importOriginal<typeof import("node:child_process")>()),
-  spawn,
+const { startTransport } = vi.hoisted(() => ({
+  startTransport:
+    vi.fn<typeof import("@/shared/native/providerTransportClient").startProviderTransportSync>(),
+}));
+vi.mock("@/shared/native/providerTransportClient", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/shared/native/providerTransportClient")>()),
+  startProviderTransportSync: startTransport,
 }));
 
 const NOW = Date.parse("2026-10-09T12:00:00.000Z");
@@ -33,19 +39,14 @@ afterEach(async () => {
 
 /** Actual static-create wiring, installed SDK and framing; only OS byte endpoints are substituted. */
 async function transportSession(method: "load" | "resume") {
-  const encoder = new TextEncoder();
-  let incoming!: ReadableStreamDefaultController<Uint8Array>;
+  let incoming!: PassThrough;
   let inputClosed = false;
-  const input = new ReadableStream<Uint8Array>({
-    start(controller) {
-      incoming = controller;
-    },
-    cancel() {
-      inputClosed = true;
-    },
-  });
+  const messagesInput = new PassThrough({ objectMode: true, highWaterMark: 1 });
+  incoming = messagesInput;
+  const classify = (message: AnyMessage): NativeProviderMessage["classification"] =>
+    "method" in message ? ("id" in message ? "request" : "notification") : "response";
   const send = (message: AnyMessage) =>
-    incoming.enqueue(encoder.encode(`${JSON.stringify(message)}\n`));
+    incoming.write({ classification: classify(message), raw: message });
   const received: Array<() => void> = [];
   const activity = async (marker: string) => {
     for (const update of replayActivityUpdates(marker, `${marker} reply 🙂 café`)) {
@@ -65,9 +66,8 @@ async function transportSession(method: "load" | "resume") {
   let promptWriteCompleted = false;
   let cancelHold: ReturnType<typeof Promise.withResolvers<void>> | undefined;
   const cancelWritten = Promise.withResolvers<void>();
-  const output = new WritableStream<Uint8Array>({
-    async write(bytes) {
-      const message = JSON.parse(new TextDecoder().decode(bytes)) as AnyMessage;
+  const output = new WritableStream<AnyMessage>({
+    async write(message) {
       messages.push(message);
       if (!("method" in message)) return;
       if (message.method === "session/cancel" && cancelHold) {
@@ -109,16 +109,23 @@ async function transportSession(method: "load" | "resume") {
     },
   });
   const child = Object.assign(new EventEmitter(), {
-    stdin: new PassThrough(),
-    stdout: new PassThrough(),
+    requestMessages: new PassThrough({ objectMode: true }),
+    messages: messagesInput,
     stderr: new PassThrough(),
     exitCode: null,
-  }) as unknown as ChildProcess;
-  spawn.mockReturnValueOnce(child);
+    signalCode: null,
+    killed: false,
+    pid: undefined,
+    kill: vi.fn<() => boolean>(() => true),
+    ref() {
+      return this;
+    },
+    unref() {
+      return this;
+    },
+  }) as unknown as ProviderTransportProcess;
+  startTransport.mockReturnValueOnce({ child, ready: Promise.resolve() });
   vi.spyOn(Writable, "toWeb").mockReturnValueOnce(output);
-  vi.spyOn(Readable, "toWeb").mockReturnValueOnce(
-    input as unknown as ReturnType<typeof Readable.toWeb>,
-  );
   const session = AcpStructuredSession.create(
     { command: "in-memory-only", args: [] },
     { kind: "windows", path: "C:\\repo" },
@@ -144,14 +151,13 @@ async function transportSession(method: "load" | "resume") {
     promptWriteDone.resolve();
     if (!inputClosed) {
       inputClosed = true;
-      incoming.close();
+      incoming.end();
     }
     await connection.closed;
-    child.stdin?.destroy();
-    child.stdout?.destroy();
+    child.requestMessages?.destroy();
+    child.messages.destroy();
     child.stderr?.destroy();
   });
-  child.emit("spawn");
   await session.activate();
   await expect(session.openThread(REPLAY_CONFIG, REPLAY_SESSION_REF)).resolves.toBe(
     REPLAY_SESSION_ID,

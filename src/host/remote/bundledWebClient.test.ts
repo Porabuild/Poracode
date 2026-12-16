@@ -8,7 +8,7 @@ import {
   hasUnsafeWindowsPathSegment,
   isLegacyClientPath,
   isSpaNavigationRequest,
-} from "./bundledWebClient";
+} from "./bundledWebClient.testFixtures";
 
 function navigationRequest(method: string, accept?: string): IncomingMessage {
   return { method, headers: accept === undefined ? {} : { accept } } as IncomingMessage;

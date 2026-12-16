@@ -69,12 +69,8 @@ function preferredSystemLanguages(): readonly string[] {
  * only a free lease recovers the same desktop root). Headless-mapping
  * evidence never reaches the managed branch.
  *
- * Both managed routes converge on the unified data root (V5 plan 1.3): the
- * synchronous route already holds the lease taken before the ready event in
- * `main.ts`; the deferred route admits the owner here. Either way the plain
- * desktop root is promoted into (or resumed into) the owned `.host-v1`
- * sibling under that lease before any path is published, and the manual
- * `activate` command stays the explicit override for staged imports.
+ * Native admission precedes promotion of the plain desktop root into
+ * the owned sibling. Attached clients never acquire the profile.
  */
 export async function admitDesktopStartup(): Promise<DesktopStartupAdmission> {
   if (desktopApp.deferredStandaloneProbe) {
@@ -128,7 +124,14 @@ export async function admitDesktopStartup(): Promise<DesktopStartupAdmission> {
       // Full managed admission: lease with bounded wait-and-reprobe,
       // then the data-custody fence probe. A genuinely
       // held root still fails loudly; a concurrently quitting owner wins.
-      desktopApp.desktopOwnerLease = await admitDesktopManagedOwner(outcome.baseDir);
+      const lease = await admitDesktopManagedOwner(outcome.baseDir);
+      desktopApp.desktopOwnerLease = lease;
+      lease.nativeProfile?.onUnexpectedExit(() => {
+        if (desktopApp.desktopOwnerLease !== lease || desktopApp.isQuitting) return;
+        console.error("[poracode] Native profile ownership lost. Stopping the desktop.");
+        desktopApp.backendHostClient?.dispose();
+        app.exit(1);
+      });
     } catch (error) {
       desktopApp.desktopOwnerAcquisitionError = toError(error);
       console.error("[poracode] failed to acquire the desktop host owner:", error);

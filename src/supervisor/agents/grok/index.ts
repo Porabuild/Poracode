@@ -41,7 +41,7 @@ import { createGrokSdkSession, shouldUseGrokSdkSession } from "../cursor";
 import { cursorSdkGuiCapabilities } from "../cursor/sdkModels";
 import type { GrokSdkCredentials } from "../cursor/sdkCredentials";
 import { applyGrokSdkProbe, probeGrokSdkRuntime } from "../cursor/sdkDetection";
-import { resolveInstallNodePath, warnIfPluginManifestMissing } from "../plugin/installerBase";
+import { warnIfPluginManifestMissing } from "../plugin/installerBase";
 import { buildGrokAcpArgs, buildGrokArgs } from "./argv";
 import { resolveGrokAcpModel, resolveGrokCliModel, withGrokCliModel } from "./fastMode";
 import { isGrokBuildFastModelId } from "./modelId";
@@ -285,10 +285,7 @@ function createGrokAdapterForProfile(profile?: {
       return isGrokPluginInstalled(ctx, await pluginTarget(ctx));
     },
     async installPlugin(ctx) {
-      const node = await resolveInstallNodePath(ctx);
-      if (!node.ok) return node;
       const result = await installGrokPlugin(ctx, {
-        resolvedNodePath: node.nodePath,
         ...(await pluginTarget(ctx)),
       });
       if (!result.ok) return result;

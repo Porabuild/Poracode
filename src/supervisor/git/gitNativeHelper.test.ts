@@ -40,7 +40,6 @@ import {
   buildNativeGitHelperChildEnv,
   disposeNativeGitHelper,
   getNativeGitHelperPidForTests,
-  isNativeGitHelperIdle,
   nativeGitHelperBinaryPath,
   nativeGitHelperTargetId,
   queryNativeCheckpoint,
@@ -158,9 +157,12 @@ function localLocation(path: string): ProjectLocation & { kind: "posix" | "windo
   return process.platform === "win32" ? { kind: "windows", path } : { kind: "posix", path };
 }
 
+function setMissingGitHelperFixture(): void {
+  process.env.PORACODE_GIT_HELPER_BIN = join(process.execPath, "missing-git-helper");
+}
+
 const initialHelperBinEnv = process.env.PORACODE_GIT_HELPER_BIN;
 const statusEnvironmentKeys = [
-  "PORACODE_DISABLE_GIT_HELPER",
   "PORACODE_GIT_HELPER_BIN",
   "PATH",
   "GIT_CONFIG_COUNT",
@@ -225,8 +227,7 @@ async function checkStatusParity(main: string, source: string, requiresFallback 
     nativeResults.set(detail, await native.getStatus(localLocation(main), detail));
   }
 
-  delete process.env.PORACODE_GIT_HELPER_BIN;
-  process.env.PORACODE_DISABLE_GIT_HELPER = "1";
+  setMissingGitHelperFixture();
   expect(nativeGitHelperBinaryPath()).toBeUndefined();
   const fallback = new GitService();
   const full = await fallback.getStatus(localLocation(main), "full");
@@ -239,7 +240,7 @@ async function checkStatusParity(main: string, source: string, requiresFallback 
 }
 
 describe("poracode-git-helper parity & fallback", () => {
-  it("keeps cold and busy tree listings local and reuses an idle helper", async () => {
+  it("uses the native tree helper on cold, busy and idle requests", async () => {
     if (!nativeGitHelperBinaryPath()) {
       if (initialHelperBinEnv !== undefined) throw new Error("Expected native helper");
       return;
@@ -250,21 +251,18 @@ describe("poracode-git-helper parity & fallback", () => {
     const service = new ProjectTreeService();
     const payload = { projectLocation: localLocation(root), directoryPath: "" };
     const local = await service.listProjectTree(payload);
-    expect(isNativeGitHelperIdle()).toBe(false);
     const status = queryNativeGitStatusBatch({
       paths: [root],
       detail: "summary",
       timeoutMs: 10_000,
       maxConcurrency: 1,
     });
-    expect(isNativeGitHelperIdle()).toBe(false);
     expect(await service.listProjectTree(payload)).toEqual(local);
     expect(await status).not.toBeNull();
-    expect(isNativeGitHelperIdle()).toBe(true);
     expect(await service.listProjectTree(payload)).toEqual(local);
   });
 
-  it("matches native listings to the TS fallback including collation and contained symlinks", async () => {
+  it("preserves native collation and containment through the tree service", async () => {
     const bin = nativeGitHelperBinaryPath();
     if (!bin) {
       if (initialHelperBinEnv !== undefined) throw new Error("Expected native helper");
@@ -298,7 +296,6 @@ describe("poracode-git-helper parity & fallback", () => {
     const service = new ProjectTreeService();
     const projectLocation = localLocation(root);
     const paths = ["", ".", "dir2", "/./dir2//", "dir2\\", "inside-link", "empty", "git-only"];
-    const native = [];
     for (const directoryPath of paths) {
       const entries = await queryNativeListTree({
         rootPath: root,
@@ -306,26 +303,22 @@ describe("poracode-git-helper parity & fallback", () => {
         timeoutMs: 10_000,
       });
       expect(entries).not.toBeNull();
-      native.push(entries);
       expect((await service.listProjectTree({ projectLocation, directoryPath })).entries).toEqual(
         entries,
       );
     }
     for (const directoryPath of ["..", "dir2/../", "dir2\\..", "outside-link", "missing"]) {
-      expect(
-        await queryNativeListTree({ rootPath: root, directoryPath, timeoutMs: 10_000 }),
-      ).toBeNull();
+      await expect(
+        queryNativeListTree({ rootPath: root, directoryPath, timeoutMs: 10_000 }),
+      ).rejects.toThrow(/traversal|escapes|ENOENT|No such file|cannot find|containment refused/iu);
       await expect(service.listProjectTree({ projectLocation, directoryPath })).rejects.toThrow(
-        /traversal|escapes|ENOENT/u,
+        /traversal|escapes|ENOENT|No such file|cannot find|containment refused/iu,
       );
     }
-    delete process.env.PORACODE_GIT_HELPER_BIN;
-    process.env.PORACODE_DISABLE_GIT_HELPER = "1";
-    for (const [index, directoryPath] of paths.entries()) {
-      expect((await service.listProjectTree({ projectLocation, directoryPath })).entries).toEqual(
-        native[index],
-      );
-    }
+    setMissingGitHelperFixture();
+    await expect(service.listProjectTree({ projectLocation, directoryPath: "" })).rejects.toThrow(
+      "Native git helper is unavailable",
+    );
   });
 
   it("follows native roots when a junction or directory symlink is retargeted", async () => {
@@ -633,14 +626,12 @@ describe("poracode-git-helper parity & fallback", () => {
     ).toBe(true);
 
     // 1. Capture native results
-    delete process.env.PORACODE_DISABLE_GIT_HELPER;
     const nativeGit = new GitService();
     const nativeSummaryBatch = await nativeGit.getWorktreeStatusBatch(loc, paths, "summary");
     const nativeFullBatch = await nativeGit.getWorktreeStatusBatch(loc, paths, "full");
 
     // 2. Capture TypeScript fallback results on the exact same repositories
-    delete process.env.PORACODE_GIT_HELPER_BIN;
-    process.env.PORACODE_DISABLE_GIT_HELPER = "1";
+    setMissingGitHelperFixture();
     expect(nativeGitHelperBinaryPath()).toBeUndefined();
     const tsGit = new GitService();
     const tsSummaryBatch = await tsGit.getWorktreeStatusBatch(loc, paths, "summary");
@@ -727,8 +718,7 @@ describe("poracode-git-helper parity & fallback", () => {
       insertions: 0,
       deletions: 0,
     });
-    delete process.env.PORACODE_GIT_HELPER_BIN;
-    process.env.PORACODE_DISABLE_GIT_HELPER = "1";
+    setMissingGitHelperFixture();
     expect(nativeGitHelperBinaryPath()).toBeUndefined();
     const fallback = new GitService();
     expect(summary).toEqual(
@@ -795,8 +785,7 @@ describe("poracode-git-helper parity & fallback", () => {
         { path: "keep/base.txt", status: "M", staged: false, insertions: 1, deletions: 0 },
       ]);
       expect(Object.keys(full)).toHaveLength(2);
-      delete process.env.PORACODE_GIT_HELPER_BIN;
-      process.env.PORACODE_DISABLE_GIT_HELPER = "1";
+      setMissingGitHelperFixture();
       expect(nativeGitHelperBinaryPath()).toBeUndefined();
       const fallback = new GitService();
       expect(summary).toEqual(
@@ -829,7 +818,6 @@ describe("poracode-git-helper parity & fallback", () => {
       for (const value of ["", " ="] as const) {
         writeFileSync(path, `${base}\n[${key.split(".")[0]}]\nrenames${value}\n`);
         process.env.PORACODE_GIT_HELPER_BIN = bin;
-        delete process.env.PORACODE_DISABLE_GIT_HELPER;
         disposeNativeGitHelper();
         const rawSummary = await queryNativeGitStatusBatch({
           paths: [root],
@@ -854,8 +842,7 @@ describe("poracode-git-helper parity & fallback", () => {
         const native = new GitService();
         const summary = await native.getWorktreeStatusBatch(localLocation(root), [root], "summary");
         const full = await native.getWorktreeStatusBatch(localLocation(root), [root], "full");
-        delete process.env.PORACODE_GIT_HELPER_BIN;
-        process.env.PORACODE_DISABLE_GIT_HELPER = "1";
+        setMissingGitHelperFixture();
         expect(nativeGitHelperBinaryPath()).toBeUndefined();
         const fallback = new GitService();
         expect(summary).toEqual(
@@ -934,8 +921,7 @@ describe("poracode-git-helper parity & fallback", () => {
       });
       expect(raw?.[root]?.remoteOutput).toBe(expected);
       const native = await new GitStatusService().getStatus(localLocation(root));
-      delete process.env.PORACODE_GIT_HELPER_BIN;
-      process.env.PORACODE_DISABLE_GIT_HELPER = "1";
+      setMissingGitHelperFixture();
       expect(nativeGitHelperBinaryPath()).toBeUndefined();
       expect(native).toEqual(await new GitStatusService().getStatus(localLocation(root)));
     },
@@ -1030,8 +1016,7 @@ describe("poracode-git-helper parity & fallback", () => {
       ]);
       expect(full[supported]?.totalInsertions).toBe(1);
       expect(await service.getStatus(localLocation(converted))).toEqual(full[converted]);
-      delete process.env.PORACODE_GIT_HELPER_BIN;
-      process.env.PORACODE_DISABLE_GIT_HELPER = "1";
+      setMissingGitHelperFixture();
       expect(nativeGitHelperBinaryPath()).toBeUndefined();
       const fallback = new GitService();
       expect(summary).toEqual(
@@ -1126,7 +1111,7 @@ describe("poracode-git-helper parity & fallback", () => {
     },
   );
 
-  it("refuses the previous protocol helper and preserves the TypeScript status and tree fallback", async () => {
+  it("refuses the previous protocol helper and requires native tree support", async () => {
     const old = process.env.PORACODE_OLD_GIT_HELPER_BIN;
     if (!old) return;
     process.env.PORACODE_GIT_HELPER_BIN = old;
@@ -1143,17 +1128,12 @@ describe("poracode-git-helper parity & fallback", () => {
       branch: "main",
       totalInsertions: 1,
     });
-    expect(
-      await queryNativeListTree({ rootPath: root, directoryPath: "", timeoutMs: 10_000 }),
-    ).toBeNull();
-    expect(
-      (
-        await new ProjectTreeService().listProjectTree({
-          projectLocation: localLocation(root),
-          directoryPath: "",
-        })
-      ).entries,
-    ).toEqual([{ path: "new.txt", name: "new.txt", type: "file" }]);
+    await expect(
+      new ProjectTreeService().listProjectTree({
+        projectLocation: localLocation(root),
+        directoryPath: "",
+      }),
+    ).rejects.toThrow("Native git helper is unavailable");
   });
 
   it.each(["system", "global", "local-include", "gitdir-include", "onbranch-include"])(
@@ -1194,8 +1174,7 @@ describe("poracode-git-helper parity & fallback", () => {
       expect(raw?.[root]?.hasSshOverrides).toBe(true);
       const native = await new GitStatusService().getStatus(localLocation(root));
       expect(native.remoteInfo?.url).toBe("git@github.com-work:poracode/status.git");
-      delete process.env.PORACODE_GIT_HELPER_BIN;
-      process.env.PORACODE_DISABLE_GIT_HELPER = "1";
+      setMissingGitHelperFixture();
       expect(nativeGitHelperBinaryPath()).toBeUndefined();
       expect(native).toEqual(await new GitStatusService().getStatus(localLocation(root)));
     },
@@ -1274,8 +1253,7 @@ describe("poracode-git-helper parity & fallback", () => {
           : [{ path: "tracked.txt", status: "M", staged: false, insertions: 1, deletions: 0 }],
       );
       expect(await native.getStatus(localLocation(main))).toEqual(full[main]);
-      delete process.env.PORACODE_GIT_HELPER_BIN;
-      process.env.PORACODE_DISABLE_GIT_HELPER = "1";
+      setMissingGitHelperFixture();
       expect(nativeGitHelperBinaryPath()).toBeUndefined();
       const fallback = new GitService();
       expect(summary).toEqual(
@@ -1319,8 +1297,7 @@ describe("poracode-git-helper parity & fallback", () => {
     expect(raw?.[root]?.hasSshOverrides).toBe(false);
     expect(raw?.[root]?.unstaged.map((file) => file.path)).toEqual(["new.txt"]);
     const native = await new GitStatusService().getStatus(localLocation(root));
-    delete process.env.PORACODE_GIT_HELPER_BIN;
-    process.env.PORACODE_DISABLE_GIT_HELPER = "1";
+    setMissingGitHelperFixture();
     expect(nativeGitHelperBinaryPath()).toBeUndefined();
     expect(native).toEqual(await new GitStatusService().getStatus(localLocation(root)));
   });
@@ -1365,8 +1342,7 @@ describe("poracode-git-helper parity & fallback", () => {
       ).toBeNull();
       const native = await new GitStatusService().getStatus(localLocation(root));
       expect(native.totalInsertions).toBe(1);
-      delete process.env.PORACODE_GIT_HELPER_BIN;
-      process.env.PORACODE_DISABLE_GIT_HELPER = "1";
+      setMissingGitHelperFixture();
       expect(nativeGitHelperBinaryPath()).toBeUndefined();
       expect(native).toEqual(await new GitStatusService().getStatus(localLocation(root)));
       expect(readFileSync(join(root, ".git", "config"), "utf8")).toBe(before);
@@ -1406,8 +1382,7 @@ describe("poracode-git-helper parity & fallback", () => {
       expect(raw?.[root]?.hasSshOverrides).toBe(true);
       expect(raw?.[root]?.unstaged).toEqual([]);
       const native = await new GitStatusService().getStatus(localLocation(root));
-      delete process.env.PORACODE_GIT_HELPER_BIN;
-      process.env.PORACODE_DISABLE_GIT_HELPER = "1";
+      setMissingGitHelperFixture();
       expect(nativeGitHelperBinaryPath()).toBeUndefined();
       expect(native).toEqual(await new GitStatusService().getStatus(localLocation(root)));
       expect(readFileSync(selected, "utf8")).toBe(before);
@@ -1471,8 +1446,7 @@ describe("poracode-git-helper parity & fallback", () => {
     });
     expect(higherPriority?.[root]?.unstaged.map((file) => file.path)).toEqual(["hidden.txt"]);
     const native = await new GitStatusService().getStatus(localLocation(root));
-    delete process.env.PORACODE_GIT_HELPER_BIN;
-    process.env.PORACODE_DISABLE_GIT_HELPER = "1";
+    setMissingGitHelperFixture();
     expect(nativeGitHelperBinaryPath()).toBeUndefined();
     expect(native).toEqual(await new GitStatusService().getStatus(localLocation(root)));
   });
@@ -1661,7 +1635,6 @@ describe("poracode-git-helper parity & fallback", () => {
     const loc = localLocation(repo);
 
     // Native ProjectSearchIndex & FileIndexService
-    delete process.env.PORACODE_DISABLE_GIT_HELPER;
     const nativeTree = new ProjectSearchIndex(resolveProjectEntryPath);
     const nativeFiles = new FileIndexService();
 
@@ -1700,8 +1673,7 @@ describe("poracode-git-helper parity & fallback", () => {
     ];
 
     // TypeScript fallback on the exact same repository
-    delete process.env.PORACODE_GIT_HELPER_BIN;
-    process.env.PORACODE_DISABLE_GIT_HELPER = "1";
+    setMissingGitHelperFixture();
     expect(nativeGitHelperBinaryPath()).toBeUndefined();
     const tsTree = new ProjectSearchIndex(resolveProjectEntryPath);
     const tsFiles = new FileIndexService();
@@ -1744,7 +1716,6 @@ describe("poracode-git-helper parity & fallback", () => {
 
     // Verify native cache invalidation picks up newly created files immediately
     process.env.PORACODE_GIT_HELPER_BIN = bin;
-    delete process.env.PORACODE_DISABLE_GIT_HELPER;
     expect(nativeGitHelperBinaryPath()).toBe(bin);
     writeFileSync(join(repo, "src/BrandNewFeature.tsx"), "export {};\n");
     nativeTree.invalidateCaches(loc);
@@ -1803,8 +1774,7 @@ describe("poracode-git-helper parity & fallback", () => {
       );
     }
 
-    delete process.env.PORACODE_GIT_HELPER_BIN;
-    process.env.PORACODE_DISABLE_GIT_HELPER = "1";
+    setMissingGitHelperFixture();
     expect(nativeGitHelperBinaryPath()).toBeUndefined();
     const tree = new ProjectSearchIndex(resolveProjectEntryPath);
     for (const [index, { name, query }] of cases.entries()) {
@@ -1834,8 +1804,7 @@ describe("poracode-git-helper parity & fallback", () => {
     const tree = await new ProjectSearchIndex(resolveProjectEntryPath).searchProjectTree(payload);
     const files = await new FileIndexService().searchProjectFiles(payload);
 
-    delete process.env.PORACODE_GIT_HELPER_BIN;
-    process.env.PORACODE_DISABLE_GIT_HELPER = "1";
+    setMissingGitHelperFixture();
     expect(nativeGitHelperBinaryPath()).toBeUndefined();
     expect(tree).toEqual(
       await new ProjectSearchIndex(resolveProjectEntryPath).searchProjectTree(payload),
@@ -1874,8 +1843,7 @@ describe("poracode-git-helper parity & fallback", () => {
       excludePatterns: [],
       timeoutMs: 1_000,
     });
-    delete process.env.PORACODE_GIT_HELPER_BIN;
-    process.env.PORACODE_DISABLE_GIT_HELPER = "1";
+    setMissingGitHelperFixture();
     expect(nativeGitHelperBinaryPath()).toBeUndefined();
     const fallback = await new ProjectSearchIndex(resolveProjectEntryPath).searchProjectTree({
       projectLocation: localLocation(root),
@@ -1995,14 +1963,13 @@ describe("poracode-git-helper parity & fallback", () => {
         maxConcurrency: 1,
       });
       expect(first?.[root]).toMatchObject({ isRepo: true, branch: "main" });
-      expect(isNativeGitHelperIdle()).toBe(true);
       const firstPid = getNativeGitHelperPidForTests();
       expect(firstPid).toBeTypeOf("number");
       expect(firstPid).toBeGreaterThan(0);
 
       await vi.waitFor(
         () => {
-          expect(isNativeGitHelperIdle()).toBe(false);
+          expect(getNativeGitHelperPidForTests()).toBeNull();
           expect(isProcessAlive(firstPid!)).toBe(false);
         },
         { timeout: 5_000 },
@@ -2015,7 +1982,6 @@ describe("poracode-git-helper parity & fallback", () => {
         maxConcurrency: 1,
       });
       expect(second).toEqual(first);
-      expect(isNativeGitHelperIdle()).toBe(true);
       const secondPid = getNativeGitHelperPidForTests();
       expect(secondPid).toBeGreaterThan(0);
       expect(secondPid).not.toBe(firstPid);

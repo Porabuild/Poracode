@@ -1,4 +1,3 @@
-import { existsSync } from "node:fs";
 import { homedir } from "node:os";
 import { win32 } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -6,12 +5,9 @@ import { WINDOWS_SHELL_AUTO } from "@/shared/settings";
 import {
   createWindowsPowerShellLaunchResolver,
   detectPowerShell,
-  detectWindowsShells,
   inferPwshVersion,
   inferWindowsShellKind,
   isWindowsAppExecutionAlias,
-  parseAppxInstallLocations,
-  parsePwshVersion,
   parseWindowsShellArguments,
   selectWindowsShell,
   setWindowsPowerShellPreferenceResolver,
@@ -119,100 +115,6 @@ describe("Windows shell preference", () => {
     expect(resolveExecutable).toHaveBeenCalledExactlyOnceWith("pwsh.exe");
   });
 
-  it("detects MSIX package images in automatic preference order", async () => {
-    const shells = await detectWindowsShells(
-      (name) => {
-        if (name === "pwsh.exe") return msixImage;
-        if (name === "powershell.exe") {
-          return "C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe";
-        }
-        if (name === "cmd.exe") return "C:\\Windows\\System32\\cmd.exe";
-        return undefined;
-      },
-      () => false,
-    );
-
-    expect(shells.map((shell) => shell.kind)).toEqual(["pwsh", "powershell", "cmd"]);
-    expect(shells[0]?.path).toBe(msixImage);
-  });
-
-  it("replaces a Windows Store execution alias with a launchable MSI or MSIX image", async () => {
-    const fromMsi = await detectWindowsShells(
-      (name) => (name === "pwsh.exe" ? storeAlias : undefined),
-      (path) => path === msiImage,
-      { extraPwshPaths: [msiImage, storeAlias], resolvePwshVersion: () => undefined },
-    );
-    expect(fromMsi[0]).toEqual({ kind: "pwsh", path: msiImage, version: "7" });
-
-    const fromMsix = await detectWindowsShells(
-      (name) => (name === "pwsh.exe" ? storeAlias : undefined),
-      (path) => path === msixImage,
-      { extraPwshPaths: [msixImage] },
-    );
-    expect(fromMsix[0]).toEqual({ kind: "pwsh", path: msixImage, version: "7.6.1" });
-  });
-
-  it("finds installer-layout pwsh when PATH has no hit", async () => {
-    const shells = await detectWindowsShells(
-      () => undefined,
-      (path) => path === scoopImage,
-      {
-        extraPwshPaths: [scoopImage],
-      },
-    );
-    expect(shells[0]).toEqual({ kind: "pwsh", path: scoopImage });
-  });
-
-  it("lists every launchable pwsh location so side-by-side versions can be chosen", async () => {
-    const v71 = "C:\\Program Files\\PowerShell\\7.1\\pwsh.exe";
-    const v72 = "C:\\Program Files\\PowerShell\\7.2\\pwsh.exe";
-    const shells = await detectWindowsShells(
-      (name) => (name === "pwsh.exe" ? v72 : undefined),
-      (path) => path === v71 || path === v72,
-      { extraPwshPaths: [v71, v72] },
-    );
-    expect(shells.filter((shell) => shell.kind === "pwsh")).toEqual([
-      { kind: "pwsh", path: v72, version: "7.2" },
-      { kind: "pwsh", path: v71, version: "7.1" },
-    ]);
-  });
-
-  it("probes the product version when the install folder only identifies PowerShell 7", async () => {
-    const resolvePwshVersion = vi.fn<(path: string) => string>(() => "7.6.5");
-    const shells = await detectWindowsShells(
-      (name) => (name === "pwsh.exe" ? msiImage : undefined),
-      (path) => path === msiImage,
-      { extraPwshPaths: [msiImage], resolvePwshVersion },
-    );
-
-    expect(shells[0]).toEqual({ kind: "pwsh", path: msiImage, version: "7.6.5" });
-    expect(resolvePwshVersion).toHaveBeenCalledWith(msiImage);
-  });
-
-  it("probes Preview MSIX images instead of presenting their package version as stable", async () => {
-    const previewImage =
-      "C:\\Program Files\\WindowsApps\\Microsoft.PowerShellPreview_7.6.0.0_x64__8wekyb3d8bbwe\\pwsh.exe";
-    const resolvePwshVersion = vi.fn<(path: string) => string>(() => "7.6.0-preview.3");
-    const shells = await detectWindowsShells(
-      (name) => (name === "pwsh.exe" ? previewImage : undefined),
-      (path) => path === previewImage,
-      { extraPwshPaths: [previewImage], resolvePwshVersion },
-    );
-
-    expect(shells[0]).toEqual({
-      kind: "pwsh",
-      path: previewImage,
-      version: "7.6.0-preview.3",
-    });
-    expect(resolvePwshVersion).toHaveBeenCalledWith(previewImage);
-  });
-
-  it("parses stable and preview PowerShell version output", () => {
-    expect(parsePwshVersion("7.6.5\r\n")).toBe("7.6.5");
-    expect(parsePwshVersion("warning\n7.7.0-preview.3\n")).toBe("7.7.0-preview.3");
-    expect(parsePwshVersion("warning only")).toBeUndefined();
-  });
-
   it("uses the shared configured PowerShell resolver for internal command builders", () => {
     const configured = { kind: "pwsh" as const, path: "C:\\PowerShell\\7.1\\pwsh.exe" };
     const dispose = setWindowsPowerShellPreferenceResolver(() => configured);
@@ -227,15 +129,6 @@ describe("Windows shell preference", () => {
       path: "C:\\PowerShell\\7.2\\pwsh.exe",
       version: "7.2",
     });
-  });
-
-  it("keeps the Store alias only when no launchable pwsh image exists", async () => {
-    const shells = await detectWindowsShells(
-      (name) => (name === "pwsh.exe" ? storeAlias : undefined),
-      () => false,
-      { extraPwshPaths: [] },
-    );
-    expect(shells[0]).toEqual({ kind: "pwsh", path: storeAlias });
   });
 
   it("lists MSI, preview, Scoop, Chocolatey, and WinGet well-known layouts", () => {
@@ -267,15 +160,15 @@ describe("Windows shell preference", () => {
     }
   });
 
-  it("parses Get-AppxPackage install locations and ignores alias stubs", () => {
-    expect(
-      parseAppxInstallLocations(
-        `${msixImage.replace(/\\pwsh\.exe$/u, "")}\r\nC:\\Program Files\\WindowsApps\\Microsoft.PowerShellPreview_7.6.0.0_x64__8wekyb3d8bbwe\r\n`,
-      ),
-    ).toEqual([
-      "C:\\Program Files\\WindowsApps\\Microsoft.PowerShell_7.6.1.0_x64__8wekyb3d8bbwe",
-      "C:\\Program Files\\WindowsApps\\Microsoft.PowerShellPreview_7.6.0.0_x64__8wekyb3d8bbwe",
-    ]);
+  it("uses the native catalog's installed MSIX image ahead of a Store alias", () => {
+    vi.stubEnv("Path", win32.dirname(storeAlias));
+    const resolve = createWindowsPowerShellLaunchResolver(
+      () => storeAlias,
+      (path) => path === storeAlias || path === msixImage,
+      () => [{ kind: "pwsh", path: msixImage, version: "7.6.1" }],
+    );
+
+    expect(resolve(WINDOWS_SHELL_AUTO)?.path).toBe(msixImage);
     expect(isWindowsAppExecutionAlias(storeAlias)).toBe(true);
     expect(isWindowsAppExecutionAlias(msixImage)).toBe(false);
     expect(isWindowsAppExecutionAlias(msiImage)).toBe(false);
@@ -354,18 +247,5 @@ describe("Windows shell preference", () => {
       inferWindowsShellKind("C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe"),
     ).toBe("powershell");
     expect(inferWindowsShellKind("C:\\Windows\\System32\\cmd.exe")).toBe("cmd");
-  });
-});
-
-describe.skipIf(process.platform !== "win32")("installed Windows pwsh 7", () => {
-  it("discovers MSI, Store/MSIX, or installer pwsh without returning the execution alias", async () => {
-    const wellKnown = windowsPwshWellKnownPaths().find((path) => existsSync(path));
-    const pwsh = (await detectWindowsShells(() => undefined)).find(
-      (shell) => shell.kind === "pwsh",
-    );
-    expect(wellKnown ? pwsh?.path.toLowerCase() : wellKnown).toBe(wellKnown?.toLowerCase());
-    expect(pwsh ? isWindowsAppExecutionAlias(pwsh.path) : false).toBe(false);
-    expect(pwsh ? existsSync(pwsh.path) : true).toBe(true);
-    expect(pwsh?.version ?? "7.0").toMatch(/^7\.\d+/u);
   });
 });

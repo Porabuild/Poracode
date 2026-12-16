@@ -3,6 +3,7 @@
 
 use crate::protocol::GIT_HELPER_PROTOCOL_VERSION;
 use notify::{Event, EventKind, RecommendedWatcher, RecursiveMode, Watcher};
+use poracode_paths::watch::{git_noise, ignored_tree};
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
 use std::fs;
@@ -126,72 +127,6 @@ struct WatchService {
     paths: HashMap<PathBuf, usize>,
     registered: HashSet<PathBuf>,
     failure: Option<String>,
-}
-
-// Mirrored in src/supervisor/projectWatcherFilters.ts.
-fn ignored_tree(name: &str) -> bool {
-    const PREFIXES: &[&str] = &[
-        "node_modules/",
-        ".poracode/worktrees/",
-        ".next/",
-        "dist/",
-        "build/",
-        ".turbo/",
-        "__pycache__/",
-        ".venv/",
-        "target/debug/",
-        "target/release/",
-        ".vite/",
-        ".cache/",
-        ".swc/",
-        ".parcel-cache/",
-        ".tmp/",
-    ];
-    const SEGMENTS: &[&str] = &[
-        "/node_modules/",
-        "/.next/",
-        "/.turbo/",
-        "/__pycache__/",
-        "/.venv/",
-        "/target/debug/",
-        "/target/release/",
-        "/.vite/",
-        "/.cache/",
-        "/.swc/",
-        "/.parcel-cache/",
-        "/.tmp/",
-    ];
-    name == ".git"
-        || name.starts_with(".git/")
-        || name.contains("/.git/")
-        || PREFIXES.iter().any(|prefix| name.starts_with(prefix))
-        || SEGMENTS.iter().any(|segment| name.contains(segment))
-        || name.split('/').enumerate().any(|(index, segment)| {
-            if segment != "target" {
-                return false;
-            }
-            let mut tail = name.split('/').skip(index + 1);
-            tail.next().is_some_and(|target| {
-                target
-                    .split_once('-')
-                    .is_some_and(|(a, b)| !a.is_empty() && !b.is_empty())
-            }) && matches!(tail.next(), Some("debug" | "release"))
-                && tail.next().is_some()
-        })
-}
-
-fn git_noise(name: &str) -> bool {
-    if matches!(name, "FETCH_HEAD" | "index" | "index.lock")
-        || name.starts_with(".watchman-cookie-")
-        || name.starts_with("logs/")
-        || name.starts_with("objects/")
-    {
-        return true;
-    }
-    let parts: Vec<_> = name.split('/').collect();
-    parts.first() == Some(&"worktrees")
-        && parts.get(1).is_some_and(|name| !name.is_empty())
-        && (parts.len() == 2 || (parts.len() == 3 && matches!(parts[2], "index" | "index.lock")))
 }
 
 fn relative_name(base: &Path, path: &Path) -> Option<String> {

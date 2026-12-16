@@ -1,6 +1,7 @@
 import { toError } from "@/shared/errorMessage";
-import { randomUUID } from "node:crypto";
-import Database from "better-sqlite3";
+import { requireGapFixture, requireEvidence } from "./runtimeGapBinding";
+import type Database from "better-sqlite3";
+import { isManagedProfileConnection, type ProfileConnection } from "./profileConnection";
 import { RUNTIME_HISTORY_NOTICE_REASONS } from "@/shared/runtimeHistoryNotice";
 import {
   RuntimePersistenceUnknownThreadError,
@@ -8,14 +9,14 @@ import {
 } from "./runtimePersistenceTypes";
 
 /**
- * B1 durable canonical-gap evidence: the only reader/writer of the three
- * `runtime_persistence_*` / `thread_runtime_*` evidence tables.
+ * Durable canonical-gap reads and derived caches. Synchronous writes require an explicit test fixture.
+ * Managed hosts adopt the epoch committed by hostd on its private connection.
  *
  * Contract (see `docs/versioning-history.md`, B1 ratification):
  * - `arm()` commits the boot's root epoch with `armed = 1` before any canonical
  *   event can be admitted; `touch(T)` commits one row per thread per boot
  *   before the first accepted event of that thread in that boot.
- * - `resolve(T)` is bounded and read-only: one primary-key gap lookup. It never
+ * - `resolve(T)` is bounded and read-only: one indexed lookup. It never
  *   writes or arms, and ignores restart markers without a recorded refusal.
  * - `persistGap` writes exact refusal evidence and throws on storage failure;
  *   the connection owner turns that into a bounded pending obligation. The
@@ -31,12 +32,9 @@ import {
 
 const EPOCH_ROW_ID = 1;
 
-export type RuntimeDurableGapDatabase = InstanceType<typeof Database>;
+export type RuntimeDurableGapDatabase = ProfileConnection;
 
 const SELECT_EPOCH_ROW = "SELECT epoch, armed FROM runtime_persistence_epoch WHERE id = ?";
-const SELECT_GAP_ROW =
-  "SELECT reason, refused_events, refused_bytes, epoch, created_at, episode_id FROM thread_runtime_gaps WHERE thread_id = ?";
-const SELECT_THREAD_ROW = "SELECT 1 AS ok FROM threads WHERE id = ?";
 
 /** Derived resolution cache bound; entries are recomputable, never evidence. */
 export const RUNTIME_DURABLE_GAP_RESOLUTION_CACHE_MAX_ENTRIES = 4_096;
@@ -108,6 +106,7 @@ export interface RuntimeDurableGapPort {
     reason: RuntimeContaminationReason,
     refusedEvents: number,
     refusedBytes: number,
+    renewEpisode?: boolean,
   ): void;
   /** Classified health failure for a port operation that could not commit. */
   reportFailure(error: unknown): void;
@@ -124,7 +123,7 @@ export class RuntimeDurableGapStore {
   private readonly resolutionCache = new Map<string, RuntimeDurableGapResolution>();
   /** Threads whose current-epoch touch committed in this boot (derived cache). */
   private readonly touchedThreads = new Set<string>();
-  private sqlite: InstanceType<typeof Database> | null = null;
+  private sqlite: ProfileConnection | null = null;
   private bindError: unknown;
   private boot: RuntimeDurableGapBoot = { epoch: 0, priorArmed: false, priorEpoch: 0 };
   /** Boot epoch used by read-only resolution before/without an arm. */
@@ -143,7 +142,7 @@ export class RuntimeDurableGapStore {
    * writes: a read failure is reported so the owner can enter the typed
    * degraded state while reads still resolve durably where possible.
    */
-  bind(sqlite: InstanceType<typeof Database>): RuntimeDurableGapBindResult {
+  bind(sqlite: ProfileConnection): RuntimeDurableGapBindResult {
     this.sqlite = sqlite;
     this.bindError = undefined;
     this.currentEpoch = null;
@@ -151,6 +150,13 @@ export class RuntimeDurableGapStore {
     this.resolutionCache.clear();
     this.touchedThreads.clear();
     try {
+      if (isManagedProfileConnection(sqlite)) {
+        if (!sqlite.open) throw new Error("Runtime profile connection is closed.");
+        const epoch = sqlite.epoch.epoch;
+        this.boot = { epoch, priorArmed: true, priorEpoch: epoch };
+        this.virtualEpoch = epoch;
+        return { boot: this.boot, armed: false };
+      }
       const row = sqlite.prepare(SELECT_EPOCH_ROW).get(EPOCH_ROW_ID) as
         | { epoch: number; armed: number }
         | undefined;
@@ -194,25 +200,28 @@ export class RuntimeDurableGapStore {
   arm(): void {
     const sqlite = this.requireBound();
     const now = this.now();
-    withScopedBusyTimeout(sqlite, () =>
-      sqlite.transaction(() => {
-        sqlite
-          .prepare(
-            `INSERT INTO runtime_persistence_epoch (id, epoch, armed, armed_at)
-                 VALUES (?, 1, 1, ?)
-               ON CONFLICT(id) DO UPDATE SET epoch = epoch + 1, armed = 1, armed_at = excluded.armed_at`,
-          )
-          .run(EPOCH_ROW_ID, now);
-      })(),
-    );
+    requireGapFixture(sqlite).arm(now);
     const row = sqlite.prepare(SELECT_EPOCH_ROW).get(EPOCH_ROW_ID) as
       | { epoch: number; armed: number }
       | undefined;
     if (!row || row.armed !== 1) {
       throw new Error("Runtime durable-gap epoch arm did not commit.");
     }
-    this.boot = { epoch: row.epoch, priorArmed: false, priorEpoch: row.epoch };
-    this.currentEpoch = row.epoch;
+    this.rememberArm(row.epoch);
+  }
+
+  adoptNativeEpoch(epoch: number): void {
+    const sqlite = this.requireProfileConnection();
+    if (this.boot.epoch !== epoch || !this.boot.priorArmed)
+      throw new Error("Runtime epoch receipt does not match the active database.");
+    if (isManagedProfileConnection(sqlite) && sqlite.epoch.epoch !== epoch)
+      throw new Error("Runtime epoch receipt does not match the managed profile.");
+    this.rememberArm(epoch);
+  }
+
+  private rememberArm(epoch: number): void {
+    this.boot = { epoch, priorArmed: false, priorEpoch: epoch };
+    this.currentEpoch = epoch;
     this.armed = true;
     this.resolutionCache.clear();
     this.touchedThreads.clear();
@@ -238,17 +247,8 @@ export class RuntimeDurableGapStore {
     // later admission in the same boot is a cache hit and adds no SQL. The
     // existence probe also runs at most once per thread per boot.
     if (this.touchedThreads.has(threadId)) return;
-    const known = sqlite.prepare(SELECT_THREAD_ROW).get(threadId);
-    if (!known) throw new RuntimePersistenceUnknownThreadError(threadId);
-    withScopedBusyTimeout(sqlite, () => {
-      sqlite
-        .prepare(
-          `INSERT INTO thread_runtime_epoch_touches (thread_id, epoch, touched_at)
-             VALUES (?, ?, ?)
-           ON CONFLICT(thread_id, epoch) DO NOTHING`,
-        )
-        .run(threadId, epoch, this.now());
-    });
+    this.assertKnownThread(threadId);
+    requireGapFixture(sqlite).touch(threadId, epoch, this.now());
     this.touchedThreads.add(threadId);
     this.resolutionCache.delete(threadId);
   }
@@ -272,16 +272,7 @@ export class RuntimeDurableGapStore {
       };
     }
     try {
-      const gap = sqlite.prepare(SELECT_GAP_ROW).get(threadId) as
-        | {
-            reason: string;
-            refused_events: number;
-            refused_bytes: number;
-            epoch: number;
-            created_at: number;
-            episode_id: string | null;
-          }
-        | undefined;
+      const gap = requireEvidence(sqlite).gap(threadId);
       let resolution: RuntimeDurableGapResolution;
       if (gap) {
         resolution = {
@@ -307,7 +298,7 @@ export class RuntimeDurableGapStore {
   /**
    * Commit exact gap evidence. One UPSERT per refusal; counts accumulate while
    * the same gap survives, and the first insert allocates the persisted random
-   * UUID episode identity that accumulation then preserves. Throws on storage
+   * UUID episode identity. A concurrent zero-count reset loss renews that identity. Throws on storage
    * failure (the caller owns the bounded pending obligation).
    */
   persistGap(
@@ -315,23 +306,19 @@ export class RuntimeDurableGapStore {
     reason: RuntimeContaminationReason,
     refusedEvents: number,
     refusedBytes: number,
+    renewEpisode = false,
   ): void {
     const sqlite = this.requireBound();
     const epoch = this.armed ? (this.currentEpoch ?? 0) : (this.virtualEpoch ?? 0);
-    withScopedBusyTimeout(sqlite, () => {
-      sqlite
-        .prepare(
-          `INSERT INTO thread_runtime_gaps
-             (thread_id, reason, refused_events, refused_bytes, epoch, created_at, episode_id)
-             VALUES (?, ?, ?, ?, ?, ?, ?)
-           ON CONFLICT(thread_id) DO UPDATE SET
-             reason = excluded.reason,
-             refused_events = thread_runtime_gaps.refused_events + excluded.refused_events,
-             refused_bytes = thread_runtime_gaps.refused_bytes + excluded.refused_bytes,
-             epoch = excluded.epoch`,
-        )
-        .run(threadId, reason, refusedEvents, refusedBytes, epoch, this.now(), randomUUID());
-    });
+    requireGapFixture(sqlite).persist(
+      threadId,
+      reason,
+      refusedEvents,
+      refusedBytes,
+      epoch,
+      this.now(),
+      renewEpisode,
+    );
     this.resolutionCache.delete(threadId);
   }
 
@@ -344,18 +331,16 @@ export class RuntimeDurableGapStore {
     if (!this.armed || this.currentEpoch === null) return;
     const sqlite = this.requireBound();
     const epoch = this.currentEpoch;
-    withScopedBusyTimeout(sqlite, () => {
-      sqlite.transaction(() => {
-        sqlite.prepare("DELETE FROM thread_runtime_epoch_touches WHERE epoch = ?").run(epoch);
-        sqlite
-          .prepare("UPDATE runtime_persistence_epoch SET armed = 0, armed_at = NULL WHERE id = ?")
-          .run(EPOCH_ROW_ID);
-      })();
-    });
+    requireGapFixture(sqlite).disarm(epoch);
     this.armed = false;
     this.currentEpoch = null;
     this.resolutionCache.clear();
     this.touchedThreads.clear();
+  }
+
+  assertKnownThread(threadId: string): void {
+    if (!requireEvidence(this.requireProfileConnection()).hasThread(threadId))
+      throw new RuntimePersistenceUnknownThreadError(threadId);
   }
 
   /** After an applied authoritative rebase: drop only the derived cache entry. */
@@ -379,9 +364,17 @@ export class RuntimeDurableGapStore {
   }
 
   private requireBound(): InstanceType<typeof Database> {
+    const profile = this.requireProfileConnection();
+    if (isManagedProfileConnection(profile))
+      throw new Error("Managed runtime evidence requires the native host.");
+    return profile;
+  }
+
+  private requireProfileConnection(): ProfileConnection {
     if (!this.sqlite || this.bindError !== undefined) {
       throw toError(this.bindError ?? new Error("Runtime durable-gap store is not bound."));
     }
+    if (!this.sqlite.open) throw new Error("Runtime profile connection is closed.");
     return this.sqlite;
   }
 
@@ -396,69 +389,13 @@ export class RuntimeDurableGapStore {
 }
 
 /**
- * Join an authoritative-rebase transaction that the caller already owns. Exact
- * gap evidence is always cleared; this boot's touch is preserved when it
- * existed before the transaction so a live producer stays covered (the parent's
- * stronger invariant), while touches from the crashed/older epochs are
- * removed. `currentEpoch` is the runtime owner's armed boot epoch, or null when
- * no boot has armed (clear every touch).
- */
-export function clearThreadDurableGapRowsInTransaction(
-  sqlite: InstanceType<typeof Database>,
-  threadId: string,
-  currentEpoch: number | null,
-): void {
-  withScopedBusyTimeout(sqlite, () => {
-    sqlite.prepare("DELETE FROM thread_runtime_gaps WHERE thread_id = ?").run(threadId);
-    sqlite
-      .prepare(
-        "DELETE FROM thread_runtime_epoch_touches WHERE thread_id = ? AND (? IS NULL OR epoch != ?)",
-      )
-      .run(threadId, currentEpoch, currentEpoch);
-  });
-}
-
-/**
- * Run a durable write with a short scoped busy timeout and restore the
- * connection's previous value. The host is single-threaded and synchronous, so
- * no other writer observes the temporary value; admission can then refuse
- * typed on contention instead of blocking a producer batch for the full
- * connection patience. Exported so the notice/acknowledgement store shares the
- * exact same write-contention policy.
- */
-export function withScopedBusyTimeout<T>(
-  sqlite: InstanceType<typeof Database>,
-  operation: () => T,
-): T {
-  let previous: number | undefined;
-  try {
-    const read = sqlite.pragma("busy_timeout", { simple: true });
-    previous = typeof read === "number" ? read : undefined;
-  } catch {
-    previous = undefined;
-  }
-  try {
-    sqlite.pragma("busy_timeout = 0");
-    return operation();
-  } finally {
-    if (previous !== undefined) {
-      try {
-        sqlite.pragma(`busy_timeout = ${previous}`);
-      } catch {
-        // The connection is gone; nothing to restore.
-      }
-    }
-  }
-}
-
-/**
  * Ownership identity for pending obligations. Same file path (including the
  * in-memory sentinel) is the same durable root: an obligation recorded on one
  * handle may be flushed into a later handle for the same root, but a process-
  * global reserve must never write one root's obligation into another root that
  * happens to reuse a thread id.
  */
-export function identityOfRuntimeDatabase(sqlite: InstanceType<typeof Database>): unknown {
+export function identityOfRuntimeDatabase(sqlite: ProfileConnection): unknown {
   const name = (sqlite as { name?: unknown }).name;
   return typeof name === "string" && name.length > 0 ? name : sqlite;
 }

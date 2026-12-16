@@ -1,8 +1,11 @@
+import { stageTestHookBinary } from "@/supervisor/agents/plugin/testHookBinary.testFixtures";
 import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, describe, expect, it } from "vitest";
 import { installQoderPlugin, isQoderPluginInstalled } from "./install";
+
+stageTestHookBinary();
 
 describe("installQoderPlugin", () => {
   const baseDir = mkdtempSync(join(tmpdir(), "qoder-plugin-test-"));
@@ -17,8 +20,8 @@ describe("installQoderPlugin", () => {
     if (!result.ok) return;
 
     expect(existsSync(join(result.paths.pluginDir, "plugin.json"))).toBe(true);
-    expect(existsSync(join(result.paths.pluginDir, "forward.mjs"))).toBe(true);
-    expect(existsSync(join(result.paths.pluginDir, "poracode-hook-runtime.mjs"))).toBe(true);
+    expect(existsSync(join(result.paths.pluginDir, "hook-spec.json"))).toBe(true);
+    expect(existsSync(join(result.paths.pluginDir, "poracode-hook-runtime.mjs"))).toBe(false);
 
     const settings = JSON.parse(readFileSync(result.paths.settingsPath, "utf8")) as {
       hooks: Record<string, Array<{ hooks: Array<{ type: string; command: string }> }>>;

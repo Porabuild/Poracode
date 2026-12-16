@@ -1,8 +1,10 @@
+import { ActivityIndex, type ActivityPatch } from "./activity";
+import { usageTimes } from "./runtimeUsageClock";
 import { writerResponseLines } from "./writerResponseLines";
 import { spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
 import type { RuntimeEvent } from "@/shared/contracts";
 import { extractAdmittedBatchOriginTuples } from "@/shared/runtimePayloadOriginProtocol";
-import { bumpProfileDataGeneration } from "./connection";
+import { bumpProfileDataGeneration } from "./profileConnection";
 import { notifyRuntimeItemsCommitted } from "./runtimeItemCommitListeners";
 import type { RuntimeWriteBatch } from "./runtimeWriteQueue";
 import type { SerializedStorageError } from "./databaseWriteProtocol";
@@ -12,24 +14,6 @@ export type AsyncBatchWriteOutcome =
   | { readonly kind: "committed" }
   | { readonly kind: "rolled-back"; readonly error: Error }
   | { readonly kind: "thrown"; readonly error: Error };
-
-/** Item shape returned by the writer's `read_bounded_transcript` op. */
-export interface BoundedTranscriptItem {
-  readonly id: string;
-  readonly type: string;
-  readonly state: "started" | "updated" | "completed";
-  readonly parentItemId?: string;
-  readonly payload?: unknown;
-  readonly streams: Record<string, string>;
-}
-
-/** Chronological transcript slice whose stored text fits the requested budget. */
-export interface BoundedTranscriptResult {
-  readonly items: readonly BoundedTranscriptItem[];
-  readonly totalItems: number;
-  readonly truncated: boolean;
-  readonly totalChars: number;
-}
 
 function reviveStorageError(serialized: SerializedStorageError): Error {
   const error = new Error(serialized.message) as Error & { code?: string };
@@ -52,8 +36,14 @@ function readSerializedError(value: unknown): SerializedStorageError {
   return { message: "Database writer failed." };
 }
 
-function noteCommittedHostSideEffects(batches: readonly RuntimeWriteBatch[]): void {
-  let hasUsageSpent = false;
+function noteCommittedHostSideEffects(
+  batches: readonly RuntimeWriteBatch[],
+  result: Record<string, unknown>,
+): void {
+  const failed = result.usageFailed === true;
+  if (failed)
+    console.warn("[backend] Runtime counters could not be recorded. The transcript was committed.");
+  let hasUsageSpent = result.usageRecorded === true;
   for (const batch of batches) {
     notifyRuntimeItemsCommitted(batch.threadId, batch.events);
     if (!hasUsageSpent && batch.events.some((event) => event.type === "usage.spent")) {
@@ -79,6 +69,7 @@ interface WriterResponse {
 }
 
 interface PendingJob {
+  readonly snapshotReady?: () => void;
   readonly kind: WriterJobKind;
   readonly settled: Promise<void>;
   readonly resolve: (response: WriterResponse) => void;
@@ -129,11 +120,41 @@ export class AsyncDatabaseWrites {
   private readonly pending = new Map<number, PendingJob>();
   private readonly workerFailure = Promise.withResolvers<Error>();
 
+  activity: ActivityIndex | undefined;
+  private startup: Promise<void> | undefined;
+
   constructor(
     private readonly dbPath: string,
     private readonly binaryPathOverride?: string,
+    private readonly managedArgs?: string[],
+    readonly imagePreviews = false,
+    private readonly admittedChild?: ChildProcessWithoutNullStreams,
   ) {
     this.spawn();
+  }
+
+  async waitUntilReady(): Promise<void> {
+    if (!this.startup) throw new Error("Native host could not be started.");
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    try {
+      await Promise.race([
+        this.startup,
+        new Promise<never>((_, reject) => {
+          timer = setTimeout(() => reject(new Error("Native host startup timed out.")), 120_000);
+        }),
+      ]);
+      if (!this.isReady) throw new Error("Native host refused startup. " + this.stderrTail.trim());
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+
+  get managedRoot(): string | undefined {
+    return this.managedArgs?.[1];
+  }
+
+  get required(): boolean {
+    return this.managedArgs !== undefined;
   }
 
   get isReady(): boolean {
@@ -149,10 +170,12 @@ export class AsyncDatabaseWrites {
       events: batch.events,
     }));
     const origins = extractAdmittedBatchOriginTuples(wireBatches);
+    const times = wireBatches.map((batch) => usageTimes(batch.events));
     const response = await this.request(
       "apply_runtime_event_batches",
       {
         batches: wireBatches,
+        ...(times.some(Boolean) ? { usageTimes: times } : {}),
         ...(origins.length > 0 ? { origins } : {}),
       },
       "write-batches",
@@ -162,7 +185,7 @@ export class AsyncDatabaseWrites {
     }
     const result = response.result as Record<string, unknown>;
     if (result.outcome === "committed") {
-      noteCommittedHostSideEffects(batches);
+      noteCommittedHostSideEffects(batches, result);
       return { kind: "committed" };
     }
     if (result.outcome === "rolled-back") {
@@ -182,6 +205,7 @@ export class AsyncDatabaseWrites {
       {
         threadId,
         events,
+        ...(usageTimes(events) ? { usageTimes: [usageTimes(events)] } : {}),
         ...(origins.length > 0 ? { origins } : {}),
       },
       "write-single",
@@ -196,7 +220,7 @@ export class AsyncDatabaseWrites {
     if (result.outcome !== "committed") {
       throw new Error("Unexpected response from database writer.");
     }
-    noteCommittedHostSideEffects([{ threadId, events }]);
+    noteCommittedHostSideEffects([{ threadId, events }], result);
   }
 
   /**
@@ -204,15 +228,40 @@ export class AsyncDatabaseWrites {
    * custody, so a failed read rejects only this promise and leaves posted
    * writes reserved for their receipts.
    */
-  async executeOp<T>(op: string, params: Record<string, unknown>): Promise<T> {
+  async executeOp<T>(
+    op: string,
+    params: Record<string, unknown>,
+    onLostReply?: (cause: unknown) => Error,
+  ): Promise<T> {
     if (!this.isReady) {
       throw new Error("Async database writer is not ready.");
     }
-    const response = await this.request(op, params, op);
+    // A transport failure loses the outcome. A native refusal below
+    // retains its original error and retry policy.
+    const response = await this.request(op, params, op).catch((cause: unknown) => {
+      throw onLostReply ? onLostReply(cause) : cause;
+    });
     if (!response.ok) {
       throw reviveStorageError(response.error!);
     }
     return response.result as T;
+  }
+
+  async stageThreadTransfer(
+    threadId: string,
+    itemsGzipPath: string,
+    snapshotReady: () => void,
+  ): Promise<unknown> {
+    if (!this.isReady || !this.required)
+      throw new Error("Transfer requires the managed native writer.");
+    const response = await this.request(
+      "stage_thread_transfer",
+      { threadId, itemsGzipPath },
+      "stage_thread_transfer",
+      snapshotReady,
+    );
+    if (!response.ok) throw reviveStorageError(response.error!);
+    return response.result;
   }
 
   close(): Promise<void> {
@@ -222,16 +271,20 @@ export class AsyncDatabaseWrites {
     return this.closePromise;
   }
 
+  // Only a receipt releases write custody. A failed child leaves queue
+  // reservations intact, but shutdown must surface that failure to the owner.
+  joinDrain<T>(work: Promise<T>): Promise<T> {
+    return Promise.race([
+      work,
+      this.workerFailure.promise.then((error) => {
+        throw error;
+      }),
+    ]);
+  }
+
   private async performClose(): Promise<void> {
     if (this.pending.size > 0) {
-      // Only a writer receipt releases write custody. A deadline or writer exit
-      // cannot establish rollback; the process owner supplies the hard deadline.
-      await Promise.race([
-        Promise.all([...this.pending.values()].map((job) => job.settled)),
-        this.workerFailure.promise.then((error) => {
-          throw error;
-        }),
-      ]);
+      await this.joinDrain(Promise.all([...this.pending.values()].map((job) => job.settled)));
     }
     // Let queue callers acknowledge even a receipt received just before close.
     await new Promise<void>((resolve) => setImmediate(resolve));
@@ -246,11 +299,14 @@ export class AsyncDatabaseWrites {
     } finally {
       this.child = null;
       this.ready = false;
-      await this.drainChildExit(child, shutdownFailed);
+      // With early admission, the storage receipt confirms SQLite has closed.
+      // The profile owner must retain both locks until service cleanup joins.
+      if (!this.admittedChild || shutdownFailed) await this.drainChildExit(child, shutdownFailed);
     }
   }
 
   terminateSync(): void {
+    if (this.admittedChild) throw new Error("Join managed storage before closing its database.");
     if (this.pending.size > 0) {
       throw new Error("Async database writes must join before closing SQLite.");
     }
@@ -278,10 +334,12 @@ export class AsyncDatabaseWrites {
     }
     let child: ChildProcessWithoutNullStreams;
     try {
-      child = spawn(binary, ["--serve", "--database", this.dbPath], {
-        stdio: ["pipe", "pipe", "pipe"],
-        windowsHide: true,
-      });
+      child =
+        this.admittedChild ??
+        spawn(binary, this.managedArgs ?? ["--serve", "--database", this.dbPath], {
+          stdio: ["pipe", "pipe", "pipe"],
+          windowsHide: true,
+        });
     } catch (error) {
       console.error(
         `Async database writer failed to start (${binary}): ${error instanceof Error ? error.message : String(error)}`,
@@ -312,7 +370,10 @@ export class AsyncDatabaseWrites {
     });
     child.stderr.setEncoding("utf8");
     child.stderr.on("data", (chunk: string) => {
-      this.stderrTail = (this.stderrTail + chunk).slice(-8192);
+      // Once admitted, hostd also carries supervisor diagnostics. Keep them
+      // out of database failures and preserve the existing parent log stream.
+      if (this.required && this.ready) process.stderr.write(chunk);
+      else this.stderrTail = (this.stderrTail + chunk).slice(-8192);
     });
     child.stdout.setEncoding("utf8");
     child.stdout.on(
@@ -320,7 +381,7 @@ export class AsyncDatabaseWrites {
       writerResponseLines((line) => this.handleLine(line)),
     );
     this.updateRef();
-    void this.request("ping", {}, "ping")
+    this.startup = this.request("ping", this.required ? { activityVersion: 2 } : {}, "ping")
       .then((response) => {
         if (this.child === child && response.ok) {
           this.ready = true;
@@ -331,8 +392,17 @@ export class AsyncDatabaseWrites {
       });
   }
 
+  async abortStartup(): Promise<void> {
+    this.closing = true;
+    const child = this.child;
+    this.child = null;
+    if (child) await this.drainChildExit(child, true);
+  }
+
   private handleLine(line: string): void {
     let parsed: {
+      activity?: ActivityPatch;
+      snapshotReady?: unknown;
       id?: unknown;
       ok?: unknown;
       result?: unknown;
@@ -346,6 +416,12 @@ export class AsyncDatabaseWrites {
     if (typeof parsed.id !== "number") return;
     const job = this.pending.get(parsed.id);
     if (!job) return;
+    if (parsed.snapshotReady === true && job.snapshotReady) {
+      // An intermediate frame releases the source fence. Keep the request
+      // and child alive until the file has been flushed and closed.
+      job.snapshotReady();
+      return;
+    }
     const response: WriterResponse =
       parsed.ok === true
         ? { ok: true, result: parsed.result ?? null }
@@ -365,6 +441,19 @@ export class AsyncDatabaseWrites {
       this.failWorker(new Error("Unexpected response from database writer."));
       return;
     }
+    if (this.required && parsed.activity) {
+      try {
+        if (job.kind === "ping") this.activity = new ActivityIndex(parsed.activity);
+        else this.activity?.apply(parsed.activity);
+      } catch {
+        this.failWorker(new Error("Invalid native activity projection."));
+        return;
+      }
+    }
+    if (job.kind === "ping" && response.ok && this.required && !this.activity) {
+      this.failWorker(new Error("Native host does not support activity projection."));
+      return;
+    }
     this.pending.delete(parsed.id);
     this.updateRef();
     job.resolve(response);
@@ -374,6 +463,7 @@ export class AsyncDatabaseWrites {
     op: string,
     params: Record<string, unknown>,
     kind: WriterJobKind,
+    snapshotReady?: () => void,
   ): Promise<WriterResponse> {
     const child = this.child;
     if (!child) {
@@ -384,6 +474,7 @@ export class AsyncDatabaseWrites {
       const settled = Promise.withResolvers<void>();
       this.pending.set(id, {
         kind,
+        ...(snapshotReady ? { snapshotReady } : {}),
         settled: settled.promise,
         resolve: (response) => {
           resolve(response);
@@ -438,7 +529,10 @@ export class AsyncDatabaseWrites {
   ): Promise<void> {
     if (force) {
       try {
-        child.kill("SIGTERM");
+        // A managed owner drains through group SIGTERM. EOF tells it the
+        // launcher has no more requests, including after a failed startup.
+        if (this.managedArgs) child.stdin.end();
+        else child.kill("SIGTERM");
       } catch {
         // Already gone.
       }
@@ -481,55 +575,46 @@ export class AsyncDatabaseWrites {
 
 let currentWrites: AsyncDatabaseWrites | null = null;
 
-export function enableAsyncDatabaseWrites(dbPath: string, binaryPathOverride?: string): void {
+export function enableAsyncDatabaseWrites(
+  dbPath: string,
+  binaryPathOverride?: string,
+): AsyncDatabaseWrites {
   if (currentWrites) {
     currentWrites.terminateSync();
     currentWrites = null;
   }
   currentWrites = new AsyncDatabaseWrites(dbPath, binaryPathOverride);
+  return currentWrites;
+}
+
+/** Publish the native owner only after it has acquired custody, migrated and answered ping. */
+export async function startManagedDatabase(
+  dbPath: string,
+  binary: string,
+  args: string[],
+  imagePreviews = false,
+  admittedChild?: ChildProcessWithoutNullStreams,
+): Promise<void> {
+  if (currentWrites) throw new Error("A database writer is already active.");
+  const writer = new AsyncDatabaseWrites(dbPath, binary, args, imagePreviews, admittedChild);
+  currentWrites = writer;
+  try {
+    await writer.waitUntilReady();
+  } catch (error) {
+    await writer.abortStartup();
+    if (currentWrites === writer) currentWrites = null;
+    throw error;
+  }
 }
 
 export function getAsyncDatabaseWrites(): AsyncDatabaseWrites | null {
+  if (currentWrites?.required && !currentWrites.isReady)
+    throw new Error("Native host unavailable. Refusing to switch database writers.");
   return currentWrites?.isReady ? currentWrites : null;
 }
 
-export type AsyncDatabaseOpRouting<T> =
-  | { readonly routed: true; readonly result: T }
-  | { readonly routed: false };
-
-/**
- * Run one `poracode-hostdb-writer --serve` op when a writer child is active.
- * `routed: false` means no writer owns this database (in-memory and test
- * databases), so callers keep their synchronous SQLite path as fallback.
- */
-export async function tryExecuteAsyncDatabaseOp<T>(
-  op: string,
-  params: Record<string, unknown>,
-): Promise<AsyncDatabaseOpRouting<T>> {
-  const writer = getAsyncDatabaseWrites();
-  if (!writer) return { routed: false };
-  return { routed: true, result: await writer.executeOp<T>(op, params) };
-}
-
-/**
- * Read the newest transcript slice whose stored text fits `maxChars` through
- * the Rust writer. Null when no writer child is active (in-memory or test
- * databases), so callers keep the unbounded TypeScript read as a fallback.
- */
-export async function readBoundedTranscript(
-  threadId: string,
-  maxChars: number,
-): Promise<BoundedTranscriptResult | null> {
-  const writer = getAsyncDatabaseWrites();
-  if (!writer) return null;
-  return writer.executeOp<BoundedTranscriptResult>("read_bounded_transcript", {
-    threadId,
-    maxChars,
-  });
-}
-
 export function isAsyncDatabaseWritesReady(): boolean {
-  return currentWrites?.isReady === true;
+  return getAsyncDatabaseWrites() !== null;
 }
 
 export function releaseAsyncDatabaseWritesSync(): void {

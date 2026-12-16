@@ -1,9 +1,16 @@
-import { createHash, randomBytes } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { RemoteHttpError } from "../auth";
 
-export const PLAYBACK_GRANT_TTL_MS = 120_000;
-const MAX_PLAYBACK_GRANTS = 256;
-const MAX_SESSION_PLAYBACK_GRANTS = 32;
+export interface PlaybackReply {
+  ok: true;
+  key?: string;
+  ticket?: string;
+  expiresAtMs?: number;
+  sessionId?: string;
+}
+export interface PlaybackAuthority {
+  playback(input: Record<string, unknown>): Promise<PlaybackReply>;
+}
 
 interface PlaybackGrant<T> {
   readonly value: T;
@@ -19,34 +26,59 @@ interface PlaybackGrant<T> {
   readonly onRetire?: () => void;
 }
 
-/** Volatile hashed grants. Retirement also stops transfers already using the grant. */
+/** Rust owns ticket admission. Keep only the process-local stream handles, values and abort deadlines here. */
 export class PlaybackGrants<T> {
   private readonly grants = new Map<string, PlaybackGrant<T>>();
 
-  issue(
+  private readonly storeId = randomUUID();
+  private readonly issuing = new Set<{ sessionId: string }>();
+  constructor(private readonly authority: PlaybackAuthority) {}
+  private async request(action: string, input: Record<string, unknown>) {
+    const result = await this.authority.playback({ ...input, storeId: this.storeId, action });
+    if (result?.ok !== true) throw this.invalid();
+    return result;
+  }
+  // Cleanup cannot delay aborting a local stream. Orphans in a disconnected
+  // owner remain bounded by its deadlines and cannot resolve a local value.
+  private drop(action: "retire" | "unhold", key: string) {
+    void this.request(action, { key }).catch((error: unknown) =>
+      console.warn("[media] grant cleanup failed", error),
+    );
+  }
+  async issue(
     value: T,
     sessionId: string,
-    sessionExpiresAtMs: number,
+    authorityExpiresAtMs: number,
     onRetire?: () => void,
-    admissionExpiresAtMs = Number.POSITIVE_INFINITY,
-  ): { ticket: string; expiresAt: string } {
-    this.prune();
-    if (
-      this.grants.size >= MAX_PLAYBACK_GRANTS ||
-      [...this.grants.values()].filter((entry) => entry.sessionId === sessionId).length >=
-        MAX_SESSION_PLAYBACK_GRANTS
-    ) {
-      throw new RemoteHttpError("media_grants_busy", "Too many media previews are open.", 429);
+    admissionExpiresAtMs?: number,
+  ) {
+    const pending = { sessionId };
+    let cancelled = false;
+    this.issuing.add(pending);
+    let result: PlaybackReply;
+    try {
+      result = await this.request("issue", {
+        sessionId,
+        authorityExpiresAtMs,
+        admissionExpiresAtMs,
+      });
+    } finally {
+      cancelled = !this.issuing.delete(pending);
     }
-    const hardAuthorityExpiresAtMs = sessionExpiresAtMs;
-    const expiresAtMs = Math.min(
-      Date.now() + PLAYBACK_GRANT_TTL_MS,
-      hardAuthorityExpiresAtMs,
-      admissionExpiresAtMs,
-    );
-    if (expiresAtMs <= Date.now()) throw this.invalid();
-    const ticket = `pc_media_${randomBytes(32).toString("base64url")}`;
-    const key = this.key(ticket);
+    const { key, ticket, expiresAtMs } = result;
+    if (
+      !ticket ||
+      !key ||
+      key !== this.key(ticket) ||
+      !expiresAtMs ||
+      expiresAtMs <= Date.now() ||
+      cancelled ||
+      result.sessionId !== sessionId
+    ) {
+      if (key) this.drop("retire", key);
+      throw this.invalid();
+    }
+    const hardAuthorityExpiresAtMs = authorityExpiresAtMs;
     const entry: PlaybackGrant<T> = {
       value,
       sessionId,
@@ -67,7 +99,10 @@ export class PlaybackGrants<T> {
    * expiry. Without holds, or at hard expiry, retirement is immediate.
    */
   private arm(key: string, atMs: number) {
-    const timer = setTimeout(() => this.expire(key), Math.max(0, atMs - Date.now()));
+    const timer = setTimeout(
+      () => this.expire(key),
+      Math.min(2_147_483_647, Math.max(0, atMs - Date.now())),
+    );
     timer.unref();
     return timer;
   }
@@ -91,20 +126,22 @@ export class PlaybackGrants<T> {
     entry.timer = this.arm(key, next);
   }
 
-  read(ticket: string): { value: T; sessionId: string; signal: AbortSignal; expiresAtMs: number } {
-    const key = this.key(ticket);
+  private live(key: string) {
     const entry = this.grants.get(key);
     if (!entry) throw this.invalid();
-    if (entry.hardAuthorityExpiresAtMs <= Date.now()) {
-      this.retire(key);
-      throw this.invalid();
-    }
     if (entry.expiresAtMs <= Date.now()) {
-      // A held stream survives admission expiry; only unheld grants retire.
-      if (entry.holds > 0) throw this.invalid();
-      this.retire(key);
+      this.expire(key);
       throw this.invalid();
     }
+    return entry;
+  }
+
+  async read(ticket: string) {
+    const key = this.key(ticket);
+    const entry = this.live(key);
+    const reply = await this.request("read", { ticket });
+    if (reply.key !== key || reply.sessionId !== entry.sessionId || this.live(key) !== entry)
+      throw this.invalid();
     return {
       value: entry.value,
       sessionId: entry.sessionId,
@@ -118,15 +155,26 @@ export class PlaybackGrants<T> {
    * Does not extend admission: new reads/renews still refuse at expiresAtMs.
    * The returned release is idempotent; the last release after expiry retires.
    */
-  hold(ticket: string): () => void {
+  async hold(ticket: string) {
     const key = this.key(ticket);
-    const entry = this.grants.get(key);
-    if (!entry || entry.expiresAtMs <= Date.now()) throw this.invalid();
+    const entry = this.live(key);
+    const reply = await this.request("hold", { ticket });
+    if (
+      reply.key !== key ||
+      reply.sessionId !== entry.sessionId ||
+      this.grants.get(key) !== entry ||
+      entry.expiresAtMs <= Date.now()
+    ) {
+      this.drop("unhold", key);
+      throw this.invalid();
+    }
     entry.holds += 1;
     let released = false;
     return () => {
       if (released) return;
       released = true;
+      if (this.grants.get(key) !== entry) return;
+      this.drop("unhold", key);
       entry.holds = Math.max(0, entry.holds - 1);
       if (entry.holds === 0 && this.grants.get(key) === entry && entry.expiresAtMs <= Date.now())
         this.retire(key);
@@ -134,22 +182,33 @@ export class PlaybackGrants<T> {
   }
 
   /** The caller must revalidate authority and value before renewing. Never resurrect a retired grant. */
-  renew(
+  async renew(
     ticket: string,
     sessionId: string,
     authorityExpiresAtMs: number,
-    admissionExpiresAtMs = Number.POSITIVE_INFINITY,
-  ): { ticket: string; expiresAt: string } {
-    const grant = this.read(ticket);
-    if (grant.sessionId !== sessionId) throw this.invalid();
-    const expiresAtMs = Math.min(
-      Date.now() + PLAYBACK_GRANT_TTL_MS,
+    admissionExpiresAtMs?: number,
+  ) {
+    const key = this.key(ticket);
+    const entry = this.live(key);
+    if (entry.sessionId !== sessionId) throw this.invalid();
+    const {
+      key: confirmed,
+      expiresAtMs,
+      sessionId: owner,
+    } = await this.request("renew", {
+      ticket,
+      sessionId,
       authorityExpiresAtMs,
       admissionExpiresAtMs,
-    );
-    if (!Number.isFinite(expiresAtMs) || expiresAtMs <= Date.now()) throw this.invalid();
-    const key = this.key(ticket);
-    const entry = this.grants.get(key)!;
+    });
+    if (
+      confirmed !== key ||
+      owner !== sessionId ||
+      !expiresAtMs ||
+      expiresAtMs <= Date.now() ||
+      this.live(key) !== entry
+    )
+      throw this.invalid();
     clearTimeout(entry.timer);
     entry.expiresAtMs = expiresAtMs;
     entry.hardAuthorityExpiresAtMs = authorityExpiresAtMs;
@@ -167,26 +226,27 @@ export class PlaybackGrants<T> {
   }
 
   revokeSession(sessionId: string): void {
+    for (const pending of this.issuing)
+      if (pending.sessionId === sessionId) this.issuing.delete(pending);
     for (const [key, entry] of this.grants) if (entry.sessionId === sessionId) this.retire(key);
   }
 
   clear(): void {
+    this.issuing.clear();
     for (const key of this.grants.keys()) this.retire(key);
-  }
-
-  private prune(): void {
-    // Reuses the same hold-aware expiry: a held in-flight transfer is never
-    // force-retired just because a new grant was issued.
-    for (const key of this.grants.keys()) this.expire(key);
   }
 
   private retire(key: string): void {
     const entry = this.grants.get(key);
     if (!entry) return;
     this.grants.delete(key);
+    this.drop("retire", key);
     clearTimeout(entry.timer);
-    entry.onRetire?.();
-    entry.controller.abort();
+    try {
+      entry.onRetire?.();
+    } finally {
+      entry.controller.abort();
+    }
   }
 
   private key(ticket: string): string {

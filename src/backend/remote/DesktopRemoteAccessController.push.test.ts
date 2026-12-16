@@ -1,5 +1,4 @@
-import { mkdtempSync, readFileSync, rmSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { defaultSharedSettings, type SharedSettings } from "@/shared/settings";
@@ -9,11 +8,12 @@ import type {
 } from "@/host/remote/RemoteAccessServer";
 import type { SendPush } from "@/host/remote/push/pushGateway";
 import { DEFAULT_REMOTE_ACCESS_PORT } from "@/host/remote/config";
+import { useNativeRemoteProfile as createNativeRemoteProfile } from "@/host/remote/nativeRemoteProfile.testFixtures";
 import { preferredRemoteAccessPort } from "@/host/remote/remoteAccessPortMemory";
 import {
   PushRegistrationStore,
   pushRegistrationsFilePath,
-} from "@/host/remote/push/PushRegistrationStore";
+} from "@/host/remote/push/PushRegistrationStore.testFixtures";
 
 const h = vi.hoisted(() => ({
   settings: {} as SharedSettings,
@@ -45,19 +45,38 @@ vi.mock("@/host/remote/config", async (importOriginal) => ({
   remoteForwardBaseUrl: () => undefined,
   resolveRemoteAccessPort: h.resolvePort,
 }));
+vi.mock("@/host/remote/portForward/forwardOriginSecret", () => ({
+  readOrCreateForwardOriginSecret: async () => "A".repeat(43),
+}));
+vi.mock("@/host/remote/remoteAccessPortMemory", async (original) => {
+  const ports = new Map<string, number>();
+  return {
+    ...(await original<typeof import("@/host/remote/remoteAccessPortMemory")>()),
+    preferredRemoteAccessPort: async (root: string, host: string) =>
+      ports.get(root + "|" + host) ??
+      (await import("@/host/remote/config")).DEFAULT_REMOTE_ACCESS_PORT,
+    rememberRemoteAccessPort: async (root: string, host: string, port: number) => {
+      ports.set(root + "|" + host, port);
+    },
+  };
+});
 vi.mock("@/host/remote/identity", () => ({
   readOrCreateRemoteAccessIdentity: () => ({ desktopId: "fixture-host", label: "Fixture" }),
 }));
-vi.mock("@/host/remote/auth", async (importOriginal) => ({
-  ...(await importOriginal<typeof import("@/host/remote/auth")>()),
-  createPersistentRemoteAuthStore: () => ({}),
+vi.mock("@/host/remote/server/auditLog", async (original) => ({
+  ...(await original<typeof import("@/host/remote/server/auditLog")>()),
+  createRemoteAuditLog: () => ({ record: vi.fn<() => void>(), rotate: vi.fn<() => void>() }),
 }));
+vi.mock("@/host/remote/managedAuth", () => ({ ManagedRemoteAuth: { open: async () => ({}) } }));
+vi.mock("@/host/remote/managedRoutes", () => ({ bindRemoteManagedRoutes: async () => undefined }));
 vi.mock("@/host/remote/portForward/portForwarding", () => ({
   createPortForwarding: () => ({ gateway: {}, proxy: {}, dispose() {} }),
 }));
 vi.mock("@/host/remote/RemoteBrowserGateway", () => ({ RemoteBrowserGateway: class {} }));
 vi.mock("@/host/remote/push", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/host/remote/push")>()),
+  PushRegistrationStore: (await import("@/host/remote/push/PushRegistrationStore.testFixtures"))
+    .PushRegistrationStore,
   createPushGateway: () => h.sendPush,
 }));
 vi.mock("@/host/remote/tailscale", () => ({
@@ -102,7 +121,8 @@ import {
   type DesktopRemoteAccessController,
 } from "./DesktopRemoteAccessController";
 
-const fixtures: Array<{ root: string; controller: DesktopRemoteAccessController }> = [];
+const fixtures: Array<{ controller: DesktopRemoteAccessController }> = [];
+const profileDir = createNativeRemoteProfile();
 
 beforeEach(() => {
   h.settings = { ...defaultSharedSettings, remotePushEnabled: true };
@@ -115,15 +135,14 @@ beforeEach(() => {
 });
 
 afterEach(async () => {
-  for (const { root, controller } of fixtures.splice(0)) {
+  for (const { controller } of fixtures.splice(0)) {
     await controller.dispose().catch(() => {});
-    rmSync(root, { recursive: true, force: true });
   }
   vi.restoreAllMocks();
 });
 
 async function fixture() {
-  const root = mkdtempSync(join(tmpdir(), "poracode-desktop-push-drain-"));
+  const root = profileDir();
   const controller = createDesktopRemoteAccessController({
     appVersion: "fixture",
     channel: "stable",
@@ -132,6 +151,7 @@ async function fixture() {
     truncateThreadRuntime: vi.fn<NonNullable<RemoteAccessServerOptions["truncateThreadRuntime"]>>(),
     dispatchThreadCommand: () => false,
     settingsWrites: {
+      readSettings: () => h.settings,
       commitCompatPatch: async (patch) => {
         const merged = { ...h.settings } as Record<string, unknown>;
         for (const [key, value] of Object.entries(patch)) {
@@ -178,14 +198,14 @@ async function fixture() {
     gitStateService: {} as never,
     updates: {} as never,
   });
-  fixtures.push({ root, controller });
+  fixtures.push({ controller });
   await controller.setEnabled(true);
   const registration = {
     deviceId: "fixture-device",
     platform: "android" as const,
     deviceToken: "synthetic-token",
   };
-  h.servers[0]!.options.pushRegistrations!.upsert(registration);
+  await h.servers[0]!.options.pushRegistrations!.upsert(registration);
   const delivery = Promise.withResolvers<Awaited<ReturnType<SendPush>>>();
   h.sendPush.mockImplementation(() => delivery.promise);
   controller.handleSupervisorEvent({
@@ -211,7 +231,7 @@ it("restarts the enabled listener on the port its paired clients know", async ()
   await value.controller.setEnabled(true);
 
   expect(h.resolvePort).toHaveBeenLastCalledWith(expect.objectContaining({ preferredPort: 43123 }));
-  expect(preferredRemoteAccessPort(value.root, "127.0.0.1")).toBe(43123);
+  expect(await preferredRemoteAccessPort(value.root, "127.0.0.1")).toBe(43123);
 });
 
 it.each(["final-stop", "disabled-before-stop"])(

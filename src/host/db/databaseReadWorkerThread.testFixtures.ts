@@ -1,9 +1,12 @@
 import { appendFileSync, existsSync, writeFileSync } from "node:fs";
 import { parentPort, workerData } from "node:worker_threads";
 import { getSqlite, initReadOnlyDatabase } from "./connection";
-import { executeDatabaseRead, type DatabaseReadOperation } from "./databaseReadOperations";
+import {
+  executeDatabaseRead,
+  type DatabaseReadOperation,
+} from "./databaseReadOperations.testFixtures";
 import { encodeDatabaseReadFailure } from "./databaseReadErrors";
-import { DATABASE_READ_WORKER_PROTOCOL_VERSION } from "./databaseReadProtocol";
+import { DATABASE_READ_WORKER_PROTOCOL_VERSION } from "./databaseReadWorkerProtocol.testFixtures";
 
 export function startDatabaseReadWorkerThreadFixture(): void {
   initReadOnlyDatabase(workerData.dbPath);

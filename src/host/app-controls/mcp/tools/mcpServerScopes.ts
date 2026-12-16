@@ -116,7 +116,7 @@ export async function editScope(
     return;
   }
   const project = requireProject(ctx, scope.projectId);
-  ctx.updateProject({ ...project, mcpServers: compute(project.mcpServers ?? []) });
+  await ctx.updateProject({ ...project, mcpServers: compute(project.mcpServers ?? []) }, project);
 }
 
 export function scopeLocation(ctx: AppControlsToolContext, scope: McpScope) {

@@ -1,7 +1,7 @@
 {
   "version": 1,
   "agentKind": "grok",
-  "pluginVersion": "1.2.0",
+  "pluginVersion": "1.2.1",
   "eventSource": "hookEventName",
   "eventNormalize": "lowercase",
   "sessionId": ["sessionId", "session_id"],

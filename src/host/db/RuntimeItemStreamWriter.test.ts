@@ -8,10 +8,14 @@ import {
   createClosedDatabaseTemplate,
   type ClosedDatabaseTemplate,
 } from "./migratedDatabase.testFixtures";
-import { dbUpsertProject, dbUpsertThread } from "./projectsThreads";
+import { dbUpsertThread } from "./threadWrites.testFixtures";
+import { dbUpsertProject } from "./projectWrites.testFixtures";
 import { dbReplaceThreadRuntimeItems } from "./runtimeItems";
-import { dbGetThreadRuntimeItemCommitted } from "./runtimeItemRead";
-import { applyThreadRuntimeEventsNow, resetRuntimeItemsWriterCache } from "./runtimeItemsWriter";
+import { dbGetThreadRuntimeItemCommitted } from "./runtimeItemRead.testFixtures";
+import {
+  applyThreadRuntimeEventsNow,
+  resetRuntimeItemsWriterCache,
+} from "./runtimeItemsWriter.testFixtures";
 import { nativeBindingEnv, sqliteAvailable, testThread } from "./runtimeItems.testFixtures";
 import { applyLegacyStreamEvents } from "./RuntimeLegacyStreamWriter.testFixtures";
 

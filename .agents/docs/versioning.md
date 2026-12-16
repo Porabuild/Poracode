@@ -159,11 +159,11 @@ back to local probes or deterministic tinted monograms when absent.
   - Mirrored copies / consumers: Electron windows and web/PWA use device-local storage; host/native formats stay unchanged
   - Old artifacts: V2 uses a separate metadata namespace for client asset references. Retain v1 payloads with fingerprint-bound migration markers; future records are preserved. Submission snapshots and close journals retain unconfirmed content. Format 1 asset records at or below the single-request limit stay `{...metadata, data: Uint8Array}`. Larger records store `{...metadata, blob: Blob}` at the same format version; older apps abort that shape and fail closed, so the format is not bumped.
 - **SQLite application database**
-  - Version constant: `src/host/db/migrations.ts` `DATABASE_MIGRATIONS`, `LATEST_SCHEMA_VERSION` (derived from the last migration)
+  - Version constant: `src/host/db/databaseRegistry.ts` `DATABASE_REGISTRY`, `LATEST_SCHEMA_VERSION` (derived from the last migration)
   - Mirrored copies / consumers: Desktop, headless, and SSH owners share the registry
   - Old artifacts: Append ordered migrations; never rewrite published ones. Forward-only migrations make older binaries refuse the DB. Migration 76–77 add Poracode memory tables and cross-environment sync tombstones; older builds refuse that schema version.
 - **Database registry digest**
-  - Version constant: `src/host/db/migrations.ts` `DATABASE_REGISTRY_DIGEST_FORMAT_VERSION` (1), `DATABASE_REGISTRY_DIGEST_MAGIC`, `BASE_SCHEMA_DDL_SHA256`; canonical text is `registry/v1` + ordered `migration<TAB>version<TAB>name<TAB>rollback` lines + one LF
+  - Version constant: `src/host/db/databaseRegistry.ts` `DATABASE_REGISTRY_DIGEST_FORMAT_VERSION` (1), `DATABASE_REGISTRY_DIGEST_MAGIC`, `BASE_SCHEMA_DDL_SHA256`; canonical text is `registry/v1` + ordered `migration<TAB>version<TAB>name<TAB>rollback` lines + one LF
   - Mirrored copies / consumers: TypeScript digest tests; `native/hostdb-shadow` writer probe (`--print-registry`); live `native/hostdb-writer` (`PINNED_REGISTRY_DIGEST`)
   - Old artifacts: Any registry entry, base-DDL text, or format change invalidates the digest and requires a new digest format version. The base DDL lives in `src/host/db/baseSchema.ts` and is mirrored into `native/hostdb-writer/src/base_schema.rs`; the Rust writer must reproduce the exact canonical text and digest before it may migrate or write a copy.
 - **Writer-handoff transition journal**
@@ -299,7 +299,7 @@ back to local probes or deterministic tinted monograms when absent.
   - Mirrored copies / consumers: Desktop and standalone remote-access startup
   - Old artifacts: Missing or malformed means the default port is preferred; a future version is ignored and never overwritten.
 - **Host root layout and activation**
-  - Version constant: `src/backend/ownership/hostRootPaths.ts` `HOST_ROOT_LAYOUT_VERSION` (1), `HOST_ROOT_LAYOUT_VERSION_CREDENTIAL_FENCE` (2); `hostRootManifest.ts` `HOST_ACTIVATION_MANIFEST_VERSION`; `host-root.json` (`layoutVersion: 1                                                                                                   | 2`)
+  - Version constant: `src/backend/ownership/hostRootPaths.ts` `HOST_ROOT_LAYOUT_VERSION` (1), `HOST_ROOT_LAYOUT_VERSION_CREDENTIAL_FENCE` (2); `hostRootManifest.ts` `HOST_ACTIVATION_MANIFEST_VERSION`; `host-root.json` (`layoutVersion: 1 | 2`)
   - Mirrored copies / consumers: `activationHostRoot.ts` `HOST_ACTIVATION_RECORD_VERSION`
   - Old artifacts: `layoutVersion: 1 | 2`: 2 is the credential-migration old-reader fence published only by the credential-migration cutover (dropped last on rollback), so a v1-only reader rejects it before any key creation or data write. Unknown layouts and future activation versions are refused loudly, never upgraded in place.
 - **Host lease and data fence**
@@ -673,10 +673,10 @@ Custom native ACP registration uses closed local admin v16 (HOST_ADMIN_V16_VERSI
   - Version constant: `src/renderer/hostTransport/types.ts` `HOST_TRANSPORT_VERSION`, `PREVIOUS_HOST_TRANSPORT_VERSION`
   - Mirrored copies / consumers: In-process `HostTransport` implementations
   - Old artifacts: Bump when the request or subscribe contract changes.
-- **Database read worker**
-  - Version constant: `src/host/db/databaseReadVersion.ts` `DATABASE_READ_WORKER_PROTOCOL_VERSION`
-  - Mirrored copies / consumers: Desktop/headless host pool and packaged read process; server manifest captures its code closure
-  - Old artifacts: Exact initialization and response versions; stale workers are refused before serving data.
+- **Database read parity fixtures**
+  - Version constant: `src/host/db/databaseReadVersion.testFixtures.ts` `DATABASE_READ_WORKER_PROTOCOL_VERSION`
+  - Mirrored copies / consumers: Test-only SQLite parity and timeout workers
+  - Old artifacts: Fixtures reject stale initialization and response versions. Managed hosts use the native reader.
 - **Native hostd ready line and framed IPC**
   - Version constant: `native/hostd/src/framed_ipc.rs` `FRAMED_IPC_PROTOCOL_VERSION` (1) mirrors `src/shared/ipc/transport/framedIpcTransport.ts`; ready stdout JSON adds `custody` (`hostRootId`, `fencingEpoch`) and optional `framedIpc` (`transport: tcp`, host, port)
   - Mirrored copies / consumers: `native/hostd` stdout consumer; framed IPC peers
@@ -767,7 +767,7 @@ Custom native ACP registration uses closed local admin v16 (HOST_ADMIN_V16_VERSI
   - Old artifacts: Never rename or reuse; previously served origins stay reserved.
 - **CLI hook event protocol**
   - Version constant: `src/shared/contracts/agentEvent.ts` `PROTOCOL_VERSION`, `MIN_PROTOCOL_VERSION`
-  - Mirrored copies / consumers: `src/supervisor/agents/plugin/forward-runtime/poracode-hook-runtime.mjs`, OpenCode forwarder, `src/supervisor/runtime/hookIngress.ts`, WSL bridge
+  - Mirrored copies / consumers: `native/poracode-hook/src/lib.rs`, OpenCode forwarder, `src/supervisor/runtime/hookIngress.ts`, WSL bridge
   - Old artifacts: Raise the minimum only when deliberately dropping compatibility.
 - **Chrome sidebar bootstrap**
   - Version constant: `src/shared/chromeSidebarProtocol.ts` `CHROME_SIDEBAR_PROTOCOL_VERSION`; `chrome-extension/manifest.json` `version`
@@ -849,11 +849,8 @@ Custom native ACP registration uses closed local admin v16 (HOST_ADMIN_V16_VERSI
   - Version constant: `native/locked-computer-use/src/lcu_logic.h` `LCU_PROTOCOL_VERSION` (v1: `CONSUME 1`, `ALLOW 1 …`, `DENY 1 …`)
   - Mirrored copies / consumers: Helper `native/computer-use-helper/src/backend/macos/locked_use/socket.rs`; installed plug-in bundles
   - Old artifacts: Closed v1. The plug-in denies any other version, malformed or oversized line; the helper answers unknown requests with a `DENY`. A new version needs a new request verb version and must keep denying on mismatch, because an installed plug-in outlives app updates.
-
-### Deployed helpers and plugins
-
 - **WSL bridge**
-  - Version constant: `src/supervisor/wsl/bridge/bridge.mjs` `BRIDGE_VERSION`
+  - Version constant: `native/wslexec/src/bridge.rs` `BRIDGE_VERSION` and `src/supervisor/wsl/bridge/nativeLaunch.ts` `NATIVE_BRIDGE_VERSION`
   - Mirrored copies / consumers: Hook `PROTOCOL_VERSION` inside the bridge
   - Old artifacts: Bump on every behavior, endpoint, auth, or wire change so deployed copies are replaced.
 - **WSL staging worker**
@@ -873,33 +870,33 @@ Custom native ACP registration uses closed local admin v16 (HOST_ADMIN_V16_VERSI
   - Mirrored copies / consumers: `scripts/prepare-mcp-relay.mjs`, `resources/wsl-helpers/mcp-relay/<target>/poracode-mcp-relay` + `manifest.json`, `McpToolFilterService.ts` native & per-arch WSL selection
   - Old artifacts: Staging runs `--hello` and refuses a binary whose `relayConfigVersion` differs from the client constant or whose `probe` capability is not `true`; the binary fails closed on unknown config versions before connecting, and `McpProbeService` requires `probe: true` in the staged manifest before invoking `--probe`. `McpToolFilterService` requires `manifest.json` `helperVersion >= 0.3.0` for every mode — the native binary handles `stdio`, `http`, `https:`, and legacy `sse` (plus filtering, schema proxying, and `isolateConnectionFailures`) natively and the JS fallback (`mcp-{relay,stdio,filter}.mjs`) is deleted, so a missing or `< 0.3.0` binary fails closed; a WSL distro selects `linux-{x64,arm64}` from its probed `uname -m` and fails closed when that arch was not staged or the arch probe fails. The runtime trusts only `helperVersion` for selection, but every envelope version is revalidated by the binary before connecting, so a mismatched manifest/binary pair fails closed instead of running an unknown protocol.
 - **Native Git helper**
-  - Version constant: `src/supervisor/git/gitNativeHelperProtocol.ts` `GIT_HELPER_PROTOCOL_VERSION` (5), `GIT_HELPER_MINIMUM_HELPER_VERSION` (`0.7.0`), and `native/git-helper/src/protocol.rs` `GIT_HELPER_PROTOCOL_VERSION`; crate version `0.7.1`
+  - Version constant: `src/supervisor/git/gitNativeHelperProtocol.ts` `GIT_HELPER_PROTOCOL_VERSION` (6), `GIT_HELPER_MINIMUM_HELPER_VERSION` (`0.8.0`), and `native/git-helper/src/protocol.rs` `GIT_HELPER_PROTOCOL_VERSION` (6); crate version `0.8.1`
   - Mirrored copies / consumers: `scripts/prepare-git-helper.mjs`, `resources/wsl-helpers/git-helper/<target>/poracode-git-helper`, `gitNativeHelperClient.ts`, `gitExecWorkerClient.ts`, `projectWatcherClient.ts`
-  - Old artifacts: v5 adds the `checkpoint` request (one in-process libgit2 snapshot replacing the temporary-index subprocess chain) and bumps the minimum helper version to `0.7.0`; `0.7.1` keeps wire protocol 5 and minimum version `0.7.0` while switching `poracode-git-helper` and its `libgit2` allocator/limits to `mimalloc`, capping global `statusBatch` concurrency, proactively sweeping expired search caches, and retiring idle `--serve-v3` and `--exec-v1` daemons from the client. Staging runs `--hello` and refuses a binary whose `protocolVersion` differs from the client constant or whose `helperVersion` differs from the crate version; `--serve-v3`, `--watch-v3`, and `--exec-v1` fail closed on unknown flags or mismatched envelopes; `--exec-v1` retires `gitExecWorker.ts` and `--watch-v3` retires `projectWatcherWorker.ts`. Status/listing/search/checkpoint callers fall back to TypeScript; watcher failures resubscribe active scopes on a replacement native helper, with no supervisor filesystem callbacks.
+  - Old artifacts: v5 added the `checkpoint` request (one in-process libgit2 snapshot replacing the temporary-index subprocess chain); v6 bumps `GIT_HELPER_PROTOCOL_VERSION` to `6` and `GIT_HELPER_MINIMUM_HELPER_VERSION` to `0.8.0`; `0.8.1` keeps wire protocol 6 and minimum version `0.8.0` while switching `poracode-git-helper` and its `libgit2` allocator/limits to `mimalloc`, capping global `statusBatch` concurrency, proactively sweeping expired search caches, and adding configurable idle daemon exit (`PORACODE_GIT_HELPER_IDLE_EXIT_MS`). Staging runs `--hello` and refuses a binary whose `protocolVersion` differs from the client constant; `--serve-v3`, `--watch-v3`, and `--exec-v1` fail closed on unknown flags or mismatched envelopes; `--exec-v1` retires `gitExecWorker.ts` and `--watch-v3` retires `projectWatcherWorker.ts`. Status/listing/search/checkpoint callers fall back to TypeScript; watcher failures resubscribe active scopes on a replacement native helper, with no supervisor filesystem callbacks.
 - **Native WSL filesystem service**
-  - Version constant: `src/supervisor/wsl/wslfs/protocol.ts` `WSLFS_PROTOCOL_VERSION` (1) and `native/wslfs/src/protocol.rs` `WSLFS_PROTOCOL_VERSION`
+  - Version constant: `src/supervisor/wsl/wslfs/protocol.ts` `WSLFS_PROTOCOL_VERSION` (2) and `native/wslfs/src/protocol.rs` `WSLFS_PROTOCOL_VERSION` (2)
   - Mirrored copies / consumers: `scripts/prepare-wslfs.mjs`, `resources/wsl-helpers/wslfs/<target>/poracode-wslfs` + `manifest.json`, `src/supervisor/wsl/wslfs/client.ts`
-  - Old artifacts: The binary fails closed with `EPROTOCOL` on a mismatched envelope `protocolVersion`; the client pins the distro unsupported and every filesystem verb falls back to the bridge. Verbs absent from a protocol revision return `EUNIMPLEMENTED` and likewise fall back per request.
+  - Old artifacts: The binary fails closed with `EPROTOCOL` on a mismatched envelope `protocolVersion`; the client pins the distro unsupported and every filesystem verb falls back to the `poracode-wslexec` bridge. Verbs absent from a protocol revision return `EUNIMPLEMENTED` and likewise fall back per request.
 - **Native WSL execution custody service**
   - Version constant: `src/supervisor/wsl/wslexec/protocol.ts` `WSLEXEC_PROTOCOL_VERSION`/`WSLEXEC_PROTOCOL_VERSION_V2` (v1 frozen, v2 continuity) and `native/wslexec/src/protocol.rs` `WSLEXEC_PROTOCOL_VERSION`; `src/supervisor/wsl/wslexec/recovery.ts` `WSL_EXECUTION_AUTHORITY_REQUEST` (`wsl-execution-authority-v1`, `WSL_RECOVERY_PROTOCOL_VERSION` 1)
   - Mirrored copies / consumers: `scripts/prepare-wslexec.mjs`, `resources/wsl-helpers/wslexec/<target>/poracode-wslexec` + `manifest.json`, `src/supervisor/wsl/wslexec/client.ts`, `clientV2.ts`, `supervisorRuntime.ts`
   - Old artifacts: The binary fails closed on a mismatched envelope `protocolVersion`; the client pins the distro unsupported and controlled WSL terminal execution keeps its honest refusal. Re-adoption and output durability do not exist in v1: a daemon death retires every execution it owned, and the host surfaces the loss rather than reconnecting. `wsl-execution-authority-v1` is a closed internal supervisor IPC request; older supervisors reject it before effects.
-- **Native Windows executor (`execd`)**
+- **Native executor (`execd`)**
   - Version constant: `src/shared/contracts/execd.ts` `EXECD_PROTOCOL_VERSION` (1), `EXECD_SERVICE_PROTOCOL_VERSION` (5), `EXECD_SERVICE_HELPER_VERSION` (`0.5.0`); `src/shared/contracts/execdArtifact.ts` `EXECD_MANIFEST_VERSION` (1); `native/execd/src/protocol.rs`
   - Mirrored copies / consumers: `scripts/prepare-execd.mjs`, staged `execd-v1.exe` + `manifest.json`, `src/supervisor/pty/execdExecutorService.ts`, `execdWindowsPty.ts`, `src/shared/execdControl.ts`
-  - Old artifacts: Independently staged executor (Windows service plus POSIX PTY custody on macOS/Linux). `execd` v5 (service protocol 5, helper `0.5.0`) requires a fresh authenticated named-pipe service with stream write-back continuity (acknowledgements, high-water re-adoption, final records); older protocol/helper versions or mismatched manifests are refused before launch rather than migrated or re-adopted.
+  - Old artifacts: Independently staged executor (Windows service plus POSIX PTY custody on macOS/Linux). `execd` v5 (service protocol 5, helper `0.5.0`) requires a fresh authenticated named-pipe service with stream write-back continuity (acknowledgements, high-water re-adoption, final records); older protocol/helper versions or mismatched manifests are refused before launch rather than migrated or re-adopted. `ExecdExecutorService` enables binary PTY framing via `PORACODE_EXECD_BINARY_FRAMING=1` (NDJSON remains fallback for older peers). The independent stdio PTY bridge treats a signal-free kill frame as retirement. Stage the matching helper with the launcher. Explicit signals and service protocol 5 are unchanged.
 - **Native host DB writer (`poracode-hostdb-writer`)**
-  - Version constant: `native/hostdb-writer` crate version/`--hello` `helperVersion` (`0.2.0`) & `PROTOCOL_VERSION` (1); `--hello` reports `latestSchemaVersion` and `registryDigest`
-  - Mirrored copies / consumers: `native/hostdb-writer/src/main.rs` (`--hello`, `--migrate`, NDJSON `--serve` over stdio), Slice 5c migration engine + all 6 write clusters (Slices 5c–5e, Clusters 1–6); `scripts/prepare-hostdb-writer.mjs`, staged `resources/hostdb-writer/<target>/poracode-hostdb-writer` + `manifest.json` (`formatVersion` 1), `src/host/db/asyncWrites.ts` (live `--serve` runtime-event writes)
-  - Old artifacts: Protocol 1 is the first writer protocol (current helper `0.2.0`, protocol `1`); all 6 write clusters from Slices 5c–5e write through it. Live `AsyncDatabaseWrites` (`apply_runtime_event_batches` / `apply_thread_runtime_events`) writes through it, retiring `databaseWriteWorker.ts`. Unknown/future `protocolVersion` or a mismatched registry digest refuses before effects rather than migrating or downgrading; staging verifies `--hello` and the `resources/hostdb-writer/` manifest before the live `--serve` writer path may use it.
+  - Version constant: `native/hostdb-writer` crate version/`--hello` `helperVersion` (`0.2.0`) & `PROTOCOL_VERSION` (1); `--hello` reports `latestSchemaVersion` (`84`) and `registryDigest` · narrow catalog edits use `catalog_intent_v2`, `catalog_thread_edit`, `catalog_thread_patch`, `catalog_archive_threads`, `register_project`, `patch_project`, `catalog_save_thread` (including atomic import staging with an incarnation receipt), `reconcile_worktree_links`, `session_import_pending`, `settle_session_import`, `cross_host_grants`, `experiment_snapshot`, `experiment_intent` and `profile_snapshot` (older helpers refuse before mutation, unchanged schema); `PROJECT_ICON_CACHE_KEY` (`project-icon-cache:v1`)
+  - Mirrored copies / consumers: `native/hostdb-writer/src/main.rs` (`--hello`, `--migrate`, `--batch`, `--serve`, `--export-session`, `--import-transfer`, `--chromium-import-stdio`), Slice 5c migration engine + all 6 write clusters + 31 read routes (`src/host/db/asyncReads.ts`) + `app_state` RPCs (`read_state_keys` / `set_state`) and native icon hydration (`reader.rs`); `scripts/prepare-hostdb-writer.mjs`, `ChromiumImportService.ts`, `projectIconCache.ts`
+  - Old artifacts: The additive `read_terminal_recovery` operation returns one snapshot with UTF-16LE history and its optional raw-byte ledger. The additive `read_terminal_baseline` operation returns an exited terminal’s retained UTF-16LE window, widths and generation boundaries. Unknown operations refuse recovery or return an unavailable watch. The `clear_thread_terminal_scrollback_v2` operation confirms the atomic deletion of the history and all offsets for that thread before accepting replacement output. The terminal append operation `append_thread_terminal_output_v2` returns a committed boolean. A missing thread has no receipt for releasing executor bytes. Older operations and null responses fail closed. Protocol 1 (`0.2.0`) handles all 6 write clusters, all 31 read routes, `--chromium-import-stdio` (`ChromiumImportService.ts`), and `project-icon-cache:v1` hydration, retiring `databaseWriteWorker.ts`, `databaseReadWorker.cjs`/`databaseReadWorkerPath`, and dead DB shims (`completedTurnPages.ts`, `historyReads.ts`, `legacyReadCharge.ts`, `runtimeInlineImageReads.ts`). Unknown/future `protocolVersion` or a mismatched registry digest refuses before effects.
 - **Native credential store (`poracode-credstore`)**
   - Version constant: `native/credstore` `HELPER_NAME`/`HELPER_VERSION` (`0.1.0`) & `PROTOCOL_VERSION` (1); `src/backend/ownership/rustCredStore.ts` `CREDSTORE_HELPER_NAME`/`CREDSTORE_HELPER_VERSION` (`0.1.0`), `CREDSTORE_PROTOCOL_VERSION` (1); `--hello` reports `backend` (`macos-keychain` / `windows-dpapi` / `linux-secret-service`)
   - Mirrored copies / consumers: `scripts/prepare-credstore.mjs`, staged `resources/credstore/<target>/poracode-credstore` + `manifest.json`, `credentialMigration.ts` / `nativeSecretKey.ts` OS-native custody
   - Old artifacts: Protocol 1 is the first credstore protocol (`0.1.0`, protocol `1`). Staging and the TypeScript client refuse a mismatched helper, protocol version or backend before any custody effect; a missing required helper fails closed rather than falling back silently. Unknown/future `protocolVersion` values refuse.
 - **Native host daemon (`poracode-hostd`)**
-  - Version constant: `native/hostd` crate version/`--hello` `helperVersion` (`0.2.0`) & `PROTOCOL_VERSION` (1); `--hello` reports capabilities `owner-lease-v1`, `data-fence-v1`, `http-ops-v1`, `helper-supervisor-v1`, `embedded-hostdb-v1`, `remote-http-v1`, `remote-ws-v1`, `static-web-v1`, `remote-env-v1`, `remote-ws-replay-v1`
-  - Mirrored copies / consumers: `scripts/prepare-hostd.mjs`, staged `resources/hostd/<target>/poracode-hostd` + `manifest.json`; the TypeScript host remains the control plane when hostd is not staged
-  - Old artifacts: Protocol 1 is the first hostd protocol (current helper `0.2.0`, protocol `1`); `remote-env-v1` (public Remote-v3 environment descriptor, wire `protocolVersion` 17) and `remote-ws-replay-v1` (monotonic seq/epoch WS replay) are additive capabilities within protocol 1 — older staged binaries without them fail the staging capability check and the TypeScript host remains in charge. Staging refuses a mismatched helper, protocol version or capability set before the daemon may serve; an unsupported host arch warns and leaves the TypeScript host in charge. Unknown/future `protocolVersion` values refuse.
+  - Version constant: `native/hostd` `HELPER_VERSION` (`0.2.0`), `PROTOCOL_VERSION` (`1`), `FRAMED_IPC_PROTOCOL_VERSION` (`1`), `RELAY_PROTOCOL_VERSION` (`3`), `OWNER_JSON_FORMAT_VERSION` (`1`), `REMOTE_PROTOCOL_VERSION` (`17`), `managed_push` `FORMAT_VERSION` (`2`), `managed_upload` `MAX_PARALLEL_CHUNKS` (`4`), additive `--managed-stdio-v2` capability
+  - Mirrored copies / consumers: Desktop (`--own-desktop-v2`, `--managed-stdio-v2`, `--shell-listeners-v1`, `--tls-probe-stdio`) and standalone (`--own-headless-v1`, `--serve`) startup require the staged daemon. The namespace owner record remains v1 with an additive `managedHostProtocol` field set to 1. `managed_upload.rs` handles parallel chunked upload v2 (`Arc<File>`, positional I/O, idempotent duplicates, `429 attachment_upload_busy`); `managed_routes.rs` & `wsConnections.ts` enforce Origin/Host policies before consuming one-use `/ws` tickets.
+  - Old artifacts: Older binaries lack the new commands and cannot start. The daemon requires a held namespace lease, matching generation and schema registry, and exclusive inner locks before migration. The database stays at schema 84. Existing roots upgrade in place. The standalone `--serve` HTTP command still refuses a held namespace lease.
 - **Computer-use helper**
   - Version constant: `src/shared/contracts/computerUse.ts` `COMPUTER_USE_HELPER_PROTOCOL_VERSION`
   - Mirrored copies / consumers: `native/computer-use-helper/src/protocol/version.rs` `PROTOCOL_VERSION`; `resources/plugins/computer-use/plugin.json`
@@ -910,7 +907,7 @@ Custom native ACP registration uses closed local admin v16 (HOST_ADMIN_V16_VERSI
   - Old artifacts: Bump when the installed artifact changes.
 - **Provider hook plugins**
   - Version constant: `src/supervisor/agents/*/plugin/plugin.json` `version`
-  - Mirrored copies / consumers: Shared forward runtime
+  - Mirrored copies / consumers: Rust hook and staged `hook-spec.json`
   - Old artifacts: Bump the semver whenever installed files or behavior change.
 - **Bundled app plugins**
   - Version constant: `resources/plugins/*/plugin.json` `version`
@@ -940,6 +937,22 @@ Custom native ACP registration uses closed local admin v16 (HOST_ADMIN_V16_VERSI
   - Version constant: `native/locked-computer-use/Info.plist` `CFBundleShortVersionString` (1.0.0)
   - Mirrored copies / consumers: Installed `/Library/Security/SecurityAgentPlugins/PoracodeLockedUse.bundle`; `state.json` `pluginVersion`; installer `status` JSON
   - Old artifacts: Installed by the root installer and not replaced by app updates. Bump on any plug-in change so the host can offer a reinstall; reinstall over the installed rule keeps `original.plist`. The compiled-in helper team ID and identifier pin must match the shipped helper signature.
+- **Native WSL forge HTTP helper (`poracode-forge-http`)**
+  - Version constant: `native/crates/poracode-forge-http` (workspace `helperVersion` `0.1.0`, `--forge-http-stdio` on Linux WSL, `MAX_REQUEST_BYTES` 8 MiB, `MAX_RESPONSE_BYTES` 50 MiB, `MAX_HEADER_BYTES` 64 KiB, `MAX_REPLY_BYTES` 68 MiB)
+  - Mirrored copies / consumers: `scripts/prepare-forge-http.mjs`, `resources/wsl-helpers/forge-http/linux-{x64,arm64}/poracode-forge-http` + `manifest.json`, `src/supervisor/forges/runtime.ts`, and `native/hostd` (shared TLS/HTTP crate)
+  - Old artifacts: Bounded no-redirect HTTPS transport: never follows redirects so credentials cannot leak to another host. Staging validates ELF target architectures (`linux-x64`, `linux-arm64`) and embeds the workspace version; Windows desktop builds stage both arches and missing/invalid Linux binaries fail WSL forge HTTP requests closed.
+- **Native usage scanner (`poracode-usage-scanner`)**
+  - Version constant: `src/supervisor/runtime/usageCostScanner.ts` `USAGE_SCANNER_PROTOCOL_VERSION` (2), `native/usage-scanner/src/lib.rs` `SCANNER_PROTOCOL_VERSION` (2), `native/usage-scanner/src/cache.rs` `CACHE_VERSION` (1), crate `0.1.0`
+  - Mirrored copies / consumers: `scripts/prepare-usage-scanner.mjs`, `resources/wsl-helpers/usage-scanner/<target>/poracode-usage-scanner` + `manifest.json`, `src/supervisor/runtime/usageCostScanner.ts`
+  - Old artifacts: Staging checks `--hello` (`protocolVersion` 2, matching crate `helperVersion`); runtime spawns `--scan` with no JS fallback (missing or incompatible binary throws, while provider API usage remains available).
+- **Native server relay (`poracode-relay`)**
+  - Version constant: `native/relay-server/src/protocol.rs` `PROTOCOL_VERSION` (`3`), `src/shared/remote/relayProtocol.ts` `PORACODE_RELAY_PROTOCOL_VERSION` (`3`), crate `0.1.0`
+  - Mirrored copies / consumers: `scripts/prepare-relay.mjs`, `resources/relay/<target>/poracode-relay`, `src/server/relay/rustRelayServer.ts`
+  - Old artifacts: `PORACODE_RELAY_USE_NODE` is deleted; relay startup requires `poracode-relay --serve` and refuses mismatched versions.
+- **Native CLI (`poracode-cli`)**
+  - Version constant: `native/poracode-cli/src/hello.rs` `PROTOCOL_VERSION` (`1`), `BACKUP_MANIFEST_VERSION` (`1`), `OWNER_JSON_FORMAT_VERSION` (`1`), workspace `0.1.0`
+  - Mirrored copies / consumers: `scripts/prepare-cli.mjs`, `resources/cli/<target>/poracode-cli`, `packages/poracode-cli`
+  - Old artifacts: Staging checks `--hello` (`protocolVersion` 1, workspace version). Unknown backup/owner manifest versions refuse before effects.
 
 ### Test and QA formats
 

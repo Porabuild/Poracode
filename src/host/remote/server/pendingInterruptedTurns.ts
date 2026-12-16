@@ -79,7 +79,18 @@ export function isPendingThreadStateCurrent(threadId: string, token: object): bo
 }
 
 /** Keep admitted session metadata while replacing only its stale runtime status. */
-export function projectPendingThreadState(thread: Thread): void {
+export function projectPendingThreadState(
+  thread: Pick<
+    Thread,
+    | "id"
+    | "agentKind"
+    | "status"
+    | "errorMessage"
+    | "attention"
+    | "canResumeWithConfig"
+    | "updatedAt"
+  >,
+): void {
   const pending = pendingThreadStates.get(thread.id);
   if (!pending || (pending.agentKind !== undefined && pending.agentKind !== thread.agentKind)) {
     retirePendingThreadState(thread.id);

@@ -16,7 +16,10 @@ import { build } from "esbuild";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { resolveBetterSqliteNativeBindingOptions } from "@/host/db/nativeBinding";
 import { nativeBindingEnv } from "@/host/db/runtimeItems.testFixtures";
-import { ExecutionCustodyJournal, retirementOperationId } from "./ExecutionCustodyJournal";
+import {
+  ExecutionCustodyJournal,
+  retirementOperationId,
+} from "./ExecutionCustodyJournal.testFixtures";
 import { createSchema as createV1Schema } from "./schema.v1.fixture";
 
 const launchId = "1f4b588e-0000-4000-8000-000000000003";

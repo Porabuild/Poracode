@@ -30,9 +30,7 @@ const initialize = vi.hoisted(() =>
     }),
 );
 const disposeClient = vi.hoisted(() => vi.fn<() => void>());
-const terminate = vi.hoisted(() =>
-  vi.fn<(child: EventEmitter, options: { ownedProcessGroup: boolean }) => Promise<void>>(),
-);
+const stopProvider = vi.hoisted(() => vi.fn<(child: EventEmitter) => Promise<void>>());
 const spawnMuseServeHost = vi.hoisted(() =>
   vi.fn<
     () => Promise<{ child: EventEmitter; transport: Record<string, never>; hostCookie: string }>
@@ -51,7 +49,9 @@ let serverRequestHandler:
 const batchWslCommandsAsync = vi.hoisted(() =>
   vi.fn<() => Promise<{ ok: boolean; stdout: string }[]>>(),
 );
-vi.mock("@/shared/awaitProcessTermination", () => ({ awaitProcessTermination: terminate }));
+vi.mock("@/shared/native/stopProviderTransport", () => ({
+  stopProviderTransport: stopProvider,
+}));
 vi.mock("../../base", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../../base")>()),
   batchWslCommandsAsync,
@@ -168,7 +168,7 @@ async function createSession(
 
 beforeEach(() => {
   vi.clearAllMocks();
-  terminate.mockResolvedValue(undefined);
+  stopProvider.mockResolvedValue(undefined);
   batchWslCommandsAsync.mockResolvedValue([{ ok: true, stdout: "" }]);
   notificationHandler = undefined;
   clientErrorHandler = undefined;
@@ -1900,7 +1900,7 @@ describe("MuseMspStructuredSession", () => {
     const { session, closes } = await createSession();
     let finishLocal!: () => void;
     let finishRemote!: (result: { ok: boolean; stdout: string }[]) => void;
-    terminate.mockReturnValue(
+    stopProvider.mockReturnValue(
       new Promise((resolve) => {
         finishLocal = resolve;
       }),
@@ -1912,7 +1912,7 @@ describe("MuseMspStructuredSession", () => {
     );
     const first = session.dispose();
     expect(session.dispose()).toBe(first);
-    expect(terminate).toHaveBeenCalledTimes(1);
+    expect(stopProvider).toHaveBeenCalledTimes(1);
     finishLocal();
     await Promise.resolve();
     expect(closes).toEqual([]);
@@ -1923,12 +1923,12 @@ describe("MuseMspStructuredSession", () => {
 
   it.each(["local", "remote"])("allows retry after an unconfirmed %s shutdown", async (failure) => {
     const { session, closes } = await createSession();
-    if (failure === "local") terminate.mockRejectedValueOnce(new Error("Still running"));
+    if (failure === "local") stopProvider.mockRejectedValueOnce(new Error("Still running"));
     else batchWslCommandsAsync.mockResolvedValueOnce([{ ok: false, stdout: "" }]);
     await expect(session.dispose()).rejects.toThrow("Muse MSP shutdown failed");
     expect(closes).toEqual([]);
     await session.dispose();
-    expect(terminate).toHaveBeenCalledTimes(2);
+    expect(stopProvider).toHaveBeenCalledTimes(2);
     expect(batchWslCommandsAsync).toHaveBeenCalledTimes(2);
     expect(closes).toEqual(["close"]);
   });
@@ -1944,9 +1944,7 @@ describe("MuseMspStructuredSession", () => {
     );
     await session.dispose();
     expect(disposeClient).toHaveBeenCalled();
-    expect(terminate).toHaveBeenCalledWith(child, {
-      ownedProcessGroup: process.platform !== "win32",
-    });
+    expect(stopProvider).toHaveBeenCalledWith(child);
   });
 
   it("owns child Muse sessions announced by subagent items", async () => {
@@ -1983,12 +1981,10 @@ describe("MuseMspStructuredSession", () => {
     child.emit("close", 143, null);
     await vi.waitFor(() => expect(batchWslCommandsAsync).toHaveBeenCalledTimes(1));
     expect(disposeClient).toHaveBeenCalledTimes(1);
-    expect(terminate).toHaveBeenCalledExactlyOnceWith(child, {
-      ownedProcessGroup: process.platform !== "win32",
-    });
+    expect(stopProvider).toHaveBeenCalledExactlyOnceWith(child);
 
     await session.dispose();
-    expect(terminate).toHaveBeenCalledTimes(1);
+    expect(stopProvider).toHaveBeenCalledTimes(1);
     expect(batchWslCommandsAsync).toHaveBeenCalledTimes(1);
   });
 
@@ -2001,7 +1997,7 @@ describe("MuseMspStructuredSession", () => {
     warn.mockRestore();
 
     await session.dispose();
-    expect(terminate).toHaveBeenCalledTimes(2);
+    expect(stopProvider).toHaveBeenCalledTimes(2);
     expect(batchWslCommandsAsync).toHaveBeenCalledTimes(2);
   });
 

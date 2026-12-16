@@ -1,3 +1,4 @@
+import { createNativeHostClient } from "./nativeHostClient";
 import {
   isSupervisorFlowControl,
   SUPERVISOR_EVENT_BACKPRESSURE_VERSION,
@@ -6,6 +7,19 @@ import {
   type SupervisorReply,
   type SupervisorRequest,
 } from "@/shared/ipc";
+import {
+  nativeAcpReadSchema,
+  nativeLinkPreviewSchema,
+  nativePluginArtworkSchema,
+  nativePluginDigestSchema,
+  nativePiSessionsSchema,
+  nativeSkillFileSchema,
+  nativeSkillRootPageSchema,
+  nativeWorkflowValidationResultSchema,
+  parseSupervisorNativeHostReply,
+} from "@/shared/supervisorNativeHostProtocol";
+import type { AvailableWindowsShell } from "@/shared/settings";
+import type { WslHostAccess } from "./wsl/hostAccess";
 import { startNodePerformanceDiagnostics } from "@/shared/diagnostics/nodePerformanceDiagnostics";
 import {
   captureSupervisorException,
@@ -18,6 +32,12 @@ import { createUncaughtStormDetector } from "./devUncaughtStorm";
 import { handleSupervisorIpcFailure } from "./ipcFailure";
 import { createSupervisorIpcHandlers } from "./ipcHandlers";
 import { createSupervisorOutputShedPolicy } from "./supervisorShedPolicy";
+import { bindNativeAcpTextReader } from "./agents/acp/sessionTextFileRead";
+import { bindNativeHookAccept, type NativeHookAcceptResult } from "./runtime/hookIngress";
+import { bindNativePluginDigest } from "./plugins/pluginPackageDigest";
+import { bindNativePluginArtwork } from "./plugins/pluginArtwork";
+import { bindNativeLinkPreview } from "./linkMetadata";
+import { bindNativePiSessionScanner } from "./agents/pi/sessionFiles";
 import { SupervisorRuntime } from "./supervisorRuntime";
 import { configureSecretStorageKey } from "./secretStorage";
 import { RUNTIME_EVENT_MAX_SINGLE_EVENT_BYTES } from "./runtime/threadSession/runtimeEventBuffer";
@@ -31,13 +51,8 @@ import {
 import { createWorkspaceRuntimeRequestHandler } from "./workspaceRuntimeRequest";
 import { EXECD_AUTHORITY_REQUEST } from "@/shared/contracts/execd";
 import { EXECD_CONTROL_VERSION, type ExecdControlLost } from "@/shared/execdControl";
-import {
-  FramedIpcTransport,
-  createProcessIpcTransport,
-  type FramedIpcChannel,
-} from "@/shared/ipc/transport/framedIpcTransport";
+import { supervisorChannel } from "@/shared/ipc/transport/supervisorChannel";
 import { WSL_EXECUTION_AUTHORITY_REQUEST } from "./wsl/wslexec/recovery";
-import { connect } from "node:net";
 
 interface ExecdAuthorityIpcRequest {
   id: string;
@@ -81,18 +96,32 @@ let canonicalDroppedBytes = 0;
 // still the advertised retained bound, and message shapes are unchanged.
 const SUPERVISOR_IPC_MAX_QUEUED_BYTES = 16 * 1024 * 1024;
 
-/**
- * The channel to the owning backend host. Defaults to Node fork IPC; setting
- * `PORACODE_SUPERVISOR_FRAMED_SOCKET` opts into the versioned framed protocol
- * over a Unix socket / named pipe instead, with the same channel contract.
- */
-function createSupervisorHostChannel(): FramedIpcChannel<unknown, unknown> {
-  const socketPath = process.env.PORACODE_SUPERVISOR_FRAMED_SOCKET;
-  if (!socketPath) return createProcessIpcTransport();
-  return new FramedIpcTransport(connect({ path: socketPath }), { role: "supervisor" });
-}
+const hostChannel = supervisorChannel();
+const nativeHost = createNativeHostClient(hostChannel);
+const requestNativeHost = nativeHost.request;
 
-const hostChannel = createSupervisorHostChannel();
+bindNativeHookAccept((body) => requestNativeHost<NativeHookAcceptResult>("hook.accept", { body }));
+bindNativePluginDigest(async (root) =>
+  nativePluginDigestSchema.parse(await requestNativeHost("plugins.packageDigest", { root })),
+);
+bindNativePluginArtwork(async (input) => {
+  const { bytesBase64 } = nativePluginArtworkSchema.parse(
+    await requestNativeHost("plugins.artwork", input),
+  );
+  return Buffer.from(bytesBase64, "base64");
+});
+bindNativeLinkPreview(
+  async (url) =>
+    nativeLinkPreviewSchema.parse(await requestNativeHost("links.preview", { url })).html,
+);
+bindNativePiSessionScanner(
+  async (root, cwd) =>
+    nativePiSessionsSchema.parse(await requestNativeHost("pi.listSessions", { root, cwd }))
+      .sessions,
+);
+bindNativeAcpTextReader(async (path, line, limit) =>
+  nativeAcpReadSchema.parse(await requestNativeHost("acp.readTextFile", { path, line, limit })),
+);
 
 const ipcSender = new SupervisorIpcSender<
   SupervisorOutputShedSignal | SupervisorFlowControlCapabilities | ExecdControlLost
@@ -163,6 +192,31 @@ performanceDiagnostics?.observeIpcQueue("supervisor-to-host", () =>
 let runtimeReady = false;
 const runtime = new SupervisorRuntime((event, meta) => ipcSender.emit(event, meta), {
   canonicalCapacity: () => ipcSender.canonicalSendCapacity(),
+  listWslDistros: () => requestNativeHost<string[]>("wsl.listDistros"),
+  listAvailableWindowsShells: () =>
+    requestNativeHost<AvailableWindowsShell[]>("windows.listAvailableShells"),
+  probeWslHostAccess: (distro) =>
+    requestNativeHost<WslHostAccess | null>("wsl.probeHostAccess", { distro }, 80_000),
+  scanSkillRootPage: async (root, offset) =>
+    nativeSkillRootPageSchema.parse(
+      await requestNativeHost<unknown>("skills.scanRootPage", { root, offset }),
+    ),
+  readSkillFile: async (root, folderName) =>
+    nativeSkillFileSchema.parse(
+      await requestNativeHost<unknown>("skills.readSkillFile", { root, folderName }),
+    ),
+  validateWorkflowDag: async (stages) => {
+    nativeWorkflowValidationResultSchema.parse(
+      await requestNativeHost<unknown>("workflow.validate", {
+        stages: stages.map((stage) => ({
+          id: stage.id,
+          depends_on: stage.dependsOn,
+          write_scope: stage.writeScope,
+        })),
+        retryModes: stages.map((stage) => stage.retryMode),
+      }),
+    );
+  },
   onExecutorConnectionLost: () => {
     if (hostChannel.isConnected)
       ipcSender.sendMessage({ kind: "execd-control-lost", version: EXECD_CONTROL_VERSION });
@@ -195,21 +249,28 @@ const trustedPromptHandlers = createSupervisorIpcHandlers(runtime, true);
 const workspaceRequest = createWorkspaceRuntimeRequestHandler(runtime.threadSessionManager);
 
 let isShuttingDown = false;
+let devForceExitScheduled = false;
+let devOrphanWatchdog: ReturnType<typeof startDevOrphanWatchdog> | undefined;
 const SUPERVISOR_SHUTDOWN_TIMEOUT_MS = 5_000;
 const SUPERVISOR_IPC_FLUSH_TIMEOUT_MS = 1_000;
 const DEV_SHUTDOWN_REPEAT_FORCE_EXIT_MS = 250;
 
-async function shutdownSupervisor(exitCode = 0): Promise<void> {
+async function shutdownSupervisor(
+  exitCode = 0,
+  options: { escalate?: boolean } = {},
+): Promise<void> {
   if (isShuttingDown) {
-    if (isDev) {
-      // Dev-only: a repeated disconnect/signal means the first shutdown has
-      // not finished yet. Force the exit instead of no-opping so a soft kill
-      // can never look hung.
+    if (isDev && options.escalate && !devForceExitScheduled) {
+      // Dev-only: a repeated OS signal means the first shutdown has not
+      // finished yet. Force the exit instead of no-opping so a soft kill can
+      // never look hung; channel closure must not truncate active disposal.
+      devForceExitScheduled = true;
       setTimeout(() => process.exit(exitCode || 1), DEV_SHUTDOWN_REPEAT_FORCE_EXIT_MS).unref();
     }
     return;
   }
   isShuttingDown = true;
+  devOrphanWatchdog?.stop();
   let finalExitCode = exitCode;
   try {
     await awaitSupervisorShutdown(runtime.disposeAsync(), SUPERVISOR_SHUTDOWN_TIMEOUT_MS);
@@ -219,7 +280,7 @@ async function shutdownSupervisor(exitCode = 0): Promise<void> {
   } finally {
     if (hostChannel.isConnected) {
       const drained = await ipcSender.flushAndWait(SUPERVISOR_IPC_FLUSH_TIMEOUT_MS);
-      if (!drained) {
+      if (!drained && hostChannel.isConnected) {
         finalExitCode = 1;
         console.error("[supervisor] IPC queue did not drain before shutdown.");
       }
@@ -261,6 +322,15 @@ async function handleRequest(
 }
 
 hostChannel.onMessage((message: unknown) => {
+  const nativeReply = parseSupervisorNativeHostReply(message);
+  if (nativeReply) {
+    nativeHost.receive(nativeReply);
+    return;
+  }
+  if (message === "supervisor-shutdown-v1") {
+    void shutdownSupervisor(0);
+    return;
+  }
   if (isSupervisorFlowControl(message)) {
     switch (message.control) {
       case "enable-runtime-payload-origins":
@@ -344,19 +414,21 @@ hostChannel.onMessage((message: unknown) => {
 });
 
 hostChannel.onClose(() => {
+  nativeHost.close();
   void shutdownSupervisor(0);
 });
 
 process.on("SIGINT", () => {
-  void shutdownSupervisor(0);
+  void shutdownSupervisor(0, { escalate: true });
 });
 
 process.on("SIGTERM", () => {
-  void shutdownSupervisor(0);
+  void shutdownSupervisor(0, { escalate: true });
 });
 
 if (isDev) {
-  startDevOrphanWatchdog({
+  devOrphanWatchdog = startDevOrphanWatchdog({
+    isConnected: () => hostChannel.isConnected,
     requestShutdown: () => {
       void shutdownSupervisor(1);
     },

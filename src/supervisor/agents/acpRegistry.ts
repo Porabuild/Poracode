@@ -1,5 +1,4 @@
 import { rm } from "node:fs/promises";
-import { execFile } from "node:child_process";
 import { lock } from "proper-lockfile";
 import { randomUUID } from "node:crypto";
 import { homedir } from "node:os";
@@ -15,7 +14,6 @@ import {
   statSync,
 } from "node:fs";
 import { basename, dirname, join } from "node:path";
-import { promisify } from "node:util";
 import { z } from "zod";
 import {
   acpGenericKind,
@@ -39,7 +37,7 @@ import {
   pickAntigravityAcpAliasMigratedFields,
   type SharedSettings,
 } from "@/shared/settings";
-import { downloadToFile, verifySha256 } from "../runtime/download";
+import { downloadToFile } from "../runtime/download";
 import {
   isRetiredAcpRegistryAgent,
   RETIRED_ACP_REGISTRY_IDS,
@@ -78,10 +76,8 @@ import {
   type AgentEnvContext,
 } from "./base";
 import { toWslUncPath } from "@/shared/wsl";
-
-const execFileAsync = promisify(execFile);
-
-const ACP_REGISTRY_URL = "https://cdn.agentclientprotocol.com/registry/v1/latest/registry.json";
+import { runNativeCommand } from "@/shared/native/runNativeCommand";
+import { fetchPublicRegistry } from "./publicRegistryTransport";
 
 /**
  * Scratch names that are NOT pending-delete entries. The shared sweeper only
@@ -202,11 +198,11 @@ export async function repairAcpRegistryInstallLayouts(
 }
 
 export async function fetchAcpRegistry(): Promise<AcpRegistryListResult> {
-  const response = await fetch(ACP_REGISTRY_URL);
-  if (!response.ok) {
+  const response = await fetchPublicRegistry({ source: "acp-registry" });
+  if (response.status < 200 || response.status >= 300) {
     throw new Error(`Failed to fetch ACP registry: HTTP ${response.status}`);
   }
-  const raw = await response.json();
+  const raw = JSON.parse(response.body.toString("utf8")) as unknown;
   const parsed = acpRegistryListResultSchema.parse(raw);
   // Retired standalone artifacts may remain published upstream for older
   // clients, but this build never surfaces or installs them.
@@ -594,7 +590,7 @@ function windowsPowerShellEnv(extra: Record<string, string>): NodeJS.ProcessEnv 
 async function extractArchive(archivePath: string, installDir: string): Promise<void> {
   if (archivePath.endsWith(".zip")) {
     if (process.platform === "win32") {
-      await execFileAsync(
+      await runNativeCommand(
         "powershell.exe",
         [
           "-NoLogo",
@@ -603,7 +599,6 @@ async function extractArchive(archivePath: string, installDir: string): Promise<
           "$ErrorActionPreference = 'Stop'; Expand-Archive -LiteralPath $env:PORACODE_ACP_ARCHIVE_PATH -DestinationPath $env:PORACODE_ACP_INSTALL_DIR -Force",
         ],
         {
-          windowsHide: true,
           env: windowsPowerShellEnv({
             PORACODE_ACP_ARCHIVE_PATH: archivePath,
             PORACODE_ACP_INSTALL_DIR: installDir,
@@ -611,9 +606,7 @@ async function extractArchive(archivePath: string, installDir: string): Promise<
         },
       );
     } else {
-      await execFileAsync("unzip", ["-q", "-o", archivePath, "-d", installDir], {
-        windowsHide: true,
-      });
+      await runNativeCommand("unzip", ["-q", "-o", archivePath, "-d", installDir]);
     }
     return;
   }
@@ -624,7 +617,7 @@ async function extractArchive(archivePath: string, installDir: string): Promise<
     archivePath.endsWith(".tar.bz2") ||
     archivePath.endsWith(".tbz2")
   ) {
-    await execFileAsync("tar", ["-xf", archivePath, "-C", installDir], { windowsHide: true });
+    await runNativeCommand("tar", ["-xf", archivePath, "-C", installDir]);
     return;
   }
 }
@@ -688,22 +681,6 @@ export function rememberArchiveDigests(registry: AcpRegistryListResult, raw: unk
       );
     }
   });
-}
-
-/**
- * Verify a staged registry archive against the digest the manifest publishes,
- * before anything from it is extracted or run.
- */
-async function verifyArchiveChecksum(
-  archivePath: string,
-  expected: string,
-  subject: string,
-): Promise<void> {
-  try {
-    await verifySha256(archivePath, expected);
-  } catch {
-    throw new Error(`${subject} archive SHA-256 mismatch`);
-  }
 }
 
 /**
@@ -855,15 +832,21 @@ async function binaryInstance(
       // Never touch the existing install until the staged tree is verified and
       // fully extracted: a failed download/checksum/extract leaves it intact.
       mkdirSync(stagingInstallDir, { recursive: true });
-      await downloadToFile(target.archive, archivePath);
       const digest = archiveDigests.get(target);
       if (digest === null) {
         throw new Error(
           `${agent.name} ${agent.version} has a malformed sha256 in the registry manifest`,
         );
       }
-      if (digest !== undefined) {
-        await verifyArchiveChecksum(archivePath, digest, `${agent.name} ${agent.version}`);
+      try {
+        await downloadToFile(target.archive, archivePath, digest ? { sha256: digest } : undefined);
+      } catch (error) {
+        if ((error as { code?: unknown }).code === "sha256-mismatch") {
+          throw new Error(`${agent.name} ${agent.version} archive SHA-256 mismatch`, {
+            cause: error,
+          });
+        }
+        throw error;
       }
       await extractArchive(archivePath, stagingInstallDir);
 
@@ -1035,12 +1018,11 @@ async function prefetchNpxDistribution(agent: AcpRegistryAgent): Promise<void> {
   );
   const execOptions = {
     timeout: 120_000,
-    windowsHide: true,
     ...(spec.cwd ? { cwd: spec.cwd } : {}),
     ...(spec.env ? { env: { ...process.env, ...spec.env } } : {}),
   };
 
-  const runPrefetch = () => execFileAsync(spec.command, spec.args, execOptions);
+  const runPrefetch = () => runNativeCommand(spec.command, spec.args, execOptions);
 
   try {
     await runPrefetch();

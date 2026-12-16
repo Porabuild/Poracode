@@ -1,3 +1,4 @@
+import "@/host/db/nativeReads.testFixtures";
 import Database from "better-sqlite3";
 import { createHash } from "node:crypto";
 import {
@@ -15,8 +16,8 @@ import { afterEach, expect, it, vi } from "vitest";
 import { closeDatabase, initDatabase } from "@/host/db/connection";
 import { LATEST_SCHEMA_VERSION } from "@/host/db/migrations";
 import { dbGetThreadRuntimeItems } from "@/host/db/runtimeItems";
-import { dbGetSchedules } from "@/host/db/schedules";
-import { dbGetProjects, dbGetThreads } from "@/host/db/projectsThreads";
+import { dbGetSchedules } from "@/host/db/schedules.testFixtures";
+import { dbGetProjects, dbGetThreads } from "@/host/db/projectsThreads.testFixtures";
 import { messageItemPayloadSchema, projectSchema, threadSchema } from "@/shared/contracts";
 import { scheduledTaskSchema } from "@/shared/contracts/schedule";
 import { HostOwnerLease } from "./hostOwnerLease";
@@ -29,9 +30,10 @@ let root: string | undefined;
 let lease: HostOwnerLease | undefined;
 const digest = (path: string) => createHash("sha256").update(readFileSync(path)).digest("hex");
 
-afterEach(() => {
+afterEach(async () => {
   closeDatabase();
   lease?.release();
+  await lease?.nativeProfile?.close();
   lease = undefined;
   vi.restoreAllMocks();
   if (root) rmSync(root, { recursive: true, force: true });
@@ -65,7 +67,7 @@ it("promotes the actual released schema42 and preserves history through current 
     released.close();
   }
   const paths = resolveDesktopHostRootPaths(namespace);
-  lease = HostOwnerLease.acquire(paths, "desktop");
+  lease = await HostOwnerLease.acquireNative(paths, "desktop");
   const unseal = vi.fn<(sealed: string) => Promise<string>>(async () =>
     Buffer.alloc(32, 7).toString("base64"),
   );
@@ -82,9 +84,9 @@ it("promotes the actual released schema42 and preserves history through current 
   const checkUpgraded = async () => {
     // Freeze only the retention clock around init; old receipts remain inside
     // the documented30-day window rather than expiring as this fixture ages.
-    vi.spyOn(Date, "now").mockReturnValue(Date.parse("2026-10-12T00:00:00.000Z"));
+    const clock = vi.spyOn(Date, "now").mockReturnValue(Date.parse("2026-10-12T00:00:00.000Z"));
     const db = initDatabase(promoted.dbPath);
-    vi.restoreAllMocks();
+    clock.mockRestore();
     expect(db.prepare("SELECT value FROM app_state WHERE key='schema_version'").get()).toEqual({
       value: String(LATEST_SCHEMA_VERSION),
     });
@@ -138,7 +140,8 @@ it("promotes the actual released schema42 and preserves history through current 
   await checkUpgraded();
   expect(digest(sourceDatabase)).toBe(before);
   lease.release();
-  lease = HostOwnerLease.acquire(paths, "desktop");
+  await lease.nativeProfile?.close();
+  lease = await HostOwnerLease.acquireNative(paths, "desktop");
   expect((await ensureDesktopOwnedRoot(lease)).baseDir).toBe(promoted.baseDir);
   await checkUpgraded();
   const preserved = new Database(sourceDatabase, { readonly: true });

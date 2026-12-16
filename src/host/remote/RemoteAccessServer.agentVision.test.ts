@@ -1,7 +1,10 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { dbGetThread } from "@/host/db";
+import { dbGetThread } from "@/host/db/projectsThreads.testFixtures";
 import { AgentVisionService } from "../AgentVisionService";
-import { RemoteAccessServer, type RemoteAccessServerOptions } from "./RemoteAccessServer";
+import {
+  RemoteAccessServer,
+  type RemoteAccessServerOptions,
+} from "./RemoteAccessServer.testFixtures";
 import { RemoteDesktopClient } from "@/shared/remote/client";
 import { WebSocket } from "ws";
 import { agentVisionSchema } from "@/shared/agentVision";
@@ -15,6 +18,17 @@ vi.mock("@/host/db", () => ({
   dbGetProject: vi.fn<() => null>(() => null),
   dbGetState: vi.fn<() => null>(() => null),
   dbSetState: vi.fn<() => void>(),
+}));
+vi.mock("@/host/db/asyncReads", async (original) => ({
+  ...(await original<typeof import("@/host/db/asyncReads")>()),
+  readDatabaseAsync: (await import("./server/snapshotReads.testFixtures")).readFixtureDatabaseAsync,
+}));
+// This suite imports the thread fixture directly to assert authorization reads.
+// Forward it to the same mocked DB module used by the server, otherwise it
+// falls through to getSqlite() and requires an unrelated profile fixture.
+vi.mock("@/host/db/projectsThreads.testFixtures", async (original) => ({
+  ...(await original<typeof import("@/host/db/projectsThreads.testFixtures")>()),
+  ...(await import("@/host/db")),
 }));
 
 let server: RemoteAccessServer | undefined;
@@ -47,7 +61,7 @@ async function fixture(withVision = true) {
       : {}),
   });
   const info = await server.start();
-  const pairing = server.issueIndependentPairingUrl("Vision viewer", { preset: "viewer" });
+  const pairing = await server.issueIndependentPairingUrl("Vision viewer", { preset: "viewer" });
   const credential = new URLSearchParams(new URL(pairing).hash.slice(1)).get("token");
   const response = await fetch(new URL("/oauth/token", info.httpBaseUrl), {
     method: "POST",

@@ -3,8 +3,8 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-const mockExecFileSync = vi.hoisted(() =>
-  vi.fn<(command: string, args?: string[], options?: Record<string, unknown>) => string | Buffer>(),
+const mockRunNativeCommand = vi.hoisted(() =>
+  vi.fn<typeof import("@/shared/native/runNativeCommand").runNativeCommand>(),
 );
 const mockResolveHome = vi.hoisted(() => vi.fn<(distro: string) => Promise<string | undefined>>());
 
@@ -13,13 +13,10 @@ vi.mock("../../../wsl/staging", async (original) => ({
   getWslStagingService: () => ({ resolveHome: mockResolveHome }),
 }));
 
-vi.mock("node:child_process", async () => {
-  const actual = await vi.importActual<typeof import("node:child_process")>("node:child_process");
-  return {
-    ...actual,
-    execFileSync: mockExecFileSync,
-  };
-});
+vi.mock("@/shared/native/runNativeCommand", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/shared/native/runNativeCommand")>()),
+  runNativeCommand: mockRunNativeCommand,
+}));
 
 import {
   codexHooksFeatureFlagForSemver,
@@ -35,7 +32,7 @@ import {
   getCachedWslHomeDirectory,
   primeWslLaunchEnvironment,
 } from "../../base";
-import { buildNativeHookCommandHead } from "../../plugin/installerBase";
+import { buildNativeHookCommandHead } from "@/perf/legacyHookFixture";
 
 const forwardPath = "C:\\Users\\demo\\.poracode\\agent-plugins\\codex\\forward.mjs";
 const forwardPathUnix = "/home/demo/.poracode/agent-plugins/codex/forward.mjs";
@@ -61,7 +58,7 @@ function commandFor(head: string, event: string): string {
 const originalPlatform = process.platform;
 
 beforeEach(() => {
-  mockExecFileSync.mockReset();
+  mockRunNativeCommand.mockReset();
   mockResolveHome.mockReset();
   mockResolveHome.mockImplementation(async (distro) => getCachedWslHomeDirectory(distro));
 });
@@ -115,17 +112,15 @@ describe("getCodexPluginPaths with a profile overlay", () => {
 });
 
 describe("probeCodexCliSemver", () => {
-  it("does not use shell:true for Windows version probes", () => {
+  it("probes the Windows CLI asynchronously without a shell", async () => {
     Object.defineProperty(process, "platform", { value: "win32", configurable: true });
-    mockExecFileSync.mockReturnValue("codex-cli 0.130.0");
+    mockRunNativeCommand.mockResolvedValue({ stdout: "codex-cli 0.130.0", stderr: "" });
 
-    expect(probeCodexCliSemver()).toEqual([0, 130, 0]);
+    await expect(probeCodexCliSemver()).resolves.toEqual([0, 130, 0]);
 
-    const options = mockExecFileSync.mock.calls[0]?.[2] as Record<string, unknown>;
+    const options = mockRunNativeCommand.mock.calls[0]?.[2] as Record<string, unknown>;
     expect(options).toMatchObject({
-      encoding: "utf8",
       timeout: 8000,
-      windowsHide: true,
     });
     expect(options).not.toHaveProperty("shell");
   });

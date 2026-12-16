@@ -6,13 +6,23 @@ import { afterEach, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import type { ForgeReviewScope, PrWatch } from "@/shared/contracts";
 import type { PrWatchStore } from "@/host/prWatch/PrWatchService";
 import { memoryStore } from "@/host/prWatch/prWatchStore.testFixtures";
-import { closeDatabase, initDatabase } from "./connection";
+import { nativeWatchTimer } from "@/host/prWatch/nativeWatchTimer";
+import { createRoutedPrWatchStore } from "@/host/prWatch/writeRouting";
+import { startNativeTestWriter } from "./nativeWriter.testFixtures";
+import { closeAsyncDatabaseWrites } from "./asyncWrites";
+import { dbDeleteProject } from "./projectWrites";
+import { closeDatabase, getSqlite, initDatabase } from "./connection";
 import {
   createClosedDatabaseTemplate,
   type ClosedDatabaseTemplate,
 } from "./migratedDatabase.testFixtures";
-import { dbUpsertProject } from "./projectsThreads";
-import { dbDeletePrWatch, dbGetPrWatch, dbGetPrWatches, dbUpsertPrWatch } from "./prWatches";
+import { dbUpsertProject } from "./projectWrites.testFixtures";
+import {
+  dbDeletePrWatch,
+  dbGetPrWatch,
+  dbGetPrWatches,
+  dbUpsertPrWatch,
+} from "./prWatches.testFixtures";
 
 const serverNativeBinding = join(process.cwd(), "dist", "server-native", "better_sqlite3.node");
 let nativeBindingEnv: string | undefined;
@@ -104,6 +114,34 @@ describe.each(["real sqlite", "memory"] as const)("prWatches (%s round-trip)", (
       closeDatabase();
       rmSync(dir, { recursive: true, force: true });
       delete process.env.PORACODE_BETTER_SQLITE3_NATIVE_BINDING;
+    });
+
+    it.runIf(sqlite)("updates the managed timer on receipts and project cascades", async () => {
+      await startNativeTestWriter(getSqlite().name);
+      try {
+        const timer = nativeWatchTimer();
+        await timer.prepare();
+        const routed = createRoutedPrWatchStore(timer, timer);
+        const row = watch({ reviewScope: reviewScopeFixture });
+        const key = [row.projectId, row.prNumber] as const;
+        routed.upsert(row);
+        await routed.pending?.(...key);
+        expect(routed.list()).toEqual([row]);
+        const captured = routed.readExecutionSnapshot(...key)!;
+        routed.admitExecution(captured);
+        routed.patchRuntime(...key, { lastError: "check failed" });
+        await routed.pending?.(...key);
+        expect(timer.get(...key)?.lastError).toBe("check failed");
+        routed.upsert({ ...row, headBranch: "other" });
+        await routed.pending?.(...key);
+        expect(() => routed.admitExecution(captured)).toThrow(
+          "The PR watch changed before its fix could launch.",
+        );
+        await dbDeleteProject(row.projectId);
+        expect(routed.list()).toEqual([]);
+      } finally {
+        await closeAsyncDatabaseWrites();
+      }
     });
 
     it("a new watch", () => {

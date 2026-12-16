@@ -1,6 +1,7 @@
 //! Parallel multi-worktree Git status collection without Git subprocesses.
 
 pub(crate) mod attributes;
+mod browse;
 mod config;
 mod remotes;
 mod status;
@@ -8,7 +9,8 @@ mod tree;
 
 use crate::git_exec::SubprocessLimiter;
 use crate::protocol::{
-    NativeFileEntry, NativeGitStatusEntry, NativeProjectTreeEntry, StatusDetail,
+    NativeFileEntry, NativeGitStatusEntry, NativeHostDirectoryEntry, NativeProjectTreeEntry,
+    StatusDetail,
 };
 use crate::search::{NativeSearchCache, SearchParams};
 use crate::untracked::UntrackedStatsCache;
@@ -134,6 +136,16 @@ impl GitHelperService {
         timeout_ms: u64,
     ) -> Result<Vec<NativeProjectTreeEntry>, String> {
         tree::list(root_path, directory_path, timeout_ms).map_err(|error| error.to_string())
+    }
+
+    /// Browse an absolute host directory for a folder picker. Hidden entries
+    /// are included and symlinks to directories remain navigable.
+    pub fn browse_host_directory(
+        &self,
+        root_path: &str,
+        timeout_ms: u64,
+    ) -> Result<(Vec<NativeHostDirectoryEntry>, bool), String> {
+        browse::list(root_path, timeout_ms).map_err(|error| error.to_string())
     }
 
     /// Execute tree search; this independent route can still start Git.

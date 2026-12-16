@@ -18,13 +18,15 @@ import {
 } from "./runtimePayloadOrigins.testFixtures";
 import { nativeBindingEnv } from "./runtimeItems.testFixtures";
 import {
-  dbBeginThreadWorkspaceGrantOperation,
-  dbCommitThreadWorkspaceGrants,
   dbGetThreadWorkspaceGrantOperation,
   dbGetUnresolvedThreadWorkspaceGrantOperation,
-  dbMarkThreadWorkspaceGrantDispatched,
   dbReadThreadWorkspaceGrantOwner,
-} from "./threadWorkspaceGrants";
+} from "./workspaceGrantReads.testFixtures";
+import {
+  dbBeginThreadWorkspaceGrantOperation,
+  dbCommitThreadWorkspaceGrants,
+  dbMarkThreadWorkspaceGrantDispatched,
+} from "./workspaceGrantWrites.testFixtures";
 
 let directory: string;
 let pristineDirectory: string;

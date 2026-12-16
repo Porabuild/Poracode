@@ -3,7 +3,9 @@
 //! `databaseRegistryDigestText`, `computeDatabaseRegistryDigest`) and the
 //! migrate-mode bootstrap in `src/host/db/connection.ts`.
 
+mod profile;
 pub mod sql;
+pub use profile::validate_managed_profile;
 pub mod transforms;
 
 use std::collections::HashSet;
@@ -403,7 +405,7 @@ pub fn clean_shutdown(conn: &Connection) {
 /// text in -> normalized text out, anything else -> empty string. Matches JS
 /// `normalize("NFKC").toLowerCase()` with the same Unicode table version used
 /// by git-helper search.
-fn schedule_search_text(value: &str) -> String {
+pub(crate) fn schedule_search_text(value: &str) -> String {
     value.nfkc().collect::<String>().to_lowercase()
 }
 

@@ -14,19 +14,16 @@ import type { GeminiMcpServerConfig as GeminiMcpServerEntry } from "../../userMc
 import { buildGeminiMcpServers } from "../../userMcp";
 import type { AgentEnvContext, Awaitable } from "../../base";
 import {
-  FORWARD_RUNTIME_FILE,
+  HOOK_SPEC_FILE,
   buildNativeHookBinaryCommandHeads,
-  buildNativeHookCommandHeads,
   buildWslHookBinaryCommandHead,
-  buildWslHookCommandHead,
-  copyForwardRuntimeFile,
   copyPluginAssetsIfStale,
   createPluginSourceResolver,
   ctxCacheKey,
-  getNativeHookWrapperFilename,
+  getNativeHookBinaryFilename,
   getNativePluginBaseDir,
   getWslPluginBaseDirs,
-  hasNativeHookCommand,
+  hasStagedHookCommand,
   isWslPluginContext,
   memoByCtx,
   readBundledPluginVersion,
@@ -41,7 +38,6 @@ import {
   stagePluginAssetsToWsl,
   stageWslHookBinary,
   writeWslTextFile,
-  writeNativeHookWrapper,
   wslPathExists,
   type PluginManifest,
   type PluginVerificationTarget,
@@ -270,21 +266,8 @@ export async function syncGeminiLaunchMcpSettings(
   }
 }
 
-export interface InstallGeminiPluginOptions {
-  /**
-   * Absolute path to the Node binary the staged hook command should use.
-   *
-   * - **WSL contexts:** required. Comes from `resolveNodeForDistro`.
-   * - **Native contexts:** optional. When provided (preferred), the wrapper
-   *   exec's the bare Node binary directly; otherwise it falls back to
-   *   `ELECTRON_RUN_AS_NODE=1` against the bundled Electron binary.
-   */
-  resolvedNodePath?: string | undefined;
-}
-
 export async function installGeminiPlugin(
   ctx?: AgentEnvContext,
-  options?: InstallGeminiPluginOptions,
 ): Promise<
   { ok: true; paths: GeminiPluginPaths; version: string } | { ok: false; reason: string }
 > {
@@ -303,36 +286,18 @@ export async function installGeminiPlugin(
   }
 
   if (isWslPluginContext(ctx)) {
-    if (!options?.resolvedNodePath) {
-      return {
-        ok: false,
-        reason:
-          "WSL Gemini plugin install requires a resolved node path; the adapter must call resolveNodeForDistro before installing.",
-      };
-    }
-    return installGeminiPluginWsl(
-      ctx.wslDistro,
-      sourceDir,
-      manifest,
-      options.resolvedNodePath,
-      ctx.mcpServers ?? [],
-    );
+    return installGeminiPluginWsl(ctx.wslDistro, sourceDir, manifest, ctx.mcpServers ?? []);
   }
 
   const pluginDir = getNativePluginBaseDir("gemini", ctx?.baseDir);
   const settingsPath = join(pluginDir, "settings.json");
   mkdirSync(pluginDir, { recursive: true });
   copyPluginAssetsIfStale(sourceDir, pluginDir);
-  copyForwardRuntimeFile(pluginDir);
   const hookBinaryPath = stageNativeHookBinary(pluginDir);
+  if (!hookBinaryPath)
+    return { ok: false, reason: "Could not stage the native poracode-hook executable." };
 
-  const nativeCommands = hookBinaryPath
-    ? buildNativeHookBinaryCommandHeads(hookBinaryPath)
-    : buildNativeHookCommandHeads(
-        writeNativeHookWrapper(pluginDir, {
-          ...(options?.resolvedNodePath ? { nodePath: options.resolvedNodePath } : {}),
-        }),
-      );
+  const nativeCommands = buildNativeHookBinaryCommandHeads(hookBinaryPath);
   const mcpServers = buildGeminiMcpServers(ctx?.mcpServers ?? []);
   const settings = renderGeminiSettings({
     headExpression: nativeCommands.command,
@@ -341,7 +306,7 @@ export async function installGeminiPlugin(
   writeFileSync(settingsPath, `${JSON.stringify(settings, null, 2)}\n`, "utf8");
 
   console.log(
-    `[supervisor] Gemini hook plugin staged v${manifest.version} at ${pluginDir} (forward.mjs, ${getNativeHookWrapperFilename()}, settings.json)`,
+    `[supervisor] Gemini hook plugin staged v${manifest.version} at ${pluginDir} (hook-spec.json, ${getNativeHookBinaryFilename()}, settings.json)`,
   );
 
   return {
@@ -355,23 +320,19 @@ async function installGeminiPluginWsl(
   distro: string,
   sourceDir: string,
   manifest: PluginManifest,
-  resolvedNodePath: string,
   servers: readonly ResolvedMcpServer[],
 ): Promise<
   { ok: true; paths: GeminiPluginPaths; version: string } | { ok: false; reason: string }
 > {
-  const staged = await stagePluginAssetsToWsl(distro, sourceDir, "gemini", {
-    includeForwardRuntime: true,
-  });
+  const staged = await stagePluginAssetsToWsl(distro, sourceDir, "gemini");
   if (!staged.ok) return staged;
 
   const linuxPluginDir = staged.linuxPluginDir;
   const linuxSettingsPath = `${linuxPluginDir}/settings.json`;
-  const linuxForwardPath = `${linuxPluginDir}/forward.mjs`;
   const linuxHookBinary = await stageWslHookBinary(distro, "gemini", linuxPluginDir);
-  const headExpression = linuxHookBinary
-    ? buildWslHookBinaryCommandHead(linuxHookBinary)
-    : buildWslHookCommandHead(resolvedNodePath, linuxForwardPath);
+  if (!linuxHookBinary)
+    return { ok: false, reason: "Could not stage the native poracode-hook executable in WSL." };
+  const headExpression = buildWslHookBinaryCommandHead(linuxHookBinary);
 
   try {
     const mcpServers = buildGeminiMcpServers(servers);
@@ -390,7 +351,7 @@ async function installGeminiPluginWsl(
   }
 
   console.log(
-    `[supervisor] Gemini hook plugin staged v${manifest.version} in WSL distro ${distro} at ${linuxPluginDir} (forward.mjs, settings.json)`,
+    `[supervisor] Gemini hook plugin staged v${manifest.version} in WSL distro ${distro} at ${linuxPluginDir} (hook-spec.json, settings.json)`,
   );
 
   return {
@@ -419,12 +380,7 @@ export async function uninstallGeminiPlugin(ctx?: AgentEnvContext): Promise<void
   await removeStagedPluginDir("gemini", ctx);
 }
 
-const GEMINI_VERIFY_ASSETS = [
-  "plugin.json",
-  "forward.mjs",
-  FORWARD_RUNTIME_FILE,
-  "settings.json",
-] as const;
+const GEMINI_VERIFY_ASSETS = ["plugin.json", HOOK_SPEC_FILE, "settings.json"] as const;
 
 async function verifyGeminiInstallAt(
   readableDir: string,
@@ -435,7 +391,7 @@ async function verifyGeminiInstallAt(
   for (const asset of GEMINI_VERIFY_ASSETS) {
     if (!(await io.pathExists(io.joinPath(readableDir, asset)))) return { installed: false };
   }
-  if (target === "native" && !hasNativeHookCommand(readableDir)) {
+  if (!(await hasStagedHookCommand(io, readableDir, target))) {
     return { installed: false };
   }
   try {

@@ -8,7 +8,7 @@ import {
   readRemoteAccessAuthFile,
   remoteAuthFilePath,
   writeRemoteAccessAuthFile,
-} from "./auth";
+} from "./auth.testFixtures";
 
 const baseDirs: string[] = [];
 afterEach(() => {

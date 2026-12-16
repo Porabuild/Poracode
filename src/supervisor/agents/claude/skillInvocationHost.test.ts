@@ -3,7 +3,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { ProjectLocation, PromptSegment } from "@/shared/contracts";
-import { SkillsService } from "../../skills/SkillsService";
+import { createSkillsServiceForTest } from "../../skills/SkillsService.testFixtures";
 import { createClaudeAdapter } from "./index";
 import { buildSdkUserMessage } from "./sdkPrompt";
 
@@ -43,7 +43,7 @@ describe("Claude skill segments from a client that predates per-skill invocation
 
   async function hostSegments(name: string): Promise<PromptSegment[]> {
     const adapter = createClaudeAdapter();
-    const service = new SkillsService({
+    const service = createSkillsServiceForTest({
       adapters: new Map([["claude", adapter]]),
       homeDirectory: () => home,
       env: {},

@@ -1,7 +1,8 @@
 import type { IncomingMessage } from "node:http";
 import type { IpcProcedurePayload, SupervisorProcedureName } from "@/shared/ipc";
 import { projectLocationKey } from "@/shared/projectIdentity";
-import { dbGetProject } from "@/host/db";
+import { readDatabaseAsync } from "@/host/db/asyncReads";
+import { REMOTE_PROCEDURE_SPECS } from "@/shared/remote";
 import { RemoteHttpError } from "../auth";
 import type { RemoteServerContext } from "./context";
 
@@ -50,13 +51,16 @@ export async function runProjectWatchProcedure(
   payload: unknown,
 ): Promise<void> {
   const leases = ctx.options.projectWatches;
-  const owner = projectWatchOwnerForSession(ctx.security.requireBearerSession(req, []).session);
+  const requireOwner = () =>
+    projectWatchOwnerForSession(
+      ctx.security.requireBearerSession(req, [REMOTE_PROCEDURE_SPECS[name].scope]).session,
+    );
   switch (name) {
     case "gitWatchProject": {
       const watch = payload as IpcProcedurePayload<"gitWatchProject">;
       // The location was matched against EVERY registered location, including
       // other projects and thread worktrees; bind it to this project's root.
-      const project = dbGetProject(watch.projectId);
+      const project = await readDatabaseAsync("project", [watch.projectId]);
       if (
         !project ||
         projectLocationKey(project.location) !== projectLocationKey(watch.projectLocation)
@@ -67,6 +71,7 @@ export async function runProjectWatchProcedure(
           403,
         );
       }
+      const owner = requireOwner();
       if (!leases) {
         await ctx.options.callSupervisor("gitWatchProject", watch);
         return;
@@ -76,9 +81,13 @@ export async function runProjectWatchProcedure(
     }
     case "gitWatchWorktrees": {
       const worktrees = payload as IpcProcedurePayload<"gitWatchWorktrees">;
-      if (worktrees.worktreePaths.length > 0 && !dbGetProject(worktrees.projectId)) {
+      if (
+        worktrees.worktreePaths.length > 0 &&
+        !(await readDatabaseAsync("project", [worktrees.projectId]))
+      ) {
         throw new RemoteHttpError("project_not_found", "Project not found.", 404);
       }
+      const owner = requireOwner();
       if (!leases) {
         await ctx.options.callSupervisor("gitWatchWorktrees", worktrees);
         return;
@@ -88,6 +97,7 @@ export async function runProjectWatchProcedure(
     }
     case "gitUnwatchProject": {
       const unwatch = payload as IpcProcedurePayload<"gitUnwatchProject">;
+      const owner = requireOwner();
       if (!leases) {
         await ctx.options.callSupervisor("gitUnwatchProject", unwatch);
         return;

@@ -1,15 +1,14 @@
+import { startManagedTestWriter } from "@/host/db/nativeWriter.testFixtures";
+import { closeAsyncDatabaseWrites } from "@/host/db/asyncWrites";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { WebSocket } from "ws";
-import {
-  closeDatabase,
-  dbGetProject,
-  dbUpsertProject,
-  dbUpsertThread,
-  initDatabase,
-} from "@/host/db";
+import { initDatabase } from "@/host/db/connection";
+import { closeDatabase, dbGetProject } from "@/host/db";
+import { dbUpsertThread } from "@/host/db/threadWrites.testFixtures";
+import { dbUpsertProject } from "@/host/db/projectWrites.testFixtures";
 import {
   createClosedDatabaseTemplate,
   type ClosedDatabaseTemplate,
@@ -25,12 +24,12 @@ import { buildWorktreeLocation } from "@/shared/worktree";
 import { ProjectWatcher } from "@/supervisor/projectWatcher";
 import { setGitExecWorkerPathForTests } from "@/supervisor/git/gitExecWorkerClient";
 import { findCompatibleGitHelper } from "@/supervisor/git/gitHelperFixture";
-import { createPersistentRemoteAuthStore } from "../auth";
+import { createPersistentRemoteAuthStore } from "../auth.testFixtures";
 import {
   RemoteAccessServer,
   type RemoteAccessServerInfo,
   type RemoteAccessServerOptions,
-} from "../RemoteAccessServer";
+} from "../RemoteAccessServer.testFixtures";
 
 /** Real filesystem events need a compatible native watcher; HTTP lease logic does not. */
 const localWatchHelper = findCompatibleGitHelper();
@@ -154,7 +153,7 @@ describe.skipIf(!sqliteAvailable)("project watch leases over /api/git/call", () 
     return server.start().then((info) => ({ server, info }));
   }
 
-  beforeEach(() => {
+  beforeEach(async () => {
     if (nativeBindingEnv) process.env.PORACODE_BETTER_SQLITE3_NATIVE_BINDING = nativeBindingEnv;
     dir = mkdtempSync(join(tmpdir(), "poracode-watch-leases-"));
     repo = join(dir, "repo");
@@ -163,7 +162,8 @@ describe.skipIf(!sqliteAvailable)("project watch leases over /api/git/call", () 
     for (const path of [repo, join(repo, ".git"), otherRepo, worktree]) {
       mkdirSync(path, { recursive: true });
     }
-    initDatabase(template.copyInto(dir), { schemaMode: "validate" });
+    const database = template.copyInto(dir);
+    initDatabase(database, { schemaMode: "validate" });
     dbUpsertProject(
       { id: "project-1", name: "Repo", location: locationFor(repo), createdAt: "2026-01-01" },
       0,
@@ -172,6 +172,7 @@ describe.skipIf(!sqliteAvailable)("project watch leases over /api/git/call", () 
       { id: "project-2", name: "Other", location: locationFor(otherRepo), createdAt: "2026-01-01" },
       1,
     );
+    await startManagedTestWriter(database);
     events = [];
     watcher = new ProjectWatcher({
       onGitChanged: (projectId) => events.push(`git:${projectId}`),
@@ -192,6 +193,7 @@ describe.skipIf(!sqliteAvailable)("project watch leases over /api/git/call", () 
     await leases.dispose();
     await watcher.dispose();
     setGitExecWorkerPathForTests(undefined);
+    await closeAsyncDatabaseWrites();
     closeDatabase();
     rmSync(dir, { recursive: true, force: true });
     delete process.env.PORACODE_BETTER_SQLITE3_NATIVE_BINDING;
@@ -253,7 +255,7 @@ describe.skipIf(!sqliteAvailable)("project watch leases over /api/git/call", () 
     "keeps the managed window watched through a paired client's unwatch, re-watch and narrower set",
     async () => {
       const { server, info } = await startServer();
-      const managed = await exchange(server.mintLoopbackRendererCredential()!.pairingUrl);
+      const managed = await exchange((await server.mintLoopbackRendererCredential())!.pairingUrl);
       const paired = await exchange(info.pairingUrl);
       await managedWindowWatches(info, managed);
 
@@ -278,7 +280,7 @@ describe.skipIf(!sqliteAvailable)("project watch leases over /api/git/call", () 
     "derives the owner from the bearer session, never from the payload",
     async () => {
       const { server, info } = await startServer();
-      const managed = await exchange(server.mintLoopbackRendererCredential()!.pairingUrl);
+      const managed = await exchange((await server.mintLoopbackRendererCredential())!.pairingUrl);
       const paired = await exchange(info.pairingUrl);
       await managedWindowWatches(info, managed);
 
@@ -334,9 +336,9 @@ describe.skipIf(!sqliteAvailable)("project watch leases over /api/git/call", () 
     "lets a re-bootstrapped managed window release what its predecessor registered",
     async () => {
       const { server, info } = await startServer();
-      const first = await exchange(server.mintLoopbackRendererCredential()!.pairingUrl);
+      const first = await exchange((await server.mintLoopbackRendererCredential())!.pairingUrl);
       await managedWindowWatches(info, first);
-      const successor = await exchange(server.mintLoopbackRendererCredential()!.pairingUrl);
+      const successor = await exchange((await server.mintLoopbackRendererCredential())!.pairingUrl);
       expect(successor.sessionId).not.toBe(first.sessionId);
 
       await expectOk(call(info, successor, "gitUnwatchProject", { projectId: "project-1" }));
@@ -349,7 +351,7 @@ describe.skipIf(!sqliteAvailable)("project watch leases over /api/git/call", () 
     "releases a revoked paired session's leases but keeps the managed window's",
     async () => {
       const { server, info } = await startServer();
-      const managed = await exchange(server.mintLoopbackRendererCredential()!.pairingUrl);
+      const managed = await exchange((await server.mintLoopbackRendererCredential())!.pairingUrl);
       const paired = await exchange(info.pairingUrl);
       await managedWindowWatches(info, managed);
       for (const [projectId, path] of [
@@ -361,9 +363,9 @@ describe.skipIf(!sqliteAvailable)("project watch leases over /api/git/call", () 
         );
       }
 
-      expect(server.revokeAccessSession(paired.sessionId)).toBe(true);
+      expect(await server.revokeAccessSession(paired.sessionId)).toBe(true);
       await expect.poll(() => watched(watcher).roots).toEqual(["project-1"]);
-      expect(server.revokeAccessSession(managed.sessionId)).toBe(true);
+      expect(await server.revokeAccessSession(managed.sessionId)).toBe(true);
       await new Promise((resolve) => setTimeout(resolve, 50));
 
       expect(watched(watcher)).toEqual({ roots: ["project-1"], worktrees: [worktree] });
@@ -374,7 +376,9 @@ describe.skipIf(!sqliteAvailable)("project watch leases over /api/git/call", () 
     "keeps leases through a socket close and a server replacement",
     async () => {
       const first = await startServer();
-      const managed = await exchange(first.server.mintLoopbackRendererCredential()!.pairingUrl);
+      const managed = await exchange(
+        (await first.server.mintLoopbackRendererCredential())!.pairingUrl,
+      );
       const paired = await exchange(first.info.pairingUrl);
       await managedWindowWatches(first.info, managed);
       await expectOk(
@@ -414,7 +418,9 @@ describe.skipIf(!sqliteAvailable)("project watch leases over /api/git/call", () 
       expect(
         (await call(second.info, managed, "gitUnwatchProject", { projectId: "x" })).status,
       ).toBe(401);
-      const successor = await exchange(second.server.mintLoopbackRendererCredential()!.pairingUrl);
+      const successor = await exchange(
+        (await second.server.mintLoopbackRendererCredential())!.pairingUrl,
+      );
       await expectOk(call(second.info, successor, "gitUnwatchProject", { projectId: "project-1" }));
       expect(watched(watcher)).toEqual({ roots: [], worktrees: [] });
     },
@@ -451,6 +457,8 @@ describe.skipIf(!sqliteAvailable)("project watch leases over /api/git/call", () 
       expect(watched(watcher).worktrees).toEqual([worktree]);
 
       dbUpsertThread(worktreeThread("thread-9", worktree), 0);
+      await closeAsyncDatabaseWrites();
+      await startManagedTestWriter(join(dir, "state.sqlite"));
       await expectOk(
         command("thread-9", {
           kind: "delete-worktree-group",

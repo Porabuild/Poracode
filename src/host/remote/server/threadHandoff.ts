@@ -1,3 +1,4 @@
+import { readDatabaseAsync } from "@/host/db/asyncReads";
 import { randomUUID } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
 import {
@@ -17,37 +18,28 @@ import { resolveProjectLocation } from "@/shared/worktree";
 import {
   dbAssertNoRunningCheckpointRevert,
   dbDeleteThread,
-  dbGetProject,
-  dbGetThread,
   dbSetThreadGroup,
-  dbUpdateThreadMetadata,
+  dbEditThread,
 } from "@/host/db";
 import {
   retainThreadAttachmentDirectory,
   saveUploadedAttachmentFile,
 } from "@/host/attachments/attachmentStorage";
-import { dbGetUnresolvedThreadWorkspaceGrantOperation } from "@/host/db/threadWorkspaceGrants";
 import { hasSameProjectExecutionScope } from "@/host/threads/projectExecutionScope";
 import { assertRemoteThreadStartExperimentSafe } from "../experimentOwnership";
 import type { RemoteServerContext } from "./context";
 import { commandOutcomeUncertainAfterEffect, runRemoteCommand } from "./remoteCommandIdempotency";
 import { startPersistedThread } from "./threadCommands";
 import { prepareHandoffContext } from "./threadHandoffContext";
-import { applyThreadMetadataCommand } from "./threadMetadataCommands";
 import { applyRemoteThreadSwitch, isPlainThreadStartPreEffectFailure } from "./threadSwitch";
 
-function requireSource(threadId: string): { source: Thread; project: Project } {
-  const source = dbGetThread(threadId);
+async function requireSource(threadId: string): Promise<{ source: Thread; project: Project }> {
+  const { thread: source, project } = await readDatabaseAsync("threadContext", [threadId]);
   if (!source || source.archived || source.status === "launching") {
     throw new Error("Choose a saved, non-archived thread that has finished starting.");
   }
-  const project = dbGetProject(source.projectId);
   if (!project) throw new Error("The source project no longer exists.");
-  assertRemoteThreadStartExperimentSafe(threadId);
-  dbAssertNoRunningCheckpointRevert([threadId]);
-  if (dbGetUnresolvedThreadWorkspaceGrantOperation(threadId)) {
-    throw new Error("Reconcile the thread's pending workspace access change before continuing.");
-  }
+  await assertRemoteThreadStartExperimentSafe(threadId);
   return { source, project };
 }
 
@@ -67,28 +59,43 @@ export function handoffHostThread(
     requestPayload: input,
     isPreEffectFailure: () => confirmedNoNewThread,
     operation: async (markDispatched) => {
-      const { source, project } = requireSource(sourceThreadId);
+      const checkAdmission = () =>
+        dbAssertNoRunningCheckpointRevert(
+          [sourceThreadId],
+          "Reconcile the thread's pending workspace access change before continuing.",
+        );
+      await checkAdmission();
+      const { source, project } = await requireSource(sourceThreadId);
       if (agentKind === source.agentKind) throw new Error("Choose a different provider.");
       const controlIsCurrent = ctx.options.captureThreadControlState?.(sourceThreadId, 0);
-      const assertCheckoutCurrent = () => {
-        const current = dbGetThread(sourceThreadId);
-        const currentProject = current?.projectId === project.id ? dbGetProject(project.id) : null;
+      const assertControl = () => {
+        if (controlIsCurrent && !controlIsCurrent())
+          throw new Error("The source thread or checkout changed during the handoff.");
+      };
+      const assertCheckoutCurrent = async () => {
+        const { thread: current, project: currentProject } = await readDatabaseAsync(
+          "threadContext",
+          [sourceThreadId],
+        );
         if (
           !current ||
           current.createdAt !== source.createdAt ||
           current.archived ||
           current.worktreePath !== source.worktreePath ||
           !currentProject ||
+          currentProject.id !== project.id ||
           !hasSameProjectExecutionScope(currentProject, project) ||
           (controlIsCurrent && !controlIsCurrent())
         ) {
           throw new Error("The source thread or checkout changed during the handoff.");
         }
+        return current;
       };
-      const admitSource = () => {
-        assertCheckoutCurrent();
-        const { source: current } = requireSource(sourceThreadId);
+      const admitSource = async () => {
+        const current = await assertCheckoutCurrent();
+        await assertRemoteThreadStartExperimentSafe(sourceThreadId);
         if (
+          current.status === "launching" ||
           current.agentKind !== source.agentKind ||
           current.agentInstanceId !== source.agentInstanceId ||
           current.presentationMode !== source.presentationMode ||
@@ -96,6 +103,15 @@ export function handoffHostThread(
         ) {
           throw new Error("The source session changed during the handoff.");
         }
+        return current;
+      };
+
+      const readSource = async () => {
+        await checkAdmission();
+        return admitSource();
+      };
+      const reviewSource = async () => {
+        await readSource();
       };
 
       const {
@@ -107,11 +123,11 @@ export function handoffHostThread(
         prompt,
         promptSegments,
         automaticPrompt,
-      } = await prepareHandoffContext(ctx, input, source, project, admitSource);
+      } = await prepareHandoffContext(ctx, input, source, project, reviewSource);
       const mode = inPlace ? "in_place" : input.intent === "fork" ? "fork" : "replacement";
       const threadId = inPlace ? sourceThreadId : randomUUID();
 
-      admitSource();
+      await reviewSource();
       const release = extracted ? retainThreadAttachmentDirectory(threadId) : undefined;
       try {
         const readsSource = mode === "fork" && strategy === "thread-transcript";
@@ -152,14 +168,13 @@ export function handoffHostThread(
               },
             },
             markDispatched,
-            { admit: admitSource, assertCheckoutCurrent },
+            { admit: reviewSource, assertCheckoutCurrent },
           );
           return { threadId, sourceThreadId, mode, context, sourceDisposition: "continued" };
         }
 
         return await runThreadMutation(sourceThreadId, async () => {
-          admitSource();
-          const current = dbGetThread(sourceThreadId)!;
+          const current = await readSource();
           const groupId = mode === "fork" ? (current.groupId ?? randomUUID()) : undefined;
           const groupName = groupId ? (current.groupName ?? current.title) : undefined;
           const title =
@@ -179,9 +194,9 @@ export function handoffHostThread(
           } satisfies RemoteThreadCommand;
           markDispatched();
           let refusedBeforeLaunch = false;
-          const admitLaunch = () => {
+          const admitLaunch = async () => {
             try {
-              admitSource();
+              await admitSource();
             } catch (error) {
               refusedBeforeLaunch = true;
               throw error;
@@ -192,17 +207,17 @@ export function handoffHostThread(
               ctx.options.callSupervisor(
                 "startThread",
                 { ...payload, ...(readsSource ? { mentionHandoff: true } : {}) },
-                { assertLaunchCurrent: admitLaunch },
+                { assertLaunchCurrent: assertControl, reviewLaunch: admitLaunch },
               ),
             );
           } catch (error) {
-            const targetRow = dbGetThread(threadId);
+            const targetRow = await readDatabaseAsync("thread", [threadId]);
             const definite =
               refusedBeforeLaunch ||
               error instanceof WorkspaceLaunchUnavailableError ||
               isPlainThreadStartPreEffectFailure(error);
             if (definite && (!targetRow || targetRow.status === "launching")) {
-              if (targetRow) dbDeleteThread(threadId);
+              if (targetRow) await dbDeleteThread(threadId);
               confirmedNoNewThread = true;
             }
             try {
@@ -227,7 +242,9 @@ export function handoffHostThread(
           }
           let sourceDisposition: ThreadHandoffResult["sourceDisposition"] = "open";
           try {
-            const latestSource = dbGetThread(sourceThreadId);
+            const latestSource = groupId
+              ? await readDatabaseAsync("thread", [sourceThreadId])
+              : null;
             if (
               groupId &&
               groupName &&
@@ -236,19 +253,15 @@ export function handoffHostThread(
               !latestSource.archived &&
               !latestSource.groupId
             ) {
-              dbSetThreadGroup(sourceThreadId, groupId, groupName);
+              await dbSetThreadGroup(sourceThreadId, groupId, groupName);
             } else if (mode === "replacement") {
-              admitSource();
+              await reviewSource();
               const { confirmed } = await ctx.options.callSupervisor("closeThreadConfirmed", {
                 threadId: sourceThreadId,
               });
               if (confirmed) {
                 const done = { kind: "set-done", threadId: sourceThreadId, done: true } as const;
-                if (
-                  dbUpdateThreadMetadata(sourceThreadId, (thread) =>
-                    applyThreadMetadataCommand(thread, done),
-                  )
-                ) {
+                if (await dbEditThread(done)) {
                   sourceDisposition = "done";
                 }
               }

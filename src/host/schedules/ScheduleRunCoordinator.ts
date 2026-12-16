@@ -32,20 +32,13 @@ import type { SharedSettings } from "@/shared/settings";
 import { toErrorMessage } from "@/shared/errorMessage";
 import { msg } from "@/shared/messages";
 import type { SupervisorEvent } from "@/shared/ipc";
-import type { PersistedRuntimeItem } from "../db/runtimeItems";
 import type { ScheduleRunPatch } from "../db/scheduleRuns";
-import { buildScheduleRunResult, collectScheduleRunItems } from "./scheduleRunResults";
+import { buildScheduleRunResult } from "./scheduleRunResults";
 import {
   ScheduleRunPersistenceError,
   type ScheduleRunContext,
   type ScheduleTaskExecutionOutcome,
 } from "./types";
-import {
-  routeScheduleRunInsert,
-  routeScheduleRunInsertInBackground,
-  routeScheduleRunUpdate,
-  routeScheduleRunUpdateInBackground,
-} from "./writeRouting";
 
 const TERMINAL_STATUSES: ReadonlySet<ThreadStatus> = new Set<ThreadStatus>([
   "idle",
@@ -54,7 +47,7 @@ const TERMINAL_STATUSES: ReadonlySet<ThreadStatus> = new Set<ThreadStatus>([
   "error",
 ]);
 export interface ScheduleRunCoordinatorDeps {
-  admitScheduleExecution(task: ScheduledTask): void;
+  admitScheduleExecution(task: ScheduledTask): void | Promise<void>;
   publishThreadsChanged?(threadIds: readonly string[]): void;
   onError?(error: unknown): void;
   onRunStatus?(
@@ -71,20 +64,23 @@ export interface ScheduleRunCoordinatorDeps {
   ): Promise<ScheduleCompletionEvaluationResult>;
   getAgentStatuses(wslDistros: string[]): Promise<AgentStatusesResponse>;
   sendThreadCommand(command: RemoteThreadCommand): boolean;
-  ensureHomeProject(): Project;
-  getProject(projectId: string): Project | null;
-  getThread?(threadId: string): Thread | null;
+  ensureHomeProject(): Project | Promise<Project>;
+  getProject(projectId: string): Project | null | Promise<Project | null>;
+  getTarget?(
+    threadId: string,
+    projectId: string,
+  ): Promise<{ thread: Thread | null; project: Project | null }>;
   getThreadRuntimeItemCursor(threadId: string): number | Promise<number>;
-  getThreadRuntimeItemsAfter(
+  getScheduleRunResultItems(
     threadId: string,
     cursor: number,
-  ): PersistedRuntimeItem[] | Promise<PersistedRuntimeItem[]>;
+  ): Promise<{ summary: string | null; changedFiles: string[] }>;
   getSharedSettings(): SharedSettings;
-  upsertThread(thread: Thread, sortOrder: number): void;
-  deleteThread(threadId: string): void;
-  threadExists(threadId: string): boolean;
-  insertRun(run: ScheduledTaskRun): void;
-  updateRun(id: string, patch: ScheduleRunPatch): void;
+  upsertThread(thread: Thread, sortOrder: number): void | Promise<void>;
+  deleteThread(threadId: string): void | Promise<void>;
+  threadExists(threadId: string): boolean | Promise<boolean>;
+  insertRun(run: ScheduledTaskRun): void | Promise<void>;
+  updateRun(id: string, patch: ScheduleRunPatch): void | Promise<void>;
   now?: () => number;
   newId?: () => string;
 }
@@ -119,6 +115,8 @@ interface CompletionInput {
 
 /** Executes scheduled turns as persisted GUI conversations and records typed results. */
 export class ScheduleRunCoordinator {
+  private readonly resolvingProjects = new Map<string, Promise<Project>>();
+  private supervisorGeneration = 0;
   private readonly pendingByThread = new Map<string, PendingRun>();
   private readonly pendingByRunId = new Map<string, PendingRun>();
 
@@ -145,7 +143,11 @@ export class ScheduleRunCoordinator {
         stopReason: "host-shutdown",
       });
     }
-    this.disposal = Promise.allSettled([...this.launches, ...this.settlements])
+    this.disposal = Promise.allSettled([
+      ...this.resolvingProjects.values(),
+      ...this.launches,
+      ...this.settlements,
+    ])
       .then(() => this.retryFailedSettlements())
       .catch((error: unknown) => {
         // Keep custody, but let the data owner retry shutdown after a failed write.
@@ -242,6 +244,7 @@ export class ScheduleRunCoordinator {
   }
 
   handleSupervisorReset(): void {
+    this.supervisorGeneration++;
     for (const threadId of [...this.pendingByThread.keys()]) {
       this.complete(threadId, {
         status: "interrupted",
@@ -265,7 +268,8 @@ export class ScheduleRunCoordinator {
     // Disposal can begin while failed settlements retry; never admit into a closing host.
     this.assertOpen();
     // Current-master admission runs before even Home-project creation.
-    this.deps.admitScheduleExecution(task);
+    await this.deps.admitScheduleExecution(task);
+    this.assertOpen();
     const automation = resolveScheduleAutomation(task.automation);
     const threadId =
       automation.mode.kind === "heartbeat"
@@ -289,7 +293,7 @@ export class ScheduleRunCoordinator {
       result: null,
       automationSnapshot: automation,
     };
-    if (this.pendingByThread.has(threadId)) {
+    if (this.pendingByThread.has(threadId) || this.resolvingProjects.has(threadId)) {
       await this.insertRun(runRecord);
       return this.finishUnstarted(
         runId,
@@ -298,9 +302,27 @@ export class ScheduleRunCoordinator {
       );
     }
     let project: Project;
+    const generation = this.supervisorGeneration;
     try {
-      project = this.resolveProject(task);
+      const resolved = this.resolveProject(task);
+      const selection =
+        automation.mode.kind === "heartbeat"
+          ? Promise.resolve(resolved).then(async (owner) => {
+              await this.requireHeartbeatTarget(task, owner, threadId);
+              return owner;
+            })
+          : resolved;
+      if (selection instanceof Promise) {
+        // Reserve the target across project resolution and heartbeat validation.
+        this.resolvingProjects.set(threadId, selection);
+        try {
+          project = await selection;
+        } finally {
+          this.resolvingProjects.delete(threadId);
+        }
+      } else project = selection;
     } catch (error) {
+      this.assertOpen();
       await this.insertRun(runRecord);
       return this.finishUnstarted(
         runId,
@@ -308,17 +330,18 @@ export class ScheduleRunCoordinator {
         automation.completionPolicy,
       );
     }
-    if (automation.mode.kind === "heartbeat") {
-      try {
-        this.requireHeartbeatTarget(task, project, threadId);
-      } catch (error) {
-        await this.insertRun(runRecord);
-        return this.finishUnstarted(
-          runId,
-          { status: "failed", error: toErrorMessage(error), stopReason: "configuration-error" },
-          automation.completionPolicy,
-        );
-      }
+    this.assertOpen();
+    if (generation !== this.supervisorGeneration) {
+      await this.insertRun(runRecord);
+      return this.finishUnstarted(
+        runId,
+        {
+          status: "interrupted",
+          error: msg("automation.run.exited"),
+          stopReason: "supervisor-reset",
+        },
+        automation.completionPolicy,
+      );
     }
     const completion = Promise.withResolvers<ScheduleTaskExecutionOutcome>();
     const pending: PendingRun = {
@@ -364,16 +387,6 @@ export class ScheduleRunCoordinator {
       () => context.signal?.removeEventListener("abort", abortPreparation),
     );
     const launch = this.launchPending(pending, project).catch(async (error: unknown) => {
-      // The insert may still be in flight when dispatch fails; join it so a
-      // persisted row is settled instead of being abandoned as running.
-      if (pending.insertPromise) {
-        try {
-          await pending.insertPromise;
-          pending.persisted = true;
-        } catch (insertError) {
-          this.report(insertError);
-        }
-      }
       if (!pending.persisted) {
         clearTimeout(pending.timer);
         if (this.pendingByThread.get(threadId) === pending) this.pendingByThread.delete(threadId);
@@ -396,50 +409,85 @@ export class ScheduleRunCoordinator {
     const { task, threadId } = pending;
     const automation = resolveScheduleAutomation(task.automation);
     if (automation.mode.kind === "heartbeat") {
-      const target = this.requireHeartbeatTarget(task, project, threadId);
+      const target = await this.requireHeartbeatTarget(task, project, threadId);
+      if (!this.canDispatch(pending)) return;
       pending.projectLocation = resolveProjectLocation(project.location, target.worktreePath);
     }
     const config = await this.buildThreadConfig(task, pending.projectLocation);
     if (!this.canDispatch(pending)) return;
     if (automation.mode.kind === "heartbeat") {
-      this.requireHeartbeatTarget(task, project, threadId, pending.projectLocation);
       pending.runtimeItemCursor = await this.deps.getThreadRuntimeItemCursor(threadId);
       if (!this.canDispatch(pending)) return;
-      this.requireHeartbeatTarget(task, project, threadId, pending.projectLocation);
     }
-    // Re-read execution-defining fields immediately before any thread write or launch.
-    this.deps.admitScheduleExecution(task);
-    const currentProject = this.deps.getProject(project.id);
+    const validate = async () => {
+      if (automation.mode.kind === "heartbeat")
+        await this.requireHeartbeatTarget(task, project, threadId, pending.projectLocation);
+      else await this.assertLaunchCurrent(project);
+    };
+    // Validate after the asynchronous build and again after the attempt commit.
+    await this.deps.admitScheduleExecution(task);
+    if (!this.canDispatch(pending)) return;
+    await validate();
+    if (!this.canDispatch(pending)) return;
+    // Persist the attempt before creating a thread or dispatching provider work.
+    // A close or edit may have retired this reservation during the commit.
+    pending.insertPromise = this.insertRun(pending.runRecord);
+    await pending.insertPromise;
+    pending.persisted = true;
+    if (!this.canDispatch(pending)) return;
+    await this.deps.admitScheduleExecution(task);
+    if (!this.canDispatch(pending)) return;
+    await validate();
+    if (!this.canDispatch(pending)) return;
+    let freshThread = false;
+    try {
+      if (automation.mode.kind === "heartbeat") {
+        pending.phase = "dispatching";
+        await this.dispatchHeartbeat(pending, project, config);
+      } else {
+        const creating = !(await this.deps.threadExists(threadId));
+        if (!this.canDispatch(pending)) return;
+        await this.persistFreshThread(task, project, threadId, config, this.nowIso());
+        freshThread = creating;
+        // Shutdown joins this promise. A cancelled reservation cannot publish
+        // a start or leave a newly committed row in the launching state.
+        if (!this.canDispatch(pending)) {
+          if (freshThread) await this.deps.deleteThread(threadId);
+          return;
+        }
+        await this.deps.admitScheduleExecution(task);
+        if (!this.canDispatch(pending)) {
+          if (freshThread) await this.deps.deleteThread(threadId);
+          return;
+        }
+        await this.assertLaunchCurrent(project);
+        if (!this.canDispatch(pending)) {
+          if (freshThread) await this.deps.deleteThread(threadId);
+          return;
+        }
+        this.publishFreshThread(task, project, threadId, config);
+        pending.phase = "dispatching";
+        await this.deps.startThread(this.startPayload(task, project, threadId, config));
+      }
+    } catch (error) {
+      if (this.disposed || !this.canDispatch(pending)) return;
+      if (freshThread) {
+        await this.deps.deleteThread(threadId);
+        this.deps.publishThreadsChanged?.([threadId]);
+        this.deps.sendThreadCommand({ kind: "delete", threadId });
+      }
+      throw error;
+    }
+  }
+
+  private async assertLaunchCurrent(project: Project) {
+    const currentProject = await this.deps.getProject(project.id);
     if (
       !currentProject ||
       !isDeepStrictEqual(currentProject.location, project.location) ||
       currentProject.remoteServerId !== project.remoteServerId
     ) {
       throw new Error(msg("schedule.executionStale"));
-    }
-    // Reserve persistence before dispatch exactly as the synchronous store did:
-    // the routed insert is posted in order ahead of the settlement update, so
-    // a disposal that begins during the write still settles this run. The row
-    // only counts as persisted once the insert actually resolves.
-    this.trackRunInsert(pending);
-    let freshThread = false;
-    try {
-      pending.phase = "dispatching";
-      if (automation.mode.kind === "heartbeat") {
-        await this.dispatchHeartbeat(pending, project, config);
-      } else {
-        freshThread = !this.deps.threadExists(threadId);
-        this.persistFreshThread(task, project, threadId, config, this.nowIso());
-        await this.deps.startThread(this.startPayload(task, project, threadId, config));
-      }
-    } catch (error) {
-      if (this.disposed || !this.canDispatch(pending)) return;
-      if (freshThread) {
-        this.deps.deleteThread(threadId);
-        this.deps.publishThreadsChanged?.([threadId]);
-        this.deps.sendThreadCommand({ kind: "delete", threadId });
-      }
-      throw error;
     }
   }
 
@@ -615,10 +663,10 @@ export class ScheduleRunCoordinator {
       pending.persisted = true;
     }
 
-    let items: PersistedRuntimeItem[] = [];
+    let scheduleRunItems = { summary: null as string | null, changedFiles: [] as string[] };
     try {
       if (pending.persisted)
-        items = await this.deps.getThreadRuntimeItemsAfter(
+        scheduleRunItems = await this.deps.getScheduleRunResultItems(
           pending.threadId,
           pending.runtimeItemCursor,
         );
@@ -630,7 +678,7 @@ export class ScheduleRunCoordinator {
           stopReason: "result-unavailable",
         };
     }
-    const { summary, changedFiles } = collectScheduleRunItems(items);
+    const { summary, changedFiles } = scheduleRunItems;
     completion = pending.completionOverride ?? completion;
     let status = completion.status;
     let error = completion.error;
@@ -775,13 +823,14 @@ export class ScheduleRunCoordinator {
     };
   }
 
-  private requireHeartbeatTarget(
+  private async requireHeartbeatTarget(
     task: ScheduledTask,
     project: Project,
     threadId: string,
     expectedLocation?: ProjectLocation,
-  ): Thread {
-    const target = this.deps.getThread?.(threadId);
+  ): Promise<Thread> {
+    const snapshot = await this.deps.getTarget?.(threadId, project.id);
+    const target = snapshot?.thread;
     if (!target) throw new Error(msg("automation.heartbeat.missing"));
     if (target.archived) throw new Error(msg("automation.heartbeat.archived"));
     if (target.presentationMode !== "gui") {
@@ -796,7 +845,7 @@ export class ScheduleRunCoordinator {
     if (isThreadTurnActive(target.status)) {
       throw new Error(msg("automation.heartbeat.busy"));
     }
-    const currentProject = this.deps.getProject(project.id);
+    const currentProject = snapshot?.project;
     if (
       !currentProject ||
       !isDeepStrictEqual(currentProject.location, project.location) ||
@@ -829,7 +878,13 @@ export class ScheduleRunCoordinator {
     }
 
     if (!this.canDispatch(pending)) return;
-    const target = this.requireHeartbeatTarget(task, project, threadId, pending.projectLocation);
+    const target = await this.requireHeartbeatTarget(
+      task,
+      project,
+      threadId,
+      pending.projectLocation,
+    );
+    if (!this.canDispatch(pending)) return;
     if (!target.sessionRef) {
       throw new Error(msg("automation.heartbeat.cannotResume"));
     }
@@ -846,19 +901,21 @@ export class ScheduleRunCoordinator {
       sessionRef: target.sessionRef,
     });
     if (!this.canDispatch(pending)) return;
-    this.deps.admitScheduleExecution(task);
-    this.requireHeartbeatTarget(task, project, threadId, pending.projectLocation);
+    await this.deps.admitScheduleExecution(task);
+    if (!this.canDispatch(pending)) return;
+    await this.requireHeartbeatTarget(task, project, threadId, pending.projectLocation);
+    if (!this.canDispatch(pending)) return;
     pending.phase = "dispatching";
     await this.deps.sendThreadInput({ threadId, prompt: task.prompt, config });
   }
 
-  private persistFreshThread(
+  private async persistFreshThread(
     task: ScheduledTask,
     project: Project,
     threadId: string,
     config: ThreadConfig,
     nowIso: string,
-  ): void {
+  ): Promise<void> {
     const thread: Thread = {
       id: threadId,
       projectId: project.id,
@@ -877,7 +934,15 @@ export class ScheduleRunCoordinator {
       updatedAt: nowIso,
       activeTurnStartedAt: nowIso,
     };
-    this.deps.upsertThread(thread, -Date.now());
+    await this.deps.upsertThread(thread, -Date.now());
+  }
+
+  private publishFreshThread(
+    task: ScheduledTask,
+    project: Project,
+    threadId: string,
+    config: ThreadConfig,
+  ) {
     this.deps.publishThreadsChanged?.([threadId]);
     this.deps.sendThreadCommand({
       kind: "start",
@@ -915,11 +980,14 @@ export class ScheduleRunCoordinator {
     };
   }
 
-  private resolveProject(task: ScheduledTask): Project {
+  private resolveProject(task: ScheduledTask): Project | Promise<Project> {
     if (task.projectId == null) return this.deps.ensureHomeProject();
-    const project = this.deps.getProject(task.projectId);
-    if (!project) throw new Error(msg("automation.run.projectMissing"));
-    return project;
+    const candidate = this.deps.getProject(task.projectId);
+    function requireFound(project: Project | null) {
+      if (!project) throw new Error(msg("automation.run.projectMissing"));
+      return project;
+    }
+    return candidate instanceof Promise ? candidate.then(requireFound) : requireFound(candidate);
   }
 
   private async buildThreadConfig(
@@ -944,53 +1012,24 @@ export class ScheduleRunCoordinator {
     if (this.disposed) throw new Error("Schedule run coordinator is shutting down.");
   }
 
-  /**
-   * Run-ledger writes go through the Rust writer when it owns this database;
-   * an awaited route keeps a refused insert/update visible to the settlement
-   * failure path, and `routed: false` keeps the synchronous dependency.
-   */
-  private insertRun(run: ScheduledTaskRun): Promise<void> {
-    return routeScheduleRunInsert(run, () => this.deps.insertRun(run));
+  private async insertRun(run: ScheduledTaskRun): Promise<void> {
+    try {
+      await this.deps.insertRun(run);
+    } catch (error) {
+      throw new ScheduleRunPersistenceError("Unable to persist scheduled run.", { cause: error });
+    }
   }
 
-  /**
-   * The insert is posted before dispatch but may still be in flight at
-   * settlement; the run is persisted only once that promise resolves, and the
-   * rejection remains available to every path that awaits it.
-   */
-  private trackRunInsert(pending: PendingRun): void {
-    const insertPromise = this.insertRun(pending.runRecord);
-    pending.insertPromise = insertPromise;
-    void insertPromise.then(
-      () => {
-        pending.persisted = true;
-      },
-      () => {
-        /* finishPending awaits this same promise and reports the failure. */
-      },
-    );
+  private async updateRun(id: string, patch: ScheduleRunPatch): Promise<void> {
+    await this.deps.updateRun(id, patch);
   }
 
-  private updateRun(id: string, patch: ScheduleRunPatch): Promise<void> {
-    return routeScheduleRunUpdate(id, patch, () => this.deps.updateRun(id, patch));
-  }
-
-  /** Synchronous event bookkeeping posts to the writer when one is ready. */
   private insertRunInBackground(run: ScheduledTaskRun): void {
-    routeScheduleRunInsertInBackground(
-      run,
-      () => this.deps.insertRun(run),
-      (error) => this.report(error),
-    );
+    void this.insertRun(run).catch((error: unknown) => this.report(error));
   }
 
   private updateRunInBackground(id: string, patch: ScheduleRunPatch): void {
-    routeScheduleRunUpdateInBackground(
-      id,
-      patch,
-      () => this.deps.updateRun(id, patch),
-      (error) => this.report(error),
-    );
+    void this.updateRun(id, patch).catch((error: unknown) => this.report(error));
   }
 
   private report(error: unknown): void {

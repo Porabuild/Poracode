@@ -121,8 +121,23 @@ export function buildHandoffTranscriptContext(
   items: readonly TranscriptItemLike[],
   maxChars: number = DEFAULT_MAX_TRANSCRIPT_CONTEXT_CHARS,
 ): ExtractContextResult | null {
-  const header = `Chat history of this conversation from the ${sourceLabel} session, oldest turn first. Tool output is omitted; rerun commands if you need their results.\n\n`;
-  const transcript = formatTranscriptItems(items, maxChars - header.length);
+  const header = handoffTranscriptHeader(sourceLabel);
+  return handoffContextFromTranscript(
+    thread,
+    header,
+    formatTranscriptItems(items, maxChars - header.length),
+  );
+}
+
+export function handoffTranscriptHeader(sourceLabel: string): string {
+  return `Chat history of this conversation from the ${sourceLabel} session, oldest turn first. Tool output is omitted; rerun commands if you need their results.\n\n`;
+}
+
+export function handoffContextFromTranscript(
+  thread: Thread,
+  header: string,
+  transcript: string | null,
+): ExtractContextResult | null {
   if (!transcript) return null;
 
   return {

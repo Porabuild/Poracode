@@ -1,3 +1,5 @@
+import { startNativeTestWriter } from "@/host/db/nativeWriter.testFixtures";
+import { closeAsyncDatabaseWrites } from "@/host/db/asyncWrites";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -11,9 +13,10 @@ import {
   HOST_RESOURCE_POLICY_UNAVAILABLE_CODE,
   HostResourceAdmissionRefusalError,
 } from "@/shared/hostResourceAdmission";
-import { closeDatabase, initDatabase } from "@/host/db";
-import { getSqlite } from "@/host/db/connection";
-import { dbUpsertProject, dbUpsertThread } from "@/host/db/projectsThreads";
+import { closeDatabase } from "@/host/db";
+import { initDatabase, getSqlite } from "@/host/db/connection";
+import { dbUpsertThread } from "@/host/db/threadWrites.testFixtures";
+import { dbUpsertProject } from "@/host/db/projectWrites.testFixtures";
 import {
   createClosedDatabaseTemplate,
   type ClosedDatabaseTemplate,
@@ -23,7 +26,7 @@ import {
   RemoteAccessServer,
   type RemoteAccessServerInfo,
   type RemoteAccessServerOptions,
-} from "../RemoteAccessServer";
+} from "../RemoteAccessServer.testFixtures";
 
 /**
  * Real HTTP truthfulness for host-resource-admission refusals, end to end: a
@@ -108,6 +111,7 @@ describe.skipIf(!sqliteAvailable)("thread route host-resource-admission refusals
     dir = mkdtempSync(join(tmpdir(), "poracode-host-admission-http-"));
     template ??= createClosedDatabaseTemplate(nativeBindingEnv);
     initDatabase(template.copyInto(dir));
+    await startNativeTestWriter(join(dir, "state.sqlite"));
     dbUpsertProject(
       {
         id: "project-1",
@@ -145,6 +149,7 @@ describe.skipIf(!sqliteAvailable)("thread route host-resource-admission refusals
 
   afterEach(async () => {
     await server.dispose();
+    await closeAsyncDatabaseWrites();
     closeDatabase();
     rmSync(dir, { recursive: true, force: true });
     delete process.env.PORACODE_BETTER_SQLITE3_NATIVE_BINDING;

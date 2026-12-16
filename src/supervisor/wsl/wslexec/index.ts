@@ -1,4 +1,12 @@
 export { WslexecClient, type WslexecClientOptions } from "./client";
+export { WslCommandClient, type WslCommandClientOptions } from "./commandClient";
+export {
+  WslWatchClient,
+  type WslWatchClientOptions,
+  type WslWatchEvent,
+  type WslWatchRequest,
+  type WslWatchScope,
+} from "./watchClient";
 export {
   WslexecV2Client,
   type WslexecAdoptOptions,

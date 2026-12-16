@@ -8,10 +8,11 @@ pub const HELLO_HELPER: &str = "poracode-git-helper";
 
 /// Must match `GIT_HELPER_PROTOCOL_VERSION` in
 /// `src/supervisor/git/gitNativeHelperProtocol.ts`.
-// v4 adds listTree; v5 adds the in-process checkpoint snapshot. Older helpers
+// v4 adds listTree; v5 adds the in-process checkpoint snapshot; v6 adds host
+// directory browsing. Older helpers
 // fail closed; hosts retain the TS fallback. The --serve-v3 / --watch-v3 launch
 // modes still negotiate this envelope version.
-pub const GIT_HELPER_PROTOCOL_VERSION: u32 = 5;
+pub const GIT_HELPER_PROTOCOL_VERSION: u32 = 6;
 
 /// Detail level requested for a status query.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize)]
@@ -120,6 +121,19 @@ pub struct NativeFileEntry {
     pub entry_type: String,
 }
 
+/// One absolute host directory entry returned by `browseHostDirectory`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct NativeHostDirectoryEntry {
+    /// Absolute path suitable for another browse request.
+    pub path: String,
+    /// Basename of the entry, including hidden names.
+    pub name: String,
+    /// `directory` when the entry itself is a directory or a symlink to one.
+    #[serde(rename = "type")]
+    pub entry_type: String,
+}
+
 /// Request envelope sent over stdin NDJSON.
 #[derive(Debug, Clone, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -128,7 +142,7 @@ pub struct HelperRequest {
     pub protocol_version: u32,
     /// Caller correlation ID echoed back in [`HelperResponse`].
     pub id: u64,
-    /// Request kind (`"statusBatch"`, `"listTree"`, `"searchTree"`, `"searchFiles"`, `"invalidateSearch"`, `"checkpoint"`, `"ping"`).
+    /// Request kind (`"statusBatch"`, `"listTree"`, `"searchTree"`, `"searchFiles"`, `"invalidateSearch"`, `"checkpoint"`, `"browseHostDirectory"`, `"ping"`).
     pub kind: String,
     /// Worktree filesystem paths to inspect (for `"statusBatch"`).
     #[serde(default)]
@@ -219,6 +233,12 @@ pub struct HelperResponse {
     /// Written tree OID when `ok == true` on `"checkpoint"`.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub tree: Option<String>,
+    /// Absolute host directory entries when `ok == true` on `browseHostDirectory`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub host_entries: Option<Vec<NativeHostDirectoryEntry>>,
+    /// Whether the host directory listing was capped at the configured maximum.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub truncated: Option<bool>,
     /// Error description when `ok == false`.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub error: Option<String>,
@@ -238,6 +258,8 @@ impl HelperResponse {
             total_indexed: None,
             commit: None,
             tree: None,
+            host_entries: None,
+            truncated: None,
             error: None,
         }
     }
@@ -255,6 +277,8 @@ impl HelperResponse {
             total_indexed: None,
             commit: None,
             tree: None,
+            host_entries: None,
+            truncated: None,
             error: None,
         }
     }
@@ -272,6 +296,8 @@ impl HelperResponse {
             total_indexed: Some(total_indexed),
             commit: None,
             tree: None,
+            host_entries: None,
+            truncated: None,
             error: None,
         }
     }
@@ -289,6 +315,31 @@ impl HelperResponse {
             total_indexed: None,
             commit: Some(commit),
             tree: Some(tree),
+            host_entries: None,
+            truncated: None,
+            error: None,
+        }
+    }
+
+    /// Construct an absolute host directory browse response.
+    #[must_use]
+    pub fn ok_host_directory(
+        id: u64,
+        entries: Vec<NativeHostDirectoryEntry>,
+        truncated: bool,
+    ) -> Self {
+        Self {
+            protocol_version: GIT_HELPER_PROTOCOL_VERSION,
+            id,
+            ok: true,
+            statuses: None,
+            tree_entries: None,
+            file_entries: None,
+            total_indexed: None,
+            commit: None,
+            tree: None,
+            host_entries: Some(entries),
+            truncated: Some(truncated),
             error: None,
         }
     }
@@ -306,6 +357,8 @@ impl HelperResponse {
             total_indexed: None,
             commit: None,
             tree: None,
+            host_entries: None,
+            truncated: None,
             error: None,
         }
     }
@@ -323,6 +376,8 @@ impl HelperResponse {
             total_indexed: None,
             commit: None,
             tree: None,
+            host_entries: None,
+            truncated: None,
             error: Some(message.into()),
         }
     }

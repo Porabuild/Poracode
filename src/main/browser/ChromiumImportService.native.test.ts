@@ -3,12 +3,16 @@ import { mkdtemp, mkdir, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import Database from "better-sqlite3";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { resolveHostDbWriterBinary } from "@/host/db/rustWriter";
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { BrowserCredentialStore } from "./BrowserCredentialStore";
 import { ChromiumImportService, type BrowserImportCookieDetails } from "./ChromiumImportService";
 import { deriveChromiumCbcKey, type ChromiumKeyringIdentity } from "./chromiumImportCrypto";
 
 let root: string;
+beforeAll(() => {
+  resolveHostDbWriterBinary();
+});
 beforeEach(async () => {
   root = await mkdtemp(join(tmpdir(), "poracode-native-import-"));
 });

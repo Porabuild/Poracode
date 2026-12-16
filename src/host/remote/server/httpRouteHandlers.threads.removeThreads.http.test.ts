@@ -1,3 +1,6 @@
+import { startNativeTestWriter } from "@/host/db/nativeWriter.testFixtures";
+import { closeAsyncDatabaseWrites } from "@/host/db/asyncWrites";
+import "@/host/db/nativeReads.testFixtures";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -9,14 +12,11 @@ import {
 } from "@/shared/remote";
 import { RemoteClientError, RemoteDesktopClient } from "@/shared/remote/client";
 import type { Project, RemoteThreadCommand } from "@/shared/contracts";
-import {
-  closeDatabase,
-  dbGetThread,
-  dbGetThreads,
-  dbUpsertProject,
-  dbUpsertThread,
-  initDatabase,
-} from "@/host/db";
+import { initDatabase } from "@/host/db/connection";
+import { closeDatabase } from "@/host/db";
+import { dbGetThread, dbGetThreads } from "@/host/db/projectsThreads.testFixtures";
+import { dbUpsertThread } from "@/host/db/threadWrites.testFixtures";
+import { dbUpsertProject } from "@/host/db/projectWrites.testFixtures";
 import {
   createClosedDatabaseTemplate,
   type ClosedDatabaseTemplate,
@@ -26,7 +26,7 @@ import {
   RemoteAccessServer,
   type RemoteAccessServerInfo,
   type RemoteAccessServerOptions,
-} from "../RemoteAccessServer";
+} from "../RemoteAccessServer.testFixtures";
 
 const servers: RemoteAccessServer[] = [];
 
@@ -116,7 +116,9 @@ describe.skipIf(!sqliteAvailable)("remove-threads HTTP route and capability adve
   beforeEach(async () => {
     if (nativeBindingEnv) process.env.PORACODE_BETTER_SQLITE3_NATIVE_BINDING = nativeBindingEnv;
     dir = mkdtempSync(join(tmpdir(), "poracode-http-remove-threads-"));
-    initDatabase(template.copyInto(dir), { schemaMode: "validate" });
+    const path = template.copyInto(dir);
+    initDatabase(path, { schemaMode: "validate" });
+    await startNativeTestWriter(path);
     dbUpsertProject(PROJECT, 0);
     dispatchThreadCommand.mockReset();
     dispatchThreadCommand.mockReturnValue(true);
@@ -139,6 +141,7 @@ describe.skipIf(!sqliteAvailable)("remove-threads HTTP route and capability adve
 
   afterEach(async () => {
     await Promise.all(servers.splice(0).map((instance) => instance.dispose()));
+    await closeAsyncDatabaseWrites();
     closeDatabase();
     rmSync(dir, { recursive: true, force: true });
     delete process.env.PORACODE_BETTER_SQLITE3_NATIVE_BINDING;

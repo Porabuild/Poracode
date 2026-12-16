@@ -1112,27 +1112,31 @@ fn retire_loop(shared: Arc<Shared>, jobs: Receiver<RetireJob>) {
     }
 }
 
-fn remove_execution(shared: &Shared, execution: &Arc<Execution>) {
-    {
-        let mut state = lock(&execution.state);
-        state.retired = true;
-    }
-    stop_io(execution);
+fn unregister_execution(shared: &Shared, execution: &Execution) {
     let mut registry = lock(&shared.registry);
     if registry
         .by_id
         .get(&execution.id)
-        .is_some_and(|current| Arc::ptr_eq(current, execution))
+        .is_some_and(|current| std::ptr::eq(current.as_ref(), execution))
     {
         registry.by_id.remove(&execution.id);
     }
     if registry
         .by_pid
         .get(&execution.pid)
-        .is_some_and(|current| Arc::ptr_eq(current, execution))
+        .is_some_and(|current| std::ptr::eq(current.as_ref(), execution))
     {
         registry.by_pid.remove(&execution.pid);
     }
+}
+
+fn remove_execution(shared: &Shared, execution: &Arc<Execution>) {
+    {
+        let mut state = lock(&execution.state);
+        state.retired = true;
+    }
+    stop_io(execution);
+    unregister_execution(shared, execution);
 }
 
 fn force_retire(shared: &Shared, execution: &Arc<Execution>) {
@@ -1551,6 +1555,7 @@ fn finish_retired(shared: &Shared, execution: &Execution, since: Instant) {
         }
         state.retired = true;
     }
+    unregister_execution(shared, execution);
     shared.writer.send_line(line, 0);
     drop(order);
 }

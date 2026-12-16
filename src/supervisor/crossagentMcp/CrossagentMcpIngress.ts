@@ -1,5 +1,6 @@
-import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
+import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
 import { randomBytes, randomUUID } from "node:crypto";
+import { NativeHttpListener } from "@/supervisor/native/nativeHttpListener";
 import pluginManifest from "../../../resources/plugins/subagent-delegation/plugin.json";
 import type { CrossagentMcpHttpConfig } from "@/supervisor/agents/crossagentMcp";
 import type { CrossagentRoutingOverride } from "@/shared/settings";
@@ -11,6 +12,7 @@ import { errorResult, waitTimeoutDescription, workflowTimeoutDescription } from 
 import { keepJsonResponseAlive } from "./jsonResponseKeepalive";
 import { MAX_WAIT_TIMEOUT_MS } from "./waitTiming";
 import type { ExplicitSpawnAgentSelection, SpawnableAgent, ToolSpec } from "./types";
+import type { WorkflowDagValidationStage } from "./SubagentWorkflowManager";
 
 export interface RegisterCrossagentThreadOptions {
   readonly maxWaitTimeoutMs?: number | undefined;
@@ -38,6 +40,7 @@ export interface CrossagentMcpIngressDeps {
   listRoutingOverrides?: () => readonly CrossagentRoutingOverride[];
   setRoutingOverride?: (override: CrossagentRoutingOverride) => void | Promise<void>;
   removeRoutingOverride?: (tags: readonly string[]) => void | Promise<void>;
+  validateWorkflowDag?: (stages: WorkflowDagValidationStage[]) => Promise<void>;
 }
 
 const MAX_BODY = 1024 * 1024;
@@ -96,7 +99,9 @@ type CrossagentAuthContext = { mode: "thread"; threadId: string } | { mode: "pro
  * loopback bind on macOS/Linux since WSL only exists on Windows.
  */
 export class CrossagentMcpIngress {
-  private server: Server | null = null;
+  private listener: NativeHttpListener | null = null;
+  private startPromise: Promise<CrossagentMcpIngressInfo> | null = null;
+  private disposePromise: Promise<void> | null = null;
   private info: CrossagentMcpIngressInfo | null = null;
   private readonly tokenToThread = new Map<string, string>();
   private readonly threadToToken = new Map<string, string>();
@@ -107,24 +112,35 @@ export class CrossagentMcpIngress {
 
   constructor(private readonly deps: CrossagentMcpIngressDeps) {}
 
-  async start(): Promise<CrossagentMcpIngressInfo> {
-    if (this.info) return this.info;
-    return await new Promise<CrossagentMcpIngressInfo>((resolve, reject) => {
-      const server = createServer((req, res) => {
-        void this.handle(req, res);
-      });
-      server.on("error", reject);
-      // See the class doc comment: 0.0.0.0 on Windows for WSL reach-through,
-      // loopback elsewhere. Bearer-token auth is the security boundary.
-      const bindHost = process.platform === "win32" ? "0.0.0.0" : "127.0.0.1";
-      server.listen(0, bindHost, () => {
-        const addr = server.address();
-        const port = typeof addr === "object" && addr ? addr.port : 0;
-        this.server = server;
-        this.info = { url: `http://127.0.0.1:${port}`, port };
-        resolve(this.info);
-      });
+  start(): Promise<CrossagentMcpIngressInfo> {
+    if (this.info) return Promise.resolve(this.info);
+    if (this.startPromise) return this.startPromise;
+    const server = createServer((req, res) => {
+      void this.handle(req, res);
     });
+    const listener = new NativeHttpListener(server);
+    this.listener = listener;
+    // See the class doc comment: 0.0.0.0 on Windows for WSL reach-through,
+    // loopback elsewhere. Bearer-token auth is the security boundary.
+    const bindHost = process.platform === "win32" ? "0.0.0.0" : "127.0.0.1";
+    const starting = listener
+      .listen(0, bindHost)
+      .then((port) => {
+        if (this.listener !== listener) throw new Error("Crossagents ingress is shutting down.");
+        const info = { url: `http://127.0.0.1:${port}`, port };
+        this.info = info;
+        return info;
+      })
+      .catch(async (error: unknown) => {
+        if (this.listener === listener) this.listener = null;
+        await listener.close().catch(() => undefined);
+        throw error;
+      })
+      .finally(() => {
+        this.startPromise = null;
+      });
+    this.startPromise = starting;
+    return starting;
   }
 
   getInfo(): CrossagentMcpIngressInfo | null {
@@ -202,19 +218,22 @@ export class CrossagentMcpIngress {
     this.maxWaitTimeoutMsByThread.delete(threadId);
   }
 
-  dispose(): void {
+  dispose(): Promise<void> {
+    if (this.disposePromise) return this.disposePromise;
     this.tokenToThread.clear();
     this.threadToToken.clear();
     this.providerSessionThreads.clear();
     this.disabledToolsByThread.clear();
     this.maxWaitTimeoutMsByThread.clear();
-    try {
-      this.server?.closeAllConnections?.();
-    } catch {}
-    try {
-      this.server?.close();
-    } catch {}
-    this.server = null;
+    const listener = this.listener;
+    const starting = this.startPromise;
+    this.listener = null;
+    this.info = null;
+    this.disposePromise = (async () => {
+      await starting?.catch(() => undefined);
+      await listener?.close();
+    })();
+    return this.disposePromise;
   }
 
   private resolveAuth(req: IncomingMessage): CrossagentAuthContext | null {
@@ -534,6 +553,9 @@ export class CrossagentMcpIngress {
             : {}),
           ...(this.deps.removeRoutingOverride
             ? { removeRoutingOverride: this.deps.removeRoutingOverride }
+            : {}),
+          ...(this.deps.validateWorkflowDag
+            ? { validateWorkflowDag: this.deps.validateWorkflowDag }
             : {}),
         });
         return { jsonrpc: "2.0", id, result };

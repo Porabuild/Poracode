@@ -24,7 +24,7 @@ use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use poracode_custody::{FencingEpoch, HostRootId};
-use rusqlite::Connection;
+use rusqlite::{Connection, OpenFlags};
 use serde_json::json;
 use sha2::{Digest, Sha256};
 
@@ -98,6 +98,11 @@ fn host_root_id(root: &Path) -> HostRootId {
 /// that exists but cannot be parsed fails closed instead of reusing epochs.
 fn next_fencing_epoch(root: &Path) -> Result<FencingEpoch, OwnershipError> {
     let path = root.join(FENCING_EPOCH_FILE);
+    if path.symlink_metadata().is_ok_and(|meta| !meta.is_file()) {
+        return Err(OwnershipError::Busy(
+            "invalid fencing epoch file".to_owned(),
+        ));
+    }
     let current = match std::fs::read_to_string(&path) {
         Ok(text) => text.trim().parse::<u64>().map_err(|_| {
             OwnershipError::Busy(format!(
@@ -111,7 +116,7 @@ fn next_fencing_epoch(root: &Path) -> Result<FencingEpoch, OwnershipError> {
     let next = FencingEpoch(current)
         .checked_next()
         .ok_or_else(|| OwnershipError::Busy("owner lease fencing epoch is exhausted".to_owned()))?;
-    std::fs::write(&path, format!("{}\n", next.0))?;
+    crate::private_file::replace(&path, &format!("{}\n", next.0))?;
     Ok(next)
 }
 
@@ -169,8 +174,33 @@ fn classify_sqlite(error: rusqlite::Error, label: &str, path: &Path) -> Ownershi
     }
 }
 
+// SQLite NOFOLLOW rejects even system aliases such as /var on macOS.
+// Resolve ancestors only. Never resolve the lease itself or the owned root.
+fn lease_path(path: &Path, inside_root: bool) -> std::io::Result<PathBuf> {
+    #[cfg(unix)]
+    {
+        let parent = if inside_root {
+            path.parent().and_then(Path::parent)
+        } else {
+            path.parent()
+        };
+        if let Some(dir) = parent.filter(|p| !p.as_os_str().is_empty())
+            && let Ok(tail) = path.strip_prefix(dir)
+        {
+            return Ok(dir.canonicalize()?.join(tail));
+        }
+    }
+    #[cfg(not(unix))]
+    let _ = inside_root;
+    Ok(path.to_owned())
+}
+
 fn open_exclusive(path: &Path, label: &str) -> Result<Connection, OwnershipError> {
-    let conn = Connection::open(path).map_err(|e| classify_sqlite(e, label, path))?;
+    let conn = Connection::open_with_flags(
+        lease_path(path, true)?,
+        OpenFlags::default() | OpenFlags::SQLITE_OPEN_NOFOLLOW,
+    )
+    .map_err(|e| classify_sqlite(e, label, path))?;
     conn.execute_batch("PRAGMA busy_timeout = 0; PRAGMA locking_mode = EXCLUSIVE;")
         .map_err(|e| classify_sqlite(e, label, path))?;
     conn.execute_batch(
@@ -258,8 +288,8 @@ fn sibling_ts_lease_held(path: &Path) -> Result<bool, OwnershipError> {
         )));
     }
     let conn = Connection::open_with_flags(
-        path,
-        rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY | rusqlite::OpenFlags::SQLITE_OPEN_NO_MUTEX,
+        lease_path(path,false)?,
+        OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX | OpenFlags::SQLITE_OPEN_NOFOLLOW,
     )
     .map_err(|error| {
         OwnershipError::Busy(format!(
@@ -306,22 +336,212 @@ fn prepare_host_root(root: &Path) -> Result<(), OwnershipError> {
     assert_root_usable(root)
 }
 
+/// Hold the same namespace lock as desktop and headless, including while
+/// creating the data directory. A successful probe alone cannot prevent a
+/// competing import from replacing the directory after startup.
+fn namespace_file(root: &Path, suffix: &str) -> Result<Option<PathBuf>, OwnershipError> {
+    let Some(stem) = root
+        .file_name()
+        .and_then(|s| s.to_str())
+        .and_then(|name| name.strip_suffix(HOST_V1_SUFFIX))
+    else {
+        return Ok(None);
+    };
+    if stem.is_empty() || matches!(stem, "." | "..") {
+        return Err(OwnershipError::Busy("invalid profile namespace".into()));
+    }
+    Ok(Some(root.with_file_name(format!("{stem}{suffix}"))))
+}
+
+fn lock_namespace(root: &Path, suffix: &str) -> Result<Option<Connection>, OwnershipError> {
+    let Some(path) = namespace_file(root, suffix)? else {
+        return Ok(None);
+    };
+    match std::fs::symlink_metadata(&path) {
+        Ok(meta) if !meta.is_file() => {
+            return Err(OwnershipError::Busy(format!(
+                "invalid profile lock {}",
+                path.display()
+            )));
+        }
+        Err(error) if error.kind() != std::io::ErrorKind::NotFound => return Err(error.into()),
+        _ => {}
+    }
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent)?;
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        // Never open and close an existing SQLite file outside SQLite:
+        // that could release process-wide advisory locks.
+        match std::fs::OpenOptions::new()
+            .create_new(true)
+            .write(true)
+            .mode(0o600)
+            .open(&path)
+        {
+            Ok(_) => {}
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {}
+            Err(e) => return Err(e.into()),
+        }
+    }
+    let classify = |error| classify_sqlite(error, "namespace", &path);
+    let conn = Connection::open_with_flags(
+        lease_path(&path, false)?,
+        OpenFlags::default() | OpenFlags::SQLITE_OPEN_NOFOLLOW,
+    )
+    .map_err(classify)?;
+    conn.execute_batch("PRAGMA busy_timeout = 250; BEGIN EXCLUSIVE;")
+        .map_err(classify)?;
+    let version: i64 = conn
+        .query_row("PRAGMA user_version", [], |row| row.get(0))
+        .map_err(classify)?;
+    if !matches!(version, 0 | 1) {
+        return Err(OwnershipError::Busy(
+            "unsupported namespace lease version".into(),
+        ));
+    }
+    Ok(Some(conn))
+}
+
+/// Both profile locks use the launcher's v1 epoch schema. Retain exclusive
+/// custody across the durable epoch commit, including while stdin drains.
+fn publish_epoch(
+    conn: Option<Connection>,
+    table: &'static str,
+    generation: &str,
+) -> Result<Option<Connection>, OwnershipError> {
+    let Some(conn) = conn else { return Ok(None) };
+    conn.execute_batch(&format!(
+        "PRAGMA locking_mode = EXCLUSIVE;
+        CREATE TABLE IF NOT EXISTS {table} (generation TEXT NOT NULL);
+        PRAGMA user_version = 1;
+        DELETE FROM {table};"
+    ))
+    .map_err(OwnershipError::Sqlite)?;
+    conn.execute(
+        &format!("INSERT INTO {table}(generation) VALUES (?)"),
+        [generation],
+    )
+    .map_err(OwnershipError::Sqlite)?;
+    conn.execute_batch("COMMIT")
+        .map_err(OwnershipError::Sqlite)?;
+    Ok(Some(conn))
+}
+
+/// The outer locks must precede profile initialization. No file inside the
+/// owned directory may be created before the launcher checks import policy.
+pub struct ProfileAdmission {
+    namespace: Connection,
+    writer: Connection,
+    root: PathBuf,
+    generation: String,
+}
+
+impl ProfileAdmission {
+    pub fn acquire(root: &Path) -> Result<Self, OwnershipError> {
+        if !root.is_absolute() {
+            return Err(OwnershipError::Busy(
+                "expected absolute profile path".into(),
+            ));
+        }
+        assert_root_usable(root)?;
+        let invalid = || OwnershipError::Busy("expected a mapped host profile".into());
+        let namespace = lock_namespace(root, OWNER_DB_FILE)?.ok_or_else(invalid)?;
+        let mut attempts = 0;
+        let writer = loop {
+            match lock_namespace(root, DATA_DB_FILE) {
+                Err(OwnershipError::Busy(message)) if message.contains("held by another owner") => {
+                    attempts += 1;
+                    if attempts == 3 {
+                        return Err(OwnershipError::Busy(
+                            "data custody held by another owner".into(),
+                        ));
+                    }
+                    std::thread::sleep(std::time::Duration::from_millis(500));
+                }
+                result => break result?.ok_or_else(invalid)?,
+            }
+        };
+        let generation = uuid::Uuid::new_v4().to_string();
+        let namespace =
+            publish_epoch(Some(namespace), "owner_epoch", &generation)?.ok_or_else(invalid)?;
+        let writer =
+            publish_epoch(Some(writer), "fence_epoch", &generation)?.ok_or_else(invalid)?;
+        Ok(Self {
+            namespace,
+            writer,
+            root: root.to_owned(),
+            generation,
+        })
+    }
+
+    pub fn generation(&self) -> &str {
+        &self.generation
+    }
+
+    /// The shell owns the namespace across backend restarts. Its backend
+    /// takes the writer fence independently, so orphaned writes still block
+    /// a new owner even after the shell's private pipe closes.
+    pub fn into_desktop_namespace(self) -> Connection {
+        self.namespace
+    }
+
+    pub fn open(self) -> Result<(OwnerLease, DataFence), OwnershipError> {
+        let root = &self.root;
+        assert_root_usable(root)?;
+        if !root.is_dir() {
+            return Err(OwnershipError::Busy(
+                "host root has not been prepared".into(),
+            ));
+        }
+        let mut lease = OwnerLease::lock(root)?;
+        lease.namespace = Some(self.namespace);
+        lease.writer_fence = Some(self.writer);
+        let fence = lease.acquire_data_fence()?;
+        Ok((lease, fence))
+    }
+}
+
 /// The exclusive owner lease for one host root. Released (owner JSON
 /// removed, transaction rolled back, database closed) on drop or via
 /// [`OwnerLease::release`]; release is idempotent.
 pub struct OwnerLease {
-    conn: Connection,
+    conn: Option<Connection>,
+    namespace: Option<Connection>,
+    writer_fence: Option<Connection>,
     root: PathBuf,
     generation: String,
     custody: CustodyGuard,
-    released: bool,
 }
 
 impl OwnerLease {
     /// Acquire the owner lease for `root`, creating the root if needed.
     /// Fails closed when another owner already holds the lease.
     pub fn acquire(root: &Path) -> Result<Self, OwnershipError> {
-        prepare_host_root(root)?;
+        assert_root_usable(root)?;
+        assert_no_active_ts_sibling_lease(root)?;
+        let namespace = lock_namespace(root, OWNER_DB_FILE)?;
+        let writer_fence = lock_namespace(root, DATA_DB_FILE)?;
+        std::fs::create_dir_all(root)?;
+        assert_root_usable(root)?;
+        let mut lease = Self::lock(root)?;
+        lease.writer_fence = publish_epoch(writer_fence, "fence_epoch", &lease.generation)?;
+        lease.namespace = publish_epoch(namespace, "owner_epoch", &lease.generation)?;
+        Ok(lease)
+    }
+
+    /// Our namespace lock would look like a competing launcher to a fresh probe.
+    pub fn acquire_data_fence(&self) -> Result<DataFence, OwnershipError> {
+        if self.conn.is_none() {
+            return Err(OwnershipError::Busy("owner already released".into()));
+        }
+        assert_root_usable(&self.root)?;
+        DataFence::lock(&self.root)
+    }
+
+    fn lock(root: &Path) -> Result<Self, OwnershipError> {
         let db_path = root.join(OWNER_DB_FILE);
         let conn = open_exclusive(&db_path, "owner")?;
         let custody = match next_fencing_epoch(root) {
@@ -347,16 +567,17 @@ impl OwnerLease {
             "startedAtMs": started_at_ms,
         });
         let json_path = root.join(OWNER_JSON_FILE);
-        if let Err(error) = std::fs::write(&json_path, format!("{metadata}\n")) {
+        if let Err(error) = crate::private_file::replace(&json_path, &format!("{metadata}\n")) {
             rollback_quietly(&conn);
             return Err(OwnershipError::Io(error));
         }
         Ok(OwnerLease {
-            conn,
+            conn: Some(conn),
+            namespace: None,
+            writer_fence: None,
             root: root.to_path_buf(),
             generation,
             custody,
-            released: false,
         })
     }
 
@@ -372,12 +593,13 @@ impl OwnerLease {
 
     /// Release the lease now rather than at drop. Safe to call twice.
     pub fn release(&mut self) {
-        if self.released {
-            return;
+        if let Some(conn) = self.conn.take() {
+            let _ = std::fs::remove_file(self.root.join(OWNER_JSON_FILE));
+            rollback_quietly(&conn);
+            drop(conn);
+            self.writer_fence.take();
+            self.namespace.take();
         }
-        self.released = true;
-        let _ = std::fs::remove_file(self.root.join(OWNER_JSON_FILE));
-        rollback_quietly(&self.conn);
     }
 }
 
@@ -400,6 +622,10 @@ impl DataFence {
     /// process already holds it.
     pub fn acquire(root: &Path) -> Result<Self, OwnershipError> {
         prepare_host_root(root)?;
+        Self::lock(root)
+    }
+
+    fn lock(root: &Path) -> Result<Self, OwnershipError> {
         let conn = open_exclusive(&root.join(DATA_DB_FILE), "data fence")?;
         Ok(DataFence {
             conn,
@@ -423,10 +649,91 @@ impl Drop for DataFence {
     }
 }
 
+/// A managed host owns the inner data root. Its launcher retains the outer
+/// namespace lock, shared with older installs, for import and client discovery.
+/// Never relax standalone acquisition: only the declared live generation can
+/// delegate, and both paths must hold exactly the same inner locks.
+pub fn managed_custody(
+    root: &Path,
+    generation: &str,
+    desktop_writer: bool,
+) -> Result<(OwnerLease, DataFence), OwnershipError> {
+    assert_root_usable(root)?;
+    let refused =
+        || OwnershipError::Busy("managed host requires an active matching namespace lease".into());
+    let namespace = root
+        .to_str()
+        .and_then(|s| s.strip_suffix(HOST_V1_SUFFIX))
+        .ok_or_else(refused)?;
+    if !root.is_absolute() || !root.is_dir() || generation.is_empty() {
+        return Err(refused());
+    }
+    let outer = PathBuf::from(format!("{namespace}{OWNER_DB_FILE}"));
+    let record = PathBuf::from(format!("{namespace}{OWNER_JSON_FILE}"));
+    let verify = || -> Result<(), OwnershipError> {
+        let meta = std::fs::symlink_metadata(&record)?;
+        if !meta.is_file() || meta.len() > 16384 || !sibling_ts_lease_held(&outer)? {
+            return Err(refused());
+        }
+        let value: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(&record)?).map_err(|_| refused())?;
+        if value["formatVersion"] != 1
+            || value["managedHostProtocol"] != 1
+            || (desktop_writer && value["kind"] != "desktop")
+            || value["generation"] != generation
+            || value["profileNamespace"] != namespace
+            || value["dataRoot"].as_str() != root.to_str()
+            || !matches!(value["phase"].as_str(), Some("preparing" | "ready"))
+        {
+            return Err(refused());
+        }
+        Ok(())
+    };
+    verify()?;
+    for sibling in sibling_ts_owner_db_candidates(root) {
+        if sibling != outer && sibling_ts_lease_held(&sibling)? {
+            return Err(refused());
+        }
+    }
+    let writer_fence = lock_namespace(root, DATA_DB_FILE)?;
+    let mut lease = OwnerLease::lock(root)?;
+    lease.writer_fence = publish_epoch(writer_fence, "fence_epoch", &lease.generation)?;
+    let fence = DataFence::lock(root)?;
+    verify()?;
+    Ok((lease, fence))
+}
+
 #[cfg(test)]
 #[allow(clippy::expect_used, clippy::unwrap_used, clippy::panic)]
 mod tests {
     use super::*;
+
+    #[cfg(unix)]
+    #[test]
+    fn publication_never_writes_through_metadata_links() {
+        use std::os::unix::fs::{PermissionsExt, symlink};
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let target = root.join("unrelated");
+        std::fs::write(&target, "42").unwrap();
+        symlink(&target, root.join(OWNER_JSON_FILE)).unwrap();
+        let lease = OwnerLease::acquire(root).unwrap();
+        assert_eq!(std::fs::read_to_string(&target).unwrap(), "42");
+        assert_eq!(
+            root.join(OWNER_JSON_FILE)
+                .metadata()
+                .unwrap()
+                .permissions()
+                .mode()
+                & 0o077,
+            0
+        );
+        drop(lease);
+        std::fs::remove_file(root.join(FENCING_EPOCH_FILE)).unwrap();
+        symlink(&target, root.join(FENCING_EPOCH_FILE)).unwrap();
+        assert!(OwnerLease::acquire(root).is_err());
+        assert_eq!(std::fs::read_to_string(&target).unwrap(), "42");
+    }
 
     #[cfg(unix)]
     #[test]
@@ -512,6 +819,62 @@ mod tests {
         assert_eq!(second_custody.fencing_epoch(), FencingEpoch(2));
         assert_eq!(second_custody.host_root_id(), first_custody.host_root_id());
         second.release();
+    }
+
+    #[test]
+    fn mapped_owner_retains_namespace_until_explicit_release() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("QA profile.host-v1");
+        let outer = dir.path().join("QA profile.host-owner.sqlite");
+        let mut owner = OwnerLease::acquire(&root).unwrap();
+        let fence = owner.acquire_data_fence().unwrap();
+        assert!(sibling_ts_lease_held(&outer).unwrap());
+        drop(fence);
+        assert!(sibling_ts_lease_held(&outer).unwrap());
+        owner.release();
+        assert!(owner.acquire_data_fence().is_err());
+        let launcher = Connection::open(outer).unwrap();
+        launcher.execute_batch("BEGIN EXCLUSIVE").unwrap();
+        let generation: String = launcher
+            .query_row("SELECT generation FROM owner_epoch", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(generation, owner.generation());
+    }
+
+    #[test]
+    fn orphaned_backend_prevents_native_owner_from_touching_the_profile() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("p.host-v1");
+        let fence_path = dir.path().join("p.host-data.sqlite");
+        let backend = Connection::open(&fence_path).unwrap();
+        backend.execute_batch("BEGIN EXCLUSIVE").unwrap();
+        assert!(matches!(
+            OwnerLease::acquire(&root),
+            Err(OwnershipError::Busy(_))
+        ));
+        assert!(!root.exists());
+        drop(backend);
+        let owner = OwnerLease::acquire(&root).unwrap();
+        assert!(sibling_ts_lease_held(&fence_path).unwrap());
+        drop(owner);
+        assert!(!sibling_ts_lease_held(&fence_path).unwrap());
+    }
+
+    #[test]
+    fn unknown_namespace_format_is_preserved_before_root_creation() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("p.host-v1");
+        let outer = dir.path().join("p.host-owner.sqlite");
+        let launcher = Connection::open(outer).unwrap();
+        launcher.execute_batch("PRAGMA user_version = 42").unwrap();
+        assert!(OwnerLease::acquire(&root).is_err());
+        assert!(!root.exists());
+        assert_eq!(
+            launcher
+                .query_row("PRAGMA user_version", [], |r| r.get::<_, i64>(0))
+                .unwrap(),
+            42
+        );
     }
 
     #[test]

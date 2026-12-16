@@ -1,7 +1,6 @@
 import {
   catalogMembershipRequestSchema,
   catalogMembershipRequestUniquenessIssue,
-  catalogMembershipResponseSchema,
 } from "@/shared/remote/catalogReadContract";
 import { dbReadCatalogMembership } from "@/host/db/catalogMembershipReads";
 import { RemoteHttpError } from "../auth";
@@ -29,6 +28,6 @@ export async function handleCatalogMembership(call: HttpRouteCall): Promise<void
     call.req,
     call.res,
     200,
-    catalogMembershipResponseSchema.parse(dbReadCatalogMembership(request)),
+    await dbReadCatalogMembership(request),
   );
 }

@@ -18,10 +18,13 @@ path = "src/main.rs"
 [dependencies]
 base64.workspace = true
 flate2 = "1"
+regex = "1"
 rusqlite = { workspace = true, features = ["blob"] }
 # ECMAScript Number-to-String, so persisted JSON matches JSON.stringify bytes.
 ryu-js = "=1.0.4"
 serde = { version = "1", features = ["derive"] }
+indexmap = "2"
+percent-encoding = "2"
 serde_json = { version = "1", features = ["preserve_order"] }
 hex.workspace = true
 sha2.workspace = true
@@ -32,6 +35,7 @@ uuid = { version = "1", features = ["v4"] }
 libc = "0.2"
 
 [dev-dependencies]
+rusqlite = { workspace = true, features = ["functions"] }
 tempfile = "3"
 
 [build-dependencies]

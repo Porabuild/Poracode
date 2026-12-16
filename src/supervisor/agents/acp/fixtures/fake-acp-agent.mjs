@@ -37,6 +37,7 @@
  *   FAKE_BACKGROUND_HOLD_NO_SIGNAL "1" -> same, but never log the stderr diagnostic (what recent server builds do at default verbosity)
  *   FAKE_PROMPT_MARKER             path written when session/prompt arrives
  *   FAKE_CANCEL_MARKER             path written when session/cancel arrives
+ *   FAKE_STDOUT_TEXT               non-protocol diagnostic text written once at startup
  *   FAKE_STDERR_TEXT               diagnostic text written once at startup
  *   FAKE_SELF_DESTRUCT_MS       exit(0) after N ms regardless (test cleanup guard)
  */
@@ -81,6 +82,10 @@ const cancelMarker = env.FAKE_CANCEL_MARKER;
 const selfDestructMs = Number(env.FAKE_SELF_DESTRUCT_MS ?? 0);
 const includeReasoningEffort = env.FAKE_REASONING_EFFORT === "1";
 const noEffortModels = new Set((env.FAKE_NO_EFFORT_MODELS ?? "").split(","));
+
+if (env.FAKE_STDOUT_TEXT) {
+  process.stdout.write(env.FAKE_STDOUT_TEXT);
+}
 
 if (env.FAKE_STDERR_TEXT) {
   process.stderr.write(env.FAKE_STDERR_TEXT);

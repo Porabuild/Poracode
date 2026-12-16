@@ -17,6 +17,7 @@ import { AGENT_UPDATE_COMMAND_TIMEOUT_MS } from "@/shared/agents/updatePolicy";
 import { resolveAgentBinaryPath } from "./binaryResolver";
 import { runSerializedAgentUpdate, runSerializedUpdateCommand } from "./updateSerialization";
 import { resolveUpdateInstallPath } from "./updateInstallPath";
+import { fetchPublicRegistry, type PublicRegistryRequest } from "./publicRegistryTransport";
 
 /**
  * Resolve the update command for `(adapter, env, status)`.
@@ -335,34 +336,28 @@ const latestVersionCache = new Map<string, LatestVersionCacheEntry>();
  * so no caller has to handle a rejection.
  */
 async function fetchRegistryJson(
-  url: string,
-  accept: string,
+  request: PublicRegistryRequest,
   probeKind: string,
   target: string,
 ): Promise<unknown | undefined> {
-  const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), 8000);
   try {
-    const response = await fetch(url, { signal: controller.signal, headers: { accept } });
-    if (!response.ok) {
+    const response = await fetchPublicRegistry(request);
+    if (response.status < 200 || response.status >= 300) {
       console.warn(`[updateAgent] ${probeKind} failed for ${target}: HTTP ${response.status}`);
       return undefined;
     }
-    return await response.json();
+    return JSON.parse(response.body.toString("utf8")) as unknown;
   } catch (error) {
     console.warn(
       `[updateAgent] ${probeKind} for ${target} threw: ${error instanceof Error ? error.message : String(error)}`,
     );
     return undefined;
-  } finally {
-    clearTimeout(timer);
   }
 }
 
 export async function fetchNpmLatestVersion(pkg: string): Promise<string | undefined> {
   const data = (await fetchRegistryJson(
-    `https://registry.npmjs.org/${encodeURIComponent(pkg)}/latest`,
-    "application/json",
+    { source: "npm-latest", target: pkg },
     "npm registry probe",
     pkg,
   )) as { version?: unknown } | undefined;
@@ -378,12 +373,9 @@ export async function fetchNpmLatestVersion(pkg: string): Promise<string | undef
  * The abbreviated packument: same version list as the full document, a fraction
  * of the bytes (no READMEs, no per-version metadata we don't read).
  */
-const NPM_ABBREVIATED_DOCUMENT_ACCEPT = "application/vnd.npm.install-v1+json";
-
 async function fetchNpmPublishedVersions(pkg: string): Promise<string[] | undefined> {
   const data = (await fetchRegistryJson(
-    `https://registry.npmjs.org/${encodeURIComponent(pkg)}`,
-    NPM_ABBREVIATED_DOCUMENT_ACCEPT,
+    { source: "npm-versions", target: pkg },
     "npm registry probe",
     pkg,
   )) as { versions?: unknown } | undefined;
@@ -403,8 +395,7 @@ function parseHomebrewCaskVersion(source: string): string | undefined {
 
 async function fetchHomebrewFormulaLatestVersion(formula: string): Promise<string | undefined> {
   const data = (await fetchRegistryJson(
-    `https://formulae.brew.sh/api/formula/${encodeURIComponent(formula)}.json`,
-    "application/json",
+    { source: "homebrew-formula", target: formula },
     "Homebrew formula probe",
     formula,
   )) as { versions?: { stable?: unknown } } | undefined;
@@ -421,20 +412,13 @@ async function fetchHomebrewCaskLatestVersion(cask: string): Promise<string | un
   const first = cask[0]?.toLowerCase();
   if (!first || !/^[a-z0-9]$/.test(first)) return undefined;
 
-  const url = `https://raw.githubusercontent.com/Homebrew/homebrew-cask/HEAD/Casks/${first}/${encodeURIComponent(cask)}.rb`;
   try {
-    const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), 8000);
-    const response = await fetch(url, {
-      signal: controller.signal,
-      headers: { accept: "text/plain" },
-    });
-    clearTimeout(timer);
-    if (!response.ok) {
+    const response = await fetchPublicRegistry({ source: "homebrew-cask", target: cask });
+    if (response.status < 200 || response.status >= 300) {
       console.warn(`[updateAgent] Homebrew cask probe failed for ${cask}: HTTP ${response.status}`);
       return undefined;
     }
-    const version = parseHomebrewCaskVersion(await response.text());
+    const version = parseHomebrewCaskVersion(response.body.toString("utf8"));
     if (version) return version;
     console.warn(`[updateAgent] Homebrew cask probe for ${cask} returned no version`);
     return undefined;
@@ -467,27 +451,19 @@ async function fetchLatestVersionFromUrls(urls: readonly string[]): Promise<stri
   };
 
   for (const url of urls) {
-    let timer: NodeJS.Timeout | undefined;
     try {
-      const controller = new AbortController();
-      timer = setTimeout(() => controller.abort(), 8000);
-      const response = await fetch(url, {
-        signal: controller.signal,
-        headers: { accept: "text/plain" },
-      });
-      if (!response.ok) {
+      const response = await fetchPublicRegistry({ source: "agent-version", url });
+      if (response.status < 200 || response.status >= 300) {
         console.warn(`[updateAgent] version URL probe failed for ${url}: HTTP ${response.status}`);
         continue;
       }
-      const version = parseVersion(await response.text());
+      const version = parseVersion(response.body.toString("utf8"));
       if (version) return version;
       console.warn(`[updateAgent] version URL probe for ${url} returned no version`);
     } catch (error) {
       console.warn(
         `[updateAgent] version URL probe for ${url} threw: ${error instanceof Error ? error.message : String(error)}`,
       );
-    } finally {
-      if (timer) clearTimeout(timer);
     }
   }
   return undefined;

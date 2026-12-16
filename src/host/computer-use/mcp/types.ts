@@ -180,7 +180,7 @@ export interface ComputerUseFindElementsResult {
 }
 
 export interface ComputerUseDriverStatus {
-  backend: "helper" | "legacy" | "unavailable";
+  backend: "helper" | "unavailable";
   helper: ComputerUseHelperHello | null;
   capabilities: ComputerUseHelperCapabilities;
   permissions: ComputerUseHelperHello["permissions"];
@@ -277,9 +277,8 @@ export interface ComputerUseDriver {
     window: ComputerUseWindow;
   }): Promise<ComputerUseInteractiveResult>;
   /**
-   * Locked Computer Use (macOS, helper protocol 4). Optional: the legacy
-   * drivers have no unlock route, and a caller treats a missing method as
-   * `unavailable`. Only the host's locked-use coordinator calls these.
+   * Locked Computer Use (macOS, helper protocol 4). The coordinator treats
+   * a missing method as unavailable.
    */
   lockedUseBegin?(input: ComputerUseLockedUseBeginInput): Promise<ComputerUseLockedUseBeginResult>;
   lockedUseEnd?(input: ComputerUseLockedUseEndInput): Promise<ComputerUseLockedUseEndResult>;

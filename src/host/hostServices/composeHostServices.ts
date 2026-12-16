@@ -74,10 +74,7 @@ export interface HostServicesCore {
     readonly bundledPluginsDir?: string;
   } | null;
   /**
-   * Computer-use driver inputs. `null` declares the host ships no computer
-   * use; when set, the same platform/support rule as the desktop applies
-   * (Windows/macOS keep the legacy in-process driver, elsewhere a staged
-   * helper binary must resolve).
+   * All platforms require a staged native helper. Null disables Computer Use.
    */
   readonly computerUse: {
     readonly helperRootDir: string;
@@ -109,6 +106,7 @@ export interface HostServicesCore {
  * and hands them in; a headless composition passes no `nativeShell` at all.
  */
 export interface NativeShellHostServices {
+  readonly listeners: import("@/host/remote/managedListener").ShellListenerControl;
   /** Embedded-browser MCP ingress; the WebContentsView panel stays caller-owned. */
   readonly browserMcpIngress: BrowserMcpIngress;
   readonly browserPanelManager: BrowserPanelManager;
@@ -189,12 +187,14 @@ export function composeHostServices(
   const nativeHostDir = core.chromeNativeHost
     ? chromeNativeHostDir(core.chromeNativeHost.homeDir)
     : undefined;
+  const listenerScope = nativeShell?.listeners ?? core.baseDir;
   const chromeBridgeServer = new ChromeBridgeServer({
+    listenerScope,
     pairingFilePath: join(core.baseDir, "chrome-bridge.json"),
     ...(core.getChatBootstrap ? { getChatBootstrap: core.getChatBootstrap } : {}),
     ...(nativeHostDir ? { nativeHostDir } : {}),
   });
-  const chromeMcpIngress = new ChromeMcpIngress();
+  const chromeMcpIngress = new ChromeMcpIngress(listenerScope);
   chromeMcpIngress.setAgentVision(agentVision);
   chromeMcpIngress.setConnectionAccessor(() => chromeBridgeServer.getConnection());
   if (core.resolvePooledIdentity) {
@@ -210,12 +210,7 @@ export function composeHostServices(
     browserMcpIngress?.setManagerAccessor(() => nativeShell.browserPanelManager);
   }
 
-  // Windows and macOS keep a legacy in-process driver, so they stay
-  // supported even without a staged helper. Everywhere else the helper is
-  // the only backend: with no binary for this platform/arch the ingress
-  // would advertise tools that all fail and would still inject a token into
-  // every agent launch, so skip it entirely and let supervisorExtraEnv
-  // yield nothing because getInfo() stays null.
+  // Never advertise tools or inject agent tokens without a native backend.
   const computerUseSupported =
     core.computerUse !== null && isComputerUseBackendAvailable(core.computerUse.helperRootDir);
   const overlayHooks = nativeShell?.computerUse;
@@ -242,6 +237,7 @@ export function composeHostServices(
   const computerUseMcpIngress =
     computerUseSupported && core.computerUse
       ? new ComputerUseMcpIngress({
+          listenerScope,
           vision: agentVision,
           ...(core.resolvePooledIdentity
             ? { resolvePooledIdentity: core.resolvePooledIdentity }
@@ -352,7 +348,6 @@ export function composeHostServices(
           homeDir,
           platform: process.platform,
           env: process.env,
-          runtime: { path: process.execPath, electron: Boolean(process.versions.electron) },
           extensionIds: resolveChromeSidebarExtensionIds(process.env),
         }),
       )
@@ -401,15 +396,21 @@ export function composeHostServices(
     start: () => startSettled.then(() => undefined),
     dispose: () => {
       agentVision.dispose();
-      disposal ??= joinRuntimeShutdown(
-        [
-          () => browserMcpIngress?.dispose(),
-          () => computerUseMcpIngress?.dispose(),
-          () => chromeMcpIngress.dispose(),
-          () => chromeBridgeServer.dispose(),
-        ],
-        "Host service shutdown did not complete cleanly.",
-      );
+      disposal ??= (async () => {
+        try {
+          await joinRuntimeShutdown(
+            [
+              () => browserMcpIngress?.dispose(),
+              () => computerUseMcpIngress?.dispose(),
+              () => chromeMcpIngress.dispose(),
+              () => chromeBridgeServer.dispose(),
+            ],
+            "Host service shutdown did not complete cleanly.",
+          );
+        } finally {
+          await nativeShell?.listeners.close();
+        }
+      })();
       return disposal;
     },
   };

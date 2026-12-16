@@ -50,19 +50,28 @@ async function fixture(t, holdAcquisition = false, failExecd = false) {
   );
   for (const script of [
     "ensure-native-deps.mjs",
+    "prepare-hostd.mjs",
+    "prepare-hostdb-writer.mjs",
     "prepare-pty-job-owner.mjs",
     "prepare-execd.mjs",
     "prepare-computer-use-helper.mjs",
     "prepare-mcp-relay.mjs",
+    "prepare-forge-http.mjs",
     "prepare-chrome-native-host.mjs",
     "prepare-git-helper.mjs",
     "prepare-hook.mjs",
     "prepare-usage-scanner.mjs",
     "prepare-wsl-helpers.mjs",
+    "prepare-wslfs.mjs",
+    "prepare-wslexec.mjs",
     "prepare-agent-plugins.mjs",
     "wait-dev-server.mjs",
   ])
     await writeFile(join(root, "scripts", script), "export {};");
+  await writeFile(
+    join(root, "scripts/prepare-forge-http.mjs"),
+    `import {writeFileSync} from 'node:fs'; if(!process.argv.includes('--build-in-wsl'))throw Error('Expected optional WSL development preparation'); writeFileSync('.tmp/forge-http-dev-prepared','');`,
+  );
   await writeFile(
     join(root, "scripts/prepare-pty-job-owner.mjs"),
     "import {writeFileSync} from 'node:fs'; if(!process.argv.includes('--if-supported')||!process.argv.includes('--host-only'))throw Error('Expected host-only preparation'); writeFileSync('.tmp/pty-owner-ready','');",
@@ -114,12 +123,23 @@ return {ready,async close(){clearTimeout(timer);clearInterval(keepAlive);await r
   return { root, child, log: () => log };
 }
 
+await test("prepares the forge WSL helper through optional dev staging on Windows", async () => {
+  const launcher = await readFile(resolve("scripts/dev-launch.mjs"), "utf8");
+  assert.match(
+    launcher,
+    /if \(process\.platform === "win32"\) \{[\s\S]*?prepare-forge-http\.mjs", \["--build-in-wsl"\]\)/u,
+  );
+});
+
 await test(
   "keeps exclusive output ownership until Electron finishes its graceful shutdown",
   { timeout: 20_000 },
   async (t) => {
     const { root, child, log } = await fixture(t);
     await waitFor(() => existsSync(join(root, ".tmp/app-started")));
+    if (process.platform === "win32") {
+      assert.ok(existsSync(join(root, ".tmp/forge-http-dev-prepared")), log());
+    }
     child.send("stop");
     await waitFor(() => existsSync(join(root, ".tmp/app-quitting")));
     await assert.rejects(lock(join(root, ".tmp/dev-runtime")), { code: "ELOCKED" });

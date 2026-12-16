@@ -39,13 +39,14 @@ export const PROJECT_REMOVAL_CLOSE_TIMEOUT_MS = 5_000;
  * Dependencies for {@link applyRemoteProjectCommand}, injected so the handler
  * stays pure and unit-testable (no DB, no filesystem, no supervisor).
  */
+type ProjectRead<T> = T | Promise<T>;
 export interface RemoteProjectCommandDeps {
   /** Complete catalog read. Legacy `complete` mode and consumers that need the
    *  authoritative full list call this; the bounded mode never does. */
-  getProjects(): Project[];
-  getProject(projectId: string): Project | null;
+  getProjects(): ProjectRead<Project[]>;
+  getProject(projectId: string): ProjectRead<Project | null>;
   /** One location lookup, without materializing unrelated catalog settings. */
-  findProjectByLocation(location: ProjectLocation): Project | null;
+  findProjectByLocation(location: ProjectLocation): ProjectRead<Project | null>;
   /**
    * Acquire the shared in-process project-removal guard for the ENTIRE removal
    * span (experiment cleanup awaits, thread-close awaits, and the cascade) and
@@ -55,7 +56,7 @@ export interface RemoteProjectCommandDeps {
    */
   beginProjectRemoval(projectId: string): () => void;
   removeProjectExperiments(project: Project): Promise<void>;
-  hasRunningProjectThread(projectId: string): boolean;
+  hasRunningProjectThread(projectId: string): ProjectRead<boolean>;
   /**
    * Re-points the host runtime at a moved project folder: repairs its linked
    * worktrees (which also proves the folder is a git repository), drops
@@ -64,10 +65,11 @@ export interface RemoteProjectCommandDeps {
    */
   relocateProjectRuntime(projectId: string, location: ProjectLocation): Promise<void>;
   /** Thread ids belonging to a project, closed best-effort before removal. */
-  listProjectThreadIds(projectId: string): readonly string[];
-  upsertProject(project: Project, sortOrder: number): void;
-  updateProject(project: Project): void;
-  deleteProject(projectId: string): void;
+  listProjectThreadIds(projectId: string): ProjectRead<readonly string[]>;
+  /** Returns the winning row when another registration already owns the path. */
+  upsertProject(project: Project, sortOrder: number): Promise<Project | null>;
+  updateProject(project: Project, previous: Project): Promise<Project>;
+  deleteProject(projectId: string): Promise<void>;
   /**
    * Narrow relative reorder over the host's complete project order. Only the
    * named projects move; every other row keeps its position. `onCommitted`
@@ -80,19 +82,19 @@ export interface RemoteProjectCommandDeps {
       placement: CatalogReorderPlacement;
     },
     onCommitted?: CatalogIntentCommittedSignal,
-  ): DbProjectReorderOutcome;
+  ): Promise<DbProjectReorderOutcome>;
   /** Single-column nullable workspace write; false when the row is gone. */
   setProjectWorkspace(
     projectId: string,
     workspaceId: string | null,
     onCommitted?: CatalogIntentCommittedSignal,
-  ): boolean;
+  ): Promise<boolean>;
   /** Single-column draft-config write; false when the row is gone. */
   setProjectLastDraftConfig(
     projectId: string,
     lastDraftConfig: ProjectDraftConfig | null,
     onCommitted?: CatalogIntentCommittedSignal,
-  ): boolean;
+  ): Promise<boolean>;
   /** Confirmed PTY/session teardown; an unconfirmed result is retried once. */
   closeThread(threadId: string): Promise<{ readonly confirmed: boolean }>;
   /** Delegates to the supervisor's `cloneRepo` procedure. */
@@ -300,7 +302,7 @@ export function registerExistingProjectDirectory(
   command: Extract<RemoteProjectCommand, { kind: "add-existing" }>,
   deps: ProjectRegistrationDeps,
   options: RemoteProjectCommandOptions = {},
-): RemoteProjectCommandApplication {
+): Promise<RemoteProjectCommandApplication> {
   assertValidProjectPath(command.path, deps.platform);
   const name = command.name?.trim() || nameFromPath(command.path);
   assertValidName(name);
@@ -382,23 +384,23 @@ export async function applyRemoteProjectCommand(
       if (bounded) {
         // The bounded mode never reads an unrelated project row: the response
         // needs only this row, read by primary key.
-        const project = deps.getProject(command.projectId);
+        const project = await deps.getProject(command.projectId);
         if (!project) {
           throw new RemoteHttpError("project_not_found", msg("remote.project.notFound"), 404);
         }
-        const updated = applyProjectPatch(project, command.patch);
+        const next = applyProjectPatch(project, command.patch);
         options.onEffectBoundary?.();
-        deps.updateProject(updated);
+        const updated = await deps.updateProject(next, project);
         return boundedResult({ ok: true, project: updated });
       }
-      const projects = deps.getProjects();
+      const projects = await deps.getProjects();
       const project = projects.find((candidate) => candidate.id === command.projectId);
       if (!project) {
         throw new RemoteHttpError("project_not_found", msg("remote.project.notFound"), 404);
       }
-      const updated = applyProjectPatch(project, command.patch);
+      const next = applyProjectPatch(project, command.patch);
       options.onEffectBoundary?.();
-      deps.updateProject(updated);
+      const updated = await deps.updateProject(next, project);
       return completeResult({
         projects: projects.map((candidate) => (candidate.id === updated.id ? updated : candidate)),
         project: updated,
@@ -406,8 +408,8 @@ export async function applyRemoteProjectCommand(
     }
     case "relocate": {
       assertValidProjectPath(command.path, deps.platform);
-      const assertRelocatable = (project: Project): void => {
-        if (deps.hasRunningProjectThread(project.id)) {
+      const assertRelocatable = async (project: Project) => {
+        if (await deps.hasRunningProjectThread(project.id)) {
           throw new RemoteHttpError(
             "project_has_running_threads",
             msg("remote.project.runningThreads"),
@@ -419,8 +421,8 @@ export async function applyRemoteProjectCommand(
         ...project,
         location: deriveLocationFromPath(command.path, deps.platform),
       });
-      const assertUniqueLocation = (project: Project, location: ProjectLocation): void => {
-        const conflict = deps.findProjectByLocation(location);
+      const assertUniqueLocation = async (project: Project, location: ProjectLocation) => {
+        const conflict = await deps.findProjectByLocation(location);
         if (conflict && conflict.id !== project.id) {
           throw new RemoteHttpError(
             "project_location_conflict",
@@ -430,31 +432,31 @@ export async function applyRemoteProjectCommand(
         }
       };
       if (bounded) {
-        const project = deps.getProject(command.projectId);
+        const project = await deps.getProject(command.projectId);
         if (!project) {
           throw new RemoteHttpError("project_not_found", msg("remote.project.notFound"), 404);
         }
-        assertRelocatable(project);
-        const updated = relocate(project);
-        assertUniqueLocation(project, updated.location);
+        const next = relocate(project);
+        await assertUniqueLocation(project, next.location);
+        await assertRelocatable(project);
         // A runtime repair that refuses (a folder that is not a repository) is
         // a definite failure: the effect boundary is the row write after it.
-        await deps.relocateProjectRuntime(project.id, updated.location);
+        await deps.relocateProjectRuntime(project.id, next.location);
         options.onEffectBoundary?.();
-        deps.updateProject(updated);
+        const updated = await deps.updateProject(next, project);
         return boundedResult({ ok: true, project: updated });
       }
-      const projects = deps.getProjects();
+      const projects = await deps.getProjects();
       const project = projects.find((candidate) => candidate.id === command.projectId);
       if (!project) {
         throw new RemoteHttpError("project_not_found", msg("remote.project.notFound"), 404);
       }
-      assertRelocatable(project);
-      const updated = relocate(project);
-      assertUniqueLocation(project, updated.location);
-      await deps.relocateProjectRuntime(project.id, updated.location);
+      const next = relocate(project);
+      await assertUniqueLocation(project, next.location);
+      await assertRelocatable(project);
+      await deps.relocateProjectRuntime(project.id, next.location);
       options.onEffectBoundary?.();
-      deps.updateProject(updated);
+      const updated = await deps.updateProject(next, project);
       return completeResult({
         projects: projects.map((candidate) => (candidate.id === updated.id ? updated : candidate)),
         project: updated,
@@ -462,8 +464,8 @@ export async function applyRemoteProjectCommand(
     }
     case "remove": {
       const project = bounded
-        ? deps.getProject(command.projectId)
-        : deps.getProjects().find((candidate) => candidate.id === command.projectId);
+        ? await deps.getProject(command.projectId)
+        : (await deps.getProjects()).find((candidate) => candidate.id === command.projectId);
       if (!project) {
         throw new RemoteHttpError("project_not_found", msg("remote.project.notFound"), 404);
       }
@@ -481,7 +483,7 @@ export async function applyRemoteProjectCommand(
         // close that cannot confirm retirement gets one bounded retry so the
         // execution slot is not stranded after the thread row disappears.
         await mapWithConcurrency(
-          deps.listProjectThreadIds(command.projectId),
+          await deps.listProjectThreadIds(command.projectId),
           PROJECT_REMOVAL_CLOSE_CONCURRENCY,
           async (threadId) => {
             const close = () => deps.closeThread(threadId).catch(() => undefined);
@@ -490,16 +492,16 @@ export async function applyRemoteProjectCommand(
             await close();
           },
         );
-        deps.deleteProject(command.projectId);
+        await deps.deleteProject(command.projectId);
       } finally {
         release();
       }
       if (bounded) return boundedResult({ ok: true });
-      return completeResult({ projects: deps.getProjects() });
+      return completeResult({ projects: await deps.getProjects() });
     }
     // ── Narrow catalog mutations (bounded responses, no catalog read) ────
     case "reorder": {
-      const outcome = deps.reorderProject({
+      const outcome = await deps.reorderProject({
         projectId: command.projectId,
         targetProjectId: command.targetProjectId,
         placement: command.placement,
@@ -512,13 +514,13 @@ export async function applyRemoteProjectCommand(
       return { kind: "bounded", response: { ok: true } };
     }
     case "set-workspace": {
-      if (!deps.setProjectWorkspace(command.projectId, command.workspaceId)) {
+      if (!(await deps.setProjectWorkspace(command.projectId, command.workspaceId))) {
         throw new RemoteHttpError("project_not_found", msg("remote.project.notFound"), 404);
       }
       return boundedProjectApplication(deps, command.projectId);
     }
     case "set-draft-config": {
-      if (!deps.setProjectLastDraftConfig(command.projectId, command.lastDraftConfig)) {
+      if (!(await deps.setProjectLastDraftConfig(command.projectId, command.lastDraftConfig))) {
         throw new RemoteHttpError("project_not_found", msg("remote.project.notFound"), 404);
       }
       return boundedProjectApplication(deps, command.projectId);
@@ -586,54 +588,54 @@ export function applyProjectPatch(
  * row (read by primary key) — never the catalog. The route's change
  * publication decides separately whether the full list is needed at all.
  */
-function boundedProjectApplication(
+async function boundedProjectApplication(
   deps: RemoteProjectCommandDeps,
   projectId: string,
-): RemoteProjectCommandApplication {
-  const project = deps.getProject(projectId);
+): Promise<RemoteProjectCommandApplication> {
+  const project = await deps.getProject(projectId);
   return {
     kind: "bounded",
     response: { ok: true, ...(project ? { project } : {}) },
   };
 }
 
-function register(
+async function register(
   deps: ProjectRegistrationDeps,
   location: ProjectLocation,
   name: string,
   nameOverride: boolean,
   workspaceId?: string,
   options: RemoteProjectCommandOptions = {},
-): RemoteProjectCommandApplication {
-  const existing = deps.findProjectByLocation(location);
-  if (existing) {
-    const changesName = nameOverride && existing.name !== name;
-    const changesWorkspace = workspaceId !== undefined && existing.workspaceId !== workspaceId;
-    const project =
-      changesName || changesWorkspace
-        ? {
-            ...existing,
-            ...(changesName ? { name } : {}),
-            ...(changesWorkspace ? { workspaceId } : {}),
-          }
-        : existing;
-    if (project !== existing) {
-      options.onEffectBoundary?.();
-      deps.updateProject(project);
+): Promise<RemoteProjectCommandApplication> {
+  let existing = await deps.findProjectByLocation(location);
+  let project: Project;
+  if (!existing) {
+    project = makeProject(location, name, deps.now(), workspaceId);
+    options.onEffectBoundary?.();
+    // Rust repeats the location check under the writer lock. A concurrent
+    // winner still receives only the caller's explicit overrides.
+    existing = await deps.upsertProject(project, -Date.parse(project.createdAt));
+    if (!existing) {
+      return options.resultMode === "bounded"
+        ? boundedResult({ ok: true, project, created: true })
+        : completeResult({ projects: await deps.getProjects(), project, created: true });
     }
-    if (options.resultMode === "bounded") {
-      return boundedResult({ ok: true, project, created: false });
-    }
-    return completeResult({ projects: deps.getProjects(), project, created: false });
   }
-  const project = makeProject(location, name, deps.now(), workspaceId);
-  // The row write is the first effect of a plain registration; for `create`
-  // the directory already exists and called this boundary first.
-  options.onEffectBoundary?.();
-  // Descending timestamp → new projects sort to the top (sortOrder is ASC).
-  deps.upsertProject(project, -Date.parse(project.createdAt));
-  // Bounded callers get the registration id mapping from this one row — never
-  // the catalog; the affected project is already in hand.
-  if (options.resultMode === "bounded") return boundedResult({ ok: true, project, created: true });
-  return completeResult({ projects: deps.getProjects(), project, created: true });
+  project = existing;
+  const changesName = nameOverride && existing.name !== name;
+  const changesWorkspace = workspaceId !== undefined && existing.workspaceId !== workspaceId;
+  if (changesName || changesWorkspace) {
+    options.onEffectBoundary?.();
+    project = await deps.updateProject(
+      {
+        ...existing,
+        ...(changesName ? { name } : {}),
+        ...(changesWorkspace ? { workspaceId } : {}),
+      },
+      existing,
+    );
+  }
+  return options.resultMode === "bounded"
+    ? boundedResult({ ok: true, project, created: false })
+    : completeResult({ projects: await deps.getProjects(), project, created: false });
 }

@@ -1,3 +1,7 @@
+import { dbGetThreads } from "@/host/db/projectsThreads.testFixtures";
+import { attachRuntimeFixture } from "@/host/db/runtimeMutations.testFixtures";
+import { startNativeTestWriter } from "@/host/db/nativeWriter.testFixtures";
+import { closeAsyncDatabaseWrites } from "@/host/db/asyncWrites";
 import "fake-indexeddb/auto";
 import { WebSocket as NodeWebSocket } from "ws";
 // Shared test fixture (never shipped): the same node temp-dir/paths access the
@@ -15,20 +19,18 @@ import { PORACODE_CLIENT_RUNTIME_VERSION } from "@/shared/clientRuntime";
 import type { SupervisorEvent } from "@/shared/ipc";
 import { IPC_PROCEDURE_MAP_VERSION } from "@/shared/ipc";
 import { RemoteDesktopClient } from "@/shared/remote/client";
-import type { RemoteAccessServerOptions } from "@/host/remote/RemoteAccessServer";
+import type { RemoteAccessServerOptions } from "@/host/remote/RemoteAccessServer.testFixtures";
 import type { RemoteExperimentAuthority } from "@/host/remote/remoteAccessServerTypes";
-import { RemoteAccessServer } from "@/host/remote/RemoteAccessServer";
+import { RemoteAccessServer } from "@/host/remote/RemoteAccessServer.testFixtures";
 import {
   acknowledgeRuntimeThreadGap,
   attachRuntimePersistenceDurableGapFromCurrentConnection,
   closeDatabase,
-  dbGetThreads,
   getRuntimeThreadGapDescriptor,
   getRuntimeThreadGapNotice,
-  initDatabase,
   lookupRuntimeNotice,
 } from "@/host/db";
-import { getSqlite } from "@/host/db/connection";
+import { initDatabase, getSqlite } from "@/host/db/connection";
 import {
   createClosedDatabaseTemplate,
   type ClosedDatabaseTemplate,
@@ -442,7 +444,7 @@ export async function activate(overrides: FixtureOverrides = {}): Promise<Remote
 export async function externalClientFor(server: RemoteAccessServer): Promise<RemoteDesktopClient> {
   const info = server.getInfo();
   if (!info) throw new Error("fixture server not started");
-  const pairingUrl = server.issuePairingUrl("root-order-external");
+  const pairingUrl = await server.issuePairingUrl("root-order-external");
   const pairingToken = new URLSearchParams(new URL(pairingUrl).hash.slice(1)).get("token");
   if (!pairingToken) throw new Error("fixture server issued no pairing credential");
   const tokens = await exchangePairingCredential(
@@ -513,9 +515,12 @@ export async function setupManagedRootFixture(): Promise<void> {
   const dir = await mkdtemp(join(tmpdir(), "poracode-root-corrections-"));
   dataRoots.push(dir);
   databaseTemplate ??= createClosedDatabaseTemplate();
-  initDatabase(databaseTemplate.copyInto(dir, "poracode.db"), { schemaMode: "validate" });
+  attachRuntimeFixture(
+    initDatabase(databaseTemplate.copyInto(dir, "poracode.db"), { schemaMode: "validate" }),
+  );
   attachRuntimePersistenceDurableGapFromCurrentConnection();
   seedBase();
+  await startNativeTestWriter(join(dir, "poracode.db"));
 }
 
 export async function teardownManagedRootFixture(): Promise<void> {
@@ -525,6 +530,7 @@ export async function teardownManagedRootFixture(): Promise<void> {
   Reflect.deleteProperty(window, "poracode");
   Reflect.deleteProperty(window, "poracodeHost");
   await Promise.all(servers.splice(0).map((server) => server.dispose()));
+  await closeAsyncDatabaseWrites();
   closeDatabase();
   await Promise.all(dataRoots.splice(0).map((root) => rm(root, { recursive: true, force: true })));
   useAppStore.setState({

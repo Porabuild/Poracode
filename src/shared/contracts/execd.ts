@@ -190,13 +190,6 @@ const bootEvidence = {
   capabilities,
 };
 
-/**
- * Mirrors the executor's opt-in parser for `PORACODE_EXECD_TERMINAL_OSC`.
- * Only `1`/`true` (case-insensitive) enable structured `terminal-osc` frames.
- */
-export function parseExecdTerminalOscFlag(value: string | undefined): boolean {
-  return value === "1" || value?.toLowerCase() === "true";
-}
 // OSC bodies are capped at 64 KiB by the executor's terminal stripper.
 const oscText = z.string().max(65_536);
 const oscTitleCode = z.union([z.literal(0), z.literal(1), z.literal(2)]);

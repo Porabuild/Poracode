@@ -22,7 +22,7 @@ import {
   remoteAuthFilePath,
   writeRemoteAccessAuthFile,
   type PersistedRemoteAuthFile,
-} from "./auth";
+} from "./auth.testFixtures";
 
 describe("RemoteAuthStore", () => {
   it("retains legacy credentials and persists connection time through refresh and restart", () => {

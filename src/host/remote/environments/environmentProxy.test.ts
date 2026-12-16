@@ -270,7 +270,7 @@ describe("environment parent proxy HTTP", () => {
     expect(stream.status).toBe(200);
     expect(new TextDecoder().decode(await stream.read())).toBe("held");
 
-    host.server.revokeAccessSession(sessionId);
+    await host.server.revokeAccessSession(sessionId);
     await stream.closed;
 
     const after = await host.proxyFetch("env-1", "/api/snapshot");
@@ -581,7 +581,7 @@ describe("environment parent proxy WebSocket", () => {
     const host = await startParentHost(cleanup);
     const upstream = await startWsUpstream(cleanup);
     host.targets.connect("env-1", upstream.port);
-    const parentTicket = host.gateway.mintWebSocketTicket({
+    const parentTicket = await host.gateway.mintWebSocketTicket({
       parentAccessToken: host.parentAccessToken,
       environmentId: "env-1",
     });
@@ -620,7 +620,7 @@ describe("environment parent proxy WebSocket", () => {
     host.targets.connect("env-1", upstream.port);
     host.targets.connect("env-2", upstream.port);
 
-    const ticket = host.gateway.mintWebSocketTicket({
+    const ticket = await host.gateway.mintWebSocketTicket({
       parentAccessToken: host.parentAccessToken,
       environmentId: "env-1",
     });
@@ -636,7 +636,7 @@ describe("environment parent proxy WebSocket", () => {
     );
     await waitForRejection(replay);
 
-    const bound = host.gateway.mintWebSocketTicket({
+    const bound = await host.gateway.mintWebSocketTicket({
       parentAccessToken: host.parentAccessToken,
       environmentId: "env-2",
     });
@@ -671,7 +671,7 @@ describe("environment parent proxy WebSocket", () => {
     const host = await startParentHost(cleanup, { webSocketTicketTtlMs: 1 });
     const upstream = await startWsUpstream(cleanup);
     host.targets.connect("env-1", upstream.port);
-    const ticket = host.gateway.mintWebSocketTicket({
+    const ticket = await host.gateway.mintWebSocketTicket({
       parentAccessToken: host.parentAccessToken,
       environmentId: "env-1",
     });
@@ -692,7 +692,7 @@ describe("environment parent proxy WebSocket", () => {
     const survivingToken = await exchangeToken(host.server);
 
     const openLeg = async (parentToken: string) => {
-      const ticket = host.gateway.mintWebSocketTicket({
+      const ticket = await host.gateway.mintWebSocketTicket({
         parentAccessToken: parentToken,
         environmentId: "env-1",
       });
@@ -705,7 +705,7 @@ describe("environment parent proxy WebSocket", () => {
     };
 
     const revokedLeg = await openLeg(host.parentAccessToken);
-    host.server.revokeAccessSession(sessionIdOf(host.authStore, host.parentAccessToken));
+    await host.server.revokeAccessSession(sessionIdOf(host.authStore, host.parentAccessToken));
     await waitForClose(revokedLeg);
 
     host.targets.connect("env-1", upstream.port);
@@ -729,7 +729,7 @@ describe("environment parent proxy WebSocket", () => {
       headers: { authorization: `Bearer ${child.accessToken}` },
     });
     const childTicket = ((await minted.json()) as { ticket: string }).ticket;
-    const parentTicket = host.gateway.mintWebSocketTicket({
+    const parentTicket = await host.gateway.mintWebSocketTicket({
       parentAccessToken: host.parentAccessToken,
       environmentId: "env-1",
     });
@@ -739,7 +739,7 @@ describe("environment parent proxy WebSocket", () => {
     );
     await waitForOpen(socket);
 
-    child.server.revokeAccessSession(sessionIdOf(child.authStore, child.accessToken));
+    await child.server.revokeAccessSession(sessionIdOf(child.authStore, child.accessToken));
     await waitForClose(socket);
     expect(socket.readyState).toBe(WebSocket.CLOSED);
   });
@@ -755,7 +755,7 @@ describe("environment parent proxy WebSocket", () => {
     });
     expect(minted.status).toBe(200);
     const childTicket = ((await minted.json()) as { ticket: string }).ticket;
-    const parentTicket = host.gateway.mintWebSocketTicket({
+    const parentTicket = await host.gateway.mintWebSocketTicket({
       parentAccessToken: host.parentAccessToken,
       environmentId: "env-1",
     });
@@ -766,7 +766,7 @@ describe("environment parent proxy WebSocket", () => {
     );
     await waitForOpen(socket);
 
-    host.server.revokeAccessSession(sessionIdOf(host.authStore, host.parentAccessToken));
+    await host.server.revokeAccessSession(sessionIdOf(host.authStore, host.parentAccessToken));
     await waitForClose(socket);
   });
 });

@@ -1,5 +1,23 @@
+import { openNativeTestDatabase } from "@/host/db/nativeWriter.testFixtures";
+import { applyThreadMetadataCommand } from "./server/threadMetadataCommands.testFixtures";
+import { dissolveGroupMembership } from "@/shared/threadGroups";
+import "@/host/remote/server/threadControls.testFixtures";
+// The state-event fixture shares the same in-memory catalog as the server.
+import { dbAppendThreadCompletedTurn } from "@/host/db/runtimeMutations.testFixtures";
+vi.mock("@/host/db/runtimeMutations.testFixtures", async (original) => ({
+  ...(await original<typeof import("@/host/db/runtimeMutations.testFixtures")>()),
+  dbAppendThreadCompletedTurn: vi.fn<typeof dbAppendThreadCompletedTurn>(),
+}));
+vi.mock("@/host/db/threadWrites.testFixtures", () => ({
+  dbUpsertThread: (...args: Parameters<typeof dbUpsertThread>) => dbUpsertThread(...args),
+}));
+import {
+  dbClaimRemoteCommand,
+  dbCompleteRemoteCommand,
+  dbFailRemoteCommand,
+} from "@/host/remote/server/commandReceiptStore.testFixtures";
 import { randomBytes } from "node:crypto";
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { readFileSync, writeFileSync } from "node:fs";
 import {
   createServer as createHttpServer,
   request as httpRequestNode,
@@ -8,10 +26,10 @@ import {
 } from "node:http";
 import { request as httpsRequestNode } from "node:https";
 import { connect, createServer as createNetServer, type AddressInfo, type Socket } from "node:net";
-import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { WebSocket, WebSocketServer } from "ws";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { useNativeManagedHostFixture } from "@/host/managedHost.testFixtures";
 import { AttachmentUploadSessions } from "@/host/attachments/attachmentUploadSessions";
 import {
   ATTACHMENT_UPLOAD_CHUNK_BYTES,
@@ -61,40 +79,33 @@ import {
   RemoteDesktopClient,
 } from "@/shared/remote/client";
 import {
-  dbAppendThreadCompletedTurn,
   dbApplyThreadRuntimeEvents,
-  dbClaimRemoteCommand,
-  dbCompareAndSetProjectNotes,
-  dbCompleteRemoteCommand,
   dbDeleteProject,
   dbDeleteThread,
-  dbFailRemoteCommand,
   dbGetProject,
-  dbGetProjectNotes,
-  dbGetThreadCompletedTurns,
   dbGetProjects,
   dbGetThread,
+  dbEditThread,
+  dbGetThreadRuntimeItem,
+  dbGetThreadRuntimeItemsPage,
+  dbGetThreads,
+  dbRetargetThread,
+  dbReplaceThreadRuntimeSnapshot,
+  dbUpdateProject,
+  dbRegisterProject,
+  dbUpsertThread,
+  dbRemoveProjectExperiments,
+} from "@/host/db";
+import {
+  dbGetThreadCompletedTurns,
   dbGetThreadContextUsage,
   dbReadLatestThreadGoalItem,
   dbGetLatestThreadRuntimeAnchorItemId,
   dbReadThreadRuntimeItems,
-  dbGetThreadRuntimeItem,
   dbGetThreadRuntimeItemCommitted,
   dbReadThreadRuntimeItemsPage,
-  dbGetThreadRuntimeItemsPage,
   dbGetThreadRuntimeSummariesCommitted,
-  dbGetThreadTerminalScrollbackRecord,
-  dbGetThreads,
-  dbRetargetThread,
-  dbReplaceThreadRuntimeSnapshot,
-  dbSetState,
-  dbSetProjectNotes,
-  dbTruncateThreadRuntimeAfter,
-  dbUpdateProject,
-  dbUpsertProject,
-  dbUpsertThread,
-  dbRemoveProjectExperiments,
-} from "@/host/db";
+} from "@/host/db/runtimeReferenceReads.testFixtures";
 // B1 ordering proof uses the real bounded queue (the barrel above is mocked).
 import {
   dbDiscardThreadRuntimeWrites as discardRealRuntimeWrites,
@@ -106,7 +117,7 @@ import {
   RemoteAuthStore,
   MANAGED_RENDERER_ACCESS_TTL_MS,
   type PersistedRemoteAuthFile,
-} from "./auth";
+} from "./auth.testFixtures";
 import * as remoteConfig from "./config";
 import { deriveForwardOwner, ForwardOriginPolicy } from "./portForward/forwardOrigin";
 import { createForwardOriginIdentity } from "./portForward/forwardOriginIdentity";
@@ -117,7 +128,7 @@ import {
   RemoteAccessServer,
   type RemoteAccessServerInfo,
   type RemoteAccessServerOptions,
-} from "./RemoteAccessServer";
+} from "./RemoteAccessServer.testFixtures";
 import { RemoteBrowserGateway } from "./RemoteBrowserGateway";
 import { RemotePortForwardGateway } from "./RemotePortForwardGateway";
 import { RELAY_LOOPBACK_HOP_HEADER } from "./server/security";
@@ -129,10 +140,18 @@ vi.mock("@/host/db/runtimeHistoryRevision", () => ({
   runtimeHistoryRevision: vi.fn<() => number>(() => 0),
 }));
 
+const notesStore = vi.hoisted(() => {
+  type Store = ReturnType<typeof import("@/host/db/nativeProjectNotes").nativeProjectNotes>;
+  return {
+    read: vi.fn<Store["read"]>(),
+    compareAndSet: vi.fn<Store["compareAndSet"]>(),
+    setLegacy: vi.fn<Store["setLegacy"]>(),
+  };
+});
+vi.mock("@/host/db/nativeProjectNotes", () => ({ nativeProjectNotes: () => notesStore }));
+
+const appState = vi.hoisted(() => new Map<string, string>());
 vi.mock("@/host/db", () => {
-  // Backs dbGetState/dbSetState with a real in-memory map so the profile
-  // module's identity round-trip (write then read back) behaves like SQLite.
-  const appState = new Map<string, string>();
   // The profile module memoizes core/token stats by this generation counter;
   // it must actually advance on bumpProfileDataGeneration() (as it does with
   // real SQLite) or an identity write would never invalidate the cached read.
@@ -145,37 +164,12 @@ vi.mock("@/host/db", () => {
   }));
   return {
     dbAssertNoRunningCheckpointRevert: vi.fn<() => void>(),
-    dbAppendThreadCompletedTurn: vi.fn<(...args: unknown[]) => void>(),
     dbApplyThreadRuntimeEvents: vi.fn<(...args: unknown[]) => void>(),
-    // B4 legacy bulk-read pre-check: empty reservations keep every legacy
-    // read inside the cap in these HTTP tests (no real SQLite).
-    dbMeasureLegacySnapshotCharge: vi.fn<
-      () => { threadsStoredBytes: number; projectsStoredBytes: number }
-    >(() => ({ threadsStoredBytes: 0, projectsStoredBytes: 0 })),
-    dbMeasureLegacyHistoryCharge: vi.fn<
-      () => {
-        itemsStoredBytes: number;
-        streamTailStoredBytes: number;
-        completedTurnsStoredBytes: number;
-        scrollbackStoredBytes: number;
-        contextUsageStoredBytes: number;
-      }
-    >(() => ({
-      itemsStoredBytes: 0,
-      streamTailStoredBytes: 0,
-      completedTurnsStoredBytes: 0,
-      scrollbackStoredBytes: 0,
-      contextUsageStoredBytes: 0,
-    })),
     // Experiment authority: the project-removal guard + exact-id experiment
     // removal that the shared project-command deps now require.
     beginProjectRemoval: vi.fn<(projectId: string) => () => void>(() => () => {}),
-    awaitProjectExperimentWorktreePreparations: vi.fn<(projectId: string) => Promise<void>>(
-      async () => {},
-    ),
-    beginProjectExperimentWorktreePreparation: vi.fn<(projectId: string) => () => void>(
-      () => () => {},
-    ),
+    awaitProjectExperimentOperations: vi.fn<(projectId: string) => Promise<void>>(async () => {}),
+    beginProjectExperimentOperation: vi.fn<(projectId: string) => () => void>(() => () => {}),
     isProjectRemoving: vi.fn<(projectId: string) => boolean>(() => false),
     dbRemoveProjectExperiments: vi.fn<
       (
@@ -186,16 +180,11 @@ vi.mock("@/host/db", () => {
         removedIds: readonly string[];
       }
     >((_projectId, recordIds) => ({ status: "ok", removedIds: [...recordIds] })),
-    dbClaimRemoteCommand: vi.fn<() => { state: "claimed" }>(() => ({ state: "claimed" })),
-    dbCompleteRemoteCommand: vi.fn<(...args: unknown[]) => void>(),
-    dbFailRemoteCommand: vi.fn<(...args: unknown[]) => void>(),
     dbDeleteThread: vi.fn<(threadId: string) => void>(),
     dbGetProject: vi.fn<(projectId: string) => Project | null>(
       (projectId) => getProjects().find((project) => project.id === projectId) ?? null,
     ),
     dbFindProjectByLocation: vi.fn<() => Project | null>(() => null),
-    dbGetProjectNotes: vi.fn<(projectId: string) => unknown>(() => null),
-    dbCompareAndSetProjectNotes: vi.fn<typeof dbCompareAndSetProjectNotes>(),
     dbGetProjects: getProjects,
     dbGetThreadCompletedTurns: vi.fn<() => unknown[]>(() => []),
     dbGetThreadContextUsage: vi.fn<() => null>(() => null),
@@ -224,49 +213,97 @@ vi.mock("@/host/db", () => {
     >((_token, read) => read()),
     releaseRuntimeFence: vi.fn<() => void>(),
     dbGetThreadRuntimeSummariesCommitted: vi.fn<() => Record<string, unknown>>(() => ({})),
-    dbGetThreadTerminalScrollback: vi.fn<() => string>(() => ""),
-    dbGetThreadTerminalScrollbackRecord: vi.fn<
-      () => { transcript: string; outputLength: number } | null
-    >(() => null),
+
+    dbEditThread: vi.fn<typeof dbEditThread>(),
     dbGetThread: vi.fn<(threadId: string) => unknown>(() => null),
     dbGetThreads: vi.fn<() => unknown[]>(() => []),
     dbReplaceThreadRuntimeSnapshot: vi.fn<(...args: unknown[]) => void>(),
     dbUpdateProject: vi.fn<(project: unknown) => void>(),
-    dbUpsertProject: vi.fn<(project: unknown, sortOrder: number) => void>(),
+    dbRegisterProject: vi.fn<(project: unknown, sortOrder: number) => void>(),
     dbDeleteProject: vi.fn<(projectId: string) => void>(),
     dbUpsertThread: vi.fn<(thread: unknown, sortOrder: number) => void>(),
     dbRetargetThread: vi.fn<typeof dbRetargetThread>(),
     dbGetState: vi.fn<(key: string) => string | null>((key) => appState.get(key) ?? null),
-    dbSetState: vi.fn<(key: string, value: string) => void>((key, value) => {
-      appState.set(key, value);
-    }),
-    dbSetProjectNotes: vi.fn<(notes: unknown) => void>(),
-    dbTruncateThreadRuntimeAfter: vi.fn<(...args: unknown[]) => void>(),
     getProfileDataGeneration: vi.fn<() => number>(() => profileDataGeneration),
     bumpProfileDataGeneration: vi.fn<() => void>(() => {
       profileDataGeneration++;
     }),
   };
 });
+// Snapshot fixtures import the low-level DB fixture module directly. In this
+// owner-free HTTP suite those reads must use the same mocked catalog as remote
+// route handlers, rather than falling through to an uninitialized SQLite DB.
+vi.mock("@/host/db/projectsThreads.testFixtures", async (original) => {
+  const actual = await original<typeof import("@/host/db/projectsThreads.testFixtures")>();
+  const db = await vi.importMock<typeof actual>("@/host/db");
+  return {
+    ...actual,
+    dbGetProjects: db.dbGetProjects,
+    dbGetProject: db.dbGetProject,
+    dbFindProjectByLocation: db.dbFindProjectByLocation,
+    dbGetThreads: db.dbGetThreads,
+    dbGetThread: db.dbGetThread,
+    dbGetState: db.dbGetState,
+    dbGetThreadsPage: vi.fn<
+      (options: { limit: number; projectId?: string }) => {
+        threads: ReturnType<typeof db.dbGetThreads>;
+        nextCursor: null;
+      }
+    >(({ limit, projectId }) => {
+      const threads = db
+        .dbGetThreads()
+        .filter((thread) => projectId === undefined || thread.projectId === projectId)
+        .slice(0, limit);
+      return { threads, nextCursor: null };
+    }),
+  };
+});
+vi.mock("@/host/db/asyncWrites", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/host/db/asyncWrites")>();
+  const fixture = await import("@/host/managedHost.testFixtures");
+  const writer = {
+    required: true,
+    isReady: true,
+    get managedRoot() {
+      return managedRoot.value;
+    },
+    executeOp: <T>(op: string, params: Record<string, unknown>) =>
+      fixture.executeNativeManagedHostTestOperation<T>(managedRoot.value, op, params),
+  };
+  return {
+    ...actual,
+    getAsyncDatabaseWrites: () => (managedRoot.value ? writer : actual.getAsyncDatabaseWrites()),
+  };
+});
 
-vi.mock("@/host/db/usageEvents", async (importOriginal) => ({
-  ...(await importOriginal<typeof import("@/host/db/usageEvents")>()),
-  dbQueryUsageEventsBounds: vi.fn<typeof import("@/host/db/usageEvents").dbQueryUsageEventsBounds>(
-    () => ({ minId: 0, maxId: 0 }),
-  ),
+vi.mock("@/host/db/usageEvents.testFixtures", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/host/db/usageEvents.testFixtures")>()),
+  dbQueryUsageEventsBounds: vi.fn<
+    typeof import("@/host/db/usageEvents.testFixtures").dbQueryUsageEventsBounds
+  >(() => ({ minId: 0, maxId: 0 })),
   dbQueryUsageAccountCountsUpTo: vi.fn<
-    typeof import("@/host/db/usageEvents").dbQueryUsageAccountCountsUpTo
+    typeof import("@/host/db/usageEvents.testFixtures").dbQueryUsageAccountCountsUpTo
   >(() => []),
   dbIterateCoreUsageEventsInRange: vi.fn<
-    typeof import("@/host/db/usageEvents").dbIterateCoreUsageEventsInRange
+    typeof import("@/host/db/usageEvents.testFixtures").dbIterateCoreUsageEventsInRange
   >(() => [][Symbol.iterator]()),
   dbIterateTokenUsageScanRowsInRange: vi.fn<
-    typeof import("@/host/db/usageEvents").dbIterateTokenUsageScanRowsInRange
+    typeof import("@/host/db/usageEvents.testFixtures").dbIterateTokenUsageScanRowsInRange
   >(() => [][Symbol.iterator]()),
 }));
 
-vi.mock("@/host/db/legacyCatalogReads", async () => import("./server/snapshotReads.testFixtures"));
-vi.mock("@/host/db/runtimeSnapshotRead", async () => import("./server/snapshotReads.testFixtures"));
+vi.mock("@/host/db/runtimeReferenceReads.testFixtures", async (original) => ({
+  ...(await original<typeof import("@/host/db/runtimeReferenceReads.testFixtures")>()),
+  ...(await import("@/host/db")),
+}));
+vi.mock(
+  "@/host/db/legacyCatalogReads.testFixtures",
+  async () => import("./server/snapshotReads.testFixtures"),
+);
+vi.mock(
+  "@/host/db/runtimeSnapshotRead.testFixtures",
+  async () => import("./server/snapshotReads.testFixtures"),
+);
 vi.mock("@/host/db/asyncReads", async (original) => ({
   ...(await original<typeof import("@/host/db/asyncReads")>()),
   readDatabaseAsync: (await import("./server/snapshotReads.testFixtures")).readFixtureDatabaseAsync,
@@ -298,15 +335,7 @@ function createTestServer(options: RemoteAccessServerOptions): RemoteAccessServe
 }
 
 const servers: RemoteAccessServer[] = [];
-const tempDirs: string[] = [];
-
-/** Creates a real temp dir for the local-image endpoint tests. */
-function createTempDir(): string {
-  const dir = mkdtempSync(join(tmpdir(), "poracode-remote-image-"));
-  tempDirs.push(dir);
-  return dir;
-}
-
+const managedRoot = vi.hoisted(() => ({ value: "" }));
 /** Reserves an ephemeral loopback port so a test can advertise a different
  * origin while still reaching the real listener at a known address. */
 function getFreePort(): Promise<number> {
@@ -362,25 +391,26 @@ function httpsRequestWithAuthority(input: {
 }
 
 afterEach(async () => {
+  managedRoot.value = "";
   await Promise.all(servers.splice(0).map((server) => server.dispose()));
-  for (const dir of tempDirs.splice(0)) {
-    rmSync(dir, { recursive: true, force: true });
-  }
-  vi.mocked(dbAppendThreadCompletedTurn).mockReset();
+  // Synthetic events have no backing rows. Keep their queue local to this test.
+  resetRuntimePersistenceForTests();
+
   vi.mocked(dbDeleteProject).mockReset();
   vi.mocked(dbApplyThreadRuntimeEvents).mockReset();
   vi.mocked(dbClaimRemoteCommand).mockReset().mockReturnValue({ state: "claimed" });
   vi.mocked(dbCompleteRemoteCommand).mockReset();
   vi.mocked(dbFailRemoteCommand).mockReset();
   vi.mocked(dbDeleteThread).mockReset();
+  vi.mocked(dbAppendThreadCompletedTurn).mockClear();
   vi.mocked(dbGetThreadCompletedTurns).mockReset().mockReturnValue([]);
   vi.mocked(dbGetProject)
     .mockReset()
     .mockImplementation(
       (projectId) => dbGetProjects().find((project) => project.id === projectId) ?? null,
     );
-  vi.mocked(dbGetProjectNotes).mockReset().mockReturnValue(null);
-  vi.mocked(dbCompareAndSetProjectNotes).mockReset();
+  notesStore.read.mockReset().mockResolvedValue(null);
+  notesStore.compareAndSet.mockReset();
   vi.mocked(dbGetProjects).mockReset().mockReturnValue([]);
   vi.mocked(dbGetThreadContextUsage).mockReset().mockReturnValue(null);
   vi.mocked(dbReadLatestThreadGoalItem).mockReset().mockReturnValue(null);
@@ -407,15 +437,13 @@ afterEach(async () => {
     syncPageReader(...args)) as unknown as typeof dbGetThreadRuntimeItemsPage);
   vi.mocked(dbGetThreadRuntimeSummariesCommitted).mockReset().mockReturnValue({});
   vi.mocked(dbGetThread).mockReset().mockReturnValue(null);
-  vi.mocked(dbGetThreadTerminalScrollbackRecord).mockReset().mockReturnValue(null);
   vi.mocked(dbGetThreads).mockReset().mockReturnValue([]);
   vi.mocked(dbReplaceThreadRuntimeSnapshot).mockReset();
-  vi.mocked(dbUpsertProject).mockReset();
+  vi.mocked(dbRegisterProject).mockReset();
+  vi.mocked(dbEditThread).mockReset();
   vi.mocked(dbUpsertThread).mockReset();
-  dbSetState("poracode-experiments-v1", "");
-  vi.mocked(dbSetState).mockClear();
-  vi.mocked(dbSetProjectNotes).mockReset();
-  vi.mocked(dbTruncateThreadRuntimeAfter).mockReset();
+  appState.set("poracode-experiments-v1", "");
+  notesStore.setLegacy.mockReset().mockResolvedValue(undefined);
 });
 
 function createTestProject(overrides: Partial<Project> = {}): Project {
@@ -479,7 +507,7 @@ function persistTestExperiment(overrides: Partial<Experiment> = {}): Experiment 
     updatedAt: "2026-01-01T00:00:00.000Z",
     ...overrides,
   };
-  dbSetState(
+  appState.set(
     "poracode-experiments-v1",
     JSON.stringify({ state: { experiments: { [experiment.id]: experiment } }, version: 1 }),
   );
@@ -492,7 +520,7 @@ function mockThreadDb(initialThreads: Thread[] = []): { readonly threads: () => 
   vi.mocked(dbGetThread).mockImplementation(
     (threadId) => threads.find((entry) => entry.id === threadId) ?? null,
   );
-  vi.mocked(dbUpsertThread).mockImplementation((thread) => {
+  vi.mocked(dbUpsertThread).mockImplementation(async (thread) => {
     const parsed = thread as Thread;
     const index = threads.findIndex((entry) => entry.id === parsed.id);
     threads =
@@ -500,13 +528,25 @@ function mockThreadDb(initialThreads: Thread[] = []): { readonly threads: () => 
         ? [parsed, ...threads]
         : threads.map((entry) => (entry.id === parsed.id ? parsed : entry));
   });
-  vi.mocked(dbRetargetThread).mockImplementation((threadId, update) => {
+  vi.mocked(dbEditThread).mockImplementation(async (command) => {
+    if (!threads.some((thread) => thread.id === command.threadId)) return null;
+    if (command.kind === "group") {
+      if (command.groupId) throw new Error("Unexpected assignment in group removal fixture.");
+      threads = dissolveGroupMembership(threads, command.threadId).threads;
+    } else {
+      threads = threads.map((thread) =>
+        thread.id === command.threadId ? applyThreadMetadataCommand(thread, command) : thread,
+      );
+    }
+    return true as const;
+  });
+  vi.mocked(dbRetargetThread).mockImplementation(async (threadId, update) => {
     const current = threads.find((entry) => entry.id === threadId);
     const replacement = current && update(current);
-    if (replacement) dbUpsertThread(replacement, 0);
+    if (replacement) await dbUpsertThread(replacement, 0);
     return replacement;
   });
-  vi.mocked(dbDeleteThread).mockImplementation((threadId) => {
+  vi.mocked(dbDeleteThread).mockImplementation(async (threadId) => {
     threads = threads.filter((thread) => thread.id !== threadId);
   });
   return { threads: () => threads };
@@ -643,7 +683,7 @@ async function issueIndependentAccessToken(
   info: RemoteAccessServerInfo,
   scopes: readonly string[],
 ): Promise<string> {
-  const pairing = new URL(server.issueIndependentPairingUrl("Test extra token"));
+  const pairing = new URL(await server.issueIndependentPairingUrl("Test extra token"));
   const credential = new URLSearchParams(pairing.hash.slice(1)).get("token");
   expect(credential).toBeTruthy();
   const response = await fetch(new URL("/oauth/token", info.httpBaseUrl), {
@@ -870,10 +910,12 @@ describe("RemoteAccessServer", () => {
       expect(info.loopbackHttpBaseUrl).toBe(`http://127.0.0.1:${port}`);
       expect(info.lanHttpBaseUrl).toBe(`http://192.168.1.20:${port}`);
       expect(info.tailnetHttpBaseUrl).toBe(`http://100.64.1.20:${port}`);
-      expect(server.mintLoopbackRendererCredential()?.endpoint).toBe(info.loopbackHttpBaseUrl);
-      expect(server.mintLoopbackRendererCredential({ browserExtension: true })?.endpoint).toBe(
+      expect((await server.mintLoopbackRendererCredential())?.endpoint).toBe(
         info.loopbackHttpBaseUrl,
       );
+      expect(
+        (await server.mintLoopbackRendererCredential({ browserExtension: true }))?.endpoint,
+      ).toBe(info.loopbackHttpBaseUrl);
       // An independent grant keeps its advertised link and adds one on this
       // listener that a same-machine client (the TUI) can redeem.
       const grant = server.issueIndependentPairingGrant({ preset: "operator" });
@@ -930,7 +972,7 @@ describe("RemoteAccessServer", () => {
     const loopbackPort = Number(new URL(loopbackEndpoint).port);
     const desktopPairing = parsePairingUrlParts(initial.pairingUrl);
     expect(desktopPairing).not.toBeNull();
-    const rendererGrant = server.mintLoopbackRendererCredential();
+    const rendererGrant = await server.mintLoopbackRendererCredential();
     expect(rendererGrant?.endpoint).toBe(loopbackEndpoint);
     expect(rendererGrant).not.toBeNull();
     const rendererPairing = parsePairingUrlParts(rendererGrant!.pairingUrl);
@@ -1064,7 +1106,7 @@ describe("RemoteAccessServer", () => {
     const initial = await server.start();
     const loopbackEndpoint = initial.localHttpBaseUrl;
     const loopbackPort = Number(new URL(loopbackEndpoint).port);
-    const rendererGrant = server.mintLoopbackRendererCredential();
+    const rendererGrant = await server.mintLoopbackRendererCredential();
     expect(rendererGrant?.endpoint).toBe(loopbackEndpoint);
     const rendererCredential = parsePairingUrlParts(rendererGrant!.pairingUrl)!.token;
     const tokenResponse = await httpsRequestWithAuthority({
@@ -1397,6 +1439,11 @@ describe("RemoteAccessServer", () => {
       lastTurnStartedAt: initialStartedAt,
     });
     expect(db.threads()[0]?.lastTurnEndedAt).toBeTruthy();
+    expect(dbAppendThreadCompletedTurn).toHaveBeenCalledExactlyOnceWith("thread-remote", {
+      startedAt: initialStartedAt,
+      endedAt: db.threads()[0]?.lastTurnEndedAt,
+      anchorItemId: null,
+    });
   });
 
   it("preserves current-owner controls after a departed provider publishes its final state", async () => {
@@ -1618,9 +1665,13 @@ describe("RemoteAccessServer", () => {
     // This HTTP fixture has no SQLite owner. The database regression tests
     // prove the drain; here verify admission and the requested commit order.
     const commitPrefix = vi
-      .spyOn(runtimePersistence, "commitRuntimeThreadPrefixSync")
-      .mockReturnValue(0);
-    onTestFinished(() => commitPrefix.mockRestore());
+      .spyOn(runtimePersistence, "commitRuntimeThreadPrefixAsync")
+      .mockResolvedValue(0);
+    const sync = vi.spyOn(runtimePersistence, "commitRuntimeThreadPrefixSync").mockReturnValue(0);
+    onTestFinished(() => {
+      commitPrefix.mockRestore();
+      sync.mockRestore();
+    });
     mockThreadDb([
       createTestThread({
         id: "thread-runtime",
@@ -1665,7 +1716,7 @@ describe("RemoteAccessServer", () => {
     expect(hasPendingRealRuntimeWrites("thread-runtime")).toBe(true);
 
     let pendingWhenStateWritten = false;
-    vi.mocked(dbUpsertThread).mockImplementation(() => {
+    vi.mocked(dbUpsertThread).mockImplementation(async () => {
       pendingWhenStateWritten = hasPendingRealRuntimeWrites("thread-runtime");
     });
     server.publishSupervisorEvent({
@@ -1706,8 +1757,8 @@ describe("RemoteAccessServer", () => {
       onPairingChanged.mockClear();
       const url =
         kind === "independent"
-          ? server.issueIndependentPairingUrl("CLI grant", { preset: "viewer" })
-          : server.mintLoopbackRendererCredential()!.pairingUrl;
+          ? await server.issueIndependentPairingUrl("CLI grant", { preset: "viewer" })
+          : (await server.mintLoopbackRendererCredential())!.pairingUrl;
       const credential = new URLSearchParams(new URL(url).hash.slice(1)).get("token");
       expect(server.getInfo()).toMatchObject(displayed);
       const exchange = () =>
@@ -1773,7 +1824,7 @@ describe("RemoteAccessServer", () => {
       };
     };
 
-    const managed = await exchange(server.mintLoopbackRendererCredential()!.pairingUrl);
+    const managed = await exchange((await server.mintLoopbackRendererCredential())!.pairingUrl);
     // A memory-only exchange writes nothing at all — not even a rewrite without
     // its row — so the file never learns the session existed.
     expect(writes).toEqual([]);
@@ -1789,7 +1840,7 @@ describe("RemoteAccessServer", () => {
     );
 
     const extension = await exchange(
-      server.mintLoopbackRendererCredential({ browserExtension: true })!.pairingUrl,
+      (await server.mintLoopbackRendererCredential({ browserExtension: true }))!.pairingUrl,
     );
     // The browser extension keeps the 24-hour TTL: it re-mints its credential
     // per activation and recovers through the bridge.
@@ -2503,7 +2554,7 @@ describe("RemoteAccessServer", () => {
     expect(JSON.parse(JSON.stringify(thread))).toEqual(threadBefore);
     expect(dbUpsertThread).not.toHaveBeenCalled();
     expect(dbApplyThreadRuntimeEvents).not.toHaveBeenCalled();
-    expect(dbAppendThreadCompletedTurn).not.toHaveBeenCalled();
+    expect(dbGetThreadCompletedTurns).not.toHaveBeenCalled();
   });
 
   it("builds shell snapshots from aggregated runtime summaries", async () => {
@@ -2713,241 +2764,252 @@ describe("RemoteAccessServer", () => {
     expect(Buffer.from(await image.arrayBuffer())).toEqual(imageBytes);
   });
 
-  it("serves local image files over the authenticated image endpoint", async () => {
-    const dir = createTempDir();
-    const pngBytes = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
-    const imagePath = join(dir, "pixel.png");
-    writeFileSync(imagePath, pngBytes);
-    const server = createTestServer({
-      truncateThreadRuntime: () => {},
-      appVersion: "1.0.0",
-      identity: { desktopId: "desktop-test", label: "Test Desktop" },
-      host: "127.0.0.1",
-      port: 0,
-      callSupervisor: vi.fn<RemoteAccessServerOptions["callSupervisor"]>(async () => "" as never),
-    });
-    servers.push(server);
-    const info = await server.start();
-    const token = await issueAccessToken(info, ["session:read"]);
-
-    // Gate 6 item 4.6 (S6): <img> tags can't send Authorization headers, and
-    // the bearer no longer rides in the query — the credential is the one-time
-    // path-scoped image ticket.
-    const mintResponse = await fetch(new URL("/api/files/image-ticket", info.httpBaseUrl), {
-      method: "POST",
-      headers: {
-        authorization: `Bearer ${token}`,
-        "content-type": "application/json",
-        [REMOTE_PROTOCOL_VERSION_HEADER]: REMOTE_PROTOCOL_VERSION_HEADER_VALUE,
-      },
-
-      body: JSON.stringify({ path: imagePath }),
-    });
-    expect(mintResponse.status).toBe(200);
-    const { ticket } = (await mintResponse.json()) as { ticket: string };
-    const ticketUrl = new URL("/api/files/image", info.httpBaseUrl);
-    ticketUrl.searchParams.set("path", imagePath);
-    ticketUrl.searchParams.set("ticket", ticket);
-    const ticketResponse = await fetch(ticketUrl);
-    expect(ticketResponse.status).toBe(200);
-    expect(ticketResponse.headers.get("content-type")).toBe("image/png");
-    expect(ticketResponse.headers.get("cache-control")).toBe("private, max-age=300");
-    expect(Buffer.from(await ticketResponse.arrayBuffer())).toEqual(pngBytes);
-
-    // The usual bearer header works too.
-    const headerUrl = new URL("/api/files/image", info.httpBaseUrl);
-    headerUrl.searchParams.set("path", imagePath);
-    const headerResponse = await fetch(headerUrl, {
-      headers: { authorization: `Bearer ${token}`, origin: "http://localhost:3100" },
-    });
-    expect(headerResponse.status).toBe(200);
-    expect(headerResponse.headers.get("content-type")).toBe("image/png");
-    expect(headerResponse.headers.get("vary")).toBe("Origin, Authorization");
-  });
-
-  it("rejects local image requests without a valid access token", async () => {
-    const dir = createTempDir();
-    const imagePath = join(dir, "pixel.png");
-    writeFileSync(imagePath, Buffer.from("png"));
-    const server = createTestServer({
-      truncateThreadRuntime: () => {},
-      appVersion: "1.0.0",
-      identity: { desktopId: "desktop-test", label: "Test Desktop" },
-      host: "127.0.0.1",
-      port: 0,
-      callSupervisor: vi.fn<RemoteAccessServerOptions["callSupervisor"]>(async () => "" as never),
-    });
-    servers.push(server);
-    const info = await server.start();
-
-    const url = new URL("/api/files/image", info.httpBaseUrl);
-    url.searchParams.set("path", imagePath);
-    expect((await fetch(url)).status).toBe(401);
-
-    // A forged query credential of either kind is refused.
-    url.searchParams.set("access_token", "lc_access_bogus");
-    expect((await fetch(url)).status).toBe(401);
-    url.searchParams.delete("access_token");
-    url.searchParams.set("ticket", "lc_img_bogus");
-    expect((await fetch(url)).status).toBe(401);
-  });
-
-  it("rejects local image requests for missing, non-image, or relative paths", async () => {
-    const dir = createTempDir();
-    const textPath = join(dir, "notes.txt");
-    writeFileSync(textPath, Buffer.from("hello"));
-    const server = createTestServer({
-      truncateThreadRuntime: () => {},
-      appVersion: "1.0.0",
-      identity: { desktopId: "desktop-test", label: "Test Desktop" },
-      host: "127.0.0.1",
-      port: 0,
-      callSupervisor: vi.fn<RemoteAccessServerOptions["callSupervisor"]>(async () => "" as never),
-    });
-    servers.push(server);
-    const info = await server.start();
-    const token = await issueAccessToken(info, ["session:read"]);
-
-    const fetchImage = (path: string) => {
-      const url = new URL("/api/files/image", info.httpBaseUrl);
-      url.searchParams.set("path", path);
-      return fetch(url, { headers: { authorization: `Bearer ${token}` } });
+  describe("native local image routes", () => {
+    const managedHost = useNativeManagedHostFixture();
+    const createTempDir = () => {
+      const { root } = managedHost();
+      managedRoot.value = root;
+      return root;
     };
 
-    expect((await fetchImage(join(dir, "missing.png"))).status).toBe(404);
-    expect((await fetchImage(textPath)).status).toBe(415);
-    expect((await fetchImage("images/pixel.png")).status).toBe(400);
-  });
+    it("serves local image files over the authenticated image endpoint", async () => {
+      const dir = createTempDir();
+      const pngBytes = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
+      const imagePath = join(dir, "pixel.png");
+      writeFileSync(imagePath, pngBytes);
+      const server = createTestServer({
+        truncateThreadRuntime: () => {},
+        appVersion: "1.0.0",
+        identity: { desktopId: "desktop-test", label: "Test Desktop" },
+        host: "127.0.0.1",
+        port: 0,
+        callSupervisor: vi.fn<RemoteAccessServerOptions["callSupervisor"]>(async () => "" as never),
+      });
+      servers.push(server);
+      const info = await server.start();
+      const token = await issueAccessToken(info, ["session:read"]);
 
-  it("serves <img> consumers through one-time path-scoped image tickets", async () => {
-    const dir = createTempDir();
-    const pngBytes = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x08]);
-    const imagePath = join(dir, "pixel.png");
-    writeFileSync(imagePath, pngBytes);
-    const otherPath = join(dir, "other.png");
-    writeFileSync(otherPath, pngBytes);
-    const server = createTestServer({
-      truncateThreadRuntime: () => {},
-      appVersion: "1.0.0",
-      identity: { desktopId: "desktop-test", label: "Test Desktop" },
-      host: "127.0.0.1",
-      port: 0,
-      callSupervisor: vi.fn<RemoteAccessServerOptions["callSupervisor"]>(async () => "" as never),
+      // Gate 6 item 4.6 (S6): <img> tags can't send Authorization headers, and
+      // the bearer no longer rides in the query — the credential is the one-time
+      // path-scoped image ticket.
+      const mintResponse = await fetch(new URL("/api/files/image-ticket", info.httpBaseUrl), {
+        method: "POST",
+        headers: {
+          authorization: `Bearer ${token}`,
+          "content-type": "application/json",
+          [REMOTE_PROTOCOL_VERSION_HEADER]: REMOTE_PROTOCOL_VERSION_HEADER_VALUE,
+        },
+
+        body: JSON.stringify({ path: imagePath }),
+      });
+      expect(mintResponse.status).toBe(200);
+      const { ticket } = (await mintResponse.json()) as { ticket: string };
+      const ticketUrl = new URL("/api/files/image", info.httpBaseUrl);
+      ticketUrl.searchParams.set("path", imagePath);
+      ticketUrl.searchParams.set("ticket", ticket);
+      const ticketResponse = await fetch(ticketUrl);
+      expect(ticketResponse.status).toBe(200);
+      expect(ticketResponse.headers.get("content-type")).toBe("image/png");
+      expect(ticketResponse.headers.get("cache-control")).toBe("private, max-age=300");
+      expect(Buffer.from(await ticketResponse.arrayBuffer())).toEqual(pngBytes);
+
+      // The usual bearer header works too.
+      const headerUrl = new URL("/api/files/image", info.httpBaseUrl);
+      headerUrl.searchParams.set("path", imagePath);
+      const headerResponse = await fetch(headerUrl, {
+        headers: { authorization: `Bearer ${token}`, origin: "http://localhost:3100" },
+      });
+      expect(headerResponse.status).toBe(200);
+      expect(headerResponse.headers.get("content-type")).toBe("image/png");
+      expect(headerResponse.headers.get("vary")).toBe("Origin, Authorization");
     });
-    servers.push(server);
-    const info = await server.start();
-    const token = await issueAccessToken(info, ["session:read"]);
 
-    // Minting requires the Authorization header — the whole point is to keep
-    // credentials out of the query strings that land in proxy/relay logs.
-    const mintUrl = new URL("/api/files/image-ticket", info.httpBaseUrl);
-    expect(
-      (
-        await fetch(mintUrl, {
-          method: "POST",
-          headers: { "content-type": "application/json" },
-          body: JSON.stringify({ path: imagePath }),
-        })
-      ).status,
-    ).toBe(401);
+    it("rejects local image requests without a valid access token", async () => {
+      const dir = createTempDir();
+      const imagePath = join(dir, "pixel.png");
+      writeFileSync(imagePath, Buffer.from("png"));
+      const server = createTestServer({
+        truncateThreadRuntime: () => {},
+        appVersion: "1.0.0",
+        identity: { desktopId: "desktop-test", label: "Test Desktop" },
+        host: "127.0.0.1",
+        port: 0,
+        callSupervisor: vi.fn<RemoteAccessServerOptions["callSupervisor"]>(async () => "" as never),
+      });
+      servers.push(server);
+      const info = await server.start();
 
-    const minted = await fetch(mintUrl, {
-      method: "POST",
-      headers: {
-        authorization: `Bearer ${token}`,
-        "content-type": "application/json",
-        [REMOTE_PROTOCOL_VERSION_HEADER]: REMOTE_PROTOCOL_VERSION_HEADER_VALUE,
-      },
+      const url = new URL("/api/files/image", info.httpBaseUrl);
+      url.searchParams.set("path", imagePath);
+      expect((await fetch(url)).status).toBe(401);
 
-      body: JSON.stringify({ path: imagePath }),
+      // A forged query credential of either kind is refused.
+      url.searchParams.set("access_token", "lc_access_bogus");
+      expect((await fetch(url)).status).toBe(401);
+      url.searchParams.delete("access_token");
+      url.searchParams.set("ticket", "lc_img_bogus");
+      expect((await fetch(url)).status).toBe(401);
     });
-    expect(minted.status).toBe(200);
-    const { ticket, expiresAt } = (await minted.json()) as { ticket: string; expiresAt: string };
-    expect(ticket).toMatch(/^lc_img_/);
-    expect(Number.isNaN(Date.parse(expiresAt))).toBe(false);
 
-    // The ticket renders the minted path exactly once.
-    const ticketUrl = new URL("/api/files/image", info.httpBaseUrl);
-    ticketUrl.searchParams.set("path", imagePath);
-    ticketUrl.searchParams.set("ticket", ticket);
-    const served = await fetch(ticketUrl);
-    expect(served.status).toBe(200);
-    expect(Buffer.from(await served.arrayBuffer())).toEqual(pngBytes);
+    it("rejects local image requests for missing, non-image, or relative paths", async () => {
+      const dir = createTempDir();
+      const textPath = join(dir, "notes.txt");
+      writeFileSync(textPath, Buffer.from("hello"));
+      const server = createTestServer({
+        truncateThreadRuntime: () => {},
+        appVersion: "1.0.0",
+        identity: { desktopId: "desktop-test", label: "Test Desktop" },
+        host: "127.0.0.1",
+        port: 0,
+        callSupervisor: vi.fn<RemoteAccessServerOptions["callSupervisor"]>(async () => "" as never),
+      });
+      servers.push(server);
+      const info = await server.start();
+      const token = await issueAccessToken(info, ["session:read"]);
 
-    // Replay, and reuse against a different path, both fail.
-    expect((await fetch(ticketUrl)).status).toBe(401);
-    const otherUrl = new URL("/api/files/image", info.httpBaseUrl);
-    otherUrl.searchParams.set("path", otherPath);
-    otherUrl.searchParams.set("ticket", ticket);
-    expect((await fetch(otherUrl)).status).toBe(401);
-  });
+      const fetchImage = (path: string) => {
+        const url = new URL("/api/files/image", info.httpBaseUrl);
+        url.searchParams.set("path", path);
+        return fetch(url, { headers: { authorization: `Bearer ${token}` } });
+      };
 
-  it("burns a minted image ticket over HTTP when the minting session is revoked", async () => {
-    const dir = createTempDir();
-    const pngBytes = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x08]);
-    const imagePath = join(dir, "pixel.png");
-    writeFileSync(imagePath, pngBytes);
-    const server = createTestServer({
-      truncateThreadRuntime: () => {},
-      appVersion: "1.0.0",
-      identity: { desktopId: "desktop-test", label: "Test Desktop" },
-      host: "127.0.0.1",
-      port: 0,
-      callSupervisor: vi.fn<RemoteAccessServerOptions["callSupervisor"]>(async () => "" as never),
+      expect((await fetchImage(join(dir, "missing.png"))).status).toBe(404);
+      expect((await fetchImage(textPath)).status).toBe(415);
+      expect((await fetchImage("images/pixel.png")).status).toBe(400);
     });
-    servers.push(server);
-    const info = await server.start();
-    const token = await issueAccessToken(info, ["session:read"]);
 
-    const minted = await fetch(new URL("/api/files/image-ticket", info.httpBaseUrl), {
-      method: "POST",
-      headers: {
-        authorization: `Bearer ${token}`,
-        "content-type": "application/json",
-        [REMOTE_PROTOCOL_VERSION_HEADER]: REMOTE_PROTOCOL_VERSION_HEADER_VALUE,
-      },
+    it("serves <img> consumers through one-time path-scoped image tickets", async () => {
+      const dir = createTempDir();
+      const pngBytes = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x08]);
+      const imagePath = join(dir, "pixel.png");
+      writeFileSync(imagePath, pngBytes);
+      const otherPath = join(dir, "other.png");
+      writeFileSync(otherPath, pngBytes);
+      const server = createTestServer({
+        truncateThreadRuntime: () => {},
+        appVersion: "1.0.0",
+        identity: { desktopId: "desktop-test", label: "Test Desktop" },
+        host: "127.0.0.1",
+        port: 0,
+        callSupervisor: vi.fn<RemoteAccessServerOptions["callSupervisor"]>(async () => "" as never),
+      });
+      servers.push(server);
+      const info = await server.start();
+      const token = await issueAccessToken(info, ["session:read"]);
 
-      body: JSON.stringify({ path: imagePath }),
+      // Minting requires the Authorization header — the whole point is to keep
+      // credentials out of the query strings that land in proxy/relay logs.
+      const mintUrl = new URL("/api/files/image-ticket", info.httpBaseUrl);
+      expect(
+        (
+          await fetch(mintUrl, {
+            method: "POST",
+            headers: { "content-type": "application/json" },
+            body: JSON.stringify({ path: imagePath }),
+          })
+        ).status,
+      ).toBe(401);
+
+      const minted = await fetch(mintUrl, {
+        method: "POST",
+        headers: {
+          authorization: `Bearer ${token}`,
+          "content-type": "application/json",
+          [REMOTE_PROTOCOL_VERSION_HEADER]: REMOTE_PROTOCOL_VERSION_HEADER_VALUE,
+        },
+
+        body: JSON.stringify({ path: imagePath }),
+      });
+      expect(minted.status).toBe(200);
+      const { ticket, expiresAt } = (await minted.json()) as { ticket: string; expiresAt: string };
+      expect(ticket).toMatch(/^lc_img_/);
+      expect(Number.isNaN(Date.parse(expiresAt))).toBe(false);
+
+      // The ticket renders the minted path exactly once.
+      const ticketUrl = new URL("/api/files/image", info.httpBaseUrl);
+      ticketUrl.searchParams.set("path", imagePath);
+      ticketUrl.searchParams.set("ticket", ticket);
+      const served = await fetch(ticketUrl);
+      expect(served.status).toBe(200);
+      expect(Buffer.from(await served.arrayBuffer())).toEqual(pngBytes);
+
+      // Replay, and reuse against a different path, both fail.
+      expect((await fetch(ticketUrl)).status).toBe(401);
+      const otherUrl = new URL("/api/files/image", info.httpBaseUrl);
+      otherUrl.searchParams.set("path", otherPath);
+      otherUrl.searchParams.set("ticket", ticket);
+      expect((await fetch(otherUrl)).status).toBe(401);
     });
-    expect(minted.status).toBe(200);
-    const { ticket } = (await minted.json()) as { ticket: string };
-    const ticketUrl = new URL("/api/files/image", info.httpBaseUrl);
-    ticketUrl.searchParams.set("path", imagePath);
-    ticketUrl.searchParams.set("ticket", ticket);
 
-    const [session] = server.listAccessSessions();
-    expect(session).toBeDefined();
-    expect(server.revokeAccessSession(session!.id)).toBe(true);
-    expect((await fetch(ticketUrl)).status).toBe(401);
-  });
+    it("burns a minted image ticket over HTTP when the minting session is revoked", async () => {
+      const dir = createTempDir();
+      const pngBytes = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x08]);
+      const imagePath = join(dir, "pixel.png");
+      writeFileSync(imagePath, pngBytes);
+      const server = createTestServer({
+        truncateThreadRuntime: () => {},
+        appVersion: "1.0.0",
+        identity: { desktopId: "desktop-test", label: "Test Desktop" },
+        host: "127.0.0.1",
+        port: 0,
+        callSupervisor: vi.fn<RemoteAccessServerOptions["callSupervisor"]>(async () => "" as never),
+      });
+      servers.push(server);
+      const info = await server.start();
+      const token = await issueAccessToken(info, ["session:read"]);
 
-  it("keeps the Authorization header as the primary image transport and enforces session:read", async () => {
-    const dir = createTempDir();
-    const imagePath = join(dir, "pixel.png");
-    writeFileSync(imagePath, Buffer.from("png"));
-    const server = createTestServer({
-      truncateThreadRuntime: () => {},
-      appVersion: "1.0.0",
-      identity: { desktopId: "desktop-test", label: "Test Desktop" },
-      host: "127.0.0.1",
-      port: 0,
-      callSupervisor: vi.fn<RemoteAccessServerOptions["callSupervisor"]>(async () => "" as never),
+      const minted = await fetch(new URL("/api/files/image-ticket", info.httpBaseUrl), {
+        method: "POST",
+        headers: {
+          authorization: `Bearer ${token}`,
+          "content-type": "application/json",
+          [REMOTE_PROTOCOL_VERSION_HEADER]: REMOTE_PROTOCOL_VERSION_HEADER_VALUE,
+        },
+
+        body: JSON.stringify({ path: imagePath }),
+      });
+      expect(minted.status).toBe(200);
+      const { ticket } = (await minted.json()) as { ticket: string };
+      const ticketUrl = new URL("/api/files/image", info.httpBaseUrl);
+      ticketUrl.searchParams.set("path", imagePath);
+      ticketUrl.searchParams.set("ticket", ticket);
+
+      const [session] = server.listAccessSessions();
+      expect(session).toBeDefined();
+      expect(await server.revokeAccessSession(session!.id)).toBe(true);
+      expect((await fetch(ticketUrl)).status).toBe(401);
     });
-    servers.push(server);
-    const info = await server.start();
 
-    // Session:read is the deliberate scope (B5b): the route stands in for the
-    // desktop poracode-local handler, and its absolute-path power is bounded
-    // by the image-extension allowlist and size cap, not by a write scope.
-    const reader = await issueAccessToken(info, ["session:read"]);
-    const url = new URL("/api/files/image", info.httpBaseUrl);
-    url.searchParams.set("path", imagePath);
-    expect((await fetch(url, { headers: { authorization: `Bearer ${reader}` } })).status).toBe(200);
+    it("keeps the Authorization header as the primary image transport and enforces session:read", async () => {
+      const dir = createTempDir();
+      const imagePath = join(dir, "pixel.png");
+      writeFileSync(imagePath, Buffer.from("png"));
+      const server = createTestServer({
+        truncateThreadRuntime: () => {},
+        appVersion: "1.0.0",
+        identity: { desktopId: "desktop-test", label: "Test Desktop" },
+        host: "127.0.0.1",
+        port: 0,
+        callSupervisor: vi.fn<RemoteAccessServerOptions["callSupervisor"]>(async () => "" as never),
+      });
+      servers.push(server);
+      const info = await server.start();
 
-    const operator = await issueIndependentAccessToken(server, info, ["session:operate"]);
-    expect((await fetch(url, { headers: { authorization: `Bearer ${operator}` } })).status).toBe(
-      403,
-    );
+      // Session:read is the deliberate scope (B5b): the route stands in for the
+      // desktop poracode-local handler, and its absolute-path power is bounded
+      // by the image-extension allowlist and size cap, not by a write scope.
+      const reader = await issueAccessToken(info, ["session:read"]);
+      const url = new URL("/api/files/image", info.httpBaseUrl);
+      url.searchParams.set("path", imagePath);
+      expect((await fetch(url, { headers: { authorization: `Bearer ${reader}` } })).status).toBe(
+        200,
+      );
+
+      const operator = await issueIndependentAccessToken(server, info, ["session:operate"]);
+      expect((await fetch(url, { headers: { authorization: `Bearer ${operator}` } })).status).toBe(
+        403,
+      );
+    });
   });
 
   it("accepts authenticated remote attachment uploads", async () => {
@@ -2989,183 +3051,197 @@ describe("RemoteAccessServer", () => {
     });
   });
 
-  it("accepts chunked attachment uploads and advertises them only when uploads exist", async () => {
-    const dir = createTempDir();
-    const uploads = new AttachmentUploadSessions({ attachmentsDir: dir });
-    const server = createTestServer({
-      truncateThreadRuntime: () => {},
-      appVersion: "1.0.0",
-      identity: { desktopId: "desktop-test", label: "Test Desktop" },
-      host: "127.0.0.1",
-      port: 0,
-      attachments: { save: async () => "/unused", uploads },
-      callSupervisor: vi.fn<RemoteAccessServerOptions["callSupervisor"]>(async () => "" as never),
-    });
-    servers.push(server);
-    const bare = createTestServer({
-      truncateThreadRuntime: () => {},
-      appVersion: "1.0.0",
-      identity: { desktopId: "desktop-test", label: "Test Desktop" },
-      host: "127.0.0.1",
-      port: 0,
-      attachments: { save: async () => "/unused" },
-      callSupervisor: vi.fn<RemoteAccessServerOptions["callSupervisor"]>(async () => "" as never),
-    });
-    servers.push(bare);
-    try {
-      const info = await server.start();
-      const token = await issueAccessToken(info, ["session:operate"]);
-      const headers = {
-        [REMOTE_PROTOCOL_VERSION_HEADER]: REMOTE_PROTOCOL_VERSION_HEADER_VALUE,
-        authorization: `Bearer ${token}`,
-      };
-      const descriptor = (await (
-        await fetch(new URL("/.well-known/poracode/environment", info.httpBaseUrl))
-      ).json()) as {
-        capabilities?: { chunkedAttachmentUpload?: unknown };
-      };
-      expect(descriptor.capabilities?.chunkedAttachmentUpload).toEqual({
-        versions: [CHUNKED_ATTACHMENT_UPLOAD_VERSION, PARALLEL_CHUNKED_ATTACHMENT_UPLOAD_VERSION],
-        maxBytes: MAX_CHUNKED_ATTACHMENT_BYTES,
-        chunkBytes: ATTACHMENT_UPLOAD_CHUNK_BYTES,
-        maxParallelChunks: MAX_PARALLEL_ATTACHMENT_CHUNKS,
+  describe("native chunked uploads", () => {
+    const managedHost = useNativeManagedHostFixture();
+    function createUploads() {
+      const { root, paths } = managedHost();
+      managedRoot.value = root;
+      return new AttachmentUploadSessions({
+        attachmentsDir: paths.attachmentsDir,
+        managedRoot: root,
       });
-
-      const created = await fetch(new URL("/api/files/attachment-uploads", info.httpBaseUrl), {
-        method: "POST",
-        headers: { ...headers, "content-type": "application/json" },
-        body: JSON.stringify({
-          threadId: "thread-1",
-          name: "clip.mp4",
-          size: ATTACHMENT_UPLOAD_CHUNK_BYTES + 1,
-        }),
-      });
-      expect(created.status).toBe(200);
-      const { uploadId, chunkBytes } = (await created.json()) as {
-        uploadId: string;
-        chunkBytes: number;
-      };
-      expect(chunkBytes).toBe(ATTACHMENT_UPLOAD_CHUNK_BYTES);
-
-      const firstUrl = new URL(`/api/files/attachment-uploads/${uploadId}/chunk`, info.httpBaseUrl);
-      firstUrl.searchParams.set("offset", "0");
-      const first = await fetch(firstUrl, {
-        method: "POST",
-        headers: { ...headers, "content-type": "application/octet-stream" },
-        body: new Uint8Array(ATTACHMENT_UPLOAD_CHUNK_BYTES).fill(1),
-      });
-      expect(first.status).toBe(200);
-      await expect(first.json()).resolves.toEqual({ received: ATTACHMENT_UPLOAD_CHUNK_BYTES });
-
-      const secondUrl = new URL(
-        `/api/files/attachment-uploads/${uploadId}/chunk`,
-        info.httpBaseUrl,
-      );
-      secondUrl.searchParams.set("offset", String(ATTACHMENT_UPLOAD_CHUNK_BYTES));
-      const second = await fetch(secondUrl, {
-        method: "POST",
-        headers: { ...headers, "content-type": "application/octet-stream" },
-        body: new Uint8Array([3]),
-      });
-      expect(second.status).toBe(200);
-      const finished = (await second.json()) as { received: number; path: string };
-      expect(finished.received).toBe(ATTACHMENT_UPLOAD_CHUNK_BYTES + 1);
-      const stored = readFileSync(finished.path);
-      expect(stored.length).toBe(ATTACHMENT_UPLOAD_CHUNK_BYTES + 1);
-      expect(stored[0]).toBe(1);
-      expect(stored[ATTACHMENT_UPLOAD_CHUNK_BYTES]).toBe(3);
-
-      const bareInfo = await bare.start();
-      const bareDescriptor = (await (
-        await fetch(new URL("/.well-known/poracode/environment", bareInfo.httpBaseUrl))
-      ).json()) as { capabilities?: { chunkedAttachmentUpload?: unknown } };
-      expect(bareDescriptor.capabilities?.chunkedAttachmentUpload).toBeUndefined();
-    } finally {
-      await uploads.dispose();
     }
-  });
 
-  it("accepts parallel chunk requests in any order and returns the path once", async () => {
-    const dir = createTempDir();
-    const uploads = new AttachmentUploadSessions({ attachmentsDir: dir });
-    const server = createTestServer({
-      truncateThreadRuntime: () => {},
-      appVersion: "1.0.0",
-      identity: { desktopId: "desktop-test", label: "Test Desktop" },
-      host: "127.0.0.1",
-      port: 0,
-      attachments: { save: async () => "/unused", uploads },
-      callSupervisor: vi.fn<RemoteAccessServerOptions["callSupervisor"]>(async () => "" as never),
-    });
-    servers.push(server);
-    try {
-      const info = await server.start();
-      const token = await issueAccessToken(info, ["session:operate"]);
-      const headers = {
-        [REMOTE_PROTOCOL_VERSION_HEADER]: REMOTE_PROTOCOL_VERSION_HEADER_VALUE,
-        authorization: `Bearer ${token}`,
-      };
-      const chunk = ATTACHMENT_UPLOAD_CHUNK_BYTES;
-      const created = await fetch(new URL("/api/files/attachment-uploads", info.httpBaseUrl), {
-        method: "POST",
-        headers: { ...headers, "content-type": "application/json" },
-        body: JSON.stringify({ threadId: "thread-1", name: "par.bin", size: chunk * 2 + 1 }),
+    it("accepts chunked attachment uploads and advertises them only when uploads exist", async () => {
+      const uploads = createUploads();
+      const server = createTestServer({
+        truncateThreadRuntime: () => {},
+        appVersion: "1.0.0",
+        identity: { desktopId: "desktop-test", label: "Test Desktop" },
+        host: "127.0.0.1",
+        port: 0,
+        attachments: { save: async () => "/unused", uploads },
+        callSupervisor: vi.fn<RemoteAccessServerOptions["callSupervisor"]>(async () => "" as never),
       });
-      const { uploadId } = (await created.json()) as { uploadId: string };
-      const send = async (index: number, bytes: Uint8Array<ArrayBuffer>) => {
-        const url = new URL(`/api/files/attachment-uploads/${uploadId}/chunk`, info.httpBaseUrl);
-        url.searchParams.set("offset", String(index * chunk));
-        const response = await fetch(url, {
+      servers.push(server);
+      const bare = createTestServer({
+        truncateThreadRuntime: () => {},
+        appVersion: "1.0.0",
+        identity: { desktopId: "desktop-test", label: "Test Desktop" },
+        host: "127.0.0.1",
+        port: 0,
+        attachments: { save: async () => "/unused" },
+        callSupervisor: vi.fn<RemoteAccessServerOptions["callSupervisor"]>(async () => "" as never),
+      });
+      servers.push(bare);
+      try {
+        const info = await server.start();
+        const token = await issueAccessToken(info, ["session:operate"]);
+        const headers = {
+          [REMOTE_PROTOCOL_VERSION_HEADER]: REMOTE_PROTOCOL_VERSION_HEADER_VALUE,
+          authorization: `Bearer ${token}`,
+        };
+        const descriptor = (await (
+          await fetch(new URL("/.well-known/poracode/environment", info.httpBaseUrl))
+        ).json()) as {
+          capabilities?: { chunkedAttachmentUpload?: unknown };
+        };
+        expect(descriptor.capabilities?.chunkedAttachmentUpload).toEqual({
+          versions: [CHUNKED_ATTACHMENT_UPLOAD_VERSION, PARALLEL_CHUNKED_ATTACHMENT_UPLOAD_VERSION],
+          maxBytes: MAX_CHUNKED_ATTACHMENT_BYTES,
+          chunkBytes: ATTACHMENT_UPLOAD_CHUNK_BYTES,
+          maxParallelChunks: MAX_PARALLEL_ATTACHMENT_CHUNKS,
+        });
+
+        const created = await fetch(new URL("/api/files/attachment-uploads", info.httpBaseUrl), {
+          method: "POST",
+          headers: { ...headers, "content-type": "application/json" },
+          body: JSON.stringify({
+            threadId: "thread-1",
+            name: "clip.mp4",
+            size: ATTACHMENT_UPLOAD_CHUNK_BYTES + 1,
+          }),
+        });
+        expect(created.status).toBe(200);
+        const { uploadId, chunkBytes } = (await created.json()) as {
+          uploadId: string;
+          chunkBytes: number;
+        };
+        expect(chunkBytes).toBe(ATTACHMENT_UPLOAD_CHUNK_BYTES);
+
+        const firstUrl = new URL(
+          `/api/files/attachment-uploads/${uploadId}/chunk`,
+          info.httpBaseUrl,
+        );
+        firstUrl.searchParams.set("offset", "0");
+        const first = await fetch(firstUrl, {
           method: "POST",
           headers: { ...headers, "content-type": "application/octet-stream" },
-          body: bytes,
+          body: new Uint8Array(ATTACHMENT_UPLOAD_CHUNK_BYTES).fill(1),
         });
-        expect(response.status).toBe(200);
-        return (await response.json()) as { received: number; path?: string };
-      };
-      const results = await Promise.all([
-        send(2, new Uint8Array([9])),
-        send(1, new Uint8Array(chunk).fill(2)),
-        send(0, new Uint8Array(chunk).fill(1)),
-      ]);
-      const finished = results.filter((result) => result.path !== undefined);
-      expect(finished).toHaveLength(1);
-      expect(finished[0]!.received).toBe(chunk * 2 + 1);
-      const stored = readFileSync(finished[0]!.path!);
-      expect([stored[0], stored[chunk], stored[chunk * 2]]).toEqual([1, 2, 9]);
-      // A duplicate after finalize is a missing upload, as for a v1 client.
-      const url = new URL(`/api/files/attachment-uploads/${uploadId}/chunk`, info.httpBaseUrl);
-      url.searchParams.set("offset", "0");
-      const after = await fetch(url, {
-        method: "POST",
-        headers: { ...headers, "content-type": "application/octet-stream" },
-        body: new Uint8Array(chunk),
-      });
-      expect(after.status).toBe(404);
-    } finally {
-      await uploads.dispose();
-    }
-  });
+        expect(first.status).toBe(200);
+        await expect(first.json()).resolves.toEqual({ received: ATTACHMENT_UPLOAD_CHUNK_BYTES });
 
-  it("disposes chunked attachment uploads when the server stops, once", async () => {
-    const dir = createTempDir();
-    const uploads = new AttachmentUploadSessions({ attachmentsDir: dir });
-    const disposeUploads = vi.spyOn(uploads, "dispose").mockRejectedValueOnce(new Error("cleanup"));
-    const server = createTestServer({
-      truncateThreadRuntime: () => {},
-      appVersion: "1.0.0",
-      identity: { desktopId: "desktop-test", label: "Test Desktop" },
-      host: "127.0.0.1",
-      port: 0,
-      attachments: { save: async () => "/unused", uploads },
-      callSupervisor: vi.fn<RemoteAccessServerOptions["callSupervisor"]>(async () => "" as never),
+        const secondUrl = new URL(
+          `/api/files/attachment-uploads/${uploadId}/chunk`,
+          info.httpBaseUrl,
+        );
+        secondUrl.searchParams.set("offset", String(ATTACHMENT_UPLOAD_CHUNK_BYTES));
+        const second = await fetch(secondUrl, {
+          method: "POST",
+          headers: { ...headers, "content-type": "application/octet-stream" },
+          body: new Uint8Array([3]),
+        });
+        expect(second.status).toBe(200);
+        const finished = (await second.json()) as { received: number; path: string };
+        expect(finished.received).toBe(ATTACHMENT_UPLOAD_CHUNK_BYTES + 1);
+        const stored = readFileSync(finished.path);
+        expect(stored.length).toBe(ATTACHMENT_UPLOAD_CHUNK_BYTES + 1);
+        expect(stored[0]).toBe(1);
+        expect(stored[ATTACHMENT_UPLOAD_CHUNK_BYTES]).toBe(3);
+
+        const bareInfo = await bare.start();
+        const bareDescriptor = (await (
+          await fetch(new URL("/.well-known/poracode/environment", bareInfo.httpBaseUrl))
+        ).json()) as { capabilities?: { chunkedAttachmentUpload?: unknown } };
+        expect(bareDescriptor.capabilities?.chunkedAttachmentUpload).toBeUndefined();
+      } finally {
+        await uploads.dispose();
+      }
     });
-    servers.push(server);
-    await server.start();
-    await expect(server.dispose()).resolves.toBeUndefined();
-    expect(disposeUploads).toHaveBeenCalledTimes(1);
-    await server.dispose();
-    expect(disposeUploads).toHaveBeenCalledTimes(1);
+
+    it("accepts parallel chunk requests in any order and returns the path once", async () => {
+      const uploads = createUploads();
+      const server = createTestServer({
+        truncateThreadRuntime: () => {},
+        appVersion: "1.0.0",
+        identity: { desktopId: "desktop-test", label: "Test Desktop" },
+        host: "127.0.0.1",
+        port: 0,
+        attachments: { save: async () => "/unused", uploads },
+        callSupervisor: vi.fn<RemoteAccessServerOptions["callSupervisor"]>(async () => "" as never),
+      });
+      servers.push(server);
+      try {
+        const info = await server.start();
+        const token = await issueAccessToken(info, ["session:operate"]);
+        const headers = {
+          [REMOTE_PROTOCOL_VERSION_HEADER]: REMOTE_PROTOCOL_VERSION_HEADER_VALUE,
+          authorization: `Bearer ${token}`,
+        };
+        const chunk = ATTACHMENT_UPLOAD_CHUNK_BYTES;
+        const created = await fetch(new URL("/api/files/attachment-uploads", info.httpBaseUrl), {
+          method: "POST",
+          headers: { ...headers, "content-type": "application/json" },
+          body: JSON.stringify({ threadId: "thread-1", name: "par.bin", size: chunk * 2 + 1 }),
+        });
+        const { uploadId } = (await created.json()) as { uploadId: string };
+        const send = async (index: number, bytes: Uint8Array<ArrayBuffer>) => {
+          const url = new URL(`/api/files/attachment-uploads/${uploadId}/chunk`, info.httpBaseUrl);
+          url.searchParams.set("offset", String(index * chunk));
+          const response = await fetch(url, {
+            method: "POST",
+            headers: { ...headers, "content-type": "application/octet-stream" },
+            body: bytes,
+          });
+          expect(response.status).toBe(200);
+          return (await response.json()) as { received: number; path?: string };
+        };
+        const results = await Promise.all([
+          send(2, new Uint8Array([9])),
+          send(1, new Uint8Array(chunk).fill(2)),
+          send(0, new Uint8Array(chunk).fill(1)),
+        ]);
+        const finished = results.filter((result) => result.path !== undefined);
+        expect(finished).toHaveLength(1);
+        expect(finished[0]!.received).toBe(chunk * 2 + 1);
+        const stored = readFileSync(finished[0]!.path!);
+        expect([stored[0], stored[chunk], stored[chunk * 2]]).toEqual([1, 2, 9]);
+        // A duplicate after finalize is a missing upload, as for a v1 client.
+        const url = new URL(`/api/files/attachment-uploads/${uploadId}/chunk`, info.httpBaseUrl);
+        url.searchParams.set("offset", "0");
+        const after = await fetch(url, {
+          method: "POST",
+          headers: { ...headers, "content-type": "application/octet-stream" },
+          body: new Uint8Array(chunk),
+        });
+        expect(after.status).toBe(404);
+      } finally {
+        await uploads.dispose();
+      }
+    });
+
+    it("disposes chunked attachment uploads when the server stops, once", async () => {
+      const uploads = createUploads();
+      const disposeUploads = vi
+        .spyOn(uploads, "dispose")
+        .mockRejectedValueOnce(new Error("cleanup"));
+      const server = createTestServer({
+        truncateThreadRuntime: () => {},
+        appVersion: "1.0.0",
+        identity: { desktopId: "desktop-test", label: "Test Desktop" },
+        host: "127.0.0.1",
+        port: 0,
+        attachments: { save: async () => "/unused", uploads },
+        callSupervisor: vi.fn<RemoteAccessServerOptions["callSupervisor"]>(async () => "" as never),
+      });
+      servers.push(server);
+      await server.start();
+      await expect(server.dispose()).resolves.toBeUndefined();
+      expect(disposeUploads).toHaveBeenCalledTimes(1);
+      await server.dispose();
+      expect(disposeUploads).toHaveBeenCalledTimes(1);
+    });
   });
 
   it("drops websocket clients when outbound sends fail", async () => {
@@ -4035,7 +4111,7 @@ describe("RemoteAccessServer", () => {
     await expect(blocked.json()).resolves.toMatchObject({ error: { code: "origin_not_allowed" } });
   });
 
-  it("accepts websocket upgrades from arbitrary origins with one-use tickets", async () => {
+  it("rejects disallowed websocket origins without consuming one-use tickets and accepts allowed origins", async () => {
     const server = createTestServer({
       truncateThreadRuntime: () => {},
       appVersion: "1.0.0",
@@ -4052,7 +4128,33 @@ describe("RemoteAccessServer", () => {
     const wsUrl = new URL("/ws", info.wsBaseUrl);
     wsUrl.searchParams.set("ticket", ticket);
 
-    const socket = new WebSocket(wsUrl, { headers: { Origin: "https://evil.example" } });
+    const expectRejectedUpgrade = (origin: string, timeoutMessage: string) =>
+      new Promise<number>((resolve, reject) => {
+        const rejected = new WebSocket(wsUrl, { headers: { Origin: origin } });
+        const timeout = setTimeout(() => reject(new Error(timeoutMessage)), 5_000);
+        rejected.once("unexpected-response", (_request, response) => {
+          clearTimeout(timeout);
+          resolve(response.statusCode ?? 0);
+          rejected.close();
+        });
+        rejected.once("open", () => {
+          clearTimeout(timeout);
+          reject(new Error(`Unexpected websocket connection for ${origin}`));
+        });
+        rejected.once("error", (error) => {
+          clearTimeout(timeout);
+          reject(error);
+        });
+      });
+
+    await expect(
+      expectRejectedUpgrade(
+        "https://evil.example",
+        "Timed out waiting for disallowed websocket origin rejection",
+      ),
+    ).resolves.toBe(403);
+
+    const socket = new WebSocket(wsUrl, { headers: { Origin: "https://mobile.poracode.test" } });
     const ready = readWsMessage(socket);
     await new Promise<void>((resolve, reject) => {
       socket.once("open", resolve);
@@ -4061,27 +4163,12 @@ describe("RemoteAccessServer", () => {
     await expect(ready).resolves.toMatchObject({ type: "ready" });
     socket.close();
 
-    const replayStatus = await new Promise<number>((resolve, reject) => {
-      const replaySocket = new WebSocket(wsUrl, { headers: { Origin: "https://evil.example" } });
-      const timeout = setTimeout(
-        () => reject(new Error("Timed out waiting for websocket replay rejection")),
-        5_000,
-      );
-      replaySocket.once("unexpected-response", (_request, response) => {
-        clearTimeout(timeout);
-        resolve(response.statusCode ?? 0);
-        replaySocket.close();
-      });
-      replaySocket.once("open", () => {
-        clearTimeout(timeout);
-        reject(new Error("Reused websocket ticket connected"));
-      });
-      replaySocket.once("error", (error) => {
-        clearTimeout(timeout);
-        reject(error);
-      });
-    });
-    expect(replayStatus).toBe(401);
+    await expect(
+      expectRejectedUpgrade(
+        "https://mobile.poracode.test",
+        "Timed out waiting for websocket replay rejection",
+      ),
+    ).resolves.toBe(401);
   });
 
   it("points dev pairing links at the canonical dev app origin", async () => {
@@ -4103,7 +4190,7 @@ describe("RemoteAccessServer", () => {
     expect(startupPairing.searchParams.get("host")).toBe(info.httpBaseUrl);
     expect(new URLSearchParams(startupPairing.hash.slice(1)).get("token")).toMatch(/^lc_pair_/);
 
-    const settingsPairing = new URL(server.issuePairingUrl("Settings QR"));
+    const settingsPairing = new URL(await server.issuePairingUrl("Settings QR"));
     expect(settingsPairing.origin).toBe(startupPairing.origin);
     expect(settingsPairing.pathname).toBe("/");
     expect(settingsPairing.searchParams.get("host")).toBe(info.httpBaseUrl);
@@ -4128,7 +4215,7 @@ describe("RemoteAccessServer", () => {
     expect(startupPairing.searchParams.get("host")).toBe(info.httpBaseUrl);
     expect(new URLSearchParams(startupPairing.hash.slice(1)).get("token")).toMatch(/^lc_pair_/);
 
-    const settingsPairing = new URL(server.issuePairingUrl("Settings QR"));
+    const settingsPairing = new URL(await server.issuePairingUrl("Settings QR"));
     expect(settingsPairing.origin).toBe(startupPairing.origin);
     expect(settingsPairing.pathname).toBe("/");
     expect(settingsPairing.searchParams.get("host")).toBe(info.httpBaseUrl);
@@ -5068,7 +5155,7 @@ describe("RemoteAccessServer", () => {
     // Keep the close frame unread while the peer sends another valid message.
     // The server must withdraw authority before the close handshake finishes.
     ws.pause();
-    expect(server.revokeAccessSession(session!.id)).toBe(true);
+    expect(await server.revokeAccessSession(session!.id)).toBe(true);
     expect(serverSocket.readyState).toBe(WebSocket.CLOSING);
     onEventInterestsChanged.mockClear();
     try {
@@ -5086,7 +5173,7 @@ describe("RemoteAccessServer", () => {
       reason: "Remote access session revoked",
     });
     expect(server.listAccessSessions()).toEqual([]);
-    expect(server.revokeAccessSession(session!.id)).toBe(false);
+    expect(await server.revokeAccessSession(session!.id)).toBe(false);
   });
 
   it("revokes the session family, closes live sockets, and audits refresh reuse", async () => {
@@ -5635,7 +5722,6 @@ describe("RemoteAccessServer", () => {
       // The route never writes the DB directly — the injected operation is the
       // single mutation + publication owner.
       expect(truncateThreadRuntime).toHaveBeenCalledWith("thread-1", "user-2");
-      expect(dbTruncateThreadRuntimeAfter).not.toHaveBeenCalled();
       // The canonical truncate rides the replayable runtime-event stream so
       // connected clients converge, followed by the sidebar refresh signal.
       await expect(readWs()).resolves.toMatchObject({
@@ -6377,7 +6463,7 @@ describe("RemoteAccessServer", () => {
       expect.objectContaining({ branch: "feat/x", force: true }),
     );
 
-    dbUpsertThread(
+    await dbUpsertThread(
       createTestThread({
         id: "thread-1",
         projectId: "project-1",
@@ -6597,7 +6683,7 @@ describe("RemoteAccessServer", () => {
       error: { code: "experiment_owned" },
     });
 
-    dbSetState("poracode-experiments-v1", "{");
+    appState.set("poracode-experiments-v1", "{");
     const unreadableResponse = await fetch(
       new URL("/api/threads/thread-1/command", info.httpBaseUrl),
       { method: "POST", headers, body: JSON.stringify({ kind: "archive" }) },
@@ -6625,7 +6711,7 @@ describe("RemoteAccessServer", () => {
     const info = await server.start();
 
     async function pair(scopes: readonly string[]): Promise<string> {
-      const pairing = new URL(server.issuePairingUrl());
+      const pairing = new URL(await server.issuePairingUrl());
       const credential = new URLSearchParams(pairing.hash.slice(1)).get("token");
       const response = await fetch(new URL("/oauth/token", info.httpBaseUrl), {
         method: "POST",
@@ -6681,13 +6767,15 @@ describe("RemoteAccessServer", () => {
     let projects: Project[] = [];
     const onProjectsChanged = vi.fn<(projects: readonly Project[]) => void>();
     vi.mocked(dbGetProjects).mockImplementation(() => projects);
-    vi.mocked(dbUpsertProject).mockImplementation((project) => {
+    vi.mocked(dbRegisterProject).mockImplementation(async (project) => {
       const parsed = project as Project;
       projects = [parsed, ...projects.filter((entry) => entry.id !== parsed.id)];
+      return null;
     });
-    vi.mocked(dbUpdateProject).mockImplementation((project) => {
+    vi.mocked(dbUpdateProject).mockImplementation(async (project) => {
       const parsed = project as Project;
       projects = projects.map((entry) => (entry.id === parsed.id ? parsed : entry));
+      return parsed;
     });
     const server = createTestServer({
       truncateThreadRuntime: () => {},
@@ -6702,7 +6790,7 @@ describe("RemoteAccessServer", () => {
     const info = await server.start();
 
     async function pair(scopes: readonly string[]): Promise<string> {
-      const pairing = new URL(server.issuePairingUrl());
+      const pairing = new URL(await server.issuePairingUrl());
       const credential = new URLSearchParams(pairing.hash.slice(1)).get("token");
       const response = await fetch(new URL("/oauth/token", info.httpBaseUrl), {
         method: "POST",
@@ -6725,7 +6813,7 @@ describe("RemoteAccessServer", () => {
       body: JSON.stringify({ kind: "add-existing", path: "/repo/new-app" }),
     });
     expect(forbiddenResponse.status).toBe(403);
-    expect(dbUpsertProject).not.toHaveBeenCalled();
+    expect(dbRegisterProject).not.toHaveBeenCalled();
 
     const manageToken = await pair(["session:read", "projects:manage"]);
     const ticketResponse = await fetch(new URL("/api/auth/websocket-ticket", info.httpBaseUrl), {
@@ -6771,7 +6859,7 @@ describe("RemoteAccessServer", () => {
         },
       ],
     });
-    expect(dbUpsertProject).toHaveBeenCalledWith(
+    expect(dbRegisterProject).toHaveBeenCalledWith(
       expect.objectContaining({ name: "new-app" }),
       expect.any(Number),
     );
@@ -6873,7 +6961,7 @@ describe("RemoteAccessServer", () => {
     const project = createTestProject();
     let projects = [project];
     vi.mocked(dbGetProjects).mockImplementation(() => projects);
-    vi.mocked(dbDeleteProject).mockImplementation((projectId) => {
+    vi.mocked(dbDeleteProject).mockImplementation(async (projectId) => {
       projects = projects.filter((candidate) => candidate.id !== projectId);
     });
     vi.mocked(dbGetThreads).mockReturnValue([createTestThread()]);
@@ -7142,7 +7230,7 @@ describe("RemoteAccessServer", () => {
     // The startup pairing credential is one-time-use; mint a fresh one for
     // the second (scope-limited) token exchange.
     const readOnlyCredential = new URLSearchParams(
-      new URL(server.issuePairingUrl()).hash.slice(1),
+      new URL(await server.issuePairingUrl()).hash.slice(1),
     ).get("token");
     const readOnlyTokenResponse = await fetch(new URL("/oauth/token", info.httpBaseUrl), {
       method: "POST",
@@ -8037,9 +8125,10 @@ describe("RemoteAccessServer", () => {
     servers.push(server);
     const info = await server.start();
     const readOnlyToken = await issueAccessToken(info, ["session:read"]);
-    const manageToken = await issueAccessToken({ ...info, pairingUrl: server.issuePairingUrl() }, [
-      "projects:manage",
-    ]);
+    const manageToken = await issueAccessToken(
+      { ...info, pairingUrl: await server.issuePairingUrl() },
+      ["projects:manage"],
+    );
     const endpoint = new URL("/api/settings/mcp-servers/operation", info.httpBaseUrl);
 
     const forbidden = await fetch(endpoint, {
@@ -8113,7 +8202,7 @@ describe("RemoteAccessServer", () => {
       updatedAt: "2026-07-23T00:00:00.000Z",
     };
     vi.mocked(dbGetProject).mockReturnValue(project);
-    vi.mocked(dbGetProjectNotes).mockReturnValue(notes);
+    notesStore.read.mockResolvedValue(notes);
 
     const server = createTestServer({
       truncateThreadRuntime: () => {},
@@ -8149,9 +8238,10 @@ describe("RemoteAccessServer", () => {
     );
     expect(deniedWrite.status).toBe(403);
 
-    const operateToken = await issueAccessToken({ ...info, pairingUrl: server.issuePairingUrl() }, [
-      "session:operate",
-    ]);
+    const operateToken = await issueAccessToken(
+      { ...info, pairingUrl: await server.issuePairingUrl() },
+      ["session:operate"],
+    );
     const writeResponse = await fetch(
       new URL(`/api/projects/${project.id}/notes`, info.httpBaseUrl),
       {
@@ -8165,13 +8255,13 @@ describe("RemoteAccessServer", () => {
       },
     );
     expect(writeResponse.status).toBe(200);
-    expect(dbSetProjectNotes).toHaveBeenCalledWith(notes);
+    expect(notesStore.setLegacy).toHaveBeenCalledWith(notes);
 
     const replacement = { doc: notes.doc, todos: notes.todos };
     const saved = { ...notes, revision: "next" };
-    vi.mocked(dbCompareAndSetProjectNotes)
-      .mockReturnValueOnce({ status: "saved", notes: saved })
-      .mockReturnValueOnce({ status: "conflict", notes: saved });
+    notesStore.compareAndSet
+      .mockResolvedValueOnce({ status: "saved", notes: saved })
+      .mockResolvedValueOnce({ status: "conflict", notes: saved });
     for (const status of ["saved", "conflict"]) {
       const response = await fetch(new URL(`/api/projects/${project.id}/notes`, info.httpBaseUrl), {
         method: "POST",
@@ -8181,12 +8271,12 @@ describe("RemoteAccessServer", () => {
       expect(response.status).toBe(200);
       await expect(response.json()).resolves.toEqual({ result: { status, notes: saved } });
     }
-    expect(dbCompareAndSetProjectNotes).toHaveBeenCalledWith({
+    expect(notesStore.compareAndSet).toHaveBeenCalledWith({
       projectId: project.id,
       baseRevision: null,
       replacement,
     });
-    expect(dbSetProjectNotes).toHaveBeenCalledTimes(1);
+    expect(notesStore.setLegacy).toHaveBeenCalledTimes(1);
   });
 
   it("lists and modifies device schedules with read and operate scopes", async () => {
@@ -8238,7 +8328,7 @@ describe("RemoteAccessServer", () => {
       port: 0,
       callSupervisor: vi.fn<RemoteAccessServerOptions["callSupervisor"]>(async () => "" as never),
       schedules: {
-        list: () => stored,
+        list: async () => stored,
         runs,
         create,
         update: (id, task) => {
@@ -8284,7 +8374,7 @@ describe("RemoteAccessServer", () => {
     });
     expect(denied.status).toBe(403);
 
-    const pairing = new URL(server.issuePairingUrl());
+    const pairing = new URL(await server.issuePairingUrl());
     const credential = new URLSearchParams(pairing.hash.slice(1)).get("token");
     const tokenResponse = await fetch(new URL("/oauth/token", info.httpBaseUrl), {
       method: "POST",
@@ -8386,9 +8476,10 @@ describe("RemoteAccessServer", () => {
     });
     expect(deniedWrite.status).toBe(403);
 
-    const operateToken = await issueAccessToken({ ...info, pairingUrl: server.issuePairingUrl() }, [
-      "session:operate",
-    ]);
+    const operateToken = await issueAccessToken(
+      { ...info, pairingUrl: await server.issuePairingUrl() },
+      ["session:operate"],
+    );
     const operateHeaders = {
       authorization: `Bearer ${operateToken}`,
       "content-type": "application/json",
@@ -8488,7 +8579,10 @@ describe("RemoteAccessServer", () => {
     expect(stored).toBeNull();
   });
 
-  it("serves profile devices/stats reads and the identity write, gated by scope", async () => {
+  it("serves profile devices/stats reads and the identity write, gated by scope", async ({
+    onTestFinished,
+  }) => {
+    onTestFinished(await openNativeTestDatabase());
     const server = createTestServer({
       truncateThreadRuntime: () => {},
       appVersion: "1.0.0",
@@ -8501,7 +8595,7 @@ describe("RemoteAccessServer", () => {
     const info = await server.start();
 
     async function pair(scopes: readonly string[]): Promise<string> {
-      const pairing = new URL(server.issuePairingUrl());
+      const pairing = new URL(await server.issuePairingUrl());
       const credential = new URLSearchParams(pairing.hash.slice(1)).get("token");
       const tokenResponse = await fetch(new URL("/oauth/token", info.httpBaseUrl), {
         method: "POST",
@@ -8626,7 +8720,7 @@ describe("RemoteAccessServer", () => {
 
     async function pair(scopes: readonly string[]): Promise<string> {
       // Pairing credentials are single-use, so mint a fresh one per pairing.
-      const pairing = new URL(server.issuePairingUrl());
+      const pairing = new URL(await server.issuePairingUrl());
       const credential = new URLSearchParams(pairing.hash.slice(1)).get("token");
       const response = await fetch(new URL("/oauth/token", info.httpBaseUrl), {
         method: "POST",
@@ -8927,7 +9021,7 @@ describe("RemoteAccessServer", () => {
   it("fails closed for remote worktree mutations while candidate ownership has no path", async () => {
     const experiment = persistTestExperiment();
     delete experiment.candidates[0]!.worktreePath;
-    dbSetState(
+    appState.set(
       "poracode-experiments-v1",
       JSON.stringify({ state: { experiments: { [experiment.id]: experiment } }, version: 1 }),
     );
@@ -9075,7 +9169,7 @@ describe("RemoteAccessServer", () => {
 
     // session:read only → 403 (register requires session:operate). Mint a fresh
     // pairing credential since each is single-use.
-    const readPairing = new URL(server.issuePairingUrl());
+    const readPairing = new URL(await server.issuePairingUrl());
     const readCredential = new URLSearchParams(readPairing.hash.slice(1)).get("token");
     const readTokenResponse = await fetch(new URL("/oauth/token", info.httpBaseUrl), {
       method: "POST",
@@ -9242,7 +9336,7 @@ describe("RemoteAccessServer", () => {
       identity: { desktopId: "desktop-test", label: "Test Desktop" },
       host: "127.0.0.1",
       port: 0,
-      truncateThreadRuntime: () => ({ truncated: false, removedCompletedTurnAnchors: [] }),
+      truncateThreadRuntime: async () => {},
       callSupervisor: vi.fn<RemoteAccessServerOptions["callSupervisor"]>(
         async () => ({ windows: [agentStatus], wsl: [] }) as never,
       ),
@@ -9285,3 +9379,7 @@ describe("RemoteAccessServer", () => {
     expect(missing.status).toBe(404);
   });
 });
+
+vi.mock("@/host/db/terminalScrollback.testFixtures", () => ({
+  dbGetThreadTerminalScrollback: () => "",
+}));

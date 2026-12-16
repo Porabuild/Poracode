@@ -58,7 +58,7 @@ import { createClaudeSessionImport } from "./sessionImport";
 import { resolveNativeTildePath } from "../base/sessionFs";
 import { claudeMcpLaunch } from "./mcp";
 import { claudeNativeChromeArgs } from "./nativeChrome";
-import { resolveInstallNodePath, warnIfPluginManifestMissing } from "../plugin/installerBase";
+import { warnIfPluginManifestMissing } from "../plugin/installerBase";
 import {
   getClaudePluginPaths,
   installClaudePlugin,
@@ -67,7 +67,7 @@ import {
   uninstallClaudePlugin,
 } from "./plugin/install";
 
-// Semver comes only from plugin/plugin.json (forward.mjs reads that file too).
+// Semver comes only from plugin/plugin.json.
 // Bump `MIN_PROTOCOL_VERSION` in src/shared/contracts/agentEvent.ts when the
 // envelope shape changes.
 const CLAUDE_PLUGIN_VERSION = readBundledClaudePluginVersion();
@@ -451,11 +451,7 @@ export function createClaudeAdapter(options: ClaudeAdapterOptions = {}): AgentAd
     pluginVersion: CLAUDE_PLUGIN_VERSION,
     minProtocolVersion: 1,
     async isPluginSupported(ctx) {
-      // Native: forward.mjs runs under Electron-as-Node via a generated
-      // wrapper script — always supported.
-      // WSL: hooks always supported; the runtime resolver probes the distro
-      // for an existing node and falls back to installing the pinned LTS if
-      // none is available. The actual install happens in `installPlugin`.
+      // The installer checks the target-specific Rust binary before publishing commands.
       void ctx;
       return true;
     },
@@ -463,9 +459,7 @@ export function createClaudeAdapter(options: ClaudeAdapterOptions = {}): AgentAd
       return isClaudePluginInstalled(ctx);
     },
     async installPlugin(ctx) {
-      const node = await resolveInstallNodePath(ctx);
-      if (!node.ok) return node;
-      const result = await installClaudePlugin(ctx, { resolvedNodePath: node.nodePath });
+      const result = await installClaudePlugin(ctx);
       if (!result.ok) return result;
       return { ok: true, version: result.version };
     },

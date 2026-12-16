@@ -306,6 +306,58 @@ void test("Windows desktop build stages the Linux x64 MCP relay for WSL without 
   );
   assert.match(stage.run, /prepare-mcp-relay\.mjs --platform win --require/u);
 
+  const hookPrepare = steps.findIndex((step) => step.name === "Prepare Linux hook for Windows WSL");
+  const hookUpload = steps.findIndex((step) => step.name === "Upload Linux hook for Windows WSL");
+  assert.ok(hookPrepare >= 0 && hookPrepare < hookUpload && hookUpload < stageIndex);
+  assert.equal(steps[hookUpload].if, "matrix.platform == 'linux'");
+  assert.equal(steps[hookUpload].with.name, "hook-linux-${{ matrix.arch }}");
+  assert.equal(
+    steps[hookUpload].with.path,
+    "resources/wsl-helpers/hook/linux-${{ matrix.arch }}/poracode-hook",
+  );
+  for (const arch of ["x64", "arm64"]) {
+    assert.ok(
+      stage.run.includes(
+        "wait-for-run-artifact.mjs hook-linux-" +
+          arch +
+          " resources/wsl-helpers/hook/linux-" +
+          arch,
+      ),
+    );
+  }
+  assert.ok(stage.run.includes("prepare-hook.mjs --platform win --require"));
+
+  const forgePrepareIndex = steps.findIndex(
+    (step) => step.name === "Build Linux forge HTTP helper for WSL",
+  );
+  const forgeUpload = steps.find(
+    (step) => step.name === "Upload Linux x64 forge HTTP helper for Windows WSL",
+  );
+  const forgeArmUpload = steps.find(
+    (step) => step.name === "Upload Linux arm64 forge HTTP helper for Windows WSL",
+  );
+  assert.ok(forgePrepareIndex >= 0 && forgeUpload && forgeArmUpload);
+  assert.equal(steps[forgePrepareIndex].if, "matrix.platform == 'linux'");
+  assert.equal(forgeUpload.if, "matrix.platform == 'linux' && matrix.arch == 'x64'");
+  assert.equal(forgeUpload.with.name, "forge-http-linux-x64");
+  assert.equal(
+    forgeUpload.with.path,
+    "resources/wsl-helpers/forge-http/linux-x64/poracode-forge-http",
+  );
+  assert.equal(forgeArmUpload.if, "matrix.platform == 'linux' && matrix.arch == 'arm64'");
+  assert.equal(forgeArmUpload.with.name, "forge-http-linux-arm64");
+  assert.ok(
+    stage.run.includes(
+      "wait-for-run-artifact.mjs forge-http-linux-x64 resources/wsl-helpers/forge-http/linux-x64",
+    ),
+  );
+  assert.ok(
+    stage.run.includes(
+      "wait-for-run-artifact.mjs forge-http-linux-arm64 resources/wsl-helpers/forge-http/linux-arm64",
+    ),
+  );
+  assert.ok(stage.run.includes("prepare-forge-http.mjs --platform win --windows-only --require"));
+
   for (const releaseName of ["release.yml", "release-nightly.yml"]) {
     const release = await readWorkflow(releaseName);
     assert.equal(release.jobs.build.name, undefined);
@@ -315,6 +367,8 @@ void test("Windows desktop build stages the Linux x64 MCP relay for WSL without 
       const matcher = step.with.name ?? step.with.pattern;
       const pattern = new RegExp(`^${matcher.replace("*", ".*")}$`, "u");
       assert.doesNotMatch("mcp-relay-linux-x64", pattern);
+      assert.doesNotMatch("hook-linux-x64", pattern);
+      assert.doesNotMatch("hook-linux-arm64", pattern);
     }
   }
 });
@@ -849,6 +903,17 @@ void test("Linux desktop releases build x64 and arm64 natively without colliding
     const pattern = new RegExp(`^${download.with.pattern.replace("*", ".*")}$`, "u");
     assert.match("dist-linux-arm64", pattern);
   }
+});
+
+void test("Windows stages both native WSL services before packaging the prebuilt runtime", async () => {
+  const { steps } = (await readWorkflow("_build.yml")).jobs.build;
+  const native = steps.find((step) => step.name === "Prepare native WSL services");
+  assert.equal(native.if, "matrix.platform == 'win'");
+  assert.match(native.run, /prepare-wslfs\.mjs --require/u);
+  assert.match(native.run, /prepare-wslexec\.mjs --require/u);
+  assert.ok(
+    steps.indexOf(native) < steps.findIndex((step) => step.name === "Package Windows/Linux"),
+  );
 });
 
 void test("desktop packaging ships the SSH worker and the preassembled archive", async () => {

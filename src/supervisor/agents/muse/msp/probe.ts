@@ -1,12 +1,16 @@
-import type { ChildProcess } from "node:child_process";
 import { readdir, stat } from "node:fs/promises";
 import { join } from "node:path";
 import type { ProjectLocation } from "@/shared/contracts";
-import { terminateChildProcessTree } from "@/shared/processTree";
+import type { ProviderTransportProcess } from "@/shared/native/providerTransportClient";
 import { nativeMuseDataHome } from "../paths";
 import { buildMuseServeArgs } from "./argv";
 import { MuseMspClient, spawnMuseServeHost } from "./client";
-import { MSP_SCHEMA_FINGERPRINT, MSP_SCHEMA_VERSION, parseMspModelListResult } from "./protocol";
+import {
+  isTestedCompatibleMspSchema,
+  MSP_SCHEMA_VERSION,
+  MSP_TESTED_COMPATIBLE_SCHEMAS,
+  parseMspModelListResult,
+} from "./protocol";
 
 export interface MuseProbedCatalogModel {
   id: string;
@@ -240,14 +244,13 @@ export async function probeMuseModelCatalog(
   const tag = "[muse-probe]";
   if (options.signal?.aborted) return undefined;
   const timeoutMs = options.timeoutMs ?? 8_000;
-  const ownedProcessGroup = process.platform !== "win32";
-  let child: ChildProcess | undefined;
+  let child: ProviderTransportProcess | undefined;
   let client: MuseMspClient | undefined;
   let timeout: NodeJS.Timeout | undefined;
   let abortProbe: (() => void) | undefined;
 
   const stop = () => {
-    if (child) terminateChildProcessTree(child, { ownedProcessGroup });
+    child?.kill("SIGTERM");
   };
 
   try {
@@ -273,16 +276,17 @@ export async function probeMuseModelCatalog(
         ["sessionMcp"],
         { experimentalApi: true },
       );
-      // The pin is advisory (schema is additive-open): warn on drift so a
-      // silently incompatible host is visible in logs, but keep probing.
-      if (
-        init.schema.version !== MSP_SCHEMA_VERSION ||
-        init.schema.fingerprint !== MSP_SCHEMA_FINGERPRINT
-      ) {
+      // A fingerprint mismatch is advisory for a reviewed same-epoch schema,
+      // but unknown versions/fingerprints/epochs still warn and never block
+      // model discovery.
+      if (!isTestedCompatibleMspSchema(init.schema)) {
+        const epoch = init.schema.compatibilityEpoch;
+        const epochDetail = epoch === undefined ? "" : ` epoch ${epoch}`;
         console.warn(
           `${tag} MSP schema drift: host reports version ${init.schema.version} ` +
-            `fingerprint ${init.schema.fingerprint || "<none>"}; ` +
-            `pinned version ${MSP_SCHEMA_VERSION}.`,
+            `fingerprint ${init.schema.fingerprint || "<none>"}${epochDetail}; ` +
+            `known compatible version ${MSP_SCHEMA_VERSION} fingerprints are ` +
+            `${MSP_TESTED_COMPATIBLE_SCHEMAS.map((entry) => entry.fingerprint).join(", ")}.`,
         );
       }
       const catalog = await readSettledMuseCatalog(client!, {
@@ -336,6 +340,6 @@ export async function probeMuseModelCatalog(
     if (timeout) clearTimeout(timeout);
     if (abortProbe) options.signal?.removeEventListener("abort", abortProbe);
     client?.dispose();
-    if (child) terminateChildProcessTree(child, { ownedProcessGroup });
+    if (child && !child.killed) stop();
   }
 }

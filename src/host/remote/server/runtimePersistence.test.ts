@@ -1,3 +1,15 @@
+import { dbTouchThreadUpdatedAt } from "@/host/db/catalogIntents";
+import { startNativeTestWriter } from "@/host/db/nativeWriter.testFixtures";
+import "@/host/remote/server/threadControls.testFixtures";
+import { dbMarkLiveThreadsInactive } from "@/host/db/liveThreads.testFixtures";
+import "@/host/db/nativeReads.testFixtures";
+import {
+  enableAsyncDatabaseWrites,
+  startManagedDatabase,
+  getAsyncDatabaseWrites,
+  closeAsyncDatabaseWrites,
+} from "@/host/db/asyncWrites";
+import { resolveHostDbWriterBinary } from "@/host/db/rustWriter";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -5,20 +17,17 @@ import Database from "better-sqlite3";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import type { RuntimeEvent } from "@/shared/contracts";
 import { BackendHostCore } from "@/backend/BackendHostCore";
-import { inactivateLiveThreads } from "@/backend/inactivateLiveThreads";
+import { inactivateLiveThreads } from "@/backend/inactivateLiveThreads.testFixtures";
 import { nativeBindingEnv, sqliteAvailable, testThread } from "@/host/db/runtimeItems.testFixtures";
 import { closeDatabase, getSqlite, initDatabase } from "@/host/db/connection";
 import {
   createClosedDatabaseTemplate,
   type ClosedDatabaseTemplate,
 } from "@/host/db/migratedDatabase.testFixtures";
-import {
-  dbGetThread,
-  dbMarkLiveThreadsInactive,
-  dbTouchThreadUpdatedAt,
-  dbUpsertProject,
-  dbUpsertThread,
-} from "@/host/db/projectsThreads";
+import * as projectsThreads from "@/host/db/projectsThreads";
+import { dbGetThread } from "@/host/db/projectsThreads.testFixtures";
+import { dbUpsertThread } from "@/host/db/threadWrites.testFixtures";
+import { dbUpsertProject } from "@/host/db/projectWrites.testFixtures";
 import {
   dbApplyThreadRuntimeEvents,
   dbFlushThreadRuntimeWrites,
@@ -32,6 +41,7 @@ import {
   attachRuntimePersistenceDurableGapFromCurrentConnection,
   armRuntimeThreadForLaunch,
   barrierRuntimeWrites,
+  runtimePersistenceController,
 } from "@/host/db/runtimePersistenceRuntime";
 import { withPendingInterruptedTurn, withPendingThreadActivity } from "./pendingInterruptedTurns";
 import { persistSupervisorEvent, resetDeferredThreadResetsForTests } from "./runtimePersistence";
@@ -67,6 +77,13 @@ describe.skipIf(!sqliteAvailable)("persistSupervisorEvent failure contract", () 
   });
 
   beforeEach(() => {
+    const nativeDbGetThread = projectsThreads.dbGetThread;
+    vi.spyOn(projectsThreads, "dbGetThread").mockImplementation(
+      (threadId: string, view: "activity") =>
+        getAsyncDatabaseWrites()?.required
+          ? nativeDbGetThread(threadId, view)
+          : dbGetThread(threadId, view),
+    );
     if (nativeBindingEnv) {
       process.env.PORACODE_BETTER_SQLITE3_NATIVE_BINDING = nativeBindingEnv;
     }
@@ -85,13 +102,50 @@ describe.skipIf(!sqliteAvailable)("persistSupervisorEvent failure contract", () 
     resetDeferredThreadResetsForTests();
   });
 
-  afterEach(() => {
+  afterEach(async () => {
+    vi.useRealTimers();
+    await closeAsyncDatabaseWrites();
     getSqlite().pragma("query_only = OFF");
     closeDatabase();
     rmSync(dir, { recursive: true, force: true });
     delete process.env.PORACODE_BETTER_SQLITE3_NATIVE_BINDING;
-    vi.useRealTimers();
     vi.restoreAllMocks();
+  });
+
+  it("drains the native state change and its completed turn before writer close", async () => {
+    const path = join(dir, "state.sqlite");
+    await startManagedDatabase(path, resolveHostDbWriterBinary(), ["--serve", "--database", path]);
+    try {
+      await vi.waitUntil(() => getAsyncDatabaseWrites() !== null, { timeout: 5000 });
+      const writer = getAsyncDatabaseWrites()!;
+      const execute = vi.spyOn(writer, "executeOp");
+      const state = {
+        type: "thread-state",
+        threadId: THREAD_ID,
+        attention: "none",
+        canResumeWithConfig: true,
+      } as const;
+      persistSupervisorEvent({ ...state, status: "working" });
+      await runtimePersistenceController.drainControlOperations();
+      expect(dbGetThread(THREAD_ID)?.status).toBe("working");
+      persistSupervisorEvent({
+        type: "thread-runtime-event",
+        threadId: THREAD_ID,
+        event: started(),
+      });
+      persistSupervisorEvent({ ...state, status: "idle" });
+      await runtimePersistenceController.drainControlOperations();
+      expect(execute).toHaveBeenCalledWith(
+        "persist_thread_state",
+        expect.objectContaining({ status: "idle" }),
+      );
+      expect(dbGetThread(THREAD_ID)?.status).toBe("idle");
+      expect(
+        getSqlite().prepare("SELECT anchor_item_id FROM thread_completed_turns").all(),
+      ).toEqual([{ anchor_item_id: "a" }]);
+    } finally {
+      await closeAsyncDatabaseWrites();
+    }
   });
 
   it("retries real SQLite writer contention with ordered usage and transcript custody", async () => {
@@ -330,10 +384,8 @@ describe.skipIf(!sqliteAvailable)("persistSupervisorEvent failure contract", () 
 
   it("persists a successor state received while the previous state awaits a worker prefix", async () => {
     vi.useFakeTimers();
-    const writes = await import("@/host/db/asyncWrites");
     const runtime = await import("@/host/db/runtimePersistenceRuntime");
     const gate = Promise.withResolvers<number>();
-    vi.spyOn(writes, "isAsyncDatabaseWritesReady").mockReturnValue(true);
     const commit = vi
       .spyOn(runtime, "commitRuntimeThreadPrefixAsync")
       .mockReturnValue(gate.promise);
@@ -396,37 +448,44 @@ describe.skipIf(!sqliteAvailable)("persistSupervisorEvent failure contract", () 
     expect(dbGetThread(THREAD_ID)?.interruptedTurn).toBe("restart");
   });
 
-  it.each([false, true])("keeps Stop across reset before queue flush (busy: %s)", async (busy) => {
-    vi.useFakeTimers();
-    dbUpsertThread({ ...testThread(), status: "working" }, 0);
-    const write = busy
-      ? vi.spyOn(getSqlite(), "transaction").mockImplementationOnce(() => {
-          throw Object.assign(new Error("database is locked"), { code: "SQLITE_BUSY" });
-        })
-      : null;
-    persistSupervisorEvent({
-      type: "thread-state",
-      threadId: THREAD_ID,
-      status: "working",
-      attention: "working",
-      canResumeWithConfig: true,
-      interruptedTurn: null,
-      turnStopRequested: true,
-    });
-    write?.mockRestore();
+  it.each([false, true])(
+    "keeps Stop across reset after the first queued attempt (busy: %s)",
+    async (busy) => {
+      vi.useFakeTimers();
+      dbUpsertThread({ ...testThread(), status: "working" }, 0);
+      const write = busy
+        ? vi.spyOn(getSqlite(), "transaction").mockImplementationOnce(() => {
+            throw Object.assign(new Error("database is locked"), { code: "SQLITE_BUSY" });
+          })
+        : null;
+      persistSupervisorEvent({
+        type: "thread-state",
+        threadId: THREAD_ID,
+        status: "working",
+        attention: "working",
+        canResumeWithConfig: true,
+        interruptedTurn: null,
+        turnStopRequested: true,
+      });
+      // Let the first queued attempt run. A busy writer must preserve Stop
+      // across recovery even before its retry is due.
+      await vi.advanceTimersByTimeAsync(0);
+      expect(Boolean(write?.mock.calls.length)).toBe(busy);
+      write?.mockRestore();
 
-    expect(
-      getSqlite().prepare("SELECT interrupted_turn FROM threads WHERE id = ?").get(THREAD_ID),
-    ).toEqual({ interrupted_turn: busy ? null : "stopped" });
-    const { inactiveEvents } = inactivateLiveThreads();
-    expect(inactiveEvents).toEqual([
-      expect.objectContaining({ threadId: THREAD_ID, interruptedTurn: null }),
-    ]);
-    for (const event of inactiveEvents) persistSupervisorEvent(event);
-    await vi.advanceTimersByTimeAsync(10);
-    expect(dbGetThread(THREAD_ID)).toMatchObject({ status: "inactive" });
-    expect(dbGetThread(THREAD_ID)).not.toHaveProperty("interruptedTurn");
-  });
+      expect(
+        getSqlite().prepare("SELECT interrupted_turn FROM threads WHERE id = ?").get(THREAD_ID),
+      ).toEqual({ interrupted_turn: busy ? null : "stopped" });
+      const { inactiveEvents } = inactivateLiveThreads();
+      expect(inactiveEvents).toEqual([
+        expect.objectContaining({ threadId: THREAD_ID, interruptedTurn: null }),
+      ]);
+      for (const event of inactiveEvents) persistSupervisorEvent(event);
+      await vi.advanceTimersByTimeAsync(10);
+      expect(dbGetThread(THREAD_ID)).toMatchObject({ status: "inactive" });
+      expect(dbGetThread(THREAD_ID)).not.toHaveProperty("interruptedTurn");
+    },
+  );
 
   it("retains Stop until a not-yet-visible thread row can be written", async () => {
     vi.useFakeTimers();
@@ -517,19 +576,28 @@ describe.skipIf(!sqliteAvailable)("persistSupervisorEvent failure contract", () 
       const onEvent = vi.fn<() => void>();
       const host = Object.assign(Object.create(BackendHostCore.prototype), {
         closing: false,
+        pendingReverts: new Set<Promise<void>>(),
+        supervisorClient: {
+          runThreadMutation: (_id: string, run: () => Promise<unknown>) => run(),
+        },
         options: { onEvent },
       }) as BackendHostCore;
       const checkpoint =
         outcome === "missing" ? "missing" : outcome === "last" ? "failed-reply" : "checkpoint";
-      getSqlite().pragma(`query_only = ${outcome === "failed" ? "ON" : "OFF"}`);
+      await enableAsyncDatabaseWrites(
+        join(dir, "state.sqlite"),
+        resolveHostDbWriterBinary(),
+      ).waitUntilReady();
+      if (outcome === "failed")
+        getSqlite().exec(
+          "CREATE TRIGGER reject_rewind BEFORE DELETE ON thread_runtime_items BEGIN SELECT RAISE(ABORT,'blocked rewind'); END",
+        );
       let truncated = false;
       let failure: unknown;
       try {
-        truncated = host.truncateThreadRuntime(THREAD_ID, checkpoint).truncated;
+        truncated = (await host.truncateThreadRuntime(THREAD_ID, checkpoint)).truncated;
       } catch (error) {
         failure = error;
-      } finally {
-        getSqlite().pragma("query_only = OFF");
       }
       expect(truncated).toBe(outcome === "success");
       expect(failure instanceof Error).toBe(outcome === "failed");
@@ -537,11 +605,13 @@ describe.skipIf(!sqliteAvailable)("persistSupervisorEvent failure contract", () 
       expect(withPendingInterruptedTurn(dbGetThread(THREAD_ID)!).interruptedTurn).toBe(expected);
       expect(onEvent).toHaveBeenCalledTimes(outcome === "success" ? 1 : 0);
       await vi.advanceTimersByTimeAsync(10);
+      await runtimePersistenceController.drainControlOperations();
       expect(dbGetThread(THREAD_ID)?.interruptedTurn).toBe(expected);
       // A later turn still owns its newly admitted interruption.
       persistSupervisorEvent({ ...state, status: "error", interruptedTurn: "restart" });
       expect(withPendingInterruptedTurn(dbGetThread(THREAD_ID)!).interruptedTurn).toBe("restart");
       await vi.advanceTimersByTimeAsync(10);
+      await runtimePersistenceController.drainControlOperations();
       expect(dbGetThread(THREAD_ID)?.interruptedTurn).toBe("restart");
     },
   );
@@ -625,13 +695,14 @@ describe.skipIf(!sqliteAvailable)("persistSupervisorEvent failure contract", () 
   });
 
   it("advances updated_at monotonically via dbTouchThreadUpdatedAt without regression from queued state", async () => {
+    await startNativeTestWriter(join(dir, "state.sqlite"));
     vi.useFakeTimers();
     dbUpsertThread(
       { ...testThread(), status: "working", updatedAt: "2026-10-07T10:05:00.000Z" },
       0,
     );
-    expect(dbTouchThreadUpdatedAt(THREAD_ID, "2026-10-07T10:04:00.000Z")).toBe(false);
-    expect(dbTouchThreadUpdatedAt(THREAD_ID, "2026-10-07T10:06:00.000Z")).toBe(true);
+    expect(await dbTouchThreadUpdatedAt(THREAD_ID, "2026-10-07T10:04:00.000Z")).toBe(false);
+    expect(await dbTouchThreadUpdatedAt(THREAD_ID, "2026-10-07T10:06:00.000Z")).toBe(true);
     expect(dbGetThread(THREAD_ID)?.updatedAt).toBe("2026-10-07T10:06:00.000Z");
 
     vi.setSystemTime(new Date("2026-10-07T10:05:30.000Z"));

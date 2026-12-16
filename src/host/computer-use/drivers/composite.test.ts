@@ -15,7 +15,7 @@ function createDriver(overrides: Partial<ComputerUseDriver> = {}): ComputerUseDr
     activateWindow: vi.fn<ComputerUseDriver["activateWindow"]>().mockResolvedValue(delivered),
     click: vi.fn<ComputerUseDriver["click"]>().mockResolvedValue(delivered),
     describeStatus: vi.fn<ComputerUseDriver["describeStatus"]>().mockResolvedValue({
-      backend: "legacy",
+      backend: "helper",
       helper: null,
       capabilities: {
         backgroundPointer: false,
@@ -50,7 +50,7 @@ function createDriver(overrides: Partial<ComputerUseDriver> = {}): ComputerUseDr
 }
 
 describe("CompositeComputerUseDriver", () => {
-  it("does not start a fallback from a handshake interrupted by permanent close", async () => {
+  it("propagates permanent close during the handshake without a degradation warning", async () => {
     const held = Promise.withResolvers<Awaited<ReturnType<ComputerUseDriver["listWindows"]>>>();
     const primary = createDriver({
       listWindows: () => held.promise,
@@ -58,28 +58,26 @@ describe("CompositeComputerUseDriver", () => {
         held.reject(new HelperUnavailableError("handshake_failed", "synthetic cancellation"));
       },
     });
-    const fallback = createDriver();
     const warn = vi.fn<(message: string) => void>();
-    const driver = new CompositeComputerUseDriver({ primary, fallback, warn });
+    const driver = new CompositeComputerUseDriver({ primary, warn });
     const result = driver.listWindows().catch((error: unknown) => error);
     await driver.close();
     expect(await result).toBeInstanceOf(Error);
-    expect(fallback.listWindows).not.toHaveBeenCalled();
-    expect(fallback.close).toHaveBeenCalledOnce();
+    expect(primary.dispose).not.toHaveBeenCalled();
     expect(warn).not.toHaveBeenCalled();
     await expect(driver.listWindows()).rejects.toThrow("closed");
   });
 
-  it("joins an admitted fallback even if its own close settles first", async () => {
+  it("joins an admitted helper request even if its own close settles first", async () => {
     const held = Promise.withResolvers<Awaited<ReturnType<ComputerUseDriver["listWindows"]>>>();
     const entered = Promise.withResolvers<void>();
-    const fallback = createDriver({
+    const primary = createDriver({
       listWindows: () => {
         entered.resolve();
         return held.promise;
       },
     });
-    const driver = new CompositeComputerUseDriver({ primary: null, fallback });
+    const driver = new CompositeComputerUseDriver({ primary });
     const result = driver.listWindows();
     await entered.promise;
     let joined = false;
@@ -102,9 +100,8 @@ describe("CompositeComputerUseDriver", () => {
     const primary = createDriver({
       click: vi.fn<ComputerUseDriver["click"]>().mockRejectedValue(failure),
     });
-    const fallback = createDriver();
     const warn = vi.fn<(message: string) => void>();
-    const driver = new CompositeComputerUseDriver({ primary, fallback, warn });
+    const driver = new CompositeComputerUseDriver({ primary, warn });
     const input = { window: { app: "app", id: 1 }, x: 1, y: 2 };
 
     await expect(driver.click(input)).resolves.toMatchObject({
@@ -116,39 +113,40 @@ describe("CompositeComputerUseDriver", () => {
       refused: { code: "background_unavailable" },
     });
     expect(primary.click).toHaveBeenCalledOnce();
-    expect(fallback.click).not.toHaveBeenCalled();
     expect(primary.dispose).toHaveBeenCalledOnce();
     expect(warn).toHaveBeenCalledOnce();
   });
 
-  it("uses the legacy driver only for explicit foreground work after degradation", async () => {
+  it("refuses even explicit foreground input on protocol mismatch", async () => {
     const primary = createDriver({
       click: vi
         .fn<ComputerUseDriver["click"]>()
         .mockRejectedValue(new HelperUnavailableError("protocol_mismatch", "mismatch")),
     });
-    const fallback = createDriver();
-    const driver = new CompositeComputerUseDriver({ primary, fallback });
+    const driver = new CompositeComputerUseDriver({ primary });
     const input = { window: { app: "app", id: 1 }, x: 1, y: 2, mode: "foreground" as const };
 
-    await expect(driver.click(input)).resolves.toBe(delivered);
-    expect(fallback.click).toHaveBeenCalledWith(input);
+    await expect(driver.click(input)).resolves.toMatchObject({
+      ok: false,
+      refused: { code: "capability_unavailable" },
+    });
+    expect(primary.click).toHaveBeenCalledOnce();
+    await expect(driver.describeStatus()).resolves.toMatchObject({
+      backend: "unavailable",
+      capabilities: { foregroundInput: false },
+    });
   });
 
-  it("serves passive calls through the legacy fallback after degradation", async () => {
-    const windows = [{ app: "app", id: 1 }];
+  it("refuses passive calls after a failed handshake without retrying", async () => {
     const primary = createDriver({
       listWindows: vi
         .fn<ComputerUseDriver["listWindows"]>()
         .mockRejectedValue(new HelperUnavailableError("handshake_failed", "bad handshake")),
     });
-    const fallback = createDriver({
-      listWindows: vi.fn<ComputerUseDriver["listWindows"]>().mockResolvedValue(windows),
-    });
-    const driver = new CompositeComputerUseDriver({ primary, fallback });
-
-    await expect(driver.listWindows()).resolves.toEqual(windows);
-    expect(fallback.listWindows).toHaveBeenCalledOnce();
+    const driver = new CompositeComputerUseDriver({ primary });
+    await expect(driver.listWindows()).rejects.toThrow("bad handshake");
+    await expect(driver.listWindows()).rejects.toThrow("bad handshake");
+    expect(primary.listWindows).toHaveBeenCalledOnce();
   });
 
   it("does not degrade or fall back for action-level helper errors", async () => {
@@ -156,21 +154,19 @@ describe("CompositeComputerUseDriver", () => {
     const primary = createDriver({
       click: vi.fn<ComputerUseDriver["click"]>().mockRejectedValue(error),
     });
-    const fallback = createDriver();
-    const driver = new CompositeComputerUseDriver({ primary, fallback });
+    const driver = new CompositeComputerUseDriver({ primary });
 
     await expect(driver.click({ window: { app: "app", id: 1 }, x: 1, y: 2 })).rejects.toBe(error);
-    expect(fallback.click).not.toHaveBeenCalled();
+    expect(primary.dispose).not.toHaveBeenCalled();
   });
 
-  it("refuses element actions without touching the legacy fallback", async () => {
+  it("refuses element actions on failed handshake", async () => {
     const primary = createDriver({
       invokeElement: vi
         .fn<ComputerUseDriver["invokeElement"]>()
         .mockRejectedValue(new HelperUnavailableError("handshake_failed", "bad handshake")),
     });
-    const fallback = createDriver();
-    const driver = new CompositeComputerUseDriver({ primary, fallback });
+    const driver = new CompositeComputerUseDriver({ primary });
     const input = {
       window: { app: "app", id: 1 },
       action: "invoke" as const,
@@ -183,12 +179,12 @@ describe("CompositeComputerUseDriver", () => {
       window: input.window,
       refused: { code: "capability_unavailable" },
     });
-    expect(fallback.invokeElement).not.toHaveBeenCalled();
+    expect(primary.invokeElement).toHaveBeenCalledOnce();
   });
 
-  it("does not claim a legacy fallback when none is available", async () => {
+  it("warns when the helper is absent", async () => {
     const warn = vi.fn<(message: string) => void>();
-    const driver = new CompositeComputerUseDriver({ primary: null, fallback: null, warn });
+    const driver = new CompositeComputerUseDriver({ primary: null, warn });
 
     await expect(driver.listWindows()).rejects.toThrow("Computer Use native helper unavailable");
     expect(warn).toHaveBeenCalledWith(
@@ -215,7 +211,7 @@ describe("CompositeComputerUseDriver", () => {
             screenLocked: true,
           }),
       });
-      const driver = new CompositeComputerUseDriver({ primary, fallback: createDriver() });
+      const driver = new CompositeComputerUseDriver({ primary });
       await expect(driver.lockedUseBegin({ threadId: "t1" })).resolves.toMatchObject({
         outcome: "unlocked",
       });
@@ -226,17 +222,14 @@ describe("CompositeComputerUseDriver", () => {
       expect(primary.lockedUseBegin).toHaveBeenCalledWith({ threadId: "t1" });
     });
 
-    it("reports unavailable without touching the legacy fallback", async () => {
-      const fallback = createDriver({
-        lockedUseBegin: vi.fn<NonNullable<ComputerUseDriver["lockedUseBegin"]>>(),
-      });
+    it("reports unavailable after a failed handshake", async () => {
       const primary = createDriver({
         listWindows: () =>
           Promise.reject(new HelperUnavailableError("handshake_failed", "no helper")),
         lockedUseBegin: () =>
           Promise.reject(new HelperUnavailableError("handshake_failed", "no helper")),
       });
-      const driver = new CompositeComputerUseDriver({ primary, fallback });
+      const driver = new CompositeComputerUseDriver({ primary });
       await expect(driver.lockedUseBegin({ threadId: "t1" })).resolves.toEqual({
         outcome: "unavailable",
         stage: LOCKED_USE_HELPER_UNAVAILABLE_STAGE,
@@ -249,11 +242,11 @@ describe("CompositeComputerUseDriver", () => {
         active: false,
         screenLocked: false,
       });
-      expect(fallback.lockedUseBegin).not.toHaveBeenCalled();
+      expect(primary.dispose).toHaveBeenCalledOnce();
     });
 
     it("treats a primary without locked-use support as unavailable", async () => {
-      const driver = new CompositeComputerUseDriver({ primary: null, fallback: createDriver() });
+      const driver = new CompositeComputerUseDriver({ primary: createDriver() });
       await expect(driver.lockedUseBegin({ threadId: "t1" })).resolves.toMatchObject({
         outcome: "unavailable",
       });

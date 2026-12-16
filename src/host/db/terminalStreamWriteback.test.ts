@@ -4,9 +4,9 @@ import type Database from "better-sqlite3";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { closeDatabase, initDatabase } from "./connection";
 import { nativeBindingEnv, sqliteAvailable } from "./runtimeItems.testFixtures";
-import { dbAppendThreadTerminalOutput } from "./terminalScrollback";
-import { terminalScrollbackStore } from "./terminalScrollbackStore";
-import { terminalStreamLedgerStore } from "./terminalStreamLedgerStore";
+import { dbAppendThreadTerminalOutput } from "@/host/db/terminalScrollback.testFixtures";
+import { terminalScrollbackStore } from "./terminalScrollbackStore.testFixtures";
+import { terminalStreamLedgerStore } from "./terminalStreamLedgerStore.testFixtures";
 
 type SqliteDatabase = InstanceType<typeof Database>;
 

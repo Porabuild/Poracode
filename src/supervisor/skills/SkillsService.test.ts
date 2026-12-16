@@ -26,7 +26,8 @@ import type { AgentAdapter } from "../agents/base";
 import { defaultFormatPromptSegments } from "../agents/base/promptSession";
 import { createAgentRegistry } from "../agents/registry";
 import { formatSkillInvocation } from "@/shared/promptContent";
-import { SkillsService } from "./SkillsService";
+import type { SkillsService } from "./SkillsService";
+import { createSkillsServiceForTest } from "./SkillsService.testFixtures";
 import { dropSkillSegmentsOnPolicyFailure } from "./pluginSkillPolicy";
 
 /** Packages ship with the app; tests reuse the real manifests, not copies of them. */
@@ -126,7 +127,7 @@ describe("SkillsService", () => {
       },
     } as unknown as AgentAdapter;
     adapters = new Map([["claude", claude]]);
-    service = new SkillsService({
+    service = createSkillsServiceForTest({
       adapters,
       homeDirectory: () => home,
       env: {},
@@ -191,6 +192,112 @@ describe("SkillsService", () => {
     expect(
       after.skills.find((skill) => skill.providerId === "claude" && skill.name === "review"),
     ).toMatchObject({ importState: "already-imported" });
+  });
+
+  it("uses the bounded native scanner for local roots while preserving metadata validation", async () => {
+    const sourceRoot = join(home, ".claude", "skills");
+    const source = join(sourceRoot, "native-review");
+    const content =
+      "---\nname: native-review\ndescription: Native discovery\n---\n\n# Native review\n";
+    await mkdir(source, { recursive: true });
+    await writeFile(join(source, "SKILL.md"), content, "utf8");
+    const scannedRoots: string[] = [];
+    const readRoots: string[] = [];
+    const nativeService = createSkillsServiceForTest({
+      adapters,
+      homeDirectory: () => home,
+      env: {},
+      scanSkillRootPage: async (rootPath) => {
+        scannedRoots.push(rootPath);
+        return {
+          entries:
+            rootPath === sourceRoot
+              ? [{ name: "native-review", directory: true, symlink: false }]
+              : [],
+          next_offset: null,
+        };
+      },
+      readNativeSkillFile: async (rootPath, folderName) => {
+        readRoots.push(rootPath);
+        return rootPath === sourceRoot && folderName === "native-review"
+          ? { state: "ok", content }
+          : { state: "missing" };
+      },
+    });
+
+    const result = await nativeService.scan({ projectLocation, agentKind: "claude" });
+    expect(scannedRoots).toContain(sourceRoot);
+    expect(readRoots).toContain(sourceRoot);
+    expect(result.skills).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          folderName: "native-review",
+          name: "native-review",
+          description: "Native discovery",
+          valid: true,
+        }),
+      ]),
+    );
+  });
+
+  it("fails closed when the native local-root scanner is unavailable", async () => {
+    const sourceRoot = join(home, ".claude", "skills");
+    const source = join(sourceRoot, "native-unavailable");
+    await writeSkill(source, "native-unavailable");
+    const nativeService = createSkillsServiceForTest({
+      adapters,
+      homeDirectory: () => home,
+      env: {},
+      scanSkillRootPage: async () => {
+        throw new Error("native scanner unavailable");
+      },
+    });
+
+    const result = await nativeService.scan({ projectLocation, agentKind: "claude" });
+    expect(result.skills.some((skill) => skill.folderName === "native-unavailable")).toBe(false);
+    expect(result.issues).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          providerId: "claude",
+          message: "native scanner unavailable",
+        }),
+      ]),
+    );
+  });
+
+  it("does not read local skill files in TypeScript after a native read failure", async () => {
+    const sourceRoot = join(home, ".claude", "skills");
+    const source = join(sourceRoot, "native-read-error");
+    await writeSkill(source, "native-read-error");
+    const nativeService = createSkillsServiceForTest({
+      adapters,
+      homeDirectory: () => home,
+      env: {},
+      scanSkillRootPage: async (rootPath) => ({
+        entries:
+          rootPath === sourceRoot
+            ? [{ name: "native-read-error", directory: true, symlink: false }]
+            : [],
+        next_offset: null,
+      }),
+      readNativeSkillFile: async () => {
+        throw new Error("native file reader unavailable");
+      },
+    });
+
+    const result = await nativeService.scan({ projectLocation, agentKind: "claude" });
+    expect(result.skills.find((skill) => skill.folderName === "native-read-error")).toMatchObject({
+      valid: false,
+      invalidReason: "read-error",
+    });
+    expect(result.issues).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          path: join(sourceRoot, "native-read-error", "SKILL.md"),
+          message: "native file reader unavailable",
+        }),
+      ]),
+    );
   });
 
   it("imports Poracode-only skills without projecting them into provider folders", async () => {
@@ -337,7 +444,7 @@ describe("SkillsService", () => {
   it("surfaces bundled read-only skills without copying them into provider roots", async () => {
     const bundledDir = join(root, "bundled-skills");
     await writeSkill(join(bundledDir, "skill-creator"), "skill-creator", "Create a new skill");
-    const bundledService = new SkillsService({
+    const bundledService = createSkillsServiceForTest({
       adapters,
       homeDirectory: () => home,
       env: { PORACODE_BUNDLED_SKILLS_DIR: bundledDir },
@@ -370,7 +477,7 @@ describe("SkillsService", () => {
     // browser-tools wraps a built-in MCP server and ships inside the app, so it
     // counts as installed before the user touches anything.
     let installedPlugins: InstalledPlugins = {};
-    const bundledService = new SkillsService({
+    const bundledService = createSkillsServiceForTest({
       adapters,
       homeDirectory: () => home,
       readInstalledPlugins: () => installedPlugins,
@@ -410,7 +517,7 @@ describe("SkillsService", () => {
   it("filters bundled plugin skill segments against current installation state", async () => {
     const pkg = await writePluginPackage(root, "browser-tools", ["browser-control"]);
     let installedPlugins = installPlugin({}, pkg.plugin);
-    const bundledService = new SkillsService({
+    const bundledService = createSkillsServiceForTest({
       adapters,
       homeDirectory: () => home,
       readInstalledPlugins: () => installedPlugins,
@@ -482,7 +589,7 @@ describe("SkillsService", () => {
     await writeSkill(skillPath, "custom-workflow");
     const plugin = loadPluginFromDirectory(directory, "user").plugin!;
     let installedPlugins = installPlugin({}, plugin);
-    const catalogService = new SkillsService({
+    const catalogService = createSkillsServiceForTest({
       adapters,
       homeDirectory: () => home,
       readInstalledPlugins: () => installedPlugins,
@@ -525,7 +632,7 @@ describe("SkillsService", () => {
     await writeSkill(undeclared, "undeclared-review");
     const plugin = loadPluginFromDirectory(directory, "user").plugin!;
     let installedPlugins = setInstalledPluginEnabled(installPlugin({}, plugin), plugin, true);
-    const catalogService = new SkillsService({
+    const catalogService = createSkillsServiceForTest({
       adapters,
       homeDirectory: () => home,
       readInstalledPlugins: () => installedPlugins,
@@ -582,7 +689,7 @@ describe("SkillsService", () => {
         setInstalledPluginEnabled(installPlugin({}, plugin), plugin, true)[plugin.name]!,
       ]),
     );
-    const catalogService = new SkillsService({
+    const catalogService = createSkillsServiceForTest({
       adapters,
       homeDirectory: () => home,
       readInstalledPlugins: () => installedPlugins,
@@ -620,7 +727,7 @@ describe("SkillsService", () => {
       throw error;
     }
 
-    const bundledService = new SkillsService({
+    const bundledService = createSkillsServiceForTest({
       adapters,
       homeDirectory: () => home,
       readInstalledPlugins: () => ({}),
@@ -645,7 +752,7 @@ describe("SkillsService", () => {
       const pkg = await writePluginPackage(root, "browser-tools", ["browser-control"]);
       const junction = join(pkg.skillsDir, "browser-alias");
       await symlink(join(pkg.skillsDir, "browser-control"), junction, "junction");
-      const bundledService = new SkillsService({
+      const bundledService = createSkillsServiceForTest({
         adapters,
         homeDirectory: () => home,
         readInstalledPlugins: () => setInstalledPluginEnabled({}, pkg.plugin, false),
@@ -679,7 +786,7 @@ describe("SkillsService", () => {
 
   it("keeps Computer Use plugin skills on supported Linux hosts", async () => {
     const pkg = await writePluginPackage(root, "computer-use", ["computer-use"]);
-    const bundledService = new SkillsService({
+    const bundledService = createSkillsServiceForTest({
       adapters,
       homeDirectory: () => home,
       readInstalledPlugins: () => installPlugin({}, pkg.plugin),
@@ -708,7 +815,7 @@ describe("SkillsService", () => {
     const chrome = await writePluginPackage(root, "chrome-tools", ["chrome-control"]);
     const computerUse = await writePluginPackage(root, "computer-use", ["computer-use"]);
     const installedPlugins = [chrome.plugin, computerUse.plugin].reduce(installPlugin, {});
-    const bundledService = new SkillsService({
+    const bundledService = createSkillsServiceForTest({
       adapters,
       homeDirectory: () => home,
       readInstalledPlugins: () => installedPlugins,
@@ -757,7 +864,7 @@ describe("SkillsService", () => {
       linuxPath: "/repo",
       uncPath: "\\\\wsl.localhost\\Ubuntu\\repo",
     };
-    const bundledService = new SkillsService({
+    const bundledService = createSkillsServiceForTest({
       adapters,
       homeDirectory: () => home,
       readInstalledPlugins: () => ({}),
@@ -816,7 +923,7 @@ describe("SkillsService", () => {
     const pluginRoot = "E:\\Poracode\\resources\\plugins\\browser-tools";
     const pluginWslSkillsRoot = "/mnt/e/Poracode/resources/plugins/browser-tools/skills";
     const plugin = fakePluginPackage("browser-tools", pluginRoot, ["browser-control"]);
-    const bundledService = new SkillsService({
+    const bundledService = createSkillsServiceForTest({
       adapters,
       homeDirectory: () => home,
       readInstalledPlugins: () => installPlugin({}, plugin),
@@ -857,7 +964,7 @@ describe("SkillsService", () => {
     // still starting, transient wsl.exe failure). Rejecting every WSL segment
     // here would silently strip the user's own distro-local skills, so only
     // paths that lexically sit under a plugin root are dropped.
-    const bundledService = new SkillsService({
+    const bundledService = createSkillsServiceForTest({
       adapters,
       homeDirectory: () => home,
       readInstalledPlugins: () => ({}),
@@ -918,7 +1025,7 @@ describe("SkillsService", () => {
         invocation: "dollar",
       },
     } as unknown as AgentAdapter;
-    const codexService = new SkillsService({
+    const codexService = createSkillsServiceForTest({
       adapters: new Map([["codex", codex]]),
       homeDirectory: () => home,
     });
@@ -963,7 +1070,7 @@ describe("SkillsService", () => {
         invocation: "prompt",
       },
     } as unknown as AgentAdapter;
-    const opencodeService = new SkillsService({
+    const opencodeService = createSkillsServiceForTest({
       adapters: new Map([["opencode", opencode]]),
       homeDirectory: () => home,
     });
@@ -1026,7 +1133,7 @@ describe("SkillsService", () => {
           join(destination, "SKILL.md"),
         );
       }
-      const pluginService = new SkillsService({
+      const pluginService = createSkillsServiceForTest({
         adapters,
         homeDirectory: () => home,
         readPlugins: () => [pkg.plugin],
@@ -1056,7 +1163,7 @@ describe("SkillsService", () => {
       "skill-creator",
       "User copy",
     );
-    const bundledService = new SkillsService({
+    const bundledService = createSkillsServiceForTest({
       adapters,
       homeDirectory: () => home,
       env: { PORACODE_BUNDLED_SKILLS_DIR: bundledDir },
@@ -1091,7 +1198,7 @@ describe("SkillsService", () => {
         precedence: { global: ["factory"] },
       },
     } as unknown as AgentAdapter;
-    const pluginService = new SkillsService({
+    const pluginService = createSkillsServiceForTest({
       adapters: new Map([[adapter.kind, adapter]]),
       homeDirectory: () => home,
       readInstalledPlugins: () => installPlugin({}, pkg.plugin),
@@ -1114,7 +1221,7 @@ describe("SkillsService", () => {
       const arrange = async () => {
         const skillDirectory = join(home, ".poracode", "skills", "inline-review");
         await writeSkill(skillDirectory, "inline-review");
-        const providerService = new SkillsService({
+        const providerService = createSkillsServiceForTest({
           adapters: new Map([[kind, adapter]]),
           homeDirectory: () => home,
           env: {},
@@ -1237,7 +1344,7 @@ description: "inline-review description"
       windowsSkill,
       "---\nname: portable\ndescription: Portable instructions\n---\n\nWindows-backed instructions\n",
     );
-    const wslService = new SkillsService({
+    const wslService = createSkillsServiceForTest({
       adapters,
       homeDirectory: () => home,
       resolveWslHome: async () => "/home/alice",
@@ -1271,7 +1378,7 @@ description: "inline-review description"
 
   it("leaves a plugin invocation to the provider when its native package is enabled", async () => {
     const pkg = await writePluginPackage(root, "browser-tools", ["browser-control"]);
-    const nativeService = new SkillsService({
+    const nativeService = createSkillsServiceForTest({
       adapters,
       homeDirectory: () => home,
       readInstalledPlugins: () => installPlugin({}, pkg.plugin),
@@ -1324,7 +1431,7 @@ description: "inline-review description"
 
   it("maps specialized plugin skills to their native equivalents", async () => {
     const pkg = await writePluginPackage(root, "github", ["github", "ci-debug"]);
-    const nativeService = new SkillsService({
+    const nativeService = createSkillsServiceForTest({
       adapters,
       homeDirectory: () => home,
       readInstalledPlugins: () => installPlugin({}, pkg.plugin),
@@ -1360,7 +1467,7 @@ description: "inline-review description"
 
   it("maps each skill in a combined plugin to its owning native package", async () => {
     const pkg = await writePluginPackage(root, "outlook", ["outlook-email", "outlook-calendar"]);
-    const nativeService = new SkillsService({
+    const nativeService = createSkillsServiceForTest({
       adapters,
       homeDirectory: () => home,
       // outlook ships default-disabled, so the user's enable is part of the setup.
@@ -1420,7 +1527,7 @@ description: "inline-review description"
         invocation: "slash",
       },
     } as unknown as AgentAdapter;
-    const readerService = new SkillsService({
+    const readerService = createSkillsServiceForTest({
       adapters: new Map([["reader", agentsReader]]),
       homeDirectory: () => home,
       env: { PORACODE_BUNDLED_SKILLS_DIR: bundledDir },
@@ -1471,7 +1578,7 @@ description: "inline-review description"
     await writeSkill(join(bundledDir, "changelog"), "changelog", "Bundled changelog");
     // User-owned managed skill with the same name — must never be overwritten.
     await writeSkill(join(home, ".agents", "skills", "changelog"), "changelog", "User changelog");
-    const bundledService = new SkillsService({
+    const bundledService = createSkillsServiceForTest({
       adapters,
       homeDirectory: () => home,
       env: { PORACODE_BUNDLED_SKILLS_DIR: bundledDir },
@@ -1495,7 +1602,7 @@ description: "inline-review description"
   it("removes stale bundled projections left in shared skill folders", async () => {
     const bundledDir = join(root, "bundled-skills");
     await writeSkill(join(bundledDir, "skill-creator"), "skill-creator", "Bundled body");
-    const bundledService = new SkillsService({
+    const bundledService = createSkillsServiceForTest({
       adapters,
       homeDirectory: () => home,
       env: { PORACODE_BUNDLED_SKILLS_DIR: bundledDir },
@@ -1530,7 +1637,7 @@ description: "inline-review description"
     const bundledDir = join(root, "bundled-skills");
     await writeSkill(join(bundledDir, "skill-creator"), "skill-creator", "Bundled body");
     await writeSkill(join(home, ".agents", "skills", "portable"), "portable", "Portable body");
-    const bundledService = new SkillsService({
+    const bundledService = createSkillsServiceForTest({
       adapters,
       homeDirectory: () => home,
       env: { PORACODE_BUNDLED_SKILLS_DIR: bundledDir },
@@ -1595,7 +1702,7 @@ description: "inline-review description"
         invocation: "slash",
       },
     } as unknown as AgentAdapter;
-    const readerService = new SkillsService({
+    const readerService = createSkillsServiceForTest({
       adapters: new Map([["reader", reader]]),
       homeDirectory: () => home,
       env: { PORACODE_BUNDLED_SKILLS_DIR: bundledDir },
@@ -1633,7 +1740,7 @@ description: "inline-review description"
         },
       },
     } as unknown as AgentAdapter;
-    const precedenceService = new SkillsService({
+    const precedenceService = createSkillsServiceForTest({
       adapters: new Map([["precedence", precedenceAdapter]]),
       homeDirectory: () => home,
       env: {},
@@ -1658,7 +1765,7 @@ description: "inline-review description"
           frontmatter["model-only"] === "true" ? "prompt" : undefined,
       },
     } as unknown as AgentAdapter;
-    const ruleService = new SkillsService({
+    const ruleService = createSkillsServiceForTest({
       adapters: new Map([["rule", ruleAdapter]]),
       homeDirectory: () => home,
       env: {},
@@ -1693,7 +1800,7 @@ description: "inline-review description"
           frontmatter["model-only"] === "true" ? "prompt" : undefined,
       },
     } as unknown as AgentAdapter;
-    const ruleService = new SkillsService({
+    const ruleService = createSkillsServiceForTest({
       adapters: new Map([["rule", ruleAdapter]]),
       homeDirectory: () => home,
       env: {},
@@ -1744,7 +1851,7 @@ description: "inline-review description"
         invocation: "prompt",
       },
     } as unknown as AgentAdapter;
-    const nativeService = new SkillsService({
+    const nativeService = createSkillsServiceForTest({
       adapters: new Map([["native", nativeAdapter]]),
       homeDirectory: () => home,
       env: {},
@@ -1769,7 +1876,7 @@ description: "inline-review description"
           invocation: "prompt",
         },
       }) as unknown as AgentAdapter;
-    const selectedService = new SkillsService({
+    const selectedService = createSkillsServiceForTest({
       adapters: new Map([
         ["one", makeAdapter("one", ".one/skills")],
         ["two", makeAdapter("two", ".two/skills")],
@@ -1848,7 +1955,7 @@ description: "inline-review description"
         invocation: "slash",
       },
     } as unknown as AgentAdapter;
-    const linkedService = new SkillsService({
+    const linkedService = createSkillsServiceForTest({
       adapters: new Map([["claude", linkedClaude]]),
       homeDirectory: () => home,
       resolveAgentVersion: () => providerVersion,
@@ -1898,7 +2005,7 @@ description: "inline-review description"
         invocation: "slash",
       },
     } as unknown as AgentAdapter;
-    const grokService = new SkillsService({
+    const grokService = createSkillsServiceForTest({
       adapters: new Map([["grok", grok]]),
       homeDirectory: () => home,
     });
@@ -2137,7 +2244,7 @@ description: "inline-review description"
     const wslRoot = join(root, "wsl");
     const toWslPath = (_distro: string, linuxPath: string) =>
       join(wslRoot, ...linuxPath.split("/").filter(Boolean));
-    const wslService = new SkillsService({
+    const wslService = createSkillsServiceForTest({
       adapters,
       homeDirectory: () => home,
       resolveWslHome: async () => "/home/alice",
@@ -2192,7 +2299,7 @@ description: "inline-review description"
     await mkdir(join(providerLink, ".."), { recursive: true });
     await symlink(linkedTarget, providerLink, process.platform === "win32" ? "junction" : "dir");
 
-    const wslService = new SkillsService({
+    const wslService = createSkillsServiceForTest({
       adapters,
       homeDirectory: () => home,
       resolveWslHome: async () => "/home/alice",
@@ -2233,7 +2340,7 @@ description: "inline-review description"
     );
     await writeSkill(join(windowsRealRoot, skillName), skillName, "Symlinked root resolved");
     await writeSkill(importSource, "import-source");
-    const wslService = new SkillsService({
+    const wslService = createSkillsServiceForTest({
       adapters,
       homeDirectory: () => home,
       resolveWslHome: async () => "/home/alice",
@@ -2288,7 +2395,7 @@ description: "inline-review description"
     const toWslPath = (_distro: string, linuxPath: string) =>
       join(wslRoot, ...linuxPath.split("/").filter(Boolean));
     await writeSkill(join(windowsSkillsRoot, "direct-mnt-review"), "direct-mnt-review");
-    const wslService = new SkillsService({
+    const wslService = createSkillsServiceForTest({
       adapters,
       homeDirectory: () => home,
       resolveWslHome: async () => linuxHome,
@@ -2326,7 +2433,7 @@ description: "inline-review description"
     const wslRoot = join(root, "wsl-global");
     const toWslPath = (_distro: string, linuxPath: string) =>
       join(wslRoot, ...linuxPath.split("/").filter(Boolean));
-    const wslService = new SkillsService({
+    const wslService = createSkillsServiceForTest({
       adapters,
       homeDirectory: () => home,
       resolveWslHome: async () => "/home/alice",
@@ -2371,7 +2478,7 @@ description: "inline-review description"
   it("installs a validated marketplace skill and projects it for Claude", async () => {
     const marketplaceHtml =
       '<script>{\\"source\\":\\"example/skills\\",\\"skillId\\":\\"unique-managed-skill\\",\\"name\\":\\"unique-managed-skill\\",\\"installs\\":42,\\"weeklyInstalls\\":[1,2,3],\\"isOfficial\\":true}</script>';
-    const marketplaceService = new SkillsService({
+    const marketplaceService = createSkillsServiceForTest({
       adapters,
       homeDirectory: () => home,
       fetch: (async (input) => {
@@ -2442,7 +2549,7 @@ description: "inline-review description"
         pagination: { total: 96_920, limit: 100, offset: 0, hasMore: true },
       }),
     );
-    const marketplaceService = new SkillsService({
+    const marketplaceService = createSkillsServiceForTest({
       adapters,
       homeDirectory: () => home,
       fetch: fetchMock,
@@ -2493,7 +2600,7 @@ description: "inline-review description"
     const wslRoot = join(root, "profile-wsl");
     const toWslPath = (_distro: string, linuxPath: string) =>
       join(wslRoot, ...linuxPath.split("/").filter(Boolean));
-    const profileService = new SkillsService({
+    const profileService = createSkillsServiceForTest({
       adapters: new Map([["claude:work", profileAdapter]]),
       homeDirectory: () => home,
       env: {},
@@ -2544,7 +2651,7 @@ description: "inline-review description"
     const wslRoot = join(root, "override-wsl");
     const toWslPath = (_distro: string, linuxPath: string) =>
       join(wslRoot, ...linuxPath.split("/").filter(Boolean));
-    const overrideService = new SkillsService({
+    const overrideService = createSkillsServiceForTest({
       adapters: new Map([["override", overrideAdapter]]),
       homeDirectory: () => home,
       resolveWslHome: async () => "/home/alice",

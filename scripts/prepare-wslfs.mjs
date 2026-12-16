@@ -11,10 +11,7 @@
  * helper driver's host-platform model cannot express. That is why this
  * script is standalone rather than a spec over native-helper-prepare.mjs.
  *
- * Fallback honesty: when cargo is unavailable or a target cannot build,
- * the script warns and exits 0 — WSL filesystem operations then use the
- * bridge, exactly as they did before the native service existed. Pass
- * `--require` (packaging) to turn any failure into a nonzero exit.
+ * Required on Windows and when cross-packaging with --require.
  */
 
 import {
@@ -47,7 +44,7 @@ const TARGETS = [
   },
 ];
 
-const requireBuild = process.argv.includes("--require");
+const requireBuild = process.platform === "win32" || process.argv.includes("--require");
 
 function wslfsProtocolVersion() {
   const source = readFileSync(protocolPath, "utf8");
@@ -68,7 +65,7 @@ function failOrWarn(message) {
     console.error(`[prepare-wslfs] ${message}`);
     process.exit(1);
   }
-  console.warn(`[prepare-wslfs] ${message}; WSL filesystem operations will use the bridge`);
+  console.warn(`[prepare-wslfs] ${message}; WSL filesystem operations will be unavailable`);
   process.exit(0);
 }
 
@@ -77,7 +74,10 @@ if (!cargoVersion()) {
 }
 
 for (const target of TARGETS) {
-  const add = spawnSync("rustup", ["target", "add", target.triple], { stdio: "pipe" });
+  const add = spawnSync("rustup", ["target", "add", target.triple], {
+    cwd: crateRoot,
+    stdio: "pipe",
+  });
   if (add.status !== 0) {
     failOrWarn(`rustup target add ${target.triple} failed: ${add.stderr?.toString() ?? "unknown"}`);
   }

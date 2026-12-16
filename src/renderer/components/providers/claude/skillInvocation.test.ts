@@ -6,7 +6,7 @@ import type { AgentSlashCommand, PromptSegment } from "@/shared/contracts";
 import { skillSegmentFromSlashCommand } from "@/shared/promptContent";
 import { buildSkillSlashCommands } from "@/renderer/components/skills/useSkills";
 import { resolveAvailableSlashCommands } from "@/renderer/components/thread/threadSlashCommands";
-import { SkillsService } from "@/supervisor/skills/SkillsService";
+import { createSkillsServiceForTest } from "@/supervisor/skills/SkillsService.testFixtures";
 import { createClaudeAdapter } from "@/supervisor/agents/claude";
 import { buildSdkUserMessage } from "@/supervisor/agents/claude/sdkPrompt";
 
@@ -43,7 +43,7 @@ describe("Claude skill invocation from scanned skills", () => {
 
   async function composerCommands(): Promise<Map<string, AgentSlashCommand>> {
     const adapter = createClaudeAdapter();
-    const service = new SkillsService({
+    const service = createSkillsServiceForTest({
       adapters: new Map([["claude", adapter]]),
       homeDirectory: () => home,
       env: {},

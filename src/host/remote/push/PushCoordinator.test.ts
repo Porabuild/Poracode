@@ -11,7 +11,7 @@ import {
   type IOSLocalizedAlertContent,
 } from "./payloads";
 import { PushCoordinator } from "./PushCoordinator";
-import { PushRegistrationStore } from "./PushRegistrationStore";
+import { PushRegistrationStore } from "./PushRegistrationStore.testFixtures";
 import type { SendPush, SendPushResult } from "./pushGateway";
 
 interface ApsPayload {
@@ -50,8 +50,15 @@ describe("PushCoordinator", () => {
     return new PushCoordinator({
       store,
       sendPush,
-      getThreads: () => overrides.threads ?? threads,
-      getProjects: () => projects,
+      getThreadInfo: (id) => {
+        const thread = (overrides.threads ?? threads).find((t) => t.id === id);
+        return thread
+          ? {
+              title: thread.title,
+              project: projects.find((p) => p.id === thread.projectId)?.name ?? null,
+            }
+          : null;
+      },
       getSettings: () => settings,
       getAttributes: () => ({ desktopId: "desk-1", desktopName: "My Mac" }),
       now: () => now,

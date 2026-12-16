@@ -121,20 +121,6 @@ pub fn encode_output_frame(
         }
     }
 }
-/// The opt-in switch for structured OSC control events is
-/// `PORACODE_EXECD_TERMINAL_OSC=1` (or `true`); every other value keeps the
-/// historical control-frame set.
-pub fn terminal_osc_value(value: Option<&str>) -> bool {
-    match value {
-        Some(value) => value == "1" || value.eq_ignore_ascii_case("true"),
-        None => false,
-    }
-}
-
-pub fn terminal_osc_enabled() -> bool {
-    terminal_osc_value(std::env::var("PORACODE_EXECD_TERMINAL_OSC").ok().as_deref())
-}
-
 fn shell_event_fields(event: &OscShellEvent) -> Value {
     match event {
         OscShellEvent::PromptStart => json!({"kind":"prompt-start"}),
@@ -176,7 +162,7 @@ fn osc_event_fields(event: &OscEvent) -> Value {
     }
 }
 
-/// Encode one opt-in `terminal-osc` control frame carrying OSC events
+/// Encode one `terminal-osc` control frame carrying OSC events
 /// extracted from a PTY output chunk. The frame is additive: PTY output
 /// payload frames keep their existing shape in both framings. An empty event
 /// list is never encoded.
@@ -348,7 +334,7 @@ pub struct StartRules {
     pub auto_response: Option<AutoResponseTable>,
 }
 
-#[cfg(any(windows, test))]
+#[cfg(test)]
 impl StartRules {
     pub fn is_empty(&self) -> bool {
         self.status.is_none() && self.auto_response.is_none()
@@ -898,12 +884,7 @@ mod tests {
     }
 
     #[test]
-    fn terminal_osc_frames_are_opt_in_and_structured() {
-        assert!(!terminal_osc_value(None));
-        assert!(!terminal_osc_value(Some("0")));
-        assert!(terminal_osc_value(Some("1")));
-        assert!(terminal_osc_value(Some("TRUE")));
-
+    fn terminal_osc_frames_are_structured() {
         let identity = Identity::new(ROOT.to_owned()).unwrap();
         let execution = execution();
         let events = [

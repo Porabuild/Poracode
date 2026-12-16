@@ -2,9 +2,9 @@ import { randomUUID } from "node:crypto";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { toWslUncPath } from "@/shared/wsl";
-import { execInWsl, getWslCommand, resolveWslHomeDirectoryAsync } from "../../agents/base";
+import { getWslCommand } from "../../agents/base";
 import { safeRm } from "../../runtime/cleanup";
-import { downloadToFile, verifySha256 } from "../../runtime/download";
+import { downloadToFile } from "../../runtime/download";
 import {
   NODE_TARBALL_CHECKSUMS,
   PORACODE_PINNED_NODE_VERSION,
@@ -52,11 +52,10 @@ export async function installRuntimeIntoDistro(
     options?.minimumVersion,
   );
   assertManagedNodeSatisfiesMinimum(options?.minimumVersion, minimumVersion);
-  const useBridge = options?.useBridge !== false;
   const staging = options?.staging ?? getWslStagingService();
   const signal = options?.signal;
 
-  const arch: LinuxArch | null = await probeDistroArch(distro, useBridge, signal);
+  const arch: LinuxArch | null = await probeDistroArch(distro, signal);
   if (!arch) {
     throw new Error(`could not detect architecture for WSL distro "${distro}"`);
   }
@@ -69,9 +68,7 @@ export async function installRuntimeIntoDistro(
     );
   }
 
-  const home = useBridge
-    ? await resolveWslHomeDirectoryAsync(distro)
-    : await resolveWslHomeDirectoryForBootstrap(distro, signal);
+  const home = await resolveWslHomeDirectoryForBootstrap(distro, signal);
   if (!home) {
     throw new Error(`could not resolve $HOME inside WSL distro "${distro}"`);
   }
@@ -88,7 +85,7 @@ export async function installRuntimeIntoDistro(
     uncMarkerPath: toWslUncPath(distro, `${linuxVersionedDir}/${MANAGED_RUNTIME_MARKER_FILE}`),
   };
 
-  if (await managedRuntimeIsUsable(staging, identity, { useBridge, signal })) {
+  if (await managedRuntimeIsUsable(staging, identity, { signal })) {
     return { nodePath: identity.linuxNodePath };
   }
 
@@ -100,6 +97,8 @@ export async function installRuntimeIntoDistro(
   try {
     await downloadToFile(url, tmpTarball, {
       ...(signal ? { signal } : {}),
+      sha256: checksum,
+      onVerifyStart: () => options?.onProgress?.({ kind: "verify-start" }),
       ...(options?.onProgress
         ? {
             onProgress: ({ bytesReceived, bytesTotal }) =>
@@ -111,8 +110,6 @@ export async function installRuntimeIntoDistro(
           }
         : {}),
     });
-    options?.onProgress?.({ kind: "verify-start" });
-    await verifySha256(tmpTarball, checksum);
 
     // Stage the tarball into the distro via UNC, then ask the distro's
     // own tar to extract it (saves marshalling bytes back through wsl.exe
@@ -136,26 +133,17 @@ export async function installRuntimeIntoDistro(
     options?.onProgress?.({ kind: "extract-start" });
     let exitUnconfirmed = false;
     try {
-      if (useBridge) {
-        // The bridge bounds the extraction and kills the in-distro process tree
-        // on timeout, resolving only after the child exits.
-        await execInWsl(distro, "/", "tar", ["-xJf", stagedLinuxPath, "-C", linuxRuntimeDir], {
-          timeout: 60_000,
-        });
-      } else {
-        // Bootstrap path (no bridge yet): the host owns the deadline, kills the
-        // wsl.exe/tar process tree, joins it before returning, and honors
-        // caller cancellation with the same terminate-and-join sequence.
-        await spawnAndAwaitExit(
-          getWslCommand(),
-          ["-d", distro, "--", "tar", "-xJf", stagedLinuxPath, "-C", linuxRuntimeDir],
-          {
-            timeoutMs: 60_000,
-            label: `tar extraction in ${distro}`,
-            ...(signal ? { signal } : {}),
-          },
-        );
-      }
+      // Host owns the deadline, kills the wsl.exe/tar process tree, joins it
+      // before returning, and honors caller cancellation.
+      await spawnAndAwaitExit(
+        getWslCommand(),
+        ["-d", distro, "--", "tar", "-xJf", stagedLinuxPath, "-C", linuxRuntimeDir],
+        {
+          timeoutMs: 60_000,
+          label: `tar extraction in ${distro}`,
+          ...(signal ? { signal } : {}),
+        },
+      );
     } catch (error) {
       exitUnconfirmed = exitCouldNotBeConfirmed(error);
       throw error;

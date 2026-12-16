@@ -9,9 +9,9 @@ export const projectNotesTools = appControlToolDomain(
     description:
       "Read the owning project's Notes document and to-do list. Keep its revision for update_project_notes.",
     input: z.strictObject({ projectId: z.string().min(1) }),
-    run: ({ projectId }, ctx) => {
+    run: async ({ projectId }, ctx) => {
       requireProject(ctx, projectId);
-      return { notes: ctx.getProjectNotes(projectId) };
+      return { notes: await ctx.getProjectNotes(projectId) };
     },
   }),
   defineAppControlTool({

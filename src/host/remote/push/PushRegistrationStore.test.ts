@@ -1,7 +1,6 @@
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { useNativeRemoteProfile } from "../nativeRemoteProfile.testFixtures";
+import { readFileSync, writeFileSync } from "node:fs";
+import { beforeEach, describe, expect, it } from "vitest";
 import {
   PUSH_REGISTRATIONS_FILE_FORMAT_VERSION,
   PushRegistrationStore,
@@ -20,21 +19,30 @@ const routeB = {
 };
 
 describe("PushRegistrationStore", () => {
+  const profileDir = useNativeRemoteProfile();
   let dir: string;
-
   beforeEach(() => {
-    dir = mkdtempSync(join(tmpdir(), "push-store-"));
+    dir = profileDir();
   });
+  async function openStore() {
+    const store = new PushRegistrationStore(dir);
+    await store.initialize();
+    return Object.assign(store, {
+      get: (id: string, route?: typeof routeA) =>
+        store
+          .list()
+          .find(
+            (row) =>
+              row.deviceId === id && row.routing?.clientConnectionId === route?.clientConnectionId,
+          ),
+    });
+  }
 
-  afterEach(() => {
-    rmSync(dir, { recursive: true, force: true });
-  });
-
-  it("merges partial upserts, preserving absent token fields", () => {
-    const store = new PushRegistrationStore(dir, () => 1000);
-    store.upsert({ deviceId: "device-1234", platform: "ios", deviceToken: "dev-a" });
-    store.upsert({ deviceId: "device-1234", platform: "ios", pushToStartToken: "pts-b" });
-    store.upsert({
+  it("merges partial upserts, preserving absent token fields", async () => {
+    const store = await openStore();
+    await store.upsert({ deviceId: "device-1234", platform: "ios", deviceToken: "dev-a" });
+    await store.upsert({ deviceId: "device-1234", platform: "ios", pushToStartToken: "pts-b" });
+    await store.upsert({
       deviceId: "device-1234",
       platform: "ios",
       activityTokens: { act1: "tok1" },
@@ -49,84 +57,84 @@ describe("PushRegistrationStore", () => {
     });
   });
 
-  it("merges activityTokens per-activity without dropping others", () => {
-    const store = new PushRegistrationStore(dir);
-    store.upsert({ deviceId: "device-1234", platform: "ios", activityTokens: { a: "1" } });
-    store.upsert({ deviceId: "device-1234", platform: "ios", activityTokens: { b: "2" } });
+  it("merges activityTokens per-activity without dropping others", async () => {
+    const store = await openStore();
+    await store.upsert({ deviceId: "device-1234", platform: "ios", activityTokens: { a: "1" } });
+    await store.upsert({ deviceId: "device-1234", platform: "ios", activityTokens: { b: "2" } });
     expect(store.get("device-1234")?.activityTokens).toEqual({ a: "1", b: "2" });
   });
 
-  it("removeToken prunes a single token and drops empty records", () => {
-    const store = new PushRegistrationStore(dir);
-    store.upsert({
+  it("removeToken prunes a single token and drops empty records", async () => {
+    const store = await openStore();
+    await store.upsert({
       deviceId: "device-1234",
       platform: "ios",
       deviceToken: "dev-a",
       activityTokens: { a: "1" },
     });
-    store.removeToken(store.get("device-1234")!, { kind: "activity", activityId: "a" });
+    await store.removeToken(store.get("device-1234")!, { kind: "activity", activityId: "a" });
     expect(store.get("device-1234")?.activityTokens).toEqual({});
     expect(store.get("device-1234")?.deviceToken).toBe("dev-a");
 
-    store.removeToken(store.get("device-1234")!, { kind: "device" });
+    await store.removeToken(store.get("device-1234")!, { kind: "device" });
     // No tokens left -> record removed entirely.
     expect(store.get("device-1234")).toBeUndefined();
   });
 
-  it("persists across instances (round-trip)", () => {
-    const store = new PushRegistrationStore(dir, () => 42);
-    store.upsert({
+  it("persists across instances (round-trip)", async () => {
+    const store = await openStore();
+    await store.upsert({
       deviceId: "device-1234",
       platform: "ios",
       deviceToken: "dev-a",
       appVersion: "1.2.3",
     });
 
-    const reopened = new PushRegistrationStore(dir);
+    const reopened = await openStore();
     const record = reopened.get("device-1234");
     expect(record).toMatchObject({
       deviceId: "device-1234",
       deviceToken: "dev-a",
       appVersion: "1.2.3",
       activityTokens: {},
-      updatedAt: 42,
+      updatedAt: expect.any(Number),
     });
   });
 
-  it("remove deletes the whole device record", () => {
-    const store = new PushRegistrationStore(dir);
-    store.upsert({ deviceId: "device-1234", platform: "ios", deviceToken: "dev-a" });
-    store.remove("device-1234");
+  it("remove deletes the whole device record", async () => {
+    const store = await openStore();
+    await store.upsert({ deviceId: "device-1234", platform: "ios", deviceToken: "dev-a" });
+    await store.remove("device-1234");
     expect(store.list()).toEqual([]);
   });
 
-  it("persists and prunes a web Push API subscription", () => {
-    const store = new PushRegistrationStore(dir, () => 42);
+  it("persists and prunes a web Push API subscription", async () => {
+    const store = await openStore();
     const webPushSubscription = {
       endpoint: "https://web.push.apple.com/subscription-1",
       expirationTime: null,
       keys: { p256dh: "key-1", auth: "auth-1" },
     };
-    store.upsert({
+    await store.upsert({
       deviceId: "browser-1234",
       platform: "web",
       webPushSubscription,
       webAppBasePath: "/app",
     });
 
-    expect(new PushRegistrationStore(dir).get("browser-1234")).toMatchObject({
+    expect((await openStore()).get("browser-1234")).toMatchObject({
       platform: "web",
       webPushSubscription,
       webAppBasePath: "/app",
     });
-    store.removeToken(store.get("browser-1234")!, { kind: "web" });
+    await store.removeToken(store.get("browser-1234")!, { kind: "web" });
     expect(store.get("browser-1234")).toBeUndefined();
   });
 
-  it("does not preserve native credentials across a platform change", () => {
-    const store = new PushRegistrationStore(dir);
-    store.upsert({ deviceId: "device-1234", platform: "ios", deviceToken: "apns-token" });
-    store.upsert({
+  it("does not preserve native credentials across a platform change", async () => {
+    const store = await openStore();
+    await store.upsert({ deviceId: "device-1234", platform: "ios", deviceToken: "apns-token" });
+    await store.upsert({
       deviceId: "device-1234",
       platform: "web",
       webPushSubscription: {
@@ -140,15 +148,15 @@ describe("PushRegistrationStore", () => {
     expect(store.get("device-1234")).not.toHaveProperty("deviceToken");
   });
 
-  it("stores two routed hosts independently even when device/desktop ids match", () => {
-    const store = new PushRegistrationStore(dir);
-    store.upsert({
+  it("stores two routed hosts independently even when device/desktop ids match", async () => {
+    const store = await openStore();
+    await store.upsert({
       deviceId: "device-1234",
       platform: "android",
       deviceToken: "token-a",
       routing: routeA,
     });
-    store.upsert({
+    await store.upsert({
       deviceId: "device-1234",
       platform: "android",
       deviceToken: "token-b",
@@ -159,12 +167,12 @@ describe("PushRegistrationStore", () => {
     expect(store.get("device-1234", routeA)?.deviceToken).toBe("token-a");
     expect(store.get("device-1234", routeB)?.deviceToken).toBe("token-b");
 
-    store.remove("device-1234", routeA);
+    await store.remove("device-1234", routeA);
     expect(store.get("device-1234", routeA)).toBeUndefined();
     expect(store.get("device-1234", routeB)?.deviceToken).toBe("token-b");
   });
 
-  it("migrates a legacy unversioned file and writes the current format", () => {
+  it("migrates a legacy unversioned file and writes the current format", async () => {
     writeFileSync(
       pushRegistrationsFilePath(dir),
       JSON.stringify({
@@ -180,10 +188,10 @@ describe("PushRegistrationStore", () => {
       }),
       { mode: 0o600 },
     );
-    const store = new PushRegistrationStore(dir, () => 8);
+    const store = await openStore();
     expect(store.get("device-legacy")?.deviceToken).toBe("legacy-token");
 
-    store.upsert({ deviceId: "device-new", platform: "ios", deviceToken: "new-token" });
+    await store.upsert({ deviceId: "device-new", platform: "ios", deviceToken: "new-token" });
     const persisted = JSON.parse(readFileSync(pushRegistrationsFilePath(dir), "utf8")) as {
       formatVersion: number;
       registrations: unknown[];
@@ -192,7 +200,7 @@ describe("PushRegistrationStore", () => {
     expect(persisted.registrations).toHaveLength(2);
   });
 
-  it("migrates format v1 and persists native alert preferences in format v2", () => {
+  it("migrates format v1 and persists native alert preferences in format v2", async () => {
     writeFileSync(
       pushRegistrationsFilePath(dir),
       JSON.stringify({
@@ -210,20 +218,20 @@ describe("PushRegistrationStore", () => {
       }),
       { mode: 0o600 },
     );
-    const store = new PushRegistrationStore(dir, () => 8);
+    const store = await openStore();
     expect(store.get("device-legacy", routeA)?.deviceToken).toBe("legacy-token");
 
     const alertPreferences = {
       sound: false,
       statuses: { done: false, needsAttention: true, error: true },
     };
-    store.upsert({
+    await store.upsert({
       deviceId: "device-legacy",
       platform: "ios",
       routing: routeA,
       alertPreferences,
     });
-    expect(new PushRegistrationStore(dir).get("device-legacy", routeA)?.alertPreferences).toEqual(
+    expect((await openStore()).get("device-legacy", routeA)?.alertPreferences).toEqual(
       alertPreferences,
     );
     const persisted = JSON.parse(readFileSync(pushRegistrationsFilePath(dir), "utf8")) as {
@@ -232,22 +240,22 @@ describe("PushRegistrationStore", () => {
     expect(persisted.formatVersion).toBe(2);
   });
 
-  it("does not overwrite a future registration-file format", () => {
+  it("does not overwrite a future registration-file format", async () => {
     const path = pushRegistrationsFilePath(dir);
     const future = '{"formatVersion":99,"registrations":[{"secret":"keep"}]}\n';
     writeFileSync(path, future, { mode: 0o600 });
-    const store = new PushRegistrationStore(dir);
+    const store = await openStore();
 
-    expect(() =>
+    await expect(
       store.upsert({ deviceId: "device-1234", platform: "ios", deviceToken: "token" }),
-    ).toThrow("newer unsupported format");
+    ).rejects.toThrow(/newer format/);
     expect(readFileSync(path, "utf8")).toBe(future);
   });
 
-  it("upgrading a legacy install to routed identity avoids duplicate delivery", () => {
-    const store = new PushRegistrationStore(dir);
-    store.upsert({ deviceId: "device-1234", platform: "ios", deviceToken: "legacy-token" });
-    store.upsert({
+  it("upgrading a legacy install to routed identity avoids duplicate delivery", async () => {
+    const store = await openStore();
+    await store.upsert({ deviceId: "device-1234", platform: "ios", deviceToken: "legacy-token" });
+    await store.upsert({
       deviceId: "device-1234",
       platform: "ios",
       deviceToken: "routed-token",
@@ -258,15 +266,16 @@ describe("PushRegistrationStore", () => {
     expect(store.get("device-1234", routeA)?.deviceToken).toBe("routed-token");
   });
 
-  it("getExact returns only the identical routed identity, with no fallback", () => {
-    const store = new PushRegistrationStore(dir);
-    const sent = store.upsert({
+  it("getExact returns only the identical routed identity, with no fallback", async () => {
+    const store = await openStore();
+    await store.upsert({
       deviceId: "device-1234",
       platform: "ios",
       deviceToken: "token-a",
       routing: routeA,
     });
 
+    const sent = store.list()[0]!;
     expect(store.getExact(sent)).toMatchObject({ deviceToken: "token-a" });
     // Same clientConnectionId storage key, different desktop: identity mismatch.
     expect(
@@ -277,19 +286,15 @@ describe("PushRegistrationStore", () => {
     expect(store.getExact(unroutedSent)).toBeUndefined();
   });
 
-  it("starts empty on a malformed registrations file and rewrites it on upsert", () => {
+  it("preserves a malformed registrations file on failed upsert", async () => {
     const path = pushRegistrationsFilePath(dir);
     writeFileSync(path, "{ truncated", { mode: 0o600 });
-    const store = new PushRegistrationStore(dir);
+    const store = await openStore();
 
     expect(store.list()).toEqual([]);
-    store.upsert({ deviceId: "device-1234", platform: "ios", deviceToken: "token" });
-
-    const persisted = JSON.parse(readFileSync(path, "utf8")) as {
-      formatVersion: number;
-      registrations: unknown[];
-    };
-    expect(persisted.formatVersion).toBe(PUSH_REGISTRATIONS_FILE_FORMAT_VERSION);
-    expect(persisted.registrations).toHaveLength(1);
+    await expect(
+      store.upsert({ deviceId: "device-1234", platform: "ios", deviceToken: "token" }),
+    ).rejects.toThrow(/malformed/);
+    expect(readFileSync(path, "utf8")).toBe("{ truncated");
   });
 });

@@ -1,5 +1,5 @@
 import { z } from "zod";
-import type { MigrationRollbackPolicyEntry } from "@/host/db/migrations";
+import type { MigrationRollbackPolicyEntry } from "@/host/db/databaseRegistry";
 
 /**
  * D4 migration rollback policy.

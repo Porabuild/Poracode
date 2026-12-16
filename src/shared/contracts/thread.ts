@@ -857,8 +857,7 @@ export const remoteThreadCommandSchema = z.discriminatedUnion("kind", [
   // Assigns an existing thread to a sidebar group, or removes it from one.
   // Used to pull an orchestrator parent into the group its children are
   // created in, and to undo that grouping. Omit groupId/groupName to ungroup;
-  // the renderer owns thread metadata, so this routes through its store like
-  // the other metadata commands instead of writing the DB directly.
+  // the host commits group membership before mirroring it to the renderer.
   z.object({
     kind: z.literal("set-group"),
     threadId: z.string().min(1),

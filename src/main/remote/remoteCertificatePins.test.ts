@@ -1,4 +1,6 @@
-import { describe, expect, it } from "vitest";
+import { join } from "node:path";
+import { tmpdir } from "node:os";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { generateSelfSignedTlsMaterial } from "@/host/remote/server/tlsMaterial";
 import {
   hasRemoteCertificatePinForHost,
@@ -8,6 +10,10 @@ import {
   chromiumCertificateVerdict,
   recordChromiumCertificateVerdict,
 } from "./remoteCertificatePins";
+
+afterEach(() => {
+  vi.unstubAllEnvs();
+});
 
 describe("remote Chromium certificate pins", () => {
   it("binds a pin to its session, hostname, and port for the URL-aware error gate", () => {
@@ -53,6 +59,24 @@ describe("remote Chromium certificate pins", () => {
     expect(chromiumCertificateVerdict(session, "https://other.test", leaf.cert)).toBe(false);
     expect(chromiumCertificateVerdict({}, "https://host.test", leaf.cert)).toBe(false);
     recordChromiumCertificateVerdict(session, "host.test", leaf.cert, false);
+    expect(chromiumCertificateVerdict(session, "https://host.test", leaf.cert)).toBe(false);
+  });
+
+  it("fails closed on malformed PEMs or missing poracode-hostd without falling back to Node", () => {
+    const session = {};
+    const leaf = generateSelfSignedTlsMaterial();
+    registerRemoteCertificatePin(session, "https://host.test:4433/", leaf.fingerprint);
+    expect(matchesRemoteCertificatePin(session, "wss://host.test:4433/socket", "not-a-cert")).toBe(
+      false,
+    );
+    recordChromiumCertificateVerdict(session, "host.test", "not-a-cert", true);
+    expect(chromiumCertificateVerdict(session, "https://host.test", "not-a-cert")).toBe(false);
+
+    vi.stubEnv("PORACODE_HOSTD_BIN", join(tmpdir(), "missing-hostd-binary"));
+    expect(matchesRemoteCertificatePin(session, "wss://host.test:4433/socket", leaf.cert)).toBe(
+      false,
+    );
+    recordChromiumCertificateVerdict(session, "host.test", leaf.cert, true);
     expect(chromiumCertificateVerdict(session, "https://host.test", leaf.cert)).toBe(false);
   });
 });

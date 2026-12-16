@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { getSqlite } from "@/host/db/connection";
-import { dbGetThread } from "@/host/db";
+import { dbGetThread } from "@/host/db/projectsThreads.testFixtures";
 import { RemoteClientError, RemoteDesktopClient } from "@/shared/remote/client";
 import { readBridge } from "@/renderer/bridge";
 import {

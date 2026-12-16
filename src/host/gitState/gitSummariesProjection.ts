@@ -1,4 +1,5 @@
-import type { PrData, Thread } from "@/shared/contracts";
+import type { ActivityThread } from "@/host/db/activity";
+import type { PrData } from "@/shared/contracts";
 import {
   gitProjectKey,
   gitTargetKey,
@@ -19,7 +20,7 @@ const DEFAULT_DEBOUNCE_MS = 500;
 export function buildRemoteGitSummaries(
   hostId: string,
   snapshot: GitStateSnapshot,
-  threads: readonly Thread[],
+  threads: readonly ActivityThread[],
 ): RemoteGitSummaries {
   const summaries: RemoteGitSummaries = {};
   for (const thread of threads) {
@@ -60,7 +61,7 @@ export function buildRemoteGitSummaries(
 export interface HostGitSummariesControllerOptions {
   readonly hostId: string;
   getSnapshot(): GitStateSnapshot;
-  getThreads(): readonly Thread[];
+  getThreads(): readonly ActivityThread[];
   onPublish(summaries: RemoteGitSummaries): void;
   readonly debounceMs?: number;
 }

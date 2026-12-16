@@ -3,7 +3,7 @@ import { isAbsolute } from "node:path";
 import {
   dbGetProjects,
   dbFindProjectByLocation,
-  dbUpsertProject,
+  dbRegisterProject,
   dbUpdateProject,
   dbReadCatalogProjectPhase1,
   dbReadCatalogProjectSummaries,
@@ -25,7 +25,7 @@ const hostPorts = {
   registration: {
     getProjects: dbGetProjects,
     findProjectByLocation: dbFindProjectByLocation,
-    upsertProject: dbUpsertProject,
+    upsertProject: dbRegisterProject,
     updateProject: dbUpdateProject,
     platform: process.platform,
     now: () => new Date().toISOString(),
@@ -45,14 +45,14 @@ export async function administerProject(
   const command = hostProjectCommandSchema.parse(input);
   const metadata = { formatVersion: HOST_PROJECT_INVENTORY_VERSION, scope: "persisted-profile" };
   if (command.action === "projects-list") {
-    const page = ports.page({
+    const page = await ports.page({
       mode: "inventory",
       limit: command.limit,
       ...(command.cursor ? { cursor: command.cursor } : {}),
     });
-    const projects = ports
-      .summaries(page.rows.map((row) => row.id))
-      .map((row) => hostProjectSummarySchema.parse(row));
+    const projects = (await ports.summaries(page.rows.map((row) => row.id))).map((row) =>
+      hostProjectSummarySchema.parse(row),
+    );
     const last = page.rows.at(-1);
     if (page.moreBeyondWindow && (!last || page.frontier === undefined))
       throw new Error("Project inventory cursor is unavailable. Retry projects list.");
@@ -67,7 +67,7 @@ export async function administerProject(
     };
   }
   if (command.action === "projects-inspect") {
-    const project = ports.summaries([command.projectId])[0];
+    const project = (await ports.summaries([command.projectId]))[0];
     if (!project || project.id !== command.projectId)
       throw new Error(
         "Project not found in this profile. Run projects list with the same --base-dir.",
@@ -81,7 +81,7 @@ export async function administerProject(
   if (!(await ports.stat(command.path)).isDirectory())
     throw new Error("Choose an existing directory on this host. No project was registered.");
   context.assertActive();
-  const result = registerExistingProjectDirectory(
+  const result = await registerExistingProjectDirectory(
     { kind: "add-existing", path: command.path, ...(command.name ? { name: command.name } : {}) },
     ports.registration,
     { resultMode: "bounded", onEffectBoundary: context.assertActive },

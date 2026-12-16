@@ -12,7 +12,6 @@ import { join, resolve } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   discoverAgentPluginSources,
-  resolveSharedForwardRuntime,
   stageAgentPlugins,
 } from "../../../../scripts/prepare-agent-plugins.mjs";
 
@@ -56,11 +55,11 @@ describe("agent plugin asset discovery", () => {
     expect(new Set(kinds).size).toBe(kinds.length);
   });
 
-  it("selects forward.mjs for every forwarder plugin", () => {
+  it("selects the declarative spec for every forwarder plugin", () => {
     const sources = discoverAgentPluginSources(agentsDir);
 
     for (const source of sources) {
-      expect(source.assets).toEqual(["plugin.json", "forward.mjs", "hook-spec.json"]);
+      expect(source.assets).toEqual(["plugin.json", "hook-spec.json"]);
     }
   });
 
@@ -79,16 +78,6 @@ describe("agent plugin asset discovery", () => {
     }
   });
 
-  it("requires the shared forward runtime at its packaged destination", () => {
-    const runtime = resolveSharedForwardRuntime(agentsDir);
-
-    expect(runtime.src).toBe(
-      join(agentsDir, "plugin", "forward-runtime", "poracode-hook-runtime.mjs"),
-    );
-    expect(existsSync(runtime.src)).toBe(true);
-    expect(runtime.destRel).toBe(join("_runtime", "poracode-hook-runtime.mjs"));
-  });
-
   it("rejects provider plugins without a supported runtime asset", () => {
     const sourceAgentsDir = mkdtempSync(join(tmpdir(), "poracode-agent-sources-"));
     tempDirs.push(sourceAgentsDir);
@@ -97,25 +86,16 @@ describe("agent plugin asset discovery", () => {
     writeFileSync(join(pluginDir, "plugin.json"), "{}\n");
 
     expect(() => discoverAgentPluginSources(sourceAgentsDir)).toThrow(
-      "example must provide exactly one runtime asset",
+      "example must provide hook-spec.json",
     );
 
     writeFileSync(join(pluginDir, "poracode-status.mjs"), "export {};\n");
     expect(() => discoverAgentPluginSources(sourceAgentsDir)).toThrow(
-      "example must provide exactly one runtime asset",
+      "example must provide hook-spec.json",
     );
   });
 
-  it("fails before staging when the shared forward runtime is absent", () => {
-    const sourceAgentsDir = mkdtempSync(join(tmpdir(), "poracode-agent-sources-"));
-    tempDirs.push(sourceAgentsDir);
-
-    expect(() => resolveSharedForwardRuntime(sourceAgentsDir)).toThrow(
-      "missing shared runtime source",
-    );
-  });
-
-  it("stages byte-identical provider assets and the shared runtime", () => {
+  it("stages byte-identical provider assets without a script runtime", () => {
     const destinationBase = mkdtempSync(join(tmpdir(), "poracode-agent-plugins-"));
     tempDirs.push(destinationBase);
     const logSpy = vi.spyOn(console, "log").mockImplementation(() => {});
@@ -134,7 +114,7 @@ describe("agent plugin asset discovery", () => {
       }
     }
 
-    const runtime = resolveSharedForwardRuntime(agentsDir);
-    expect(readFileSync(join(destinationBase, runtime.destRel))).toEqual(readFileSync(runtime.src));
+    expect(existsSync(join(destinationBase, "_runtime"))).toBe(false);
+    expect(existsSync(join(destinationBase, "codex", "forward.mjs"))).toBe(false);
   });
 });

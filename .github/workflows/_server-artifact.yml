@@ -11,7 +11,7 @@ name: Server artifact (reusable)
 # native darwin-x64 qualification of the SAME uploaded bytes, and Windows x64
 # (built and qualified natively on a Windows runner; better-sqlite3 publishes
 # win32-x64 prebuilds, so there is no cross build). The linux-arm64 host
-# helpers (credstore, hostdb-writer) build natively on an arm runner and are
+# helpers (credstore, hostdb-writer, hostd) build natively on an arm runner and are
 # staged into the Linux leg before it assembles the tarball. A
 # target is only published when its leg produced and verified it.
 
@@ -106,13 +106,19 @@ jobs:
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           workspaces: native
-          key: linux-arm64-helpers-${{ hashFiles('native/**', '!native/target/**', 'native/.cargo/**', 'native/**/.cargo/config.toml', 'scripts/prepare-credstore.mjs', 'scripts/prepare-hostdb-writer.mjs', 'scripts/lib/native-helper-prepare.mjs') }}
+          key: linux-arm64-helpers-${{ hashFiles('native/**', '!native/target/**', 'native/.cargo/**', 'native/**/.cargo/config.toml', 'scripts/prepare-credstore.mjs', 'scripts/prepare-hostdb-writer.mjs', 'scripts/prepare-hostd.mjs', 'scripts/prepare-usage-scanner.mjs', 'scripts/prepare-hook.mjs', 'scripts/prepare-chrome-native-host.mjs', 'scripts/prepare-mcp-relay.mjs', 'scripts/prepare-git-helper.mjs', 'scripts/lib/native-helper-prepare.mjs') }}
 
       - name: Build the linux-arm64 helpers
         run: |
           set -euo pipefail
           node scripts/prepare-credstore.mjs --arch arm64 --require
           node scripts/prepare-hostdb-writer.mjs --arch arm64 --require
+          node scripts/prepare-hostd.mjs --arch arm64 --require
+          node scripts/prepare-usage-scanner.mjs --arch arm64 --require
+          node scripts/prepare-hook.mjs --arch arm64 --require
+          node scripts/prepare-chrome-native-host.mjs --arch arm64 --require
+          node scripts/prepare-mcp-relay.mjs --arch arm64 --require
+          node scripts/prepare-git-helper.mjs --arch arm64 --require
 
       - name: Upload the linux-arm64 helpers
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -121,6 +127,12 @@ jobs:
           path: |
             resources/credstore
             resources/hostdb-writer
+            resources/hostd
+            resources/wsl-helpers/usage-scanner
+            resources/wsl-helpers/hook
+            resources/wsl-helpers/mcp-relay
+            resources/wsl-helpers/git-helper
+            resources/chrome-native-host
           if-no-files-found: error
           overwrite: true
           retention-days: ${{ inputs.retention_days }}
@@ -224,6 +236,12 @@ jobs:
           set -euo pipefail
           chmod +x resources/credstore/linux-arm64/poracode-credstore
           chmod +x resources/hostdb-writer/linux-arm64/poracode-hostdb-writer
+          chmod +x resources/hostd/linux-arm64/poracode-hostd
+          chmod +x resources/wsl-helpers/usage-scanner/linux-arm64/poracode-usage-scanner
+          chmod +x resources/wsl-helpers/hook/linux-arm64/poracode-hook
+          chmod +x resources/wsl-helpers/mcp-relay/linux-arm64/poracode-mcp-relay
+          chmod +x resources/wsl-helpers/git-helper/linux-arm64/poracode-git-helper
+          chmod +x resources/chrome-native-host/linux-arm64/poracode-chrome-native-host
         shell: bash
 
       - name: Build and assemble the server artifact
@@ -255,6 +273,7 @@ jobs:
           # downloaded above; macOS is universal, Windows is x64).
           bun run prepare:credstore
           bun run prepare:hostdb-writer
+          bun run prepare:hostd
           if [ "${RUNNER_OS}" = "Windows" ]; then
             bun run prepare:service-launcher
             node --test scripts/prepare-service-launcher.test.mjs

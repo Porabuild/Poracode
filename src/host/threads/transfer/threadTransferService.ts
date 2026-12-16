@@ -12,9 +12,7 @@ import {
   writeFile,
 } from "node:fs/promises";
 import { basename, isAbsolute, join, relative, sep } from "node:path";
-import { gunzip } from "node:zlib";
-import { promisify } from "node:util";
-import { z, ZodError } from "zod";
+import { ZodError } from "zod";
 import { capabilitiesForPresentation } from "@/shared/agentSelection";
 import { getProjectAgentStatuses } from "@/shared/agentStatus";
 import type { AgentKind, Project, ProjectLocation, Thread, ThreadConfig } from "@/shared/contracts";
@@ -25,10 +23,8 @@ import type {
   IpcProcedureResult,
   SupervisorProcedureName,
 } from "@/shared/ipc";
-import { persistedRuntimeItemSchema, type PersistedRuntimeItem } from "@/shared/ipc/schemas";
 import { msg, type MessageKey } from "@/shared/messages";
 import type { PoracodePaths } from "@/shared/poracodePaths";
-import { toLocalFileUrl } from "@/shared/promptContent";
 import { desktopTitle } from "@/shared/remote/desktopLabel";
 import {
   canTransferThread,
@@ -47,11 +43,10 @@ import {
   retainThreadAttachmentDirectory,
   saveUploadedAttachmentFile,
 } from "@/host/attachments/attachmentStorage";
-import { dbGetProject, dbGetProjects, dbGetThread } from "@/host/db";
-import { getSqlite, isDatabaseInitialized } from "@/host/db/connection";
+import { readDatabaseAsync } from "@/host/db/asyncReads";
+import { getProfileConnection } from "@/host/db/profileConnection";
 import { notifyProjectThreadDataChanged } from "@/host/db/projectThreadChanges";
 import { tryResolveHostDbWriterBinary } from "@/host/db/rustWriter";
-import { dbCreateTransferredThread } from "@/host/db/threadForks";
 import { dbStageThreadTransferTranscript } from "@/host/db/threadTransferTranscript";
 import { RemoteHttpError } from "@/host/remote/auth";
 import {
@@ -67,8 +62,6 @@ const STAGING_TTL_MS = 30 * 60_000;
 /** A committed transfer answers retries of its commit for this long. */
 const COMMIT_RECEIPT_TTL_MS = 10 * 60_000;
 const MAX_ACTIVE_PER_DIRECTION = 4;
-const MAX_ITEMS_JSON_BYTES = 256 * 1024 * 1024;
-const MAX_ITEMS = 200_000;
 const MAX_ATTACHMENT_BYTES = 20 * 1024 * 1024;
 const MAX_ATTACHMENTS = 200;
 const MAX_PLAN_PROJECTS = 500;
@@ -173,16 +166,11 @@ function threadLocation(thread: Thread, project: Project): ProjectLocation {
     : project.location;
 }
 
-function requireThread(threadId: string): Thread {
-  const thread = dbGetThread(threadId);
+async function requireSource(id: string) {
+  const { thread, project } = await readDatabaseAsync("threadContext", [id]);
   if (!thread) throw new RemoteHttpError("thread_not_found", "Thread not found.", 404);
-  return thread;
-}
-
-function requireProject(projectId: string): Project {
-  const project = dbGetProject(projectId);
   if (!project) throw refusal("project_not_found", "remote.project.notFound", 404);
-  return project;
+  return { thread, project };
 }
 
 interface OwnedAttachment {
@@ -219,44 +207,6 @@ async function collectOwnedAttachments(
   return [...found.values()];
 }
 
-/** Points moved attachment blocks at their new files; every other item is untouched. */
-function rewriteAttachmentPaths(
-  items: readonly PersistedRuntimeItem[],
-  paths: ReadonlyMap<string, string>,
-): PersistedRuntimeItem[] {
-  if (paths.size === 0) return [...items];
-  return items.map((item) => {
-    if (item.type !== "user_message" && item.type !== "assistant_message") return item;
-    const payload = item.payload as { content?: unknown } | undefined;
-    if (!Array.isArray(payload?.content)) return item;
-    const content = payload.content.map((entry: unknown) => {
-      const block = entry as { kind?: unknown; path?: unknown } | null;
-      const target = typeof block?.path === "string" ? paths.get(block.path) : undefined;
-      if (!target || (block?.kind !== "image" && block?.kind !== "file")) return entry;
-      return {
-        ...(entry as object),
-        path: target,
-        ...(block.kind === "image" ? { dataUrl: toLocalFileUrl(target) } : {}),
-      };
-    });
-    return { ...item, payload: { ...payload, content } };
-  });
-}
-
-const gunzipAsync = promisify(gunzip);
-
-async function parsePackagedItems(compressed: Buffer, header: ThreadTransferPackageHeader) {
-  const json = (await gunzipAsync(compressed, { maxOutputLength: MAX_ITEMS_JSON_BYTES })).toString(
-    "utf8",
-  );
-  const items = z.array(persistedRuntimeItemSchema).max(MAX_ITEMS).parse(JSON.parse(json));
-  const ids = new Set(items.map((item) => item.id));
-  if (ids.size !== items.length || !ids.has(header.transcript.throughItemId)) {
-    throw new ThreadTransferPackageError("inconsistent transcript");
-  }
-  return items;
-}
-
 /** The helper reports failures as one `error[<code>]: <message>` line on stderr. */
 const HOSTDB_WRITER_ERROR = /^error\[([a-z-]+)\]: ([\s\S]*)$/mu;
 const MAX_HELPER_OUTPUT_BYTES = 1024 * 1024;
@@ -273,17 +223,12 @@ interface HostDbWriterImportTarget {
  * into the thread, items, turns, and fork context instead of materializing the
  * whole transcript in this heap (B2).
  */
-function hostDbWriterImportTarget(): HostDbWriterImportTarget | undefined {
-  if (!isDatabaseInitialized()) return undefined;
-  let databasePath: string;
-  try {
-    databasePath = getSqlite().name;
-  } catch {
-    return undefined;
-  }
-  if (!databasePath || databasePath === ":memory:") return undefined;
+function hostDbWriterImportTarget(): HostDbWriterImportTarget {
+  const databasePath = getProfileConnection().name;
+  if (!databasePath || databasePath === ":memory:")
+    throw new Error("Thread import requires a file-backed host database.");
   const binary = tryResolveHostDbWriterBinary();
-  if (!binary) return undefined;
+  if (!binary) throw new Error("Thread import requires poracode-hostdb-writer.");
   return { binary, databasePath };
 }
 
@@ -362,8 +307,7 @@ async function importTransferredThreadWithHostDbWriter(
   } finally {
     await rm(requestPath, { force: true }).catch(() => undefined);
   }
-  // The helper wrote the rows, so the in-process change notification that
-  // `dbCreateTransferredThread` raises runs here instead.
+  // Notify in-process observers after the streaming Rust import commits.
   notifyProjectThreadDataChanged();
   return thread;
 }
@@ -454,8 +398,7 @@ export class ThreadTransferService {
   }
 
   private async describe(threadId: string): Promise<ThreadTransferResultOf<"describe">> {
-    const thread = requireThread(threadId);
-    const project = requireProject(thread.projectId);
+    const { thread, project } = await requireSource(threadId);
     const location = threadLocation(thread, project);
     const home = isHomeProjectId(project.id);
     const blocker: ThreadTransferBlocker | undefined =
@@ -496,12 +439,14 @@ export class ThreadTransferService {
   private async plan(
     command: Extract<ThreadTransferCommand, { kind: "plan" }>,
   ): Promise<ThreadTransferResultOf<"plan">> {
-    const requested = command.projectId ? dbGetProject(command.projectId) : undefined;
+    const requested = command.projectId
+      ? await readDatabaseAsync("project", [command.projectId])
+      : undefined;
     const projects = command.projectId
       ? requested
         ? [requested]
         : []
-      : dbGetProjects().slice(0, MAX_PLAN_PROJECTS);
+      : await readDatabaseAsync("projects", [MAX_PLAN_PROJECTS]);
     const probed = projects
       .filter((project) => !isHomeProjectId(project.id) && project.location.kind !== "wsl")
       .slice(0, MAX_PROBED_PROJECTS);
@@ -577,8 +522,7 @@ export class ThreadTransferService {
   private async stageExport(
     command: Extract<ThreadTransferCommand, { kind: "export" }>,
   ): Promise<ThreadTransferResultOf<"export">> {
-    const thread = requireThread(command.threadId);
-    const project = requireProject(thread.projectId);
+    const { thread, project } = await requireSource(command.threadId);
     const location = threadLocation(thread, project);
     const home = isHomeProjectId(project.id);
     if (thread.presentationMode !== "gui") throw blockerRefusals.not_chat();
@@ -812,7 +756,7 @@ export class ThreadTransferService {
   ): Promise<CommitResult> {
     const receipt = this.committed.get(command.transferId);
     if (receipt) return { ...receipt.result, replayed: true };
-    const existing = dbGetThread(command.threadId);
+    const existing = await readDatabaseAsync("thread", [command.threadId]);
     if (existing) {
       // A lost reply after a restart: the saved row proves this transfer committed.
       if (existing.forkedFrom?.transfer?.transferId !== command.transferId) {
@@ -894,15 +838,12 @@ export class ThreadTransferService {
     command: Extract<ThreadTransferCommand, { kind: "commit" }>,
     staged: StagedImport,
   ): Promise<CommitResult> {
-    const project = requireProject(command.projectId);
+    const project = await readDatabaseAsync("project", [command.projectId]);
+    if (!project) throw refusal("project_not_found", "remote.project.notFound", 404);
     const pkg = await openThreadTransferPackage(staged.packagePath);
     const { header } = pkg;
-    // The Rust writer streams the transcript straight into SQLite; the
-    // TypeScript parse below only runs when no helper binary is available.
+    // Resolve before attachment or Git side effects, even for a small transfer.
     const importTarget = hostDbWriterImportTarget();
-    const items = importTarget
-      ? undefined
-      : await parsePackagedItems(await pkg.readPart("items", MAX_ITEMS_JSON_BYTES), header);
     if (header.git && (isHomeProjectId(project.id) || project.location.kind === "wsl")) {
       throw refusal(
         project.location.kind === "wsl"
@@ -999,19 +940,13 @@ export class ThreadTransferService {
         createdAt: header.thread.createdAt,
         updatedAt: now,
       };
-      const created = importTarget
-        ? await importTransferredThreadWithHostDbWriter(
-            importTarget,
-            staged,
-            thread,
-            header,
-            movedPaths,
-          )
-        : await dbCreateTransferredThread({
-            thread,
-            items: rewriteAttachmentPaths(items ?? [], movedPaths),
-            turns: header.transcript.turns,
-          });
+      const created = await importTransferredThreadWithHostDbWriter(
+        importTarget,
+        staged,
+        thread,
+        header,
+        movedPaths,
+      );
       return {
         kind: "commit",
         thread: created,

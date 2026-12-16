@@ -1,9 +1,9 @@
+import { stageTestHookBinary } from "@/supervisor/agents/plugin/testHookBinary.testFixtures";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
-import { grokIntentFor } from "./intentMap";
 import {
   GLOBAL_HOOK_DIR_NAME,
   GLOBAL_HOOK_FILENAME,
@@ -40,35 +40,7 @@ afterEach(async () => {
   }
 });
 
-describe("grokIntentFor", () => {
-  it("maps Grok's registered lifecycle events to Poracode intents", () => {
-    expect(grokIntentFor("SessionStart", undefined)).toBe("session.started");
-    expect(grokIntentFor("UserPromptSubmit", undefined)).toBe("session.turn_started");
-    expect(grokIntentFor("Stop", undefined)).toBe("session.turn_finished");
-  });
-
-  it("accepts the snake_case form from the stdin payload's hookEventName", () => {
-    expect(grokIntentFor("", { hookEventName: "session_start" })).toBe("session.started");
-    expect(grokIntentFor("", { hookEventName: "user_prompt_submit" })).toBe("session.turn_started");
-    expect(grokIntentFor("", { hookEventName: "stop" })).toBe("session.turn_finished");
-  });
-
-  it("maps Notification → needs_approval only when the payload signals approval", () => {
-    expect(grokIntentFor("Notification", { type: "permissionRequest" })).toBe(
-      "session.needs_approval",
-    );
-    expect(grokIntentFor("Notification", { message: "Approval required" })).toBe(
-      "session.needs_approval",
-    );
-    expect(grokIntentFor("Notification", { type: "info", message: "hello" })).toBeUndefined();
-  });
-
-  it("returns undefined for unknown events", () => {
-    expect(grokIntentFor("PreToolUse", undefined)).toBeUndefined();
-    expect(grokIntentFor("Unknown", undefined)).toBeUndefined();
-    expect(grokIntentFor("", undefined)).toBeUndefined();
-  });
-});
+stageTestHookBinary();
 
 describe("renderGrokHookConfig", () => {
   it("emits Grok hook schema with all registered events", () => {

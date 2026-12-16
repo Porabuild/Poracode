@@ -2,6 +2,7 @@ import { existsSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync 
 import { appendFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { RemoteAuditLog as ManagedQueue } from "./auditLog";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   REMOTE_AUDIT_LOG_VERSION,
@@ -9,7 +10,7 @@ import {
   RemoteAuditLog,
   createRemoteAuditLog,
   remoteAuditLogPath,
-} from "./auditLog";
+} from "./auditLog.testFixtures";
 
 const tempDirs: string[] = [];
 
@@ -61,6 +62,59 @@ describe("RemoteAuditLog", () => {
         sessionId: "session-1",
       },
     ]);
+  });
+
+  it("dispatches queued records as one structured native batch", async () => {
+    const dir = createAuditDir();
+    const batches: unknown[][] = [];
+    const audit = new ManagedQueue(
+      remoteAuditLogPath(dir),
+      undefined,
+      async () => {
+        throw new Error("chunk writer should not be used for the native batch");
+      },
+      async (_path, events) => {
+        batches.push([...events]);
+      },
+    );
+    const first = {
+      v: REMOTE_AUDIT_LOG_VERSION,
+      at: "2026-09-18T00:00:00.000Z",
+      kind: "pair",
+    } as const;
+    const second = {
+      v: REMOTE_AUDIT_LOG_VERSION,
+      at: "2026-09-18T00:00:01.000Z",
+      kind: "revoke",
+    } as const;
+    audit.record(first);
+    audit.record(second);
+    await audit.flush();
+
+    expect(batches).toEqual([[first, second]]);
+  });
+
+  it("delivers every retained event and the drop count within native batch limits", async () => {
+    const sizes: number[] = [];
+    const records: string[] = [];
+    const audit = new ManagedQueue(
+      "unused",
+      undefined,
+      async () => {
+        throw new Error("unexpected file dispatch");
+      },
+      async (_path, events) => {
+        sizes.push(events.length);
+        for (const event of events) records.push(event.kind);
+      },
+    );
+    for (let n = 0; n <= REMOTE_AUDIT_QUEUE_LIMIT; n++) {
+      audit.record({ v: 1, at: "2026-09-18T00:00:00.000Z", kind: "pair" });
+    }
+    await audit.flush();
+    expect(Math.max(...sizes)).toBeLessThanOrEqual(REMOTE_AUDIT_QUEUE_LIMIT);
+    expect(records).toHaveLength(REMOTE_AUDIT_QUEUE_LIMIT + 1);
+    expect(records.at(-1)).toBe("audit_queue_dropped");
   });
 
   // POSIX-only: Windows does not honor the 0o600 mode bits (stat reports 0o666).

@@ -8,6 +8,7 @@ import {
   rmSync,
   statSync,
 } from "node:fs";
+import { randomUUID } from "node:crypto";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { nativeJsonMcpConfig } from "./jsonConfig";
@@ -29,7 +30,11 @@ function fixture(text?: string) {
     mkdirSync(join(root, "provider"));
     writeFileSync(config.path, text);
   }
-  return new NativeMcpInstallation(config, join(root, "app"));
+  return new NativeMcpInstallation(config, join(root, "app"), (parent) => {
+    const path = join(parent, `.poracode-private-${randomUUID()}.tmp`);
+    writeFileSync(path, "", { flag: "wx", mode: 0o600 });
+    return path;
+  });
 }
 describe("native configuration ownership", () => {
   it("inspection creates no provider or app files", () => {

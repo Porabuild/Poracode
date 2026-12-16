@@ -1,5 +1,6 @@
 import {
   remoteAccessScopesForPreset,
+  REMOTE_OPERATOR_SCOPES,
   type RemoteAccessScopePreset,
   type RemoteAccessScope,
   type RemoteAccessTokenResult,
@@ -7,7 +8,12 @@ import {
 } from "@/shared/remote";
 import { isBrowserExtensionReachableEndpoint } from "@/shared/chromeSidebarProtocol";
 import { buildPairingUrl, formatCertFingerprint } from "@/shared/remote/pairingUrl";
-import { RemoteHttpError, RefreshTokenReuseError, MANAGED_RENDERER_ACCESS_TTL_MS } from "./auth";
+import {
+  type IssuedPairingCredential,
+  RemoteHttpError,
+  RefreshTokenReuseError,
+  MANAGED_RENDERER_ACCESS_TTL_MS,
+} from "./auth";
 import { REMOTE_AUDIT_LOG_VERSION, type RemoteAuditEvent } from "./server/auditLog";
 import { requireRemoteAccessInfo, type RemoteAccessServerHost } from "./remoteAccessServerTypes";
 
@@ -35,47 +41,91 @@ export function recordAudit(
  * grant defaults to the operator preset (Gate 6 item 4.3); hosts offering a
  * read-only device pass `preset: "viewer"`.
  */
-export function issuePairingUrl(
+export async function issuePairingUrl(
   host: RemoteAccessServerHost,
   label?: string,
   options?: { readonly preset?: RemoteAccessScopePreset },
-): string {
-  const info = requireRemoteAccessInfo(host);
-  if (host.activePairingCredential) {
-    host.auth.revokePairingCredential(host.activePairingCredential);
+): Promise<string> {
+  return rotatePairing(host, label, options?.preset);
+}
+
+// Serialize the displayed QR only. A delayed automatic rotation must never
+// overwrite a newer, explicitly requested viewer credential.
+const rotations = new WeakMap<RemoteAccessServerHost, Promise<void>>();
+async function rotatePairing(
+  host: RemoteAccessServerHost,
+  label?: string,
+  preset?: RemoteAccessScopePreset,
+  consumed?: string,
+) {
+  const pending = rotations.get(host) ?? Promise.resolve();
+  const job = pending.then(async () => {
+    const info = requireRemoteAccessInfo(host);
+    if (consumed !== undefined && host.activePairingCredential !== consumed) return info.pairingUrl;
+    const issued = await issuePresetPairingCredential(host, label, preset);
+    const pairingUrl = mintPairingUrl(
+      host,
+      requireRemoteAccessInfo(host).httpBaseUrl,
+      issued.credential,
+    );
+    if (host.activePairingCredential)
+      host.auth.revokePairingCredential(host.activePairingCredential);
+    host.activePairingCredential = issued.credential;
+    host.info = {
+      ...requireRemoteAccessInfo(host),
+      pairingUrl,
+      pairingExpiresAt: issued.expiresAt,
+    };
+    notifyPairingChanged(host);
+    return pairingUrl;
+  });
+  const tail = job.then(
+    () => {},
+    () => {},
+  );
+  rotations.set(host, tail);
+  try {
+    return await job;
+  } finally {
+    if (rotations.get(host) === tail) rotations.delete(host);
   }
-  const issued = issuePresetPairingCredential(host, label, options?.preset);
-  host.activePairingCredential = issued.credential;
-  const pairingUrl = mintPairingUrl(host, info.httpBaseUrl, issued.credential);
-  host.info = { ...info, pairingUrl, pairingExpiresAt: issued.expiresAt };
-  notifyPairingChanged(host);
-  return pairingUrl;
 }
 
 /**
  * One-time local-control grants coexist without replacing the displayed QR.
  * Accepts the same scope presets as {@link issuePairingUrl}.
  */
-export function issueIndependentPairingUrl(
+export async function issueIndependentPairingUrl(
   host: RemoteAccessServerHost,
   label?: string,
   options?: { readonly preset?: RemoteAccessScopePreset },
-): string {
-  return issueIndependentPairingGrant(host, { ...options, ...(label ? { label } : {}) }).pairingUrl;
+): Promise<string> {
+  return (await mintIndependentPairingGrant(host, { ...options, ...(label ? { label } : {}) }))
+    .pairingUrl;
 }
 
-export function issueIndependentPairingGrant(
-  host: RemoteAccessServerHost,
-  input: {
-    readonly preset?: RemoteAccessScopePreset;
-    readonly scopes?: readonly RemoteAccessScope[];
-    readonly label?: string;
-    readonly ttlMs?: number;
-  },
-) {
+type GrantInput = {
+  readonly preset?: RemoteAccessScopePreset;
+  readonly scopes?: readonly RemoteAccessScope[];
+  readonly label?: string;
+  readonly ttlMs?: number;
+};
+export async function mintIndependentPairingGrant(host: RemoteAccessServerHost, input: GrantInput) {
+  requireRemoteAccessInfo(host);
+  const issued = await issuePresetPairingCredential(host, input.label, input.preset, input);
+  return independentGrant(host, issued);
+}
+
+/** Synchronous contract of the CLI web opener. */
+export function issueIndependentPairingGrant(host: RemoteAccessServerHost, input: GrantInput) {
   if (host.stopping) throw new Error("Remote access server is stopping.");
+  requireRemoteAccessInfo(host);
+  const issued = host.auth.issuePairingCredential(pairingOptions(input.label, input.preset, input));
+  auditPairing(host, issued, input.label, input.preset);
+  return independentGrant(host, issued);
+}
+function independentGrant(host: RemoteAccessServerHost, issued: IssuedPairingCredential) {
   const info = requireRemoteAccessInfo(host);
-  const issued = issuePresetPairingCredential(host, input.label, input.preset, input);
   return {
     id: issued.id,
     pairingUrl: mintPairingUrl(host, info.httpBaseUrl, issued.credential),
@@ -107,18 +157,14 @@ export function issueIndependentPairingGrant(
  * interface-specific binds), because the extension could never use it, and the credential
  * expires quickly since the sidebar exchanges it immediately.
  */
-export function mintLoopbackRendererCredential(
+export async function mintLoopbackRendererCredential(
   host: RemoteAccessServerHost,
   options?: { readonly browserExtension?: boolean },
-): {
-  endpoint: string;
-  pairingUrl: string;
-  expiresAt: string;
-} | null {
+) {
   if (host.stopping || !host.info) return null;
   const endpoint = host.info.loopbackHttpBaseUrl ?? host.info.localHttpBaseUrl;
   if (options?.browserExtension && !isBrowserExtensionReachableEndpoint(endpoint)) return null;
-  const issued = options?.browserExtension
+  const issued = await (options?.browserExtension
     ? issuePresetPairingCredential(host, "Browser extension", undefined, {
         ttlMs: BROWSER_EXTENSION_PAIRING_TTL_MS,
       })
@@ -131,7 +177,7 @@ export function mintLoopbackRendererCredential(
       issuePresetPairingCredential(host, "Managed renderer", undefined, {
         ephemeral: true,
         sessionTtlMs: MANAGED_RENDERER_ACCESS_TTL_MS,
-      });
+      }));
   return {
     endpoint,
     pairingUrl: mintDirectPairingUrl(host, endpoint, issued.credential),
@@ -156,25 +202,45 @@ function mintDirectPairingUrl(
 /** The sidebar redeems its credential within seconds of the bridge reply. */
 const BROWSER_EXTENSION_PAIRING_TTL_MS = 60_000;
 
-export function issuePresetPairingCredential(
-  host: RemoteAccessServerHost,
-  label: string | undefined,
+type InvitationOptions = GrantInput & {
+  readonly ephemeral?: boolean;
+  readonly sessionTtlMs?: number;
+};
+function pairingOptions(
+  label?: string,
   preset?: RemoteAccessScopePreset,
-  options?: {
-    readonly ttlMs?: number;
-    readonly scopes?: readonly RemoteAccessScope[];
-    readonly ephemeral?: boolean;
-    readonly sessionTtlMs?: number;
-  },
+  options?: InvitationOptions,
 ) {
-  const scopes = options?.scopes ?? (preset ? remoteAccessScopesForPreset(preset) : undefined);
-  const issued = host.auth.issuePairingCredential({
+  return {
     ...(label ? { label } : {}),
-    ...(scopes ? { scopes } : {}),
-    ...(options?.ttlMs ? { ttlMs: options.ttlMs } : {}),
+    scopes:
+      options?.scopes ?? (preset ? remoteAccessScopesForPreset(preset) : REMOTE_OPERATOR_SCOPES),
+    ...(options?.ttlMs !== undefined ? { ttlMs: options.ttlMs } : {}),
     ...(options?.ephemeral ? { ephemeral: true } : {}),
     ...(options?.sessionTtlMs !== undefined ? { sessionTtlMs: options.sessionTtlMs } : {}),
-  });
+  };
+}
+async function issuePresetPairingCredential(
+  host: RemoteAccessServerHost,
+  label?: string,
+  preset?: RemoteAccessScopePreset,
+  options?: InvitationOptions,
+) {
+  if (host.stopping) throw new Error("Remote access server is stopping.");
+  const issued = await host.auth.mintInvitation(pairingOptions(label, preset, options));
+  if (host.stopping || !host.info) {
+    host.auth.revokePairingCredential(issued.credential);
+    throw new Error("Remote access server stopped during pairing.");
+  }
+  auditPairing(host, issued, label, preset);
+  return issued;
+}
+function auditPairing(
+  host: RemoteAccessServerHost,
+  issued: IssuedPairingCredential,
+  label?: string,
+  preset?: RemoteAccessScopePreset,
+) {
   // Gate 6 item 4.7 (S7): every issued (or rotated) pairing credential is an
   // audited event. Revoked superseded credentials ride the same line.
   recordAudit(host, "pair", {
@@ -184,19 +250,18 @@ export function issuePresetPairingCredential(
       scopes: issued.scopes.join(" "),
     },
   });
-  return issued;
 }
 
-export function exchangePairingCredential(
+export async function exchangePairingCredential(
   host: RemoteAccessServerHost,
   input: RemoteTokenExchangePayload,
-): RemoteAccessTokenResult {
+): Promise<RemoteAccessTokenResult> {
   if (input.grantType === "refresh_token") {
     if (!input.refreshToken) {
       throw new RemoteHttpError("invalid_refresh_token", "Invalid refresh token.", 401);
     }
     try {
-      const refreshed = host.auth.refreshAccessToken({ refreshToken: input.refreshToken });
+      const refreshed = await host.auth.refreshAccessToken({ refreshToken: input.refreshToken });
       recordAudit(host, "token_exchange", {
         detail: {
           grant: "refresh_token",
@@ -211,7 +276,7 @@ export function exchangePairingCredential(
           detail: { grant: "refresh_token" },
         });
         try {
-          host.revokeAccessSession(error.sessionId);
+          await host.revokeAccessSession(error.sessionId);
         } catch (revocationError) {
           console.warn("[remote] failed to revoke reused refresh session:", revocationError);
         }
@@ -222,7 +287,7 @@ export function exchangePairingCredential(
   if (!input.credential) {
     throw new RemoteHttpError("invalid_pairing_token", "Invalid pairing token.", 401);
   }
-  const result = host.auth.exchangePairingCredential({
+  const result = await host.auth.exchangePairingCredential({
     credential: input.credential,
     ...(input.scopes ? { scopes: input.scopes } : {}),
     ...(input.client ? { client: input.client } : {}),
@@ -236,7 +301,14 @@ export function exchangePairingCredential(
     },
   });
   // Independent/managed grants do not consume the displayed Settings QR.
-  if (input.credential === host.activePairingCredential) issuePairingUrl(host, "Automatic pairing");
+  if (input.credential === host.activePairingCredential) {
+    // The exchange already committed. A failed replacement must not lose the new access token.
+    try {
+      await rotatePairing(host, "Automatic pairing", undefined, input.credential);
+    } catch (error) {
+      if (!host.stopping) console.warn("[remote] could not refresh displayed pairing", error);
+    }
+  }
   return result;
 }
 

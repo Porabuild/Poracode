@@ -14,7 +14,7 @@ import { createUsageProfileSourceReader } from "./usageProfileRegistry";
 import { UsageProfileCacheIdentities } from "./usageProfileCache";
 import type { UsageProfileCollector, UsageProfileSource } from "./usageProfileTypes";
 import { createLocalUsageCollectors, type LocalUsageCollector } from "./localUsageCollectors";
-import { createNodeUsageHost } from "./usageHost";
+import { createNativeUsageHost } from "./usageHost";
 import { readSupervisorSharedSettings } from "./supervisorSharedSettings";
 import { withMacKeychainAuthorizationRetry } from "./macKeychain";
 import { providerUsageResponse } from "./usageRingPresentation";
@@ -85,7 +85,7 @@ export interface UsageServiceOptions {
   cacheDir?: string;
   /** Shared settings file, read for the usage auto-refresh policy. Omitted in tests. */
   settingsPath?: string;
-  /** Injectable for tests; defaults to the Node fetch/credential host. */
+  /** Injectable for tests; defaults to the native HTTP and credential host. */
   host?: HostPort;
   /** Restrict the default provider set (tests / future config). */
   providerIds?: readonly string[];
@@ -144,7 +144,7 @@ export class UsageService {
   private stopped = false;
 
   constructor(private readonly options: UsageServiceOptions) {
-    this.host = options.host ?? createNodeUsageHost(options.cacheDir, options.settingsPath);
+    this.host = options.host ?? createNativeUsageHost(options.cacheDir, options.settingsPath);
     this.profileCacheIdentities = new UsageProfileCacheIdentities((id) => {
       this.snapshots.delete(id);
       this.rateLimitAttempts.delete(id);

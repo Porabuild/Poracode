@@ -16,12 +16,9 @@ import { describe, expect, it } from "vitest";
 import type { Project, Thread } from "@/shared/contracts";
 import { closeDatabase, getSqlite, initDatabase } from "@/host/db/connection";
 import { createClosedDatabaseTemplate } from "@/host/db/migratedDatabase.testFixtures";
-import {
-  dbGetThreads,
-  dbGetThreadSortOrder,
-  dbUpsertProject,
-  dbUpsertThread,
-} from "@/host/db/projectsThreads";
+import { dbGetThreads, dbGetThreadSortOrder } from "@/host/db/projectsThreads.testFixtures";
+import { dbUpsertThread } from "@/host/db/threadWrites.testFixtures";
+import { dbUpsertProject } from "@/host/db/projectWrites.testFixtures";
 import { nativeBindingEnv, testThread } from "@/host/db/runtimeItems.testFixtures";
 import { sortOrderForThread } from "@/host/remote/server/snapshots";
 import { measure, perfReps, report, sized } from "./benchUtil";

@@ -6,39 +6,48 @@ import type { RuntimeFenceToken } from "@/host/db/runtimePersistenceTypes";
 import type { RemoteServerContext } from "./context";
 import { SessionConfigInventory } from "./sessionConfigInventory";
 import { buildThreadSnapshot } from "./snapshots";
-import { dbGetThread, dbReadThreadRuntimeItems } from "@/host/db";
+import { dbGetThread } from "@/host/db/projectsThreads.testFixtures";
+import { dbReadThreadRuntimeItems } from "@/host/db/runtimeReferenceReads.testFixtures";
 
-const { MockPersistenceDegradedError, MockPersistenceContaminatedError, fence } = vi.hoisted(
-  () => ({
-    MockPersistenceDegradedError: class extends Error {
-      override name = "RuntimePersistenceDegradedError";
-      constructor(..._args: unknown[]) {
-        super("runtime persistence degraded");
-      }
-    },
-    MockPersistenceContaminatedError: class extends Error {
-      override name = "RuntimePersistenceContaminatedError";
-      constructor(..._args: unknown[]) {
-        super("runtime persistence contaminated");
-      }
-    },
-    fence: {
+const { MockPersistenceDegradedError, MockPersistenceContaminatedError, fence, dbMocks } =
+  vi.hoisted(() => {
+    const capturedFence = {
       /** Tests set this to force a non-committed fence outcome. */
       outcome: null as null | Record<string, unknown>,
       /** Committed rows at pin time; `beginRuntimeFence` snapshots this. */
       pinned: [] as unknown[],
       /** What the read behind the held fence sees. */
       captured: [] as unknown[],
-    },
-  }),
-);
+    };
+    return {
+      MockPersistenceDegradedError: class extends Error {
+        override name = "RuntimePersistenceDegradedError";
+        constructor(..._args: unknown[]) {
+          super("runtime persistence degraded");
+        }
+      },
+      MockPersistenceContaminatedError: class extends Error {
+        override name = "RuntimePersistenceContaminatedError";
+        constructor(..._args: unknown[]) {
+          super("runtime persistence contaminated");
+        }
+      },
+      fence: capturedFence,
+      dbMocks: {
+        dbGetThread: vi.fn<() => Thread | undefined>(),
+        dbReadThreadRuntimeItems: vi.fn<() => unknown[]>(() => capturedFence.captured),
+        dbGetThreadCompletedTurns: vi.fn<() => unknown[]>(() => []),
+        dbGetThreadContextUsage: vi.fn<() => null>(() => null),
+      },
+    };
+  });
 
 vi.mock("@/host/db", () => ({
-  dbGetThread: vi.fn<() => Thread | undefined>(),
-  dbReadThreadRuntimeItems: vi.fn<() => unknown[]>(() => fence.captured),
-  dbGetThreadCompletedTurns: vi.fn<() => unknown[]>(() => []),
-  dbGetThreadContextUsage: vi.fn<() => null>(() => null),
-  dbGetThreadTerminalScrollback: vi.fn<() => string>(() => "persisted history"),
+  dbGetThread: dbMocks.dbGetThread,
+  dbReadThreadRuntimeItems: dbMocks.dbReadThreadRuntimeItems,
+  dbGetThreadCompletedTurns: dbMocks.dbGetThreadCompletedTurns,
+  dbGetThreadContextUsage: dbMocks.dbGetThreadContextUsage,
+
   RuntimePersistenceDegradedError: MockPersistenceDegradedError,
   RuntimePersistenceContaminatedError: MockPersistenceContaminatedError,
   beginRuntimeFence: vi.fn<(threadId: string) => RuntimeFenceToken>((threadId) => {
@@ -56,7 +65,33 @@ vi.mock("@/host/db", () => ({
   releaseRuntimeFence: vi.fn<() => void>(),
 }));
 
-vi.mock("@/host/db/runtimeSnapshotRead", async () => import("./snapshotReads.testFixtures"));
+vi.mock("@/host/db/projectsThreads.testFixtures", () => ({
+  dbGetProjects: vi.fn<() => never[]>(() => []),
+  dbGetProject: vi.fn<() => null>(() => null),
+  dbGetState: vi.fn<() => null>(() => null),
+  dbFindProjectByLocation: vi.fn<() => null>(() => null),
+  dbGetThreads: vi.fn<() => Thread[]>(() => []),
+  dbGetThread: dbMocks.dbGetThread,
+  dbGetThreadsPage: vi.fn<() => { threads: Thread[]; nextCursor: null }>(() => ({
+    threads: [],
+    nextCursor: null,
+  })),
+}));
+
+vi.mock("@/host/db/runtimeReferenceReads.testFixtures", () => ({
+  dbGetThreadRuntimeItemCommitted: vi.fn<() => null>(() => null),
+  dbGetThreadRuntimeSummariesCommitted: vi.fn<() => Record<string, never>>(() => ({})),
+  dbReadThreadRuntimeItemsPage: vi.fn<() => null>(() => null),
+  dbReadThreadRuntimeItems: dbMocks.dbReadThreadRuntimeItems,
+  dbReadLatestThreadGoalItem: vi.fn<() => null>(() => null),
+  dbGetThreadCompletedTurns: dbMocks.dbGetThreadCompletedTurns,
+  dbGetThreadContextUsage: dbMocks.dbGetThreadContextUsage,
+}));
+
+vi.mock(
+  "@/host/db/runtimeSnapshotRead.testFixtures",
+  async () => import("./snapshotReads.testFixtures"),
+);
 
 const thread: Thread = {
   id: "snapshot-gui",
@@ -201,3 +236,11 @@ describe("GUI snapshot supervisor reads", () => {
     expect(snapshot.terminalSize).toBeUndefined();
   });
 });
+
+vi.mock("@/host/db/asyncReads", async () => ({
+  readDatabaseAsync: (await import("./snapshotReads.testFixtures")).readFixtureDatabaseAsync,
+}));
+
+vi.mock("@/host/db/terminalScrollback.testFixtures", () => ({
+  dbGetThreadTerminalScrollback: () => "persisted history",
+}));

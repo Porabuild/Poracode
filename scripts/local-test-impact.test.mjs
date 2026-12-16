@@ -767,10 +767,10 @@ await test("unknown workers, process fixtures, and unowned fixtures fall back to
 });
 
 await test("worker dependency closures propagate to the consumers that bundle them", () => {
-  const operations = planReal("src/host/db/databaseReadOperations.ts");
+  const operations = planReal("src/host/db/databaseReadOperations.testFixtures.ts");
   assert.equal(operations.mode, "related");
   for (const path of [
-    "src/host/db/databaseReadOperations.ts",
+    "src/host/db/databaseReadOperations.testFixtures.ts",
     "src/host/db/asyncReads.test.ts",
     "src/host/db/conversationSearch.test.ts",
   ]) {

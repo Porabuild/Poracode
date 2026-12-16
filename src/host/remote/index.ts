@@ -9,4 +9,3 @@ export * from "./portForward/portForwarding";
 export * from "./portForward/portProxy";
 export * from "./push";
 export * from "./pairingInfo";
-export * from "./staticClientApp";

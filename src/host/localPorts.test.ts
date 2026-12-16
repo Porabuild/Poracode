@@ -8,12 +8,12 @@ import {
   parseSsListeners,
 } from "./localPorts";
 
-const run = vi.hoisted(() => vi.fn<(...args: unknown[]) => Promise<{ stdout: string }>>());
+const run = vi.hoisted(() =>
+  vi.fn<(...args: unknown[]) => Promise<{ stdout: string; stderr?: string }>>(),
+);
 const readStat = vi.hoisted(() => vi.fn<() => Promise<string>>());
 vi.mock("node:fs/promises", () => ({ readFile: readStat }));
-vi.mock("node:child_process", () => ({
-  execFile: Object.assign(vi.fn(), { [Symbol.for("nodejs.util.promisify.custom")]: run }),
-}));
+vi.mock("@/shared/native/runNativeCommand", () => ({ runNativeCommand: run }));
 vi.mock("node:timers/promises", () => ({ setTimeout: async () => {} }));
 
 const originalPlatform = process.platform;
@@ -89,7 +89,7 @@ describe("local port inspection", () => {
     expect(run).toHaveBeenCalledWith(
       expect.stringMatching(/WindowsPowerShell.*powershell\.exe$/),
       expect.arrayContaining(["-NoProfile", "-NonInteractive"]),
-      expect.objectContaining({ windowsHide: true, timeout: 15_000 }),
+      expect.objectContaining({ timeout: 15_000, maxBuffer: 4 * 1024 * 1024 }),
     );
   });
 
@@ -161,6 +161,31 @@ describe("local port inspection", () => {
       ]);
     },
   );
+
+  it("treats only an empty lsof no-match exit as an empty snapshot", async () => {
+    Object.defineProperty(process, "platform", { value: "darwin" });
+    run.mockImplementation(async (command) => {
+      if (command === "lsof") {
+        throw Object.assign(new Error("lsof exited 1"), { code: 1, stdout: "", stderr: "" });
+      }
+      return { stdout: "", stderr: "" };
+    });
+    await expect(listLocalPorts()).resolves.toEqual({ ports: [] });
+  });
+
+  it("preserves lsof failures that include diagnostics", async () => {
+    Object.defineProperty(process, "platform", { value: "darwin" });
+    const failure = Object.assign(new Error("lsof failed"), {
+      code: 1,
+      stdout: "partial",
+      stderr: "permission denied",
+    });
+    run.mockImplementation(async (command) => {
+      if (command === "lsof") throw failure;
+      return { stdout: "", stderr: "" };
+    });
+    await expect(listLocalPorts()).rejects.toBe(failure);
+  });
 });
 
 describe("closing a local port", () => {
@@ -214,5 +239,21 @@ describe("closing a local port", () => {
     run.mockResolvedValue({ stdout: JSON.stringify([row]) });
     expect(await closeLocalPort(payload)).toEqual({ closed: false });
     expect(process.kill).toHaveBeenCalledExactlyOnceWith(pid, "SIGTERM");
+  });
+
+  it("handles ESRCH and EPERM races cleanly when signalling a listener owner", async () => {
+    vi.mocked(process.kill).mockImplementationOnce(() => {
+      throw Object.assign(new Error("no such process"), { code: "ESRCH" });
+    });
+    run
+      .mockResolvedValueOnce({ stdout: JSON.stringify([row]) })
+      .mockResolvedValueOnce({ stdout: "[]" });
+    expect(await closeLocalPort(payload)).toEqual({ closed: true });
+
+    vi.mocked(process.kill).mockImplementationOnce(() => {
+      throw Object.assign(new Error("operation not permitted"), { code: "EPERM" });
+    });
+    run.mockResolvedValueOnce({ stdout: JSON.stringify([row]) });
+    expect(await closeLocalPort(payload)).toEqual({ closed: false });
   });
 });

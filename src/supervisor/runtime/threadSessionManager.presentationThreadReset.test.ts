@@ -29,9 +29,15 @@ vi.mock("../agents/binaryResolver", async (importActual) => {
   };
 });
 
+vi.mock("../agents/base/processRuntime", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../agents/base/processRuntime")>()),
+  resolveExecutablePath: () => undefined,
+}));
+
 vi.mock("../agents/base", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../agents/base")>()),
   primeProjectShellEnv: async () => undefined,
+  resolveExecutablePath: () => undefined,
 }));
 
 import { SupervisorRuntime } from "../supervisorRuntime";

@@ -17,18 +17,20 @@ const GENERATED_UUID = expect.stringMatching(
 
 function makeDeps(overrides?: Partial<RemoteProjectCommandDeps>) {
   const projects: Project[] = [];
-  const upsertProject = vi.fn<RemoteProjectCommandDeps["upsertProject"]>((project) => {
+  const upsertProject = vi.fn<RemoteProjectCommandDeps["upsertProject"]>(async (project) => {
     projects.push(project);
+    return null;
   });
-  const deleteProject = vi.fn<RemoteProjectCommandDeps["deleteProject"]>((id) => {
+  const deleteProject = vi.fn<RemoteProjectCommandDeps["deleteProject"]>(async (id) => {
     const index = projects.findIndex((project) => project.id === id);
     if (index !== -1) projects.splice(index, 1);
   });
-  const updateProject = vi.fn<RemoteProjectCommandDeps["updateProject"]>((project) => {
+  const updateProject = vi.fn<RemoteProjectCommandDeps["updateProject"]>(async (project) => {
     const index = projects.findIndex((candidate) => candidate.id === project.id);
     if (index !== -1) projects[index] = project;
+    return project;
   });
-  const reorderProject = vi.fn<RemoteProjectCommandDeps["reorderProject"]>((input) => {
+  const reorderProject = vi.fn<RemoteProjectCommandDeps["reorderProject"]>(async (input) => {
     const ids = projects.map((project) => project.id);
     if (!ids.includes(input.projectId)) return { status: "project_missing" };
     if (input.projectId !== input.targetProjectId && !ids.includes(input.targetProjectId)) {
@@ -45,7 +47,7 @@ function makeDeps(overrides?: Partial<RemoteProjectCommandDeps>) {
     return { status: "applied", changed };
   });
   const setProjectWorkspace = vi.fn<RemoteProjectCommandDeps["setProjectWorkspace"]>(
-    (projectId, workspaceId) => {
+    async (projectId, workspaceId) => {
       const index = projects.findIndex((project) => project.id === projectId);
       if (index === -1) return false;
       const current = projects[index]!;
@@ -57,7 +59,7 @@ function makeDeps(overrides?: Partial<RemoteProjectCommandDeps>) {
     },
   );
   const setProjectLastDraftConfig = vi.fn<RemoteProjectCommandDeps["setProjectLastDraftConfig"]>(
-    (projectId, lastDraftConfig) => {
+    async (projectId, lastDraftConfig) => {
       const index = projects.findIndex((project) => project.id === projectId);
       if (index === -1) return false;
       const current = projects[index]!;
@@ -122,7 +124,7 @@ function setupProjectCommands(
   const { platform = "linux", clonePath = "/repos/cloned", threadIds = [] } = options;
   const projects: Project[] = [];
   const upsertProject: Parameters<RemoteProjectCommandDeps["upsertProject"]>[] = [];
-  const updateProject: Parameters<RemoteProjectCommandDeps["updateProject"]>[] = [];
+  const updateProject: [Project][] = [];
   const deleteProject: Parameters<RemoteProjectCommandDeps["deleteProject"]>[] = [];
   const closeThreadCalls: Parameters<RemoteProjectCommandDeps["closeThread"]>[] = [];
   const cloneRepoCalls: Parameters<RemoteProjectCommandDeps["cloneRepo"]>[] = [];
@@ -146,16 +148,18 @@ function setupProjectCommands(
         null
       );
     },
-    upsertProject: (project, sortOrder) => {
+    upsertProject: async (project, sortOrder) => {
       upsertProject.push([project, sortOrder]);
       projects.push(project);
+      return null;
     },
-    updateProject: (project) => {
+    updateProject: async (project) => {
       updateProject.push([project]);
       const index = projects.findIndex((candidate) => candidate.id === project.id);
       if (index !== -1) projects[index] = project;
+      return project;
     },
-    deleteProject: (projectId) => {
+    deleteProject: async (projectId) => {
       deleteProject.push([projectId]);
       const index = projects.findIndex((project) => project.id === projectId);
       if (index !== -1) projects.splice(index, 1);
@@ -214,11 +218,15 @@ describe("applyRemoteProjectCommand", () => {
   ] as const;
   for (const { platform, path, location } of nativeFolderInputs) {
     const input = JSON.stringify({ platform, path });
-    it(`registers native folders with a valid default label while retaining existing metadata: ${input}`, () => {
+    it(`registers native folders with a valid default label while retaining existing metadata: ${input}`, async () => {
       const f = setupProjectCommands({ platform });
-      const result = registerExistingProjectDirectory({ kind: "add-existing", path }, f.deps, {
-        resultMode: "bounded",
-      });
+      const result = await registerExistingProjectDirectory(
+        { kind: "add-existing", path },
+        f.deps,
+        {
+          resultMode: "bounded",
+        },
+      );
       const expectedProject = {
         id: GENERATED_UUID,
         name: "Project",
@@ -234,7 +242,7 @@ describe("applyRemoteProjectCommand", () => {
       expect(result.response.project?.id).toBe(f.projects[0]?.id);
       expect(f.catalogReads).toBe(0);
     });
-    it(`reuses a native folder row while retaining its label and scripts: ${input}`, () => {
+    it(`reuses a native folder row while retaining its label and scripts: ${input}`, async () => {
       const f = setupProjectCommands({ platform });
       const seeded: Project = {
         id: "native-folder-seeded",
@@ -244,9 +252,13 @@ describe("applyRemoteProjectCommand", () => {
         createdAt: "2026-01-01T00:00:00.000Z",
       };
       f.projects.push(seeded);
-      const result = registerExistingProjectDirectory({ kind: "add-existing", path }, f.deps, {
-        resultMode: "bounded",
-      });
+      const result = await registerExistingProjectDirectory(
+        { kind: "add-existing", path },
+        f.deps,
+        {
+          resultMode: "bounded",
+        },
+      );
       expect(result).toEqual({
         kind: "bounded",
         response: { ok: true, project: seeded, created: false },
@@ -837,6 +849,7 @@ describe("applyRemoteProjectCommand", () => {
         name: "Renamed",
         mcpServers: [expect.objectContaining({ id: "memory-id" })],
       }),
+      expect.objectContaining({ id: "p1", name: "App" }),
     );
   });
 
@@ -913,6 +926,7 @@ describe("applyRemoteProjectCommand", () => {
           expect.objectContaining({ id: "fresh-id" }),
         ],
       }),
+      expect.objectContaining({ id: "p1", name: "App" }),
     );
 
     // A marker with no stored source cannot define a new server's secret.
@@ -1013,7 +1027,10 @@ describe("applyRemoteProjectCommand", () => {
     const accepting = makeDeps();
     accepting.projects.push(baseProject);
     const order: string[] = [];
-    accepting.updateProject.mockImplementation(() => order.push("write"));
+    accepting.updateProject.mockImplementation(async (project) => {
+      order.push("write");
+      return project;
+    });
     await applyRemoteProjectCommand(
       { kind: "relocate", projectId: "p1", path: "/srv/app" },
       accepting.deps,
@@ -1063,7 +1080,7 @@ describe("applyRemoteProjectCommand", () => {
       removeProjectExperiments,
       listProjectThreadIds: () => ["t1"],
     });
-    deleteProject.mockImplementation((id) => {
+    deleteProject.mockImplementation(async (id) => {
       calls.push("delete-project");
       const index = projects.findIndex((project) => project.id === id);
       if (index !== -1) projects.splice(index, 1);

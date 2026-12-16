@@ -225,9 +225,8 @@ escape. Raw UTF-8 multi-byte sequences are preserved byte-for-byte; a serde or
 ### Latest-row selection
 
 This is the slice-1 `readStreamHighWater(executionGenerationId)` projection.
-Production reads every row for the execution with `ORDER BY rowid` and takes
-the last element (`src/host/db/terminalStreamLedgerStore.ts:108-116`). The
-shadow does the same: `SELECT ... ORDER BY rowid`, then keeps the last row seen
+Production selects the newest row with `ORDER BY rowid DESC LIMIT 1`
+in `native/hostdb-writer/src/writer/terminal_recovery.rs`. The shadow uses `SELECT ... ORDER BY rowid`, then keeps the last row seen
 per execution generation. Rows are emitted sorted by primary key, so the
 `latest` section is what proves the rowid choice. An execution generation with
 no ledger row has no `latest` line; absence means "no continuity claimed".

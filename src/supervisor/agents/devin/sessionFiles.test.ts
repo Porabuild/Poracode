@@ -12,11 +12,13 @@ vi.mock("node:fs/promises", async (importOriginal) => {
     writeFile: vi.fn<typeof original.writeFile>(original.writeFile),
   };
 });
-const state = vi.hoisted(() => ({ rows: [] as { id: string }[] }));
+const state = vi.hoisted(() => ({ rows: [] as string[], requests: [] as unknown[] }));
 vi.mock("node:fs", () => ({ existsSync: () => true }));
 vi.mock("../../runtime/sqliteRead", () => ({
-  withReadonlyDb: async (_path: string, fn: (db: unknown) => unknown) =>
-    fn({ prepare: () => ({ all: () => state.rows }) }),
+  readProviderStore: async (request: unknown) => {
+    state.requests.push(request);
+    return state.rows;
+  },
 }));
 vi.mock("../base", () => ({
   createKnownSessionRef: (providerSessionId: string) => ({ providerSessionId }),
@@ -37,11 +39,16 @@ const location = { kind: "posix" as const, path: "/project" };
 describe("Devin terminal session discovery", () => {
   it("returns only a newly created ID and releases snapshots after discovery", async () => {
     const discovery = createDevinSessionDiscovery();
-    state.rows = [{ id: "old" }];
+    state.rows = ["old"];
     const stop = discovery.prepare(location);
     await discovery.ready(location);
-    state.rows.push({ id: "new" });
+    state.rows.push("new");
     expect(await discovery.discover(location)).toEqual({ providerSessionId: "new" });
+    expect(state.requests).toContainEqual({
+      kind: "devinSessions",
+      path: expect.stringContaining("sessions.db"),
+      cwd: location.path,
+    });
     stop?.();
     expect(await discovery.discover(location)).toBeUndefined();
   });
@@ -50,17 +57,17 @@ describe("Devin terminal session discovery", () => {
     state.rows = [];
     const stopFirst = discovery.prepare(location);
     await discovery.ready(location);
-    state.rows.push({ id: "first" });
+    state.rows.push("first");
     const stopSecond = discovery.prepare(location);
     await discovery.ready(location);
-    state.rows.push({ id: "second" });
+    state.rows.push("second");
     expect(await discovery.discover(location)).toBeUndefined();
     stopFirst?.();
     expect(await discovery.discover(location)).toBeUndefined();
     stopSecond?.();
     discovery.prepare(location);
     await discovery.ready(location);
-    state.rows.push({ id: "third" });
+    state.rows.push("third");
     expect(await discovery.discover(location)).toEqual({ providerSessionId: "third" });
   });
   it("releases canceled launches before any watcher attaches", async () => {
@@ -71,7 +78,7 @@ describe("Devin terminal session discovery", () => {
     cancel?.();
     discovery.prepare(location);
     await discovery.ready(location);
-    state.rows = [{ id: "after-cancellation" }];
+    state.rows = ["after-cancellation"];
     expect(await discovery.discover(location)).toEqual({ providerSessionId: "after-cancellation" });
   });
   it("refuses ambiguous IDs without reading provider transcripts", async () => {
@@ -79,7 +86,7 @@ describe("Devin terminal session discovery", () => {
     state.rows = [];
     const stop = discovery.prepare(location);
     await discovery.ready(location);
-    state.rows = [{ id: "one" }, { id: "two" }];
+    state.rows = ["one", "two"];
     expect(await discovery.discover(location)).toBeUndefined();
     stop?.();
   });
@@ -93,7 +100,7 @@ describe("Devin terminal session discovery", () => {
     await base.ready(location);
     const stopProfile = profile.prepare(location);
     await profile.ready(location);
-    state.rows = [{ id: "a" }, { id: "b" }];
+    state.rows = ["a", "b"];
     expect(await base.discover(location)).toBeUndefined();
     expect(await profile.discover(location)).toBeUndefined();
     stopBase?.();
@@ -108,7 +115,7 @@ describe("Devin terminal session discovery", () => {
     const stopIsolated = isolated.prepare(location, { dataRoot: "/roots/owner-a/data" });
     await isolated.ready(location, { dataRoot: "/roots/owner-a/data" });
     // One new row appears per root: each discovery attributes its own ID.
-    state.rows = [{ id: "a" }];
+    state.rows = ["a"];
     expect(await isolated.discover(location, { dataRoot: "/roots/owner-a/data" })).toEqual({
       providerSessionId: "a",
     });
@@ -130,7 +137,7 @@ describe("SessionStart record attribution", () => {
     const other = createDevinSessionDiscovery();
     const stopOther = other.prepare(location);
     await other.ready(location);
-    state.rows = [{ id: "one" }, { id: "two" }];
+    state.rows = ["one", "two"];
     // ...but this launch's own SessionStart record is exact.
     await writeFile(recordPath, JSON.stringify({ session_id: "exact-slug", source: "startup" }));
     expect(await discovery.discover(location)).toEqual({ providerSessionId: "exact-slug" });
@@ -147,7 +154,7 @@ describe("SessionStart record attribution", () => {
     state.rows = [];
     const stop = discovery.prepare(location, undefined, recordPath);
     await discovery.ready(location);
-    state.rows = [{ id: "diffed" }];
+    state.rows = ["diffed"];
     expect(await discovery.discover(location)).toEqual({ providerSessionId: "diffed" });
     stop?.();
   });

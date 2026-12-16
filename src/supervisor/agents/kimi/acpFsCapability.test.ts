@@ -20,6 +20,16 @@ vi.mock("../acp", () => {
 vi.mock("./kimiTrust", () => ({
   ensureKimiWorkspaceTrust: vi.fn<() => Promise<void>>(async () => {}),
 }));
+vi.mock("../binaryResolver", async (importActual) => {
+  const actual = await importActual<typeof import("../binaryResolver")>();
+  return {
+    ...actual,
+    resolveAgentBinaryPath: (location: { kind: string }, binary: string) =>
+      location.kind === "windows" && process.platform !== "win32"
+        ? `C:\\bin\\${binary}.exe`
+        : actual.resolveAgentBinaryPath(location as never, binary),
+  };
+});
 
 import type { ProjectLocation, ResolvedMcpServer, ThreadConfig } from "@/shared/contracts";
 import { createAcpStructuredSession } from "../acp";

@@ -38,7 +38,6 @@ import type { ConfirmSupervisorSettingsEditsPayload } from "@/shared/ipc/procedu
 import { msg } from "@/shared/messages";
 import { poracodeBaseDirFromEnv, resolvePoracodePaths } from "@/shared/poracodePaths";
 import { getProjectFsPath, getWslLocationHostFsPath, joinProjectPosixPath } from "@/shared/wsl";
-import { prefetchNativeNodeRuntime } from "./runtime/prefetchNativeNode";
 import {
   setSessionFsBridgeClient,
   setWslProcessBridgeClient,
@@ -57,17 +56,23 @@ import { ForgeReviewService } from "./forges/service";
 import { ProjectWatcher } from "./projectWatcher";
 import { LanguageServerManager } from "./lsp";
 import { ProjectTreeService } from "./projectTree";
-import { WINDOWS_SHELL_AUTO } from "@/shared/settings";
+import { WINDOWS_SHELL_AUTO, type AvailableWindowsShell } from "@/shared/settings";
+import {
+  availableWindowsShellsSchema,
+  wslHostAccessSchema,
+  type NativeSkillFile,
+  type NativeSkillRootPage,
+} from "@/shared/supervisorNativeHostProtocol";
+import type { WorkflowDagValidationStage } from "./crossagentMcp/SubagentWorkflowManager";
 import {
   createWindowsPowerShellLaunchResolver,
-  detectWindowsShells,
   inferWindowsShellKind,
   selectWindowsShell,
   setWindowsPowerShellPreferenceResolver,
   type WindowsShellPreference,
 } from "./shellPreference";
 import { getWindowsSystemCommand } from "./agents/base/shellBasics";
-import { resolveExecutablePath, resolveExecutablePathAsync } from "./agents/base/processRuntime";
+import { resolveExecutablePath } from "./agents/base/processRuntime";
 import { AgentStatusService, detectWslAgentStatuses } from "./runtime/agentStatusService";
 import { createLocalUsageCollectors } from "./runtime/localUsageCollectors";
 import { UsageService } from "./runtime/usageService";
@@ -117,8 +122,10 @@ import { hookDebugEnvelope, isPoracodeHookDebug } from "./runtime/hookDebug";
 import { SupervisorSharedSettingsCache } from "./runtime/supervisorSharedSettings";
 import { WslBridgeServer } from "./wsl/bridge";
 import { WslBridgeClient } from "./wsl/bridge/client";
-import { WslfsClient, WslfsRoutingClient } from "./wsl/wslfs";
+import { WslfsClient } from "./wsl/wslfs";
 import { WslexecV2Client } from "./wsl/wslexec";
+import { WslCommandClient } from "./wsl/wslexec/commandClient";
+import { WslWatchClient } from "./wsl/wslexec/watchClient";
 import {
   WSL_RECOVERY_PROTOCOL_VERSION,
   readWslProcessStartTime,
@@ -137,7 +144,11 @@ import {
 import type { ControlledPtyExecution } from "./pty/managedPty";
 import type { WslexecReadoptResult } from "./wsl/wslexec/protocol";
 import { resolveWslHelpersDir } from "./wsl/wslDeploy";
-import { resolveWslHostAccess } from "./wsl/hostAccess";
+import {
+  resolveWslHostAccess,
+  type WslHostAccess,
+  type WslHostAccessProbe,
+} from "./wsl/hostAccess";
 import { disposeWslStagingService } from "./wsl/staging";
 import { McpOAuthService } from "./mcp/McpOAuthService";
 import { McpOAuthRelay } from "./mcp/McpOAuthRelay";
@@ -219,6 +230,12 @@ export interface SupervisorRuntimeOptions {
    */
   hostResourceAdmissionPolicy?(): HostResourceAdmissionPolicy;
   onExecutorConnectionLost?(): void;
+  listWslDistros?(): Promise<string[]>;
+  listAvailableWindowsShells?(): Promise<AvailableWindowsShell[]>;
+  probeWslHostAccess?(distro: string): Promise<WslHostAccess | null>;
+  scanSkillRootPage?(root: string, offset: number): Promise<NativeSkillRootPage>;
+  readSkillFile?(root: string, folderName: string): Promise<NativeSkillFile>;
+  validateWorkflowDag?(stages: WorkflowDagValidationStage[]): Promise<void>;
 }
 
 /**
@@ -233,6 +250,9 @@ export type SupervisorRuntimeEmit = (
 export class SupervisorRuntime {
   private executorService: ExecdExecutorService;
   private readonly onExecutorConnectionLost: (() => void) | undefined;
+  private readonly validateWorkflowDag: SupervisorRuntimeOptions["validateWorkflowDag"];
+  private readonly listAvailableWindowsShells: (() => Promise<AvailableWindowsShell[]>) | undefined;
+  private readonly probeWslHostAccess: WslHostAccessProbe | undefined;
   private readonly isDev = Boolean(process.env.VITE_DEV_SERVER_URL);
   private readonly baseDir: string;
   private readonly logsDir: string;
@@ -263,14 +283,13 @@ export class SupervisorRuntime {
   }
   readonly projectTreeService = new ProjectTreeService();
   private readonly adapters = new Map<AgentKind, AgentAdapter>();
-  private availableWindowsShellsCache:
-    | { shells: Awaited<ReturnType<typeof detectWindowsShells>>; ts: number }
-    | undefined;
-  private availableWindowsShellsInFlight:
-    | Promise<Awaited<ReturnType<typeof detectWindowsShells>>>
-    | undefined;
-  private resolveLaunchWindowsPowerShell =
-    createWindowsPowerShellLaunchResolver(resolveExecutablePath);
+  private availableWindowsShellsCache: { shells: AvailableWindowsShell[]; ts: number } | undefined;
+  private availableWindowsShellsInFlight: Promise<AvailableWindowsShell[]> | undefined;
+  private resolveLaunchWindowsPowerShell = createWindowsPowerShellLaunchResolver(
+    resolveExecutablePath,
+    undefined,
+    () => this.availableWindowsShellsCache?.shells ?? [],
+  );
   readonly agentStatusService: AgentStatusService;
   readonly usageService: UsageService;
   readonly agentRegistryService: AgentRegistryService;
@@ -302,7 +321,6 @@ export class SupervisorRuntime {
     disposed: "Supervisor exited before recording thread access",
   });
   private readonly disposeWslCredentialProjectScope: () => void;
-  private readonly disposeNativeRuntime: () => Promise<void>;
   private readonly disposeWindowsPowerShellPreference: () => void;
   private wslHookBridge: WslBridgeServer | undefined;
 
@@ -340,6 +358,8 @@ export class SupervisorRuntime {
   private wslBridgeClient: WslBridgeClient | undefined;
   private wslfsClient: WslfsClient | undefined;
   private wslexecClient: WslexecV2Client | undefined;
+  private wslCommandClient: WslCommandClient | undefined;
+  private wslWatchClient: WslWatchClient | undefined;
   private readonly wslPendingAdoptions = new Map<string, WslPendingAdoption>();
 
   constructor(
@@ -347,6 +367,9 @@ export class SupervisorRuntime {
     options: SupervisorRuntimeOptions = {},
   ) {
     this.onExecutorConnectionLost = options.onExecutorConnectionLost;
+    this.validateWorkflowDag = options.validateWorkflowDag;
+    this.listAvailableWindowsShells = options.listAvailableWindowsShells;
+    this.probeWslHostAccess = options.probeWslHostAccess;
     this.executorService = new ExecdExecutorService(
       () => resolveSupervisorExecdPath(),
       this.onExecutorConnectionLost,
@@ -360,10 +383,10 @@ export class SupervisorRuntime {
     this.baseDir = baseDir;
     this.mcpOAuthService = new McpOAuthService({ baseDir });
     this.mcpOAuthRelay = new McpOAuthRelay(this.mcpOAuthService, {
-      resolveHostAccess: (distro) => resolveWslHostAccess(distro),
+      resolveHostAccess: (distro) => this.resolveWslHostAccess(distro),
     });
     this.mcpAppsService = new McpAppsService({
-      resolveHostAccess: (distro) => resolveWslHostAccess(distro),
+      resolveHostAccess: (distro) => this.resolveWslHostAccess(distro),
     });
     this.mcpProbeService = new McpProbeService({
       applyAuthorization: (server) => this.pluginAccountService.applyAuthorizationToServer(server),
@@ -412,15 +435,10 @@ export class SupervisorRuntime {
       managedDirectory: join(paths.cacheDir, "hex-engine"),
     });
 
-    // Prefetch the native Node resolver so the login-shell probe runs in
-    // parallel with the rest of the supervisor boot. By the time providers'
-    // `installPlugin` calls `resolveInstallNodePath`, the shared promise is
-    // typically already settled. Failures surface as a single warn line.
-    this.disposeNativeRuntime = prefetchNativeNodeRuntime(baseDir);
-
     this.lspManager = new LanguageServerManager(emit);
     this.agentStatusService = new AgentStatusService({
       adapters: this.adapters,
+      ...(options.listWslDistros ? { listWslDistros: options.listWslDistros } : {}),
       settingsPath: this.settingsPath,
       statusCachePath: paths.statusCachePath,
       emit,
@@ -451,6 +469,8 @@ export class SupervisorRuntime {
     this.sessionImportService = new SessionImportService(this.adapters, emit);
     this.skillsService = new SkillsService({
       adapters: this.adapters,
+      ...(options.scanSkillRootPage ? { scanSkillRootPage: options.scanSkillRootPage } : {}),
+      ...(options.readSkillFile ? { readNativeSkillFile: options.readSkillFile } : {}),
       resolveAgentVersion: (kind, wslDistro) =>
         this.agentStatusService.getCachedVersion(kind, wslDistro),
       readInstalledPlugins: () => this.sharedSettingsCache.readFresh().installedPlugins,
@@ -462,9 +482,10 @@ export class SupervisorRuntime {
     // owns the singleton hook ingress; `startIngress()` is non-blocking — the
     // Electron window opens regardless of how long `listen()` takes.
     const runHookDispatch = (
-      envelope: import("@/shared/contracts").AgentEventEnvelope,
+      delivery: import("@/shared/contracts/agentEvent").AgentEventDelivery,
       source: "hook-ingress" | "wsl-bridge",
     ): void => {
+      const { envelope, change } = delivery;
       // Dev-only toggle: drop hook envelopes on the supervisor side so the UI
       // falls back to L2 (OSC 9;4 progress) without uninstalling the plugin
       // or touching the agent's settings. Install + `--settings <path>` +
@@ -482,10 +503,10 @@ export class SupervisorRuntime {
         return;
       }
       hookDebugEnvelope(source, envelope);
-      dispatchAgentEvent(envelope, {
+      dispatchAgentEvent(envelope, change, {
         lookupSession: (input) => this.threadSessionManager.findSessionForCliHookPlugin(input),
-        applyCliHookPluginState: (session, change) =>
-          this.threadSessionManager.applyCliHookPluginState(session, change),
+        applyCliHookPluginState: (session, stateChange) =>
+          this.threadSessionManager.applyCliHookPluginState(session, stateChange),
         onRoutedEvent: (session, env) =>
           this.threadSessionManager.noteCliHookPluginActivity(session, env),
         onUnroutable: (env) => {
@@ -503,8 +524,9 @@ export class SupervisorRuntime {
         },
       });
     };
-    const dispatchEnvelope = (envelope: import("@/shared/contracts").AgentEventEnvelope): void =>
-      runHookDispatch(envelope, "hook-ingress");
+    const dispatchEnvelope = (
+      delivery: import("@/shared/contracts/agentEvent").AgentEventDelivery,
+    ): void => runHookDispatch(delivery, "hook-ingress");
 
     this.nativeMcpSetupCoordinator = new NativeMcpSetupCoordinator(
       this.adapters,
@@ -527,14 +549,12 @@ export class SupervisorRuntime {
     // Construct the WSL hook bridge manager only when bundled helpers are
     // available. Plugins inside a WSL distro can't reach the host
     // `HookIngress` over WSL2 NAT loopback; the bridge stages and runs
-    // `bridge.mjs` inside the distro instead, sharing the supervisor's
+    // native hook bridge inside the distro instead, sharing the supervisor's
     // bearer secret + protocol version. Native (Windows / macOS / Linux)
     // spawns continue to use the HookIngress directly.
     if (process.platform === "win32" && resolveWslHelpersDir()) {
       const bridge = new WslBridgeServer({
-        onEvent: (envelope) => runHookDispatch(envelope, "wsl-bridge"),
-        onBridgeExit: (distro) => this._projectWatcher?.handleWslBridgeExit(distro),
-        onBridgeResume: (distro) => this._projectWatcher?.handleWslBridgeResume(distro),
+        onEvent: (delivery) => runHookDispatch(delivery, "wsl-bridge"),
         hasLiveSession: (distro) => this.hasLiveWslSession(distro),
         onError: (message, error) => {
           if (isPoracodeHookDebug()) {
@@ -561,7 +581,13 @@ export class SupervisorRuntime {
         },
       });
       this.wslexecClient = wslexecClient;
-      const client = new WslfsRoutingClient(bridge, wslfsClient);
+      const wslCommandClient = new WslCommandClient();
+      this.wslCommandClient = wslCommandClient;
+      const wslWatchClient = new WslWatchClient({
+        onError: (message, error) => console.warn(`[supervisor] WSL watch: ${message}`, error),
+      });
+      this.wslWatchClient = wslWatchClient;
+      const client = new WslBridgeClient(wslWatchClient, wslfsClient, wslCommandClient);
       this.wslBridgeClient = client;
       this.gitService.setWslClient(client);
       this.gitCheckpointService.setWslClient(client);
@@ -681,6 +707,12 @@ export class SupervisorRuntime {
           tags: [...tags],
         });
       },
+      validateWorkflowDag: (stages) => {
+        if (!this.validateWorkflowDag) {
+          throw new Error("Native workflow validation is unavailable");
+        }
+        return this.validateWorkflowDag(stages);
+      },
     });
     void this.crossagentMcpIngress.start().catch((error) => {
       console.warn("[supervisor] Crossagents MCP ingress failed to start:", error);
@@ -725,6 +757,7 @@ export class SupervisorRuntime {
       adapters: this.adapters,
       admission: this.hostResourceAdmission,
       resolveWindowsShell: (runtime) => this.resolveWindowsShell(runtime),
+      prepareWindowsShellResolution: () => this.prepareWindowsShellCatalog(),
       readHostDiagnostics: async (location, signal) => {
         signal.throwIfAborted();
         return this.lspManager.readDiagnostics(location);
@@ -756,7 +789,7 @@ export class SupervisorRuntime {
       },
       readDirtySetSnapshot: (location) => readDirtySetSnapshot(location, this.wslBridgeClient),
       wslHostAccess: {
-        resolveHostAccess: (distro) => resolveWslHostAccess(distro),
+        resolveHostAccess: (distro) => this.resolveWslHostAccess(distro),
       },
       applyMcpServerAuthorization: async (servers, location, { defer }) => {
         if (!defer) return this.pluginAccountService.applyAuthorization(servers);
@@ -855,8 +888,9 @@ export class SupervisorRuntime {
     // The usage credential WSL fallback boots every installed distro (and
     // keeps its VM alive via the resident bridge) just to look for tokens.
     // Restrict it to live WSL sessions so idle projects can release their bridge.
-    this.disposeWslCredentialProjectScope = setWslCredentialProjectScope(() =>
-      this.hasLiveWslSession(),
+    this.disposeWslCredentialProjectScope = setWslCredentialProjectScope(
+      () => this.hasLiveWslSession(),
+      options.listWslDistros,
     );
     this.usageService = new UsageService({
       collectionEnabled: isUsageCollectionEnabled(),
@@ -919,6 +953,13 @@ export class SupervisorRuntime {
 
   getAvailableWindowsShells() {
     return process.platform === "win32" ? this.getCachedAvailableWindowsShells() : [];
+  }
+
+  private resolveWslHostAccess(distro: string): Promise<WslHostAccess | undefined> {
+    return resolveWslHostAccess(distro, async (name) => {
+      if (!this.probeWslHostAccess) return undefined;
+      return wslHostAccessSchema.nullable().parse(await this.probeWslHostAccess(name)) ?? undefined;
+    });
   }
 
   /**
@@ -1050,10 +1091,13 @@ export class SupervisorRuntime {
     }
     if (this.availableWindowsShellsInFlight) return this.availableWindowsShellsInFlight;
     const pending = (async () => {
-      const shells = await detectWindowsShells(resolveExecutablePathAsync);
+      const shells = availableWindowsShellsSchema.parse(await this.listAvailableWindowsShells?.());
       this.availableWindowsShellsCache = { shells, ts: Date.now() };
-      this.resolveLaunchWindowsPowerShell =
-        createWindowsPowerShellLaunchResolver(resolveExecutablePath);
+      this.resolveLaunchWindowsPowerShell = createWindowsPowerShellLaunchResolver(
+        resolveExecutablePath,
+        undefined,
+        () => this.availableWindowsShellsCache?.shells ?? [],
+      );
       return shells;
     })();
     this.availableWindowsShellsInFlight = pending;
@@ -1061,6 +1105,17 @@ export class SupervisorRuntime {
       return await pending;
     } finally {
       this.availableWindowsShellsInFlight = undefined;
+    }
+  }
+
+  private async prepareWindowsShellCatalog(): Promise<void> {
+    if (process.platform !== "win32" || !this.listAvailableWindowsShells) return;
+    try {
+      await this.getCachedAvailableWindowsShells();
+    } catch (error) {
+      // Launch resolution remains synchronous. If native discovery is
+      // unavailable, retain the PATH/filesystem fallbacks and continue.
+      console.warn("[supervisor] native Windows shell discovery failed:", error);
     }
   }
 
@@ -2066,7 +2121,6 @@ export class SupervisorRuntime {
 
   async disposeAsync(): Promise<void> {
     await joinRuntimeShutdown([
-      () => this.disposeNativeRuntime(),
       () => retireMacKeychainCommands(),
       () => this.agentRegistryService.disposeAcpAuthentications(),
       () => this.mcpOAuthRelay.dispose(),
@@ -2158,6 +2212,8 @@ export class SupervisorRuntime {
         // wslexec v2 detachment: end the launcher channel and leave the
         // long-lived daemon (and its executions) to a future attach.
         await attempt("WSL execution client dispose failed", () => this.wslexecClient?.dispose());
+        await attempt("WSL command client dispose failed", () => this.wslCommandClient?.dispose());
+        await attempt("WSL watch client dispose failed", () => this.wslWatchClient?.dispose());
         await attempt("Git execution worker dispose failed", () => disposeGitExecWorker());
         await attempt("native Git helper dispose failed", () => disposeNativeGitHelper());
         await attempt("provider shutdown failed", async () => {

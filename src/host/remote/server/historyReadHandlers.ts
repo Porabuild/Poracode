@@ -1,5 +1,5 @@
+import { readDatabaseAsync } from "@/host/db/asyncReads";
 import { isThreadTurnActive } from "@/shared/contracts";
-import { dbGetThread } from "@/host/db/projectsThreads";
 import {
   CATALOG_READS_CAPABILITY,
   HistoryCursorError,
@@ -167,7 +167,7 @@ export async function handleBoundedThreadHistoryItems(call: HttpRouteCall): Prom
   const targetTimelineEntryCount = parseTargetTimelineEntryCount(
     url.searchParams.get("targetTimelineEntryCount"),
   );
-  const threadRow = dbGetThread(threadId);
+  const threadRow = await readDatabaseAsync("thread", [threadId]);
   const threadTurnActive = threadRow
     ? isThreadTurnActive(ctx.threadLiveReadState.projectSnapshotRuntime(threadRow).thread.status)
     : undefined;

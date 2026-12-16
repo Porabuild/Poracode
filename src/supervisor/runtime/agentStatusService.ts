@@ -3,10 +3,8 @@ import {
   decodeAgentStatusCache,
   STATUS_CACHE_VERSION,
 } from "@/shared/agentStatusCache";
-import { execFile } from "node:child_process";
 import { readFile, stat, unlink } from "node:fs/promises";
 import { writeFileAtomicAsync } from "@/shared/atomicFileAsync";
-import { promisify } from "node:util";
 import {
   type AgentCapability,
   type AgentKind,
@@ -24,9 +22,8 @@ import type { SupervisorEvent } from "@/shared/ipc";
 import { effectiveAgentSettings, effectiveDisabledAgents } from "@/shared/machineSettings";
 import { localMachineKey, type AgentEnv } from "@/shared/machines";
 import { normalizeSharedSettings } from "@/shared/settings";
-import { isInternalWslDistro } from "@/shared/wsl";
+import { wslDistroNamesSchema } from "@/shared/supervisorNativeHostProtocol";
 import {
-  getWindowsSystemCommand,
   invalidateExecutablePathCache,
   primeExecutablePathCache,
   type AgentAdapter,
@@ -42,8 +39,6 @@ import {
 import { readSupervisorSharedSettings } from "./supervisorSharedSettings";
 
 import { AgentDiscoveryCancelledError, runAbortableDetection } from "./agentDetectionCancellation";
-
-const execFileAsync = promisify(execFile);
 
 /**
  * Cache version history (the codec/version live in shared/agentStatusCache.ts).
@@ -167,7 +162,6 @@ const execFileAsync = promisify(execFile);
 // v69 re-probes Devin so cached statuses gain the `/goal <objective>` thread-title command.
 // v70 re-probes Claude so cached statuses default to the 400k context window, not 1M.
 const WSL_AGENT_DETECTION_TIMEOUT_MS = 60_000;
-const WSL_LXSS_REGISTRY_KEY = "HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Lxss";
 
 /**
  * The automatic startup sweep is the only discovery run that happens without a
@@ -304,24 +298,13 @@ export interface AgentStatusServiceOptions {
   onStartupDetectionComplete?: (statuses: DetectionResults) => void;
   /** Repair recorded WSL installations only when detection actually probes their distro. */
   prepareWslEnvironment?: (distro: string) => Promise<void>;
+  /** Query the active host's current-user registry view. */
+  listWslDistros?(): Promise<unknown>;
 }
 
 interface DetectionResults {
   windows: AgentStatus[];
   wsl: AgentStatus[];
-}
-
-export function parseWslRegistryDistributionNames(stdout: string): string[] {
-  const names: string[] = [];
-  const seen = new Set<string>();
-  for (const line of stdout.split(/\r?\n/g)) {
-    const match = line.match(/^\s*DistributionName\s+REG_\w+\s+(.+?)\s*$/u);
-    const name = match?.[1]?.trim();
-    if (!name || isInternalWslDistro(name) || seen.has(name)) continue;
-    seen.add(name);
-    names.push(name);
-  }
-  return names;
 }
 
 const WSL_DISTRO_CACHE_TTL_MS = 30_000;
@@ -343,6 +326,7 @@ export class AgentStatusService {
   private startupBinaryVersionsLoading: Promise<void> | null = null;
   private pendingWslDistroList: Promise<string[]> | undefined;
   private wslDistroCache: { value: string[]; expiresAt: number } | undefined;
+  private readonly readWslDistros: () => Promise<unknown>;
 
   private cacheText: string | undefined;
   /** Retained upgrade rows can be valid without forming a complete inventory. */
@@ -354,6 +338,12 @@ export class AgentStatusService {
   readonly ready: Promise<void>;
 
   constructor(private readonly options: AgentStatusServiceOptions) {
+    this.readWslDistros =
+      options.listWslDistros ??
+      (() =>
+        process.platform === "win32"
+          ? Promise.reject(new Error("Native WSL discovery is unavailable."))
+          : Promise.resolve([]));
     const generation = this.cacheGeneration;
     this.ready = readFile(options.statusCachePath, "utf8")
       .then((text) => {
@@ -389,22 +379,10 @@ export class AgentStatusService {
       return [...(await this.pendingWslDistroList)];
     }
 
-    const startedAt = now;
     const pending = (async () => {
       try {
-        const { stdout } = await execFileAsync(
-          getWindowsSystemCommand("reg.exe"),
-          ["query", WSL_LXSS_REGISTRY_KEY, "/s", "/v", "DistributionName"],
-          {
-            encoding: "utf8",
-            windowsHide: true,
-            timeout: 5_000,
-          },
-        );
-        console.log(`[supervisor] listWslDistros: ${Date.now() - startedAt}ms`);
-        return parseWslRegistryDistributionNames(stdout ?? "");
+        return wslDistroNamesSchema.parse(await this.readWslDistros());
       } catch {
-        console.log(`[supervisor] listWslDistros: failed (${Date.now() - startedAt}ms)`);
         return [];
       }
     })();

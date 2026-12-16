@@ -10,7 +10,7 @@ import { PrincipalOverloadError } from "./principalAdmission";
 import {
   buildTerminalWatchResultMessage,
   composeTerminalBaselineStream,
-  composeTerminalWatchReadyResult,
+  readyResultFromSnapshot,
   forbiddenWatchResult,
   isSupportedTerminalCursorSyncVersion,
   notFoundWatchResult,
@@ -151,7 +151,12 @@ export async function handleReliableTerminalWatch(
     const snapshot = await ctx.options.callSupervisor("readTerminalSnapshot", {
       threadId: terminalId,
     });
-    result = composeTerminalWatchReadyResult(snapshot, terminalId) ?? notFoundWatchResult();
+    if (!stillCurrent()) return;
+    if (snapshot) result = readyResultFromSnapshot(snapshot);
+    else if (ctx.options.readTerminalBaseline) {
+      const persisted = await ctx.options.readTerminalBaseline(terminalId);
+      result = persisted ? readyResultFromSnapshot(persisted) : notFoundWatchResult();
+    } else result = unavailableWatchResult();
   } catch {
     result = unavailableWatchResult();
   }

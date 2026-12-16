@@ -1,33 +1,15 @@
-import {
-  dbDeleteSchedule,
-  dbGetSchedule,
-  dbGetSchedules,
-  dbListScheduleRuns,
-  dbGetScheduleRun,
-  dbListScheduleRunInbox,
-  dbGetUnreadScheduleRunCount,
-  dbUpdateScheduleRunState,
-  dbPatchScheduleRuntime,
-  dbUpsertSchedule,
-} from "@/host/db";
+import { nativeTimer } from "./nativeTimer";
+import { nativeSchedules } from "@/host/db/scheduleRuns";
 import type { ScheduleRunContext, ScheduleTaskRunner } from "./types";
 import type { ScheduledTask } from "@/shared/contracts";
 import { ScheduleService } from "./ScheduleService";
-import {
-  assertScheduleStoredSelectionReplaceable,
-  createRoutedScheduleStore,
-  routeScheduleRunState,
-} from "./writeRouting";
+import { createRoutedScheduleStore } from "./writeRouting";
 
 export interface DeviceScheduleServiceOptions {
   /** Executes one due/manual run and resolves with its quick-glance summary. */
   runTask: ScheduleTaskRunner;
   cancelRun?: (runId: string) => boolean;
   recordSkipped?: (task: ScheduledTask, context: ScheduleRunContext) => void;
-  onRetryingRun?: (runId: string) => void;
-  onRetryWaitFinished?: (runId: string, continuing: boolean) => void;
-  /** Marks a schedule's dangling run rows interrupted after a restart. */
-  onStartupInterrupted?: (scheduleId: string) => void;
   /** Report one failed background task without stopping healthy siblings. */
   onError?: (scheduleId: string, error: unknown) => void;
 }
@@ -35,37 +17,29 @@ export interface DeviceScheduleServiceOptions {
 export function createDeviceScheduleService(
   options: DeviceScheduleServiceOptions,
 ): ScheduleService {
+  const ledger = nativeSchedules();
+  const timer = nativeTimer();
   return new ScheduleService({
-    store: createRoutedScheduleStore(
-      {
-        list: dbGetSchedules,
-        get: dbGetSchedule,
-        upsert: dbUpsertSchedule,
-        patchRuntime: dbPatchScheduleRuntime,
-        delete: dbDeleteSchedule,
-      },
-      {
-        reportError: (scheduleId, error) => options.onError?.(scheduleId, error),
-        assertReplaceable: (task) => assertScheduleStoredSelectionReplaceable(task.id),
-      },
-    ),
+    store: createRoutedScheduleStore(timer, {
+      commit: timer.commit,
+      storedConfig: timer.storedConfig,
+      reportError: (id, error) => options.onError?.(id, error),
+    }),
+    prepare: timer.prepare,
+    admitExecution: timer.admit,
     runTask: options.runTask,
-    listRuns: dbListScheduleRuns,
-    getRun: dbGetScheduleRun,
-    listInbox: dbListScheduleRunInbox,
-    unreadCount: dbGetUnreadScheduleRunCount,
-    updateRunState: (payload) =>
-      routeScheduleRunState(payload, {
-        fallback: () => dbUpdateScheduleRunState(payload),
-        current: () => dbGetScheduleRun(payload.id),
-        now: () => new Date().toISOString(),
-        reportError: (scheduleId, error) => options.onError?.(scheduleId, error),
-      }),
+    listTasks: ledger.list,
+    listRuns: ledger.history,
+    getRun: ledger.getRun,
+    listInbox: ledger.inbox,
+    snapshot: ledger.snapshot,
+    updateRunState: ledger.updateRunState,
+    onStartupInterrupted: (id) => ledger.interrupt(id, new Date().toISOString()),
+    onRetryingRun: (id) => ledger.transitionRetry(id, "retry-pending"),
+    onRetryWaitFinished: (id, continuing) =>
+      ledger.transitionRetry(id, continuing ? "retry-attempt" : "retry-cancelled"),
     ...(options.cancelRun ? { cancelRun: options.cancelRun } : {}),
     ...(options.recordSkipped ? { recordSkipped: options.recordSkipped } : {}),
-    ...(options.onRetryingRun ? { onRetryingRun: options.onRetryingRun } : {}),
-    ...(options.onRetryWaitFinished ? { onRetryWaitFinished: options.onRetryWaitFinished } : {}),
-    ...(options.onStartupInterrupted ? { onStartupInterrupted: options.onStartupInterrupted } : {}),
     ...(options.onError ? { onError: options.onError } : {}),
   });
 }

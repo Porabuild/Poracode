@@ -48,12 +48,6 @@ export const spec = {
   cargoProfile: (options) => (options.dev ? "dev" : "release"),
   resourcesRoot: (options) =>
     join(repoRoot, "resources", options.dev ? "computer-use-helper-dev" : "computer-use-helper"),
-  allowMissing: () =>
-    /^(1|true|yes)$/i.test(process.env.PORACODE_ALLOW_MISSING_COMPUTER_USE_HELPER ?? ""),
-  missingToolMessage: (platform) =>
-    platform === "linux"
-      ? "Rust cargo/rustup is unavailable; computer use will be unavailable on Linux"
-      : "Rust cargo/rustup is unavailable; computer use will use the legacy foreground driver",
   expectedVersion: () => expectedProtocolVersion,
   validateHello(parsed, path, expectedVersion) {
     if (

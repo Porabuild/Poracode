@@ -105,6 +105,46 @@ pub struct AgentCapabilities {
     /// MCP transports the agent accepts.
     #[serde(default)]
     pub mcp_capabilities: McpCapabilities,
+    /// Session lifecycle capabilities (`resume`, `close`, ...).
+    #[serde(default)]
+    pub session_capabilities: SessionCapabilities,
+}
+
+/// Session lifecycle capabilities advertised during `initialize`.
+#[derive(Clone, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SessionCapabilities {
+    /// Present (non-null) when `session/resume` is supported.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub resume: Option<Value>,
+    /// Present (non-null) when `session/close` is supported.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub close: Option<Value>,
+}
+
+impl SessionCapabilities {
+    /// Whether the agent advertises `session/resume`.
+    pub fn supports_resume(&self) -> bool {
+        self.resume.as_ref().is_some_and(|value| !value.is_null())
+    }
+
+    /// Whether the agent advertises `session/close`.
+    pub fn supports_close(&self) -> bool {
+        self.close.as_ref().is_some_and(|value| !value.is_null())
+    }
+}
+
+/// Result of opening, loading, or resuming an ACP session.
+#[derive(Clone, Debug, PartialEq)]
+pub struct SessionOpenOutcome {
+    /// Active session id (from the response or the requested id on load/resume).
+    pub session_id: String,
+    /// Agent modes state, when reported.
+    pub modes: Option<Value>,
+    /// Agent config options, when reported.
+    pub config_options: Option<Value>,
+    /// Raw JSON-RPC result object.
+    pub raw: Value,
 }
 
 /// Prompt content kinds the agent accepts.
@@ -612,6 +652,127 @@ impl<R: Read, W: Write> AcpClient<R, W> {
         Ok(response.session_id)
     }
 
+    /// Load an existing ACP session (`session/load`), dispatching replay
+    /// `session/update` notifications to `on_update`.
+    pub fn session_load(
+        &mut self,
+        session_id: &str,
+        cwd: &str,
+        mcp_servers: &[McpServer],
+        on_update: &mut dyn FnMut(&SessionUpdate),
+    ) -> Result<SessionOpenOutcome, AcpClientError> {
+        let mut handler = NoopHandler;
+        self.session_load_with_handler(session_id, cwd, mcp_servers, on_update, &mut handler)
+    }
+
+    /// Load an existing ACP session (`session/load`) while dispatching replay
+    /// updates and any agent-initiated client requests.
+    pub fn session_load_with_handler(
+        &mut self,
+        session_id: &str,
+        cwd: &str,
+        mcp_servers: &[McpServer],
+        on_update: &mut dyn FnMut(&SessionUpdate),
+        handler: &mut dyn AcpClientHandler,
+    ) -> Result<SessionOpenOutcome, AcpClientError> {
+        self.open_existing_session(
+            "session/load",
+            session_id,
+            cwd,
+            mcp_servers,
+            on_update,
+            handler,
+        )
+    }
+
+    /// Resume an existing ACP session (`session/resume`), dispatching any
+    /// `session/update` notifications to `on_update`.
+    pub fn session_resume(
+        &mut self,
+        session_id: &str,
+        cwd: &str,
+        mcp_servers: &[McpServer],
+        on_update: &mut dyn FnMut(&SessionUpdate),
+    ) -> Result<SessionOpenOutcome, AcpClientError> {
+        let mut handler = NoopHandler;
+        self.session_resume_with_handler(session_id, cwd, mcp_servers, on_update, &mut handler)
+    }
+
+    /// Resume an existing ACP session (`session/resume`) while dispatching
+    /// updates and any agent-initiated client requests.
+    pub fn session_resume_with_handler(
+        &mut self,
+        session_id: &str,
+        cwd: &str,
+        mcp_servers: &[McpServer],
+        on_update: &mut dyn FnMut(&SessionUpdate),
+        handler: &mut dyn AcpClientHandler,
+    ) -> Result<SessionOpenOutcome, AcpClientError> {
+        self.open_existing_session(
+            "session/resume",
+            session_id,
+            cwd,
+            mcp_servers,
+            on_update,
+            handler,
+        )
+    }
+
+    /// Close a session (`session/close`) on a shared agent process.
+    pub fn session_close(&mut self, session_id: &str) -> Result<(), AcpClientError> {
+        ensure_session_id(session_id)?;
+        self.request("session/close", json!({ "sessionId": session_id }))?;
+        Ok(())
+    }
+
+    fn open_existing_session(
+        &mut self,
+        method: &str,
+        session_id: &str,
+        cwd: &str,
+        mcp_servers: &[McpServer],
+        on_update: &mut dyn FnMut(&SessionUpdate),
+        handler: &mut dyn AcpClientHandler,
+    ) -> Result<SessionOpenOutcome, AcpClientError> {
+        ensure_session_id(session_id)?;
+        if cwd.is_empty() {
+            return Err(AcpClientError::InvalidMessage(
+                "session cwd must not be empty".to_owned(),
+            ));
+        }
+        let params = json!({
+            "sessionId": session_id,
+            "cwd": cwd,
+            "mcpServers": mcp_servers
+        });
+        let result = self.request_streaming_with_handler(method, params, on_update, handler)?;
+        let object = result.as_object().ok_or_else(|| {
+            AcpClientError::InvalidMessage(format!(
+                "invalid ACP {method} response: expected object"
+            ))
+        })?;
+        let resolved_id = match object.get("sessionId") {
+            Some(value) => {
+                let id = value.as_str().ok_or_else(|| {
+                    AcpClientError::InvalidMessage(format!(
+                        "invalid ACP {method} response: sessionId must be a string"
+                    ))
+                })?;
+                if id.is_empty() {
+                    return Err(AcpClientError::EmptySessionId);
+                }
+                id.to_owned()
+            }
+            None => session_id.to_owned(),
+        };
+        Ok(SessionOpenOutcome {
+            session_id: resolved_id,
+            modes: object.get("modes").cloned(),
+            config_options: object.get("configOptions").cloned(),
+            raw: result,
+        })
+    }
+
     /// Send one prompt turn, dispatching `session/update` notifications to
     /// `on_update` until the agent returns the turn response.
     ///
@@ -872,6 +1033,166 @@ impl Drop for AcpProcess {
     }
 }
 
+/// Run the native ACP provider transport selected by hostd's dedicated mode.
+/// The transport owns one provider child and validates its JSONL stdio.
+pub fn serve_acp_transport() -> io::Result<()> {
+    crate::provider_transport::serve_provider_transport("acp")
+}
+
+/// Restore the optional-field tolerance of ACP 1.x before the 2.x SDK schema
+/// sees incoming client requests. Returns true when the JSON value changed.
+pub fn normalize_legacy_client_request(message: &mut Value) -> bool {
+    let Some(envelope) = message.as_object_mut() else {
+        return false;
+    };
+    if !envelope.contains_key("id") || !envelope.contains_key("params") {
+        return false;
+    }
+    let Some(method) = envelope
+        .get("method")
+        .and_then(Value::as_str)
+        .map(str::to_owned)
+    else {
+        return false;
+    };
+    let Some(params) = envelope.get_mut("params").and_then(Value::as_object_mut) else {
+        return false;
+    };
+    let mut changed = false;
+    match method.as_str() {
+        "fs/read_text_file" => {
+            for key in ["line", "limit"] {
+                if params
+                    .get(key)
+                    .is_some_and(|value| !value.is_null() && !is_js_uint32(value))
+                {
+                    params.remove(key);
+                    changed = true;
+                }
+            }
+        }
+        "terminal/create" => {
+            if params.get("args").is_some_and(|value| !value.is_array()) {
+                params.insert("args".to_owned(), Value::Array(Vec::new()));
+                changed = true;
+            }
+            if let Some(args) = params.get_mut("args").and_then(Value::as_array_mut) {
+                let original_len = args.len();
+                args.retain(Value::is_string);
+                changed |= args.len() != original_len;
+            }
+            if params.get("env").is_some_and(|value| !value.is_array()) {
+                params.insert("env".to_owned(), Value::Array(Vec::new()));
+                changed = true;
+            }
+            if let Some(env) = params.get_mut("env").and_then(Value::as_array_mut) {
+                let original_len = env.len();
+                env.retain(|entry| {
+                    entry.as_object().is_some_and(|fields| {
+                        fields.get("name").is_some_and(Value::is_string)
+                            && fields.get("value").is_some_and(Value::is_string)
+                    })
+                });
+                changed |= env.len() != original_len;
+            }
+            if params
+                .get("cwd")
+                .is_some_and(|value| !value.is_null() && !value.is_string())
+            {
+                params.remove("cwd");
+                changed = true;
+            }
+            if params
+                .get("outputByteLimit")
+                .is_some_and(|value| !value.is_null() && !is_js_non_negative_integer(value))
+            {
+                params.remove("outputByteLimit");
+                changed = true;
+            }
+        }
+        _ => {}
+    }
+    changed
+}
+
+fn is_js_uint32(value: &Value) -> bool {
+    value.as_f64().is_some_and(|number| {
+        number.is_finite() && number.fract() == 0.0 && (0.0..=4_294_967_295.0).contains(&number)
+    })
+}
+
+fn is_js_non_negative_integer(value: &Value) -> bool {
+    value
+        .as_f64()
+        .is_some_and(|number| number.is_finite() && number.fract() == 0.0 && number >= 0.0)
+}
+
+/// Classify and normalize a parsed ACP JSON-RPC envelope for the shared native
+/// transport. `noise` represents input the former TypeScript stream adapter
+/// ignored, including non-envelopes and the synthetic skills-reload response.
+pub fn classify_transport_message(message: &Value) -> Result<&'static str, String> {
+    let Some(envelope) = message.as_object() else {
+        return Ok("noise");
+    };
+    if envelope
+        .get("jsonrpc")
+        .is_some_and(|version| version != "2.0")
+    {
+        return Ok("noise");
+    }
+    if let Some(method) = envelope.get("method") {
+        if method.as_str().is_none_or(str::is_empty) {
+            return Ok("noise");
+        }
+        return if envelope.contains_key("id") {
+            Ok("request")
+        } else {
+            Ok("notification")
+        };
+    }
+    if envelope.contains_key("id")
+        && envelope.contains_key("result") != envelope.contains_key("error")
+    {
+        if envelope.get("id").and_then(Value::as_str) == Some("skills-reload") {
+            return Ok("noise");
+        }
+        return Ok("response");
+    }
+    Ok("noise")
+}
+
+/// JSON-RPC parse error previously synthesized by the TypeScript ACP stream
+/// adapter. Keep the exact SDK wire shape and omit `data` when unavailable.
+pub const TRANSPORT_PARSE_ERROR: &[u8] =
+    br#"{"jsonrpc":"2.0","id":null,"error":{"code":-32700,"message":"Parse error"}}"#;
+
+/// Validate one outbound ACP JSON-RPC envelope before native JSONL encoding.
+/// ACP clients may omit the optional version marker for compatibility; when
+/// present it must be 2.0. A parse-error response with a null id is valid.
+pub fn validate_transport_message(message: &Value) -> Result<(), String> {
+    let envelope = message
+        .as_object()
+        .ok_or_else(|| "ACP message must be a JSON object".to_owned())?;
+    if envelope
+        .get("jsonrpc")
+        .is_some_and(|version| version != "2.0")
+    {
+        return Err("ACP JSON-RPC version must be 2.0".to_owned());
+    }
+    if let Some(method) = envelope.get("method") {
+        if !method.as_str().is_some_and(|method| !method.is_empty()) {
+            return Err("ACP JSON-RPC method must be a non-empty string".to_owned());
+        }
+        return Ok(());
+    }
+    if envelope.contains_key("id")
+        && envelope.contains_key("result") != envelope.contains_key("error")
+    {
+        return Ok(());
+    }
+    Err("ACP message is not a JSON-RPC request, notification, or response".to_owned())
+}
+
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct NewSessionResponse {
@@ -979,6 +1300,135 @@ mod tests {
 
     fn client_with_raw_input(input: &str) -> AcpClient<Cursor<Vec<u8>>, Vec<u8>> {
         AcpClient::new(Cursor::new(input.as_bytes().to_vec()), Vec::new())
+    }
+
+    #[test]
+    fn classifies_acp_requests_notifications_and_responses() {
+        assert_eq!(
+            classify_transport_message(&json!({"jsonrpc":"2.0","id":1,"method":"session/new"})),
+            Ok("request")
+        );
+        assert_eq!(
+            classify_transport_message(&json!({"jsonrpc":"2.0","method":"session/update"})),
+            Ok("notification")
+        );
+        assert_eq!(
+            classify_transport_message(&json!({"jsonrpc":"2.0","id":"r","result":{}})),
+            Ok("response")
+        );
+    }
+
+    #[test]
+    fn classifies_unknown_envelopes_as_noise() {
+        assert_eq!(classify_transport_message(&json!(null)), Ok("noise"));
+        assert_eq!(
+            classify_transport_message(&json!({"jsonrpc":"1.0","method":"x"})),
+            Ok("noise")
+        );
+        assert_eq!(
+            classify_transport_message(&json!({"id":1,"result":{},"error":{}})),
+            Ok("noise")
+        );
+    }
+
+    #[test]
+    fn suppresses_the_legacy_skills_reload_response_but_not_other_responses() {
+        assert_eq!(
+            classify_transport_message(&json!({"jsonrpc":"2.0","id":"skills-reload","result":{}})),
+            Ok("noise")
+        );
+        assert_eq!(
+            classify_transport_message(&json!({"jsonrpc":"2.0","id":"other","result":{}})),
+            Ok("response")
+        );
+        assert!(
+            serde_json::from_slice::<Value>(TRANSPORT_PARSE_ERROR).is_ok_and(|value| {
+                value
+                    == json!({"jsonrpc":"2.0","id":null,"error":{"code":-32700,"message":"Parse error"}})
+            })
+        );
+    }
+
+    #[test]
+    fn restores_legacy_optional_parameter_tolerance_for_client_requests() {
+        let mut read = json!({
+            "jsonrpc":"2.0", "id":1, "method":"fs/read_text_file",
+            "params":{"line":"bad", "limit":-1, "path":"/x", "vendor":true}
+        });
+        assert!(normalize_legacy_client_request(&mut read));
+        assert_eq!(
+            read,
+            json!({"jsonrpc":"2.0","id":1,"method":"fs/read_text_file","params":{"path":"/x","vendor":true}})
+        );
+
+        let mut create = json!({
+            "jsonrpc":"2.0", "id":2, "method":"terminal/create",
+            "params":{
+                "args":["a",1,"b"],
+                "env":[{"name":"A","value":"1"},{"bad":1},{"name":"MISSING"}],
+                "cwd":1, "outputByteLimit":-1, "vendor":"preserved"
+            }
+        });
+        assert!(normalize_legacy_client_request(&mut create));
+        assert_eq!(
+            create["params"],
+            json!({"args":["a","b"],"env":[{"name":"A","value":"1"}],"vendor":"preserved"})
+        );
+
+        let mut valid = json!({
+            "jsonrpc":"2.0", "id":3, "method":"terminal/create",
+            "params":{"args":["a"],"env":[],"cwd":null,"outputByteLimit":1.0}
+        });
+        assert!(!normalize_legacy_client_request(&mut valid));
+        assert_eq!(valid["params"]["outputByteLimit"], json!(1.0));
+    }
+
+    #[test]
+    fn legacy_tolerance_is_limited_to_matching_requests_and_preserves_nulls() {
+        let mut notification = json!({
+            "jsonrpc":"2.0", "method":"terminal/create",
+            "params":{"args":1,"cwd":null,"outputByteLimit":null}
+        });
+        assert!(!normalize_legacy_client_request(&mut notification));
+        assert_eq!(notification["params"]["args"], json!(1));
+
+        let mut extension = json!({
+            "jsonrpc":"2.0", "id":4, "method":"vendor/terminal.create",
+            "params":{"args":1}
+        });
+        assert!(!normalize_legacy_client_request(&mut extension));
+        assert_eq!(extension["params"]["args"], json!(1));
+
+        let mut nulls = json!({
+            "jsonrpc":"2.0", "id":5, "method":"terminal/create",
+            "params":{"cwd":null,"outputByteLimit":null}
+        });
+        assert!(!normalize_legacy_client_request(&mut nulls));
+        assert_eq!(nulls["params"]["cwd"], Value::Null);
+        assert_eq!(nulls["params"]["outputByteLimit"], Value::Null);
+    }
+
+    #[test]
+    fn validates_outbound_acp_parse_errors_and_rejects_invalid_envelopes() {
+        assert!(
+            validate_transport_message(&json!({
+                "jsonrpc": "2.0",
+                "id": null,
+                "error": { "code": -32700, "message": "Parse error" }
+            }))
+            .is_ok()
+        );
+        assert!(
+            validate_transport_message(&json!({
+                "jsonrpc": "2.0",
+                "method": "session/update",
+                "params": {}
+            }))
+            .is_ok()
+        );
+        assert!(validate_transport_message(&json!({"jsonrpc":"2.0","method":""})).is_err());
+        assert!(validate_transport_message(&json!({"jsonrpc":"1.0","method":"x"})).is_err());
+        assert!(validate_transport_message(&json!({"result":{},"error":{}})).is_err());
     }
 
     fn written_messages(writer: &[u8]) -> Vec<Value> {
@@ -1628,6 +2078,103 @@ mod tests {
             }
             other => panic!("expected an RPC error, got {other:?}"),
         }
+    }
+
+    #[test]
+    fn session_load_resume_and_close_round_trip_capabilities_and_replay() {
+        let mut client = scripted(&[
+            json!({
+                "jsonrpc": "2.0",
+                "id": 1,
+                "result": {
+                    "protocolVersion": 1,
+                    "agentCapabilities": {
+                        "loadSession": true,
+                        "sessionCapabilities": {
+                            "resume": {},
+                            "close": {}
+                        }
+                    }
+                }
+            }),
+            json!({
+                "jsonrpc": "2.0",
+                "method": "session/update",
+                "params": {
+                    "sessionId": "ses-1",
+                    "update": {
+                        "sessionUpdate": "agent_message_chunk",
+                        "content": { "type": "text", "text": "replayed" }
+                    }
+                }
+            }),
+            json!({
+                "jsonrpc": "2.0",
+                "id": 2,
+                "result": {
+                    "modes": { "currentModeId": "default" },
+                    "configOptions": []
+                }
+            }),
+            json!({
+                "jsonrpc": "2.0",
+                "id": 3,
+                "result": {
+                    "sessionId": "ses-1-resumed"
+                }
+            }),
+            json!({
+                "jsonrpc": "2.0",
+                "id": 4,
+                "result": {}
+            }),
+        ]);
+        let init = client
+            .initialize(&ClientInfo::new("poracode", "0.1.0"))
+            .expect("initialize");
+        assert!(init.agent_capabilities.load_session);
+        assert!(
+            init.agent_capabilities
+                .session_capabilities
+                .supports_resume()
+        );
+        assert!(
+            init.agent_capabilities
+                .session_capabilities
+                .supports_close()
+        );
+
+        let mut replayed = Vec::new();
+        let loaded = client
+            .session_load("ses-1", "/repo", &[], &mut |update| {
+                replayed.push(update.clone())
+            })
+            .expect("session/load");
+        assert_eq!(loaded.session_id, "ses-1");
+        assert_eq!(replayed.len(), 1);
+        assert_eq!(
+            replayed[0].kind,
+            SessionUpdateKind::AgentMessageChunk(ContentBlock::Text {
+                text: "replayed".to_owned()
+            })
+        );
+
+        let resumed = client
+            .session_resume("ses-1", "/repo", &[], &mut |_| {})
+            .expect("session/resume");
+        assert_eq!(resumed.session_id, "ses-1-resumed");
+
+        client
+            .session_close("ses-1-resumed")
+            .expect("session/close");
+
+        let requests = written_messages(client.writer());
+        assert_eq!(requests[1]["method"], "session/load");
+        assert_eq!(requests[1]["params"]["sessionId"], "ses-1");
+        assert_eq!(requests[2]["method"], "session/resume");
+        assert_eq!(requests[2]["params"]["sessionId"], "ses-1");
+        assert_eq!(requests[3]["method"], "session/close");
+        assert_eq!(requests[3]["params"]["sessionId"], "ses-1-resumed");
     }
 
     #[test]

@@ -20,7 +20,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { LATEST_SCHEMA_VERSION } from "@/host/db/migrations";
 import { HOST_CONTROL_DISCOVERY_FILE } from "@/shared/hostControlProtocol";
 import { HostOwnerLease, readHostOwnerRecord } from "./hostOwnerLease";
-import { ExecutionCustodyJournal } from "../executionCustody/ExecutionCustodyJournal";
+import { ExecutionCustodyJournal } from "../executionCustody/ExecutionCustodyJournal.testFixtures";
 
 /**
  * Fault injection for the staging cleanup path: `rm` fails only for paths
@@ -81,10 +81,17 @@ function fixture(schemaVersion = 0) {
   return { root, source, lease };
 }
 
-function importFixture(value: ReturnType<typeof fixture>) {
+function importFixture(
+  value: ReturnType<typeof fixture>,
+  options: {
+    readonly onCopyProgress?: (copiedBytes: number, totalBytes: number) => void;
+    readonly onDatabaseBackupProgress?: (completedPages: number, totalPages: number) => void;
+  } = {},
+) {
   return stageHostImport(value.lease, {
     sourceBackupPath: value.source,
     sourceDeclaredOffline: true,
+    ...options,
   });
 }
 
@@ -344,29 +351,23 @@ describe("explicit offline backup staging", () => {
     },
   );
 
-  it("retains the source SQLite lock while inventory and backup work run", async () => {
+  it("retains the source SQLite lock while native SQLite backup progress runs", async () => {
     const value = fixture();
-    const original = Database.prototype.backup;
     let probe: { status: string; code?: string } | undefined;
-    vi.spyOn(Database.prototype, "backup").mockImplementation(async function (
-      this: InstanceType<typeof Database>,
-      destination,
-      options,
-    ) {
-      const result = await original.call(this, destination, options);
-      const child = spawnSync(
-        process.execPath,
-        [
-          fileURLToPath(new URL("./fixtures/importDatabaseProbe.mjs", import.meta.url)),
-          join(value.source, "state.sqlite"),
-        ],
-        { encoding: "utf8", timeout: 5_000 },
-      );
-      expect(child.status).toBe(0);
-      probe = JSON.parse(child.stdout);
-      return result;
+    await importFixture(value, {
+      onDatabaseBackupProgress: () => {
+        const child = spawnSync(
+          process.execPath,
+          [
+            fileURLToPath(new URL("./fixtures/importDatabaseProbe.mjs", import.meta.url)),
+            join(value.source, "state.sqlite"),
+          ],
+          { encoding: "utf8", timeout: 5_000 },
+        );
+        expect(child.status).toBe(0);
+        probe = JSON.parse(child.stdout);
+      },
     });
-    await importFixture(value);
     expect(probe).toEqual({ status: "refused", code: "SQLITE_BUSY" });
   });
 
@@ -471,36 +472,24 @@ describe("explicit offline backup staging", () => {
     );
   });
 
-  it("rejects source changes during an asynchronous database backup and removes its staging directory", async () => {
+  it("rejects source changes during native backup progress and removes its staging directory", async () => {
     const value = fixture();
-    const original = Database.prototype.backup;
-    vi.spyOn(Database.prototype, "backup").mockImplementation(async function (
-      this: InstanceType<typeof Database>,
-      destination,
-      options,
-    ) {
-      const result = await original.call(this, destination, options);
-      writeFileSync(join(value.source, "settings.json"), '{"changed":true}');
-      return result;
-    });
-    await expect(importFixture(value)).rejects.toThrow(/changed/u);
+    await expect(
+      importFixture(value, {
+        onDatabaseBackupProgress: () => {
+          writeFileSync(join(value.source, "settings.json"), '{"changed":true}');
+        },
+      }),
+    ).rejects.toThrow(/changed/u);
     expect(existsSync(value.lease.paths.dataRoot)).toBe(false);
     expect(readdirSync(value.root).some((name) => name.includes(".import-"))).toBe(false);
   });
 
   it("does not publish a late backup result after owner loss", async () => {
     const value = fixture();
-    const original = Database.prototype.backup;
-    vi.spyOn(Database.prototype, "backup").mockImplementation(async function (
-      this: InstanceType<typeof Database>,
-      destination,
-      options,
-    ) {
-      const result = await original.call(this, destination, options);
-      value.lease.release();
-      return result;
-    });
-    await expect(importFixture(value)).rejects.toThrow(/no longer active/u);
+    await expect(
+      importFixture(value, { onDatabaseBackupProgress: () => value.lease.release() }),
+    ).rejects.toThrow(/no longer active/u);
     expect(existsSync(value.lease.paths.dataRoot)).toBe(false);
     expect(readdirSync(value.root).some((name) => name.includes(".import-"))).toBe(false);
   });

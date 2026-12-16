@@ -25,6 +25,9 @@ import type { RuntimeControlWriteResult } from "./runtimePersistenceController";
 export interface RuntimeControlOperation {
   /** Coalescing identity; a newer operation with the same key replaces the queued one. */
   readonly key?: string;
+  /** A custody transition must run between earlier and later states of the affected threads. */
+  readonly separatesKeys?: ReadonlySet<string>;
+  readonly separatesThreadStates?: boolean;
   /** Diagnostic label. */
   readonly describe: string;
   /** Idempotent write. May be async; the queue awaits it without holding a timer. */
@@ -68,7 +71,7 @@ export class RuntimeControlOperationQueue {
   private readonly options: Required<Omit<RuntimeControlOperationQueueOptions, "onDropped">> & {
     onDropped?: RuntimeControlOperationQueueOptions["onDropped"];
   };
-  private processing = false;
+  private processing: Promise<void> | null = null;
 
   constructor(options: RuntimeControlOperationQueueOptions) {
     this.options = {
@@ -82,8 +85,14 @@ export class RuntimeControlOperationQueue {
 
   enqueue(operation: RuntimeControlOperation): "accepted" | "refused" {
     if (operation.key !== undefined) {
-      const existing = this.entries.findIndex((entry) => entry.operation.key === operation.key);
-      if (existing >= 0) {
+      for (let existing = this.entries.length - 1; existing >= 0; existing--) {
+        const candidate = this.entries[existing]!.operation;
+        if (
+          candidate.separatesKeys?.has(operation.key) ||
+          (candidate.separatesThreadStates && operation.key.startsWith("thread-state:"))
+        )
+          break;
+        if (candidate.key !== operation.key) continue;
         const previous = this.entries[existing]!;
         this.entries[existing] = {
           operation,
@@ -106,11 +115,33 @@ export class RuntimeControlOperationQueue {
    */
   processDue(maxPerCycle = 8): number {
     if (this.processing) return 0;
-    this.processing = true;
+    const cycle = Promise.withResolvers<void>();
+    this.processing = cycle.promise;
     void this.runDue(maxPerCycle).finally(() => {
-      this.processing = false;
+      this.processing = null;
+      cycle.resolve();
     });
     return Math.min(maxPerCycle, this.entries.length);
+  }
+
+  /** After producers stop, join the posted write and any coalesced successor
+   * before closing its writer. Preserve the normal finite retry policy. */
+  async drain(key?: string): Promise<void> {
+    // Stop joins its own state, including a replacement that coalesced
+    // while the first write was in flight. Unrelated producers need not stop.
+    while (
+      key === undefined
+        ? this.processing || this.entries.length > 0
+        : this.entries.some((entry) => entry.operation.key === key)
+    ) {
+      if (this.processing) {
+        await this.processing;
+        continue;
+      }
+      const delay = this.entries[0]!.dueAt - this.options.now();
+      if (delay > 0) await new Promise<void>((resolve) => setTimeout(resolve, delay));
+      this.processDue();
+    }
   }
 
   private async runDue(maxPerCycle: number): Promise<void> {

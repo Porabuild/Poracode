@@ -4,8 +4,8 @@ import type { Dirent } from "node:fs";
 import { copyFile, lstat, mkdtemp, readFile, readdir, realpath, rm } from "node:fs/promises";
 import { basename, dirname, join, resolve } from "node:path";
 import { homedir, tmpdir } from "node:os";
-import Database from "better-sqlite3";
 import type { BrowserImportResult, BrowserImportSourceInfo } from "@/shared/ipc";
+import { tryResolveHostDbWriterBinary } from "@/host/db/rustWriter";
 import { relativePathInside } from "@/shared/pathContainment";
 import type { BrowserCredentialInput, BrowserCredentialStore } from "./BrowserCredentialStore";
 
@@ -30,6 +30,8 @@ const DPAPI_PREFIX = Buffer.from("DPAPI");
 const WINDOWS_EPOCH_OFFSET_MICROSECONDS = 11_644_473_600_000_000;
 const DPAPI_TIMEOUT_MS = 15_000;
 const MAX_DPAPI_OUTPUT_BYTES = 1024 * 1024;
+const CHROMIUM_IMPORT_TIMEOUT_MS = 30_000;
+const MAX_CHROMIUM_IMPORT_OUTPUT_BYTES = 64 * 1024 * 1024;
 
 type ChromiumBrowserId = BrowserImportSourceInfo["browser"];
 
@@ -96,6 +98,7 @@ export interface ChromiumImportServiceOptions {
   platform?: NodeJS.Platform;
   dpapiDecrypt?: DpapiDecryptor;
   databaseFactory?: BrowserImportDatabaseFactory;
+  hostDbWriterBinary?: string;
 }
 
 interface DiscoveredSource {
@@ -154,7 +157,8 @@ export class ChromiumImportService {
   private readonly tempRoot: string;
   private readonly platform: NodeJS.Platform;
   private readonly dpapiDecrypt: DpapiDecryptor;
-  private readonly databaseFactory: BrowserImportDatabaseFactory;
+  private readonly databaseFactory: BrowserImportDatabaseFactory | undefined;
+  private readonly hostDbWriterBinary: string | undefined;
 
   constructor(
     private readonly session: BrowserImportCookieSession,
@@ -170,7 +174,8 @@ export class ChromiumImportService {
     this.tempRoot = resolve(options.tempRoot ?? tmpdir());
     this.platform = options.platform ?? process.platform;
     this.dpapiDecrypt = options.dpapiDecrypt ?? decryptDpapiWithPowerShell;
-    this.databaseFactory = options.databaseFactory ?? defaultDatabaseFactory;
+    this.databaseFactory = options.databaseFactory;
+    this.hostDbWriterBinary = options.hostDbWriterBinary;
   }
 
   async listSources(): Promise<BrowserImportSourceInfo[]> {
@@ -364,51 +369,45 @@ export class ChromiumImportService {
     const snapshotPath = join(tempDirectory, "Login Data");
     try {
       await snapshotDatabase(source.loginDataPath, snapshotPath);
-      await withReadOnlyDatabase(this.databaseFactory, snapshotPath, async (database) => {
-        const rows = database
-          .prepare(
-            "SELECT origin_url, action_url, signon_realm, username_value, password_value, blacklisted_by_user FROM logins",
-          )
-          .all() as ChromiumLoginRow[];
-        const credentials: BrowserCredentialInput[] = [];
-        for (const row of rows) {
-          if (toBoolean(row.blacklisted_by_user)) continue;
-          const encrypted = toBuffer(row.password_value);
-          const decrypted = await this.decryptValue(encrypted, getLegacyKey, context);
-          if (decrypted.kind === "protected") {
-            context.result.passwordsSkipped += 1;
-            context.result.protectedItemsSkipped += 1;
-            continue;
-          }
-          if (decrypted.kind === "failed" || decrypted.value.length === 0) {
-            context.result.passwordsSkipped += 1;
-            continue;
-          }
-          const origin = firstString(row.origin_url, row.action_url, row.signon_realm);
-          if (!origin) {
-            context.result.passwordsSkipped += 1;
-            continue;
-          }
-          credentials.push({
-            origin,
-            username: stringValue(row.username_value),
-            password: decrypted.value.toString("utf8"),
-            source: `${source.info.browserLabel} — ${source.info.profileLabel}`,
-          });
+      const rows = await this.readLogins(snapshotPath);
+      const credentials: BrowserCredentialInput[] = [];
+      for (const row of rows) {
+        if (toBoolean(row.blacklisted_by_user)) continue;
+        const encrypted = toBuffer(row.password_value);
+        const decrypted = await this.decryptValue(encrypted, getLegacyKey, context);
+        if (decrypted.kind === "protected") {
+          context.result.passwordsSkipped += 1;
+          context.result.protectedItemsSkipped += 1;
+          continue;
         }
-        if (credentials.length === 0) return;
-        try {
-          const batch = await this.credentialStore.upsertMany(credentials);
-          context.result.passwordsImported += batch.saved.length;
-          context.result.passwordsSkipped += batch.failed;
-          if (batch.failed > 0) {
-            addError(context, BROWSER_IMPORT_ERROR_CODES.passwordWriteFailed);
-          }
-        } catch {
-          context.result.passwordsSkipped += credentials.length;
+        if (decrypted.kind === "failed" || decrypted.value.length === 0) {
+          context.result.passwordsSkipped += 1;
+          continue;
+        }
+        const origin = firstString(row.origin_url, row.action_url, row.signon_realm);
+        if (!origin) {
+          context.result.passwordsSkipped += 1;
+          continue;
+        }
+        credentials.push({
+          origin,
+          username: stringValue(row.username_value),
+          password: decrypted.value.toString("utf8"),
+          source: `${source.info.browserLabel} — ${source.info.profileLabel}`,
+        });
+      }
+      if (credentials.length === 0) return;
+      try {
+        const batch = await this.credentialStore.upsertMany(credentials);
+        context.result.passwordsImported += batch.saved.length;
+        context.result.passwordsSkipped += batch.failed;
+        if (batch.failed > 0) {
           addError(context, BROWSER_IMPORT_ERROR_CODES.passwordWriteFailed);
         }
-      });
+      } catch {
+        context.result.passwordsSkipped += credentials.length;
+        addError(context, BROWSER_IMPORT_ERROR_CODES.passwordWriteFailed);
+      }
     } catch {
       addError(context, BROWSER_IMPORT_ERROR_CODES.passwordDatabaseFailed);
     }
@@ -423,7 +422,109 @@ export class ChromiumImportService {
     const snapshotPath = join(tempDirectory, "Cookies");
     try {
       await snapshotDatabase(source.cookiesPath, snapshotPath);
-      await withReadOnlyDatabase(this.databaseFactory, snapshotPath, async (database) => {
+      const { databaseVersion, rows } = await this.readCookies(snapshotPath);
+      for (const row of rows) {
+        if (stringValue(row.top_frame_site_key)) {
+          context.result.cookiesSkipped += 1;
+          addError(context, BROWSER_IMPORT_ERROR_CODES.partitionedCookieSkipped);
+          continue;
+        }
+        const hostKey = stringValue(row.host_key);
+        const host = hostKey.replace(/^\./u, "");
+        if (!host || !isValidCookieHost(host)) {
+          context.result.cookiesSkipped += 1;
+          continue;
+        }
+        const plaintext = stringValue(row.value);
+        let value = plaintext;
+        if (!plaintext) {
+          const decrypted = await this.decryptValue(
+            toBuffer(row.encrypted_value),
+            getLegacyKey,
+            context,
+          );
+          if (decrypted.kind === "protected") {
+            context.result.cookiesSkipped += 1;
+            context.result.protectedItemsSkipped += 1;
+            continue;
+          }
+          if (decrypted.kind === "failed") {
+            context.result.cookiesSkipped += 1;
+            continue;
+          }
+          const cookieValue = decodeCookieValue(decrypted.value, hostKey, databaseVersion);
+          if (!cookieValue) {
+            context.result.cookiesSkipped += 1;
+            addError(context, BROWSER_IMPORT_ERROR_CODES.cookieIntegrityFailed);
+            continue;
+          }
+          value = cookieValue.toString("utf8");
+        }
+        const secure = toBoolean(row.is_secure);
+        const path = normalizeCookiePath(stringValue(row.path));
+        const expirationDate = chromiumTimeToUnixSeconds(row.expires_utc);
+        if (expirationDate !== undefined && expirationDate <= Date.now() / 1000) {
+          context.result.cookiesSkipped += 1;
+          continue;
+        }
+        const details: BrowserImportCookieDetails = {
+          url: `${secure ? "https" : "http"}://${host}${path}`,
+          name: stringValue(row.name),
+          value,
+          ...(hostKey.startsWith(".") ? { domain: hostKey } : {}),
+          path,
+          secure,
+          httpOnly: toBoolean(row.is_httponly),
+          sameSite: chromiumSameSite(row.samesite),
+          ...(expirationDate !== undefined ? { expirationDate } : {}),
+        };
+        try {
+          await this.session.cookies.set(details);
+          context.result.cookiesImported += 1;
+        } catch {
+          context.result.cookiesSkipped += 1;
+          addError(context, BROWSER_IMPORT_ERROR_CODES.cookieWriteFailed);
+        }
+      }
+    } catch {
+      addError(context, BROWSER_IMPORT_ERROR_CODES.cookieDatabaseFailed);
+    }
+  }
+
+  private async readLogins(snapshotPath: string): Promise<ChromiumLoginRow[]> {
+    if (this.databaseFactory) {
+      return withReadOnlyDatabase(
+        this.databaseFactory,
+        snapshotPath,
+        async (database) =>
+          database
+            .prepare(
+              "SELECT origin_url, action_url, signon_realm, username_value, password_value, blacklisted_by_user FROM logins",
+            )
+            .all() as ChromiumLoginRow[],
+      );
+    }
+    const response = await readChromiumSnapshotWithHostDbWriter(this.resolveWriterBinary(), {
+      kind: "logins",
+      path: snapshotPath,
+    });
+    if (!Array.isArray(response.rows)) {
+      throw new Error(BROWSER_IMPORT_ERROR_CODES.passwordDatabaseFailed);
+    }
+    return response.rows.map((row) => ({
+      ...row,
+      password_value:
+        typeof row.password_value_base64 === "string" && row.password_value_base64.length > 0
+          ? Buffer.from(row.password_value_base64, "base64")
+          : Buffer.alloc(0),
+    }));
+  }
+
+  private async readCookies(
+    snapshotPath: string,
+  ): Promise<{ databaseVersion: number; rows: ChromiumCookieRow[] }> {
+    if (this.databaseFactory) {
+      return withReadOnlyDatabase(this.databaseFactory, snapshotPath, async (database) => {
         const databaseVersion = readCookieDatabaseVersion(database);
         const partitionKeyColumn = databaseVersion >= 15 ? ", top_frame_site_key" : "";
         const rows = database
@@ -431,73 +532,39 @@ export class ChromiumImportService {
             `SELECT host_key, name, value, encrypted_value, path, expires_utc, is_secure, is_httponly, samesite${partitionKeyColumn} FROM cookies`,
           )
           .all() as ChromiumCookieRow[];
-        for (const row of rows) {
-          if (stringValue(row.top_frame_site_key)) {
-            context.result.cookiesSkipped += 1;
-            addError(context, BROWSER_IMPORT_ERROR_CODES.partitionedCookieSkipped);
-            continue;
-          }
-          const hostKey = stringValue(row.host_key);
-          const host = hostKey.replace(/^\./u, "");
-          if (!host || !isValidCookieHost(host)) {
-            context.result.cookiesSkipped += 1;
-            continue;
-          }
-          const plaintext = stringValue(row.value);
-          let value = plaintext;
-          if (!plaintext) {
-            const decrypted = await this.decryptValue(
-              toBuffer(row.encrypted_value),
-              getLegacyKey,
-              context,
-            );
-            if (decrypted.kind === "protected") {
-              context.result.cookiesSkipped += 1;
-              context.result.protectedItemsSkipped += 1;
-              continue;
-            }
-            if (decrypted.kind === "failed") {
-              context.result.cookiesSkipped += 1;
-              continue;
-            }
-            const cookieValue = decodeCookieValue(decrypted.value, hostKey, databaseVersion);
-            if (!cookieValue) {
-              context.result.cookiesSkipped += 1;
-              addError(context, BROWSER_IMPORT_ERROR_CODES.cookieIntegrityFailed);
-              continue;
-            }
-            value = cookieValue.toString("utf8");
-          }
-          const secure = toBoolean(row.is_secure);
-          const path = normalizeCookiePath(stringValue(row.path));
-          const expirationDate = chromiumTimeToUnixSeconds(row.expires_utc);
-          if (expirationDate !== undefined && expirationDate <= Date.now() / 1000) {
-            context.result.cookiesSkipped += 1;
-            continue;
-          }
-          const details: BrowserImportCookieDetails = {
-            url: `${secure ? "https" : "http"}://${host}${path}`,
-            name: stringValue(row.name),
-            value,
-            ...(hostKey.startsWith(".") ? { domain: hostKey } : {}),
-            path,
-            secure,
-            httpOnly: toBoolean(row.is_httponly),
-            sameSite: chromiumSameSite(row.samesite),
-            ...(expirationDate !== undefined ? { expirationDate } : {}),
-          };
-          try {
-            await this.session.cookies.set(details);
-            context.result.cookiesImported += 1;
-          } catch {
-            context.result.cookiesSkipped += 1;
-            addError(context, BROWSER_IMPORT_ERROR_CODES.cookieWriteFailed);
-          }
-        }
+        return { databaseVersion, rows };
       });
-    } catch {
-      addError(context, BROWSER_IMPORT_ERROR_CODES.cookieDatabaseFailed);
     }
+    const response = await readChromiumSnapshotWithHostDbWriter(this.resolveWriterBinary(), {
+      kind: "cookies",
+      path: snapshotPath,
+    });
+    if (
+      typeof response.databaseVersion !== "number" ||
+      !Number.isInteger(response.databaseVersion) ||
+      response.databaseVersion < 0 ||
+      !Array.isArray(response.cookies)
+    ) {
+      throw new Error(BROWSER_IMPORT_ERROR_CODES.cookieDatabaseFailed);
+    }
+    return {
+      databaseVersion: response.databaseVersion,
+      rows: response.cookies.map((row) => ({
+        ...row,
+        encrypted_value:
+          typeof row.encrypted_value_base64 === "string" && row.encrypted_value_base64.length > 0
+            ? Buffer.from(row.encrypted_value_base64, "base64")
+            : Buffer.alloc(0),
+      })),
+    };
+  }
+
+  private resolveWriterBinary(): string {
+    const binary = this.hostDbWriterBinary ?? tryResolveHostDbWriterBinary();
+    if (!binary) {
+      throw new Error("Missing poracode-hostdb-writer binary for Chromium import.");
+    }
+    return binary;
   }
 
   private async decryptValue(
@@ -602,17 +669,97 @@ export function decryptDpapiWithPowerShell(encrypted: Buffer): Promise<Buffer> {
   });
 }
 
-const defaultDatabaseFactory: BrowserImportDatabaseFactory = (path, options) =>
-  new Database(path, options) as unknown as BrowserImportDatabase;
+interface NativeLoginsRow extends ChromiumLoginRow {
+  password_value_base64?: unknown;
+}
 
-async function withReadOnlyDatabase(
+interface NativeCookiesRow extends ChromiumCookieRow {
+  encrypted_value_base64?: unknown;
+}
+
+type ChromiumImportWireResponse = {
+  rows?: NativeLoginsRow[];
+  databaseVersion?: number;
+  cookies?: NativeCookiesRow[];
+};
+
+function readChromiumSnapshotWithHostDbWriter(
+  binaryPath: string,
+  request: { kind: "logins"; path: string },
+): Promise<{ rows?: NativeLoginsRow[] }>;
+function readChromiumSnapshotWithHostDbWriter(
+  binaryPath: string,
+  request: { kind: "cookies"; path: string },
+): Promise<{ databaseVersion?: number; cookies?: NativeCookiesRow[] }>;
+function readChromiumSnapshotWithHostDbWriter(
+  binaryPath: string,
+  request: { kind: "logins" | "cookies"; path: string },
+): Promise<ChromiumImportWireResponse> {
+  return new Promise((resolvePromise, rejectPromise) => {
+    const child = spawn(binaryPath, ["--chromium-import-stdio"], {
+      windowsHide: true,
+      stdio: ["pipe", "pipe", "ignore"],
+    });
+    const chunks: Buffer[] = [];
+    let outputBytes = 0;
+    let settled = false;
+    const fail = (error: Error): void => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      rejectPromise(error);
+    };
+    const succeed = (value: ChromiumImportWireResponse): void => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      resolvePromise(value);
+    };
+    const timer = setTimeout(() => {
+      child.kill();
+      fail(new Error("Chromium database reader timed out."));
+    }, CHROMIUM_IMPORT_TIMEOUT_MS);
+    child.stdout.on("data", (chunk: Buffer) => {
+      outputBytes += chunk.length;
+      if (outputBytes > MAX_CHROMIUM_IMPORT_OUTPUT_BYTES) {
+        child.kill();
+        fail(new Error("Chromium database output exceeds size limit."));
+        return;
+      }
+      chunks.push(chunk);
+    });
+    child.once("error", (error) => fail(error instanceof Error ? error : new Error(String(error))));
+    child.once("close", (code) => {
+      if (code !== 0) {
+        fail(new Error(`Chromium database reader exited ${String(code)}.`));
+        return;
+      }
+      try {
+        const parsed = JSON.parse(Buffer.concat(chunks).toString("utf8")) as unknown;
+        if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) {
+          fail(new Error("Invalid Chromium database response."));
+          return;
+        }
+        succeed(parsed as ChromiumImportWireResponse);
+      } catch {
+        fail(new Error("Invalid Chromium database JSON."));
+      }
+    });
+    child.stdin.once("error", (error) =>
+      fail(error instanceof Error ? error : new Error(String(error))),
+    );
+    child.stdin.end(JSON.stringify(request));
+  });
+}
+
+async function withReadOnlyDatabase<T>(
   factory: BrowserImportDatabaseFactory,
   path: string,
-  operation: (database: BrowserImportDatabase) => Promise<void>,
-): Promise<void> {
+  operation: (database: BrowserImportDatabase) => Promise<T>,
+): Promise<T> {
   const database = factory(path, { readonly: true, fileMustExist: true });
   try {
-    await operation(database);
+    return await operation(database);
   } finally {
     database.close();
   }
