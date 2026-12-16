@@ -4,6 +4,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import "@/renderer/tailwind.css";
 import { pushEscapeHandler } from "@/renderer/components/layout/overlayEscapeStack";
 import { renderWithI18n as render } from "@/renderer/testUtils/i18n";
+import { browserInput } from "@/renderer/testUtils/browserInput";
 import { MultiSelect } from "./MultiSelect";
 
 const layout = vi.hoisted(() => ({ compact: false }));
@@ -19,20 +20,6 @@ const options = [
   { id: "computer-use", label: "Computer Use" },
   { id: "remote-access", label: "Remote access" },
 ];
-
-// The app-wide typecheck stubs the browser provider to avoid matcher conflicts.
-async function browserInput() {
-  return (await import("vitest/browser")) as unknown as {
-    page: {
-      elementLocator: (element: Element) => {
-        hover: () => Promise<void>;
-        click: () => Promise<void>;
-      };
-      getByRole: (role: string, options: { name: string }) => { click: () => Promise<void> };
-    };
-    userEvent: { keyboard: (keys: string) => Promise<void> };
-  };
-}
 
 afterEach(() => {
   cleanup();

@@ -1,7 +1,7 @@
 import { useState, type ReactNode } from "react";
 import { useLingui } from "@lingui/react/macro";
 import type { Selection } from "@heroui/react";
-import { Label, ListBox, ListLayout, Tooltip, Virtualizer } from "@heroui/react";
+import { Description, Label, ListBox, ListLayout, Tooltip, Virtualizer } from "@heroui/react";
 import { Check, ChevronDown } from "lucide-react";
 import { Button, type ButtonProps } from "./Button";
 import { ResponsiveMenuSurface, useResponsiveMenu } from "./ResponsiveMenuSurface";
@@ -11,9 +11,20 @@ import {
   VIRTUALIZED_MENU_DROPDOWN_ITEM_CLASS,
 } from "./dropdownVirtualization";
 
+export interface OptionMenuItem {
+  id: string;
+  label: string;
+  icon?: ReactNode;
+  hint?: string;
+  /** Longer description shown in a hover/focus tooltip on desktop and below the label in the mobile drawer. */
+  description?: string | undefined;
+}
+
+export type OptionMenuOption = string | OptionMenuItem;
+
 export interface OptionMenuProps {
   value: string;
-  options: readonly (string | { id: string; label: string; icon?: ReactNode; hint?: string })[];
+  options: readonly OptionMenuOption[];
   onChange: (value: string) => void;
   icon?: ReactNode;
   placeholder?: string;
@@ -26,6 +37,43 @@ export interface OptionMenuProps {
   iconOnly?: boolean;
   tooltip?: string | undefined;
   onOpenChange?: (open: boolean) => void;
+}
+
+function OptionMenuDescribedRow(props: {
+  description: string;
+  isFocusVisible: boolean;
+  children: ReactNode;
+}) {
+  const { description, isFocusVisible, children } = props;
+  const [isOpen, setIsOpen] = useState(isFocusVisible);
+  const [prevFocusVisible, setPrevFocusVisible] = useState(isFocusVisible);
+
+  // Keyboard navigation moves focus to the enclosing ListBox.Item rather than the
+  // inner Tooltip.Trigger, so mirror focus-visible transitions onto Tooltip open state.
+  if (prevFocusVisible !== isFocusVisible) {
+    setPrevFocusVisible(isFocusVisible);
+    setIsOpen(isFocusVisible);
+  }
+
+  return (
+    <>
+      <Tooltip delay={300} isOpen={isOpen} onOpenChange={setIsOpen}>
+        <Tooltip.Trigger data-row-tooltip="" role="none" tabIndex={-1}>
+          {children}
+        </Tooltip.Trigger>
+        {/* Keep the tooltip accessible inside modal menu popovers. */}
+        <Tooltip.Content
+          placement="right"
+          offset={10}
+          data-react-aria-top-layer=""
+          className="pointer-events-none max-w-72 text-xs"
+        >
+          {description}
+        </Tooltip.Content>
+      </Tooltip>
+      <Description className="sr-only">{description}</Description>
+    </>
+  );
 }
 
 export function OptionMenu(props: OptionMenuProps) {
@@ -49,10 +97,8 @@ export function OptionMenu(props: OptionMenuProps) {
   const resolvedPlaceholder = placeholder ?? t`Select`;
   const [isOpen, setIsOpen] = useState(false);
   const { mobile } = useResponsiveMenu();
-  const normalizedOptions = options.map((option) =>
-    typeof option === "string"
-      ? { id: option, label: option, icon: undefined, hint: undefined }
-      : option,
+  const normalizedOptions: OptionMenuItem[] = options.map((option) =>
+    typeof option === "string" ? { id: option, label: option } : option,
   );
   const currentValue =
     normalizedOptions.find((option) => option.id === value)?.label || value || resolvedPlaceholder;
@@ -100,48 +146,78 @@ export function OptionMenu(props: OptionMenuProps) {
       )}
     </Button>
   );
-  const selectedKeys = value ? new Set([value]) : new Set<string>();
+
   const isVirtualized = normalizedOptions.length > LARGE_DROPDOWN_VIRTUALIZATION_THRESHOLD;
-  const listBoxClassName = isVirtualized
-    ? `poracode-menu max-h-60 overflow-y-auto ${VIRTUALIZED_MENU_DROPDOWN_ITEM_CLASS}`
-    : "poracode-menu max-h-60 overflow-y-auto";
-  const listBox = (
-    <ListBox
-      aria-label={t`Options`}
-      className={listBoxClassName}
-      items={normalizedOptions}
-      selectedKeys={selectedKeys}
-      selectionMode="single"
-      disallowEmptySelection
-      onSelectionChange={(keys: Selection) => {
-        if (keys === "all") return;
-        const selected = [...keys][0];
-        if (selected !== undefined) {
-          handleOpenChange(false);
-          onChange(String(selected));
+  const listBox =
+    !mobile && isOpen ? (
+      <ListBox
+        aria-label={t`Options`}
+        className={
+          isVirtualized
+            ? `poracode-menu max-h-60 overflow-y-auto overflow-x-hidden ${VIRTUALIZED_MENU_DROPDOWN_ITEM_CLASS}`
+            : "poracode-menu max-h-60 overflow-y-auto"
         }
-      }}
-    >
-      {(option) => (
-        <ListBox.Item
-          id={option.id}
-          textValue={option.label}
-          className="focus-visible:outline-none"
-        >
-          <ListBox.ItemIndicator />
-          {option.icon}
-          <Label className="flex-1 truncate">{option.label}</Label>
-          {option.hint && (
-            <span className="ms-auto truncate text-xs text-muted">{option.hint}</span>
-          )}
-        </ListBox.Item>
-      )}
-    </ListBox>
-  );
+        items={normalizedOptions}
+        selectedKeys={value ? new Set([value]) : new Set<string>()}
+        selectionMode="single"
+        disallowEmptySelection
+        onSelectionChange={(keys: Selection) => {
+          if (keys === "all") return;
+          const selected = [...keys][0];
+          if (selected !== undefined) {
+            handleOpenChange(false);
+            onChange(String(selected));
+          }
+        }}
+      >
+        {(option) => {
+          const { description } = option;
+          const rowContent = (
+            <>
+              {option.icon}
+              <Label className="min-w-0 flex-1 truncate">{option.label}</Label>
+              {option.hint && (
+                <span className="ms-auto min-w-0 truncate text-xs text-muted">{option.hint}</span>
+              )}
+            </>
+          );
+          return (
+            <ListBox.Item
+              id={option.id}
+              textValue={option.label}
+              {...(description
+                ? { "aria-label": option.hint ? `${option.label} ${option.hint}` : option.label }
+                : {})}
+              className="focus-visible:outline-none"
+            >
+              {description ? (
+                ({ isFocusVisible }) => (
+                  <>
+                    <ListBox.ItemIndicator className="pointer-events-none" />
+                    <OptionMenuDescribedRow
+                      description={description}
+                      isFocusVisible={isFocusVisible}
+                    >
+                      {rowContent}
+                    </OptionMenuDescribedRow>
+                  </>
+                )
+              ) : (
+                <>
+                  <ListBox.ItemIndicator className="pointer-events-none" />
+                  {rowContent}
+                </>
+              )}
+            </ListBox.Item>
+          );
+        }}
+      </ListBox>
+    ) : null;
 
   // On mobile the drawer renders full-width rows with finger-sized tap targets
   // (the desktop ListBox rows are ~28px), mirroring the mobile shell's SheetMenu.
-  const mobileList = (
+  // Keep building while `mobile` is true so BottomSheet retains rows during exit.
+  const mobileList = mobile ? (
     <div className="m-sheet-list">
       {normalizedOptions.map((option) => (
         <button
@@ -155,13 +231,22 @@ export function OptionMenu(props: OptionMenuProps) {
           }}
         >
           {option.icon}
-          <span className="flex-1 truncate">{option.label}</span>
+          {option.description ? (
+            <div className="flex min-w-0 flex-1 flex-col items-start text-left">
+              <span className="w-full truncate">{option.label}</span>
+              <span className="w-full whitespace-normal text-xs leading-snug text-muted">
+                {option.description}
+              </span>
+            </div>
+          ) : (
+            <span className="min-w-0 flex-1 truncate">{option.label}</span>
+          )}
           {option.hint ? <span className="shrink-0 text-xs text-muted">{option.hint}</span> : null}
           {option.id === value ? <Check className="size-4 shrink-0 text-accent" /> : null}
         </button>
       ))}
     </div>
-  );
+  ) : null;
 
   const desktopTrigger = effectiveTooltip ? (
     <Tooltip>
@@ -180,7 +265,7 @@ export function OptionMenu(props: OptionMenuProps) {
       // Mobile drops the tooltip wrapper (no hover) and presses open the drawer.
       trigger={mobile ? button : desktopTrigger}
       placement="top"
-      contentClassName="p-0"
+      contentClassName={isVirtualized ? "w-64 p-0" : "p-0"}
       dialogClassName="overflow-hidden"
     >
       {mobile ? (

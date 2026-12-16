@@ -14,6 +14,7 @@ import "@/renderer/tailwind.css";
 import { readCssRgba } from "@/renderer/testUtils/cssColor";
 import { renderWithI18n as render } from "@/renderer/testUtils/i18n";
 import { installKeyboardFieldFocus } from "@/renderer/theme/keyboardFieldFocus";
+import { browserInput } from "@/renderer/testUtils/browserInput";
 import { Button } from "./Button";
 import { MultiSelect } from "./MultiSelect";
 import { OptionMenu } from "./OptionMenu";
@@ -26,18 +27,6 @@ vi.mock("@/renderer/adaptiveLayout", () => ({
   isCompactLayoutViewport: () => false,
   useCompactLayout: () => false,
 }));
-
-// The app-wide typecheck stubs the browser provider to avoid matcher conflicts.
-async function browserInput() {
-  return (await import("vitest/browser")) as unknown as {
-    page: {
-      elementLocator: (element: Element) => {
-        click: (options?: { button?: "left" | "right" | "middle" }) => Promise<void>;
-      };
-    };
-    userEvent: { keyboard: (keys: string) => Promise<void> };
-  };
-}
 
 function parseAlpha(cssColor: string): number {
   return readCssRgba(cssColor)[3] / 255;

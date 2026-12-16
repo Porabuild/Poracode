@@ -16,7 +16,7 @@ import {
   modelFamilyMenuSummary,
   type ModelFamilyMenuSelection,
 } from "@/renderer/components/common/ProviderModelMenu/ModelConfigurationPanel.types";
-import { OptionMenu } from "@/renderer/components/common/OptionMenu";
+import { OptionMenu, type OptionMenuOption } from "@/renderer/components/common/OptionMenu";
 import { ResponsiveMenuSurface } from "@/renderer/components/common/ResponsiveMenuSurface";
 import { PixelLoader } from "@/renderer/components/common/PixelLoader";
 import {
@@ -36,7 +36,7 @@ import { CrewRosterMenu } from "@/renderer/components/crew/CrewRosterMenu";
 import type { CrewRosterModel } from "@/renderer/components/crew/crewComposerModel";
 import { scheduleDetachedTransitionCleanup } from "@/renderer/utils/detachedTransitionCleanup";
 
-export type OptionMenuOption = string | { id: string; label: string; hint?: string };
+export type { OptionMenuOption } from "@/renderer/components/common/OptionMenu";
 
 /** Semantic icon kinds resolved automatically by the composer. */
 export type ComposerIconKind = "effort" | "fast" | "mode" | "permission";

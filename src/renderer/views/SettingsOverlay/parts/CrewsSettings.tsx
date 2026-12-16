@@ -135,7 +135,7 @@ export function CrewsSettings({ machineKey }: { machineKey?: string }) {
   const templateOptions = CREW_TEMPLATE_DESCRIPTORS.map((template) => ({
     id: template.id,
     label: t(template.name),
-    hint: t(template.description),
+    description: t(template.description),
   }));
 
   function defaultLeadSelection(): SavedCrew["lead"] | undefined {
