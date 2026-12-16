@@ -314,4 +314,211 @@ describe("AntigravityTurnHoldDetector", () => {
     await vi.advanceTimersByTimeAsync(2000);
     expect(hold).not.toHaveBeenCalled();
   });
+
+  it("preserves open background tool calls across a hold and waits for a newer step_index on the next turn", async () => {
+    const { detector, hold, setSteps } = makeDetector(WAITING);
+    detector.onTurnStart();
+    detector.onSessionUpdate(cmd("s:2"));
+    await vi.advanceTimersByTimeAsync(400);
+    expect(hold).toHaveBeenCalledOnce();
+
+    // Ending via heldForBackgroundWork preserves the still-running s:2 tool call.
+    detector.onTurnEnd("completed", { heldForBackgroundWork: true });
+    detector.onTurnStart();
+
+    // While transcript still ends at step_index 3, Turn 2 must NOT re-hold on the stale step.
+    await vi.advanceTimersByTimeAsync(1500);
+    expect(hold).toHaveBeenCalledOnce();
+
+    // Once Turn 2 writes a newer text-only reply (step_index 5) over the still-running s:2,
+    // Turn 2 holds after settleMs without needing a fresh tool_call notification.
+    setSteps([
+      WAITING[0]!,
+      { step_index: 2, type: "RUN_COMMAND", status: "RUNNING", content: "started" },
+      WAITING[2]!,
+      { step_index: 4, type: "USER_INPUT", status: "DONE", content: "follow-up" },
+      { step_index: 5, type: "PLANNER_RESPONSE", status: "DONE", content: "ACK" },
+    ]);
+    await vi.advanceTimersByTimeAsync(400);
+    expect(hold).toHaveBeenCalledTimes(2);
+  });
+
+  it("stops tracking preserved background tool calls when they complete between turns", async () => {
+    const { detector, hold, readSteps, setSteps } = makeDetector(WAITING);
+    detector.onTurnStart();
+    detector.onSessionUpdate(cmd("s:2"));
+    await vi.advanceTimersByTimeAsync(400);
+    expect(hold).toHaveBeenCalledOnce();
+
+    detector.onTurnEnd("completed", { heldForBackgroundWork: true });
+    // Background tool completes while idle between turns.
+    detector.onSessionUpdate({
+      sessionId: "s",
+      update: {
+        sessionUpdate: "tool_call_update",
+        toolCallId: "s:2",
+        status: "completed",
+        rawOutput: { exitCode: 0, combinedOutput: "" },
+      },
+    });
+    readSteps.mockClear();
+    setSteps([
+      WAITING[0]!,
+      { step_index: 2, type: "RUN_COMMAND", status: "RUNNING", content: "started" },
+      WAITING[2]!,
+      { step_index: 4, type: "USER_INPUT", status: "DONE", content: "follow-up" },
+      { step_index: 5, type: "PLANNER_RESPONSE", status: "DONE", content: "ACK" },
+    ]);
+
+    detector.onTurnStart();
+    await vi.advanceTimersByTimeAsync(1500);
+    expect(readSteps).not.toHaveBeenCalled();
+    expect(hold).toHaveBeenCalledOnce();
+  });
+
+  it("retries polling when hold() returns false (declined while steers are pending)", async () => {
+    let allowHold = false;
+    const hold = vi.fn<() => boolean>(() => allowHold);
+    const readSteps = vi.fn<() => Promise<TranscriptStep[] | undefined>>(async () => WAITING);
+    const detector = new AntigravityTurnHoldDetector(
+      hold,
+      { readSteps },
+      { pollIntervalMs: 100, settleMs: 300 },
+    );
+
+    detector.onTurnStart();
+    detector.onSessionUpdate(cmd("s:2"));
+    await vi.advanceTimersByTimeAsync(400);
+    expect(hold).toHaveBeenCalledTimes(1);
+
+    // Still active: once steers clear, the next settled check succeeds.
+    allowHold = true;
+    await vi.advanceTimersByTimeAsync(400);
+    expect(hold).toHaveBeenCalledTimes(2);
+  });
+
+  it("clears preserved tool tracking on normal non-held completion", async () => {
+    const { detector, hold, readSteps } = makeDetector(WAITING);
+    detector.onTurnStart();
+    detector.onSessionUpdate(cmd("s:2"));
+    // Normal turn end without hold (e.g. turn completed normally while tool remained open).
+    detector.onTurnEnd("completed");
+    readSteps.mockClear();
+
+    detector.onTurnStart();
+    await vi.advanceTimersByTimeAsync(1500);
+    expect(readSteps).not.toHaveBeenCalled();
+    expect(hold).not.toHaveBeenCalled();
+  });
+
+  it("preserves tracking when hold() synchronously triggers onTurnEnd with heldForBackgroundWork", async () => {
+    let detector!: AntigravityTurnHoldDetector;
+    let steps: TranscriptStep[] = WAITING;
+    const hold = vi.fn<() => boolean>(() => {
+      // Mirrors AcpStructuredSession.holdTurnForBackgroundWork(), which fires
+      // onTurnEnd("completed", { heldForBackgroundWork: true }) synchronously
+      // inside hold() before `detector.held` flips.
+      detector.onTurnEnd("completed", { heldForBackgroundWork: true });
+      return true;
+    });
+    const readSteps = vi.fn<() => Promise<TranscriptStep[] | undefined>>(async () => steps);
+    detector = new AntigravityTurnHoldDetector(
+      hold,
+      { readSteps },
+      { pollIntervalMs: 100, settleMs: 300 },
+    );
+
+    detector.onTurnStart();
+    detector.onSessionUpdate(cmd("s:2"));
+    await vi.advanceTimersByTimeAsync(400);
+    expect(hold).toHaveBeenCalledTimes(1);
+
+    // Consecutive Turn 2 text-only reply still sees preserved s:2 and holds again.
+    detector.onTurnStart();
+    await vi.advanceTimersByTimeAsync(500);
+    expect(hold).toHaveBeenCalledTimes(1);
+
+    steps = [
+      ...WAITING,
+      { step_index: 4, type: "USER_INPUT", status: "DONE", content: "follow-up" },
+      { step_index: 5, type: "PLANNER_RESPONSE", status: "DONE", content: "still watching" },
+    ];
+    await vi.advanceTimersByTimeAsync(400);
+    expect(hold).toHaveBeenCalledTimes(2);
+  });
+
+  it("preserves tracking on heldForBackgroundWork when an external signal held the turn", async () => {
+    const { detector, hold, setSteps } = makeDetector(WAITING);
+    detector.onTurnStart();
+    detector.onSessionUpdate(cmd("s:2"));
+
+    // Hold occurred externally (e.g. stderr signal) before the detector fired.
+    detector.onTurnEnd("completed", { heldForBackgroundWork: true });
+    expect(hold).not.toHaveBeenCalled();
+
+    detector.onTurnStart();
+    setSteps([
+      ...WAITING,
+      { step_index: 4, type: "USER_INPUT", status: "DONE", content: "follow-up" },
+      { step_index: 5, type: "PLANNER_RESPONSE", status: "DONE", content: "ACK" },
+    ]);
+    await vi.advanceTimersByTimeAsync(400);
+    expect(hold).toHaveBeenCalledOnce();
+  });
+
+  it("clears preserved tool tracking and lastHeldStepIndex on cancelled completion", async () => {
+    const { detector, hold, readSteps, setSteps } = makeDetector(WAITING);
+    detector.onTurnStart();
+    detector.onSessionUpdate(cmd("s:2"));
+    await vi.advanceTimersByTimeAsync(400);
+    expect(hold).toHaveBeenCalledOnce();
+
+    detector.onTurnEnd("completed", { heldForBackgroundWork: true });
+    detector.onTurnEnd("cancelled");
+    readSteps.mockClear();
+
+    setSteps([
+      ...WAITING,
+      { step_index: 4, type: "USER_INPUT", status: "DONE", content: "next" },
+      { step_index: 5, type: "PLANNER_RESPONSE", status: "DONE", content: "done" },
+    ]);
+    detector.onTurnStart();
+    await vi.advanceTimersByTimeAsync(1500);
+    expect(readSteps).not.toHaveBeenCalled();
+    expect(hold).toHaveBeenCalledOnce();
+  });
+
+  it("does not clobber state when hold() synchronously ends the turn and starts the next turn", async () => {
+    let detector!: AntigravityTurnHoldDetector;
+    let steps: TranscriptStep[] = WAITING;
+    let restarted = false;
+    const hold = vi.fn<() => boolean>(() => {
+      detector.onTurnEnd("completed", { heldForBackgroundWork: true });
+      if (!restarted) {
+        restarted = true;
+        steps = [
+          ...WAITING,
+          { step_index: 4, type: "USER_INPUT", status: "DONE", content: "queued turn" },
+          { step_index: 5, type: "PLANNER_RESPONSE", status: "DONE", content: "watching again" },
+        ];
+        detector.onTurnStart();
+      }
+      return true;
+    });
+    const readSteps = vi.fn<() => Promise<TranscriptStep[] | undefined>>(async () => steps);
+    detector = new AntigravityTurnHoldDetector(
+      hold,
+      { readSteps },
+      { pollIntervalMs: 100, settleMs: 300 },
+    );
+
+    detector.onTurnStart();
+    detector.onSessionUpdate(cmd("s:2"));
+    await vi.advanceTimersByTimeAsync(400);
+    expect(hold).toHaveBeenCalledTimes(1);
+
+    // Turn 2 started synchronously inside Turn 1's hold() and must NOT inherit `held = true`.
+    await vi.advanceTimersByTimeAsync(400);
+    expect(hold).toHaveBeenCalledTimes(2);
+  });
 });

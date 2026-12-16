@@ -1273,4 +1273,74 @@ describe("Antigravity official ACP runtime", () => {
       await session!.dispose();
     }
   }, 30_000);
+
+  it("delivers steerTurn immediately during an orphan wakeup over a held background prompt", async () => {
+    const adapter = createAntigravityAcpRuntime(
+      acpInstance({
+        FAKE_AGENT_NAME: "Antigravity ACP Server",
+        FAKE_BACKGROUND_HOLD_MS: "12000",
+        FAKE_HOLD_STEER_SUPERSEDES: "1",
+        FAKE_HOLD_STEER_REPLY: "STEER_DURING_HOLD_OK",
+      }),
+    )!;
+    const session = await adapter.createStructuredSession?.({
+      threadId: "antigravity-hold-steer",
+      projectLocation: projectLocation(),
+      config: { model: "gemini-pro" },
+      presentationMode: "gui",
+    });
+    expect(session).toBeDefined();
+    const sessionListener = listener();
+    session!.setListener(sessionListener);
+
+    try {
+      await session!.activate?.();
+      await session!.openThread?.({ model: "gemini-pro" });
+      expect(session!.steerTurn).toBeTypeOf("function");
+
+      const turn1 = session!.startTurn?.("launch background command", { model: "gemini-pro" });
+      await vi.waitFor(
+        () => {
+          expect(sessionListener.onUpdate).toHaveBeenCalledWith({
+            status: "idle",
+            attention: "none",
+          });
+        },
+        { timeout: 5_000 },
+      );
+
+      // Simulate an autonomous wakeup (orphan turn) while the held prompt is still open.
+      const internal = session as unknown as {
+        handleSessionUpdate(notification: unknown): void;
+      };
+      internal.handleSessionUpdate({
+        sessionId: "fake-session-1",
+        update: {
+          sessionUpdate: "agent_thought_chunk",
+          content: { type: "text", text: "Checking background status..." },
+        },
+      });
+      expect(sessionListener.onUpdate.mock.calls.at(-1)).toEqual([
+        { status: "working", attention: "working" },
+      ]);
+
+      // Steer must deliver and settle well before the 12s FAKE_BACKGROUND_HOLD_MS expires.
+      const steerStart = Date.now();
+      await session!.steerTurn?.("steer now", { model: "gemini-pro" });
+      await turn1;
+      expect(Date.now() - steerStart).toBeLessThan(5_000);
+
+      const deltas = sessionListener.onRuntimeEvent.mock.calls
+        .map(([event]) => event as { type?: string; delta?: unknown })
+        .filter((event) => event.type === "content.delta")
+        .map((event) => String(event.delta ?? ""))
+        .join("");
+      expect(deltas).toContain("STEER_DURING_HOLD_OK");
+      expect(sessionListener.onUpdate.mock.calls.at(-1)).toEqual([
+        { status: "idle", attention: "none" },
+      ]);
+    } finally {
+      await session!.dispose();
+    }
+  }, 30_000);
 });

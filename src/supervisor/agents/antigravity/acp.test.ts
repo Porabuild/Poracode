@@ -72,11 +72,19 @@ describe("built-in agy ACP runtime", () => {
       env: { AGY_CLI_DISABLE_AUTO_UPDATE: "true" },
     });
     expect(ANTIGRAVITY_ACP_PROMPT_STEERING.requestMeta).toEqual({});
+    expect(ANTIGRAVITY_ACP_PROMPT_STEERING.supersedesHeldPrompt).toBe(true);
+    expect(ANTIGRAVITY_ACP_PROMPT_STEERING.supportsNonTextPrompt).toBe(true);
     expect(
       ANTIGRAVITY_ACP_PROMPT_STEERING.isSupported({
         agentInfo: { name: "Antigravity ACP Server", version: "1.5.18" },
       } as never),
     ).toBe(true);
+    expect(ANTIGRAVITY_ACP_PROMPT_STEERING.isSupported({} as never)).toBe(false);
+    expect(
+      ANTIGRAVITY_ACP_PROMPT_STEERING.isSupported({
+        agentInfo: { name: "other", version: "1.0.0" },
+      } as never),
+    ).toBe(false);
   });
 });
 

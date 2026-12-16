@@ -480,7 +480,10 @@ export interface AcpExternalSessionUpdateSource {
    * sources tracking out-of-band work must bound that wait themselves.
    * `cancelled`/`failed` mean no further output from this turn will arrive.
    */
-  onTurnEnd?(state: "completed" | "cancelled" | "failed"): void;
+  onTurnEnd?(
+    state: "completed" | "cancelled" | "failed",
+    options?: { heldForBackgroundWork?: boolean },
+  ): void;
   /**
    * A fresh prompt turn is starting. Sources use it to re-arm state latched
    * by `onTurnEnd`; wire chatter between turns must not do that — agy keeps
@@ -673,6 +676,22 @@ export class AcpStructuredSession implements StructuredSessionHandle {
    * with no updates until the background work ends).
    */
   private startTurnChain: Promise<void> = Promise.resolve();
+  /**
+   * Generation counter bumped at the start of every foreground turn (`runStartTurn`).
+   * A superseded held prompt retiring out of band checks this before touching
+   * turn state, steers, or error reporting.
+   */
+  private promptGeneration = 0;
+  /**
+   * Generation of an older prompt still held open on the wire for detached
+   * background work. Cleared when that held prompt settles, a newer
+   * `session/prompt` replaces it on the wire, or the session is reopened.
+   */
+  private heldPromptGeneration: number | undefined;
+  /** Number of `startTurn` callers currently waiting in the turn queue. */
+  private queuedStartTurns = 0;
+  /** Release handle for the active turn's `startTurnChain` barrier. */
+  private activeTurnChainRelease: (() => void) | undefined;
   private recentInterruptAckTextTail = "";
   /** User-visible error text from an `agent_message_chunk` before `prompt()` settles. */
   private agentSurfacedErrorMessage: string | undefined;
@@ -811,7 +830,8 @@ export class AcpStructuredSession implements StructuredSessionHandle {
           transportClosed: this.transportClosed,
         }),
         isBooleanCapabilityNegotiated: () => this.booleanConfigOptions === true,
-        isForegroundPromptOpen: () => this.foregroundTurnOpen || this.promptInFlight,
+        isForegroundPromptOpen: () =>
+          this.foregroundTurnOpen || (this.promptInFlight && !this.promptHeldForBackgroundWork),
         allowDuringPrompt: () => this.behavior?.allowConfigWritesDuringPrompt === true,
         ...(this.allowUnlistedSelectValue
           ? { allowUnlistedSelectValue: this.allowUnlistedSelectValue }
@@ -1399,10 +1419,14 @@ export class AcpStructuredSession implements StructuredSessionHandle {
     }
   }
 
-  /** Agent work still in flight: an open prompt, awaited subagents, or an orphan turn. */
+  /** Agent work still in flight: an open prompt, held background work, awaited subagents, a detached turn, or an orphan turn. */
   private get agentWorkInFlight(): boolean {
     return (
-      this.promptInFlight || this.foregroundTurnAwaitingSubagents || this.orphanTurnId !== undefined
+      this.promptInFlight ||
+      this.heldPromptGeneration !== undefined ||
+      this.foregroundTurnAwaitingSubagents ||
+      this.detachedTurnId !== undefined ||
+      this.orphanTurnId !== undefined
     );
   }
 
@@ -1609,6 +1633,7 @@ export class AcpStructuredSession implements StructuredSessionHandle {
     this._extensionRequests?.reset();
     this._sessionActionRegistry?.abortPending();
     this.sessionGeneration = (this.sessionGeneration ?? 0) + 1;
+    this.heldPromptGeneration = undefined;
     // The whole open is fenced to this generation. Every await below — the
     // new/load/resume RPC, the provider open hook, and the launch config
     // application — re-asserts it before adopting anything, so a concurrent
@@ -1813,6 +1838,10 @@ export class AcpStructuredSession implements StructuredSessionHandle {
     return this.sessionId!;
   }
 
+  private get canSupersedeHeldPrompt(): boolean {
+    return this.steerTurn !== undefined && this.promptSteering?.supersedesHeldPrompt === true;
+  }
+
   /**
    * Phase 3: Send a prompt to the agent.
    *
@@ -1826,31 +1855,42 @@ export class AcpStructuredSession implements StructuredSessionHandle {
     segments?: PromptSegment[],
     options?: StartTurnOptions,
   ): Promise<void> {
-    if (!this.sessionId) {
-      throw new Error("ACP session not opened yet.");
-    }
-    if (this.isDisposed || this.transportClosed) {
-      throw new Error("ACP session is closed.");
-    }
+    this.assertSessionReadyForTurn();
     // Serialize turns. A prompt held open for background work (see
     // `stderrTurnSignalParser`) leaves the thread idle while `session/prompt`
-    // is still pending, so a follow-up message queues behind it here instead
-    // of racing a second prompt onto a session that only takes one at a time.
+    // is still pending, so a follow-up message queues behind it unless the
+    // negotiated steering protocol supersedes held prompts immediately.
     const previousTurn = this.startTurnChain;
+    const hasQueuedWaiter = (this.queuedStartTurns ?? 0) > 0;
     let releaseTurn!: () => void;
+    let released = false;
+    const release = () => {
+      if (released) return;
+      released = true;
+      releaseTurn();
+    };
     this.startTurnChain = new Promise((resolve) => {
       releaseTurn = resolve;
     });
     try {
-      // Only queue when a prompt is actually pending — the fast path must
-      // start synchronously so interrupt staging keeps its existing timing.
-      if (this.promptInFlight) {
-        await previousTurn;
-        this.assertSessionReadyForTurn();
+      // Only queue when a prompt or an earlier queued turn is pending — the
+      // fast path must start synchronously so interrupt staging keeps its
+      // existing timing.
+      if (
+        hasQueuedWaiter ||
+        ((this.promptInFlight || this.foregroundTurnOpen) &&
+          !(this.promptHeldForBackgroundWork && this.canSupersedeHeldPrompt))
+      ) {
+        this.queuedStartTurns = (this.queuedStartTurns ?? 0) + 1;
+        try {
+          await previousTurn;
+        } finally {
+          this.queuedStartTurns = Math.max(0, (this.queuedStartTurns ?? 1) - 1);
+        }
       }
-      await this.runStartTurn(prompt, config, segments, options);
+      await this.runStartTurn(prompt, config, segments, options, release);
     } finally {
-      releaseTurn();
+      release();
     }
   }
 
@@ -1915,232 +1955,315 @@ export class AcpStructuredSession implements StructuredSessionHandle {
     config: ThreadConfig,
     segments?: PromptSegment[],
     options?: StartTurnOptions,
+    releaseTurn?: () => void,
   ): Promise<void> {
     const sessionId = this.assertSessionReadyForTurn();
-    this.currentTurnInterruptRequested = false;
-    this.terminalCreationInterrupted = false;
-    // A fresh turn ends the previous turn's output suppression. An idle
-    // interrupt must not cancel a subsequently submitted prompt.
-    this.suppressAgentOutputUntilNextTurn = false;
-    this.recentInterruptAckTextTail = "";
-    this.agentSurfacedErrorMessage = undefined;
-    this.currentTurnHadAgentActivity = false;
-    this.stderrChunks.length = 0;
-
-    let reopenedForDroppedSession = false;
-    try {
-      await this.applyCurrentConfig(config);
-    } catch (error) {
-      const droppedError =
-        error instanceof AcpConfigSelectionError && this.matchesDroppedSessionError(error.cause)
-          ? error.cause
-          : this.matchesDroppedSessionError(error)
-            ? error
-            : undefined;
-      if (!droppedError || this.isDisposed || this.transportClosed) throw error;
-      if (!this.canReopenSession()) {
-        await this.failAndRetireDroppedSession(error);
-        return;
-      }
-      console.warn(
-        "[acp] agent dropped live session %s during turn config sync (%s); reopening once",
-        sessionId,
-        resolveAcpPromptRpcErrorMessage(droppedError),
-      );
-      reopenedForDroppedSession = true;
-      try {
-        await this.reopenDroppedSession(sessionId, config);
-      } catch (reopenError) {
-        console.warn(
-          "[acp] reopening dropped session %s failed during turn config sync: %s",
-          sessionId,
-          toErrorMessage(reopenError),
-        );
-        await this.failAndRetireDroppedSession(error);
-        return;
-      }
-    }
-
-    // A real prompt supersedes any agent-initiated turn still in progress, so
-    // its items close under that turn instead of leaking into this one. Silent:
-    // the `working` paint below covers the handover with no idle flicker.
-    this.completeOrphanTurn({ silent: true });
-    // Same for a foreground turn still awaiting detached subagent reports:
-    // the wait has no prompt left to anchor it. Detached tool calls stay in
-    // the mapper and can still report as detached turns.
-    if (this.foregroundTurnAwaitingSubagents) {
-      this.foregroundTurnAwaitingSubagents = false;
-      this.completeTurn(this.ensureMapperState(), "completed");
-    }
-    this.notifyExternalSourcesTurnStart();
-    // Claim turn ownership before the first `await` below. `promptInFlight` only
-    // goes true once the prompt is actually issued, and an inbound notification
-    // landing in that gap would otherwise open a competing orphan turn.
+    const turnGeneration = (this.promptGeneration ?? 0) + 1;
+    this.promptGeneration = turnGeneration;
+    const supersededHeldPrompt = this.promptHeldForBackgroundWork;
+    this.promptHeldForBackgroundWork = false;
+    this.promptInFlight = false;
+    this.pendingPromptAdmission = undefined;
+    this.pendingSteers = [];
     this.foregroundTurnOpen = true;
-
-    // Mark a new canonical turn and surface the user-typed message as a
-    // user_message item (the prompt itself doesn't generate a session/update).
-    // When the runtime has already pushed an optimistic user_message ahead of
-    // structured-session setup, we reuse the same item id so the renderer's
-    // per-id dedupe drops this duplicate emit.
-    this.currentTurnId = `turn-${randomUUID()}`;
-    // A background handoff may finish the foreground turn before the prompt
-    // returns. Consumption still belongs to this accepted prompt attempt.
-    const usageSampleTurnId = this.currentTurnId;
-    const userItemId = options?.userMessageItemId ?? `user-${this.currentTurnId}`;
-    this.emitRuntimeEvents([
-      { type: "turn.started", threadId: this.threadId, turnId: this.currentTurnId },
-      ...this.userMessageItemEvents(userItemId, prompt, segments),
-    ]);
-    this.emitGoalCommandEvents(prompt);
-
-    // Signal working state immediately
-    this.emitListenerUpdate({ status: "working", attention: "working" });
-
-    const contentBlocks = await this.outboundPromptBlocks(prompt, segments, options);
-
+    this.activeTurnChainRelease = releaseTurn;
+    let promptStageEntered = false;
     try {
-      // Stop may arrive while configuration setters are awaited. The provider
-      // is still idle then: a cancel sent before prompt cannot cancel future
-      // work. Close this accepted turn without issuing a prompt instead.
-      this.pendingPromptInterrupt = false;
-      if (this.currentTurnInterruptRequested) {
-        this.emitTurnStatusAfterPrompt("cancelled");
-        this.completeTurn(this.ensureMapperState(), "cancelled");
-        return;
-      }
-      const result = await this.sendPromptWithDroppedSessionRecovery(
-        sessionId,
-        config,
-        contentBlocks,
-        options?.onPromptSubmitted,
-        !reopenedForDroppedSession,
-      );
-      if (!result) {
-        this.emitTurnStatusAfterPrompt("cancelled");
-        this.completeTurn(this.ensureMapperState(), "cancelled");
-        return;
-      }
-      this.pendingPromptAdmission?.();
-      this.pendingPromptAdmission = undefined;
-      this.emitPromptUsage(result, usageSampleTurnId);
-      // Accepted steers are answered only after the receiving turn settles;
-      // they may also carry the next turn's stop reason when the agent ran one.
-      const finalResult = await this.drainPendingSteers(result, usageSampleTurnId);
+      this.currentTurnInterruptRequested = false;
+      this.terminalCreationInterrupted = false;
+      // A fresh turn ends the previous turn's output suppression. An idle
+      // interrupt must not cancel a subsequently submitted prompt.
+      this.suppressAgentOutputUntilNextTurn = false;
+      this.recentInterruptAckTextTail = "";
+      this.agentSurfacedErrorMessage = undefined;
+      this.currentTurnHadAgentActivity = false;
+      this.stderrChunks.length = 0;
 
-      if (this.promptHeldForBackgroundWork) {
-        // The runtime turn was already completed when the background-wait
-        // signal arrived (see `stderrTurnSignalParser`). This late resolution
-        // only has to close the synthetic turn that wrapped the agent's
-        // post-task report, if the report opened one, and seal any open plan.
-        if (this.orphanTurnId) {
-          this.completeOrphanTurn();
-        } else {
-          this.sealOpenPlanIfAny();
+      let reopenedForDroppedSession = false;
+      try {
+        await this.applyCurrentConfig(config);
+      } catch (error) {
+        const droppedError =
+          error instanceof AcpConfigSelectionError && this.matchesDroppedSessionError(error.cause)
+            ? error.cause
+            : this.matchesDroppedSessionError(error)
+              ? error
+              : undefined;
+        if (!droppedError || this.isDisposed || this.transportClosed) throw error;
+        if (!this.canReopenSession()) {
+          await this.failAndRetireDroppedSession(error);
+          return;
         }
-        return;
+        console.warn(
+          "[acp] agent dropped live session %s during turn config sync (%s); reopening once",
+          sessionId,
+          resolveAcpPromptRpcErrorMessage(droppedError),
+        );
+        reopenedForDroppedSession = true;
+        try {
+          await this.reopenDroppedSession(sessionId, config);
+        } catch (reopenError) {
+          console.warn(
+            "[acp] reopening dropped session %s failed during turn config sync: %s",
+            sessionId,
+            toErrorMessage(reopenError),
+          );
+          await this.failAndRetireDroppedSession(error);
+          return;
+        }
       }
 
-      // Map stopReason to Poracode status
-      const normalizedStopReason = normalizeAcpStopReason(finalResult.stopReason, {
-        interruptRequested: this.currentTurnInterruptRequested,
-        recentAgentText: this.recentInterruptAckTextTail,
+      // A real prompt supersedes any agent-initiated turn still in progress, so
+      // its items close under that turn instead of leaking into this one. Silent:
+      // the `working` paint below covers the handover with no idle flicker.
+      this.completeOrphanTurn({
+        silent: true,
+        ...(supersededHeldPrompt ? { preservePlan: true } : {}),
       });
-      if (
-        finalResult.stopReason === "end_turn" &&
-        !this.currentTurnInterruptRequested &&
-        !this.currentTurnHadAgentActivity
-      ) {
-        const emptyResponseError = this.emptyResponseErrorResolver?.({
-          stopReason: finalResult.stopReason,
-          stderr: this.stderrChunks,
-        });
-        if (emptyResponseError) throw emptyResponseError;
+      // Close any active detached subagent turn silently too so its late
+      // completion cannot flip this active foreground turn back to idle.
+      this.completeDetachedTurn({ silent: true });
+      // Same for a foreground turn still awaiting detached subagent reports:
+      // the wait has no prompt left to anchor it. Detached tool calls stay in
+      // the mapper and can still report as detached turns.
+      if (this.foregroundTurnAwaitingSubagents) {
+        this.foregroundTurnAwaitingSubagents = false;
+        this.completeTurn(this.ensureMapperState(), "completed");
       }
-      const mapperState = this.ensureMapperState();
-      const turnState = this.agentSurfacedErrorMessage
-        ? "failed"
-        : normalizedStopReason === "cancelled"
-          ? "cancelled"
-          : "completed";
-      if (
-        normalizedStopReason === "end_turn" &&
-        turnState === "completed" &&
-        mapperState.activeSubAgents.length > 0
-      ) {
-        this.foregroundTurnAwaitingSubagents = true;
-        // Signal the agent-side turn end so external sources tracking
-        // detached work can bound the wait themselves; reports may still
-        // arrive and complete the cards while this turn stays open.
-        this.notifyExternalSourcesTurnEnd("completed");
-        // Close the foreground response now, while deliberately preserving
-        // detached subagent tool calls and any open plan until their reports land.
-        this.emitRuntimeEvents(closeOpenTurnItems(mapperState, { preservePlan: true }));
-        if (mapperState.activeSubAgents.length === 0) {
-          // `closeOpenTurnItems` purges subagent tool calls that never
-          // received a terminal update (Antigravity ends turns this way), so
-          // no report can ever complete the wait — finish now instead of
-          // pinning `working` until the user force-stops the thread.
-          this.foregroundTurnAwaitingSubagents = false;
+      if (supersededHeldPrompt) {
+        this.emitRuntimeEvents(closeOpenContentItems(this.ensureMapperState()));
+      }
+      this.notifyExternalSourcesTurnStart();
+
+      // Mark a new canonical turn and surface the user-typed message as a
+      // user_message item (the prompt itself doesn't generate a session/update).
+      // When the runtime has already pushed an optimistic user_message ahead of
+      // structured-session setup, we reuse the same item id so the renderer's
+      // per-id dedupe drops this duplicate emit.
+      this.currentTurnId = `turn-${randomUUID()}`;
+      // A background handoff may finish the foreground turn before the prompt
+      // returns. Consumption still belongs to this accepted prompt attempt.
+      const usageSampleTurnId = this.currentTurnId;
+      const userItemId = options?.userMessageItemId ?? `user-${this.currentTurnId}`;
+      this.emitRuntimeEvents([
+        { type: "turn.started", threadId: this.threadId, turnId: this.currentTurnId },
+        ...this.userMessageItemEvents(userItemId, prompt, segments),
+      ]);
+      this.emitGoalCommandEvents(prompt);
+
+      // Signal working state immediately
+      this.emitListenerUpdate({ status: "working", attention: "working" });
+
+      const contentBlocks = await this.outboundPromptBlocks(prompt, segments, options);
+
+      promptStageEntered = true;
+      try {
+        // Stop may arrive while configuration setters are awaited. The provider
+        // is still idle then: a cancel sent before prompt cannot cancel future
+        // work. Close this accepted turn without issuing a prompt instead.
+        this.pendingPromptInterrupt = false;
+        if (this.currentTurnInterruptRequested) {
+          this.emitTurnStatusAfterPrompt("cancelled");
+          this.completeTurn(this.ensureMapperState(), "cancelled");
+          return;
+        }
+        const activeSessionId = this.sessionId ?? sessionId;
+        const result = await this.sendPromptWithDroppedSessionRecovery(
+          activeSessionId,
+          config,
+          contentBlocks,
+          options?.onPromptSubmitted,
+          !reopenedForDroppedSession,
+          turnGeneration,
+        );
+        if (this.promptGeneration !== turnGeneration) {
+          if (result && !this.isDisposed) {
+            this.emitPromptUsage(result, usageSampleTurnId);
+          }
+          this.retireSupersededHeldPrompt(
+            turnGeneration,
+            result ? { stopReason: result.stopReason } : { failed: true },
+          );
+          return;
+        }
+        if (!result) {
+          this.emitTurnStatusAfterPrompt("cancelled");
+          this.completeTurn(this.ensureMapperState(), "cancelled");
+          return;
+        }
+        this.admitPendingPrompt();
+        this.emitPromptUsage(result, usageSampleTurnId);
+        // Accepted steers are answered only after the receiving turn settles;
+        // they may also carry the next turn's stop reason when the agent ran one.
+        const drainOutcome = await this.drainPendingSteers(
+          result,
+          usageSampleTurnId,
+          turnGeneration,
+        );
+        if (this.promptGeneration !== turnGeneration) {
+          this.retireSupersededHeldPrompt(
+            turnGeneration,
+            drainOutcome.rejected
+              ? { failed: true }
+              : { stopReason: drainOutcome.result.stopReason },
+          );
+          return;
+        }
+
+        const finalResult = drainOutcome.result;
+        if (this.promptHeldForBackgroundWork) {
+          // The runtime turn was already completed when the background-wait
+          // signal arrived (see `stderrTurnSignalParser`). This late resolution
+          // only has to close the synthetic turn that wrapped the agent's
+          // post-task report, if the report opened one, and seal any open plan.
+          const heldCancelled =
+            drainOutcome.rejected ||
+            normalizeAcpStopReason(finalResult.stopReason, {
+              interruptRequested: this.currentTurnInterruptRequested,
+              recentAgentText: this.recentInterruptAckTextTail,
+            }) === "cancelled";
+          if (this.orphanTurnId) {
+            this.completeOrphanTurn(heldCancelled ? { state: "cancelled" } : undefined);
+          } else {
+            this.sealOpenPlanIfAny();
+          }
+          return;
+        }
+
+        // Map stopReason to Poracode status
+        const normalizedStopReason = normalizeAcpStopReason(finalResult.stopReason, {
+          interruptRequested: this.currentTurnInterruptRequested,
+          recentAgentText: this.recentInterruptAckTextTail,
+        });
+        if (
+          finalResult.stopReason === "end_turn" &&
+          !this.currentTurnInterruptRequested &&
+          !this.currentTurnHadAgentActivity
+        ) {
+          const emptyResponseError = this.emptyResponseErrorResolver?.({
+            stopReason: finalResult.stopReason,
+            stderr: this.stderrChunks,
+          });
+          if (emptyResponseError) throw emptyResponseError;
+        }
+        const mapperState = this.ensureMapperState();
+        const turnState = this.agentSurfacedErrorMessage
+          ? "failed"
+          : normalizedStopReason === "cancelled"
+            ? "cancelled"
+            : "completed";
+        if (
+          normalizedStopReason === "end_turn" &&
+          turnState === "completed" &&
+          mapperState.activeSubAgents.length > 0
+        ) {
+          this.foregroundTurnAwaitingSubagents = true;
+          // Signal the agent-side turn end so external sources tracking
+          // detached work can bound the wait themselves; reports may still
+          // arrive and complete the cards while this turn stays open.
+          this.notifyExternalSourcesTurnEnd("completed");
+          // Close the foreground response now, while deliberately preserving
+          // detached subagent tool calls and any open plan until their reports land.
+          this.emitRuntimeEvents(closeOpenTurnItems(mapperState, { preservePlan: true }));
+          if (mapperState.activeSubAgents.length === 0) {
+            // `closeOpenTurnItems` purges subagent tool calls that never
+            // received a terminal update (Antigravity ends turns this way), so
+            // no report can ever complete the wait — finish now instead of
+            // pinning `working` until the user force-stops the thread.
+            this.foregroundTurnAwaitingSubagents = false;
+            this.emitTurnStatusAfterPrompt(normalizedStopReason);
+            this.completeTurn(mapperState, turnState);
+          }
+        } else {
           this.emitTurnStatusAfterPrompt(normalizedStopReason);
           this.completeTurn(mapperState, turnState);
         }
-      } else {
-        this.emitTurnStatusAfterPrompt(normalizedStopReason);
-        this.completeTurn(mapperState, turnState);
-      }
-    } catch (error) {
-      if (this.isDisposed) return;
-      const droppedSessionUnrecoverable = error instanceof DroppedSessionUnrecoverableError;
-      const surfaceError = droppedSessionUnrecoverable ? error.originalError : error;
-      const shouldRetireDroppedSession =
-        droppedSessionUnrecoverable || this.matchesDroppedSessionError(surfaceError);
-      if (this.promptHeldForBackgroundWork) {
-        // The turn already completed at the background-wait signal, so a late
-        // rejection (transport loss, cancel acknowledgement) has no open turn
-        // to fail. Close any synthetic report turn (and open plan) and stay idle.
-        if (this.orphanTurnId) {
-          this.completeOrphanTurn({ state: "cancelled" });
-        } else {
-          this.sealOpenPlanIfAny();
+      } catch (error) {
+        if (this.isDisposed) return;
+        const droppedSessionUnrecoverable = error instanceof DroppedSessionUnrecoverableError;
+        const surfaceError = droppedSessionUnrecoverable ? error.originalError : error;
+        const shouldRetireDroppedSession =
+          droppedSessionUnrecoverable || this.matchesDroppedSessionError(surfaceError);
+        if (this.promptGeneration !== turnGeneration) {
+          if (
+            this.retireSupersededHeldPrompt(turnGeneration, { failed: true }) &&
+            shouldRetireDroppedSession
+          ) {
+            await this.retireDroppedSession();
+          }
+          return;
         }
-        if (shouldRetireDroppedSession) await this.retireDroppedSession();
-        return;
-      }
-      if (this.agentSurfacedErrorMessage) {
-        // Quota/provider failures already sealed the turn; a later transport
-        // abort from session/cancel must not overwrite that error with idle.
-        if (this.currentTurnId) this.completeTurn(this.ensureMapperState(), "failed");
-        if (shouldRetireDroppedSession) await this.retireDroppedSession();
-      } else if (isAcpPromptCancellationError(surfaceError, this.currentTurnInterruptRequested)) {
-        this.emitListenerUpdate({ status: "idle", attention: "none" });
-        this.completeTurn(this.ensureMapperState(), "cancelled");
-        if (shouldRetireDroppedSession) await this.retireDroppedSession();
-      } else if (shouldRetireDroppedSession) {
-        await this.failAndRetireDroppedSession(surfaceError);
-      } else {
-        this.emitPromptFailure(surfaceError);
+        if (this.promptHeldForBackgroundWork) {
+          // The turn already completed at the background-wait signal, so a late
+          // rejection (transport loss, cancel acknowledgement) has no open turn
+          // to fail. Close any synthetic report turn (and open plan) and stay idle.
+          if (this.orphanTurnId) {
+            this.completeOrphanTurn({ state: "cancelled" });
+          } else {
+            this.sealOpenPlanIfAny();
+          }
+          if (shouldRetireDroppedSession) await this.retireDroppedSession();
+          return;
+        }
+        if (this.agentSurfacedErrorMessage) {
+          // Quota/provider failures already sealed the turn; a later transport
+          // abort from session/cancel must not overwrite that error with idle.
+          if (this.currentTurnId) this.completeTurn(this.ensureMapperState(), "failed");
+          if (shouldRetireDroppedSession) await this.retireDroppedSession();
+        } else if (isAcpPromptCancellationError(surfaceError, this.currentTurnInterruptRequested)) {
+          this.emitListenerUpdate({ status: "idle", attention: "none" });
+          this.completeTurn(this.ensureMapperState(), "cancelled");
+          if (shouldRetireDroppedSession) await this.retireDroppedSession();
+        } else if (shouldRetireDroppedSession) {
+          await this.failAndRetireDroppedSession(surfaceError);
+        } else {
+          this.emitPromptFailure(surfaceError);
+        }
+      } finally {
+        if (this.promptGeneration === turnGeneration) {
+          const promptWasInFlight = this.promptInFlight;
+          this.pendingPromptAdmission = undefined;
+          this.promptInFlight = false;
+          if (promptWasInFlight && this.connection.signal?.aborted === true) {
+            this.promptInterruptedByTransportClose = true;
+          }
+          this.promptHeldForBackgroundWork = false;
+          if (this.heldPromptGeneration === turnGeneration) {
+            this.heldPromptGeneration = undefined;
+          }
+          this.pendingPromptInterrupt = false;
+          this.currentTurnInterruptRequested = false;
+          this.pendingSteers = [];
+          this.recentInterruptAckTextTail = "";
+          this.agentSurfacedErrorMessage = undefined;
+          // The mapper's per-turn item state has been cleared via
+          // `closeOpenTurnItems`, so any output snapshots from terminals that
+          // belonged to this turn are no longer reachable. Drop them so the cache
+          // can't grow across a long-lived session.
+          if (!this.foregroundTurnAwaitingSubagents) {
+            this.clearCompletedTurnCaches();
+          }
+        }
       }
     } finally {
-      const promptWasInFlight = this.promptInFlight;
-      this.pendingPromptAdmission = undefined;
-      this.promptInFlight = false;
-      if (promptWasInFlight && this.connection.signal?.aborted === true) {
-        this.promptInterruptedByTransportClose = true;
-      }
-      this.promptHeldForBackgroundWork = false;
-      this.foregroundTurnOpen = false;
-      this.pendingPromptInterrupt = false;
-      this.currentTurnInterruptRequested = false;
-      this.pendingSteers = [];
-      this.recentInterruptAckTextTail = "";
-      this.agentSurfacedErrorMessage = undefined;
-      // The mapper's per-turn item state has been cleared via
-      // `closeOpenTurnItems`, so any output snapshots from terminals that
-      // belonged to this turn are no longer reachable. Drop them so the cache
-      // can't grow across a long-lived session.
-      if (!this.foregroundTurnAwaitingSubagents) {
-        this.clearCompletedTurnCaches();
+      if (this.promptGeneration === turnGeneration) {
+        this.foregroundTurnOpen = false;
+        if (this.activeTurnChainRelease === releaseTurn) {
+          this.activeTurnChainRelease = undefined;
+        }
+        if (!promptStageEntered) {
+          this.pendingPromptInterrupt = false;
+          this.currentTurnInterruptRequested = false;
+          if (
+            !this.currentTurnId &&
+            this.heldPromptGeneration !== undefined &&
+            !this.isDisposed &&
+            !this.transportClosed
+          ) {
+            this.promptHeldForBackgroundWork = true;
+            this.promptInFlight = true;
+          }
+        }
       }
     }
   }
@@ -2167,7 +2290,9 @@ export class AcpStructuredSession implements StructuredSessionHandle {
     contentBlocks: ContentBlock[],
     onPromptSubmitted: (() => void) | undefined,
     allowRecovery: boolean,
+    turnGeneration: number,
   ): Promise<PromptResponse | undefined> {
+    this.heldPromptGeneration = undefined;
     this.promptInFlight = true;
     this.pendingPromptAdmission = onPromptSubmitted;
     try {
@@ -2178,11 +2303,13 @@ export class AcpStructuredSession implements StructuredSessionHandle {
     } catch (error) {
       if (
         !allowRecovery ||
+        this.promptGeneration !== turnGeneration ||
         !this.matchesDroppedSessionError(error) ||
         this.isDisposed ||
         this.transportClosed ||
         this.currentTurnInterruptRequested ||
         this.currentTurnHadAgentActivity ||
+        this.promptHeldForBackgroundWork ||
         this.agentSurfacedErrorMessage ||
         !this.canReopenSession()
       ) {
@@ -2325,9 +2452,14 @@ export class AcpStructuredSession implements StructuredSessionHandle {
 
     const blocks = await this.outboundPromptBlocks(prompt, segments, options);
     const sessionId = this.assertSessionReadyForTurn();
-    // The turn may have ended while the content blocks were prepared; a steer
-    // then belongs to the next turn, keeping the same painted user row.
-    if (!this.promptInFlight || this.currentTurnInterruptRequested) {
+    // The turn may have ended or handed off to background work while content
+    // blocks were prepared; a steer then belongs to the next turn, keeping the
+    // same painted user row.
+    if (
+      !this.promptInFlight ||
+      this.promptHeldForBackgroundWork ||
+      this.currentTurnInterruptRequested
+    ) {
       return this.startTurn(prompt, config, segments, {
         ...options,
         userMessageItemId: userItemId,
@@ -2335,7 +2467,7 @@ export class AcpStructuredSession implements StructuredSessionHandle {
     }
     this.emitGoalCommandEvents(prompt);
 
-    if (isTextOnlyPrompt(blocks)) {
+    if (isTextOnlyPrompt(blocks) || this.promptSteering.supportsNonTextPrompt === true) {
       const response = this.connection.prompt({
         sessionId,
         prompt: blocks,
@@ -2366,10 +2498,12 @@ export class AcpStructuredSession implements StructuredSessionHandle {
   private async drainPendingSteers(
     result: PromptResponse,
     turnId: string,
-  ): Promise<PromptResponse> {
+    turnGeneration: number,
+  ): Promise<{ result: PromptResponse; rejected: boolean }> {
     let latest = result;
+    let rejected = false;
     let index = 0;
-    while (this.pendingSteers.length > 0) {
+    while (this.pendingSteers.length > 0 && this.promptGeneration === turnGeneration) {
       const steer = this.pendingSteers.shift()!;
       index += 1;
       if (this.isDisposed || this.currentTurnInterruptRequested) continue;
@@ -2381,14 +2515,30 @@ export class AcpStructuredSession implements StructuredSessionHandle {
           next = undefined;
         }
       }
-      if (!next) {
+      const holdingTurn =
+        this.promptHeldForBackgroundWork || this.heldPromptGeneration === turnGeneration;
+      if (!next && this.promptGeneration === turnGeneration && !holdingTurn) {
         if (this.isDisposed || this.currentTurnInterruptRequested) continue;
         next = await this.connection.prompt({ sessionId: this.sessionId!, prompt: steer.blocks });
+      }
+      if (!next) {
+        rejected = true;
+        if (this.promptGeneration !== turnGeneration || holdingTurn) {
+          break;
+        }
+        continue;
+      }
+      if (this.promptGeneration !== turnGeneration) {
+        if (!this.isDisposed) {
+          this.emitPromptUsage(next, turnId, `:steer-${index}`);
+        }
+        latest = next;
+        break;
       }
       this.emitPromptUsage(next, turnId, `:steer-${index}`);
       latest = next;
     }
-    return latest;
+    return { result: latest, rejected };
   }
 
   /**
@@ -2443,7 +2593,13 @@ export class AcpStructuredSession implements StructuredSessionHandle {
     // An orphan turn has no prompt promise to cancel into, but the agent is
     // genuinely mid-work — `session/cancel` is the only thing that stops it, so
     // it must go out rather than being deferred to a prompt that may never come.
-    if (!this.promptInFlight && !this.foregroundTurnAwaitingSubagents && !this.orphanTurnId) {
+    if (
+      !this.promptInFlight &&
+      this.heldPromptGeneration === undefined &&
+      !this.foregroundTurnAwaitingSubagents &&
+      !this.detachedTurnId &&
+      !this.orphanTurnId
+    ) {
       this.pendingPromptInterrupt = true;
       return;
     }
@@ -2478,6 +2634,11 @@ export class AcpStructuredSession implements StructuredSessionHandle {
     }
     if (this.orphanTurnId && (!this.promptInFlight || this.promptHeldForBackgroundWork)) {
       this.completeOrphanTurn({ state: "cancelled" });
+    } else if (this.detachedTurnId && (!this.promptInFlight || this.promptHeldForBackgroundWork)) {
+      this.completeDetachedTurn({ state: "cancelled" });
+      if (this.promptHeldForBackgroundWork) {
+        this.sealOpenPlanIfAny();
+      }
     } else if (this.promptHeldForBackgroundWork) {
       this.sealOpenPlanIfAny();
     }
@@ -2486,6 +2647,7 @@ export class AcpStructuredSession implements StructuredSessionHandle {
   forceCompleteTurn(): void {
     this.pendingSteers = [];
     this.completeOrphanTurn({ silent: true, state: "cancelled" });
+    this.completeDetachedTurn({ silent: true, state: "cancelled" });
     if (!this.currentTurnId) {
       this.sealOpenPlanIfAny();
       return;
@@ -2937,11 +3099,9 @@ export class AcpStructuredSession implements StructuredSessionHandle {
       if (
         this.promptInFlight &&
         !this.isReplayingHistory &&
-        Date.now() >= this.replayHistoryUntil
+        Date.now() >= (this.replayHistoryUntil || 0)
       ) {
-        const acknowledge = this.pendingPromptAdmission;
-        this.pendingPromptAdmission = undefined;
-        acknowledge?.();
+        this.admitPendingPrompt();
       }
     }
 
@@ -2982,7 +3142,10 @@ export class AcpStructuredSession implements StructuredSessionHandle {
         this.foregroundTurnAwaitingSubagents ||
         this.detachedTurnId !== undefined;
       const detachedParentToolCallId =
-        !promptOwnsNotifications && !this.foregroundTurnAwaitingSubagents
+        !promptOwnsNotifications &&
+        !this.foregroundTurnOpen &&
+        !this.foregroundTurnAwaitingSubagents &&
+        !suppressInterruptedOutput
           ? getDetachedSubAgentToolCallIdForNotification(mapperState, update)
           : undefined;
       if (detachedParentToolCallId) {
@@ -3190,14 +3353,21 @@ export class AcpStructuredSession implements StructuredSessionHandle {
    * stderr line parser cannot reach. A no-op when no runtime turn is open, the
    * turn is being interrupted, or the agent already surfaced an error.
    */
-  holdTurnForBackgroundWork(): void {
-    this.completeTurnForBackgroundWait();
+  holdTurnForBackgroundWork(): boolean {
+    return this.completeTurnForBackgroundWait();
   }
 
-  private notifyExternalSourcesTurnEnd(state: "completed" | "cancelled" | "failed"): void {
+  private notifyExternalSourcesTurnEnd(
+    state: "completed" | "cancelled" | "failed",
+    options?: { heldForBackgroundWork?: boolean },
+  ): void {
     for (const source of this.externalSessionUpdateSources ?? []) {
       try {
-        source.onTurnEnd?.(state);
+        if (options) {
+          source.onTurnEnd?.(state, options);
+        } else {
+          source.onTurnEnd?.(state);
+        }
       } catch (error) {
         console.warn(
           "[acp] external session update source turn-end hook failed:",
@@ -3274,19 +3444,24 @@ export class AcpStructuredSession implements StructuredSessionHandle {
     this.emitListenerUpdate({ status: "working", attention: "working" });
   }
 
-  private completeDetachedTurn(): void {
+  private completeDetachedTurn(options?: {
+    silent?: boolean;
+    state?: "completed" | "cancelled";
+  }): void {
     if (!this.detachedTurnId) return;
     this.emitRuntimeEvents([
       {
         type: "turn.completed",
         threadId: this.threadId,
         turnId: this.detachedTurnId,
-        state: "completed",
+        state: options?.state ?? "completed",
       },
     ]);
     this.detachedTurnId = undefined;
     this.detachedTurnParentToolCallIds.clear();
-    this.emitListenerUpdate({ status: "idle", attention: "none" });
+    if (!options?.silent) {
+      this.emitListenerUpdate({ status: "idle", attention: "none" });
+    }
   }
 
   /**
@@ -3393,14 +3568,15 @@ export class AcpStructuredSession implements StructuredSessionHandle {
    * tasks' late terminal `tool_call_update`s can land on them, paint idle, and
    * let the held prompt resolve silently later (`promptHeldForBackgroundWork`).
    */
-  private completeTurnForBackgroundWait(): void {
-    if (!this.promptInFlight || this.promptHeldForBackgroundWork) return;
+  private completeTurnForBackgroundWait(): boolean {
+    if (!this.promptInFlight || this.promptHeldForBackgroundWork) return false;
     if (
       !this.currentTurnId ||
       this.currentTurnInterruptRequested ||
-      this.agentSurfacedErrorMessage
+      this.agentSurfacedErrorMessage ||
+      this.pendingSteers.length > 0
     ) {
-      return;
+      return false;
     }
     const mapperState = this.ensureMapperState();
     // Anything still executing at this boundary is background work by
@@ -3408,10 +3584,56 @@ export class AcpStructuredSession implements StructuredSessionHandle {
     for (const item of mapperState.toolCallItems.values()) {
       if (item.itemType === "command_execution") item.detached = true;
     }
+    const releaseHeld = this.canSupersedeHeldPrompt ? this.activeTurnChainRelease : undefined;
+    this.activeTurnChainRelease = undefined;
+    this.admitPendingPrompt();
     this.promptHeldForBackgroundWork = true;
+    this.heldPromptGeneration = this.promptGeneration ?? 0;
     this.foregroundTurnOpen = false;
+    this.completeTurn(mapperState, "completed", {
+      preservePlan: true,
+      heldForBackgroundWork: true,
+    });
     this.emitListenerUpdate({ status: "idle", attention: "none" });
-    this.completeTurn(mapperState, "completed", { preservePlan: true });
+    releaseHeld?.();
+    return true;
+  }
+
+  /**
+   * Retire an older held prompt when its wire request settles after a newer
+   * generation already bumped `promptGeneration`. When no foreground turn owns
+   * the session, close any orphan report turn, seal any open plan, and clear
+   * the held latches so `agentWorkInFlight` does not stay pinned.
+   */
+  private retireSupersededHeldPrompt(
+    turnGeneration: number,
+    options: { stopReason?: string; failed?: boolean } = {},
+  ): boolean {
+    if (this.heldPromptGeneration !== turnGeneration) return false;
+    this.heldPromptGeneration = undefined;
+    if (this.foregroundTurnOpen || this.isDisposed) return false;
+    this.promptInFlight = false;
+    this.promptHeldForBackgroundWork = false;
+    const heldCancelled = options.failed
+      ? true
+      : options.stopReason !== undefined
+        ? normalizeAcpStopReason(options.stopReason, {
+            interruptRequested: this.currentTurnInterruptRequested,
+            recentAgentText: this.recentInterruptAckTextTail,
+          }) === "cancelled"
+        : true;
+    this.pendingPromptInterrupt = false;
+    this.currentTurnInterruptRequested = false;
+    this.recentInterruptAckTextTail = "";
+    if (this.orphanTurnId) {
+      this.completeOrphanTurn(heldCancelled ? { state: "cancelled" } : undefined);
+    } else {
+      this.sealOpenPlanIfAny();
+    }
+    if (!this.foregroundTurnAwaitingSubagents) {
+      this.clearCompletedTurnCaches();
+    }
+    return true;
   }
 
   private completeForegroundTurnAfterSubagents(
@@ -3430,15 +3652,24 @@ export class AcpStructuredSession implements StructuredSessionHandle {
     this.clearAcpToolCallItemIdMap();
   }
 
+  private admitPendingPrompt(): void {
+    const acknowledge = this.pendingPromptAdmission;
+    this.pendingPromptAdmission = undefined;
+    acknowledge?.();
+  }
+
   private completeTurn(
     mapperState: AcpMapperState,
     turnState: "completed" | "cancelled" | "failed",
-    options?: ResetMapperTurnEndOptions,
+    options?: ResetMapperTurnEndOptions & { heldForBackgroundWork?: boolean },
   ): void {
     if (!this.currentTurnId) return;
     const turnId = this.currentTurnId;
     this.currentTurnId = undefined;
-    this.notifyExternalSourcesTurnEnd(turnState);
+    this.notifyExternalSourcesTurnEnd(
+      turnState,
+      options?.heldForBackgroundWork ? { heldForBackgroundWork: true } : undefined,
+    );
     this.emitRuntimeEvents([
       ...closeOpenTurnItems(
         mapperState,

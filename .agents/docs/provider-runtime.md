@@ -35,11 +35,15 @@ must not turn provider session discovery into a second thread index.
 - An adapter can declare `promptSteering` (`acp/promptSteering.ts`) for an
   agent that accepts a marked second `session/prompt` during a turn. The
   session then exposes `steerTurn` once `initialize` advertises support: a
-  text steer joins the running turn without a cancel, and the turn closes only
-  after the agent answers every steer. A rejected steer, or one with non-text
-  content, is sent as an ordinary prompt within the same turn. An agent whose
-  reply always starts a new assistant item sets `repliesInNewAssistantItem` so
-  the steer row is painted without closing the in-flight message.
+  text steer (or any content when `supportsNonTextPrompt` is true) joins the
+  running turn without a cancel, and the turn closes only after the agent
+  answers every steer. A rejected steer, or one with unsupported non-text
+  content, is sent as an ordinary prompt within the same turn. When
+  `supersedesHeldPrompt` is true, steers and idle follow-ups sent while an
+  earlier prompt is held open for background work bypass the held-prompt queue
+  and transfer turn ownership immediately. An agent whose reply always starts
+  a new assistant item sets `repliesInNewAssistantItem` so the steer row is
+  painted without closing the in-flight message.
 - Terminal presentation stays PTY-owned. Do not add queueing or fake
   stop/steering UI to terminal-native threads.
 

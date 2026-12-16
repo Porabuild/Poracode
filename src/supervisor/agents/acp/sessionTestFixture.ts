@@ -38,7 +38,7 @@ export type TestableAcpSession = {
   interruptTurn(): Promise<void>;
   forceCompleteTurn(): void;
   requiresSessionCloseForInterrupt(): boolean;
-  holdTurnForBackgroundWork(): void;
+  holdTurnForBackgroundWork(): boolean;
   dispose(): Promise<void>;
   resolveServerRequest(requestId: string, response: unknown): Promise<void>;
   handlePermissionRequest(params: RequestPermissionRequest): Promise<unknown>;
@@ -211,6 +211,7 @@ export function makeConfigSyncSession(
   session["bufferedRuntimeEvents"] = [];
   session["sessionGeneration"] = 0;
   session["isReplayingHistory"] = false;
+  session["replayHistoryUntil"] = 0;
   session["isDisposed"] = false;
   session["transportClosed"] = false;
   session["promptInFlight"] = false;
@@ -239,7 +240,11 @@ export function makeConfigSyncSession(
   session["textStreamExtension"] = overrides.textStreamExtension;
   session["stderrTurnSignalParser"] = overrides.stderrTurnSignalParser;
   session["promptHeldForBackgroundWork"] = false;
+  session["foregroundTurnOpen"] = false;
   session["startTurnChain"] = Promise.resolve();
+  session["promptGeneration"] = 0;
+  session["heldPromptGeneration"] = undefined;
+  session["queuedStartTurns"] = 0;
   session["cwd"] = "C:\\repo";
   session["stableSessionRef"] = undefined;
   session["usageScopeId"] = undefined;

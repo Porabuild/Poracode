@@ -110,14 +110,18 @@ export function isAntigravityDroppedSessionError(error: unknown): boolean {
 }
 
 /**
- * agy 1.5+ accepts a second plain-text `session/prompt` while a turn runs and
- * folds it into that turn. No marker is needed; the concurrent prompt itself
- * is the steering wire shape. The shared runtime retries a rejected steer as
- * the next ordinary prompt, so older/broken servers degrade to queuing.
+ * agy 1.5+ accepts a concurrent `session/prompt` (text or non-text) while a
+ * turn runs or while an earlier prompt is held open waiting for background
+ * tasks, immediately resolving any held prompt (`end_turn`) and folding the new
+ * prompt into the live session. No marker is needed; the concurrent prompt
+ * itself is the steering wire shape. The shared runtime retries a rejected
+ * steer as the next ordinary prompt, so older/broken servers degrade to queuing.
  */
 export const ANTIGRAVITY_ACP_PROMPT_STEERING: AcpPromptSteering = {
   isSupported: (initialize) => initialize.agentInfo?.name === "Antigravity ACP Server",
   requestMeta: {},
+  supersedesHeldPrompt: true,
+  supportsNonTextPrompt: true,
 };
 
 /** Synthetic in-memory instance for the built-in `agy acp` runtime. */
