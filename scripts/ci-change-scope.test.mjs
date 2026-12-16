@@ -10,7 +10,12 @@ import { parse } from "yaml";
 import { parse as parseToml } from "smol-toml";
 
 import lintStaged from "../lint-staged.config.js";
-import { classifyChanges, fullScope } from "./ci-change-scope.mjs";
+import {
+  classifyChanges,
+  fullScope,
+  pullRequestScope,
+  SHARED_RENDERER_ONLY_FILES,
+} from "./ci-change-scope.mjs";
 import { rendererFastTestFiles } from "./renderer-fast-test-files.mjs";
 
 void test("documentation-only changes skip expensive CI lanes", () => {
@@ -414,6 +419,45 @@ void test("host service source and preparation changes run only the host service
     nativeShared: true,
   });
   assert.equal(classifyChanges(["native/hostdb-writer/Cargo.toml"]).hostServices, true);
+});
+
+void test("renderer-only shared layout helpers do not trigger server install or native contract qualification", async () => {
+  const repository = fileURLToPath(new URL("../", import.meta.url));
+  const { globSync } = await import("node:fs");
+  const nonRendererSources = globSync("src/**/*.{ts,tsx,mts,cts,mjs,cjs,js}", {
+    cwd: repository,
+    exclude: ["src/renderer/**", "**/*.test.*", "**/*.spec.*"],
+  });
+  for (const path of SHARED_RENDERER_ONLY_FILES) {
+    const scope = pullRequestScope([path]);
+    assert.equal(scope.nativeServerInstall, false, `${path} must not trigger server install`);
+    assert.equal(scope.nativeContract, false, `${path} must not trigger remote-v3 contract`);
+    assert.equal(scope.nativeShared, false, `${path} must not trigger native foundation`);
+    assert.equal(
+      pullRequestScope([path], true).testProjects,
+      "renderer",
+      `${path} preflight must stay renderer-scoped`,
+    );
+
+    const stem = path.slice("src/shared/".length, -".ts".length);
+    const importRe = new RegExp(
+      `from\\s+["'](?:@/shared/${stem}|(?:\\.\\.?/)+${stem})(?:\\.ts)?["']`,
+      "u",
+    );
+    for (const source of nonRendererSources) {
+      if (source === path) continue;
+      const text = await readFile(join(repository, source), "utf8");
+      const stripped = text.replace(
+        /(?:^|[;\n])\s*(?:import|export)\s+type\s+(?:(?:\*\s+as\s+[A-Za-z_$][\w$]*|\{[^}]*\}|[A-Za-z_$][\w$]*)\s+from\s+)?["'][^"']+["']\s*;?/gu,
+        "\n",
+      );
+      assert.equal(
+        importRe.test(stripped),
+        false,
+        `${path} is listed in SHARED_RENDERER_ONLY_FILES but has a non-type runtime import in ${source}`,
+      );
+    }
+  }
 });
 
 void test("renderer and separately shipped surfaces do not start native clients or Rust helpers", () => {

@@ -212,6 +212,33 @@ function needsFullRunner(args) {
   return [...FULL_SELECTION_OPTIONS].some((key) => Boolean(options[key]));
 }
 
+const REUSE_COMPATIBLE_VALUE_FLAGS = new Set(["--maxWorkers", "--minWorkers", "--reporter"]);
+const REUSE_COMPATIBLE_BOOL_FLAGS = new Set(["--silent", "--color", "--no-color"]);
+
+/**
+ * Execution-tuning and output-only Vitest flags do not change which tests run
+ * or their pass/fail criteria, so they can safely share `--reuse-passed` receipts.
+ */
+export function isReuseCompatibleArgs(args) {
+  for (let index = 0; index < args.length; index += 1) {
+    const arg = args[index];
+    if (REUSE_COMPATIBLE_BOOL_FLAGS.has(arg)) continue;
+    const eq = arg.indexOf("=");
+    if (eq > 0) {
+      const flag = arg.slice(0, eq);
+      if (REUSE_COMPATIBLE_VALUE_FLAGS.has(flag) || flag === "--silent") continue;
+      return false;
+    }
+    if (REUSE_COMPATIBLE_VALUE_FLAGS.has(arg)) {
+      if (index + 1 >= args.length || args[index + 1].startsWith("-")) return false;
+      index += 1;
+      continue;
+    }
+    return false;
+  }
+  return true;
+}
+
 /** Splits `--since` from forwarded arguments and classifies the invocation. */
 export function parseInvocation(argv, env = process.env) {
   const args = argv[0] === "--" ? argv.slice(1) : [...argv];
@@ -325,6 +352,14 @@ async function runNodeTests(root, files) {
 }
 
 async function runTuiTests(root, files) {
+  if (
+    fs.existsSync(join(root, "tui", "package.json")) &&
+    !fs.existsSync(join(root, "tui", "node_modules"))
+  ) {
+    console.log("[test-local] tui/node_modules is missing; running `bun run tui:install`.");
+    const installCode = await runCommand("bun", ["run", "tui:install"], { cwd: root });
+    if (installCode !== 0) return installCode;
+  }
   if (files.length === 0) {
     console.log("[test-local] Running the full TUI suite.");
     return runCommand("bun", ["run", "tui:test"], { cwd: root });
@@ -541,7 +576,7 @@ export async function main(argv = process.argv.slice(2), env = process.env) {
   let fingerprint;
   if (
     invocation.since &&
-    !invocation.args.length &&
+    isReuseCompatibleArgs(invocation.args) &&
     plan.mode !== "full" &&
     (plan.mode !== "none" || plan.nodeTests?.length || plan.tuiTests)
   ) {

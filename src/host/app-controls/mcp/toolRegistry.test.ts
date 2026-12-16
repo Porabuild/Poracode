@@ -3234,6 +3234,7 @@ describe("Poracode app control tools — git", () => {
     expect(properties("git_status")).toHaveProperty("include");
     expect(properties("gh_get_pr")).toMatchObject({
       waitForChecks: { type: "boolean" },
+      waitForMergeQueue: { type: "boolean" },
       waitTimeoutSeconds: { maximum: 1_500 },
     });
   });
@@ -4126,6 +4127,143 @@ describe("Poracode app control tools — github", () => {
       expect(
         await dispatchTool("gh_get_pr", { projectId: "p1", prNumber: 7, waitForChecks: true }, ctx),
       ).toMatchObject({ checksSettled: false, checksSummary: { failed: 1, pending: 1 } });
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("gh_get_pr surfaces merge-queue flags and waits until merged, ejected, or timed out", async () => {
+    vi.useFakeTimers();
+    try {
+      const prDetails = { number: 7, headBranch: "feature/x", checks: [] } as unknown as PrDetails;
+      const { ctx, supervisor } = context({ projects, prDetails });
+      const basePr = {
+        number: 7,
+        title: "PR",
+        state: "open" as const,
+        url: "https://github.com/acme/app/pull/7",
+        baseBranch: "master",
+        isDraft: false,
+        headSha: "a".repeat(40),
+        updatedAt: "2026-12-16T00:00:00Z",
+      };
+
+      // Plain read preserves isMergeQueueEnabled and isInMergeQueue.
+      supervisor.ghGetPrDetails.mockResolvedValueOnce({
+        details: prDetails,
+        pr: basePr,
+        isMergeQueueEnabled: true,
+        isInMergeQueue: true,
+      });
+      expect(await dispatchTool("gh_get_pr", { projectId: "p1", prNumber: 7 }, ctx)).toMatchObject({
+        isMergeQueueEnabled: true,
+        isInMergeQueue: true,
+      });
+
+      // waitForMergeQueue polls until the PR transitions to merged.
+      supervisor.ghGetPrDetails
+        .mockResolvedValueOnce({
+          details: prDetails,
+          pr: basePr,
+          isMergeQueueEnabled: true,
+          isInMergeQueue: true,
+        })
+        .mockResolvedValueOnce({
+          details: prDetails,
+          pr: { ...basePr, state: "merged" },
+          isMergeQueueEnabled: true,
+          isInMergeQueue: false,
+        });
+      const mergeWait = dispatchTool(
+        "gh_get_pr",
+        { projectId: "p1", prNumber: 7, waitForMergeQueue: true },
+        ctx,
+      );
+      await vi.advanceTimersByTimeAsync(15_000);
+      expect(await mergeWait).toMatchObject({
+        pr: { state: "merged" },
+        isMergeQueueEnabled: true,
+        isInMergeQueue: false,
+        mergeQueueSettled: true,
+        mergeQueueOutcome: "merged",
+      });
+
+      // Ejection from the merge queue (open + isInMergeQueue: false) stops immediately.
+      supervisor.ghGetPrDetails
+        .mockResolvedValueOnce({
+          details: prDetails,
+          pr: basePr,
+          isMergeQueueEnabled: true,
+          isInMergeQueue: true,
+        })
+        .mockResolvedValueOnce({
+          details: prDetails,
+          pr: basePr,
+          isMergeQueueEnabled: true,
+          isInMergeQueue: false,
+        });
+      const ejectWait = dispatchTool(
+        "gh_get_pr",
+        { projectId: "p1", prNumber: 7, waitForMergeQueue: true },
+        ctx,
+      );
+      await vi.advanceTimersByTimeAsync(15_000);
+      expect(await ejectWait).toMatchObject({
+        pr: { state: "open" },
+        isInMergeQueue: false,
+        mergeQueueSettled: true,
+        mergeQueueOutcome: "removed",
+        mergeQueueNote: expect.stringContaining("no longer in the merge queue"),
+      });
+
+      // Head change during wait stops cleanly without returning stale diff/files.
+      supervisor.ghGetPrDetails
+        .mockResolvedValueOnce({
+          details: prDetails,
+          pr: basePr,
+          isMergeQueueEnabled: true,
+          isInMergeQueue: true,
+        })
+        .mockResolvedValueOnce({
+          details: prDetails,
+          pr: { ...basePr, headSha: "b".repeat(40) },
+          isMergeQueueEnabled: true,
+          isInMergeQueue: true,
+        });
+      const headChangeWait = dispatchTool(
+        "gh_get_pr",
+        { projectId: "p1", prNumber: 7, waitForMergeQueue: true, include: ["files", "diff"] },
+        ctx,
+      );
+      await vi.advanceTimersByTimeAsync(15_000);
+      const headChanged = await headChangeWait;
+      expect(headChanged).toMatchObject({
+        pr: { headSha: "b".repeat(40) },
+        mergeQueueSettled: false,
+        mergeQueueOutcome: "head_changed",
+      });
+      expect(headChanged).not.toHaveProperty("files");
+      expect(headChanged).not.toHaveProperty("diff");
+
+      // Timeout returns cleanly while still queued.
+      supervisor.ghGetPrDetails.mockResolvedValue({
+        details: prDetails,
+        pr: basePr,
+        isMergeQueueEnabled: true,
+        isInMergeQueue: true,
+      });
+      const timeoutWait = dispatchTool(
+        "gh_get_pr",
+        { projectId: "p1", prNumber: 7, waitForMergeQueue: true, waitTimeoutSeconds: 20 },
+        ctx,
+      );
+      await vi.advanceTimersByTimeAsync(20_000);
+      expect(await timeoutWait).toMatchObject({
+        isInMergeQueue: true,
+        mergeQueueSettled: false,
+        mergeQueueOutcome: "timeout",
+        mergeQueueNote: expect.stringContaining("still in the merge queue"),
+      });
     } finally {
       vi.useRealTimers();
     }

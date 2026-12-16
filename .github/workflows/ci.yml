@@ -181,12 +181,12 @@ jobs:
         run: node --test scripts/dev-runtime-watch.test.mjs scripts/dev-launch.test.mjs scripts/vite-lingui-macro-worker.test.mjs
 
       - name: Turbo and test runner regression tests
-        run: node --test scripts/local-ci.test.mjs scripts/turbo.test.mjs scripts/heavy-run-gate.test.mjs scripts/local-test-impact.test.mjs scripts/local-test-leaf.test.mjs scripts/test-local.test.mjs
+        run: node --test scripts/local-ci.test.mjs scripts/turbo.test.mjs scripts/heavy-run-gate.test.mjs scripts/local-test-impact.test.mjs scripts/local-test-leaf.test.mjs scripts/test-local.test.mjs scripts/merge-po-catalogs.test.mjs
 
-      # Native theme resources come from the PWA; edits without regeneration
+      # Native theme and news resources come from the PWA; edits without regeneration
       # must fail here. Needs Bun (set up above).
-      - name: Native theme generator regression tests
-        run: node --test scripts/generate-android-themes.test.mjs scripts/generate-native-custom-themes.test.mjs
+      - name: Native theme and news generator regression tests
+        run: node --test scripts/generate-android-themes.test.mjs scripts/generate-native-custom-themes.test.mjs scripts/generate-native-news-catalog.test.mjs
 
       - name: Hostdb pricing generator regression test
         run: node --test scripts/generate-hostdb-usage-pricing.test.mjs

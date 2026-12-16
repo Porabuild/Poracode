@@ -3,7 +3,6 @@ import {
   buildPaneLayoutFromLegacy,
   collectPaneIds,
   leadPaneId,
-  topRightPaneId,
   replacePaneIdInLayout,
   swapPaneIdsInLayout,
   splitPaneInLayout,
@@ -568,41 +567,5 @@ describe("findPanePath", () => {
       };
       expect(findPanePath(layout, "a")).toEqual([0]);
     });
-  });
-});
-
-describe("topRightPaneId", () => {
-  it("handles a single leaf pane", () => {
-    const layout: PaneLayout = { kind: "leaf", paneId: "a" };
-    expect(topRightPaneId(layout)).toBe("a");
-  });
-
-  it("identifies top-right pane across vertical splits", () => {
-    const layout = buildPaneLayoutFromLegacy(["a", "b", "c"]);
-    expect(topRightPaneId(layout)).toBe("c");
-  });
-
-  it("identifies top-right pane across horizontal and nested splits", () => {
-    const layout: PaneLayout = {
-      kind: "split",
-      axis: "vertical",
-      children: [
-        { kind: "leaf", paneId: "a" },
-        {
-          kind: "split",
-          axis: "horizontal",
-          children: [
-            { kind: "leaf", paneId: "b" },
-            { kind: "leaf", paneId: "c" },
-          ],
-        },
-      ],
-    };
-    expect(topRightPaneId(layout)).toBe("b");
-  });
-
-  it("walks horizontal root split to top row before vertical right child", () => {
-    const layout = buildPaneLayoutFromLegacy(["a", "b", "c", "d"], [2, 2]);
-    expect(topRightPaneId(layout)).toBe("b");
   });
 });

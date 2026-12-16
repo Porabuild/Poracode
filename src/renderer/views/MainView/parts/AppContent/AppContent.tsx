@@ -12,12 +12,8 @@ import type {
 import { continuesInPlace } from "@/shared/continueProviderRanking";
 import { friendlyError } from "@/shared/messages";
 import { isDraftPaneId, parseDraftProjectId } from "@/shared/paneId";
-import {
-  buildPaneLayoutFromLegacy,
-  findPaneAlign,
-  findPaneSlotId,
-  topRightPaneId,
-} from "@/shared/paneLayout";
+import { buildPaneLayoutFromLegacy, findPaneAlign, findPaneSlotId } from "@/shared/paneLayout";
+import { topRightPaneId } from "@/renderer/components/layout/paneLayoutGeometry";
 import { useAppStore } from "@/renderer/state/appStore";
 import { usePanelStore } from "@/renderer/state/panelStore";
 import { findExperimentByThreadId } from "@/renderer/state/experimentStore";

@@ -11,10 +11,17 @@ If the target or ownership is genuinely ambiguous, resolve it before publication
 
 1. Read repository instructions and inspect the full intended diff from the merge base with `origin/master`, including committed,
    staged, unstaged, and untracked work. Record the starting branch, HEAD, and paths.
+   Run `bun run ci:local overlaps` up front so overlapping edits in shared contracts or `.po` catalogs with active
+   worktrees are known before review and queue entry; when reconciling conflicting locale catalogs after a merge, run
+   `node scripts/merge-po-catalogs.mjs` followed by `bun run i18n:extract`.
    Keep a compact record of completed checks, their commands/results, and the tree or affected files they covered.
    Start with the implementation results and any running checks. Wait for the existing job once.
    Follow the integration rule in `AGENTS.md` before QA. Entering Finalize never requires a base update.
-2. Run `deep-review` in fix mode. Validate findings and fix in-scope issues without unrelated cleanup.
+2. Run `deep-review` in bounded fix mode over the intended diff. Scale reviewers to the surfaces actually changed
+   (two reviewers for single-surface UI diffs; three or four only for multi-surface or elevated-risk diffs).
+   Validate findings and fix confirmed **Important** defects and clear low-churn Nits without launching speculative
+   multi-file redesigns of already-approved work or unrelated cleanup. When Finalize makes no code edits, reuse
+   passing implementation checks (`--reuse-passed`) and valid screenshots instead of re-running them.
 3. Use `interactive-testing` for real manual QA of affected app behavior, with an isolated managed session. Add
    `provider-chat-smoke` or `mobile-apps` when applicable. Record real interactions and outcomes; tests do not replace
    manual QA. A diff that ships no runtime code or assets (docs, agent instructions, CI workflows, tests, or tooling
@@ -51,9 +58,11 @@ If the target or ownership is genuinely ambiguous, resolve it before publication
    passed, required reviews are satisfied, and GitHub permits the merge. Empty/pending/cancelled checks are not green.
    Merge with the configured method, `expectedHeadSha` set to the verified SHA, and without admin override. If the
    internal tool lacks that field, use `gh pr merge <number> --<method> --match-head-commit <verifiedSha>`.
-   On a queue-managed base omit the CLI strategy. Submit the verified head once. While queued, watch the
-   merge group's checks without pushing base updates. If removed, inspect the group failure or conflict before
-   repairing and re-entering. Recheck the head after any new push. Read back until GitHub confirms `merged`.
+   On a queue-managed base omit the CLI strategy. Submit the verified head once. While queued (`isInMergeQueue: true`),
+   wait with `gh_get_pr` and `waitForMergeQueue: true` without pushing base updates (do not use `gh event listen`, which
+   does not emit merge-queue removal events, and avoid manual timer polling loops). If removed (`mergeQueueOutcome: "removed"`),
+   inspect the merge-group failure or conflict before repairing and re-entering. Recheck the head after any new push.
+   Read back until GitHub confirms `merged`.
    Missing screenshots that the chosen level requires also block merge.
 8. Refresh Poracode's state with `gh_get_pr` and `git_status` for the same project/worktree. Prefer its internal
    `git_*` and `gh_*` tools throughout, and `review_edit` for title/body edits. Use CLI only when tools lack an

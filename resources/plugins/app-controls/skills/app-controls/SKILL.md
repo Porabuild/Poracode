@@ -271,6 +271,9 @@ an older host.
 - Wait for CI with `gh_get_pr` and `waitForChecks: true`. It returns when no check is pending or one fails, with
   a `checksSummary` count and `checksSettled`. Repeat only while checks are pending and none failed.
   If the list is empty, inspect `checksNote` and verify the head and repository requirements before waiting again.
+- While a PR is in a merge queue (`isInMergeQueue: true`), wait with `gh_get_pr` and `waitForMergeQueue: true` instead
+  of polling or calling `gh event listen` (which omits merge-queue removal events). It returns when `pr.state` becomes
+  `merged`/`closed`, `mergeQueueOutcome` is `removed` (ejection), `head_changed`, or `timeout`.
 - Edit a pull request's title or body with `review_edit`. Inspect a workflow run and its jobs with
   `github_actions` and `action: "get_run"`. Read the failed steps with `get_log`, `runId` and optional `jobId`. Set `failedOnly: false` for all steps.
 - Use `git_log` for history and `git_range_diff` with `commit` or `base` and `head` for committed changes. Set
