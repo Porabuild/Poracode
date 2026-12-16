@@ -1,19 +1,32 @@
 import { getEventListeners } from "node:events";
-import { Agent, createServer } from "node:http";
+import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { WebSocket, WebSocketServer } from "ws";
 import { deriveForwardOwner, ForwardOriginPolicy } from "./portForward/forwardOrigin";
 import { createForwardOriginIdentity } from "./portForward/forwardOriginIdentity";
+import type {
+  NativeForwardGatewayHandlers,
+  NativeForwardGatewayTransport,
+} from "./nativeForwardGateway";
 import { PortProxy } from "./portForward/portProxy";
 import { startRawUpstream, startStreamUpstream } from "./portForward/testFixtures";
 import { RemotePortForwardGateway, type ForwardLifetime } from "./RemotePortForwardGateway";
+import { NativeLoopbackPool } from "./server/nativeLoopbackPool";
 import {
   proxyForwardedHttpRequest,
   proxyForwardedWebSocketUpgrade,
 } from "./server/portForwardProxy";
 
 const cleanup: Array<() => Promise<void>> = [];
+
+function deferred<T>() {
+  let resolve!: (value: T | PromiseLike<T>) => void;
+  const promise = new Promise<T>((done) => {
+    resolve = done;
+  });
+  return { promise, resolve };
+}
 
 afterEach(async () => {
   for (const close of cleanup.splice(0).reverse()) await close();
@@ -36,14 +49,14 @@ async function startWebSocketUpstream() {
 }
 
 /** A lifetime for a forward that is already gone (pre-aborted signal, private
- * agent of its own but nobody home) — the proxy must refuse it without
- * dialing `targetPort` or touching the agent. */
+ * native pool of its own but nobody home) — the proxy must refuse it without
+ * dialing `targetPort` or opening the pool. */
 function deadLifetime(targetPort: number): ForwardLifetime {
-  const agent = new Agent();
-  cleanup.push(async () => agent.destroy());
+  const pool = new NativeLoopbackPool();
+  cleanup.push(async () => pool.destroy());
   const controller = new AbortController();
   controller.abort();
-  return { forwardId: "gone", targetPort, signal: controller.signal, agent };
+  return { forwardId: "gone", targetPort, signal: controller.signal, pool };
 }
 
 interface LifetimeBox {
@@ -81,6 +94,64 @@ function makeGateway(forwardablePorts: readonly number[] = []): RemotePortForwar
 }
 
 describe("RemotePortForwardGateway forward lifetimes", () => {
+  it("helper loss racing with a stop revokes every forward and permits a fresh helper", async () => {
+    const closeGate = deferred<void>();
+    const transports: NativeForwardGatewayTransport[] = [];
+    let handlers: NativeForwardGatewayHandlers | undefined;
+    let markHelperUnavailable: (() => void) | undefined;
+    const gateway = new RemotePortForwardGateway({
+      bindHost: "127.0.0.1",
+      forwardablePorts: [41001, 41002],
+      nativeForwardGatewayFactory: (nextHandlers) => {
+        handlers = nextHandlers;
+        let available = true;
+        markHelperUnavailable = () => {
+          available = false;
+        };
+        const transport: NativeForwardGatewayTransport = {
+          get isAvailable() {
+            return available;
+          },
+          open: async () => ({ port: 42000 + transports.length, shadowedLoopback: null }),
+          close: () => closeGate.promise,
+          admit: () => {},
+          dispose: async () => {},
+        };
+        transports.push(transport);
+        return transport;
+      },
+    });
+    cleanup.push(async () => {
+      closeGate.resolve();
+      await gateway.dispose();
+    });
+
+    const first = await gateway.startForward(41001);
+    const second = await gateway.startForward(41002);
+    const firstLifetime = gateway.acquireForwardLifetime(first.id)!;
+    const secondLifetime = gateway.acquireForwardLifetime(second.id)!;
+    gateway.mintConnectTicket(first.id, "session");
+
+    const stopping = gateway.stopForward(first.id);
+    // Revocation remains synchronous even while the native close acknowledgement
+    // is outstanding, matching the former listener's teardown contract.
+    expect(firstLifetime.signal.aborted).toBe(true);
+
+    markHelperUnavailable!();
+    handlers!.onLoss(new Error("simulated native helper exit"));
+    expect(secondLifetime.signal.aborted).toBe(true);
+    expect(gateway.listForwards()).toEqual([]);
+    expect(gateway.acquireForwardLifetime(second.id)).toBeNull();
+    expect(() => gateway.mintConnectTicket(first.id, "session")).toThrow("Port forward not found.");
+
+    closeGate.resolve();
+    await stopping;
+    const replacement = await gateway.startForward(41001);
+    expect(replacement.id).not.toBe(first.id);
+    expect(gateway.acquireForwardLifetime(replacement.id)!.signal.aborted).toBe(false);
+    expect(transports).toHaveLength(2);
+  });
+
   it("exposes a live lifetime while open and aborts it synchronously on stopForward", async () => {
     const upstream = await startStreamUpstream(cleanup, "u");
     const gateway = makeGateway([upstream.port]);
@@ -140,7 +211,7 @@ describe("RemotePortForwardGateway forward lifetimes", () => {
     const lifetimeA = gateway.acquireForwardLifetime(forwardA.id)!;
     const lifetimeB = gateway.acquireForwardLifetime(forwardB.id)!;
 
-    gateway.dispose();
+    await gateway.dispose();
 
     expect(lifetimeA.signal.aborted).toBe(true);
     expect(lifetimeB.signal.aborted).toBe(true);
@@ -342,7 +413,7 @@ describe("proxied operation revocation", () => {
   });
 });
 
-describe("forward-owned keep-alive pool", () => {
+describe("forward-owned native keep-alive pool", () => {
   it("reuses one upstream connection across requests within a live forward", async () => {
     const upstream = await startRawUpstream(cleanup, "A");
     const gateway = makeGateway([upstream.port]);
@@ -354,21 +425,18 @@ describe("forward-owned keep-alive pool", () => {
     expect(await (await fetch(edge.httpUrl)).text()).toBe("A");
     expect(await (await fetch(edge.httpUrl)).text()).toBe("A");
 
-    // Two requests, one distinct upstream socket: the forward's private pool
-    // keeps keep-alive alive for the forward's life (per-request
-    // `agent: false` would dial a fresh connection per request).
+    // Two requests, one distinct upstream socket: Rust reuses a connection
+    // for the forward's lifetime (per-request connections would dial twice).
     expect(upstream.connectionCount()).toBe(1);
   });
 
-  it("keeps in-flight sockets in the in-use set and parks them once completed", async () => {
+  it("keeps an in-flight native socket alive until the response completes", async () => {
     const upstream = await startStreamUpstream(cleanup, "A");
     const gateway = makeGateway([upstream.port]);
     const box: LifetimeBox = { lifetime: null };
     const edge = await startProxyEdge(box);
     const forward = await gateway.startForward(upstream.port);
-    const lifetime = gateway.acquireForwardLifetime(forward.id)!;
-    box.lifetime = lifetime;
-    const key = lifetime.agent.getName({ host: "127.0.0.1", port: upstream.port });
+    box.lifetime = gateway.acquireForwardLifetime(forward.id)!;
 
     const response = await fetch(edge.httpUrl);
     const reader = response.body!.getReader();
@@ -377,35 +445,28 @@ describe("forward-owned keep-alive pool", () => {
     });
     expect(decoder.decode((await reader.read()).value)).toBe("A");
 
-    // While the response is open its socket sits in the agent's in-use set —
-    // where the agent's idle-timeout handling never destroys anything — so
-    // the pool's idle timeout is a retention bound, not a response deadline.
-    expect(lifetime.agent.sockets[key]).toHaveLength(1);
-    expect(lifetime.agent.freeSockets[key] ?? []).toHaveLength(0);
+    // An inactive streamed response remains owned until it completes; pool
+    // retention bounds apply after the response is parked.
+    expect(upstream.requestCount()).toBe(1);
+    expect(upstream.isClosed()).toBe(false);
 
     upstream.end();
     while (!(await reader.read()).done);
-    await vi.waitFor(() => expect(lifetime.agent.freeSockets[key]).toHaveLength(1));
   });
 
-  it("arms parked idle sockets with the shared pool's 5s retirement timer", async () => {
-    // Raw upstream: sends no `Keep-Alive: timeout` hint, so the armed timer
-    // is exactly the agent's own policy (an http.Server upstream would
-    // advertise its own, which the client rightly prefers when shorter).
+  it("retires parked idle sockets after the configured 5s window", async () => {
+    // Raw upstream sends no Keep-Alive hint, so this observes the configured
+    // native idle retirement policy directly on the upstream connection.
     const upstream = await startRawUpstream(cleanup, "A");
     const gateway = makeGateway([upstream.port]);
     const box: LifetimeBox = { lifetime: null };
     const edge = await startProxyEdge(box);
     const forward = await gateway.startForward(upstream.port);
-    const lifetime = gateway.acquireForwardLifetime(forward.id)!;
-    box.lifetime = lifetime;
+    box.lifetime = gateway.acquireForwardLifetime(forward.id)!;
 
     expect(await (await fetch(edge.httpUrl)).text()).toBe("A");
-    const key = lifetime.agent.getName({ host: "127.0.0.1", port: upstream.port });
-    await vi.waitFor(() => expect(lifetime.agent.freeSockets[key]).toHaveLength(1));
-    // Same retirement timer the shared global pool applied — idle sockets
-    // retire after 5s instead of lingering for the forward's whole life.
-    expect(lifetime.agent.freeSockets[key]![0]!.timeout).toBe(5000);
+    expect(upstream.openConnectionCount()).toBe(1);
+    await vi.waitFor(() => expect(upstream.openConnectionCount()).toBe(0), { timeout: 7_000 });
   });
 
   it.each(["stop", "dispose"] as const)(
@@ -422,7 +483,7 @@ describe("forward-owned keep-alive pool", () => {
       await vi.waitFor(() => expect(upstream.openConnectionCount()).toBe(1));
 
       if (action === "stop") await gateway.stopForward(forward.id);
-      else gateway.dispose();
+      else await gateway.dispose();
 
       // The completed request's upstream socket was parked idle in the
       // forward's pool — invisible to the per-operation stream teardown, so the

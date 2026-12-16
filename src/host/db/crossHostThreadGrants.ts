@@ -1,94 +1,55 @@
+import { z } from "zod";
 import { parseCrossHostThreadReference } from "@/shared/contracts/appCrossHostThreadRead";
-import { getSqlite } from "./connection";
+import { bindNativeStorage } from "./nativeStorage";
 
-/** Durable, exact-reference grants for user prompt deliveries. No connection credentials are stored. */
-export function dbGrantCrossHostThreadReads(
+export async function dbGrantCrossHostThreadReads(
   receivingThreadId: string,
   references: readonly string[],
   sourceItemId: string,
   grantId: string,
-): void {
-  const sqlite = getSqlite();
-  const insert = sqlite.prepare(`
-    INSERT OR IGNORE INTO thread_cross_host_read_grants
-      (receiving_thread_id, foreign_thread_ref, source_host_id, source_thread_id, source_item_id, grant_id, state, created_at)
-    VALUES (?, ?, ?, ?, ?, ?, 'pending', ?)
-  `);
-  sqlite
-    .transaction(() => {
-      const localThread = sqlite.prepare("SELECT 1 FROM threads WHERE id = ?");
-      for (const reference of references) {
-        const source = parseCrossHostThreadReference(reference);
-        if (!source) throw new Error("Invalid cross-host thread reference.");
-        if (localThread.get(reference)) continue;
-        insert.run(
-          receivingThreadId,
-          reference,
-          source.sourceHostId,
-          source.sourceThreadId,
-          sourceItemId,
-          grantId,
-          new Date().toISOString(),
-        );
-      }
-    })
-    .immediate();
+) {
+  const sources = references.map((reference) => {
+    const source = parseCrossHostThreadReference(reference);
+    if (!source) throw new Error("Invalid cross-host thread reference.");
+    return { reference, sourceHostId: source.sourceHostId, sourceThreadId: source.sourceThreadId };
+  });
+  await bindNativeStorage().write("cross_host_grants", {
+    action: "grant",
+    receivingThreadId,
+    grantId,
+    sourceItemId,
+    references: sources,
+    createdAt: new Date().toISOString(),
+  });
 }
-
-/** Promote only the exact pending attempt after the provider or PTY admits it. */
-export function dbActivateCrossHostThreadReads(receivingThreadId: string, grantId: string): void {
-  getSqlite()
-    .prepare(
-      "UPDATE thread_cross_host_read_grants SET state = 'active' WHERE receiving_thread_id = ? AND grant_id = ? AND state = 'pending'",
-    )
-    .run(receivingThreadId, grantId);
+export function dbActivateCrossHostThreadReads(receivingThreadId: string, grantId: string) {
+  return bindNativeStorage().write("cross_host_grants", {
+    action: "activate",
+    receivingThreadId,
+    grantId,
+  });
 }
-
-/** Revoke only one undelivered attempt, retaining active grants. */
-export function dbRevokeCrossHostThreadReads(receivingThreadId: string, grantId: string): void {
-  getSqlite()
-    .prepare(
-      "DELETE FROM thread_cross_host_read_grants WHERE receiving_thread_id = ? AND grant_id = ? AND state = 'pending'",
-    )
-    .run(receivingThreadId, grantId);
+export function dbRevokeCrossHostThreadReads(receivingThreadId: string, grantId: string) {
+  return bindNativeStorage().write("cross_host_grants", {
+    action: "revoke",
+    receivingThreadId,
+    grantId,
+  });
 }
-
-/** Pending deliveries are never carried across an owner restart or retirement. */
-export function dbDiscardPendingCrossHostThreadReads(receivingThreadId?: string): void {
-  const sqlite = getSqlite();
-  if (receivingThreadId === undefined)
-    sqlite.prepare("DELETE FROM thread_cross_host_read_grants WHERE state = 'pending'").run();
-  else
-    sqlite
-      .prepare(
-        "DELETE FROM thread_cross_host_read_grants WHERE receiving_thread_id = ? AND state = 'pending'",
-      )
-      .run(receivingThreadId);
+export function dbDiscardPendingCrossHostThreadReads(receivingThreadId?: string) {
+  return bindNativeStorage().write("cross_host_grants", {
+    action: receivingThreadId === undefined ? "reset" : "retire",
+    receivingThreadId,
+  });
 }
-
-export function dbHasPendingCrossHostThreadReadGrant(
-  receivingThreadId: string,
-  reference: string,
-): boolean {
-  return (
-    getSqlite()
-      .prepare(
-        "SELECT 1 FROM thread_cross_host_read_grants WHERE receiving_thread_id = ? AND foreign_thread_ref = ? AND state = 'pending' LIMIT 1",
-      )
-      .get(receivingThreadId, reference) !== undefined
-  );
+export async function dbCrossHostGrantState(receivingThreadId: string, reference: string) {
+  const result = await bindNativeStorage().request("cross_host_grants", {
+    action: "read",
+    receivingThreadId,
+    reference,
+  });
+  return z.enum(["active", "pending", "missing"]).parse(result);
 }
-
-export function dbHasCrossHostThreadReadGrant(
-  receivingThreadId: string,
-  reference: string,
-): boolean {
-  return (
-    getSqlite()
-      .prepare(`
-    SELECT 1 FROM thread_cross_host_read_grants
-    WHERE receiving_thread_id = ? AND foreign_thread_ref = ? AND state = 'active' LIMIT 1
-  `)
-      .get(receivingThreadId, reference) !== undefined
-  );
+export async function dbHasCrossHostThreadReadGrant(receivingThreadId: string, reference: string) {
+  return (await dbCrossHostGrantState(receivingThreadId, reference)) === "active";
 }

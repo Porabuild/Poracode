@@ -94,9 +94,9 @@ describe("Crossagents MCP (live)", () => {
     mcp = registered;
   });
 
-  afterAll(() => {
+  afterAll(async () => {
     runManager.cancelAllForThread(PARENT_THREAD_ID);
-    ingress.dispose();
+    await ingress.dispose();
     rmSync(projectDir, { recursive: true, force: true });
   });
 

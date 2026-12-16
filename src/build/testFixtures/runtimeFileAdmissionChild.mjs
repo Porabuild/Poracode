@@ -13,6 +13,11 @@ try {
     : spec.kind.startsWith("source")
       ? () => module.readRuntimeSourceDeclaration(spec.root, { fixture: true })
       : () => module.stageAgentPlugins(spec.options);
+  // Build the real tarball before the FIFO backstop starts. An explicit
+  // command changes the in-memory cache key but leaves the archive hash
+  // identical. The measured call must still inspect and replace the marker.
+  if (spec.kind === "archive-marker")
+    module.ensureSshRuntimeBundle({ ...spec.options, tarCommand: "tar" });
   const archivePath = spec.kind === "archive-cached" ? run().archivePath : undefined;
   process.once("message", () => {
     try {

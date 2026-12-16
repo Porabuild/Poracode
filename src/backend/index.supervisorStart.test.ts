@@ -1,3 +1,11 @@
+vi.mock(
+  "@/shared/ipc/transport/framedChild",
+  async () => import("@/shared/ipc/transport/framedChild.testFixtures"),
+);
+vi.mock(
+  "@/host/supervisor/nativeSupervisor",
+  async () => import("@/host/supervisor/nativeSupervisor.testFixtures"),
+);
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import {
   BACKEND_HOST_PROTOCOL_VERSION,
@@ -27,6 +35,9 @@ vi.mock("@/shared/diagnostics/nodePerformanceDiagnostics", () => ({
 }));
 vi.mock("@/shared/secretStorage", () => ({ configureSecretStorageKey() {} }));
 vi.mock("@/host/db/databaseRpc", () => ({ callDatabaseRpc: () => null }));
+vi.mock("@/host/remote/identity", () => ({
+  readOrCreateRemoteAccessIdentity: async () => ({ desktopId: "fixture", label: "Test host" }),
+}));
 vi.mock("./BackendHostCore", () => ({
   BackendEventRouter: class {
     dispose() {}
@@ -36,13 +47,20 @@ vi.mock("./BackendHostCore", () => ({
     }
   },
   BackendHostCore: class {
+    static async open(options: never) {
+      return new this(options);
+    }
     supervisorClient = { call: async () => null };
     constructor(options: { supervisor: { onStarted?: () => void }; onReset: () => void }) {
       state.startupOrder.push("host-core");
       state.onStarted = options.supervisor.onStarted;
       state.onReset = options.onReset;
     }
+    retireSupervisor = async () => {};
     disposeSupervisor = async () => {};
+    async closeDatabaseAndJoin() {
+      this.closeDatabase();
+    }
     closeDatabase() {}
   },
 }));

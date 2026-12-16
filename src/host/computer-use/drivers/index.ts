@@ -4,8 +4,6 @@ import type { ComputerUseDriver } from "../mcp/types";
 import { CompositeComputerUseDriver } from "./composite";
 import { HelperComputerUseDriver } from "./helper";
 import { resolveComputerUseHelperBinaryPath } from "./helperBinary";
-import { MacComputerUseDriver } from "./macos";
-import { WindowsComputerUseDriver } from "./windows";
 
 export interface CreateComputerUseDriverOptions {
   arch?: string;
@@ -29,15 +27,8 @@ export function createComputerUseDriver(
         stateDir: options.stateDir ?? join(tmpdir(), "poracode-computer-use"),
       })
     : null;
-  const fallback =
-    platform === "win32"
-      ? new WindowsComputerUseDriver()
-      : platform === "darwin"
-        ? new MacComputerUseDriver()
-        : null;
   return new CompositeComputerUseDriver({
     primary,
-    fallback,
     ...(options.warn ? { warn: options.warn } : {}),
   });
 }

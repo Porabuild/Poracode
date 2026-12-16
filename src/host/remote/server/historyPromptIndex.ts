@@ -1,5 +1,5 @@
+import { readDatabaseAsync } from "@/host/db/asyncReads";
 import { persistedPromptIndexSchema } from "@/shared/ipc/schemas";
-import { dbGetThread } from "@/host/db/projectsThreads";
 import { dbGetThreadPromptIndex } from "@/host/db/runtimeItems";
 import { RemoteHttpError } from "../auth";
 import { mapHistoryPersistenceRefusal } from "./historyReadFence";
@@ -13,7 +13,7 @@ import { requirePathParam, type HttpRouteCall } from "./httpRouteHandlers.shared
  */
 export async function handleHistoryPromptIndex(call: HttpRouteCall): Promise<void> {
   const threadId = requirePathParam(call.params, "threadId");
-  if (!dbGetThread(threadId))
+  if (!(await readDatabaseAsync("thread", [threadId])))
     throw new RemoteHttpError("thread_not_found", "Thread not found.", 404);
   let index: Awaited<ReturnType<typeof dbGetThreadPromptIndex>>;
   try {

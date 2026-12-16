@@ -25,6 +25,7 @@ import {
  * guard, which completes the HOST_OWNERSHIP.md writer obligation.
  */
 export interface HeadlessSettingsComposition {
+  readSettings(): SharedSettings;
   /** Compute a guarded preference edit from the latest authority snapshot. */
   editPreferences(
     compute: (current: SharedSettings) => SharedSettings,
@@ -69,8 +70,7 @@ export interface HeadlessSettingsComposition {
 export async function composeHeadlessSettingsAuthority(
   runtime: OwnedHostRuntime,
   options: {
-    assertPreparedDatabaseForWrite(): void;
-    readSettings(): SharedSettings;
+    assertPreparedDatabaseForWrite(): void | Promise<void>;
     readProject: Parameters<typeof createRemoteMcpSettingsGateway>[0]["readProject"];
     writeProject: Parameters<typeof createRemoteMcpSettingsGateway>[0]["writeProject"];
     projectsChanged(): void;
@@ -88,9 +88,10 @@ export async function composeHeadlessSettingsAuthority(
     assertPersistentCredentials: () => runtime.credentialCapabilities.assertCanPersistSecrets(),
     ...(options.reportError ? { reportError: options.reportError } : {}),
   });
+  const readSettings = () => authority.readSettings();
   const writes = new SettingsCompatWriter(authority);
   const mcpSettings = createRemoteMcpSettingsGateway({
-    readSettings: options.readSettings,
+    readSettings,
     editGlobalServers: async (edit) => {
       const result = await writes.editSettingsField("mcpServers", (current) =>
         edit(current.mcpServers),
@@ -104,10 +105,11 @@ export async function composeHeadlessSettingsAuthority(
     projectsChanged: options.projectsChanged,
   });
   const agentProfiles = createRemoteAgentProfilesGateway({
-    readSettings: options.readSettings,
+    readSettings,
     editSettingsFields: (fields, compute) => writes.editSettingsFields(fields, compute),
   });
   return {
+    readSettings: () => authority.readSettings(),
     editPreferences: (compute) => writes.editPreferences(compute),
     editSettingsField: (field, compute) => writes.editSettingsField(field, compute),
     editSettingsFields: (fields, compute) => writes.editSettingsFields(fields, compute),
@@ -116,8 +118,8 @@ export async function composeHeadlessSettingsAuthority(
       pickRemoteSettings(await writes.commitCompatPatch(patch)),
     mcpSettings,
     remoteSettingsGateway: (mcp) => ({
-      read: () => pickRemoteSettings(options.readSettings()),
-      readWorkspaces: () => remoteHostWorkspaces(options.readSettings()),
+      read: () => pickRemoteSettings(readSettings()),
+      readWorkspaces: () => remoteHostWorkspaces(readSettings()),
       update: async (patch) => pickRemoteSettings(await writes.commitCompatPatch(patch)),
       readMcpServers: () => mcp.read(),
       commandMcpServers: (command) => mcp.command(command),
@@ -127,14 +129,14 @@ export async function composeHeadlessSettingsAuthority(
       resolveServer: (scope, serverId) => mcp.resolveServer(scope, serverId),
     }),
     pushSettings: () => {
-      const settings = options.readSettings();
+      const settings = readSettings();
       return {
         enabled: settings.remotePushEnabled,
         redactContent: settings.remotePushRedactContent,
       };
     },
     threadNotificationSettings: () => {
-      const settings = options.readSettings();
+      const settings = readSettings();
       return {
         notificationsEnabled: settings.notificationsEnabled,
         notificationStatuses: settings.notificationStatuses,

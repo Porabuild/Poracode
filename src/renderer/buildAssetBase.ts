@@ -1,4 +1,4 @@
-// Private, additive local-HTTP document contract; mirror in host/remote/localClientHtml.ts.
+// Private, additive local-HTTP document contract; mirror in native/hostd/src/managed_static/html.rs.
 export const LOCAL_CLIENT_ASSET_BASE_META_NAME = "poracode-build-asset-base";
 
 /**

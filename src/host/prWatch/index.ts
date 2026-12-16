@@ -1,38 +1,24 @@
-import {
-  dbAdmitPrWatchExecution,
-  dbReadPrWatchExecutionSnapshot,
-} from "@/host/db/prWatchExecutionAdmission";
-import {
-  dbDeletePrWatch,
-  dbGetPrWatch,
-  dbGetPrWatches,
-  dbPatchPrWatchRuntime,
-  dbUpsertPrWatch,
-} from "@/host/db";
+import { nativeWatchTimer } from "./nativeWatchTimer";
 import { PrWatchService, type PrWatchServiceOptions } from "./PrWatchService";
-import { createRoutedPrWatchStore, assertPrWatchStoredSelectionReplaceable } from "./writeRouting";
+import { createRoutedPrWatchStore } from "./writeRouting";
+import { createNativePrWatchSignalEvaluator } from "./nativePrWatchSignals";
 
-export type DevicePrWatchServiceOptions = Omit<PrWatchServiceOptions, "store">;
+export type DevicePrWatchServiceOptions = Omit<
+  PrWatchServiceOptions,
+  "store" | "prepare" | "refresh" | "signalEvaluator"
+> & { managedRoot: string };
 
 export function createDevicePrWatchService(options: DevicePrWatchServiceOptions): PrWatchService {
+  const timer = nativeWatchTimer(options.reportError);
   return new PrWatchService({
-    store: createRoutedPrWatchStore(
-      {
-        list: dbGetPrWatches,
-        get: dbGetPrWatch,
-        upsert: dbUpsertPrWatch,
-        delete: dbDeletePrWatch,
-        readExecutionSnapshot: dbReadPrWatchExecutionSnapshot,
-        admitExecution: (captured) =>
-          dbAdmitPrWatchExecution(captured.projectId, captured.prNumber, captured),
-        patchRuntime: dbPatchPrWatchRuntime,
-      },
-      {
-        reportError: (error) => options.reportError?.(error),
-        assertReplaceable: (watch) =>
-          assertPrWatchStoredSelectionReplaceable(watch.projectId, watch.prNumber),
-      },
-    ),
+    store: createRoutedPrWatchStore(timer, {
+      storedSelection: timer.storedSelection,
+      commit: timer.commit,
+      reportError: (error) => options.reportError?.(error),
+    }),
+    prepare: timer.prepare,
+    refresh: timer.refresh,
+    signalEvaluator: createNativePrWatchSignalEvaluator(options.managedRoot),
     ...options,
   });
 }

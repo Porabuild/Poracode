@@ -1,13 +1,21 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { WebSocket } from "ws";
-import { dbGetThread } from "@/host/db";
+import { dbGetThread } from "@/host/db/projectsThreads.testFixtures";
 import type { AgentVision } from "@/shared/agentVision";
 import type { AuthenticatedRemoteSession } from "../auth";
 import type { RemoteServerContext } from "./context";
 import { watchAgentVision } from "./agentVisionWatch";
 
+const mockDbGetThread = vi.hoisted(() => vi.fn<() => { id: string }>(() => ({ id: "thread" })));
+
+vi.mock("@/host/db/asyncReads", () => ({
+  readDatabaseAsync: async (_op: string, [id]: string[]) => dbGetThread(id!),
+}));
 vi.mock("@/host/db", () => ({
-  dbGetThread: vi.fn<() => { id: string }>(() => ({ id: "thread" })),
+  dbGetThread: mockDbGetThread,
+}));
+vi.mock("@/host/db/projectsThreads.testFixtures", () => ({
+  dbGetThread: mockDbGetThread,
 }));
 afterEach(() => {
   vi.useRealTimers();
@@ -45,12 +53,21 @@ describe("Agent Vision watch lifecycle", () => {
     const pending = Promise.withResolvers<AgentVision | null>();
     read.mockReturnValue(pending.promise);
     const stop = watchAgentVision(ctx, socket, session, "thread", "watch");
+    await vi.advanceTimersByTimeAsync(0);
     ctx.clients.delete(socket);
     pending.resolve(null);
     await vi.advanceTimersByTimeAsync(1000);
     expect(send).not.toHaveBeenCalled();
     expect(read).toHaveBeenCalledTimes(1);
     stop();
+  });
+
+  it("cancels a pending native membership check before starting capture", async () => {
+    vi.useFakeTimers();
+    const { socket, session, ctx, read } = fixture();
+    watchAgentVision(ctx, socket, session, "thread", "watch")();
+    await vi.advanceTimersByTimeAsync(100);
+    expect(read).not.toHaveBeenCalled();
   });
 
   it("skips congested sockets before and after capture without queuing frames", async () => {

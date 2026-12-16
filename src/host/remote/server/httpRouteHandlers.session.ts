@@ -1,9 +1,9 @@
 import { remoteSettingsPatchSchema, remoteTokenExchangePayloadSchema } from "@/shared/remote";
 import { conversationSearchQuerySchema } from "@/shared/conversationSearch";
 import { dbSearchConversations } from "@/host/db/conversationSearch";
-import { ConversationSearchCursorError } from "@/host/db/conversationSearchReads";
 import {
   profileIdentitySchema,
+  PROJECT_NOTES_CONFLICT,
   profileStatsRequestSchema,
   type McpServer,
 } from "@/shared/contracts";
@@ -19,13 +19,8 @@ import {
   remoteMcpSettingsCommandSchema,
   remoteMcpSettingsOperationSchema,
 } from "@/shared/remote/contract/routeSchemas";
-import {
-  dbCompareAndSetProjectNotes,
-  dbGetProject,
-  dbGetProjectNotes,
-  dbSetProjectNotes,
-  ProjectNotesConflictError,
-} from "@/host/db";
+import { readDatabaseAsync } from "@/host/db/asyncReads";
+import { nativeProjectNotes } from "@/host/db/nativeProjectNotes";
 import { MemoryCatalogError, runMemoryCatalogCommand } from "@/host/memory/catalog";
 import { handleMemoryCommand } from "@/host/memory/runtime";
 import {
@@ -53,7 +48,6 @@ import {
 } from "./httpResponses";
 import { requirePathParam, type HttpRouteHandlerTable } from "./httpRouteHandlers.shared";
 import { MAX_SETTINGS_JSON_BODY_BYTES, readJsonBody } from "./requestBody";
-import { DEFAULT_TOKEN_EXCHANGE_RATE_LIMIT } from "./security";
 import { buildAgentSlashCommands, buildAgentStatuses, descriptor } from "./snapshots";
 
 function mcpEndpointUrl(server: McpServer): string | null {
@@ -106,10 +100,7 @@ export const SESSION_ROUTE_HANDLERS: Pick<HttpRouteHandlerTable, SessionRouteId>
     try {
       await writeCompressedJsonResponse(req, res, 200, await dbSearchConversations(query));
     } catch (error) {
-      if (
-        error instanceof ConversationSearchCursorError ||
-        (error instanceof Error && error.name === "ConversationSearchCursorError")
-      )
+      if (error instanceof Error && error.name === "ConversationSearchCursorError")
         throw new RemoteHttpError("invalid_search_cursor", error.message, 400);
       throw error;
     }
@@ -160,25 +151,20 @@ export const SESSION_ROUTE_HANDLERS: Pick<HttpRouteHandlerTable, SessionRouteId>
   },
 
   "token-exchange": async ({ ctx, req, res }) => {
-    ctx.security.enforceRateLimit(
-      req,
-      "oauth-token",
-      ctx.options.tokenExchangeRateLimit ?? DEFAULT_TOKEN_EXCHANGE_RATE_LIMIT,
-    );
     // Gate 6 item 4.6: the parsed payload carries either the historical
     // pairing-token grant or the additive refresh_token grant; the server
     // dispatches both (and audits them) behind one context call.
     const payload = remoteTokenExchangePayloadSchema.parse(await readJsonBody(req));
-    writeJson(res, 200, ctx.exchangePairingCredential(payload));
+    writeJson(res, 200, await ctx.exchangePairingCredential(payload));
   },
 
-  "websocket-ticket": ({ ctx, res, bearerToken }) => {
+  "websocket-ticket": async ({ ctx, res, bearerToken }) => {
     // The dispatcher already enforced the route's registry scopes; the token
     // is exchanged for a short-lived WebSocket ticket here.
     if (!bearerToken) {
       throw new RemoteHttpError("missing_access_token", "Missing access token.", 401);
     }
-    writeJson(res, 200, ctx.auth.issueWebSocketTicket({ accessToken: bearerToken }));
+    writeJson(res, 200, await ctx.auth.issueWebSocketTicket({ accessToken: bearerToken }));
   },
 
   // B4: the catalog handler keeps the legacy path byte-for-byte for undeclared
@@ -280,44 +266,28 @@ export const SESSION_ROUTE_HANDLERS: Pick<HttpRouteHandlerTable, SessionRouteId>
   },
 
   "project-notes-read": async ({ req, res, params }) => {
-    const notesProjectId = requirePathParam(params, "projectId");
-    if (!dbGetProject(notesProjectId)) {
-      throw new RemoteHttpError("project_not_found", msg("remote.project.notFound"), 404);
-    }
-    await writeCompressedJsonResponse(req, res, 200, {
-      notes: dbGetProjectNotes(notesProjectId),
-      guardedWrites: 1,
-    });
+    const projectId = requirePathParam(params, "projectId");
+    const notes = await nativeProjectNotes().read(projectId).catch(notesError);
+    await writeCompressedJsonResponse(req, res, 200, { notes, guardedWrites: 1 });
   },
 
   "project-notes-write": async ({ req, res, params }) => {
-    const notesProjectId = requirePathParam(params, "projectId");
-    if (!dbGetProject(notesProjectId)) {
+    const projectId = requirePathParam(params, "projectId");
+    if (!(await readDatabaseAsync("project", [projectId])))
       throw new RemoteHttpError("project_not_found", msg("remote.project.notFound"), 404);
-    }
+    const store = nativeProjectNotes();
     const notes = projectNotesWriteBodySchema.parse(await readJsonBody(req));
-    if (!dbGetProject(notesProjectId)) {
-      throw new RemoteHttpError("project_not_found", msg("remote.project.notFound"), 404);
-    }
     if ("replacement" in notes) {
-      writeJson(res, 200, {
-        result: dbCompareAndSetProjectNotes({ ...notes, projectId: notesProjectId }),
-      });
+      const result = await store.compareAndSet({ ...notes, projectId }).catch(notesError);
+      writeJson(res, 200, { result });
       return;
     }
-    try {
-      dbSetProjectNotes({ ...notes, projectId: notesProjectId });
-    } catch (error) {
-      if (error instanceof ProjectNotesConflictError) {
-        throw new RemoteHttpError(error.code, error.message, 409);
-      }
-      throw error;
-    }
+    await store.setLegacy({ ...notes, projectId }).catch(notesError);
     writeJson(res, 200, {});
   },
 
-  "profile-devices": ({ res }) => {
-    writeJson(res, 200, getProfileDevicesResponse());
+  "profile-devices": async ({ res }) => {
+    writeJson(res, 200, await getProfileDevicesResponse());
   },
 
   "profile-core-stats": async ({ req, res }) => {
@@ -332,7 +302,7 @@ export const SESSION_ROUTE_HANDLERS: Pick<HttpRouteHandlerTable, SessionRouteId>
 
   "profile-identity": async ({ req, res }) => {
     const identity = profileIdentitySchema.parse(await readJsonBody(req));
-    writeJson(res, 200, setProfileIdentityResponse(identity));
+    writeJson(res, 200, await setProfileIdentityResponse(identity));
   },
 
   "settings-read": async ({ ctx, req, res }) => {
@@ -504,3 +474,13 @@ export const SESSION_ROUTE_HANDLERS: Pick<HttpRouteHandlerTable, SessionRouteId>
     await writeCompressedJsonResponse(req, res, 200, result);
   },
 };
+
+function notesError(error: unknown): never {
+  if (error instanceof Error && "code" in error) {
+    if (error.code === "project_not_found")
+      throw new RemoteHttpError("project_not_found", msg("remote.project.notFound"), 404);
+    if (error.code === PROJECT_NOTES_CONFLICT)
+      throw new RemoteHttpError(error.code, error.message, 409);
+  }
+  throw error;
+}

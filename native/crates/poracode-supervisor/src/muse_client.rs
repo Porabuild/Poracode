@@ -29,6 +29,35 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use serde_json::{Value, json};
 
+/// Run the hostd-owned Muse process transport.
+///
+/// Session policy remains in the supervisor. This entry point gives the
+/// provider's MSP JSONL stream a Rust-owned child lifetime and private framed
+/// control channel.
+pub fn serve_muse_transport() -> io::Result<()> {
+    crate::provider_transport::serve_provider_transport("muse")
+}
+
+/// Validate one Muse MSP JSON-RPC frame without altering its wire payload.
+pub fn validate_transport_message(message: &Value) -> Result<(), String> {
+    classify_transport_message(message).map(|_| ())
+}
+
+/// Classify a validated MSP JSON-RPC envelope for native provider transport.
+///
+/// The raw `Value` is preserved by the caller. The application can dispatch
+/// by this classification without repeating JSON-RPC envelope inference.
+pub fn classify_transport_message(message: &Value) -> Result<&'static str, String> {
+    classify_frame(message)
+        .map(|frame| match frame {
+            MuseFrame::Response { .. } => "response",
+            MuseFrame::Notification { .. } => "notification",
+            MuseFrame::ServerRequest { .. } => "request",
+            MuseFrame::Unknown => "unknown",
+        })
+        .map_err(|error| error.to_string())
+}
+
 /// MSP schema version this client implements.
 pub const MSP_SCHEMA_VERSION: u32 = 1;
 
@@ -146,6 +175,46 @@ impl MuseStartSession {
     /// Select a starting approval mode.
     pub fn with_approval_mode(mut self, mode: MuseApprovalMode) -> Self {
         self.approval_mode = mode;
+        self
+    }
+
+    /// Pin the idempotency handle (tests, retries).
+    pub fn with_command_id(mut self, command_id: impl Into<String>) -> Self {
+        self.command_id = Some(command_id.into());
+        self
+    }
+}
+
+/// Inputs for one `session/resume`.
+#[derive(Clone, Debug)]
+pub struct MuseResumeSession {
+    /// Existing session id to resume.
+    pub session_id: String,
+    /// Optional model id; normalized through [`MuseClient::mode`] on send.
+    pub model: Option<String>,
+    /// History mode requested from the host (`snapshot` by default).
+    pub history: String,
+    /// Native permission profile, when the caller pinned one.
+    pub permission_profile: Option<String>,
+    /// Idempotency handle; minted when absent.
+    pub command_id: Option<String>,
+}
+
+impl MuseResumeSession {
+    /// Resume `session_id` with the default `"snapshot"` history view.
+    pub fn new(session_id: impl Into<String>) -> Self {
+        Self {
+            session_id: session_id.into(),
+            model: None,
+            history: "snapshot".to_owned(),
+            permission_profile: None,
+            command_id: None,
+        }
+    }
+
+    /// Set the model override.
+    pub fn with_model(mut self, model: impl Into<String>) -> Self {
+        self.model = Some(model.into());
         self
     }
 
@@ -584,6 +653,38 @@ impl<R: Read, W: Write> MuseClient<R, W> {
         Ok(session)
     }
 
+    /// Resume an existing session (`session/resume`) and return its state.
+    pub fn resume_session(
+        &mut self,
+        request: &MuseResumeSession,
+    ) -> Result<MuseSession, MuseClientError> {
+        ensure_session_id(&request.session_id)?;
+        if request.history.trim().is_empty() {
+            return Err(invalid("Muse session/resume history must not be empty"));
+        }
+        let command_id = request.command_id.clone().unwrap_or_else(mint_command_id);
+        let mut params = json!({
+            "commandId": command_id,
+            "sessionId": request.session_id,
+            "history": request.history
+        });
+        let outbound_model = request
+            .model
+            .as_deref()
+            .filter(|model| !model.trim().is_empty())
+            .map(|model| self.mode.outbound_model_id(model));
+        if let Some(model) = &outbound_model {
+            params["modelId"] = json!(model);
+        }
+        if let Some(profile) = &request.permission_profile {
+            params["permissionProfile"] = json!(profile);
+        }
+        let result = self.request("session/resume", params)?;
+        let session = parse_session_result(&result)?;
+        self.selected_model = outbound_model.or_else(|| session.model_id.clone());
+        Ok(session)
+    }
+
     /// Send one prompt and stream its events to `on_event` until
     /// `turn/completed` for the acknowledged turn.
     pub fn send_prompt(
@@ -824,12 +925,22 @@ impl<R: Read, W: Write> MuseClient<R, W> {
                         .cloned()
                         .ok_or_else(|| invalid(format!("{method} response carries no result")));
                 }
-                MuseFrame::Notification { .. } => self.deferred.push_back(raw),
+                MuseFrame::Notification { .. } => {
+                    if self.deferred.len() >= 16_384 {
+                        return Err(invalid("Muse deferred notification buffer exceeded limit"));
+                    }
+                    self.deferred.push_back(raw);
+                }
                 MuseFrame::ServerRequest {
                     id,
                     method: request_method,
                     params,
                 } => {
+                    if self.deferred_events.len() >= 16_384 {
+                        return Err(invalid(
+                            "Muse deferred server-request buffer exceeded limit",
+                        ));
+                    }
                     self.answer_server_request(id, request_method, &params)?;
                     // Answer exactly once: buffer the pre-answered event for
                     // next_event instead of the raw frame, which would be
@@ -1431,7 +1542,9 @@ fn classify_frame(raw: &Value) -> Result<MuseFrame<'_>, MuseClientError> {
     if !id.is_number() && !id.is_string() {
         return Ok(MuseFrame::Unknown);
     }
-    if object.get("result").is_some() || object.get("error").is_some() {
+    if object.get("result").is_some_and(Value::is_object)
+        || object.get("error").is_some_and(Value::is_object)
+    {
         return Ok(MuseFrame::Response {
             id,
             result: object.get("result"),
@@ -1538,6 +1651,48 @@ mod tests {
             Vec::new(),
             MuseMode::Standard,
         )
+    }
+
+    #[test]
+    fn transport_validation_accepts_msp_frames_and_rejects_malformed_envelopes() {
+        assert!(
+            validate_transport_message(&json!({
+                "jsonrpc": "2.0",
+                "method": "turn/started",
+                "params": { "sessionId": "s", "turnId": "t" }
+            }))
+            .is_ok()
+        );
+        assert!(
+            validate_transport_message(&json!({
+                "jsonrpc": "2.0",
+                "method": false
+            }))
+            .is_err()
+        );
+    }
+
+    #[test]
+    fn transport_classifier_distinguishes_response_notification_request_and_unknown() {
+        assert_eq!(
+            classify_transport_message(&json!({"jsonrpc":"2.0","id":1,"result":{}})),
+            Ok("response")
+        );
+        assert_eq!(
+            classify_transport_message(&json!({"jsonrpc":"2.0","method":"tick"})),
+            Ok("notification")
+        );
+        assert_eq!(
+            classify_transport_message(
+                &json!({"jsonrpc":"2.0","id":"r","method":"approval/request"})
+            ),
+            Ok("request")
+        );
+        assert_eq!(
+            classify_transport_message(&json!({"jsonrpc":"1.0","method":"ignored"})),
+            Ok("unknown")
+        );
+        assert!(classify_transport_message(&json!({"jsonrpc":"2.0","method":false})).is_err());
     }
 
     fn written_messages(writer: &[u8]) -> Vec<Value> {
@@ -2668,5 +2823,38 @@ mod tests {
                 .chars()
                 .all(|character| character == '-' || character.is_ascii_hexdigit())
         );
+    }
+
+    #[test]
+    fn resume_session_sends_snapshot_and_downgrades_contributor_model_in_standard_mode() {
+        let mut client = scripted(
+            MuseMode::Standard,
+            &[response(
+                1,
+                json!({
+                    "session": {
+                        "sessionId": "muse-ses-1",
+                        "modelId": "muse-sonnet"
+                    }
+                }),
+            )],
+        );
+        let session = client
+            .resume_session(
+                &MuseResumeSession::new("muse-ses-1")
+                    .with_model("muse-sonnet-contributor")
+                    .with_command_id("cmd-resume-1"),
+            )
+            .expect("session/resume");
+        assert_eq!(session.session_id, "muse-ses-1");
+        assert_eq!(session.model_id.as_deref(), Some("muse-sonnet"));
+
+        let messages = written_messages(client.writer());
+        assert_eq!(messages.len(), 1);
+        assert_eq!(messages[0]["method"], "session/resume");
+        assert_eq!(messages[0]["params"]["commandId"], "cmd-resume-1");
+        assert_eq!(messages[0]["params"]["sessionId"], "muse-ses-1");
+        assert_eq!(messages[0]["params"]["history"], "snapshot");
+        assert_eq!(messages[0]["params"]["modelId"], "muse-sonnet");
     }
 }

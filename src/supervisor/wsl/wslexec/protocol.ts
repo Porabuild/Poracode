@@ -26,7 +26,7 @@ export const WSLEXEC_BINARY_NAME = "poracode-wslexec";
 
 /**
  * Arguments that start the serving daemon. Kept beside the protocol because
- * the binary's CLI surface is versioned with it (wslfs uses `--serve-v1`).
+ * the binary's CLI surface is versioned with it.
  */
 export const WSLEXEC_SERVE_ARGS = ["--serve-v1"] as const;
 /** v2 launcher: a thin stdio↔socket bridge in front of the detached daemon. */

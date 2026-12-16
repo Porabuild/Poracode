@@ -1,5 +1,5 @@
 import type { InlineImagePath } from "@/shared/inlineImagePayload";
-import { getSqlite, registerBeforeDatabaseClose } from "@/host/db/connection";
+import { getProfileConnection, registerBeforeDatabaseClose } from "@/host/db/profileConnection";
 import { runtimeHistoryRevision } from "@/host/db/runtimeHistoryRevision";
 import { addRuntimeItemCommitListener } from "@/host/db/runtimeItemCommitListeners";
 import type { ResolvedRefImage } from "./imageRefProjection";
@@ -199,7 +199,7 @@ function cacheKey(threadId: string, itemId: string, path: InlineImagePath): stri
 
 function currentConnection(): ConnectionToken {
   try {
-    return getSqlite();
+    return getProfileConnection();
   } catch {
     return null;
   }
@@ -207,11 +207,27 @@ function currentConnection(): ConnectionToken {
 
 const shared = new ImageBytesCache();
 let listenerRegistered = false;
+let commitGeneration = 0;
+
+/** A read submitted before a commit must never refill an invalidated entry. */
+export function pinImageRead(threadId: string) {
+  sharedCache();
+  const connection = currentConnection();
+  const generation = commitGeneration;
+  const revision = connection && runtimeHistoryRevision(threadId);
+  return () =>
+    connection === currentConnection() &&
+    generation === commitGeneration &&
+    revision === (connection && runtimeHistoryRevision(threadId));
+}
 
 function sharedCache(): ImageBytesCache {
   if (!listenerRegistered) {
     listenerRegistered = true;
-    addRuntimeItemCommitListener((threadId, itemIds) => shared.invalidate(threadId, itemIds));
+    addRuntimeItemCommitListener((threadId, itemIds) => {
+      commitGeneration++;
+      shared.invalidate(threadId, itemIds);
+    });
     registerBeforeDatabaseClose(() => shared.clear());
   }
   return shared;

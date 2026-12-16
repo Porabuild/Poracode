@@ -1,158 +1,117 @@
-import { dbGetThread, dbGetThreads, dbMarkLiveThreadsInactive } from "@/host/db";
-import { EXECUTION_CUSTODY_ERROR } from "@/host/db/projectsThreads";
-import { isThreadTurnActive, type Thread } from "@/shared/contracts";
+import { dbProjectRecovery } from "@/host/db";
 import type { SupervisorEvent } from "@/shared/ipc";
-import {
-  pendingThreadStopRequested,
-  pendingThreadActivity,
-  pendingThreadErrorMessage,
-  pendingInterruptedTurn,
-  projectPendingThreadState,
-} from "@/host/remote/server/pendingInterruptedTurns";
 import type { ExecutionCustodyChangedScopes } from "./executionCustody/ExecutionCustodyJournal";
+import { runtimePersistenceController } from "@/host/db/runtimePersistenceRuntime";
+import {
+  pendingThreadActivity,
+  projectPendingThreadState,
+  snapshotPendingInterruptedTurns,
+  snapshotPendingThreadActivities,
+} from "@/host/remote/server/pendingInterruptedTurns";
 
-function admittedBlockedStates(threads: Thread[]) {
-  return threads.flatMap((thread) => {
-    const pending = pendingThreadActivity(thread);
-    return pending
-      ? [
-          {
-            id: thread.id,
-            agentKind: thread.agentKind,
-            status: pending.status,
-            canResumeWithConfig: pending.canResumeWithConfig ?? thread.canResumeWithConfig,
-          },
-        ]
-      : [];
-  });
-}
-
-/** Commit supervisor-reset state once and describe each publication group.
- * Callers retain custody of their distinct event destinations.
- */
-export function inactivateLiveThreads(
-  isCustodyBlocked: (threadId: string) => boolean = () => false,
-): {
-  queueEvents: SupervisorEvent[];
-  inactiveEvents: SupervisorEvent[];
-  blockedEvents: SupervisorEvent[];
-} {
-  const threads = dbGetThreads();
-  const blocked = threads.filter((thread) => isCustodyBlocked(thread.id));
-  const priorBlocked = new Map(
-    blocked.map((thread) => [
-      thread.id,
-      {
-        activity: pendingThreadActivity(thread),
-        error: pendingThreadErrorMessage(thread),
-        interruptedTurn: pendingInterruptedTurn(thread),
-      },
-    ]),
-  );
-  const blockedIds = new Set(blocked.map((thread) => thread.id));
-  dbMarkLiveThreadsInactive(
-    threads.filter(pendingThreadStopRequested).map((thread) => thread.id),
-    [...blockedIds],
-    undefined,
-    admittedBlockedStates(blocked),
-  );
-  // Preserve admitted session metadata while fencing its stale status.
-  for (const thread of blocked) {
-    const current = dbGetThread(thread.id);
-    if (current) projectPendingThreadState(current);
-  }
-  return {
-    queueEvents: threads
-      .filter((thread) => !blockedIds.has(thread.id))
-      .map((thread) => ({
-        type: "thread-follow-up-queue",
-        threadId: thread.id,
-        queue: null,
-      })),
-    inactiveEvents: threads
-      .filter(
-        (thread) =>
-          !blockedIds.has(thread.id) &&
-          (isThreadTurnActive(thread.status) ||
-            (thread.status === "error" && dbGetThread(thread.id)?.status === "inactive")),
-      )
-      .map((thread) => ({
-        type: "thread-state",
-        threadId: thread.id,
-        status: "inactive",
-        attention: "none",
-        canResumeWithConfig: thread.canResumeWithConfig,
-        // Matches the row `dbMarkLiveThreadsInactive` just wrote.
-        interruptedTurn: dbGetThread(thread.id)?.interruptedTurn ?? null,
-      })),
-    blockedEvents: blocked.flatMap((thread) => {
-      const current = dbGetThread(thread.id);
-      if (!current) return [];
-      const prior = priorBlocked.get(thread.id)!;
-      if (
-        (prior.activity?.status ?? thread.status) === "error" &&
-        (prior.activity?.attention ?? thread.attention) === "error" &&
-        (prior.error === undefined ? thread.errorMessage : prior.error) ===
-          EXECUTION_CUSTODY_ERROR &&
-        (prior.activity?.canResumeWithConfig ?? thread.canResumeWithConfig) ===
-          current.canResumeWithConfig &&
-        ((prior.interruptedTurn === undefined ? thread.interruptedTurn : prior.interruptedTurn) ??
-          null) === (current.interruptedTurn ?? null)
-      )
-        return [];
+function capturePending(scopes: ExecutionCustodyChangedScopes) {
+  const activities = snapshotPendingThreadActivities();
+  const stops = snapshotPendingInterruptedTurns();
+  const ids = scopes ?? new Set([...Object.keys(activities), ...Object.keys(stops)]);
+  // Preserve the token identity for comparison with later admissions. Only
+  // the values that affect recovery cross the native boundary.
+  const pending = Object.fromEntries(
+    Array.from(ids).flatMap((id) => {
+      const activity = Object.hasOwn(activities, id) ? activities[id] : undefined;
+      const stop = Object.hasOwn(stops, id) ? stops[id] : undefined;
+      if (!activity && !stop?.turnStopRequested) return [];
       return [
-        {
-          type: "thread-state",
-          threadId: thread.id,
-          agentKind: thread.agentKind,
-          status: "error",
-          attention: "error",
-          canResumeWithConfig: current.canResumeWithConfig,
-          ...(current.errorMessage ? { errorMessage: current.errorMessage } : {}),
-          interruptedTurn: current.interruptedTurn ?? null,
-        },
+        [
+          id,
+          {
+            agentKind: activity?.agentKind,
+            status: activity?.status,
+            canResumeWithConfig: activity?.canResumeWithConfig,
+            stoppedBy: stop?.turnStopRequested ? stop.agentKind : undefined,
+          },
+        ],
       ];
     }),
+  );
+  return { activities, pending };
+}
+
+type Receipt = Awaited<ReturnType<typeof dbProjectRecovery>>;
+type Update = Receipt["updates"][number];
+
+function stateEvent(thread: Update, reset: boolean): SupervisorEvent {
+  return {
+    type: "thread-state",
+    threadId: thread.id,
+    ...(!reset || thread.status === "error" ? { agentKind: thread.agentKind } : {}),
+    status: thread.status,
+    attention: thread.attention,
+    canResumeWithConfig: thread.canResumeWithConfig,
+    ...(!reset || thread.errorMessage ? { errorMessage: thread.errorMessage ?? "" } : {}),
+    interruptedTurn: thread.interruptedTurn ?? null,
   };
 }
 
-export function refreshExecutionCustody(
-  isCustodyBlocked: (threadId: string) => boolean,
-  scopes: ExecutionCustodyChangedScopes = null,
-): SupervisorEvent[] {
-  const blocked: Thread[] = [];
-  const released: Thread[] = [];
-  const threads = scopes === null ? dbGetThreads() : scopes.flatMap((id) => dbGetThread(id) ?? []);
-  for (const thread of threads) {
-    const hasCustodyError =
-      thread.status === "error" && thread.errorMessage === EXECUTION_CUSTODY_ERROR;
-    if (isCustodyBlocked(thread.id)) {
-      if (!hasCustodyError) blocked.push(thread);
-    } else if (hasCustodyError) released.push(thread);
+export async function recoverLiveThreads(blocked: readonly string[]) {
+  const { activities, pending } = capturePending(null);
+  const { queue, updates } = await dbProjectRecovery({ projection: "reset", blocked, pending });
+  const queueEvents: SupervisorEvent[] = queue.map((threadId) => ({
+    type: "thread-follow-up-queue",
+    threadId,
+    queue: null,
+  }));
+  const inactiveEvents: SupervisorEvent[] = [];
+  const blockedEvents: SupervisorEvent[] = [];
+  for (const row of updates) {
+    const latest = pendingThreadActivity(row);
+    if (latest && latest !== activities[row.id]) continue;
+    if (row.status === "error") {
+      projectPendingThreadState(row);
+      blockedEvents.push(stateEvent(row, true));
+    } else inactiveEvents.push(stateEvent(row, true));
   }
-  if (blocked.length === 0 && released.length === 0) return [];
-  const affected = [...blocked, ...released];
-  dbMarkLiveThreadsInactive(
-    affected.filter(pendingThreadStopRequested).map((thread) => thread.id),
-    blocked.map((thread) => thread.id),
-    released.map((thread) => thread.id),
-    admittedBlockedStates(affected),
-  );
-  return affected.flatMap((thread) => {
-    const current = dbGetThread(thread.id);
-    if (!current) return [];
-    projectPendingThreadState(current);
-    return [
-      {
-        type: "thread-state" as const,
-        threadId: current.id,
-        agentKind: current.agentKind,
-        status: current.status,
-        attention: current.attention,
-        canResumeWithConfig: current.canResumeWithConfig,
-        errorMessage: current.errorMessage ?? "",
-        interruptedTurn: current.interruptedTurn ?? null,
+  return { queueEvents, inactiveEvents, blockedEvents };
+}
+
+/** Journal admission stays synchronous. Serialize the snapshot against
+ * earlier/later state writes, including a global change with unknown ids. */
+export class NativeCustodyProjection {
+  constructor(
+    private readonly isBlocked: (id: string) => boolean,
+    private readonly blockedIds: () => Promise<readonly string[]>,
+    private readonly publish: (event: SupervisorEvent) => void,
+    private readonly assertOwner: () => void,
+  ) {}
+
+  refresh(scopes: ExecutionCustodyChangedScopes): void {
+    if (scopes?.length === 0) return;
+    const scoped = scopes?.filter(this.isBlocked);
+    const { activities, pending } = capturePending(scopes);
+    let receipt: Receipt | undefined;
+    const accepted = runtimePersistenceController.enqueueControlOperation({
+      describe: "execution custody projection",
+      ...(scopes === null
+        ? { separatesThreadStates: true }
+        : { separatesKeys: new Set(scopes.map((id) => "thread-state:" + id)) }),
+      run: async () => {
+        this.assertOwner();
+        const blocked = scoped ?? (await this.blockedIds());
+        this.assertOwner();
+        receipt = await dbProjectRecovery({ projection: "custody", blocked, scopes, pending });
       },
-    ];
-  });
+      onCompleted: (result) => {
+        if (!result.ok || !receipt) return;
+        this.assertOwner();
+        for (const row of receipt.updates) {
+          // A later retirement or launch can supersede an in-flight receipt.
+          if (this.isBlocked(row.id) !== (row.status === "error")) continue;
+          const latest = pendingThreadActivity(row);
+          if (latest && latest !== activities[row.id]) continue;
+          projectPendingThreadState(row);
+          this.publish(stateEvent(row, false));
+        }
+      },
+    });
+    if (accepted === "refused") throw new Error("Execution custody projection was refused.");
+  }
 }

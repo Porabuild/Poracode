@@ -1,4 +1,5 @@
-import type { WebSocket, WebSocketServer } from "ws";
+import type { WebSocket } from "ws";
+import type { RemoteSocketAcceptor } from "../nativeWebSocketServer";
 import type {
   RemoteAccessTokenResult,
   RemoteGitSummariesEvent,
@@ -13,7 +14,7 @@ import type { RemoteForgeActivityEvent } from "@/shared/remote/protocol/forgeAct
 import type { SupervisorEvent } from "@/shared/ipc";
 import type { BackgroundTask } from "@/shared/contracts";
 import type { GitStateInterest } from "@/shared/gitState";
-import type { AuthenticatedRemoteSession, RemoteAuthStore } from "../auth";
+import type { AuthenticatedRemoteSession, RemoteAuthAuthority } from "../auth";
 import type { EnvironmentProxyGatewayLike } from "../environments/types";
 import type { PortProxy } from "../portForward/portProxy";
 import type { RemoteBrowserGatewayLike } from "../RemoteBrowserGateway";
@@ -68,9 +69,10 @@ export interface BufferedSupervisorEvent {
  * (sessions, event buffer, options) while the behavior lives in focused files.
  */
 export interface RemoteServerContext {
+  readonly snapshotEpoch?: string;
   readonly options: RemoteAccessServerOptions;
-  readonly auth: RemoteAuthStore;
-  readonly wss: WebSocketServer;
+  readonly auth: RemoteAuthAuthority;
+  readonly wss: RemoteSocketAcceptor;
   readonly security: RemoteServerSecurity;
   /** B3 post-authentication principal/session budgets. */
   readonly principalAdmission: PrincipalAdmissionController;
@@ -79,7 +81,6 @@ export interface RemoteServerContext {
   readonly legacyBulkReadAdmission: LegacyBulkReadAdmission;
   readonly clients: Map<WebSocket, AuthenticatedRemoteSession>;
   readonly replayingClients: Set<WebSocket>;
-  readonly clientLiveness: Map<WebSocket, boolean>;
   readonly terminalWatches: Map<WebSocket, Set<string>>;
   /** Opt-in reliable terminal watches (cursor-sync v1/v2). */
   readonly terminalCursorSync: TerminalCursorSyncRegistry;
@@ -127,7 +128,9 @@ export interface RemoteServerContext {
    * pairing-token grant or the additive refresh_token grant. The server owns
    * the grant dispatch and the audit line.
    */
-  exchangePairingCredential(input: RemoteTokenExchangePayload): RemoteAccessTokenResult;
+  exchangePairingCredential(
+    input: RemoteTokenExchangePayload,
+  ): RemoteAccessTokenResult | Promise<RemoteAccessTokenResult>;
   requireInfo(): RemoteAccessServerInfo;
   requireSettingsGateway(): NonNullable<RemoteAccessServerOptions["settings"]>;
   requireSchedulesGateway(): NonNullable<RemoteAccessServerOptions["schedules"]>;

@@ -257,7 +257,7 @@ function processAlive(pid: number): boolean {
 
 async function sharedTmpDirs(): Promise<string[]> {
   return (await readdir(tmpdir()).catch(() => [] as string[])).filter((name) =>
-    name.startsWith("poracode-acp-shared-"),
+    name.startsWith("poracode-provider-"),
   );
 }
 
@@ -507,7 +507,7 @@ describe("acquireSharedAcpProcess", () => {
     expect(inits).toHaveLength(1);
     const pid = (JSON.parse(inits[0]!) as { pid: number }).pid;
     expect(processAlive(pid)).toBe(false);
-    // The private process cwd was removed exactly once.
+    // The native private process cwd was removed with its provider.
     const after = await sharedTmpDirs();
     expect(after.sort()).toEqual(before.sort());
   }, 30_000);

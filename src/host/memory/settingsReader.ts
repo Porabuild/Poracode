@@ -15,3 +15,12 @@ export function readMemorySettings(): MemorySettings {
     return defaultMemorySettings;
   }
 }
+
+/** Only host settings may opt the delete transaction into memory capture.
+ * Always override any renderer-provided field, including when disabled. */
+export function memorySpoolAt() {
+  const settings = readMemorySettings();
+  return settings.enabled && settings.learning && settings.deletePolicy === "spool"
+    ? new Date().toISOString()
+    : undefined;
+}

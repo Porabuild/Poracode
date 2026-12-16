@@ -1,13 +1,13 @@
 //! `poracode-wslfs` — distro-local filesystem service over NDJSON stdio.
 //!
 //! - `--hello` prints the staging handshake and exits 0.
-//! - `--serve-v1` runs the request loop until stdin EOF.
+//! - `--serve-v2` runs the request loop until stdin EOF.
 //! - Any unknown argument or mismatched `protocolVersion` fails closed.
 
 mod protocol;
 mod service;
 
-use std::io::{self, BufRead as _, Write as _};
+use std::io::{self, BufRead as _, Read as _, Write as _};
 use std::process::ExitCode;
 use std::sync::{Arc, Mutex};
 use std::thread;
@@ -76,15 +76,36 @@ fn handle(req: FsRequest, service: &WslfsService) -> FsResponse {
 }
 
 fn run_daemon() -> ExitCode {
-    let service = Arc::new(WslfsService::new());
+    // Keep a fixed number of workers. Large stat batches used to create
+    // one OS thread per path and EOF could lose the last write receipt.
+    let (send, recv) = std::sync::mpsc::sync_channel::<FsRequest>(4);
+    let recv = Arc::new(Mutex::new(recv));
     let writer = Arc::new(Mutex::new(io::BufWriter::new(io::stdout())));
+    let workers: Vec<_> = (0..3)
+        .map(|_| {
+            let writer = Arc::clone(&writer);
+            let recv = Arc::clone(&recv);
+            thread::spawn(move || {
+                let fs = WslfsService::new();
+                loop {
+                    let req = recv.lock().unwrap_or_else(|e| e.into_inner()).recv();
+                    let Ok(req) = req else { break };
+                    write_response(&writer, &handle(req, &fs));
+                }
+            })
+        })
+        .collect();
+    drop(recv);
     let stdin = io::stdin();
     let mut reader = io::BufReader::new(stdin.lock());
     let mut line_buf = Vec::with_capacity(4096);
 
     loop {
         line_buf.clear();
-        let read = reader.read_until(b'\n', &mut line_buf);
+        let read = reader
+            .by_ref()
+            .take(MAX_LINE_BYTES as u64 + 1)
+            .read_until(b'\n', &mut line_buf);
         let Ok(n) = read else {
             break;
         };
@@ -107,15 +128,9 @@ fn run_daemon() -> ExitCode {
         }
         match serde_json::from_str::<FsRequest>(trimmed) {
             Ok(req) => {
-                // Filesystem operations are individually fast and bounded;
-                // dispatch on a worker thread so a stalled filesystem never
-                // blocks the read loop.
-                let service = Arc::clone(&service);
-                let writer = Arc::clone(&writer);
-                thread::spawn(move || {
-                    let response = handle(req, &service);
-                    write_response(&writer, &response);
-                });
+                if send.send(req).is_err() {
+                    return ExitCode::FAILURE;
+                }
             }
             Err(err) => {
                 let response = FsResponse::internal(0, format!("invalid request JSON: {err}"));
@@ -123,7 +138,14 @@ fn run_daemon() -> ExitCode {
             }
         }
     }
-    ExitCode::SUCCESS
+    drop(send);
+    let mut status = ExitCode::SUCCESS;
+    for worker in workers {
+        if worker.join().is_err() {
+            status = ExitCode::FAILURE;
+        }
+    }
+    status
 }
 
 fn main() -> ExitCode {
@@ -133,9 +155,9 @@ fn main() -> ExitCode {
             println!("{}", hello_line());
             ExitCode::SUCCESS
         }
-        [flag] if flag == "--serve-v1" => run_daemon(),
+        [flag] if flag == "--serve-v2" => run_daemon(),
         _ => {
-            let _ = writeln!(io::stderr(), "usage: poracode-wslfs (--hello | --serve-v1)");
+            let _ = writeln!(io::stderr(), "usage: poracode-wslfs (--hello | --serve-v2)");
             ExitCode::from(2)
         }
     }

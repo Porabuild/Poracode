@@ -1,3 +1,5 @@
+import { applyThreadMetadataCommand } from "@/host/remote/server/threadMetadataCommands.testFixtures";
+import type { ThreadMetadataCommand } from "@/host/remote/server/threadMetadataCommands";
 import { describe, expect, it, vi } from "vitest";
 import { threadSchema } from "@/shared/contracts/thread";
 import type { AdminSupervisorCall } from "./hostProviderAuth";
@@ -6,12 +8,16 @@ import { administerSession } from "./hostSessionAdministration";
 import type { Thread } from "@/shared/contracts/thread";
 
 const metadata = vi.hoisted(() => ({
-  update: vi.fn<(id: string, update: (thread: Thread) => Thread) => Thread | null>(),
+  update: vi.fn<(command: ThreadMetadataCommand, owner: string) => Promise<Thread | null>>(),
+  read: vi.fn<HostSessionReads["readThread"]>(),
   owner: vi.fn<() => { owner: string }>(),
 }));
 vi.mock("@/host/db", () => ({ dbUpdateThreadMetadata: metadata.update }));
 vi.mock("@/host/db/threadWorkspaceGrants", () => ({
-  dbReadThreadWorkspaceGrantOwner: metadata.owner,
+  bindSavedSession: () => async (id: string) => ({
+    ...metadata.owner(),
+    thread: await metadata.read(id),
+  }),
 }));
 
 function fixture() {
@@ -31,7 +37,7 @@ function fixture() {
     updatedAt: "2026-10-20T01:00:00.000Z",
   });
   const reads = {
-    readThread: vi.fn<HostSessionReads["readThread"]>(() => thread),
+    readThread: metadata.read.mockReset().mockReturnValue(thread),
     readPage: vi.fn<HostSessionReads["readPage"]>(async () => ({
       threads: [thread],
       nextCursor: "opaque-next",
@@ -44,7 +50,9 @@ function fixture() {
   };
   const call = vi.fn<AdminSupervisorCall>(async () => ({ confirmed: true }) as never);
   metadata.owner.mockReset().mockReturnValue({ owner: "exact-execution-owner" });
-  metadata.update.mockReset().mockImplementation((_id, update) => update(thread));
+  metadata.update
+    .mockReset()
+    .mockImplementation(async (command) => applyThreadMetadataCommand(thread, command));
   return { thread, reads, controller, context, call };
 }
 
@@ -79,7 +87,9 @@ describe("local persisted session administration", () => {
         status: "idle" as const,
         starred: true,
       };
-      metadata.update.mockImplementation((_id, update) => update(fresh));
+      metadata.update.mockImplementation(async (command) =>
+        applyThreadMetadataCommand(fresh, command),
+      );
       const pending = administerSession(
         { action: "sessions-update", threadId: f.thread.id, change: { kind } },
         f.context,
@@ -96,10 +106,13 @@ describe("local persisted session administration", () => {
       expect(f.call).toHaveBeenCalledExactlyOnceWith("closeThreadConfirmed", {
         threadId: f.thread.id,
       });
-      expect(metadata.update).toHaveBeenCalledExactlyOnceWith(f.thread.id, expect.any(Function));
+      expect(metadata.update).toHaveBeenCalledExactlyOnceWith(
+        expect.objectContaining({ threadId: f.thread.id }),
+        "exact-execution-owner",
+      );
       const saved = metadata.update.mock.results[0]!;
       expect(saved.type).toBe("return");
-      const next = saved.value;
+      const next = (await saved.value)!;
       expect(next.title).toBe("Concurrent title");
       expect(next.status).toBe("idle");
       expect(next.config).toEqual(fresh.config);
@@ -124,7 +137,7 @@ describe("local persisted session administration", () => {
 
   it("does not recreate a session removed while closure was joining", async () => {
     const f = fixture();
-    metadata.update.mockReturnValue(null);
+    metadata.update.mockResolvedValue(null);
     await expect(
       administerSession(
         { action: "sessions-update", threadId: f.thread.id, change: { kind: "done" } },
@@ -163,6 +176,7 @@ describe("local persisted session administration", () => {
       settled = true;
     });
     const observed = pending.catch((error: unknown) => error);
+    await vi.waitFor(() => expect(f.call).toHaveBeenCalledTimes(1));
     f.controller.abort(new Error("cancelled by caller"));
     await Promise.resolve();
     expect(settled).toBe(false);
@@ -322,6 +336,7 @@ describe("local persisted session administration", () => {
       settled = true;
     });
     const observed = pending.catch((error: unknown) => error);
+    await vi.waitFor(() => expect(f.call).toHaveBeenCalledTimes(1));
     f.controller.abort(new Error("fixture owner request cancelled"));
     await Promise.resolve();
     expect(settled).toBe(false);

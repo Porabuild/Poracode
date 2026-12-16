@@ -8,9 +8,11 @@ import {
   type ClosedDatabaseTemplate,
 } from "./migratedDatabase.testFixtures";
 import { nativeBindingEnv, testThread } from "./runtimeItems.testFixtures";
-import { dbGetThread, dbUpsertProject, dbUpsertThread } from "./projectsThreads";
-import { dbSyncAll, dbSyncChanges } from "./sync";
-import { dbUpsertPrWatch } from "./prWatches";
+import { dbGetThread } from "./projectsThreads.testFixtures";
+import { dbUpsertThread } from "./threadWrites.testFixtures";
+import { dbUpsertProject } from "./projectWrites.testFixtures";
+import { dbSyncAll, dbSyncChanges } from "./sync.testFixtures";
+import { dbUpsertPrWatch } from "./prWatches.testFixtures";
 import { repairDuplicateProjects } from "./projectDeduplication";
 import { onProjectThreadDataChanged } from "./projectThreadChanges";
 

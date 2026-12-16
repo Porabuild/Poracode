@@ -18,7 +18,7 @@ use std::process::Command;
 
 use crate::acp_client::{
     AcpClient, AcpClientCapabilities, AcpClientError, AcpClientHandler, ClientInfo, ContentBlock,
-    InitializeResponse, McpServer, PromptResponse, SessionUpdate,
+    InitializeResponse, McpServer, PromptResponse, SessionOpenOutcome, SessionUpdate,
 };
 
 /// ACP registry-style id of Antigravity's built-in Chat runtime.
@@ -291,6 +291,67 @@ impl<R: Read, W: Write> AntigravityClient<R, W> {
             .map_err(AntigravityClientError::from)
     }
 
+    /// Load an existing ACP session (`session/load`).
+    pub fn load_session(
+        &mut self,
+        session_id: &str,
+        cwd: &str,
+        mcp_servers: &[McpServer],
+        on_update: &mut dyn FnMut(&SessionUpdate),
+    ) -> Result<SessionOpenOutcome, AntigravityClientError> {
+        self.acp
+            .session_load(session_id, cwd, mcp_servers, on_update)
+            .map_err(AntigravityClientError::from)
+    }
+
+    /// Load an existing ACP session (`session/load`) while serving agent requests.
+    pub fn load_session_with_handler(
+        &mut self,
+        session_id: &str,
+        cwd: &str,
+        mcp_servers: &[McpServer],
+        on_update: &mut dyn FnMut(&SessionUpdate),
+        handler: &mut dyn AcpClientHandler,
+    ) -> Result<SessionOpenOutcome, AntigravityClientError> {
+        self.acp
+            .session_load_with_handler(session_id, cwd, mcp_servers, on_update, handler)
+            .map_err(AntigravityClientError::from)
+    }
+
+    /// Resume an existing ACP session (`session/resume`).
+    pub fn resume_session(
+        &mut self,
+        session_id: &str,
+        cwd: &str,
+        mcp_servers: &[McpServer],
+        on_update: &mut dyn FnMut(&SessionUpdate),
+    ) -> Result<SessionOpenOutcome, AntigravityClientError> {
+        self.acp
+            .session_resume(session_id, cwd, mcp_servers, on_update)
+            .map_err(AntigravityClientError::from)
+    }
+
+    /// Resume an existing ACP session (`session/resume`) while serving agent requests.
+    pub fn resume_session_with_handler(
+        &mut self,
+        session_id: &str,
+        cwd: &str,
+        mcp_servers: &[McpServer],
+        on_update: &mut dyn FnMut(&SessionUpdate),
+        handler: &mut dyn AcpClientHandler,
+    ) -> Result<SessionOpenOutcome, AntigravityClientError> {
+        self.acp
+            .session_resume_with_handler(session_id, cwd, mcp_servers, on_update, handler)
+            .map_err(AntigravityClientError::from)
+    }
+
+    /// Close an open ACP session (`session/close`).
+    pub fn close_session(&mut self, session_id: &str) -> Result<(), AntigravityClientError> {
+        self.acp
+            .session_close(session_id)
+            .map_err(AntigravityClientError::from)
+    }
+
     /// Send one text prompt, dispatching `session/update` notifications until
     /// the turn response arrives.
     pub fn send_prompt(
@@ -492,5 +553,27 @@ mod tests {
         assert_eq!(messages[2]["params"]["prompt"][0]["text"], "Hello");
         assert_eq!(messages[3]["method"], "session/cancel");
         assert_eq!(messages[3]["params"]["sessionId"], "antigravity-session");
+    }
+
+    #[test]
+    fn load_resume_and_close_session_delegate_to_acp() {
+        let mut client = scripted(&[
+            response(1, json!({ "modes": { "currentModeId": "default" } })),
+            response(2, json!({ "sessionId": "agy-1" })),
+            response(3, json!({})),
+        ]);
+        let loaded = client
+            .load_session("agy-1", "/work/project", &[], &mut |_| {})
+            .expect("load_session");
+        assert_eq!(loaded.session_id, "agy-1");
+        let resumed = client
+            .resume_session("agy-1", "/work/project", &[], &mut |_| {})
+            .expect("resume_session");
+        assert_eq!(resumed.session_id, "agy-1");
+        client.close_session("agy-1").expect("close_session");
+        let messages = written_messages(client.acp().writer());
+        assert_eq!(messages[0]["method"], "session/load");
+        assert_eq!(messages[1]["method"], "session/resume");
+        assert_eq!(messages[2]["method"], "session/close");
     }
 }

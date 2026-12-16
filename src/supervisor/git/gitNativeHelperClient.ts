@@ -3,8 +3,14 @@ import { existsSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import type { Readable, Writable } from "node:stream";
 import { fileURLToPath } from "node:url";
-import type { FileEntry, GitStatusDetail, ProjectTreeEntry } from "@/shared/contracts";
+import type {
+  FileEntry,
+  GitStatusDetail,
+  HostDirectoryEntry,
+  ProjectTreeEntry,
+} from "@/shared/contracts";
 import { resolveWslHelpersDir } from "../wsl/wslDeploy";
+import { runNativeCommand } from "@/shared/native/runNativeCommand";
 import { execGit } from "./exec";
 import {
   GIT_HELPER_BINARY_NAME,
@@ -21,13 +27,15 @@ interface PendingRequest {
 }
 
 const REQUEST_GRACE_MS = 5_000;
+const MAX_QUEUED_REQUESTS = 64;
 
 /**
  * True when the native `poracode-git-helper` sidecar may execute real OS/Git
- * queries without bypassing an active unit-test mock on `execGit` or `execFile`.
+ * queries without bypassing an active unit-test mock on `execGit`, `execFile`,
+ * or `runNativeCommand`.
  */
 export function isNativeGitHelperActive(): boolean {
-  if ("mock" in execGit || "mock" in execFile) {
+  if ("mock" in execGit || "mock" in execFile || "mock" in runNativeCommand) {
     return false;
   }
   return nativeGitHelperBinaryPath() !== undefined;
@@ -65,9 +73,6 @@ export function nativeGitHelperBinaryPath(helpersDir?: string): string | undefin
   const override = process.env.PORACODE_GIT_HELPER_BIN?.trim();
   if (override) {
     return existsSync(override) ? override : undefined;
-  }
-  if (process.env.PORACODE_DISABLE_GIT_HELPER === "1") {
-    return undefined;
   }
 
   const id = nativeGitHelperTargetId();
@@ -110,16 +115,6 @@ class GitNativeHelperDaemon {
 
   isAvailable(): boolean {
     return !this.disabled;
-  }
-
-  isIdle(): boolean {
-    return (
-      this.isAvailable() &&
-      this.child !== null &&
-      this.child.exitCode === null &&
-      !this.child.killed &&
-      this.pending.size === 0
-    );
   }
 
   nextRequestId(): number {
@@ -232,6 +227,9 @@ class GitNativeHelperDaemon {
   }
 
   request(req: GitHelperRequest, timeoutMs: number): Promise<GitHelperResponse> | null {
+    if (this.pending.size >= MAX_QUEUED_REQUESTS) {
+      throw new Error("poracode-git-helper request queue is full");
+    }
     const child = this.ensureProcess();
     if (!child) return null;
 
@@ -346,17 +344,13 @@ const treeNameCollator = new Intl.Collator(undefined, {
   sensitivity: "base",
 });
 
-export function isNativeGitHelperIdle(): boolean {
-  return sharedDaemon?.instance.isIdle() === true;
-}
-
 export async function queryNativeListTree(args: {
   rootPath: string;
   directoryPath: string;
   timeoutMs: number;
-}): Promise<ProjectTreeEntry[] | null> {
+}): Promise<ProjectTreeEntry[]> {
   const daemon = getSharedDaemon();
-  if (!daemon) return null;
+  if (!daemon) throw new Error("Native git helper is unavailable");
   const pending = daemon.request(
     {
       protocolVersion: GIT_HELPER_PROTOCOL_VERSION,
@@ -366,25 +360,55 @@ export async function queryNativeListTree(args: {
     },
     args.timeoutMs,
   );
-  if (!pending) return null;
+  if (!pending) throw new Error("Native git helper is unavailable");
+  let res: GitHelperResponse;
   try {
-    const res = await pending;
-    // libuv sorts POSIX names by bytes, but Windows retains filesystem order.
-    // Preserve the same tie order before applying the host's locale collator.
-    return (
-      res.treeEntries?.sort((a, b) => {
-        if (a.type !== b.type) return a.type === "directory" ? -1 : 1;
-        return (
-          treeNameCollator.compare(a.name, b.name) ||
-          (process.platform === "win32"
-            ? 0
-            : Buffer.compare(Buffer.from(a.name), Buffer.from(b.name)))
-        );
-      }) ?? null
-    );
-  } catch {
-    return null;
+    res = await pending;
+  } catch (error) {
+    const message = error instanceof Error ? error.message : String(error);
+    if (/containment refused/i.test(message) && /escap/i.test(message)) {
+      throw new Error("Directory path escapes the project root.", { cause: error });
+    }
+    throw error;
   }
+  if (!res.ok) throw new Error(res.error ?? "Native git helper listTree request failed");
+  if (!res.treeEntries) throw new Error("Native git helper listTree response omitted treeEntries");
+  // libuv sorts POSIX names by bytes, but Windows retains filesystem order.
+  // Preserve the same tie order before applying the host's locale collator.
+  return res.treeEntries.sort((a, b) => {
+    if (a.type !== b.type) return a.type === "directory" ? -1 : 1;
+    return (
+      treeNameCollator.compare(a.name, b.name) ||
+      (process.platform === "win32" ? 0 : Buffer.compare(Buffer.from(a.name), Buffer.from(b.name)))
+    );
+  });
+}
+
+export async function queryNativeHostDirectory(args: {
+  rootPath: string;
+  timeoutMs: number;
+}): Promise<{ entries: HostDirectoryEntry[]; truncated: boolean }> {
+  const daemon = getSharedDaemon();
+  if (!daemon) throw new Error("Native git helper is unavailable");
+  const pending = daemon.request(
+    {
+      protocolVersion: GIT_HELPER_PROTOCOL_VERSION,
+      id: daemon.nextRequestId(),
+      kind: "browseHostDirectory",
+      rootPath: args.rootPath,
+      timeoutMs: args.timeoutMs,
+    },
+    args.timeoutMs,
+  );
+  if (!pending) throw new Error("Native git helper is unavailable");
+  const res = await pending;
+  if (!res.ok) {
+    throw new Error(res.error ?? "Native git helper browseHostDirectory request failed");
+  }
+  if (!res.hostEntries || typeof res.truncated !== "boolean") {
+    throw new Error("Native git helper browseHostDirectory response is incomplete");
+  }
+  return { entries: res.hostEntries, truncated: res.truncated };
 }
 
 export async function queryNativeSearchTree(args: {

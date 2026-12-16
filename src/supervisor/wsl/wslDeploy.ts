@@ -1,13 +1,10 @@
-import { existsSync, readFileSync } from "node:fs";
-import { join } from "node:path";
+import { existsSync } from "node:fs";
 import { toWslUncPath } from "@/shared/wsl";
-import { invalidateDistroExecutableCache } from "./runtime";
+import { invalidateDistroExecutableCache, markDistroBinaryExecutable } from "./runtime";
 import { getWslStagingService, type WslStagingService } from "./staging";
 
 /**
- * Shared "stage files into a WSL distro" primitive used by both the git
- * watcher (parcel native binding + watcher.cjs) and the CLI hook bridge
- * (bridge.mjs), and by provider plugin installs and launch-helper staging.
+ * Shared staging for native WSL helpers and provider plugins.
  *
  * Every copy runs in the supervisor-owned staging worker over
  * `\\wsl.localhost\<distro>\...` UNC paths. There is no synchronous entry
@@ -28,7 +25,8 @@ export interface WslDeployFile {
   src: string;
   /**
    * POSIX-style path relative to `<home>/.poracode/` inside the distro.
-   * Example: `"watcher/watcher.node"` → `~/.poracode/watcher/watcher.node`.
+   * Example: `"wslexec/poracode-wslexec"` →
+   * `~/.poracode/wslexec/poracode-wslexec`.
    */
   relDest: string;
 }
@@ -48,12 +46,10 @@ export interface WslDeployOptions {
 
 /**
  * Resolve the directory containing WSL helper assets shipped with the app
- * (watcher.node, bridge.mjs, …). The main process exports
- * `PORACODE_WSL_HELPERS_DIR`; we keep a back-compat fallback to the legacy
- * `PORACODE_WSL_WATCHER_DIR` for one release while installs roll over.
+ * from the directory supplied by the current host.
  */
 export function resolveWslHelpersDir(): string | undefined {
-  return process.env.PORACODE_WSL_HELPERS_DIR ?? process.env.PORACODE_WSL_WATCHER_DIR;
+  return process.env.PORACODE_WSL_HELPERS_DIR;
 }
 
 /**
@@ -87,6 +83,18 @@ export async function deployFilesToWslHome(
     return null;
   }
   return { home, linuxBaseDir };
+}
+
+/** Copies over UNC can lose their execute bit. Never launch a daemon
+ * until its path has been checked inside the target distribution. */
+export async function deployExecutablesToWslHome(distro: string, files: readonly WslDeployFile[]) {
+  const deployed = await deployFilesToWslHome(distro, files);
+  if (!deployed) return null;
+  for (const file of files) {
+    if (!(await markDistroBinaryExecutable(distro, deployed.linuxBaseDir + "/" + file.relDest)))
+      return null;
+  }
+  return deployed;
 }
 
 /**
@@ -135,42 +143,4 @@ export async function removeWslStagedPath(
 
 function filesArePresent(files: readonly WslDeployFile[]): boolean {
   return files.every((file) => existsSync(file.src));
-}
-
-/**
- * Read a `const <NAME> = "<x.y.z>"` (or `let` / `var`) declaration out of a
- * bundled WSL helper file and return the literal value. Used by the
- * Windows-side managers to know which version they *expect* to be running
- * inside WSL, so they can compare against the `boot:<version>` line every
- * helper emits on startup. We read from the same `helpersDir` that actually
- * gets deployed, so "expected" always matches "what we just staged" — this
- * way a version mismatch unambiguously means "an older copy is still
- * running" (from a previous supervisor process / before the latest deploy
- * overwrote the file), and the caller can respond accordingly.
- *
- * Returns `undefined` when:
- *   - `resolveWslHelpersDir()` is unset (dev-without-env or test stub)
- *   - the file is missing or unreadable
- *   - the constant cannot be found (older helper without versioning)
- * All of these are treated as "don't version-check" by callers.
- */
-export function readBundledHelperVersion(
-  filename: string,
-  constantName: string,
-  helpersDir: string | undefined = resolveWslHelpersDir(),
-): string | undefined {
-  if (!helpersDir) return undefined;
-  try {
-    const source = readFileSync(join(helpersDir, filename), "utf8");
-    // Anchor to start-of-line (with the `m` flag) so comment-indented
-    // example snippets like `//   const X = "x.y.z"` don't match ahead of
-    // the real declaration. Only whitespace is allowed before the keyword.
-    const pattern = new RegExp(
-      `^\\s*(?:export\\s+)?(?:const|let|var)\\s+${constantName}\\s*=\\s*["']([^"'\\s]+)["']`,
-      "m",
-    );
-    return pattern.exec(source)?.[1];
-  } catch {
-    return undefined;
-  }
 }

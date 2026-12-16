@@ -5,7 +5,7 @@ import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { closeDatabase, initDatabase } from "../connection";
 import { resolveBetterSqliteNativeBindingOptions } from "../nativeBinding";
 import { nativeBindingEnv, sqliteAvailable } from "../runtimeItems.testFixtures";
-import { dbAppendThreadTerminalOutput } from "../terminalScrollback";
+import { dbAppendThreadTerminalOutput } from "@/host/db/terminalScrollback.testFixtures";
 import { canonicalProjectionBytes } from "./canonicalFormat";
 import { compareShadowSnapshot } from "./comparator";
 import { exportShadowSnapshot } from "./exporter";

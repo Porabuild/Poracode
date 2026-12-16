@@ -485,8 +485,8 @@ Paths are under `src/host/` unless they start with `src/`.
   - Fix: Production mode in Phase 0
   - Ev.: V
 - **H7**
-  - Problem: Node is installed or required where the app runs remotely. The standalone archive bundles Node 26. The SSH runtime uploads JavaScript and runs `npm install` on the remote. WSL installs a pinned Node 22 into each distro for the bridge.
-  - Where: `scripts/build-standalone-archive.mjs`, `src/shared/sshRemoteScripts.ts:105`, `src/supervisor/wsl/bridge/bridge.mjs`
+  - Problem: Node is installed or required where the app runs remotely. The standalone archive bundles Node 26. The SSH runtime uploads JavaScript and runs `npm install` on the remote. The original WSL bridge required Node 22. Static Linux helpers now serve WSL filesystem, command, watch and hook requests.
+  - Where: `scripts/build-standalone-archive.mjs`, `src/shared/sshRemoteScripts.ts:105`, `native/wslexec/src/bridge.rs`
   - Fix: Static Rust binaries (Phase 7)
   - Ev.: V
 - **H8**
@@ -914,9 +914,11 @@ Ledger for branch `poracode/bright-yak-aa38674b`: 23 commits from
 `017d46a539`, `1b9a174686`, `880139e376`, `f0c3e112da`, `a994080635`,
 `3b3a96f9e5`, `832db085c5`, `d217298827`.
 
-"Landed" means the crate, route, or fix is built, tested, and wired. It does
-not mean the phase exit is met: no legacy owner has been deleted, and `hostd`
-is not the owner. The last column names what the final flip still needs.
+The ledger below reflects the post-recovery cutover and `origin/master` merge
+(`ff0ca4055b4` and `500d6137d70`). `poracode-hostd` owns the managed data root,
+migrations, async DB reads/writes, and `host.*` operations while JS still
+orchestrates the host/supervisor processes (`backendHost.cjs`, `supervisor.cjs`).
+The last column tracks what remains before retiring those TypeScript services.
 
 - **0**
   - Landed on this branch: Rules and scope docs; 16 tracked perf tests with budgets; production renderer mode; R1/R2/R3 retention drivers; fresh-worktree helper staging and 10/10 deterministic mock gates; `dev-memory-report`; closure audit in CI.
@@ -925,26 +927,26 @@ is not the owner. The last column names what the final flip still needs.
   - Landed on this branch: R1 chunked tail; R2 running byte ledger; R3 live-row drop; R4–R10 hot paths; M1–M3, P2–P5, B4–B8, and S3–S6 fixes; 18 UI monolith splits.
   - Remaining before the Phase 8 deletion: R11 only if a trace shows cost. S6 misses its one-estimate budget by 0.04% in the full-scale lane.
 - **2**
-  - Landed on this branch: `poracode-hook`; `poracode-usage-scanner`; libgit2 checkpoint RPC; streaming transfer import; `git-helper` memory and idle-exit work.
-  - Remaining before the Phase 8 deletion: TypeScript fallbacks still exist: seven `forward.mjs` files, the bounded usage scanner, and the transfer `parsePackagedItems` path. The exit deletion is not done.
+  - Landed on this branch: `poracode-hook`; `poracode-usage-scanner` (`USAGE_SCANNER_PROTOCOL_VERSION = 2`, no JS scan fallback); libgit2 checkpoint RPC (`GIT_HELPER_PROTOCOL_VERSION = 6` / `0.8.0`); streaming transfer import; `git-helper` memory and idle-exit work.
+  - Remaining before the Phase 8 deletion: Seven provider hooks require Rust. WSL delivery still needs live qualification.
 - **3**
-  - Landed on this branch: 30/30 database read routes through the Rust reader; all remaining write clusters (1 and 3–6) through the writer; bounded transcript reads (B3); `PORACODE_RUST_MIGRATE` retired.
-  - Remaining before the Phase 8 deletion: Node read workers still fall back; `src/host/db` still holds SQL and the better-sqlite3 write path; `hostdb-shadow` remains a parity comparator. The read-worker bundle is not deleted.
+  - Landed on this branch: 31/31 DB read routes (`asyncReads.ts`, `catalogReads.ts`) + all write clusters + `--chromium-import-stdio` (`ChromiumImportService.ts`) + `#1635` `project-icon-cache:v1` (`app_state` RPCs & `reader.rs`) in Rust; zero `getSqlite()` in production `BackendDesktopServices.ts`, `headlessRemoteComposition.ts`, `catalogReads.ts`, `projectsThreads.ts`; `databaseReadWorker.cjs`, `databaseReadWorkerPath`, `completedTurnPages.ts`, `historyReads.ts`, `legacyReadCharge.ts`, `runtimeInlineImageReads.ts`, and `PORACODE_RUST_MIGRATE` retired.
+  - Remaining before the Phase 8 deletion: `hostdb-shadow` cleanup and retiring remaining `better-sqlite3` runtime callers (`src/host/db/nativeBinding.ts` used by `connection.ts`, `ownership/{hostDataFence,hostImportDatabase,hostOwnerLease}.ts`, shadow oracle/exporter; and `src/server/{serverBackup,serverDoctorIo,serverUpgradeSchema}.ts`).
 - **4**
-  - Landed on this branch: `poracode-framing` binary PTY frames (default, NDJSON escape); `poracode-terminal` UTF-16/OSC/ANSI/status tables in `execd`; pipe custody; 16 KiB PTY recovery cap; `PORACODE_CONTROLLED_*` flags gone.
-  - Remaining before the Phase 8 deletion: OSC extraction is still env opt-in (`PORACODE_EXECD_TERMINAL_OSC`); `PORACODE_EXECD_NDJSON` remains; one-copy terminal retention is not closed.
+  - Landed on this branch: `poracode-framing` binary PTY frames (`PORACODE_EXECD_BINARY_FRAMING=1` active in `ExecdExecutorService`); `poracode-terminal` UTF-16/OSC/ANSI/status tables in `execd`; pipe custody; 16 KiB PTY recovery cap; `execdPipeCustody.ts`, `nativeProcessRunner.ts`, `intentMap.ts`, and `PORACODE_CONTROLLED_*` gone.
+  - Remaining before the Phase 8 deletion: `ExecdExecutorService` / `ThreadSessionManager` orchestration remains in `supervisor.cjs`; older NDJSON reader remains fallback for older `execd` peers.
 - **5**
-  - Landed on this branch: `hostd` auth, HTTP/WS, framed IPC, CRUD, hook ingress, memory/usage, sessions/revocation, attachments, supervisor proxy/registry, relay client, and `HostdClient` launcher.
-  - Remaining before the Phase 8 deletion: `hostd` is opt-in (`PORACODE_HOSTD_FRAMED_IPC=1` or an injected factory). The TypeScript host is still the sole owner; the lease/fence and the one fenced transfer are not done.
+  - Landed on this branch: `poracode-hostd` (`--own-desktop-v2`, `--own-headless-v1`, `--managed-stdio-v2`, `--tls-probe-stdio`, `--shell-listeners-v1`, `--serve`) owns profile admission/custody, DB reads/writes, `host.*` routes (`host.{auth,route,listener,mdns,tls,push,settings,supervisor,upload,imagePreview,imageVariant,localImage,childMedia,audit,prWatch,tailscale}`), `#1623` parallel chunked upload v2 (`managed_upload.rs`: `MAX_PARALLEL_CHUNKS = 4`, single `Arc<File>`, positional I/O, idempotent duplicates, `429 attachment_upload_busy`), and pre-ticket Origin/Host admission (`managed_routes.rs` & `wsConnections.ts`).
+  - Remaining before the Phase 8 deletion: JS orchestration remains in `backendHost.cjs` (`BackendHostCore.ts`, `RemoteAccessServer.ts`, `SettingsAuthority.ts`, `NativeSupervisor`) and the 5 `proper-lockfile` callers (`scripts/dev-runtime-watch.mjs`, `sentryEventLedger.ts`, `acpRegistry.ts`, `kimi/usageCredentials.ts`, `opencode/credentialJournal.ts`).
 - **6**
   - Landed on this branch: `poracode-supervisor` crate: ACP client, hook coordinator, event buffer, subagents, session registry, tool filter, skills scanner, workflow DAG; dispatcher resolving 10 Class 1 manifests, 7 Class 2 lanes, and 2 Class 3 sidecar providers; sidecar entry; `hostd` registry/routes.
-  - Remaining before the Phase 8 deletion: The Node supervisor is still production. Structured processes are not under `execd` custody by default; the provider host split and `supervisor.cjs` deletion remain.
+  - Remaining before the Phase 8 deletion: `supervisor.cjs` (`ThreadSessionManager`, `ExecdExecutorService`, `McpAppsService` & `McpOAuthRelay` via `NativeHttpListener`) is still production; structured processes are not under `execd` custody by default.
 - **7**
-  - Landed on this branch: `poracode-cli` (status, doctor, serve/relay delegation, backup, service); `poracode-relay`; Chrome native host; H5 renderer de-duplication; WSL helper staging.
-  - Remaining before the Phase 8 deletion: Node CLI, relay, and Chrome native-host fallbacks remain. The standalone archive still bundles Node; SSH/WSL static runtimes, the Chrome cutover, and `src/server` deletion remain.
+  - Landed on this branch: `poracode-cli`; `poracode-relay`; `poracode-chrome-native-host`; `poracode-forge-http` (`linux-{x64,arm64}` WSL helper + shared `hostd` crate); `poracode-wslfs` (v2) & `poracode-wslexec` retiring `bridge.mjs`; dual-arch Windows helper packaging & `wslStagingWorker.cjs` `asarUnpack`; `verify-server-tarball-contents.mjs` enforcing multi-target helpers; H5 renderer de-duplication.
+  - Remaining before the Phase 8 deletion: Full Node CLI and SSH/WSL worker orchestration (`wslStagingWorker.cjs`, `sshEnvironmentWorker.cjs`, `sshRuntimeBundle.cjs`) remain until standalone parity closes.
 - **8**
-  - Landed on this branch: Not started. The Phase 0 closure audit passes (see below).
-  - Remaining before the Phase 8 deletion: Everything above: flip, delete the legacy owners, remove `better-sqlite3`, rerun baselines, update docs, publish the comparison.
+  - Landed on this branch: Managed daemon, native `credstore`/`hostdb-writer`/`hostd`/`usage-scanner`/`mcp-relay`/`execd` defaults, and post-merge doc sync (`500d6137d70`).
+  - Remaining before the Phase 8 deletion: Phase 5–8 close-out remains separate follow-up work after PR #1651 merges (`backendHost.cjs`, `supervisor.cjs`, `better-sqlite3`, `proper-lockfile`, and full baseline re-runs).
 
 ### Measured before/after
 
@@ -1003,25 +1005,34 @@ does not prove the legacy owners are deleted.
 
 ### Cutover gate before Phase 8
 
-1. **Flip ownership once.** Start `hostd` as owner from the Electron main
-   process and `poracode serve`; move the owner lease and data fence; run the
-   fenced quiesce, backup, integrity check, and refusal to restore over newer
-   writes; prove one writer across restart, reconnect, and two clients.
-2. **Delete the legacy owners.** Remove `src/host`, `src/backend`,
-   `src/supervisor`, `src/server`, the headless composition, the
-   `backendHost.cjs` and `supervisor.cjs` builds, the Node read workers, and
-   `better-sqlite3` from `package.json`.
-3. **Close the fallbacks.** Delete `forward.mjs`, the TypeScript usage scanner
-   and transfer parser, and the `PORACODE_EXECD_NDJSON`/terminal-OSC opt-ins;
-   make one-copy terminal retention the default.
+1. **Ownership flip (landed in `hostd`, remaining JS orchestration to retire).**
+   `poracode-hostd` (`--own-desktop-v2`, `--own-headless-v1`, `--managed-stdio-v2`,
+   `--serve`) owns the profile/data fence, migrations, async DB reads/writes,
+   upload v2 (`managed_upload.rs`), and `host.*` auth/route/listener decisions;
+   complete cutover still needs end-to-end restart/reconnect/two-client
+   qualification and retirement of the JS `backendHost.cjs` orchestration
+   (`BackendHostCore.ts`, `RemoteAccessServer.ts`, `SettingsAuthority.ts`).
+2. **Delete the remaining legacy JS modules.** Retire `src/host`,
+   `src/backend`, `src/supervisor`, `src/server`, the `backendHost.cjs` and
+   `supervisor.cjs` builds, `better-sqlite3` (`nativeBinding.ts` /
+   `connection.ts` / `ownership/*` / shadow / `server{Backup,DoctorIo,UpgradeSchema}`),
+   and `proper-lockfile` (`dev-runtime-watch.mjs`, `sentryEventLedger.ts`,
+   `acpRegistry.ts`, `kimi/usageCredentials.ts`, `opencode/credentialJournal.ts`).
+   (`databaseReadWorker.cjs`, `databaseReadWorkerPath`, `bridge.mjs`,
+   `intentMap.ts`, `execdPipeCustody.ts`, `nativeProcessRunner.ts`, and the 4
+   dead DB read modules are already deleted.)
+3. **Close the fallbacks.** Qualify native hook delivery on the remaining
+   remote targets and finish one-copy retention.
 4. **Retire the Node supervisor.** Move structured processes to `execd`
-   custody by default and keep the Node sidecar only for Class 3 threads.
-5. **Close the edges.** Remove Node CLI, relay, Chrome, WSL, and SSH fallbacks;
+   custody by default (`ExecdExecutorService` already runs with
+   `PORACODE_EXECD_BINARY_FRAMING=1`) and keep the Node sidecar only for Class 3
+   threads.
+5. **Close the edges.** Remove Node CLI, WSL, and SSH fallbacks and
    ship no Node runtime in the standalone archive; keep one renderer copy.
-6. **Qualify, then delete.** Cross-platform CI and soak on macOS, Windows
-   x64/arm64, Linux x64/arm64, WSL, and SSH; managed desktop, standalone/web,
-   paired remote, and real provider runs; full mock smoke. Only then run Phase
-   8's baseline rerun, closure audit, and doc update.
+6. **Qualify, then delete (pending Step 6–7).** Run the full local verification
+   gate (`bun run verify`), cross-platform CI/packaging, and manual/VM QA across
+   macOS, Windows x64/arm64, Linux x64/arm64, WSL, and SSH; only then run
+   Phase 8's baseline rerun and delete the remaining legacy JS owners.
 
 ## Risks
 

@@ -1,15 +1,10 @@
-import { getSqlite } from "@/host/db/connection";
 import { DEVICE_WORKSPACE_VERSION } from "@/shared/deviceWorkspace";
 import { CROSS_HOST_READ_RELAY_VERSION } from "@/shared/contracts/appCrossHostThreadRead";
 import { DEVICE_PREVIEW_VERSION } from "@/shared/devicePreview";
-import { eventStreamEpochOf } from "./eventStreamEpoch";
-import { readRuntimeSnapshot } from "@/host/db/runtimeReadSnapshot";
-import { assertLegacySnapshotWithinReservation } from "./legacyReadPrecheck";
 import type { ThreadRuntimeSummary } from "@/host/db/runtimeItems";
 import { DatabaseReadUnavailableError } from "@/host/db/databaseReadProtocol";
-import { readLegacyShellCatalog, readLegacyThreadCatalog } from "@/host/db/legacyCatalogReads";
+import type { DatabaseReadResult } from "@/host/db/databaseReadOperations";
 import { readDatabaseAsync } from "@/host/db/asyncReads";
-import { readCommittedRuntimeSnapshot } from "@/host/db/runtimeSnapshotRead";
 import { HISTORY_DETAILS_VERSION } from "@/shared/remote/historyPresentation";
 import { THREAD_HISTORY_RESUME_VERSION } from "@/shared/remote/historyResume";
 import { THREAD_TRANSFER_VERSION } from "@/shared/threadTransfer";
@@ -63,8 +58,6 @@ import { TERMINAL_CURSOR_SYNC_SUPPORTED_VERSIONS } from "./terminalCursorSync";
 import { type Thread } from "@/shared/contracts";
 import {
   beginRuntimeFence,
-  dbGetProjects,
-  dbGetThread,
   dbGetThreadRuntimeItemsPage,
   flushRuntimeFence,
   readRuntimeFenceAsync,
@@ -262,34 +255,22 @@ export function descriptor(ctx: RemoteServerContext): RemoteEnvironmentDescripto
  * Builds the shell snapshot. Without `threadListLimit` the historical full
  * thread list is served (legacy clients depend on it). With it (Gate 4
  * hazard #3) the list is bounded to its first `limit` rows plus a
- * `threadsNextCursor` that pages the remainder from {@link buildThreadListPage};
+ * `threadsNextCursor` that pages the remainder from {@link buildThreadListPageAsync};
  * the thread-keyed summary maps are sliced to the returned rows so no
  * response grows with the whole host.
  */
-export function buildShellSnapshot(
-  ctx: RemoteServerContext,
-  options: { threadListLimit?: number } = {},
-): RemoteShellSnapshot {
-  return projectShellSnapshot(ctx, readLegacyShellCatalog(options), options, ctx.seq, true);
-}
-
 export async function buildShellSnapshotAsync(
   ctx: RemoteServerContext,
   options: { threadListLimit?: number } = {},
 ): Promise<RemoteShellSnapshot> {
   const snapshotSeq = ctx.seq;
-  const data = await readDatabaseAsync("legacyShellCatalog", [options], () =>
-    readRuntimeSnapshot(getSqlite(), () => {
-      assertLegacySnapshotWithinReservation(options);
-      return readLegacyShellCatalog(options);
-    }),
-  );
+  const data = await readDatabaseAsync("legacyShellCatalog", [options]);
   return projectShellSnapshot(ctx, data, options, snapshotSeq, ctx.seq === snapshotSeq);
 }
 
-function projectShellSnapshot(
+export function projectShellSnapshot(
   ctx: RemoteServerContext,
-  data: ReturnType<typeof readLegacyShellCatalog>,
+  data: DatabaseReadResult<"legacyShellCatalog">,
   options: { threadListLimit?: number },
   snapshotSeq: number,
   mayPrune: boolean,
@@ -324,7 +305,7 @@ function projectShellSnapshot(
   return remoteShellSnapshotSchema.parse(
     withStableUpdatedAt("shell", {
       snapshotSeq,
-      snapshotEpoch: eventStreamEpochOf(ctx),
+      snapshotEpoch: ctx.snapshotEpoch,
       projects,
       threads,
       ...(threadsNextCursor ? { threadsNextCursor } : {}),
@@ -352,32 +333,13 @@ export function readHostWorkspaces(ctx: RemoteServerContext): RemoteHostWorkspac
  * reach this route only after a snapshot returned `threadsNextCursor`, so a
  * host cursor reply always matches a page-producing host.
  */
-export function buildThreadListPage(
-  ctx: RemoteServerContext,
-  input: { cursor?: string; limit: number },
-): RemoteThreadListPage {
-  let data;
-  try {
-    data = readLegacyThreadCatalog(input);
-  } catch {
-    throw new RemoteHttpError(
-      "invalid_thread_cursor",
-      "The thread list cursor is not recognized by this host.",
-      400,
-    );
-  }
-  return projectThreadListPage(ctx, data);
-}
-
 export async function buildThreadListPageAsync(
   ctx: RemoteServerContext,
   input: { cursor?: string; limit: number },
 ): Promise<RemoteThreadListPage> {
   let data;
   try {
-    data = await readDatabaseAsync("legacyThreadCatalog", [input], () =>
-      readLegacyThreadCatalog(input),
-    );
+    data = await readDatabaseAsync("legacyThreadCatalog", [input]);
   } catch (error) {
     if (error instanceof DatabaseReadUnavailableError) throw mapPersistenceRefusal(error);
     throw new RemoteHttpError(
@@ -389,9 +351,9 @@ export async function buildThreadListPageAsync(
   return projectThreadListPage(ctx, data);
 }
 
-function projectThreadListPage(
+export function projectThreadListPage(
   ctx: RemoteServerContext,
-  page: ReturnType<typeof readLegacyThreadCatalog>,
+  page: DatabaseReadResult<"legacyThreadCatalog">,
 ): RemoteThreadListPage {
   return remoteThreadListPageSchema.parse({
     threads: page.threads.map((thread) =>
@@ -414,13 +376,7 @@ export async function buildAgentStatuses(
   ctx: RemoteServerContext,
   options: { omitSlashCommands?: boolean } = {},
 ): Promise<RemoteAgentStatuses> {
-  const wslDistros = [
-    ...new Set(
-      dbGetProjects().flatMap((project) =>
-        !project.disabled && project.location.kind === "wsl" ? [project.location.distro] : [],
-      ),
-    ),
-  ];
+  const wslDistros = await readDatabaseAsync("wslDistros", []);
   const statuses = await ctx.options.callSupervisor("getAgentStatuses", { wslDistros });
   // WS3-A payload split: slash-command catalogs dominate this payload (they
   // embed full skill descriptions for every detected agent). Clients that
@@ -456,13 +412,7 @@ export async function buildAgentSlashCommands(
   ctx: RemoteServerContext,
   kind: string,
 ): Promise<RemoteAgentSlashCommands> {
-  const wslDistros = [
-    ...new Set(
-      dbGetProjects().flatMap((project) =>
-        !project.disabled && project.location.kind === "wsl" ? [project.location.distro] : [],
-      ),
-    ),
-  ];
+  const wslDistros = await readDatabaseAsync("wslDistros", []);
   const statuses = await ctx.options.callSupervisor("getAgentStatuses", { wslDistros });
   const entry = [...statuses.windows, ...statuses.wsl].find((candidate) => candidate.kind === kind);
   if (!entry) {
@@ -494,12 +444,6 @@ export async function buildThreadSnapshot(
     readonly noticesDeclared?: boolean;
   } = {},
 ): Promise<RemoteThreadSnapshot> {
-  const initialThread = dbGetThread(threadId);
-  if (!initialThread) {
-    throw new RemoteHttpError("thread_not_found", "Thread not found.", 404);
-  }
-
-  const readsTerminal = initialThread.presentationMode !== "gui";
   // Asynchronous committed-prefix fence: pin the intake prefix and capture the
   // published cursor in the SAME synchronous turn, then commit the prefix in
   // chunks, then read behind the held fence. Content is exactly the published
@@ -521,6 +465,12 @@ export async function buildThreadSnapshot(
   let history;
   try {
     history = await readRuntimeFenceAsync(fenceToken, async () => {
+      const initialThread = await readDatabaseAsync("thread", [threadId]);
+      if (!initialThread) {
+        throw new RemoteHttpError("thread_not_found", "Thread not found.", 404);
+      }
+
+      const readsTerminal = initialThread.presentationMode !== "gui";
       const runtimeNotice = readRuntimeHistoryNoticeForRead(
         ctx,
         threadId,
@@ -534,10 +484,8 @@ export async function buildThreadSnapshot(
         terminalScrollback: readsTerminal && !options.omitScrollback,
         omitScrollback: options.omitScrollback === true,
       };
-      const data = await readDatabaseAsync("runtimeSnapshot", [threadId, readOptions], () =>
-        readCommittedRuntimeSnapshot(threadId, readOptions),
-      );
-      return { ...data, runtimeNotice };
+      const data = await readDatabaseAsync("runtimeSnapshot", [threadId, readOptions]);
+      return { ...data, runtimeNotice, readsTerminal };
     });
   } catch (error) {
     throw mapPersistenceRefusal(error);
@@ -554,9 +502,9 @@ export async function buildThreadSnapshot(
   // separately subscribed terminal watch; a cold snapshot uses its durable tail.
   const terminalScrollback = history.terminalScrollback || undefined;
   const backgroundTasks = [...(ctx.backgroundTasksByThread.get(threadId) ?? [])];
-  const followUpQueue = readsTerminal ? null : ctx.threadLiveReadState.queueFor(threadId);
+  const followUpQueue = history.readsTerminal ? null : ctx.threadLiveReadState.queueFor(threadId);
 
-  const thread = dbGetThread(threadId);
+  const thread = await readDatabaseAsync("thread", [threadId]);
   if (!thread) {
     throw new RemoteHttpError("thread_not_found", "Thread not found.", 404);
   }
@@ -590,7 +538,7 @@ export async function buildThreadRuntimeItemsPage(
     readonly runtimeNotice?: RemoteRuntimeHistoryNotice;
   } = {},
 ): Promise<RemoteRuntimeItemsPage> {
-  if (!dbGetThread(input.threadId)) {
+  if (!(await readDatabaseAsync("thread", [input.threadId]))) {
     throw new RemoteHttpError("thread_not_found", "Thread not found.", 404);
   }
   let page: Awaited<ReturnType<typeof dbGetThreadRuntimeItemsPage>>;

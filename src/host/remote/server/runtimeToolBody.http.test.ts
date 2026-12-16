@@ -5,7 +5,7 @@ vi.mock("poracode:tool-presentation-adapters", () => ({
 }));
 
 import { getSqlite } from "@/host/db/connection";
-import { dbUpsertThread } from "@/host/db/projectsThreads";
+import { dbUpsertThread } from "@/host/db/threadWrites.testFixtures";
 import { sqliteAvailable, testThread } from "@/host/db/runtimeItems.testFixtures";
 import { runtimePresentationDigest } from "./runtimeItemPresentationProjection";
 import {

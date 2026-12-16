@@ -16,6 +16,7 @@ afterEach(async () => {
 
 async function helperFixture(ackOk: boolean) {
   const received: Buffer[] = [];
+  const socketRequests: Array<{ url: string | undefined; authorization: string | undefined }> = [];
   const server = createServer((request, response) => {
     if (request.url?.includes("/config")) {
       response.setHeader("content-type", "application/json");
@@ -39,7 +40,11 @@ async function helperFixture(ackOk: boolean) {
   });
   servers.push(server);
   const wss = new WebSocketServer({ server });
-  wss.on("connection", (socket) => {
+  wss.on("connection", (socket, request) => {
+    socketRequests.push({
+      url: request.url,
+      authorization: request.headers.authorization,
+    });
     socket.on("message", (data, binary) => {
       const bytes = Buffer.isBuffer(data) ? data : Buffer.from(data as ArrayBuffer);
       received.push(bytes);
@@ -70,12 +75,19 @@ async function helperFixture(ackOk: boolean) {
     acquire,
     ensureIosHelper: async () => {},
   } as unknown as DeviceHubRuntime);
-  return { runtime, hub, received, acquire, signal: new AbortController().signal };
+  return {
+    runtime,
+    hub,
+    received,
+    socketRequests,
+    acquire,
+    signal: new AbortController().signal,
+  };
 }
 
 describe("serve-sim hinge wire protocol", () => {
   it("sends tag 0x0f with the exact angle and reads helper config fields", async () => {
-    const { runtime, hub, received, acquire, signal } = await helperFixture(true);
+    const { runtime, hub, received, socketRequests, acquire, signal } = await helperFixture(true);
     const helper = await runtime.acquireHelper("UDID-1", "boot-1", signal);
     // The fold channel must join the same pooled hub generation as live
     // preview (device+boot), never a boot-less second hub.
@@ -87,6 +99,12 @@ describe("serve-sim hinge wire protocol", () => {
     expect(received).toHaveLength(1);
     expect(received[0]![0]).toBe(0x0f);
     expect(JSON.parse(received[0]!.subarray(1).toString("utf8"))).toEqual({ angle: 90 });
+    expect(socketRequests).toEqual([
+      {
+        url: "/vendor/serve-sim/helper/ws?device=UDID-1",
+        authorization: "Bearer fixture-token",
+      },
+    ]);
     await expect(helper.readConfig(signal)).resolves.toMatchObject({
       screenId: 3,
       supportsHingeAngle: true,

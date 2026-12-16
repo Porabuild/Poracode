@@ -17,7 +17,7 @@ import { createRequire } from "node:module";
 import { setTimeout as delay } from "node:timers/promises";
 import { build } from "esbuild";
 import { afterAll, afterEach, beforeAll, expect, it, vi } from "vitest";
-import { ExecutionCustodyJournal } from "@/backend/executionCustody/ExecutionCustodyJournal";
+import { ExecutionCustodyJournal } from "@/backend/executionCustody/ExecutionCustodyJournal.testFixtures";
 import { nativeBindingEnv } from "@/host/db/runtimeItems.testFixtures";
 import { DEVICE_WORKSPACE_AGENT_KEY_ENV } from "@/shared/deviceWorkspaceAgentProof";
 import {
@@ -1918,7 +1918,7 @@ async function prepareRealExecutor(
   journal: ExecutionCustodyJournal,
 ): Promise<PreparedRealExecutor> {
   const selectedAuthority = journalAuthority(journal);
-  let previous = journal.getRecoveryExecutorBinding();
+  let previous = await journal.getRecoveryExecutorBinding();
   if (previous?.pid) {
     try {
       process.kill(previous.pid, 0);

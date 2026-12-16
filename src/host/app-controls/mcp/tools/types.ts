@@ -1,3 +1,5 @@
+import type { ActivityThread } from "@/host/db/activity";
+import type { ThreadEditBatch } from "@/host/remote/server/threadMetadataCommands";
 import type { PrWatchService } from "@/host/prWatch";
 import type { IpcProcedurePayload, IpcProcedureResult } from "@/shared/ipc";
 import type { McpThreadIdentity } from "@/shared/browserMcpThread";
@@ -483,7 +485,9 @@ export interface AppControlsToolContext {
     input: import("@/shared/contracts/appProviderAuth").AppProviderSignIn,
   ): Promise<import("@/shared/contracts/appProviderAuth").AppProviderLoginResult>;
   experiments?: {
-    read(): import("@/shared/contracts/experiment").RemoteExperimentState;
+    read():
+      | import("@/shared/contracts/experiment").RemoteExperimentState
+      | Promise<import("@/shared/contracts/experiment").RemoteExperimentState>;
     edit(
       edit: import("@/shared/contracts/appExperiment").AppExperimentEdit,
     ): Promise<import("@/shared/contracts/experiment").RemoteExperimentCommandResult>;
@@ -498,7 +502,10 @@ export interface AppControlsToolContext {
     receivingThreadId: string,
     signal?: AbortSignal,
   ): Promise<import("@/shared/contracts/appCrossHostThreadRead").AppCrossHostThreadReadResult>;
-  hasCrossHostThreadReadGrant?(receivingThreadId: string, reference: string): boolean;
+  hasCrossHostThreadReadGrant?(
+    receivingThreadId: string,
+    reference: string,
+  ): boolean | Promise<boolean>;
   waitForCrossHostThreadReadGrant?(receivingThreadId: string, reference: string): Promise<boolean>;
   localPorts?(
     command: import("@/shared/contracts/appLocalPorts").AppLocalPortsCommand,
@@ -538,15 +545,19 @@ export interface AppControlsToolContext {
   /** Calling thread + its task title, decoded from the MCP endpoint URL. */
   identity: McpThreadIdentity;
   scheduleService: ScheduleService;
-  getThread(threadId: string): Thread | null;
-  getThreads(): Thread[];
+  getThread(threadId: string): ActivityThread | null;
+  getThreads(): ActivityThread[];
+  readThread(threadId: string): Promise<Thread | null>;
+  readThreads(): Promise<Thread[]>;
   getProjects(): Project[];
   getProject(projectId: string): Project | null;
   /** Per-project notes (doc + todos), or null when none are recorded. */
-  getProjectNotes(projectId: string): ProjectNotes | null;
+  getProjectNotes(projectId: string): ProjectNotes | null | Promise<ProjectNotes | null>;
   compareAndSetProjectNotes?(
     input: import("@/shared/contracts").ProjectNotesGuardedWrite,
-  ): import("@/shared/contracts").ProjectNotesSaveResult;
+  ):
+    | import("@/shared/contracts").ProjectNotesSaveResult
+    | Promise<import("@/shared/contracts").ProjectNotesSaveResult>;
   /** True when `path` resolves to an existing directory on disk. */
   directoryExists(path: string): boolean;
   /**
@@ -556,7 +567,7 @@ export interface AppControlsToolContext {
    */
   applyProjectCommand(command: RemoteProjectCommand): Promise<RemoteProjectCommandResult>;
   /** Persist an edited project row (e.g. rename) and notify project-change listeners. */
-  updateProject(project: Project): void;
+  updateProject(project: Project, previous: Project): Promise<void>;
   /** Shared settings read + guarded write (used by get_settings / update_settings). */
   settings: AppControlsSettingsGateway;
   assertCanPersistSecrets(): void;
@@ -582,13 +593,9 @@ export interface AppControlsToolContext {
    */
   emitRemoteThreadCommand(command: RemoteThreadCommand): boolean | Promise<boolean>;
   /** Fails closed when durable experiment ownership cannot be read. */
-  isExperimentGroup(groupId: string): boolean;
-  /**
-   * The authoritative write: read the current thread row, apply `mutate`, and
-   * persist it (preserving sort order). This is the commit the mirror must
-   * never precede; no-op when the thread row no longer exists.
-   */
-  updateThreadRow(threadId: string, mutate: (thread: Thread) => Thread): void;
+  isExperimentGroup(groupId: string): boolean | Promise<boolean>;
+  /** Commit the batch before publishing membership or mirroring commands. */
+  commitThreadEdits(batch: ThreadEditBatch): Promise<void>;
   /**
    * Publish a bounded remote-membership/paint invalidation for the affected
    * thread rows, so list clients learn about host-local writes (MCP metadata
@@ -639,7 +646,19 @@ export function requireAppRuntime(ctx: AppControlsToolContext): AppControlsRunti
 }
 
 /** Resolve a threadId arg to a DB row, or throw a clear not-found error. */
-export function requireThread(ctx: AppControlsToolContext, threadId: string): Thread {
+export async function readRequiredThread(
+  ctx: AppControlsToolContext,
+  threadId: string,
+): Promise<Thread> {
+  const thread = await ctx.readThread(threadId);
+  if (!thread)
+    throw new Error(
+      "Thread not found: " + threadId + ". Call list_threads to see valid thread ids.",
+    );
+  return thread;
+}
+
+export function requireThread(ctx: AppControlsToolContext, threadId: string): ActivityThread {
   const thread = ctx.getThread(threadId);
   if (!thread) {
     throw new Error(`Thread not found: ${threadId}. Call list_threads to see valid thread ids.`);

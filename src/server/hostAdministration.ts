@@ -79,7 +79,7 @@ import { inspectProviderInventory } from "./hostProviderInventory";
 
 export type HostAdministrationServer = Pick<
   RemoteAccessServer,
-  | "issueIndependentPairingGrant"
+  | "mintIndependentPairingGrant"
   | "listAccessSessions"
   | "listPairingCredentials"
   | "publishCatalogChanged"
@@ -93,7 +93,7 @@ export function createHostAdministration(options: {
   executionRetirementStatus?(
     threadId: string,
     operationId: string,
-  ): "untracked" | "confirmed" | "unresolved";
+  ): "untracked" | "confirmed" | "unresolved" | Promise<"untracked" | "confirmed" | "unresolved">;
   server: HostAdministrationServer;
   settings: Pick<HeadlessSettingsComposition, "editSettingsField" | "editSettingsFields">;
   readSettings(): SharedSettings;
@@ -274,8 +274,9 @@ export function createHostAdministration(options: {
         return result;
       }
       case "sessions-export-start":
-        if (options.sessions.readThread(input.threadId)?.id !== input.threadId)
+        if ((await options.sessions.readThread(input.threadId))?.id !== input.threadId)
           throw new Error("Persisted session not found in this profile. Run sessions list.");
+        context.assertActive();
         return exports.execute(input, context);
       case "sessions-export-read":
       case "sessions-export-cancel":
@@ -538,7 +539,7 @@ export function createHostAdministration(options: {
         };
       }
       case "pairings-create":
-        return options.server.issueIndependentPairingGrant({
+        return options.server.mintIndependentPairingGrant({
           ttlMs: input.ttlMs,
           ...(input.preset !== undefined ? { preset: input.preset } : {}),
           ...(input.scopes !== undefined ? { scopes: input.scopes } : {}),
@@ -737,7 +738,7 @@ export function createHostAdministration(options: {
       case "clients-list":
         return { clients: options.server.listAccessSessions() };
       case "clients-revoke": {
-        if (!options.server.revokeAccessSession(input.sessionId))
+        if (!(await options.server.revokeAccessSession(input.sessionId)))
           throw new Error("Client session not found. Run clients list.");
         return { revoked: input.sessionId };
       }

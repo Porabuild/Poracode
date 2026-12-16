@@ -39,6 +39,42 @@
 export const MSP_SCHEMA_VERSION = 1;
 export const MSP_SCHEMA_FINGERPRINT =
   "sha256:b7fb9137267aa35c92424df37a5ac56287006a0e546b197bf0930d593fecbdb1";
+export const MSP_SCHEMA_COMPATIBILITY_EPOCH = 0;
+
+/**
+ * Explicitly reviewed stable-surface fingerprints. Muse 1.4.28's schema was
+ * exported locally and compared with the 1.4.23 pin: changes are optional or
+ * open-enum additions, with no removed members or changed requirements.
+ */
+export const MSP_TESTED_COMPATIBLE_SCHEMAS = [
+  {
+    museVersion: "1.4.23",
+    version: MSP_SCHEMA_VERSION,
+    fingerprint: MSP_SCHEMA_FINGERPRINT,
+    compatibilityEpoch: MSP_SCHEMA_COMPATIBILITY_EPOCH,
+  },
+  {
+    museVersion: "1.4.28",
+    version: MSP_SCHEMA_VERSION,
+    fingerprint: "sha256:ae5eb5f0dea7d3019da71f157f9e703120d4d43648fdd367bef9d15218e21ed5",
+    compatibilityEpoch: MSP_SCHEMA_COMPATIBILITY_EPOCH,
+  },
+] as const;
+
+export function isTestedCompatibleMspSchema(schema: {
+  version: number;
+  fingerprint: string;
+  compatibilityEpoch?: number | null;
+}): boolean {
+  const tested = MSP_TESTED_COMPATIBLE_SCHEMAS.find(
+    (entry) => entry.version === schema.version && entry.fingerprint === schema.fingerprint,
+  );
+  return (
+    tested !== undefined &&
+    (schema.compatibilityEpoch === undefined ||
+      schema.compatibilityEpoch === tested.compatibilityEpoch)
+  );
+}
 
 export function assertMspSchemaVersion(version: number): void {
   if (version !== MSP_SCHEMA_VERSION) {
@@ -207,7 +243,7 @@ export interface MspClientInfo {
 
 export interface MspInitializeResult {
   serverInfo: { name: string; version: string };
-  schema: { fingerprint: string; version: number };
+  schema: { fingerprint: string; version: number; compatibilityEpoch?: number | null };
   sessionDurability: string;
   grantedCapabilities: string[];
   museHome: string;
@@ -221,6 +257,7 @@ export function parseMspInitializeResult(result: Record<string, unknown>): MspIn
   const granted = Array.isArray(result["grantedCapabilities"])
     ? result["grantedCapabilities"].filter((entry): entry is string => typeof entry === "string")
     : [];
+  const compatibilityEpoch = schema["compatibilityEpoch"];
   return {
     serverInfo: {
       name: typeof serverInfo["name"] === "string" ? serverInfo["name"] : "",
@@ -229,6 +266,16 @@ export function parseMspInitializeResult(result: Record<string, unknown>): MspIn
     schema: {
       fingerprint: typeof schema["fingerprint"] === "string" ? schema["fingerprint"] : "",
       version: typeof schema["version"] === "number" ? schema["version"] : 0,
+      ...(compatibilityEpoch === undefined
+        ? {}
+        : {
+            compatibilityEpoch:
+              typeof compatibilityEpoch === "number" &&
+              Number.isSafeInteger(compatibilityEpoch) &&
+              compatibilityEpoch >= 0
+                ? compatibilityEpoch
+                : null,
+          }),
     },
     sessionDurability:
       typeof result["sessionDurability"] === "string" ? result["sessionDurability"] : "durable",

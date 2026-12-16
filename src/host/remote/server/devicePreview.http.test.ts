@@ -21,8 +21,8 @@ import {
   REMOTE_PROTOCOL_VERSION_HEADER_VALUE,
 } from "@/shared/remote";
 import { baseOptions, startParentHost } from "../environments/environmentProxyTestFixtures";
-import { RemoteAccessServer } from "../RemoteAccessServer";
-import { RemoteAuthStore, RemoteHttpError } from "../auth";
+import { RemoteAccessServer } from "../RemoteAccessServer.testFixtures";
+import { RemoteAuthStore, RemoteHttpError } from "../auth.testFixtures";
 import { PrincipalAdmissionController } from "./principalAdmission";
 
 const cleanups: (() => Promise<void>)[] = [];
@@ -452,11 +452,13 @@ describe("real authenticated preview HTTP/WS boundary with pinned-wire fake help
     const parent = await startParentHost(cleanups);
     parent.targets.connect("env-a", Number(new URL(f.info.httpBaseUrl).port));
     const preview = await f.open();
-    const mintParent = () =>
-      parent.gateway.mintWebSocketTicket({
-        parentAccessToken: parent.parentAccessToken,
-        environmentId: "env-a",
-      }).ticket;
+    const mintParent = async () =>
+      (
+        await parent.gateway.mintWebSocketTicket({
+          parentAccessToken: parent.parentAccessToken,
+          environmentId: "env-a",
+        })
+      ).ticket;
     const proxyUrl = (child: string, parentTicket?: string) => {
       const target = f.url(preview, child, "android");
       const result = new URL(
@@ -486,17 +488,22 @@ describe("real authenticated preview HTTP/WS boundary with pinned-wire fake help
     const child = await f.ticket(preview, "android");
     expect(await rejected(proxyUrl(child))).toBe(401);
     expect(await rejected(proxyUrl(child, parent.parentAccessToken))).toBe(401);
-    expect(await rejected(proxyUrl("dwp1_invalid", mintParent()))).toBe(401);
-    const firstParent = mintParent();
+    expect(await rejected(proxyUrl("dwp1_invalid", await mintParent()))).toBe(401);
+    const firstParent = await mintParent();
     const first = await f.connect(preview, child, "android", proxyUrl(child, firstParent));
     await vi.waitFor(() => expect(first.messages.length).toBeGreaterThanOrEqual(2));
     const firstClosed = new Promise<void>((resolve) => first.ws.once("close", resolve));
     first.ws.close();
     await firstClosed;
     expect(await rejected(proxyUrl(await f.ticket(preview, "android"), firstParent))).toBe(401);
-    expect(await rejected(proxyUrl(child, mintParent()))).toBe(401);
+    expect(await rejected(proxyUrl(child, await mintParent()))).toBe(401);
     const nextChild = await f.ticket(preview, "android");
-    const next = await f.connect(preview, nextChild, "android", proxyUrl(nextChild, mintParent()));
+    const next = await f.connect(
+      preview,
+      nextChild,
+      "android",
+      proxyUrl(nextChild, await mintParent()),
+    );
     await vi.waitFor(() => expect(next.messages.length).toBeGreaterThanOrEqual(2));
     expect(
       f.helperRequests.every(
@@ -508,7 +515,7 @@ describe("real authenticated preview HTTP/WS boundary with pinned-wire fake help
     ).toBe(true);
     const nextClosed = new Promise<void>((resolve) => next.ws.once("close", resolve));
     expect(
-      parent.server.revokeAccessSession(
+      await parent.server.revokeAccessSession(
         parent.authenticateParent(parent.parentAccessToken).sessionId,
       ),
     ).toBe(true);
@@ -536,7 +543,7 @@ describe("real authenticated preview HTTP/WS boundary with pinned-wire fake help
     );
     await vi.waitFor(() => expect(f.input).toHaveLength(1));
     const closed = new Promise<void>((resolve) => channel.ws.once("close", resolve));
-    expect(f.server.revokeAccessSession(f.principal)).toBe(true);
+    expect(await f.server.revokeAccessSession(f.principal)).toBe(true);
     channel.ws.send(
       JSON.stringify({
         version: 1,

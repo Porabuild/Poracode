@@ -1,6 +1,8 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { closeDatabase, initDatabase } from "@/host/db/connection";
-import { dbGetThread, dbUpsertProject, dbUpsertThread } from "@/host/db/projectsThreads";
+import { openNativeTestDatabase } from "@/host/db/nativeWriter.testFixtures";
+import { dbGetThread } from "@/host/db/projectsThreads.testFixtures";
+import { dbUpsertThread } from "@/host/db/threadWrites.testFixtures";
+import { dbUpsertProject } from "@/host/db/projectWrites.testFixtures";
 import { nativeBindingEnv, testThread } from "@/host/db/runtimeItems.testFixtures";
 import type { SupervisorClient } from "@/host/supervisor/SupervisorClient";
 import type { BackendNativeRequest } from "@/shared/backendHostProtocol";
@@ -15,9 +17,9 @@ const input = appThreadTransferInputSchema.parse({
   operationKey: "transfer-001",
 });
 
-beforeEach(() => {
+beforeEach(async () => {
   if (nativeBindingEnv) process.env.PORACODE_BETTER_SQLITE3_NATIVE_BINDING = nativeBindingEnv;
-  initDatabase(":memory:");
+  const cleanup = await openNativeTestDatabase();
   dbUpsertProject(
     {
       id: "project-1",
@@ -28,10 +30,10 @@ beforeEach(() => {
     0,
   );
   dbUpsertThread({ ...testThread(), status: "idle" }, 0);
+  return cleanup;
 });
 
 afterEach(() => {
-  closeDatabase();
   delete process.env.PORACODE_BETTER_SQLITE3_NATIVE_BINDING;
 });
 
@@ -66,8 +68,8 @@ describe("desktop App Controls thread transfer", () => {
     const authority = supervisor("idle");
     const publish = vi.fn<(id: string) => void>();
     const move = () =>
-      runDesktopAppThreadTransfer("source-host", input, requestNative, (source) =>
-        archiveTransferredThread(authority, source, publish),
+      runDesktopAppThreadTransfer("source-host", input, requestNative, (source, owner) =>
+        archiveTransferredThread(authority, source, publish, owner),
       );
     const moved = await move();
     expect(moved).toMatchObject({
@@ -83,6 +85,16 @@ describe("desktop App Controls thread transfer", () => {
     expect(publish).toHaveBeenCalledExactlyOnceWith(threadId);
     await expect(move()).resolves.toEqual(moved);
     expect(requestNative).toHaveBeenCalledTimes(1);
+  });
+
+  it("does not close a replacement incarnation with identical visible fields", async () => {
+    const authority = supervisor("idle");
+    const original = dbGetThread(threadId)!;
+    await expect(
+      archiveTransferredThread(authority, original, vi.fn(), "prior incarnation"),
+    ).resolves.toBe(false);
+    expect(authority.call).not.toHaveBeenCalled();
+    expect(dbGetThread(threadId)?.archived).toBe(false);
   });
 
   it("keeps the source open if a new turn started before archival", async () => {

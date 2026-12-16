@@ -497,6 +497,45 @@ describe("ChromiumImportService", () => {
       expect(cookieSet).not.toHaveBeenCalled();
       expect(credentialUpsertMany).not.toHaveBeenCalled();
     });
+
+    it("reports database errors cleanly when the native hostdb-writer binary fails", async () => {
+      await createProfile({ browser: "chrome", passwords: true, cookies: true });
+      const cookieSet = vi.fn<(details: BrowserImportCookieDetails) => Promise<void>>(
+        async () => {},
+      );
+      const credentialUpsertMany = vi.fn<(inputs: readonly BrowserCredentialInput[]) => unknown>();
+      const service = new ChromiumImportService(
+        { cookies: { set: cookieSet, flushStore: async () => {} } },
+        { upsertMany: credentialUpsertMany } as never,
+        {
+          localAppData: fixtureRoot,
+          tempRoot: fixtureRoot,
+          platform: "win32",
+          hostDbWriterBinary: join(fixtureRoot, "missing-poracode-hostdb-writer"),
+        },
+      );
+      const [source] = await service.listSources();
+
+      const result = await service.importData({
+        sourceId: source!.id,
+        passwords: true,
+        cookies: true,
+      });
+
+      expect(result).toEqual({
+        passwordsImported: 0,
+        cookiesImported: 0,
+        passwordsSkipped: 0,
+        cookiesSkipped: 0,
+        protectedItemsSkipped: 0,
+        errors: [
+          BROWSER_IMPORT_ERROR_CODES.passwordDatabaseFailed,
+          BROWSER_IMPORT_ERROR_CODES.cookieDatabaseFailed,
+        ],
+      });
+      expect(cookieSet).not.toHaveBeenCalled();
+      expect(credentialUpsertMany).not.toHaveBeenCalled();
+    });
   });
 });
 

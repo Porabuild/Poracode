@@ -1,6 +1,7 @@
 import { resolve as resolvePosixPath } from "node:path/posix";
 import { resolve as resolveWindowsPath } from "node:path/win32";
 import type { ProjectLocation, ResolvedMcpServer } from "@/shared/contracts";
+import { createNativeUsageHttpClient } from "@/supervisor/runtime/usageHttpClient";
 import { resolveOpenCodeBinary } from "./binary";
 import { buildOpenCodeServerCommand } from "./argv";
 import type { CredentialEntry, OpenCodeClient } from "./clientTypes";
@@ -158,16 +159,27 @@ const REACHABLE_ATTEMPT_TIMEOUT_MS = 1_000;
  */
 async function waitForOpenCodeReachable(baseUrl: string, authorization: string): Promise<void> {
   const deadline = Date.now() + REACHABLE_TIMEOUT_MS;
+  const http = createNativeUsageHttpClient({ maxResponseBytes: 16 * 1024 });
   let backoffMs = 50;
   for (;;) {
     try {
-      await fetch(baseUrl, {
+      await http.request({
+        url: baseUrl,
         method: "GET",
         headers: { Authorization: authorization },
-        signal: AbortSignal.timeout(REACHABLE_ATTEMPT_TIMEOUT_MS),
+        timeoutMs: REACHABLE_ATTEMPT_TIMEOUT_MS,
+        redirect: "error",
       });
       return;
     } catch (err) {
+      const code =
+        err && typeof err === "object" && "code" in err && typeof err.code === "string"
+          ? err.code
+          : undefined;
+      // The helper may stop at the response-body cap or reject a redirect after
+      // receiving headers. Either proves the local server answered; the probe
+      // deliberately does not need the response body or follow redirects.
+      if (code === "response-too-large" || code === "redirect-disallowed") return;
       if (Date.now() >= deadline) {
         throw new Error(
           classifyOpenCodeError({

@@ -15,14 +15,16 @@ import {
   captureSchema53PayloadOriginEvidence,
 } from "./runtimePayloadOrigins.testFixtures";
 import { nativeBindingEnv } from "./runtimeItems.testFixtures";
-import { dbGetThread } from "./projectsThreads";
+import { dbGetThread } from "./projectsThreads.testFixtures";
 import { ensureConversationSearchGeneration } from "./conversationSearchSchema";
 import {
-  dbBeginThreadWorkspaceGrantOperation,
   dbGetUnresolvedThreadWorkspaceGrantOperation,
-  dbMarkThreadWorkspaceGrantDispatched,
   dbReadThreadWorkspaceGrantOwner,
-} from "./threadWorkspaceGrants";
+} from "./workspaceGrantReads.testFixtures";
+import {
+  dbBeginThreadWorkspaceGrantOperation,
+  dbMarkThreadWorkspaceGrantDispatched,
+} from "./workspaceGrantWrites.testFixtures";
 
 let directory: string;
 let pristineDirectory: string;

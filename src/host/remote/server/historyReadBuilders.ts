@@ -1,13 +1,10 @@
 import { createHash } from "node:crypto";
 import { isThreadTurnActive } from "@/shared/contracts";
 import { readDatabaseAsync } from "@/host/db/asyncReads";
-import { getSqlite } from "@/host/db/connection";
-import { readHistoryCacheRevision } from "@/host/db/historyCacheRevision";
-import {
-  readBoundedCompletedTurnPage,
-  readBoundedHistorySnapshotData,
-  readBoundedHistoryItems,
-} from "./boundedHistoryDatabaseReads";
+import type {
+  BoundedHistoryItemsInput,
+  CompletedTurnPageInput,
+} from "@/host/db/databaseReadOperations";
 import {
   CATALOG_READS_CAPABILITY,
   HISTORY_TIMELINE_ENTRY_DEFAULT,
@@ -15,7 +12,6 @@ import {
 } from "@/shared/remote/historyReadContract";
 import type { RemoteRuntimeHistoryNotice } from "@/shared/remote";
 import { HISTORY_DETAILS_PROJECTION } from "@/shared/remote/historyPresentation";
-import { dbGetThread } from "@/host/db/projectsThreads";
 import { runtimeHistoryRevision } from "@/host/db/runtimeHistoryRevision";
 import { readRuntimeFenceAsync } from "@/host/db/runtimePersistenceRuntime";
 import { RemoteHttpError } from "../auth";
@@ -49,6 +45,8 @@ import { withStableUpdatedAt } from "./stableUpdatedAt";
  * are exact-measured against the negotiated caps before they are returned.
  */
 
+export type { BoundedHistoryItemsInput } from "@/host/db/databaseReadOperations";
+
 export interface BoundedHistorySnapshotOptions {
   readonly omitScrollback?: boolean;
   readonly targetTimelineEntryCount?: number;
@@ -68,11 +66,6 @@ export async function buildBoundedThreadSnapshot(
   negotiation: HistoryReadNegotiation,
   options: BoundedHistorySnapshotOptions = {},
 ): Promise<string> {
-  const initialThread = dbGetThread(threadId);
-  if (!initialThread) {
-    throw new RemoteHttpError("thread_not_found", "Thread not found.", 404);
-  }
-  const readsTerminal = initialThread.presentationMode !== "gui";
   // Asynchronous committed-prefix fence: pin the intake prefix and capture the
   // published cursor in the SAME synchronous turn, then commit the prefix in
   // chunks, then read phase 1 + phase 2 behind the held fence. Content is
@@ -93,14 +86,18 @@ export async function buildBoundedThreadSnapshot(
   let fenced;
   try {
     fenced = await readRuntimeFenceAsync(fenceToken, async () => {
+      const initialThread = await readDatabaseAsync("thread", [threadId]);
+      if (!initialThread) {
+        throw new RemoteHttpError("thread_not_found", "Thread not found.", 404);
+      }
+      const readsTerminal = initialThread.presentationMode !== "gui";
       const runtimeNotice = readRuntimeHistoryNoticeForRead(
         ctx,
         threadId,
         negotiation.noticesDeclared,
       );
-      const currentThread = dbGetThread(threadId) ?? initialThread;
       const liveThreadStatus =
-        ctx.threadLiveReadState.projectSnapshotRuntime(currentThread).thread.status;
+        ctx.threadLiveReadState.projectSnapshotRuntime(initialThread).thread.status;
       const input = {
         compactDetails: negotiation.compactDetails === true,
         deferFileChangeBodies: negotiation.deferFileChangeBodies === true,
@@ -113,7 +110,7 @@ export async function buildBoundedThreadSnapshot(
       };
       const revision =
         options.historyCache && !readsTerminal
-          ? readHistoryCacheRevision(getSqlite(), threadId)
+          ? ((await readDatabaseAsync("historyRevision", [threadId])) ?? undefined)
           : undefined;
       // hc2 versions the projected payload and its selection (bumped from hc1 so
       // pre-fix cached tails that cut deferred file_change groups never validate
@@ -125,12 +122,8 @@ export async function buildBoundedThreadSnapshot(
           : `hc2.${revision}.${createHash("sha256").update(JSON.stringify(input)).digest("hex")}`;
       const unchanged =
         cacheRevision !== undefined && options.historyCache?.revision === cacheRevision;
-      const data = unchanged
-        ? null
-        : await readDatabaseAsync("boundedSnapshot", [threadId, input], () =>
-            readBoundedHistorySnapshotData(threadId, input),
-          );
-      return { data, runtimeNotice, cacheRevision };
+      const data = unchanged ? null : await readDatabaseAsync("boundedSnapshot", [threadId, input]);
+      return { data, runtimeNotice, cacheRevision, readsTerminal };
     });
   } catch (error) {
     throw mapHistoryPersistenceRefusal(error);
@@ -141,9 +134,9 @@ export async function buildBoundedThreadSnapshot(
   // separately subscribed terminal watch; a cold snapshot uses its durable tail.
   const terminalScrollback = fenced.data?.terminalScrollback || undefined;
   const backgroundTasks = [...(ctx.backgroundTasksByThread.get(threadId) ?? [])];
-  const followUpQueue = readsTerminal ? null : ctx.threadLiveReadState.queueFor(threadId);
+  const followUpQueue = fenced.readsTerminal ? null : ctx.threadLiveReadState.queueFor(threadId);
 
-  const thread = dbGetThread(threadId);
+  const thread = await readDatabaseAsync("thread", [threadId]);
   if (!thread) {
     throw new RemoteHttpError("thread_not_found", "Thread not found.", 404);
   }
@@ -267,14 +260,6 @@ export async function buildBoundedThreadSnapshot(
   return serialize(trimmed.count, maxTurns);
 }
 
-export interface BoundedHistoryItemsInput {
-  readonly threadId: string;
-  readonly beforePosition?: number;
-  readonly limit: number;
-  readonly targetTimelineEntryCount?: number;
-  readonly conversationOnly?: boolean;
-}
-
 /** Bounded `thread-history-items`: older items pages stay position-cursored and
  * gain the phase-1/phase-2 byte budget. `nextCursor` is the oldest returned
  * position; a byte cut moves it to the last included row, never a hole. The
@@ -288,26 +273,21 @@ export async function buildBoundedThreadHistoryItems(
   deferFileChangeBodies = false,
   threadTurnActive?: boolean,
 ): Promise<string> {
-  if (!dbGetThread(input.threadId)) {
+  if (!(await readDatabaseAsync("thread", [input.threadId]))) {
     throw new RemoteHttpError("thread_not_found", "Thread not found.", 404);
   }
   const fenceToken = beginRuntimeFence(input.threadId);
   await flushHistoryFenceOrThrow(input.threadId, fenceToken);
   try {
     return await readRuntimeFenceAsync(fenceToken, () =>
-      readDatabaseAsync(
-        "boundedItems",
-        [input, caps, runtimeNotice, compactDetails, deferFileChangeBodies, threadTurnActive],
-        () =>
-          readBoundedHistoryItems(
-            input,
-            caps,
-            runtimeNotice,
-            compactDetails,
-            deferFileChangeBodies,
-            threadTurnActive,
-          ),
-      ),
+      readDatabaseAsync("boundedItems", [
+        input,
+        caps,
+        runtimeNotice,
+        compactDetails,
+        deferFileChangeBodies,
+        threadTurnActive,
+      ]),
     );
   } catch (error) {
     throw mapHistoryPersistenceRefusal(error);
@@ -320,15 +300,11 @@ export async function buildBoundedThreadHistoryItems(
  * the cursor is exclusive (`idx < cursor`), so continuation has no holes.
  * Read committed-only like the other completed-turn projections.
  */
-export { readBoundedCompletedTurnPage as buildBoundedCompletedTurnPage };
-
 export async function readCompletedTurnHistory(
-  input: Parameters<typeof readBoundedCompletedTurnPage>[0],
+  input: CompletedTurnPageInput,
   readNotice: () => RemoteRuntimeHistoryNotice | undefined,
 ): Promise<{ body: string; runtimeNotice: RemoteRuntimeHistoryNotice | undefined }> {
-  const body = await readDatabaseAsync("completedTurnPage", [input], () =>
-    readBoundedCompletedTurnPage(input),
-  );
+  const body = await readDatabaseAsync("completedTurnPage", [input]);
   // An acknowledgement can create a notice during the worker read.
   return { body, runtimeNotice: readNotice() };
 }

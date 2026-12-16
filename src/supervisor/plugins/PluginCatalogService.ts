@@ -1,4 +1,4 @@
-import { execFile } from "node:child_process";
+import { runNativeCommand } from "@/shared/native/runNativeCommand";
 import { createHash, randomUUID } from "node:crypto";
 import {
   existsSync,
@@ -13,9 +13,8 @@ import {
   cpSync,
   chmodSync,
 } from "node:fs";
-import { lstat, readFile, readdir, stat as statAsync } from "node:fs/promises";
+import { lstat, readFile, stat as statAsync } from "node:fs/promises";
 import { basename, dirname, isAbsolute, join, resolve } from "node:path";
-import { promisify } from "node:util";
 import { z } from "zod";
 import {
   pluginCatalogSnapshotSchema,
@@ -43,8 +42,8 @@ import {
   loadPluginArtwork,
   readArtworkFile,
 } from "./pluginArtwork";
+import { pluginPackageDigestAsync, pluginPackageDigestSync } from "./pluginPackageDigest";
 
-const runFile = promisify(execFile);
 export const PLUGIN_CATALOG_STORE_VERSION = 3;
 const RECEIPT_FILE = PLUGIN_INSTALL_RECEIPT_FILE;
 const MANIFEST_PATHS = [
@@ -86,70 +85,8 @@ function containedPackagePath(root: string, path: string): string {
   return destination;
 }
 
-/** Includes every shipped file and permission bit; rejects links before copying untrusted packages. */
-export function pluginPackageDigest(root: string): string {
-  if (lstatSync(root).isSymbolicLink())
-    throw new Error("Linked package roots are not supported by the installer.");
-  const hash = createHash("sha256");
-  let bytes = 0;
-  let files = 0;
-  const visit = (directory: string, prefix: string) => {
-    for (const name of readdirSync(directory).sort()) {
-      if (name === ".git" || name === RECEIPT_FILE) continue;
-      const file = join(directory, name);
-      const path = `${prefix}${name}`;
-      const stat = lstatSync(file);
-      if (stat.isSymbolicLink())
-        throw new Error("Linked package files are not supported by the installer.");
-      if (stat.isDirectory()) {
-        visit(file, `${path}/`);
-        continue;
-      }
-      if (!stat.isFile()) throw new Error("Unsupported package file type.");
-      bytes += stat.size;
-      files += 1;
-      if (bytes > 100 * 1024 * 1024 || files > 10_000)
-        throw new Error("Plugin package exceeds installation limits.");
-      const content = readFileSync(file);
-      hash.update(JSON.stringify([path, content.length, stat.mode & 0o111]));
-      hash.update(content);
-    }
-  };
-  visit(root, "");
-  return hash.digest("hex");
-}
-
-export async function pluginPackageDigestAsync(root: string): Promise<string> {
-  if ((await lstat(root)).isSymbolicLink())
-    throw new Error("Linked package roots are not supported by the installer.");
-  const hash = createHash("sha256");
-  let bytes = 0;
-  let files = 0;
-  const visit = async (directory: string, prefix: string): Promise<void> => {
-    for (const name of (await readdir(directory)).sort()) {
-      if (name === ".git" || name === RECEIPT_FILE) continue;
-      const file = join(directory, name);
-      const path = `${prefix}${name}`;
-      const info = await lstat(file);
-      if (info.isSymbolicLink())
-        throw new Error("Linked package files are not supported by the installer.");
-      if (info.isDirectory()) {
-        await visit(file, `${path}/`);
-        continue;
-      }
-      if (!info.isFile()) throw new Error("Unsupported package file type.");
-      bytes += info.size;
-      files += 1;
-      if (bytes > 100 * 1024 * 1024 || files > 10_000)
-        throw new Error("Plugin package exceeds installation limits.");
-      const content = await readFile(file);
-      hash.update(JSON.stringify([path, content.length, info.mode & 0o111]));
-      hash.update(content);
-    }
-  };
-  await visit(root, "");
-  return hash.digest("hex");
-}
+/** Compatibility export for callers that must synchronously verify a transaction. */
+export const pluginPackageDigest = pluginPackageDigestSync;
 
 export class PluginCatalogService {
   private readonly storePath: string;
@@ -393,7 +330,7 @@ export class PluginCatalogService {
         !digest ||
         receipt.pluginName !== record.pluginName ||
         receipt.digest !== digest ||
-        pluginPackageDigest(directory) !== digest
+        pluginPackageDigestSync(directory) !== digest
       )
         throw new Error("Preserving modified plugin recovery files.");
     };
@@ -403,7 +340,7 @@ export class PluginCatalogService {
     if (hasTarget) {
       if (lstatSync(target).isSymbolicLink())
         throw new Error("Cannot recover a linked plugin installation.");
-      const targetDigest = pluginPackageDigest(target);
+      const targetDigest = pluginPackageDigestSync(target);
       verify(
         target,
         !hasBackup && targetDigest === record.previousDigest
@@ -492,7 +429,7 @@ export class PluginCatalogService {
     )
       throw new Error("Plugin is not owned by this catalog installer.");
     // Do not destroy locally edited packages during update or removal.
-    if (pluginPackageDigest(target) !== receipt.digest)
+    if (pluginPackageDigestSync(target) !== receipt.digest)
       throw new Error(
         "Plugin files have local changes. Preserve them before updating or removing this package.",
       );
@@ -665,7 +602,7 @@ export class PluginCatalogService {
     };
     const git = async (args: string[]) =>
       (
-        await runFile(
+        await runNativeCommand(
           "git",
           [
             "-c",
@@ -678,7 +615,7 @@ export class PluginCatalogService {
             "protocol.ext.allow=never",
             ...args,
           ],
-          { env, windowsHide: true, timeout: 120_000, maxBuffer: 1024 * 1024 },
+          { env, timeout: 120_000, maxBuffer: 1024 * 1024 },
         )
       ).stdout.trim();
     try {

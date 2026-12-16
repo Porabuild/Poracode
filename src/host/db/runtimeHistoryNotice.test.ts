@@ -1,3 +1,4 @@
+import { clearThreadDurableGapRowsInTransaction } from "./runtimeGapWrites.testFixtures";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -10,14 +11,12 @@ import {
   createClosedDatabaseTemplate,
   type ClosedDatabaseTemplate,
 } from "./migratedDatabase.testFixtures";
-import { dbDeleteThread, dbUpsertProject, dbUpsertThread } from "./projectsThreads";
+import { dbDeleteThread, dbUpsertThread } from "./threadWrites.testFixtures";
+import { dbUpsertProject } from "./projectWrites.testFixtures";
 import { dbReplaceThreadRuntimeSnapshot } from "./runtimeItems";
 import { nativeBindingEnv, sqliteAvailable, testThread } from "./runtimeItems.testFixtures";
 import { RuntimeDurableGapCoordinator } from "./runtimeDurableGapCoordinator";
-import {
-  RuntimeDurableGapStore,
-  clearThreadDurableGapRowsInTransaction,
-} from "./runtimeDurableGap";
+import { RuntimeDurableGapStore } from "./runtimeDurableGap";
 import {
   RuntimePersistenceDurableStateUnavailableError,
   RuntimePersistenceGapIdentityError,

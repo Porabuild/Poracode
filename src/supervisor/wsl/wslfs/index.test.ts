@@ -1,21 +1,8 @@
 import { describe, expect, it } from "vitest";
-import type { WslBridgeServer } from "../bridge";
 import type { WslLocation } from "../bridge/client";
 import { WslfsClient } from "./client";
-import { WslfsRoutingClient } from "./index";
+import { WslFilesystem } from "./index";
 import type { WslfsResponse } from "./protocol";
-
-/**
- * Bridge double: beginRequest is a no-op hook, ensureBridge yields nothing —
- * any method that falls through to the real bridge surfaces EUNAVAIL, which
- * the tests use as the fallback signal.
- */
-function mockServer(): WslBridgeServer {
-  return {
-    beginRequest: () => () => {},
-    ensureBridge: async () => undefined,
-  } as unknown as WslBridgeServer;
-}
 
 const location: WslLocation = {
   kind: "wsl",
@@ -26,7 +13,7 @@ const location: WslLocation = {
 
 function clientWithResponses(
   responder: (kind: string, fields: Record<string, unknown>) => WslfsResponse | undefined,
-): { client: WslfsRoutingClient; calls: { kind: string; fields: Record<string, unknown> }[] } {
+): { client: WslFilesystem; calls: { kind: string; fields: Record<string, unknown> }[] } {
   const calls: { kind: string; fields: Record<string, unknown> }[] = [];
   const fakeWslfs = {
     isSupported: () => true,
@@ -35,10 +22,10 @@ function clientWithResponses(
       return responder(kind, fields);
     },
   } as unknown as WslfsClient;
-  return { client: new WslfsRoutingClient(mockServer(), fakeWslfs), calls };
+  return { client: new WslFilesystem(fakeWslfs), calls };
 }
 
-describe("WslfsRoutingClient", () => {
+describe("WslFilesystem", () => {
   it("translates absolute paths to root-relative for native readdir", async () => {
     const { client, calls } = clientWithResponses(() => ({
       id: 1,
@@ -61,20 +48,20 @@ describe("WslfsRoutingClient", () => {
     expect(calls[0]!.fields.path).toBe("");
   });
 
-  it("falls back to the bridge for paths outside the root", async () => {
+  it("rejects paths outside the root before dispatch", async () => {
     const { client, calls } = clientWithResponses(() => undefined);
     await expect(client.readdir(location, "/etc/passwd")).rejects.toMatchObject({
-      code: "EUNAVAIL",
+      code: "ESCAPE",
     });
     expect(calls).toHaveLength(0);
   });
 
-  it("falls back when the daemon cannot serve (undefined response)", async () => {
+  it("reports unavailability before dispatch", async () => {
     const { client, calls } = clientWithResponses(() => undefined);
     await expect(client.readFile(location, "/home/u/proj/a.txt")).rejects.toMatchObject({
       code: "EUNAVAIL",
     });
-    expect(calls).toHaveLength(1); // tried native first, then fell back
+    expect(calls).toHaveLength(1);
   });
 
   it("rethrows operation errors with the bridge vocabulary", async () => {
@@ -121,25 +108,53 @@ describe("WslfsRoutingClient", () => {
     expect(stats[1]).toMatchObject({ exists: false });
   });
 
-  it("never routes find to the native daemon in protocol v1", async () => {
+  it("sends searches with relative roots, ignores and newest-file options", async () => {
     const { client, calls } = clientWithResponses(() => ({
       id: 1,
-      result: {},
+      result: { entries: [], truncated: false },
     }));
-    await expect(client.find(location, { maxEntries: 10 })).rejects.toMatchObject({
-      code: "EUNAVAIL",
+    await client.find(location, { maxEntries: 1 });
+    await client.find(location, {
+      root: location.linuxPath + "/data",
+      maxEntries: 5,
+      ignore: [".git"],
+      newestFirst: true,
+      fileName: "log",
     });
-    expect(calls).toHaveLength(0);
+    expect(calls[0]).toMatchObject({ kind: "find", fields: { path: "", maxEntries: 1 } });
+    expect(calls[1]).toMatchObject({
+      kind: "find",
+      fields: { path: "data", ignore: [".git"], maxEntries: 5, newestFirst: true, fileName: "log" },
+    });
   });
-
-  it("drops the whole stat batch to the bridge when any path is outside the root", async () => {
+  it("does not send an implicit zero-byte read limit", async () => {
     const { client, calls } = clientWithResponses(() => ({
       id: 1,
-      result: { exists: true, kind: "file" },
+      result: { contentBase64: "YQ==", size: 1, mtimeMs: 1 },
     }));
+    expect(await client.readFile(location, location.linuxPath + "/a")).toMatchObject({ size: 1 });
+    expect(calls[0]?.fields).not.toHaveProperty("maxBytes");
+  });
+  it.each(["ETIMEOUT", "EDAEMON", "EPROTOCOL", "EUNIMPLEMENTED", "EDISPOSED"])(
+    "never replays a move after %s",
+    async (code) => {
+      const { client, calls } = clientWithResponses(() => ({
+        id: 1,
+        error: "unknown outcome",
+        code,
+      }));
+      await expect(
+        client.moveNoReplace(location, location.linuxPath + "/a", location.linuxPath + "/b"),
+      ).rejects.toMatchObject({ code });
+      expect(calls).toHaveLength(1);
+      expect(calls[0]).toMatchObject({ kind: "moveNoReplace", fields: { from: "a", to: "b" } });
+    },
+  );
+  it("validates the entire stat batch before dispatch", async () => {
+    const { client, calls } = clientWithResponses(() => undefined);
     await expect(
       client.stat(location, ["/home/u/proj/ok.txt", "/etc/passwd"]),
-    ).rejects.toMatchObject({ code: "EUNAVAIL" });
+    ).rejects.toMatchObject({ code: "ESCAPE" });
     expect(calls).toHaveLength(0);
   });
 

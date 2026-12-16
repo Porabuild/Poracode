@@ -1,3 +1,6 @@
+import { dbReplaceThreadCompletedTurns } from "@/host/db/runtimeMutations.testFixtures";
+import { readBoundedCompletedTurnPage as buildBoundedCompletedTurnPage } from "./boundedHistoryDatabaseReads.testFixtures";
+import { checkNativeAndSqlProjection } from "@/host/db/nativeReads.testFixtures";
 import { ThreadHistoryReplay } from "@/host/remote/server/threadHistoryReplay";
 import { ThreadLiveReadState } from "@/host/remote/server/threadLiveReadState";
 import { mkdtempSync, rmSync } from "node:fs";
@@ -21,9 +24,9 @@ import {
   createClosedDatabaseTemplate,
   type ClosedDatabaseTemplate,
 } from "@/host/db/migratedDatabase.testFixtures";
-import { dbUpsertProject, dbUpsertThread } from "@/host/db/projectsThreads";
+import { dbUpsertThread } from "@/host/db/threadWrites.testFixtures";
+import { dbUpsertProject } from "@/host/db/projectWrites.testFixtures";
 import {
-  dbReplaceThreadCompletedTurns,
   dbReplaceThreadRuntimeItems,
   dbApplyThreadRuntimeEvents,
   type PersistedCompletedTurn,
@@ -36,7 +39,6 @@ import { SessionConfigInventory } from "./sessionConfigInventory";
 import {
   HistoryItemTooLargeError,
   boundedThreadSnapshotSchema,
-  buildBoundedCompletedTurnPage,
   buildBoundedThreadHistoryItems,
   buildBoundedThreadSnapshot,
   handleBoundedThreadHistory,
@@ -56,7 +58,10 @@ import {
   runThreadRuntimeMutation,
 } from "@/host/db/runtimePersistenceRuntime";
 import { runtimeHistoryRevision } from "@/host/db/runtimeHistoryRevision";
-import { persistThreadStateEvent } from "./threadStatePersistence";
+import { persistThreadStateEvent } from "./threadStatePersistence.testFixtures";
+import { getAsyncDatabaseWrites } from "@/host/db/asyncWrites";
+import * as projectsThreads from "@/host/db/projectsThreads";
+import { dbGetThread as fixtureDbGetThread } from "@/host/db/projectsThreads.testFixtures";
 
 function turn(index: number, anchor: string | null = `item-${index}`): PersistedCompletedTurn {
   const hour = String(Math.floor(index / 60)).padStart(2, "0");
@@ -176,7 +181,7 @@ async function captureSqlAsync(run: () => Promise<void>): Promise<string[]> {
     return original(statement);
   };
   try {
-    await run();
+    await checkNativeAndSqlProjection(run);
   } finally {
     (sqlite as unknown as { prepare: typeof original }).prepare = original;
   }
@@ -193,6 +198,13 @@ describe.skipIf(!sqliteAvailable)("B4 bounded history server composition", () =>
   });
 
   beforeEach(() => {
+    const nativeDbGetThread = projectsThreads.dbGetThread;
+    vi.spyOn(projectsThreads, "dbGetThread").mockImplementation(
+      (threadId: string, view: "activity") =>
+        getAsyncDatabaseWrites()?.required
+          ? nativeDbGetThread(threadId, view)
+          : fixtureDbGetThread(threadId, view),
+    );
     if (nativeBindingEnv) process.env.PORACODE_BETTER_SQLITE3_NATIVE_BINDING = nativeBindingEnv;
     dir = mkdtempSync(join(tmpdir(), "poracode-b4-history-server-"));
     initDatabase(template.copyInto(dir));
@@ -213,6 +225,7 @@ describe.skipIf(!sqliteAvailable)("B4 bounded history server composition", () =>
     rmSync(dir, { recursive: true, force: true });
     delete process.env.PORACODE_BETTER_SQLITE3_NATIVE_BINDING;
     vi.useRealTimers();
+    vi.restoreAllMocks();
   });
 
   it("includes current foreign-read eligibility in bounded reconnect snapshots", async () => {

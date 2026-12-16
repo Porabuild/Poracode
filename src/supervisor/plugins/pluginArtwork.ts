@@ -1,32 +1,30 @@
-import { lookup } from "node:dns/promises";
-import { open } from "node:fs/promises";
-import { get } from "node:https";
-import { BlockList, isIP } from "node:net";
-import { isAbsolute, resolve } from "node:path";
+import { isIP } from "node:net";
+import { isAbsolute } from "node:path";
 import { isRecord } from "@/shared/plugins/marketplaces";
-import { relativePolicyPath } from "./pathContainment";
 import { findPluginManifest } from "./packageCompatibility";
 
 const MAX_BYTES = 256 * 1024;
-const blocked = new BlockList();
-for (const [address, prefix] of [
-  ["0.0.0.0", 8],
-  ["10.0.0.0", 8],
-  ["100.64.0.0", 10],
-  ["127.0.0.0", 8],
-  ["169.254.0.0", 16],
-  ["172.16.0.0", 12],
-  ["192.0.0.0", 24],
-  ["192.0.2.0", 24],
-  ["192.168.0.0", 16],
-  ["198.18.0.0", 15],
-  ["198.51.100.0", 24],
-  ["203.0.113.0", 24],
-  ["224.0.0.0", 3],
-] as const)
-  blocked.addSubnet(address, prefix);
+const MAX_LOCAL_ARTWORK_BYTES = 10 * 1024 * 1024;
+export type NativePluginArtworkRequest =
+  | { readonly url: string }
+  | { readonly root: string; readonly path: string; readonly maxBytes: number };
+type NativePluginArtworkReader = (input: NativePluginArtworkRequest) => Promise<Buffer>;
+let nativeArtworkReader: NativePluginArtworkReader | undefined;
 
-/** Pin the connection to a checked public address; no cookies, redirects or ambient proxy. */
+/** Installed by the supervisor's private native-host channel. */
+export function bindNativePluginArtwork(reader: NativePluginArtworkReader): () => void {
+  nativeArtworkReader = reader;
+  return () => {
+    if (nativeArtworkReader === reader) nativeArtworkReader = undefined;
+  };
+}
+
+function readNativeArtwork(input: NativePluginArtworkRequest): Promise<Buffer> {
+  if (!nativeArtworkReader) throw new Error("Native plugin artwork service is unavailable.");
+  return nativeArtworkReader(input);
+}
+
+/** Fetches artwork through hostd's pinned public HTTPS operation. */
 export function downloadPluginArtwork(value: string): Promise<Buffer> {
   const url = new URL(value);
   if (
@@ -39,42 +37,12 @@ export function downloadPluginArtwork(value: string): Promise<Buffer> {
     url.hostname.startsWith("[")
   )
     throw new Error("Unsupported artwork URL.");
-  return new Promise((resolveBytes, reject) => {
-    const request = get(
-      url,
-      {
-        agent: false,
-        family: 4,
-        signal: AbortSignal.timeout(3000),
-        lookup: (hostname, _options, callback) => {
-          void lookup(hostname, { family: 4 }).then(
-            ({ address }) => {
-              if (blocked.check(address)) callback(new Error("Non-public artwork address."), "", 4);
-              else callback(null, address, 4);
-            },
-            (error: Error) => callback(error, "", 4),
-          );
-        },
-      },
-      (response) => {
-        if (response.statusCode !== 200) {
-          response.destroy();
-          reject(new Error("Artwork request refused."));
-          return;
-        }
-        const chunks: Buffer[] = [];
-        let length = 0;
-        response.on("data", (chunk: Buffer) => {
-          length += chunk.length;
-          if (length > MAX_BYTES) response.destroy(new Error("Artwork exceeds size limit."));
-          else chunks.push(chunk);
-        });
-        response.on("end", () => resolveBytes(Buffer.concat(chunks)));
-        response.on("error", reject);
-      },
-    );
-    request.on("error", reject);
-  });
+  return Promise.resolve()
+    .then(() => readNativeArtwork({ url: url.toString() }))
+    .then((bytes) => {
+      if (bytes.length > MAX_BYTES) throw new Error("Artwork exceeds size limit.");
+      return bytes;
+    });
 }
 
 export async function readArtworkFile(
@@ -84,20 +52,11 @@ export async function readArtworkFile(
 ): Promise<Buffer> {
   if (isAbsolute(path) || /^[a-z][a-z0-9+.-]*:/iu.test(path))
     throw new Error("Unsupported artwork path.");
-  const file = resolve(root, path);
-  if (relativePolicyPath(root, file) === undefined)
-    throw new Error("Artwork escapes package root.");
-  const handle = await open(file, "r");
-  try {
-    const stat = await handle.stat();
-    if (!stat.isFile() || stat.size > maxBytes) throw new Error("Artwork exceeds size limit.");
-    const buffer = Buffer.alloc(maxBytes + 1);
-    const { bytesRead } = await handle.read(buffer, 0, buffer.length, 0);
-    if (bytesRead > maxBytes) throw new Error("Artwork exceeds size limit.");
-    return buffer.subarray(0, bytesRead);
-  } finally {
-    await handle.close();
-  }
+  if (!Number.isSafeInteger(maxBytes) || maxBytes < 1 || maxBytes > MAX_LOCAL_ARTWORK_BYTES)
+    throw new Error("Artwork exceeds size limit.");
+  const bytes = await readNativeArtwork({ root, path, maxBytes });
+  if (bytes.length > maxBytes) throw new Error("Artwork exceeds size limit.");
+  return bytes;
 }
 
 export function artworkDeclarations(value: unknown): string[] {

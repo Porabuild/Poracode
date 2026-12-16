@@ -1,73 +1,94 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import type { Thread } from "@/shared/contracts";
+import { type Thread, EXPERIMENT_STORE_KEY } from "@/shared/contracts";
 import { groupThread, persistedGroupExperiment } from "@/shared/test/threadGroups";
-import { dbGetState, dbGetThreads, dbUpsertThread } from "../../db";
+import { dbGetThreads } from "@/host/db/projectsThreads.testFixtures";
+import { dbSetState } from "../../db/appState.testFixtures";
+import { dbUpsertThread } from "../../db/threadWrites.testFixtures";
+import { dbUpsertProject } from "../../db/projectWrites.testFixtures";
+import { openNativeTestDatabase } from "@/host/db/nativeWriter.testFixtures";
+import { nativeBindingEnv } from "@/host/db/runtimeItems.testFixtures";
+import { getSqlite } from "@/host/db/connection";
+import { onProjectThreadDataChanged } from "@/host/db/projectThreadChanges";
 import { assertRemoteThreadCommandExperimentSafe } from "../experimentOwnership";
 import type { RemoteServerContext } from "./context";
 import { applyRemoteThreadCommand } from "./threadCommands";
 
-vi.mock("../../db", () => ({
-  dbGetState: vi.fn<(key: string) => string | null>(() => null),
-  dbGetThreads: vi.fn<() => Thread[]>(() => []),
-  dbUpsertThread: vi.fn<typeof dbUpsertThread>(),
-}));
-
+let unsubscribe: (() => void) | undefined;
 function setup(threads: Thread[]) {
-  vi.mocked(dbGetThreads).mockImplementation(() => threads);
-  vi.mocked(dbUpsertThread).mockImplementation((row) => {
-    threads[threads.findIndex((thread) => thread.id === row.id)] = row;
-  });
+  threads.forEach((thread, index) => dbUpsertThread(thread, index + 0.5));
+  const changed = vi.fn<() => void>();
+  unsubscribe = onProjectThreadDataChanged(changed);
   const emit = vi.fn<() => boolean>(() => true);
   const ctx = {
     options: { dispatchThreadCommand: emit },
     publishThreadsChanged: vi.fn<(threadIds: string[]) => void>(),
   } as unknown as RemoteServerContext;
-  return { ctx, emit };
+  return { ctx, emit, changed };
 }
 
-beforeEach(() => {
-  vi.mocked(dbGetState).mockReturnValue(null);
+beforeEach(async () => {
+  const prior = process.env.PORACODE_BETTER_SQLITE3_NATIVE_BINDING;
+  if (nativeBindingEnv) process.env.PORACODE_BETTER_SQLITE3_NATIVE_BINDING = nativeBindingEnv;
+  const cleanup = await openNativeTestDatabase();
+  dbUpsertProject(
+    {
+      id: "project-1",
+      name: "QA",
+      location: { kind: "posix", path: "/tmp/qa" },
+      createdAt: "2026-01-01T00:00:00.000Z",
+    },
+    0,
+  );
+  return async () => {
+    unsubscribe?.();
+    await cleanup();
+    if (prior === undefined) delete process.env.PORACODE_BETTER_SQLITE3_NATIVE_BINDING;
+    else process.env.PORACODE_BETTER_SQLITE3_NATIVE_BINDING = prior;
+  };
 });
 
 describe("remote group commands", () => {
   it.each([undefined, "other-group"])(
     "rejects removing or reassigning persisted experiment members: %s",
     async (groupId) => {
-      vi.mocked(dbGetState).mockReturnValue(persistedGroupExperiment());
+      dbSetState(EXPERIMENT_STORE_KEY, persistedGroupExperiment());
       const threads = [groupThread("a", "experiment-1"), groupThread("b", "experiment-1")];
-      const before = structuredClone(threads);
-      const { ctx, emit } = setup(threads);
+
+      const { ctx, emit, changed } = setup(threads);
+      const before = dbGetThreads();
       for (const threadId of ["a", "b"]) {
         const command = { kind: "set-group" as const, threadId, ...(groupId ? { groupId } : {}) };
-        expect(() => assertRemoteThreadCommandExperimentSafe(command)).toThrow(
+        await expect(assertRemoteThreadCommandExperimentSafe(command)).rejects.toThrow(
           /Experiment candidates/,
         );
         await expect(applyRemoteThreadCommand(ctx, command)).rejects.toThrow(
           /Experiment candidates/,
         );
       }
-      expect(dbUpsertThread).not.toHaveBeenCalled();
+      expect(changed).not.toHaveBeenCalled();
       expect(emit).not.toHaveBeenCalled();
       expect(ctx.publishThreadsChanged).not.toHaveBeenCalled();
-      expect(threads).toEqual(before);
+      expect(dbGetThreads()).toEqual(before);
     },
   );
   it("rejects admission to a persisted experiment", async () => {
-    vi.mocked(dbGetState).mockReturnValue(persistedGroupExperiment());
-    const { ctx, emit } = setup([groupThread("ordinary")]);
+    dbSetState(EXPERIMENT_STORE_KEY, persistedGroupExperiment());
+    const { ctx, emit, changed } = setup([groupThread("ordinary")]);
     const command = { kind: "set-group" as const, threadId: "ordinary", groupId: "experiment-1" };
-    expect(() => assertRemoteThreadCommandExperimentSafe(command)).toThrow(/Experiment candidates/);
+    await expect(assertRemoteThreadCommandExperimentSafe(command)).rejects.toThrow(
+      /Experiment candidates/,
+    );
     await expect(applyRemoteThreadCommand(ctx, command)).rejects.toThrow(/Experiment candidates/);
-    expect(dbUpsertThread).not.toHaveBeenCalled();
+    expect(changed).not.toHaveBeenCalled();
     expect(emit).not.toHaveBeenCalled();
   });
   it("fails closed on unreadable ownership", async () => {
-    vi.mocked(dbGetState).mockReturnValue("invalid JSON");
-    const { ctx } = setup([groupThread("a")]);
+    dbSetState(EXPERIMENT_STORE_KEY, "invalid JSON");
+    const { ctx, changed } = setup([groupThread("a")]);
     await expect(
       applyRemoteThreadCommand(ctx, { kind: "set-group", threadId: "a" }),
     ).rejects.toThrow(/ownership could not be verified/);
-    expect(dbUpsertThread).not.toHaveBeenCalled();
+    expect(changed).not.toHaveBeenCalled();
   });
   it.each([2, 3])(
     "ungroups one of %s members preserving pair dissolution and sort order",
@@ -77,18 +98,12 @@ describe("remote group commands", () => {
       await expect(
         applyRemoteThreadCommand(ctx, { kind: "set-group", threadId: "0" }),
       ).resolves.toBe(false);
-      expect(threads.map((thread) => thread.groupId)).toEqual(
+      expect(dbGetThreads().map((thread) => thread.groupId)).toEqual(
         size === 2 ? [undefined, undefined] : [undefined, "group-1", "group-1"],
       );
-      expect(dbUpsertThread).toHaveBeenCalledWith(expect.objectContaining({ id: "0" }), 0);
-      expect(vi.mocked(dbUpsertThread).mock.calls.map(([row, order]) => [row.id, order])).toEqual(
-        size === 2
-          ? [
-              ["0", 0],
-              ["1", 1],
-            ]
-          : [["0", 0]],
-      );
+      expect(
+        getSqlite().prepare("SELECT id,sort_order FROM threads ORDER BY sort_order").all(),
+      ).toEqual(threads.map((row, i) => ({ id: row.id, sort_order: i + 0.5 })));
     },
   );
   it("dissolves a whole ordinary group via individual commands", async () => {
@@ -97,7 +112,9 @@ describe("remote group commands", () => {
     for (const threadId of ["a", "b", "c"])
       await applyRemoteThreadCommand(ctx, { kind: "set-group", threadId });
     expect(
-      threads.every((thread) => thread.groupId === undefined && thread.groupName === undefined),
+      dbGetThreads().every(
+        (thread) => thread.groupId === undefined && thread.groupName === undefined,
+      ),
     ).toBe(true);
   });
   it("reassigns an ordinary group", async () => {
@@ -109,6 +126,6 @@ describe("remote group commands", () => {
       groupId: "new",
       groupName: "New group",
     });
-    expect(threads[0]).toMatchObject({ groupId: "new", groupName: "New group" });
+    expect(dbGetThreads()[0]).toMatchObject({ groupId: "new", groupName: "New group" });
   });
 });

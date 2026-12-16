@@ -1,10 +1,16 @@
-import { spawn } from "node:child_process";
 import { Readable, Writable } from "node:stream";
-import { ndJsonStream, PROTOCOL_VERSION } from "@agentclientprotocol/sdk/unstable";
+import { PROTOCOL_VERSION, type AnyMessage } from "@agentclientprotocol/sdk/unstable";
 import { connectAcpClient } from "../acp/clientConnection";
+import { createAcpInboundStream } from "../acp/sessionInboundStream";
 import type { AgentCapability, ProjectLocation } from "@/shared/contracts";
-import { terminateChildProcessTree } from "@/shared/processTree";
 import { assertAgentLaunchAllowed } from "@/supervisor/agentLaunchGuard";
+import {
+  ACP_TRANSPORT,
+  startProviderTransport,
+  type NativeProviderMessage,
+  type ProviderTransportProcess,
+} from "@/shared/native/providerTransportClient";
+import { stopProviderTransport } from "@/shared/native/stopProviderTransport";
 import {
   dedupeAcpAuthMethods,
   probeAcpCapabilities,
@@ -98,44 +104,46 @@ async function probeCopilotModelEfforts(
   }
   const spec = buildCopilotCommand(location, ["--acp", "--stdio"], executablePath);
   const sessionCwd = getAgentProbeCwd(location);
-  const spawnCwd = resolveProbeSpawnCwd(location, spec.cwd);
-  const ownedProcessGroup = process.platform !== "win32";
-  const child = spawn(spec.command, spec.args, {
-    ...(spawnCwd ? { cwd: spawnCwd } : {}),
-    stdio: ["pipe", "pipe", "pipe"],
-    shell: false,
-    windowsHide: true,
-    detached: ownedProcessGroup,
-  });
-  child.on("error", (err) => {
-    console.log("[copilot-probe] spawn error:", err.message);
-  });
-
   const updates: unknown[] = [];
-  const stream = ndJsonStream(
-    Writable.toWeb(child.stdin!) as WritableStream<Uint8Array>,
-    Readable.toWeb(child.stdout!) as ReadableStream<Uint8Array>,
-  );
-  const connection = connectAcpClient(stream, {
-    requestPermission: () => Promise.resolve({ outcome: { outcome: "cancelled" as const } }),
-    sessionUpdate: (params) => {
-      updates.push(params.update);
-      return Promise.resolve();
-    },
-  });
+  let child: ProviderTransportProcess | undefined;
+  let stopPromise: Promise<void> | undefined;
 
   let timeout: NodeJS.Timeout | undefined;
   let abortProbe: (() => void) | undefined;
   const stop = () => {
-    try {
-      child.stdin?.destroy();
-    } catch {
-      // Ignore cleanup races.
+    if (child && !stopPromise) {
+      stopPromise = stopProviderTransport(child).catch(() => {});
     }
-    terminateChildProcessTree(child, { ownedProcessGroup });
+    return stopPromise ?? Promise.resolve();
   };
 
   try {
+    const spawnCwd = resolveProbeSpawnCwd(location, spec.cwd);
+    const started = await startProviderTransport(ACP_TRANSPORT, {
+      command: spec.command,
+      args: spec.args,
+      ...(spawnCwd ? { cwd: spawnCwd } : {}),
+    });
+    child = started.child;
+    child.on("error", (error) => {
+      console.log("[copilot-probe] transport error:", error.message);
+    });
+    await started.ready;
+    const fromAgent = Readable.toWeb(child.messages, {
+      strategy: { highWaterMark: 1, size: () => 1 },
+    }) as ReadableStream<NativeProviderMessage>;
+    const stream = createAcpInboundStream(
+      Writable.toWeb(child.requestMessages) as WritableStream<AnyMessage>,
+      fromAgent,
+    );
+    const connection = connectAcpClient(stream, {
+      requestPermission: () => Promise.resolve({ outcome: { outcome: "cancelled" as const } }),
+      sessionUpdate: (params) => {
+        updates.push(params.update);
+        return Promise.resolve();
+      },
+    });
+
     const runProbe = async () => {
       await connection.initialize({
         protocolVersion: PROTOCOL_VERSION,
@@ -253,7 +261,7 @@ async function probeCopilotModelEfforts(
 
     const timeoutPromise = new Promise<never>((_, reject) => {
       timeout = setTimeout(() => {
-        stop();
+        void stop();
         reject(new Error("Copilot model-effort probe timed out"));
       }, COPILOT_MODEL_EFFORT_PROBE_TIMEOUT_MS);
       if (typeof timeout.unref === "function") timeout.unref();
@@ -261,7 +269,7 @@ async function probeCopilotModelEfforts(
     const abortPromise = signal
       ? new Promise<never>((_, reject) => {
           abortProbe = () => {
-            stop();
+            void stop();
             reject(new Error("Copilot model-effort probe aborted"));
           };
           signal.addEventListener("abort", abortProbe, { once: true });
@@ -278,11 +286,7 @@ async function probeCopilotModelEfforts(
   } finally {
     if (timeout) clearTimeout(timeout);
     if (abortProbe) signal?.removeEventListener("abort", abortProbe);
-    try {
-      stop();
-    } catch {
-      // Ignore cleanup races.
-    }
+    await stop();
   }
 }
 

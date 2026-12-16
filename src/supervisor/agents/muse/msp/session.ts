@@ -1,4 +1,4 @@
-import type { ChildProcess } from "node:child_process";
+import type { ProviderTransportProcess } from "@/shared/native/providerTransportClient";
 import type {
   PromptSegment,
   RuntimeEvent,
@@ -269,7 +269,7 @@ export class MuseMspStructuredSession implements StructuredSessionHandle {
   private historyTrust: "empty" | "completed-turn" | "unknown" = "empty";
   private constructor(
     private readonly input: CreateStructuredSessionInput,
-    private readonly child: ChildProcess,
+    private readonly child: ProviderTransportProcess,
     private readonly client: MuseMspClient,
     private readonly hostCookie: string,
     observerOptions: SpawnMuseServeHostOptions,

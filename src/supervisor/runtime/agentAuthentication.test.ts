@@ -43,12 +43,6 @@ vi.mock("node:child_process", async (importOriginal) => {
   return { ...actual, ...blocked, default: { ...actual, ...blocked } };
 });
 vi.mock("../pty/execdPtySpawn", () => ({ spawnExecdPty: () => nativeDispatch("execdPty.spawn") }));
-vi.mock("../native/runtime", async (importOriginal) => ({
-  ...(await importOriginal<typeof import("../native/runtime")>()),
-  resolveNativeNode: () => nativeDispatch("resolveNativeNode"),
-  probeUserNode: () => nativeDispatch("probeUserNode"),
-  installNativeRuntime: () => nativeDispatch("installNativeRuntime"),
-}));
 
 const dispatchAcpAuthenticateMock = vi.hoisted(() =>
   vi.fn<

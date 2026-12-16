@@ -1,5 +1,5 @@
-import { execFile, spawnSync } from "node:child_process";
 import type { ProjectLocation } from "@/shared/contracts";
+import { runNativeCommand } from "@/shared/native/runNativeCommand";
 import { type AgentAdapter, getWslCommand } from "../../agents/base";
 
 const GHOSTTY_TERM = "xterm-ghostty";
@@ -17,41 +17,25 @@ function terminalTermCacheKey(location: ProjectLocation): string {
   return `host:${process.platform}`;
 }
 
-function hasGhosttyTerminfo(location: ProjectLocation): boolean {
-  const options = { stdio: "ignore" as const, timeout: 250, windowsHide: true };
-  if (location.kind === "wsl") {
-    // WSL terminfo lives in the distro, so probe it through wsl.exe. The
-    // terminal/PTY path intentionally stays on direct wsl.exe (not the bridge),
-    // and the result is cached per distro so this runs at most once per distro.
-    if (process.platform !== "win32") return false;
-    const result = spawnSync(
-      getWslCommand(),
-      ["-d", location.distro, "--", "sh", "-lc", `infocmp -x ${GHOSTTY_TERM} >/dev/null 2>&1`],
-      options,
-    );
-    return result?.status === 0;
-  }
-  if (process.platform === "win32") return false;
-  return spawnSync("infocmp", ["-x", GHOSTTY_TERM], options)?.status === 0;
-}
-
 export function resolveTerminalColorEnv(location: ProjectLocation): TerminalColorEnv {
   const key = terminalTermCacheKey(location);
   const cached = terminfoTermCache.get(key);
   if (cached) {
     return { TERM: cached, COLORTERM: "truecolor" };
   }
-  const term = hasGhosttyTerminfo(location) ? GHOSTTY_TERM : FALLBACK_TERM;
-  terminfoTermCache.set(key, term);
-  return { TERM: term, COLORTERM: "truecolor" };
+  // PTY launch is synchronous. Return a safe term immediately and warm the
+  // per-host/distro cache through the native one-shot path for later launches.
+  void resolveTerminalColorEnvAsync(location).catch(() => undefined);
+  return { TERM: FALLBACK_TERM, COLORTERM: "truecolor" };
 }
 
-function execProbeAsync(command: string, args: readonly string[]): Promise<boolean> {
-  return new Promise((resolve) => {
-    execFile(command, args, { timeout: 250, windowsHide: true }, (error) => {
-      resolve(error == null);
-    });
-  });
+async function execProbeAsync(command: string, args: readonly string[]): Promise<boolean> {
+  try {
+    await runNativeCommand(command, args, { timeout: 250, maxBuffer: 256 * 1024 });
+    return true;
+  } catch {
+    return false;
+  }
 }
 
 export async function resolveTerminalColorEnvAsync(

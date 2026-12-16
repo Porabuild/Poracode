@@ -3,7 +3,10 @@ import {
   REMOTE_PROTOCOL_VERSION_HEADER,
   REMOTE_PROTOCOL_VERSION_HEADER_VALUE,
 } from "@/shared/remote";
-import { RemoteAccessServer, type RemoteAccessServerOptions } from "./RemoteAccessServer";
+import {
+  RemoteAccessServer,
+  type RemoteAccessServerOptions,
+} from "./RemoteAccessServer.testFixtures";
 
 vi.mock("@/host/db", () => ({
   dbGetThreadRuntimeItem: vi.fn<() => null>(() => null),
@@ -46,7 +49,7 @@ async function fixture(preset: "viewer" | "operator") {
   });
   servers.push(server);
   const info = await server.start();
-  const pairingUrl = server.issueIndependentPairingUrl("Usage fixture", { preset });
+  const pairingUrl = await server.issueIndependentPairingUrl("Usage fixture", { preset });
   const credential = new URLSearchParams(new URL(pairingUrl).hash.slice(1)).get("token");
   const response = await fetch(new URL("/oauth/token", info.httpBaseUrl), {
     method: "POST",

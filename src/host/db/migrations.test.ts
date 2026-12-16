@@ -6,6 +6,7 @@ import {
   BASE_SCHEMA_DDL_SHA256,
   computeDatabaseRegistryDigest,
   DATABASE_MIGRATIONS,
+  DATABASE_REGISTRY,
   DATABASE_REGISTRY_DIGEST_FORMAT_VERSION,
   databaseRegistryDigestText,
   describeMigrationRollbackPolicy,
@@ -15,6 +16,15 @@ import {
 } from "./migrations";
 
 describe("database migration registry", () => {
+  it("matches all offline migration implementations to the shipped registry in order", () => {
+    expect(
+      DATABASE_MIGRATIONS.map(({ migrate, ...metadata }) => {
+        expect(migrate).toBeTypeOf("function");
+        return metadata;
+      }),
+    ).toEqual(DATABASE_REGISTRY);
+  });
+
   it("keeps the published migration history append-only", () => {
     expect(DATABASE_MIGRATIONS.map(({ version, name }) => [version, name])).toEqual([
       [2, "threads.done"],

@@ -419,6 +419,10 @@ export class RuntimeFenceControl {
     return this.controlOperations.enqueue(operation);
   }
 
+  drainControlOperations(key?: string): Promise<void> {
+    return this.controlOperations.drain(key);
+  }
+
   pendingControlOperations(): number {
     return this.controlOperations.pendingCount();
   }

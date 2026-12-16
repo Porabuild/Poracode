@@ -1,10 +1,10 @@
+import { readOrCreateRemoteAccessIdentity } from "@/host/remote/identity";
 import { AsyncWorkTracker } from "@/shared/asyncWorkTracker";
 import { serializeBackendDiagnosticError } from "@/shared/diagnostics/backendDiagnosticError";
 import { classifyErrorCause } from "@/shared/diagnostics/errorCause";
 import { sanitizeSentryEvent } from "@/shared/diagnostics/sentryPrivacy";
 import { DESKTOP_HOST_CONTROL_VERSION } from "@/shared/desktopHostControl";
 import { validateDesktopControlGrant } from "./ownership/delegatedHostControl";
-import { dirname, join } from "node:path";
 import { startNodePerformanceDiagnostics } from "@/shared/diagnostics/nodePerformanceDiagnostics";
 import { configureSecretStorageKey } from "@/shared/secretStorage";
 import {
@@ -27,12 +27,7 @@ import { callDatabaseRpc } from "@/host/db/databaseRpc";
 import { getRuntimePersistenceSample } from "@/host/db/runtimePersistenceRuntime";
 import { serverLogFilePath, startServerLogFile } from "@/server/serverLogFile";
 import { SupervisorIpcSender } from "@/supervisor/supervisorIpcSender";
-import {
-  FramedIpcTransport,
-  createProcessIpcTransport,
-  type FramedIpcChannel,
-} from "@/shared/ipc/transport/framedIpcTransport";
-import { connect } from "node:net";
+import { parentChannel } from "@/shared/ipc/transport/framedChild";
 import type { SupervisorEvent } from "@/shared/ipc";
 
 /** Bare wholesale-replace RPCs refused at the mutation owner (see the
@@ -62,6 +57,7 @@ let shuttingDown = false;
 let acceptingRequests = true;
 let runtimeStop: Promise<void> | null = null;
 let runtimeWorkJoined = false;
+let supervisorRetired = false;
 /** Desktop parity with `poracode serve`: everything the backend logs at or
  * above the configured level mirrors into `<host root>/logs/server.log`
  * (leveled, size-rotated). Started only after the delegated ownership grant
@@ -85,29 +81,22 @@ function stopRuntimeWork(): Promise<void> {
       await joinRuntimeShutdown([
         () => desktopServices?.dispose(),
         () => environments?.dispose(),
-        () => backendHost?.disposeSupervisor(),
+        async () => {
+          await backendHost?.retireSupervisor();
+          supervisorRetired = true;
+        },
         () => requests.drain(),
       ]);
     } finally {
       await nativeRequests.drain();
     }
+    await backendHost?.disposeSupervisor();
     runtimeWorkJoined = true;
   })().then(barrier.resolve, barrier.reject);
   return runtimeStop;
 }
 
-/**
- * The channel to the owning main process. Defaults to Node fork IPC; setting
- * `PORACODE_BACKEND_FRAMED_SOCKET` opts into the versioned framed protocol over
- * a Unix socket / named pipe instead, with the same channel contract.
- */
-function createBackendHostChannel(): FramedIpcChannel<unknown, unknown> {
-  const socketPath = process.env.PORACODE_BACKEND_FRAMED_SOCKET;
-  if (!socketPath) return createProcessIpcTransport();
-  return new FramedIpcTransport(connect({ path: socketPath }), { role: "supervisor" });
-}
-
-const hostChannel = createBackendHostChannel();
+const hostChannel = parentChannel();
 
 const sender = new SupervisorIpcSender<BackendHostOutboundMessage>({
   ...(performanceDiagnostics ? { queueDiagnostics: performanceDiagnostics.queueCapture } : {}),
@@ -274,7 +263,7 @@ async function initialize(
   // before the app-controls ingress owner exists.
   const desktopServicesReady = Promise.withResolvers<void>();
   void desktopServicesReady.promise.catch(() => undefined);
-  backendHost = new BackendHostCore({
+  backendHost = await BackendHostCore.open({
     baseDir,
     dbPath,
     ...(localControl
@@ -292,7 +281,11 @@ async function initialize(
           },
         }
       : {}),
-    databaseReadWorkerPath: join(dirname(supervisor.supervisorPath), "databaseReadWorker.cjs"),
+    onWriterLost: () => {
+      // Fail closed before other services can keep writing without custody.
+      console.error("[backend-host] Native writer exited without releasing custody.");
+      process.exit(1);
+    },
     databaseReadImagePreviews: request.payload.desktop !== undefined,
     databaseSchemaMode: "migrate",
     markLiveThreadsInactiveOnOpen: true,
@@ -337,12 +330,12 @@ async function initialize(
         ),
       );
     },
-    onReset: () => {
+    onReset: async () => {
       // Match the headless host: no `thread-exited` is emitted for sessions
       // that died with the old supervisor, so the desktop remote server must
       // also drop its cached background-task levels here.
       desktopServices?.handleSupervisorReset();
-      for (const event of desktopServices?.markLiveThreadsInactive() ?? []) {
+      for (const event of (await desktopServices?.markLiveThreadsInactive()) ?? []) {
         observeSupervisorEvent(event);
       }
       send({
@@ -361,6 +354,7 @@ async function initialize(
   try {
     environments = await composeBackendEnvironments(request.payload, backendHost);
     desktopServices = new BackendDesktopServices({
+      hostId: (await readOrCreateRemoteAccessIdentity(request.payload.baseDir)).desktopId,
       initialize: request.payload,
       host: backendHost,
       ...(environments ? { environments: environments.runtimeService } : {}),
@@ -401,12 +395,29 @@ function handleRequest(request: BackendHostRequest): Promise<unknown> {
   );
 }
 
+// A second dispose or signal during the native exit join must share that
+// join, and must not close the same database twice. A refused close is retryable.
+let closingDatabase: Promise<void> | undefined;
+function closeBackendDatabase(): Promise<void> {
+  if (closingDatabase) return closingDatabase;
+  const host = backendHost;
+  if (!host) return Promise.resolve();
+  closingDatabase = host
+    .closeDatabaseAndJoin()
+    .then(() => {
+      if (backendHost === host) backendHost = null;
+    })
+    .finally(() => {
+      closingDatabase = undefined;
+    });
+  return closingDatabase;
+}
+
 async function disposeRuntime(): Promise<null> {
   await stopRuntimeWork();
   desktopServices = null;
   environments = null;
-  backendHost?.closeDatabase();
-  backendHost = null;
+  await closeBackendDatabase();
   // A later initialize on this child starts a fresh sink (the guard in
   // `initialize` only installs when the handle is null).
   logFileSink?.stop();
@@ -474,7 +485,7 @@ async function executeRequest(
       // never reach the other windows or remote clients. The RPC reply keeps
       // its public void shape; the anchors travel on the event.
       if (request.payload.name === "dbTruncateThreadRuntimeAfter") {
-        host.truncateThreadRuntime(
+        await host.truncateThreadRuntime(
           request.payload.payload.threadId,
           request.payload.payload.itemId,
         );
@@ -565,11 +576,10 @@ async function shutdown(exitCode: number, flush: boolean): Promise<void> {
         if (flush && hostChannel.isConnected && !shutdownSignals.isLate())
           await sender.flushAndWait(1_000);
       },
-      () => {
+      async () => {
         if (backendHost && !runtimeWorkJoined)
           throw new Error("Cannot close the database before durable runtime work has joined.");
-        backendHost?.closeDatabase();
-        backendHost = null;
+        await closeBackendDatabase();
       },
       // The sink restores the original console hooks; later fatal reports go
       // to stderr only, which is fine at process exit.
@@ -592,7 +602,7 @@ hostChannel.onClose(() => {
 const shutdownSignals = createShutdownEscalation({
   isStopping: () => shuttingDown || runtimeStop !== null,
   stop: () => void shutdown(0, true),
-  onGraceElapsed: endLateShutdown,
+  onGraceElapsed: () => void endLateShutdown(),
 });
 process.on("SIGINT", () => shutdownSignals.receive());
 process.on("SIGTERM", () => shutdownSignals.receive());
@@ -601,15 +611,17 @@ process.on("SIGTERM", () => shutdownSignals.receive());
  * The stop outlived the grace a repeated signal allowed: commit what the
  * joined producers accepted and leave the rest of the stop behind.
  */
-function endLateShutdown(): void {
+async function endLateShutdown(): Promise<void> {
   // The graceful path may have reached its database close inside the grace;
   // only its remaining diagnostics teardown is cut short then.
   if (!backendHost) {
     process.exit(0);
     return;
   }
+  if (!supervisorRetired) return;
   try {
-    backendHost.closeDatabase();
+    await backendHost.disposeSupervisor();
+    await closeBackendDatabase();
   } catch {
     // Nothing was committed: either the supervisor has not joined yet, or the
     // close itself was refused and has reported that. The stop keeps running:

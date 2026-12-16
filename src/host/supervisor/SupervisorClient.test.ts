@@ -1,3 +1,11 @@
+vi.mock(
+  "@/shared/ipc/transport/framedChild",
+  async () => import("@/shared/ipc/transport/framedChild.testFixtures"),
+);
+vi.mock(
+  "@/host/supervisor/nativeSupervisor",
+  async () => import("@/host/supervisor/nativeSupervisor.testFixtures"),
+);
 import { EventEmitter } from "node:events";
 import { randomUUID } from "node:crypto";
 import { mkdtempSync, rmSync } from "node:fs";
@@ -22,9 +30,14 @@ import {
 import { nativeBindingEnv, sqliteAvailable } from "@/host/db/runtimeItems.testFixtures";
 import { closeDatabase, initDatabase } from "@/host/db/connection";
 import { resolveBetterSqliteNativeBindingOptions } from "@/host/db/nativeBinding";
-import { dbGetThread, dbUpsertProject, dbUpsertThread } from "@/host/db/projectsThreads";
-import { TerminalScrollbackPersistence } from "@/host/remote/server/terminalScrollbackPersistence";
-import { inactivateLiveThreads, refreshExecutionCustody } from "@/backend/inactivateLiveThreads";
+import { dbGetThread } from "@/host/db/projectsThreads.testFixtures";
+import { dbUpsertThread } from "@/host/db/threadWrites.testFixtures";
+import { dbUpsertProject } from "@/host/db/projectWrites.testFixtures";
+import { fixtureTerminalQueue } from "@/host/remote/server/terminalScrollbackPersistence.testFixtures";
+import {
+  inactivateLiveThreads,
+  refreshExecutionCustody,
+} from "@/backend/inactivateLiveThreads.testFixtures";
 import { controlledThreadLaunchSchema } from "@/shared/contracts/threadExecution";
 import { parseExecdServiceReply } from "@/shared/contracts/execd";
 import {
@@ -32,7 +45,7 @@ import {
   ExecutionCustodyJournal,
   retirementOperationId,
   type ExecutorInventoryEvidence,
-} from "@/backend/executionCustody/ExecutionCustodyJournal";
+} from "@/backend/executionCustody/ExecutionCustodyJournal.testFixtures";
 
 const forkMock = vi.hoisted(() => vi.fn<(...args: unknown[]) => unknown>());
 const resolveSupervisorExecdMock = vi.hoisted(() =>
@@ -91,10 +104,11 @@ function makeClient(
     Pick<
       SupervisorClientOptions,
       | "prepareStartThread"
+      | "prepareRuntimeLaunch"
+      | "pendingRuntimeIngress"
       | "prepareWorkspaceLaunch"
       | "executionCustody"
       | "recoverExecutorSession"
-      | "readStreamHighWater"
       | "onEvent"
       | "onExecutionCustodyChanged"
       | "onReset"
@@ -212,7 +226,6 @@ describe.skipIf(!sqliteAvailable)("controlled execution custody", () => {
         | "prepareStartThread"
         | "prepareWorkspaceLaunch"
         | "recoverExecutorSession"
-        | "readStreamHighWater"
         | "onEvent"
         | "onExecutionCustodyChanged"
         | "onReset"
@@ -368,16 +381,18 @@ describe.skipIf(!sqliteAvailable)("controlled execution custody", () => {
     first.child.connected = false;
     first.child.emit("close", 0);
     const second = fixture({
-      recoverExecutorSession: () => ({
-        threadId: launch.threadId,
-        agentKind: launch.agentKind,
-        projectLocation: launch.projectLocation,
-        config: launch.config,
-        status: "working",
-        attention: "working",
-        canResumeWithConfig: false,
-        scrollback: "previous output",
-        outputLength: 15,
+      recoverExecutorSession: async () => ({
+        session: {
+          threadId: launch.threadId,
+          agentKind: launch.agentKind,
+          projectLocation: launch.projectLocation,
+          config: launch.config,
+          status: "working",
+          attention: "working",
+          canResumeWithConfig: false,
+          scrollback: "previous output",
+          outputLength: 15,
+        },
       }),
     });
     await negotiate(second, {
@@ -503,16 +518,18 @@ describe.skipIf(!sqliteAvailable)("controlled execution custody", () => {
     first.child.connected = false;
     first.child.emit("close", 0);
     const second = fixture({
-      recoverExecutorSession: () => ({
-        threadId: launch.threadId,
-        agentKind: launch.agentKind,
-        projectLocation: posixLaunch.projectLocation,
-        config: launch.config,
-        status: "working",
-        attention: "working",
-        canResumeWithConfig: false,
-        scrollback: "previous output",
-        outputLength: 15,
+      recoverExecutorSession: async () => ({
+        session: {
+          threadId: launch.threadId,
+          agentKind: launch.agentKind,
+          projectLocation: posixLaunch.projectLocation,
+          config: launch.config,
+          status: "working",
+          attention: "working",
+          canResumeWithConfig: false,
+          scrollback: "previous output",
+          outputLength: 15,
+        },
       }),
     });
     await negotiate(second, {
@@ -677,7 +694,7 @@ describe.skipIf(!sqliteAvailable)("controlled execution custody", () => {
     const appends: string[] = [];
     const committed: number[] = [];
     let client: SupervisorClient | undefined;
-    const persistence = new TerminalScrollbackPersistence({
+    const persistence = fixtureTerminalQueue({
       append: (_threadId, data) => appends.push(data),
       onStreamCommitted: (_threadId, commit) => {
         committed.push(commit.highWaterByte);
@@ -690,8 +707,10 @@ describe.skipIf(!sqliteAvailable)("controlled execution custody", () => {
       flushIntervalMs: 100_000,
     });
     const f = fixture({
-      recoverExecutorSession: recoveredFinalSession,
-      readStreamHighWater: () => highWater,
+      recoverExecutorSession: async () => ({
+        session: recoveredFinalSession(),
+        ...(highWater ? { ledger: { ...highWater, rootId: journal.authority.rootId } } : {}),
+      }),
       onEvent: (event) => persistence.handle(event),
     });
     client = f.client;
@@ -740,7 +759,7 @@ describe.skipIf(!sqliteAvailable)("controlled execution custody", () => {
       terminalInstanceId: streamGenerationId,
       streamCommit: commit(finalToByte),
     });
-    persistence.flush();
+    await persistence.drain();
     expect(appends.join("")).toBe("hello tail");
     expect(committed.at(-1)).toBe(finalToByte);
     expect(
@@ -758,8 +777,10 @@ describe.skipIf(!sqliteAvailable)("controlled execution custody", () => {
     const leaseId = randomUUID();
     const streamGenerationId = randomUUID();
     const f = fixture({
-      recoverExecutorSession: recoveredFinalSession,
-      readStreamHighWater: () => ({ highWaterByte: 14, streamGenerationId }),
+      recoverExecutorSession: async () => ({
+        session: recoveredFinalSession(),
+        ledger: { highWaterByte: 14, streamGenerationId, rootId: journal.authority.rootId },
+      }),
     });
     void (
       f.client as unknown as { executorAuthority(child: unknown): Promise<unknown> }
@@ -788,8 +809,7 @@ describe.skipIf(!sqliteAvailable)("controlled execution custody", () => {
     const generation = operationId;
     const leaseId = randomUUID();
     const f = fixture({
-      recoverExecutorSession: recoveredFinalSession,
-      readStreamHighWater: () => undefined,
+      recoverExecutorSession: async () => ({ session: recoveredFinalSession() }),
     });
     void (
       f.client as unknown as { executorAuthority(child: unknown): Promise<unknown> }
@@ -835,16 +855,18 @@ describe.skipIf(!sqliteAvailable)("controlled execution custody", () => {
     first.child.connected = false;
     first.child.emit("close", 0);
     const second = fixture({
-      recoverExecutorSession: () => ({
-        threadId: launch.threadId,
-        agentKind: launch.agentKind,
-        projectLocation: launch.projectLocation,
-        config: launch.config,
-        status: "working",
-        attention: "working",
-        canResumeWithConfig: false,
-        scrollback: "",
-        outputLength: 0,
+      recoverExecutorSession: async () => ({
+        session: {
+          threadId: launch.threadId,
+          agentKind: launch.agentKind,
+          projectLocation: launch.projectLocation,
+          config: launch.config,
+          status: "working",
+          attention: "working",
+          canResumeWithConfig: false,
+          scrollback: "",
+          outputLength: 0,
+        },
       }),
     });
     await negotiate(second, {
@@ -892,16 +914,18 @@ describe.skipIf(!sqliteAvailable)("controlled execution custody", () => {
 
   it("reconnects a lost pipe within the same supervisor using a fresh incarnation", async () => {
     const f = fixture({
-      recoverExecutorSession: () => ({
-        threadId: launch.threadId,
-        agentKind: launch.agentKind,
-        projectLocation: launch.projectLocation,
-        config: launch.config,
-        status: "working",
-        attention: "working",
-        canResumeWithConfig: false,
-        scrollback: "",
-        outputLength: 0,
+      recoverExecutorSession: async () => ({
+        session: {
+          threadId: launch.threadId,
+          agentKind: launch.agentKind,
+          projectLocation: launch.projectLocation,
+          config: launch.config,
+          status: "working",
+          attention: "working",
+          canResumeWithConfig: false,
+          scrollback: "",
+          outputLength: 0,
+        },
       }),
     });
     const operationId = randomUUID();
@@ -2138,7 +2162,7 @@ describe.skipIf(!sqliteAvailable)("controlled execution custody", () => {
         expect(journal.getClaim(operationId)?.state).toBe("running");
         const owners = (f.client as unknown as { controlledLaunchChildren: Map<string, unknown> })
           .controlledLaunchChildren;
-        expect(owners.get(operationId)).toBe(f.child);
+        expect(owners.get(operationId)).toEqual({ child: f.child, scopeKey: launch.threadId });
         expect(journal.isScopeRecoveryBlocked(launch.threadId)).toBe(true);
         expect(journal.isScopeBlocked(launch.threadId)).toBe(true);
         expect(dbGetThread(launch.threadId)?.status).toBe("error");
@@ -2659,7 +2683,9 @@ describe.skipIf(!sqliteAvailable)("controlled execution custody", () => {
         outcome === "not-admitted" ? "recordExecutorNotAdmitted" : "completeExecutorRetirement";
       const target = journal as unknown as Record<string, unknown>;
       const original = target[method];
-      target[method] = undefined;
+      target[method] = () => {
+        throw new Error("journal integration is unavailable");
+      };
       const operationId = randomUUID(),
         f = fixture(),
         starting = start(f.client, operationId);
@@ -3866,7 +3892,10 @@ describe.skipIf(!sqliteAvailable)("controlled execution custody", () => {
     await vi.waitFor(() => expect(f.requests).toHaveLength(2));
     (
       f.client as unknown as { controlledLaunchChildren: Map<string, unknown> }
-    ).controlledLaunchChildren.set(operationId, makeFakeChild());
+    ).controlledLaunchChildren.set(operationId, {
+      child: makeFakeChild(),
+      scopeKey: launch.threadId,
+    });
     f.reply(f.requests[1]!, cancelled(operationId, true));
     await expect(retiring).rejects.toThrow(/could not be confirmed/u);
     expect(journal.getOperation(retirementOperationId(operationId))?.state).toBe("ambiguous");
@@ -4865,6 +4894,69 @@ describe("SupervisorClient.call", () => {
     child.emit("message", { replyTo: getId(), ok: true, data: "result-value" });
     await expect(promise).resolves.toBe("result-value");
   });
+
+  it("rechecks cancellation after waiting for native launch context", async () => {
+    const started = Promise.withResolvers<void>();
+    const release = Promise.withResolvers<void>();
+    let active = true;
+    const { client, child } = makeClient({
+      prepareStartThread: async (payload) => {
+        started.resolve();
+        await release.promise;
+        return payload;
+      },
+    });
+    const calls = child.send.mock.calls.length;
+    const pending = client.call(
+      "startThread",
+      {
+        threadId: "t",
+        projectLocation: { kind: "posix", path: "/project" },
+        agentKind: "codex",
+        config: { model: "test" },
+        prompt: "Inspect",
+        initialSize: { cols: 90, rows: 30 },
+      },
+      {
+        assertLaunchCurrent: () => {
+          if (!active) throw new Error("launch cancelled");
+        },
+      },
+    );
+    await started.promise;
+    active = false;
+    release.resolve();
+    await expect(pending).rejects.toThrow("launch cancelled");
+    expect(child.send.mock.calls).toHaveLength(calls);
+  });
+
+  it.each(["startThread", "ensureThreadRunning"] as const)(
+    "holds %s before dispatch and fails closed on a rejected touch",
+    async (procedure) => {
+      const started = Promise.withResolvers<void>();
+      const touch = Promise.withResolvers<void>();
+      const { client, child } = makeClient({
+        prepareRuntimeLaunch: () => {
+          started.resolve();
+          return touch.promise;
+        },
+      });
+      const calls = child.send.mock.calls.length;
+      const request = client.call(procedure, {
+        threadId: "t",
+        projectLocation: { kind: "posix", path: "/project" },
+        agentKind: "codex",
+        config: { model: "test" },
+        prompt: "Inspect",
+        initialSize: { cols: 90, rows: 30 },
+      });
+      await started.promise;
+      expect(child.send.mock.calls).toHaveLength(calls);
+      touch.reject(new Error("touch refused"));
+      await expect(request).rejects.toThrow("touch refused");
+      expect(child.send.mock.calls).toHaveLength(calls);
+    },
+  );
 
   it.each(["startThread", "ensureThreadRunning"] as const)(
     "applies main-process start invariants to %s",

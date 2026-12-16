@@ -1,3 +1,4 @@
+import { stageTestHookBinary } from "@/supervisor/agents/plugin/testHookBinary.testFixtures";
 import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -12,6 +13,8 @@ import { installCommandCodePlugin } from "./install";
  * (the real uninstall path targets `~/.commandcode`, which a test must not
  * touch).
  */
+stageTestHookBinary();
+
 describe("installCommandCodePlugin (native staging)", () => {
   let baseDir: string;
   let ccDir: string;
@@ -28,17 +31,17 @@ describe("installCommandCodePlugin (native staging)", () => {
     rmSync(ccDir, { recursive: true, force: true });
   });
 
-  it("stages forward.mjs + runtime + wrapper and merges the three hooks", async () => {
+  it("stages the hook spec and native binary and merges the three hooks", async () => {
     const result = await installCommandCodePlugin(ctx, { globalCommandCodeDirOverride: ccDir });
     expect(result.ok).toBe(true);
     if (!result.ok) return;
 
     const dir = result.paths.pluginDir;
     expect(existsSync(join(dir, "plugin.json"))).toBe(true);
-    expect(existsSync(join(dir, "forward.mjs"))).toBe(true);
-    expect(existsSync(join(dir, "poracode-hook-runtime.mjs"))).toBe(true);
-    const wrapperName = process.platform === "win32" ? "poracode-hook.cmd" : "poracode-hook.sh";
-    expect(existsSync(join(dir, wrapperName))).toBe(true);
+    expect(existsSync(join(dir, "hook-spec.json"))).toBe(true);
+    expect(existsSync(join(dir, "poracode-hook-runtime.mjs"))).toBe(false);
+    const binaryName = process.platform === "win32" ? "poracode-hook.exe" : "poracode-hook";
+    expect(existsSync(join(dir, binaryName))).toBe(true);
 
     const doc = JSON.parse(readFileSync(join(ccDir, "settings.json"), "utf8")) as {
       hooks: Record<string, Array<{ hooks: Array<{ type: string; command: string }> }>>;
@@ -47,7 +50,7 @@ describe("installCommandCodePlugin (native staging)", () => {
       const entry = doc.hooks[ev]?.[0]?.hooks?.[0];
       expect(entry?.type).toBe("command");
       const command = entry?.command ?? "";
-      expect(command.replace(/\\/g, "/")).toContain(`agent-plugins/commandcode/${wrapperName}`);
+      expect(command.replace(/\\/g, "/")).toContain(`agent-plugins/commandcode/${binaryName}`);
       expect(command.endsWith(` ${ev}`)).toBe(true);
     }
   });

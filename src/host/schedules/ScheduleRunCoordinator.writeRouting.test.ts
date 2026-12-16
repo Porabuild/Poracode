@@ -1,35 +1,9 @@
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import type { Project, ScheduledTask, ScheduledTaskRun } from "@/shared/contracts";
 import type { SupervisorEvent } from "@/shared/ipc";
 import { defaultSharedSettings } from "@/shared/settings";
 import { ScheduleRunCoordinator, type ScheduleRunCoordinatorDeps } from "./ScheduleRunCoordinator";
 import { ScheduleRunPersistenceError } from "./types";
-
-const writer = vi.hoisted(() => {
-  const state = { ready: false, denyRouting: false };
-  const executeOp = vi.fn<(op: string, params: Record<string, unknown>) => Promise<unknown>>(
-    async () => null,
-  );
-  const tryExecute = vi.fn<
-    (
-      op: string,
-      params: Record<string, unknown>,
-    ) => Promise<{ routed: false } | { routed: true; result: unknown }>
-  >(async (op, params) => {
-    if (!state.ready || state.denyRouting) return { routed: false } as const;
-    return { routed: true as const, result: await executeOp(op, params) };
-  });
-  return { state, executeOp, tryExecute };
-});
-
-vi.mock("@/host/db/asyncWrites", async (importOriginal) => {
-  const actual = await importOriginal<typeof import("@/host/db/asyncWrites")>();
-  return {
-    ...actual,
-    isAsyncDatabaseWritesReady: () => writer.state.ready,
-    tryExecuteAsyncDatabaseOp: writer.tryExecute,
-  };
-});
 
 const project: Project = {
   id: "22222222-2222-4222-8222-222222222222",
@@ -57,14 +31,7 @@ const task: ScheduledTask = {
   updatedAt: "2026-01-01T00:00:00.000Z",
 };
 
-interface Harness {
-  coordinator: ScheduleRunCoordinator;
-  runs: Map<string, ScheduledTaskRun>;
-  insertRun: ReturnType<typeof vi.fn>;
-  updateRun: ReturnType<typeof vi.fn>;
-}
-
-function makeHarness(): Harness {
+function makeHarness() {
   const runs = new Map<string, ScheduledTaskRun>();
   const insertRun = vi.fn<ScheduleRunCoordinatorDeps["insertRun"]>((run) => {
     runs.set(run.id, run);
@@ -83,11 +50,13 @@ function makeHarness(): Harness {
   });
   const ids = ["thread-1", "run-1"];
   let idx = 0;
+  const startThread = vi.fn<ScheduleRunCoordinatorDeps["startThread"]>(async () => undefined);
+  const admitScheduleExecution = vi.fn<ScheduleRunCoordinatorDeps["admitScheduleExecution"]>();
   const coordinator = new ScheduleRunCoordinator({
     getAgentStatuses: async () => ({ fromCache: false, windows: [], wsl: [] }),
-    admitScheduleExecution: () => {},
+    admitScheduleExecution,
     getThreadRuntimeItemCursor: () => -1,
-    getThreadRuntimeItemsAfter: () => [],
+    getScheduleRunResultItems: async () => ({ summary: null, changedFiles: [] }),
     sendThreadCommand: () => true,
     ensureHomeProject: () => project,
     getProject: () => project,
@@ -98,9 +67,9 @@ function makeHarness(): Harness {
     insertRun,
     updateRun,
     newId: () => ids[idx++] ?? `id-${idx}`,
-    startThread: async () => undefined,
+    startThread,
   });
-  return { coordinator, runs, insertRun, updateRun };
+  return { coordinator, admitScheduleExecution, runs, insertRun, updateRun, startThread };
 }
 
 function flush(): Promise<void> {
@@ -117,127 +86,78 @@ function threadState(threadId: string, status: "working" | "finished"): Supervis
   };
 }
 
-beforeEach(() => {
-  writer.state.ready = false;
-  writer.state.denyRouting = false;
-  writer.executeOp.mockClear();
-  writer.tryExecute.mockClear();
-});
-
-describe("ScheduleRunCoordinator writer routing", () => {
-  it("routes the run insert and settlement update through the writer", async () => {
-    writer.state.ready = true;
-    const { coordinator, insertRun, updateRun } = makeHarness();
+describe("ScheduleRunCoordinator durable admission", () => {
+  it("awaits insert before dispatch and settlement", async () => {
+    const { coordinator, insertRun, startThread, updateRun } = makeHarness();
+    const gate = Promise.withResolvers<void>();
+    insertRun.mockReturnValueOnce(gate.promise);
     const completion = coordinator.runScheduleAsThread(task);
     await flush();
-
-    expect(writer.executeOp).toHaveBeenCalledWith(
-      "insert_schedule_run",
-      expect.objectContaining({
-        run: expect.objectContaining({
-          id: "run-1",
-          scheduleId: task.id,
-          status: "running",
-        }),
-      }),
-    );
-    expect(insertRun).not.toHaveBeenCalled();
-
-    coordinator.observeSupervisorEvent(threadState("thread-1", "working"));
-    coordinator.observeSupervisorEvent(threadState("thread-1", "finished"));
-    await expect(completion).resolves.toMatchObject({ runId: "run-1", status: "succeeded" });
-    expect(writer.executeOp).toHaveBeenCalledWith(
-      "update_schedule_run",
-      expect.objectContaining({
-        id: "run-1",
-        patch: expect.objectContaining({ status: "succeeded" }),
-      }),
-    );
-    expect(updateRun).not.toHaveBeenCalled();
-    await coordinator.dispose();
-  });
-
-  it("keeps the synchronous run ledger when no writer is ready", async () => {
-    const { coordinator, runs, insertRun, updateRun } = makeHarness();
-    const completion = coordinator.runScheduleAsThread(task);
+    expect(insertRun).toHaveBeenCalledOnce();
+    expect(startThread).not.toHaveBeenCalled();
+    gate.resolve();
     await flush();
-
-    expect(insertRun).toHaveBeenCalledWith(expect.objectContaining({ id: "run-1" }));
-    // The awaited route still confirms no writer owns the database before it
-    // falls back to the dependency.
-    expect(writer.tryExecute).toHaveBeenCalledWith(
-      "insert_schedule_run",
-      expect.objectContaining({ run: expect.objectContaining({ id: "run-1" }) }),
-    );
-
+    expect(startThread).toHaveBeenCalledOnce();
     coordinator.observeSupervisorEvent(threadState("thread-1", "working"));
     coordinator.observeSupervisorEvent(threadState("thread-1", "finished"));
-    await expect(completion).resolves.toMatchObject({ runId: "run-1", status: "succeeded" });
+    await expect(completion).resolves.toMatchObject({ status: "succeeded" });
     expect(updateRun).toHaveBeenCalledWith(
       "run-1",
       expect.objectContaining({ status: "succeeded" }),
     );
+    await coordinator.dispose();
+  });
+  it("settles through an injected in-memory ledger in isolation", async () => {
+    const { coordinator, runs, insertRun, updateRun } = makeHarness();
+    const completion = coordinator.runScheduleAsThread(task);
+    await flush();
+    expect(insertRun).toHaveBeenCalledWith(expect.objectContaining({ id: "run-1" }));
+    coordinator.observeSupervisorEvent(threadState("thread-1", "working"));
+    coordinator.observeSupervisorEvent(threadState("thread-1", "finished"));
+    await expect(completion).resolves.toMatchObject({ runId: "run-1", status: "succeeded" });
+    expect(updateRun).toHaveBeenCalledTimes(1);
     expect(runs.get("run-1")?.status).toBe("succeeded");
     await coordinator.dispose();
   });
-
-  it("keeps a failed run insert unpersisted and rejects its settlement", async () => {
-    writer.state.ready = true;
-    const { coordinator, insertRun, updateRun } = makeHarness();
-    const insertWrite = Promise.withResolvers<unknown>();
-    writer.executeOp.mockImplementation((op) =>
-      op === "insert_schedule_run" ? insertWrite.promise : Promise.resolve(null),
+  it("never dispatches a failed insert or attempts to settle its missing row", async () => {
+    const { coordinator, insertRun, startThread, updateRun } = makeHarness();
+    insertRun.mockRejectedValueOnce(new Error("refused"));
+    await expect(coordinator.runScheduleAsThread(task)).rejects.toBeInstanceOf(
+      ScheduleRunPersistenceError,
     );
-
-    const completion = coordinator.runScheduleAsThread(task);
-    const rejection = completion.then(
-      () => null,
-      (error: unknown) => error,
-    );
-    await flush();
-    const pending = (
-      coordinator as unknown as {
-        pendingByRunId: Map<string, { persisted: boolean }>;
-      }
-    ).pendingByRunId.get("run-1");
-    expect(pending?.persisted).toBe(false);
-    expect(insertRun).not.toHaveBeenCalled();
-
-    coordinator.observeSupervisorEvent(threadState("thread-1", "working"));
-    coordinator.observeSupervisorEvent(threadState("thread-1", "finished"));
-    await flush();
-    // The settlement update must wait for the insert instead of committing a
-    // result for a run row that does not exist.
-    expect(writer.executeOp).not.toHaveBeenCalledWith(
-      "update_schedule_run",
-      expect.objectContaining({
-        id: "run-1",
-        patch: expect.objectContaining({ status: "succeeded" }),
-      }),
-    );
-
-    insertWrite.reject(new Error("fixture insert failed"));
-    await expect(rejection).resolves.toBeInstanceOf(ScheduleRunPersistenceError);
-    expect(pending?.persisted).toBe(false);
+    expect(startThread).not.toHaveBeenCalled();
     expect(updateRun).not.toHaveBeenCalled();
+    expect(insertRun).toHaveBeenCalledOnce();
+    await coordinator.dispose();
+  });
+  it("checks for edits during the native insert before launching", async () => {
+    const { coordinator, insertRun, startThread, updateRun, admitScheduleExecution } =
+      makeHarness();
+    const gate = Promise.withResolvers<void>();
+    insertRun.mockReturnValueOnce(gate.promise);
+    const completion = coordinator.runScheduleAsThread(task);
+    await flush();
+    expect(insertRun).toHaveBeenCalledOnce();
+    admitScheduleExecution.mockImplementation(() => {
+      throw new Error("edited during insert");
+    });
+    gate.resolve();
+    await expect(completion).resolves.toMatchObject({ status: "failed" });
+    expect(startThread).not.toHaveBeenCalled();
+    expect(updateRun).toHaveBeenCalledWith("run-1", expect.objectContaining({ status: "failed" }));
+    await coordinator.dispose();
   });
 
-  it("falls back to the dependency when the writer declines the insert", async () => {
-    writer.state.ready = true;
-    writer.state.denyRouting = true;
-    const { coordinator, insertRun, updateRun } = makeHarness();
+  it("joins a pending receipt on cancellation and never dispatches", async () => {
+    const { coordinator, insertRun, startThread, updateRun } = makeHarness();
+    const gate = Promise.withResolvers<void>();
+    insertRun.mockReturnValueOnce(gate.promise);
     const completion = coordinator.runScheduleAsThread(task);
     await flush();
-
-    expect(writer.tryExecute).toHaveBeenCalledWith(
-      "insert_schedule_run",
-      expect.objectContaining({ run: expect.objectContaining({ id: "run-1" }) }),
-    );
-    expect(insertRun).toHaveBeenCalledTimes(1);
-
-    coordinator.observeSupervisorEvent(threadState("thread-1", "working"));
-    coordinator.observeSupervisorEvent(threadState("thread-1", "finished"));
-    await expect(completion).resolves.toMatchObject({ runId: "run-1" });
+    expect(coordinator.cancelRun("run-1")).toBe(true);
+    gate.resolve();
+    await expect(completion).resolves.toMatchObject({ status: "cancelled" });
+    expect(startThread).not.toHaveBeenCalled();
     expect(updateRun).toHaveBeenCalledTimes(1);
     await coordinator.dispose();
   });

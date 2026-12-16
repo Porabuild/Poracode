@@ -21,7 +21,7 @@ import {
   SHADOW_DATABASE_FILE,
   SHADOW_MANIFEST_FILE,
 } from "./manifest";
-import { dbAppendThreadTerminalOutput } from "../terminalScrollback";
+import { dbAppendThreadTerminalOutput } from "@/host/db/terminalScrollback.testFixtures";
 
 type SqliteDatabase = InstanceType<typeof Database>;
 

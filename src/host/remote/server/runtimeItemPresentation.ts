@@ -1,3 +1,4 @@
+import { readDatabaseAsync } from "@/host/db/asyncReads";
 import {
   presentRuntimeCommand,
   presentRuntimeMcpTool,
@@ -5,8 +6,6 @@ import {
   presentRuntimeWorkflowView,
   presentRuntimeToolBody,
 } from "./runtimeItemPresentationProjection";
-import { dbGetThread } from "@/host/db/projectsThreads";
-import { dbReadRuntimePresentationSource } from "@/host/db/runtimePresentationReads";
 import {
   runtimeItemPresentationRequestSchema,
   runtimeItemPresentationResponseSchema,
@@ -22,16 +21,13 @@ import {
   flushHistoryFenceOrThrow,
   mapHistoryPersistenceRefusal,
 } from "./historyReadFence";
-import { readRuntimeFence } from "@/host/db/runtimePersistenceRuntime";
+import { readRuntimeFenceAsync } from "@/host/db/runtimePersistenceRuntime";
 import { readRuntimeHistoryNoticeForRead } from "./runtimeHistoryNoticeGate";
 import { parseHistoryReadNegotiation } from "./historyReadNegotiation";
 import { measureCatalogBody, catalogSizesFit } from "./catalogPageBudget";
 import { readJsonBody } from "./requestBody";
 import { requirePathParam, type HttpRouteCall } from "./httpRouteHandlers.shared";
 import { writeBoundedHistoryResponse } from "./historyReadHandlers";
-
-const MAX_SOURCE_BYTES = 4 * 1024 * 1024;
-const MAX_BATCH_SOURCE_BYTES = 16 * 1024 * 1024;
 
 export async function handleRuntimeItemPresentations(call: HttpRouteCall): Promise<void> {
   const request = runtimeItemPresentationRequestSchema.parse(await readJsonBody(call.req));
@@ -43,7 +39,7 @@ export async function handleRuntimeItemPresentations(call: HttpRouteCall): Promi
     );
   await writeBoundedHistoryResponse(call, async () => {
     const threadId = requirePathParam(call.params, "threadId");
-    if (!dbGetThread(threadId))
+    if (!(await readDatabaseAsync("thread", [threadId])))
       throw new RemoteHttpError("thread_not_found", "Thread not found.", 404);
     const url = new URL(call.url);
     url.searchParams.set("reads", "bounded-v1");
@@ -57,29 +53,27 @@ export async function handleRuntimeItemPresentations(call: HttpRouteCall): Promi
     const fence = beginRuntimeFence(threadId);
     await flushHistoryFenceOrThrow(threadId, fence);
     try {
-      return readRuntimeFence(fence, () => {
+      return await readRuntimeFenceAsync(fence, async () => {
         readRuntimeHistoryNoticeForRead(call.ctx, threadId, negotiation.noticesDeclared);
-        let remaining = MAX_BATCH_SOURCE_BYTES;
+        const sources = await readDatabaseAsync("presentationSources", [
+          threadId,
+          request.items.map((item) => item.itemId),
+          request.version === 1,
+        ]);
+        if (sources.length !== request.items.length)
+          throw new Error("Incomplete native presentation batch.");
         const items = request.items.map(
-          ({
-            itemId,
-            inputDigest,
-          }):
+          (
+            { itemId, inputDigest },
+            index,
+          ):
             | RuntimeItemPresentationEntry
             | RuntimeToolPresentationEntry
             | RuntimeWorkflowPresentationEntry
             | RuntimeWorkflowViewEntry
             | RuntimeToolBodyEntry => {
-            const source = dbReadRuntimePresentationSource(
-              threadId,
-              itemId,
-              Math.min(MAX_SOURCE_BYTES, remaining),
-              request.version === 1
-                ? ["command_execution"]
-                : ["tool_call", "dynamic_tool_call", "mcp_tool_call"],
-            );
+            const source = sources[index]!;
             if (source.status === "unavailable") return { ...source, itemId };
-            remaining -= source.sourceBytes;
             return (
               request.version === 1
                 ? presentRuntimeCommand

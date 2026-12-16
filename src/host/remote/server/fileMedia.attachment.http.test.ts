@@ -2,17 +2,27 @@ import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { ProjectLocation } from "@/shared/contracts";
-import { dbGetProjects, dbGetThreads } from "@/host/db";
+import { dbGetProjects, dbGetThreads } from "@/host/db/projectsThreads.testFixtures";
+import { ManagedListener } from "../managedListener";
+import { useNativeRemoteProfile as createNativeRemoteProfile } from "../nativeRemoteProfile.testFixtures";
+import { RemoteAccessServer as FixtureRemoteAccessServer } from "../RemoteAccessServer.testFixtures";
+import { RemoteAuthStore } from "../auth.testFixtures";
 import { RemoteDesktopClient } from "@/shared/remote/client";
 import { RemoteEnvironmentClient } from "@/shared/remote/clientEnvironments";
 import {
-  startChildHost,
+  baseOptions,
+  exchangeToken,
   startParentHost,
   type ChildHostHandle,
 } from "../environments/environmentProxyTestFixtures";
 import type { CleanupRegistry } from "../portForward/testFixtures";
 import { fileMediaGrants } from "./fileMedia";
-import { PLAYBACK_GRANT_TTL_MS } from "./playbackGrants";
+import { PLAYBACK_GRANT_TTL_MS } from "./playbackGrants.testFixtures";
+
+vi.mock("@/host/db/asyncReads", async (original) => ({
+  ...(await original<typeof import("@/host/db/asyncReads")>()),
+  readDatabaseAsync: (await import("./snapshotReads.testFixtures")).readFixtureDatabaseAsync,
+}));
 
 vi.mock("@/host/db", () => ({
   addRuntimePersistenceHealthListener: vi.fn<(...args: unknown[]) => () => void>(() => () => {}),
@@ -21,12 +31,34 @@ vi.mock("@/host/db", () => ({
   dbGetThread: vi.fn<(...args: unknown[]) => unknown>(() => null),
   dbGetProject: vi.fn<(...args: unknown[]) => unknown>(() => null),
 }));
+vi.mock("@/host/db/projectsThreads.testFixtures", async () => import("@/host/db"));
 
 const cleanup: CleanupRegistry = [];
 let root: string;
 let location: ProjectLocation;
+const nativeProfile = createNativeRemoteProfile();
 const zipBytes = Buffer.from([0x50, 0x4b, 0x03, 0x04, 0x14, 0x00, 0xde, 0xad, 0xbe, 0xef]);
 const pdfBytes = Buffer.from("%PDF-1.7 binary-bytes");
+
+async function startChildHost(registrations: CleanupRegistry): Promise<ChildHostHandle> {
+  const identity = { desktopId: "child-desktop", label: "Child" };
+  const authStore = new RemoteAuthStore();
+  const server = new FixtureRemoteAccessServer(
+    baseOptions({ identity, authStore, listener: new ManagedListener(nativeProfile()), tls: null }),
+  );
+  registrations.push(async () => server.dispose());
+  const info = await server.start();
+  const accessToken = await exchangeToken(server);
+  return {
+    server,
+    info,
+    accessToken,
+    desktopId: identity.desktopId,
+    port: Number(new URL(info.httpBaseUrl).port),
+    authStore,
+  };
+}
+
 beforeEach(() => {
   mkdirSync("tmp/file-downloads", { recursive: true });
   root = mkdtempSync("tmp/file-downloads/media-");
@@ -209,15 +241,15 @@ describe("attachment file downloads", () => {
     const host = await startChildHost(cleanup);
     const source = await client(host).createMediaSource(download("release.zip"));
     const store = fileMediaGrants(host.authStore);
-    const grant = store.read(source.ticket);
-    const releaseHold = store.hold(source.ticket); // an in-flight stream's pin
+    const grant = await store.read(source.ticket);
+    const releaseHold = await store.hold(source.ticket); // an in-flight stream's pin
     const pastAdmission = Date.now() + PLAYBACK_GRANT_TTL_MS + 60_000;
     const spy = vi.spyOn(Date, "now").mockReturnValue(pastAdmission);
     try {
       // Admission is closed but the held transfer's signal stays live.
       expect(grant.signal.aborted).toBe(false);
       expect((await fetch(source.url)).status).toBe(401);
-      expect(() => store.read(source.ticket)).toThrow("expired");
+      await expect(store.read(source.ticket)).rejects.toThrow("expired");
       expect(grant.signal.aborted).toBe(false);
       releaseHold();
       releaseHold(); // idempotent
@@ -233,8 +265,8 @@ describe("attachment file downloads", () => {
     const store = fileMediaGrants(host.authStore);
     for (const mode of ["release", "revoke"] as const) {
       const source = await client(host).createMediaSource(download("release.zip"));
-      const grant = store.read(source.ticket);
-      const releaseHold = store.hold(source.ticket);
+      const grant = await store.read(source.ticket);
+      const releaseHold = await store.hold(source.ticket);
       const sessionId = grant.sessionId;
       const spy = vi
         .spyOn(Date, "now")

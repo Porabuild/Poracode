@@ -1,3 +1,4 @@
+import "@/host/db/nativeReads.testFixtures";
 import { existsSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -10,21 +11,21 @@ import {
   type ClosedDatabaseTemplate,
 } from "./migratedDatabase.testFixtures";
 import {
-  dbDeleteProject,
   dbGetProjects,
   dbGetState,
   dbGetThread,
   dbGetThreads,
-  dbRetargetThread,
-  dbSetState,
-  dbUpsertProject,
-  dbUpsertThread,
-} from "./projectsThreads";
+} from "./projectsThreads.testFixtures";
+import { dbSetState } from "./appState.testFixtures";
+import { dbRetargetThread, dbUpsertThread } from "./threadWrites.testFixtures";
+import { dbDeleteProject, dbUpsertProject } from "./projectWrites.testFixtures";
 import { dbApplyThreadRuntimeEvents, dbGetThreadRuntimeItems } from "./runtimeItems";
-import { dbSyncAll, dbSyncChanges } from "./sync";
+import { dbSyncAll, dbSyncChanges } from "./sync.testFixtures";
+import { startManagedDatabase, closeAsyncDatabaseWrites } from "./asyncWrites";
+import { resolveHostDbWriterBinary } from "./rustWriter";
 import { callDatabaseRpc } from "./databaseRpc";
-import { dbGetProjectNotes, dbSetProjectNotes } from "./notes";
-import { dbGetPrWatch, dbGetPrWatches, dbUpsertPrWatch } from "./prWatches";
+import { dbGetProjectNotes, dbSetProjectNotes } from "./notes.testFixtures";
+import { dbGetPrWatch, dbGetPrWatches, dbUpsertPrWatch } from "./prWatches.testFixtures";
 
 const serverNativeBinding = join(process.cwd(), "dist", "server-native", "better_sqlite3.node");
 let nativeBindingEnv: string | undefined;
@@ -457,7 +458,17 @@ describe.skipIf(!sqliteAvailable)("dbSyncAll thread ownership", () => {
           viewJson: "{}",
         });
       } else {
-        await callDatabaseRpc({ name: "dbUpsertThread", payload: stale });
+        const path = join(dir, "state.sqlite");
+        await startManagedDatabase(path, resolveHostDbWriterBinary(), [
+          "--serve",
+          "--database",
+          path,
+        ]);
+        try {
+          await callDatabaseRpc({ name: "dbUpsertThread", payload: stale });
+        } finally {
+          await closeAsyncDatabaseWrites();
+        }
       }
 
       expect(dbGetThread(old.id)).toMatchObject({ ...target, title: stale.title });

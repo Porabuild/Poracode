@@ -111,8 +111,8 @@ function createHarness(initialThreads: Thread[] = [makeThread()], autoMarkDoneOn
   const gitPull = vi.fn<() => Promise<void>>().mockResolvedValue(undefined);
   const refreshProjectAfterSync = vi.fn<() => Promise<void>>().mockResolvedValue(undefined);
   const closeThreadConfirmed = vi.fn<() => Promise<boolean>>().mockResolvedValue(true);
-  const markThreadDoneInDb = vi.fn<(threadId: string, doneAt: string) => boolean>(
-    (threadId, doneAt) => {
+  const markThreadDoneInDb = vi.fn<(threadId: string, doneAt: string) => Promise<boolean>>(
+    async (threadId, doneAt) => {
       const existing = threads.get(threadId);
       if (!existing || existing.done) return false;
       threads.set(threadId, { ...existing, done: true, doneAt, starred: false });
@@ -402,7 +402,7 @@ describe("PrMergeLifecycleService", () => {
 
   it("does not broadcast or mirror set-done when the database row did not change", async () => {
     const h = createHarness();
-    h.markThreadDoneInDb.mockReturnValue(false);
+    h.markThreadDoneInDb.mockResolvedValue(false);
 
     h.service.handlePrMerged(makeWatch());
     await vi.waitFor(() => expect(h.markThreadDoneInDb).toHaveBeenCalledOnce());

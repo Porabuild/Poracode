@@ -1,8 +1,4 @@
-import {
-  type AgentEventEnvelope,
-  type AgentEventStateChange,
-  intentToState,
-} from "@/shared/contracts";
+import { type AgentEventEnvelope, type AgentEventStateChange } from "@/shared/contracts";
 import { hookDebugRouted } from "./hookDebug";
 import type { SessionRuntime } from "./sessionTypes";
 
@@ -36,12 +32,11 @@ export interface AgentEventApplyHooks {
 /**
  * Provider-agnostic dispatcher: every accepted envelope from `HookIngress`
  * goes through here, gets resolved to a `SessionRuntime` by routing key, and
- * the universal `intent` is mapped to `(ThreadStatus, ThreadAttention)`. The
- * map lives in `@/shared/contracts/agentEvent` so plugins can never disagree
- * about what `session.turn_started` means across agents.
+ * applies the state transition already validated and computed by native host.
  */
 export function dispatchAgentEvent(
   envelope: AgentEventEnvelope,
+  change: AgentEventStateChange | null,
   hooks: AgentEventApplyHooks,
 ): void {
   const session = hooks.lookupSession({
@@ -59,7 +54,6 @@ export function dispatchAgentEvent(
   session.hasCliHookPluginActivity = true;
   session.lastCliHookPluginActivityAt = envelope.ts || Date.now();
 
-  const change = intentToState(envelope.intent);
   if (!change) {
     hookDebugRouted(session.threadId, envelope.intent, null);
     hooks.onRoutedEvent?.(session, envelope);

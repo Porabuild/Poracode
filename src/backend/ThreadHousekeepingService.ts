@@ -1,9 +1,4 @@
-import {
-  dbArchiveDoneThreads,
-  dbIsThreadPurgeEligible,
-  dbReclaimDeletedThreadSpace,
-  dbSelectPurgeCandidateThreadIds,
-} from "@/host/db";
+import { managedThreadHousekeeping } from "@/host/db/nativeThreadHousekeeping";
 import { readPersistedExperiments } from "@/host/remote/experimentOwnership";
 
 /**
@@ -14,8 +9,8 @@ import { readPersistedExperiments } from "@/host/remote/experimentOwnership";
  *   {@link ARCHIVED_THREAD_PURGE_AFTER_DAYS}, autoarchive uses the configured
  *   `autoArchiveDoneAfterDays` (0 disables it), and the exact predicates
  *   (`COALESCE(done_at, updated_at)` / `COALESCE(archived_at, updated_at)`,
- *   starring excludes archiving) live in `@/host/db/threadHousekeeping`.
- * - **Custody, not raw DELETE**: deletion goes through `dbDeleteThread`, which
+ *   starring excludes archiving) are checked under the native writer lock.
+ * - **Custody**: deletion goes through the reviewed thread delete, which
  *   refuses while a compound checkpoint revert is running, discards the
  *   thread's runtime writes, and forgets its gap/ownership markers. A refused
  *   row is skipped; the sweep continues with the next candidate.
@@ -92,8 +87,6 @@ export interface ThreadHousekeepingDependencies {
   /** Close the live runtime and report confirmed retirement (never throws for
    * a merely unconfirmed kill; a rejection means the close itself failed). */
   closeThreadConfirmed(threadId: string): Promise<boolean>;
-  /** Custody delete (`dbDeleteThread`); throws on a running revert. */
-  deleteThread(threadId: string): void;
   publishThreadsChanged(threadIds: readonly string[]): void;
   reportError?(error: unknown): void;
 }
@@ -102,24 +95,32 @@ function daysAgo(now: string, days: number): string {
   return new Date(Date.parse(now) - days * 24 * 60 * 60 * 1000).toISOString();
 }
 
-/** Candidate thread ids of every persisted experiment; null when unreadable. */
-function readProtectedThreadIds(
+type ManagedStorage = ReturnType<typeof managedThreadHousekeeping>;
+
+// Validate the exact experiment snapshot Rust will recheck when committing.
+async function inspect(
   dependencies: ThreadHousekeepingDependencies,
-): ReadonlySet<string> | null {
+  storage: ManagedStorage,
+  candidate?: { threadId: string; cutoff: string },
+) {
   try {
-    return new Set(
-      readPersistedExperiments().flatMap((experiment) =>
-        experiment.candidates.map((candidate) => candidate.threadId),
+    const snapshot = await storage.inspect(candidate?.threadId, candidate?.cutoff);
+    const experiments = readPersistedExperiments(() => snapshot.raw);
+    return {
+      snapshot,
+      protectedIds: new Set(
+        experiments.flatMap((experiment) => experiment.candidates.map((c) => c.threadId)),
       ),
-    );
+    };
   } catch (error) {
-    dependencies.reportError?.(error);
+    if (!dependencies.isCancelled?.()) dependencies.reportError?.(error);
     return null;
   }
 }
 
 async function purgeOne(
   dependencies: ThreadHousekeepingDependencies,
+  storage: ManagedStorage,
   threadId: string,
   cutoff: string,
 ): Promise<"purged" | ThreadHousekeepingSkipReason> {
@@ -131,10 +132,11 @@ async function purgeOne(
       if (dependencies.isCancelled?.()) return "cancelled";
       // Ownership and eligibility are re-read under the per-thread lock, before
       // and after the close await: a concurrent write always wins.
-      const protectedBefore = readProtectedThreadIds(dependencies);
-      if (protectedBefore === null) return "ownership_unavailable";
-      if (protectedBefore.has(threadId)) return "experiment_owned";
-      if (!dbIsThreadPurgeEligible(threadId, cutoff)) return "predicate_changed";
+      const before = await inspect(dependencies, storage, { threadId, cutoff });
+      if (dependencies.isCancelled?.()) return "cancelled";
+      if (!before) return "ownership_unavailable";
+      if (before.protectedIds.has(threadId)) return "experiment_owned";
+      if (before.snapshot.identity === null) return "predicate_changed";
 
       let confirmed: boolean;
       try {
@@ -148,14 +150,16 @@ async function purgeOne(
       if (dependencies.isCancelled?.()) return "cancelled";
       if (!confirmed) return "retirement_unconfirmed";
 
-      const protectedAfter = readProtectedThreadIds(dependencies);
-      if (protectedAfter === null) return "ownership_unavailable";
-      if (protectedAfter.has(threadId)) return "experiment_owned";
-      if (!dbIsThreadPurgeEligible(threadId, cutoff)) return "predicate_changed";
+      const after = await inspect(dependencies, storage, { threadId, cutoff });
+      if (dependencies.isCancelled?.()) return "cancelled";
+      if (!after) return "ownership_unavailable";
+      if (after.protectedIds.has(threadId)) return "experiment_owned";
+      if (after.snapshot.identity !== before.snapshot.identity) return "predicate_changed";
 
       try {
-        dependencies.deleteThread(threadId);
+        await storage.purge(threadId, cutoff, after.snapshot.revision, after.snapshot.identity);
       } catch (error) {
+        if (dependencies.isCancelled?.()) return "cancelled";
         // Per-row isolation: a running checkpoint revert (or any other refused
         // delete) skips this row and never kills the sweep.
         dependencies.reportError?.(error);
@@ -192,34 +196,35 @@ export async function runThreadHousekeeping(
     };
   }
   const now = dependencies.now();
-  const protectedIds = readProtectedThreadIds(dependencies);
-  if (protectedIds === null) {
+  const storage = managedThreadHousekeeping(cancelled);
+  const initial = await inspect(dependencies, storage);
+  if (!initial || cancelled()) {
     return {
       archivedThreadIds: [],
       purgedThreadIds: [],
       skipped: [],
-      experimentStateUnavailable: true,
-      cancelled: false,
+      experimentStateUnavailable: !initial && !cancelled(),
+      cancelled: cancelled(),
     };
   }
 
+  const { protectedIds, snapshot } = initial;
   const archivedThreadIds: string[] = [];
   const autoArchiveDoneAfterDays = dependencies.getAutoArchiveDoneAfterDays();
   if (autoArchiveDoneAfterDays > 0) {
-    archivedThreadIds.push(
-      ...dbArchiveDoneThreads({
-        now,
-        cutoff: daysAgo(now, autoArchiveDoneAfterDays),
-        excludeThreadIds: [...protectedIds],
-      }),
-    );
+    const input = {
+      now,
+      cutoff: daysAgo(now, autoArchiveDoneAfterDays),
+    };
+    archivedThreadIds.push(...(await storage.archive(input, snapshot.revision)));
   }
 
   const purgeCutoff = daysAgo(now, ARCHIVED_THREAD_PURGE_AFTER_DAYS);
   const purgedThreadIds: string[] = [];
   const skipped: ThreadHousekeepingSkip[] = [];
   if (!cancelled()) {
-    for (const threadId of dbSelectPurgeCandidateThreadIds(purgeCutoff)) {
+    const candidates = await storage.candidates(purgeCutoff);
+    for (const threadId of candidates) {
       // Cancellation before every candidate read/retirement: a disposal that
       // started mid-sweep must never touch the database again.
       if (cancelled()) break;
@@ -227,24 +232,20 @@ export async function runThreadHousekeeping(
         skipped.push({ threadId, reason: "experiment_owned" });
         continue;
       }
-      if (!dbIsThreadPurgeEligible(threadId, purgeCutoff)) {
-        skipped.push({ threadId, reason: "predicate_changed" });
-        continue;
-      }
-      const outcome = await purgeOne(dependencies, threadId, purgeCutoff);
+      const outcome = await purgeOne(dependencies, storage, threadId, purgeCutoff);
       if (outcome === "purged") purgedThreadIds.push(threadId);
       else skipped.push({ threadId, reason: outcome });
     }
   }
 
-  const wasCancelled = cancelled();
-  if (purgedThreadIds.length > 0 && !wasCancelled) {
+  if (purgedThreadIds.length > 0 && !cancelled()) {
     try {
-      dbReclaimDeletedThreadSpace();
+      await storage.reclaim();
     } catch (error) {
       dependencies.reportError?.(error);
     }
   }
+  const wasCancelled = cancelled();
   const changedThreadIds = [...archivedThreadIds, ...purgedThreadIds];
   if (changedThreadIds.length > 0 && !wasCancelled) {
     try {

@@ -296,14 +296,22 @@ it("natively scrolls an unwrapped fence right then left from its focusable regio
   const recordTrustedKey = (event: KeyboardEvent) => {
     if (event.isTrusted && event.key.startsWith("Arrow")) trustedKeys.push(event.key);
   };
+  // Arrow scrolling animates. A positive first frame is not the destination,
+  // and Chromium can coalesce the opposite key into the unfinished scroll.
+  const onScrollEnd = vi.fn<() => void>();
   viewport.addEventListener("keydown", recordTrustedKey);
+  viewport.addEventListener("scrollend", onScrollEnd);
   try {
     await userEvent.keyboard("{ArrowRight}");
-    await vi.waitFor(() => expect(viewport.scrollLeft).toBeGreaterThan(0));
+    await vi.waitFor(() => expect(onScrollEnd).toHaveBeenCalledOnce());
     const scrolledRight = viewport.scrollLeft;
+    expect(scrolledRight).toBeGreaterThan(0);
+    onScrollEnd.mockClear();
     await userEvent.keyboard("{ArrowLeft}");
-    await vi.waitFor(() => expect(viewport.scrollLeft).toBeLessThan(scrolledRight));
+    await vi.waitFor(() => expect(onScrollEnd).toHaveBeenCalledOnce());
+    expect(viewport.scrollLeft).toBeLessThan(scrolledRight);
   } finally {
+    viewport.removeEventListener("scrollend", onScrollEnd);
     viewport.removeEventListener("keydown", recordTrustedKey);
   }
   expect(trustedKeys).toEqual(["ArrowRight", "ArrowLeft"]);

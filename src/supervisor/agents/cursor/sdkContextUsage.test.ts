@@ -3,29 +3,12 @@ import { join } from "node:path";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { cursorSdkStateRoot, readCursorSdkContextUsage } from "./sdkContextUsage";
 
-const fakeStores = new Map<
-  string,
-  { agents: Map<string, string>; blobs: Map<string, Uint8Array> }
->();
+const fakeCheckpoints = new Map<string, string>();
 
 vi.mock("../../runtime/sqliteRead", () => ({
-  withReadonlyDb: async (dbPath: string, fn: (db: unknown) => unknown) => {
-    const store = fakeStores.get(dbPath);
-    if (!store) return undefined;
-    return fn({
-      prepare(sql: string) {
-        return {
-          get(param: unknown) {
-            if (sql.includes("FROM agents")) {
-              const ref = store.agents.get(String(param));
-              return ref === undefined ? undefined : { latest_checkpoint_ref_json: ref };
-            }
-            const data = store.blobs.get(String(param));
-            return data === undefined ? undefined : { data };
-          },
-        };
-      },
-    });
+  readProviderStore: async (request: { kind: string; path: string; agentId: string }) => {
+    if (request.kind !== "cursorCheckpoint") return undefined;
+    return fakeCheckpoints.get(`${request.path}\0${request.agentId}`);
   },
 }));
 
@@ -64,18 +47,8 @@ function conversationStateBlob(used: number, max: number, categories: Buffer[]):
 
 const AGENT_ID = "agent-12345678-9abc-def0-1234-56789abcdef0";
 
-function installStore(stateRoot: string, blob: Uint8Array): string {
-  const blobId = createHash("sha256").update(blob).digest("hex");
-  fakeStores.set(join(stateRoot, "index.db"), {
-    agents: new Map([[AGENT_ID, JSON.stringify({ blobId, storeKind: "local-agent-store" })]]),
-    blobs: new Map(),
-  });
-  const agentDir = `agent-${createHash("sha256").update(AGENT_ID).digest("hex")}`;
-  fakeStores.set(join(stateRoot, "agents", agentDir, "store.db"), {
-    agents: new Map(),
-    blobs: new Map([[blobId, blob]]),
-  });
-  return blobId;
+function installStore(stateRoot: string, blob: Uint8Array): void {
+  fakeCheckpoints.set(`${stateRoot}\0${AGENT_ID}`, Buffer.from(blob).toString("base64"));
 }
 
 describe("cursorSdkStateRoot", () => {
@@ -96,7 +69,7 @@ describe("cursorSdkStateRoot", () => {
 
 describe("readCursorSdkContextUsage", () => {
   beforeEach(() => {
-    fakeStores.clear();
+    fakeCheckpoints.clear();
   });
 
   it("decodes token details and categories from the checkpoint blob", async () => {

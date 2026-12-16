@@ -1,3 +1,5 @@
+import { startNativeTestWriter } from "@/host/db/nativeWriter.testFixtures";
+import { closeAsyncDatabaseWrites } from "@/host/db/asyncWrites";
 import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -14,21 +16,17 @@ import {
 import {
   dbAdmitPrWatchExecution,
   dbReadPrWatchExecutionSnapshot,
-} from "@/host/db/prWatchExecutionAdmission";
-import type { PrWatchRuntimePatch } from "@/host/db/prWatches";
+} from "@/host/db/prWatchExecutionAdmission.testFixtures";
+import type { PrWatchRuntimePatch } from "@/host/db/watchProjection";
 import {
   dbDeletePrWatch,
   dbGetPrWatch,
   dbGetPrWatches,
   dbPatchPrWatchRuntime,
   dbUpsertPrWatch,
-} from "@/host/db/prWatches";
-import {
-  dbGetProject,
-  dbGetThread,
-  dbUpdateProject,
-  dbUpsertProject,
-} from "@/host/db/projectsThreads";
+} from "@/host/db/prWatches.testFixtures";
+import { dbGetProject, dbGetThread } from "@/host/db/projectsThreads.testFixtures";
+import { dbUpdateProject, dbUpsertProject } from "@/host/db/projectWrites.testFixtures";
 import { buildSharedAppControlsIngressDeps } from "@/host/app-controls/ingressDeps";
 import { closeDatabase, getSqlite, initDatabase } from "@/host/db/connection";
 import { nativeBindingEnv, sqliteAvailable } from "@/host/db/runtimeItems.testFixtures";
@@ -42,6 +40,7 @@ import {
   type PrWatchServiceOptions,
   type PrWatchStore,
 } from "./PrWatchService";
+import { testPrWatchSignalEvaluator } from "./prWatchSignals.testFixtures";
 
 const project: Project = {
   id: "project-1",
@@ -228,6 +227,7 @@ function setup(
     }));
   const service = new PrWatchService({
     store,
+    signalEvaluator: testPrWatchSignalEvaluator,
     getProject: () => project,
     getPrReviewThreads: async () => [],
     getMergeMethod: () => "squash",
@@ -255,6 +255,25 @@ function setup(
 }
 
 describe("PrWatchService", () => {
+  it("cannot poll, merge or launch from a refused watch save", async () => {
+    const initial = watch({ watchEnabled: false });
+    const store = memoryStore(initial);
+    const gate = Promise.withResolvers<void>();
+    store.pending = () => gate.promise;
+    const getPrForBranch = vi.fn<PrWatchServiceOptions["getPrForBranch"]>(async () => pr);
+    const { service, createThread, mergePr } = setup(initial, { store, getPrForBranch });
+    const save = service.upsert({ ...initial, watchEnabled: true, autoMerge: true });
+    const tick = service.tick();
+    expect(getPrForBranch).not.toHaveBeenCalled();
+    gate.reject(new Error("watch save refused"));
+    await expect(save).rejects.toThrow("watch save refused");
+    await tick;
+    expect(getPrForBranch).not.toHaveBeenCalled();
+    expect(createThread.calls).toEqual([]);
+    expect(mergePr.calls).toEqual([]);
+    await service.dispose();
+  });
+
   it("only re-arms a legacy watch after resolving its explicit public scope", async () => {
     const initial = watch();
     delete initial.reviewScope;
@@ -317,7 +336,9 @@ describe("PrWatchService", () => {
       expect(store.get(project.id, 42)?.lastError).toContain(
         kind === "legacy" ? "no source scope" : "unsupported source-scope version",
       );
-      expect(() => service.upsert({ ...initial, watchEnabled: true })).toThrow(/source.scope/);
+      await expect(service.upsert({ ...initial, watchEnabled: true })).rejects.toThrow(
+        /source.scope/,
+      );
       await service.dispose();
     },
   );
@@ -466,7 +487,7 @@ describe("PrWatchService", () => {
     const { service, store } = setup(watch({ watchEnabled: false, autoMerge: true }), { mergePr });
     const pending = service.tick();
     await entered.promise;
-    service.syncAgent({
+    await service.syncAgent({
       projectId: project.id,
       agentKind: "qwen",
       config: { model: "other-model" },
@@ -556,8 +577,8 @@ describe("PrWatchService", () => {
     }
     expect(getPrForBranch).toHaveBeenCalledOnce();
     expect(() => service.get(project.id, pr.number)).toThrow("shutting down");
-    expect(() => service.upsert(watch())).toThrow("shutting down");
-    expect(() => service.delete(project.id, pr.number)).toThrow("shutting down");
+    await expect(service.upsert(watch())).rejects.toThrow("shutting down");
+    await expect(service.delete(project.id, pr.number)).rejects.toThrow("shutting down");
   });
 
   it("joins an already admitted merge without publishing a late observation or database delete", async () => {
@@ -710,7 +731,7 @@ describe("PrWatchService", () => {
       { getPrForBranch: async () => behindPr },
     );
     await service.tick();
-    service.syncAgent({
+    await service.syncAgent({
       projectId: project.id,
       agentKind: "test-agent",
       config: { model: "updated" },
@@ -719,7 +740,7 @@ describe("PrWatchService", () => {
     expect(createThread.calls).toEqual([]);
     expect(mergePr.calls).toEqual([]);
     expect(store.get(project.id, 42)?.blockedReason).toBe("duplicate-project-watches");
-    service.upsert(watch());
+    await service.upsert(watch());
     await vi.waitFor(() => expect(createThread.calls).toHaveLength(1));
     expect(store.get(project.id, 42)?.blockedReason).toBeNull();
   });
@@ -1406,7 +1427,7 @@ describe("PrWatchService", () => {
   it("repoints every watch at the app's current helper agent", async () => {
     const { service, store } = setup(watch({ agentKind: "grok", config: { model: "grok-4.5" } }));
 
-    service.syncAgent({
+    await service.syncAgent({
       projectId: project.id,
       agentKind: "qwen",
       config: { model: "qwen3.8-max" },
@@ -1418,20 +1439,22 @@ describe("PrWatchService", () => {
     });
   });
 
-  it("keeps the saved runtime on same-provider edits and implicit syncs", () => {
+  it("keeps the saved runtime on same-provider edits and implicit syncs", async () => {
     const config = { model: "shared", runtimeVariant: "sdk" };
     const { service, store } = setup(watch({ agentKind: "grok", config }));
     const save = vi.spyOn(store, "upsert");
     const helper = { projectId: project.id, agentKind: "grok", config: { model: "shared" } };
 
-    service.syncAgent(helper);
+    await service.syncAgent(helper);
     expect(save).not.toHaveBeenCalled();
-    expect(service.upsert({ ...watch(), ...helper, autoMerge: true }).config).toEqual(config);
+    expect((await service.upsert({ ...watch(), ...helper, autoMerge: true })).config).toEqual(
+      config,
+    );
 
-    service.syncAgent({ ...helper, config: { ...config, runtimeVariant: "acp" } });
+    await service.syncAgent({ ...helper, config: { ...config, runtimeVariant: "acp" } });
     expect(store.get(project.id, pr.number)?.config).toEqual({ ...config, runtimeVariant: "acp" });
 
-    service.syncAgent({ ...helper, agentKind: "codex" });
+    await service.syncAgent({ ...helper, agentKind: "codex" });
     expect(store.get(project.id, pr.number)?.config).toEqual(helper.config);
   });
 
@@ -1445,7 +1468,7 @@ describe("PrWatchService", () => {
       { getPrForBranch: async () => behindPr },
     );
 
-    service.syncAgent({
+    await service.syncAgent({
       projectId: project.id,
       agentKind: "qwen",
       config: { model: "qwen3.8-max" },
@@ -1484,7 +1507,7 @@ describe("PrWatchService", () => {
   it("leaves watches alone when the resolved helper agent is unchanged", async () => {
     const { service, store } = setup(watch({ blockedReason: "worktree-unavailable" }));
 
-    service.syncAgent({
+    await service.syncAgent({
       projectId: project.id,
       agentKind: "codex",
       config: { model: "gpt-5.6" },
@@ -1522,7 +1545,7 @@ describe("PrWatchService", () => {
         ensureWorkContext,
         "tick must enter checkout before it finishes",
       ).toHaveBeenCalledOnce();
-      service.upsert({
+      await service.upsert({
         projectId: project.id,
         prNumber: pr.number,
         headBranch: details.headBranch,
@@ -1574,7 +1597,7 @@ describe("PrWatchService", () => {
         ensureWorkContext,
         "tick must enter checkout before it finishes",
       ).toHaveBeenCalledOnce();
-      service.delete(project.id, pr.number);
+      await service.delete(project.id, pr.number);
       held.resolve({ kind: "worktree", path: "/repo/.worktrees/pr-42" });
       await checking;
 
@@ -1605,7 +1628,7 @@ describe("PrWatchService", () => {
         ensureWorkContext,
         "tick must enter checkout before it finishes",
       ).toHaveBeenCalledOnce();
-      service.syncAgent({
+      await service.syncAgent({
         projectId: project.id,
         agentKind: "qwen",
         config: { model: "qwen3.8-max" },
@@ -1867,7 +1890,7 @@ describe("PrWatchService", () => {
 
       const checking = service.tick();
       await entered.promise;
-      service.delete(project.id, pr.number);
+      await service.delete(project.id, pr.number);
       held.resolve();
       await checking;
 
@@ -1956,7 +1979,7 @@ describe("PrWatchService", () => {
 
       const checking = service.tick();
       await entered.promise;
-      service.delete(project.id, pr.number);
+      await service.delete(project.id, pr.number);
       heldLaunch.resolve();
       await vi.waitFor(() => expect(retire).toHaveBeenCalledOnce());
 
@@ -2002,7 +2025,7 @@ describe("PrWatchService", () => {
 
       const checking = service.tick();
       await entered.promise;
-      service.delete(project.id, pr.number);
+      await service.delete(project.id, pr.number);
       held.resolve();
       await checking;
 
@@ -2163,7 +2186,7 @@ describe("PrWatchService", () => {
       held.resolve({ worktrees: [] });
       // Retire the watch before the held continuation resumes so the
       // cancelled launch's recheck finds no row and stops cleanly.
-      service.delete(project.id, pr.number);
+      await service.delete(project.id, pr.number);
       await checking;
 
       // The relocation was caught between the checkout and the next effect:
@@ -2233,7 +2256,7 @@ describe("PrWatchService", () => {
       store.upsert(watch({ prNumber: 2 }));
       store.protect(protectedRaw);
 
-      service.syncAgent({
+      await service.syncAgent({
         projectId: project.id,
         agentKind: "qwen",
         config: { model: "qwen3.8-max" },
@@ -2357,14 +2380,14 @@ describe("PrWatchService", () => {
       async (_label, config) => {
         const { service, store } = setup(watch({ config: { model: "gpt-5.6" } }));
 
-        service.syncAgent({ projectId: project.id, agentKind: "qwen", config });
+        await service.syncAgent({ projectId: project.id, agentKind: "qwen", config });
 
         expect(store.get(project.id, pr.number)?.agentKind).toBe("qwen");
         expect(store.get(project.id, pr.number)?.config).toEqual(config);
       },
     );
 
-    it("keeps the cached helper when the sync matches every axis exactly", () => {
+    it("keeps the cached helper when the sync matches every axis exactly", async () => {
       const binding = {
         version: 1 as const,
         kind: "family-member" as const,
@@ -2375,7 +2398,7 @@ describe("PrWatchService", () => {
       const config: ScheduledTaskConfig = { ...full, selectionBinding: binding };
       const { service, store } = setup(watch({ config, blockedReason: "worktree-unavailable" }));
 
-      service.syncAgent({ projectId: project.id, agentKind: "codex", config });
+      await service.syncAgent({ projectId: project.id, agentKind: "codex", config });
 
       // An unchanged sync must not re-arm a blocked watch.
       expect(store.get(project.id, pr.number)?.blockedReason).toBe("worktree-unavailable");
@@ -2409,7 +2432,8 @@ describe.skipIf(!sqliteAvailable)("PrWatchService (real sqlite)", () => {
     dbUpsertPrWatch(watch({ projectId: REAL_PROJECT_ID }));
   });
 
-  afterEach(() => {
+  afterEach(async () => {
+    await closeAsyncDatabaseWrites();
     closeDatabase();
     rmSync(root, { recursive: true, force: true });
     if (priorBinding === undefined) delete process.env.PORACODE_BETTER_SQLITE3_NATIVE_BINDING;
@@ -2433,6 +2457,7 @@ describe.skipIf(!sqliteAvailable)("PrWatchService (real sqlite)", () => {
   function realService(overrides: Partial<PrWatchServiceOptions> = {}): PrWatchService {
     return new PrWatchService({
       store: realStore(),
+      signalEvaluator: testPrWatchSignalEvaluator,
       getProject: dbGetProject,
       getPrForBranch: async (_project, branch) => {
         const entry = dbGetPrWatches().find((candidate) => candidate.headBranch === branch);
@@ -2480,6 +2505,7 @@ describe.skipIf(!sqliteAvailable)("PrWatchService (real sqlite)", () => {
     dbUpsertPrWatch(watch({ projectId: REAL_PROJECT_ID, agentKind: "grok", config }));
     closeDatabase();
     initDatabase(join(root, "state.sqlite"));
+    await startNativeTestWriter(join(root, "state.sqlite"));
     const statuses = agentStatusesResponseSchema.parse({
       fromCache: true,
       wsl: [],

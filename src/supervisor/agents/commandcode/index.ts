@@ -12,7 +12,7 @@ import {
   prepareAgentLocationEnvironment,
 } from "../base";
 import { resolveAgentBinaryPath } from "../binaryResolver";
-import { resolveInstallNodePath, warnIfPluginManifestMissing } from "../plugin/installerBase";
+import { warnIfPluginManifestMissing } from "../plugin/installerBase";
 import { buildCommandCodeArgs } from "./argv";
 import {
   buildCommandCodeAcpCommand,
@@ -135,17 +135,14 @@ export function createCommandCodeAdapter(): AgentAdapter {
     pluginVersion: COMMANDCODE_PLUGIN_VERSION,
     minProtocolVersion: 1,
     async isPluginSupported() {
-      // Native: forward.mjs runs under Electron-as-Node via a generated
-      // wrapper. WSL: install resolves a distro node. Always supported.
+      // The installer checks the target-specific Rust binary before publishing commands.
       return true;
     },
     async isPluginInstalled(ctx) {
       return isCommandCodePluginInstalled(ctx);
     },
     async installPlugin(ctx) {
-      const node = await resolveInstallNodePath(ctx);
-      if (!node.ok) return node;
-      const result = await installCommandCodePlugin(ctx, { resolvedNodePath: node.nodePath });
+      const result = await installCommandCodePlugin(ctx);
       if (!result.ok) return result;
       return { ok: true, version: result.version };
     },

@@ -2,19 +2,33 @@ import type { StartThreadPayload } from "@/shared/contracts";
 import { buildWorktreeLocation } from "@/shared/worktree";
 import { projectIdentityKey } from "@/shared/projectIdentity";
 import { WorkspaceLaunchUnavailableError } from "@/shared/threadWorkspaceRefusal";
-import { dbGetProject, dbGetThread } from "../db/projectsThreads";
+import { z } from "zod";
+import { threadSchema } from "@/shared/contracts/thread";
+import { projectSchema } from "@/shared/contracts/project";
 import {
-  dbGetUnresolvedThreadWorkspaceGrantOperation,
-  dbReadThreadWorkspaceGrantOwner,
-} from "../db/threadWorkspaceGrants";
+  parseSavedWorkspaceDirectories,
+  workspaceGrantRevisionSchema,
+} from "@/shared/workspaceDirectorySelection";
+import { ownerSchema } from "../db/threadWorkspaceGrants";
+import { bindNativeStorage } from "../db/nativeStorage";
 import type { WorkspaceLaunchSelection } from "../supervisor/WorkspaceLaunchBridge";
 
+const authoritySchema = z.strictObject({
+  owner: ownerSchema,
+  revision: workspaceGrantRevisionSchema,
+  initialized: z.boolean(),
+  unresolved: z.boolean(),
+  directories: z.string(),
+  thread: threadSchema,
+  project: projectSchema,
+});
+
 /** Read committed host intent only. Never adopt a replica or a launch's optional extra fields. */
-export function readWorkspaceLaunchSelection(
+export async function readWorkspaceLaunchSelection(
   payload: StartThreadPayload,
-): WorkspaceLaunchSelection | undefined {
+): Promise<WorkspaceLaunchSelection | undefined> {
   try {
-    return readCommittedWorkspaceLaunchSelection(payload);
+    return await readCommittedWorkspaceLaunchSelection(payload);
   } catch (cause) {
     if (cause instanceof WorkspaceLaunchUnavailableError) throw cause;
     throw new WorkspaceLaunchUnavailableError(
@@ -24,24 +38,31 @@ export function readWorkspaceLaunchSelection(
   }
 }
 
-function readCommittedWorkspaceLaunchSelection(
+async function readCommittedWorkspaceLaunchSelection(
   payload: StartThreadPayload,
-): WorkspaceLaunchSelection | undefined {
+): Promise<WorkspaceLaunchSelection | undefined> {
   if (!payload.threadId) return undefined; // A fresh supervisor-allocated id has no saved grants.
-  const current = dbReadThreadWorkspaceGrantOwner(payload.threadId);
-  if (dbGetUnresolvedThreadWorkspaceGrantOperation(payload.threadId)) {
+  const current = authoritySchema.parse(
+    await bindNativeStorage().request("read_workspace_launch", { id: payload.threadId }),
+  );
+  const { thread, project } = current;
+  if (thread.id !== payload.threadId || project.id !== thread.projectId)
+    throw new WorkspaceLaunchUnavailableError("Workspace launch owner no longer exists.");
+  const additionalDirectories = parseSavedWorkspaceDirectories(current.directories);
+  if (
+    (!current.initialized && additionalDirectories.length > 0) ||
+    (current.initialized && current.revision === 0)
+  )
+    throw new WorkspaceLaunchUnavailableError("Invalid workspace grant owner metadata.");
+  if (current.unresolved) {
     throw new WorkspaceLaunchUnavailableError(
       "Workspace launch requires reconciliation of the unresolved grant operation.",
     );
   }
-  const thread = dbGetThread(payload.threadId);
-  const hasScope = current.hasCommittedScope || current.additionalDirectories.length > 0;
+  const hasScope = current.initialized;
   // Unscoped launches may have been queued with the original cwd while the
   // owning host was moving this thread to a worktree.
   if (!hasScope && !thread?.worktreePath) return undefined;
-  const project = thread ? dbGetProject(thread.projectId) : null;
-  if (!thread || !project)
-    throw new WorkspaceLaunchUnavailableError("Workspace launch owner no longer exists.");
   const primary = thread.worktreePath
     ? buildWorktreeLocation(project.location, thread.worktreePath)
     : project.location;
@@ -66,7 +87,7 @@ function readCommittedWorkspaceLaunchSelection(
     owner: current.owner,
     scope: {
       primaryLocation: primary,
-      additionalDirectories: current.additionalDirectories,
+      additionalDirectories,
       revision: current.revision,
     },
   };

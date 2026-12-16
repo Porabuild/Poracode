@@ -36,7 +36,7 @@ describe("OpenCode Crossagents routing", () => {
     token = config.token;
   });
 
-  afterEach(() => ingress.dispose());
+  afterEach(async () => ingress.dispose());
 
   async function call(params: Record<string, unknown>) {
     const response = await fetch(url, {

@@ -1,8 +1,8 @@
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { readFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, describe, expect, it, vi } from "vitest";
-import { spawn as spawnChild } from "node:child_process";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { EventEmitter } from "node:events";
 import { PassThrough } from "node:stream";
 import {
@@ -12,22 +12,66 @@ import {
   type WriteTextFileRequest,
 } from "@agentclientprotocol/sdk/unstable";
 import type { ProjectLocation } from "@/shared/contracts";
+import type { ProviderTransportProcess } from "@/shared/native/providerTransportClient";
 import { makeConfigSyncSession } from "./sessionTestFixture";
+import { bindNativeAcpTextReader } from "./sessionTextFileRead";
 import { snapshotAcpAdditionalDirectories } from "./sessionWorkspaceRoots";
 
-vi.mock("node:child_process", async (importOriginal) => ({
-  ...(await importOriginal<typeof import("node:child_process")>()),
-  spawn: vi.fn<() => import("node:child_process").ChildProcess>(
-    () =>
-      Object.assign(new EventEmitter(), {
-        stdout: new PassThrough(),
-        stderr: new PassThrough(),
-      }) as unknown as import("node:child_process").ChildProcess,
-  ),
+const { startTerminalTransport } = vi.hoisted(() => ({
+  startTerminalTransport:
+    vi.fn<typeof import("@/shared/native/providerTransportClient").startAcpTerminalTransport>(),
 }));
 
+vi.mock("@/shared/native/providerTransportClient", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/shared/native/providerTransportClient")>()),
+  startAcpTerminalTransport: startTerminalTransport,
+}));
+
+function fakeTerminalChild(): ProviderTransportProcess {
+  return Object.assign(new EventEmitter(), {
+    stdin: new PassThrough(),
+    requestMessages: new PassThrough({ objectMode: true }),
+    messages: new PassThrough({ objectMode: true }),
+    stderr: new PassThrough(),
+    pid: 123,
+    providerPid: 456,
+    exitCode: null,
+    signalCode: null,
+    killed: false,
+    kill: vi.fn<() => boolean>(() => true),
+    ref() {
+      return this;
+    },
+    unref() {
+      return this;
+    },
+  }) as unknown as ProviderTransportProcess;
+}
+
 const cleanup: string[] = [];
+let unbindTextReader: (() => void) | undefined;
+
+beforeEach(() => {
+  startTerminalTransport.mockReset().mockImplementation(() => ({
+    child: fakeTerminalChild(),
+    ready: Promise.resolve(),
+  }));
+  unbindTextReader = bindNativeAcpTextReader(async (path) => {
+    try {
+      return { content: await readFile(path, "utf8") };
+    } catch (error) {
+      const code =
+        typeof error === "object" && error !== null && "code" in error
+          ? String((error as { code?: unknown }).code)
+          : "EIO";
+      return { code };
+    }
+  });
+});
+
 afterEach(() => {
+  unbindTextReader?.();
+  unbindTextReader = undefined;
   for (const dir of cleanup.splice(0)) rmSync(dir, { recursive: true, force: true });
   vi.restoreAllMocks();
 });
@@ -164,11 +208,11 @@ describe("ACP approved text filesystem scope", () => {
     await vi.waitFor(() => {
       expect(connection.prompt).toHaveBeenCalledOnce();
     });
-    vi.mocked(spawnChild).mockClear();
+    startTerminalTransport.mockClear();
     const interrupt = session.interruptTurn();
     const params = { sessionId: "session-1", command: "test-command", args: ["argument"] };
     await expect(handlers.handleCreateTerminal(params)).rejects.toMatchObject({ code: -32602 });
-    expect(spawnChild).not.toHaveBeenCalled();
+    expect(startTerminalTransport).not.toHaveBeenCalled();
     completeCancel();
     await interrupt;
     completePrompt({ stopReason: "cancelled" });
@@ -176,7 +220,7 @@ describe("ACP approved text filesystem scope", () => {
     await expect(handlers.handleCreateTerminal(params)).rejects.toMatchObject({ code: -32602 });
     await session.startTurn("next turn", { model: "test" });
     await expect(handlers.handleCreateTerminal(params)).resolves.toHaveProperty("terminalId");
-    expect(spawnChild).toHaveBeenCalledOnce();
+    expect(startTerminalTransport).toHaveBeenCalledOnce();
   });
 
   it("preserves the explicit Home exception outside all workspace roots", async () => {
@@ -199,7 +243,7 @@ describe("ACP approved text filesystem scope", () => {
     "passes the same snapshot to terminal creation and defaults its cwd to primary",
     async () => {
       const { handlers, base } = fixture();
-      vi.mocked(spawnChild).mockClear();
+      startTerminalTransport.mockClear();
       mkdirSync(join(base, "primary", "subdir"));
       for (const cwd of [undefined, join(base, "extra-a"), "subdir"]) {
         await handlers.handleCreateTerminal({
@@ -209,7 +253,7 @@ describe("ACP approved text filesystem scope", () => {
           ...(cwd ? { cwd } : {}),
         });
       }
-      expect(vi.mocked(spawnChild).mock.calls.map((call) => call[2]?.cwd)).toEqual([
+      expect(startTerminalTransport.mock.calls.map((call) => call[0].cwd)).toEqual([
         join(base, "primary"),
         join(base, "extra-a"),
         join(base, "primary", "subdir"),
@@ -221,7 +265,7 @@ describe("ACP approved text filesystem scope", () => {
           cwd: join(base, "denied"),
         }),
       ).rejects.toThrow("Invalid params");
-      expect(spawnChild).toHaveBeenCalledTimes(3);
+      expect(startTerminalTransport).toHaveBeenCalledTimes(3);
     },
   );
 
@@ -229,7 +273,7 @@ describe("ACP approved text filesystem scope", () => {
     "rejects a symlink cwd escaping to an unapproved sibling before spawn",
     async () => {
       const { handlers, base } = fixture();
-      vi.mocked(spawnChild).mockClear();
+      startTerminalTransport.mockClear();
       symlinkSync(join(base, "denied"), join(base, "primary", "escape"));
       await expect(
         handlers.handleCreateTerminal({
@@ -238,20 +282,20 @@ describe("ACP approved text filesystem scope", () => {
           cwd: join(base, "primary", "escape"),
         }),
       ).rejects.toMatchObject({ code: -32602 });
-      expect(spawnChild).not.toHaveBeenCalled();
+      expect(startTerminalTransport).not.toHaveBeenCalled();
       symlinkSync(join(base, "extra-b"), join(base, "primary", "granted"));
       await handlers.handleCreateTerminal({
         sessionId: "session-1",
         command: "test-command",
         cwd: join(base, "primary", "granted"),
       });
-      expect(spawnChild).toHaveBeenCalledOnce();
+      expect(startTerminalTransport).toHaveBeenCalledOnce();
     },
   );
 
   it("requires an existing directory for terminal cwd", async () => {
     const { handlers, base } = fixture();
-    vi.mocked(spawnChild).mockClear();
+    startTerminalTransport.mockClear();
     const file = join(base, "extra-a", "file");
     writeFileSync(file, "fixture");
     await expect(
@@ -264,14 +308,14 @@ describe("ACP approved text filesystem scope", () => {
         cwd: join(base, "extra-a", "missing"),
       }),
     ).rejects.toMatchObject({ code: "ENOENT" });
-    expect(spawnChild).not.toHaveBeenCalled();
+    expect(startTerminalTransport).not.toHaveBeenCalled();
   });
 
   it.each(["isDisposed", "transportClosed", "sessionId", "sessionGeneration"])(
     "does not spawn if %s changes while cwd validation awaits",
     async (field) => {
       const { handlers, internal } = fixture();
-      vi.mocked(spawnChild).mockClear();
+      startTerminalTransport.mockClear();
       const pending = handlers.handleCreateTerminal({
         sessionId: "session-1",
         command: "test-command",
@@ -279,7 +323,7 @@ describe("ACP approved text filesystem scope", () => {
       internal[field] =
         field === "sessionId" ? "successor" : field === "sessionGeneration" ? 1 : true;
       await expect(pending).rejects.toMatchObject({ code: -32602 });
-      expect(spawnChild).not.toHaveBeenCalled();
+      expect(startTerminalTransport).not.toHaveBeenCalled();
     },
   );
 

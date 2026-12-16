@@ -2,14 +2,22 @@ import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import Database from "better-sqlite3";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import * as asyncReads from "@/host/db/asyncReads";
+import * as asyncWrites from "@/host/db/asyncWrites";
 import type { Project, ProjectLocation } from "@/shared/contracts";
 import { isValidProjectIconDataUrl } from "@/shared/projectIcon";
 import { detectProjectIconFile, listProjectIconFiles } from "./discoverProjectIcon";
 import { extractIcnsPng, resolveProjectIconDataUrl } from "./encodeProjectIcon";
 import {
+  attachCachedProjectIconFromMemory,
   attachCachedProjectIcons,
+  attachCachedProjectIconsFromMemory,
+  clearNativeProjectIconCacheForTests,
   PROJECT_ICON_CACHE_KEY,
+  ProjectIconRefreshCoordinator,
+  readProjectIconCacheEntriesAsync,
+  refreshNativeProjectIconCache,
   refreshProjectIconCache,
 } from "./projectIconCache";
 
@@ -40,6 +48,9 @@ describe("host project icon discovery, encoding & cache", () => {
   });
 
   afterEach(() => {
+    vi.useRealTimers();
+    vi.restoreAllMocks();
+    clearNativeProjectIconCacheForTests();
     rmSync(root, { recursive: true, force: true });
   });
 
@@ -185,5 +196,69 @@ describe("host project icon discovery, encoding & cache", () => {
       sqlite.prepare("SELECT value FROM app_state WHERE key = ?").get(PROJECT_ICON_CACHE_KEY),
     ).toBeUndefined();
     sqlite.close();
+  });
+
+  it("refreshes, caches in memory, and hydrates via native async app_state ops without getSqlite", async () => {
+    writeRel("public/app-icon.svg", TINY_SVG);
+    const appState = new Map<string, string>();
+    const mockWriter = {
+      isReady: true,
+      executeOp: vi.fn<(op: string, payload: unknown) => Promise<null>>(async (op, payload) => {
+        if (op !== "set_state") throw new Error(`Unexpected op ${op}`);
+        const { key, value } = payload as { key: string; value: string };
+        appState.set(key, value);
+        return null;
+      }),
+    };
+    vi.spyOn(asyncWrites, "getAsyncDatabaseWrites").mockReturnValue(
+      mockWriter as unknown as ReturnType<typeof asyncWrites.getAsyncDatabaseWrites>,
+    );
+    vi.spyOn(asyncReads, "readDatabaseAsync").mockImplementation(async (op, args) => {
+      if (op !== "state") throw new Error(`Unexpected read op ${op}`);
+      const [key] = args as [string];
+      return (appState.get(key) ?? null) as never;
+    });
+
+    const project: Project = {
+      id: "proj-native",
+      name: "Pora.code",
+      location: loc(),
+      createdAt: "2026-01-01T00:00:00.000Z",
+    };
+
+    expect(await refreshNativeProjectIconCache([project])).toBe(true);
+    expect(mockWriter.executeOp).toHaveBeenCalledTimes(1);
+    expect(appState.has(PROJECT_ICON_CACHE_KEY)).toBe(true);
+
+    const [hydratedList] = attachCachedProjectIconsFromMemory([project]);
+    expect(hydratedList?.iconDataUrl).toMatch(/^data:image\/svg\+xml;base64,/);
+    expect(attachCachedProjectIconFromMemory(project).iconDataUrl).toBe(hydratedList?.iconDataUrl);
+
+    // Cold-start simulation: clear memory cache, keep persisted app_state, and ensure coordinator
+    // hydrates memory and notifies `onUpdated` once even though `app_state` did not change.
+    clearNativeProjectIconCacheForTests();
+    expect(attachCachedProjectIconFromMemory(project).iconDataUrl).toBeUndefined();
+
+    const entries = await readProjectIconCacheEntriesAsync();
+    expect(entries["proj-native"]?.dataUrl).toBe(hydratedList?.iconDataUrl);
+
+    clearNativeProjectIconCacheForTests();
+    vi.useFakeTimers();
+    const onUpdated = vi.fn<() => void>();
+    const coordinator = new ProjectIconRefreshCoordinator({
+      getProjects: () => [project],
+      onUpdated,
+    });
+    coordinator.schedule();
+    await vi.advanceTimersByTimeAsync(200);
+    expect(onUpdated).toHaveBeenCalledTimes(1);
+    expect(attachCachedProjectIconFromMemory(project).iconDataUrl).toBe(hydratedList?.iconDataUrl);
+
+    // Subsequent unchanged run does not re-notify or re-write.
+    coordinator.schedule();
+    await vi.advanceTimersByTimeAsync(200);
+    expect(onUpdated).toHaveBeenCalledTimes(1);
+    expect(mockWriter.executeOp).toHaveBeenCalledTimes(1);
+    await coordinator.dispose();
   });
 });

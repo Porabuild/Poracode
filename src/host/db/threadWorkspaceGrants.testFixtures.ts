@@ -4,7 +4,8 @@ import { join } from "node:path";
 import { afterEach, beforeAll, beforeEach } from "vitest";
 import { closeDatabase, initDatabase } from "./connection";
 import { createClosedDatabaseTemplate } from "./migratedDatabase.testFixtures";
-import { dbUpsertProject, dbUpsertThread } from "./projectsThreads";
+import { dbUpsertProject } from "./projectWrites.testFixtures";
+import { dbUpsertThread } from "./threadWrites.testFixtures";
 import { nativeBindingEnv, testThread } from "./runtimeItems.testFixtures";
 
 export function installWorkspaceGrantFixture(): void {

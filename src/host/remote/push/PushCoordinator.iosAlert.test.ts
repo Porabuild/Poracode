@@ -11,7 +11,7 @@ import {
   type IOSLocalizedAlertContent,
 } from "./payloads";
 import { PushCoordinator } from "./PushCoordinator";
-import { PushRegistrationStore } from "./PushRegistrationStore";
+import { PushRegistrationStore } from "./PushRegistrationStore.testFixtures";
 import type { SendPush, SendPushResult } from "./pushGateway";
 
 interface ApsPayload {
@@ -43,8 +43,7 @@ describe("PushCoordinator iOS localized alert privacy", () => {
     return new PushCoordinator({
       store,
       sendPush,
-      getThreads: () => [{ id: "thread-1", title, projectId: "project-1" }],
-      getProjects: () => [{ id: "project-1", name: "Poracode" }],
+      getThreadInfo: () => ({ title, project: "Poracode" }),
       getSettings: () => settings,
       getAttributes: () => ({ desktopId: "desk-1", desktopName: "My Mac" }),
       now: () => 1_000_000,

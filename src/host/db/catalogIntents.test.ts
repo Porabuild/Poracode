@@ -1,3 +1,9 @@
+import { startNativeTestWriter } from "@/host/db/nativeWriter.testFixtures";
+import { closeAsyncDatabaseWrites, getAsyncDatabaseWrites } from "@/host/db/asyncWrites";
+import {
+  dbReadProjectOrderRows,
+  dbReadThreadOrderRowsByProject,
+} from "@/host/db/catalogIntents.testFixtures";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -9,21 +15,15 @@ import {
   type ClosedDatabaseTemplate,
 } from "./migratedDatabase.testFixtures";
 import {
-  dbReadProjectOrderRows,
-  dbReadThreadOrderRowsByProject,
   dbReorderProjectRelative,
   dbReorderThreadBlockRelative,
   dbSetProjectLastDraftConfig,
   dbSetProjectWorkspace,
   dbSetThreadWorkspace,
 } from "./catalogIntents";
-import {
-  dbGetProjects,
-  dbGetThread,
-  dbGetThreads,
-  dbUpsertProject,
-  dbUpsertThread,
-} from "./projectsThreads";
+import { dbGetProjects, dbGetThread, dbGetThreads } from "./projectsThreads.testFixtures";
+import { dbUpsertThread } from "./threadWrites.testFixtures";
+import { dbUpsertProject } from "./projectWrites.testFixtures";
 import { onProjectThreadDataChanged } from "./projectThreadChanges";
 import { nativeBindingEnv, sqliteAvailable } from "./runtimeItems.testFixtures";
 
@@ -89,16 +89,49 @@ describe.skipIf(!sqliteAvailable)("catalogIntents (real sqlite)", () => {
     return () => template.cleanup();
   });
 
-  beforeEach(() => {
+  beforeEach(async () => {
     if (nativeBindingEnv) process.env.PORACODE_BETTER_SQLITE3_NATIVE_BINDING = nativeBindingEnv;
     dir = mkdtempSync(join(tmpdir(), "poracode-catalog-intents-"));
-    initDatabase(template.copyInto(dir));
+    const path = template.copyInto(dir);
+    initDatabase(path);
+    await startNativeTestWriter(path);
   });
 
-  afterEach(() => {
+  afterEach(async () => {
+    await closeAsyncDatabaseWrites();
     closeDatabase();
     rmSync(dir, { recursive: true, force: true });
     delete process.env.PORACODE_BETTER_SQLITE3_NATIVE_BINDING;
+  });
+
+  it("writes through Rust with Node read-only and refuses to fall back without a writer", async () => {
+    dbUpsertProject(testProject("p1"), 0);
+    getSqlite().pragma("query_only=ON");
+    expect(await dbSetProjectWorkspace("p1", "native")).toBe(true);
+    getSqlite().pragma("query_only=OFF");
+    await closeAsyncDatabaseWrites();
+    await expect(dbSetProjectWorkspace("p1", null)).rejects.toThrow("Native host unavailable");
+    expect(dbGetProjects()[0]?.workspaceId).toBe("native");
+  });
+
+  it("does not signal or publish a receipt after the owning profile closes", async () => {
+    const writer = getAsyncDatabaseWrites()!;
+    const reply = Promise.withResolvers<boolean>();
+    const mock = vi.spyOn(writer, "executeOp").mockReturnValueOnce(reply.promise);
+    const committed = vi.fn<() => void>();
+    const observer = vi.fn<() => void>();
+    const unsubscribe = onProjectThreadDataChanged(observer);
+    try {
+      const pending = dbSetProjectWorkspace("p1", "native", committed);
+      await closeAsyncDatabaseWrites();
+      reply.resolve(true);
+      await expect(pending).rejects.toThrow("could not be confirmed");
+      expect(committed).not.toHaveBeenCalled();
+      expect(observer).not.toHaveBeenCalled();
+    } finally {
+      unsubscribe();
+      mock.mockRestore();
+    }
   });
 
   describe("dbReorderProjectRelative", () => {
@@ -106,12 +139,12 @@ describe.skipIf(!sqliteAvailable)("catalogIntents (real sqlite)", () => {
       ["p1", "p2", "p3", "p4"].forEach((id, index) => dbUpsertProject(testProject(id), index));
     });
 
-    it("moves only the named project and preserves every other slot value", () => {
+    it("moves only the named project and preserves every other slot value", async () => {
       const changes = vi.fn<() => void>();
       const unsubscribe = onProjectThreadDataChanged(changes);
       try {
         expect(
-          dbReorderProjectRelative({
+          await dbReorderProjectRelative({
             projectId: "p4",
             targetProjectId: "p1",
             placement: "before",
@@ -132,10 +165,10 @@ describe.skipIf(!sqliteAvailable)("catalogIntents (real sqlite)", () => {
       expect(changes).toHaveBeenCalledTimes(1);
     });
 
-    it("treats an adjacent move as a zero-write no-op", () => {
+    it("treats an adjacent move as a zero-write no-op", async () => {
       const before = JSON.stringify(dbReadProjectOrderRows());
       expect(
-        dbReorderProjectRelative({
+        await dbReorderProjectRelative({
           projectId: "p1",
           targetProjectId: "p2",
           placement: "before",
@@ -144,17 +177,17 @@ describe.skipIf(!sqliteAvailable)("catalogIntents (real sqlite)", () => {
       expect(JSON.stringify(dbReadProjectOrderRows())).toBe(before);
     });
 
-    it("refuses missing source and target without touching any row", () => {
+    it("refuses missing source and target without touching any row", async () => {
       const before = JSON.stringify(dbGetProjects());
       expect(
-        dbReorderProjectRelative({
+        await dbReorderProjectRelative({
           projectId: "missing",
           targetProjectId: "p1",
           placement: "before",
         }),
       ).toEqual({ status: "project_missing" });
       expect(
-        dbReorderProjectRelative({
+        await dbReorderProjectRelative({
           projectId: "p1",
           targetProjectId: "missing",
           placement: "after",
@@ -163,10 +196,10 @@ describe.skipIf(!sqliteAvailable)("catalogIntents (real sqlite)", () => {
       expect(JSON.stringify(dbGetProjects())).toBe(before);
     });
 
-    it("renumbers deterministically when slot values collide", () => {
+    it("renumbers deterministically when slot values collide", async () => {
       getSqlite().prepare("UPDATE projects SET sort_order = 0").run();
       expect(
-        dbReorderProjectRelative({
+        await dbReorderProjectRelative({
           projectId: "p4",
           targetProjectId: "p1",
           placement: "before",
@@ -199,9 +232,9 @@ describe.skipIf(!sqliteAvailable)("catalogIntents (real sqlite)", () => {
       dbUpsertThread(testThread("q1", "p2"), 0);
     });
 
-    it("moves a block over the host's complete order and leaves unrelated rows untouched", () => {
+    it("moves a block over the host's complete order and leaves unrelated rows untouched", async () => {
       const untouched = ["t5", "q1"].map((id) => threadRowSnapshot(id));
-      const outcome = dbReorderThreadBlockRelative({
+      const outcome = await dbReorderThreadBlockRelative({
         projectId: "p1",
         anchorThreadId: "t4",
         threadIds: ["t4"],
@@ -233,13 +266,13 @@ describe.skipIf(!sqliteAvailable)("catalogIntents (real sqlite)", () => {
       });
     });
 
-    it("persists an explicit catalog move across projects without changing any row data", () => {
+    it("persists an explicit catalog move across projects without changing any row data", async () => {
       getSqlite().prepare("UPDATE threads SET sort_order = 5 WHERE id = 'q1'").run();
       const before = dbGetThreads();
       const untouched = threadRowSnapshot("t1");
       const committed = vi.fn<() => void>();
       expect(
-        dbReorderThreadBlockRelative(
+        await dbReorderThreadBlockRelative(
           {
             projectId: "p2",
             anchorThreadId: "q1",
@@ -284,10 +317,10 @@ describe.skipIf(!sqliteAvailable)("catalogIntents (real sqlite)", () => {
       for (const thread of before) expect(dbGetThread(thread.id)).toEqual(thread);
     });
 
-    it("moves within one project in flat order over interleaved host rows", () => {
+    it("moves within one project in flat order over interleaved host rows", async () => {
       getSqlite().prepare("UPDATE threads SET sort_order = 2.5 WHERE id = 'q1'").run();
       expect(
-        dbReorderThreadBlockRelative({
+        await dbReorderThreadBlockRelative({
           projectId: "p1",
           anchorThreadId: "t4",
           threadIds: ["t4"],
@@ -306,7 +339,7 @@ describe.skipIf(!sqliteAvailable)("catalogIntents (real sqlite)", () => {
       ]);
     });
 
-    it("keeps the default project guard and validates source membership under catalog scope", () => {
+    it("keeps the default project guard and validates source membership under catalog scope", async () => {
       const before = ["t1", "t2", "t3", "t4", "t5", "q1"].map(threadRowSnapshot);
       const input = {
         projectId: "p1",
@@ -318,20 +351,23 @@ describe.skipIf(!sqliteAvailable)("catalogIntents (real sqlite)", () => {
       const committed = vi.fn<() => void>();
       for (const scope of [undefined, "project"] as const) {
         expect(
-          dbReorderThreadBlockRelative({ ...input, ...(scope ? { scope } : {}) }, committed),
+          await dbReorderThreadBlockRelative({ ...input, ...(scope ? { scope } : {}) }, committed),
         ).toEqual({
           status: "project_mismatch",
           threadIds: ["q1"],
         });
       }
       expect(
-        dbReorderThreadBlockRelative({ ...input, projectId: "p2", scope: "catalog" }, committed),
+        await dbReorderThreadBlockRelative(
+          { ...input, projectId: "p2", scope: "catalog" },
+          committed,
+        ),
       ).toEqual({
         status: "project_mismatch",
         threadIds: ["t1"],
       });
       expect(
-        dbReorderThreadBlockRelative(
+        await dbReorderThreadBlockRelative(
           { ...input, targetThreadId: "missing", scope: "catalog" },
           committed,
         ),
@@ -340,7 +376,7 @@ describe.skipIf(!sqliteAvailable)("catalogIntents (real sqlite)", () => {
         threadIds: ["missing"],
       });
       expect(
-        dbReorderThreadBlockRelative(
+        await dbReorderThreadBlockRelative(
           { ...input, targetThreadId: "t1", scope: "catalog" },
           committed,
         ),
@@ -349,11 +385,11 @@ describe.skipIf(!sqliteAvailable)("catalogIntents (real sqlite)", () => {
       expect(["t1", "t2", "t3", "t4", "t5", "q1"].map(threadRowSnapshot)).toEqual(before);
     });
 
-    it("renumbers colliding catalog keys in host order and preserves all metadata", () => {
+    it("renumbers colliding catalog keys in host order and preserves all metadata", async () => {
       getSqlite().prepare("UPDATE threads SET sort_order = 0").run();
       const before = dbGetThreads();
       expect(
-        dbReorderThreadBlockRelative({
+        await dbReorderThreadBlockRelative({
           projectId: "p1",
           anchorThreadId: "t4",
           threadIds: ["t4"],
@@ -376,9 +412,9 @@ describe.skipIf(!sqliteAvailable)("catalogIntents (real sqlite)", () => {
       for (const thread of before) expect(dbGetThread(thread.id)).toEqual(thread);
     });
 
-    it("moves a multi-entry block and preserves its authoritative internal order", () => {
+    it("moves a multi-entry block and preserves its authoritative internal order", async () => {
       expect(
-        dbReorderThreadBlockRelative({
+        await dbReorderThreadBlockRelative({
           projectId: "p1",
           anchorThreadId: "t2",
           threadIds: ["t2", "t3"],
@@ -396,10 +432,10 @@ describe.skipIf(!sqliteAvailable)("catalogIntents (real sqlite)", () => {
       ]);
     });
 
-    it("refuses duplicates, anchor mismatch, cross-project and missing ids before any effect", () => {
+    it("refuses duplicates, anchor mismatch, cross-project and missing ids before any effect", async () => {
       const before = JSON.stringify(threadSortOrders());
       expect(
-        dbReorderThreadBlockRelative({
+        await dbReorderThreadBlockRelative({
           projectId: "p1",
           anchorThreadId: "t2",
           threadIds: ["t2", "t2"],
@@ -408,7 +444,7 @@ describe.skipIf(!sqliteAvailable)("catalogIntents (real sqlite)", () => {
         }),
       ).toEqual({ status: "block_duplicate" });
       expect(
-        dbReorderThreadBlockRelative({
+        await dbReorderThreadBlockRelative({
           projectId: "p1",
           anchorThreadId: "t3",
           threadIds: ["t2", "t3"],
@@ -417,7 +453,7 @@ describe.skipIf(!sqliteAvailable)("catalogIntents (real sqlite)", () => {
         }),
       ).toEqual({ status: "anchor_mismatch" });
       expect(
-        dbReorderThreadBlockRelative({
+        await dbReorderThreadBlockRelative({
           projectId: "p1",
           anchorThreadId: "q1",
           threadIds: ["q1"],
@@ -426,7 +462,7 @@ describe.skipIf(!sqliteAvailable)("catalogIntents (real sqlite)", () => {
         }),
       ).toEqual({ status: "project_mismatch", threadIds: ["q1"] });
       expect(
-        dbReorderThreadBlockRelative({
+        await dbReorderThreadBlockRelative({
           projectId: "p1",
           anchorThreadId: "missing",
           threadIds: ["missing"],
@@ -435,7 +471,7 @@ describe.skipIf(!sqliteAvailable)("catalogIntents (real sqlite)", () => {
         }),
       ).toEqual({ status: "thread_missing", threadIds: ["missing"] });
       expect(
-        dbReorderThreadBlockRelative({
+        await dbReorderThreadBlockRelative({
           projectId: "p1",
           anchorThreadId: "t2",
           threadIds: ["t2"],
@@ -444,7 +480,7 @@ describe.skipIf(!sqliteAvailable)("catalogIntents (real sqlite)", () => {
         }),
       ).toEqual({ status: "thread_missing", threadIds: ["missing"] });
       expect(
-        dbReorderThreadBlockRelative({
+        await dbReorderThreadBlockRelative({
           projectId: "missing",
           anchorThreadId: "t2",
           threadIds: ["t2"],
@@ -455,10 +491,10 @@ describe.skipIf(!sqliteAvailable)("catalogIntents (real sqlite)", () => {
       expect(JSON.stringify(threadSortOrders())).toBe(before);
     });
 
-    it("treats a target inside the block and an adjacent placement as no-ops", () => {
+    it("treats a target inside the block and an adjacent placement as no-ops", async () => {
       const before = JSON.stringify(threadSortOrders());
       expect(
-        dbReorderThreadBlockRelative({
+        await dbReorderThreadBlockRelative({
           projectId: "p1",
           anchorThreadId: "t2",
           threadIds: ["t2", "t3"],
@@ -467,7 +503,7 @@ describe.skipIf(!sqliteAvailable)("catalogIntents (real sqlite)", () => {
         }),
       ).toEqual({ status: "noop" });
       expect(
-        dbReorderThreadBlockRelative({
+        await dbReorderThreadBlockRelative({
           projectId: "p1",
           anchorThreadId: "t2",
           threadIds: ["t2"],
@@ -478,11 +514,11 @@ describe.skipIf(!sqliteAvailable)("catalogIntents (real sqlite)", () => {
       expect(JSON.stringify(threadSortOrders())).toBe(before);
     });
 
-    it("renumbers the complete thread order when project slot values collide", () => {
+    it("renumbers the complete thread order when project slot values collide", async () => {
       getSqlite().prepare("UPDATE threads SET sort_order = 10 WHERE id = 'q1'").run();
       getSqlite().prepare("UPDATE threads SET sort_order = 0 WHERE project_id = 'p1'").run();
       expect(
-        dbReorderThreadBlockRelative({
+        await dbReorderThreadBlockRelative({
           projectId: "p1",
           anchorThreadId: "t3",
           threadIds: ["t3"],
@@ -513,9 +549,9 @@ describe.skipIf(!sqliteAvailable)("catalogIntents (real sqlite)", () => {
       );
     });
 
-    it("sets and clears only the project workspace column", () => {
+    it("sets and clears only the project workspace column", async () => {
       const before = projectRowSnapshot("p1");
-      expect(dbSetProjectWorkspace("p1", "workspace-9")).toBe(true);
+      expect(await dbSetProjectWorkspace("p1", "workspace-9")).toBe(true);
       const afterSet = getSqlite()
         .prepare("SELECT * FROM projects WHERE id = ?")
         .get("p1") as Record<string, unknown>;
@@ -525,7 +561,7 @@ describe.skipIf(!sqliteAvailable)("catalogIntents (real sqlite)", () => {
         if (key === "workspace_id") continue;
         expect(afterSet[key]).toEqual(beforeRow[key]);
       }
-      expect(dbSetProjectWorkspace("p1", null)).toBe(true);
+      expect(await dbSetProjectWorkspace("p1", null)).toBe(true);
       expect(
         (
           getSqlite().prepare("SELECT workspace_id FROM projects WHERE id = ?").get("p1") as {
@@ -533,12 +569,12 @@ describe.skipIf(!sqliteAvailable)("catalogIntents (real sqlite)", () => {
           }
         ).workspace_id,
       ).toBeNull();
-      expect(dbSetProjectWorkspace("missing", "workspace-9")).toBe(false);
+      expect(await dbSetProjectWorkspace("missing", "workspace-9")).toBe(false);
     });
 
-    it("sets and clears only the thread workspace column", () => {
+    it("sets and clears only the thread workspace column", async () => {
       const before = threadRowSnapshot("t1");
-      expect(dbSetThreadWorkspace("t1", "workspace-9")).toBe(true);
+      expect(await dbSetThreadWorkspace("t1", "workspace-9")).toBe(true);
       const afterSet = getSqlite()
         .prepare("SELECT * FROM threads WHERE id = ?")
         .get("t1") as Record<string, unknown>;
@@ -548,7 +584,7 @@ describe.skipIf(!sqliteAvailable)("catalogIntents (real sqlite)", () => {
         if (key === "workspace_id") continue;
         expect(afterSet[key]).toEqual(beforeRow[key]);
       }
-      expect(dbSetThreadWorkspace("t1", null)).toBe(true);
+      expect(await dbSetThreadWorkspace("t1", null)).toBe(true);
       expect(
         (
           getSqlite().prepare("SELECT workspace_id FROM threads WHERE id = ?").get("t1") as {
@@ -556,13 +592,13 @@ describe.skipIf(!sqliteAvailable)("catalogIntents (real sqlite)", () => {
           }
         ).workspace_id,
       ).toBeNull();
-      expect(dbSetThreadWorkspace("missing", "workspace-9")).toBe(false);
+      expect(await dbSetThreadWorkspace("missing", "workspace-9")).toBe(false);
     });
 
-    it("sets and clears only the project draft-config column", () => {
+    it("sets and clears only the project draft-config column", async () => {
       const draft = { agentKind: "claude", model: "sonnet", effort: "high" } as const;
       const before = projectRowSnapshot("p1");
-      expect(dbSetProjectLastDraftConfig("p1", draft)).toBe(true);
+      expect(await dbSetProjectLastDraftConfig("p1", draft)).toBe(true);
       const afterSet = getSqlite()
         .prepare("SELECT * FROM projects WHERE id = ?")
         .get("p1") as Record<string, unknown>;
@@ -572,7 +608,7 @@ describe.skipIf(!sqliteAvailable)("catalogIntents (real sqlite)", () => {
         if (key === "last_draft_config") continue;
         expect(afterSet[key]).toEqual(beforeRow[key]);
       }
-      expect(dbSetProjectLastDraftConfig("p1", null)).toBe(true);
+      expect(await dbSetProjectLastDraftConfig("p1", null)).toBe(true);
       expect(
         (
           getSqlite().prepare("SELECT last_draft_config FROM projects WHERE id = ?").get("p1") as {
@@ -580,7 +616,7 @@ describe.skipIf(!sqliteAvailable)("catalogIntents (real sqlite)", () => {
           }
         ).last_draft_config,
       ).toBeNull();
-      expect(dbSetProjectLastDraftConfig("missing", draft)).toBe(false);
+      expect(await dbSetProjectLastDraftConfig("missing", draft)).toBe(false);
       // The draft write never touches the thread row.
       expect(dbGetThread("t1")?.status).toBe("working");
     });
@@ -592,13 +628,13 @@ describe.skipIf(!sqliteAvailable)("catalogIntents (real sqlite)", () => {
       ["t1", "t2", "t3"].forEach((id, index) => dbUpsertThread(testThread(id, "p1"), index));
     });
 
-    it("signals after the write and before a throwing listener for every intent", () => {
-      const cases: Array<{ name: string; run: (signal: () => void) => void }> = [
+    it("signals after the write and before a throwing listener for every intent", async () => {
+      const cases: Array<{ name: string; run: (signal: () => void) => Promise<void> }> = [
         {
           name: "project reorder",
-          run: (signal) =>
+          run: async (signal) =>
             expect(
-              dbReorderProjectRelative(
+              await dbReorderProjectRelative(
                 { projectId: "p4", targetProjectId: "p1", placement: "before" },
                 signal,
               ),
@@ -606,9 +642,9 @@ describe.skipIf(!sqliteAvailable)("catalogIntents (real sqlite)", () => {
         },
         {
           name: "thread reorder",
-          run: (signal) =>
+          run: async (signal) =>
             expect(
-              dbReorderThreadBlockRelative(
+              await dbReorderThreadBlockRelative(
                 {
                   projectId: "p1",
                   anchorThreadId: "t3",
@@ -622,17 +658,21 @@ describe.skipIf(!sqliteAvailable)("catalogIntents (real sqlite)", () => {
         },
         {
           name: "project workspace",
-          run: (signal) => expect(dbSetProjectWorkspace("p1", "w", signal)).toBe(true),
+          run: async (signal) => expect(await dbSetProjectWorkspace("p1", "w", signal)).toBe(true),
         },
         {
           name: "thread workspace",
-          run: (signal) => expect(dbSetThreadWorkspace("t1", "w", signal)).toBe(true),
+          run: async (signal) => expect(await dbSetThreadWorkspace("t1", "w", signal)).toBe(true),
         },
         {
           name: "project draft config",
-          run: (signal) =>
+          run: async (signal) =>
             expect(
-              dbSetProjectLastDraftConfig("p1", { agentKind: "claude", model: "sonnet" }, signal),
+              await dbSetProjectLastDraftConfig(
+                "p1",
+                { agentKind: "claude", model: "sonnet" },
+                signal,
+              ),
             ).toBe(true),
         },
       ];
@@ -644,7 +684,7 @@ describe.skipIf(!sqliteAvailable)("catalogIntents (real sqlite)", () => {
           throw new Error("post-commit listener failure");
         });
         try {
-          expect(() => testCase.run(() => order.push("committed"))).toThrow(
+          await expect(testCase.run(() => order.push("committed"))).rejects.toThrow(
             "post-commit listener failure",
           );
         } finally {
@@ -659,23 +699,23 @@ describe.skipIf(!sqliteAvailable)("catalogIntents (real sqlite)", () => {
       }
     });
 
-    it("never signals for a refusal or a no-op", () => {
+    it("never signals for a refusal or a no-op", async () => {
       const signal = vi.fn<() => void>();
       expect(
-        dbReorderProjectRelative(
+        await dbReorderProjectRelative(
           { projectId: "missing", targetProjectId: "p1", placement: "before" },
           signal,
         ),
       ).toEqual({ status: "project_missing" });
       expect(
-        dbReorderProjectRelative(
+        await dbReorderProjectRelative(
           { projectId: "p1", targetProjectId: "p2", placement: "before" },
           signal,
         ),
       ).toEqual({ status: "noop" });
-      expect(dbSetProjectWorkspace("missing", "w", signal)).toBe(false);
-      expect(dbSetThreadWorkspace("missing", "w", signal)).toBe(false);
-      expect(dbSetProjectLastDraftConfig("missing", null, signal)).toBe(false);
+      expect(await dbSetProjectWorkspace("missing", "w", signal)).toBe(false);
+      expect(await dbSetThreadWorkspace("missing", "w", signal)).toBe(false);
+      expect(await dbSetProjectLastDraftConfig("missing", null, signal)).toBe(false);
       expect(signal).not.toHaveBeenCalled();
     });
   });

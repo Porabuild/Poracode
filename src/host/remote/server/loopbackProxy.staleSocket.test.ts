@@ -1,18 +1,15 @@
-import { Agent, createServer, type IncomingMessage, type ServerResponse } from "node:http";
+import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
 import { once } from "node:events";
 import { createServer as createNetServer, type AddressInfo, type Socket } from "node:net";
 import { describe, expect, it } from "vitest";
-import {
-  destroyIdleAgentSockets,
-  isSafeRetryableHttpMethod,
-  isStaleKeepAliveSocketError,
-} from "@/shared/http";
+import { isSafeRetryableHttpMethod, isStaleKeepAliveSocketError } from "@/shared/http";
 import {
   createRemoteAccessHttpServer,
   REMOTE_ACCESS_HEADERS_TIMEOUT_MS,
   REMOTE_ACCESS_KEEP_ALIVE_TIMEOUT_MS,
 } from "../remoteAccessServerListen";
 import { proxyLoopbackHttpRequest } from "./loopbackProxy";
+import { NativeLoopbackPool } from "./nativeLoopbackPool";
 
 /**
  * Deterministic loopback child server that answers the first HTTP request on
@@ -104,13 +101,13 @@ describe("stale keep-alive recovery", () => {
 
   it("retries safe GET once in loopbackProxy when a pooled upstream keep-alive socket resets", async () => {
     const child = await startDropOnReuseChildServer();
-    const agent = new Agent({ keepAlive: true, scheduling: "lifo", timeout: 4_000, maxSockets: 4 });
+    const pool = new NativeLoopbackPool({ keepAlive: true, timeout: 4_000, maxSockets: 4 });
     const proxy = createServer((req: IncomingMessage, res: ServerResponse) => {
       const controller = new AbortController();
       void proxyLoopbackHttpRequest(
         req,
         res,
-        { targetPort: child.port, signal: controller.signal, agent },
+        { targetPort: child.port, signal: controller.signal, pool },
         {
           headers: (incoming) => {
             const out: Record<string, string | string[]> = {};
@@ -139,8 +136,7 @@ describe("stale keep-alive recovery", () => {
       expect(child.stats.reusedSocketDrops).toBe(1);
       expect(child.stats.connections).toBe(2);
     } finally {
-      destroyIdleAgentSockets(agent);
-      agent.destroy();
+      pool.destroy();
       proxy.closeAllConnections();
       await Promise.all([
         new Promise<void>((resolve) => proxy.close(() => resolve())),
@@ -151,13 +147,13 @@ describe("stale keep-alive recovery", () => {
 
   it("does not retry POST in loopbackProxy when a pooled upstream keep-alive socket resets", async () => {
     const child = await startDropOnReuseChildServer();
-    const agent = new Agent({ keepAlive: true, scheduling: "lifo", timeout: 4_000, maxSockets: 4 });
+    const pool = new NativeLoopbackPool({ keepAlive: true, timeout: 4_000, maxSockets: 4 });
     const proxy = createServer((req: IncomingMessage, res: ServerResponse) => {
       const controller = new AbortController();
       void proxyLoopbackHttpRequest(
         req,
         res,
-        { targetPort: child.port, signal: controller.signal, agent },
+        { targetPort: child.port, signal: controller.signal, pool },
         {
           headers: (incoming) => {
             const out: Record<string, string | string[]> = {};
@@ -189,7 +185,7 @@ describe("stale keep-alive recovery", () => {
       expect(child.stats.reusedSocketDrops).toBe(1);
       expect(child.stats.connections).toBe(1);
     } finally {
-      agent.destroy();
+      pool.destroy();
       proxy.closeAllConnections();
       await Promise.all([
         new Promise<void>((resolve) => proxy.close(() => resolve())),

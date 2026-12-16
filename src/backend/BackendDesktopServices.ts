@@ -1,12 +1,6 @@
+import { readDatabaseAsync } from "@/host/db/asyncReads";
 import { settingsSubjectField } from "@/shared/settingsTransactions";
-import {
-  dbGetProject,
-  dbGetProjects,
-  dbGetThread,
-  dbGetThreads,
-  onProjectThreadDataChanged,
-} from "@/host/db";
-import { getSqlite } from "@/host/db/connection";
+import { dbGetProject, dbGetProjects, dbGetThreads, onProjectThreadDataChanged } from "@/host/db";
 import { ProjectIconRefreshCoordinator } from "@/host/projectIcons/projectIconCache";
 import { callDatabaseRpc } from "@/host/db/databaseRpc";
 import { persistedThreadPageSchema } from "@/shared/ipc/schemas";
@@ -15,7 +9,7 @@ import { saveUploadedAttachmentFile } from "@/host/attachments/attachmentStorage
 import { DesktopHostAdministration } from "./DesktopHostAdministration";
 import { delegatedDesktopControl } from "./ownership/delegatedHostControl";
 import { dirname, join } from "node:path";
-import { inactivateLiveThreads } from "./inactivateLiveThreads";
+import { recoverLiveThreads } from "./inactivateLiveThreads";
 import { resolvePoracodePaths } from "@/shared/poracodePaths";
 import { runOwnedExperimentWorktreePreparation } from "@/host/remote/experimentOwnership";
 import {
@@ -45,8 +39,7 @@ import {
   getProfileTokenStats,
   setProfileIdentityResponse,
 } from "@/host/profile";
-import { readSharedSettingsFile } from "@/host/sharedSettingsFile";
-import { readOrCreateRemoteAccessIdentity } from "@/host/remote/identity";
+import type { SharedSettings } from "@/shared/settings";
 import {
   type CreateExperimentWorktreesPayload,
   type RemoteThreadCommand,
@@ -85,6 +78,7 @@ import { runDesktopAppExperiment } from "./desktopAppExperiment";
 import { tryResolveHostDbWriterBinary } from "@/host/db/rustWriter";
 
 export interface BackendDesktopServicesOptions {
+  readonly hostId: string;
   initialize: BackendHostInitializePayload;
   host: BackendHostCore;
   /** Backend composition owns its disposal and data custody. */
@@ -133,6 +127,7 @@ export class BackendDesktopServices {
   private readonly stopProjectionWatch: () => void;
   private readonly projectIconRefresher: ProjectIconRefreshCoordinator | null;
   private readonly settings: BackendSettingsAccess;
+  private readonly ensureSettingsReady: () => Promise<void>;
   private readonly administration: DesktopHostAdministration | null;
   private updateStatus: RemoteHostUpdateStatus | null = null;
   private rendererWindowPresent = false;
@@ -140,6 +135,21 @@ export class BackendDesktopServices {
   constructor(private readonly options: BackendDesktopServicesOptions) {
     const { initialize, host } = options;
     const desktop = initialize.desktop;
+    let committedSettings: SharedSettings | undefined;
+    let settingsCustody: ReturnType<BackendHostCore["getDataCustody"]> = null;
+    let settingsGeneration: string | undefined;
+    const captureSettingsCustody = () => {
+      if (!desktop) throw new Error("Desktop services are not configured.");
+      if (settingsCustody && settingsGeneration) return settingsCustody;
+      const custody = host.getDataCustody();
+      if (!custody) throw new Error("Desktop settings require active data custody.");
+      custody.assertActive();
+      settingsCustody = custody;
+      settingsGeneration = custody.generation;
+      return custody;
+    };
+    let settingsReady: Promise<void> | null = null;
+    let settingsRevision = 0;
     const supervisor = host.supervisorClient;
     // Experiment authority: composed ONLY for the embedded desktop backend,
     // which owns the local-shell experiment worktree driver. The port reuses
@@ -172,6 +182,16 @@ export class BackendDesktopServices {
       : undefined;
     const settingsNotifications: BackendSettingsNotifications = {
       onChanged: (settings, change) => {
+        if (!settingsCustody || !settingsGeneration) return;
+        const activeCustody = host.getDataCustody();
+        if (!settingsGeneration || activeCustody?.generation !== settingsGeneration) return;
+        try {
+          activeCustody.assertActive(settingsGeneration);
+        } catch {
+          return;
+        }
+        committedSettings = structuredClone(settings);
+        settingsRevision += 1;
         this.durable.observeMemorySettings(settings);
         const pluginInventoryChanged =
           change?.status === "committed" &&
@@ -188,9 +208,7 @@ export class BackendDesktopServices {
     };
     this.settings = createBackendSettingsAccess({
       lease: () => {
-        const custody = host.getDataCustody();
-        if (!custody) throw new Error("Desktop settings require active data custody.");
-        custody.assertActive();
+        const custody = captureSettingsCustody();
         return {
           paths: { dataRoot: initialize.baseDir },
           generation: custody.generation,
@@ -204,6 +222,39 @@ export class BackendDesktopServices {
       },
       ...settingsNotifications,
     });
+    if (desktop) {
+      this.ensureSettingsReady = () => {
+        if (settingsReady) return settingsReady;
+        const initialSnapshotRevision = settingsRevision;
+        let snapshotLoaded = false;
+        const opening = this.settings
+          .call("getSharedSettings", undefined as never)
+          .then((settings) => {
+            snapshotLoaded = true;
+            const custody = captureSettingsCustody();
+            const generation = settingsGeneration;
+            if (!generation) throw new Error("Desktop settings require active data custody.");
+            custody.assertActive(generation);
+            const activeCustody = host.getDataCustody();
+            if (!activeCustody) throw new Error("Desktop settings require active data custody.");
+            if (activeCustody.generation !== generation)
+              throw new Error("Desktop settings custody generation changed.");
+            activeCustody.assertActive(generation);
+            if (settingsRevision === initialSnapshotRevision)
+              committedSettings = structuredClone(settings);
+          });
+        settingsReady = opening;
+        // The lazy startup snapshot can be initiated by a fire-and-forget
+        // controller callback. Keep a rejection handler attached while still
+        // returning the original rejecting promise to explicit awaiters.
+        // Retry an open that failed before reading a snapshot, but keep a
+        // rejected post-read generation check latched closed.
+        void opening.catch(() => {
+          if (!snapshotLoaded && settingsReady === opening) settingsReady = null;
+        });
+        return opening;
+      };
+    } else this.ensureSettingsReady = () => Promise.resolve();
     this.browser = new BackendRemoteBrowserProxy(options.requestNative, options.reportError);
     const publishProjectsChanged = (): void => {
       // The project data plane is the server's own `remote-projects-changed`
@@ -216,13 +267,6 @@ export class BackendDesktopServices {
     this.projectIconRefresher = process.env.VITEST
       ? null
       : new ProjectIconRefreshCoordinator({
-          getSqlite: () => {
-            try {
-              return getSqlite();
-            } catch {
-              return null;
-            }
-          },
           getProjects: () => dbGetProjects(),
           onUpdated: () => {
             options.emitNativeEvent({ type: "database-projection-changed" });
@@ -235,8 +279,16 @@ export class BackendDesktopServices {
     });
     this.projectIconRefresher?.schedule();
     const getSharedSettings = () => {
-      if (!desktop) throw new Error("Desktop services are not configured.");
-      return readSharedSettingsFile(desktop.settingsPath);
+      if (!committedSettings) throw new Error("Managed shared settings are not ready.");
+      if (!settingsCustody || !settingsGeneration)
+        throw new Error("Desktop settings require active data custody.");
+      settingsCustody.assertActive(settingsGeneration);
+      const activeCustody = host.getDataCustody();
+      if (!activeCustody) throw new Error("Desktop settings require active data custody.");
+      if (activeCustody?.generation !== settingsGeneration)
+        throw new Error("Desktop settings custody generation changed.");
+      activeCustody.assertActive(settingsGeneration);
+      return structuredClone(committedSettings);
     };
     const dispatchThreadCommand = async (command: RemoteThreadCommand): Promise<boolean> =>
       (await options.requestNative({ operation: "dispatch-thread-command", payload: command })) ===
@@ -246,9 +298,10 @@ export class BackendDesktopServices {
       return true;
     };
 
-    const hostId = readOrCreateRemoteAccessIdentity(initialize.baseDir).desktopId;
+    const { hostId } = options;
     const crossHostReadRelay = new CrossHostThreadReadRelay();
     this.durable = new BackendDurableServices({
+      baseDir: initialize.baseDir,
       editCatalog: async (command, operationKey) => {
         const server = this.remote?.getServer();
         if (!server) throw new Error("The owning host is not ready to edit its catalog.");
@@ -349,9 +402,12 @@ export class BackendDesktopServices {
               return result;
             },
             transferThread: (input) =>
-              runDesktopAppThreadTransfer(hostId, input, options.requestNative, (source) =>
-                archiveTransferredThread(supervisor, source, (threadId) =>
-                  this.remote?.getServer()?.publishThreadsChanged([threadId]),
+              runDesktopAppThreadTransfer(hostId, input, options.requestNative, (source, owner) =>
+                archiveTransferredThread(
+                  supervisor,
+                  source,
+                  (threadId) => this.remote?.getServer()?.publishThreadsChanged([threadId]),
+                  owner,
                 ),
               ),
           }
@@ -502,10 +558,11 @@ export class BackendDesktopServices {
               }
             : {}),
           ...(options.environments ? { environments: options.environments } : {}),
+          readTerminalBaseline: (id) => host.readTerminalBaseline(id),
           callSupervisor: (...args) => supervisor.call(...args),
           peekResourceAdmissionStatus: () => supervisor.peekResourceAdmissionStatus(),
-          truncateThreadRuntime: (threadId, itemId) => {
-            host.truncateThreadRuntime(threadId, itemId);
+          truncateThreadRuntime: async (threadId, itemId) => {
+            await host.truncateThreadRuntime(threadId, itemId);
           },
           // B1: the desktop backend host owns the durable gap/notice store, so
           // the remote server advertises the capability and serves real state.
@@ -538,6 +595,8 @@ export class BackendDesktopServices {
           // as every other writer; the committed broadcast happens in the
           // authority's onCommitted hook.
           settingsWrites: {
+            ready: () => this.ensureSettingsReady(),
+            readSettings: getSharedSettings,
             commitCompatPatch: (patch) => this.settings.commitCompatPatch(patch),
             editSettingsField: (field, compute) => this.settings.editSettingsField(field, compute),
             editSettingsFields: (fields, compute) =>
@@ -605,9 +664,7 @@ export class BackendDesktopServices {
         dataFencePath: desktop.dataFencePath,
         custody,
         ownerPid: process.ppid,
-        assertParentActive: () => {
-          if (!process.connected) throw new Error("The desktop control owner is disconnected.");
-        },
+        assertParentActive: () => host.assertDesktopOwnerActive(),
       });
       this.administration = new DesktopHostAdministration({
         attachments: {
@@ -632,7 +689,7 @@ export class BackendDesktopServices {
         // settings writes retain the same authority/persistence guard as UI edits.
         assertCanPersistSecrets: () => authority.assertActive(),
         sessions: {
-          readThread: dbGetThread,
+          readThread: (id) => readDatabaseAsync("thread", [id]),
           readPage: async (payload) =>
             persistedThreadPageSchema.parse(
               await callDatabaseRpc({ name: "dbGetThreadsPage", payload }),
@@ -661,10 +718,12 @@ export class BackendDesktopServices {
    * the next supervisor start rather than latched off.
    */
   async prepareSupervisor(): Promise<void> {
+    await this.ensureSettingsReady();
     await this.durable.startIngress();
   }
 
   async startBackgroundServices(): Promise<void> {
+    await this.ensureSettingsReady();
     await this.durable.deviceWorkspace.preparePreview();
     this.durable.startBackgroundServices();
     // Reconnection is host-owned and bounded by the runtime, but unreachable
@@ -728,9 +787,9 @@ export class BackendDesktopServices {
     this.browser.publish(event);
   }
 
-  markLiveThreadsInactive(): SupervisorEvent[] {
-    const { queueEvents, inactiveEvents, blockedEvents } = inactivateLiveThreads((threadId) =>
-      this.options.host.isExecutionScopeBlocked(threadId),
+  async markLiveThreadsInactive(): Promise<SupervisorEvent[]> {
+    const { queueEvents, inactiveEvents, blockedEvents } = await recoverLiveThreads(
+      await this.options.host.recoveryBlockedThreadIds(),
     );
     return [...queueEvents, ...inactiveEvents, ...blockedEvents];
   }
@@ -755,7 +814,9 @@ export class BackendDesktopServices {
       this.remote?.getServer()?.publishCatalogChanged();
     }
     if (changedThreads) {
-      this.remote?.getServer()?.publishThreadsChanged(dbGetThreads().map((thread) => thread.id));
+      this.remote
+        ?.getServer()
+        ?.publishThreadsChanged(dbGetThreads("activity").map((thread) => thread.id));
     }
   }
 
@@ -828,9 +889,13 @@ export class BackendDesktopServices {
         }
         const server = this.remote?.getServer();
         const preset = (payload as { preset?: "operator" | "viewer" }).preset;
-        server?.issuePairingUrl("Settings QR", preset ? { preset } : undefined);
-        return (this.remote?.getPairingInfo() ??
-          getRemoteAccessPairingInfo(server ?? null)) as BackendServiceResult<Name>;
+        return Promise.resolve(
+          server?.issuePairingUrl("Settings QR", preset ? { preset } : undefined),
+        ).then(
+          () =>
+            (this.remote?.getPairingInfo() ??
+              getRemoteAccessPairingInfo(server ?? null)) as BackendServiceResult<Name>,
+        );
       }
       case "setRemoteAccessEnabled":
         return this.requireRemote().setEnabled(
@@ -854,11 +919,11 @@ export class BackendDesktopServices {
           BackendServiceResult<Name>
         >;
       case "revokeRemoteAccessSession": {
-        const revoked =
-          this.remote
-            ?.getServer()
-            ?.revokeAccessSession((payload as { sessionId: string }).sessionId) ?? false;
-        return { revoked } as BackendServiceResult<Name>;
+        const server = this.remote?.getServer();
+        if (!server) return { revoked: false } as BackendServiceResult<Name>;
+        return Promise.resolve(
+          server.revokeAccessSession((payload as { sessionId: string }).sessionId),
+        ).then((revoked) => ({ revoked }) as BackendServiceResult<Name>);
       }
       case "publishRemoteGitSummaries":
         this.durable.gitSummaries.setSupplementalSummaries(
@@ -866,37 +931,47 @@ export class BackendDesktopServices {
         );
         return undefined as BackendServiceResult<Name>;
       case "getAutomationsSnapshot":
-        return this.durable.scheduleService.snapshot(
-          payload as never,
-        ) as BackendServiceResult<Name>;
+        return this.durable.scheduleService.snapshot(payload as never) as Promise<
+          BackendServiceResult<Name>
+        >;
       case "getScheduleRunInbox":
-        return this.durable.scheduleService.inbox(payload as never) as BackendServiceResult<Name>;
+        return this.durable.scheduleService.inbox(payload as never) as Promise<
+          BackendServiceResult<Name>
+        >;
       case "updateScheduleRunState":
-        return this.durable.scheduleService.updateRunState(
-          payload as never,
-        ) as BackendServiceResult<Name>;
+        return this.durable.scheduleService.updateRunState(payload as never) as Promise<
+          BackendServiceResult<Name>
+        >;
       case "cancelScheduleRun":
         return this.durable.scheduleService.cancelRun(
           (payload as { id: string }).id,
         ) as BackendServiceResult<Name>;
       case "getSchedules":
-        return this.durable.scheduleService.list() as BackendServiceResult<Name>;
+        return this.durable.scheduleService.list() as Promise<BackendServiceResult<Name>>;
       case "createSchedule":
-        return this.durable.scheduleService.create(payload as never) as BackendServiceResult<Name>;
-      case "updateSchedule": {
+      case "updateSchedule":
+      case "runScheduleNow": {
+        const service = this.durable.scheduleService;
         const input = payload as { id: string; task: never };
-        return this.durable.scheduleService.update(
-          input.id,
-          input.task,
-        ) as BackendServiceResult<Name>;
+        const task =
+          name === "createSchedule"
+            ? service.create(payload as never)
+            : name === "updateSchedule"
+              ? service.update(input.id, input.task)
+              : service.runNow(input.id);
+        const receipt = service.pending?.(task.id);
+        return (receipt ? receipt.then(() => task) : task) as
+          | BackendServiceResult<Name>
+          | Promise<BackendServiceResult<Name>>;
       }
-      case "deleteSchedule":
-        this.durable.scheduleService.delete((payload as { id: string }).id);
-        return undefined as BackendServiceResult<Name>;
-      case "runScheduleNow":
-        return this.durable.scheduleService.runNow(
-          (payload as { id: string }).id,
-        ) as BackendServiceResult<Name>;
+      case "deleteSchedule": {
+        const id = (payload as { id: string }).id;
+        const service = this.durable.scheduleService;
+        service.delete(id);
+        return service.pending?.(id) as
+          | BackendServiceResult<Name>
+          | Promise<BackendServiceResult<Name>>;
+      }
       case "getPrWatch": {
         const input = payload as { projectId: string; prNumber: number };
         return this.durable.prWatchService.get(
@@ -910,29 +985,33 @@ export class BackendDesktopServices {
         return undefined as BackendServiceResult<Name>;
       }
       case "upsertPrWatch":
-        return this.durable.prWatchService.upsert(payload as never) as BackendServiceResult<Name>;
+        return this.durable.prWatchService.upsert(payload as never) as Promise<
+          BackendServiceResult<Name>
+        >;
       case "upsertForgePrWatch":
         return this.durable.prWatchService.upsertScoped(payload as never) as Promise<
           BackendServiceResult<Name>
         >;
       case "deletePrWatch": {
         const input = payload as { projectId: string; prNumber: number };
-        this.durable.prWatchService.delete(input.projectId, input.prNumber);
-        return undefined as BackendServiceResult<Name>;
+        return this.durable.prWatchService.delete(input.projectId, input.prNumber) as Promise<
+          BackendServiceResult<Name>
+        >;
       }
       case "syncPrWatchAgent":
-        this.durable.prWatchService.syncAgent(payload as never);
-        return undefined as BackendServiceResult<Name>;
+        return this.durable.prWatchService.syncAgent(payload as never) as Promise<
+          BackendServiceResult<Name>
+        >;
       case "getProfileCoreStats":
         return getProfileCoreStats(payload as never) as Promise<BackendServiceResult<Name>>;
       case "getProfileTokenStats":
         return getProfileTokenStats(payload as never) as Promise<BackendServiceResult<Name>>;
       case "getProfileDevices":
-        return getProfileDevicesResponse() as BackendServiceResult<Name>;
+        return getProfileDevicesResponse() as Promise<BackendServiceResult<Name>>;
       case "getProfileIdentity":
-        return getProfileIdentityResponse() as BackendServiceResult<Name>;
+        return getProfileIdentityResponse() as Promise<BackendServiceResult<Name>>;
       case "setProfileIdentity":
-        return setProfileIdentityResponse(payload as never) as BackendServiceResult<Name>;
+        return setProfileIdentityResponse(payload as never) as Promise<BackendServiceResult<Name>>;
       case "updateStatusChanged":
         this.updateStatus = (payload as { status: RemoteHostUpdateStatus | null }).status;
         return undefined as BackendServiceResult<Name>;

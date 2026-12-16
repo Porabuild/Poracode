@@ -59,7 +59,8 @@ describe("read_thread", () => {
       "caller",
       undefined,
     );
-    expect(authorizeAgent).toHaveBeenCalledTimes(2);
+    // Before the permission lookup, after it resolves, and after mediation.
+    expect(authorizeAgent).toHaveBeenCalledTimes(3);
     expect(authorizeAgent).toHaveBeenCalledWith("caller", "proof");
     expect(hasCrossHostThreadReadGrant).toHaveBeenCalledTimes(2);
   });
@@ -102,6 +103,24 @@ describe("read_thread", () => {
     expect(readCrossHostThread).not.toHaveBeenCalled();
   });
 
+  it("refuses a caller retired during the native permission read", async () => {
+    let active = true;
+    const readCrossHostThread = vi.fn<NonNullable<AppControlsToolContext["readCrossHostThread"]>>();
+    const ctx = {
+      identity: { threadId: "caller", deviceProof: "proof" },
+      getThread: (id: string) => (active && id === "caller" ? ({ id } as Thread) : null),
+      deviceWorkspace: { authorizeAgent: () => {} },
+      hasCrossHostThreadReadGrant: async () => {
+        active = false;
+        return true;
+      },
+      readCrossHostThread,
+    } as unknown as AppControlsToolContext;
+    await expect(
+      threadTools.handlers.read_thread!({ threadId: foreignThreadReference() }, ctx),
+    ).rejects.toThrow("unavailable");
+    expect(readCrossHostThread).not.toHaveBeenCalled();
+  });
   it("requires the exact caller/reference grant and rechecks it after mediation", async () => {
     let allowed = true;
     const ctx = {

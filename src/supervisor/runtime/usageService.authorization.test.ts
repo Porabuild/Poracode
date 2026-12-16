@@ -6,15 +6,11 @@ import { readMacKeychainPassword, resetMacKeychainStateForTests } from "./macKey
 import { UsageService } from "./usageService";
 import { coalesceByKey } from "@/shared/coalesce";
 import type { LocalUsageCollector } from "./localUsageCollectors";
-import { mockExecFileCommand } from "./macKeychain.testFixtures";
 
 const security = vi.hoisted(() => vi.fn<() => Promise<{ stdout: string }>>());
-vi.mock("node:child_process", async (importOriginal) => ({
-  ...(await importOriginal<typeof import("node:child_process")>()),
-  execFile: Object.assign(vi.fn(), {
-    [Symbol.for("nodejs.util.promisify.custom")]: (...args: Parameters<typeof security>) =>
-      mockExecFileCommand(security(...args)),
-  }),
+vi.mock("@/shared/native/runNativeCommand", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/shared/native/runNativeCommand")>()),
+  runNativeCommand: security,
 }));
 
 describe("UsageService credential authorization", () => {

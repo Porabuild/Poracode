@@ -8,7 +8,7 @@ import { WSLEXEC_BINARY_NAME } from "./protocol";
  * supervisor's staging/runtime graph into the host process.
  */
 export function resolveWslexecHelpersDir(): string | undefined {
-  return process.env.PORACODE_WSL_HELPERS_DIR ?? process.env.PORACODE_WSL_WATCHER_DIR;
+  return process.env.PORACODE_WSL_HELPERS_DIR;
 }
 
 /**

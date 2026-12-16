@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it } from "vitest";
 import { getSqlite } from "@/host/db/connection";
-import { dbUpsertThread } from "@/host/db/projectsThreads";
+import { dbUpsertThread } from "@/host/db/threadWrites.testFixtures";
 import { sqliteAvailable, testThread } from "@/host/db/runtimeItems.testFixtures";
 import { runtimeItemPresentationResponseSchema } from "@/shared/contracts/runtimeItemPresentation";
 import { runtimePresentationDigest } from "./runtimeItemPresentationProjection";

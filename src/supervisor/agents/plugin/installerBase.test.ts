@@ -1,5 +1,13 @@
 import {
+  buildNativeHookCmdShellCommand,
+  buildNativeHookCommandHead,
+  buildNativeHookCommandHeads,
+  renderNativeHookPowerShellWrapper,
+  renderNativeHookWrapper,
+} from "@/perf/legacyHookFixture";
+import {
   existsSync,
+  mkdirSync,
   mkdtempSync,
   readFileSync,
   rmSync,
@@ -15,9 +23,6 @@ import {
   copyPluginAssetsIfStale,
   createPluginSourceResolver,
   ctxCacheKey,
-  buildNativeHookCmdShellCommand,
-  buildNativeHookCommandHead,
-  buildNativeHookCommandHeads,
   isPluginAssetsFresh,
   isWslPluginContext,
   memoByCtx,
@@ -27,10 +32,11 @@ import {
   readBundledPluginVersion,
   readPluginManifest,
   removeStagedPluginDir,
-  renderNativeHookPowerShellWrapper,
-  renderNativeHookWrapper,
   resolvePluginVerificationIo,
   stagePluginAssetsToWsl,
+  stageNativeHookBinary,
+  getNativeHookBinaryFilename,
+  nativeHookTargetId,
   verifyStagedPluginAt,
   warnIfPluginManifestMissing,
 } from "./installerBase";
@@ -546,14 +552,13 @@ describe("stagePluginAssetsToWsl (worker-backed)", () => {
   it("stages assets through the shared staging service and returns the linux plugin dir", async () => {
     const root = makeTempDir();
     writeFileSync(join(root, "plugin.json"), '{"version":"1.2.3"}');
-    writeFileSync(join(root, "forward.mjs"), "export default 1;\n");
     writeFileSync(join(root, "hook-spec.json"), '{"version":1}\n');
     const deployed: unknown[] = [];
     setWslStagingService({
       resolveHome: async () => "/home/user",
       deployHome: async (_distro: string, input: unknown) => {
         deployed.push(input);
-        return { filesWritten: 3 };
+        return { filesWritten: 2 };
       },
     } as never);
 
@@ -567,7 +572,6 @@ describe("stagePluginAssetsToWsl (worker-backed)", () => {
       home: "/home/user",
       files: expect.arrayContaining([
         expect.objectContaining({ relDest: "agent-plugins/claude/plugin.json" }),
-        expect.objectContaining({ relDest: "agent-plugins/claude/forward.mjs" }),
         expect.objectContaining({ relDest: "agent-plugins/claude/hook-spec.json" }),
       ]),
     });
@@ -618,8 +622,8 @@ describe("verifyStagedPluginAt (worker-backed)", () => {
     // host handle is ever opened against the WSL share.
     expect(calls).toEqual([
       "exists:\\\\wsl.localhost\\Ubuntu\\home\\demo\\.poracode\\agent-plugins\\claude\\plugin.json",
-      "exists:\\\\wsl.localhost\\Ubuntu\\home\\demo\\.poracode\\agent-plugins\\claude\\forward.mjs",
       "exists:\\\\wsl.localhost\\Ubuntu\\home\\demo\\.poracode\\agent-plugins\\claude\\hook-spec.json",
+      "exists:\\\\wsl.localhost\\Ubuntu\\home\\demo\\.poracode\\agent-plugins\\claude\\poracode-hook",
       "read:\\\\wsl.localhost\\Ubuntu\\home\\demo\\.poracode\\agent-plugins\\claude\\plugin.json",
     ]);
   });
@@ -653,5 +657,30 @@ describe("verifyStagedPluginAt (worker-backed)", () => {
 
     releaseStalled.resolve();
     await expect(blocked).resolves.toEqual({ installed: true, version: "1.0.0" });
+  });
+});
+
+describe("native-only hook installation", () => {
+  it("refuses script-only caches and missing binaries, then verifies a restaged install", async () => {
+    const dir = makeTempDir();
+    const helpers = makeTempDir();
+    const target = join(helpers, "hook", nativeHookTargetId()!);
+    mkdirSync(target, { recursive: true });
+    const previous = process.env.PORACODE_WSL_HELPERS_DIR;
+    process.env.PORACODE_WSL_HELPERS_DIR = helpers;
+    try {
+      writeFileSync(join(dir, "plugin.json"), '{"version":"1"}');
+      writeFileSync(join(dir, "hook-spec.json"), "{}");
+      writeFileSync(join(dir, "poracode-hook.sh"), "exit 0");
+      writeFileSync(join(dir, "poracode-hook.cmd"), "exit 0");
+      expect(stageNativeHookBinary(dir)).toBeUndefined();
+      expect(await verifyStagedPluginAt(dir, "native")).toEqual({ installed: false });
+      writeFileSync(join(target, getNativeHookBinaryFilename()), "fixture");
+      expect(stageNativeHookBinary(dir)).toBe(join(dir, getNativeHookBinaryFilename()));
+      expect(await verifyStagedPluginAt(dir, "native")).toEqual({ installed: true, version: "1" });
+    } finally {
+      if (previous === undefined) delete process.env.PORACODE_WSL_HELPERS_DIR;
+      else process.env.PORACODE_WSL_HELPERS_DIR = previous;
+    }
   });
 });

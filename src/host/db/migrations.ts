@@ -1,4 +1,3 @@
-import { assertThreadWorkspaceGrantsSchema } from "./threadWorkspaceGrantsSchema";
 import { createThreadWorkspaceGrantsSchema } from "./threadWorkspaceGrantsSchema55";
 import {
   assertThreadWorkspaceGrantsPreflight,
@@ -6,8 +5,8 @@ import {
 } from "./threadWorkspaceGrantsSchema56";
 import { migrateScheduleAutomation } from "./scheduleAutomationMigration";
 import { createConversationSearchSchema } from "./conversationSearchSchema";
-import { createHash, randomUUID } from "node:crypto";
-import Database from "better-sqlite3";
+import { randomUUID } from "node:crypto";
+import type Database from "better-sqlite3";
 import {
   isAntigravityAgentKind,
   normalizePersistedAntigravityModelSelection,
@@ -17,49 +16,37 @@ import { LEGACY_OPENCODE2_KIND, OPENCODE_PROVIDER_KIND } from "@/shared/agents/o
 import { repairDuplicateProjects } from "./projectDeduplication";
 import { HEAD_CHARS } from "./runtimeStreamCap";
 import { createRuntimeStreamHeadSchema } from "./runtimeStreamHeadSchema";
-import {
-  assertRuntimePayloadOriginSchema,
-  createRuntimePayloadOriginSchema,
-} from "./runtimePayloadOriginsSchema";
+import { createRuntimePayloadOriginSchema } from "./runtimePayloadOriginsSchema";
 import { backfillRuntimeInlineImages } from "./runtimeInlineImages";
-import {
-  assertRuntimeInlineImageSchema,
-  createRuntimeInlineImageSchema,
-} from "./runtimeInlineImagesSchema";
+import { createRuntimeInlineImageSchema } from "./runtimeInlineImagesSchema";
 import { writeLegacyMigrationItemStreams } from "./runtimeStreamLegacyMigration";
 import { migrateTerminalScrollbackChunks } from "./terminalScrollbackSchema";
 import { migrateGrokSdkRuntimeSelections } from "./grokRuntimeSelectionMigration";
-import {
-  assertHistoryCacheRevisionSchema,
-  createHistoryCacheRevisionSchema,
-} from "./historyCacheRevision";
+import { createHistoryCacheRevisionSchema } from "./historyCacheRevision";
 
 type SqliteDatabase = InstanceType<typeof Database>;
 
-/**
- * D4 rollback classification for one migration. `rollback-compatible` means the
- * previous release's code can still serve the migrated database (additive
- * tables/columns, index-only changes). `forward-only` means the migration
- * rewrites persisted meaning that older code cannot interpret, so swapping the
- * code symlink back is not a data rollback: the upgrader must capture a
- * consistent backup before the forward migration runs and must not silently
- * restore it over any accepted newer writes.
- *
- * Classification is metadata only; it never changes migration behavior.
- */
-export type DatabaseMigrationRollbackClass = "rollback-compatible" | "forward-only";
+export * from "./databaseRegistry";
+export { assertRequiredDatabaseSchema } from "./databaseSchemaValidation";
+import { columnNames } from "./databaseSchemaValidation";
+import {
+  DATABASE_REGISTRY,
+  assertSupportedDatabaseSchemaVersion,
+  validateMigrationRegistry,
+  type DatabaseMigrationMetadata,
+} from "./databaseRegistry";
 
-export interface DatabaseMigration {
-  readonly version: number;
-  readonly name: string;
+export interface DatabaseMigration extends DatabaseMigrationMetadata {
   readonly migrate: (sqlite: SqliteDatabase) => void;
-  /** Defaults to `rollback-compatible`; see {@link DatabaseMigrationRollbackClass}. */
-  readonly rollback?: DatabaseMigrationRollbackClass;
 }
 
-function columnNames(sqlite: SqliteDatabase, table: string): Set<string> {
-  const rows = sqlite.prepare(`PRAGMA table_info(${table})`).all() as { name: string }[];
-  return new Set(rows.map((row) => row.name));
+type Entry = (typeof DATABASE_REGISTRY)[number];
+function metadata<Version extends Entry["version"]>(version: Version) {
+  const entry = DATABASE_REGISTRY.find(
+    (row): row is Extract<Entry, { version: Version }> => row.version === version,
+  );
+  if (!entry) throw new Error("Missing migration metadata for version " + version);
+  return entry;
 }
 
 function addColumnIfMissing(
@@ -252,49 +239,39 @@ function normalizeAntigravityAcpConfigs(sqlite: SqliteDatabase): void {
   }
 }
 
-/**
- * Append-only database history. Never reuse or reorder a version: add the next
- * integer at the end, even when repairing a migration that shipped previously.
- */
+/** Offline reference implementations. Managed profiles migrate in Rust. */
 export const DATABASE_MIGRATIONS = [
   {
-    version: 2,
-    name: "threads.done",
+    ...metadata(2),
     migrate: (sqlite) =>
       addColumnIfMissing(sqlite, "threads", "done", "INTEGER NOT NULL DEFAULT 0"),
   },
   {
-    version: 3,
-    name: "threads.group_id",
+    ...metadata(3),
     migrate: (sqlite) => addColumnIfMissing(sqlite, "threads", "group_id", "TEXT"),
   },
   {
-    version: 4,
-    name: "threads.group_name",
+    ...metadata(4),
     migrate: (sqlite) => addColumnIfMissing(sqlite, "threads", "group_name", "TEXT"),
   },
   {
-    version: 5,
-    name: "projects.search_settings",
+    ...metadata(5),
     migrate: (sqlite) => addColumnIfMissing(sqlite, "projects", "search_settings", "TEXT"),
   },
   {
-    version: 6,
-    name: "threads.starred",
+    ...metadata(6),
     migrate: (sqlite) =>
       addColumnIfMissing(sqlite, "threads", "starred", "INTEGER NOT NULL DEFAULT 0"),
   },
   {
-    version: 7,
-    name: "normalize model context suffixes",
+    ...metadata(7),
     migrate: (sqlite) => {
       foldContextSuffix(sqlite, "threads", "config");
       foldContextSuffix(sqlite, "projects", "last_draft_config");
     },
   },
   {
-    version: 8,
-    name: "thread presentation",
+    ...metadata(8),
     migrate: (sqlite) => {
       addColumnIfMissing(
         sqlite,
@@ -306,8 +283,7 @@ export const DATABASE_MIGRATIONS = [
     },
   },
   {
-    version: 9,
-    name: "thread runtime items",
+    ...metadata(9),
     migrate: (sqlite) =>
       sqlite.exec(`
         CREATE TABLE IF NOT EXISTS thread_runtime_items (
@@ -325,14 +301,12 @@ export const DATABASE_MIGRATIONS = [
       `),
   },
   {
-    version: 10,
-    name: "thread runtime parent item",
+    ...metadata(10),
     migrate: (sqlite) =>
       addColumnIfMissing(sqlite, "thread_runtime_items", "parent_item_id", "TEXT"),
   },
   {
-    version: 11,
-    name: "thread turn timestamps",
+    ...metadata(11),
     migrate: (sqlite) => {
       addColumnIfMissing(sqlite, "threads", "active_turn_started_at", "TEXT");
       addColumnIfMissing(sqlite, "threads", "last_turn_started_at", "TEXT");
@@ -340,8 +314,7 @@ export const DATABASE_MIGRATIONS = [
     },
   },
   {
-    version: 12,
-    name: "thread completed turns",
+    ...metadata(12),
     migrate: (sqlite) =>
       sqlite.exec(`
         CREATE TABLE IF NOT EXISTS thread_completed_turns (
@@ -355,19 +328,16 @@ export const DATABASE_MIGRATIONS = [
       `),
   },
   {
-    version: 13,
-    name: "projects.disabled",
+    ...metadata(13),
     migrate: (sqlite) =>
       addColumnIfMissing(sqlite, "projects", "disabled", "INTEGER NOT NULL DEFAULT 0"),
   },
   {
-    version: 14,
-    name: "threads.done_at",
+    ...metadata(14),
     migrate: (sqlite) => addColumnIfMissing(sqlite, "threads", "done_at", "TEXT"),
   },
   {
-    version: 15,
-    name: "thread context usage",
+    ...metadata(15),
     migrate: (sqlite) =>
       sqlite.exec(`
         CREATE TABLE IF NOT EXISTS thread_context_usage (
@@ -377,8 +347,7 @@ export const DATABASE_MIGRATIONS = [
       `),
   },
   {
-    version: 16,
-    name: "project notes",
+    ...metadata(16),
     migrate: (sqlite) =>
       sqlite.exec(`
         CREATE TABLE IF NOT EXISTS project_notes (
@@ -390,8 +359,7 @@ export const DATABASE_MIGRATIONS = [
       `),
   },
   {
-    version: 19,
-    name: "usage events",
+    ...metadata(19),
     migrate: (sqlite) =>
       sqlite.exec(`
         CREATE TABLE IF NOT EXISTS usage_events (
@@ -410,13 +378,11 @@ export const DATABASE_MIGRATIONS = [
       `),
   },
   {
-    version: 20,
-    name: "thread status source",
+    ...metadata(20),
     migrate: (sqlite) => addColumnIfMissing(sqlite, "threads", "thread_status_source", "TEXT"),
   },
   {
-    version: 21,
-    name: "scheduled tasks",
+    ...metadata(21),
     migrate: (sqlite) =>
       sqlite.exec(`
         CREATE TABLE IF NOT EXISTS scheduled_tasks (
@@ -441,8 +407,7 @@ export const DATABASE_MIGRATIONS = [
       `),
   },
   {
-    version: 22,
-    name: "scheduled task runs",
+    ...metadata(22),
     migrate: (sqlite) =>
       sqlite.exec(`
         CREATE TABLE IF NOT EXISTS scheduled_task_runs (
@@ -460,18 +425,15 @@ export const DATABASE_MIGRATIONS = [
       `),
   },
   {
-    version: 23,
-    name: "scheduled task project",
+    ...metadata(23),
     migrate: (sqlite) => addColumnIfMissing(sqlite, "scheduled_tasks", "project_id", "TEXT"),
   },
   {
-    version: 24,
-    name: "project MCP servers",
+    ...metadata(24),
     migrate: (sqlite) => addColumnIfMissing(sqlite, "projects", "mcp_servers", "TEXT"),
   },
   {
-    version: 25,
-    name: "remote command receipts",
+    ...metadata(25),
     migrate: (sqlite) =>
       sqlite.exec(`
         CREATE TABLE IF NOT EXISTS remote_command_receipts (
@@ -487,13 +449,11 @@ export const DATABASE_MIGRATIONS = [
       `),
   },
   {
-    version: 26,
-    name: "thread parent",
+    ...metadata(26),
     migrate: (sqlite) => addColumnIfMissing(sqlite, "threads", "parent_thread_id", "TEXT"),
   },
   {
-    version: 27,
-    name: "token usage ledger",
+    ...metadata(27),
     migrate: (sqlite) =>
       sqlite.exec(`
         CREATE TABLE IF NOT EXISTS usage_token_ledger (
@@ -510,8 +470,7 @@ export const DATABASE_MIGRATIONS = [
       `),
   },
   {
-    version: 28,
-    name: "pull request watches",
+    ...metadata(28),
     migrate: (sqlite) =>
       sqlite.exec(`
         CREATE TABLE IF NOT EXISTS pr_watches (
@@ -534,38 +493,31 @@ export const DATABASE_MIGRATIONS = [
       `),
   },
   {
-    version: 29,
-    name: "project workspace",
+    ...metadata(29),
     migrate: (sqlite) => addColumnIfMissing(sqlite, "projects", "workspace_id", "TEXT"),
   },
   {
-    version: 30,
-    name: "repair empty thread models",
+    ...metadata(30),
     migrate: repairEmptyThreadModels,
   },
   {
-    version: 31,
-    name: "project worktree location",
+    ...metadata(31),
     migrate: (sqlite) => addColumnIfMissing(sqlite, "projects", "worktree_location", "TEXT"),
   },
   {
-    version: 32,
-    name: "pr watch blocked reason",
+    ...metadata(32),
     migrate: (sqlite) => addColumnIfMissing(sqlite, "pr_watches", "blocked_reason", "TEXT"),
   },
   {
-    version: 33,
-    name: "project GitHub account",
+    ...metadata(33),
     migrate: (sqlite) => addColumnIfMissing(sqlite, "projects", "gh_account", "TEXT"),
   },
   {
-    version: 34,
-    name: "projects.icon",
+    ...metadata(34),
     migrate: (sqlite) => addColumnIfMissing(sqlite, "projects", "icon", "TEXT"),
   },
   {
-    version: 35,
-    name: "threads.archived_at",
+    ...metadata(35),
     migrate: (sqlite) => {
       addColumnIfMissing(sqlite, "threads", "archived_at", "TEXT");
       sqlite.exec(
@@ -574,8 +526,7 @@ export const DATABASE_MIGRATIONS = [
     },
   },
   {
-    version: 36,
-    name: "runtime item stream chunks",
+    ...metadata(36),
     migrate: (sqlite) => {
       sqlite.exec(`
         CREATE TABLE IF NOT EXISTS thread_runtime_item_stream_chunks (
@@ -605,8 +556,7 @@ export const DATABASE_MIGRATIONS = [
     },
   },
   {
-    version: 37,
-    name: "threads.workspace_id",
+    ...metadata(37),
     // Workspace a Home thread was created in. Existing rows deliberately stay
     // NULL: an untagged Home thread remains visible in every workspace (the
     // same unfiled rule projects use), so pre-upgrade threads keep today's
@@ -614,13 +564,11 @@ export const DATABASE_MIGRATIONS = [
     migrate: (sqlite) => addColumnIfMissing(sqlite, "threads", "workspace_id", "TEXT"),
   },
   {
-    version: 38,
-    name: "runtime item parent index",
+    ...metadata(38),
     migrate: createRuntimeItemParentIndex,
   },
   {
-    version: 39,
-    name: "adopt Antigravity ACP provider",
+    ...metadata(39),
     migrate: (sqlite) => {
       const legacyKind = "acp-generic:antigravity-acp";
       const threadColumns = columnNames(sqlite, "threads");
@@ -668,21 +616,18 @@ export const DATABASE_MIGRATIONS = [
     },
   },
   {
-    version: 40,
-    name: "normalize Antigravity ACP model variants",
+    ...metadata(40),
     migrate: normalizeAntigravityAcpConfigs,
   },
   {
-    version: 41,
-    name: "repair Antigravity persisted model variants",
+    ...metadata(41),
     // v39 originally omitted project drafts and could reinterpret the one
     // ACP/CLI-overlapping 3.5 slug. Re-run the now context-aware repair for
     // profiles that already recorded schema 39 in a dev or nightly build.
     migrate: normalizeAntigravityAcpConfigs,
   },
   {
-    version: 42,
-    name: "main-created thread ownership",
+    ...metadata(42),
     migrate: (sqlite) =>
       sqlite.exec(`
         CREATE TABLE IF NOT EXISTS main_created_threads (
@@ -691,8 +636,7 @@ export const DATABASE_MIGRATIONS = [
       `),
   },
   {
-    version: 43,
-    name: "terminal scrollback",
+    ...metadata(43),
     migrate: (sqlite) =>
       sqlite.exec(`
         CREATE TABLE IF NOT EXISTS thread_terminal_scrollback (
@@ -703,8 +647,7 @@ export const DATABASE_MIGRATIONS = [
       `),
   },
   {
-    version: 44,
-    name: "repair divergent schema 32 and 33",
+    ...metadata(44),
     // Early native-remote builds used versions 32/33 for the two tables above
     // while master used those numbers for columns. Reassert both master-side
     // columns so databases created by either lineage converge safely.
@@ -714,8 +657,7 @@ export const DATABASE_MIGRATIONS = [
     },
   },
   {
-    version: 45,
-    name: "checkpoint revert operations journal",
+    ...metadata(45),
     // Durable journal for the backend-owned compound checkpoint revert. Each
     // row freezes the server-derived plan (turn count, project location,
     // provider config) before any external side effect and records every
@@ -745,8 +687,7 @@ export const DATABASE_MIGRATIONS = [
     },
   },
   {
-    version: 46,
-    name: "checkpoint revert provider anchor",
+    ...metadata(46),
     // WS2 stage 3: the absolute provider revert target, journalled BEFORE the
     // restore side effect. A resumed operation restores from this stored
     // anchor instead of re-creating it (re-creating would re-plan against a
@@ -756,13 +697,11 @@ export const DATABASE_MIGRATIONS = [
     },
   },
   {
-    version: 47,
-    name: "remote command receipt principal and request digest",
+    ...metadata(47),
     // D4 classification: forward-only. Rows preserved as `uncertain` are a
     // state the pre-47 receipt reader does not know; a code symlink swap alone
     // cannot undo this migration, so the upgrade path captures a consistent
     // backup before the candidate runs it.
-    rollback: "forward-only",
     // B2: bind each idempotency key to the stable remote session principal and
     // the canonical validated request digest, and stop deleting interrupted
     // receipts at startup. Pre-binding `in_progress` rows cannot be attributed
@@ -781,15 +720,13 @@ export const DATABASE_MIGRATIONS = [
     },
   },
   {
-    version: 48,
-    name: "runtime durable canonical-gap evidence",
+    ...metadata(48),
     // B1 classification: forward-only. The evidence tables describe a boot
     // generation and surviving-touch protocol the pre-48 runtime does not
     // know; a code symlink swap alone cannot undo the forward migration, so
     // the upgrade path captures a consistent backup before the candidate runs
     // it. `assertRequiredDatabaseSchema` refuses a pre-48 database opened in
     // validate mode until a runtime owner migrates it once.
-    rollback: "forward-only",
     // Durable canonical-gap evidence (B1). `runtime_persistence_epoch` is the
     // singleton boot generation: `armed = 1` means the boot that owns `epoch`
     // has not cleanly closed. A canonical event may be admitted only after
@@ -824,8 +761,7 @@ export const DATABASE_MIGRATIONS = [
     },
   },
   {
-    version: 49,
-    name: "runtime history notice acknowledgement",
+    ...metadata(49),
     // B1 classification: forward-only. The acknowledgement semantics are
     // invisible to pre-49 code (which would ignore the notice and treat an
     // acknowledged thread's committed prefix as complete), and episode
@@ -833,7 +769,6 @@ export const DATABASE_MIGRATIONS = [
     // code symlink swap is not a data rollback. `assertRequiredDatabaseSchema`
     // refuses a pre-49 database opened in validate mode until a runtime owner
     // migrates it once.
-    rollback: "forward-only",
     // GUI durable-gap recovery (B1). `thread_runtime_gaps.episode_id` is the
     // persisted opaque episode identity: a random UUID allocated on the first
     // insert of a gap row and preserved on accumulation, backfilled here for
@@ -868,14 +803,12 @@ export const DATABASE_MIGRATIONS = [
     },
   },
   {
-    version: 50,
-    name: "deduplicate project locations and repair divergent schema 42",
+    ...metadata(50),
     // Master used schema 42 for project deduplication while v2 used it for
     // main-created thread ownership. Reassert that table for profiles upgraded
     // from either lineage, then apply the project repair on both paths.
     // Removing duplicate identities and remapping their references is not a
     // code-only rollback: preserve a pre-upgrade backup.
-    rollback: "forward-only",
     migrate: (sqlite) => {
       sqlite.exec(`
         CREATE TABLE IF NOT EXISTS main_created_threads (
@@ -886,9 +819,7 @@ export const DATABASE_MIGRATIONS = [
     },
   },
   {
-    version: 51,
-    name: "fence unconfirmed relative checkpoint rollback",
-    rollback: "forward-only",
+    ...metadata(51),
     migrate: (sqlite) => {
       sqlite.exec(`
         UPDATE checkpoint_revert_operations
@@ -901,41 +832,31 @@ export const DATABASE_MIGRATIONS = [
     },
   },
   {
-    version: 52,
-    name: "bounded terminal scrollback chunks",
+    ...metadata(52),
     // Old transcripts remain readable, but post-upgrade chunk writes cannot be
     // served by the old whole-transcript reader. Code-only rollback is unsafe.
-    rollback: "forward-only",
     migrate: migrateTerminalScrollbackChunks,
   },
   {
-    version: 53,
-    name: "runtime growing head blocks",
+    ...metadata(53),
     // Post-upgrade append blocks extend an immutable seed. Older whole-head
     // readers omit those blocks, so code-only rollback cannot serve new writes.
-    rollback: "forward-only",
     migrate: createRuntimeStreamHeadSchema,
   },
   {
-    version: 54,
-    name: "runtime payload origin custody",
+    ...metadata(54),
     // Older artifacts cannot enforce current-payload custody. Downgrading and
     // accepting writes could leave false proof for a later upgraded reader.
-    rollback: "forward-only",
     migrate: createRuntimePayloadOriginSchema,
   },
   {
-    version: 55,
-    name: "thread workspace grant custody",
+    ...metadata(55),
     // Older code cannot honor committed authorization or pending replacement custody.
-    rollback: "forward-only",
     migrate: createThreadWorkspaceGrantsSchema,
   },
   {
-    version: 56,
-    name: "thread workspace owner fencing",
+    ...metadata(56),
     // Old readers cannot distinguish owner-only revisions from explicitly committed scope.
-    rollback: "forward-only",
     migrate: (sqlite) => {
       // Divergent legacy schemas may still lack safe owner columns. Repair them
       // before the backfill UPDATE evaluates the frozen schema55 custody guards.
@@ -946,32 +867,24 @@ export const DATABASE_MIGRATIONS = [
     },
   },
   {
-    version: 57,
-    name: "model selection intent writer boundary",
+    ...metadata(57),
     // Writer semantics changed; historical selections must never be stamped
     // or rewritten by this forward-only, deliberately data-no-op boundary.
-    rollback: "forward-only",
     migrate: () => {},
   },
   {
-    version: 58,
-    name: "runtime latest goal index",
+    ...metadata(58),
     // Index-only: canonical rows and all older reader/writer semantics remain valid.
-    rollback: "rollback-compatible",
     migrate: createRuntimeGoalIndex,
   },
   {
-    version: 59,
-    name: "schedule automation policies and run inbox",
+    ...metadata(59),
     // New recurrence/status meanings cannot be served by older schedule readers.
-    rollback: "forward-only",
     migrate: migrateScheduleAutomation,
   },
   {
-    version: 60,
-    name: "remove unconfirmed runtime history notices",
+    ...metadata(60),
     // Only restart suspicion is removed; committed history and recorded losses stay valid.
-    rollback: "forward-only",
     migrate: (sqlite) => {
       sqlite.exec(`DELETE FROM thread_runtime_gap_notices
         WHERE source = 'suspect' AND reason = 'unclean-epoch'
@@ -979,11 +892,9 @@ export const DATABASE_MIGRATIONS = [
     },
   },
   {
-    version: 61,
-    name: "settle reasoning in completed runtime turns",
+    ...metadata(61),
     // Repair legacy lifecycle state without changing the row format or text;
     // older readers accept completed thoughts, so rollback remains compatible.
-    rollback: "rollback-compatible",
     migrate: (sqlite) => {
       sqlite.exec(`UPDATE thread_runtime_items AS thought
         SET state = 'completed'
@@ -1001,10 +912,8 @@ export const DATABASE_MIGRATIONS = [
     },
   },
   {
-    version: 62,
-    name: "retain token categories and cost provenance",
+    ...metadata(62),
     // Old token rows and cumulative baselines remain valid but unpriced. No history is inferred.
-    rollback: "forward-only",
     migrate: (sqlite) => {
       sqlite.exec("ALTER TABLE usage_events ADD COLUMN cost_details TEXT");
       sqlite.exec("ALTER TABLE usage_token_ledger ADD COLUMN cost_details TEXT");
@@ -1014,16 +923,12 @@ export const DATABASE_MIGRATIONS = [
     },
   },
   {
-    version: 63,
-    name: "index saved conversation text",
+    ...metadata(63),
     // Rebuildable FTS projection; old canonical history stays byte-for-byte valid.
-    rollback: "forward-only",
     migrate: createConversationSearchSchema,
   },
   {
-    version: 64,
-    name: "retain independent conversation fork lineage",
-    rollback: "rollback-compatible",
+    ...metadata(64),
     // Additive: previous rows have no fork provenance and remain valid.
     migrate: (sqlite) => {
       addColumnIfMissing(sqlite, "threads", "forked_from", "TEXT");
@@ -1036,19 +941,15 @@ export const DATABASE_MIGRATIONS = [
     },
   },
   {
-    version: 65,
-    name: "pin review watch source identity",
+    ...metadata(65),
     // Legacy NULL requires explicit re-arming; never infer the active account.
     // Versioned public scope is execution authority, separate from status patches.
-    rollback: "forward-only",
     migrate: (sqlite) => addColumnIfMissing(sqlite, "pr_watches", "review_scope", "TEXT"),
   },
   {
-    version: 66,
-    name: "index manual catalog ordering",
+    ...metadata(66),
     // Index-only: existing rows and all cursor formats remain valid. Avoid
     // updated_at indexes, which amplify writes on frequent metadata updates.
-    rollback: "rollback-compatible",
     migrate: (sqlite) => {
       sqlite.exec(`
         CREATE INDEX IF NOT EXISTS idx_threads_catalog_manual ON threads(sort_order, id);
@@ -1057,12 +958,10 @@ export const DATABASE_MIGRATIONS = [
     },
   },
   {
-    version: 67,
-    name: "record per-thread token usage by crew member",
+    ...metadata(67),
     // Additive: a new aggregate the usage ledger fills going forward. Existing
     // threads stay valid with no per-thread history (no backfill: usage_events
     // carries no thread id), and older app versions ignore the table.
-    rollback: "rollback-compatible",
     migrate: (sqlite) => {
       sqlite.exec(`CREATE TABLE IF NOT EXISTS thread_token_usage (
         thread_id TEXT NOT NULL REFERENCES threads(id) ON DELETE CASCADE,
@@ -1082,31 +981,25 @@ export const DATABASE_MIGRATIONS = [
     },
   },
   {
-    version: 68,
-    name: "count streamed per-call usage growth",
+    ...metadata(68),
     // Additive: NULL marks a sample counted before its basis was recorded; the
     // ledger keeps those exact-once as before and counts growth only for rows
     // that record what was counted. Older app versions ignore the columns.
-    rollback: "rollback-compatible",
     migrate: (sqlite) => {
       addColumnIfMissing(sqlite, "usage_token_samples", "counted", "INTEGER");
       addColumnIfMissing(sqlite, "usage_token_samples", "counted_tokens", "TEXT");
     },
   },
   {
-    version: 69,
-    name: "project branch pins",
+    ...metadata(69),
     // Additive nullable columns; older app versions ignore them.
-    rollback: "rollback-compatible",
     migrate: (sqlite) => {
       addColumnIfMissing(sqlite, "projects", "worktree_base_branch", "TEXT");
       addColumnIfMissing(sqlite, "projects", "pinned_branches", "TEXT");
     },
   },
   {
-    version: 70,
-    name: "remember turns cut off before they finished",
-    rollback: "rollback-compatible",
+    ...metadata(70),
     // Additive to released schema 69. Unreleased PR builds used 66 and 69;
     // preserve their markers and install the branch pins skipped by PR schema69.
     // Private "stopped" markers remember accepted Stop until boot; old readers
@@ -1124,59 +1017,47 @@ export const DATABASE_MIGRATIONS = [
     },
   },
   {
-    version: 71,
-    name: "project plugin overrides",
+    ...metadata(71),
     // Additive nullable column; older app versions ignore it, so a project's
     // plugin overrides are simply inert on a downgraded build.
-    rollback: "rollback-compatible",
     migrate: (sqlite) => addColumnIfMissing(sqlite, "projects", "plugin_overrides", "TEXT"),
   },
   {
-    version: 72,
-    name: "externalize inline runtime images",
+    ...metadata(72),
     // Rewrites canonical >= 8 KiB inline image strings in thread_runtime_items.payload
     // into compact content-addressed stubs backed by runtime_inline_image_blobs and
     // thread_runtime_item_image_refs; older builds would treat those stubs as plain
     // JSON objects instead of inline images.
-    rollback: "forward-only",
     migrate: (sqlite) => {
       createRuntimeInlineImageSchema(sqlite);
       backfillRuntimeInlineImages(sqlite);
     },
   },
   {
-    version: 73,
-    name: "durable thread history cache revisions",
+    ...metadata(73),
     // Additive transactional invalidation; old history is retained and receives
     // a fresh incarnation. Pre-revision client caches cannot prove freshness.
-    rollback: "rollback-compatible",
     migrate: createHistoryCacheRevisionSchema,
   },
   {
-    version: 74,
-    name: "retain thread failure explanations",
+    ...metadata(74),
     // Additive to schema73: old rows keep an unknown explanation (NULL).
     // The existing optional errorMessage wire field needs no protocol/cache
     // bump; catalog and history reads project the newly durable value.
-    rollback: "rollback-compatible",
     migrate: (sqlite) => addColumnIfMissing(sqlite, "threads", "error_message", "TEXT"),
   },
   {
-    version: 75,
-    name: "clear Antigravity prompt-consumption context snapshots",
+    ...metadata(75),
     // Drops per-turn PromptResponse consumption that previously overwrote
     // Antigravity thread_context_usage while retaining any valid window limit;
     // remaining rows keep threadContextUsageSchema and bump history revisions.
-    rollback: "rollback-compatible",
     migrate: clearAntigravityPromptConsumptionContextUsage,
   },
   {
-    version: 76,
-    name: "poracode memory",
+    ...metadata(76),
     // Additive tables. Older builds refuse this schema version, so they never
     // read the tables. Dropping them on a code rollback loses only memory rows,
     // which that older build did not own.
-    rollback: "rollback-compatible",
     migrate: (sqlite) => {
       sqlite.exec(`
         CREATE TABLE IF NOT EXISTS memory_entries (
@@ -1258,10 +1139,8 @@ export const DATABASE_MIGRATIONS = [
     },
   },
   {
-    version: 77,
-    name: "memory cross-env sync",
+    ...metadata(77),
     // Additive column and tombstone table for cross-environment memory sync.
-    rollback: "rollback-compatible",
     migrate: (sqlite) => {
       addColumnIfMissing(sqlite, "memory_entries", "repo_key", "TEXT");
       sqlite.exec(`
@@ -1278,18 +1157,14 @@ export const DATABASE_MIGRATIONS = [
     },
   },
   {
-    version: 78,
-    name: "guarded project notes",
+    ...metadata(78),
     // A rollback to an unguarded writer could overwrite newer notes.
-    rollback: "forward-only",
     migrate: (sqlite) => addColumnIfMissing(sqlite, "project_notes", "revision", "TEXT"),
   },
   {
-    version: 79,
-    name: "adopt OpenCode provider",
+    ...metadata(79),
     // Rewrites legacy opencode2 rows onto the unified OpenCode provider ID;
     // older binaries still map that ID to OpenCode 1, so rollback is unsafe.
-    rollback: "forward-only",
     migrate: (sqlite) => {
       const migrateConfigRecord = (value: unknown): boolean => {
         if (!value || typeof value !== "object" || Array.isArray(value)) return false;
@@ -1452,27 +1327,21 @@ export const DATABASE_MIGRATIONS = [
     },
   },
   {
-    version: 80,
-    name: "terminal scrollback column history",
+    ...metadata(80),
     // Additive nullable width markers beside the raw scrollback bytes:
     // existing rows keep NULL (unknown widths), and every raw read stays
     // byte-identical whether or not geometry was ever recorded.
-    rollback: "rollback-compatible",
     migrate: (sqlite) =>
       addColumnIfMissing(sqlite, "thread_terminal_scrollback", "column_changes", "TEXT"),
   },
   {
-    version: 81,
-    name: "unify Grok Build runtime selections",
-    rollback: "forward-only",
+    ...metadata(81),
     migrate: migrateGrokSdkRuntimeSelections,
   },
   {
     // Older databases have no grants; upgrading leaves them denied until a
     // trusted prompt is delivered. The additive table permits rollback.
-    version: 82,
-    name: "cross-host thread read grants",
-    rollback: "rollback-compatible",
+    ...metadata(82),
     migrate: (sqlite) => {
       sqlite.exec(`
         CREATE TABLE IF NOT EXISTS thread_cross_host_read_grants (
@@ -1490,20 +1359,16 @@ export const DATABASE_MIGRATIONS = [
     },
   },
   {
-    version: 83,
-    name: "terminal generation boundaries",
+    ...metadata(83),
     // Older rows have no known re-adoption boundaries; raw history is unchanged.
-    rollback: "rollback-compatible",
     migrate: (sqlite) =>
       addColumnIfMissing(sqlite, "thread_terminal_scrollback", "generation_boundaries", "TEXT"),
   },
   {
-    version: 84,
-    name: "terminal stream write-back ledger",
+    ...metadata(84),
     // Additive ledger table only: pre-upgrade rows simply have no ledger
     // entries, which the continuity decision matrix already treats as a
     // generation replacement (never fabricated continuity).
-    rollback: "rollback-compatible",
     migrate: (sqlite) =>
       sqlite.exec(`
         CREATE TABLE IF NOT EXISTS thread_terminal_stream_ledger (
@@ -1522,173 +1387,6 @@ export const DATABASE_MIGRATIONS = [
   },
 ] as const satisfies readonly DatabaseMigration[];
 
-// Worktree link reconciliation refreshes existing path/branch columns from Git;
-// old rows remain valid and are repaired on observation, without a schema bump.
-export const LATEST_SCHEMA_VERSION = DATABASE_MIGRATIONS[DATABASE_MIGRATIONS.length - 1]!.version;
-
-/**
- * Phase-5 rehearsal registry digest, format 1.
- *
- * The canonical text is a compatibility boundary. Any future writer (Rust or
- * otherwise) must reproduce these exact bytes before it may serve writes:
- *
- * ```
- * poracode-database-registry/v1
- * formatVersion\t1
- * baseDdlSha256\t<64 lowercase hex>
- * latestSchemaVersion\t<integer>
- * migrations\t<count>
- * migration\t<version>\t<name>\t<rollback>
- * ...
- * ```
- *
- * The migration lines are in registry order, `rollback` is the resolved class
- * (`rollback-compatible` when a pre-floor migration omits it), and the text
- * ends with one LF. The digest is the lowercase SHA-256 of the UTF-8 bytes.
- *
- * `BASE_SCHEMA_DDL_SHA256` is the SHA-256 of `BASE_SCHEMA_DDL` in
- * `baseSchema.ts` after CRLF normalization and outer whitespace trimming.
- * `migrations.test.ts` hashes `BASE_SCHEMA_DDL` directly and verifies this
- * constant, so a base-DDL edit cannot silently leave the digest stale.
- */
-export const DATABASE_REGISTRY_DIGEST_FORMAT_VERSION = 1 as const;
-export const DATABASE_REGISTRY_DIGEST_MAGIC = "poracode-database-registry/v1";
-export const BASE_SCHEMA_DDL_SHA256 =
-  "978587803f0d615678ed5448c72585e7f74fa9d13e9f49f76e8ec1100fee0ffe";
-
-export interface DatabaseRegistryDigestEntry {
-  readonly version: number;
-  readonly name: string;
-  readonly rollback: DatabaseMigrationRollbackClass;
-}
-
-/**
- * Canonical digest input. Names are registry identifiers, so a tab/newline in
- * one cannot be represented unambiguously in the line format; refuse instead
- * of producing a digest another implementation would parse differently.
- */
-export function databaseRegistryDigestText(
-  migrations: readonly Pick<
-    DatabaseMigration,
-    "version" | "name" | "rollback"
-  >[] = DATABASE_MIGRATIONS,
-): string {
-  assertMigrationRollbackClassifications(migrations);
-  if (migrations.length === 0) throw new Error("Cannot digest an empty migration registry.");
-  const lines = [
-    DATABASE_REGISTRY_DIGEST_MAGIC,
-    `formatVersion\t${DATABASE_REGISTRY_DIGEST_FORMAT_VERSION}`,
-    `baseDdlSha256\t${BASE_SCHEMA_DDL_SHA256}`,
-    `latestSchemaVersion\t${migrations[migrations.length - 1]!.version}`,
-    `migrations\t${migrations.length}`,
-  ];
-  for (const migration of migrations) {
-    if (!migration.name || /[\t\r\n]/u.test(migration.name)) {
-      throw new Error(
-        `Migration ${migration.version} has a name that cannot be represented in the registry digest.`,
-      );
-    }
-    lines.push(
-      `migration\t${migration.version}\t${migration.name}\t${
-        migration.rollback ?? "rollback-compatible"
-      }`,
-    );
-  }
-  return `${lines.join("\n")}\n`;
-}
-
-export function computeDatabaseRegistryDigest(
-  migrations: readonly Pick<
-    DatabaseMigration,
-    "version" | "name" | "rollback"
-  >[] = DATABASE_MIGRATIONS,
-): string {
-  return createHash("sha256").update(databaseRegistryDigestText(migrations), "utf8").digest("hex");
-}
-
-export interface MigrationRollbackPolicyEntry {
-  readonly version: number;
-  readonly name: string;
-  readonly rollback: DatabaseMigrationRollbackClass;
-}
-
-/**
- * Every migration at or above this version must declare its rollback class
- * explicitly. Versions 2–47 were reviewed when the classification landed
- * (47 is `forward-only`; the earlier migrations are additive and keep the
- * default). A new migration added without `rollback` would silently widen
- * automatic code rollback, so the runtime registry validation and the doctor
- * policy export refuse it instead of defaulting.
- */
-export const MIGRATION_ROLLBACK_CLASSIFICATION_REQUIRED_FROM = 48;
-
-export function assertMigrationRollbackClassifications(
-  migrations: readonly Pick<
-    DatabaseMigration,
-    "version" | "name" | "rollback"
-  >[] = DATABASE_MIGRATIONS,
-): void {
-  for (const migration of migrations) {
-    if (
-      migration.version >= MIGRATION_ROLLBACK_CLASSIFICATION_REQUIRED_FROM &&
-      migration.rollback === undefined
-    ) {
-      throw new Error(
-        `Migration ${migration.version} ("${migration.name}") does not declare its data ` +
-          `compatibility: add rollback: "rollback-compatible" or "forward-only" ` +
-          `(explicit classification is required from schema ` +
-          `${MIGRATION_ROLLBACK_CLASSIFICATION_REQUIRED_FROM}).`,
-      );
-    }
-  }
-}
-
-/**
- * D4: the rollback classification of every migration, in version order. This
- * is reported by `doctor --json` so an upgrader can classify the pending path
- * of the candidate it is about to install without importing the candidate's
- * code. Migrations below the review floor default to `rollback-compatible`;
- * marking one `forward-only` is a deliberate review decision recorded beside
- * it, and an unclassified migration at or above the floor is refused.
- */
-export function describeMigrationRollbackPolicy(
-  migrations: readonly Pick<
-    DatabaseMigration,
-    "version" | "name" | "rollback"
-  >[] = DATABASE_MIGRATIONS,
-): readonly MigrationRollbackPolicyEntry[] {
-  assertMigrationRollbackClassifications(migrations);
-  return migrations.map(({ version, name, rollback }) => ({
-    version,
-    name,
-    rollback: rollback ?? "rollback-compatible",
-  }));
-}
-
-export function validateMigrationRegistry(
-  migrations: readonly Pick<
-    DatabaseMigration,
-    "version" | "name" | "rollback"
-  >[] = DATABASE_MIGRATIONS,
-): void {
-  assertMigrationRollbackClassifications(migrations);
-  let previousVersion = 0;
-  const names = new Set<string>();
-  for (const migration of migrations) {
-    if (!Number.isInteger(migration.version) || migration.version <= previousVersion) {
-      throw new Error(
-        `Database migrations must have unique, strictly increasing integer versions; ` +
-          `"${migration.name}" uses ${migration.version} after ${previousVersion}.`,
-      );
-    }
-    if (names.has(migration.name)) {
-      throw new Error(`Database migration name is duplicated: "${migration.name}".`);
-    }
-    names.add(migration.name);
-    previousVersion = migration.version;
-  }
-}
-
 function writeSchemaVersion(sqlite: SqliteDatabase, version: number): void {
   sqlite
     .prepare(
@@ -1699,19 +1397,8 @@ function writeSchemaVersion(sqlite: SqliteDatabase, version: number): void {
 }
 
 /** Validation-only opens need the same newer-artifact refusal as migrations. */
-export function assertSupportedDatabaseSchemaVersion(storedVersion: number): void {
-  if (!Number.isInteger(storedVersion) || storedVersion < 0) {
-    throw new Error(`Invalid database schema version: ${storedVersion}.`);
-  }
-  if (storedVersion > LATEST_SCHEMA_VERSION) {
-    throw new Error(
-      `Database schema ${storedVersion} is newer than supported schema ${LATEST_SCHEMA_VERSION}.`,
-    );
-  }
-}
-
 export function runDatabaseMigrations(sqlite: SqliteDatabase, storedVersion: number): void {
-  validateMigrationRegistry();
+  validateMigrationRegistry(DATABASE_MIGRATIONS);
   assertSupportedDatabaseSchemaVersion(storedVersion);
 
   for (const migration of DATABASE_MIGRATIONS) {
@@ -1786,274 +1473,4 @@ export function repairSafeSchemaDrift(sqlite: SqliteDatabase): void {
       "UPDATE threads SET archived_at = updated_at WHERE archived = 1 AND archived_at IS NULL",
     );
   })();
-}
-
-// Grant columns/journal/guards are deliberately NOT SAFE_COLUMN_REPAIRS:
-// losing custody at schema 55/56 must refuse, not recreate an empty grant or journal.
-const REQUIRED_COLUMNS = {
-  thread_fork_contexts: ["thread_id", "version", "content", "delivered"],
-  usage_events: ["cost_details"],
-  usage_token_ledger: ["cost_details"],
-  conversation_search_meta: ["id", "generation"],
-  conversation_search_pending: ["revision", "thread_id", "item_id"],
-  conversation_search_documents: ["id", "thread_id", "item_id", "text"],
-  conversation_search_fts: ["text"],
-  thread_workspace_grant_operations: [
-    "thread_id",
-    "operation_token",
-    "expected_revision",
-    "owner_json",
-    "candidate_json",
-    "state",
-  ],
-  memory_entries: [
-    "id",
-    "scope",
-    "repo_key",
-    "summary",
-    "confidence",
-    "locked_by_user",
-    "archived",
-  ],
-  memory_capture_spool: ["id", "thread_id", "text"],
-  memory_thread_state: ["thread_id", "mode", "last_item_position"],
-  memory_tombstones: ["id", "scope", "deleted_at"],
-  projects: [
-    "id",
-    "name",
-    "icon",
-    "location_kind",
-    "location_path",
-    "location_distro",
-    "location_linux_path",
-    "location_unc_path",
-    "last_draft_config",
-    "scripts",
-    "search_settings",
-    "worktree_location",
-    "mcp_servers",
-    "gh_account",
-    "worktree_base_branch",
-    "pinned_branches",
-    "plugin_overrides",
-    "workspace_id",
-    "disabled",
-    "sort_order",
-    "created_at",
-  ],
-  threads: [
-    "forked_from",
-    "additional_directories",
-    "workspace_grant_revision",
-    "workspace_owner_incarnation",
-    "workspace_grants_initialized",
-    "id",
-    "project_id",
-    "title",
-    "agent_kind",
-    "agent_instance_id",
-    "config",
-    "status",
-    "attention",
-    "thread_status_source",
-    "can_resume_with_config",
-    "session_ref",
-    "terminal_prompt",
-    "worktree_path",
-    "worktree_branch",
-    "pr_number",
-    "group_id",
-    "group_name",
-    "parent_thread_id",
-    "archived",
-    "archived_at",
-    "done",
-    "done_at",
-    "starred",
-    "presentation_mode",
-    "sort_order",
-    "created_at",
-    "updated_at",
-    "active_turn_started_at",
-    "last_turn_started_at",
-    "last_turn_ended_at",
-    "interrupted_turn",
-    "error_message",
-  ],
-  thread_history_revisions: ["thread_id", "incarnation", "revision"],
-  thread_runtime_items: [
-    "thread_id",
-    "item_id",
-    "position",
-    "type",
-    "state",
-    "payload",
-    "streams",
-    "parent_item_id",
-  ],
-  thread_runtime_item_payload_origins: [
-    "thread_id",
-    "item_id",
-    "format_owner_key",
-    "origin_format_version",
-  ],
-  thread_terminal_scrollback: [
-    "thread_id",
-    "transcript",
-    "output_length",
-    "chunked",
-    "stored_chars",
-    "next_seq",
-    "column_changes",
-    "generation_boundaries",
-  ],
-  thread_terminal_scrollback_chunks: ["thread_id", "seq", "chars", "data"],
-  main_created_threads: ["thread_id"],
-  thread_runtime_item_stream_chunks: ["thread_id", "item_id", "stream", "seq", "chars", "text"],
-  thread_runtime_item_stream_state: [
-    "thread_id",
-    "item_id",
-    "stream",
-    "next_seq",
-    "tail_chars",
-    "elided_chars",
-  ],
-  thread_runtime_item_stream_heads: [
-    "head_id",
-    "thread_id",
-    "item_id",
-    "stream_key",
-    "stream_order",
-    "seed_chars",
-    "head_chars",
-    "next_seq",
-    "open_seq",
-    "open_chars",
-    "head_wire_bytes",
-    "head_json_units",
-    "head_has_content",
-    "head_last_unit",
-  ],
-  thread_runtime_item_stream_head_blocks: ["head_id", "seq", "chars", "data"],
-  scheduled_tasks: [
-    "automation",
-    "iteration_count",
-    "id",
-    "name",
-    "prompt",
-    "agent_kind",
-    "config",
-    "recurrence",
-    "enabled",
-    "project_id",
-    "next_run_at",
-    "last_run_at",
-    "last_completed_at",
-    "last_status",
-    "last_result",
-    "last_error",
-    "created_at",
-    "updated_at",
-  ],
-  scheduled_task_runs: [
-    "id",
-    "schedule_id",
-    "thread_id",
-    "scheduled_for",
-    "trigger",
-    "attempt",
-    "iteration",
-    "started_at",
-    "completed_at",
-    "status",
-    "summary",
-    "error",
-    "result",
-    "automation_snapshot",
-    "unread",
-    "archived_at",
-  ],
-  pr_watches: [
-    "review_scope",
-    "project_id",
-    "pr_number",
-    "head_branch",
-    "worktree_path",
-    "watch_enabled",
-    "auto_merge",
-    "agent_kind",
-    "config",
-    "last_comment_cursor",
-    "last_review_comment_cursor",
-    "last_review_cursor",
-    "last_check_key",
-    "active_thread_id",
-    "last_error",
-    "blocked_reason",
-  ],
-  // B1 durable canonical-gap evidence (migration 48).
-  runtime_persistence_epoch: ["id", "epoch", "armed", "armed_at"],
-  thread_runtime_gaps: [
-    "thread_id",
-    "reason",
-    "refused_events",
-    "refused_bytes",
-    "epoch",
-    "created_at",
-    // B1 GUI durable-gap recovery (migration 49).
-    "episode_id",
-  ],
-  thread_runtime_epoch_touches: ["thread_id", "epoch", "touched_at"],
-  // B1 GUI durable-gap recovery notice (migration 49).
-  thread_runtime_gap_notices: [
-    "thread_id",
-    "acknowledged_token",
-    "source",
-    "reason",
-    "refused_events",
-    "refused_bytes",
-    "acknowledged_count",
-    "first_acknowledged_at",
-    "last_acknowledged_at",
-  ],
-  runtime_inline_image_blobs: [
-    "blob_hash",
-    "encoding",
-    "header",
-    "mime",
-    "raw_bytes",
-    "inline_utf8_bytes",
-    "width",
-    "height",
-  ],
-  thread_runtime_item_image_refs: ["thread_id", "item_id", "path_json", "blob_hash"],
-  thread_cross_host_read_grants: [
-    "receiving_thread_id",
-    "foreign_thread_ref",
-    "source_host_id",
-    "source_thread_id",
-    "source_item_id",
-    "grant_id",
-    "state",
-    "created_at",
-  ],
-} as const;
-
-export function assertRequiredDatabaseSchema(sqlite: SqliteDatabase): void {
-  const missing: string[] = [];
-  for (const [table, requiredColumns] of Object.entries(REQUIRED_COLUMNS)) {
-    const actualColumns = columnNames(sqlite, table);
-    for (const column of requiredColumns) {
-      if (!actualColumns.has(column)) {
-        missing.push(`${table}.${column}`);
-      }
-    }
-  }
-  if (missing.length > 0) {
-    throw new Error(`Database schema is incomplete; missing: ${missing.join(", ")}.`);
-  }
-  assertRuntimePayloadOriginSchema(sqlite);
-  assertRuntimeInlineImageSchema(sqlite);
-  assertThreadWorkspaceGrantsSchema(sqlite);
-  assertHistoryCacheRevisionSchema(sqlite);
 }

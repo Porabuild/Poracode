@@ -1,5 +1,4 @@
 import { existsSync } from "node:fs";
-import { open, readdir, stat } from "node:fs/promises";
 import { join } from "node:path";
 import type { ProjectLocation, SessionRef } from "@/shared/contracts";
 import {
@@ -21,65 +20,30 @@ function nativeSessionsRoot(): string {
   return process.env.PI_CODING_AGENT_SESSION_DIR?.trim() || join(piAgentHomePath(), "sessions");
 }
 
-interface NativePiSession {
+export interface NativePiSession {
   id: string;
   path: string;
   mtimeMs: number;
 }
 
-async function readSessionHead(path: string, bytes: number): Promise<string | undefined> {
-  try {
-    const handle = await open(path, "r");
-    try {
-      const buffer = Buffer.alloc(bytes);
-      const { bytesRead } = await handle.read(buffer, 0, bytes, 0);
-      return buffer.subarray(0, bytesRead).toString("utf8");
-    } finally {
-      await handle.close();
-    }
-  } catch {
-    return undefined;
-  }
+type NativePiSessionScanner = (root: string, cwd: string) => Promise<NativePiSession[]>;
+
+let nativePiSessionScanner: NativePiSessionScanner | undefined;
+
+/** Bind the supervisor's native Pi session scanner before provider registration. */
+export function bindNativePiSessionScanner(scanner: NativePiSessionScanner): () => void {
+  nativePiSessionScanner = scanner;
+  return () => {
+    if (nativePiSessionScanner === scanner) nativePiSessionScanner = undefined;
+  };
 }
 
-// Reads pi's on-disk session headers directly (no bundled SDK). Sessions live
-// under `<sessions>/<cwd-slug>/<timestamp>.jsonl`; each file's first line is a
-// `{ type: "session", id, cwd }` header we filter against the project cwd.
+// Native host reads Pi's on-disk session headers under
+// `<sessions>/<cwd-slug>/<timestamp>.jsonl` and filters by exact project cwd.
 async function listNativePiSessions(cwd: string): Promise<NativePiSession[]> {
   const root = nativeSessionsRoot();
-  if (!existsSync(root)) return [];
-  let groups: string[];
-  try {
-    groups = await readdir(root);
-  } catch {
-    return [];
-  }
-  const sessions: NativePiSession[] = [];
-  for (const group of groups) {
-    let files: string[];
-    try {
-      files = await readdir(join(root, group));
-    } catch {
-      continue;
-    }
-    for (const file of files) {
-      if (!file.endsWith(".jsonl")) continue;
-      const path = join(root, group, file);
-      const firstLine = (await readSessionHead(path, 16_384))?.split("\n", 1)[0];
-      if (!firstLine) continue;
-      try {
-        const header = JSON.parse(firstLine) as { type?: unknown; id?: unknown; cwd?: unknown };
-        if (header.type !== "session" || typeof header.id !== "string" || header.cwd !== cwd) {
-          continue;
-        }
-        const info = await stat(path).catch(() => undefined);
-        sessions.push({ id: header.id, path, mtimeMs: info?.mtimeMs ?? 0 });
-      } catch {
-        // A partially written session header is skipped (retried on next poll).
-      }
-    }
-  }
-  return sessions.sort((a, b) => b.mtimeMs - a.mtimeMs);
+  if (!nativePiSessionScanner) throw new Error("Native Pi session scanner is not bound");
+  return nativePiSessionScanner(root, cwd);
 }
 
 export async function snapshotPiPreSpawnSessions(location: ProjectLocation): Promise<void> {

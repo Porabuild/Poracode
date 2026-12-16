@@ -1,4 +1,5 @@
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { randomUUID } from "node:crypto";
 import { join } from "node:path";
 import { parse } from "smol-toml";
 import { expect, it } from "vitest";
@@ -19,7 +20,11 @@ it("writes Grok native entries, preserves user TOML, and refuses edited owned bl
   try {
     const config = grokNativeMcpConfig(join(root, "config.toml"));
     writeFileSync(config.path, '# keep this\n[models]\ndefault = "my-model"\n');
-    const installation = new NativeMcpInstallation(config, root);
+    const installation = new NativeMcpInstallation(config, root, (parent) => {
+      const path = join(parent, `.poracode-private-${randomUUID()}.tmp`);
+      writeFileSync(path, "", { flag: "wx", mode: 0o600 });
+      return path;
+    });
     installation.apply(installation.snapshot().revision, { proof: config.entry(server) }, []);
     const text = readFileSync(config.path, "utf8");
     const data = parse(text);

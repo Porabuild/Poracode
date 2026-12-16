@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { Project } from "@/shared/contracts";
-import { closeDatabase, initDatabase } from "@/host/db";
+import { openNativeTestDatabase } from "@/host/db/nativeWriter.testFixtures";
 import { nativeBindingEnv, sqliteAvailable } from "@/host/db/runtimeItems.testFixtures";
 import { ProjectActionService } from "./projectActions";
 import type { SupervisorCall } from "./supervisorCaller";
@@ -22,13 +22,13 @@ const checkout = "/fixture/worktree";
 const previousNativeBinding = process.env.PORACODE_BETTER_SQLITE3_NATIVE_BINDING;
 
 describe.skipIf(!sqliteAvailable)("App Controls project actions", () => {
-  beforeEach(() => {
+  beforeEach(async () => {
     if (nativeBindingEnv) process.env.PORACODE_BETTER_SQLITE3_NATIVE_BINDING = nativeBindingEnv;
-    initDatabase(":memory:");
+    const cleanup = await openNativeTestDatabase();
+    return cleanup;
   });
 
   afterEach(() => {
-    closeDatabase();
     if (previousNativeBinding === undefined)
       delete process.env.PORACODE_BETTER_SQLITE3_NATIVE_BINDING;
     else process.env.PORACODE_BETTER_SQLITE3_NATIVE_BINDING = previousNativeBinding;

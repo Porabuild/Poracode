@@ -8,7 +8,7 @@ import {
   RemoteAccessServer,
   type RemoteAccessServerInfo,
   type RemoteAccessServerOptions,
-} from "./RemoteAccessServer";
+} from "./RemoteAccessServer.testFixtures";
 import type { RemoteAccessServerHost } from "./remoteAccessServerTypes";
 
 /**
@@ -162,7 +162,7 @@ describe("B3 protocol frames: admission and liveness", () => {
     const alice = await pair(info, info.pairingUrl, ["session:read", "session:operate"], "alice");
     const bob = await pair(
       info,
-      server.issueIndependentPairingUrl("bob"),
+      await server.issueIndependentPairingUrl("bob"),
       ["session:read", "session:operate"],
       "bob",
     );
@@ -282,7 +282,12 @@ describe("B3 protocol frames: admission and liveness", () => {
     await waitFor(() => serverSocketsFor(server, "alice").length === 0);
 
     // The server and its admission state stay intact for the next client.
-    const bob = await pair(info, server.issueIndependentPairingUrl("bob"), ["session:read"], "bob");
+    const bob = await pair(
+      info,
+      await server.issueIndependentPairingUrl("bob"),
+      ["session:read"],
+      "bob",
+    );
     const bobWs = await openReadyWs(info, bob.accessToken);
     server.publishSupervisorEvent({ type: "remote-threads-changed", threadIds: ["after-1002"] });
     await expect(bobWs.next()).resolves.toMatchObject({ type: "event" });

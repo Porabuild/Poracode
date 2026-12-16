@@ -3,10 +3,19 @@ import {
   RequestError,
   type ContentBlock,
   type InitializeRequest,
+  type SessionNotification,
   type SessionUpdate,
 } from "@agentclientprotocol/sdk/unstable";
 import type { RuntimeEvent } from "@/shared/contracts";
 import { toErrorMessage } from "@/shared/errorMessage";
+
+export function looksLikeAcpSessionNotification(params: unknown): params is SessionNotification {
+  if (!params || typeof params !== "object") return false;
+  const p = params as { sessionId?: unknown; update?: unknown };
+  if (typeof p.sessionId !== "string") return false;
+  if (!p.update || typeof p.update !== "object") return false;
+  return typeof (p.update as { sessionUpdate?: unknown }).sessionUpdate === "string";
+}
 
 /**
  * Old Droid builds reject `session/new` with JSON-RPC invalid-params or

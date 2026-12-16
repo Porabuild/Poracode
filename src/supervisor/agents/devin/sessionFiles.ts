@@ -17,7 +17,7 @@ import { randomBytes } from "node:crypto";
 import JSON5 from "json5";
 import type { ProjectLocation, SessionRef } from "@/shared/contracts";
 import { createKnownSessionRef, quotePosixShellArg, watchSessionPaths } from "../base";
-import { withReadonlyDb } from "../../runtime/sqliteRead";
+import { readProviderStore } from "../../runtime/sqliteRead";
 import { devinCredentialsPath } from "./credentials";
 
 // Verified on 3000.10.21. Read identifiers only, never provider transcripts.
@@ -268,15 +268,11 @@ function scopeMap(scope: string | undefined): Map<string, Pending> {
 async function sessionIds(databasePath: string, location: ProjectLocation) {
   if (location.kind === "wsl") return undefined;
   if (!existsSync(databasePath)) return [];
-  return withReadonlyDb(databasePath, (db) =>
-    db
-      .prepare("SELECT id FROM sessions WHERE working_directory = ?")
-      .all(location.path)
-      .flatMap((row) => {
-        const id = (row as { id?: unknown }).id;
-        return typeof id === "string" ? [id] : [];
-      }),
-  );
+  return readProviderStore({
+    kind: "devinSessions",
+    path: databasePath,
+    cwd: location.path,
+  });
 }
 
 /**

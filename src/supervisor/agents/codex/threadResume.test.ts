@@ -1,21 +1,51 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { CodexAppServerRpc } from "./appServerRpc";
-import type { CodexStdioTransportListener } from "./stdioTransport";
+import { classifiedCodexTestListener, type ClassifiedCodexTestListener } from "./rpcTestFixtures";
 import { setupCodexStructuredSession } from "./structuredSessionTestHarness";
 import { forkCodexThread, resumeCodexThread } from "./threadResume";
 
 function rpcHarness() {
-  let listener: CodexStdioTransportListener;
+  let listener: ClassifiedCodexTestListener;
   const writes: Array<Record<string, unknown>> = [];
+  const pending = new Map<
+    string,
+    {
+      resolve: (value: unknown) => void;
+      reject: (error: Error) => void;
+      timer: ReturnType<typeof setTimeout>;
+    }
+  >();
+  const clearPending = (error?: Error) => {
+    for (const [id, entry] of pending) {
+      clearTimeout(entry.timer);
+      pending.delete(id);
+      if (error) entry.reject(error);
+    }
+  };
   const rpc = new CodexAppServerRpc(
     {
       setListener: (value) => {
-        listener = value;
+        listener = classifiedCodexTestListener(value);
       },
       write: (message: Record<string, unknown>) => {
         writes.push(message);
       },
-      dispose: () => {},
+      request: (_channelId: string, message: Record<string, unknown>, timeoutMs: number) => {
+        writes.push(message);
+        const id = String(message.id);
+        const method = String(message.method);
+        return new Promise((resolve, reject) => {
+          const timer = setTimeout(() => {
+            pending.delete(id);
+            reject(new Error(`Timed out waiting for Codex app-server response to ${method}.`));
+          }, timeoutMs);
+          pending.set(id, { resolve, reject, timer });
+        });
+      },
+      cancelChannel: () => {},
+      dispose: (error?: Error) => {
+        clearPending(error ?? new Error("Codex app-server stdio transport is disposed."));
+      },
       formatOutput: () => "",
     },
     "local-thread",
@@ -23,7 +53,19 @@ function rpcHarness() {
   return {
     rpc,
     writes,
-    reply: (payload: unknown) => listener.onMessage(payload),
+    reply: (payload: unknown) => {
+      if (payload && typeof payload === "object" && "id" in payload) {
+        const id = String((payload as { id: unknown }).id);
+        const entry = pending.get(id);
+        if (entry) {
+          clearTimeout(entry.timer);
+          pending.delete(id);
+          entry.resolve(payload);
+          return;
+        }
+      }
+      listener.onMessage(payload);
+    },
   };
 }
 

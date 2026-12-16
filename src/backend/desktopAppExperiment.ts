@@ -19,7 +19,7 @@ import { resolveThreadInputSegments } from "@/host/threads/threadInputSegments";
 export async function runDesktopAppExperiment(
   input: AppExperimentWorkflow,
   callerThreadId: string | undefined,
-  read: () => RemoteExperimentState,
+  read: () => RemoteExperimentState | Promise<RemoteExperimentState>,
   requestNative: (request: BackendNativeRequest) => Promise<unknown>,
 ): Promise<AppExperimentResult> {
   const token = createHash("sha256").update(input.operationKey).digest("hex").slice(0, 32);
@@ -33,7 +33,7 @@ export async function runDesktopAppExperiment(
     isRetryableResult: (reply) => "type" in reply,
     mapCompletedResponse: (cached) => appExperimentResultSchema.parse(cached),
     operation: async (markDispatched) => {
-      const state = read();
+      const state = await read();
       const record = Object.hasOwn(state.experiments, experimentId)
         ? state.experiments[experimentId]
         : undefined;

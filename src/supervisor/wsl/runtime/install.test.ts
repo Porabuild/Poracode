@@ -23,6 +23,7 @@ import {
   rmSync,
   writeFileSync,
 } from "node:fs";
+import { execFileSync } from "node:child_process";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -30,6 +31,14 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 const mocks = vi.hoisted(() => ({
   execInWsl:
     vi.fn<(distro: string, cwd: string, command: string, args: string[]) => Promise<string>>(),
+  runNativeCommand:
+    vi.fn<
+      (
+        command: string,
+        args: readonly string[],
+        options?: { timeout?: number; signal?: AbortSignal },
+      ) => Promise<{ stdout: string; stderr: string }>
+    >(),
   getWslCommand: vi.fn<() => string>(() => "wsl.exe"),
   resolveHomeAsync: vi.fn<(distro: string) => Promise<string | undefined>>(),
   getCachedHome: vi.fn<(distro: string) => string | undefined>(),
@@ -38,13 +47,10 @@ const mocks = vi.hoisted(() => ({
       (distro: string, options?: unknown) => Promise<{ nodePath: string; version: string } | null>
     >(),
   probeDistroArch:
-    vi.fn<
-      (distro: string, useBridge: boolean, signal?: AbortSignal) => Promise<"x64" | "arm64" | null>
-    >(),
+    vi.fn<(distro: string, signal?: AbortSignal) => Promise<"x64" | "arm64" | null>>(),
   resolveHomeBootstrap:
     vi.fn<(distro: string, signal?: AbortSignal) => Promise<string | undefined>>(),
   downloadToFile: vi.fn<(url: string, dest: string, options?: unknown) => Promise<void>>(),
-  verifySha256: vi.fn<(path: string, checksum: string) => Promise<void>>(),
   spawnOverride: {
     enabled: false,
     fn: vi.fn<(...args: unknown[]) => Promise<void>>(),
@@ -78,6 +84,10 @@ vi.mock("../../agents/base", () => ({
   resolveWslHomeDirectory: (distro: string) => mocks.getCachedHome(distro),
 }));
 
+vi.mock("@/shared/native/runNativeCommand", () => ({
+  runNativeCommand: mocks.runNativeCommand,
+}));
+
 vi.mock("./probe", () => ({
   probeUserNode: mocks.probeUserNode,
   probeDistroArch: mocks.probeDistroArch,
@@ -86,7 +96,6 @@ vi.mock("./probe", () => ({
 
 vi.mock("../../runtime/download", () => ({
   downloadToFile: mocks.downloadToFile,
-  verifySha256: mocks.verifySha256,
 }));
 
 vi.mock("../../runtime/spawn", async (importOriginal) => {
@@ -266,6 +275,18 @@ beforeEach(() => {
   roots.push(root);
   process.env.C4_INSTALL_ROOT = root;
   mocks.execInWsl.mockReset();
+  mocks.runNativeCommand.mockReset().mockImplementation(async (_command, args) => {
+    if (_command.endsWith(".cjs")) {
+      const stdout = execFileSync(process.execPath, [_command, ...args], { encoding: "utf8" });
+      return { stdout, stderr: "" };
+    }
+    const distro = args[1];
+    const command = args[3];
+    const commandArgs = args.slice(4) as string[];
+    if (!distro || !command) throw new Error("unexpected native WSL validation command");
+    const stdout = await mocks.execInWsl(distro, "/", command, commandArgs);
+    return { stdout, stderr: "" };
+  });
   mocks.getWslCommand.mockReset().mockReturnValue("wsl.exe");
   mocks.resolveHomeAsync.mockReset().mockResolvedValue("/home/u");
   mocks.getCachedHome.mockReset().mockReturnValue(undefined);
@@ -275,9 +296,16 @@ beforeEach(() => {
   mocks.downloadToFile.mockReset().mockImplementation(async (_url, dest) => {
     writeFileSync(dest, "install-test-tarball");
   });
-  mocks.verifySha256.mockReset().mockResolvedValue(undefined);
-  mocks.spawnOverride.enabled = false;
-  mocks.spawnOverride.fn.mockReset();
+  mocks.spawnOverride.enabled = true;
+  mocks.spawnOverride.fn.mockReset().mockImplementation(async (...args) => {
+    const [command, rawArgs] = args as [string, string[]];
+    const distro = rawArgs[1];
+    const childCommand = rawArgs[3];
+    if (!command || !distro || !childCommand) {
+      throw new Error("unexpected native WSL extraction command");
+    }
+    await mocks.execInWsl(distro, "/", childCommand, rawArgs.slice(4));
+  });
 });
 
 afterEach(() => {
@@ -296,6 +324,22 @@ afterEach(() => {
 });
 
 describe("managed runtime completion proof", () => {
+  it("probes the native WSL runtime path by default", async () => {
+    mocks.probeUserNode.mockResolvedValue({
+      nodePath: "/usr/bin/node",
+      version: "22.4.0",
+    });
+
+    await expect(resolveNodeForDistro("C4NativeDefault")).resolves.toMatchObject({
+      nodePath: "/usr/bin/node",
+      nodeVersion: "22.4.0",
+      source: "user-installed",
+    });
+    expect(mocks.probeUserNode).toHaveBeenCalledWith("C4NativeDefault", {
+      signal: expect.any(AbortSignal),
+    });
+  });
+
   it("does not accept bin/node without a completion marker", async () => {
     const root = roots.at(-1)!;
     const harness = createMappedStaging(root);
@@ -319,6 +363,9 @@ describe("managed runtime completion proof", () => {
       resolveNodeForDistro("C4Partial", { staging: harness.service }),
     ).resolves.toMatchObject({ nodePath: NODE_PATH });
     expect(mocks.downloadToFile).toHaveBeenCalledTimes(1);
+    expect(mocks.downloadToFile.mock.calls[0]?.[2]).toMatchObject({
+      sha256: expect.stringMatching(/^[a-f0-9]{64}$/u),
+    });
     expect(existsSync(marker)).toBe(true);
   });
 
@@ -478,7 +525,7 @@ describe("managed runtime completion proof", () => {
     writeFileSync(node, "legacy-node");
 
     await expect(
-      resolveNodeForDistro("C4LegacyBootstrap", { useBridge: false, staging: harness.service }),
+      resolveNodeForDistro("C4LegacyBootstrap", { staging: harness.service }),
     ).resolves.toMatchObject({ nodePath: NODE_PATH });
     expect(mocks.downloadToFile).not.toHaveBeenCalled();
     expect(existsSync(marker)).toBe(true);
@@ -552,7 +599,7 @@ describe("managed runtime completion proof", () => {
     });
 
     await expect(
-      resolveNodeForDistro("C4Unconfirmed", { useBridge: false, staging: harness.service }),
+      resolveNodeForDistro("C4Unconfirmed", { staging: harness.service }),
     ).rejects.toThrow(/could not be confirmed exited/);
 
     const staged = harness.requests.find(
@@ -622,11 +669,11 @@ describe("install cancellation and successor custody", () => {
   it("joins the aborted bootstrap extractor before a successor extraction starts", async () => {
     const root = roots.at(-1)!;
     mocks.getWslCommand.mockReturnValue(writeExtractorScript(root));
+    mocks.spawnOverride.enabled = false;
     const harness = createMappedStaging(root);
     const controller = new AbortController();
 
     const first = resolveNodeForDistro("C4Join", {
-      useBridge: false,
       signal: controller.signal,
       staging: harness.service,
     });
@@ -643,7 +690,6 @@ describe("install cancellation and successor custody", () => {
     expect(isAlive(firstPid!)).toBe(process.platform !== "win32");
 
     const second = resolveNodeForDistro("C4Join", {
-      useBridge: false,
       staging: harness.service,
     });
     const secondOutcome = second.then(

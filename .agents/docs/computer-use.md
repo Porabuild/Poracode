@@ -18,7 +18,6 @@ agent MCP client
   -> toolRegistry / dispatch / toolArgs
   -> CompositeComputerUseDriver
        -> HelperComputerUseDriver -> persistent NDJSON Rust helper
-       -> legacy Windows/macOS driver, only when helper startup/handshake fails
   -> ComputerUseActivityTracker -> ComputerUseDesktopOverlay
 ```
 
@@ -28,7 +27,7 @@ agent MCP client
 - `src/host/computer-use/mcp/` — tool schemas (`toolSpecs.ts`), argument
   normalization, result formatting, agent instructions (`instructions.ts`).
 - `src/host/computer-use/drivers/` — helper host, compatibility handshake,
-  binary lookup, and the limited legacy fallback (`composite.ts`).
+  binary lookup, and helper lifetime management (`composite.ts`).
 - `src/host/computer-use/ComputerUseActivityTracker.ts` — reduces overlapping
   session/action events to `hidden`, `badge`, or `takeover` overlay state.
 - `src/main/computer-use/ComputerUseDesktopOverlay.ts` — per-display overlay
@@ -132,10 +131,7 @@ and the only mode an agent may choose on its own; `activate_window` and explicit
   The helper's `tests/protocol_roundtrip.rs` locks this. The MCP instructions must state the
   background-only rule before any takeover mention
   (`src/host/computer-use/mcp/instructions.test.ts`), and `toolSpecs.ts`
-  documents `mode:"foreground"` as a parameter. `drivers/composite.ts` is the
-  one place a recovery message may name `mode:"foreground"` as the only
-  remaining route, framed as a degraded state to raise with the user; the
-  bundled skills carry the same rule.
+  documents `mode:"foreground"` as a parameter. Helper startup failures never suggest a takeover.
 - **Never claim a delivery the app dropped.** A background route the target
   ignores must refuse. Reporting `delivered:"background"` for input that
   vanished makes the agent see success, observe no change, and escalate to a
@@ -190,14 +186,13 @@ validates the staged binary and manifest without rebuilding. Run the platform
 matrix in `native/computer-use-helper/README.md` on real macOS and Linux
 hardware before claiming those runtime paths are verified.
 
-## Fallback behavior
+## Helper availability
 
-The composite driver degrades only when the helper binary is missing, cannot
-spawn, fails the handshake, or has an incompatible protocol; it warns once.
-Runtime action, capture, and permission errors never switch drivers. On Windows
-and macOS the legacy driver then serves explicit foreground actions and passive
-operations; background calls return `background_unavailable` and element tools
-return `capability_unavailable`. Linux has no legacy fallback.
+All platforms require a staged Rust helper. Without it the host omits
+Computer Use from agent launches. If startup or the handshake fails, the
+driver warns once and refuses further requests. Runtime action, capture and
+permission errors propagate to the caller. The host never replays an action
+through another driver.
 
 ## Platform notes
 

@@ -1,4 +1,3 @@
-import { spawn } from "node:child_process";
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
@@ -11,7 +10,8 @@ import {
   CodexAppServerConnection,
   CodexAppServerRpc,
 } from "@/supervisor/agents/codex/appServerRpc";
-import { CodexStdioTransport } from "@/supervisor/agents/codex/stdioTransport";
+import { CODEX_TRANSPORT, CodexStdioTransport } from "@/supervisor/agents/codex/stdioTransport";
+import { startProviderTransport } from "@/shared/native/providerTransportClient";
 
 // No credentials or model turns: exercise the installed CLI's real config
 // merger against the HTTP table that survives an upgrade from older Poracode.
@@ -75,15 +75,18 @@ describe("Codex native MCP transport collision", () => {
       nativeMcpNames,
       includeMcpConfig: false,
     });
-    const child = spawn(command.command, command.args, {
+    const started = await startProviderTransport(CODEX_TRANSPORT, {
+      command: command.command,
+      args: command.args,
       cwd: root,
-      env: { ...process.env, ...command.env },
-      stdio: ["pipe", "pipe", "pipe"],
+      ...(command.env ? { env: command.env } : {}),
     });
+    const child = started.child;
     const closed = new Promise<void>((resolveClose) => child.once("close", () => resolveClose()));
     const connection = new CodexAppServerConnection(new CodexStdioTransport(child));
     const rpc = new CodexAppServerRpc(connection, "mcp-regression");
     try {
+      await started.ready;
       await rpc.request("initialize", {
         clientInfo: { name: "poracode-mcp-test", version: "1" },
         capabilities: null,
@@ -108,6 +111,7 @@ describe("Codex native MCP transport collision", () => {
       expect(readFileSync(join(root, "config.toml"), "utf8")).toBe(previousConfig);
     } finally {
       connection.dispose(new Error("Test complete"));
+      if (!child.killed) child.kill();
       await closed;
     }
   });

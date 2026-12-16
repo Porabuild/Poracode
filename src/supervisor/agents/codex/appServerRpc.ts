@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import type { RuntimeEvent, ThreadServerRequestId } from "@/shared/contracts";
 import { mapCodexServerRequest, translateCodexCanonicalResponse } from "./canonicalMapping";
-import { parseCodexSocketMessage } from "./acpProtocol";
+import { parseCodexSocketMessage, type CodexRpcClassification } from "./acpProtocol";
 import { buildCodexQuestionAnswerEvents } from "./acpQuestionAnswer";
 import type { CodexClientRequestMap } from "./protocol";
 import type { CodexStdioTransport } from "./stdioTransport";
@@ -11,7 +11,8 @@ export type CodexRpcDebugDirection = "codex->poracode" | "poracode->codex" | "tr
 export type CodexAppServerRpcTransport = Pick<
   CodexStdioTransport,
   "setListener" | "write" | "dispose" | "formatOutput"
->;
+> &
+  Partial<Pick<CodexStdioTransport, "request" | "cancelChannel">>;
 
 export interface CodexAppServerRpcListener {
   onNotification(method: string, params: Record<string, unknown> | undefined): void;
@@ -27,13 +28,6 @@ interface RpcChannel {
   remoteThreadIds: Set<string>;
 }
 
-type PendingRequest = {
-  channelId: string;
-  resolve: (value: unknown) => void;
-  reject: (reason?: unknown) => void;
-  timeout: NodeJS.Timeout;
-};
-
 type InboundRequest = {
   channelId: string;
   id: string | number;
@@ -46,6 +40,7 @@ const REQUEST_CANCELLED_ERROR_CODE = -32800;
 const INVALID_REQUEST_ERROR_CODE = -32600;
 const MAX_OVERLOAD_RETRIES = 2;
 const MAX_BUFFERED_THREAD_NOTIFICATIONS = 100;
+const MAX_INBOUND_SERVER_REQUESTS = 1024;
 
 export class CodexRpcResponseError extends Error {
   constructor(
@@ -122,7 +117,6 @@ export class CodexAppServerConnection {
   private requestSequence = 0;
   private readonly channels = new Map<string, RpcChannel>();
   private readonly remoteThreadChannels = new Map<string, string>();
-  private readonly pendingRequests = new Map<string, PendingRequest>();
   private readonly inboundRequests = new Map<string, InboundRequest>();
   private readonly bufferedThreadNotifications = new Map<
     string,
@@ -134,7 +128,7 @@ export class CodexAppServerConnection {
 
   constructor(private readonly transport: CodexAppServerRpcTransport) {
     this.transport.setListener({
-      onMessage: (payload) => this.handleMessage(payload),
+      onMessage: (payload, classification) => this.handleMessage(payload, classification),
       onClose: () => this.handleClose(),
       onError: (error) => this.handleError(error),
     });
@@ -246,12 +240,7 @@ export class CodexAppServerConnection {
       }
       this.channels.delete(channelId);
     }
-    for (const [id, pending] of this.pendingRequests) {
-      if (pending.channelId !== channelId) continue;
-      clearTimeout(pending.timeout);
-      pending.reject(error);
-      this.pendingRequests.delete(id);
-    }
+    this.transport.cancelChannel?.(channelId, error);
     for (const [id, inbound] of this.inboundRequests) {
       if (inbound.channelId === channelId) {
         this.inboundRequests.delete(id);
@@ -273,8 +262,7 @@ export class CodexAppServerConnection {
   dispose(error: Error): void {
     if (this.disposed) return;
     this.disposed = true;
-    this.transport.dispose();
-    this.rejectPendingRequests(error);
+    this.transport.dispose(error);
     this.channels.clear();
     this.remoteThreadChannels.clear();
     this.inboundRequests.clear();
@@ -314,38 +302,19 @@ export class CodexAppServerConnection {
     timeoutMs: number,
   ): Promise<unknown> {
     const id = `poracode-${this.requestSequence++}`;
-    const pending = new Promise<unknown>((resolve, reject) => {
-      const timeout = setTimeout(() => {
-        this.pendingRequests.delete(id);
-        reject(new Error(`Timed out waiting for Codex app-server response to ${method}.`));
-      }, timeoutMs);
-      this.pendingRequests.set(id, { channelId, resolve, reject, timeout });
-    });
-
-    try {
-      this.write(channelId, { id, method, params });
-    } catch (error) {
-      const request = this.pendingRequests.get(id);
-      if (request) {
-        clearTimeout(request.timeout);
-        this.pendingRequests.delete(id);
-        request.reject(error);
-      }
+    const request = { id, method, params };
+    this.debugChannel(channelId, "poracode->codex", request);
+    if (!this.transport.request) {
+      return Promise.reject(new Error("Codex JSON-RPC calls require native request correlation."));
     }
-    return pending;
-  }
-
-  private handleMessage(payload: unknown): void {
-    const message = parseCodexSocketMessage(payload);
-
-    if (message.kind === "response") {
-      const pending = this.pendingRequests.get(message.id);
-      if (!pending) return;
-      this.debugChannel(pending.channelId, "codex->poracode", payload);
-      this.pendingRequests.delete(message.id);
-      clearTimeout(pending.timeout);
-      if (message.error !== undefined) {
-        const error = message.error;
+    return this.transport.request(channelId, request, timeoutMs).then((response) => {
+      this.debugChannel(channelId, "codex->poracode", response);
+      if (typeof response !== "object" || response === null) {
+        throw new Error("Codex app-server returned a malformed JSON-RPC response.");
+      }
+      const envelope = response as Record<string, unknown>;
+      if (Object.hasOwn(envelope, "error")) {
+        const error = envelope.error;
         const messageText =
           typeof error === "object" && error !== null && "message" in error
             ? String((error as Record<string, unknown>).message)
@@ -357,12 +326,16 @@ export class CodexAppServerConnection {
           typeof (error as Record<string, unknown>).code === "number"
             ? ((error as Record<string, unknown>).code as number)
             : undefined;
-        pending.reject(new CodexRpcResponseError(messageText, code));
-      } else {
-        pending.resolve(message.result);
+        throw new CodexRpcResponseError(messageText, code);
       }
-      return;
-    }
+      return envelope.result;
+    });
+  }
+
+  private handleMessage(payload: unknown, classification: CodexRpcClassification): void {
+    const message = parseCodexSocketMessage(payload, classification);
+
+    if (message.kind === "response") return;
 
     if (message.kind === "request") {
       if (message.method === "currentTime/read") {
@@ -386,6 +359,17 @@ export class CodexAppServerConnection {
     method: string,
     params: Record<string, unknown> | undefined,
   ): void {
+    const requestKey = String(id);
+    if (this.inboundRequests.has(requestKey)) {
+      this.transport.write({
+        id,
+        error: {
+          code: INVALID_REQUEST_ERROR_CODE,
+          message: "Duplicate Codex app-server request id.",
+        },
+      });
+      return;
+    }
     const threadId = readMessageThreadId(params);
     const channelId =
       (threadId ? this.remoteThreadChannels.get(threadId) : undefined) ??
@@ -395,8 +379,18 @@ export class CodexAppServerConnection {
       ? mapCodexServerRequest(channel.localThreadId, String(id), method, params)
       : undefined;
     if (channelId && channel && canonical) {
+      if (this.inboundRequests.size >= MAX_INBOUND_SERVER_REQUESTS) {
+        this.write(channelId, {
+          id,
+          error: {
+            code: -32000,
+            message: "Too many outstanding Codex app-server requests.",
+          },
+        });
+        return;
+      }
       this.debugChannel(channelId, "codex->poracode", { id, method, params });
-      this.inboundRequests.set(String(id), { channelId, id, method, params });
+      this.inboundRequests.set(requestKey, { channelId, id, method, params });
       channel.listener?.onRuntimeEvents([canonical]);
       return;
     }
@@ -498,13 +492,11 @@ export class CodexAppServerConnection {
 
   private handleClose(): void {
     const output = this.transport.formatOutput();
-    const error = new Error(`Codex app-server exited.${output}`);
     for (const channel of this.channels.values()) {
       channel.listener?.onDebug?.("transport", { event: "close", output });
       channel.listener?.onClose();
     }
     this.inboundRequests.clear();
-    this.rejectPendingRequests(error);
   }
 
   private handleError(error: Error): void {
@@ -513,7 +505,6 @@ export class CodexAppServerConnection {
       channel.listener?.onError(error);
     }
     this.inboundRequests.clear();
-    this.rejectPendingRequests(error);
   }
 
   private write(channelId: string, message: Record<string, unknown>): void {
@@ -527,14 +518,6 @@ export class CodexAppServerConnection {
     payload: unknown,
   ): void {
     this.channels.get(channelId)?.listener?.onDebug?.(direction, payload);
-  }
-
-  private rejectPendingRequests(error: Error): void {
-    for (const pending of this.pendingRequests.values()) {
-      clearTimeout(pending.timeout);
-      pending.reject(error);
-    }
-    this.pendingRequests.clear();
   }
 }
 

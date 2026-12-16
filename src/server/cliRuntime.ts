@@ -200,7 +200,14 @@ const MAX_UNCONFIRMED_ERROR_STACK_LINES = 5;
  * passing it to `console.error` inspects the whole object; this keeps the
  * error name, code, message and a few leading stack lines only.
  */
-export function summarizeUnconfirmedError(error: unknown): string {
+export function summarizeUnconfirmedError(error: unknown, depth = 0): string {
+  if (error instanceof AggregateError && error.errors.length > 0 && depth < 8) {
+    const inner = error.errors
+      .slice(0, 3)
+      .map((entry, idx) => `#${idx}: ${summarizeUnconfirmedError(entry, depth + 1)}`)
+      .join("; ");
+    return boundUnconfirmedDiagnostic(`${error.name}: ${error.message} (${inner})`);
+  }
   if (error instanceof Error) {
     const code = (error as { readonly code?: unknown }).code;
     const codeSuffix =

@@ -16,6 +16,7 @@ import {
   PrincipalAdmissionController,
   resolvePrincipalAdmissionLimits,
 } from "./principalAdmission";
+import { createSocketAuthority } from "./socketAdmission.testFixtures";
 
 afterEach(() => {
   vi.restoreAllMocks();
@@ -69,7 +70,6 @@ function fixture(count: number, options: Partial<RemoteAccessServerOptions> = {}
     replayingClients: new Set(),
     desktopInternalClients: new Set(),
     desktopReplayingClients: new Set(),
-    clientLiveness: new Map(),
     terminalWatches: new Map(),
     gitStateInterests: new Map(),
     itemInterests: new Map(),
@@ -80,12 +80,11 @@ function fixture(count: number, options: Partial<RemoteAccessServerOptions> = {}
     detachDesktopInternalClient: () => {},
     notifyEventInterestsChanged: () => {},
   } as unknown as RemoteAccessServerHost;
-  const admission = new PrincipalAdmissionController(
-    resolvePrincipalAdmissionLimits(host.options),
-    {
-      evictSocket: (ws) => dropWebSocketClient(host, ws),
-    },
-  );
+  const limits = resolvePrincipalAdmissionLimits(host.options);
+  const admission = new PrincipalAdmissionController(limits, {
+    evictSocket: (ws) => dropWebSocketClient(host, ws),
+    sockets: createSocketAuthority(limits),
+  });
   (host as { principalAdmission: PrincipalAdmissionController }).principalAdmission = admission;
   const publish = (event: RemoteBroadcastEvent) =>
     publishSupervisorEvent(host, event, new Set([event.type]), new Set());

@@ -4,8 +4,8 @@ import { PassThrough } from "node:stream";
 import { existsSync } from "node:fs";
 import type { AgentCapability } from "@/shared/contracts";
 
-const execFileAsyncMock = vi.hoisted(() =>
-  vi.fn<(...args: unknown[]) => Promise<{ stdout: string; stderr?: string }>>(),
+const runNativeCommandMock = vi.hoisted(() =>
+  vi.fn<typeof import("@/shared/native/runNativeCommand").runNativeCommand>(),
 );
 const spawnSyncMock = vi.hoisted(() => vi.fn<(...args: unknown[]) => unknown>());
 const spawnMock = vi.hoisted(() =>
@@ -20,16 +20,17 @@ const spawnMock = vi.hoisted(() =>
 
 vi.mock("node:child_process", async () => {
   const actual = await vi.importActual<typeof import("node:child_process")>("node:child_process");
-  const { promisify } = require("node:util") as typeof import("node:util");
   return {
     ...actual,
     spawnSync: spawnSyncMock,
     spawn: spawnMock,
-    execFile: Object.assign(vi.fn(), {
-      [promisify.custom]: execFileAsyncMock,
-    }),
   };
 });
+
+vi.mock("@/shared/native/runNativeCommand", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/shared/native/runNativeCommand")>()),
+  runNativeCommand: runNativeCommandMock,
+}));
 
 vi.mock("node:fs", async () => {
   const actual = await vi.importActual<typeof import("node:fs")>("node:fs");
@@ -75,11 +76,11 @@ describe("detectAgentInstall version probe", () => {
     // PowerShell base64 wrapping, keeping the spawn args readable to assert on.
     Object.defineProperty(process, "platform", { value: "linux", configurable: true });
     clearExecutablePathCache();
-    execFileAsyncMock.mockReset();
+    runNativeCommandMock.mockReset();
     spawnMock.mockReset();
     spawnSyncMock.mockReset();
     spawnSyncMock.mockReturnValue({ status: 1, stdout: "" });
-    spawnMock.mockImplementation((command, args, options) => {
+    spawnMock.mockImplementation(() => {
       const stdout = new PassThrough();
       const stderr = new PassThrough();
       const child = Object.assign(new EventEmitter(), {
@@ -89,14 +90,9 @@ describe("detectAgentInstall version probe", () => {
         killed: false,
       }) as unknown as import("node:child_process").ChildProcess;
       queueMicrotask(() => {
-        void execFileAsyncMock(command, args, options).then(
-          (result) => {
-            stdout.end(result.stdout);
-            stderr.end(result.stderr ?? "");
-            child.emit("close", 0);
-          },
-          (error: unknown) => child.emit("error", error),
-        );
+        stdout.end("Authenticated\n");
+        stderr.end();
+        child.emit("close", 0);
       });
       return child;
     });
@@ -110,8 +106,8 @@ describe("detectAgentInstall version probe", () => {
   it("reads the version from the resolved binary path, not the bare name on PATH", async () => {
     // 1) binary resolution (`command -v grok`) returns an absolute path the
     //    supervisor's stale PATH would not contain; 2) the version probe runs.
-    execFileAsyncMock.mockImplementation(async (_cmd: unknown, args: unknown) => {
-      const joined = (Array.isArray(args) ? args : []).join(" ");
+    runNativeCommandMock.mockImplementation(async (_cmd, args) => {
+      const joined = args.join(" ");
       if (joined.includes("command -v")) return { stdout: "/opt/tools/grok\n", stderr: "" };
       return { stdout: "grok version 1.2.3\n", stderr: "" };
     });
@@ -123,7 +119,7 @@ describe("detectAgentInstall version probe", () => {
     // The probe must invoke the resolved absolute path directly — the previous
     // bug re-ran the bare `grok` through PATH, which misses a CLI installed
     // after launch.
-    expect(execFileAsyncMock).toHaveBeenCalledWith(
+    expect(runNativeCommandMock).toHaveBeenCalledWith(
       "/opt/tools/grok",
       ["--version"],
       expect.anything(),
@@ -134,11 +130,11 @@ describe("detectAgentInstall version probe", () => {
     Object.defineProperty(process, "platform", { value: "win32", configurable: true });
     const binary = "C:\\tools\\fixture agent.exe";
     vi.mocked(existsSync).mockReturnValueOnce(true);
-    execFileAsyncMock.mockResolvedValue({ stdout: "v2.0.28\n" });
+    runNativeCommandMock.mockResolvedValue({ stdout: "v2.0.28\n", stderr: "" });
 
     const status = await detectAgentInstall({ envKind: "windows" }, { ...spec, binary });
     expect(status).toMatchObject({ installed: true, executablePath: binary, version: "2.0.28" });
-    expect(execFileAsyncMock).toHaveBeenCalledExactlyOnceWith(
+    expect(runNativeCommandMock).toHaveBeenCalledExactlyOnceWith(
       binary,
       ["--version"],
       expect.anything(),
@@ -148,19 +144,19 @@ describe("detectAgentInstall version probe", () => {
     ).toHaveLength(0);
 
     vi.mocked(existsSync).mockReturnValueOnce(false);
-    execFileAsyncMock.mockClear();
+    runNativeCommandMock.mockClear();
     const missing = await detectAgentInstall({ envKind: "windows" }, { ...spec, binary });
     expect(missing.installed).toBe(false);
     expect(missing.executablePath).toBeUndefined();
-    expect(execFileAsyncMock).not.toHaveBeenCalled();
+    expect(runNativeCommandMock).not.toHaveBeenCalled();
   });
 
   it("extracts the full semver from a v-prefixed version string", async () => {
     // Regression: `\b\d+\.\d+…` could not match right after a leading `v`
     // (no word boundary between two word characters), so "v24.14.0" was
     // mis-extracted as "14.0" — surfacing a phantom newer version in the UI.
-    execFileAsyncMock.mockImplementation(async (_cmd: unknown, args: unknown) => {
-      const joined = (Array.isArray(args) ? args : []).join(" ");
+    runNativeCommandMock.mockImplementation(async (_cmd, args) => {
+      const joined = args.join(" ");
       if (joined.includes("command -v")) return { stdout: "/opt/tools/grok\n", stderr: "" };
       return { stdout: "v24.14.0\n", stderr: "" };
     });
@@ -174,7 +170,7 @@ describe("detectAgentInstall version probe", () => {
     Object.defineProperty(process, "platform", { value: "win32", configurable: true });
     const location = { kind: "windows" as const, path: "C:\\repo" };
     const executablePath = "C:\\tools\\fixture-agent.exe";
-    execFileAsyncMock.mockResolvedValue({ stdout: "1.2.3" });
+    runNativeCommandMock.mockResolvedValue({ stdout: "1.2.3", stderr: "" });
 
     await expect(readDetectedVersion(location, executablePath, ["--version"])).resolves.toBe(
       "1.2.3",
@@ -189,7 +185,8 @@ describe("detectAgentInstall version probe", () => {
       readAgentCommandOutput(location, executablePath, ["models"]),
     ).resolves.toMatchObject({ ok: true });
 
-    expect(spawnMock.mock.calls.map(([command]) => command)).toEqual([
+    expect(spawnMock).not.toHaveBeenCalled();
+    expect(runNativeCommandMock.mock.calls.map(([command]) => command)).toEqual([
       executablePath,
       executablePath,
       executablePath,
@@ -219,9 +216,9 @@ describe("detectAgentInstall baseSpawnEnv fan-out", () => {
     Object.defineProperty(process, "platform", { value: "linux", configurable: true });
     clearExecutablePathCache();
     probeCtxSeen = undefined;
-    execFileAsyncMock.mockReset();
+    runNativeCommandMock.mockReset();
     spawnMock.mockReset();
-    spawnMock.mockImplementation((command, args, options) => {
+    spawnMock.mockImplementation(() => {
       const stdout = new PassThrough();
       const stderr = new PassThrough();
       const child = Object.assign(new EventEmitter(), {
@@ -231,19 +228,14 @@ describe("detectAgentInstall baseSpawnEnv fan-out", () => {
         killed: false,
       }) as unknown as import("node:child_process").ChildProcess;
       queueMicrotask(() => {
-        void execFileAsyncMock(command, args, options).then(
-          (result) => {
-            stdout.end(result.stdout);
-            stderr.end(result.stderr ?? "");
-            child.emit("close", 0);
-          },
-          (error: unknown) => child.emit("error", error),
-        );
+        stdout.end("Authenticated\n");
+        stderr.end();
+        child.emit("close", 0);
       });
       return child;
     });
-    execFileAsyncMock.mockImplementation(async (_cmd: unknown, args: unknown) => {
-      const joined = (Array.isArray(args) ? args : []).join(" ");
+    runNativeCommandMock.mockImplementation(async (_cmd, args) => {
+      const joined = args.join(" ");
       if (joined.includes("command -v")) return { stdout: "/opt/tools/grok\n", stderr: "" };
       return { stdout: "grok version 1.2.3\n", stderr: "" };
     });
@@ -264,8 +256,8 @@ describe("detectAgentInstall baseSpawnEnv fan-out", () => {
     });
 
     // The `--version` spawn carries the same merged env.
-    const versionCall = execFileAsyncMock.mock.calls.find(([, args]) =>
-      (Array.isArray(args) ? args : []).includes("--version"),
+    const versionCall = runNativeCommandMock.mock.calls.find(([, args]) =>
+      args.includes("--version"),
     );
     expect(versionCall).toBeDefined();
     expect(versionCall?.[2]).toEqual(
@@ -319,14 +311,14 @@ describe("detectAgentInstall WSL interop guard", () => {
   // WSL `command -v` output the fake bridge returns for the binary probe; set
   // per test. The branch routes WSL detection through the in-distro bridge
   // (batchWslCommandsAsync -> processBatch), not a direct wsl.exe spawn, so the
-  // test wires a fake bridge client rather than mocking execFile.
+  // test wires a fake bridge client rather than mocking native command execution.
   let commandVStdout = "";
   let binaryHomeStdout = "";
 
   beforeEach(() => {
     Object.defineProperty(process, "platform", { value: "win32", configurable: true });
     clearExecutablePathCache();
-    execFileAsyncMock.mockReset();
+    runNativeCommandMock.mockReset();
     spawnMock.mockReset();
     commandVStdout = "";
     binaryHomeStdout = "";

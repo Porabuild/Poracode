@@ -33,6 +33,40 @@ import {
   type RuntimeWriteFlush,
 } from "./runtimeWriteQueueFlush";
 
+// The native inventory needs only classification fields. Keep prompts,
+// output and image bodies in the queue until the normal prefix commit.
+function recoveryFields(value: unknown, fields: readonly string[]) {
+  const result: Record<string, unknown> = {};
+  if (value && typeof value === "object" && !Array.isArray(value)) {
+    const source = value as Record<string, unknown>;
+    for (const key of fields) {
+      if (!Object.hasOwn(source, key)) continue;
+      const field = source[key];
+      result[key] = typeof field === "string" || typeof field === "boolean" ? field : null;
+    }
+  }
+  return result;
+}
+
+function recoveryPayload(value: unknown) {
+  const fields = recoveryFields(value, [
+    "name",
+    "serverId",
+    "status",
+    "isSubAgent",
+    "isCrossagent",
+    "crossagentStatus",
+  ]);
+  if (value && typeof value === "object" && Object.hasOwn(value, "args")) {
+    fields.args = recoveryFields((value as { args: unknown }).args, [
+      "agentType",
+      "agent_type",
+      "subagent_type",
+    ]);
+  }
+  return fields;
+}
+
 export { DEFAULT_RUNTIME_FLUSH_CHUNK } from "./runtimeWriteQueueFlush";
 export type {
   RuntimeAsyncAtomicBatchWriter,
@@ -179,6 +213,8 @@ export class RuntimeWriteQueue {
   private readonly pending = new Map<string, PendingRuntimeThread>();
   private readonly committedByThread = new Map<string, number>();
   private readonly pins = new Map<string, number>();
+  // Keep read fences independent of the temporary zero flush limit during a native rebase.
+  private readonly rebases = new Map<string, { pin: number | null }>();
   private readonly bounds: RuntimeQueueBounds;
   private nextPersistSeq = 1;
   private committedThroughPersistSeq = 0;
@@ -513,7 +549,9 @@ export class RuntimeWriteQueue {
   /** Set/replace the pin explicitly (fence queue head changes, lock cleanup). */
   setPin(threadId: string, through: number | null): void {
     if (this.pinnedThrough(threadId) === through) return;
-    if (through === null) this.pins.delete(threadId);
+    const rebase = this.rebases.get(threadId);
+    if (rebase) rebase.pin = through;
+    else if (through === null) this.pins.delete(threadId);
     else this.pins.set(threadId, through);
     this.capacityChanged("pin", threadId);
   }
@@ -527,7 +565,8 @@ export class RuntimeWriteQueue {
   }
 
   pinnedThrough(threadId: string): number | null {
-    return this.pins.get(threadId) ?? null;
+    const rebase = this.rebases.get(threadId);
+    return rebase ? rebase.pin : (this.pins.get(threadId) ?? null);
   }
 
   /** Highest intake sequence allocated for the thread, 0 when nothing exists. */
@@ -1004,8 +1043,10 @@ export class RuntimeWriteQueue {
     return result;
   }
 
-  /** The sole flush acknowledgement path, invoked only after actual COMMIT. */
-  private acknowledgeFlush(plan: RuntimeFlushPlan): void {
+  /** Retire a committed or explicitly superseded prefix without materializing spilled text. */
+  private retirePrefix(
+    plan: Pick<RuntimeFlushPlan, "entry" | "threadId" | "eventCount" | "oversizeBytes">,
+  ): void {
     const items = plan.entry.events.slice(0, plan.eventCount);
     const residentBytes = items.reduce((sum, item) => sum + item.residentBytes, 0);
     for (const item of items) {
@@ -1021,6 +1062,11 @@ export class RuntimeWriteQueue {
       this.oversizeEvents -= 1;
       this.oversizeBytes -= plan.oversizeBytes;
     }
+  }
+
+  /** The sole flush acknowledgement path, invoked only after actual COMMIT. */
+  private acknowledgeFlush(plan: RuntimeFlushPlan): void {
+    this.retirePrefix(plan);
     this.coalescedInputBytes += plan.inputBytes;
     this.coalescedOutputBytes += plan.outputBytes;
     this.committedThroughPersistSeq = Math.max(this.committedThroughPersistSeq, plan.lastSeq);
@@ -1048,17 +1094,34 @@ export class RuntimeWriteQueue {
     );
   }
 
-  /** Detached payload-event inventory after a producer has retired. */
+  /** Detached tool starts and updates for retired-generation recovery. */
   pendingItemPayloadEvents(): Array<
     Extract<RuntimeEvent, { type: "item.started" | "item.updated" }>
   > {
-    return [...this.pending.values()].flatMap((entry) =>
-      entry.events.flatMap(({ event }) =>
-        event.type === "item.started" || event.type === "item.updated"
-          ? [structuredClone(event)]
-          : [],
-      ),
-    );
+    const pending: Array<Extract<RuntimeEvent, { type: "item.started" | "item.updated" }>> = [];
+    for (const entry of this.pending.values()) {
+      for (const { event } of entry.events) {
+        if (event.type === "item.started" && event.itemType === "tool_call") {
+          pending.push({
+            type: event.type,
+            threadId: event.threadId,
+            itemId: event.itemId,
+            itemType: event.itemType,
+            payload: recoveryPayload(event.payload),
+          });
+        } else if (event.type === "item.updated") {
+          const payload = recoveryPayload(event.payload);
+          if (Object.keys(payload).length)
+            pending.push({
+              type: event.type,
+              threadId: event.threadId,
+              itemId: event.itemId,
+              payload,
+            });
+        }
+      }
+    }
+    return pending;
   }
 
   /** Threads with an oversized single event that must drain promptly. */
@@ -1068,6 +1131,42 @@ export class RuntimeWriteQueue {
       if (entry.forceFlush) ids.push(threadId);
     }
     return ids;
+  }
+
+  isRebasing(threadId: string): boolean {
+    return this.rebases.has(threadId);
+  }
+
+  /**
+   * Stop background flushes while native storage changes the transcript. New
+   * events can still be admitted and must survive either transaction outcome.
+   * The mutation gate serializes rebases. The caller first joins posted writes.
+   */
+  beginRebase(threadId: string): (applied: boolean) => number {
+    if (this.rebases.has(threadId) || this.hasAsyncWriteInFlight(threadId))
+      throw new Error("A runtime write is still in flight.");
+    const entry = this.pending.get(threadId);
+    const eventCount = entry?.events.length ?? 0;
+    const oversizeBytes = entry?.forceFlush ? entry.estimatedBytes : 0;
+    const discardLeases = this.reservations?.captureThreadLeases(threadId);
+    const hold = { pin: this.pinnedThrough(threadId) };
+    this.rebases.set(threadId, hold);
+    this.pins.set(threadId, 0);
+    return (applied) => {
+      if (this.rebases.get(threadId) !== hold)
+        throw new Error("Runtime queue changed during rebase.");
+      this.rebases.delete(threadId);
+      if (hold.pin === null) this.pins.delete(threadId);
+      else this.pins.set(threadId, hold.pin);
+      if (applied) {
+        if (entry && this.pending.get(threadId) === entry)
+          this.retirePrefix({ threadId, entry, eventCount, oversizeBytes });
+        this.committedByThread.delete(threadId);
+        discardLeases?.();
+      }
+      this.capacityChanged(applied ? "discarded" : "pin", threadId);
+      return applied ? eventCount : 0;
+    };
   }
 
   /**
@@ -1345,6 +1444,7 @@ export class RuntimeWriteQueue {
     this.pending.clear();
     this.committedByThread.clear();
     this.pins.clear();
+    this.rebases.clear();
     this.asyncInFlightByThread.clear();
     this.inFlightThrough.clear();
     this.spill?.close();

@@ -20,7 +20,7 @@ import { afterAll, describe, expect, it, vi } from "vitest";
 import { restrictToOwner } from "@/shared/restrictToOwner";
 import { LATEST_SCHEMA_VERSION } from "@/host/db/migrations";
 import { resolveHostRootPaths } from "@/backend/ownership/hostRootPaths";
-import { ExecutionCustodyJournal } from "@/backend/executionCustody/ExecutionCustodyJournal";
+import { ExecutionCustodyJournal } from "@/backend/executionCustody/ExecutionCustodyJournal.testFixtures";
 import {
   SERVER_BACKUP_RECEIPT_FILE,
   SERVER_BACKUP_RECEIPT_VERSION,

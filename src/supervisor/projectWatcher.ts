@@ -35,7 +35,6 @@ interface WatcherEntry {
   projectId: string;
   location: ProjectLocation;
   wslSchedule?: WslSchedule;
-  wslSubscriptionPending?: boolean;
 }
 
 interface WorktreeWatcherEntry {
@@ -48,7 +47,6 @@ interface WorktreeWatcherEntry {
   wslLocation?: WslLocation;
   wslLinuxPath?: string;
   wslSchedule?: WslSchedule;
-  wslSubscriptionPending?: boolean;
 }
 
 const WSL_IGNORE_DIRS = [
@@ -108,9 +106,8 @@ async function readGitignoreTopLevelDirs(
  * on two channels: `.git` metadata and the working tree.
  *
  * Native projects offload callbacks, filtering and debounce to the native
- * helper or bundled worker. WSL projects delegate to `WslBridgeClient.watch()`, which asks
- * the per-distro bridge server to subscribe with parcel-watcher or a
- * fallback — no separate wsl-watcher child process any more.
+ * helper or bundled worker. WSL projects delegate to `WslBridgeClient.watch()`;
+ * its native wslexec client owns reconnect and subscription replay per distro.
  */
 export class ProjectWatcher {
   private readonly watchers = new Map<string, WatcherEntry>();
@@ -347,46 +344,6 @@ export class ProjectWatcher {
     await this.localClient.dispose();
   }
 
-  handleWslBridgeExit(distro: string): void {
-    this.restoreWslSubscriptions(distro, false);
-  }
-
-  handleWslBridgeResume(distro: string): void {
-    this.restoreWslSubscriptions(distro, true);
-  }
-
-  private restoreWslSubscriptions(distro: string, skipPending: boolean): void {
-    for (const entry of this.watchers.values()) {
-      if (entry.location.kind !== "wsl" || entry.location.distro !== distro || !entry.wslSchedule) {
-        continue;
-      }
-      if (skipPending && entry.wslSubscriptionPending) continue;
-      entry.wslUnsubscribe = null;
-      entry.wslSchedule.onGit();
-      entry.wslSchedule.onTree();
-      void this.startWslSubscription(
-        entry,
-        entry.location,
-        entry.location.linuxPath,
-        entry.wslSchedule,
-      );
-    }
-
-    for (const entry of this.worktreeWatchers.values()) {
-      if (entry.wslLocation?.distro !== distro || !entry.wslLinuxPath || !entry.wslSchedule) {
-        continue;
-      }
-      if (skipPending && entry.wslSubscriptionPending) continue;
-      entry.wslUnsubscribe = null;
-      void this.startWslWorktreeSubscription(
-        entry,
-        entry.wslLocation,
-        entry.wslLinuxPath,
-        entry.wslSchedule,
-      );
-    }
-  }
-
   private async closeWorktreeWatcher(path: string): Promise<void> {
     const entry = this.worktreeWatchers.get(path);
     if (!entry) return;
@@ -416,21 +373,16 @@ export class ProjectWatcher {
     linuxPath: string,
     schedule: { onGit: () => void; onTree: () => void },
   ): Promise<void> {
-    entry.wslSubscriptionPending = true;
-    try {
-      const subscription = await this.subscribeWsl(location, linuxPath, schedule);
-      if (!subscription) return;
-      if (!this.watchers.has(entry.projectId) || this.watchers.get(entry.projectId) !== entry) {
-        // Entry was already unwatched while we awaited — tear down immediately.
-        await subscription.unsubscribe().catch((error) => {
-          console.warn("[watcher] WSL unsubscribe failed during teardown:", error);
-        });
-        return;
-      }
-      entry.wslUnsubscribe = subscription.unsubscribe;
-    } finally {
-      entry.wslSubscriptionPending = false;
+    const subscription = await this.subscribeWsl(location, linuxPath, schedule);
+    if (!subscription) return;
+    if (!this.watchers.has(entry.projectId) || this.watchers.get(entry.projectId) !== entry) {
+      // Entry was already unwatched while we awaited — tear down immediately.
+      await subscription.unsubscribe().catch((error) => {
+        console.warn("[watcher] WSL unsubscribe failed during teardown:", error);
+      });
+      return;
     }
+    entry.wslUnsubscribe = subscription.unsubscribe;
   }
 
   private async startWslWorktreeSubscription(
@@ -439,33 +391,28 @@ export class ProjectWatcher {
     linuxPath: string,
     schedule: { onGit: () => void; onTree: () => void },
   ): Promise<void> {
-    entry.wslSubscriptionPending = true;
-    try {
-      const worktreeLocation: WslLocation = {
-        kind: "wsl",
-        distro: location.distro,
-        linuxPath,
-        uncPath: toWslUncPath(location.distro, linuxPath),
-      };
-      const subscription = await this.subscribeWsl(worktreeLocation, linuxPath, schedule);
-      if (!subscription) return;
-      let stillActive = false;
-      for (const [, wtEntry] of this.worktreeWatchers) {
-        if (wtEntry === entry) {
-          stillActive = true;
-          break;
-        }
+    const worktreeLocation: WslLocation = {
+      kind: "wsl",
+      distro: location.distro,
+      linuxPath,
+      uncPath: toWslUncPath(location.distro, linuxPath),
+    };
+    const subscription = await this.subscribeWsl(worktreeLocation, linuxPath, schedule);
+    if (!subscription) return;
+    let stillActive = false;
+    for (const [, wtEntry] of this.worktreeWatchers) {
+      if (wtEntry === entry) {
+        stillActive = true;
+        break;
       }
-      if (!stillActive) {
-        await subscription.unsubscribe().catch((error) => {
-          console.warn("[watcher] WSL worktree unsubscribe failed during teardown:", error);
-        });
-        return;
-      }
-      entry.wslUnsubscribe = subscription.unsubscribe;
-    } finally {
-      entry.wslSubscriptionPending = false;
     }
+    if (!stillActive) {
+      await subscription.unsubscribe().catch((error) => {
+        console.warn("[watcher] WSL worktree unsubscribe failed during teardown:", error);
+      });
+      return;
+    }
+    entry.wslUnsubscribe = subscription.unsubscribe;
   }
 
   private async subscribeWsl(

@@ -3,19 +3,16 @@ import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import type { AgentEnvContext } from "../../base";
 import {
-  FORWARD_RUNTIME_FILE,
+  HOOK_SPEC_FILE,
   buildNativeHookBinaryCommandHeads,
-  buildNativeHookCommandHeads,
   buildWslHookBinaryCommandHead,
-  buildWslHookCommandHead,
-  copyForwardRuntimeFile,
   copyPluginAssetsIfStale,
   createPluginSourceResolver,
   ctxCacheKey,
-  getNativeHookWrapperFilename,
+  getNativeHookBinaryFilename,
   getNativePluginBaseDir,
   getWslPluginBaseDirs,
-  hasNativeHookCommand,
+  hasStagedHookCommand,
   isWslPluginContext,
   memoByCtx,
   readBundledPluginVersion,
@@ -27,7 +24,6 @@ import {
   stagePluginAssetsToWsl,
   stageWslHookBinary,
   writeWslTextFile,
-  writeNativeHookWrapper,
   type PluginManifest,
   type PluginVerificationTarget,
 } from "../../plugin/installerBase";
@@ -35,28 +31,18 @@ import {
 /**
  * Claude Code plugin installer.
  *
- * "Install" here just means: stage the plugin assets at a stable location
- * outside the Electron asar/source tree so that:
- *   1. Claude Code can read `forward.mjs` as a regular file (asar reads fail
- *      from child Node processes), and
- *   2. We can render a Claude `--settings <path>` JSON file that points
- *      `command` at the staged forwarder.
- *
- * The flow is idempotent: every call copies `plugin.json` + `forward.mjs`
- * from source and regenerates `settings.json` + `hooks/hooks.json` (full hook
- * list for debug + intent forwarding). That keeps the staging dir in sync
- * with the current build even if a previous version left stale files behind.
+ * Stage the Rust forwarder and its declarative spec outside the asar
+ * and render the provider settings with the executable's absolute path.
  *
  * For WSL projects the plugin must live INSIDE the distro because Claude
  * runs there and can't read `\\wsl.localhost\` paths reliably from inside
- * a login shell. We reuse the shared `deployFilesToWslHome` primitive (the
- * same one the bridge uses for `bridge.mjs`) and emit a settings file with
- * Linux-side paths.
+ * a login shell. We reuse the shared `deployFilesToWslHome` primitive and emit
+ * settings with Linux-side paths.
  */
 
 export interface ClaudePluginPaths {
   /**
-   * Directory containing forward.mjs, plugin.json, hooks/hooks.json. For
+   * Directory containing the native hook, hook-spec.json, plugin.json, hooks/hooks.json. For
    * WSL contexts this is a Linux path inside the distro (e.g.
    * `/home/sdsle/.poracode/agent-plugins/claude`); the caller must NOT
    * pass it to native fs APIs.
@@ -82,8 +68,7 @@ const resolveSourceDir = createPluginSourceResolver({
 /**
  * Single source of truth for the plugin semver: `plugin.json` next to this
  * package in the repo / resources tree. Used by the Claude adapter for install
- * cache keys; `forward.mjs` reads the same file from disk next to itself at
- * runtime after staging.
+ * cache keys. The native forwarder reads its version from the spec.
  */
 export function readBundledClaudePluginVersion(): string {
   return readBundledPluginVersion(resolveSourceDir);
@@ -127,26 +112,13 @@ export function getClaudePluginPaths(ctx?: AgentEnvContext): ClaudePluginPaths {
 
 /**
  * Stage the Claude plugin assets and write a `settings.json` that wires
- * Claude's hook system to invoke the staged `forward.mjs`. Idempotent —
+ * Claude's hook system to invoke the staged binary. Idempotent —
  * safe to call from every supervisor boot. For WSL contexts, assets are
  * staged into the distro's `~/.poracode/agent-plugins/claude/` via the
  * shared `deployFilesToWslHome` helper.
  */
-export interface InstallClaudePluginOptions {
-  /**
-   * Absolute path to the Node binary the staged hook command should use.
-   *
-   * - **WSL contexts:** required. Comes from `resolveNodeForDistro`.
-   * - **Native contexts:** optional. When provided (preferred), the wrapper
-   *   exec's the bare Node binary directly; otherwise it falls back to
-   *   `ELECTRON_RUN_AS_NODE=1` against the bundled Electron binary.
-   */
-  resolvedNodePath?: string | undefined;
-}
-
 export async function installClaudePlugin(
   ctx?: AgentEnvContext,
-  options?: InstallClaudePluginOptions,
 ): Promise<
   { ok: true; paths: ClaudePluginPaths; version: string } | { ok: false; reason: string }
 > {
@@ -165,28 +137,16 @@ export async function installClaudePlugin(
   }
 
   if (isWslPluginContext(ctx)) {
-    if (!options?.resolvedNodePath) {
-      return {
-        ok: false,
-        reason:
-          "WSL Claude plugin install requires a resolved node path; the adapter must call resolveNodeForDistro before installing.",
-      };
-    }
-    return installClaudePluginWsl(ctx.wslDistro, sourceDir, manifest, options.resolvedNodePath);
+    return installClaudePluginWsl(ctx.wslDistro, sourceDir, manifest);
   }
 
   const pluginDir = getNativePluginBaseDir("claude", ctx?.baseDir);
   mkdirSync(pluginDir, { recursive: true });
   copyPluginAssetsIfStale(sourceDir, pluginDir);
-  copyForwardRuntimeFile(pluginDir);
   const hookBinaryPath = stageNativeHookBinary(pluginDir);
-  const nativeCommands = hookBinaryPath
-    ? buildNativeHookBinaryCommandHeads(hookBinaryPath)
-    : buildNativeHookCommandHeads(
-        writeNativeHookWrapper(pluginDir, {
-          ...(options?.resolvedNodePath ? { nodePath: options.resolvedNodePath } : {}),
-        }),
-      );
+  if (!hookBinaryPath)
+    return { ok: false, reason: "Could not stage the native poracode-hook executable." };
+  const nativeCommands = buildNativeHookBinaryCommandHeads(hookBinaryPath);
   const settingsPath = join(pluginDir, "settings.json");
   const settings = renderClaudeSettings(nativeCommands.command);
   writeFileSync(settingsPath, JSON.stringify(settings, null, 2), "utf8");
@@ -195,7 +155,7 @@ export async function installClaudePlugin(
   writeFileSync(hooksPath, JSON.stringify(settings, null, 2), "utf8");
 
   console.log(
-    `[supervisor] Claude hook plugin staged v${manifest.version} at ${pluginDir} (forward.mjs, ${getNativeHookWrapperFilename()}, settings.json, hooks/hooks.json)`,
+    `[supervisor] Claude hook plugin staged v${manifest.version} at ${pluginDir} (hook-spec.json, ${getNativeHookBinaryFilename()}, settings.json, hooks/hooks.json)`,
   );
 
   return {
@@ -209,22 +169,18 @@ async function installClaudePluginWsl(
   distro: string,
   sourceDir: string,
   manifest: PluginManifest,
-  resolvedNodePath: string,
 ): Promise<
   { ok: true; paths: ClaudePluginPaths; version: string } | { ok: false; reason: string }
 > {
-  const staged = await stagePluginAssetsToWsl(distro, sourceDir, "claude", {
-    includeForwardRuntime: true,
-  });
+  const staged = await stagePluginAssetsToWsl(distro, sourceDir, "claude");
   if (!staged.ok) return staged;
 
   const linuxPluginDir = staged.linuxPluginDir;
   const linuxSettingsPath = `${linuxPluginDir}/settings.json`;
-  const linuxForwardPath = `${linuxPluginDir}/forward.mjs`;
   const linuxHookBinary = await stageWslHookBinary(distro, "claude", linuxPluginDir);
-  const headExpression = linuxHookBinary
-    ? buildWslHookBinaryCommandHead(linuxHookBinary)
-    : buildWslHookCommandHead(resolvedNodePath, linuxForwardPath);
+  if (!linuxHookBinary)
+    return { ok: false, reason: "Could not stage the native poracode-hook executable in WSL." };
+  const headExpression = buildWslHookBinaryCommandHead(linuxHookBinary);
 
   try {
     const serialized = JSON.stringify(renderClaudeSettings(headExpression), null, 2);
@@ -240,7 +196,7 @@ async function installClaudePluginWsl(
   }
 
   console.log(
-    `[supervisor] Claude hook plugin staged v${manifest.version} in WSL distro ${distro} at ${linuxPluginDir} (forward.mjs, settings.json, hooks/hooks.json) using node=${resolvedNodePath}`,
+    `[supervisor] Claude hook plugin staged v${manifest.version} in WSL distro ${distro} at ${linuxPluginDir} (hook-spec.json, settings.json, hooks/hooks.json)`,
   );
 
   return {
@@ -275,8 +231,7 @@ export async function uninstallClaudePlugin(ctx?: AgentEnvContext): Promise<void
 
 const CLAUDE_VERIFY_ASSETS = [
   "plugin.json",
-  "forward.mjs",
-  FORWARD_RUNTIME_FILE,
+  HOOK_SPEC_FILE,
   "hooks/hooks.json",
   "settings.json",
 ] as const;
@@ -291,7 +246,7 @@ async function verifyClaudeInstallAt(
     const path = io.joinPath(readableDir, ...asset.split("/"));
     if (!(await io.pathExists(path))) return { installed: false };
   }
-  if (target === "native" && !hasNativeHookCommand(readableDir)) {
+  if (!(await hasStagedHookCommand(io, readableDir, target))) {
     return { installed: false };
   }
   try {
@@ -348,7 +303,7 @@ const CLAUDE_HOOK_SPECS_MINIMAL: ReadonlyArray<{ event: string; matcher?: string
 
 /**
  * When `PORACODE_HOOK_DEBUG` is set during plugin install, register every
- * documented Claude hook so `forward.mjs` can log unmapped events too. Tool
+ * documented Claude hook so the native hook can log unmapped events too. Tool
  * events use `matcher: "*"` (high churn — enable debug only temporarily).
  */
 const CLAUDE_HOOK_SPECS_FULL: ReadonlyArray<{ event: string; matcher?: string }> = [
@@ -378,8 +333,7 @@ function claudeHookSpecsForInstall(): ReadonlyArray<{ event: string; matcher?: s
 /**
  * Build the Claude `--settings` document. `headExpression` is the fully
  * quoted command prefix to which we append ` <event>` per hook — caller
- * decides whether that's a native wrapper path or a WSL `<node> <fwd>`
- * pair.
+ * selects the native or WSL executable.
  */
 function renderClaudeSettings(headExpression: string): ClaudeSettings {
   const hooks: Record<string, ClaudeHookEntry[]> = {};

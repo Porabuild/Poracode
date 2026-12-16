@@ -1,15 +1,18 @@
+import { OfflineBackendHostCore } from "./BackendHostCore.testFixtures";
+import { startNativeTestWriter } from "@/host/db/nativeWriter.testFixtures";
 import { spawnSync } from "node:child_process";
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { BackendHostCore } from "./BackendHostCore";
+import type { BackendHostCore } from "./BackendHostCore";
 import {
-  dbAssertNoRunningCheckpointRevert,
   dbClaimCheckpointRevertOperation,
   dbGetCheckpointRevertOperation,
-} from "@/host/db/checkpointRevertOperations";
-import { dbUpsertProject, dbUpsertThread } from "@/host/db/projectsThreads";
+} from "@/host/db/checkpointRevert.testFixtures";
+import { dbAssertNoRunningCheckpointRevert } from "@/host/db/checkpointRevertOperations";
+import { dbUpsertThread } from "@/host/db/threadWrites.testFixtures";
+import { dbUpsertProject } from "@/host/db/projectWrites.testFixtures";
 import { nativeBindingEnv, sqliteAvailable, testThread } from "@/host/db/runtimeItems.testFixtures";
 
 describe.skipIf(!sqliteAvailable)("checkpoint revert recovery boundaries", () => {
@@ -37,7 +40,7 @@ describe.skipIf(!sqliteAvailable)("checkpoint revert recovery boundaries", () =>
       projectLocation: { kind: "posix" as const, path: "/other" },
     },
   ])("preserves running custody for a conflicting missing target: %j", async (input) => {
-    host = new BackendHostCore({
+    host = new OfflineBackendHostCore({
       baseDir: directory,
       dbPath: join(directory, "state.sqlite"),
       supervisor: {
@@ -50,6 +53,7 @@ describe.skipIf(!sqliteAvailable)("checkpoint revert recovery boundaries", () =>
       onEvent() {},
       onReset() {},
     });
+    await startNativeTestWriter(join(directory, "state.sqlite"));
     const location = { kind: "posix" as const, path: directory };
     dbUpsertProject(
       { id: "project-1", name: "Project", location, createdAt: "2026-01-01T00:00:00.000Z" },
@@ -69,7 +73,7 @@ describe.skipIf(!sqliteAvailable)("checkpoint revert recovery boundaries", () =>
       /different (target|project location)/,
     );
     expect(dbGetCheckpointRevertOperation("same-key")).toEqual(before);
-    expect(() => dbAssertNoRunningCheckpointRevert(["thread-1"])).toThrow(/still running/);
+    await expect(dbAssertNoRunningCheckpointRevert(["thread-1"])).rejects.toThrow(/still running/);
   });
 
   it.skipIf(process.platform === "win32")(

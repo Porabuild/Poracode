@@ -1,14 +1,13 @@
+import { startNativeTestWriter } from "@/host/db/nativeWriter.testFixtures";
+import { closeAsyncDatabaseWrites } from "@/host/db/asyncWrites";
 import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { HostOwnerController } from "@/backend/ownership/HostOwnerController";
 import { closeDatabase, initDatabase } from "@/host/db/connection";
-import {
-  dbGetProject,
-  dbGetThread,
-  dbUpsertProject,
-  dbUpsertThread,
-} from "@/host/db/projectsThreads";
+import { dbGetProject, dbGetThread } from "@/host/db/projectsThreads.testFixtures";
+import { dbUpsertThread } from "@/host/db/threadWrites.testFixtures";
+import { dbUpsertProject } from "@/host/db/projectWrites.testFixtures";
 import {
   captureProjectExecutionScope,
   hasSameProjectExecutionScope,
@@ -31,6 +30,7 @@ beforeEach(async () => {
   owner = HostOwnerController.acquire(join(directory, "profile"), "headless");
   const runtime = await owner.initialize({ mode: "headless" });
   initDatabase(runtime.paths.dbPath);
+  await startNativeTestWriter(runtime.paths.dbPath);
   project = {
     id: "project",
     name: "Owned fixture",
@@ -40,6 +40,7 @@ beforeEach(async () => {
   dbUpsertProject(project, 0);
 });
 afterEach(async () => {
+  await closeAsyncDatabaseWrites();
   closeDatabase();
   await owner.close();
   rmSync(directory, { recursive: true, force: true });

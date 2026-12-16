@@ -4,30 +4,16 @@ import type { PrWatchStore } from "./PrWatchService";
 import { createRoutedPrWatchStore } from "./writeRouting";
 
 const writer = vi.hoisted(() => {
-  const state = { ready: false, denyRouting: false };
+  const state = { ready: false };
   const executeOp = vi.fn<(op: string, params: Record<string, unknown>) => Promise<unknown>>(
     async () => null,
   );
-  const tryExecute = vi.fn<
-    (
-      op: string,
-      params: Record<string, unknown>,
-    ) => Promise<{ routed: false } | { routed: true; result: unknown }>
-  >(async (op, params) => {
-    if (!state.ready || state.denyRouting) return { routed: false } as const;
-    return { routed: true as const, result: await executeOp(op, params) };
-  });
-  return { state, executeOp, tryExecute };
+  return { state, executeOp };
 });
-
-vi.mock("@/host/db/asyncWrites", async (importOriginal) => {
-  const actual = await importOriginal<typeof import("@/host/db/asyncWrites")>();
-  return {
-    ...actual,
-    isAsyncDatabaseWritesReady: () => writer.state.ready,
-    tryExecuteAsyncDatabaseOp: writer.tryExecute,
-  };
-});
+vi.mock("@/host/db/asyncWrites", () => ({
+  getAsyncDatabaseWrites: () => (writer.state.ready ? writer : null),
+}));
+const storedSelection = () => null;
 
 const watch: PrWatch = {
   projectId: "project-1",
@@ -71,16 +57,14 @@ function memoryStore() {
 
 beforeEach(() => {
   writer.state.ready = false;
-  writer.state.denyRouting = false;
   writer.executeOp.mockClear();
-  writer.tryExecute.mockClear();
 });
 
 describe("createRoutedPrWatchStore", () => {
   it("routes watch mutations through the writer with exact op params", async () => {
     writer.state.ready = true;
     const base = memoryStore();
-    const store = createRoutedPrWatchStore(base);
+    const store = createRoutedPrWatchStore(base, { storedSelection });
 
     store.upsert(watch);
     store.patchRuntime(watch.projectId, watch.prNumber, {
@@ -91,7 +75,7 @@ describe("createRoutedPrWatchStore", () => {
     store.delete(watch.projectId, watch.prNumber);
 
     expect(writer.executeOp.mock.calls).toEqual([
-      ["upsert_pr_watch", { watch }],
+      ["upsert_pr_watch_reviewed", { watch, expected: null }],
       [
         "patch_pr_watch_runtime",
         {
@@ -109,54 +93,54 @@ describe("createRoutedPrWatchStore", () => {
     expect(base.upsert).not.toHaveBeenCalled();
   });
 
-  it("keeps the synchronous SQLite store when no writer is ready", () => {
+  it("refuses offline writes and never switches owners", () => {
     const base = memoryStore();
-    const store = createRoutedPrWatchStore(base);
-
-    store.upsert(watch);
-    store.patchRuntime(watch.projectId, watch.prNumber, { lastCheckKey: "key-1" });
-    store.delete(watch.projectId, watch.prNumber);
-
-    expect(base.upsert).toHaveBeenCalledWith(watch);
-    expect(base.patchRuntime).toHaveBeenCalledWith(watch.projectId, watch.prNumber, {
-      lastCheckKey: "key-1",
-    });
-    expect(base.delete).toHaveBeenCalledWith(watch.projectId, watch.prNumber);
-    expect(writer.tryExecute).not.toHaveBeenCalled();
+    const store = createRoutedPrWatchStore(base, { storedSelection });
+    expect(() => store.upsert(watch)).toThrow("Native host unavailable");
+    writer.state.ready = true;
+    expect(() => store.delete(watch.projectId, watch.prNumber)).toThrow("Native host unavailable");
+    expect(base.upsert).not.toHaveBeenCalled();
+    expect(base.delete).not.toHaveBeenCalled();
+    expect(writer.executeOp).not.toHaveBeenCalled();
   });
 
-  it("falls back once the writer declines the op during routing", async () => {
+  it("rejects a failed receipt without direct replay or an optimistic row", async () => {
     writer.state.ready = true;
-    writer.state.denyRouting = true;
     const base = memoryStore();
-    const store = createRoutedPrWatchStore(base);
-
+    const store = createRoutedPrWatchStore(base, { storedSelection });
+    writer.executeOp.mockRejectedValueOnce(new Error("refused"));
     store.upsert(watch);
-
-    expect(writer.tryExecute).toHaveBeenCalledWith("upsert_pr_watch", { watch });
+    await expect(store.pending?.(watch.projectId, watch.prNumber)).rejects.toThrow("refused");
     expect(base.upsert).not.toHaveBeenCalled();
-    await Promise.resolve();
-    expect(base.upsert).toHaveBeenCalledWith(watch);
+    expect(store.list()).toEqual([]);
   });
 
-  it("runs the caller's stored-selection guard before a routed full save", () => {
+  it("refuses to replace unsupported review scope before dispatch", () => {
     writer.state.ready = true;
-    const base = memoryStore();
-    const guard = vi.fn<(entry: PrWatch) => void>(() => {
-      throw new Error("unsupported stored selection");
+    const store = createRoutedPrWatchStore(memoryStore(), {
+      storedSelection: () => ({ config: null, reviewScope: "broken" }),
     });
-    const store = createRoutedPrWatchStore(base, { assertReplaceable: guard });
+    expect(() => store.upsert(watch)).toThrow(/source.scope/);
+    expect(writer.executeOp).not.toHaveBeenCalled();
+  });
 
-    expect(() => store.upsert(watch)).toThrow("unsupported stored selection");
-    expect(guard).toHaveBeenCalledWith(watch);
-    expect(writer.tryExecute).not.toHaveBeenCalled();
-    expect(base.upsert).not.toHaveBeenCalled();
+  it("compares against the previous pending save while the native writer is busy", async () => {
+    writer.state.ready = true;
+    const store = createRoutedPrWatchStore(memoryStore(), { storedSelection });
+    store.upsert(watch);
+    const next = { ...watch, headBranch: "two" };
+    store.upsert(next);
+    expect(writer.executeOp).toHaveBeenLastCalledWith("upsert_pr_watch_reviewed", {
+      watch: next,
+      expected: { config: JSON.stringify(watch.config), reviewScope: null },
+    });
+    await store.pending?.(watch.projectId, watch.prNumber);
   });
 
   it("observes a routed upsert immediately and clears the overlay once the write settles", async () => {
     writer.state.ready = true;
     const base = memoryStore();
-    const store = createRoutedPrWatchStore(base);
+    const store = createRoutedPrWatchStore(base, { storedSelection });
     const pendingWrite = Promise.withResolvers<unknown>();
     writer.executeOp.mockImplementationOnce(() => pendingWrite.promise);
 
@@ -175,7 +159,7 @@ describe("createRoutedPrWatchStore", () => {
     writer.state.ready = true;
     const base = memoryStore();
     base.upsert(watch);
-    const store = createRoutedPrWatchStore(base);
+    const store = createRoutedPrWatchStore(base, { storedSelection });
     const patchWrite = Promise.withResolvers<unknown>();
     writer.executeOp.mockImplementationOnce(() => patchWrite.promise);
 
@@ -212,7 +196,7 @@ describe("createRoutedPrWatchStore", () => {
     writer.state.ready = true;
     const base = memoryStore();
     base.upsert(watch);
-    const store = createRoutedPrWatchStore(base);
+    const store = createRoutedPrWatchStore(base, { storedSelection });
     const firstWrite = Promise.withResolvers<unknown>();
     const secondWrite = Promise.withResolvers<unknown>();
     writer.executeOp
@@ -237,7 +221,7 @@ describe("createRoutedPrWatchStore", () => {
     const base = memoryStore();
     const readExecutionSnapshot = vi.spyOn(base, "readExecutionSnapshot");
     const admitExecution = vi.spyOn(base, "admitExecution");
-    const store = createRoutedPrWatchStore(base);
+    const store = createRoutedPrWatchStore(base, { storedSelection });
     const captured = {
       projectId: watch.projectId,
       prNumber: watch.prNumber,
@@ -253,6 +237,6 @@ describe("createRoutedPrWatchStore", () => {
 
     expect(readExecutionSnapshot).toHaveBeenCalledWith(watch.projectId, watch.prNumber);
     expect(admitExecution).toHaveBeenCalledWith(captured);
-    expect(writer.tryExecute).not.toHaveBeenCalled();
+    expect(writer.executeOp).not.toHaveBeenCalled();
   });
 });

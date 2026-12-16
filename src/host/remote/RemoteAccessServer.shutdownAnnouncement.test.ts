@@ -6,8 +6,11 @@ import {
   REMOTE_PROTOCOL_VERSION_HEADER,
   REMOTE_PROTOCOL_VERSION_HEADER_VALUE,
 } from "@/shared/remote";
-import { RemoteAuthStore } from "./auth";
-import { RemoteAccessServer, type RemoteAccessServerOptions } from "./RemoteAccessServer";
+import { RemoteAuthStore } from "./auth.testFixtures";
+import {
+  RemoteAccessServer,
+  type RemoteAccessServerOptions,
+} from "./RemoteAccessServer.testFixtures";
 
 // Plan D5: managed-host shutdown announces itself to connected clients with a
 // standards-based going-away close before the transport deadline terminates

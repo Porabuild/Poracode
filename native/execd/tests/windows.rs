@@ -355,7 +355,39 @@ fn fill_stdout<R: Read + AsRawHandle>(stdout: &BufReader<R>) -> (HANDLE, u32) {
 fn pipe_near_capacity(available: u32, capacity: u32) -> bool {
     available >= capacity - capacity / 4
 }
+// These ConPTY fixtures have no status rules. An OSC control frame must be
+// immediately followed by the output that produced it, even under pressure.
+// Validate both on the same deadline and let callers check the raw bytes.
 fn read_before<R: Read + AsRawHandle>(
+    stdout: &mut BufReader<R>,
+    pipe: HANDLE,
+    deadline: Instant,
+    detail: &str,
+) -> Value {
+    let frame = read_frame_before(stdout, pipe, deadline, detail);
+    if frame["type"] != "terminal-osc" {
+        return frame;
+    }
+    let events = frame["events"].as_array().expect("OSC events");
+    assert!(!events.is_empty());
+    let output = read_frame_before(stdout, pipe, deadline, detail);
+    assert_eq!(output["type"], "output", "unpaired OSC control frame");
+    for field in [
+        "v",
+        "rootId",
+        "operationId",
+        "operationSeq",
+        "executionGenerationId",
+        "leaseId",
+        "streamGenerationId",
+    ] {
+        assert!(!frame[field].is_null(), "missing OSC {field}");
+        assert_eq!(frame[field], output[field], "OSC/output {field} mismatch");
+    }
+    output
+}
+
+fn read_frame_before<R: Read + AsRawHandle>(
     stdout: &mut BufReader<R>,
     pipe: HANDLE,
     deadline: Instant,
@@ -2199,9 +2231,13 @@ fn deferred_start_close_is_durable_and_does_not_block_other_executions() {
             } else if frame["executionGenerationId"] == active["executionGenerationId"] {
                 // The triggered frame was retained while stdout was stalled; it
                 // must arrive after resume without gaps or reordering.
-                append_output(&frame, &mut active_cursor, &mut active_output);
-                active_output_seen =
-                    String::from_utf8_lossy(&active_output).contains(&expected_output);
+                if frame["type"] == "output" {
+                    append_output(&frame, &mut active_cursor, &mut active_output);
+                    active_output_seen =
+                        String::from_utf8_lossy(&active_output).contains(&expected_output);
+                } else {
+                    assert_eq!(frame["type"], "terminal-osc");
+                }
             } else {
                 assert_ne!(frame["type"], "error");
                 following_started |= frame["type"] == "started"

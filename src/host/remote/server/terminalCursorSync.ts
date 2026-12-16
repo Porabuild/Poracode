@@ -1,6 +1,5 @@
 import type { WebSocket } from "ws";
 import { MAX_TERMINAL_COLS, type TerminalSnapshot } from "@/shared/contracts";
-import { TerminalColumnHistory, type TerminalColumnChange } from "@/shared/terminalColumnHistory";
 import { segmentTerminalTranscript } from "@/shared/terminalTranscriptSegments";
 import {
   TERMINAL_CURSOR_SYNC_VERSION,
@@ -9,7 +8,6 @@ import {
   type RemoteTerminalWatchResult,
   type RemoteWebSocketServerMessage,
 } from "@/shared/remote";
-import { dbGetThread, dbGetThreadTerminalScrollbackRecord } from "@/host/db";
 
 /**
  * Per-connection reliable (cursor-sync) terminal watches. Legacy watches stay
@@ -233,97 +231,6 @@ export function readyResultFromSnapshot(
       ? { generationBoundaries: snapshot.generationBoundaries }
       : {}),
   };
-}
-
-/**
- * Absolute end offset for a persisted scrollback row.
- *
- * Client schema requires a finite safe nonnegative integer (`remoteTerminalCursorSchema`).
- * Only values that already satisfy that contract become `toCursor`. Anything else —
- * NaN, ±Infinity, fractional, > `Number.MAX_SAFE_INTEGER`, or negative — falls back
- * to **0** (empty origin range), the same baseline as a zero-length row. That keeps
- * `toCursor - fromCursor === data.length` without inventing an absolute cursor or
- * emitting a frame the wire schema would reject.
- */
-export function sanitizePersistedOutputLength(outputLength: number): number {
-  if (!Number.isSafeInteger(outputLength) || outputLength < 0) return 0;
-  return outputLength;
-}
-
-/**
- * Compose a watch result from a live/retained supervisor snapshot, falling back
- * to persisted SQLite scrollback (agent threads) when the supervisor has nothing.
- *
- * Persisted fallback always uses `generation: null` (snapshot/replace-only).
- *
- * Cursor arithmetic uses **JS string code units** (UTF-16), matching
- * `String.prototype.length` and supervisor `outputLength`. Astral planes are
- * two units; combining marks are separate units. Do not convert to code points.
- */
-export function composeTerminalWatchReadyResult(
-  snapshot: TerminalSnapshot | null,
-  threadId: string,
-): Extract<RemoteTerminalWatchResult, { status: "ready" }> | null {
-  if (snapshot) return readyResultFromSnapshot(snapshot);
-
-  const record = dbGetThreadTerminalScrollbackRecord(threadId);
-  if (record) {
-    // Absolute end offset in JS code units. Non-safe / non-integer / negative
-    // lengths collapse to the empty origin baseline (see sanitize helper).
-    const toCursor = sanitizePersistedOutputLength(record.outputLength);
-    // Structural invariant: toCursor - fromCursor === data.length even when the
-    // row is inconsistent (e.g. outputLength shorter than transcript).
-    //
-    // `toCursor === 0` is special: `String.prototype.slice(-0)` returns the whole
-    // string (because -0 === 0), which would yield a negative fromCursor. Force an
-    // empty range at the origin instead. Positive toCursor still trims the tail.
-    const data =
-      toCursor === 0
-        ? ""
-        : record.transcript.length > toCursor
-          ? record.transcript.slice(-toCursor)
-          : record.transcript;
-    const fromCursor = toCursor - data.length;
-    let columnChanges: TerminalColumnChange[] | undefined;
-    if (data.length > 0 && record.columnChanges) {
-      const history = new TerminalColumnHistory();
-      history.recordChanges(fromCursor, toCursor, record.columnChanges);
-      const changes = history.snapshot(fromCursor, toCursor);
-      if (changes.some(({ columns }) => columns !== null)) columnChanges = changes;
-    }
-    return {
-      status: "ready",
-      generation: null,
-      fromCursor,
-      toCursor,
-      data,
-      processState: "exited",
-      terminalSize: null,
-      ...(columnChanges ? { columnChanges } : {}),
-      ...(record.generationBoundaries
-        ? {
-            generationBoundaries: record.generationBoundaries.filter(
-              (boundary) => boundary.fromCursor >= fromCursor && boundary.fromCursor <= toCursor,
-            ),
-          }
-        : {}),
-    };
-  }
-
-  // Thread row exists but no scrollback yet (or scrollback was cleared).
-  if (dbGetThread(threadId)) {
-    return {
-      status: "ready",
-      generation: null,
-      fromCursor: 0,
-      toCursor: 0,
-      data: "",
-      processState: "exited",
-      terminalSize: null,
-    };
-  }
-
-  return null;
 }
 
 export function forbiddenWatchResult(): Extract<RemoteTerminalWatchResult, { status: "error" }> {

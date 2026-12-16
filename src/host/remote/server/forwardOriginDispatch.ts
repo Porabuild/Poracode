@@ -1,9 +1,10 @@
+import { parseManagedRequestTarget, type RequestAdmission } from "../managedRoutes";
 import { createHash, timingSafeEqual } from "node:crypto";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import type { Duplex } from "node:stream";
 import {
   ENVIRONMENT_INTERNAL_HEADER_PREFIX,
-  matchEnvironmentProxyPath,
+  type EnvironmentProxyPathMatch,
 } from "@/shared/environments";
 import { RemoteHttpError } from "../auth";
 import { ForwardOriginPolicy, isForwardOriginAuthority } from "../portForward/forwardOrigin";
@@ -271,7 +272,7 @@ async function dispatchEnvironmentProxyHttp(
   ctx: RemoteServerContext,
   req: IncomingMessage,
   res: ServerResponse,
-  match: NonNullable<ReturnType<typeof matchEnvironmentProxyPath>>,
+  match: EnvironmentProxyPathMatch & { security: RequestAdmission },
 ): Promise<void> {
   if (match.kind === "invalid") {
     writeError(
@@ -300,7 +301,7 @@ async function dispatchEnvironmentProxyHttp(
     await gateway.handleHttpRequest({
       req,
       res,
-      security: ctx.security,
+      security: ctx.security.admittedRequest(req, match.security),
       environmentId: match.environmentId,
       rawChildPath: match.rawChildPath,
       rawQuery: match.rawQuery,
@@ -317,7 +318,7 @@ async function dispatchEnvironmentProxyUpgrade(
   req: IncomingMessage,
   socket: Duplex,
   head: Buffer,
-  match: NonNullable<ReturnType<typeof matchEnvironmentProxyPath>>,
+  match: EnvironmentProxyPathMatch & { security: RequestAdmission },
   releaseIngress: (() => void) | undefined,
 ): Promise<void> {
   if (match.kind === "invalid") {
@@ -333,7 +334,7 @@ async function dispatchEnvironmentProxyUpgrade(
     req,
     socket,
     head,
-    security: ctx.security,
+    security: ctx.security.admittedRequest(req, match.security),
     environmentId: match.environmentId,
     rawChildPath: match.rawChildPath,
     rawQuery: match.rawQuery,
@@ -441,13 +442,21 @@ export async function handleRemoteAccessHttpRequest(
   classification: IngressRequestClassification,
 ): Promise<void> {
   stripUnauthenticatedRelayHopMarker(req.headers);
-  const environmentProxyPath = matchEnvironmentProxyPath(req.url ?? "/");
+
   const reservedEnvironmentHeader = hasReservedEnvironmentHeader(req);
   const child = resolveChildRequest(ctx, req);
   if (child.kind === "relay-api" || child.kind === "ordinary") {
-    if (environmentProxyPath !== null) {
-      await dispatchEnvironmentProxyHttp(ctx, req, res, environmentProxyPath);
-      return;
+    if (req.url?.startsWith("/api/environments/")) {
+      const target = await parseManagedRequestTarget(
+        ctx.options.managedRouteDispatch!,
+        req.url,
+        req.method ?? "",
+        ctx.security.managedSecurityPolicy(req),
+      );
+      if (target.kind === "match" || target.kind === "invalid") {
+        await dispatchEnvironmentProxyHttp(ctx, req, res, target);
+        return;
+      }
     }
     if (reservedEnvironmentHeader) {
       rejectReservedEnvironmentHeader(res);
@@ -513,7 +522,6 @@ export async function handleRemoteAccessUpgrade(
   releaseIngress?: () => void,
 ): Promise<void> {
   stripUnauthenticatedRelayHopMarker(req.headers);
-  const environmentProxyPath = matchEnvironmentProxyPath(req.url ?? "/");
   const reservedEnvironmentHeader = hasReservedEnvironmentHeader(req);
   const child = resolveChildRequest(ctx, req);
   if (child.kind === "relay-api") {
@@ -521,6 +529,15 @@ export async function handleRemoteAccessUpgrade(
     return;
   }
   if (child.kind === "ordinary") {
+    const managedTarget = await parseManagedRequestTarget(
+      ctx.options.managedRouteDispatch!,
+      req.url ?? "/",
+      "UPGRADE",
+      ctx.security.managedSecurityPolicy(req),
+      !reservedEnvironmentHeader,
+    );
+    const environmentProxyPath =
+      managedTarget.kind === "match" || managedTarget.kind === "invalid" ? managedTarget : null;
     if (environmentProxyPath !== null) {
       await dispatchEnvironmentProxyUpgrade(
         ctx,
@@ -536,7 +553,7 @@ export async function handleRemoteAccessUpgrade(
       rejectUpgrade(socket, 403, "Forbidden");
       return;
     }
-    await handleUpgrade(ctx, req, socket, head);
+    await handleUpgrade(ctx, req, socket, head, managedTarget);
     return;
   }
   if (reservedEnvironmentHeader) {

@@ -80,10 +80,7 @@ export async function resolveDistroArch(distro: string): Promise<LinuxArch | nul
   return nativeHelperFlights.run(`arch:${distro}`, async () => {
     const again = distroArchCache.get(distro);
     if (again) return again;
-    let arch = await probeDistroArch(distro, true);
-    if (!arch && process.platform === "win32") {
-      arch = await probeDistroArch(distro, false);
-    }
+    const arch = await probeDistroArch(distro);
     if (arch) distroArchCache.set(distro, arch);
     return arch;
   });
@@ -216,9 +213,7 @@ async function resolveUncached(
   signal.throwIfAborted();
 
   options?.onProgress?.({ kind: "probe-start" });
-  const useBridge = options?.useBridge !== false;
   const probed = await probeUserNode(distro, {
-    useBridge,
     ...(signal ? { signal } : {}),
   });
   signal.throwIfAborted();

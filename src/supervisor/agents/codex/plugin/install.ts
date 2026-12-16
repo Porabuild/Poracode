@@ -1,5 +1,4 @@
 import { createHash } from "node:crypto";
-import { execFileSync } from "node:child_process";
 import {
   copyFileSync as fsCopyFileSync,
   existsSync,
@@ -15,16 +14,14 @@ import type { AgentEnvContext } from "../../base";
 import { buildAgentCommand, execInWsl, quotePosixShellArg } from "../../base";
 import { resolveAgentBinaryPath } from "../../binaryResolver";
 import {
-  FORWARD_RUNTIME_FILE,
+  HOOK_SPEC_FILE,
   buildNativeHookBinaryCommandHeads,
-  buildNativeHookCommandHeads,
   buildWslHookBinaryCommandHead,
-  copyForwardRuntimeFile,
   copyPluginAssetsIfStale,
   createPluginSourceResolver,
   ensureNativeStateLink,
   getNativePluginBaseDir,
-  hasNativeHookCommand,
+  hasStagedHookCommand,
   isWslPluginContext,
   parseExistingHooksJson,
   readBundledPluginVersion,
@@ -42,11 +39,11 @@ import {
   stageWslHookBinary,
   writeWslTextFile,
   writeHooksJsonFile,
-  writeNativeHookWrapper,
   type PluginManifest,
   type PluginVerificationTarget,
 } from "../../plugin/installerBase";
 import { resolveCodexNativeExecutableForWindows } from "../windowsExecutable";
+import { runNativeCommand } from "@/shared/native/runNativeCommand";
 import { refreshProfileOverlayState } from "./profileOverlay";
 
 export interface CodexPluginPaths {
@@ -323,32 +320,44 @@ function semverGte(a: [number, number, number], b: readonly [number, number, num
  * On Windows the shared launch builder bypasses npm `.cmd` shims so probe
  * grandchildren do not create visible console windows.
  */
-export function probeCodexCliSemver(): [number, number, number] | null {
-  try {
-    const windowsLocation = { kind: "windows" as const, path: homedir() };
-    const resolvedCodexPath =
-      process.platform === "win32" ? resolveAgentBinaryPath(windowsLocation, "codex") : undefined;
-    const nativeCodexPath = resolveCodexNativeExecutableForWindows(resolvedCodexPath);
-    const spec =
-      process.platform === "win32"
-        ? buildAgentCommand(
-            windowsLocation,
-            nativeCodexPath ?? resolvedCodexPath ?? "codex",
-            ["--version"],
-            nativeCodexPath ?? resolvedCodexPath,
-          )
-        : { command: "codex", args: ["--version"] };
-    const out = execFileSync(spec.command, spec.args, {
-      encoding: "utf8",
-      timeout: 8000,
-      windowsHide: true,
-      ...(spec.cwd ? { cwd: spec.cwd } : {}),
-      ...(spec.env ? { env: spec.env } : {}),
-    });
-    return parseCodexVersionLine(out);
-  } catch {
-    return null;
-  }
+const codexVersionProbeFlights = new Map<string, Promise<[number, number, number] | null>>();
+
+export function probeCodexCliSemver(): Promise<[number, number, number] | null> {
+  const windowsLocation = { kind: "windows" as const, path: homedir() };
+  const resolvedCodexPath =
+    process.platform === "win32" ? resolveAgentBinaryPath(windowsLocation, "codex") : undefined;
+  const nativeCodexPath = resolveCodexNativeExecutableForWindows(resolvedCodexPath);
+  const spec =
+    process.platform === "win32"
+      ? buildAgentCommand(
+          windowsLocation,
+          nativeCodexPath ?? resolvedCodexPath ?? "codex",
+          ["--version"],
+          nativeCodexPath ?? resolvedCodexPath,
+        )
+      : { command: "codex", args: ["--version"] };
+  const key = [
+    process.platform,
+    spec.command,
+    spec.args.join("\0"),
+    spec.cwd ?? "",
+    JSON.stringify(spec.env ?? {}),
+  ].join(":");
+  const flight = codexVersionProbeFlights.get(key);
+  if (flight) return flight;
+
+  const probe = runNativeCommand(spec.command, spec.args, {
+    timeout: 8_000,
+    ...(spec.cwd ? { cwd: spec.cwd } : {}),
+    ...(spec.env ? { env: spec.env } : {}),
+  })
+    .then(({ stdout }) => parseCodexVersionLine(stdout))
+    .catch(() => null);
+  codexVersionProbeFlights.set(key, probe);
+  void probe.then(() => {
+    if (codexVersionProbeFlights.get(key) === probe) codexVersionProbeFlights.delete(key);
+  });
+  return probe;
 }
 
 export function isCodexSemverSupportedForHooks(v: [number, number, number] | null): boolean {
@@ -361,8 +370,8 @@ export function isCodexSemverSupportedForGoals(v: [number, number, number] | nul
   return semverGte(v, CODEX_GOALS_FEATURE_SEMVER);
 }
 
-export function isCodexVersionSupportedForHooks(): boolean {
-  return isCodexSemverSupportedForHooks(probeCodexCliSemver());
+export async function isCodexVersionSupportedForHooks(): Promise<boolean> {
+  return isCodexSemverSupportedForHooks(await probeCodexCliSemver());
 }
 
 export function codexHooksFeatureFlagForSemver(v: [number, number, number] | null): string {
@@ -370,15 +379,6 @@ export function codexHooksFeatureFlagForSemver(v: [number, number, number] | nul
 }
 
 export interface InstallCodexPluginOptions {
-  /**
-   * Absolute path to the Node binary the staged hook command should use.
-   *
-   * - **WSL contexts:** required. Comes from `resolveNodeForDistro`.
-   * - **Native contexts:** optional. When provided (preferred), the wrapper
-   *   exec's the bare Node binary directly; otherwise it falls back to
-   *   `ELECTRON_RUN_AS_NODE=1` against the bundled Electron binary.
-   */
-  resolvedNodePath?: string | undefined;
   /** Stage the hooks under a profile's private home instead of the base one. */
   overlay?: CodexHomeOverlay | undefined;
 }
@@ -402,14 +402,7 @@ export async function installCodexPlugin(
   }
 
   if (isWslPluginContext(ctx)) {
-    if (!options?.resolvedNodePath) {
-      return {
-        ok: false,
-        reason:
-          "WSL Codex plugin install requires a resolved node path; the adapter must call resolveNodeForDistro before installing.",
-      };
-    }
-    return installCodexPluginWsl(ctx.wslDistro, sourceDir, manifest, options.resolvedNodePath);
+    return installCodexPluginWsl(ctx.wslDistro, sourceDir, manifest);
   }
 
   const pluginDir = getNativePluginBaseDir("codex", ctx?.baseDir);
@@ -419,8 +412,9 @@ export async function installCodexPlugin(
     profileOverlay: options?.overlay !== undefined,
   });
   copyPluginAssetsIfStale(sourceDir, pluginDir);
-  copyForwardRuntimeFile(pluginDir);
   const hookBinaryPath = stageNativeHookBinary(pluginDir);
+  if (!hookBinaryPath)
+    return { ok: false, reason: "Could not stage the native poracode-hook executable." };
 
   const hooksPath = join(codexHomeDir, "hooks.json");
   const existing = parseExistingHooksJson(hooksPath);
@@ -428,16 +422,7 @@ export async function installCodexPlugin(
     return { ok: false, reason: "malformed private Codex hooks.json (invalid JSON)" };
   }
 
-  // Native command shape: `<hook-command-head> <event>`. A staged native
-  // binary receives the event directly; without one the wrapper sets
-  // ELECTRON_RUN_AS_NODE=1 and execs forward.mjs (which lives next to it).
-  const commandHead = hookBinaryPath
-    ? buildNativeHookBinaryCommandHeads(hookBinaryPath).command
-    : buildNativeHookCommandHeads(
-        writeNativeHookWrapper(pluginDir, {
-          ...(options?.resolvedNodePath ? { nodePath: options.resolvedNodePath } : {}),
-        }),
-      ).command;
+  const commandHead = buildNativeHookBinaryCommandHeads(hookBinaryPath).command;
 
   try {
     const merged = mergeCodexHooksDocument(existing, commandHead);
@@ -475,14 +460,10 @@ async function installCodexPluginWsl(
   distro: string,
   sourceDir: string,
   manifest: PluginManifest,
-  resolvedNodePath: string,
 ): Promise<{ ok: true; paths: CodexPluginPaths; version: string } | { ok: false; reason: string }> {
-  const staged = await stagePluginAssetsToWsl(distro, sourceDir, "codex", {
-    includeForwardRuntime: true,
-  });
+  const staged = await stagePluginAssetsToWsl(distro, sourceDir, "codex");
   if (!staged.ok) return staged;
 
-  const linuxForward = `${staged.linuxPluginDir}/forward.mjs`;
   const linuxCodexHome = `${staged.linuxPluginDir}/home`;
   await seedWslCodexHome(distro, staged.deploy.home, linuxCodexHome);
   const linuxHooksPath = `${linuxCodexHome}/hooks.json`;
@@ -496,13 +477,10 @@ async function installCodexPluginWsl(
     };
   }
 
-  // WSL command shape: `"<absolute-node-path>" "<forward.mjs-path>" <event>`,
-  // or a staged linux binary followed by the event. /bin/sh -c never has to
-  // resolve `node` from PATH because both are absolute paths.
   const linuxHookBinary = await stageWslHookBinary(distro, "codex", staged.linuxPluginDir);
-  const commandHead = linuxHookBinary
-    ? buildWslHookBinaryCommandHead(linuxHookBinary)
-    : `${JSON.stringify(resolvedNodePath)} ${JSON.stringify(linuxForward)}`;
+  if (!linuxHookBinary)
+    return { ok: false, reason: "Could not stage the native poracode-hook executable in WSL." };
+  const commandHead = buildWslHookBinaryCommandHead(linuxHookBinary);
 
   try {
     const merged = mergeCodexHooksDocument(existing, commandHead);
@@ -595,7 +573,7 @@ export async function uninstallCodexPlugin(
   removeWithoutFollowingSymlinks(join(pluginDir, "home"));
 }
 
-const CODEX_VERIFY_ASSETS = ["plugin.json", "forward.mjs", FORWARD_RUNTIME_FILE] as const;
+const CODEX_VERIFY_ASSETS = ["plugin.json", HOOK_SPEC_FILE] as const;
 
 async function verifyCodexInstallAt(
   readableDir: string,
@@ -607,7 +585,7 @@ async function verifyCodexInstallAt(
   for (const asset of CODEX_VERIFY_ASSETS) {
     if (!(await io.pathExists(io.joinPath(readableDir, asset)))) return { installed: false };
   }
-  if (target === "native" && !hasNativeHookCommand(readableDir)) {
+  if (!(await hasStagedHookCommand(io, readableDir, target))) {
     return { installed: false };
   }
   const hooksPath = io.joinPath(homeDir ?? io.joinPath(readableDir, "home"), "hooks.json");

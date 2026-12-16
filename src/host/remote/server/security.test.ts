@@ -1,8 +1,8 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { isDirectLoopbackPeer } from "./security.testFixtures";
 import { relayLoopbackHopSecret } from "./relayHopSecret";
 import {
   hasProxyForwardingHeaders,
-  isDirectLoopbackPeer,
   RELAY_LOOPBACK_HOP_HEADER,
   resolveRateLimitClient,
   resolvedTrustedProxies,

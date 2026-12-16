@@ -1,75 +1,41 @@
-import { randomUUID } from "node:crypto";
-import { open, rename, rm } from "node:fs/promises";
-import { dirname } from "node:path";
-import { setTimeout as delay } from "node:timers/promises";
 import { reportSettingsError } from "../BackendSettingsNotifications";
+import { msg } from "@/shared/messages";
+import { SettingsDocumentError } from "./settingsDocument";
+
+export type ManagedSettingsReplaceResult =
+  | { readonly ok: true; readonly directorySyncError?: string }
+  | { readonly ok: false; readonly reason: "baseline_mismatch" };
 
 export interface SettingsPersistenceOptions {
-  assertActive(): void;
-  /** Runs synchronously immediately after rename: publication now reflects a committed file. */
+  assertActive(): void | Promise<void>;
+  /** Runs synchronously immediately after the native atomic replacement commits. */
   committed(): void;
   reportError?(error: unknown): void;
-  platform?: NodeJS.Platform;
-  syncDirectory?(path: string): Promise<void>;
+  /** Managed host performs the compare-and-swap, atomic replace, and directory sync. */
+  managedReplace(
+    expectedContents: string | null,
+    contents: string,
+  ): Promise<ManagedSettingsReplaceResult>;
+  /** Exact bytes observed by the active authority; null represents ENOENT. */
+  expectedContents: string | null;
 }
 
-/** File sync precedes rename. Directory sync is a post-commit durability step, not rollback. */
+/** Persist only through the managed host's compare-and-swap atomic replace. */
 export async function persistSettingsDocument(
-  path: string,
+  _path: string,
   contents: string,
   options: SettingsPersistenceOptions,
 ): Promise<void> {
-  options.assertActive();
-  const temporary = `${path}.${process.pid}.${randomUUID()}.tmp`;
-  let renamed = false;
-  try {
-    const file = await open(temporary, "wx", 0o600);
-    try {
-      options.assertActive();
-      await file.writeFile(contents, "utf8");
-      options.assertActive();
-      await file.sync();
-    } finally {
-      await file.close();
-    }
-    options.assertActive();
-    for (let attempt = 0; ; attempt += 1) {
-      options.assertActive();
-      try {
-        await rename(temporary, path);
-        break;
-      } catch (error) {
-        if (
-          attempt >= 5 ||
-          !["EPERM", "EACCES", "EBUSY"].includes((error as NodeJS.ErrnoException).code ?? "")
-        )
-          throw error;
-        await delay(10);
-      }
-    }
-    renamed = true;
-    options.committed();
-    if ((options.platform ?? process.platform) !== "win32") {
-      try {
-        await (options.syncDirectory ?? syncDirectory)(dirname(path));
-      } catch (error) {
-        // The file is already committed; returning failure here would invite an incorrect second mutation.
-        reportSettingsError(error, options.reportError);
-      }
-    }
-  } finally {
-    if (!renamed)
-      await rm(temporary, { force: true }).catch((error: unknown) =>
-        reportSettingsError(error, options.reportError),
-      );
-  }
-}
-
-async function syncDirectory(path: string) {
-  const directory = await open(path, "r");
-  try {
-    await directory.sync();
-  } finally {
-    await directory.close();
-  }
+  if (!Object.hasOwn(options, "expectedContents") || options.expectedContents === undefined)
+    throw new Error("Settings persistence requires its observed native baseline.");
+  if (typeof options.managedReplace !== "function")
+    throw new Error("Settings persistence requires the managed host writer.");
+  await options.assertActive();
+  const result = await options.managedReplace(options.expectedContents, contents);
+  if (!result.ok) throw new SettingsDocumentError("corrupt", msg("settings.dataNotPrepared"));
+  // The managed process has committed the file. Publish synchronously before
+  // reporting a post-commit durability warning so callers cannot replay it.
+  options.committed();
+  if (result.directorySyncError)
+    reportSettingsError(new Error(result.directorySyncError), options.reportError);
 }

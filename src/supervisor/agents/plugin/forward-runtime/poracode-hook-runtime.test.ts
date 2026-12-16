@@ -1,8 +1,8 @@
 import { Readable } from "node:stream";
 import { describe, expect, it } from "vitest";
 
-// @ts-expect-error The hook runtime is shipped as plain standalone ESM.
-import { readJsonFromStream } from "./poracode-hook-runtime.mjs";
+// @ts-expect-error The benchmark reference is standalone ESM.
+import { readJsonFromStream } from "@/perf/fixtures/legacy-hook/poracode-hook-runtime.mjs";
 
 describe("readJsonFromStream", () => {
   it("parses JSON payloads below the cap", async () => {

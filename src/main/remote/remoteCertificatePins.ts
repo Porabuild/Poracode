@@ -1,4 +1,60 @@
-import { tlsCertificateFingerprint } from "@/host/remote/server/tlsMaterial";
+import { execFileSync } from "node:child_process";
+import { z } from "zod";
+import { tryResolveHostdBinary } from "@/shared/native/hostdBinary";
+
+const MAX_PEM_CHARS = 64 * 1024;
+const MAX_FINGERPRINT_CACHE_ENTRIES = 128;
+const FINGERPRINT_TIMEOUT_MS = 5_000;
+const MAX_REPLY_BYTES = 8 * 1024;
+
+const fingerprintReplySchema = z.discriminatedUnion("ok", [
+  z.strictObject({
+    ok: z.literal(true),
+    fingerprint: z.string().regex(/^[0-9a-f]{64}$/u),
+  }),
+  z.strictObject({
+    ok: z.literal(false),
+    error: z.string(),
+  }),
+]);
+
+const fingerprintCache = new Map<string, string>();
+
+function tlsCertificateFingerprint(pem: string): string {
+  if (typeof pem !== "string" || pem.trim().length === 0 || pem.length > MAX_PEM_CHARS) {
+    throw new Error("Invalid TLS certificate PEM.");
+  }
+  const binary = tryResolveHostdBinary();
+  if (!binary) {
+    throw new Error("poracode-hostd is required for TLS certificate fingerprinting.");
+  }
+  const cacheKey = `${binary}\0${pem}`;
+  const cached = fingerprintCache.get(cacheKey);
+  if (cached !== undefined) {
+    fingerprintCache.delete(cacheKey);
+    fingerprintCache.set(cacheKey, cached);
+    return cached;
+  }
+  const stdout = execFileSync(binary, ["--tls-probe-stdio"], {
+    input: JSON.stringify({ op: "fingerprint", pem }),
+    encoding: "utf8",
+    maxBuffer: MAX_REPLY_BYTES,
+    timeout: FINGERPRINT_TIMEOUT_MS,
+    windowsHide: true,
+    stdio: ["pipe", "pipe", "pipe"],
+  });
+  const parsed = fingerprintReplySchema.safeParse(JSON.parse(stdout.trim()));
+  if (!parsed.success || !parsed.data.ok) {
+    throw new Error("poracode-hostd rejected TLS certificate PEM.");
+  }
+  fingerprintCache.set(cacheKey, parsed.data.fingerprint);
+  while (fingerprintCache.size > MAX_FINGERPRINT_CACHE_ENTRIES) {
+    const oldest = fingerprintCache.keys().next().value;
+    if (oldest === undefined) break;
+    fingerprintCache.delete(oldest);
+  }
+  return parsed.data.fingerprint;
+}
 
 /** Chromium's verification hook has no port. The certificate-error URL
  * lets us make the final exact-origin decision without cached trust bypasses. */

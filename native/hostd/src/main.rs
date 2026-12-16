@@ -9,7 +9,7 @@
 //! is released last.
 
 use std::collections::BTreeMap;
-use std::io::{Read, Write};
+use std::io::{BufRead, Read, Write};
 use std::net::{Ipv6Addr, SocketAddr, TcpStream, ToSocketAddrs};
 use std::path::PathBuf;
 use std::process::ExitCode;
@@ -27,7 +27,7 @@ use poracode_hostd::framed_ipc::{
 };
 use poracode_hostd::helpers::HelperSupervisor;
 use poracode_hostd::http::{HttpServer, ServerState};
-use poracode_hostd::ownership::{CustodyGuard, DataFence, OwnerLease};
+use poracode_hostd::ownership::{CustodyGuard, OwnerLease};
 use poracode_hostd::relay_client::{
     RelayClientConfig, RelayHostClient, RelayRequest, RelayResponse,
 };
@@ -1172,7 +1172,7 @@ fn run_serve(options: ServeOptions) -> Result<(), String> {
         options.host,
         options.port
     ));
-    let mut fence = match DataFence::acquire(&root) {
+    let mut fence = match lease.acquire_data_fence() {
         Ok(fence) => fence,
         Err(error) => {
             lease.release();
@@ -1462,8 +1462,331 @@ fn run_serve(options: ServeOptions) -> Result<(), String> {
     Ok(())
 }
 
+fn serve_managed(
+    root: &std::path::Path,
+    generation: &str,
+    lease: &OwnerLease,
+) -> Result<(), String> {
+    // Public listeners require an explicit bind on this generation’s private pipe.
+    let mut listeners = poracode_hostd::managed_listener::Listeners::default();
+    let mut auth = poracode_hostd::managed_auth::ManagedAuth::default();
+    let mut supervisor = poracode_hostd::managed_supervisor::Supervisor::default();
+    let mut mdns = poracode_hostd::mdns::MdnsAdvertiser::default();
+    let mut child_media = poracode_hostd::child_media::ChildMedia::default();
+    let mut local_images = poracode_hostd::local_image::LocalImages::default();
+    let mut images = poracode_hostd::image_store::ImageStore::default();
+    let mut uploads = poracode_hostd::managed_upload::Uploads::default();
+    let mut routes = poracode_hostd::managed_routes::ManagedRoutes::default();
+    poracode_hostdb_writer::stdio::serve_with_host(&root.join("state.sqlite"), move |op, params| {
+        use poracode_hostdb_writer::stdio::HostReply;
+        if op == "host.tailscale.run" {
+            return poracode_hostd::managed_supervisor::tailscale::dispatch(params);
+        }
+        if op.starts_with("host.localImage.") {
+            return local_images.dispatch(op, params);
+        }
+        if op.starts_with("host.childMedia.") {
+            return child_media.dispatch(op, params);
+        }
+        if op.starts_with("host.imagePreview.") || op.starts_with("host.imageVariant.") {
+            return images.dispatch(root, op, params);
+        }
+        if op.starts_with("host.upload.") || op == "host.attachment.saveEmpty" {
+            return uploads.dispatch(root, op, params);
+        }
+        if op.starts_with("host.supervisor.") {
+            return supervisor.dispatch(root, op, params);
+        }
+        let result = match op {
+            "host.custody" => Ok(serde_json::json!({
+                "ownerGeneration": generation,
+                "writerGeneration": lease.generation(),
+                "fencingEpoch": lease.custody().fencing_epoch().0,
+            })),
+            _ if op.starts_with("host.remote.") => {
+                poracode_hostd::remote_profile::dispatch(root, op, params)
+            }
+            "host.forwardOriginSecret" => {
+                poracode_hostd::managed_secret::read_or_create(root).map(serde_json::Value::String)
+            }
+            _ if op.starts_with("host.mdns.") => mdns.dispatch(op, params),
+            _ if op.starts_with("host.listener.") => listeners.dispatch(op, params),
+            _ if op.starts_with("host.settings.") => {
+                poracode_hostd::managed_settings::dispatch(root, op, params)
+            }
+            "host.prWatch.evaluate" => poracode_hostd::managed_pr_watch::evaluate(params),
+            "host.tls.load" | "host.tls.probe" => {
+                poracode_hostd::managed_tls::dispatch(root, op, params)
+            }
+            "host.audit.append" => poracode_hostd::managed_audit::append_events(root, params),
+            _ if op.starts_with("host.push.") => {
+                poracode_hostd::managed_push::dispatch(root, op, params)
+            }
+            _ if op.starts_with("host.auth.") => auth.dispatch(root, op, params),
+            _ if op.starts_with("host.route.") => routes.dispatch(root, op, params, &mut auth),
+            _ => Err("Unknown managed host operation.".into()),
+        }?;
+        if op == "host.route.match"
+            && result["security"]["allowed"] == true
+            && result["route"].is_null()
+        {
+            return Ok(poracode_hostd::managed_static::route(params, result));
+        }
+        Ok(HostReply::Ready(result))
+    })
+}
+
+// One process holds the outer locks across key preparation, database service
+// and final cleanup. EOF cancels an admission that never reached storage.
+fn own_profile(
+    root: &std::path::Path,
+    desktop: bool,
+    desktop_requests: bool,
+) -> Result<(), String> {
+    use poracode_hostd::ownership::ProfileAdmission;
+    install_signal_handlers()?;
+    let profile = match ProfileAdmission::acquire(root) {
+        Ok(profile) => profile,
+        Err(error) => {
+            let message = error.to_string();
+            let code = if message.contains("data custody held") {
+                "data-busy"
+            } else if message.contains("held by another owner") {
+                "owner-busy"
+            } else {
+                "invalid-profile"
+            };
+            println!("{}", serde_json::json!({"code":code,"message":message}));
+            return Err(message);
+        }
+    };
+    let generation = profile.generation().to_owned();
+    if desktop {
+        let _namespace = profile.into_desktop_namespace();
+        println!("{}", serde_json::json!({"generation": generation}));
+        return if desktop_requests {
+            serve_desktop_owner(root, &generation)
+        } else {
+            wait_for_owner_close()
+        };
+    }
+    if !confirm_admission(
+        &generation,
+        poracode_hostd::remote_profile::initial_ports(root),
+    )? {
+        return Ok(());
+    }
+    let (lease, _fence) = profile.open().map_err(|e| e.to_string())?;
+    serve_managed(root, &generation, &lease)?;
+    wait_for_owner_close()
+}
+
+const DESKTOP_OWNER_REQUEST_MAX_BYTES: u64 = 16 * 1024;
+
+/// Keep the desktop namespace lease while serving a deliberately tiny private
+/// request surface. No source path crosses this pipe: the operation derives
+/// it from the owned root and can only checkpoint the legacy sibling database.
+fn serve_desktop_owner(root: &std::path::Path, generation: &str) -> Result<(), String> {
+    let stdin = std::io::stdin();
+    let mut input = stdin.lock();
+    let stdout = std::io::stdout();
+    let mut output = stdout.lock();
+    loop {
+        let mut line = Vec::new();
+        let count = (&mut input)
+            .take(DESKTOP_OWNER_REQUEST_MAX_BYTES + 1)
+            .read_until(b'\n', &mut line)
+            .map_err(|error| error.to_string())?;
+        if count == 0 {
+            return Ok(());
+        }
+        if line.len() as u64 > DESKTOP_OWNER_REQUEST_MAX_BYTES || !line.ends_with(b"\n") {
+            return Err("desktop owner request exceeds its size limit".into());
+        }
+        let request: Value = serde_json::from_slice(&line)
+            .map_err(|_| "invalid desktop owner request".to_owned())?;
+        let result = if request.get("generation").and_then(Value::as_str) != Some(generation) {
+            Err("desktop owner generation mismatch".to_owned())
+        } else if request.get("op").and_then(Value::as_str) == Some("checkpointPlainRootDatabase") {
+            poracode_hostd::promotion::checkpoint_plain_root_database(root)
+        } else {
+            Err("unknown desktop owner operation".to_owned())
+        };
+        let reply = match result {
+            Ok(()) => json!({ "ok": true }),
+            Err(error) => json!({ "ok": false, "error": error }),
+        };
+        serde_json::to_writer(&mut output, &reply).map_err(|error| error.to_string())?;
+        output.write_all(b"\n").map_err(|error| error.to_string())?;
+        output.flush().map_err(|error| error.to_string())?;
+    }
+}
+
+fn confirm_admission(generation: &str, ports: serde_json::Value) -> Result<bool, String> {
+    println!(
+        "{}",
+        serde_json::json!({"generation":generation,"ports":ports})
+    );
+    let mut line = String::new();
+    if std::io::stdin()
+        .read_line(&mut line)
+        .map_err(|e| e.to_string())?
+        == 0
+    {
+        return Ok(false);
+    }
+    if line.trim() != generation {
+        return Err("profile admission generation mismatch".into());
+    }
+    Ok(true)
+}
+
+fn wait_for_owner_close() -> Result<(), String> {
+    // A storage shutdown can precede the last service cleanup. Only owner
+    // close (or process death) may release this profile.
+    let mut byte = [0u8; 1];
+    if std::io::stdin()
+        .read(&mut byte)
+        .map_err(|e| e.to_string())?
+        != 0
+    {
+        return Err("unexpected frame after shutdown".into());
+    }
+    Ok(())
+}
+
 fn run() -> Result<(), String> {
     let args: Vec<String> = std::env::args().skip(1).collect();
+    #[cfg(windows)]
+    if let [mode, distro] = args.as_slice()
+        && mode == "--internal-read-wsl-resolv-conf"
+    {
+        return poracode_hostd::managed_supervisor::internal_read_resolv_conf(distro);
+    }
+    if let [mode] = args.as_slice() {
+        match mode.as_str() {
+            "--ssh-transport" => {
+                return poracode_hostd::managed_ssh::serve().map_err(|e| e.to_string());
+            }
+            "--device-hub-stdio" => return poracode_hostd::device_hub::serve(),
+            "--device-preview-stdio" => return poracode_hostd::device_preview::serve(),
+            "--usage-http-stdio" => return poracode_hostd::usage_http::serve(),
+            "--plugin-digest-stdio" => {
+                return poracode_hostd::managed_supervisor::serve_plugin_digest();
+            }
+            "--dev-servers-stdio" => return poracode_hostd::dev_servers::serve(),
+            "--device-launch-stdio" => return poracode_hostd::device_launch::serve(),
+            "--forward-stdio" => return poracode_hostd::forward_gateway::serve(),
+            "--runtime-download-stdio" => return poracode_hostd::runtime_download::serve(),
+            "--push-gateway-stdio" => return poracode_hostd::push_gateway::serve(),
+            "--forge-http-stdio" => return poracode_forge_http::serve(),
+            "--provider-registry-stdio" => return poracode_hostd::provider_registry::serve(),
+            "--mcp-private-temp-stdio" => return poracode_hostd::mcp_private_temp::serve(),
+            "--windows-registry-path-stdio" => {
+                return poracode_hostd::windows_path::serve_stdio().map_err(|e| e.to_string());
+            }
+            "--provider-store-read" => {
+                return poracode_hostd::provider_store::serve()
+                    .map_err(|_| "Provider store unavailable".to_owned());
+            }
+            "--offline-import-stdio" => return poracode_hostd::import_database::serve(),
+            "--queue-spill" => {
+                return poracode_hostd::queue_spill::serve().map_err(|e| e.to_string());
+            }
+            "--one-shot-transport" => {
+                return poracode_supervisor::provider_transport::serve_provider_transport(
+                    "one-shot",
+                )
+                .map_err(|e| e.to_string());
+            }
+            "--acp-terminal" => {
+                return poracode_supervisor::acp_terminal::serve().map_err(|e| e.to_string());
+            }
+            "--acp-transport" => {
+                return poracode_supervisor::acp_client::serve_acp_transport()
+                    .map_err(|e| e.to_string());
+            }
+            "--codex-transport" => {
+                return poracode_supervisor::codex_client::serve_codex_transport()
+                    .map_err(|e| e.to_string());
+            }
+            "--pi-transport" => {
+                return poracode_supervisor::pi_client::serve_pi_transport()
+                    .map_err(|e| e.to_string());
+            }
+            "--muse-transport" => {
+                return poracode_supervisor::muse_client::serve_muse_transport()
+                    .map_err(|e| e.to_string());
+            }
+            "--shell-listeners-v1" => {
+                // Keep listeners callable across a process-group SIGINT/SIGTERM
+                // until the owner finishes `host.listener.stop`/`close` and closes stdin.
+                install_signal_handlers()?;
+                return poracode_hostd::managed_listener::serve_shell().map_err(|e| e.to_string());
+            }
+            "--tls-probe-stdio" => {
+                return poracode_hostd::managed_tls::serve_probe();
+            }
+            _ => {}
+        }
+    }
+    if let [mode, root] = args.as_slice()
+        && mode == "--drain-audit-v1"
+    {
+        let request = serde_json::from_reader(std::io::stdin().lock().take(64 * 1024 * 1024))
+            .map_err(|e| e.to_string())?;
+        return poracode_hostd::managed_audit::append(std::path::Path::new(root), &request)
+            .map(|_| ());
+    }
+    if let [mode, root, version, digest] = args.as_slice()
+        && matches!(
+            mode.as_str(),
+            "--own-headless-v1" | "--own-desktop-v1" | "--own-desktop-v2"
+        )
+    {
+        use poracode_hostdb_writer::migrations::{LATEST_SCHEMA_VERSION, registry_digest};
+        if *version != LATEST_SCHEMA_VERSION.to_string() || *digest != registry_digest() {
+            return Err("managed host database registry mismatch".into());
+        }
+        let desktop = mode != "--own-headless-v1";
+        return own_profile(
+            std::path::Path::new(root),
+            desktop,
+            mode == "--own-desktop-v2",
+        );
+    }
+    if args
+        .first()
+        .is_some_and(|mode| matches!(mode.as_str(), "--managed-stdio-v2" | "--own-writer-v1"))
+    {
+        let [mode, root, generation, version, digest] = args.as_slice() else {
+            return Err(
+                "expected managed root, owner generation, schema version and registry digest"
+                    .into(),
+            );
+        };
+        use poracode_hostdb_writer::migrations::{LATEST_SCHEMA_VERSION, registry_digest};
+        if *version != LATEST_SCHEMA_VERSION.to_string() || *digest != registry_digest() {
+            return Err("managed host database registry mismatch".into());
+        }
+        // A terminal interrupt or service stop can reach the whole process
+        // group. The launcher still has final writes to send. In managed mode
+        // only its shutdown frame or pipe EOF ends the request loop. Keep the
+        // child in the group so a hard kill can still reach a hung writer.
+        install_signal_handlers()?;
+        let root = std::path::Path::new(root);
+        let (lease, _fence) =
+            poracode_hostd::ownership::managed_custody(root, generation, mode == "--own-writer-v1")
+                .map_err(|e| e.to_string())?;
+        if mode == "--own-writer-v1" {
+            if confirm_admission(lease.generation(), serde_json::Value::Null)? {
+                serve_managed(root, generation, &lease)?;
+                wait_for_owner_close()?;
+            }
+            return Ok(());
+        }
+        return serve_managed(root, generation, &lease);
+    }
     if args.iter().any(|arg| arg == "--hello") {
         println!("{}", poracode_hostd::hello_line());
         return Ok(());

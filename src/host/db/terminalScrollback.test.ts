@@ -8,7 +8,8 @@ import {
   createClosedDatabaseTemplate,
   type ClosedDatabaseTemplate,
 } from "./migratedDatabase.testFixtures";
-import { dbDeleteThread, dbUpsertProject, dbUpsertThread } from "./projectsThreads";
+import { dbDeleteThread, dbUpsertThread } from "./threadWrites.testFixtures";
+import { dbUpsertProject } from "./projectWrites.testFixtures";
 import {
   nativeBindingEnv,
   sqliteAvailable,
@@ -19,18 +20,19 @@ import {
 } from "./runtimeItems.testFixtures";
 import { resetRuntimePersistenceForTests } from "./runtimePersistenceRuntime";
 import { withRuntimeBusyTimeout } from "./runtimeBusyTimeout";
-import { dbMeasureLegacyHistoryCharge } from "./legacyReadCharge";
+import { dbMeasureLegacyHistoryCharge } from "./legacyReadCharge.testFixtures";
 import {
+  dbGetThreadTerminalScrollbackRecord,
   dbAppendThreadTerminalOutput,
   dbClearThreadTerminalScrollback,
-  dbGetThreadTerminalScrollbackRecord,
   dbMarkThreadTerminalGeneration,
-} from "./terminalScrollback";
+} from "@/host/db/terminalScrollback.testFixtures";
 import { MAX_TERMINAL_COLUMN_CHANGES } from "@/shared/terminalColumnHistory";
 import {
   MAX_PERSISTED_TERMINAL_SCROLLBACK_CHARS,
   TERMINAL_SCROLLBACK_CHUNK_CHARS,
 } from "./terminalScrollbackStore";
+import { terminalScrollbackStore } from "./terminalScrollbackReader.testFixtures";
 
 if (!sqliteAvailable) throw new Error("Terminal persistence regression tests require real SQLite.");
 let dir: string;
@@ -66,6 +68,29 @@ const id = "thread-1";
 const read = () => dbGetThreadTerminalScrollbackRecord(id);
 
 describe("bounded durable terminal chunks", () => {
+  it("keeps the cursor and chunks together across a concurrent WAL commit", () => {
+    dbAppendThreadTerminalOutput(id, "old", 3);
+    let advanced = false;
+    const reader = new Database(path, {
+      ...(nativeBindingEnv ? { nativeBinding: nativeBindingEnv } : {}),
+      readonly: true,
+      verbose(sql) {
+        if (!advanced && String(sql).includes("FROM thread_terminal_scrollback_chunks")) {
+          dbAppendThreadTerminalOutput(id, " tail", 8);
+          advanced = true;
+        }
+      },
+    });
+    try {
+      const history = terminalScrollbackStore(reader);
+      expect(history.read(id)).toMatchObject({ transcript: "old", outputLength: 3 });
+      expect(advanced).toBe(true);
+      expect(history.read(id)).toMatchObject({ transcript: "old tail", outputLength: 8 });
+    } finally {
+      reader.close();
+    }
+  });
+
   it("migrates schema 81 bytes and persists silent generation boundaries without changing output", () => {
     const old = "old 🌐";
     dbAppendThreadTerminalOutput(id, old, old.length);

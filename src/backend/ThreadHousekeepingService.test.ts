@@ -1,3 +1,5 @@
+import { onThreadsDeleted } from "@/host/db/deletedThreadNotifications";
+import { startManagedTestWriter } from "@/host/db/nativeWriter.testFixtures";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -5,13 +7,10 @@ import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vite
 import type { Project, Thread } from "@/shared/contracts";
 import { EXPERIMENT_STORE_KEY, EXPERIMENT_STORE_VERSION } from "@/shared/contracts";
 import { closeDatabase, getSqlite, initDatabase } from "@/host/db/connection";
-import {
-  dbDeleteThread,
-  dbGetThread,
-  dbSetState,
-  dbUpsertProject,
-  dbUpsertThread,
-} from "@/host/db";
+import { dbGetThread } from "@/host/db/projectsThreads.testFixtures";
+import { dbSetState } from "@/host/db/appState.testFixtures";
+import { dbUpsertThread } from "@/host/db/threadWrites.testFixtures";
+import { dbUpsertProject } from "@/host/db/projectWrites.testFixtures";
 import { nativeBindingEnv, sqliteAvailable } from "@/host/db/runtimeItems.testFixtures";
 import {
   createClosedDatabaseTemplate,
@@ -102,7 +101,6 @@ function createDependencies(
     now: () => NOW,
     runThreadMutation: (_threadId, operation) => operation(),
     closeThreadConfirmed: async () => true,
-    deleteThread: dbDeleteThread,
     publishThreadsChanged: () => {},
     ...overrides,
   };
@@ -117,14 +115,23 @@ describe.skipIf(!sqliteAvailable)("host thread housekeeping service (real sqlite
     return () => template.cleanup();
   });
 
-  beforeEach(() => {
+  let stopWriter: (() => Promise<void>) | undefined;
+  let unsubscribe: (() => void) | undefined;
+  let deleted: string[];
+  beforeEach(async () => {
     if (nativeBindingEnv) process.env.PORACODE_BETTER_SQLITE3_NATIVE_BINDING = nativeBindingEnv;
     dir = mkdtempSync(join(tmpdir(), "poracode-thread-sweep-"));
     initDatabase(template.copyInto(dir));
+    stopWriter = await startManagedTestWriter(getSqlite().name);
+    deleted = [];
+    unsubscribe = onThreadsDeleted((ids) => deleted.push(...ids));
     dbUpsertProject(testProject("p1"), 0);
   });
 
-  afterEach(() => {
+  afterEach(async () => {
+    unsubscribe?.();
+    await stopWriter?.();
+    stopWriter = undefined;
     closeDatabase();
     rmSync(dir, { recursive: true, force: true });
     delete process.env.PORACODE_BETTER_SQLITE3_NATIVE_BINDING;
@@ -144,15 +151,10 @@ describe.skipIf(!sqliteAvailable)("host thread housekeeping service (real sqlite
       4,
     );
     const published: string[][] = [];
-    const deleted: string[] = [];
 
     const report = await runThreadHousekeeping(
       createDependencies({
         publishThreadsChanged: (threadIds) => published.push([...threadIds]),
-        deleteThread: (threadId) => {
-          deleted.push(threadId);
-          dbDeleteThread(threadId);
-        },
       }),
     );
 
@@ -221,7 +223,6 @@ describe.skipIf(!sqliteAvailable)("host thread housekeeping service (real sqlite
 
   it("skips a purge when a concurrent unarchive lands during the close await", async () => {
     dbUpsertThread(archivedOld("t-race"), 0);
-    const deleteThread = vi.fn<(threadId: string) => void>();
     const report = await runThreadHousekeeping(
       createDependencies({
         closeThreadConfirmed: async (threadId) => {
@@ -230,30 +231,45 @@ describe.skipIf(!sqliteAvailable)("host thread housekeeping service (real sqlite
           getSqlite().prepare("UPDATE threads SET archived = 0 WHERE id = ?").run(threadId);
           return true;
         },
-        deleteThread,
       }),
     );
     expect(report.purgedThreadIds).toEqual([]);
     expect(report.skipped).toEqual([{ threadId: "t-race", reason: "predicate_changed" }]);
-    expect(deleteThread).not.toHaveBeenCalled();
+    expect(deleted).toEqual([]);
     expect(dbGetThread("t-race")).not.toBeNull();
+  });
+
+  it("preserves a replacement with the same id, timestamp and eligible archive date", async () => {
+    dbUpsertThread(archivedOld("reused"), 0);
+    const createdAt = archivedOld("reused").createdAt;
+    const report = await runThreadHousekeeping(
+      createDependencies({
+        closeThreadConfirmed: async (id) => {
+          const sql = getSqlite();
+          sql.prepare("DELETE FROM threads WHERE id = ?").run(id);
+          dbUpsertThread({ ...archivedOld(id), createdAt }, 0);
+          return true;
+        },
+      }),
+    );
+    expect(report.skipped).toEqual([{ threadId: "reused", reason: "predicate_changed" }]);
+    expect(dbGetThread("reused")?.createdAt).toBe(createdAt);
+    expect(deleted).toEqual([]);
   });
 
   it("skips a purge when ownership appears during the close await", async () => {
     dbUpsertThread(archivedOld("t-owned-late"), 0);
-    const deleteThread = vi.fn<(threadId: string) => void>();
     const report = await runThreadHousekeeping(
       createDependencies({
         closeThreadConfirmed: async () => {
           dbSetState(EXPERIMENT_STORE_KEY, experimentStore(["t-owned-late", "t-other"]));
           return true;
         },
-        deleteThread,
       }),
     );
     expect(report.purgedThreadIds).toEqual([]);
     expect(report.skipped).toEqual([{ threadId: "t-owned-late", reason: "experiment_owned" }]);
-    expect(deleteThread).not.toHaveBeenCalled();
+    expect(deleted).toEqual([]);
   });
 
   it("does not delete when the close is unconfirmed or fails, and keeps sweeping", async () => {
@@ -334,11 +350,9 @@ describe.skipIf(!sqliteAvailable)("host thread housekeeping service (real sqlite
   it("cancels before any read when the owner is already disposing (H4)", async () => {
     dbUpsertThread(archivedOld("t-cold"), 0);
     const published: string[][] = [];
-    const deleted: string[] = [];
     const report = await runThreadHousekeeping(
       createDependencies({
         isCancelled: () => true,
-        deleteThread: (threadId) => deleted.push(threadId),
         publishThreadsChanged: (threadIds) => published.push([...threadIds]),
       }),
     );
@@ -357,7 +371,6 @@ describe.skipIf(!sqliteAvailable)("host thread housekeeping service (real sqlite
     const held = Promise.withResolvers<boolean>();
     let cancelled = false;
     const published: string[][] = [];
-    const deleted: string[] = [];
     const run = runThreadHousekeeping(
       createDependencies({
         isCancelled: () => cancelled,
@@ -365,7 +378,6 @@ describe.skipIf(!sqliteAvailable)("host thread housekeeping service (real sqlite
           entered.resolve();
           return held.promise;
         },
-        deleteThread: (threadId) => deleted.push(threadId),
         publishThreadsChanged: (threadIds) => published.push([...threadIds]),
       }),
     );

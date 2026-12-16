@@ -1,3 +1,4 @@
+import { stageTestHookBinary } from "@/supervisor/agents/plugin/testHookBinary.testFixtures";
 import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -13,7 +14,7 @@ import {
   watchSessionPaths,
 } from "../base";
 import { createAcpStructuredSession, createSharedAcpStructuredSession } from "../acp";
-import { ensureWslDirectory, resolveInstallNodePath } from "../plugin/installerBase";
+import { ensureWslDirectory } from "../plugin/installerBase";
 import { createGrokSdkSession } from "../cursor";
 import { probeGrokSdkRuntime } from "../cursor/sdkDetection";
 import { capabilitiesForPresentation } from "@/shared/agentSelection";
@@ -50,10 +51,6 @@ vi.mock("../base", async (importOriginal) => ({
 vi.mock("../plugin/installerBase", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../plugin/installerBase")>()),
   ensureWslDirectory: vi.fn<typeof ensureWslDirectory>(),
-  resolveInstallNodePath: vi.fn<typeof resolveInstallNodePath>(async () => ({
-    ok: true,
-    nodePath: process.execPath,
-  })),
 }));
 
 vi.mock("../acp", async (importOriginal) => ({
@@ -105,6 +102,8 @@ function distro(name: string): ProjectLocation {
     uncPath: toWslUncPath(name, "/checkout"),
   };
 }
+
+stageTestHookBinary();
 
 describe("Grok Build account profile", () => {
   let native: ProjectLocation;

@@ -1,4 +1,6 @@
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { getAsyncDatabaseWrites, closeAsyncDatabaseWrites } from "@/host/db/asyncWrites";
+import { startNativeTestWriter } from "@/host/db/nativeWriter.testFixtures";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import Database from "better-sqlite3";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
@@ -10,7 +12,7 @@ import {
   ExecutionCustodyJournal,
   retirementOperationId,
   type ExecutorInventoryEvidence,
-} from "./ExecutionCustodyJournal";
+} from "./ExecutionCustodyJournal.testFixtures";
 import { createSchema as createV1Schema } from "./schema.v1.fixture";
 
 const ownerGeneration = "1f4b588e-0000-4000-8000-000000000001";
@@ -43,7 +45,7 @@ describe("execution custody journal", () => {
   let dir: string;
   let path: string;
   let inventoryRootId: string;
-  let journals: ExecutionCustodyJournal[];
+  let journals: { close(): void }[];
 
   beforeEach(() => {
     if (nativeBindingEnv) process.env.PORACODE_BETTER_SQLITE3_NATIVE_BINDING = nativeBindingEnv;
@@ -1281,120 +1283,308 @@ describe("execution custody journal", () => {
     expect(reopened.hasUnresolvedScopeEvidence(launch.threadId)).toBe(true);
   });
 
-  it("migrates a v3 orphan scope already resolved by a later accepted inventory", () => {
+  it("routes native WSL recovery and fences only the failed distro", async () => {
     const first = open();
-    const missing = dispatchR2(first);
+    for (const [id, threadId] of [
+      [launchId, "one"],
+      [otherId, "two"],
+    ] as const) {
+      first.prepareControlledLaunch({ operationId: id, launch: { ...launch, threadId } });
+      first.markLaunchDispatching(id);
+      first.completeLaunch(id);
+    }
     first.close();
-    const next = open();
-    instance(next, replacementExecutorId, 1, 2);
-    const orphan = {
-      ...retiredItem(bootId),
-      operationId: otherId,
-      executionGenerationId: otherId,
-      operationSeq: 2,
-      scopeKey: "orphan-b",
-      jobName: jobName(otherId),
-    };
-    expect(() =>
-      next.reconcileInventory(
-        inventory(next, [{ ...orphan, state: "running", proof: null }], 1, 2),
-      ),
-    ).toThrow(/cover its admission witness/u);
-    next.reconcileInventory(
-      inventory(next, [notAdmittedItem(missing.claim.leaseId!), orphan], 1, 2),
-    );
-    next.close();
-    const old = sqlite();
-    const row = old.prepare("SELECT id FROM executor_contradictions").get() as { id: number };
-    old
-      .prepare("INSERT INTO executor_contradiction_scopes VALUES (?, ?, ?)")
-      .run(row.id, orphan.scopeKey, orphan.executionGenerationId);
-    old.exec(
-      "UPDATE executor_contradictions SET created_at = (SELECT MAX(created_at) + 1000 FROM executor_inventory)",
-    );
-    downgradeToV3(old);
-    old.close();
-    const reopened = open();
-    expect(reopened.isScopeBlocked("orphan-b")).toBe(false);
-    expect(reopened.hasUnresolvedScopeEvidence(launch.threadId)).toBe(true);
+    await startNativeTestWriter(join(dir, "state.sqlite"));
+    try {
+      const writer = getAsyncDatabaseWrites();
+      if (!writer) throw new Error("Missing writer");
+      const journal = await ExecutionCustodyJournal.openManaged(
+        { path, ownerGeneration, writerGeneration },
+        writer,
+      );
+      journals.push(journal);
+      expect((await journal.wslRecoverySnapshot()).claims).toHaveLength(2);
+      await journal.updateWslRecovery({
+        action: "classifyWsl",
+        executionGenerationId: launchId,
+        distro: "Ubuntu",
+      });
+      await expect(
+        journal.updateWslRecovery({
+          action: "classifyWsl",
+          executionGenerationId: launchId,
+          distro: "Debian",
+        }),
+      ).rejects.toThrow(/contradicts/);
+      const changes: string[] = [];
+      journal.onCommitted((scopes) => changes.push(...(scopes ?? [])));
+      await journal.updateWslRecovery({ action: "fenceWslDistro", distro: "Ubuntu" });
+      expect(changes).toEqual(["one"]);
+      expect((await journal.readClaim(launchId))?.state).toBe("unresolved");
+      expect((await journal.wslRecoverySnapshot()).claims.map((row) => row.scopeKey)).toEqual([
+        "two",
+      ]);
+      await journal.updateWslRecovery({
+        action: "classifyWsl",
+        executionGenerationId: otherId,
+        distro: "Debian",
+      });
+      await journal.updateWslRecovery({ action: "fenceWslClaim", executionGenerationId: otherId });
+      expect((await journal.wslRecoverySnapshot()).claims).toEqual([]);
+    } finally {
+      await closeAsyncDatabaseWrites();
+    }
   });
 
-  it("preserves a v3 witnessed contradiction even if the system clock moved backwards", () => {
-    const journal = open();
-    instance(journal, replacementExecutorId, 0, 1);
-    const live = {
-      ...retiredItem(otherId),
-      scopeKey: "orphan-b",
-      state: "running" as const,
-      proof: null,
-    };
-    journal.reconcileInventory(inventory(journal, [live], 0, 1));
-    expect(() =>
-      journal.reconcileInventory(inventory(journal, [{ ...live, pid: 5113 }], 0, 1)),
-    ).toThrow(/previously witnessed/u);
-    journal.close();
-    const old = sqlite();
-    old.exec(
-      "UPDATE executor_inventory SET created_at = (SELECT MAX(created_at) + 1000 FROM executor_contradictions)",
-    );
-    downgradeToV3(old);
-    old.close();
-    const reopened = open();
-    expect(reopened.isScopeBlocked("orphan-b")).toBe(true);
-    const db = sqlite();
-    expect(
-      db
-        .prepare("SELECT COUNT(*) AS count FROM executor_contradiction_scopes WHERE scope_key = ?")
-        .get("orphan-b"),
-    ).toEqual({ count: 1 });
-    db.close();
+  it("admits one native launch per scope and rejects replay without consuming a sequence", async () => {
+    await startNativeTestWriter(join(dir, "state.sqlite"));
+    try {
+      const writer = getAsyncDatabaseWrites();
+      if (!writer) throw new Error("Missing writer");
+      const journal = await ExecutionCustodyJournal.openManaged(
+        { path, ownerGeneration, writerGeneration },
+        writer,
+      );
+      journals.push(journal);
+      const receipt = await journal.admitControlledLaunch({ operationId: launchId, launch });
+      expect(receipt).toMatchObject({
+        operationSeq: 1,
+        executionGenerationId: launchId,
+        scopeKey: launch.threadId,
+      });
+      expect(await journal.readOperation(launchId)).toMatchObject({
+        requestDigest: controlledLaunchDigest(launch),
+        state: "dispatching",
+      });
+      expect(await journal.readClaim(launchId)).toMatchObject({
+        leaseId: receipt.leaseId,
+        state: "dispatching",
+      });
+      await expect(
+        journal.admitControlledLaunch({ operationId: launchId, launch }),
+      ).rejects.toThrow(/dispatched|replay/);
+      await expect(journal.admitControlledLaunch({ operationId: otherId, launch })).rejects.toThrow(
+        /claimed/,
+      );
+      expect(await journal.readOperation(otherId)).toBeUndefined();
+      const next = await journal.admitControlledLaunch({
+        operationId: otherId,
+        launch: { ...launch, threadId: "thread-b" },
+      });
+      expect(next.operationSeq).toBe(2);
+      // Closing the final Rust connection can checkpoint and unlink the WAL.
+      for (const file of [path, ...(existsSync(path + "-wal") ? [path + "-wal"] : [])]) {
+        const bytes = readFileSync(file);
+        expect(bytes.includes(launch.command)).toBe(false);
+        expect(bytes.includes(launch.env.TOKEN)).toBe(false);
+      }
+    } finally {
+      await closeAsyncDatabaseWrites();
+    }
   });
 
-  it("releases a v3 orphan attested in a later epoch despite a different witnessed contradiction", () => {
+  it("atomically provisions native controllers and rejects a stale epoch", async () => {
+    await startNativeTestWriter(join(dir, "state.sqlite"));
+    const writer = getAsyncDatabaseWrites();
+    if (!writer) throw new Error("Missing writer");
+    try {
+      const journal = await ExecutionCustodyJournal.openManaged(
+        { path, ownerGeneration, writerGeneration },
+        writer,
+      );
+      journals.push(journal);
+      const input = {
+        executorInstanceId: executorId,
+        pipeEndpoint: "/tmp/executor.sock",
+        controlKey: "a".repeat(64),
+      };
+      const authority = journal.authority;
+      expect(await journal.provisionExecutor(input)).toBe(1);
+      await expect(
+        journal.provisionExecutor({ ...input, controlKey: "b".repeat(64) }),
+      ).rejects.toThrow(/conflict/i);
+      expect(await journal.provisionExecutor(input)).toBe(2);
+      const next = await journal.advanceExecutorEpoch(authority.rootEpoch + 4);
+      expect(next.rootEpoch).toBe(authority.rootEpoch + 5);
+      expect(journal.authority).toEqual(next);
+      await expect(
+        writer.executeOp("execution_custody_commit", {
+          path,
+          authority,
+          action: "provision",
+          ...input,
+        }),
+      ).rejects.toThrow(/superseded/);
+      expect(await journal.provisionExecutor(input)).toBe(3);
+    } finally {
+      await closeAsyncDatabaseWrites();
+    }
+  });
+
+  it("rejects an inconsistent launch before native authority takeover", async () => {
     const first = open();
-    const claim = dispatchR2(first, true);
-    first.completeLaunch(launchId);
+    first.prepareControlledLaunch({ operationId: launchId, launch });
+    const { rootEpoch } = first.authority;
     first.close();
-    const rejected = open();
-    instance(rejected, replacementExecutorId, 1, 1);
-    const original = {
-      ...retiredItem(claim.claim.leaseId!),
-      state: "running" as const,
-      proof: null,
-    };
-    rejected.reconcileInventory(inventory(rejected, [original], 1, 1));
-    const orphan = {
-      ...retiredItem(bootId),
-      operationId: otherId,
-      executionGenerationId: otherId,
-      operationSeq: 2,
-      scopeKey: "orphan-b",
-      jobName: jobName(otherId),
-      pid: 5113,
-    };
-    expect(() =>
-      rejected.reconcileInventory(
-        inventory(rejected, [{ ...orphan, state: "running", proof: null }], 1, 2),
-      ),
-    ).toThrow(/previously witnessed/u);
-    rejected.close();
-    const accepted = open();
-    instance(accepted, ownerGeneration, 1, 2);
-    accepted.reconcileInventory({
-      ...inventory(accepted, [original, orphan], 1, 2),
-      executorInstanceId: ownerGeneration,
+    const corrupt = sqlite();
+    corrupt
+      .prepare("UPDATE execution_operations SET scope_key = ? WHERE operation_id = ?")
+      .run("unrelated", launchId);
+    corrupt.close();
+    await startNativeTestWriter(join(dir, "state.sqlite"));
+    try {
+      const writer = getAsyncDatabaseWrites();
+      if (!writer) throw new Error("Missing writer");
+      await expect(
+        ExecutionCustodyJournal.openManaged({ path, ownerGeneration, writerGeneration }, writer),
+      ).rejects.toThrow(/Inconsistent execution custody records/);
+      const unchanged = sqlite();
+      try {
+        expect(unchanged.prepare("SELECT root_epoch FROM execution_authority").pluck().get()).toBe(
+          rootEpoch,
+        );
+      } finally {
+        unchanged.close();
+      }
+    } finally {
+      await closeAsyncDatabaseWrites();
+    }
+  });
+
+  describe.each(["native", "offline"] as const)("%s v3 custody migration", (implementation) => {
+    afterEach(async () => {
+      if (implementation === "native") await closeAsyncDatabaseWrites();
     });
-    accepted.close();
-    const old = sqlite();
-    const row = old.prepare("SELECT id FROM executor_contradictions").get() as { id: number };
-    old
-      .prepare("INSERT INTO executor_contradiction_scopes VALUES (?, ?, ?)")
-      .run(row.id, orphan.scopeKey, orphan.executionGenerationId);
-    downgradeToV3(old);
-    old.close();
-    const reopened = open();
-    expect(reopened.isScopeBlocked("orphan-b")).toBe(false);
-    expect(reopened.hasUnresolvedScopeEvidence(launch.threadId)).toBe(true);
+    async function takeover() {
+      if (implementation === "offline") return open();
+      await startNativeTestWriter(join(dir, "state.sqlite"));
+      const writer = getAsyncDatabaseWrites();
+      if (!writer) throw new Error("Missing writer");
+      const journal = await ExecutionCustodyJournal.openManaged(
+        { path, ownerGeneration, writerGeneration },
+        writer,
+      );
+      journals.push(journal);
+      return journal;
+    }
+
+    it("migrates a v3 orphan scope already resolved by a later accepted inventory", async () => {
+      const first = open();
+      const missing = dispatchR2(first);
+      first.close();
+      const next = open();
+      instance(next, replacementExecutorId, 1, 2);
+      const orphan = {
+        ...retiredItem(bootId),
+        operationId: otherId,
+        executionGenerationId: otherId,
+        operationSeq: 2,
+        scopeKey: "orphan-b",
+        jobName: jobName(otherId),
+      };
+      expect(() =>
+        next.reconcileInventory(
+          inventory(next, [{ ...orphan, state: "running", proof: null }], 1, 2),
+        ),
+      ).toThrow(/cover its admission witness/u);
+      next.reconcileInventory(
+        inventory(next, [notAdmittedItem(missing.claim.leaseId!), orphan], 1, 2),
+      );
+      next.close();
+      const old = sqlite();
+      const row = old.prepare("SELECT id FROM executor_contradictions").get() as { id: number };
+      old
+        .prepare("INSERT INTO executor_contradiction_scopes VALUES (?, ?, ?)")
+        .run(row.id, orphan.scopeKey, orphan.executionGenerationId);
+      old.exec(
+        "UPDATE executor_contradictions SET created_at = (SELECT MAX(created_at) + 1000 FROM executor_inventory)",
+      );
+      downgradeToV3(old);
+      old.close();
+      const reopened = await takeover();
+      expect(reopened.isScopeBlocked("orphan-b")).toBe(false);
+      expect((await reopened.getLaunchEvidence(launchId))?.quarantined).toBe(true);
+    });
+
+    it("preserves a v3 witnessed contradiction even if the system clock moved backwards", async () => {
+      const journal = open();
+      instance(journal, replacementExecutorId, 0, 1);
+      const live = {
+        ...retiredItem(otherId),
+        scopeKey: "orphan-b",
+        state: "running" as const,
+        proof: null,
+      };
+      journal.reconcileInventory(inventory(journal, [live], 0, 1));
+      expect(() =>
+        journal.reconcileInventory(inventory(journal, [{ ...live, pid: 5113 }], 0, 1)),
+      ).toThrow(/previously witnessed/u);
+      journal.close();
+      const old = sqlite();
+      old.exec(
+        "UPDATE executor_inventory SET created_at = (SELECT MAX(created_at) + 1000 FROM executor_contradictions)",
+      );
+      downgradeToV3(old);
+      old.close();
+      const reopened = await takeover();
+      expect(reopened.isScopeBlocked("orphan-b")).toBe(true);
+      const db = sqlite();
+      expect(
+        db
+          .prepare(
+            "SELECT COUNT(*) AS count FROM executor_contradiction_scopes WHERE scope_key = ?",
+          )
+          .get("orphan-b"),
+      ).toEqual({ count: 1 });
+      db.close();
+    });
+
+    it("releases a v3 orphan attested in a later epoch despite a different witnessed contradiction", async () => {
+      const first = open();
+      const claim = dispatchR2(first, true);
+      first.completeLaunch(launchId);
+      first.close();
+      const rejected = open();
+      instance(rejected, replacementExecutorId, 1, 1);
+      const original = {
+        ...retiredItem(claim.claim.leaseId!),
+        state: "running" as const,
+        proof: null,
+      };
+      rejected.reconcileInventory(inventory(rejected, [original], 1, 1));
+      const orphan = {
+        ...retiredItem(bootId),
+        operationId: otherId,
+        executionGenerationId: otherId,
+        operationSeq: 2,
+        scopeKey: "orphan-b",
+        jobName: jobName(otherId),
+        pid: 5113,
+      };
+      expect(() =>
+        rejected.reconcileInventory(
+          inventory(rejected, [{ ...orphan, state: "running", proof: null }], 1, 2),
+        ),
+      ).toThrow(/previously witnessed/u);
+      rejected.close();
+      const accepted = open();
+      instance(accepted, ownerGeneration, 1, 2);
+      accepted.reconcileInventory({
+        ...inventory(accepted, [original, orphan], 1, 2),
+        executorInstanceId: ownerGeneration,
+      });
+      accepted.close();
+      const old = sqlite();
+      const row = old.prepare("SELECT id FROM executor_contradictions").get() as { id: number };
+      old
+        .prepare("INSERT INTO executor_contradiction_scopes VALUES (?, ?, ?)")
+        .run(row.id, orphan.scopeKey, orphan.executionGenerationId);
+      downgradeToV3(old);
+      old.close();
+      const reopened = await takeover();
+      expect(reopened.isScopeBlocked("orphan-b")).toBe(false);
+      expect((await reopened.getLaunchEvidence(launchId))?.quarantined).toBe(true);
+    });
   });
 
   it("releases a known independent execution only after its exact accepted retirement", () => {

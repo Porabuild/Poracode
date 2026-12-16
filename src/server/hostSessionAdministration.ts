@@ -11,9 +11,8 @@ import {
 import type { HostControlContext } from "@/backend/ownership/HostControlServer";
 import type { AdminSupervisorCall } from "./hostProviderAuth";
 import { dbUpdateThreadMetadata } from "@/host/db";
-import { dbReadThreadWorkspaceGrantOwner } from "@/host/db/threadWorkspaceGrants";
+import { bindSavedSession } from "@/host/db/threadWorkspaceGrants";
 import {
-  applyThreadMetadataCommand,
   threadMetadataClosesSession,
   type ThreadMetadataCommand,
 } from "@/host/remote/server/threadMetadataCommands";
@@ -23,7 +22,7 @@ type SessionCommand = Extract<
   { action: "sessions-list" | "sessions-inspect" | "sessions-stop" | "sessions-update" }
 >;
 export interface HostSessionReads {
-  readThread(id: string): Thread | null;
+  readThread(id: string): Thread | null | Promise<Thread | null>;
   readPage(input: {
     limit: number;
     cursor?: string;
@@ -75,7 +74,10 @@ export async function administerSession(
       nextCursor: page.nextCursor,
     });
   }
-  const thread = reads.readThread(command.threadId);
+  const read = command.action === "sessions-update" ? bindSavedSession() : undefined;
+  const snapshot = await read?.(command.threadId);
+  const thread = read ? snapshot?.thread : await reads.readThread(command.threadId);
+  context.assertActive();
   if (!thread || thread.id !== command.threadId)
     throw new Error(
       "Persisted session not found in this profile. Run sessions list with the same --base-dir.",
@@ -85,7 +87,8 @@ export async function administerSession(
   if (command.action === "sessions-update") {
     if (thread.remoteServerId || thread.remoteId)
       throw new Error("Select the session on its owning host. No remote session was changed.");
-    const owner = dbReadThreadWorkspaceGrantOwner(thread.id).owner;
+    if (!snapshot || !read) throw new Error("Session owner is unavailable.");
+    const owner = snapshot.owner;
     const change: ThreadMetadataCommand =
       command.change.kind === "done" || command.change.kind === "reopen"
         ? { kind: "set-done", threadId: thread.id, done: command.change.kind === "done" }
@@ -97,14 +100,14 @@ export async function administerSession(
       if (!result.confirmed)
         throw new Error("Session runtime retirement was not confirmed. Metadata was not changed.");
     }
-    const updated = dbUpdateThreadMetadata(thread.id, (current) => {
-      context.assertActive();
-      if (dbReadThreadWorkspaceGrantOwner(thread.id).owner !== owner)
-        throw new Error(
-          "The session execution identity changed. Metadata was not changed; inspect it before retrying.",
-        );
-      return applyThreadMetadataCommand(current, change);
-    });
+    context.assertActive();
+    const latest = await read(thread.id);
+    context.assertActive();
+    if (latest?.owner !== owner)
+      throw new Error(
+        "The session execution identity changed. Metadata was not changed; inspect it before retrying.",
+      );
+    const updated = await dbUpdateThreadMetadata(change, owner);
     if (!updated) throw new Error("The session was removed. No metadata was recreated.");
     return hostAdminSessionUpdateSchema.parse({
       ...metadata,

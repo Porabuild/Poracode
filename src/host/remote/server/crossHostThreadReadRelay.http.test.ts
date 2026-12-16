@@ -4,7 +4,8 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { WebSocket } from "ws";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
-import { closeDatabase, initDatabase } from "@/host/db";
+import { initDatabase } from "@/host/db/connection";
+import { closeDatabase } from "@/host/db";
 import {
   createClosedDatabaseTemplate,
   type ClosedDatabaseTemplate,
@@ -19,7 +20,7 @@ import {
   RemoteAccessServer,
   type RemoteAccessServerInfo,
   type RemoteAccessServerOptions,
-} from "../RemoteAccessServer";
+} from "../RemoteAccessServer.testFixtures";
 import { CrossHostThreadReadRelay } from "./crossHostThreadReadRelay";
 import type { RemoteAuditEvent } from "./auditLog";
 
@@ -116,8 +117,8 @@ describe.skipIf(!sqliteAvailable)("cross-host relay over real HTTP and WebSocket
     });
     info = await server.start();
     token = await pair(info.pairingUrl, ["session:read", "session:operate"]);
-    otherToken = await pair(server.issuePairingUrl(), ["session:read", "session:operate"]);
-    readToken = await pair(server.issuePairingUrl(), ["session:read"]);
+    otherToken = await pair(await server.issuePairingUrl(), ["session:read", "session:operate"]);
+    readToken = await pair(await server.issuePairingUrl(), ["session:read"]);
   });
   afterEach(async () => {
     await server.dispose();

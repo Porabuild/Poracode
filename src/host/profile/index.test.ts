@@ -1,27 +1,28 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { readDatabaseAsync } from "../db/asyncReads";
-import { buildCoreRollupSnapshot, computeProfileCoreStats } from "./coreStats";
-import { buildTokenRollupSnapshot, computeProfileTokenStats } from "./tokenStats";
+import { computeNativeProfileCoreStats } from "./coreStats";
+import { computeNativeProfileTokenStats } from "./tokenStats";
 import { getProfileCoreStats, getProfileTokenStats } from "./index";
 
 vi.mock("../db/asyncReads", () => ({ readDatabaseAsync: vi.fn<typeof readDatabaseAsync>() }));
-vi.mock("../db/connection", () => ({ getProfileUsageResetGeneration: () => 0 }));
-vi.mock("./identity", () => ({ recordCurrentDevice: () => ({ id: "local" }) }));
+vi.mock("../db", () => ({ getProfileDataGeneration: () => 0 }));
+vi.mock("../db/nativeStorage", () => {
+  const owner = {};
+  return { bindNativeStorage: () => ({ assertOwner: () => owner }) };
+});
+vi.mock("./identity", () => ({
+  readProfile: async () => ({ device: { id: "local" } }),
+  setProfileIdentity: vi.fn<typeof import("./identity").setProfileIdentity>(),
+}));
 vi.mock("./coreStats", () => ({
   getCachedProfileCoreStats: () => undefined,
-  hasWarmCoreRollup: () => false,
-  buildCoreRollupSnapshot: vi.fn<typeof import("./coreStats").buildCoreRollupSnapshot>(),
-  installCoreRollupSnapshotIfCold:
-    vi.fn<typeof import("./coreStats").installCoreRollupSnapshotIfCold>(),
-  computeProfileCoreStats: vi.fn<typeof import("./coreStats").computeProfileCoreStats>(),
+  computeNativeProfileCoreStats:
+    vi.fn<typeof import("./coreStats").computeNativeProfileCoreStats>(),
 }));
 vi.mock("./tokenStats", () => ({
   getCachedProfileTokenStats: () => undefined,
-  hasWarmTokenRollup: () => false,
-  buildTokenRollupSnapshot: vi.fn<typeof import("./tokenStats").buildTokenRollupSnapshot>(),
-  installTokenRollupSnapshotIfCold:
-    vi.fn<typeof import("./tokenStats").installTokenRollupSnapshotIfCold>(),
-  computeProfileTokenStats: vi.fn<typeof import("./tokenStats").computeProfileTokenStats>(),
+  computeNativeProfileTokenStats:
+    vi.fn<typeof import("./tokenStats").computeNativeProfileTokenStats>(),
 }));
 
 afterEach(() => vi.clearAllMocks());
@@ -30,28 +31,16 @@ describe.each([
   {
     name: "core",
     load: getProfileCoreStats,
-    build: buildCoreRollupSnapshot,
-    compute: computeProfileCoreStats,
+    compute: computeNativeProfileCoreStats,
     snapshot: { offset: 0, firstRowId: 0, lastRowId: 0, accountStats: [], buckets: [] },
   },
   {
     name: "tokens",
     load: getProfileTokenStats,
-    build: buildTokenRollupSnapshot,
-    compute: computeProfileTokenStats,
-    snapshot: {
-      offset: 0,
-      scanTodayIndex: 0,
-      firstRowId: 0,
-      lastRowId: 0,
-      firstExactTs: undefined,
-      activityFirstTs: [],
-      exactTokenProviders: [],
-      historicalBuckets: [],
-      recentSamples: [],
-    },
+    compute: computeNativeProfileTokenStats,
+    snapshot: {} as import("./tokenStats").TokenStatsProjection,
   },
-])("profile $name worker failures", ({ load, build, compute, snapshot }) => {
+])("profile $name worker failures", ({ load, compute, snapshot }) => {
   it("shares a refusal without scanning on the owner and permits a later retry", async () => {
     const pending = Promise.withResolvers<never>();
     vi.mocked(readDatabaseAsync).mockReturnValueOnce(pending.promise);
@@ -64,10 +53,9 @@ describe.each([
       { status: "rejected", reason: error },
     ]);
     expect(readDatabaseAsync).toHaveBeenCalledTimes(1);
-    expect(build).not.toHaveBeenCalled();
     expect(compute).not.toHaveBeenCalled();
 
-    vi.mocked(readDatabaseAsync).mockResolvedValueOnce(snapshot);
+    vi.mocked(readDatabaseAsync).mockResolvedValueOnce(snapshot as never);
     await load({ utcOffsetMinutes: 0 });
     expect(readDatabaseAsync).toHaveBeenCalledTimes(2);
     expect(compute).toHaveBeenCalledTimes(1);

@@ -130,6 +130,17 @@ export async function startRealHost(options: RealHostOptions): Promise<RealHostH
     return pairing;
   };
 
+  // A forced kill releases the port too. Require the launcher's successful
+  // drain before claiming a clean stop or testing a restart.
+  const stop = async () => {
+    const { child } = launch;
+    await stopHeadlessChild(child);
+    if (child.exitCode !== 0) {
+      const reason = child.signalCode ?? child.exitCode ?? "shutdown deadline";
+      throw new Error("Real host did not exit cleanly: " + reason);
+    }
+  };
+
   const handle: RealHostHandle = {
     mode: "real",
     get pid() {
@@ -158,7 +169,7 @@ export async function startRealHost(options: RealHostOptions): Promise<RealHostH
     },
     pair,
     restart: async () => {
-      await stopHeadlessChild(launch.child);
+      await stop();
       await sleep(75);
       launch = await launchHeadlessServer({
         host,
@@ -171,9 +182,7 @@ export async function startRealHost(options: RealHostOptions): Promise<RealHostH
       });
       await pair();
     },
-    stop: async () => {
-      await stopHeadlessChild(launch.child);
-    },
+    stop,
   };
 
   try {

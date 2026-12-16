@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { chmodSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { EventEmitter } from "node:events";
 import { tmpdir } from "node:os";
@@ -8,6 +9,9 @@ import * as sshBootstrap from "@/shared/sshBootstrap";
 import { SshConnectionManager, type SshConnectionManagerOptions } from "./SshConnectionManager";
 import { isSshOperationAbortError } from "./sshEnvironmentController";
 import type { SshRuntimeBundle } from "./runtimeBundleShared";
+import { tryResolveHostdBinary } from "@/shared/native/hostdBinary";
+
+const nativeHostdAvailable = Boolean(tryResolveHostdBinary());
 
 const tempDirs: string[] = [];
 
@@ -95,7 +99,15 @@ function createManager(overrides: Partial<SshConnectionManagerOptions> = {}): Ma
     manager,
     bundleSignals,
     completeBundle: (hash = "a".repeat(64)) => {
-      resolveBundle({ archivePath: join(root, "runtime.tar.gz"), hash, version: "1.0.0" });
+      const archivePath = join(root, `runtime-${hash}.tar.gz`);
+      const archiveBytes = Buffer.from("fixture SSH runtime archive");
+      writeFileSync(archivePath, archiveBytes);
+      resolveBundle({
+        archivePath,
+        archiveSha256: createHash("sha256").update(archiveBytes).digest("hex"),
+        hash,
+        version: "1.0.0",
+      });
     },
   };
 }
@@ -262,8 +274,8 @@ describe("SSH connection manager lifecycle", () => {
     await fixture.manager.dispose();
   });
 
-  it.skipIf(process.platform === "win32")(
-    "abort during an archive upload kills and joins the owned scp subprocess",
+  it.skipIf(process.platform === "win32" || !nativeHostdAvailable)(
+    "aborting native archive upload kills and joins its scp subprocess",
     async () => {
       const root = mkdtempSync(join(tmpdir(), "poracode-ssh-scp-"));
       tempDirs.push(root);
@@ -273,7 +285,9 @@ describe("SSH connection manager lifecycle", () => {
       chmodSync(fakeScp, 0o755);
       const fixture = createManager({ scpCommand: fakeScp });
       vi.spyOn(sshBootstrap, "bootstrapRemoteRuntime").mockImplementation(async (transport) => {
-        await transport.deliverArchive(".poracode/ssh/uploads/runtime.tar.gz");
+        await transport.deliverArchive(
+          `.poracode/ssh/uploads/${"a".repeat(64)}-1a2f655a-e274-4213-9a2b-029f29062fd7.tar.gz`,
+        );
         return {
           remotePort: 49153,
           reusedOwner: false,
@@ -287,6 +301,51 @@ describe("SSH connection manager lifecycle", () => {
         await expect(connecting).rejects.toSatisfy(isSshOperationAbortError);
         expect(() => process.kill(pid, 0)).toThrow(/ESRCH/);
       });
+    },
+  );
+
+  it.skipIf(process.platform === "win32" || !nativeHostdAvailable)(
+    "executes bootstrap scripts through native hostd and preserves argument boundaries",
+    async () => {
+      const root = mkdtempSync(join(tmpdir(), "poracode-ssh-script-"));
+      tempDirs.push(root);
+      const fakeSsh = join(root, "fake-ssh.sh");
+      writeFileSync(
+        fakeSsh,
+        '#!/bin/sh\nwhile [ "$#" -gt 0 ]; do\n  if [ "$1" = sh ]; then exec /bin/sh -c "$*"; fi\n  shift\ndone\nexit 90\n',
+        "utf8",
+      );
+      chmodSync(fakeSsh, 0o755);
+      const fixture = createManager({ sshCommand: fakeSsh });
+      const bootstrap = vi
+        .spyOn(sshBootstrap, "bootstrapRemoteRuntime")
+        .mockImplementation(async (transport) => {
+          const stdout = await transport.runScript(
+            'printf \'%s|%s|%s\\n\' "$1" "$2" "$3"',
+            ["argument with spaces", "; not shell syntax", "single'quote"],
+            5_000,
+          );
+          expect(stdout).toBe("argument with spaces|; not shell syntax|single'quote\n");
+          return {
+            remotePort: 49153,
+            reusedOwner: false,
+            ownerRuntimeHash: "a".repeat(64),
+            ownerAppVersion: "1.0.0",
+          };
+        });
+      vi.spyOn(
+        fixture.manager as unknown as {
+          openTunnel(connection: SshConnectionConfig): Promise<never>;
+        },
+        "openTunnel",
+      ).mockResolvedValue(fakeTunnelChild() as never);
+
+      const connecting = fixture.manager.connect({ connection: connection() });
+      await vi.waitFor(() => expect(fixture.bundleSignals).toHaveLength(1));
+      fixture.completeBundle();
+      await expect(connecting).resolves.toMatchObject({ remotePort: 49153 });
+      expect(bootstrap).toHaveBeenCalledOnce();
+      await fixture.manager.dispose();
     },
   );
 
@@ -319,7 +378,7 @@ describe("SSH connection manager lifecycle", () => {
     await expect(fixture.manager.dispose()).resolves.toBeUndefined();
   });
 
-  it.skipIf(process.platform === "win32")(
+  it.skipIf(process.platform === "win32" || !nativeHostdAvailable)(
     "abort during a remote script kills and joins the owned subprocess",
     async () => {
       const root = mkdtempSync(join(tmpdir(), "poracode-ssh-child-"));

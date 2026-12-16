@@ -7,9 +7,11 @@ import {
   createClosedDatabaseTemplate,
   type ClosedDatabaseTemplate,
 } from "./migratedDatabase.testFixtures";
-import { dbGetThread, dbUpsertProject, dbUpsertThread } from "./projectsThreads";
-import { dbSyncChanges } from "./sync";
-import { dbReadCatalogThreadPhase1, dbReadCatalogThreadPhase2 } from "./catalogReads";
+import { dbGetThread } from "./projectsThreads.testFixtures";
+import { dbUpsertThread } from "./threadWrites.testFixtures";
+import { dbUpsertProject } from "./projectWrites.testFixtures";
+import { dbSyncChanges } from "./sync.testFixtures";
+import { dbReadCatalogThreadPhase1, dbReadCatalogThreadPhase2 } from "./catalogReads.testFixtures";
 import { nativeBindingEnv, sqliteAvailable, testThread } from "./runtimeItems.testFixtures";
 
 describe.skipIf(!sqliteAvailable)("thread failure explanations", () => {

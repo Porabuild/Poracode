@@ -1,3 +1,4 @@
+import type { NativeRuntimeEpoch } from "./nativeRuntimeEpoch";
 import type { RuntimeEvent } from "@/shared/contracts";
 import type { RuntimePersistenceSample } from "@/shared/diagnostics/runtimePersistenceSample";
 import type {
@@ -31,8 +32,9 @@ import type { RuntimeAdmissionCost } from "./runtimeAdmissionReservations";
 import { RuntimeFenceControl, contaminationError } from "./runtimePersistenceFenceControl";
 import { classifyStorageError } from "./runtimePersistenceClassification";
 import { RuntimeDurableGapCoordinator } from "./runtimeDurableGapCoordinator";
-import type { RuntimeHistoryNoticeLookup } from "./runtimeHistoryNotice";
+import type { RuntimeHistoryNoticeLookup, PostGapAcknowledgement } from "./runtimeHistoryNotice";
 import type { RuntimeDurableGapDatabase } from "./runtimeDurableGap";
+import type { EvidenceReads } from "./runtimeGapBinding";
 import { RuntimePersistenceHealth } from "./runtimePersistenceHealth";
 import { RuntimeScratchReadError } from "./runtimeWriteQueueSpill";
 import {
@@ -169,6 +171,11 @@ export interface RuntimeControlWriteResult {
   error?: unknown;
 }
 
+export interface NativeRebaseEvidence {
+  currentEpoch: number | null;
+  gap: { episodeId: string | null; refusedEvents: number; refusedBytes: number } | null;
+}
+
 /**
  * Synchronous mutation-callback contract. `NotPromise` collapses a
  * promise-returning callback to `never`, so an `async` callback (or any
@@ -202,6 +209,7 @@ export class RuntimePersistenceController {
   private timer: ReturnType<typeof setTimeout> | undefined;
   private immediate: ReturnType<typeof setImmediate> | undefined;
   private asyncFlushInFlight = false;
+  private readonly nativeMutations = new Set<Promise<unknown>>();
   private readonly asyncChunkThreadsInFlight = new Set<string>();
   private readonly admission: RuntimePersistenceAdmission;
   private readonly durableGap: RuntimeDurableGapCoordinator;
@@ -266,11 +274,15 @@ export class RuntimePersistenceController {
         pendingEvents: (threadId) => this.queue.pendingEvents(threadId),
         pendingBytes: (threadId) => this.queue.pendingLogicalBytes(threadId),
         setPin: (threadId, through) => this.queue.setPin(threadId, through),
-        flushChunk: (threadId, through) =>
-          this.queue.flushThreadThrough(threadId, through, this.options.fenceFlushChunk),
+        flushChunk: (threadId, through) => {
+          if (this.durableGap.managed && this.queue.hasPending(threadId))
+            throw new RuntimePersistenceBusyError(threadId, "fence", 100);
+          return this.queue.flushThreadThrough(threadId, through, this.options.fenceFlushChunk);
+        },
         flushChunkAsync: async (threadId, through) => {
           const asyncWriters = this.options.resolveAsyncWriters?.();
           if (!asyncWriters) {
+            if (this.durableGap.managed) throw new Error("Native runtime writer unavailable.");
             while (this.queue.hasAsyncWriteInFlight(threadId)) {
               await this.queue.waitForAsyncWriteInFlight(threadId);
             }
@@ -364,8 +376,8 @@ export class RuntimePersistenceController {
    * SQLite handle changes: it is a read-only bind (singleton epoch row), never
    * an arm, so pure reads keep zero schema side effects.
    */
-  bindDurableGapForConnection(sqlite: RuntimeDurableGapDatabase): void {
-    this.durableGap.bindForConnection(sqlite);
+  bindDurableGapForConnection(sqlite: RuntimeDurableGapDatabase, evidence?: EvidenceReads): void {
+    this.durableGap.bindForConnection(sqlite, evidence);
   }
 
   /**
@@ -374,8 +386,11 @@ export class RuntimePersistenceController {
    * typed degraded state and leaves the boot unarmed; it never throws, and
    * every canonical batch is then refused `degraded` until a later retry arms.
    */
-  attachDurableGapForConnection(sqlite: RuntimeDurableGapDatabase): void {
-    this.durableGap.attachAndArm(sqlite);
+  attachDurableGapForConnection(
+    sqlite: RuntimeDurableGapDatabase,
+    native?: NativeRuntimeEpoch,
+  ): void {
+    this.durableGap.attachAndArm(sqlite, native);
   }
 
   /**
@@ -394,6 +409,10 @@ export class RuntimePersistenceController {
    * `closeDatabase` custody) when evidence is unwritten or the reserve
    * overflowed, so no false clean close is possible.
    */
+  finalizeNativeGapClose(): Promise<void> {
+    return this.durableGap.closeNative();
+  }
+
   finalizeDurableGapClose(): void {
     this.durableGap.flushPendingGaps();
     this.durableGap.disarmAfterCleanClose();
@@ -403,6 +422,7 @@ export class RuntimePersistenceController {
   forgetDurableGapThread(threadId: string): void {
     // A reused thread id must not inherit the deleted thread's in-memory
     // contamination or durable resolution cache.
+    this.durableGap.forgetTouch(threadId);
     this.admission.clearContaminationForRebase(threadId, 0);
     this.durableGap.forgetThread(threadId);
   }
@@ -609,6 +629,10 @@ export class RuntimePersistenceController {
     return result;
   }
 
+  drainControlOperations(key?: string): Promise<void> {
+    return this.fenceControl.drainControlOperations(key);
+  }
+
   pendingControlOperations(): number {
     return this.fenceControl.pendingControlOperations();
   }
@@ -664,6 +688,17 @@ export class RuntimePersistenceController {
       this.health.maybeRecoverFromRefusing();
       this.health.evaluateWatermarks();
       return { kind: "committed", persistSeq: this.queue.committedThrough(threadId) };
+    }
+    if (this.durableGap.managed) {
+      this.scheduleImmediateFlush();
+      return {
+        kind: "degraded",
+        persistSeq: this.queue.committedThrough(threadId),
+        pendingEvents: this.queue.pendingEvents(threadId),
+        pendingBytes: this.queue.pendingBytes(threadId),
+        errorClass: "retryable",
+        error: new RuntimePersistenceBusyError(threadId, "fence", 100),
+      };
     }
     const started = this.options.now();
     const outcome = this.queue.flushThread(threadId);
@@ -800,7 +835,7 @@ export class RuntimePersistenceController {
    * B1 GUI durable-gap acknowledgement. Runs under the per-thread mutation
    * gate (ordering against fences/truncates/rebases) and the caller's
    * supervisor dispatch lock; the episode precondition and the
-   * delete+notice transaction are one synchronous SQL step. Only an `applied`
+   * delete+notice transaction share one commit. Only an `applied`
    * result supersedes the accepted-but-uncommitted prefix — its count was
    * folded into the durable notice before the discard, and no committed
    * transcript row is ever touched.
@@ -808,7 +843,26 @@ export class RuntimePersistenceController {
   acknowledgeThreadRuntimeGap(
     threadId: string,
     token: string,
+    post?: PostGapAcknowledgement,
   ): Promise<RuntimeHistoryGapAcknowledgeResult> {
+    if (post)
+      return this.withNativeRebase(
+        threadId,
+        "acknowledge",
+        () =>
+          this.durableGap.acknowledgeNative(
+            threadId,
+            token,
+            {
+              events: this.queue.pendingEvents(threadId),
+              bytes: this.queue.pendingLogicalBytes(threadId),
+            },
+            post,
+          ),
+        (result) => result.outcome === "applied",
+      );
+    if (this.durableGap.managed)
+      return Promise.reject(new Error("Managed acknowledgement requires the native writer."));
     return this.runThreadMutation(threadId, "acknowledge", () => {
       // Counted at the gate, in the same synchronous turn as the transaction:
       // a concurrent flush that committed part of the prefix before the gate
@@ -890,16 +944,7 @@ export class RuntimePersistenceController {
     while (this.queue.hasAsyncWriteInFlight(threadId)) {
       await this.queue.waitForAsyncWriteInFlight(threadId);
     }
-    if (kind === "truncate") {
-      const currentContamination = this.admission.getContamination(threadId);
-      if (currentContamination) {
-        throw contaminationError(
-          threadId,
-          currentContamination,
-          this.health.currentRetryDelayMs("storage"),
-        );
-      }
-    }
+    if (kind === "truncate") this.assertCleanForTruncate(threadId);
     const value = requireSynchronousMutationResult(operation());
     if (kind === "delete" || kind === "reset" || kind === "replace") {
       this.supersedePendingPrefix(threadId);
@@ -907,6 +952,103 @@ export class RuntimePersistenceController {
       this.options.onAuthoritativeHistoryChanged?.(threadId);
     }
     return value;
+  }
+
+  private assertCleanForTruncate(threadId: string): void {
+    const contamination = this.admission.getContamination(threadId);
+    if (contamination) {
+      throw contaminationError(threadId, contamination, this.health.currentRetryDelayMs("storage"));
+    }
+  }
+
+  /** Post only once the previous writer has settled. Keep fresh admissions
+   * separate from the prefix the transaction actually supersedes. */
+  runNativeRebase<T>(
+    threadId: string,
+    kind: "reset" | "replace" | "delete",
+    post: (evidence: NativeRebaseEvidence) => Promise<T>,
+  ): Promise<T> {
+    return this.withNativeRebase(
+      threadId,
+      kind,
+      () => {
+        const resolution = this.durableGap.resolve(threadId);
+        if (resolution.kind === "error") throw resolution.error;
+        const gap =
+          resolution.kind === "exact"
+            ? {
+                episodeId: resolution.episodeId,
+                refusedEvents: resolution.refusedEvents,
+                refusedBytes: resolution.refusedBytes,
+              }
+            : null;
+        return post({ currentEpoch: this.durableGapRebaseEpoch(), gap });
+      },
+      () => true,
+    );
+  }
+
+  private withNativeRebase<T>(
+    threadId: string,
+    kind: "reset" | "replace" | "delete" | "acknowledge",
+    post: () => Promise<T>,
+    isApplied: (result: T) => boolean,
+  ): Promise<T> {
+    const operation = this.fenceControl.runMutation(threadId, kind, async () => {
+      if ((kind === "replace" || kind === "reset") && !this.admission.getContamination(threadId))
+        await this.fenceControl.flushPrefix(threadId);
+      // Each wait can allow the other writer to post again. Freeze the
+      // prefix only once both counters and persisted events are stable.
+      for (;;) {
+        const receipt = this.durableGap.pendingReceipt(threadId);
+        if (receipt) await receipt;
+        else if (this.queue.hasAsyncWriteInFlight(threadId))
+          await this.queue.waitForAsyncWriteInFlight(threadId);
+        else break;
+      }
+      const unchanged = this.admission.captureGap(threadId);
+      const finish = this.queue.beginRebase(threadId);
+      let applied = false;
+      try {
+        const result = await post();
+        applied = isApplied(result);
+        return result;
+      } finally {
+        const discarded = finish(applied);
+        if (applied) {
+          const preserve = !unchanged();
+          this.admission.clearContaminationForRebase(threadId, discarded, preserve);
+          if (!preserve && kind !== "acknowledge") this.durableGap.forgetThread(threadId);
+          this.options.onAuthoritativeHistoryChanged?.(threadId);
+        }
+      }
+    });
+    return this.trackNativeMutation(operation);
+  }
+
+  private trackNativeMutation<T>(operation: Promise<T>): Promise<T> {
+    this.nativeMutations.add(operation);
+    const release = () => {
+      this.nativeMutations.delete(operation);
+    };
+    void operation.then(release, release);
+    return operation;
+  }
+
+  /** A truncate never supersedes the pending prefix. Keep readers behind
+   * the gate until the writer acknowledges the transaction. */
+  runNativeTruncate<T>(threadId: string, post: () => Promise<T>): Promise<T> {
+    const operation = this.fenceControl.runMutation(threadId, "truncate", async () => {
+      await this.fenceControl.flushPrefix(threadId);
+      while (this.queue.hasAsyncWriteInFlight(threadId)) {
+        await this.queue.waitForAsyncWriteInFlight(threadId);
+      }
+      this.assertCleanForTruncate(threadId);
+      const receipt = await post();
+      this.options.onAuthoritativeHistoryChanged?.(threadId);
+      return receipt;
+    });
+    return this.trackNativeMutation(operation);
   }
 
   /**
@@ -1011,28 +1153,33 @@ export class RuntimePersistenceController {
     };
   }
 
-  /**
-   * Stop admission, cancel active fences (readers settle `cancelled`), drain
-   * oldest-first within the deadline, and report the outcome. Synchronous
-   * writes only; a failure ends the attempt immediately so the caller can
-   * preserve custody.
-   */
-  shutdown(deadlineMs: number = this.options.shutdownDrainMs): RuntimeShutdownReport {
+  private beginShutdown(): number {
     this.health.setAdmissionClosed();
     this.stopTimers();
     this.fenceControl.cancelActiveFences();
-    const started = this.options.now();
+    return this.options.now();
+  }
+
+  private shutdownBudget(started: number, deadlineMs: number) {
+    const elapsed = this.options.now() - started;
+    if (elapsed >= deadlineMs) return null;
+    return {
+      maxThreads: 16,
+      maxBytes: 16 * 1024 * 1024,
+      maxMs: Math.min(Math.max(1, deadlineMs - elapsed), 50),
+      now: this.options.now,
+    };
+  }
+
+  /** Direct SQLite owners and the final close hook run synchronously. */
+  shutdown(deadlineMs: number = this.options.shutdownDrainMs): RuntimeShutdownReport {
+    const started = this.beginShutdown();
+    if (this.durableGap.managed) return this.finishShutdown(this.health.getLastErrorClass());
     let errorClass = this.health.getLastErrorClass();
     while (this.queue.hasPending()) {
-      const elapsed = this.options.now() - started;
-      if (elapsed >= deadlineMs) break;
-      const remaining = Math.max(1, deadlineMs - elapsed);
-      const result = this.queue.flushBudgeted({
-        maxThreads: 16,
-        maxBytes: 16 * 1024 * 1024,
-        maxMs: Math.min(remaining, 50),
-        now: this.options.now,
-      });
+      const budget = this.shutdownBudget(started, deadlineMs);
+      if (!budget) break;
+      const result = this.queue.flushBudgeted(budget);
       this.recordBudgetedResult(result, false);
       if (result.failure) {
         errorClass = classifyStorageError(result.failure.error);
@@ -1040,6 +1187,35 @@ export class RuntimePersistenceController {
       }
       if (result.flushedThreads === 0) break;
     }
+    return this.finishShutdown(errorClass);
+  }
+
+  /** Keep the native owner until it acknowledges even the last partial
+   * batch. The budget limits new batches, never an outstanding receipt. */
+  async shutdownNative(
+    deadlineMs: number = this.options.shutdownDrainMs,
+  ): Promise<RuntimeShutdownReport> {
+    const writers = this.options.resolveAsyncWriters?.();
+    if (!writers) throw new Error("Native runtime writer unavailable during shutdown.");
+    const started = this.beginShutdown();
+    await Promise.allSettled(this.nativeMutations);
+    await this.waitForAsyncWrites();
+    let errorClass = this.health.getLastErrorClass();
+    while (this.queue.hasPending()) {
+      const budget = this.shutdownBudget(started, deadlineMs);
+      if (!budget) break;
+      const result = await this.queue.flushBudgetedAsync(budget, writers);
+      this.recordBudgetedResult(result, false);
+      if (result.failure) {
+        errorClass = classifyStorageError(result.failure.error);
+        break;
+      }
+      if (result.flushedThreads === 0) break;
+    }
+    return this.finishShutdown(errorClass);
+  }
+
+  private finishShutdown(errorClass: RuntimeStorageErrorClass | null): RuntimeShutdownReport {
     if (!this.queue.hasPending()) {
       const drained: RuntimeShutdownReport = {
         kind: "drained",
@@ -1324,6 +1500,12 @@ export class RuntimePersistenceController {
       this.queue.spillQueuedText(scope === "thread" ? threadId : undefined, byteDeficit)
     )
       return true;
+    // The synchronous caller can free resident bytes by spilling, but a
+    // managed commit must keep custody until the native writer replies.
+    if (this.durableGap.managed) {
+      if (!this.asyncFlushInFlight) this.scheduleImmediateFlush();
+      return false;
+    }
     const threadIds =
       scope === "thread" && threadId !== undefined ? [threadId] : this.queue.pendingThreadIds();
     for (const id of threadIds) {
@@ -1355,6 +1537,7 @@ export class RuntimePersistenceController {
    * Bounded per call; the admission and flush cycles that call it continue.
    */
   private relieveAgedBacklog(): void {
+    if (this.durableGap.managed) return;
     const pauseAgeMs = this.queue.getBounds().maxPendingAgeMs / 2;
     const started = this.options.now();
     while (this.options.now() - started < AGED_RELIEF_MAX_MS) {

@@ -8,6 +8,7 @@ const readAgentCommandOutputMock = vi.hoisted(() =>
 const resolveAgentBinaryPathMock = vi.hoisted(() =>
   vi.fn<typeof import("./binaryResolver").resolveAgentBinaryPath>(),
 );
+const publicRegistryRequestMock = vi.hoisted(() => vi.fn<(...args: unknown[]) => unknown>());
 
 vi.mock("./base", async (importOriginal) => {
   const actual = await importOriginal<typeof import("./base")>();
@@ -18,6 +19,39 @@ vi.mock("./binaryResolver", async (importOriginal) => {
   const actual = await importOriginal<typeof import("./binaryResolver")>();
   return { ...actual, resolveAgentBinaryPath: resolveAgentBinaryPathMock };
 });
+
+vi.mock("./publicRegistryTransport", () => ({
+  fetchPublicRegistry: async (request: {
+    source: string;
+    target?: string;
+    url?: string;
+  }): Promise<{ status: number; body: Buffer }> => {
+    publicRegistryRequestMock(request);
+    const target = request.target ? encodeURIComponent(request.target) : "";
+    const url =
+      request.source === "agent-version"
+        ? request.url
+        : request.source === "homebrew-cask"
+          ? `https://raw.githubusercontent.com/Homebrew/homebrew-cask/HEAD/Casks/${request.target?.[0]?.toLowerCase()}/${target}.rb`
+          : request.source === "homebrew-formula"
+            ? `https://formulae.brew.sh/api/formula/${target}.json`
+            : request.source === "npm-versions"
+              ? `https://registry.npmjs.org/${target}`
+              : `https://registry.npmjs.org/${target}/latest`;
+    const response = await fetch(url!);
+    const shaped = response as Response & {
+      json?: () => Promise<unknown>;
+      text?: () => Promise<string>;
+    };
+    const body =
+      typeof shaped.arrayBuffer === "function"
+        ? Buffer.from(await shaped.arrayBuffer())
+        : typeof shaped.json === "function"
+          ? Buffer.from(JSON.stringify(await shaped.json()) ?? "null")
+          : Buffer.from((await shaped.text?.()) ?? "");
+    return { status: response.status ?? (response.ok ? 200 : 500), body };
+  },
+}));
 
 import {
   clearLatestVersionCache,
@@ -1187,11 +1221,10 @@ describe("getLatestSupportedNpmPackageVersion", () => {
     const result = await getLatestSupportedNpmPackageVersion(cursorSdkQuery);
 
     expect(result).toEqual({ version: "1.0.31", source: "npm" });
-    const [url, init] = fetchSpy.mock.calls[0] as [string, RequestInit];
-    expect(url).toBe("https://registry.npmjs.org/%40cursor%2Fsdk");
-    expect((init.headers as Record<string, string>).accept).toBe(
-      "application/vnd.npm.install-v1+json",
-    );
+    expect(publicRegistryRequestMock).toHaveBeenLastCalledWith({
+      source: "npm-versions",
+      target: "@cursor/sdk",
+    });
   });
 
   it("stays inside the window when a newer unsupported major is published", async () => {

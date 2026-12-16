@@ -1,9 +1,9 @@
+import { stageTestHookBinary } from "@/supervisor/agents/plugin/testHookBinary.testFixtures";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
-import { copilotIntentFor } from "./intentMap";
 import {
   COPILOT_HOOK_EVENTS,
   GLOBAL_HOOK_DIR_NAME,
@@ -36,28 +36,7 @@ afterEach(async () => {
   }
 });
 
-describe("copilotIntentFor", () => {
-  const expected: Record<(typeof COPILOT_HOOK_EVENTS)[number], string> = {
-    sessionStart: "session.started",
-    userPromptSubmitted: "session.turn_started",
-    preToolUse: "session.turn_started",
-    postToolUse: "session.turn_started",
-    errorOccurred: "session.turn_errored",
-    sessionEnd: "session.turn_finished",
-  };
-
-  it("maps every Copilot CLI hook event to a universal intent", () => {
-    for (const event of COPILOT_HOOK_EVENTS) {
-      expect(copilotIntentFor(event)).toBe(expected[event]);
-    }
-  });
-
-  it("returns undefined for unknown events", () => {
-    expect(copilotIntentFor("agentStop")).toBeUndefined();
-    expect(copilotIntentFor("unknown")).toBeUndefined();
-    expect(copilotIntentFor("")).toBeUndefined();
-  });
-});
+stageTestHookBinary();
 
 describe("renderCopilotHookConfig", () => {
   it("emits Copilot CLI v1 schema with all 6 events", () => {

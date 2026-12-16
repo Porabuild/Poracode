@@ -1,9 +1,6 @@
-import { execFile } from "node:child_process";
-import { promisify } from "node:util";
 import { coalesceByKey } from "@/shared/coalesce";
+import { runNativeCommand } from "@/shared/native/runNativeCommand";
 import { windowsPowershellPath } from "./windowsPowershell";
-
-const execFileAsync = promisify(execFile);
 
 /**
  * Reads the Claude Code OAuth credential blob from the Windows Credential
@@ -104,10 +101,10 @@ export async function readClaudeCredentialsFromWindowsVault(): Promise<string | 
   const powershell = windowsPowershellPath();
   try {
     const encoded = Buffer.from(PS_SCRIPT, "utf16le").toString("base64");
-    const { stdout } = await execFileAsync(
+    const { stdout } = await runNativeCommand(
       powershell,
       ["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-EncodedCommand", encoded],
-      { timeout: 6_000, windowsHide: true, maxBuffer: 1024 * 1024 },
+      { timeout: 6_000, maxBuffer: 1024 * 1024 },
     );
     const out = stdout.trim();
     return out.length > 0 ? out : undefined;
@@ -121,12 +118,11 @@ export async function readWindowsCredentialTarget(targetName: string): Promise<s
   const powershell = windowsPowershellPath();
   try {
     const encoded = Buffer.from(PS_READ_TARGET_SCRIPT, "utf16le").toString("base64");
-    const { stdout } = await execFileAsync(
+    const { stdout } = await runNativeCommand(
       powershell,
       ["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-EncodedCommand", encoded],
       {
         timeout: 6_000,
-        windowsHide: true,
         maxBuffer: 1024 * 1024,
         env: { ...process.env, PORACODE_CRED_TARGET: targetName },
       },
@@ -187,12 +183,11 @@ async function queryWindowsCredentialTargetExists(target: string): Promise<boole
   const powershell = windowsPowershellPath();
   try {
     const encoded = Buffer.from(PS_TARGET_EXISTS_SCRIPT, "utf16le").toString("base64");
-    const { stdout } = await execFileAsync(
+    const { stdout } = await runNativeCommand(
       powershell,
       ["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-EncodedCommand", encoded],
       {
         timeout: 6_000,
-        windowsHide: true,
         maxBuffer: 64 * 1024,
         env: { ...process.env, PORACODE_CRED_TARGET: target },
       },

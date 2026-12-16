@@ -2,8 +2,11 @@ import { homedir } from "node:os";
 import { join } from "node:path";
 import { afterAll, beforeEach, describe, expect, it, vi } from "vitest";
 
-const execFileAsyncMock = vi.hoisted(() =>
-  vi.fn<(...args: unknown[]) => Promise<{ stdout: string; stderr?: string }>>(),
+const runNativeCommandMock = vi.hoisted(() =>
+  vi.fn<typeof import("@/shared/native/runNativeCommand").runNativeCommand>(),
+);
+const runNativeCommandSyncMock = vi.hoisted(() =>
+  vi.fn<typeof import("@/shared/native/runNativeCommandSync").runNativeCommandSync>(),
 );
 const statSyncMock = vi.hoisted(() =>
   vi.fn<(path: string) => { isFile: () => boolean; mode: number }>(),
@@ -11,7 +14,6 @@ const statSyncMock = vi.hoisted(() =>
 
 vi.mock("node:child_process", async () => {
   const actual = await vi.importActual<typeof import("node:child_process")>("node:child_process");
-  const { promisify } = require("node:util") as typeof import("node:util");
   return {
     ...actual,
     // resolveExecutablePath (sync) goes through spawnSync — pretend `command -v`
@@ -19,11 +21,17 @@ vi.mock("node:child_process", async () => {
     spawnSync: vi.fn<() => { status: number; stdout: string; stderr: string; error: undefined }>(
       () => ({ status: 1, stdout: "", stderr: "", error: undefined }),
     ),
-    execFile: Object.assign(vi.fn(), {
-      [promisify.custom]: execFileAsyncMock,
-    }),
   };
 });
+
+vi.mock("@/shared/native/runNativeCommand", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/shared/native/runNativeCommand")>()),
+  runNativeCommand: runNativeCommandMock,
+}));
+vi.mock("@/shared/native/runNativeCommandSync", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/shared/native/runNativeCommandSync")>()),
+  runNativeCommandSync: runNativeCommandSyncMock,
+}));
 
 vi.mock("node:fs", async () => {
   const actual = await vi.importActual<typeof import("node:fs")>("node:fs");
@@ -54,6 +62,8 @@ describe.skipIf(process.platform === "win32")("POSIX well-known-dir binary fallb
 
   beforeEach(() => {
     vi.clearAllMocks();
+    runNativeCommandMock.mockReset();
+    runNativeCommandSyncMock.mockReset().mockReturnValue({ status: 1, stdout: "", stderr: "" });
     clearExecutablePathCache();
     clearAgentBinaryPathCache();
     process.env.SHELL = "/bin/zsh";
@@ -70,7 +80,7 @@ describe.skipIf(process.platform === "win32")("POSIX well-known-dir binary fallb
   it("finds a binary in ~/.<binary>/bin when command -v misses (async)", async () => {
     mockOnlyOpenCodeInstalled();
     // Login-shell `command -v opencode` resolves to nothing (fish-only PATH).
-    execFileAsyncMock.mockResolvedValue({ stdout: "", stderr: "" });
+    runNativeCommandMock.mockResolvedValue({ stdout: "", stderr: "" });
 
     await expect(resolveExecutablePathAsync("opencode")).resolves.toBe(openCodePath);
   });

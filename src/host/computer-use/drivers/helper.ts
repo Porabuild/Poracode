@@ -290,7 +290,7 @@ export class HelperComputerUseDriver implements ComputerUseDriver {
       signal.throwIfAborted();
       return hello;
     } catch (error) {
-      // A cancelled handshake is not evidence that a fallback should start.
+      // Report cancellation before classifying a handshake failure.
       signal.throwIfAborted();
       throw error;
     }

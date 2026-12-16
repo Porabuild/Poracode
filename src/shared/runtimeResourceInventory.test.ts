@@ -30,17 +30,12 @@ function fixture() {
   const source = join(root, "sources");
   const stage = join(root, "stage");
   const bundled = join(root, "bundled");
-  mkdirSync(join(source, "plugin", "forward-runtime"), { recursive: true });
   mkdirSync(bundled);
-  writeFileSync(
-    join(source, "plugin", "forward-runtime", "poracode-hook-runtime.mjs"),
-    "export {};\n",
-  );
   const add = (kind: string) => {
     const path = join(source, kind, "plugin");
     mkdirSync(path, { recursive: true });
     writeFileSync(join(path, "plugin.json"), JSON.stringify({ name: kind, version: "1" }));
-    writeFileSync(join(path, "forward.mjs"), "export {};\n");
+    writeFileSync(join(path, "hook-spec.json"), "{}\n");
   };
   add("fixture-one");
   const declaration = () => [

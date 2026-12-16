@@ -36,12 +36,25 @@ void test("tarball verification follows host and cross-target overlay manifest p
   const overlay = join(stage, "native-overlay");
   const tarball = join(root, "server.tar.gz");
   try {
+    for (const [name, dir] of [
+      ["chrome-native-host", "chrome-native-host"],
+      ["hook", "wsl-helpers/hook"],
+      ["usage-scanner", "wsl-helpers/usage-scanner"],
+      ["mcp-relay", "wsl-helpers/mcp-relay"],
+      ["git-helper", "wsl-helpers/git-helper"],
+    ]) {
+      const folder = join(stage, "resources", dir);
+      await mkdir(join(folder, "darwin-universal"), { recursive: true });
+      await writeFile(join(folder, "manifest.json"), "{}");
+      await writeFile(join(folder, "darwin-universal", "poracode-" + name), "universal");
+    }
     await Promise.all([
       mkdir(join(stage, "renderer"), { recursive: true }),
       mkdir(join(stage, "resources", "execd", "darwin-arm64"), { recursive: true }),
       mkdir(join(stage, "resources", "execd", "darwin-x64"), { recursive: true }),
       mkdir(join(stage, "resources", "credstore", "darwin-universal"), { recursive: true }),
       mkdir(join(stage, "resources", "hostdb-writer", "darwin-universal"), { recursive: true }),
+      mkdir(join(stage, "resources", "hostd", "darwin-universal"), { recursive: true }),
       mkdir(join(overlay, "better-sqlite3"), { recursive: true }),
     ]);
     await Promise.all([
@@ -58,6 +71,11 @@ void test("tarball verification follows host and cross-target overlay manifest p
         "universal",
       ),
       writeFile(join(stage, "resources", "hostdb-writer", "manifest.json"), "{}"),
+      writeFile(join(stage, "resources", "hostd", "manifest.json"), "{}"),
+      writeFile(
+        join(stage, "resources", "hostd", "darwin-universal", "poracode-hostd"),
+        "universal",
+      ),
       writeFile(
         join(stage, "resources", "hostdb-writer", "darwin-universal", "poracode-hostdb-writer"),
         "universal",
@@ -139,7 +157,13 @@ void test("required members include nested Windows overlay names as /-separated 
       "resources/credstore/manifest.json",
       "resources/credstore/win32-x64/poracode-credstore.exe",
       "resources/hostdb-writer/manifest.json",
+      "resources/hostd/manifest.json",
       "resources/hostdb-writer/win32-x64/poracode-hostdb-writer.exe",
+      "resources/hostd/win32-x64/poracode-hostd.exe",
+      "resources/wsl-helpers/mcp-relay/manifest.json",
+      "resources/wsl-helpers/mcp-relay/win32-x64/poracode-mcp-relay.exe",
+      "resources/wsl-helpers/git-helper/manifest.json",
+      "resources/wsl-helpers/git-helper/win32-x64/poracode-git-helper.exe",
     ]) {
       assert.ok(required.includes(member), `${member} must be required`);
     }

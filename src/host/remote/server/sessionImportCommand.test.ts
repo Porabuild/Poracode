@@ -15,17 +15,27 @@ vi.mock("@/host/db", () => ({
   dbGetThread: (id: string) => db.threads.get(id),
   dbGetThreads: () => [...db.threads.values()],
   dbFlushThreadRuntimeWrites: db.flush,
-  dbUpsertThread: (thread: Thread) => {
-    db.threads.set(thread.id, thread);
-  },
-  dbDeleteThread: (id: string) => {
-    db.threads.delete(id);
-  },
 }));
 vi.mock("@/host/db/sessionImportJournal", () => ({
-  markSessionImportPending: db.markPending,
-  clearPendingSessionImport: db.clearPending,
-  isSessionImportPending: db.isPending,
+  beginSessionImport: async (thread: Thread) => {
+    db.markPending(thread.id, thread.createdAt);
+    db.threads.set(thread.id, thread);
+    return async (action: "abort" | "complete") => {
+      if (action === "abort") db.threads.delete(thread.id);
+      db.clearPending(thread.id);
+    };
+  },
+  inspectSessionImport: async (input: typeof command, id?: string) => {
+    const { matchesImportedSession } = await import("@/shared/contracts/sessionImport");
+    const existing = [...db.threads.values()].find(
+      (row) => row.config && matchesImportedSession(input, row),
+    );
+    return {
+      projectExists: db.projects.has(input.projectId),
+      threadExists: !!id && db.threads.has(id),
+      existing: existing ? { ...existing, pending: db.isPending(existing.id) } : null,
+    };
+  },
 }));
 
 const { importAppSession, importRemoteSession } = await import("./sessionImportCommand");

@@ -18,21 +18,9 @@ import { readFile, stat as statFile } from "node:fs/promises";
 import { dirname, join, posix as posixJoin, resolve } from "node:path";
 import { resolvePoracodePaths } from "@/shared/poracodePaths";
 import { toWslUncPath } from "@/shared/wsl";
-import { resolveNativeNode } from "../../native/runtime";
-import { detectPowerShell } from "../../shellPreference";
-import {
-  markDistroBinaryExecutable,
-  resolveDistroArch,
-  resolveNodeForDistro,
-} from "../../wsl/runtime";
+import { markDistroBinaryExecutable, resolveDistroArch } from "../../wsl/runtime";
 import type { WslStagingService } from "../../wsl/staging/service";
-import {
-  getCachedWslHomeDirectory,
-  resolveExecutablePath,
-  resolveWslHomeDirectoryAsync,
-  type AgentEnvContext,
-  type Awaitable,
-} from "../base";
+import { getCachedWslHomeDirectory, type AgentEnvContext, type Awaitable } from "../base";
 import {
   deployFilesToWslHome,
   resolveWslHelpersDir,
@@ -69,7 +57,7 @@ export const HOOK_SPEC_FILE = "hook-spec.json";
 /** Staged native forwarder filename (without the Windows `.exe` suffix). */
 export const HOOK_BINARY_NAME = "poracode-hook";
 
-export const PLUGIN_ASSET_FILES = ["plugin.json", "forward.mjs", HOOK_SPEC_FILE] as const;
+export const PLUGIN_ASSET_FILES = ["plugin.json", HOOK_SPEC_FILE] as const;
 
 export interface PluginManifest {
   version: string;
@@ -185,16 +173,7 @@ export function quoteHookCommandArg(value: string, target: "native" | "wsl"): st
   return `'${value.replaceAll("'", "'\\''")}'`;
 }
 
-/**
- * Native hook command heads for staged hook wrappers.
- *
- * On Windows, prefer invoking the staged PowerShell wrapper directly. Claude
- * runs hook commands through its own Windows shell layer, and nesting another
- * `cmd.exe /c call ...` can leave the JSON hook payload to be interpreted by
- * an interactive cmd prompt instead of being delivered to the forwarder.
- * Keep the `.cmd` wrapper as the final fallback for machines without either
- * PowerShell 7 or Windows PowerShell.
- */
+/** Native executable invocation for each provider shell. */
 export interface NativeHookCommandHeads {
   /**
    * Generic hook command field used by providers whose hook config exposes a
@@ -203,69 +182,14 @@ export interface NativeHookCommandHeads {
   command: string;
   /**
    * Bash-specific hook command for providers with per-shell config fields
-   * (Copilot). Uses the staged cmd/sh wrapper path.
+   * (Copilot).
    */
   bashCommand: string;
   /**
    * PowerShell-specific hook command for providers with per-shell config
-   * fields. On Windows this targets the staged ps1 wrapper directly.
+   * fields.
    */
   powershellCommand?: string;
-}
-
-export function buildNativeHookCommandHeads(
-  wrapperPath: string,
-  resolvePath: (command: string) => string | undefined = resolveExecutablePath,
-): NativeHookCommandHeads {
-  const bashCommand = quoteHookCommandArg(wrapperPath, "wsl");
-  if (process.platform === "win32") {
-    const ps1Path = join(dirname(wrapperPath), getNativeHookPowerShellWrapperFilename());
-    const powershellCommand = `& ${quotePowerShellSingleQuoted(ps1Path)}`;
-    const detectedShell = detectPowerShell(resolvePath);
-    const shell = detectedShell && quoteHookCommandArg(detectedShell.path, "native");
-    if (shell) {
-      return {
-        command: `${shell} -NoProfile -ExecutionPolicy Bypass -File ${quoteHookCommandArg(ps1Path, "native")}`,
-        bashCommand,
-        powershellCommand,
-      };
-    }
-    return {
-      command: `cmd.exe /d /s /c call ${quoteHookCommandArg(wrapperPath, "native")}`,
-      bashCommand,
-      powershellCommand,
-    };
-  }
-  return { command: quoteHookCommandArg(wrapperPath, "native"), bashCommand };
-}
-
-/** Back-compat convenience for callers that only need the generic command field. */
-export function buildNativeHookCommandHead(
-  wrapperPath: string,
-  resolvePath: (command: string) => string | undefined = resolveExecutablePath,
-): string {
-  return buildNativeHookCommandHeads(wrapperPath, resolvePath).command;
-}
-
-/**
- * Native hook command head that avoids referencing `pwsh.exe` / `powershell.exe`
- * in the command string on Windows.
- *
- * Cursor's hook runner reacts to a `pwsh.exe` token in the configured command
- * by wrapping the host-provided JSON input in a PowerShell here-string
- * pipeline (`@'<json>'@ | & <command>`) — but executes that wrapped script
- * through the shell it found on PATH (sh/bash via Git for Windows on most
- * developer machines), which can't parse PowerShell syntax and aborts with
- * `eval: line 3: syntax error near unexpected token '&'`. Routing through the
- * staged `poracode-hook.cmd` wrapper via `cmd.exe /d /s /c call …` keeps the
- * command pwsh-free and works under both sh and cmd shells. POSIX hosts get
- * the same shape as `buildNativeHookCommandHead`.
- */
-export function buildNativeHookCmdShellCommand(wrapperPath: string): string {
-  if (process.platform === "win32") {
-    return `cmd.exe /d /s /c call ${quoteHookCommandArg(wrapperPath, "native")}`;
-  }
-  return quoteHookCommandArg(wrapperPath, "native");
 }
 
 // ── Staged native hook binary ────────────────────────────────────────────
@@ -290,14 +214,10 @@ export function nativeHookTargetId(
   return undefined;
 }
 
-/**
- * Source binary staged by `scripts/prepare-hook.mjs`, when the current host has
- * one. Resolution is env-driven (`PORACODE_WSL_HELPERS_DIR`), matching every
- * other native helper; tests and dev hosts without a staged binary fall back
- * to the Node forwarder.
- */
+/** Packaged hosts supply the helper root. A source checkout uses its own staged build. */
 export function resolveStagedHookBinarySource(): string | undefined {
-  const helpersDir = resolveWslHelpersDir();
+  const helpersDir =
+    resolveWslHelpersDir() ?? resolve(__dirname, "../../../../resources/wsl-helpers");
   const targetId = nativeHookTargetId();
   if (!helpersDir || !targetId) return undefined;
   const path = join(helpersDir, "hook", targetId, getNativeHookBinaryFilename());
@@ -311,7 +231,7 @@ export function getNativeHookBinaryPath(pluginDir: string): string {
 /**
  * Copy the staged forwarder next to `hook-spec.json` in a plugin dir. Returns
  * the command target, or `undefined` when no staged binary exists for this
- * host so the caller keeps the Node wrapper path.
+ * host. Installers report the failure without changing hook commands.
  */
 export function stageNativeHookBinary(pluginDir: string): string | undefined {
   const source = resolveStagedHookBinarySource();
@@ -352,19 +272,17 @@ export function buildNativeHookBinaryCommandHeads(binaryPath: string): NativeHoo
   return { command: quoteHookCommandArg(binaryPath, "native"), bashCommand };
 }
 
-/** True when a staged plugin dir carries either native hook launcher. */
-export function hasNativeHookCommand(pluginDir: string): boolean {
-  return (
-    existsSync(join(pluginDir, getNativeHookWrapperFilename())) ||
-    existsSync(getNativeHookBinaryPath(pluginDir))
+/** A legacy script-only installation must be restaged on upgrade. */
+export async function hasStagedHookCommand(
+  io: StagedPluginIo,
+  dir: string,
+  target: "native" | "wsl",
+): Promise<boolean> {
+  return io.pathExists(
+    io.joinPath(dir, target === "native" ? getNativeHookBinaryFilename() : HOOK_BINARY_NAME),
   );
 }
 
-/**
- * Stage the native forwarder into a WSL distro and return its Linux path.
- * `undefined` keeps the existing absolute-node `forward.mjs` command, which
- * stays correct on distros where no linux helper has been staged.
- */
 export async function stageWslHookBinary(
   distro: string,
   kind: string,
@@ -536,233 +454,13 @@ export function warnIfPluginManifestMissing(kind: string, version: string, devHi
   console.warn(message);
 }
 
-// ── Native hook wrapper ──────────────────────────────────────────────────
-
-/**
- * Filename of the per-plugin native hook wrapper. The wrapper sits next
- * to `forward.mjs` in the plugin staging dir and runs `forward.mjs` under
- * poracode's bundled Electron Node via `ELECTRON_RUN_AS_NODE=1`. On
- * Windows we write a `.cmd` because cmd.exe doesn't accept inline
- * `VAR=val` prefixes; everywhere else we write a POSIX `.sh`.
- */
-export function getNativeHookWrapperFilename(): string {
-  return process.platform === "win32" ? "poracode-hook.cmd" : "poracode-hook.sh";
-}
-
-function getNativeHookPowerShellWrapperFilename(): string {
-  return "poracode-hook.ps1";
-}
-
-/**
- * Render the wrapper script body. Two shapes:
- *
- *   - When `nodePath` is provided, the wrapper invokes that bare Node
- *     binary directly — fastest path (~30–50 ms cold) and what we always
- *     prefer.
- *   - Otherwise it falls back to running poracode's bundled Electron
- *     binary with `ELECTRON_RUN_AS_NODE=1`, which still produces a
- *     working Node runtime but pays a ~150 ms startup tax per spawn.
- *
- * `electronPath` is baked in absolute (typically `process.execPath`) so
- * the wrapper doesn't depend on PATH or env-var inheritance. `forward.mjs`
- * is resolved relative to the wrapper at runtime — keeps the wrapper
- * portable if the staging dir is relocated.
- */
-export interface RenderNativeHookWrapperOptions {
-  /** poracode's bundled Electron binary, used as the fallback runtime. */
-  electronPath: string;
-  /** Absolute path to a usable native Node binary (preferred runtime). */
-  nodePath?: string;
-}
-
 function quotePowerShellSingleQuoted(value: string): string {
   return `'${value.replaceAll("'", "''")}'`;
-}
-
-export function renderNativeHookPowerShellWrapper(opts: RenderNativeHookWrapperOptions): string {
-  const useElectron = !opts.nodePath;
-  const bin = opts.nodePath ?? opts.electronPath;
-  return [
-    "$ErrorActionPreference = 'Stop'",
-    ...(useElectron ? ["$env:ELECTRON_RUN_AS_NODE = '1'"] : []),
-    `$forward = Join-Path $PSScriptRoot 'forward.mjs'`,
-    `& ${quotePowerShellSingleQuoted(bin)} $forward @args`,
-    "exit $LASTEXITCODE",
-    "",
-  ].join("\r\n");
-}
-
-export function renderNativeHookWrapper(opts: RenderNativeHookWrapperOptions): string {
-  const useElectron = !opts.nodePath;
-  const bin = opts.nodePath ?? opts.electronPath;
-  if (process.platform === "win32") {
-    const safe = bin.replaceAll('"', '""');
-    const ps1 = getNativeHookPowerShellWrapperFilename();
-    const lines = [
-      "@echo off",
-      "setlocal",
-      "where pwsh.exe >nul 2>nul",
-      "if not errorlevel 1 (",
-      `  pwsh.exe -NoProfile -ExecutionPolicy Bypass -File "%~dp0${ps1}" %*`,
-      "  exit /b %errorlevel%",
-      ")",
-      "where powershell.exe >nul 2>nul",
-      "if not errorlevel 1 (",
-      `  powershell.exe -NoProfile -ExecutionPolicy Bypass -File "%~dp0${ps1}" %*`,
-      "  exit /b %errorlevel%",
-      ")",
-    ];
-    if (useElectron) lines.push("set ELECTRON_RUN_AS_NODE=1");
-    lines.push(`"${safe}" "%~dp0forward.mjs" %*`, "");
-    return lines.join("\r\n");
-  }
-  const safe = bin.replaceAll("'", "'\\''");
-  const envPrefix = useElectron ? "env ELECTRON_RUN_AS_NODE=1 " : "";
-  return [
-    "#!/bin/sh",
-    'dir=$(dirname "$0")',
-    `exec ${envPrefix}'${safe}' "$dir/forward.mjs" "$@"`,
-    "",
-  ].join("\n");
-}
-
-/**
- * Write the native hook wrapper into `pluginDir` next to `forward.mjs`.
- * Chmods to 0755 on POSIX. Returns the absolute path to the wrapper
- * (suitable for use as a hook command in agent settings).
- *
- * `nodePath`, when provided, makes the wrapper exec a bare Node binary
- * instead of `ELECTRON_RUN_AS_NODE=1` — preferred path because it shaves
- * ~100–200 ms off every hook spawn (smaller binary, no Chromium init).
- *
- * `electronPath` overrides `process.execPath` for the fallback case. Useful
- * for tests and for the rare case where the supervisor itself is running
- * under bare Node (e.g. `pnpm tsx`) instead of inside the Electron
- * binary; production callers should leave it undefined.
- */
-export interface WriteNativeHookWrapperOptions {
-  electronPath?: string;
-  nodePath?: string;
-}
-
-export function writeNativeHookWrapper(
-  pluginDir: string,
-  options?: WriteNativeHookWrapperOptions,
-): string {
-  const filename = getNativeHookWrapperFilename();
-  const target = join(pluginDir, filename);
-  const body = renderNativeHookWrapper({
-    electronPath: options?.electronPath ?? process.execPath,
-    ...(options?.nodePath ? { nodePath: options.nodePath } : {}),
-  });
-  mkdirSync(pluginDir, { recursive: true });
-  let needsWrite = true;
-  try {
-    needsWrite = readFileSync(target, "utf8") !== body;
-  } catch {
-    // File missing or unreadable — fall through to writeFileSync below.
-  }
-  if (needsWrite) writeFileSync(target, body, "utf8");
-  if (process.platform === "win32") {
-    const psTarget = join(pluginDir, getNativeHookPowerShellWrapperFilename());
-    const psBody = renderNativeHookPowerShellWrapper({
-      electronPath: options?.electronPath ?? process.execPath,
-      ...(options?.nodePath ? { nodePath: options.nodePath } : {}),
-    });
-    let needsPowerShellWrite = true;
-    try {
-      needsPowerShellWrite = readFileSync(psTarget, "utf8") !== psBody;
-    } catch {
-      // File missing or unreadable — fall through to writeFileSync below.
-    }
-    if (needsPowerShellWrite) writeFileSync(psTarget, psBody, "utf8");
-  }
-  if (process.platform !== "win32") {
-    try {
-      chmodSync(target, 0o755);
-    } catch {
-      // Best-effort; subsequent exec will surface a clearer error.
-    }
-  }
-  return target;
-}
-
-/**
- * Verify the native wrapper is staged when the install context is native.
- * WSL installs bake the absolute node path into the hook command directly
- * and don't use a wrapper.
- */
-export function hasNativeHookWrapper(readableDir: string, target: "native" | "wsl"): boolean {
-  if (target === "wsl") return true;
-  return existsSync(join(readableDir, getNativeHookWrapperFilename()));
-}
-
-/**
- * WSL hook command head: `'<absolute-node-path>' '<forward.mjs-path>'`.
- * Used by Claude/Codex/Gemini to render hook commands that pass an
- * absolute node path so /bin/sh -c never falls back to PATH lookup.
- */
-export function buildWslHookCommandHead(nodePath: string, forwardMjsPath: string): string {
-  return `${quoteHookCommandArg(nodePath, "wsl")} ${quoteHookCommandArg(forwardMjsPath, "wsl")}`;
 }
 
 /** WSL hook command head for a staged linux `poracode-hook` binary. */
 export function buildWslHookBinaryCommandHead(binaryPath: string): string {
   return quoteHookCommandArg(binaryPath, "wsl");
-}
-
-/**
- * Resolve an absolute Node path the installer should bake into the hook
- * command. Three paths:
- *
- *   - **WSL:** required. Pulled from `resolveNodeForDistro`, which probes
- *     the user's login shell and falls back to downloading the pinned LTS
- *     into the distro. Failure is fatal — the installer reports it and the
- *     adapter surfaces a degraded state.
- *
- *   - **Native:** preferred. When the host has a usable Node binary (managed
- *     fast path → compatible bare-Node host → user login-shell probe), we bake
- *     that path in directly,
- *     skipping the ~100–200 ms Electron-as-Node startup tax. On a miss the
- *     resolver kicks off a background download for next boot, and this
- *     call returns `{ ok: true }` with no `nodePath` — the wrapper falls
- *     back to Electron-as-Node for this session.
- *
- *   - **Bare Node supervisor**: standalone server, dev and tests. After the
- *     managed-runtime check, reuse the already-running compatible Node
- *     executable without a login-shell probe or background download.
- *
- * Native resolution is best-effort: any error inside the probe is swallowed
- * and treated as "no native node available" so a flaky shell rc never
- * fails plugin install.
- */
-export async function resolveInstallNodePath(
-  ctx: AgentEnvContext | undefined,
-): Promise<{ ok: true; nodePath?: string } | { ok: false; reason: string }> {
-  if (ctx && ctx.envKind === "wsl" && ctx.wslDistro) {
-    try {
-      const resolved = await resolveNodeForDistro(ctx.wslDistro);
-      await resolveWslHomeDirectoryAsync(ctx.wslDistro);
-      return { ok: true, nodePath: resolved.nodePath };
-    } catch (error) {
-      return {
-        ok: false,
-        reason: `failed to resolve node in WSL distro ${ctx.wslDistro}: ${
-          error instanceof Error ? error.message : String(error)
-        }`,
-      };
-    }
-  }
-
-  try {
-    const baseDirOpts = ctx?.baseDir ? { baseDir: ctx.baseDir } : {};
-    const resolved = await resolveNativeNode(baseDirOpts);
-    if (resolved) return { ok: true, nodePath: resolved.nodePath };
-    return { ok: true };
-  } catch {
-    // Probe failed — fall back to Electron-as-Node by returning no nodePath.
-    return { ok: true };
-  }
 }
 
 // ── Shared hooks.json IO ─────────────────────────────────────────────────
@@ -898,94 +596,6 @@ export function ensureNativeStateLink(source: string, target: string, kind: "dir
   }
 }
 
-// ── Shared forward.mjs runtime ───────────────────────────────────────────
-
-/**
- * Filename of the shared forwarder runtime that ships next to each provider's
- * `forward.mjs` in the staging dir. Each `forward.mjs` imports it as a
- * sibling (`./poracode-hook-runtime.mjs`) and calls `runForwarder({...})`.
- */
-export const FORWARD_RUNTIME_FILE = "poracode-hook-runtime.mjs";
-
-let cachedRuntimeSourcePath: string | undefined;
-
-/**
- * Resolve the canonical `poracode-hook-runtime.mjs` source path. Mirrors
- * `createPluginSourceResolver`: checks packaged `<resources>/agent-plugins/
- * _runtime/`, then dev candidates relative to this module's location.
- * Memoized for the supervisor lifetime.
- */
-export function resolveForwardRuntimeSourcePath(): string {
-  if (cachedRuntimeSourcePath) return cachedRuntimeSourcePath;
-  const callerDir = __dirname;
-  const candidates: string[] = [];
-  if (typeof process.resourcesPath === "string" && process.resourcesPath.length > 0) {
-    candidates.push(join(process.resourcesPath, "agent-plugins", "_runtime", FORWARD_RUNTIME_FILE));
-  }
-  candidates.push(resolve(callerDir, "forward-runtime", FORWARD_RUNTIME_FILE));
-  candidates.push(resolve(callerDir, "../plugin/forward-runtime", FORWARD_RUNTIME_FILE));
-  candidates.push(
-    resolve(callerDir, "../../src/supervisor/agents/plugin/forward-runtime", FORWARD_RUNTIME_FILE),
-  );
-  candidates.push(
-    resolve(
-      callerDir,
-      "../../../src/supervisor/agents/plugin/forward-runtime",
-      FORWARD_RUNTIME_FILE,
-    ),
-  );
-  for (const candidate of candidates) {
-    if (existsSync(candidate)) {
-      cachedRuntimeSourcePath = candidate;
-      return candidate;
-    }
-  }
-  throw new Error(`forward runtime source not found; checked: ${candidates.join(", ")}`);
-}
-
-/**
- * Copy the shared runtime into a native plugin staging dir. Idempotent:
- * skips when target file is identical (size+mtime). Targets sit next to
- * `forward.mjs` so its relative `import "./poracode-hook-runtime.mjs"`
- * resolves.
- */
-export function copyForwardRuntimeFile(targetDir: string): void {
-  const source = resolveForwardRuntimeSourcePath();
-  const target = join(targetDir, FORWARD_RUNTIME_FILE);
-  try {
-    const sourceStat = statSync(source);
-    const targetStat = statSync(target);
-    if (sourceStat.size === targetStat.size && sourceStat.mtimeMs <= targetStat.mtimeMs) {
-      return;
-    }
-  } catch {
-    // target missing or unreadable — fall through to copy
-  }
-  copyPluginAssetFile(source, target);
-}
-
-/**
- * Build the WSL deploy file list for a forwarder-based provider. Includes
- * `plugin.json`, `forward.mjs` (from the per-provider source dir), and the
- * shared runtime (from the canonical location). Used by callers that pass
- * the result to `deployFilesToWslHome` directly.
- */
-export function getForwarderWslDeployFiles(
-  sourceDir: string,
-  kind: string,
-): Array<{ src: string; relDest: string }> {
-  return [
-    ...PLUGIN_ASSET_FILES.map((file) => ({
-      src: join(sourceDir, file),
-      relDest: `agent-plugins/${kind}/${file}`,
-    })),
-    {
-      src: resolveForwardRuntimeSourcePath(),
-      relDest: `agent-plugins/${kind}/${FORWARD_RUNTIME_FILE}`,
-    },
-  ];
-}
-
 // ── Shared install-verification ──────────────────────────────────────────
 
 /**
@@ -1075,18 +685,14 @@ export async function readPluginManifestWith(
 export interface VerifyStagedPluginOptions extends PluginVerificationTarget {
   /**
    * Asset list whose existence is required for "installed" to be true.
-   * Defaults to `PLUGIN_ASSET_FILES` (plugin.json + forward.mjs). Providers
+   * Defaults to `PLUGIN_ASSET_FILES` (plugin.json + hook-spec.json). Providers
    * that ship different files (e.g. OpenCode's plugin.mjs) override this.
    */
   assets?: readonly string[];
   /**
-   * When true (default), native installs must also have the
-   * `poracode-hook.{sh,cmd}` wrapper next to forward.mjs. WSL installs bake
-   * the absolute node path directly into hook commands and never need it.
-   * Providers that don't use a forwarder wrapper (OpenCode in-process plugin)
-   * set this to false.
+   * Require the staged native or WSL forwarder for command-based hooks.
    */
-  requireNativeWrapper?: boolean;
+  requireNativeBinary?: boolean;
   /**
    * Optional provider-specific extra check run after the asset existence
    * checks pass. Returns true to continue treating the install as good.
@@ -1112,8 +718,8 @@ export async function verifyStagedPluginAt(
   for (const asset of assets) {
     if (!(await io.pathExists(io.joinPath(readableDir, asset)))) return { installed: false };
   }
-  const requireWrapper = options?.requireNativeWrapper ?? true;
-  if (requireWrapper && target === "native" && !hasNativeHookCommand(readableDir)) {
+  const requireBinary = options?.requireNativeBinary ?? true;
+  if (requireBinary && !(await hasStagedHookCommand(io, readableDir, target))) {
     return { installed: false };
   }
   if (options?.extraCheck && !(await options.extraCheck())) return { installed: false };
@@ -1131,15 +737,9 @@ export interface StagePluginAssetsToWslOptions {
   /**
    * Asset list (filenames in sourceDir) to deploy. Defaults to
    * `PLUGIN_ASSET_FILES`. OpenCode passes its own list (`plugin.mjs` instead
-   * of `forward.mjs`).
+   * of the hook specification).
    */
   assets?: readonly string[];
-  /**
-   * When true, also stage the shared `poracode-hook-runtime.mjs` next to
-   * `forward.mjs`. Forwarder-based providers (claude/codex/gemini/copilot/
-   * cursor) pass true; OpenCode (in-process plugin, no forwarder) passes false.
-   */
-  includeForwardRuntime?: boolean;
   /** Cancels the staging request (e.g. install aborted by the coordinator). */
   signal?: AbortSignal;
 }
@@ -1173,12 +773,6 @@ export async function stagePluginAssetsToWsl(
     src: join(sourceDir, file),
     relDest: `agent-plugins/${kind}/${file}`,
   }));
-  if (opts.includeForwardRuntime) {
-    files.push({
-      src: resolveForwardRuntimeSourcePath(),
-      relDest: `agent-plugins/${kind}/${FORWARD_RUNTIME_FILE}`,
-    });
-  }
   const deploy = await deployFilesToWslHome(
     distro,
     files,

@@ -1,5 +1,5 @@
 import { isMainThread } from "node:worker_threads";
-import { startDatabaseReadProcess } from "./databaseReadProcess";
+import { startDatabaseReadProcess } from "./databaseReadProcess.testFixtures";
 
 if (isMainThread) {
   startDatabaseReadProcess(process.argv[1]!);

@@ -4,7 +4,7 @@ import {
   eventStreamEpochOf,
   MAX_TRACKED_LEGACY_RESUME_SESSIONS,
   verifyResumeCursor,
-} from "./eventStreamEpoch";
+} from "./eventStreamEpoch.testFixtures";
 
 function newContext(): RemoteServerContext {
   return {} as RemoteServerContext;

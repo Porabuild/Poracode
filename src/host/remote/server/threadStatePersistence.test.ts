@@ -1,3 +1,4 @@
+import { dbMarkLiveThreadsInactive } from "@/host/db/liveThreads.testFixtures";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -8,19 +9,13 @@ import {
   createClosedDatabaseTemplate,
   type ClosedDatabaseTemplate,
 } from "@/host/db/migratedDatabase.testFixtures";
-import {
-  dbGetThread,
-  dbMarkLiveThreadsInactive,
-  dbUpsertProject,
-  dbUpsertThread,
-} from "@/host/db/projectsThreads";
-import {
-  dbApplyThreadRuntimeEvents,
-  dbGetThreadCompletedTurns,
-  dbReplaceThreadRuntimeItems,
-} from "@/host/db/runtimeItems";
+import { dbGetThread } from "@/host/db/projectsThreads.testFixtures";
+import { dbUpsertThread } from "@/host/db/threadWrites.testFixtures";
+import { dbUpsertProject } from "@/host/db/projectWrites.testFixtures";
+import { dbApplyThreadRuntimeEvents, dbReplaceThreadRuntimeItems } from "@/host/db/runtimeItems";
+import { dbGetThreadCompletedTurns } from "@/host/db/runtimeReferenceReads.testFixtures";
 import { nativeBindingEnv, sqliteAvailable } from "@/host/db/runtimeItems.testFixtures";
-import { persistThreadStateEvent } from "./threadStatePersistence";
+import { persistThreadStateEvent } from "./threadStatePersistence.testFixtures";
 
 const reference = { providerSessionId: "native-session", discoveredAt: "2026-10-07T10:00:00Z" };
 const thread: Thread = {

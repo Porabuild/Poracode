@@ -1,10 +1,17 @@
+import { resolveBetterSqliteNativeBindingOptions } from "@/host/db/nativeBinding";
+import { getAsyncDatabaseWrites, closeAsyncDatabaseWrites } from "@/host/db/asyncWrites";
+import { startNativeTestWriter } from "@/host/db/nativeWriter.testFixtures";
 import { randomUUID } from "node:crypto";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import Database from "better-sqlite3";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { ExecutionCustodyJournal, type WslInventoryEvidenceItem } from "./ExecutionCustodyJournal";
+import {
+  ExecutionCustodyJournal,
+  controlledLaunchDigest,
+  type WslInventoryEvidenceItem,
+} from "./ExecutionCustodyJournal";
 
 const launch = {
   threadId: "wsl-thread",
@@ -16,29 +23,33 @@ describe("WSL host-restart custody identity", () => {
   let directory: string;
   let journal: ExecutionCustodyJournal;
 
-  beforeEach(() => {
+  beforeEach(async () => {
     directory = mkdtempSync(join(tmpdir(), "poracode-wsl-custody-"));
-    journal = ExecutionCustodyJournal.open({
-      path: join(directory, "custody.sqlite"),
-      ownerGeneration: randomUUID(),
-      writerGeneration: randomUUID(),
-    });
+    await startNativeTestWriter(join(directory, "state.sqlite"));
+    journal = await ExecutionCustodyJournal.openManaged(
+      {
+        path: join(directory, "execution-custody.sqlite"),
+        ownerGeneration: randomUUID(),
+        writerGeneration: randomUUID(),
+      },
+      getAsyncDatabaseWrites()!,
+    );
   });
 
-  afterEach(() => {
-    journal.close();
+  afterEach(async () => {
+    journal?.close();
+    await closeAsyncDatabaseWrites();
     rmSync(directory, { recursive: true, force: true });
   });
 
-  function prepare(executorKind: "wslexec-v2" | null = "wslexec-v2") {
+  async function prepare(executorKind: "wslexec-v2" | null = "wslexec-v2") {
     const operationId = randomUUID();
-    const entry = journal.prepareControlledLaunch({
+    const entry = await journal.admitControlledLaunch({
       operationId,
       launch,
       ...(executorKind ? { executorKind, wslDistro: "Ubuntu" } : {}),
     });
-    journal.markLaunchDispatching(operationId);
-    journal.completeLaunch(operationId);
+    await journal.transition({ action: "completeLaunch", operationId: operationId });
     return { operationId, entry };
   }
 
@@ -58,24 +69,35 @@ describe("WSL host-restart custody identity", () => {
     };
   }
 
-  it("classifies a legacy WSL claim without touching Windows identity", () => {
-    const { operationId } = prepare(null);
-    expect(journal.getClaim(operationId)?.executorKind).toBeNull();
-    const classified = journal.classifyWslClaim(operationId, "Ubuntu");
+  it("classifies a legacy WSL claim without touching Windows identity", async () => {
+    const { operationId } = await prepare(null);
+    expect((await journal.readClaim(operationId))?.executorKind).toBeNull();
+    await journal.updateWslRecovery({
+      action: "classifyWsl",
+      executionGenerationId: operationId,
+      distro: "Ubuntu",
+    });
+    const classified = await journal.readClaim(operationId);
     expect(classified).toMatchObject({
       executorKind: "wslexec-v2",
       wslDistro: "Ubuntu",
       executorInstanceId: null,
       jobName: null,
     });
-    expect(() => journal.classifyWslClaim(operationId, "Debian")).toThrow(/contradicts/u);
+    await expect(
+      journal.updateWslRecovery({
+        action: "classifyWsl",
+        executionGenerationId: operationId,
+        distro: "Debian",
+      }),
+    ).rejects.toThrow(/contradicts/u);
   });
 
-  it("re-adopts a live claim at the supplied ledger high-water and records evidence", () => {
-    const { operationId } = prepare();
-    journal.markOwnerLost(operationId);
+  it("re-adopts a live claim at the supplied ledger high-water and records evidence", async () => {
+    const { operationId } = await prepare();
+    await journal.transition({ action: "markOwnerLost", operationId: operationId });
     expect(journal.isScopeRecoveryBlocked(launch.threadId)).toBe(true);
-    const reconciled = journal.reconcileWslInventory({
+    const reconciled = await journal.reconcileWslInventory({
       rootId: journal.authority.rootId,
       distro: "Ubuntu",
       daemonInstanceId: "daemon-1",
@@ -86,15 +108,42 @@ describe("WSL host-restart custody identity", () => {
     ]);
     expect(reconciled.finals).toEqual([]);
     const readoptedGeneration = randomUUID();
-    const prepared = journal.prepareWslReAdoption({
+    const requestedStream = randomUUID();
+    const prepared = await journal.prepareWslReAdoption({
       executionGenerationId: operationId,
       distro: "Ubuntu",
       daemonInstanceId: "daemon-1",
       highWater: 7,
-      streamGenerationId: randomUUID(),
+      streamGenerationId: requestedStream,
     });
-    journal.markWslReAdoptionDispatching(prepared.operation.operationId);
-    journal.completeWslReAdoption(prepared.operation.operationId, {
+    const claim = (await journal.readClaim(operationId))!;
+    expect((await journal.readOperation(prepared))?.requestDigest).toBe(
+      controlledLaunchDigest({
+        kind: "re-adopt",
+        executorKind: "wslexec-v2",
+        rootId: journal.authority.rootId,
+        executionGenerationId: operationId,
+        scopeKey: claim.scopeKey,
+        launchDigest: claim.launchDigest,
+        distro: "Ubuntu",
+        daemonInstanceId: "daemon-1",
+        highWater: 7,
+        streamGenerationId: requestedStream,
+      }),
+    );
+    await journal.markWslReAdoptionDispatching(prepared);
+    await expect(
+      journal.completeWslReAdoption(prepared, {
+        daemonInstanceId: "daemon-1",
+        pid: 43,
+        processStart: "123456",
+        verdict: "preserved",
+        streamGenerationId: readoptedGeneration,
+        highWater: 7,
+      }),
+    ).rejects.toThrow(/identity differs/);
+    expect((await journal.readOperation(prepared))?.state).toBe("dispatching");
+    await journal.completeWslReAdoption(prepared, {
       daemonInstanceId: "daemon-1",
       pid: 42,
       processStart: "123456",
@@ -102,7 +151,7 @@ describe("WSL host-restart custody identity", () => {
       streamGenerationId: readoptedGeneration,
       highWater: 7,
     });
-    expect(journal.getClaim(operationId)).toMatchObject({
+    expect(await journal.readClaim(operationId)).toMatchObject({
       state: "running",
       executorKind: "wslexec-v2",
       wslDistro: "Ubuntu",
@@ -114,10 +163,10 @@ describe("WSL host-restart custody identity", () => {
     expect(journal.isScopeRecoveryBlocked(launch.threadId)).toBe(false);
   });
 
-  it("takes retirement only from the daemon retired inventory record", () => {
-    const { operationId, entry } = prepare();
-    journal.markOwnerLost(operationId);
-    const reconciled = journal.reconcileWslInventory({
+  it("takes retirement only from the daemon retired inventory record", async () => {
+    const { operationId, entry } = await prepare();
+    await journal.transition({ action: "markOwnerLost", operationId: operationId });
+    const reconciled = await journal.reconcileWslInventory({
       rootId: journal.authority.rootId,
       distro: "Ubuntu",
       daemonInstanceId: "daemon-1",
@@ -127,97 +176,114 @@ describe("WSL host-restart custody identity", () => {
       operationId,
     ]);
     expect(reconciled.live).toEqual([]);
-    expect(journal.getClaim(operationId)).toMatchObject({
+    expect(await journal.readClaim(operationId)).toMatchObject({
       state: "retired",
       desiredState: "retire",
     });
-    expect(journal.hasExactRetirementEvidence(entry.operation.operationId)).toBe(true);
+    expect((await journal.getLaunchEvidence(entry.executionGenerationId))?.outcome).toBe("retired");
   });
 
-  it("fences a missing execution instead of fabricating retirement", () => {
-    const { operationId } = prepare();
-    journal.markOwnerLost(operationId);
-    const reconciled = journal.reconcileWslInventory({
+  it("rejects contradictory duplicate daemon entries before recording evidence", async () => {
+    const { operationId } = await prepare();
+    await journal.transition({ action: "markOwnerLost", operationId: operationId });
+    await expect(
+      journal.reconcileWslInventory({
+        rootId: journal.authority.rootId,
+        distro: "Ubuntu",
+        daemonInstanceId: "daemon-1",
+        items: [item(operationId), item(operationId, { state: "retired" })],
+      }),
+    ).rejects.toThrow(/duplicate/i);
+    expect(await journal.readClaim(operationId)).toMatchObject({
+      state: "reconciling",
+      wslDaemonInstanceId: null,
+    });
+  });
+
+  it("fences a missing execution instead of fabricating retirement", async () => {
+    const { operationId } = await prepare();
+    await journal.transition({ action: "markOwnerLost", operationId: operationId });
+    const reconciled = await journal.reconcileWslInventory({
       rootId: journal.authority.rootId,
       distro: "Ubuntu",
       daemonInstanceId: "daemon-1",
       items: [],
     });
     expect(reconciled).toEqual({ live: [], finals: [] });
-    expect(journal.getClaim(operationId)?.state).toBe("unresolved");
+    expect((await journal.readClaim(operationId))?.state).toBe("unresolved");
     expect(journal.isScopeRecoveryBlocked(launch.threadId)).toBe(true);
   });
 
-  it("fences every claim on a distro whose daemon instance changed", () => {
-    const { operationId } = prepare();
-    journal.markOwnerLost(operationId);
-    journal.reconcileWslInventory({
+  it("fences every claim on a distro whose daemon instance changed", async () => {
+    const { operationId } = await prepare();
+    await journal.transition({ action: "markOwnerLost", operationId: operationId });
+    await journal.reconcileWslInventory({
       rootId: journal.authority.rootId,
       distro: "Ubuntu",
       daemonInstanceId: "daemon-1",
       items: [item(operationId)],
     });
-    journal.reconcileWslInventory({
+    await journal.reconcileWslInventory({
       rootId: journal.authority.rootId,
       distro: "Ubuntu",
       daemonInstanceId: "daemon-2",
       items: [],
     });
-    expect(journal.getClaim(operationId)?.state).toBe("unresolved");
+    expect((await journal.readClaim(operationId))?.state).toBe("unresolved");
   });
 
-  it("fences pid or process-start identity contradictions", () => {
-    const { operationId } = prepare();
-    journal.markOwnerLost(operationId);
-    journal.reconcileWslInventory({
+  it("fences pid or process-start identity contradictions", async () => {
+    const { operationId } = await prepare();
+    await journal.transition({ action: "markOwnerLost", operationId: operationId });
+    await journal.reconcileWslInventory({
       rootId: journal.authority.rootId,
       distro: "Ubuntu",
       daemonInstanceId: "daemon-1",
       items: [item(operationId)],
     });
-    journal.markOwnerLost(operationId);
-    journal.reconcileWslInventory({
+    await journal.transition({ action: "markOwnerLost", operationId: operationId });
+    await journal.reconcileWslInventory({
       rootId: journal.authority.rootId,
       distro: "Ubuntu",
       daemonInstanceId: "daemon-1",
       items: [item(operationId, { pid: 43 })],
     });
-    expect(journal.getClaim(operationId)?.state).toBe("unresolved");
+    expect((await journal.readClaim(operationId))?.state).toBe("unresolved");
   });
 
-  it("fences a pid-reuse candidate whose fresh start time is unreadable", () => {
-    const { operationId } = prepare();
-    journal.markOwnerLost(operationId);
-    journal.reconcileWslInventory({
+  it("fences a pid-reuse candidate whose fresh start time is unreadable", async () => {
+    const { operationId } = await prepare();
+    await journal.transition({ action: "markOwnerLost", operationId: operationId });
+    await journal.reconcileWslInventory({
       rootId: journal.authority.rootId,
       distro: "Ubuntu",
       daemonInstanceId: "daemon-1",
       items: [item(operationId)],
     });
-    expect(journal.getClaim(operationId)?.wslProcessStart).toBe("123456");
-    journal.markOwnerLost(operationId);
+    expect((await journal.readClaim(operationId))?.wslProcessStart).toBe("123456");
+    await journal.transition({ action: "markOwnerLost", operationId: operationId });
     // The numeric pid still matches, but the timed-out `/proc` read supplies
     // no fresh identity evidence: the old COALESCEd start time must not make
     // the candidate adoptable.
-    const reconciled = journal.reconcileWslInventory({
+    const reconciled = await journal.reconcileWslInventory({
       rootId: journal.authority.rootId,
       distro: "Ubuntu",
       daemonInstanceId: "daemon-1",
       items: [item(operationId, { processStart: undefined })],
     });
     expect(reconciled).toEqual({ live: [], finals: [] });
-    expect(journal.getClaim(operationId)).toMatchObject({
+    expect(await journal.readClaim(operationId)).toMatchObject({
       state: "unresolved",
       wslProcessStart: "123456",
     });
     expect(journal.isScopeRecoveryBlocked(launch.threadId)).toBe(true);
   });
 
-  it("migrates a v5 journal to v6 without rewriting Windows evidence", () => {
+  it("migrates a v5 journal to v6 without rewriting Windows evidence", async () => {
     const executorId = randomUUID();
     const executorStoreId = randomUUID();
     const windowsLaunchId = randomUUID();
-    journal.recordExecutorInstance({
+    await journal.registerExecutor({
       rootId: journal.authority.rootId,
       executorInstanceId: executorId,
       executorStoreId,
@@ -226,48 +292,69 @@ describe("WSL host-restart custody identity", () => {
       pid: 1234,
       bootId: randomUUID(),
     });
-    journal.confirmExecutorEpochOpened({
+    await journal.openExecutorEpoch({
       ...journal.authority,
       executorInstanceId: executorId,
     });
-    const windows = journal.prepareControlledLaunch({
-      operationId: windowsLaunchId,
-      launch: { ...launch, threadId: "windows-thread" },
-    });
-    journal.markLaunchDispatching(windowsLaunchId, executorId);
-    journal.recordExecutionIdentity({
+    const windows = await journal.admitControlledLaunch(
+      {
+        operationId: windowsLaunchId,
+        launch: { ...launch, threadId: "windows-thread" },
+      },
+      executorId,
+    );
+    await journal.transition({
+      action: "recordExecutionIdentity",
       operationId: windowsLaunchId,
       executorInstanceId: executorId,
-      leaseId: windows.claim.leaseId!,
+      leaseId: windows.leaseId,
       pid: 4321,
       creationTicks: "132741234567890123",
       jobName: `Local\\poracode-execd-${journal.authority.rootId}-${windowsLaunchId}`,
     });
-    const { operationId: wslId } = prepare();
-    const db = (journal as unknown as { db: Database.Database }).db;
-    db.exec(`DROP TABLE wsl_recovery_distros;
+    const { operationId: wslId } = await prepare();
+    journal.close();
+    const db = new Database(join(directory, "execution-custody.sqlite"), {
+      ...resolveBetterSqliteNativeBindingOptions(),
+      fileMustExist: true,
+    });
+    try {
+      db.exec(`DROP TABLE wsl_recovery_distros;
       ALTER TABLE execution_claims DROP COLUMN wsl_daemon_instance_id;
       ALTER TABLE execution_claims DROP COLUMN wsl_process_start;
       ALTER TABLE execution_claims DROP COLUMN wsl_pid;
       ALTER TABLE execution_claims DROP COLUMN wsl_distro;
       ALTER TABLE execution_claims DROP COLUMN executor_kind;
       PRAGMA user_version = 5`);
-    expect(db.pragma("user_version", { simple: true })).toBe(5);
-    journal.close();
-    journal = ExecutionCustodyJournal.open({
-      path: join(directory, "custody.sqlite"),
-      ownerGeneration: randomUUID(),
-      writerGeneration: randomUUID(),
+      expect(db.pragma("user_version", { simple: true })).toBe(5);
+    } finally {
+      db.close();
+    }
+    journal = await ExecutionCustodyJournal.openManaged(
+      {
+        path: join(directory, "execution-custody.sqlite"),
+        ownerGeneration: randomUUID(),
+        writerGeneration: randomUUID(),
+      },
+      getAsyncDatabaseWrites()!,
+    );
+    const migrated = new Database(join(directory, "execution-custody.sqlite"), {
+      ...resolveBetterSqliteNativeBindingOptions(),
+      readonly: true,
+      fileMustExist: true,
     });
-    const migrated = (journal as unknown as { db: Database.Database }).db;
-    expect(migrated.pragma("user_version", { simple: true })).toBe(6);
-    expect(journal.getClaim(windowsLaunchId)).toMatchObject({
-      executorKind: "windows-execd",
-      jobName: `Local\\poracode-execd-${journal.authority.rootId}-${windowsLaunchId}`,
-    });
-    expect(journal.getClaim(wslId)?.executorKind).toBeNull();
-    expect(
-      migrated.prepare("SELECT 1 FROM sqlite_schema WHERE name = 'wsl_recovery_distros'").get(),
-    ).toBeTruthy();
+    try {
+      expect(migrated.pragma("user_version", { simple: true })).toBe(6);
+      expect(await journal.readClaim(windowsLaunchId)).toMatchObject({
+        executorKind: "windows-execd",
+        jobName: `Local\\poracode-execd-${journal.authority.rootId}-${windowsLaunchId}`,
+      });
+      expect((await journal.readClaim(wslId))?.executorKind).toBeNull();
+      expect(
+        migrated.prepare("SELECT 1 FROM sqlite_schema WHERE name = 'wsl_recovery_distros'").get(),
+      ).toBeTruthy();
+    } finally {
+      migrated.close();
+    }
   });
 });

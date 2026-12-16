@@ -4,12 +4,14 @@ import {
   mkdtempSync,
   readdirSync,
   readFileSync,
+  realpathSync,
   rmSync,
+  symlinkSync,
   writeFileSync,
 } from "node:fs";
 import { spawn } from "node:child_process";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { join, relative } from "node:path";
 import { afterAll, afterEach, describe, expect, it, vi } from "vitest";
 import type { Thread } from "@/shared/contracts";
 import { HOME_PROJECT_ID } from "@/shared/homeScope";
@@ -17,17 +19,57 @@ import type { IpcProcedurePayload, SupervisorProcedureName } from "@/shared/ipc"
 import { resolvePoracodePaths } from "@/shared/poracodePaths";
 import type { ThreadTransferResultOf } from "@/shared/threadTransfer";
 import { saveUploadedAttachmentFile } from "@/host/attachments/attachmentStorage";
+import { startManagedDatabase, closeAsyncDatabaseWrites } from "@/host/db/asyncWrites";
 import { closeDatabase, initDatabase } from "@/host/db/connection";
 import {
   createClosedDatabaseTemplate,
   type ClosedDatabaseTemplate,
 } from "@/host/db/migratedDatabase.testFixtures";
-import { dbGetThread, dbUpsertProject, dbUpsertThread } from "@/host/db/projectsThreads";
+import { dbGetThread } from "@/host/db/projectsThreads.testFixtures";
+import { dbUpsertThread } from "@/host/db/threadWrites.testFixtures";
+import { dbUpsertProject } from "@/host/db/projectWrites.testFixtures";
 import { dbGetThreadRuntimeItems, dbReplaceThreadRuntimeSnapshot } from "@/host/db/runtimeItems";
 import { nativeBindingEnv, sqliteAvailable, testThread } from "@/host/db/runtimeItems.testFixtures";
 import { tryResolveHostDbWriterBinary } from "@/host/db/rustWriter";
-import { readThreadForkInitialInstructions } from "@/host/db/threadForks";
+import { readThreadLaunch } from "@/host/db/threadForks";
 import { ThreadTransferService, type ThreadTransferServiceOptions } from "./threadTransferService";
+import { useNativeManagedHostFixture as createNativeManagedHostFixture } from "@/host/managedHost.testFixtures";
+
+const managedAttachmentFixture = vi.hoisted(() => ({
+  byRequestedRoot: {} as Record<string, { root: string; attachmentsDir: string }>,
+}));
+
+vi.mock("@/host/managedHost", async () => {
+  const fixture = await import("@/host/managedHost.testFixtures");
+  return {
+    bindManagedHost:
+      (requestedRoot: string) =>
+      async <T>(op: string, params: Record<string, unknown>): Promise<T> => {
+        const mapping = managedAttachmentFixture.byRequestedRoot[requestedRoot];
+        if (!mapping) throw new Error("Native attachment fixture is not ready.");
+        const { root, attachmentsDir } = mapping;
+        const requestedAttachments = params.attachmentsDir;
+        const result = await fixture.executeNativeManagedHostTestOperation<T>(root, op, {
+          ...params,
+          ...(typeof requestedAttachments === "string" ? { attachmentsDir } : {}),
+        });
+        if (
+          typeof requestedAttachments === "string" &&
+          result &&
+          typeof result === "object" &&
+          "path" in result &&
+          typeof result.path === "string" &&
+          result.path.startsWith(attachmentsDir)
+        ) {
+          return {
+            ...result,
+            path: join(requestedAttachments, relative(attachmentsDir, result.path)),
+          } as T;
+        }
+        return result;
+      },
+  };
+});
 
 // The streaming importer is a child process; spy on spawn so a commit can be
 // proven to route through it while the real helper still runs.
@@ -53,22 +95,39 @@ const SOURCE_CREW = {
 };
 const dirs: string[] = [];
 let databaseTemplate: ClosedDatabaseTemplate | undefined;
+const nativeSourceAttachments = createNativeManagedHostFixture();
+const nativeTargetAttachments = createNativeManagedHostFixture();
 
 afterAll(() => databaseTemplate?.cleanup());
 
-afterEach(() => {
+afterEach(async () => {
   vi.restoreAllMocks();
+  await closeAsyncDatabaseWrites();
   closeDatabase();
+  managedAttachmentFixture.byRequestedRoot = {};
   for (const dir of dirs.splice(0)) rmSync(dir, { recursive: true, force: true });
   delete process.env.PORACODE_BETTER_SQLITE3_NATIVE_BINDING;
 });
 
-function openHost(prefix: string): string {
+async function openHost(prefix: string): Promise<string> {
   if (nativeBindingEnv) process.env.PORACODE_BETTER_SQLITE3_NATIVE_BINDING = nativeBindingEnv;
   const dir = mkdtempSync(join(tmpdir(), prefix));
   dirs.push(dir);
+  const fixture = /target|dst/u.test(prefix)
+    ? nativeTargetAttachments()
+    : nativeSourceAttachments();
+  const mapping = {
+    root: fixture.root,
+    attachmentsDir: fixture.paths.attachmentsDir,
+  };
+  managedAttachmentFixture.byRequestedRoot[dir] = mapping;
+  managedAttachmentFixture.byRequestedRoot[fixture.root] = mapping;
+  symlinkSync(fixture.paths.attachmentsDir, resolvePoracodePaths(dir).attachmentsDir, "dir");
   databaseTemplate ??= createClosedDatabaseTemplate(nativeBindingEnv);
-  initDatabase(databaseTemplate.copyInto(dir), { schemaMode: "validate" });
+  const path = databaseTemplate.copyInto(dir);
+  initDatabase(path, { schemaMode: "validate" });
+  if (!hostDbWriterBinary) throw new Error("Missing native writer for transfer tests.");
+  await startManagedDatabase(path, hostDbWriterBinary, ["--serve", "--database", path]);
   return dir;
 }
 
@@ -191,6 +250,11 @@ async function seedSource(dir: string, status: Thread["status"] = "idle"): Promi
     fileName: "screen.png",
     data: Buffer.from("png-bytes"),
   });
+  const nativeAttachmentRoot = managedAttachmentFixture.byRequestedRoot[dir]?.attachmentsDir;
+  if (!nativeAttachmentRoot) throw new Error("Native attachment fixture is not ready.");
+  expect(realpathSync(image)).toBe(
+    join(nativeAttachmentRoot, relative(resolvePoracodePaths(dir).attachmentsDir, image)),
+  );
   await dbReplaceThreadRuntimeSnapshot(
     "thread-1",
     [
@@ -266,7 +330,7 @@ async function uploadAll(
 
 describe.skipIf(!sqliteAvailable)("thread transfer service", () => {
   it("moves a chat thread with its history, attachment and code to another host", async () => {
-    const sourceDir = openHost("poracode-transfer-source-");
+    const sourceDir = await openHost("poracode-transfer-source-");
     const sourceImage = await seedSource(sourceDir);
     const sourceCalls: Calls = [];
     const { instance: source } = service(sourceDir, "Poracode on Laptop", sourceCalls);
@@ -311,9 +375,10 @@ describe.skipIf(!sqliteAvailable)("thread transfer service", () => {
     await source.run({ kind: "release", transferId: SECOND_TRANSFER });
     // Export never changes the source thread.
     expect(dbGetThread("thread-1")).toMatchObject({ status: "idle", archived: false });
+    await closeAsyncDatabaseWrites();
     closeDatabase();
 
-    const targetDir = openHost("poracode-transfer-target-");
+    const targetDir = await openHost("poracode-transfer-target-");
     dbUpsertProject(
       {
         id: "project-b",
@@ -391,7 +456,7 @@ describe.skipIf(!sqliteAvailable)("thread transfer service", () => {
     expect(image.path!.startsWith(resolvePoracodePaths(targetDir).attachmentsDir)).toBe(true);
     expect(readFileSync(image.path!, "utf8")).toBe("png-bytes");
 
-    const instructions = readThreadForkInitialInstructions("moved-1");
+    const instructions = (await readThreadLaunch("moved-1")).instructions;
     expect(instructions).toContain('moved here from another machine ("Laptop")');
     expect(instructions).toContain('branch "feature"');
     expect(instructions).toContain("came from another agent (codex)");
@@ -425,7 +490,7 @@ describe.skipIf(!sqliteAvailable)("thread transfer service", () => {
   });
 
   it("keeps the carried crew only when the target lead can lead one", async () => {
-    const sourceDir = openHost("poracode-transfer-crew-source-");
+    const sourceDir = await openHost("poracode-transfer-crew-source-");
     await seedSource(sourceDir);
     const { instance: source } = service(sourceDir, "Laptop", []);
     const staged = new Map<string, { exported: ThreadTransferResultOf<"export">; bytes: Buffer }>();
@@ -440,9 +505,10 @@ describe.skipIf(!sqliteAvailable)("thread transfer service", () => {
       staged.set(transferId, { exported, bytes: await readAll(source, exported) });
       await source.run({ kind: "release", transferId });
     }
+    await closeAsyncDatabaseWrites();
     closeDatabase();
 
-    const targetDir = openHost("poracode-transfer-crew-target-");
+    const targetDir = await openHost("poracode-transfer-crew-target-");
     dbUpsertProject(
       {
         id: "project-b",
@@ -511,7 +577,7 @@ describe.skipIf(!sqliteAvailable)("thread transfer service", () => {
   });
 
   it("refuses a busy thread before staging anything", async () => {
-    const dir = openHost("poracode-transfer-busy-");
+    const dir = await openHost("poracode-transfer-busy-");
     await seedSource(dir, "working");
     const { instance } = service(dir, "Laptop", []);
     const described = await instance.run({ kind: "describe", threadId: "thread-1" });
@@ -530,7 +596,7 @@ describe.skipIf(!sqliteAvailable)("thread transfer service", () => {
   });
 
   it("keeps another server's staged package and clears orphans of exited processes", async () => {
-    const dir = openHost("poracode-transfer-staging-");
+    const dir = await openHost("poracode-transfer-staging-");
     await seedSource(dir);
     const staging = join(resolvePoracodePaths(dir).cacheDir, "thread-transfers");
     const orphan = join(staging, "999999999-orphan");
@@ -548,7 +614,7 @@ describe.skipIf(!sqliteAvailable)("thread transfer service", () => {
   });
 
   it("rolls back the worktree when saving the thread fails, and checks uploads", async () => {
-    const sourceDir = openHost("poracode-transfer-source-");
+    const sourceDir = await openHost("poracode-transfer-source-");
     await seedSource(sourceDir);
     const { instance: source } = service(sourceDir, "Laptop", []);
     const exported = await source.run({
@@ -559,9 +625,10 @@ describe.skipIf(!sqliteAvailable)("thread transfer service", () => {
     });
     if (exported.kind !== "export") throw new Error("expected an export");
     const bytes = await readAll(source, exported);
+    await closeAsyncDatabaseWrites();
     closeDatabase();
 
-    const targetDir = openHost("poracode-transfer-target-");
+    const targetDir = await openHost("poracode-transfer-target-");
     dbUpsertProject(
       {
         id: "project-b",
@@ -632,7 +699,7 @@ describe.skipIf(!sqliteAvailable)("thread transfer service", () => {
   });
 
   it("rejects a second export under the same transfer id for another thread", async () => {
-    const dir = openHost("poracode-transfer-mismatch-");
+    const dir = await openHost("poracode-transfer-mismatch-");
     await seedSource(dir);
     const { instance } = service(dir, "Laptop", []);
     const first = instance.run({
@@ -653,7 +720,7 @@ describe.skipIf(!sqliteAvailable)("thread transfer service", () => {
   });
 
   it("shares one in-flight export between retries for the same thread", async () => {
-    const dir = openHost("poracode-transfer-dedupe-");
+    const dir = await openHost("poracode-transfer-dedupe-");
     await seedSource(dir);
     const { instance } = service(dir, "Laptop", []);
     const first = instance.run({
@@ -672,7 +739,7 @@ describe.skipIf(!sqliteAvailable)("thread transfer service", () => {
   });
 
   it("plans only the requested project when a project id is given", async () => {
-    const dir = openHost("poracode-transfer-plan-");
+    const dir = await openHost("poracode-transfer-plan-");
     dbUpsertProject(
       {
         id: "project-a",
@@ -713,7 +780,7 @@ describe.skipIf(!sqliteAvailable)("thread transfer service", () => {
   });
 
   it("returns no projects or haves for an unknown project id instead of falling back", async () => {
-    const dir = openHost("poracode-transfer-plan-missing-");
+    const dir = await openHost("poracode-transfer-plan-missing-");
     dbUpsertProject(
       {
         id: "project-a",
@@ -741,7 +808,7 @@ describe.skipIf(!sqliteAvailable)("thread transfer service", () => {
   });
 
   it("refuses a terminal-presentation thread before staging anything", async () => {
-    const dir = openHost("poracode-transfer-not-chat-");
+    const dir = await openHost("poracode-transfer-not-chat-");
     await seedSource(dir);
     dbUpsertThread(
       {
@@ -769,7 +836,7 @@ describe.skipIf(!sqliteAvailable)("thread transfer service", () => {
   });
 
   it("refuses a WSL-project thread before staging anything", async () => {
-    const dir = openHost("poracode-transfer-wsl-");
+    const dir = await openHost("poracode-transfer-wsl-");
     await seedSource(dir);
     dbUpsertProject(
       {
@@ -811,7 +878,7 @@ describe.skipIf(!sqliteAvailable)("thread transfer service", () => {
   });
 
   it("refuses a thread with no settled history before staging anything", async () => {
-    const dir = openHost("poracode-transfer-no-history-");
+    const dir = await openHost("poracode-transfer-no-history-");
     await seedSource(dir);
     dbUpsertThread(
       {
@@ -852,7 +919,7 @@ describe.skipIf(!sqliteAvailable)("thread transfer service", () => {
   });
 
   it("refuses a Git package for WSL and Home targets before Git or attachments", async () => {
-    const sourceDir = openHost("poracode-transfer-source-");
+    const sourceDir = await openHost("poracode-transfer-source-");
     await seedSource(sourceDir);
     const { instance: source } = service(sourceDir, "Laptop", []);
     const exportedWsl = await source.run({
@@ -872,9 +939,10 @@ describe.skipIf(!sqliteAvailable)("thread transfer service", () => {
     }
     const bytesWsl = await readAll(source, exportedWsl);
     const bytesHome = await readAll(source, exportedHome);
+    await closeAsyncDatabaseWrites();
     closeDatabase();
 
-    const targetDir = openHost("poracode-transfer-target-");
+    const targetDir = await openHost("poracode-transfer-target-");
     dbUpsertProject(
       {
         id: "project-wsl",
@@ -936,7 +1004,7 @@ describe.skipIf(!sqliteAvailable)("thread transfer service", () => {
   });
 
   it("streams multi-batch transcripts to package.bin without leaving intermediate files", async () => {
-    const sourceDir = openHost("poracode-transfer-stream-src-");
+    const sourceDir = await openHost("poracode-transfer-stream-src-");
     await seedSource(sourceDir);
     const manyItems = Array.from({ length: 80 }, (_, i) => ({
       id: `m-${i}`,
@@ -991,9 +1059,10 @@ describe.skipIf(!sqliteAvailable)("thread transfer service", () => {
       "package.bin",
     ]);
     const bytes = await readAll(source, exported);
+    await closeAsyncDatabaseWrites();
     closeDatabase();
 
-    const targetDir = openHost("poracode-transfer-stream-dst-");
+    const targetDir = await openHost("poracode-transfer-stream-dst-");
     dbUpsertProject(
       {
         id: "project-target",
@@ -1022,7 +1091,7 @@ describe.skipIf(!sqliteAvailable)("thread transfer service", () => {
 
 describe.skipIf(!sqliteAvailable || !hostDbWriterBinary)("thread transfer Rust import", () => {
   it("streams a commit through poracode-hostdb-writer --import-transfer", async () => {
-    const sourceDir = openHost("poracode-rust-import-source-");
+    const sourceDir = await openHost("poracode-rust-import-source-");
     await seedSource(sourceDir);
     const { instance: source } = service(sourceDir, "Laptop", []);
     const exported = await source.run({
@@ -1033,9 +1102,10 @@ describe.skipIf(!sqliteAvailable || !hostDbWriterBinary)("thread transfer Rust i
     });
     if (exported.kind !== "export") throw new Error("expected an export");
     const bytes = await readAll(source, exported);
+    await closeAsyncDatabaseWrites();
     closeDatabase();
 
-    const targetDir = openHost("poracode-rust-import-target-");
+    const targetDir = await openHost("poracode-rust-import-target-");
     dbUpsertProject(
       {
         id: "project-b",
@@ -1048,14 +1118,23 @@ describe.skipIf(!sqliteAvailable || !hostDbWriterBinary)("thread transfer Rust i
     const target = service(targetDir, "Server", []);
     await uploadAll(target.instance, bytes, exported);
     const spawnMock = vi.mocked(spawn);
-    const committed = await target.instance.run({
+    const commit = {
       kind: "commit",
       transferId: TRANSFER_ID,
       threadId: "moved-rust",
       projectId: "project-b",
       byteLength: exported.byteLength,
       sha256: exported.sha256,
-    });
+    } as const;
+    vi.stubEnv("PORACODE_HOSTDB_WRITER_BIN", join(targetDir, "missing"));
+    try {
+      await expect(target.instance.run(commit)).rejects.toThrow(
+        "Thread import requires poracode-hostdb-writer",
+      );
+    } finally {
+      vi.unstubAllEnvs();
+    }
+    const committed = await target.instance.run(commit);
     if (committed.kind !== "commit") throw new Error("expected a commit");
     expect(spawnMock).toHaveBeenCalledWith(
       hostDbWriterBinary,
@@ -1063,13 +1142,15 @@ describe.skipIf(!sqliteAvailable || !hostDbWriterBinary)("thread transfer Rust i
       expect.anything(),
     );
 
-    // The helper wrote the same rows the TypeScript path writes.
+    // Read the imported rows through the receiving host.
     const items = await dbGetThreadRuntimeItems("moved-rust");
     expect(items.map((item) => item.id)).toEqual(["u1", "a1"]);
     const image = (
       items[0]!.payload as { content: Array<{ kind: string; path?: string }> }
     ).content.find((block) => block.kind === "image")!;
     expect(image.path!.startsWith(resolvePoracodePaths(targetDir).attachmentsDir)).toBe(true);
-    expect(readThreadForkInitialInstructions("moved-rust")).toContain("Build the widget picker");
+    expect((await readThreadLaunch("moved-rust")).instructions).toContain(
+      "Build the widget picker",
+    );
   });
 });

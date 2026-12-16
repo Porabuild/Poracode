@@ -1,3 +1,4 @@
+import { useNativeShellListeners as createNativeShellListeners } from "@/host/nativeShellListeners.testFixtures";
 import { createServer } from "node:http";
 import { connect, type Socket } from "node:net";
 import { once } from "node:events";
@@ -8,6 +9,8 @@ import { afterEach, describe, expect, it } from "vitest";
 import { WebSocket } from "ws";
 import { ChromeBridgeServer } from "./ChromeBridgeServer";
 
+const listenerScope = createNativeShellListeners();
+
 const roots: string[] = [];
 const bridges: ChromeBridgeServer[] = [];
 const clients: (Socket | WebSocket)[] = [];
@@ -15,7 +18,7 @@ function fixture(ports: readonly number[] = [0]) {
   const root = mkdtempSync(join(tmpdir(), "poracode-chrome-close-"));
   roots.push(root);
   const pairingFilePath = join(root, "synthetic-pairing.json");
-  const bridge = new ChromeBridgeServer({ pairingFilePath, ports });
+  const bridge = new ChromeBridgeServer({ listenerScope, pairingFilePath, ports });
   bridges.push(bridge);
   return { bridge, pairingFilePath };
 }

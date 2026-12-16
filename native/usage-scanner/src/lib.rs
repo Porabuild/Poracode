@@ -20,6 +20,7 @@ pub mod fields;
 
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::fs::{self, File};
+use std::hash::{DefaultHasher, Hash, Hasher};
 use std::io::{self, BufRead, BufReader, Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 use std::time::UNIX_EPOCH;
@@ -31,7 +32,7 @@ pub use cache::{CACHE_VERSION, CachedFile};
 pub use fields::{FieldSpec, ParsedRecord, RecordTypeFilter, TokenFieldPaths, TokenTotals};
 
 /// Wire protocol version shared with the supervisor and `prepare-usage-scanner`.
-pub const SCANNER_PROTOCOL_VERSION: u64 = 1;
+pub const SCANNER_PROTOCOL_VERSION: u64 = 2;
 /// Upper bound for the request JSON on stdin (not a log-file cap).
 pub const MAX_REQUEST_BYTES: u64 = 8 * 1024 * 1024;
 /// Bytes hashed from a file prefix to detect in-place rewrites.
@@ -54,6 +55,10 @@ pub struct ScanRequest {
     pub roots: Vec<String>,
     pub since_ms: i64,
     pub now_ms: i64,
+    /// Signature from a previous scan in the same caller context. A matching
+    /// recent-file inventory returns without opening the scanner cache or logs.
+    #[serde(default)]
+    pub previous_signature: Option<String>,
     #[serde(default)]
     pub cache_path: Option<String>,
     pub field_spec: FieldSpec,
@@ -62,6 +67,10 @@ pub struct ScanRequest {
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ScanResponse {
+    /// Opaque signature of the eligible sorted file inventory.
+    pub signature: String,
+    /// True when `previousSignature` matched and source files/cache were not read.
+    pub unchanged: bool,
     pub per_model: BTreeMap<String, TokenTotals>,
     pub files_scanned: u64,
     pub files_cached: u64,
@@ -182,16 +191,14 @@ struct FilePlan {
 #[must_use]
 pub fn scan(request: &ScanRequest) -> ScanResponse {
     let mut response = ScanResponse {
+        signature: String::new(),
+        unchanged: false,
         per_model: BTreeMap::new(),
         files_scanned: 0,
         files_cached: 0,
         files_ignored: 0,
         bytes_read: 0,
     };
-    if request.since_ms > request.now_ms {
-        return response;
-    }
-
     let roots: Vec<PathBuf> = request.roots.iter().map(PathBuf::from).collect();
     let mut discovered = BTreeSet::new();
     for root in &roots {
@@ -218,6 +225,15 @@ pub fn scan(request: &ScanRequest) -> ScanResponse {
         });
     }
     files.sort_by(|left, right| left.path.cmp(&right.path));
+
+    response.signature = inventory_signature(request, &files);
+    if request.previous_signature.as_deref() == Some(response.signature.as_str()) {
+        response.unchanged = true;
+        return response;
+    }
+    if request.since_ms > request.now_ms {
+        return response;
+    }
 
     let cached_files = request
         .cache_path
@@ -989,13 +1005,32 @@ fn collect_jsonl(directory: &Path, out: &mut BTreeSet<PathBuf>) {
         if file_type.is_dir() {
             collect_jsonl(&path, out);
         } else if file_type.is_file()
-            && path
-                .extension()
-                .is_some_and(|extension| extension.eq_ignore_ascii_case("jsonl"))
+            && path.extension().and_then(|extension| extension.to_str()) == Some("jsonl")
         {
             out.insert(path);
         }
     }
+}
+
+/// Hash roots and metadata for the recent, sorted inventory. The signature is
+/// process-local memo identity rather than persistent cache identity; changing
+/// Rust versions restarts the caller and discards its memo.
+fn inventory_signature(request: &ScanRequest, files: &[FileInfo]) -> String {
+    let mut first = DefaultHasher::new();
+    let mut second = DefaultHasher::new();
+    "poracode-usage-inventory-v2:first".hash(&mut first);
+    "poracode-usage-inventory-v2:second".hash(&mut second);
+    request.roots.hash(&mut first);
+    request.roots.hash(&mut second);
+    for file in files {
+        path_text(&file.path).hash(&mut first);
+        file.mtime_ms.to_bits().hash(&mut first);
+        file.size.hash(&mut first);
+        path_text(&file.path).hash(&mut second);
+        file.mtime_ms.to_bits().hash(&mut second);
+        file.size.hash(&mut second);
+    }
+    format!("{:016x}{:016x}", first.finish(), second.finish())
 }
 
 fn metadata_mtime_ms(metadata: &fs::Metadata) -> f64 {
@@ -1049,8 +1084,8 @@ pub fn hello_payload() -> Value {
 /// Run the helper CLI with injected IO.
 ///
 /// `--hello` prints the handshake. `--scan` reads one request and prints one
-/// response. Bad input returns a non-zero exit code; the supervisor then falls
-/// back to its TypeScript scanner.
+/// response. Bad input returns a non-zero exit code; callers treat the native
+/// scanner as unavailable rather than traversing provider logs in TypeScript.
 pub fn run<R: Read, W: Write, E: Write>(
     args: &[String],
     stdin: &mut R,

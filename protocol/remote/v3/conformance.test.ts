@@ -3,6 +3,12 @@ import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
 import { z } from "zod";
+import { decodeTerminalBaseline } from "../../../src/host/db/nativeTerminalRecovery";
+import {
+  buildTerminalWatchResultMessage,
+  readyResultFromSnapshot,
+  canAppendTerminalCursorRange,
+} from "../../../src/host/remote/server/terminalCursorSync";
 import { runtimeEventSchema } from "../../../src/shared/contracts/runtimeEvent";
 import {
   PORACODE_REMOTE_PROTOCOL_VERSION,
@@ -801,9 +807,32 @@ describe("language-neutral remote protocol v3 contract", () => {
       /export const TERMINAL_CURSOR_SYNC_SUPPORTED_VERSIONS = \[\s*TERMINAL_CURSOR_SYNC_VERSION,\s*TERMINAL_CURSOR_SYNC_V2_VERSION,?\s*\]/,
     );
     expect(cursorSyncSource).toContain("isSupportedTerminalCursorSyncVersion");
-    expect(cursorSyncSource).toContain("generation: null");
-    // Null generations are never append-compatible.
-    expect(cursorSyncSource).toContain("previous.generation === null || next.generation === null");
+    // A persisted baseline crosses the Rust bridge without a live generation.
+    // Both the public envelope and the append decision must preserve that.
+    const snapshot = decodeTerminalBaseline("terminal", {
+      threadId: "terminal",
+      fromCursor: 10,
+      toCursor: 12,
+      utf16le: Buffer.from("🌐", "utf16le").toString("base64"),
+    });
+    expect(snapshot).not.toBeNull();
+    const ready = readyResultFromSnapshot(snapshot!);
+    const message = buildTerminalWatchResultMessage("terminal", "watch", ready);
+    expect(remoteWebSocketServerMessageSchema.parse(message)).toMatchObject({
+      cursorSync: {
+        version: TERMINAL_CURSOR_SYNC_VERSION,
+        result: {
+          data: "🌐",
+          generation: null,
+          fromCursor: 10,
+          toCursor: 12,
+          processState: "exited",
+        },
+      },
+    });
+    expect(canAppendTerminalCursorRange(ready, { generation: "live", fromCursor: 12 })).toBe(false);
+    expect(canAppendTerminalCursorRange({ generation: "live", toCursor: 10 }, ready)).toBe(false);
+    expect(canAppendTerminalCursorRange(ready, { generation: null, fromCursor: 12 })).toBe(false);
 
     const protocolSource = readProtocolSource();
     expect(protocolSource).toContain(

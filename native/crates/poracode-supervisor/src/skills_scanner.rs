@@ -12,6 +12,7 @@
 //! deduplicated by name with the first root (and first path within a root)
 //! winning, and the result is sorted by name then path.
 
+use serde::Serialize;
 use std::collections::HashSet;
 use std::ffi::OsStr;
 use std::fs;
@@ -34,6 +35,72 @@ pub struct DiscoveredSkill {
     pub description: String,
     /// Absolute or root-relative path of the `SKILL.md` file.
     pub path: PathBuf,
+}
+
+/// One immediate child considered by the supervisor's provider-root scan.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize)]
+pub struct SkillRootEntry {
+    /// Immediate child directory or symlink name.
+    pub name: String,
+    /// Whether the entry is an ordinary directory.
+    pub directory: bool,
+    /// Whether the entry is a symlink; never followed by the native scanner.
+    pub symlink: bool,
+}
+
+/// Bounded direct-child page. `next_offset` is absent when the root is done.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize)]
+pub struct SkillRootPage {
+    /// Entries in this page, in filesystem enumeration order.
+    pub entries: Vec<SkillRootEntry>,
+    /// Offset for the next page, absent when this page is final.
+    pub next_offset: Option<usize>,
+}
+
+/// Enumerate immediate directory entries only; the supervisor applies its
+/// provider, projection and link policies before asking native code to read a
+/// skill file. Pages bound IPC output independently of root size.
+pub fn scan_skill_root_page(
+    root: &Path,
+    offset: usize,
+    limit: usize,
+) -> std::io::Result<SkillRootPage> {
+    let limit = limit.clamp(1, 64);
+    let mut entries = Vec::with_capacity(limit);
+    let mut eligible_index = 0usize;
+    let mut has_more = false;
+    for entry in fs::read_dir(root)? {
+        let entry = match entry {
+            Ok(entry) => entry,
+            Err(_) => continue,
+        };
+        let file_type = match entry.file_type() {
+            Ok(file_type) => file_type,
+            Err(_) => continue,
+        };
+        let symlink = file_type.is_symlink();
+        if !symlink && !file_type.is_dir() {
+            continue;
+        }
+        if eligible_index < offset {
+            eligible_index += 1;
+            continue;
+        }
+        if entries.len() == limit {
+            has_more = true;
+            break;
+        }
+        entries.push(SkillRootEntry {
+            name: entry.file_name().to_string_lossy().into_owned(),
+            directory: file_type.is_dir(),
+            symlink,
+        });
+        eligible_index += 1;
+    }
+    Ok(SkillRootPage {
+        next_offset: has_more.then_some(offset.saturating_add(entries.len())),
+        entries,
+    })
 }
 
 /// Scan `roots` for skills, honoring the module's bounds and deduplication.
@@ -273,6 +340,22 @@ mod tests {
         assert_eq!(skills[0].name, "deep-research");
         assert_eq!(skills[0].description, "Research a topic across sources.");
         assert_eq!(skills[0].path, path);
+    }
+
+    #[test]
+    fn pages_immediate_skill_root_entries() {
+        let tree = TempTree::new();
+        tree.write("first/SKILL.md", &skill("first", "first"));
+        tree.write("second/SKILL.md", &skill("second", "second"));
+        tree.write("nested/child/SKILL.md", &skill("nested", "nested"));
+        tree.write("not-a-directory", "ignored");
+
+        let first = scan_skill_root_page(tree.root(), 0, 1).expect("first page");
+        assert_eq!(first.entries.len(), 1);
+        assert_eq!(first.next_offset, Some(1));
+        let second = scan_skill_root_page(tree.root(), 1, 64).expect("second page");
+        assert_eq!(second.entries.len(), 2);
+        assert_eq!(second.next_offset, None);
     }
 
     #[test]

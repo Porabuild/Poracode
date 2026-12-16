@@ -36,7 +36,7 @@ export function createBackendSettingsAccess(
     settingsPath(): string;
     /** Capture the existing custody only when this settings authority first opens. */
     lease(): SettingsAuthorityLease;
-    assertPreparedDatabaseForWrite(): void;
+    assertPreparedDatabaseForWrite(): void | Promise<void>;
   },
 ): BackendSettingsAccess {
   let runtime: Promise<SettingsCommandRuntime> | null = null;
@@ -44,7 +44,16 @@ export function createBackendSettingsAccess(
 
   function ensureRuntime(): Promise<SettingsCommandRuntime> {
     if (closed) return Promise.reject(new Error("The desktop settings authority is closed."));
-    runtime ??= openRuntime();
+    if (!runtime) {
+      const opening = openRuntime();
+      runtime = opening;
+      // A failed first lease/native read has no authority to preserve. Clear
+      // only that failed open so a later startup attempt can retry; successful
+      // authorities remain pinned to their original lease generation.
+      void opening.catch(() => {
+        if (runtime === opening) runtime = null;
+      });
+    }
     return runtime;
   }
 

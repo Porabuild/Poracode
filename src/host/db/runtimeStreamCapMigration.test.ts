@@ -1,3 +1,5 @@
+import { attachRuntimeFixture } from "./runtimeMutations.testFixtures";
+import "@/host/db/nativeReads.testFixtures";
 import { constants, copyFileSync, existsSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -193,7 +195,7 @@ describe.skipIf(!sqliteAvailable)("runtime stream chunks migration", () => {
       command_output: `LEGACY-HEAD ${"x".repeat(MAX_PERSISTED_STREAM_CHARS * 2)}`,
     });
 
-    initDatabase(dbPath);
+    attachRuntimeFixture(initDatabase(dbPath));
     dbApplyThreadRuntimeEvents("thread-1", [
       {
         type: "content.delta",

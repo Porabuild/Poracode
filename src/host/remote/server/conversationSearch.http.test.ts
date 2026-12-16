@@ -1,3 +1,5 @@
+import { startNativeTestWriter } from "@/host/db/nativeWriter.testFixtures";
+import { closeAsyncDatabaseWrites } from "@/host/db/asyncWrites";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -7,14 +9,15 @@ import {
   createClosedDatabaseTemplate,
   type ClosedDatabaseTemplate,
 } from "@/host/db/migratedDatabase.testFixtures";
-import { dbUpsertProject, dbUpsertThread } from "@/host/db/projectsThreads";
+import { dbUpsertThread } from "@/host/db/threadWrites.testFixtures";
+import { dbUpsertProject } from "@/host/db/projectWrites.testFixtures";
 import { dbReplaceThreadRuntimeItems } from "@/host/db/runtimeItems";
 import { nativeBindingEnv, sqliteAvailable, testThread } from "@/host/db/runtimeItems.testFixtures";
 import {
   RemoteAccessServer,
   type RemoteAccessServerInfo,
   type RemoteAccessServerOptions,
-} from "../RemoteAccessServer";
+} from "../RemoteAccessServer.testFixtures";
 import { RemoteDesktopClient, type RemoteFetch } from "@/shared/remote/client";
 
 describe.skipIf(!sqliteAvailable)("conversation search HTTP boundary", () => {
@@ -51,6 +54,7 @@ describe.skipIf(!sqliteAvailable)("conversation search HTTP boundary", () => {
         payload: { content: [{ kind: "text", text: `needle older saved message ${index}` }] },
       })),
     );
+    await startNativeTestWriter(join(directory, "state.sqlite"));
     server = new RemoteAccessServer({
       truncateThreadRuntime: () => {},
       appVersion: "test",
@@ -66,12 +70,13 @@ describe.skipIf(!sqliteAvailable)("conversation search HTTP boundary", () => {
   });
   afterEach(async () => {
     await server?.dispose();
+    await closeAsyncDatabaseWrites();
     closeDatabase();
     rmSync(directory, { recursive: true, force: true });
     delete process.env.PORACODE_BETTER_SQLITE3_NATIVE_BINDING;
   });
   async function pair(scopes: string[]) {
-    const bootstrap = new URL(server.issueIndependentPairingUrl());
+    const bootstrap = new URL(await server.issueIndependentPairingUrl());
     const response = await fetch(new URL("/oauth/token", info.httpBaseUrl), {
       method: "POST",
       headers: { "content-type": "application/json" },

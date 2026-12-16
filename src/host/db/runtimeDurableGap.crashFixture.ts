@@ -4,7 +4,8 @@
 // The reopened database must still identify the thread from the durable arm +
 // touch evidence (or be truthfully clean after a real clean close).
 import { closeDatabase, getSqlite, initDatabase } from "@/host/db/connection";
-import { dbUpsertProject, dbUpsertThread } from "@/host/db/projectsThreads";
+import { dbUpsertThread } from "@/host/db/threadWrites.testFixtures";
+import { dbUpsertProject } from "@/host/db/projectWrites.testFixtures";
 import { dbApplyThreadRuntimeEvents } from "@/host/db/runtimeItems";
 import { markRuntimeRebaseDropped } from "@/host/db/runtimePersistenceRuntime";
 import type { RuntimeEvent, Thread } from "@/shared/contracts";

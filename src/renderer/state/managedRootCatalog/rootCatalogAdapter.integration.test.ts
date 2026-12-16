@@ -1,3 +1,5 @@
+import { startNativeTestWriter } from "@/host/db/nativeWriter.testFixtures";
+import { closeAsyncDatabaseWrites } from "@/host/db/asyncWrites";
 import { entityHost } from "@/renderer/state/entityHost";
 import { readHostThreadExistence } from "@/renderer/state/hostThreadLaunch";
 import "fake-indexeddb/auto";
@@ -12,10 +14,10 @@ import { PORACODE_CLIENT_RUNTIME_VERSION } from "@/shared/clientRuntime";
 import type { SupervisorEvent } from "@/shared/ipc";
 import { IPC_PROCEDURE_MAP_VERSION, parseIpcProcedureArgs } from "@/shared/ipc";
 import { RemoteDesktopClient } from "@/shared/remote/client";
-import type { RemoteAccessServerOptions } from "@/host/remote/RemoteAccessServer";
-import { RemoteAccessServer } from "@/host/remote/RemoteAccessServer";
-import { closeDatabase, initDatabase } from "@/host/db";
-import { getSqlite } from "@/host/db/connection";
+import type { RemoteAccessServerOptions } from "@/host/remote/RemoteAccessServer.testFixtures";
+import { RemoteAccessServer } from "@/host/remote/RemoteAccessServer.testFixtures";
+import { closeDatabase } from "@/host/db";
+import { initDatabase, getSqlite } from "@/host/db/connection";
 import { useAppStore } from "@/renderer/state/appStore";
 import {
   installElectronClientRuntime,
@@ -179,7 +181,10 @@ function wsSocketFactory(url: string) {
 }
 
 function electronHost(
-  getBootstrap: () => { endpoint: string; pairingUrl: string } | null,
+  getBootstrap: () =>
+    | ReturnType<typeof bootstrapPayloadFor>
+    | Promise<ReturnType<typeof bootstrapPayloadFor>>
+    | null,
 ): ElectronHostBridge {
   // Per-host app_state: the persist middleware's only local writes here are
   // preference keys, so a Map reproduces dbGetState/dbSetState faithfully
@@ -239,6 +244,7 @@ beforeEach(async () => {
   dataRoots.push(dir);
   databasePath = join(dir, "poracode.db");
   initDatabase(databasePath);
+  await startNativeTestWriter(databasePath);
 });
 
 afterEach(async () => {
@@ -250,6 +256,7 @@ afterEach(async () => {
   Reflect.deleteProperty(window, "poracode");
   Reflect.deleteProperty(window, "poracodeHost");
   await Promise.all(servers.splice(0).map((server) => server.dispose()));
+  await closeAsyncDatabaseWrites();
   closeDatabase();
   await Promise.all(dataRoots.splice(0).map((root) => rm(root, { recursive: true, force: true })));
   databasePath = null;
@@ -407,13 +414,13 @@ describe("managed root catalog over real HTTP + SQLite", () => {
     const info = server.getInfo();
     if (!info) throw new Error("fixture server not started");
     let bootstrapAsks = 0;
-    const host = electronHost(() => {
+    const host = electronHost(async () => {
       bootstrapAsks += 1;
       // Main mints a fresh single-use credential per ask, so the restart after
       // a teardown does not replay the spent startup credential.
       return bootstrapAsks === 1
         ? bootstrapPayloadFor(server)
-        : { endpoint: info.localHttpBaseUrl, pairingUrl: server.issuePairingUrl("restart") };
+        : { endpoint: info.localHttpBaseUrl, pairingUrl: await server.issuePairingUrl("restart") };
     });
     window.poracodeHost = host;
     installElectronClientRuntime(host);

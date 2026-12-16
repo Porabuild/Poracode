@@ -1,5 +1,6 @@
 // @vitest-environment node
 
+import { projectEditsForTest } from "@/host/remote/server/threadMetadataCommands.testFixtures";
 import { describe, expect, it, vi } from "vitest";
 import type { RemoteThreadCommand, Thread } from "@/shared/contracts";
 import type { AppControlsToolContext } from "./types";
@@ -64,13 +65,19 @@ function harness(overrides: { thread?: Thread } = {}): Harness {
   const ctx = {
     identity: {},
     getThread: (threadId: string) => (threadId === thread.id ? thread : null),
+    async readThread(id: string) {
+      return id === thread.id ? thread : null;
+    },
+    async readThreads() {
+      return [thread];
+    },
     getThreads: () => [thread],
     isExperimentGroup: () => false,
     getProjects: () => [],
     getProject: () => null,
     supervisor: { closeThread },
     emitRemoteThreadCommand: emit,
-    updateThreadRow,
+    commitThreadEdits: projectEditsForTest(updateThreadRow),
     publishThreadsChanged,
     reportError,
   } as unknown as AppControlsToolContext;

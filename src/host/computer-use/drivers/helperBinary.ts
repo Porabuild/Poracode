@@ -51,9 +51,5 @@ export function isComputerUseBackendAvailable(
   platform: NodeJS.Platform = process.platform,
   arch: string = process.arch,
 ): boolean {
-  return (
-    platform === "win32" ||
-    platform === "darwin" ||
-    resolveComputerUseHelperBinaryPath(helperRootDir, platform, arch) !== null
-  );
+  return resolveComputerUseHelperBinaryPath(helperRootDir, platform, arch) !== null;
 }

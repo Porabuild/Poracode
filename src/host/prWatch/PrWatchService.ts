@@ -30,15 +30,9 @@ import {
 import {
   PrWatchExecutionAdmissionError,
   type PrWatchExecutionSnapshot,
-} from "@/host/db/prWatchExecutionAdmission";
-import type { PrWatchRuntimePatch } from "@/host/db/prWatches";
-import {
-  buildWatchPrompt,
-  collectSignals,
-  getPassiveBlockerKey,
-  isReadyForAutoMerge,
-  type WatchSignals,
-} from "./prWatchSignals";
+} from "@/host/db/watchAdmission";
+import type { PrWatchRuntimePatch } from "@/host/db/watchProjection";
+import { buildWatchPrompt, type PrWatchSignalEvaluator, type WatchSignals } from "./prWatchSignals";
 
 const DEFAULT_POLL_INTERVAL_MS = 60_000;
 
@@ -107,6 +101,7 @@ export type PrWatchAssertCurrent = () => void;
 
 export interface PrWatchStore {
   list(): PrWatch[];
+  pending?(projectId: string, prNumber: number): Promise<void> | undefined;
   get(projectId: string, prNumber: number): PrWatch | null;
   upsert(watch: PrWatch): void;
   delete(projectId: string, prNumber: number): void;
@@ -133,6 +128,9 @@ export interface PrWatchStore {
 
 export interface PrWatchServiceOptions {
   store: PrWatchStore;
+  signalEvaluator: PrWatchSignalEvaluator;
+  prepare?: () => Promise<void>;
+  refresh?: () => Promise<void>;
   getProject(projectId: string): Project | null;
   getPrForBranch(
     project: Project,
@@ -225,6 +223,11 @@ export class PrWatchService {
 
   constructor(private readonly options: PrWatchServiceOptions) {}
 
+  async prepare() {
+    this.assertOpen();
+    await this.options.prepare?.();
+    this.assertOpen();
+  }
   start(): void {
     if (this.timer || this.disposed) return;
     this.normalizeActiveThreads();
@@ -288,7 +291,7 @@ export class PrWatchService {
     return this.options.store.get(projectId, prNumber);
   }
 
-  upsert(input: PrWatchInput): PrWatch {
+  upsert(input: PrWatchInput): Promise<PrWatch> {
     return this.save(input);
   }
 
@@ -321,7 +324,7 @@ export class PrWatchService {
     return this.save(parsed, parsed.reviewScope);
   }
 
-  private save(input: PrWatchInput, scope?: ForgeReviewScope): PrWatch {
+  private async save(input: PrWatchInput, scope?: ForgeReviewScope): Promise<PrWatch> {
     this.assertOpen();
     const parsed = prWatchInputSchema.parse(input);
     const current = this.options.store.get(parsed.projectId, parsed.prNumber);
@@ -351,14 +354,17 @@ export class PrWatchService {
       blockedReason: null,
     };
     this.options.store.upsert(watch);
+    const receipt = this.options.store.pending?.(watch.projectId, watch.prNumber);
+    if (receipt) await receipt;
     this.requestCheck(watch.projectId, watch.prNumber);
     return watch;
   }
 
-  delete(projectId: string, prNumber: number): void {
+  async delete(projectId: string, prNumber: number): Promise<void> {
     this.assertOpen();
     this.recheckRequested.delete(watchKey({ projectId, prNumber }));
     this.options.store.delete(projectId, prNumber);
+    await this.options.store.pending?.(projectId, prNumber);
   }
 
   requestCheck(projectId: string, prNumber: number): void {
@@ -375,6 +381,15 @@ export class PrWatchService {
 
   async tick(): Promise<void> {
     if (this.disposed) return;
+    if (this.options.refresh) {
+      try {
+        await this.options.refresh();
+      } catch (error) {
+        this.options.reportError?.(error);
+        return;
+      }
+      if (this.disposed) return;
+    }
     await Promise.allSettled(this.options.store.list().map((watch) => this.checkWatch(watch)));
   }
 
@@ -417,6 +432,17 @@ export class PrWatchService {
   }
 
   private async runCheckWatch(snapshot: PrWatch): Promise<void> {
+    // A timer or explicit check may race an edit. Never launch from the
+    // optimistic overlay. Dispatch errors are already reported by the store.
+    while (!this.disposed) {
+      const pending = this.options.store.pending?.(snapshot.projectId, snapshot.prNumber);
+      if (!pending) break;
+      try {
+        await pending;
+      } catch {
+        return;
+      }
+    }
     if (this.disposed) return;
     try {
       const watch = this.options.store.get(snapshot.projectId, snapshot.prNumber);
@@ -471,7 +497,9 @@ export class PrWatchService {
         return;
       }
 
-      const passiveBlockerKey = getPassiveBlockerKey(pr);
+      const passiveBlockerKey = await this.options.signalEvaluator.evaluatePassiveBlockerKey(pr);
+      if (this.disposed) return;
+      assertCurrent();
       // Once a policy-only blocker has been fully inspected, keep only the
       // compact PR summary poll active until GitHub reports a changed state.
       if (passiveBlockerKey && passiveBlockerKey === summaryCurrent.lastCheckKey) {
@@ -525,7 +553,15 @@ export class PrWatchService {
         return;
       }
       const queueEnabled = detailsResult.value.isMergeQueueEnabled === true;
-      const signals = collectSignals(pr, details, reviewThreads, queueEnabled);
+      const signalEvaluation = await this.options.signalEvaluator.evaluate(
+        pr,
+        details,
+        reviewThreads,
+        queueEnabled,
+      );
+      if (this.disposed) return;
+      assertCurrent();
+      const { signals, autoMergeReady } = signalEvaluation;
       if (current.activeThreadId && this.options.isThreadActive(current.activeThreadId)) return;
 
       const hasActionableSignal =
@@ -547,7 +583,7 @@ export class PrWatchService {
       }
 
       if (current.lastCheckKey === mergeKey) return;
-      if (current.autoMerge && isReadyForAutoMerge(pr, details.checks, queueEnabled)) {
+      if (current.autoMerge && autoMergeReady) {
         try {
           const preferredMethod = this.options.getMergeMethod();
           const method =
@@ -910,7 +946,8 @@ export class PrWatchService {
    * plugins). A headless host has no renderer, so its watches keep the agent
    * recorded at creation until a paired desktop syncs them.
    */
-  syncAgent(agent: PrWatchAgentSync): void {
+  async syncAgent(agent: PrWatchAgentSync): Promise<void> {
+    const writes: Promise<void>[] = [];
     if (this.disposed) return;
     for (const watch of this.options.store.list()) {
       if (watch.projectId !== agent.projectId) continue;
@@ -931,11 +968,18 @@ export class PrWatchService {
         // failure to this watch so healthy siblings still progress, and
         // report it through the watch's own error column.
         this.saveError(watch, error);
+        const errorReceipt = this.options.store.pending?.(watch.projectId, watch.prNumber);
+        if (errorReceipt) writes.push(errorReceipt);
         continue;
       }
+      const receipt = this.options.store.pending?.(watch.projectId, watch.prNumber);
+      if (receipt) writes.push(receipt);
       // A watch blocked on its old agent can act again immediately.
       if (wasBlocked && !requiresModeSelection) this.requestCheck(watch.projectId, watch.prNumber);
     }
+    const results = await Promise.allSettled(writes);
+    const rejected = results.find((result) => result.status === "rejected");
+    if (rejected) throw rejected.reason;
   }
 
   private normalizeActiveThreads(): void {
@@ -1023,8 +1067,6 @@ function hasSameLaunchInputs(before: PrWatch, after: PrWatch): boolean {
     isSameSelection(before.config, after.config)
   );
 }
-
-export { isReadyForAutoMerge } from "./prWatchSignals";
 
 function watchKey(watch: Pick<PrWatch, "projectId" | "prNumber">): string {
   return `${watch.projectId}:${watch.prNumber}`;

@@ -16,10 +16,8 @@ import { callNativeHost as callHost } from "./chromeNativeHost.fixture";
 import {
   chromeNativeHostDir,
   chromeNativeHostEnabled,
-  launcherFileName,
   registerChromeNativeHost,
   removeChromeBridgeEntry,
-  renderChromeNativeHostLauncher,
   tryResolveChromeNativeHostBinary,
   writeChromeBridgeEntry,
 } from "./chromeNativeHost";
@@ -46,8 +44,6 @@ function tempNativeHostBinary() {
   writeFileSync(path, "#!/bin/sh\n", { mode: 0o755 });
   return path;
 }
-
-const nodeRuntime = { path: process.execPath, electron: false };
 
 /** A pid that is certainly not running: above every platform's pid ceiling. */
 const DEAD_PID = 2 ** 31 - 2;
@@ -94,9 +90,7 @@ describe("chrome native host binary resolution", () => {
 
 describe("chrome native host registration", () => {
   beforeEach(() => {
-    // Keep the manifest path deterministic when this checkout has a staged
-    // binary: the fallback path still exercises the no-binary branch.
-    vi.stubEnv("PORACODE_CHROME_NATIVE_HOST_BIN", MISSING_BINARY_OVERRIDE);
+    vi.stubEnv("PORACODE_CHROME_NATIVE_HOST_BIN", tempNativeHostBinary());
   });
 
   it("registers only installed browsers on macOS with a pinned allowed_origins manifest", async () => {
@@ -109,7 +103,6 @@ describe("chrome native host registration", () => {
       homeDir: home,
       platform: "darwin",
       env: {},
-      runtime: nodeRuntime,
       extensionIds: [ID],
     });
     const manifestPath = join(chrome, "NativeMessagingHosts", `${CHROME_NATIVE_HOST_NAME}.json`);
@@ -117,7 +110,7 @@ describe("chrome native host registration", () => {
     expect(JSON.parse(readFileSync(manifestPath, "utf8"))).toEqual({
       name: CHROME_NATIVE_HOST_NAME,
       description: "Poracode browser bridge",
-      path: join(hostDir, "native-host.sh"),
+      path: tryResolveChromeNativeHostBinary(),
       type: "stdio",
       allowed_origins: [ORIGIN],
     });
@@ -127,10 +120,10 @@ describe("chrome native host registration", () => {
     expect(manifest).not.toMatch(/token/i);
     const posix = process.platform !== "win32";
     expect(posix ? statSync(hostDir).mode & 0o777 : 0o700).toBe(0o700);
-    expect(posix ? statSync(join(hostDir, "native-host.sh")).mode & 0o777 : 0o700).toBe(0o700);
+    expect(existsSync(join(hostDir, "native-host.sh"))).toBe(false);
   });
 
-  it("points the manifest at a staged Rust binary and falls back to the Node launcher", async () => {
+  it("points the manifest at a staged Rust binary and refuses to install a Node fallback", async () => {
     const home = tempHome();
     const chrome = join(home, "Library", "Application Support", "Google", "Chrome");
     mkdirSync(chrome, { recursive: true });
@@ -141,7 +134,6 @@ describe("chrome native host registration", () => {
       homeDir: home,
       platform: "darwin" as const,
       env: {},
-      runtime: nodeRuntime,
       extensionIds: [ID],
     };
     const binary = tempNativeHostBinary();
@@ -150,10 +142,11 @@ describe("chrome native host registration", () => {
     expect(JSON.parse(readFileSync(manifestPath, "utf8")).path).toBe(binary);
 
     vi.stubEnv("PORACODE_CHROME_NATIVE_HOST_BIN", MISSING_BINARY_OVERRIDE);
-    await registerChromeNativeHost(options);
-    expect(JSON.parse(readFileSync(manifestPath, "utf8")).path).toBe(
-      join(hostDir, launcherFileName("darwin")),
+    await expect(registerChromeNativeHost(options)).rejects.toThrow(
+      "poracode-chrome-native-host is required",
     );
+    expect(JSON.parse(readFileSync(manifestPath, "utf8")).path).toBe(binary);
+    expect(existsSync(join(hostDir, "native-host.cjs"))).toBe(false);
   });
 
   it.skipIf(process.platform === "win32")(
@@ -166,17 +159,12 @@ describe("chrome native host registration", () => {
         homeDir: home,
         platform: "linux" as const,
         env: {},
-        runtime: nodeRuntime,
         extensionIds: [ID],
       };
       const browserDir = join(home, ".config", "chromium");
       mkdirSync(browserDir, { recursive: true });
       const result = await registerChromeNativeHost(options);
-      const files = [
-        [join(hostDir, "native-host.cjs"), 0o600],
-        [join(hostDir, "native-host.sh"), 0o700],
-        [result.manifests[0]!, 0o644],
-      ] as const;
+      const files = [[result.manifests[0]!, 0o644]] as const;
       const before = files.map(([path]) => {
         chmodSync(path, 0o777);
         utimesSync(path, 1, 1);
@@ -202,7 +190,6 @@ describe("chrome native host registration", () => {
       homeDir: home,
       platform: "linux",
       env: { XDG_CONFIG_HOME: config },
-      runtime: nodeRuntime,
       extensionIds: [ID],
     });
     expect(result.manifests).toEqual([
@@ -219,7 +206,6 @@ describe("chrome native host registration", () => {
       homeDir: home,
       platform: "win32",
       env: {},
-      runtime: { path: "C:\\Program Files\\Poracode\\Poracode.exe", electron: true },
       extensionIds: [ID],
       setRegistryDefault,
     });
@@ -232,37 +218,26 @@ describe("chrome native host registration", () => {
     for (const [key] of setRegistryDefault.mock.calls) {
       expect(key.startsWith("HKCU\\")).toBe(true);
     }
-    expect(readFileSync(join(hostDir, "native-host.cmd"), "utf8")).toBe(
-      [
-        "@echo off",
-        "setlocal",
-        "set NODE_OPTIONS=",
-        "set ELECTRON_RUN_AS_NODE=1",
-        '"C:\\Program Files\\Poracode\\Poracode.exe" "%~dp0native-host.cjs" %*',
-        "",
-      ].join("\r\n"),
+    expect(JSON.parse(readFileSync(manifestPath, "utf8")).path).toBe(
+      tryResolveChromeNativeHostBinary(),
     );
+    expect(existsSync(join(hostDir, "native-host.cmd"))).toBe(false);
   });
 
-  it("escapes % in a Windows runtime path so cmd never expands it", () => {
-    const launcher = renderChromeNativeHostLauncher(
-      { path: "C:\\Users\\a%USERNAME%b\\Poracode.exe", electron: true },
-      "win32",
-    );
-    expect(launcher).toContain(
-      '"C:\\Users\\a%%USERNAME%%b\\Poracode.exe" "%~dp0native-host.cjs" %*',
-    );
-  });
-
-  it("runs the packaged Electron binary as Node so nothing reaches the foreground", () => {
-    expect(
-      renderChromeNativeHostLauncher(
-        { path: "/Applications/Poracode.app/Contents/MacOS/Poracode", electron: true },
-        "darwin",
-      ),
-    ).toContain(
-      `exec env NODE_OPTIONS= ELECTRON_RUN_AS_NODE=1 '/Applications/Poracode.app/Contents/MacOS/Poracode' "$dir/native-host.cjs" "$@"`,
-    );
+  it("registers an executable path containing spaces and percent signs literally", async () => {
+    const home = tempHome();
+    const binary = join(home, "100% %USERNAME% native host.exe");
+    writeFileSync(binary, "");
+    vi.stubEnv("PORACODE_CHROME_NATIVE_HOST_BIN", binary);
+    const { manifests } = await registerChromeNativeHost({
+      hostDir: chromeNativeHostDir(home),
+      homeDir: home,
+      platform: "win32",
+      env: {},
+      extensionIds: [ID],
+      setRegistryDefault: async () => {},
+    });
+    expect(JSON.parse(readFileSync(manifests[0]!, "utf8")).path).toBe(binary);
   });
 
   it.skipIf(process.platform === "win32")(
@@ -291,7 +266,6 @@ describe("chrome native host registration", () => {
         homeDir: home,
         platform: process.platform,
         env: {},
-        runtime: nodeRuntime,
         extensionIds: [ID],
       });
       expect(existsSync(live)).toBe(true);
@@ -313,10 +287,9 @@ describe.skipIf(process.platform === "win32")("chrome native host handshake", ()
       homeDir: home,
       platform: process.platform,
       env: {},
-      runtime: nodeRuntime,
       extensionIds: [ID],
     });
-    return { hostDir, launcher: join(hostDir, "native-host.sh") };
+    return { hostDir, launcher: { binary: tryResolveChromeNativeHostBinary()!, hostDir } };
   }
 
   it("returns the live bridge tokens to the pinned extension, newest first", async () => {

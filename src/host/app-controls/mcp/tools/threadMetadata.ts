@@ -1,18 +1,14 @@
 import { z } from "zod";
-import type { RemoteThreadCommand, Thread } from "@/shared/contracts";
+import type { RemoteThreadCommand } from "@/shared/contracts";
 import { isHomeProjectId } from "@/shared/homeScope";
+import { dissolveGroupMembership } from "@/shared/threadGroups";
 import {
-  canChangeThreadGroup,
-  clearThreadGroupFields,
-  dissolveGroupMembership,
-} from "@/shared/threadGroups";
-import {
-  applyThreadMetadataCommand,
   threadMetadataClosesSession,
   type ThreadMetadataCommand,
+  type ThreadEditBatch,
 } from "@/host/remote/server/threadMetadataCommands";
 import { defineAppControlTool } from "../defineTools";
-import { requireThread, type AppControlsToolContext } from "./types";
+import { readRequiredThread, type AppControlsToolContext } from "./types";
 import { requireWorkspace } from "./workspaceLookup";
 
 const updateArgsSchema = z.strictObject({
@@ -61,7 +57,7 @@ async function updateThreadMetadata(
   parsed: z.output<typeof updateArgsSchema>,
   ctx: AppControlsToolContext,
 ): Promise<unknown> {
-  const current = requireThread(ctx, parsed.threadId);
+  const current = await readRequiredThread(ctx, parsed.threadId);
   if (
     parsed.rename === undefined &&
     parsed.group === undefined &&
@@ -88,7 +84,9 @@ async function updateThreadMetadata(
   }
   if (
     (parsed.group !== undefined || parsed.ungroup || parsed.ungroupAll) &&
-    !canChangeThreadGroup(current.groupId, parsed.group, ctx.isExperimentGroup)
+    current.groupId !== parsed.group &&
+    ((current.groupId && (await ctx.isExperimentGroup(current.groupId))) ||
+      (parsed.group && (await ctx.isExperimentGroup(parsed.group))))
   ) {
     throw new Error(
       "Experiment candidates can only be changed from the desktop experiment controls.",
@@ -108,14 +106,11 @@ async function updateThreadMetadata(
 
   const threadId = parsed.threadId;
   const applied: string[] = [];
-  const commands: RemoteThreadCommand[] = [];
-  const mutations: Array<(thread: Thread) => Thread> = [];
-  const siblingMutations: Array<{ threadId: string; mutate: (thread: Thread) => Thread }> = [];
+  const commands: ThreadEditBatch["commands"][number][] = [];
   const changedIds = new Set<string>([threadId]);
   const stamp = new Date().toISOString();
   const addMetadata = (label: string, command: ThreadMetadataCommand): void => {
     commands.push(command);
-    mutations.push((thread) => applyThreadMetadataCommand(thread, command, stamp));
     applied.push(label);
   };
 
@@ -131,12 +126,10 @@ async function updateThreadMetadata(
     });
   }
   if (parsed.ungroup || parsed.ungroupAll) {
-    const result = dissolveGroupMembership(ctx.getThreads(), threadId, {
+    const result = dissolveGroupMembership(await ctx.readThreads(), threadId, {
       all: !!parsed.ungroupAll,
     });
     for (const clearedId of result.clearedIds) {
-      if (clearedId === threadId) mutations.push(clearThreadGroupFields);
-      else siblingMutations.push({ threadId: clearedId, mutate: clearThreadGroupFields });
       commands.push({ kind: "set-group", threadId: clearedId });
       changedIds.add(clearedId);
     }
@@ -147,12 +140,6 @@ async function updateThreadMetadata(
       kind: "set-workspace",
       threadId,
       workspaceId: nextWorkspaceId ?? null,
-    });
-    mutations.push((thread) => {
-      const { workspaceId: _oldWorkspaceId, ...rest } = thread;
-      return nextWorkspaceId
-        ? { ...rest, workspaceId: nextWorkspaceId, updatedAt: stamp }
-        : { ...rest, updatedAt: stamp };
     });
     applied.push("workspace");
   }
@@ -183,12 +170,13 @@ async function updateThreadMetadata(
     await ctx.supervisor.closeThread({ threadId }).catch(() => undefined);
   }
 
-  for (const sibling of siblingMutations) {
-    ctx.updateThreadRow(sibling.threadId, sibling.mutate);
-  }
-  ctx.updateThreadRow(threadId, (thread) =>
-    mutations.reduce((next, mutate) => mutate(next), thread),
-  );
+  await ctx.commitThreadEdits({
+    threadId,
+    commands,
+    now: stamp,
+    ungroupAll: !!parsed.ungroupAll,
+    ...(current.groupId ? { expectedGroupId: current.groupId } : {}),
+  });
   ctx.publishThreadsChanged?.([...changedIds]);
 
   let sawNoRenderer = false;

@@ -1,7 +1,10 @@
+import { useNativeShellListeners as createNativeShellListeners } from "@/host/nativeShellListeners.testFixtures";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { ChromeMcpIngress } from "./ChromeMcpIngress";
 import { AgentVisionService } from "@/host/AgentVisionService";
 import type { ExternalChromeConnection } from "./ExternalChromeConnection";
+
+const listenerScope = createNativeShellListeners();
 
 let ingress: ChromeMcpIngress | null = null;
 
@@ -47,7 +50,7 @@ describe("ChromeMcpIngress", () => {
       }),
       cdpSession: () => ({ send }),
     } as unknown as ExternalChromeConnection;
-    ingress = new ChromeMcpIngress();
+    ingress = new ChromeMcpIngress(listenerScope);
     ingress.setAgentVision(vision);
     ingress.setConnectionAccessor(() => connection);
     const info = await ingress.start();
@@ -71,7 +74,7 @@ describe("ChromeMcpIngress", () => {
     "enforces disabled %s across aliases and batches",
     async (disabled) => {
       const send = vi.fn<(method: string) => Promise<unknown>>();
-      ingress = new ChromeMcpIngress();
+      ingress = new ChromeMcpIngress(listenerScope);
       ingress.setConnectionAccessor(
         () => ({ cdpSession: () => ({ send }) }) as unknown as ExternalChromeConnection,
       );
@@ -118,7 +121,7 @@ describe("ChromeMcpIngress", () => {
     },
   );
   it("advertises Chrome instructions and tools through the shared transport", async () => {
-    ingress = new ChromeMcpIngress();
+    ingress = new ChromeMcpIngress(listenerScope);
     const info = await ingress.start();
 
     const initialize = await postMcp(info, {
@@ -158,7 +161,7 @@ describe("ChromeMcpIngress", () => {
   });
 
   it("routes Chrome tool calls and formats their result", async () => {
-    ingress = new ChromeMcpIngress();
+    ingress = new ChromeMcpIngress(listenerScope);
     const info = await ingress.start();
 
     const response = await postMcp(info, {
@@ -192,7 +195,7 @@ describe("ChromeMcpIngress", () => {
       cdpSession: () => ({ send }),
       openTab,
     } as unknown as ExternalChromeConnection;
-    ingress = new ChromeMcpIngress();
+    ingress = new ChromeMcpIngress(listenerScope);
     ingress.setConnectionAccessor(() => connection);
     ingress.setAllowEval(true);
     ingress.setAllowDataAccess(true);
@@ -280,7 +283,7 @@ describe("ChromeMcpIngress", () => {
         ...(attachedUrl ? { attachedUrl } : {}),
       }),
     } as unknown as ExternalChromeConnection;
-    ingress = new ChromeMcpIngress();
+    ingress = new ChromeMcpIngress(listenerScope);
     ingress.setAgentVision(vision);
     ingress.setConnectionAccessor(() => connection);
     const info = await ingress.start();
@@ -350,7 +353,7 @@ describe("ChromeMcpIngress", () => {
         attachedUrl,
       }),
     } as unknown as ExternalChromeConnection;
-    ingress = new ChromeMcpIngress();
+    ingress = new ChromeMcpIngress(listenerScope);
     ingress.setAgentVision(vision);
     ingress.setConnectionAccessor(() => connection);
     const info = await ingress.start();
@@ -411,7 +414,7 @@ describe("ChromeMcpIngress", () => {
         attachedUrl,
       }),
     } as unknown as ExternalChromeConnection;
-    ingress = new ChromeMcpIngress();
+    ingress = new ChromeMcpIngress(listenerScope);
     ingress.setAgentVision(vision);
     ingress.setConnectionAccessor(() => connection);
     const info = await ingress.start();

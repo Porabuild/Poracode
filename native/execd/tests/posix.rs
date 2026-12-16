@@ -420,6 +420,52 @@ fn serve_handshake_start_io_resize_inventory_close_and_shutdown() {
 }
 
 #[test]
+fn pty_bridge_reaps_term_ignoring_shell_on_close_and_owner_loss() {
+    for (disconnect, ignore_hup) in [(false, false), (false, true), (true, true)] {
+        let mut child = Command::new(env!("CARGO_BIN_EXE_poracode-execd"))
+            .arg("--pty")
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn()
+            .expect("bridge");
+        let mut input = child.stdin.take().expect("stdin");
+        let frames = line_reader(child.stdout.take().expect("stdout"));
+        let script = if ignore_hup {
+            "trap '' TERM HUP; printf ready; read val"
+        } else {
+            "trap '' TERM; printf ready; read val"
+        };
+        writeln!(
+            input,
+            "{}",
+            json!({"command":"/bin/sh","args":["-c",script],"cwd":"/","env":{},"cols":80,"rows":24})
+        )
+        .expect("start");
+        assert_eq!(next_frame(&frames)["type"], "started");
+        assert_eq!(next_frame(&frames)["type"], "data");
+        if disconnect {
+            drop(input);
+        } else {
+            writeln!(input, "{}", json!({"type":"kill"})).expect("retire");
+        }
+        let line = frames
+            .recv_timeout(Duration::from_secs(2))
+            .expect("confirmed before supervisor deadline");
+        let exit: Value = serde_json::from_str(&line).expect("exit");
+        assert_eq!(exit["type"], "exit");
+        assert_eq!(
+            exit["signal"],
+            if ignore_hup {
+                libc::SIGKILL
+            } else {
+                libc::SIGHUP
+            }
+        );
+        assert!(child.wait().expect("wait").success());
+    }
+}
+
+#[test]
 fn pty_bridge_spawns_streams_resizes_kills_and_reports_exit() {
     let mut child = Command::new(env!("CARGO_BIN_EXE_poracode-execd"))
         .arg("--pty")

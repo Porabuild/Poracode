@@ -1,3 +1,4 @@
+import type { NotificationLookup, NotificationInfo } from "./notificationInfo";
 import type { Thread } from "@/shared/contracts";
 import type { SupervisorEvent } from "@/shared/ipc";
 import {
@@ -8,8 +9,7 @@ import {
 import { threadAttentionStatus } from "@/shared/threadAttention";
 
 export interface ThreadNotificationPublisherOptions {
-  getThread(threadId: string): Thread | null;
-  getProjectName(projectId: string): string;
+  getThreadInfo: NotificationLookup;
   getSettings(): {
     readonly notificationsEnabled: boolean;
     readonly notificationStatuses: {
@@ -48,7 +48,19 @@ export class ThreadNotificationPublisher {
     );
     if (!category) return;
 
-    const thread = this.options.getThread(event.threadId);
+    const lookup = this.options.getThreadInfo(event.threadId);
+    if (lookup instanceof Promise) {
+      void lookup
+        .then((info) => this.publish(event, category, info))
+        .catch((error) => console.error("[notifications] label read failed", error));
+    } else this.publish(event, category, lookup);
+  }
+
+  private publish(
+    event: Extract<SupervisorEvent, { type: "thread-state" }>,
+    category: UserNotification["category"],
+    thread: NotificationInfo,
+  ) {
     if (!thread) return;
     const settings = this.options.getSettings();
     if (
@@ -67,7 +79,7 @@ export class ThreadNotificationPublisher {
     this.options.publish({
       threadId: event.threadId,
       category,
-      projectName: this.options.getProjectName(thread.projectId),
+      projectName: thread.project ?? "Project",
       threadTitle: thread.title,
       status: threadAttentionStatus(event.status, event.attention),
     });

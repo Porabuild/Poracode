@@ -54,8 +54,7 @@ export const searchTools: ToolDomain = {
       }
 
       if (effectiveScope === "threads" || effectiveScope === "all") {
-        result.threads = ctx
-          .getThreads()
+        result.threads = (await ctx.readThreads())
           .filter((thread) => thread.title.toLowerCase().includes(needle))
           .map((thread) => ({
             threadId: thread.id,

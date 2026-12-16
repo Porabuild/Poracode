@@ -1,3 +1,7 @@
+import { applyIdleExperiment } from "@/host/db/experimentIntents.testFixtures";
+import { startNativeTestWriter, startManagedTestWriter } from "@/host/db/nativeWriter.testFixtures";
+import { closeAsyncDatabaseWrites } from "@/host/db/asyncWrites";
+import { useNativeManagedHostFixture } from "@/host/managedHost.testFixtures";
 import {
   chmodSync,
   existsSync,
@@ -30,19 +34,11 @@ import {
   getThreadAttachmentDirName,
   saveUploadedAttachmentFile,
 } from "./attachmentStorage";
-import {
-  closeDatabase,
-  dbApplyExperimentIntent,
-  dbDeleteProject,
-  dbDeleteThread,
-  dbListThreadIds,
-  dbUpsertProject,
-  dbUpsertThread,
-  initDatabase,
-  onThreadsDeleted,
-  type DbExperimentIntentCommand,
-} from "@/host/db";
-import { getSqlite } from "@/host/db/connection";
+import { closeDatabase, onThreadsDeleted, type DbExperimentIntentCommand } from "@/host/db";
+import { dbListThreadIds } from "@/host/db/projectsThreads.testFixtures";
+import { dbDeleteThread, dbUpsertThread } from "@/host/db/threadWrites.testFixtures";
+import { dbDeleteProject, dbUpsertProject } from "@/host/db/projectWrites.testFixtures";
+import { initDatabase, getSqlite } from "@/host/db/connection";
 import {
   createClosedDatabaseTemplate,
   type ClosedDatabaseTemplate,
@@ -55,6 +51,16 @@ import { resetProjectLifecycleGuardForTests } from "@/host/db/projectLifecycleGu
 vi.mock("node:fs", async (importOriginal) => {
   const original = await importOriginal<typeof import("node:fs")>();
   return { ...original, renameSync: vi.fn<typeof original.renameSync>(original.renameSync) };
+});
+
+vi.mock("@/host/managedHost", async () => {
+  const fixture = await import("@/host/managedHost.testFixtures");
+  return {
+    bindManagedHost:
+      (root: string) =>
+      <T>(op: string, params: Record<string, unknown>) =>
+        fixture.executeNativeManagedHostTestOperation<T>(root, op, params),
+  };
 });
 
 function testProject(id: string): Project {
@@ -121,6 +127,7 @@ function removeCommand(
 }
 
 describe.skipIf(!sqliteAvailable)("AttachmentReclaimService (real sqlite + filesystem)", () => {
+  const nativeHost = useNativeManagedHostFixture();
   let root: string;
   let paths: ReturnType<typeof resolvePoracodePaths>;
   let template: ClosedDatabaseTemplate;
@@ -160,12 +167,16 @@ describe.skipIf(!sqliteAvailable)("AttachmentReclaimService (real sqlite + files
     previousBinding = process.env.PORACODE_BETTER_SQLITE3_NATIVE_BINDING;
     if (nativeBindingEnv) process.env.PORACODE_BETTER_SQLITE3_NATIVE_BINDING = nativeBindingEnv;
     root = mkdtempSync(join(tmpdir(), "poracode-attachment-reclaim-"));
-    paths = resolvePoracodePaths(root);
+    paths = {
+      ...resolvePoracodePaths(root),
+      attachmentsDir: nativeHost().paths.attachmentsDir,
+    };
     initDatabase(template.copyInto(root));
     resetRuntimePersistenceForTests();
   });
 
   afterEach(async () => {
+    await closeAsyncDatabaseWrites();
     for (const unsubscribe of unsubscribers.splice(0)) unsubscribe();
     await Promise.all(services.splice(0).map((service) => service.dispose()));
     resetProjectLifecycleGuardForTests();
@@ -236,9 +247,10 @@ describe.skipIf(!sqliteAvailable)("AttachmentReclaimService (real sqlite + files
   });
 
   it("reclaims experiment-retired candidate directories", async () => {
+    await startNativeTestWriter(join(root, "state.sqlite"));
     dbUpsertProject(testProject("p1"), 0);
     const record = experimentRecord("E1");
-    const created = dbApplyExperimentIntent(createCommand(record));
+    const created = await applyIdleExperiment(createCommand(record));
     expect(created).toMatchObject({ status: "applied" });
     if (created.status !== "applied") return;
     await saveUploadedAttachmentFile(paths, {
@@ -253,7 +265,7 @@ describe.skipIf(!sqliteAvailable)("AttachmentReclaimService (real sqlite + files
     });
 
     wire();
-    const outcome = dbApplyExperimentIntent(removeCommand("E1", created.revision, "delete"));
+    const outcome = await applyIdleExperiment(removeCommand("E1", created.revision, "delete"));
     expect(outcome).toMatchObject({ status: "applied", deletedThreadIds: ["c1", "c2"] });
 
     await vi.waitFor(() => {
@@ -275,22 +287,26 @@ describe.skipIf(!sqliteAvailable)("AttachmentReclaimService (real sqlite + files
       fileName: "a.png",
     });
 
+    const stopWriter = await startManagedTestWriter(getSqlite().name);
     wire();
-    const report = await runThreadHousekeeping({
-      getAutoArchiveDoneAfterDays: () => 0,
-      now: () => new Date().toISOString(),
-      runThreadMutation: (_threadId, operation) => operation(),
-      closeThreadConfirmed: async () => true,
-      deleteThread: dbDeleteThread,
-      publishThreadsChanged: () => {},
-    });
-    expect(report.purgedThreadIds).toEqual(["purge-1"]);
+    try {
+      const report = await runThreadHousekeeping({
+        getAutoArchiveDoneAfterDays: () => 0,
+        now: () => new Date().toISOString(),
+        runThreadMutation: (_threadId, operation) => operation(),
+        closeThreadConfirmed: async () => true,
+        publishThreadsChanged: () => {},
+      });
+      expect(report.purgedThreadIds).toEqual(["purge-1"]);
 
-    await vi.waitFor(() =>
-      expect(existsSync(join(paths.attachmentsDir, getThreadAttachmentDirName("purge-1")))).toBe(
-        false,
-      ),
-    );
+      await vi.waitFor(() =>
+        expect(existsSync(join(paths.attachmentsDir, getThreadAttachmentDirName("purge-1")))).toBe(
+          false,
+        ),
+      );
+    } finally {
+      await stopWriter();
+    }
   });
 
   it("keeps the directory when an outer transaction rolled the delete back", async () => {

@@ -45,14 +45,7 @@ export const spec = {
   extraFlags: { dev: true },
   cargoProfile: (options) => (options.dev ? "dev" : "release"),
   resourcesRoot: () => join(repoRoot, "resources", "wsl-helpers", "usage-scanner"),
-  missingToolMessage: () =>
-    "Rust cargo/rustup is unavailable; estimated cost falls back to the TypeScript scanner",
-  allowMissing: () =>
-    /^(1|true|yes)$/i.test(process.env.PORACODE_ALLOW_MISSING_USAGE_SCANNER ?? ""),
   expectedVersion: () => expectedProtocolVersion,
-  // A host with no target for --host-only (e.g. linux-riscv64) warns and exits
-  // 0 so the supervisor keeps using the TypeScript scanner.
-  unsupportedHostArch: "warn",
   validateHello(parsed, path, expectedVersion) {
     if (
       parsed?.helper !== "poracode-usage-scanner" ||

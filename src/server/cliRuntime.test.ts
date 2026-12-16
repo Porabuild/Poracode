@@ -196,6 +196,18 @@ describe("unconfirmed shutdown diagnostics", () => {
     expect(summary).toContain("\n…");
   });
 
+  it("unwraps nested AggregateError leaf errors within the diagnostic bound", () => {
+    const leaf = Object.assign(new Error("shell listener EPIPE"), { code: "EPIPE" });
+    const inner = new AggregateError([leaf], "control shutdown failed");
+    const outer = new AggregateError([inner], "backend shutdown failed");
+    const summary = summarizeUnconfirmedError(outer);
+    expect(summary.length).toBeLessThanOrEqual(560);
+    expect(summary).toContain("backend shutdown failed");
+    expect(summary).toContain("control shutdown failed");
+    expect(summary).toContain("Error (code EPIPE):");
+    expect(summary).toContain("shell listener EPIPE");
+  });
+
   it("bounds a giant message without inspecting it further", () => {
     const error = new Error("x".repeat(200_000));
     const summary = summarizeUnconfirmedError(error);

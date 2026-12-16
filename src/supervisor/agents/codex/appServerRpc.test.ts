@@ -9,10 +9,10 @@ import {
   type CodexAppServerRpcTransport,
   type CodexRpcDebugDirection,
 } from "./appServerRpc";
-import type { CodexStdioTransportListener } from "./stdioTransport";
+import { classifiedCodexTestListener, type ClassifiedCodexTestListener } from "./rpcTestFixtures";
 
 function createRpcHarness(output = "") {
-  let transportListener: CodexStdioTransportListener | undefined;
+  let transportListener: ClassifiedCodexTestListener | undefined;
   const writes: Array<Record<string, unknown>> = [];
   const runtimeEvents: RuntimeEvent[] = [];
   const notifications: Array<{
@@ -23,12 +23,65 @@ function createRpcHarness(output = "") {
   const onClose = vi.fn<() => void>();
   const onError = vi.fn<(error: Error) => void>();
   const dispose = vi.fn<() => void>();
+  const pending = new Map<
+    string,
+    {
+      channelId: string;
+      resolve: (value: unknown) => void;
+      reject: (error: Error) => void;
+      timer: NodeJS.Timeout;
+    }
+  >();
+  const rejectPending = (error: Error, channelId?: string) => {
+    for (const [id, entry] of pending) {
+      if (channelId !== undefined && entry.channelId !== channelId) continue;
+      pending.delete(id);
+      clearTimeout(entry.timer);
+      entry.reject(error);
+    }
+  };
   const transport: CodexAppServerRpcTransport = {
     setListener: (listener) => {
-      transportListener = listener;
+      transportListener = classifiedCodexTestListener({
+        ...listener,
+        onClose: () => {
+          rejectPending(new Error(`Codex app-server exited.${output}`));
+          listener.onClose();
+        },
+        onError: (error) => {
+          rejectPending(error);
+          listener.onError(error);
+        },
+      });
     },
     write: (message) => writes.push(message),
-    dispose,
+    request: (channelId, message, timeoutMs) => {
+      writes.push(message);
+      const id = String(message.id);
+      return new Promise((resolve, reject) => {
+        const timer = setTimeout(() => {
+          pending.delete(id);
+          reject(
+            new Error(
+              `Timed out waiting for Codex app-server response to ${String(message.method)}.`,
+            ),
+          );
+        }, timeoutMs);
+        pending.set(id, {
+          channelId,
+          resolve,
+          reject,
+          timer,
+        });
+      });
+    },
+    cancelChannel: (channelId, error) => {
+      rejectPending(error, channelId);
+    },
+    dispose: (error) => {
+      rejectPending(error ?? new Error("Codex app-server stdio transport is disposed."));
+      dispose();
+    },
     formatOutput: () => output,
   };
   const rpc = new CodexAppServerRpc(transport, "local-thread");
@@ -47,6 +100,16 @@ function createRpcHarness(output = "") {
     return transportListener;
   };
 
+  const respond = (response: unknown) => {
+    if (!response || typeof response !== "object" || !("id" in response)) return;
+    const id = String((response as Record<string, unknown>).id);
+    const entry = pending.get(id);
+    if (!entry) return;
+    pending.delete(id);
+    clearTimeout(entry.timer);
+    entry.resolve(response);
+  };
+
   return {
     debugEvents,
     dispose,
@@ -56,6 +119,7 @@ function createRpcHarness(output = "") {
     onError,
     rpc,
     runtimeEvents,
+    respond,
     writes,
   };
 }
@@ -64,7 +128,7 @@ describe("CodexAppServerRpc", () => {
   it("uses a 30s default timeout and removes expired requests", async () => {
     vi.useFakeTimers();
     try {
-      const { listener, rpc, writes } = createRpcHarness();
+      const { rpc, writes, respond } = createRpcHarness();
       const pending = rpc.request("thread/read", { threadId: "provider-thread" });
       let rejectedMessage: string | undefined;
       pending.catch((error: unknown) => {
@@ -87,7 +151,7 @@ describe("CodexAppServerRpc", () => {
         },
       ]);
 
-      listener().onMessage({
+      respond({
         jsonrpc: "2.0",
         id: "poracode-0",
         result: { late: true },
@@ -98,12 +162,12 @@ describe("CodexAppServerRpc", () => {
   });
 
   it("resolves successful responses and ignores unknown response ids", async () => {
-    const { debugEvents, listener, rpc } = createRpcHarness();
+    const { debugEvents, rpc, respond } = createRpcHarness();
     const pending = rpc.request("thread/read", { threadId: "provider-thread" });
 
     const response = { jsonrpc: "2.0", id: "poracode-0", result: { ok: true } };
-    listener().onMessage({ jsonrpc: "2.0", id: "unknown", result: { ignored: true } });
-    listener().onMessage(response);
+    respond({ jsonrpc: "2.0", id: "unknown", result: { ignored: true } });
+    respond(response);
 
     await expect(pending).resolves.toEqual({ ok: true });
     expect(debugEvents).toContainEqual({
@@ -118,10 +182,10 @@ describe("CodexAppServerRpc", () => {
   });
 
   it("rejects error responses with the app-server message", async () => {
-    const { listener, rpc } = createRpcHarness();
+    const { rpc, respond } = createRpcHarness();
     const pending = rpc.request("turn/start", { threadId: "provider-thread", input: [] });
 
-    listener().onMessage({
+    respond({
       jsonrpc: "2.0",
       id: "poracode-0",
       error: { code: -32000, message: "turn rejected" },
@@ -150,10 +214,10 @@ describe("CodexAppServerRpc", () => {
     vi.useFakeTimers();
     const random = vi.spyOn(Math, "random").mockReturnValue(0);
     try {
-      const { listener, rpc, writes } = createRpcHarness();
+      const { rpc, writes, respond } = createRpcHarness();
       const pending = rpc.request("thread/read", { threadId: "provider-thread" });
 
-      listener().onMessage({
+      respond({
         id: "poracode-0",
         error: { code: -32001, message: "Server overloaded; retry later." },
       });
@@ -168,7 +232,7 @@ describe("CodexAppServerRpc", () => {
         params: { threadId: "provider-thread" },
       });
 
-      listener().onMessage({ id: "poracode-1", result: { ok: true } });
+      respond({ id: "poracode-1", result: { ok: true } });
       await expect(pending).resolves.toEqual({ ok: true });
     } finally {
       random.mockRestore();
@@ -301,6 +365,59 @@ describe("CodexAppServerRpc", () => {
     expect(runtimeEvents).toEqual([]);
   });
 
+  it("rejects duplicate outstanding server request ids without replacing the original", () => {
+    const { listener, runtimeEvents, rpc, writes } = createRpcHarness();
+    const request = {
+      jsonrpc: "2.0",
+      id: "approval-1",
+      method: "item/commandExecution/requestApproval",
+      params: { threadId: "provider-thread", command: "echo safe" },
+    };
+
+    listener().onMessage(request);
+    listener().onMessage({ ...request, params: { ...request.params, command: "echo replaced" } });
+
+    expect(runtimeEvents).toHaveLength(1);
+    expect(writes).toEqual([
+      {
+        id: "approval-1",
+        error: {
+          code: -32600,
+          message: "Duplicate Codex app-server request id.",
+        },
+      },
+    ]);
+
+    rpc.resolveServerRequest("approval-1", { decision: "accept" });
+    expect(writes.at(-1)).toEqual({
+      id: "approval-1",
+      result: { decision: "accept" },
+    });
+  });
+
+  it("caps outstanding Codex server requests", () => {
+    const { listener, runtimeEvents, writes } = createRpcHarness();
+    for (let index = 0; index < 1025; index += 1) {
+      listener().onMessage({
+        jsonrpc: "2.0",
+        id: `approval-${index}`,
+        method: "item/commandExecution/requestApproval",
+        params: { threadId: "provider-thread", command: "echo safe" },
+      });
+    }
+
+    expect(runtimeEvents).toHaveLength(1024);
+    expect(writes).toEqual([
+      {
+        id: "approval-1024",
+        error: {
+          code: -32000,
+          message: "Too many outstanding Codex app-server requests.",
+        },
+      },
+    ]);
+  });
+
   it("forwards notifications without taking ownership of session state", () => {
     const { listener, notifications } = createRpcHarness();
     listener().onMessage({
@@ -352,14 +469,26 @@ describe("CodexAppServerRpc", () => {
   });
 
   it("shares initialization and routes thread notifications across RPC channels", async () => {
-    let transportListener: CodexStdioTransportListener | undefined;
+    let transportListener: ClassifiedCodexTestListener | undefined;
     const writes: Array<Record<string, unknown>> = [];
     const dispose = vi.fn<() => void>();
     const transport: CodexAppServerRpcTransport = {
       setListener: (listener) => {
-        transportListener = listener;
+        transportListener = classifiedCodexTestListener(listener);
       },
       write: (message) => writes.push(message),
+      request: async (_channelId, message) => {
+        writes.push(message);
+        return {
+          jsonrpc: "2.0",
+          id: message.id,
+          result:
+            message.method === "initialize"
+              ? { userAgent: "codex/test" }
+              : { thread: { id: "provider-second" } },
+        };
+      },
+      cancelChannel: () => {},
       dispose,
       formatOutput: () => "",
     };
@@ -388,7 +517,6 @@ describe("CodexAppServerRpc", () => {
       capabilities: null,
     });
     expect(writes).toHaveLength(1);
-    transportListener!.onMessage({ id: "poracode-0", result: { userAgent: "codex/test" } });
     await expect(Promise.all([firstInitialize, secondInitialize])).resolves.toHaveLength(2);
     first.notify("initialized");
     second.notify("initialized");
@@ -411,10 +539,6 @@ describe("CodexAppServerRpc", () => {
       threadId: "provider-second",
       includeTurns: false,
     });
-    transportListener!.onMessage({
-      id: "poracode-1",
-      result: { thread: { id: "provider-second" } },
-    });
     await expect(pending).resolves.toMatchObject({ thread: { id: "provider-second" } });
 
     connection.dispose(new Error("shutdown"));
@@ -422,11 +546,11 @@ describe("CodexAppServerRpc", () => {
   });
 
   it("routes inbound server requests to the owning local thread", () => {
-    let transportListener: CodexStdioTransportListener | undefined;
+    let transportListener: ClassifiedCodexTestListener | undefined;
     const writes: Array<Record<string, unknown>> = [];
     const transport: CodexAppServerRpcTransport = {
       setListener: (listener) => {
-        transportListener = listener;
+        transportListener = classifiedCodexTestListener(listener);
       },
       write: (message) => writes.push(message),
       dispose: () => {},
@@ -476,11 +600,11 @@ describe("CodexAppServerRpc", () => {
   });
 
   it("routes legacy conversation approvals and child threads to their owning channel", () => {
-    let transportListener: CodexStdioTransportListener | undefined;
+    let transportListener: ClassifiedCodexTestListener | undefined;
     const writes: Array<Record<string, unknown>> = [];
     const transport: CodexAppServerRpcTransport = {
       setListener: (listener) => {
-        transportListener = listener;
+        transportListener = classifiedCodexTestListener(listener);
       },
       write: (message) => writes.push(message),
       dispose: () => {},
@@ -552,10 +676,10 @@ describe("CodexAppServerRpc", () => {
   });
 
   it("buffers startup notifications until the matching thread is claimed", () => {
-    let transportListener: CodexStdioTransportListener | undefined;
+    let transportListener: ClassifiedCodexTestListener | undefined;
     const transport: CodexAppServerRpcTransport = {
       setListener: (listener) => {
-        transportListener = listener;
+        transportListener = classifiedCodexTestListener(listener);
       },
       write: () => {},
       dispose: () => {},
@@ -597,13 +721,21 @@ describe("CodexAppServerRpc", () => {
   });
 
   it("cancels a closing channel's request and keeps sibling requests working", async () => {
-    let transportListener: CodexStdioTransportListener | undefined;
+    let transportListener: ClassifiedCodexTestListener | undefined;
+    let resolveSiblingRequest: ((response: unknown) => void) | undefined;
     const writes: Array<Record<string, unknown>> = [];
     const transport: CodexAppServerRpcTransport = {
       setListener: (listener) => {
-        transportListener = listener;
+        transportListener = classifiedCodexTestListener(listener);
       },
       write: (message) => writes.push(message),
+      request: (_channelId, message) => {
+        writes.push(message);
+        return new Promise((resolve) => {
+          resolveSiblingRequest = resolve;
+        });
+      },
+      cancelChannel: () => {},
       dispose: () => {},
       formatOutput: () => "",
     };
@@ -639,7 +771,8 @@ describe("CodexAppServerRpc", () => {
       threadId: "provider-second",
       includeTurns: false,
     });
-    transportListener!.onMessage({
+    resolveSiblingRequest?.({
+      jsonrpc: "2.0",
       id: "poracode-0",
       result: { thread: { id: "provider-second" } },
     });
@@ -652,6 +785,8 @@ describe("CodexAppServerRpc", () => {
       write: () => {
         throw new Error("stdin closed");
       },
+      request: () => Promise.reject(new Error("stdin closed")),
+      cancelChannel: () => {},
       dispose: () => {},
       formatOutput: () => "",
     };
@@ -663,13 +798,22 @@ describe("CodexAppServerRpc", () => {
   });
 
   it("keeps a replacement channel alive when the superseded session for the same thread disposes", async () => {
-    let transportListener: CodexStdioTransportListener | undefined;
+    let transportListener: ClassifiedCodexTestListener | undefined;
     const writes: Array<Record<string, unknown>> = [];
     const transport: CodexAppServerRpcTransport = {
       setListener: (listener) => {
-        transportListener = listener;
+        transportListener = classifiedCodexTestListener(listener);
       },
       write: (message) => writes.push(message),
+      request: async (_channelId, message) => {
+        writes.push(message);
+        return {
+          jsonrpc: "2.0",
+          id: message.id,
+          result: { turn: { id: "turn-1" } },
+        };
+      },
+      cancelChannel: () => {},
       dispose: () => {},
       formatOutput: () => "",
     };
@@ -711,8 +855,6 @@ describe("CodexAppServerRpc", () => {
       threadId: "provider-thread",
     });
 
-    const requestId = writes.find((message) => message.method === "turn/start")?.id;
-    transportListener!.onMessage({ id: requestId, result: { turn: { id: "turn-1" } } });
     await expect(pending).resolves.toMatchObject({ turn: { id: "turn-1" } });
   });
 });

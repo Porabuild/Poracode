@@ -683,7 +683,7 @@ fn run_posts_envelope_with_auth_and_static_stdout() -> Result<(), Box<dyn std::e
     let envelope: Value = serde_json::from_str(&requests[0].body)?;
     assert_eq!(envelope["protocolVersion"], json!(HOOK_PROTOCOL_VERSION));
     assert_eq!(envelope["agentKind"], json!("claude"));
-    assert_eq!(envelope["pluginVersion"], json!("1.1.4"));
+    assert_eq!(envelope["pluginVersion"], json!("1.1.5"));
     assert_eq!(envelope["intent"], json!("session.turn_started"));
     assert_eq!(envelope["threadId"], json!("thread-1"));
     assert_eq!(envelope["sessionId"], json!("s1"));

@@ -16,22 +16,20 @@
  */
 import { spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
 import { randomBytes } from "node:crypto";
-import { existsSync } from "node:fs";
+import { tryResolveHostdBinary } from "@/shared/native/hostdBinary";
 import { createConnection } from "node:net";
-import { dirname, isAbsolute, join, resolve } from "node:path";
-import { fileURLToPath } from "node:url";
+import { resolve } from "node:path";
 import { z } from "zod";
 import { threadAttentionSchema, threadStatusSchema } from "@/shared/contracts/common";
 import { FramedIpcTransport } from "@/shared/ipc/transport/framedIpcTransport";
+
+export { tryResolveHostdBinary };
 
 const DEFAULT_STARTUP_TIMEOUT_MS = 15_000;
 const DEFAULT_SHUTDOWN_TIMEOUT_MS = 15_000;
 const KILL_ESCALATION_TIMEOUT_MS = 5_000;
 const STDERR_TAIL_CHARS = 8_192;
 const MAX_TCP_PORT = 65_535;
-
-const thisDirectory =
-  typeof __dirname !== "undefined" ? __dirname : dirname(fileURLToPath(import.meta.url));
 
 export interface HostdCustody {
   readonly hostRootId: string;
@@ -172,90 +170,6 @@ export class HostdRpcError extends Error {
 interface PendingRequest {
   readonly resolve: (value: unknown) => void;
   readonly reject: (error: Error) => void;
-}
-
-function executableName(): string {
-  return process.platform === "win32" ? "poracode-hostd.exe" : "poracode-hostd";
-}
-
-function stagedTargetIds(): string[] {
-  if (process.platform === "darwin") {
-    // macOS helpers are staged as one universal binary; also accept the
-    // per-arch ids so a hand-staged darwin-<arch> artifact resolves.
-    return ["darwin-universal", `darwin-${process.arch}`];
-  }
-  if (process.platform === "win32") return [`win32-${process.arch}`];
-  if (process.platform === "linux") return [`linux-${process.arch}`];
-  return [`${process.platform}-${process.arch}`];
-}
-
-function packagedBinaryPaths(): string[] {
-  // Packaged Electron layout: extraResources land in
-  // <resources>/hostd/<platformDir>/<binary> beside the app.
-  const resourcesPath = (process as NodeJS.Process & { resourcesPath?: string }).resourcesPath;
-  if (!resourcesPath) return [];
-  return stagedTargetIds().map((id) => join(resourcesPath, "hostd", id, executableName()));
-}
-
-/**
- * Install roots that can carry a staged `resources/hostd` tree. A standalone
- * server runs `<root>/lib/server.cjs` (or `<prefix>/current/lib`), the source
- * tree lives three ancestors below the repo root, and the bundled Node sits at
- * `<root>/runtime/node`. `process.cwd()` stays first so a launch from the repo
- * still prefers the checkout's staged artifact.
- */
-function installRoots(): string[] {
-  const roots = new Set<string>([resolve()]);
-  const addAncestors = (start: string, depth: number): void => {
-    let current = resolve(start);
-    for (let index = 0; index <= depth; index += 1) {
-      roots.add(current);
-      const parent = dirname(current);
-      if (parent === current) break;
-      current = parent;
-    }
-  };
-  addAncestors(thisDirectory, 4);
-  addAncestors(dirname(process.execPath), 2);
-  return [...roots];
-}
-
-function stagedResourceBinaryPaths(): string[] {
-  const paths: string[] = [];
-  for (const root of installRoots()) {
-    for (const id of stagedTargetIds()) {
-      paths.push(join(root, "resources", "hostd", id, executableName()));
-    }
-  }
-  return paths;
-}
-
-function cargoTargetDirectory(): string {
-  const targetDirectory = process.env.CARGO_TARGET_DIR?.trim();
-  if (!targetDirectory) return join(resolve("native"), "target");
-  return isAbsolute(targetDirectory) ? targetDirectory : resolve("native", targetDirectory);
-}
-
-function repoDebugBinaryPath(): string {
-  return join(cargoTargetDirectory(), "debug", executableName());
-}
-
-function candidateBinaryPaths(): string[] {
-  return [...packagedBinaryPaths(), ...stagedResourceBinaryPaths(), repoDebugBinaryPath()];
-}
-
-/**
- * Resolve the packaged/staged/debug `poracode-hostd` executable without ever
- * running cargo. `PORACODE_HOSTD_BIN` wins; a missing override returns
- * `undefined` rather than falling through to a different binary.
- */
-export function tryResolveHostdBinary(): string | undefined {
-  const override = process.env.PORACODE_HOSTD_BIN?.trim();
-  if (override) return existsSync(override) ? override : undefined;
-  for (const candidate of candidateBinaryPaths()) {
-    if (existsSync(candidate)) return candidate;
-  }
-  return undefined;
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
