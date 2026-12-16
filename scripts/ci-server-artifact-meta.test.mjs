@@ -127,7 +127,15 @@ function standaloneLeg({ version = "2.1.0", target = "linux-x64", tamper = false
       version,
       target,
       archive: { name, sha256, bytes: bytes.length },
-      runtime: { kind: "poracode-standalone-runtime", node: { version: "26.13.0" } },
+      runtime: {
+        formatVersion: 2,
+        kind: "poracode-standalone-runtime",
+        runtime: {
+          kind: "native",
+          executable: target.startsWith("win32-") ? "bin/poracode.exe" : "bin/poracode",
+          sha256: "c".repeat(64),
+        },
+      },
     }),
   );
   return { root, name };

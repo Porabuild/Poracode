@@ -8,7 +8,7 @@ use std::process::{Command, Output};
 
 use serde_json::Value;
 
-const HELPER_ENV: [&str; 10] = [
+const HELPER_ENV: [&str; 19] = [
     "PORACODE_BASE_DIR",
     "PORACODE_HOSTD_BIN",
     "PORACODE_EXECD_BIN",
@@ -19,6 +19,15 @@ const HELPER_ENV: [&str; 10] = [
     "PORACODE_USAGE_SCANNER_BIN",
     "PORACODE_CHROME_NATIVE_HOST_BIN",
     "PORACODE_RELAY_BIN",
+    "PORACODE_APP_VERSION",
+    "PORACODE_HEADLESS_SERVER",
+    "PORACODE_REMOTE_ACCESS_HOST",
+    "PORACODE_REMOTE_ACCESS_PORT",
+    "PORACODE_WEB_ROOT",
+    "PORACODE_EXPECT_COMPUTER_USE",
+    "PORACODE_COMPUTER_USE_HELPER_BIN",
+    "PORACODE_COMPUTER_USE_HELPER_ROOT",
+    "PORACODE_BIN_DIR",
 ];
 
 fn cli() -> Command {
@@ -745,4 +754,442 @@ fn serve_forwards_sigterm_to_the_hostd_helper() {
 #[test]
 fn relay_forwards_sigint_to_the_relay_helper() {
     assert_signal_forwarded(&["relay"], "PORACODE_RELAY_BIN", "INT", libc::SIGINT);
+}
+
+#[test]
+fn version_honors_app_version_env_override() {
+    let output = cli()
+        .arg("--version")
+        .env("PORACODE_APP_VERSION", "2.0.0-nightly.42")
+        .output()
+        .expect("run --version with PORACODE_APP_VERSION");
+    assert!(output.status.success(), "{}", stderr(&output));
+    assert_eq!(stdout(&output).trim(), "2.0.0-nightly.42");
+}
+
+#[test]
+fn doctor_json_reports_checks_and_host_services_capabilities() {
+    let resources = tempfile::tempdir().expect("tempdir");
+    let root = tempfile::tempdir().expect("tempdir");
+
+    let without_cu = cli()
+        .args([
+            "doctor",
+            "--root",
+            &root.path().to_string_lossy(),
+            "--resources",
+            &resources.path().to_string_lossy(),
+            "--json",
+        ])
+        .output()
+        .expect("run doctor without computer-use");
+    assert!(without_cu.status.success(), "{}", stderr(&without_cu));
+    let payload = json(&without_cu);
+    assert!(payload["checks"].is_array());
+    assert!(
+        !payload["checks"]
+            .as_array()
+            .expect("checks array")
+            .iter()
+            .any(|check| check["status"] == "error")
+    );
+    assert_eq!(payload["hostServices"]["ssh"]["enabled"], Value::Bool(true));
+    assert_eq!(
+        payload["hostServices"]["computerUse"]["enabled"],
+        Value::Bool(false)
+    );
+
+    let forced_true = cli()
+        .args([
+            "doctor",
+            "--root",
+            &root.path().to_string_lossy(),
+            "--resources",
+            &resources.path().to_string_lossy(),
+            "--json",
+        ])
+        .env("PORACODE_EXPECT_COMPUTER_USE", "true")
+        .output()
+        .expect("run doctor with PORACODE_EXPECT_COMPUTER_USE=true");
+    assert!(forced_true.status.success(), "{}", stderr(&forced_true));
+    assert_eq!(
+        json(&forced_true)["hostServices"]["computerUse"]["enabled"],
+        Value::Bool(true)
+    );
+
+    #[cfg(unix)]
+    {
+        let _staged = staged_helper(
+            resources.path(),
+            "computer-use-helper",
+            "poracode-computer-use",
+        );
+        let with_cu = cli()
+            .args([
+                "doctor",
+                "--root",
+                &root.path().to_string_lossy(),
+                "--resources",
+                &resources.path().to_string_lossy(),
+                "--json",
+            ])
+            .output()
+            .expect("run doctor with staged computer-use-helper");
+        assert!(with_cu.status.success(), "{}", stderr(&with_cu));
+        assert_eq!(
+            json(&with_cu)["hostServices"]["computerUse"]["enabled"],
+            Value::Bool(true)
+        );
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn headless_empty_invocation_and_pair_stop_delegate_to_hostd() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let script = dir.path().join("fake-hostd");
+    let args_file = dir.path().join("args");
+    let web_root = dir.path().join("renderer");
+    std::fs::create_dir_all(&web_root).expect("create web root");
+    std::fs::write(web_root.join("index.html"), "<html></html>").expect("write index.html");
+    write_executable(
+        &script,
+        "#!/bin/sh\n\
+         if [ \"$1\" = \"--ssh-pair\" ]; then\n\
+           printf '{\"pairingUrl\":\"http://127.0.0.1:49200/#token=abc\"}\\n'\n\
+           exit 0\n\
+         fi\n\
+         if [ \"$1\" = \"--host-stop\" ]; then\n\
+           printf 'stopped\\n'\n\
+           exit 0\n\
+         fi\n\
+         : > \"$PORACODE_TEST_ARGS_FILE\"\n\
+         for argument in \"$@\"; do printf '%s\\n' \"$argument\" >> \"$PORACODE_TEST_ARGS_FILE\"; done\n\
+         exit 0\n",
+    );
+
+    let profile = dir.path().join("profile");
+    let serve_out = cli()
+        .env("PORACODE_HEADLESS_SERVER", "1")
+        .env("PORACODE_BASE_DIR", &profile)
+        .env("PORACODE_REMOTE_ACCESS_HOST", "127.0.0.1")
+        .env("PORACODE_REMOTE_ACCESS_PORT", "49200")
+        .env("PORACODE_WEB_ROOT", &web_root)
+        .env("PORACODE_HOSTD_BIN", &script)
+        .env("PORACODE_TEST_ARGS_FILE", &args_file)
+        .output()
+        .expect("run headless serve");
+    assert!(serve_out.status.success(), "{}", stderr(&serve_out));
+    let recorded = std::fs::read_to_string(&args_file).expect("recorded args");
+    let args: Vec<&str> = recorded.lines().collect();
+    assert!(args.contains(&"--serve"), "{args:?}");
+    assert!(args.contains(&"--host-control"), "{args:?}");
+    assert!(args.contains(&"127.0.0.1"), "{args:?}");
+    assert!(args.contains(&"49200"), "{args:?}");
+    assert!(
+        args.contains(&web_root.to_string_lossy().as_ref()),
+        "{args:?}"
+    );
+    let expected_host_root = format!("{}.host-v1", profile.display());
+    assert!(args.contains(&expected_host_root.as_str()), "{args:?}");
+
+    let pair_out = cli()
+        .args(["pair", "--json"])
+        .env("PORACODE_BASE_DIR", &profile)
+        .env("PORACODE_HOSTD_BIN", &script)
+        .output()
+        .expect("run pair --json");
+    assert!(pair_out.status.success(), "{}", stderr(&pair_out));
+    let pair_json = json(&pair_out);
+    assert_eq!(pair_json["pairingUrl"], "http://127.0.0.1:49200/#token=abc");
+
+    let stop_out = cli()
+        .args(["stop"])
+        .env("PORACODE_BASE_DIR", &profile)
+        .env("PORACODE_HOSTD_BIN", &script)
+        .output()
+        .expect("run stop");
+    assert!(stop_out.status.success(), "{}", stderr(&stop_out));
+    assert_eq!(stdout(&stop_out).trim(), "stopped");
+}
+
+#[cfg(unix)]
+#[test]
+fn symlinked_release_supports_version_up_update_and_uninstall_preserving_profile() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let real_parent = dir.path().join("real");
+    std::fs::create_dir_all(&real_parent).expect("create real parent");
+    let alias_parent = dir.path().join("alias");
+    std::os::unix::fs::symlink(&real_parent, &alias_parent).expect("create alias symlink");
+
+    let prefix = alias_parent.join("prefix");
+    let version = "2.0.0-nightly.7";
+    let release_dir = prefix.join("releases").join(version);
+    let bin_sub = release_dir.join("bin");
+    std::fs::create_dir_all(&bin_sub).expect("create release bin");
+    std::fs::write(
+        release_dir.join("package.json"),
+        format!(r#"{{"name":"poracode","version":"{version}"}}"#),
+    )
+    .expect("write package.json");
+    std::fs::write(
+        release_dir.join("standalone.json"),
+        format!(
+            r#"{{"formatVersion":1,"kind":"poracode-standalone-runtime","version":"{version}"}}"#
+        ),
+    )
+    .expect("write standalone.json");
+
+    let installed_exe = bin_sub.join("poracode");
+    std::fs::copy(env!("CARGO_BIN_EXE_poracode-cli"), &installed_exe).expect("copy cli binary");
+    std::os::unix::fs::symlink(Path::new("releases").join(version), prefix.join("current"))
+        .expect("symlink current");
+
+    let bin_dir = dir.path().join("bin");
+    std::fs::create_dir_all(&bin_dir).expect("create bin_dir");
+    let command_link = bin_dir.join("poracode");
+    std::os::unix::fs::symlink(
+        prefix.join("current").join("bin").join("poracode"),
+        &command_link,
+    )
+    .expect("symlink command");
+
+    let profile = dir.path().join("profile");
+
+    let run_installed = |args: &[&str]| {
+        let mut cmd = Command::new(&command_link);
+        for name in HELPER_ENV {
+            cmd.env_remove(name);
+        }
+        cmd.args(args)
+            .env("PORACODE_BASE_DIR", &profile)
+            .output()
+            .expect("run symlinked poracode")
+    };
+
+    // 1. --version resolves <release>/package.json through the symlink.
+    let ver_out = run_installed(&["--version"]);
+    assert!(ver_out.status.success(), "{}", stderr(&ver_out));
+    assert_eq!(stdout(&ver_out).trim(), version);
+
+    // 2. up --local-only --no-service writes <profile>.host-v1/settings.json.
+    let up_out = run_installed(&["up", "--local-only", "--no-service"]);
+    assert!(up_out.status.success(), "{}", stderr(&up_out));
+    assert!(
+        stdout(&up_out).contains("Saved remote access settings: --bind-mode loopback"),
+        "{}",
+        stdout(&up_out)
+    );
+    let settings_path = dir.path().join("profile.host-v1").join("settings.json");
+    assert!(
+        settings_path.is_file(),
+        "expected {}",
+        settings_path.display()
+    );
+    let settings: Value =
+        serde_json::from_str(&std::fs::read_to_string(&settings_path).expect("read settings"))
+            .expect("parse settings");
+    assert_eq!(settings["remoteAccess"]["bindMode"], "loopback");
+
+    // 3. update <v> --json reports current; mismatched version exits non-zero.
+    let update_ok = run_installed(&["update", version, "--json"]);
+    assert!(update_ok.status.success(), "{}", stderr(&update_ok));
+    let update_json = json(&update_ok);
+    assert_eq!(update_json["outcome"], "current");
+    assert_eq!(update_json["version"], version);
+
+    let update_diff = run_installed(&["update", "9.9.9", "--json"]);
+    assert!(!update_diff.status.success());
+
+    // 4. uninstall --yes --json --bin-dir removes command + prefix, keeps profile data.
+    let uninstall_out = run_installed(&[
+        "uninstall",
+        "--yes",
+        "--json",
+        "--bin-dir",
+        &bin_dir.to_string_lossy(),
+    ]);
+    assert!(uninstall_out.status.success(), "{}", stderr(&uninstall_out));
+    let uninstall_json = json(&uninstall_out);
+    assert_eq!(uninstall_json["prefixRemoval"], "removed");
+    let removed = uninstall_json["removedCommands"]
+        .as_array()
+        .expect("removedCommands");
+    assert!(
+        removed
+            .iter()
+            .any(|item| item.as_str() == Some(command_link.to_string_lossy().as_ref())),
+        "{uninstall_json}"
+    );
+    assert!(!command_link.exists());
+    assert!(!prefix.exists());
+    assert!(
+        settings_path.is_file(),
+        "uninstall must preserve profile settings"
+    );
+}
+
+#[cfg(unix)]
+fn write_traversal_targz(dest: &Path, member_name: &str) {
+    use std::io::Write;
+    let mut header = [0u8; 512];
+    let name_bytes = member_name.as_bytes();
+    header[..name_bytes.len()].copy_from_slice(name_bytes);
+    header[100..108].copy_from_slice(b"0000644\0");
+    header[108..116].copy_from_slice(b"0000000\0");
+    header[116..124].copy_from_slice(b"0000000\0");
+    header[124..136].copy_from_slice(b"00000000000\0");
+    header[136..148].copy_from_slice(b"00000000000\0");
+    header[148..156].copy_from_slice(b"        ");
+    header[156] = b'0';
+    header[257..263].copy_from_slice(b"ustar\0");
+    header[263..265].copy_from_slice(b"00");
+    let sum: u32 = header.iter().map(|b| u32::from(*b)).sum();
+    let chk = format!("{sum:06o}\0 ");
+    header[148..156].copy_from_slice(chk.as_bytes());
+
+    let mut archive_bytes = Vec::with_capacity(1536);
+    archive_bytes.extend_from_slice(&header);
+    archive_bytes.extend_from_slice(&[0u8; 1024]);
+
+    let mut child = Command::new("gzip")
+        .arg("-c")
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::fs::File::create(dest).expect("create gzip file"))
+        .spawn()
+        .expect("spawn gzip");
+    child
+        .stdin
+        .take()
+        .expect("gzip stdin")
+        .write_all(&archive_bytes)
+        .expect("write tar bytes");
+    let status = child.wait().expect("wait gzip");
+    assert!(status.success(), "gzip failed");
+}
+
+#[cfg(unix)]
+#[test]
+fn upgrade_rejects_unsafe_tarballs_and_installs_safe_release() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let prefix = dir.path().join("prefix");
+    let initial_release = prefix.join("releases").join("initial");
+    std::fs::create_dir_all(&initial_release).expect("create initial release");
+    std::os::unix::fs::symlink(
+        Path::new("releases").join("initial"),
+        prefix.join("current"),
+    )
+    .expect("symlink initial current");
+
+    // 1. Reject traversal (..) tarball.
+    let traversal_tar = dir.path().join("traversal.tar.gz");
+    write_traversal_targz(&traversal_tar, "../escape.txt");
+    let traversal_out = cli()
+        .args([
+            "upgrade",
+            "--from",
+            &traversal_tar.to_string_lossy(),
+            "--prefix",
+            &prefix.to_string_lossy(),
+            "--json",
+        ])
+        .output()
+        .expect("run upgrade with traversal tarball");
+    assert!(!traversal_out.status.success());
+    assert!(!dir.path().join("escape.txt").exists());
+    assert_eq!(
+        std::fs::read_link(prefix.join("current")).expect("current link"),
+        Path::new("releases").join("initial")
+    );
+
+    // 2. Reject symlink tarball.
+    let link_stage = dir.path().join("link-stage");
+    std::fs::create_dir_all(&link_stage).expect("create link stage");
+    std::os::unix::fs::symlink("/etc/passwd", link_stage.join("bad-link"))
+        .expect("create bad symlink");
+    let link_tar = dir.path().join("symlink.tar.gz");
+    let tar_status = Command::new("tar")
+        .arg("-czf")
+        .arg(&link_tar)
+        .arg("-C")
+        .arg(&link_stage)
+        .arg(".")
+        .status()
+        .expect("pack symlink tarball");
+    assert!(tar_status.success());
+
+    let link_out = cli()
+        .args([
+            "upgrade",
+            "--from",
+            &link_tar.to_string_lossy(),
+            "--prefix",
+            &prefix.to_string_lossy(),
+            "--json",
+        ])
+        .output()
+        .expect("run upgrade with symlink tarball");
+    assert!(!link_out.status.success());
+    assert_eq!(
+        std::fs::read_link(prefix.join("current")).expect("current link"),
+        Path::new("releases").join("initial")
+    );
+
+    // 3. Accept valid tarball, extract, swap current, spawn detached daemon, and record PID.
+    let valid_stage = dir.path().join("valid-stage");
+    write_executable(
+        &valid_stage.join("bin").join("poracode"),
+        "#!/bin/sh\nsleep 30\n",
+    );
+    std::fs::write(
+        valid_stage.join("package.json"),
+        r#"{"name":"poracode","version":"2.0.0-upgrade.1"}"#,
+    )
+    .expect("write package.json");
+    let valid_tar = dir.path().join("valid.tar.gz");
+    let valid_status = Command::new("tar")
+        .arg("-czf")
+        .arg(&valid_tar)
+        .arg("-C")
+        .arg(&valid_stage)
+        .arg(".")
+        .status()
+        .expect("pack valid tarball");
+    assert!(valid_status.success());
+
+    let profile = dir.path().join("profile");
+    let upgrade_out = cli()
+        .args([
+            "upgrade",
+            "--from",
+            &valid_tar.to_string_lossy(),
+            "--prefix",
+            &prefix.to_string_lossy(),
+            "--json",
+        ])
+        .env("PORACODE_BASE_DIR", &profile)
+        .output()
+        .expect("run valid upgrade");
+    assert!(upgrade_out.status.success(), "{}", stderr(&upgrade_out));
+    let payload = json(&upgrade_out);
+    assert_eq!(payload["ok"], Value::Bool(true));
+    assert_eq!(payload["rolledBack"], Value::Bool(false));
+    let canonical_prefix = std::fs::canonicalize(&prefix).expect("canonical prefix");
+    assert_eq!(
+        payload["current"],
+        canonical_prefix.join("current").to_string_lossy().as_ref()
+    );
+
+    let current_target = std::fs::read_link(prefix.join("current")).expect("current link after");
+    assert_ne!(current_target, Path::new("releases").join("initial"));
+    assert!(prefix.join("current").join("package.json").is_file());
+
+    let pid_text =
+        std::fs::read_to_string(prefix.join("poracode-server.pid")).expect("read server pid");
+    let pid: i32 = pid_text.trim().parse().expect("parse server pid");
+    assert!(pid > 0);
+    // Clean up the detached test process spawned by upgrade.
+    unsafe {
+        libc::kill(pid, libc::SIGKILL);
+    }
 }

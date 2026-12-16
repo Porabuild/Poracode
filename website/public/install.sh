@@ -1,7 +1,7 @@
 #!/bin/sh
 # Install the Poracode CLI from a GitHub Release self-contained archive. Needs
 # only sh, tar, sha256sum or shasum, and curl or wget: no Node, npm, registry
-# access or compiler. The archive carries its own Node.
+# access or compiler. The archive carries a self-contained native CLI.
 #
 #   curl -fsSL https://poracode.com/install.sh | sh
 #
@@ -295,7 +295,21 @@ $reason"
         "$release_dir/bin/poracode" update "$version" --prefix "$prefix" ||
           fail "the registered service could not be upgraded; its current release was not replaced by the installer"
       else
-        service_profile="$("$release_dir/runtime/node" -e 'const fs=require("node:fs"); const p=require("node:path"); const r=JSON.parse(fs.readFileSync(process.argv[1],"utf8")); if(typeof r.profileNamespace!=="string" || !p.isAbsolute(r.profileNamespace) || /[\r\n]/.test(r.profileNamespace)) process.exit(1); process.stdout.write(r.profileNamespace);' "${prefix}/service-registration.json")" ||
+        service_profile=""
+        if [ -x "$release_dir/runtime/node" ]; then
+          service_profile="$("$release_dir/runtime/node" -e 'const fs=require("node:fs"); const p=require("node:path"); const r=JSON.parse(fs.readFileSync(process.argv[1],"utf8")); if(typeof r.profileNamespace!=="string" || !p.isAbsolute(r.profileNamespace) || /[\r\n]/.test(r.profileNamespace)) process.exit(1); process.stdout.write(r.profileNamespace);' "${prefix}/service-registration.json")" ||
+            service_profile=""
+        elif command -v node >/dev/null 2>&1; then
+          service_profile="$(node -e 'const fs=require("node:fs"); const p=require("node:path"); const r=JSON.parse(fs.readFileSync(process.argv[1],"utf8")); if(typeof r.profileNamespace!=="string" || !p.isAbsolute(r.profileNamespace) || /[\r\n]/.test(r.profileNamespace)) process.exit(1); process.stdout.write(r.profileNamespace);' "${prefix}/service-registration.json")" ||
+            service_profile=""
+        elif command -v python3 >/dev/null 2>&1; then
+          service_profile="$(python3 -c 'import json, os, sys; r = json.load(open(sys.argv[1])); p = r.get("profileNamespace"); sys.exit(0 if isinstance(p, str) and os.path.isabs(p) and "\r" not in p and "\n" not in p and sys.stdout.write(p) >= 0 else 1)' "${prefix}/service-registration.json")" ||
+            service_profile=""
+        else
+          service_profile="$(awk 'match($0, /"profileNamespace"[[:space:]]*:[[:space:]]*"([^"\\]*)"/) { s = substr($0, RSTART, RLENGTH); sub(/.*"profileNamespace"[[:space:]]*:[[:space:]]*"/, "", s); sub(/"$/, "", s); if (s ~ /^\//) { printf "%s", s; found = 1; exit 0 } } END { if (!found) exit 1 }' "${prefix}/service-registration.json")" ||
+            service_profile=""
+        fi
+        [ -n "$service_profile" ] ||
           fail "the registered service profile could not be read; no update was attempted"
         PORACODE_BASE_DIR="$service_profile" "$release_dir/bin/poracode" update "$version" --prefix "$prefix" ||
           fail "the registered service could not be upgraded; its current release was not replaced by the installer"

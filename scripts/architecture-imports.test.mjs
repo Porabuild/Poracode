@@ -369,7 +369,6 @@ void test("real repository resolves the E1 tooling inputs structurally", () => {
     "main",
     "piMcpExtension",
     "preload",
-    "relay",
     "server",
     "sidecarEntry",
   ]);

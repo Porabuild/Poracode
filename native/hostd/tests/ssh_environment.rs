@@ -11,6 +11,7 @@ use std::fs;
 use std::io::{self, BufRead, BufReader, Read, Write};
 use std::net::TcpListener;
 use std::process::{Command, Stdio};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, mpsc};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -476,6 +477,74 @@ fn ssh_pair_and_owner_status_talk_to_live_host_control_server()
     // After shutdown (no live host-control), --ssh-owner-status fails non-zero.
     let dead_out = Command::new(hostd_bin())
         .args(["--ssh-owner-status", "--root", &host_root.to_string_lossy()])
+        .output()?;
+    assert!(!dead_out.status.success());
+    Ok(())
+}
+
+#[test]
+fn host_stop_shuts_down_live_host_control_server() -> Result<(), Box<dyn std::error::Error>> {
+    let dir = tempfile::tempdir()?;
+    let profile_root = dir.path().join("profile");
+    let host_root = dir.path().join("profile.host-v1");
+    let lease = OwnerLease::acquire(&host_root).map_err(|e| io::Error::other(format!("{e:?}")))?;
+    let custody = lease.custody();
+    let db_path = host_root.join("state.sqlite");
+    let db = Arc::new(EmbeddedDb::open(&db_path).map_err(io::Error::other)?);
+    let settings = Arc::new(
+        SettingsAuthority::open(&host_root).map_err(|e| io::Error::other(format!("{e:?}")))?,
+    );
+    let auth = Arc::new(AuthStore::open(&host_root.join("remote-access-auth.json")));
+    let events = Arc::new(EventBus::new());
+    let svc = Arc::new(
+        DurableServices::new(
+            DurableConfig {
+                base_dir: host_root.clone(),
+                database_path: db_path,
+                host_id: "host-1".to_owned(),
+                owner_generation: lease.generation().to_owned(),
+                profile_namespace: profile_root.to_string_lossy().into_owned(),
+                mode: "headless".to_owned(),
+                app_version: "2.0.0".to_owned(),
+                http_base_url: Some("http://127.0.0.1:49223".to_owned()),
+                ws_base_url: Some("ws://127.0.0.1:49223/ws".to_owned()),
+                build: HostBuildIdentity {
+                    version: "2.0.0".to_owned(),
+                    source_revision: Some("deadbeef".to_owned()),
+                    entrypoint_sha256: Some("a".repeat(64)),
+                    root: host_root.to_string_lossy().into_owned(),
+                    layout_kind: "prefix".to_owned(),
+                },
+                staging: false,
+            },
+            custody,
+            db,
+            events,
+        )
+        .with_settings(settings)
+        .with_auth(auth),
+    );
+    let shutdown_called = Arc::new(AtomicBool::new(false));
+    let shutdown_flag = Arc::clone(&shutdown_called);
+    svc.start_host_control(Some(Arc::new(move || {
+        shutdown_flag.store(true, Ordering::SeqCst);
+    })))
+    .map_err(io::Error::other)?;
+
+    let stop_out = Command::new(hostd_bin())
+        .args(["--host-stop", "--root", &profile_root.to_string_lossy()])
+        .output()?;
+    assert!(stop_out.status.success());
+    let stop_stdout = String::from_utf8(stop_out.stdout)?;
+    assert_eq!(stop_stdout.trim(), "stopped");
+    assert!(shutdown_called.load(Ordering::SeqCst));
+
+    svc.shutdown();
+    let mut lease = lease;
+    lease.release();
+
+    let dead_out = Command::new(hostd_bin())
+        .args(["--host-stop", "--root", &host_root.to_string_lossy()])
         .output()?;
     assert!(!dead_out.status.success());
     Ok(())

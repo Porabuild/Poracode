@@ -126,7 +126,6 @@ const RUNTIME_ENTRIES = new Set([
   "src/main/preload.ts",
   "src/supervisor/sidecar/main.ts",
   "src/server/cli.ts",
-  "src/server/relay/cli.ts",
   "src/supervisor/agents/commandcode/mcpMod.ts",
   "src/supervisor/agents/pi/mcpExtension.ts",
 ]);

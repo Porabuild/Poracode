@@ -327,7 +327,11 @@ void test("standalone inputs verify the format-2 manifest and guard the dist-tag
     version: packageVersion,
     target: "linux-x64",
     archive: { name: `poracode-${packageVersion}-linux-x64.tar.gz`, sha256: sha("d"), bytes: 1 },
-    runtime: { kind: "poracode-standalone-runtime", node: { version: "26.13.0" } },
+    runtime: {
+      formatVersion: 2,
+      kind: "poracode-standalone-runtime",
+      runtime: { kind: "native", executable: "bin/poracode", sha256: sha("e") },
+    },
   };
   const standalonePath = join(root, "standalone-linux-x64.json");
   writeFileSync(standalonePath, `${JSON.stringify(metadata)}\n`);

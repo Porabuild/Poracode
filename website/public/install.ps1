@@ -1,7 +1,7 @@
 # Install the Poracode CLI from a GitHub Release self-contained archive on
 # Windows. Needs only PowerShell 5.1+ and the tar.exe that ships with Windows 10
 # 1803 and later: no Node, npm, registry access or compiler. The archive
-# carries its own Node.
+# carries a self-contained native CLI.
 #
 #   irm https://poracode.com/install.ps1 | iex
 #

@@ -55,6 +55,8 @@ void test("tarball verification follows host and cross-target overlay manifest p
       mkdir(join(stage, "resources", "credstore", "darwin-universal"), { recursive: true }),
       mkdir(join(stage, "resources", "hostdb-writer", "darwin-universal"), { recursive: true }),
       mkdir(join(stage, "resources", "hostd", "darwin-universal"), { recursive: true }),
+      mkdir(join(stage, "resources", "cli", "darwin-universal"), { recursive: true }),
+      mkdir(join(stage, "resources", "relay", "darwin-universal"), { recursive: true }),
       mkdir(overlay, { recursive: true }),
     ]);
     await Promise.all([
@@ -72,6 +74,13 @@ void test("tarball verification follows host and cross-target overlay manifest p
       writeFile(join(stage, "resources", "hostd", "manifest.json"), "{}"),
       writeFile(
         join(stage, "resources", "hostd", "darwin-universal", "poracode-hostd"),
+        "universal",
+      ),
+      writeFile(join(stage, "resources", "cli", "manifest.json"), "{}"),
+      writeFile(join(stage, "resources", "cli", "darwin-universal", "poracode-cli"), "universal"),
+      writeFile(join(stage, "resources", "relay", "manifest.json"), "{}"),
+      writeFile(
+        join(stage, "resources", "relay", "darwin-universal", "poracode-relay"),
         "universal",
       ),
       writeFile(
@@ -160,6 +169,10 @@ void test("required members include Windows server native and host helper paths"
       "resources/hostd/manifest.json",
       "resources/hostdb-writer/win32-x64/poracode-hostdb-writer.exe",
       "resources/hostd/win32-x64/poracode-hostd.exe",
+      "resources/cli/manifest.json",
+      "resources/cli/win32-x64/poracode-cli.exe",
+      "resources/relay/manifest.json",
+      "resources/relay/win32-x64/poracode-relay.exe",
       "resources/wsl-helpers/mcp-relay/manifest.json",
       "resources/wsl-helpers/mcp-relay/win32-x64/poracode-mcp-relay.exe",
       "resources/wsl-helpers/git-helper/manifest.json",

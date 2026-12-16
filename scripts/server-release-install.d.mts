@@ -36,11 +36,12 @@ export declare function npmInstallRuntimeDependencies(
 
 export declare const STANDALONE_RUNTIME_FILE: "standalone.json";
 export declare const STANDALONE_RUNTIME_KIND: "poracode-standalone-runtime";
-export declare const STANDALONE_RUNTIME_FORMAT_VERSION: 1;
+export declare const STANDALONE_RUNTIME_LEGACY_FORMAT_VERSION: 1;
+export declare const STANDALONE_RUNTIME_FORMAT_VERSION: 2;
 
 export declare class StandaloneRuntimeError extends Error {}
 
-export interface StandaloneRuntimeMarker {
+export interface LegacyStandaloneRuntimeMarker {
   readonly formatVersion: 1;
   readonly kind: "poracode-standalone-runtime";
   readonly version: string;
@@ -49,16 +50,41 @@ export interface StandaloneRuntimeMarker {
   readonly [key: string]: unknown;
 }
 
+export interface NativeStandaloneRuntimeMarker {
+  readonly formatVersion: 2;
+  readonly kind: "poracode-standalone-runtime";
+  readonly version: string;
+  readonly target: string;
+  readonly launcher?: string;
+  readonly runtime: {
+    readonly kind: "native";
+    readonly executable: string;
+    readonly sha256: string;
+  };
+  readonly [key: string]: unknown;
+}
+
+export type StandaloneRuntimeMarker = LegacyStandaloneRuntimeMarker | NativeStandaloneRuntimeMarker;
+
+export type StandaloneRuntimeExecutable =
+  | { readonly kind: "native"; readonly path: string }
+  | { readonly kind: "node"; readonly path: string };
+
 export declare function hostRuntimeTarget(): string;
 
 export declare function readStandaloneRuntimeMarker(
   releaseDir: string,
 ): StandaloneRuntimeMarker | null;
 
+export declare function standaloneRuntimeExecutable(
+  releaseDir: string,
+  marker: StandaloneRuntimeMarker,
+): StandaloneRuntimeExecutable;
+
 export declare function standaloneNodeExecutable(
   releaseDir: string,
   marker: StandaloneRuntimeMarker,
-): string;
+): string | null;
 
 export interface InstallServerReleaseOptions extends ExtractServerTarballOptions {
   readonly releaseDir: string;

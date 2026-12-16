@@ -34,19 +34,26 @@ import { installServerPrefix } from "./install-server-prefix.mjs";
 import { readServerArtifactMetadata } from "./server-artifact-metadata.mjs";
 import {
   readStandaloneRuntimeMarker,
-  standaloneNodeExecutable,
+  standaloneRuntimeExecutable,
 } from "./server-release-install.mjs";
 import { findExecutable } from "./ci-install-no-toolchain.mjs";
 
 /**
- * The Node executable every spawned server/CLI step uses, and its PATH. A
- * standalone qualification runs the release's bundled Node with a PATH that
- * holds only that runtime directory, git and the system directories, proving
- * the installed archive needs no host Node or npm.
+ * The runtime executable every spawned server/CLI step uses, and its PATH. A
+ * standalone qualification runs the release's native CLI (format 2) or bundled
+ * Node (format 1) with a PATH that holds only that runtime directory, git and
+ * the system directories, proving the installed archive needs no host Node or
+ * npm.
  */
 let childNode = process.execPath;
+let childNativeBinary = null;
 let childPath = null;
 const POSIX_SYSTEM_DIRECTORIES = ["/usr/bin", "/bin", "/usr/sbin", "/sbin"];
+
+function childCommand(entry, args = []) {
+  if (childNativeBinary !== null) return { command: childNativeBinary, args };
+  return { command: childNode, args: [entry, ...args] };
+}
 
 export function standaloneQualificationPath(
   runtimeDir,
@@ -91,14 +98,21 @@ function configureStandaloneChildren(prefix) {
   const releaseDir = realpathSync(join(prefix, "current"));
   const marker = readStandaloneRuntimeMarker(releaseDir);
   if (!marker) throw new Error(`${releaseDir} is not a standalone release (no standalone.json)`);
-  childNode = standaloneNodeExecutable(releaseDir, marker);
+  const executable = standaloneRuntimeExecutable(releaseDir, marker);
+  if (executable.kind === "native") {
+    childNativeBinary = executable.path;
+    childNode = null;
+  } else {
+    childNativeBinary = null;
+    childNode = executable.path;
+  }
   childPath = standaloneQualificationPath(
-    dirname(childNode),
+    dirname(executable.path),
     process.env,
     process.platform,
     gitOnlyDirectory(),
   );
-  return { releaseDir, marker };
+  return { releaseDir, marker, executable };
 }
 
 function sha256File(path) {
@@ -228,7 +242,8 @@ function serverEnv(profile, port) {
 }
 
 function assertDoctorOk(entry, profile, label) {
-  const doctor = execFileSync(childNode, [entry, "doctor", "--json"], {
+  const cmd = childCommand(entry, ["doctor", "--json"]);
+  const doctor = execFileSync(cmd.command, cmd.args, {
     encoding: "utf8",
     env: serverEnv(profile, null),
   });
@@ -243,7 +258,8 @@ function assertDoctorOk(entry, profile, label) {
 async function pairAndAuthenticate(entry, profile, httpBase, doctorReport) {
   const descriptor = await readQualificationEnvironment(fetch, httpBase, doctorReport);
   const protocolVersion = descriptor.protocolVersion;
-  const pairingRaw = execFileSync(childNode, [entry, "pair", "--json"], {
+  const pairCmd = childCommand(entry, ["pair", "--json"]);
+  const pairingRaw = execFileSync(pairCmd.command, pairCmd.args, {
     encoding: "utf8",
     env: serverEnv(profile, null),
   });
@@ -344,7 +360,8 @@ function requestServerStop({ entry, profile, pid }) {
     process.kill(pid, "SIGTERM");
     return;
   }
-  const output = execFileSync(childNode, [entry, "stop"], {
+  const cmd = childCommand(entry, ["stop"]);
+  const output = execFileSync(cmd.command, cmd.args, {
     encoding: "utf8",
     env: serverEnv(profile, null),
     timeout: 60_000,
@@ -486,17 +503,33 @@ export { terminalTurnInput } from "./qualification-terminal.mjs";
  * re-run doctor plus one authenticated request against the upgraded install,
  * and SIGTERM the upgraded daemon asserting the lease is released.
  */
-async function runUpgradePhase({ prefix, tarball, profile, port, httpBase, expectedComputerUse }) {
+async function runUpgradePhase({
+  prefix,
+  tarball,
+  profile,
+  port,
+  httpBase,
+  expectedComputerUse,
+  standalone,
+}) {
   const entry = join(prefix, "current", "lib", "server.cjs");
   const currentBefore = readlinkSync(join(prefix, "current"));
 
   // The upgrade CLI respawns the daemon detached with this process's
   // environment, so it rebinds the same loopback port and profile.
-  const upgradeStdout = execFileSync(
-    childNode,
-    [entry, "upgrade", "--from", tarball, "--prefix", prefix, "--json"],
-    { encoding: "utf8", env: serverEnv(profile, port), stdio: ["ignore", "pipe", "pipe"] },
-  );
+  const upgradeCmd = childCommand(entry, [
+    "upgrade",
+    "--from",
+    tarball,
+    "--prefix",
+    prefix,
+    "--json",
+  ]);
+  const upgradeStdout = execFileSync(upgradeCmd.command, upgradeCmd.args, {
+    encoding: "utf8",
+    env: serverEnv(profile, port),
+    stdio: ["ignore", "pipe", "pipe"],
+  });
   const result = JSON.parse(upgradeStdout.trim().split("\n").at(-1));
   if (result.ok !== true || result.rolledBack !== false) {
     throw new Error(`upgrade failed: ${JSON.stringify(result)}`);
@@ -505,6 +538,7 @@ async function runUpgradePhase({ prefix, tarball, profile, port, httpBase, expec
   if (currentAfter === currentBefore) {
     throw new Error(`upgrade did not swap <prefix>/current: ${currentAfter}`);
   }
+  if (standalone) configureStandaloneChildren(prefix);
 
   const doctorReport = assertDoctorOk(entry, profile, "upgraded-install");
   const { capabilities } = await pairAndAuthenticate(entry, profile, httpBase, doctorReport);
@@ -525,10 +559,13 @@ async function runUpgradePhase({ prefix, tarball, profile, port, httpBase, expec
 }
 
 export async function qualifyServerInstall(options) {
+  childNode = process.execPath;
+  childNativeBinary = null;
+  childPath = null;
   const prefix = options.prefix;
   const entry = join(prefix, "current", "lib", "server.cjs");
-  if (!existsSync(entry)) throw new Error(`installed server missing: ${entry}`);
   const standalone = options.standalone === true ? configureStandaloneChildren(prefix) : null;
+  if (!standalone && !existsSync(entry)) throw new Error(`installed server missing: ${entry}`);
   const artifactMetadata =
     options.tarball && options.artifactPath
       ? assertArtifactIntegrity({
@@ -554,7 +591,8 @@ export async function qualifyServerInstall(options) {
 
   const port = await allocateLoopbackPort();
   const httpBase = `http://127.0.0.1:${port}`;
-  const child = spawn(childNode, [entry], {
+  const serveCmd = childCommand(entry);
+  const child = spawn(serveCmd.command, serveCmd.args, {
     env: serverEnv(profile, port),
     stdio: ["ignore", "pipe", "pipe"],
   });
@@ -664,6 +702,7 @@ export async function qualifyServerInstall(options) {
       port,
       httpBase,
       expectedComputerUse: options.expectedComputerUse ?? true,
+      standalone: Boolean(standalone),
     });
   }
 
@@ -677,7 +716,13 @@ export async function qualifyServerInstall(options) {
     artifactVersion: artifactMetadata?.version ?? standalone?.marker.version ?? null,
     webClient: artifactMetadata?.webClient ?? null,
     standalone: standalone
-      ? { target: standalone.marker.target, node: childNode, path: childPath }
+      ? {
+          target: standalone.marker.target,
+          ...(childNativeBinary
+            ? { executable: childNativeBinary, kind: "native" }
+            : { node: childNode, kind: "node" }),
+          path: childPath,
+        }
       : null,
   };
 }
@@ -697,7 +742,9 @@ async function main() {
   tarball = resolve(tarball);
   const workRoot = mkdtempSync(join(tmpdir(), "poracode-qualify-"));
   prefix = prefix ? resolve(prefix) : join(workRoot, "prefix");
-  if (!existsSync(join(prefix, "current", "lib", "server.cjs"))) {
+  const hasEntry = existsSync(join(prefix, "current", "lib", "server.cjs"));
+  const hasMarker = existsSync(join(prefix, "current", "standalone.json"));
+  if (!(standalone ? hasMarker : hasEntry)) {
     installServerPrefix({ tarball, prefix });
   }
   const result = await qualifyServerInstall({

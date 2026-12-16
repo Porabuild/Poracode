@@ -25,7 +25,7 @@ describe("production host bundles keep their logs", () => {
   // These processes mirror console output into a host log file (for example,
   // `poracode serve` writes `<host root>/logs/server.log`), so a build that
   // strips console calls leaves that file permanently empty.
-  for (const entryName of ["server", "relay"]) {
+  for (const entryName of ["server"]) {
     it(`does not drop console calls from ${entryName}`, async () => {
       const configs = await loadProductionConfig();
       const config = configs.find((candidate) => candidate.entry?.[entryName] !== undefined);

@@ -1518,24 +1518,95 @@ void test(
   },
 );
 
-void test("standaloneRuntimeNode fails closed on a foreign or mismatched marker", async () => {
-  const { standaloneRuntimeNode } = await import("../lib/standalone.mjs");
+void test(
+  "a format-2 native standalone runtime installs without npm and runs its native binary directly",
+  posixOnly,
+  async () => {
+    const { hostRuntimeTarget } = await import(
+      pathToFileURL(join(repoRoot, "scripts", "server-release-install.mjs")).href
+    );
+    const root = tempDir("poracode-cli-standalone-v2-");
+    const version = launcherVersion();
+    const target = hostRuntimeTarget();
+    const stage = join(root, "stage");
+    mkdirSync(join(stage, "lib"), { recursive: true });
+    mkdirSync(join(stage, "bin"), { recursive: true });
+    mkdirSync(join(stage, "scripts"), { recursive: true });
+    writeFileSync(
+      join(stage, "package.json"),
+      `${JSON.stringify({ name: "poracode-server", version, private: true })}\n`,
+    );
+    writeFileSync(join(stage, "lib", "server.cjs"), STUB_SERVER);
+    const cliBytes = `#!/bin/sh\necho native:$*\n`;
+    writeFileSync(join(stage, "bin", "poracode"), cliBytes, { mode: 0o755 });
+    const cliSha = createHash("sha256").update(cliBytes).digest("hex");
+    writeFileSync(
+      join(stage, "standalone.json"),
+      `${JSON.stringify({
+        formatVersion: 2,
+        kind: "poracode-standalone-runtime",
+        version,
+        target,
+        launcher: "bin/poracode",
+        runtime: { kind: "native", executable: "bin/poracode", sha256: cliSha },
+      })}\n`,
+    );
+    for (const script of [
+      "server-release-install.mjs",
+      "server-host-tools.mjs",
+      "server-native-overlay.mjs",
+    ]) {
+      cpSync(join(repoRoot, "scripts", script), join(stage, "scripts", script));
+    }
+    const tarball = join(root, "standalone-v2.tar.gz");
+    execFileSync("tar", ["-czf", tarball, "-C", stage, "."], { stdio: "pipe" });
+    const artifactSha = sha256(tarball);
+    let captured;
+    const code = await runCli(["doctor", "--json"], {
+      env: {
+        ...process.env,
+        PORACODE_SERVER_TARBALL: tarball,
+        PORACODE_SERVER_TARBALL_SHA256: artifactSha,
+        PORACODE_RUNTIME_CACHE_DIR: join(root, "cache"),
+      },
+      installOptions: { npm: join(root, "npm-must-not-run") },
+      spawnImpl: (command, args, options) => {
+        captured = { command, args, options };
+        const child = new EventEmitter();
+        child.kill = () => {};
+        queueMicrotask(() => child.emit("exit", 0, null));
+        return child;
+      },
+    });
+    assert.equal(code, 0);
+    const runtimeDir = dirname(dirname(captured.command));
+    assert.equal(captured.command, join(runtimeDir, "bin", "poracode"));
+    assert.deepEqual(captured.args, ["doctor", "--json"]);
+    assert.equal(existsSync(join(runtimeDir, "runtime")), false);
+    assert.equal(existsSync(join(runtimeDir, "node_modules")), false);
+  },
+);
+
+void test("standaloneRuntimeSpec and standaloneRuntimeNode validate formats 1 and 2 and fail closed on invalid markers", async () => {
+  const { standaloneRuntimeNode, standaloneRuntimeSpec } = await import("../lib/standalone.mjs");
   const runtimeDir = tempDir("poracode-cli-standalone-marker-");
+  assert.equal(standaloneRuntimeSpec(runtimeDir), null);
   assert.equal(standaloneRuntimeNode(runtimeDir), null);
   const write = (marker) =>
     writeFileSync(join(runtimeDir, "standalone.json"), `${JSON.stringify(marker)}\n`);
-  const valid = {
+
+  const validV1 = {
     formatVersion: 1,
     kind: "poracode-standalone-runtime",
     version: "1.2.3",
     target: "linux-x64",
     node: { version: "26.13.0", executable: "runtime/node" },
   };
-  write({ ...valid, formatVersion: 2 });
-  assert.throws(() => standaloneRuntimeNode(runtimeDir), /unknown format/u);
-  write({ ...valid, node: { version: "26.13.0", executable: "../node" } });
+  write({ ...validV1, formatVersion: 3 });
+  assert.throws(() => standaloneRuntimeSpec(runtimeDir), /unknown format/u);
+  write({ ...validV1, node: { version: "26.13.0", executable: "../node" } });
   assert.throws(() => standaloneRuntimeNode(runtimeDir), /node executable path/u);
-  write(valid);
+  write(validV1);
   assert.throws(() => standaloneRuntimeNode(runtimeDir), /node executable missing/u);
   mkdirSync(join(runtimeDir, "runtime"));
   writeFileSync(join(runtimeDir, "runtime", "node"), "");
@@ -1544,4 +1615,30 @@ void test("standaloneRuntimeNode fails closed on a foreign or mismatched marker"
     standaloneRuntimeNode(runtimeDir, { version: "1.2.3", target: "linux-x64" }),
     join(runtimeDir, "runtime", "node"),
   );
+  assert.deepEqual(standaloneRuntimeSpec(runtimeDir, { version: "1.2.3", target: "linux-x64" }), {
+    kind: "node",
+    executable: join(runtimeDir, "runtime", "node"),
+  });
+
+  const validV2 = {
+    formatVersion: 2,
+    kind: "poracode-standalone-runtime",
+    version: "2.2.0",
+    target: "linux-x64",
+    launcher: "bin/poracode",
+    runtime: { kind: "native", executable: "bin/poracode", sha256: "a".repeat(64) },
+  };
+  write({ ...validV2, runtime: { ...validV2.runtime, executable: "../bin/poracode" } });
+  assert.throws(() => standaloneRuntimeSpec(runtimeDir), /native executable path/u);
+  write({ ...validV2, runtime: { ...validV2.runtime, sha256: "short" } });
+  assert.throws(() => standaloneRuntimeSpec(runtimeDir), /native executable digest/u);
+  write(validV2);
+  assert.throws(() => standaloneRuntimeSpec(runtimeDir), /native executable missing/u);
+  mkdirSync(join(runtimeDir, "bin"));
+  writeFileSync(join(runtimeDir, "bin", "poracode"), "");
+  assert.equal(standaloneRuntimeNode(runtimeDir, { version: "2.2.0", target: "linux-x64" }), null);
+  assert.deepEqual(standaloneRuntimeSpec(runtimeDir, { version: "2.2.0", target: "linux-x64" }), {
+    kind: "native",
+    executable: join(runtimeDir, "bin", "poracode"),
+  });
 });

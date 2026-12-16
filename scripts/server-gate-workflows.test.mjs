@@ -644,6 +644,8 @@ void test("the reusable workflow builds once, qualifies the exact artifact, and 
   assert.match(assemble.run, /--target/u);
   assert.match(assemble.run, /assemble-server-tarball/u);
   assert.match(assemble.run, /prepare-server-native/u);
+  assert.match(assemble.run, /prepare-cli\.mjs --host-only --require/u);
+  assert.match(assemble.run, /prepare-relay\.mjs --host-only --require/u);
   assert.doesNotMatch(assemble.run, /bun run prepare:execd/u);
   assert.match(
     assemble.run,
@@ -1171,6 +1173,7 @@ void test("self-contained archives are built and qualified natively from the qua
   assert.equal(build.env.TARGET, "${{ matrix.target }}");
   assert.match(build.run, /ci-server-artifact-meta\.mjs native-target/u);
   assert.match(build.run, /build-standalone-archive\.mjs/u);
+  assert.equal(qualify.name, "Qualify the zero-Node standalone archive without host Node on PATH");
   assert.match(qualify.run, /server-install-qualification\.mjs .*--standalone/u);
   assert.match(qualify.run, /poracode-cli-qualification\.mjs --runtime-tarball "\$ARCHIVE"/u);
   assert.match(

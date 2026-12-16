@@ -18,8 +18,12 @@ import {
   extractServerTarball,
   installServerRelease,
   npmInstallRuntimeDependencies,
+  readStandaloneRuntimeMarker,
   RUNTIME_NPM_INSTALL_ARGS,
   RUNTIME_NPM_INSTALL_ARGS_IGNORE_SCRIPTS,
+  StandaloneRuntimeError,
+  standaloneNodeExecutable,
+  standaloneRuntimeExecutable,
   UnsafeServerTarballError,
   writeCurrentSymlink,
 } from "./server-release-install.mjs";
@@ -333,4 +337,58 @@ void test("archive listings are not capped at the 1 MiB exec buffer", async () =
   });
   validateRuntimeArchive({ tarball: join(root, "a.tar.gz"), tar: "tar", run });
   assert.deepEqual(listings, Array(4).fill(ARCHIVE_LISTING_MAX_BUFFER));
+});
+
+void test("readStandaloneRuntimeMarker supports format-2 native and legacy format-1 while failing closed on future formats", () => {
+  const root = tempDir("poracode-release-marker-");
+  assert.equal(readStandaloneRuntimeMarker(root), null);
+
+  // Format 2 native marker
+  const nativeMarker = {
+    formatVersion: 2,
+    kind: "poracode-standalone-runtime",
+    version: "2.2.0",
+    target: "linux-x64",
+    launcher: "bin/poracode",
+    runtime: { kind: "native", executable: "bin/poracode", sha256: "a".repeat(64) },
+  };
+  writeFileSync(join(root, "standalone.json"), `${JSON.stringify(nativeMarker)}\n`);
+  const parsedNative = readStandaloneRuntimeMarker(root);
+  assert.equal(parsedNative.formatVersion, 2);
+  assert.equal(standaloneNodeExecutable(root, parsedNative), null);
+  assert.deepEqual(standaloneRuntimeExecutable(root, parsedNative), {
+    kind: "native",
+    path: join(root, "bin", "poracode"),
+  });
+
+  // Legacy format 1 marker
+  const legacyMarker = {
+    formatVersion: 1,
+    kind: "poracode-standalone-runtime",
+    version: "2.1.0",
+    target: "linux-x64",
+    node: { version: "26.13.0", executable: "runtime/node" },
+  };
+  writeFileSync(join(root, "standalone.json"), `${JSON.stringify(legacyMarker)}\n`);
+  const parsedLegacy = readStandaloneRuntimeMarker(root);
+  assert.equal(parsedLegacy.formatVersion, 1);
+  assert.equal(standaloneNodeExecutable(root, parsedLegacy), join(root, "runtime", "node"));
+  assert.deepEqual(standaloneRuntimeExecutable(root, parsedLegacy), {
+    kind: "node",
+    path: join(root, "runtime", "node"),
+  });
+
+  // Future / escaping / missing digest fail closed
+  for (const invalid of [
+    { ...nativeMarker, formatVersion: 3 },
+    {
+      ...nativeMarker,
+      runtime: { kind: "native", executable: "../bin/poracode", sha256: "a".repeat(64) },
+    },
+    { ...nativeMarker, runtime: { kind: "native", executable: "bin/poracode", sha256: "bad" } },
+    { ...legacyMarker, node: { version: "26.13.0", executable: "../runtime/node" } },
+  ]) {
+    writeFileSync(join(root, "standalone.json"), `${JSON.stringify(invalid)}\n`);
+    assert.throws(() => readStandaloneRuntimeMarker(root), StandaloneRuntimeError);
+  }
 });

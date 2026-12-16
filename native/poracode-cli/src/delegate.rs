@@ -22,7 +22,7 @@ use std::sync::atomic::{AtomicU32, Ordering};
 
 use crate::args::{RelayOptions, ServeOptions};
 use crate::doctor::{HELPERS, HelperSpec};
-use crate::resolve::{resolve_helper, resources_roots};
+use crate::resolve::{release_root, resolve_helper, resources_roots};
 use crate::status::default_host_root;
 
 /// Direct child PID the installed Unix signal handlers forward to.
@@ -109,22 +109,41 @@ mod windows_console {
     }
 }
 
+fn non_empty_env(name: &str) -> Option<String> {
+    std::env::var(name)
+        .ok()
+        .map(|value| value.trim().to_owned())
+        .filter(|value| !value.is_empty())
+}
+
 fn spec_for(name: &str) -> Option<&'static HelperSpec> {
     HELPERS.iter().find(|spec| spec.name == name)
 }
 
 /// Build the `poracode-hostd` argument list.
 pub fn serve_arguments(options: &ServeOptions, root: &Path) -> Vec<OsString> {
+    let env_host = non_empty_env("PORACODE_REMOTE_ACCESS_HOST");
+    let env_port =
+        non_empty_env("PORACODE_REMOTE_ACCESS_PORT").and_then(|value| value.parse::<u16>().ok());
+    serve_arguments_with_defaults(options, root, env_host.as_deref(), env_port)
+}
+
+fn serve_arguments_with_defaults(
+    options: &ServeOptions,
+    root: &Path,
+    env_host: Option<&str>,
+    env_port: Option<u16>,
+) -> Vec<OsString> {
     let mut arguments: Vec<OsString> = vec![
         "--serve".into(),
         "--root".into(),
         root.as_os_str().to_os_string(),
     ];
-    if let Some(host) = &options.host {
+    if let Some(host) = options.host.as_deref().or(env_host) {
         arguments.push("--host".into());
-        arguments.push(host.as_str().into());
+        arguments.push(host.into());
     }
-    if let Some(port) = options.port {
+    if let Some(port) = options.port.or(env_port) {
         arguments.push("--port".into());
         arguments.push(port.to_string().into());
     }
@@ -171,6 +190,9 @@ fn delegate(spec: &HelperSpec, arguments: &[OsString], noun: &str) -> i32 {
     }
     let mut command = Command::new(&binary);
     command.args(arguments);
+    if non_empty_env(spec.env).is_none() {
+        command.env(spec.env, &binary);
+    }
     #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt;
@@ -228,7 +250,52 @@ fn exit_code(status: ExitStatus) -> i32 {
 /// Resolve and run `poracode-hostd --serve ...`.
 pub fn run_serve(options: &ServeOptions) -> i32 {
     let root = options.root.clone().unwrap_or_else(default_host_root);
-    let arguments = serve_arguments(options, &root);
+    let mut arguments = serve_arguments(options, &root);
+    let headless = non_empty_env("PORACODE_HEADLESS_SERVER").as_deref() == Some("1");
+    let release = release_root();
+    if !options.framed_ipc || headless || release.is_some() {
+        let has_flag = |flag: &str| {
+            options
+                .passthrough
+                .iter()
+                .any(|arg| arg == flag || arg.starts_with(&format!("{flag}=")))
+        };
+        if !has_flag("--host-control") {
+            arguments.push("--host-control".into());
+        }
+        if !has_flag("--profile-namespace")
+            && let Some(base_dir) = non_empty_env("PORACODE_BASE_DIR")
+        {
+            arguments.push("--profile-namespace".into());
+            arguments.push(base_dir.into());
+        }
+        if !has_flag("--web-root") {
+            if let Some(web_root) = non_empty_env("PORACODE_WEB_ROOT") {
+                arguments.push("--web-root".into());
+                arguments.push(web_root.into());
+            } else if let Some(release_dir) = &release {
+                let renderer = release_dir.join("renderer");
+                if renderer.join("index.html").is_file() {
+                    arguments.push("--web-root".into());
+                    arguments.push(renderer.into_os_string());
+                }
+            }
+        }
+        let roots = resources_roots(None);
+        for (name, flag) in [
+            ("poracode-hostdb-writer", "--hostdb-writer"),
+            ("poracode-execd", "--execd"),
+            ("poracode-mcp-relay", "--mcp-relay"),
+        ] {
+            if !has_flag(flag)
+                && let Some(spec) = spec_for(name)
+                && let Some(path) = resolve_helper(spec, &roots)
+            {
+                arguments.push(flag.into());
+                arguments.push(path.into_os_string());
+            }
+        }
+    }
     match spec_for("poracode-hostd") {
         Some(spec) => delegate(spec, &arguments, "hostd"),
         None => {
@@ -282,6 +349,33 @@ mod tests {
                 "--framed-ipc",
                 "--shutdown-drain-ms",
                 "5",
+            ]
+        );
+    }
+
+    #[test]
+    fn serve_arguments_fall_back_to_env_host_and_port() {
+        let options = ServeOptions::default();
+        let arguments = serve_arguments_with_defaults(
+            &options,
+            Path::new("/root"),
+            Some("127.0.0.1"),
+            Some(49200),
+        );
+        let rendered: Vec<String> = arguments
+            .iter()
+            .map(|argument| argument.to_string_lossy().into_owned())
+            .collect();
+        assert_eq!(
+            rendered,
+            vec![
+                "--serve",
+                "--root",
+                "/root",
+                "--host",
+                "127.0.0.1",
+                "--port",
+                "49200"
             ]
         );
     }

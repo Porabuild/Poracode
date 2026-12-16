@@ -2265,6 +2265,12 @@ fn run() -> Result<(), String> {
     {
         return poracode_hostd::managed_ssh::run_ssh_owner_status(std::path::Path::new(root));
     }
+    if let [mode, flag, root] = args.as_slice()
+        && mode == "--host-stop"
+        && flag == "--root"
+    {
+        return poracode_hostd::managed_ssh::run_host_stop(std::path::Path::new(root));
+    }
     if args
         .first()
         .is_some_and(|mode| mode == "--local-image-thumb-v1")

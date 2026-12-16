@@ -9,7 +9,9 @@ mod environment;
 mod remote_cli;
 
 pub use environment::serve_environment;
-pub use remote_cli::{run_ssh_owner_status, run_ssh_pair, run_ssh_pick_port, run_ssh_probe};
+pub use remote_cli::{
+    run_host_stop, run_ssh_owner_status, run_ssh_pair, run_ssh_pick_port, run_ssh_probe,
+};
 
 use aws_lc_rs::digest::{SHA256, digest};
 use base64::{

@@ -127,13 +127,6 @@ export default defineConfig(
       ...loggedShared,
     },
     {
-      // Self-hostable relay for cross-network access (Phase 5). A dumb HTTP+WS
-      // tunnel between NAT'd servers and devices. See docs/REMOTE_ARCHITECTURE.md.
-      entry: { relay: "src/server/relay/cli.ts" },
-      clean: false,
-      ...loggedShared,
-    },
-    {
       entry: { claudeSdkProbeWorker: "src/supervisor/agents/claude/sdkProbeWorker.ts" },
       clean: false,
       plugins: [

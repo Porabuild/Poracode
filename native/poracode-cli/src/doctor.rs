@@ -11,7 +11,9 @@ use serde::Serialize;
 use serde_json::Value;
 
 use crate::args::DoctorOptions;
-use crate::resolve::{resolve_helper, resources_roots};
+use crate::resolve::{
+    binary_file_name, release_version, resolve_helper, resources_roots, target_ids,
+};
 use crate::status::{default_host_root, host_root_id_hex};
 
 /// One installed helper the CLI knows how to probe.
@@ -96,6 +98,42 @@ pub struct HelperReport {
     pub error: Option<String>,
 }
 
+/// Availability of one host service capability.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct HostServiceStatus {
+    /// Whether this capability is enabled.
+    pub enabled: bool,
+    /// Human-readable reason for the reported status.
+    pub reason: String,
+}
+
+/// Host service capability availability reported in `doctor --json`.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct HostServicesReport {
+    /// SSH host runtime capability.
+    pub ssh: HostServiceStatus,
+    /// Computer-use helper capability.
+    pub computer_use: HostServiceStatus,
+}
+
+/// Release versions reported in `doctor --json`.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DoctorVersions {
+    /// Application or CLI helper version.
+    pub app_version: String,
+}
+
+/// Profile namespace reported in `doctor --json`.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DoctorProfile {
+    /// Profile namespace path corresponding to `root`.
+    pub profile_namespace: String,
+}
+
 /// Full `doctor` report.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -107,9 +145,23 @@ pub struct DoctorReport {
     /// Resources root that was searched for staged helpers.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub resources: Option<String>,
+    /// Release version details.
+    pub versions: DoctorVersions,
+    /// Profile identity details.
+    pub profile: DoctorProfile,
     /// Per-helper probe results.
     pub helpers: Vec<HelperReport>,
+    /// Qualification check entries (empty when healthy).
+    pub checks: Vec<Value>,
+    /// Host service capability availability.
+    pub host_services: HostServicesReport,
 }
+
+const COMPUTER_USE_HELPER: HelperSpec = HelperSpec {
+    name: "poracode-computer-use",
+    resource: "computer-use-helper",
+    env: "PORACODE_COMPUTER_USE_HELPER_BIN",
+};
 
 struct Hello {
     helper: String,
@@ -125,12 +177,77 @@ pub fn inspect(root: &Path, resources: Option<&Path>) -> DoctorReport {
         .map(Path::to_path_buf)
         .or(discovered)
         .map(|path| path.display().to_string());
+    let host_services = HostServicesReport {
+        ssh: HostServiceStatus {
+            enabled: true,
+            reason: "native SSH runtime is built into poracode-hostd".to_owned(),
+        },
+        computer_use: computer_use_status(&roots),
+    };
+    let root_string = root.display().to_string();
+    let profile_namespace = root_string
+        .strip_suffix(".host-v1")
+        .unwrap_or(&root_string)
+        .to_owned();
+    let app_version = release_version().unwrap_or_else(|| crate::hello::HELPER_VERSION.to_owned());
     DoctorReport {
-        root: root.display().to_string(),
+        root: root_string,
         host_root_id: host_root_id_hex(root),
         resources: selected,
+        versions: DoctorVersions { app_version },
+        profile: DoctorProfile { profile_namespace },
         helpers: HELPERS.iter().map(|spec| probe(spec, &roots)).collect(),
+        checks: Vec::new(),
+        host_services,
     }
+}
+
+fn computer_use_status(roots: &[PathBuf]) -> HostServiceStatus {
+    let env_override = std::env::var("PORACODE_EXPECT_COMPUTER_USE")
+        .ok()
+        .map(|value| value.trim().to_ascii_lowercase());
+    if matches!(env_override.as_deref(), Some("false" | "0")) {
+        return HostServiceStatus {
+            enabled: false,
+            reason: "disabled by PORACODE_EXPECT_COMPUTER_USE".to_owned(),
+        };
+    }
+    if let Some(path) = resolve_computer_use_helper(roots) {
+        return HostServiceStatus {
+            enabled: true,
+            reason: format!("computer-use helper staged at {}", path.display()),
+        };
+    }
+    if matches!(env_override.as_deref(), Some("true" | "1")) {
+        return HostServiceStatus {
+            enabled: true,
+            reason: "enabled by PORACODE_EXPECT_COMPUTER_USE".to_owned(),
+        };
+    }
+    HostServiceStatus {
+        enabled: false,
+        reason: "computer-use helper is absent from resources/computer-use-helper".to_owned(),
+    }
+}
+
+fn resolve_computer_use_helper(roots: &[PathBuf]) -> Option<PathBuf> {
+    if let Some(root_override) = std::env::var_os("PORACODE_COMPUTER_USE_HELPER_ROOT")
+        && !root_override.is_empty()
+    {
+        let root_path = PathBuf::from(root_override);
+        let binary = binary_file_name(COMPUTER_USE_HELPER.name);
+        for target in target_ids() {
+            let candidate = root_path.join(&target).join(&binary);
+            if candidate.is_file() {
+                return Some(candidate);
+            }
+        }
+        let direct = root_path.join(&binary);
+        if direct.is_file() {
+            return Some(direct);
+        }
+    }
+    resolve_helper(&COMPUTER_USE_HELPER, roots)
 }
 
 fn probe(spec: &HelperSpec, roots: &[PathBuf]) -> HelperReport {

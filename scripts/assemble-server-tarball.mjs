@@ -381,6 +381,8 @@ export function assembleServerTarball(options = {}) {
   copyResourceDir(resourceRoot, join(stage, "resources"), "credstore", false);
   copyResourceDir(resourceRoot, join(stage, "resources"), "hostdb-writer", false);
   copyResourceDir(resourceRoot, join(stage, "resources"), "hostd", false);
+  copyResourceDir(resourceRoot, join(stage, "resources"), "cli", false);
+  copyResourceDir(resourceRoot, join(stage, "resources"), "relay", false);
   copyResourceDir(resourceRoot, join(stage, "resources"), "chrome-native-host", false);
   const tuiFiles = stageTuiManifest(resourceRoot, join(stage, "resources"));
   const serviceLauncherFiles = stageServiceLaunchers(

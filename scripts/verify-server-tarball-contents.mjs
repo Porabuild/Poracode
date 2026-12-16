@@ -37,6 +37,10 @@ export function requiredServerTarballMembers(overlayRoot, targets) {
     required.add(`resources/credstore/${helperTarget}/poracode-credstore${helperExtension}`);
     required.add("resources/hostd/manifest.json");
     required.add(`resources/hostd/${helperTarget}/poracode-hostd${helperExtension}`);
+    required.add("resources/cli/manifest.json");
+    required.add(`resources/cli/${helperTarget}/poracode-cli${helperExtension}`);
+    required.add("resources/relay/manifest.json");
+    required.add(`resources/relay/${helperTarget}/poracode-relay${helperExtension}`);
 
     required.add("resources/wsl-helpers/usage-scanner/manifest.json");
     required.add(

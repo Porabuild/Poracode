@@ -116,7 +116,15 @@ void test("format 2 pins one standalone archive per target and verifies it", asy
       sha256: letter.repeat(64),
       bytes: 1,
     },
-    runtime: { kind: "poracode-standalone-runtime", node: { version: "26.13.0" } },
+    runtime: {
+      formatVersion: 2,
+      kind: "poracode-standalone-runtime",
+      runtime: {
+        kind: "native",
+        executable: target.startsWith("win32-") ? "bin/poracode.exe" : "bin/poracode",
+        sha256: letter.repeat(64),
+      },
+    },
   });
   const list = [standalone("linux-x64", "a"), standalone("win32-x64", "b")];
   const base = "https://github.com/Porabuild/Poracode/releases/download/v2.1.0";

@@ -116,6 +116,13 @@ pub fn run_ssh_owner_status(root: &Path) -> Result<(), String> {
     Ok(())
 }
 
+/// Request graceful shutdown of the live `HostControlServer` under `root`.
+pub fn run_host_stop(root: &Path) -> Result<(), String> {
+    call_host_control(root, "shutdown", json!({}))?;
+    println!("stopped");
+    Ok(())
+}
+
 fn format_protocol_version(value: Option<&Value>) -> String {
     match value {
         Some(Value::Number(num)) => {
