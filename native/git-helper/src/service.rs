@@ -17,6 +17,7 @@ use crate::untracked::UntrackedStatsCache;
 use std::collections::{BTreeMap, HashSet};
 use std::path::Path;
 use std::sync::Mutex;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread;
 
 /// Ignore-only bursts still refresh file views, but need no Git status scan.
@@ -88,11 +89,24 @@ pub(crate) fn changes_may_affect_status(
     check().unwrap_or(true)
 }
 
+const MAX_CONCURRENT_STATUS_SCANS: usize = 8;
+
 /// Stateful service owning untracked-file statistics and project search indexes.
-#[derive(Debug, Default)]
+#[derive(Debug)]
 pub struct GitHelperService {
     untracked_cache: UntrackedStatsCache,
     search_cache: NativeSearchCache,
+    status_limiter: SubprocessLimiter,
+}
+
+impl Default for GitHelperService {
+    fn default() -> Self {
+        Self {
+            untracked_cache: UntrackedStatsCache::new(),
+            search_cache: NativeSearchCache::new(),
+            status_limiter: SubprocessLimiter::new(MAX_CONCURRENT_STATUS_SCANS),
+        }
+    }
 }
 
 impl GitHelperService {
@@ -100,6 +114,18 @@ impl GitHelperService {
     #[must_use]
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// Drop expired search indexes and return whether any slot was evicted.
+    #[must_use]
+    pub fn sweep_expired_search(&self) -> bool {
+        self.search_cache.sweep_expired()
+    }
+
+    /// True when either search index cache currently retains at least one slot.
+    #[must_use]
+    pub fn has_cached_search(&self) -> bool {
+        self.search_cache.has_cached_entries()
     }
 
     /// List a contained directory without spawning Git or using the host's IO pool.
@@ -166,54 +192,94 @@ impl GitHelperService {
         timeout_ms: u64,
         max_concurrency: usize,
     ) -> Result<BTreeMap<String, NativeGitStatusEntry>, String> {
-        let worker_count = paths.len().min(max_concurrency.clamp(1, 16));
-        let queue = Mutex::new(0usize);
-        let results = Mutex::new(BTreeMap::new());
-        let unsupported = Mutex::new(false);
-        thread::scope(|scope| {
-            for _ in 0..worker_count {
-                scope.spawn(|| {
-                    loop {
-                        let index = {
-                            let mut next = queue
-                                .lock()
-                                .unwrap_or_else(|poisoned| poisoned.into_inner());
-                            if *next >= paths.len() {
-                                break;
-                            }
-                            let current = *next;
-                            *next += 1;
-                            current
-                        };
-                        let path = &paths[index];
-                        match status::collect(path, detail, &self.untracked_cache, timeout_ms) {
-                            Ok(entry) => {
-                                results
-                                    .lock()
-                                    .unwrap_or_else(|poisoned| poisoned.into_inner())
-                                    .insert(path.clone(), entry);
-                            }
-                            Err(error) if requires_fallback(&error) => {
-                                *unsupported
-                                    .lock()
-                                    .unwrap_or_else(|poisoned| poisoned.into_inner()) = true;
-                            }
-                            Err(_) => {}
-                        }
-                    }
-                });
+        let worker_count = bounded_status_worker_count(paths.len(), max_concurrency);
+        let mut results = BTreeMap::new();
+        let mut unsupported = false;
+        if worker_count <= 1 {
+            for path in paths {
+                let outcome = self.collect_status_entry(path, detail, timeout_ms);
+                apply_status_outcome(path, outcome, &mut results, &mut unsupported);
             }
-        });
-        if unsupported
-            .into_inner()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
-        {
+        } else {
+            let queue = Mutex::new(0usize);
+            let collected = Mutex::new(&mut results);
+            let needs_fallback = AtomicBool::new(false);
+            thread::scope(|scope| {
+                for _ in 0..worker_count {
+                    scope.spawn(|| {
+                        let mut local = BTreeMap::new();
+                        let mut local_unsupported = false;
+                        loop {
+                            let index = {
+                                let mut next = queue
+                                    .lock()
+                                    .unwrap_or_else(|poisoned| poisoned.into_inner());
+                                if *next >= paths.len() {
+                                    break;
+                                }
+                                let current = *next;
+                                *next += 1;
+                                current
+                            };
+                            let path = &paths[index];
+                            let outcome = self.collect_status_entry(path, detail, timeout_ms);
+                            apply_status_outcome(path, outcome, &mut local, &mut local_unsupported);
+                        }
+                        if local_unsupported {
+                            needs_fallback.store(true, Ordering::Relaxed);
+                        }
+                        if !local.is_empty() {
+                            collected
+                                .lock()
+                                .unwrap_or_else(|poisoned| poisoned.into_inner())
+                                .extend(local);
+                        }
+                    });
+                }
+            });
+            unsupported = needs_fallback.load(Ordering::Relaxed);
+        }
+        if unsupported {
             Err("Native Git repository or configuration requires TypeScript fallback".to_owned())
         } else {
-            Ok(results
-                .into_inner()
-                .unwrap_or_else(|poisoned| poisoned.into_inner()))
+            Ok(results)
         }
+    }
+
+    fn collect_status_entry(
+        &self,
+        path: &str,
+        detail: StatusDetail,
+        timeout_ms: u64,
+    ) -> Result<Option<NativeGitStatusEntry>, ()> {
+        let outcome = {
+            let _permit = self.status_limiter.acquire();
+            status::collect(path, detail, &self.untracked_cache, timeout_ms)
+        };
+        match outcome {
+            Ok(entry) => Ok(Some(entry)),
+            Err(error) if requires_fallback(&error) => Err(()),
+            Err(_) => Ok(None),
+        }
+    }
+}
+
+fn bounded_status_worker_count(path_count: usize, max_concurrency: usize) -> usize {
+    path_count.min(max_concurrency.clamp(1, MAX_CONCURRENT_STATUS_SCANS))
+}
+
+fn apply_status_outcome(
+    path: &str,
+    outcome: Result<Option<NativeGitStatusEntry>, ()>,
+    results: &mut BTreeMap<String, NativeGitStatusEntry>,
+    unsupported: &mut bool,
+) {
+    match outcome {
+        Ok(Some(entry)) => {
+            results.insert(path.to_owned(), entry);
+        }
+        Ok(None) => {}
+        Err(()) => *unsupported = true,
     }
 }
 
@@ -239,8 +305,54 @@ fn requires_fallback(error: &git2::Error) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::requires_fallback;
+    #![allow(clippy::expect_used)]
+    use super::{
+        GitHelperService, MAX_CONCURRENT_STATUS_SCANS, bounded_status_worker_count,
+        requires_fallback,
+    };
+    use crate::protocol::StatusDetail;
     use git2::{Error, ErrorClass, ErrorCode};
+
+    #[test]
+    fn status_worker_count_is_bounded_and_handles_empty_and_single_batches() {
+        assert_eq!(bounded_status_worker_count(0, 8), 0);
+        assert_eq!(bounded_status_worker_count(1, 8), 1);
+        assert_eq!(bounded_status_worker_count(7, 8), 7);
+        assert_eq!(
+            bounded_status_worker_count(16, 16),
+            MAX_CONCURRENT_STATUS_SCANS
+        );
+
+        let service = GitHelperService::new();
+        assert!(
+            service
+                .status_batch(&[], StatusDetail::Summary, 1_000, 8)
+                .expect("empty batch")
+                .is_empty()
+        );
+        let missing =
+            std::env::temp_dir().join(format!("poracode-service-missing-{}", std::process::id()));
+        let single_path = missing.to_string_lossy().into_owned();
+        let single = service
+            .status_batch(
+                std::slice::from_ref(&single_path),
+                StatusDetail::Summary,
+                1_000,
+                8,
+            )
+            .expect("single path");
+        assert!(!single[&single_path].is_repo);
+
+        let multi = service
+            .status_batch(
+                &[single_path.clone(), format!("{single_path}-two")],
+                StatusDetail::Summary,
+                1_000,
+                8,
+            )
+            .expect("multi path");
+        assert_eq!(multi.len(), 2);
+    }
 
     #[test]
     fn persistent_format_limits_require_fallback_but_corruption_remains_transient() {

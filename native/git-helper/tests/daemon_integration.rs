@@ -96,7 +96,7 @@ fn hello_handshake_reports_protocol_v5() {
         serde_json::from_slice(&output.stdout).expect("valid hello JSON");
     assert_eq!(parsed["helper"], "poracode-git-helper");
     assert_eq!(parsed["protocolVersion"], GIT_HELPER_PROTOCOL_VERSION);
-    assert!(parsed["helperVersion"].as_str().is_some());
+    assert_eq!(parsed["helperVersion"], env!("CARGO_PKG_VERSION"));
 }
 
 #[test]
@@ -928,17 +928,7 @@ fn checkpoint_uses_the_fallback_identity_without_configured_git_identity() {
     assert!(child.wait().expect("exit").success());
 }
 
-#[test]
-fn idle_serve_v3_exits_when_idle_and_retires_cleanly() {
-    let mut child = Command::new(bin_path())
-        .arg("--serve-v3")
-        .env("PORACODE_GIT_HELPER_IDLE_EXIT_MS", "50")
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .spawn()
-        .expect("daemon");
-    // Keep stdin open: the daemon must retire on its idle deadline, not on EOF.
-    let stdin = child.stdin.take().expect("stdin");
+fn wait_for_clean_exit(mut child: std::process::Child, stdin: std::process::ChildStdin) {
     let (sender, receiver) = std::sync::mpsc::channel();
     let waiter = std::thread::spawn(move || {
         let success = child.wait().expect("wait").success();
@@ -950,4 +940,151 @@ fn idle_serve_v3_exits_when_idle_and_retires_cleanly() {
     assert!(success);
     drop(stdin);
     let _ = waiter.join();
+}
+
+#[test]
+fn idle_serve_v3_exits_when_idle_and_retires_cleanly() {
+    let mut child = Command::new(bin_path())
+        .arg("--serve-v3")
+        .env("PORACODE_GIT_HELPER_IDLE_EXIT_MS", "50")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .expect("daemon");
+    // Keep stdin open: the daemon must retire on its idle deadline, not on EOF.
+    let stdin = child.stdin.take().expect("stdin");
+    wait_for_clean_exit(child, stdin);
+}
+
+#[test]
+fn idle_serve_v3_resets_deadline_on_activity_before_retiring() {
+    let mut child = Command::new(bin_path())
+        .arg("--serve-v3")
+        .env("PORACODE_GIT_HELPER_IDLE_EXIT_MS", "250")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .expect("daemon");
+    let mut stdin = child.stdin.take().expect("stdin");
+    let mut stdout = BufReader::new(child.stdout.take().expect("stdout"));
+
+    let send_ping = |id: u64, stdin: &mut std::process::ChildStdin, stdout: &mut BufReader<_>| {
+        writeln!(
+            stdin,
+            "{}",
+            serde_json::json!({
+                "protocolVersion": GIT_HELPER_PROTOCOL_VERSION,
+                "id": id,
+                "kind": "ping",
+            })
+        )
+        .expect("ping");
+        stdin.flush().expect("flush");
+        let mut line = String::new();
+        stdout.read_line(&mut line).expect("response");
+        let response: HelperResponse = serde_json::from_str(&line).expect("json");
+        assert!(response.ok);
+    };
+
+    // Wait for process startup and reader readiness before starting the sleep cadence.
+    send_ping(0, &mut stdin, &mut stdout);
+    for id in 1..=5 {
+        std::thread::sleep(std::time::Duration::from_millis(90));
+        send_ping(id, &mut stdin, &mut stdout);
+    }
+
+    wait_for_clean_exit(child, stdin);
+}
+
+#[test]
+fn idle_serve_v3_zero_setting_stays_resident_until_stdin_eof() {
+    let mut child = Command::new(bin_path())
+        .arg("--serve-v3")
+        .env("PORACODE_GIT_HELPER_IDLE_EXIT_MS", "0")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .expect("daemon");
+    let mut stdin = child.stdin.take().expect("stdin");
+    let mut stdout = BufReader::new(child.stdout.take().expect("stdout"));
+
+    std::thread::sleep(std::time::Duration::from_millis(150));
+    assert!(child.try_wait().expect("try_wait").is_none());
+
+    writeln!(
+        stdin,
+        "{}",
+        serde_json::json!({
+            "protocolVersion": GIT_HELPER_PROTOCOL_VERSION,
+            "id": 1,
+            "kind": "ping",
+        })
+    )
+    .expect("ping");
+    stdin.flush().expect("flush");
+    let mut line = String::new();
+    stdout.read_line(&mut line).expect("response");
+    let response: HelperResponse = serde_json::from_str(&line).expect("json");
+    assert!(response.ok);
+
+    drop(stdin);
+    assert!(child.wait().expect("wait").success());
+}
+
+#[test]
+fn idle_serve_v3_completes_status_batch_before_retiring() {
+    let fixture = TempDir::new("idle-in-flight");
+    let repo = fixture.path.join("idle-work");
+    fs::create_dir_all(&repo).expect("mkdir");
+    git(&repo, &["init", "-b", "main"]);
+    fs::write(repo.join("base.txt"), "base\n").expect("write base");
+    git(&repo, &["add", "."]);
+    git(
+        &repo,
+        &[
+            "-c",
+            "user.name=Idle Test",
+            "-c",
+            "user.email=idle@example.test",
+            "commit",
+            "-m",
+            "base",
+        ],
+    );
+    for i in 0..32 {
+        fs::write(repo.join(format!("file-{i}.txt")), "line\n").expect("write");
+    }
+
+    let mut child = Command::new(bin_path())
+        .arg("--serve-v3")
+        .env("PORACODE_GIT_HELPER_IDLE_EXIT_MS", "150")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .expect("daemon");
+    let mut stdin = child.stdin.take().expect("stdin");
+    let mut stdout = BufReader::new(child.stdout.take().expect("stdout"));
+
+    writeln!(
+        stdin,
+        "{}",
+        serde_json::json!({
+            "protocolVersion": GIT_HELPER_PROTOCOL_VERSION,
+            "id": 1,
+            "kind": "statusBatch",
+            "paths": [repo.to_string_lossy()],
+            "detail": "full",
+            "timeoutMs": 10_000,
+            "maxConcurrency": 1,
+        })
+    )
+    .expect("statusBatch");
+    stdin.flush().expect("flush");
+
+    let mut line = String::new();
+    stdout.read_line(&mut line).expect("response");
+    let response: HelperResponse = serde_json::from_str(&line).expect("json");
+    assert!(response.ok, "{response:?}");
+
+    wait_for_clean_exit(child, stdin);
 }

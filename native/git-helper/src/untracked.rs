@@ -10,7 +10,7 @@ use std::sync::Mutex;
 use std::time::UNIX_EPOCH;
 
 const BINARY_SCAN_BYTES: usize = 8000;
-const MAX_CACHE_ENTRIES: usize = 32_768;
+const MAX_CACHE_ENTRIES: usize = 4_096;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct FileSignature {
@@ -72,7 +72,9 @@ impl UntrackedStatsCache {
 
         if let Ok(mut guard) = self.entries.lock() {
             if guard.len() >= MAX_CACHE_ENTRIES && !guard.contains_key(&cache_key) {
-                guard.clear();
+                // Replace the map so the previous bucket allocation returns to
+                // the allocator rather than remaining pinned across bursts.
+                *guard = HashMap::new();
             }
             guard.insert(
                 cache_key,
@@ -193,5 +195,39 @@ mod tests {
         assert_eq!(count_text_lines_bytes(b"one\n"), 1);
         assert_eq!(count_text_lines_bytes(b"one\ntwo"), 2);
         assert_eq!(count_text_lines_bytes(b"one\ntwo\n"), 2);
+    }
+
+    #[test]
+    fn capacity_eviction_resets_and_shrinks_cache() {
+        let cache = UntrackedStatsCache::new();
+        let sig = FileSignature {
+            size: 12,
+            mtime_nanos: 1,
+        };
+        {
+            let mut guard = cache.entries.lock().unwrap_or_else(|p| p.into_inner());
+            for idx in 0..MAX_CACHE_ENTRIES {
+                guard.insert(
+                    format!("root|file-{idx}.txt"),
+                    CacheEntry {
+                        signature: sig,
+                        insertions: idx,
+                    },
+                );
+            }
+            assert!(guard.capacity() >= MAX_CACHE_ENTRIES);
+        }
+        let dir =
+            std::env::temp_dir().join(format!("poracode-untracked-evict-{}", std::process::id()));
+        let _ = fs::create_dir_all(&dir);
+        let file = dir.join("fresh.txt");
+        let _ = fs::write(&file, "a\nb\n");
+        let count = cache.read_insertions(&dir.to_string_lossy(), "fresh.txt");
+        let _ = fs::remove_dir_all(&dir);
+        assert_eq!(count, 2);
+
+        let guard = cache.entries.lock().unwrap_or_else(|p| p.into_inner());
+        assert_eq!(guard.len(), 1);
+        assert!(guard.capacity() < MAX_CACHE_ENTRIES);
     }
 }

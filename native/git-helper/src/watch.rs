@@ -423,6 +423,7 @@ impl WatchService {
 
     fn flush_due(&mut self) -> io::Result<()> {
         let now = Instant::now();
+        let mut ran_status_check = false;
         for (id, subscription) in &mut self.subscriptions {
             let due: Vec<_> = subscription
                 .pending
@@ -437,6 +438,7 @@ impl WatchService {
                     subscription.status_paths = Some(HashSet::new());
                     paths
                         .map(|paths| {
+                            ran_status_check = true;
                             crate::service::changes_may_affect_status(
                                 &subscription.root,
                                 &paths,
@@ -449,6 +451,9 @@ impl WatchService {
                 };
                 emit_with_git_hint(*id, "changed", Some(scope), None, git_changed)?;
             }
+        }
+        if ran_status_check {
+            crate::allocator::trim_memory();
         }
         Ok(())
     }

@@ -10,17 +10,24 @@
 //! `PORACODE_GIT_HELPER_IDLE_EXIT_MS` optionally retires an idle `--serve-v3`
 //! daemon (the client respawns it on demand); unset keeps it resident.
 
+use poracode_git_helper::allocator::{
+    configure_process_allocator, configure_process_libgit2, trim_memory,
+};
 use poracode_git_helper::protocol::{
     GIT_HELPER_PROTOCOL_VERSION, HELLO_HELPER, HelperRequest, HelperResponse,
 };
-use poracode_git_helper::search::SearchParams;
+use poracode_git_helper::search::{CACHE_SWEEP_INTERVAL, SearchParams};
 use poracode_git_helper::service::GitHelperService;
 use std::collections::VecDeque;
 use std::io::{self, BufRead, Write};
 use std::process::ExitCode;
-use std::sync::{Arc, Condvar, Mutex, mpsc};
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError, mpsc};
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, Instant};
+
+#[global_allocator]
+static GLOBAL: mimalloc::MiMalloc = mimalloc::MiMalloc;
 
 mod exec_server;
 
@@ -40,8 +47,22 @@ enum Incoming {
     LineTooLong,
 }
 
+enum WorkerAction {
+    Request(Box<HelperRequest>),
+    Trim,
+    Closed,
+}
+
+fn lock_unpoisoned<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+    mutex.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+fn touch_activity(last_activity: &Mutex<Instant>) {
+    *lock_unpoisoned(last_activity) = Instant::now();
+}
+
 struct RequestQueue {
-    state: Mutex<(VecDeque<HelperRequest>, bool)>,
+    state: Mutex<(VecDeque<HelperRequest>, bool, u64)>,
     not_empty: Condvar,
     not_full: Condvar,
 }
@@ -49,22 +70,19 @@ struct RequestQueue {
 impl RequestQueue {
     fn new() -> Self {
         Self {
-            state: Mutex::new((VecDeque::with_capacity(MAX_QUEUE_CAPACITY), false)),
+            state: Mutex::new((VecDeque::with_capacity(MAX_QUEUE_CAPACITY), false, 0)),
             not_empty: Condvar::new(),
             not_full: Condvar::new(),
         }
     }
 
     fn send(&self, req: HelperRequest) -> bool {
-        let mut guard = match self.state.lock() {
-            Ok(g) => g,
-            Err(p) => p.into_inner(),
-        };
+        let mut guard = lock_unpoisoned(&self.state);
         while guard.0.len() >= MAX_QUEUE_CAPACITY && !guard.1 {
-            guard = match self.not_full.wait(guard) {
-                Ok(g) => g,
-                Err(p) => p.into_inner(),
-            };
+            guard = self
+                .not_full
+                .wait(guard)
+                .unwrap_or_else(PoisonError::into_inner);
         }
         if guard.1 {
             return false;
@@ -74,31 +92,37 @@ impl RequestQueue {
         true
     }
 
-    fn recv(&self) -> Option<HelperRequest> {
-        let mut guard = match self.state.lock() {
-            Ok(g) => g,
-            Err(p) => p.into_inner(),
-        };
+    fn request_worker_trim(&self) -> u64 {
+        let mut guard = lock_unpoisoned(&self.state);
+        guard.2 = guard.2.wrapping_add(1);
+        let epoch = guard.2;
+        self.not_empty.notify_all();
+        epoch
+    }
+
+    fn recv(&self, seen_trim_epoch: &mut u64) -> WorkerAction {
+        let mut guard = lock_unpoisoned(&self.state);
         loop {
             if let Some(req) = guard.0.pop_front() {
                 self.not_full.notify_one();
-                return Some(req);
+                return WorkerAction::Request(Box::new(req));
+            }
+            if guard.2 != *seen_trim_epoch {
+                *seen_trim_epoch = guard.2;
+                return WorkerAction::Trim;
             }
             if guard.1 {
-                return None;
+                return WorkerAction::Closed;
             }
-            guard = match self.not_empty.wait(guard) {
-                Ok(g) => g,
-                Err(p) => p.into_inner(),
-            };
+            guard = self
+                .not_empty
+                .wait(guard)
+                .unwrap_or_else(PoisonError::into_inner);
         }
     }
 
     fn close(&self) {
-        let mut guard = match self.state.lock() {
-            Ok(g) => g,
-            Err(p) => p.into_inner(),
-        };
+        let mut guard = lock_unpoisoned(&self.state);
         guard.1 = true;
         self.not_empty.notify_all();
         self.not_full.notify_all();
@@ -132,34 +156,107 @@ fn hello_line() -> String {
     .to_string()
 }
 
-fn write_response(writer: &Mutex<io::BufWriter<io::Stdout>>, response: &HelperResponse) {
+fn run_daemon_loop<W: Write>(
+    service: &GitHelperService,
+    queue: &RequestQueue,
+    writer: &Mutex<io::BufWriter<W>>,
+    receiver: &mpsc::Receiver<Incoming>,
+    idle_exit: Option<Duration>,
+    in_flight: &AtomicUsize,
+    last_activity: &Mutex<Instant>,
+) -> ExitCode {
+    let mut exit_code = ExitCode::SUCCESS;
+    loop {
+        let sweep_due = service.has_cached_search().then_some(CACHE_SWEEP_INTERVAL);
+        let idle_due = idle_exit.map(|idle| {
+            if in_flight.load(Ordering::Acquire) > 0 {
+                idle.min(CACHE_SWEEP_INTERVAL)
+            } else {
+                idle.saturating_sub(lock_unpoisoned(last_activity).elapsed())
+            }
+        });
+        let wait_timeout = [idle_due, sweep_due].into_iter().flatten().min();
+        let incoming = match wait_timeout {
+            Some(timeout) => match receiver.recv_timeout(timeout) {
+                Ok(incoming) => incoming,
+                Err(mpsc::RecvTimeoutError::Timeout) => {
+                    if service.sweep_expired_search() {
+                        trim_memory();
+                        queue.request_worker_trim();
+                    }
+                    if let Some(idle) = idle_exit
+                        && in_flight.load(Ordering::Acquire) == 0
+                        && lock_unpoisoned(last_activity).elapsed() >= idle
+                    {
+                        match receiver.try_recv() {
+                            Ok(incoming) => incoming,
+                            Err(mpsc::TryRecvError::Empty | mpsc::TryRecvError::Disconnected) => {
+                                break;
+                            }
+                        }
+                    } else {
+                        continue;
+                    }
+                }
+                Err(mpsc::RecvTimeoutError::Disconnected) => break,
+            },
+            None => match receiver.recv() {
+                Ok(incoming) => incoming,
+                Err(_) => break,
+            },
+        };
+        match incoming {
+            Incoming::Request(req) => {
+                touch_activity(last_activity);
+                in_flight.fetch_add(1, Ordering::AcqRel);
+                if !queue.send(req) {
+                    in_flight.fetch_sub(1, Ordering::AcqRel);
+                    break;
+                }
+            }
+            Incoming::InvalidJson(err) => {
+                touch_activity(last_activity);
+                let resp = HelperResponse::err(0, format!("Invalid request JSON: {err}"));
+                write_response(writer, &resp);
+            }
+            Incoming::ProtocolMismatch(req) => {
+                let resp = handle_request(service, req);
+                write_response(writer, &resp);
+                exit_code = ExitCode::from(2);
+                break;
+            }
+            Incoming::LineTooLong => {
+                let _ = writeln!(
+                    io::stderr(),
+                    "[poracode-git-helper] request line exceeded {MAX_LINE_BYTES} bytes; closing"
+                );
+                exit_code = ExitCode::from(1);
+                break;
+            }
+        }
+    }
+    exit_code
+}
+
+fn write_response<W: Write>(writer: &Mutex<io::BufWriter<W>>, response: &HelperResponse) {
     let Ok(serialized) = serde_json::to_string(response) else {
         return;
     };
-    let mut guard = match writer.lock() {
-        Ok(g) => g,
-        Err(p) => p.into_inner(),
-    };
+    let mut guard = lock_unpoisoned(writer);
     let _ = guard.write_all(serialized.as_bytes());
     let _ = guard.write_all(b"\n");
     let _ = guard.flush();
 }
 
-/// Return freed allocator pages to the OS after a burst (H1). glibc exposes
-/// `malloc_trim`; Apple malloc and the Windows CRT release large freed regions
-/// lazily through madvise/VirtualFree and expose no safe equivalent, so there
-/// the dropped caches and shrunk reusable buffers are the whole trim.
-fn trim_memory() {
-    #[cfg(all(target_os = "linux", target_env = "gnu"))]
-    {
-        unsafe extern "C" {
-            fn malloc_trim(pad: usize) -> i32;
-        }
-        // SAFETY: malloc_trim only asks the process allocator to release free
-        // heap pages; it touches no Rust state and is safe with live pointers.
-        unsafe {
-            malloc_trim(0);
-        }
+struct InFlightGuard {
+    in_flight: Arc<AtomicUsize>,
+    last_activity: Arc<Mutex<Instant>>,
+}
+
+impl Drop for InFlightGuard {
+    fn drop(&mut self) {
+        touch_activity(&self.last_activity);
+        self.in_flight.fetch_sub(1, Ordering::AcqRel);
     }
 }
 
@@ -267,24 +364,57 @@ fn handle_request(service: &GitHelperService, req: HelperRequest) -> HelperRespo
 }
 
 fn run_daemon() -> ExitCode {
+    configure_process_libgit2();
     let service = Arc::new(GitHelperService::new());
     let writer = Arc::new(Mutex::new(io::BufWriter::new(io::stdout())));
     let queue = Arc::new(RequestQueue::new());
     let idle_exit = idle_exit_timeout();
+    let in_flight = Arc::new(AtomicUsize::new(0));
+    let last_activity = Arc::new(Mutex::new(Instant::now()));
 
     let mut workers = Vec::with_capacity(MAX_REQUEST_WORKERS);
     for _ in 0..MAX_REQUEST_WORKERS {
         let q_clone = Arc::clone(&queue);
         let svc_clone = Arc::clone(&service);
         let writer_clone = Arc::clone(&writer);
+        let in_flight_clone = Arc::clone(&in_flight);
+        let last_activity_clone = Arc::clone(&last_activity);
         workers.push(thread::spawn(move || {
             let mut handled: u64 = 0;
-            while let Some(req) = q_clone.recv() {
+            let mut seen_trim_epoch: u64 = 0;
+            loop {
+                let req = match q_clone.recv(&mut seen_trim_epoch) {
+                    WorkerAction::Request(req) => *req,
+                    WorkerAction::Trim => {
+                        trim_memory();
+                        continue;
+                    }
+                    WorkerAction::Closed => break,
+                };
+                let _guard = InFlightGuard {
+                    in_flight: Arc::clone(&in_flight_clone),
+                    last_activity: Arc::clone(&last_activity_clone),
+                };
+                let heavy = matches!(
+                    req.kind.as_str(),
+                    "statusBatch"
+                        | "checkpoint"
+                        | "invalidateSearch"
+                        | "searchTree"
+                        | "searchFiles"
+                );
+                let sweep_search = req.kind == "statusBatch";
+                let broadcast_trim = req.kind == "invalidateSearch";
                 let response = handle_request(&svc_clone, req);
                 write_response(&writer_clone, &response);
+                drop(response);
+                let swept_expired = sweep_search && svc_clone.sweep_expired_search();
                 handled += 1;
-                if handled.is_multiple_of(TRIM_EVERY_RESPONSES) {
+                if heavy || swept_expired || handled.is_multiple_of(TRIM_EVERY_RESPONSES) {
                     trim_memory();
+                }
+                if broadcast_trim || swept_expired {
+                    seen_trim_epoch = q_clone.request_worker_trim();
                 }
             }
         }));
@@ -341,46 +471,15 @@ fn run_daemon() -> ExitCode {
         }
     });
 
-    let mut exit_code = ExitCode::SUCCESS;
-    loop {
-        let incoming = match idle_exit {
-            Some(idle) => match receiver.recv_timeout(idle) {
-                Ok(incoming) => incoming,
-                Err(mpsc::RecvTimeoutError::Timeout | mpsc::RecvTimeoutError::Disconnected) => {
-                    break;
-                }
-            },
-            None => match receiver.recv() {
-                Ok(incoming) => incoming,
-                Err(_) => break,
-            },
-        };
-        match incoming {
-            Incoming::Request(req) => {
-                if !queue.send(req) {
-                    break;
-                }
-            }
-            Incoming::InvalidJson(err) => {
-                let resp = HelperResponse::err(0, format!("Invalid request JSON: {err}"));
-                write_response(&writer, &resp);
-            }
-            Incoming::ProtocolMismatch(req) => {
-                let resp = handle_request(&service, req);
-                write_response(&writer, &resp);
-                exit_code = ExitCode::from(2);
-                break;
-            }
-            Incoming::LineTooLong => {
-                let _ = writeln!(
-                    io::stderr(),
-                    "[poracode-git-helper] request line exceeded {MAX_LINE_BYTES} bytes; closing"
-                );
-                exit_code = ExitCode::from(1);
-                break;
-            }
-        }
-    }
+    let exit_code = run_daemon_loop(
+        &service,
+        &queue,
+        &writer,
+        &receiver,
+        idle_exit,
+        &in_flight,
+        &last_activity,
+    );
 
     queue.close();
     for w in workers {
@@ -397,8 +496,14 @@ fn main() -> ExitCode {
             ExitCode::SUCCESS
         }
         [flag] if flag == "--serve-v3" => run_daemon(),
-        [flag] if flag == "--watch-v3" => poracode_git_helper::watch::run(),
-        [flag] if flag == "--exec-v1" => exec_server::run(),
+        [flag] if flag == "--watch-v3" => {
+            configure_process_libgit2();
+            poracode_git_helper::watch::run()
+        }
+        [flag] if flag == "--exec-v1" => {
+            configure_process_allocator();
+            exec_server::run()
+        }
         _ => {
             let _ = writeln!(
                 io::stderr(),
@@ -406,5 +511,135 @@ fn main() -> ExitCode {
             );
             ExitCode::from(2)
         }
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::expect_used)]
+mod tests {
+    use super::*;
+
+    fn ping_request(id: u64) -> HelperRequest {
+        HelperRequest {
+            protocol_version: GIT_HELPER_PROTOCOL_VERSION,
+            id,
+            kind: "ping".to_owned(),
+            paths: Vec::new(),
+            detail: poracode_git_helper::protocol::StatusDetail::Full,
+            timeout_ms: 1_000,
+            max_concurrency: 1,
+            root_path: None,
+            directory_path: String::new(),
+            query: String::new(),
+            limit: 1,
+            entry_type: None,
+            use_ignore_files: true,
+            exclude_patterns: Vec::new(),
+            ref_name: String::new(),
+            message: String::new(),
+        }
+    }
+
+    #[test]
+    fn request_worker_trim_wakes_worker_once_per_epoch_without_blocking_requests_or_close() {
+        let queue = Arc::new(RequestQueue::new());
+        let q_worker = Arc::clone(&queue);
+        let (tx, rx) = mpsc::channel();
+        let worker = thread::spawn(move || {
+            let mut seen = 0;
+            loop {
+                match q_worker.recv(&mut seen) {
+                    WorkerAction::Trim => {
+                        let _ = tx.send("trim");
+                    }
+                    WorkerAction::Request(_) => {
+                        let _ = tx.send("req");
+                    }
+                    WorkerAction::Closed => {
+                        let _ = tx.send("closed");
+                        break;
+                    }
+                }
+            }
+        });
+
+        // Give the worker thread a moment to block on the empty queue.
+        thread::sleep(Duration::from_millis(20));
+        queue.request_worker_trim();
+        assert_eq!(
+            rx.recv_timeout(Duration::from_secs(2)).expect("trim"),
+            "trim"
+        );
+
+        // Requests still take priority and only one Trim fires for the epoch.
+        assert!(queue.send(ping_request(1)));
+        assert_eq!(rx.recv_timeout(Duration::from_secs(2)).expect("req"), "req");
+        assert!(rx.recv_timeout(Duration::from_millis(40)).is_err());
+
+        queue.close();
+        assert_eq!(
+            rx.recv_timeout(Duration::from_secs(2)).expect("closed"),
+            "closed"
+        );
+        worker.join().expect("worker join");
+    }
+
+    #[test]
+    fn daemon_loop_holds_idle_exit_while_in_flight_until_guard_drops() {
+        let service = Arc::new(GitHelperService::new());
+        let queue = Arc::new(RequestQueue::new());
+        let writer = Arc::new(Mutex::new(io::BufWriter::new(Vec::<u8>::new())));
+        let (sender, receiver) = mpsc::sync_channel::<Incoming>(8);
+        let in_flight = Arc::new(AtomicUsize::new(1));
+        let last_activity = Arc::new(Mutex::new(Instant::now()));
+
+        let svc = Arc::clone(&service);
+        let q = Arc::clone(&queue);
+        let w = Arc::clone(&writer);
+        let inf = Arc::clone(&in_flight);
+        let act = Arc::clone(&last_activity);
+        let (done_tx, done_rx) = mpsc::channel();
+        let loop_thread = thread::spawn(move || {
+            let code = run_daemon_loop(
+                &svc,
+                &q,
+                &w,
+                &receiver,
+                Some(Duration::from_millis(20)),
+                &inf,
+                &act,
+            );
+            let _ = done_tx.send(code == ExitCode::SUCCESS);
+        });
+
+        // Hold an active in-flight guard well past the 20ms idle window: the loop must stay alive.
+        let guard = InFlightGuard {
+            in_flight: Arc::clone(&in_flight),
+            last_activity: Arc::clone(&last_activity),
+        };
+        assert!(done_rx.recv_timeout(Duration::from_millis(80)).is_err());
+
+        // Sending another request while the previous work completes must be processed, then expire.
+        sender
+            .send(Incoming::Request(ping_request(7)))
+            .expect("send");
+        let mut seen = 0;
+        let WorkerAction::Request(queued) = queue.recv(&mut seen) else {
+            unreachable!("expected queued request");
+        };
+        let ping_guard = InFlightGuard {
+            in_flight: Arc::clone(&in_flight),
+            last_activity: Arc::clone(&last_activity),
+        };
+        assert_eq!(queued.id, 7);
+
+        drop(ping_guard);
+        drop(guard);
+        assert!(
+            done_rx
+                .recv_timeout(Duration::from_secs(2))
+                .expect("idle exit after guard drop")
+        );
+        loop_thread.join().expect("loop join");
     }
 }

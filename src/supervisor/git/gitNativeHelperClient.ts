@@ -12,6 +12,7 @@ import type {
 import { resolveWslHelpersDir } from "../wsl/wslDeploy";
 import { runNativeCommand } from "@/shared/native/runNativeCommand";
 import { execGit } from "./exec";
+import { GitHelperIdleRetireController } from "./gitHelperIdle";
 import {
   GIT_HELPER_BINARY_NAME,
   GIT_HELPER_PROTOCOL_VERSION,
@@ -28,6 +29,14 @@ interface PendingRequest {
 
 const REQUEST_GRACE_MS = 5_000;
 const MAX_QUEUED_REQUESTS = 64;
+
+export function buildNativeGitHelperChildEnv(
+  env: NodeJS.ProcessEnv = process.env,
+): NodeJS.ProcessEnv {
+  const childEnv = { ...env };
+  delete childEnv.PORACODE_GIT_HELPER_IDLE_EXIT_MS;
+  return childEnv;
+}
 
 /**
  * True when the native `poracode-git-helper` sidecar may execute real OS/Git
@@ -109,6 +118,9 @@ class GitNativeHelperDaemon {
   private stdoutChunks: string[] = [];
   private nextId = 1;
   private readonly pending = new Map<number, PendingRequest>();
+  private readonly idleRetire = new GitHelperIdleRetireController<
+    ChildProcessByStdio<Writable, Readable, null>
+  >();
   private disabled = false;
 
   constructor(private readonly binaryPath: string) {}
@@ -117,6 +129,9 @@ class GitNativeHelperDaemon {
     return !this.disabled;
   }
 
+  pid(): number | null {
+    return this.child?.pid ?? null;
+  }
   nextRequestId(): number {
     return this.nextId++;
   }
@@ -131,6 +146,7 @@ class GitNativeHelperDaemon {
       const child = spawn(this.binaryPath, ["--serve-v3"], {
         stdio: ["pipe", "pipe", "ignore"],
         windowsHide: true,
+        env: buildNativeGitHelperChildEnv(),
       });
       child.unref();
       this.stdoutChunks.length = 0;
@@ -138,18 +154,22 @@ class GitNativeHelperDaemon {
 
       child.stdout.setEncoding("utf8");
       child.stdout.on("data", (chunk: string) => {
-        this.handleStdoutChunk(chunk);
+        if (this.child === child) this.handleStdoutChunk(chunk);
       });
       child.stdin.on("error", () => {
         // Handled by process close/exit rejection.
       });
       child.on("error", (err) => {
+        if (this.child !== child) return;
+        this.idleRetire.clear();
         this.failAll(err instanceof Error ? err : new Error(String(err)), true);
       });
       child.on("close", (code) => {
-        const fatalProtocolExit = code === 2;
+        if (this.child !== child) return;
+        this.idleRetire.clear();
         this.child = null;
         this.stdoutChunks.length = 0;
+        const fatalProtocolExit = code === 2;
         this.failAll(
           new Error(`poracode-git-helper exited (code ${code ?? "null"})`),
           fatalProtocolExit,
@@ -205,6 +225,7 @@ class GitNativeHelperDaemon {
     if (!entry) return true;
     this.pending.delete(parsed.id);
     clearTimeout(entry.timer);
+    if (this.pending.size === 0) this.scheduleIdleRetire();
 
     if (parsed.ok) {
       entry.resolve(parsed);
@@ -232,10 +253,12 @@ class GitNativeHelperDaemon {
     }
     const child = this.ensureProcess();
     if (!child) return null;
+    this.idleRetire.clear();
 
     return new Promise<GitHelperResponse>((resolvePromise, rejectPromise) => {
       const timer = setTimeout(() => {
         if (this.pending.delete(req.id)) {
+          if (this.pending.size === 0) this.scheduleIdleRetire();
           rejectPromise(new Error("poracode-git-helper request timed out"));
         }
       }, timeoutMs + REQUEST_GRACE_MS);
@@ -252,6 +275,7 @@ class GitNativeHelperDaemon {
       } catch (err) {
         this.pending.delete(req.id);
         clearTimeout(timer);
+        if (this.pending.size === 0) this.scheduleIdleRetire();
         rejectPromise(err instanceof Error ? err : new Error(String(err)));
       }
     });
@@ -263,12 +287,27 @@ class GitNativeHelperDaemon {
     }
     try {
       this.child.stdin.write(`${JSON.stringify(req)}\n`);
+      if (this.pending.size === 0) this.scheduleIdleRetire();
     } catch {
       // Ignore write failures during shutdown; cache is process-local anyway.
     }
   }
 
+  private scheduleIdleRetire(): void {
+    this.idleRetire.schedule(
+      () => this.child !== null && this.pending.size === 0 && !this.disabled,
+      () => {
+        const retiring = this.child;
+        if (!retiring) return null;
+        this.child = null;
+        this.stdoutChunks.length = 0;
+        return retiring;
+      },
+    );
+  }
+
   dispose(): void {
+    this.idleRetire.clear();
     const child = this.child;
     this.child = null;
     this.stdoutChunks.length = 0;
@@ -285,6 +324,7 @@ class GitNativeHelperDaemon {
         // Ignore
       }
     }
+    this.idleRetire.killRetiringSync();
   }
 }
 
@@ -344,6 +384,9 @@ const treeNameCollator = new Intl.Collator(undefined, {
   sensitivity: "base",
 });
 
+export function getNativeGitHelperPidForTests(): number | null {
+  return sharedDaemon?.instance.pid() ?? null;
+}
 export async function queryNativeListTree(args: {
   rootPath: string;
   directoryPath: string;

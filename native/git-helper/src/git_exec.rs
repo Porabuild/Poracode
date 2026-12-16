@@ -17,6 +17,7 @@ const READ_CHUNK_BYTES: usize = 16 * 1024;
 
 /// Counting semaphore bounding the number of concurrent `git` child processes
 /// spawned inside a single `statusBatch` request.
+#[derive(Debug)]
 pub struct SubprocessLimiter {
     state: Mutex<usize>,
     cond: Condvar,
