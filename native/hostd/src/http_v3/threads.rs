@@ -2918,6 +2918,7 @@ mod tests {
             db: Some(&db),
             auth: Some(&auth),
             events: &events,
+            native_supervisor: None,
             supervisor_bridge: None,
             supervisor_sessions: None,
             provider_dispatcher: None,

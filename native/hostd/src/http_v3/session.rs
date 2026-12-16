@@ -150,7 +150,7 @@ pub(crate) fn build_environment_descriptor(ctx: &V3DispatchContext<'_>) -> Value
         );
         capabilities.insert("pushRouting".to_owned(), json!({ "versions": [1] }));
     }
-    if ctx.supervisor_bridge.is_some() {
+    if ctx.has_supervisor() {
         capabilities.insert("experiments".to_owned(), json!({ "versions": [1] }));
     }
     json!({
@@ -736,17 +736,13 @@ fn handle_agent_statuses(req: &V3Request<'_>, ctx: &V3DispatchContext<'_>) -> V3
     let omit_slash = req
         .query_param("slashCommands")
         .is_some_and(|v| v == "0" || v == "false");
-    if let Some(bridge) = ctx.supervisor_bridge {
-        return match bridge.request(
-            "getAgentStatuses",
-            json!({ "omitSlashCommands": omit_slash }),
-        ) {
+    if let Some(res) = ctx.call_supervisor_opt(
+        "getAgentStatuses",
+        json!({ "omitSlashCommands": omit_slash }),
+    ) {
+        return match res {
             Ok(val) => V3Response::json(200, normalize_agent_statuses_response(val, omit_slash)),
-            Err(err) => V3Response::error(
-                502,
-                "supervisor_bridge_error",
-                &format!("Supervisor request failed: {err}"),
-            ),
+            Err(resp) => resp,
         };
     }
     V3Response::json(
@@ -1225,6 +1221,7 @@ mod tests {
             db: Some(db),
             auth: Some(auth),
             events,
+            native_supervisor: None,
             supervisor_bridge: None,
             supervisor_sessions: None,
             provider_dispatcher: None,

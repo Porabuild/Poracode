@@ -416,6 +416,7 @@ pub struct AppControlsMcpServer {
     db: Arc<EmbeddedDb>,
     events: Arc<EventBus>,
     settings: SettingsAuthority,
+    native_supervisor: Option<Arc<crate::native_supervisor::NativeSupervisor>>,
     supervisor_bridge: Option<Arc<SupervisorBridgeClient>>,
     tools: Vec<ToolSpec>,
     tools_by_name: HashMap<&'static str, usize>,
@@ -445,6 +446,7 @@ impl AppControlsMcpServer {
             db,
             events,
             settings,
+            native_supervisor: None,
             supervisor_bridge,
             tools,
             tools_by_name,
@@ -452,6 +454,15 @@ impl AppControlsMcpServer {
             listener_addr: Mutex::new(None),
             accept_thread: Mutex::new(None),
         }
+    }
+
+    /// Attach the embedded native Rust supervisor (Phase 6a).
+    pub fn with_native_supervisor(
+        mut self,
+        native: Arc<crate::native_supervisor::NativeSupervisor>,
+    ) -> Self {
+        self.native_supervisor = Some(native);
+        self
     }
 
     /// Configured bearer token for this ingress instance.
@@ -1085,10 +1096,16 @@ impl AppControlsMcpServer {
     }
 
     fn call_supervisor(&self, method: &str, payload: Value) -> Result<Value, String> {
-        let Some(bridge) = &self.supervisor_bridge else {
+        if self.native_supervisor.is_none() && self.supervisor_bridge.is_none() {
             return Err("Supervisor bridge is not configured on this host.".to_owned());
-        };
-        bridge.request(method, payload).map_err(|e| e.to_string())
+        }
+        crate::native_supervisor::dispatch_native_or_bridge(
+            self.native_supervisor.as_deref(),
+            self.supervisor_bridge.as_deref(),
+            method,
+            payload,
+        )
+        .map_err(|e| e.to_string())
     }
 }
 

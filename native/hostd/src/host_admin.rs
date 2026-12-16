@@ -180,6 +180,7 @@ pub struct HostAdminService {
     settings: Option<Arc<SettingsAuthority>>,
     auth: Option<Arc<AuthStore>>,
     events: Arc<EventBus>,
+    native_supervisor: Option<Arc<crate::native_supervisor::NativeSupervisor>>,
     supervisor_bridge: Option<Arc<SupervisorBridgeClient>>,
     hmac_secret: [u8; 32],
     secret_key_cache: Mutex<Option<[u8; 32]>>,
@@ -214,6 +215,7 @@ impl HostAdminService {
             settings,
             auth,
             events,
+            native_supervisor: None,
             supervisor_bridge,
             hmac_secret,
             secret_key_cache: Mutex::new(None),
@@ -224,6 +226,14 @@ impl HostAdminService {
             integration_ops: Mutex::new(HashMap::new()),
             runtime_endpoint: Mutex::new(runtime_endpoint),
         }
+    }
+
+    pub fn with_native_supervisor(
+        mut self,
+        native: Arc<crate::native_supervisor::NativeSupervisor>,
+    ) -> Self {
+        self.native_supervisor = Some(native);
+        self
     }
 
     pub fn set_http_endpoint(&self, endpoint: Option<String>) {
@@ -603,14 +613,18 @@ impl HostAdminService {
     }
 
     fn call_bridge(&self, method: &str, payload: Value) -> Result<Value, String> {
-        let Some(bridge) = &self.supervisor_bridge else {
+        if self.native_supervisor.is_none() && self.supervisor_bridge.is_none() {
             return Err(format!(
                 "Supervisor runtime is unavailable for '{method}' on this owner."
             ));
-        };
-        bridge
-            .request(method, payload)
-            .map_err(|err| err.to_string())
+        }
+        crate::native_supervisor::dispatch_native_or_bridge(
+            self.native_supervisor.as_deref(),
+            self.supervisor_bridge.as_deref(),
+            method,
+            payload,
+        )
+        .map_err(|err| err.to_string())
     }
 
     // -------------------------------------------------------------------------
@@ -1348,18 +1362,16 @@ impl HostAdminService {
         let settings = self.read_settings_map()?;
         let profiles = collect_profile_summaries(&settings);
 
-        let providers = if let Some(bridge) = &self.supervisor_bridge {
-            let resp = bridge
-                .request(
-                    "refreshAgentStatuses",
-                    json!({
-                        "wslDistros": wsl_distro.map(|d| vec![d]).unwrap_or_default(),
-                    }),
-                )
-                .map_err(|err| err.to_string())?;
+        let providers = if self.native_supervisor.is_some() || self.supervisor_bridge.is_some() {
+            let resp = self.call_bridge(
+                "refreshAgentStatuses",
+                json!({
+                    "wslDistros": wsl_distro.map(|d| vec![d]).unwrap_or_default(),
+                }),
+            )?;
             collect_admin_providers_from_status(&resp, wsl_distro)
         } else {
-            // Read cached statuses when bridge is absent
+            // Read cached statuses when supervisor runtime is absent
             read_cached_provider_summaries(&self.config.base_dir, wsl_distro)
         };
 
@@ -1385,15 +1397,13 @@ impl HostAdminService {
             .join("agent-status-cache.json");
         let (providers, cached, refreshed_at, observed_at) = if refresh {
             let now_ms = current_unix_ms() as u64;
-            if let Some(bridge) = &self.supervisor_bridge {
-                let resp = bridge
-                    .request(
-                        "refreshAgentStatuses",
-                        json!({
-                            "wslDistros": wsl_distro.map(|d| vec![d]).unwrap_or_default(),
-                        }),
-                    )
-                    .map_err(|err| err.to_string())?;
+            if self.native_supervisor.is_some() || self.supervisor_bridge.is_some() {
+                let resp = self.call_bridge(
+                    "refreshAgentStatuses",
+                    json!({
+                        "wslDistros": wsl_distro.map(|d| vec![d]).unwrap_or_default(),
+                    }),
+                )?;
                 (
                     collect_admin_providers_from_status(&resp, wsl_distro),
                     false,
@@ -2568,13 +2578,13 @@ impl HostAdminService {
 
     fn handle_plugins_list(&self, refresh: bool) -> Result<Value, String> {
         let settings = self.read_settings_map()?;
-        if let Some(bridge) = &self.supervisor_bridge {
+        if self.native_supervisor.is_some() || self.supervisor_bridge.is_some() {
             let method = if refresh {
                 "refreshPlugins"
             } else {
                 "listPlugins"
             };
-            if let Ok(resp) = bridge.request(method, json!({}))
+            if let Ok(resp) = self.call_bridge(method, json!({}))
                 && let Some(plugins) = resp.get("plugins").and_then(Value::as_array)
             {
                 return Ok(json!({

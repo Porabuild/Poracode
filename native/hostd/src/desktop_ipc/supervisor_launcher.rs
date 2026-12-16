@@ -36,6 +36,7 @@ use crate::desktop_ipc::protocol::{
     session_tokens_match,
 };
 use crate::events::EventBus;
+use crate::native_supervisor::NativeSupervisor;
 use crate::supervisor_bridge::{
     SupervisorBridgeAddress, SupervisorBridgeClient, SupervisorBridgeError,
 };
@@ -404,6 +405,8 @@ fn terminate_child(child: &mut Child) {
 pub struct SupervisorLauncher {
     config: Mutex<Option<SupervisorLaunchConfig>>,
     active: Mutex<Option<Arc<ActiveSupervisor>>>,
+    native: Mutex<Option<Arc<NativeSupervisor>>>,
+    native_started: AtomicBool,
     lifecycle_lock: Mutex<()>,
     thread_locks: Mutex<HashMap<String, Arc<Mutex<()>>>>,
     events: Arc<EventBus>,
@@ -427,6 +430,8 @@ impl SupervisorLauncher {
         Self {
             config: Mutex::new(None),
             active: Mutex::new(None),
+            native: Mutex::new(None),
+            native_started: AtomicBool::new(false),
             lifecycle_lock: Mutex::new(()),
             thread_locks: Mutex::new(HashMap::new()),
             events,
@@ -435,6 +440,22 @@ impl SupervisorLauncher {
             activity,
             disposed: AtomicBool::new(false),
         }
+    }
+
+    /// Attach the embedded native Rust supervisor (Phase 6a).
+    pub fn with_native(self, native: Arc<NativeSupervisor>) -> Self {
+        *lock_unpoisoned(&self.native) = Some(native);
+        self
+    }
+
+    /// Set or replace the embedded native Rust supervisor at runtime.
+    pub fn set_native(&self, native: Option<Arc<NativeSupervisor>>) {
+        *lock_unpoisoned(&self.native) = native;
+    }
+
+    /// Borrow the embedded native Rust supervisor if configured.
+    pub fn native_supervisor(&self) -> Option<Arc<NativeSupervisor>> {
+        lock_unpoisoned(&self.native).clone()
     }
 
     /// Update the outbound `DesktopIpcSender` used for activity and reset frames.
@@ -460,11 +481,12 @@ impl SupervisorLauncher {
         &self.activity
     }
 
-    /// Whether a supervisor bridge is currently connected and open.
+    /// Whether the native supervisor or a bridge child is currently running.
     pub fn is_running(&self) -> bool {
-        lock_unpoisoned(&self.active)
-            .as_ref()
-            .is_some_and(|active| !active.client.is_closed())
+        (self.native_started.load(Ordering::SeqCst) && lock_unpoisoned(&self.native).is_some())
+            || lock_unpoisoned(&self.active)
+                .as_ref()
+                .is_some_and(|active| !active.client.is_closed())
     }
 
     /// Current [`SupervisorBridgeClient`] if connected.
@@ -502,7 +524,10 @@ impl SupervisorLauncher {
         Ok(())
     }
 
-    /// Idempotently start `supervisor.cjs` with `extra_env` if not already running.
+    /// Idempotently mark the supervisor ready. When [`NativeSupervisor`] is
+    /// attached (Phase 6a), startup completes natively with zero idle Node
+    /// processes; unmigrated Phase 6b RPCs lazily launch the Node bridge on
+    /// demand if configured.
     pub fn start(
         &self,
         extra_env: BTreeMap<String, String>,
@@ -511,13 +536,25 @@ impl SupervisorLauncher {
             return Err(SupervisorLauncherError::Disposed);
         }
         let _guard = lock_unpoisoned(&self.lifecycle_lock);
+        if lock_unpoisoned(&self.native).is_some() {
+            if !extra_env.is_empty()
+                && let Some(cfg) = lock_unpoisoned(&self.config).as_mut()
+            {
+                for (k, v) in extra_env {
+                    cfg.extra_env.insert(k, v);
+                }
+            }
+            self.native_started.store(true, Ordering::SeqCst);
+            return Ok(());
+        }
         if self.is_running() {
             return Ok(());
         }
         self.spawn_locked(extra_env)
     }
 
-    /// Stop any running supervisor and launch a fresh `supervisor.cjs` generation.
+    /// Stop any lazily spawned supervisor bridge; when [`NativeSupervisor`] is
+    /// absent, launch a fresh `supervisor.cjs` generation immediately.
     pub fn restart(
         &self,
         extra_env: BTreeMap<String, String>,
@@ -530,6 +567,17 @@ impl SupervisorLauncher {
             prev.stop_and_join();
         }
         self.emit_supervisor_reset();
+        if lock_unpoisoned(&self.native).is_some() {
+            if !extra_env.is_empty()
+                && let Some(cfg) = lock_unpoisoned(&self.config).as_mut()
+            {
+                for (k, v) in extra_env {
+                    cfg.extra_env.insert(k, v);
+                }
+            }
+            self.native_started.store(true, Ordering::SeqCst);
+            return Ok(());
+        }
         self.spawn_locked(extra_env)
     }
 
@@ -619,7 +667,11 @@ impl SupervisorLauncher {
             return Ok(client);
         }
         if lock_unpoisoned(&self.config).is_some() {
-            self.start(BTreeMap::new())?;
+            let _guard = lock_unpoisoned(&self.lifecycle_lock);
+            if let Some(client) = self.current_client() {
+                return Ok(client);
+            }
+            self.spawn_locked(BTreeMap::new())?;
             if let Some(client) = self.current_client() {
                 return Ok(client);
             }
@@ -629,7 +681,8 @@ impl SupervisorLauncher {
         ))
     }
 
-    /// Forward a `call-supervisor` request through [`SupervisorBridgeClient`].
+    /// Forward a `call-supervisor` request through [`NativeSupervisor`] first,
+    /// falling back lazily to [`SupervisorBridgeClient`] for unmigrated RPCs.
     pub fn call_supervisor(
         &self,
         request: &SupervisorRequest,
@@ -637,8 +690,14 @@ impl SupervisorLauncher {
         if self.disposed.load(Ordering::SeqCst) {
             return Err(SupervisorLauncherError::Disposed);
         }
-        let client = self.ensure_client()?;
         let _thread_guard = self.lock_for_supervisor_method(&request.type_, &request.payload);
+        if let Some(native) = lock_unpoisoned(&self.native).clone()
+            && let Some(outcome) = native.try_dispatch(&request.type_, &request.payload)
+        {
+            return outcome
+                .map_err(|msg| SupervisorLauncherError::Bridge(SupervisorBridgeError::Reply(msg)));
+        }
+        let client = self.ensure_client()?;
         client
             .request(&request.type_, request.payload.clone())
             .map_err(SupervisorLauncherError::from)
@@ -678,7 +737,7 @@ impl SupervisorLauncher {
             )
         };
         let _thread_guard = lock_unpoisoned(&thread_lock);
-        let client = self.ensure_client()?;
+        let native = lock_unpoisoned(&self.native).clone();
 
         let context = db
             .execute_op(
@@ -738,7 +797,8 @@ impl SupervisorLauncher {
             if step == "replay" || step == "failed" {
                 return Ok(revert_result_from_row(&row, step == "replay"));
             }
-            let event = run_checkpoint_effect(&client, &step, &row)?;
+            let event =
+                run_checkpoint_effect(native.as_deref(), || self.ensure_client(), &step, &row)?;
             let advanced = db
                 .execute_op(
                     "advance_checkpoint_revert",
@@ -811,9 +871,13 @@ impl SupervisorLauncher {
     /// activity coalescer. Idempotent.
     pub fn clean_shutdown(&self) {
         self.disposed.store(true, Ordering::SeqCst);
+        self.native_started.store(false, Ordering::SeqCst);
         let _guard = lock_unpoisoned(&self.lifecycle_lock);
         if let Some(active) = lock_unpoisoned(&self.active).take() {
             active.stop_and_join();
+        }
+        if let Some(native) = lock_unpoisoned(&self.native).as_ref() {
+            native.clean_shutdown();
         }
         self.activity.dispose();
     }
@@ -850,11 +914,15 @@ fn provider_failure_event(error: &SupervisorBridgeError) -> Value {
     }
 }
 
-fn run_checkpoint_effect(
-    client: &SupervisorBridgeClient,
+fn run_checkpoint_effect<F>(
+    native: Option<&NativeSupervisor>,
+    get_client: F,
     step: &str,
     row: &Value,
-) -> Result<Value, SupervisorLauncherError> {
+) -> Result<Value, SupervisorLauncherError>
+where
+    F: Fn() -> Result<Arc<SupervisorBridgeClient>, SupervisorLauncherError>,
+{
     let thread_id = row.get("threadId").and_then(Value::as_str).unwrap_or("");
     let checkpoint_item_id = row
         .get("checkpointItemId")
@@ -872,19 +940,27 @@ fn run_checkpoint_effect(
         if location.is_null() {
             return Ok(json!({ "kind": "filesSkipped" }));
         }
-        return match client.request(
-            "restoreFileCheckpoint",
-            json!({
-                "threadId": thread_id,
-                "checkpointItemId": checkpoint_item_id,
-                "projectLocation": location,
-            }),
-        ) {
+        let restore_payload = json!({
+            "threadId": thread_id,
+            "checkpointItemId": checkpoint_item_id,
+            "projectLocation": location,
+        });
+        if let Some(native_sup) = native
+            && let Some(res) = native_sup.try_dispatch("restoreFileCheckpoint", &restore_payload)
+        {
+            return match res {
+                Ok(_) => Ok(json!({ "kind": "filesCompleted" })),
+                Err(_) => Ok(json!({ "kind": "filesFailed" })),
+            };
+        }
+        let client = get_client()?;
+        return match client.request("restoreFileCheckpoint", restore_payload) {
             Ok(_) => Ok(json!({ "kind": "filesCompleted" })),
             Err(_) => Ok(json!({ "kind": "filesFailed" })),
         };
     }
 
+    let client = get_client()?;
     let mut target = serde_json::Map::new();
     target.insert("threadId".to_owned(), json!(thread_id));
     if let Some(config_raw) = row.get("configJson").and_then(Value::as_str)

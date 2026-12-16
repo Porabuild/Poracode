@@ -5,17 +5,17 @@ mod admission;
 mod artwork;
 mod endpoint;
 mod hook;
-mod link_preview;
+pub(crate) mod link_preview;
 mod package_digest;
 pub use package_digest::serve_stdio as serve_plugin_digest;
 mod pi;
 mod relay;
 mod requests;
 mod scanner_file;
-mod shells;
+pub(crate) mod shells;
 mod skills;
 pub mod tailscale;
-mod wsl;
+pub(crate) mod wsl;
 #[cfg(windows)]
 pub use wsl::internal_read_resolv_conf;
 

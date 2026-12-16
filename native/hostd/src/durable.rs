@@ -298,6 +298,7 @@ pub struct DurableServices {
     settings: Option<Arc<SettingsAuthority>>,
     auth: Option<Arc<AuthStore>>,
     events: Arc<EventBus>,
+    native_supervisor: Option<Arc<crate::native_supervisor::NativeSupervisor>>,
     supervisor_bridge: Option<Arc<SupervisorBridgeClient>>,
     git_cache: Mutex<GitStateCache>,
     memory_state: Mutex<MemoryLoopState>,
@@ -336,6 +337,7 @@ impl DurableServices {
             settings: None,
             auth: None,
             events,
+            native_supervisor: None,
             supervisor_bridge: None,
             git_cache: Mutex::new(GitStateCache::with_capacity(
                 MAX_GIT_CACHE_PROJECTS,
@@ -364,6 +366,15 @@ impl DurableServices {
     /// Attach the auth store (used by `HostControlServer` for local pairing minting).
     pub fn with_auth(mut self, auth: Arc<AuthStore>) -> Self {
         self.auth = Some(auth);
+        self
+    }
+
+    /// Attach the embedded native Rust supervisor (Phase 6a).
+    pub fn with_native_supervisor(
+        mut self,
+        native: Arc<crate::native_supervisor::NativeSupervisor>,
+    ) -> Self {
+        self.native_supervisor = Some(native);
         self
     }
 
@@ -423,7 +434,7 @@ impl DurableServices {
             return Ok(existing.addr());
         }
         let endpoint = lock_unpoisoned(&self.control_runtime).endpoint.clone();
-        let admin = Arc::new(HostAdminService::new(
+        let mut admin_val = HostAdminService::new(
             HostAdminConfig {
                 base_dir: self.config.base_dir.clone(),
                 database_path: self.config.database_path.clone(),
@@ -435,7 +446,11 @@ impl DurableServices {
             self.auth.clone(),
             Arc::clone(&self.events),
             self.supervisor_bridge.clone(),
-        ));
+        );
+        if let Some(native) = &self.native_supervisor {
+            admin_val = admin_val.with_native_supervisor(Arc::clone(native));
+        }
+        let admin = Arc::new(admin_val);
         *lock_unpoisoned(&self.admin_service) = Some(Arc::clone(&admin));
 
         let server = HostControlServer::start(
@@ -640,22 +655,19 @@ impl DurableServices {
             return Err(err.message);
         }
 
-        // Step 2: Launch via SupervisorBridgeClient if connected; fail closed if absent.
-        let launch_result = match &self.supervisor_bridge {
-            Some(bridge) => {
-                let payload = json!({
-                    "threadId": thread_id,
-                    "projectId": task.get("projectId").cloned().unwrap_or(Value::Null),
-                    "agentKind": task.get("agentKind").cloned().unwrap_or(json!("codex")),
-                    "config": task.get("config").cloned().unwrap_or_else(|| json!({})),
-                    "prompt": task.get("prompt").cloned().unwrap_or_else(|| json!("")),
-                });
-                bridge
-                    .request("startThread", payload)
-                    .map_err(|e| e.to_string())
-            }
-            None => Err("supervisor bridge is not configured".to_owned()),
-        };
+        let launch_result = crate::native_supervisor::dispatch_native_or_bridge(
+            self.native_supervisor.as_deref(),
+            self.supervisor_bridge.as_deref(),
+            "startThread",
+            json!({
+                "threadId": thread_id,
+                "projectId": task.get("projectId").cloned().unwrap_or(Value::Null),
+                "agentKind": task.get("agentKind").cloned().unwrap_or(json!("codex")),
+                "config": task.get("config").cloned().unwrap_or_else(|| json!({})),
+                "prompt": task.get("prompt").cloned().unwrap_or_else(|| json!("")),
+            }),
+        )
+        .map_err(|e| e.to_string());
 
         let finished_at = format_iso_ms(now_ms());
         let (final_status, error_msg) = match &launch_result {
@@ -732,10 +744,12 @@ impl DurableServices {
             let Some(pr_number) = watch.get("prNumber").and_then(Value::as_i64) else {
                 continue;
             };
-            let Some(bridge) = &self.supervisor_bridge else {
+            if self.native_supervisor.is_none() && self.supervisor_bridge.is_none() {
                 continue;
-            };
-            let poll_res = bridge.request(
+            }
+            let poll_res = crate::native_supervisor::dispatch_native_or_bridge(
+                self.native_supervisor.as_deref(),
+                self.supervisor_bridge.as_deref(),
                 "forgeGetPrDetails",
                 json!({
                     "projectId": project_id,

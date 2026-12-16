@@ -1,0 +1,9864 @@
+//! Native Git, worktree, checkpoint, project-tree, search, file I/O, and
+//! filesystem-watcher service for `poracode-hostd`'s native supervisor.
+
+use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
+use std::fs;
+use std::io::{BufRead, BufReader, Read, Write};
+use std::path::{Path, PathBuf};
+use std::process::{Child, ChildStdin, ChildStdout, Command, ExitStatus, Stdio};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Condvar, Mutex};
+use std::thread::{self, JoinHandle};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+
+use base64::Engine as _;
+use base64::engine::general_purpose::URL_SAFE_NO_PAD;
+use serde::{Deserialize, Serialize};
+use serde_json::{Map, Value, json};
+use sha2::{Digest, Sha256};
+use url::Url;
+use uuid::Uuid;
+
+use crate::events::EventBus;
+
+const GIT_STATUS_TIMEOUT: Duration = Duration::from_secs(10);
+const GIT_DIFF_TIMEOUT: Duration = Duration::from_secs(15);
+const GIT_NETWORK_TIMEOUT: Duration = Duration::from_secs(30);
+const GIT_DEFAULT_TIMEOUT: Duration = Duration::from_secs(15);
+const GIT_CLONE_TIMEOUT: Duration = Duration::from_secs(600);
+const GIT_HOOK_TIMEOUT: Duration = Duration::from_secs(300);
+const GIT_WORKTREE_ADD_TIMEOUT: Duration = Duration::from_secs(240);
+const GIT_WORKTREE_REMOVE_TIMEOUT: Duration = Duration::from_secs(600);
+const HELPER_HELLO_TIMEOUT: Duration = Duration::from_secs(5);
+const CHECKPOINT_TIMEOUT_MS: u64 = 60_000;
+
+const MAX_GIT_STDOUT_BYTES: usize = 50 * 1024 * 1024;
+const MAX_EDITABLE_FILE_SIZE: usize = 1_000_000;
+const MAX_HOST_DIRECTORY_ENTRIES: usize = 5_000;
+const MAX_TREE_SEARCH_INDEX_SIZE: usize = 50_000;
+const MAX_FILE_SEARCH_INDEX_SIZE: usize = 100_000;
+const TREE_SEARCH_CACHE_TTL: Duration = Duration::from_secs(10);
+const FILE_SEARCH_CACHE_TTL: Duration = Duration::from_secs(15);
+const MAX_SEARCH_CACHE_ENTRIES: usize = 4;
+
+const MAX_EXPERIMENT_DIFF_LENGTH: usize = 2_000_000;
+const MAX_EXPERIMENT_UNTRACKED_FILES: usize = 200;
+const MAX_OMITTED_FILE_LIST_LENGTH: usize = 250_000;
+const MIN_OMISSION_NOTE_RESERVE: usize = 4_096;
+
+const THREAD_TRANSFER_PACKAGE_MAX_BYTES: u64 = 512 * 1024 * 1024;
+const THREAD_TRANSFER_HAVES_MAX: usize = 256;
+const THREAD_TRANSFER_REPO_IDENTITIES_MAX: usize = 16;
+const TRANSFER_REF_ROOT: &str = "refs/poracode/transfers";
+
+const CHECKPOINT_REF_ROOT: &str = "refs/poracode/checkpoints";
+const LEGACY_CHECKPOINT_REF_ROOT: &str = "refs/lightcode/checkpoints";
+const EMPTY_TREE_OID: &str = "4b825dc642cb6eb9a060e54bf8d69288fbee4904";
+
+const GIT_HELPER_BINARY_NAME: &str = "poracode-git-helper";
+const GIT_HELPER_PROTOCOL_VERSION: u32 = 6;
+const WATCHER_POLL_INTERVAL: Duration = Duration::from_millis(250);
+const FILE_SAVE_CONFLICT_MESSAGE: &str = "The file changed on disk. Reload it before saving.";
+const UTF8_BOM: &[u8; 3] = &[0xEF, 0xBB, 0xBF];
+const BINARY_SCAN_BYTES: usize = 8000;
+const MAX_MERGE_MESSAGE_BYTES: usize = 64 * 1024;
+const WORKTREE_OWNER_REFLOG_PREFIX: &str = "poracode experiment owner ";
+
+const HANDLED_METHODS: &[&str] = &[
+    // 1. Git status/diff/staging/commit/branches/remotes/sync/merge/log
+    "getGitStatus",
+    "getGitDiff",
+    "getGitDiffBatch",
+    "getGitFileContent",
+    "gitStage",
+    "gitStagePaths",
+    "gitUnstage",
+    "gitRevert",
+    "gitStageAll",
+    "gitUnstageAll",
+    "gitRevertAll",
+    "gitCommit",
+    "gitInit",
+    "gitAddRemote",
+    "gitGetRangeDiff",
+    "gitGetLog",
+    "gitListBranches",
+    "gitFetch",
+    "gitReconcileTrackingRef",
+    "gitDeleteBranch",
+    "gitSwitchBranch",
+    "gitPull",
+    "gitPullRebase",
+    "gitPush",
+    "gitSync",
+    "gitSyncRebase",
+    "gitMergeToSource",
+    "gitPullFromSource",
+    "gitAbortMerge",
+    "gitFinishMerge",
+    // 2. Worktrees, Experiments & Thread Transfer
+    "gitListWorktrees",
+    "gitAddWorktree",
+    "gitRemoveWorktree",
+    "gitPruneWorktrees",
+    "gitGetWorktreeSourceBranch",
+    "gitWorktreeSourceBranchBatch",
+    "gitGetWorktreeOwner",
+    "gitProjectSnapshot",
+    "gitWorktreeStatusBatch",
+    "createExperimentWorktrees",
+    "removeExperimentWorktrees",
+    "captureExperimentSnapshot",
+    "getExperimentCandidateStats",
+    "threadTransferInspectGit",
+    "threadTransferRepoProbe",
+    "threadTransferGitHaves",
+    "threadTransferExportGit",
+    "threadTransferImportGit",
+    "cloneRepo",
+    "relocateProject",
+    "detectSetupScript",
+    // 3. File Checkpoints
+    "createFileCheckpoint",
+    "finalizeFileCheckpoint",
+    "listFileCheckpoints",
+    "restoreFileCheckpoint",
+    // 4. Watchers
+    "gitWatchProject",
+    "gitWatchWorktrees",
+    "gitUnwatchProject",
+    // 5. Project Tree, Search & File I/O
+    "listProjectTree",
+    "browseHostDirectory",
+    "searchProjectTree",
+    "searchProjectFiles",
+    "readProjectFile",
+    "readAbsoluteFile",
+    "readExternalFile",
+    "writeProjectFile",
+    "writeExternalFile",
+    "createProjectEntry",
+    "renameProjectEntry",
+    "moveProjectEntry",
+    "deleteProjectEntry",
+];
+
+// ---------------------------------------------------------------------------
+// Project Location & Path Helpers
+// ---------------------------------------------------------------------------
+
+#[derive(Debug, Clone, Deserialize, Serialize)]
+#[serde(tag = "kind", rename_all = "lowercase")]
+enum ProjectLocation {
+    Posix {
+        path: String,
+        #[serde(rename = "remoteServerId", skip_serializing_if = "Option::is_none")]
+        remote_server_id: Option<String>,
+    },
+    Windows {
+        path: String,
+        #[serde(rename = "remoteServerId", skip_serializing_if = "Option::is_none")]
+        remote_server_id: Option<String>,
+    },
+    Wsl {
+        distro: String,
+        #[serde(rename = "linuxPath")]
+        linux_path: String,
+        #[serde(rename = "uncPath")]
+        unc_path: String,
+        #[serde(rename = "remoteServerId", skip_serializing_if = "Option::is_none")]
+        remote_server_id: Option<String>,
+    },
+}
+
+impl ProjectLocation {
+    #[allow(dead_code)]
+    fn kind_str(&self) -> &'static str {
+        match self {
+            Self::Posix { .. } => "posix",
+            Self::Windows { .. } => "windows",
+            Self::Wsl { .. } => "wsl",
+        }
+    }
+
+    fn is_wsl(&self) -> bool {
+        matches!(self, Self::Wsl { .. })
+    }
+
+    fn fs_path(&self) -> String {
+        match self {
+            Self::Posix { path, .. } | Self::Windows { path, .. } => path.clone(),
+            Self::Wsl {
+                linux_path,
+                unc_path,
+                ..
+            } => wsl_drvf_to_windows_path(linux_path).unwrap_or_else(|| unc_path.clone()),
+        }
+    }
+
+    fn posix_path(&self) -> &str {
+        match self {
+            Self::Posix { path, .. } | Self::Windows { path, .. } => path,
+            Self::Wsl { linux_path, .. } => linux_path,
+        }
+    }
+
+    fn identity(&self) -> String {
+        match self {
+            Self::Wsl {
+                distro, linux_path, ..
+            } => format!("wsl:{distro}:{linux_path}"),
+            Self::Windows { path, .. } => {
+                format!("windows:{}", to_forward_slash(path).to_lowercase())
+            }
+            Self::Posix { path, .. } => format!("posix:{path}"),
+        }
+    }
+
+    fn with_worktree_path(&self, worktree_path: &str) -> Self {
+        match self {
+            Self::Posix {
+                remote_server_id, ..
+            } => Self::Posix {
+                path: worktree_path.to_owned(),
+                remote_server_id: remote_server_id.clone(),
+            },
+            Self::Windows {
+                remote_server_id, ..
+            } => Self::Windows {
+                path: worktree_path.to_owned(),
+                remote_server_id: remote_server_id.clone(),
+            },
+            Self::Wsl {
+                distro,
+                remote_server_id,
+                ..
+            } => Self::Wsl {
+                distro: distro.clone(),
+                linux_path: worktree_path.to_owned(),
+                unc_path: to_wsl_unc_path(distro, worktree_path),
+                remote_server_id: remote_server_id.clone(),
+            },
+        }
+    }
+
+    fn project_name(&self) -> String {
+        let raw = self.posix_path();
+        raw.split(['/', '\\'])
+            .rfind(|s| !s.is_empty())
+            .unwrap_or(raw)
+            .to_owned()
+    }
+}
+
+fn to_forward_slash(path: &str) -> String {
+    if path.contains('\\') {
+        path.replace('\\', "/")
+    } else {
+        path.to_owned()
+    }
+}
+
+fn to_wsl_unc_path(distro: &str, linux_path: &str) -> String {
+    let trimmed = linux_path.trim_start_matches('/').replace('/', "\\");
+    format!("\\\\wsl.localhost\\{distro}\\{trimmed}")
+}
+
+fn wsl_drvf_to_windows_path(linux_path: &str) -> Option<String> {
+    let rest = linux_path.strip_prefix("/mnt/")?;
+    let mut chars = rest.chars();
+    let drive = chars.next()?;
+    if !drive.is_ascii_lowercase() {
+        return None;
+    }
+    let tail = match chars.next() {
+        None => "",
+        Some('/') => &rest[2..],
+        Some(_) => return None,
+    };
+    let joined = tail
+        .split('/')
+        .filter(|s| !s.is_empty())
+        .collect::<Vec<_>>()
+        .join("\\");
+    Some(format!("{}:\\{joined}", drive.to_ascii_uppercase()))
+}
+
+fn normalize_project_relative_path(input: &str) -> Result<String, String> {
+    if input.contains('\0') {
+        return Err("Invalid null byte in path.".to_owned());
+    }
+    let normalized = to_forward_slash(input);
+    let trimmed = normalized.trim_matches('/');
+    let mut parts = Vec::new();
+    for part in trimmed.split('/') {
+        if part.is_empty() || part == "." {
+            continue;
+        }
+        if part == ".." {
+            return Err("Path traversal is not allowed.".to_owned());
+        }
+        parts.push(part);
+    }
+    Ok(parts.join("/"))
+}
+
+fn resolve_lexical_entry_path(root: &Path, normalized_rel: &str) -> Result<PathBuf, String> {
+    let mut target = root.to_path_buf();
+    if !normalized_rel.is_empty() {
+        for part in normalized_rel.split('/') {
+            if part.is_empty() || part == "." {
+                continue;
+            }
+            if part == ".." {
+                return Err("Path traversal is not allowed.".to_owned());
+            }
+            target.push(part);
+        }
+    }
+    Ok(target)
+}
+
+fn resolve_contained_existing_path(root: &Path, relative: &str) -> Result<PathBuf, String> {
+    let normalized = normalize_project_relative_path(relative)?;
+    let canonical_root = fs::canonicalize(root)
+        .map_err(|err| format!("Failed to resolve project root {}: {err}", root.display()))?;
+    if normalized.is_empty() {
+        return Ok(canonical_root);
+    }
+    let lexical = resolve_lexical_entry_path(&canonical_root, &normalized)?;
+    let canonical_target = fs::canonicalize(&lexical)
+        .map_err(|err| format!("Failed to resolve path {relative}: {err}"))?;
+    if !canonical_target.starts_with(&canonical_root) {
+        return Err("Path escapes the project root.".to_owned());
+    }
+    Ok(canonical_target)
+}
+
+fn assert_safe_mutation_path(
+    root: &Path,
+    normalized_rel: &str,
+    include_target: bool,
+) -> Result<(PathBuf, PathBuf), String> {
+    let canonical_root = fs::canonicalize(root)
+        .map_err(|err| format!("Failed to resolve project root {}: {err}", root.display()))?;
+    let parts: Vec<&str> = normalized_rel
+        .split('/')
+        .filter(|p| !p.is_empty())
+        .collect();
+    let check_len = if include_target {
+        parts.len()
+    } else {
+        parts.len().saturating_sub(1)
+    };
+    let mut current = canonical_root.clone();
+    for (idx, part) in parts.iter().enumerate() {
+        current.push(part);
+        if idx < check_len {
+            match fs::symlink_metadata(&current) {
+                Ok(meta) => {
+                    if meta.file_type().is_symlink() {
+                        return Err(
+                            "Symbolic links are not allowed for project mutations.".to_owned()
+                        );
+                    }
+                    let deepest_existing = fs::canonicalize(&current)
+                        .map_err(|err| format!("Failed to resolve path: {err}"))?;
+                    if !deepest_existing.starts_with(&canonical_root) {
+                        return Err("Path escapes the project root.".to_owned());
+                    }
+                }
+                Err(err) if err.kind() == std::io::ErrorKind::NotFound => break,
+                Err(err) => return Err(format!("Failed to inspect path: {err}")),
+            }
+        }
+    }
+    let lexical = resolve_lexical_entry_path(&canonical_root, normalized_rel)?;
+    Ok((canonical_root, lexical))
+}
+
+fn validate_entry_name(name: &str) -> Result<String, String> {
+    let trimmed = name.trim();
+    if trimmed.is_empty() {
+        return Err("Name cannot be empty.".to_owned());
+    }
+    if trimmed.contains('/') || trimmed.contains('\\') || trimmed.contains('\0') {
+        return Err("Name cannot contain path separators.".to_owned());
+    }
+    if trimmed == "." || trimmed == ".." {
+        return Err("Invalid name.".to_owned());
+    }
+    Ok(trimmed.to_owned())
+}
+
+fn sanitize_worktree_branch_name(branch: &str) -> String {
+    let stripped = branch.strip_prefix("origin/").unwrap_or(branch);
+    let replaced = stripped.replace('/', "-");
+    let mut out = String::with_capacity(replaced.len());
+    let mut prev_dash = false;
+    for ch in replaced.chars() {
+        let mapped = if ch.is_ascii_alphanumeric() || matches!(ch, '.' | '_' | '-') {
+            ch
+        } else {
+            '-'
+        };
+        if mapped == '-' {
+            if !prev_dash {
+                out.push('-');
+            }
+            prev_dash = true;
+        } else {
+            out.push(mapped);
+            prev_dash = false;
+        }
+    }
+    let trimmed = out.trim_matches(['-', '.']);
+    if trimmed.is_empty() {
+        "worktree".to_owned()
+    } else {
+        trimmed.to_owned()
+    }
+}
+
+fn sanitize_worktree_path_segment(value: &str) -> String {
+    let mut out = String::with_capacity(value.len());
+    let mut prev_dash = false;
+    for ch in value.trim().chars() {
+        let mapped = if ch.is_ascii_alphanumeric() || matches!(ch, '.' | '_' | '-') {
+            ch
+        } else {
+            '-'
+        };
+        if mapped == '-' {
+            if !prev_dash {
+                out.push('-');
+            }
+            prev_dash = true;
+        } else {
+            out.push(mapped);
+            prev_dash = false;
+        }
+    }
+    let trimmed = out.trim_matches(['-', '.']);
+    if trimmed.is_empty() {
+        "project".to_owned()
+    } else {
+        trimmed.to_owned()
+    }
+}
+
+fn worktree_repo_dir_name(location: &ProjectLocation) -> String {
+    let repo_name = sanitize_worktree_path_segment(&location.project_name());
+    let digest = Sha256::digest(location.identity().as_bytes());
+    let hex = digest
+        .iter()
+        .take(2)
+        .map(|b| format!("{b:02x}"))
+        .collect::<String>();
+    format!("{repo_name}-{hex}")
+}
+
+fn home_directory() -> PathBuf {
+    #[cfg(windows)]
+    {
+        if let Some(profile) = std::env::var_os("USERPROFILE").filter(|v| !v.is_empty()) {
+            return PathBuf::from(profile);
+        }
+    }
+    if let Some(home) = std::env::var_os("HOME").filter(|v| !v.is_empty()) {
+        return PathBuf::from(home);
+    }
+    PathBuf::from("/")
+}
+
+fn resolve_built_in_worktree_root(base_dir: &Path) -> PathBuf {
+    if base_dir.as_os_str().is_empty() {
+        home_directory().join(".poracode").join("worktrees")
+    } else {
+        base_dir.join("worktrees")
+    }
+}
+
+fn compute_default_worktree_path(
+    base_dir: &Path,
+    location: &ProjectLocation,
+    branch: &str,
+    root_override: Option<&str>,
+    omit_repo_dir: bool,
+) -> String {
+    let branch_dir = sanitize_worktree_branch_name(branch);
+    let root = root_override
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(PathBuf::from)
+        .unwrap_or_else(|| resolve_built_in_worktree_root(base_dir));
+    if location.is_wsl() {
+        let root_str = to_forward_slash(&root.to_string_lossy());
+        let root_trimmed = root_str.trim_end_matches('/');
+        if omit_repo_dir {
+            format!("{root_trimmed}/{branch_dir}")
+        } else {
+            format!(
+                "{root_trimmed}/{}/{}",
+                worktree_repo_dir_name(location),
+                branch_dir
+            )
+        }
+    } else if omit_repo_dir {
+        root.join(branch_dir).to_string_lossy().into_owned()
+    } else {
+        root.join(worktree_repo_dir_name(location))
+            .join(branch_dir)
+            .to_string_lossy()
+            .into_owned()
+    }
+}
+
+fn normalize_worktree_path(location: &ProjectLocation, path: &str) -> String {
+    if location.is_wsl() {
+        return path.to_owned();
+    }
+    lexical_normalize(path).to_lowercase()
+}
+
+fn lexical_normalize(path: &str) -> String {
+    let forward = to_forward_slash(path);
+    let is_abs = forward.starts_with('/');
+    let mut parts: Vec<&str> = Vec::new();
+    for seg in forward.split('/') {
+        if seg.is_empty() || seg == "." {
+            continue;
+        }
+        if seg == ".." {
+            if !parts.is_empty() && parts.last().copied() != Some("..") {
+                parts.pop();
+            } else if !is_abs {
+                parts.push("..");
+            }
+        } else {
+            parts.push(seg);
+        }
+    }
+    let joined = parts.join("/");
+    if is_abs {
+        format!("/{joined}")
+    } else if joined.is_empty() {
+        ".".to_owned()
+    } else {
+        joined
+    }
+}
+
+fn resolve_cloned_project_path(parent: &ProjectLocation, name: &str) -> String {
+    match parent {
+        ProjectLocation::Posix { path, .. } => {
+            format!("{}/{}", path.trim_end_matches('/'), name)
+        }
+        ProjectLocation::Windows { path, .. } => {
+            format!("{}\\{}", path.trim_end_matches(['\\', '/']), name)
+        }
+        ProjectLocation::Wsl { unc_path, .. } => {
+            format!("{}\\{}", unc_path.trim_end_matches(['\\', '/']), name)
+        }
+    }
+}
+
+fn is_valid_git_branch_name(branch: &str) -> bool {
+    if branch.is_empty() || branch == "@" || branch == "HEAD" || branch.starts_with('-') {
+        return false;
+    }
+    if branch.starts_with('/') || branch.ends_with('/') || branch.ends_with('.') {
+        return false;
+    }
+    if branch.contains("//") || branch.contains("..") || branch.contains("@{") {
+        return false;
+    }
+    for ch in branch.chars() {
+        let code = ch as u32;
+        if code <= 32 || code == 127 {
+            return false;
+        }
+        if matches!(ch, '~' | '^' | ':' | '?' | '*' | '[' | '\\') {
+            return false;
+        }
+    }
+    branch
+        .split('/')
+        .all(|seg| !seg.is_empty() && !seg.starts_with('.') && !seg.ends_with(".lock"))
+}
+
+fn is_full_commit_oid(value: &str) -> bool {
+    (value.len() == 40 || value.len() == 64) && value.bytes().all(|b| b.is_ascii_hexdigit())
+}
+
+fn is_valid_git_revision(value: &str) -> bool {
+    !value.is_empty()
+        && value.len() <= 256
+        && !value.starts_with('-')
+        && !value.chars().any(char::is_whitespace)
+}
+
+fn is_valid_transfer_id(value: &str) -> bool {
+    let bytes = value.as_bytes();
+    (8..=64).contains(&bytes.len())
+        && bytes[0].is_ascii_alphanumeric()
+        && bytes
+            .iter()
+            .all(|b| b.is_ascii_alphanumeric() || *b == b'-')
+}
+
+// ---------------------------------------------------------------------------
+// Subprocess & Native Helper Execution
+// ---------------------------------------------------------------------------
+
+#[derive(Debug, Clone)]
+struct GitExecOptions<'a> {
+    timeout: Duration,
+    max_buffer: usize,
+    accepted_exit_codes: &'a [i32],
+    allow_non_zero_with_stdout: bool,
+    env: &'a [(&'a str, &'a str)],
+    stdin_input: Option<&'a str>,
+}
+
+impl Default for GitExecOptions<'_> {
+    fn default() -> Self {
+        Self {
+            timeout: GIT_DEFAULT_TIMEOUT,
+            max_buffer: MAX_GIT_STDOUT_BYTES,
+            accepted_exit_codes: &[],
+            allow_non_zero_with_stdout: false,
+            env: &[],
+            stdin_input: None,
+        }
+    }
+}
+
+#[derive(Debug)]
+struct GitCommandError {
+    #[allow(dead_code)]
+    command: String,
+    code: Option<i32>,
+    stdout: String,
+    stderr: String,
+    message: String,
+}
+
+impl std::fmt::Display for GitCommandError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{}", self.message)
+    }
+}
+
+fn read_bounded_stream<R: Read>(mut reader: R, max_bytes: usize) -> Result<Vec<u8>, String> {
+    let mut out = Vec::new();
+    let mut buf = [0u8; 16 * 1024];
+    loop {
+        let n = reader.read(&mut buf).map_err(|err| err.to_string())?;
+        if n == 0 {
+            break;
+        }
+        if out.len().saturating_add(n) > max_bytes {
+            return Err(format!("Git output exceeded the {max_bytes}-byte limit"));
+        }
+        out.extend_from_slice(&buf[..n]);
+    }
+    Ok(out)
+}
+
+fn run_command_bounded(
+    program: &str,
+    args: &[String],
+    cwd: &Path,
+    extra_env: &[(&str, &str)],
+    stdin_input: Option<&str>,
+    timeout: Duration,
+    max_buffer: usize,
+) -> Result<(ExitStatus, String, String), GitCommandError> {
+    let mut cmd = Command::new(program);
+    cmd.args(args)
+        .current_dir(cwd)
+        .stdin(if stdin_input.is_some() {
+            Stdio::piped()
+        } else {
+            Stdio::null()
+        })
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+
+    for (k, v) in extra_env {
+        cmd.env(k, v);
+    }
+
+    let mut child = cmd.spawn().map_err(|err| GitCommandError {
+        command: args.first().cloned().unwrap_or_else(|| program.to_owned()),
+        code: None,
+        stdout: String::new(),
+        stderr: String::new(),
+        message: format!("Failed to run {program}: {err}"),
+    })?;
+
+    if let Some(input) = stdin_input
+        && let Some(mut stdin) = child.stdin.take()
+    {
+        let input_bytes = input.as_bytes().to_vec();
+        thread::spawn(move || {
+            let _ = stdin.write_all(&input_bytes);
+        });
+    }
+
+    let stdout_pipe = child.stdout.take();
+    let stderr_pipe = child.stderr.take();
+
+    let stdout_handle = thread::spawn(move || -> Result<Vec<u8>, String> {
+        match stdout_pipe {
+            Some(pipe) => read_bounded_stream(pipe, max_buffer),
+            None => Ok(Vec::new()),
+        }
+    });
+    let stderr_handle = thread::spawn(move || -> Result<Vec<u8>, String> {
+        match stderr_pipe {
+            Some(pipe) => read_bounded_stream(pipe, 1024 * 1024),
+            None => Ok(Vec::new()),
+        }
+    });
+
+    let deadline = Instant::now() + timeout;
+    let status = loop {
+        match child.try_wait() {
+            Ok(Some(status)) => break status,
+            Ok(None) => {
+                if Instant::now() >= deadline {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    let _ = stdout_handle.join();
+                    let _ = stderr_handle.join();
+                    return Err(GitCommandError {
+                        command: args.first().cloned().unwrap_or_else(|| program.to_owned()),
+                        code: None,
+                        stdout: String::new(),
+                        stderr: String::new(),
+                        message: format!("{program} timed out after {}ms", timeout.as_millis()),
+                    });
+                }
+                thread::sleep(Duration::from_millis(5));
+            }
+            Err(err) => {
+                let _ = child.kill();
+                let _ = child.wait();
+                let _ = stdout_handle.join();
+                let _ = stderr_handle.join();
+                return Err(GitCommandError {
+                    command: args.first().cloned().unwrap_or_else(|| program.to_owned()),
+                    code: None,
+                    stdout: String::new(),
+                    stderr: String::new(),
+                    message: format!("Failed waiting on {program}: {err}"),
+                });
+            }
+        }
+    };
+
+    let stdout_res = stdout_handle
+        .join()
+        .unwrap_or_else(|_| Err("stdout reader panicked".to_owned()));
+    let stderr_res = stderr_handle
+        .join()
+        .unwrap_or_else(|_| Err("stderr reader panicked".to_owned()));
+
+    let stdout_bytes = stdout_res.map_err(|err| GitCommandError {
+        command: args.first().cloned().unwrap_or_else(|| program.to_owned()),
+        code: status.code(),
+        stdout: String::new(),
+        stderr: String::new(),
+        message: err,
+    })?;
+    let stderr_bytes = stderr_res.unwrap_or_default();
+
+    let stdout = String::from_utf8_lossy(&stdout_bytes).into_owned();
+    let stderr = String::from_utf8_lossy(&stderr_bytes).into_owned();
+    Ok((status, stdout, stderr))
+}
+
+fn exec_git_detailed(
+    location: &ProjectLocation,
+    args: &[&str],
+    opts: &GitExecOptions<'_>,
+) -> Result<String, GitCommandError> {
+    let subcommand = args.first().copied().unwrap_or("git").to_owned();
+    let mut full_args: Vec<String> = Vec::with_capacity(args.len() + 2);
+    full_args.push("-c".to_owned());
+    full_args.push("core.quotepath=false".to_owned());
+    for arg in args {
+        full_args.push((*arg).to_owned());
+    }
+
+    let mut env_pairs: Vec<(&str, &str)> = Vec::with_capacity(opts.env.len() + 1);
+    env_pairs.push(("GIT_OPTIONAL_LOCKS", "0"));
+    env_pairs.extend_from_slice(opts.env);
+
+    let (status, stdout, stderr) = match location {
+        ProjectLocation::Wsl {
+            distro, linux_path, ..
+        } => {
+            #[cfg(windows)]
+            {
+                let mut wsl_args = vec![
+                    "-d".to_owned(),
+                    distro.clone(),
+                    "--cd".to_owned(),
+                    linux_path.clone(),
+                    "--exec".to_owned(),
+                    "git".to_owned(),
+                ];
+                wsl_args.extend(full_args);
+                run_command_bounded(
+                    "wsl.exe",
+                    &wsl_args,
+                    Path::new("."),
+                    &env_pairs,
+                    opts.stdin_input,
+                    opts.timeout,
+                    opts.max_buffer,
+                )?
+            }
+            #[cfg(not(windows))]
+            {
+                let _ = (distro, linux_path);
+                return Err(GitCommandError {
+                    command: subcommand,
+                    code: None,
+                    stdout: String::new(),
+                    stderr: String::new(),
+                    message: format!(
+                        "WSL execution is only supported on Windows (distro: {distro})"
+                    ),
+                });
+            }
+        }
+        ProjectLocation::Posix { path, .. } | ProjectLocation::Windows { path, .. } => {
+            run_command_bounded(
+                "git",
+                &full_args,
+                Path::new(path),
+                &env_pairs,
+                opts.stdin_input,
+                opts.timeout,
+                opts.max_buffer,
+            )?
+        }
+    };
+
+    if status.success() {
+        return Ok(stdout);
+    }
+    if let Some(code) = status.code()
+        && opts.accepted_exit_codes.contains(&code)
+    {
+        return Ok(stdout);
+    }
+    if opts.allow_non_zero_with_stdout && !stdout.is_empty() {
+        return Ok(stdout);
+    }
+
+    let detail = if !stderr.trim().is_empty() {
+        stderr.trim().to_owned()
+    } else if let Some(code) = status.code() {
+        format!("git {subcommand} exited with code {code}")
+    } else {
+        format!("git {subcommand} terminated by signal")
+    };
+    Err(GitCommandError {
+        command: subcommand,
+        code: status.code(),
+        stdout,
+        stderr,
+        message: detail,
+    })
+}
+
+fn exec_git(location: &ProjectLocation, args: &[&str]) -> Result<String, String> {
+    exec_git_detailed(location, args, &GitExecOptions::default()).map_err(|e| e.message)
+}
+
+fn exec_git_opts(
+    location: &ProjectLocation,
+    args: &[&str],
+    opts: &GitExecOptions<'_>,
+) -> Result<String, String> {
+    exec_git_detailed(location, args, opts).map_err(|e| e.message)
+}
+
+fn exec_git_accepted(
+    location: &ProjectLocation,
+    args: &[&str],
+    accepted: &[i32],
+) -> Result<String, String> {
+    let opts = GitExecOptions {
+        accepted_exit_codes: accepted,
+        ..GitExecOptions::default()
+    };
+    exec_git_detailed(location, args, &opts).map_err(|e| e.message)
+}
+
+// ---------------------------------------------------------------------------
+// Optional poracode-git-helper Client (--serve-v3)
+// ---------------------------------------------------------------------------
+
+fn git_helper_target_id() -> Option<&'static str> {
+    match (std::env::consts::OS, std::env::consts::ARCH) {
+        ("macos", _) => Some("darwin-universal"),
+        ("windows", "x86_64") => Some("win32-x64"),
+        ("windows", "aarch64") => Some("win32-arm64"),
+        ("linux", "x86_64") => Some("linux-x64"),
+        ("linux", "aarch64") => Some("linux-arm64"),
+        _ => None,
+    }
+}
+
+fn discover_git_helper_binary(base_dir: &Path) -> Option<PathBuf> {
+    if let Ok(override_path) = std::env::var("PORACODE_GIT_HELPER_BIN") {
+        let trimmed = override_path.trim();
+        if !trimmed.is_empty() {
+            let p = PathBuf::from(trimmed);
+            if p.is_file() {
+                return Some(p);
+            }
+            return None;
+        }
+    }
+
+    let exe_name = if cfg!(windows) {
+        format!("{GIT_HELPER_BINARY_NAME}.exe")
+    } else {
+        GIT_HELPER_BINARY_NAME.to_owned()
+    };
+
+    let mut candidates = Vec::new();
+    if !base_dir.as_os_str().is_empty() {
+        candidates.push(base_dir.join("bin").join(&exe_name));
+    }
+    if let Ok(exe) = std::env::current_exe()
+        && let Some(exe_dir) = exe.parent()
+    {
+        candidates.push(exe_dir.join(&exe_name));
+        if let Some(target_id) = git_helper_target_id() {
+            candidates.push(
+                exe_dir
+                    .join("resources")
+                    .join("wsl-helpers")
+                    .join("git-helper")
+                    .join(target_id)
+                    .join(&exe_name),
+            );
+            candidates.push(
+                exe_dir
+                    .join("..")
+                    .join("resources")
+                    .join("wsl-helpers")
+                    .join("git-helper")
+                    .join(target_id)
+                    .join(&exe_name),
+            );
+        }
+    }
+    if let Ok(helpers_dir) = std::env::var("PORACODE_WSL_HELPERS_DIR")
+        && let Some(target_id) = git_helper_target_id()
+    {
+        candidates.push(
+            PathBuf::from(helpers_dir)
+                .join("git-helper")
+                .join(target_id)
+                .join(&exe_name),
+        );
+    }
+
+    candidates
+        .into_iter()
+        .find(|p| p.is_file() && verify_git_helper_hello(p))
+}
+
+fn verify_git_helper_hello(path: &Path) -> bool {
+    let Ok(mut child) = Command::new(path)
+        .arg("--hello")
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+    else {
+        return false;
+    };
+    let deadline = Instant::now() + HELPER_HELLO_TIMEOUT;
+    let status = loop {
+        match child.try_wait() {
+            Ok(Some(st)) => break st,
+            Ok(None) => {
+                if Instant::now() >= deadline {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    return false;
+                }
+                thread::sleep(Duration::from_millis(10));
+            }
+            Err(_) => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return false;
+            }
+        }
+    };
+    if !status.success() {
+        return false;
+    }
+    let Ok(output) = child.wait_with_output() else {
+        return false;
+    };
+    let text = String::from_utf8_lossy(&output.stdout);
+    let line = text.lines().next().unwrap_or("").trim();
+    let Ok(parsed) = serde_json::from_str::<Value>(line) else {
+        return false;
+    };
+    parsed.get("helper").and_then(Value::as_str) == Some(GIT_HELPER_BINARY_NAME)
+        && parsed.get("protocolVersion").and_then(Value::as_u64)
+            == Some(u64::from(GIT_HELPER_PROTOCOL_VERSION))
+}
+
+struct HelperDaemon {
+    child: Child,
+    stdin: ChildStdin,
+    stdout: BufReader<ChildStdout>,
+    next_id: u64,
+}
+
+impl HelperDaemon {
+    fn spawn(path: &Path) -> Result<Self, String> {
+        let mut child = Command::new(path)
+            .arg("--serve-v3")
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .spawn()
+            .map_err(|err| format!("Failed to start git-helper: {err}"))?;
+        let stdin = child
+            .stdin
+            .take()
+            .ok_or_else(|| "Missing git-helper stdin".to_owned())?;
+        let stdout = child
+            .stdout
+            .take()
+            .ok_or_else(|| "Missing git-helper stdout".to_owned())?;
+        Ok(Self {
+            child,
+            stdin,
+            stdout: BufReader::new(stdout),
+            next_id: 1,
+        })
+    }
+
+    fn request(&mut self, mut payload: Value) -> Result<Value, String> {
+        let id = self.next_id;
+        self.next_id = self.next_id.saturating_add(1);
+        if let Some(obj) = payload.as_object_mut() {
+            obj.insert(
+                "protocolVersion".to_owned(),
+                json!(GIT_HELPER_PROTOCOL_VERSION),
+            );
+            obj.insert("id".to_owned(), json!(id));
+        }
+        let line = format!("{payload}\n");
+        self.stdin
+            .write_all(line.as_bytes())
+            .map_err(|err| format!("git-helper write failed: {err}"))?;
+        self.stdin
+            .flush()
+            .map_err(|err| format!("git-helper flush failed: {err}"))?;
+
+        let mut resp_line = String::new();
+        let bytes = self
+            .stdout
+            .read_line(&mut resp_line)
+            .map_err(|err| format!("git-helper read failed: {err}"))?;
+        if bytes == 0 {
+            return Err("git-helper closed stdout".to_owned());
+        }
+        let parsed: Value = serde_json::from_str(resp_line.trim())
+            .map_err(|err| format!("git-helper invalid JSON: {err}"))?;
+        if parsed.get("protocolVersion").and_then(Value::as_u64)
+            != Some(u64::from(GIT_HELPER_PROTOCOL_VERSION))
+            || parsed.get("id").and_then(Value::as_u64) != Some(id)
+        {
+            return Err("git-helper response mismatch".to_owned());
+        }
+        if parsed.get("ok").and_then(Value::as_bool) != Some(true) {
+            let msg = parsed
+                .get("error")
+                .and_then(Value::as_str)
+                .unwrap_or("git-helper error");
+            return Err(msg.to_owned());
+        }
+        Ok(parsed)
+    }
+
+    fn shutdown(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
+}
+
+struct HelperState {
+    probed: bool,
+    binary: Option<PathBuf>,
+    daemon: Option<HelperDaemon>,
+}
+
+impl HelperState {
+    fn new() -> Self {
+        Self {
+            probed: false,
+            binary: None,
+            daemon: None,
+        }
+    }
+
+    fn resolve_binary(&mut self, base_dir: &Path) -> Option<PathBuf> {
+        if !self.probed {
+            self.probed = true;
+            self.binary = discover_git_helper_binary(base_dir);
+        }
+        self.binary.clone()
+    }
+
+    fn query(&mut self, base_dir: &Path, payload: Value) -> Option<Value> {
+        if std::env::var_os("GIT_CONFIG_COUNT").is_some()
+            || std::env::var_os("GIT_CONFIG_PARAMETERS").is_some()
+            || std::env::var_os("GIT_INDEX_FILE").is_some()
+        {
+            return None;
+        }
+        let bin = self.resolve_binary(base_dir)?;
+        if self.daemon.is_none() {
+            self.daemon = HelperDaemon::spawn(&bin).ok();
+        }
+        let daemon = self.daemon.as_mut()?;
+        match daemon.request(payload) {
+            Ok(resp) => Some(resp),
+            Err(_) => {
+                if let Some(mut old) = self.daemon.take() {
+                    old.shutdown();
+                }
+                None
+            }
+        }
+    }
+
+    fn shutdown(&mut self) {
+        if let Some(mut daemon) = self.daemon.take() {
+            daemon.shutdown();
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Git Status & Diff Parsing
+// ---------------------------------------------------------------------------
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+struct GitRemoteInfo {
+    url: String,
+    platform: String,
+    owner: String,
+    repo: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+struct GitFileChange {
+    path: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    old_path: Option<String>,
+    status: String,
+    staged: bool,
+    insertions: usize,
+    deletions: usize,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct GitRemoteFetchProblem {
+    remote: String,
+    message: String,
+    failed_at: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct GitStatusResult {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    detail: Option<String>,
+    is_repo: bool,
+    branch: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    head_sha: Option<String>,
+    tracking: String,
+    has_remote: bool,
+    remote_info: Option<GitRemoteInfo>,
+    ahead: usize,
+    behind: usize,
+    staged: Vec<GitFileChange>,
+    unstaged: Vec<GitFileChange>,
+    total_insertions: usize,
+    total_deletions: usize,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    merge_in_progress: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    merge_message: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    conflict_files: Option<Vec<GitFileChange>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    remote_fetch_problem: Option<GitRemoteFetchProblem>,
+}
+
+struct ParsedPorcelainStatus {
+    branch: String,
+    head_sha: String,
+    tracking: String,
+    ahead: usize,
+    behind: usize,
+    staged: Vec<GitFileChange>,
+    unstaged: Vec<GitFileChange>,
+    conflict_files: Vec<String>,
+    merge_in_progress: bool,
+}
+
+#[derive(Debug, Clone)]
+struct DiffStatEntry {
+    path: String,
+    insertions: usize,
+    deletions: usize,
+}
+
+fn unquote_git_path(raw: &str) -> String {
+    if raw.len() < 2 || !raw.starts_with('"') || !raw.ends_with('"') {
+        return raw.to_owned();
+    }
+    let body = &raw[1..raw.len() - 1];
+    let bytes = body.as_bytes();
+    let mut out = Vec::with_capacity(body.len());
+    let mut i = 0usize;
+    while i < bytes.len() {
+        if bytes[i] == b'\\' && i + 1 < bytes.len() {
+            let mut octal_len = 0usize;
+            let mut octal_val: u32 = 0;
+            while octal_len < 3 && i + 1 + octal_len < bytes.len() {
+                let b = bytes[i + 1 + octal_len];
+                if (b'0'..=b'7').contains(&b) {
+                    octal_val = octal_val * 8 + u32::from(b - b'0');
+                    octal_len += 1;
+                } else {
+                    break;
+                }
+            }
+            if octal_len > 0 {
+                out.push((octal_val & 0xFF) as u8);
+                i += 1 + octal_len;
+                continue;
+            }
+            let rest = &body[i + 1..];
+            if let Some(ch) = rest.chars().next() {
+                match ch {
+                    'n' => out.push(b'\n'),
+                    'r' => out.push(b'\r'),
+                    't' => out.push(b'\t'),
+                    '"' => out.push(b'"'),
+                    '\\' => out.push(b'\\'),
+                    other => {
+                        let mut buf = [0u8; 4];
+                        out.extend_from_slice(other.encode_utf8(&mut buf).as_bytes());
+                    }
+                }
+                i += 1 + ch.len_utf8();
+                continue;
+            }
+        }
+        out.push(bytes[i]);
+        i += 1;
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+
+fn parse_status_porcelain_v2(output: &str) -> ParsedPorcelainStatus {
+    let mut branch = String::new();
+    let mut head_sha = String::new();
+    let mut tracking = String::new();
+    let mut ahead = 0usize;
+    let mut behind = 0usize;
+    let mut staged = Vec::new();
+    let mut unstaged = Vec::new();
+    let mut conflict_files = Vec::new();
+    let mut merge_in_progress = false;
+
+    for raw_line in output.lines() {
+        let line = raw_line.trim_end_matches('\r');
+        if line.is_empty() {
+            continue;
+        }
+        if let Some(rest) = line.strip_prefix("# ") {
+            if let Some(oid) = rest.strip_prefix("branch.oid ") {
+                let trimmed = oid.trim();
+                if trimmed != "(initial)" {
+                    head_sha = trimmed.to_owned();
+                }
+            } else if let Some(head) = rest.strip_prefix("branch.head ") {
+                branch = head.trim().to_owned();
+            } else if let Some(up) = rest.strip_prefix("branch.upstream ") {
+                tracking = up.trim().to_owned();
+            } else if let Some(ab) = rest.strip_prefix("branch.ab ") {
+                let mut parts = ab.split_whitespace();
+                if let (Some(a), Some(b)) = (parts.next(), parts.next()) {
+                    ahead = a
+                        .strip_prefix('+')
+                        .and_then(|s| s.parse().ok())
+                        .unwrap_or(0);
+                    behind = b
+                        .strip_prefix('-')
+                        .and_then(|s| s.parse().ok())
+                        .unwrap_or(0);
+                }
+            }
+            continue;
+        }
+
+        if line.starts_with("u ") {
+            merge_in_progress = true;
+            let parts: Vec<&str> = line.split(' ').collect();
+            if parts.len() > 10 {
+                let path = to_forward_slash(&unquote_git_path(&parts[10..].join(" ")));
+                conflict_files.push(path);
+            }
+            continue;
+        }
+
+        if let Some(raw_path) = line.strip_prefix("? ") {
+            unstaged.push(GitFileChange {
+                path: to_forward_slash(&unquote_git_path(raw_path)),
+                old_path: None,
+                status: "?".to_owned(),
+                staged: false,
+                insertions: 0,
+                deletions: 0,
+            });
+            continue;
+        }
+
+        let kind = line.as_bytes().first().copied();
+        if kind != Some(b'1') && kind != Some(b'2') {
+            continue;
+        }
+        let mut tab_parts = line.splitn(2, '\t');
+        let head_part = tab_parts.next().unwrap_or("");
+        let old_part = tab_parts.next();
+        let fields: Vec<&str> = head_part.split(' ').collect();
+        let Some(xy) = fields.get(1) else {
+            continue;
+        };
+        let xy_bytes = xy.as_bytes();
+        if xy_bytes.len() < 2 {
+            continue;
+        }
+        let index_status = xy_bytes[0] as char;
+        let worktree_status = xy_bytes[1] as char;
+        let path_start = if kind == Some(b'2') { 9 } else { 8 };
+        if fields.len() <= path_start {
+            continue;
+        }
+        let path = to_forward_slash(&unquote_git_path(&fields[path_start..].join(" ")));
+        let old_path = if kind == Some(b'2') {
+            old_part.map(|p| to_forward_slash(&unquote_git_path(p)))
+        } else {
+            None
+        };
+
+        if index_status != '.' {
+            staged.push(GitFileChange {
+                path: path.clone(),
+                old_path: old_path.clone(),
+                status: index_status.to_string(),
+                staged: true,
+                insertions: 0,
+                deletions: 0,
+            });
+        }
+        if worktree_status != '.' {
+            unstaged.push(GitFileChange {
+                path,
+                old_path,
+                status: worktree_status.to_string(),
+                staged: false,
+                insertions: 0,
+                deletions: 0,
+            });
+        }
+    }
+
+    ParsedPorcelainStatus {
+        branch,
+        head_sha,
+        tracking,
+        ahead,
+        behind,
+        staged,
+        unstaged,
+        conflict_files,
+        merge_in_progress,
+    }
+}
+
+fn resolve_numstat_rename_path(raw_path: &str) -> String {
+    if let Some(arrow) = raw_path.find(" => ")
+        && !raw_path.contains('{')
+    {
+        return unquote_git_path(&raw_path[arrow + 4..]);
+    }
+    let decoded = unquote_git_path(raw_path);
+    if let Some(brace_start) = decoded.find('{')
+        && let Some(rel_end) = decoded[brace_start..].find('}')
+        && let Some(rel_arrow) = decoded[brace_start..brace_start + rel_end].find(" => ")
+    {
+        let brace_end = brace_start + rel_end;
+        let arrow = brace_start + rel_arrow;
+        let prefix = &decoded[..brace_start];
+        let suffix = &decoded[brace_end + 1..];
+        let new_inner = &decoded[arrow + 4..brace_end];
+        let combined = format!("{prefix}{new_inner}{suffix}");
+        let mut collapsed = String::with_capacity(combined.len());
+        let mut prev_slash = false;
+        for ch in combined.chars() {
+            if ch == '/' {
+                if !prev_slash {
+                    collapsed.push('/');
+                }
+                prev_slash = true;
+            } else {
+                collapsed.push(ch);
+                prev_slash = false;
+            }
+        }
+        return collapsed;
+    }
+    decoded
+}
+
+fn parse_diff_numstat(output: &str) -> Vec<DiffStatEntry> {
+    let mut entries = Vec::new();
+    for raw_line in output.trim().lines() {
+        let line = raw_line.trim_end_matches('\r');
+        if line.is_empty() {
+            continue;
+        }
+        let mut parts = line.splitn(3, '\t');
+        let (Some(ins_raw), Some(del_raw), Some(raw_path)) =
+            (parts.next(), parts.next(), parts.next())
+        else {
+            continue;
+        };
+        if raw_path.is_empty() {
+            continue;
+        }
+        entries.push(DiffStatEntry {
+            path: to_forward_slash(&resolve_numstat_rename_path(raw_path)),
+            insertions: ins_raw.parse::<usize>().unwrap_or(0),
+            deletions: del_raw.parse::<usize>().unwrap_or(0),
+        });
+    }
+    entries
+}
+
+fn apply_numstat_to_side(files: Vec<GitFileChange>, numstat: Option<&str>) -> Vec<GitFileChange> {
+    let Some(raw) = numstat else {
+        return files;
+    };
+    let stats: HashMap<String, DiffStatEntry> = parse_diff_numstat(raw)
+        .into_iter()
+        .map(|e| (e.path.clone(), e))
+        .collect();
+    let mut out = Vec::with_capacity(files.len());
+    for mut file in files {
+        if file.status == "?" {
+            out.push(file);
+            continue;
+        }
+        if let Some(stat) = stats.get(&file.path) {
+            file.insertions = stat.insertions;
+            file.deletions = stat.deletions;
+            out.push(file);
+        }
+    }
+    out
+}
+
+fn apply_numstat_counts(
+    parsed: &mut ParsedPorcelainStatus,
+    staged_numstat: Option<&str>,
+    unstaged_numstat: Option<&str>,
+) {
+    let staged = std::mem::take(&mut parsed.staged);
+    let unstaged = std::mem::take(&mut parsed.unstaged);
+    parsed.staged = apply_numstat_to_side(staged, staged_numstat);
+    parsed.unstaged = apply_numstat_to_side(unstaged, unstaged_numstat);
+}
+
+fn sum_change_totals(parsed: &ParsedPorcelainStatus) -> (usize, usize) {
+    let ins = parsed
+        .staged
+        .iter()
+        .chain(parsed.unstaged.iter())
+        .map(|f| f.insertions)
+        .sum();
+    let del = parsed
+        .staged
+        .iter()
+        .chain(parsed.unstaged.iter())
+        .map(|f| f.deletions)
+        .sum();
+    (ins, del)
+}
+
+fn expand_untracked_entries(parsed: &mut ParsedPorcelainStatus, ls_files_output: &str) {
+    if !parsed.unstaged.iter().any(|f| f.status == "?") {
+        return;
+    }
+    let paths: Vec<String> = ls_files_output
+        .split('\0')
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(to_forward_slash)
+        .collect();
+    if paths.is_empty() {
+        return;
+    }
+    parsed.unstaged.retain(|f| f.status != "?");
+    for path in paths {
+        parsed.unstaged.push(GitFileChange {
+            path,
+            old_path: None,
+            status: "?".to_owned(),
+            staged: false,
+            insertions: 0,
+            deletions: 0,
+        });
+    }
+}
+
+fn is_probably_binary(bytes: &[u8]) -> bool {
+    let scan_len = bytes.len().min(BINARY_SCAN_BYTES);
+    if scan_len == 0 {
+        return false;
+    }
+    let mut suspicious = 0usize;
+    for &b in &bytes[..scan_len] {
+        if b == 0 {
+            return true;
+        }
+        if b < 7 || (b > 13 && b < 32) {
+            suspicious += 1;
+        }
+    }
+    suspicious * 10 > scan_len * 3
+}
+
+fn count_text_lines(bytes: &[u8]) -> usize {
+    if bytes.is_empty() {
+        return 0;
+    }
+    let text = String::from_utf8_lossy(bytes);
+    if text.ends_with('\n') {
+        text.split('\n').count().saturating_sub(1)
+    } else {
+        text.split('\n').count()
+    }
+}
+
+fn non_repo_status() -> GitStatusResult {
+    GitStatusResult {
+        detail: None,
+        is_repo: false,
+        branch: String::new(),
+        head_sha: None,
+        tracking: String::new(),
+        has_remote: false,
+        remote_info: None,
+        ahead: 0,
+        behind: 0,
+        staged: Vec::new(),
+        unstaged: Vec::new(),
+        total_insertions: 0,
+        total_deletions: 0,
+        merge_in_progress: None,
+        merge_message: None,
+        conflict_files: None,
+        remote_fetch_problem: None,
+    }
+}
+
+fn non_repo_summary_status() -> GitStatusResult {
+    let mut res = non_repo_status();
+    res.detail = Some("summary".to_owned());
+    res
+}
+
+fn is_inherited_start_point_upstream(
+    branch: &str,
+    tracking: &str,
+    poracode_source: Option<&str>,
+) -> bool {
+    let Some(source) = poracode_source else {
+        return false;
+    };
+    if branch.is_empty() || tracking.is_empty() || source.is_empty() || tracking != source {
+        return false;
+    }
+    let Some(slash) = tracking.find('/') else {
+        return false;
+    };
+    &tracking[slash + 1..] != branch
+}
+
+#[derive(Debug, Clone)]
+struct ForgeRemote {
+    host: String,
+    path: String,
+}
+
+fn percent_decode_segment(input: &str) -> String {
+    let bytes = input.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0usize;
+    while i < bytes.len() {
+        if bytes[i] == b'%'
+            && i + 2 < bytes.len()
+            && let (Some(hi), Some(lo)) = (
+                (bytes[i + 1] as char).to_digit(16),
+                (bytes[i + 2] as char).to_digit(16),
+            )
+        {
+            out.push(((hi << 4) | lo) as u8);
+            i += 3;
+            continue;
+        }
+        out.push(bytes[i]);
+        i += 1;
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+
+fn parse_scp_remote(value: &str) -> Option<(&str, &str)> {
+    let without_user = match value.find('@') {
+        Some(at) => {
+            let before_colon = value.find(':')?;
+            if at < before_colon && !value[..at].contains('/') {
+                &value[at + 1..]
+            } else {
+                value
+            }
+        }
+        None => value,
+    };
+    let colon = without_user.find(':')?;
+    let host = &without_user[..colon];
+    let path = &without_user[colon + 1..];
+    if host.is_empty() || host.contains('/') || path.is_empty() {
+        return None;
+    }
+    Some((host, path))
+}
+
+fn parse_forge_remote(value: &str) -> Option<ForgeRemote> {
+    let trimmed = value.trim();
+    let candidate = if trimmed.contains("://") {
+        trimmed.to_owned()
+    } else if let Some((host, path)) = parse_scp_remote(trimmed) {
+        format!("ssh://{host}/{path}")
+    } else {
+        return None;
+    };
+    let url = url::Url::parse(&candidate).ok()?;
+    if !matches!(url.scheme(), "https" | "http" | "ssh") {
+        return None;
+    }
+    let hostname = url.host_str()?;
+    let raw_path = url.path().trim_matches('/');
+    let stripped_git = raw_path.strip_suffix(".git").unwrap_or(raw_path);
+    let parts: Vec<String> = stripped_git
+        .split('/')
+        .map(percent_decode_segment)
+        .collect();
+    if parts
+        .iter()
+        .any(|p| p.is_empty() || p == "." || p == ".." || p.contains(['\\', '\0', '\r', '\n', '/']))
+    {
+        return None;
+    }
+    if hostname == "ssh.dev.azure.com" && parts.len() == 4 && parts[0] == "v3" {
+        return Some(ForgeRemote {
+            host: format!("https://dev.azure.com/{}", parts[1]),
+            path: format!("{}/{}", parts[2], parts[3]),
+        });
+    }
+    if hostname == "dev.azure.com" && parts.len() == 4 && parts[2] == "_git" {
+        return Some(ForgeRemote {
+            host: format!("https://dev.azure.com/{}", parts[0]),
+            path: format!("{}/{}", parts[1], parts[3]),
+        });
+    }
+    if hostname.ends_with(".visualstudio.com")
+        && let Some(idx) = parts.iter().position(|p| p == "_git")
+        && idx >= 1
+        && idx + 1 < parts.len()
+    {
+        let host_with_port = match url.port() {
+            Some(p) => format!("{hostname}:{p}"),
+            None => hostname.to_owned(),
+        };
+        return Some(ForgeRemote {
+            host: format!("https://{host_with_port}"),
+            path: format!("{}/{}", parts[idx - 1], parts[idx + 1]),
+        });
+    }
+    if parts.len() < 2 {
+        return None;
+    }
+    let host_part = if url.scheme() == "ssh" {
+        hostname.to_owned()
+    } else {
+        match url.port() {
+            Some(p) => format!("{hostname}:{p}"),
+            None => hostname.to_owned(),
+        }
+    };
+    Some(ForgeRemote {
+        host: format!("https://{host_part}"),
+        path: parts.join("/"),
+    })
+}
+
+fn detect_platform(hostname: &str) -> &'static str {
+    let lower = hostname.to_lowercase();
+    if lower == "github.com" || lower.contains("github") {
+        "github"
+    } else if lower == "gitlab.com" || lower.contains("gitlab") {
+        "gitlab"
+    } else if lower == "bitbucket.org" || lower.contains("bitbucket") {
+        "bitbucket"
+    } else {
+        "unknown"
+    }
+}
+
+fn parse_remote_url(raw_url: &str) -> Option<GitRemoteInfo> {
+    let parsed = parse_forge_remote(raw_url)?;
+    let mut segments: Vec<&str> = parsed.path.split('/').collect();
+    let repo = segments.pop()?.to_owned();
+    let owner = segments.join("/");
+    let hostname = url::Url::parse(&parsed.host)
+        .ok()
+        .and_then(|u| u.host_str().map(str::to_owned))
+        .unwrap_or_default();
+    Some(GitRemoteInfo {
+        url: raw_url.to_owned(),
+        platform: detect_platform(&hostname).to_owned(),
+        owner,
+        repo,
+    })
+}
+
+fn parse_remote_info(remote_output: &str) -> (bool, Option<GitRemoteInfo>) {
+    let lines: Vec<&str> = remote_output
+        .trim()
+        .lines()
+        .filter(|l| !l.trim().is_empty())
+        .collect();
+    let has_remote = !lines.is_empty();
+    let mut remote_info = None;
+    if has_remote {
+        let origin_line = lines
+            .iter()
+            .find(|l| l.starts_with("origin\t") && l.contains("(fetch)"))
+            .or_else(|| lines.iter().find(|l| l.contains("(fetch)")));
+        if let Some(line) = origin_line
+            && let Some(tab) = line.find('\t')
+        {
+            let rest = &line[tab + 1..];
+            if let Some(url_token) = rest.split_whitespace().next() {
+                remote_info = parse_remote_url(url_token);
+            }
+        }
+    }
+    (has_remote, remote_info)
+}
+
+fn strip_commit_message_comments(raw: &str) -> String {
+    raw.lines()
+        .filter(|line| !line.trim_start().starts_with('#'))
+        .collect::<Vec<_>>()
+        .join("\n")
+        .trim()
+        .to_owned()
+}
+
+fn is_non_repo_error(location: &ProjectLocation, err: &GitCommandError) -> bool {
+    let combined = format!("{}\n{}", err.stderr, err.message);
+    let lower = combined.to_lowercase();
+    if lower.contains("not a git repository") || lower.contains("must be run in a work tree") {
+        return true;
+    }
+    if err.stderr.trim().is_empty() && err.code == Some(128) {
+        return true;
+    }
+    if !location.is_wsl() && !Path::new(&location.fs_path()).exists() {
+        return true;
+    }
+    false
+}
+
+fn redact_fetch_problem_message(raw: &str) -> String {
+    let mut cleaned = String::with_capacity(raw.len().min(1000));
+    for token in raw.split_whitespace() {
+        if !cleaned.is_empty() {
+            cleaned.push(' ');
+        }
+        if let Ok(mut parsed) = url::Url::parse(token)
+            && !parsed.username().is_empty()
+        {
+            let _ = parsed.set_username("redacted");
+            let _ = parsed.set_password(None);
+            cleaned.push_str(parsed.as_str());
+            continue;
+        }
+        cleaned.push_str(token);
+    }
+    if cleaned.len() > 1000 {
+        cleaned.truncate(1000);
+    }
+    cleaned
+}
+
+fn now_iso_utc() -> String {
+    let dur = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default();
+    let secs = dur.as_secs();
+    let millis = dur.subsec_millis();
+    format_unix_iso(secs, millis)
+}
+
+fn format_unix_iso(secs: u64, millis: u32) -> String {
+    // Civil date conversion from Unix days (Howard Hinnant's algorithm).
+    let days = (secs / 86_400) as i64;
+    let rem = secs % 86_400;
+    let hour = rem / 3_600;
+    let minute = (rem % 3_600) / 60;
+    let second = rem % 60;
+
+    let z = days + 719_468;
+    let era = if z >= 0 { z } else { z - 146_096 } / 146_097;
+    let doe = (z - era * 146_097) as u64;
+    let yoe = (doe - doe / 1460 + doe / 36524 - doe / 146_096) / 365;
+    let y = (yoe as i64) + era * 400;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = doy - (153 * mp + 2) / 5 + 1;
+    let m = if mp < 10 { mp + 3 } else { mp - 9 };
+    let year = y + if m <= 2 { 1 } else { 0 };
+    format!("{year:04}-{m:02}-{d:02}T{hour:02}:{minute:02}:{second:02}.{millis:03}Z")
+}
+
+fn split_combined_diff(raw: &str) -> BTreeMap<String, String> {
+    let mut map = BTreeMap::new();
+    if raw.trim().is_empty() {
+        return map;
+    }
+    let mut chunks: Vec<&str> = Vec::new();
+    let mut start = 0usize;
+    let bytes = raw.as_bytes();
+    let mut idx = 0usize;
+    while idx < bytes.len() {
+        let at_line_start = idx == 0 || bytes[idx - 1] == b'\n';
+        if at_line_start && raw[idx..].starts_with("diff --git ") {
+            if idx > start {
+                chunks.push(&raw[start..idx]);
+            }
+            start = idx;
+        }
+        idx += 1;
+    }
+    if start < raw.len() {
+        chunks.push(&raw[start..]);
+    }
+    for chunk in chunks {
+        if chunk.trim().is_empty() {
+            continue;
+        }
+        if let Some(first_line) = chunk.lines().next()
+            && let Some(path) = extract_b_path_from_diff_header(first_line)
+        {
+            map.insert(to_forward_slash(&path), chunk.to_owned());
+        }
+    }
+    map
+}
+
+fn extract_b_path_from_diff_header(line: &str) -> Option<String> {
+    let rest = line.strip_prefix("diff --git ")?;
+    if rest.starts_with('"') {
+        let mut escaped = false;
+        let mut end_first = None;
+        for (idx, ch) in rest.char_indices().skip(1) {
+            if escaped {
+                escaped = false;
+                continue;
+            }
+            if ch == '\\' {
+                escaped = true;
+            } else if ch == '"' {
+                end_first = Some(idx);
+                break;
+            }
+        }
+        let end = end_first?;
+        let after = rest[end + 1..].trim_start();
+        let unquoted = unquote_git_path(after);
+        return Some(unquoted.strip_prefix("b/").unwrap_or(&unquoted).to_owned());
+    }
+    if let Some(pos) = rest.rfind(" b/") {
+        return Some(rest[pos + 3..].to_owned());
+    }
+    None
+}
+
+// ---------------------------------------------------------------------------
+// Core Git Status, Diff, Stage, Commit, Branches, Remotes, Sync & Merge
+// ---------------------------------------------------------------------------
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct GitBranchInfo {
+    name: String,
+    current: bool,
+    commit: String,
+    is_remote: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    remote: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct GitBranchListResult {
+    current: String,
+    branches: Vec<GitBranchInfo>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    default_branch: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct GitWorktreeInfo {
+    path: String,
+    branch: String,
+    commit: String,
+    is_main: bool,
+}
+
+fn parse_branch_list_output(output: &str) -> GitBranchListResult {
+    let mut current = String::new();
+    let mut origin_default: Option<String> = None;
+    let mut other_default: Option<String> = None;
+    let mut has_origin = false;
+    let mut branches = Vec::new();
+
+    for raw_line in output.trim().lines() {
+        let line = raw_line.trim_end_matches('\r');
+        if line.is_empty() {
+            continue;
+        }
+        let parts: Vec<&str> = line.split('\t').collect();
+        let ref_name = parts.first().copied().unwrap_or("");
+        let commit = parts.get(1).copied().unwrap_or("").to_owned();
+        let is_current = parts.get(2).copied() == Some("*");
+        let symref = parts.get(3).copied().unwrap_or("").trim();
+
+        if ref_name.starts_with("refs/remotes/origin/") {
+            has_origin = true;
+        }
+        if ref_name.ends_with("/HEAD") {
+            if let Some(target) = symref.strip_prefix("refs/remotes/")
+                && !target.is_empty()
+            {
+                if ref_name == "refs/remotes/origin/HEAD" {
+                    origin_default = Some(target.to_owned());
+                } else if other_default.is_none() {
+                    other_default = Some(target.to_owned());
+                }
+            }
+            continue;
+        }
+
+        let is_remote = ref_name.starts_with("refs/remotes/");
+        let mut remote = None;
+        let name = if is_remote {
+            let trimmed = ref_name.strip_prefix("refs/remotes/").unwrap_or(ref_name);
+            if let Some(slash) = trimmed.find('/') {
+                remote = Some(trimmed[..slash].to_owned());
+                trimmed[slash + 1..].to_owned()
+            } else {
+                trimmed.to_owned()
+            }
+        } else {
+            ref_name
+                .strip_prefix("refs/heads/")
+                .unwrap_or(ref_name)
+                .to_owned()
+        };
+
+        if is_current {
+            current = name.clone();
+        }
+        branches.push(GitBranchInfo {
+            name,
+            current: is_current,
+            commit,
+            is_remote,
+            remote,
+        });
+    }
+
+    let default_branch = origin_default.or(if has_origin { None } else { other_default });
+    GitBranchListResult {
+        current,
+        branches,
+        default_branch,
+    }
+}
+
+fn normalize_worktree_listed_path(raw_path: &str, location: &ProjectLocation) -> String {
+    match location {
+        ProjectLocation::Wsl { .. } => raw_path.to_owned(),
+        ProjectLocation::Windows { .. } => raw_path.replace('/', "\\"),
+        ProjectLocation::Posix { .. } => lexical_normalize(raw_path),
+    }
+}
+
+fn parse_worktree_list_output(raw: &str, location: &ProjectLocation) -> Vec<GitWorktreeInfo> {
+    let mut worktrees = Vec::new();
+    let normalized = raw.replace("\r\n", "\n");
+    for block in normalized.split("\n\n") {
+        let block = block.trim();
+        if block.is_empty() {
+            continue;
+        }
+        let mut path = String::new();
+        let mut commit = String::new();
+        let mut branch = String::new();
+        for line in block.lines() {
+            if let Some(p) = line.strip_prefix("worktree ") {
+                path = normalize_worktree_listed_path(p, location);
+            } else if let Some(h) = line.strip_prefix("HEAD ") {
+                commit = h.to_owned();
+            } else if let Some(b) = line.strip_prefix("branch ") {
+                branch = b.strip_prefix("refs/heads/").unwrap_or(b).to_owned();
+            }
+        }
+        if !path.is_empty() {
+            let is_main = worktrees.is_empty();
+            worktrees.push(GitWorktreeInfo {
+                path,
+                branch,
+                commit,
+                is_main,
+            });
+        }
+    }
+    worktrees
+}
+
+fn extract_conflict_files(detail: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    for line in detail.lines() {
+        if !line.contains("CONFLICT") {
+            continue;
+        }
+        if let Some(colon) = line.find(':') {
+            let after = line[colon + 1..].trim();
+            let path = after
+                .strip_prefix("Merge conflict in ")
+                .unwrap_or(after)
+                .trim();
+            if !path.is_empty() {
+                out.push(path.to_owned());
+            }
+        }
+    }
+    out
+}
+
+fn extract_commit_hash_from_output(output: &str) -> String {
+    for line in output.lines() {
+        if let Some(open) = line.find('[')
+            && let Some(rel_close) = line[open + 1..].find(']')
+        {
+            let inner = &line[open + 1..open + 1 + rel_close];
+            if let Some(last_tok) = inner.split_whitespace().last()
+                && !last_tok.is_empty()
+                && last_tok.bytes().all(|b| b.is_ascii_hexdigit())
+            {
+                return last_tok.to_owned();
+            }
+        }
+    }
+    String::new()
+}
+
+fn is_missing_git_identity_error(err: &str) -> bool {
+    let lower = err.to_lowercase();
+    lower.contains("identity unknown")
+        || lower.contains("unable to auto-detect email")
+        || lower.contains("empty ident name")
+        || lower.contains("no name was given")
+        || lower.contains("no email was given")
+}
+
+const CHECKPOINT_FALLBACK_ENV: &[(&str, &str)] = &[
+    ("GIT_AUTHOR_NAME", "Poracode"),
+    ("GIT_AUTHOR_EMAIL", "checkpoints@poracode.local"),
+    ("GIT_COMMITTER_NAME", "Poracode"),
+    ("GIT_COMMITTER_EMAIL", "checkpoints@poracode.local"),
+];
+
+impl GitWorkspaceService {
+    fn clear_inherited_start_point_upstream(
+        &self,
+        location: &ProjectLocation,
+        branch: &str,
+        tracking: &mut String,
+        ahead: &mut usize,
+        behind: &mut usize,
+    ) {
+        if branch.is_empty() || tracking.is_empty() {
+            return;
+        }
+        let Some(slash) = tracking.find('/') else {
+            return;
+        };
+        if &tracking[slash + 1..] == branch {
+            return;
+        }
+        let key = format!("branch.{branch}.poracodeSource");
+        let Ok(source) = exec_git_accepted(location, &["config", "--get", &key], &[1]) else {
+            return;
+        };
+        let source_trimmed = source.trim();
+        let poracode_source = (!source_trimmed.is_empty()).then_some(source_trimmed);
+        if !is_inherited_start_point_upstream(branch, tracking, poracode_source) {
+            return;
+        }
+        let _ = self.write_worktree_config(location, &["branch", "--unset-upstream", branch], &[]);
+        tracking.clear();
+        *ahead = 0;
+        *behind = 0;
+    }
+
+    fn write_worktree_config(
+        &self,
+        location: &ProjectLocation,
+        args: &[&str],
+        accepted: &[i32],
+    ) -> Result<(), String> {
+        let common_dir = exec_git(
+            location,
+            &["rev-parse", "--path-format=absolute", "--git-common-dir"],
+        )
+        .unwrap_or_else(|_| location.fs_path());
+        let key = location
+            .with_worktree_path(common_dir.trim_end())
+            .identity();
+        let lock = {
+            let mut map = self.config_locks.lock().unwrap_or_else(|p| p.into_inner());
+            Arc::clone(map.entry(key).or_insert_with(|| Arc::new(Mutex::new(()))))
+        };
+        let _guard = lock.lock().unwrap_or_else(|p| p.into_inner());
+        exec_git_accepted(location, args, accepted)?;
+        Ok(())
+    }
+
+    fn attach_fetch_problem(&self, location: &ProjectLocation, status: &mut GitStatusResult) {
+        let map = self
+            .fetch_problems
+            .lock()
+            .unwrap_or_else(|p| p.into_inner());
+        if let Some(problem) = map.get(&location.identity()) {
+            status.remote_fetch_problem = Some(problem.clone());
+        }
+    }
+
+    fn record_fetch_problem(&self, location: &ProjectLocation, remote: &str, err: &str) {
+        let mut map = self
+            .fetch_problems
+            .lock()
+            .unwrap_or_else(|p| p.into_inner());
+        map.insert(
+            location.identity(),
+            GitRemoteFetchProblem {
+                remote: remote.to_owned(),
+                message: redact_fetch_problem_message(err),
+                failed_at: now_iso_utc(),
+            },
+        );
+    }
+
+    fn clear_fetch_problem(&self, location: &ProjectLocation) {
+        let mut map = self
+            .fetch_problems
+            .lock()
+            .unwrap_or_else(|p| p.into_inner());
+        map.remove(&location.identity());
+    }
+
+    fn get_status_internal(
+        &self,
+        location: &ProjectLocation,
+        detail: &str,
+    ) -> Result<GitStatusResult, String> {
+        // Try native helper for single local checkout if available
+        if !location.is_wsl() {
+            let mut helper = self.helper.lock().unwrap_or_else(|p| p.into_inner());
+            if let Some(resp) = helper.query(
+                &self.base_dir,
+                json!({
+                    "kind": "statusBatch",
+                    "paths": [location.fs_path()],
+                    "detail": detail,
+                    "timeoutMs": GIT_STATUS_TIMEOUT.as_millis() as u64,
+                    "maxConcurrency": 4,
+                }),
+            ) && let Some(entry_val) = resp
+                .get("statuses")
+                .and_then(Value::as_object)
+                .and_then(|m| m.get(&location.fs_path()))
+                && let Ok(mut parsed) = serde_json::from_value::<Value>(entry_val.clone())
+                && let Some(obj) = parsed.as_object_mut()
+            {
+                let remote_out = obj
+                    .remove("remoteOutput")
+                    .and_then(|v| v.as_str().map(str::to_owned))
+                    .unwrap_or_default();
+                obj.remove("hasSshOverrides");
+                let is_repo = obj.get("isRepo").and_then(Value::as_bool).unwrap_or(false);
+                if !is_repo {
+                    return Ok(if detail == "summary" {
+                        non_repo_summary_status()
+                    } else {
+                        non_repo_status()
+                    });
+                }
+                let (has_remote_parsed, remote_info) = if detail == "summary" {
+                    (false, None)
+                } else {
+                    parse_remote_info(&remote_out)
+                };
+                if let Some(existing_has) = obj.get("hasRemote").and_then(Value::as_bool) {
+                    obj.insert(
+                        "hasRemote".to_owned(),
+                        json!(existing_has || has_remote_parsed),
+                    );
+                }
+                obj.insert(
+                    "remoteInfo".to_owned(),
+                    remote_info
+                        .map(|ri| serde_json::to_value(ri).unwrap_or(Value::Null))
+                        .unwrap_or(Value::Null),
+                );
+                if let Ok(mut res) = serde_json::from_value::<GitStatusResult>(parsed) {
+                    self.attach_fetch_problem(location, &mut res);
+                    return Ok(res);
+                }
+            }
+        }
+
+        if detail == "summary" {
+            let status_opts = GitExecOptions {
+                timeout: GIT_STATUS_TIMEOUT,
+                ..GitExecOptions::default()
+            };
+            let status_out = match exec_git_detailed(
+                location,
+                &["status", "--porcelain=v2", "-b"],
+                &status_opts,
+            ) {
+                Ok(out) => out,
+                Err(err) if is_non_repo_error(location, &err) => {
+                    return Ok(non_repo_summary_status());
+                }
+                Err(err) => return Err(err.message),
+            };
+            let untracked_out = exec_git_opts(
+                location,
+                &["ls-files", "--others", "--exclude-standard", "-z"],
+                &status_opts,
+            )
+            .unwrap_or_default();
+            let mut parsed = parse_status_porcelain_v2(&status_out);
+            expand_untracked_entries(&mut parsed, &untracked_out);
+            self.clear_inherited_start_point_upstream(
+                location,
+                &parsed.branch,
+                &mut parsed.tracking,
+                &mut parsed.ahead,
+                &mut parsed.behind,
+            );
+            let conflict_files = if parsed.merge_in_progress {
+                Some(
+                    parsed
+                        .conflict_files
+                        .into_iter()
+                        .map(|path| GitFileChange {
+                            path,
+                            old_path: None,
+                            status: "U".to_owned(),
+                            staged: false,
+                            insertions: 0,
+                            deletions: 0,
+                        })
+                        .collect(),
+                )
+            } else {
+                None
+            };
+            let mut res = GitStatusResult {
+                detail: Some("summary".to_owned()),
+                is_repo: true,
+                branch: parsed.branch,
+                head_sha: (!parsed.head_sha.is_empty()).then_some(parsed.head_sha),
+                has_remote: !parsed.tracking.is_empty(),
+                tracking: parsed.tracking,
+                remote_info: None,
+                ahead: parsed.ahead,
+                behind: parsed.behind,
+                staged: parsed.staged,
+                unstaged: parsed.unstaged,
+                total_insertions: 0,
+                total_deletions: 0,
+                merge_in_progress: parsed.merge_in_progress.then_some(true),
+                merge_message: None,
+                conflict_files,
+                remote_fetch_problem: None,
+            };
+            self.attach_fetch_problem(location, &mut res);
+            return Ok(res);
+        }
+
+        // Full status
+        let status_opts = GitExecOptions {
+            timeout: GIT_STATUS_TIMEOUT,
+            ..GitExecOptions::default()
+        };
+        match exec_git_detailed(
+            location,
+            &["rev-parse", "--is-inside-work-tree"],
+            &status_opts,
+        ) {
+            Ok(out) if out.trim() == "false" => return Ok(non_repo_status()),
+            Ok(_) => {}
+            Err(err) if is_non_repo_error(location, &err) => return Ok(non_repo_status()),
+            Err(err) => return Err(err.message),
+        }
+
+        let status_out =
+            exec_git_opts(location, &["status", "--porcelain=v2", "-b"], &status_opts)?;
+        let remote_out =
+            exec_git_opts(location, &["remote", "-v"], &status_opts).unwrap_or_default();
+        let staged_numstat =
+            exec_git_opts(location, &["diff", "--cached", "--numstat"], &status_opts).ok();
+        let unstaged_numstat = exec_git_opts(location, &["diff", "--numstat"], &status_opts).ok();
+
+        let mut parsed = parse_status_porcelain_v2(&status_out);
+        self.clear_inherited_start_point_upstream(
+            location,
+            &parsed.branch,
+            &mut parsed.tracking,
+            &mut parsed.ahead,
+            &mut parsed.behind,
+        );
+        let (has_remote, remote_info) = parse_remote_info(&remote_out);
+        apply_numstat_counts(
+            &mut parsed,
+            staged_numstat.as_deref(),
+            unstaged_numstat.as_deref(),
+        );
+
+        if parsed.unstaged.iter().any(|f| f.status == "?") {
+            let ls_out = exec_git_opts(
+                location,
+                &["ls-files", "--others", "--exclude-standard", "-z"],
+                &status_opts,
+            )
+            .unwrap_or_default();
+            expand_untracked_entries(&mut parsed, &ls_out);
+            let root_fs = location.fs_path();
+            for entry in &mut parsed.unstaged {
+                if entry.status == "?" {
+                    entry.insertions =
+                        self.read_untracked_insertions(location, &root_fs, &entry.path);
+                }
+            }
+        }
+
+        let (total_insertions, total_deletions) = sum_change_totals(&parsed);
+        let (merge_in_progress, conflict_files, merge_message) = if parsed.merge_in_progress {
+            let head_num = exec_git_opts(location, &["diff", "HEAD", "--numstat"], &status_opts)
+                .unwrap_or_default();
+            let stats: HashMap<String, (usize, usize)> = parse_diff_numstat(&head_num)
+                .into_iter()
+                .map(|e| (e.path, (e.insertions, e.deletions)))
+                .collect();
+            let conflicts = parsed
+                .conflict_files
+                .iter()
+                .map(|p| {
+                    let (ins, del) = stats.get(p).copied().unwrap_or((0, 0));
+                    GitFileChange {
+                        path: p.clone(),
+                        old_path: None,
+                        status: "U".to_owned(),
+                        staged: false,
+                        insertions: ins,
+                        deletions: del,
+                    }
+                })
+                .collect();
+            let msg = self.read_merge_message(location);
+            (Some(true), Some(conflicts), msg)
+        } else {
+            (None, None, None)
+        };
+
+        let mut res = GitStatusResult {
+            detail: None,
+            is_repo: true,
+            branch: parsed.branch,
+            head_sha: (!parsed.head_sha.is_empty()).then_some(parsed.head_sha),
+            tracking: parsed.tracking,
+            has_remote,
+            remote_info,
+            ahead: parsed.ahead,
+            behind: parsed.behind,
+            staged: parsed.staged,
+            unstaged: parsed.unstaged,
+            total_insertions,
+            total_deletions,
+            merge_in_progress,
+            merge_message,
+            conflict_files,
+            remote_fetch_problem: None,
+        };
+        self.attach_fetch_problem(location, &mut res);
+        Ok(res)
+    }
+
+    fn read_untracked_insertions(
+        &self,
+        location: &ProjectLocation,
+        root_fs: &str,
+        rel_path: &str,
+    ) -> usize {
+        let Ok(full) = resolve_contained_existing_path(Path::new(root_fs), rel_path) else {
+            return 0;
+        };
+        let Ok(meta) = fs::metadata(&full) else {
+            return 0;
+        };
+        if !meta.is_file() {
+            return 0;
+        }
+        let mtime_ns = meta
+            .modified()
+            .ok()
+            .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+            .map(|d| d.as_nanos())
+            .unwrap_or(0);
+        let signature = format!("{}:{mtime_ns}", meta.len());
+        let cache_key = format!("{}|{rel_path}", location.identity());
+        {
+            let cache = self
+                .untracked_stats_cache
+                .lock()
+                .unwrap_or_else(|p| p.into_inner());
+            if let Some((sig, ins)) = cache.get(&cache_key)
+                && sig == &signature
+            {
+                return *ins;
+            }
+        }
+        let Ok(bytes) = fs::read(&full) else {
+            return 0;
+        };
+        let insertions = if is_probably_binary(&bytes) {
+            0
+        } else {
+            count_text_lines(&bytes)
+        };
+        let mut cache = self
+            .untracked_stats_cache
+            .lock()
+            .unwrap_or_else(|p| p.into_inner());
+        if cache.len() > 2048 {
+            cache.clear();
+        }
+        cache.insert(cache_key, (signature, insertions));
+        insertions
+    }
+
+    fn read_merge_message(&self, location: &ProjectLocation) -> Option<String> {
+        let raw_path = exec_git(
+            location,
+            &[
+                "rev-parse",
+                "--path-format=absolute",
+                "--git-path",
+                "MERGE_MSG",
+            ],
+        )
+        .ok()?;
+        let trimmed_path = raw_path.trim();
+        if trimmed_path.is_empty() {
+            return None;
+        }
+        let meta = fs::metadata(trimmed_path).ok()?;
+        if meta.len() > MAX_MERGE_MESSAGE_BYTES as u64 {
+            return None;
+        }
+        let raw = fs::read_to_string(trimmed_path).ok()?;
+        let cleaned = strip_commit_message_comments(&raw);
+        (!cleaned.is_empty()).then_some(cleaned)
+    }
+
+    fn get_diff_internal(
+        &self,
+        location: &ProjectLocation,
+        file_path: Option<&str>,
+        staged: bool,
+        max_buffer: Option<usize>,
+    ) -> Result<String, String> {
+        let normalized_file = match file_path {
+            Some(fp) => Some(normalize_project_relative_path(fp)?),
+            None => None,
+        };
+        let mut args = vec!["diff"];
+        if staged {
+            args.push("--cached");
+        }
+        if let Some(ref fp) = normalized_file {
+            args.push("--");
+            args.push(fp.as_str());
+        }
+        let opts = GitExecOptions {
+            timeout: GIT_DIFF_TIMEOUT,
+            max_buffer: max_buffer.unwrap_or(MAX_GIT_STDOUT_BYTES),
+            ..GitExecOptions::default()
+        };
+        let mut diff = exec_git_opts(location, &args, &opts)?;
+        if let Some(ref fp) = normalized_file {
+            let is_combined = diff
+                .lines()
+                .any(|l| l.starts_with("diff --cc") || l.starts_with("diff --combined"));
+            if is_combined
+                && let Ok(head_diff) =
+                    exec_git_opts(location, &["diff", "HEAD", "--", fp.as_str()], &opts)
+                && !head_diff.trim().is_empty()
+            {
+                diff = head_diff;
+            }
+            if diff.trim().is_empty() {
+                let root = location.fs_path();
+                if resolve_contained_existing_path(Path::new(&root), fp).is_ok() {
+                    let no_index_opts = GitExecOptions {
+                        timeout: GIT_DIFF_TIMEOUT,
+                        max_buffer: max_buffer.unwrap_or(MAX_GIT_STDOUT_BYTES),
+                        allow_non_zero_with_stdout: true,
+                        accepted_exit_codes: &[1],
+                        ..GitExecOptions::default()
+                    };
+                    if let Ok(out) = exec_git_opts(
+                        location,
+                        &["diff", "--no-index", "--", "/dev/null", fp.as_str()],
+                        &no_index_opts,
+                    ) {
+                        diff = out;
+                    } else if max_buffer.is_some() {
+                        return exec_git_opts(
+                            location,
+                            &["diff", "--no-index", "--", "/dev/null", fp.as_str()],
+                            &no_index_opts,
+                        );
+                    }
+                }
+            }
+        }
+        Ok(diff)
+    }
+
+    fn handle_get_git_status(&self, payload: &Value) -> Result<Value, String> {
+        let location: ProjectLocation = parse_field(payload, "projectLocation")?;
+        let detail = payload
+            .get("detail")
+            .and_then(Value::as_str)
+            .unwrap_or("full");
+        let status = self.get_status_internal(&location, detail)?;
+        serde_json::to_value(status).map_err(|e| e.to_string())
+    }
+
+    fn handle_get_git_diff(&self, payload: &Value) -> Result<Value, String> {
+        let location: ProjectLocation = parse_field(payload, "projectLocation")?;
+        let file_path = payload.get("filePath").and_then(Value::as_str);
+        let staged = payload
+            .get("staged")
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
+        let diff = self.get_diff_internal(&location, file_path, staged, None)?;
+        Ok(json!({ "diff": diff }))
+    }
+
+    fn handle_get_git_diff_batch(&self, payload: &Value) -> Result<Value, String> {
+        let location: ProjectLocation = parse_field(payload, "projectLocation")?;
+        let untracked_paths: Vec<String> = payload
+            .get("untrackedPaths")
+            .and_then(Value::as_array)
+            .map(|arr| {
+                arr.iter()
+                    .filter_map(Value::as_str)
+                    .map(str::to_owned)
+                    .collect()
+            })
+            .unwrap_or_default();
+
+        let opts = GitExecOptions {
+            timeout: GIT_DIFF_TIMEOUT,
+            ..GitExecOptions::default()
+        };
+        let staged_raw = exec_git_opts(&location, &["diff", "--cached"], &opts).unwrap_or_default();
+        let unstaged_raw = exec_git_opts(&location, &["diff"], &opts).unwrap_or_default();
+
+        let staged = split_combined_diff(&staged_raw);
+        let mut unstaged = split_combined_diff(&unstaged_raw);
+        for file_path in untracked_paths {
+            if let Ok(diff) = self.get_diff_internal(&location, Some(&file_path), false, None)
+                && !diff.trim().is_empty()
+            {
+                unstaged.insert(file_path, diff);
+            }
+        }
+        Ok(json!({ "staged": staged, "unstaged": unstaged }))
+    }
+
+    fn handle_get_git_file_content(&self, payload: &Value) -> Result<Value, String> {
+        let location: ProjectLocation = parse_field(payload, "projectLocation")?;
+        let raw_path = required_str(payload, "filePath")?;
+        let file_path = normalize_project_relative_path(raw_path)?;
+        let staged = payload
+            .get("staged")
+            .and_then(Value::as_bool)
+            .ok_or_else(|| "staged is required".to_owned())?;
+        let opts = GitExecOptions {
+            timeout: GIT_DIFF_TIMEOUT,
+            ..GitExecOptions::default()
+        };
+        if staged {
+            let head_spec = format!("HEAD:{file_path}");
+            let idx_spec = format!(":{file_path}");
+            let old_content =
+                exec_git_opts(&location, &["show", &head_spec], &opts).unwrap_or_default();
+            let new_content =
+                exec_git_opts(&location, &["show", &idx_spec], &opts).unwrap_or_default();
+            return Ok(json!({ "oldContent": old_content, "newContent": new_content }));
+        }
+        let idx_spec = format!(":{file_path}");
+        let old_content = exec_git_opts(&location, &["show", &idx_spec], &opts).unwrap_or_default();
+        let root = location.fs_path();
+        let new_content = resolve_contained_existing_path(Path::new(&root), &file_path)
+            .ok()
+            .and_then(|p| fs::read_to_string(p).ok())
+            .unwrap_or_default();
+        Ok(json!({ "oldContent": old_content, "newContent": new_content }))
+    }
+
+    fn handle_git_stage(&self, payload: &Value) -> Result<Value, String> {
+        let location: ProjectLocation = parse_field(payload, "projectLocation")?;
+        let file_path = required_str(payload, "filePath")?;
+        exec_git(&location, &["add", "--", file_path])?;
+        Ok(Value::Null)
+    }
+
+    fn handle_git_stage_paths(&self, payload: &Value) -> Result<Value, String> {
+        let location: ProjectLocation = parse_field(payload, "projectLocation")?;
+        let arr = payload
+            .get("filePaths")
+            .and_then(Value::as_array)
+            .ok_or_else(|| "filePaths must be an array".to_owned())?;
+        if arr.is_empty() || arr.len() > 5_000 {
+            return Err("filePaths must have between 1 and 5000 entries".to_owned());
+        }
+        let mut input = String::new();
+        for item in arr {
+            let p = item
+                .as_str()
+                .filter(|s| !s.is_empty() && !s.contains('\0'))
+                .ok_or_else(|| "filePaths must contain non-empty NUL-free strings".to_owned())?;
+            input.push_str(":(literal)");
+            input.push_str(p);
+            input.push('\0');
+        }
+        let unstage = payload
+            .get("unstage")
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
+        let opts = GitExecOptions {
+            stdin_input: Some(&input),
+            ..GitExecOptions::default()
+        };
+        if unstage {
+            exec_git_opts(
+                &location,
+                &[
+                    "reset",
+                    "HEAD",
+                    "--pathspec-from-file=-",
+                    "--pathspec-file-nul",
+                ],
+                &opts,
+            )?;
+        } else {
+            exec_git_opts(
+                &location,
+                &["add", "--pathspec-from-file=-", "--pathspec-file-nul"],
+                &opts,
+            )?;
+        }
+        Ok(Value::Null)
+    }
+
+    fn handle_git_unstage(&self, payload: &Value) -> Result<Value, String> {
+        let location: ProjectLocation = parse_field(payload, "projectLocation")?;
+        let file_path = required_str(payload, "filePath")?;
+        exec_git(&location, &["reset", "HEAD", "--", file_path])?;
+        Ok(Value::Null)
+    }
+
+    fn handle_git_revert(&self, payload: &Value) -> Result<Value, String> {
+        let location: ProjectLocation = parse_field(payload, "projectLocation")?;
+        let file_path = required_str(payload, "filePath")?;
+        let status_out = exec_git(&location, &["status", "--porcelain=v2", "--", file_path])?;
+        let parsed = parse_status_porcelain_v2(&status_out);
+        let target_norm = to_forward_slash(file_path);
+        if let Some(entry) = parsed.unstaged.iter().find(|e| e.path == target_norm) {
+            if entry.status == "?" {
+                exec_git(&location, &["clean", "-f", "--", file_path])?;
+                return Ok(Value::Null);
+            }
+            if entry.status == "R"
+                && let Some(ref old_path) = entry.old_path
+            {
+                exec_git(&location, &["clean", "-f", "--", file_path])?;
+                exec_git(&location, &["checkout", "--", old_path])?;
+                return Ok(Value::Null);
+            }
+        }
+        exec_git(&location, &["checkout", "--", file_path])?;
+        Ok(Value::Null)
+    }
+
+    fn handle_git_stage_all(&self, payload: &Value) -> Result<Value, String> {
+        let location: ProjectLocation = parse_field(payload, "projectLocation")?;
+        exec_git(&location, &["add", "."])?;
+        Ok(Value::Null)
+    }
+
+    fn handle_git_unstage_all(&self, payload: &Value) -> Result<Value, String> {
+        let location: ProjectLocation = parse_field(payload, "projectLocation")?;
+        exec_git(&location, &["reset", "HEAD"])?;
+        Ok(Value::Null)
+    }
+
+    fn handle_git_revert_all(&self, payload: &Value) -> Result<Value, String> {
+        let location: ProjectLocation = parse_field(payload, "projectLocation")?;
+        exec_git(&location, &["checkout", "--", "."])?;
+        exec_git(&location, &["clean", "-fd"])?;
+        Ok(Value::Null)
+    }
+
+    fn handle_git_commit(&self, payload: &Value) -> Result<Value, String> {
+        let location: ProjectLocation = parse_field(payload, "projectLocation")?;
+        let message = required_str(payload, "message")?;
+        let add_all = payload
+            .get("addAll")
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
+        let reapply_stash = payload.get("reapplyStashCommit").and_then(Value::as_str);
+
+        if add_all {
+            exec_git(&location, &["add", "."])?;
+        }
+        let opts = GitExecOptions {
+            timeout: GIT_HOOK_TIMEOUT,
+            ..GitExecOptions::default()
+        };
+        let output = exec_git_opts(&location, &["commit", "-m", message], &opts)?;
+        let hash = extract_commit_hash_from_output(&output);
+
+        let mut obj = Map::new();
+        obj.insert("hash".to_owned(), json!(hash));
+        obj.insert("message".to_owned(), json!(message));
+
+        if let Some(stash_sha) = reapply_stash {
+            match self.reapply_pull_stash(&location, stash_sha) {
+                StashReapplyOutcome::Reapplied => {
+                    obj.insert("stashReapplied".to_owned(), json!(true));
+                }
+                StashReapplyOutcome::Conflict(files) => {
+                    obj.insert("reapplyConflicting".to_owned(), json!(true));
+                    obj.insert("stashPreserved".to_owned(), json!(true));
+                    obj.insert("conflictFiles".to_owned(), json!(files));
+                }
+                StashReapplyOutcome::Missing | StashReapplyOutcome::Failed => {
+                    obj.insert("stashPreserved".to_owned(), json!(true));
+                }
+            }
+        }
+
+        Ok(Value::Object(obj))
+    }
+
+    fn handle_git_init(&self, payload: &Value) -> Result<Value, String> {
+        let location: ProjectLocation = parse_field(payload, "projectLocation")?;
+        exec_git(&location, &["init"])?;
+        Ok(Value::Null)
+    }
+
+    fn handle_git_add_remote(&self, payload: &Value) -> Result<Value, String> {
+        let location: ProjectLocation = parse_field(payload, "projectLocation")?;
+        let remote = required_str(payload, "remote")?;
+        let url = required_str(payload, "url")?;
+        let opts = GitExecOptions {
+            timeout: GIT_STATUS_TIMEOUT,
+            ..GitExecOptions::default()
+        };
+        exec_git_opts(&location, &["remote", "add", remote, url], &opts)?;
+        Ok(Value::Null)
+    }
+
+    fn handle_git_get_range_diff(&self, payload: &Value) -> Result<Value, String> {
+        let location: ProjectLocation = parse_field(payload, "projectLocation")?;
+        let commit = payload.get("commit").and_then(Value::as_str);
+        let base = payload.get("base").and_then(Value::as_str);
+        let head = payload.get("head").and_then(Value::as_str);
+        if commit.is_some() == base.is_some() || (commit.is_some() && head.is_some()) {
+            return Err("Specify either commit or base (with optional head).".to_owned());
+        }
+        if let Some(c) = commit
+            && !is_valid_git_revision(c)
+        {
+            return Err("Invalid commit revision.".to_owned());
+        }
+        if let Some(b) = base
+            && !is_valid_git_revision(b)
+        {
+            return Err("Invalid base revision.".to_owned());
+        }
+        if let Some(h) = head
+            && !is_valid_git_revision(h)
+        {
+            return Err("Invalid head revision.".to_owned());
+        }
+        let merge_base = payload
+            .get("mergeBase")
+            .and_then(Value::as_bool)
+            .unwrap_or(true);
+        let format = payload
+            .get("format")
+            .and_then(Value::as_str)
+            .unwrap_or("patch");
+        let file_paths: Vec<String> = payload
+            .get("filePaths")
+            .and_then(Value::as_array)
+            .map(|arr| {
+                arr.iter()
+                    .filter_map(Value::as_str)
+                    .map(|p| format!(":(literal){p}"))
+                    .collect()
+            })
+            .unwrap_or_default();
+
+        let mut args: Vec<&str> = Vec::new();
+        if let Some(c) = commit {
+            args.extend(["show", "--format=", c]);
+        } else if let Some(b) = base {
+            args.push("diff");
+            if merge_base && head.is_some() {
+                args.push("--merge-base");
+            }
+            args.push(b);
+            if let Some(h) = head {
+                args.push(h);
+            }
+        }
+        if format == "stat" {
+            args.push("--stat");
+        } else if format == "names" {
+            args.push("--name-only");
+        }
+        args.extend(["--no-color", "--no-ext-diff", "--no-textconv", "--"]);
+        for fp in &file_paths {
+            args.push(fp.as_str());
+        }
+        let diff = exec_git(&location, &args)?;
+        Ok(json!({ "diff": diff }))
+    }
+
+    fn handle_git_get_log(&self, payload: &Value) -> Result<Value, String> {
+        let location: ProjectLocation = parse_field(payload, "projectLocation")?;
+        let base = payload.get("base").and_then(Value::as_str);
+        let head = payload.get("head").and_then(Value::as_str);
+        if let Some(b) = base
+            && !is_valid_git_revision(b)
+        {
+            return Err("Invalid base revision.".to_owned());
+        }
+        if let Some(h) = head
+            && !is_valid_git_revision(h)
+        {
+            return Err("Invalid head revision.".to_owned());
+        }
+        let max_count = payload
+            .get("maxCount")
+            .and_then(Value::as_u64)
+            .unwrap_or(20)
+            .clamp(1, 200);
+        let include_body = payload
+            .get("includeBody")
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
+        let file_paths: Vec<String> = payload
+            .get("filePaths")
+            .and_then(Value::as_array)
+            .map(|arr| {
+                arr.iter()
+                    .filter_map(Value::as_str)
+                    .map(|p| format!(":(literal){p}"))
+                    .collect()
+            })
+            .unwrap_or_default();
+
+        let max_arg = format!("--max-count={max_count}");
+        let fmt_arg = if include_body {
+            "--format=%H%x00%P%x00%an%x00%aI%x00%s%x00%b"
+        } else {
+            "--format=%H%x00%P%x00%an%x00%aI%x00%s%x00"
+        };
+        let exclude_base = base.map(|b| format!("^{b}"));
+
+        let mut args = vec![
+            "log",
+            "-z",
+            "--no-show-signature",
+            "--no-color",
+            &max_arg,
+            fmt_arg,
+            head.unwrap_or("HEAD"),
+        ];
+        if let Some(ref eb) = exclude_base {
+            args.push(eb.as_str());
+        }
+        args.push("--");
+        for fp in &file_paths {
+            args.push(fp.as_str());
+        }
+
+        let output = exec_git(&location, &args)?;
+        let fields: Vec<&str> = output.split('\0').collect();
+        let mut commits = Vec::new();
+        let mut i = 0usize;
+        while i + 5 < fields.len() {
+            let hash = fields[i];
+            let parents_raw = fields[i + 1];
+            let author_name = fields[i + 2];
+            let author_date = fields[i + 3];
+            let subject = fields[i + 4];
+            let body = fields[i + 5];
+            let parents: Vec<&str> = if parents_raw.is_empty() {
+                Vec::new()
+            } else {
+                parents_raw.split(' ').collect()
+            };
+            let mut commit_obj = json!({
+                "hash": hash,
+                "parents": parents,
+                "authorName": author_name,
+                "authorDate": author_date,
+                "subject": subject,
+            });
+            if include_body && let Some(map) = commit_obj.as_object_mut() {
+                map.insert("body".to_owned(), json!(body));
+            }
+            commits.push(commit_obj);
+            i += 6;
+        }
+        Ok(json!({ "commits": commits }))
+    }
+
+    fn list_branches_internal(
+        &self,
+        location: &ProjectLocation,
+        include_remote: bool,
+    ) -> Result<GitBranchListResult, String> {
+        let mut args = vec![
+            "branch",
+            "--format=%(refname)\t%(objectname)\t%(HEAD)\t%(symref)",
+            "--sort=-HEAD",
+        ];
+        if include_remote {
+            args.push("-a");
+        }
+        let output = exec_git(location, &args)?;
+        Ok(parse_branch_list_output(&output))
+    }
+
+    fn handle_git_list_branches(&self, payload: &Value) -> Result<Value, String> {
+        let location: ProjectLocation = parse_field(payload, "projectLocation")?;
+        let include_remote = payload
+            .get("includeRemote")
+            .and_then(Value::as_bool)
+            .unwrap_or(true);
+        let result = self.list_branches_internal(&location, include_remote)?;
+        serde_json::to_value(result).map_err(|e| e.to_string())
+    }
+
+    fn fetch_internal(
+        &self,
+        location: &ProjectLocation,
+        remote: &str,
+        prune: bool,
+    ) -> Result<(), String> {
+        let remotes_out = match exec_git_detailed(
+            location,
+            &["remote"],
+            &GitExecOptions {
+                timeout: GIT_STATUS_TIMEOUT,
+                ..GitExecOptions::default()
+            },
+        ) {
+            Ok(out) => out,
+            Err(err) if is_non_repo_error(location, &err) => return Ok(()),
+            Err(err) => {
+                self.record_fetch_problem(location, remote, &err.message);
+                return Err(err.message);
+            }
+        };
+        if !remotes_out.lines().any(|l| l.trim() == remote) {
+            return Ok(());
+        }
+        let mut args = vec!["fetch", "--no-auto-gc", remote];
+        if prune {
+            args.push("--prune");
+        }
+        let opts = GitExecOptions {
+            timeout: GIT_NETWORK_TIMEOUT,
+            ..GitExecOptions::default()
+        };
+        if let Err(err) = exec_git_opts(location, &args, &opts) {
+            self.record_fetch_problem(location, remote, &err);
+            return Err(err);
+        }
+        self.clear_fetch_problem(location);
+        Ok(())
+    }
+
+    fn handle_git_fetch(&self, payload: &Value) -> Result<Value, String> {
+        let location: ProjectLocation = parse_field(payload, "projectLocation")?;
+        let remote = payload
+            .get("remote")
+            .and_then(Value::as_str)
+            .unwrap_or("origin");
+        let prune = payload
+            .get("prune")
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
+        self.fetch_internal(&location, remote, prune)?;
+        Ok(Value::Null)
+    }
+
+    fn handle_git_reconcile_tracking_ref(&self, payload: &Value) -> Result<Value, String> {
+        let location: ProjectLocation = parse_field(payload, "projectLocation")?;
+        let mode = required_str(payload, "mode")?;
+        let branch = required_str(payload, "branch")?;
+        let remote = required_str(payload, "remote")?;
+
+        if mode == "pull-request" {
+            let is_cross = payload
+                .get("pr")
+                .and_then(|pr| pr.get("isCrossRepository"))
+                .and_then(Value::as_bool)
+                .unwrap_or(true);
+            if is_cross {
+                return Ok(json!({ "changed": false, "reason": "cross-repository" }));
+            }
+            let head_sha = payload
+                .get("pr")
+                .and_then(|pr| pr.get("headSha"))
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .to_lowercase();
+            let pr_state = payload
+                .get("pr")
+                .and_then(|pr| pr.get("state"))
+                .and_then(Value::as_str)
+                .unwrap_or("");
+            if !is_valid_git_branch_name(branch)
+                || !is_valid_git_branch_name(remote)
+                || !is_full_commit_oid(&head_sha)
+            {
+                return Ok(json!({ "changed": false, "reason": "error" }));
+            }
+            if !self.upstream_matches(&location, branch, remote) {
+                return Ok(json!({ "changed": false, "reason": "upstream-mismatch" }));
+            }
+            let expected_host = payload
+                .get("repository")
+                .and_then(|r| r.get("host"))
+                .and_then(Value::as_str)
+                .unwrap_or("");
+            let expected_repo = payload
+                .get("repository")
+                .and_then(|r| r.get("repository"))
+                .and_then(Value::as_str)
+                .unwrap_or("");
+            let Ok(remote_url) = exec_git(&location, &["remote", "get-url", remote]) else {
+                return Ok(json!({ "changed": false, "reason": "repository-mismatch" }));
+            };
+            let Some(remote_info) = parse_remote_url(remote_url.trim()) else {
+                return Ok(json!({ "changed": false, "reason": "repository-mismatch" }));
+            };
+            if !remote_info.url.starts_with("http://") && !remote_info.url.starts_with("https://") {
+                return Ok(json!({ "changed": false, "reason": "repository-mismatch" }));
+            }
+            let actual_repo = format!("{}/{}", remote_info.owner, remote_info.repo);
+            let actual_host = parse_forge_remote(&remote_info.url)
+                .map(|f| f.host)
+                .unwrap_or_default();
+            if !same_repository_identity(&actual_host, &actual_repo, expected_host, expected_repo) {
+                return Ok(json!({ "changed": false, "reason": "repository-mismatch" }));
+            }
+
+            if pr_state != "open" && pr_state != "draft" {
+                return Ok(json!({ "changed": false, "reason": "head-unknown" }));
+            }
+            let tracking_ref = format!("refs/remotes/{remote}/{branch}");
+            let tracking_sha = self.read_ref(&location, &tracking_ref);
+            return Ok(self.reconcile_fast_forward(
+                &location,
+                &tracking_ref,
+                tracking_sha.as_deref(),
+                &head_sha,
+                "poracode: reconcile tracking ref from PR",
+            ));
+        }
+
+        if mode == "branch-head" {
+            if !is_valid_git_branch_name(branch) || !is_valid_git_branch_name(remote) {
+                return Ok(json!({ "changed": false, "reason": "error" }));
+            }
+            if !self.upstream_matches(&location, branch, remote) {
+                return Ok(json!({ "changed": false, "reason": "upstream-mismatch" }));
+            }
+            return Ok(json!({ "changed": false, "reason": "head-unknown" }));
+        }
+
+        Err(format!("Unsupported reconcile mode: {mode}"))
+    }
+
+    fn upstream_matches(&self, location: &ProjectLocation, branch: &str, remote: &str) -> bool {
+        let r_key = format!("branch.{branch}.remote");
+        let m_key = format!("branch.{branch}.merge");
+        let cfg_remote = exec_git_accepted(location, &["config", "--get", &r_key], &[1])
+            .unwrap_or_default()
+            .trim()
+            .to_owned();
+        let cfg_merge = exec_git_accepted(location, &["config", "--get", &m_key], &[1])
+            .unwrap_or_default()
+            .trim()
+            .to_owned();
+        cfg_remote == remote && cfg_merge == format!("refs/heads/{branch}")
+    }
+
+    fn read_ref(&self, location: &ProjectLocation, rev: &str) -> Option<String> {
+        let out =
+            exec_git_accepted(location, &["rev-parse", "--verify", "--quiet", rev], &[1]).ok()?;
+        let trimmed = out.trim().to_lowercase();
+        (!trimmed.is_empty()).then_some(trimmed)
+    }
+
+    fn reconcile_fast_forward(
+        &self,
+        location: &ProjectLocation,
+        tracking_ref: &str,
+        tracking_sha: Option<&str>,
+        sha: &str,
+        reflog_msg: &str,
+    ) -> Value {
+        if tracking_sha == Some(sha) {
+            return json!({ "changed": false, "reason": "up-to-date" });
+        }
+        let commit_rev = format!("{sha}^{{commit}}");
+        if self.read_ref(location, &commit_rev).is_none() {
+            return json!({ "changed": false, "reason": "commit-missing" });
+        }
+        if let Some(prev) = tracking_sha {
+            let is_anc = prev == sha
+                || exec_git_accepted(location, &["merge-base", prev, sha], &[1])
+                    .map(|out| out.trim().eq_ignore_ascii_case(prev))
+                    .unwrap_or(false);
+            if !is_anc {
+                return json!({ "changed": false, "reason": "not-fast-forward" });
+            }
+        }
+        let zero = "0".repeat(sha.len());
+        let old_val = tracking_sha.unwrap_or(&zero);
+        if exec_git(
+            location,
+            &["update-ref", "-m", reflog_msg, tracking_ref, sha, old_val],
+        )
+        .is_err()
+        {
+            return json!({ "changed": false, "reason": "error" });
+        }
+        json!({
+            "changed": true,
+            "action": "fast-forwarded",
+            "trackingRef": tracking_ref,
+            "from": tracking_sha,
+            "to": sha,
+        })
+    }
+
+    fn handle_git_delete_branch(&self, payload: &Value) -> Result<Value, String> {
+        let location: ProjectLocation = parse_field(payload, "projectLocation")?;
+        let branch = required_str(payload, "branch")?;
+        let force = payload
+            .get("force")
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
+        let remote = payload.get("remote").and_then(Value::as_str);
+        let expected_owner_token = payload.get("expectedOwnerToken").and_then(Value::as_str);
+
+        if let Some(remote_name) = remote {
+            let opts = GitExecOptions {
+                timeout: GIT_NETWORK_TIMEOUT,
+                ..GitExecOptions::default()
+            };
+            exec_git_opts(&location, &["push", remote_name, "--delete", branch], &opts)?;
+            let remote_ref = format!("refs/remotes/{remote_name}/{branch}");
+            let _ = exec_git(&location, &["update-ref", "-d", &remote_ref]);
+            return Ok(Value::Null);
+        }
+
+        if let Some(token) = expected_owner_token {
+            self.assert_worktree_owner(&location, branch, token)?;
+            if !self.branch_exists(&location, branch)? {
+                self.clear_worktree_branch_metadata(&location, branch);
+                return Ok(Value::Null);
+            }
+        }
+        self.delete_branch_with_prune_retry(&location, branch, force)?;
+        Ok(Value::Null)
+    }
+
+    fn handle_git_switch_branch(&self, payload: &Value) -> Result<Value, String> {
+        let location: ProjectLocation = parse_field(payload, "projectLocation")?;
+        let branch = required_str(payload, "branch")?;
+        let create_new = payload
+            .get("createNew")
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
+        if create_new {
+            exec_git(&location, &["switch", "-c", branch])?;
+        } else {
+            exec_git(&location, &["switch", branch])?;
+        }
+        let status_out = exec_git_opts(
+            &location,
+            &["status", "--porcelain=v2", "-b"],
+            &GitExecOptions {
+                timeout: GIT_STATUS_TIMEOUT,
+                ..GitExecOptions::default()
+            },
+        )?;
+        let parsed = parse_status_porcelain_v2(&status_out);
+        Ok(json!({
+            "branch": branch,
+            "created": create_new,
+            "tracking": parsed.tracking,
+            "ahead": parsed.ahead,
+            "behind": parsed.behind,
+        }))
+    }
+
+    fn pull_internal(
+        &self,
+        location: &ProjectLocation,
+        remote: &str,
+        rebase: bool,
+        preserve_local_changes: bool,
+    ) -> Result<(), String> {
+        let opts = GitExecOptions {
+            timeout: GIT_NETWORK_TIMEOUT,
+            ..GitExecOptions::default()
+        };
+        let mode_flag = if rebase { "--rebase" } else { "--no-rebase" };
+        if !preserve_local_changes {
+            exec_git_opts(location, &["pull", mode_flag, remote], &opts)?;
+            return Ok(());
+        }
+        let msg = format!("Poracode: before pull from {remote}");
+        let stash_sha = self.push_transfer_stash(location, &msg)?;
+        if let Err(err) = exec_git_opts(location, &["pull", mode_flag, remote], &opts) {
+            if stash_sha.is_some() {
+                return Err(format!("{err}\nYour local changes remain safely stashed."));
+            }
+            return Err(err);
+        }
+        if let Some(sha) = stash_sha {
+            if !self.apply_stash_into(location, &sha) {
+                return Err(
+                    "Re-applying local changes produced conflicts. Your local changes remain safely stashed."
+                        .to_owned(),
+                );
+            }
+            self.drop_stash_by_sha(location, &sha);
+        }
+        Ok(())
+    }
+
+    fn push_internal(
+        &self,
+        location: &ProjectLocation,
+        remote: &str,
+        branch: Option<&str>,
+        set_upstream: bool,
+    ) -> Result<(), String> {
+        let mut owned_branch = branch.map(str::to_owned);
+        if set_upstream && owned_branch.is_none() {
+            owned_branch = self.get_current_branch(location);
+        }
+        let mut args = vec!["push"];
+        if set_upstream {
+            args.push("--set-upstream");
+        }
+        args.push(remote);
+        if let Some(ref b) = owned_branch {
+            args.push(b.as_str());
+        }
+        exec_git_opts(
+            location,
+            &args,
+            &GitExecOptions {
+                timeout: GIT_NETWORK_TIMEOUT,
+                ..GitExecOptions::default()
+            },
+        )?;
+        Ok(())
+    }
+
+    fn handle_git_pull(&self, payload: &Value, rebase: bool) -> Result<Value, String> {
+        let location: ProjectLocation = parse_field(payload, "projectLocation")?;
+        let remote = payload
+            .get("remote")
+            .and_then(Value::as_str)
+            .unwrap_or("origin");
+        let preserve = payload
+            .get("preserveLocalChanges")
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
+        self.pull_internal(&location, remote, rebase, preserve)?;
+        Ok(Value::Null)
+    }
+
+    fn handle_git_push(&self, payload: &Value) -> Result<Value, String> {
+        let location: ProjectLocation = parse_field(payload, "projectLocation")?;
+        let remote = payload
+            .get("remote")
+            .and_then(Value::as_str)
+            .unwrap_or("origin");
+        let branch = payload.get("branch").and_then(Value::as_str);
+        let set_upstream = payload
+            .get("setUpstream")
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
+        self.push_internal(&location, remote, branch, set_upstream)?;
+        Ok(Value::Null)
+    }
+
+    fn handle_git_sync(&self, payload: &Value, rebase: bool) -> Result<Value, String> {
+        let location: ProjectLocation = parse_field(payload, "projectLocation")?;
+        let remote = payload
+            .get("remote")
+            .and_then(Value::as_str)
+            .unwrap_or("origin");
+        self.fetch_internal(&location, remote, false)?;
+        let status = self.get_status_internal(&location, "full")?;
+        let mut pulled = false;
+        let mut pushed = false;
+        if status.behind > 0 {
+            self.pull_internal(&location, remote, rebase, false)?;
+            pulled = true;
+        }
+        let after_pull = if pulled {
+            self.get_status_internal(&location, "full")?
+        } else {
+            status
+        };
+        if after_pull.ahead > 0 {
+            self.push_internal(&location, remote, None, false)?;
+            pushed = true;
+        }
+        Ok(json!({ "pulled": pulled, "pushed": pushed }))
+    }
+
+    fn reapply_pull_stash(
+        &self,
+        location: &ProjectLocation,
+        stash_commit: &str,
+    ) -> StashReapplyOutcome {
+        let Ok(list) = exec_git(location, &["stash", "list", "--format=%H"]) else {
+            return StashReapplyOutcome::Failed;
+        };
+        let target_lower = stash_commit.to_lowercase();
+        let Some(index) = list
+            .lines()
+            .position(|line| line.trim().to_lowercase() == target_lower)
+        else {
+            return StashReapplyOutcome::Missing;
+        };
+        let stash_ref = format!("stash@{{{index}}}");
+        let opts = GitExecOptions {
+            timeout: GIT_HOOK_TIMEOUT,
+            ..GitExecOptions::default()
+        };
+        match exec_git_detailed(location, &["stash", "pop", &stash_ref], &opts) {
+            Ok(_) => StashReapplyOutcome::Reapplied,
+            Err(err) => {
+                let detail = format!("{}\n{}", err.message, err.stdout);
+                if detail.contains("CONFLICT") || detail.contains("Merge conflict") {
+                    StashReapplyOutcome::Conflict(extract_conflict_files(&detail))
+                } else {
+                    StashReapplyOutcome::Failed
+                }
+            }
+        }
+    }
+
+    fn handle_git_merge_to_source(&self, payload: &Value) -> Result<Value, String> {
+        let repo_location: ProjectLocation = parse_field(payload, "projectLocation")?;
+        let worktree_location: ProjectLocation = parse_field(payload, "worktreeLocation")?;
+        let worktree_branch = required_str(payload, "worktreeBranch")?;
+        let source_branch = required_str(payload, "sourceBranch")?;
+        let expected_commit = payload
+            .get("expectedWorktreeCommit")
+            .and_then(Value::as_str);
+
+        let merge_target_owned = expected_commit
+            .map(str::to_lowercase)
+            .unwrap_or_else(|| worktree_branch.to_owned());
+
+        if let Some(expected) = expected_commit {
+            self.validate_expected_worktree_commit(&worktree_location, worktree_branch, expected)?;
+        }
+
+        let source_ref = format!("refs/heads/{source_branch}^{{commit}}");
+        let target_ref = format!("{merge_target_owned}^{{commit}}");
+        let source_tip = exec_git(&repo_location, &["rev-parse", "--verify", &source_ref])
+            .ok()
+            .map(|s| s.trim().to_owned());
+        let worktree_tip = exec_git(&repo_location, &["rev-parse", "--verify", &target_ref])
+            .ok()
+            .map(|s| s.trim().to_owned());
+
+        let can_ff = match (&source_tip, &worktree_tip) {
+            (Some(st), Some(wt)) => {
+                exec_git(&repo_location, &["merge-base", "--is-ancestor", st, wt]).is_ok()
+            }
+            _ => false,
+        };
+
+        if can_ff {
+            if let Some(source_loc) =
+                self.find_worktree_for_branch(&repo_location, source_branch)?
+            {
+                self.ensure_worktree_clean_for_merge(&source_loc, source_branch)?;
+                exec_git(&source_loc, &["merge", "--ff-only", &merge_target_owned])?;
+                let new_commit = exec_git(&source_loc, &["rev-parse", "HEAD"])?
+                    .trim()
+                    .to_owned();
+                return Ok(json!({
+                    "merged": true,
+                    "fastForward": true,
+                    "newSourceCommit": new_commit,
+                }));
+            }
+            let (Some(st), Some(wt)) = (source_tip, worktree_tip) else {
+                return Err("Failed to resolve branch tips for fast-forward merge.".to_owned());
+            };
+            let ref_name = format!("refs/heads/{source_branch}");
+            exec_git(&repo_location, &["update-ref", &ref_name, &wt, &st])?;
+            return Ok(json!({
+                "merged": true,
+                "fastForward": true,
+                "newSourceCommit": wt,
+            }));
+        }
+
+        if let Some(source_loc) = self.find_worktree_for_branch(&repo_location, source_branch)? {
+            if let Err(err) = self.ensure_worktree_clean_for_merge(&source_loc, source_branch) {
+                return Ok(json!({
+                    "merged": false,
+                    "fastForward": false,
+                    "newSourceCommit": "",
+                    "error": err,
+                }));
+            }
+            return Ok(self.merge_branch_into_source_location(&source_loc, &merge_target_owned));
+        }
+
+        let temp_name = format!(
+            "_merge-temp-{}",
+            SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .map(|d| d.as_millis())
+                .unwrap_or(0)
+        );
+        let temp_path =
+            compute_default_worktree_path(&self.base_dir, &repo_location, &temp_name, None, false);
+        if let Some(parent) = Path::new(&temp_path).parent() {
+            let _ = fs::create_dir_all(parent);
+        }
+        let outcome = match exec_git(
+            &repo_location,
+            &["worktree", "add", &temp_path, source_branch],
+        ) {
+            Ok(_) => {
+                let temp_loc = repo_location.with_worktree_path(&temp_path);
+                self.merge_branch_into_source_location(&temp_loc, &merge_target_owned)
+            }
+            Err(err) => json!({
+                "merged": false,
+                "fastForward": false,
+                "newSourceCommit": "",
+                "error": err,
+            }),
+        };
+        let _ = exec_git(
+            &repo_location,
+            &["worktree", "remove", "--force", &temp_path],
+        );
+        Ok(outcome)
+    }
+
+    fn merge_branch_into_source_location(
+        &self,
+        location: &ProjectLocation,
+        merge_target: &str,
+    ) -> Value {
+        let opts = GitExecOptions {
+            timeout: GIT_HOOK_TIMEOUT,
+            ..GitExecOptions::default()
+        };
+        match exec_git_detailed(
+            location,
+            &["merge", merge_target, "--no-edit", "--no-ff"],
+            &opts,
+        ) {
+            Ok(_) => {
+                let new_commit = exec_git(location, &["rev-parse", "HEAD"])
+                    .map(|s| s.trim().to_owned())
+                    .unwrap_or_default();
+                json!({
+                    "merged": true,
+                    "fastForward": false,
+                    "newSourceCommit": new_commit,
+                })
+            }
+            Err(err) => {
+                let detail = format!("{}\n{}", err.message, err.stdout);
+                if detail.contains("CONFLICT") || detail.contains("Merge conflict") {
+                    let _ = exec_git(location, &["merge", "--abort"]);
+                    return json!({
+                        "merged": false,
+                        "fastForward": false,
+                        "newSourceCommit": "",
+                        "error": "Merge conflicts occurred.",
+                        "conflictFiles": extract_conflict_files(&detail),
+                    });
+                }
+                json!({
+                    "merged": false,
+                    "fastForward": false,
+                    "newSourceCommit": "",
+                    "error": err.message,
+                })
+            }
+        }
+    }
+
+    fn find_worktree_for_branch(
+        &self,
+        repo_location: &ProjectLocation,
+        branch: &str,
+    ) -> Result<Option<ProjectLocation>, String> {
+        let raw = exec_git(repo_location, &["worktree", "list", "--porcelain"])?;
+        let worktrees = parse_worktree_list_output(&raw, repo_location);
+        Ok(worktrees
+            .into_iter()
+            .find(|wt| wt.branch == branch)
+            .map(|wt| repo_location.with_worktree_path(&wt.path)))
+    }
+
+    fn ensure_worktree_clean_for_merge(
+        &self,
+        location: &ProjectLocation,
+        source_branch: &str,
+    ) -> Result<(), String> {
+        let current = self.get_current_branch(location).unwrap_or_default();
+        if current != source_branch {
+            return Err(format!(
+                "Expected source branch '{source_branch}', found '{}'.",
+                if current.is_empty() {
+                    "detached HEAD"
+                } else {
+                    &current
+                }
+            ));
+        }
+        if self.has_local_changes(location)? {
+            return Err(format!(
+                "Source branch '{source_branch}' at {} has uncommitted changes.",
+                location.fs_path()
+            ));
+        }
+        Ok(())
+    }
+
+    fn validate_expected_worktree_commit(
+        &self,
+        worktree_location: &ProjectLocation,
+        worktree_branch: &str,
+        expected_commit: &str,
+    ) -> Result<(), String> {
+        if self.has_local_changes(worktree_location)? {
+            return Err(format!(
+                "Worktree at {} has uncommitted changes.",
+                worktree_location.fs_path()
+            ));
+        }
+        let current = self
+            .get_current_branch(worktree_location)
+            .unwrap_or_default();
+        if current != worktree_branch {
+            return Err(format!(
+                "Expected worktree branch '{worktree_branch}', found '{}'.",
+                if current.is_empty() {
+                    "detached HEAD"
+                } else {
+                    &current
+                }
+            ));
+        }
+        let expected = expected_commit.to_lowercase();
+        let head_commit = exec_git(
+            worktree_location,
+            &["rev-parse", "--verify", "HEAD^{commit}"],
+        )?
+        .trim()
+        .to_lowercase();
+        if head_commit != expected {
+            return Err(format!(
+                "Expected worktree HEAD {expected}, found {head_commit}."
+            ));
+        }
+        let branch_ref = format!("refs/heads/{worktree_branch}^{{commit}}");
+        let branch_commit = exec_git(worktree_location, &["rev-parse", "--verify", &branch_ref])?
+            .trim()
+            .to_lowercase();
+        if branch_commit != expected {
+            return Err(format!(
+                "Expected branch {worktree_branch} at {expected}, found {branch_commit}."
+            ));
+        }
+        Ok(())
+    }
+
+    fn handle_git_pull_from_source(&self, payload: &Value) -> Result<Value, String> {
+        let worktree_location: ProjectLocation = parse_field(payload, "worktreeLocation")?;
+        let source_branch = required_str(payload, "sourceBranch")?;
+        let preserve = payload
+            .get("preserveLocalChanges")
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
+
+        if self.has_local_changes(&worktree_location)? {
+            if !preserve {
+                return Ok(json!({
+                    "merged": false,
+                    "fastForward": false,
+                    "needsStash": true,
+                    "error": format!("Local changes would be overwritten by pulling from {source_branch}."),
+                }));
+            }
+            let msg = format!("Poracode: before pull from {source_branch}");
+            exec_git(&worktree_location, &["stash", "push", "-u", "-m", &msg])?;
+            let stash_commit = exec_git(&worktree_location, &["rev-parse", "refs/stash"])?
+                .trim()
+                .to_lowercase();
+            let res = self.pull_from_source_clean(&worktree_location, source_branch);
+            let merged = res.get("merged").and_then(Value::as_bool).unwrap_or(false);
+            if !merged {
+                let mut out = res;
+                if let Some(map) = out.as_object_mut() {
+                    map.insert("stashPreserved".to_owned(), json!(true));
+                    map.insert("stashCommit".to_owned(), json!(stash_commit));
+                    if !map.contains_key("error") {
+                        map.insert(
+                            "error".to_owned(),
+                            json!("Your local changes remain safely stashed."),
+                        );
+                    }
+                }
+                return Ok(out);
+            }
+            let opts = GitExecOptions {
+                timeout: GIT_HOOK_TIMEOUT,
+                ..GitExecOptions::default()
+            };
+            if let Err(err) = exec_git_detailed(&worktree_location, &["stash", "pop"], &opts) {
+                let detail = format!("{}\n{}", err.message, err.stdout);
+                return Ok(json!({
+                    "merged": false,
+                    "fastForward": res.get("fastForward").and_then(Value::as_bool).unwrap_or(false),
+                    "conflicting": true,
+                    "reapplyConflicting": true,
+                    "stashPreserved": true,
+                    "stashCommit": stash_commit,
+                    "error": "Re-applying local changes produced conflicts.",
+                    "conflictFiles": extract_conflict_files(&detail),
+                }));
+            }
+            return Ok(res);
+        }
+
+        Ok(self.pull_from_source_clean(&worktree_location, source_branch))
+    }
+
+    fn pull_from_source_clean(&self, location: &ProjectLocation, source_branch: &str) -> Value {
+        let _ = self.fetch_internal(location, "origin", true);
+        let source_ref = self.resolve_source_ref(location, source_branch);
+        let can_ff = exec_git(
+            location,
+            &["merge-base", "--is-ancestor", "HEAD", &source_ref],
+        )
+        .is_ok();
+        if can_ff {
+            return match exec_git(location, &["merge", "--ff-only", &source_ref]) {
+                Ok(_) => json!({ "merged": true, "fastForward": true }),
+                Err(err) => json!({ "merged": false, "fastForward": false, "error": err }),
+            };
+        }
+        let opts = GitExecOptions {
+            timeout: GIT_HOOK_TIMEOUT,
+            ..GitExecOptions::default()
+        };
+        match exec_git_detailed(
+            location,
+            &["merge", &source_ref, "--no-ff", "--no-edit"],
+            &opts,
+        ) {
+            Ok(_) => json!({ "merged": true, "fastForward": false }),
+            Err(err) => {
+                let detail = format!("{}\n{}", err.message, err.stdout);
+                if detail.contains("CONFLICT") || detail.contains("Merge conflict") {
+                    json!({
+                        "merged": false,
+                        "fastForward": false,
+                        "conflicting": true,
+                        "error": "Merge conflicts occurred.",
+                        "conflictFiles": extract_conflict_files(&detail),
+                    })
+                } else {
+                    json!({
+                        "merged": false,
+                        "fastForward": false,
+                        "error": err.message,
+                    })
+                }
+            }
+        }
+    }
+
+    fn handle_git_abort_merge(&self, payload: &Value) -> Result<Value, String> {
+        let location: ProjectLocation = parse_field(payload, "worktreeLocation")?;
+        let reapply_stash = payload.get("reapplyStashCommit").and_then(Value::as_str);
+        exec_git(&location, &["merge", "--abort"])?;
+        let mut out = Map::new();
+        if let Some(stash_sha) = reapply_stash {
+            match self.reapply_pull_stash(&location, stash_sha) {
+                StashReapplyOutcome::Reapplied => {
+                    out.insert("stashReapplied".to_owned(), json!(true));
+                }
+                _ => {
+                    out.insert("stashPreserved".to_owned(), json!(true));
+                }
+            }
+        }
+        Ok(Value::Object(out))
+    }
+
+    fn handle_git_finish_merge(&self, payload: &Value) -> Result<Value, String> {
+        let location: ProjectLocation = parse_field(payload, "worktreeLocation")?;
+        let reapply_stash = payload.get("reapplyStashCommit").and_then(Value::as_str);
+        let opts = GitExecOptions {
+            timeout: GIT_HOOK_TIMEOUT,
+            ..GitExecOptions::default()
+        };
+        if let Err(err) = exec_git_opts(&location, &["commit", "--no-edit"], &opts) {
+            return Ok(json!({ "success": false, "error": err }));
+        }
+        let mut out = Map::new();
+        out.insert("success".to_owned(), json!(true));
+        if let Some(stash_sha) = reapply_stash {
+            match self.reapply_pull_stash(&location, stash_sha) {
+                StashReapplyOutcome::Reapplied => {
+                    out.insert("stashReapplied".to_owned(), json!(true));
+                }
+                StashReapplyOutcome::Conflict(files) => {
+                    out.insert("reapplyConflicting".to_owned(), json!(true));
+                    out.insert("stashPreserved".to_owned(), json!(true));
+                    out.insert("conflictFiles".to_owned(), json!(files));
+                }
+                StashReapplyOutcome::Missing | StashReapplyOutcome::Failed => {
+                    out.insert("stashPreserved".to_owned(), json!(true));
+                }
+            }
+        }
+        Ok(Value::Object(out))
+    }
+}
+
+enum StashReapplyOutcome {
+    Reapplied,
+    Conflict(Vec<String>),
+    Missing,
+    Failed,
+}
+
+fn same_repository_identity(host_a: &str, repo_a: &str, host_b: &str, repo_b: &str) -> bool {
+    let auth = |v: &str| -> Option<String> {
+        let candidate = if v.contains("://") {
+            v.to_owned()
+        } else {
+            format!("https://{v}")
+        };
+        let u = Url::parse(&candidate).ok()?;
+        let h = u.host_str()?.to_lowercase();
+        Some(match u.port() {
+            Some(p) => format!("{h}:{p}"),
+            None => h,
+        })
+    };
+    let norm_repo = |v: &str| -> String {
+        let trimmed = v.to_lowercase();
+        let trimmed = trimmed.trim_matches('/');
+        trimmed.strip_suffix(".git").unwrap_or(trimmed).to_owned()
+    };
+    match (auth(host_a), auth(host_b)) {
+        (Some(a), Some(b)) => a == b && norm_repo(repo_a) == norm_repo(repo_b),
+        _ => false,
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Service Struct, Constructor, Dispatch & Shutdown
+// ---------------------------------------------------------------------------
+
+pub struct GitWorkspaceService {
+    base_dir: PathBuf,
+    helper: Mutex<HelperState>,
+    config_locks: Mutex<HashMap<String, Arc<Mutex<()>>>>,
+    repo_locks: Mutex<HashMap<String, Arc<Mutex<()>>>>,
+    file_write_locks: Mutex<HashMap<String, Arc<Mutex<()>>>>,
+    fetch_problems: Mutex<HashMap<String, GitRemoteFetchProblem>>,
+    untracked_stats_cache: Mutex<HashMap<String, (String, usize)>>,
+    tree_search_cache: Mutex<SearchIndexCache<ProjectTreeEntry>>,
+    file_search_cache: Mutex<SearchIndexCache<FileEntry>>,
+    watcher: Arc<WatcherCoordinator>,
+    shutdown: AtomicBool,
+}
+
+impl GitWorkspaceService {
+    pub fn new(base_dir: PathBuf, events: Arc<EventBus>) -> Self {
+        Self {
+            base_dir,
+            helper: Mutex::new(HelperState::new()),
+            config_locks: Mutex::new(HashMap::new()),
+            repo_locks: Mutex::new(HashMap::new()),
+            file_write_locks: Mutex::new(HashMap::new()),
+            fetch_problems: Mutex::new(HashMap::new()),
+            untracked_stats_cache: Mutex::new(HashMap::new()),
+            tree_search_cache: Mutex::new(SearchIndexCache::new(TREE_SEARCH_CACHE_TTL)),
+            file_search_cache: Mutex::new(SearchIndexCache::new(FILE_SEARCH_CACHE_TTL)),
+            watcher: WatcherCoordinator::new(events),
+            shutdown: AtomicBool::new(false),
+        }
+    }
+
+    pub fn handles_method(&self, method: &str) -> bool {
+        HANDLED_METHODS.contains(&method)
+    }
+
+    pub fn clean_shutdown(&self) {
+        if self.shutdown.swap(true, Ordering::AcqRel) {
+            return;
+        }
+        self.watcher.shutdown();
+        self.helper
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .shutdown();
+        self.tree_search_cache
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .clear();
+        self.file_search_cache
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .clear();
+    }
+
+    pub fn dispatch(&self, method: &str, payload: &Value) -> Result<Value, String> {
+        match method {
+            // 1. Git status/diff/staging/commit/branches/remotes/sync/merge/log
+            "getGitStatus" => self.handle_get_git_status(payload),
+            "getGitDiff" => self.handle_get_git_diff(payload),
+            "getGitDiffBatch" => self.handle_get_git_diff_batch(payload),
+            "getGitFileContent" => self.handle_get_git_file_content(payload),
+            "gitStage" => self.handle_git_stage(payload),
+            "gitStagePaths" => self.handle_git_stage_paths(payload),
+            "gitUnstage" => self.handle_git_unstage(payload),
+            "gitRevert" => self.handle_git_revert(payload),
+            "gitStageAll" => self.handle_git_stage_all(payload),
+            "gitUnstageAll" => self.handle_git_unstage_all(payload),
+            "gitRevertAll" => self.handle_git_revert_all(payload),
+            "gitCommit" => self.handle_git_commit(payload),
+            "gitInit" => self.handle_git_init(payload),
+            "gitAddRemote" => self.handle_git_add_remote(payload),
+            "gitGetRangeDiff" => self.handle_git_get_range_diff(payload),
+            "gitGetLog" => self.handle_git_get_log(payload),
+            "gitListBranches" => self.handle_git_list_branches(payload),
+            "gitFetch" => self.handle_git_fetch(payload),
+            "gitReconcileTrackingRef" => self.handle_git_reconcile_tracking_ref(payload),
+            "gitDeleteBranch" => self.handle_git_delete_branch(payload),
+            "gitSwitchBranch" => self.handle_git_switch_branch(payload),
+            "gitPull" => self.handle_git_pull(payload, false),
+            "gitPullRebase" => self.handle_git_pull(payload, true),
+            "gitPush" => self.handle_git_push(payload),
+            "gitSync" => self.handle_git_sync(payload, false),
+            "gitSyncRebase" => self.handle_git_sync(payload, true),
+            "gitMergeToSource" => self.handle_git_merge_to_source(payload),
+            "gitPullFromSource" => self.handle_git_pull_from_source(payload),
+            "gitAbortMerge" => self.handle_git_abort_merge(payload),
+            "gitFinishMerge" => self.handle_git_finish_merge(payload),
+            // 2. Worktrees, Experiments & Thread Transfer
+            "gitListWorktrees" => self.handle_git_list_worktrees(payload),
+            "gitAddWorktree" => self.handle_git_add_worktree(payload),
+            "gitRemoveWorktree" => self.handle_git_remove_worktree(payload),
+            "gitPruneWorktrees" => self.handle_git_prune_worktrees(payload),
+            "gitGetWorktreeSourceBranch" => self.handle_git_get_worktree_source_branch(payload),
+            "gitWorktreeSourceBranchBatch" => self.handle_git_worktree_source_branch_batch(payload),
+            "gitGetWorktreeOwner" => self.handle_git_get_worktree_owner(payload),
+            "gitProjectSnapshot" => self.handle_git_project_snapshot(payload),
+            "gitWorktreeStatusBatch" => self.handle_git_worktree_status_batch(payload),
+            "createExperimentWorktrees" => self.handle_create_experiment_worktrees(payload),
+            "removeExperimentWorktrees" => self.handle_remove_experiment_worktrees(payload),
+            "captureExperimentSnapshot" => self.handle_capture_experiment_snapshot(payload),
+            "getExperimentCandidateStats" => self.handle_get_experiment_candidate_stats(payload),
+            "threadTransferInspectGit" => self.handle_thread_transfer_inspect_git(payload),
+            "threadTransferRepoProbe" => self.handle_thread_transfer_repo_probe(payload),
+            "threadTransferGitHaves" => self.handle_thread_transfer_git_haves(payload),
+            "threadTransferExportGit" => self.handle_thread_transfer_export_git(payload),
+            "threadTransferImportGit" => self.handle_thread_transfer_import_git(payload),
+            "cloneRepo" => self.handle_clone_repo(payload),
+            "relocateProject" => self.handle_relocate_project(payload),
+            "detectSetupScript" => self.handle_detect_setup_script(payload),
+            // 3. File Checkpoints
+            "createFileCheckpoint" => self.handle_create_file_checkpoint(payload),
+            "finalizeFileCheckpoint" => self.handle_finalize_file_checkpoint(payload),
+            "listFileCheckpoints" => self.handle_list_file_checkpoints(payload),
+            "restoreFileCheckpoint" => self.handle_restore_file_checkpoint(payload),
+            // 4. Watchers
+            "gitWatchProject" => self.handle_git_watch_project(payload),
+            "gitWatchWorktrees" => self.handle_git_watch_worktrees(payload),
+            "gitUnwatchProject" => self.handle_git_unwatch_project(payload),
+            // 5. Project Tree, Search & File I/O
+            "listProjectTree" => self.handle_list_project_tree(payload),
+            "browseHostDirectory" => self.handle_browse_host_directory(payload),
+            "searchProjectTree" => self.handle_search_project_tree(payload),
+            "searchProjectFiles" => self.handle_search_project_files(payload),
+            "readProjectFile" => self.handle_read_project_file(payload),
+            "readAbsoluteFile" => self.handle_read_absolute_file(payload),
+            "readExternalFile" => self.handle_read_external_file(payload),
+            "writeProjectFile" => self.handle_write_project_file(payload),
+            "writeExternalFile" => self.handle_write_external_file(payload),
+            "createProjectEntry" => self.handle_create_project_entry(payload),
+            "renameProjectEntry" => self.handle_rename_project_entry(payload),
+            "moveProjectEntry" => self.handle_move_project_entry(payload),
+            "deleteProjectEntry" => self.handle_delete_project_entry(payload),
+            _ => Err(format!("Unsupported GitWorkspaceService method: {method}")),
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Missing Shared Helpers Referenced by Group 1 & Group 2-5
+// ---------------------------------------------------------------------------
+
+fn parse_field<T: for<'de> Deserialize<'de>>(payload: &Value, key: &str) -> Result<T, String> {
+    let val = payload
+        .get(key)
+        .ok_or_else(|| format!("Missing required field: {key}"))?;
+    serde_json::from_value(val.clone()).map_err(|err| format!("Invalid {key}: {err}"))
+}
+
+fn required_str<'a>(payload: &'a Value, key: &str) -> Result<&'a str, String> {
+    payload
+        .get(key)
+        .and_then(Value::as_str)
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| format!("{key} is required"))
+}
+
+impl GitWorkspaceService {
+    fn with_repo_lock<T>(&self, location: &ProjectLocation, op: impl FnOnce() -> T) -> T {
+        let key = location.identity();
+        let lock = {
+            let mut map = self.repo_locks.lock().unwrap_or_else(|p| p.into_inner());
+            Arc::clone(map.entry(key).or_insert_with(|| Arc::new(Mutex::new(()))))
+        };
+        let _guard = lock.lock().unwrap_or_else(|p| p.into_inner());
+        op()
+    }
+
+    fn with_file_write_lock<T>(&self, key: &str, op: impl FnOnce() -> T) -> T {
+        let lock = {
+            let mut map = self
+                .file_write_locks
+                .lock()
+                .unwrap_or_else(|p| p.into_inner());
+            Arc::clone(
+                map.entry(key.to_owned())
+                    .or_insert_with(|| Arc::new(Mutex::new(()))),
+            )
+        };
+        let _guard = lock.lock().unwrap_or_else(|p| p.into_inner());
+        op()
+    }
+
+    fn invalidate_caches_for_location(&self, location: &ProjectLocation) {
+        let prefix = format!("{}|", location.identity());
+        self.tree_search_cache
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .invalidate_prefix(&prefix);
+        self.file_search_cache
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .invalidate_prefix(&prefix);
+        if !location.is_wsl() {
+            let mut helper = self.helper.lock().unwrap_or_else(|p| p.into_inner());
+            let _ = helper.query(
+                &self.base_dir,
+                json!({
+                    "kind": "invalidateSearch",
+                    "rootPath": location.fs_path(),
+                }),
+            );
+        }
+    }
+
+    fn get_current_branch(&self, location: &ProjectLocation) -> Option<String> {
+        let out = exec_git(location, &["branch", "--show-current"]).ok()?;
+        let trimmed = out.trim();
+        (!trimmed.is_empty()).then(|| trimmed.to_owned())
+    }
+
+    fn has_local_changes(&self, location: &ProjectLocation) -> Result<bool, String> {
+        let opts = GitExecOptions {
+            timeout: GIT_STATUS_TIMEOUT,
+            ..GitExecOptions::default()
+        };
+        let status = exec_git_opts(location, &["status", "--porcelain"], &opts)?;
+        Ok(!status.trim().is_empty())
+    }
+
+    fn top_stash_sha(&self, location: &ProjectLocation) -> Option<String> {
+        let out = exec_git_accepted(
+            location,
+            &["rev-parse", "--verify", "--quiet", "stash@{0}"],
+            &[1],
+        )
+        .ok()?;
+        let trimmed = out.trim();
+        (!trimmed.is_empty()).then(|| trimmed.to_owned())
+    }
+
+    fn push_transfer_stash(
+        &self,
+        location: &ProjectLocation,
+        message: &str,
+    ) -> Result<Option<String>, String> {
+        let before = self.top_stash_sha(location);
+        exec_git(location, &["stash", "push", "-u", "-m", message])?;
+        let after = self.top_stash_sha(location);
+        if after.is_none() || after == before {
+            return Ok(None);
+        }
+        Ok(after)
+    }
+
+    fn apply_stash_into(&self, location: &ProjectLocation, stash_sha: &str) -> bool {
+        let opts = GitExecOptions {
+            timeout: GIT_HOOK_TIMEOUT,
+            ..GitExecOptions::default()
+        };
+        exec_git_opts(location, &["stash", "apply", "--index", stash_sha], &opts).is_ok()
+    }
+
+    fn drop_stash_by_sha(&self, location: &ProjectLocation, stash_sha: &str) {
+        if let Ok(list) = exec_git(location, &["stash", "list", "--format=%H %gd"]) {
+            for line in list.lines() {
+                let mut parts = line.trim().splitn(2, ' ');
+                if let (Some(hash), Some(stash_ref)) = (parts.next(), parts.next())
+                    && hash.eq_ignore_ascii_case(stash_sha)
+                    && !stash_ref.is_empty()
+                {
+                    let _ = exec_git(location, &["stash", "drop", stash_ref]);
+                    return;
+                }
+            }
+        }
+    }
+
+    fn restore_source_stash(&self, location: &ProjectLocation, stash_sha: &str) {
+        if self.apply_stash_into(location, stash_sha) {
+            self.drop_stash_by_sha(location, stash_sha);
+        }
+    }
+
+    fn resolve_source_ref(&self, location: &ProjectLocation, source_branch: &str) -> String {
+        if source_branch.starts_with("origin/") {
+            return source_branch.to_owned();
+        }
+        let remote_ref = format!("origin/{source_branch}");
+        let full_ref = format!("refs/remotes/{remote_ref}");
+        if exec_git(location, &["rev-parse", "--verify", "--quiet", &full_ref]).is_ok() {
+            remote_ref
+        } else {
+            source_branch.to_owned()
+        }
+    }
+
+    fn branch_exists(&self, location: &ProjectLocation, branch: &str) -> Result<bool, String> {
+        if !is_valid_git_branch_name(branch) {
+            return Ok(false);
+        }
+        let branch_ref = format!("refs/heads/{branch}");
+        let out = exec_git_accepted(
+            location,
+            &["rev-parse", "--verify", "--quiet", &branch_ref],
+            &[1],
+        )?;
+        Ok(!out.trim().is_empty())
+    }
+
+    fn read_worktree_owner(
+        &self,
+        location: &ProjectLocation,
+        branch: &str,
+    ) -> Result<Option<String>, String> {
+        if !is_valid_git_branch_name(branch) {
+            return Ok(None);
+        }
+        let key = format!("branch.{branch}.poracodeOwner");
+        let configured = exec_git_accepted(location, &["config", "--get", &key], &[1])?;
+        let trimmed = configured.trim();
+        if !trimmed.is_empty() {
+            return Ok(Some(trimmed.to_owned()));
+        }
+        if !self.branch_exists(location, branch)? {
+            return Ok(None);
+        }
+        let reflog = exec_git(location, &["reflog", "show", branch, "--format=%gs"])?;
+        for line in reflog.lines() {
+            if let Some(rest) = line.strip_prefix(WORKTREE_OWNER_REFLOG_PREFIX) {
+                let tok = rest.trim();
+                if !tok.is_empty() {
+                    return Ok(Some(tok.to_owned()));
+                }
+            }
+        }
+        Ok(None)
+    }
+
+    fn assert_worktree_owner(
+        &self,
+        location: &ProjectLocation,
+        branch: &str,
+        expected_owner_token: &str,
+    ) -> Result<(), String> {
+        let actual = self.read_worktree_owner(location, branch)?;
+        if actual.as_deref() != Some(expected_owner_token) {
+            return Err(format!(
+                "Worktree owner mismatch for branch '{branch}': expected '{expected_owner_token}', found '{}'.",
+                actual.as_deref().unwrap_or("none")
+            ));
+        }
+        Ok(())
+    }
+
+    fn clear_worktree_branch_metadata(&self, location: &ProjectLocation, branch: &str) {
+        let section = format!("branch.{branch}");
+        let _ =
+            self.write_worktree_config(location, &["config", "--remove-section", &section], &[5]);
+    }
+
+    fn delete_branch_with_prune_retry(
+        &self,
+        location: &ProjectLocation,
+        branch: &str,
+        force: bool,
+    ) -> Result<(), String> {
+        let flag = if force { "-D" } else { "-d" };
+        match exec_git(location, &["branch", flag, branch]) {
+            Ok(_) => Ok(()),
+            Err(err) => {
+                let lower = err.to_lowercase();
+                if lower.contains("used by worktree")
+                    || lower.contains("checked out at")
+                    || lower.contains("is already checked out")
+                    || lower.contains("worktree")
+                {
+                    let _ = exec_git(location, &["worktree", "prune"]);
+                    exec_git(location, &["branch", flag, branch])?;
+                    Ok(())
+                } else {
+                    Err(err)
+                }
+            }
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Group 2: Worktrees, Experiments, Thread Transfer, Clone, Relocate & Setup
+// ---------------------------------------------------------------------------
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct WorktreeSourceBranchResult {
+    source_branch: Option<String>,
+    commits_ahead: usize,
+    source_ahead: usize,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct ExperimentWorktreeCandidate {
+    thread_id: String,
+    branch: String,
+    owner_token: String,
+    worktree_path: Option<String>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct CreateExperimentWorktreesPayload {
+    project_location: ProjectLocation,
+    source_branch: String,
+    base_commit: String,
+    candidates: Vec<ExperimentWorktreeCandidate>,
+    worktree_root: Option<String>,
+    worktree_omit_repo_dir: Option<bool>,
+    copy_ignored_patterns: Option<Vec<String>>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct RemoveExperimentWorktreesPayload {
+    project_location: ProjectLocation,
+    candidates: Vec<ExperimentWorktreeCandidate>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct CaptureExperimentSnapshotPayload {
+    #[allow(dead_code)]
+    experiment_id: String,
+    project_location: ProjectLocation,
+    base_commit: String,
+    candidates: Vec<ExperimentWorktreeCandidate>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct ExperimentWorktreeBatchItemResult {
+    thread_id: String,
+    branch: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    path: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    error: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct ExperimentSnapshotCandidateResult {
+    thread_id: String,
+    head_commit: String,
+    files: usize,
+    insertions: usize,
+    deletions: usize,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    omitted_files: Option<usize>,
+}
+
+#[derive(Debug, Clone, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct ThreadTransferGitState {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    branch: Option<String>,
+    head: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    worktree_commit: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    index_commit: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    source_branch: Option<String>,
+    basis: Vec<String>,
+    changed_files: usize,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct ThreadTransferExportGitPayload {
+    project_location: ProjectLocation,
+    transfer_id: String,
+    haves: Vec<String>,
+    bundle_path: String,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct ThreadTransferImportGitPayload {
+    project_location: ProjectLocation,
+    transfer_id: String,
+    bundle_path: Option<String>,
+    git: ThreadTransferGitState,
+    worktree_root: Option<String>,
+    worktree_omit_repo_dir: Option<bool>,
+}
+
+const NON_CODE_ASSET_EXTENSIONS: &[&str] = &[
+    "7z", "avi", "avif", "bmp", "eot", "flac", "gif", "gz", "heic", "ico", "jpeg", "jpg", "m4a",
+    "mkv", "mov", "mp3", "mp4", "ogg", "otf", "pdf", "png", "psd", "rar", "sketch", "svg", "tar",
+    "tgz", "tif", "tiff", "ttf", "wav", "webm", "webp", "woff", "woff2", "zip",
+];
+
+fn is_non_code_asset(path: &str) -> bool {
+    let Some(ext) = path.rsplit('.').next() else {
+        return false;
+    };
+    if ext == path {
+        return false;
+    }
+    let lower = ext.to_ascii_lowercase();
+    NON_CODE_ASSET_EXTENSIONS.contains(&lower.as_str())
+}
+
+#[derive(Debug, Clone, Copy)]
+enum OmissionReason {
+    Asset,
+    Count,
+    Size,
+}
+
+fn format_omitted_file_list(
+    files: &[GitFileChange],
+    reasons: &HashMap<String, OmissionReason>,
+    max_len: usize,
+) -> String {
+    if reasons.is_empty() || max_len == 0 {
+        return String::new();
+    }
+    let header = "PORACODE NOTICE: The following untracked files are part of this solution, but their contents were omitted from AI comparison:";
+    let mut lines = vec![header.to_owned()];
+    let mut len = header.len();
+    let mut listed = 0usize;
+    for file in files {
+        let Some(reason) = reasons.get(&file.path) else {
+            continue;
+        };
+        let label = match reason {
+            OmissionReason::Asset => "non-code asset",
+            OmissionReason::Count => "untracked content limit",
+            OmissionReason::Size => "diff size limit",
+        };
+        let encoded_path = serde_json::to_string(&file.path).unwrap_or_else(|_| file.path.clone());
+        let line = format!("- {encoded_path} ({label})");
+        if len + line.len() + 1 > max_len {
+            break;
+        }
+        len += line.len() + 1;
+        lines.push(line);
+        listed += 1;
+    }
+    if listed < reasons.len() {
+        let summary = format!("- …and {} more omitted file paths", reasons.len() - listed);
+        if len + summary.len() < max_len {
+            lines.push(summary);
+        }
+    }
+    lines.join("\n")
+}
+
+fn count_unified_diff_stats(diff: &str) -> (usize, usize, usize) {
+    let mut files = 0usize;
+    let mut insertions = 0usize;
+    let mut deletions = 0usize;
+    for line in diff.lines() {
+        if line.starts_with("diff --git ") {
+            files += 1;
+        } else if line.starts_with('+') && !line.starts_with("+++ ") {
+            insertions += 1;
+        } else if line.starts_with('-') && !line.starts_with("--- ") {
+            deletions += 1;
+        }
+    }
+    (files, insertions, deletions)
+}
+
+fn thread_transfer_repo_identity(url: &str) -> Option<String> {
+    let parsed = parse_forge_remote(url.trim())?;
+    let host = parsed
+        .host
+        .strip_prefix("https://")
+        .or_else(|| parsed.host.strip_prefix("http://"))
+        .unwrap_or(&parsed.host);
+    Some(format!("{host}/{}", parsed.path).to_lowercase())
+}
+
+fn count_porcelain_v1_z_entries(output: &str) -> usize {
+    let fields: Vec<&str> = output.split('\0').collect();
+    let mut count = 0usize;
+    let mut i = 0usize;
+    while i < fields.len() {
+        let field = fields[i];
+        if field.len() < 4 {
+            i += 1;
+            continue;
+        }
+        count += 1;
+        let xy = &field[..2];
+        if xy.contains('R') || xy.contains('C') {
+            i += 1;
+        }
+        i += 1;
+    }
+    count
+}
+
+fn is_path_under_root(path: &str, root: &str) -> bool {
+    if path == root {
+        return true;
+    }
+    let Some(rest) = path.strip_prefix(root) else {
+        return false;
+    };
+    rest.starts_with('/') || rest.starts_with('\\')
+}
+
+fn canonicalize_preserving_tail(raw: &Path) -> PathBuf {
+    if let Ok(canon) = fs::canonicalize(raw) {
+        return canon;
+    }
+    let mut cur = raw.to_path_buf();
+    let mut tail: Vec<std::ffi::OsString> = Vec::new();
+    while let Some(name) = cur.file_name().map(std::ffi::OsStr::to_os_string) {
+        tail.push(name);
+        if !cur.pop() {
+            break;
+        }
+        if let Ok(mut base) = fs::canonicalize(&cur) {
+            for seg in tail.into_iter().rev() {
+                base.push(seg);
+            }
+            return base;
+        }
+    }
+    raw.to_path_buf()
+}
+
+fn comparable_worktree_path(location: &ProjectLocation, path: &str) -> String {
+    if location.is_wsl() {
+        return path.to_owned();
+    }
+    let resolved = canonicalize_preserving_tail(Path::new(path));
+    normalize_worktree_path(location, &resolved.to_string_lossy())
+}
+
+fn ensure_worktree_parent_exists(
+    location: &ProjectLocation,
+    worktree_path: &str,
+) -> Result<(), String> {
+    if location.is_wsl() {
+        let Some(parent) = Path::new(worktree_path).parent() else {
+            return Ok(());
+        };
+        let parent_str = to_forward_slash(&parent.to_string_lossy());
+        if parent_str.is_empty() || parent_str == "/" {
+            return Ok(());
+        }
+        #[cfg(windows)]
+        {
+            if let ProjectLocation::Wsl { distro, .. } = location {
+                let _ = run_command_bounded(
+                    "wsl.exe",
+                    &[
+                        "-d".to_owned(),
+                        distro.clone(),
+                        "--exec".to_owned(),
+                        "mkdir".to_owned(),
+                        "-p".to_owned(),
+                        parent_str,
+                    ],
+                    Path::new("."),
+                    &[],
+                    None,
+                    GIT_DEFAULT_TIMEOUT,
+                    64 * 1024,
+                )?;
+            }
+        }
+        return Ok(());
+    }
+    if let Some(parent) = Path::new(worktree_path).parent()
+        && !parent.as_os_str().is_empty()
+    {
+        fs::create_dir_all(parent).map_err(|err| {
+            format!(
+                "Failed to create worktree directory {}: {err}",
+                parent.display()
+            )
+        })?;
+    }
+    Ok(())
+}
+
+fn copy_dir_recursive_no_overwrite(src: &Path, dst: &Path) -> Result<(), String> {
+    let meta = fs::symlink_metadata(src)
+        .map_err(|err| format!("Failed to inspect {}: {err}", src.display()))?;
+    if meta.file_type().is_symlink() {
+        return Ok(());
+    }
+    if meta.is_dir() {
+        if !dst.exists() {
+            fs::create_dir_all(dst)
+                .map_err(|err| format!("Failed to create {}: {err}", dst.display()))?;
+        }
+        for entry in
+            fs::read_dir(src).map_err(|err| format!("Failed to read {}: {err}", src.display()))?
+        {
+            let entry = entry.map_err(|err| err.to_string())?;
+            let child_src = entry.path();
+            let child_dst = dst.join(entry.file_name());
+            copy_dir_recursive_no_overwrite(&child_src, &child_dst)?;
+        }
+        return Ok(());
+    }
+    if dst.exists() {
+        return Ok(());
+    }
+    if let Some(parent) = dst.parent() {
+        fs::create_dir_all(parent)
+            .map_err(|err| format!("Failed to create {}: {err}", parent.display()))?;
+    }
+    fs::copy(src, dst).map_err(|err| format!("Failed to copy {}: {err}", src.display()))?;
+    Ok(())
+}
+
+impl GitWorkspaceService {
+    fn list_worktrees_internal(
+        &self,
+        location: &ProjectLocation,
+    ) -> Result<Vec<GitWorktreeInfo>, String> {
+        let raw = exec_git(location, &["worktree", "list", "--porcelain"])?;
+        Ok(parse_worktree_list_output(&raw, location))
+    }
+
+    fn handle_git_list_worktrees(&self, payload: &Value) -> Result<Value, String> {
+        let location: ProjectLocation = parse_field(payload, "projectLocation")?;
+        let worktrees = self.list_worktrees_internal(&location)?;
+        Ok(json!({ "worktrees": worktrees }))
+    }
+
+    fn ref_resolves(&self, location: &ProjectLocation, rev: &str) -> bool {
+        exec_git(location, &["rev-parse", "--verify", "--quiet", rev]).is_ok()
+    }
+
+    fn resolve_start_point_ref(&self, location: &ProjectLocation, start_point: &str) -> String {
+        if self.ref_resolves(location, start_point) {
+            return start_point.to_owned();
+        }
+        let Ok(remotes_raw) = exec_git_opts(
+            location,
+            &["remote"],
+            &GitExecOptions {
+                timeout: GIT_STATUS_TIMEOUT,
+                ..GitExecOptions::default()
+            },
+        ) else {
+            return start_point.to_owned();
+        };
+        let mut matching = Vec::new();
+        for remote in remotes_raw.lines().map(str::trim).filter(|s| !s.is_empty()) {
+            let candidate_ref = format!("refs/remotes/{remote}/{start_point}");
+            if self.ref_resolves(location, &candidate_ref) {
+                matching.push(remote.to_owned());
+            }
+        }
+        if matching.len() == 1 {
+            return format!("{}/{start_point}", matching[0]);
+        }
+        if matching.iter().any(|r| r == "origin") {
+            return format!("origin/{start_point}");
+        }
+        start_point.to_owned()
+    }
+
+    fn validate_frozen_source_branch(
+        &self,
+        location: &ProjectLocation,
+        source_branch: &str,
+        start_point: Option<&str>,
+    ) -> Result<String, String> {
+        let Some(sp) = start_point.filter(|s| is_full_commit_oid(s)) else {
+            return Err(
+                "A frozen source branch requires a full commit hash start point.".to_owned(),
+            );
+        };
+        if !self.branch_exists(location, source_branch)? {
+            return Err(format!(
+                "Frozen source branch '{source_branch}' is not a local branch."
+            ));
+        }
+        let source_ref = format!("refs/heads/{source_branch}^{{commit}}");
+        let start_ref = format!("{sp}^{{commit}}");
+        let source_commit = exec_git(location, &["rev-parse", "--verify", &source_ref])?;
+        let start_commit = exec_git(location, &["rev-parse", "--verify", &start_ref])?;
+        if source_commit.trim() != start_commit.trim() {
+            return Err(format!("Source branch '{source_branch}' moved from {sp}."));
+        }
+        Ok(source_branch.to_owned())
+    }
+
+    fn write_worktree_source_branch_strict(
+        &self,
+        location: &ProjectLocation,
+        branch: &str,
+        source_branch: &str,
+    ) -> Result<(), String> {
+        let key = format!("branch.{branch}.poracodeSource");
+        self.write_worktree_config(location, &["config", &key, source_branch], &[])
+    }
+
+    fn write_worktree_owner_strict(
+        &self,
+        location: &ProjectLocation,
+        branch: &str,
+        owner_token: &str,
+    ) -> Result<(), String> {
+        let key = format!("branch.{branch}.poracodeOwner");
+        self.write_worktree_config(location, &["config", &key, owner_token], &[])
+    }
+
+    fn prepare_owned_branch(
+        &self,
+        location: &ProjectLocation,
+        branch: &str,
+        start_point: &str,
+        source_branch: &str,
+        owner_token: &str,
+    ) -> Result<(), String> {
+        let branch_ref = format!("refs/heads/{branch}");
+        let zero_oid = "0".repeat(start_point.len());
+        let reflog_msg = format!("{WORKTREE_OWNER_REFLOG_PREFIX}{owner_token}");
+        exec_git(
+            location,
+            &[
+                "update-ref",
+                "--create-reflog",
+                "-m",
+                &reflog_msg,
+                &branch_ref,
+                start_point,
+                &zero_oid,
+            ],
+        )?;
+        if let Err(err) = self
+            .write_worktree_owner_strict(location, branch, owner_token)
+            .and_then(|()| {
+                self.write_worktree_source_branch_strict(location, branch, source_branch)
+            })
+        {
+            if let Err(rollback_err) = self.delete_branch_with_prune_retry(location, branch, true) {
+                return Err(format!(
+                    "{err}; rollback of branch '{branch}' also failed: {rollback_err}"
+                ));
+            }
+            return Err(err);
+        }
+        Ok(())
+    }
+
+    fn copy_ignored_files_into_worktree(
+        &self,
+        location: &ProjectLocation,
+        worktree_path: &str,
+        patterns: &[String],
+    ) {
+        if patterns.is_empty() || location.is_wsl() {
+            return;
+        }
+        let Ok(raw) = exec_git(
+            location,
+            &[
+                "ls-files",
+                "-z",
+                "--others",
+                "--ignored",
+                "--exclude-standard",
+                "--directory",
+            ],
+        ) else {
+            return;
+        };
+        let normalized_patterns: Vec<String> = patterns
+            .iter()
+            .map(|p| p.trim_end_matches('/').to_owned())
+            .filter(|p| !p.is_empty())
+            .collect();
+        if normalized_patterns.is_empty() {
+            return;
+        }
+        let matcher = compile_glob_matcher(&normalized_patterns, true);
+        let source_root = PathBuf::from(location.fs_path());
+        let dest_root = PathBuf::from(worktree_path);
+        for entry in raw.split('\0').filter(|s| !s.is_empty()) {
+            let trimmed = entry.trim_end_matches('/');
+            if !matcher(&to_forward_slash(trimmed)) {
+                continue;
+            }
+            let forward = to_forward_slash(trimmed);
+            if forward.split('/').any(|seg| seg == "node_modules") {
+                continue;
+            }
+            let src = source_root.join(trimmed);
+            let dst = dest_root.join(trimmed);
+            let _ = copy_dir_recursive_no_overwrite(&src, &dst);
+        }
+    }
+
+    fn handle_git_add_worktree(&self, payload: &Value) -> Result<Value, String> {
+        let location: ProjectLocation = parse_field(payload, "projectLocation")?;
+        let explicit_path = payload.get("path").and_then(Value::as_str);
+        let branch = payload.get("branch").and_then(Value::as_str);
+        let create_branch = payload
+            .get("createBranch")
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
+        let start_point = payload.get("startPoint").and_then(Value::as_str);
+        let source_branch_override = payload.get("sourceBranch").and_then(Value::as_str);
+        let owner_token = payload.get("ownerToken").and_then(Value::as_str);
+        let worktree_root = payload.get("worktreeRoot").and_then(Value::as_str);
+        let worktree_omit_repo_dir = payload
+            .get("worktreeOmitRepoDir")
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
+        let copy_ignored_patterns: Vec<String> = payload
+            .get("copyIgnoredPatterns")
+            .and_then(Value::as_array)
+            .map(|arr| {
+                arr.iter()
+                    .filter_map(Value::as_str)
+                    .map(str::to_owned)
+                    .collect()
+            })
+            .unwrap_or_default();
+        let transfer_uncommitted = payload
+            .get("transferUncommitted")
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
+        let keep_changes_in_source = payload
+            .get("keepChangesInSource")
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
+
+        if owner_token.is_some() && source_branch_override.is_none() {
+            return Err("A worktree owner token requires a frozen source branch.".to_owned());
+        }
+
+        let resolved_path = match explicit_path {
+            Some(p) if !p.is_empty() => p.to_owned(),
+            _ => match branch {
+                Some(b) if !b.is_empty() => compute_default_worktree_path(
+                    &self.base_dir,
+                    &location,
+                    b,
+                    worktree_root,
+                    worktree_omit_repo_dir,
+                ),
+                _ => return Err("A branch name or worktree path is required.".to_owned()),
+            },
+        };
+        ensure_worktree_parent_exists(&location, &resolved_path)?;
+
+        let resolved_start_point = match start_point {
+            Some(sp) if create_branch => Some(self.resolve_start_point_ref(&location, sp)),
+            Some(sp) => Some(sp.to_owned()),
+            None => None,
+        };
+        let validated_source_branch = match source_branch_override {
+            Some(sb) => {
+                if !create_branch {
+                    return Err(
+                        "A frozen source branch requires createBranch to be true.".to_owned()
+                    );
+                }
+                if branch.is_none_or(|b| b.trim().is_empty()) {
+                    return Err("A frozen source branch requires a new branch name.".to_owned());
+                }
+                Some(self.validate_frozen_source_branch(
+                    &location,
+                    sb,
+                    resolved_start_point.as_deref(),
+                )?)
+            }
+            None => None,
+        };
+
+        self.with_repo_lock(&location, || {
+            let owned_branch_prepared = owner_token.is_some();
+            if let Some(token) = owner_token {
+                let (Some(b), true, Some(sp), Some(sb)) = (
+                    branch,
+                    create_branch,
+                    resolved_start_point.as_deref(),
+                    validated_source_branch.as_deref(),
+                ) else {
+                    return Err(
+                        "A worktree owner token requires a frozen source branch.".to_owned()
+                    );
+                };
+                self.prepare_owned_branch(&location, b, sp, sb, token)?;
+            }
+
+            let carry_changes = transfer_uncommitted && self.has_local_changes(&location)?;
+            let stash_sha = if carry_changes {
+                let verb = if keep_changes_in_source {
+                    "copy"
+                } else {
+                    "move"
+                };
+                let target_label = branch.unwrap_or(&resolved_path);
+                let msg = format!("Poracode: {verb} changes to {target_label}");
+                self.push_transfer_stash(&location, &msg)?
+            } else {
+                None
+            };
+
+            let mut args: Vec<&str> = vec!["worktree", "add"];
+            if create_branch
+                && let Some(b) = branch
+                && !owned_branch_prepared
+            {
+                args.extend(["--no-track", "-b", b, &resolved_path]);
+                if let Some(ref sp) = resolved_start_point {
+                    args.push(sp.as_str());
+                }
+            } else {
+                args.push(&resolved_path);
+                if let Some(b) = branch {
+                    args.push(b);
+                }
+            }
+
+            let add_opts = GitExecOptions {
+                timeout: GIT_WORKTREE_ADD_TIMEOUT,
+                ..GitExecOptions::default()
+            };
+            if let Err(err) = exec_git_opts(&location, &args, &add_opts) {
+                if let Some(ref sha) = stash_sha {
+                    self.restore_source_stash(&location, sha);
+                }
+                if owned_branch_prepared
+                    && let Some(b) = branch
+                    && let Err(rb_err) = self.delete_branch_with_prune_retry(&location, b, true)
+                {
+                    return Err(format!("{err}; rollback of branch '{b}' failed: {rb_err}"));
+                }
+                return Err(err);
+            }
+
+            let mut changes_transferred: Option<bool> = None;
+            if let Some(ref sha) = stash_sha {
+                let wt_loc = location.with_worktree_path(&resolved_path);
+                let applied = self.apply_stash_into(&wt_loc, sha);
+                changes_transferred = Some(applied);
+                if keep_changes_in_source {
+                    self.restore_source_stash(&location, sha);
+                } else if applied {
+                    self.drop_stash_by_sha(&location, sha);
+                }
+            }
+
+            if create_branch
+                && let Some(b) = branch
+                && !owned_branch_prepared
+            {
+                let source_branch = validated_source_branch
+                    .clone()
+                    .or_else(|| resolved_start_point.clone())
+                    .or_else(|| self.get_current_branch(&location));
+                if let Some(ref sb) = source_branch
+                    && sb != b
+                {
+                    if validated_source_branch.is_some() {
+                        if let Err(meta_err) =
+                            self.write_worktree_source_branch_strict(&location, b, sb)
+                        {
+                            let _ = exec_git(
+                                &location,
+                                &["worktree", "remove", "--force", &resolved_path],
+                            );
+                            let _ = self.delete_branch_with_prune_retry(&location, b, true);
+                            return Err(meta_err);
+                        }
+                    } else {
+                        let _ = self.write_worktree_source_branch_strict(&location, b, sb);
+                    }
+                }
+                let _ =
+                    self.write_worktree_config(&location, &["branch", "--unset-upstream", b], &[]);
+            }
+
+            if !copy_ignored_patterns.is_empty() {
+                self.copy_ignored_files_into_worktree(
+                    &location,
+                    &resolved_path,
+                    &copy_ignored_patterns,
+                );
+            }
+
+            let mut obj = Map::new();
+            obj.insert("path".to_owned(), json!(resolved_path));
+            if let Some(ct) = changes_transferred {
+                obj.insert("changesTransferred".to_owned(), json!(ct));
+            }
+            Ok(Value::Object(obj))
+        })
+    }
+
+    fn remove_worktree_directory(
+        &self,
+        location: &ProjectLocation,
+        path: &str,
+    ) -> Result<(), String> {
+        if location.is_wsl() {
+            return Err(format!("WSL bridge unavailable to delete \"{path}\""));
+        }
+        let p = Path::new(path);
+        if p.exists() {
+            fs::remove_dir_all(p)
+                .map_err(|err| format!("Failed to delete worktree directory {path}: {err}"))?;
+        }
+        Ok(())
+    }
+
+    fn remove_worktree_registration(
+        &self,
+        location: &ProjectLocation,
+        worktree: &GitWorktreeInfo,
+    ) -> bool {
+        let _ = self.remove_worktree_directory(location, &worktree.path);
+        let _ = exec_git(location, &["worktree", "prune"]);
+        let target_norm = comparable_worktree_path(location, &worktree.path);
+        self.list_worktrees_internal(location)
+            .map(|wts| {
+                !wts.iter()
+                    .any(|w| comparable_worktree_path(location, &w.path) == target_norm)
+            })
+            .unwrap_or(false)
+    }
+
+    fn remove_worktree_internal(
+        &self,
+        location: &ProjectLocation,
+        path: &str,
+        force: bool,
+        delete_branch: bool,
+        expected_branch: Option<&str>,
+        expected_owner_token: Option<&str>,
+    ) -> Result<(), String> {
+        let target_norm = comparable_worktree_path(location, path);
+        let mut branch_to_delete: Option<String> = None;
+        let mut registered: Option<GitWorktreeInfo> = None;
+        let mut listed_ok = false;
+
+        match self.list_worktrees_internal(location) {
+            Ok(worktrees) => {
+                listed_ok = true;
+                registered = worktrees
+                    .into_iter()
+                    .find(|w| comparable_worktree_path(location, &w.path) == target_norm);
+                if let Some(ref wt) = registered {
+                    if wt.is_main {
+                        return Err("Cannot remove the main worktree.".to_owned());
+                    }
+                    if let Some(exp) = expected_branch
+                        && wt.branch != exp
+                    {
+                        return Err(format!(
+                            "Expected worktree branch '{exp}', found '{}'.",
+                            wt.branch
+                        ));
+                    }
+                    if let Some(token) = expected_owner_token {
+                        let Some(exp_branch) = expected_branch else {
+                            return Err("An expected worktree owner requires an expected branch."
+                                .to_owned());
+                        };
+                        self.assert_worktree_owner(location, exp_branch, token)?;
+                    }
+                    if delete_branch && !wt.branch.is_empty() && wt.branch != "detached" {
+                        branch_to_delete = Some(wt.branch.clone());
+                    }
+                }
+            }
+            Err(err) => {
+                if expected_branch.is_some() || expected_owner_token.is_some() || !delete_branch {
+                    return Err(err);
+                }
+            }
+        }
+
+        if force && listed_ok && registered.is_none() {
+            exec_git(location, &["worktree", "prune"])?;
+            return Ok(());
+        }
+
+        let mut remove_args = vec!["worktree", "remove"];
+        if force {
+            remove_args.extend(["--force", "--force"]);
+        }
+        remove_args.push(path);
+        let opts = GitExecOptions {
+            timeout: GIT_WORKTREE_REMOVE_TIMEOUT,
+            ..GitExecOptions::default()
+        };
+
+        if let Err(err) = exec_git_opts(location, &remove_args, &opts) {
+            if !force || registered.as_ref().is_some_and(|w| w.is_main) {
+                return Err(err);
+            }
+            if let Some(ref wt) = registered {
+                if !self.remove_worktree_registration(location, wt) {
+                    return Err(err);
+                }
+            } else {
+                let _ = exec_git(location, &["worktree", "prune"]);
+                let remaining = self.list_worktrees_internal(location).unwrap_or_default();
+                if remaining
+                    .iter()
+                    .any(|w| comparable_worktree_path(location, &w.path) == target_norm)
+                {
+                    return Err(err);
+                }
+            }
+        }
+
+        if let Some(branch) = branch_to_delete {
+            if let Some(token) = expected_owner_token {
+                self.assert_worktree_owner(location, &branch, token)?;
+                if !self.branch_exists(location, &branch)? {
+                    self.clear_worktree_branch_metadata(location, &branch);
+                } else {
+                    self.delete_branch_with_prune_retry(location, &branch, force)?;
+                }
+            } else {
+                let _ = self.delete_branch_with_prune_retry(location, &branch, force);
+            }
+        }
+        Ok(())
+    }
+
+    fn handle_git_remove_worktree(&self, payload: &Value) -> Result<Value, String> {
+        let location: ProjectLocation = parse_field(payload, "projectLocation")?;
+        let path = required_str(payload, "path")?;
+        let force = payload
+            .get("force")
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
+        let delete_branch = payload
+            .get("deleteBranch")
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
+        let expected_branch = payload.get("expectedBranch").and_then(Value::as_str);
+        let expected_owner_token = payload.get("expectedOwnerToken").and_then(Value::as_str);
+        if expected_owner_token.is_some() && expected_branch.is_none() {
+            return Err("An expected worktree owner requires an expected branch.".to_owned());
+        }
+        self.watcher.unwatch_worktree(path);
+        self.with_repo_lock(&location, || {
+            self.remove_worktree_internal(
+                &location,
+                path,
+                force,
+                delete_branch,
+                expected_branch,
+                expected_owner_token,
+            )
+        })?;
+        Ok(Value::Null)
+    }
+
+    fn handle_git_prune_worktrees(&self, payload: &Value) -> Result<Value, String> {
+        let location: ProjectLocation = parse_field(payload, "projectLocation")?;
+        let active_paths: Vec<String> = payload
+            .get("activeWorktreePaths")
+            .and_then(Value::as_array)
+            .ok_or_else(|| "activeWorktreePaths is required".to_owned())?
+            .iter()
+            .filter_map(Value::as_str)
+            .map(|p| comparable_worktree_path(&location, p))
+            .collect();
+        let managed_roots: Vec<String> = payload
+            .get("managedRoots")
+            .and_then(Value::as_array)
+            .map(|arr| {
+                arr.iter()
+                    .filter_map(Value::as_str)
+                    .map(|r| {
+                        comparable_worktree_path(&location, r)
+                            .trim_end_matches(['/', '\\'])
+                            .to_owned()
+                    })
+                    .collect::<Vec<_>>()
+            })
+            .filter(|v| !v.is_empty())
+            .unwrap_or_else(|| {
+                let default_root = resolve_built_in_worktree_root(&self.base_dir);
+                let normalized =
+                    comparable_worktree_path(&location, &default_root.to_string_lossy());
+                vec![normalized.trim_end_matches(['/', '\\']).to_owned()]
+            });
+
+        exec_git(&location, &["worktree", "prune"])?;
+        let worktrees = self.list_worktrees_internal(&location)?;
+        for wt in worktrees {
+            if wt.is_main {
+                continue;
+            }
+            let norm_wt = comparable_worktree_path(&location, &wt.path);
+            let is_managed = managed_roots
+                .iter()
+                .any(|root| is_path_under_root(&norm_wt, root));
+            let is_active = active_paths.iter().any(|p| p == &norm_wt);
+            if is_managed && !is_active {
+                let _ = self.remove_worktree_internal(&location, &wt.path, true, false, None, None);
+            }
+        }
+        Ok(Value::Null)
+    }
+
+    fn infer_worktree_source_branch(
+        &self,
+        location: &ProjectLocation,
+        branch: &str,
+    ) -> Option<String> {
+        if let Ok(worktrees) = self.list_worktrees_internal(location)
+            && let Some(main_wt) = worktrees.iter().find(|w| w.is_main)
+            && !main_wt.branch.is_empty()
+            && main_wt.branch != branch
+            && exec_git(location, &["merge-base", &main_wt.branch, branch]).is_ok()
+        {
+            let _ = self.write_worktree_source_branch_strict(location, branch, &main_wt.branch);
+            return Some(main_wt.branch.clone());
+        }
+
+        if let Ok(reflog) = exec_git(location, &["reflog", "show", branch, "--format=%gs"])
+            && let Some(line) = reflog
+                .lines()
+                .find(|l| l.starts_with("branch: Created from"))
+        {
+            let source = line
+                .strip_prefix("branch: Created from refs/heads/")
+                .or_else(|| line.strip_prefix("branch: Created from "))
+                .unwrap_or("")
+                .trim();
+            if !source.is_empty()
+                && source != "HEAD"
+                && source != branch
+                && !source.bytes().all(|b| b.is_ascii_hexdigit())
+            {
+                let check_ref = format!("refs/heads/{source}");
+                if exec_git(location, &["rev-parse", "--verify", &check_ref]).is_ok() {
+                    return Some(source.to_owned());
+                }
+            }
+        }
+
+        if let Ok(sym) = exec_git(location, &["symbolic-ref", "refs/remotes/origin/HEAD"]) {
+            let default_branch = sym
+                .trim()
+                .strip_prefix("refs/remotes/origin/")
+                .unwrap_or(sym.trim());
+            if !default_branch.is_empty()
+                && default_branch != branch
+                && exec_git(location, &["merge-base", default_branch, branch]).is_ok()
+            {
+                return Some(default_branch.to_owned());
+            }
+        }
+        None
+    }
+
+    fn read_worktree_source_branch(
+        &self,
+        location: &ProjectLocation,
+        branch: &str,
+    ) -> Option<String> {
+        let key = format!("branch.{branch}.poracodeSource");
+        if let Ok(out) = exec_git_accepted(location, &["config", "--get", &key], &[1]) {
+            let trimmed = out.trim();
+            if !trimmed.is_empty() {
+                return Some(trimmed.to_owned());
+            }
+        }
+        self.infer_worktree_source_branch(location, branch)
+    }
+
+    fn compute_source_branch_counts(
+        &self,
+        location: &ProjectLocation,
+        branch: &str,
+        source_branch: Option<String>,
+    ) -> WorktreeSourceBranchResult {
+        let mut commits_ahead = 0usize;
+        let mut source_ahead = 0usize;
+        if let Some(ref sb) = source_branch {
+            let source_ref = self.resolve_source_ref(location, sb);
+            let range = format!("{source_ref}...{branch}");
+            if let Ok(out) = exec_git(location, &["rev-list", "--left-right", "--count", &range]) {
+                let mut parts = out.split_whitespace();
+                source_ahead = parts.next().and_then(|s| s.parse().ok()).unwrap_or(0);
+                commits_ahead = parts.next().and_then(|s| s.parse().ok()).unwrap_or(0);
+            }
+        }
+        WorktreeSourceBranchResult {
+            source_branch,
+            commits_ahead,
+            source_ahead,
+        }
+    }
+
+    fn handle_git_get_worktree_source_branch(&self, payload: &Value) -> Result<Value, String> {
+        let location: ProjectLocation = parse_field(payload, "projectLocation")?;
+        let branch = required_str(payload, "branch")?;
+        let override_branch = payload
+            .get("sourceBranchOverride")
+            .and_then(Value::as_str)
+            .filter(|s| !s.is_empty() && *s != branch)
+            .map(str::to_owned);
+        let source_branch =
+            override_branch.or_else(|| self.read_worktree_source_branch(&location, branch));
+        let res = self.compute_source_branch_counts(&location, branch, source_branch);
+        serde_json::to_value(res).map_err(|e| e.to_string())
+    }
+
+    fn handle_git_worktree_source_branch_batch(&self, payload: &Value) -> Result<Value, String> {
+        let location: ProjectLocation = parse_field(payload, "projectLocation")?;
+        let branches: Vec<String> = payload
+            .get("branches")
+            .and_then(Value::as_array)
+            .ok_or_else(|| "branches is required".to_owned())?
+            .iter()
+            .filter_map(Value::as_str)
+            .filter(|s| !s.is_empty())
+            .map(str::to_owned)
+            .collect();
+
+        let mut unique = Vec::new();
+        let mut seen = HashSet::new();
+        for b in branches {
+            if seen.insert(b.clone()) {
+                unique.push(b);
+            }
+        }
+        if unique.is_empty() {
+            return Ok(json!({ "results": {} }));
+        }
+
+        let mut configured = HashMap::new();
+        if let Ok(cfg) = exec_git_accepted(
+            &location,
+            &["config", "--get-regexp", r"^branch\..*\.poracodesource$"],
+            &[1],
+        ) {
+            for line in cfg.lines() {
+                if let Some((key, val)) = line.split_once(' ') {
+                    let val = val.trim();
+                    if val.is_empty() {
+                        continue;
+                    }
+                    let lower_key = key.to_ascii_lowercase();
+                    if let Some(rest) = lower_key.strip_prefix("branch.")
+                        && rest.ends_with(".poracodesource")
+                    {
+                        let orig_branch =
+                            &key["branch.".len()..key.len() - ".poracodesource".len()];
+                        configured.insert(orig_branch.to_owned(), val.to_owned());
+                    }
+                }
+            }
+        }
+
+        let mut results = Map::new();
+        for branch in unique {
+            let source_branch = configured
+                .get(&branch)
+                .cloned()
+                .or_else(|| self.infer_worktree_source_branch(&location, &branch));
+            let item = self.compute_source_branch_counts(&location, &branch, source_branch);
+            results.insert(branch, serde_json::to_value(item).unwrap_or(Value::Null));
+        }
+        Ok(json!({ "results": results }))
+    }
+
+    fn handle_git_get_worktree_owner(&self, payload: &Value) -> Result<Value, String> {
+        let location: ProjectLocation = parse_field(payload, "projectLocation")?;
+        let branch = required_str(payload, "branch")?;
+        let owner_token = self.read_worktree_owner(&location, branch)?;
+        Ok(json!({ "ownerToken": owner_token }))
+    }
+
+    fn handle_git_project_snapshot(&self, payload: &Value) -> Result<Value, String> {
+        let location: ProjectLocation = parse_field(payload, "projectLocation")?;
+        let include_gh = payload
+            .get("includeGhCheck")
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
+
+        let status = self
+            .get_status_internal(&location, "full")
+            .ok()
+            .and_then(|s| serde_json::to_value(s).ok());
+        let branches = self
+            .list_branches_internal(&location, true)
+            .ok()
+            .and_then(|b| serde_json::to_value(b).ok());
+        let worktrees = self
+            .list_worktrees_internal(&location)
+            .ok()
+            .and_then(|w| serde_json::to_value(w).ok());
+        let gh_available = if include_gh {
+            Some(self.check_gh_available(&location))
+        } else {
+            None
+        };
+
+        Ok(json!({
+            "status": status,
+            "branches": branches,
+            "worktrees": worktrees,
+            "ghAvailable": gh_available,
+        }))
+    }
+
+    fn check_gh_available(&self, location: &ProjectLocation) -> bool {
+        if location.is_wsl() {
+            #[cfg(windows)]
+            {
+                if let ProjectLocation::Wsl {
+                    distro, linux_path, ..
+                } = location
+                {
+                    return run_command_bounded(
+                        "wsl.exe",
+                        &[
+                            "-d".to_owned(),
+                            distro.clone(),
+                            "--cd".to_owned(),
+                            linux_path.clone(),
+                            "--exec".to_owned(),
+                            "gh".to_owned(),
+                            "--version".to_owned(),
+                        ],
+                        Path::new("."),
+                        &[],
+                        None,
+                        GIT_STATUS_TIMEOUT,
+                        64 * 1024,
+                    )
+                    .is_ok_and(|(st, _, _)| st.success());
+                }
+            }
+            return false;
+        }
+        let cwd = Path::new(location.posix_path());
+        let dir = if cwd.is_dir() { cwd } else { Path::new(".") };
+        run_command_bounded(
+            "gh",
+            &["--version".to_owned()],
+            dir,
+            &[],
+            None,
+            GIT_STATUS_TIMEOUT,
+            64 * 1024,
+        )
+        .is_ok_and(|(st, _, _)| st.success())
+    }
+
+    fn handle_git_worktree_status_batch(&self, payload: &Value) -> Result<Value, String> {
+        let location: ProjectLocation = parse_field(payload, "projectLocation")?;
+        let worktree_paths: Vec<String> = payload
+            .get("worktreePaths")
+            .and_then(Value::as_array)
+            .ok_or_else(|| "worktreePaths is required".to_owned())?
+            .iter()
+            .filter_map(Value::as_str)
+            .filter(|s| !s.is_empty())
+            .map(str::to_owned)
+            .collect();
+        let detail = payload
+            .get("detail")
+            .and_then(Value::as_str)
+            .unwrap_or("full");
+
+        let mut statuses = Map::new();
+        for wt_path in worktree_paths {
+            let wt_loc = location.with_worktree_path(&wt_path);
+            if let Ok(st) = self.get_status_internal(&wt_loc, detail)
+                && let Ok(val) = serde_json::to_value(st)
+            {
+                statuses.insert(wt_path, val);
+            }
+        }
+        Ok(json!({ "statuses": statuses }))
+    }
+
+    fn handle_create_experiment_worktrees(&self, payload: &Value) -> Result<Value, String> {
+        let parsed: CreateExperimentWorktreesPayload =
+            serde_json::from_value(payload.clone()).map_err(|e| e.to_string())?;
+        let location = parsed.project_location;
+        self.with_repo_lock(&location, || {
+            let source_branch = self.validate_frozen_source_branch(
+                &location,
+                &parsed.source_branch,
+                Some(&parsed.base_commit),
+            )?;
+            let root_override = parsed.worktree_root.as_deref();
+            let omit_repo_dir = parsed.worktree_omit_repo_dir.unwrap_or(false);
+            let copy_patterns = parsed.copy_ignored_patterns.unwrap_or_default();
+
+            let mut prepared_paths = Vec::with_capacity(parsed.candidates.len());
+            for cand in &parsed.candidates {
+                let p = compute_default_worktree_path(
+                    &self.base_dir,
+                    &location,
+                    &cand.branch,
+                    root_override,
+                    omit_repo_dir,
+                );
+                prepared_paths.push(p);
+            }
+            if let Some(first) = prepared_paths.first() {
+                ensure_worktree_parent_exists(&location, first)?;
+            }
+
+            let mut results: Vec<ExperimentWorktreeBatchItemResult> = parsed
+                .candidates
+                .iter()
+                .map(|c| ExperimentWorktreeBatchItemResult {
+                    thread_id: c.thread_id.clone(),
+                    branch: c.branch.clone(),
+                    path: None,
+                    error: None,
+                })
+                .collect();
+
+            for (idx, cand) in parsed.candidates.iter().enumerate() {
+                let wt_path = &prepared_paths[idx];
+                if let Err(err) = self.prepare_owned_branch(
+                    &location,
+                    &cand.branch,
+                    &parsed.base_commit,
+                    &source_branch,
+                    &cand.owner_token,
+                ) {
+                    results[idx].error = Some(err);
+                    continue;
+                }
+                if let Err(err) = exec_git(&location, &["worktree", "add", wt_path, &cand.branch]) {
+                    let msg =
+                        match self.delete_branch_with_prune_retry(&location, &cand.branch, true) {
+                            Ok(()) => err,
+                            Err(rb_err) => {
+                                format!(
+                                    "{err}; rollback of branch '{}' failed: {rb_err}",
+                                    cand.branch
+                                )
+                            }
+                        };
+                    results[idx].error = Some(msg);
+                    continue;
+                }
+                if !copy_patterns.is_empty() {
+                    self.copy_ignored_files_into_worktree(&location, wt_path, &copy_patterns);
+                }
+                results[idx].path = Some(wt_path.clone());
+            }
+
+            Ok(json!({ "candidates": results }))
+        })
+    }
+
+    fn handle_remove_experiment_worktrees(&self, payload: &Value) -> Result<Value, String> {
+        let parsed: RemoveExperimentWorktreesPayload =
+            serde_json::from_value(payload.clone()).map_err(|e| e.to_string())?;
+        let location = parsed.project_location;
+        self.with_repo_lock(&location, || {
+            let worktrees = self.list_worktrees_internal(&location)?;
+            let by_path: HashMap<String, &GitWorktreeInfo> = worktrees
+                .iter()
+                .map(|w| (comparable_worktree_path(&location, &w.path), w))
+                .collect();
+            let by_branch: HashMap<String, &GitWorktreeInfo> = worktrees
+                .iter()
+                .filter(|w| !w.branch.is_empty())
+                .map(|w| (w.branch.clone(), w))
+                .collect();
+
+            let mut results = Vec::with_capacity(parsed.candidates.len());
+            for cand in parsed.candidates {
+                let outcome: Result<(), String> = (|| {
+                    let at_recorded = cand.worktree_path.as_deref().and_then(|p| {
+                        by_path
+                            .get(&comparable_worktree_path(&location, p))
+                            .copied()
+                    });
+                    if let Some(wt) = at_recorded
+                        && wt.branch != cand.branch
+                    {
+                        return Err(format!(
+                            "Expected worktree branch '{}', found '{}'.",
+                            cand.branch, wt.branch
+                        ));
+                    }
+                    let wt = at_recorded.or_else(|| by_branch.get(&cand.branch).copied());
+                    let branch_exists = self.branch_exists(&location, &cand.branch)?;
+                    let owner = self.read_worktree_owner(&location, &cand.branch)?;
+                    if (wt.is_some() || branch_exists || owner.is_some())
+                        && owner.as_deref() != Some(cand.owner_token.as_str())
+                    {
+                        return Err(format!(
+                            "Worktree owner mismatch for branch '{}': expected '{}', found '{}'.",
+                            cand.branch,
+                            cand.owner_token,
+                            owner.as_deref().unwrap_or("none")
+                        ));
+                    }
+                    if let Some(wt_info) = wt {
+                        if wt_info.is_main {
+                            return Err("Cannot remove the main worktree.".to_owned());
+                        }
+                        self.watcher.unwatch_worktree(&wt_info.path);
+                        self.remove_worktree_internal(
+                            &location,
+                            &wt_info.path,
+                            true,
+                            false,
+                            None,
+                            None,
+                        )?;
+                    }
+                    if branch_exists {
+                        self.delete_branch_with_prune_retry(&location, &cand.branch, true)?;
+                    } else {
+                        self.clear_worktree_branch_metadata(&location, &cand.branch);
+                    }
+                    Ok(())
+                })();
+
+                match outcome {
+                    Ok(()) => results.push(ExperimentWorktreeBatchItemResult {
+                        thread_id: cand.thread_id,
+                        branch: cand.branch,
+                        path: None,
+                        error: None,
+                    }),
+                    Err(err) => results.push(ExperimentWorktreeBatchItemResult {
+                        thread_id: cand.thread_id,
+                        branch: cand.branch,
+                        path: cand.worktree_path,
+                        error: Some(err),
+                    }),
+                }
+            }
+            Ok(json!({ "candidates": results }))
+        })
+    }
+
+    fn get_untracked_file_changes(
+        &self,
+        location: &ProjectLocation,
+    ) -> Result<Vec<GitFileChange>, String> {
+        let out = exec_git_opts(
+            location,
+            &["ls-files", "--others", "--exclude-standard", "-z"],
+            &GitExecOptions {
+                timeout: GIT_DIFF_TIMEOUT,
+                ..GitExecOptions::default()
+            },
+        )?;
+        Ok(out
+            .split('\0')
+            .filter(|s| !s.is_empty())
+            .map(|p| GitFileChange {
+                path: to_forward_slash(p),
+                old_path: None,
+                status: "?".to_owned(),
+                staged: false,
+                insertions: 0,
+                deletions: 0,
+            })
+            .collect())
+    }
+
+    fn get_head_commit_oid(&self, location: &ProjectLocation) -> Result<String, String> {
+        let commit = exec_git(location, &["rev-parse", "--verify", "HEAD^{commit}"])?;
+        let trimmed = commit.trim().to_lowercase();
+        if !is_full_commit_oid(&trimmed) {
+            return Err("Failed to resolve HEAD commit OID.".to_owned());
+        }
+        Ok(trimmed)
+    }
+
+    fn capture_candidate_diff_once(
+        &self,
+        location: &ProjectLocation,
+        base_ref: &str,
+    ) -> Result<(String, String, Option<usize>), String> {
+        let head_commit = self.get_head_commit_oid(location)?;
+        if exec_git(
+            location,
+            &["merge-base", "--is-ancestor", base_ref, &head_commit],
+        )
+        .is_err()
+        {
+            return Err("Candidate HEAD does not descend from experiment base commit.".to_owned());
+        }
+        let tracked_diff = exec_git_opts(
+            location,
+            &["diff", base_ref, "--"],
+            &GitExecOptions {
+                timeout: GIT_DIFF_TIMEOUT,
+                max_buffer: MAX_EXPERIMENT_DIFF_LENGTH,
+                ..GitExecOptions::default()
+            },
+        )?;
+        let untracked_files = self.get_untracked_file_changes(location)?;
+        let mut parts: Vec<String> = if tracked_diff.trim().is_empty() {
+            Vec::new()
+        } else {
+            vec![tracked_diff.trim_end().to_owned()]
+        };
+
+        let content_paths: HashSet<String> = untracked_files
+            .iter()
+            .filter(|f| !is_non_code_asset(&f.path))
+            .take(MAX_EXPERIMENT_UNTRACKED_FILES)
+            .map(|f| f.path.clone())
+            .collect();
+
+        let mut omission_reasons: HashMap<String, OmissionReason> = HashMap::new();
+        for file in &untracked_files {
+            if !content_paths.contains(&file.path) {
+                omission_reasons.insert(
+                    file.path.clone(),
+                    if is_non_code_asset(&file.path) {
+                        OmissionReason::Asset
+                    } else {
+                        OmissionReason::Count
+                    },
+                );
+            }
+        }
+
+        let initial_omission = format_omitted_file_list(
+            &untracked_files,
+            &omission_reasons,
+            MAX_OMITTED_FILE_LIST_LENGTH,
+        );
+        let available_after_tracked = MAX_EXPERIMENT_DIFF_LENGTH.saturating_sub(tracked_diff.len());
+        let omission_reserve =
+            available_after_tracked.min(MIN_OMISSION_NOTE_RESERVE.max(initial_omission.len()));
+        let content_limit = MAX_EXPERIMENT_DIFF_LENGTH.saturating_sub(omission_reserve);
+        let per_file_limit = content_limit.saturating_sub(tracked_diff.len());
+
+        let mut captured_len = parts.first().map_or(0, String::len);
+        for file in &untracked_files {
+            if !content_paths.contains(&file.path) {
+                continue;
+            }
+            if per_file_limit == 0 {
+                omission_reasons.insert(file.path.clone(), OmissionReason::Size);
+                continue;
+            }
+            let diff_res =
+                self.get_diff_internal(location, Some(&file.path), false, Some(per_file_limit));
+            let diff = match diff_res {
+                Ok(d) => d,
+                Err(err) => {
+                    let lower = err.to_lowercase();
+                    if lower.contains("limit") || lower.contains("maxbuffer") {
+                        omission_reasons.insert(file.path.clone(), OmissionReason::Size);
+                        continue;
+                    }
+                    return Err(err);
+                }
+            };
+            if diff.trim().is_empty() {
+                return Err(format!("Failed to read untracked file diff: {}", file.path));
+            }
+            let trimmed = diff.trim_end();
+            let sep = usize::from(!parts.is_empty());
+            if captured_len + sep + trimmed.len() > content_limit {
+                omission_reasons.insert(file.path.clone(), OmissionReason::Size);
+                continue;
+            }
+            captured_len += sep + trimmed.len();
+            parts.push(trimmed.to_owned());
+        }
+
+        let captured_diff = parts.join("\n");
+        let omission_list = format_omitted_file_list(
+            &untracked_files,
+            &omission_reasons,
+            MAX_OMITTED_FILE_LIST_LENGTH.min(
+                MAX_EXPERIMENT_DIFF_LENGTH
+                    .saturating_sub(captured_diff.len())
+                    .saturating_sub(1),
+            ),
+        );
+        let final_diff = if omission_list.is_empty() {
+            captured_diff
+        } else if captured_diff.is_empty() {
+            omission_list
+        } else {
+            format!("{captured_diff}\n{omission_list}")
+        };
+
+        let final_head = self.get_head_commit_oid(location)?;
+        if final_head != head_commit {
+            return Err("Candidate repository changed during snapshot capture.".to_owned());
+        }
+        let omitted = (!omission_reasons.is_empty()).then_some(omission_reasons.len());
+        Ok((final_diff, head_commit, omitted))
+    }
+
+    fn handle_capture_experiment_snapshot(&self, payload: &Value) -> Result<Value, String> {
+        let parsed: CaptureExperimentSnapshotPayload =
+            serde_json::from_value(payload.clone()).map_err(|e| e.to_string())?;
+        if !is_full_commit_oid(&parsed.base_commit) {
+            return Err("baseCommit must be a full commit OID.".to_owned());
+        }
+        let worktrees = self.list_worktrees_internal(&parsed.project_location)?;
+        let mut results = Vec::with_capacity(parsed.candidates.len());
+        let mut hasher = Sha256::new();
+
+        for cand in parsed.candidates {
+            let at_recorded = cand.worktree_path.as_deref().and_then(|rec| {
+                let norm = comparable_worktree_path(&parsed.project_location, rec);
+                worktrees
+                    .iter()
+                    .find(|w| comparable_worktree_path(&parsed.project_location, &w.path) == norm)
+            });
+            if let Some(wt) = at_recorded
+                && wt.branch != cand.branch
+            {
+                return Err(format!(
+                    "Expected worktree branch '{}', found '{}'.",
+                    cand.branch, wt.branch
+                ));
+            }
+            let wt = at_recorded
+                .or_else(|| worktrees.iter().find(|w| w.branch == cand.branch))
+                .filter(|w| !w.is_main)
+                .ok_or_else(|| "Experiment worktree is unavailable.".to_owned())?;
+            self.assert_worktree_owner(&parsed.project_location, &cand.branch, &cand.owner_token)?;
+
+            let wt_loc = parsed.project_location.with_worktree_path(&wt.path);
+            let status = self.get_status_internal(&wt_loc, "summary")?;
+            if status.branch != cand.branch {
+                return Err(format!(
+                    "Expected worktree branch '{}', found '{}'.",
+                    cand.branch, status.branch
+                ));
+            }
+
+            let first = self.capture_candidate_diff_once(&wt_loc, &parsed.base_commit)?;
+            let second = self.capture_candidate_diff_once(&wt_loc, &parsed.base_commit)?;
+            if first != second {
+                return Err("Candidate changed while capturing experiment diff.".to_owned());
+            }
+            let (diff, head_commit, omitted_files) = second;
+            let (files, insertions, deletions) = count_unified_diff_stats(&diff);
+
+            hasher.update(cand.thread_id.as_bytes());
+            hasher.update(b"\0");
+            hasher.update(diff.as_bytes());
+            hasher.update(b"\0");
+            hasher.update(omitted_files.unwrap_or(0).to_string().as_bytes());
+            hasher.update(b"\0");
+
+            results.push(ExperimentSnapshotCandidateResult {
+                thread_id: cand.thread_id,
+                head_commit,
+                files,
+                insertions,
+                deletions,
+                omitted_files,
+            });
+        }
+
+        let digest = hasher
+            .finalize()
+            .iter()
+            .map(|b| format!("{b:02x}"))
+            .collect::<String>();
+        Ok(json!({ "hash": digest, "candidates": results }))
+    }
+
+    fn handle_get_experiment_candidate_stats(&self, payload: &Value) -> Result<Value, String> {
+        let location: ProjectLocation = parse_field(payload, "projectLocation")?;
+        let base_ref = required_str(payload, "baseRef")?;
+        if !is_full_commit_oid(base_ref) {
+            return Err("baseRef must be a full commit OID.".to_owned());
+        }
+        let head_commit = self.get_head_commit_oid(&location)?;
+        if exec_git(
+            &location,
+            &["merge-base", "--is-ancestor", base_ref, &head_commit],
+        )
+        .is_err()
+        {
+            return Err("Candidate HEAD does not descend from experiment base commit.".to_owned());
+        }
+        let tracked_numstat = exec_git_opts(
+            &location,
+            &["diff", "--numstat", base_ref, "--"],
+            &GitExecOptions {
+                timeout: GIT_DIFF_TIMEOUT,
+                max_buffer: 1_000_000,
+                ..GitExecOptions::default()
+            },
+        )?;
+        let mut entries = parse_diff_numstat(&tracked_numstat);
+        let untracked_files = self.get_untracked_file_changes(&location)?;
+        for file in untracked_files
+            .iter()
+            .filter(|f| !is_non_code_asset(&f.path))
+            .take(MAX_EXPERIMENT_UNTRACKED_FILES)
+        {
+            if let Ok(out) = exec_git_opts(
+                &location,
+                &[
+                    "diff",
+                    "--no-index",
+                    "--numstat",
+                    "--",
+                    "/dev/null",
+                    &file.path,
+                ],
+                &GitExecOptions {
+                    timeout: GIT_DIFF_TIMEOUT,
+                    accepted_exit_codes: &[1],
+                    allow_non_zero_with_stdout: true,
+                    max_buffer: 64_000,
+                    ..GitExecOptions::default()
+                },
+            ) {
+                entries.extend(parse_diff_numstat(&out));
+            }
+        }
+        let final_head = self.get_head_commit_oid(&location)?;
+        if final_head != head_commit {
+            return Err("Candidate repository changed during stats capture.".to_owned());
+        }
+        let insertions: usize = entries.iter().map(|e| e.insertions).sum();
+        let deletions: usize = entries.iter().map(|e| e.deletions).sum();
+        let mut file_set: HashSet<String> = entries.into_iter().map(|e| e.path).collect();
+        for f in untracked_files {
+            file_set.insert(f.path);
+        }
+        Ok(json!({
+            "insertions": insertions,
+            "deletions": deletions,
+            "files": file_set.len(),
+        }))
+    }
+
+    fn is_git_repository(&self, location: &ProjectLocation) -> bool {
+        exec_git(location, &["rev-parse", "--is-inside-work-tree"])
+            .map(|s| s.trim() == "true")
+            .unwrap_or(false)
+    }
+
+    fn resolve_commit_oid(&self, location: &ProjectLocation, rev: &str) -> Option<String> {
+        let spec = format!("{rev}^{{commit}}");
+        let out =
+            exec_git_accepted(location, &["rev-parse", "--verify", "--quiet", &spec], &[1]).ok()?;
+        let trimmed = out.trim().to_lowercase();
+        (!trimmed.is_empty()).then_some(trimmed)
+    }
+
+    fn symbolic_current_branch(&self, location: &ProjectLocation) -> Option<String> {
+        let out = exec_git_accepted(
+            location,
+            &["symbolic-ref", "--quiet", "--short", "HEAD"],
+            &[1],
+        )
+        .ok()?;
+        let trimmed = out.trim();
+        (!trimmed.is_empty()).then(|| trimmed.to_owned())
+    }
+
+    fn read_transfer_repo_identities(&self, location: &ProjectLocation) -> Vec<String> {
+        let Ok(out) = exec_git_accepted(
+            location,
+            &["config", "--get-regexp", r"^remote\..*\.url$"],
+            &[1],
+        ) else {
+            return Vec::new();
+        };
+        let mut seen = HashSet::new();
+        let mut ids = Vec::new();
+        for line in out.lines() {
+            if let Some((_, url)) = line.split_once(' ')
+                && let Some(id) = thread_transfer_repo_identity(url)
+                && seen.insert(id.clone())
+            {
+                ids.push(id);
+                if ids.len() >= THREAD_TRANSFER_REPO_IDENTITIES_MAX {
+                    break;
+                }
+            }
+        }
+        ids
+    }
+
+    fn count_transfer_changed_files(&self, location: &ProjectLocation) -> Result<usize, String> {
+        let out = exec_git(
+            location,
+            &["status", "--porcelain=v1", "-z", "--untracked-files=all"],
+        )?;
+        Ok(count_porcelain_v1_z_entries(&out))
+    }
+
+    fn commit_tree_with_fallback(
+        &self,
+        location: &ProjectLocation,
+        tree: &str,
+        parent: Option<&str>,
+        message: &str,
+    ) -> Result<String, String> {
+        let mut args = vec!["commit-tree", tree];
+        if let Some(p) = parent {
+            args.extend(["-p", p]);
+        }
+        args.extend(["-F", "-"]);
+        let check_opts = GitExecOptions {
+            env: &[("LC_ALL", "C")],
+            stdin_input: Some(message),
+            ..GitExecOptions::default()
+        };
+        match exec_git_detailed(location, &args, &check_opts) {
+            Ok(out) => Ok(out.trim().to_owned()),
+            Err(err) => {
+                if !is_missing_git_identity_error(&err.message)
+                    && !is_missing_git_identity_error(&err.stderr)
+                {
+                    return Err(err.message);
+                }
+                let fb_opts = GitExecOptions {
+                    env: CHECKPOINT_FALLBACK_ENV,
+                    stdin_input: Some(message),
+                    ..GitExecOptions::default()
+                };
+                Ok(exec_git_opts(location, &args, &fb_opts)?.trim().to_owned())
+            }
+        }
+    }
+
+    fn delete_refs_under(&self, location: &ProjectLocation, prefix: &str) {
+        let pattern = format!("{prefix}/");
+        if let Ok(out) = exec_git(location, &["for-each-ref", "--format=%(refname)", &pattern]) {
+            for r in out.lines().map(str::trim).filter(|s| !s.is_empty()) {
+                let _ = exec_git(location, &["update-ref", "-d", r]);
+            }
+        }
+    }
+
+    fn handle_thread_transfer_inspect_git(&self, payload: &Value) -> Result<Value, String> {
+        let location: ProjectLocation = parse_field(payload, "projectLocation")?;
+        if !self.is_git_repository(&location) {
+            return Ok(json!({
+                "repository": false,
+                "changedFiles": 0,
+                "repoIdentities": [],
+            }));
+        }
+        let head = self.resolve_commit_oid(&location, "HEAD");
+        let branch = self.symbolic_current_branch(&location);
+        let changed_files = self.count_transfer_changed_files(&location)?;
+        let repo_identities = self.read_transfer_repo_identities(&location);
+        let mut obj = Map::new();
+        obj.insert("repository".to_owned(), json!(true));
+        if let Some(b) = branch {
+            obj.insert("branch".to_owned(), json!(b));
+        }
+        if let Some(h) = head {
+            obj.insert("head".to_owned(), json!(h));
+        }
+        obj.insert("changedFiles".to_owned(), json!(changed_files));
+        obj.insert("repoIdentities".to_owned(), json!(repo_identities));
+        Ok(Value::Object(obj))
+    }
+
+    fn handle_thread_transfer_repo_probe(&self, payload: &Value) -> Result<Value, String> {
+        let locations: Vec<ProjectLocation> = parse_field(payload, "projectLocations")?;
+        let mut repositories = Vec::with_capacity(locations.len());
+        for loc in locations {
+            if loc.is_wsl() || !self.is_git_repository(&loc) {
+                repositories.push(json!({ "repository": false, "repoIdentities": [] }));
+            } else {
+                repositories.push(json!({
+                    "repository": true,
+                    "repoIdentities": self.read_transfer_repo_identities(&loc),
+                }));
+            }
+        }
+        Ok(json!({ "repositories": repositories }))
+    }
+
+    fn handle_thread_transfer_git_haves(&self, payload: &Value) -> Result<Value, String> {
+        let location: ProjectLocation = parse_field(payload, "projectLocation")?;
+        if location.is_wsl() || !self.is_git_repository(&location) {
+            return Ok(json!({ "repository": false, "haves": [] }));
+        }
+        let head = self.resolve_commit_oid(&location, "HEAD");
+        let count_arg = format!("--count={THREAD_TRANSFER_HAVES_MAX}");
+        let output = exec_git(
+            &location,
+            &[
+                "for-each-ref",
+                "--sort=-committerdate",
+                &count_arg,
+                "--format=%(objectname) %(objecttype)",
+                "refs/heads",
+                "refs/remotes",
+            ],
+        )?;
+        let mut seen = HashSet::new();
+        let mut haves = Vec::new();
+        if let Some(h) = head {
+            seen.insert(h.clone());
+            haves.push(h);
+        }
+        for line in output.lines() {
+            let mut parts = line.trim().split(' ');
+            if let (Some(sha), Some("commit")) = (parts.next(), parts.next())
+                && seen.insert(sha.to_owned())
+            {
+                haves.push(sha.to_owned());
+                if haves.len() >= THREAD_TRANSFER_HAVES_MAX {
+                    break;
+                }
+            }
+        }
+        Ok(json!({ "repository": true, "haves": haves }))
+    }
+
+    fn existing_commits(
+        &self,
+        location: &ProjectLocation,
+        shas: &[String],
+    ) -> Result<Vec<String>, String> {
+        if shas.is_empty() {
+            return Ok(Vec::new());
+        }
+        let input = format!("{}\n", shas.join("\n"));
+        let out = exec_git_opts(
+            location,
+            &["cat-file", "--batch-check"],
+            &GitExecOptions {
+                stdin_input: Some(&input),
+                ..GitExecOptions::default()
+            },
+        )?;
+        Ok(out
+            .lines()
+            .filter_map(|line| {
+                let mut parts = line.split(' ');
+                let sha = parts.next()?;
+                let kind = parts.next()?;
+                (kind == "commit").then(|| sha.to_owned())
+            })
+            .collect())
+    }
+
+    fn handle_thread_transfer_export_git(&self, payload: &Value) -> Result<Value, String> {
+        let parsed: ThreadTransferExportGitPayload =
+            serde_json::from_value(payload.clone()).map_err(|e| e.to_string())?;
+        let location = parsed.project_location;
+        if location.is_wsl() {
+            return Err("Thread transfer is not supported for WSL locations.".to_owned());
+        }
+        if !is_valid_transfer_id(&parsed.transfer_id) {
+            return Err("Invalid transferId.".to_owned());
+        }
+        let head = self
+            .resolve_commit_oid(&location, "HEAD")
+            .ok_or_else(|| "Repository has no commits to transfer.".to_owned())?;
+        let branch = self.symbolic_current_branch(&location);
+        let source_branch = branch.as_deref().and_then(|b| {
+            let key = format!("branch.{b}.poracodeSource");
+            exec_git_accepted(&location, &["config", "--get", &key], &[1])
+                .ok()
+                .map(|s| s.trim().to_owned())
+                .filter(|s| !s.is_empty())
+        });
+        let head_tree = exec_git(&location, &["rev-parse", "--verify", "HEAD^{tree}"])?
+            .trim()
+            .to_owned();
+        let index_path = exec_git(
+            &location,
+            &["rev-parse", "--path-format=absolute", "--git-path", "index"],
+        )?
+        .trim()
+        .to_owned();
+        let temp_index = format!("{index_path}.poracode-transfer-{}", Uuid::new_v4());
+        let ref_root = format!("{TRANSFER_REF_ROOT}/{}", parsed.transfer_id);
+
+        let result: Result<Value, String> = (|| {
+            let env = &[("GIT_INDEX_FILE", temp_index.as_str())];
+            let index_opts = GitExecOptions {
+                env,
+                ..GitExecOptions::default()
+            };
+            let long_index_opts = GitExecOptions {
+                env,
+                timeout: GIT_CLONE_TIMEOUT,
+                ..GitExecOptions::default()
+            };
+
+            if fs::copy(&index_path, &temp_index).is_err() {
+                exec_git_opts(&location, &["read-tree", &head_tree], &index_opts)?;
+            }
+            let index_tree = exec_git_opts(&location, &["write-tree"], &index_opts)
+                .ok()
+                .map(|s| s.trim().to_owned());
+            if index_tree.is_none() {
+                exec_git_opts(&location, &["read-tree", &head_tree], &index_opts)?;
+            }
+            exec_git_opts(&location, &["add", "-A", "--", ":/"], &long_index_opts)?;
+            let worktree_tree = exec_git_opts(&location, &["write-tree"], &index_opts)?
+                .trim()
+                .to_owned();
+
+            let worktree_commit = if worktree_tree != head_tree {
+                Some(self.commit_tree_with_fallback(
+                    &location,
+                    &worktree_tree,
+                    Some(&head),
+                    "Poracode transfer: working tree\n",
+                )?)
+            } else {
+                None
+            };
+            let index_commit = match index_tree.as_deref() {
+                None => None,
+                Some(it) if it == head_tree => None,
+                Some(it) if it == worktree_tree && worktree_commit.is_some() => {
+                    worktree_commit.clone()
+                }
+                Some(it) => Some(self.commit_tree_with_fallback(
+                    &location,
+                    it,
+                    Some(&head),
+                    "Poracode transfer: index\n",
+                )?),
+            };
+
+            let mut refs: Vec<(String, String)> = vec![(format!("{ref_root}/head"), head.clone())];
+            if let Some(ref wc) = worktree_commit {
+                refs.push((format!("{ref_root}/worktree"), wc.clone()));
+            }
+            if let Some(ref ic) = index_commit
+                && Some(ic) != worktree_commit.as_ref()
+            {
+                refs.push((format!("{ref_root}/index"), ic.clone()));
+            }
+            for (r, sha) in &refs {
+                exec_git(&location, &["update-ref", r, sha])?;
+            }
+
+            let basis = self.existing_commits(&location, &parsed.haves)?;
+            let mut rev_args: Vec<&str> = vec!["rev-list", "--count"];
+            for (r, _) in &refs {
+                rev_args.push(r.as_str());
+            }
+            if !basis.is_empty() {
+                rev_args.push("--not");
+                for b in &basis {
+                    rev_args.push(b.as_str());
+                }
+            }
+            let missing: u64 = exec_git(&location, &rev_args)?.trim().parse().unwrap_or(0);
+            let mut bundle_bytes = 0u64;
+            if missing > 0 {
+                let mut bundle_args: Vec<&str> = vec!["bundle", "create", &parsed.bundle_path];
+                for (r, _) in &refs {
+                    bundle_args.push(r.as_str());
+                }
+                if !basis.is_empty() {
+                    bundle_args.push("--not");
+                    for b in &basis {
+                        bundle_args.push(b.as_str());
+                    }
+                }
+                exec_git_opts(
+                    &location,
+                    &bundle_args,
+                    &GitExecOptions {
+                        timeout: GIT_CLONE_TIMEOUT,
+                        ..GitExecOptions::default()
+                    },
+                )?;
+                let meta = fs::metadata(&parsed.bundle_path)
+                    .map_err(|err| format!("Failed to stat transfer bundle: {err}"))?;
+                bundle_bytes = meta.len();
+                if bundle_bytes > THREAD_TRANSFER_PACKAGE_MAX_BYTES {
+                    return Err(format!(
+                        "Transfer bundle exceeds {} MB limit.",
+                        THREAD_TRANSFER_PACKAGE_MAX_BYTES / 1024 / 1024
+                    ));
+                }
+            }
+
+            let changed_files = self.count_transfer_changed_files(&location)?;
+            let mut obj = Map::new();
+            if let Some(b) = branch {
+                obj.insert("branch".to_owned(), json!(b));
+            }
+            obj.insert("head".to_owned(), json!(head));
+            if let Some(wc) = worktree_commit {
+                obj.insert("worktreeCommit".to_owned(), json!(wc));
+            }
+            if let Some(ic) = index_commit {
+                obj.insert("indexCommit".to_owned(), json!(ic));
+            }
+            if let Some(sb) = source_branch {
+                obj.insert("sourceBranch".to_owned(), json!(sb));
+            }
+            obj.insert("basis".to_owned(), json!(basis));
+            obj.insert("changedFiles".to_owned(), json!(changed_files));
+            obj.insert("bundleBytes".to_owned(), json!(bundle_bytes));
+            Ok(Value::Object(obj))
+        })();
+
+        let _ = fs::remove_file(&temp_index);
+        self.delete_refs_under(&location, &ref_root);
+        result
+    }
+
+    fn handle_thread_transfer_import_git(&self, payload: &Value) -> Result<Value, String> {
+        let parsed: ThreadTransferImportGitPayload =
+            serde_json::from_value(payload.clone()).map_err(|e| e.to_string())?;
+        let location = parsed.project_location;
+        let git_state = parsed.git;
+        if location.is_wsl() {
+            return Err("Thread transfer is not supported for WSL locations.".to_owned());
+        }
+        if !is_valid_transfer_id(&parsed.transfer_id) {
+            return Err("Invalid transferId.".to_owned());
+        }
+        if !self.is_git_repository(&location) {
+            return Err("Target location is not a Git repository.".to_owned());
+        }
+
+        let ref_root = format!("{TRANSFER_REF_ROOT}/{}", parsed.transfer_id);
+        let mut created_worktree: Option<String> = None;
+        let mut created_branch: Option<String> = None;
+
+        let result: Result<Value, String> = (|| {
+            let long_opts = GitExecOptions {
+                timeout: GIT_CLONE_TIMEOUT,
+                ..GitExecOptions::default()
+            };
+            if let Some(ref bundle_path) = parsed.bundle_path {
+                exec_git_opts(
+                    &location,
+                    &["bundle", "verify", "--quiet", bundle_path],
+                    &long_opts,
+                )?;
+                let refspec = format!("+{TRANSFER_REF_ROOT}/*:{ref_root}/incoming/*");
+                exec_git_opts(
+                    &location,
+                    &["fetch", "--no-tags", "--quiet", bundle_path, &refspec],
+                    &long_opts,
+                )?;
+            }
+
+            for sha in [
+                Some(git_state.head.as_str()),
+                git_state.worktree_commit.as_deref(),
+                git_state.index_commit.as_deref(),
+            ]
+            .into_iter()
+            .flatten()
+            {
+                if self.resolve_commit_oid(&location, sha).as_deref() != Some(sha) {
+                    return Err(format!("Missing required transfer commit {sha}."));
+                }
+            }
+
+            exec_git(
+                &location,
+                &["update-ref", &format!("{ref_root}/head"), &git_state.head],
+            )?;
+
+            let checked_out: HashSet<String> = self
+                .list_worktrees_internal(&location)
+                .unwrap_or_default()
+                .into_iter()
+                .filter(|w| !w.branch.is_empty())
+                .map(|w| w.branch)
+                .collect();
+
+            let (chosen_branch, create_branch, renamed_branch) = match git_state.branch.as_deref() {
+                None => (None, false, false),
+                Some(b) => {
+                    if !is_valid_git_branch_name(b) {
+                        return Err(format!("Invalid branch name '{b}'."));
+                    }
+                    let branch_ref = format!("refs/heads/{b}");
+                    match self.resolve_commit_oid(&location, &branch_ref) {
+                        None => (Some(b.to_owned()), true, false),
+                        Some(existing)
+                            if existing == git_state.head && !checked_out.contains(b) =>
+                        {
+                            (Some(b.to_owned()), false, false)
+                        }
+                        Some(_) => {
+                            let mut found = None;
+                            for attempt in 1..=50 {
+                                let candidate = if attempt == 1 {
+                                    format!("{b}-moved")
+                                } else {
+                                    format!("{b}-moved-{attempt}")
+                                };
+                                if !self.branch_exists(&location, &candidate)? {
+                                    found = Some(candidate);
+                                    break;
+                                }
+                            }
+                            let next = found.ok_or_else(|| {
+                                format!("No available branch name derived from '{b}'.")
+                            })?;
+                            (Some(next), true, true)
+                        }
+                    }
+                }
+            };
+
+            let wt_base_name = chosen_branch
+                .clone()
+                .unwrap_or_else(|| format!("moved-{}", &parsed.transfer_id[..8]));
+            let root_override = parsed.worktree_root.as_deref();
+            let omit_repo_dir = parsed.worktree_omit_repo_dir.unwrap_or(false);
+            let mut chosen_path = None;
+            for attempt in 1..=50 {
+                let candidate_name = if attempt == 1 {
+                    wt_base_name.clone()
+                } else {
+                    format!("{wt_base_name}-{attempt}")
+                };
+                let candidate_path = compute_default_worktree_path(
+                    &self.base_dir,
+                    &location,
+                    &candidate_name,
+                    root_override,
+                    omit_repo_dir,
+                );
+                if !Path::new(&candidate_path).exists() {
+                    chosen_path = Some(candidate_path);
+                    break;
+                }
+            }
+            let wt_path = chosen_path
+                .ok_or_else(|| format!("No available worktree directory for '{wt_base_name}'."))?;
+            ensure_worktree_parent_exists(&location, &wt_path)?;
+
+            let mut add_args: Vec<&str> = vec!["worktree", "add"];
+            if let Some(ref b) = chosen_branch {
+                if create_branch {
+                    add_args.extend(["--no-track", "-b", b, &wt_path, &git_state.head]);
+                } else {
+                    add_args.extend([wt_path.as_str(), b.as_str()]);
+                }
+            } else {
+                add_args.extend(["--detach", &wt_path, &git_state.head]);
+            }
+            exec_git_opts(&location, &add_args, &long_opts)?;
+            created_worktree = Some(wt_path.clone());
+            if create_branch {
+                created_branch = chosen_branch.clone();
+            }
+
+            let wt_loc = location.with_worktree_path(&wt_path);
+            if let Some(ref wc) = git_state.worktree_commit {
+                exec_git_opts(&wt_loc, &["read-tree", "--reset", "-u", wc], &long_opts)?;
+                let idx_target = git_state.index_commit.as_deref().unwrap_or("HEAD");
+                exec_git(&wt_loc, &["read-tree", idx_target])?;
+            }
+
+            if let Some(ref b) = chosen_branch
+                && create_branch
+            {
+                let mut candidates = Vec::new();
+                if let Some(ref sb) = git_state.source_branch {
+                    candidates.push(sb.as_str());
+                }
+                if renamed_branch && let Some(ref orig) = git_state.branch {
+                    candidates.push(orig.as_str());
+                }
+                for candidate in candidates {
+                    if candidate != b
+                        && is_valid_git_branch_name(candidate)
+                        && self.resolve_commit_oid(&location, candidate).is_some()
+                    {
+                        let _ = self.write_worktree_source_branch_strict(&location, b, candidate);
+                        break;
+                    }
+                }
+            }
+
+            let mut obj = Map::new();
+            obj.insert("worktreePath".to_owned(), json!(wt_path));
+            if let Some(b) = chosen_branch {
+                obj.insert("branch".to_owned(), json!(b));
+            }
+            obj.insert("branchRenamed".to_owned(), json!(renamed_branch));
+            obj.insert("branchCreated".to_owned(), json!(created_branch.is_some()));
+            Ok(Value::Object(obj))
+        })();
+
+        if result.is_err() {
+            if let Some(ref wt_path) = created_worktree
+                && Path::new(wt_path).exists()
+            {
+                if exec_git(
+                    &location,
+                    &["worktree", "remove", "--force", "--force", wt_path],
+                )
+                .is_err()
+                {
+                    let _ = fs::remove_dir_all(wt_path);
+                }
+                let _ = exec_git(&location, &["worktree", "prune"]);
+            }
+            if let Some(ref b) = created_branch {
+                let _ = exec_git(&location, &["branch", "-D", b]);
+            }
+        }
+        self.delete_refs_under(&location, &ref_root);
+        result
+    }
+
+    fn handle_clone_repo(&self, payload: &Value) -> Result<Value, String> {
+        let parent: ProjectLocation = parse_field(payload, "parentLocation")?;
+        let name = validate_entry_name(required_str(payload, "name")?)?;
+        let source = payload
+            .get("source")
+            .ok_or_else(|| "source is required".to_owned())?;
+        let kind = source
+            .get("kind")
+            .and_then(Value::as_str)
+            .ok_or_else(|| "source.kind is required".to_owned())?;
+
+        match kind {
+            "url" => {
+                let url = source
+                    .get("url")
+                    .and_then(Value::as_str)
+                    .filter(|s| !s.is_empty())
+                    .ok_or_else(|| "source.url is required".to_owned())?;
+                exec_git_opts(
+                    &parent,
+                    &["clone", url, &name],
+                    &GitExecOptions {
+                        timeout: GIT_CLONE_TIMEOUT,
+                        ..GitExecOptions::default()
+                    },
+                )?;
+            }
+            "github" => {
+                let name_with_owner = source
+                    .get("nameWithOwner")
+                    .and_then(Value::as_str)
+                    .filter(|s| !s.is_empty())
+                    .ok_or_else(|| "source.nameWithOwner is required".to_owned())?;
+                let args = vec![
+                    "repo".to_owned(),
+                    "clone".to_owned(),
+                    name_with_owner.to_owned(),
+                    name.clone(),
+                ];
+                let (status, _, stderr) = run_command_bounded(
+                    "gh",
+                    &args,
+                    Path::new(&parent.fs_path()),
+                    &[],
+                    None,
+                    GIT_CLONE_TIMEOUT,
+                    1024 * 1024,
+                )
+                .map_err(|e| e.message)?;
+                if !status.success() {
+                    let msg = stderr.trim();
+                    return Err(if msg.is_empty() {
+                        format!("gh repo clone exited with status {status}")
+                    } else {
+                        msg.to_owned()
+                    });
+                }
+            }
+            other => return Err(format!("Unsupported clone source kind: {other}")),
+        }
+
+        Ok(json!({ "path": resolve_cloned_project_path(&parent, &name) }))
+    }
+
+    fn handle_relocate_project(&self, payload: &Value) -> Result<Value, String> {
+        let project_id = required_str(payload, "projectId")?;
+        let new_location: ProjectLocation = parse_field(payload, "newLocation")?;
+        exec_git(&new_location, &["worktree", "repair"])?;
+        let worktrees = self.list_worktrees_internal(&new_location)?;
+        let repaired_worktrees = worktrees.into_iter().filter(|w| !w.is_main).count();
+        self.tree_search_cache
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .clear();
+        self.file_search_cache
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .clear();
+        self.watcher.watch_project(project_id, new_location);
+        Ok(json!({ "repairedWorktrees": repaired_worktrees }))
+    }
+
+    fn handle_detect_setup_script(&self, payload: &Value) -> Result<Value, String> {
+        const CANDIDATES: &[(&str, &str)] = &[
+            ("pnpm-lock.yaml", "pnpm install"),
+            ("bun.lockb", "bun install"),
+            ("bun.lock", "bun install"),
+            ("yarn.lock", "yarn install"),
+            ("package-lock.json", "npm install"),
+            ("poetry.lock", "poetry install"),
+            ("Pipfile.lock", "pipenv install"),
+            ("requirements.txt", "pip install -r requirements.txt"),
+            ("Cargo.lock", "cargo fetch"),
+            ("go.sum", "go mod download"),
+            ("Gemfile.lock", "bundle install"),
+            ("composer.lock", "composer install"),
+        ];
+        let location: ProjectLocation = parse_field(payload, "projectLocation")?;
+        let dir = PathBuf::from(location.fs_path());
+        for (file, command) in CANDIDATES {
+            if dir.join(file).is_file() {
+                return Ok(json!({ "setupScript": command }));
+            }
+        }
+        Ok(json!({}))
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Group 3: File Checkpoints
+// ---------------------------------------------------------------------------
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct FileCheckpointChangedFile {
+    path: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    old_path: Option<String>,
+    status: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct FileCheckpointMetadata {
+    thread_id: String,
+    checkpoint_item_id: String,
+    ref_name: String,
+    commit: String,
+    captured_at: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    base_checkpoint_item_id: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    base_ref: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    changed_files: Option<Vec<FileCheckpointChangedFile>>,
+}
+
+impl FileCheckpointMetadata {
+    fn to_record_value(&self) -> Value {
+        let mut obj = Map::new();
+        obj.insert("threadId".to_owned(), json!(self.thread_id));
+        obj.insert(
+            "checkpointItemId".to_owned(),
+            json!(self.checkpoint_item_id),
+        );
+        obj.insert("ref".to_owned(), json!(self.ref_name));
+        obj.insert("commit".to_owned(), json!(self.commit));
+        obj.insert("capturedAt".to_owned(), json!(self.captured_at));
+        Value::Object(obj)
+    }
+
+    fn to_turn_value(&self) -> Option<Value> {
+        let base_id = self.base_checkpoint_item_id.as_ref()?;
+        let base_ref = self.base_ref.as_ref()?;
+        let changed = self.changed_files.as_ref()?;
+        let mut obj = Map::new();
+        obj.insert("threadId".to_owned(), json!(self.thread_id));
+        obj.insert(
+            "checkpointItemId".to_owned(),
+            json!(self.checkpoint_item_id),
+        );
+        obj.insert("ref".to_owned(), json!(self.ref_name));
+        obj.insert("commit".to_owned(), json!(self.commit));
+        obj.insert("capturedAt".to_owned(), json!(self.captured_at));
+        obj.insert("baseCheckpointItemId".to_owned(), json!(base_id));
+        obj.insert("baseRef".to_owned(), json!(base_ref));
+        obj.insert("changedFiles".to_owned(), json!(changed));
+        Some(Value::Object(obj))
+    }
+}
+
+fn checkpoint_ref_segment(value: &str) -> String {
+    URL_SAFE_NO_PAD.encode(value.as_bytes())
+}
+
+fn checkpoint_ref(thread_id: &str, item_id: &str, root: &str) -> String {
+    format!(
+        "{root}/{}/{}",
+        checkpoint_ref_segment(thread_id),
+        checkpoint_ref_segment(item_id)
+    )
+}
+
+fn parse_checkpoint_metadata(
+    body: &str,
+    ref_name: &str,
+    commit: &str,
+) -> Option<FileCheckpointMetadata> {
+    let json_line = body
+        .lines()
+        .map(str::trim)
+        .find(|line| line.starts_with('{') && line.ends_with('}'))?;
+    let val: Value = serde_json::from_str(json_line).ok()?;
+    let obj = val.as_object()?;
+    let thread_id = obj.get("threadId").and_then(Value::as_str)?.to_owned();
+    let checkpoint_item_id = obj
+        .get("checkpointItemId")
+        .and_then(Value::as_str)?
+        .to_owned();
+    let captured_at = obj.get("capturedAt").and_then(Value::as_str)?.to_owned();
+    let base_checkpoint_item_id = obj
+        .get("baseCheckpointItemId")
+        .and_then(Value::as_str)
+        .map(str::to_owned);
+    let base_ref = obj
+        .get("baseRef")
+        .and_then(Value::as_str)
+        .map(str::to_owned);
+    let changed_files = obj
+        .get("changedFiles")
+        .and_then(|v| serde_json::from_value::<Vec<FileCheckpointChangedFile>>(v.clone()).ok());
+    Some(FileCheckpointMetadata {
+        thread_id,
+        checkpoint_item_id,
+        ref_name: ref_name.to_owned(),
+        commit: commit.to_owned(),
+        captured_at,
+        base_checkpoint_item_id,
+        base_ref,
+        changed_files,
+    })
+}
+
+fn parse_name_status_line(line: &str) -> Option<FileCheckpointChangedFile> {
+    let parts: Vec<&str> = line.trim_end_matches('\r').split('\t').collect();
+    let status = *parts.first()?;
+    if status.is_empty() {
+        return None;
+    }
+    if status.starts_with('R') || status.starts_with('C') {
+        let old_path = parts.get(1).copied().filter(|s| !s.is_empty())?;
+        let path = parts.get(2).copied().filter(|s| !s.is_empty())?;
+        return Some(FileCheckpointChangedFile {
+            path: to_forward_slash(path),
+            old_path: Some(to_forward_slash(old_path)),
+            status: status.to_owned(),
+        });
+    }
+    let path = parts.get(1).copied().filter(|s| !s.is_empty())?;
+    Some(FileCheckpointChangedFile {
+        path: to_forward_slash(path),
+        old_path: None,
+        status: status.to_owned(),
+    })
+}
+
+impl GitWorkspaceService {
+    fn write_checkpoint_snapshot(
+        &self,
+        location: &ProjectLocation,
+        thread_id: &str,
+        checkpoint_item_id: &str,
+        base_checkpoint_item_id: Option<&str>,
+        base_ref: Option<&str>,
+        changed_files: Option<&[FileCheckpointChangedFile]>,
+    ) -> Result<FileCheckpointMetadata, String> {
+        let ref_name = checkpoint_ref(thread_id, checkpoint_item_id, CHECKPOINT_REF_ROOT);
+        let captured_at = now_iso_utc();
+        let mut meta_obj = Map::new();
+        meta_obj.insert("threadId".to_owned(), json!(thread_id));
+        meta_obj.insert("checkpointItemId".to_owned(), json!(checkpoint_item_id));
+        meta_obj.insert("capturedAt".to_owned(), json!(captured_at));
+        meta_obj.insert("ref".to_owned(), json!(ref_name));
+        if let Some(base_id) = base_checkpoint_item_id {
+            meta_obj.insert("baseCheckpointItemId".to_owned(), json!(base_id));
+        }
+        if let Some(br) = base_ref {
+            meta_obj.insert("baseRef".to_owned(), json!(br));
+        }
+        if let Some(cf) = changed_files {
+            meta_obj.insert("changedFiles".to_owned(), json!(cf));
+        }
+        let message = format!("Poracode checkpoint\n\n{}\n", Value::Object(meta_obj));
+
+        if !location.is_wsl() {
+            let mut helper = self.helper.lock().unwrap_or_else(|p| p.into_inner());
+            if let Some(resp) = helper.query(
+                &self.base_dir,
+                json!({
+                    "kind": "checkpoint",
+                    "rootPath": location.fs_path(),
+                    "refName": ref_name,
+                    "message": message,
+                    "timeoutMs": CHECKPOINT_TIMEOUT_MS,
+                }),
+            ) && let Some(commit) = resp.get("commit").and_then(Value::as_str)
+            {
+                return Ok(FileCheckpointMetadata {
+                    thread_id: thread_id.to_owned(),
+                    checkpoint_item_id: checkpoint_item_id.to_owned(),
+                    ref_name,
+                    commit: commit.to_owned(),
+                    captured_at,
+                    base_checkpoint_item_id: base_checkpoint_item_id.map(str::to_owned),
+                    base_ref: base_ref.map(str::to_owned),
+                    changed_files: changed_files.map(<[FileCheckpointChangedFile]>::to_vec),
+                });
+            }
+        }
+
+        exec_git(location, &["rev-parse", "--is-inside-work-tree"])?;
+        let real_index = exec_git(
+            location,
+            &["rev-parse", "--path-format=absolute", "--git-path", "index"],
+        )?
+        .trim()
+        .to_owned();
+        let temp_index = format!("{real_index}.poracode-{}", Uuid::new_v4());
+        let env = &[("GIT_INDEX_FILE", temp_index.as_str())];
+        let idx_opts = GitExecOptions {
+            timeout: Duration::from_millis(CHECKPOINT_TIMEOUT_MS),
+            env,
+            ..GitExecOptions::default()
+        };
+
+        let write_res: Result<String, String> = (|| {
+            if fs::copy(&real_index, &temp_index).is_err() {
+                let base_tree = exec_git(location, &["rev-parse", "--verify", "HEAD^{tree}"])
+                    .map(|s| s.trim().to_owned())
+                    .unwrap_or_else(|_| EMPTY_TREE_OID.to_owned());
+                exec_git_opts(location, &["read-tree", &base_tree], &idx_opts)?;
+            }
+            exec_git_opts(location, &["add", "-A", "--", "."], &idx_opts)?;
+            let tree = exec_git_opts(location, &["write-tree"], &idx_opts)?
+                .trim()
+                .to_owned();
+            let head = self.resolve_commit_oid(location, "HEAD");
+            let mut commit_args = vec!["commit-tree", &tree];
+            if let Some(ref h) = head {
+                commit_args.extend(["-p", h.as_str()]);
+            }
+            commit_args.extend(["-F", "-"]);
+
+            let mut check_env = vec![("GIT_INDEX_FILE", temp_index.as_str()), ("LC_ALL", "C")];
+            let commit_opts = GitExecOptions {
+                timeout: Duration::from_millis(CHECKPOINT_TIMEOUT_MS),
+                env: &check_env,
+                stdin_input: Some(&message),
+                ..GitExecOptions::default()
+            };
+            let commit = match exec_git_detailed(location, &commit_args, &commit_opts) {
+                Ok(out) => out.trim().to_owned(),
+                Err(err) => {
+                    if !is_missing_git_identity_error(&err.message)
+                        && !is_missing_git_identity_error(&err.stderr)
+                    {
+                        return Err(err.message);
+                    }
+                    check_env.clear();
+                    check_env.push(("GIT_INDEX_FILE", temp_index.as_str()));
+                    check_env.extend_from_slice(CHECKPOINT_FALLBACK_ENV);
+                    let fb_opts = GitExecOptions {
+                        timeout: Duration::from_millis(CHECKPOINT_TIMEOUT_MS),
+                        env: &check_env,
+                        stdin_input: Some(&message),
+                        ..GitExecOptions::default()
+                    };
+                    exec_git_opts(location, &commit_args, &fb_opts)?
+                        .trim()
+                        .to_owned()
+                }
+            };
+            exec_git(location, &["update-ref", &ref_name, &commit])?;
+            Ok(commit)
+        })();
+
+        let _ = fs::remove_file(&temp_index);
+        let commit = write_res?;
+        Ok(FileCheckpointMetadata {
+            thread_id: thread_id.to_owned(),
+            checkpoint_item_id: checkpoint_item_id.to_owned(),
+            ref_name,
+            commit,
+            captured_at,
+            base_checkpoint_item_id: base_checkpoint_item_id.map(str::to_owned),
+            base_ref: base_ref.map(str::to_owned),
+            changed_files: changed_files.map(<[FileCheckpointChangedFile]>::to_vec),
+        })
+    }
+
+    fn read_checkpoint_metadata(
+        &self,
+        location: &ProjectLocation,
+        ref_name: &str,
+    ) -> Option<FileCheckpointMetadata> {
+        let rev = format!("{ref_name}^{{commit}}");
+        let commit = exec_git(location, &["rev-parse", "--verify", &rev])
+            .ok()?
+            .trim()
+            .to_owned();
+        if commit.is_empty() {
+            return None;
+        }
+        let body = exec_git(location, &["log", "-1", "--format=%B", ref_name]).ok()?;
+        parse_checkpoint_metadata(&body, ref_name, &commit)
+    }
+
+    fn read_checkpoint_for_item(
+        &self,
+        location: &ProjectLocation,
+        thread_id: &str,
+        item_id: &str,
+    ) -> Result<FileCheckpointMetadata, String> {
+        for root in [CHECKPOINT_REF_ROOT, LEGACY_CHECKPOINT_REF_ROOT] {
+            let ref_name = checkpoint_ref(thread_id, item_id, root);
+            if let Some(meta) = self.read_checkpoint_metadata(location, &ref_name) {
+                return Ok(meta);
+            }
+        }
+        Err(format!("No file checkpoint exists for item {item_id}."))
+    }
+
+    fn handle_create_file_checkpoint(&self, payload: &Value) -> Result<Value, String> {
+        let thread_id = required_str(payload, "threadId")?;
+        let checkpoint_item_id = required_str(payload, "checkpointItemId")?;
+        let location: ProjectLocation = parse_field(payload, "projectLocation")?;
+        let meta = self.write_checkpoint_snapshot(
+            &location,
+            thread_id,
+            checkpoint_item_id,
+            None,
+            None,
+            None,
+        )?;
+        Ok(json!({ "checkpoint": meta.to_record_value() }))
+    }
+
+    fn handle_finalize_file_checkpoint(&self, payload: &Value) -> Result<Value, String> {
+        let thread_id = required_str(payload, "threadId")?;
+        let checkpoint_item_id = required_str(payload, "checkpointItemId")?;
+        let base_checkpoint_item_id = required_str(payload, "baseCheckpointItemId")?;
+        let location: ProjectLocation = parse_field(payload, "projectLocation")?;
+
+        let base = self.read_checkpoint_for_item(&location, thread_id, base_checkpoint_item_id)?;
+        let initial = self.write_checkpoint_snapshot(
+            &location,
+            thread_id,
+            checkpoint_item_id,
+            Some(base_checkpoint_item_id),
+            Some(&base.ref_name),
+            Some(&[]),
+        )?;
+        let diff_out = exec_git(
+            &location,
+            &[
+                "diff",
+                "--name-status",
+                "-M",
+                &base.ref_name,
+                &initial.ref_name,
+            ],
+        )?;
+        let changed_files: Vec<FileCheckpointChangedFile> = diff_out
+            .lines()
+            .filter_map(parse_name_status_line)
+            .collect();
+        let finalized = self.write_checkpoint_snapshot(
+            &location,
+            thread_id,
+            checkpoint_item_id,
+            Some(base_checkpoint_item_id),
+            Some(&base.ref_name),
+            Some(&changed_files),
+        )?;
+        let turn_val = finalized
+            .to_turn_value()
+            .ok_or_else(|| "Failed to serialize finalized checkpoint.".to_owned())?;
+        Ok(json!({ "checkpoint": turn_val }))
+    }
+
+    fn handle_list_file_checkpoints(&self, payload: &Value) -> Result<Value, String> {
+        let thread_id = required_str(payload, "threadId")?;
+        let location: ProjectLocation = parse_field(payload, "projectLocation")?;
+        let seg = checkpoint_ref_segment(thread_id);
+        let prefix_cur = format!("{CHECKPOINT_REF_ROOT}/{seg}/");
+        let prefix_leg = format!("{LEGACY_CHECKPOINT_REF_ROOT}/{seg}/");
+
+        let mut checkpoints = Vec::new();
+        let mut turns = Vec::new();
+
+        let batched = exec_git(
+            &location,
+            &[
+                "for-each-ref",
+                "--format=%(refname)%00%(objecttype)%00%(objectname)%00%(contents)%00",
+                &prefix_cur,
+                &prefix_leg,
+            ],
+        );
+
+        let mut parsed_entries: Option<Vec<FileCheckpointMetadata>> = None;
+        if let Ok(out) = batched {
+            let fields: Vec<&str> = out.split('\0').collect();
+            if fields.len() % 4 == 1 && fields.last().is_some_and(|s| s.trim().is_empty()) {
+                let mut list = Vec::new();
+                let mut idx = 0usize;
+                while idx + 4 < fields.len() {
+                    let ref_name = fields[idx].trim();
+                    let obj_type = fields[idx + 1];
+                    let commit = fields[idx + 2];
+                    let body = fields[idx + 3];
+                    if obj_type == "commit" {
+                        if let Some(meta) = parse_checkpoint_metadata(body, ref_name, commit) {
+                            list.push(meta);
+                        }
+                    } else if let Some(meta) = self.read_checkpoint_metadata(&location, ref_name) {
+                        list.push(meta);
+                    }
+                    idx += 4;
+                }
+                parsed_entries = Some(list);
+            }
+        }
+
+        let entries = match parsed_entries {
+            Some(e) => e,
+            None => {
+                let ref_list = exec_git(
+                    &location,
+                    &[
+                        "for-each-ref",
+                        "--format=%(refname)",
+                        &prefix_cur,
+                        &prefix_leg,
+                    ],
+                )?;
+                ref_list
+                    .lines()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .filter_map(|r| self.read_checkpoint_metadata(&location, r))
+                    .collect()
+            }
+        };
+
+        for meta in entries {
+            if meta.thread_id != thread_id {
+                continue;
+            }
+            checkpoints.push(meta.to_record_value());
+            if let Some(turn_val) = meta.to_turn_value() {
+                turns.push(turn_val);
+            }
+        }
+
+        Ok(json!({ "checkpoints": checkpoints, "turns": turns }))
+    }
+
+    fn handle_restore_file_checkpoint(&self, payload: &Value) -> Result<Value, String> {
+        let thread_id = required_str(payload, "threadId")?;
+        let checkpoint_item_id = required_str(payload, "checkpointItemId")?;
+        let location: ProjectLocation = parse_field(payload, "projectLocation")?;
+
+        let meta = self.read_checkpoint_for_item(&location, thread_id, checkpoint_item_id)?;
+        exec_git(&location, &["clean", "-fd"])?;
+        exec_git(&location, &["read-tree", "--reset", "-u", &meta.ref_name])?;
+        if self.resolve_commit_oid(&location, "HEAD").is_some() {
+            exec_git(&location, &["reset", "--mixed", "--quiet", "HEAD"])?;
+        }
+        Ok(Value::Null)
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Group 4: Filesystem Watchers & Clean Shutdown
+// ---------------------------------------------------------------------------
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct DirSignature {
+    git_sig: u64,
+    tree_sig: u64,
+}
+
+fn fnv1a_update(mut hash: u64, bytes: &[u8]) -> u64 {
+    for &b in bytes {
+        hash ^= u64::from(b);
+        hash = hash.wrapping_mul(1_099_511_628_211);
+    }
+    hash
+}
+
+fn mtime_nanos(meta: &fs::Metadata) -> u128 {
+    meta.modified()
+        .ok()
+        .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+        .map(|d| d.as_nanos())
+        .unwrap_or(0)
+}
+
+fn is_ignored_watch_rel_path(rel: &str) -> bool {
+    const PREFIXES: &[&str] = &[
+        "node_modules/",
+        ".poracode/worktrees/",
+        ".next/",
+        "dist/",
+        "build/",
+        ".turbo/",
+        "__pycache__/",
+        ".venv/",
+        "target/debug/",
+        "target/release/",
+        ".vite/",
+        ".cache/",
+        ".swc/",
+        ".parcel-cache/",
+        ".tmp/",
+    ];
+    if rel == ".git" || rel.starts_with(".git/") || rel.contains("/.git/") {
+        return true;
+    }
+    if PREFIXES.iter().any(|p| rel.starts_with(p)) {
+        return true;
+    }
+    false
+}
+
+fn is_known_git_noise_rel(rel: &str) -> bool {
+    rel == "FETCH_HEAD"
+        || rel == "index"
+        || rel == "index.lock"
+        || rel.starts_with(".watchman-cookie-")
+        || rel.starts_with("logs/")
+        || rel.starts_with("objects/")
+        || (rel.starts_with("worktrees/") && {
+            let rest = &rel["worktrees/".len()..];
+            !rest.contains('/') || rest.ends_with("/index") || rest.ends_with("/index.lock")
+        })
+}
+
+fn resolve_git_dir_for_watch(root: &Path) -> Option<PathBuf> {
+    let dot_git = root.join(".git");
+    let meta = fs::symlink_metadata(&dot_git).ok()?;
+    if meta.is_dir() {
+        return Some(dot_git);
+    }
+    if meta.is_file() {
+        let content = fs::read_to_string(&dot_git).ok()?;
+        let line = content.lines().next()?.trim();
+        let raw = line.strip_prefix("gitdir:")?.trim();
+        let path = PathBuf::from(raw);
+        return Some(if path.is_absolute() {
+            path
+        } else {
+            root.join(path)
+        });
+    }
+    None
+}
+
+fn hash_tree_recursive(dir: &Path, prefix: &str, hash: &mut u64, budget: &mut usize) {
+    if *budget == 0 {
+        return;
+    }
+    let Ok(entries) = fs::read_dir(dir) else {
+        return;
+    };
+    let mut items: Vec<(String, fs::DirEntry)> = entries
+        .filter_map(Result::ok)
+        .map(|e| (e.file_name().to_string_lossy().into_owned(), e))
+        .collect();
+    items.sort_by(|a, b| a.0.cmp(&b.0));
+    for (name, entry) in items {
+        if *budget == 0 {
+            break;
+        }
+        let rel = if prefix.is_empty() {
+            name
+        } else {
+            format!("{prefix}/{name}")
+        };
+        if is_ignored_watch_rel_path(&rel) {
+            continue;
+        }
+        *budget = budget.saturating_sub(1);
+        *hash = fnv1a_update(*hash, rel.as_bytes());
+        *hash = fnv1a_update(*hash, b"\0");
+        if let Ok(meta) = fs::symlink_metadata(entry.path()) {
+            let kind_byte = if meta.is_dir() {
+                b'd'
+            } else if meta.is_file() {
+                b'f'
+            } else {
+                b'o'
+            };
+            *hash = fnv1a_update(*hash, &[kind_byte]);
+            *hash = fnv1a_update(*hash, &meta.len().to_le_bytes());
+            *hash = fnv1a_update(*hash, &mtime_nanos(&meta).to_le_bytes());
+            if meta.is_dir() && !meta.file_type().is_symlink() {
+                let dir_rel = format!("{rel}/");
+                if !is_ignored_watch_rel_path(&dir_rel) {
+                    hash_tree_recursive(&entry.path(), &rel, hash, budget);
+                }
+            }
+        }
+    }
+}
+
+fn hash_git_dir_recursive(dir: &Path, prefix: &str, hash: &mut u64, budget: &mut usize) {
+    if *budget == 0 {
+        return;
+    }
+    let Ok(entries) = fs::read_dir(dir) else {
+        return;
+    };
+    let mut items: Vec<(String, fs::DirEntry)> = entries
+        .filter_map(Result::ok)
+        .map(|e| (e.file_name().to_string_lossy().into_owned(), e))
+        .collect();
+    items.sort_by(|a, b| a.0.cmp(&b.0));
+    for (name, entry) in items {
+        if *budget == 0 {
+            break;
+        }
+        let rel = if prefix.is_empty() {
+            name
+        } else {
+            format!("{prefix}/{name}")
+        };
+        if is_known_git_noise_rel(&rel) {
+            continue;
+        }
+        *budget = budget.saturating_sub(1);
+        *hash = fnv1a_update(*hash, rel.as_bytes());
+        *hash = fnv1a_update(*hash, b"\0");
+        if let Ok(meta) = fs::symlink_metadata(entry.path()) {
+            *hash = fnv1a_update(*hash, &meta.len().to_le_bytes());
+            *hash = fnv1a_update(*hash, &mtime_nanos(&meta).to_le_bytes());
+            if meta.is_dir() && !meta.file_type().is_symlink() {
+                hash_git_dir_recursive(&entry.path(), &rel, hash, budget);
+            }
+        }
+    }
+}
+
+fn compute_dir_signature(root: &Path) -> DirSignature {
+    const OFFSET_BASIS: u64 = 14_695_981_039_346_656_037;
+    let mut tree_sig = OFFSET_BASIS;
+    let mut tree_budget = 20_000usize;
+    if root.is_dir() {
+        hash_tree_recursive(root, "", &mut tree_sig, &mut tree_budget);
+    }
+
+    let mut git_sig = OFFSET_BASIS;
+    if let Some(git_dir) = resolve_git_dir_for_watch(root) {
+        let mut git_budget = 4_000usize;
+        hash_git_dir_recursive(&git_dir, "", &mut git_sig, &mut git_budget);
+    }
+
+    DirSignature { git_sig, tree_sig }
+}
+
+struct WatchedProjectTarget {
+    project_id: String,
+    fs_path: PathBuf,
+    is_wsl: bool,
+    last_sig: DirSignature,
+}
+
+struct WatchedWorktreeTarget {
+    project_id: String,
+    worktree_path: String,
+    fs_path: PathBuf,
+    is_wsl: bool,
+    last_sig: DirSignature,
+}
+
+struct WatcherState {
+    projects: HashMap<String, WatchedProjectTarget>,
+    worktrees: HashMap<String, WatchedWorktreeTarget>,
+    stopped: bool,
+    thread_started: bool,
+}
+
+struct WatcherCoordinator {
+    events: Arc<EventBus>,
+    state: Mutex<WatcherState>,
+    wakeup: Condvar,
+    handle: Mutex<Option<JoinHandle<()>>>,
+}
+
+impl WatcherCoordinator {
+    fn new(events: Arc<EventBus>) -> Arc<Self> {
+        Arc::new(Self {
+            events,
+            state: Mutex::new(WatcherState {
+                projects: HashMap::new(),
+                worktrees: HashMap::new(),
+                stopped: false,
+                thread_started: false,
+            }),
+            wakeup: Condvar::new(),
+            handle: Mutex::new(None),
+        })
+    }
+
+    fn ensure_started(self: &Arc<Self>) {
+        let mut st = self.state.lock().unwrap_or_else(|p| p.into_inner());
+        if st.stopped || st.thread_started {
+            return;
+        }
+        st.thread_started = true;
+        drop(st);
+
+        let me = Arc::clone(self);
+        if let Ok(join) = thread::Builder::new()
+            .name("poracode-git-watcher".to_owned())
+            .spawn(move || me.run_loop())
+        {
+            *self.handle.lock().unwrap_or_else(|p| p.into_inner()) = Some(join);
+        } else {
+            self.state
+                .lock()
+                .unwrap_or_else(|p| p.into_inner())
+                .thread_started = false;
+        }
+    }
+
+    fn watch_project(self: &Arc<Self>, project_id: &str, location: ProjectLocation) {
+        let fs_path = PathBuf::from(location.fs_path());
+        let is_wsl = location.is_wsl();
+        let last_sig = if is_wsl {
+            DirSignature {
+                git_sig: 0,
+                tree_sig: 0,
+            }
+        } else {
+            compute_dir_signature(&fs_path)
+        };
+        {
+            let mut st = self.state.lock().unwrap_or_else(|p| p.into_inner());
+            if st.stopped {
+                return;
+            }
+            st.projects.insert(
+                project_id.to_owned(),
+                WatchedProjectTarget {
+                    project_id: project_id.to_owned(),
+                    fs_path,
+                    is_wsl,
+                    last_sig,
+                },
+            );
+        }
+        self.ensure_started();
+        self.wakeup.notify_all();
+    }
+
+    fn watch_worktrees(self: &Arc<Self>, project_id: &str, worktree_paths: Vec<String>) {
+        let desired: HashSet<String> = worktree_paths.iter().cloned().collect();
+        let (is_wsl, new_targets): (bool, Vec<(String, PathBuf, DirSignature)>) = {
+            let mut st = self.state.lock().unwrap_or_else(|p| p.into_inner());
+            if st.stopped {
+                return;
+            }
+            st.worktrees
+                .retain(|path, entry| entry.project_id != project_id || desired.contains(path));
+            let is_wsl = st.projects.get(project_id).is_some_and(|p| p.is_wsl);
+            let mut to_add = Vec::new();
+            for wt_path in worktree_paths {
+                if !st.worktrees.contains_key(&wt_path) {
+                    to_add.push(wt_path);
+                }
+            }
+            drop(st);
+            let computed = to_add
+                .into_iter()
+                .map(|wt_path| {
+                    let fs_path = PathBuf::from(&wt_path);
+                    let sig = if is_wsl {
+                        DirSignature {
+                            git_sig: 0,
+                            tree_sig: 0,
+                        }
+                    } else {
+                        compute_dir_signature(&fs_path)
+                    };
+                    (wt_path, fs_path, sig)
+                })
+                .collect();
+            (is_wsl, computed)
+        };
+
+        if !new_targets.is_empty() {
+            let mut st = self.state.lock().unwrap_or_else(|p| p.into_inner());
+            if st.stopped {
+                return;
+            }
+            for (wt_path, fs_path, last_sig) in new_targets {
+                st.worktrees
+                    .entry(wt_path.clone())
+                    .or_insert(WatchedWorktreeTarget {
+                        project_id: project_id.to_owned(),
+                        worktree_path: wt_path,
+                        fs_path,
+                        is_wsl,
+                        last_sig,
+                    });
+            }
+        }
+        self.ensure_started();
+        self.wakeup.notify_all();
+    }
+
+    fn unwatch_project(&self, project_id: &str) {
+        let mut st = self.state.lock().unwrap_or_else(|p| p.into_inner());
+        st.projects.remove(project_id);
+        st.worktrees
+            .retain(|_, entry| entry.project_id != project_id);
+        self.wakeup.notify_all();
+    }
+
+    fn unwatch_worktree(&self, path: &str) {
+        let target_norm = to_forward_slash(path).to_lowercase();
+        let mut st = self.state.lock().unwrap_or_else(|p| p.into_inner());
+        st.worktrees
+            .retain(|wt_path, _| to_forward_slash(wt_path).to_lowercase() != target_norm);
+        self.wakeup.notify_all();
+    }
+
+    fn shutdown(&self) {
+        {
+            let mut st = self.state.lock().unwrap_or_else(|p| p.into_inner());
+            st.stopped = true;
+            st.projects.clear();
+            st.worktrees.clear();
+        }
+        self.wakeup.notify_all();
+        if let Some(join) = self.handle.lock().unwrap_or_else(|p| p.into_inner()).take() {
+            let _ = join.join();
+        }
+    }
+
+    fn run_loop(self: Arc<Self>) {
+        loop {
+            let snapshot: Vec<(bool, String, Option<String>, PathBuf, DirSignature)> = {
+                let mut st = self.state.lock().unwrap_or_else(|p| p.into_inner());
+                loop {
+                    if st.stopped {
+                        return;
+                    }
+                    let (guard, timeout_res) = self
+                        .wakeup
+                        .wait_timeout(st, WATCHER_POLL_INTERVAL)
+                        .unwrap_or_else(|p| p.into_inner());
+                    st = guard;
+                    if st.stopped {
+                        return;
+                    }
+                    if timeout_res.timed_out()
+                        && (!st.projects.is_empty() || !st.worktrees.is_empty())
+                    {
+                        break;
+                    }
+                }
+                let mut list = Vec::with_capacity(st.projects.len() + st.worktrees.len());
+                for proj in st.projects.values() {
+                    if !proj.is_wsl {
+                        list.push((
+                            false,
+                            proj.project_id.clone(),
+                            None,
+                            proj.fs_path.clone(),
+                            proj.last_sig.clone(),
+                        ));
+                    }
+                }
+                for wt in st.worktrees.values() {
+                    if !wt.is_wsl {
+                        list.push((
+                            true,
+                            wt.project_id.clone(),
+                            Some(wt.worktree_path.clone()),
+                            wt.fs_path.clone(),
+                            wt.last_sig.clone(),
+                        ));
+                    }
+                }
+                list
+            };
+
+            let mut updates: Vec<(bool, String, Option<String>, DirSignature, bool, bool)> =
+                Vec::new();
+            for (is_wt, project_id, wt_path, fs_path, old_sig) in snapshot {
+                if self.state.lock().unwrap_or_else(|p| p.into_inner()).stopped {
+                    return;
+                }
+                let next_sig = compute_dir_signature(&fs_path);
+                let git_changed = next_sig.git_sig != old_sig.git_sig;
+                let tree_changed = next_sig.tree_sig != old_sig.tree_sig;
+                if git_changed || tree_changed {
+                    updates.push((
+                        is_wt,
+                        project_id,
+                        wt_path,
+                        next_sig,
+                        git_changed,
+                        tree_changed,
+                    ));
+                }
+            }
+
+            if !updates.is_empty() {
+                let mut emit_events: Vec<Value> = Vec::new();
+                {
+                    let mut st = self.state.lock().unwrap_or_else(|p| p.into_inner());
+                    if st.stopped {
+                        return;
+                    }
+                    for (is_wt, project_id, wt_path, next_sig, git_changed, tree_changed) in updates
+                    {
+                        let still_watched = if is_wt {
+                            if let Some(ref wp) = wt_path
+                                && let Some(entry) = st.worktrees.get_mut(wp)
+                            {
+                                entry.last_sig = next_sig;
+                                true
+                            } else {
+                                false
+                            }
+                        } else if let Some(entry) = st.projects.get_mut(&project_id) {
+                            entry.last_sig = next_sig;
+                            true
+                        } else {
+                            false
+                        };
+                        if !still_watched {
+                            continue;
+                        }
+                        if git_changed {
+                            let mut obj = Map::new();
+                            obj.insert("type".to_owned(), json!("git-changed"));
+                            obj.insert("projectId".to_owned(), json!(project_id));
+                            if let Some(ref wp) = wt_path {
+                                obj.insert("worktreePath".to_owned(), json!(wp));
+                            }
+                            emit_events.push(Value::Object(obj));
+                        }
+                        if tree_changed {
+                            let mut obj = Map::new();
+                            obj.insert("type".to_owned(), json!("project-tree-changed"));
+                            obj.insert("projectId".to_owned(), json!(project_id));
+                            if let Some(ref wp) = wt_path {
+                                obj.insert("worktreePath".to_owned(), json!(wp));
+                            }
+                            emit_events.push(Value::Object(obj));
+                        }
+                    }
+                }
+                for ev in emit_events {
+                    self.events.publish(ev);
+                }
+            }
+        }
+    }
+}
+
+impl GitWorkspaceService {
+    fn handle_git_watch_project(&self, payload: &Value) -> Result<Value, String> {
+        let project_id = required_str(payload, "projectId")?;
+        let location: ProjectLocation = parse_field(payload, "projectLocation")?;
+        self.watcher.watch_project(project_id, location);
+        Ok(Value::Null)
+    }
+
+    fn handle_git_watch_worktrees(&self, payload: &Value) -> Result<Value, String> {
+        let project_id = required_str(payload, "projectId")?;
+        let worktree_paths: Vec<String> = payload
+            .get("worktreePaths")
+            .and_then(Value::as_array)
+            .ok_or_else(|| "worktreePaths is required".to_owned())?
+            .iter()
+            .filter_map(Value::as_str)
+            .map(str::to_owned)
+            .collect();
+        self.watcher.watch_worktrees(project_id, worktree_paths);
+        Ok(Value::Null)
+    }
+
+    fn handle_git_unwatch_project(&self, payload: &Value) -> Result<Value, String> {
+        let project_id = required_str(payload, "projectId")?;
+        self.watcher.unwatch_project(project_id);
+        Ok(Value::Null)
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Group 5: Project Tree, Host Directory Browse, Search & File I/O
+// ---------------------------------------------------------------------------
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct ProjectTreeEntry {
+    path: String,
+    name: String,
+    #[serde(rename = "type")]
+    entry_type: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    has_children: Option<bool>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct FileEntry {
+    path: String,
+    name: String,
+    #[serde(rename = "type")]
+    entry_type: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct HostDirectoryEntry {
+    name: String,
+    path: String,
+    #[serde(rename = "type")]
+    entry_type: String,
+}
+
+struct CachedSearchEntry<T> {
+    created_at: Instant,
+    entries: Vec<T>,
+}
+
+struct SearchIndexCache<T> {
+    ttl: Duration,
+    order: VecDeque<String>,
+    slots: HashMap<String, CachedSearchEntry<T>>,
+}
+
+impl<T: Clone> SearchIndexCache<T> {
+    fn new(ttl: Duration) -> Self {
+        Self {
+            ttl,
+            order: VecDeque::new(),
+            slots: HashMap::new(),
+        }
+    }
+
+    fn get(&mut self, key: &str) -> Option<Vec<T>> {
+        let now = Instant::now();
+        let valid = self
+            .slots
+            .get(key)
+            .is_some_and(|e| now.duration_since(e.created_at) < self.ttl);
+        if !valid {
+            self.slots.remove(key);
+            self.order.retain(|k| k != key);
+            return None;
+        }
+        self.order.retain(|k| k != key);
+        self.order.push_back(key.to_owned());
+        self.slots.get(key).map(|e| e.entries.clone())
+    }
+
+    fn insert(&mut self, key: String, entries: Vec<T>) {
+        if self.slots.contains_key(&key) {
+            self.order.retain(|k| k != &key);
+        } else if self.slots.len() >= MAX_SEARCH_CACHE_ENTRIES
+            && let Some(oldest) = self.order.pop_front()
+        {
+            self.slots.remove(&oldest);
+        }
+        self.order.push_back(key.clone());
+        self.slots.insert(
+            key,
+            CachedSearchEntry {
+                created_at: Instant::now(),
+                entries,
+            },
+        );
+    }
+
+    fn invalidate_prefix(&mut self, prefix: &str) {
+        self.slots.retain(|k, _| !k.starts_with(prefix));
+        self.order.retain(|k| !k.starts_with(prefix));
+    }
+
+    fn clear(&mut self) {
+        self.slots.clear();
+        self.order.clear();
+    }
+}
+
+fn natural_cmp_ignore_case(a: &str, b: &str) -> std::cmp::Ordering {
+    let mut ia = a.chars().peekable();
+    let mut ib = b.chars().peekable();
+    while let (Some(&ca), Some(&cb)) = (ia.peek(), ib.peek()) {
+        if ca.is_ascii_digit() && cb.is_ascii_digit() {
+            let mut na = String::new();
+            while let Some(&c) = ia.peek() {
+                if c.is_ascii_digit() {
+                    na.push(c);
+                    ia.next();
+                } else {
+                    break;
+                }
+            }
+            let mut nb = String::new();
+            while let Some(&c) = ib.peek() {
+                if c.is_ascii_digit() {
+                    nb.push(c);
+                    ib.next();
+                } else {
+                    break;
+                }
+            }
+            let trimmed_a = na.trim_start_matches('0');
+            let trimmed_b = nb.trim_start_matches('0');
+            let ord = trimmed_a
+                .len()
+                .cmp(&trimmed_b.len())
+                .then_with(|| trimmed_a.cmp(trimmed_b))
+                .then_with(|| nb.len().cmp(&na.len()));
+            if ord != std::cmp::Ordering::Equal {
+                return ord;
+            }
+            continue;
+        }
+        let la = ca.to_lowercase().next().unwrap_or(ca);
+        let lb = cb.to_lowercase().next().unwrap_or(cb);
+        let ord = la.cmp(&lb);
+        if ord != std::cmp::Ordering::Equal {
+            return ord;
+        }
+        ia.next();
+        ib.next();
+    }
+    ia.peek().is_some().cmp(&ib.peek().is_some())
+}
+
+fn sort_project_tree_entries(entries: &mut [ProjectTreeEntry]) {
+    entries.sort_by(|a, b| {
+        if a.entry_type != b.entry_type {
+            return if a.entry_type == "directory" {
+                std::cmp::Ordering::Less
+            } else {
+                std::cmp::Ordering::Greater
+            };
+        }
+        natural_cmp_ignore_case(&a.name, &b.name)
+    });
+}
+
+fn sort_host_directory_entries(entries: &mut [HostDirectoryEntry]) {
+    entries.sort_by(|a, b| {
+        if a.entry_type != b.entry_type {
+            return if a.entry_type == "directory" {
+                std::cmp::Ordering::Less
+            } else {
+                std::cmp::Ordering::Greater
+            };
+        }
+        natural_cmp_ignore_case(&a.name, &b.name)
+    });
+}
+
+#[derive(Debug, Clone)]
+enum GlobSegment {
+    Literal(String),
+    Wildcard(String),
+    Globstar,
+}
+
+#[derive(Debug, Clone)]
+struct CompiledGlob {
+    negated: bool,
+    match_base: bool,
+    segments: Vec<GlobSegment>,
+    dir_only_prefix: Option<Vec<GlobSegment>>,
+}
+
+fn glob_segment_matches(pattern: &str, text: &str) -> bool {
+    let p: Vec<char> = pattern.chars().collect();
+    let t: Vec<char> = text.chars().collect();
+    let (mut pi, mut ti) = (0usize, 0usize);
+    let mut star_pi: Option<usize> = None;
+    let mut star_ti = 0usize;
+
+    while ti < t.len() {
+        if pi < p.len() && (p[pi] == '?' || p[pi] == t[ti]) {
+            pi += 1;
+            ti += 1;
+        } else if pi < p.len() && p[pi] == '*' {
+            star_pi = Some(pi);
+            star_ti = ti;
+            pi += 1;
+        } else if pi < p.len() && p[pi] == '[' {
+            if let Some((matched, next_pi)) = match_char_class(&p, pi, t[ti])
+                && matched
+            {
+                pi = next_pi;
+                ti += 1;
+                continue;
+            }
+            if let Some(sp) = star_pi {
+                pi = sp + 1;
+                star_ti += 1;
+                ti = star_ti;
+            } else {
+                return false;
+            }
+        } else if let Some(sp) = star_pi {
+            pi = sp + 1;
+            star_ti += 1;
+            ti = star_ti;
+        } else {
+            return false;
+        }
+    }
+    while pi < p.len() && p[pi] == '*' {
+        pi += 1;
+    }
+    pi == p.len()
+}
+
+fn match_char_class(p: &[char], start: usize, ch: char) -> Option<(bool, usize)> {
+    let mut i = start + 1;
+    if i >= p.len() {
+        return None;
+    }
+    let negate = p[i] == '!' || p[i] == '^';
+    if negate {
+        i += 1;
+    }
+    let mut matched = false;
+    let mut first = true;
+    while i < p.len() {
+        if p[i] == ']' && !first {
+            return Some((matched != negate, i + 1));
+        }
+        first = false;
+        if i + 2 < p.len() && p[i + 1] == '-' && p[i + 2] != ']' {
+            if ch >= p[i] && ch <= p[i + 2] {
+                matched = true;
+            }
+            i += 3;
+        } else {
+            if p[i] == ch {
+                matched = true;
+            }
+            i += 1;
+        }
+    }
+    None
+}
+
+fn match_glob_segments(segs: &[GlobSegment], path_parts: &[&str]) -> bool {
+    let n = segs.len();
+    let m = path_parts.len();
+    let mut dp = vec![vec![false; m + 1]; n + 1];
+    dp[0][0] = true;
+    for i in 1..=n {
+        if matches!(segs[i - 1], GlobSegment::Globstar) {
+            dp[i][0] = dp[i - 1][0];
+        }
+        for j in 1..=m {
+            dp[i][j] = match &segs[i - 1] {
+                GlobSegment::Globstar => dp[i - 1][j] || dp[i][j - 1],
+                GlobSegment::Literal(lit) => dp[i - 1][j - 1] && lit == path_parts[j - 1],
+                GlobSegment::Wildcard(pat) => {
+                    dp[i - 1][j - 1] && glob_segment_matches(pat, path_parts[j - 1])
+                }
+            };
+        }
+    }
+    dp[n][m]
+}
+
+fn parse_glob_segments(glob: &str) -> Vec<GlobSegment> {
+    glob.split('/')
+        .filter(|s| !s.is_empty())
+        .map(|seg| {
+            if seg == "**" {
+                GlobSegment::Globstar
+            } else if !seg.contains(['*', '?', '[']) {
+                GlobSegment::Literal(seg.to_owned())
+            } else {
+                GlobSegment::Wildcard(seg.to_owned())
+            }
+        })
+        .collect()
+}
+
+fn compile_single_glob(raw: &str, match_base: bool) -> Option<CompiledGlob> {
+    if raw.is_empty() {
+        return None;
+    }
+    let mut negated = false;
+    let mut s = raw;
+    while let Some(rest) = s.strip_prefix('!') {
+        if rest.starts_with('(') {
+            break;
+        }
+        negated = !negated;
+        s = rest;
+    }
+    let glob = s.strip_prefix("./").unwrap_or(s);
+    let segments = parse_glob_segments(glob);
+    if segments.is_empty() {
+        return None;
+    }
+    let dir_only_prefix = glob.strip_suffix("/**").map(parse_glob_segments);
+    let has_slash = glob.contains('/');
+    Some(CompiledGlob {
+        negated,
+        match_base: match_base && !has_slash,
+        segments,
+        dir_only_prefix,
+    })
+}
+
+impl CompiledGlob {
+    fn matches_path(&self, path: &str) -> bool {
+        let parts: Vec<&str> = path.split('/').filter(|s| !s.is_empty()).collect();
+        if self.match_base
+            && let Some(last) = parts.last()
+            && match_glob_segments(&self.segments, &[*last])
+        {
+            return true;
+        }
+        if match_glob_segments(&self.segments, &parts) {
+            return true;
+        }
+        if let Some(ref prefix) = self.dir_only_prefix {
+            return match_glob_segments(prefix, &parts);
+        }
+        false
+    }
+}
+
+fn compile_glob_matcher(patterns: &[String], match_base: bool) -> impl Fn(&str) -> bool {
+    let compiled: Vec<CompiledGlob> = patterns
+        .iter()
+        .filter_map(|p| compile_single_glob(p, match_base))
+        .collect();
+    move |path: &str| compiled.iter().any(|g| g.matches_path(path) != g.negated)
+}
+
+fn compile_ordered_glob_matcher(patterns: &[String]) -> impl Fn(&str) -> bool {
+    let compiled: Vec<CompiledGlob> = patterns
+        .iter()
+        .filter_map(|p| compile_single_glob(p, false))
+        .collect();
+    let all_negated = !compiled.is_empty() && compiled.iter().all(|g| g.negated);
+    move |path: &str| {
+        let mut matched = all_negated;
+        for g in &compiled {
+            if g.negated {
+                if !g.matches_path(path) {
+                    matched = false;
+                }
+            } else if g.matches_path(path) {
+                matched = true;
+            }
+        }
+        matched
+    }
+}
+
+fn expand_directory_globs(patterns: &[String]) -> Vec<String> {
+    let mut out = Vec::with_capacity(patterns.len() * 2);
+    for p in patterns {
+        out.push(p.clone());
+        if !p.ends_with('*') {
+            out.push(format!("{p}/**"));
+        }
+    }
+    out
+}
+
+fn partition_exclude_patterns(patterns: &[String]) -> (HashSet<String>, Vec<String>) {
+    let mut ignore_names = HashSet::new();
+    let mut residual = Vec::new();
+    for p in patterns {
+        if let Some(inner) = p.strip_prefix("**/") {
+            let trimmed = inner.strip_suffix("/**").unwrap_or(inner);
+            if !trimmed.is_empty() && !trimmed.contains(['/', '*', '?', '[']) {
+                ignore_names.insert(trimmed.to_owned());
+                continue;
+            }
+        }
+        residual.push(p.clone());
+    }
+    (ignore_names, residual)
+}
+
+fn fold_search_text(input: &str) -> String {
+    input.to_lowercase()
+}
+
+fn match_search_term(text: &str, term: &str, fuzzy: bool) -> Option<f64> {
+    if let Some(start) = text.find(term) {
+        let boundary = start == 0
+            || text[..start]
+                .chars()
+                .next_back()
+                .is_none_or(|c| !c.is_alphanumeric());
+        let base = if text == term {
+            240.0
+        } else if start == 0 {
+            200.0
+        } else if boundary {
+            160.0
+        } else {
+            140.0
+        };
+        let start_chars = text[..start].chars().count().min(30) as f64;
+        return Some(base - start_chars);
+    }
+    if !fuzzy || term.chars().count() < 2 {
+        return None;
+    }
+    let mut first: Option<usize> = None;
+    let mut cursor = 0usize;
+    let mut term_len = 0usize;
+    for ch in term.chars() {
+        term_len += 1;
+        let rest = &text[cursor..];
+        let rel = rest.find(ch)?;
+        let abs_byte = cursor + rel;
+        if first.is_none() {
+            first = Some(text[..abs_byte].chars().count());
+        }
+        cursor = abs_byte + ch.len_utf8();
+    }
+    let first_char = first.unwrap_or(0);
+    let end_char = text[..cursor].chars().count();
+    let gap = end_char.saturating_sub(first_char).saturating_sub(term_len);
+    if gap > 32 {
+        return None;
+    }
+    let bonus = if first_char == 0 { 10.0 } else { 0.0 };
+    let penalty = (first_char + gap).min(40) as f64;
+    Some(60.0 + bonus - penalty)
+}
+
+fn score_file_search_entry(
+    entry: &ProjectTreeEntry,
+    query_text: &str,
+    terms: &[&str],
+) -> Option<f64> {
+    if terms.is_empty() {
+        return Some(0.0);
+    }
+    let name_l = fold_search_text(&entry.name);
+    let path_l = fold_search_text(&entry.path);
+    let mut total = 0.0f64;
+    for &term in terms {
+        let mut best = 0.0f64;
+        if let Some(s) = match_search_term(&name_l, term, true) {
+            best = best.max(s);
+        }
+        if let Some(s) = match_search_term(&path_l, term, true) {
+            best = best.max(s * 0.4);
+        }
+        if best == 0.0 {
+            return None;
+        }
+        total += best;
+    }
+    let phrase_bonus = if name_l == query_text {
+        200.0
+    } else if name_l.starts_with(query_text) {
+        60.0
+    } else {
+        0.0
+    };
+    Some(total + phrase_bonus)
+}
+
+fn is_media_or_pdf_path(path: &str) -> bool {
+    let ext = Path::new(path)
+        .extension()
+        .and_then(|e| e.to_str())
+        .map(str::to_ascii_lowercase);
+    matches!(
+        ext.as_deref(),
+        Some(
+            "pdf"
+                | "png"
+                | "jpg"
+                | "jpeg"
+                | "gif"
+                | "webp"
+                | "bmp"
+                | "ico"
+                | "avif"
+                | "mp3"
+                | "wav"
+                | "m4a"
+                | "ogg"
+                | "oga"
+                | "flac"
+                | "aac"
+                | "opus"
+                | "mp4"
+                | "webm"
+                | "mov"
+                | "ogv"
+                | "mkv"
+        )
+    )
+}
+
+fn metadata_mtime_ms(meta: &fs::Metadata) -> f64 {
+    meta.modified()
+        .ok()
+        .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+        .map(|d| d.as_secs_f64() * 1000.0)
+        .unwrap_or(0.0)
+}
+
+fn build_editor_write_bytes(existing: &[u8], next_content: &str) -> Result<Vec<u8>, String> {
+    let has_bom = existing.starts_with(UTF8_BOM);
+    let content_bytes = if has_bom {
+        &existing[UTF8_BOM.len()..]
+    } else {
+        existing
+    };
+    let existing_text = std::str::from_utf8(content_bytes)
+        .map_err(|_| "This file uses an unsupported encoding.".to_owned())?;
+    let use_crlf = existing_text.contains("\r\n");
+    let lf = next_content.replace("\r\n", "\n").replace('\r', "\n");
+    let formatted = if use_crlf {
+        lf.replace('\n', "\r\n")
+    } else {
+        lf
+    };
+    let mut out = Vec::with_capacity(formatted.len() + if has_bom { UTF8_BOM.len() } else { 0 });
+    if has_bom {
+        out.extend_from_slice(UTF8_BOM);
+    }
+    out.extend_from_slice(formatted.as_bytes());
+    Ok(out)
+}
+
+fn read_text_file_payload(
+    full_path: &Path,
+    display_path: Option<&str>,
+    include_line_ending: bool,
+) -> Result<Value, String> {
+    let meta = fs::metadata(full_path).map_err(|err| {
+        if err.kind() == std::io::ErrorKind::NotFound {
+            "ENOENT".to_owned()
+        } else {
+            format!("Failed to stat {}: {err}", full_path.display())
+        }
+    })?;
+    if !meta.is_file() {
+        return Err("Only files can be opened in the editor.".to_owned());
+    }
+    let modified_at_ms = metadata_mtime_ms(&meta);
+    let size_bytes = meta.len();
+
+    if let Some(dp) = display_path
+        && is_media_or_pdf_path(dp)
+    {
+        return Ok(json!({
+            "path": dp,
+            "status": "binary",
+            "modifiedAtMs": modified_at_ms,
+            "sizeBytes": size_bytes,
+        }));
+    }
+
+    if size_bytes > MAX_EDITABLE_FILE_SIZE as u64 {
+        let mut obj = Map::new();
+        if let Some(dp) = display_path {
+            obj.insert("path".to_owned(), json!(dp));
+        }
+        obj.insert("status".to_owned(), json!("too_large"));
+        obj.insert("modifiedAtMs".to_owned(), json!(modified_at_ms));
+        obj.insert("sizeBytes".to_owned(), json!(size_bytes));
+        return Ok(Value::Object(obj));
+    }
+
+    let bytes = fs::read(full_path)
+        .map_err(|err| format!("Failed to read {}: {err}", full_path.display()))?;
+    if bytes.contains(&0) {
+        let mut obj = Map::new();
+        if let Some(dp) = display_path {
+            obj.insert("path".to_owned(), json!(dp));
+        }
+        obj.insert("status".to_owned(), json!("binary"));
+        obj.insert("modifiedAtMs".to_owned(), json!(modified_at_ms));
+        obj.insert("sizeBytes".to_owned(), json!(bytes.len()));
+        return Ok(Value::Object(obj));
+    }
+
+    let has_bom = bytes.starts_with(UTF8_BOM);
+    let content_bytes = if has_bom {
+        &bytes[UTF8_BOM.len()..]
+    } else {
+        &bytes
+    };
+    let Ok(content) = std::str::from_utf8(content_bytes) else {
+        let mut obj = Map::new();
+        if let Some(dp) = display_path {
+            obj.insert("path".to_owned(), json!(dp));
+        }
+        obj.insert("status".to_owned(), json!("unsupported"));
+        obj.insert("modifiedAtMs".to_owned(), json!(modified_at_ms));
+        return Ok(Value::Object(obj));
+    };
+
+    let mut obj = Map::new();
+    if let Some(dp) = display_path {
+        obj.insert("path".to_owned(), json!(dp));
+    }
+    obj.insert("status".to_owned(), json!("ready"));
+    obj.insert("modifiedAtMs".to_owned(), json!(modified_at_ms));
+    obj.insert("content".to_owned(), json!(content));
+    if include_line_ending {
+        let line_ending = if content.contains("\r\n") {
+            "crlf"
+        } else {
+            "lf"
+        };
+        obj.insert("lineEnding".to_owned(), json!(line_ending));
+        obj.insert("hasBom".to_owned(), json!(has_bom));
+    }
+    Ok(Value::Object(obj))
+}
+
+impl GitWorkspaceService {
+    fn write_editor_file_native(
+        &self,
+        full_path: &Path,
+        content: &str,
+        base_modified_at_ms: f64,
+        invalidate_loc: Option<&ProjectLocation>,
+    ) -> Result<Value, String> {
+        let lock_key = fs::canonicalize(full_path)
+            .unwrap_or_else(|_| full_path.to_path_buf())
+            .to_string_lossy()
+            .into_owned();
+        self.with_file_write_lock(&lock_key, || {
+            let meta = fs::metadata(full_path)
+                .map_err(|err| format!("Failed to stat {}: {err}", full_path.display()))?;
+            if !meta.is_file() {
+                return Err("Only files can be saved from the editor.".to_owned());
+            }
+            let current_mtime = metadata_mtime_ms(&meta);
+            if (current_mtime - base_modified_at_ms).abs() > 1.0 {
+                return Err(FILE_SAVE_CONFLICT_MESSAGE.to_owned());
+            }
+            if meta.len() > MAX_EDITABLE_FILE_SIZE as u64 {
+                return Err("This file is too large to save from the editor.".to_owned());
+            }
+            let existing = fs::read(full_path)
+                .map_err(|err| format!("Failed to read {}: {err}", full_path.display()))?;
+            if existing.contains(&0) {
+                return Err("Binary files cannot be saved from the editor.".to_owned());
+            }
+            let next_bytes = build_editor_write_bytes(&existing, content)?;
+            fs::write(full_path, &next_bytes)
+                .map_err(|err| format!("Failed to write {}: {err}", full_path.display()))?;
+            if let Some(loc) = invalidate_loc {
+                self.invalidate_caches_for_location(loc);
+            }
+            let after_meta = fs::metadata(full_path)
+                .map_err(|err| format!("Failed to stat {}: {err}", full_path.display()))?;
+            Ok(json!({ "modifiedAtMs": metadata_mtime_ms(&after_meta) }))
+        })
+    }
+
+    fn handle_list_project_tree(&self, payload: &Value) -> Result<Value, String> {
+        let location: ProjectLocation = parse_field(payload, "projectLocation")?;
+        let raw_dir = payload
+            .get("directoryPath")
+            .and_then(Value::as_str)
+            .unwrap_or("");
+        let directory_path = normalize_project_relative_path(raw_dir)?;
+
+        if !location.is_wsl() {
+            let mut helper = self.helper.lock().unwrap_or_else(|p| p.into_inner());
+            if let Some(resp) = helper.query(
+                &self.base_dir,
+                json!({
+                    "kind": "listTree",
+                    "rootPath": location.fs_path(),
+                    "directoryPath": directory_path,
+                    "timeoutMs": GIT_DEFAULT_TIMEOUT.as_millis() as u64,
+                }),
+            ) && let Some(entries_val) = resp.get("treeEntries")
+                && let Ok(mut entries) =
+                    serde_json::from_value::<Vec<ProjectTreeEntry>>(entries_val.clone())
+            {
+                sort_project_tree_entries(&mut entries);
+                return Ok(json!({
+                    "directoryPath": directory_path,
+                    "entries": entries,
+                }));
+            }
+        }
+
+        let root_path = PathBuf::from(location.fs_path());
+        let canonical_root = fs::canonicalize(&root_path)
+            .map_err(|err| format!("Failed to resolve project root: {err}"))?;
+        let target_dir = resolve_contained_existing_path(&root_path, &directory_path)?;
+
+        let mut entries = Vec::new();
+        for dirent in fs::read_dir(&target_dir)
+            .map_err(|err| format!("Failed to read directory {}: {err}", target_dir.display()))?
+        {
+            let dirent = dirent.map_err(|err| err.to_string())?;
+            let name = dirent.file_name().to_string_lossy().into_owned();
+            if name == ".git" {
+                continue;
+            }
+            let child_path = dirent.path();
+            let is_contained_dir = match fs::symlink_metadata(&child_path) {
+                Ok(meta) if meta.file_type().is_symlink() => fs::canonicalize(&child_path)
+                    .ok()
+                    .is_some_and(|canon| canon.starts_with(&canonical_root) && canon.is_dir()),
+                Ok(meta) => meta.is_dir(),
+                Err(_) => false,
+            };
+            let rel_path = if directory_path.is_empty() {
+                name.clone()
+            } else {
+                format!("{directory_path}/{name}")
+            };
+            if is_contained_dir {
+                let has_children = fs::read_dir(&child_path).ok().is_some_and(|rd| {
+                    rd.filter_map(Result::ok)
+                        .any(|c| c.file_name().to_string_lossy() != ".git")
+                });
+                entries.push(ProjectTreeEntry {
+                    path: rel_path,
+                    name,
+                    entry_type: "directory".to_owned(),
+                    has_children: Some(has_children),
+                });
+            } else {
+                entries.push(ProjectTreeEntry {
+                    path: rel_path,
+                    name,
+                    entry_type: "file".to_owned(),
+                    has_children: None,
+                });
+            }
+        }
+
+        sort_project_tree_entries(&mut entries);
+        Ok(json!({
+            "directoryPath": directory_path,
+            "entries": entries,
+        }))
+    }
+
+    fn handle_browse_host_directory(&self, payload: &Value) -> Result<Value, String> {
+        let home = home_directory();
+        let home_str = home.to_string_lossy().into_owned();
+        let requested = payload
+            .get("path")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .trim();
+        let target = if requested == "::drives::" {
+            "::drives::".to_owned()
+        } else if requested.is_empty() {
+            home_str.clone()
+        } else {
+            let p = Path::new(requested);
+            if !p.is_absolute() {
+                return Err("Host directory path must be absolute.".to_owned());
+            }
+            let normalized = lexical_normalize(requested);
+            if cfg!(windows) {
+                normalized.replace('/', "\\")
+            } else {
+                normalized
+            }
+        };
+
+        if target == "::drives::" {
+            return Ok(json!({
+                "path": target,
+                "parentPath": Value::Null,
+                "homePath": home_str,
+                "entries": [],
+                "truncated": false,
+            }));
+        }
+
+        let target_path = Path::new(&target);
+        if !target_path.is_dir() {
+            return Err(format!("Not a directory: {target}"));
+        }
+
+        let mut entries = Vec::new();
+        let mut truncated = false;
+        for dirent in fs::read_dir(target_path)
+            .map_err(|err| format!("Failed to read directory {target}: {err}"))?
+        {
+            if entries.len() >= MAX_HOST_DIRECTORY_ENTRIES {
+                truncated = true;
+                break;
+            }
+            let dirent = dirent.map_err(|err| err.to_string())?;
+            let name = dirent.file_name().to_string_lossy().into_owned();
+            let entry_path = dirent.path();
+            let is_dir = fs::metadata(&entry_path).is_ok_and(|m| m.is_dir());
+            entries.push(HostDirectoryEntry {
+                name,
+                path: entry_path.to_string_lossy().into_owned(),
+                entry_type: if is_dir { "directory" } else { "file" }.to_owned(),
+            });
+        }
+        sort_host_directory_entries(&mut entries);
+
+        let parent_path = match target_path.parent() {
+            Some(p) if p != target_path => Some(p.to_string_lossy().into_owned()),
+            _ => {
+                if cfg!(windows) {
+                    Some("::drives::".to_owned())
+                } else {
+                    None
+                }
+            }
+        };
+
+        Ok(json!({
+            "path": target,
+            "parentPath": parent_path,
+            "homePath": home_str,
+            "entries": entries,
+            "truncated": truncated,
+        }))
+    }
+
+    fn build_tree_search_index(
+        &self,
+        location: &ProjectLocation,
+        use_ignore_files: bool,
+        exclude_patterns: &[String],
+    ) -> Vec<ProjectTreeEntry> {
+        let (ignore_names, residual) = partition_exclude_patterns(exclude_patterns);
+        let mut ignore_set = ignore_names;
+        ignore_set.insert(".git".to_owned());
+
+        let mut raw_entries = if use_ignore_files {
+            self.build_tree_index_from_git(location, &ignore_set)
+        } else {
+            None
+        };
+        if raw_entries.is_none() {
+            raw_entries = Some(self.build_tree_index_from_walk(location, &ignore_set));
+        }
+        let entries = raw_entries.unwrap_or_default();
+        if residual.is_empty() {
+            return entries;
+        }
+        let expanded = expand_directory_globs(&residual);
+        let exclude = compile_glob_matcher(&expanded, false);
+        entries.into_iter().filter(|e| !exclude(&e.path)).collect()
+    }
+
+    fn build_tree_index_from_git(
+        &self,
+        location: &ProjectLocation,
+        ignore_set: &HashSet<String>,
+    ) -> Option<Vec<ProjectTreeEntry>> {
+        let raw = exec_git(
+            location,
+            &["ls-files", "--cached", "--others", "--exclude-standard"],
+        )
+        .ok()?;
+        let mut entries = Vec::new();
+        let mut dir_set = HashSet::new();
+        for line in raw.lines().filter(|l| !l.is_empty()) {
+            let fp = to_forward_slash(line);
+            if fp.split('/').any(|seg| ignore_set.contains(seg)) {
+                continue;
+            }
+            let name = fp.rsplit('/').next().unwrap_or(&fp).to_owned();
+            entries.push(ProjectTreeEntry {
+                path: fp.clone(),
+                name,
+                entry_type: "file".to_owned(),
+                has_children: None,
+            });
+            let parts: Vec<&str> = fp.split('/').collect();
+            for i in 1..parts.len() {
+                dir_set.insert(parts[..i].join("/"));
+            }
+            if entries.len() >= MAX_TREE_SEARCH_INDEX_SIZE {
+                break;
+            }
+        }
+        for dp in dir_set {
+            let name = dp.rsplit('/').next().unwrap_or(&dp).to_owned();
+            entries.push(ProjectTreeEntry {
+                path: dp,
+                name,
+                entry_type: "directory".to_owned(),
+                has_children: Some(true),
+            });
+        }
+        Some(entries)
+    }
+
+    fn build_tree_index_from_walk(
+        &self,
+        location: &ProjectLocation,
+        ignore_set: &HashSet<String>,
+    ) -> Vec<ProjectTreeEntry> {
+        let root_path = PathBuf::from(location.fs_path());
+        let mut stack = vec![String::new()];
+        let mut results = Vec::new();
+        while let Some(dir_rel) = stack.pop() {
+            if results.len() >= MAX_TREE_SEARCH_INDEX_SIZE {
+                break;
+            }
+            let full = if dir_rel.is_empty() {
+                root_path.clone()
+            } else {
+                root_path.join(&dir_rel)
+            };
+            let Ok(rd) = fs::read_dir(&full) else {
+                continue;
+            };
+            for dirent in rd.filter_map(Result::ok) {
+                let name = dirent.file_name().to_string_lossy().into_owned();
+                if ignore_set.contains(&name) {
+                    continue;
+                }
+                let rel = if dir_rel.is_empty() {
+                    name.clone()
+                } else {
+                    format!("{dir_rel}/{name}")
+                };
+                let is_dir = dirent.file_type().is_ok_and(|ft| ft.is_dir());
+                if is_dir {
+                    results.push(ProjectTreeEntry {
+                        path: rel.clone(),
+                        name,
+                        entry_type: "directory".to_owned(),
+                        has_children: Some(true),
+                    });
+                    stack.push(rel);
+                } else {
+                    results.push(ProjectTreeEntry {
+                        path: rel,
+                        name,
+                        entry_type: "file".to_owned(),
+                        has_children: None,
+                    });
+                }
+                if results.len() >= MAX_TREE_SEARCH_INDEX_SIZE {
+                    break;
+                }
+            }
+        }
+        results
+    }
+
+    fn handle_search_project_tree(&self, payload: &Value) -> Result<Value, String> {
+        let location: ProjectLocation = parse_field(payload, "projectLocation")?;
+        let raw_query = payload
+            .get("query")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .trim();
+        if raw_query.is_empty() {
+            return Ok(json!({ "entries": [] }));
+        }
+        let limit = payload
+            .get("limit")
+            .and_then(Value::as_u64)
+            .unwrap_or(50)
+            .clamp(1, 200) as usize;
+        let entry_type = payload.get("entryType").and_then(Value::as_str);
+        let (use_ignore_files, exclude_patterns) = parse_search_config(payload);
+
+        let mut sorted_excludes = exclude_patterns.clone();
+        sorted_excludes.sort();
+        let cache_key = format!(
+            "{}|{use_ignore_files}|{}",
+            location.identity(),
+            serde_json::to_string(&sorted_excludes).unwrap_or_default()
+        );
+
+        let index = {
+            let mut cache = self
+                .tree_search_cache
+                .lock()
+                .unwrap_or_else(|p| p.into_inner());
+            cache.get(&cache_key)
+        };
+        let entries = match index {
+            Some(cached) => cached,
+            None => {
+                let built =
+                    self.build_tree_search_index(&location, use_ignore_files, &exclude_patterns);
+                let mut cache = self
+                    .tree_search_cache
+                    .lock()
+                    .unwrap_or_else(|p| p.into_inner());
+                cache.insert(cache_key, built.clone());
+                built
+            }
+        };
+
+        let folded_query = fold_search_text(raw_query);
+        let terms: Vec<&str> = folded_query.split_whitespace().collect();
+        let mut scored: Vec<(ProjectTreeEntry, f64)> = Vec::new();
+        for entry in entries {
+            if let Some(et) = entry_type
+                && entry.entry_type != et
+            {
+                continue;
+            }
+            if let Some(score) = score_file_search_entry(&entry, &folded_query, &terms) {
+                scored.push((entry, score));
+            }
+        }
+        scored.sort_by(|a, b| {
+            b.1.total_cmp(&a.1)
+                .then_with(|| {
+                    if a.0.entry_type == b.0.entry_type {
+                        std::cmp::Ordering::Equal
+                    } else if a.0.entry_type == "file" {
+                        std::cmp::Ordering::Less
+                    } else {
+                        std::cmp::Ordering::Greater
+                    }
+                })
+                .then_with(|| a.0.path.len().cmp(&b.0.path.len()))
+                .then_with(|| natural_cmp_ignore_case(&a.0.path, &b.0.path))
+        });
+
+        let out: Vec<ProjectTreeEntry> = scored.into_iter().take(limit).map(|(e, _)| e).collect();
+        Ok(json!({ "entries": out }))
+    }
+
+    fn build_file_search_index(
+        &self,
+        location: &ProjectLocation,
+        use_ignore_files: bool,
+        exclude_patterns: &[String],
+    ) -> Vec<FileEntry> {
+        let mut args = vec!["ls-files", "--cached", "--others"];
+        if use_ignore_files {
+            args.push("--exclude-standard");
+        }
+        let Ok(raw) = exec_git(location, &args) else {
+            return Vec::new();
+        };
+        let mut file_paths: Vec<String> = raw
+            .lines()
+            .filter(|l| !l.is_empty())
+            .map(to_forward_slash)
+            .collect();
+        if !exclude_patterns.is_empty() {
+            let expanded = expand_directory_globs(exclude_patterns);
+            let exclude = compile_ordered_glob_matcher(&expanded);
+            let mut seen = HashSet::new();
+            file_paths.retain(|p| seen.insert(p.clone()) && !exclude(p));
+        }
+        file_paths.truncate(MAX_FILE_SEARCH_INDEX_SIZE);
+
+        let mut dir_set = HashSet::new();
+        let mut entries = Vec::with_capacity(file_paths.len());
+        for fp in file_paths {
+            let parts: Vec<&str> = fp.split('/').collect();
+            for i in 1..parts.len() {
+                dir_set.insert(parts[..i].join("/"));
+            }
+            let name = fp.rsplit('/').next().unwrap_or(&fp).to_owned();
+            entries.push(FileEntry {
+                path: fp,
+                name,
+                entry_type: "file".to_owned(),
+            });
+        }
+        for dp in dir_set {
+            let name = dp.rsplit('/').next().unwrap_or(&dp).to_owned();
+            entries.push(FileEntry {
+                path: dp,
+                name,
+                entry_type: "directory".to_owned(),
+            });
+        }
+        entries.sort_by(|a, b| natural_cmp_ignore_case(&a.path, &b.path));
+        entries
+    }
+
+    fn handle_search_project_files(&self, payload: &Value) -> Result<Value, String> {
+        let location: ProjectLocation = parse_field(payload, "projectLocation")?;
+        let query = payload.get("query").and_then(Value::as_str).unwrap_or("");
+        let limit = payload
+            .get("limit")
+            .and_then(Value::as_u64)
+            .unwrap_or(50)
+            .clamp(1, 200) as usize;
+        let (use_ignore_files, exclude_patterns) = parse_search_config(payload);
+        let cache_key = format!(
+            "{}|{use_ignore_files}|{}",
+            location.identity(),
+            serde_json::to_string(&exclude_patterns).unwrap_or_default()
+        );
+
+        let cached = {
+            let mut cache = self
+                .file_search_cache
+                .lock()
+                .unwrap_or_else(|p| p.into_inner());
+            cache.get(&cache_key)
+        };
+        let entries = match cached {
+            Some(c) => c,
+            None => {
+                let built =
+                    self.build_file_search_index(&location, use_ignore_files, &exclude_patterns);
+                let mut cache = self
+                    .file_search_cache
+                    .lock()
+                    .unwrap_or_else(|p| p.into_inner());
+                cache.insert(cache_key, built.clone());
+                built
+            }
+        };
+        let total_indexed = entries.len();
+        if query.is_empty() {
+            let sliced: Vec<FileEntry> = entries.into_iter().take(limit).collect();
+            return Ok(json!({
+                "entries": sliced,
+                "totalIndexed": total_indexed,
+            }));
+        }
+
+        let q_lower = query.to_lowercase();
+        let mut scored: Vec<(FileEntry, u8)> = Vec::new();
+        for entry in entries {
+            let name_l = entry.name.to_lowercase();
+            let path_l = entry.path.to_lowercase();
+            let score = if name_l.starts_with(&q_lower) {
+                3
+            } else if name_l.contains(&q_lower) {
+                2
+            } else if path_l.contains(&q_lower) {
+                1
+            } else {
+                0
+            };
+            if score > 0 {
+                scored.push((entry, score));
+            }
+        }
+        scored.sort_by(|a, b| {
+            b.1.cmp(&a.1)
+                .then_with(|| {
+                    if a.0.entry_type == b.0.entry_type {
+                        std::cmp::Ordering::Equal
+                    } else if a.0.entry_type == "file" {
+                        std::cmp::Ordering::Less
+                    } else {
+                        std::cmp::Ordering::Greater
+                    }
+                })
+                .then_with(|| a.0.path.len().cmp(&b.0.path.len()))
+                .then_with(|| natural_cmp_ignore_case(&a.0.path, &b.0.path))
+        });
+
+        let out: Vec<FileEntry> = scored.into_iter().take(limit).map(|(e, _)| e).collect();
+        Ok(json!({
+            "entries": out,
+            "totalIndexed": total_indexed,
+        }))
+    }
+
+    fn handle_read_project_file(&self, payload: &Value) -> Result<Value, String> {
+        let location: ProjectLocation = parse_field(payload, "projectLocation")?;
+        let raw_path = required_str(payload, "path")?;
+        let rel = normalize_project_relative_path(raw_path)?;
+        let root = PathBuf::from(location.fs_path());
+        let full = resolve_contained_existing_path(&root, &rel)?;
+        read_text_file_payload(&full, Some(&rel), true)
+    }
+
+    fn handle_read_absolute_file(&self, payload: &Value) -> Result<Value, String> {
+        let location: ProjectLocation = parse_field(payload, "projectLocation")?;
+        let raw_path = required_str(payload, "absolutePath")?;
+        let full = if Path::new(raw_path).is_absolute() {
+            PathBuf::from(raw_path)
+        } else {
+            let root = PathBuf::from(location.fs_path());
+            match resolve_contained_existing_path(&root, raw_path) {
+                Ok(p) => p,
+                Err(err) if err.contains("No such file") || err.contains("os error 2") => {
+                    return Ok(json!({ "status": "missing" }));
+                }
+                Err(err) => return Err(err),
+            }
+        };
+        match read_text_file_payload(&full, None, false) {
+            Ok(v) => Ok(v),
+            Err(err) if err == "ENOENT" => Ok(json!({ "status": "missing" })),
+            Err(err) => Err(err),
+        }
+    }
+
+    fn handle_read_external_file(&self, payload: &Value) -> Result<Value, String> {
+        let _location: ProjectLocation = parse_field(payload, "projectLocation")?;
+        let raw_path = required_str(payload, "absolutePath")?;
+        if !Path::new(raw_path).is_absolute() && !raw_path.starts_with('/') {
+            return Err("Path must be absolute.".to_owned());
+        }
+        match read_text_file_payload(Path::new(raw_path), Some(raw_path), true) {
+            Ok(v) => Ok(v),
+            Err(err) if err == "ENOENT" => Ok(json!({
+                "path": raw_path,
+                "status": "missing",
+                "modifiedAtMs": 0.0,
+            })),
+            Err(err) => Err(err),
+        }
+    }
+
+    fn handle_write_project_file(&self, payload: &Value) -> Result<Value, String> {
+        let location: ProjectLocation = parse_field(payload, "projectLocation")?;
+        let raw_path = required_str(payload, "path")?;
+        let content = payload
+            .get("content")
+            .and_then(Value::as_str)
+            .ok_or_else(|| "content is required".to_owned())?;
+        let base_modified_at_ms = payload
+            .get("baseModifiedAtMs")
+            .and_then(Value::as_f64)
+            .filter(|v| v.is_finite() && *v >= 0.0)
+            .ok_or_else(|| "baseModifiedAtMs is required".to_owned())?;
+
+        let rel = normalize_project_relative_path(raw_path)?;
+        let root = PathBuf::from(location.fs_path());
+        let full = resolve_contained_existing_path(&root, &rel)?;
+        self.write_editor_file_native(&full, content, base_modified_at_ms, Some(&location))
+    }
+
+    fn handle_write_external_file(&self, payload: &Value) -> Result<Value, String> {
+        let _location: ProjectLocation = parse_field(payload, "projectLocation")?;
+        let raw_path = required_str(payload, "absolutePath")?;
+        if !Path::new(raw_path).is_absolute() && !raw_path.starts_with('/') {
+            return Err("Path must be absolute.".to_owned());
+        }
+        let content = payload
+            .get("content")
+            .and_then(Value::as_str)
+            .ok_or_else(|| "content is required".to_owned())?;
+        let base_modified_at_ms = payload
+            .get("baseModifiedAtMs")
+            .and_then(Value::as_f64)
+            .filter(|v| v.is_finite() && *v >= 0.0)
+            .ok_or_else(|| "baseModifiedAtMs is required".to_owned())?;
+
+        self.write_editor_file_native(Path::new(raw_path), content, base_modified_at_ms, None)
+    }
+
+    fn handle_create_project_entry(&self, payload: &Value) -> Result<Value, String> {
+        let location: ProjectLocation = parse_field(payload, "projectLocation")?;
+        let raw_path = required_str(payload, "path")?;
+        let entry_type = required_str(payload, "type")?;
+        if entry_type != "file" && entry_type != "directory" {
+            return Err(format!("Invalid entry type: {entry_type}"));
+        }
+        let rel = normalize_project_relative_path(raw_path)?;
+        if rel.is_empty() {
+            return Err("A new entry must have a path.".to_owned());
+        }
+        let root = PathBuf::from(location.fs_path());
+        let (_canon_root, full_path) = assert_safe_mutation_path(&root, &rel, false)?;
+        if let Some(parent) = full_path.parent() {
+            fs::create_dir_all(parent)
+                .map_err(|err| format!("Failed to create parent directories: {err}"))?;
+        }
+        if entry_type == "directory" {
+            fs::create_dir(&full_path)
+                .map_err(|err| format!("Failed to create directory {rel}: {err}"))?;
+        } else {
+            fs::OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .open(&full_path)
+                .map_err(|err| format!("Failed to create file {rel}: {err}"))?;
+        }
+        self.invalidate_caches_for_location(&location);
+        Ok(Value::Null)
+    }
+
+    fn assert_entry_missing(path: &Path, rel: &str) -> Result<(), String> {
+        match fs::symlink_metadata(path) {
+            Ok(_) => Err(format!("An entry already exists at {rel}.")),
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(()),
+            Err(err) => Err(format!("Failed to inspect destination {rel}: {err}")),
+        }
+    }
+
+    fn move_entry_no_replace(src: &Path, dst: &Path) -> Result<(), String> {
+        Self::assert_entry_missing(dst, &dst.to_string_lossy())?;
+        if fs::rename(src, dst).is_ok() {
+            return Ok(());
+        }
+        copy_dir_recursive_no_overwrite(src, dst)?;
+        let meta = fs::symlink_metadata(src)
+            .map_err(|err| format!("Failed to inspect source {}: {err}", src.display()))?;
+        if meta.is_dir() {
+            fs::remove_dir_all(src)
+                .map_err(|err| format!("Failed to remove source {}: {err}", src.display()))?;
+        } else {
+            fs::remove_file(src)
+                .map_err(|err| format!("Failed to remove source {}: {err}", src.display()))?;
+        }
+        Ok(())
+    }
+
+    fn handle_rename_project_entry(&self, payload: &Value) -> Result<Value, String> {
+        let location: ProjectLocation = parse_field(payload, "projectLocation")?;
+        let raw_path = required_str(payload, "path")?;
+        let next_name = validate_entry_name(required_str(payload, "nextName")?)?;
+        let rel = normalize_project_relative_path(raw_path)?;
+        if rel.is_empty() {
+            return Err("The project root cannot be renamed.".to_owned());
+        }
+        let parent_rel = rel.rsplit_once('/').map_or("", |(p, _)| p);
+        let next_rel = if parent_rel.is_empty() {
+            next_name
+        } else {
+            format!("{parent_rel}/{next_name}")
+        };
+        if next_rel == rel {
+            return Ok(Value::Null);
+        }
+
+        let root = PathBuf::from(location.fs_path());
+        let (_canon_root, src_path) = assert_safe_mutation_path(&root, &rel, true)?;
+        let (_canon_root, dst_path) = assert_safe_mutation_path(&root, &next_rel, false)?;
+        Self::assert_entry_missing(&dst_path, &next_rel)?;
+        Self::move_entry_no_replace(&src_path, &dst_path)?;
+        self.invalidate_caches_for_location(&location);
+        Ok(Value::Null)
+    }
+
+    fn handle_move_project_entry(&self, payload: &Value) -> Result<Value, String> {
+        let location: ProjectLocation = parse_field(payload, "projectLocation")?;
+        let raw_path = required_str(payload, "path")?;
+        let raw_parent = payload
+            .get("nextParentPath")
+            .and_then(Value::as_str)
+            .unwrap_or("");
+        let rel = normalize_project_relative_path(raw_path)?;
+        if rel.is_empty() {
+            return Err("The project root cannot be moved.".to_owned());
+        }
+        let next_parent = normalize_project_relative_path(raw_parent)?;
+        let current_name = rel
+            .rsplit('/')
+            .next()
+            .filter(|s| !s.is_empty())
+            .ok_or_else(|| "Invalid path.".to_owned())?;
+        let next_rel = if next_parent.is_empty() {
+            current_name.to_owned()
+        } else {
+            format!("{next_parent}/{current_name}")
+        };
+        if next_rel == rel {
+            return Ok(Value::Null);
+        }
+
+        let root = PathBuf::from(location.fs_path());
+        let (_canon_root, src_path) = assert_safe_mutation_path(&root, &rel, true)?;
+        let (_canon_root, dst_path) = assert_safe_mutation_path(&root, &next_rel, false)?;
+        Self::assert_entry_missing(&dst_path, &next_rel)?;
+
+        let meta =
+            fs::metadata(&src_path).map_err(|err| format!("Failed to inspect {rel}: {err}"))?;
+        if meta.is_dir() && (next_parent == rel || next_parent.starts_with(&format!("{rel}/"))) {
+            return Err("Folders cannot be moved into themselves.".to_owned());
+        }
+
+        Self::move_entry_no_replace(&src_path, &dst_path)?;
+        self.invalidate_caches_for_location(&location);
+        Ok(Value::Null)
+    }
+
+    fn handle_delete_project_entry(&self, payload: &Value) -> Result<Value, String> {
+        let location: ProjectLocation = parse_field(payload, "projectLocation")?;
+        let raw_path = required_str(payload, "path")?;
+        let rel = normalize_project_relative_path(raw_path)?;
+        if rel.is_empty() {
+            return Err("The project root cannot be deleted.".to_owned());
+        }
+        let root = PathBuf::from(location.fs_path());
+        let (_canon_root, full_path) = assert_safe_mutation_path(&root, &rel, true)?;
+        let meta = fs::symlink_metadata(&full_path)
+            .map_err(|err| format!("Failed to inspect {rel}: {err}"))?;
+        if meta.is_dir() {
+            fs::remove_dir_all(&full_path)
+                .map_err(|err| format!("Failed to delete directory {rel}: {err}"))?;
+        } else {
+            fs::remove_file(&full_path)
+                .map_err(|err| format!("Failed to delete file {rel}: {err}"))?;
+        }
+        self.invalidate_caches_for_location(&location);
+        Ok(Value::Null)
+    }
+}
+
+fn parse_search_config(payload: &Value) -> (bool, Vec<String>) {
+    let Some(cfg) = payload.get("searchConfig").and_then(Value::as_object) else {
+        return (true, Vec::new());
+    };
+    let use_ignore = cfg
+        .get("useIgnoreFiles")
+        .and_then(Value::as_bool)
+        .unwrap_or(true);
+    let excludes = cfg
+        .get("excludePatterns")
+        .and_then(Value::as_array)
+        .map(|arr| {
+            arr.iter()
+                .filter_map(Value::as_str)
+                .map(str::to_owned)
+                .collect()
+        })
+        .unwrap_or_default();
+    (use_ignore, excludes)
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+mod tests {
+    use super::*;
+    use crate::events::BusMessage;
+    use tempfile::TempDir;
+
+    fn posix_loc(path: &Path) -> Value {
+        json!({ "kind": "posix", "path": path.to_string_lossy() })
+    }
+
+    fn init_git_repo(dir: &Path) {
+        let run = |args: &[&str]| {
+            let out = Command::new("git")
+                .args(args)
+                .current_dir(dir)
+                .output()
+                .expect("git command failed to spawn");
+            assert!(
+                out.status.success(),
+                "git {:?} failed: {}",
+                args,
+                String::from_utf8_lossy(&out.stderr)
+            );
+        };
+        run(&["init", "-b", "main"]);
+        run(&["config", "user.name", "Test User"]);
+        run(&["config", "user.email", "test@example.com"]);
+        fs::write(dir.join("README.md"), "# Hello\n").unwrap();
+        run(&["add", "."]);
+        run(&["commit", "-m", "initial commit"]);
+    }
+
+    fn make_service(base: &Path) -> (GitWorkspaceService, Arc<EventBus>) {
+        let bus = Arc::new(EventBus::new());
+        let svc = GitWorkspaceService::new(base.to_path_buf(), Arc::clone(&bus));
+        (svc, bus)
+    }
+
+    #[test]
+    fn handles_all_declared_methods() {
+        let tmp = TempDir::new().unwrap();
+        let (svc, _) = make_service(tmp.path());
+        for method in HANDLED_METHODS {
+            assert!(
+                svc.handles_method(method),
+                "missing handles_method for {method}"
+            );
+        }
+        assert!(!svc.handles_method("unknownNonexistentMethod"));
+        let err = svc
+            .dispatch("unknownNonexistentMethod", &json!({}))
+            .unwrap_err();
+        assert!(err.contains("Unsupported"));
+        svc.clean_shutdown();
+    }
+
+    #[test]
+    fn status_stage_commit_and_diff_lifecycle() {
+        let tmp = TempDir::new().unwrap();
+        let repo = tmp.path().join("repo");
+        fs::create_dir_all(&repo).unwrap();
+        init_git_repo(&repo);
+        let (svc, _) = make_service(tmp.path());
+        let loc = posix_loc(&repo);
+
+        fs::write(repo.join("README.md"), "# Hello\nline2\n").unwrap();
+        fs::write(repo.join("notes.txt"), "alpha\nbeta\n").unwrap();
+
+        let status = svc
+            .dispatch("getGitStatus", &json!({ "projectLocation": loc }))
+            .unwrap();
+        assert_eq!(status["isRepo"], json!(true));
+        assert_eq!(status["branch"], json!("main"));
+        assert_eq!(status["staged"].as_array().unwrap().len(), 0);
+        assert_eq!(status["unstaged"].as_array().unwrap().len(), 2);
+
+        let diff = svc
+            .dispatch(
+                "getGitDiff",
+                &json!({ "projectLocation": loc, "filePath": "README.md", "staged": false }),
+            )
+            .unwrap();
+        assert!(diff["diff"].as_str().unwrap().contains("+line2"));
+
+        let untracked_diff = svc
+            .dispatch(
+                "getGitDiff",
+                &json!({ "projectLocation": loc, "filePath": "notes.txt", "staged": false }),
+            )
+            .unwrap();
+        assert!(untracked_diff["diff"].as_str().unwrap().contains("+alpha"));
+
+        svc.dispatch(
+            "gitStagePaths",
+            &json!({ "projectLocation": loc, "filePaths": ["README.md", "notes.txt"] }),
+        )
+        .unwrap();
+
+        let staged_status = svc
+            .dispatch("getGitStatus", &json!({ "projectLocation": loc }))
+            .unwrap();
+        assert_eq!(staged_status["staged"].as_array().unwrap().len(), 2);
+        assert_eq!(staged_status["unstaged"].as_array().unwrap().len(), 0);
+
+        let commit = svc
+            .dispatch(
+                "gitCommit",
+                &json!({ "projectLocation": loc, "message": "add notes" }),
+            )
+            .unwrap();
+        assert!(!commit["hash"].as_str().unwrap().is_empty());
+        assert_eq!(commit["message"], json!("add notes"));
+
+        let log = svc
+            .dispatch(
+                "gitGetLog",
+                &json!({ "projectLocation": loc, "maxCount": 5 }),
+            )
+            .unwrap();
+        assert_eq!(log["commits"].as_array().unwrap().len(), 2);
+        svc.clean_shutdown();
+    }
+
+    #[test]
+    fn branch_switch_list_and_delete() {
+        let tmp = TempDir::new().unwrap();
+        let repo = tmp.path().join("repo");
+        fs::create_dir_all(&repo).unwrap();
+        init_git_repo(&repo);
+        let (svc, _) = make_service(tmp.path());
+        let loc = posix_loc(&repo);
+
+        let sw = svc
+            .dispatch(
+                "gitSwitchBranch",
+                &json!({ "projectLocation": loc, "branch": "feat/demo", "createNew": true }),
+            )
+            .unwrap();
+        assert_eq!(sw["branch"], json!("feat/demo"));
+        assert_eq!(sw["created"], json!(true));
+
+        let listed = svc
+            .dispatch("gitListBranches", &json!({ "projectLocation": loc }))
+            .unwrap();
+        assert_eq!(listed["current"], json!("feat/demo"));
+        let names: Vec<&str> = listed["branches"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|b| b["name"].as_str())
+            .collect();
+        assert!(names.contains(&"main"));
+        assert!(names.contains(&"feat/demo"));
+
+        svc.dispatch(
+            "gitSwitchBranch",
+            &json!({ "projectLocation": loc, "branch": "main", "createNew": false }),
+        )
+        .unwrap();
+        svc.dispatch(
+            "gitDeleteBranch",
+            &json!({ "projectLocation": loc, "branch": "feat/demo", "force": false }),
+        )
+        .unwrap();
+
+        let after = svc
+            .dispatch("gitListBranches", &json!({ "projectLocation": loc }))
+            .unwrap();
+        let after_names: Vec<&str> = after["branches"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|b| b["name"].as_str())
+            .collect();
+        assert!(!after_names.contains(&"feat/demo"));
+        svc.clean_shutdown();
+    }
+
+    #[test]
+    fn worktrees_add_list_source_batch_and_remove() {
+        let tmp = TempDir::new().unwrap();
+        let repo = tmp.path().join("repo");
+        fs::create_dir_all(&repo).unwrap();
+        init_git_repo(&repo);
+        let (svc, _) = make_service(tmp.path());
+        let loc = posix_loc(&repo);
+
+        let added = svc
+            .dispatch(
+                "gitAddWorktree",
+                &json!({
+                    "projectLocation": loc,
+                    "branch": "wt-feature",
+                    "createBranch": true,
+                    "startPoint": "main",
+                }),
+            )
+            .unwrap();
+        let wt_path = added["path"].as_str().unwrap().to_owned();
+        assert!(Path::new(&wt_path).is_dir());
+
+        let listed = svc
+            .dispatch("gitListWorktrees", &json!({ "projectLocation": loc }))
+            .unwrap();
+        let wts = listed["worktrees"].as_array().unwrap();
+        assert_eq!(wts.len(), 2);
+        assert!(wts.iter().any(|w| w["branch"] == json!("wt-feature")));
+
+        let src = svc
+            .dispatch(
+                "gitGetWorktreeSourceBranch",
+                &json!({ "projectLocation": loc, "branch": "wt-feature" }),
+            )
+            .unwrap();
+        assert_eq!(src["sourceBranch"], json!("main"));
+
+        let batch = svc
+            .dispatch(
+                "gitWorktreeStatusBatch",
+                &json!({
+                    "projectLocation": loc,
+                    "worktreePaths": [wt_path, "/nonexistent/worktree"],
+                    "detail": "summary",
+                }),
+            )
+            .unwrap();
+        assert!(batch["statuses"][&wt_path]["isRepo"].as_bool().unwrap());
+
+        svc.dispatch(
+            "gitRemoveWorktree",
+            &json!({
+                "projectLocation": loc,
+                "path": wt_path,
+                "force": true,
+                "deleteBranch": true,
+            }),
+        )
+        .unwrap();
+
+        let listed_after = svc
+            .dispatch("gitListWorktrees", &json!({ "projectLocation": loc }))
+            .unwrap();
+        assert_eq!(listed_after["worktrees"].as_array().unwrap().len(), 1);
+        svc.clean_shutdown();
+    }
+
+    #[test]
+    fn file_checkpoints_create_finalize_list_and_restore() {
+        let tmp = TempDir::new().unwrap();
+        let repo = tmp.path().join("repo");
+        fs::create_dir_all(&repo).unwrap();
+        init_git_repo(&repo);
+        let (svc, _) = make_service(tmp.path());
+        let loc = posix_loc(&repo);
+
+        let c0 = svc
+            .dispatch(
+                "createFileCheckpoint",
+                &json!({
+                    "threadId": "thread-1",
+                    "checkpointItemId": "cp-0",
+                    "projectLocation": loc,
+                }),
+            )
+            .unwrap();
+        assert_eq!(c0["checkpoint"]["checkpointItemId"], json!("cp-0"));
+
+        fs::write(repo.join("README.md"), "# Modified\n").unwrap();
+        fs::write(repo.join("new_file.txt"), "added\n").unwrap();
+
+        let c1 = svc
+            .dispatch(
+                "finalizeFileCheckpoint",
+                &json!({
+                    "threadId": "thread-1",
+                    "checkpointItemId": "cp-1",
+                    "baseCheckpointItemId": "cp-0",
+                    "projectLocation": loc,
+                }),
+            )
+            .unwrap();
+        let changed = c1["checkpoint"]["changedFiles"].as_array().unwrap();
+        assert_eq!(changed.len(), 2);
+
+        let list = svc
+            .dispatch(
+                "listFileCheckpoints",
+                &json!({ "threadId": "thread-1", "projectLocation": loc }),
+            )
+            .unwrap();
+        assert_eq!(list["checkpoints"].as_array().unwrap().len(), 2);
+        assert_eq!(list["turns"].as_array().unwrap().len(), 1);
+
+        svc.dispatch(
+            "restoreFileCheckpoint",
+            &json!({
+                "threadId": "thread-1",
+                "checkpointItemId": "cp-0",
+                "projectLocation": loc,
+            }),
+        )
+        .unwrap();
+        assert_eq!(
+            fs::read_to_string(repo.join("README.md")).unwrap(),
+            "# Hello\n"
+        );
+        assert!(!repo.join("new_file.txt").exists());
+        svc.clean_shutdown();
+    }
+
+    #[test]
+    fn project_tree_search_write_read_and_traversal_rejection() {
+        let tmp = TempDir::new().unwrap();
+        let repo = tmp.path().join("repo");
+        fs::create_dir_all(repo.join("src")).unwrap();
+        init_git_repo(&repo);
+        fs::write(repo.join("src/main.rs"), "fn main() {}\n").unwrap();
+        let (svc, _) = make_service(tmp.path());
+        let loc = posix_loc(&repo);
+
+        // Traversal rejection
+        assert!(
+            svc.dispatch(
+                "listProjectTree",
+                &json!({ "projectLocation": loc, "directoryPath": "../outside" }),
+            )
+            .is_err()
+        );
+        assert!(
+            svc.dispatch(
+                "readProjectFile",
+                &json!({ "projectLocation": loc, "path": "../../etc/passwd" }),
+            )
+            .is_err()
+        );
+        assert!(
+            svc.dispatch(
+                "createProjectEntry",
+                &json!({ "projectLocation": loc, "path": "../escape.txt", "type": "file" }),
+            )
+            .is_err()
+        );
+
+        let tree = svc
+            .dispatch(
+                "listProjectTree",
+                &json!({ "projectLocation": loc, "directoryPath": "" }),
+            )
+            .unwrap();
+        let names: Vec<&str> = tree["entries"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|e| e["name"].as_str())
+            .collect();
+        assert!(names.contains(&"src"));
+        assert!(names.contains(&"README.md"));
+        assert!(!names.contains(&".git"));
+
+        svc.dispatch(
+            "createProjectEntry",
+            &json!({ "projectLocation": loc, "path": "src/lib.rs", "type": "file" }),
+        )
+        .unwrap();
+        let read_res = svc
+            .dispatch(
+                "readProjectFile",
+                &json!({ "projectLocation": loc, "path": "src/lib.rs" }),
+            )
+            .unwrap();
+        assert_eq!(read_res["status"], json!("ready"));
+        let mtime = read_res["modifiedAtMs"].as_f64().unwrap();
+
+        let write_res = svc
+            .dispatch(
+                "writeProjectFile",
+                &json!({
+                    "projectLocation": loc,
+                    "path": "src/lib.rs",
+                    "content": "pub fn hi() {}\n",
+                    "baseModifiedAtMs": mtime,
+                }),
+            )
+            .unwrap();
+        assert!(write_res["modifiedAtMs"].as_f64().unwrap() >= 0.0);
+
+        // Stale mtime conflict check
+        let stale_err = svc
+            .dispatch(
+                "writeProjectFile",
+                &json!({
+                    "projectLocation": loc,
+                    "path": "src/lib.rs",
+                    "content": "overwrite",
+                    "baseModifiedAtMs": 1.0,
+                }),
+            )
+            .unwrap_err();
+        assert_eq!(stale_err, FILE_SAVE_CONFLICT_MESSAGE);
+
+        let search = svc
+            .dispatch(
+                "searchProjectTree",
+                &json!({ "projectLocation": loc, "query": "lib", "limit": 10 }),
+            )
+            .unwrap();
+        assert!(
+            search["entries"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|e| e["path"] == json!("src/lib.rs"))
+        );
+
+        let files_search = svc
+            .dispatch(
+                "searchProjectFiles",
+                &json!({ "projectLocation": loc, "query": "main", "limit": 10 }),
+            )
+            .unwrap();
+        assert!(
+            files_search["entries"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|e| e["path"] == json!("src/main.rs"))
+        );
+
+        let setup = svc
+            .dispatch("detectSetupScript", &json!({ "projectLocation": loc }))
+            .unwrap();
+        assert_eq!(setup, json!({}));
+        fs::write(repo.join("Cargo.lock"), "").unwrap();
+        let setup_cargo = svc
+            .dispatch("detectSetupScript", &json!({ "projectLocation": loc }))
+            .unwrap();
+        assert_eq!(setup_cargo["setupScript"], json!("cargo fetch"));
+        svc.clean_shutdown();
+    }
+
+    #[test]
+    fn watcher_publishes_tree_and_git_events_and_clean_shutdown() {
+        let tmp = TempDir::new().unwrap();
+        let repo = tmp.path().join("repo");
+        fs::create_dir_all(&repo).unwrap();
+        init_git_repo(&repo);
+        let (svc, bus) = make_service(tmp.path());
+        let (_conn_id, rx) = bus.subscribe_v3(true);
+        let loc = posix_loc(&repo);
+
+        svc.dispatch(
+            "gitWatchProject",
+            &json!({ "projectId": "proj-1", "projectLocation": loc }),
+        )
+        .unwrap();
+
+        fs::write(repo.join("watched.txt"), "hello").unwrap();
+
+        let deadline = Instant::now() + Duration::from_secs(3);
+        let mut saw_tree = false;
+        while Instant::now() < deadline && !saw_tree {
+            if let Ok(BusMessage::Desktop(_, ev)) = rx.recv_timeout(Duration::from_millis(200))
+                && ev["type"] == json!("project-tree-changed")
+                && ev["projectId"] == json!("proj-1")
+            {
+                saw_tree = true;
+            }
+        }
+        assert!(saw_tree, "expected project-tree-changed event from watcher");
+
+        // Trigger a commit so .git/refs/heads/main updates -> git-changed
+        let out = Command::new("git")
+            .args(["add", "watched.txt"])
+            .current_dir(&repo)
+            .output()
+            .unwrap();
+        assert!(out.status.success());
+        let out2 = Command::new("git")
+            .args(["commit", "-m", "watched commit"])
+            .current_dir(&repo)
+            .output()
+            .unwrap();
+        assert!(out2.status.success());
+
+        let deadline2 = Instant::now() + Duration::from_secs(3);
+        let mut saw_git = false;
+        while Instant::now() < deadline2 && !saw_git {
+            if let Ok(BusMessage::Desktop(_, ev)) = rx.recv_timeout(Duration::from_millis(200))
+                && ev["type"] == json!("git-changed")
+                && ev["projectId"] == json!("proj-1")
+            {
+                saw_git = true;
+            }
+        }
+        assert!(saw_git, "expected git-changed event from watcher");
+
+        svc.dispatch("gitUnwatchProject", &json!({ "projectId": "proj-1" }))
+            .unwrap();
+        svc.clean_shutdown();
+        svc.clean_shutdown();
+    }
+
+    #[test]
+    fn experiments_snapshot_stats_and_removal() {
+        let tmp = TempDir::new().unwrap();
+        let repo = tmp.path().join("repo");
+        fs::create_dir_all(&repo).unwrap();
+        init_git_repo(&repo);
+        let (svc, _) = make_service(tmp.path());
+        let loc = posix_loc(&repo);
+
+        let base_commit = exec_git(
+            &ProjectLocation::Posix {
+                path: repo.to_string_lossy().into_owned(),
+                remote_server_id: None,
+            },
+            &["rev-parse", "HEAD"],
+        )
+        .unwrap()
+        .trim()
+        .to_owned();
+
+        let created = svc
+            .dispatch(
+                "createExperimentWorktrees",
+                &json!({
+                    "projectLocation": loc,
+                    "sourceBranch": "main",
+                    "baseCommit": base_commit,
+                    "candidates": [
+                        { "threadId": "t1", "branch": "exp/cand-1", "ownerToken": "tok-1" },
+                        { "threadId": "t2", "branch": "exp/cand-2", "ownerToken": "tok-2" },
+                    ],
+                }),
+            )
+            .unwrap();
+        let cands = created["candidates"].as_array().unwrap();
+        assert_eq!(cands.len(), 2);
+        let p1 = cands[0]["path"].as_str().unwrap().to_owned();
+        let p2 = cands[1]["path"].as_str().unwrap().to_owned();
+
+        let owner = svc
+            .dispatch(
+                "gitGetWorktreeOwner",
+                &json!({ "projectLocation": loc, "branch": "exp/cand-1" }),
+            )
+            .unwrap();
+        assert_eq!(owner["ownerToken"], json!("tok-1"));
+
+        fs::write(Path::new(&p1).join("README.md"), "# Candidate 1\nextra\n").unwrap();
+        fs::write(Path::new(&p2).join("extra.rs"), "pub fn two() {}\n").unwrap();
+
+        let stats = svc
+            .dispatch(
+                "getExperimentCandidateStats",
+                &json!({ "projectLocation": posix_loc(Path::new(&p2)), "baseRef": base_commit }),
+            )
+            .unwrap();
+        assert_eq!(stats["files"], json!(1));
+        assert_eq!(stats["insertions"], json!(1));
+
+        let snapshot = svc
+            .dispatch(
+                "captureExperimentSnapshot",
+                &json!({
+                    "experimentId": "exp-1",
+                    "projectLocation": loc,
+                    "baseCommit": base_commit,
+                    "candidates": [
+                        { "threadId": "t1", "branch": "exp/cand-1", "ownerToken": "tok-1", "worktreePath": p1 },
+                        { "threadId": "t2", "branch": "exp/cand-2", "ownerToken": "tok-2", "worktreePath": p2 },
+                    ],
+                }),
+            )
+            .unwrap();
+        assert!(!snapshot["hash"].as_str().unwrap().is_empty());
+        assert_eq!(snapshot["candidates"].as_array().unwrap().len(), 2);
+
+        let removed = svc
+            .dispatch(
+                "removeExperimentWorktrees",
+                &json!({
+                    "projectLocation": loc,
+                    "candidates": [
+                        { "threadId": "t1", "branch": "exp/cand-1", "ownerToken": "tok-1", "worktreePath": p1 },
+                        { "threadId": "t2", "branch": "exp/cand-2", "ownerToken": "tok-2", "worktreePath": p2 },
+                    ],
+                }),
+            )
+            .unwrap();
+        assert!(
+            removed["candidates"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .all(|c| c.get("error").is_none())
+        );
+        svc.clean_shutdown();
+    }
+
+    #[test]
+    fn thread_transfer_export_and_import_git() {
+        let tmp = TempDir::new().unwrap();
+        let src_repo = tmp.path().join("src_repo");
+        let dst_repo = tmp.path().join("dst_repo");
+        fs::create_dir_all(&src_repo).unwrap();
+        fs::create_dir_all(&dst_repo).unwrap();
+        init_git_repo(&src_repo);
+
+        // Clone src into dst so they share initial history
+        let clone_out = Command::new("git")
+            .args([
+                "clone",
+                src_repo.to_string_lossy().as_ref(),
+                dst_repo.to_string_lossy().as_ref(),
+            ])
+            .output()
+            .unwrap();
+        assert!(clone_out.status.success());
+
+        let (svc, _) = make_service(tmp.path());
+        let src_loc = posix_loc(&src_repo);
+        let dst_loc = posix_loc(&dst_repo);
+
+        // Make a new commit + dirty file on src
+        fs::write(src_repo.join("README.md"), "# Updated on src\n").unwrap();
+        let c_out = Command::new("git")
+            .args(["commit", "-am", "src change"])
+            .current_dir(&src_repo)
+            .output()
+            .unwrap();
+        assert!(c_out.status.success());
+        fs::write(src_repo.join("untracked.txt"), "wip\n").unwrap();
+
+        let inspected = svc
+            .dispatch(
+                "threadTransferInspectGit",
+                &json!({ "projectLocation": src_loc }),
+            )
+            .unwrap();
+        assert_eq!(inspected["repository"], json!(true));
+        assert_eq!(inspected["changedFiles"], json!(1));
+
+        let haves = svc
+            .dispatch(
+                "threadTransferGitHaves",
+                &json!({ "projectLocation": dst_loc }),
+            )
+            .unwrap();
+        assert_eq!(haves["repository"], json!(true));
+
+        let bundle_path = tmp.path().join("transfer.bundle");
+        let exported = svc
+            .dispatch(
+                "threadTransferExportGit",
+                &json!({
+                    "projectLocation": src_loc,
+                    "transferId": "transfer-1234",
+                    "haves": haves["haves"],
+                    "bundlePath": bundle_path.to_string_lossy(),
+                }),
+            )
+            .unwrap();
+        assert!(exported["bundleBytes"].as_u64().unwrap() > 0);
+        assert!(exported["worktreeCommit"].as_str().is_some());
+
+        let imported = svc
+            .dispatch(
+                "threadTransferImportGit",
+                &json!({
+                    "projectLocation": dst_loc,
+                    "transferId": "transfer-1234",
+                    "bundlePath": bundle_path.to_string_lossy(),
+                    "git": {
+                        "branch": exported["branch"],
+                        "head": exported["head"],
+                        "worktreeCommit": exported["worktreeCommit"],
+                        "basis": exported["basis"],
+                        "changedFiles": exported["changedFiles"],
+                    },
+                }),
+            )
+            .unwrap();
+        let imported_wt = PathBuf::from(imported["worktreePath"].as_str().unwrap());
+        assert_eq!(
+            fs::read_to_string(imported_wt.join("untracked.txt")).unwrap(),
+            "wip\n"
+        );
+        svc.clean_shutdown();
+    }
+
+    #[test]
+    fn merge_to_source_and_entry_mutations_and_browse() {
+        let tmp = TempDir::new().unwrap();
+        let repo = tmp.path().join("repo");
+        fs::create_dir_all(&repo).unwrap();
+        init_git_repo(&repo);
+        let (svc, _) = make_service(tmp.path());
+        let loc = posix_loc(&repo);
+
+        // Browse host directory
+        let browsed = svc
+            .dispatch(
+                "browseHostDirectory",
+                &json!({ "path": tmp.path().to_string_lossy() }),
+            )
+            .unwrap();
+        assert!(
+            browsed["entries"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|e| e["name"] == json!("repo"))
+        );
+
+        // External file read/write + rename/move/delete
+        let ext_path = tmp.path().join("external.txt");
+        fs::write(&ext_path, "ext\r\n").unwrap();
+        let ext_read = svc
+            .dispatch(
+                "readExternalFile",
+                &json!({ "projectLocation": loc, "absolutePath": ext_path.to_string_lossy() }),
+            )
+            .unwrap();
+        assert_eq!(ext_read["lineEnding"], json!("crlf"));
+        svc.dispatch(
+            "writeExternalFile",
+            &json!({
+                "projectLocation": loc,
+                "absolutePath": ext_path.to_string_lossy(),
+                "content": "next\nline",
+                "baseModifiedAtMs": ext_read["modifiedAtMs"],
+            }),
+        )
+        .unwrap();
+        assert_eq!(fs::read_to_string(&ext_path).unwrap(), "next\r\nline");
+
+        svc.dispatch(
+            "createProjectEntry",
+            &json!({ "projectLocation": loc, "path": "dir/a.txt", "type": "file" }),
+        )
+        .unwrap();
+        svc.dispatch(
+            "renameProjectEntry",
+            &json!({ "projectLocation": loc, "path": "dir/a.txt", "nextName": "b.txt" }),
+        )
+        .unwrap();
+        svc.dispatch(
+            "moveProjectEntry",
+            &json!({ "projectLocation": loc, "path": "dir/b.txt", "nextParentPath": "" }),
+        )
+        .unwrap();
+        assert!(repo.join("b.txt").is_file());
+        svc.dispatch(
+            "deleteProjectEntry",
+            &json!({ "projectLocation": loc, "path": "b.txt" }),
+        )
+        .unwrap();
+        assert!(!repo.join("b.txt").exists());
+        svc.dispatch(
+            "deleteProjectEntry",
+            &json!({ "projectLocation": loc, "path": "dir" }),
+        )
+        .unwrap();
+
+        // Snapshot & mergeToSource
+        let snap = svc
+            .dispatch("gitProjectSnapshot", &json!({ "projectLocation": loc }))
+            .unwrap();
+        assert_eq!(snap["status"]["isRepo"], json!(true));
+        assert!(!snap["worktrees"].as_array().unwrap().is_empty());
+
+        let wt = svc
+            .dispatch(
+                "gitAddWorktree",
+                &json!({
+                    "projectLocation": loc,
+                    "branch": "merge-feat",
+                    "createBranch": true,
+                    "startPoint": "main",
+                }),
+            )
+            .unwrap();
+        let wt_path = wt["path"].as_str().unwrap();
+        let wt_loc = posix_loc(Path::new(wt_path));
+        fs::write(Path::new(wt_path).join("feature.txt"), "feat\n").unwrap();
+        svc.dispatch(
+            "gitCommit",
+            &json!({ "projectLocation": wt_loc, "message": "feature commit", "addAll": true }),
+        )
+        .unwrap();
+
+        let merged = svc
+            .dispatch(
+                "gitMergeToSource",
+                &json!({
+                    "projectLocation": loc,
+                    "worktreeLocation": wt_loc,
+                    "worktreeBranch": "merge-feat",
+                    "sourceBranch": "main",
+                }),
+            )
+            .unwrap();
+        assert_eq!(merged["merged"], json!(true));
+        assert_eq!(merged["fastForward"], json!(true));
+        assert!(repo.join("feature.txt").is_file());
+
+        svc.dispatch(
+            "gitRemoveWorktree",
+            &json!({ "projectLocation": loc, "path": wt_path, "force": true, "deleteBranch": true }),
+        )
+        .unwrap();
+        svc.clean_shutdown();
+    }
+}

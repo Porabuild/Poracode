@@ -41,6 +41,7 @@ pub mod managed_tls;
 pub mod managed_upload;
 pub mod mcp_private_temp;
 pub mod mdns;
+pub mod native_supervisor;
 pub mod ownership;
 pub mod promotion;
 pub mod provider_registry;

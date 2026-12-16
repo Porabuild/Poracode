@@ -201,6 +201,7 @@ pub(crate) struct WsConnectionOptions {
     pub catalog_changes_bounded: bool,
     pub initial_thread_interests: Option<Vec<String>>,
     pub scopes: HashSet<String>,
+    pub native_supervisor: Option<Arc<crate::native_supervisor::NativeSupervisor>>,
     pub supervisor_bridge: Option<Arc<SupervisorBridgeClient>>,
 }
 
@@ -607,7 +608,7 @@ fn handle_terminal_watch_msg(
             Some("unsupported-version"),
         );
     }
-    let Some(bridge) = &options.supervisor_bridge else {
+    if options.native_supervisor.is_none() && options.supervisor_bridge.is_none() {
         terminal_watches.remove(terminal_id);
         return send_watch_error(
             stream,
@@ -617,8 +618,13 @@ fn handle_terminal_watch_msg(
             true,
             None,
         );
-    };
-    let snap = match bridge.request("readTerminalSnapshot", json!({ "threadId": terminal_id })) {
+    }
+    let snap = match crate::native_supervisor::dispatch_native_or_bridge(
+        options.native_supervisor.as_deref(),
+        options.supervisor_bridge.as_deref(),
+        "readTerminalSnapshot",
+        json!({ "threadId": terminal_id }),
+    ) {
         Ok(val) => val,
         Err(SupervisorBridgeError::Reply(msg))
             if msg.to_ascii_lowercase().contains("not-found")
@@ -771,9 +777,13 @@ fn handle_text(
                 return Ok(());
             }
             crate::ws_scoping::InboundWsMessage::TerminalInput { id, data } => {
-                if let Some(bridge) = &options.supervisor_bridge {
-                    let _ =
-                        bridge.request("writeTerminal", json!({ "threadId": id, "data": data }));
+                if options.native_supervisor.is_some() || options.supervisor_bridge.is_some() {
+                    let _ = crate::native_supervisor::dispatch_native_or_bridge(
+                        options.native_supervisor.as_deref(),
+                        options.supervisor_bridge.as_deref(),
+                        "writeTerminal",
+                        json!({ "threadId": id, "data": data }),
+                    );
                 }
                 return Ok(());
             }
@@ -825,12 +835,17 @@ fn handle_text(
             return Ok(());
         }
         Some("terminal-input") => {
-            if let (Some(id), Some(data), Some(bridge)) = (
+            if let (Some(id), Some(data)) = (
                 parsed.get("id").and_then(Value::as_str),
                 parsed.get("data").and_then(Value::as_str),
-                &options.supervisor_bridge,
-            ) {
-                let _ = bridge.request("writeTerminal", json!({ "threadId": id, "data": data }));
+            ) && (options.native_supervisor.is_some() || options.supervisor_bridge.is_some())
+            {
+                let _ = crate::native_supervisor::dispatch_native_or_bridge(
+                    options.native_supervisor.as_deref(),
+                    options.supervisor_bridge.as_deref(),
+                    "writeTerminal",
+                    json!({ "threadId": id, "data": data }),
+                );
             }
             return Ok(());
         }

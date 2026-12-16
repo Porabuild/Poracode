@@ -26,16 +26,33 @@ it("retries failed order recovery when membership removes its anchor during the 
   const inventory = Promise.withResolvers<void>();
   const recoveryPage = Promise.withResolvers<void>();
   const recoveryHeld = Promise.withResolvers<void>();
+  const recoveryWalkStarted = Promise.withResolvers<void>();
   let holdRecovery = false;
+  let recoveryReleased = false;
+  let postHoldPaintStarted = false;
   const originalPage = RemoteDesktopClient.prototype.boundedThreadListPage;
   const pages = vi
     .spyOn(RemoteDesktopClient.prototype, "boundedThreadListPage")
     .mockImplementation(async function (this: RemoteDesktopClient, options) {
       if (options?.mode === "inventory") await inventory.promise;
+      if (recoveryReleased && options?.mode === "page" && !options.cursor) {
+        postHoldPaintStarted = true;
+        recoveryWalkStarted.resolve();
+      }
       const result = await originalPage.call(this, options);
       if (holdRecovery && options?.mode === "page" && options.cursor) {
         recoveryHeld.resolve();
         await recoveryPage.promise;
+      } else if (
+        recoveryReleased &&
+        !postHoldPaintStarted &&
+        options?.mode === "page" &&
+        options.cursor
+      ) {
+        // Hold the refused recovery's final continuation page until deletion's
+        // fresh page-1 paint begins so fast loopback HTTP does not coalesce
+        // both refresh requests before the scheduled timer fires.
+        await recoveryWalkStarted.promise;
       }
       return result;
     });
@@ -92,6 +109,7 @@ it("retries failed order recovery when membership removes its anchor during the 
     expect(rootThreads().map((thread) => thread.id)).not.toEqual(authoritative);
 
     holdRecovery = false;
+    recoveryReleased = true;
     recoveryPage.resolve();
     await vi.waitFor(
       () => expect(rootThreads().map((thread) => thread.id)).toEqual(authoritative),
@@ -111,7 +129,9 @@ it("retries failed order recovery when membership removes its anchor during the 
     expect(new Set(rootThreads().map((thread) => thread.id)).size).toBe(250);
   } finally {
     holdRecovery = false;
+    recoveryReleased = false;
     inventory.resolve();
     recoveryPage.resolve();
+    recoveryWalkStarted.resolve();
   }
 }, 30_000);

@@ -42,6 +42,8 @@ use poracode_hostd::http::{HttpServer, ServerState};
 use poracode_hostd::image_store::ImageStore;
 use poracode_hostd::local_image::LocalImages;
 use poracode_hostd::managed_upload::Uploads;
+use poracode_hostd::native_supervisor::NativeSupervisor;
+use poracode_hostd::native_supervisor::execd_client::{ExecdClient, ExecdClientConfig};
 use poracode_hostd::ownership::{CustodyGuard, DataFence, DelegatedCustody, OwnerLease};
 use poracode_hostd::relay_client::{
     RelayClientConfig, RelayHostClient, RelayRequest, RelayResponse,
@@ -1351,6 +1353,41 @@ fn read_bounded_manifests(path: &std::path::Path) -> Result<String, String> {
         .map_err(|_| format!("--acp-manifests {} is not valid UTF-8", path.display()))
 }
 
+fn build_native_supervisor(
+    root: &std::path::Path,
+    execd_path: Option<PathBuf>,
+    db: &Arc<EmbeddedDb>,
+    events: &Arc<EventBus>,
+    scrollback: &Arc<TerminalScrollbackPersistence<EmbeddedDb>>,
+    sessions: &Arc<SupervisorSessionRegistry>,
+    dispatcher: &Arc<ProviderRuntimeDispatcher>,
+) -> Arc<NativeSupervisor> {
+    let mut execd_cfg = ExecdClientConfig::new(root.join("execd-state"));
+    execd_cfg.execd_binary = execd_path.or_else(|| ExecdClient::resolve_execd_binary(None));
+    let execd = match ExecdClient::new(execd_cfg.clone()) {
+        Ok(client) => Arc::new(client),
+        Err(_) => {
+            let mut fb = execd_cfg;
+            fb.force_direct_fallback = true;
+            Arc::new(ExecdClient::new(fb).unwrap_or_else(|_| {
+                let mut last = ExecdClientConfig::new(root.join("execd-state"));
+                last.force_direct_fallback = true;
+                #[allow(clippy::expect_used)]
+                ExecdClient::new(last).expect("direct fallback cannot fail")
+            }))
+        }
+    };
+    Arc::new(NativeSupervisor::with_components(
+        root.to_path_buf(),
+        Arc::clone(db),
+        Arc::clone(events),
+        Arc::clone(scrollback),
+        Arc::clone(sessions),
+        execd,
+        Some(Arc::clone(dispatcher)),
+    ))
+}
+
 fn run_serve(options: ServeOptions) -> Result<(), String> {
     let root = options
         .root
@@ -1486,13 +1523,6 @@ fn run_serve(options: ServeOptions) -> Result<(), String> {
     // The bus must exist before the bridge connects so the push-event pump
     // and every WebSocket subscriber share one event log.
     let events = Arc::new(EventBus::new());
-    state = state
-        .with_events(Arc::clone(&events))
-        .with_settings(Arc::clone(&settings))
-        .with_media_stores(uploads, local_images, image_store, child_media);
-    if let Some((secret, _)) = &hook_secret {
-        state = state.with_hook_secret(secret.clone());
-    }
     let mut supervisor_attachment = match &supervisor_options {
         Some(options) => {
             match SupervisorAttachment::connect(
@@ -1513,6 +1543,29 @@ fn run_serve(options: ServeOptions) -> Result<(), String> {
         }
         None => None,
     };
+    let native_supervisor = if supervisor_attachment.is_none() {
+        Some(build_native_supervisor(
+            &root,
+            options.execd.clone(),
+            &db,
+            &events,
+            &scrollback,
+            &supervisor_sessions,
+            &provider_dispatcher,
+        ))
+    } else {
+        None
+    };
+    state = state
+        .with_events(Arc::clone(&events))
+        .with_settings(Arc::clone(&settings))
+        .with_media_stores(uploads, local_images, image_store, child_media);
+    if let Some(native) = &native_supervisor {
+        state = state.with_native_supervisor(Arc::clone(native));
+    }
+    if let Some((secret, _)) = &hook_secret {
+        state = state.with_hook_secret(secret.clone());
+    }
     let mut build_identity = HostBuildIdentity::default_for(poracode_hostd::HELPER_VERSION, &root);
     if let Some(ver) = &options.build_version {
         build_identity.version = ver.clone();
@@ -1550,6 +1603,9 @@ fn run_serve(options: ServeOptions) -> Result<(), String> {
     )
     .with_settings(Arc::clone(&settings))
     .with_auth(Arc::clone(&auth));
+    if let Some(native) = &native_supervisor {
+        durable_builder = durable_builder.with_native_supervisor(Arc::clone(native));
+    }
     if let Some(attachment) = &supervisor_attachment {
         state = state.with_supervisor_bridge(Arc::clone(&attachment.client));
         durable_builder = durable_builder.with_supervisor_bridge(Arc::clone(&attachment.client));
@@ -1802,6 +1858,9 @@ fn run_serve(options: ServeOptions) -> Result<(), String> {
         attachment.shutdown();
     }
     durable.shutdown();
+    if let Some(native) = &native_supervisor {
+        native.clean_shutdown();
+    }
     let _ = scrollback.drain(None);
     supervisor.shutdown(options.shutdown_drain_ms);
     // Clean embedded-DB shutdown (WAL checkpoint) before the fence drops.
@@ -2365,6 +2424,15 @@ fn run_desktop_ipc(options: ServeOptions) -> Result<(), String> {
         &db,
     )));
     let _scrollback_worker = scrollback.spawn_flush_worker();
+    let native_supervisor = build_native_supervisor(
+        &root,
+        options.execd.clone(),
+        &db,
+        &events,
+        &scrollback,
+        &supervisor_sessions,
+        &provider_dispatcher,
+    );
     let owner_generation = custody_holder.generation().to_owned();
     let mut desktop_build = HostBuildIdentity::default_for(poracode_hostd::HELPER_VERSION, &root);
     if let Some(ver) = &options.build_version {
@@ -2402,7 +2470,8 @@ fn run_desktop_ipc(options: ServeOptions) -> Result<(), String> {
             Arc::clone(&events),
         )
         .with_settings(Arc::clone(&settings))
-        .with_auth(Arc::clone(&auth)),
+        .with_auth(Arc::clone(&auth))
+        .with_native_supervisor(Arc::clone(&native_supervisor)),
     );
     let _ = durable.start_background_loops();
     if options.host_control {
@@ -2434,12 +2503,14 @@ fn run_desktop_ipc(options: ServeOptions) -> Result<(), String> {
         .with_events(Arc::clone(&events))
         .with_settings(Arc::clone(&settings))
         .with_durable(Arc::clone(&durable))
+        .with_native_supervisor(Arc::clone(&native_supervisor))
         .with_supervisor_sessions(supervisor_sessions)
         .with_provider_dispatcher(provider_dispatcher);
     if let Some(web) = web {
         state = state.with_web(web);
     }
     let server = HttpServer::bind(&options.host, options.port, state).map_err(|e| {
+        native_supervisor.clean_shutdown();
         durable.shutdown();
         let _ = scrollback.drain(None);
         db.clean_shutdown();
@@ -2447,6 +2518,7 @@ fn run_desktop_ipc(options: ServeOptions) -> Result<(), String> {
         format!("desktop http bind failed: {e}")
     })?;
     let http_addr = server.local_addr().map_err(|e| {
+        native_supervisor.clean_shutdown();
         durable.shutdown();
         let _ = scrollback.drain(None);
         db.clean_shutdown();
@@ -2464,7 +2536,10 @@ fn run_desktop_ipc(options: ServeOptions) -> Result<(), String> {
             .map_err(|e| format!("desktop http thread failed: {e}"))?
     };
 
-    let supervisor_launcher = Arc::new(SupervisorLauncher::new(Arc::clone(&events), None));
+    let supervisor_launcher = Arc::new(
+        SupervisorLauncher::new(Arc::clone(&events), None)
+            .with_native(Arc::clone(&native_supervisor)),
+    );
     let native_requests = Arc::new(NativeRequestManager::default());
     let router = Arc::new(DesktopHostRouter::new(
         Arc::clone(&db),
@@ -2555,6 +2630,7 @@ fn run_desktop_ipc(options: ServeOptions) -> Result<(), String> {
     SHUTDOWN_REQUESTED.store(true, Ordering::SeqCst);
     let _ = server_thread.join();
     supervisor_launcher.clean_shutdown();
+    native_supervisor.clean_shutdown();
     durable.shutdown();
     let _ = scrollback.drain(None);
     db.clean_shutdown();

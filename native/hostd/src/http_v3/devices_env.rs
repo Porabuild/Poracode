@@ -360,7 +360,7 @@ fn handle_experiment_state(ctx: &V3DispatchContext<'_>) -> V3Response {
             "Experiments are not available on this host.",
         );
     };
-    if ctx.supervisor_bridge.is_none() {
+    if !ctx.has_supervisor() {
         return V3Response::error(
             503,
             "experiments_unavailable",
@@ -389,7 +389,7 @@ fn handle_experiment_command(
     ctx: &V3DispatchContext<'_>,
     params: &BTreeMap<String, String>,
 ) -> V3Response {
-    if ctx.supervisor_bridge.is_none() {
+    if !ctx.has_supervisor() {
         return V3Response::error(
             501,
             "experiments_unavailable",
@@ -691,6 +691,7 @@ mod tests {
             db: Some(&db),
             auth: Some(&auth),
             events: &events,
+            native_supervisor: None,
             supervisor_bridge: None,
             supervisor_sessions: None,
             provider_dispatcher: None,

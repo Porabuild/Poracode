@@ -312,6 +312,7 @@ pub struct V3DispatchContext<'a> {
     pub db: Option<&'a EmbeddedDb>,
     pub auth: Option<&'a AuthStore>,
     pub events: &'a EventBus,
+    pub native_supervisor: Option<&'a crate::native_supervisor::NativeSupervisor>,
     pub supervisor_bridge: Option<&'a SupervisorBridgeClient>,
     pub supervisor_sessions: Option<&'a SupervisorSessionRegistry>,
     pub provider_dispatcher: Option<&'a ProviderRuntimeDispatcher>,
@@ -390,12 +391,44 @@ impl<'a> V3DispatchContext<'a> {
         }
     }
 
-    /// Forward a command/query to the supervisor bridge and map failures.
+    /// Whether either the embedded native supervisor or the bridge is available.
+    pub fn has_supervisor(&self) -> bool {
+        self.native_supervisor.is_some() || self.supervisor_bridge.is_some()
+    }
+
+    /// Forward a command/query to `NativeSupervisor` first, falling back to
+    /// the supervisor bridge when unmigrated, and map failures.
     pub fn call_supervisor(&self, method: &str, payload: Value) -> Result<Value, V3Response> {
+        if let Some(native) = self.native_supervisor
+            && let Some(outcome) = native.try_dispatch(method, &payload)
+        {
+            return outcome.map_err(|msg| V3Response::error(502, "supervisor_bridge_error", &msg));
+        }
         let bridge = self.require_supervisor()?;
         bridge
             .request(method, payload)
             .map_err(map_supervisor_error)
+    }
+
+    /// Optional variant of [`Self::call_supervisor`] returning `None` when
+    /// neither native support nor a supervisor bridge handles `method`.
+    pub fn call_supervisor_opt(
+        &self,
+        method: &str,
+        payload: Value,
+    ) -> Option<Result<Value, V3Response>> {
+        if let Some(native) = self.native_supervisor
+            && let Some(outcome) = native.try_dispatch(method, &payload)
+        {
+            return Some(
+                outcome.map_err(|msg| V3Response::error(502, "supervisor_bridge_error", &msg)),
+            );
+        }
+        self.supervisor_bridge.map(|bridge| {
+            bridge
+                .request(method, payload)
+                .map_err(map_supervisor_error)
+        })
     }
 
     /// Require a path parameter from the matched route map.
@@ -1875,6 +1908,7 @@ mod tests {
             db: Some(db),
             auth: Some(auth),
             events,
+            native_supervisor: None,
             supervisor_bridge: None,
             supervisor_sessions: None,
             provider_dispatcher: None,

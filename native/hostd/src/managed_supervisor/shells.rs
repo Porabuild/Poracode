@@ -16,7 +16,7 @@ const APPX_LOCATION_LIMIT: usize = 256;
 const APPX_PATH_LIMIT: usize = 4096;
 
 #[cfg(windows)]
-pub(super) fn list_available() -> serde_json::Value {
+pub(crate) fn list_available() -> serde_json::Value {
     use std::{collections::HashSet, env, path::PathBuf};
 
     fn add(
@@ -303,7 +303,7 @@ fn infer_version(path: &str) -> Option<String> {
 }
 
 #[cfg(not(windows))]
-pub(super) fn list_available() -> serde_json::Value {
+pub(crate) fn list_available() -> serde_json::Value {
     serde_json::json!([])
 }
 

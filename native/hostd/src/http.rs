@@ -128,6 +128,7 @@ pub struct ServerState {
     db: Option<Arc<EmbeddedDb>>,
     auth: Option<Arc<AuthStore>>,
     web: Option<Arc<StaticWeb>>,
+    native_supervisor: Option<Arc<crate::native_supervisor::NativeSupervisor>>,
     supervisor_bridge: Option<Arc<SupervisorBridgeClient>>,
     supervisor_sessions: Option<Arc<SupervisorSessionRegistry>>,
     provider_dispatcher: Option<Arc<ProviderRuntimeDispatcher>>,
@@ -162,6 +163,7 @@ impl ServerState {
             db: None,
             auth: None,
             web: None,
+            native_supervisor: None,
             supervisor_bridge: None,
             supervisor_sessions: None,
             provider_dispatcher: None,
@@ -237,6 +239,7 @@ impl ServerState {
             db: self.db.as_deref(),
             auth: self.auth.as_deref(),
             events: &self.events,
+            native_supervisor: self.native_supervisor.as_deref(),
             supervisor_bridge: self.supervisor_bridge.as_deref(),
             supervisor_sessions: self.supervisor_sessions.as_deref(),
             provider_dispatcher: self.provider_dispatcher.as_deref(),
@@ -316,6 +319,15 @@ impl ServerState {
     /// Attach the static web root (`--web-root`).
     pub fn with_web(mut self, web: Arc<StaticWeb>) -> Self {
         self.web = Some(web);
+        self
+    }
+
+    /// Attach the embedded native Rust supervisor (Phase 6a).
+    pub fn with_native_supervisor(
+        mut self,
+        native: Arc<crate::native_supervisor::NativeSupervisor>,
+    ) -> Self {
+        self.native_supervisor = Some(native);
         self
     }
 
@@ -1354,6 +1366,7 @@ fn ws_dispatch(request: &Request, peer: SocketAddr, state: &ServerState) -> Disp
             catalog_changes_bounded,
             initial_thread_interests,
             scopes,
+            native_supervisor: state.native_supervisor.clone(),
             supervisor_bridge: state.supervisor_bridge.clone(),
         },
     }
@@ -2224,12 +2237,22 @@ fn supervisor_rpc(request: &Request, state: &ServerState) -> Response {
             "method must be a non-empty string.",
         );
     };
-    let Some(bridge) = &state.supervisor_bridge else {
+    if state.native_supervisor.is_none() && state.supervisor_bridge.is_none() {
         return Response::error(503, "supervisor_bridge_not_configured");
-    };
+    }
     let payload = body.get("payload").cloned().unwrap_or(Value::Null);
-    match bridge.request(method, payload) {
+    match crate::native_supervisor::dispatch_native_or_bridge(
+        state.native_supervisor.as_deref(),
+        state.supervisor_bridge.as_deref(),
+        method,
+        payload,
+    ) {
         Ok(result) => Response::json(200, json!({ "ok": true, "result": result })),
+        Err(crate::supervisor_bridge::SupervisorBridgeError::Closed(_))
+            if state.supervisor_bridge.is_none() =>
+        {
+            Response::error(503, "supervisor_bridge_not_configured")
+        }
         Err(error) => Response::error_with_message(
             502,
             "supervisor_bridge_error",
