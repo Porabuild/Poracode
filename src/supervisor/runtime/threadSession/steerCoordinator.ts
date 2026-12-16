@@ -98,12 +98,13 @@ function emitPendingSteer(session: SessionRuntime, emit: (event: SupervisorEvent
 export function clearPendingSteerSlot(
   session: SessionRuntime,
   emit: (event: SupervisorEvent) => void,
+  reason: string = msg("supervisor.steer.cleared"),
 ): void {
   if (session.pendingSteer === undefined) return;
   const admission = pendingSteerAdmission(session);
   session.pendingSteer = undefined;
   emitPendingSteer(session, emit);
-  admission?.reject(msg("supervisor.steer.cleared"));
+  admission?.reject(reason);
 }
 
 export interface SteerCoordinatorContext {
@@ -252,8 +253,8 @@ export class SteerCoordinator {
     emitPendingSteer(session, this.ctx.emit);
   }
 
-  clearPendingSteerSlot(session: SessionRuntime): void {
-    clearPendingSteerSlot(session, this.ctx.emit);
+  clearPendingSteerSlot(session: SessionRuntime, reason?: string): void {
+    clearPendingSteerSlot(session, this.ctx.emit, reason);
   }
 
   /** Settle any staged steer or in-flight replacement admission when a session closes. */
@@ -369,6 +370,14 @@ export class SteerCoordinator {
       ...(slot.inlineInstructions ? { inlineInstructions: slot.inlineInstructions } : {}),
       ...(slot.turnContext ? { turnContext: slot.turnContext } : {}),
     };
+    return this.startDrainedTurn(session, turn, admission);
+  }
+
+  private startDrainedTurn(
+    session: SessionRuntime,
+    turn: QueuedStructuredTurn,
+    admission: PendingSteerAdmission | undefined,
+  ): Promise<void> | undefined {
     try {
       // A process-fixed posture cannot ride the live turn: restart on the same
       // config instead. The restart promise is the provider's admission
@@ -376,7 +385,7 @@ export class SteerCoordinator {
       // canonical start that will arrive on a *different* instance (an
       // instance-keyed waiter would strand the FIFO row). Failure retains the
       // row through the admission rejection.
-      if (this.requiresConfigRestart(session, slot.config)) {
+      if (this.requiresConfigRestart(session, turn.config)) {
         const restart = this.ctx.restartStructuredTurn?.(session, turn);
         if (!restart) {
           const error = msg("supervisor.steer.notAdmitted");
@@ -532,14 +541,17 @@ export class SteerCoordinator {
     const admission = options?.awaitReplacement
       ? createPendingSteerAdmission(options.awaitCanonicalStart !== true)
       : undefined;
-    this.stagePendingSteer(session, turn, admission);
-    options?.onPendingSteerStaged?.();
     if (session.status === "working") {
+      this.stagePendingSteer(session, turn, admission);
+      options?.onPendingSteerStaged?.();
       this.fireSteerInterrupt(session);
     } else {
-      // Status was already idle/needs_reply by the time we staged. Drain now
-      // so the message doesn't sit unflushed.
-      void this.maybeDrainPendingSteer(session);
+      // Status was already idle/needs_reply/error; clear any prior slot without
+      // staging a transient one, then start the replacement turn immediately.
+      this.rejectPendingReplacement(session, msg("supervisor.steer.replaced"));
+      this.clearPendingSteerSlot(session, msg("supervisor.steer.replaced"));
+      options?.onPendingSteerStaged?.();
+      void this.startDrainedTurn(session, turn, admission);
     }
     if (admission) await admission.promise;
   }
@@ -593,6 +605,7 @@ export class SteerCoordinator {
         },
       );
     }
+    this.clearPendingSteerSlot(session, msg("supervisor.steer.replaced"));
     const optimisticItemId =
       session.presentationMode === "gui" && turn.prompt.length > 0
         ? this.ctx.emitOptimisticUserMessage(
