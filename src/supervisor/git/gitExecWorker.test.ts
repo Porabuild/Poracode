@@ -318,6 +318,102 @@ describe.skipIf(!helperSuiteAvailable)("gitExecWorkerClient", () => {
     await expect(pending!).rejects.toMatchObject({ name: "AbortError", code: "ABORT_ERR" });
   });
 
+  it("retires an idle exec-v1 daemon and respawns cleanly on the next exec request", async () => {
+    useHelper();
+    const previousIdle = process.env.PORACODE_GIT_HELPER_IDLE_EXIT_MS;
+    process.env.PORACODE_GIT_HELPER_IDLE_EXIT_MS = "120";
+    try {
+      const readPpid = () =>
+        execGitOnWorkerThread({
+          command: process.execPath,
+          args: ["-e", "process.stdout.write(String(process.ppid))"],
+          cwd: process.cwd(),
+          env: process.env,
+          timeout: 5_000,
+          maxBuffer: 1024,
+        });
+      const first = await readPpid();
+      expect(first).not.toBeNull();
+      const firstPid = Number(first!.stdout.trim());
+      expect(firstPid).toBeGreaterThan(0);
+
+      await vi.waitFor(
+        () => {
+          let alive = true;
+          try {
+            process.kill(firstPid, 0);
+          } catch {
+            alive = false;
+          }
+          expect(alive).toBe(false);
+        },
+        { timeout: 3_000 },
+      );
+
+      const second = await readPpid();
+      expect(second).not.toBeNull();
+      const secondPid = Number(second!.stdout.trim());
+      expect(secondPid).toBeGreaterThan(0);
+      expect(secondPid).not.toBe(firstPid);
+    } finally {
+      if (previousIdle === undefined) delete process.env.PORACODE_GIT_HELPER_IDLE_EXIT_MS;
+      else process.env.PORACODE_GIT_HELPER_IDLE_EXIT_MS = previousIdle;
+    }
+  });
+
+  it("keeps exec-v1 resident when PORACODE_GIT_HELPER_IDLE_EXIT_MS=0 and retires stale helper when unavailable", async () => {
+    useHelper();
+    const previousIdle = process.env.PORACODE_GIT_HELPER_IDLE_EXIT_MS;
+    process.env.PORACODE_GIT_HELPER_IDLE_EXIT_MS = "0";
+    try {
+      const readPpid = () =>
+        execGitOnWorkerThread({
+          command: process.execPath,
+          args: ["-e", "process.stdout.write(String(process.ppid))"],
+          cwd: process.cwd(),
+          env: process.env,
+          timeout: 5_000,
+          maxBuffer: 1024,
+        });
+      const first = await readPpid();
+      const firstPid = Number(first!.stdout.trim());
+      expect(firstPid).toBeGreaterThan(0);
+
+      await new Promise((resolve) => setTimeout(resolve, 150));
+      const second = await readPpid();
+      expect(Number(second!.stdout.trim())).toBe(firstPid);
+
+      // Disabling the binary path must retire an idle exec-v1 daemon instead of leaving it orphaned.
+      setGitExecWorkerPathForTests(join(artifactsDir, "nope-poracode-git-helper"));
+      expect(
+        execGitOnWorkerThread({
+          command: process.execPath,
+          args: ["-e", ""],
+          cwd: process.cwd(),
+          env: process.env,
+          timeout: 5_000,
+          maxBuffer: 1024,
+        }),
+      ).toBeNull();
+
+      await vi.waitFor(
+        () => {
+          let alive = true;
+          try {
+            process.kill(firstPid, 0);
+          } catch {
+            alive = false;
+          }
+          expect(alive).toBe(false);
+        },
+        { timeout: 5_000 },
+      );
+    } finally {
+      if (previousIdle === undefined) delete process.env.PORACODE_GIT_HELPER_IDLE_EXIT_MS;
+      else process.env.PORACODE_GIT_HELPER_IDLE_EXIT_MS = previousIdle;
+    }
+  });
+
   it("falls back to inline execFile when the native binary is absent", async () => {
     setGitExecWorkerPathForTests(join(artifactsDir, "nope-poracode-git-helper"));
     expect(execGitOnWorkerThread(fakeExecRequest({ maxBuffer: 1024 }))).toBeNull();

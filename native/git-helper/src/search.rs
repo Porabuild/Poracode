@@ -18,6 +18,8 @@ const TREE_MAX_INDEX_SIZE: usize = 50_000;
 const TREE_CACHE_TTL: Duration = Duration::from_secs(10);
 const FILES_MAX_INDEX_SIZE: usize = 100_000;
 const FILES_CACHE_TTL: Duration = Duration::from_secs(15);
+/// Cadence for background/idle expiration sweeps of cached search indexes.
+pub const CACHE_SWEEP_INTERVAL: Duration = FILES_CACHE_TTL;
 const MAX_CACHE_ENTRIES: usize = 4;
 /// Searches between periodic cache sweeps, independent of lookup hits (H1).
 const SWEEP_EVERY_SEARCHES: u64 = 8;
@@ -223,14 +225,18 @@ impl NativeSearchCache {
                 None => guard.clear(),
                 Some(ref rk) => guard.retain(|slot| &slot.root_key != rk),
             }
+            if guard.is_empty() {
+                guard.shrink_to_fit();
+            }
         }
     }
 
-    /// Drop expired slots from both caches. Called on a request cadence (not
-    /// only when a lookup happens to touch the expired slot) so a burst of
-    /// distinct roots cannot keep index arenas resident until the next hit.
-    pub fn sweep_expired(&self) {
+    /// Drop expired slots from both caches and return whether any slot was
+    /// evicted. Called on a request cadence and on idle timers so expired
+    /// index arenas do not stay resident without new search calls.
+    pub fn sweep_expired(&self) -> bool {
         let now = Instant::now();
+        let mut evicted = false;
         for (slots, ttl) in [
             (&self.tree_slots, TREE_CACHE_TTL),
             (&self.file_slots, FILES_CACHE_TTL),
@@ -239,14 +245,37 @@ impl NativeSearchCache {
                 Ok(g) => g,
                 Err(p) => p.into_inner(),
             };
+            let before = guard.len();
             guard.retain(|slot| now.duration_since(slot.created_at) < ttl);
+            if guard.len() != before {
+                evicted = true;
+            }
+            if guard.is_empty() {
+                guard.shrink_to_fit();
+            }
         }
+        evicted
+    }
+
+    /// True when either search cache currently retains at least one slot.
+    #[must_use]
+    pub fn has_cached_entries(&self) -> bool {
+        for slots in [&self.tree_slots, &self.file_slots] {
+            let guard = match slots.lock() {
+                Ok(g) => g,
+                Err(p) => p.into_inner(),
+            };
+            if !guard.is_empty() {
+                return true;
+            }
+        }
+        false
     }
 
     fn maybe_sweep(&self) {
         let searches = self.searches.fetch_add(1, AtomicOrdering::Relaxed) + 1;
         if searches.is_multiple_of(SWEEP_EVERY_SEARCHES) {
-            self.sweep_expired();
+            let _ = self.sweep_expired();
         }
     }
 
@@ -1293,7 +1322,10 @@ mod tests {
             slots.push_back(cache_slot("fresh", Instant::now()));
         }
 
-        cache.sweep_expired();
+        assert!(cache.has_cached_entries());
+        assert!(cache.sweep_expired());
+        assert!(cache.has_cached_entries());
+        assert!(!cache.sweep_expired());
 
         let slots = cache.tree_slots.lock().unwrap_or_else(|p| p.into_inner());
         assert_eq!(slots.len(), 1);

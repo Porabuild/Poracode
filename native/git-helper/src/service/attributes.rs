@@ -101,6 +101,13 @@ fn contains_content_attribute(bytes: &[u8]) -> bool {
     })
 }
 
+fn read_defines_content_attribute(path: &Path) -> bool {
+    match fs::read(path) {
+        Ok(bytes) => contains_content_attribute(&bytes),
+        Err(error) => error.kind() != std::io::ErrorKind::NotFound,
+    }
+}
+
 fn may_define_content_attributes(
     repo: &Repository,
     index: &Index,
@@ -109,8 +116,13 @@ fn may_define_content_attributes(
     let Some(workdir) = repo.workdir() else {
         return Ok(true);
     };
-    let mut sources: HashSet<PathBuf> = sources.into_iter().collect();
+    for source in sources {
+        if read_defines_content_attribute(&source) {
+            return Ok(true);
+        }
+    }
     let mut directories = HashSet::new();
+    let mut candidate = PathBuf::new();
     for entry in index.iter() {
         if entry.mode & 0o170000 != 0o100000 {
             continue;
@@ -127,10 +139,19 @@ fn may_define_content_attributes(
         }
         let mut directory = path.parent();
         while let Some(parent) = directory {
-            if !directories.insert(parent.to_path_buf()) {
+            if directories.contains(parent) {
                 break;
             }
-            sources.insert(workdir.join(parent).join(".gitattributes"));
+            directories.insert(parent.to_path_buf());
+            candidate.clear();
+            candidate.push(workdir);
+            if !parent.as_os_str().is_empty() {
+                candidate.push(parent);
+            }
+            candidate.push(".gitattributes");
+            if read_defines_content_attribute(&candidate) {
+                return Ok(true);
+            }
             directory = parent.parent();
         }
         // Include staged attributes even when the worktree copy differs or is
@@ -144,13 +165,6 @@ fn may_define_content_attributes(
                 Ok(blob) if !contains_content_attribute(blob.content()) => {}
                 _ => return Ok(true),
             }
-        }
-    }
-    for source in sources {
-        match fs::read(source) {
-            Ok(bytes) if !contains_content_attribute(&bytes) => {}
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
-            _ => return Ok(true),
         }
     }
     Ok(false)

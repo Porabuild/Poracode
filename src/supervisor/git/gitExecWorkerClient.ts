@@ -3,6 +3,7 @@ import { existsSync } from "node:fs";
 import { dirname, join, resolve as resolvePath } from "node:path";
 import type { Readable, Writable } from "node:stream";
 import { fileURLToPath } from "node:url";
+import { GitHelperIdleRetireController, terminateGitHelperChild } from "./gitHelperIdle";
 import { nativeGitHelperBinaryPath, nativeGitHelperTargetId } from "./gitNativeHelperClient";
 import {
   GIT_HELPER_BINARY_NAME,
@@ -233,6 +234,7 @@ class GitExecWorkerClient {
   private stdoutChunkChars = 0;
   private nextId = 1;
   private readonly pending = new Map<number, PendingGitExec>();
+  private readonly idleRetire = new GitHelperIdleRetireController<HelperChild>();
   private disabled = false;
 
   canOffload(): boolean {
@@ -254,6 +256,7 @@ class GitExecWorkerClient {
     }
     const child = this.ensureProcess();
     if (!child) return null;
+    this.idleRetire.clear();
 
     const id = this.nextId++;
     const env: Record<string, string | null> = {};
@@ -276,6 +279,7 @@ class GitExecWorkerClient {
     // the caller's promise settles instead of waiting for an unanswered id.
     const payloadBytes = Buffer.byteLength(payload, "utf8");
     if (payloadBytes > MAX_REQUEST_LINE_BYTES) {
+      this.updateChildRef();
       return Promise.reject(
         new Error(
           `Git execution request exceeded the helper's ${MAX_REQUEST_LINE_BYTES}-byte request limit (${payloadBytes} bytes).`,
@@ -319,40 +323,32 @@ class GitExecWorkerClient {
   }
 
   async dispose(): Promise<void> {
+    this.idleRetire.clear();
     const child = this.child;
     this.child = null;
     this.childBinaryPath = undefined;
     this.resetStdoutBuffer();
     this.rejectAll(new Error("Git execution worker disposed."));
-    if (!child) return;
-    await new Promise<void>((resolvePromise) => {
-      if (child.exitCode !== null || child.signalCode !== null) {
-        resolvePromise();
-        return;
-      }
-      const timer = setTimeout(resolvePromise, 2_000);
-      timer.unref?.();
-      child.once("close", () => {
-        clearTimeout(timer);
-        resolvePromise();
-      });
-      try {
-        child.stdin.end();
-      } catch {
-        // Best effort; kill below still tears the helper down.
-      }
-      try {
-        child.kill();
-      } catch {
-        // Already exited.
-      }
-    });
+    await Promise.all([
+      ...(child ? [terminateGitHelperChild(child)] : []),
+      this.idleRetire.disposeRetiring(),
+    ]);
   }
 
   private ensureProcess(): HelperChild | null {
     if (this.disabled) return null;
     const binaryPath = resolveGitNativeHelperBinaryForExec();
-    if (!binaryPath) return null;
+    if (!binaryPath) {
+      if (this.child && this.pending.size === 0) {
+        this.idleRetire.clear();
+        const stale = this.child;
+        this.child = null;
+        this.childBinaryPath = undefined;
+        this.resetStdoutBuffer();
+        this.idleRetire.retireNow(stale);
+      }
+      return null;
+    }
     if (
       this.child &&
       this.childBinaryPath === binaryPath &&
@@ -362,6 +358,7 @@ class GitExecWorkerClient {
       return this.child;
     }
     if (this.child) {
+      this.idleRetire.clear();
       const stale = this.child;
       this.child = null;
       this.childBinaryPath = undefined;
@@ -402,6 +399,7 @@ class GitExecWorkerClient {
       });
       child.on("error", (error) => {
         if (this.child === child) {
+          this.idleRetire.clear();
           this.child = null;
           this.childBinaryPath = undefined;
           this.resetStdoutBuffer();
@@ -410,6 +408,7 @@ class GitExecWorkerClient {
       });
       child.on("close", (code) => {
         if (this.child === child) {
+          this.idleRetire.clear();
           this.child = null;
           this.childBinaryPath = undefined;
           this.resetStdoutBuffer();
@@ -433,6 +432,7 @@ class GitExecWorkerClient {
         const error = new Error(
           `Git execution helper stdout line exceeded ${cap} bytes; restarting helper.`,
         );
+        this.idleRetire.clear();
         const child = this.child;
         this.child = null;
         this.childBinaryPath = undefined;
@@ -523,10 +523,29 @@ class GitExecWorkerClient {
     }
   }
 
+  private scheduleIdleRetire(): void {
+    this.idleRetire.schedule(
+      () => this.child !== null && this.pending.size === 0 && !this.disabled,
+      () => {
+        const retiring = this.child;
+        if (!retiring) return null;
+        this.child = null;
+        this.childBinaryPath = undefined;
+        this.resetStdoutBuffer();
+        return retiring;
+      },
+    );
+  }
+
   private updateChildRef(): void {
     if (!this.child) return;
-    if (this.pending.size > 0) this.child.ref();
-    else this.child.unref();
+    if (this.pending.size > 0) {
+      this.idleRetire.clear();
+      this.child.ref();
+    } else {
+      this.child.unref();
+      this.scheduleIdleRetire();
+    }
   }
 
   private rejectAll(error: Error): void {

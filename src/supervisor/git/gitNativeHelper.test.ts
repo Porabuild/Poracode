@@ -1,4 +1,5 @@
-import { execFileSync } from "node:child_process";
+import { execFileSync, type ChildProcessByStdio } from "node:child_process";
+import { EventEmitter } from "node:events";
 import {
   appendFileSync,
   copyFileSync,
@@ -13,6 +14,7 @@ import {
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
+import type { Readable, Writable } from "node:stream";
 import { join } from "node:path";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import type { GitStatusDetail, GitStatusResult, ProjectLocation } from "@/shared/contracts";
@@ -29,8 +31,15 @@ import {
   resetGitProcessAdmissionForTests,
 } from "./gitProcessAdmission";
 import {
+  GitHelperIdleRetireController,
+  resolveGitHelperIdleRetireMs,
+  retireIdleGitHelperProcess,
+} from "./gitHelperIdle";
+import {
   areSearchExcludePatternsNativeCompatible,
+  buildNativeGitHelperChildEnv,
   disposeNativeGitHelper,
+  getNativeGitHelperPidForTests,
   isNativeGitHelperIdle,
   nativeGitHelperBinaryPath,
   nativeGitHelperTargetId,
@@ -1951,5 +1960,224 @@ describe("poracode-git-helper parity & fallback", () => {
     expect(readGit(root, ["status", "--porcelain=v1"])).toBe(statusBefore);
     expect(readGit(root, ["diff", "--cached", "--name-status"])).toBe(stagedBefore);
     expect(readGit(root, ["rev-parse", "HEAD"]).trim()).toBe(head);
+  });
+
+  it("retires an idle serve-v3 daemon and respawns transparently on the next batch", async () => {
+    if (!nativeGitHelperBinaryPath()) {
+      if (initialHelperBinEnv !== undefined) throw new Error("Expected native helper");
+      return;
+    }
+    const root = makeTempDir("poracode-native-idle-retire-");
+    runGit(root, ["init", "-b", "main"]);
+    runGit(root, ["config", "user.name", "Idle Test"]);
+    runGit(root, ["config", "user.email", "idle@example.test"]);
+    writeFileSync(join(root, "file.txt"), "one\n");
+    runGit(root, ["add", "."]);
+    runGit(root, ["commit", "-qm", "init"]);
+    writeFileSync(join(root, "file.txt"), "one\ntwo\n");
+
+    const isProcessAlive = (pid: number): boolean => {
+      try {
+        process.kill(pid, 0);
+        return true;
+      } catch {
+        return false;
+      }
+    };
+
+    const previousIdle = process.env.PORACODE_GIT_HELPER_IDLE_EXIT_MS;
+    process.env.PORACODE_GIT_HELPER_IDLE_EXIT_MS = "120";
+    try {
+      const first = await queryNativeGitStatusBatch({
+        paths: [root],
+        detail: "summary",
+        timeoutMs: 10_000,
+        maxConcurrency: 1,
+      });
+      expect(first?.[root]).toMatchObject({ isRepo: true, branch: "main" });
+      expect(isNativeGitHelperIdle()).toBe(true);
+      const firstPid = getNativeGitHelperPidForTests();
+      expect(firstPid).toBeTypeOf("number");
+      expect(firstPid).toBeGreaterThan(0);
+
+      await vi.waitFor(
+        () => {
+          expect(isNativeGitHelperIdle()).toBe(false);
+          expect(isProcessAlive(firstPid!)).toBe(false);
+        },
+        { timeout: 5_000 },
+      );
+
+      const second = await queryNativeGitStatusBatch({
+        paths: [root],
+        detail: "summary",
+        timeoutMs: 10_000,
+        maxConcurrency: 1,
+      });
+      expect(second).toEqual(first);
+      expect(isNativeGitHelperIdle()).toBe(true);
+      const secondPid = getNativeGitHelperPidForTests();
+      expect(secondPid).toBeGreaterThan(0);
+      expect(secondPid).not.toBe(firstPid);
+    } finally {
+      if (previousIdle === undefined) delete process.env.PORACODE_GIT_HELPER_IDLE_EXIT_MS;
+      else process.env.PORACODE_GIT_HELPER_IDLE_EXIT_MS = previousIdle;
+    }
+  });
+});
+
+describe("git helper idle retirement unit contracts", () => {
+  type FakeHelperChild = ChildProcessByStdio<Writable, Readable, null> & {
+    readonly stdinEndSpy: ReturnType<typeof vi.fn<() => void>>;
+    readonly killSpy: ReturnType<typeof vi.fn<() => boolean>>;
+  };
+
+  function makeFakeHelperChild(
+    options: { closeOnStdinEnd?: boolean; exitCode?: number | null } = {},
+  ): FakeHelperChild {
+    const emitter = new EventEmitter();
+    const stdinEndSpy = vi.fn<() => void>(() => {
+      if (options.closeOnStdinEnd) {
+        child.exitCode = 0;
+        emitter.emit("close", 0);
+      }
+    });
+    const killSpy = vi.fn<() => boolean>(() => {
+      child.killed = true;
+      return true;
+    });
+    const child = Object.assign(emitter, {
+      pid: 12_345,
+      exitCode: options.exitCode ?? (null as number | null),
+      signalCode: null as NodeJS.Signals | null,
+      killed: false,
+      stdin: { end: stdinEndSpy } as unknown as Writable,
+      stdout: new EventEmitter() as unknown as Readable,
+      stderr: null,
+      kill: killSpy,
+      stdinEndSpy,
+      killSpy,
+    });
+    return child as unknown as FakeHelperChild;
+  }
+
+  it("parses PORACODE_GIT_HELPER_IDLE_EXIT_MS safely with zero disable and timer clamp", () => {
+    const previous = process.env.PORACODE_GIT_HELPER_IDLE_EXIT_MS;
+    try {
+      delete process.env.PORACODE_GIT_HELPER_IDLE_EXIT_MS;
+      expect(resolveGitHelperIdleRetireMs()).toBe(60_000);
+
+      for (const fallback of ["", "abc", "-5", "Infinity", "0.5"]) {
+        process.env.PORACODE_GIT_HELPER_IDLE_EXIT_MS = fallback;
+        expect(resolveGitHelperIdleRetireMs()).toBe(60_000);
+      }
+
+      for (const zero of ["0", " 00 ", "0.0"]) {
+        process.env.PORACODE_GIT_HELPER_IDLE_EXIT_MS = zero;
+        expect(resolveGitHelperIdleRetireMs()).toBeNull();
+      }
+
+      process.env.PORACODE_GIT_HELPER_IDLE_EXIT_MS = "150";
+      expect(resolveGitHelperIdleRetireMs()).toBe(150);
+
+      process.env.PORACODE_GIT_HELPER_IDLE_EXIT_MS = "3000000000";
+      expect(resolveGitHelperIdleRetireMs()).toBe(2_147_483_647);
+    } finally {
+      if (previous === undefined) delete process.env.PORACODE_GIT_HELPER_IDLE_EXIT_MS;
+      else process.env.PORACODE_GIT_HELPER_IDLE_EXIT_MS = previous;
+    }
+  });
+
+  it("strips PORACODE_GIT_HELPER_IDLE_EXIT_MS from spawned serve-v3 child environments", () => {
+    const childEnv = buildNativeGitHelperChildEnv({
+      PATH: "/usr/bin",
+      PORACODE_GIT_HELPER_IDLE_EXIT_MS: "50",
+    });
+    expect(childEnv.PATH).toBe("/usr/bin");
+    expect("PORACODE_GIT_HELPER_IDLE_EXIT_MS" in childEnv).toBe(false);
+  });
+
+  it("retireIdleGitHelperProcess cancels its kill fallback on clean close and kills hung children", () => {
+    vi.useFakeTimers();
+    try {
+      const cleanChild = makeFakeHelperChild({ closeOnStdinEnd: true });
+      retireIdleGitHelperProcess(cleanChild);
+      expect(cleanChild.stdinEndSpy).toHaveBeenCalledTimes(1);
+      vi.advanceTimersByTime(3_000);
+      expect(cleanChild.killSpy).not.toHaveBeenCalled();
+
+      const hungChild = makeFakeHelperChild({ closeOnStdinEnd: false });
+      retireIdleGitHelperProcess(hungChild);
+      expect(hungChild.stdinEndSpy).toHaveBeenCalledTimes(1);
+      vi.advanceTimersByTime(1_999);
+      expect(hungChild.killSpy).not.toHaveBeenCalled();
+      vi.advanceTimersByTime(1);
+      expect(hungChild.killSpy).toHaveBeenCalledTimes(1);
+
+      const exitedChild = makeFakeHelperChild({ exitCode: 0 });
+      retireIdleGitHelperProcess(exitedChild);
+      expect(exitedChild.stdinEndSpy).not.toHaveBeenCalled();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("GitHelperIdleRetireController respects zero opt-out, active checks, and disposeRetiring", async () => {
+    vi.useFakeTimers();
+    const previous = process.env.PORACODE_GIT_HELPER_IDLE_EXIT_MS;
+    try {
+      const controller = new GitHelperIdleRetireController<FakeHelperChild>();
+
+      process.env.PORACODE_GIT_HELPER_IDLE_EXIT_MS = "0";
+      const residentChild = makeFakeHelperChild();
+      let activeChild: FakeHelperChild | null = residentChild;
+      controller.schedule(
+        () => activeChild !== null,
+        () => {
+          const c = activeChild;
+          activeChild = null;
+          return c;
+        },
+      );
+      vi.advanceTimersByTime(120_000);
+      expect(activeChild).toBe(residentChild);
+      expect(residentChild.stdinEndSpy).not.toHaveBeenCalled();
+
+      process.env.PORACODE_GIT_HELPER_IDLE_EXIT_MS = "100";
+      let busy = true;
+      controller.schedule(
+        () => activeChild !== null && !busy,
+        () => {
+          const c = activeChild;
+          activeChild = null;
+          return c;
+        },
+      );
+      vi.advanceTimersByTime(150);
+      expect(activeChild).toBe(residentChild);
+
+      busy = false;
+      controller.schedule(
+        () => activeChild !== null && !busy,
+        () => {
+          const c = activeChild;
+          activeChild = null;
+          return c;
+        },
+      );
+      vi.advanceTimersByTime(100);
+      expect(activeChild).toBeNull();
+      expect(residentChild.stdinEndSpy).toHaveBeenCalledTimes(1);
+
+      // Concurrent caller invoking disposeRetiring must kill and await the retiring child.
+      const disposePromise = controller.disposeRetiring();
+      expect(residentChild.killSpy).toHaveBeenCalledTimes(1);
+      residentChild.emit("close", 0);
+      await disposePromise;
+    } finally {
+      vi.useRealTimers();
+      if (previous === undefined) delete process.env.PORACODE_GIT_HELPER_IDLE_EXIT_MS;
+      else process.env.PORACODE_GIT_HELPER_IDLE_EXIT_MS = previous;
+    }
   });
 });
