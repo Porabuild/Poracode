@@ -8,6 +8,7 @@
 //!   bridge that wakes the detached v2 daemon when absent.
 //! - `--daemon-v2` is the internal detached daemon mode (spawned by the
 //!   launcher; it must never be attached to a relay session directly).
+//! - `--commands-v1` and `--watch-v1` run private, EOF-scoped command and watch services.
 //! - Any unknown argument fails closed; request-level `protocolVersion`
 //!   mismatches fail closed as well.
 
@@ -19,6 +20,14 @@ mod protocol;
 mod retention;
 
 #[cfg(target_os = "linux")]
+mod bridge;
+#[cfg(target_os = "linux")]
+mod checkpoint;
+#[cfg(target_os = "linux")]
+mod command_server;
+#[cfg(target_os = "linux")]
+mod commands;
+#[cfg(target_os = "linux")]
 mod daemon;
 #[cfg(target_os = "linux")]
 mod daemon_v2;
@@ -28,6 +37,8 @@ mod launcher;
 mod process;
 #[cfg(target_os = "linux")]
 mod pty;
+#[cfg(target_os = "linux")]
+mod watch;
 
 use std::io::{self, Write as _};
 use std::process::ExitCode;
@@ -91,13 +102,19 @@ fn main() -> ExitCode {
                 Err(_) => ExitCode::from(1),
             }
         }
+        #[cfg(target_os = "linux")]
+        [flag] if flag == "--bridge-v1" => bridge::run(),
+        #[cfg(target_os = "linux")]
+        [flag] if flag == "--watch-v1" => watch::run(),
+        #[cfg(target_os = "linux")]
+        [flag] if flag == "--commands-v1" => command_server::run(),
         [flag] if flag == "--serve-v1" => serve(),
         [flag] if flag == "--serve-v2" => serve_v2(),
         [flag] if flag == "--daemon-v2" => daemon_v2(),
         _ => {
             let _ = writeln!(
                 io::stderr(),
-                "usage: poracode-wslexec (--hello | --serve-v1 | --serve-v2 | --daemon-v2)"
+                "usage: poracode-wslexec (--hello | --serve-v1 | --serve-v2 | --daemon-v2 | --commands-v1 | --watch-v1 | --bridge-v1)"
             );
             ExitCode::from(2)
         }

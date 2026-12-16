@@ -1,3 +1,4 @@
+import type { ActivityThread } from "@/host/db/activity";
 import {
   isThreadTurnActive,
   threadFollowUpQueueStateSchema,
@@ -51,7 +52,9 @@ export class ThreadLiveReadState {
     };
   }
 
-  runtimeThreadFor(thread: Thread): Thread | undefined {
+  runtimeThreadFor(thread: Thread): Thread | undefined;
+  runtimeThreadFor(thread: ActivityThread): ActivityThread | undefined;
+  runtimeThreadFor(thread: ActivityThread): ActivityThread | undefined {
     const level = this.runtimeLevels.get(thread.id);
     if (!level) return undefined;
     if (level.agentKind !== thread.agentKind) {
@@ -72,13 +75,7 @@ export class ThreadLiveReadState {
   > {
     thread = projectPendingThreadRemoval(thread, this.pendingRemovalIds);
     const runtimeThread = this.runtimeThreadFor(thread);
-    const eligibility = this.crossHostReadEligibility.get(thread.id);
-    if (eligibility && eligibility.agentKind !== thread.agentKind) {
-      this.touch(thread.id, "runtime");
-      this.crossHostReadEligibility.delete(thread.id);
-    }
-    const crossHostThreadReadsAvailable =
-      eligibility?.agentKind === thread.agentKind ? eligibility.available : undefined;
+    const crossHostThreadReadsAvailable = this.eligibilityFor(thread);
     const readEligibility =
       crossHostThreadReadsAvailable === undefined ? {} : { crossHostThreadReadsAvailable };
     return runtimeThread
@@ -91,6 +88,17 @@ export class ThreadLiveReadState {
           thread: withPendingThreadActivity(withPendingInterruptedTurn(thread)),
           ...readEligibility,
         };
+  }
+
+  eligibilityFor(thread: ActivityThread) {
+    const eligibility = this.crossHostReadEligibility.get(thread.id);
+    if (eligibility && eligibility.agentKind !== thread.agentKind) {
+      this.touch(thread.id, "runtime");
+      this.crossHostReadEligibility.delete(thread.id);
+    }
+    return eligibility && eligibility.agentKind === thread.agentKind
+      ? eligibility.available
+      : undefined;
   }
 
   retainThreads(ids: ReadonlySet<string>): void {
@@ -127,7 +135,7 @@ export class ThreadLiveReadState {
 
   observe(event: RemoteBroadcastEvent): void {
     if (event.type === "thread-state") {
-      const thread = dbGetThread(event.threadId);
+      const thread = dbGetThread(event.threadId, "activity");
       if (!thread || event.agentKind === undefined || event.agentKind !== thread.agentKind) return;
       const eligibility = this.crossHostReadEligibility.get(event.threadId);
       if (eligibility && eligibility.agentKind !== thread.agentKind)
@@ -206,7 +214,7 @@ export class ThreadLiveReadState {
         return false;
       // Departed sessions can publish their final thread-state after a switch.
       // Persistence already rejects those events; the durable row owns this check too.
-      const thread = dbGetThread(threadId);
+      const thread = dbGetThread(threadId, "activity");
       return !!thread && (agentKind === undefined || thread.agentKind === agentKind);
     };
   }
@@ -259,10 +267,8 @@ export async function seedThreadLiveReadState(
   // Events (including seeds) must carry actual runtime state, never db defaults.
   for (const snapshot of snapshots) {
     const entry = ctx.sessionConfigInventory.entryFor(snapshot.threadId);
-    const thread = seeded && dbGetThread(snapshot.threadId);
-    const eligibility = thread
-      ? ctx.threadLiveReadState.projectSnapshotRuntime(thread).crossHostThreadReadsAvailable
-      : undefined;
+    const thread = seeded && dbGetThread(snapshot.threadId, "activity");
+    const eligibility = thread ? ctx.threadLiveReadState.eligibilityFor(thread) : undefined;
     if (thread && ((entry && entry.agentKind === thread.agentKind) || eligibility !== undefined)) {
       const runtimeThread = ctx.threadLiveReadState.runtimeThreadFor(thread) ?? thread;
       publish({

@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import type { WebSocket } from "ws";
 import { RemoteHttpError } from "../auth";
 import {
@@ -39,7 +40,8 @@ import { OutboundByteBudget, type OutboundReservation } from "./outboundBudget";
  *   heartbeat sweep only reconciles this accounting against live
  *   `bufferedAmount` to catch drift.
  *
- * All admission is NON-WAITING: waiting on a second semaphore while holding a
+ * The listener answers socket requests immediately without waiting for capacity.
+ * Waiting on a second semaphore while holding a
  * transport slot can deadlock under a flood. Overload is a typed 429
  * (`principal_busy`) carrying a `Retry-After` hint, never an unbounded queue.
  */
@@ -219,6 +221,7 @@ export interface PrincipalWorkLease {
 
 export interface PrincipalSocketLease {
   readonly principalId: string;
+  readonly leaseId: string;
   /** Idempotent; called when the socket actually closes. */
   release(): void;
 }
@@ -253,7 +256,13 @@ function decrementCount(map: Map<string, number>, key: string, by = 1): void {
   else map.delete(key);
 }
 
+export interface SocketAuthority {
+  reserveSocket(principalId: string, leaseId: string): Promise<"accepted" | "principal" | "total">;
+  releaseSocket(leaseId: string): void;
+}
+
 export interface PrincipalAdmissionDeps {
+  readonly sockets: SocketAuthority;
   /**
    * Terminates one socket evicted by aggregate outbound-byte pressure. The
    * engine does NOT release the socket's reservation here: the transport keeps
@@ -270,6 +279,8 @@ export class PrincipalAdmissionController {
 
   private readonly workByPrincipal = new Map<string, { bulk: number; control: number }>();
   private workTotal = 0;
+  private readonly sockets: SocketAuthority;
+  // Diagnostic projection only. Limits are enforced inside the native listener.
   private readonly socketsByPrincipal = new Map<string, number>();
   private socketTotal = 0;
   private readonly watchLeases = new Map<WebSocket, Map<string, OneShotRelease>>();
@@ -285,6 +296,7 @@ export class PrincipalAdmissionController {
 
   constructor(limits: PrincipalAdmissionLimits, deps: PrincipalAdmissionDeps) {
     this.limits = limits;
+    this.sockets = deps.sockets;
     this.outbound = new OutboundByteBudget(
       {
         maxQueuedBytesPerPrincipal: limits.maxQueuedBytesPerPrincipal,
@@ -367,30 +379,25 @@ export class PrincipalAdmissionController {
     return { principalId, release: () => oneShot.release() };
   }
 
-  /** Non-waiting admission for one established event socket. */
-  tryAdmitSocket(principalId: string): PrincipalSocketLease {
-    const used = this.socketsByPrincipal.get(principalId) ?? 0;
-    if (used >= this.limits.maxSocketsPerPrincipal) {
+  async tryAdmitSocket(principalId: string): Promise<PrincipalSocketLease> {
+    const leaseId = randomUUID();
+    const result = await this.sockets.reserveSocket(principalId, leaseId);
+    if (result !== "accepted")
       throw new PrincipalOverloadError(
         "sockets",
-        "This paired client has too many open connections; retry shortly.",
+        result === "principal"
+          ? "This paired client has too many open connections; retry shortly."
+          : "The host has reached its paired-client connection limit; retry shortly.",
         this.limits.retryAfterMs,
       );
-    }
-    if (this.socketTotal >= this.limits.maxTotalSockets) {
-      throw new PrincipalOverloadError(
-        "sockets",
-        "The host has reached its paired-client connection limit; retry shortly.",
-        this.limits.retryAfterMs,
-      );
-    }
-    this.socketsByPrincipal.set(principalId, used + 1);
+    incrementCount(this.socketsByPrincipal, principalId);
     this.socketTotal += 1;
     const oneShot = new OneShotRelease(() => {
+      this.sockets.releaseSocket(leaseId);
       decrementCount(this.socketsByPrincipal, principalId);
       this.socketTotal = Math.max(0, this.socketTotal - 1);
     });
-    return { principalId, release: () => oneShot.release() };
+    return { principalId, leaseId, release: () => oneShot.release() };
   }
 
   /**

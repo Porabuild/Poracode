@@ -209,7 +209,7 @@ export class SettingsCompatWriter {
    */
   async commitOwnerEdits(edits: readonly SettingsOwnerEdit[]): Promise<void> {
     if (edits.length === 0) {
-      this.authority.assertWriteAdmission();
+      await this.authority.assertWriteAdmission();
       return;
     }
     const subjects = edits.map((edit) => edit.subject);

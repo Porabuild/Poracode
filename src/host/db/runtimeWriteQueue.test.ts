@@ -87,6 +87,35 @@ describe("RuntimeWriteQueue bounds", () => {
     expect(queue.pendingItemPayloadEvents()).toEqual([]);
   });
 
+  it("keeps tool classification patches and omits bodies from the recovery request", () => {
+    const queue = new RuntimeWriteQueue(() => {});
+    const key = { threadId: "t1", itemId: "tool" };
+    queue.enqueue("t1", [
+      started("other"),
+      {
+        ...key,
+        type: "item.started",
+        itemType: "tool_call",
+        payload: {
+          name: "Delegate",
+          args: { prompt: "secret", agent_type: "agent" },
+          result: "large",
+        },
+      },
+      { ...key, type: "item.updated", payload: { result: { content: "partial" } } },
+      { ...key, type: "item.updated", payload: { args: { prompt: "changed" }, serverId: null } },
+    ]);
+    expect(queue.pendingItemPayloadEvents()).toEqual([
+      {
+        ...key,
+        type: "item.started",
+        itemType: "tool_call",
+        payload: { name: "Delegate", args: { agent_type: "agent" } },
+      },
+      { ...key, type: "item.updated", payload: { args: {}, serverId: null } },
+    ]);
+  });
+
   it("defers writes until flushThread and coalesces once", () => {
     const writes: Array<{ threadId: string; events: readonly RuntimeEvent[] }> = [];
     const queue = new RuntimeWriteQueue((threadId, events) => writes.push({ threadId, events }));

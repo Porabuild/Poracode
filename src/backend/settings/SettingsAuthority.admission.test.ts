@@ -11,6 +11,24 @@ import {
 } from "@/shared/settingsTransactions";
 import { SettingsAuthority, type SettingsAuthorityOptions } from "./SettingsAuthority";
 import * as persistence from "./persistSettingsDocument";
+import { configureSettingsTestManagedHost } from "./settingsAuthority.testFixtures";
+
+vi.mock("@/host/db/asyncWrites", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/host/db/asyncWrites")>();
+  const fixture = await import("./settingsTestManagedHost");
+  return {
+    ...actual,
+    getAsyncDatabaseWrites: () =>
+      fixture.getSettingsTestAsyncDatabaseWrites(
+        actual.getAsyncDatabaseWrites() as never,
+      ) as ReturnType<typeof actual.getAsyncDatabaseWrites>,
+  };
+});
+vi.mock("@/host/managedHost", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/host/managedHost")>();
+  const fixture = await import("./settingsTestManagedHost");
+  return { ...actual, bindManagedHost: fixture.bindSettingsTestManagedHost };
+});
 
 describe("settings authority admission and publication", () => {
   let root: string;
@@ -18,6 +36,7 @@ describe("settings authority admission and publication", () => {
   const releases: Array<() => void> = [];
   beforeEach(async () => {
     root = await mkdtemp(join(tmpdir(), "settings-admission-"));
+    configureSettingsTestManagedHost(root);
   });
   afterEach(async () => {
     releases.splice(0).forEach((release) => release());
@@ -328,8 +347,8 @@ describe("settings authority admission and publication", () => {
     expect(await readdir(root)).toEqual([]);
   });
 
-  it.each([1, 2, 3, 4, 5, 6])(
-    "revalidates database admission at persistence checkpoint %s without advancing state on refusal",
+  it.each([1, 2])(
+    "revalidates database admission before managed settings checkpoint %s without advancing state on refusal",
     async (checkpoint) => {
       const original = '{"themeMode":"dark"}\n';
       await writeFile(join(root, "settings.json"), original);
@@ -359,7 +378,7 @@ describe("settings authority admission and publication", () => {
           value: "light",
         },
       );
-      expect(calls).toBe(checkpoint + 6);
+      expect(calls).toBe(checkpoint + 2);
     },
   );
 

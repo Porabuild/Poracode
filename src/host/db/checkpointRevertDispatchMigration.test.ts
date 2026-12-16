@@ -4,7 +4,8 @@ import { join } from "node:path";
 import Database from "better-sqlite3";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { closeDatabase, initDatabase } from "./connection";
-import { dbGetCheckpointRevertOperation } from "./checkpointRevertOperations";
+import { dbGetCheckpointRevertOperation } from "@/host/db/checkpointRevert.testFixtures";
+
 import {
   nativeBindingEnv,
   sqliteAvailable,

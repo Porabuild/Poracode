@@ -20,8 +20,8 @@ function fixture() {
   type Ports = NonNullable<Parameters<typeof administerProject>[2]>;
   const ports: Ports = {
     stat: vi.fn<Ports["stat"]>(async () => ({ isDirectory: () => true })),
-    page: vi.fn<Ports["page"]>(() => ({ rows: [], moreBeyondWindow: false })),
-    summaries: vi.fn<Ports["summaries"]>((ids) =>
+    page: vi.fn<Ports["page"]>(async () => ({ rows: [], moreBeyondWindow: false })),
+    summaries: vi.fn<Ports["summaries"]>(async (ids) =>
       rows
         .filter((row) => ids.includes(row.id))
         .map((row) => ({
@@ -39,11 +39,13 @@ function fixture() {
         (location) =>
           rows.find((row) => JSON.stringify(row.location) === JSON.stringify(location)) ?? null,
       ),
-      upsertProject: vi.fn<Ports["registration"]["upsertProject"]>((row) => {
+      upsertProject: vi.fn<Ports["registration"]["upsertProject"]>(async (row) => {
         rows.push(row);
+        return null;
       }),
-      updateProject: vi.fn<Ports["registration"]["updateProject"]>((row) => {
+      updateProject: vi.fn<Ports["registration"]["updateProject"]>(async (row) => {
         rows[rows.findIndex((current) => current.id === row.id)] = row;
+        return row;
       }),
       getProjects: vi.fn<Ports["registration"]["getProjects"]>(() => {
         throw new Error("Unbounded catalog read");

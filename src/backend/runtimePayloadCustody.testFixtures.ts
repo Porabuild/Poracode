@@ -1,10 +1,12 @@
+import { OfflineBackendHostCore } from "./BackendHostCore.testFixtures";
 import { EventEmitter } from "node:events";
 import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { expect, vi } from "vitest";
-import { BackendHostCore } from "./BackendHostCore";
+
 import { getSqlite } from "@/host/db/connection";
-import { dbUpsertProject, dbUpsertThread } from "@/host/db/projectsThreads";
+import { dbUpsertThread } from "@/host/db/threadWrites.testFixtures";
+import { dbUpsertProject } from "@/host/db/projectWrites.testFixtures";
 import { dbFlushThreadRuntimeWrites } from "@/host/db/runtimeItems";
 import { nativeBindingEnv, sqliteAvailable, testThread } from "@/host/db/runtimeItems.testFixtures";
 import { readRuntimePayloadOrigin } from "@/host/db/runtimePayloadOrigins";
@@ -56,7 +58,7 @@ export async function makeRuntimePayloadCustodyHarness(
   fork.mockReturnValue(child);
   const published: SupervisorEvent[] = [];
   const wire: SupervisorEvent[] = [];
-  const core = new BackendHostCore({
+  const core = new OfflineBackendHostCore({
     baseDir: dir,
     dbPath: join(dir, "state.sqlite"),
     supervisor: {

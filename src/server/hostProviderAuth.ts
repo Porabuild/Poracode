@@ -24,7 +24,7 @@ function quotePowerShellArg(value: string) {
 export type AdminSupervisorCall = <Name extends SupervisorProcedureName>(
   name: Name,
   payload: IpcProcedurePayload<Name>,
-  options?: Pick<SupervisorCallOptions, "assertLaunchCurrent">,
+  options?: Pick<SupervisorCallOptions, "assertLaunchCurrent" | "reviewLaunch">,
 ) => Promise<IpcProcedureResult<Name>>;
 type AgentTarget = Pick<
   Extract<HostAdminCommand, { action: "auth-login" }>,

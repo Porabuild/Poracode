@@ -9,8 +9,8 @@ import {
 import { composeHostEnvironments } from "@/host/environments/composeHostEnvironments";
 import type { EnvironmentPublicProjection } from "@/shared/environments";
 import type { RemoteAccessScope } from "@/shared/remote";
-import { RemoteAuthStore } from "../auth";
-import { RemoteAccessServer } from "../RemoteAccessServer";
+import { RemoteAuthStore } from "../auth.testFixtures";
+import { RemoteAccessServer } from "../RemoteAccessServer.testFixtures";
 import { baseOptions, startParentHost, startUpstream } from "./environmentProxyTestFixtures";
 import { environmentRemoteAccessOptions } from "./environmentRemoteAccessOptions";
 import type { EnvironmentProxyGatewayLike } from "./types";

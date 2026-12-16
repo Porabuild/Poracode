@@ -1,10 +1,11 @@
+import "@/host/remote/server/commandReceiptStore.testFixtures";
 import { WebSocket as NodeWebSocket } from "ws";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { SupervisorEvent } from "@/shared/ipc";
 import {
   RemoteAccessServer,
   type RemoteAccessServerOptions,
-} from "@/host/remote/RemoteAccessServer";
+} from "@/host/remote/RemoteAccessServer.testFixtures";
 import { ElectronBackendTransport, PreloadIpcTransport } from "@/renderer/hostTransport";
 import {
   __resetRendererEventInterestsForTest,
@@ -26,9 +27,6 @@ vi.mock("@/host/db", () => {
   return {
     dbAppendThreadCompletedTurn: vi.fn<(...args: unknown[]) => void>(),
     dbApplyThreadRuntimeEvents: vi.fn<(...args: unknown[]) => void>(),
-    dbClaimRemoteCommand: vi.fn<() => { state: "claimed" }>(() => ({ state: "claimed" })),
-    dbCompleteRemoteCommand: vi.fn<(...args: unknown[]) => void>(),
-    dbFailRemoteCommand: vi.fn<(...args: unknown[]) => void>(),
     dbDeleteThread: vi.fn<(threadId: string) => void>(),
     dbGetProject: vi.fn<(projectId: string) => unknown>(() => null),
     dbGetProjectNotes: vi.fn<(projectId: string) => unknown>(() => null),
@@ -779,7 +777,7 @@ describe("desktop loopback intake composition (loopback RemoteAccessServer)", ()
     // `issuePairingUrl` would revoke the startup credential; the independent
     // grant coexists so both windows pair concurrently.
     const secondToken = new URLSearchParams(
-      new URL(server.issueIndependentPairingUrl("window-b")).hash.slice(1),
+      new URL(await server.issueIndependentPairingUrl("window-b")).hash.slice(1),
     ).get("token");
     expect(startupToken && secondToken).toBeTruthy();
 

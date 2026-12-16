@@ -117,7 +117,7 @@ function writeWebFixture(webDir: string) {
  * stay absent, which also exercises the optional-resource path.
  */
 const REQUIRED_RESOURCE_FILES: Record<string, string[]> = {
-  "wsl-helpers": ["bridge.mjs", "watcher.node"],
+  "wsl-helpers": ["cursor-sdk-worker.mjs", "commandcode-mcp-mod.mjs", "pi-mcp-extension.mjs"],
   "agent-plugins": ["claude/plugin.json"],
   "computer-use-helper": ["manifest.json"],
 };
@@ -454,6 +454,8 @@ describe("assembleServerTarball (V6 D.2, plan D2/D3)", () => {
 
     expect(existsSync(join(result.stageDir, "resources/execd"))).toBe(false);
     expect(existsSync(join(result.stageDir, "resources/pty-job-owner"))).toBe(false);
+    expect(existsSync(join(result.stageDir, "resources/wsl-helpers/bridge.mjs"))).toBe(false);
+    expect(existsSync(join(result.stageDir, "resources/wsl-helpers/watcher.node"))).toBe(false);
 
     const shippedOverlay = JSON.parse(
       readFileSync(

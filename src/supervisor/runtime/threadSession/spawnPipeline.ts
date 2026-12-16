@@ -864,7 +864,7 @@ export class SpawnPipeline {
           structuredSession?.getSessionRef?.() ??
           (openedStructuredThreadId ? createKnownSessionRef(openedStructuredThreadId) : undefined);
         const startInterrupted = ctx.pendingStartInterrupts.delete(payload.threadId);
-        await resolveTerminalColorEnvAsync(payload.projectLocation);
+        await resolveTerminalColorEnvAsync(executionLocation);
         if (await abortPendingStart()) {
           return { threadId: payload.threadId };
         }
@@ -1220,7 +1220,7 @@ export class SpawnPipeline {
       }
 
       const resolvedSessionRef = payload.sessionRef ?? command.sessionRef;
-      await resolveTerminalColorEnvAsync(payload.projectLocation);
+      await resolveTerminalColorEnvAsync(executionLocation);
       // This launch's own first turn records a fresher fingerprint than the
       // predecessor's delivery; otherwise the predecessor's still holds.
       const crewBriefDelivered = pendingCrewBriefDelivered ?? predecessorCrewBriefDelivered;
@@ -1547,7 +1547,7 @@ export class SpawnPipeline {
         }
         let replacement: SessionRuntime;
         const hasPrompt = prompt.trim().length > 0 && structuredSession.startTurn !== undefined;
-        await resolveTerminalColorEnvAsync(session.projectLocation);
+        await resolveTerminalColorEnvAsync(executionLocation);
         if (!isCurrentRestart()) {
           await unpublishedAttempt.abandon();
           return;
@@ -1780,7 +1780,7 @@ export class SpawnPipeline {
         return;
       }
 
-      await resolveTerminalColorEnvAsync(session.projectLocation);
+      await resolveTerminalColorEnvAsync(executionLocation);
       if (!isCurrentRestart()) {
         await command.cleanup?.();
         await unpublishedAttempt.abandon();

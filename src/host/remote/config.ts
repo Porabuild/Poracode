@@ -1,4 +1,4 @@
-import { connect, createServer, isIPv4 } from "node:net";
+import { isIPv4 } from "node:net";
 import { networkInterfaces } from "node:os";
 import { setTimeout as delay } from "node:timers/promises";
 
@@ -367,51 +367,6 @@ export function remoteAccessPort(): number | undefined {
     : undefined;
 }
 
-async function canListen(port: number, host: string): Promise<boolean> {
-  if (!(await canBind(port, host))) return false;
-  // Windows and BSD admit a specific-address listener beside another
-  // process's wildcard listener on the same port, which would then take that
-  // process's traffic on this address. A trial bind cannot see it; a connect
-  // can.
-  return isWildcardBindHost(host) || !(await acceptsConnections(port, host));
-}
-
-const ACCEPT_PROBE_TIMEOUT_MS = 250;
-
-function acceptsConnections(port: number, host: string): Promise<boolean> {
-  return new Promise<boolean>((resolve) => {
-    const socket = connect({ port, host });
-    const finish = (accepted: boolean) => {
-      socket.destroy();
-      resolve(accepted);
-    };
-    socket.setTimeout(ACCEPT_PROBE_TIMEOUT_MS, () => finish(false));
-    socket.once("connect", () => finish(true));
-    socket.once("error", () => finish(false));
-  });
-}
-
-function canBind(port: number, host: string): Promise<boolean> {
-  return new Promise<boolean>((resolve, reject) => {
-    const server = createServer();
-    const onError = (error: NodeJS.ErrnoException) => {
-      server.off("listening", onListening);
-      if (error.code === "EADDRINUSE" || error.code === "EACCES") {
-        resolve(false);
-      } else {
-        reject(error);
-      }
-    };
-    const onListening = () => {
-      server.off("error", onError);
-      server.close((error) => (error ? reject(error) : resolve(true)));
-    };
-    server.once("error", onError);
-    server.once("listening", onListening);
-    server.listen(port, host);
-  });
-}
-
 /**
  * How long startup keeps retrying the preferred port before scanning the
  * range. Long enough for a restarting host's previous process to release its
@@ -442,7 +397,10 @@ export async function resolveRemoteAccessPort(input?: {
   const host = input?.host ?? remoteAccessHost();
   const rangeStart = input?.rangeStart ?? DEFAULT_REMOTE_ACCESS_PORT;
   const rangeEnd = input?.rangeEnd ?? MAX_AUTO_REMOTE_ACCESS_PORT;
-  const isAvailable = input?.isAvailable ?? canListen;
+  const isAvailable = input?.isAvailable;
+  if (!isAvailable) {
+    throw new Error("A managed listener port probe is required for automatic port selection.");
+  }
   const isUsable = async (port: number): Promise<boolean> => {
     if (!(await isAvailable(port, host))) return false;
     // Windows can admit a wildcard listener beside another host's loopback

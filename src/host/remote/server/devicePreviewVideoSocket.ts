@@ -1,6 +1,6 @@
 import type { IncomingMessage } from "node:http";
 import type { Duplex } from "node:stream";
-import { WebSocket, type WebSocketServer } from "ws";
+import { WebSocket } from "ws";
 import {
   DEVICE_PREVIEW_MAX_BUFFER_BYTES,
   DEVICE_PREVIEW_MAX_PACKET_BYTES,
@@ -13,19 +13,20 @@ import { DevicePreviewAvccGuard } from "@/shared/devicePreviewAvcc";
 import type { RemoteServerContext } from "./context";
 import { openIosPreviewVideo } from "./devicePreviewHttp";
 import { outboundFrameBytes } from "./outboundBudget";
+import type { SocketAcceptor } from "../nativeWebSocketServer";
 
 /** AVCC bytes stay upstream's wire format. Credit bounds data awaiting a
  * browser reader as well as data retained by the host's ws send queue. */
 export async function acceptDevicePreviewVideoSocket(
   ctx: RemoteServerContext,
-  server: WebSocketServer,
+  server: SocketAcceptor,
   preview: OwnedDevicePreview,
   principal: string,
   req: IncomingMessage,
   socket: Duplex,
   head: Buffer,
 ): Promise<void> {
-  const lease = ctx.principalAdmission.tryAdmitSocket(principal);
+  const lease = await ctx.principalAdmission.tryAdmitSocket(principal);
   const controller = new AbortController();
   const finished = Promise.withResolvers<void>();
   let client: WebSocket | undefined;
@@ -126,6 +127,8 @@ export async function acceptDevicePreviewVideoSocket(
     }
   };
   try {
+    if (socket.destroyed || ctx.stopping)
+      throw new Error("Video connection stopped during admission.");
     disown = preview.ownResource("video", stop);
     preview.signal.addEventListener("abort", abort, { once: true });
     preview.assert();

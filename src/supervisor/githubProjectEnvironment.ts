@@ -1,7 +1,4 @@
-import { execFile } from "node:child_process";
-import { promisify } from "node:util";
-
-const execFileAsync = promisify(execFile);
+import { runNativeCommand } from "@/shared/native/runNativeCommand";
 
 export async function loadProjectDirenv(
   cwd: string,
@@ -13,7 +10,7 @@ export async function loadProjectDirenv(
   // before loading the target project. Read the whole env so unsets survive.
   let stdout: string;
   try {
-    ({ stdout } = await execFileAsync("direnv", ["exec", ".", "/usr/bin/env", "-0"], {
+    ({ stdout } = await runNativeCommand("direnv", ["exec", ".", "/usr/bin/env", "-0"], {
       cwd,
       env: baseEnv,
       timeout: 15_000,

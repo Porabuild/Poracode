@@ -1,9 +1,13 @@
+import { startNativeTestWriter } from "@/host/db/nativeWriter.testFixtures";
+import { closeAsyncDatabaseWrites } from "@/host/db/asyncWrites";
 import { execFileSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { closeDatabase, getSqlite, initDatabase } from "@/host/db/connection";
-import { dbGetThread, dbUpsertProject, dbUpsertThread } from "@/host/db/projectsThreads";
+import { dbGetThread } from "@/host/db/projectsThreads.testFixtures";
+import { dbUpsertThread } from "@/host/db/threadWrites.testFixtures";
+import { dbUpsertProject } from "@/host/db/projectWrites.testFixtures";
 import { nativeBindingEnv, testThread } from "@/host/db/runtimeItems.testFixtures";
 import { GitWorktreeService } from "@/supervisor/git/worktreeService";
 import type { GitAddWorktreePayload, Project } from "@/shared/contracts";
@@ -17,11 +21,12 @@ const input = { threadId, withChanges: true, operationKey: "move-00001" };
 let project: Project;
 let directory: string;
 
-beforeEach(() => {
+beforeEach(async () => {
   if (nativeBindingEnv) process.env.PORACODE_BETTER_SQLITE3_NATIVE_BINDING = nativeBindingEnv;
-  initDatabase(":memory:");
   mkdirSync("tmp", { recursive: true });
   directory = mkdtempSync(resolve("tmp/thread-worktree-move-"));
+  initDatabase(join(directory, "state.sqlite"));
+  await startNativeTestWriter(join(directory, "state.sqlite"));
   const path = join(directory, "source");
   mkdirSync(path);
   project = {
@@ -34,7 +39,8 @@ beforeEach(() => {
   dbUpsertThread({ ...testThread(), status: "idle" }, 19);
 });
 
-afterEach(() => {
+afterEach(async () => {
+  await closeAsyncDatabaseWrites();
   closeDatabase();
   delete process.env.PORACODE_BETTER_SQLITE3_NATIVE_BINDING;
   rmSync(directory, { recursive: true, force: true });
@@ -71,6 +77,7 @@ function fixture(options?: {
         case "gitWatchWorktrees":
           return undefined as never;
         case "ensureThreadRunning":
+          await callOptions?.reviewLaunch?.();
           callOptions?.assertLaunchCurrent?.();
           options?.reopen?.();
           return { threadId } as never;

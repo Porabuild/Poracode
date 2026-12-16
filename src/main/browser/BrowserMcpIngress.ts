@@ -30,22 +30,28 @@ export class BrowserMcpIngress {
   private allowEval = false;
   private allowDataAccess = false;
   private getManager: (() => BrowserPanelManager | null) | null = null;
-  private readonly ingress = new StreamableHttpMcpIngress<ToolContext>({
-    serverId: "browser",
-    serverInfo: { name: "browser", version: "2.0.0" },
-    instructions: BROWSER_MCP_INSTRUCTIONS,
-    tools: ADVERTISED_TOOLS,
-    isKnownToolName,
-    normalizeToolName,
-    // Agent tool calls no longer force the browser panel open — the tab's
-    // <webview> stays alive off-screen (see BrowserHost "background" mode),
-    // so the agent works headless without stealing the user's UI. Hence no
-    // onBeforeToolCall reveal hook.
-    buildContext: (identity) => this.buildContext(identity),
-    contextUnavailableMessage: "browser panel not ready",
-    dispatchTool: (name, args, ctx) => this.dispatchWithVision(name, args, ctx),
-    formatToolResult,
-  });
+  private readonly ingress: StreamableHttpMcpIngress<ToolContext>;
+  constructor(
+    listenerScope: import("@/host/remote/managedListener").ShellListenerControl | string,
+  ) {
+    this.ingress = new StreamableHttpMcpIngress<ToolContext>({
+      listenerScope,
+      serverId: "browser",
+      serverInfo: { name: "browser", version: "2.0.0" },
+      instructions: BROWSER_MCP_INSTRUCTIONS,
+      tools: ADVERTISED_TOOLS,
+      isKnownToolName,
+      normalizeToolName,
+      // Agent tool calls no longer force the browser panel open — the tab's
+      // <webview> stays alive off-screen (see BrowserHost "background" mode),
+      // so the agent works headless without stealing the user's UI. Hence no
+      // onBeforeToolCall reveal hook.
+      buildContext: (identity) => this.buildContext(identity),
+      contextUnavailableMessage: "browser panel not ready",
+      dispatchTool: (name, args, ctx) => this.dispatchWithVision(name, args, ctx),
+      formatToolResult,
+    });
+  }
 
   setManagerAccessor(getter: () => BrowserPanelManager | null): void {
     this.getManager = getter;

@@ -77,7 +77,10 @@ export interface GitStateServiceOptions {
   readonly onPatch?: ((patch: GitStatePatch) => void) | undefined;
   /** Start before the Git await; false rejects an older cross-client observation. */
   readonly beginWorktreeObservation?:
-    | ((projectId: string) => (worktrees: readonly GitWorktreeInfo[]) => boolean)
+    | ((
+        projectId: string,
+        location?: Project["location"],
+      ) => (worktrees: readonly GitWorktreeInfo[]) => boolean | Promise<boolean>)
     | undefined;
   readonly now?: (() => Date) | undefined;
   readonly pollIntervalMs?: number | undefined;

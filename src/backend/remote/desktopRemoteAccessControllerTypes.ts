@@ -42,6 +42,7 @@ export interface DesktopRemoteAccessControllerOptions {
   readonly paths: Pick<PoracodePaths, "baseDir" | "settingsPath">;
   readonly devServerUrl?: string;
   readonly environments?: EnvironmentRuntimeService;
+  readonly readTerminalBaseline?: NonNullable<RemoteAccessServerOptions["readTerminalBaseline"]>;
   readonly callSupervisor: RemoteAccessServerOptions["callSupervisor"];
   /** Loopback `/metrics` admission peek; absent omits the field. */
   readonly peekResourceAdmissionStatus?: RemoteAccessServerOptions["peekResourceAdmissionStatus"];
@@ -79,6 +80,8 @@ export interface DesktopRemoteAccessControllerOptions {
    * authority's `onCommitted` hook, so there is no separate notify here.
    */
   readonly settingsWrites: {
+    ready?(): Promise<void>;
+    readSettings(): SharedSettings;
     commitCompatPatch(patch: {
       [K in keyof SharedSettings]?: SharedSettings[K] | undefined;
     }): Promise<SharedSettings>;

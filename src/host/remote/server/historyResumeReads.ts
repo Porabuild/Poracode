@@ -3,15 +3,10 @@ import {
   historyResumeResponseSchema,
 } from "@/shared/remote/historyResume";
 import { queryCodecsForRoute, decodeQueryValue } from "@/shared/remote/contract/queryCodecs";
-import {
-  HISTORY_TURNS_SOFT_PACK_WIRE_BYTES,
-  encodeCompletedTurnCursor,
-} from "@/shared/remote/historyReadContract";
-import { dbGetThread } from "@/host/db/projectsThreads";
+import { encodeCompletedTurnCursor } from "@/shared/remote/historyReadContract";
+import { readDatabaseAsync } from "@/host/db/asyncReads";
 import { runtimeHistoryRevision } from "@/host/db/runtimeHistoryRevision";
-import { dbGetThreadContextUsage } from "@/host/db/runtimeItems";
-import { dbReadCompletedTurnPhase1, dbReadCompletedTurnPhase2 } from "@/host/db/completedTurnPages";
-import { readRuntimeFence } from "@/host/db/runtimePersistenceRuntime";
+import { readRuntimeFenceAsync } from "@/host/db/runtimePersistenceRuntime";
 import {
   beginRuntimeFence,
   flushHistoryFenceOrThrow,
@@ -20,10 +15,6 @@ import {
 import { parseHistoryReadNegotiation } from "./historyReadNegotiation";
 import { readRuntimeHistoryNoticeForRead } from "./runtimeHistoryNoticeGate";
 import { buildBoundedThreadSnapshot } from "./historyReadBuilders";
-import {
-  packCompletedTurnsWithinSoftTarget,
-  refuseOversizedCompletedTurn,
-} from "./historyReadBudget";
 import { catalogSizesFit, measureCatalogBody } from "./catalogPageBudget";
 import { requirePathParam, type HttpRouteCall } from "./httpRouteHandlers.shared";
 import { writeBoundedHistoryResponse } from "./historyReadHandlers";
@@ -75,7 +66,7 @@ async function readThreadHistoryResume(call: HttpRouteCall): Promise<string> {
     );
     return `{"kind":"snapshot","snapshot":${snapshot.trim()}}`;
   };
-  if (!dbGetThread(threadId))
+  if (!(await readDatabaseAsync("thread", [threadId])))
     throw new RemoteHttpError("thread_not_found", "Thread not found.", 404);
   const token = beginRuntimeFence(threadId);
   const snapshotSeq = ctx.seq;
@@ -90,7 +81,7 @@ async function readThreadHistoryResume(call: HttpRouteCall): Promise<string> {
   await flushHistoryFenceOrThrow(threadId, token);
   let body: string | null;
   try {
-    body = readRuntimeFence(token, () => {
+    body = await readRuntimeFenceAsync(token, async () => {
       const runtimeNotice = readRuntimeHistoryNoticeForRead(ctx, threadId, true);
       if (
         runtimeNotice ||
@@ -99,25 +90,21 @@ async function readThreadHistoryResume(call: HttpRouteCall): Promise<string> {
         !ctx.threadHistoryReplay.isCurrent(threadId, replay)
       )
         return null;
-      const thread = dbGetThread(threadId);
-      if (!thread) throw new RemoteHttpError("thread_not_found", "Thread not found.", 404);
-      const phase1 = dbReadCompletedTurnPhase1(threadId, {
-        limit: negotiation.completedTurnsLimit,
-      });
-      const packed = packCompletedTurnsWithinSoftTarget(
-        phase1.rows,
-        HISTORY_TURNS_SOFT_PACK_WIRE_BYTES,
-      );
-      refuseOversizedCompletedTurn(packed.packed[0], negotiation.caps);
-      const turns = dbReadCompletedTurnPhase2(
+      const { thread, turns, more, contextUsage } = await readDatabaseAsync("historyResume", [
         threadId,
-        packed.packed.map((turn) => turn.idx),
-      );
+        negotiation.completedTurnsLimit,
+        negotiation.caps,
+      ]);
+      // A reset or a new gap can invalidate the replay while storage is reading.
+      if (
+        revision !== runtimeHistoryRevision(threadId) ||
+        !ctx.threadHistoryReplay.isCurrent(threadId, replay) ||
+        readRuntimeHistoryNoticeForRead(ctx, threadId, true)
+      )
+        return null;
       const oldest = turns.at(-1);
       const completedTurnsNextCursor =
-        (phase1.moreBeyondWindow || turns.length < phase1.rows.length) && oldest
-          ? encodeCompletedTurnCursor(oldest.idx)
-          : null;
+        more && oldest ? encodeCompletedTurnCursor(oldest.idx) : null;
       return JSON.stringify(
         historyResumeResponseSchema.parse({
           kind: "events",
@@ -131,7 +118,7 @@ async function readThreadHistoryResume(call: HttpRouteCall): Promise<string> {
             .reverse()
             .map(({ startedAt, endedAt, anchorItemId }) => ({ startedAt, endedAt, anchorItemId })),
           completedTurnsNextCursor,
-          contextUsage: dbGetThreadContextUsage(threadId),
+          contextUsage,
           backgroundTasks: [...(ctx.backgroundTasksByThread.get(threadId) ?? [])],
           followUpQueue: ctx.threadLiveReadState.queueFor(threadId) ?? null,
           ...(runtimeNotice ? { runtimeNotice } : {}),

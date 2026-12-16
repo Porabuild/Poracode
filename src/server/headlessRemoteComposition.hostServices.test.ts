@@ -95,7 +95,7 @@ vi.mock("@/host/db/crossHostThreadGrants", () => ({
   dbDiscardPendingCrossHostThreadReads: vi.fn<() => void>(),
   dbGrantCrossHostThreadReads: vi.fn<() => void>(),
   dbHasCrossHostThreadReadGrant: vi.fn<() => boolean>(() => false),
-  dbHasPendingCrossHostThreadReadGrant: vi.fn<() => boolean>(() => false),
+  dbCrossHostGrantState: vi.fn<() => Promise<"missing">>(async () => "missing"),
   dbRevokeCrossHostThreadReads: vi.fn<() => void>(),
 }));
 
@@ -109,11 +109,14 @@ vi.mock("@/host/db/crossHostThreadGrants", () => ({
 // dependencies because the composition must start with no real application
 // SQLite handle; the real BackendHostCore / HostPersistenceProducerControl
 // still run against them. The ownership lease keeps its real temporary SQLite
-// file through the unmocked `@/host/db/connection`.
+// file through the separate ownership connection.
+vi.mock("@/host/db/profileConnection", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/host/db/profileConnection")>()),
+  attachManagedProfile: () => undefined,
+}));
 vi.mock("@/host/db", async (importOriginal) => {
   const actual = await importOriginal<typeof import("@/host/db")>();
   const overrides: Record<string, unknown> = {
-    initDatabase: () => undefined,
     closeDatabase: () => undefined,
     attachRuntimePersistenceDurableGapFromCurrentConnection: vi.fn<() => void>(),
     armRuntimeThreadForLaunch: vi.fn<(threadId: string) => void>(),
@@ -193,7 +196,7 @@ describe("standalone host service composition (V5 1.1)", () => {
   });
 
   it("opens execution custody with the standalone owner generation", async () => {
-    const open = vi.spyOn(ExecutionCustodyJournal, "open");
+    const open = vi.spyOn(ExecutionCustodyJournal, "openManaged");
     let host: Awaited<ReturnType<typeof makeHost>> | undefined;
     try {
       host = await makeHost();
@@ -204,6 +207,7 @@ describe("standalone host service composition (V5 1.1)", () => {
           writerGeneration: host.ownerGeneration,
           assertActive: expect.any(Function),
         }),
+        expect.objectContaining({ isReady: true }),
       );
     } finally {
       await disposeQuietly(host);

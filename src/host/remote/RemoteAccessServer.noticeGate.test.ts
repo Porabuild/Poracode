@@ -9,17 +9,16 @@ import {
   acknowledgeRuntimeThreadGap,
   attachRuntimePersistenceDurableGapFromCurrentConnection,
   closeDatabase,
-  dbDeleteThread,
   getRuntimeThreadGapDescriptor,
   getRuntimeThreadGapNotice,
-  initDatabase,
   lookupRuntimeNotice,
 } from "@/host/db";
-import { getSqlite } from "@/host/db/connection";
-import { dbUpsertProject, dbUpsertThread } from "@/host/db/projectsThreads";
+import { initDatabase, getSqlite } from "@/host/db/connection";
+import { dbDeleteThread, dbUpsertThread } from "@/host/db/threadWrites.testFixtures";
+import { dbUpsertProject } from "@/host/db/projectWrites.testFixtures";
 import { nativeBindingEnv, sqliteAvailable } from "@/host/db/runtimeItems.testFixtures";
 import type { Thread } from "@/shared/contracts";
-import { RemoteAccessServer, type RemoteAccessServerInfo } from "./RemoteAccessServer";
+import { RemoteAccessServer, type RemoteAccessServerInfo } from "./RemoteAccessServer.testFixtures";
 import type { RemoteBroadcastEvent } from "./server/context";
 
 /**

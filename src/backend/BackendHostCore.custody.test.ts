@@ -1,3 +1,4 @@
+import { OfflineBackendHostCore } from "./BackendHostCore.testFixtures";
 /**
  * Failed-startup data-custody regression (B1 durable-gap review F1): when a
  * `BackendHostCore` constructor fails after SQLite opened and the close hook
@@ -27,10 +28,12 @@ vi.mock("@/host/supervisor/SupervisorClient", () => ({
 }));
 
 import { closeDatabase, initDatabase, registerBeforeDatabaseClose } from "@/host/db/connection";
-import { dbGetThread, dbUpsertProject, dbUpsertThread } from "@/host/db/projectsThreads";
-import { BackendHostCore, type RetainedStartupCustody } from "./BackendHostCore";
+import { dbGetThread } from "@/host/db/projectsThreads.testFixtures";
+import { dbUpsertThread } from "@/host/db/threadWrites.testFixtures";
+import { dbUpsertProject } from "@/host/db/projectWrites.testFixtures";
+import { type RetainedStartupCustody } from "./BackendHostCore";
 import { HostDataFence, HostDataFenceInUseError } from "./ownership/hostDataFence";
-import { ExecutionCustodyJournal } from "./executionCustody/ExecutionCustodyJournal";
+import { ExecutionCustodyJournal } from "./executionCustody/ExecutionCustodyJournal.testFixtures";
 
 if (nativeBindingEnv) process.env.PORACODE_BETTER_SQLITE3_NATIVE_BINDING = nativeBindingEnv;
 
@@ -109,7 +112,7 @@ describe.skipIf(!sqliteAvailable)("BackendHostCore failed-startup data custody",
 
       expect(
         () =>
-          new BackendHostCore({
+          new OfflineBackendHostCore({
             ...coreOptions(dir),
             markLiveThreadsInactiveOnOpen: true,
           }),
@@ -131,7 +134,9 @@ describe.skipIf(!sqliteAvailable)("BackendHostCore failed-startup data custody",
     const dir = mkdtempSync(join(tmpdir(), "poracode-custody-release-"));
     const fencePath = join(dir, "state.host-data.sqlite");
     try {
-      expect(() => new BackendHostCore(coreOptions(dir))).toThrow("supervisor-constructor-boom");
+      expect(() => new OfflineBackendHostCore(coreOptions(dir))).toThrow(
+        "supervisor-constructor-boom",
+      );
       const successor = HostDataFence.acquire(fencePath);
       successor.release();
     } finally {
@@ -147,7 +152,7 @@ describe.skipIf(!sqliteAvailable)("BackendHostCore failed-startup data custody",
     const close = vi.spyOn(ExecutionCustodyJournal.prototype, "close");
     const ownerGeneration = randomUUID();
     try {
-      expect(() => new BackendHostCore({ ...coreOptions(dir), ownerGeneration })).toThrow(
+      expect(() => new OfflineBackendHostCore({ ...coreOptions(dir), ownerGeneration })).toThrow(
         "supervisor-constructor-boom",
       );
       const fence = acquire.mock.results[0]!.value as HostDataFence;
@@ -171,7 +176,7 @@ describe.skipIf(!sqliteAvailable)("BackendHostCore failed-startup data custody",
       throw new Error("journal open failed");
     });
     try {
-      expect(() => new BackendHostCore(coreOptions(dir))).toThrow("journal open failed");
+      expect(() => new OfflineBackendHostCore(coreOptions(dir))).toThrow("journal open failed");
       const successor = HostDataFence.acquire(join(dir, "state.host-data.sqlite"));
       successor.release();
     } finally {
@@ -191,7 +196,7 @@ describe.skipIf(!sqliteAvailable)("BackendHostCore failed-startup data custody",
     try {
       try {
         const construct = () =>
-          new BackendHostCore({
+          new OfflineBackendHostCore({
             ...coreOptions(dir),
             onStartupCustodyRetained: (handle) => {
               custody = handle;
@@ -237,7 +242,7 @@ describe.skipIf(!sqliteAvailable)("BackendHostCore failed-startup data custody",
     try {
       try {
         const construct = () =>
-          new BackendHostCore({
+          new OfflineBackendHostCore({
             ...coreOptions(dir),
             onStartupCustodyRetained: (handle) => {
               custody = handle;

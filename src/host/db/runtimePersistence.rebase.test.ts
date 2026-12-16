@@ -1,3 +1,5 @@
+import "@/host/remote/server/threadControls.testFixtures";
+import "@/host/db/nativeReads.testFixtures";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -8,15 +10,16 @@ import {
   createClosedDatabaseTemplate,
   type ClosedDatabaseTemplate,
 } from "./migratedDatabase.testFixtures";
-import { dbUpsertProject, dbUpsertThread } from "./projectsThreads";
+import { dbUpsertThread } from "./threadWrites.testFixtures";
+import { dbUpsertProject } from "./projectWrites.testFixtures";
 import {
   dbApplyThreadRuntimeEvents,
   dbClearThreadRuntimeItems,
   dbFlushThreadRuntimeWrites,
   dbGetThreadRuntimeItems,
   dbHasPendingThreadRuntimeWrites,
-  dbReadThreadRuntimeItems,
 } from "./runtimeItems";
+import { dbReadThreadRuntimeItems } from "./runtimeReferenceReads.testFixtures";
 import { nativeBindingEnv, sqliteAvailable, testThread } from "./runtimeItems.testFixtures";
 import {
   getRuntimeContamination,

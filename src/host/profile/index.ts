@@ -1,120 +1,150 @@
 import type {
   ProfileCoreStats,
   ProfileDevicesResponse,
-  ProfileIdentity,
   ProfileIdentityResponse,
   ProfileStatsRequest,
   ProfileTokenStats,
 } from "@/shared/contracts";
 import { readDatabaseAsync } from "../db/asyncReads";
-import { getProfileUsageResetGeneration } from "../db/connection";
 import {
-  buildCoreRollupSnapshot,
-  computeProfileCoreStats,
+  computeNativeProfileCoreStats,
   getCachedProfileCoreStats,
-  hasWarmCoreRollup,
-  installCoreRollupSnapshotIfCold,
-  type CoreRollupSnapshot,
+  type CoreStatsProjection,
 } from "./coreStats";
-import { localDayIndex } from "./heatmap";
+import { localDayIndex, statsWindowDays } from "./heatmap";
+import { readProfile, setProfileIdentity } from "./identity";
+import { bindNativeStorage } from "../db/nativeStorage";
+import { getProfileDataGeneration } from "../db";
 import {
-  getProfileDevice,
-  getProfileIdentity,
-  listProfileDevices,
-  recordCurrentDevice,
-  setProfileIdentity as persistProfileIdentity,
-} from "./identity";
-import {
-  buildTokenRollupSnapshot,
-  computeProfileTokenStats,
+  computeNativeProfileTokenStats,
   getCachedProfileTokenStats,
-  hasWarmTokenRollup,
-  installTokenRollupSnapshotIfCold,
-  type TokenRollupSnapshot,
+  type TokenStatsProjection,
 } from "./tokenStats";
 
-/**
- * Main-process profile facade. Two-tier by design (mirroring how the page
- * renders): {@link getProfileCoreStats} is fast so the page paints quickly,
- * while {@link getProfileTokenStats} derives the heavier token rollups
- * separately. Cold SQLite scans run inside `AsyncDatabaseReads` off the host
- * event loop, and subsequent reads update incrementally via `id > lastRowId`.
- */
+/** A generation and database owner identify one immutable snapshot. The
+ * native reader handles incremental folding. Share requests across filters
+ * without allowing a late response to populate a reopened profile. */
+function sharedSnapshot<T>() {
+  const snapshots = new WeakMap<object, { key: string; promise: Promise<T> }>();
+  return (owner: object, key: string, build: () => Promise<T>) => {
+    const last = snapshots.get(owner);
+    if (last?.key === key) return last.promise;
+    const promise = build().catch((error: unknown) => {
+      if (snapshots.get(owner)?.promise === promise) snapshots.delete(owner);
+      throw error;
+    });
+    snapshots.set(owner, { key, promise });
+    return promise;
+  };
+}
 
-const pendingCoreRollupBuilds = new Map<number, Promise<CoreRollupSnapshot>>();
-const pendingTokenRollupBuilds = new Map<string, Promise<TokenRollupSnapshot>>();
+/** Share the same native read among overlapping callers, then release it so
+ * token projections are refreshed when their earliest future sample arrives. */
+function concurrentSnapshot<T>() {
+  const snapshots = new WeakMap<object, Map<string, Promise<T>>>();
+  return (owner: object, key: string, build: () => Promise<T>) => {
+    let byKey = snapshots.get(owner);
+    if (!byKey) {
+      byKey = new Map();
+      snapshots.set(owner, byKey);
+    }
+    const current = byKey.get(key);
+    if (current) return current;
+    const promise = build();
+    byKey.set(key, promise);
+    const release = () => {
+      if (byKey?.get(key) === promise) byKey.delete(key);
+      if (byKey?.size === 0) snapshots.delete(owner);
+    };
+    void promise.then(release, release);
+    return promise;
+  };
+}
+
+const coreSnapshot = sharedSnapshot<CoreStatsProjection>();
+const tokenSnapshot = concurrentSnapshot<TokenStatsProjection>();
+
+async function profileStats<T, R>(
+  req: ProfileStatsRequest,
+  nowMs: number,
+  read: (owner: object, generation: number) => Promise<T>,
+  compute: (
+    req: ProfileStatsRequest,
+    profile: Awaited<ReturnType<typeof readProfile>>,
+    snapshot: T | undefined,
+    generation: number,
+    generatedAt: number,
+  ) => R,
+) {
+  const owner = bindNativeStorage();
+  const generation = getProfileDataGeneration();
+  const profile = await readProfile(true);
+  const current = owner.assertOwner();
+  const local = req.scope === "all" || !req.deviceId || req.deviceId === profile.device.id;
+  const snapshot = local ? await read(current, generation) : undefined;
+  owner.assertOwner();
+  const latest = generation === getProfileDataGeneration() ? profile : await readProfile(true);
+  owner.assertOwner();
+  return compute(req, latest, snapshot, generation, nowMs);
+}
 
 export async function getProfileCoreStats(req: ProfileStatsRequest): Promise<ProfileCoreStats> {
-  const cached = getCachedProfileCoreStats(req);
-  if (cached) return cached;
   const offset = req.utcOffsetMinutes;
-  const resetGeneration = getProfileUsageResetGeneration();
-  const currentDevice = recordCurrentDevice();
-  const targetDeviceId =
-    req.scope === "all" ? currentDevice.id : (req.deviceId ?? currentDevice.id);
-  if (targetDeviceId !== currentDevice.id || hasWarmCoreRollup(offset, resetGeneration)) {
-    return computeProfileCoreStats(req);
-  }
-
-  let pending = pendingCoreRollupBuilds.get(offset);
-  if (!pending) {
-    pending = readDatabaseAsync("profileCoreRollup", [offset], () =>
-      buildCoreRollupSnapshot(offset),
-    ).finally(() => {
-      if (pendingCoreRollupBuilds.get(offset) === pending) {
-        pendingCoreRollupBuilds.delete(offset);
-      }
-    });
-    pendingCoreRollupBuilds.set(offset, pending);
-  }
-
-  const snapshot = await pending;
-  installCoreRollupSnapshotIfCold(snapshot, resetGeneration);
-  return computeProfileCoreStats(req);
+  const nowMs = Date.now();
+  const todayIndex = localDayIndex(nowMs, offset);
+  const windowDays = statsWindowDays(req.window);
+  return (
+    getCachedProfileCoreStats(req, nowMs) ??
+    profileStats(
+      req,
+      nowMs,
+      (owner, generation) =>
+        coreSnapshot(
+          owner,
+          JSON.stringify([generation, offset, todayIndex, windowDays, req.provider]),
+          () =>
+            readDatabaseAsync("profileCoreStats", [offset, todayIndex, windowDays, req.provider]),
+        ),
+      computeNativeProfileCoreStats,
+    )
+  );
 }
 
 export async function getProfileTokenStats(req: ProfileStatsRequest): Promise<ProfileTokenStats> {
-  const cached = getCachedProfileTokenStats(req);
-  if (cached) return cached;
   const offset = req.utcOffsetMinutes;
-  const todayIndex = localDayIndex(Date.now(), offset);
-  const resetGeneration = getProfileUsageResetGeneration();
-  const currentDevice = recordCurrentDevice();
-  const targetDeviceId =
-    req.scope === "all" ? currentDevice.id : (req.deviceId ?? currentDevice.id);
-  if (
-    targetDeviceId !== currentDevice.id ||
-    hasWarmTokenRollup(offset, todayIndex, resetGeneration)
-  ) {
-    return computeProfileTokenStats(req);
-  }
-
-  const buildKey = `${offset}\0${todayIndex}`;
-  let pending = pendingTokenRollupBuilds.get(buildKey);
-  if (!pending) {
-    pending = readDatabaseAsync("profileTokenRollup", [offset, todayIndex], () =>
-      buildTokenRollupSnapshot(offset, todayIndex),
-    ).finally(() => {
-      if (pendingTokenRollupBuilds.get(buildKey) === pending) {
-        pendingTokenRollupBuilds.delete(buildKey);
-      }
-    });
-    pendingTokenRollupBuilds.set(buildKey, pending);
-  }
-
-  const snapshot = await pending;
-  installTokenRollupSnapshotIfCold(snapshot, todayIndex, resetGeneration);
-  return computeProfileTokenStats(req);
+  const nowMs = Date.now();
+  const today = localDayIndex(nowMs, offset);
+  const windowDays = statsWindowDays(req.window);
+  return (
+    getCachedProfileTokenStats(req, nowMs) ??
+    profileStats(
+      req,
+      nowMs,
+      (owner, generation) =>
+        tokenSnapshot(
+          owner,
+          JSON.stringify([generation, offset, today, windowDays, req.provider]),
+          () =>
+            readDatabaseAsync("profileTokenStats", [
+              offset,
+              today,
+              windowDays,
+              req.provider,
+              nowMs,
+            ]),
+        ),
+      computeNativeProfileTokenStats,
+    )
+  );
 }
 
-export function getProfileDevicesResponse(): ProfileDevicesResponse {
-  return { devices: listProfileDevices(), currentDeviceId: getProfileDevice().id };
+export async function getProfileDevicesResponse(): Promise<ProfileDevicesResponse> {
+  const { devices, device } = await readProfile();
+  return { devices, currentDeviceId: device.id };
 }
 
-export function getProfileIdentityResponse(): ProfileIdentityResponse {
-  return { identity: getProfileIdentity(), device: getProfileDevice() };
+export async function getProfileIdentityResponse(): Promise<ProfileIdentityResponse> {
+  const { identity, device } = await readProfile();
+  return { identity, device };
 }
-
-export function setProfileIdentityResponse(identity: ProfileIdentity): ProfileIdentityResponse {
-  return { identity: persistProfileIdentity(identity), device: getProfileDevice() };
-}
+export { setProfileIdentity as setProfileIdentityResponse };

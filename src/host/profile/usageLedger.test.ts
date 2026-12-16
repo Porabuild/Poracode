@@ -9,14 +9,15 @@ import {
   createClosedDatabaseTemplate,
   type ClosedDatabaseTemplate,
 } from "../db/migratedDatabase.testFixtures";
-import { dbUpsertProject, dbUpsertThread } from "../db/projectsThreads";
-import { recordUsageSpentFromRuntimeEvents } from "./usageLedger";
+import { dbUpsertThread } from "../db/threadWrites.testFixtures";
+import { dbUpsertProject } from "../db/projectWrites.testFixtures";
+import { recordUsageSpentFromRuntimeEvents } from "./usageLedger.testFixtures";
 import type { SDKAssistantMessage } from "@anthropic-ai/claude-agent-sdk";
 import { createClaudeUsageSpentEvent } from "@/supervisor/agents/claude/canonicalMapping/usageSpent";
 import { createCodexUsageSpentEvent } from "@/supervisor/agents/codex/canonicalMapping/usage";
-import { computeProfileTokenStats } from "./tokenStats";
-import { dbGetAllUsageEvents } from "../db/usageEvents";
-import { readThreadTokenUsageInSqlite } from "../db/runtimeItemsWriter";
+import { computeProfileTokenStats } from "./rollup.testFixtures";
+import { dbGetAllUsageEvents } from "../db/usageEvents.testFixtures";
+import { readThreadTokenUsageInSqlite } from "../db/runtimeItemsWriter.testFixtures";
 
 const serverNativeBinding = join(process.cwd(), "dist", "server-native", "better_sqlite3.node");
 let nativeBindingEnv: string | undefined;

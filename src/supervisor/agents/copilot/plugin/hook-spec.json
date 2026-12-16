@@ -1,7 +1,7 @@
 {
   "version": 1,
   "agentKind": "copilot",
-  "pluginVersion": "1.0.3",
+  "pluginVersion": "1.0.4",
   "sessionId": ["sessionId", "session_id"],
   "extra": [
     { "from": "toolName", "to": "tool", "maxLength": 500 },

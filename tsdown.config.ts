@@ -43,7 +43,6 @@ const deps = {
     // npm-staged externals do not apply pnpm patches; bundling preserves the
     // qualified SDK API in desktop, server and SSH supervisor artifacts.
     /^@agentclientprotocol\/sdk(?:\/|$)/,
-    /^cross-spawn(?:\/|$)/,
     "electron-updater",
     "simple-git",
     "zod",
@@ -153,11 +152,9 @@ export default defineConfig(
       // Standalone headless remote server (no Electron). Forks the same
       // supervisor.cjs and reuses the same RemoteAccessServer as the desktop.
       // See docs/REMOTE_ARCHITECTURE.md.
-      // The manifest captures the worker in the server's code/dependency closure
-      // so SSH and standalone installations carry the same async read runtime.
+      // Both hosts use the managed Rust reader shipped with their runtime.
       entry: {
         server: "src/server/cli.ts",
-        databaseReadWorker: "src/host/db/databaseReadWorker.ts",
       },
       clean: false,
       plugins: [runtimeDeclaration("src/server/cli.ts", "server")],

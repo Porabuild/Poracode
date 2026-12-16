@@ -1,3 +1,4 @@
+import { attachGapFixture } from "./runtimeGapWrites.testFixtures";
 import { copyFileSync, mkdirSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -10,7 +11,8 @@ import {
 } from "./migratedDatabase.testFixtures";
 import { OfflineImportDatabase } from "@/backend/ownership/hostImportDatabase";
 import { LATEST_SCHEMA_VERSION } from "./migrations";
-import { dbUpsertProject, dbUpsertThread } from "./projectsThreads";
+import { dbUpsertThread } from "./threadWrites.testFixtures";
+import { dbUpsertProject } from "./projectWrites.testFixtures";
 import { RuntimeDurableGapStore } from "./runtimeDurableGap";
 import {
   nativeBindingEnv,
@@ -215,6 +217,7 @@ describe.skipIf(!sqliteAvailable)("runtime durable-gap migrations (48, 49)", () 
 
       // Accumulation preserves the backfilled identity instead of re-minting.
       const store = new RuntimeDurableGapStore({ now: () => 9_999 });
+      attachGapFixture(sqlite);
       store.bind(sqlite);
       store.arm();
       store.persistGap(PRE49_THREAD_ID, "age", 4, 400);
@@ -359,17 +362,17 @@ describe.skipIf(!sqliteAvailable)("runtime durable-gap migrations (48, 49)", () 
     }
   });
 
-  it("an offline import open never arms or writes the runtime evidence", () => {
+  it("an offline import open never arms or writes the runtime evidence", async () => {
     initDatabase(dbPath);
     closeDatabase();
     const backupDir = join(dir, "backup");
     mkdirSync(backupDir);
     copyFileSync(dbPath, join(backupDir, "state.sqlite"));
-    const imported = OfflineImportDatabase.open(backupDir);
+    const imported = await OfflineImportDatabase.open(backupDir, () => {});
     try {
       expect(imported.schemaVersion).toBe(LATEST_SCHEMA_VERSION);
     } finally {
-      imported.close();
+      await imported.close();
     }
     // The offline import reads schema/version only: the boot epoch row and the
     // touch set are exactly what the migrated profile left behind.

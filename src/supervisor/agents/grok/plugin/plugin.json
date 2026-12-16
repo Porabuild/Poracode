@@ -1,6 +1,6 @@
 {
   "name": "poracode-status-grok",
-  "version": "1.2.0",
+  "version": "1.2.1",
   "description": "Grok CLI lifecycle hook forwarder for Poracode thread status",
   "author": "Poracode",
   "license": "Apache-2.0"

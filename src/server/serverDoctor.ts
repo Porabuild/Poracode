@@ -4,7 +4,7 @@ import { PORACODE_REMOTE_PROTOCOL_VERSION } from "@/shared/remote/protocol";
 import { RUNTIME_BUILD_SOURCE_HASH } from "@/shared/runtimeBuildIdentity";
 import { resolvePoracodeBaseDir } from "@/shared/poracodePaths";
 import { resolveRemoteAccessBind } from "@/host/remote/config";
-import { describeMigrationRollbackPolicy } from "@/host/db/migrations";
+import { describeMigrationRollbackPolicy } from "@/host/db/databaseRegistry";
 import { readHostOwnerRecord } from "@/backend/ownership/hostOwnerLease";
 import { resolveHostRootPaths } from "@/backend/ownership/hostRootPaths";
 import { callHostControl } from "@/backend/ownership/hostControlClient";

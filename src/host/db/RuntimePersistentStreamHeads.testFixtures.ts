@@ -9,8 +9,9 @@ import {
   createClosedDatabaseTemplate,
   type ClosedDatabaseTemplate,
 } from "./migratedDatabase.testFixtures";
-import { dbUpsertProject, dbUpsertThread } from "./projectsThreads";
-import { resetRuntimeItemsWriterCache } from "./runtimeItemsWriter";
+import { dbUpsertThread } from "./threadWrites.testFixtures";
+import { dbUpsertProject } from "./projectWrites.testFixtures";
+import { resetRuntimeItemsWriterCache } from "./runtimeItemsWriter.testFixtures";
 import { resetRuntimePersistenceForTests } from "./runtimePersistenceRuntime";
 import { HEAD_CHARS } from "./runtimeStreamCap";
 import { prepareRuntimeStreamHead } from "./runtimeStreamHeadStore";

@@ -18,6 +18,8 @@ use serde_json::{Value, json};
 
 /// Prompt text that makes the fake agent request client-side capabilities.
 const CLIENT_REQUEST_MARKER: &str = "[client-requests]";
+/// Prompt text that holds the turn open until `session/cancel` arrives.
+const HANG_UNTIL_CANCEL_MARKER: &str = "[hang-until-cancel]";
 
 /// JSON-RPC ids the fake agent uses for its own mid-turn requests.
 const PERMISSION_REQUEST_ID: u64 = 1001;
@@ -100,12 +102,81 @@ fn handle_message(
                 send_result(writer, id, json!({ "sessionId": "fake-session" }))?;
             }
         }
+        "session/load" => {
+            let session_id = message
+                .get("params")
+                .and_then(|params| params.get("sessionId"))
+                .and_then(Value::as_str)
+                .unwrap_or("fake-session");
+            send_notification(
+                writer,
+                "session/update",
+                json!({
+                    "sessionId": session_id,
+                    "update": {
+                        "sessionUpdate": "agent_message_chunk",
+                        "content": { "type": "text", "text": "Replayed history" }
+                    }
+                }),
+            )?;
+            if let Some(id) = id {
+                send_result(
+                    writer,
+                    id,
+                    json!({
+                        "modes": { "currentModeId": "default" },
+                        "configOptions": []
+                    }),
+                )?;
+            }
+        }
+        "session/resume" => {
+            let session_id = message
+                .get("params")
+                .and_then(|params| params.get("sessionId"))
+                .and_then(Value::as_str)
+                .unwrap_or("fake-session");
+            if let Some(id) = id {
+                send_result(
+                    writer,
+                    id,
+                    json!({
+                        "sessionId": session_id,
+                        "modes": { "currentModeId": "default" }
+                    }),
+                )?;
+            }
+        }
+        "session/close" => {
+            if let Some(id) = id {
+                send_result(writer, id, json!({}))?;
+            }
+        }
         "session/prompt" => {
             let session_id = message
                 .get("params")
                 .and_then(|params| params.get("sessionId"))
                 .and_then(Value::as_str)
                 .unwrap_or("fake-session");
+            if prompt_contains_marker(message, HANG_UNTIL_CANCEL_MARKER) {
+                send_notification(
+                    writer,
+                    "session/update",
+                    json!({
+                        "sessionId": session_id,
+                        "update": {
+                            "sessionUpdate": "agent_message_chunk",
+                            "content": { "type": "text", "text": "Started cancellable turn" }
+                        }
+                    }),
+                )?;
+                let cancelled = wait_for_session_cancel(reader, log)?;
+                if let Some(id) = id {
+                    let stop_reason = if cancelled { "cancelled" } else { "end_turn" };
+                    send_result(writer, id, json!({ "stopReason": stop_reason }))?;
+                }
+                return Ok(());
+            }
             for update in fake_updates() {
                 send_notification(
                     writer,
@@ -131,6 +202,10 @@ fn handle_message(
 }
 
 fn prompt_requests_client(message: &Value) -> bool {
+    prompt_contains_marker(message, CLIENT_REQUEST_MARKER)
+}
+
+fn prompt_contains_marker(message: &Value, marker: &str) -> bool {
     message
         .get("params")
         .and_then(|params| params.get("prompt"))
@@ -140,9 +215,29 @@ fn prompt_requests_client(message: &Value) -> bool {
                 block
                     .get("text")
                     .and_then(Value::as_str)
-                    .is_some_and(|text| text.contains(CLIENT_REQUEST_MARKER))
+                    .is_some_and(|text| text.contains(marker))
             })
         })
+}
+
+fn wait_for_session_cancel(
+    reader: &mut impl BufRead,
+    mut log: Option<&mut File>,
+) -> Result<bool, Box<dyn std::error::Error>> {
+    while let Some(trimmed) = read_non_empty_line(reader)? {
+        if let Some(file) = log.as_deref_mut() {
+            writeln!(file, "{trimmed}")?;
+            file.flush()?;
+        }
+        let message: Value = match serde_json::from_str(&trimmed) {
+            Ok(message) => message,
+            Err(_) => continue,
+        };
+        if message.get("method").and_then(Value::as_str) == Some("session/cancel") {
+            return Ok(true);
+        }
+    }
+    Ok(false)
 }
 
 fn serve_client_requests(
@@ -240,6 +335,10 @@ fn initialize_result() -> Value {
         "protocolVersion": 1,
         "agentCapabilities": {
             "loadSession": true,
+            "sessionCapabilities": {
+                "resume": {},
+                "close": {}
+            },
             "promptCapabilities": {
                 "image": true,
                 "audio": false,

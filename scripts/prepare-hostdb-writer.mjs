@@ -24,14 +24,7 @@ export const spec = {
   repoRoot,
   cargoProfile: () => "release",
   resourcesRoot: () => join(repoRoot, "resources", "hostdb-writer"),
-  missingToolMessage: () =>
-    "Rust cargo/rustup is unavailable; the staged hostdb writer will fail closed (poracode-hostdb-writer is required for the Rust writer handoff)",
-  allowMissing: () =>
-    /^(1|true|yes)$/i.test(process.env.PORACODE_ALLOW_MISSING_HOSTDB_WRITER ?? ""),
   expectedVersion: () => EXPECTED_LATEST_SCHEMA_VERSION,
-  // A host with no target for --host-only (e.g. linux-riscv64) warns and
-  // exits 0; the Rust writer handoff then fails closed at runtime.
-  unsupportedHostArch: "warn",
   validateHello(parsed, path, expectedVersion) {
     if (
       parsed?.helper !== "poracode-hostdb-writer" ||

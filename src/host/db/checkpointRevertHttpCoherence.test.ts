@@ -1,3 +1,5 @@
+import { startNativeTestWriter } from "@/host/db/nativeWriter.testFixtures";
+import { closeAsyncDatabaseWrites } from "@/host/db/asyncWrites";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -11,13 +13,13 @@ import {
   dbClaimRemoteCommand,
   dbCompleteRemoteCommand,
   dbMarkRemoteCommandUncertain,
-} from "./remoteCommandReceipts";
+} from "./remoteCommandReceipts.testFixtures";
 import {
   dbClaimCheckpointRevertOperation,
   dbGetCheckpointRevertOperation,
   dbUpdateCheckpointRevertPhases,
-} from "./checkpointRevertOperations";
-import { mapCheckpointRevertCompletedResponse } from "@/host/remote/server/httpRouter";
+} from "@/host/db/checkpointRevert.testFixtures";
+
 import {
   remoteCommandRequestDigest,
   runRemoteCommand,
@@ -40,15 +42,18 @@ describe.skipIf(!sqliteAvailable)("checkpoint revert HTTP receipt coherence", ()
     return () => template.cleanup();
   });
 
-  beforeEach(() => {
+  beforeEach(async () => {
     if (nativeBindingEnv) {
       process.env.PORACODE_BETTER_SQLITE3_NATIVE_BINDING = nativeBindingEnv;
     }
     dir = mkdtempSync(join(tmpdir(), "poracode-checkpoint-http-coherence-"));
-    initDatabase(template.copyInto(dir));
+    const path = template.copyInto(dir);
+    initDatabase(path);
+    await startNativeTestWriter(path);
   });
 
-  afterEach(() => {
+  afterEach(async () => {
+    await closeAsyncDatabaseWrites();
     closeDatabase();
     rmSync(dir, { recursive: true, force: true });
     delete process.env.PORACODE_BETTER_SQLITE3_NATIVE_BINDING;
@@ -80,7 +85,19 @@ describe.skipIf(!sqliteAvailable)("checkpoint revert HTTP receipt coherence", ()
     dbCompleteRemoteCommand(commandId, response);
   };
 
-  it("replays the frozen outer receipt for the same explicit request with replayed:true", () => {
+  const replay = (payload: { operationKey: string; threadId: string; checkpointItemId: string }) =>
+    runRemoteCommand<{ replayed: boolean; outcome: string; numTurns: number }>({
+      commandId: "checkpoint-revert:" + payload.operationKey,
+      route: "/api/threads/thread-1/checkpoint-revert",
+      principalId: "session-1",
+      requestPayload: payload,
+      checkpointTarget: payload,
+      operation: () => {
+        throw new Error("unexpected checkpoint dispatch");
+      },
+    });
+
+  it("replays the frozen outer receipt for the same explicit request with replayed:true", async () => {
     seedCompletedInner("op-http-1");
     const cached = {
       outcome: "completed",
@@ -97,16 +114,17 @@ describe.skipIf(!sqliteAvailable)("checkpoint revert HTTP receipt coherence", ()
       cached,
     );
 
-    const replayed = mapCheckpointRevertCompletedResponse(
-      { threadId: "thread-1", checkpointItemId: "checkpoint", operationKey: "op-http-1" },
-      cached,
-    ) as typeof cached;
+    const replayed = await replay({
+      threadId: "thread-1",
+      checkpointItemId: "checkpoint",
+      operationKey: "op-http-1",
+    });
     expect(replayed.replayed).toBe(true);
     expect(replayed.outcome).toBe("completed");
     expect(replayed.numTurns).toBe(1);
   });
 
-  it("conflicts with zero side effects when the same ID targets a different checkpoint", () => {
+  it("conflicts with zero side effects when the same ID targets a different checkpoint", async () => {
     seedCompletedInner("op-http-2");
     const cached = {
       outcome: "completed",
@@ -123,17 +141,18 @@ describe.skipIf(!sqliteAvailable)("checkpoint revert HTTP receipt coherence", ()
       cached,
     );
 
-    expect(() =>
-      mapCheckpointRevertCompletedResponse(
-        { threadId: "thread-1", checkpointItemId: "other-checkpoint", operationKey: "op-http-2" },
-        cached,
-      ),
-    ).toThrow(/already used for another operation/);
+    await expect(
+      replay({
+        threadId: "thread-1",
+        checkpointItemId: "other-checkpoint",
+        operationKey: "op-http-2",
+      }),
+    ).rejects.toMatchObject({ code: "command_id_conflict" });
     // The inner frozen plan is untouched by the rejected replay.
     expect(dbGetCheckpointRevertOperation("op-http-2")?.checkpointItemId).toBe("checkpoint");
   });
 
-  it("replays a pre-upgrade outer receipt without starting a new mutation when the inner row is gone", () => {
+  it("replays a pre-upgrade outer receipt without starting a new mutation when the inner row is gone", async () => {
     // Legacy outer receipt with no inner journal row (retention-aged or
     // pre-journal): replay safely instead of reinterpreting as a new mutation.
     const cached = {
@@ -151,29 +170,12 @@ describe.skipIf(!sqliteAvailable)("checkpoint revert HTTP receipt coherence", ()
       cached,
     );
 
-    // B2: a bound retry must pass the route's journal validator; the legacy row
-    // stays unbound (never attributed to the retrying principal) and never
-    // starts a new mutation.
-    expect(
-      dbClaimRemoteCommand(
-        "checkpoint-revert:legacy-no-inner",
-        {
-          route: "/api/threads/thread-1/checkpoint-revert",
-          principalId: "session-1",
-          requestDigest: "digest-1",
-        },
-        { isLegacyCompletedResponseReplayable: () => true },
-      ),
-    ).toEqual({ state: "completed", response: cached });
-
-    const replayed = mapCheckpointRevertCompletedResponse(
-      {
-        threadId: "thread-1",
-        checkpointItemId: "checkpoint",
-        operationKey: "legacy-no-inner",
-      },
-      cached,
-    ) as typeof cached;
+    // A bound retry must leave this pre-upgrade receipt unbound.
+    const replayed = await replay({
+      threadId: "thread-1",
+      checkpointItemId: "checkpoint",
+      operationKey: "legacy-no-inner",
+    });
     expect(replayed.replayed).toBe(true);
     expect(replayed.numTurns).toBe(2);
     expect(dbGetCheckpointRevertOperation("legacy-no-inner")).toBeNull();
@@ -211,6 +213,7 @@ describe.skipIf(!sqliteAvailable)("checkpoint revert HTTP receipt coherence", ()
       route,
       principalId: "session-1",
       requestPayload: payload,
+      checkpointTarget: payload,
       operation: async (markDispatched) => {
         markDispatched();
         const claim = dbClaimCheckpointRevertOperation({
@@ -228,14 +231,14 @@ describe.skipIf(!sqliteAvailable)("checkpoint revert HTTP receipt coherence", ()
     expect(journalClaims).toEqual(["replay"]);
     expect(result).toEqual({ outcome: "completed", replayed: true });
 
-    // The outer receipt settles, so a later retry replays without touching the
-    // journal at all.
+    // The outer receipt settles, so a later retry replays without re-running the operation.
     await expect(
       runRemoteCommand({
         commandId,
         route,
         principalId: "session-1",
         requestPayload: payload,
+        checkpointTarget: payload,
         operation: () => {
           throw new Error("must not run");
         },

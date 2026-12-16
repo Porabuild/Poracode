@@ -214,6 +214,8 @@ export interface ExecutionCustodyOpenOptions {
   path: string;
   ownerGeneration: string;
   writerGeneration: string;
+  /** Native schema preparation source version; 3 may have a pending legacy data conversion. */
+  preparedFromVersion?: number;
   assertActive?: () => void;
   /** Synchronous test fault boundary; a throw before commit rolls the transaction back. */
   fault?: (point: FaultPoint) => void;

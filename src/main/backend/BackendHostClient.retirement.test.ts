@@ -1,3 +1,4 @@
+import { framedPeerPrelude } from "@/shared/ipc/transport/framedProcess.testFixtures";
 import { access, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { createServer } from "node:net";
 import { tmpdir } from "node:os";
@@ -5,6 +6,7 @@ import { join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { BackendHostClient } from "./BackendHostClient";
+import { BACKEND_HOST_FORCE_KILL_GRACE_MS } from "./backendShutdownBudget";
 
 // D5 residual regression: the initialization-failure path used to SIGTERM the
 // failed generation and then respawn, dropping the only reference to it. A
@@ -18,7 +20,9 @@ import { BackendHostClient } from "./BackendHostClient";
 // SIGKILL can end it. The first generation fails `initialize`; the next one
 // succeeds and is later disposed. Real forks only, temporary ports/PIDs that
 // belong to this test.
-const FIXTURE_SOURCE = `
+const FIXTURE_SOURCE =
+  framedPeerPrelude +
+  `
 const fs = require("node:fs");
 const net = require("node:net");
 const path = require("node:path");
@@ -45,10 +49,10 @@ const server = net.createServer();
 server.listen(0, "127.0.0.1", () => {
   fs.writeFileSync(path.join(dir, "port." + process.pid), String(server.address().port));
 });
-process.on("message", (message) => {
+channel.onMessage( (message) => {
   if (!message || typeof message !== "object") return;
   if (message.operation === "initialize" && firstGeneration) {
-    process.send({
+    channel.send({
       version: message.version,
       kind: "reply",
       replyTo: message.id,
@@ -57,7 +61,7 @@ process.on("message", (message) => {
     });
     return;
   }
-  process.send({ version: message.version, kind: "reply", replyTo: message.id, ok: true, data: null });
+  channel.send({ version: message.version, kind: "reply", replyTo: message.id, ok: true, data: null });
 });
 `;
 
@@ -209,7 +213,8 @@ describe.skipIf(process.platform === "win32")(
         // The marker proves SIGTERM was actually delivered before the fake
         // force-kill window is advanced.
         await waitForMarkerFile(join(directory, `sigterm.${failedPid}`), 10_000);
-        await vi.advanceTimersByTimeAsync(1_500);
+        const halfGraceMs = Math.floor(BACKEND_HOST_FORCE_KILL_GRACE_MS / 2);
+        await vi.advanceTimersByTimeAsync(halfGraceMs);
         expect(isAlive(failedPid)).toBe(true);
         expect(pids).toHaveLength(1);
         expect(await portIsBound(failedPort)).toBe(true);
@@ -217,7 +222,7 @@ describe.skipIf(process.platform === "win32")(
         // The rest of the production grace fires the real SIGKILL; the
         // actual-exit join and the respawn backoff still run on real I/O
         // before the successor is admitted.
-        await vi.advanceTimersByTimeAsync(1_600);
+        await vi.advanceTimersByTimeAsync(BACKEND_HOST_FORCE_KILL_GRACE_MS - halfGraceMs + 100);
         await waitForDeath(failedPid, 12_000);
         expect(await portIsBound(failedPort)).toBe(false);
         await vi.advanceTimersByTimeAsync(1_100);
@@ -237,7 +242,7 @@ describe.skipIf(process.platform === "win32")(
         void disposal.catch(() => undefined);
         await vi.advanceTimersByTimeAsync(0);
         await waitForMarkerFile(join(directory, `sigterm.${successorPid}`), 10_000);
-        await vi.advanceTimersByTimeAsync(3_100);
+        await vi.advanceTimersByTimeAsync(BACKEND_HOST_FORCE_KILL_GRACE_MS + 100);
         await awaitWithRealDeadline(disposal, "successor disposal");
         await waitForDeath(successorPid, 12_000);
         expect(await portIsBound(successorPort)).toBe(false);

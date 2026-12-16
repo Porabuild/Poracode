@@ -211,7 +211,7 @@ export async function createOrchestrationHarness(
   auth = ingress.registerThread(parent)!;
   async function dispose() {
     manager.cancelAllForThread(parent);
-    ingress.dispose();
+    await ingress.dispose();
     await drained();
     const evidenceDirectory = process.env.ORCHESTRATION_EVIDENCE_DIR;
     if (evidenceDirectory) {

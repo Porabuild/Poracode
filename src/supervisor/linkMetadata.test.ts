@@ -1,11 +1,76 @@
 import { describe, expect, it } from "vitest";
 import {
+  bindNativeLinkPreview,
   parseJiraCliOutput,
   parseLinkMetadata,
   resolveLinkMetadata,
   type LinkMetadataResolver,
   type LinkMetadataResolverKind,
 } from "./linkMetadata";
+
+describe("native public link preview transport", () => {
+  it("fetches the normalized HTTPS URL through the bound native transport", async () => {
+    const requested: string[] = [];
+    const dispose = bindNativeLinkPreview(async (url) => {
+      requested.push(url);
+      return "<html><head><title>Preview Page</title></head></html>";
+    });
+    try {
+      await expect(resolveLinkMetadata("https://example.com/path")).resolves.toEqual({
+        title: "Preview Page",
+        description: null,
+      });
+      expect(requested).toEqual(["https://example.com/path"]);
+    } finally {
+      dispose();
+    }
+  });
+
+  it("preserves local URL checks before native dispatch", async () => {
+    const requested: string[] = [];
+    const dispose = bindNativeLinkPreview(async (url) => {
+      requested.push(url);
+      return "<title>Should not fetch</title>";
+    });
+    try {
+      for (const url of [
+        "http://example.com/page",
+        "https://user:secret@example.com/page",
+        "https://example.com:8443/page",
+        "https://127.0.0.1/page",
+        "https://0x7f000001/page",
+        "https://[::1]/page",
+      ]) {
+        await expect(resolveLinkMetadata(url)).resolves.toEqual({
+          title: null,
+          description: null,
+        });
+      }
+      expect(requested).toEqual([]);
+    } finally {
+      dispose();
+    }
+  });
+
+  it("disposes only its own binding", async () => {
+    const requested: string[] = [];
+    const disposeFirst = bindNativeLinkPreview(async () => "<title>First result</title>");
+    const disposeSecond = bindNativeLinkPreview(async (url) => {
+      requested.push(url);
+      return "<title>Second result</title>";
+    });
+    disposeFirst();
+    try {
+      await expect(resolveLinkMetadata("https://example.com/page")).resolves.toEqual({
+        title: "Second result",
+        description: null,
+      });
+      expect(requested).toEqual(["https://example.com/page"]);
+    } finally {
+      disposeSecond();
+    }
+  });
+});
 
 describe("parseLinkMetadata", () => {
   it("prefers Open Graph metadata and decodes entities", () => {

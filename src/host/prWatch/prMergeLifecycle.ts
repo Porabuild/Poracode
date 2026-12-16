@@ -1,3 +1,4 @@
+import type { ActivityThread } from "@/host/db/activity";
 import {
   isThreadTurnActive,
   type GitStatusResult,
@@ -6,7 +7,6 @@ import {
   type Project,
   type ProjectLocation,
   type RemoteThreadCommand,
-  type Thread,
 } from "@/shared/contracts";
 import {
   mergedPrBasePullRemote,
@@ -23,8 +23,8 @@ const MAX_TRACKED_PR_STATES = 10_000;
 export interface PrMergeLifecycleServiceOptions {
   readonly hostId: string;
   getProject(projectId: string): Project | null;
-  getThread(threadId: string): Thread | null;
-  getThreads(): readonly Thread[];
+  getThread(threadId: string): ActivityThread | null;
+  getThreads(): readonly ActivityThread[];
   getGitSnapshot(): GitStateSnapshot;
   getSharedSettings(): Pick<SharedSettings, "autoMarkDoneOnPrMerge">;
   getGitStatus(payload: {
@@ -33,9 +33,9 @@ export interface PrMergeLifecycleServiceOptions {
   }): Promise<GitStatusResult>;
   gitPull(payload: { projectLocation: ProjectLocation; remote: string }): Promise<unknown>;
   refreshProjectAfterSync(projectId: string): Promise<void>;
-  isExperimentThread?(threadId: string): boolean;
+  isExperimentThread?(threadId: string): boolean | Promise<boolean>;
   closeThreadConfirmed(threadId: string): Promise<boolean>;
-  markThreadDoneInDb(threadId: string, doneAt: string): boolean;
+  markThreadDoneInDb(threadId: string, doneAt: string): Promise<boolean>;
   publishThreadsChanged(threadIds: readonly string[]): void;
   sendThreadCommand(command: RemoteThreadCommand): boolean;
   reportError?(error: unknown): void;
@@ -186,7 +186,7 @@ export class PrMergeLifecycleService {
     }
 
     const settledStatus = event.type === "thread-state" ? event.status : "idle";
-    this.settleThread({ ...thread, status: settledStatus });
+    this.settleThread({ ...thread, status: settledStatus }, true);
   }
 
   /** Safely sync one merged PR's base checkout, serialized per project. */
@@ -254,9 +254,9 @@ export class PrMergeLifecycleService {
     }
   }
 
-  private settleThread(thread: Thread): void {
+  private settleThread(thread: ActivityThread, observedEnd = false): void {
     if (this.disposed) return;
-    if (thread.done || thread.archived || this.isExperimentThreadSafe(thread.id)) {
+    if (thread.done || thread.archived) {
       this.pendingThreadIds.delete(thread.id);
       return;
     }
@@ -271,6 +271,19 @@ export class PrMergeLifecycleService {
     void this.track(
       (async () => {
         try {
+          if ((await this.isExperimentThreadSafe(thread.id)) || this.disposed) return;
+          const before = this.options.getThread(thread.id);
+          if (!before || before.done || before.archived || before.createdAt !== thread.createdAt)
+            return;
+          // A supervisor exit or terminal status can arrive before the
+          // queued DB write. Only trust it for the observed turn.
+          if (
+            isThreadTurnActive(before.status) &&
+            (!observedEnd || before.updatedAt !== thread.updatedAt)
+          ) {
+            this.pendingThreadIds.add(thread.id);
+            return;
+          }
           let closedConfirmed = false;
           try {
             closedConfirmed = await this.options.closeThreadConfirmed(thread.id);
@@ -279,8 +292,9 @@ export class PrMergeLifecycleService {
           }
           if (this.disposed) return;
 
+          if ((await this.isExperimentThreadSafe(thread.id)) || this.disposed) return;
           const latest = this.options.getThread(thread.id);
-          if (!latest || latest.done || latest.archived || this.isExperimentThreadSafe(latest.id)) {
+          if (!latest || latest.done || latest.archived || latest.createdAt !== thread.createdAt) {
             return;
           }
           if (!closedConfirmed && isThreadTurnActive(latest.status)) {
@@ -289,8 +303,8 @@ export class PrMergeLifecycleService {
           }
 
           const doneAt = this.options.now?.() ?? new Date().toISOString();
-          const changed = this.options.markThreadDoneInDb(latest.id, doneAt);
-          if (!changed) return;
+          const changed = await this.options.markThreadDoneInDb(latest.id, doneAt);
+          if (!changed || this.disposed) return;
 
           this.options.publishThreadsChanged([latest.id]);
           this.options.sendThreadCommand({ kind: "set-done", threadId: latest.id, done: true });
@@ -303,9 +317,9 @@ export class PrMergeLifecycleService {
     );
   }
 
-  private isExperimentThreadSafe(threadId: string): boolean {
+  private async isExperimentThreadSafe(threadId: string): Promise<boolean> {
     try {
-      return this.options.isExperimentThread?.(threadId) === true;
+      return (await this.options.isExperimentThread?.(threadId)) === true;
     } catch (error) {
       // The experiment reader fails closed on unreadable state. Without a
       // verified answer a thread must never be auto-marked done: it could be an

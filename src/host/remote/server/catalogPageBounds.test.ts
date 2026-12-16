@@ -9,11 +9,12 @@ import {
   serializedWireByteLength,
 } from "@/shared/remote/catalogReadContract";
 import { closeDatabase, getSqlite, initDatabase } from "@/host/db/connection";
-import { dbUpsertProject, dbUpsertThread } from "@/host/db/projectsThreads";
+import { dbUpsertThread } from "@/host/db/threadWrites.testFixtures";
+import { dbUpsertProject } from "@/host/db/projectWrites.testFixtures";
 import { nativeBindingEnv, sqliteAvailable } from "@/host/db/runtimeItems.testFixtures";
 import type { RemoteServerContext } from "./context";
 import { CatalogItemTooLargeError } from "./catalogPageBudget";
-import { buildCatalogThreadListPage } from "./catalogPageBuilders";
+import { buildCatalogThreadListPage } from "./catalogPageBuilders.testFixtures";
 import { parseCatalogReadNegotiation } from "./catalogPages";
 
 /**

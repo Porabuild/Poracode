@@ -2,40 +2,30 @@ import { z } from "zod";
 import { catalogItemTooLargeBodySchema } from "@/shared/remote/catalogReadContract";
 import { historyItemTooLargeBodySchema } from "@/shared/remote/historyReadContract";
 import { legacyReadTooLargeBodySchema } from "@/shared/remote/legacyReadContract";
-import {
-  IMAGE_PREVIEW_MAX_ENTRIES,
-  IMAGE_PREVIEW_MAX_BYTES,
-  IMAGE_PREVIEW_MAX_ENTRY_BYTES,
-} from "../remote/server/imagePreview";
+import { IMAGE_PREVIEW_MAX_ENTRY_BYTES } from "../remote/server/imagePreview";
 
-import { DATABASE_READ_WORKER_PROTOCOL_VERSION } from "./databaseReadVersion";
-export { DATABASE_READ_WORKER_PROTOCOL_VERSION } from "./databaseReadVersion";
-
-export const databaseImagePreviewSchema = z
-  .strictObject({
-    key: z.string().min(1).max(IMAGE_PREVIEW_MAX_ENTRY_BYTES),
-    preview: z
-      .string()
-      .min(1)
-      .max(IMAGE_PREVIEW_MAX_ENTRY_BYTES)
-      .regex(/^data:image\//i),
-  })
-  .refine(
-    (entry) =>
-      Buffer.byteLength(entry.key, "utf8") <= IMAGE_PREVIEW_MAX_ENTRY_BYTES &&
-      Buffer.byteLength(entry.preview, "utf8") <= IMAGE_PREVIEW_MAX_ENTRY_BYTES,
-  );
-export const databaseImagePreviewSnapshotSchema = z
-  .array(databaseImagePreviewSchema)
-  .max(IMAGE_PREVIEW_MAX_ENTRIES)
-  .refine(
-    (entries) =>
-      entries.reduce(
-        (sum, entry) =>
-          sum + Buffer.byteLength(entry.key, "utf8") + Buffer.byteLength(entry.preview, "utf8"),
-        0,
-      ) <= IMAGE_PREVIEW_MAX_BYTES,
-  );
+const nativeImagePath = z.array(z.union([z.string(), z.number().int().nonnegative()]));
+const nativeImage = z.object({
+  path: nativeImagePath,
+  hash: z.string().regex(/^[0-9a-f]{64}$/),
+  bytes: z.number().int().positive(),
+});
+export const nativeVerifiedImagesSchema = z.array(
+  nativeImage.extend({
+    mime: z.string().min(1),
+    width: z.number().int().positive().optional(),
+    height: z.number().int().positive().optional(),
+  }),
+);
+export const nativePreviewRequestsSchema = z
+  .array(
+    nativeImage.extend({
+      key: z.string().min(1).max(IMAGE_PREVIEW_MAX_ENTRY_BYTES),
+      threadId: z.string().min(1),
+      itemId: z.string().min(1),
+    }),
+  )
+  .max(32);
 
 export class DatabaseReadUnavailableError extends Error {
   readonly retryAfterMs = 250;
@@ -46,7 +36,7 @@ export class DatabaseReadUnavailableError extends Error {
 }
 
 const errorMessage = z.string().max(8192);
-const failureSchema = z.discriminatedUnion("kind", [
+export const databaseReadFailureSchema = z.discriminatedUnion("kind", [
   z.strictObject({ kind: z.literal("legacy-too-large"), body: legacyReadTooLargeBodySchema }),
   z.strictObject({ kind: z.literal("history-too-large"), body: historyItemTooLargeBodySchema }),
   z.strictObject({ kind: z.literal("catalog-too-large"), body: catalogItemTooLargeBodySchema }),
@@ -70,13 +60,4 @@ const failureSchema = z.discriminatedUnion("kind", [
     code: z.string().optional(),
   }),
 ]);
-export type DatabaseReadFailure = z.infer<typeof failureSchema>;
-
-const version = z.literal(DATABASE_READ_WORKER_PROTOCOL_VERSION);
-const requestId = z.number().int().positive();
-export const databaseReadWorkerMessageSchema = z.discriminatedUnion("kind", [
-  z.strictObject({ version, kind: z.literal("ready") }),
-  z.strictObject({ version, kind: z.literal("image-preview"), entry: databaseImagePreviewSchema }),
-  z.strictObject({ version, kind: z.literal("result"), id: requestId, value: z.unknown() }),
-  z.strictObject({ version, kind: z.literal("error"), id: requestId, error: failureSchema }),
-]);
+export type DatabaseReadFailure = z.infer<typeof databaseReadFailureSchema>;

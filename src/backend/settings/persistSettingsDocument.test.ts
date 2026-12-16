@@ -1,82 +1,81 @@
-import { mkdtemp, readFile, readdir, rm, writeFile } from "node:fs/promises";
-import { tmpdir } from "node:os";
-import { dirname, join } from "node:path";
 import { expect, it, vi } from "vitest";
-import { persistSettingsDocument } from "./persistSettingsDocument";
+import {
+  persistSettingsDocument,
+  type SettingsPersistenceOptions,
+} from "./persistSettingsDocument";
 
-it("skips unsupported directory fsync on Windows after committing the file", async () => {
-  const directory = await mkdtemp(join(tmpdir(), "poracode-settings-fsync-win32-"));
-  const path = join(directory, "settings.json");
-  const syncDirectory = vi.fn<(path: string) => Promise<void>>(async () => {});
+it("publishes a committed native replacement before reporting directory-sync failure", async () => {
+  const failure = "directory fsync unavailable";
+  const managedReplace = vi.fn<SettingsPersistenceOptions["managedReplace"]>(async () => ({
+    ok: true as const,
+    directorySyncError: failure,
+  }));
   const committed = vi.fn<() => void>();
   const reportError = vi.fn<(error: unknown) => void>();
-  try {
-    await persistSettingsDocument(path, '{"version":1}\n', {
-      assertActive() {},
-      committed,
-      platform: "win32",
-      reportError,
-      syncDirectory,
-    });
-    expect(await readFile(path, "utf8")).toBe('{"version":1}\n');
-    expect(committed).toHaveBeenCalledOnce();
-    expect(syncDirectory).not.toHaveBeenCalled();
-    expect(reportError).not.toHaveBeenCalled();
-  } finally {
-    await rm(directory, { recursive: true, force: true });
-  }
-});
-
-it("attempts directory fsync on other platforms and reports genuine failures", async () => {
-  const directory = await mkdtemp(join(tmpdir(), "poracode-settings-fsync-posix-"));
-  const path = join(directory, "settings.json");
-  const failure = new Error("directory fsync failed");
-  const syncDirectory = vi.fn<(path: string) => Promise<void>>(async () => {
-    throw failure;
+  await persistSettingsDocument("/managed/settings.json", '{"version":1}\n', {
+    assertActive() {},
+    expectedContents: null,
+    managedReplace,
+    committed,
+    reportError,
   });
-  const committed = vi.fn<() => void>();
-  const reportError = vi.fn<(error: unknown) => void>();
-  try {
-    await persistSettingsDocument(path, '{"version":1}\n', {
-      assertActive() {},
-      committed,
-      platform: "linux",
-      reportError,
-      syncDirectory,
-    });
-    expect(await readFile(path, "utf8")).toBe('{"version":1}\n');
-    expect(committed).toHaveBeenCalledOnce();
-    expect(syncDirectory).toHaveBeenCalledExactlyOnceWith(dirname(path));
-    expect(reportError).toHaveBeenCalledExactlyOnceWith(failure);
-  } finally {
-    await rm(directory, { recursive: true, force: true });
-  }
+  expect(managedReplace).toHaveBeenCalledExactlyOnceWith(null, '{"version":1}\n');
+  expect(committed).toHaveBeenCalledOnce();
+  expect(reportError).toHaveBeenCalledOnce();
+  expect(String(reportError.mock.calls[0]?.[0])).toContain(failure);
 });
 
-it("keeps the old file and leaves no temp file when deactivated after the temp write", async () => {
-  const directory = await mkdtemp(join(tmpdir(), "poracode-settings-deactivated-"));
-  const path = join(directory, "settings.json");
-  const failure = new Error("settings owner deactivated");
-  let calls = 0;
+it("delegates managed atomic replacement with its exact baseline and publishes only after success", async () => {
+  const assertActive = vi.fn<() => void | Promise<void>>();
+  const managedReplace = vi.fn<SettingsPersistenceOptions["managedReplace"]>(async () => ({
+    ok: true as const,
+  }));
   const committed = vi.fn<() => void>();
-  const reportError = vi.fn<(error: unknown) => void>();
-  try {
-    await writeFile(path, '{"version":0}\n', "utf8");
-    await expect(
-      persistSettingsDocument(path, '{"version":1}\n', {
-        assertActive() {
-          calls += 1;
-          if (calls === 3) throw failure;
-        },
-        committed,
-        reportError,
-      }),
-    ).rejects.toBe(failure);
-    expect(await readFile(path, "utf8")).toBe('{"version":0}\n');
-    expect(committed).not.toHaveBeenCalled();
-    expect(await readdir(directory)).toEqual(["settings.json"]);
-    expect(reportError).not.toHaveBeenCalled();
-  } finally {
-    await rm(directory, { recursive: true, force: true });
-  }
+  await persistSettingsDocument("/managed/settings.json", '{"version":2}\n', {
+    assertActive,
+    expectedContents: '{"version":1}\n',
+    managedReplace,
+    committed,
+  });
+  expect(assertActive).toHaveBeenCalledOnce();
+  expect(managedReplace).toHaveBeenCalledExactlyOnceWith('{"version":1}\n', '{"version":2}\n');
+  expect(committed).toHaveBeenCalledOnce();
+});
+
+it("does not publish a managed baseline conflict or rewrite through a local fallback", async () => {
+  const managedReplace = vi.fn<SettingsPersistenceOptions["managedReplace"]>(async () => ({
+    ok: false as const,
+    reason: "baseline_mismatch" as const,
+  }));
+  const committed = vi.fn<() => void>();
+  await expect(
+    persistSettingsDocument("/managed/settings.json", '{"version":2}\n', {
+      assertActive() {},
+      expectedContents: null,
+      managedReplace,
+      committed,
+    }),
+  ).rejects.toMatchObject({ name: "SettingsDocumentError", kind: "corrupt" });
+  expect(committed).not.toHaveBeenCalled();
+  expect(managedReplace).toHaveBeenCalledOnce();
+});
+
+it("checks the lease before asking native hostd to replace the document", async () => {
+  const failure = new Error("settings owner deactivated");
+  const managedReplace = vi.fn<SettingsPersistenceOptions["managedReplace"]>(async () => ({
+    ok: true as const,
+  }));
+  const committed = vi.fn<() => void>();
+  await expect(
+    persistSettingsDocument("/managed/settings.json", '{"version":1}\n', {
+      assertActive() {
+        throw failure;
+      },
+      expectedContents: '{"version":0}\n',
+      managedReplace,
+      committed,
+    }),
+  ).rejects.toBe(failure);
+  expect(managedReplace).not.toHaveBeenCalled();
+  expect(committed).not.toHaveBeenCalled();
 });

@@ -2,14 +2,22 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { closeDatabase, dbUpsertProject, dbUpsertThread, initDatabase } from "@/host/db";
+import { initDatabase } from "@/host/db/connection";
+import { closeDatabase } from "@/host/db";
+import { dbUpsertThread } from "@/host/db/threadWrites.testFixtures";
+import { dbUpsertProject } from "@/host/db/projectWrites.testFixtures";
+import { startManagedDatabase, closeAsyncDatabaseWrites } from "@/host/db/asyncWrites";
+import { resolveHostDbWriterBinary } from "@/host/db/rustWriter";
 import { dbGetThreadRuntimeItems, dbReplaceThreadRuntimeSnapshot } from "@/host/db/runtimeItems";
 import { nativeBindingEnv, sqliteAvailable, testThread } from "@/host/db/runtimeItems.testFixtures";
 import {
   REMOTE_PROTOCOL_VERSION_HEADER,
   REMOTE_PROTOCOL_VERSION_HEADER_VALUE,
 } from "@/shared/remote";
-import { RemoteAccessServer, type RemoteAccessServerOptions } from "./RemoteAccessServer";
+import {
+  RemoteAccessServer,
+  type RemoteAccessServerOptions,
+} from "./RemoteAccessServer.testFixtures";
 
 describe.skipIf(!sqliteAvailable)("thread transfer routes", () => {
   let dir: string;
@@ -18,7 +26,9 @@ describe.skipIf(!sqliteAvailable)("thread transfer routes", () => {
   beforeEach(async () => {
     if (nativeBindingEnv) process.env.PORACODE_BETTER_SQLITE3_NATIVE_BINDING = nativeBindingEnv;
     dir = mkdtempSync(join(tmpdir(), "poracode-transfer-routes-"));
-    initDatabase(join(dir, "state.sqlite"));
+    const path = join(dir, "state.sqlite");
+    initDatabase(path);
+    await startManagedDatabase(path, resolveHostDbWriterBinary(), ["--serve", "--database", path]);
     for (const id of ["project-1", "project-2"]) {
       dbUpsertProject(
         {
@@ -58,6 +68,7 @@ describe.skipIf(!sqliteAvailable)("thread transfer routes", () => {
 
   afterEach(async () => {
     await Promise.all(servers.splice(0).map((server) => server.dispose()));
+    await closeAsyncDatabaseWrites();
     closeDatabase();
     rmSync(dir, { recursive: true, force: true });
     delete process.env.PORACODE_BETTER_SQLITE3_NATIVE_BINDING;
@@ -90,7 +101,7 @@ describe.skipIf(!sqliteAvailable)("thread transfer routes", () => {
     });
     servers.push(server);
     const info = await server.start();
-    const pairingUrl = server.issueIndependentPairingUrl("Transfer fixture", { preset });
+    const pairingUrl = await server.issueIndependentPairingUrl("Transfer fixture", { preset });
     const credential = new URLSearchParams(new URL(pairingUrl).hash.slice(1)).get("token");
     const tokenResponse = await fetch(new URL("/oauth/token", info.httpBaseUrl), {
       method: "POST",

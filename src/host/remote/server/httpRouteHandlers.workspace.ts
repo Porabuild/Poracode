@@ -24,7 +24,7 @@ import {
   scheduleRunInboxQuerySchema,
 } from "@/shared/contracts";
 import { msg } from "@/shared/messages";
-import { dbGetProject } from "@/host/db";
+import { readDatabaseAsync } from "@/host/db/asyncReads";
 import { redactMcpServer } from "@/host/mcpSettings";
 import { parseBearerAuthorizationHeader, RemoteHttpError } from "../auth";
 import { FORWARD_ORIGIN_UNAVAILABLE } from "../portForward/forwardOriginIdentity";
@@ -41,11 +41,7 @@ import {
 } from "./httpRouteHandlers.shared";
 import type { RemoteServerContext } from "./context";
 import { commandOutcomeUncertainAfterEffect, runRemoteCommand } from "./remoteCommandIdempotency";
-import {
-  IMAGE_TICKET_QUERY_PARAM,
-  imageTicketRequestBodySchema,
-  imageTickets,
-} from "./imageTickets";
+import { imageTicketRequestBodySchema } from "@/shared/remote/contract/routeSchemas";
 import {
   parseImageRefPath,
   resolveImageRefAfterFence,
@@ -170,12 +166,10 @@ export const WORKSPACE_ROUTE_HANDLERS: Pick<HttpRouteHandlerTable, WorkspaceRout
       throw new RemoteHttpError("invalid_media_ticket", "A media ticket is required.", 401);
     }
     const { ticket } = mediaTicketQuerySchema.parse({ ticket: url.searchParams.get("ticket") });
-    const lease = ctx.principalAdmission.tryAdmitWork(
-      fileMediaGrants(ctx.auth).read(ticket).sessionId,
-      "bulk",
-    );
+    const admitted = await fileMediaGrants(ctx.auth).read(ticket);
+    const lease = ctx.principalAdmission.tryAdmitWork(admitted.sessionId, "bulk");
     try {
-      await writeFileMedia(ctx, req, res, ticket);
+      await writeFileMedia(ctx, req, res, ticket, admitted);
     } finally {
       lease.release();
     }
@@ -231,26 +225,27 @@ export const WORKSPACE_ROUTE_HANDLERS: Pick<HttpRouteHandlerTable, WorkspaceRout
       ? req.headers.authorization[0]
       : req.headers.authorization;
     const bearerToken = parseBearerAuthorizationHeader(header);
-    const imageTicket = url.searchParams.get(IMAGE_TICKET_QUERY_PARAM);
+    const imageTicket = url.searchParams.get("ticket");
     const imagePath = url.searchParams.get("path");
     if (bearerToken) {
       ctx.auth.authenticateBearerToken(bearerToken, ["session:read"]);
     } else if (imageTicket) {
-      imageTickets.consume(imageTicket, imagePath ?? "");
+      await ctx.auth.consumeImageTicket(imageTicket, imagePath ?? "");
     } else {
       throw new RemoteHttpError("missing_access_token", "Missing access token.", 401);
     }
     await writeLocalImageFile(res, imagePath, url.searchParams.get("variant"), req);
   },
 
-  "local-image-ticket": async ({ req, res, session }) => {
+  "local-image-ticket": async ({ ctx, req, res, session }) => {
     // Mints a short-lived, one-time, path-scoped ticket for
     // `GET /api/files/image` (B5b): <img> consumers cannot send an
     // Authorization header, and a long-lived bearer token in the query string
     // leaks into proxy/relay access logs — the ticket expires in 30 seconds,
     // works for exactly one request, and serves exactly the minted path.
     const body = imageTicketRequestBodySchema.parse(await readJsonBody(req));
-    writeJson(res, 200, imageTickets.issue(body.path, Date.now(), session?.sessionId));
+    if (!session) throw new RemoteHttpError("missing_access_token", "Missing access session.", 401);
+    writeJson(res, 200, await ctx.auth.issueImageTicket(session.sessionId, body.path));
   },
 
   "runtime-image": async ({ ctx, req, res, url, params }) => {
@@ -267,12 +262,12 @@ export const WORKSPACE_ROUTE_HANDLERS: Pick<HttpRouteHandlerTable, WorkspaceRout
       ? req.headers.authorization[0]
       : req.headers.authorization;
     const bearerToken = parseBearerAuthorizationHeader(header);
-    const imageTicket = url.searchParams.get(IMAGE_TICKET_QUERY_PARAM);
+    const imageTicket = url.searchParams.get("ticket");
     const rawPath = url.searchParams.get("path");
     if (bearerToken) {
       ctx.auth.authenticateBearerToken(bearerToken, ["session:read"]);
     } else if (imageTicket) {
-      imageTickets.consume(imageTicket, rawPath ?? "");
+      await ctx.auth.consumeImageTicket(imageTicket, rawPath ?? "");
     } else {
       throw new RemoteHttpError("missing_access_token", "Missing access token.", 401);
     }
@@ -381,14 +376,14 @@ export const WORKSPACE_ROUTE_HANDLERS: Pick<HttpRouteHandlerTable, WorkspaceRout
 
   "schedules-read": async ({ ctx, req, res }) => {
     await writeCompressedJsonResponse(req, res, 200, {
-      schedules: ctx.requireSchedulesGateway().list(),
+      schedules: await ctx.requireSchedulesGateway().list(),
     });
   },
 
   "schedule-runs-read": async ({ ctx, req, res, url }) => {
     const { id } = scheduledTaskIdPayloadSchema.parse({ id: url.searchParams.get("id") });
     await writeCompressedJsonResponse(req, res, 200, {
-      runs: ctx.requireSchedulesGateway().runs(id),
+      runs: await ctx.requireSchedulesGateway().runs(id),
     });
   },
 
@@ -397,7 +392,8 @@ export const WORKSPACE_ROUTE_HANDLERS: Pick<HttpRouteHandlerTable, WorkspaceRout
     const schedules = ctx.requireSchedulesGateway();
     if (command.kind === "delete") {
       schedules.delete(command.id);
-      await writeCompressedJsonResponse(req, res, 200, { schedules: schedules.list() });
+      await schedules.pending?.(command.id);
+      await writeCompressedJsonResponse(req, res, 200, { schedules: await schedules.list() });
       return;
     }
     const schedule =
@@ -406,7 +402,11 @@ export const WORKSPACE_ROUTE_HANDLERS: Pick<HttpRouteHandlerTable, WorkspaceRout
         : command.kind === "update"
           ? schedules.update(command.id, command.task)
           : schedules.runNow(command.id);
-    await writeCompressedJsonResponse(req, res, 200, { schedule, schedules: schedules.list() });
+    await schedules.pending?.(schedule.id);
+    await writeCompressedJsonResponse(req, res, 200, {
+      schedule,
+      schedules: await schedules.list(),
+    });
   },
 
   "automations-snapshot": async ({ ctx, req, res, url }) => {
@@ -417,7 +417,7 @@ export const WORKSPACE_ROUTE_HANDLERS: Pick<HttpRouteHandlerTable, WorkspaceRout
         "Automation results are unavailable on this host.",
         503,
       );
-    await writeCompressedJsonResponse(req, res, 200, schedules.snapshot(inboxQuery(url)));
+    await writeCompressedJsonResponse(req, res, 200, await schedules.snapshot(inboxQuery(url)));
   },
   "schedule-run-inbox": async ({ ctx, req, res, url }) => {
     const schedules = ctx.requireSchedulesGateway();
@@ -427,7 +427,9 @@ export const WORKSPACE_ROUTE_HANDLERS: Pick<HttpRouteHandlerTable, WorkspaceRout
         "Automation results are unavailable on this host.",
         503,
       );
-    await writeCompressedJsonResponse(req, res, 200, { runs: schedules.inbox(inboxQuery(url)) });
+    await writeCompressedJsonResponse(req, res, 200, {
+      runs: await schedules.inbox(inboxQuery(url)),
+    });
   },
   "schedule-run-command": async ({ ctx, req, res }) => {
     const schedules = ctx.requireSchedulesGateway();
@@ -447,7 +449,7 @@ export const WORKSPACE_ROUTE_HANDLERS: Pick<HttpRouteHandlerTable, WorkspaceRout
           "Run state updates are unavailable on this host.",
           503,
         );
-      writeJson(res, 200, { run: schedules.updateRunState(command.payload) });
+      writeJson(res, 200, { run: await schedules.updateRunState(command.payload) });
     }
   },
 
@@ -469,13 +471,13 @@ export const WORKSPACE_ROUTE_HANDLERS: Pick<HttpRouteHandlerTable, WorkspaceRout
 
   "pr-watch-agent-sync": async ({ ctx, req, res }) => {
     const agent = prWatchAgentSyncSchema.parse(await readJsonBody(req));
-    ctx.requirePrWatchesGateway().syncAgent(agent);
+    await ctx.requirePrWatchesGateway().syncAgent(agent);
     writeJson(res, 200, { ok: true });
   },
 
   "pr-watch-upsert": async ({ ctx, req, res }) => {
     const input = prWatchInputSchema.parse(await readJsonBody(req));
-    writeJson(res, 200, { watch: ctx.requirePrWatchesGateway().upsert(input) });
+    writeJson(res, 200, { watch: await ctx.requirePrWatchesGateway().upsert(input) });
   },
   "pr-watch-scoped-upsert": async ({ ctx, req, res }) => {
     const input = forgePrWatchInputSchema.parse(await readJsonBody(req));
@@ -491,7 +493,7 @@ export const WORKSPACE_ROUTE_HANDLERS: Pick<HttpRouteHandlerTable, WorkspaceRout
 
   "pr-watch-delete": async ({ ctx, req, res }) => {
     const key = prWatchKeySchema.parse(await readJsonBody(req));
-    ctx.requirePrWatchesGateway().delete(key.projectId, key.prNumber);
+    await ctx.requirePrWatchesGateway().delete(key.projectId, key.prNumber);
     writeJson(res, 200, { ok: true });
   },
 
@@ -686,9 +688,9 @@ export const WORKSPACE_ROUTE_HANDLERS: Pick<HttpRouteHandlerTable, WorkspaceRout
     writeJson(res, 200, outcome.response);
   },
 
-  "project-settings": ({ res, params }) => {
+  "project-settings": async ({ res, params }) => {
     const projectSettingsId = requirePathParam(params, "projectId");
-    const project = dbGetProject(projectSettingsId);
+    const project = await readDatabaseAsync("project", [projectSettingsId]);
     if (!project) {
       throw new RemoteHttpError("project_not_found", msg("remote.project.notFound"), 404);
     }
@@ -721,7 +723,7 @@ export const WORKSPACE_ROUTE_HANDLERS: Pick<HttpRouteHandlerTable, WorkspaceRout
         409,
       );
     }
-    ctx.requirePushRegistrations().upsert(registration);
+    await ctx.requirePushRegistrations().upsert(registration);
     writeJson(res, 200, {
       ok: true,
       ...(registration.routing ? { routing: { version: registration.routing.version } } : {}),
@@ -737,7 +739,7 @@ export const WORKSPACE_ROUTE_HANDLERS: Pick<HttpRouteHandlerTable, WorkspaceRout
         409,
       );
     }
-    ctx.requirePushRegistrations().remove(deviceId, routing);
+    await ctx.requirePushRegistrations().remove(deviceId, routing);
     writeJson(res, 200, { ok: true });
   },
 };

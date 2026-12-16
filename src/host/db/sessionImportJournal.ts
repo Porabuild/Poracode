@@ -1,53 +1,74 @@
-import type Database from "better-sqlite3";
-import { getSqlite } from "./connection";
+import { z } from "zod";
+import type { Thread } from "@/shared/contracts";
+import { threadSchema } from "@/shared/contracts/thread";
+import { requestCatalogWrite, writeCatalog } from "./catalogIntents";
+import { notifyThreadsDeleted } from "./deletedThreadNotifications";
+import { bindNativeStorage } from "./nativeStorage";
+import { notifyProjectThreadDataChanged } from "./projectThreadChanges";
+import { dbDiscardThreadRuntimeWrites } from "./runtimeItems";
+import { forgetRuntimeThreadDurableGap } from "./runtimePersistenceRuntime";
 
-// Use a versioned app_state namespace. Completed imports from older builds
-// have no journal entry. Read-only and validate-only opens leave it alone.
-const PENDING_SESSION_IMPORT_PREFIX = "host-session-import-pending:v1:";
-
-export function markSessionImportPending(threadId: string, createdAt: string): void {
-  getSqlite()
-    .prepare("INSERT INTO app_state (key, value) VALUES (?, ?)")
-    .run(PENDING_SESSION_IMPORT_PREFIX + threadId, createdAt);
-}
-
-export function clearPendingSessionImport(threadId: string): void {
-  getSqlite()
-    .prepare("DELETE FROM app_state WHERE key = ?")
-    .run(PENDING_SESSION_IMPORT_PREFIX + threadId);
-}
-
-export function isSessionImportPending(threadId: string): boolean {
-  return (
-    getSqlite()
-      .prepare("SELECT 1 FROM app_state WHERE key = ?")
-      .get(PENDING_SESSION_IMPORT_PREFIX + threadId) !== undefined
-  );
-}
-
-/** A new writer can discard only provisional rows made by an interrupted import. */
-export function recoverInterruptedSessionImports(sqlite: InstanceType<typeof Database>): void {
-  sqlite
-    .transaction(() => {
-      const rows = sqlite
-        .prepare("SELECT key, value FROM app_state WHERE key GLOB ?")
-        .all(PENDING_SESSION_IMPORT_PREFIX + "*") as { key: string; value: string }[];
-      if (rows.length === 0) return;
-      const discard = sqlite.prepare(`
-      DELETE FROM threads
-      WHERE id = ? AND created_at = ?
-        AND CASE WHEN json_valid(config) THEN json_extract(config, '$.importedFrom.importedAt') END = ?
-        AND NOT EXISTS (
-          SELECT 1 FROM thread_runtime_items
-          WHERE thread_id = threads.id AND item_id NOT GLOB 'import-*'
-        )
-    `);
-      const clear = sqlite.prepare("DELETE FROM app_state WHERE key = ?");
-      for (const { key, value } of rows) {
-        const threadId = key.slice(PENDING_SESSION_IMPORT_PREFIX.length);
-        discard.run(threadId, value, value);
-        clear.run(key);
-      }
+export async function inspectSessionImport(
+  input: Pick<
+    import("@/shared/contracts/sessionImport").AppSessionImportInput,
+    "projectId" | "agentKind" | "path" | "providerSessionId"
+  >,
+  threadId?: string,
+) {
+  const { projectId, agentKind, path, providerSessionId } = input;
+  return z
+    .strictObject({
+      projectExists: z.boolean(),
+      threadExists: z.boolean(),
+      existing: z
+        .strictObject({ id: z.string().min(1), projectId: z.string().min(1), pending: z.boolean() })
+        .nullable(),
     })
-    .immediate();
+    .parse(
+      await bindNativeStorage().request("inspect_session_import", {
+        projectId,
+        agentKind,
+        path,
+        providerSessionId,
+        threadId,
+      }),
+    );
+}
+
+/** The marker and provisional row are inserted together. Keep completion
+ * bound to this writer and incarnation across the transcript replay. */
+export async function beginSessionImport(thread: Thread) {
+  const storage = bindNativeStorage();
+  storage.assertOwner();
+  const { owner } = await writeCatalog(
+    "catalog_save_thread",
+    { kind: "import", thread, expected: null, sortOrder: -Date.now() },
+    z.strictObject({
+      owner: z.string().regex(/^[0-9a-f]{32}$/),
+      thread: threadSchema.refine(
+        (row) =>
+          row.id === thread.id &&
+          row.projectId === thread.projectId &&
+          row.createdAt === thread.createdAt,
+      ),
+    }),
+    () => true,
+  );
+  storage.assertOwner();
+  return async function settle(action: "complete" | "abort") {
+    storage.assertOwner();
+    const { deleted } = await requestCatalogWrite(
+      "settle_session_import",
+      { threadId: thread.id, owner, action },
+      z
+        .strictObject({ deleted: z.boolean() })
+        .refine((result) => action === "abort" || !result.deleted),
+    );
+    if (deleted) {
+      notifyThreadsDeleted([thread.id]);
+      dbDiscardThreadRuntimeWrites(thread.id);
+      forgetRuntimeThreadDurableGap(thread.id);
+      notifyProjectThreadDataChanged();
+    }
+  };
 }

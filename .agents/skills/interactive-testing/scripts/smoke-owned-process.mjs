@@ -20,17 +20,17 @@ export async function stopOwnedProcesses(children, options) {
 }
 
 /** Stop only this live ChildProcess's detached group, and join descendants after its leader exits. */
-export function stopOwnedProcess(child, { graceMs = 5_000 } = {}) {
+export function stopOwnedProcess(child, { graceMs = 5_000, appProcess } = {}) {
   if (!child?.pid) return Promise.resolve();
   let pending = pendingStops.get(child);
   if (!pending) {
-    pending = stop(child, graceMs);
+    pending = stop(child, graceMs, child === appProcess);
     pendingStops.set(child, pending);
   }
   return pending;
 }
 
-async function stop(child, graceMs) {
+async function stop(child, graceMs, isApp) {
   if (process.platform === "win32") {
     // Never reuse a dead ChildProcess's numeric PID as authorization for taskkill.
     if (hasExited(child)) return;
@@ -67,6 +67,14 @@ async function stop(child, graceMs) {
     }
     known = new Set(members.map(identity));
     return members;
+  }
+  // Electron saves shell state and retires providers before releasing the
+  // database lease. A group interrupt races those writes with backend exit.
+  // Allow the desktop's 10 s quit budget before escalating to its verified group.
+  if (isApp && !hasExited(child)) {
+    child.kill("SIGINT");
+    const deadline = Date.now() + 12_000;
+    while (!hasExited(child) && Date.now() < deadline) await delay(25);
   }
   for (const signal of ["SIGINT", "SIGTERM", "SIGKILL"]) {
     if (remaining().length === 0) return;

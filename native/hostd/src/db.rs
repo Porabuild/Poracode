@@ -14,7 +14,6 @@ use std::sync::Mutex;
 
 use rusqlite::Connection;
 use serde_json::{Map, Value, json};
-use sha2::{Digest, Sha256};
 
 use poracode_hostdb_writer::migrations::transforms::sqlite_value_to_json;
 use poracode_hostdb_writer::writer::{OpError, execute_op};
@@ -64,6 +63,7 @@ pub enum SingleHistoryItem {
 /// The embedded host database: one migrated SQLite connection behind a mutex.
 pub struct EmbeddedDb {
     conn: Mutex<Connection>,
+    profile: Mutex<poracode_hostdb_writer::reader::profile::Rollups>,
 }
 
 impl EmbeddedDb {
@@ -72,6 +72,7 @@ impl EmbeddedDb {
         let conn = poracode_hostdb_writer::migrations::open_and_migrate(path)?;
         Ok(EmbeddedDb {
             conn: Mutex::new(conn),
+            profile: Mutex::default(),
         })
     }
 
@@ -92,6 +93,13 @@ impl EmbeddedDb {
     /// connection.
     pub fn execute_op(&self, op: &str, params: &Value) -> Result<Value, OpError> {
         let conn = self.lock();
+        if matches!(op, "read_profile_core_rollup" | "read_profile_token_rollup") {
+            return self
+                .profile
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner())
+                .read(&conn, op, params);
+        }
         execute_op(&conn, op, params)
     }
 
@@ -340,7 +348,7 @@ impl EmbeddedDb {
         if !project_row_exists_locked(&conn, project_id)? {
             return Ok(ProjectNotesSave::ProjectMissing);
         }
-        let current = project_notes_locked(&conn, project_id);
+        let current = project_notes_locked(&conn, project_id)?;
         let current_revision = current.get("revision").cloned().unwrap_or(Value::Null);
         if let Some(base) = &caller_base
             && *base != current_revision
@@ -406,7 +414,7 @@ impl EmbeddedDb {
             }
             Err(error) => return Err(error.message),
         }
-        let notes = project_notes_locked(&conn, project_id);
+        let notes = project_notes_locked(&conn, project_id)?;
         events.publish(json!({
             "type": "project-notes-updated",
             "kind": "project-notes-updated",
@@ -589,7 +597,7 @@ impl EmbeddedDb {
     }
 
     /// Update one thread's metadata through the writer's
-    /// `update_thread_metadata` op, then publish `thread-metadata-updated`
+    /// `catalog_thread_patch` op, then publish `thread-metadata-updated`
     /// with the stored row. `None` when the thread row is absent.
     pub fn update_thread_metadata(
         &self,
@@ -601,15 +609,15 @@ impl EmbeddedDb {
             return Err("thread id must be a non-empty string".to_owned());
         }
         let conn = self.lock();
-        if thread_row_locked(&conn, thread_id)?.is_none() {
-            return Ok(None);
-        }
-        execute_op(
+        let changed = execute_op(
             &conn,
-            "update_thread_metadata",
+            "catalog_thread_patch",
             &json!({ "threadId": thread_id, "update": update }),
         )
         .map_err(|error| error.message)?;
+        if changed == false {
+            return Ok(None);
+        }
         let stored = thread_row_locked(&conn, thread_id)?;
         if let Some(row) = &stored {
             events.publish(json!({
@@ -701,7 +709,7 @@ impl EmbeddedDb {
         if !project_row_exists_locked(&conn, project_id)? {
             return Ok(None);
         }
-        Ok(Some(project_notes_locked(&conn, project_id)))
+        project_notes_locked(&conn, project_id).map(Some)
     }
 
     /// Scheduled tasks (`scheduled_tasks`, id order).
@@ -781,18 +789,24 @@ impl EmbeddedDb {
     /// committed rows.
     pub fn usage_summary(&self, offset: i64, today_index: i64) -> Result<Value, String> {
         let conn = self.lock();
-        let core = execute_op(
-            &conn,
-            "read_profile_core_rollup",
-            &json!({ "offset": offset }),
-        )
-        .map_err(|error| error.message)?;
-        let tokens = execute_op(
-            &conn,
-            "read_profile_token_rollup",
-            &json!({ "offset": offset, "todayIndex": today_index }),
-        )
-        .map_err(|error| error.message)?;
+        let mut profile = self
+            .profile
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let core = profile
+            .read(
+                &conn,
+                "read_profile_core_rollup",
+                &json!({ "offset": offset }),
+            )
+            .map_err(|error| error.message)?;
+        let tokens = profile
+            .read(
+                &conn,
+                "read_profile_token_rollup",
+                &json!({ "offset": offset, "todayIndex": today_index }),
+            )
+            .map_err(|error| error.message)?;
         Ok(json!({
             "offset": offset,
             "todayIndex": today_index,
@@ -1371,62 +1385,17 @@ fn memory_entry_row_locked(conn: &Connection, entry_id: &str) -> Value {
     .unwrap_or(Value::Null)
 }
 
-/// Notes rendering on the caller's locked connection. The revision digest
-/// replicates the writer's `notes_row_revision` so a CAS `baseRevision`
-/// round-trips between GET and the compare-and-set op.
-fn project_notes_locked(conn: &Connection, project_id: &str) -> Value {
-    let has_revision = poracode_hostdb_writer::migrations::column_names(conn, "project_notes")
-        .contains("revision");
-    let sql = if has_revision {
-        "SELECT project_id, doc, todos, updated_at, revision FROM project_notes WHERE project_id = ?"
-    } else {
-        "SELECT project_id, doc, todos, updated_at FROM project_notes WHERE project_id = ?"
-    };
-    let row = query_rows(conn, sql, &[project_id])
-        .ok()
-        .and_then(|rows| rows.into_iter().next());
-    let Some(row) = row else {
-        return json!({
-            "projectId": project_id,
-            "doc": Value::Null,
-            "todos": [],
-            "updatedAt": "",
-            "revision": Value::Null,
-        });
-    };
-    let text = |key: &str| row.get(key).and_then(Value::as_str).map(str::to_owned);
-    let doc_raw = text("doc");
-    let todos_raw = text("todos").unwrap_or_else(|| "[]".to_owned());
-    let updated_at = text("updated_at").unwrap_or_default();
-    let stored_revision = text("revision");
-    let doc = doc_raw
-        .as_deref()
-        .and_then(|raw| serde_json::from_str::<Value>(raw).ok())
-        .unwrap_or(Value::Null);
-    let todos = serde_json::from_str::<Value>(&todos_raw)
-        .ok()
-        .filter(Value::is_array)
-        .unwrap_or_else(|| Value::Array(vec![]));
-    let payload = Value::Array(vec![
-        stored_revision.clone().map_or(Value::Null, Value::String),
-        Value::String(updated_at.clone()),
-        doc_raw.clone().map_or(Value::Null, Value::String),
-        Value::String(todos_raw),
-    ]);
-    let mut hasher = Sha256::new();
-    hasher.update(payload.to_string().as_bytes());
-    let revision = hasher
-        .finalize()
-        .iter()
-        .map(|byte| format!("{byte:02x}"))
-        .collect::<String>();
-    json!({
-        "projectId": project_id,
-        "doc": doc,
-        "todos": todos,
-        "updatedAt": updated_at,
-        "revision": revision,
-    })
+/// Retain the standalone endpoint's empty document for an existing
+/// project. Stored revisions and decoding belong to the shared writer.
+fn project_notes_locked(conn: &Connection, project_id: &str) -> Result<Value, String> {
+    let notes = execute_op(conn, "read_project_notes", &json!({"projectId":project_id}))
+        .map_err(|error| error.message)?;
+    if notes.is_null() {
+        return Ok(
+            json!({"projectId":project_id,"doc":null,"todos":[],"updatedAt":"","revision":null}),
+        );
+    }
+    Ok(notes)
 }
 
 /// Runtime-item row view: camelCase aliases plus `id` (= `item_id`) and

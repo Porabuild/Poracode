@@ -1,5 +1,5 @@
-import { Agent } from "node:http";
 import { resolveControlReserve, type IngressWorkClass } from "../remoteAccessServerTypes";
+import { NativeLoopbackPool } from "../server/nativeLoopbackPool";
 import {
   PrincipalOverloadError,
   type PrincipalAdmissionController,
@@ -50,11 +50,11 @@ export interface EnvironmentProxyLegLeases {
  * socket cap per environment generation so one environment cannot grow
  * unbounded upstream connections.
  */
-const ENVIRONMENT_AGENT_OPTIONS = {
+const ENVIRONMENT_POOL_OPTIONS = {
   keepAlive: true,
-  scheduling: "lifo" as const,
   timeout: 4_000,
   maxSockets: 32,
+  maxFreeSockets: 32,
 };
 
 /** Live proxy legs counted against one budget tier. */
@@ -198,7 +198,7 @@ export class EnvironmentProxyLegs {
   readonly budget: EnvironmentProxyBudget;
   private readonly principalAdmission: PrincipalAdmissionController;
   private readonly legs = new Map<AbortController, ActiveLeg>();
-  private readonly agents = new Map<string, Agent>();
+  private readonly pools = new Map<string, NativeLoopbackPool>();
   /** Live legs per parent session, and per parent session + environment. */
   private readonly parentTallies = new Map<string, LegTally>();
   private readonly environmentTallies = new Map<string, LegTally>();
@@ -232,9 +232,9 @@ export class EnvironmentProxyLegs {
 
   dispose(): void {
     for (const leg of [...this.legs.values()]) leg.controller.abort();
-    for (const [key, agent] of this.agents) {
-      agent.destroy();
-      this.agents.delete(key);
+    for (const [key, pool] of this.pools) {
+      pool.destroy();
+      this.pools.delete(key);
     }
   }
 
@@ -274,7 +274,11 @@ export class EnvironmentProxyLegs {
    * controller's typed 429 (`principal_busy` + Retry-After), and a refused
    * admission ends the leg before throwing.
    */
-  admit(sessionId: string, workClass: IngressWorkClass, leg: ActiveLeg): EnvironmentProxyLegLeases {
+  async admit(
+    sessionId: string,
+    workClass: IngressWorkClass,
+    leg: ActiveLeg,
+  ): Promise<EnvironmentProxyLegLeases> {
     const bulk = workClass === "bulk";
     const environmentKey = environmentTallyKey(sessionId, leg.environmentId);
     const refusal = this.budgetRefusal(sessionId, environmentKey, bulk);
@@ -289,20 +293,25 @@ export class EnvironmentProxyLegs {
       this.end(leg);
       throw error;
     }
-    let socket: PrincipalSocketLease;
-    try {
-      socket = this.principalAdmission.tryAdmitSocket(sessionId);
-    } catch (error) {
-      work.release();
-      this.end(leg);
-      throw error;
-    }
+    // Reserve both local fairness shares before yielding to native admission.
     const settleParent = countLeg(this.parentTallies, sessionId, bulk);
     const settleEnvironment = countLeg(this.environmentTallies, environmentKey, bulk);
     const settle = (field: keyof LegTally): void => {
       settleParent(field);
       settleEnvironment(field);
     };
+    let socket: PrincipalSocketLease | undefined;
+    try {
+      socket = await this.principalAdmission.tryAdmitSocket(sessionId);
+      leg.controller.signal.throwIfAborted();
+    } catch (error) {
+      socket?.release();
+      work.release();
+      settle("legs");
+      if (bulk) settle("bulkLegs");
+      this.end(leg);
+      throw error;
+    }
     return {
       work: bulk ? releasingWith(work, () => settle("bulkLegs")) : work,
       socket: releasingWith(socket, () => settle("legs")),
@@ -352,24 +361,24 @@ export class EnvironmentProxyLegs {
    * gets its own pool; invalidation destroys the old one, so a reconnected
    * environment can never reuse a socket from the previous tunnel.
    */
-  agentFor(target: EnvironmentProxyTarget): Agent {
+  poolFor(target: EnvironmentProxyTarget): NativeLoopbackPool {
     const key = `${target.environmentId}\u0000${target.generation}`;
-    const existing = this.agents.get(key);
+    const existing = this.pools.get(key);
     if (existing) return existing;
-    const agent = new Agent(ENVIRONMENT_AGENT_OPTIONS);
+    const pool = new NativeLoopbackPool(ENVIRONMENT_POOL_OPTIONS);
     if (target.invalidation.aborted) {
-      agent.destroy();
-      return agent;
+      pool.destroy();
+      return pool;
     }
     target.invalidation.addEventListener(
       "abort",
       () => {
-        agent.destroy();
-        this.agents.delete(key);
+        pool.destroy();
+        this.pools.delete(key);
       },
       { once: true },
     );
-    this.agents.set(key, agent);
-    return agent;
+    this.pools.set(key, pool);
+    return pool;
   }
 }

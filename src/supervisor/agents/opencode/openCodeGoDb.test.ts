@@ -10,32 +10,8 @@ import {
 } from "@poracode/agents-usage";
 import { createFakeHost } from "../../../../packages/agents-usage/src/testHost";
 import { UsageService } from "../../runtime/usageService";
-import { normalizeRows, readOpenCodeUsageCredential } from "./openCodeGoDb";
+import { readOpenCodeUsageCredential } from "./openCodeGoDb";
 import { scanOpenCodeUsage } from "./openCodeUsageScanner";
-
-describe("normalizeRows", () => {
-  it("scales epoch-second timestamps to milliseconds and keeps ms ones", () => {
-    const rows = normalizeRows([
-      { createdMs: 1_700_000_000, cost: 0.5 },
-      { createdMs: 1_700_000_000_000, cost: 1.25 },
-    ]);
-    expect(rows).toEqual([
-      { createdMs: 1_700_000_000_000, cost: 0.5 },
-      { createdMs: 1_700_000_000_000, cost: 1.25 },
-    ]);
-  });
-
-  it("drops rows with non-numeric, negative, or non-finite values", () => {
-    const rows = normalizeRows([
-      { createdMs: "x", cost: 1 },
-      { createdMs: 1_700_000_000_000, cost: -1 },
-      { createdMs: 1_700_000_000_000, cost: Number.NaN },
-      { createdMs: 0, cost: 1 },
-      { createdMs: 1_700_000_000_000, cost: 2 },
-    ]);
-    expect(rows).toEqual([{ createdMs: 1_700_000_000_000, cost: 2 }]);
-  });
-});
 
 const osMock = vi.hoisted(() => ({ home: "" }));
 vi.mock("node:os", async (importOriginal) => {
@@ -81,6 +57,15 @@ describe("readOpenCodeUsageCredential", () => {
       db.close();
     }
   }
+
+  it("skips blank and non-string account entries before using an active Zen account", async () => {
+    writeNativeCredentials([
+      { provider: "opencode-go", active: true, value: { type: "key", key: "  " } },
+      { provider: "opencode-go", active: true, value: { type: "key", key: 42 } },
+      { provider: "opencode", active: true, value: { type: "key", key: " fixture-zen " } },
+    ]);
+    expect(await readOpenCodeUsageCredential()).toEqual({ plan: "Zen", apiKey: "fixture-zen" });
+  });
 
   it("reads and trims the legacy opencode-go key", async () => {
     writeAuthJson({ "opencode-go": { type: "api", key: "  go-key-123  " } });

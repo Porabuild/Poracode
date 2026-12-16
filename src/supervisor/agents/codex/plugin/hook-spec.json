@@ -1,7 +1,7 @@
 {
   "version": 1,
   "agentKind": "codex",
-  "pluginVersion": "1.1.5",
+  "pluginVersion": "1.1.6",
   "eventSource": "hook_event_name",
   "sessionId": ["session_id"],
   "extra": [

@@ -1,7 +1,5 @@
 import type { IncomingMessage, Server, ServerResponse } from "node:http";
 import { createServer } from "node:http";
-import { createServer as createHttpsServer } from "node:https";
-import type { AddressInfo } from "node:net";
 import type { Duplex } from "node:stream";
 import { setTimeout as delay } from "node:timers/promises";
 import { HttpServerConnections } from "@/shared/httpServerConnections";
@@ -22,7 +20,6 @@ import {
 } from "./remoteAccessServerTypes";
 import { mintPairingUrl, recordAudit } from "./remoteAccessServerPairing";
 import { announceRemoteServerShutdown } from "./remoteAccessServerShutdown";
-import { releaseLoopbackPort, reserveLoopbackPort } from "./remoteAccessLoopbackGuard";
 import { reportEventInterestFailures } from "./server/eventInterestFailures";
 
 /**
@@ -36,13 +33,11 @@ export const REMOTE_ACCESS_KEEP_ALIVE_TIMEOUT_MS = 65_000;
 export const REMOTE_ACCESS_HEADERS_TIMEOUT_MS = 70_000;
 
 export function createRemoteAccessHttpServer(
-  tls: RemoteAccessServerHost["tls"],
+  factory: RemoteAccessServerHost["listener"]["createHttpServer"] | null,
   requestHandler: (req: IncomingMessage, res: ServerResponse) => void,
   onUpgrade: (req: IncomingMessage, socket: Duplex, head: Buffer) => void,
 ): { server: Server; connections: HttpServerConnections } {
-  const server = tls
-    ? createHttpsServer({ cert: tls.cert, key: tls.key }, requestHandler)
-    : createServer(requestHandler);
+  const server = factory ? factory(requestHandler) : createServer(requestHandler);
   server.keepAliveTimeout = REMOTE_ACCESS_KEEP_ALIVE_TIMEOUT_MS;
   server.headersTimeout = REMOTE_ACCESS_HEADERS_TIMEOUT_MS;
   const connections = new HttpServerConnections(server);
@@ -63,10 +58,11 @@ export async function startListening(
   });
   if (bindRefusal) throw new Error(`[poracode] ${bindRefusal}`);
   const maxAttempts = host.options.listenRetryAttempts ?? DEFAULT_LISTEN_RETRY_ATTEMPTS;
+  let port: number;
   for (let attempt = 1; ; attempt += 1) {
     if (host.stopping) throw new Error("Remote access server is stopping.");
     try {
-      await listenOnce(host);
+      port = await host.listener.bind(host);
       break;
     } catch (error) {
       const code = (error as NodeJS.ErrnoException).code;
@@ -83,8 +79,7 @@ export async function startListening(
 
   if (host.stopping) throw new Error("Remote access server is stopping.");
 
-  const address = host.server.address() as AddressInfo;
-  const localHttpBaseUrl = resolveLocalHttpBaseUrl(host, address.port);
+  const localHttpBaseUrl = resolveLocalHttpBaseUrl(host, port);
   const loopbackHost = isLoopbackBindHost(host.options.host)
     ? host.options.host
     : isWildcardBindHost(host.options.host)
@@ -92,19 +87,17 @@ export async function startListening(
         ? "::1"
         : "127.0.0.1"
       : null;
-  if (isWildcardBindHost(host.options.host) && loopbackHost) {
-    host.loopbackGuard = await reserveLoopbackPort(host.server, loopbackHost, address.port);
-    if (host.stopping) throw new Error("Remote access server is stopping.");
-  }
-  const httpBaseUrl = resolveHttpBaseUrl(host, address.port);
+  const httpBaseUrl = resolveHttpBaseUrl(host, port);
   const tailnetHost = isWildcardBindHost(host.options.host)
     ? detectTailnetIpv4Address()
     : classifyBindHostExposure(host.options.host) === "tailnet"
       ? host.options.host
       : null;
-  const pairingCredential = host.auth.issuePairingCredential({
-    label: "Startup pairing",
-  });
+  const pairingCredential = await host.auth.startupInvitation();
+  if (host.stopping) {
+    host.auth.revokePairingCredential(pairingCredential.credential);
+    throw new Error("Remote access server is stopping.");
+  }
   host.activePairingCredential = pairingCredential.credential;
   recordAudit(host, "pair", {
     detail: { label: "Startup pairing", scopes: pairingCredential.scopes.join(" ") },
@@ -115,7 +108,7 @@ export async function startListening(
     localHttpBaseUrl,
     ...(loopbackHost
       ? {
-          loopbackHttpBaseUrl: `${host.tls ? "https" : "http"}://${normalizeHostForUrl(loopbackHost)}:${address.port}`,
+          loopbackHttpBaseUrl: `${host.tls ? "https" : "http"}://${normalizeHostForUrl(loopbackHost)}:${port}`,
         }
       : {}),
     ...(classifyBindHostExposure(host.options.host) === "lan" &&
@@ -123,7 +116,7 @@ export async function startListening(
       ? { lanHttpBaseUrl: localHttpBaseUrl }
       : {}),
     ...(tailnetHost
-      ? { tailnetHttpBaseUrl: `${host.tls ? "https" : "http"}://${tailnetHost}:${address.port}` }
+      ? { tailnetHttpBaseUrl: `${host.tls ? "https" : "http"}://${tailnetHost}:${port}` }
       : {}),
     ...(host.options.tailscaleHttpBaseUrl
       ? { tailscaleHttpBaseUrl: new URL(host.options.tailscaleHttpBaseUrl).origin }
@@ -134,28 +127,6 @@ export async function startListening(
   };
   host.heartbeat.start();
   return host.info;
-}
-
-function listenOnce(host: RemoteAccessServerHost): Promise<void> {
-  return new Promise<void>((resolve, reject) => {
-    const onError = (error: Error) => {
-      host.server.off("listening", onListening);
-      reject(error);
-    };
-    const onListening = () => {
-      host.server.off("error", onError);
-      resolve();
-    };
-    host.server.once("error", onError);
-    host.server.once("listening", onListening);
-    try {
-      host.server.listen(host.options.port, host.options.host);
-    } catch (error) {
-      host.server.off("error", onError);
-      host.server.off("listening", onListening);
-      reject(error);
-    }
-  });
 }
 
 /**
@@ -177,7 +148,6 @@ export async function finishDispose(host: RemoteAccessServerHost): Promise<void>
   announceRemoteServerShutdown(host);
   host.clients.clear();
   host.replayingClients.clear();
-  host.clientLiveness.clear();
   host.terminalWatches.clear();
   host.terminalCursorSync.clearAll();
   host.terminalLiveDelivery.clear();
@@ -193,10 +163,8 @@ export async function finishDispose(host: RemoteAccessServerHost): Promise<void>
   await host.options.pushRegistrations?.dispose?.();
   const webSocketsClosed = new Promise<void>((resolve) => host.wss.close(() => resolve()));
   await host.starting?.catch(() => undefined);
-  const guard = host.loopbackGuard;
-  host.loopbackGuard = null;
   await Promise.all([
-    releaseLoopbackPort(guard),
+    host.listener.close(),
     host.connections.close(host.options.shutdownConnectionGraceMs ?? 5_000),
     webSocketsClosed,
   ]);

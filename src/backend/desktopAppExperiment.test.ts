@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { closeDatabase, initDatabase } from "@/host/db/connection";
+import { openNativeTestDatabase } from "@/host/db/nativeWriter.testFixtures";
 import { nativeBindingEnv } from "@/host/db/runtimeItems.testFixtures";
 import type { BackendNativeRequest } from "@/shared/backendHostProtocol";
 import { appExperimentWorkflowSchema } from "@/shared/contracts/appExperiment";
@@ -19,13 +19,13 @@ const plan = appExperimentWorkflowSchema.parse({
 const state = () => ({ revision: "current", experiments: {} });
 type Request = (request: BackendNativeRequest) => Promise<unknown>;
 
-beforeEach(() => {
+beforeEach(async () => {
   if (nativeBindingEnv) process.env.PORACODE_BETTER_SQLITE3_NATIVE_BINDING = nativeBindingEnv;
-  initDatabase(":memory:");
+  const cleanup = await openNativeTestDatabase();
+  return cleanup;
 });
 
 afterEach(() => {
-  closeDatabase();
   delete process.env.PORACODE_BETTER_SQLITE3_NATIVE_BINDING;
 });
 

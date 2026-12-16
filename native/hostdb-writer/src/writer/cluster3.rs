@@ -3,7 +3,8 @@
 //! `entry` / `tombstone` / `candidate` / `suggestion` / `run`, or flat in
 //! `params`.
 
-use rusqlite::{Connection, params};
+mod memory;
+use rusqlite::{Connection, OptionalExtension, Transaction, TransactionBehavior, params};
 use serde_json::{Map, Value};
 
 use super::{
@@ -12,15 +13,32 @@ use super::{
 
 pub fn execute(conn: &Connection, op: &str, params: &Value) -> Option<OpResult<Value>> {
     match op {
-        "upsert_memory_entry" => Some(op_upsert_entry(conn, params)),
-        "delete_memory_entry" => Some(op_delete_entry(conn, params)),
+        "edit_memory_catalog" => Some(atomic(conn, |tx| memory::edit_catalog(tx, params))),
+        "save_user_memory" => Some(atomic(conn, |tx| memory::save_user(tx, params))),
+        "capture_memory" => Some(atomic(conn, |tx| memory::capture(tx, params))),
+        "consolidate_memory" => Some(atomic(conn, |tx| memory::dream(tx, params))),
+        "undo_memory_dream" => Some(atomic(conn, |tx| memory::undo(tx, params))),
+        "sync_memory" => Some(atomic(conn, |tx| memory::sync(tx, params))),
+        "read_memory_dream_schedule" => Some(memory::schedule(conn)),
+        "read_memory_dream_context" => Some(memory::context(conn)),
+        "read_memory_capture_slice" => Some(memory::next_slice(conn, params)),
+        "read_memory_spool" => Some(memory::spool(conn)),
+        "read_memory_project_ids" => Some(memory::projects(conn)),
+        "read_memory_status" => Some(memory::status(conn, params)),
+        "read_memory_suggestions" => Some(memory::suggestions(conn, params)),
+        "read_memory_thread_mode" => Some(memory::thread_mode(conn, params)),
+        "analyze_memory_observations" => Some(memory::analyze(params)),
+        "read_launch_memory" => Some(memory::launch(conn, params)),
+        "read_memory_entries" => Some(memory::list(conn, params)),
+        "upsert_memory_entry" => Some(atomic(conn, |tx| op_upsert_entry(tx, params))),
+        "delete_memory_entry" => Some(atomic(conn, |tx| op_delete_entry(tx, params))),
         "upsert_memory_tombstone" => Some(op_upsert_tombstone(conn, params)),
         "touch_memory_entries" => Some(op_touch_entries(conn, params)),
         "insert_memory_candidate" => Some(op_insert_candidate(conn, params)),
         "set_memory_candidate_status" => Some(op_set_candidate_status(conn, params)),
         "spool_memory_capture" => Some(op_spool_capture(conn, params)),
         "delete_memory_spool" => Some(op_delete_spool(conn, params)),
-        "set_memory_thread_state" => Some(op_set_thread_state(conn, params)),
+        "set_memory_thread_state" => Some(atomic(conn, |tx| op_set_thread_state(tx, params))),
         "set_memory_meta" => Some(op_set_meta(conn, params)),
         "start_memory_capture" => Some(op_start_capture(conn, params)),
         "insert_memory_dream_run" => Some(op_insert_dream_run(conn, params)),
@@ -29,6 +47,17 @@ pub fn execute(conn: &Connection, op: &str, params: &Value) -> Option<OpResult<V
         "delete_memory_suggestion" => Some(op_delete_suggestion(conn, params)),
         _ => None,
     }
+}
+
+fn atomic(
+    conn: &Connection,
+    apply: impl FnOnce(&Connection) -> OpResult<Value>,
+) -> OpResult<Value> {
+    let tx =
+        Transaction::new_unchecked(conn, TransactionBehavior::Immediate).map_err(sql_failed)?;
+    let result = apply(&tx)?;
+    tx.commit().map_err(sql_failed)?;
+    Ok(result)
 }
 
 #[allow(elided_lifetimes_in_paths)]
@@ -138,22 +167,21 @@ fn op_delete_entry(conn: &Connection, params: &Value) -> OpResult<Value> {
         .get("recordTombstone")
         .and_then(Value::as_bool)
         .unwrap_or(true);
-    let tx = conn.unchecked_transaction().map_err(sql_failed)?;
     if record {
-        let existing: Option<(String, Option<String>, Option<String>)> = tx
+        let existing: Option<(String, Option<String>, Option<String>)> = conn
             .query_row(
                 "SELECT scope, project_id, repo_key FROM memory_entries WHERE id = ?",
                 [&id],
                 |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
             )
-            .ok();
+            .optional()
+            .map_err(sql_failed)?;
         if let Some((scope, project_id, repo_key)) = existing {
-            upsert_tombstone_row(&tx, &id, &scope, project_id, repo_key, &deleted_at)?;
+            upsert_tombstone_row(conn, &id, &scope, project_id, repo_key, &deleted_at)?;
         }
     }
-    tx.execute("DELETE FROM memory_entries WHERE id = ?", [&id])
+    conn.execute("DELETE FROM memory_entries WHERE id = ?", [&id])
         .map_err(sql_failed)?;
-    tx.commit().map_err(sql_failed)?;
     Ok(Value::Null)
 }
 
@@ -231,6 +259,10 @@ fn op_set_candidate_status(conn: &Connection, params: &Value) -> OpResult<Value>
     Ok(Value::Null)
 }
 
+pub(super) fn spool_deletions(db: &Connection, input: &Value, deleted: &[String]) -> OpResult<()> {
+    memory::spool_deletions(db, input, deleted)
+}
+
 fn op_spool_capture(conn: &Connection, params: &Value) -> OpResult<Value> {
     let thread_id = req_str(params, "threadId")?;
     let created_at = req_str(params, "createdAt")?;
@@ -272,7 +304,22 @@ fn op_set_thread_state(conn: &Connection, params: &Value) -> OpResult<Value> {
             [&thread_id],
             |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
         )
-        .unwrap_or_else(|_| ("learn".to_string(), -1, None));
+        .optional()
+        .map_err(sql_failed)?
+        .unwrap_or_else(|| ("learn".to_string(), -1, None));
+    if let Some(cursor) = params.get("expectedCursor")
+        && (cursor.as_i64() != Some(current.1)
+            || current.0 != "learn"
+            || !conn
+                .query_row(
+                    "SELECT EXISTS(SELECT 1 FROM threads WHERE id=?)",
+                    [&thread_id],
+                    |row| row.get::<_, bool>(0),
+                )
+                .map_err(sql_failed)?)
+    {
+        return Ok(Value::Null);
+    }
     let mode = params
         .get("mode")
         .and_then(Value::as_str)
@@ -317,6 +364,9 @@ fn op_set_meta(conn: &Connection, params: &Value) -> OpResult<Value> {
 fn op_start_capture(conn: &Connection, params: &Value) -> OpResult<Value> {
     let now = req_str(params, "now")?;
     let tx = conn.unchecked_transaction().map_err(sql_failed)?;
+    if params["onlyIfMissing"] == Value::Bool(true) && tx.query_row(
+        "SELECT EXISTS(SELECT 1 FROM memory_meta WHERE key='captureCutoffAt' AND value!='')",[],|r|r.get::<_,bool>(0)
+    ).map_err(sql_failed)? {return Ok(Value::Null);}
     tx.execute(
         "INSERT INTO memory_thread_state (thread_id, mode, last_item_position, updated_at) \
          SELECT thread_id, 'learn', MAX(position), ? FROM thread_runtime_items \
@@ -423,6 +473,188 @@ mod tests {
 
     fn op(conn: &Connection, name: &str, params: Value) -> Result<Value, String> {
         super::super::execute_op(conn, name, &params).map_err(|e| e.message)
+    }
+
+    #[test]
+    fn capture_slice_limits_are_applied_before_transport() -> Result<(), String> {
+        use serde_json::json;
+        let db = migrated_memory_db()?;
+        db.execute_batch("INSERT INTO projects(id,name,location_kind,created_at) VALUES('p','project','posix','2026-01-01');
+          INSERT INTO threads(id,project_id,title,agent_kind,config,status,attention,created_at,updated_at,done)
+          VALUES('t','p','Title','test','{}','idle','none','2026-01-01','2026-01-01',1);").map_err(|e|e.to_string())?;
+        for (index, text) in ["hello", "🦀", "unread"].iter().enumerate() {
+            db.execute(
+                "INSERT INTO thread_runtime_items(thread_id,item_id,position,type,state,payload)
+               VALUES('t',?1,?2,'user_message','completed',?3)",
+                (index.to_string(), index as i64, text),
+            )
+            .map_err(|e| e.to_string())?;
+        }
+        let read = |bytes| {
+            op(
+                &db,
+                "read_memory_capture_slice",
+                json!({"after":"","nowMs":0,"settleMs":null,"remainingRows":500,"remainingBytes":bytes}),
+            )
+        };
+        let first = read(40)?;
+        assert_eq!(first["cursor"], 0);
+        assert_eq!(first["bytes"], 21);
+        assert_eq!(read(41)?["cursor"], 1);
+        assert_eq!(read(1)?, Value::Null);
+        db.execute(
+            "UPDATE thread_runtime_items SET payload=printf('%.*c',2097153,'x') WHERE position=0",
+            [],
+        )
+        .map_err(|e| e.to_string())?;
+        let oversized = read(2097152)?;
+        assert_eq!(oversized["cursor"], 0);
+        assert_eq!(oversized["text"], "");
+        op(
+            &db,
+            "set_memory_meta",
+            json!({"key":"captureCutoffAt","value":"2026-01-02T00:00:00Z"}),
+        )?;
+        let historical = read(200)?;
+        assert_eq!(historical["cursor"], 2);
+        assert_eq!(historical["text"], "");
+        op(
+            &db,
+            "set_memory_thread_state",
+            json!({"threadId":"t","mode":"incognito","updatedAt":"x"}),
+        )?;
+        assert_eq!(read(1000)?, Value::Null);
+        Ok(())
+    }
+
+    #[test]
+    fn stale_model_result_cannot_restore_deleted_content() -> Result<(), String> {
+        use serde_json::json;
+        let db = migrated_memory_db()?;
+        let saved = op(
+            &db,
+            "save_user_memory",
+            json!({
+                "scope":"global","category":"user","summary":"Prefer tests",
+                "body":"Prefer tests","polarity":"positive","pinned":false,"now":"1"
+            }),
+        )?;
+        let review = op(&db, "read_memory_dream_context", json!({}))?;
+        assert_eq!(review["existing"][0]["id"], saved["id"]);
+        op(
+            &db,
+            "delete_memory_entry",
+            json!({"id":saved["id"],"deletedAt":"2"}),
+        )?;
+        let error = op(
+            &db,
+            "consolidate_memory",
+            json!({
+                "runId":"d","now":"3","projectRepoKeys":{},"revision":review["revision"],
+                "consolidated":[{"scope":"global","category":"user","statement":"Prefer tests",
+                    "explicit":true,"polarity":"positive"}],
+                "retireIds":[],"reviewedCandidateIds":[],"suggestSkills":false,
+                "skillThreshold":3,"archiveUnusedDays":0
+            }),
+        )
+        .err()
+        .ok_or("accepted late model response")?;
+        assert!(error.contains("changed during consolidation"));
+        assert_eq!(op(&db, "read_memory_entries", json!({}))?, json!([]));
+        Ok(())
+    }
+
+    #[test]
+    fn rejected_capture_preserves_spool_and_replay_cannot_duplicate() -> Result<(), String> {
+        use serde_json::json;
+        let conn = migrated_memory_db()?;
+        op(
+            &conn,
+            "spool_memory_capture",
+            json!({"id":"q","threadId":"t","text":"always test","createdAt":"now"}),
+        )?;
+        let capture = json!({"origin":"spool","spoolId":"q","threadId":"t","now":"now","observations":[{"scope":"global","category":"user","statement":"always test","explicit":true,"polarity":"positive"}]});
+        conn.execute_batch("CREATE TRIGGER reject BEFORE INSERT ON memory_entries BEGIN SELECT RAISE(ABORT,'refused'); END;").map_err(|e|e.to_string())?;
+        assert!(op(&conn, "capture_memory", capture.clone()).is_err());
+        conn.execute_batch("DROP TRIGGER reject")
+            .map_err(|e| e.to_string())?;
+        assert_eq!(op(&conn, "capture_memory", capture.clone())?, json!(true));
+        assert_eq!(op(&conn, "capture_memory", capture)?, json!(false));
+        assert_eq!(
+            op(&conn, "read_memory_entries", json!({}))?
+                .as_array()
+                .map(Vec::len),
+            Some(1)
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn failed_dream_or_undo_rolls_back_and_preserves_approved_suggestions() -> Result<(), String> {
+        use serde_json::json;
+        let conn = migrated_memory_db()?;
+        for id in ["a", "b"] {
+            op(
+                &conn,
+                "insert_memory_candidate",
+                json!({"id":id,"scope":"global","statement":"Always test","category":"user","polarity":"positive","confidence":0.5,"status":"pending","createdAt":"now"}),
+            )?;
+        }
+        let input = json!({"runId":"dream","now":"2026-12-13T00:00:00.000Z","projectRepoKeys":{},"consolidated":[],"retireIds":[],"reviewedCandidateIds":[],"suggestSkills":true,"skillThreshold":2,"archiveUnusedDays":0});
+        let undo = json!({"id":"dream","now":"2026-12-13T00:01:00.000Z"});
+        conn.execute_batch("CREATE TRIGGER reject BEFORE INSERT ON memory_meta BEGIN SELECT RAISE(ABORT,'refused'); END;").map_err(|e|e.to_string())?;
+        assert!(op(&conn, "consolidate_memory", input.clone()).is_err());
+        assert_eq!(op(&conn, "read_memory_entries", json!({}))?, json!([]));
+        conn.execute_batch("DROP TRIGGER reject")
+            .map_err(|e| e.to_string())?;
+        let outcome = op(&conn, "consolidate_memory", input)?;
+        assert_eq!(outcome["suggested"], 1);
+        assert_eq!(outcome["promoted"], 1);
+        conn.execute_batch("UPDATE memory_skill_suggestions SET status='approved'; CREATE TRIGGER reject BEFORE UPDATE ON memory_dream_runs BEGIN SELECT RAISE(ABORT,'refused'); END;").map_err(|e|e.to_string())?;
+        assert!(op(&conn, "undo_memory_dream", undo.clone()).is_err());
+        assert_eq!(
+            op(&conn, "read_memory_entries", json!({}))?
+                .as_array()
+                .map(Vec::len),
+            Some(1)
+        );
+        conn.execute_batch("DROP TRIGGER reject")
+            .map_err(|e| e.to_string())?;
+        assert_eq!(
+            op(&conn, "undo_memory_dream", undo.clone())?,
+            json!({"ok":true})
+        );
+        assert_eq!(op(&conn, "undo_memory_dream", undo)?, json!({"ok":false}));
+        let status: String = conn
+            .query_row("SELECT status FROM memory_skill_suggestions", [], |r| {
+                r.get(0)
+            })
+            .map_err(|e| e.to_string())?;
+        assert_eq!(status, "approved");
+        Ok(())
+    }
+
+    #[test]
+    fn sync_rejects_cross_repository_deletions_and_is_idempotent() -> Result<(), String> {
+        use serde_json::json;
+        let conn = migrated_memory_db()?;
+        let mut input = json!({"projectRepoKeys":{},"state":{"entries":[{"id":"x","scope":"project","repoKey":"repo-a","projectId":"foreign","category":"feedback","summary":"Use rust","body":"Rust","confidence":1,"polarity":"positive","pinned":false,"archived":false,"lockedByUser":true,"usageCount":0,"createdAt":"1","updatedAt":"2","source":"user"}],"tombstones":[]}});
+        let receipt = op(&conn, "sync_memory", input.clone())?;
+        assert_eq!(receipt["changed"], true);
+        assert!(receipt["state"]["entries"][0]["projectId"].is_null());
+        assert_eq!(op(&conn, "sync_memory", input.clone())?["changed"], false);
+        input["state"]["tombstones"] =
+            json!([{"id":"x","scope":"project","repoKey":"repo-b","deletedAt":"3"}]);
+        assert_eq!(
+            op(&conn, "sync_memory", input.clone())?["state"],
+            receipt["state"]
+        );
+        input["state"]["tombstones"][0]["repoKey"] = json!("repo-a");
+        assert_eq!(
+            op(&conn, "sync_memory", input)?["state"]["entries"],
+            json!([])
+        );
+        Ok(())
     }
 
     #[test]

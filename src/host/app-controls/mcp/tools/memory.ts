@@ -1,11 +1,12 @@
 import { z } from "zod";
-import { handleMemoryCommand, memorySearch } from "@/host/memory/runtime";
-import { runMemoryCatalogCommand } from "@/host/memory/catalog";
 import {
-  dbGetMemorySuggestion,
-  dbGetMemoryThreadState,
-  dbLatestMemoryDream,
-} from "@/host/db/memoryStore";
+  handleMemoryCommand,
+  memorySearch,
+  memoryStatus,
+  readMemorySuggestions,
+} from "@/host/memory/runtime";
+import { runMemoryCatalogCommand } from "@/host/memory/catalog";
+import { readMemoryThreadMode } from "@/host/db/memoryStore";
 import { readMemorySettings } from "@/host/memory/settingsReader";
 import {
   memoryDreamCommandSchema,
@@ -39,10 +40,13 @@ const searchMemoryTool = defineAppControlTool({
       if (!ctx.deviceWorkspace)
         throw new Error("Memory search could not verify the calling thread.");
       ctx.deviceWorkspace.authorizeAgent(thread.id, ctx.identity.deviceProof);
-      if (dbGetMemoryThreadState(thread.id).mode === "incognito") return { entries: [] };
+      if ((await readMemoryThreadMode(thread.id)) === "incognito") return { entries: [] };
+      ctx.deviceWorkspace.authorizeAgent(thread.id, ctx.identity.deviceProof);
+      if (ctx.getThread(thread.id)?.projectId !== thread.projectId)
+        throw new Error("Memory caller changed.");
     }
     return {
-      entries: memorySearch(query, thread?.projectId).map((entry) => ({
+      entries: (await memorySearch(query, thread?.projectId)).map((entry) => ({
         id: entry.id,
         scope: entry.scope,
         category: entry.category,
@@ -81,9 +85,12 @@ const manageMemoryTool = defineAppControlTool({
     }
     const thread = requireThread(ctx, ctx.identity.threadId);
     ctx.deviceWorkspace.authorizeAgent(thread.id, ctx.identity.deviceProof);
-    if (dbGetMemoryThreadState(thread.id).mode === "incognito") {
+    if ((await readMemoryThreadMode(thread.id)) === "incognito") {
       throw new Error("Memory management is unavailable in incognito threads.");
     }
+    ctx.deviceWorkspace.authorizeAgent(thread.id, ctx.identity.deviceProof);
+    if (ctx.getThread(thread.id)?.projectId !== thread.projectId)
+      throw new Error("Memory caller changed.");
     const requestedProjectId =
       args.action === "save"
         ? args.entry.projectId
@@ -154,7 +161,7 @@ const manageMemoryTool = defineAppControlTool({
         if (!readMemorySettings().enabled) throw new Error("Poracode memory is disabled.");
         return { action: args.action, result: await handleMemoryCommand(args) };
       case "undo":
-        if (args.runId !== dbLatestMemoryDream().id) {
+        if (args.runId !== (await memoryStatus()).lastDreamRunId) {
           throw new Error("Pass the latest Dream run ID from manage_memory status.");
         }
         return { action: args.action, result: await handleMemoryCommand(args) };
@@ -176,7 +183,7 @@ const manageMemoryTool = defineAppControlTool({
         };
       }
       case "suggestion": {
-        const suggestion = dbGetMemorySuggestion(args.id);
+        const [suggestion] = await readMemorySuggestions(projectId, args.id);
         if (
           !suggestion ||
           suggestion.status !== "suggested" ||

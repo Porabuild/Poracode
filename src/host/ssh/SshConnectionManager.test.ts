@@ -23,7 +23,6 @@ import { sshConnectionConfigSchema, type SshConnectionConfig } from "@/shared/ss
 import * as sshBootstrap from "@/shared/sshBootstrap";
 import { SshBootstrapRefusedError, waitForRemoteEndpoint } from "@/shared/sshBootstrap";
 import {
-  buildScpArgs,
   buildSshBaseArgs,
   parseSshConfigHosts,
   SshConnectionManager,
@@ -118,7 +117,7 @@ function createRuntimeFixture(): {
   writeRuntimeManifest(mainBundleDir, "claudeSdkProbeWorker", ["claudeSdkProbeWorker.mjs"]);
   writeRuntimeManifest(mainBundleDir, "cursorSdkWorker", ["cursorSdkWorker.mjs"]);
   writeFileSync(join(agentPluginsDir, "plugin.json"), "{}", "utf8");
-  writeFileSync(join(wslHelpersDir, "bridge.mjs"), "", "utf8");
+  writeFileSync(join(wslHelpersDir, "cursor-sdk-worker.mjs"), "", "utf8");
   return { mainBundleDir, agentPluginsDir, wslHelpersDir, cacheDir };
 }
 
@@ -154,9 +153,11 @@ function descriptorEndpoint(appVersion: string): typeof fetch {
 function fakeTunnelChild() {
   const child = new EventEmitter() as EventEmitter & {
     exitCode: number | null;
+    signalCode: NodeJS.Signals | null;
     kill: ReturnType<typeof vi.fn>;
   };
   child.exitCode = null;
+  child.signalCode = null;
   child.kill = vi.fn<(signal?: NodeJS.Signals | number) => boolean>(() => {
     child.exitCode = 0;
     child.emit("exit", 0, null);
@@ -187,7 +188,7 @@ function installTunnel(
   });
 }
 
-describe("SSH command construction", () => {
+describe("SSH tunnel command construction", () => {
   it("passes user input as OpenSSH arguments with non-interactive safety options", () => {
     expect(buildSshBaseArgs(connection(), "isolated.conf")).toEqual([
       "-T",
@@ -203,21 +204,6 @@ describe("SSH command construction", () => {
       "2222",
       "-i",
       "/keys/id_ed25519",
-    ]);
-    expect(buildScpArgs(connection(), "/tmp/runtime.tar.gz", ".poracode/upload.tar.gz")).toEqual([
-      "-q",
-      "-o",
-      "BatchMode=yes",
-      "-o",
-      "ConnectTimeout=10",
-      "-o",
-      "ForwardAgent=no",
-      "-P",
-      "2222",
-      "-i",
-      "/keys/id_ed25519",
-      "/tmp/runtime.tar.gz",
-      "dev@example.com:.poracode/upload.tar.gz",
     ]);
   });
 
@@ -296,7 +282,7 @@ describe("SSH runtime bundle", () => {
     expect(entries).toContain("cursorSdkWorker.mjs");
     expect(entries).toContain("supervisor.ssh-runtime-manifest.json");
     expect(entries).not.toContain("main.cjs");
-    const packageEntry = execFileSync(tar, ["-xOf", archiveName, "./package.json"], {
+    const packageEntry = execFileSync(tar, ["-xOf", archiveName, "package.json"], {
       cwd: archiveDir,
     }).toString("utf8");
     const packageJson = JSON.parse(packageEntry) as { dependencies: Record<string, string> };
@@ -360,7 +346,7 @@ describe("SSH runtime bundle", () => {
     expect(second.hash).not.toBe(first.hash);
     const code = execFileSync(
       process.platform === "win32" ? "tar.exe" : "tar",
-      ["-xOf", basename(second.archivePath), "./supervisor.cjs"],
+      ["-xOf", basename(second.archivePath), "supervisor.cjs"],
       { cwd: options.cacheDir, encoding: "utf8" },
     );
     expect(code).toBe("SUPERvisor");
@@ -408,7 +394,7 @@ describe("SSH runtime bundle", () => {
     const packaged = JSON.parse(
       execFileSync(
         tar,
-        ["-xOf", basename(rebuilt.archivePath), "./supervisor.ssh-runtime-manifest.json"],
+        ["-xOf", basename(rebuilt.archivePath), "supervisor.ssh-runtime-manifest.json"],
         { cwd: options.cacheDir, encoding: "utf8" },
       ),
     ) as { version: number; sourceHash: string };

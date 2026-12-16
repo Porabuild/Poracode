@@ -1,16 +1,13 @@
-import { WebSocket } from "ws";
 import { z } from "zod";
 import { devicePreviewIosConfigSchema } from "@/shared/devicePreview";
-import { readBoundedResponseBody } from "@/shared/http";
+import { DeviceHubHingeError, deviceHubHingeRequest, deviceHubHttpRequest } from "./deviceHubHttp";
 import type { DeviceHubHandle, DeviceHubRuntime } from "./DeviceHubRuntime";
-import { rawDataBytes } from "./DevicePreviewProtocol";
 import { DeviceWorkspaceError } from "./deviceProcess";
 
 // serve-sim hinge wire protocol (verified against the pinned hub helper):
 // request is binary tag 0x0f + JSON {"angle":0..180}; the ack is tag 0x8f +
 // JSON {"ok":boolean,"angle":number,"error"?:string}. Other helper packets
 // (config/media) may arrive on the same socket and are ignored here.
-const HINGE_REQUEST_TAG = 0x0f;
 const HINGE_ACK_TAG = 0x8f;
 const hingeAckSchema = z.object({
   ok: z.boolean(),
@@ -50,18 +47,17 @@ async function readHelperConfig(
   signal: AbortSignal,
 ): Promise<DeviceFoldHelperConfig> {
   try {
-    const response = await fetch(
-      `${hub.origin}/vendor/serve-sim/helper/${encodeURIComponent(udid)}/config`,
-      {
-        headers: { authorization: `Bearer ${hub.token}` },
-        signal: AbortSignal.any([hub.signal, signal, AbortSignal.timeout(15_000)]),
-        redirect: "error",
-      },
-    );
+    const response = await deviceHubHttpRequest({
+      origin: hub.origin,
+      path: `/vendor/serve-sim/helper/${encodeURIComponent(udid)}/config`,
+      method: "GET",
+      token: hub.token,
+      timeoutMs: 15_000,
+      signal: AbortSignal.any([hub.signal, signal, AbortSignal.timeout(15_000)]),
+    });
     if (!response.ok) throw foldFailed("The foldable preview helper is unavailable.");
-    const value: unknown = JSON.parse(
-      new TextDecoder().decode(await readBoundedResponseBody(response, 128 * 1024)),
-    );
+    if (!response.body) throw foldFailed("The foldable preview helper returned no config.");
+    const value: unknown = JSON.parse(new TextDecoder().decode(response.body));
     const config = foldHelperConfigSchema.safeParse(value);
     if (!config.success) throw foldFailed("The foldable preview helper returned no config.");
     // Mid-animation configs can carry fractional angles; fold consumers
@@ -85,73 +81,52 @@ async function sendHingeAngle(
   const target = new URL("/vendor/serve-sim/helper/ws", hub.origin);
   target.protocol = "ws:";
   target.searchParams.set("device", udid);
-  const socket = new WebSocket(target, {
-    headers: { authorization: `Bearer ${hub.token}` },
-    maxPayload: 64 * 1024,
-    perMessageDeflate: false,
-    handshakeTimeout: 15_000,
-  });
+  const activeSignal = AbortSignal.any([hub.signal, signal, AbortSignal.timeout(15_000)]);
+  let bytes: Uint8Array;
   try {
-    await new Promise<void>((resolve, reject) => {
-      let settled = false;
-      const finish = (error?: Error) => {
-        if (settled) return;
-        settled = true;
-        clearTimeout(timer);
-        signal.removeEventListener("abort", aborted);
-        hub.signal.removeEventListener("abort", aborted);
-        if (error) reject(error);
-        else resolve();
-      };
-      const aborted = () =>
-        finish(
-          signal.reason instanceof Error ? signal.reason : foldFailed("The fold was cancelled."),
-        );
-      const timer = setTimeout(
-        () => finish(foldFailed("The foldable preview helper did not answer the fold request.")),
-        15_000,
-      );
-      timer.unref();
-      signal.addEventListener("abort", aborted, { once: true });
-      hub.signal.addEventListener("abort", aborted, { once: true });
-      socket.once("error", () => finish(foldFailed("The foldable preview helper is unavailable.")));
-      socket.once("close", () =>
-        finish(foldFailed("The foldable preview helper closed during the fold request.")),
-      );
-      socket.on("message", (data, binary) => {
-        if (!binary) return;
-        const bytes = rawDataBytes(data);
-        if (bytes[0] !== HINGE_ACK_TAG) return;
-        let ack: z.infer<typeof hingeAckSchema>;
-        try {
-          ack = hingeAckSchema.parse(JSON.parse(bytes.subarray(1).toString("utf8")));
-        } catch {
-          finish(foldFailed("The foldable preview helper returned an invalid fold answer."));
-          return;
-        }
-        if (!ack.ok)
-          finish(
-            foldFailed(
-              ack.error
-                ? `The device refused the fold: ${ack.error.slice(0, 256)}`
-                : "The device refused the fold.",
-            ),
-          );
-        else finish();
-      });
-      socket.once("open", () => {
-        socket.send(
-          Buffer.concat([Buffer.from([HINGE_REQUEST_TAG]), Buffer.from(JSON.stringify({ angle }))]),
-          (error) => {
-            if (error) finish(foldFailed("The fold request could not be sent."));
-          },
-        );
-      });
-      if (signal.aborted || hub.signal.aborted) aborted();
+    bytes = await deviceHubHingeRequest({
+      url: target.toString(),
+      token: hub.token,
+      angle,
+      timeoutMs: 15_000,
+      signal: activeSignal,
     });
-  } finally {
-    socket.terminate();
+  } catch (error) {
+    if (signal.aborted) signal.throwIfAborted();
+    if (hub.signal.aborted) throw foldFailed("The fold was cancelled.");
+    if (error instanceof DeviceHubHingeError) {
+      switch (error.failure) {
+        case "timeout":
+          throw foldFailed("The foldable preview helper did not answer the fold request.");
+        case "closed":
+          throw foldFailed("The foldable preview helper closed during the fold request.");
+        case "send-failed":
+          throw foldFailed("The fold request could not be sent.");
+        case "invalid-response":
+          throw foldFailed("The foldable preview helper returned an invalid fold answer.");
+        case "aborted":
+          throw foldFailed("The fold was cancelled.");
+        case "connect-failed":
+        case "handshake-failed":
+          throw foldFailed("The foldable preview helper is unavailable.");
+      }
+    }
+    throw foldFailed("The foldable preview helper is unavailable.");
   }
+  if (bytes[0] !== HINGE_ACK_TAG)
+    throw foldFailed("The foldable preview helper returned an invalid fold answer.");
+  let ack: z.infer<typeof hingeAckSchema>;
+  try {
+    ack = hingeAckSchema.parse(JSON.parse(Buffer.from(bytes.subarray(1)).toString("utf8")));
+  } catch {
+    throw foldFailed("The foldable preview helper returned an invalid fold answer.");
+  }
+  if (!ack.ok)
+    throw foldFailed(
+      ack.error
+        ? `The device refused the fold: ${ack.error.slice(0, 256)}`
+        : "The device refused the fold.",
+    );
 }
 
 export function createDeviceFoldRuntime(runtime: DeviceHubRuntime): DeviceFoldRuntime {

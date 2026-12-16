@@ -1,16 +1,14 @@
+import { dbAppendThreadCompletedTurn } from "../../src/host/db/runtimeMutations.testFixtures";
 import { existsSync } from "node:fs";
 import { join } from "node:path";
 import Database from "better-sqlite3";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import type { Thread } from "../../src/shared/contracts";
+import { applyThreadRuntimeEventsNow } from "../../src/host/db/runtimeItemsWriter.testFixtures";
+import { executeDatabaseRead } from "../../src/host/db/databaseReadOperations.testFixtures";
 import { closeDatabase, initDatabase } from "../../src/host/db/connection";
-import {
-  dbApplyThreadRuntimeEvents,
-  dbAppendThreadCompletedTurn,
-  dbFlushThreadRuntimeWrites,
-  dbGetThreadRuntimeItemsPage,
-} from "../../src/host/db/runtimeItems";
-import { dbGetProjects, dbUpsertThread } from "../../src/host/db/projectsThreads";
+import { dbGetProjects } from "../../src/host/db/projectsThreads.testFixtures";
+import { dbUpsertThread } from "../../src/host/db/threadWrites.testFixtures";
 import { ProcessCleanup } from "./harness/processCleanup";
 import { startRealHost, type RealHostHandle } from "./harness/realHost";
 import { findRepoRoot } from "./harness/paths";
@@ -85,9 +83,14 @@ describe("compound checkpoint revert route (real host)", () => {
     closeDatabase();
   });
 
-  async function seedGuiThread(dbPath: string): Promise<void> {
-    initDatabase(dbPath);
+  function seedGuiThread(dbPath: string): void {
+    // A fixture connection must not migrate the live database or arm a
+    // competing persistence epoch. Seed committed rows directly.
+    const fixture = initDatabase(dbPath, { schemaMode: "validate" });
     try {
+      const owner = fixture.prepare("SELECT epoch,armed FROM runtime_persistence_epoch WHERE id=1");
+      const original = owner.get();
+      expect(original).toMatchObject({ armed: 1 });
       const projectId = dbGetProjects()[0]!.id;
       const now = new Date().toISOString();
       const thread: Thread = {
@@ -109,7 +112,7 @@ describe("compound checkpoint revert route (real host)", () => {
       dbUpsertThread(thread, 0);
       const itemIds = ["revert-item-1", "revert-item-2", "revert-item-3", "revert-item-4"];
       for (const [index, itemId] of itemIds.entries()) {
-        dbApplyThreadRuntimeEvents(THREAD_ID, [
+        applyThreadRuntimeEventsNow(THREAD_ID, [
           {
             type: "item.started",
             threadId: THREAD_ID,
@@ -135,7 +138,7 @@ describe("compound checkpoint revert route (real host)", () => {
         endedAt: "2026-09-10T00:01:30.000Z",
         anchorItemId: "revert-item-4",
       });
-      await dbFlushThreadRuntimeWrites(THREAD_ID);
+      expect(owner.get()).toEqual(original);
     } finally {
       closeDatabase();
     }
@@ -149,7 +152,7 @@ describe("compound checkpoint revert route (real host)", () => {
       baseDirRoot: join(repoRoot, "tmp", ".tmp", "checkpoint-revert-qa"),
     });
     const dbPath = join(host.baseDir, "state.sqlite");
-    await seedGuiThread(dbPath);
+    seedGuiThread(dbPath);
 
     const credential = await acquireDeviceCredential(host, "revert-route");
     const client = await ProfileClient.create({
@@ -204,11 +207,14 @@ describe("compound checkpoint revert route (real host)", () => {
     expect(servedIds).toHaveLength(4);
 
     // The host database agrees with the served history.
-    initDatabase(dbPath);
+    initDatabase(dbPath, { schemaMode: "validate" });
     try {
-      const dbIds = (await dbGetThreadRuntimeItemsPage(THREAD_ID, undefined, 500)).items.map(
-        (item) => item.id,
-      );
+      const dbIds = executeDatabaseRead("runtimePage", [
+        THREAD_ID,
+        undefined,
+        500,
+        undefined,
+      ]).items.map((item) => item.id);
       expect(dbIds).toEqual(servedIds);
     } finally {
       closeDatabase();

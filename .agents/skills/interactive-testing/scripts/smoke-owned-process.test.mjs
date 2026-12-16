@@ -200,3 +200,29 @@ void test(
     }
   },
 );
+
+void test(
+  "the app can flush to its backend before the group is interrupted",
+  { skip: process.platform === "win32" },
+  async () => {
+    const backend =
+      'process.on("SIGINT",()=>process.exit(2));process.once("message",()=>process.exit(0));process.send("ready");';
+    const app = `
+      const child = require("node:child_process").spawn(process.execPath, ["-e", ${JSON.stringify(backend)}], {stdio:["ignore","ignore","ignore","ipc"]});
+      process.once("SIGINT", () => setTimeout(() => child.send("flush"), 50));
+      child.once("message", () => process.send("ready"));
+      child.once("exit", code => process.exit(code ?? 1));
+    `;
+    const appProcess = spawn(process.execPath, ["-e", app], {
+      detached: true,
+      stdio: ["ignore", "ignore", "ignore", "ipc"],
+    });
+    try {
+      await once(appProcess, "message");
+      await stopOwnedProcesses([appProcess], { appProcess });
+      assert.equal(appProcess.exitCode, 0);
+    } finally {
+      await stopOwnedProcess(appProcess);
+    }
+  },
+);

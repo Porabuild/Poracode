@@ -9,6 +9,7 @@ import {
   DevinAccountIdentityError,
   readDevinContextCredential,
   resetDevinAccountIdentityCaches,
+  resolveDevinAccountUserId,
   resolveDevinProvenScopeIdentity,
 } from "./accountIdentity";
 import { identityUnavailable } from "./sessionBinding";
@@ -30,9 +31,18 @@ vi.mock("node:fs/promises", async (importOriginal) => {
   return { ...original, readFile: vi.fn<typeof original.readFile>(original.readFile) };
 });
 
-const fetchMock = vi.hoisted(() =>
-  vi.fn<(...args: unknown[]) => Promise<Response>>(async () => new Response(null)),
+const identityRequest = vi.hoisted(() =>
+  vi.fn<(request: unknown, signal: AbortSignal) => Promise<unknown>>(),
 );
+const usageHttpOptions = vi.hoisted(() => ({ maxResponseBytes: 0 }));
+vi.mock("../../runtime/usageHttpClient", () => ({
+  createNativeUsageHttpClient: vi.fn<
+    (options: { maxResponseBytes?: number }) => { requestWithSignal: typeof identityRequest }
+  >((options: { maxResponseBytes?: number }) => {
+    usageHttpOptions.maxResponseBytes = options.maxResponseBytes ?? 0;
+    return { requestWithSignal: identityRequest };
+  }),
+}));
 
 vi.mock("../base", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../base")>()),
@@ -91,11 +101,14 @@ async function fixture(authKind: "isolated" | "default" = "isolated"): Promise<F
   return { base, context, writeCredentials, writeConfig };
 }
 
+const nativeIdentityResponse = (
+  body: string,
+  status = 200,
+  headers: Record<string, string> = { "content-type": "application/json" },
+) => ({ status, headers, body, bodyBytes: Buffer.from(body, "utf8") });
+
 const identityResponse = (userId: string) =>
-  new Response(JSON.stringify({ userStatus: { userId, teamId: "t", email: "x@y.z" } }), {
-    status: 200,
-    headers: { "content-type": "application/json" },
-  });
+  nativeIdentityResponse(JSON.stringify({ userStatus: { userId, teamId: "t", email: "x@y.z" } }));
 
 describe("devin credential fingerprint", () => {
   beforeEach(() => resetDevinAccountIdentityCaches());
@@ -212,34 +225,41 @@ describe("devin credential fingerprint", () => {
 describe("devin stable account identity proof", () => {
   beforeEach(() => {
     resetDevinAccountIdentityCaches();
-    fetchMock.mockReset();
-    vi.stubGlobal("fetch", fetchMock);
+    identityRequest.mockReset();
+    identityRequest.mockResolvedValue(identityResponse("unused"));
   });
-  afterEach(() => {
-    vi.unstubAllEnvs();
-    vi.unstubAllGlobals();
-  });
+  afterEach(() => vi.unstubAllEnvs());
 
   it("proves the user id over the collector's endpoint and caches per credential", async () => {
     const fx = await fixture("isolated");
     await fx.writeCredentials("tok-1");
-    fetchMock.mockResolvedValue(identityResponse("user-1"));
+    identityRequest.mockResolvedValue(identityResponse("user-1"));
     const identity = await resolveDevinProvenScopeIdentity(fx.context());
-    expect(fetchMock).toHaveBeenCalledTimes(1);
-    const [url, request] = fetchMock.mock.calls[0] as unknown as [
-      URL,
-      { method: string; redirect: string; headers: Record<string, string>; body: string },
+    expect(identityRequest).toHaveBeenCalledTimes(1);
+    const [request] = identityRequest.mock.calls[0] as unknown as [
+      {
+        url: string;
+        method: string;
+        redirect: string;
+        timeoutMs: number;
+        headers: Record<string, string>;
+        body: string;
+      },
+      AbortSignal | undefined,
     ];
-    expect(String(url)).toBe(
+    expect(request.url).toBe(
       "https://server.codeium.com/exa.seat_management_pb.SeatManagementService/GetUserStatus",
     );
     expect(request.method).toBe("POST");
     expect(request.redirect).toBe("error");
+    expect(request.timeoutMs).toBe(15_000);
     expect(request.headers["Connect-Protocol-Version"]).toBe("1");
+    expect(usageHttpOptions.maxResponseBytes).toBe(256 * 1024);
+    expect(JSON.parse(request.body).metadata.apiKey).toBe("tok-1");
     // Same credential: the cached proof serves the identical identity with no
     // further network round trip.
     await expect(resolveDevinProvenScopeIdentity(fx.context())).resolves.toBe(identity);
-    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(identityRequest).toHaveBeenCalledTimes(1);
     // The identity is opaque: no token, no raw user id, no root path.
     expect(identity).not.toContain("tok-1");
     expect(identity).not.toContain("user-1");
@@ -249,7 +269,7 @@ describe("devin stable account identity proof", () => {
   it("binds the EFFECTIVE org: an inherited config org move breaks old refs, model edits do not", async () => {
     const fx = await fixture("isolated");
     await fx.writeCredentials("tok-1");
-    fetchMock.mockResolvedValue(identityResponse("user-1"));
+    identityRequest.mockResolvedValue(identityResponse("user-1"));
     // No org anywhere: the org-less binding.
     const orgless = await resolveDevinProvenScopeIdentity(fx.context());
     // An org inherited through the config the session actually resolves
@@ -276,7 +296,7 @@ describe("devin stable account identity proof", () => {
   it("fails typed on a corrupt or type-violating effective org source", async () => {
     const fx = await fixture("isolated");
     await fx.writeCredentials("tok-1");
-    fetchMock.mockResolvedValue(identityResponse("user-1"));
+    identityRequest.mockResolvedValue(identityResponse("user-1"));
     // An unparseable config is ambiguity, not absence: the binding fails
     // visibly instead of launching org-less.
     await writeFile(join(fx.base, "devin", "config.json"), "{ not json");
@@ -297,18 +317,18 @@ describe("devin stable account identity proof", () => {
   it("preserves resume across a same-user rotation and refuses a different user", async () => {
     const fx = await fixture("isolated");
     await fx.writeCredentials("tok-1");
-    fetchMock.mockResolvedValue(identityResponse("user-1"));
+    identityRequest.mockResolvedValue(identityResponse("user-1"));
     const before = await resolveDevinProvenScopeIdentity(fx.context());
     // Rotation: same account (user-1), new token.
     resetDevinAccountIdentityCaches();
     await fx.writeCredentials("tok-2");
-    fetchMock.mockResolvedValue(identityResponse("user-1"));
+    identityRequest.mockResolvedValue(identityResponse("user-1"));
     const afterSameUser = await resolveDevinProvenScopeIdentity(fx.context());
     expect(afterSameUser).toBe(before);
     // Different login at the SAME root: the binding moves and the old resume
     // ref is rejected instead of reattached.
     resetDevinAccountIdentityCaches();
-    fetchMock.mockResolvedValue(identityResponse("user-2"));
+    identityRequest.mockResolvedValue(identityResponse("user-2"));
     const afterDifferentUser = await resolveDevinProvenScopeIdentity(fx.context());
     expect(afterDifferentUser).not.toBe(before);
     expect(afterDifferentUser).not.toBe(afterSameUser);
@@ -317,7 +337,7 @@ describe("devin stable account identity proof", () => {
   it("fails typed and localized on a rejected credential", async () => {
     const fx = await fixture("isolated");
     await fx.writeCredentials("tok-1");
-    fetchMock.mockResolvedValue(new Response("denied", { status: 401 }));
+    identityRequest.mockResolvedValue(nativeIdentityResponse("denied", 401));
     const failure = await resolveDevinProvenScopeIdentity(fx.context()).then(
       () => undefined,
       (error: unknown) => error,
@@ -330,7 +350,7 @@ describe("devin stable account identity proof", () => {
     expect(surfaced.message).toContain("cannot launch with its current login");
     expect(surfaced).toMatchObject({ code: "account-identity-auth-rejected" });
     // Failed proofs stay retryable: nothing was cached.
-    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(identityRequest).toHaveBeenCalledTimes(1);
   });
 
   it("refuses non-HTTPS or decorated endpoints before any request", async () => {
@@ -343,7 +363,20 @@ describe("devin stable account identity proof", () => {
     await expect(resolveDevinProvenScopeIdentity(fx.context())).rejects.toMatchObject({
       code: "auth-response-invalid",
     });
-    expect(fetchMock).not.toHaveBeenCalled();
+    expect(identityRequest).not.toHaveBeenCalled();
+  });
+
+  it("passes cancellation to the native request and preserves caller aborts", async () => {
+    const fx = await fixture("isolated");
+    await fx.writeCredentials("tok-1");
+    const controller = new AbortController();
+    const aborted = new DOMException("The operation was aborted.", "AbortError");
+    identityRequest.mockImplementationOnce((_request: unknown, signal: AbortSignal) => {
+      expect(signal).toBe(controller.signal);
+      controller.abort();
+      return Promise.reject(aborted);
+    });
+    await expect(resolveDevinAccountUserId(fx.context(), controller.signal)).rejects.toBe(aborted);
   });
 
   it("rejects malformed, oversized, and unreachable responses without echoing them", async () => {
@@ -355,24 +388,30 @@ describe("devin stable account identity proof", () => {
         (identityError: DevinAccountIdentityError) => identityError,
       );
     // Missing userId.
-    fetchMock.mockResolvedValue(new Response(JSON.stringify({ userStatus: {} }), { status: 200 }));
+    identityRequest.mockResolvedValue(nativeIdentityResponse(JSON.stringify({ userStatus: {} })));
+    expect((await rejectionOf(resolveDevinProvenScopeIdentity(fx.context())))?.code).toBe(
+      "auth-response-invalid",
+    );
+    identityRequest.mockRejectedValueOnce(
+      Object.assign(new Error("native request failed"), { code: "response-too-large" }),
+    );
     expect((await rejectionOf(resolveDevinProvenScopeIdentity(fx.context())))?.code).toBe(
       "auth-response-invalid",
     );
     // Not JSON.
-    fetchMock.mockResolvedValue(new Response("<html>", { status: 200 }));
+    identityRequest.mockResolvedValue(nativeIdentityResponse("<html>"));
     expect((await rejectionOf(resolveDevinProvenScopeIdentity(fx.context())))?.code).toBe(
       "auth-response-invalid",
     );
     // Oversized declared body.
-    fetchMock.mockResolvedValue(
-      new Response("{}", { status: 200, headers: { "content-length": String(1024 * 1024) } }),
+    identityRequest.mockResolvedValue(
+      nativeIdentityResponse("{}", 200, { "content-length": String(1024 * 1024) }),
     );
     expect((await rejectionOf(resolveDevinProvenScopeIdentity(fx.context())))?.code).toBe(
       "auth-response-invalid",
     );
     // Network failure.
-    fetchMock.mockRejectedValue(new TypeError("fetch failed"));
+    identityRequest.mockRejectedValue(new TypeError("fetch failed"));
     expect((await rejectionOf(resolveDevinProvenScopeIdentity(fx.context())))?.code).toBe(
       "auth-unreachable",
     );
@@ -385,6 +424,6 @@ describe("devin stable account identity proof", () => {
     await expect(resolveDevinProvenScopeIdentity(fx.context())).rejects.toMatchObject({
       code: "auth-missing",
     });
-    expect(fetchMock).not.toHaveBeenCalled();
+    expect(identityRequest).not.toHaveBeenCalled();
   });
 });

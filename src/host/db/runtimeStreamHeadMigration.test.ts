@@ -10,7 +10,7 @@ import {
   runDatabaseMigrations,
 } from "./migrations";
 import { nativeBindingEnv, sqliteAvailable } from "./runtimeItems.testFixtures";
-import { dbGetThreadRuntimeItemCommitted } from "./runtimeItemRead";
+import { dbGetThreadRuntimeItemCommitted } from "./runtimeItemRead.testFixtures";
 import { resetRuntimePersistenceForTests } from "./runtimePersistenceRuntime";
 import { joinWithElision } from "./runtimeStreamCap";
 import {

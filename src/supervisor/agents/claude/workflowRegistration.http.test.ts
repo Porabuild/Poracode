@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it } from "vitest";
 import { getSqlite } from "@/host/db/connection";
 import { sqliteAvailable, testThread } from "@/host/db/runtimeItems.testFixtures";
-import { dbUpsertThread } from "@/host/db/projectsThreads";
+import { dbUpsertThread } from "@/host/db/threadWrites.testFixtures";
 import {
   cleanupRuntimePresentationFixture,
   startRuntimePresentationFixture,

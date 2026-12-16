@@ -54,15 +54,15 @@ export const prWatchTools = appControlToolDomain(
           return {
             watch: reviewScope
               ? await owner.upsertScoped({ ...watch, reviewScope })
-              : owner.upsert(watch),
+              : await owner.upsert(watch),
           };
         }
         case "delete":
-          owner.delete(args.projectId, args.prNumber);
+          await owner.delete(args.projectId, args.prNumber);
           break;
         case "sync_agent": {
           const { action: _action, ...agent } = args;
-          owner.syncAgent(agent);
+          await owner.syncAgent(agent);
           break;
         }
       }

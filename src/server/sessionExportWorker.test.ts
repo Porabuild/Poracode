@@ -5,14 +5,15 @@ import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { afterEach, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { closeDatabase, getSqlite, initDatabase } from "@/host/db/connection";
-import { dbUpsertProject, dbUpsertThread } from "@/host/db/projectsThreads";
+import { dbUpsertThread } from "@/host/db/threadWrites.testFixtures";
+import { dbUpsertProject } from "@/host/db/projectWrites.testFixtures";
 import { dbReplaceThreadRuntimeSnapshot } from "@/host/db/runtimeItems";
-import { dbGetThreadRuntimeItemCommitted } from "@/host/db/runtimeItemRead";
+import { dbGetThreadRuntimeItemCommitted } from "@/host/db/runtimeItemRead.testFixtures";
 import { resolveHostDbWriterBinary } from "@/host/db/rustWriter";
 import {
-  dbAppendThreadTerminalOutput,
   dbGetThreadTerminalScrollbackRecord,
-} from "@/host/db/terminalScrollback";
+  dbAppendThreadTerminalOutput,
+} from "@/host/db/terminalScrollback.testFixtures";
 import { testThread } from "@/host/db/runtimeItems.testFixtures";
 import {
   sessionExportStderrSchema,

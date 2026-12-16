@@ -1,4 +1,4 @@
-import { getSqlite } from "./connection";
+import { getProfileConnection, isManagedProfileConnection } from "./profileConnection";
 
 /** Runtime writes yield a contended SQLite writer lock without blocking the host. */
 export const RUNTIME_FLUSH_BUSY_TIMEOUT_MS = 0;
@@ -10,7 +10,10 @@ export function withRuntimeBusyTimeout<T>(
   operation: () => T,
   timeoutMs = RUNTIME_FLUSH_BUSY_TIMEOUT_MS,
 ): T {
-  const sqlite = getSqlite();
+  const profile = getProfileConnection();
+  if (isManagedProfileConnection(profile))
+    throw new Error("Managed runtime writes use the native writer busy policy.");
+  const sqlite = profile;
   const previous = sqlite.pragma("busy_timeout", { simple: true }) as number;
   const target = Math.max(0, Math.floor(timeoutMs));
   if (previous === target) return operation();

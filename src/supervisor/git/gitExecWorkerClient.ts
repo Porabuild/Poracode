@@ -64,7 +64,7 @@ export function setGitExecWorkerPathForTests(path: string | undefined): void {
  * `nativeGitHelperBinaryPath`, then cargo `target/{debug,release}` fallbacks
  * for bare `vitest` / CLI runs. Returns `undefined` when no binary exists.
  * Candidates must also pass the cached `--hello` compatibility probe
- * (`helperVersion >= 0.7.0`, exact protocol) so watcher/status paths reject
+ * (`helperVersion >= 0.8.0`, exact protocol) so watcher/status paths reject
  * stale helpers instead of spawning them. The test override keeps its
  * existence-only check so unit tests stay fast, and there is no VITEST
  * safeguard here: project watchers run their real-helper integration tests
@@ -74,7 +74,6 @@ export function resolveGitNativeHelperBinary(): string | undefined {
   if (binaryPathOverrideForTests !== undefined) {
     return existsSync(binaryPathOverrideForTests) ? binaryPathOverrideForTests : undefined;
   }
-  if (process.env.PORACODE_DISABLE_GIT_HELPER === "1") return undefined;
   // An explicit binary is authoritative: never silently use a different
   // helper when it is incompatible. Otherwise probe candidates in priority
   // order so a stale staged bundle cannot mask a freshly built target.
@@ -89,7 +88,6 @@ export function resolveGitNativeHelperBinary(): string | undefined {
  * target and repo-local Cargo outputs.
  */
 export function gitNativeHelperBinaryCandidates(): string[] {
-  if (process.env.PORACODE_DISABLE_GIT_HELPER === "1") return [];
   const exe =
     process.platform === "win32" ? `${GIT_HELPER_BINARY_NAME}.exe` : GIT_HELPER_BINARY_NAME;
   const candidates: string[] = [];
@@ -161,7 +159,6 @@ function resolveGitNativeHelperBinaryForExec(): string | undefined {
       ? binaryPathOverrideForTests
       : undefined;
   }
-  if (process.env.PORACODE_DISABLE_GIT_HELPER === "1") return undefined;
   // An explicit binary is the caller's choice: never silently use a different
   // helper when it is incompatible. Otherwise probe candidates in priority
   // order so a stale staged bundle cannot mask a freshly built target.
@@ -206,7 +203,7 @@ const JSON_ESCAPE_EXPANSION = 6;
  * `--exec-v1` failures carry stdout, stderr, and (for a non-zero exit) a
  * message that echoes stderr again, so one request can produce three full
  * `maxBuffer` payloads. Current helpers truncate the echoed stderr to a
- * bounded preview, but budget for three copies so any 0.7.0 helper that
+ * bounded preview, but budget for three copies so any 0.8.0 helper that
  * echoes the full stderr stays compatible.
  */
 const RESPONSE_PAYLOAD_COPIES = 3;

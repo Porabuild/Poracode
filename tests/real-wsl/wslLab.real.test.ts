@@ -3,10 +3,12 @@
 // primary plus a second distro whose name carries spaces and non-ASCII
 // characters — the shapes real users create and production code must survive.
 //
-// Every scenario goes through existing production seams (never ad-hoc
-// reimplementations): the bootstrap probes, the UNC staging service, the
-// host-access resolver, the project-location translation, and the Node
-// runtime resolver with its per-distro single-flight.
+// Every scenario goes through existing production seams: the bootstrap probes,
+// the UNC staging service, host-access resolver fallback, project-location
+// translation, and the Node runtime resolver with its per-distro single-flight.
+// The native host-access process boundary is covered by hostd tests and Windows
+// QA; this lab uses the resolver's probe injection seam to run against its own
+// provisioned WSL distro.
 //
 // Gating: without PORACODE_WSL_LAB=1 everything skips (macOS dev machines);
 // with the flag set, any lab defect fails the run instead of skipping.
@@ -27,11 +29,7 @@ import { performance } from "node:perf_hooks";
 import { fileURLToPath } from "node:url";
 import { afterAll, expect, test, vi, type TestContext } from "vitest";
 import { getWslLocationHostFsPath, toWslUncPath, wslLinuxToHostFsPath } from "@/shared/wsl";
-import {
-  clearWslHostAccessCache,
-  computeWslHostAccess,
-  parseDefaultRouteGateway,
-} from "@/supervisor/wsl/hostAccess";
+import { clearWslHostAccessCache, computeWslHostAccess } from "@/supervisor/wsl/hostAccess";
 import { windowsProjectLocationInWslDistro } from "@/supervisor/wsl/projectLocation";
 import { batchWslCommandsForBootstrap, probeDistroArch } from "@/supervisor/wsl/runtime/probe";
 import type { RuntimeProgressEvent } from "@/supervisor/wsl/runtime/types";
@@ -167,7 +165,7 @@ test("cold boot and stop/restart via the bootstrap probes", async (ctx) => {
     expect(registered).toContain(distro);
     expect(registered).toContain(enabledDistro("secondary"));
 
-    const arch = await probeDistroArch(distro, false);
+    const arch = await probeDistroArch(distro);
     expect(arch === "x64" || arch === "arm64").toBe(true);
 
     const [warmMarker] = await batchWslCommandsForBootstrap(distro, ["printf warm-boot-marker"]);
@@ -300,7 +298,24 @@ test("host reachability matches the lab networking mode", async (ctx) => {
     const distro = enabledDistro("primary");
 
     clearWslHostAccessCache();
-    const access = await computeWslHostAccess(distro);
+    const access = await computeWslHostAccess(distro, {
+      probe: async (targetDistro) => {
+        const result = await runInDistro(
+          targetDistro,
+          [
+            "sh",
+            "-c",
+            "if command -v wslinfo >/dev/null 2>&1; then wslinfo --networking-mode; else echo unknown; fi; ip route show default",
+          ],
+          { timeoutMs: 15_000 },
+        );
+        const lines = result.stdout.split(/\r?\n/u).map((line) => line.trim());
+        if (lines.find(Boolean)?.toLowerCase() === "mirrored") return { kind: "loopback" };
+        const route = lines.map((line) => line.split(/\s+/u)).find(([kind]) => kind === "default");
+        const ip = route?.[1] === "via" ? route[2] : undefined;
+        return ip ? { kind: "gateway", ip } : undefined;
+      },
+    });
     if (access === undefined) throw new Error("the production host-access resolver returned none");
     const targetIp = hostAccessIpForMode(lab.mode, access);
 
@@ -308,7 +323,11 @@ test("host reachability matches the lab networking mode", async (ctx) => {
     // only; in mirrored mode the resolver intentionally reports loopback).
     if (lab.mode === "nat") {
       const route = await runInDistro(distro, ["ip", "route", "show", "default"]);
-      const routeGateway = parseDefaultRouteGateway(route.stdout);
+      const defaultRoute = route.stdout
+        .split(/\r?\n/u)
+        .map((line) => line.trim().split(/\s+/u))
+        .find(([kind]) => kind === "default");
+      const routeGateway = defaultRoute?.[1] === "via" ? defaultRoute[2] : undefined;
       if (routeGateway !== targetIp) {
         throw new Error(
           `route gateway ${String(routeGateway)} does not match resolver ${targetIp}`,
@@ -355,12 +374,10 @@ test(
 
         const [resolvedA, resolvedB] = await Promise.all([
           runtime.resolveNodeForDistro(distro, {
-            useBridge: false,
             staging,
             onProgress: (event) => eventsA.push(event),
           }),
           runtime.resolveNodeForDistro(distro, {
-            useBridge: false,
             staging,
             onProgress: (event) => eventsB.push(event),
           }),

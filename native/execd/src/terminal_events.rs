@@ -138,7 +138,7 @@ impl TerminalOsc {
         execution: &Execution,
         events: &[OscEvent],
     ) -> Option<Vec<u8>> {
-        if events.is_empty() || !crate::protocol::terminal_osc_enabled() {
+        if events.is_empty() {
             return None;
         }
         crate::protocol::encode_terminal_osc_frame(

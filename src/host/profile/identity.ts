@@ -3,7 +3,10 @@ import { homedir, hostname, userInfo } from "node:os";
 import { basename } from "node:path";
 import type { ProfileDevice, ProfileIdentity } from "@/shared/contracts";
 import { profileIdentitySchema } from "@/shared/contracts";
-import { bumpProfileDataGeneration, dbGetState, dbSetState } from "../db";
+import { bumpProfileDataGeneration } from "../db";
+import { profileDeviceSchema } from "@/shared/contracts/profileResults";
+import { z } from "zod";
+import { bindNativeStorage } from "../db/nativeStorage";
 import { titleCase } from "./labels";
 
 /**
@@ -14,18 +17,6 @@ import { titleCase } from "./labels";
  * device id is what lets the server merge per-device contributions into the
  * "all devices" view while keeping each device individually inspectable.
  */
-
-const DEVICE_ID_KEY = "profile.deviceId";
-const DEVICES_KEY = "profile.devices";
-const IDENTITY_KEY = "profile.identity";
-
-interface StoredDevice {
-  id: string;
-  label: string;
-  platform: string;
-  firstSeenAt: number;
-  lastActiveAt: number;
-}
 
 /** Deterministic accent palette so a default avatar color is stable per name. */
 const AVATAR_PALETTE = [
@@ -78,105 +69,64 @@ function defaultIdentity(): ProfileIdentity {
   };
 }
 
-export function getProfileDevice(): ProfileDevice {
-  let id = dbGetState(DEVICE_ID_KEY);
-  if (!id) {
-    id = randomUUID();
-    dbSetState(DEVICE_ID_KEY, id);
-  }
+export interface ProfileContext {
+  device: ProfileDevice;
+  devices: ProfileDevice[];
+  identity: ProfileIdentity;
+}
+
+const snapshotSchema = z.object({
+  device: profileDeviceSchema.pick({ id: true, label: true, platform: true }),
+  devices: z.array(profileDeviceSchema.required()),
+  identity: z.unknown(),
+});
+
+/** Only OS-derived labels and presentation defaults belong to this layer.
+ * A losing first-use request receives the already committed device id. */
+export async function readProfile(
+  active = false,
+  identity?: ProfileIdentity,
+): Promise<ProfileContext> {
   let label = "This device";
   try {
     label = hostname() || label;
   } catch {
-    // hostname can throw in sandboxes; keep the fallback.
+    /* Locked-down environments may hide the host name. */
   }
-  return { id, label, platform: process.platform };
-}
-
-function readDeviceRegistry(): Record<string, StoredDevice> {
-  const raw = dbGetState(DEVICES_KEY);
-  if (!raw) return {};
-  try {
-    const parsed = JSON.parse(raw);
-    return parsed && typeof parsed === "object" ? (parsed as Record<string, StoredDevice>) : {};
-  } catch {
-    return {};
-  }
-}
-
-/**
- * Upsert the current device into the registry with a fresh `lastActiveAt`.
- * Called whenever stats are produced so "last active" stays current. The
- * registry is the local seed of what Cloud will later populate with the user's
- * other devices.
- */
-export function recordCurrentDevice(): ProfileDevice {
-  const device = getProfileDevice();
-  const registry = readDeviceRegistry();
-  const now = Date.now();
-  const existing = registry[device.id];
-  registry[device.id] = {
-    id: device.id,
-    label: device.label,
-    platform: device.platform,
-    firstSeenAt: existing?.firstSeenAt ?? now,
-    lastActiveAt: now,
+  const receipt = snapshotSchema.parse(
+    await bindNativeStorage().request("profile_snapshot", {
+      candidateId: randomUUID(),
+      label,
+      platform: process.platform,
+      now: Date.now(),
+      active,
+      ...(identity ? { identity } : {}),
+    }),
+  );
+  const parsed = profileIdentitySchema.safeParse(receipt.identity);
+  const current = receipt.devices.find(
+    (device) => device.id === receipt.device.id && device.isCurrent,
+  );
+  if (!current) throw new Error("Native profile omitted the registered device.");
+  return {
+    device: active ? current : receipt.device,
+    devices: receipt.devices,
+    identity: parsed.success ? parsed.data : defaultIdentity(),
   };
-  dbSetState(DEVICES_KEY, JSON.stringify(registry));
-  return { ...device, isCurrent: true, lastActiveAt: now };
 }
 
-/** All known devices, current first then most-recently-active. */
-export function listProfileDevices(): ProfileDevice[] {
-  const currentId = getProfileDevice().id;
-  const registry = readDeviceRegistry();
-  if (!registry[currentId]) recordCurrentDevice();
-  const devices = Object.values(readDeviceRegistry()).map((d) => ({
-    id: d.id,
-    label: d.label,
-    platform: d.platform,
-    isCurrent: d.id === currentId,
-    lastActiveAt: d.lastActiveAt,
-  }));
-  devices.sort((a, b) => {
-    if (a.isCurrent !== b.isCurrent) return a.isCurrent ? -1 : 1;
-    return (b.lastActiveAt ?? 0) - (a.lastActiveAt ?? 0);
-  });
-  return devices;
+export function resolveProfileDevice(profile: ProfileContext, id: string): ProfileDevice {
+  return profile.devices.find((d) => d.id === id) ?? profile.device;
 }
 
-/** Look up a device by id from the registry (falls back to the current device). */
-export function resolveProfileDevice(deviceId: string | undefined): ProfileDevice {
-  const devices = listProfileDevices();
-  if (deviceId) {
-    const match = devices.find((d) => d.id === deviceId);
-    if (match) return match;
-  }
-  return devices.find((d) => d.isCurrent) ?? getProfileDevice();
-}
-
-export function getProfileIdentity(): ProfileIdentity {
-  const raw = dbGetState(IDENTITY_KEY);
-  if (raw) {
-    try {
-      const parsed = profileIdentitySchema.safeParse(JSON.parse(raw));
-      if (parsed.success) return parsed.data;
-    } catch {
-      // corrupt value - fall back to defaults.
-    }
-  }
-  return defaultIdentity();
-}
-
-export function setProfileIdentity(identity: ProfileIdentity): ProfileIdentity {
+export async function setProfileIdentity(identity: ProfileIdentity) {
   const normalized: ProfileIdentity = {
     name: identity.name.trim() || defaultDisplayName(),
     handle: slugifyHandle(identity.handle || identity.name),
     avatarColor: identity.avatarColor.trim() || pickAvatarColor(identity.name),
     ...(identity.plan ? { plan: identity.plan } : { plan: "Local" }),
   };
-  dbSetState(IDENTITY_KEY, JSON.stringify(normalized));
-  // Identity is embedded in cached core stats - invalidate it.
+  const result = await readProfile(false, profileIdentitySchema.parse(normalized));
   bumpProfileDataGeneration();
-  return normalized;
+  return { identity: result.identity, device: result.device };
 }

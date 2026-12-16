@@ -1,3 +1,4 @@
+import { readDatabaseAsync } from "@/host/db/asyncReads";
 import { realpathSync } from "node:fs";
 import { posix, win32 } from "node:path";
 import type {
@@ -22,12 +23,8 @@ import { canChangeThreadGroup } from "@/shared/threadGroups";
 import { toWslUncPath } from "@/shared/wsl";
 import { buildWorktreeLocation } from "@/shared/worktree";
 import {
-  awaitProjectExperimentWorktreePreparations,
-  beginProjectExperimentWorktreePreparation,
-  dbGetProjects,
-  dbGetState,
-  dbGetThreads,
-  dbProjectExists,
+  awaitProjectExperimentOperations,
+  beginProjectExperimentOperation,
   dbRemoveProjectExperiments,
   isProjectRemoving,
   ProjectRemovingError,
@@ -55,7 +52,7 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 }
 
 /** Reads the renderer's durable Zustand store and fails closed if it is unreadable. */
-export function readPersistedExperiments(readState: typeof dbGetState = dbGetState): Experiment[] {
+export function readPersistedExperiments(readState: (key: string) => string | null): Experiment[] {
   let raw: string | null;
   try {
     raw = readState(EXPERIMENT_STORE_KEY);
@@ -79,6 +76,17 @@ export function readPersistedExperiments(readState: typeof dbGetState = dbGetSta
     if (error instanceof RemoteHttpError) throw error;
     return unavailable();
   }
+}
+
+async function authority(checkouts = false, threadId?: string) {
+  const snapshot = await readDatabaseAsync("experimentAuthority", [checkouts, threadId]).catch(() =>
+    unavailable(),
+  );
+  return { ...snapshot, experiments: readPersistedExperiments(() => snapshot.raw) };
+}
+
+export async function isExperimentGroup(groupId: string) {
+  return (await authority()).experiments.some((experiment) => experiment.id === groupId);
 }
 
 /**
@@ -105,12 +113,13 @@ export async function discardPersistedProjectExperiments(
     payload: RemoveExperimentWorktreesPayload,
   ) => Promise<RemoveExperimentWorktreesResult>,
 ): Promise<void> {
-  const projectExperiments = readPersistedExperiments().filter(
+  // A pending native commit can add candidates. Drain it before taking the
+  // exact-id snapshot for teardown and record removal.
+  await awaitProjectExperimentOperations(project.id);
+  const projectExperiments = (await authority()).experiments.filter(
     (experiment) => experiment.projectId === project.id,
   );
   const recordIds = projectExperiments.map((experiment) => experiment.id);
-
-  await awaitProjectExperimentWorktreePreparations(project.id);
 
   for (const experiment of projectExperiments) {
     const candidates = experiment.candidates.filter(
@@ -130,7 +139,7 @@ export async function discardPersistedProjectExperiments(
     if (failure?.error) throw new Error(failure.error);
   }
 
-  const removed = dbRemoveProjectExperiments(project.id, recordIds);
+  const removed = await dbRemoveProjectExperiments(project.id, recordIds);
   if (removed.status === "unavailable") unavailable();
 }
 
@@ -144,11 +153,14 @@ export async function discardPersistedProjectExperiments(
  * orphan them. Returns the owning project so the boundary can register the
  * in-flight preparation with the project-removal guard.
  */
-export function claimExperimentWorktreePreparation(payload: CreateExperimentWorktreesPayload): {
+export async function claimExperimentWorktreePreparation(
+  payload: CreateExperimentWorktreesPayload,
+): Promise<{
   readonly experimentId: string;
   readonly projectId: string;
-} {
-  const matches = readPersistedExperiments().flatMap((experiment) => {
+}> {
+  const { projects, experiments } = await authority(true);
+  const matches = experiments.flatMap((experiment) => {
     const byOwnerToken = new Map(
       experiment.candidates
         .filter((candidate) => candidate.worktreeState !== "removed")
@@ -172,7 +184,7 @@ export function claimExperimentWorktreePreparation(payload: CreateExperimentWork
     );
   }
   if (isProjectRemoving(claim.projectId)) throw new ProjectRemovingError(claim.projectId);
-  if (!dbProjectExists(claim.projectId)) {
+  if (!projects.some((p) => p.id === claim.projectId)) {
     throw new Error(
       `Experiment worktree preparation was refused: project "${claim.projectId}" no longer exists.`,
     );
@@ -185,8 +197,8 @@ export async function runOwnedExperimentWorktreePreparation<Result>(
   payload: CreateExperimentWorktreesPayload,
   preparation: () => Promise<Result>,
 ): Promise<Result> {
-  const claim = claimExperimentWorktreePreparation(payload);
-  const release = beginProjectExperimentWorktreePreparation(claim.projectId);
+  const claim = await claimExperimentWorktreePreparation(payload);
+  const release = beginProjectExperimentOperation(claim.projectId);
   try {
     return await preparation();
   } finally {
@@ -195,30 +207,32 @@ export async function runOwnedExperimentWorktreePreparation<Result>(
 }
 
 /** Check both ends before a sidebar group mutation writes or emits anything. */
-export function assertPersistedThreadGroupChangeSafe(
+export async function assertPersistedThreadGroupChangeSafe(
   previousGroupId: string | undefined,
   nextGroupId: string | undefined,
-): void {
-  const experiments = readPersistedExperiments();
+  threadId?: string,
+): Promise<string> {
+  const { experiments, revision, groupId } = await authority(false, threadId);
+  if (threadId !== undefined) previousGroupId = groupId;
   if (
     !canChangeThreadGroup(previousGroupId, nextGroupId, (id) =>
       experiments.some((experiment) => experiment.id === id),
     )
   )
     conflict();
+  return revision;
 }
 
-export function assertRemoteThreadCommandExperimentSafe(command: RemoteThreadCommand): void {
+export async function assertRemoteThreadCommandExperimentSafe(
+  command: RemoteThreadCommand,
+): Promise<void> {
   let threadIds: readonly string[];
   switch (command.kind) {
     case "fork":
       threadIds = [command.threadId, command.sourceThreadId];
       break;
     case "set-group":
-      assertPersistedThreadGroupChangeSafe(
-        dbGetThreads().find((thread) => thread.id === command.threadId)?.groupId,
-        command.groupId,
-      );
+      await assertPersistedThreadGroupChangeSafe(undefined, command.groupId, command.threadId);
       return;
     case "create":
     case "start":
@@ -239,11 +253,11 @@ export function assertRemoteThreadCommandExperimentSafe(command: RemoteThreadCom
       return;
   }
 
-  if (hasExperimentCandidateThread(new Set(threadIds))) conflict();
+  if (await hasExperimentCandidateThread(new Set(threadIds))) conflict();
 }
 
-export function assertRemoteThreadStartExperimentSafe(threadId: string): void {
-  if (isExperimentCandidateThread(threadId)) conflict();
+export async function assertRemoteThreadStartExperimentSafe(threadId: string): Promise<void> {
+  if (await isExperimentCandidateThread(threadId)) conflict();
 }
 
 /**
@@ -251,15 +265,17 @@ export function assertRemoteThreadStartExperimentSafe(threadId: string): void {
  * must treat an unreadable experiment store as unsafe (the reader throws) and
  * never apply a destructive action to a possible candidate.
  */
-export function isExperimentCandidateThread(threadId: string): boolean {
-  return readPersistedExperiments().some((experiment) =>
+export async function isExperimentCandidateThread(threadId: string): Promise<boolean> {
+  return (await authority()).experiments.some((experiment) =>
     experiment.candidates.some((candidate) => candidate.threadId === threadId),
   );
 }
 
 /** The multi-thread form of {@link isExperimentCandidateThread}. */
-export function hasExperimentCandidateThread(threadIds: ReadonlySet<string>): boolean {
-  return readPersistedExperiments().some((experiment) =>
+export async function hasExperimentCandidateThread(
+  threadIds: ReadonlySet<string>,
+): Promise<boolean> {
+  return (await authority()).experiments.some((experiment) =>
     experiment.candidates.some((candidate) => threadIds.has(candidate.threadId)),
   );
 }
@@ -315,27 +331,19 @@ function locationMatchesWorktree(location: ProjectLocation, worktreePath: string
 
 interface CandidateOwnership {
   readonly threadId: string;
-  readonly project: Project | undefined;
+  readonly project: Pick<Project, "location"> | undefined;
   readonly worktreePath: string | undefined;
   readonly worktreeBranch: string;
 }
 
-function readCandidateOwnership(): CandidateOwnership[] {
-  const experiments = readPersistedExperiments();
+async function readCandidateOwnership(): Promise<CandidateOwnership[]> {
+  const { experiments, projects, threads } = await authority(true);
   const activeCandidates = experiments.flatMap((experiment) =>
     experiment.candidates
       .filter((candidate) => candidate.worktreeState !== "removed")
       .map((candidate) => ({ projectId: experiment.projectId, candidate })),
   );
   if (activeCandidates.length === 0) return [];
-  let projects: Project[];
-  let threads: ReturnType<typeof dbGetThreads>;
-  try {
-    projects = dbGetProjects();
-    threads = dbGetThreads();
-  } catch {
-    return unavailable();
-  }
   const projectById = new Map(projects.map((project) => [project.id, project]));
   const threadById = new Map(threads.map((thread) => [thread.id, thread]));
   return activeCandidates.flatMap(({ projectId, candidate }) => {
@@ -426,7 +434,10 @@ function payloadThreadId(payload: unknown): string | undefined {
 }
 
 /** Blocks remote Git lifecycle calls that can detach an owned candidate. */
-export function assertRemoteGitMutationExperimentSafe(procedure: string, payload: unknown): void {
+export async function assertRemoteGitMutationExperimentSafe(
+  procedure: string,
+  payload: unknown,
+): Promise<void> {
   const isThreadMutation =
     procedure === "rollbackThreadConversation" || procedure === "restoreFileCheckpoint";
   const isLifecycleMutation =
@@ -443,7 +454,7 @@ export function assertRemoteGitMutationExperimentSafe(procedure: string, payload
     return;
   }
 
-  const ownership = readCandidateOwnership();
+  const ownership = await readCandidateOwnership();
   if (ownership.some((candidate) => candidate.project === undefined)) conflict();
   const threadId = payloadThreadId(payload);
   if (

@@ -17,6 +17,7 @@ import {
   MAX_EXPERIMENT_CUSTODY_THREADS,
   type DbExperimentIntentCommand,
   type DbExperimentIntentOutcome,
+  type DbExperimentIntentPlan,
 } from "@/host/db";
 import { RemoteHttpError } from "../auth";
 import type { RemoteExperimentAuthority } from "../remoteAccessServerTypes";
@@ -160,9 +161,11 @@ export function canonicalizeExperimentCommand(
   }
 }
 
-export function readRemoteExperimentState(ctx: RemoteServerContext): RemoteExperimentState {
+export async function readRemoteExperimentState(
+  ctx: RemoteServerContext,
+): Promise<RemoteExperimentState> {
   requireExperimentAuthority(ctx);
-  const read = dbReadExperimentState();
+  const read = await dbReadExperimentState();
   switch (read.status) {
     case "ok":
       return {
@@ -189,7 +192,7 @@ export async function editAppExperiment(
   ctx: RemoteServerContext,
   edit: AppExperimentEdit,
 ): Promise<RemoteExperimentCommandResult> {
-  const { experiments } = readRemoteExperimentState(ctx);
+  const { experiments } = await readRemoteExperimentState(ctx);
   const stored = Object.hasOwn(experiments, edit.experimentId)
     ? experiments[edit.experimentId]
     : undefined;
@@ -347,18 +350,19 @@ async function retireCandidates(
 async function executeExperimentIntent(
   authority: RemoteExperimentAuthority,
   command: DbExperimentIntentCommand,
-  retiringThreadIds: readonly string[],
+  plan: DbExperimentIntentPlan,
   onCommitted: () => void,
 ): Promise<DbExperimentIntentOutcome> {
+  const { retiringThreadIds } = plan;
   // Non-retiring commands take the intent's own post-commit signal as the
   // receipt effect boundary (the atomic SQLite write IS the effect).
-  if (retiringThreadIds.length === 0) return dbApplyExperimentIntent(command, onCommitted);
+  if (retiringThreadIds.length === 0) return dbApplyExperimentIntent(command, plan, onCommitted);
   // Retiring commands must mark BEFORE the first possible external effect
   // (confirmed retirement) so a later refusal is never reported as a
   // zero-effect failure merely because the transaction has not committed.
   return withCandidateCustody(authority, retiringThreadIds, async (ordered) => {
     await retireCandidates(authority, ordered);
-    return dbApplyExperimentIntent(command, onCommitted);
+    return dbApplyExperimentIntent(command, plan, onCommitted);
   });
 }
 
@@ -389,7 +393,7 @@ export async function applyRemoteExperimentCommand(
       // command is never misreported as a fresh definite refusal. A fresh
       // command's preflight refusal is a definite zero-effect failure (the
       // dispatch mark has not fired).
-      const plan = dbPreflightExperimentIntent(command);
+      const plan = await dbPreflightExperimentIntent(command);
       if (plan.status !== "plan") throw outcomeError(plan);
       let marked = false;
       const mark = (): void => {
@@ -398,12 +402,7 @@ export async function applyRemoteExperimentCommand(
         markDispatched();
       };
       if (plan.retiringThreadIds.length > 0) mark();
-      const outcome = await executeExperimentIntent(
-        authority,
-        command,
-        plan.retiringThreadIds,
-        mark,
-      );
+      const outcome = await executeExperimentIntent(authority, command, plan, mark);
       if (outcome.status !== "applied") throw outcomeError(outcome);
       // Publication is post-commit (the intent already fired the commit
       // signal) and exactly once per real execution: a replayed receipt never

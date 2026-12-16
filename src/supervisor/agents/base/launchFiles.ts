@@ -1,17 +1,15 @@
 import { getWindowsSystemCommand } from "./shellBasics";
-import { execFile } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, posix, win32 } from "node:path";
-import { promisify } from "node:util";
 import type { ProjectLocation } from "@/shared/contracts";
+import { runNativeCommand } from "@/shared/native/runNativeCommand";
 import { ensureWslDirectory, removeWslPath, writeWslTextFile } from "../plugin/wslStaging";
 import type { Awaitable } from "./types";
 
 const PRIVATE_DIR_MODE = 0o700;
 const PRIVATE_FILE_MODE = 0o600;
-const execFileAsync = promisify(execFile);
 
 function assertSafeRelativePath(relative: string): void {
   if (
@@ -61,21 +59,20 @@ export async function stageLaunchFiles(
   try {
     mkdirSync(directory, { mode: PRIVATE_DIR_MODE });
     if (process.platform === "win32") {
-      const { stdout: identity } = await execFileAsync(
-        getWindowsSystemCommand("whoami.exe"),
-        ["/user", "/fo", "csv", "/nh"],
-        {
-          encoding: "utf8",
-          windowsHide: true,
-        },
-      );
+      const { stdout: identity } = await runNativeCommand(getWindowsSystemCommand("whoami.exe"), [
+        "/user",
+        "/fo",
+        "csv",
+        "/nh",
+      ]);
       const sid = identity.match(/S-1-[0-9-]+/u)?.[0];
       if (!sid) throw new Error("Could not resolve the current Windows security identity");
-      await execFileAsync(
-        getWindowsSystemCommand("icacls.exe"),
-        [directory, "/inheritance:r", "/grant:r", `*${sid}:(OI)(CI)F`],
-        { windowsHide: true },
-      );
+      await runNativeCommand(getWindowsSystemCommand("icacls.exe"), [
+        directory,
+        "/inheritance:r",
+        "/grant:r",
+        `*${sid}:(OI)(CI)F`,
+      ]);
     }
     for (const [relative, content] of Object.entries(files)) {
       const path = join(directory, relative);

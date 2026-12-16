@@ -9,7 +9,7 @@ import {
   createSchema53PayloadOriginDatabase,
   migrateSchema53FixtureThrough,
 } from "./runtimePayloadOrigins.testFixtures";
-import { dbReadRunningToolCallItems } from "./runtimeItems";
+import { runRustWriterBatchSync } from "./rustWriter";
 
 const startupQueries = [
   {
@@ -17,12 +17,6 @@ const startupQueries = [
     parameters: [0],
     index: "idx_usage_events_ts",
     plan: "SEARCH usage_events USING INDEX idx_usage_events_ts",
-  },
-  {
-    statement: /^SELECT thread_id, item_id, payload\s+FROM thread_runtime_items\b/i,
-    parameters: [],
-    index: "idx_runtime_items_tool_calls",
-    plan: "USING INDEX idx_runtime_items_tool_calls",
   },
   {
     statement: /^DELETE FROM runtime_inline_image_blobs\b/i,
@@ -45,7 +39,7 @@ it("uses maintenance indexes for the startup statements on an existing current-s
       .run(Date.now());
     legacy.exec(`
       INSERT INTO thread_runtime_items (thread_id, item_id, position, type, state, payload, streams)
-        VALUES ('thread-1', 'old-tool', 50, 'tool_call', 'completed', '{"status":"running"}', '{}');
+        VALUES ('thread-1', 'old-tool', 50, 'tool_call', 'completed', '{"name":"Workflow","status":"running"}', '{}');
       INSERT INTO runtime_inline_image_blobs
         (blob_hash, encoding, mime, raw_bytes, inline_utf8_bytes)
         VALUES (printf('%064d', 1), 'raw_base64', 'image/png', x'01', 4);
@@ -71,6 +65,7 @@ it("uses maintenance indexes for the startup statements on an existing current-s
       "SELECT 1 FROM sqlite_master WHERE type = 'index' AND name = ?",
     );
     for (const { index } of startupQueries) expect(findIndex.get(index)).toBeUndefined();
+    expect(findIndex.get("idx_runtime_items_tool_calls")).toBeUndefined();
     closeDatabase();
 
     // Check the SQL the owner prepares, before it runs. That also catches an
@@ -98,11 +93,19 @@ it("uses maintenance indexes for the startup statements on an existing current-s
         value: String(LATEST_SCHEMA_VERSION),
       });
       expect(snapshotRows(db)).toEqual(before);
-      expect(dbReadRunningToolCallItems()).toContainEqual({
-        threadId: "thread-1",
-        itemId: "old-tool",
-        payload: { status: "running" },
-      });
+      // The Rust writer checks the actual query plan in its own suite.
+      expect(
+        db
+          .prepare(
+            "SELECT 1 FROM sqlite_master WHERE type='index' AND name='idx_runtime_items_tool_calls'",
+          )
+          .get(),
+      ).toBeDefined();
+      expect(
+        runRustWriterBatchSync(path, [
+          { op: "capture_delegated_runs", params: { includeLegacyCompleted: true, pending: [] } },
+        ])[0],
+      ).toEqual([{ threadId: "thread-1", itemIds: ["old-tool"] }]);
       for (const { index, plan } of startupQueries) expect(plans.get(index)).toContain(plan);
     } finally {
       spy.mockRestore();

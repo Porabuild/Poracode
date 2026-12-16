@@ -3,8 +3,11 @@ import {
   CATALOG_HOST_WIRE_MAX_BYTES,
   type HistoryItemTooLargeBody,
 } from "@/shared/remote/historyReadContract";
-import type { HistoryStreamHeadEscapedSizes, HistoryTimelineKind } from "@/host/db/historyReads";
-import type { CompletedTurnRowMeta } from "@/host/db/completedTurnPages";
+import type {
+  HistoryStreamHeadEscapedSizes,
+  HistoryTimelineKind,
+} from "@/host/db/historyReadTypes";
+import type { CompletedTurnRowMeta } from "@/host/db/completedTurnPageTypes";
 import { RemoteHttpError } from "../auth";
 import {
   catalogLowerBoundProvesOversized,

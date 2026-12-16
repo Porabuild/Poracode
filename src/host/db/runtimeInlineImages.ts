@@ -84,7 +84,7 @@ export function readVerifiedInlineImageRefs(
   ];
 }
 
-function attachVerifiedInlineImageRefs(
+export function attachVerifiedInlineImageRefs(
   payload: unknown,
   refs: ReadonlyMap<string, VerifiedInlineImageRef>,
 ): void {
@@ -196,8 +196,6 @@ function extractCanonicalInlineImage(
 }
 
 interface InlineImageWriteStatements {
-  readonly hasThreadRefs: Database.Statement;
-  readonly readItemRefs: Database.Statement;
   readonly insertBlob: Database.Statement;
   readonly upsertItemRef: Database.Statement;
   readonly deleteAllItemRefs: Database.Statement;
@@ -309,10 +307,12 @@ function resolvePageOrientedBlobDimensions(
   return cache;
 }
 
-function getInlineImageWriteStatements(
-  sqlite: InstanceType<typeof Database>,
-): InlineImageWriteStatements {
-  let cached = writeStatementsCache.get(sqlite);
+const readStatements = new WeakMap<
+  InstanceType<typeof Database>,
+  { hasThreadRefs: Database.Statement; readItemRefs: Database.Statement }
+>();
+function getInlineImageReadStatements(sqlite: InstanceType<typeof Database>) {
+  let cached = readStatements.get(sqlite);
   if (!cached) {
     cached = {
       hasThreadRefs: sqlite.prepare(
@@ -321,6 +321,18 @@ function getInlineImageWriteStatements(
       readItemRefs: sqlite.prepare(
         "SELECT path_json, blob_hash FROM thread_runtime_item_image_refs WHERE thread_id = ? AND item_id = ?",
       ),
+    };
+    readStatements.set(sqlite, cached);
+  }
+  return cached;
+}
+
+function getInlineImageWriteStatements(
+  sqlite: InstanceType<typeof Database>,
+): InlineImageWriteStatements {
+  let cached = writeStatementsCache.get(sqlite);
+  if (!cached) {
+    cached = {
       insertBlob: sqlite.prepare(
         `INSERT OR IGNORE INTO runtime_inline_image_blobs
            (blob_hash, encoding, header, mime, raw_bytes, inline_utf8_bytes, width, height)
@@ -347,7 +359,7 @@ export function hasThreadInlineImageRefs(
   sqlite: InstanceType<typeof Database>,
   threadId: string,
 ): boolean {
-  return getInlineImageWriteStatements(sqlite).hasThreadRefs.get(threadId) !== undefined;
+  return getInlineImageReadStatements(sqlite).hasThreadRefs.get(threadId) !== undefined;
 }
 
 export function readRuntimeItemInlineImageRefHashes(
@@ -355,7 +367,7 @@ export function readRuntimeItemInlineImageRefHashes(
   threadId: string,
   itemId: string,
 ): Map<string, string> {
-  const statements = getInlineImageWriteStatements(sqlite);
+  const statements = getInlineImageReadStatements(sqlite);
   const rows = statements.readItemRefs.all(threadId, itemId) as Array<{
     path_json: string;
     blob_hash: string;

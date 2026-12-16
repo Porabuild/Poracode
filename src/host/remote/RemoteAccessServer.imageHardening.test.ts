@@ -1,45 +1,71 @@
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { RemoteAccessServer, type RemoteAccessServerOptions } from "./RemoteAccessServer";
+import { useNativeManagedHostFixture as createNativeManagedHostFixture } from "@/host/managedHost.testFixtures";
+import {
+  RemoteAccessServer,
+  type RemoteAccessServerOptions,
+} from "./RemoteAccessServer.testFixtures";
 import { RemoteDesktopClient } from "@/shared/remote/client";
 
 const dbGetThreadRuntimeItemCommitted = vi.fn<(...args: unknown[]) => unknown>();
+const managedRoot = vi.hoisted(() => ({ value: "" }));
 const dbGetThreadRuntimeItem = vi.fn<(...args: unknown[]) => Promise<unknown>>(async (...args) =>
   dbGetThreadRuntimeItemCommitted(...args),
 );
-const dbReadCommittedRuntimeItemImageBlob = vi.fn<(...args: unknown[]) => unknown>(() => null);
-const dbReadInlineImageBlobPreviewSource = vi.fn<(...args: unknown[]) => unknown>(() => null);
-
+vi.mock("@/host/db/asyncReads", async (original) => ({
+  ...(await original<typeof import("@/host/db/asyncReads")>()),
+  readDatabaseAsync: async (
+    operation: string,
+    [input]: [{ threadId: string; itemId: string; path: (string | number)[]; mode: string }],
+  ) => {
+    if (operation !== "imageReference" || input.mode !== "full") return null;
+    const row = dbGetThreadRuntimeItemCommitted(input.threadId, input.itemId, {
+      includeStreams: false,
+      rehydrateInlineImages: false,
+    }) as { payload: unknown } | null;
+    const { readAtInlineImagePath } = await import("@/shared/inlineImagePayload");
+    const value = readAtInlineImagePath(row?.payload, input.path);
+    return typeof value === "string" ? { kind: "inline", value } : null;
+  },
+}));
 vi.mock("@/host/db", () => ({
-  dbGetThreadRuntimeItemCommitted: (...args: unknown[]) => dbGetThreadRuntimeItemCommitted(...args),
   dbGetThreadRuntimeItem: (...args: unknown[]) => dbGetThreadRuntimeItem(...args),
-  dbReadCommittedRuntimeItemImageBlob: (...args: unknown[]) =>
-    dbReadCommittedRuntimeItemImageBlob(...args),
-  dbReadInlineImageBlobPreviewSource: (...args: unknown[]) =>
-    dbReadInlineImageBlobPreviewSource(...args),
   dbGetThreads: vi.fn<(...args: unknown[]) => unknown>(() => []),
   dbGetThread: vi.fn<(...args: unknown[]) => unknown>(() => null),
   dbGetProject: vi.fn<(...args: unknown[]) => unknown>(() => null),
   dbGetState: vi.fn<(...args: unknown[]) => unknown>(() => null),
   dbSetState: vi.fn<(...args: unknown[]) => unknown>(),
 }));
+vi.mock("@/host/db/asyncWrites", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/host/db/asyncWrites")>();
+  const fixture = await import("@/host/managedHost.testFixtures");
+  const writer = {
+    executeOp: <T>(op: string, params: Record<string, unknown>) =>
+      fixture.executeNativeManagedHostTestOperation<T>(managedRoot.value, op, params),
+  };
+  return {
+    ...actual,
+    getAsyncDatabaseWrites: () => (managedRoot.value ? writer : actual.getAsyncDatabaseWrites()),
+  };
+});
 
 const servers: RemoteAccessServer[] = [];
-const tempDirs: string[] = [];
+const managedHost = createNativeManagedHostFixture();
+
+function managedImagePath(name: string): string {
+  const { root } = managedHost();
+  managedRoot.value = root;
+  return join(root, name);
+}
 
 afterEach(async () => {
+  managedRoot.value = "";
   await Promise.all(servers.splice(0).map((server) => server.dispose()));
-  for (const dir of tempDirs.splice(0)) {
-    rmSync(dir, { recursive: true, force: true });
-  }
   dbGetThreadRuntimeItemCommitted.mockReset();
   dbGetThreadRuntimeItem
     .mockReset()
     .mockImplementation(async (...args) => dbGetThreadRuntimeItemCommitted(...args));
-  dbReadCommittedRuntimeItemImageBlob.mockReset().mockReturnValue(null);
-  dbReadInlineImageBlobPreviewSource.mockReset().mockReturnValue(null);
 });
 
 function createServer(): RemoteAccessServer {
@@ -77,16 +103,14 @@ const SVG_TEXT = `<svg xmlns="http://www.w3.org/2000/svg" onload="alert(1)"><rec
 
 describe("RemoteAccessServer image response hardening (Gate 6 item 4.4)", () => {
   it("lets image transfers read bytes without granting project management access", async () => {
-    const dir = mkdtempSync(join(tmpdir(), "poracode-image-transfer-scope-"));
-    tempDirs.push(dir);
-    const path = join(dir, "clipboard.png");
+    const path = managedImagePath("clipboard.png");
     writeFileSync(path, PNG_BYTES);
     const info = await createServer().start();
     const client = new RemoteDesktopClient(info.httpBaseUrl, await issueToken(info));
     await expect(
       client.createMediaSource({
         access: "external",
-        projectLocation: { kind: "posix", path: dir },
+        projectLocation: { kind: "posix", path: managedRoot.value },
         path,
       }),
     ).rejects.toMatchObject({ status: 403, code: "missing_scope" });
@@ -98,15 +122,14 @@ describe("RemoteAccessServer image response hardening (Gate 6 item 4.4)", () => 
   });
 
   it("serves /api/files/image with CSP sandbox, nosniff, and a fixed inline filename", async () => {
-    const dir = mkdtempSync(join(tmpdir(), "poracode-remote-image-headers-"));
-    tempDirs.push(dir);
-    writeFileSync(join(dir, "client-controlled name.png"), PNG_BYTES);
+    const path = managedImagePath("client-controlled name.png");
+    writeFileSync(path, PNG_BYTES);
     const server = createServer();
     const info = await server.start();
     const token = await issueToken(info);
 
     const url = new URL("/api/files/image", info.httpBaseUrl);
-    url.searchParams.set("path", join(dir, "client-controlled name.png"));
+    url.searchParams.set("path", path);
     const response = await fetch(url, {
       headers: { authorization: `Bearer ${token}` },
     });
@@ -121,15 +144,14 @@ describe("RemoteAccessServer image response hardening (Gate 6 item 4.4)", () => 
   });
 
   it("serves local SVG files as attachment", async () => {
-    const dir = mkdtempSync(join(tmpdir(), "poracode-remote-image-headers-"));
-    tempDirs.push(dir);
-    writeFileSync(join(dir, "vector.svg"), SVG_TEXT);
+    const path = managedImagePath("vector.svg");
+    writeFileSync(path, SVG_TEXT);
     const server = createServer();
     const info = await server.start();
     const token = await issueToken(info);
 
     const url = new URL("/api/files/image", info.httpBaseUrl);
-    url.searchParams.set("path", join(dir, "vector.svg"));
+    url.searchParams.set("path", path);
     const response = await fetch(url, {
       headers: { authorization: `Bearer ${token}` },
     });

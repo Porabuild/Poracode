@@ -23,23 +23,7 @@ const mkdtempMock = vi.hoisted(() => vi.fn<(prefix: string) => Promise<string>>(
 const rmMock = vi.hoisted(() => vi.fn<(...args: unknown[]) => Promise<void>>());
 const writeFileMock = vi.hoisted(() => vi.fn<(...args: unknown[]) => Promise<void>>());
 
-vi.mock("node:child_process", () => {
-  const { promisify } = require("node:util") as typeof import("node:util");
-  const mockExecFile = (...args: unknown[]) => {
-    // promisify wraps execFile; intercept the promisified version
-    const cb = args[args.length - 1];
-    if (typeof cb === "function") {
-      return execFileAsyncMock(...args);
-    }
-    return execFileAsyncMock(...args);
-  };
-  // Make promisify(execFile) resolve to our mock
-  return {
-    execFile: Object.assign(mockExecFile, {
-      [promisify.custom]: execFileAsyncMock,
-    }),
-  };
-});
+vi.mock("@/shared/native/runNativeCommand", () => ({ runNativeCommand: execFileAsyncMock }));
 
 vi.mock("node:fs/promises", () => ({
   realpath: async (file: string) => file,

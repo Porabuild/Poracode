@@ -94,7 +94,7 @@ function requestStop() {
   process.exitCode = 0;
   resolveStopRequest();
   for (const child of [integrationProcess, appProcess, rendererProcess, buildProcess]) {
-    void stopProcess(child).catch(() => {
+    void stopProcess(child, { appProcess }).catch(() => {
       // The verified teardown in finally reports any process that remains.
     });
   }
@@ -362,7 +362,9 @@ try {
   await releaseLaunchLock?.();
   let teardownError;
   try {
-    await stopOwnedProcesses([integrationProcess, appProcess, rendererProcess, buildProcess]);
+    await stopOwnedProcesses([integrationProcess, appProcess, rendererProcess, buildProcess], {
+      appProcess,
+    });
     if (sessionManifest) await waitForSessionPortsClosed(sessionManifest, 5_000);
     if (runtime) await removeSmokeRuntime(runtime, root);
   } catch (error) {

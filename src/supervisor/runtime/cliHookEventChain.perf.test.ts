@@ -1,13 +1,15 @@
 import { afterEach, describe, expect, it } from "vitest";
 import {
   PROTOCOL_VERSION,
+  intentToState,
+  type AgentEventDelivery,
   type AgentEventEnvelope,
   type AgentEventIntent,
 } from "@/shared/contracts";
 import type { AgentAdapter } from "../agents/base";
 import { BufferedLogWriter } from "./bufferedLogWriter";
 import { dispatchAgentEvent } from "./agentEventDispatcher";
-import { HookIngress } from "./hookIngress";
+import { bindNativeHookAccept, HookIngress } from "./hookIngress";
 import type { SessionRuntime } from "./sessionTypes";
 import { ThreadOutputPipeline } from "./threadOutputPipeline";
 
@@ -64,12 +66,15 @@ function envelopeFor(threadId: string, intent: AgentEventIntent, seq: number): A
 
 describe("CLI hook event chain (6 threads)", () => {
   let ingress: HookIngress | undefined;
+  let unbindNative: (() => void) | undefined;
 
   afterEach(async () => {
     if (ingress) {
       await ingress.dispose();
       ingress = undefined;
     }
+    unbindNative?.();
+    unbindNative = undefined;
   });
 
   it("keeps HookIngress → dispatcher → output pipeline under loose latency bounds", async () => {
@@ -94,8 +99,8 @@ describe("CLI hook event chain (6 threads)", () => {
       onStartSessionRefDiscovery: () => undefined,
     });
 
-    const onEvent = (e: AgentEventEnvelope): void =>
-      dispatchAgentEvent(e, {
+    const onEvent = (event: AgentEventDelivery): void =>
+      dispatchAgentEvent(event.envelope, event.change, {
         lookupSession: ({ threadId, sessionId }) => {
           if (threadId) return sessions.get(threadId);
           if (sessionId) {
@@ -109,6 +114,15 @@ describe("CLI hook event chain (6 threads)", () => {
           pipeline.applyCliHookPluginState(session, change),
       });
 
+    unbindNative = bindNativeHookAccept(async (body) => {
+      const envelope = JSON.parse(body) as AgentEventEnvelope;
+      return {
+        status: 202,
+        body: { ok: true },
+        envelope,
+        change: intentToState(envelope.intent),
+      };
+    });
     ingress = new HookIngress({ onEvent, onError: () => undefined });
     ingress.start();
     const { url, secret } = await ingress.ready;

@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { testThread } from "@/host/db/runtimeItems.testFixtures";
-import { boundedShellSnapshotSchema } from "./catalogPageBuilders";
+import { boundedShellSnapshotSchema } from "./catalogPageBuilders.testFixtures";
 import { measureCatalogBody } from "./catalogPageBudget";
 import { computeEtag } from "./httpCompression";
 import { resetStableUpdatedAt } from "./stableUpdatedAt";

@@ -1,3 +1,4 @@
+import { NativeShellListeners } from "@/host/nativeShellListeners";
 // Desktop-side native shell services around the shared host-service
 // composition (V5 plan 1.1). Everything Electron-bound about the browser
 // panel, its remote gateway, and the computer-use overlay is constructed
@@ -97,7 +98,8 @@ export async function createDesktopHostServices(
     },
   );
   desktopApp.browserPanelManager = panelManager;
-  const browserMcpIngress = new BrowserMcpIngress();
+  const listeners = new NativeShellListeners();
+  const browserMcpIngress = new BrowserMcpIngress(listeners);
   const remoteBrowserGateway = new RemoteBrowserGateway(() => desktopApp.browserPanelManager);
   // External-Chrome control: a localhost WS bridge the companion extension
   // connects to, plus a `chrome` MCP ingress agents reach the same way as the
@@ -151,6 +153,7 @@ export async function createDesktopHostServices(
       osNotifications: true,
     },
     {
+      listeners,
       browserMcpIngress,
       browserPanelManager: panelManager,
       computerUse: {

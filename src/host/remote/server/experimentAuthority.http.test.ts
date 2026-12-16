@@ -1,3 +1,5 @@
+import { startManagedTestWriter } from "@/host/db/nativeWriter.testFixtures";
+import { closeAsyncDatabaseWrites } from "@/host/db/asyncWrites";
 import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
@@ -16,14 +18,13 @@ import {
 import {
   beginProjectRemoval,
   closeDatabase,
-  dbGetState,
   dbReadExperimentState,
-  dbSetState,
-  dbUpsertProject,
   experimentStoreRevision,
-  initDatabase,
 } from "@/host/db";
-import { getSqlite } from "@/host/db/connection";
+import { dbGetState } from "@/host/db/projectsThreads.testFixtures";
+import { dbSetState } from "@/host/db/appState.testFixtures";
+import { dbUpsertProject } from "@/host/db/projectWrites.testFixtures";
+import { initDatabase, getSqlite } from "@/host/db/connection";
 import {
   REMOTE_PROTOCOL_VERSION_HEADER,
   REMOTE_PROTOCOL_VERSION_HEADER_VALUE,
@@ -37,7 +38,7 @@ import {
   RemoteAccessServer,
   type RemoteAccessServerInfo,
   type RemoteAccessServerOptions,
-} from "../RemoteAccessServer";
+} from "../RemoteAccessServer.testFixtures";
 import { ROUTE_HANDLERS, type HttpRouteCall } from "./httpRouteHandlers";
 import type { RemoteServerContext } from "./context";
 import { relayLoopbackHopSecret } from "./relayHopSecret";
@@ -294,6 +295,7 @@ describe.skipIf(!sqliteAvailable)("experiment authority over real HTTP", () => {
     initDatabase(template.copyInto(dir), { schemaMode: "validate" });
     dbUpsertProject(testProject("p1"), 0);
     dbUpsertProject(testProject("p2"), 1);
+    await startManagedTestWriter(join(dir, "state.sqlite"));
     custodyEvents = [];
     retireImpl = async () => true;
     custody = {
@@ -325,6 +327,7 @@ describe.skipIf(!sqliteAvailable)("experiment authority over real HTTP", () => {
 
   afterEach(async () => {
     await Promise.all(servers.splice(0).map((instance) => instance.dispose()));
+    await closeAsyncDatabaseWrites();
     closeDatabase();
     rmSync(dir, { recursive: true, force: true });
     delete process.env.PORACODE_BETTER_SQLITE3_NATIVE_BINDING;
@@ -493,7 +496,7 @@ describe.skipIf(!sqliteAvailable)("experiment authority over real HTTP", () => {
     const { ws, read } = await openPairedSocket(info, operatorToken);
     try {
       await read();
-      const { revision } = server.readAppExperiments();
+      const { revision } = await server.readAppExperiments();
       const rename = {
         action: "rename",
         experimentId: record.id,
@@ -520,7 +523,7 @@ describe.skipIf(!sqliteAvailable)("experiment authority over real HTTP", () => {
       await expect(
         server.editAppExperiment({ ...select, revision: renamed.revision }),
       ).resolves.toMatchObject({ ok: true });
-      expect(server.readAppExperiments().experiments.E1).toMatchObject({
+      expect((await server.readAppExperiments()).experiments.E1).toMatchObject({
         title: rename.title,
         status: "running",
         crown: { source: "user", threadId: select.threadId },
@@ -803,6 +806,7 @@ describe.skipIf(!sqliteAvailable)("experiment authority over real HTTP", () => {
       publishThreadsChanged: () => {},
     } as unknown as RemoteServerContext;
     const call = {
+      directLoopbackPeer: false,
       ctx,
       req: { socket: { remoteAddress: "203.0.113.9" }, headers: {} } as unknown as IncomingMessage,
       res: {} as never,
@@ -961,12 +965,12 @@ describe.skipIf(!sqliteAvailable)("experiment authority over real HTTP", () => {
     expect(Buffer.byteLength(dbGetState(EXPERIMENT_STORE_KEY)!, "utf8")).toBeLessThanOrEqual(
       MAX_EXPERIMENT_STATE_BYTES,
     );
-    expect(dbReadExperimentState().status).toBe("ok");
+    expect((await dbReadExperimentState()).status).toBe("ok");
   });
 
   it("keeps the read on ordinary scopes and refuses the mutation to a viewer session", async () => {
     const viewerToken = await exchangePairingUrl(
-      server.issueIndependentPairingUrl("Viewer tablet", { preset: "viewer" }),
+      await server.issueIndependentPairingUrl("Viewer tablet", { preset: "viewer" }),
     );
     expect((await getState(info, viewerToken)).status).toBe(200);
     const refused = await postCommand(
@@ -1085,6 +1089,6 @@ describe.skipIf(!sqliteAvailable)("experiment authority over real HTTP", () => {
     expect(orphan.status).toBe(404);
     expect(orphan.body).toMatchObject({ error: { code: "experiment_not_found" } });
     expect(threadRow("orphan-1")).toBeDefined();
-    expect(dbReadExperimentState().status).toBe("ok");
+    expect((await dbReadExperimentState()).status).toBe("ok");
   });
 });

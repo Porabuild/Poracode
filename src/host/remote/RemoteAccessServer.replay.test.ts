@@ -2,7 +2,7 @@ import { once } from "node:events";
 import { afterEach, expect, it } from "vitest";
 import { WebSocket } from "ws";
 import { runtimeEventSchema } from "@/shared/contracts/runtimeEvent";
-import { RemoteAccessServer, type RemoteAccessServerInfo } from "./RemoteAccessServer";
+import { RemoteAccessServer, type RemoteAccessServerInfo } from "./RemoteAccessServer.testFixtures";
 import type { RemoteBroadcastEvent } from "./server/context";
 
 let server: RemoteAccessServer | undefined;

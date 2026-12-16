@@ -1,26 +1,28 @@
+import "@/host/db/nativeReads.testFixtures";
 import { createHash } from "node:crypto";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import Database from "better-sqlite3";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import { dbGetThreadRuntimeItem as facadeRead } from "@/host/db";
 import {
-  dbGetThreadRuntimeItem as facadeRead,
+  dbGetThreadRuntimeItemCommitted,
   dbGetThreadRuntimeItemCommitted as facadeCommittedRead,
-} from "@/host/db";
+} from "./runtimeReferenceReads.testFixtures";
 import { closeDatabase, getSqlite, initDatabase } from "./connection";
 import {
   createClosedDatabaseTemplate,
   type ClosedDatabaseTemplate,
 } from "./migratedDatabase.testFixtures";
-import { dbUpsertProject, dbUpsertThread } from "./projectsThreads";
+import { dbUpsertThread } from "./threadWrites.testFixtures";
+import { dbUpsertProject } from "./projectWrites.testFixtures";
 import { isPersistedInlineImageStub, readVerifiedInlineImageRefs } from "./runtimeInlineImages";
-import { dbGetThreadRuntimeItemCommitted as extractedCommittedRead } from "./runtimeItemRead";
+import { dbGetThreadRuntimeItemCommitted as extractedCommittedRead } from "./runtimeItemRead.testFixtures";
 import {
   dbApplyThreadRuntimeEvents,
   dbFlushThreadRuntimeWrites,
   dbGetThreadRuntimeItem,
-  dbGetThreadRuntimeItemCommitted,
   dbHasPendingThreadRuntimeWrites,
   dbReplaceThreadRuntimeItems,
 } from "./runtimeItems";
@@ -183,14 +185,9 @@ describe.skipIf(!sqliteAvailable)("single runtime item read projection (real SQL
     expect(await dbGetThreadRuntimeItem(THREAD_ID, ITEM_ID, { includeStreams: false })).toEqual(
       projected,
     );
-    // The fence keeps its durable-gap bookkeeping; inspect only item/stream reads.
-    const fencedItemQueries = prepare.mock.calls.flatMap(([sql], index) =>
-      /FROM thread_runtime_items\b/.test(sql) ? [index] : [],
-    );
-    expect(fencedItemQueries).toHaveLength(1);
-    expect(prepare.mock.results[fencedItemQueries[0]!]!.value.columns()).toContainEqual(
-      expect.objectContaining({ name: "streams", column: null, table: null }),
-    );
+    // The fenced read is native. The local handle may still check the
+    // durable gap, but it must never fetch item or stream bodies.
+    expect(prepare.mock.calls.some(([sql]) => /FROM thread_runtime_items\b/.test(sql))).toBe(false);
     expect(prepare.mock.calls.some(([sql]) => /thread_runtime_item_stream_/.test(sql))).toBe(false);
     expect(await dbGetThreadRuntimeItem(THREAD_ID, ITEM_ID)).toEqual(full);
     prepare.mockRestore();

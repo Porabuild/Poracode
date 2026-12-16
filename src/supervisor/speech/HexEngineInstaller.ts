@@ -1,5 +1,4 @@
 import { createHash, randomUUID } from "node:crypto";
-import { execFile } from "node:child_process";
 import { accessSync, constants, existsSync, readFileSync } from "node:fs";
 import { access, chmod, mkdir, open, rename, rm, writeFile } from "node:fs/promises";
 import { hostname } from "node:os";
@@ -7,6 +6,7 @@ import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import * as Hex from "@kitlangton/hex";
 import type { CreateOptions, HexHost } from "@kitlangton/hex";
 import type { HexVoiceErrorCode } from "@/shared/contracts/hexVoice";
+import { runNativeCommand } from "@/shared/native/runNativeCommand";
 import { hexCatalogFetch } from "./hexCatalogFetch";
 
 export const HEX_ENGINE_VERSION = "3.4.0";
@@ -235,25 +235,12 @@ function defaultRunCommand(
   args: readonly string[],
   options: { signal: AbortSignal; timeoutMs: number; env?: NodeJS.ProcessEnv },
 ): Promise<void> {
-  return new Promise((resolveCommand, rejectCommand) => {
-    execFile(
-      command,
-      [...args],
-      {
-        encoding: "utf8",
-        env: { ...process.env, ...options.env },
-        maxBuffer: 1024 * 1024,
-        shell: false,
-        signal: options.signal,
-        timeout: options.timeoutMs,
-        windowsHide: true,
-      },
-      (error) => {
-        if (error) rejectCommand(error);
-        else resolveCommand();
-      },
-    );
-  });
+  return runNativeCommand(command, [...args], {
+    env: { ...process.env, ...options.env },
+    maxBuffer: 1024 * 1024,
+    signal: options.signal,
+    timeout: options.timeoutMs,
+  }).then(() => {});
 }
 
 async function defaultProbe(executable: string, signal: AbortSignal): Promise<void> {

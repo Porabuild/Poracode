@@ -7,7 +7,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Readable, Writable } from "node:stream";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
-import { tryServeBuiltClientApp } from "./staticClientApp";
+import { fixtureStaticResolver, tryServeBuiltClientApp } from "./staticClientApp.testFixtures";
 
 /**
  * Real-HTTP coverage for the bundled web-client file server (plan D2): MIME,
@@ -210,7 +210,7 @@ beforeAll(async () => {
   server = createServer((req, res) => {
     responses.push(res);
     const pathname = new URL(req.url ?? "/", "http://localhost").pathname;
-    void tryServeBuiltClientApp(pathname, req, res, root).then(
+    void tryServeBuiltClientApp(pathname, req, res, root, fixtureStaticResolver).then(
       (served) => {
         serveResults.push({ res, served });
         if (served) return;
@@ -364,6 +364,7 @@ describe("bundled web client real HTTP serving", () => {
         } as IncomingMessage,
         response as unknown as ServerResponse,
         root,
+        fixtureStaticResolver,
       ).then((served) => {
         settlement = served;
         return served;
@@ -493,11 +494,13 @@ describe("bundled web client real HTTP serving", () => {
     );
     const templateServer = createServer((req, res) => {
       const pathname = new URL(req.url ?? "/", "http://localhost").pathname;
-      void tryServeBuiltClientApp(pathname, req, res, templateRoot).then((served) => {
-        if (served) return;
-        res.writeHead(404, { "content-type": "text/plain; charset=utf-8" });
-        res.end("not found");
-      });
+      void tryServeBuiltClientApp(pathname, req, res, templateRoot, fixtureStaticResolver).then(
+        (served) => {
+          if (served) return;
+          res.writeHead(404, { "content-type": "text/plain; charset=utf-8" });
+          res.end("not found");
+        },
+      );
     });
     await new Promise<void>((resolve) => templateServer.listen(0, "127.0.0.1", resolve));
     const address = templateServer.address();
@@ -657,6 +660,7 @@ describe("bundled web client real HTTP serving", () => {
       { method: "GET", headers: {} } as IncomingMessage,
       response as unknown as ServerResponse,
       root,
+      fixtureStaticResolver,
     ).then((served) => {
       settlement = served;
       return served;
@@ -698,6 +702,7 @@ describe("bundled web client real HTTP serving", () => {
       { method: "GET", headers: {} } as IncomingMessage,
       response as unknown as ServerResponse,
       root,
+      fixtureStaticResolver,
     ).then((served) => {
       settlement = served;
       return served;

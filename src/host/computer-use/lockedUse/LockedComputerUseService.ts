@@ -2,6 +2,7 @@ import { execFile } from "node:child_process";
 import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { z } from "zod";
+import { NativeCommandError, runNativeCommand } from "@/shared/native/runNativeCommand";
 import type { ComputerUseLockedUseStatus } from "@/shared/contracts/computerUse";
 import {
   UNSUPPORTED_LOCKED_COMPUTER_USE_STATUS,
@@ -33,8 +34,34 @@ export type CommandRunner = (
   options: { timeoutMs: number },
 ) => Promise<CommandResult>;
 
-export const defaultCommandRunner: CommandRunner = (file, args, options) =>
-  new Promise((resolve) => {
+export const defaultCommandRunner: CommandRunner = async (file, args, options) => {
+  // Keep the administrator prompt on the signed host's direct process path.
+  // The bounded, noninteractive installer status command uses the native
+  // process owner so production command execution has one lifecycle owner.
+  if (file !== "/usr/bin/osascript") {
+    try {
+      const result = await runNativeCommand(file, args, {
+        timeout: options.timeoutMs,
+        maxBuffer: 1024 * 1024,
+      });
+      return { code: 0, ...result };
+    } catch (error) {
+      if (error instanceof NativeCommandError) {
+        return {
+          code: typeof error.code === "number" ? error.code : null,
+          stdout: error.stdout,
+          stderr: error.stderr,
+        };
+      }
+      return {
+        code: null,
+        stdout: "",
+        stderr: error instanceof Error ? error.message : String(error),
+      };
+    }
+  }
+
+  return new Promise((resolve) => {
     execFile(
       file,
       [...args],
@@ -45,6 +72,7 @@ export const defaultCommandRunner: CommandRunner = (file, args, options) =>
       },
     );
   });
+};
 
 export interface LockedComputerUseFileSystem {
   exists(path: string): boolean;

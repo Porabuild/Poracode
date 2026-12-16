@@ -5,11 +5,38 @@ import { dbGetProjects, dbGetThreads, dbUpsertThread } from "@/host/db";
 import type { RemoteServerContext } from "./context";
 import { applyRemoteThreadCommand } from "./threadCommands";
 
+const mockedCatalog = vi.hoisted(() => ({
+  projects: vi.fn<() => Project[]>(() => []),
+  thread: vi.fn<(threadId: string) => Thread | null>(() => null),
+  threads: vi.fn<() => Thread[]>(() => []),
+  upsertThread: vi.fn<(thread: Thread) => void>(),
+}));
+
+const getThreads = dbGetThreads as unknown as () => Thread[];
+
 vi.mock("@/host/db", () => ({
-  dbGetProjects: vi.fn<() => Project[]>(() => []),
-  dbGetThread: vi.fn<(threadId: string) => Thread | null>(() => null),
-  dbGetThreads: vi.fn<() => Thread[]>(() => []),
-  dbUpsertThread: vi.fn<(thread: Thread) => void>(),
+  dbGetProjects: mockedCatalog.projects,
+  dbGetThread: mockedCatalog.thread,
+  dbGetThreads: mockedCatalog.threads,
+  dbUpsertThread: mockedCatalog.upsertThread,
+}));
+
+vi.mock("@/host/db/projectsThreads.testFixtures", () => ({
+  dbGetProjects: mockedCatalog.projects,
+  dbGetProject: (id: string) => mockedCatalog.projects().find((p) => p.id === id) ?? null,
+  dbGetState: vi.fn<() => null>(() => null),
+  dbFindProjectByLocation: vi.fn<() => null>(() => null),
+  dbGetThread: mockedCatalog.thread,
+  dbGetThreads: mockedCatalog.threads,
+  dbGetThreadsPage: vi.fn<() => { threads: Thread[]; nextCursor: null }>(() => ({
+    threads: [],
+    nextCursor: null,
+  })),
+}));
+
+vi.mock("@/host/db/asyncReads", async (original) => ({
+  ...(await original<typeof import("@/host/db/asyncReads")>()),
+  readDatabaseAsync: (await import("./snapshotReads.testFixtures")).readFixtureDatabaseAsync,
 }));
 
 const project: Project = {
@@ -34,7 +61,7 @@ describe("remote start command client context", () => {
     },
   ])("$name", async ({ clientContext }) => {
     vi.mocked(dbGetProjects).mockReturnValue([project]);
-    vi.mocked(dbGetThreads).mockReturnValue([]);
+    vi.mocked(getThreads).mockReturnValue([]);
     const callSupervisor = vi.fn<(name: string, payload: unknown) => Promise<unknown>>(
       async () => ({ threadId: "t-1" }),
     );
@@ -84,7 +111,7 @@ describe("remote start command client context", () => {
 describe("remote start command automatic prompt", () => {
   async function launched(extra: Record<string, unknown>) {
     vi.mocked(dbGetProjects).mockReturnValue([project]);
-    vi.mocked(dbGetThreads).mockReturnValue([]);
+    vi.mocked(getThreads).mockReturnValue([]);
     const callSupervisor = vi.fn<(name: string, payload: unknown) => Promise<unknown>>(
       async () => ({ threadId: "t-3" }),
     );

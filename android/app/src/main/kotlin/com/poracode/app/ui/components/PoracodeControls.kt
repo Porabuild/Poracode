@@ -64,7 +64,8 @@ import dev.chrisbanes.haze.blur.hazeBlur
 fun Modifier.poracodeFloatingSurface(shape: Shape = CircleShape, pressed: Boolean = false): Modifier {
     val colors = PoracodeTheme.colors
     val hazeState = LocalPoracodeHazeState.current
-    val fill = if (pressed) colors.foreground.copy(alpha = 0.10f).compositeOver(colors.glass) else colors.glass
+    val fallbackGlass = colors.glass.copy(alpha = poracodeGlassFallbackAlpha(colors.glass.alpha))
+    val fill = if (pressed) colors.foreground.copy(alpha = 0.10f).compositeOver(fallbackGlass) else fallbackGlass
     var surface = this
         .shadow(
             elevation = if (colors.isDark) 10.dp else 3.dp,

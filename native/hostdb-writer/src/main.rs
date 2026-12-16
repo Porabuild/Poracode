@@ -38,6 +38,7 @@ struct CliOptions {
     migrate: bool,
     serve: bool,
     batch: bool,
+    chromium_import_stdio: bool,
     export_session: bool,
     import_transfer: Option<PathBuf>,
     parse_only: bool,
@@ -56,6 +57,7 @@ fn parse_args(args: &[String]) -> Result<CliOptions, String> {
         migrate: false,
         serve: false,
         batch: false,
+        chromium_import_stdio: false,
         export_session: false,
         import_transfer: None,
         parse_only: false,
@@ -74,6 +76,7 @@ fn parse_args(args: &[String]) -> Result<CliOptions, String> {
             "--migrate" => options.migrate = true,
             "--serve" => options.serve = true,
             "--batch" => options.batch = true,
+            "--chromium-import-stdio" => options.chromium_import_stdio = true,
             "--export-session" => options.export_session = true,
             "--parse-only" => options.parse_only = true,
             "--import-transfer" => {
@@ -134,78 +137,6 @@ fn parse_args(args: &[String]) -> Result<CliOptions, String> {
 
 fn run_migrate(database: &Path) -> Result<i64, String> {
     migrate_database(database)
-}
-
-fn serve(database: &Path) -> Result<(), String> {
-    let conn = open_and_migrate(database)?;
-    let stdin = std::io::stdin();
-    let mut reader = std::io::BufReader::new(stdin.lock());
-    let stdout = std::io::stdout();
-    let mut writer = std::io::BufWriter::new(stdout.lock());
-    let mut line = String::new();
-    loop {
-        line.clear();
-        let read = reader.read_line(&mut line).map_err(|e| e.to_string())?;
-        if read == 0 {
-            break;
-        }
-        let trimmed = line.trim();
-        if trimmed.is_empty() {
-            continue;
-        }
-        let request: Value = match serde_json::from_str(trimmed) {
-            Ok(value) => value,
-            Err(error) => {
-                let response = json!({
-                    "id": Value::Null,
-                    "ok": false,
-                    "error": {"code": "bad-request", "message": error.to_string()},
-                });
-                writeln!(writer, "{response}").map_err(|e| e.to_string())?;
-                writer.flush().map_err(|e| e.to_string())?;
-                continue;
-            }
-        };
-        let id = request.get("id").cloned().unwrap_or(Value::Null);
-        let op = request
-            .get("op")
-            .and_then(Value::as_str)
-            .unwrap_or("")
-            .to_string();
-        let params = request.get("params").cloned().unwrap_or(Value::Null);
-        if op == "shutdown" {
-            let response = json!({"id": id, "ok": true, "result": Value::Null});
-            writeln!(writer, "{response}").map_err(|e| e.to_string())?;
-            writer.flush().map_err(|e| e.to_string())?;
-            clean_shutdown(&conn);
-            drop(conn);
-            return Ok(());
-        }
-        let response = if op == "ping" {
-            json!({"id": id, "ok": true, "result": {"pong": true}})
-        } else if op == "migrate" {
-            match poracode_hostdb_writer::migrations::migrate_on_connection(&conn) {
-                Ok(version) => json!({"id": id, "ok": true, "result": {"schemaVersion": version}}),
-                Err(message) => json!({
-                    "id": id,
-                    "ok": false,
-                    "error": {"code": "migration-failed", "message": message},
-                }),
-            }
-        } else {
-            match execute_op(&conn, &op, &params) {
-                Ok(result) => json!({"id": id, "ok": true, "result": result}),
-                Err(error) => {
-                    json!({"id": id, "ok": false, "error": error_json(&error)})
-                }
-            }
-        };
-        writeln!(writer, "{response}").map_err(|e| e.to_string())?;
-        writer.flush().map_err(|e| e.to_string())?;
-    }
-    clean_shutdown(&conn);
-    drop(conn);
-    Ok(())
 }
 
 /// Synchronous batch mode: read every NDJSON request line from stdin, execute
@@ -290,6 +221,23 @@ fn main() -> ExitCode {
     if options.hello {
         println!("{}", hello_json());
         return ExitCode::SUCCESS;
+    }
+    if options.chromium_import_stdio {
+        let stdin = std::io::stdin();
+        let stdout = std::io::stdout();
+        let mut input = stdin.lock();
+        let mut output = stdout.lock();
+        return match poracode_hostdb_writer::chromium_import::serve_stdio(&mut input, &mut output) {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(error) => {
+                eprintln!("error[{}]: {}", error.code, error.message);
+                if error.code == "bad-request" {
+                    ExitCode::from(2)
+                } else {
+                    ExitCode::FAILURE
+                }
+            }
+        };
     }
     if let Some(package) = options.import_transfer.as_deref() {
         let mode = if options.parse_only {
@@ -383,7 +331,7 @@ fn main() -> ExitCode {
         };
     }
     if options.serve {
-        return match serve(&database) {
+        return match poracode_hostdb_writer::stdio::serve(&database) {
             Ok(()) => ExitCode::SUCCESS,
             Err(message) => {
                 eprintln!("error[serve-failed]: {message}");
@@ -392,7 +340,7 @@ fn main() -> ExitCode {
         };
     }
     eprintln!(
-        "error[bad-request]: one of --hello, --migrate, --batch, --serve, --export-session, or --import-transfer is required"
+        "error[bad-request]: one of --hello, --migrate, --batch, --serve, --export-session, --import-transfer, or --chromium-import-stdio is required"
     );
     ExitCode::from(2)
 }

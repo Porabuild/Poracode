@@ -1,18 +1,13 @@
-import {
-  request as httpRequest,
-  type Agent,
-  type ClientRequest,
-  type IncomingMessage,
-  type ServerResponse,
-} from "node:http";
+import { STATUS_CODES, type IncomingMessage, type ServerResponse } from "node:http";
 import { type Socket } from "node:net";
-import { pipeline, type Duplex } from "node:stream";
-import { AsyncWorkTracker } from "@/shared/asyncWorkTracker";
+import { PassThrough, type Duplex } from "node:stream";
+import type { NativeLoopbackPool } from "./nativeLoopbackPool";
 import {
-  destroyIdleAgentSockets,
-  isSafeRetryableHttpMethod,
-  isStaleKeepAliveSocketError,
-} from "@/shared/http";
+  LoopbackWireReader,
+  readLoopbackBody,
+  writeLoopbackBody,
+  writeLoopbackRequest,
+} from "./loopbackWire";
 import {
   orderedLoopbackHosts,
   rememberLoopbackHost,
@@ -26,8 +21,8 @@ import { writeText } from "./httpResponses";
  * Both consumers (the browser port-forward child-origin proxy and the
  * environment parent proxy) forward to a loopback target over an owned
  * lifetime: every stream rides an abort signal that fires synchronously on
- * revocation, dials go through a private keep-alive agent, the `127.0.0.1` →
- * `::1` family fallback is shared, and both directions pipe without buffering.
+ * revocation, dials go through the owner's private native pool, Rust handles
+ * loopback family fallback, and both directions stream with bounded buffering.
  * Only the per-consumer policy differs:
  *
  * - how the upstream request path and header set are built (Host rewrite,
@@ -48,9 +43,9 @@ import { writeText } from "./httpResponses";
 export interface LoopbackProxyLifetime {
   readonly targetPort: number;
   readonly signal: AbortSignal;
-  /** The owner's private keep-alive pool. Idle sockets never outlive the
-   * owner; revocation destroys the owner's agent separately. */
-  readonly agent: Agent;
+  /** The owner's private native loopback tunnel pool. Revocation destroys
+   * this pool separately after active proxy operations close their sockets. */
+  readonly pool: NativeLoopbackPool;
   /** The loopback family this owner's own listener shadows, if any — excluded
    * from the dial fallback chain so the proxy can never dial itself. */
   readonly shadowedLoopback?: LoopbackHost | null;
@@ -130,16 +125,6 @@ export interface LoopbackProxyRequestPlan extends LoopbackProxyResponsePolicy {
 
 const DEFAULT_BAD_GATEWAY_MESSAGE = "Bad Gateway: the upstream server is not reachable.";
 
-function trackProxyStream(
-  work: AsyncWorkTracker,
-  stream: ClientRequest | IncomingMessage | ServerResponse | Duplex,
-): void {
-  void work.run(() => {
-    if (stream.closed) return;
-    return new Promise<void>((resolve) => stream.once("close", () => resolve()));
-  });
-}
-
 /**
  * The loopback families the proxy may dial for this lifetime: the cached
  * fallback chain minus the family the owner's own listener shadows.
@@ -148,6 +133,22 @@ function dialHosts(lifetime: LoopbackProxyLifetime): readonly LoopbackHost[] {
   return orderedLoopbackHosts(lifetime.targetPort).filter(
     (host) => host !== lifetime.shadowedLoopback,
   );
+}
+
+/** Destroy a stream and keep the owning operation alive until its close event. */
+function destroyAndWaitForClose(stream: {
+  readonly closed?: boolean;
+  once(event: "close", listener: () => void): unknown;
+  destroy(): void;
+}): Promise<void> {
+  if (stream.closed === true) {
+    stream.destroy();
+    return Promise.resolve();
+  }
+  return new Promise<void>((resolve) => {
+    stream.once("close", resolve);
+    stream.destroy();
+  });
 }
 
 /** Copies an upstream response's headers to a visitor-bound record under the
@@ -179,9 +180,8 @@ export function copyLoopbackResponseHeaders(
  * the request body streams upstream as it arrives and the upstream response
  * streams back. The whole operation rides `lifetime` — an aborted lifetime on
  * entry never dials, and revocation mid-connect/mid-stream destroys both legs.
- * Dials go through `lifetime.agent`, the owner's private pool; the fallback
- * chain tries the cached family first, then the other loopback family, and a
- * connect failure is retried only before the body was piped.
+ * Requests go through `lifetime.pool`; Rust applies the cached loopback
+ * family order and retries connection failures before forwarding the body.
  */
 export async function proxyLoopbackHttpRequest(
   req: IncomingMessage,
@@ -189,16 +189,10 @@ export async function proxyLoopbackHttpRequest(
   lifetime: LoopbackProxyLifetime,
   plan: LoopbackProxyRequestPlan,
 ): Promise<void> {
-  const work = new AsyncWorkTracker();
-  trackProxyStream(work, res);
-  const { targetPort, signal, agent } = lifetime;
+  const { targetPort, signal, pool } = lifetime;
   const headers = plan.headers(req, { forUpgrade: false });
   const upstreamPath = plan.httpPath ? plan.httpPath(req) : (req.url ?? "/");
   const badGatewayMessage = plan.badGatewayMessage ?? DEFAULT_BAD_GATEWAY_MESSAGE;
-  const canRetryStaleSocket =
-    isSafeRetryableHttpMethod(req.method) &&
-    req.headers["transfer-encoding"] === undefined &&
-    (req.headers["content-length"] === undefined || req.headers["content-length"] === "0");
 
   const sendBadGateway = () => {
     if (res.headersSent) {
@@ -208,123 +202,105 @@ export async function proxyLoopbackHttpRequest(
     writeText(res, 502, badGatewayMessage, "text/plain; charset=utf-8");
   };
 
-  let current: ReturnType<typeof httpRequest> | undefined;
-  let retriedStaleSocket = false;
-  // Revocation tears down both legs synchronously; destroying `current` here
-  // also leaves no window where the attempt chain could consider a fallback.
+  let socket: Socket | undefined;
+  let reader: LoopbackWireReader | undefined;
+  let responseClosed = false;
   const onRevoke = (): void => {
     res.destroy();
-    current?.destroy();
+    socket?.destroy();
   };
   if (signal.aborted) {
-    res.destroy();
-    await work.drain();
+    await destroyAndWaitForClose(res);
     return;
   }
   signal.addEventListener("abort", onRevoke, { once: true });
-
-  // The visitor disconnecting mid-request must not leave the upstream
-  // connection dangling, whichever attempt/family is in flight; it also ends
-  // this operation, releasing the revocation registration.
-  res.on("close", () => {
+  res.once("close", () => {
+    responseClosed = true;
     signal.removeEventListener("abort", onRevoke);
-    current?.destroy();
+    socket?.destroy();
   });
 
-  const attempt = (hosts: readonly LoopbackHost[], index: number, staleRetry = false): void => {
-    const host = hosts[index]!;
-    let responded = false;
-    const upstreamReq = httpRequest(
-      { host, port: targetPort, method: req.method, path: upstreamPath, headers, agent },
-      (upstreamRes) => {
-        responded = true;
-        trackProxyStream(work, upstreamRes);
-        rememberLoopbackHost(targetPort, host);
-        const writeUpstreamResponse = (): void => {
-          const responseHeaders = copyLoopbackResponseHeaders(upstreamRes, plan);
-          res.writeHead(upstreamRes.statusCode ?? 502, responseHeaders);
-          // `pipeline` (unlike bare `.pipe()`) forwards an error from either
-          // side by destroying the other, so a reset on either leg can't leave
-          // a dangling stream or an unhandled 'error' event.
-          pipeline(upstreamRes, res, () => {});
-        };
-        if (!plan.transformResponse) {
-          writeUpstreamResponse();
-          return;
-        }
-        void plan
-          .transformResponse(upstreamRes, signal)
-          .then((replacement) => {
-            if (res.destroyed || res.headersSent) return;
-            if (!replacement) {
-              writeUpstreamResponse();
-              return;
-            }
-            res.writeHead(replacement.status, replacement.headers);
-            res.end(replacement.body);
-          })
-          .catch(() => {
-            // A transform that cannot complete consumed nothing usable in the
-            // streaming contract: fail the response closed before headers.
-            if (res.destroyed || res.headersSent) {
-              res.destroy();
-              return;
-            }
-            sendBadGateway();
-          });
-      },
-    );
-    trackProxyStream(work, upstreamReq);
-    current = upstreamReq;
-
-    let connected = false;
-    const pipeBody = () => {
-      connected = true;
-      if (staleRetry) {
-        // Safe bodyless retry: `req` was already piped to the first attempt, so
-        // finalize the fresh upstream request directly.
-        upstreamReq.end();
-        return;
-      }
-      // `pipeline` destroys `upstreamReq` on any `req` error instead of
-      // leaving an unhandled 'error' on `req` (an aborted upload vector).
-      pipeline(req, upstreamReq, () => {});
-    };
-    upstreamReq.once("socket", (socket: Socket) => {
-      if (!socket.connecting && !socket.destroyed) {
-        pipeBody();
-        return;
-      }
-      socket.once("connect", pipeBody);
+  try {
+    socket = await pool.open(signal);
+    if (signal.aborted || res.destroyed) {
+      socket.destroy();
+      return;
+    }
+    reader = new LoopbackWireReader(socket);
+    await writeLoopbackRequest(socket, {
+      method: req.method ?? "GET",
+      path: upstreamPath,
+      headers: wireHeaders(headers),
+      hosts: dialHosts(lifetime),
+      port: targetPort,
+      upgrade: false,
     });
-
-    upstreamReq.on("error", (error) => {
-      // Revocation or the visitor going away destroyed this request out from
-      // under the attempt chain — never a connect failure.
-      if (signal.aborted || res.destroyed) return;
-      if (
-        !responded &&
-        !res.headersSent &&
-        !retriedStaleSocket &&
-        canRetryStaleSocket &&
-        upstreamReq.reusedSocket &&
-        isStaleKeepAliveSocketError(error)
-      ) {
-        retriedStaleSocket = true;
-        destroyIdleAgentSockets(agent);
-        attempt(hosts, index, true);
-        return;
-      }
-      if (!connected && index + 1 < hosts.length) {
-        attempt(hosts, index + 1, staleRetry);
-        return;
-      }
+    // The native side handles loopback family fallback and safe stale-socket
+    // retry. Keep upload and response directions concurrent and bounded.
+    void writeLoopbackBody(socket, req).catch(() => undefined);
+    const head = await reader.readHeader();
+    if (!head) {
       sendBadGateway();
-    });
-  };
+      socket.destroy();
+      return;
+    }
+    const response = parseResponseHead(head);
+    if (!response) {
+      sendBadGateway();
+      socket.destroy();
+      return;
+    }
+    rememberResponseHost(targetPort, response.host);
+    const upstreamRes = makeIncomingMessage(response);
+    if (!plan.transformResponse) {
+      res.writeHead(response.status, copyLoopbackResponseHeaders(upstreamRes, plan));
+      await readLoopbackBody(reader, res);
+      return;
+    }
 
-  attempt(dialHosts(lifetime), 0);
-  await work.drain();
+    const body = upstreamRes as unknown as PassThrough;
+    // A bounded transform may detach its temporary error listener on abort
+    // just before the loopback reader observes EOF. Keep the error observed
+    // while preserving delivery to any active transform listeners.
+    body.on("error", () => undefined);
+    const download = readLoopbackBody(reader, body).catch((error: unknown) => {
+      if (signal.aborted || res.destroyed) {
+        body.destroy();
+      } else {
+        body.destroy(error instanceof Error ? error : new Error(String(error)));
+      }
+    });
+    const replacement = await plan.transformResponse(upstreamRes, signal);
+    if (res.destroyed || signal.aborted) {
+      body.destroy();
+      socket.destroy();
+      await download;
+      return;
+    }
+    if (replacement) {
+      body.destroy();
+      res.writeHead(replacement.status, replacement.headers);
+      res.end(replacement.body);
+    } else {
+      res.writeHead(response.status, copyLoopbackResponseHeaders(upstreamRes, plan));
+      body.pipe(res);
+    }
+    await download;
+  } catch {
+    if (!res.destroyed && !signal.aborted) sendBadGateway();
+    socket?.destroy();
+  } finally {
+    signal.removeEventListener("abort", onRevoke);
+    reader?.detach();
+    const closeTasks: Promise<void>[] = [];
+    if (socket) {
+      if (signal.aborted || (res.destroyed && !res.writableFinished))
+        closeTasks.push(pool.cancel(socket));
+      closeTasks.push(destroyAndWaitForClose(socket));
+    }
+    if (res.destroyed && !responseClosed) closeTasks.push(destroyAndWaitForClose(res));
+    await Promise.all(closeTasks);
+  }
 }
 
 /**
@@ -348,135 +324,180 @@ export async function proxyLoopbackWebSocketUpgrade(
   plan: LoopbackProxyRequestPlan,
   onUpgraded?: () => void,
 ): Promise<void> {
-  const work = new AsyncWorkTracker();
-  trackProxyStream(work, clientSocket);
-  const { targetPort, signal } = lifetime;
+  const { targetPort, signal, pool } = lifetime;
   const headers = plan.headers(req, { forUpgrade: true });
   const upstreamPath = plan.upgradePath ? plan.upgradePath(req) : "/";
   const filterSetCookie = plan.setCookie ?? ((values: readonly string[]) => values);
   let settled = false;
-  /** The upstream answered (101 or rejection): no more family fallbacks. */
-  let answered = false;
   let upstream: Socket | undefined;
-  let upstreamReq: ClientRequest | undefined;
+  let reader: LoopbackWireReader | undefined;
 
   const teardown = (): void => {
     if (settled) return;
     settled = true;
     signal.removeEventListener("abort", onRevoke);
-    // Normal destroy (FIN) on both legs. RST is deliberately not used: it
-    // would discard queued final bytes and change close semantics.
     clientSocket.destroy();
-    upstreamReq?.destroy();
     upstream?.destroy();
   };
   const onRevoke = (): void => teardown();
   signal.addEventListener("abort", onRevoke);
   clientSocket.on("error", teardown);
   clientSocket.on("close", teardown);
-  // `abort` doesn't dispatch retroactively: a lifetime already revoked between
-  // session resolution and this upgrade must not attach — or dial — at all.
   if (signal.aborted || clientSocket.destroyed) {
     teardown();
-    await work.drain();
     return;
   }
-  // Until the upstream answers, a WebSocket client has nothing to send, so
-  // early bytes or a half-close mean it abandoned the handshake. Reading is
-  // what surfaces that EOF: an upgraded `http.Server` socket allows half-open
-  // and is otherwise unread, so a client giving up on a stalled child would
-  // never `close` it.
   const onAbandoned = (): void => teardown();
   clientSocket.on("data", onAbandoned);
   clientSocket.on("end", onAbandoned);
 
-  /** Re-serializes the parsed upstream handshake/rejection to the visitor,
-   * filtering cookies pairwise and applying the optional upgrade header
-   * policy (order and multiplicity of kept headers preserved). Returns the
-   * status code. */
-  const writeParsedResponse = (res: IncomingMessage): number => {
-    answered = true;
-    clientSocket.removeListener("data", onAbandoned);
-    clientSocket.removeListener("end", onAbandoned);
-    const keepUpgradeHeader = plan.keepUpgradeResponseHeader;
-    const lines = [`HTTP/1.1 ${res.statusCode} ${res.statusMessage ?? ""}`.trimEnd()];
-    for (let index = 0; index < res.rawHeaders.length; index += 2) {
-      const name = res.rawHeaders[index]!;
-      const value = res.rawHeaders[index + 1]!;
+  const writeParsedResponse = (response: NativeLoopbackResponseHead): void => {
+    const lines = [`HTTP/1.1 ${response.status} ${STATUS_CODES[response.status] ?? ""}`.trimEnd()];
+    for (const [name, value] of response.headers) {
       if (name.toLowerCase() === "set-cookie") {
         const filtered = filterSetCookie([value]);
-        if (filtered && filtered.length > 0) lines.push(`${name}: ${value}`);
+        if (!filtered) continue;
+        for (const cookie of filtered) lines.push(`${name}: ${cookie}`);
         continue;
       }
-      if (keepUpgradeHeader && !keepUpgradeHeader(name, value)) continue;
+      if (plan.keepUpgradeResponseHeader && !plan.keepUpgradeResponseHeader(name, value)) continue;
       lines.push(`${name}: ${value}`);
     }
     clientSocket.write(`${lines.join("\r\n")}\r\n\r\n`);
-    return res.statusCode ?? 0;
   };
 
-  const attempt = (hosts: readonly LoopbackHost[], index: number): void => {
-    if (settled) return;
-    const host = hosts[index]!;
-    const upgradeReq = httpRequest({
-      host,
-      port: targetPort,
-      path: upstreamPath,
-      agent: false,
-      headers,
-    });
-    trackProxyStream(work, upgradeReq);
-    upstreamReq = upgradeReq;
-
-    upgradeReq.once("upgrade", (res, socket, handshakeHead) => {
-      trackProxyStream(work, socket);
-      rememberLoopbackHost(targetPort, host);
-      if (settled) {
-        socket.destroy();
-        return;
-      }
-      if (writeParsedResponse(res) !== 101) {
-        // Node only emits 'upgrade' for a 101; anything else is a protocol
-        // violation — fail closed rather than piping an unvalidated stream.
-        teardown();
-        return;
-      }
-      upstream = socket;
-      socket.on("error", teardown);
-      socket.on("close", teardown);
-      if (handshakeHead.length > 0) clientSocket.write(handshakeHead);
-      if (head.length > 0) socket.write(head);
-      socket.pipe(clientSocket);
-      clientSocket.pipe(socket);
-      onUpgraded?.();
-    });
-
-    upgradeReq.once("response", (res) => {
-      trackProxyStream(work, res);
-      // Non-101: the upstream refused the upgrade. Relay the parsed rejection
-      // (cookies filtered) plus its error body, then end the visitor leg.
-      rememberLoopbackHost(targetPort, host);
-      if (settled) return;
-      writeParsedResponse(res);
-      res.on("error", teardown);
-      res.pipe(clientSocket);
-      res.on("end", () => clientSocket.end());
-    });
-
-    upgradeReq.on("error", () => {
-      // Revocation or the client going away destroyed this request out from
-      // under the attempt chain — neither is a connect failure.
-      if (settled || answered) return;
-      if (index + 1 < hosts.length) {
-        attempt(hosts, index + 1);
-        return;
-      }
+  try {
+    upstream = await pool.open(signal);
+    if (settled || signal.aborted || clientSocket.destroyed) {
+      upstream.destroy();
       teardown();
+      return;
+    }
+    reader = new LoopbackWireReader(upstream);
+    await writeLoopbackRequest(upstream, {
+      method: req.method ?? "GET",
+      path: upstreamPath,
+      headers: wireHeaders(headers),
+      hosts: dialHosts(lifetime),
+      port: targetPort,
+      upgrade: true,
     });
+    const rawHead = await reader.readHeader();
+    const response = rawHead ? parseResponseHead(rawHead) : null;
+    if (!response) {
+      teardown();
+      return;
+    }
+    rememberResponseHost(targetPort, response.host);
+    writeParsedResponse(response);
+    answeredUpgrade(response.status);
+    clientSocket.removeListener("data", onAbandoned);
+    clientSocket.removeListener("end", onAbandoned);
 
-    upgradeReq.end();
+    if (response.status === 101) {
+      // After the validated handshake the private tunnel switches to raw
+      // duplex bytes; restore any coalesced frame bytes before piping.
+      reader.detach();
+      if (head.length > 0) upstream.write(head);
+      upstream.on("error", teardown);
+      upstream.on("close", teardown);
+      const closed = new Promise<void>((resolve) => {
+        clientSocket.once("close", resolve);
+        upstream?.once("close", resolve);
+      });
+      clientSocket.pipe(upstream);
+      upstream.pipe(clientSocket);
+      onUpgraded?.();
+      await closed;
+      return;
+    }
+
+    await readLoopbackBody(reader, clientSocket);
+    clientSocket.end();
+  } catch {
+    teardown();
+  } finally {
+    signal.removeEventListener("abort", onRevoke);
+    reader?.detach();
+    if (settled && upstream) {
+      await Promise.all([pool.cancel(upstream), destroyAndWaitForClose(upstream)]);
+    }
+  }
+
+  function answeredUpgrade(status: number): void {
+    if (status !== 101) settled = true;
+  }
+}
+
+export interface NativeLoopbackResponseHead {
+  readonly status: number;
+  readonly headers: readonly (readonly [string, string])[];
+  readonly host: string;
+}
+
+function wireHeaders(headers: Record<string, string | string[]>): Record<string, string[]> {
+  return Object.fromEntries(
+    Object.entries(headers).map(([name, value]) => [
+      name,
+      Array.isArray(value) ? [...value] : [value],
+    ]),
+  );
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+export function parseResponseHead(bytes: Buffer): NativeLoopbackResponseHead | null {
+  let value: unknown;
+  try {
+    value = JSON.parse(bytes.toString("utf8")) as unknown;
+  } catch {
+    return null;
+  }
+  if (!isRecord(value)) return null;
+  const status = value.status;
+  if (typeof status !== "number" || !Number.isInteger(status) || status < 100 || status > 599) {
+    return null;
+  }
+  if (
+    !Array.isArray(value.headers) ||
+    !value.headers.every(
+      (header) =>
+        Array.isArray(header) &&
+        header.length === 2 &&
+        typeof header[0] === "string" &&
+        typeof header[1] === "string",
+    ) ||
+    typeof value.host !== "string"
+  ) {
+    return null;
+  }
+  return {
+    status,
+    headers: value.headers as [string, string][],
+    host: value.host,
   };
+}
 
-  attempt(dialHosts(lifetime), 0);
-  await work.drain();
+function rememberResponseHost(port: number, host: string): void {
+  if (host === "127.0.0.1" || host === "::1") rememberLoopbackHost(port, host);
+}
+
+function makeIncomingMessage(response: NativeLoopbackResponseHead): IncomingMessage {
+  const stream = new PassThrough() as PassThrough & Partial<IncomingMessage>;
+  const headers: Record<string, string | string[] | undefined> = {};
+  for (const [name, value] of response.headers) {
+    const key = name.toLowerCase();
+    const existing = headers[key];
+    if (existing === undefined) headers[key] = value;
+    else if (Array.isArray(existing)) existing.push(value);
+    else headers[key] = [existing, value];
+  }
+  Object.assign(stream, {
+    statusCode: response.status,
+    headers,
+    rawHeaders: response.headers.flatMap(([name, value]) => [name, value]),
+  });
+  return stream as unknown as IncomingMessage;
 }

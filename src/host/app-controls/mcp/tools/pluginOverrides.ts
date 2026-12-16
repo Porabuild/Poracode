@@ -13,5 +13,5 @@ export function callerPluginOverrides(
   const thread = ctx.identity.threadId ? ctx.getThread(ctx.identity.threadId) : null;
   const targetProjectId = projectId ?? thread?.projectId;
   const project = targetProjectId ? ctx.getProject(targetProjectId) : null;
-  return resolveLaunchPluginOverrides(project?.pluginOverrides, thread?.config.pluginOverrides);
+  return resolveLaunchPluginOverrides(project?.pluginOverrides, thread?.config?.pluginOverrides);
 }

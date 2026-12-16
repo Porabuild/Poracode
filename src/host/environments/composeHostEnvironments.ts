@@ -5,7 +5,7 @@ import type { SshConnectOptions } from "@/host/ssh/sshEnvironmentController";
 import { SshConnectionManager } from "@/host/ssh/SshConnectionManager";
 import { ensureSshRuntimeBundleAsync } from "@/host/ssh/runtimeBundleAsync";
 import type { SshRuntimeBundle } from "@/host/ssh/runtimeBundleShared";
-import { SshTrackedCommandRunner } from "@/host/ssh/sshTrackedCommands";
+import { HostdSshTrustTransport } from "@/host/ssh/nativeSshTrustTransport";
 import {
   createEnvironmentTrustAuthority,
   type EnvironmentTrustAuthority,
@@ -61,7 +61,7 @@ import {
  *    manager in full, or per-connection disconnects for a borrowed manager
  *    with a confirmed/outstanding ledger, so a partial failure retries only
  *    the outstanding joins and a vanished record cannot drop a failed join;
- * 4. only then are the trust runner and the store released. The caller
+ * 4. only then are the native trust transport and the store released. The caller
  *    releases the root lease (or data fence) after this promise resolves.
  *
  * The composition's own manager join is the authoritative custody proof
@@ -295,7 +295,7 @@ interface HostEnvironmentsCompositionDeps {
   readonly ownsSshManager: boolean;
   readonly trust: EnvironmentTrustAuthority;
   readonly credentials: EnvironmentCredentialResolver;
-  readonly trustExecutor: SshTrackedCommandRunner | null;
+  readonly trustTransport: HostdSshTrustTransport | null;
   readonly bundleStage: (signal: AbortSignal) => Promise<SshRuntimeBundle>;
   readonly runtimeProvider?: () => Promise<EnvironmentRuntime>;
   readonly descriptorReader?: EnvironmentDescriptorReader;
@@ -310,7 +310,7 @@ class HostEnvironmentsComposition implements ComposedHostEnvironments {
   readonly ownsSshManager: boolean;
 
   private readonly lifecycle = new AbortController();
-  private readonly trustExecutor: SshTrackedCommandRunner | null;
+  private readonly trustTransport: HostdSshTrustTransport | null;
   private readonly bundleStage: (signal: AbortSignal) => Promise<SshRuntimeBundle>;
   private runtimePreparation: Promise<EnvironmentRuntime> | null = null;
   /** A real archive-stage cleanup failure exposed by the builder; retained. */
@@ -329,7 +329,7 @@ class HostEnvironmentsComposition implements ComposedHostEnvironments {
     this.store = deps.store;
     this.sshManager = deps.sshManager;
     this.ownsSshManager = deps.ownsSshManager;
-    this.trustExecutor = deps.trustExecutor;
+    this.trustTransport = deps.trustTransport;
     this.bundleStage = deps.bundleStage;
     this.runtimeService = new EnvironmentRuntimeService({
       store: deps.store,
@@ -478,12 +478,12 @@ class HostEnvironmentsComposition implements ComposedHostEnvironments {
       }
     }
 
-    // 4. The trust runner and the store close only after every join is
+    // 4. The native trust transport and the store close only after every join is
     //    confirmed; a failure keeps the store open (and the handles retained)
     //    for an explicit retry.
-    if (failures.length === 0 && !this.trustDisposed && this.trustExecutor !== null) {
+    if (failures.length === 0 && !this.trustDisposed && this.trustTransport !== null) {
       try {
-        await this.trustExecutor.dispose();
+        await this.trustTransport.dispose();
         this.trustDisposed = true;
       } catch (error) {
         failures.push(error);
@@ -526,7 +526,7 @@ export async function composeHostEnvironments(
   });
   let sshManager: HostEnvironmentSshManager | null = null;
   let ownsSshManager = false;
-  let trustExecutor: SshTrackedCommandRunner | null = null;
+  let trustTransport: HostdSshTrustTransport | null = null;
   try {
     if (options.borrowSshManager !== undefined) {
       sshManager = options.borrowSshManager;
@@ -538,9 +538,9 @@ export async function composeHostEnvironments(
     }
     let trust = options.trust;
     if (trust === undefined) {
-      trustExecutor = new SshTrackedCommandRunner();
+      trustTransport = new HostdSshTrustTransport();
       trust = createEnvironmentTrustAuthority({
-        executor: trustExecutor,
+        nativeTransport: trustTransport,
         ...(options.inputs.sshCommand === undefined
           ? {}
           : { sshCommand: options.inputs.sshCommand }),
@@ -561,7 +561,7 @@ export async function composeHostEnvironments(
       ownsSshManager,
       trust,
       credentials: options.credentials ?? createOpenSshCredentialResolver(),
-      trustExecutor,
+      trustTransport,
       bundleStage:
         options.prepareRuntimeBundle ?? createRuntimeBundleStage(options.inputs, cacheDir),
       ...(options.runtimeProvider === undefined
@@ -585,9 +585,9 @@ export async function composeHostEnvironments(
         rollbackFailures.push(failure);
       }
     }
-    if (trustExecutor !== null) {
+    if (trustTransport !== null) {
       try {
-        await trustExecutor.dispose();
+        await trustTransport.dispose();
       } catch (failure) {
         rollbackFailures.push(failure);
       }

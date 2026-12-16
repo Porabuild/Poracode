@@ -11,7 +11,7 @@ import { hasRemoteCertificatePin, matchesRemoteCertificatePin } from "./remoteCe
  * renderer bootstrap, and the SAME pairing URL's fingerprint is what Electron
  * main installs as the exact-origin pin. No extra wire field is involved.
  */
-function backendMintedBootstrap(tlsFingerprint: string) {
+async function backendMintedBootstrap(tlsFingerprint: string) {
   const endpoint = "https://127.0.0.1:49152";
   const host = {
     stopping: false,
@@ -23,7 +23,7 @@ function backendMintedBootstrap(tlsFingerprint: string) {
       pairingExpiresAt: "2026-09-13T00:10:00.000Z",
     },
     auth: {
-      issuePairingCredential: () => ({
+      mintInvitation: async () => ({
         id: "pairing-1",
         credential: "lc_pair_renderer",
         scopes: [],
@@ -34,16 +34,16 @@ function backendMintedBootstrap(tlsFingerprint: string) {
     tls: { cert: "", key: "", fingerprint: tlsFingerprint },
     options: {},
   } as unknown as RemoteAccessServerHost;
-  const credential = mintLoopbackRendererCredential(host);
+  const credential = await mintLoopbackRendererCredential(host);
   expect(credential).not.toBeNull();
   return { endpoint: credential!.endpoint, pairingUrl: credential!.pairingUrl };
 }
 
 describe("managed loopback bootstrap trust seam", () => {
-  it("pins the leaf the backend actually serves, taken from the minted pairing URL", () => {
+  it("pins the leaf the backend actually serves, taken from the minted pairing URL", async () => {
     const material = generateSelfSignedTlsMaterial();
     const session = {};
-    const bootstrap = backendMintedBootstrap(material.fingerprint);
+    const bootstrap = await backendMintedBootstrap(material.fingerprint);
     expect(bootstrap.pairingUrl).toContain("#token=lc_pair_renderer");
     expect(parsePairingCertFingerprint(bootstrap.pairingUrl)).toBe(material.fingerprint);
     expect(installManagedLoopbackCertificatePin(session, bootstrap)).toBe(
@@ -54,17 +54,17 @@ describe("managed loopback bootstrap trust seam", () => {
     );
   });
 
-  it("refuses a swapped leaf for the same endpoint even with a valid-looking bootstrap", () => {
+  it("refuses a swapped leaf for the same endpoint even with a valid-looking bootstrap", async () => {
     const served = generateSelfSignedTlsMaterial();
     const swapped = generateSelfSignedTlsMaterial();
     const session = {};
-    installManagedLoopbackCertificatePin(session, backendMintedBootstrap(served.fingerprint));
+    installManagedLoopbackCertificatePin(session, await backendMintedBootstrap(served.fingerprint));
     expect(matchesRemoteCertificatePin(session, "https://127.0.0.1:49152/", swapped.cert)).toBe(
       false,
     );
   });
 
-  it("leaves a cleartext backend bootstrap unpinned", () => {
+  it("leaves a cleartext backend bootstrap unpinned", async () => {
     const host = {
       stopping: false,
       info: {
@@ -75,7 +75,7 @@ describe("managed loopback bootstrap trust seam", () => {
         pairingExpiresAt: "2026-09-13T00:10:00.000Z",
       },
       auth: {
-        issuePairingCredential: () => ({
+        mintInvitation: async () => ({
           id: "pairing-1",
           credential: "lc_pair_renderer",
           scopes: [],
@@ -86,7 +86,7 @@ describe("managed loopback bootstrap trust seam", () => {
       tls: null,
       options: {},
     } as unknown as RemoteAccessServerHost;
-    const credential = mintLoopbackRendererCredential(host)!;
+    const credential = (await mintLoopbackRendererCredential(host))!;
     const session = {};
     expect(
       installManagedLoopbackCertificatePin(session, {

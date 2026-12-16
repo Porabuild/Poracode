@@ -1,3 +1,7 @@
+import { readDatabaseAsync } from "./asyncReads";
+import { applyIdleExperiment } from "@/host/db/experimentIntents.testFixtures";
+import { startNativeTestWriter } from "@/host/db/nativeWriter.testFixtures";
+import { closeAsyncDatabaseWrites } from "@/host/db/asyncWrites";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -17,25 +21,25 @@ import {
   type ClosedDatabaseTemplate,
 } from "./migratedDatabase.testFixtures";
 import {
-  dbApplyExperimentIntent,
   dbPreflightExperimentIntent,
+  dbApplyExperimentIntent,
   dbReconcileExperimentIntent,
   dbRemoveProjectExperiments,
   type DbExperimentIntentCommand,
 } from "./experimentIntents";
-import {
-  dbProjectExists,
-  dbReadExperimentState,
-  experimentStoreRevision,
-  readExperimentStoreSnapshot,
-} from "./experimentStore";
+import { dbReadExperimentState, experimentStoreRevision } from "./experimentStore";
 import {
   beginProjectRemoval,
   isProjectRemoving,
   resetProjectLifecycleGuardForTests,
 } from "./projectLifecycleGuard";
-import { noteMainCreatedThread, isMainCreatedThreadUnmirrored } from "./mainCreatedThreads";
-import { dbGetState, dbSetState, dbUpsertProject } from "./projectsThreads";
+import {
+  noteMainCreatedThread,
+  isMainCreatedThreadUnmirrored,
+} from "./mainCreatedThreads.testFixtures";
+import { dbGetState } from "./projectsThreads.testFixtures";
+import { dbSetState } from "./appState.testFixtures";
+import { dbUpsertProject } from "./projectWrites.testFixtures";
 import { onProjectThreadDataChanged } from "./projectThreadChanges";
 import { nativeBindingEnv, sqliteAvailable } from "./runtimeItems.testFixtures";
 
@@ -182,16 +186,18 @@ describe.skipIf(!sqliteAvailable)("experimentIntents (real sqlite)", () => {
     return () => template.cleanup();
   });
 
-  beforeEach(() => {
+  beforeEach(async () => {
     if (nativeBindingEnv) process.env.PORACODE_BETTER_SQLITE3_NATIVE_BINDING = nativeBindingEnv;
     dir = mkdtempSync(join(tmpdir(), "poracode-experiment-intents-"));
     initDatabase(template.copyInto(dir));
+    await startNativeTestWriter(join(dir, "state.sqlite"));
     dbUpsertProject(testProject("p1"), 0);
     dbUpsertProject(testProject("p2"), 1);
     seedLegacyThreadRows();
   });
 
-  afterEach(() => {
+  afterEach(async () => {
+    await closeAsyncDatabaseWrites();
     resetProjectLifecycleGuardForTests();
     closeDatabase();
     rmSync(dir, { recursive: true, force: true });
@@ -199,10 +205,10 @@ describe.skipIf(!sqliteAvailable)("experimentIntents (real sqlite)", () => {
   });
 
   describe("create", () => {
-    it("inserts only creation fields with host defaults and a head order block", () => {
+    it("inserts only creation fields with host defaults and a head order block", async () => {
       const record = experimentRecord("E1");
       const existing = new Map(["old-1", "old-2", "old-3"].map((id) => [id, rowSnapshot(id)]));
-      const outcome = dbApplyExperimentIntent(createCommand(record));
+      const outcome = await applyIdleExperiment(createCommand(record));
       expect(outcome).toMatchObject({ status: "applied", stage: "created" });
       if (outcome.status !== "applied") return;
       expect(outcome.revision.startsWith("xh1:")).toBe(true);
@@ -232,7 +238,7 @@ describe.skipIf(!sqliteAvailable)("experimentIntents (real sqlite)", () => {
         starred: 0,
       });
 
-      const state = dbReadExperimentState();
+      const state = await dbReadExperimentState();
       expect(state).toMatchObject({
         status: "ok",
         revision: outcome.revision,
@@ -240,9 +246,9 @@ describe.skipIf(!sqliteAvailable)("experimentIntents (real sqlite)", () => {
       });
     });
 
-    it("is idempotent for the exact record and refuses a different one with zero effect", () => {
+    it("is idempotent for the exact record and refuses a different one with zero effect", async () => {
       const record = experimentRecord("E1");
-      const created = dbApplyExperimentIntent(createCommand(record));
+      const created = await applyIdleExperiment(createCommand(record));
       expect(created).toMatchObject({
         status: "applied",
         revision: expect.stringMatching(/^xh1:[0-9a-f]{64}$/),
@@ -252,7 +258,7 @@ describe.skipIf(!sqliteAvailable)("experimentIntents (real sqlite)", () => {
       if (created.status !== "applied") throw new Error("create failed");
 
       const before = new Map(["c1", "c2"].map((id) => [id, rowSnapshot(id)]));
-      const repeated = dbApplyExperimentIntent(createCommand(record));
+      const repeated = await applyIdleExperiment(createCommand(record));
       expect(repeated).toMatchObject({
         status: "applied",
         revision: created.revision,
@@ -261,13 +267,13 @@ describe.skipIf(!sqliteAvailable)("experimentIntents (real sqlite)", () => {
       });
       for (const [id, snapshot] of before) expect(rowSnapshot(id)).toBe(snapshot);
 
-      const conflicting = dbApplyExperimentIntent(
+      const conflicting = await applyIdleExperiment(
         createCommand(experimentRecord("E1", "p1", { title: "Different" })),
       );
       expect(conflicting).toEqual({ status: "already_exists" });
     });
 
-    it("rolls back the whole transaction on a thread id conflict", () => {
+    it("rolls back the whole transaction on a thread id conflict", async () => {
       getSqlite()
         .prepare(
           `INSERT INTO threads (id, project_id, title, agent_kind, config, status, attention,
@@ -276,29 +282,29 @@ describe.skipIf(!sqliteAvailable)("experimentIntents (real sqlite)", () => {
                    '2026-01-01T00:00:00.000Z', '2026-01-01T00:00:00.000Z')`,
         )
         .run();
-      const outcome = dbApplyExperimentIntent(createCommand(experimentRecord("E1")));
+      const outcome = await applyIdleExperiment(createCommand(experimentRecord("E1")));
       expect(outcome).toEqual({ status: "thread_exists", threadIds: ["c2"] });
       expect(threadRow("c1")).toBeUndefined();
       expect(storedExperiments()).toEqual({});
     });
 
-    it("refuses a missing project before any effect", () => {
-      const outcome = dbApplyExperimentIntent(createCommand(experimentRecord("E1", "missing")));
+    it("refuses a missing project before any effect", async () => {
+      const outcome = await applyIdleExperiment(createCommand(experimentRecord("E1", "missing")));
       expect(outcome).toEqual({ status: "project_missing" });
       expect(storedExperiments()).toEqual({});
     });
   });
 
   describe("replace", () => {
-    it("updates only allowlisted row columns and never re-inserts a missing row", () => {
+    it("updates only allowlisted row columns and never re-inserts a missing row", async () => {
       const record = experimentRecord("E1");
-      const created = dbApplyExperimentIntent(createCommand(record));
+      const created = await applyIdleExperiment(createCommand(record));
       if (created.status !== "applied") throw new Error("create failed");
       const before = threadRow("c1")!;
       const worktree = { path: "/wt/c1", branch: "poracode/experiment-c1" };
       const updated: Experiment = { ...record, updatedAt: "2026-01-02T00:00:00.000Z" };
 
-      const outcome = dbApplyExperimentIntent(
+      const outcome = await applyIdleExperiment(
         replaceCommand(structuredClone(updated), created.revision, [
           { threadId: "c1", worktree: { ...worktree } },
         ]),
@@ -321,24 +327,24 @@ describe.skipIf(!sqliteAvailable)("experimentIntents (real sqlite)", () => {
 
       // A missing candidate row is a truthful conflict, never a re-insert.
       getSqlite().prepare("DELETE FROM threads WHERE id = 'c1'").run();
-      const current = readExperimentStoreSnapshot()!.revision;
-      const missing = dbApplyExperimentIntent(
+      const current = experimentStoreRevision(dbGetState(EXPERIMENT_STORE_KEY));
+      const missing = await applyIdleExperiment(
         replaceCommand(updated, current, [{ threadId: "c1", groupName: "renamed" }]),
       );
       expect(missing).toEqual({ status: "candidate_row_missing", threadIds: ["c1"] });
       expect(threadRow("c1")).toBeUndefined();
     });
 
-    it("refuses immutable ownership changes and non-candidate rows", () => {
+    it("refuses immutable ownership changes and non-candidate rows", async () => {
       const record = experimentRecord("E1");
-      const created = dbApplyExperimentIntent(createCommand(record));
+      const created = await applyIdleExperiment(createCommand(record));
       if (created.status !== "applied") throw new Error("create failed");
 
       const changedBranch: Experiment = {
         ...record,
         candidates: [candidate("c1", "poracode/experiment-other"), candidate("c2")],
       };
-      expect(dbApplyExperimentIntent(replaceCommand(changedBranch, created.revision))).toEqual({
+      expect(await applyIdleExperiment(replaceCommand(changedBranch, created.revision))).toEqual({
         status: "candidate_ownership_changed",
         threadIds: ["c1", "c2"],
       });
@@ -347,22 +353,22 @@ describe.skipIf(!sqliteAvailable)("experimentIntents (real sqlite)", () => {
         ...record,
         candidates: [{ ...candidate("c1"), worktreeOwnerToken: "other" }, candidate("c2")],
       };
-      expect(dbApplyExperimentIntent(replaceCommand(changedOwner, created.revision)).status).toBe(
-        "candidate_ownership_changed",
-      );
+      expect(
+        (await applyIdleExperiment(replaceCommand(changedOwner, created.revision))).status,
+      ).toBe("candidate_ownership_changed");
 
       const addedCandidate: Experiment = {
         ...record,
         candidates: [candidate("c1"), candidate("c2"), candidate("c3")],
       };
-      expect(dbApplyExperimentIntent(replaceCommand(addedCandidate, created.revision)).status).toBe(
-        "candidate_ownership_changed",
-      );
+      expect(
+        (await applyIdleExperiment(replaceCommand(addedCandidate, created.revision))).status,
+      ).toBe("candidate_ownership_changed");
 
       const foreignRow = replaceCommand(record, created.revision, [
         { threadId: "old-1", groupName: "x" },
       ]);
-      expect(dbPreflightExperimentIntent(foreignRow)).toEqual({
+      expect(await dbPreflightExperimentIntent(foreignRow)).toEqual({
         status: "thread_not_candidate",
         threadIds: ["old-1"],
       });
@@ -370,15 +376,15 @@ describe.skipIf(!sqliteAvailable)("experimentIntents (real sqlite)", () => {
       const rowBranchMismatch = replaceCommand(record, created.revision, [
         { threadId: "c1", worktree: { path: "/wt/c1", branch: "poracode/other" } },
       ]);
-      expect(dbApplyExperimentIntent(rowBranchMismatch)).toEqual({
+      expect(await applyIdleExperiment(rowBranchMismatch)).toEqual({
         status: "candidate_ownership_changed",
         threadIds: ["c1"],
       });
     });
 
-    it("never fails a candidate that carries a session and skips re-stamped retire timestamps", () => {
+    it("never fails a candidate that carries a session and skips re-stamped retire timestamps", async () => {
       const record = experimentRecord("E1");
-      const created = dbApplyExperimentIntent(createCommand(record));
+      const created = await applyIdleExperiment(createCommand(record));
       if (created.status !== "applied") throw new Error("create failed");
 
       getSqlite()
@@ -387,7 +393,7 @@ describe.skipIf(!sqliteAvailable)("experimentIntents (real sqlite)", () => {
         )
         .run();
       expect(
-        dbApplyExperimentIntent(
+        await applyIdleExperiment(
           replaceCommand(record, created.revision, [{ threadId: "c1", fail: true }]),
         ),
       ).toEqual({ status: "candidate_session_present", threadIds: ["c1"] });
@@ -398,7 +404,7 @@ describe.skipIf(!sqliteAvailable)("experimentIntents (real sqlite)", () => {
       getSqlite()
         .prepare(`UPDATE threads SET status = 'launching', session_ref = NULL WHERE id = 'c1'`)
         .run();
-      const failed = dbApplyExperimentIntent(
+      const failed = await applyIdleExperiment(
         replaceCommand(record, created.revision, [{ threadId: "c1", fail: true }]),
       );
       expect(failed).toMatchObject({
@@ -416,9 +422,9 @@ describe.skipIf(!sqliteAvailable)("experimentIntents (real sqlite)", () => {
 
       // retire applies once; an idempotent retry with the old token keeps the
       // original timestamp.
-      const beforeRetire = readExperimentStoreSnapshot()!.revision;
+      const beforeRetire = experimentStoreRevision(dbGetState(EXPERIMENT_STORE_KEY));
       expect(
-        dbApplyExperimentIntent(
+        await applyIdleExperiment(
           replaceCommand(record, beforeRetire, [{ threadId: "c2", retire: "done" }]),
         ),
       ).toMatchObject({
@@ -429,7 +435,7 @@ describe.skipIf(!sqliteAvailable)("experimentIntents (real sqlite)", () => {
       });
       const doneAt = threadRow("c2")!.done_at;
       expect(doneAt).toBeTruthy();
-      const retried = dbApplyExperimentIntent(
+      const retried = await applyIdleExperiment(
         replaceCommand(record, beforeRetire, [{ threadId: "c2", retire: "done" }]),
       );
       expect(retried).toMatchObject({
@@ -441,9 +447,9 @@ describe.skipIf(!sqliteAvailable)("experimentIntents (real sqlite)", () => {
       expect(threadRow("c2")!.done_at).toBe(doneAt);
     });
 
-    it("rejects a stale store-wide token and rebases only the intended change", () => {
+    it("rejects a stale store-wide token and rebases only the intended change", async () => {
       const record = experimentRecord("E1");
-      const created = dbApplyExperimentIntent(createCommand(record));
+      const created = await applyIdleExperiment(createCommand(record));
       if (created.status !== "applied") throw new Error("create failed");
 
       // A different experiment's write invalidates the store-wide token; an
@@ -454,13 +460,13 @@ describe.skipIf(!sqliteAvailable)("experimentIntents (real sqlite)", () => {
       };
       writeRawStore({ E1: record, E2: otherRecord });
 
-      const stale = dbApplyExperimentIntent(
+      const stale = await applyIdleExperiment(
         replaceCommand({ ...record, title: "Renamed" }, created.revision),
       );
       expect(stale).toEqual({ status: "revision_conflict" });
 
-      const current = readExperimentStoreSnapshot()!.revision;
-      const rebased = dbApplyExperimentIntent(
+      const current = experimentStoreRevision(dbGetState(EXPERIMENT_STORE_KEY));
+      const rebased = await applyIdleExperiment(
         replaceCommand({ ...record, title: "Renamed" }, current),
       );
       expect(rebased).toMatchObject({
@@ -474,8 +480,8 @@ describe.skipIf(!sqliteAvailable)("experimentIntents (real sqlite)", () => {
 
       // Idempotent retry after the rebase: record equals the intent, no rows
       // requested, and the current token is the stale one — it must not fail.
-      const renamedRevision = readExperimentStoreSnapshot()!.revision;
-      const again = dbApplyExperimentIntent(
+      const renamedRevision = experimentStoreRevision(dbGetState(EXPERIMENT_STORE_KEY));
+      const again = await applyIdleExperiment(
         replaceCommand({ ...record, title: "Renamed" }, created.revision),
       );
       expect(again).toMatchObject({
@@ -486,26 +492,26 @@ describe.skipIf(!sqliteAvailable)("experimentIntents (real sqlite)", () => {
       });
     });
 
-    it("refuses a replace for a missing record or a removed project", () => {
+    it("refuses a replace for a missing record or a removed project", async () => {
       expect(
-        dbApplyExperimentIntent(replaceCommand(experimentRecord("E1"), "xh1:whatever")),
+        await applyIdleExperiment(replaceCommand(experimentRecord("E1"), "xh1:whatever")),
       ).toEqual({ status: "not_found" });
 
       const record = experimentRecord("E1");
-      const created = dbApplyExperimentIntent(createCommand(record));
+      const created = await applyIdleExperiment(createCommand(record));
       if (created.status !== "applied") throw new Error("create failed");
       getSqlite().prepare("DELETE FROM projects WHERE id = 'p1'").run();
       const command = replaceCommand({ ...record, title: "Renamed" }, created.revision);
-      expect(dbPreflightExperimentIntent(command)).toEqual({ status: "project_missing" });
-      expect(dbApplyExperimentIntent(command)).toEqual({ status: "project_missing" });
+      expect(await dbPreflightExperimentIntent(command)).toEqual({ status: "project_missing" });
+      expect(await applyIdleExperiment(command)).toEqual({ status: "project_missing" });
       expect((storedExperiments().E1 as Experiment).title).toBe(record.title);
     });
   });
 
   describe("remove", () => {
-    it("rolls the whole command back on a running checkpoint revert, then succeeds", () => {
+    it("rolls the whole command back on a running checkpoint revert, then succeeds", async () => {
       const record = experimentRecord("E1");
-      const created = dbApplyExperimentIntent(createCommand(record));
+      const created = await applyIdleExperiment(createCommand(record));
       if (created.status !== "applied") throw new Error("create failed");
       noteMainCreatedThread("c1");
 
@@ -518,7 +524,7 @@ describe.skipIf(!sqliteAvailable)("experimentIntents (real sqlite)", () => {
         )
         .run();
 
-      const blocked = dbApplyExperimentIntent(removeCommand("E1", created.revision));
+      const blocked = await applyIdleExperiment(removeCommand("E1", created.revision));
       expect(blocked).toEqual({ status: "checkpoint_revert_running", threadIds: ["c1", "c2"] });
       expect(threadRow("c1")).toBeDefined();
       expect(threadRow("c2")).toBeDefined();
@@ -531,7 +537,7 @@ describe.skipIf(!sqliteAvailable)("experimentIntents (real sqlite)", () => {
           "UPDATE checkpoint_revert_operations SET outcome = 'ambiguous' WHERE operation_key = 'op-1'",
         )
         .run();
-      const applied = dbApplyExperimentIntent(removeCommand("E1", created.revision));
+      const applied = await applyIdleExperiment(removeCommand("E1", created.revision));
       expect(applied).toMatchObject({
         status: "applied",
         revision: expect.stringMatching(/^xh1:[0-9a-f]{64}$/),
@@ -546,30 +552,30 @@ describe.skipIf(!sqliteAvailable)("experimentIntents (real sqlite)", () => {
       expect(threadRow("old-1")).toBeDefined();
     });
 
-    it("publishes exactly one change notification per applied command", () => {
+    it("publishes exactly one change notification per applied command", async () => {
       const record = experimentRecord("E1");
-      const created = dbApplyExperimentIntent(createCommand(record));
+      const created = await applyIdleExperiment(createCommand(record));
       if (created.status !== "applied") throw new Error("create failed");
       const changed = vi.fn<() => void>();
       const unsubscribe = onProjectThreadDataChanged(changed);
       try {
-        dbApplyExperimentIntent(removeCommand("E1", "xh1:stale"));
+        await applyIdleExperiment(removeCommand("E1", "xh1:stale"));
         expect(changed).not.toHaveBeenCalled();
-        dbApplyExperimentIntent(removeCommand("E1", created.revision));
+        await applyIdleExperiment(removeCommand("E1", created.revision));
         expect(changed).toHaveBeenCalledTimes(1);
       } finally {
         unsubscribe();
       }
     });
 
-    it("is an idempotent success for a fully removed record and truthful when rows remain", () => {
+    it("is an idempotent success for a fully removed record and truthful when rows remain", async () => {
       const record = experimentRecord("E1");
-      const created = dbApplyExperimentIntent(createCommand(record));
+      const created = await applyIdleExperiment(createCommand(record));
       if (created.status !== "applied") throw new Error("create failed");
-      dbApplyExperimentIntent(removeCommand("E1", created.revision));
-      const removedRevision = readExperimentStoreSnapshot()!.revision;
+      await applyIdleExperiment(removeCommand("E1", created.revision));
+      const removedRevision = experimentStoreRevision(dbGetState(EXPERIMENT_STORE_KEY));
 
-      const repeated = dbApplyExperimentIntent(removeCommand("E1", "xh1:anything"));
+      const repeated = await applyIdleExperiment(removeCommand("E1", "xh1:anything"));
       expect(repeated).toMatchObject({
         status: "applied",
         revision: removedRevision,
@@ -585,18 +591,18 @@ describe.skipIf(!sqliteAvailable)("experimentIntents (real sqlite)", () => {
                    '2026-01-01T00:00:00.000Z', '2026-01-01T00:00:00.000Z')`,
         )
         .run();
-      expect(dbApplyExperimentIntent(removeCommand("E9", "xh1:anything"))).toEqual({
+      expect(await applyIdleExperiment(removeCommand("E9", "xh1:anything"))).toEqual({
         status: "not_found",
       });
     });
 
-    it("release clears only group fields and refuses a missing candidate row", () => {
+    it("release clears only group fields and refuses a missing candidate row", async () => {
       const record = experimentRecord("E1");
-      const created = dbApplyExperimentIntent(createCommand(record));
+      const created = await applyIdleExperiment(createCommand(record));
       if (created.status !== "applied") throw new Error("create failed");
       const before = JSON.parse(rowSnapshot("c1")!) as Record<string, unknown>;
 
-      const released = dbApplyExperimentIntent(removeCommand("E1", created.revision, "release"));
+      const released = await applyIdleExperiment(removeCommand("E1", created.revision, "release"));
       expect(released).toMatchObject({
         status: "applied",
         revision: expect.stringMatching(/^xh1:[0-9a-f]{64}$/),
@@ -613,12 +619,12 @@ describe.skipIf(!sqliteAvailable)("experimentIntents (real sqlite)", () => {
       expect(storedExperiments().E1).toBeUndefined();
     });
 
-    it("refuses release when a candidate row is missing", () => {
+    it("refuses release when a candidate row is missing", async () => {
       const record = experimentRecord("E1");
-      const created = dbApplyExperimentIntent(createCommand(record));
+      const created = await applyIdleExperiment(createCommand(record));
       if (created.status !== "applied") throw new Error("create failed");
       getSqlite().prepare("DELETE FROM threads WHERE id = 'c2'").run();
-      expect(dbApplyExperimentIntent(removeCommand("E1", created.revision, "release"))).toEqual({
+      expect(await applyIdleExperiment(removeCommand("E1", created.revision, "release"))).toEqual({
         status: "candidate_row_missing",
         threadIds: ["c2"],
       });
@@ -627,40 +633,40 @@ describe.skipIf(!sqliteAvailable)("experimentIntents (real sqlite)", () => {
   });
 
   describe("preflight and reconcile", () => {
-    it("returns the same typed refusal as the transaction without any effect", () => {
+    it("returns the same typed refusal as the transaction without any effect", async () => {
       const record = experimentRecord("E1");
-      const created = dbApplyExperimentIntent(createCommand(record));
+      const created = await applyIdleExperiment(createCommand(record));
       if (created.status !== "applied") throw new Error("create failed");
 
       const conflicting = experimentRecord("E1", "p1", { title: "Different" });
-      expect(dbPreflightExperimentIntent(createCommand(conflicting))).toEqual({
+      expect(await dbPreflightExperimentIntent(createCommand(conflicting))).toEqual({
         status: "already_exists",
       });
       expect(storedExperiments().E1).toEqual(record);
 
-      const plan = dbPreflightExperimentIntent(
+      const plan = await dbPreflightExperimentIntent(
         replaceCommand(record, created.revision, [{ threadId: "c2", retire: "done" }]),
       );
-      expect(plan).toEqual({ status: "plan", retiringThreadIds: ["c2"] });
+      expect(plan).toMatchObject({ status: "plan", retiringThreadIds: ["c2"] });
       expect(threadRow("c2")!.done).toBe(0);
 
-      const noRetire = dbPreflightExperimentIntent(
+      const noRetire = await dbPreflightExperimentIntent(
         replaceCommand(record, created.revision, [
           { threadId: "c2", worktree: { path: "/wt", branch: "poracode/experiment-c2" } },
         ]),
       );
-      expect(noRetire).toEqual({ status: "plan", retiringThreadIds: [] });
+      expect(noRetire).toMatchObject({ status: "plan", retiringThreadIds: [] });
     });
 
-    it("resumes only when the full post-state is proven or nothing changed", () => {
+    it("resumes only when the full post-state is proven or nothing changed", async () => {
       const record = experimentRecord("E1");
-      const created = dbApplyExperimentIntent(createCommand(record));
+      const created = await applyIdleExperiment(createCommand(record));
       if (created.status !== "applied") throw new Error("create failed");
 
-      expect(dbReconcileExperimentIntent(removeCommand("E1", created.revision))).toEqual({
+      expect(await dbReconcileExperimentIntent(removeCommand("E1", created.revision))).toEqual({
         kind: "resume",
       });
-      expect(dbReconcileExperimentIntent(removeCommand("E1", "xh1:stale"))).toEqual({
+      expect(await dbReconcileExperimentIntent(removeCommand("E1", "xh1:stale"))).toEqual({
         kind: "unresolved",
       });
 
@@ -670,33 +676,33 @@ describe.skipIf(!sqliteAvailable)("experimentIntents (real sqlite)", () => {
       // A row-only replace leaves the store token untouched, so an uncertain
       // receipt cannot prove non-application before the row postcondition
       // holds: unresolved, never a blind re-apply.
-      expect(dbReconcileExperimentIntent(replaceWithRow)).toEqual({ kind: "unresolved" });
-      dbApplyExperimentIntent(replaceWithRow);
+      expect(await dbReconcileExperimentIntent(replaceWithRow)).toEqual({ kind: "unresolved" });
+      await applyIdleExperiment(replaceWithRow);
       // Applied and fully postconditioned: resume so a re-execution is an
       // idempotent no-op.
-      expect(dbReconcileExperimentIntent(replaceWithRow)).toEqual({ kind: "resume" });
+      expect(await dbReconcileExperimentIntent(replaceWithRow)).toEqual({ kind: "resume" });
       // A newer baseline that overwrote the row postcondition is unresolved.
       getSqlite().prepare("UPDATE threads SET done = 0, done_at = NULL WHERE id = 'c1'").run();
-      expect(dbReconcileExperimentIntent(replaceWithRow)).toEqual({ kind: "unresolved" });
+      expect(await dbReconcileExperimentIntent(replaceWithRow)).toEqual({ kind: "unresolved" });
     });
 
-    it("refuses every kind for a project that is being removed, with zero effect", () => {
+    it("refuses every kind for a project that is being removed, with zero effect", async () => {
       const record = experimentRecord("E1");
-      const created = dbApplyExperimentIntent(createCommand(record));
+      const created = await applyIdleExperiment(createCommand(record));
       if (created.status !== "applied") throw new Error("create failed");
       const release = beginProjectRemoval("p1");
       try {
         expect(isProjectRemoving("p1")).toBe(true);
-        expect(dbApplyExperimentIntent(createCommand(experimentRecord("E2")))).toEqual({
+        expect(await applyIdleExperiment(createCommand(experimentRecord("E2")))).toEqual({
           status: "project_removing",
         });
         expect(
-          dbApplyExperimentIntent(replaceCommand({ ...record, title: "x" }, created.revision)),
+          await applyIdleExperiment(replaceCommand({ ...record, title: "x" }, created.revision)),
         ).toEqual({ status: "project_removing" });
-        expect(dbApplyExperimentIntent(removeCommand("E1", created.revision))).toEqual({
+        expect(await applyIdleExperiment(removeCommand("E1", created.revision))).toEqual({
           status: "project_removing",
         });
-        expect(dbPreflightExperimentIntent(removeCommand("E1", created.revision))).toEqual({
+        expect(await dbPreflightExperimentIntent(removeCommand("E1", created.revision))).toEqual({
           status: "project_removing",
         });
         expect(storedExperiments().E1).toEqual(record);
@@ -715,22 +721,38 @@ describe.skipIf(!sqliteAvailable)("experimentIntents (real sqlite)", () => {
       };
     }
 
-    it("refuses an over-budget commit with a typed zero-effect outcome and no partial rows", () => {
+    it("does not delete a candidate that appeared after the retirement plan", async () => {
+      const record = experimentRecord("E1");
+      writeRawStore({ E1: record });
+      const command = removeCommand(
+        "E1",
+        experimentStoreRevision(dbGetState(EXPERIMENT_STORE_KEY)),
+      );
+      const plan = await dbPreflightExperimentIntent(command);
+      if (plan.status !== "plan") throw new Error(plan.status);
+      expect(plan.retiringThreadIds).toEqual([]);
+      getSqlite().prepare("UPDATE threads SET id='c1',group_id='E1' WHERE id='old-1'").run();
+      expect(await dbApplyExperimentIntent(command, plan)).toEqual({ status: "revision_conflict" });
+      expect(threadRow("c1")).toBeDefined();
+      expect(storedExperiments().E1).toEqual(record);
+    });
+
+    it("refuses an over-budget commit with a typed zero-effect outcome and no partial rows", async () => {
       const survivor = overBudgetSurvivor();
       writeRawStore({ E2: survivor });
       const before = dbGetState(EXPERIMENT_STORE_KEY)!;
       expect(Buffer.byteLength(before, "utf8")).toBeGreaterThan(MAX_EXPERIMENT_STATE_BYTES);
 
       // The served read refuses the over-budget value before parsing it.
-      expect(dbReadExperimentState()).toEqual({ status: "too_large" });
+      expect(await dbReadExperimentState()).toEqual({ status: "too_large" });
 
       // Preflight predicts the refusal, so no custody/retirement can start.
-      expect(dbPreflightExperimentIntent(createCommand(experimentRecord("E1")))).toEqual({
+      expect(await dbPreflightExperimentIntent(createCommand(experimentRecord("E1")))).toEqual({
         status: "experiment_state_too_large",
       });
 
       // The commit re-checks and rolls back every candidate row it inserted.
-      expect(dbApplyExperimentIntent(createCommand(experimentRecord("E1")))).toEqual({
+      expect(await applyIdleExperiment(createCommand(experimentRecord("E1")))).toEqual({
         status: "experiment_state_too_large",
       });
       expect(dbGetState(EXPERIMENT_STORE_KEY)).toBe(before);
@@ -739,24 +761,26 @@ describe.skipIf(!sqliteAvailable)("experimentIntents (real sqlite)", () => {
       expect(storedExperiments()).toEqual({ E2: survivor });
     });
 
-    it("re-checks the byte budget at commit after a concurrent store growth", () => {
+    it("re-checks the byte budget at commit after a concurrent store growth", async () => {
       const record = experimentRecord("E1");
-      expect(dbPreflightExperimentIntent(createCommand(record))).toMatchObject({ status: "plan" });
+      expect(await dbPreflightExperimentIntent(createCommand(record))).toMatchObject({
+        status: "plan",
+      });
       writeRawStore({ E2: overBudgetSurvivor() });
-      expect(dbApplyExperimentIntent(createCommand(record))).toEqual({
+      expect(await applyIdleExperiment(createCommand(record))).toEqual({
         status: "experiment_state_too_large",
       });
       expect(threadRow("c1")).toBeUndefined();
       expect(storedExperiments().E1).toBeUndefined();
     });
 
-    it("preserves the shrink/removal recovery path for an already over-budget store", () => {
+    it("preserves the shrink/removal recovery path for an already over-budget store", async () => {
       writeRawStore({ E1: experimentRecord("E1"), E2: overBudgetSurvivor() });
       const raw = dbGetState(EXPERIMENT_STORE_KEY)!;
       const beforeBytes = Buffer.byteLength(raw, "utf8");
       expect(beforeBytes).toBeGreaterThan(MAX_EXPERIMENT_STATE_BYTES);
 
-      const removed = dbApplyExperimentIntent(removeCommand("E2", experimentStoreRevision(raw)));
+      const removed = await applyIdleExperiment(removeCommand("E2", experimentStoreRevision(raw)));
       expect(removed).toMatchObject({
         status: "applied",
         revision: expect.stringMatching(/^xh1:[0-9a-f]{64}$/),
@@ -766,13 +790,13 @@ describe.skipIf(!sqliteAvailable)("experimentIntents (real sqlite)", () => {
       const after = dbGetState(EXPERIMENT_STORE_KEY)!;
       expect(Buffer.byteLength(after, "utf8")).toBeLessThan(beforeBytes);
       expect(Buffer.byteLength(after, "utf8")).toBeLessThanOrEqual(MAX_EXPERIMENT_STATE_BYTES);
-      expect(dbReadExperimentState().status).toBe("ok");
+      expect((await dbReadExperimentState()).status).toBe("ok");
       expect(storedExperiments().E1).toEqual(experimentRecord("E1"));
     });
 
-    it("validates the immutable branch before skipping a matching row postcondition", () => {
+    it("validates the immutable branch before skipping a matching row postcondition", async () => {
       const record = experimentRecord("E1");
-      const created = dbApplyExperimentIntent(createCommand(record));
+      const created = await applyIdleExperiment(createCommand(record));
       if (created.status !== "applied") throw new Error("create failed");
       getSqlite()
         .prepare(
@@ -789,30 +813,30 @@ describe.skipIf(!sqliteAvailable)("experimentIntents (real sqlite)", () => {
         rows: [{ threadId: "c1", worktree: { path: "/wt/foreign", branch: "poracode/foreign" } }],
       };
 
-      expect(dbPreflightExperimentIntent(requested)).toEqual({
+      expect(await dbPreflightExperimentIntent(requested)).toEqual({
         status: "candidate_ownership_changed",
         threadIds: ["c1"],
       });
-      expect(dbApplyExperimentIntent(requested)).toEqual({
+      expect(await applyIdleExperiment(requested)).toEqual({
         status: "candidate_ownership_changed",
         threadIds: ["c1"],
       });
       expect(rowSnapshot("c1")).toBe(before);
     });
 
-    it("refuses destructive removal when a candidate row belongs to another project", () => {
+    it("refuses destructive removal when a candidate row belongs to another project", async () => {
       const record = experimentRecord("E1");
-      const created = dbApplyExperimentIntent(createCommand(record));
+      const created = await applyIdleExperiment(createCommand(record));
       if (created.status !== "applied") throw new Error("create failed");
       getSqlite().prepare("UPDATE threads SET project_id = 'p2' WHERE id = 'c1'").run();
       const beforeC1 = rowSnapshot("c1");
       const beforeC2 = rowSnapshot("c2");
 
-      expect(dbPreflightExperimentIntent(removeCommand("E1", created.revision))).toEqual({
+      expect(await dbPreflightExperimentIntent(removeCommand("E1", created.revision))).toEqual({
         status: "thread_project_mismatch",
         threadIds: ["c1"],
       });
-      expect(dbApplyExperimentIntent(removeCommand("E1", created.revision))).toEqual({
+      expect(await applyIdleExperiment(removeCommand("E1", created.revision))).toEqual({
         status: "thread_project_mismatch",
         threadIds: ["c1"],
       });
@@ -823,28 +847,28 @@ describe.skipIf(!sqliteAvailable)("experimentIntents (real sqlite)", () => {
   });
 
   describe("project removal and store integrity", () => {
-    it("removes exactly the captured ids and preserves unknown values on survivors", () => {
+    it("removes exactly the captured ids and preserves unknown values on survivors", async () => {
       const p1Record = experimentRecord("E1");
       const p2Record = { ...experimentRecord("E2", "p2"), futureField: { keep: true } };
       const p1Other = experimentRecord("E3");
       writeRawStore({ E1: p1Record, E2: p2Record, E3: p1Other });
 
-      const result = dbRemoveProjectExperiments("p1", ["E1", "E2"]);
+      const result = await dbRemoveProjectExperiments("p1", ["E1", "E2"]);
       expect(result).toEqual({ status: "ok", removedIds: ["E1"] });
       expect(storedExperiments()).toEqual({ E2: p2Record, E3: p1Other });
 
       const p2Row = { ...experimentRecord("E4", "p2"), futureField: "value" };
       writeRawStore({ E2: p2Record, E4: p2Row });
-      expect(dbRemoveProjectExperiments("p2", ["E4"]).status).toBe("ok");
+      expect((await dbRemoveProjectExperiments("p2", ["E4"])).status).toBe("ok");
       expect(storedExperiments().E2).toEqual(p2Record);
-      expect(dbProjectExists("p2")).toBe(true);
+      expect(await readDatabaseAsync("project", ["p2"])).toMatchObject({ id: "p2" });
     });
 
-    it("fails the canonical read closed on an unparseable stored record", () => {
+    it("fails the canonical read closed on an unparseable stored record", async () => {
       writeRawStore({
         E1: { ...experimentRecord("E1"), winnerThreadId: "not-a-candidate", status: "running" },
       });
-      expect(dbReadExperimentState()).toEqual({ status: "unavailable" });
+      expect(await dbReadExperimentState()).toEqual({ status: "unavailable" });
     });
   });
 });

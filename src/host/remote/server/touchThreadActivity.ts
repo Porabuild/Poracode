@@ -1,6 +1,8 @@
+import { readDatabaseAsync } from "@/host/db/asyncReads";
+import { getAsyncDatabaseWrites } from "@/host/db/asyncWrites";
 import type { ThreadStatus } from "@/shared/contracts";
-import { dbGetThread, dbTouchThreadUpdatedAt } from "@/host/db";
-import { isDatabaseInitialized } from "@/host/db/connection";
+import { dbTouchThreadUpdatedAt } from "@/host/db";
+import { isDatabaseInitialized } from "@/host/db/profileConnection";
 import type { RemoteServerContext } from "./context";
 import { notePendingThreadUpdatedAt, pendingThreadActivity } from "./pendingInterruptedTurns";
 
@@ -9,11 +11,11 @@ interface BeforeActivitySnapshot {
   readonly presentationMode: "terminal" | "gui";
 }
 
-function readThreadSnapshot(
+async function readThreadSnapshot(
   ctx: RemoteServerContext,
   threadId: string,
-): BeforeActivitySnapshot | undefined {
-  const thread = dbGetThread(threadId);
+): Promise<BeforeActivitySnapshot | undefined> {
+  const thread = await readDatabaseAsync("thread", [threadId]);
   if (!thread) return undefined;
   const status =
     pendingThreadActivity(thread)?.status ??
@@ -33,23 +35,24 @@ function readThreadSnapshot(
  * follow-ups, terminal input without an immediate `working` transition) a
  * membership notification keeps remote clients and the managed catalog aligned.
  */
-export function beginHostThreadActivityTouch(
+export async function beginHostThreadActivityTouch(
   ctx: RemoteServerContext,
   threadId: string,
   options: { readonly forceBroadcast?: boolean } = {},
-): () => void {
-  if (!isDatabaseInitialized()) return () => {};
-  const before = readThreadSnapshot(ctx, threadId);
-  if (!before) return () => {};
-  return () => {
-    if (!isDatabaseInitialized()) return;
-    const after = readThreadSnapshot(ctx, threadId);
-    if (!after) return;
+): Promise<() => Promise<void>> {
+  const owner = getAsyncDatabaseWrites();
+  if (!isDatabaseInitialized()) return () => Promise.resolve();
+  const before = await readThreadSnapshot(ctx, threadId);
+  if (!before) return () => Promise.resolve();
+  return async () => {
+    if (!isDatabaseInitialized() || owner !== getAsyncDatabaseWrites()) return;
+    const after = await readThreadSnapshot(ctx, threadId);
+    if (!after || owner !== getAsyncDatabaseWrites()) return;
     const transitionedIntoWorking = before.status !== "working" && after.status === "working";
     if (transitionedIntoWorking) return;
 
     const nowIso = new Date().toISOString();
-    const touched = dbTouchThreadUpdatedAt(threadId, nowIso);
+    const touched = await dbTouchThreadUpdatedAt(threadId, nowIso);
     notePendingThreadUpdatedAt(threadId, nowIso);
     if (!touched) return;
 

@@ -1,7 +1,7 @@
 import type { AttachmentUploadSessions } from "@/host/attachments/attachmentUploadSessions";
 import type { Server } from "node:http";
-import type { Server as NetServer } from "node:net";
-import type { WebSocket, WebSocketServer } from "ws";
+import type { WebSocket } from "ws";
+import type { RemoteSocketAcceptor } from "./nativeWebSocketServer";
 import { matchEnvironmentProxyPath } from "@/shared/environments";
 import type { AsyncWorkTracker } from "@/shared/asyncWorkTracker";
 import type { HttpServerConnections } from "@/shared/httpServerConnections";
@@ -14,6 +14,7 @@ import type {
   RemotePushRegistrationRouting,
   RemoteSettings,
   RemoteSettingsPatch,
+  RemoteWebSocketClientMessage,
 } from "@/shared/remote";
 import type { GitStateInterest, GitStateSnapshot } from "@/shared/gitState";
 import type { ResourceAdmissionPeek } from "@/shared/hostResourceAdmission";
@@ -30,7 +31,7 @@ import type { TerminalBaselineStreamScheduler } from "./server/terminalBaselineS
 import type { SessionConfigInventory } from "./server/sessionConfigInventory";
 import type { ThreadLiveReadState } from "./server/threadLiveReadState";
 import type { ThreadHistoryReplay } from "./server/threadHistoryReplay";
-import type { PrincipalAdmissionController } from "./server/principalAdmission";
+import type { PrincipalAdmissionController, SocketAuthority } from "./server/principalAdmission";
 import type {
   BackgroundTask,
   CheckpointRevertResult,
@@ -62,7 +63,7 @@ import type {
   IpcProcedureResult,
   SupervisorProcedureName,
 } from "@/shared/ipc";
-import { RemoteHttpError, type AuthenticatedRemoteSession, type RemoteAuthStore } from "./auth";
+import { RemoteHttpError, type AuthenticatedRemoteSession, type RemoteAuthAuthority } from "./auth";
 import type { RemoteAccessIdentity } from "./identity";
 import type { ForwardOriginIdentity } from "./portForward/forwardOriginIdentity";
 import type { ForwardOriginPolicy } from "./portForward/forwardOrigin";
@@ -254,11 +255,45 @@ export interface RemoteAccessServerInfo {
   readonly pairingExpiresAt: string;
 }
 
-type RemoteAccessListenerTls = {
-  readonly cert: string;
-  readonly key: string;
-  readonly fingerprint: string;
-};
+type RemoteAccessListenerTls = { readonly fingerprint: string } & (
+  | { readonly certPath: string; readonly keyPath: string }
+  | { readonly cert: string; readonly key: string }
+);
+
+export interface RemoteListener extends SocketAuthority {
+  readonly eventEpoch: string;
+  verifyResume(
+    sessionId: string,
+    lastSeenSeq: number | null,
+    epochResume: { lastSeenEpoch: string | null } | null,
+  ): Promise<boolean>;
+  openWebSocketSession(
+    connectionId: string,
+    leaseId: string,
+    session: AuthenticatedRemoteSession,
+  ): Promise<void>;
+  validateWebSocketMessage(
+    connectionId: string,
+    text: string,
+    expiresAtMs: number,
+  ): Promise<RemoteWebSocketClientMessage | null>;
+  closeWebSocketSession(connectionId: string, leaseId: string): void;
+  recordWebSocketPong(connectionId: string): Promise<void>;
+  sweepWebSocketSessions(
+    connections: readonly { readonly connectionId: string; readonly expiresAtMs: number }[],
+    generation: number,
+    sweepId: number,
+  ): Promise<{ readonly ping: readonly string[]; readonly terminate: readonly string[] }>;
+
+  serveAsset(
+    req: import("node:http").IncomingMessage,
+    res: import("node:http").ServerResponse,
+    asset: { relativePath: string },
+  ): Promise<boolean>;
+  bind(host: RemoteAccessServerHost): Promise<number>;
+  close(): Promise<void>;
+  createHttpServer?: (handler: import("node:http").RequestListener) => Server;
+}
 
 /**
  * The embedded desktop experiment authority seams. Every method already exists
@@ -284,6 +319,16 @@ export interface RemoteExperimentAuthority {
 }
 
 export interface RemoteAccessServerOptions {
+  /** Native managed route matcher, captured for this host generation. */
+  readonly listener?: RemoteListener;
+  readonly managedRouteDispatch?: (
+    op: "register" | "match" | "target" | "procedure",
+    params: Record<string, unknown>,
+  ) => Promise<unknown>;
+  /** The host owning this listener drains and reads its committed terminal history. */
+  readonly readTerminalBaseline?: (
+    threadId: string,
+  ) => Promise<import("@/shared/contracts/thread").TerminalSnapshot | null>;
   readonly appVersion: string;
   /** Desktop composition has wired cross-host thread read mediation. */
   readonly crossHostThreadReads?: boolean;
@@ -316,9 +361,8 @@ export interface RemoteAccessServerOptions {
    * Gate 6 item 4.2 (TLS): HTTPS material for the listener. When set, the
    * server listens HTTPS, advertises `https` origins, and carries the leaf
    * certificate's SHA-256 fingerprint in every pairing URL so clients can pin
-   * it. `null` forces plaintext (tests); UNSET resolves the material from the
-   * environment (`PORACODE_REMOTE_TLS_CERT` + `PORACODE_REMOTE_TLS_KEY`) —
-   * absent env stays plaintext, a broken env fails startup loudly.
+   * it. The production constructor requires an explicit TLS decision.
+   * A missing or invalid configured file must abort listener startup.
    *
    * Structural shape on purpose: both a loaded material
    * (`RemoteAccessTlsMaterial`, with its configured paths) and generated
@@ -447,7 +491,7 @@ export interface RemoteAccessServerOptions {
   readonly overloadRetryAfterMs?: number;
   /** Grace before closing active transports; admitted handlers are still joined. */
   readonly shutdownConnectionGraceMs?: number;
-  readonly authStore?: RemoteAuthStore;
+  readonly authStore?: RemoteAuthAuthority;
   /**
    * Gate 6 item 4.7 (S7): structured audit sink for security-relevant remote
    * events (pair, token exchange, revoke, thread create/send/stop, file
@@ -511,7 +555,7 @@ export interface RemoteAccessServerOptions {
    * to mutate without broadcasting, so a host without a publication owner
    * cannot accept truncates at all.
    */
-  truncateThreadRuntime(threadId: string, itemId: string): void;
+  truncateThreadRuntime(threadId: string, itemId: string): void | Promise<void>;
   /**
    * WS2: backend-owned compound checkpoint revert — provider rollback, file
    * checkpoint restore and durable transcript truncation as ONE journaled
@@ -651,25 +695,28 @@ export interface RemoteAccessServerOptions {
     uploads?: Pick<AttachmentUploadSessions, "create" | "append" | "cancel" | "dispose">;
   };
   readonly schedules?: {
-    list(): ScheduledTask[];
+    pending?(id: string): Promise<void> | undefined;
+    list(): ScheduledTask[] | Promise<ScheduledTask[]>;
     create(task: ScheduledTaskInput): ScheduledTask;
     update(id: string, task: ScheduledTaskInput): ScheduledTask;
     delete(id: string): void;
     runNow(id: string): ScheduledTask;
-    runs(id: string): ScheduledTaskRun[];
-    snapshot?(query: ScheduleRunInboxQuery): AutomationsSnapshot;
-    inbox?(query: ScheduleRunInboxQuery): ScheduledTaskRun[];
-    updateRunState?(payload: UpdateScheduleRunStatePayload): ScheduledTaskRun | null;
+    runs(id: string): ScheduledTaskRun[] | Promise<ScheduledTaskRun[]>;
+    snapshot?(query: ScheduleRunInboxQuery): AutomationsSnapshot | Promise<AutomationsSnapshot>;
+    inbox?(query: ScheduleRunInboxQuery): ScheduledTaskRun[] | Promise<ScheduledTaskRun[]>;
+    updateRunState?(
+      payload: UpdateScheduleRunStatePayload,
+    ): ScheduledTaskRun | null | Promise<ScheduledTaskRun | null>;
     cancelRun?(id: string): boolean;
   };
   /** Persistent PR automation owned by the host process. */
   readonly prWatches?: {
     get(projectId: string, prNumber: number): PrWatch | null;
     requestCheck(projectId: string, prNumber: number): void;
-    upsert(input: PrWatchInput): PrWatch;
+    upsert(input: PrWatchInput): PrWatch | Promise<PrWatch>;
     upsertScoped?(input: ForgePrWatchInput): Promise<PrWatch>;
-    delete(projectId: string, prNumber: number): void;
-    syncAgent(agent: PrWatchAgentSync): void;
+    delete(projectId: string, prNumber: number): void | Promise<void>;
+    syncAgent(agent: PrWatchAgentSync): void | Promise<void>;
   };
   /** Latest per-thread git/PR summaries published by the desktop renderer. */
   gitSummaries?(): RemoteGitSummaries;
@@ -712,8 +759,8 @@ export interface RemoteAccessServerOptions {
   readonly pushRegistrations?: {
     webPublicKey(): Promise<string>;
     dispose?(): void | Promise<void>;
-    upsert(registration: RemotePushRegistration): void;
-    remove(deviceId: string, routing?: RemotePushRegistrationRouting): void;
+    upsert(registration: RemotePushRegistration): void | Promise<void>;
+    remove(deviceId: string, routing?: RemotePushRegistrationRouting): void | Promise<void>;
   };
   /** Notifies the desktop shell after published pairing information changes. */
   readonly onPairingChanged?: () => void;
@@ -735,16 +782,15 @@ export interface RemoteAccessServerOptions {
  */
 export interface RemoteAccessServerHost {
   readonly options: RemoteAccessServerOptions;
-  readonly auth: RemoteAuthStore;
+  readonly auth: RemoteAuthAuthority;
   readonly tls: RemoteAccessListenerTls | null;
   readonly server: Server;
   readonly connections: HttpServerConnections;
   readonly work: AsyncWorkTracker;
-  readonly wss: WebSocketServer;
+  readonly wss: RemoteSocketAcceptor;
   readonly heartbeat: WebSocketHeartbeat;
   readonly clients: Map<WebSocket, AuthenticatedRemoteSession>;
   readonly replayingClients: Set<WebSocket>;
-  readonly clientLiveness: Map<WebSocket, boolean>;
   readonly terminalWatches: Map<WebSocket, Set<string>>;
   readonly terminalCursorSync: TerminalCursorSyncRegistry;
   readonly terminalLiveDelivery: TerminalLiveDeliveryTracker;
@@ -788,12 +834,11 @@ export interface RemoteAccessServerHost {
   seq: number;
   info: RemoteAccessServerInfo | null;
   activePairingCredential: string | null;
-  /** Loopback guard of a wildcard bind (see `reserveLoopbackPort`). */
-  loopbackGuard: NetServer | null;
+  readonly listener: RemoteListener;
   readonly stopping: boolean;
   readonly listenCancellation: AbortController;
   starting: Promise<RemoteAccessServerInfo> | undefined;
-  revokeAccessSession(sessionId: string): boolean;
+  revokeAccessSession(sessionId: string): boolean | Promise<boolean>;
   detachDesktopInternalClient(ws: WebSocket): void;
   notifyEventInterestsChanged(): void | Promise<void>;
   publishSupervisorEvent(event: RemoteBroadcastEvent): void;

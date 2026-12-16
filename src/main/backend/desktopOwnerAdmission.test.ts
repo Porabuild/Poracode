@@ -20,9 +20,12 @@ function tempRoot(prefix: string): string {
   return join(realpathSync.native(parent), "profile");
 }
 
-afterEach(() => {
+afterEach(async () => {
   for (const fence of fences.splice(0)) fence.release();
-  for (const lease of leases.splice(0)) lease.release();
+  for (const lease of leases.splice(0)) {
+    lease.release();
+    await lease.nativeProfile?.close();
+  }
   for (const directory of directories.splice(0))
     rmSync(directory, { recursive: true, force: true });
 });
@@ -33,6 +36,14 @@ describe("bounded wait-and-reprobe", () => {
     const lease = await acquireDesktopOwnerLeaseWithReprobe(baseDir, { delayMs: 1 });
     leases.push(lease);
     expect(lease.kind).toBe("desktop");
+    expect(lease.nativeProfile).toBeDefined();
+    const paths = resolveDesktopHostRootPaths(baseDir);
+    expect(() => HostOwnerLease.acquire(paths, "desktop")).toThrow(HostRootInUseError);
+    await expect(HostOwnerLease.acquireNative(paths, "headless")).rejects.toBeInstanceOf(
+      HostRootInUseError,
+    );
+    // A backend writer can acquire custody while the shell retains ownership.
+    fences.push(HostDataFence.acquire(paths.dataFencePath));
   });
 
   it("wins the launch race against a concurrently releasing owner", async () => {

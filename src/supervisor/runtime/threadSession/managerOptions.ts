@@ -44,6 +44,8 @@ export interface ThreadSessionManagerOptions {
   /** Platform PTY owner; absent uses the execd PTY bridge route. */
   createPty?: TerminalPtyFactory;
   resolveWindowsShell(runtime?: "preferred" | "powershell"): WindowsShellPreference;
+  /** Warm native shell discovery before the synchronous launch resolver runs. */
+  prepareWindowsShellResolution?(): Promise<void>;
   /** Live host diagnostics for the exact execution location; unavailable is distinct from empty. */
   readHostDiagnostics?(
     location: ProjectLocation,

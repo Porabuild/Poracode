@@ -84,7 +84,7 @@ impl Daemon {
             .expect("send watch command");
     }
     fn watch(&mut self, id: u64, root: &Path) {
-        self.send(json!({"protocolVersion":5,"id":id,"kind":"watch","rootPath":root}));
+        self.send(json!({"protocolVersion": GIT_HELPER_PROTOCOL_VERSION,"id":id,"kind":"watch","rootPath":root}));
         self.wait("ready", id, None);
     }
     fn wait(&self, kind: &str, id: u64, scope: Option<&str>) -> Value {
@@ -117,6 +117,23 @@ impl Daemon {
             }
         }
         messages
+    }
+    fn wait_only_changed(&self, expected_id: u64) {
+        let deadline = Instant::now() + Duration::from_secs(5);
+        let message = loop {
+            let message = self
+                .messages
+                .recv_timeout(deadline.saturating_duration_since(Instant::now()))
+                .expect("changed event before deadline");
+            assert_eq!(message["protocolVersion"], GIT_HELPER_PROTOCOL_VERSION);
+            assert_ne!(message["kind"], "error", "{message}");
+            if message["kind"] == "changed" {
+                break message;
+            }
+        };
+        assert_eq!(message["id"], expected_id, "{message}");
+        let extra = self.changed_for(Duration::from_millis(500));
+        assert!(extra.is_empty(), "{extra:?}");
     }
 }
 impl Drop for Daemon {
@@ -435,13 +452,11 @@ fn coalesces_real_changes_and_filters_noise_without_crossing_scopes() {
             .iter()
             .all(|message| message.get("paths").is_none())
     );
-    daemon.send(json!({"protocolVersion":5,"id":1,"kind":"unwatch"}));
+    daemon.send(json!({"protocolVersion": GIT_HELPER_PROTOCOL_VERSION,"id":1,"kind":"unwatch"}));
     daemon.wait("unwatched", 1, None);
     root.write("src/late.ts", "retired\n");
     other.write("active.ts", "live\n");
-    let messages = daemon.changed_for(Duration::from_millis(700));
-    assert_eq!(messages.len(), 1, "{messages:?}");
-    assert_eq!(messages[0]["id"], 2);
+    daemon.wait_only_changed(2);
 }
 
 #[test]
@@ -480,14 +495,12 @@ fn replacement_and_eof_drop_pending_notifications_and_handles() {
     let mut daemon = Daemon::new();
     daemon.watch(1, &old.0);
     old.write("pending.ts", "old\n");
-    daemon.send(json!({"protocolVersion":5,"id":1,"kind":"unwatch"}));
+    daemon.send(json!({"protocolVersion": GIT_HELPER_PROTOCOL_VERSION,"id":1,"kind":"unwatch"}));
     daemon.wait("unwatched", 1, None);
     daemon.watch(2, &new.0);
     old.write("retired.ts", "old\n");
     new.write("live.ts", "new\n");
-    let messages = daemon.changed_for(Duration::from_millis(700));
-    assert_eq!(messages.len(), 1, "{messages:?}");
-    assert_eq!(messages[0]["id"], 2);
+    daemon.wait_only_changed(2);
     daemon.stdin.take();
     let deadline = Instant::now() + Duration::from_secs(3);
     while daemon.child.try_wait().expect("poll child exit").is_none() && Instant::now() < deadline {
@@ -513,12 +526,12 @@ fn removing_overlapping_roots_preserves_live_linked_metadata_and_parent_coverage
     let mut daemon = Daemon::new();
     daemon.watch(1, &root.0);
     daemon.watch(2, &linked.0);
-    daemon.send(json!({"protocolVersion":5,"id":2,"kind":"unwatch"}));
+    daemon.send(json!({"protocolVersion": GIT_HELPER_PROTOCOL_VERSION,"id":2,"kind":"unwatch"}));
     daemon.wait("unwatched", 2, None);
     root.write(".git/worktrees/topic/HEAD", "parent-still-watching\n");
     daemon.wait("changed", 1, Some("git"));
     daemon.watch(3, &linked.0);
-    daemon.send(json!({"protocolVersion":5,"id":1,"kind":"unwatch"}));
+    daemon.send(json!({"protocolVersion": GIT_HELPER_PROTOCOL_VERSION,"id":1,"kind":"unwatch"}));
     daemon.wait("unwatched", 1, None);
     let _ = daemon.changed_for(Duration::from_millis(500));
     root.write(".git/worktrees/topic/HEAD", "linked-still-watching\n");
@@ -529,9 +542,9 @@ fn removing_overlapping_roots_preserves_live_linked_metadata_and_parent_coverage
 fn rejects_previous_protocol_and_invalid_watch_paths() {
     for message in [
         json!({"protocolVersion":3,"id":1,"kind":"watch","rootPath":"/old"}),
-        json!({"protocolVersion":5,"id":1,"kind":"watch","rootPath":"relative/path"}),
-        json!({"protocolVersion":5,"id":0,"kind":"watch","rootPath":"/zero"}),
-        json!({"protocolVersion":5,"id":1,"kind":"unknown"}),
+        json!({"protocolVersion": GIT_HELPER_PROTOCOL_VERSION,"id":1,"kind":"watch","rootPath":"relative/path"}),
+        json!({"protocolVersion": GIT_HELPER_PROTOCOL_VERSION,"id":0,"kind":"watch","rootPath":"/zero"}),
+        json!({"protocolVersion": GIT_HELPER_PROTOCOL_VERSION,"id":1,"kind":"unknown"}),
     ] {
         let mut daemon = Daemon::new();
         daemon.send(message);

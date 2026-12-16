@@ -1,19 +1,16 @@
-import type { RuntimeEvent, ToolCallPayload } from "@/shared/contracts";
+import { z } from "zod";
+import type { RuntimeEvent } from "@/shared/contracts";
 import { msg } from "@/shared/messages";
-import {
-  interruptDelegatedAgentToolPayload,
-  isDelegatedAgentTool,
-} from "@/shared/toolCallClassification";
-import { dbReadRunningToolCallItems } from "@/host/db/runtimeItems";
+import { notifyRuntimeItemsCommitted } from "@/host/db/runtimeItemCommitListeners";
 import {
   RuntimePersistenceBusyError,
   RuntimePersistenceContaminatedError,
 } from "@/host/db/runtimePersistenceTypes";
-import { applyThreadRuntimeEventsNow } from "@/host/db/runtimeItemsWriter";
+import { getAsyncDatabaseWrites, type AsyncDatabaseWrites } from "@/host/db/asyncWrites";
 import {
+  getRuntimeDurableGapRebaseEpoch,
   pendingRuntimeItemPayloadEvents,
-  runThreadRuntimeMutation,
-  tryRunThreadRuntimeMutation,
+  runNativeTruncate,
 } from "@/host/db/runtimePersistenceRuntime";
 
 export type DelegatedAgentSettlementRefusal = "busy" | "storage" | "gap";
@@ -40,117 +37,100 @@ export interface DelegatedAgentBootSettleReport {
   }>;
 }
 
-function isOrphaned(payload: ToolCallPayload | undefined): payload is ToolCallPayload {
-  return (
-    !!payload &&
-    isDelegatedAgentTool(payload) &&
-    payload.status !== "success" &&
-    payload.status !== "error" &&
-    !(
-      payload.isCrossagent === true &&
-      payload.crossagentStatus !== undefined &&
-      payload.crossagentStatus !== "running"
-    )
-  );
+export const captures = z.array(z.object({ threadId: z.string(), itemIds: z.array(z.string()) }));
+const completions = z.array(
+  z.object({
+    type: z.literal("item.completed"),
+    threadId: z.string(),
+    itemId: z.string(),
+    payload: z.looseObject({ status: z.literal("error") }),
+  }),
+);
+
+export function inventory(includeLegacyCompleted: boolean) {
+  return { includeLegacyCompleted, pending: pendingRuntimeItemPayloadEvents() };
 }
 
-/** The caller holds the mutation gate; never expand the captured generation. */
-function settleCapturedRows(threadId: string, itemIds: ReadonlySet<string>): RuntimeEvent[] {
-  const events: RuntimeEvent[] = [];
-  for (const row of dbReadRunningToolCallItems(threadId)) {
-    const payload = row.payload as ToolCallPayload | undefined;
-    if (!itemIds.has(row.itemId) || !isOrphaned(payload)) continue;
-    const errorMessage = msg("runtime.delegatedAgentInterrupted");
-    events.push({
-      type: "item.completed",
-      threadId,
-      itemId: row.itemId,
-      payload: interruptDelegatedAgentToolPayload(payload, errorMessage),
-    });
-  }
-  applyThreadRuntimeEventsNow(threadId, events);
+export function settlement(threadId: string, itemIds: ReadonlySet<string>) {
+  return {
+    threadId,
+    itemIds: [...itemIds],
+    message: msg("runtime.delegatedAgentInterrupted"),
+    currentEpoch: getRuntimeDurableGapRebaseEpoch(),
+  };
+}
+
+export function committed(
+  threadId: string,
+  itemIds: ReadonlySet<string>,
+  response: unknown,
+): RuntimeEvent[] {
+  const events = completions.parse(response);
+  if (events.some((event) => event.threadId !== threadId || !itemIds.has(event.itemId)))
+    throw new Error("Unexpected recovery receipt.");
+  if (events.length) notifyRuntimeItemsCommitted(threadId, events);
   return events;
 }
 
-/**
- * Capture the dead generation before any replacement supervisor can admit work.
- * The synchronous gate commits accepted prefixes and refuses contamination or
- * held/queued access. Refused IDs survive for event-driven recovery; subsequent
- * attempts must never rescan for new-generation candidates.
- * Legacy completed/status-running inventory is needed only at host boot.
- */
-export function settleOrphanedDelegatedAgentRuns(
-  includeLegacyCompleted = true,
-): DelegatedAgentBootSettleReport {
-  const candidates = new Map<string, Set<string>>();
-  const payloads = new Map<string, Map<string, ToolCallPayload | undefined>>();
-  const capture = (threadId: string, itemId: string, payload: ToolCallPayload | undefined) => {
-    if (!isOrphaned(payload)) return;
-    const ids = candidates.get(threadId) ?? new Set<string>();
-    ids.add(itemId);
-    candidates.set(threadId, ids);
-  };
-  const remember = (threadId: string, itemId: string, payload: ToolCallPayload | undefined) => {
-    const thread = payloads.get(threadId) ?? new Map<string, ToolCallPayload | undefined>();
-    thread.set(itemId, payload);
-    payloads.set(threadId, thread);
-    capture(threadId, itemId, payload);
-  };
-  for (const row of dbReadRunningToolCallItems(undefined, includeLegacyCompleted)) {
-    remember(row.threadId, row.itemId, row.payload as ToolCallPayload | undefined);
-  }
-  for (const event of pendingRuntimeItemPayloadEvents()) {
-    if (event.type === "item.started") {
-      if (event.itemType === "tool_call")
-        remember(event.threadId, event.itemId, event.payload as ToolCallPayload | undefined);
-    } else {
-      const previous = payloads.get(event.threadId);
-      if (!previous?.has(event.itemId)) continue;
-      // Normalized updates are shallow payload patches, just like the writer.
-      remember(event.threadId, event.itemId, {
-        ...previous.get(event.itemId),
-        ...(event.payload as Partial<ToolCallPayload> | undefined),
-      } as ToolCallPayload);
-    }
-  }
+export function settleNative(
+  writer: AsyncDatabaseWrites,
+  threadId: string,
+  itemIds: ReadonlySet<string>,
+  isActive: () => boolean,
+): Promise<RuntimeEvent[]> {
+  // Flush the retired prefix first. Rust checks the captured rows again
+  // inside the same write transaction that commits their completion.
+  return runNativeTruncate(threadId, async () => {
+    if (!isActive()) return [];
+    const request = settlement(threadId, itemIds);
+    if (request.currentEpoch === null || getAsyncDatabaseWrites() !== writer)
+      throw new Error("Settlement owner changed.");
+    const events = await writer.executeOp("settle_delegated_runs", request);
+    if (getAsyncDatabaseWrites() !== writer) throw new Error("Settlement owner changed.");
+    return committed(threadId, itemIds, events);
+  });
+}
 
-  const settledBatches: DelegatedAgentBootSettleReport["settledBatches"] = [];
-  const deferredBatches: NonNullable<DelegatedAgentBootSettleReport["deferredBatches"]> = [];
-  let items = 0;
-  for (const [threadId, itemIds] of candidates) {
-    try {
-      // Existing non-rebase mode: commit prefix, apply callback, no truncation
-      // or evidence discard. Only item.completed events mutate the transcript.
-      const events = tryRunThreadRuntimeMutation(threadId, "truncate", () =>
-        settleCapturedRows(threadId, itemIds),
-      );
-      if (events.length === 0) continue;
-      settledBatches.push({ threadId, events });
-      items += events.length;
-    } catch (error) {
-      deferredBatches.push({
+export function settlementReport() {
+  const report: DelegatedAgentBootSettleReport = { threads: 0, items: 0, settledBatches: [] };
+  return {
+    report,
+    applied(threadId: string, events: RuntimeEvent[]) {
+      if (!events.length) return;
+      report.settledBatches.push({ threadId, events });
+      report.threads++;
+      report.items += events.length;
+    },
+    refused(threadId: string, itemIds: Set<string>, error: unknown) {
+      (report.deferredBatches ??= []).push({
         threadId,
         itemIds: [...itemIds],
         refusal: delegatedAgentSettlementRefusal(error),
         error,
       });
-    }
-  }
-  return {
-    threads: settledBatches.length,
-    items,
-    settledBatches,
-    ...(deferredBatches.length ? { deferredBatches } : {}),
+    },
   };
 }
 
-/** Queue behind existing access owners, retaining the scheduler's bounded wait. */
-export function settleDeferredDelegatedAgentRuns(
-  threadId: string,
-  itemIds: ReadonlySet<string>,
-  isActive: () => boolean,
-): Promise<RuntimeEvent[]> {
-  return runThreadRuntimeMutation(threadId, "truncate", () =>
-    isActive() ? settleCapturedRows(threadId, itemIds) : [],
+export async function settleManagedDelegatedAgentRuns(
+  writer: AsyncDatabaseWrites,
+  includeLegacyCompleted: boolean,
+): Promise<DelegatedAgentBootSettleReport> {
+  if (!writer.required || getAsyncDatabaseWrites() !== writer)
+    throw new Error("Missing managed settlement owner.");
+  const result = settlementReport();
+  const rows = captures.parse(
+    await writer.executeOp("capture_delegated_runs", inventory(includeLegacyCompleted)),
   );
+  if (getAsyncDatabaseWrites() !== writer) throw new Error("Settlement owner changed.");
+  for (const row of rows) {
+    const threadId = row.threadId;
+    const itemIds = new Set(row.itemIds);
+    try {
+      result.applied(threadId, await settleNative(writer, threadId, itemIds, () => true));
+    } catch (error) {
+      result.refused(threadId, itemIds, error);
+    }
+  }
+  return result.report;
 }

@@ -20,7 +20,6 @@
  */
 export { HistoryItemTooLargeError } from "./historyReadBudget";
 export {
-  buildBoundedCompletedTurnPage,
   buildBoundedThreadHistoryItems,
   buildBoundedThreadSnapshot,
   type BoundedHistoryItemsInput,

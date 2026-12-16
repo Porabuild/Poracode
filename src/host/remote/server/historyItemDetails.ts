@@ -1,8 +1,7 @@
+import { readDatabaseAsync } from "@/host/db/asyncReads";
 import { historyItemDetailSchema } from "@/shared/remote/historyPresentation";
 import type { RemoteRuntimeHistoryNotice } from "@/shared/remote";
-import { dbGetThread } from "@/host/db/projectsThreads";
-import { dbReadThreadHistoryItemMetadata } from "@/host/db/historyReads";
-import { readRuntimeFence } from "@/host/db/runtimePersistenceRuntime";
+import { readRuntimeFenceAsync } from "@/host/db/runtimePersistenceRuntime";
 import { RemoteHttpError } from "../auth";
 import {
   measureCatalogBody,
@@ -17,7 +16,6 @@ import {
 } from "./historyReadFence";
 import { parseHistoryReadNegotiation } from "./historyReadNegotiation";
 import { readRuntimeHistoryNoticeForRead } from "./runtimeHistoryNoticeGate";
-import { readProjectedHistoryWindow } from "./historyWindow";
 import { requirePathParam, type HttpRouteCall } from "./httpRouteHandlers.shared";
 import { writeBoundedHistoryResponse } from "./historyReadHandlers";
 
@@ -41,24 +39,17 @@ export async function readHistoryItemDetails(
   { threadId, itemId, caps }: { threadId: string; itemId: string; caps: CatalogEffectiveCaps },
   readNotice: () => RemoteRuntimeHistoryNotice | undefined,
 ): Promise<{ body: string; runtimeNotice: RemoteRuntimeHistoryNotice | undefined }> {
-  if (!dbGetThread(threadId))
+  if (!(await readDatabaseAsync("thread", [threadId])))
     throw new RemoteHttpError("thread_not_found", "Thread not found.", 404);
   const token = beginRuntimeFence(threadId);
   await flushHistoryFenceOrThrow(threadId, token);
   try {
-    return readRuntimeFence(token, () => {
+    return await readRuntimeFenceAsync(token, async () => {
       const runtimeNotice = readNotice();
-      const metadata = dbReadThreadHistoryItemMetadata(threadId, itemId);
-      if (!metadata)
+      const detail = await readDatabaseAsync("historyDetail", [threadId, itemId, caps]);
+      if (!detail)
         throw new RemoteHttpError("runtime_item_not_found", "History item not found.", 404);
-      const item = readProjectedHistoryWindow(threadId, [metadata], caps.maxWireBytes, caps)
-        .projectedDesc[0]!;
-      // `position` is the host's canonical transcript index for this row. It is
-      // surfaced once, outside the stored item, so a positioned reader can open
-      // an item-centered bounded window without paging every intervening page.
-      const encoded = JSON.stringify(
-        historyItemDetailSchema.parse({ item, position: metadata.position }),
-      );
+      const encoded = JSON.stringify(historyItemDetailSchema.parse(detail));
       const sizes = measureCatalogBody(encoded);
       if (!catalogSizesFit(sizes, caps))
         throw historyItemTooLarge("runtime_item", itemId, sizes, caps);

@@ -1,7 +1,7 @@
 import Database from "better-sqlite3";
 import { describe, expect, it } from "vitest";
 import { nativeBindingEnv, sqliteAvailable } from "@/host/db/runtimeItems.testFixtures";
-import { terminalStreamLedgerStore } from "./terminalStreamLedgerStore";
+import { terminalStreamLedgerStore } from "./terminalStreamLedgerStore.testFixtures";
 
 function makeStore() {
   if (!sqliteAvailable) throw new Error("Stream ledger fixtures require real SQLite");
@@ -37,6 +37,21 @@ const entry = (overrides: Record<string, unknown> = {}) => ({
 });
 
 describe("terminalStreamLedgerStore", () => {
+  it("recovers the newest stream, even when its offset is lower", () => {
+    const { sqlite, store } = makeStore();
+    try {
+      expect(store.readLatestByExecution("exec-gen")).toBeUndefined();
+      store.commitHighWater(entry());
+      store.commitHighWater(entry({ streamGenerationId: "next", committedHighWaterByte: 1 }));
+      sqlite.pragma("query_only=ON");
+      expect(store.readLatestByExecution("exec-gen")).toMatchObject({
+        streamGenerationId: "next",
+        committedHighWaterByte: 1,
+      });
+    } finally {
+      sqlite.close();
+    }
+  });
   it("creates rows lazily on the first commit", () => {
     const { store } = makeStore();
     expect(store.read("exec-gen", "stream-gen")).toBeUndefined();

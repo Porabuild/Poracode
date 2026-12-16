@@ -17,7 +17,25 @@ import {
   type SettingsSubject,
 } from "@/shared/settingsTransactions";
 import { SettingsAuthority, type SettingsAuthorityOptions } from "./SettingsAuthority";
+import { configureSettingsTestManagedHost } from "./settingsAuthority.testFixtures";
 import { SETTINGS_DOCUMENT_BASE_VERSION, SETTINGS_DOCUMENT_VERSION_KEY } from "./settingsDocument";
+
+vi.mock("@/host/db/asyncWrites", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/host/db/asyncWrites")>();
+  const fixture = await import("./settingsTestManagedHost");
+  return {
+    ...actual,
+    getAsyncDatabaseWrites: () =>
+      fixture.getSettingsTestAsyncDatabaseWrites(
+        actual.getAsyncDatabaseWrites() as never,
+      ) as ReturnType<typeof actual.getAsyncDatabaseWrites>,
+  };
+});
+vi.mock("@/host/managedHost", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/host/managedHost")>();
+  const fixture = await import("./settingsTestManagedHost");
+  return { ...actual, bindManagedHost: fixture.bindSettingsTestManagedHost };
+});
 
 describe("SettingsAuthority", () => {
   let root: string;
@@ -28,6 +46,7 @@ describe("SettingsAuthority", () => {
   beforeEach(async () => {
     root = await mkdtemp(join(tmpdir(), "settings-authority-"));
     settingsPath = join(root, "settings.json");
+    configureSettingsTestManagedHost(root);
     active = true;
     generation = randomUUID();
   });
@@ -199,7 +218,9 @@ describe("SettingsAuthority", () => {
         [settingsSubjectId(theme)]: expect.stringMatching(/^s1:[a-f0-9]{64}$/),
       });
       await rm(settingsPath);
-      expect(() => authority.assertWriteAdmission()).not.toThrow();
+      await expect(
+        Promise.resolve().then(() => authority.assertWriteAdmission()),
+      ).resolves.toBeUndefined();
 
       const next = authority.snapshot();
       const nextCommitted = await authority.mutate(request(next, [set(next, font, 15)]), allow);
@@ -241,7 +262,9 @@ describe("SettingsAuthority", () => {
       await authority.mutate(request(snapshot, [set(snapshot, theme, "light")]), allow);
       await rm(settingsPath);
       await writeFile(settingsPath, contents);
-      expect(() => authority.assertWriteAdmission()).toThrow(/settings/i);
+      await expect(Promise.resolve().then(() => authority.assertWriteAdmission())).rejects.toThrow(
+        /settings/i,
+      );
       const next = authority.snapshot();
       await expect(authority.mutate(request(next, [set(next, font, 15)]), allow)).rejects.toThrow(
         /settings/i,

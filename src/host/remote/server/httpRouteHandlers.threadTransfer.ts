@@ -8,7 +8,7 @@ import {
   threadTransferIdSchema,
   threadTransferUploadQuerySchema,
 } from "@/shared/threadTransfer";
-import { getSqlite } from "@/host/db/connection";
+import { getProfileConnection } from "@/host/db/profileConnection";
 import { ThreadTransferService } from "@/host/threads/transfer/threadTransferService";
 import { RemoteHttpError } from "../auth";
 import type { RemoteServerContext } from "./context";
@@ -31,7 +31,7 @@ function threadTransferService(ctx: RemoteServerContext): ThreadTransferService 
   if (!service) {
     const { options } = ctx;
     service = new ThreadTransferService({
-      paths: resolvePoracodePaths(dirname(getSqlite().name)),
+      paths: resolvePoracodePaths(dirname(getProfileConnection().name)),
       identity: () => ({
         hostId: options.identity.desktopId,
         hostLabel: options.identity.label,

@@ -2,7 +2,7 @@ import type { ChildProcess } from "node:child_process";
 import { existsSync } from "node:fs";
 import { join } from "node:path";
 import { spawnWslLineChild, type WslLineChildOpts } from "../wslChild";
-import { deployFilesToWslHome, resolveWslHelpersDir } from "../wslDeploy";
+import { deployExecutablesToWslHome, resolveWslHelpersDir } from "../wslDeploy";
 import { probeDistroArch } from "../runtime";
 import {
   WSLFS_BINARY_NAME,
@@ -14,9 +14,8 @@ import {
 /**
  * Client for the distro-local `poracode-wslfs` binary: one lazy NDJSON-stdio
  * daemon per distro, spawned through `wsl.exe` and serving filesystem verbs
- * with distro-local containment. Operations the binary does not implement
- * (or distros where it cannot stage or start) must fall back to the bridge —
- * this client only ever *fails closed*, never silently.
+ * with distro-local containment. A failed request is never
+ * replayed because the native operation might already have committed.
  *
  * Lifecycle mirrors `WslBridgeServer` in miniature: nothing happens until
  * the first request; concurrent first requests share one spawn; a dead or
@@ -29,7 +28,7 @@ import {
 export interface WslfsClientOptions {
   /** Test seam: replace the `wsl.exe` spawner. */
   spawn?: (opts: WslLineChildOpts) => ChildProcess;
-  /** Test seam: replace staging. Return value shape mirrors deployFilesToWslHome. */
+  /** Test seam: replace staging. Return value shape mirrors deployExecutablesToWslHome. */
   deploy?: (
     distro: string,
     files: { src: string; relDest: string }[],
@@ -44,6 +43,7 @@ export interface WslfsClientOptions {
 }
 
 interface PendingRequest {
+  readonly child: ChildProcess;
   resolve: (response: WslfsResponse) => void;
   timer: ReturnType<typeof setTimeout>;
 }
@@ -72,7 +72,7 @@ export class WslfsClient {
   private readonly unsupported = new Set<string>();
   private readonly pending = new Map<number, PendingRequest>();
   private nextId = 1;
-  private stdoutBuffers = new WeakMap<ChildProcess, string>();
+  private disposed = false;
 
   constructor(private readonly options: WslfsClientOptions = {}) {}
 
@@ -82,11 +82,11 @@ export class WslfsClient {
 
   /** True when this distro can serve a verb through the native daemon. */
   isSupported(distro: string): boolean {
-    return !this.unsupported.has(distro);
+    return !this.disposed && !this.unsupported.has(distro);
   }
 
   private async ensureDaemon(distro: string): Promise<DistroState | undefined> {
-    if (this.unsupported.has(distro)) return undefined;
+    if (!this.isSupported(distro)) return undefined;
     const existing = this.daemons.get(distro);
     if (existing && existing.child.exitCode === null && !existing.child.killed) {
       return existing;
@@ -101,7 +101,7 @@ export class WslfsClient {
   }
 
   private async startDaemon(distro: string): Promise<DistroState | undefined> {
-    const probe = this.options.probeArch ?? ((d: string) => probeDistroArch(d, false, undefined));
+    const probe = this.options.probeArch ?? ((d: string) => probeDistroArch(d));
     const arch = await probe(distro).catch(() => null);
     if (!arch) {
       this.log(`[wslfs] cannot detect architecture for distro "${distro}"`);
@@ -112,22 +112,20 @@ export class WslfsClient {
       this.log(`[wslfs] no staged binary for linux-${arch}`);
       return undefined;
     }
-    const deploy =
-      this.options.deploy ??
-      ((d: string, files: { src: string; relDest: string }[]) => deployFilesToWslHome(d, files));
+    const deploy = this.options.deploy ?? deployExecutablesToWslHome;
     const deployed = await deploy(distro, [
       { src: binary, relDest: `wslfs/${WSLFS_BINARY_NAME}` },
     ]).catch((error) => {
       this.log(`[wslfs] staging failed for "${distro}"`, error);
       return null;
     });
-    if (!deployed) return undefined;
+    if (!deployed || this.disposed) return undefined;
     const linuxBinary = `${deployed.linuxBaseDir}/wslfs/${WSLFS_BINARY_NAME}`;
 
     const spawn = this.options.spawn ?? spawnWslLineChild;
     const child = spawn({
       distro,
-      argv: [linuxBinary, "--serve-v1"],
+      argv: [linuxBinary, "--serve-v2"],
       stdin: "pipe",
       onLine: (line) => this.onStdoutLine(child, line),
       onError: (error) => this.log(`[wslfs] daemon error in "${distro}"`, error),
@@ -139,6 +137,7 @@ export class WslfsClient {
       }
       this.failPendingFor(child, new Error(`wslfs daemon exited in distro "${distro}"`));
     });
+    child.stdin?.on("error", (error) => this.failPendingFor(child, error));
     this.daemons.set(distro, state);
     return state;
   }
@@ -151,8 +150,9 @@ export class WslfsClient {
       this.log("[wslfs] ignoring non-JSON daemon output", line.slice(0, 200));
       return;
     }
+    if (!response || !Number.isSafeInteger(response.id)) return;
     const entry = this.pending.get(response.id);
-    if (!entry) return;
+    if (!entry || entry.child !== child) return;
     this.pending.delete(response.id);
     clearTimeout(entry.timer);
     if (response.code === "EPROTOCOL") {
@@ -163,7 +163,7 @@ export class WslfsClient {
       for (const [distro, state] of this.daemons) {
         if (state.child === child) {
           this.unsupported.add(distro);
-          this.log(`[wslfs] protocol mismatch in "${distro}"; falling back to bridge`);
+          this.log(`[wslfs] protocol mismatch in "${distro}"; rebuild the WSL helpers`);
         }
       }
     }
@@ -171,12 +171,8 @@ export class WslfsClient {
   }
 
   private failPendingFor(child: ChildProcess, error: Error): void {
-    // Pending entries do not track their child explicitly; the conservative
-    // failure on any daemon exit is to fail only requests issued to that
-    // child. Since each response carries its id and exits are rare, track
-    // ownership at issue time.
     for (const [id, entry] of this.pending) {
-      if ((entry as { child?: ChildProcess }).child === child) {
+      if (entry.child === child) {
         this.pending.delete(id);
         clearTimeout(entry.timer);
         entry.resolve({ id, error: error.message, code: "EDAEMON", status: 500 });
@@ -187,25 +183,25 @@ export class WslfsClient {
   /**
    * Issue one request. Resolves with the daemon response — including error
    * responses, which callers branch on by `code` — and never rejects.
-   * Returns `undefined` when the daemon cannot start, signaling fallback.
+   * Returns `undefined` when the daemon cannot start, before dispatch.
    */
   async request(
     distro: string,
-    kind: string,
+    kind: WslfsRequest["kind"],
     fields: Omit<Partial<WslfsRequest>, "protocolVersion" | "id" | "kind">,
   ): Promise<WslfsResponse | undefined> {
     const state = await this.ensureDaemon(distro);
-    if (!state) return undefined;
+    if (!state || this.disposed) return undefined;
     const stdin = state.child.stdin;
     if (!stdin || state.child.exitCode !== null || state.child.killed) {
       return undefined;
     }
     const id = this.nextId++;
     const request: WslfsRequest = {
+      ...fields,
       protocolVersion: WSLFS_PROTOCOL_VERSION,
       id,
       kind,
-      ...fields,
     };
     const timeoutMs = this.options.requestTimeoutMs ?? DEFAULT_REQUEST_TIMEOUT_MS;
     return new Promise<WslfsResponse | undefined>((resolvePromise) => {
@@ -222,7 +218,7 @@ export class WslfsClient {
         resolvePromise({ id, error: "request timed out", code: "ETIMEOUT", status: 500 });
       }, timeoutMs);
       timer.unref();
-      const entry: PendingRequest & { child?: ChildProcess } = {
+      const entry: PendingRequest = {
         resolve: (response) => resolvePromise(response),
         timer,
         child: state.child,
@@ -241,6 +237,7 @@ export class WslfsClient {
 
   /** Kill every daemon. Called on supervisor shutdown. */
   dispose(): void {
+    this.disposed = true;
     for (const [, state] of this.daemons) {
       try {
         state.child.kill();

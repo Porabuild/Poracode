@@ -1,9 +1,10 @@
-import Database from "better-sqlite3";
+import type { NativeProfile } from "./nativeProfile";
+import type Database from "better-sqlite3";
 import { randomUUID } from "node:crypto";
 import { closeSync, lstatSync, mkdirSync, openSync, readFileSync } from "node:fs";
 import { dirname } from "node:path";
 import { writeFileAtomic } from "@/shared/atomicFile";
-import { resolveBetterSqliteNativeBindingOptions } from "@/host/db/nativeBinding";
+import { loadBetterSqlite, resolveBetterSqliteNativeBindingOptions } from "@/host/db/nativeBinding";
 import { assertHostRootDirectories, type HostRootPaths } from "./hostRootPaths";
 
 export const HOST_OWNER_RECORD_VERSION = 1;
@@ -105,19 +106,44 @@ export class HostOwnerLease {
 
   private constructor(
     readonly paths: HostRootPaths,
-    private readonly database: InstanceType<typeof Database>,
+    private readonly database: InstanceType<typeof Database> | NativeProfile,
     kind: HostOwnerKind,
+    generation = randomUUID() as string,
   ) {
     this.record = {
       formatVersion: HOST_OWNER_RECORD_VERSION,
       profileNamespace: paths.profileNamespace,
       dataRoot: paths.dataRoot,
-      generation: randomUUID(),
+      generation,
       pid: process.pid,
       kind,
       phase: "preparing",
       startedAt: new Date().toISOString(),
     };
+  }
+
+  static async acquireNative(paths: HostRootPaths, kind: HostOwnerKind) {
+    assertHostRootDirectories(paths);
+    mkdirSync(dirname(paths.leasePath), { recursive: true, mode: 0o700 });
+    const { NativeProfile } = await import("./nativeProfile");
+    const { profile, generation } = await NativeProfile.acquire(
+      paths,
+      kind,
+      () => new HostRootInUseError(paths, readHostOwnerRecord(paths)),
+    );
+    try {
+      const lease = new HostOwnerLease(paths, profile, kind, generation);
+      lease.writeRecord();
+      HostOwnerLease.activeLeases.add(lease);
+      return lease;
+    } catch (error) {
+      await profile.close();
+      throw error;
+    }
+  }
+
+  get nativeProfile(): NativeProfile | undefined {
+    return "attach" in this.database ? this.database : undefined;
   }
 
   static acquire(paths: HostRootPaths, kind: HostOwnerKind): HostOwnerLease {
@@ -145,6 +171,7 @@ export class HostOwnerLease {
     if (!lstatSync(paths.leasePath).isFile()) throw new Error("Invalid Poracode owner lease file.");
     let database: InstanceType<typeof Database> | undefined;
     try {
+      const Database = loadBetterSqlite();
       database = new Database(paths.leasePath, {
         ...resolveBetterSqliteNativeBindingOptions(),
         timeout: LEASE_BUSY_TIMEOUT_MS,
@@ -192,6 +219,7 @@ export class HostOwnerLease {
   }
 
   assertActive(generation = this.generation): void {
+    this.nativeProfile?.assertActive();
     if (this.released || generation !== this.generation) {
       throw new Error("The Poracode owner generation is no longer active.");
     }
@@ -207,20 +235,25 @@ export class HostOwnerLease {
     if (this.released) return;
     this.released = true;
     try {
+      this.nativeProfile?.assertActive();
       this.record = { ...this.record, phase: "stopped" };
       this.writeRecord();
     } catch {
       // A stale discovery record is harmless: the kernel lease is authoritative.
     } finally {
-      this.database.close();
+      void this.database.close();
       HostOwnerLease.activeLeases.delete(this);
     }
   }
 
   private writeRecord(): void {
-    writeFileAtomic(this.paths.ownerRecordPath, `${JSON.stringify(this.record, null, 2)}\n`, {
-      encoding: "utf8",
-      mode: 0o600,
-    });
+    writeFileAtomic(
+      this.paths.ownerRecordPath,
+      `${JSON.stringify({ ...this.record, managedHostProtocol: 1 }, null, 2)}\n`,
+      {
+        encoding: "utf8",
+        mode: 0o600,
+      },
+    );
   }
 }

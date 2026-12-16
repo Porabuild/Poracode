@@ -11,7 +11,9 @@ import {
   LATEST_SCHEMA_VERSION,
   runDatabaseMigrations,
 } from "./migrations";
-import { dbGetProjects, dbGetThread, dbUpsertProject, dbUpsertThread } from "./projectsThreads";
+import { dbGetProjects, dbGetThread } from "./projectsThreads.testFixtures";
+import { dbUpsertThread } from "./threadWrites.testFixtures";
+import { dbUpsertProject } from "./projectWrites.testFixtures";
 
 /**
  * Master published a schema-42 project repair while v2 used 42 for

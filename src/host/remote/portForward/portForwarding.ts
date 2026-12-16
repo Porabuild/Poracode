@@ -31,8 +31,8 @@ export interface PortForwardingOptions {
 export interface PortForwarding {
   readonly gateway: RemotePortForwardGateway;
   readonly proxy: PortProxy;
-  /** Disposes both, gateway first then proxy. Safe to call multiple times. */
-  dispose(): void;
+  /** Revokes the gateway and proxy synchronously, then joins native teardown. */
+  dispose(): Promise<void>;
 }
 
 export function createPortForwarding(options: PortForwardingOptions): PortForwarding {
@@ -49,8 +49,9 @@ export function createPortForwarding(options: PortForwardingOptions): PortForwar
     gateway,
     proxy,
     dispose() {
-      gateway.dispose();
+      const closed = gateway.dispose();
       proxy.dispose();
+      return closed;
     },
   };
 }

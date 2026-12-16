@@ -1,17 +1,13 @@
-import { execFile } from "node:child_process";
 import { readFile } from "node:fs/promises";
 import { connect } from "node:net";
 import { basename } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
-import { promisify } from "node:util";
 import { z } from "zod";
 import type { CloseLocalPortPayload, LocalPortInfo } from "@/shared/ipc";
+import { runNativeCommand } from "@/shared/native/runNativeCommand";
 import { windowsSystemTool } from "@/shared/windowsSystemTool";
 
-const runFile = promisify(execFile);
 const commandOptions = {
-  encoding: "utf8",
-  windowsHide: true,
   timeout: 15_000,
   maxBuffer: 4 * 1024 * 1024,
 } as const;
@@ -168,7 +164,7 @@ function acceptsConnection(port: LocalPortInfo): Promise<boolean> {
 export async function listLocalPorts(): Promise<{ ports: LocalPortInfo[] }> {
   let ports: LocalPortInfo[];
   if (process.platform === "win32") {
-    const { stdout } = await runFile(
+    const { stdout } = await runNativeCommand(
       windowsSystemTool("powershell"),
       ["-NoProfile", "-NonInteractive", "-Command", windowsScan],
       commandOptions,
@@ -193,7 +189,7 @@ export async function listLocalPorts(): Promise<{ ports: LocalPortInfo[] }> {
     const options = { ...commandOptions, env: { ...process.env, LC_ALL: "C" } };
     const [listeners, processes] = await Promise.all([
       process.platform === "darwin"
-        ? runFile("lsof", ["-nP", "-iTCP", "-sTCP:LISTEN", "-Fpn"], options).catch(
+        ? runNativeCommand("lsof", ["-nP", "-iTCP", "-sTCP:LISTEN", "-Fpn"], options).catch(
             (error: unknown) => {
               // lsof's empty match is exit 1; other failures must remain visible.
               if (
@@ -210,8 +206,8 @@ export async function listLocalPorts(): Promise<{ ports: LocalPortInfo[] }> {
               throw error;
             },
           )
-        : runFile("ss", ["-H", "-ltnp"], options),
-      runFile("ps", ["-axo", "pid=,lstart=,comm="], options),
+        : runNativeCommand("ss", ["-H", "-ltnp"], options),
+      runNativeCommand("ps", ["-axo", "pid=,lstart=,comm="], options),
     ]);
     const owners = parseProcessOwners(processes.stdout);
     const sockets =
@@ -262,7 +258,14 @@ export async function closeLocalPort(payload: CloseLocalPortPayload): Promise<{ 
     port.processStartedAt === payload.processStartedAt;
   const current = (await listLocalPorts()).ports.find(matches);
   if (!current?.canClose) return { closed: false };
-  process.kill(payload.pid, "SIGTERM");
+  try {
+    process.kill(payload.pid, "SIGTERM");
+  } catch (error) {
+    const code = error && typeof error === "object" && "code" in error ? error.code : undefined;
+    if (code === "EPERM") return { closed: false };
+    if (code === "ESRCH") return { closed: !(await listLocalPorts()).ports.some(matches) };
+    throw error;
+  }
   // SIGTERM may be handled asynchronously or ignored. Only report success once
   // the selected listener is actually gone; never escalate to a forced kill.
   for (let attempt = 0; attempt < 3; attempt++) {

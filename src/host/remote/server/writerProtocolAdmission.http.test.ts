@@ -1,9 +1,14 @@
+import { startManagedDatabase, closeAsyncDatabaseWrites } from "@/host/db/asyncWrites";
+import { resolveHostDbWriterBinary } from "@/host/db/rustWriter";
+import { dbGetProjectNotes } from "@/host/db/notes.testFixtures";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { connect } from "node:net";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
-import { closeDatabase, dbGetProjectNotes, dbUpsertProject, initDatabase } from "@/host/db";
+import { initDatabase } from "@/host/db/connection";
+import { closeDatabase } from "@/host/db";
+import { dbUpsertProject } from "@/host/db/projectWrites.testFixtures";
 import {
   createClosedDatabaseTemplate,
   type ClosedDatabaseTemplate,
@@ -21,7 +26,7 @@ import {
   RemoteAccessServer,
   type RemoteAccessServerInfo,
   type RemoteAccessServerOptions,
-} from "../RemoteAccessServer";
+} from "../RemoteAccessServer.testFixtures";
 import type { RemoteAuditEvent, RemoteAuditSink } from "./auditLog";
 
 const servers: RemoteAccessServer[] = [];
@@ -100,6 +105,15 @@ describe.skipIf(!sqliteAvailable)("remote15 writer-generation admission", () => 
   let auditBaseline = 0;
   let template: ClosedDatabaseTemplate;
 
+  async function startWriter() {
+    const database = join(dir, "state.sqlite");
+    await startManagedDatabase(database, resolveHostDbWriterBinary(), [
+      "--serve",
+      "--database",
+      database,
+    ]);
+  }
+
   beforeAll(() => {
     template = createClosedDatabaseTemplate(nativeBindingEnv);
     return () => template.cleanup();
@@ -160,6 +174,7 @@ describe.skipIf(!sqliteAvailable)("remote15 writer-generation admission", () => 
 
   afterEach(async () => {
     await Promise.all(servers.splice(0).map((server) => server.dispose()));
+    await closeAsyncDatabaseWrites();
     closeDatabase();
     rmSync(dir, { recursive: true, force: true });
     delete process.env.PORACODE_BETTER_SQLITE3_NATIVE_BINDING;
@@ -262,6 +277,7 @@ describe.skipIf(!sqliteAvailable)("remote15 writer-generation admission", () => 
   });
 
   it("admits a raw request that itself carries the exact generation (no client synthesis involved)", async () => {
+    await startWriter();
     const { status } = await rawRequest(
       info.httpBaseUrl,
       token,
@@ -283,9 +299,10 @@ describe.skipIf(!sqliteAvailable)("remote15 writer-generation admission", () => 
     await expect(unauthenticated.json()).resolves.toMatchObject({
       error: { code: "missing_access_token" },
     });
-    const wrongScope = await exchangePairingUrl(servers[servers.length - 1]!.issuePairingUrl(), [
-      "session:read",
-    ]);
+    const wrongScope = await exchangePairingUrl(
+      await servers[servers.length - 1]!.issuePairingUrl(),
+      ["session:read"],
+    );
     const forbidden = await post(
       "/api/projects/project-1/notes",
       VALID_NOTES,
@@ -308,6 +325,7 @@ describe.skipIf(!sqliteAvailable)("remote15 writer-generation admission", () => 
     await expect(stale.json()).resolves.toMatchObject({
       error: { code: "protocol_version_mismatch" },
     });
+    await startWriter();
     // Current generation + invalid payload: the handler's own parse runs.
     const current = await post(
       "/api/projects/project-1/notes",

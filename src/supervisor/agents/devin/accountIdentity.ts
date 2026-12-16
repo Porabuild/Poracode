@@ -2,6 +2,7 @@ import { createHash } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import { z } from "zod";
 import { batchWslCommandsAsync } from "../base";
+import { createNativeUsageHttpClient } from "../../runtime/usageHttpClient";
 import { parseDevinCredentials } from "./credentials";
 import type { DevinExecutionContext } from "./profileContext";
 import { devinSessionScopeIdentity } from "./sessionScope";
@@ -200,6 +201,9 @@ const CONNECT_METADATA_VERSION = "1.108.2";
 const IDENTITY_TIMEOUT_MS = 15_000;
 /** A GetUserStatus payload above this bound is refused, never parsed. */
 const MAX_IDENTITY_BODY_BYTES = 256 * 1024;
+const identityHttpClient = createNativeUsageHttpClient({
+  maxResponseBytes: MAX_IDENTITY_BODY_BYTES,
+});
 
 /**
  * Prove the stable account user id over the private authenticated metadata
@@ -227,28 +231,39 @@ async function fetchDevinAccountUserId(
     );
   }
   url.pathname = IDENTITY_ENDPOINT_PATH;
-  const timeout = AbortSignal.timeout(IDENTITY_TIMEOUT_MS);
-  const signal_ = signal ? AbortSignal.any([signal, timeout]) : timeout;
-  let response: Response;
+  let response: Awaited<ReturnType<typeof identityHttpClient.requestWithSignal>>;
   try {
-    response = await fetch(url, {
-      method: "POST",
-      redirect: "error",
-      headers: { "Content-Type": "application/json", "Connect-Protocol-Version": "1" },
-      body: JSON.stringify({
-        metadata: {
-          apiKey: credential.token,
-          ideName: "devin",
-          ideVersion: CONNECT_METADATA_VERSION,
-          extensionName: "devin",
-          extensionVersion: CONNECT_METADATA_VERSION,
-          locale: "en",
+    response = await identityHttpClient.requestWithSignal(
+      {
+        url: url.toString(),
+        method: "POST",
+        redirect: "error",
+        timeoutMs: IDENTITY_TIMEOUT_MS,
+        headers: {
+          "Content-Type": "application/json",
+          "Connect-Protocol-Version": "1",
         },
-      }),
-      signal: signal_,
-    });
+        body: JSON.stringify({
+          metadata: {
+            apiKey: credential.token,
+            ideName: "devin",
+            ideVersion: CONNECT_METADATA_VERSION,
+            extensionName: "devin",
+            extensionVersion: CONNECT_METADATA_VERSION,
+            locale: "en",
+          },
+        }),
+      },
+      signal,
+    );
   } catch (error) {
     if (signal?.aborted) throw error;
+    if ((error as { code?: unknown } | null)?.code === "response-too-large") {
+      throw new DevinAccountIdentityError(
+        "auth-response-invalid",
+        "The Devin account service response exceeds the accepted size bound.",
+      );
+    }
     throw new DevinAccountIdentityError(
       "auth-unreachable",
       "The Devin account service could not be reached to verify the profile's account identity.",
@@ -266,7 +281,21 @@ async function fetchDevinAccountUserId(
       `The Devin account service returned an unexpected status (${response.status}) while verifying the profile's account identity.`,
     );
   }
-  const body = await readBoundedBody(response);
+  const declared = Number(response.headers["content-length"] ?? "");
+  if (Number.isFinite(declared) && declared > MAX_IDENTITY_BODY_BYTES) {
+    throw new DevinAccountIdentityError(
+      "auth-response-invalid",
+      "The Devin account service response exceeds the accepted size bound.",
+    );
+  }
+  const bodyBytes = response.bodyBytes ?? Buffer.from(response.body, "utf8");
+  if (bodyBytes.byteLength > MAX_IDENTITY_BODY_BYTES) {
+    throw new DevinAccountIdentityError(
+      "auth-response-invalid",
+      "The Devin account service response exceeds the accepted size bound.",
+    );
+  }
+  const body = Buffer.from(bodyBytes).toString("utf8");
   let parsedJson: unknown;
   try {
     parsedJson = JSON.parse(body);
@@ -284,34 +313,6 @@ async function fetchDevinAccountUserId(
     );
   }
   return parsed.data.userStatus.userId;
-}
-
-async function readBoundedBody(response: Response): Promise<string> {
-  const declared = Number(response.headers.get("content-length") ?? "");
-  if (Number.isFinite(declared) && declared > MAX_IDENTITY_BODY_BYTES) {
-    throw new DevinAccountIdentityError(
-      "auth-response-invalid",
-      "The Devin account service response exceeds the accepted size bound.",
-    );
-  }
-  const reader = response.body?.getReader();
-  if (!reader) return "";
-  const chunks: Buffer[] = [];
-  let total = 0;
-  for (;;) {
-    const { done, value } = await reader.read();
-    if (done) break;
-    total += value.byteLength;
-    if (total > MAX_IDENTITY_BODY_BYTES) {
-      await reader.cancel().catch(() => undefined);
-      throw new DevinAccountIdentityError(
-        "auth-response-invalid",
-        "The Devin account service response exceeds the accepted size bound.",
-      );
-    }
-    chunks.push(Buffer.from(value));
-  }
-  return Buffer.concat(chunks).toString("utf8");
 }
 
 /**

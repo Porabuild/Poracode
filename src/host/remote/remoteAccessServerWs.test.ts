@@ -2,12 +2,13 @@ import { describe, expect, it } from "vitest";
 import { WebSocket, WebSocketServer } from "ws";
 import { randomBytes } from "node:crypto";
 import { once } from "node:events";
-import { REMOTE_PER_MESSAGE_DEFLATE } from "./server/wsConnections";
+import { REMOTE_PER_MESSAGE_DEFLATE } from "./RemoteAccessServer.testFixtures";
 import { dropWebSocketClient, sendControlFrame, sendRaw } from "./remoteAccessServerWs";
 import {
   PrincipalAdmissionController,
   resolvePrincipalAdmissionLimits,
 } from "./server/principalAdmission";
+import { createSocketAuthority } from "./server/socketAdmission.testFixtures";
 import { outboundFrameBytes } from "./server/outboundBudget";
 import type { RemoteAccessServerHost } from "./remoteAccessServerTypes";
 
@@ -78,7 +79,6 @@ function createHost(options: Record<string, number> = {}): {
     },
     clients,
     replayingClients: new Set<WebSocket>(),
-    clientLiveness: new Map<WebSocket, boolean>(),
     terminalWatches: new Map<WebSocket, Set<string>>(),
     gitStateInterests: new Map(),
     itemInterests: new Map(),
@@ -88,10 +88,11 @@ function createHost(options: Record<string, number> = {}): {
     detachDesktopInternalClient: () => {},
     notifyEventInterestsChanged: () => {},
   } as unknown as RemoteAccessServerHost;
-  const admission = new PrincipalAdmissionController(
-    resolvePrincipalAdmissionLimits(host.options),
-    { evictSocket: (ws) => dropWebSocketClient(host, ws) },
-  );
+  const limits = resolvePrincipalAdmissionLimits(host.options);
+  const admission = new PrincipalAdmissionController(limits, {
+    evictSocket: (ws) => dropWebSocketClient(host, ws),
+    sockets: createSocketAuthority(limits),
+  });
   (host as { principalAdmission: PrincipalAdmissionController }).principalAdmission = admission;
   return { host, admission, clients };
 }
@@ -377,7 +378,6 @@ describe("dropWebSocketClient", () => {
     const bystanderWs = attach(clients, bystander, "bob");
     for (const connection of [ws, bystanderWs]) {
       host.replayingClients.add(connection);
-      host.clientLiveness.set(connection, true);
       host.terminalWatches.set(connection, new Set(["term-1"]));
       host.gitStateInterests.set(connection, []);
       host.itemInterests.set(connection, new Set(["thread"]));
@@ -405,7 +405,6 @@ describe("dropWebSocketClient", () => {
     expect(socket.terminations).toBe(1);
     expect(clients.has(ws)).toBe(false);
     expect(host.replayingClients.has(ws)).toBe(false);
-    expect(host.clientLiveness.has(ws)).toBe(false);
     expect(host.terminalWatches.has(ws)).toBe(false);
     expect(host.gitStateInterests.has(ws)).toBe(false);
     expect(host.itemInterests.has(ws)).toBe(false);

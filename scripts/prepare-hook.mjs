@@ -45,13 +45,7 @@ export const spec = {
   extraFlags: { dev: true },
   cargoProfile: (options) => (options.dev ? "dev" : "release"),
   resourcesRoot: () => join(repoRoot, "resources", "wsl-helpers", "hook"),
-  missingToolMessage: () =>
-    "Rust cargo/rustup is unavailable; hook events will use the Node forward.mjs fallback",
-  allowMissing: () => /^(1|true|yes)$/i.test(process.env.PORACODE_ALLOW_MISSING_HOOK ?? ""),
   expectedVersion: () => expectedProtocolVersion,
-  // A host with no target for --host-only (e.g. linux-riscv64) warns and
-  // exits 0 so provider hooks keep using the Node forwarder.
-  unsupportedHostArch: "warn",
   validateHello(parsed, path, expectedVersion) {
     if (
       parsed?.helper !== "poracode-hook" ||

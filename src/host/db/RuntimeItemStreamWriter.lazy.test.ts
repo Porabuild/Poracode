@@ -3,12 +3,12 @@ import Database from "better-sqlite3";
 import type { RuntimeEvent } from "@/shared/contracts";
 import { closeDatabase, getSqlite, initDatabase } from "./connection";
 import { join } from "node:path";
-import { dbGetThreadRuntimeItemCommitted } from "./runtimeItemRead";
+import { dbGetThreadRuntimeItemCommitted } from "./runtimeItemRead.testFixtures";
 import {
   applyRuntimeEventBatchesNow,
   applyThreadRuntimeEventsNow,
   resetRuntimeItemsWriterCache,
-} from "./runtimeItemsWriter";
+} from "./runtimeItemsWriter.testFixtures";
 import { HEAD_CHARS } from "./runtimeStreamCap";
 import { RUNTIME_STREAM_HEAD_BLOCK_CHARS } from "./runtimeStreamHeadSchema";
 import { nativeBindingEnv, sqliteAvailable } from "./runtimeItems.testFixtures";

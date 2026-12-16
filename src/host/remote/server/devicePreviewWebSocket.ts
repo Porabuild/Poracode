@@ -1,7 +1,8 @@
 import { randomUUID } from "node:crypto";
 import type { IncomingMessage } from "node:http";
 import type { Duplex } from "node:stream";
-import { WebSocket, WebSocketServer } from "ws";
+import { WebSocket } from "ws";
+import { DevicePreviewUpstream } from "./devicePreviewUpstream";
 import { z } from "zod";
 import {
   DEVICE_PREVIEW_MAX_BUFFER_BYTES,
@@ -27,17 +28,13 @@ import { requirePathParam } from "./httpRouteHandlers.shared";
 import { androidPreviewMetadata } from "./devicePreviewHttp";
 import { outboundFrameBytes } from "./outboundBudget";
 import { acceptDevicePreviewVideoSocket } from "./devicePreviewVideoSocket";
+import type { SocketAcceptor } from "../nativeWebSocketServer";
 
-const servers = new WeakMap<RemoteServerContext, WebSocketServer>();
-function previewServer(ctx: RemoteServerContext): WebSocketServer {
+const servers = new WeakMap<RemoteServerContext, SocketAcceptor>();
+function previewServer(ctx: RemoteServerContext): SocketAcceptor {
   let server = servers.get(ctx);
   if (!server) {
-    server = new WebSocketServer({
-      noServer: true,
-      clientTracking: false,
-      perMessageDeflate: false,
-      maxPayload: DEVICE_PREVIEW_MAX_INPUT_BYTES,
-    });
+    server = ctx.wss.createSibling(DEVICE_PREVIEW_MAX_INPUT_BYTES);
     servers.set(ctx, server);
     const owned = server;
     ctx.wss.once("close", () => owned.close());
@@ -45,9 +42,9 @@ function previewServer(ctx: RemoteServerContext): WebSocketServer {
   return server;
 }
 
-function closed(ws: WebSocket | undefined): Promise<void> {
+function closed(ws: WebSocket | DevicePreviewUpstream | undefined): Promise<void> {
   if (!ws || ws.readyState === WebSocket.CLOSED) return Promise.resolve();
-  return new Promise((resolve) => ws.once("close", resolve));
+  return new Promise((resolve) => ws.once("close", () => resolve()));
 }
 
 const androidSessionSchema = z.object({
@@ -65,12 +62,13 @@ export async function handleDevicePreviewUpgrade(
   socket: Duplex,
   head: Buffer,
   url: URL,
+  admission: import("../managedRoutes").RequestAdmission,
 ): Promise<boolean> {
   const match = socketPath.exec(url.pathname);
   if (!match?.groups) return false;
   try {
-    ctx.security.enforceHostHeader(req);
-    if (!ctx.security.allowsUpgradeOrigin(req))
+    ctx.security.admittedRequest(req, admission).enforceHostHeader(req);
+    if (!admission.originAllowed)
       throw new RemoteHttpError("origin_not_allowed", "Remote origin is not allowed.", 403);
     const service = ctx.options.deviceWorkspace;
     if (!service || ctx.stopping)
@@ -137,9 +135,9 @@ export async function handleDevicePreviewUpgrade(
       if (ios) await preview.verifyIdentity(controller.signal);
       controller.signal.throwIfAborted();
       preview.assert(ios);
-      const socketLease = ctx.principalAdmission.tryAdmitSocket(binding.principal);
+      const socketLease = await ctx.principalAdmission.tryAdmitSocket(binding.principal);
       let downstream: WebSocket | undefined;
-      let upstream: WebSocket | undefined;
+      let upstream: DevicePreviewUpstream | undefined;
       let disown: (() => void) | undefined;
       let timer: ReturnType<typeof setInterval> | undefined;
       let idle: ReturnType<typeof setTimeout> | undefined;
@@ -281,6 +279,7 @@ export async function handleDevicePreviewUpgrade(
         drain();
       };
       try {
+        controller.signal.throwIfAborted();
         disown = preview.ownResource(ios ? "input" : "video", stop);
         preview.signal.addEventListener("abort", abort, { once: true });
         preview.assert(ios);
@@ -296,12 +295,7 @@ export async function handleDevicePreviewUpgrade(
           target.searchParams.set("device", preview.descriptor.clientDeviceId);
           if (!ios) target.searchParams.set("frame-meta", "1");
           // Never forward any client header/subprotocol/cookie to the helper.
-          upstream = new WebSocket(target, {
-            headers: { authorization: `Bearer ${preview.hub.token}` },
-            maxPayload: DEVICE_PREVIEW_MAX_PACKET_BYTES,
-            perMessageDeflate: false,
-            handshakeTimeout: 30_000,
-          });
+          upstream = new DevicePreviewUpstream(target.href, preview.hub.token);
           const helper = upstream;
           helper.on("error", abort);
           helper.once("close", abort);

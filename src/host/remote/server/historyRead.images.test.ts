@@ -1,3 +1,4 @@
+import "@/host/db/nativeReads.testFixtures";
 import { ThreadHistoryReplay } from "@/host/remote/server/threadHistoryReplay";
 import { SessionConfigInventory } from "./sessionConfigInventory";
 import { ThreadLiveReadState } from "@/host/remote/server/threadLiveReadState";
@@ -6,11 +7,10 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { closeDatabase, initDatabase } from "@/host/db/connection";
-import { dbUpsertProject, dbUpsertThread } from "@/host/db/projectsThreads";
-import {
-  dbGetThreadRuntimeItemCommitted,
-  dbReplaceThreadRuntimeItems,
-} from "@/host/db/runtimeItems";
+import { dbUpsertThread } from "@/host/db/threadWrites.testFixtures";
+import { dbUpsertProject } from "@/host/db/projectWrites.testFixtures";
+import { dbReplaceThreadRuntimeItems } from "@/host/db/runtimeItems";
+import { dbGetThreadRuntimeItemCommitted } from "@/host/db/runtimeReferenceReads.testFixtures";
 import { nativeBindingEnv, sqliteAvailable, testThread } from "@/host/db/runtimeItems.testFixtures";
 import { CATALOG_READS_CAPABILITY } from "@/shared/remote/historyReadContract";
 import { readRemoteImageRef } from "@/shared/remote/imageRef";
@@ -157,7 +157,9 @@ describe.skipIf(!sqliteAvailable)("bounded older-history image projection", () =
       dbGetThreadRuntimeItemCommitted("thread-1", "older-image", { includeStreams: false })
         ?.payload,
     ).toEqual(image.payload);
-    expect(resolveImageRef("thread-1", "older-image", ["images", 0])?.data.toString()).toBe(svg);
-    expect(resolveImageRef("thread-1", "older-image", ["missing"])).toBeNull();
+    expect((await resolveImageRef("thread-1", "older-image", ["images", 0]))?.data.toString()).toBe(
+      svg,
+    );
+    expect(await resolveImageRef("thread-1", "older-image", ["missing"])).toBeNull();
   });
 });

@@ -1,12 +1,17 @@
 import { EventEmitter } from "node:events";
 import { PassThrough } from "node:stream";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import type { AgentEventEnvelope } from "@/shared/contracts";
+import {
+  intentToState,
+  type AgentEventDelivery,
+  type AgentEventEnvelope,
+} from "@/shared/contracts";
 import { WslBridgeServer } from "./index";
-import { readBundledHelperVersion } from "../wslDeploy";
+import { NATIVE_BRIDGE_VERSION } from "./nativeLaunch";
+import { WSLEXEC_BINARY_NAME } from "../wslexec/protocol";
 
 /**
  * The bridge manager talks to wsl.exe and the user's distro, so all real I/O
@@ -23,9 +28,8 @@ const tempDirs: string[] = [];
 function makeHelpersDir(): string {
   const dir = mkdtempSync(join(tmpdir(), "lc-bridge-helpers-"));
   tempDirs.push(dir);
-  // The manager probes for `bridge.mjs` inside helpersDir; the actual
-  // contents are irrelevant when we stub `spawn`.
-  writeFileSync(join(dir, "bridge.mjs"), "// stub", "utf8");
+  mkdirSync(join(dir, "wslexec", "linux-x64"), { recursive: true });
+  writeFileSync(join(dir, "wslexec", "linux-x64", WSLEXEC_BINARY_NAME), "fixture native binary");
   return dir;
 }
 
@@ -55,10 +59,8 @@ class FakeChild extends EventEmitter {
  */
 function makeStubbedManager(opts: {
   helpersDir: string;
-  onEvent: (envelope: AgentEventEnvelope) => void;
+  onEvent: (event: AgentEventDelivery) => void;
   onError?: (message: string, error?: unknown) => void;
-  onBridgeExit?: (distro: string) => void;
-  onBridgeResume?: (distro: string) => void;
   hasLiveSession?: (distro: string) => boolean;
   bootPort?: number;
   child?: FakeChild;
@@ -77,12 +79,8 @@ function makeStubbedManager(opts: {
     onEvent: opts.onEvent,
     secret: "topsecret",
     protocolVersion: 1,
-    resolveNode: async () => ({
-      nodePath: "/usr/bin/node",
-      nodeVersion: "22.11.0",
-      source: "user-installed",
-    }),
-    deploy: () => ({ home: "/home/me", linuxBaseDir: "/home/me/.poracode" }),
+    probeArch: async () => "x64",
+    deploy: () => ({ linuxBaseDir: "/home/me/.poracode" }),
     spawn: (childOpts) => {
       const spawnedChild = opts.childFactory?.() ?? child;
       children.push(spawnedChild);
@@ -94,7 +92,10 @@ function makeStubbedManager(opts: {
         setImmediate(() => {
           spawnedChild.stdout.emit(
             "data",
-            Buffer.from(JSON.stringify({ type: "boot", port: bootPort }) + "\n"),
+            Buffer.from(
+              JSON.stringify({ type: "boot", port: bootPort, version: NATIVE_BRIDGE_VERSION }) +
+                "\n",
+            ),
           );
         });
       }
@@ -102,8 +103,6 @@ function makeStubbedManager(opts: {
     },
   };
   if (opts.onError) managerOpts.onError = opts.onError;
-  if (opts.onBridgeExit) managerOpts.onBridgeExit = opts.onBridgeExit;
-  if (opts.onBridgeResume) managerOpts.onBridgeResume = opts.onBridgeResume;
   if (opts.hasLiveSession) managerOpts.hasLiveSession = opts.hasLiveSession;
   return { manager: new WslBridgeServer(managerOpts), child, children };
 }
@@ -120,6 +119,10 @@ function makeEnvelope(overrides: Partial<AgentEventEnvelope> = {}): AgentEventEn
   } as AgentEventEnvelope;
 }
 
+function nativeEvent(envelope: AgentEventEnvelope): object {
+  return { type: "event", payload: envelope, change: intentToState(envelope.intent) };
+}
+
 describe("WslBridgeServer", () => {
   it("ends the Linux parent pipe on idle release and cancels the kill fallback on exit", async () => {
     vi.useFakeTimers({
@@ -128,7 +131,7 @@ describe("WslBridgeServer", () => {
     const child = Object.assign(new FakeChild(), { stdin: new PassThrough() });
     const { manager } = makeStubbedManager({
       helpersDir: makeHelpersDir(),
-      onEvent: vi.fn<(event: AgentEventEnvelope) => void>(),
+      onEvent: vi.fn<(event: AgentEventDelivery) => void>(),
       child,
     });
     await manager.ensureBridge("Ubuntu");
@@ -142,57 +145,40 @@ describe("WslBridgeServer", () => {
     expect(vi.getTimerCount()).toBe(0);
   });
 
-  it("releases idle watchers per distro and restores them only on demand", async () => {
+  it("releases idle bridges per distro and restarts them only on demand", async () => {
     vi.useFakeTimers({ toFake: ["Date", "setInterval", "clearInterval"] });
-    const onBridgeExit = vi.fn<(distro: string) => void>();
-    const onBridgeResume = vi.fn<(distro: string) => void>();
     const { manager, children } = makeStubbedManager({
       helpersDir: makeHelpersDir(),
-      onEvent: vi.fn<(event: AgentEventEnvelope) => void>(),
-      onBridgeExit,
-      onBridgeResume,
+      onEvent: vi.fn<(event: AgentEventDelivery) => void>(),
       childFactory: () => new FakeChild(),
       hasLiveSession: (distro) => distro === "Debian",
     });
     await manager.ensureBridge("Ubuntu");
     await manager.ensureBridge("Debian");
-    manager.registerWatchListener("old", "Ubuntu", vi.fn());
     await vi.advanceTimersByTimeAsync(5 * 60_000);
-    expect(manager.hasWatchListener("old")).toBe(false);
-    expect(onBridgeExit).not.toHaveBeenCalled();
-    expect(onBridgeResume).not.toHaveBeenCalled();
     await manager.ensureBridge("Debian");
     expect(children).toHaveLength(2);
     await manager.ensureBridge("Ubuntu");
     expect(children).toHaveLength(3);
-    expect(onBridgeResume).toHaveBeenCalledExactlyOnceWith("Ubuntu");
-    manager.registerWatchListener("new", "Ubuntu", vi.fn());
     children[0]!.emit("exit", 0);
-    expect(manager.hasWatchListener("new")).toBe(true);
     await manager.dispose();
   });
 
-  it("protects loaded sessions and in-flight requests, then starts a fresh idle grace period", async () => {
+  it("keeps loaded sessions leased and starts a fresh idle grace period after they close", async () => {
     vi.useFakeTimers({ toFake: ["Date", "setInterval", "clearInterval"] });
     let loaded = true;
     const { manager, children } = makeStubbedManager({
       helpersDir: makeHelpersDir(),
-      onEvent: vi.fn<(event: AgentEventEnvelope) => void>(),
+      onEvent: vi.fn<(event: AgentEventDelivery) => void>(),
       childFactory: () => new FakeChild(),
       hasLiveSession: () => loaded,
     });
     await manager.ensureBridge("Ubuntu");
     await vi.advanceTimersByTimeAsync(10 * 60_000);
-    loaded = false;
-    const endRequest = manager.beginRequest("Ubuntu");
-    await vi.advanceTimersByTimeAsync(10 * 60_000);
-    endRequest();
-    await vi.advanceTimersByTimeAsync(4 * 60_000);
     expect(children).toHaveLength(1);
-    manager.registerWatchListener("watch", "Ubuntu", vi.fn());
-    expect(manager.hasWatchListener("watch")).toBe(true);
-    await vi.advanceTimersByTimeAsync(60_000);
-    expect(manager.hasWatchListener("watch")).toBe(false);
+    loaded = false;
+    await vi.advanceTimersByTimeAsync(6 * 60_000);
+    expect(children).toHaveLength(1);
     await manager.ensureBridge("Ubuntu");
     expect(children).toHaveLength(2);
     await manager.dispose();
@@ -200,7 +186,7 @@ describe("WslBridgeServer", () => {
 
   it("resolves ensureBridge once the child emits a boot line", async () => {
     const helpersDir = makeHelpersDir();
-    const events: AgentEventEnvelope[] = [];
+    const events: AgentEventDelivery[] = [];
     const { manager, child } = makeStubbedManager({
       helpersDir,
       onEvent: (envelope) => events.push(envelope),
@@ -213,12 +199,18 @@ describe("WslBridgeServer", () => {
       secret: "topsecret",
     });
 
-    child.stdout.emit(
-      "data",
-      Buffer.from(JSON.stringify({ type: "event", payload: makeEnvelope() }) + "\n"),
-    );
+    const envelope = makeEnvelope({ intent: "session.needs_reply" });
+    const native = nativeEvent(envelope) as {
+      type: string;
+      payload: Record<string, unknown>;
+      change: unknown;
+    };
+    native.payload.change = { status: "error", attention: "error" };
+    native.change = { status: "needs_reply", attention: "needs_reply" };
+    child.stdout.emit("data", Buffer.from(JSON.stringify(native) + "\n"));
     expect(events).toHaveLength(1);
-    expect(events[0]?.intent).toBe("session.started");
+    expect(events[0]?.envelope.intent).toBe("session.needs_reply");
+    expect(events[0]?.change).toEqual({ status: "needs_reply", attention: "needs_reply" });
 
     await manager.dispose();
     // After dispose, ensureBridge should refuse to start a new bridge.
@@ -246,13 +238,11 @@ describe("WslBridgeServer", () => {
     await manager.dispose();
   });
 
-  it("releases a bridge without treating the intentional exit as a crash", async () => {
+  it("releases and restarts a bridge after an intentional exit", async () => {
     const helpersDir = makeHelpersDir();
-    const onBridgeExit = vi.fn<(distro: string) => void>();
     const { manager, children } = makeStubbedManager({
       helpersDir,
       onEvent: () => undefined,
-      onBridgeExit,
       childFactory: () => new FakeChild(),
     });
 
@@ -262,7 +252,6 @@ describe("WslBridgeServer", () => {
     await manager.ensureBridge("Ubuntu");
 
     expect(children).toHaveLength(2);
-    expect(onBridgeExit).not.toHaveBeenCalled();
     await manager.dispose();
   });
 
@@ -278,11 +267,43 @@ describe("WslBridgeServer", () => {
     const firstBoot = manager.ensureBridge("Ubuntu");
     await vi.waitFor(() => expect(children).toHaveLength(1));
     manager.releaseBridge("Ubuntu");
-    children[0]!.stdout.emit("data", Buffer.from('{"type":"boot","port":54001}\n'));
+    children[0]!.stdout.emit(
+      "data",
+      Buffer.from(
+        JSON.stringify({ type: "boot", port: 54001, version: NATIVE_BRIDGE_VERSION }) + "\n",
+      ),
+    );
     await firstBoot;
     await manager.ensureBridge("Ubuntu");
 
     expect(children).toHaveLength(2);
+    await manager.dispose();
+  });
+
+  it("does not respawn or dispatch hooks when a released bridge reports a stale boot", async () => {
+    const onEvent = vi.fn<(event: AgentEventDelivery) => void>();
+    const { manager, children } = makeStubbedManager({
+      helpersDir: makeHelpersDir(),
+      onEvent,
+      childFactory: () => new FakeChild(),
+      autoBoot: () => false,
+    });
+
+    const starting = manager.ensureBridge("Ubuntu");
+    await vi.waitFor(() => expect(children).toHaveLength(1));
+    manager.releaseBridge("Ubuntu");
+    children[0]!.stdout.emit(
+      "data",
+      Buffer.from(JSON.stringify({ type: "boot", port: 54001, version: "2.9.0" }) + "\n"),
+    );
+    children[0]!.stdout.emit(
+      "data",
+      Buffer.from(JSON.stringify(nativeEvent(makeEnvelope())) + "\n"),
+    );
+
+    await expect(starting).resolves.toBeUndefined();
+    expect(children).toHaveLength(1);
+    expect(onEvent).not.toHaveBeenCalled();
     await manager.dispose();
   });
 
@@ -293,12 +314,14 @@ describe("WslBridgeServer", () => {
     process.env.PORACODE_BROWSER_MCP_TOKEN = "browser-token";
     const helpersDir = makeHelpersDir();
     let capturedEnv: Record<string, string> | undefined;
+    let capturedArgv: string[] | undefined;
     try {
       const { manager } = makeStubbedManager({
         helpersDir,
         onEvent: () => undefined,
         onSpawn: (opts) => {
           capturedEnv = opts.env;
+          capturedArgv = opts.argv;
         },
       });
 
@@ -308,6 +331,7 @@ describe("WslBridgeServer", () => {
         PORACODE_BROWSER_MCP_URL: "http://127.0.0.1:65093",
         PORACODE_BROWSER_MCP_TOKEN: "browser-token",
       });
+      expect(capturedArgv).toEqual(["/home/me/.poracode/wslexec/poracode-wslexec", "--bridge-v1"]);
     } finally {
       if (oldUrl === undefined) {
         delete process.env.PORACODE_BROWSER_MCP_URL;
@@ -329,8 +353,8 @@ describe("WslBridgeServer", () => {
       onEvent: () => undefined,
       secret: "s",
       protocolVersion: 1,
-      resolveNode: async () => null,
-      deploy: () => ({ home: "/h", linuxBaseDir: "/h/.poracode" }),
+      probeArch: async () => null,
+      deploy: () => ({ linuxBaseDir: "/h/.poracode" }),
       spawn: () => {
         throw new Error("should not spawn");
       },
@@ -346,11 +370,7 @@ describe("WslBridgeServer", () => {
       onEvent: () => undefined,
       secret: "s",
       protocolVersion: 1,
-      resolveNode: async () => ({
-        nodePath: "/usr/bin/node",
-        nodeVersion: "22.11.0",
-        source: "user-installed",
-      }),
+      probeArch: async () => "x64",
       deploy: () => null,
       spawn: () => {
         throw new Error("should not spawn");
@@ -362,7 +382,7 @@ describe("WslBridgeServer", () => {
 
   it("drops malformed event payloads and reports via onError", async () => {
     const helpersDir = makeHelpersDir();
-    const events: AgentEventEnvelope[] = [];
+    const events: AgentEventDelivery[] = [];
     const errors: string[] = [];
     const { manager, child } = makeStubbedManager({
       helpersDir,
@@ -394,12 +414,8 @@ describe("WslBridgeServer", () => {
       onError: () => undefined,
       secret: "s",
       protocolVersion: 1,
-      resolveNode: async () => ({
-        nodePath: "/usr/bin/node",
-        nodeVersion: "22.11.0",
-        source: "user-installed",
-      }),
-      deploy: () => ({ home: "/h", linuxBaseDir: "/h/.poracode" }),
+      probeArch: async () => "x64",
+      deploy: () => ({ linuxBaseDir: "/h/.poracode" }),
       spawn: () => {
         // Schedule the early exit AFTER spawn returns so the manager has
         // already attached its `once("exit")` handler.
@@ -412,32 +428,25 @@ describe("WslBridgeServer", () => {
     expect(handle).toBeUndefined();
   });
 
-  it("respawns once when the booted bridge reports a stale version", async () => {
-    // Simulates: a previous supervisor left a bridge running inside WSL, we
-    // deployed a newer bridge.mjs, and the in-memory child is still the
-    // stale one. The manager should kill it and respawn from the fresh
-    // file on disk (which — in this stub — reports the expected version).
-    const helpersDir = mkdtempSync(join(tmpdir(), "lc-bridge-helpers-"));
-    tempDirs.push(helpersDir);
-    writeFileSync(join(helpersDir, "bridge.mjs"), `const BRIDGE_VERSION = "2.0.0";\n`, "utf8");
-
+  it("restages and respawns once when the native bridge reports a stale version", async () => {
+    const helpersDir = makeHelpersDir();
     const children: FakeChild[] = [];
-    const versions = ["1.0.0", "2.0.0"]; // stale first, fresh second
+    const versions = ["2.9.0", NATIVE_BRIDGE_VERSION];
+    let deployments = 0;
     const manager = new WslBridgeServer({
       helpersDir,
       onEvent: () => undefined,
       onError: () => undefined,
       secret: "s",
       protocolVersion: 1,
-      resolveNode: async () => ({
-        nodePath: "/usr/bin/node",
-        nodeVersion: "22.11.0",
-        source: "user-installed",
-      }),
-      deploy: () => ({ home: "/h", linuxBaseDir: "/h/.poracode" }),
+      probeArch: async () => "x64",
+      deploy: () => {
+        deployments += 1;
+        return { linuxBaseDir: "/h/.poracode" };
+      },
       spawn: () => {
         const child = new FakeChild();
-        const version = versions[children.length] ?? "2.0.0";
+        const version = versions[children.length] ?? NATIVE_BRIDGE_VERSION;
         children.push(child);
         setImmediate(() => {
           child.stdout.emit(
@@ -453,141 +462,71 @@ describe("WslBridgeServer", () => {
 
     const handle = await manager.ensureBridge("Ubuntu");
     expect(children).toHaveLength(2);
+    expect(deployments).toBe(2);
     expect(handle?.hookUrl).toBe("http://127.0.0.1:9002/v1/agent-event");
 
     await manager.dispose();
   });
 
-  it("replaces the previous 2.15.0 helper with the parent-pipe-aware 2.16.0 helper", async () => {
-    const helpersDir = mkdtempSync(join(tmpdir(), "lc-bridge-helpers-"));
-    tempDirs.push(helpersDir);
-    writeFileSync(join(helpersDir, "bridge.mjs"), `const BRIDGE_VERSION = "2.15.0";\n`, "utf8");
-
+  it("fails closed after one retry for a wrong native version and suppresses its events", async () => {
+    const events: AgentEventDelivery[] = [];
+    const errors: string[] = [];
     const children: FakeChild[] = [];
     const manager = new WslBridgeServer({
-      helpersDir,
-      onEvent: () => undefined,
-      onError: () => undefined,
+      helpersDir: makeHelpersDir(),
+      onEvent: (event) => events.push(event),
+      onError: (message) => errors.push(message),
       secret: "s",
       protocolVersion: 1,
-      resolveNode: async () => ({
-        nodePath: "/usr/bin/node",
-        nodeVersion: "22.11.0",
-        source: "user-installed",
-      }),
-      deploy: () => ({ home: "/h", linuxBaseDir: "/h/.poracode" }),
-      spawn: (opts) => {
-        expect(opts.stdin).toBe("pipe");
-        expect(opts.env?.PORACODE_BRIDGE_PARENT_STDIN).toBe("1");
-        const child = new FakeChild();
-        const version = children.length === 0 ? "2.15.0" : "2.16.0";
-        const port = children.length === 0 ? 9100 : 9101;
-        children.push(child);
-        setImmediate(() => {
-          child.stdout.emit(
-            "data",
-            Buffer.from(JSON.stringify({ type: "boot", port, version }) + "\n"),
-          );
-        });
-        return child as never;
-      },
-    });
-
-    const first = await manager.ensureBridge("Ubuntu");
-    writeFileSync(join(helpersDir, "bridge.mjs"), `const BRIDGE_VERSION = "2.16.0";\n`, "utf8");
-    const second = await manager.ensureBridge("Ubuntu");
-
-    expect(children).toHaveLength(2);
-    expect(first?.hookUrl).toBe("http://127.0.0.1:9100/v1/agent-event");
-    expect(second?.hookUrl).toBe("http://127.0.0.1:9101/v1/agent-event");
-
-    await manager.dispose();
-  });
-
-  it.each(["2.17.0", "2.18.0", "2.19.0", "2.20.0"])(
-    "replaces a running %s helper with the containment-safe 2.21.0 build",
-    async (previousVersion) => {
-      // The previous deployment permits project-relative symlinks to escape.
-      // Rejection must run in the deployed helper, not just the host client.
-      const helpersDir = mkdtempSync(join(tmpdir(), "lc-bridge-helpers-"));
-      tempDirs.push(helpersDir);
-      writeFileSync(
-        join(helpersDir, "bridge.mjs"),
-        `const BRIDGE_VERSION = "${previousVersion}";\n`,
-        "utf8",
-      );
-
-      const children: FakeChild[] = [];
-      const manager = new WslBridgeServer({
-        helpersDir,
-        onEvent: () => undefined,
-        onError: () => undefined,
-        secret: "s",
-        protocolVersion: 1,
-        resolveNode: async () => ({
-          nodePath: "/usr/bin/node",
-          nodeVersion: "22.11.0",
-          source: "user-installed",
-        }),
-        deploy: () => ({ home: "/h", linuxBaseDir: "/h/.poracode" }),
-        spawn: () => {
-          const child = new FakeChild();
-          // First child predates the app update; fresh spawns serve 2.21.0.
-          const version = children.length === 0 ? previousVersion : "2.21.0";
-          const port = children.length === 0 ? 9200 : 9201;
-          children.push(child);
-          setImmediate(() => {
-            child.stdout.emit(
-              "data",
-              Buffer.from(JSON.stringify({ type: "boot", port, version }) + "\n"),
-            );
-          });
-          return child as never;
-        },
-      });
-
-      const first = await manager.ensureBridge("Ubuntu");
-      // The app update restaged the helper: same distro, new bundled constant.
-      writeFileSync(join(helpersDir, "bridge.mjs"), `const BRIDGE_VERSION = "2.21.0";\n`, "utf8");
-      const second = await manager.ensureBridge("Ubuntu");
-
-      expect(children).toHaveLength(2);
-      expect(first?.hookUrl).toBe("http://127.0.0.1:9200/v1/agent-event");
-      expect(second?.hookUrl).toBe("http://127.0.0.1:9201/v1/agent-event");
-
-      await manager.dispose();
-    },
-  );
-
-  it("ships 2.21.0 as the bundled bridge version", () => {
-    expect(readBundledHelperVersion("bridge.mjs", "BRIDGE_VERSION", __dirname)).toBe("2.21.0");
-  });
-
-  it("does not respawn when booted version matches the bundled version", async () => {
-    const helpersDir = mkdtempSync(join(tmpdir(), "lc-bridge-helpers-"));
-    tempDirs.push(helpersDir);
-    writeFileSync(join(helpersDir, "bridge.mjs"), `const BRIDGE_VERSION = "3.1.4";\n`, "utf8");
-
-    const children: FakeChild[] = [];
-    const manager = new WslBridgeServer({
-      helpersDir,
-      onEvent: () => undefined,
-      onError: () => undefined,
-      secret: "s",
-      protocolVersion: 1,
-      resolveNode: async () => ({
-        nodePath: "/usr/bin/node",
-        nodeVersion: "22.11.0",
-        source: "user-installed",
-      }),
-      deploy: () => ({ home: "/h", linuxBaseDir: "/h/.poracode" }),
+      probeArch: async () => "x64",
+      deploy: () => ({ linuxBaseDir: "/h/.poracode" }),
       spawn: () => {
         const child = new FakeChild();
         children.push(child);
         setImmediate(() => {
           child.stdout.emit(
             "data",
-            Buffer.from(JSON.stringify({ type: "boot", port: 42000, version: "3.1.4" }) + "\n"),
+            Buffer.from(
+              `${JSON.stringify({ type: "boot", port: 43000, version: "wrong" })}\n${JSON.stringify(nativeEvent(makeEnvelope()))}\n`,
+            ),
+          );
+        });
+        return child as never;
+      },
+    });
+
+    await expect(manager.ensureBridge("Ubuntu")).resolves.toBeUndefined();
+    expect(children).toHaveLength(2);
+    expect(events).toEqual([]);
+    expect(errors.some((message) => message.includes("version mismatch"))).toBe(true);
+    await manager.dispose();
+  });
+
+  it("ships native bridge protocol version 3.0.0", () => {
+    expect(NATIVE_BRIDGE_VERSION).toBe("3.0.0");
+  });
+
+  it("does not respawn when booted native version matches", async () => {
+    const helpersDir = makeHelpersDir();
+
+    const children: FakeChild[] = [];
+    const manager = new WslBridgeServer({
+      helpersDir,
+      onEvent: () => undefined,
+      onError: () => undefined,
+      secret: "s",
+      protocolVersion: 1,
+      probeArch: async () => "x64",
+      deploy: () => ({ linuxBaseDir: "/h/.poracode" }),
+      spawn: () => {
+        const child = new FakeChild();
+        children.push(child);
+        setImmediate(() => {
+          child.stdout.emit(
+            "data",
+            Buffer.from(
+              JSON.stringify({ type: "boot", port: 42000, version: NATIVE_BRIDGE_VERSION }) + "\n",
+            ),
           );
         });
         return child as never;
@@ -597,41 +536,6 @@ describe("WslBridgeServer", () => {
     const handle = await manager.ensureBridge("Ubuntu");
     expect(children).toHaveLength(1);
     expect(handle?.hookUrl).toBe("http://127.0.0.1:42000/v1/agent-event");
-
-    await manager.dispose();
-  });
-
-  it("tolerates missing bundled version (old deploys without BRIDGE_VERSION)", async () => {
-    // `bridge.mjs` in helpersDir has no `BRIDGE_VERSION` constant (older
-    // build). `readBundledHelperVersion` returns undefined → version check
-    // is skipped regardless of what the child reports.
-    const helpersDir = makeHelpersDir(); // writes `// stub` — no constant
-    const manager = new WslBridgeServer({
-      helpersDir,
-      onEvent: () => undefined,
-      onError: () => undefined,
-      secret: "s",
-      protocolVersion: 1,
-      resolveNode: async () => ({
-        nodePath: "/usr/bin/node",
-        nodeVersion: "22.11.0",
-        source: "user-installed",
-      }),
-      deploy: () => ({ home: "/h", linuxBaseDir: "/h/.poracode" }),
-      spawn: () => {
-        const child = new FakeChild();
-        setImmediate(() => {
-          child.stdout.emit(
-            "data",
-            Buffer.from(JSON.stringify({ type: "boot", port: 1234, version: "9.9.9" }) + "\n"),
-          );
-        });
-        return child as never;
-      },
-    });
-
-    const handle = await manager.ensureBridge("Ubuntu");
-    expect(handle?.hookUrl).toBe("http://127.0.0.1:1234/v1/agent-event");
 
     await manager.dispose();
   });

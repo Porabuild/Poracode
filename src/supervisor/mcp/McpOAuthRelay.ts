@@ -6,7 +6,7 @@ import { pipeline } from "node:stream/promises";
 import type { McpServer, ProjectLocation } from "@/shared/contracts";
 import { AsyncWorkTracker } from "@/shared/asyncWorkTracker";
 import { isLocalhostOrigin, writeJsonResponse } from "@/shared/http";
-import { HttpServerConnections } from "@/shared/httpServerConnections";
+import { NativeHttpListener } from "@/supervisor/native/nativeHttpListener";
 import type { WslHostAccessResolver } from "../wsl/hostAccess";
 import type { McpOAuthService } from "./McpOAuthService";
 import { RelaySseEndpoint, relayRequestHeaders, relayResponseHeaders } from "./oauthRelayTransport";
@@ -46,7 +46,7 @@ export class McpOAuthRelay {
         else writeJsonResponse(res, 502, { error: "MCP connection failed." });
       });
   });
-  private readonly connections = new HttpServerConnections(this.server);
+  private readonly listener = new NativeHttpListener(this.server);
   private starting: Promise<number> | undefined;
   private closing: Promise<void> | undefined;
   private stopping = false;
@@ -120,7 +120,7 @@ export class McpOAuthRelay {
     for (const controller of this.requests) controller.abort();
     this.closing = (async () => {
       await this.starting?.catch(() => undefined);
-      await this.connections.close(0);
+      await this.listener.close();
       await this.work.drain();
       this.routes.clear();
       this.routeKeys.clear();
@@ -129,18 +129,10 @@ export class McpOAuthRelay {
   }
 
   private start(): Promise<number> {
-    this.starting ??= new Promise<number>((resolve, reject) => {
-      this.server.once("error", reject);
-      this.server.listen(0, process.platform === "win32" ? "0.0.0.0" : "127.0.0.1", () => {
-        this.server.off("error", reject);
-        const address = this.server.address();
-        if (!address || typeof address === "string") {
-          reject(new Error("MCP relay failed to listen."));
-          return;
-        }
-        resolve(address.port);
-      });
-    });
+    this.starting ??= this.listener.listen(
+      0,
+      process.platform === "win32" ? "0.0.0.0" : "127.0.0.1",
+    );
     return this.starting;
   }
 
@@ -159,12 +151,12 @@ export class McpOAuthRelay {
       res.writeHead(403).end();
       return;
     }
-    const address = this.server.address();
+    // The authenticated application channel carries the native listener's bound port.
+    const localPort = req.socket.localPort;
     if (
       (host.hostname !== "localhost" && !isIP(host.hostname.replace(/^\[|\]$/gu, ""))) ||
-      !address ||
-      typeof address === "string" ||
-      Number(host.port) !== address.port ||
+      !localPort ||
+      Number(host.port) !== localPort ||
       (req.headers.origin && !isLocalhostOrigin(req.headers.origin))
     ) {
       res.writeHead(403).end();

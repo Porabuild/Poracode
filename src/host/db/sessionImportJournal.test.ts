@@ -3,10 +3,19 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { expect, it } from "vitest";
 import { closeDatabase, getSqlite, initDatabase } from "./connection";
-import { dbGetThread, dbUpsertProject, dbUpsertThread } from "./projectsThreads";
+import { dbGetThread } from "./projectsThreads.testFixtures";
+import { dbUpsertThread } from "./threadWrites.testFixtures";
+import { dbUpsertProject } from "./projectWrites.testFixtures";
 import { dbReplaceThreadRuntimeItems } from "./runtimeItems";
 import { nativeBindingEnv, sqliteAvailable, testThread } from "./runtimeItems.testFixtures";
-import { clearPendingSessionImport, markSessionImportPending } from "./sessionImportJournal";
+import { beginSessionImport, inspectSessionImport } from "./sessionImportJournal";
+import { startNativeTestWriter } from "./nativeWriter.testFixtures";
+import { getAsyncDatabaseWrites, closeAsyncDatabaseWrites } from "./asyncWrites";
+function markSessionImportPending(id: string, time: string) {
+  getSqlite()
+    .prepare("INSERT INTO app_state(key,value) VALUES(?,?)")
+    .run("host-session-import-pending:v1:" + id, time);
+}
 
 it.skipIf(!sqliteAvailable)(
   "recovers only interrupted import rows when the host reopens its database",
@@ -38,9 +47,29 @@ it.skipIf(!sqliteAvailable)(
       await dbReplaceThreadRuntimeItems("interrupted", [
         { id: "import-one", type: "assistant_message", state: "completed", streams: {} },
       ]);
-      markSessionImportPending("completed", base.createdAt);
-      dbUpsertThread({ ...base, id: "completed", config }, 2);
-      clearPendingSessionImport("completed");
+      await startNativeTestWriter(dbPath);
+      const settle = await beginSessionImport({
+        ...base,
+        id: "completed",
+        config: { ...config, importedFrom: { ...config.importedFrom, path: "completed.jsonl" } },
+        sessionRef: { providerSessionId: "completed", discoveredAt: base.createdAt },
+      });
+      const source = {
+        projectId: base.projectId,
+        path: "completed.jsonl",
+        agentKind: base.agentKind,
+        providerSessionId: "completed",
+      };
+      expect((await inspectSessionImport({ ...source, path: "alias" })).existing).toMatchObject({
+        id: "completed",
+        pending: true,
+      });
+      expect((await inspectSessionImport(source, "completed")).threadExists).toBe(true);
+      await settle("complete");
+      expect(
+        (await inspectSessionImport({ ...source, providerSessionId: "another" })).existing,
+      ).toMatchObject({ id: "completed", pending: false });
+      await closeAsyncDatabaseWrites();
       markSessionImportPending("never-created", base.createdAt);
       markSessionImportPending("other-incarnation", "1999-01-01");
       dbUpsertThread({ ...base, id: "other-incarnation", config }, 3);
@@ -56,9 +85,17 @@ it.skipIf(!sqliteAvailable)(
       closeDatabase();
 
       initDatabase(dbPath);
+      expect(dbGetThread("interrupted")).not.toBeNull();
+      await startNativeTestWriter(dbPath);
+      const writer = getAsyncDatabaseWrites()!;
+      const currentEpoch = await writer.executeOp("prepare_runtime_epoch", {});
+      await writer.executeOp("close_runtime_epoch", { currentEpoch, pending: [] });
       expect(dbGetThread("interrupted")).toBeNull();
       expect(dbGetThread("legacy")?.config).toEqual(config);
-      expect(dbGetThread("completed")?.config).toEqual(config);
+      expect(dbGetThread("completed")?.config).toEqual({
+        ...config,
+        importedFrom: { ...config.importedFrom, path: "completed.jsonl" },
+      });
       expect(dbGetThread("other-incarnation")?.config).toEqual(config);
       expect(dbGetThread("later-conversation")?.config).toEqual(config);
       expect(
@@ -68,9 +105,10 @@ it.skipIf(!sqliteAvailable)(
       ).toEqual([]);
       const pending = getSqlite()
         .prepare("SELECT key FROM app_state WHERE key GLOB ?")
-        .all("host-session-import-pending:v1:*");
+        .all("host-session-import-pending:v*:*");
       expect(pending).toEqual([]);
     } finally {
+      await closeAsyncDatabaseWrites();
       closeDatabase();
       if (previous === undefined) delete process.env.PORACODE_BETTER_SQLITE3_NATIVE_BINDING;
       else process.env.PORACODE_BETTER_SQLITE3_NATIVE_BINDING = previous;

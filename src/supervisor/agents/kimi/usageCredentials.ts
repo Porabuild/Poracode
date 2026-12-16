@@ -5,7 +5,7 @@ import { parse as parseToml } from "smol-toml";
 import type { OAuthToken } from "@poracode/agents-usage";
 import { writeFileAtomic } from "@/shared/atomicFile";
 import { coalesceByKey } from "@/shared/coalesce";
-import { createNodeHttpClient } from "../../runtime/usageHttpClient";
+import { createNativeUsageHttpClient } from "../../runtime/usageHttpClient";
 import { nativeKimiHomePath } from "./paths";
 
 /**
@@ -208,7 +208,7 @@ async function withIdentity(token: OAuthToken, identity: CliIdentity): Promise<O
   return { ...token, raw: { baseUrl: identity.baseUrl, identityHeaders } };
 }
 
-const http = createNodeHttpClient();
+const http = createNativeUsageHttpClient();
 const renewals = new Map<string, Promise<OAuthToken | undefined>>();
 // Official CLI client id: MoonshotAI/kimi-code, packages/oauth/src/constants.ts.
 const OAUTH_CLIENT_ID = "17e5f671-d194-4dfb-9706-5516cb48c098";

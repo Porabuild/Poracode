@@ -368,6 +368,108 @@ describe("RuntimePersistenceController state machine", () => {
   });
 });
 
+describe("RuntimePersistenceController native rebases", () => {
+  it.each([true, false])(
+    "preserves arrivals and later fences across a native receipt (applied=%s)",
+    async (applied) => {
+      const write = vi.fn<RuntimeWriteFlush>();
+      const queue = new RuntimeWriteQueue(write);
+      const before = delta("before");
+      const after = delta("after");
+      queue.enqueue("t1", [before]);
+      const finish = queue.beginRebase("t1");
+      queue.enqueue("t1", [after]);
+      const pin = queue.pinThread("t1");
+      queue.enqueue("t1", [delta("later")]);
+      expect(queue.flushThread("t1").kind).toBe("empty");
+      expect(write).not.toHaveBeenCalled();
+      expect(finish(applied)).toBe(applied ? 1 : 0);
+      expect(queue.pinnedThrough("t1")).toBe(pin);
+      expect(queue.pendingEvents()).toBe(applied ? 2 : 3);
+      queue.flushThread("t1");
+      expect(write.mock.calls[0]?.[1]).toEqual([delta(applied ? "after" : "beforeafter")]);
+      queue.releasePin("t1");
+      queue.flushThread("t1");
+      expect(write.mock.calls[1]?.[1]).toEqual([delta("later")]);
+      expect(queue.pendingBytes()).toBe(0);
+    },
+  );
+  it("invalidates only leases issued before a successful rebase", () => {
+    const queue = new RuntimeWriteQueue(() => undefined);
+    const bytes = estimateRuntimeEventBytes(delta("abc"));
+    const reserve = () => {
+      const lease = queue.reserveAdmission("t1", {
+        eventCount: 1,
+        eventBytes: bytes,
+        maxEventBytes: bytes,
+      });
+      if (lease.kind !== "granted") throw new Error("unexpected refusal");
+      return lease.reservation.id;
+    };
+    const early = reserve();
+    const finish = queue.beginRebase("t1");
+    const late = reserve();
+    finish(true);
+    expect(queue.prepareReservedAdmission("t1", early, [delta("abc")])).toBeFalsy();
+    expect(queue.prepareReservedAdmission("t1", late, [delta("abc")])?.()).toMatchObject({
+      kind: "accepted",
+    });
+  });
+  it("keeps new gap evidence when a second refusal arrives during native reset", async () => {
+    const controller = new RuntimePersistenceController({
+      write: () => undefined,
+      bounds: { maxPendingEventsPerThread: 1 },
+      capacityRelief: false,
+      flushIntervalMs: 60_000,
+    });
+    const posted = Promise.withResolvers<void>();
+    const receipt = Promise.withResolvers<void>();
+    try {
+      controller.admit("t1", [delta("kept")]);
+      expect(controller.admit("t1", [delta("gap")]).kind).toBe("refused");
+      const reset = controller.runNativeRebase("t1", "reset", () => {
+        posted.resolve();
+        return receipt.promise;
+      });
+      await posted.promise;
+      expect(controller.admit("t1", [delta("new gap")]).kind).toBe("refused");
+      receipt.resolve();
+      await reset;
+      expect(controller.getContamination("t1")).not.toBeNull();
+      expect(controller.hasPending("t1")).toBe(false);
+    } finally {
+      controller.stopTimers();
+    }
+  });
+  it("keeps contaminated events after rollback and clears them only after a receipt", async () => {
+    const changed = vi.fn<(id: string) => void>();
+    const controller = new RuntimePersistenceController({
+      write: () => undefined,
+      onAuthoritativeHistoryChanged: changed,
+      bounds: { maxPendingEventsPerThread: 1 },
+      capacityRelief: false,
+      flushIntervalMs: 60_000,
+    });
+    try {
+      controller.admit("t1", [delta("kept"), delta("refused")]);
+      await expect(
+        controller.runNativeRebase("t1", "reset", async () => {
+          throw new Error("rolled back");
+        }),
+      ).rejects.toThrow("rolled back");
+      expect(controller.getContamination("t1")).not.toBeNull();
+      expect(controller.hasPending("t1")).toBe(true);
+      expect(changed).not.toHaveBeenCalled();
+      await controller.runNativeRebase("t1", "reset", async () => undefined);
+      expect(controller.getContamination("t1")).toBeNull();
+      expect(controller.hasPending("t1")).toBe(false);
+      expect(changed).toHaveBeenCalledExactlyOnceWith("t1");
+    } finally {
+      controller.stopTimers();
+    }
+  });
+});
+
 describe("RuntimePersistenceController mutation contract", () => {
   it("notifies history observers only after an authoritative mutation applies", async () => {
     const changed = vi.fn<(threadId: string) => void>();
@@ -723,6 +825,95 @@ describe("RuntimePersistenceController worker ordering", () => {
       delta: text,
     };
   }
+
+  it("joins a native rebase and drains only later events on shutdown", async () => {
+    const posted = Promise.withResolvers<void>();
+    const ack = Promise.withResolvers<void>();
+    const write = vi.fn<RuntimeWriteFlush>();
+    const writeAsync = vi.fn<RuntimeAsyncWriteFlush>(async () => {});
+    const controller = new RuntimePersistenceController({
+      write,
+      flushIntervalMs: 60_000,
+      resolveAsyncWriters: () => ({
+        writeAsync,
+        atomicBatchWriterAsync: async () => ({ kind: "committed" }),
+      }),
+    });
+    controller.admit("t1", [assistantDelta("before")]);
+    const run = controller.runNativeRebase("t1", "delete", () => {
+      posted.resolve();
+      return ack.promise;
+    });
+    await posted.promise;
+    controller.admit("t1", [assistantDelta("after")]);
+    const closing = controller.shutdownNative();
+    await Promise.resolve();
+    expect(writeAsync).not.toHaveBeenCalled();
+    ack.resolve();
+    await run;
+    await expect(closing).resolves.toMatchObject({ kind: "drained" });
+    expect(writeAsync.mock.calls).toEqual([["t1", [assistantDelta("after")]]]);
+    expect(write).not.toHaveBeenCalled();
+  });
+
+  it("joins a posted prefix before draining the final native tail exactly once", async () => {
+    const first = Promise.withResolvers<void>();
+    const write = vi.fn<RuntimeWriteFlush>();
+    const writeAsync = vi.fn<RuntimeAsyncWriteFlush>(async () => {});
+    writeAsync.mockImplementationOnce(() => first.promise);
+    const controller = new RuntimePersistenceController({
+      write,
+      flushIntervalMs: 60_000,
+      resolveAsyncWriters: () => ({
+        writeAsync,
+        atomicBatchWriterAsync: async () => ({ kind: "committed" }),
+      }),
+    });
+    controller.admit("t1", [assistantDelta("first")]);
+    const prefix = controller.commitThreadPrefixAsync("t1");
+    await new Promise<void>((resolve) => setImmediate(resolve));
+    controller.admit("t1", [assistantDelta("tail")]);
+    const closing = controller.shutdownNative();
+    expect(controller.isAdmissionClosed()).toBe(true);
+    expect(writeAsync).toHaveBeenCalledTimes(1);
+    first.resolve();
+    await prefix;
+    await expect(closing).resolves.toMatchObject({ kind: "drained" });
+    expect(writeAsync.mock.calls).toEqual([
+      ["t1", [assistantDelta("first")]],
+      ["t1", [assistantDelta("tail")]],
+    ]);
+    expect(controller.shutdown().kind).toBe("drained");
+    expect(write).not.toHaveBeenCalled();
+  });
+
+  it("retains a failed native drain for retry and respects the batch deadline", async () => {
+    const write = vi.fn<RuntimeWriteFlush>();
+    const writeAsync = vi.fn<RuntimeAsyncWriteFlush>(async () => {});
+    writeAsync.mockRejectedValueOnce(sqliteError("SQLITE_FULL"));
+    const controller = new RuntimePersistenceController({
+      write,
+      flushIntervalMs: 60_000,
+      resolveAsyncWriters: () => ({
+        writeAsync,
+        atomicBatchWriterAsync: async () => ({ kind: "committed" }),
+      }),
+    });
+    controller.admit("t1", [assistantDelta("tail")]);
+    await expect(controller.shutdownNative(0)).resolves.toMatchObject({
+      kind: "incomplete",
+      pendingEvents: 1,
+    });
+    expect(writeAsync).not.toHaveBeenCalled();
+    await expect(controller.shutdownNative()).resolves.toMatchObject({
+      kind: "incomplete",
+      pendingEvents: 1,
+      errorClass: "storage",
+    });
+    await expect(controller.shutdownNative()).resolves.toMatchObject({ kind: "drained" });
+    expect(writeAsync).toHaveBeenCalledTimes(2);
+    expect(write).not.toHaveBeenCalled();
+  });
 
   it("serializes prefix and read-fence waiters resuming behind the same worker chunk", async () => {
     const first = Promise.withResolvers<void>();

@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 import { emptyGitStateSnapshot, pullRequestKey, type PullRequestState } from "@/shared/gitState";
-import { captureCatalogReadProjection } from "./catalogPageBuilders";
+import { captureCatalogReadProjection } from "./catalogPageBuilders.testFixtures";
 import {
   projectGitStatePatchForInterests,
   projectGitStateSnapshotForRemote,

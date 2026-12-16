@@ -3,13 +3,16 @@
 #![allow(clippy::expect_used, clippy::panic)]
 
 use std::fs;
+use std::io::{self, Write};
 use std::path::PathBuf;
-use std::process::Command;
+use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use poracode_supervisor::acp_client::{
-    AcpClientHandler, AcpProcess, ClientInfo, ContentBlock, McpServer, RpcError, SessionUpdateKind,
+    AcpClient, AcpClientHandler, AcpProcess, ClientInfo, ContentBlock, McpServer, RpcError,
+    SessionUpdateKind,
 };
 use serde_json::{Value, json};
 
@@ -87,6 +90,18 @@ fn acp_client_handshake_streaming_and_cancel_over_child_stdio() {
             .expect("initialize");
         assert_eq!(initialized.protocol_version, 1);
         assert!(initialized.agent_capabilities.load_session);
+        assert!(
+            initialized
+                .agent_capabilities
+                .session_capabilities
+                .supports_resume()
+        );
+        assert!(
+            initialized
+                .agent_capabilities
+                .session_capabilities
+                .supports_close()
+        );
         assert!(initialized.agent_capabilities.prompt_capabilities.image);
         assert!(!initialized.agent_capabilities.prompt_capabilities.audio);
         assert!(initialized.agent_capabilities.mcp_capabilities.http);
@@ -288,4 +303,128 @@ fn acp_client_dispatches_mid_turn_agent_requests_to_the_handler() {
         .find(|event| event["id"] == 1002)
         .expect("fs/read_text_file response in log");
     assert_eq!(read_response["result"]["content"], "handler file contents");
+}
+
+struct SharedWriter<W>(Arc<Mutex<W>>);
+
+impl<W: Write> Write for SharedWriter<W> {
+    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+        self.0
+            .lock()
+            .map_err(|_| io::Error::other("writer lock poisoned"))?
+            .write(buf)
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        self.0
+            .lock()
+            .map_err(|_| io::Error::other("writer lock poisoned"))?
+            .flush()
+    }
+}
+
+#[test]
+fn acp_client_session_load_resume_close_and_active_cancel_over_child_stdio() {
+    let log = TempLog::new();
+    let mut child = Command::new(env!("CARGO_BIN_EXE_fake_acp_agent"))
+        .arg("--log")
+        .arg(log.path())
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .expect("spawn fake agent");
+    let stdin = Arc::new(Mutex::new(child.stdin.take().expect("child stdin")));
+    let stdout = child.stdout.take().expect("child stdout");
+    let mut client = AcpClient::new(stdout, SharedWriter(Arc::clone(&stdin)));
+
+    let initialized = client
+        .initialize(&ClientInfo::new("poracode-supervisor-test", "0.1.0"))
+        .expect("initialize");
+    assert!(initialized.agent_capabilities.load_session);
+    assert!(
+        initialized
+            .agent_capabilities
+            .session_capabilities
+            .supports_resume()
+    );
+    assert!(
+        initialized
+            .agent_capabilities
+            .session_capabilities
+            .supports_close()
+    );
+
+    let mut replayed = Vec::new();
+    let loaded = client
+        .session_load("fake-session", "/work/project", &[], &mut |update| {
+            replayed.push(update.clone())
+        })
+        .expect("session/load");
+    assert_eq!(loaded.session_id, "fake-session");
+    assert_eq!(replayed.len(), 1);
+    assert_eq!(
+        replayed[0].kind,
+        SessionUpdateKind::AgentMessageChunk(ContentBlock::Text {
+            text: "Replayed history".to_owned()
+        })
+    );
+
+    let resumed = client
+        .session_resume("fake-session", "/work/project", &[], &mut |_| {})
+        .expect("session/resume");
+    assert_eq!(resumed.session_id, "fake-session");
+
+    let cancel_writer = Arc::clone(&stdin);
+    let mut cancelled_updates = Vec::new();
+    let cancelled = client
+        .session_prompt(
+            &resumed.session_id,
+            &[ContentBlock::text("[hang-until-cancel]")],
+            &mut |update| {
+                cancelled_updates.push(update.clone());
+                if matches!(
+                    &update.kind,
+                    SessionUpdateKind::AgentMessageChunk(ContentBlock::Text { text })
+                        if text == "Started cancellable turn"
+                ) {
+                    let mut writer = cancel_writer.lock().expect("cancel writer lock");
+                    writeln!(
+                        writer,
+                        "{{\"jsonrpc\":\"2.0\",\"method\":\"session/cancel\",\"params\":{{\"sessionId\":\"fake-session\"}}}}"
+                    )
+                    .expect("write session/cancel");
+                    writer.flush().expect("flush session/cancel");
+                }
+            },
+        )
+        .expect("cancelled session/prompt");
+    assert_eq!(cancelled.stop_reason, "cancelled");
+    assert_eq!(cancelled_updates.len(), 1);
+
+    client
+        .session_close(&resumed.session_id)
+        .expect("session/close");
+
+    drop(client);
+    drop(cancel_writer);
+    drop(stdin);
+    let status = child.wait().expect("wait fake agent");
+    assert!(status.success());
+
+    let events = log.read();
+    let methods: Vec<&str> = events
+        .iter()
+        .filter_map(|event| event.get("method").and_then(Value::as_str))
+        .collect();
+    assert_eq!(
+        methods,
+        [
+            "initialize",
+            "session/load",
+            "session/resume",
+            "session/prompt",
+            "session/cancel",
+            "session/close"
+        ]
+    );
 }

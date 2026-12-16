@@ -1,13 +1,17 @@
+import { useNativeShellListeners as createNativeShellListeners } from "@/host/nativeShellListeners.testFixtures";
 import { Server } from "node:http";
 import { setImmediate as nextTurn } from "node:timers/promises";
 import { expect, it, vi } from "vitest";
 import { StreamableHttpMcpIngress } from "./StreamableHttpMcpIngress";
+
+const listenerScope = createNativeShellListeners();
 
 function makeIngress(
   dispatchTool: () => Promise<unknown> = async () => ({}),
   beforeTool?: () => void,
 ) {
   return new StreamableHttpMcpIngress({
+    listenerScope,
     bindHost: "127.0.0.1",
     serverInfo: { name: "shutdown-fixture", version: "1" },
     instructions: "Synthetic lifecycle fixture.",

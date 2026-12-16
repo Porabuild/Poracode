@@ -15,13 +15,7 @@ import {
   resolveCatalogEffectiveCaps,
   type CatalogEffectiveCaps,
 } from "./catalogPageBudget";
-import {
-  captureCatalogReadProjection,
-  buildCatalogProjectListPage,
-  readCatalogShellSnapshotPage,
-  buildCatalogThreadListPage,
-  type CatalogReadNegotiation,
-} from "./catalogPageBuilders";
+import { captureCatalogReadProjection, type CatalogReadNegotiation } from "./catalogReadProjection";
 import { stampCatalogShellPageBody } from "./catalogShellBody";
 import { writeNegotiatedJson } from "./httpCompression";
 import { writeJson, writeNegotiatedJsonResponse } from "./httpResponses";
@@ -270,11 +264,7 @@ export async function handleCatalogShellSnapshot(call: HttpRouteCall): Promise<v
   }
   const projection = captureCatalogReadProjection(ctx, true);
   await writeBoundedCatalogResponse(call, "thread", async () =>
-    stampCatalogShellPageBody(
-      await readDatabaseAsync("catalogShell", [projection, negotiation], () =>
-        readCatalogShellSnapshotPage(projection, negotiation),
-      ),
-    ),
+    stampCatalogShellPageBody(await readDatabaseAsync("catalogShell", [projection, negotiation])),
   );
 }
 
@@ -303,16 +293,16 @@ export async function handleCatalogThreadList(call: HttpRouteCall): Promise<void
   }
   const cursor = url.searchParams.get("cursor");
   await writeBoundedCatalogResponse(call, "thread", () =>
-    readDatabaseAsync(
-      "catalogThreadPage",
-      [captureCatalogReadProjection(ctx), negotiation, cursor ?? undefined],
-      () => buildCatalogThreadListPage(ctx, negotiation, cursor ?? undefined),
-    ),
+    readDatabaseAsync("catalogThreadPage", [
+      captureCatalogReadProjection(ctx),
+      negotiation,
+      cursor ?? undefined,
+    ]),
   );
 }
 
 export async function handleCatalogProjectList(call: HttpRouteCall): Promise<void> {
-  const { ctx, url } = call;
+  const { url } = call;
   const negotiation = parseCatalogReadNegotiation(url, "project-list");
   if (!negotiation.declared) {
     // New route: only declared clients call it (they learned it from the
@@ -325,8 +315,6 @@ export async function handleCatalogProjectList(call: HttpRouteCall): Promise<voi
   }
   const cursor = url.searchParams.get("cursor");
   await writeBoundedCatalogResponse(call, "project", () =>
-    readDatabaseAsync("catalogProjectPage", [negotiation, cursor ?? undefined], () =>
-      buildCatalogProjectListPage(ctx, negotiation, cursor ?? undefined),
-    ),
+    readDatabaseAsync("catalogProjectPage", [negotiation, cursor ?? undefined]),
   );
 }

@@ -14,11 +14,10 @@ import {
   dbGetProjects,
   dbGetThread,
   dbGetThreads,
-  dbUpdateProject,
-  dbUpsertProject,
-  dbUpsertThread,
-} from "./projectsThreads";
-import { dbReadCatalogProjectPhase2, dbReadCatalogThreadPhase2 } from "./catalogReads";
+} from "./projectsThreads.testFixtures";
+import { dbUpsertThread } from "./threadWrites.testFixtures";
+import { dbUpdateProject, dbUpsertProject } from "./projectWrites.testFixtures";
+import { dbReadCatalogProjectPhase2, dbReadCatalogThreadPhase2 } from "./catalogReads.testFixtures";
 import { onProjectThreadDataChanged } from "./projectThreadChanges";
 
 const project: Project = {

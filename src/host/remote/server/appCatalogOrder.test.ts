@@ -1,20 +1,16 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { closeDatabase, initDatabase } from "@/host/db/connection";
-import {
-  dbGetProjects,
-  dbGetProject,
-  dbGetThreads,
-  dbUpsertProject,
-  dbUpsertThread,
-} from "@/host/db/projectsThreads";
+import { openNativeTestDatabase } from "@/host/db/nativeWriter.testFixtures";
+import { dbGetProjects, dbGetProject, dbGetThreads } from "@/host/db/projectsThreads.testFixtures";
+import { dbUpsertThread } from "@/host/db/threadWrites.testFixtures";
+import { dbUpsertProject } from "@/host/db/projectWrites.testFixtures";
 import { onProjectThreadDataChanged } from "@/host/db/projectThreadChanges";
 import { nativeBindingEnv, testThread } from "@/host/db/runtimeItems.testFixtures";
 import { applyAppCatalogEdit } from "./appCatalogOrder";
 import type { RemoteServerContext } from "./context";
 
-beforeEach(() => {
+beforeEach(async () => {
   if (nativeBindingEnv) process.env.PORACODE_BETTER_SQLITE3_NATIVE_BINDING = nativeBindingEnv;
-  initDatabase(":memory:");
+  const cleanup = await openNativeTestDatabase();
   for (const [slot, id] of ["source", "target", "unused"].entries()) {
     dbUpsertProject(
       {
@@ -38,10 +34,10 @@ beforeEach(() => {
       slot * 10,
     );
   }
+  return cleanup;
 });
 
 afterEach(() => {
-  closeDatabase();
   delete process.env.PORACODE_BETTER_SQLITE3_NATIVE_BINDING;
 });
 

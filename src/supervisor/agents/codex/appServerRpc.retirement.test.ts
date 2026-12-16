@@ -5,14 +5,14 @@ import {
   CodexAppServerRpc,
   type CodexAppServerRpcListener,
 } from "./appServerRpc";
-import type { CodexStdioTransportListener } from "./stdioTransport";
+import { classifiedCodexTestListener, type ClassifiedCodexTestListener } from "./rpcTestFixtures";
 
 function harness() {
-  let transportListener: CodexStdioTransportListener | undefined;
+  let transportListener: ClassifiedCodexTestListener | undefined;
   const writes: Array<Record<string, unknown>> = [];
   const connection = new CodexAppServerConnection({
     setListener: (listener) => {
-      transportListener = listener;
+      transportListener = classifiedCodexTestListener(listener);
     },
     write: (message) => {
       writes.push(message);

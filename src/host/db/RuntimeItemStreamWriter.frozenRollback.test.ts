@@ -2,8 +2,11 @@ import Database from "better-sqlite3";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import { closeDatabase, getSqlite, initDatabase } from "./connection";
-import { dbGetThreadRuntimeItemCommitted } from "./runtimeItemRead";
-import { applyRuntimeEventBatchesNow, applyThreadRuntimeEventsNow } from "./runtimeItemsWriter";
+import { dbGetThreadRuntimeItemCommitted } from "./runtimeItemRead.testFixtures";
+import {
+  applyRuntimeEventBatchesNow,
+  applyThreadRuntimeEventsNow,
+} from "./runtimeItemsWriter.testFixtures";
 import { HEAD_CHARS } from "./runtimeStreamCap";
 import { nativeBindingEnv, sqliteAvailable } from "./runtimeItems.testFixtures";
 import {

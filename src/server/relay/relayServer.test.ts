@@ -13,7 +13,9 @@ import {
   REMOTE_PROTOCOL_VERSION_HEADER,
   REMOTE_PROTOCOL_VERSION_HEADER_VALUE,
 } from "@/shared/remote";
-import { RemoteAccessServer, RemoteAuthStore, RemotePortForwardGateway } from "@/host/remote";
+import { RemoteAccessServer } from "@/host/remote/RemoteAccessServer.testFixtures";
+import { RemoteAuthStore } from "@/host/remote/auth.testFixtures";
+import { RemotePortForwardGateway } from "@/host/remote";
 import { deriveForwardOwner, ForwardOriginPolicy } from "@/host/remote/portForward/forwardOrigin";
 import {
   FORWARD_ORIGIN_EXCHANGE_PATH,

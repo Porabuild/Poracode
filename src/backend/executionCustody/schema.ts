@@ -13,7 +13,7 @@ export const EXECUTION_CUSTODY_SCHEMA_VERSION = 6;
 export const LEGACY_UNVERIFIED_PREDISPATCH = "legacy-unverified-predispatch-v2";
 export const RETIREMENT_OUTCOME = "retirement-proof-v1";
 
-const schema = [
+export const schema = [
   [
     "table",
     "execution_authority",
@@ -104,7 +104,7 @@ const schema = [
   ],
 ] as const;
 
-const additions = [
+export const additions = [
   [
     "table",
     "execution_sequence",
@@ -204,7 +204,7 @@ const schemaV2 = [
   ...additions,
 ];
 
-const contradictionAdditions = [
+export const contradictionAdditions = [
   [
     "table",
     "executor_contradictions",
@@ -232,7 +232,7 @@ const contradictionAdditions = [
 
 const schemaV3 = [...schemaV2, ...contradictionAdditions];
 
-const rejectedConstraintAdditions = [
+export const rejectedConstraintAdditions = [
   [
     "table",
     "executor_rejected_constraints",
@@ -247,7 +247,7 @@ const rejectedConstraintAdditions = [
 
 const schemaV4 = [...schemaV3, ...rejectedConstraintAdditions];
 
-const provisioningAdditions = [
+export const provisioningAdditions = [
   [
     "table",
     "executor_provisions",
@@ -286,7 +286,7 @@ const schemaV5 = [
   ...provisioningAdditions,
 ];
 
-const wslRecoveryAdditions = [
+export const wslRecoveryAdditions = [
   [
     "table",
     "wsl_recovery_distros",
@@ -591,89 +591,4 @@ export function readAndValidateSchema(db: Database.Database): number {
   }
   if (version >= 3) validateContradictionEvidence(db, version);
   return version;
-}
-
-export function createSchema(db: Database.Database): void {
-  for (const [, , sql] of schema) db.exec(sql);
-  migrateV1Schema(db);
-  migrateV2Schema(db);
-  migrateV3Schema(db);
-  migrateV4Schema(db);
-  migrateV5Schema(db);
-}
-
-export function migrateV1Schema(db: Database.Database): void {
-  // V1 completed retirements were written only after a confirmed retirement
-  // proof. Preserve that provenance only while migrating the actual V1 schema.
-  db.prepare(`UPDATE execution_operations SET outcome = ? WHERE kind = 'retire'
-    AND state = 'completed' AND outcome IS NULL AND execution_generation_id IN
-      (SELECT execution_generation_id FROM execution_claims
-       WHERE state = 'retired' AND desired_state = 'retire' AND executor_instance_id IS NULL)`).run(
-    RETIREMENT_OUTCOME,
-  );
-  db.exec(
-    "ALTER TABLE execution_claims ADD COLUMN root_epoch INTEGER REFERENCES execution_epochs(root_epoch)",
-  );
-  db.exec("ALTER TABLE execution_claims ADD COLUMN job_name TEXT");
-  db.exec(
-    "ALTER TABLE execution_operations ADD COLUMN root_epoch INTEGER REFERENCES execution_epochs(root_epoch)",
-  );
-  db.exec(
-    "ALTER TABLE execution_operations ADD COLUMN operation_seq INTEGER CHECK (operation_seq > 0)",
-  );
-  for (const [, , sql] of additions) db.exec(sql);
-  db.exec("INSERT INTO execution_sequence VALUES (1, 0)");
-  db.pragma("user_version = 2");
-}
-
-export function migrateV2Schema(db: Database.Database): void {
-  for (const [, , sql] of contradictionAdditions) db.exec(sql);
-  db.prepare(`UPDATE execution_operations SET outcome = ? WHERE kind = 'launch' AND state = 'rejected'
-    AND operation_seq IS NULL AND execution_generation_id IN
-      (SELECT execution_generation_id FROM execution_claims WHERE executor_instance_id IS NULL)
-    AND EXISTS (SELECT 1 FROM executor_instances)`).run(LEGACY_UNVERIFIED_PREDISPATCH);
-  db.pragma("user_version = 3");
-}
-
-export function migrateV3Schema(db: Database.Database): void {
-  for (const [, , sql] of rejectedConstraintAdditions) db.exec(sql);
-  db.pragma("user_version = 4");
-}
-
-export function migrateV4Schema(db: Database.Database): void {
-  db.exec("ALTER TABLE executor_instances ADD COLUMN pipe_endpoint TEXT");
-  db.exec(
-    "ALTER TABLE executor_instances ADD COLUMN control_key TEXT CHECK (control_key IS NULL OR (length(control_key) = 64 AND control_key NOT GLOB '*[^0-9a-f]*'))",
-  );
-  db.exec(
-    "ALTER TABLE executor_instances ADD COLUMN highest_minted_controller_incarnation INTEGER NOT NULL DEFAULT 0 CHECK (highest_minted_controller_incarnation >= 0)",
-  );
-  db.exec("ALTER TABLE executor_instances ADD COLUMN process_creation_time TEXT");
-  db.exec("ALTER TABLE execution_operations ADD COLUMN lease_id TEXT");
-  db.exec(
-    "ALTER TABLE execution_operations ADD COLUMN controller_incarnation INTEGER CHECK (controller_incarnation IS NULL OR controller_incarnation > 0)",
-  );
-  db.exec(`UPDATE execution_operations SET lease_id = (SELECT lease_id FROM execution_claims c
-    WHERE c.execution_generation_id = execution_operations.execution_generation_id) WHERE kind = 'launch'`);
-  for (const [, , sql] of provisioningAdditions) db.exec(sql);
-  db.pragma("user_version = 5");
-}
-
-export function migrateV5Schema(db: Database.Database): void {
-  // V5 -> V6: WSL claim identity sits beside the Windows job shape. Existing
-  // authenticated Windows claims are labeled from their executor evidence;
-  // every other V5 claim remains unclassified until the host's recovery pass
-  // resolves its thread location (never guessed here).
-  db.exec(
-    "ALTER TABLE execution_claims ADD COLUMN executor_kind TEXT CHECK (executor_kind IS NULL OR executor_kind IN ('windows-execd','wslexec-v2'))",
-  );
-  db.exec("ALTER TABLE execution_claims ADD COLUMN wsl_distro TEXT");
-  db.exec("ALTER TABLE execution_claims ADD COLUMN wsl_pid INTEGER");
-  db.exec("ALTER TABLE execution_claims ADD COLUMN wsl_process_start TEXT");
-  db.exec("ALTER TABLE execution_claims ADD COLUMN wsl_daemon_instance_id TEXT");
-  for (const [, , sql] of wslRecoveryAdditions) db.exec(sql);
-  db.prepare(
-    "UPDATE execution_claims SET executor_kind = 'windows-execd' WHERE executor_instance_id IS NOT NULL",
-  ).run();
-  db.pragma(`user_version = ${EXECUTION_CUSTODY_SCHEMA_VERSION}`);
 }

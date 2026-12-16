@@ -1,3 +1,11 @@
+vi.mock(
+  "@/shared/ipc/transport/framedChild",
+  async () => import("@/shared/ipc/transport/framedChild.testFixtures"),
+);
+vi.mock(
+  "@/host/supervisor/nativeSupervisor",
+  async () => import("@/host/supervisor/nativeSupervisor.testFixtures"),
+);
 import { encodePortableCrossHostThreadReference } from "@/shared/contracts/appCrossHostThreadRead";
 import { EventEmitter } from "node:events";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -18,21 +26,14 @@ import {
   dbActivateCrossHostThreadReads,
   dbDiscardPendingCrossHostThreadReads,
   dbGrantCrossHostThreadReads,
-  dbHasCrossHostThreadReadGrant,
-  dbHasPendingCrossHostThreadReadGrant,
+  dbCrossHostGrantState,
 } from "@/host/db/crossHostThreadGrants";
 import type { BackendDurableServicesOptions } from "./BackendDurableServices";
 import {
-  dbArchiveDoneThreads,
-  dbDeleteThread,
   dbGetProject,
-  dbGetScheduleRun,
   dbGetThread,
-  dbIsThreadPurgeEligible,
-  dbPatchScheduleRuntime,
   dbReconcileProjectWorktrees,
-  dbSelectPurgeCandidateThreadIds,
-  dbUpdateScheduleRun,
+  dbDeleteThread,
   dbUpsertThread,
 } from "@/host/db";
 import { SupervisorClient, SupervisorUnavailableError } from "@/host/supervisor/SupervisorClient";
@@ -44,21 +45,18 @@ import {
   type PrWatch,
   type Project,
   type ScheduledTask,
-  type ScheduledTaskRun,
   type Thread,
 } from "@/shared/contracts";
+
+const getThread = dbGetThread as unknown as (threadId: string) => Thread | null;
 
 const mocks = vi.hoisted(() => ({
   ingressInstances: [] as Array<{
     info: { url: string; token: string } | null;
     start: ReturnType<typeof vi.fn<() => Promise<{ url: string; token: string }>>>;
   }>,
+  recordRunStatus: vi.fn<(id: string, patch: unknown) => void>(),
   runScheduleTask: null as ((task: ScheduledTask) => Promise<string>) | null,
-  scheduleServiceOptions: null as {
-    runTask(task: ScheduledTask): Promise<string>;
-    onRetryingRun?(runId: string): void;
-    onRetryWaitFinished?(runId: string, continuing: boolean): void;
-  } | null,
   threadsDeletedListeners: [] as Array<(threadIds: readonly string[]) => void>,
   liveThreadIds: [] as string[],
   retireWatchThread: null as ((watch: PrWatch, threadId: string) => Promise<boolean>) | null,
@@ -79,21 +77,32 @@ const scheduleWriter = vi.hoisted(() => {
   return { state, executeOp };
 });
 
+const scheduleResultReader = vi.hoisted(() =>
+  vi.fn<
+    (
+      threadId: string,
+      cursor: number,
+    ) => Promise<{ summary: string | null; changedFiles: string[] }>
+  >(async () => ({ summary: null, changedFiles: [] })),
+);
+
 vi.mock("@/host/db/asyncWrites", async (importOriginal) => {
   const actual = await importOriginal<typeof import("@/host/db/asyncWrites")>();
   return {
     ...actual,
+    getAsyncDatabaseWrites: () => (scheduleWriter.state.ready ? scheduleWriter : null),
     isAsyncDatabaseWritesReady: () => scheduleWriter.state.ready,
-    tryExecuteAsyncDatabaseOp: async (op: string, params: Record<string, unknown>) =>
-      scheduleWriter.state.ready
-        ? { routed: true as const, result: await scheduleWriter.executeOp(op, params) }
-        : { routed: false as const },
   };
 });
 
 afterEach(() => {
   scheduleWriter.state.ready = false;
+  scheduleResultReader.mockReset().mockResolvedValue({ summary: null, changedFiles: [] });
 });
+
+vi.mock("@/host/schedules/nativeScheduleRunResultItems", () => ({
+  nativeScheduleRunResultItems: () => scheduleResultReader,
+}));
 
 // Real SupervisorClient restarts run against fake children (see the project
 // watch re-apply tests); nothing else in this file forks.
@@ -116,16 +125,45 @@ vi.mock("@/host/db/crossHostThreadGrants", () => ({
     vi.fn<typeof import("@/host/db/crossHostThreadGrants").dbGrantCrossHostThreadReads>(),
   dbHasCrossHostThreadReadGrant:
     vi.fn<typeof import("@/host/db/crossHostThreadGrants").dbHasCrossHostThreadReadGrant>(),
-  dbHasPendingCrossHostThreadReadGrant:
-    vi.fn<typeof import("@/host/db/crossHostThreadGrants").dbHasPendingCrossHostThreadReadGrant>(),
+  dbCrossHostGrantState:
+    vi.fn<typeof import("@/host/db/crossHostThreadGrants").dbCrossHostGrantState>(),
   dbRevokeCrossHostThreadReads:
     vi.fn<typeof import("@/host/db/crossHostThreadGrants").dbRevokeCrossHostThreadReads>(),
 }));
 
+const housekeeping = vi.hoisted(() => ({
+  archive: vi.fn<() => Promise<string[]>>(async () => []),
+  candidates: vi.fn<() => Promise<string[]>>(async () => []),
+  inspect: vi.fn<
+    (id?: string) => Promise<{ revision: string; raw: null; identity: string | null }>
+  >(async (threadId?: string) => ({
+    revision: "test",
+    raw: null,
+    identity: threadId ? "2026-01-01" : null,
+  })),
+  purge: vi.fn<() => Promise<void>>(async () => {}),
+  reclaim: vi.fn<() => Promise<void>>(async () => {}),
+}));
+vi.mock("@/host/db/nativeThreadHousekeeping", () => ({
+  managedThreadHousekeeping: () => housekeeping,
+}));
+
+vi.mock("@/host/db/asyncReads", async (original) => ({
+  ...(await original<typeof import("@/host/db/asyncReads")>()),
+  async readDatabaseAsync(operation: string, args: unknown[]) {
+    const [id, projectId] = args as [string, string | undefined];
+    if (operation === "project") return dbGetProject(id);
+    if (operation === "thread") return getThread(id);
+    if (operation === "threadContext")
+      return { thread: getThread(id), project: dbGetProject(projectId!) };
+    if (operation === "projects") return [];
+    if (operation === "experimentAuthority") return { raw: null, projects: [], threads: [] };
+    throw new Error("Unexpected read " + operation);
+  },
+}));
+
 vi.mock("@/host/db", () => ({
   dbAdmitScheduleExecution: vi.fn<(task: ScheduledTask) => void>(),
-  dbArchiveDoneThreads: vi.fn<() => string[]>(() => []),
-  dbCompareAndSetProjectNotes: vi.fn<typeof import("@/host/db").dbCompareAndSetProjectNotes>(),
   dbDeleteThread: vi.fn<(threadId: string) => void>(),
   dbGetProject: vi.fn<(id: string) => Project | null>((id) =>
     id === "fixture-home"
@@ -137,24 +175,15 @@ vi.mock("@/host/db", () => ({
         }
       : null,
   ),
-  dbGetProjectNotes: vi.fn<() => undefined>(),
   dbGetProjects: vi.fn<() => never[]>(() => []),
   dbGetState: vi.fn<() => string | null>(() => null),
   dbGetThread: vi.fn<() => Thread | null>(() => null),
-  dbGetScheduleRun: vi.fn<() => ScheduledTaskRun | null>(() => null),
   dbGetThreadRuntimeItemCursor: vi.fn<() => Promise<number>>(async () => -1),
-  dbGetThreadRuntimeItemsAfter: vi.fn<() => Promise<never[]>>(async () => []),
-  dbPatchScheduleRuntime: vi.fn<() => void>(),
   dbGetThreads: vi.fn<() => never[]>(() => []),
-  dbInsertScheduleRun: vi.fn<() => undefined>(),
-  dbInterruptScheduleRuns: vi.fn<() => undefined>(),
-  dbIsThreadPurgeEligible: vi.fn<() => boolean>(() => false),
   dbListThreadIds: vi.fn<() => string[]>(() => mocks.liveThreadIds),
-  dbReconcileProjectWorktrees: vi.fn<() => string[]>(() => []),
+  dbReconcileProjectWorktrees: vi.fn<() => Promise<string[]>>(async () => []),
   dbBeginWorktreeObservation: vi.fn<() => object>(() => ({})),
-  dbSelectPurgeCandidateThreadIds: vi.fn<() => string[]>(() => []),
   dbSetThreadsDone: vi.fn<() => number>(() => 0),
-  dbUpdateScheduleRun: vi.fn<() => undefined>(),
   dbUpsertThread: vi.fn<() => undefined>(),
   onThreadsDeleted: vi.fn<(listener: (threadIds: readonly string[]) => void) => () => void>(
     (listener) => {
@@ -231,6 +260,7 @@ vi.mock("@/host/prWatch", async (importOriginal) => {
     }) => {
       mocks.retireWatchThread = options.retireObsoleteLaunchThread;
       return {
+        prepare: async () => {},
         start: () => {},
         dispose: () => {},
         observeSupervisorEvent: () => {},
@@ -243,21 +273,25 @@ vi.mock("@/host/schedules", async (importOriginal) => {
   const actual = await importOriginal<typeof import("@/host/schedules")>();
   return {
     ScheduleRunCoordinator: actual.ScheduleRunCoordinator,
-    createDeviceScheduleService: (options: {
-      runTask(task: ScheduledTask): Promise<string>;
-      onRetryingRun?(runId: string): void;
-      onRetryWaitFinished?(runId: string, continuing: boolean): void;
-    }) => {
+    createDeviceScheduleService: (options: { runTask(task: ScheduledTask): Promise<string> }) => {
       mocks.runScheduleTask = options.runTask;
-      mocks.scheduleServiceOptions = options;
-      return { start: () => {}, dispose: () => {} };
+      return {
+        prepare: async () => {},
+        admitExecution: () => {},
+        recordRunStatus: mocks.recordRunStatus,
+        start: () => {},
+        dispose: () => {},
+      };
     },
-    ensureHomeProjectRow: () => ({
-      id: "fixture-home",
-      name: "Fixture",
-      location: { kind: "posix", path: "/synthetic" },
-      createdAt: "2026-01-01T00:00:00.000Z",
-    }),
+    ensureHomeProjectRow: (publishCreated: () => void) => {
+      publishCreated();
+      return {
+        id: "fixture-home",
+        name: "Fixture",
+        location: { kind: "posix", path: "/synthetic" },
+        createdAt: "2026-01-01T00:00:00.000Z",
+      };
+    },
   };
 });
 
@@ -320,10 +354,10 @@ it.each([true, false])(
         [gitProjectKey(ref)]: { ref, worktrees, refreshedAt: "2026-11-10T00:00:00.000Z" },
       },
     };
-    vi.mocked(dbReconcileProjectWorktrees).mockReturnValueOnce(["thread-1", "archived-sibling"]);
+    vi.mocked(dbReconcileProjectWorktrees).mockResolvedValueOnce(["thread-1", "archived-sibling"]);
     try {
       const observe = mocks.gitStateOptions?.beginWorktreeObservation?.(ref.projectId);
-      expect(observe?.(worktrees)).toBe(true);
+      expect(await observe?.(worktrees)).toBe(true);
       mocks.gitStateOptions?.onPatch?.(patch);
       expect(dbReconcileProjectWorktrees).toHaveBeenCalledWith(
         ref.projectId,
@@ -337,7 +371,7 @@ it.each([true, false])(
       expect(onGitPatch).toHaveBeenCalledExactlyOnceWith(patch);
 
       publishThreadsChanged.mockClear();
-      observe?.(worktrees);
+      await observe?.(worktrees);
       mocks.gitStateOptions?.onPatch?.({ ...patch, revision: 2 });
       expect(publishThreadsChanged).not.toHaveBeenCalled();
     } finally {
@@ -372,7 +406,7 @@ describe("headless routing durability", () => {
           references: [foreignThreadReference()],
         }),
       ).toBe(true);
-      expect(confirm).toHaveBeenCalledExactlyOnceWith("request-1", true);
+      await vi.waitFor(() => expect(confirm).toHaveBeenCalledExactlyOnceWith("request-1", true));
     } finally {
       await durable.dispose();
     }
@@ -387,7 +421,7 @@ describe("headless routing durability", () => {
       } as unknown as BackendDurableServicesOptions["supervisor"],
     });
     try {
-      expect(dbDiscardPendingCrossHostThreadReads).toHaveBeenCalledOnce();
+      expect(dbDiscardPendingCrossHostThreadReads).not.toHaveBeenCalled();
       vi.mocked(dbActivateCrossHostThreadReads).mockClear();
       vi.mocked(dbDiscardPendingCrossHostThreadReads).mockClear();
       durable.observeSupervisorEvent({
@@ -399,6 +433,7 @@ describe("headless routing durability", () => {
         references: [foreignThreadReference()],
       });
       durable.handleSupervisorReset();
+      await vi.waitFor(() => expect(confirm).toHaveBeenCalledExactlyOnceWith("request", false));
       expect(dbDiscardPendingCrossHostThreadReads).toHaveBeenCalledOnce();
       durable.observeSupervisorEvent({
         type: "cross-host-thread-grants-activated",
@@ -430,6 +465,7 @@ describe("headless routing durability", () => {
         references: [foreignThreadReference()],
       };
       durable.observeSupervisorEvent(request);
+      await vi.waitFor(() => expect(confirm).toHaveBeenCalledWith("request", true));
       durable.observeSupervisorEvent({
         type: "cross-host-thread-grants-activated",
         threadId: "receiver",
@@ -462,11 +498,9 @@ describe("headless routing durability", () => {
         confirmCrossHostThreadGrants: confirm,
       } as unknown as BackendDurableServicesOptions["supervisor"],
     });
-    const active = vi.mocked(dbHasCrossHostThreadReadGrant);
-    const pending = vi.mocked(dbHasPendingCrossHostThreadReadGrant);
+    const state = vi.mocked(dbCrossHostGrantState);
     try {
-      active.mockReturnValue(false);
-      pending.mockReturnValue(true);
+      state.mockResolvedValue("pending");
       durable.observeSupervisorEvent({
         type: "cross-host-thread-grants-requested",
         requestId: "request",
@@ -480,7 +514,8 @@ describe("headless routing durability", () => {
           waitForCrossHostThreadReadGrant(caller: string, reference: string): Promise<boolean>;
         }
       ).waitForCrossHostThreadReadGrant("receiver", foreignThreadReference());
-      active.mockReturnValue(true);
+      await vi.waitFor(() => expect(confirm).toHaveBeenCalledWith("request", true));
+      state.mockResolvedValue("active");
       durable.observeSupervisorEvent({
         type: "cross-host-thread-grants-activated",
         threadId: "receiver",
@@ -488,8 +523,7 @@ describe("headless routing durability", () => {
       });
       await expect(read).resolves.toBe(true);
     } finally {
-      active.mockReset();
-      pending.mockReset();
+      state.mockReset();
       await durable.dispose();
     }
   });
@@ -652,6 +686,7 @@ describe("BackendDurableServices host-local invalidation", () => {
         ? agentStatusesResponseSchema.parse({ fromCache: true, windows: [], wsl: [] })
         : null,
     );
+    scheduleWriter.state.ready = true;
     const durable = createDurable({
       supervisor: { call } as unknown as BackendDurableServicesOptions["supervisor"],
       getSharedSettings: () => defaultSharedSettings,
@@ -659,7 +694,7 @@ describe("BackendDurableServices host-local invalidation", () => {
       publishProjectsChanged,
     });
     const task: ScheduledTask = {
-      id: "fixture-schedule",
+      id: "11111111-1111-4111-8111-111111111111",
       name: "Fixture",
       prompt: "Synthetic task",
       agentKind: "fixture-agent",
@@ -707,7 +742,7 @@ describe("BackendDurableServices host-local invalidation", () => {
 
 describe("BackendDurableServices schedule ledger routing", () => {
   const task: ScheduledTask = {
-    id: "fixture-schedule",
+    id: "11111111-1111-4111-8111-111111111111",
     name: "Fixture",
     prompt: "Synthetic task",
     agentKind: "fixture-agent",
@@ -723,33 +758,13 @@ describe("BackendDurableServices schedule ledger routing", () => {
     createdAt: "2026-01-01T00:00:00.000Z",
     updatedAt: "2026-01-01T00:00:00.000Z",
   };
-  const run: ScheduledTaskRun = {
-    id: "fixture-run",
-    scheduleId: task.id,
-    threadId: "fixture-thread",
-    startedAt: "2026-01-01T00:00:00.000Z",
-    completedAt: "2026-01-01T00:01:00.000Z",
-    status: "failed",
-    summary: null,
-    error: "fixture failure",
-    result: {
-      outcome: "findings",
-      summary: "Fixture result",
-      severity: "warning",
-      unread: true,
-      archivedAt: null,
-      changedFiles: [],
-      stopReason: null,
-    },
-  };
-
-  it("routes run-status patches through the writer instead of Node SQLite", async () => {
-    scheduleWriter.state.ready = true;
+  it("routes run-status patches through the same schedule timer as edits", async () => {
     const call = vi.fn<(name: string, payload: unknown) => Promise<unknown>>(async (name) =>
       name === "getAgentStatuses"
         ? agentStatusesResponseSchema.parse({ fromCache: true, windows: [], wsl: [] })
         : null,
     );
+    scheduleWriter.state.ready = true;
     const durable = createDurable({
       supervisor: { call } as unknown as BackendDurableServicesOptions["supervisor"],
       getSharedSettings: () => defaultSharedSettings,
@@ -769,16 +784,12 @@ describe("BackendDurableServices schedule ledger routing", () => {
       });
 
       await vi.waitFor(() =>
-        expect(scheduleWriter.executeOp).toHaveBeenCalledWith("patch_schedule_runtime", {
-          id: task.id,
-          patch: {
-            lastStatus: "waiting-for-approval",
-            lastError: expect.any(String),
-            updatedAt: expect.any(String),
-          },
+        expect(mocks.recordRunStatus).toHaveBeenCalledWith(task.id, {
+          lastStatus: "waiting-for-approval",
+          lastError: expect.any(String),
+          updatedAt: expect.any(String),
         }),
       );
-      expect(dbPatchScheduleRuntime).not.toHaveBeenCalled();
 
       durable.observeSupervisorEvent({
         type: "thread-state",
@@ -793,42 +804,17 @@ describe("BackendDurableServices schedule ledger routing", () => {
     }
   });
 
-  it("routes retry bookkeeping through the writer with a SQLite fallback", async () => {
-    vi.mocked(dbGetScheduleRun)
-      .mockReturnValueOnce(run)
-      .mockReturnValueOnce(run)
-      .mockReturnValueOnce(run);
+  it("never replays a rejected native insert through SQLite", async () => {
     scheduleWriter.state.ready = true;
     const durable = createDurable();
     try {
-      mocks.scheduleServiceOptions!.onRetryingRun!(run.id);
-      expect(dbUpdateScheduleRun).not.toHaveBeenCalled();
-      expect(scheduleWriter.executeOp).toHaveBeenCalledWith("update_schedule_run", {
-        id: run.id,
-        patch: {
-          result: expect.objectContaining({
-            unread: false,
-            archivedAt: null,
-            stopReason: "retry-pending",
-          }),
-        },
-      });
-
-      mocks.scheduleServiceOptions!.onRetryWaitFinished!(run.id, true);
-      expect(scheduleWriter.executeOp).toHaveBeenCalledWith("update_schedule_run", {
-        id: run.id,
-        patch: {
-          result: expect.objectContaining({
-            unread: false,
-            archivedAt: expect.any(String),
-            stopReason: "retry-attempt",
-          }),
-        },
-      });
-
-      scheduleWriter.state.ready = false;
-      mocks.scheduleServiceOptions!.onRetryingRun!(run.id);
-      expect(dbUpdateScheduleRun).toHaveBeenCalledTimes(1);
+      scheduleWriter.executeOp.mockRejectedValueOnce(new Error("ledger full"));
+      const call = mocks.runScheduleTask!(task);
+      await expect(call).rejects.toThrow("Unable to persist scheduled run");
+      expect(scheduleWriter.executeOp).toHaveBeenCalledWith(
+        "insert_schedule_run",
+        expect.objectContaining({ run: expect.objectContaining({ scheduleId: task.id }) }),
+      );
     } finally {
       await durable.dispose();
     }
@@ -841,7 +827,7 @@ describe("BackendDurableServices forge activity", () => {
     try {
       const onForgeActivity = vi.fn<(event: RemoteForgeActivityEvent) => void>();
       const durable = createDurable({ onForgeActivity });
-      vi.mocked(dbGetThread).mockReturnValue({
+      vi.mocked(getThread).mockReturnValue({
         id: "fixture-thread",
         projectId: "fixture-project",
         worktreePath: "/fixture/wt",
@@ -880,7 +866,7 @@ describe("BackendDurableServices forge activity", () => {
       });
     } finally {
       vi.useRealTimers();
-      vi.mocked(dbGetThread).mockReturnValue(null);
+      vi.mocked(getThread).mockReturnValue(null);
     }
   });
 });
@@ -891,7 +877,7 @@ describe("BackendDurableServices post-turn git refresh", () => {
     mocks.refreshAfterTurn.mockClear();
     try {
       const durable = createDurable();
-      vi.mocked(dbGetThread).mockReturnValue({
+      vi.mocked(getThread).mockReturnValue({
         id: "fixture-thread",
         projectId: "fixture-project",
         worktreePath: "/fixture/wt",
@@ -918,7 +904,7 @@ describe("BackendDurableServices post-turn git refresh", () => {
       await durable.dispose();
     } finally {
       vi.useRealTimers();
-      vi.mocked(dbGetThread).mockReturnValue(null);
+      vi.mocked(getThread).mockReturnValue(null);
     }
   });
 
@@ -927,7 +913,7 @@ describe("BackendDurableServices post-turn git refresh", () => {
     mocks.refreshAfterTurn.mockClear();
     try {
       const durable = createDurable();
-      vi.mocked(dbGetThread).mockReturnValue({
+      vi.mocked(getThread).mockReturnValue({
         id: "fixture-thread",
         projectId: "fixture-project",
       } as unknown as Thread);
@@ -947,7 +933,7 @@ describe("BackendDurableServices post-turn git refresh", () => {
       expect(mocks.refreshAfterTurn).not.toHaveBeenCalled();
     } finally {
       vi.useRealTimers();
-      vi.mocked(dbGetThread).mockReturnValue(null);
+      vi.mocked(getThread).mockReturnValue(null);
     }
   });
 
@@ -999,7 +985,7 @@ describe("BackendDurableServices post-turn git refresh", () => {
 
 describe("BackendDurableServices thread housekeeping", () => {
   it("runs exactly one host-policy sweep when background services start", async () => {
-    vi.mocked(dbSelectPurgeCandidateThreadIds).mockReturnValue([]);
+    housekeeping.candidates.mockResolvedValue([]);
     const durable = createDurable({
       supervisor: {
         call: vi.fn<(name: string, payload: unknown) => Promise<null>>(async () => null),
@@ -1010,16 +996,15 @@ describe("BackendDurableServices thread housekeeping", () => {
     try {
       durable.startBackgroundServices();
       durable.startBackgroundServices();
-      await vi.waitFor(() => expect(dbArchiveDoneThreads).toHaveBeenCalledTimes(1));
-      expect(dbSelectPurgeCandidateThreadIds).toHaveBeenCalledTimes(1);
+      await vi.waitFor(() => expect(housekeeping.archive).toHaveBeenCalledTimes(1));
+      expect(housekeeping.candidates).toHaveBeenCalledTimes(1);
     } finally {
       await durable.dispose();
     }
   });
 
   it("purges through the confirmed close, custody delete, and bounded publication", async () => {
-    vi.mocked(dbSelectPurgeCandidateThreadIds).mockReturnValue(["t-old"]);
-    vi.mocked(dbIsThreadPurgeEligible).mockReturnValue(true);
+    housekeeping.candidates.mockResolvedValue(["t-old"]);
     const call = vi.fn<(name: string, payload: unknown) => Promise<unknown>>(async (name) =>
       name === "closeThreadConfirmed" ? { confirmed: true } : null,
     );
@@ -1037,7 +1022,14 @@ describe("BackendDurableServices thread housekeeping", () => {
     });
     try {
       durable.startThreadHousekeeping();
-      await vi.waitFor(() => expect(dbDeleteThread).toHaveBeenCalledWith("t-old"));
+      await vi.waitFor(() =>
+        expect(housekeeping.purge).toHaveBeenCalledWith(
+          "t-old",
+          expect.any(String),
+          "test",
+          "2026-01-01",
+        ),
+      );
       expect(runThreadMutation).toHaveBeenCalledWith("t-old", expect.any(Function));
       expect(call).toHaveBeenCalledWith(
         "closeThreadConfirmed",
@@ -1053,8 +1045,7 @@ describe("BackendDurableServices thread housekeeping", () => {
   });
 
   it("purges with no supervisor running and never starts one (H2)", async () => {
-    vi.mocked(dbSelectPurgeCandidateThreadIds).mockReturnValue(["t-cold"]);
-    vi.mocked(dbIsThreadPurgeEligible).mockReturnValue(true);
+    housekeeping.candidates.mockResolvedValue(["t-cold"]);
     const call = vi.fn<() => Promise<never>>(async () => {
       throw new SupervisorUnavailableError();
     });
@@ -1069,7 +1060,14 @@ describe("BackendDurableServices thread housekeeping", () => {
     });
     try {
       durable.startThreadHousekeeping();
-      await vi.waitFor(() => expect(dbDeleteThread).toHaveBeenCalledWith("t-cold"));
+      await vi.waitFor(() =>
+        expect(housekeeping.purge).toHaveBeenCalledWith(
+          "t-cold",
+          expect.any(String),
+          "test",
+          "2026-01-01",
+        ),
+      );
       expect(call).toHaveBeenCalledWith(
         "closeThreadConfirmed",
         { threadId: "t-cold" },
@@ -1084,8 +1082,7 @@ describe("BackendDurableServices thread housekeeping", () => {
   });
 
   it("skips purge when a disconnected child or transition cannot prove absence (H2)", async () => {
-    vi.mocked(dbSelectPurgeCandidateThreadIds).mockReturnValue(["t-transition"]);
-    vi.mocked(dbIsThreadPurgeEligible).mockReturnValue(true);
+    housekeeping.candidates.mockResolvedValue(["t-transition"]);
     const publishThreadsChanged = vi.fn<(threadIds: readonly string[]) => void>();
     const reportError = vi.fn<(error: unknown) => void>();
     const durable = createDurable({
@@ -1103,7 +1100,7 @@ describe("BackendDurableServices thread housekeeping", () => {
     try {
       durable.startThreadHousekeeping();
       await vi.waitFor(() => expect(reportError).toHaveBeenCalled());
-      expect(dbDeleteThread).not.toHaveBeenCalled();
+      expect(housekeeping.purge).not.toHaveBeenCalled();
       expect(publishThreadsChanged).not.toHaveBeenCalled();
     } finally {
       await durable.dispose();
@@ -1111,8 +1108,7 @@ describe("BackendDurableServices thread housekeeping", () => {
   });
 
   it("cancels and joins a held retirement before disposal resolves, with no later DB touch (H4)", async () => {
-    vi.mocked(dbSelectPurgeCandidateThreadIds).mockReturnValue(["t-held"]);
-    vi.mocked(dbIsThreadPurgeEligible).mockReturnValue(true);
+    housekeeping.candidates.mockResolvedValue(["t-held"]);
     const entered = Promise.withResolvers<void>();
     const held = Promise.withResolvers<{ confirmed: boolean }>();
     const call = vi.fn<(name: string, payload: unknown) => Promise<unknown>>(async () => {
@@ -1120,7 +1116,7 @@ describe("BackendDurableServices thread housekeeping", () => {
       return held.promise;
     });
     const publishThreadsChanged = vi.fn<(threadIds: readonly string[]) => void>();
-    const eligibleCallsBeforeDispose = vi.mocked(dbIsThreadPurgeEligible).mock.calls.length;
+    const eligibleCallsBeforeDispose = housekeeping.inspect.mock.calls.length;
     const durable = createDurable({
       supervisor: {
         call,
@@ -1132,8 +1128,8 @@ describe("BackendDurableServices thread housekeeping", () => {
     });
     durable.startThreadHousekeeping();
     await entered.promise;
-    const deletesBefore = vi.mocked(dbDeleteThread).mock.calls.length;
-    const readsWhileHeld = vi.mocked(dbIsThreadPurgeEligible).mock.calls.length;
+    const deletesBefore = housekeeping.purge.mock.calls.length;
+    const readsWhileHeld = housekeeping.inspect.mock.calls.length;
 
     let disposed = false;
     const disposal = durable.dispose().then(() => {
@@ -1147,12 +1143,10 @@ describe("BackendDurableServices thread housekeeping", () => {
     await disposal;
     expect(disposed).toBe(true);
     // Cancellation won after the await: no eligibility re-read, no delete, no publication.
-    expect(vi.mocked(dbIsThreadPurgeEligible).mock.calls.length).toBe(readsWhileHeld);
-    expect(vi.mocked(dbDeleteThread).mock.calls.length).toBe(deletesBefore);
+    expect(housekeeping.inspect.mock.calls.length).toBe(readsWhileHeld);
+    expect(housekeeping.purge.mock.calls.length).toBe(deletesBefore);
     expect(publishThreadsChanged).not.toHaveBeenCalled();
-    expect(vi.mocked(dbIsThreadPurgeEligible).mock.calls.length).toBeGreaterThan(
-      eligibleCallsBeforeDispose,
-    );
+    expect(housekeeping.inspect.mock.calls.length).toBeGreaterThan(eligibleCallsBeforeDispose);
   });
 });
 
@@ -1167,12 +1161,13 @@ describe("BackendDurableServices startIngress", () => {
       }
       return Promise.resolve({});
     });
+    scheduleWriter.state.ready = true;
     const durable = createDurable({
       supervisor: { call } as unknown as BackendDurableServicesOptions["supervisor"],
       getSharedSettings: () => defaultSharedSettings,
     });
     const task: ScheduledTask = {
-      id: "fixture-schedule",
+      id: "11111111-1111-4111-8111-111111111111",
       name: "Fixture",
       prompt: "Synthetic task",
       agentKind: "fixture-agent",

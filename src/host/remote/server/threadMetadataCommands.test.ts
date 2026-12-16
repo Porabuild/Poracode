@@ -1,12 +1,9 @@
 // @vitest-environment node
 
+import { applyThreadMetadataCommand } from "./threadMetadataCommands.testFixtures";
 import { describe, expect, it } from "vitest";
 import type { Thread } from "@/shared/contracts";
-import {
-  applyThreadMetadataCommand,
-  threadMetadataClosesSession,
-  type ThreadMetadataCommand,
-} from "./threadMetadataCommands";
+import { threadMetadataClosesSession, type ThreadMetadataCommand } from "./threadMetadataCommands";
 
 const NOW = "2026-09-20T12:00:00.000Z";
 

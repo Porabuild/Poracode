@@ -14,7 +14,14 @@ containment crate that phase produced). The binding contract lines:
 - "WSL x64 and arm64 — select the Linux binary for the distro architecture
   and qualify each distro path separately from Windows."
 
-## Inventory summary (evidence in tree)
+## Native helper cutover
+
+The supervisor stages static Linux helpers for the distro architecture.
+Filesystem requests use wslfs. Commands and watches use the private stdio
+protocols of wslexec. The wslexec HTTP bridge handles hook ingress and
+browser MCP proxying only.
+
+## Original inventory before cutover
 
 **The bridge.** `src/supervisor/wsl/bridge/bridge.mjs` (~53kB) is a Node
 service staged into `<home>/.poracode/` inside each distro and spawned

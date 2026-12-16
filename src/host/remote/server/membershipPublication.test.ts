@@ -5,7 +5,7 @@ import {
   RemoteAccessServer,
   type RemoteAccessServerInfo,
   type RemoteAccessServerOptions,
-} from "../RemoteAccessServer";
+} from "../RemoteAccessServer.testFixtures";
 import {
   batchThreadIdsForMembershipEvents,
   THREADS_CHANGED_EVENT_TARGET_BYTES,

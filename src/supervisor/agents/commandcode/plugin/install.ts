@@ -5,12 +5,9 @@ import { fileURLToPath } from "node:url";
 import type { AgentEnvContext } from "../../base";
 import { getCachedWslHomeDirectory } from "../../base";
 import {
-  FORWARD_RUNTIME_FILE,
+  HOOK_SPEC_FILE,
   buildNativeHookBinaryCommandHeads,
-  buildNativeHookCmdShellCommand,
   buildWslHookBinaryCommandHead,
-  buildWslHookCommandHead,
-  copyForwardRuntimeFile,
   copyPluginAssetsIfStale,
   createPluginSourceResolver,
   ctxCacheKey,
@@ -31,7 +28,6 @@ import {
   writeWslTextFile,
   verifyStagedPluginAt,
   writeHooksJsonFile,
-  writeNativeHookWrapper,
   type PluginManifest,
   type PluginVerificationTarget,
   type StagedPluginIo,
@@ -54,7 +50,7 @@ import {
  */
 
 export interface CommandCodePluginPaths {
-  /** Plugin staging dir holding `forward.mjs`, the runtime sibling, and the wrapper. */
+  /** Plugin staging directory containing the native forwarder and spec. */
   pluginDir: string;
   /** The user `~/.commandcode/settings.json` we merge managed hooks into. */
   globalSettingsPath: string;
@@ -201,15 +197,6 @@ export function removeCommandCodeHooks(existingParsed: unknown): Record<string, 
 
 export interface InstallCommandCodePluginOptions {
   /**
-   * Absolute path to the Node binary the staged hook command should use.
-   *
-   * - **WSL contexts:** required. Comes from `resolveNodeForDistro`.
-   * - **Native contexts:** optional. When provided (preferred), the wrapper
-   *   exec's the bare Node binary directly; otherwise it falls back to
-   *   `ELECTRON_RUN_AS_NODE=1` against the bundled Electron binary.
-   */
-  resolvedNodePath?: string | undefined;
-  /**
    * Override `~/.commandcode` (or the WSL distro equivalent) when writing the
    * merged `settings.json`. Tests pass a temp dir to avoid touching the user's
    * real config; production calls leave this undefined.
@@ -238,27 +225,20 @@ export async function installCommandCodePlugin(
   }
 
   if (isWslPluginContext(ctx)) {
-    if (!options?.resolvedNodePath) {
-      return {
-        ok: false,
-        reason:
-          "WSL Command Code plugin install requires a resolved node path; the adapter must call resolveNodeForDistro before installing.",
-      };
-    }
     return installCommandCodePluginWsl(
       ctx.wslDistro,
       sourceDir,
       manifest,
-      options.resolvedNodePath,
-      options.globalCommandCodeDirOverride,
+      options?.globalCommandCodeDirOverride,
     );
   }
 
   const pluginDir = getNativePluginBaseDir("commandcode", ctx?.baseDir);
   mkdirSync(pluginDir, { recursive: true });
   copyPluginAssetsIfStale(sourceDir, pluginDir);
-  copyForwardRuntimeFile(pluginDir);
   const hookBinaryPath = stageNativeHookBinary(pluginDir);
+  if (!hookBinaryPath)
+    return { ok: false, reason: "Could not stage the native poracode-hook executable." };
 
   const globalDir = options?.globalCommandCodeDirOverride ?? nativeGlobalCommandCodeDir();
   const settingsPath = join(globalDir, "settings.json");
@@ -270,13 +250,7 @@ export async function installCommandCodePlugin(
     };
   }
 
-  const commandHead = hookBinaryPath
-    ? buildNativeHookBinaryCommandHeads(hookBinaryPath).command
-    : buildNativeHookCmdShellCommand(
-        writeNativeHookWrapper(pluginDir, {
-          ...(options?.resolvedNodePath ? { nodePath: options.resolvedNodePath } : {}),
-        }),
-      );
+  const commandHead = buildNativeHookBinaryCommandHeads(hookBinaryPath).command;
 
   try {
     writeHooksJsonFile(settingsPath, mergeCommandCodeSettings(existing, commandHead));
@@ -304,17 +278,13 @@ async function installCommandCodePluginWsl(
   distro: string,
   sourceDir: string,
   manifest: PluginManifest,
-  resolvedNodePath: string,
   globalCommandCodeDirOverride: string | undefined,
 ): Promise<
   { ok: true; paths: CommandCodePluginPaths; version: string } | { ok: false; reason: string }
 > {
-  const staged = await stagePluginAssetsToWsl(distro, sourceDir, "commandcode", {
-    includeForwardRuntime: true,
-  });
+  const staged = await stagePluginAssetsToWsl(distro, sourceDir, "commandcode");
   if (!staged.ok) return staged;
 
-  const linuxForward = `${staged.linuxPluginDir}/forward.mjs`;
   const linuxSettingsPath = globalCommandCodeDirOverride
     ? `${globalCommandCodeDirOverride}/settings.json`
     : `${staged.deploy.home}/.commandcode/settings.json`;
@@ -329,9 +299,9 @@ async function installCommandCodePluginWsl(
   }
 
   const linuxHookBinary = await stageWslHookBinary(distro, "commandcode", staged.linuxPluginDir);
-  const commandHead = linuxHookBinary
-    ? buildWslHookBinaryCommandHead(linuxHookBinary)
-    : buildWslHookCommandHead(resolvedNodePath, linuxForward);
+  if (!linuxHookBinary)
+    return { ok: false, reason: "Could not stage the native poracode-hook executable in WSL." };
+  const commandHead = buildWslHookBinaryCommandHead(linuxHookBinary);
 
   try {
     const merged = mergeCommandCodeSettings(existing, commandHead);
@@ -422,7 +392,7 @@ async function settingsJsonHasPoracodeEntry(
   }
 }
 
-const COMMANDCODE_VERIFY_ASSETS = ["plugin.json", "forward.mjs", FORWARD_RUNTIME_FILE] as const;
+const COMMANDCODE_VERIFY_ASSETS = ["plugin.json", HOOK_SPEC_FILE] as const;
 
 function verifyCommandCodeInstallAt(
   readableDir: string,

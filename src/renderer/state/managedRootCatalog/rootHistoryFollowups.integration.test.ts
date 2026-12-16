@@ -2,10 +2,8 @@ import "fake-indexeddb/auto";
 import { getSqlite } from "@/host/db/connection";
 import { cachedThreadHistorySchema } from "@/shared/remote/historyReadSchemas";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
-import {
-  dbReplaceThreadRuntimeItems,
-  dbGetThreadRuntimeItemCommitted,
-} from "@/host/db/runtimeItems";
+import { dbReplaceThreadRuntimeItems } from "@/host/db/runtimeItems";
+import { dbGetThreadRuntimeItemCommitted } from "@/host/db/runtimeReferenceReads.testFixtures";
 import { readManagedLoopbackActivation } from "@/renderer/hostTransport/loopbackHttpWsTransport";
 import { cacheRecentHistory, readRecentHistory } from "@/renderer/browser/recentHistoryCache";
 import { getManagedParentAuthorityState } from "../remoteServers/managedLoopbackOwner";
@@ -20,7 +18,10 @@ import { useAppStore } from "../appStore";
 import { readHostThreadHistory } from "../hostThreadHistory";
 import { beginHistorySnapshotRead, readHistoryResume } from "../historyResumeRegistry";
 import { installHistoryResume } from "../historyResumeInstall";
-import { dbDeleteThread } from "@/host/db/projectsThreads";
+import { dbDeleteThread } from "@/host/db/threadWrites.testFixtures";
+import { getAsyncDatabaseWrites } from "@/host/db/asyncWrites";
+import * as projectsThreads from "@/host/db/projectsThreads";
+import { dbGetThread as fixtureDbGetThread } from "@/host/db/projectsThreads.testFixtures";
 import { createSupervisorEventReducer } from "../remote/reducers/supervisorEventReducer";
 import { acquireHistoryItemDetails } from "../historyItemDetails";
 import { toRuntimeChatItem } from "../slices/runtimeEventSlice";
@@ -44,7 +45,16 @@ import {
   teardownManagedRootFixture,
 } from "./managedRootFixture";
 
-beforeEach(setupManagedRootFixture);
+beforeEach(async () => {
+  await setupManagedRootFixture();
+  const nativeDbGetThread = projectsThreads.dbGetThread;
+  vi.spyOn(projectsThreads, "dbGetThread").mockImplementation(
+    (threadId: string, view: "activity") =>
+      getAsyncDatabaseWrites()?.required
+        ? nativeDbGetThread(threadId, view)
+        : fixtureDbGetThread(threadId, view),
+  );
+});
 
 /** The managed host's bounded tail for one thread, read through the shared host history read. */
 async function readBoundedPage(threadId: string) {

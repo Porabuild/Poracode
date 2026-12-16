@@ -1,3 +1,4 @@
+import { projectEditsForTest } from "@/host/remote/server/threadMetadataCommands.testFixtures";
 import { z } from "zod";
 import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -444,7 +445,9 @@ function context(
   const applyProjectCommand = vi.fn<
     (command: RemoteProjectCommand) => Promise<RemoteProjectCommandResult>
   >(async () => ({ projects: options.projects ?? [] }));
-  const updateProject = vi.fn<(project: Project) => void>();
+  const updateProject = vi
+    .fn<(project: Project, previous: Project) => Promise<void>>()
+    .mockResolvedValue(undefined);
   let settingsValue = options.settings ?? defaultSharedSettings;
   const settingsWrite = vi.fn<(next: SharedSettings) => void>((next) => {
     settingsValue = next;
@@ -453,6 +456,12 @@ function context(
     identity: { threadId: thread.id, title: "Schedule this" },
     scheduleService: service,
     getThread: (id) => threads.find((entry) => entry.id === id) ?? null,
+    async readThread(id: string) {
+      return this.getThread(id) as import("@/shared/contracts").Thread | null;
+    },
+    async readThreads() {
+      return this.getThreads() as import("@/shared/contracts").Thread[];
+    },
     getThreads: () => threads,
     isExperimentGroup: (id) =>
       readPersistedExperiments(() => options.persistedExperimentState ?? null).some(
@@ -493,7 +502,7 @@ function context(
     supervisor,
     createThread,
     emitRemoteThreadCommand,
-    updateThreadRow,
+    commitThreadEdits: projectEditsForTest(updateThreadRow),
     openThreadInUi,
     notifyUser,
     checkForUpdate,
@@ -1630,6 +1639,7 @@ describe("Poracode app control tools — projects", () => {
     await dispatchTool("update_project", { projectId: "p1", name: "Renamed" }, ctx);
     expect(updateProject).toHaveBeenCalledWith(
       expect.objectContaining({ id: "p1", name: "Renamed" }),
+      projects[0],
     );
   });
 
@@ -1658,6 +1668,7 @@ describe("Poracode app control tools — projects", () => {
     expect(result.project.pluginOverrides).toEqual({ sentry: true });
     expect(updateProject).toHaveBeenCalledWith(
       expect.objectContaining({ id: "p1", pluginOverrides: { sentry: true } }),
+      pluginProjects[0],
     );
 
     await dispatchTool("update_project", { projectId: "p1", plugins: { linear: null } }, ctx);
@@ -4923,6 +4934,7 @@ describe("Poracode app control tools — management", () => {
       expect.objectContaining({
         mcpServers: [expect.objectContaining({ name: "calendar", transport: candidate.transport })],
       }),
+      project,
     );
     expect(settingsWrite).not.toHaveBeenCalled();
   });

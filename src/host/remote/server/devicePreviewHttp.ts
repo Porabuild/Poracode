@@ -1,4 +1,7 @@
 import { z } from "zod";
+import { NativeLoopbackPool } from "./nativeLoopbackPool";
+import { LoopbackWireReader, writeLoopbackFrame, writeLoopbackRequest } from "./loopbackWire";
+import { parseResponseHead } from "./loopbackProxy";
 import {
   DEVICE_PREVIEW_MAX_BUFFER_BYTES,
   DEVICE_PREVIEW_MAX_PACKET_BYTES,
@@ -58,21 +61,63 @@ async function hubResponse(
   signal: AbortSignal,
 ): Promise<Response> {
   preview.assert();
+  // DeviceHubRuntime only publishes a literal IPv4 loopback origin. Never
+  // redirect the helper bearer, resolve DNS, or retry on another interface.
+  const { origin, token } = preview.hub;
+  const match = /^http:\/\/127\.0\.0\.1:([1-9]\d{0,4})$/u.exec(origin);
+  if (!match || Number(match[1]) > 65535 || !/^[A-Za-z0-9_-]{1,256}$/u.test(token))
+    throw unavailable();
+  const channel = new NativeLoopbackPool({ maxSockets: 1, keepAlive: false });
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), 30_000);
+  const lifetime = AbortSignal.any([preview.signal, signal, controller.signal]);
+  const release = () => {
+    lifetime.removeEventListener("abort", release);
+    channel.destroy();
+  };
+  lifetime.addEventListener("abort", release, { once: true });
   try {
-    const response = await fetch(`${preview.hub.origin}${path}`, {
-      headers: { authorization: `Bearer ${preview.hub.token}` },
-      signal: AbortSignal.any([preview.signal, signal, controller.signal]),
-      redirect: "error",
+    const socket = await channel.open(lifetime);
+    const reader = new LoopbackWireReader(socket);
+    await writeLoopbackRequest(socket, {
+      method: "GET",
+      path,
+      headers: { host: [origin.slice("http://".length)], authorization: ["Bearer " + token] },
+      hosts: ["127.0.0.1"],
+      port: Number(match[1]),
+      upgrade: false,
     });
+    await writeLoopbackFrame(socket, Buffer.alloc(0));
+    const bytes = await reader.readHeader();
+    const head = bytes && parseResponseHead(bytes);
+    lifetime.throwIfAborted();
     preview.assert();
-    if (!response.ok) {
-      await response.body?.cancel();
+    if (!head || head.host !== "127.0.0.1" || head.status < 200 || head.status >= 300)
       throw unavailable();
-    }
-    return response;
+    // Pull one bounded native frame at a time. A stalled video consumer
+    // propagates backpressure through the private pipe to the helper.
+    return new Response(
+      new ReadableStream<Uint8Array>({
+        async pull(stream) {
+          try {
+            const frame = await reader.readFrame();
+            lifetime.throwIfAborted();
+            preview.assert();
+            if (frame) stream.enqueue(frame);
+            else {
+              release();
+              stream.close();
+            }
+          } catch (error) {
+            release();
+            throw error;
+          }
+        },
+        cancel: release,
+      }),
+    );
   } catch (error) {
+    release();
     preview.assert();
     signal.throwIfAborted();
     if (error instanceof DeviceWorkspaceError) throw error;

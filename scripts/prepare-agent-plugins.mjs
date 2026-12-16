@@ -1,8 +1,7 @@
 /**
  * Stages agent CLI hook plugin assets that must exist as real files on disk
  * (i.e. outside the electron asar, reachable by the agent's own child
- * processes). Mirrors the `prepare-wsl-helpers` pattern used for `bridge.mjs`
- * + `watcher.node`.
+ * processes).
  *
  * In dev the supervisor resolves plugin assets directly from `src/…/plugin/`
  * via a path relative to `dist/main/supervisor.cjs`. In packaged builds the
@@ -13,14 +12,8 @@
  *
  * Provider assets are discovered from
  * `src/supervisor/agents/<kind>/plugin/`: a directory participates when it
- * contains `plugin.json`, and must contain the supported runtime asset
- * (`forward.mjs`). This keeps packaging registration beside the provider
- * instead of duplicating a list in this script.
- *
- * Plus a shared forwarder runtime under `_runtime/poracode-hook-runtime.mjs`
- * that's deployed next to each `forward.mjs` at install time. Single source
- * of truth for the manifest read / postWithRetry / envelope plumbing across
- * all forwarder providers.
+ * contains a manifest and a native hook spec. Only those two data files
+ * ship with each provider. The Rust helper ships with platform binaries.
  *
  * The script is idempotent: each asset is compared byte-for-byte before it is
  * copied, so repeated dev starts avoid writes without leaving stale content.
@@ -31,14 +24,8 @@ import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "nod
 import { fileURLToPath } from "node:url";
 import { writeFileAtomic } from "../src/shared/atomicFile.ts";
 import { readBoundedRuntimeFileSync } from "../src/shared/readBoundedRuntimeFile.ts";
-import {
-  discoverAgentPluginSources,
-  resolveSharedForwardRuntime,
-} from "../src/shared/agentPluginAssetSources.ts";
-export {
-  discoverAgentPluginSources,
-  resolveSharedForwardRuntime,
-} from "../src/shared/agentPluginAssetSources.ts";
+import { discoverAgentPluginSources } from "../src/shared/agentPluginAssetSources.ts";
+export { discoverAgentPluginSources } from "../src/shared/agentPluginAssetSources.ts";
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const repoRoot = join(__dirname, "..");
@@ -95,14 +82,11 @@ export function stageAgentPlugins({ sourceAgentsDir, destinationBase }) {
   };
   if (existsSync(destinationBase)) inspectStage(destinationBase);
   const plugins = discoverAgentPluginSources(sourceAgentsDir);
-  const sharedRuntime = resolveSharedForwardRuntime(sourceAgentsDir);
   for (const plugin of plugins) {
     stagePlugin(plugin, destinationBase);
   }
-  stageSharedRuntime(sharedRuntime, destinationBase);
   const expected = new Set([
     ...plugins.flatMap((plugin) => plugin.assets.map((asset) => join(plugin.kind, asset))),
-    sharedRuntime.destRel,
   ]);
   // This destination is app-owned build output, never an installed user plugin
   // directory. Retained removed packages would fail the new resource declaration.
@@ -132,12 +116,6 @@ function stagePlugin({ kind, assets, srcDir }, destinationBase) {
 
     copyIfChanged(src, dest, `${kind}/${asset}`);
   }
-}
-
-function stageSharedRuntime(sharedRuntime, destinationBase) {
-  const dest = join(destinationBase, sharedRuntime.destRel);
-  mkdirSync(dirname(dest), { recursive: true });
-  copyIfChanged(sharedRuntime.src, dest, "_runtime");
 }
 
 function copyIfChanged(src, dest, label) {

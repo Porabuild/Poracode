@@ -8,8 +8,7 @@
  * the eventual handoff share one implementation instead of a copy.
  */
 import { existsSync } from "node:fs";
-import { getSqlite } from "@/host/db/connection";
-import { closeAsyncDatabaseReads } from "@/host/db/asyncReads";
+import { getProfileConnection } from "@/host/db/profileConnection";
 import { closeAsyncDatabaseWrites, getAsyncDatabaseWrites } from "@/host/db/asyncWrites";
 import {
   getRuntimePersistenceShutdownReport,
@@ -112,7 +111,7 @@ function databaseSidecars(databasePath: string): string[] {
 
 function assertDatabaseClosed(): void {
   try {
-    getSqlite();
+    getProfileConnection();
   } catch {
     return;
   }
@@ -163,7 +162,7 @@ export class WriterQuiesceController {
     runtimePersistenceController.finalizeDurableGapClose();
 
     await (this.port.closeAsyncWriters ?? closeAsyncDatabaseWrites)();
-    await (this.port.closeAsyncReaders ?? closeAsyncDatabaseReads)();
+    await this.port.closeAsyncReaders?.();
     if (getAsyncDatabaseWrites() !== null) {
       throw new WriterQuiesceRefusedError(
         "Refusing quiesce: the async database writer is still ready.",

@@ -1,4 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
+import { NativeCommandError, runNativeCommand } from "@/shared/native/runNativeCommand";
 import type { ComputerUseLockedUseStatus } from "@/shared/contracts/computerUse";
 import {
   LOCKED_USE_PLUGIN_BUNDLE_PATH,
@@ -7,11 +8,51 @@ import {
   resolveLockedComputerUseResourcesDir,
 } from "./constants";
 import {
+  defaultCommandRunner,
   LockedComputerUseService,
   type CommandResult,
   type CommandRunner,
   type LockedComputerUseFileSystem,
 } from "./LockedComputerUseService";
+
+vi.mock("@/shared/native/runNativeCommand", async (original) => ({
+  ...(await original<typeof import("@/shared/native/runNativeCommand")>()),
+  runNativeCommand: vi.fn<typeof runNativeCommand>(),
+}));
+
+describe("defaultCommandRunner", () => {
+  it("runs noninteractive installer commands through the native owner with matching bounds", async () => {
+    vi.mocked(runNativeCommand).mockResolvedValue({ stdout: "ok", stderr: "" });
+
+    await expect(
+      defaultCommandRunner(INSTALLER, ["status"], { timeoutMs: 5_000 }),
+    ).resolves.toEqual({ code: 0, stdout: "ok", stderr: "" });
+    expect(runNativeCommand).toHaveBeenCalledWith(INSTALLER, ["status"], {
+      timeout: 5_000,
+      maxBuffer: 1024 * 1024,
+    });
+  });
+
+  it("preserves command exit details and converts launch failures to the old result shape", async () => {
+    vi.mocked(runNativeCommand).mockRejectedValueOnce(new NativeCommandError(7, "out", "err"));
+    await expect(
+      defaultCommandRunner(INSTALLER, ["status"], { timeoutMs: 5_000 }),
+    ).resolves.toEqual({
+      code: 7,
+      stdout: "out",
+      stderr: "err",
+    });
+
+    vi.mocked(runNativeCommand).mockRejectedValueOnce(new Error("launch failed"));
+    await expect(
+      defaultCommandRunner(INSTALLER, ["status"], { timeoutMs: 5_000 }),
+    ).resolves.toEqual({
+      code: null,
+      stdout: "",
+      stderr: "launch failed",
+    });
+  });
+});
 
 function rulePlist(entries: string[], kOfN?: number): string {
   return `<?xml version="1.0" encoding="UTF-8"?>

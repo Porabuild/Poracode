@@ -95,6 +95,8 @@ export async function stageHostImport(
     readonly promoteProfileNamespaceSource?: true;
     readonly onSizePreflight?: (bytes: number) => void;
     readonly onCopyProgress?: (copiedBytes: number, totalBytes: number) => void;
+    /** SQLite backup progress, measured in pages; also probes the owner lease. */
+    readonly onDatabaseBackupProgress?: (completedPages: number, totalPages: number) => void;
   },
   signal?: AbortSignal,
 ): Promise<HostImportReceipt> {
@@ -137,7 +139,7 @@ export async function stageHostImport(
   assertDistinctHostImportSource(lease.paths, source, {
     ...(promotingOwnNamespace ? { promoteProfileNamespaceSource: true } : {}),
   });
-  const database = OfflineImportDatabase.open(source);
+  const database = await OfflineImportDatabase.open(source, assertOperationActive);
   let staging: string | undefined;
   try {
     staging = await mkdtemp(`${lease.paths.dataRoot}.import-`);
@@ -176,7 +178,11 @@ export async function stageHostImport(
         : keyFiles[0]?.path === "secret-key.headless"
           ? "headless-file-unverified"
           : "unknown";
-    await database.copyTo(join(staging, "state.sqlite"), assertOperationActive);
+    await database.copyTo(
+      join(staging, "state.sqlite"),
+      assertOperationActive,
+      request.onDatabaseBackupProgress,
+    );
     const hasExecutionCustody = await database.copyExecutionCustodyTo(
       join(staging, EXECUTION_CUSTODY_DATABASE_FILE),
       assertOperationActive,
@@ -184,7 +190,7 @@ export async function stageHostImport(
     await copyImportFiles(source, staging, before, inventoryOptions);
     const after = await inventoryImportFiles(source, inventoryOptions);
     const identityAfter = lstatSync(source);
-    database.assertExecutionCustodyUnchanged(source);
+    await database.assertExecutionCustodyUnchanged(source, assertOperationActive);
     if (
       before.sha256 !== after.sha256 ||
       sourceIdentity.dev !== identityAfter.dev ||
@@ -240,7 +246,7 @@ export async function stageHostImport(
     await rename(staging, lease.paths.dataRoot);
     return receipt;
   } finally {
-    database.close();
+    await database.close();
     // Cleanup is awaited too: a failed copy can leave hundreds of megabytes
     // behind, and deleting them synchronously would block the desktop exactly
     // where this change removes blocking. If cleanup itself fails, the error

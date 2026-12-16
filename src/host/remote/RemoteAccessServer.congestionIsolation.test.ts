@@ -7,7 +7,7 @@ import {
   RemoteAccessServer,
   type RemoteAccessServerInfo,
   type RemoteAccessServerOptions,
-} from "./RemoteAccessServer";
+} from "./RemoteAccessServer.testFixtures";
 
 /**
  * Gate 4 condition 4 (remote path): Stop/approval-class requests keep

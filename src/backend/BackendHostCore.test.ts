@@ -1,3 +1,4 @@
+import { OfflineBackendHostCore } from "./BackendHostCore.testFixtures";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
@@ -5,7 +6,6 @@ import { HOME_PROJECT_ID } from "@/shared/homeScope";
 import type { SupervisorEvent } from "@/shared/ipc";
 import type { Thread } from "@/shared/contracts";
 import type { SupervisorClient } from "@/host/supervisor/SupervisorClient";
-import { HostdClient } from "@/host/hostd/HostdClient";
 import type {
   PersistOutcome,
   PersistSupervisorEventOptions,
@@ -14,6 +14,7 @@ import type {
 const mocks = vi.hoisted(() => ({
   custodyOpen: vi.fn<(options: unknown) => unknown>(),
   custodyClose: vi.fn<() => void>(),
+  clearTerminal: vi.fn<(threadId: string) => void>(),
   initDatabase: vi.fn<(path: string, options?: { schemaMode?: "migrate" | "validate" }) => void>(),
   closeDatabase: vi.fn<() => void>(),
   attachRuntimePersistenceDurableGapFromCurrentConnection: vi.fn<() => void>(),
@@ -25,7 +26,7 @@ const mocks = vi.hoisted(() => ({
   dbGetThreads: vi.fn<() => Thread[]>(() => []),
   dbGetProjects: vi.fn<() => { id: string }[]>(() => []),
   dbUpsertProject: vi.fn<(project: { id: string }) => void>(),
-  dbTruncateThreadRuntimeAfter: vi.fn<
+  truncateCheckpoint: vi.fn<
     (
       threadId: string,
       itemId: string,
@@ -39,10 +40,8 @@ const mocks = vi.hoisted(() => ({
   acknowledgeThreadForkInitialInstructions: vi.fn<(threadId: string) => void>(),
   isInheritedThreadForkItem: vi.fn<(threadId: string, itemId: string) => boolean>(),
   dbGetProject: vi.fn<(projectId: string) => unknown>(),
-  dbHasThreadRuntimeItem: vi.fn<(threadId: string, itemId: string) => boolean>(),
-  dbClaimCheckpointRevertOperation: vi.fn<(input: unknown) => unknown>(),
-  dbGetCheckpointRevertOperation: vi.fn<(operationKey: string) => unknown>(),
-  dbUpdateCheckpointRevertPhases: vi.fn<() => void>(),
+  beginCheckpoint: vi.fn<(input: unknown) => unknown>(),
+  advanceCheckpoint: vi.fn<(key: string, update: unknown) => void>(),
   getRuntimeThreadGapDescriptor: vi.fn<(threadId: string) => unknown>(),
   acknowledgeRuntimeThreadGap: vi.fn<(threadId: string, token: string) => Promise<unknown>>(),
   runThreadMutation:
@@ -66,7 +65,7 @@ const mocks = vi.hoisted(() => ({
     onReset(): void;
     onExecutionCustodyChanged?(scopes: readonly string[] | null): void;
     onFlowControlReady?(): void;
-    prepareStartThread?(payload: { threadId?: string }): { threadId?: string };
+    prepareStartThread?(payload: { threadId?: string }): Promise<{ threadId?: string }>;
   },
   supervisorConstructorError: null as Error | null,
   supervisorConstructed: vi.fn<() => void>(),
@@ -74,7 +73,7 @@ const mocks = vi.hoisted(() => ({
     vi.fn<() => import("./delegatedAgentBootSettle").DelegatedAgentBootSettleReport>(),
 }));
 
-vi.mock("@/backend/executionCustody/ExecutionCustodyJournal", () => ({
+vi.mock("@/backend/executionCustody/ExecutionCustodyJournal.testFixtures", () => ({
   ExecutionCustodyJournal: { open: mocks.custodyOpen },
 }));
 
@@ -85,11 +84,21 @@ vi.mock("@/host/db/preparedDatabaseWriteAdmission", async (importOriginal) => ({
   capturePreparedDatabaseWriteAdmission: () => () => {},
 }));
 
-vi.mock("@/host/db", async () => ({
-  assertCheckpointRevertOperationTargetMatches: (
-    await import("@/host/db/checkpointRevertOperations")
-  ).assertCheckpointRevertOperationTargetMatches,
+vi.mock("@/host/db/projectWrites.testFixtures", () => ({
+  dbUpsertProject: mocks.dbUpsertProject,
+}));
+vi.mock("@/host/db/projectsThreads.testFixtures", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/host/db/projectsThreads.testFixtures")>()),
+  dbGetThreads: mocks.dbGetThreads,
+  dbGetProjects: mocks.dbGetProjects,
+  dbGetThread: mocks.dbGetThread,
+  dbGetProject: mocks.dbGetProject,
+}));
+vi.mock("@/host/db/connection", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/host/db/connection")>()),
   initDatabase: mocks.initDatabase,
+}));
+vi.mock("@/host/db", async () => ({
   closeDatabase: mocks.closeDatabase,
   attachRuntimePersistenceDurableGapFromCurrentConnection:
     mocks.attachRuntimePersistenceDurableGapFromCurrentConnection,
@@ -99,29 +108,63 @@ vi.mock("@/host/db", async () => ({
   addRuntimePersistenceHealthListener: vi.fn<() => () => void>(() => () => undefined),
   getRuntimePersistenceShutdownReport: vi.fn<() => null>(() => null),
   setRuntimePersistenceInFlightWindowBytes: vi.fn<(bytes: number | null) => void>(),
-  dbMarkLiveThreadsInactive: mocks.dbMarkLiveThreadsInactive,
   dbGetThreads: mocks.dbGetThreads,
   dbGetProjects: mocks.dbGetProjects,
-  dbUpsertProject: mocks.dbUpsertProject,
-  dbTruncateThreadRuntimeAfter: mocks.dbTruncateThreadRuntimeAfter,
   dbGetThread: mocks.dbGetThread,
   dbGetProject: mocks.dbGetProject,
   dbFindProjectByLocation: vi.fn<() => undefined>(),
-  dbHasThreadRuntimeItem: mocks.dbHasThreadRuntimeItem,
-  dbClaimCheckpointRevertOperation: mocks.dbClaimCheckpointRevertOperation,
-  dbGetCheckpointRevertOperation: mocks.dbGetCheckpointRevertOperation,
-  dbUpdateCheckpointRevertPhases: mocks.dbUpdateCheckpointRevertPhases,
-  dbAppendThreadTerminalOutput: vi.fn<() => void>(),
-  dbMarkThreadTerminalGeneration: vi.fn<() => void>(),
-  dbClearThreadTerminalScrollback: vi.fn<() => void>(),
 }));
 
-vi.mock("@/backend/delegatedAgentBootSettle", () => ({
+vi.mock("@/host/db/terminalScrollback.testFixtures", () => ({
+  dbAppendThreadTerminalOutput: vi.fn<() => void>(),
+  dbMarkThreadTerminalGeneration: vi.fn<() => void>(),
+  dbClearThreadTerminalScrollback: mocks.clearTerminal,
+}));
+
+vi.mock("@/host/db/liveThreads.testFixtures", () => ({
+  dbMarkLiveThreadsInactive: mocks.dbMarkLiveThreadsInactive,
+}));
+vi.mock("@/host/db/nativeCheckpointStore", () => ({
+  bindCheckpointStore: () => ({
+    assertOwner: () => {},
+    context: async (id: string, itemId: string) => {
+      const thread = mocks.dbGetThread(id) as { projectId: string } | undefined;
+      return {
+        thread,
+        project: thread ? mocks.dbGetProject(thread.projectId) : null,
+        inherited: mocks.isInheritedThreadForkItem(id, itemId),
+      };
+    },
+    flush: async () => {},
+    begin: mocks.beginCheckpoint,
+    advance: async (row: { operationKey: string }, event: { kind: string }) => {
+      mocks.advanceCheckpoint(row.operationKey, event);
+      return {
+        step: "finish",
+        row: {
+          ...row,
+          filesPhase: event.kind === "filesCompleted" ? "completed" : "skipped_no_location",
+        },
+      };
+    },
+    truncate: async (threadId: string, itemId: string) =>
+      mocks.truncateCheckpoint(threadId, itemId),
+    finish: async (row: object) => ({
+      truncated: false,
+      row: { ...row, outcome: "completed", truncatePhase: "noop" },
+    }),
+  }),
+}));
+
+vi.mock("@/backend/delegatedAgentBootSettle.testFixtures", () => ({
   settleOrphanedDelegatedAgentRuns: mocks.settleOrphanedDelegatedAgentRuns,
 }));
 
 vi.mock("@/host/db/threadForks", () => ({
-  readThreadForkInitialInstructions: mocks.readThreadForkInitialInstructions,
+  readThreadLaunch: async (id: string) => ({
+    thread: mocks.dbGetThread(id),
+    instructions: mocks.readThreadForkInitialInstructions(id),
+  }),
   acknowledgeThreadForkInitialInstructions: mocks.acknowledgeThreadForkInitialInstructions,
   isInheritedThreadForkItem: mocks.isInheritedThreadForkItem,
 }));
@@ -184,7 +227,7 @@ describe("BackendHostCore", () => {
     function createHost(
       overrides: Partial<import("./BackendHostCore").BackendHostCoreOptions> = {},
     ) {
-      return new BackendHostCore({
+      return new OfflineBackendHostCore({
         baseDir: "/data",
         dbPath: "/data/state.sqlite",
         supervisor: {
@@ -424,81 +467,34 @@ describe("BackendHostCore", () => {
     });
   });
 
-  describe("hostd framed IPC bridge lifecycle", () => {
-    function createHostdHost(
-      overrides: Partial<import("./BackendHostCore").BackendHostCoreOptions> = {},
-    ) {
-      return new BackendHostCore({
-        baseDir: "/data",
-        dbPath: "/data/state.sqlite",
-        supervisor: {
-          appVersion: "test",
-          isDev: false,
-          supervisorPath: "/supervisor.cjs",
-          wslHelpersDir: "/wsl",
-          secretStorageKey: "secret",
-        },
-        onEvent: vi.fn<(event: SupervisorEvent) => void>(),
-        onReset: vi.fn<() => void>(),
-        ...overrides,
-      });
+  it("refuses to open a managed profile without hostd before touching its database", async () => {
+    vi.stubEnv("PORACODE_HOSTD_BIN", join(tmpdir(), "poracode-hostd-missing-bridge-binary"));
+    const baseDir = join(tmpdir(), "fixture.host-v1");
+    try {
+      await expect(
+        BackendHostCore.open({
+          baseDir,
+          dbPath: join(baseDir, "state.sqlite"),
+          ownerGeneration: "fixture",
+          supervisor: {
+            appVersion: "test",
+            isDev: false,
+            supervisorPath: "/supervisor.cjs",
+            wslHelpersDir: "/wsl",
+            secretStorageKey: "secret",
+          },
+          onEvent: vi.fn<(event: SupervisorEvent) => void>(),
+          onReset: vi.fn<() => void>(),
+        }),
+      ).rejects.toThrow("poracode-hostd is required");
+      expect(mocks.initDatabase).not.toHaveBeenCalled();
+    } finally {
+      vi.unstubAllEnvs();
     }
-
-    it("starts an injected hostd client once, exposes it, and closes it on dispose", async () => {
-      const close = vi.fn<() => Promise<void>>().mockResolvedValue(undefined);
-      const client = { close } as unknown as HostdClient;
-      const factory = vi.fn<(dataDir: string) => Promise<HostdClient>>().mockResolvedValue(client);
-      const host = createHostdHost({ hostdClientFactory: factory, baseDir: "/data" });
-
-      expect(host.getHostdClient()).toBeNull();
-      await host.startHostdBridge();
-      expect(factory).toHaveBeenCalledExactlyOnceWith(resolve("/data"));
-      expect(host.getHostdClient()).toBe(client);
-
-      // Startup is idempotent and never replaces a live owner.
-      await host.startHostdBridge();
-      expect(factory).toHaveBeenCalledOnce();
-      expect(host.getHostdClient()).toBe(client);
-
-      await host.dispose();
-      expect(close).toHaveBeenCalledOnce();
-      expect(host.getHostdClient()).toBeNull();
-    });
-
-    it("is a no-op while the opt-in flag is off and no factory is injected", async () => {
-      vi.stubEnv("PORACODE_HOSTD_FRAMED_IPC", "");
-      const launch = vi.spyOn(HostdClient, "launch");
-      const host = createHostdHost();
-      try {
-        await host.startHostdBridge();
-        expect(launch).not.toHaveBeenCalled();
-        expect(host.getHostdClient()).toBeNull();
-        await host.dispose();
-      } finally {
-        launch.mockRestore();
-        vi.unstubAllEnvs();
-      }
-    });
-
-    it("skips the environment opt-in when no staged binary resolves", async () => {
-      vi.stubEnv("PORACODE_HOSTD_FRAMED_IPC", "1");
-      vi.stubEnv("PORACODE_HOSTD_BIN", join(tmpdir(), "poracode-hostd-missing-bridge-binary"));
-      const launch = vi.spyOn(HostdClient, "launch");
-      const host = createHostdHost();
-      try {
-        await host.startHostdBridge();
-        expect(launch).not.toHaveBeenCalled();
-        expect(host.getHostdClient()).toBeNull();
-        await host.dispose();
-      } finally {
-        launch.mockRestore();
-        vi.unstubAllEnvs();
-      }
-    });
   });
 
   it("negotiates canonical credit when the supervisor advertises and clears it for a legacy restart", async () => {
-    const host = new BackendHostCore({
+    const host = new OfflineBackendHostCore({
       baseDir: "/data",
       dbPath: "/data/state.sqlite",
       supervisor: {
@@ -531,7 +527,7 @@ describe("BackendHostCore", () => {
   });
 
   it("owns database and supervisor lifecycle", async () => {
-    const host = new BackendHostCore({
+    const host = new OfflineBackendHostCore({
       baseDir: "/data",
       dbPath: "/data/state.sqlite",
       markLiveThreadsInactiveOnOpen: true,
@@ -577,12 +573,10 @@ describe("BackendHostCore", () => {
   it("qualifies retirement only for the exact journal operation and scope", async () => {
     const journal = {
       close: mocks.custodyClose,
-      getOperation: vi.fn<(id: string) => { kind: string; scopeKey: string } | undefined>(),
-      hasUnresolvedScopeEvidence: vi.fn<(id: string) => boolean>(() => false),
-      hasExactRetirementEvidence: vi.fn<(id: string) => boolean>(() => false),
+      getLaunchEvidence: vi.fn<() => Promise<unknown>>().mockResolvedValue(undefined),
     };
     mocks.custodyOpen.mockReturnValue(journal);
-    const host = new BackendHostCore({
+    const host = new OfflineBackendHostCore({
       baseDir: "/data",
       dbPath: "/data/state.sqlite",
       supervisor: {
@@ -595,15 +589,24 @@ describe("BackendHostCore", () => {
       onEvent: () => undefined,
       onReset: () => undefined,
     });
-    expect(host.executionRetirementStatus("thread", "operation")).toBe("untracked");
-    journal.getOperation.mockReturnValue({ kind: "launch", scopeKey: "other" });
-    expect(host.executionRetirementStatus("thread", "operation")).toBe("unresolved");
-    journal.getOperation.mockReturnValue({ kind: "launch", scopeKey: "thread" });
-    expect(host.executionRetirementStatus("thread", "operation")).toBe("unresolved");
-    journal.hasExactRetirementEvidence.mockReturnValue(true);
-    expect(host.executionRetirementStatus("thread", "operation")).toBe("confirmed");
-    journal.hasUnresolvedScopeEvidence.mockReturnValue(true);
-    expect(host.executionRetirementStatus("thread", "operation")).toBe("unresolved");
+    expect(await host.executionRetirementStatus("thread", "operation")).toBe("untracked");
+    const evidence = {
+      kind: "launch",
+      scopeKey: "thread",
+      claimScopeKey: "thread",
+      scopeKind: "controlled-windows-terminal",
+      claimScopeKind: "controlled-windows-terminal",
+      quarantined: false,
+      outcome: "retired",
+    };
+    journal.getLaunchEvidence.mockResolvedValue({ ...evidence, scopeKey: "other" });
+    expect(await host.executionRetirementStatus("thread", "operation")).toBe("unresolved");
+    journal.getLaunchEvidence.mockResolvedValue({ ...evidence, outcome: null });
+    expect(await host.executionRetirementStatus("thread", "operation")).toBe("unresolved");
+    journal.getLaunchEvidence.mockResolvedValue(evidence);
+    expect(await host.executionRetirementStatus("thread", "operation")).toBe("confirmed");
+    journal.getLaunchEvidence.mockResolvedValue({ ...evidence, quarantined: true });
+    expect(await host.executionRetirementStatus("thread", "operation")).toBe("unresolved");
     await host.dispose();
   });
 
@@ -613,7 +616,7 @@ describe("BackendHostCore", () => {
       order.push("persist");
       return { kind: "publish", event };
     });
-    const host = new BackendHostCore({
+    const host = new OfflineBackendHostCore({
       baseDir: "/data",
       dbPath: "/data/state.sqlite",
       supervisor: {
@@ -636,7 +639,7 @@ describe("BackendHostCore", () => {
 
   describe("persistence admission publication", () => {
     function createHost(onEvent: (event: SupervisorEvent) => void): BackendHostCore {
-      return new BackendHostCore({
+      return new OfflineBackendHostCore({
         baseDir: "/data",
         dbPath: "/data/state.sqlite",
         supervisor: {
@@ -710,7 +713,9 @@ describe("BackendHostCore", () => {
         complete = options?.publishDeferredEvent;
         return { kind: "withhold", reason: "deferred-reset", threadIds: ["thread"] };
       });
+      mocks.clearTerminal.mockClear();
       mocks.supervisorOptions!.onEvent(reset);
+      expect(mocks.clearTerminal).toHaveBeenCalledExactlyOnceWith(reset.threadId);
       expect(publish).not.toHaveBeenCalled();
       expect(complete).toBeTypeOf("function");
       complete!(reset);
@@ -725,7 +730,7 @@ describe("BackendHostCore", () => {
 
     expect(
       () =>
-        new BackendHostCore({
+        new OfflineBackendHostCore({
           baseDir: "/data",
           dbPath: "/data/state.sqlite",
           supervisor: {
@@ -752,7 +757,7 @@ describe("BackendHostCore", () => {
     try {
       expect(
         () =>
-          new BackendHostCore({
+          new OfflineBackendHostCore({
             baseDir: "/data",
             dbPath: "/data/state.sqlite",
             supervisor: {
@@ -780,7 +785,7 @@ describe("BackendHostCore", () => {
   });
 
   it("can validate a schema owned by the desktop main process", async () => {
-    const host = new BackendHostCore({
+    const host = new OfflineBackendHostCore({
       baseDir: "/data",
       dbPath: "/data/state.sqlite",
       databaseSchemaMode: "validate",
@@ -813,7 +818,7 @@ describe("BackendHostCore", () => {
       ...payload,
       preparedByMain: true,
     }));
-    const host = new BackendHostCore({
+    const host = new OfflineBackendHostCore({
       baseDir: "/data",
       dbPath: "/data/state.sqlite",
       supervisor: {
@@ -830,7 +835,7 @@ describe("BackendHostCore", () => {
 
     const prepare = mocks.supervisorOptions?.prepareStartThread;
     expect(prepare).toBeTypeOf("function");
-    const prepared = prepare!({ threadId: "thread-1" }) as {
+    const prepared = (await prepare!({ threadId: "thread-1" })) as {
       threadId?: string;
       preparedByMain?: boolean;
     };
@@ -840,7 +845,7 @@ describe("BackendHostCore", () => {
     expect(prepared).toMatchObject({ threadId: "thread-1", preparedByMain: true });
     expect(mocks.armRuntimeThreadForLaunch).toHaveBeenCalledExactlyOnceWith("thread-1");
     mocks.readThreadForkInitialInstructions.mockReturnValueOnce("Frozen inherited conversation");
-    expect(prepare!({ threadId: "fork-1" })).toMatchObject({
+    expect(await prepare!({ threadId: "fork-1" })).toMatchObject({
       threadId: "fork-1",
       preparedByMain: true,
       initialInstructions: "Frozen inherited conversation",
@@ -851,12 +856,12 @@ describe("BackendHostCore", () => {
     mocks.armRuntimeThreadForLaunch.mockImplementationOnce(() => {
       throw new Error("durable touch refused");
     });
-    expect(() => prepare!({ threadId: "thread-unknown" })).toThrow("durable touch refused");
+    await expect(prepare!({ threadId: "thread-unknown" })).rejects.toThrow("durable touch refused");
 
     // A launch without a host-known thread id (supervisor allocates it) has no
     // touch target; admission covers its first canonical event instead.
     mocks.armRuntimeThreadForLaunch.mockClear();
-    prepare!({});
+    await prepare!({});
     expect(mocks.armRuntimeThreadForLaunch).not.toHaveBeenCalled();
     await host.dispose();
   });
@@ -893,7 +898,7 @@ describe("BackendHostCore", () => {
       onEvent: (event: SupervisorEvent) => void;
       onRuntimeGapAcknowledged?: (threadId: string) => void;
     }): BackendHostCore {
-      return new BackendHostCore({
+      return new OfflineBackendHostCore({
         baseDir: "/data",
         dbPath: "/data/state.sqlite",
         supervisor: {
@@ -1098,7 +1103,7 @@ describe("BackendHostCore", () => {
 
   describe("truncateThreadRuntime", () => {
     function createHost(onEvent: (event: SupervisorEvent) => void): BackendHostCore {
-      return new BackendHostCore({
+      return new OfflineBackendHostCore({
         baseDir: "/data",
         dbPath: "/data/state.sqlite",
         supervisor: {
@@ -1113,20 +1118,17 @@ describe("BackendHostCore", () => {
       });
     }
 
-    it("publishes exactly one runtime.truncated event with the exact removed anchors", () => {
+    it("publishes exactly one runtime.truncated event with the exact removed anchors", async () => {
       const onEvent = vi.fn<(event: SupervisorEvent) => void>();
       const host = createHost(onEvent);
-      mocks.dbTruncateThreadRuntimeAfter.mockReturnValue({
+      mocks.truncateCheckpoint.mockReturnValue({
         truncated: true,
         removedCompletedTurnAnchors: ["item-c", "item-d"],
       });
 
-      const result = host.truncateThreadRuntime("thread-1", "item-b");
+      const result = await host.truncateThreadRuntime("thread-1", "item-b");
 
-      expect(mocks.dbTruncateThreadRuntimeAfter).toHaveBeenCalledExactlyOnceWith(
-        "thread-1",
-        "item-b",
-      );
+      expect(mocks.truncateCheckpoint).toHaveBeenCalledExactlyOnceWith("thread-1", "item-b");
       expect(onEvent).toHaveBeenCalledOnce();
       expect(onEvent.mock.calls[0]?.[0]).toEqual({
         type: "thread-runtime-event",
@@ -1144,15 +1146,15 @@ describe("BackendHostCore", () => {
       });
     });
 
-    it("publishes even when an actual truncation removed no completed turns", () => {
+    it("publishes even when an actual truncation removed no completed turns", async () => {
       const onEvent = vi.fn<(event: SupervisorEvent) => void>();
       const host = createHost(onEvent);
-      mocks.dbTruncateThreadRuntimeAfter.mockReturnValue({
+      mocks.truncateCheckpoint.mockReturnValue({
         truncated: true,
         removedCompletedTurnAnchors: [],
       });
 
-      host.truncateThreadRuntime("thread-1", "item-b");
+      await host.truncateThreadRuntime("thread-1", "item-b");
 
       expect(onEvent).toHaveBeenCalledOnce();
       expect(onEvent.mock.calls[0]?.[0]).toMatchObject({
@@ -1161,48 +1163,50 @@ describe("BackendHostCore", () => {
       });
     });
 
-    it("never publishes when the mutation was a no-op", () => {
+    it("never publishes when the mutation was a no-op", async () => {
       const onEvent = vi.fn<(event: SupervisorEvent) => void>();
       const host = createHost(onEvent);
-      mocks.dbTruncateThreadRuntimeAfter.mockReturnValue({
+      mocks.truncateCheckpoint.mockReturnValue({
         truncated: false,
         removedCompletedTurnAnchors: [],
       });
 
-      const result = host.truncateThreadRuntime("thread-1", "item-b");
+      const result = await host.truncateThreadRuntime("thread-1", "item-b");
 
       expect(onEvent).not.toHaveBeenCalled();
       expect(result).toEqual({ truncated: false, removedCompletedTurnAnchors: [] });
     });
 
-    it("does not republish when a re-applied truncate becomes a no-op", () => {
+    it("does not republish when a re-applied truncate becomes a no-op", async () => {
       const onEvent = vi.fn<(event: SupervisorEvent) => void>();
       const host = createHost(onEvent);
-      mocks.dbTruncateThreadRuntimeAfter
+      mocks.truncateCheckpoint
         .mockReturnValueOnce({ truncated: true, removedCompletedTurnAnchors: ["item-c"] })
         .mockReturnValue({ truncated: false, removedCompletedTurnAnchors: [] });
 
-      host.truncateThreadRuntime("thread-1", "item-b");
-      host.truncateThreadRuntime("thread-1", "item-b");
+      await host.truncateThreadRuntime("thread-1", "item-b");
+      await host.truncateThreadRuntime("thread-1", "item-b");
 
       expect(onEvent).toHaveBeenCalledOnce();
     });
 
-    it("never publishes when the transaction fails", () => {
+    it("never publishes when the transaction fails", async () => {
       const onEvent = vi.fn<(event: SupervisorEvent) => void>();
       const host = createHost(onEvent);
-      mocks.dbTruncateThreadRuntimeAfter.mockImplementation(() => {
+      mocks.truncateCheckpoint.mockImplementation(() => {
         throw new Error("transaction failed");
       });
 
-      expect(() => host.truncateThreadRuntime("thread-1", "item-b")).toThrow("transaction failed");
+      await expect(host.truncateThreadRuntime("thread-1", "item-b")).rejects.toThrow(
+        "transaction failed",
+      );
       expect(onEvent).not.toHaveBeenCalled();
     });
   });
 
   describe("compound revert delete-mid-revert revalidation", () => {
     function createRevertHost(): BackendHostCore {
-      return new BackendHostCore({
+      return new OfflineBackendHostCore({
         baseDir: "/data",
         dbPath: "/data/state.sqlite",
         supervisor: {
@@ -1242,8 +1246,7 @@ describe("BackendHostCore", () => {
         projectId: "project-1",
         status: "inactive",
       });
-      mocks.dbHasThreadRuntimeItem.mockReturnValue(true);
-      mocks.dbTruncateThreadRuntimeAfter.mockReturnValue({
+      mocks.truncateCheckpoint.mockReturnValue({
         truncated: false,
         removedCompletedTurnAnchors: [],
       });
@@ -1253,8 +1256,8 @@ describe("BackendHostCore", () => {
     it("skips the file restore when the project was deleted mid-revert", async () => {
       const host = createRevertHost();
       const frozenLocation = { kind: "local", linuxPath: "/repo" };
-      mocks.dbClaimCheckpointRevertOperation.mockReturnValue({
-        kind: "claimed",
+      mocks.beginCheckpoint.mockReturnValue({
+        step: "files",
         row: claimRow("op-1", frozenLocation),
       });
       // The delete won between the claim and the file-restore phase.
@@ -1276,8 +1279,8 @@ describe("BackendHostCore", () => {
 
     it("skips the file restore when the project moved off the frozen location", async () => {
       const host = createRevertHost();
-      mocks.dbClaimCheckpointRevertOperation.mockReturnValue({
-        kind: "claimed",
+      mocks.beginCheckpoint.mockReturnValue({
+        step: "files",
         row: claimRow("op-1", { kind: "local", linuxPath: "/repo" }),
       });
       mocks.dbGetProject.mockReturnValue({
@@ -1300,8 +1303,8 @@ describe("BackendHostCore", () => {
     it("still restores when the thread and project match the frozen plan", async () => {
       const host = createRevertHost();
       const frozenLocation = { kind: "local", linuxPath: "/repo" };
-      mocks.dbClaimCheckpointRevertOperation.mockReturnValue({
-        kind: "claimed",
+      mocks.beginCheckpoint.mockReturnValue({
+        step: "files",
         row: claimRow("op-1", frozenLocation),
       });
       mocks.dbGetProject.mockReturnValue({ id: "project-1", location: frozenLocation });
@@ -1318,39 +1321,19 @@ describe("BackendHostCore", () => {
       ).toBe(true);
     });
 
-    it("settles a crash-orphaned running row when nothing is left to revert", async () => {
-      const host = createRevertHost();
-      // The checkpoint is gone: a previous attempt already truncated the tail
-      // and crashed before settling its journal row.
-      mocks.dbHasThreadRuntimeItem.mockReturnValue(false);
-      mocks.dbGetCheckpointRevertOperation.mockReturnValue(claimRow("op-1", { kind: "local" }));
-
-      const result = await host.revertCheckpoint({
-        threadId: "thread-1",
-        checkpointItemId: "checkpoint-1",
-        operationKey: "op-1",
-      });
-
-      expect(result.outcome).toBe("noop");
-      expect(result.replayed).toBe(false);
-      expect(mocks.dbUpdateCheckpointRevertPhases).toHaveBeenCalledWith("op-1", {
-        outcome: "completed",
-        truncatePhase: "noop",
-        removedAnchors: [],
-      });
-    });
-
     it("replays a settled ambiguous row when the checkpoint is already gone", async () => {
       const host = createRevertHost();
-      mocks.dbHasThreadRuntimeItem.mockReturnValue(false);
-      mocks.dbGetCheckpointRevertOperation.mockReturnValue({
-        ...claimRow("op-1", { kind: "local" }),
-        numTurns: 2,
-        outcome: "ambiguous" as const,
-        providerPhase: "ambiguous" as const,
-        filesPhase: "completed" as const,
-        truncatePhase: "completed" as const,
-        removedAnchors: ["turn-a"],
+      mocks.beginCheckpoint.mockReturnValue({
+        step: "replay",
+        row: {
+          ...claimRow("op-1", { kind: "local" }),
+          numTurns: 2,
+          outcome: "ambiguous" as const,
+          providerPhase: "ambiguous" as const,
+          filesPhase: "completed" as const,
+          truncatePhase: "completed" as const,
+          removedAnchors: ["turn-a"],
+        },
       });
 
       const result = await host.revertCheckpoint({
@@ -1368,13 +1351,12 @@ describe("BackendHostCore", () => {
         truncatePhase: "completed",
         removedCompletedTurnAnchors: ["turn-a"],
       });
-      expect(mocks.dbUpdateCheckpointRevertPhases).not.toHaveBeenCalled();
+      expect(mocks.advanceCheckpoint).not.toHaveBeenCalled();
     });
 
     it("returns a missing-checkpoint noop when no journal row exists", async () => {
       const host = createRevertHost();
-      mocks.dbHasThreadRuntimeItem.mockReturnValue(false);
-      mocks.dbGetCheckpointRevertOperation.mockReturnValue(null);
+      mocks.beginCheckpoint.mockReturnValue(null);
 
       const result = await host.revertCheckpoint({
         threadId: "thread-1",
@@ -1391,7 +1373,7 @@ describe("BackendHostCore", () => {
         truncatePhase: "noop",
         removedCompletedTurnAnchors: [],
       });
-      expect(mocks.dbUpdateCheckpointRevertPhases).not.toHaveBeenCalled();
+      expect(mocks.advanceCheckpoint).not.toHaveBeenCalled();
     });
   });
 });

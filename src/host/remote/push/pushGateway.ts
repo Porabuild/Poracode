@@ -8,7 +8,10 @@
 
 import type { RemoteWebPushSubscription } from "@/shared/remote";
 import { readBoundedResponseBody } from "@/shared/http";
+import { NativeCommandError, runNativeCommand } from "@/shared/native/runNativeCommand";
+import { tryResolveHostdBinary } from "@/shared/native/hostdBinary";
 import { assertIOSPushPayload, type IOSPushPayload } from "./payloads";
+import { z } from "zod";
 
 /** Production gateway origin (co-hosted with the marketing site / PWA). The
  * canonical domain is `website/src/lib/seo.ts` `SITE_URL`. */
@@ -87,7 +90,7 @@ type FetchLike = (
 export interface CreatePushGatewayOptions {
   /** Gateway origin; defaults to {@link resolvePushGatewayUrl}. */
   readonly gatewayUrl?: string;
-  /** Injectable fetch (tests); defaults to the global `fetch`. */
+  /** Injectable fetch for tests; production uses hostd's bounded stdio client. */
   readonly fetchImpl?: FetchLike;
   /** Per-request timeout; defaults to 10s. */
   readonly timeoutMs?: number;
@@ -130,11 +133,103 @@ function classifyTransportOutcome(error: unknown): PushGatewayOutcome {
       : null;
   if (
     (error instanceof Error && (error.name === "AbortError" || error.name === "TimeoutError")) ||
-    code === "ETIMEDOUT"
+    code === "ETIMEDOUT" ||
+    code === "ABORT_ERR"
   ) {
     return "timeout";
   }
+  if (code === "EPUSH_INVALID_RESPONSE") return "invalid-response";
   return "network-error";
+}
+
+const nativePushReplySchema = z.discriminatedUnion("ok", [
+  z.strictObject({
+    ok: z.literal(true),
+    status: z.number().int().min(200).max(599),
+    bodyBase64: z.string().max(22_000).optional(),
+  }),
+  z.strictObject({
+    ok: z.literal(false),
+    error: z.enum(["request-failed", "invalid-request", "response-too-large"]),
+  }),
+]);
+
+class NativePushTransportError extends Error {
+  readonly code: string;
+
+  constructor(code: "EPUSH_REQUEST_FAILED" | "EPUSH_INVALID_RESPONSE") {
+    super(
+      code === "EPUSH_INVALID_RESPONSE"
+        ? "Native push response was invalid."
+        : "Native push request failed.",
+    );
+    this.code = code;
+  }
+}
+
+async function nativePushFetch(
+  url: string | URL,
+  init?: { method?: string; headers?: Record<string, string>; body?: string; signal?: AbortSignal },
+  timeoutMs = DEFAULT_GATEWAY_TIMEOUT_MS,
+): Promise<Response> {
+  const binary = tryResolveHostdBinary();
+  if (!binary) throw new NativePushTransportError("EPUSH_REQUEST_FAILED");
+  const method = init?.method ?? "GET";
+  const requestBody = init?.body;
+  if (method !== "GET" && method !== "POST")
+    throw new NativePushTransportError("EPUSH_INVALID_RESPONSE");
+  let result: { stdout: string };
+  try {
+    result = await runNativeCommand(binary, ["--push-gateway-stdio"], {
+      timeout: timeoutMs + 1_000,
+      maxBuffer: 32 * 1024,
+      ...(init?.signal ? { signal: init.signal } : {}),
+      input: JSON.stringify({
+        url: String(url),
+        method,
+        ...(method === "POST" && requestBody !== undefined ? { body: requestBody } : {}),
+        timeoutMs,
+      }),
+    });
+  } catch (error) {
+    if (error instanceof NativeCommandError) throw error;
+    throw new NativePushTransportError("EPUSH_REQUEST_FAILED");
+  }
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(result.stdout);
+  } catch {
+    throw new NativePushTransportError("EPUSH_INVALID_RESPONSE");
+  }
+  const reply = nativePushReplySchema.safeParse(parsed);
+  if (!reply.success) throw new NativePushTransportError("EPUSH_INVALID_RESPONSE");
+  if (!reply.data.ok) {
+    throw new NativePushTransportError(
+      reply.data.error === "request-failed" ? "EPUSH_REQUEST_FAILED" : "EPUSH_INVALID_RESPONSE",
+    );
+  }
+  if (method === "POST" && reply.data.bodyBase64 !== undefined)
+    throw new NativePushTransportError("EPUSH_INVALID_RESPONSE");
+  let body: Buffer | null = null;
+  if (reply.data.bodyBase64 !== undefined) {
+    body = Buffer.from(reply.data.bodyBase64, "base64");
+    if (
+      body.toString("base64") !== reply.data.bodyBase64 ||
+      body.byteLength > MAX_CONFIG_RESPONSE_BYTES
+    )
+      throw new NativePushTransportError("EPUSH_INVALID_RESPONSE");
+  }
+  if ([204, 205, 304].includes(reply.data.status)) {
+    if (body?.byteLength) throw new NativePushTransportError("EPUSH_INVALID_RESPONSE");
+    body = null;
+  }
+  try {
+    return new Response(body === null ? null : Uint8Array.from(body), {
+      status: reply.data.status,
+    });
+  } catch {
+    throw new NativePushTransportError("EPUSH_INVALID_RESPONSE");
+  }
 }
 
 function createOperationalReporter(options: CreatePushGatewayOptions) {
@@ -180,8 +275,9 @@ interface GatewayTransport {
  */
 function createGatewayTransport(options: CreatePushGatewayOptions): GatewayTransport {
   const base = options.gatewayUrl ?? resolvePushGatewayUrl();
-  const doFetch: FetchLike = options.fetchImpl ?? ((url, init) => fetch(url, init as RequestInit));
   const timeoutMs = options.timeoutMs ?? DEFAULT_GATEWAY_TIMEOUT_MS;
+  const doFetch: FetchLike =
+    options.fetchImpl ?? ((url, init) => nativePushFetch(url, init, timeoutMs));
   const endpoint = new URL("/api/push", base).toString();
   const controllers = new Set<AbortController>();
   let closed = false;
@@ -335,7 +431,10 @@ export function createWebPushPublicKeyResolver(
         (!error.message.startsWith("Web Push config request failed") &&
           error.message !== "Web Push config response did not include a public key.")
       ) {
-        reportOperationalIssue("resolve-web-key", classifyTransportOutcome(error), "web", 0);
+        const outcome = classifyTransportOutcome(error);
+        reportOperationalIssue("resolve-web-key", outcome, "web", 0);
+        if (outcome === "invalid-response")
+          throw new PushGatewayOperationalError("resolve-web-key", outcome, "web", 0);
       }
       throw error;
     }
