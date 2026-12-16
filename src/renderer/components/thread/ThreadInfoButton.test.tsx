@@ -249,6 +249,7 @@ describe("ThreadInfoButton", () => {
       expect(element).not.toBeNull();
       return element as HTMLElement;
     });
+    expect(rail).toHaveClass("poracode-floating-chrome");
     const headerRail = document.querySelector(
       '[data-poracode-thread-tool-rail][data-placement="header"]',
     );

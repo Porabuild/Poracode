@@ -39,20 +39,29 @@ fun PoracodeHazeHost(content: @Composable (backdrop: Modifier) -> Unit) {
     }
 }
 
+internal val PoracodeGlassBlurRadius = 26.dp
+
+internal fun poracodeGlassTintAlpha(baseAlpha: Float): Float =
+    (baseAlpha * 0.92f).coerceIn(0.86f, 1f)
+
+internal fun poracodeGlassFallbackAlpha(baseAlpha: Float): Float =
+    baseAlpha.coerceIn(0.94f, 1f)
+
 /**
  * The blur + tint applied to floating chrome when a [LocalPoracodeHazeState]
- * is present. The radius sits in the 20–24 dp glass band; the tint reuses the
- * current floating surface colour at reduced alpha so dark and light keep the
- * same neutral tone as the untinted fallback.
+ * is present. Uses a 26 dp frosted blur and keeps the neutral glass tint at a
+ * higher opacity floor (>= 0.86) so floating controls stay readable over dense
+ * content in both dark and light themes; surfaces without a haze host fall back
+ * to [poracodeGlassFallbackAlpha] (>= 0.94) in [poracodeFloatingSurface].
  */
 @Composable
 fun poracodeGlassStyle(): HazeBlurStyle {
     val glass = PoracodeTheme.colors.glass
     return remember(glass) {
         HazeBlurStyle {
-            blurRadius(22.dp)
+            blurRadius(PoracodeGlassBlurRadius)
             colorEffects(
-                listOf(HazeColorEffect.tint(glass.copy(alpha = glass.alpha * 0.8f))),
+                listOf(HazeColorEffect.tint(glass.copy(alpha = poracodeGlassTintAlpha(glass.alpha)))),
             )
         }
     }
