@@ -167,8 +167,11 @@ void test("Windows setup excludes the actual npm cache and canonical temp before
   );
   const setupNodeIndex = steps.findIndex((step) => step.uses?.startsWith("actions/setup-node@"));
   const cacheIndexes = steps.flatMap((step, index) =>
-    step.uses?.startsWith("actions/cache@") ? [index] : [],
+    step.uses?.startsWith("actions/cache@") || step.uses?.startsWith("actions/cache/restore@")
+      ? [index]
+      : [],
   );
+  assert.ok(cacheIndexes.length >= 6, "expected master save and non-master restore cache steps");
   assert.ok(defenderIndex > setupNodeIndex, "npm must be available before locating its cache");
   for (const cacheIndex of cacheIndexes)
     assert.ok(defenderIndex < cacheIndex, "exclusions must precede every cache restore");
@@ -184,28 +187,61 @@ void test("release Windows jobs install from the registry instead of restoring a
   );
   assert.equal(action.inputs["registry-cache"].default, "all");
   const steps = action.runs.steps;
-  const combined = steps.find((step) =>
-    String(step.with?.key).startsWith("registry-${{ runner.os }}"),
+  const combinedSave = steps.find(
+    (step) =>
+      step.uses?.startsWith("actions/cache@") &&
+      String(step.with?.key).startsWith("registry-${{ runner.os }}"),
   );
-  assert.equal(combined.if, "inputs.registry-cache == 'all'");
-  const bunOnly = steps.find((step) =>
-    String(step.with?.key).startsWith("registry-bun-${{ runner.os }}"),
+  const combinedRestore = steps.find(
+    (step) =>
+      step.uses?.startsWith("actions/cache/restore@") &&
+      String(step.with?.key).startsWith("registry-${{ runner.os }}"),
   );
-  assert.equal(bunOnly.if, "inputs.registry-cache == 'bun'");
-  assert.equal(bunOnly.with.path, "${{ steps.registry-cache.outputs.bun }}");
   assert.equal(
-    bunOnly.with["restore-keys"],
-    undefined,
-    "exact-key Bun caches must not snowball stale lockfile packages via prefix restore-keys",
+    combinedSave.if,
+    "inputs.registry-cache == 'all' && github.ref == 'refs/heads/master'",
   );
+  assert.equal(
+    combinedRestore.if,
+    "inputs.registry-cache == 'all' && github.ref != 'refs/heads/master'",
+  );
+  const bunOnlySave = steps.find(
+    (step) =>
+      step.uses?.startsWith("actions/cache@") &&
+      String(step.with?.key).startsWith("registry-bun-${{ runner.os }}"),
+  );
+  const bunOnlyRestore = steps.find(
+    (step) =>
+      step.uses?.startsWith("actions/cache/restore@") &&
+      String(step.with?.key).startsWith("registry-bun-${{ runner.os }}"),
+  );
+  assert.equal(
+    bunOnlySave.if,
+    "inputs.registry-cache == 'bun' && github.ref == 'refs/heads/master'",
+  );
+  assert.equal(
+    bunOnlyRestore.if,
+    "inputs.registry-cache == 'bun' && github.ref != 'refs/heads/master'",
+  );
+  for (const bunOnly of [bunOnlySave, bunOnlyRestore]) {
+    assert.equal(bunOnly.with.path, "${{ steps.registry-cache.outputs.bun }}");
+    assert.equal(
+      bunOnly.with["restore-keys"],
+      undefined,
+      "exact-key Bun caches must not snowball stale lockfile packages via prefix restore-keys",
+    );
+  }
 
   // Unpacking the Bun cache archive on Windows took 3 minutes; a cold install
   // took 80 to 100 seconds. Every registry cache step is opt-in by value, so
-  // `none` restores nothing.
+  // `none` restores nothing, and non-master refs never write dead caches.
   for (const step of steps.filter((candidate) =>
     String(candidate.with?.key).startsWith("registry-"),
   ))
-    assert.match(step.if, /^inputs\.registry-cache == '(all|bun)'$/u);
+    assert.match(
+      step.if,
+      /^inputs\.registry-cache == '(all|bun)' && github\.ref [!=]= 'refs\/heads\/master'$/u,
+    );
   for (const workflowName of ["_build.yml", "_server-artifact.yml"]) {
     const workflow = await readWorkflow(workflowName);
     const setup = workflow.jobs.build.steps.find((step) => step.name === "Setup Bun");
@@ -1315,4 +1351,205 @@ void test("release helpers are complete and signed before build manifests freeze
     build.run,
     /CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_LINKER=aarch64-linux-gnu-gcc[\s\S]*bun run build:web/u,
   );
+});
+
+void test("CI caches write only on master, destroyed/doomed merge groups cancel fast, and Android uses Google Maven mirror", async () => {
+  // 1. Every Swatinem/rust-cache across CI and build workflows only saves on master
+  // so ephemeral pull_request / merge_group refs never thrash the 10 GB repo quota.
+  for (const workflowName of [
+    "ci.yml",
+    "native-ci.yml",
+    "_server-artifact.yml",
+    "_build.yml",
+    "deploy-nightly-pwa.yml",
+    "release-pwa.yml",
+    "warm-ci-caches.yml",
+  ]) {
+    const workflow = await readWorkflow(workflowName);
+    const rustSteps = Object.values(workflow.jobs).flatMap((job) =>
+      (job.steps ?? []).filter((step) => step.uses?.startsWith("Swatinem/rust-cache@")),
+    );
+    assert.ok(rustSteps.length > 0, `${workflowName} should configure Swatinem/rust-cache`);
+    for (const step of rustSteps) {
+      assert.equal(
+        step.with?.["save-if"],
+        "${{ github.ref == 'refs/heads/master' }}",
+        `${workflowName} rust-cache must save only on master`,
+      );
+    }
+  }
+
+  // 2. Every Gradle cache step stays read-only off master (including merge_group).
+  for (const workflowName of ["native-ci.yml", "release-mobile.yml", "warm-ci-caches.yml"]) {
+    const workflow = await readWorkflow(workflowName);
+    const gradleSteps = Object.values(workflow.jobs).flatMap((job) =>
+      (job.steps ?? []).filter((step) => step.uses?.startsWith("gradle/actions/setup-gradle@")),
+    );
+    assert.ok(gradleSteps.length > 0, `${workflowName} should configure setup-gradle`);
+    for (const step of gradleSteps) {
+      assert.equal(
+        step.with?.["cache-read-only"],
+        "${{ github.ref != 'refs/heads/master' }}",
+        `${workflowName} Gradle cache must be read-only off master`,
+      );
+    }
+  }
+
+  // 3. Destroyed merge groups have their orphaned runs cancelled safely (candidates
+  // collected before live-ref lookup + exact ref check before cancel).
+  const cancel = await readWorkflow("cancel-destroyed-merge-group.yml");
+  assert.deepEqual(cancel.on.merge_group, { types: ["checks_requested"], branches: ["master"] });
+  assert.equal(cancel.permissions.contents, "read");
+  assert.equal(cancel.permissions.actions, "write");
+  const cancelRun = cancel.jobs.cancel.steps[0].run;
+  assert.ok(
+    cancelRun.indexOf("actions/runs?event=merge_group") <
+      cancelRun.indexOf("git/matching-refs/heads/gh-readonly-queue/"),
+    "must collect candidate runs before snapshotting live queue refs",
+  );
+  assert.match(cancelRun, /git\/ref\/heads\/\$head_branch/u);
+  assert.match(cancelRun, /actions\/runs\/\$run_id\/cancel/u);
+
+  // 4. Fast merge-group qualification mode is opt-in, uses an isolated cache prefix,
+  // and never weakens release defaults or warms empty release cache keys.
+  const serverArtifact = await readWorkflow("_server-artifact.yml");
+  const trigger = serverArtifact.on ?? serverArtifact[true];
+  assert.equal(trigger.workflow_call.inputs.qualification_mode.default, "full");
+  assert.equal(
+    serverArtifact.jobs.linux_arm64_helpers.if,
+    "${{ inputs.qualification_mode != 'fast' }}",
+  );
+  assert.equal(
+    serverArtifact.jobs.native_qualification.if,
+    "${{ inputs.qualification_mode != 'fast' }}",
+  );
+  assert.equal(
+    serverArtifact.jobs.darwin_qualification.if,
+    "${{ inputs.qualification_mode != 'fast' }}",
+  );
+  const serverRustCache = serverArtifact.jobs.build.steps.find((step) =>
+    step.uses?.startsWith("Swatinem/rust-cache@"),
+  );
+  assert.equal(
+    serverRustCache.with["prefix-key"],
+    "${{ inputs.qualification_mode == 'fast' && 'server-fast-ci' || 'v0-rust' }}",
+  );
+  assert.equal(
+    serverRustCache.with["add-job-id-key"],
+    "${{ inputs.qualification_mode != 'fast' }}",
+  );
+  const warmWorkflow = await readWorkflow("warm-ci-caches.yml");
+  const warmRustCache = warmWorkflow.jobs.warm_bun_and_fast_rust.steps.find((step) =>
+    step.uses?.startsWith("Swatinem/rust-cache@"),
+  );
+  assert.equal(warmRustCache.with["prefix-key"], "server-fast-ci");
+  assert.equal(warmRustCache.with["add-job-id-key"], false);
+  const assembleStep = serverArtifact.jobs.build.steps.find(
+    (step) => step.name === "Build and assemble the server artifact",
+  );
+  assert.equal(
+    assembleStep.env.PORACODE_NATIVE_CARGO_PROFILE,
+    "${{ inputs.qualification_mode == 'fast' && 'ci-release' || 'release' }}",
+  );
+  assert.equal(assembleStep.env.PORACODE_NATIVE_SKIP_CLEAN, "1");
+  assert.equal(
+    assembleStep.env.PORACODE_MAC_HOST_ARCH_ONLY,
+    "${{ inputs.qualification_mode == 'fast' && '1' || '0' }}",
+  );
+  assert.equal(
+    assembleStep.env.PORACODE_EXECD_HOST_ONLY,
+    "${{ inputs.qualification_mode == 'fast' && '1' || '0' }}",
+  );
+
+  const nativeCi = await readWorkflow("native-ci.yml");
+  assert.equal(
+    nativeCi.jobs.server_install_qualification.with.qualification_mode,
+    "${{ (github.event_name == 'merge_group' || github.event_name == 'pull_request') && 'fast' || 'full' }}",
+  );
+
+  // 5. Android settings.gradle.kts places Google's Maven Central mirror ahead of mavenCentral().
+  const settings = await readFile(
+    new URL("../android/settings.gradle.kts", import.meta.url),
+    "utf8",
+  );
+  const mirrorUrl = "https://maven-central.storage-download.googleapis.com/maven2";
+  const mirrorMatches = [
+    ...settings.matchAll(new RegExp(mirrorUrl.replace(/[.*+?^${}()|[\]\\]/gu, "\\$&"), "gu")),
+  ];
+  const centralMatches = [...settings.matchAll(/mavenCentral\(\)/gu)];
+  assert.equal(
+    mirrorMatches.length,
+    2,
+    "both pluginManagement and dependencyResolutionManagement need the mirror",
+  );
+  assert.equal(centralMatches.length, 2);
+  for (let i = 0; i < 2; i++) {
+    assert.ok(
+      mirrorMatches[i].index < centralMatches[i].index,
+      "mirror must precede mavenCentral()",
+    );
+  }
+});
+
+void test("native-helper-prepare resolves ci-release profiles, macOS fast triples, and isolates freshness", async (t) => {
+  const { builtBinary, isCurrent, macBuildTriples, recordFreshness, resolveCargoProfile } =
+    await import("./lib/native-helper-prepare.mjs");
+
+  // macBuildTriples returns both triples in full mode and only host triple in fast mode.
+  assert.deepEqual(macBuildTriples("arm64", false), [
+    "x86_64-apple-darwin",
+    "aarch64-apple-darwin",
+  ]);
+  assert.deepEqual(macBuildTriples("arm64", true), ["aarch64-apple-darwin"]);
+  assert.deepEqual(macBuildTriples("x64", true), ["x86_64-apple-darwin"]);
+
+  // builtBinary maps dev -> debug and preserves custom Cargo profile names.
+  assert.equal(
+    builtBinary("/target", "aarch64-apple-darwin", "dev", "poracode-hostd"),
+    join("/target", "aarch64-apple-darwin", "debug", "poracode-hostd"),
+  );
+  assert.equal(
+    builtBinary("/target", "aarch64-apple-darwin", "release", "poracode-hostd"),
+    join("/target", "aarch64-apple-darwin", "release", "poracode-hostd"),
+  );
+  assert.equal(
+    builtBinary("/target", "aarch64-apple-darwin", "ci-release", "poracode-hostd"),
+    join("/target", "aarch64-apple-darwin", "ci-release", "poracode-hostd"),
+  );
+  assert.equal(
+    builtBinary("/target", "x86_64-pc-windows-msvc", "ci-release", "poracode-hostd", ".exe"),
+    join("/target", "x86_64-pc-windows-msvc", "ci-release", "poracode-hostd.exe"),
+  );
+
+  // resolveCargoProfile only overrides release with allowlisted profiles.
+  assert.equal(resolveCargoProfile("release", {}), "release");
+  assert.equal(
+    resolveCargoProfile("release", { PORACODE_NATIVE_CARGO_PROFILE: "ci-release" }),
+    "ci-release",
+  );
+  assert.equal(resolveCargoProfile("dev", { PORACODE_NATIVE_CARGO_PROFILE: "ci-release" }), "dev");
+  assert.throws(
+    () => resolveCargoProfile("release", { PORACODE_NATIVE_CARGO_PROFILE: "bench" }),
+    /Unsupported PORACODE_NATIVE_CARGO_PROFILE/u,
+  );
+
+  // A fast single-arch macOS binary must never satisfy a full universal freshness check.
+  const root = await mkdtemp(join(tmpdir(), "helper-freshness-"));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const bin = join(root, "poracode-hostd");
+  await writeFile(bin, "binary-bytes");
+  recordFreshness(bin, "fp-1", root, "ci-release", { macHostArchOnly: true });
+  assert.equal(isCurrent(bin, "fp-1", root, "ci-release", { macHostArchOnly: true }), true);
+  assert.equal(isCurrent(bin, "fp-1", root, "ci-release", { macHostArchOnly: false }), false);
+  assert.equal(isCurrent(bin, "fp-1", root, "release", { macHostArchOnly: false }), false);
+  recordFreshness(bin, "fp-1", root, "release", { macHostArchOnly: false });
+  assert.equal(isCurrent(bin, "fp-1", root, "release", { macHostArchOnly: false }), true);
+  assert.equal(isCurrent(bin, "fp-1", root, "release", { macHostArchOnly: true }), false);
+
+  // prepare-execd.mjs CLI honors PORACODE_EXECD_HOST_ONLY=1 without clobbering argv.
+  const prepareExecdSource = await readFile(
+    new URL("./prepare-execd.mjs", import.meta.url),
+    "utf8",
+  );
+  assert.match(prepareExecdSource, /process\.env\.PORACODE_EXECD_HOST_ONLY === "1"/u);
 });

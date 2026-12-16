@@ -395,8 +395,13 @@ if (
   const args = process.argv.slice(2);
   const ifSupported = args[0] === "--if-supported";
   if (ifSupported) args.shift();
-  const hostOnly = args[0] === "--host-only";
-  if (hostOnly) args.shift();
+  let hostOnly = false;
+  if (args[0] === "--host-only") {
+    hostOnly = true;
+    args.shift();
+  } else if (process.env.PORACODE_EXECD_HOST_ONLY === "1") {
+    hostOnly = true;
+  }
   if (args.length !== 0 && (args.length !== 2 || args[0] !== "--out-dir" || !args[1]))
     throw new Error("Usage: prepare-execd.mjs [--if-supported] [--host-only] [--out-dir PATH]");
   process.stdout.write(

@@ -1,0 +1,62 @@
+name: Cancel destroyed merge-group runs
+
+on:
+  merge_group:
+    types: [checks_requested]
+    branches: [master]
+
+permissions:
+  contents: read
+  actions: write
+
+concurrency:
+  group: cancel-destroyed-merge-group
+  cancel-in-progress: false
+
+jobs:
+  cancel:
+    name: Cancel orphaned merge-group workflows
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Cancel runs whose merge-group ref was already destroyed
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SELF_RUN_ID: ${{ github.run_id }}
+        run: |
+          set -euo pipefail
+          # Collect in-flight merge_group runs BEFORE reading live queue refs so
+          # a newly created merge group cannot race behind a stale ref snapshot.
+          CANDIDATES=""
+          for status in in_progress queued waiting; do
+            FOUND=$(gh api --paginate \
+              "repos/$GITHUB_REPOSITORY/actions/runs?event=merge_group&status=$status&per_page=100" \
+              --jq '.workflow_runs[] | "\(.id)\t\(.head_branch)\t\(.status)"')
+            if [ -n "$FOUND" ]; then
+              CANDIDATES="${CANDIDATES}${FOUND}"$'\n'
+            fi
+          done
+          if [ -z "$CANDIDATES" ]; then
+            exit 0
+          fi
+          LIVE_REFS=$(gh api --paginate \
+            "repos/$GITHUB_REPOSITORY/git/matching-refs/heads/gh-readonly-queue/" \
+            --jq '.[].ref | sub("^refs/heads/"; "")')
+          while IFS=$'\t' read -r run_id head_branch status; do
+            [ -z "$run_id" ] && continue
+            [ "$run_id" = "$SELF_RUN_ID" ] && continue
+            case "$head_branch" in
+              gh-readonly-queue/*) ;;
+              *) continue ;;
+            esac
+            if grep -Fxq -- "$head_branch" <<<"$LIVE_REFS"; then
+              continue
+            fi
+            # Double-check the exact ref before cancelling (destroyed queue refs
+            # are never recreated).
+            if gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/$head_branch" >/dev/null 2>&1; then
+              continue
+            fi
+            echo "Cancelling orphaned merge_group run $run_id ($status, ref $head_branch no longer exists)"
+            gh api --method POST "repos/$GITHUB_REPOSITORY/actions/runs/$run_id/cancel" || true
+          done <<<"$CANDIDATES"

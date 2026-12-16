@@ -154,3 +154,40 @@ void test("quality reports track existing workflows", async () => {
   }
   for (const name of WATCHED_WORKFLOWS) assert.ok(names.has(name), "Missing KPI workflow " + name);
 });
+
+const PERMISSION_RANK = { none: 0, read: 1, write: 2 };
+
+function jobEffectivePermissions(doc, job) {
+  const top = doc.permissions && typeof doc.permissions === "object" ? doc.permissions : {};
+  const local = job?.permissions && typeof job.permissions === "object" ? job.permissions : null;
+  // In GitHub Actions, a job-level permissions mapping replaces top-level permissions.
+  return local ?? top;
+}
+
+void test("reusable workflow callers grant at least every permission requested by their callee jobs", async () => {
+  const docs = new Map();
+  for (const file of await workflowFiles()) {
+    docs.set(file, parse(await readFile(new URL(file, root), "utf8")));
+  }
+  for (const [callerFile, callerDoc] of docs) {
+    for (const [callerJobId, callerJob] of Object.entries(callerDoc.jobs ?? {})) {
+      if (typeof callerJob?.uses !== "string" || !callerJob.uses.startsWith("./.github/workflows/"))
+        continue;
+      const calleeFile = callerJob.uses.slice("./".length);
+      const calleeDoc = docs.get(calleeFile);
+      assert.ok(calleeDoc, `${callerFile}:${callerJobId} calls missing workflow ${calleeFile}`);
+      const granted = jobEffectivePermissions(callerDoc, callerJob);
+      for (const [calleeJobId, calleeJob] of Object.entries(calleeDoc.jobs ?? {})) {
+        const required = jobEffectivePermissions(calleeDoc, calleeJob);
+        for (const [scope, level] of Object.entries(required)) {
+          const reqRank = PERMISSION_RANK[level] ?? 0;
+          const gotRank = PERMISSION_RANK[granted[scope] ?? "none"] ?? 0;
+          assert.ok(
+            gotRank >= reqRank,
+            `${callerFile} job "${callerJobId}" grants ${scope}:${granted[scope] ?? "none"} but callee ${calleeFile} job "${calleeJobId}" requires ${scope}:${level}`,
+          );
+        }
+      }
+    }
+  }
+});
