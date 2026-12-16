@@ -53,15 +53,15 @@ import { PixelLoader } from "@/renderer/components/common/PixelLoader";
 import { ProviderIcon } from "@/renderer/components/providers/ProviderIcon";
 import { getProviderManifest } from "@/renderer/components/providers/providerManifest";
 import { formatTokenCount } from "@/renderer/components/thread/formatTokenCount";
+import { CountBadge } from "@/renderer/components/common/CountBadge";
 import {
   ThreadDockActionRow,
   ThreadDockCollapseButton,
-  ThreadDockCountBadge,
   ThreadDockHeader,
   ThreadDockList,
   ThreadDockOlderRows,
   ThreadDockSection,
-  partitionOlderAgentRows,
+  partitionOlderDockRows,
 } from "../../../ThreadDockUI";
 import { CrewDockSection } from "../../../CrewDockSection";
 import { parseWorkflowInfo } from "./workflowDisplay";
@@ -218,10 +218,13 @@ export function ActiveSubAgentTile({
         const sectionIds = visibleIds.filter((_, itemIndex) => kinds[itemIndex] === kind);
         const sectionOlderIds: string[] = [];
         const sectionOlderFailed: boolean[] = [];
+        let sectionOlderFailedCount = 0;
         olderIds.forEach((id, itemIndex) => {
           if (olderKinds[itemIndex] !== kind) return;
+          const failed = olderFailed[itemIndex] ?? false;
           sectionOlderIds.push(id);
-          sectionOlderFailed.push(olderFailed[itemIndex] ?? false);
+          sectionOlderFailed.push(failed);
+          if (failed) sectionOlderFailedCount += 1;
         });
         return kind === "crossagent" && showCrewDock && thread && crewBinding ? (
           <CrewDockSection
@@ -231,7 +234,7 @@ export function ActiveSubAgentTile({
             binding={crewBinding}
             runIds={sectionIds}
             {...(sectionOlderIds.length > 0
-              ? { olderRunIds: sectionOlderIds, olderRunFailed: sectionOlderFailed }
+              ? { olderRunIds: sectionOlderIds, olderFailedCount: sectionOlderFailedCount }
               : {})}
             showPlacementToggle={showPlacementToggle && index === 0}
             renderRun={(id, taskOnly) => (
@@ -317,11 +320,11 @@ function ActiveAgentSection({
           : t`Crossagents`
         : t`Subagents`;
   const {
-    inlineIds: inlineOlderIds,
-    hiddenIds: hiddenOlderIds,
+    inlineItems: inlineOlderIds,
+    hiddenItems: hiddenOlderIds,
     hiddenFailedCount,
     disclosureVariant,
-  } = partitionOlderAgentRows(ids.length > 0, olderIds, olderFailed);
+  } = partitionOlderDockRows(ids.length > 0, olderIds, (_, index) => Boolean(olderFailed[index]));
   const visibleListIds = ids.length > 0 ? ids : inlineOlderIds;
   // The fraction tracks live rows only; with nothing active the badge falls
   // back to the settled-row count so an Older-only section still shows a total.
@@ -375,10 +378,10 @@ function ActiveAgentSection({
                 </span>
                 <span className="sr-only">{t`${String(olderFailedCount)} failed`}</span>
               </span>
-              <ThreadDockCountBadge className="ml-0">{countContent}</ThreadDockCountBadge>
+              <CountBadge>{countContent}</CountBadge>
             </span>
           ) : (
-            <ThreadDockCountBadge>{countContent}</ThreadDockCountBadge>
+            <CountBadge className="ml-auto">{countContent}</CountBadge>
           )
         ) : null}
       </ThreadDockHeader>

@@ -212,24 +212,6 @@ export function ThreadDockHeader({
   );
 }
 
-export function ThreadDockCountBadge({
-  children,
-  className = "",
-}: {
-  children: ReactNode;
-  className?: string;
-}) {
-  return (
-    <span
-      className={`ml-auto shrink-0 rounded border border-[var(--hairline-soft)] bg-foreground/[0.04] px-1.5 py-0.5 text-[11px] leading-none tabular-nums text-muted${
-        className ? ` ${className}` : ""
-      }`}
-    >
-      {children}
-    </span>
-  );
-}
-
 export const THREAD_DOCK_SUMMARY_RING_SIZE = 18;
 
 export function ThreadDockProgressRing({
@@ -490,33 +472,6 @@ export function partitionOlderDockRows<T>(
 }
 
 /**
- * Partition settled agent rows between inline visibility and a collapsed
- * overflow disclosure.
- */
-export function partitionOlderAgentRows(
-  hasActive: boolean,
-  olderIds: readonly string[],
-  olderFailed: readonly boolean[],
-): {
-  inlineIds: readonly string[];
-  hiddenIds: readonly string[];
-  hiddenFailedCount: number;
-  disclosureVariant: "older" | "more";
-} {
-  const { inlineItems, hiddenItems, hiddenFailedCount, disclosureVariant } = partitionOlderDockRows(
-    hasActive,
-    olderIds,
-    (_, index) => Boolean(olderFailed[index]),
-  );
-  return {
-    inlineIds: inlineItems,
-    hiddenIds: hiddenItems,
-    hiddenFailedCount,
-    disclosureVariant,
-  };
-}
-
-/**
  * Collapsed-by-default "Older" or "More" disclosure for settled dock rows kept inline
  * inside a right-panel dock list. Shares the card's own surface with no
  * background shift or header divider; the trigger matches the card's rounded
@@ -533,7 +488,7 @@ export function ThreadDockOlderRows({
   count: number;
   /** Settled rows inside this disclosure whose outcome resolved to failed; drives the whisper. */
   failedCount?: number;
-  /** `"older"` when live runs are active; `"more"` for idle overflow beyond the recent rows. */
+  /** `"older"` when live runs are active in a run-only dock; `"more"` for idle overflow or always-collapsed settled runs. */
   variant?: "older" | "more";
   /** Accessible unit label in `aria-label` (defaults to `"run"`). */
   unit?: "run" | "task";

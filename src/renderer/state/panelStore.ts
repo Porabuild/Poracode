@@ -152,7 +152,8 @@ interface PanelState {
    * When true, the open right-panel tools re-scope to whichever thread is
    * focused instead of staying on the project/worktree they were opened from.
    * Persisted. Defaults to on so Changes / files / terminal follow the focused
-   * checkout; unlock the header lock to pin the panel to one worktree. Unversioned
+   * checkout; turn off "Sync right panel to active thread" in Settings -> General
+   * to pin the panel to one worktree. Unversioned
    * 1.8.x slices are flipped to locked once (`PANEL_PERSIST_VERSION` v1).
    */
   rightPanelFollowsThread: boolean;
@@ -223,7 +224,7 @@ interface PanelState {
   /** Remove a tab from whichever bottom slot holds it. */
   clearBottomPanelDockTab: (tab: RightPanelTab) => void;
   clearBottomPanelDocks: () => void;
-  toggleRightPanelFollowsThread: () => void;
+  setRightPanelFollowsThread: (follows: boolean) => void;
   setThreadToolRailOffset: (offset: number) => void;
   setBrowserPanelOpen: (v: boolean) => void;
   setUsagePanelOpen: (v: boolean) => void;
@@ -567,8 +568,10 @@ export const usePanelStore = create<PanelState>()((set, get) => ({
         ? {}
         : { bottomPanelDocks: EMPTY_BOTTOM_PANEL_DOCKS },
     ),
-  toggleRightPanelFollowsThread: () =>
-    set((state) => ({ rightPanelFollowsThread: !state.rightPanelFollowsThread })),
+  setRightPanelFollowsThread: (follows) =>
+    set((state) =>
+      state.rightPanelFollowsThread === follows ? state : { rightPanelFollowsThread: follows },
+    ),
   setThreadToolRailOffset: (offset) =>
     set((state) => {
       const clamped = sanitizeRailOffset(offset);

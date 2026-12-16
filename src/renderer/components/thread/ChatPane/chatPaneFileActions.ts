@@ -1,6 +1,7 @@
 import type { Project, ProjectLocation } from "@/shared/contracts";
 import { isHomeProjectId } from "@/shared/homeScope";
 import { normalizeWindowsDrivePath } from "@/shared/pathUtils";
+import { resolveFileUrlPath } from "@/shared/promptContent";
 import { readBridge } from "@/renderer/bridge";
 import { activateFileEditorContext } from "@/renderer/actions/fileEditorContext";
 import { useFileEditorStore, type FileEditorRootContext } from "@/renderer/state/fileEditorStore";
@@ -92,10 +93,9 @@ export function createChatPaneFileActions({
 function resolveHomeFilePath(rawPath: string, location: ProjectLocation): string {
   let path = normalizeWindowsDrivePath(rawPath);
   if (/^file:\/\//i.test(path)) {
-    const url = new URL(path);
-    path = decodeURIComponent(url.pathname);
-    if (url.hostname) path = `//${url.hostname}${path}`;
-    else if (/^\/[A-Za-z]:[\\/]/.test(path)) path = path.slice(1);
+    const resolved = resolveFileUrlPath(path);
+    if (!resolved) throw new Error(`Invalid file URL: ${path}`);
+    path = resolved;
   }
 
   // Forward separators let the editor recognize native Windows and UNC

@@ -54,7 +54,12 @@ export function FileEditorPanel() {
         visible ? "opacity-100" : "opacity-0"
       }`}
     >
-      <FileEditorPane showTabs headerNeedsTrafficLightPad onClose={requestClose} />
+      <FileEditorPane
+        showTabs
+        headerNeedsTrafficLightPad
+        headerNeedsWindowControlsPad
+        onClose={requestClose}
+      />
     </div>
   );
 }

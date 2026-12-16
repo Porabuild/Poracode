@@ -49,7 +49,7 @@ const DONE_KEY = "done:project-1";
 const isDoneCollapsed = () =>
   isSidebarGroupCollapsed(useSidebarUiStore.getState().collapsedWorktrees, DONE_KEY);
 
-function renderDoneRow(options?: {
+function buildDoneRow(options?: {
   hasProtectedDoneThreads?: boolean;
   doneThreads?: Thread[];
   allThreads?: Thread[];
@@ -71,14 +71,30 @@ function renderDoneRow(options?: {
     doneCount: doneThreads.length,
   };
   useAppStore.setState({ threads: options?.allThreads ?? doneThreads });
-  render(
+  return row;
+}
+
+function renderDoneRow(options?: Parameters<typeof buildDoneRow>[0]) {
+  const utils = render(
     <SidebarThreadRow
-      row={row}
+      row={buildDoneRow(options)}
       project={project}
       editingThreadId={null}
       setEditingThreadId={() => undefined}
     />,
   );
+  return {
+    ...utils,
+    rerenderRow: (next?: Parameters<typeof buildDoneRow>[0]) =>
+      utils.rerender(
+        <SidebarThreadRow
+          row={buildDoneRow(next)}
+          project={project}
+          editingThreadId={null}
+          setEditingThreadId={() => undefined}
+        />,
+      ),
+  };
 }
 
 describe("SidebarThreadRow Done section toggle", () => {
@@ -87,22 +103,39 @@ describe("SidebarThreadRow Done section toggle", () => {
     useSharedSettings.setState({ threadRemoveAction: "archive" });
   });
 
-  it("shows the done count on a header that reports its collapsed state", () => {
-    renderDoneRow();
+  it("shows the done label, badge, and chevron as non-interactive visuals under the full-row toggle", () => {
+    const { container } = renderDoneRow();
 
-    expect(screen.getByRole("button", { name: "Done (2)" })).toHaveAttribute(
-      "aria-expanded",
-      "false",
-    );
+    const toggle = screen.getByRole("button", { name: "Done (2)" });
+    expect(toggle).toHaveAttribute("aria-expanded", "false");
+    expect(toggle).toHaveClass("absolute", "inset-0");
+
+    const label = screen.getByText("Done");
+    expect(label).toHaveAttribute("aria-hidden", "true");
+    expect(label).toHaveClass("pointer-events-none");
+
+    const badge = screen.getByText("2");
+    expect(badge).toHaveAttribute("aria-hidden", "true");
+    expect(badge).toHaveClass("pointer-events-none");
+
+    const chevron = container.querySelector("svg.lucide-chevron-down");
+    expect(chevron).not.toBeNull();
+    expect(chevron).toHaveAttribute("aria-hidden", "true");
+    expect(chevron).toHaveClass("pointer-events-none");
+
+    expect(screen.queryByText("Done (2)")).not.toBeInTheDocument();
   });
 
-  it("reports an expanded section", () => {
+  it("reports an expanded section and keeps the remove action quietly accessible", () => {
     renderDoneRow({ collapsed: false });
 
     expect(screen.getByRole("button", { name: "Done (2)" })).toHaveAttribute(
       "aria-expanded",
       "true",
     );
+    const trigger = screen.getByRole("button", { name: "Archive done threads" });
+    expect(trigger).toHaveClass("opacity-100", "pointer-events-auto");
+    expect(trigger).not.toHaveClass("opacity-0");
   });
 
   it("opens and closes the section from its header", () => {
@@ -114,6 +147,31 @@ describe("SidebarThreadRow Done section toggle", () => {
 
     fireEvent.click(toggle);
     expect(isDoneCollapsed()).toBe(true);
+  });
+
+  it("resets open confirmation state when removable done threads disappear", () => {
+    const { rerenderRow } = renderDoneRow();
+    const headerRow = screen.getByRole("button", { name: "Done (2)" }).parentElement;
+
+    fireEvent.click(screen.getByRole("button", { name: "Archive done threads" }));
+    expect(screen.getByRole("dialog")).toBeInTheDocument();
+    expect(headerRow).toHaveClass("bg-[var(--row-hover)]");
+
+    rerenderRow({
+      doneThreads: [],
+      allThreads: [makeThread("protected-1")],
+      hasProtectedDoneThreads: true,
+    });
+    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Done (0)" }).parentElement).not.toHaveClass(
+      "bg-[var(--row-hover)]",
+    );
+
+    rerenderRow({
+      doneThreads: [makeThread("done-3")],
+      hasProtectedDoneThreads: false,
+    });
+    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
   });
 
   it("opens the archive confirmation without toggling the section", () => {

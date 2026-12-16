@@ -6855,6 +6855,7 @@ msgstr "완료"
 #: src/renderer/components/thread/AgentDiscoveryDoneButton.tsx
 #: src/renderer/notifications.ts
 #: src/renderer/views/MainView/parts/Sidebar/parts/SidebarProjectFilter.tsx
+#: src/renderer/views/MainView/parts/Sidebar/parts/SidebarThreadRow.tsx
 #: src/renderer/views/PullRequestsOverlay/summary/LabelPicker.tsx
 #: src/renderer/views/PullRequestsOverlay/summary/ReviewerPicker.tsx
 #: src/renderer/views/SettingsOverlay/parts/NotificationSettings.tsx
@@ -10816,10 +10817,6 @@ msgstr "위치"
 #: src/renderer/components/plugins/pluginCategories.ts
 msgid "Location and maps"
 msgstr "위치 및 지도"
-
-#: src/renderer/components/layout/UnifiedRightPanel.tsx
-msgid "Lock panel to the open thread"
-msgstr "패널을 열린 스레드에 고정"
 
 #: src/renderer/components/plugins/ComputerUsePluginSettings.tsx
 msgid "Locked Computer Use"
@@ -19493,14 +19490,6 @@ msgstr "{targetLabel}(으)로 전환했습니다."
 msgid "Switching starts a new thread with the same title, because the chat can only continue in place between two chat providers."
 msgstr "채팅은 두 채팅 제공업체 사이에서만 그 자리에서 이어갈 수 있으므로, 전환하면 같은 제목의 새 스레드가 시작됩니다."
 
-#: src/renderer/components/layout/UnifiedRightPanel.tsx
-msgid "Switching threads keeps this panel on the current project and worktree."
-msgstr "스레드를 전환해도 이 패널은 현재 프로젝트와 worktree에 유지됩니다."
-
-#: src/renderer/components/layout/UnifiedRightPanel.tsx
-msgid "Switching threads updates this panel to the focused thread's project and worktree."
-msgstr "스레드를 전환하면 이 패널이 포커스된 스레드의 프로젝트와 worktree로 업데이트됩니다."
-
 #: src/renderer/components/thread/ThreadToolGitPreview.tsx
 #: src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/parts/CommitSyncPanel.tsx
 #: src/renderer/views/MainView/parts/Sidebar/parts/useProjectMenu.tsx
@@ -19533,6 +19522,11 @@ msgstr "지금 동기화"
 #: src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/parts/CommitSyncPanel.tsx
 msgid "Sync options"
 msgstr "동기화 옵션"
+
+#: src/renderer/views/SettingsOverlay/parts/GeneralSettings.tsx
+#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndex.ts
+msgid "Sync right panel to active thread"
+msgstr "오른쪽 패널을 활성 스레드와 동기화"
 
 #: src/renderer/views/SettingsOverlay/parts/MemorySettings.tsx
 msgid "Synced with {count} hosts; memories updated."
@@ -22091,10 +22085,6 @@ msgstr "다음 시간 이후 유휴 스레드 언로드(분)"
 msgid "Unload Thread"
 msgstr "스레드 언로드"
 
-#: src/renderer/components/layout/UnifiedRightPanel.tsx
-msgid "Unlock panel from the open thread"
-msgstr "열린 스레드에서 패널 고정 해제"
-
 #: src/renderer/components/thread/CompactThreadHeader.tsx
 #: src/renderer/views/MainView/parts/Sidebar/parts/useThreadActionMenu.tsx
 msgid "Unmark Done"
@@ -22324,6 +22314,11 @@ msgstr "숨겨진 컨텍스트로 보조 채팅을 사용하려면 원격 호스
 #: src/renderer/views/SettingsOverlay/parts/PluginsSettings.tsx
 msgid "Update the remote server first."
 msgstr "먼저 원격 서버를 업데이트하세요."
+
+#: src/renderer/views/SettingsOverlay/parts/GeneralSettings.tsx
+#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndex.ts
+msgid "Update the right panel to follow the focused thread's project and worktree. Turn off to keep the panel detached."
+msgstr "포커스된 스레드의 프로젝트와 작업 트리를 따르도록 오른쪽 패널을 업데이트합니다. 끄면 패널이 분리된 상태로 유지됩니다."
 
 #: src/renderer/views/SettingsOverlay/parts/TerminalSettings.tsx
 msgid "Update this host to configure Windows shells remotely."

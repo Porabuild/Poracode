@@ -414,6 +414,7 @@ export const ThreadView = memo(function ThreadView(props: ThreadViewProps) {
           <div
             data-poracode-thread-header=""
             data-compact={compactLayout || undefined}
+            data-renaming={renaming || undefined}
             className={`poracode-thread-pane-header px-2 ${windowSurface ? "poracode-overlay-header flex shrink-0 items-center" : ""} ${headerNeedsTrafficLightPad ? macosTrafficLightPadClass : ""}`}
             {...(windowSurface ? { style: overlayHeaderStyle() } : {})}
           >
@@ -421,9 +422,9 @@ export const ThreadView = memo(function ThreadView(props: ThreadViewProps) {
               <span className={macosTrafficLightGutterClass} aria-hidden />
             ) : null}
             <div
-              className={`${paneCount <= 1 && !renaming ? "poracode-content-over-drag-region--drag" : "poracode-content-over-drag-region"} @container ${alignClass} flex min-h-8 w-full max-w-[920px] items-center gap-2 py-1`}
+              className={`${paneCount <= 1 && !renaming ? "poracode-content-over-drag-region--drag" : "poracode-content-over-drag-region"} @container ${alignClass} poracode-thread-header-inner poracode-top-row-drag-inner relative flex min-h-8 w-full max-w-[920px] items-center gap-2`}
             >
-              <div className="flex min-w-0 flex-1 items-center gap-1.5">
+              <div className="poracode-thread-header-row flex min-h-8 min-w-0 flex-1 items-center gap-1.5 self-stretch py-1">
                 {projectName || isWsl ? (
                   <>
                     <ThreadHeaderProject
@@ -432,7 +433,10 @@ export const ThreadView = memo(function ThreadView(props: ThreadViewProps) {
                       {...(projectName ? { projectName } : {})}
                       {...(isWsl ? { isWsl: true } : {})}
                     />
-                    <span aria-hidden="true" className="select-none text-xs text-muted/35">
+                    <span
+                      aria-hidden="true"
+                      className="poracode-thread-header-slash select-none text-xs text-muted/35"
+                    >
                       /
                     </span>
                   </>
@@ -466,7 +470,7 @@ export const ThreadView = memo(function ThreadView(props: ThreadViewProps) {
                 />
                 <div
                   data-poracode-thread-header-controls=""
-                  className="ml-auto flex shrink-0 items-center"
+                  className="poracode-thread-header-controls ml-auto flex shrink-0 items-center"
                 >
                   {/* No `sessionRef` gate — see "continue-in" in the thread
                       action menu: no session is exactly when the transcript

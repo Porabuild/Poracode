@@ -6855,6 +6855,7 @@ msgstr "готово"
 #: src/renderer/components/thread/AgentDiscoveryDoneButton.tsx
 #: src/renderer/notifications.ts
 #: src/renderer/views/MainView/parts/Sidebar/parts/SidebarProjectFilter.tsx
+#: src/renderer/views/MainView/parts/Sidebar/parts/SidebarThreadRow.tsx
 #: src/renderer/views/PullRequestsOverlay/summary/LabelPicker.tsx
 #: src/renderer/views/PullRequestsOverlay/summary/ReviewerPicker.tsx
 #: src/renderer/views/SettingsOverlay/parts/NotificationSettings.tsx
@@ -10816,10 +10817,6 @@ msgstr "Розташування"
 #: src/renderer/components/plugins/pluginCategories.ts
 msgid "Location and maps"
 msgstr "Геолокація та карти"
-
-#: src/renderer/components/layout/UnifiedRightPanel.tsx
-msgid "Lock panel to the open thread"
-msgstr "Закріпити панель за відкритим тредом"
 
 #: src/renderer/components/plugins/ComputerUsePluginSettings.tsx
 msgid "Locked Computer Use"
@@ -19493,14 +19490,6 @@ msgstr "Перемкнено на {targetLabel}"
 msgid "Switching starts a new thread with the same title, because the chat can only continue in place between two chat providers."
 msgstr "Перемикання запускає новий тред із тією самою назвою, оскільки чат можна продовжити на місці лише між двома чат-провайдерами."
 
-#: src/renderer/components/layout/UnifiedRightPanel.tsx
-msgid "Switching threads keeps this panel on the current project and worktree."
-msgstr "Під час перемикання тредів панель лишається на поточному проєкті та worktree."
-
-#: src/renderer/components/layout/UnifiedRightPanel.tsx
-msgid "Switching threads updates this panel to the focused thread's project and worktree."
-msgstr "Під час перемикання тредів панель оновлюється на проєкт і worktree активного треда."
-
 #: src/renderer/components/thread/ThreadToolGitPreview.tsx
 #: src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/parts/CommitSyncPanel.tsx
 #: src/renderer/views/MainView/parts/Sidebar/parts/useProjectMenu.tsx
@@ -19533,6 +19522,11 @@ msgstr "Синхронізувати зараз"
 #: src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/parts/CommitSyncPanel.tsx
 msgid "Sync options"
 msgstr "Параметри синхронізації"
+
+#: src/renderer/views/SettingsOverlay/parts/GeneralSettings.tsx
+#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndex.ts
+msgid "Sync right panel to active thread"
+msgstr "Синхронізувати праву панель з активним тредом"
 
 #: src/renderer/views/SettingsOverlay/parts/MemorySettings.tsx
 msgid "Synced with {count} hosts; memories updated."
@@ -22091,10 +22085,6 @@ msgstr "Вивантажувати неактивні треди через (х�
 msgid "Unload Thread"
 msgstr "Вивантажити тред"
 
-#: src/renderer/components/layout/UnifiedRightPanel.tsx
-msgid "Unlock panel from the open thread"
-msgstr "Відкріпити панель від відкритого треда"
-
 #: src/renderer/components/thread/CompactThreadHeader.tsx
 #: src/renderer/views/MainView/parts/Sidebar/parts/useThreadActionMenu.tsx
 msgid "Unmark Done"
@@ -22324,6 +22314,11 @@ msgstr "Оновіть віддалений хост, щоб використо�
 #: src/renderer/views/SettingsOverlay/parts/PluginsSettings.tsx
 msgid "Update the remote server first."
 msgstr "Спочатку оновіть віддалений сервер."
+
+#: src/renderer/views/SettingsOverlay/parts/GeneralSettings.tsx
+#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndex.ts
+msgid "Update the right panel to follow the focused thread's project and worktree. Turn off to keep the panel detached."
+msgstr "Оновлює праву панель відповідно до проєкту та worktree активного треда. Вимкніть, щоб панель залишалася відкріпленою."
 
 #: src/renderer/views/SettingsOverlay/parts/TerminalSettings.tsx
 msgid "Update this host to configure Windows shells remotely."

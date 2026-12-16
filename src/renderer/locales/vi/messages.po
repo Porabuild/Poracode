@@ -6855,6 +6855,7 @@ msgstr "xong"
 #: src/renderer/components/thread/AgentDiscoveryDoneButton.tsx
 #: src/renderer/notifications.ts
 #: src/renderer/views/MainView/parts/Sidebar/parts/SidebarProjectFilter.tsx
+#: src/renderer/views/MainView/parts/Sidebar/parts/SidebarThreadRow.tsx
 #: src/renderer/views/PullRequestsOverlay/summary/LabelPicker.tsx
 #: src/renderer/views/PullRequestsOverlay/summary/ReviewerPicker.tsx
 #: src/renderer/views/SettingsOverlay/parts/NotificationSettings.tsx
@@ -10816,10 +10817,6 @@ msgstr "Vị trí"
 #: src/renderer/components/plugins/pluginCategories.ts
 msgid "Location and maps"
 msgstr "Vị trí và bản đồ"
-
-#: src/renderer/components/layout/UnifiedRightPanel.tsx
-msgid "Lock panel to the open thread"
-msgstr "Ghim bảng vào luồng đang mở"
 
 #: src/renderer/components/plugins/ComputerUsePluginSettings.tsx
 msgid "Locked Computer Use"
@@ -19493,14 +19490,6 @@ msgstr "Đã chuyển sang {targetLabel}"
 msgid "Switching starts a new thread with the same title, because the chat can only continue in place between two chat providers."
 msgstr "Chuyển đổi sẽ bắt đầu một luồng mới với cùng tiêu đề, vì cuộc trò chuyện chỉ có thể tiếp tục tại chỗ giữa hai nhà cung cấp chat."
 
-#: src/renderer/components/layout/UnifiedRightPanel.tsx
-msgid "Switching threads keeps this panel on the current project and worktree."
-msgstr "Khi chuyển luồng, bảng này vẫn ở dự án và cây làm việc hiện tại."
-
-#: src/renderer/components/layout/UnifiedRightPanel.tsx
-msgid "Switching threads updates this panel to the focused thread's project and worktree."
-msgstr "Khi chuyển luồng, bảng này cập nhật sang dự án và cây làm việc của luồng đang được chọn."
-
 #: src/renderer/components/thread/ThreadToolGitPreview.tsx
 #: src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/parts/CommitSyncPanel.tsx
 #: src/renderer/views/MainView/parts/Sidebar/parts/useProjectMenu.tsx
@@ -19533,6 +19522,11 @@ msgstr "Đồng bộ ngay"
 #: src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/parts/CommitSyncPanel.tsx
 msgid "Sync options"
 msgstr "Tùy chọn đồng bộ hóa"
+
+#: src/renderer/views/SettingsOverlay/parts/GeneralSettings.tsx
+#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndex.ts
+msgid "Sync right panel to active thread"
+msgstr "Đồng bộ bảng phải với luồng đang hoạt động"
 
 #: src/renderer/views/SettingsOverlay/parts/MemorySettings.tsx
 msgid "Synced with {count} hosts; memories updated."
@@ -22091,10 +22085,6 @@ msgstr "Gỡ bỏ các chủ đề không hoạt động sau (phút)"
 msgid "Unload Thread"
 msgstr "Dỡ bỏ chủ đề"
 
-#: src/renderer/components/layout/UnifiedRightPanel.tsx
-msgid "Unlock panel from the open thread"
-msgstr "Bỏ ghim bảng khỏi luồng đang mở"
-
 #: src/renderer/components/thread/CompactThreadHeader.tsx
 #: src/renderer/views/MainView/parts/Sidebar/parts/useThreadActionMenu.tsx
 msgid "Unmark Done"
@@ -22324,6 +22314,11 @@ msgstr "Cập nhật máy chủ từ xa để sử dụng cuộc trò chuyện p
 #: src/renderer/views/SettingsOverlay/parts/PluginsSettings.tsx
 msgid "Update the remote server first."
 msgstr "Hãy cập nhật máy chủ từ xa trước."
+
+#: src/renderer/views/SettingsOverlay/parts/GeneralSettings.tsx
+#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndex.ts
+msgid "Update the right panel to follow the focused thread's project and worktree. Turn off to keep the panel detached."
+msgstr "Cập nhật bảng phải theo dự án và cây làm việc của luồng đang được chọn. Tắt để giữ bảng độc lập."
 
 #: src/renderer/views/SettingsOverlay/parts/TerminalSettings.tsx
 msgid "Update this host to configure Windows shells remotely."

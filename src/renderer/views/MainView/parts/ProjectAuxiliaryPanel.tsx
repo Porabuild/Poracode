@@ -148,7 +148,6 @@ function ProjectAuxiliaryPanelContent(props: {
   const isBottomDocked = (tab: RightPanelTab) => dockedTabs.includes(tab);
   const setRightPanelTab = usePanelStore((s) => s.setRightPanelTab);
   const rightPanelFollowsThread = usePanelStore((s) => s.rightPanelFollowsThread);
-  const toggleRightPanelFollowsThread = usePanelStore((s) => s.toggleRightPanelFollowsThread);
   const browserPanelOpen = usePanelStore((s) => s.browserPanelOpen);
   const browserPanelAvailable = useRemoteServersStore(selectBrowserPanelAvailable);
   const browserExtracted = useBrowserPanelStore((s) => s.extracted);
@@ -736,8 +735,6 @@ function ProjectAuxiliaryPanelContent(props: {
           : (deviceWorkspaceThreadId ?? currentThreadId);
         if (threadId !== null) usePanelStore.getState().setDeviceWorkspaceThreadId(threadId);
       }}
-      followsThread={rightPanelFollowsThread}
-      onToggleFollowsThread={toggleRightPanelFollowsThread}
       dockedTabs={dockedTabs}
       {...(rightPanelSplit && !isBottomDocked(rightPanelSplit.tab)
         ? {

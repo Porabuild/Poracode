@@ -363,19 +363,26 @@ describe("Crew follow-up rows", () => {
     } as never);
   }
 
-  function renderDock(runIds: string[], olderRunIds: string[] = [], olderRunFailed?: boolean[]) {
-    return renderWithI18n(
+  function makeDock(
+    runIds: string[],
+    olderRunIds: string[] = [],
+    olderFailedCount?: number,
+    targetThreadId = "thread-1",
+  ) {
+    return (
       <CrewDockSection
-        threadId="thread-1"
-        thread={thread}
+        threadId={targetThreadId}
+        thread={
+          targetThreadId === "thread-1" ? thread : ({ ...thread, id: targetThreadId } as Thread)
+        }
         binding={sidekickBinding}
         runIds={runIds}
         {...(olderRunIds.length > 0 ? { olderRunIds } : {})}
-        {...(olderRunFailed !== undefined ? { olderRunFailed } : {})}
+        {...(olderFailedCount !== undefined ? { olderFailedCount } : {})}
         renderRun={(id, taskOnly) => (
           <ActiveSubAgentRow
             key={id}
-            threadId="thread-1"
+            threadId={targetThreadId}
             itemId={id}
             placement="right"
             taskOnly={taskOnly}
@@ -383,8 +390,17 @@ describe("Crew follow-up rows", () => {
           />
         )}
         showPlacementToggle={false}
-      />,
+      />
     );
+  }
+
+  function renderDock(
+    runIds: string[],
+    olderRunIds: string[] = [],
+    olderFailedCount?: number,
+    targetThreadId = "thread-1",
+  ) {
+    return renderWithI18n(makeDock(runIds, olderRunIds, olderFailedCount, targetThreadId));
   }
 
   it("marks a resumed Sidekick run row as a follow-up in the same session", () => {
@@ -444,7 +460,7 @@ describe("Crew follow-up rows", () => {
     expect(slot?.previousElementSibling).toBeNull();
   });
 
-  it("shows up to 4 settled crossagent runs inline when idle and folds overflow under More", () => {
+  it("hides all settled crossagent runs behind collapsed More when idle", () => {
     const makeSettled = (id: string, title: string, failed = false) => ({
       id,
       type: "tool_call",
@@ -467,16 +483,27 @@ describe("Crew follow-up rows", () => {
     } as never);
     useAgentStatusesStore.setState({ agentStatuses: [] });
     useSharedSettings.setState({ crews: [] });
-    const firstView = renderDock([], [single.id], [false]);
+    const firstView = renderDock([], [single.id]);
 
-    // Idle crew with 1 settled run: header badge shows 1 and row is visible inline with aligned icon.
+    // Idle crew with 1 settled run: header badge shows 1, run stays hidden behind More until expanded.
     const header = screen.getByRole("button", { name: "Work Crew" });
     expect(within(header).getByText("1")).toBeInTheDocument();
-    expect(screen.queryByRole("button", { name: /^(Older|More)/ })).not.toBeInTheDocument();
+    expect(screen.queryByText("Audit the dock")).not.toBeInTheDocument();
+    const moreSingle = screen.getByRole("button", { name: "More, 1 run" });
+    expect(moreSingle).toHaveAttribute("aria-expanded", "false");
+    expect(moreSingle.closest("ul")).toBe(
+      firstView.container.querySelector('[data-crew-member-row="Lead"]')?.closest("ul"),
+    );
+
+    fireEvent.click(moreSingle);
+    const singleListId = moreSingle.getAttribute("aria-controls");
+    expect(singleListId).toBeTruthy();
+    expect(document.getElementById(singleListId!)?.tagName).toBe("UL");
     const row = screen.getByRole("button", {
       name: "Audit the dock · Codex · GPT-5.5 · completed",
     });
     expect(row).toBeInTheDocument();
+    expect(row.closest("ul")?.id).toBe(singleListId);
     const icon = row.querySelector(".poracode-provider-icon");
     expect(icon).toHaveClass("poracode-provider-icon--done");
     const slot = icon?.closest('[role="img"]');
@@ -485,7 +512,7 @@ describe("Crew follow-up rows", () => {
 
     firstView.unmount();
 
-    // 5 settled runs (newest-first): top 4 show inline, 5th hides behind collapsed More with scoped failure count.
+    // 5 settled runs (newest-first): none show inline, all 5 hide behind More with total failure count.
     const runs = [
       makeSettled("sub:run-5", "Run five", true),
       makeSettled("sub:run-4", "Run four"),
@@ -503,38 +530,46 @@ describe("Crew follow-up rows", () => {
     const view = renderDock(
       [],
       runs.map((r) => r.id),
-      [true, false, false, false, true],
+      2,
     );
 
     expect(
       within(screen.getByRole("button", { name: "Work Crew" })).getByText("5"),
     ).toBeInTheDocument();
-    const runFiveRow = screen.getByRole("button", { name: "Run five · Codex · GPT-5.5 · failed" });
-    const inlineList = runFiveRow.closest("ul");
-    expect(inlineList).not.toBeNull();
-    expect(inlineList?.closest("[data-crew-role-runs]")).toBeNull();
-    expect(inlineList).toBe(
-      view.container.querySelector('[data-crew-member-row="Lead"]')?.closest("ul"),
-    );
-    expect(screen.getByText("Run five")).toBeInTheDocument();
-    expect(screen.getByText("Run four")).toBeInTheDocument();
-    expect(screen.getByText("Run three")).toBeInTheDocument();
-    expect(screen.getByText("Run two")).toBeInTheDocument();
+    const crewList = view.container.querySelector('[data-crew-member-row="Lead"]')?.closest("ul");
+    expect(crewList).not.toBeNull();
+    expect(screen.queryByText("Run five")).not.toBeInTheDocument();
+    expect(screen.queryByText("Run four")).not.toBeInTheDocument();
+    expect(screen.queryByText("Run three")).not.toBeInTheDocument();
+    expect(screen.queryByText("Run two")).not.toBeInTheDocument();
     expect(screen.queryByText("Run one")).not.toBeInTheDocument();
 
-    // Only the hidden 5th failed run counts toward the More whisper (Run five is already inline).
-    const more = screen.getByRole("button", { name: "More, 1 run, 1 failed" });
+    const more = screen.getByRole("button", { name: "More, 5 runs, 2 failed" });
     expect(more).toHaveAttribute("aria-expanded", "false");
-    expect(more.closest("ul")).toBe(inlineList);
+    expect(more.closest("ul")).toBe(crewList);
+    expect(more.querySelector("span[class*='text-danger']")).not.toBeNull();
+
     fireEvent.click(more);
+    expect(more).toHaveAttribute("aria-expanded", "true");
+    expect(more.querySelector("span[class*='text-danger']")).toBeNull();
     const listId = more.getAttribute("aria-controls");
     expect(listId).toBeTruthy();
-    const rowOne = screen.getByRole("button", { name: "Run one · Codex · GPT-5.5 · failed" });
     expect(document.getElementById(listId!)?.tagName).toBe("UL");
-    expect(rowOne.closest("ul")?.id).toBe(listId);
-    expect(rowOne.closest("li")?.parentElement?.id).toBe(listId);
+    for (const [title, status] of [
+      ["Run five", "failed"],
+      ["Run four", "completed"],
+      ["Run three", "completed"],
+      ["Run two", "completed"],
+      ["Run one", "failed"],
+    ] as const) {
+      const revealed = screen.getByRole("button", {
+        name: `${title} · Codex · GPT-5.5 · ${status}`,
+      });
+      expect(revealed.closest("ul")?.id).toBe(listId);
+      expect(revealed.closest("li")?.parentElement?.id).toBe(listId);
+    }
 
-    // Collapsing the card header hides both inline settled runs and More while keeping the count.
+    // Collapsing the card header hides More and its runs while keeping the count.
     fireEvent.click(screen.getByRole("button", { name: "Collapse Work Crew" }));
     expect(
       within(screen.getByRole("button", { name: "Work Crew" })).getByText("5"),
@@ -543,7 +578,7 @@ describe("Crew follow-up rows", () => {
     expect(screen.queryByRole("button", { name: /More/ })).not.toBeInTheDocument();
   });
 
-  it("resets disclosure state across idle-active-idle transitions and keeps role-bound settled runs in the settled list", () => {
+  it("keeps role-bound settled runs behind More across active transitions and resets when switching threads", () => {
     const settledRoleRun = {
       id: "sub:role-settled",
       type: "tool_call",
@@ -594,83 +629,89 @@ describe("Crew follow-up rows", () => {
       makeSettled("sub:s2", "Older 2"),
       makeSettled("sub:s1", "Older 1"),
     ];
+    const threadTwoRun = makeSettled("sub:t2-1", "Thread two settled");
     useAppStore.setState({
-      runtimeItemIdsByThread: { "thread-1": older.map((r) => r.id) },
+      runtimeItemIdsByThread: {
+        "thread-1": older.map((r) => r.id),
+        "thread-2": [threadTwoRun.id],
+      },
       runtimeItemsByIdByThread: {
         "thread-1": Object.fromEntries(older.map((r) => [r.id, r])),
+        "thread-2": { [threadTwoRun.id]: threadTwoRun },
       },
-      runtimeStructuralVersionByThread: { "thread-1": 1 },
+      runtimeStructuralVersionByThread: { "thread-1": 1, "thread-2": 1 },
     } as never);
     useAgentStatusesStore.setState({ agentStatuses: [] });
     useSharedSettings.setState({ crews: [] });
 
-    const { rerender } = renderDock(
+    const view = renderDock(
       [],
       older.map((r) => r.id),
-      [false, false, false, false, false],
     );
 
+    expect(screen.queryByText("Role audit")).not.toBeInTheDocument();
+    expect(screen.queryByText("Older 4")).not.toBeInTheDocument();
+    expect(view.container.querySelector('[data-crew-role-runs="sidekick"]')).toBeNull();
+    const more = screen.getByRole("button", { name: "More, 5 runs" });
+    expect(more).toHaveAttribute("aria-expanded", "false");
+
+    fireEvent.click(more);
+    expect(more).toHaveAttribute("aria-expanded", "true");
     const roleButton = screen.getByRole("button", {
       name: "Role audit · Codex · GPT-5.5 · completed",
     });
     expect(roleButton).toBeInTheDocument();
-    // The inline row uses the same aligned provider-icon treatment as the
-    // "Other agents" rows (the provider icon slot, no spacer).
+    // The disclosed row uses the aligned provider-icon treatment and stays out
+    // of the role's live run slot.
     const icon = roleButton.querySelector(".poracode-provider-icon");
     expect(icon).toHaveClass("poracode-provider-icon--done");
     const slot = icon?.closest('[role="img"]');
     expect(slot).toHaveAttribute("aria-label", "completed");
     expect(slot?.previousElementSibling).toBeNull();
     expect(roleButton.closest('[data-crew-role-runs="sidekick"]')).toBeNull();
-    const more = screen.getByRole("button", { name: "More, 1 run" });
-    fireEvent.click(more);
-    expect(more).toHaveAttribute("aria-expanded", "true");
     expect(screen.getByText("Older 1")).toBeInTheDocument();
 
     act(() => {
       useAppStore.setState({
-        runtimeItemIdsByThread: { "thread-1": [...older.map((r) => r.id), activeRun.id] },
+        runtimeItemIdsByThread: {
+          "thread-1": [...older.map((r) => r.id), activeRun.id],
+          "thread-2": [threadTwoRun.id],
+        },
         runtimeItemsByIdByThread: {
           "thread-1": {
             ...Object.fromEntries(older.map((r) => [r.id, r])),
             [activeRun.id]: activeRun,
           },
+          "thread-2": { [threadTwoRun.id]: threadTwoRun },
         },
-        runtimeStructuralVersionByThread: { "thread-1": 2 },
+        runtimeStructuralVersionByThread: { "thread-1": 2, "thread-2": 1 },
       } as never);
     });
-    rerender(
-      <CrewDockSection
-        threadId="thread-1"
-        thread={thread}
-        binding={sidekickBinding}
-        runIds={[activeRun.id]}
-        olderRunIds={older.map((r) => r.id)}
-        olderRunFailed={[false, false, false, false, false]}
-        renderRun={(id, taskOnly) => (
-          <ActiveSubAgentRow
-            key={id}
-            threadId="thread-1"
-            itemId={id}
-            placement="right"
-            taskOnly={taskOnly}
-            alignWithCrewRows
-          />
-        )}
-        showPlacementToggle={false}
-      />,
+    view.rerender(
+      makeDock(
+        [activeRun.id],
+        older.map((r) => r.id),
+      ),
     );
 
     expect(screen.getByRole("button", { name: "Work Crew" })).toHaveTextContent(/0\/1/);
     expect(screen.getByText("Live review")).toBeInTheDocument();
-    expect(screen.queryByText("Role audit")).not.toBeInTheDocument();
-    expect(screen.getByRole("button", { name: "Older, 5 runs" })).toHaveAttribute(
+    expect(screen.getByRole("button", { name: "More, 5 runs" })).toHaveAttribute(
+      "aria-expanded",
+      "true",
+    );
+    expect(screen.getByText("Role audit")).toBeInTheDocument();
+
+    // Switching threads resets the More disclosure to collapsed.
+    view.rerender(makeDock([], [threadTwoRun.id], undefined, "thread-2"));
+    expect(screen.queryByText("Thread two settled")).not.toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "More, 1 run" })).toHaveAttribute(
       "aria-expanded",
       "false",
     );
   });
 
-  it("keeps settled crossagent runs under the collapsed Older disclosure while runs are active", () => {
+  it("keeps settled crossagent runs under the collapsed More disclosure while runs are active", () => {
     const active = {
       id: "sub:run-active",
       type: "tool_call",
@@ -706,16 +747,16 @@ describe("Crew follow-up rows", () => {
     } as never);
     useAgentStatusesStore.setState({ agentStatuses: [] });
     useSharedSettings.setState({ crews: [] });
-    renderDock([active.id], [oldFailed.id], [true]);
+    renderDock([active.id], [oldFailed.id], 1);
 
     expect(screen.getByText("Active audit")).toBeInTheDocument();
     expect(screen.queryByText("Audit the dock")).not.toBeInTheDocument();
-    const older = screen.getByRole("button", { name: "Older, 1 run, 1 failed" });
-    expect(older).toHaveAttribute("aria-expanded", "false");
-    expect(older.closest("li")?.parentElement?.tagName).toBe("UL");
+    const more = screen.getByRole("button", { name: "More, 1 run, 1 failed" });
+    expect(more).toHaveAttribute("aria-expanded", "false");
+    expect(more.closest("li")?.parentElement?.tagName).toBe("UL");
 
-    fireEvent.click(older);
-    const listId = older.getAttribute("aria-controls");
+    fireEvent.click(more);
+    const listId = more.getAttribute("aria-controls");
     expect(listId).toBeTruthy();
     const row = screen.getByRole("button", {
       name: "Audit the dock · Codex · GPT-5.5 · failed",
@@ -727,6 +768,89 @@ describe("Crew follow-up rows", () => {
     const slot = icon?.closest('[role="img"]');
     expect(slot).toHaveAttribute("aria-label", "failed");
     expect(slot?.previousElementSibling).toBeNull();
+  });
+
+  it("folds a settling role-bound run into collapsed More without leaving inline or role rows", () => {
+    const oldSettled = {
+      id: "sub:old-settled",
+      type: "tool_call",
+      state: "completed",
+      payload: {
+        name: "Codex · GPT-5.5",
+        title: "Prior exploration",
+        status: "success",
+        isCrossagent: true,
+        crossagentStatus: "completed",
+        crossagentProvider: "codex",
+      },
+      streams: {},
+    };
+    const liveRoleRun = {
+      id: "sub:live-role",
+      type: "tool_call",
+      state: "started",
+      payload: {
+        name: "Codex · GPT-5.5",
+        title: "Implement pagination",
+        status: "running",
+        isCrossagent: true,
+        crossagentStatus: "running",
+        crossagentProvider: "codex",
+        subAgentType: "Sidekick",
+      },
+      streams: {},
+    };
+    useAppStore.setState({
+      runtimeItemIdsByThread: { "thread-1": [oldSettled.id, liveRoleRun.id] },
+      runtimeItemsByIdByThread: {
+        "thread-1": { [oldSettled.id]: oldSettled, [liveRoleRun.id]: liveRoleRun },
+      },
+      runtimeStructuralVersionByThread: { "thread-1": 1 },
+    } as never);
+    useAgentStatusesStore.setState({ agentStatuses: [] });
+    useSharedSettings.setState({ crews: [] });
+
+    const view = renderDock([liveRoleRun.id], [oldSettled.id]);
+    expect(screen.getByRole("button", { name: "Work Crew" })).toHaveTextContent(/0\/1/);
+    expect(view.container.querySelector('[data-crew-role-runs="sidekick"]')).not.toBeNull();
+    expect(screen.getByText("Implement pagination")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "More, 1 run" })).toHaveAttribute(
+      "aria-expanded",
+      "false",
+    );
+
+    const settledRoleRun = {
+      ...liveRoleRun,
+      state: "completed",
+      payload: {
+        ...liveRoleRun.payload,
+        status: "success",
+        crossagentStatus: "completed",
+      },
+    };
+    act(() => {
+      useAppStore.setState({
+        runtimeItemIdsByThread: { "thread-1": [oldSettled.id, settledRoleRun.id] },
+        runtimeItemsByIdByThread: {
+          "thread-1": { [oldSettled.id]: oldSettled, [settledRoleRun.id]: settledRoleRun },
+        },
+        runtimeStructuralVersionByThread: { "thread-1": 2 },
+      } as never);
+    });
+    view.rerender(makeDock([], [settledRoleRun.id, oldSettled.id]));
+
+    expect(
+      within(screen.getByRole("button", { name: "Work Crew" })).getByText("2"),
+    ).toBeInTheDocument();
+    expect(view.container.querySelector('[data-crew-role-runs="sidekick"]')).toBeNull();
+    expect(screen.queryByText("Implement pagination")).not.toBeInTheDocument();
+    expect(screen.queryByText("Prior exploration")).not.toBeInTheDocument();
+
+    const more = screen.getByRole("button", { name: "More, 2 runs" });
+    expect(more).toHaveAttribute("aria-expanded", "false");
+    fireEvent.click(more);
+    expect(screen.getByText("Implement pagination")).toBeInTheDocument();
+    expect(screen.getByText("Prior exploration")).toBeInTheDocument();
   });
 });
 

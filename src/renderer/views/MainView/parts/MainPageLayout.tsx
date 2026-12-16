@@ -146,6 +146,7 @@ export function MainPageLayout(props: { onTitleClick: () => void }) {
         useAppStore.getState().openHome();
       }}
       mobileNavigation
+      reclaimContentHeader
       sidebarHeaderChildren={compactLayout && !compactHome ? null : <SidebarHeaderControls />}
       sidebar={<Sidebar />}
       content={

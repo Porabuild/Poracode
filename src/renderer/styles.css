@@ -4742,24 +4742,66 @@ html[data-native-material="on"][data-glass-overlay-visible]
   }
 }
 
-/* Counterpart to .poracode-content-over-drag-region: used on pane headers
-   when the pane can't be reordered (single-pane layouts), so the header
-   acts as the window drag region instead of a dnd handle. macOS-only —
-   Windows/Linux use the OS-provided titleBarOverlay for window dragging.
-   Interactive children opt out via .poracode-overlay-header__controls. */
+/* Counterpart to .poracode-content-over-drag-region: used on pane and top-row
+   headers when they act as the native window drag region instead of a dnd
+   activator on Electron. Interactive children opt out via
+   .poracode-overlay-header__controls or .poracode-thread-header-controls. */
 .poracode-content-over-drag-region--drag {
   position: relative;
   user-select: none;
   z-index: 20;
 }
-html[data-platform="darwin"][data-client-host="electron"] .poracode-content-over-drag-region--drag {
+html[data-client-host="electron"] .poracode-content-over-drag-region--drag,
+html[data-client-host="electron"] .poracode-top-row-drag,
+html[data-client-host="electron"]
+  [data-pane-top-row]
+  .poracode-thread-pane-header:not([data-renaming]),
+html[data-client-host="electron"] [data-pane-top-row] [data-draft-compact-header],
+html[data-client-host="electron"] [data-pane-top-row] [data-placeholder-header] {
+  -webkit-app-region: drag;
+  app-region: drag;
+  user-select: none;
+}
+[data-right-window-chrome] .poracode-top-row-drag,
+[data-right-window-chrome] [data-pane-top-row] .poracode-thread-pane-header,
+[data-right-window-chrome] [data-pane-top-row] [data-draft-compact-header],
+[data-right-window-chrome] [data-pane-top-row] [data-placeholder-header] {
+  display: flex;
+  align-items: center;
+  min-height: env(titlebar-area-height, 36px);
+}
+[data-right-window-chrome]
+  [data-pane-top-row]
+  .poracode-thread-pane-header:not([data-renaming])
+  .poracode-top-row-drag-inner,
+[data-right-window-chrome]
+  [data-pane-top-row]
+  [data-draft-compact-header]
+  .poracode-top-row-drag-inner {
   -webkit-app-region: drag;
   app-region: drag;
 }
 /* Defeat the drag region whenever the header lives inside an overlay surface
    (rendered above main content via OverlayShell). The single-pane drag
    handle is a main-content-only affordance. */
-[data-overlay-surface] .poracode-content-over-drag-region--drag {
+html[data-client-host="electron"] [data-overlay-surface] .poracode-content-over-drag-region--drag,
+html[data-client-host="electron"] [data-overlay-surface] .poracode-top-row-drag,
+html[data-client-host="electron"]
+  [data-overlay-surface]
+  [data-pane-top-row]
+  .poracode-thread-pane-header,
+html[data-client-host="electron"]
+  [data-overlay-surface]
+  [data-pane-top-row]
+  [data-draft-compact-header],
+html[data-client-host="electron"]
+  [data-overlay-surface]
+  [data-pane-top-row]
+  [data-placeholder-header],
+html[data-client-host="electron"]
+  [data-overlay-surface]
+  [data-pane-top-row]
+  .poracode-top-row-drag-inner {
   -webkit-app-region: no-drag;
   app-region: no-drag;
 }
@@ -7068,7 +7110,8 @@ html[data-platform="darwin"][data-client-host="electron"] .poracode-sidebar-proj
   transform: translateY(2px);
 }
 
-.poracode-overlay-header__controls {
+.poracode-overlay-header__controls,
+.poracode-thread-header-controls {
   -webkit-app-region: no-drag;
   app-region: no-drag;
 }
@@ -7085,6 +7128,131 @@ html[data-platform="darwin"][data-client-host="electron"] .poracode-sidebar-proj
    subscribes to sidebar state for this. */
 [data-mac-collapsed] .poracode-mac-traffic-light-pad {
   padding-left: calc(0.5rem + 28px);
+}
+
+/* Windows / Linux Electron top-space parity: compute right-side titleBarOverlay
+   clearance dynamically via env(titlebar-area-*). Left-side Linux CSD sets
+   titlebar-area-x > 0 and titlebar-area-width = 100vw - left_inset, so inset
+   resolves to 0px and min(inset, ...) stays 0px. Subtracting 4px pairs with each
+   top-row container's existing px-2 (8px) padding to match overlayHeaderStyle's
+   exact inset + 4px alignment. */
+[data-right-window-chrome] {
+  --poracode-right-window-controls-inset: max(
+    0px,
+    calc(100vw - env(titlebar-area-x, 0px) - env(titlebar-area-width, 100vw))
+  );
+  --poracode-right-window-controls-clearance: calc(
+    var(--poracode-right-window-controls-inset) -
+      min(var(--poracode-right-window-controls-inset), 4px)
+  );
+}
+
+/* Scoped to vertical aside panels so bottom-docked horizontal panels never reserve
+   right inset. Pairs with px-2 (8px) for 8px + (inset - 4px) = inset + 4px. */
+[data-right-window-chrome] [data-aside-orientation="vertical"] .poracode-right-panel-nav {
+  height: env(titlebar-area-height, 36px);
+  margin-bottom: 0;
+  padding-right: var(--poracode-right-window-controls-clearance);
+}
+
+/* Reserve a top drag spacer or top padding on reclaimed full-page main views
+   without built-in top strips (Schedules, Pull requests, Home) on Windows/Linux. */
+.poracode-reclaimed-page-drag-spacer {
+  display: none;
+}
+
+[data-right-window-chrome] .poracode-reclaimed-page-drag-spacer {
+  display: block;
+  height: env(titlebar-area-height, 36px);
+  flex-shrink: 0;
+  -webkit-app-region: drag;
+  app-region: drag;
+  user-select: none;
+}
+
+[data-right-window-chrome] .poracode-reclaimed-page-top {
+  padding-top: calc(env(titlebar-area-height, 36px) + 1rem);
+}
+
+[data-right-chrome-owner="content"] .poracode-right-window-controls-pad,
+[data-right-chrome-owner="content"] [data-pane-top-right] [data-draft-compact-header],
+[data-right-chrome-owner="content"] [data-pane-top-right] [data-placeholder-header] {
+  padding-right: calc(0.5rem + var(--poracode-right-window-controls-clearance));
+}
+
+/* Top-right ThreadView preserves centered max-w-[920px] alignment whenever the
+   right margin already clears OS controls, pulling inward only when narrow. */
+[data-right-chrome-owner="content"]
+  [data-pane-top-right]
+  .poracode-thread-pane-header
+  .poracode-thread-header-inner {
+  width: min(920px, calc(100% - var(--poracode-right-window-controls-clearance)));
+  flex-shrink: 0;
+  margin-right: var(--poracode-right-window-controls-clearance);
+}
+
+[data-right-chrome-owner="content"]
+  [data-pane-top-right]
+  .poracode-thread-pane-header
+  .poracode-thread-header-inner.mx-auto {
+  margin-right: max(var(--poracode-right-window-controls-clearance), calc((100% - 920px) / 2));
+  margin-left: auto;
+}
+
+/* Hover-reveal actions on narrow top-right split panes: keep the full thread
+   title readable at rest and reveal [handoff / tools / close] smoothly over a
+   soft content-background fade on hover, focus, or open action menu. */
+@media (hover: hover) {
+  @container (max-width: 280px) {
+    [data-right-chrome-owner="content"]
+      [data-pane-top-right]
+      .poracode-thread-pane-header:not([data-renaming])
+      .poracode-thread-header-row {
+      -webkit-app-region: no-drag;
+      app-region: no-drag;
+    }
+
+    [data-right-chrome-owner="content"]
+      [data-pane-top-right]
+      .poracode-thread-pane-header:not([data-renaming])
+      .poracode-thread-header-slash {
+      display: none;
+    }
+
+    [data-right-chrome-owner="content"]
+      [data-pane-top-right]
+      .poracode-thread-pane-header:not([data-renaming])
+      .poracode-thread-header-controls {
+      position: absolute;
+      right: 0;
+      top: 50%;
+      z-index: 25;
+      transform: translateY(-50%);
+      padding-left: 1.5rem;
+      border-radius: 6px;
+      background: linear-gradient(
+        90deg,
+        transparent 0%,
+        var(--content-background) 28%,
+        var(--content-background) 100%
+      );
+      opacity: 0;
+      pointer-events: none;
+      transition: opacity 140ms ease-out;
+    }
+
+    [data-right-chrome-owner="content"]
+      [data-pane-top-right]
+      .poracode-thread-pane-header:not([data-renaming]):is(
+        :hover,
+        :focus-within,
+        :has([aria-expanded="true"], [data-open="true"])
+      )
+      .poracode-thread-header-controls {
+      opacity: 1;
+      pointer-events: auto;
+    }
+  }
 }
 
 .poracode-terminal-pane .xterm .xterm-scrollable-element > .scrollbar.vertical {

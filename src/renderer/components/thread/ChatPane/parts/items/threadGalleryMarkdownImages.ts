@@ -1,8 +1,13 @@
 import { unified } from "unified";
 import remarkParse from "remark-parse";
+import { isChatVideoSource } from "@/shared/chatVideo";
 import { resolveLocalImageDisplayUrl } from "@/shared/localImageDisplay";
-import { resolveMarkdownImageUrl } from "@/shared/markdownLocalImages";
-import { fileNameFromPath, resolveLocalFileUrlPath, toLocalFileUrl } from "@/shared/promptContent";
+import {
+  resolveMarkdownImageUrl,
+  rewriteMarkdownLocalImageUrls,
+  type MarkdownLocalImageOptions,
+} from "@/shared/markdownLocalImages";
+import { fileNameFromPath, resolveLocalFileUrlPath } from "@/shared/promptContent";
 import { imageUrlMetadata } from "@/renderer/utils/imageUrlMetadata";
 import type { ThreadGalleryImage, ThreadGalleryResolvers } from "./threadGalleryImages";
 import { galleryImageResource } from "./threadGalleryImageReadiness";
@@ -41,7 +46,13 @@ export function extractMarkdownGalleryImages(
   if (!text || (!text.includes("![") && !text.toLowerCase().includes("<img"))) return [];
   type Candidate = { index: number; alt: string; rawUrl: string; fromHtml: boolean };
   const candidates: Candidate[] = [];
-  const tree = markdownParser.parse(text) as MarkdownGalleryNode;
+  const rewriteOptions: MarkdownLocalImageOptions = {
+    ...(resolvers.projectRoot ? { projectRoot: resolvers.projectRoot } : {}),
+    ...(resolvers.extraRoots?.length ? { extraRoots: resolvers.extraRoots } : {}),
+  };
+  const tree = markdownParser.parse(
+    rewriteMarkdownLocalImageUrls(text, rewriteOptions),
+  ) as MarkdownGalleryNode;
   const definitions = new Map<string, string>();
   collectMarkdownDefinitions(tree, definitions);
   collectMarkdownCandidates(tree, candidates, definitions);
@@ -70,9 +81,11 @@ export function extractMarkdownGalleryImages(
   for (const candidate of candidates) {
     if (!candidate.rawUrl) continue;
     resource = undefined;
-    const resolved = candidate.fromHtml
-      ? resolveHtmlImageTarget(candidate.rawUrl, displayResolvers)
-      : resolveMarkdownImageTarget(candidate.rawUrl, displayResolvers);
+    const resolved = resolveGalleryImageTarget(
+      candidate.rawUrl,
+      displayResolvers,
+      candidate.fromHtml ? undefined : rewriteOptions,
+    );
     if (resolved || resource) {
       const alt = candidate.alt || fileNameFromPath(candidate.rawUrl);
       // Read metadata before a remote resolver replaces the original path with an opaque URL.
@@ -172,35 +185,22 @@ function decodeHtmlAttribute(value: string): string {
   return textarea.value;
 }
 
-function resolveMarkdownImageTarget(
+/**
+ * Markdown image nodes resolve `file://`, absolute paths, and project/session
+ * relative paths via `resolveMarkdownImageUrl`; raw-HTML `<img>` targets omit
+ * roots because the transcript pre-parse rewrite sees markdown syntax alone.
+ */
+function resolveGalleryImageTarget(
   rawUrl: string,
   resolvers: ThreadGalleryResolvers,
+  rootOptions?: MarkdownLocalImageOptions,
 ): string | null {
   const trimmed = rawUrl.trim();
-  if (!trimmed || isStrippedScheme(trimmed)) return null;
-  const rewritten = resolveMarkdownImageUrl(trimmed, {
-    ...(resolvers.projectRoot ? { projectRoot: resolvers.projectRoot } : {}),
-    ...(resolvers.extraRoots?.length ? { extraRoots: resolvers.extraRoots } : {}),
-  });
+  if (!trimmed || isStrippedScheme(trimmed) || isChatVideoSource(trimmed)) return null;
+  const rewritten = resolveMarkdownImageUrl(trimmed, rootOptions);
   if (rewritten) return mapLocalUrlToDisplay(rewritten, resolvers);
   if (/^https?:\/\//i.test(trimmed)) return trimmed;
   if (trimmed.startsWith("poracode-local://")) return mapLocalUrlToDisplay(trimmed, resolvers);
-  // Absolute filesystem paths that skipped the pre-parse rewrite.
-  if (isAbsoluteFsPath(trimmed)) return mapLocalUrlToDisplay(toLocalFileUrl(trimmed), resolvers);
-  return null;
-}
-
-/**
- * Raw-HTML `<img>` fallback: the renderer's rehype pass resolves absolute
- * paths only (relative project paths need the pre-parse rewrite, which sees
- * markdown syntax alone), so the gallery applies no roots here either.
- */
-function resolveHtmlImageTarget(rawUrl: string, resolvers: ThreadGalleryResolvers): string | null {
-  const trimmed = rawUrl.trim();
-  if (!trimmed || isStrippedScheme(trimmed)) return null;
-  if (/^https?:\/\//i.test(trimmed)) return trimmed;
-  if (trimmed.startsWith("poracode-local://")) return mapLocalUrlToDisplay(trimmed, resolvers);
-  if (isAbsoluteFsPath(trimmed)) return mapLocalUrlToDisplay(toLocalFileUrl(trimmed), resolvers);
   return null;
 }
 
@@ -211,10 +211,6 @@ function resolveHtmlImageTarget(rawUrl: string, resolvers: ThreadGalleryResolver
  */
 function isStrippedScheme(url: string): boolean {
   return /^(data|blob|lightcode-local):/i.test(url);
-}
-
-function isAbsoluteFsPath(value: string): boolean {
-  return /^[A-Za-z]:[\\/]/.test(value) || value.startsWith("\\\\") || value.startsWith("/");
 }
 
 function mapLocalUrlToDisplay(poracodeLocalUrl: string, resolvers: ThreadGalleryResolvers): string {

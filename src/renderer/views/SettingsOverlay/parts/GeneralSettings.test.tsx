@@ -30,6 +30,7 @@ vi.mock("@/renderer/pwa/install", () => ({
 }));
 
 import { useSharedSettings } from "@/renderer/state/sharedSettingsStore";
+import { usePanelStore } from "@/renderer/state/panelStore";
 import { GeneralSettings } from "./GeneralSettings";
 
 describe("GeneralSettings", () => {
@@ -38,6 +39,7 @@ describe("GeneralSettings", () => {
     bridgeMock.isWindows.mockReturnValue(true);
     adaptiveMock.compact = false;
     useSharedSettings.setState({ launchAtStartup: true, startMinimized: true });
+    usePanelStore.setState({ rightPanelFollowsThread: true });
     installMock.canInstall = false;
     installMock.ios = false;
     installMock.promptInstall.mockClear();
@@ -47,6 +49,7 @@ describe("GeneralSettings", () => {
     render(<GeneralSettings />);
 
     expect(screen.getByText("Default new thread")).toBeInTheDocument();
+    expect(screen.getByText("Sync right panel to active thread")).toBeInTheDocument();
     expect(screen.getByText("Home scope")).toBeInTheDocument();
     expect(screen.getByText("Launch at startup")).toBeInTheDocument();
     expect(screen.getByText("Start minimized")).toBeInTheDocument();
@@ -100,6 +103,19 @@ describe("GeneralSettings", () => {
 
     expect(useSharedSettings.getState().launchAtStartup).toBe(false);
     expect(useSharedSettings.getState().startMinimized).toBe(false);
+  });
+
+  it("toggles right panel thread syncing on desktop and hides it in compact layout", () => {
+    const { rerender } = render(<GeneralSettings />);
+    const toggle = screen.getByRole("switch", { name: "Sync right panel to active thread" });
+    expect(toggle).toBeChecked();
+
+    fireEvent.click(toggle);
+    expect(usePanelStore.getState().rightPanelFollowsThread).toBe(false);
+
+    adaptiveMock.compact = true;
+    rerender(<GeneralSettings />);
+    expect(screen.queryByText("Sync right panel to active thread")).not.toBeInTheDocument();
   });
 
   it("pins and reorders Settings pages by keyboard without enabling other pages", () => {
@@ -193,6 +209,7 @@ describe("GeneralSettings", () => {
     render(<GeneralSettings />);
 
     expect(screen.getByText("Default new thread")).toBeInTheDocument();
+    expect(screen.getByText("Sync right panel to active thread")).toBeInTheDocument();
     expect(screen.getByText("Home scope")).toBeInTheDocument();
     expect(screen.getByText("Sidebar shortcuts")).toBeInTheDocument();
     expect(screen.queryByText("Launch at startup")).not.toBeInTheDocument();

@@ -23,7 +23,7 @@ import type { ChatTimelineEntry } from "../../chatPaneSelectors";
 import type { RuntimeChatItem } from "@/renderer/state/slices/runtimeEventSlice";
 import { SubAgentContent, SubAgentHeaderText, SubAgentOpenController } from "./SubAgentOverlay";
 import { ActiveSubAgentRow, ActiveSubAgentTile } from "./ActiveSubAgentTile";
-import { partitionOlderAgentRows } from "../../../ThreadDockUI";
+import { partitionOlderDockRows } from "../../../ThreadDockUI";
 import { byTextContent } from "@/renderer/testUtils/text";
 import { registerProviderIcon } from "@/renderer/components/providers/ProviderIcon";
 import { CodexStatusIcon } from "@/renderer/components/providers/codex/CodexStatusIcon";
@@ -1494,41 +1494,38 @@ describe("SubAgentContent", () => {
   });
 
   it("partitions settled agent rows consistently across idle and active states", () => {
-    expect(partitionOlderAgentRows(false, [], [])).toEqual({
-      inlineIds: [],
-      hiddenIds: [],
+    const partition = (hasActive: boolean, ids: readonly string[], failed: readonly boolean[]) =>
+      partitionOlderDockRows(hasActive, ids, (_, index) => Boolean(failed[index]));
+
+    expect(partition(false, [], [])).toEqual({
+      inlineItems: [],
+      hiddenItems: [],
       hiddenFailedCount: 0,
       disclosureVariant: "more",
     });
-    expect(partitionOlderAgentRows(false, ["a"], [true])).toEqual({
-      inlineIds: ["a"],
-      hiddenIds: [],
+    expect(partition(false, ["a"], [true])).toEqual({
+      inlineItems: ["a"],
+      hiddenItems: [],
+      hiddenFailedCount: 0,
+      disclosureVariant: "more",
+    });
+    expect(partition(false, ["a", "b", "c", "d"], [true, false, true, false])).toEqual({
+      inlineItems: ["a", "b", "c", "d"],
+      hiddenItems: [],
       hiddenFailedCount: 0,
       disclosureVariant: "more",
     });
     expect(
-      partitionOlderAgentRows(false, ["a", "b", "c", "d"], [true, false, true, false]),
+      partition(false, ["a", "b", "c", "d", "e", "f"], [true, false, false, false, false, true]),
     ).toEqual({
-      inlineIds: ["a", "b", "c", "d"],
-      hiddenIds: [],
-      hiddenFailedCount: 0,
-      disclosureVariant: "more",
-    });
-    expect(
-      partitionOlderAgentRows(
-        false,
-        ["a", "b", "c", "d", "e", "f"],
-        [true, false, false, false, false, true],
-      ),
-    ).toEqual({
-      inlineIds: ["a", "b", "c", "d"],
-      hiddenIds: ["e", "f"],
+      inlineItems: ["a", "b", "c", "d"],
+      hiddenItems: ["e", "f"],
       hiddenFailedCount: 1,
       disclosureVariant: "more",
     });
-    expect(partitionOlderAgentRows(true, ["a", "b"], [true, false])).toEqual({
-      inlineIds: [],
-      hiddenIds: ["a", "b"],
+    expect(partition(true, ["a", "b"], [true, false])).toEqual({
+      inlineItems: [],
+      hiddenItems: ["a", "b"],
       hiddenFailedCount: 1,
       disclosureVariant: "older",
     });

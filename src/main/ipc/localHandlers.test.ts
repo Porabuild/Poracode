@@ -225,3 +225,63 @@ describe("showEmojiPanel", () => {
     expect(app.showEmojiPanel).not.toHaveBeenCalled();
   });
 });
+
+describe("setWindowChrome", () => {
+  it("applies the 36px chrome height when updating titleBarOverlay on Windows and Linux", async () => {
+    const originalPlatform = Object.getOwnPropertyDescriptor(process, "platform");
+    const setTitleBarOverlay = vi.fn<(...args: unknown[]) => void>();
+    const setBackgroundMaterial = vi.fn<(...args: unknown[]) => void>();
+    const setBackgroundColor = vi.fn<(...args: unknown[]) => void>();
+    const local = createLocalIpcHandlers({
+      getMainWindow: () =>
+        ({
+          setTitleBarOverlay,
+          setBackgroundMaterial,
+          setBackgroundColor,
+        }) as never,
+      getBrowserPanelManager: () => null,
+      sshConnectionManager: {
+        discoverHosts: vi.fn<() => never[]>(() => []),
+        connect: vi.fn<() => Promise<never>>(),
+        disconnect: vi.fn<() => Promise<void>>(),
+      } as never,
+      requirePoracodePaths: () => resolvePoracodePaths(tempDir ?? "/tmp"),
+      updatePowerSaveBlocker: vi.fn<() => void>(),
+      autoUpdater: {
+        initialize: vi.fn<() => void>(),
+        getStatus: vi.fn<() => null>(() => null),
+        checkForUpdate: vi.fn<() => Promise<void>>(),
+        startUpdateDownload: vi.fn<() => Promise<void>>(),
+        installUpdate: vi.fn<() => void>(),
+      },
+      extractBrowserToWindow: vi.fn<() => void>(),
+      injectBrowserToMain: vi.fn<() => void>(),
+      requestRelaunch: vi.fn<() => void>(),
+      database: {
+        callDatabase: vi.fn<(...args: unknown[]) => Promise<unknown>>(async () => undefined),
+      } as never,
+      backendServices: {
+        callService: vi.fn<(...args: unknown[]) => Promise<unknown>>(async () => undefined),
+      } as never,
+      revertCheckpoint: vi.fn<() => Promise<never>>(),
+    });
+
+    Object.defineProperty(process, "platform", { value: "win32", configurable: true });
+    try {
+      await local.setWindowChrome({
+        backgroundColor: "#00000000",
+        symbolColor: "#fafafa",
+        appearance: "dark",
+        materialEnabled: false,
+      });
+    } finally {
+      if (originalPlatform) Object.defineProperty(process, "platform", originalPlatform);
+    }
+
+    expect(setTitleBarOverlay).toHaveBeenCalledWith({
+      color: "#00000000",
+      symbolColor: "#fafafa",
+      height: 36,
+    });
+  });
+});

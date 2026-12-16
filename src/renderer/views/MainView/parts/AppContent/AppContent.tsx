@@ -1,4 +1,4 @@
-import { lazy, Suspense } from "react";
+import { lazy, Suspense, type ReactNode } from "react";
 import { X } from "lucide-react";
 import { toast } from "@heroui/react";
 import { useLingui } from "@lingui/react/macro";
@@ -12,7 +12,12 @@ import type {
 import { continuesInPlace } from "@/shared/continueProviderRanking";
 import { friendlyError } from "@/shared/messages";
 import { isDraftPaneId, parseDraftProjectId } from "@/shared/paneId";
-import { buildPaneLayoutFromLegacy, findPaneAlign, findPaneSlotId } from "@/shared/paneLayout";
+import {
+  buildPaneLayoutFromLegacy,
+  findPaneAlign,
+  findPaneSlotId,
+  topRightPaneId,
+} from "@/shared/paneLayout";
 import { useAppStore } from "@/renderer/state/appStore";
 import { usePanelStore } from "@/renderer/state/panelStore";
 import { findExperimentByThreadId } from "@/renderer/state/experimentStore";
@@ -45,7 +50,11 @@ import {
   SplitPaneContainer,
   type Rect,
 } from "@/renderer/components/layout/SplitPaneContainer";
-import { macosTrafficLightPadClass } from "@/renderer/components/layout/sidebarChrome";
+import {
+  macosTrafficLightPadClass,
+  nativeTitlebarHeight,
+  rightWindowControlsPadClass,
+} from "@/renderer/components/layout/sidebarChrome";
 import { ThreadDraftView } from "@/renderer/components/thread/ThreadDraftView";
 import { LiveStreamCapacityAlert } from "@/renderer/components/thread/LiveStreamCapacityAlert";
 import type {
@@ -82,6 +91,17 @@ function DeferredPageLoader() {
   return (
     <div className="flex h-full items-center justify-center">
       <PixelLoader size="lg" />
+    </div>
+  );
+}
+
+function ReclaimedPageScrollFrame(props: { children: ReactNode }) {
+  return (
+    <div className="flex h-full min-h-0 flex-col">
+      <div aria-hidden="true" className="poracode-reclaimed-page-drag-spacer" />
+      <div className="min-h-0 flex-1 overflow-y-auto px-6 pb-8 pt-4 [scrollbar-gutter:stable]">
+        {props.children}
+      </div>
     </div>
   );
 }
@@ -296,25 +316,25 @@ export function AppContent() {
 
   if (view.kind === "schedules") {
     return (
-      <div className="h-full overflow-y-auto px-6 pb-8 pt-4 [scrollbar-gutter:stable]">
+      <ReclaimedPageScrollFrame>
         <BrowserRemoteConnectionGate>
           <Suspense fallback={<DeferredPageLoader />}>
             <DeferredSchedulesView />
           </Suspense>
         </BrowserRemoteConnectionGate>
-      </div>
+      </ReclaimedPageScrollFrame>
     );
   }
 
   if (view.kind === "pullRequests") {
     return (
-      <div className="h-full overflow-y-auto px-6 pb-8 pt-4 [scrollbar-gutter:stable]">
+      <ReclaimedPageScrollFrame>
         <BrowserRemoteConnectionGate>
           <Suspense fallback={<DeferredPageLoader />}>
             <DeferredPullRequestsView />
           </Suspense>
         </BrowserRemoteConnectionGate>
-      </div>
+      </ReclaimedPageScrollFrame>
     );
   }
 
@@ -363,6 +383,7 @@ export function AppContent() {
     }
     const activeGroupId = view.activeGroupId;
     const hasGroupHeader = !!(activeGroupId && activeGroupName);
+    const rightChromePaneId = hasGroupHeader ? null : topRightPaneId(paneLayout);
     function getPaneDomKey(paneId: string) {
       return resolvePaneDomKey({
         paneId,
@@ -379,6 +400,8 @@ export function AppContent() {
       // area when there's no group header — that's when it needs traffic-light
       // padding on macOS. Pure layout fact: doesn't change on collapse/expand.
       const headerNeedsTrafficLightPad = rect.left === 0 && rect.top === 0 && !hasGroupHeader;
+      const headerNeedsWindowControlsPad = !hidden && paneId === rightChromePaneId;
+      const headerInTopRow = !hasGroupHeader && !hidden && rect.top === 0;
       const paneContent = paneDraftProjectId ? (
         <DraftPane
           paneId={paneId}
@@ -413,6 +436,8 @@ export function AppContent() {
       return (
         <div
           className="h-full outline-none"
+          data-pane-top-row={headerInTopRow || undefined}
+          data-pane-top-right={headerNeedsWindowControlsPad || undefined}
           tabIndex={-1}
           onFocusCapture={() => useAppStore.getState().setFocusedPane(paneId)}
         >
@@ -425,13 +450,14 @@ export function AppContent() {
       <div className="flex h-full flex-col">
         {activeGroupId && activeGroupName && (
           <div
-            className={`poracode-content-over-drag-region ${macosTrafficLightPadClass} flex h-[env(titlebar-area-height,32px)] shrink-0 items-center gap-1 border-b border-[var(--hairline)] px-2`}
+            className={`poracode-content-over-drag-region--drag poracode-top-row-drag ${macosTrafficLightPadClass} ${rightWindowControlsPadClass} flex shrink-0 items-center gap-1 border-b border-[var(--hairline)] px-2`}
+            style={{ height: nativeTitlebarHeight() }}
           >
             <span className="truncate text-xs font-medium text-muted">{activeGroupName}</span>
             <button
               type="button"
               aria-label={t`Close group`}
-              className="shrink-0 rounded p-0.5 text-muted/60 transition-colors hover:bg-[var(--row-hover)] hover:text-foreground"
+              className="poracode-overlay-header__controls shrink-0 rounded p-0.5 text-muted/60 transition-colors hover:bg-[var(--row-hover)] hover:text-foreground"
               onClick={() => useAppStore.getState().closeGroupView()}
             >
               <X className="size-3.5" />

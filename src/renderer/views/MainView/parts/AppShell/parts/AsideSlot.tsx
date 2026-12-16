@@ -189,6 +189,7 @@ export function AsideSlot(props: {
       <aside
         key="aside"
         ref={panelRef}
+        data-aside-orientation={orientation}
         className={asideClassName}
         style={asideStyle}
         onTransitionEnd={onSizeTransitionEnd}
