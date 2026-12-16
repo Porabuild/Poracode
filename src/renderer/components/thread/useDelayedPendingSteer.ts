@@ -1,7 +1,7 @@
 import { useEffect, useState } from "react";
 import type { PendingSteerState } from "@/shared/contracts";
 
-export const PENDING_STEER_VISIBILITY_DELAY_MS = 2_000;
+export const PENDING_STEER_VISIBILITY_DELAY_MS = 5_000;
 
 /**
  * Brief pending steers normally drain as soon as the interrupted turn stops.
@@ -28,9 +28,9 @@ export function useDelayedPendingSteer(
   useEffect(() => {
     if (!pending) return;
 
-    const remainingDelay = Math.max(
-      0,
-      pending.stagedAt + PENDING_STEER_VISIBILITY_DELAY_MS - Date.now(),
+    const remainingDelay = Math.min(
+      PENDING_STEER_VISIBILITY_DELAY_MS,
+      Math.max(0, pending.stagedAt + PENDING_STEER_VISIBILITY_DELAY_MS - Date.now()),
     );
 
     const pendingId = pending.id;

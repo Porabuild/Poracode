@@ -802,6 +802,99 @@ describe("SteerCoordinator interrupt-backed steering", () => {
     await expect(queued).rejects.toBe(error);
     expect(harness.startStructuredTurn).not.toHaveBeenCalled();
   });
+
+  it("drains an already-idle setPendingSteer directly without emitting a transient pending-steer strip", async () => {
+    const harness = createHarness();
+    harness.session.status = "idle";
+
+    await harness.coordinator.setPendingSteer(harness.session, {
+      threadId: harness.session.threadId,
+      prompt: "already settled",
+      config: { model: "model-2" },
+    });
+
+    expect(harness.startStructuredTurn).toHaveBeenCalledExactlyOnceWith(
+      harness.session,
+      expect.objectContaining({ prompt: "already settled" }),
+    );
+    expect(harness.interruptStructuredTurn).not.toHaveBeenCalled();
+    expect(harness.session.pendingSteer).toBeUndefined();
+    expect(harness.events.filter((event) => event.type === "thread-pending-steer")).toEqual([]);
+  });
+
+  it("emits only a pending-steer clear when draining an already-idle session that had a prior slot", async () => {
+    const harness = createHarness();
+    harness.coordinator.stagePendingSteer(harness.session, harness.turn);
+    harness.events.length = 0;
+    harness.session.status = "idle";
+
+    await harness.coordinator.setPendingSteer(harness.session, {
+      threadId: harness.session.threadId,
+      prompt: "replace while idle",
+      config: { model: "model-2" },
+    });
+
+    expect(harness.startStructuredTurn).toHaveBeenCalledExactlyOnceWith(
+      harness.session,
+      expect.objectContaining({ prompt: "replace while idle" }),
+    );
+    expect(harness.session.pendingSteer).toBeUndefined();
+    expect(harness.events.filter((event) => event.type === "thread-pending-steer")).toEqual([
+      {
+        type: "thread-pending-steer",
+        threadId: harness.session.threadId,
+        pending: null,
+      },
+    ]);
+  });
+
+  it("clears any stale pendingSteer slot before emitting a native steer user_message", async () => {
+    const harness = createHarness();
+    const steerTurn = vi.fn<NonNullable<StructuredSessionHandle["steerTurn"]>>(
+      async () => undefined,
+    );
+    harness.session.structuredSession!.steerTurn = steerTurn;
+
+    harness.requiresConfigRestart.mockReturnValueOnce(true);
+    const displaced = harness.coordinator.setPendingSteer(
+      harness.session,
+      {
+        threadId: harness.session.threadId,
+        prompt: "restart required",
+        config: { model: "model-2" },
+      },
+      { awaitReplacement: true, userMessageItemId: "user-restart" },
+    );
+    void displaced.catch(() => undefined);
+    await vi.waitFor(() => expect(harness.session.pendingSteer).toBeDefined());
+    harness.events.length = 0;
+
+    let pendingSteerAtUserMessage: unknown = "unobserved";
+    let eventsAtUserMessage = -1;
+    harness.emitOptimisticUserMessage.mockImplementationOnce(() => {
+      pendingSteerAtUserMessage = harness.session.pendingSteer;
+      eventsAtUserMessage = harness.events.length;
+      return "user-native";
+    });
+
+    await harness.coordinator.setPendingSteer(harness.session, {
+      threadId: harness.session.threadId,
+      prompt: "native follow-up",
+      config: { model: "model-1" },
+    });
+
+    await expect(displaced).rejects.toBe(msg("supervisor.steer.replaced"));
+    expect(pendingSteerAtUserMessage).toBeUndefined();
+    expect(eventsAtUserMessage).toBe(1);
+    expect(harness.events).toEqual([
+      {
+        type: "thread-pending-steer",
+        threadId: harness.session.threadId,
+        pending: null,
+      },
+    ]);
+    expect(steerTurn).toHaveBeenCalledOnce();
+  });
 });
 
 function foreignThreadReference(sourceThreadId = "source", sourceHostId = "mac"): string {

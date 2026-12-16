@@ -73,6 +73,7 @@ import {
 import type { ComposerMcpMenuItem } from "../composer/ComposerAddMenu";
 import { installRuntimeHistoryRecovery } from "@/renderer/state/runtimeInterestHydration";
 import { useRevertedPromptStore } from "./revertedPrompt";
+import { PENDING_STEER_VISIBILITY_DELAY_MS } from "./useDelayedPendingSteer";
 import type { ThreadErrorDockState } from "./threadErrorState";
 import { registerTerminalInputQueue, TerminalInputQueue } from "../terminal/terminalInputQueue";
 
@@ -3451,6 +3452,8 @@ describe("ThreadComposerSection", () => {
       [{ kind: "text", content: "change direction" }],
       "pending_steer",
     );
+    expect(useAppStore.getState().pendingSteerByThreadId[guiThread.id]).toBeUndefined();
+    expect(screen.queryByText("Pending steer")).toBeNull();
   });
 
   it("queues a working thread's message and attachments when Queue is the default", async () => {
@@ -5055,7 +5058,7 @@ describe("ThreadComposerSection", () => {
         [guiThread.id]: {
           id: "pending-1",
           prompt: "Actually inspect the diff first",
-          stagedAt: Date.now() - 2_000,
+          stagedAt: Date.now() - PENDING_STEER_VISIBILITY_DELAY_MS,
         },
       },
     });

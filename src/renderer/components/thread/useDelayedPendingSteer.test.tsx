@@ -13,7 +13,8 @@ const pending: PendingSteerState = {
 };
 
 describe("useDelayedPendingSteer", () => {
-  it("reveals a pending steer only after two seconds", () => {
+  it("reveals a pending steer only after five seconds", () => {
+    expect(PENDING_STEER_VISIBILITY_DELAY_MS).toBe(5_000);
     vi.useFakeTimers();
     vi.setSystemTime(pending.stagedAt);
     const { result, unmount } = renderHook(() => useDelayedPendingSteer(pending));
@@ -57,13 +58,41 @@ describe("useDelayedPendingSteer", () => {
     }
   });
 
-  it("shows a steer immediately when it has already waited two seconds", () => {
+  it("shows a steer immediately when it has already waited five seconds", () => {
     vi.useFakeTimers();
     vi.setSystemTime(pending.stagedAt + PENDING_STEER_VISIBILITY_DELAY_MS);
     const { result, unmount } = renderHook(() => useDelayedPendingSteer(pending));
 
     try {
       expect(result.current).toBe(pending);
+    } finally {
+      unmount();
+      vi.useRealTimers();
+    }
+  });
+
+  it("clamps forward clock skew so a future stagedAt still reveals after five seconds", () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(pending.stagedAt);
+    const futureStaged: PendingSteerState = {
+      ...pending,
+      id: "pending-future-skew",
+      stagedAt: pending.stagedAt + 60_000,
+    };
+    const { result, unmount } = renderHook(() => useDelayedPendingSteer(futureStaged));
+
+    try {
+      expect(result.current).toBeUndefined();
+
+      act(() => {
+        vi.advanceTimersByTime(PENDING_STEER_VISIBILITY_DELAY_MS - 1);
+      });
+      expect(result.current).toBeUndefined();
+
+      act(() => {
+        vi.advanceTimersByTime(1);
+      });
+      expect(result.current).toBe(futureStaged);
     } finally {
       unmount();
       vi.useRealTimers();

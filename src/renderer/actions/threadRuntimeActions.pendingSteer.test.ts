@@ -82,34 +82,43 @@ describe("clearThreadPendingSteer", () => {
 });
 
 describe("setThreadPendingSteer", () => {
-  it("shows the staged message before the request settles, and a host event replaces it", async () => {
-    const ack = Promise.withResolvers<void>();
-    mocks.bridge.setPendingSteer.mockReturnValue(ack.promise);
-    const sent = setThreadPendingSteer(thread, "Steer me", undefined);
-    const provisional = mocks.state.pendingSteerByThreadId["thread-1"];
-    expect(provisional?.prompt).toBe("Steer me");
-    // The authoritative event carries the real id and replaces the provisional entry.
-    mocks.state.setPendingSteer("thread-1", staged);
-    ack.resolve();
-    await sent;
-    expect(mocks.state.pendingSteerByThreadId["thread-1"]).toEqual(staged);
-  });
-
-  it("keeps the provisional entry after the reply until the host event, then falls back", async () => {
+  it("forwards the steer without staging a provisional strip while in flight or after resolution", async () => {
     vi.useFakeTimers();
     try {
-      mocks.bridge.setPendingSteer.mockResolvedValue(undefined);
-      await setThreadPendingSteer(thread, "Steer me", undefined);
-      // The reply can beat the host's event on a remote connection; no flicker.
-      expect(mocks.state.pendingSteerByThreadId["thread-1"]?.prompt).toBe("Steer me");
-      vi.advanceTimersByTime(3_000);
+      const ack = Promise.withResolvers<void>();
+      mocks.bridge.setPendingSteer.mockReturnValue(ack.promise);
+      const sent = setThreadPendingSteer(thread, "Steer me", undefined);
+      expect(mocks.state.pendingSteerByThreadId["thread-1"]).toBeUndefined();
+      expect(mocks.state.setPendingSteer).not.toHaveBeenCalled();
+
+      ack.resolve();
+      await sent;
+      expect(mocks.bridge.setPendingSteer).toHaveBeenCalledWith({
+        threadId: "thread-1",
+        prompt: "Steer me",
+        config: { model: "m" },
+      });
+      expect(mocks.state.pendingSteerByThreadId["thread-1"]).toBeUndefined();
+
+      vi.advanceTimersByTime(6_000);
       expect(mocks.state.pendingSteerByThreadId["thread-1"]).toBeUndefined();
     } finally {
       vi.useRealTimers();
     }
   });
 
-  it("rolls back to the previous message and rethrows when the request fails", async () => {
+  it("preserves an authoritative host pending-steer update arriving during or after the call", async () => {
+    const ack = Promise.withResolvers<void>();
+    mocks.bridge.setPendingSteer.mockReturnValue(ack.promise);
+    const sent = setThreadPendingSteer(thread, "Steer me", undefined);
+    // The authoritative host event still populates the store when emitted.
+    mocks.state.setPendingSteer("thread-1", staged);
+    ack.resolve();
+    await sent;
+    expect(mocks.state.pendingSteerByThreadId["thread-1"]).toEqual(staged);
+  });
+
+  it("keeps a pre-existing host-staged steer intact and rethrows when the request fails", async () => {
     mocks.state.pendingSteerByThreadId["thread-1"] = staged;
     mocks.bridge.setPendingSteer.mockRejectedValue(new Error("Connection lost"));
     await expect(setThreadPendingSteer(thread, "Replace", undefined)).rejects.toThrow(
